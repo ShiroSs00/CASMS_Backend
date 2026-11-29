@@ -3,6 +3,7 @@ package com.casms.ship.service;
 import com.casms.audit.AuditLog;
 import com.casms.audit.AuditRepository;
 import com.casms.common.exception.BusinessException;
+import com.casms.notification.service.NotificationService;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -23,11 +24,14 @@ public class DepartureSaleTermsService {
     private final JdbcTemplate jdbc;
     private final ObjectMapper mapper;
     private final AuditRepository audit;
+    private final NotificationService notifications;
 
-    public DepartureSaleTermsService(JdbcTemplate jdbc, ObjectMapper mapper, AuditRepository audit) {
+    public DepartureSaleTermsService(JdbcTemplate jdbc, ObjectMapper mapper, AuditRepository audit,
+                                     NotificationService notifications) {
         this.jdbc = jdbc;
         this.mapper = mapper;
         this.audit = audit;
+        this.notifications = notifications;
     }
 
     public enum Applicability { APPLICABLE, NOT_APPLICABLE }
@@ -201,9 +205,17 @@ public class DepartureSaleTermsService {
                 THEN "DepartureSaleTerms".maker_ids || excluded.maker_ids ELSE excluded.maker_ids END,
             submitted_hash=NULL,submitted_by=NULL,submitted_at=NULL,reviewed_by=NULL,reviewed_at=NULL
             """,id,encode(input.terms()),actor);
+        var requesters = jdbc.queryForList("""
+                SELECT requested_by FROM "CruiseSaleTermsRequest"
+                WHERE cruise_id=? AND completed_at IS NULL
+                """, UUID.class, id);
         jdbc.update("""
                 UPDATE "CruiseSaleTermsRequest" SET completed_at=now() WHERE cruise_id=? AND completed_at IS NULL
                 """, id);
+        requesters.stream().filter(requester -> !requester.equals(actor)).forEach(requester ->
+                notifications.notifyUserId(requester, "CRUISE_SALE_TERMS_UPDATED",
+                        "Đã cấu hình thuế và phí cảng",
+                        "Quản lý vận hành đã lưu cấu hình được yêu cầu. Kiểm tra hồ sơ trước khi gửi duyệt."));
         return record(id,actor,"SAVE",null);
     }
 

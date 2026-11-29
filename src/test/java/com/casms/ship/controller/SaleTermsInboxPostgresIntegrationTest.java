@@ -25,6 +25,7 @@ import java.util.UUID;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.authentication;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -62,6 +63,7 @@ class SaleTermsInboxPostgresIntegrationTest {
     @Autowired private UserRepository users;
 
     private RequestPostProcessor crm;
+    private UUID coordinatorId;
     private RequestPostProcessor ops;
     private RequestPostProcessor opsWithoutPricingPermission;
     private UUID departurePort;
@@ -158,6 +160,11 @@ class SaleTermsInboxPostgresIntegrationTest {
         assertTrue(Boolean.TRUE.equals(jdbc.queryForObject("""
                 SELECT completed_at IS NOT NULL FROM "CruiseSaleTermsRequest" WHERE cruise_id=?
                 """, Boolean.class, cruise)));
+        assertEquals(1L, jdbc.queryForObject("""
+                SELECT count(*) FROM "Notification" n
+                JOIN "CruiseSaleTermsRequest" r ON r.requested_by=n.recipient_user_id
+                WHERE r.cruise_id=? AND n.notification_type='CRUISE_SALE_TERMS_UPDATED'
+                """, Long.class, cruise));
         mvc.perform(get(INBOX).with(ops))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.length()").value(0));
@@ -176,11 +183,11 @@ class SaleTermsInboxPostgresIntegrationTest {
         return jdbc.queryForObject("""
                 INSERT INTO "Cruise" (
                     cruise_id, cruise_code, cruise_name, cruise_type, departure_datetime, return_datetime,
-                    departure_port_id, return_port_id, status, source_trip_id, source_version_id, created_at, updated_at
+                    departure_port_id, return_port_id, status, source_trip_id, source_version_id, preparation_coordinator_id, created_at, updated_at
                 ) VALUES (gen_random_uuid(), ?, ?, 'MULTI_DAYS', now() + interval '5 days', now() + interval '7 days',
-                          ?, ?, 'DRAFT', ?, ?, now(), now())
+                          ?, ?, 'DRAFT', ?, ?, ?, now(), now())
                 RETURNING cruise_id
-                """, UUID.class, code(), name, departurePort, returnPort, sourceTrip, sourceVersion);
+                """, UUID.class, code(), name, departurePort, returnPort, sourceTrip, sourceVersion, coordinatorId);
     }
 
     private UUID port(String name) {
@@ -198,7 +205,9 @@ class SaleTermsInboxPostgresIntegrationTest {
         user.setPasswordHash("unused-fixture-password-hash");
         user.setStatus(UserStatus.ACTIVE);
         user.setRoles(Set.of(role));
-        CasmsPrincipal principal = new CasmsPrincipal(users.saveAndFlush(user), null);
+        var saved = users.saveAndFlush(user);
+        if (role == Role.CRUISE_MANAGER) coordinatorId = saved.getUserId();
+        CasmsPrincipal principal = new CasmsPrincipal(saved, null);
         var authorities = Stream.concat(Stream.of("ROLE_" + role.name()), Arrays.stream(permissions))
                 .map(SimpleGrantedAuthority::new)
                 .toList();

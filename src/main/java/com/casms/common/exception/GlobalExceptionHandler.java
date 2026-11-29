@@ -335,6 +335,25 @@ public class GlobalExceptionHandler {
                                 "DATABASE_RESOURCE_ERROR"));
     }
 
+    @ExceptionHandler(org.springframework.web.context.request.async.AsyncRequestNotUsableException.class)
+    public void handleDisconnectedAsyncResponse(
+            org.springframework.web.context.request.async.AsyncRequestNotUsableException ex) {
+        // A disconnected SSE client has no writable response. Do not turn its disconnect
+        // into a JSON 500 response or trigger another write to the committed stream.
+        log.debug("Async client response is no longer writable: {}", ex.getClass().getSimpleName());
+    }
+
+    @ExceptionHandler(java.io.IOException.class)
+    public ResponseEntity<ApiResponse<Void>> handleIoFailure(
+            java.io.IOException ex, jakarta.servlet.http.HttpServletResponse response) {
+        String contentType = response.getContentType();
+        if (response.isCommitted() && contentType != null && contentType.startsWith("text/event-stream")) {
+            log.debug("Committed event stream disconnected: {}", ex.getClass().getSimpleName());
+            return null;
+        }
+        return handleGeneral(ex);
+    }
+
     @ExceptionHandler(Exception.class)
     public ResponseEntity<ApiResponse<Void>> handleGeneral(Exception ex) {
         String traceId = UUID.randomUUID().toString();

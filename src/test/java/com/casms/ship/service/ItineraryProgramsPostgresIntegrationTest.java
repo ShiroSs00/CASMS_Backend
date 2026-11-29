@@ -119,6 +119,12 @@ class ItineraryProgramsPostgresIntegrationTest {
         stop.setCallType(CruiseStopCallType.NORMAL); stop.setArrivalMethod(CruiseStopArrivalMethod.BERTH);
         stop.setStatus(CruiseStopStatus.PLANNED); em.persist(stop); stopId=stop.getCruiseStopId();
         em.flush(); em.clear();
+        // The current final-port contract requires an explicit, arrival-matched
+        // disembarkation window before any shore excursion may be assigned.
+        jdbc.update("""
+                UPDATE "CruiseStop" SET disembarkation_starts_at=?, disembarkation_minutes=60,
+                    disembarkation_planned_arrival=? WHERE cruise_stop_id=?
+                """, java.sql.Timestamp.from(portDeparture.minusSeconds(3600)), java.sql.Timestamp.from(arrival), stopId);
         jdbc.update("INSERT INTO \"PortDestinationAccess\" (port_id,destination_id) VALUES (?,?)",
                 port.getPortId(),destinationId);
         jdbc.update("UPDATE \"ShipModelObject\" SET area_usage='ACTIVITY_SPACE' WHERE ship_model_object_id=?",areaId);
@@ -343,17 +349,24 @@ class ItineraryProgramsPostgresIntegrationTest {
 
         var staffed = advance(checked, "HR_SUBMITTED", hr);
         assertEquals("HR_SUBMITTED", staffed.status());
-        assertCode("STAFFING_ROLE_REQUIRED", () -> advance(staffed, "PLANNER_CONFIRMED", ship));
-        assertCode("STAFFING_PLANNER_SCOPE_FORBIDDEN", () -> advance(staffed, "PLANNER_CONFIRMED", actor(Role.CRUISE_MANAGER)));
-        assertCode("STAFFING_REVISION_CONFLICT", () -> staffing.transition(staffed.id(), "PLANNER_CONFIRMED",
-                new ReviewRequest(staffed.revision() - 1, null), crm));
-        var reviewed = advance(staffed, "PLANNER_CONFIRMED", crm);
+        assertCode("STAFFING_INVALID_TRANSITION", () -> advance(staffed, "PLANNER_CONFIRMED", crm));
+        var shipConfirmed = advance(staffed, "SHIP_CONFIRMED", ship);
+        assertEquals("SHIP_CONFIRMED", shipConfirmed.status());
+        assertCode("STAFFING_ROLE_REQUIRED", () -> advance(shipConfirmed, "PLANNER_CONFIRMED", ship));
+        assertCode("STAFFING_PLANNER_SCOPE_FORBIDDEN", () -> advance(shipConfirmed, "PLANNER_CONFIRMED", actor(Role.CRUISE_MANAGER)));
+        assertCode("STAFFING_REVISION_CONFLICT", () -> staffing.transition(shipConfirmed.id(), "PLANNER_CONFIRMED",
+                new ReviewRequest(shipConfirmed.revision() - 1, null), crm));
+        var reviewed = advance(shipConfirmed, "PLANNER_CONFIRMED", crm);
         assertEquals("PLANNER_CONFIRMED", reviewed.status());
         var approved = advance(reviewed, "OPS_APPROVED", ops);
         assertEquals("OPS_APPROVED", approved.status());
         assertTrue(staffing.ready(cruiseId));
 
-        programs.assign(itineraryId, revision(), List.of(sourceActivity), List.of());
+        var changedProgram = programs.assign(itineraryId, revision(), List.of(sourceActivity), List.of());
+        // A catalog selection alone has no work window. Schedule the added
+        // activity so this assertion exercises an actual staffing-plan change.
+        programs.scheduleActivity(itineraryId, changedProgram.activityIds().getFirst(),
+                changedProgram.revision(), activitySchedule(areaId));
         assertTrue(staffing.detail(pending.id(), crm).shipPlanStale());
         assertFalse(staffing.ready(cruiseId));
     }

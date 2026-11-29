@@ -43,6 +43,13 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
     }
 
     @Override
+    protected boolean shouldNotFilterAsyncDispatch() {
+        // Deferred SSE completion is a new dispatch on a different thread. The stateless
+        // security context must be rebuilt from the same bearer token before authorization.
+        return false;
+    }
+
+    @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
         // Refresh validates its own token and account in a read-only transaction.
         return HttpMethod.POST.matches(request.getMethod())
