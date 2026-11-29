@@ -62,7 +62,7 @@ public class OperationalRegulationService {
 
     @Transactional(readOnly = true)
     public List<OperationalRegulationResponse> listRegulations() {
-        return regulationRepository.findAll().stream().map(this::toResponse).toList();
+        return regulationRepository.findAll().stream().filter(r -> r.getOwningCruiseId() == null).map(this::toResponse).toList();
     }
 
     // ==================== DETAIL ====================
@@ -77,6 +77,7 @@ public class OperationalRegulationService {
     public OperationalRegulationResponse updateRegulation(
             UUID regulationId, @Valid OperationalRegulationRequest request) {
         OperationalRegulation regulation = findRegulation(regulationId);
+        requireShared(regulation);
         if (regulation.getStatus() == RegulationStatus.ACTIVE) {
             throw new BusinessException(
                     HttpStatus.CONFLICT,
@@ -94,6 +95,7 @@ public class OperationalRegulationService {
 
     public OperationalRegulationResponse createNewVersion(UUID sourceRegulationId) {
         OperationalRegulation source = findRegulation(sourceRegulationId);
+        requireShared(source);
 
         OperationalRegulation nextVersion = new OperationalRegulation();
         nextVersion.setRegulationCode(businessCodeGenerator.next("RG"));
@@ -132,6 +134,7 @@ public class OperationalRegulationService {
 
     public void deleteUnusedRegulation(UUID regulationId) {
         OperationalRegulation regulation = findRegulation(regulationId);
+        requireShared(regulation);
 
         if (regulation.getStatus() == RegulationStatus.ACTIVE) {
             throw new BusinessException(
@@ -159,6 +162,7 @@ public class OperationalRegulationService {
 
     public OperationalRegulationResponse activateRegulation(UUID regulationId) {
         OperationalRegulation regulation = findRegulation(regulationId);
+        requireShared(regulation);
 
         validateDateRange(regulation.getEffectiveFrom(), regulation.getEffectiveTo());
 
@@ -190,6 +194,7 @@ public class OperationalRegulationService {
 
     public OperationalRegulationResponse deactivateRegulation(UUID regulationId) {
         OperationalRegulation regulation = findRegulation(regulationId);
+        requireShared(regulation);
 
         if (regulation.getStatus() != RegulationStatus.ACTIVE) {
             throw new IllegalStateException("Only active regulations can be deactivated.");
@@ -214,6 +219,7 @@ public class OperationalRegulationService {
         }
 
         return regulationRepository.findAll().stream()
+                .filter(regulation -> regulation.getOwningCruiseId() == null)
                 .filter(regulation -> regulation.getStatus() == RegulationStatus.ACTIVE)
                 .filter(regulation -> !regulation.getEffectiveFrom().isAfter(at))
                 .filter(
@@ -386,6 +392,28 @@ public class OperationalRegulationService {
                                         "Operational regulation not found: " + regulationId));
     }
 
+    private void requireShared(OperationalRegulation regulation) {
+        if (regulation.getOwningCruiseId() != null)
+            throw new BusinessException(HttpStatus.CONFLICT, "CRUISE_PRIVATE_REGULATION",
+                    "Quy định riêng chỉ được thay đổi trong chuyến sở hữu.");
+    }
+
+    public OperationalRegulation updatePrivateDraft(OperationalRegulation regulation, OperationalRegulationRequest request) {
+        request.setScope(RegulationScope.CRUISE); validateRequest(request); applyRequest(regulation, request);
+        return regulationRepository.saveAndFlush(regulation);
+    }
+
+    public OperationalRegulation createPrivateDraft(UUID cruiseId, OperationalRegulationRequest request) {
+        request.setScope(RegulationScope.CRUISE);
+        validateRequest(request);
+        var regulation = new OperationalRegulation();
+        applyRequest(regulation, request);
+        regulation.setOwningCruiseId(cruiseId);
+        regulation.setRegulationCode(businessCodeGenerator.next("RG"));
+        regulation.setStatus(RegulationStatus.DRAFT);
+        return regulationRepository.saveAndFlush(regulation);
+    }
+
     private void validateRequest(OperationalRegulationRequest request) {
         if (request == null) {
             throw new IllegalArgumentException("Regulation request must not be null.");
@@ -476,6 +504,8 @@ public class OperationalRegulationService {
     public OperationalRegulationResponse toResponse(OperationalRegulation regulation) {
         return OperationalRegulationResponse.builder()
                 .regulationId(regulation.getRegulationId())
+                .owningCruiseId(regulation.getOwningCruiseId())
+                .revision(regulation.getRevision())
                 .regulationCode(regulation.getRegulationCode())
                 .name(regulation.getName())
                 .description(regulation.getDescription())

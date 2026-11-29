@@ -104,6 +104,10 @@ public class OperationalProgramMappingService {
     @Transactional
     public OperationalProgramSyncResponse mapOperationalPrograms(
             Cruise cruise, TripScheduleVersion sourceVersion) {
+        for (var entry : sourceVersion.getEntries()) {
+            if (entry.getKind() == com.casms.trip.enums.TripPlanEntryKind.SHORE_EXCURSION && entry.getStop() != null)
+                com.casms.trip.service.TemplateDisembarkationPolicy.requireTour(entry.getStop(), entry.getEndDayNumber(), entry.getPlannedEndTime());
+        }
         List<TripPlanEntry> entries =
                 tripPlanEntryRepository
                         .findByVersion_VersionIdOrderByStartDayNumberAscPlannedStartTimeAsc(
@@ -593,6 +597,11 @@ public class OperationalProgramMappingService {
                         }
                     }
 
+                    if (matchedStop.getDisembarkationStartsAt() != null) {
+                        ActivityTimingPolicy.requireShoreExcursionBeforeDisembarkation(matchedStop.getPlannedArrival(), matchedStop.validDisembarkationStart());
+                        if (matchedStop.validDisembarkationStart() == null || endTime.isAfter(matchedStop.validDisembarkationStart()))
+                            throw new com.casms.common.exception.BusinessException("EXCURSION_DISEMBARKATION_OVERLAP", "Tour nguồn xung đột với kế hoạch trả khách thực tế.");
+                    }
                     Instant excursionLimit =
                             matchedStop.getAllAboardTime() != null
                                             && matchedStop

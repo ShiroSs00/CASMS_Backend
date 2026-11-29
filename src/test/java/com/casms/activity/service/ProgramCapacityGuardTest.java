@@ -38,8 +38,8 @@ class ProgramCapacityGuardTest {
                         BusinessException.class,
                         () ->
                                 shore.updateCommercial(
-                                        UUID.randomUUID(), 10, BigDecimal.ZERO, "VND"));
-        assertEquals("CURRENCY_USD_REQUIRED", tourError.getCode());
+                                        UUID.randomUUID(), 10, BigDecimal.ZERO, "EUR"));
+        assertEquals("UNSUPPORTED_CURRENCY", tourError.getCode());
         verifyNoInteractions(activities, excursionRepository);
     }
 
@@ -160,11 +160,11 @@ class ProgramCapacityGuardTest {
         e.setMaximumCapacity(10);
         when(excursionRepository.lockById(id)).thenReturn(Optional.of(e));
         when(registrationRepository.sumParticipants(eq(id), any())).thenReturn(5L);
-        var error =
-                assertThrows(
-                        BusinessException.class,
-                        () -> shore.updateCommercial(id, 4, BigDecimal.ZERO, "USD"));
-        assertEquals("CAPACITY_BELOW_ALLOCATED", error.getCode());
+        for (String currency : List.of("USD", "VND")) {
+            var error = assertThrows(BusinessException.class,
+                    () -> shore.updateCommercial(id, 4, BigDecimal.ZERO, currency));
+            assertEquals("CAPACITY_BELOW_ALLOCATED", error.getCode());
+        }
         assertEquals(10, e.getMaximumCapacity());
         verify(excursionRepository, never()).save(any());
     }

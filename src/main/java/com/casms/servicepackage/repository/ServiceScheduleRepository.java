@@ -21,5 +21,9 @@ public interface ServiceScheduleRepository extends JpaRepository<ServiceSchedule
     @Query("select s from ServiceSchedule s where s.serviceScheduleId = :id")
     Optional<ServiceSchedule> lockById(@Param("id") UUID id);
 
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select s from ServiceSchedule s where s.cruise.cruiseId = :cruiseId order by s.serviceScheduleId")
+    List<ServiceSchedule> lockByCruiseId(@Param("cruiseId") UUID cruiseId);
+
     long countByCruise_CruiseId(UUID cruiseId);
 }

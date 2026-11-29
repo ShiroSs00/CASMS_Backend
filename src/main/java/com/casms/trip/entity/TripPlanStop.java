@@ -89,6 +89,16 @@ public class TripPlanStop {
     @Column(name = "is_disembarkation", nullable = false)
     private Boolean isDisembarkation = false;
 
+
+    @Column(name = "disembarkation_day_number")
+    private Integer disembarkationDayNumber;
+
+    @Column(name = "disembarkation_start_time")
+    private LocalTime disembarkationStartTime;
+
+    @Column(name = "disembarkation_minutes")
+    private Integer disembarkationMinutes;
+
     @OneToMany(mappedBy = "stop", fetch = FetchType.LAZY)
     private List<TripPlanEntry> shoreEntries = new ArrayList<>();
 

@@ -90,4 +90,10 @@ public class TripPlanStopDraftDto {
 
     @Schema(description = "Chỉ bật cho lượt ghé cuối kết thúc hành trình. Lượt ghé trước cùng cảng phải là false", example = "false")
     private Boolean isDisembarkation = false;
+
+    private Integer disembarkationDayNumber;
+    @JsonFormat(pattern = "HH:mm:ss", shape = JsonFormat.Shape.STRING)
+    private LocalTime disembarkationStartTime;
+    private Integer disembarkationMinutes;
+
 }

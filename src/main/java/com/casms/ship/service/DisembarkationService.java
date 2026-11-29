@@ -55,14 +55,17 @@ public class DisembarkationService {
         var starts = input.startsAt();
         var arrival = stop.getPlannedArrival();
         var end = stop.getPlannedDeparture();
-        if (starts.isBefore(arrival) || !starts.isBefore(end)
+        if (starts == null || arrival == null || end == null || input.durationMinutes() == null || input.durationMinutes() <= 0
+                || starts.isBefore(arrival) || !starts.isBefore(end)
                 || starts.plusSeconds(input.durationMinutes() * 60L).isAfter(end)) {
             throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "DISEMBARKATION_OUTSIDE_WINDOW",
                     "Khung trả khách phải nằm giữa giờ tàu cập cảng và giờ kết thúc đã lên lịch.");
         }
-        boolean overlaps = excursions.findByCruiseStop_CruiseStopId(stop.getCruiseStopId()).stream()
-                .anyMatch(excursion -> !"CANCELLED".equals(excursion.getStatus().name())
-                        && excursion.getPlannedReturnTime() != null && excursion.getPlannedReturnTime().isAfter(starts));
+        var activeTours = excursions.findByCruiseStop_CruiseStopId(stop.getCruiseStopId()).stream()
+                .filter(excursion -> !"CANCELLED".equals(excursion.getStatus().name())).toList();
+        if (!activeTours.isEmpty()) ActivityTimingPolicy.requireShoreExcursionBeforeDisembarkation(arrival, starts);
+        boolean overlaps = activeTours.stream()
+                .anyMatch(excursion -> excursion.getPlannedReturnTime() != null && excursion.getPlannedReturnTime().isAfter(starts));
         if (overlaps) throw conflict("DISEMBARKATION_EXCURSION_OVERLAP",
                 "Tour bờ ở cảng cuối vẫn đang diễn ra khi bắt đầu trả khách. Cập nhật giờ tour bờ hoặc giờ trả khách.");
         stop.setDisembarkationStartsAt(starts);

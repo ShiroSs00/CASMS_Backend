@@ -38,6 +38,14 @@ public class CruiseServiceLocationController {
         return ApiResponse.success(service.view(cruiseId, actor));
     }
 
+    @GetMapping("/{cruiseId}/service-locations/options")
+    @PreAuthorize("hasAuthority('CRUISE_READ') and hasAuthority('TOUR_PACKAGE_MANAGE')")
+    public ApiResponse<CruiseServiceLocationService.ServiceOptions> options(@PathVariable UUID cruiseId,
+            @RequestParam(defaultValue="0") int page, @RequestParam(defaultValue="10") int size,
+            @RequestParam(required=false) String keyword, @AuthenticationPrincipal CasmsPrincipal actor) {
+        return ApiResponse.success(service.serviceOptions(cruiseId,page,size,keyword,actor));
+    }
+
     @PostMapping("/{cruiseId}/service-locations")
     @PreAuthorize("hasAuthority('CRUISE_READ') and hasAuthority('TOUR_PACKAGE_MANAGE')")
     public ApiResponse<CruiseServiceLocationService.View> propose(

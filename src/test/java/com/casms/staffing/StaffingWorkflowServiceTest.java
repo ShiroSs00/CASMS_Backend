@@ -5,6 +5,7 @@ import com.casms.identity.enums.Role;
 import com.casms.pos.PosAccessService;
 import com.casms.pos.PosService;
 import com.casms.ship.service.CruiseStaffService;
+import com.casms.ship.service.CruiseStaffWorkService;
 import com.casms.ship.service.CruiseWorkHandoffService;
 import com.casms.ship.service.DeckServiceAssignmentService;
 import com.casms.security.principal.CasmsPrincipal;
@@ -25,8 +26,9 @@ class StaffingWorkflowServiceTest {
     private final CruiseWorkHandoffService handoffs = mock(CruiseWorkHandoffService.class);
     private final DeckServiceAssignmentService decks = mock(DeckServiceAssignmentService.class);
     private final CruiseStaffService cruiseStaff = mock(CruiseStaffService.class);
+    private final CruiseStaffWorkService staffWork = mock(CruiseStaffWorkService.class);
     private final StaffingWorkflowService subject =
-            new StaffingWorkflowService(jdbc, handoffs, posAccess, pos, decks, cruiseStaff);
+            new StaffingWorkflowService(jdbc, handoffs, posAccess, pos, decks, cruiseStaff, staffWork);
 
     @Test
     void rejectNonPlannerWithoutTouchingDatabase() {
@@ -255,6 +257,11 @@ class StaffingWorkflowServiceTest {
 
     @SuppressWarnings("unchecked")
     private ReviewFixture newReview(String status, Role role, String authority, boolean asmProgram) throws Exception {
+        return newReview(status, role, authority, asmProgram, "LEGACY");
+    }
+
+    @SuppressWarnings("unchecked")
+    private ReviewFixture newReview(String status, Role role, String authority, boolean asmProgram, String workflowVersion) throws Exception {
         UUID request = UUID.randomUUID();
         UUID cruise = UUID.randomUUID();
         UUID actorId = UUID.randomUUID();
@@ -278,6 +285,7 @@ class StaffingWorkflowServiceTest {
         when(requestRow.getBoolean(7)).thenReturn(true);
         when(requestRow.getString(9)).thenReturn("checked");
         when(requestRow.getBoolean(10)).thenReturn(asmProgram);
+        when(requestRow.getString(12)).thenReturn(workflowVersion);
         when(jdbc.query(contains("FOR UPDATE"), any(RowMapper.class), eq(request)))
                 .thenAnswer(call -> List.of(call.<RowMapper<?>>getArgument(1).mapRow(requestRow, 0)));
         if (role == Role.SHIP_MANAGER) {
@@ -285,6 +293,32 @@ class StaffingWorkflowServiceTest {
                     eq(cruise), eq(actorId))).thenReturn(true);
         }
         return new ReviewFixture(request, cruise, coordinator, actor);
+    }
+
+    @Test
+    void v2ServiceAssignmentUsesCanonicalOverlapPolicyBeforeAreaSync() throws Exception {
+        var review = newReview("SENT_TO_HR", Role.HR_MANAGER, "CRUISE_STAFF_ASSIGN", true, "V2");
+        UUID service = UUID.randomUUID(), user = UUID.randomUUID(), area = UUID.randomUUID();
+        when(jdbc.queryForList(contains("SELECT md5"), eq(String.class), eq(review.request())))
+                .thenReturn(List.of("checked"));
+        when(jdbc.queryForObject(contains("cs.user_id=r.ship_reviewed_by"), eq(Boolean.class), eq(review.request())))
+                .thenReturn(true);
+        when(jdbc.queryForList(contains("SELECT sp.area_id"), eq(UUID.class), eq(review.request()), eq(service)))
+                .thenReturn(List.of(area));
+        when(jdbc.queryForObject(contains("SELECT EXISTS(SELECT 1 FROM \"CruiseStaff\""), eq(Boolean.class), eq(review.cruise()), eq(user)))
+                .thenReturn(true);
+        when(jdbc.update(contains("INSERT INTO \"StaffingServiceAssignment\""), eq(user), eq(review.request()), eq(service)))
+                .thenReturn(1);
+        UUID actorId = review.actor().getUserId();
+        doThrow(new BusinessException("STAFF_WORK_TIME_CONFLICT", "Overlapping activity"))
+                .when(staffWork).assignService(review.cruise(), user, service, actorId);
+
+        var error = assertThrows(BusinessException.class, () -> subject.assignServiceNeed(
+                review.request(), service, user, new StaffingWorkflowService.NeedAssignmentInput(4L, true), review.actor()));
+
+        assertEquals("STAFF_WORK_TIME_CONFLICT", error.getCode());
+        verify(jdbc, never()).update(contains("INSERT INTO \"AreaStaffAssignment\""), any(Object[].class));
+        verify(jdbc, never()).update(contains("INSERT INTO \"StaffingDecision\""), any(Object[].class));
     }
 
     private void inspectShip(UUID cruiseId, UUID modelId, boolean posCovered, String fingerprint) throws Exception {

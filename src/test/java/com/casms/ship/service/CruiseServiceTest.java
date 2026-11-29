@@ -83,6 +83,7 @@ class CruiseServiceTest {
     @Mock private CruisePackageService cruisePackageService;
     @Mock private CruiseMainflowService mainflow;
     @Mock private ShipClassificationExpiryService shipClassificationExpiry;
+    @Mock private com.casms.servicepackage.service.ServiceScheduleManagementService serviceSchedules;
     @Mock private JdbcTemplate jdbc;
 
     @InjectMocks private CruiseService cruiseService;
@@ -126,6 +127,32 @@ class CruiseServiceTest {
         testCruise.setDeparturePort(depPort);
         testCruise.setReturnPort(retPort);
         testCruise.setStatus(CruiseStatus.DRAFT);
+    }
+
+    @Test
+    void shiftingDepartureMovesDisembarkationAndInvalidatesOldRevision() {
+        Instant oldDeparture = Instant.parse("2027-01-01T00:00:00Z");
+        Instant arrival = oldDeparture.plus(2, ChronoUnit.DAYS);
+        Itinerary itinerary = new Itinerary();
+        itinerary.setItineraryId(UUID.randomUUID());
+        CruiseStop stop = new CruiseStop();
+        stop.setPlannedArrival(arrival);
+        stop.setPlannedDeparture(arrival.plus(4, ChronoUnit.HOURS));
+        stop.setAllAboardTime(arrival.plus(3, ChronoUnit.HOURS));
+        stop.setDisembarkationStartsAt(arrival.plus(2, ChronoUnit.HOURS));
+        stop.setDisembarkationMinutes(60);
+        stop.setDisembarkationPlannedArrival(arrival);
+        stop.setDisembarkationRevision(7);
+        when(itineraryRepository.findByCruiseCruiseId(cruiseId)).thenReturn(Optional.of(itinerary));
+        when(cruiseStopRepository.findByItineraryItineraryIdOrderByStopOrderAsc(itinerary.getItineraryId()))
+                .thenReturn(List.of(stop));
+
+        cruiseService.shiftScheduleAndPrograms(testCruise, oldDeparture, oldDeparture.plus(1, ChronoUnit.DAYS));
+
+        assertEquals(arrival.plus(26, ChronoUnit.HOURS), stop.validDisembarkationStart());
+        assertEquals(arrival.plus(27, ChronoUnit.HOURS), stop.getAllAboardTime());
+        assertEquals(8, stop.getDisembarkationRevision());
+        verify(cruiseStopRepository).save(stop);
     }
 
     @Test

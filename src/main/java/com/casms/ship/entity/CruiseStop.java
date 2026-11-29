@@ -91,7 +91,8 @@ public class CruiseStop {
     public Instant validDisembarkationStart() {
         return disembarkationStartsAt != null && plannedArrival != null && plannedDeparture != null
                 && plannedArrival.equals(disembarkationPlannedArrival)
-                && disembarkationMinutes != null
+                && disembarkationMinutes != null && disembarkationMinutes > 0
+                && !disembarkationStartsAt.isBefore(plannedArrival)
                 && !disembarkationStartsAt.plusSeconds(disembarkationMinutes * 60L).isAfter(plannedDeparture)
                 ? disembarkationStartsAt : null;
     }

@@ -152,7 +152,7 @@ public class ItineraryProgramPolicy {
         Instant deadline = instant(stop.get("all_aboard_time"));
         if (deadline == null || departure != null && deadline.isAfter(departure)) deadline = departure;
         Instant arrival = instant(stop.get("planned_arrival"));
-        Instant disembarkation = validDisembarkationStart(stop);
+        Instant disembarkation = requireFinalPortTourWindow(stop, cruise);
         if (disembarkation != null && end != null && end.isAfter(disembarkation)) {
             throw new BusinessException("EXCURSION_DISEMBARKATION_OVERLAP",
                     "Tour bờ phải kết thúc trước hoặc đúng giờ bắt đầu trả khách.");
@@ -164,12 +164,29 @@ public class ItineraryProgramPolicy {
         requireWindow(start, end, instant(cruise.get("departure_datetime")), instant(cruise.get("return_datetime")), "EXCURSION_OUTSIDE_CRUISE");
     }
 
+    public Instant requireFinalPortTourWindow(Map<String,Object> stop, Map<String,Object> cruise) {
+        Instant arrival=instant(stop.get("planned_arrival")), departure=instant(stop.get("planned_departure"));
+        Instant disembarkation = validDisembarkationStart(stop);
+        boolean finalPort = departure != null && Objects.equals(departure, instant(cruise.get("return_datetime")));
+        if (!finalPort && stop.get("cruise_stop_id") != null && cruise.get("cruise_id") != null)
+            finalPort = Boolean.TRUE.equals(jdbc.queryForObject("""
+                    SELECT EXISTS(SELECT 1 FROM "CruiseStop" s JOIN "Itinerary" i USING(itinerary_id)
+                    JOIN "Cruise" c USING(cruise_id) WHERE s.cruise_stop_id=? AND c.cruise_id=? AND s.port_id=c.return_port_id
+                    AND NOT EXISTS(SELECT 1 FROM "CruiseStop" later WHERE later.itinerary_id=s.itinerary_id AND later.stop_order>s.stop_order))
+                    """, Boolean.class, stop.get("cruise_stop_id"), cruise.get("cruise_id")));
+        if (finalPort && disembarkation == null)
+            throw new BusinessException("DISEMBARKATION_PLAN_REQUIRED", "Cần nhập giờ trả khách trước khi thêm tour.");
+        ActivityTimingPolicy.requireShoreExcursionBeforeDisembarkation(arrival, disembarkation);
+        return disembarkation;
+    }
+
     static Instant validDisembarkationStart(Map<String, Object> stop) {
         Instant disembarkation = instant(stop.get("disembarkation_starts_at"));
         Instant departure = instant(stop.get("planned_departure"));
-        return disembarkation != null
+        return disembarkation != null && instant(stop.get("planned_arrival")) != null
                 && Objects.equals(instant(stop.get("planned_arrival")), instant(stop.get("disembarkation_planned_arrival")))
-                && stop.get("disembarkation_minutes") instanceof Number minutes
+                && stop.get("disembarkation_minutes") instanceof Number minutes && minutes.longValue() > 0
+                && !disembarkation.isBefore(instant(stop.get("planned_arrival")))
                 && departure != null && !disembarkation.plusSeconds(minutes.longValue() * 60).isAfter(departure)
                 ? disembarkation : null;
     }

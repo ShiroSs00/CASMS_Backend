@@ -179,7 +179,7 @@ public class CruisePreparationService {
         return jdbc.query("""
                 SELECT c.cruise_id,c.cruise_code,c.cruise_name,c.operating_budget_vnd,
                        r.status,r.revision,r.reason,COALESCE(NULLIF(e.full_name,''),u.username) AS submitter_name,
-                       r.status='SUBMITTED' AND c.status='DRAFT' AND r.submitted_by<>? AS can_review
+                       false AS can_review
                 FROM "CruiseOperatingBudgetReview" r JOIN "Cruise" c USING(cruise_id)
                 LEFT JOIN "User" u ON u.user_id=r.submitted_by
                 LEFT JOIN "Employee" e ON e.user_id=r.submitted_by
@@ -190,7 +190,7 @@ public class CruisePreparationService {
                         rs.getBigDecimal("operating_budget_vnd") == null ? null
                                 : rs.getBigDecimal("operating_budget_vnd").toPlainString(),
                         rs.getString("status"), rs.getLong("revision"), rs.getString("reason"),
-                        rs.getString("submitter_name"), rs.getBoolean("can_review")), actor.getUserId());
+                        rs.getString("submitter_name"), rs.getBoolean("can_review")));
     }
 
     private BudgetReview budgetReview(UUID cruiseId) {
@@ -204,7 +204,13 @@ public class CruisePreparationService {
 
     private boolean canEditOperatingBudget(Cruise cruise, CasmsPrincipal actor, BudgetReview review) {
         return submissionScope(cruise, actor) && "DRAFT".equals(cruise.getStatus().name())
-                && Set.of("DRAFT", "REJECTED").contains(review.status());
+                && Set.of("DRAFT", "WITHDRAWN", "REVISION_REQUESTED").contains(review.status());
+    }
+
+    private BudgetReview planReview(UUID cruiseId) {
+        return jdbc.query("SELECT revision,status,submitted_by,reason FROM \"CruisePlanReview\" WHERE cruise_id=?",
+                (rs, i) -> new BudgetReview(rs.getLong(1), rs.getString(2), rs.getObject(3, UUID.class), rs.getString(4)), cruiseId)
+                .stream().findFirst().orElse(new BudgetReview(0L, "DRAFT", null, null));
     }
 
     private OperatingBudget budgetView(Cruise cruise, CasmsPrincipal actor, BudgetReview review) {
@@ -218,18 +224,18 @@ public class CruisePreparationService {
         Cruise cruise = cruiseRepository.findById(cruiseId)
                 .orElseThrow(() -> new ResourceNotFoundException("Cruise", cruiseId));
         var review = budgetReview(cruiseId);
-        if (!submissionScope(cruise, actor) && !(permitted(actor, false) && review.revision() > 0)) {
+        if (!submissionScope(cruise, actor) && !(permitted(actor, false) && (review.revision() > 0 || planReview(cruiseId).revision() > 0))) {
             throw new BusinessException(HttpStatus.FORBIDDEN, "PREPARATION_SCOPE_FORBIDDEN",
                     "Ngân sách chỉ hiển thị cho người phụ trách tour.");
         }
-        return budgetView(cruise, actor, review);
+        return budgetView(cruise, actor, planReview(cruiseId));
     }
 
     @Transactional
     public OperatingBudget saveOperatingBudget(
             UUID cruiseId, Long expectedRevision, BigDecimal amount, CasmsPrincipal actor) {
         Cruise cruise = lockedCruise(cruiseId);
-        var review = budgetReview(cruiseId);
+        var review = planReview(cruiseId);
         if (!canEditOperatingBudget(cruise, actor, review)) {
             throw new BusinessException(HttpStatus.FORBIDDEN, "PREPARATION_BUDGET_EDIT_FORBIDDEN",
                     "Người phụ trách chỉ có thể cập nhật ngân sách khi đang chuẩn bị tour.");
@@ -248,8 +254,8 @@ public class CruisePreparationService {
         cruiseRepository.saveAndFlush(cruise);
         var view = budgetView(cruise, actor, review);
         var snapshot = new LinkedHashMap<String, Object>();
-        snapshot.put("previousAmountVnd", beforeAmount);
-        snapshot.put("amountVnd", amount);
+        snapshot.put("previousAmountVnd", beforeAmount == null ? null : beforeAmount.toPlainString());
+        snapshot.put("amountVnd", amount.toPlainString());
         snapshot.put("status", view.status());
         event(cruise, BUDGET_SECTION, cruise.getRevision(), "BUDGET_SAVE", actor.getUserId(), null,
                 snapshot, review.status(), beforeRevision);
@@ -259,54 +265,18 @@ public class CruisePreparationService {
     @Transactional
     public OperatingBudget submitOperatingBudget(
             UUID cruiseId, long expectedRevision, long expectedReviewRevision, UUID actorId) {
-        var actor = requireActor(actorId, true);
-        var cruise = lockedCruise(cruiseId);
-        var before = budgetReview(cruiseId);
-        if (!canEditOperatingBudget(cruise, actor, before))
-            throw new BusinessException(HttpStatus.FORBIDDEN, "PREPARATION_BUDGET_EDIT_FORBIDDEN",
-                    "Chỉ người phụ trách có thể nộp ngân sách đang soạn hoặc bị từ chối.");
-        if (!Objects.equals(cruise.getRevision(), expectedRevision) || before.revision() != expectedReviewRevision)
-            throw new BusinessException(HttpStatus.CONFLICT, "STALE_REVISION", "Ngân sách đã thay đổi.");
-        if (cruise.getOperatingBudgetVnd() == null)
-            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "PREPARATION_BUDGET_REQUIRED",
-                    "Lưu ngân sách trước khi nộp.");
-        var after = new BudgetReview(before.revision() + 1, "SUBMITTED", actorId, null);
-        saveBudgetReview(cruise, before, after, "BUDGET_SUBMIT", actorId);
-        return budgetView(cruise, actor, after);
+        throw independentBudgetRetired();
     }
 
     @Transactional
     public OperatingBudget reviewOperatingBudget(UUID cruiseId, long expectedReviewRevision,
             BudgetDecision decision, String reason, UUID actorId) {
-        var actor = requireActor(actorId, false);
-        var cruise = lockedCruise(cruiseId);
-        var before = budgetReview(cruiseId);
-        if (before.revision() != expectedReviewRevision)
-            throw new BusinessException(HttpStatus.CONFLICT, "STALE_REVISION", "Ngân sách đã thay đổi.");
-        if (!"SUBMITTED".equals(before.status()) || !"DRAFT".equals(cruise.getStatus().name()))
-            throw new BusinessException(HttpStatus.CONFLICT, "PREPARATION_BUDGET_NOT_SUBMITTED",
-                    "Chỉ duyệt ngân sách đang chờ xem xét.");
-        if (actorId.equals(before.submittedBy()))
-            throw new BusinessException(HttpStatus.FORBIDDEN, "SELF_APPROVAL_FORBIDDEN",
-                    "Người nộp không được tự duyệt ngân sách.");
-        if (decision == null || decision == BudgetDecision.REJECT && (reason == null || reason.isBlank()))
-            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "PREPARATION_BUDGET_REASON_REQUIRED",
-                    "Chọn quyết định và nhập lý do khi từ chối ngân sách.");
-        var after = new BudgetReview(before.revision() + 1,
-                decision == BudgetDecision.APPROVE ? "APPROVED" : "REJECTED", before.submittedBy(), reason);
-        saveBudgetReview(cruise, before, after, "BUDGET_" + decision.name(), actorId);
-        return budgetView(cruise, actor, after);
+        throw independentBudgetRetired();
     }
 
-    private void saveBudgetReview(Cruise cruise, BudgetReview before, BudgetReview after, String action, UUID actorId) {
-        jdbc.update("""
-                INSERT INTO "CruiseOperatingBudgetReview"(cruise_id,revision,status,submitted_by,reason)
-                VALUES(?,?,?,?,?) ON CONFLICT (cruise_id) DO UPDATE SET revision=excluded.revision,
-                    status=excluded.status,submitted_by=excluded.submitted_by,reason=excluded.reason
-                """, cruise.getCruiseId(), after.revision(), after.status(), after.submittedBy(), after.reason());
-        event(cruise, BUDGET_SECTION, after.revision(), action, actorId, after.reason(),
-                Map.of("amountVnd", cruise.getOperatingBudgetVnd(), "status", after.status()),
-                before.status(), before.revision());
+    private BusinessException independentBudgetRetired() {
+        return new BusinessException(HttpStatus.GONE, "OPERATING_BUDGET_REVIEW_RETIRED",
+                "Ngân sách được gửi và xét duyệt cùng hồ sơ chuyến.");
     }
 
     @Transactional(readOnly = true)

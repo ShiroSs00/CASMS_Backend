@@ -1,5 +1,7 @@
 package com.casms.activity.service;
 
+import com.casms.common.exception.BusinessException;
+
 import com.casms.activity.dto.request.ShoreExcursionRequest;
 import com.casms.activity.dto.response.ShoreExcursionResponse;
 import com.casms.activity.entity.ShoreExcursion;
@@ -365,9 +367,15 @@ public class ShoreExcursionService {
         return destination;
     }
 
-    private static void requireActivitySlot(ShoreExcursion excursion) {
+    private void requireActivitySlot(ShoreExcursion excursion) {
         CruiseStop call = excursion.getCruiseStop();
         Instant disembarkation = call.validDisembarkationStart();
+        var parent = call.getItinerary() == null ? null : call.getItinerary().getCruise();
+        boolean finalPort = parent != null && cruiseStopRepository.findFirstByItineraryCruiseCruiseIdOrderByStopOrderDesc(parent.getCruiseId())
+                .filter(last -> java.util.Objects.equals(last.getCruiseStopId(), call.getCruiseStopId()))
+                .filter(last -> parent.getReturnPort() != null && java.util.Objects.equals(last.getPort().getPortId(), parent.getReturnPort().getPortId())).isPresent();
+        if (finalPort && disembarkation == null)
+            throw new BusinessException("DISEMBARKATION_PLAN_REQUIRED", "Cần nhập giờ trả khách trước khi thêm tour.");
         com.casms.ship.service.ActivityTimingPolicy.requireShoreExcursionBeforeDisembarkation(
                 call.getPlannedArrival(), disembarkation);
         Instant cutoff = call.getAllAboardTime() != null ? call.getAllAboardTime() : call.getPlannedDeparture();

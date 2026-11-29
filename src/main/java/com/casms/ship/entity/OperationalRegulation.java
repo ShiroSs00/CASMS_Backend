@@ -24,6 +24,13 @@ public class OperationalRegulation {
     @Column(name = "regulation_id")
     private UUID regulationId;
 
+    @Column(name = "owning_cruise_id")
+    private UUID owningCruiseId;
+
+    @Version
+    @Column(name = "revision", nullable = false)
+    private Long revision = 0L;
+
     @Column(name = "regulation_code", nullable = false, unique = true, length = 30)
     private String regulationCode;
 

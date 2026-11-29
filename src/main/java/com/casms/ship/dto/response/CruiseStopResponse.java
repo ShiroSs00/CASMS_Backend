@@ -17,6 +17,9 @@ public class CruiseStopResponse {
 
     @Schema(description = "ID điểm dừng", example = "3fa85f64-5717-4562-b3fc-2c963f66afa6")
     private UUID cruiseStopId;
+    private Boolean isDisembarkation;
+    private Instant disembarkationStartsAt;
+    private Instant disembarkationEndsAt;
 
     @Schema(description = "ID lịch trình", example = "3fa85f64-5717-4562-b3fc-2c963f66afa6")
     private UUID itineraryId;

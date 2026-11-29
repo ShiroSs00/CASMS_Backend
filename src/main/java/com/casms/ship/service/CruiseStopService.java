@@ -206,6 +206,7 @@ public class CruiseStopService {
         stop.setDestination(dest);
         stop.setStopOrder(request.getStopOrder());
         stop.setPlannedArrival(request.getPlannedArrival());
+            if (stop.getDisembarkationStartsAt() != null) stop.setDisembarkationPlannedArrival(request.getPlannedArrival());
         stop.setPlannedDeparture(request.getPlannedDeparture());
         stop.setCallType(request.getCallType());
         stop.setArrivalMethod(request.getArrivalMethod());
@@ -381,6 +382,7 @@ public class CruiseStopService {
 
         if (request.getPlannedArrival() != null) {
             stop.setPlannedArrival(request.getPlannedArrival());
+            if (stop.getDisembarkationStartsAt() != null) stop.setDisembarkationPlannedArrival(request.getPlannedArrival());
         }
         if (request.getPlannedDeparture() != null) {
             stop.setPlannedDeparture(request.getPlannedDeparture());
@@ -626,6 +628,7 @@ public class CruiseStopService {
                 stop, plannedArrival, stop.getPlannedDeparture(), stop.getAllAboardTime());
 
         stop.setPlannedArrival(plannedArrival);
+        if (stop.getDisembarkationStartsAt() != null) stop.setDisembarkationPlannedArrival(plannedArrival);
         stop = cruiseStopRepository.save(stop);
         markItineraryContentModified(itinerary);
         return mapToResponse(stop);
@@ -711,13 +714,25 @@ public class CruiseStopService {
 
     private void validateExcursionsUnderStop(
             CruiseStop stop, Instant arrival, Instant departure, Instant allAboard) {
-        if (shoreExcursionRepository == null || stop == null || stop.getCruiseStopId() == null) {
-            return;
-        }
+        if (stop == null) return;
+        Instant starts = stop.getDisembarkationStartsAt();
+        if (starts != null && (arrival == null || departure == null || starts.isBefore(arrival)
+                || stop.getDisembarkationMinutes() == null || stop.getDisembarkationMinutes() <= 0
+                || starts.plusSeconds(stop.getDisembarkationMinutes() * 60L).isAfter(departure)))
+            throw new BusinessException(HttpStatus.CONFLICT, "DISEMBARKATION_OUTSIDE_WINDOW",
+                    "Thay đổi giờ cảng làm kế hoạch trả khách không còn hợp lệ.");
+        if (shoreExcursionRepository == null || stop.getCruiseStopId() == null) return;
         Instant effectiveDeadline = allAboard != null ? allAboard : departure;
         List<ShoreExcursion> excursions =
                 shoreExcursionRepository.findByCruiseStop_CruiseStopId(stop.getCruiseStopId());
         for (ShoreExcursion exc : excursions) {
+            if (exc.getStatus() != null && "CANCELLED".equals(exc.getStatus().name())) continue;
+            if (starts != null) {
+                ActivityTimingPolicy.requireShoreExcursionBeforeDisembarkation(arrival, starts);
+                if (exc.getPlannedReturnTime() != null && exc.getPlannedReturnTime().isAfter(starts))
+                    throw new BusinessException(HttpStatus.CONFLICT, "EXCURSION_DISEMBARKATION_OVERLAP",
+                            "Tour trên bờ xung đột với giờ trả khách. Giữ nguyên dữ liệu và điều chỉnh phương án.");
+            }
             if (exc.getStartTime() != null
                     && arrival != null
                     && exc.getStartTime().isBefore(arrival)) {
@@ -763,6 +778,13 @@ public class CruiseStopService {
     private CruiseStopResponse mapToResponse(CruiseStop stop) {
         CruiseStopResponse res = new CruiseStopResponse();
         res.setCruiseStopId(stop.getCruiseStopId());
+        var cruise = stop.getItinerary().getCruise();
+        var finalCall = cruise == null ? null : cruiseStopRepository.findFirstByItineraryCruiseCruiseIdOrderByStopOrderDesc(cruise.getCruiseId()).orElse(null);
+        res.setIsDisembarkation(finalCall != null && java.util.Objects.equals(finalCall.getCruiseStopId(),stop.getCruiseStopId())
+                && cruise.getReturnPort() != null && java.util.Objects.equals(stop.getPort().getPortId(),cruise.getReturnPort().getPortId()));
+        res.setDisembarkationStartsAt(stop.validDisembarkationStart());
+        res.setDisembarkationEndsAt(stop.validDisembarkationStart() == null ? null
+                : stop.validDisembarkationStart().plusSeconds(stop.getDisembarkationMinutes() * 60L));
         res.setItineraryId(stop.getItinerary().getItineraryId());
         res.setArrivalItineraryDayId(stop.getArrivalItineraryDay().getItineraryDayId());
         res.setDepartureItineraryDayId(stop.getDepartureItineraryDay().getItineraryDayId());

@@ -207,6 +207,15 @@ public class CruisePlanOperationsAccess implements WebMvcConfigurer, HandlerInte
                 || pattern.endsWith("/preparation/operating-budget/review"))) {
             return true; // Budget review scope is based on its independent submission.
         }
+        // These preparation tasks precede dossier submission. Keep their scope separate from
+        // plan approval and commercial actions, which still require a received dossier below.
+        boolean privateRegulation = pattern.startsWith("/cruise/{cruiseId}/regulations/private")
+                || pattern.startsWith("/cruises/{cruiseId}/regulations/private");
+        boolean disembarkationPlan = pattern.equals("/cruise/{cruiseId}/disembarkation");
+        if (ops && (privateRegulation || disembarkationPlan) && Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS(SELECT 1 FROM "Cruise" WHERE cruise_id=? AND status='DRAFT'
+                    AND preparation_coordinator_id IS NOT NULL)
+                """, Boolean.class, cruiseId))) return true;
         boolean saleTerms = pattern.equals("/cruise-plans/{cruiseId}/commercial-terms/sale")
                 || pattern.equals("/cruise-plans/{cruiseId}/commercial-terms/sale/history");
         boolean saleHistory = pattern.equals("/cruise-plans/{cruiseId}/commercial-terms/sale/history");

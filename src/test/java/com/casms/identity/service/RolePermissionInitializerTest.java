@@ -51,7 +51,8 @@ class RolePermissionInitializerTest {
         assertTrue(adminPerms.contains(Permission.SHIP_CREATE));
         assertTrue(adminPerms.contains(Permission.SHIP_READ));
         assertTrue(adminPerms.contains(Permission.SHIP_UPDATE));
-        assertTrue(adminPerms.contains(Permission.BLE_ANCHOR_UPDATE));
+        assertTrue(adminPerms.contains(Permission.BLE_ANCHOR_READ));
+        assertFalse(adminPerms.contains(Permission.BLE_ANCHOR_UPDATE));
         assertFalse(adminPerms.contains(Permission.CRUISE_CREATE));
         assertFalse(adminPerms.contains(Permission.ITINERARY_CREATE));
         assertFalse(adminPerms.contains(Permission.ITINERARY_CHANGE_READ));
@@ -136,6 +137,8 @@ class RolePermissionInitializerTest {
         // Positive checks
         assertTrue(perms.contains(Permission.SHIP_READ));
         assertTrue(perms.contains(Permission.SHIP_MODEL_DELETE));
+        assertTrue(perms.contains(Permission.BLE_ANCHOR_UPDATE));
+        assertTrue(perms.contains(Permission.BLE_ANCHOR_INSTALL));
         assertTrue(
                 perms.contains(Permission.SHIP_READINESS), "Ship Manager must have SHIP_READINESS");
         assertTrue(
@@ -164,7 +167,7 @@ class RolePermissionInitializerTest {
     }
 
     @Test
-    void onboardStaff_hasSalesAndServicePermissions_noCatalogOrActivityMutations() {
+    void onboardStaff_hasAssignedServiceAndAttendancePermissions_noCatalogOrFinanceMutations() {
         Set<Permission> perms = rolePermissionsMap.get(Role.ONBOARD_STAFF);
         assertNotNull(perms);
         assertTrue(perms.contains(Permission.POS_ACCESS));
@@ -175,15 +178,18 @@ class RolePermissionInitializerTest {
 
         // Positive checks: Service execution, POS sales, Attendance, Read activities & excursions
         assertTrue(perms.contains(Permission.SERVICE_READ));
-        assertFalse(perms.contains(Permission.SERVICE_REQUEST_READ));
-        assertFalse(perms.contains(Permission.SERVICE_REQUEST_EXECUTE));
+        // RG-10 grants entry-point authority; ServiceRequestService enforces assignment scope.
+        assertTrue(perms.contains(Permission.SERVICE_REQUEST_READ));
+        assertTrue(perms.contains(Permission.SERVICE_REQUEST_EXECUTE));
+        assertFalse(perms.contains(Permission.SERVICE_REQUEST_ASSIGN));
         assertFalse(perms.contains(Permission.PRODUCT_SALE));
         assertFalse(perms.contains(Permission.PAYMENT_PROCESS));
         assertTrue(perms.contains(Permission.ACTIVITY_READ));
-        assertFalse(perms.contains(Permission.ACTIVITY_ATTENDANCE));
+        assertTrue(perms.contains(Permission.ACTIVITY_ATTENDANCE));
+        assertTrue(perms.contains(Permission.PARTICIPATION_ATTENDANCE));
         assertTrue(perms.contains(Permission.EXCURSION_READ));
         assertTrue(perms.contains(Permission.TOUR_GROUP_READ));
-        assertFalse(perms.contains(Permission.TOUR_GROUP_PASSENGER_ATTENDANCE));
+        assertTrue(perms.contains(Permission.TOUR_GROUP_PASSENGER_ATTENDANCE));
 
         // Negative checks: Onboard staff must NOT modify catalog or activities
         assertFalse(perms.contains(Permission.ACTIVITY_CREATE));
@@ -264,12 +270,12 @@ class RolePermissionInitializerTest {
     }
 
     @Test
-    void shipManager_canReadManifest_butBookingAgentAndPassengerCannot() {
+    void shipManagerAndBookingAgent_canReadManifest_butPassengerCannot() {
         assertTrue(
                 rolePermissionsMap
                         .get(Role.SHIP_MANAGER)
                         .contains(Permission.CRUISE_MANIFEST_READ));
-        assertFalse(
+        assertTrue(
                 rolePermissionsMap
                         .get(Role.BOOKING_AGENT)
                         .contains(Permission.CRUISE_MANIFEST_READ));
