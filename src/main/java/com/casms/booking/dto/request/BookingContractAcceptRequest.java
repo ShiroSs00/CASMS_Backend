@@ -7,6 +7,9 @@ import lombok.Setter;
 
 import java.time.Instant;
 import java.util.UUID;
+import jakarta.validation.constraints.Null;
+import jakarta.validation.constraints.PastOrPresent;
+import jakarta.validation.constraints.Size;
 
 @Getter
 @Setter
@@ -15,7 +18,7 @@ public class BookingContractAcceptRequest {
     @Schema(
             description = "Mã tài liệu / số hiệu hồ sơ bản cứng đã ký (bắt buộc với nhân viên quầy; khách hàng xác nhận hợp đồng điện tử có thể để trống)",
             example = "DOC-CTR-BK0001-20261023")
-    @jakarta.validation.constraints.Size(max = 255)
+    @Size(max = 255)
     private String documentReference;
 
     @Schema(
@@ -26,10 +29,10 @@ public class BookingContractAcceptRequest {
     private UUID acceptedByBookingPassengerId;
 
     @Schema(description = "Thời điểm ký kết thực tế (nếu không truyền, lấy thời điểm hiện tại)")
-    @jakarta.validation.constraints.PastOrPresent
+    @PastOrPresent
     private Instant acceptedAt;
 
     @Schema(description = "Không tiếp nhận nội dung hoặc ghi chú hợp đồng; trường này phải để null")
-    @jakarta.validation.constraints.Null(message = "Contract notes and contents must not be stored; provide references only")
+    @Null(message = "Contract notes and contents must not be stored; provide references only")
     private String notes;
 }

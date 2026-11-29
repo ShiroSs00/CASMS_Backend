@@ -14,6 +14,10 @@ import org.junit.jupiter.api.Test;
 
 import java.util.Optional;
 import java.util.UUID;
+import com.casms.audit.AuditRepository;
+import com.casms.notification.repository.NotificationRepository;
+import com.casms.notification.service.StaffAssignmentEmailService;
+import org.junit.jupiter.api.Assertions;
 
 class BaselineCruiseScopeTest {
     @Test
@@ -25,9 +29,9 @@ class BaselineCruiseScopeTest {
         CruiseStaffService service =
                 new CruiseStaffService(
                         assignments, cruises, users, preparation,
-                        mock(com.casms.notification.service.StaffAssignmentEmailService.class),
-                        mock(com.casms.notification.repository.NotificationRepository.class),
-                        mock(com.casms.audit.AuditRepository.class));
+                        mock(StaffAssignmentEmailService.class),
+                        mock(NotificationRepository.class),
+                        mock(AuditRepository.class));
         UUID cruiseA = UUID.randomUUID(), cruiseB = UUID.randomUUID(), user = UUID.randomUUID();
         Cruise original = new Cruise();
         original.setCruiseId(cruiseA);
@@ -53,7 +57,7 @@ class BaselineCruiseScopeTest {
         verify(assignments, never())
                 .findFirstByCruise_CruiseIdAndUser_UserIdOrderByAssignedAtDesc(cruiseA, user);
         verify(assignments, never()).saveAndFlush(any());
-        org.junit.jupiter.api.Assertions.assertEquals("ACTIVE", assignment.getStatus());
+        Assertions.assertEquals("ACTIVE", assignment.getStatus());
         verify(users).lockForStaffAssignment(user);
         verifyNoMoreInteractions(users);
         verifyNoInteractions(preparation);

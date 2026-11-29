@@ -14,6 +14,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import java.time.Instant;
 import java.util.*;
+import com.fasterxml.jackson.annotation.JsonInclude;
+import java.sql.Timestamp;
 
 /** Grant identity is the immutable purchased-benefit row. Existing Participation/ServiceUsage are the usage ledger. */
 @Service @RequiredArgsConstructor @Transactional(readOnly=true)
@@ -32,7 +34,7 @@ public class CruisePackageEntitlementService {
         return jdbc.queryForList("SELECT booking_passenger_id FROM \"BookingFareSnapshot\" WHERE booking_id=? ORDER BY booking_passenger_id",UUID.class,bookingId)
                 .stream().flatMap(id->repository.purchasedBenefits(id).stream()).map(this::view).toList();
     }
-    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.ALWAYS)
+    @JsonInclude(JsonInclude.Include.ALWAYS)
     public record OperationEntitlement(UUID operationId,EntitlementView entitlement) {}
     public EntitlementView operationGrant(UUID grantId,UUID passengerId) {
         if(grantId==null)return null;
@@ -170,7 +172,7 @@ public class CruisePackageEntitlementService {
         var row=rows.getFirst();
         UUID cruiseId=jdbc.queryForObject("SELECT b.cruise_id FROM \"Booking\" b JOIN \"BookingPassenger\" p USING(booking_id) WHERE p.booking_passenger_id=?",UUID.class,grant.getBookingPassengerId());
         if(!Objects.equals(cruiseId,row.get("cruise_id")))throw business("ENTITLEMENT_RESOURCE_MISMATCH","Lần phục vụ không thuộc chuyến khởi hành đã mua.");
-        Instant start=((java.sql.Timestamp)row.get("starts_at")).toInstant(),end=((java.sql.Timestamp)row.get("ends_at")).toInstant();
+        Instant start=((Timestamp)row.get("starts_at")).toInstant(),end=((Timestamp)row.get("ends_at")).toInstant();
         if(grant.getUsageStartsAt()!=null&&(start.isBefore(grant.getUsageStartsAt())||end.isAfter(grant.getUsageEndsAt())))
             throw business("BENEFIT_USAGE_WINDOW_INVALID","Session nằm ngoài khoảng sử dụng trong snapshot đã mua.");
         if(fulfillment) {

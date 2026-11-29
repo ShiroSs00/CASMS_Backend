@@ -47,6 +47,11 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import com.casms.common.exception.BusinessException;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.time.LocalDate;
+import java.time.format.DateTimeParseException;
+import java.util.stream.StreamSupport;
 
 @Service
 @RequiredArgsConstructor
@@ -86,8 +91,8 @@ public class ShipModelAssetService {
         return preview;
     }
 
-    private static com.fasterxml.jackson.databind.node.ObjectNode manifestForClient(JsonNode manifest) {
-        var preview = (com.fasterxml.jackson.databind.node.ObjectNode) manifest.deepCopy();
+    private static ObjectNode manifestForClient(JsonNode manifest) {
+        var preview = (ObjectNode) manifest.deepCopy();
         preview.remove("revision");
         return preview;
     }
@@ -170,7 +175,7 @@ public class ShipModelAssetService {
     private static void requirePinnedDesign(Ship ship, String modelKey, String version) {
         if (ship.getShipType() != null && (!Objects.equals(ship.getDesignModelKey(), modelKey)
                 || !Objects.equals(ship.getDesignAssetVersion(), version))) {
-            throw new com.casms.common.exception.BusinessException(HttpStatus.CONFLICT,
+            throw new BusinessException(HttpStatus.CONFLICT,
                     "SHIP_TYPE_DESIGN_LOCKED", "Không thể thay phiên bản thiết kế của tàu đã tạo.");
         }
     }
@@ -268,14 +273,14 @@ public class ShipModelAssetService {
         String commission = manifest.path("commissionDate").asText("").trim();
         if (!commission.isEmpty()) {
             try {
-                ship.setCommissionDate(java.time.LocalDate.parse(commission));
-            } catch (java.time.format.DateTimeParseException ex) {
+                ship.setCommissionDate(LocalDate.parse(commission));
+            } catch (DateTimeParseException ex) {
                 throw bad("Manifest commissionDate must be an ISO date");
             }
         }
         int maximumDeckNumber =
                 manifest.path("decks").isArray()
-                        ? java.util.stream.StreamSupport.stream(
+                        ? StreamSupport.stream(
                                         manifest.path("decks").spliterator(), false)
                                 .mapToInt(deck -> deck.path("number").asInt(0))
                                 .max()
@@ -294,7 +299,7 @@ public class ShipModelAssetService {
                         && (!Double.isFinite(ship.getBeamMeters()) || ship.getBeamMeters() <= 0))
             throw bad("Ship dimensions, when supplied, must be finite positive values");
         if (ship.getCommissionDate() != null
-                && ship.getCommissionDate().isAfter(java.time.LocalDate.now()))
+                && ship.getCommissionDate().isAfter(LocalDate.now()))
             throw bad("Commission date cannot be in the future");
         ship.setManifestModelId(manifestModelId);
 
@@ -421,7 +426,7 @@ public class ShipModelAssetService {
                                                 HttpStatus.NOT_FOUND,
                                                 "No published model on this ship"));
         ShipModel model = publicModelVersion(shipId, current.getShipModelId());
-        return new com.casms.ship.dto.response.PublicShipModelResponse(
+        return new PublicShipModelResponse(
                 shipId,
                 model.getShipModelId(),
                 manifestForClient(manifest(model)),

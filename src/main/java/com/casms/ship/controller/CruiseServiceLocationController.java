@@ -13,6 +13,7 @@ import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.UUID;
+import java.util.List;
 
 @RestController
 @RequiredArgsConstructor
@@ -26,7 +27,7 @@ public class CruiseServiceLocationController {
 
     @GetMapping("/service-locations/inbox")
     @PreAuthorize("hasRole('SHIP_MANAGER') and hasAuthority('CRUISE_PREPARATION_READ')")
-    public ApiResponse<java.util.List<CruiseServiceLocationService.InboxItem>> inbox(
+    public ApiResponse<List<CruiseServiceLocationService.InboxItem>> inbox(
             @AuthenticationPrincipal CasmsPrincipal actor) {
         return ApiResponse.success(service.inbox(actor.getUserId()));
     }

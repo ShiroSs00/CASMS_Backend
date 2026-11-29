@@ -14,6 +14,7 @@ import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
 import java.util.UUID;
+import jakarta.validation.constraints.PositiveOrZero;
 
 @RestController
 @RequiredArgsConstructor
@@ -24,7 +25,7 @@ public class CruiseWorkHandoffController {
     public record Send(@NotBlank @Size(max = 2000) String request) {}
     public record Reply(@NotNull CruiseWorkHandoffService.Action action, @NotNull Long revision,
                         @Size(max = 2000) String response) {}
-    public record Reopen(@NotNull @jakarta.validation.constraints.PositiveOrZero Long expectedRevision,
+    public record Reopen(@NotNull @PositiveOrZero Long expectedRevision,
                          @NotBlank @Size(max = 2000) String reason) {}
 
     @PostMapping("/{cruiseId}/ASM/reopen")

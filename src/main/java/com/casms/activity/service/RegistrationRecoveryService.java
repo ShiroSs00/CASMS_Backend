@@ -15,6 +15,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.security.access.AccessDeniedException;
 
 @Service
 @RequiredArgsConstructor
@@ -58,7 +59,7 @@ public class RegistrationRecoveryService {
         Registration registration = activities.getRegistration(record.id(), actor.getUserId(), actor.isStaff());
         Kind kind = registration.getShoreExcursion() == null ? Kind.ACTIVITY : Kind.EXCURSION;
         if (!actor.hasAuthority(kind.permission))
-            throw new org.springframework.security.access.AccessDeniedException("Registration permission is required");
+            throw new AccessDeniedException("Registration permission is required");
         return registration;
     }
 

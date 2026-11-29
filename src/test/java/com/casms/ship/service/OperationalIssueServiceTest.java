@@ -15,6 +15,11 @@ import org.mockito.*;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.util.*;
+import com.casms.common.exception.BusinessException;
+import com.casms.identity.entity.User;
+import com.casms.identity.enums.Role;
+import com.casms.identity.enums.UserStatus;
+import com.casms.ship.dto.request.OperationalIssueAssignRequest;
 
 @ExtendWith(MockitoExtension.class)
 class OperationalIssueServiceTest {
@@ -98,21 +103,21 @@ class OperationalIssueServiceTest {
         OperationalIssue issue = new OperationalIssue();
         issue.setStatus(OperationalIssueStatus.OPEN);
 
-        com.casms.identity.entity.User passengerUser = new com.casms.identity.entity.User();
+        User passengerUser = new User();
         passengerUser.setUserId(handlerId);
-        passengerUser.setStatus(com.casms.identity.enums.UserStatus.ACTIVE);
-        passengerUser.addRole(com.casms.identity.enums.Role.PASSENGER);
+        passengerUser.setStatus(UserStatus.ACTIVE);
+        passengerUser.addRole(Role.PASSENGER);
 
         when(issueRepository.findById(issueId)).thenReturn(Optional.of(issue));
         when(userRepository.findById(handlerId)).thenReturn(Optional.of(passengerUser));
 
-        com.casms.ship.dto.request.OperationalIssueAssignRequest req =
-                new com.casms.ship.dto.request.OperationalIssueAssignRequest();
+        OperationalIssueAssignRequest req =
+                new OperationalIssueAssignRequest();
         req.setAssignedToId(handlerId);
 
-        com.casms.common.exception.BusinessException ex =
+        BusinessException ex =
                 assertThrows(
-                        com.casms.common.exception.BusinessException.class,
+                        BusinessException.class,
                         () -> service.assignHandler(issueId, req));
         assertEquals("HANDLER_NOT_ELIGIBLE", ex.getCode());
     }
@@ -124,20 +129,20 @@ class OperationalIssueServiceTest {
         OperationalIssue issue = new OperationalIssue();
         issue.setStatus(OperationalIssueStatus.OPEN);
 
-        com.casms.identity.entity.User inactiveUser = new com.casms.identity.entity.User();
+        User inactiveUser = new User();
         inactiveUser.setUserId(handlerId);
-        inactiveUser.setStatus(com.casms.identity.enums.UserStatus.DISABLED);
+        inactiveUser.setStatus(UserStatus.DISABLED);
 
         when(issueRepository.findById(issueId)).thenReturn(Optional.of(issue));
         when(userRepository.findById(handlerId)).thenReturn(Optional.of(inactiveUser));
 
-        com.casms.ship.dto.request.OperationalIssueAssignRequest req =
-                new com.casms.ship.dto.request.OperationalIssueAssignRequest();
+        OperationalIssueAssignRequest req =
+                new OperationalIssueAssignRequest();
         req.setAssignedToId(handlerId);
 
-        com.casms.common.exception.BusinessException ex =
+        BusinessException ex =
                 assertThrows(
-                        com.casms.common.exception.BusinessException.class,
+                        BusinessException.class,
                         () -> service.assignHandler(issueId, req));
         assertEquals("HANDLER_NOT_ACTIVE", ex.getCode());
     }
@@ -149,17 +154,17 @@ class OperationalIssueServiceTest {
         OperationalIssue issue = new OperationalIssue();
         issue.setStatus(OperationalIssueStatus.OPEN);
 
-        com.casms.identity.entity.User opsUser = new com.casms.identity.entity.User();
+        User opsUser = new User();
         opsUser.setUserId(handlerId);
-        opsUser.setStatus(com.casms.identity.enums.UserStatus.ACTIVE);
-        opsUser.addRole(com.casms.identity.enums.Role.OPERATIONS_MANAGER);
+        opsUser.setStatus(UserStatus.ACTIVE);
+        opsUser.addRole(Role.OPERATIONS_MANAGER);
 
         when(issueRepository.findById(issueId)).thenReturn(Optional.of(issue));
         when(userRepository.findById(handlerId)).thenReturn(Optional.of(opsUser));
         when(issueRepository.save(any(OperationalIssue.class))).thenAnswer(i -> i.getArgument(0));
 
-        com.casms.ship.dto.request.OperationalIssueAssignRequest req =
-                new com.casms.ship.dto.request.OperationalIssueAssignRequest();
+        OperationalIssueAssignRequest req =
+                new OperationalIssueAssignRequest();
         req.setAssignedToId(handlerId);
 
         var res = service.assignHandler(issueId, req);

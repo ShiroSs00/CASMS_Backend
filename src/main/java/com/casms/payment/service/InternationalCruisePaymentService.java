@@ -889,7 +889,7 @@ public class InternationalCruisePaymentService {
 
     private void assertPaymentReadAccess(Payment payment, CasmsPrincipal principal) {
         if (principal == null) {
-            throw new org.springframework.security.access.AccessDeniedException(
+            throw new AccessDeniedException(
                     "Authentication is required to access payment details");
         }
         if (payment.getOnboardAccount() != null) {
@@ -905,7 +905,7 @@ public class InternationalCruisePaymentService {
                 && principal.getUserId().equals(payment.getBooking().getBookedByUser().getUserId())) {
             return;
         }
-        throw new org.springframework.security.access.AccessDeniedException(
+        throw new AccessDeniedException(
                 "You do not have permission to access this payment");
     }
 

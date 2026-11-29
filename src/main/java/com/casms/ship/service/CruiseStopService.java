@@ -41,6 +41,10 @@ import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 import java.util.stream.Collectors;
+import com.casms.ship.dto.PortFacts;
+import java.util.ArrayList;
+import java.util.Objects;
+import java.util.Set;
 
 @Slf4j
 @Service
@@ -202,7 +206,7 @@ public class CruiseStopService {
         stop.setArrivalItineraryDay(arrivalDay);
         stop.setDepartureItineraryDay(departureDay);
         stop.setPort(port);
-        stop.setPortFacts(com.casms.ship.dto.PortFacts.capture(port));
+        stop.setPortFacts(PortFacts.capture(port));
         stop.setDestination(dest);
         stop.setStopOrder(request.getStopOrder());
         stop.setPlannedArrival(request.getPlannedArrival());
@@ -327,7 +331,7 @@ public class CruiseStopService {
             // GAP-1 / BE-11.2: country scope on port change
             validatePortCountryScope(port, stop.getItinerary());
             stop.setPort(port);
-            stop.setPortFacts(com.casms.ship.dto.PortFacts.capture(port));
+            stop.setPortFacts(PortFacts.capture(port));
         }
 
         if (request.getDestinationId() != null) {
@@ -780,8 +784,8 @@ public class CruiseStopService {
         res.setCruiseStopId(stop.getCruiseStopId());
         var cruise = stop.getItinerary().getCruise();
         var finalCall = cruise == null ? null : cruiseStopRepository.findFirstByItineraryCruiseCruiseIdOrderByStopOrderDesc(cruise.getCruiseId()).orElse(null);
-        res.setIsDisembarkation(finalCall != null && java.util.Objects.equals(finalCall.getCruiseStopId(),stop.getCruiseStopId())
-                && cruise.getReturnPort() != null && java.util.Objects.equals(stop.getPort().getPortId(),cruise.getReturnPort().getPortId()));
+        res.setIsDisembarkation(finalCall != null && Objects.equals(finalCall.getCruiseStopId(),stop.getCruiseStopId())
+                && cruise.getReturnPort() != null && Objects.equals(stop.getPort().getPortId(),cruise.getReturnPort().getPortId()));
         res.setDisembarkationStartsAt(stop.validDisembarkationStart());
         res.setDisembarkationEndsAt(stop.validDisembarkationStart() == null ? null
                 : stop.validDisembarkationStart().plusSeconds(stop.getDisembarkationMinutes() * 60L));
@@ -896,7 +900,7 @@ public class CruiseStopService {
         // BE-H16: Trạng thái không giả APPROVED khi chưa có bằng chứng / cơ quan thẩm quyền
         if (request.getCoordinationStatus() != null && !request.getCoordinationStatus().isBlank()) {
             String targetStatus = request.getCoordinationStatus().trim().toUpperCase();
-            if (java.util.Set.of("APPROVED", "OFFICIALLY_APPROVED", "CONFIRMED_BY_AUTHORITY")
+            if (Set.of("APPROVED", "OFFICIALLY_APPROVED", "CONFIRMED_BY_AUTHORITY")
                     .contains(targetStatus)) {
                 String ref = stop.getOfficialClearanceReference();
                 String auth = stop.getClearanceAuthority();
@@ -1042,7 +1046,7 @@ public class CruiseStopService {
             Instant arrival,
             Instant departure,
             List<CruiseStop> existingStops) {
-        var calls = new java.util.ArrayList<>(existingStops.stream()
+        var calls = new ArrayList<>(existingStops.stream()
                 .filter(stop -> currentStopId == null || !currentStopId.equals(stop.getCruiseStopId()))
                 .map(CruiseStopService::routeCall).toList());
         calls.add(new PortCallSequenceRules.Call(null, stopOrder, portId, false));

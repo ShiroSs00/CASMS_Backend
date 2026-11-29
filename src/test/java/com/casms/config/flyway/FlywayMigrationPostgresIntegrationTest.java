@@ -24,6 +24,13 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import com.casms.servicepackage.config.DemoCatalogSeeder;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Objects;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
 
 /**
  * BE-FIX-00 against a real PostgreSQL server. Every scenario runs in its own throw-away database
@@ -367,21 +374,21 @@ class FlywayMigrationPostgresIntegrationTest {
 
     @Test
     void filesystemLocationsReconcileOnlyTheReviewedV34Checksum(
-            @org.junit.jupiter.api.io.TempDir java.nio.file.Path directory) throws Exception {
+            @TempDir Path directory) throws Exception {
         String db = createDatabase();
         migrateLikeApplication(flyway(db, null, APP_LOCATIONS));
         try (Connection c = connect(db)) {
             setChecksum(c, "34", -1753018760);
         }
         var resources =
-                new org.springframework.core.io.support.PathMatchingResourcePatternResolver()
+                new PathMatchingResourcePatternResolver()
                         .getResources("classpath:db/migration/V*.sql");
         for (var resource : resources) {
             try (var input = resource.getInputStream()) {
-                java.nio.file.Files.copy(
+                Files.copy(
                         input,
                         directory.resolve(
-                                java.util.Objects.requireNonNull(resource.getFilename())));
+                                Objects.requireNonNull(resource.getFilename())));
             }
         }
         Flyway flyway = flyway(db, null, "filesystem:" + directory.toString().replace('\\', '/'));
@@ -505,9 +512,9 @@ class FlywayMigrationPostgresIntegrationTest {
                 original.put(table.getKey(), rows);
             }
             var dataSource =
-                    new org.springframework.jdbc.datasource.DriverManagerDataSource(
+                    new DriverManagerDataSource(
                             url(db), USER, PASSWORD);
-            var seeder = new com.casms.servicepackage.config.DemoCatalogSeeder(dataSource);
+            var seeder = new DemoCatalogSeeder(dataSource);
             seeder.run(null);
             long ships = count(c, "SELECT count(*) FROM \"Ship\"");
             long cabins = count(c, "SELECT count(*) FROM \"Cabin\"");

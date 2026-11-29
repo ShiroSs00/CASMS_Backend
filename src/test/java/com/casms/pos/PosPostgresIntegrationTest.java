@@ -34,6 +34,13 @@ import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.*;
+import com.casms.activity.entity.OnboardActivity;
+import com.casms.activity.enums.OnboardActivityStatus;
+import com.casms.activity.repository.OnboardActivityRepository;
+import com.casms.servicepackage.entity.Service;
+import org.springframework.jdbc.core.ConnectionCallback;
+import org.springframework.jdbc.datasource.init.ScriptUtils;
+import org.springframework.security.crypto.password.PasswordEncoder;
 
 /** Real JWT, method authorization, Flyway, JDBC/JPA transactions and PostgreSQL; no mocks. */
 @SpringBootTest
@@ -54,11 +61,11 @@ class PosPostgresIntegrationTest {
     @Autowired BookingRepository bookings;
     @Autowired BookingPassengerRepository bookingPassengers;
     @Autowired ServiceRepository catalog;
-    @Autowired com.casms.activity.repository.OnboardActivityRepository activityRepository;
+    @Autowired OnboardActivityRepository activityRepository;
     @Autowired DeckServiceAssignmentRepository deckServices;
     @Autowired PaymentRepository payments;
     @Autowired JwtService jwt;
-    @Autowired org.springframework.security.crypto.password.PasswordEncoder encoder;
+    @Autowired PasswordEncoder encoder;
     UUID ship, deck, model, area, port, cruise, booking, bp, bp2, service, account, terminal;
     String manager, hrManager, catalogManager, staff, buyer, secret, session;
     UUID sourceTrip, sourceVersion, staffingRequester;
@@ -114,7 +121,7 @@ class PosPostgresIntegrationTest {
                             o.setObjectType(ShipModelObjectType.FACILITY);
                             objects.saveAndFlush(o);
                             area = o.getShipModelObjectId();
-                            var sv = new com.casms.servicepackage.entity.Service();
+                            var sv = new Service();
                             sv.setServiceCode(code());
                             sv.setServiceName("Spa service");
                             sv.setServiceType("SPA");
@@ -1403,9 +1410,9 @@ class PosPostgresIntegrationTest {
                                         + " ('old-active-session',NULL)");
                             jdbc.update("INSERT INTO \"PosSale\" VALUES (?,20)", oldSale);
                             jdbc.execute(
-                                    (org.springframework.jdbc.core.ConnectionCallback<Void>)
+                                    (ConnectionCallback<Void>)
                                             connection -> {
-                                                org.springframework.jdbc.datasource.init.ScriptUtils
+                                                ScriptUtils
                                                         .executeSqlScript(
                                                                 connection,
                                                                 new org.springframework.core.io
@@ -1635,7 +1642,7 @@ class PosPostgresIntegrationTest {
         return new TransactionTemplate(tm)
                 .execute(
                         status -> {
-                            var a = new com.casms.activity.entity.OnboardActivity();
+                            var a = new OnboardActivity();
                             a.setActivityCode(code());
                             a.setActivityName("POS yoga");
                             a.setStartTime(Instant.now().plusSeconds(3600));
@@ -1645,7 +1652,7 @@ class PosPostgresIntegrationTest {
                             a.setDeck(decks.findById(deck).orElseThrow());
                             a.setPrice(BigDecimal.ZERO);
                             a.setCurrencyCode("USD");
-                            a.setStatus(com.casms.activity.enums.OnboardActivityStatus.PLANNED);
+                            a.setStatus(OnboardActivityStatus.PLANNED);
                             return activityRepository.saveAndFlush(a).getOnboardActivityId();
                         });
     }
@@ -1991,9 +1998,9 @@ class PosPostgresIntegrationTest {
                                     oldService);
                             jdbc.update("INSERT INTO \"PosSale\" VALUES (?,20)", oldSale);
                             jdbc.execute(
-                                    (org.springframework.jdbc.core.ConnectionCallback<Void>)
+                                    (ConnectionCallback<Void>)
                                             connection -> {
-                                                org.springframework.jdbc.datasource.init.ScriptUtils
+                                                ScriptUtils
                                                         .executeSqlScript(
                                                                 connection,
                                                                 new org.springframework.core.io

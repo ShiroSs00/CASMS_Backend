@@ -15,6 +15,9 @@ import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
 import java.util.UUID;
+import com.casms.identity.enums.Role;
+import com.casms.notification.service.NotificationService;
+import java.util.Locale;
 
 @RestController
 @RequiredArgsConstructor
@@ -24,7 +27,7 @@ public class CruiseMainflowController {
 
     private final CruisePlanPackageSelectionService selections;
     private final DepartureSaleTermsService saleTerms;
-    private final com.casms.notification.service.NotificationService notifications;
+    private final NotificationService notifications;
 
     @GetMapping("/sale-terms-requests")
     @PreAuthorize("hasRole('OPERATIONS_MANAGER') and hasAuthority('CRUISE_PRICING_APPROVE')")
@@ -122,13 +125,13 @@ public class CruiseMainflowController {
             @AuthenticationPrincipal CasmsPrincipal principal) {
         CruiseMainflowService.View view = service.transition(
                 cruiseId,
-                action.toUpperCase(java.util.Locale.ROOT),
+                action.toUpperCase(Locale.ROOT),
                 request,
                 principal.getUserId());
         if ("submit".equalsIgnoreCase(action)) {
             String cruiseLabel = formatCruiseLabel(view);
             notifications.notifyRole(
-                    com.casms.identity.enums.Role.OPERATIONS_MANAGER,
+                    Role.OPERATIONS_MANAGER,
                     "CRUISE_PLAN_SUBMITTED",
                     "Hồ sơ chuyến " + view.cruiseCode() + " chờ xét duyệt",
                     "Quản lý lịch trình vừa nộp hồ sơ chuyến "
@@ -147,25 +150,25 @@ public class CruiseMainflowController {
             @AuthenticationPrincipal CasmsPrincipal principal) {
         CruiseMainflowService.View view = service.transition(
                 cruiseId,
-                action.toUpperCase(java.util.Locale.ROOT).replace('-', '_'),
+                action.toUpperCase(Locale.ROOT).replace('-', '_'),
                 request,
                 principal.getUserId());
         String cruiseLabel = formatCruiseLabel(view);
         if ("approve".equalsIgnoreCase(action)) {
             notifications.notifyRole(
-                    com.casms.identity.enums.Role.CRUISE_MANAGER,
+                    Role.CRUISE_MANAGER,
                     "CRUISE_PLAN_APPROVED",
                     "Hồ sơ chuyến " + view.cruiseCode() + " đã được phê duyệt",
                     "Quản lý vận hành đã phê duyệt hồ sơ chuyến " + cruiseLabel + ".");
             notifications.notifyRole(
-                    com.casms.identity.enums.Role.SHIP_MANAGER,
+                    Role.SHIP_MANAGER,
                     "CRUISE_PLAN_APPROVED",
                     "Chuyến " + view.cruiseCode() + " đã được phê duyệt",
                     "Hồ sơ chuyến "
                             + cruiseLabel
                             + " đã được phê duyệt và sẵn sàng phối hợp chuẩn bị tàu.");
             notifications.notifyRole(
-                    com.casms.identity.enums.Role.ACTIVITY_SERVICE_MANAGER,
+                    Role.ACTIVITY_SERVICE_MANAGER,
                     "CRUISE_PLAN_APPROVED",
                     "Chuyến " + view.cruiseCode() + " đã được phê duyệt",
                     "Hồ sơ chuyến "
@@ -178,7 +181,7 @@ public class CruiseMainflowController {
                             ? " Lý do: " + request.reason().trim()
                             : "";
             notifications.notifyRole(
-                    com.casms.identity.enums.Role.CRUISE_MANAGER,
+                    Role.CRUISE_MANAGER,
                     rejected ? "CRUISE_PLAN_REJECTED" : "CRUISE_PLAN_REVISION_REQUESTED",
                     (rejected ? "Hồ sơ chuyến " : "Hồ sơ chuyến ")
                             + view.cruiseCode()
@@ -202,7 +205,7 @@ public class CruiseMainflowController {
         CruiseMainflowService.View view = service.setReady(cruiseId, request, principal.getUserId());
         String cruiseLabel = formatCruiseLabel(view);
         notifications.notifyRole(
-                com.casms.identity.enums.Role.CRUISE_MANAGER,
+                Role.CRUISE_MANAGER,
                 "CRUISE_READY_FOR_SALE",
                 "Chuyến " + view.cruiseCode() + " sẵn sàng mở bán",
                 "Quản lý vận hành đã xác nhận chuyến "

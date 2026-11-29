@@ -61,6 +61,10 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
+import jakarta.persistence.EntityNotFoundException;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.Map;
 
 @Tag(
         name = "Trip Planning Catalogs",
@@ -426,14 +430,14 @@ public class TripCatalogController {
                                 .findById(deckId)
                                 .orElseThrow(
                                         () ->
-                                                new jakarta.persistence.EntityNotFoundException(
+                                                new EntityNotFoundException(
                                                         "Deck not found"));
                 if (deck.getShip() == null || !shipId.equals(deck.getShip().getShipId()))
-                    throw new com.casms.common.exception.BusinessException(
-                            org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY,
+                    throw new BusinessException(
+                            HttpStatus.UNPROCESSABLE_ENTITY,
                             "ACTIVITY_VENUE_MISMATCH",
                             "Deck does not belong to requested ship",
-                            java.util.Map.of("fieldPath", "deckId"));
+                            Map.of("fieldPath", "deckId"));
             }
             cabins = cabinRepository.findByDeckDeckId(deckId);
         } else if (shipId != null) {
@@ -752,10 +756,10 @@ public class TripCatalogController {
     @GetMapping("/geography/country-options")
     public ApiResponse<List<CountryOption>> geographyCountryOptions() {
         Locale vietnamese = Locale.forLanguageTag("vi");
-        return ApiResponse.success(java.util.Arrays.stream(Locale.getISOCountries())
+        return ApiResponse.success(Arrays.stream(Locale.getISOCountries())
                 .map(code -> new CountryOption(code,
                         new Locale.Builder().setRegion(code).build().getDisplayCountry(vietnamese)))
-                .sorted(java.util.Comparator.comparing(CountryOption::label))
+                .sorted(Comparator.comparing(CountryOption::label))
                 .toList());
     }
 

@@ -12,6 +12,8 @@ import org.springframework.stereotype.Repository;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 
 @Repository
 public interface DestinationRepository extends JpaRepository<Destination, UUID> {
@@ -21,11 +23,11 @@ public interface DestinationRepository extends JpaRepository<Destination, UUID> 
                 + " LOWER(d.destinationName) LIKE LOWER(CONCAT('%', cast(:search as string), '%')))"
                 + " AND (cast(:countryCode as string) IS NULL OR d.countryCode = :countryCode) AND"
                 + " (cast(:status as string) IS NULL OR d.status = :status)")
-    org.springframework.data.domain.Page<Destination> findDirectory(
+    Page<Destination> findDirectory(
             @Param("search") String search,
             @Param("countryCode") String countryCode,
             @Param("status") DestinationStatus status,
-            org.springframework.data.domain.Pageable pageable);
+            Pageable pageable);
 
     Optional<Destination> findByDestinationName(String destinationName);
 

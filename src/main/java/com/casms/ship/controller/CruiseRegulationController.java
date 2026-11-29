@@ -23,6 +23,11 @@ import org.springframework.web.bind.annotation.*;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
+import com.casms.ship.dto.request.CruisePrivateRegulationRequest;
+import com.casms.ship.dto.request.CruisePrivateRegulationUpdate;
+import com.casms.ship.dto.response.OperationalRegulationResponse;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.PositiveOrZero;
 
 @Tag(
         name = "Cruise Regulation Management",
@@ -32,21 +37,21 @@ import java.util.UUID;
 @RequestMapping({"/cruises/{cruiseId}/regulations", "/cruise/{cruiseId}/regulations"})
 @RequiredArgsConstructor
 public class CruiseRegulationController {
-    public record PrivateAction(@jakarta.validation.constraints.NotNull @jakarta.validation.constraints.PositiveOrZero Long expectedRevision) {}
+    public record PrivateAction(@NotNull @PositiveOrZero Long expectedRevision) {}
 
     private final CruiseRegulationService cruiseRegulationService;
 
     @PostMapping("/private")
     @PreAuthorize("hasAnyRole('CRUISE_MANAGER','OPERATIONS_MANAGER') and hasAuthority('CRUISE_REGULATION_ASSIGN')")
-    public ApiResponse<com.casms.ship.dto.response.OperationalRegulationResponse> createPrivate(@PathVariable UUID cruiseId,
-            @Valid @RequestBody com.casms.ship.dto.request.CruisePrivateRegulationRequest input) {
+    public ApiResponse<OperationalRegulationResponse> createPrivate(@PathVariable UUID cruiseId,
+            @Valid @RequestBody CruisePrivateRegulationRequest input) {
         return ApiResponse.success(cruiseRegulationService.createPrivate(cruiseId, input.toRequest()));
     }
 
     @PutMapping("/private/{regulationId}")
     @PreAuthorize("hasAnyRole('CRUISE_MANAGER','OPERATIONS_MANAGER') and hasAuthority('CRUISE_REGULATION_ASSIGN')")
-    public ApiResponse<com.casms.ship.dto.response.OperationalRegulationResponse> updatePrivate(@PathVariable UUID cruiseId,
-            @PathVariable UUID regulationId, @Valid @RequestBody com.casms.ship.dto.request.CruisePrivateRegulationUpdate input) {
+    public ApiResponse<OperationalRegulationResponse> updatePrivate(@PathVariable UUID cruiseId,
+            @PathVariable UUID regulationId, @Valid @RequestBody CruisePrivateRegulationUpdate input) {
         return ApiResponse.success(cruiseRegulationService.updatePrivate(cruiseId, regulationId, input.expectedRevision(), input.regulation().toRequest()));
     }
 
@@ -58,7 +63,7 @@ public class CruiseRegulationController {
 
     @PostMapping("/private/{regulationId}/activate")
     @PreAuthorize("hasRole('OPERATIONS_MANAGER') and hasAuthority('REGULATION_ACTIVATE')")
-    public ApiResponse<com.casms.ship.dto.response.OperationalRegulationResponse> activatePrivate(@PathVariable UUID cruiseId, @PathVariable UUID regulationId, @Valid @RequestBody PrivateAction input) {
+    public ApiResponse<OperationalRegulationResponse> activatePrivate(@PathVariable UUID cruiseId, @PathVariable UUID regulationId, @Valid @RequestBody PrivateAction input) {
         return ApiResponse.success(cruiseRegulationService.activatePrivate(cruiseId, regulationId, input.expectedRevision()));
     }
 

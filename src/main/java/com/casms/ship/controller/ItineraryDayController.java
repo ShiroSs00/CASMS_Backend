@@ -21,6 +21,7 @@ import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
 import java.util.UUID;
+import com.casms.ship.service.CruisePlanOperationsAccess;
 
 @Tag(
         name = "Itinerary Day Management",
@@ -31,7 +32,7 @@ import java.util.UUID;
 public class ItineraryDayController {
 
     private final ItineraryDayService service;
-    private final com.casms.ship.service.CruisePlanOperationsAccess cruiseAccess;
+    private final CruisePlanOperationsAccess cruiseAccess;
 
     @Operation(
             summary = "Tạo ngày mới trong lịch trình",

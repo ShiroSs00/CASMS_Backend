@@ -23,6 +23,8 @@ import org.springframework.transaction.annotation.Transactional;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.*;
+import com.casms.common.util.NewWriteCurrency;
+import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
@@ -79,14 +81,14 @@ public class OnboardAllowanceService {
         var ids =
                 group.stream()
                         .map(p -> p.getBookingPassengerId())
-                        .collect(java.util.stream.Collectors.toSet());
+                        .collect(Collectors.toSet());
         Set<UUID> seen = new HashSet<>();
         for (var cap : input.memberLimits())
             if (!ids.contains(cap.bookingPassengerId()) || !seen.add(cap.bookingPassengerId()))
                 throw new BusinessException(
                         "POS_INVALID_MEMBER_LIMIT",
                         "Member caps must reference distinct active passengers in this booking");
-        String currency = com.casms.common.util.NewWriteCurrency.requireSupportedCurrency(
+        String currency = NewWriteCurrency.requireSupportedCurrency(
                 booking.getCruise().getBaseCurrency());
         var account = booking.getSettlementOnboardAccount();
         if (account == null) {
@@ -107,7 +109,7 @@ public class OnboardAllowanceService {
                         "POS_ACCOUNT_NOT_ACTIVE",
                         "Booking account must be active and belong to the booking cruise");
         }
-        if (!currency.equals(com.casms.common.util.NewWriteCurrency.requireSupportedCurrency(account.getBaseCurrency())))
+        if (!currency.equals(NewWriteCurrency.requireSupportedCurrency(account.getBaseCurrency())))
             throw new BusinessException("POS_ACCOUNT_CURRENCY_MISMATCH", "Account and cruise currency must match");
         ledger.requireAllowanceCurrency(account);
         UUID accountId = account.getOnboardAccountId();
@@ -169,7 +171,7 @@ public class OnboardAllowanceService {
                     var limit = new SpendingLimit();
                     limit.setAccountMember(member);
                     limit.setLimitAmount(cap.amount());
-                    limit.setCurrencyCode(com.casms.common.util.NewWriteCurrency.requireSupportedCurrency(account.getBaseCurrency()));
+                    limit.setCurrencyCode(NewWriteCurrency.requireSupportedCurrency(account.getBaseCurrency()));
                     // This is a whole-account allowance, not a window starting at a planned
                     // departure.
                     // Reconfiguring it must include every existing debit, even after an early

@@ -26,6 +26,22 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.Instant;
 import java.math.BigDecimal;
 import java.util.UUID;
+import com.casms.booking.entity.Booking;
+import com.casms.booking.entity.BookingPassenger;
+import com.casms.booking.enums.BookingPassengerParticipationStatus;
+import com.casms.identity.entity.Passenger;
+import com.casms.identity.entity.User;
+import com.casms.identity.enums.UserStatus;
+import com.casms.servicepackage.entity.BookingPassengerPackage;
+import com.casms.servicepackage.entity.TourPackage;
+import com.casms.servicepackage.entity.TourPackageService;
+import com.casms.servicepackage.enums.BenefitType;
+import com.casms.servicepackage.enums.TourPackageStatus;
+import com.casms.servicepackage.enums.TourPackageType;
+import com.casms.ship.entity.Cruise;
+import com.casms.ship.entity.Port;
+import com.casms.ship.enums.CruiseCruiseType;
+import com.casms.ship.enums.PortStatus;
 
 /** Opt-in tests on an isolated local clone; every scenario rolls back. */
 @SpringBootTest
@@ -52,21 +68,21 @@ class ServicePolicyPostgresTest {
     @Autowired EntityManager em;
 
     ServiceRequest request(ServiceUsagePolicy policy, int limit) {
-        var user = new com.casms.identity.entity.User(); user.setUsername("policy-" + UUID.randomUUID());
-        user.setPasswordHash("not-used"); user.setStatus(com.casms.identity.enums.UserStatus.ACTIVE); em.persist(user);
-        var passenger = new com.casms.identity.entity.Passenger(); passenger.setUser(user); passenger.setFullName("Policy fixture"); em.persist(passenger);
-        var port = new com.casms.ship.entity.Port(); port.setPortCode("P" + UUID.randomUUID().toString().substring(0,8));
+        var user = new User(); user.setUsername("policy-" + UUID.randomUUID());
+        user.setPasswordHash("not-used"); user.setStatus(UserStatus.ACTIVE); em.persist(user);
+        var passenger = new Passenger(); passenger.setUser(user); passenger.setFullName("Policy fixture"); em.persist(passenger);
+        var port = new Port(); port.setPortCode("P" + UUID.randomUUID().toString().substring(0,8));
         port.setPortName("Policy port"); port.setCountryCode("VN"); port.setTimeZoneId("Asia/Ho_Chi_Minh");
-        port.setStatus(com.casms.ship.enums.PortStatus.ACTIVE); em.persist(port);
-        var cruise = new com.casms.ship.entity.Cruise(); cruise.setCruiseCode("P" + UUID.randomUUID().toString().substring(0,12));
+        port.setStatus(PortStatus.ACTIVE); em.persist(port);
+        var cruise = new Cruise(); cruise.setCruiseCode("P" + UUID.randomUUID().toString().substring(0,12));
         cruise.setCruiseName("Policy cruise"); cruise.setDeparturePort(port); cruise.setReturnPort(port);
-        cruise.setCruiseType(com.casms.ship.enums.CruiseCruiseType.ONE_DAY); cruise.setStatus(CruiseStatus.IN_PROGRESS);
+        cruise.setCruiseType(CruiseCruiseType.ONE_DAY); cruise.setStatus(CruiseStatus.IN_PROGRESS);
         cruise.setDepartureDatetime(Instant.now().minusSeconds(3600)); cruise.setReturnDatetime(Instant.now().plusSeconds(3600)); em.persist(cruise);
-        var booking = new com.casms.booking.entity.Booking(); booking.setCruise(cruise); booking.setBookedByUser(user);
+        var booking = new Booking(); booking.setCruise(cruise); booking.setBookedByUser(user);
         booking.setBookingReference("policy-" + UUID.randomUUID()); booking.setBookingStatus(BookingStatus.Confirmed);
         booking.setAgreedFareAmount(BigDecimal.ZERO); booking.setRequiredDepositAmount(BigDecimal.ZERO); booking.setCurrency("USD"); em.persist(booking);
-        var bp = new com.casms.booking.entity.BookingPassenger(); bp.setBooking(booking); bp.setPassenger(passenger);
-        bp.setParticipationStatus(com.casms.booking.enums.BookingPassengerParticipationStatus.Active); em.persist(bp);
+        var bp = new BookingPassenger(); bp.setBooking(booking); bp.setPassenger(passenger);
+        bp.setParticipationStatus(BookingPassengerParticipationStatus.Active); em.persist(bp);
         var s = new Service(); s.setServiceCode("POLICY-" + UUID.randomUUID()); s.setServiceName("Policy test");
         s.setServiceType("TEST"); s.setStatus(ServiceStatus.ACTIVE); s.setCurrencyCode("USD");
         s.setPrice(BigDecimal.ZERO); s.setPreCruiseUsagePolicy(policy); s.setPreCruiseUsageLimit(limit);
@@ -131,14 +147,14 @@ class ServicePolicyPostgresTest {
         r.getService().setPrice(BigDecimal.TEN); r.setUnitPriceSnapshot(BigDecimal.TEN);
         assertEquals("PREPAID_ENTITLEMENT_REQUIRED", assertThrows(BusinessException.class,
                 () -> quotas.requireLegacyPrepaid(r)).getCode());
-        var p = new com.casms.servicepackage.entity.TourPackage(); p.setPackageCode("P" + UUID.randomUUID());
-        p.setPackageName("Legacy fixture"); p.setPackageType(com.casms.servicepackage.enums.TourPackageType.BASIC);
-        p.setStatus(com.casms.servicepackage.enums.TourPackageStatus.ACTIVE); p.setPrice(BigDecimal.TEN); p.setCurrencyCode("USD"); em.persist(p);
-        var purchase = new com.casms.servicepackage.entity.BookingPassengerPackage();
+        var p = new TourPackage(); p.setPackageCode("P" + UUID.randomUUID());
+        p.setPackageName("Legacy fixture"); p.setPackageType(TourPackageType.BASIC);
+        p.setStatus(TourPackageStatus.ACTIVE); p.setPrice(BigDecimal.TEN); p.setCurrencyCode("USD"); em.persist(p);
+        var purchase = new BookingPassengerPackage();
         purchase.setBookingPassenger(r.getBookingPassenger()); purchase.setTourPackage(p);
         purchase.setAssignedAt(Instant.now()); purchase.setAgreedPrice(BigDecimal.TEN); purchase.setCurrency("USD"); em.persist(purchase);
-        var link = new com.casms.servicepackage.entity.TourPackageService(); link.setTourPackage(p); link.setService(r.getService());
-        link.setBenefitType(com.casms.servicepackage.enums.BenefitType.INCLUDED); link.setQuantityLimit(1); em.persist(link); em.flush();
+        var link = new TourPackageService(); link.setTourPackage(p); link.setService(r.getService());
+        link.setBenefitType(BenefitType.INCLUDED); link.setQuantityLimit(1); em.persist(link); em.flush();
         assertDoesNotThrow(() -> quotas.requireLegacyPrepaid(r));
         r.setQuantity(2);
         assertEquals("ENTITLEMENT_EXHAUSTED", assertThrows(BusinessException.class,

@@ -22,6 +22,8 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.*;
 import java.util.*;
+import com.casms.ship.util.PortTimeZoneHelper;
+import org.springframework.security.core.context.SecurityContextHolder;
 
 @Service
 @RequiredArgsConstructor
@@ -82,7 +84,7 @@ public class PortWindowService {
 
     private CasmsPrincipal actor() {
         var a =
-                org.springframework.security.core.context.SecurityContextHolder.getContext()
+                SecurityContextHolder.getContext()
                         .getAuthentication();
         if (a == null || !(a.getPrincipal() instanceof CasmsPrincipal))
             throw new BusinessException(
@@ -158,7 +160,7 @@ public class PortWindowService {
         var w = window(portId, id);
         revision(request.expectedRevision(), w.getRevision());
         var before = view(w);
-        com.casms.ship.util.PortTimeZoneHelper.requirePortTimeZone(p.getTimeZoneId());
+        PortTimeZoneHelper.requirePortTimeZone(p.getTimeZoneId());
         w.setVerificationStatus("VERIFIED");
         w.setVerifiedBy(actor().getUserId());
         w.setVerifiedAt(Instant.now());
@@ -221,7 +223,7 @@ public class PortWindowService {
         var c = closure(portId, id);
         revision(request.expectedRevision(), c.getRevision());
         var before = view(c);
-        com.casms.ship.util.PortTimeZoneHelper.requirePortTimeZone(p.getTimeZoneId());
+        PortTimeZoneHelper.requirePortTimeZone(p.getTimeZoneId());
         c.setVerificationStatus("VERIFIED");
         c.setVerifiedBy(actor().getUserId());
         c.setVerifiedAt(Instant.now());

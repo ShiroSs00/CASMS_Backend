@@ -35,6 +35,10 @@ import org.springframework.boot.test.context.SpringBootTest;
 import java.math.BigDecimal;
 import java.time.*;
 import java.util.*;
+import com.casms.activity.enums.ShoreExcursionStatus;
+import com.casms.ship.CruiseShipFixtures;
+import java.time.temporal.ChronoUnit;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @SpringBootTest
 public class CruiseTimezoneAndSchedulePostgresIntegrationTest {
@@ -48,8 +52,8 @@ public class CruiseTimezoneAndSchedulePostgresIntegrationTest {
     @Autowired private DeckRepository deckRepository;
     @Autowired private CabinRepository cabinRepository;
     @Autowired private PortRepository portRepository;
-    @Autowired private com.casms.ship.repository.DestinationRepository destinationRepository;
-    @Autowired private org.springframework.transaction.support.TransactionTemplate transactions;
+    @Autowired private DestinationRepository destinationRepository;
+    @Autowired private TransactionTemplate transactions;
     @Autowired private ItineraryRepository itineraryRepository;
     @Autowired private ItineraryDayRepository itineraryDayRepository;
     @Autowired private CruiseStopRepository cruiseStopRepository;
@@ -87,10 +91,10 @@ public class CruiseTimezoneAndSchedulePostgresIntegrationTest {
         portDan.setCountryCode("VN");
         portDan.setTimeZoneId("Asia/Ho_Chi_Minh");
         portDan.setStatus(PortStatus.ACTIVE);
-        var destination = new com.casms.ship.entity.Destination();
+        var destination = new Destination();
         destination.setDestinationName("Da Nang test " + UUID.randomUUID());
         destination.setCountryCode("VN");
-        destination.setStatus(com.casms.ship.enums.DestinationStatus.ACTIVE);
+        destination.setStatus(DestinationStatus.ACTIVE);
         portDan.setDestination(destinationRepository.save(destination));
         portDan = portRepository.save(portDan);
         transactions.executeWithoutResult(status -> portRepository.addServedDestination(
@@ -117,7 +121,7 @@ public class CruiseTimezoneAndSchedulePostgresIntegrationTest {
         testShip.setShipCode("SH-TZ-" + UUID.randomUUID().toString().substring(0, 6));
         testShip.setShipName("Ocean Star TZ");
         testShip.setStatus(ShipStatus.READY);
-        com.casms.ship.CruiseShipFixtures.setClassificationExpiry(testShip);
+        CruiseShipFixtures.setClassificationExpiry(testShip);
         testShip.setTotalCapacity(600);
         testShip.setTotalDecks(6);
         testShip = shipRepository.save(testShip);
@@ -241,12 +245,12 @@ public class CruiseTimezoneAndSchedulePostgresIntegrationTest {
         tpl.setSupplier(testSupplier);
         tpl.setDestination(portDan.getDestination());
         tpl.setStartTime(Instant.now());
-        tpl.setPlannedReturnTime(Instant.now().plus(4, java.time.temporal.ChronoUnit.HOURS));
+        tpl.setPlannedReturnTime(Instant.now().plus(4, ChronoUnit.HOURS));
         tpl.setMaximumCapacity(50);
         tpl.setMeetingPoint("Terminal Gate 1");
         tpl.setPrice(BigDecimal.valueOf(500000));
         tpl.setCurrencyCode("VND");
-        tpl.setStatus(com.casms.activity.enums.ShoreExcursionStatus.PLANNED);
+        tpl.setStatus(ShoreExcursionStatus.PLANNED);
         tpl = shoreExcursionRepository.save(tpl);
 
         // Entry 2: Shore Excursion at Stop 2

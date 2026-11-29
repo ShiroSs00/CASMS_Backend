@@ -13,6 +13,7 @@ import lombok.Data;
 import lombok.NoArgsConstructor;
 
 import java.math.BigDecimal;
+import com.fasterxml.jackson.annotation.JsonProperty;
 
 @Data
 @Builder
@@ -96,7 +97,7 @@ public class CruisePricingPolicyRequest {
     private Long expectedRevision;
 
     /** Retired input is rejected instead of silently enabling approval. */
-    @com.fasterxml.jackson.annotation.JsonProperty("autoApprove")
+    @JsonProperty("autoApprove")
     public void rejectAutoApprove(Boolean ignored) {
         if (Boolean.TRUE.equals(ignored))
             throw new IllegalArgumentException("AUTO_APPROVAL_RETIRED");

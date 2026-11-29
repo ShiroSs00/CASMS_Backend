@@ -33,6 +33,8 @@ import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.*;
+import com.casms.common.exception.BusinessException;
+import com.casms.identity.enums.Role;
 
 @RestController
 @RequestMapping("/servicepackage")
@@ -48,7 +50,7 @@ public class ServicepackageController {
  @PreAuthorize("hasAnyAuthority('SERVICE_REQUEST_READ','SERVICE_REQUEST_CREATE','SERVICE_REQUEST_EXECUTE')")
  @GetMapping("/requests/{id}/fare-entitlement")
  public ApiResponse<OperationEntitlement> requestEntitlement(@PathVariable UUID id,Authentication auth){
-  var principal=(CasmsPrincipal)auth.getPrincipal();var request=serviceRequests.getForActor(id,principal.getUserId(),principal.isStaff(),principal.hasRole(com.casms.identity.enums.Role.ONBOARD_STAFF));
+  var principal=(CasmsPrincipal)auth.getPrincipal();var request=serviceRequests.getForActor(id,principal.getUserId(),principal.isStaff(),principal.hasRole(Role.ONBOARD_STAFF));
   return ApiResponse.success(new OperationEntitlement(id,fareEntitlements.operationGrant(request.getFareBenefitSnapshotId(),request.getBookingPassenger()==null?null:request.getBookingPassenger().getBookingPassengerId())));
  }
 
@@ -696,7 +698,7 @@ public class ServicepackageController {
     public ApiResponse<List<ServiceRequestView>> requests(Authentication auth) {
         var principal = (CasmsPrincipal) auth.getPrincipal();
         return ApiResponse.success(
-                serviceRequests.listForActor(principal.getUserId(), principal.isStaff(), principal.hasRole(com.casms.identity.enums.Role.ONBOARD_STAFF)).stream()
+                serviceRequests.listForActor(principal.getUserId(), principal.isStaff(), principal.hasRole(Role.ONBOARD_STAFF)).stream()
                         .map(ServiceRequestView::of)
                         .toList());
     }
@@ -707,14 +709,14 @@ public class ServicepackageController {
         var principal = (CasmsPrincipal) auth.getPrincipal();
         return ApiResponse.success(
                 ServiceRequestView.of(
-                        serviceRequests.getForActor(id, principal.getUserId(), principal.isStaff(), principal.hasRole(com.casms.identity.enums.Role.ONBOARD_STAFF))));
+                        serviceRequests.getForActor(id, principal.getUserId(), principal.isStaff(), principal.hasRole(Role.ONBOARD_STAFF))));
     }
 
     @PreAuthorize("hasAuthority('SERVICE_REQUEST_CREATE')")
     @GetMapping("/requests/by-operation-key")
     public ApiResponse<ServiceRequestView> requestByOperationKey(
-            @RequestParam @jakarta.validation.constraints.NotBlank
-                    @jakarta.validation.constraints.Size(max = 100) String key, Authentication auth) {
+            @RequestParam @NotBlank
+                    @Size(max = 100) String key, Authentication auth) {
         var principal = (CasmsPrincipal) auth.getPrincipal();
         return ApiResponse.success(ServiceRequestView.of(
                 serviceRequests.byOperationKey(key, principal.getUserId())));
@@ -745,8 +747,8 @@ public class ServicepackageController {
             @Valid @RequestBody ServiceRequestUpdateDto r,
             Authentication auth) {
         var p = (CasmsPrincipal) auth.getPrincipal();
-        if (p.hasRole(com.casms.identity.enums.Role.ONBOARD_STAFF))
-            throw new org.springframework.security.access.AccessDeniedException("Nhân viên phục vụ không thay đổi nội dung yêu cầu của khách.");
+        if (p.hasRole(Role.ONBOARD_STAFF))
+            throw new AccessDeniedException("Nhân viên phục vụ không thay đổi nội dung yêu cầu của khách.");
         return ApiResponse.success(
                 ServiceRequestView.of(
                         serviceRequests.updatePending(
@@ -759,7 +761,7 @@ public class ServicepackageController {
             @PathVariable UUID id, @PathVariable String action, Authentication auth,
             @Valid @RequestBody(required = false) ServiceFulfillmentDto fulfillment) {
         var p = (CasmsPrincipal) auth.getPrincipal();
-        if (p.hasRole(com.casms.identity.enums.Role.ONBOARD_STAFF))
+        if (p.hasRole(Role.ONBOARD_STAFF))
             return ApiResponse.success(ServiceRequestView.of(serviceRequests.transitionAssignedRequest(
                     id, p.getUserId(), action,
                     fulfillment == null ? null : fulfillment.fulfilledQuantity(),
@@ -978,7 +980,7 @@ public class ServicepackageController {
         if (r.canBuyOnboard() != null) s.setCanBuyOnboard(r.canBuyOnboard());
         if (r.canSellIndependently() != null) s.setCanSellIndependently(r.canSellIndependently());
         if (r.unitCode() != null) {
-            if (r.unitCode().isBlank()) throw new com.casms.common.exception.BusinessException(
+            if (r.unitCode().isBlank()) throw new BusinessException(
                     "BENEFIT_USAGE_UNIT_UNSUPPORTED", "Đơn vị dịch vụ không được để trống khi cấu hình.");
             s.setUnitCode(r.unitCode().trim());
         }

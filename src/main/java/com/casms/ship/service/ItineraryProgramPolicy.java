@@ -9,6 +9,8 @@ import org.springframework.transaction.annotation.Transactional;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.*;
+import java.sql.Timestamp;
+import java.time.OffsetDateTime;
 
 /** Shared operations-submission rules. Drafts and departmental preparation remain independent. */
 @Service
@@ -28,8 +30,8 @@ public class ItineraryProgramPolicy {
     }
 
     public static Instant instant(Object value) {
-        if (value instanceof java.sql.Timestamp t) return t.toInstant();
-        if (value instanceof java.time.OffsetDateTime t) return t.toInstant();
+        if (value instanceof Timestamp t) return t.toInstant();
+        if (value instanceof OffsetDateTime t) return t.toInstant();
         return value instanceof Instant t ? t : null;
     }
 
@@ -192,7 +194,7 @@ public class ItineraryProgramPolicy {
     }
 
     public static void requireDetails(Object capacity, Object price, Object currency, Object location) {
-        String curr = Objects.toString(currency, "").trim().toUpperCase(java.util.Locale.ROOT);
+        String curr = Objects.toString(currency, "").trim().toUpperCase(Locale.ROOT);
         if (!(capacity instanceof Number n) || n.intValue() < 1 || !(price instanceof BigDecimal p)
                 || p.signum() < 0 || (!"USD".equals(curr) && !"VND".equals(curr))
                 || location == null || location.toString().isBlank())

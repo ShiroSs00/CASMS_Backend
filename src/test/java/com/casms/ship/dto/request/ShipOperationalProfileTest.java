@@ -10,6 +10,7 @@ import jakarta.validation.Validation;
 import org.junit.jupiter.api.Test;
 
 import java.time.LocalDate;
+import com.fasterxml.jackson.databind.exc.UnrecognizedPropertyException;
 
 class ShipOperationalProfileTest {
     private final ObjectMapper mapper = new ObjectMapper().findAndRegisterModules()
@@ -47,7 +48,7 @@ class ShipOperationalProfileTest {
         var response = mapper.valueToTree(profile);
         assertEquals("2025-05-20", response.get("classificationDate").asText());
         assertFalse(response.has("lastClassificationDate"));
-        assertThrows(com.fasterxml.jackson.databind.exc.UnrecognizedPropertyException.class,
+        assertThrows(UnrecognizedPropertyException.class,
                 () -> read("{\"lastClassificationDate\":\"2025-05-20\"}"));
     }
 

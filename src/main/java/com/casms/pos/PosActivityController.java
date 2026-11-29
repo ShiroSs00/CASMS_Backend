@@ -17,6 +17,7 @@ import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.*;
+import jakarta.validation.constraints.Size;
 
 @RestController
 @RequiredArgsConstructor
@@ -176,7 +177,7 @@ public class PosActivityController {
             @AuthenticationPrincipal CasmsPrincipal employee,
             @PathVariable UUID id,
             @PathVariable String action,
-            @RequestParam(required = false) @jakarta.validation.constraints.Size(max = 500)
+            @RequestParam(required = false) @Size(max = 500)
                     String reason) {
         return ApiResponse.success(
                 service.changeRegistration(token, employee, id, action, null, reason));

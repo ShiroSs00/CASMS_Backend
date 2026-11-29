@@ -20,6 +20,7 @@ import java.time.Instant;
 import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
+import java.sql.Timestamp;
 
 /** Human-reviewed staging tours; no auto-promotion to live ShoreExcursion. */
 @RestController
@@ -103,8 +104,8 @@ public class OperationalTourReviewController {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                 "Active Vietnam port serving the destination, planned port call and verified supplier required");
         var stop = stopRows.getFirst();
-        Instant arrival = ((java.sql.Timestamp) stop.get("planned_arrival")).toInstant();
-        Instant deadline = ((java.sql.Timestamp) (stop.get("all_aboard_time") == null
+        Instant arrival = ((Timestamp) stop.get("planned_arrival")).toInstant();
+        Instant deadline = ((Timestamp) (stop.get("all_aboard_time") == null
                 ? stop.get("planned_departure") : stop.get("all_aboard_time"))).toInstant();
         int durationMinutes = ((Number) row.getFirst().get("duration_minutes")).intValue();
         Instant plannedReturn = input.tourStartTime()
@@ -118,8 +119,8 @@ public class OperationalTourReviewController {
             verified_tour_start_time=?,verified_planned_return_time=?,reviewed_by=?,reviewed_at=now(),
             port_evidence_url=?,supplier_evidence_url=?,review_note=? WHERE tour_code=?
           """,input.portId(),input.destinationId(),input.cruiseStopId(),input.supplierId(),
-              input.roundTripTravelMinutes(),java.sql.Timestamp.from(input.tourStartTime()),
-              java.sql.Timestamp.from(plannedReturn),actor.getUserId(),
+              input.roundTripTravelMinutes(),Timestamp.from(input.tourStartTime()),
+              Timestamp.from(plannedReturn),actor.getUserId(),
               input.portEvidenceUrl().trim(),input.supplierEvidenceUrl().trim(),input.note().trim(),code);
         return ApiResponse.success(new Candidate(code, (String) row.getFirst().get("tour_name"),
                 "VERIFIED", input.portId(), input.destinationId(), input.cruiseStopId(), input.supplierId()));

@@ -19,6 +19,16 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import java.math.BigDecimal;
 import java.time.*;
 import java.util.*;
+import com.casms.activity.entity.ShoreExcursion;
+import com.casms.activity.entity.Supplier;
+import com.casms.activity.enums.ShoreExcursionStatus;
+import com.casms.activity.enums.SupplierStatus;
+import com.casms.activity.enums.SupplierVerificationStatus;
+import com.casms.common.exception.BusinessException;
+import com.casms.ship.entity.CruiseStop;
+import com.casms.ship.entity.Destination;
+import com.casms.ship.entity.Itinerary;
+import com.casms.ship.entity.Port;
 
 @ExtendWith(MockitoExtension.class)
 class OperationalProgramUnknownInputTest {
@@ -111,7 +121,7 @@ class OperationalProgramUnknownInputTest {
                 .thenReturn(List.of(entry));
         var failure =
                 assertThrows(
-                        com.casms.common.exception.BusinessException.class,
+                        BusinessException.class,
                         () -> service.mapOperationalPrograms(cruise, version));
         assertEquals("SOURCE_PROGRAM_SCHEDULE_REQUIRED", failure.getCode());
         verify(activities, never()).save(any());
@@ -191,14 +201,14 @@ class OperationalProgramUnknownInputTest {
         cruise.setCruiseId(UUID.randomUUID());
         cruise.setDepartureDatetime(Instant.parse("2028-03-01T01:00:00Z"));
         cruise.setReturnDatetime(Instant.parse("2028-03-04T01:00:00Z"));
-        var port = new com.casms.ship.entity.Port();
+        var port = new Port();
         port.setPortId(UUID.randomUUID());
         port.setTimeZoneId("Asia/Singapore");
         var sourceStop = new TripPlanStop();
         sourceStop.setStopId(UUID.randomUUID());
         sourceStop.setPort(port);
         sourceStop.setStopOrder(1);
-        var stop = new com.casms.ship.entity.CruiseStop();
+        var stop = new CruiseStop();
         stop.setCruiseStopId(UUID.randomUUID());
         stop.setPort(port);
         stop.setStopOrder(1);
@@ -206,24 +216,24 @@ class OperationalProgramUnknownInputTest {
         stop.setSourceStopId(sourceStop.getStopId());
         stop.setPlannedArrival(Instant.parse("2028-03-01T14:00:00Z"));
         stop.setPlannedDeparture(Instant.parse("2028-03-02T04:00:00Z"));
-        var itinerary = new com.casms.ship.entity.Itinerary();
+        var itinerary = new Itinerary();
         itinerary.setItineraryId(UUID.randomUUID());
         when(itineraries.findByCruiseCruiseId(cruise.getCruiseId()))
                 .thenReturn(Optional.of(itinerary));
         when(stops.findByItineraryItineraryIdOrderByStopOrderAsc(itinerary.getItineraryId()))
                 .thenReturn(List.of(stop));
         when(ports.findById(port.getPortId())).thenReturn(Optional.of(port));
-        var supplier = new com.casms.activity.entity.Supplier();
-        supplier.setStatus(com.casms.activity.enums.SupplierStatus.ACTIVE);
+        var supplier = new Supplier();
+        supplier.setStatus(SupplierStatus.ACTIVE);
         supplier.setVerificationStatus(
-                com.casms.activity.enums.SupplierVerificationStatus.VERIFIED);
-        var destination = new com.casms.ship.entity.Destination();
+                SupplierVerificationStatus.VERIFIED);
+        var destination = new Destination();
         destination.setDestinationId(UUID.randomUUID());
         stop.setDestination(destination);
         sourceStop.setDestination(destination);
-        var template = new com.casms.activity.entity.ShoreExcursion();
+        var template = new ShoreExcursion();
         template.setShoreExcursionId(UUID.randomUUID());
-        template.setStatus(com.casms.activity.enums.ShoreExcursionStatus.PLANNED);
+        template.setStatus(ShoreExcursionStatus.PLANNED);
         template.setDestination(destination);
         template.setSupplier(supplier);
         template.setMaximumCapacity(10);
@@ -249,13 +259,13 @@ class OperationalProgramUnknownInputTest {
         when(excursions.save(any()))
                 .thenAnswer(
                         i -> {
-                            var row = (com.casms.activity.entity.ShoreExcursion) i.getArgument(0);
+                            var row = (ShoreExcursion) i.getArgument(0);
                             row.setShoreExcursionId(UUID.randomUUID());
                             return row;
                         });
         var report = service.mapOperationalPrograms(cruise, version);
         assertEquals(1, report.getShoreExcursionsCount());
-        var saved = ArgumentCaptor.forClass(com.casms.activity.entity.ShoreExcursion.class);
+        var saved = ArgumentCaptor.forClass(ShoreExcursion.class);
         verify(excursions).save(saved.capture());
         assertEquals(Instant.parse("2028-03-01T15:00:00Z"), saved.getValue().getStartTime());
         assertEquals(
@@ -271,7 +281,7 @@ class OperationalProgramUnknownInputTest {
         when(activities.countByCruise_CruiseId(cruise.getCruiseId())).thenReturn(1L);
         var error =
                 assertThrows(
-                        com.casms.common.exception.BusinessException.class,
+                        BusinessException.class,
                         () -> service.syncProgramsForCruise(cruise.getCruiseId()));
         assertEquals("PROGRAMS_ALREADY_MATERIALIZED", error.getCode());
         assertEquals(409, error.getStatus().value());

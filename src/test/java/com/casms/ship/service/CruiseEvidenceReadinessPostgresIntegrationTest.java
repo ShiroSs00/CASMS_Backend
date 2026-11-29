@@ -49,6 +49,7 @@ import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.Set;
 import java.util.UUID;
+import com.casms.ship.CruiseShipFixtures;
 
 @SpringBootTest
 @ActiveProfiles("test")
@@ -109,7 +110,7 @@ public class CruiseEvidenceReadinessPostgresIntegrationTest {
         testShip.setShipCode("SH-EVI-" + UUID.randomUUID().toString().substring(0, 8));
         testShip.setShipName("Evidence Explorer");
         testShip.setStatus(ShipStatus.READY);
-        com.casms.ship.CruiseShipFixtures.setClassificationExpiry(testShip);
+        CruiseShipFixtures.setClassificationExpiry(testShip);
         testShip.setTotalCapacity(150);
         testShip.setTotalDecks(3);
         testShip = shipRepository.save(testShip);

@@ -35,6 +35,8 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.EnumSet;
+import org.springframework.security.access.AccessDeniedException;
 
 @ExtendWith(MockitoExtension.class)
 class CruiseStaffServiceTest {
@@ -72,7 +74,7 @@ class CruiseStaffServiceTest {
         user.setUserId(userId);
         user.setUsername("captain_jack");
         user.setStatus(UserStatus.ACTIVE);
-        user.setRoles(java.util.EnumSet.of(Role.ONBOARD_STAFF));
+        user.setRoles(EnumSet.of(Role.ONBOARD_STAFF));
     }
 
     @Test
@@ -269,7 +271,7 @@ class CruiseStaffServiceTest {
     void adminAccountCannotBeRemovedThroughHrAssignment() {
         CruiseStaff staff = existingAssignment();
         user.addRole(Role.ADMIN);
-        assertThrows(org.springframework.security.access.AccessDeniedException.class,
+        assertThrows(AccessDeniedException.class,
                 () -> cruiseStaffService.removeStaff(cruiseId, userId, staff.getCruiseStaffId(), null, userId));
         assertEquals("ACTIVE", staff.getStatus());
         verifyNoInteractions(audit, notifications);
@@ -279,7 +281,7 @@ class CruiseStaffServiceTest {
     void serviceRejectsActorWithoutAssignmentPermission() {
         var actor = mock(CasmsPrincipal.class);
         when(actor.isEnabled()).thenReturn(true);
-        assertThrows(org.springframework.security.access.AccessDeniedException.class,
+        assertThrows(AccessDeniedException.class,
                 () -> cruiseStaffService.assignStaff(cruiseId, new CruiseStaffRequest(), actor));
         verifyNoInteractions(cruiseRepository, userRepository);
     }

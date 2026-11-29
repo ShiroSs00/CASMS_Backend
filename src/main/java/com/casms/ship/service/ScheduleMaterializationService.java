@@ -51,6 +51,13 @@ import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.*;
+import com.casms.ship.dto.PortFacts;
+import com.casms.ship.dto.PortWindowContract;
+import com.casms.ship.entity.CruiseDestinationVisit;
+import com.casms.trip.service.TemplateDisembarkationPolicy;
+import java.time.LocalTime;
+import org.springframework.http.HttpStatus;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 /**
  * Domain Service chuyển đổi lịch trình tương đối của TripScheduleVersion thành lịch trình thực tế
@@ -119,7 +126,7 @@ public class ScheduleMaterializationService {
     public void requireMaterializationAllowed(CruiseSchedulePreviewResponse projection) {
         if (!"PASS".equals(projection.getPortCallWindowStatus()))
             throw new BusinessException(
-                    org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY,
+                    HttpStatus.UNPROCESSABLE_ENTITY,
                     "PORT_CALL_WINDOW_VALIDATION_REQUIRED",
                     "Chưa đáp ứng khung giờ cảng cho ngày thực tế.",
                     Map.of(
@@ -162,7 +169,7 @@ public class ScheduleMaterializationService {
                 || cruise.getSourceVersionRevision() == null
                 || !Objects.equals(cruise.getSourceVersionRevision(), version.getRevision())) {
             throw new BusinessException(
-                    org.springframework.http.HttpStatus.CONFLICT,
+                    HttpStatus.CONFLICT,
                     "STALE_PREVIEW",
                     "Nguồn hoặc revision không khớp hồ sơ chuyến khởi hành. Không thể materialize"
                         + " từ một nguồn khác.");
@@ -196,16 +203,16 @@ public class ScheduleMaterializationService {
         Itinerary itinerary = new Itinerary();
         itinerary.setDeparturePortFacts(
                 projection.getDeparturePortId() == null
-                        ? com.casms.ship.dto.PortFacts.capture(cruise.getDeparturePort())
+                        ? PortFacts.capture(cruise.getDeparturePort())
                         : version.getDays().stream()
                         .filter(d -> d.getDayNumber() == 1)
                         .map(
                                 d ->
                                         d.getDeparturePortFacts() != null
                                                 ? d.getDeparturePortFacts()
-                                                : com.casms.ship.dto.PortFacts.capture(
+                                                : PortFacts.capture(
                                                         d.getDeparturePort()))
-                        .filter(java.util.Objects::nonNull)
+                        .filter(Objects::nonNull)
                         .findFirst()
                         .orElseGet(
                                 () ->
@@ -215,14 +222,14 @@ public class ScheduleMaterializationService {
                                                         CruiseSchedulePreviewResponse
                                                                         .ProjectedStopDto
                                                                 ::getPortFacts)
-                                                .filter(java.util.Objects::nonNull)
+                                                .filter(Objects::nonNull)
                                                 .findFirst()
                                                 .orElse(null)));
         itinerary.setReturnPortFacts(
                 projection.getDays().stream()
                         .flatMap(d -> d.getStops().stream())
                         .max(
-                                java.util.Comparator.comparing(
+                                Comparator.comparing(
                                         CruiseSchedulePreviewResponse.ProjectedStopDto
                                                 ::getStopOrder))
                         .map(CruiseSchedulePreviewResponse.ProjectedStopDto::getPortFacts)
@@ -290,7 +297,7 @@ public class ScheduleMaterializationService {
                 ItineraryDay depDay = dayMap.get(depDayNum);
                 if (sourceStop == null || arrDay == null || depDay == null) {
                     throw new BusinessException(
-                            org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY,
+                            HttpStatus.UNPROCESSABLE_ENTITY,
                             "SOURCE_STOP_INVALID",
                             "Lần ghé cảng nguồn không khớp ngày lịch trình; không tự chọn ngày thay"
                                 + " thế.");
@@ -310,7 +317,7 @@ public class ScheduleMaterializationService {
                 stop.setPortFacts(stopDto.getPortFacts());
                 stop.setPortWindowEvidence(stopDto.getPortWindowChecks());
                 for (var sourceVisit : sourceStop.getVisits()) {
-                    var visit = new com.casms.ship.entity.CruiseDestinationVisit();
+                    var visit = new CruiseDestinationVisit();
                     visit.setStop(stop);
                     visit.setSourceVisitId(sourceVisit.getVisitId());
                     visit.setDestination(sourceVisit.getDestination());
@@ -357,7 +364,7 @@ public class ScheduleMaterializationService {
                                         item.getTargetId() == null
                                                 || "FAILED".equals(item.getStatus()))) {
             throw new BusinessException(
-                    org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY,
+                    HttpStatus.UNPROCESSABLE_ENTITY,
                     "SOURCE_PROGRAM_MATERIALIZATION_FAILED",
                     "Không thể tạo đầy đủ chương trình từ nguồn. Chuyến khởi hành và lịch trình"
                         + " chưa được lưu.");
@@ -684,7 +691,7 @@ public class ScheduleMaterializationService {
     /**
      * Thuật toán tính toán chuẩn xác ngày, giờ, múi giờ giữa relative version và actual schedule.
      */
-    private static ZoneId durationZone(Port port, com.casms.ship.dto.PortFacts facts) {
+    private static ZoneId durationZone(Port port, PortFacts facts) {
         String zoneId = facts != null ? facts.timeZoneId() : port != null ? port.getTimeZoneId() : null;
         return PortTimeZoneHelper.isValidTimeZoneId(zoneId)
                 ? PortTimeZoneHelper.resolveZone(zoneId)
@@ -729,7 +736,7 @@ public class ScheduleMaterializationService {
 
     private BusinessException invalidSourceDuration() {
         return new BusinessException(
-                org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY,
+                HttpStatus.UNPROCESSABLE_ENTITY,
                 "SOURCE_DURATION_INVALID",
                 "Thời lượng nguồn thiếu hoặc không khớp nhóm, số ngày, số đêm và các ngày lịch"
                     + " trình. Vui lòng kiểm tra lại nguồn.");
@@ -739,14 +746,14 @@ public class ScheduleMaterializationService {
             TripScheduleVersion version, Instant departureDatetime) {
         if (version.getRevision() == null || version.getRevision() < 1) {
             throw new BusinessException(
-                    org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY,
+                    HttpStatus.UNPROCESSABLE_ENTITY,
                     "SOURCE_REVISION_REQUIRED",
                     "Phiên bản nguồn chưa có revision hợp lệ.");
         }
         if (version.getEntries().stream()
                 .anyMatch(entry -> entry.getKind() == TripPlanEntryKind.SERVING_WINDOW)) {
             throw new BusinessException(
-                    org.springframework.http.HttpStatus.CONFLICT,
+                    HttpStatus.CONFLICT,
                     "LEGACY_SOURCE_MATERIALIZATION_BLOCKED",
                     "Mẫu đã chốt có khung phục vụ lịch sử. Chưa thể tạo chuyến từ nguồn này khi"
                         + " CR-REVIEW-04 chưa được quyết định.");
@@ -811,7 +818,7 @@ public class ScheduleMaterializationService {
         // BE-04 / G06: Giờ cơ sở tàu (Ship Base Timezone) luôn là Asia/Ho_Chi_Minh
         ZoneId shipZone = PortTimeZoneHelper.SHIP_TIME_ZONE;
         LocalDate day1Date = departureDatetime.atZone(shipZone).toLocalDate();
-        java.time.LocalTime firstStopBaselineTime = null;
+        LocalTime firstStopBaselineTime = null;
         ZoneId firstStopBaselineZone = null;
         if (!startsAtSea
                 && firstStop != null
@@ -820,7 +827,7 @@ public class ScheduleMaterializationService {
             var firstStopFacts =
                     firstStop.getPortFacts() != null
                             ? firstStop.getPortFacts()
-                            : com.casms.ship.dto.PortFacts.capture(firstStop.getPort());
+                            : PortFacts.capture(firstStop.getPort());
             if (PortTimeZoneHelper.isValidTimeZoneId(firstStopFacts.timeZoneId())) {
                 firstStopBaselineZone = PortTimeZoneHelper.resolveZone(firstStopFacts.timeZoneId());
                 firstStopBaselineTime =
@@ -829,7 +836,7 @@ public class ScheduleMaterializationService {
                                 : firstStop.getPlannedDepartureTime();
             }
         }
-        java.time.LocalTime baselineDepartureTime =
+        LocalTime baselineDepartureTime =
                 departureDay != null && departureDay.getPlannedDepartureTime() != null
                         ? departureDay.getPlannedDepartureTime()
                         : trip.getEarliestDeparture();
@@ -872,7 +879,7 @@ public class ScheduleMaterializationService {
                     || stop.getDepartureDayNumber() > totalDays
                     || stop.getDepartureDayNumber() < stop.getArrivalDayNumber()) {
                 throw new BusinessException(
-                        org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY,
+                        HttpStatus.UNPROCESSABLE_ENTITY,
                         "SOURCE_STOP_INVALID",
                         "Thứ tự hoặc ngày lần ghé cảng nguồn không hợp lệ; không tự suy đoán.");
             }
@@ -883,7 +890,7 @@ public class ScheduleMaterializationService {
             var portFacts =
                     stop.getPortFacts() != null
                             ? stop.getPortFacts()
-                            : com.casms.ship.dto.PortFacts.capture(port);
+                            : PortFacts.capture(port);
             ZoneId portZone = PortTimeZoneHelper.resolveZone(portFacts.timeZoneId());
 
             int arrDayNum = stop.getArrivalDayNumber() != null ? stop.getArrivalDayNumber() : 1;
@@ -935,7 +942,7 @@ public class ScheduleMaterializationService {
                 throw new BusinessException(
                         "INVALID_ALL_ABOARD_TIME",
                         "All-aboard must be inside the actual port-call window");
-            com.casms.trip.service.TemplateDisembarkationPolicy.validate(stop, true);
+            TemplateDisembarkationPolicy.validate(stop, true);
             Instant disembarkation = stop.getDisembarkationStartTime() == null ? null
                     : PortTimeZoneHelper.strictLocalInstant(LocalDateTime.of(
                             day1Date.plusDays(stop.getDisembarkationDayNumber() - 1L),
@@ -1073,7 +1080,7 @@ public class ScheduleMaterializationService {
                     || entry.getEndDayNumber() > totalDays
                     || entry.getEndDayNumber() < entry.getStartDayNumber()) {
                 throw new BusinessException(
-                        org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY,
+                        HttpStatus.UNPROCESSABLE_ENTITY,
                         "SOURCE_PROGRAM_SCHEDULE_REQUIRED",
                         "Ngày chương trình không thuộc lịch trình nguồn.");
             }
@@ -1088,7 +1095,7 @@ public class ScheduleMaterializationService {
                             || entry.getStop().getPort() == null
                             || entry.getStop().getPort().getTimeZoneId() == null)) {
                 throw new BusinessException(
-                        org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY,
+                        HttpStatus.UNPROCESSABLE_ENTITY,
                         "SOURCE_EXCURSION_OUTSIDE_PORT_CALL",
                         "Tour nguồn chưa liên kết đúng lần ghé cảng và múi giờ cảng.");
             }
@@ -1136,7 +1143,7 @@ public class ScheduleMaterializationService {
                         || endInst == null
                         || !endInst.isAfter(startInst))
                     throw new BusinessException(
-                            org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY,
+                            HttpStatus.UNPROCESSABLE_ENTITY,
                             "SOURCE_PROGRAM_SCHEDULE_REQUIRED",
                             "Lịch trình nguồn có chương trình chưa đủ ngày giờ hoặc giờ kết thúc"
                                 + " không sau giờ bắt đầu: "
@@ -1148,7 +1155,7 @@ public class ScheduleMaterializationService {
                                     entry.getEntryId()));
                 if (startInst.isBefore(departureDatetime) || endInst.isAfter(projectedReturn))
                     throw new BusinessException(
-                            org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY,
+                            HttpStatus.UNPROCESSABLE_ENTITY,
                             "SOURCE_PROGRAM_OUTSIDE_CRUISE",
                             "Chương trình trong lịch trình nguồn nằm ngoài thời gian chuyến: "
                                     + entry.getTitle(),
@@ -1186,7 +1193,7 @@ public class ScheduleMaterializationService {
                             || startInst.isBefore(projectedStop.getPlannedArrival())
                             || endInst.isAfter(limit))
                         throw new BusinessException(
-                                org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY,
+                                HttpStatus.UNPROCESSABLE_ENTITY,
                                 "SOURCE_EXCURSION_OUTSIDE_PORT_CALL",
                                 "Tour trong lịch trình nguồn nằm ngoài lần ghé cảng hoặc vượt hạn"
                                     + " trở lại tàu: "
@@ -1240,7 +1247,7 @@ public class ScheduleMaterializationService {
         if (sourceCalendarDays != totalDays
                 || (enforceNewTiming && duration.nights() != trip.getDurationNights())) {
             throw new BusinessException(
-                    org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY,
+                    HttpStatus.UNPROCESSABLE_ENTITY,
                     "SOURCE_DURATION_INVALID",
                     "Số ngày và số đêm theo múi giờ cảng khởi hành không khớp mẫu lịch trình.",
                     Map.of("durationDays", duration.days(), "durationNights", duration.nights(),
@@ -1287,15 +1294,15 @@ public class ScheduleMaterializationService {
 
         // Lock unique ports in stable order for write transactions, then use current authoritative
         // policy.
-        if (!org.springframework.transaction.support.TransactionSynchronizationManager
+        if (!TransactionSynchronizationManager
                 .isCurrentTransactionReadOnly()) {
-            var lockIds = new java.util.TreeSet<UUID>();
+            var lockIds = new TreeSet<UUID>();
             projectedStops.forEach(call -> lockIds.add(call.getPortId()));
             if (departurePort != null) lockIds.add(departurePort.getPortId());
             lockIds.forEach(id -> portRepository.lockDirectory(id).orElseThrow());
         }
-        java.util.List<com.casms.ship.dto.PortWindowContract.Check> portChecks =
-                new java.util.ArrayList<>();
+        List<PortWindowContract.Check> portChecks =
+                new ArrayList<>();
         for (var projected : projectedStops) {
             var checks =
                     portWindowEvaluator.evaluate(
@@ -1312,7 +1319,7 @@ public class ScheduleMaterializationService {
             var departureFacts =
                     departureDay != null && departureDay.getDeparturePortFacts() != null
                             ? departureDay.getDeparturePortFacts()
-                            : com.casms.ship.dto.PortFacts.capture(departurePort);
+                            : PortFacts.capture(departurePort);
             portChecks.addAll(
                     portWindowEvaluator.departureMovement(
                             departurePort.getPortId(),
@@ -1334,7 +1341,7 @@ public class ScheduleMaterializationService {
                                 : portChecks.stream()
                                         .filter(c -> !"PASS".equals(c.status()))
                                         .map(
-                                                com.casms.ship.dto.PortWindowContract.Check
+                                                PortWindowContract.Check
                                                         ::code)
                                         .distinct()
                                         .toList())

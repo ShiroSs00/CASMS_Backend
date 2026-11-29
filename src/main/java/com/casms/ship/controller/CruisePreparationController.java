@@ -24,6 +24,13 @@ import org.springframework.web.bind.annotation.*;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
+import jakarta.validation.constraints.Size;
+import java.math.BigDecimal;
+import java.util.List;
+import java.util.Map;
 
 @RestController
 @RequestMapping({
@@ -41,22 +48,22 @@ public class CruisePreparationController {
     private final CruisePreparationService preparationService;
 
     public record CoordinatorRequest(
-            @jakarta.validation.constraints.NotNull UUID coordinatorUserId,
-            @jakarta.validation.constraints.NotNull Long expectedRevision) {}
+            @NotNull UUID coordinatorUserId,
+            @NotNull Long expectedRevision) {}
 
     public record OperatingBudgetRequest(
-            @jakarta.validation.constraints.NotNull Long expectedRevision,
-            @jakarta.validation.constraints.NotBlank
-            @jakarta.validation.constraints.Pattern(regexp = "[1-9][0-9]{0,17}") String amountVnd) {}
+            @NotNull Long expectedRevision,
+            @NotBlank
+            @Pattern(regexp = "[1-9][0-9]{0,17}") String amountVnd) {}
 
     public record BudgetSubmission(
-            @jakarta.validation.constraints.NotNull Long expectedRevision,
-            @jakarta.validation.constraints.NotNull Long expectedReviewRevision) {}
+            @NotNull Long expectedRevision,
+            @NotNull Long expectedReviewRevision) {}
 
     public record BudgetReview(
-            @jakarta.validation.constraints.NotNull Long expectedReviewRevision,
-            @jakarta.validation.constraints.NotNull CruisePreparationService.BudgetDecision decision,
-            @jakarta.validation.constraints.Size(max = 2000) String reason) {}
+            @NotNull Long expectedReviewRevision,
+            @NotNull CruisePreparationService.BudgetDecision decision,
+            @Size(max = 2000) String reason) {}
 
     @GetMapping("/operating-budget")
     @PreAuthorize("hasAnyAuthority('CRUISE_PREPARATION_SUBMIT','CRUISE_PREPARATION_CONFIRM')")
@@ -89,7 +96,7 @@ public class CruisePreparationController {
             @PathVariable UUID cruiseId, @Valid @RequestBody OperatingBudgetRequest request,
             @AuthenticationPrincipal CasmsPrincipal principal) {
         return ApiResponse.success(preparationService.saveOperatingBudget(
-                cruiseId, request.expectedRevision(), new java.math.BigDecimal(request.amountVnd()), principal));
+                cruiseId, request.expectedRevision(), new BigDecimal(request.amountVnd()), principal));
     }
 
     @PutMapping("/coordinator")
@@ -108,14 +115,14 @@ public class CruisePreparationController {
 
     @GetMapping("/coordinator-candidates")
     @PreAuthorize("hasRole('OPERATIONS_MANAGER') and hasAuthority('CRUISE_STAFF_ASSIGN')")
-    public ApiResponse<java.util.List<java.util.Map<String, Object>>> coordinatorCandidates(
+    public ApiResponse<List<Map<String, Object>>> coordinatorCandidates(
             @PathVariable UUID cruiseId, @AuthenticationPrincipal CasmsPrincipal principal) {
         return ApiResponse.success(preparationService.coordinatorCandidates(cruiseId, principal));
     }
 
     @GetMapping("/events")
     @PreAuthorize("hasAuthority('CRUISE_PREPARATION_READ')")
-    public ApiResponse<java.util.List<java.util.Map<String, Object>>> events(
+    public ApiResponse<List<Map<String, Object>>> events(
             @PathVariable UUID cruiseId, @AuthenticationPrincipal CasmsPrincipal principal) {
         return ApiResponse.success(preparationService.events(cruiseId, principal));
     }

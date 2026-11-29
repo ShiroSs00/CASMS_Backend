@@ -19,6 +19,8 @@ import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.util.Optional;
 import java.util.UUID;
+import com.casms.ship.entity.Ship;
+import org.junit.jupiter.api.Assertions;
 
 @ExtendWith(MockitoExtension.class)
 class DeckModelFieldsImmutableTest {
@@ -65,15 +67,15 @@ class DeckModelFieldsImmutableTest {
     void validationUsesNumberLimitRatherThanDeckCountAndAcceptsTechnicalLevels() {
         UUID id = UUID.randomUUID();
         Deck deck = new Deck();
-        var ship = new com.casms.ship.entity.Ship();
+        var ship = new Ship();
         ship.setTotalDecks(13);
         ship.setDeckNumberLimit(14);
         deck.setShip(ship);
         deck.setDeckNumber(14);
         when(decks.findById(id)).thenReturn(Optional.of(deck));
-        org.junit.jupiter.api.Assertions.assertDoesNotThrow(() -> service.validateDeck(id));
+        Assertions.assertDoesNotThrow(() -> service.validateDeck(id));
         deck.setDeckNumber(-1);
         deck.setServiceLevel(true);
-        org.junit.jupiter.api.Assertions.assertDoesNotThrow(() -> service.validateDeck(id));
+        Assertions.assertDoesNotThrow(() -> service.validateDeck(id));
     }
 }

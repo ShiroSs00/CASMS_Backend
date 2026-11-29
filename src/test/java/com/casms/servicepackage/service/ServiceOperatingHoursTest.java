@@ -18,6 +18,7 @@ import java.util.List;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
+import org.junit.jupiter.api.function.Executable;
 
 class ServiceOperatingHoursTest {
     private final ServiceOperatingHours hours = new ServiceOperatingHours("06:00", "18:00", "22:00");
@@ -93,7 +94,7 @@ class ServiceOperatingHoursTest {
         }
     }
 
-    private static void assertClosed(org.junit.jupiter.api.function.Executable check) {
+    private static void assertClosed(Executable check) {
         var error = assertThrows(BusinessException.class, check);
         assertEquals("SERVICE_OUTSIDE_OPERATING_HOURS", error.getCode());
     }

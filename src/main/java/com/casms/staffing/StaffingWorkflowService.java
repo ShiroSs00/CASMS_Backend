@@ -254,7 +254,7 @@ public class StaffingWorkflowService {
                     AND action IN ('RETURNED','HR_RETURN_SHIP','HR_RETURN_STAFF','CRM_RETURN_HR',
                         'OPS_RETURN_CRM','CRM_RETURN_SHIP','SHIP_RETURN_ASM')
                 """, String.class, id, request.revision()).stream()
-                .filter(java.util.Objects::nonNull).findFirst().orElse(null);
+                .filter(Objects::nonNull).findFirst().orElse(null);
         List<UUID> activeAreas = v2 ? jdbc.queryForList("""
                 SELECT area_id FROM "StaffingActiveArea" WHERE request_id=? ORDER BY area_id
                 """, UUID.class, id) : List.of();

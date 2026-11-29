@@ -36,6 +36,9 @@ import java.time.Instant;
 import java.time.LocalTime;
 import java.time.temporal.ChronoUnit;
 import java.util.*;
+import com.casms.ship.CruiseShipFixtures;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 @SpringBootTest
 public class CruiseDraftAndMaterializationPostgresIntegrationTest {
@@ -95,7 +98,7 @@ public class CruiseDraftAndMaterializationPostgresIntegrationTest {
         testShip.setShipCode("SH-" + UUID.randomUUID().toString().substring(0, 6));
         testShip.setShipName("Tàu Hoàng Gia Test");
         testShip.setStatus(ShipStatus.READY);
-        com.casms.ship.CruiseShipFixtures.setClassificationExpiry(testShip);
+        CruiseShipFixtures.setClassificationExpiry(testShip);
         testShip.setTotalCapacity(500);
         testShip.setTotalDecks(5);
         testShip = shipRepository.save(testShip);
@@ -552,8 +555,8 @@ public class CruiseDraftAndMaterializationPostgresIntegrationTest {
                 "Itinerary status phải duy trì DRAFT, không được tự ý sang OPEN_FOR_SALE");
     }
 
-    @org.junit.jupiter.params.ParameterizedTest
-    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
     @DisplayName("G04: Tạo chuyến kế thừa thời lượng và cảng từ lịch nguồn")
     void test_BE02_and_BE03_createCruise_autoDerivesDurationAndPorts_locksDuration(
             boolean sendsDifferentPorts) {

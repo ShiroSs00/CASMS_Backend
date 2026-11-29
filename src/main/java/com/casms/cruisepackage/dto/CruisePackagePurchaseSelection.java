@@ -6,6 +6,7 @@ import java.math.BigDecimal;
 import java.util.List;
 import java.util.UUID;
 import java.util.Objects;
+import java.time.Instant;
 
 /** Server-authored commercial intent in the existing quote payload; purchased only at real confirmation. */
 public record CruisePackagePurchaseSelection(UUID offerId, UUID templateVersionId, UUID priceRevisionId, UUID shipId,
@@ -34,7 +35,7 @@ public record CruisePackagePurchaseSelection(UUID offerId, UUID templateVersionI
     }
     public record Benefit(UUID sourceBenefitId,String inclusion,UUID onboardActivityId,UUID shoreExcursionId,
             UUID serviceId,Integer quantityLimit,String eligibility,String resourceName,List<Occurrence> occurrences,
-            String usageUnit,Boolean requiresReservation,java.time.Instant usageStartsAt,java.time.Instant usageEndsAt,
+            String usageUnit,Boolean requiresReservation,Instant usageStartsAt,Instant usageEndsAt,
             String usagePolicy,String serviceUnitCode) {
         public Benefit {
             Objects.requireNonNull(sourceBenefitId);Objects.requireNonNull(inclusion);Objects.requireNonNull(eligibility);Objects.requireNonNull(resourceName);

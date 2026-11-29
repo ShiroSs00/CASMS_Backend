@@ -43,6 +43,8 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.util.*;
 import java.util.stream.Collectors;
+import com.casms.identity.enums.Role;
+import com.casms.trip.entity.DestinationVisit;
 
 @Slf4j
 @Service
@@ -1044,10 +1046,10 @@ public class TripService {
                 newStop.setIsEmbarkation(oldStop.getIsEmbarkation());
                 newStop.setIsDisembarkation(oldStop.getIsDisembarkation());
                 if (oldStop.getVisits() != null) {
-                    List<com.casms.trip.entity.DestinationVisit> visits = new ArrayList<>();
-                    for (com.casms.trip.entity.DestinationVisit oldVisit : oldStop.getVisits()) {
-                        com.casms.trip.entity.DestinationVisit newVisit =
-                                new com.casms.trip.entity.DestinationVisit();
+                    List<DestinationVisit> visits = new ArrayList<>();
+                    for (DestinationVisit oldVisit : oldStop.getVisits()) {
+                        DestinationVisit newVisit =
+                                new DestinationVisit();
                         newVisit.setStop(newStop);
                         newVisit.setClientKey(oldVisit.getClientKey());
                         newVisit.setDestination(oldVisit.getDestination());
@@ -1249,10 +1251,10 @@ public class TripService {
                 newStop.setIsEmbarkation(oldStop.getIsEmbarkation());
                 newStop.setIsDisembarkation(oldStop.getIsDisembarkation());
                 if (oldStop.getVisits() != null) {
-                    List<com.casms.trip.entity.DestinationVisit> visits = new ArrayList<>();
-                    for (com.casms.trip.entity.DestinationVisit oldVisit : oldStop.getVisits()) {
-                        com.casms.trip.entity.DestinationVisit newVisit =
-                                new com.casms.trip.entity.DestinationVisit();
+                    List<DestinationVisit> visits = new ArrayList<>();
+                    for (DestinationVisit oldVisit : oldStop.getVisits()) {
+                        DestinationVisit newVisit =
+                                new DestinationVisit();
                         newVisit.setStop(newStop);
                         newVisit.setClientKey(oldVisit.getClientKey());
                         newVisit.setDestination(oldVisit.getDestination());
@@ -1344,7 +1346,7 @@ public class TripService {
                 (root, query, cb) -> {
                     List<Predicate> predicates = new ArrayList<>();
                     if (actor != null) {
-                        if (!actor.hasRole(com.casms.identity.enums.Role.CRUISE_MANAGER)) return cb.disjunction();
+                        if (!actor.hasRole(Role.CRUISE_MANAGER)) return cb.disjunction();
                         predicates.add(cb.equal(root.get("createdByUser").get("userId"), actor.getUserId()));
                     }
 
@@ -1664,7 +1666,7 @@ public class TripService {
                                         stopRes.setVisits(
                                                 s.getVisits().stream()
                                                         .sorted(
-                                                                java.util.Comparator.comparing(
+                                                                Comparator.comparing(
                                                                         com.casms.trip.entity
                                                                                 .DestinationVisit
                                                                                 ::getSequence))

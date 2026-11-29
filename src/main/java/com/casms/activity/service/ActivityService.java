@@ -30,13 +30,18 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import org.springframework.security.access.AccessDeniedException;
+import com.casms.activity.controller.ActivityController;
+import com.casms.ship.enums.CruiseStatus;
+import com.casms.ship.service.ActivityTimingPolicy;
+import com.casms.ship.service.PortCallBookingPolicy;
+import java.util.Objects;
 
 /** Domain operations for onboard activities, registrations and attendance. */
 @Service
 @RequiredArgsConstructor
 @Transactional
 public class ActivityService {
-    private final com.casms.ship.service.PortCallBookingPolicy portCallBooking;
+    private final PortCallBookingPolicy portCallBooking;
 
     private static final String ENTITY_ACTIVITY = "Activity";
     private static final String ENTITY_REGISTRATION = "Registration";
@@ -125,7 +130,7 @@ public class ActivityService {
     }
 
     public OnboardActivity scheduleCatalog(UUID cruiseId,
-            com.casms.activity.controller.ActivityController.ActivityScheduleRequest input) {
+            ActivityController.ActivityScheduleRequest input) {
         var source = activities.lockActivity(input.sourceActivityId())
                 .orElseThrow(() -> missing(ENTITY_ACTIVITY, input.sourceActivityId()));
         if (!source.isCatalogEntry() || source.getStatus() != OnboardActivityStatus.PLANNED) {
@@ -220,19 +225,19 @@ public class ActivityService {
         if (currency == null) currency = activityCurrency(null, a.getCurrencyCode());
         long allocated = occupied(id);
         if (input.getCapacity() != null && input.getCapacity() < allocated) {
-            throw new com.casms.common.exception.BusinessException(
-                    org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY,
+            throw new BusinessException(
+                    HttpStatus.UNPROCESSABLE_ENTITY,
                     "CAPACITY_BELOW_ALLOCATED",
                     "Activity capacity cannot be below reserved participants",
-                    java.util.Map.of(FIELD_PATH, "capacity", "allocatedParticipants", allocated));
+                    Map.of(FIELD_PATH, "capacity", "allocatedParticipants", allocated));
         }
         OnboardActivity venue = new OnboardActivity();
         venue.setCruise(a.getCruise());
         resolveDeckAndCabin(venue, deckId, cabinId);
         a.setActivityName(input.getActivityName());
         a.setDescription(input.getDescription());
-        boolean timeChanged = !java.util.Objects.equals(a.getStartTime(), input.getStartTime())
-                || !java.util.Objects.equals(a.getEndTime(), input.getEndTime());
+        boolean timeChanged = !Objects.equals(a.getStartTime(), input.getStartTime())
+                || !Objects.equals(a.getEndTime(), input.getEndTime());
         a.setStartTime(input.getStartTime());
         a.setEndTime(input.getEndTime());
         a.setLocation(input.getLocation());
@@ -259,14 +264,14 @@ public class ActivityService {
         String currency = requested == null || requested.isBlank() ? existing : requested;
         if (currency == null || currency.isBlank()) return "USD";
         if ("USD".equals(currency) || "VND".equals(currency)) return currency;
-        throw new com.casms.common.exception.BusinessException(
-                org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY,
+        throw new BusinessException(
+                HttpStatus.UNPROCESSABLE_ENTITY,
                 "ACTIVITY_CURRENCY_UNSUPPORTED",
                 "Onboard activity currency must be VND or USD");
     }
 
     private static void requireActivitySlot(OnboardActivity activity) {
-        com.casms.ship.service.ActivityTimingPolicy.requireNewSlot(
+        ActivityTimingPolicy.requireNewSlot(
                 activity.getStartTime(), activity.getEndTime(),
                 activity.getCruise().getReturnDatetime(), Instant.now());
     }
@@ -425,11 +430,11 @@ public class ActivityService {
             var end = a.getCruise().getReturnDatetime();
             if (departure == null || end == null || a.getStartTime().isBefore(departure) || a.getEndTime().isAfter(end)) {
                 String errorField = (departure == null || a.getStartTime().isBefore(departure)) ? "startTime" : "endTime";
-                throw new com.casms.common.exception.BusinessException(
-                        org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY,
+                throw new BusinessException(
+                        HttpStatus.UNPROCESSABLE_ENTITY,
                         "ACTIVITY_OUTSIDE_CRUISE",
                         "Activity must fit the Cruise schedule",
-                        java.util.Map.of(FIELD_PATH, errorField));
+                        Map.of(FIELD_PATH, errorField));
             }
         }
     }
@@ -592,8 +597,8 @@ public class ActivityService {
             throw new IllegalStateException("Activity does not belong to the passenger's booking cruise");
         }
         var now = Instant.now();
-        if (a.getCruise().getStatus() == com.casms.ship.enums.CruiseStatus.CANCELLED
-                || a.getCruise().getStatus() == com.casms.ship.enums.CruiseStatus.COMPLETED) {
+        if (a.getCruise().getStatus() == CruiseStatus.CANCELLED
+                || a.getCruise().getStatus() == CruiseStatus.COMPLETED) {
             throw new IllegalStateException("Activity booking cruise is no longer active");
         }
         portCallBooking.requireOnboardBooking(a.getCruise(), now);
@@ -644,8 +649,8 @@ public class ActivityService {
         }
         var now = Instant.now();
         var cruise = bp.getBooking().getCruise();
-        if (cruise.getStatus() == com.casms.ship.enums.CruiseStatus.CANCELLED
-                || cruise.getStatus() == com.casms.ship.enums.CruiseStatus.COMPLETED
+        if (cruise.getStatus() == CruiseStatus.CANCELLED
+                || cruise.getStatus() == CruiseStatus.COMPLETED
                 || (cruise.getReturnDatetime() != null && !cruise.getReturnDatetime().isAfter(now))) {
             throw new IllegalStateException("Excursion booking cruise is no longer active");
         }
@@ -864,7 +869,7 @@ public class ActivityService {
 
     private void assertBookingPassengerOwner(BookingPassenger bp, UUID userId, boolean staff) {
         if (!staff && (bp.getPassenger().getUser() == null || !bp.getPassenger().getUser().getUserId().equals(userId))) {
-            throw new org.springframework.security.access.AccessDeniedException(
+            throw new AccessDeniedException(
                     "Booking passenger belongs to another passenger");
         }
     }

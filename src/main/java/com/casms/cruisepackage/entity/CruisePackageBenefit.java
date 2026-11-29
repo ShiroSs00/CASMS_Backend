@@ -4,6 +4,7 @@ import jakarta.persistence.*;
 import lombok.Getter;
 import lombok.Setter;
 import java.util.UUID;
+import java.time.Instant;
 
 @Entity @Table(name="\"FarePackageBenefit\"") @Getter @Setter
 public class CruisePackageBenefit {
@@ -19,6 +20,6 @@ public class CruisePackageBenefit {
     @Column(name="usage_policy",length=20) private String usagePolicy;
     @Column(name="service_unit_code",length=30) private String serviceUnitCode;
     @Column(name="requires_reservation") private Boolean requiresReservation;
-    @Column(name="usage_starts_at") private java.time.Instant usageStartsAt;
-    @Column(name="usage_ends_at") private java.time.Instant usageEndsAt;
+    @Column(name="usage_starts_at") private Instant usageStartsAt;
+    @Column(name="usage_ends_at") private Instant usageEndsAt;
 }

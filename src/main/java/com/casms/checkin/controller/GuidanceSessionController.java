@@ -22,6 +22,7 @@ import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
 import java.util.UUID;
+import com.casms.common.exception.BusinessException;
 
 @Tag(
         name = "Guidance Sessions",
@@ -45,7 +46,7 @@ public class GuidanceSessionController {
     @ResponseStatus(HttpStatus.CREATED)
     public ApiResponse<GuidanceSessionResponse> create(
             @RequestBody @Valid GuidanceSessionCreateRequest request) {
-        throw new com.casms.common.exception.BusinessException(
+        throw new BusinessException(
                 HttpStatus.GONE,
                 "GUIDANCE_SCOPED_API_REQUIRED",
                 "Use the Cruise-scoped guidance API with window, content and capacity");

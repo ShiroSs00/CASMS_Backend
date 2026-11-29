@@ -23,6 +23,9 @@ import java.util.Objects;
 import java.util.UUID;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import com.fasterxml.jackson.core.type.TypeReference;
+import java.util.Map;
+import org.springframework.http.HttpStatus;
 
 /** Only invoked inside the real Booking confirmation transaction; no HTTP purchase/backfill writer. */
 @Service @RequiredArgsConstructor
@@ -60,7 +63,7 @@ public class CruisePackagePurchaseSnapshotService {
         if(booking.getBookingStatus()!=BookingStatus.Confirmed||booking.getConfirmedAt()==null||booking.getQuote()==null)
             throw new BusinessException("FARE_CONFIRMATION_REQUIRED","Chỉ ghi gói vé đã mua trong xác nhận đặt chỗ thực tế có báo giá.");
         List<QuoteLineItem> quotedLines;
-        try {quotedLines=mapper.readValue(booking.getQuote().getQuotePayloadJson(),new com.fasterxml.jackson.core.type.TypeReference<>(){});}
+        try {quotedLines=mapper.readValue(booking.getQuote().getQuotePayloadJson(),new TypeReference<>(){});}
         catch(JsonProcessingException|IllegalArgumentException e){throw new BusinessException("FARE_PURCHASE_QUOTE_INVALID","Không đọc được nội dung báo giá gốc; không dựng lại quyền lợi từ danh mục hiện tại.");}
         var bookingPassengers = passengers.findByBookingBookingId(bookingId);
         if (quotedLines == null || quotedLines.isEmpty() || quotedLines.size() != bookingPassengers.size()
@@ -107,8 +110,8 @@ public class CruisePackagePurchaseSnapshotService {
                     throw new BusinessException("FARE_PURCHASE_BENEFIT_INVALID","Quyền lợi đã chốt không thuộc phiên bản mẫu đã mua.");
                 var captured=BookingCruisePackageBenefitSnapshot.capture(passenger.getBookingPassengerId(),benefit,booking.getConfirmedAt());
                 var blockers=usagePolicy.blockers(captured);
-                if(!blockers.isEmpty())throw new BusinessException(org.springframework.http.HttpStatus.CONFLICT,"BENEFIT_USAGE_CONFIGURATION_REQUIRED",
-                        "Snapshot quyền lợi chưa đủ cấu hình cấu trúc để cấp grant.",java.util.Map.of("blockers",blockers));
+                if(!blockers.isEmpty())throw new BusinessException(HttpStatus.CONFLICT,"BENEFIT_USAGE_CONFIGURATION_REQUIRED",
+                        "Snapshot quyền lợi chưa đủ cấu hình cấu trúc để cấp grant.",Map.of("blockers",blockers));
                 repository.insert(captured);
             }
         }

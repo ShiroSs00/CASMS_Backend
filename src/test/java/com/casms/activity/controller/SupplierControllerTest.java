@@ -26,6 +26,11 @@ import org.springframework.http.ResponseEntity;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import com.casms.activity.enums.SupplierVerificationStatus;
+import com.casms.common.exception.BusinessException;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
 
 @ExtendWith(MockitoExtension.class)
 class SupplierControllerTest {
@@ -185,7 +190,7 @@ class SupplierControllerTest {
 
         SupplierVerificationRequest request =
                 new SupplierVerificationRequest(
-                        com.casms.activity.enums.SupplierVerificationStatus.VERIFIED,
+                        SupplierVerificationStatus.VERIFIED,
                         "All documents verified");
 
         when(supplierService.recordVerification(eq(supplierId), eq(request), eq(employeeId)))
@@ -207,16 +212,16 @@ class SupplierControllerTest {
         employee.setUserId(employeeId);
         CasmsPrincipal principal = new CasmsPrincipal(employee, null);
 
-        org.springframework.security.core.Authentication auth =
-                new org.springframework.security.authentication.UsernamePasswordAuthenticationToken(
+        Authentication auth =
+                new UsernamePasswordAuthenticationToken(
                         principal, null, principal.getAuthorities());
-        org.springframework.security.core.context.SecurityContextHolder.getContext()
+        SecurityContextHolder.getContext()
                 .setAuthentication(auth);
 
         try {
             SupplierVerificationRequest request =
                     new SupplierVerificationRequest(
-                            com.casms.activity.enums.SupplierVerificationStatus.VERIFIED,
+                            SupplierVerificationStatus.VERIFIED,
                             "Verified via context");
 
             when(supplierService.recordVerification(eq(supplierId), eq(request), eq(employeeId)))
@@ -230,22 +235,22 @@ class SupplierControllerTest {
             assertTrue(response.getBody().isSuccess());
             verify(supplierService).recordVerification(supplierId, request, employeeId);
         } finally {
-            org.springframework.security.core.context.SecurityContextHolder.clearContext();
+            SecurityContextHolder.clearContext();
         }
     }
 
     @Test
     void recordVerification_withoutAuthentication_throwsBusinessException() {
-        org.springframework.security.core.context.SecurityContextHolder.clearContext();
+        SecurityContextHolder.clearContext();
 
         SupplierVerificationRequest request =
                 new SupplierVerificationRequest(
-                        com.casms.activity.enums.SupplierVerificationStatus.VERIFIED,
+                        SupplierVerificationStatus.VERIFIED,
                         "No auth test");
 
-        com.casms.common.exception.BusinessException ex =
+        BusinessException ex =
                 assertThrows(
-                        com.casms.common.exception.BusinessException.class,
+                        BusinessException.class,
                         () -> supplierController.recordVerification(supplierId, request, null));
 
         assertEquals(HttpStatus.UNAUTHORIZED, ex.getStatus());

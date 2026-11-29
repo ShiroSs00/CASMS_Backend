@@ -21,6 +21,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.Objects;
 
 @Getter
 @Setter
@@ -53,7 +54,7 @@ public class ServiceRequest {
     }
     @Transient public String getFareFulfillmentUnitCode() {
         if(fareBenefitSnapshotId==null)return null;
-        return usageRecords.stream().filter(u->fareBenefitSnapshotId.equals(u.getFareBenefitSnapshotId())).map(ServiceUsage::getUnitCodeSnapshot).filter(java.util.Objects::nonNull).findFirst().orElse(service.getUnitCode());
+        return usageRecords.stream().filter(u->fareBenefitSnapshotId.equals(u.getFareBenefitSnapshotId())).map(ServiceUsage::getUnitCodeSnapshot).filter(Objects::nonNull).findFirst().orElse(service.getUnitCode());
     }
 
     @ManyToOne(fetch = FetchType.LAZY)

@@ -45,6 +45,8 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.http.HttpStatus;
 
 /**
  * Two-phase transactional processor for SePay webhooks:
@@ -79,8 +81,8 @@ public class SepayWebhookIngestionService {
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public IngestionResult ingestEvent(SepayWebhookPayload payload) {
         if (payload == null || payload.getId() == null) {
-            throw new com.casms.common.exception.BusinessException(
-                    org.springframework.http.HttpStatus.BAD_REQUEST,
+            throw new BusinessException(
+                    HttpStatus.BAD_REQUEST,
                     "INVALID_WEBHOOK_ID",
                     "SePay webhook payload must include a non-null transaction id");
         }
@@ -787,7 +789,7 @@ public class SepayWebhookIngestionService {
         if (!cleanMemo.isBlank()) {
             List<Booking> matches =
                     bookingRepository.findMatchingReferencesInMemo(
-                            cleanMemo, org.springframework.data.domain.PageRequest.of(0, 1));
+                            cleanMemo, PageRequest.of(0, 1));
             if (!matches.isEmpty()) {
                 return matches.get(0);
             }

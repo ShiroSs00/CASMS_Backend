@@ -20,6 +20,8 @@ import org.springframework.transaction.annotation.Transactional;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.*;
+import java.sql.Timestamp;
+import java.time.OffsetDateTime;
 
 @Service @RequiredArgsConstructor @Transactional(readOnly=true)
 public class CruisePackageAddonService {
@@ -69,8 +71,8 @@ public class CruisePackageAddonService {
                 instant(cruise.get("booking_opens_at")), instant(cruise.get("booking_closes_at")), candidates);
     }
     private Instant instant(Object value) {
-        return value instanceof java.sql.Timestamp t ? t.toInstant()
-                : value instanceof java.time.OffsetDateTime t ? t.toInstant() : null;
+        return value instanceof Timestamp t ? t.toInstant()
+                : value instanceof OffsetDateTime t ? t.toInstant() : null;
     }
     public List<CruisePackageAddonOffer> list(UUID cruiseId){return em.createQuery("from CruisePackageAddonOffer where cruiseId=:id order by createdAt,id",CruisePackageAddonOffer.class).setParameter("id",cruiseId).getResultList();}
     private UUID maker(){var auth=SecurityContextHolder.getContext().getAuthentication();
@@ -129,9 +131,9 @@ public class CruisePackageAddonService {
     }
 
     private void validateWindows(UUID cruiseId,List<Window> windows,Map<String,Object> resource){
-        Set<Stage> stages=new HashSet<>();Instant limit=((java.sql.Timestamp)resource.get("cutoff_limit")).toInstant();
+        Set<Stage> stages=new HashSet<>();Instant limit=((Timestamp)resource.get("cutoff_limit")).toInstant();
         var cruise=jdbc.queryForMap("SELECT departure_datetime,return_datetime,booking_opens_at,booking_closes_at FROM \"Cruise\" WHERE cruise_id=?",cruiseId);
-        Instant departure=((java.sql.Timestamp)cruise.get("departure_datetime")).toInstant(),returnAt=((java.sql.Timestamp)cruise.get("return_datetime")).toInstant();
+        Instant departure=((Timestamp)cruise.get("departure_datetime")).toInstant(),returnAt=((Timestamp)cruise.get("return_datetime")).toInstant();
         for(var w:windows){
             if (resource.containsKey("can_buy_pre_cruise")) {
                 boolean allowed = Boolean.TRUE.equals(resource.get(w.stage()==Stage.ONBOARD
@@ -142,7 +144,7 @@ public class CruisePackageAddonService {
             if(w.stage()==Stage.PRE_DEPARTURE&&w.endsAt().isAfter(departure)||w.stage()==Stage.ONBOARD&&(w.startsAt().isBefore(departure)||w.endsAt().isAfter(returnAt)))
                 throw error("ADDON_SALES_WINDOW_INVALID","Thời hạn giai đoạn không phù hợp ngày khởi hành/trở về thực tế.");
             if(w.stage()==Stage.BOOKING){
-                if(!(cruise.get("booking_opens_at") instanceof java.sql.Timestamp open)||!(cruise.get("booking_closes_at") instanceof java.sql.Timestamp close)
+                if(!(cruise.get("booking_opens_at") instanceof Timestamp open)||!(cruise.get("booking_closes_at") instanceof Timestamp close)
                         ||w.startsAt().isBefore(open.toInstant())||w.endsAt().isAfter(close.toInstant()))
                     throw error("ADDON_SALES_WINDOW_INVALID","Giai đoạn BOOKING phải nằm trong khoảng nhận đặt chỗ hiện hành đã cấu hình; không tự đặt thời hạn.");
             }

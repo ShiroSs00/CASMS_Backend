@@ -46,6 +46,8 @@ import org.springframework.test.web.servlet.MockMvc;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.*;
+import com.casms.ship.enums.CruiseCruiseType;
+import org.junit.jupiter.api.Assertions;
 
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -98,7 +100,7 @@ public class CruiseRbacAuthorizationIntegrationTest {
         testCruise = new Cruise();
         testCruise.setCruiseCode("CR-" + UUID.randomUUID().toString().substring(0, 6));
         testCruise.setCruiseName("RBAC Test Cruise");
-        testCruise.setCruiseType(com.casms.ship.enums.CruiseCruiseType.MULTI_DAYS);
+        testCruise.setCruiseType(CruiseCruiseType.MULTI_DAYS);
         testCruise.setStatus(CruiseStatus.DRAFT);
         testCruise.setDepartureDatetime(Instant.now().plus(5, ChronoUnit.DAYS));
         testCruise.setReturnDatetime(Instant.now().plus(7, ChronoUnit.DAYS));
@@ -201,7 +203,7 @@ public class CruiseRbacAuthorizationIntegrationTest {
                 .andExpect(
                         result -> {
                             int status = result.getResponse().getStatus();
-                            org.junit.jupiter.api.Assertions.assertNotEquals(
+                            Assertions.assertNotEquals(
                                     403,
                                     status,
                                     "CRUISE_MANAGER must have authority to assign ship, received"
@@ -216,7 +218,7 @@ public class CruiseRbacAuthorizationIntegrationTest {
                 .andExpect(
                         result -> {
                             int status = result.getResponse().getStatus();
-                            org.junit.jupiter.api.Assertions.assertNotEquals(
+                            Assertions.assertNotEquals(
                                     403,
                                     status,
                                     "CRUISE_MANAGER must have authority to change ship, received"
@@ -230,7 +232,7 @@ public class CruiseRbacAuthorizationIntegrationTest {
                 .andExpect(
                         result -> {
                             int status = result.getResponse().getStatus();
-                            org.junit.jupiter.api.Assertions.assertNotEquals(
+                            Assertions.assertNotEquals(
                                     403,
                                     status,
                                     "CRUISE_MANAGER must have authority to unassign ship, received"

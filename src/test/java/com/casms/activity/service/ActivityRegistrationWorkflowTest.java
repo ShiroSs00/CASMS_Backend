@@ -26,6 +26,8 @@ import org.springframework.security.access.AccessDeniedException;
 import java.time.Instant;
 import java.util.Optional;
 import java.util.UUID;
+import com.casms.identity.entity.User;
+import com.casms.ship.service.PortCallBookingPolicy;
 
 @ExtendWith(MockitoExtension.class)
 class ActivityRegistrationWorkflowTest {
@@ -35,7 +37,7 @@ class ActivityRegistrationWorkflowTest {
     @Mock BookingPassengerRepository bookingPassengers;
     @Mock CruiseRepository cruises;
     @Mock ShoreExcursionRepository excursions;
-    @Mock com.casms.ship.service.PortCallBookingPolicy portCallBooking;
+    @Mock PortCallBookingPolicy portCallBooking;
     @InjectMocks ActivityService service;
 
     @Test
@@ -114,7 +116,7 @@ class ActivityRegistrationWorkflowTest {
         UUID bpId = UUID.randomUUID(), activityId = UUID.randomUUID(), userId = UUID.randomUUID();
         Passenger passenger = new Passenger();
         passenger.setPassengerId(UUID.randomUUID());
-        com.casms.identity.entity.User owner = new com.casms.identity.entity.User();
+        User owner = new User();
         owner.setUserId(UUID.randomUUID());
         passenger.setUser(owner);
         Booking booking = new Booking();

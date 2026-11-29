@@ -22,6 +22,12 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import com.casms.common.exception.BusinessException;
+import com.casms.identity.enums.Role;
+import com.casms.security.principal.CasmsPrincipal;
+import com.casms.ship.dto.PortWindowContract;
+import org.springframework.http.HttpStatus;
+import org.springframework.security.core.context.SecurityContextHolder;
 
 @Slf4j
 @Service
@@ -77,13 +83,13 @@ public class AuditService {
             Map<String, Object> before,
             Map<String, Object> after) {
         var authentication =
-                org.springframework.security.core.context.SecurityContextHolder.getContext()
+                SecurityContextHolder.getContext()
                         .getAuthentication();
         if (authentication == null
                 || !(authentication.getPrincipal()
-                        instanceof com.casms.security.principal.CasmsPrincipal actor)) {
-            throw new com.casms.common.exception.BusinessException(
-                    org.springframework.http.HttpStatus.UNAUTHORIZED,
+                        instanceof CasmsPrincipal actor)) {
+            throw new BusinessException(
+                    HttpStatus.UNAUTHORIZED,
                     "AUTH_REQUIRED",
                     "Yêu cầu đăng nhập để cập nhật danh mục.");
         }
@@ -93,10 +99,10 @@ public class AuditService {
                                 : entityType.toUpperCase(Locale.ROOT))
                         + "_"
                         + operation;
-        if (!actor.hasRole(com.casms.identity.enums.Role.OPERATIONS_MANAGER)
+        if (!actor.hasRole(Role.OPERATIONS_MANAGER)
                 || !actor.hasAuthority(permission)) {
-            throw new com.casms.common.exception.BusinessException(
-                    org.springframework.http.HttpStatus.FORBIDDEN,
+            throw new BusinessException(
+                    HttpStatus.FORBIDDEN,
                     "DIRECTORY_MANAGE_FORBIDDEN",
                     "Chỉ Quản lý vận hành có quyền tương ứng được cập nhật danh mục này.");
         }
@@ -126,8 +132,8 @@ public class AuditService {
         try {
             event.setDetail(objectMapper.writeValueAsString(detail));
         } catch (JsonProcessingException ex) {
-            throw new com.casms.common.exception.BusinessException(
-                    org.springframework.http.HttpStatus.INTERNAL_SERVER_ERROR,
+            throw new BusinessException(
+                    HttpStatus.INTERNAL_SERVER_ERROR,
                     "DIRECTORY_AUDIT_FAILED",
                     "Không thể lưu audit; cập nhật danh mục phải được hủy.");
         }
@@ -140,15 +146,15 @@ public class AuditService {
      */
     @Transactional(propagation = Propagation.MANDATORY)
     public void recordPortWindowEvaluation(
-            UUID cruiseId, List<com.casms.ship.dto.PortWindowContract.Check> checks) {
+            UUID cruiseId, List<PortWindowContract.Check> checks) {
         var auth =
-                org.springframework.security.core.context.SecurityContextHolder.getContext()
+                SecurityContextHolder.getContext()
                         .getAuthentication();
         if (auth == null
                 || !(auth.getPrincipal()
-                        instanceof com.casms.security.principal.CasmsPrincipal actor)) {
-            throw new com.casms.common.exception.BusinessException(
-                    org.springframework.http.HttpStatus.UNAUTHORIZED,
+                        instanceof CasmsPrincipal actor)) {
+            throw new BusinessException(
+                    HttpStatus.UNAUTHORIZED,
                     "AUTH_REQUIRED",
                     "Yêu cầu đăng nhập.");
         }

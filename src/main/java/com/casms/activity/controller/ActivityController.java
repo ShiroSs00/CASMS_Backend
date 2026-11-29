@@ -29,6 +29,8 @@ import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
+import com.casms.activity.enums.OnboardActivityCategory;
+import com.casms.ship.service.CruisePlanOperationsAccess;
 
 @RestController
 @RequestMapping("/activities")
@@ -39,7 +41,7 @@ import java.util.UUID;
 public class ActivityController {
     private final ActivityService service;
     private final RegistrationRecoveryService registrationRecovery;
-    private final com.casms.ship.service.CruisePlanOperationsAccess cruiseAccess;
+    private final CruisePlanOperationsAccess cruiseAccess;
     private final CruisePackageEntitlementService fareEntitlements;
 
     @GetMapping("/registrations/{id}/fare-entitlement")
@@ -98,7 +100,7 @@ public class ActivityController {
     public record ActivityCatalogRequest(
             @NotBlank @Size(max=200) String activityName,
             @Size(max=1000) String description,
-            com.casms.activity.enums.OnboardActivityCategory category,
+            OnboardActivityCategory category,
             @NotNull @Positive Integer capacity,
             @DecimalMin("0.0") BigDecimal price,
             @Size(min=3,max=3) String currencyCode,
@@ -108,7 +110,7 @@ public class ActivityController {
             @Null UUID responsibleUserId,
             @Positive Integer requiredStaffCount) {
         public ActivityCatalogRequest(
-                String activityName, String description, com.casms.activity.enums.OnboardActivityCategory category,
+                String activityName, String description, OnboardActivityCategory category,
                 Integer capacity, BigDecimal price, String currencyCode, Instant startTime, Instant endTime,
                 UUID cruiseId, UUID deckId, UUID cabinId, String location, UUID responsibleUserId) {
             this(activityName, description, category, capacity, price, currencyCode, startTime, endTime,
@@ -163,7 +165,7 @@ public class ActivityController {
             description = "Thông tin cập nhật đăng ký đang chờ xử lý")
     public record RegistrationUpdateRequest(
             @Schema(description = "Số lượng chỗ đăng ký mới") @Positive Integer quantity,
-            @Schema(description = "Ghi chú") @jakarta.validation.constraints.Size(max = 500)
+            @Schema(description = "Ghi chú") @Size(max = 500)
                     String notes) {}
 
     public record ActivityView(
@@ -185,7 +187,7 @@ public class ActivityController {
             String currencyCode,
             String status,
             UUID cruiseId, boolean catalogEntry, UUID sourceActivityId, UUID areaId,
-            com.casms.activity.enums.OnboardActivityCategory category, UUID responsibleUserId,
+            OnboardActivityCategory category, UUID responsibleUserId,
             Integer requiredStaffCount) {
         public static ActivityView of(OnboardActivity a) {
             return new ActivityView(

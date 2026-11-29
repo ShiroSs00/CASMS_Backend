@@ -33,6 +33,8 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import java.math.BigDecimal;
 import java.util.Optional;
 import java.util.UUID;
+import com.casms.ship.enums.CruiseStatus;
+import com.casms.ship.service.PortCallBookingPolicy;
 
 @ExtendWith(MockitoExtension.class)
 class UxScheduledRequestTest {
@@ -47,8 +49,8 @@ class UxScheduledRequestTest {
     @Mock ServiceUsageRepository usages;
     @Mock CruisePackageEntitlementService fareEntitlements;
     @Mock ShipServiceAvailability shipServices;
-    @Mock com.casms.ship.service.PortCallBookingPolicy portCallBooking;
-    @Mock com.casms.servicepackage.service.ServiceOperatingHours operatingHours;
+    @Mock PortCallBookingPolicy portCallBooking;
+    @Mock ServiceOperatingHours operatingHours;
     @InjectMocks ServiceRequestService service;
     final UUID userId = UUID.randomUUID(),
             serviceId = UUID.randomUUID(),
@@ -180,7 +182,7 @@ class UxScheduledRequestTest {
     void onboardSaleRejectsMultipleUsesInOneOperation() {
         when(services.findByIdForUpdate(serviceId)).thenReturn(Optional.of(item));
         prepareSchedule();
-        booking.getCruise().setStatus(com.casms.ship.enums.CruiseStatus.IN_PROGRESS);
+        booking.getCruise().setStatus(CruiseStatus.IN_PROGRESS);
         when(bookingPassengers.findById(bpId)).thenReturn(Optional.of(bp));
         assertThrows(IllegalArgumentException.class,
                 () -> service.createForPos(bpId, serviceId, scheduleId, 2));

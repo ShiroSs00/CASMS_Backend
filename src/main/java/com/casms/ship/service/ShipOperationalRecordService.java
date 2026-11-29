@@ -18,6 +18,8 @@ import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.sql.Date;
+import java.sql.Timestamp;
 
 @Service
 @RequiredArgsConstructor
@@ -71,7 +73,7 @@ public class ShipOperationalRecordService {
                 r.getString("work"),r.getObject("performed_on",LocalDate.class),r.getString("result"),
                 r.getString("notes"), readReferences(r.getString("document_references"))),
                 r.getTimestamp("recorded_at").toInstant(),(UUID)r.getObject("recorded_by")),
-                shipId, java.sql.Timestamp.from(before));
+                shipId, Timestamp.from(before));
     }
 
     /** Immutable, idempotent record: retrying a PUT never creates another maintenance event. */
@@ -94,10 +96,10 @@ public class ShipOperationalRecordService {
                 recordId,shipId);
         if (records.isEmpty()) throw conflict();
         Map<String,Object> saved = records.getFirst();
-        var data = new MaintenanceRequest((String)saved.get("work"), ((java.sql.Date)saved.get("performed_on")).toLocalDate(),
+        var data = new MaintenanceRequest((String)saved.get("work"), ((Date)saved.get("performed_on")).toLocalDate(),
                 (String)saved.get("result"),(String)saved.get("notes"),readReferences(saved.get("document_references").toString()));
         if (!request.equals(data)) throw conflict();
-        return new Maintenance(recordId,data,((java.sql.Timestamp)saved.get("recorded_at")).toInstant(),
+        return new Maintenance(recordId,data,((Timestamp)saved.get("recorded_at")).toInstant(),
                 (UUID)saved.get("recorded_by"));
     }
     private BusinessException conflict() {

@@ -20,7 +20,7 @@ public class TripPlanDayResponse {
     private ItineraryDayType dayType;
 
     @Schema(description = "Cảng khởi hành riêng của ngày 1, kể cả khi ở trên biển")
-    private java.util.UUID departurePortId;
+    private UUID departurePortId;
 
     private String departurePortName;
 

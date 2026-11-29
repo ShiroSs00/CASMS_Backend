@@ -15,6 +15,14 @@ import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
+import com.casms.identity.entity.User;
+import com.casms.identity.enums.UserStatus;
+import com.casms.identity.repository.UserRepository;
+import com.casms.notification.service.BookingEmailService;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.test.util.AopTestUtils;
 
 /** Opt-in only: point CASMS_TEST_POSTGRES_URL at a disposable PostgreSQL database. */
 @EnabledIfEnvironmentVariable(named = "CASMS_TEST_POSTGRES_URL", matches = ".+")
@@ -26,9 +34,9 @@ import static org.mockito.Mockito.*;
 class BookingAtomicPostgresTest {
     @Autowired IdempotencyService service;
     @Autowired JdbcTemplate jdbc;
-    @Autowired com.casms.notification.service.BookingEmailService emailService;
-    @Autowired com.casms.identity.repository.UserRepository users;
-    @Autowired org.springframework.security.crypto.password.PasswordEncoder encoder;
+    @Autowired BookingEmailService emailService;
+    @Autowired UserRepository users;
+    @Autowired PasswordEncoder encoder;
     @SpyBean IdempotencyReservationService reservations;
 
     @BeforeEach void prepare() {
@@ -36,7 +44,7 @@ class BookingAtomicPostgresTest {
     }
 
     private IdempotencyReservationService reservationSpy() {
-        return org.springframework.test.util.AopTestUtils.getUltimateTargetObject(reservations);
+        return AopTestUtils.getUltimateTargetObject(reservations);
     }
 
     @AfterEach void resetFailureInjection() { reset(reservationSpy()); }
@@ -86,14 +94,14 @@ class BookingAtomicPostgresTest {
     }
 
     @Test void accountSetupIsSingleUseAndOnlyChangesTheProvisionedAccount() throws Exception {
-        var user = new com.casms.identity.entity.User();
+        var user = new User();
         user.setUsername("setup-" + UUID.randomUUID());
         user.setEmail(UUID.randomUUID() + "@example.com"); user.setPasswordHash("old-hash");
-        user.setStatus(com.casms.identity.enums.UserStatus.ACTIVE);
+        user.setStatus(UserStatus.ACTIVE);
         user = users.saveAndFlush(user);
         String token = UUID.randomUUID().toString();
-        String hash = HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
-                .digest(token.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        String hash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                .digest(token.getBytes(StandardCharsets.UTF_8)));
         jdbc.update("INSERT INTO \"BookingAccountSetup\" (user_id, token_hash, expires_at) VALUES (?, ?, now() + interval '1 hour')", user.getUserId(), hash);
         emailService.activate(token, "long-verified-password");
         assertTrue(encoder.matches("long-verified-password", users.findById(user.getUserId()).orElseThrow().getPasswordHash()));

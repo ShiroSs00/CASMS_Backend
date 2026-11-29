@@ -31,6 +31,7 @@ import java.math.BigDecimal;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.Arrays;
 
 @Slf4j
 @Service
@@ -329,7 +330,7 @@ public class OperationalRegulationService {
     @Transactional(readOnly = true)
     public List<ComplianceSummary> complianceSummary(Instant at, RegulationScope selectedScope) {
         var records = regulationRepository.findAll();
-        return java.util.Arrays.stream(RegulationScope.values())
+        return Arrays.stream(RegulationScope.values())
                 .filter(scope -> selectedScope == null || scope == selectedScope)
                 .map(scope -> {
             var scoped = records.stream().filter(regulation -> regulation.getScope() == scope).toList();

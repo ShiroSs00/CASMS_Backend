@@ -34,6 +34,8 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
 import java.util.stream.Collectors;
+import org.postgresql.util.PSQLException;
+import org.springframework.http.converter.HttpMessageNotReadableException;
 
 @Slf4j
 @RestControllerAdvice
@@ -134,9 +136,9 @@ public class GlobalExceptionHandler {
         return ResponseEntity.badRequest().body(ApiResponse.error(message, "VALIDATION_FAILED"));
     }
 
-    @ExceptionHandler(org.springframework.http.converter.HttpMessageNotReadableException.class)
+    @ExceptionHandler(HttpMessageNotReadableException.class)
     public ResponseEntity<ApiResponse<Void>> handleHttpMessageNotReadable(
-            org.springframework.http.converter.HttpMessageNotReadableException ex) {
+            HttpMessageNotReadableException ex) {
         log.warn("HTTP message not readable (malformed JSON or invalid format)");
         return ResponseEntity.badRequest()
                 .body(
@@ -241,7 +243,7 @@ public class GlobalExceptionHandler {
         Throwable root = ex.getMostSpecificCause();
         String rootMsg =
                 root != null && root.getMessage() != null ? root.getMessage().toLowerCase() : "";
-        String constraint = root instanceof org.postgresql.util.PSQLException pg && pg.getServerErrorMessage() != null
+        String constraint = root instanceof PSQLException pg && pg.getServerErrorMessage() != null
                 ? pg.getServerErrorMessage().getConstraint() : null;
         if (rootMsg.contains("casms_ship_archived")) {
             return ResponseEntity.status(HttpStatus.CONFLICT)

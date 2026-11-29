@@ -44,6 +44,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import com.casms.ship.enums.ItineraryType;
 
 @ExtendWith(MockitoExtension.class)
 class TripScheduleVersionServiceTest {
@@ -687,7 +688,7 @@ class TripScheduleVersionServiceTest {
 
     @Test
     void departurePortMetadataIsIndependentOfShoreCalls() {
-        trip.setDurationGroup(com.casms.trip.enums.TripDurationGroup.SHORT);
+        trip.setDurationGroup(TripDurationGroup.SHORT);
         version.getDays().getFirst().setDayType(ItineraryDayType.PORT_DAY);
         version.getDays().getFirst().setDeparturePort(samplePort);
         version.getDays().getFirst().setPlannedDepartureTime(LocalTime.of(8, 15));
@@ -711,7 +712,7 @@ class TripScheduleVersionServiceTest {
         }
         assertTrue(versionService.validateVersionInternal(version).isEmpty());
         versionService.syncTripTypeFromStops(version);
-        assertEquals(com.casms.ship.enums.ItineraryType.ROUND_TRIP, trip.getTripType());
+        assertEquals(ItineraryType.ROUND_TRIP, trip.getTripType());
     }
 
     @Test

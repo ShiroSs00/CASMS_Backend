@@ -24,6 +24,7 @@ import org.springframework.test.context.junit.jupiter.SpringJUnitConfig;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
+import java.util.Arrays;
 
 @SpringJUnitConfig(PassengerTrackingAuthorizationTest.TestConfig.class)
 class PassengerTrackingAuthorizationTest {
@@ -96,7 +97,7 @@ class PassengerTrackingAuthorizationTest {
 
     private static void authenticate(String username, String... authorities) {
         var granted =
-                java.util.Arrays.stream(authorities).map(SimpleGrantedAuthority::new).toList();
+                Arrays.stream(authorities).map(SimpleGrantedAuthority::new).toList();
         SecurityContextHolder.getContext()
                 .setAuthentication(
                         new UsernamePasswordAuthenticationToken(username, "n/a", granted));

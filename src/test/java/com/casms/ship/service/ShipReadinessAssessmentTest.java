@@ -16,6 +16,8 @@ import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.util.Optional;
 import java.util.UUID;
+import com.casms.ship.CruiseShipFixtures;
+import org.junit.jupiter.api.Assertions;
 
 @ExtendWith(MockitoExtension.class)
 class ShipReadinessAssessmentTest {
@@ -41,7 +43,7 @@ class ShipReadinessAssessmentTest {
         assertEquals("READY", result.readiness());
         assertEquals(3, result.deckCount());
         assertEquals(40, result.cabinCount());
-        org.junit.jupiter.api.Assertions.assertTrue(
+        Assertions.assertTrue(
                 result.scope().contains("cabin vacancy are not assessed"));
     }
 
@@ -75,7 +77,7 @@ class ShipReadinessAssessmentTest {
         Ship ship = new Ship();
         ship.setShipId(id);
         ship.setStatus(status);
-        com.casms.ship.CruiseShipFixtures.setClassificationExpiry(ship);
+        CruiseShipFixtures.setClassificationExpiry(ship);
         return ship;
     }
 }

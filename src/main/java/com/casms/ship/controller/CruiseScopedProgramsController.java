@@ -36,6 +36,14 @@ import org.springframework.web.bind.annotation.*;
 
 import java.math.BigDecimal;
 import java.util.*;
+import com.casms.activity.controller.ActivityController;
+import com.casms.ship.entity.Deck;
+import com.casms.ship.service.ItineraryProgramPolicy;
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.core.context.SecurityContextHolder;
 
 /** Work on actual departure programs follows the assigned ASM request. */
 @RestController
@@ -47,7 +55,7 @@ public class CruiseScopedProgramsController {
     private final CruiseMainflowService plans;
     private final CruiseWorkHandoffService handoffs;
     private final ActivityService activities;
-    private final com.casms.ship.service.ItineraryProgramPolicy programPolicy;
+    private final ItineraryProgramPolicy programPolicy;
     private final ShoreExcursionService excursions;
     private final ServicepackageService packages;
     private final CruisePricingPolicyService pricing;
@@ -66,7 +74,7 @@ public class CruiseScopedProgramsController {
                     "Khu vực hoạt động phải thuộc boong đã chọn.");
         }
         if (activity.getDeck() == null) {
-            activity.setDeck(em.getReference(com.casms.ship.entity.Deck.class, deckId));
+            activity.setDeck(em.getReference(Deck.class, deckId));
         }
         activity.setAreaObjectId(areaId);
     }
@@ -85,7 +93,7 @@ public class CruiseScopedProgramsController {
     @PostMapping("/activities/from-catalog")
     public ApiResponse<ActivityView> scheduleCatalogActivity(@PathVariable UUID cruiseId,
             @RequestHeader("If-Match") Long expected,
-            @RequestParam(required = false) UUID areaId, @Valid @RequestBody com.casms.activity.controller.ActivityController.ActivityScheduleRequest input) {
+            @RequestParam(required = false) UUID areaId, @Valid @RequestBody ActivityController.ActivityScheduleRequest input) {
         start(cruiseId, expected);
         var saved = activities.scheduleCatalog(cruiseId, input);
         setActivityArea(saved, areaId);
@@ -125,14 +133,14 @@ public class CruiseScopedProgramsController {
             @NotNull UUID serviceId,
             UUID cruiseStopId,
             UUID supplierId,
-            @NotNull java.time.Instant startsAt,
-            @NotNull java.time.Instant endsAt,
+            @NotNull Instant startsAt,
+            @NotNull Instant endsAt,
             @NotBlank String location,
             @NotNull @Positive Integer capacity,
             @Positive Integer requiredStaffCount) {
         public ServingInput(
                 UUID serviceId, UUID cruiseStopId, UUID supplierId,
-                java.time.Instant startsAt, java.time.Instant endsAt, String location, Integer capacity) {
+                Instant startsAt, Instant endsAt, String location, Integer capacity) {
             this(serviceId, cruiseStopId, supplierId, startsAt, endsAt, location, capacity, null);
         }
     }
@@ -243,9 +251,9 @@ public class CruiseScopedProgramsController {
                         "SELECT departure_datetime,return_datetime FROM \"Cruise\" WHERE"
                                 + " cruise_id=?",
                         cruiseId);
-        java.time.Instant
-                departure = ((java.sql.Timestamp) c.get("departure_datetime")).toInstant(),
-                end = ((java.sql.Timestamp) c.get("return_datetime")).toInstant();
+        Instant
+                departure = ((Timestamp) c.get("departure_datetime")).toInstant(),
+                end = ((Timestamp) c.get("return_datetime")).toInstant();
         if (input.startsAt().isBefore(departure) || input.endsAt().isAfter(end))
             throw new BusinessException(
                     HttpStatus.UNPROCESSABLE_ENTITY,
@@ -324,10 +332,10 @@ public class CruiseScopedProgramsController {
 
     private void start(UUID id, Long expected) {
         plans.assertEditable(id);
-        var auth = org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
+        var auth = SecurityContextHolder.getContext().getAuthentication();
         if (auth == null || !(auth.getPrincipal() instanceof CasmsPrincipal actor)
                 || !handoffs.mayConfigurePrograms(id, actor))
-            throw new org.springframework.security.access.AccessDeniedException("Bạn chưa nhận yêu cầu chương trình cho tour này.");
+            throw new AccessDeniedException("Bạn chưa nhận yêu cầu chương trình cho tour này.");
         checkRevision(id, expected);
     }
 
@@ -586,24 +594,24 @@ public class CruiseScopedProgramsController {
     }
 
     public record TimeRepairInput(
-            @NotNull java.time.Instant startsAt, @NotNull java.time.Instant endsAt) {}
+            @NotNull Instant startsAt, @NotNull Instant endsAt) {}
 
     public record TimeRepairContext(
             UUID cruiseId,
             UUID activityId,
             long revision,
             String name,
-            java.time.Instant startsAt,
-            java.time.Instant endsAt,
-            java.time.Instant earliestStart,
-            java.time.Instant latestEnd,
+            Instant startsAt,
+            Instant endsAt,
+            Instant earliestStart,
+            Instant latestEnd,
             boolean canRepair,
             String blocker) {}
 
-    private java.time.Instant instant(Object value) {
-        return value instanceof java.sql.Timestamp t
+    private Instant instant(Object value) {
+        return value instanceof Timestamp t
                 ? t.toInstant()
-                : value instanceof java.time.OffsetDateTime t ? t.toInstant() : null;
+                : value instanceof OffsetDateTime t ? t.toInstant() : null;
     }
 
     private TimeRepairContext timeRepairContext(UUID cruiseId, UUID id) {
@@ -698,8 +706,8 @@ public class CruiseScopedProgramsController {
         jdbc.update(
                 "UPDATE \"OnboardActivity\" SET start_time=?,end_time=?,updated_at=now() WHERE"
                         + " onboard_activity_id=?",
-                java.sql.Timestamp.from(input.startsAt()),
-                java.sql.Timestamp.from(input.endsAt()),
+                Timestamp.from(input.startsAt()),
+                Timestamp.from(input.endsAt()),
                 id);
         finish(cruiseId);
         plans.recordOperationalEvent(cruiseId, "ACTIVITY_TIME_REPAIRED", principal.getUserId());

@@ -28,13 +28,14 @@ import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
 import java.util.UUID;
+import com.casms.ship.service.CruisePlanOperationsAccess;
 
 @Tag(name = "Itinerary Management", description = "Quản lý lịch trình chuyến khởi hành du thuyền")
 @RestController
 @RequestMapping("/itineraries")
 @RequiredArgsConstructor
 public class ItineraryController {
-    private final com.casms.ship.service.CruisePlanOperationsAccess cruiseAccess;
+    private final CruisePlanOperationsAccess cruiseAccess;
 
     private final ItineraryService service;
     private final PassengerItineraryService passengerItineraryService;

@@ -22,6 +22,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
+import org.mockito.ArgumentMatchers;
 
 class TripGeographyCatalogTest {
     @Test
@@ -83,7 +84,7 @@ class TripGeographyCatalogTest {
         TripGeographyCatalog.Item vietnam = new TripGeographyCatalog.Item(
                 TripGeographyCatalog.Kind.COUNTRY, "VN", "Việt Nam", null,
                 TripGeographyCatalog.Status.INACTIVE);
-        when(jdbc.query(anyString(), org.mockito.ArgumentMatchers.<RowMapper<TripGeographyCatalog.Item>>any(), eq(false)))
+        when(jdbc.query(anyString(), ArgumentMatchers.<RowMapper<TripGeographyCatalog.Item>>any(), eq(false)))
                 .thenReturn(List.of(vietnam));
 
         assertEquals(vietnam, catalog.changeStatus(

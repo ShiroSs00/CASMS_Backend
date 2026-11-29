@@ -19,6 +19,12 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Instant;
 import java.util.*;
+import com.casms.common.exception.ResourceNotFoundException;
+import com.casms.identity.enums.Role;
+import com.casms.security.principal.CasmsPrincipal;
+import java.sql.Timestamp;
+import java.time.OffsetDateTime;
+import org.springframework.security.core.context.SecurityContextHolder;
 
 /**
  * All existing writers use the same Cruise lock as plan submission; UI locks are not an
@@ -133,9 +139,9 @@ public class CruisePlanMutationGuard {
                                     if (operational) plans.lockOperational(id);
                                     else plans.assertEditable(id);
                                     if (!operational && PROGRAM_WRITERS.contains(type)) {
-                                        var auth = org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
-                                        if (auth != null && auth.getPrincipal() instanceof com.casms.security.principal.CasmsPrincipal actor
-                                                && actor.hasRole(com.casms.identity.enums.Role.ACTIVITY_SERVICE_MANAGER)
+                                        var auth = SecurityContextHolder.getContext().getAuthentication();
+                                        if (auth != null && auth.getPrincipal() instanceof CasmsPrincipal actor
+                                                && actor.hasRole(Role.ACTIVITY_SERVICE_MANAGER)
                                                 && !handoffs.mayConfigurePrograms(id, actor))
                                             throw new BusinessException(HttpStatus.FORBIDDEN, "PROGRAM_HANDOFF_READ_ONLY",
                                                     "Chỉ người nhận việc đang xử lý mới được sửa chương trình. Nếu đã bàn giao, liên hệ Quản lý lịch trình để yêu cầu bổ sung và nhận lại việc.");
@@ -180,11 +186,11 @@ public class CruisePlanMutationGuard {
                                         if (auth != null
                                                 && auth.getPrincipal()
                                                         instanceof
-                                                        com.casms.security.principal.CasmsPrincipal
+                                                        CasmsPrincipal
                                                                         principal)
                                             plans.recordOperationalEvent(
                                                     ids.getFirst(),
-                                                    method.toUpperCase(java.util.Locale.ROOT),
+                                                    method.toUpperCase(Locale.ROOT),
                                                     principal.getUserId());
                                     }
                                     return result;
@@ -219,7 +225,7 @@ public class CruisePlanMutationGuard {
     private UUID lookup(String sql, Object id) {
         List<UUID> ids = jdbc.queryForList(sql, UUID.class, id);
         if (ids.isEmpty())
-            throw new com.casms.common.exception.ResourceNotFoundException("Cruise scope", id);
+            throw new ResourceNotFoundException("Cruise scope", id);
         return ids.getFirst();
     }
 
@@ -372,9 +378,9 @@ public class CruisePlanMutationGuard {
 
     private boolean sameTime(Object db, Object input) {
         return Objects.equals(
-                db instanceof java.sql.Timestamp t
+                db instanceof Timestamp t
                         ? t.toInstant()
-                        : db instanceof java.time.OffsetDateTime t ? t.toInstant() : db,
+                        : db instanceof OffsetDateTime t ? t.toInstant() : db,
                 input instanceof Instant ? input : null);
     }
 }

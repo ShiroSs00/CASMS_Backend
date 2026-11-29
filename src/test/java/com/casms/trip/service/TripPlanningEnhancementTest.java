@@ -48,6 +48,23 @@ import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalTime;
 import java.util.*;
+import com.casms.activity.controller.ActivityController;
+import com.casms.activity.entity.ShoreExcursion;
+import com.casms.activity.enums.OnboardActivityCategory;
+import com.casms.activity.enums.OnboardActivityStatus;
+import com.casms.activity.enums.ShoreExcursionStatus;
+import com.casms.audit.AuditLog;
+import com.casms.ship.entity.Destination;
+import com.casms.ship.enums.CabinType;
+import com.casms.ship.enums.PortStatus;
+import com.casms.trip.dto.request.ScheduleDraftSaveRequest;
+import com.casms.trip.dto.request.TripPlanDayDraftDto;
+import com.casms.trip.dto.request.TripPlanEntryDraftDto;
+import com.casms.trip.dto.request.VersionCancelRequest;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.function.Supplier;
+import org.springframework.data.domain.Sort;
 
 @ExtendWith(MockitoExtension.class)
 public class TripPlanningEnhancementTest {
@@ -134,7 +151,7 @@ public class TripPlanningEnhancementTest {
                         dayRepository,
                         stopRepository,
                         entryRepository,
-                        mock(com.casms.ship.repository.PortRepository.class),
+                        mock(PortRepository.class),
                         destinationRepository,
                         userRepository,
                         auditRepository,
@@ -579,8 +596,8 @@ public class TripPlanningEnhancementTest {
         record.setOperation("CREATE_TRIP");
         record.setActorId(actorId);
         try {
-            java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
-            byte[] hash = md.digest(payload.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] hash = md.digest(payload.getBytes(StandardCharsets.UTF_8));
             StringBuilder sb = new StringBuilder();
             for (byte b : hash) {
                 sb.append(String.format("%02x", b));
@@ -595,8 +612,8 @@ public class TripPlanningEnhancementTest {
                         actorId, "CREATE_TRIP", key))
                 .thenReturn(Optional.of(record));
 
-        java.util.function.Supplier<TripDetailResponse> mockSupplier =
-                mock(java.util.function.Supplier.class);
+        Supplier<TripDetailResponse> mockSupplier =
+                mock(Supplier.class);
 
         TripDetailResponse res =
                 idempotencyService.execute(key, actorId, "CREATE_TRIP", payload, mockSupplier);
@@ -960,8 +977,8 @@ public class TripPlanningEnhancementTest {
         when(versionRepository.save(any(TripScheduleVersion.class)))
                 .thenAnswer(inv -> inv.getArgument(0));
 
-        com.casms.trip.dto.request.VersionCancelRequest req =
-                new com.casms.trip.dto.request.VersionCancelRequest();
+        VersionCancelRequest req =
+                new VersionCancelRequest();
         req.setExpectedRevision(1L);
         req.setReason("Hủy phương án này để làm lại từ đầu");
 
@@ -999,7 +1016,7 @@ public class TripPlanningEnhancementTest {
                         () ->
                                 versionService.cancelDraftById(
                                         vId,
-                                        new com.casms.trip.dto.request.VersionCancelRequest(),
+                                        new VersionCancelRequest(),
                                         actorId));
         assertEquals("INVALID_STATUS", ex.getCode());
     }
@@ -1108,7 +1125,7 @@ public class TripPlanningEnhancementTest {
 
         when(tripRepository.findById(tripId)).thenReturn(Optional.of(trip));
 
-        com.casms.audit.AuditLog logEntry = new com.casms.audit.AuditLog();
+        AuditLog logEntry = new AuditLog();
         logEntry.setAuditId(UUID.randomUUID());
         logEntry.setActorUserId(actorId);
         logEntry.setAction("PATCH_DRAFT");
@@ -1180,10 +1197,10 @@ public class TripPlanningEnhancementTest {
         portA.setPortCode("VNSGN");
         portA.setPortName("Cảng Sài Gòn");
 
-        var otherDestination = new com.casms.ship.entity.Destination();
+        var otherDestination = new Destination();
         otherDestination.setDestinationId(UUID.randomUUID());
 
-        var selectedDestination = new com.casms.ship.entity.Destination();
+        var selectedDestination = new Destination();
         selectedDestination.setDestinationId(UUID.randomUUID());
 
         TripPlanStop stop = new TripPlanStop();
@@ -1193,12 +1210,12 @@ public class TripPlanningEnhancementTest {
         stop.setDepartureDayNumber(1);
 
         UUID sourceExcursionId = UUID.randomUUID();
-        com.casms.activity.entity.ShoreExcursion masterTour =
-                new com.casms.activity.entity.ShoreExcursion();
+        ShoreExcursion masterTour =
+                new ShoreExcursion();
         masterTour.setShoreExcursionId(sourceExcursionId);
         masterTour.setExcursionName("Tour Bà Nà Hills");
         masterTour.setDestination(otherDestination);
-        masterTour.setStatus(com.casms.activity.enums.ShoreExcursionStatus.PLANNED);
+        masterTour.setStatus(ShoreExcursionStatus.PLANNED);
 
         when(shoreExcursionRepository.findById(sourceExcursionId))
                 .thenReturn(Optional.of(masterTour));
@@ -1252,12 +1269,12 @@ public class TripPlanningEnhancementTest {
         stop.setDepartureDayNumber(1);
 
         UUID sourceExcursionId = UUID.randomUUID();
-        com.casms.activity.entity.ShoreExcursion cancelledTour =
-                new com.casms.activity.entity.ShoreExcursion();
+        ShoreExcursion cancelledTour =
+                new ShoreExcursion();
         cancelledTour.setShoreExcursionId(sourceExcursionId);
         cancelledTour.setExcursionName("Tour Củ Chi ngừng phục vụ");
         cancelledTour.setPort(portA);
-        cancelledTour.setStatus(com.casms.activity.enums.ShoreExcursionStatus.CANCELLED);
+        cancelledTour.setStatus(ShoreExcursionStatus.CANCELLED);
 
         when(shoreExcursionRepository.findById(sourceExcursionId))
                 .thenReturn(Optional.of(cancelledTour));
@@ -1445,7 +1462,7 @@ public class TripPlanningEnhancementTest {
     @DisplayName("Deck/Cabin/Port API: Cung cấp API chọn boong tàu, phòng cabin và cảng ghé")
     void testCatalog_GetDecksAndCabinsAndPorts() {
         UUID shipId = UUID.randomUUID();
-        com.casms.ship.entity.Ship ship = new com.casms.ship.entity.Ship();
+        Ship ship = new Ship();
         ship.setShipId(shipId);
         ship.setShipName("OceVie Paradise of the Seas");
 
@@ -1459,7 +1476,7 @@ public class TripPlanningEnhancementTest {
         cabin202.setCabinId(UUID.randomUUID());
         cabin202.setCabinNumber("202");
         cabin202.setRoomName("Phòng Massage Đá Nóng VIP");
-        cabin202.setCabinType(com.casms.ship.enums.CabinType.SUITE);
+        cabin202.setCabinType(CabinType.SUITE);
         cabin202.setCapacity(15);
         cabin202.setDeck(deck2);
         cabin202.setShip(ship);
@@ -1471,11 +1488,11 @@ public class TripPlanningEnhancementTest {
         portSGN.setPortName("Saigon Hiep Phuoc Cruise Port");
         portSGN.setCountryCode("VN");
         portSGN.setTimeZoneId("Asia/Ho_Chi_Minh");
-        portSGN.setStatus(com.casms.ship.enums.PortStatus.ACTIVE);
-        portSGN.setLatitude(java.math.BigDecimal.valueOf(10.6333));
-        portSGN.setLongitude(java.math.BigDecimal.valueOf(106.7500));
+        portSGN.setStatus(PortStatus.ACTIVE);
+        portSGN.setLatitude(BigDecimal.valueOf(10.6333));
+        portSGN.setLongitude(BigDecimal.valueOf(106.7500));
 
-        when(deckRepository.findAll(any(org.springframework.data.domain.Sort.class)))
+        when(deckRepository.findAll(any(Sort.class)))
                 .thenReturn(List.of(deck2));
         when(cabinRepository.findAll()).thenReturn(List.of(cabin202));
         when(portRepository.findAll()).thenReturn(List.of(portSGN));
@@ -1518,28 +1535,28 @@ public class TripPlanningEnhancementTest {
                         .anyMatch(
                                 c ->
                                         c.getCode()
-                                                == com.casms.activity.enums.OnboardActivityCategory
+                                                == OnboardActivityCategory
                                                         .ENTERTAINMENT));
         assertTrue(
                 catRes.getData().stream()
                         .anyMatch(
                                 c ->
                                         c.getCode()
-                                                == com.casms.activity.enums.OnboardActivityCategory
+                                                == OnboardActivityCategory
                                                         .SPORTS_WELLNESS));
         assertTrue(
                 catRes.getData().stream()
                         .anyMatch(
                                 c ->
                                         c.getCode()
-                                                == com.casms.activity.enums.OnboardActivityCategory
+                                                == OnboardActivityCategory
                                                         .FAMILY_KIDS));
         assertTrue(
                 catRes.getData().stream()
                         .anyMatch(
                                 c ->
                                         c.getCode()
-                                                == com.casms.activity.enums.OnboardActivityCategory
+                                                == OnboardActivityCategory
                                                         .SPECIAL_EVENTS));
     }
 
@@ -1593,12 +1610,12 @@ public class TripPlanningEnhancementTest {
         when(cabinRepository.findById(cabinId)).thenReturn(Optional.of(cabin));
 
         // Tạo entry DTO có deckId, cabinId và category rõ ràng
-        com.casms.trip.dto.request.TripPlanEntryDraftDto entryDto =
-                new com.casms.trip.dto.request.TripPlanEntryDraftDto();
+        TripPlanEntryDraftDto entryDto =
+                new TripPlanEntryDraftDto();
         entryDto.setClientKey("entry-spa-202");
         entryDto.setDayNumber(1);
         entryDto.setKind(TripPlanEntryKind.ONBOARD_ACTIVITY);
-        entryDto.setCategory(com.casms.activity.enums.OnboardActivityCategory.SPORTS_WELLNESS);
+        entryDto.setCategory(OnboardActivityCategory.SPORTS_WELLNESS);
         entryDto.setTitle("Massage đá nóng Lotus Spa");
         entryDto.setStartDayNumber(1);
         entryDto.setPlannedStartTime(LocalTime.of(9, 0));
@@ -1607,12 +1624,12 @@ public class TripPlanningEnhancementTest {
         entryDto.setDeckId(deckId);
         entryDto.setCabinId(cabinId);
 
-        com.casms.trip.dto.request.ScheduleDraftSaveRequest saveReq =
-                new com.casms.trip.dto.request.ScheduleDraftSaveRequest();
+        ScheduleDraftSaveRequest saveReq =
+                new ScheduleDraftSaveRequest();
         saveReq.setExpectedRevision(1L);
 
-        com.casms.trip.dto.request.TripPlanDayDraftDto dayDto =
-                new com.casms.trip.dto.request.TripPlanDayDraftDto();
+        TripPlanDayDraftDto dayDto =
+                new TripPlanDayDraftDto();
         dayDto.setDayNumber(1);
         dayDto.setDayType(ItineraryDayType.PORT_DAY); // One-day trip also ends here.
         saveReq.setDays(List.of(dayDto));
@@ -1633,7 +1650,7 @@ public class TripPlanningEnhancementTest {
         assertEquals("Phòng Massage Đá Nóng VIP", savedEntry.getRoomName());
         assertEquals("FUNCTIONAL_ROOM", savedEntry.getLocationType());
         assertEquals(
-                com.casms.activity.enums.OnboardActivityCategory.SPORTS_WELLNESS,
+                OnboardActivityCategory.SPORTS_WELLNESS,
                 savedEntry.getCategory());
         assertEquals("Thể thao & Sức khỏe", savedEntry.getCategoryName());
         assertTrue(savedEntry.getDisplayLocation().contains("Phòng 202"));
@@ -1677,7 +1694,7 @@ public class TripPlanningEnhancementTest {
         srcAct.setCatalogEntry(true);
         srcAct.setOnboardActivityId(srcActId);
         srcAct.setActivityName("Lớp Yoga & Thiền Đón Bình Minh");
-        srcAct.setCategory(com.casms.activity.enums.OnboardActivityCategory.SPORTS_WELLNESS);
+        srcAct.setCategory(OnboardActivityCategory.SPORTS_WELLNESS);
         srcAct.setDeck(deck10);
         srcAct.setLocation("Boong ngắm cảnh phía mũi");
 
@@ -1688,8 +1705,8 @@ public class TripPlanningEnhancementTest {
         when(onboardActivityRepository.findById(srcActId)).thenReturn(Optional.of(srcAct));
 
         // DTO không truyền deckId, cabinId hay category
-        com.casms.trip.dto.request.TripPlanEntryDraftDto entryDto =
-                new com.casms.trip.dto.request.TripPlanEntryDraftDto();
+        TripPlanEntryDraftDto entryDto =
+                new TripPlanEntryDraftDto();
         entryDto.setClientKey("entry-yoga-inherited");
         entryDto.setDayNumber(1);
         entryDto.setKind(TripPlanEntryKind.ONBOARD_ACTIVITY);
@@ -1700,12 +1717,12 @@ public class TripPlanningEnhancementTest {
         entryDto.setEndDayNumber(1);
         entryDto.setPlannedEndTime(LocalTime.of(7, 15));
 
-        com.casms.trip.dto.request.ScheduleDraftSaveRequest saveReq =
-                new com.casms.trip.dto.request.ScheduleDraftSaveRequest();
+        ScheduleDraftSaveRequest saveReq =
+                new ScheduleDraftSaveRequest();
         saveReq.setExpectedRevision(1L);
 
-        com.casms.trip.dto.request.TripPlanDayDraftDto dayDto =
-                new com.casms.trip.dto.request.TripPlanDayDraftDto();
+        TripPlanDayDraftDto dayDto =
+                new TripPlanDayDraftDto();
         dayDto.setDayNumber(1);
         dayDto.setDayType(ItineraryDayType.PORT_DAY); // One-day trip also ends here.
         saveReq.setDays(List.of(dayDto));
@@ -1721,7 +1738,7 @@ public class TripPlanningEnhancementTest {
         assertEquals(10, savedEntry.getDeckNumber());
         assertEquals("VENUE_OPEN_AREA", savedEntry.getLocationType());
         assertEquals(
-                com.casms.activity.enums.OnboardActivityCategory.SPORTS_WELLNESS,
+                OnboardActivityCategory.SPORTS_WELLNESS,
                 savedEntry.getCategory());
         assertEquals("Thể thao & Sức khỏe", savedEntry.getCategoryName());
         assertEquals("🧘", savedEntry.getCategoryIcon());
@@ -1736,15 +1753,15 @@ public class TripPlanningEnhancementTest {
         act.setOnboardActivityId(UUID.randomUUID());
         act.setActivityCode("ACT-CATALOG-MASTER");
         act.setActivityName("Master Catalog Activity Template");
-        act.setStatus(com.casms.activity.enums.OnboardActivityStatus.PLANNED);
+        act.setStatus(OnboardActivityStatus.PLANNED);
         act.setCapacity(50);
         act.setPrice(BigDecimal.ZERO);
         act.setCurrencyCode("VND");
         act.setCruise(null); // Explicitly null (catalog source activity)
 
         // Phải không ném NullPointerException tại line 60
-        com.casms.activity.controller.ActivityController.ActivityView view =
-                com.casms.activity.controller.ActivityController.ActivityView.of(act);
+        ActivityController.ActivityView view =
+                ActivityController.ActivityView.of(act);
 
         assertNotNull(view);
         assertEquals(act.getOnboardActivityId(), view.id());

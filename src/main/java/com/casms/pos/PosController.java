@@ -18,6 +18,7 @@ import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
 import java.util.UUID;
+import com.casms.servicepackage.controller.ServicepackageController;
 
 @RestController
 @RequiredArgsConstructor
@@ -201,7 +202,7 @@ public class PosController {
             @PathVariable String action,
             @RequestHeader("X-POS-Session") String session,
             @Valid @RequestBody(required = false)
-                    com.casms.servicepackage.controller.ServicepackageController.ServiceFulfillmentDto fulfillment,
+                    ServicepackageController.ServiceFulfillmentDto fulfillment,
             @AuthenticationPrincipal CasmsPrincipal employee) {
         return ApiResponse.success(service.action(session, employee, requestId, action, fulfillment));
     }

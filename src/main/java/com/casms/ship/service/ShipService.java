@@ -34,15 +34,20 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.stream.Collectors;
+import com.casms.ship.util.PortTimeZoneHelper;
+import jakarta.validation.Validation;
+import jakarta.validation.Validator;
+import java.time.Clock;
+import java.util.Map;
 
 @Slf4j
 @Service
 @RequiredArgsConstructor
 public class ShipService {
 
-    private static final jakarta.validation.Validator PROFILE_VALIDATOR = jakarta.validation.Validation
-            .byDefaultProvider().configure().clockProvider(() -> java.time.Clock.system(
-                    com.casms.ship.util.PortTimeZoneHelper.SHIP_TIME_ZONE))
+    private static final Validator PROFILE_VALIDATOR = Validation
+            .byDefaultProvider().configure().clockProvider(() -> Clock.system(
+                    PortTimeZoneHelper.SHIP_TIME_ZONE))
             .buildValidatorFactory().getValidator();
 
     private final ShipRepository shipRepository;
@@ -115,7 +120,7 @@ public class ShipService {
         if (archived) ShipArchiveService.requireActor();
         String term = q == null ? "" : q.strip();
         if (term.length() > 100 || (legacy && typeId != null)) {
-            throw new BusinessException(org.springframework.http.HttpStatus.BAD_REQUEST, "INVALID_SHIP_FILTER",
+            throw new BusinessException(HttpStatus.BAD_REQUEST, "INVALID_SHIP_FILTER",
                     "Use a search term of at most 100 characters and either a ship type or the legacy filter");
         }
         if (term.isEmpty() && status == null && typeId == null && !legacy && !archived) return list(pageable);
@@ -151,7 +156,7 @@ public class ShipService {
                     || changes(request.getOrigin(), ship.getOrigin())
                     || changes(request.getProductionYear(), ship.getProductionYear())
                     || changes(request.getEngineType(), ship.getEngineType()))) {
-            throw new BusinessException(org.springframework.http.HttpStatus.CONFLICT,
+            throw new BusinessException(HttpStatus.CONFLICT,
                     "SHIP_TYPE_DESIGN_LOCKED", "Inherited ship design fields cannot be changed on a physical ship");
         }
         Double proposedLength =
@@ -223,7 +228,7 @@ public class ShipService {
                 .orElseThrow(() -> new ResourceNotFoundException("Ship", shipId));
         ShipArchiveService.requireUnarchived(ship);
         if (ship.getShipType() == null) {
-            throw new BusinessException(org.springframework.http.HttpStatus.CONFLICT, "SHIP_TYPE_REQUIRED",
+            throw new BusinessException(HttpStatus.CONFLICT, "SHIP_TYPE_REQUIRED",
                     "This operation is available to managers of ships created from a ship type");
         }
         ship.setShipName(name.strip());
@@ -507,8 +512,8 @@ public class ShipService {
         var profile = ship.getOperationalProfile();
         requireCompleteOperationalProfile(profile);
         if (profile.classificationExpiryDate().isBefore(
-                LocalDate.now(com.casms.ship.util.PortTimeZoneHelper.SHIP_TIME_ZONE))) {
-            throw new BusinessException(org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY,
+                LocalDate.now(PortTimeZoneHelper.SHIP_TIME_ZONE))) {
+            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY,
                     "SHIP_CLASSIFICATION_EXPIRED",
                     "Đăng kiểm tàu đã hết hạn. Vui lòng gia hạn trước khi đưa tàu vào khai thác.");
         }
@@ -519,17 +524,17 @@ public class ShipService {
                 "registrationNumber", "classificationSociety", "classificationDate", "classificationExpiryDate")
                 : profile.missingRequiredFields();
         if (!missing.isEmpty()) {
-            throw new BusinessException(org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY,
+            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY,
                     "SHIP_OPERATIONAL_PROFILE_INCOMPLETE", "Hồ sơ vận hành tàu chưa đủ thông tin bắt buộc.",
-                    java.util.Map.of("missingFields", missing));
+                    Map.of("missingFields", missing));
         }
         // Also enforce domain constraints for internal callers, outside MVC @Valid.
         var violations = PROFILE_VALIDATOR.validate(profile);
         if (!violations.isEmpty()) {
-            throw new BusinessException(org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY,
+            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY,
                     "SHIP_OPERATIONAL_PROFILE_INVALID", "Hồ sơ vận hành tàu không hợp lệ.",
-                    java.util.Map.of("violations", violations.stream()
-                            .map(v -> java.util.Map.of("field", v.getPropertyPath().toString(), "message", v.getMessage()))
+                    Map.of("violations", violations.stream()
+                            .map(v -> Map.of("field", v.getPropertyPath().toString(), "message", v.getMessage()))
                             .toList()));
         }
     }

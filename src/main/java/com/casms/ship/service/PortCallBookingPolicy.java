@@ -11,6 +11,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
 import java.time.Instant;
+import java.util.Map;
 
 @Service
 @RequiredArgsConstructor
@@ -82,6 +83,6 @@ public class PortCallBookingPolicy {
 
     private static BusinessException blocked(String phase) {
         return new BusinessException(HttpStatus.CONFLICT, "ONBOARD_BOOKING_CLOSED",
-                "Onboard booking is closed during this phase", java.util.Map.of("phase", phase));
+                "Onboard booking is closed during this phase", Map.of("phase", phase));
     }
 }

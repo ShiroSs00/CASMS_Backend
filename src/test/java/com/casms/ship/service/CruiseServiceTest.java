@@ -43,6 +43,9 @@ import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import com.casms.identity.entity.User;
+import com.casms.servicepackage.service.ServiceScheduleManagementService;
+import com.casms.staffing.StaffingWorkflowService;
 
 @ExtendWith(MockitoExtension.class)
 class CruiseServiceTest {
@@ -76,14 +79,14 @@ class CruiseServiceTest {
     @Mock private ItineraryDayRepository itineraryDayRepository;
     @Mock private CruiseImpactAssessmentService cruiseImpactAssessmentService;
     @Mock private CruisePreparationService cruisePreparationService;
-    @Mock private com.casms.staffing.StaffingWorkflowService staffingWorkflow;
+    @Mock private StaffingWorkflowService staffingWorkflow;
     @Mock private CruisePricingPolicyRepository cruisePricingPolicyRepository;
     @Mock private OperationalIssueRepository operationalIssueRepository;
     @Mock private CruiseAuditService cruiseAuditService;
     @Mock private CruisePackageService cruisePackageService;
     @Mock private CruiseMainflowService mainflow;
     @Mock private ShipClassificationExpiryService shipClassificationExpiry;
-    @Mock private com.casms.servicepackage.service.ServiceScheduleManagementService serviceSchedules;
+    @Mock private ServiceScheduleManagementService serviceSchedules;
     @Mock private JdbcTemplate jdbc;
 
     @InjectMocks private CruiseService cruiseService;
@@ -484,11 +487,11 @@ class CruiseServiceTest {
         itinerary.setItineraryId(UUID.randomUUID());
         itinerary.setStatus(ItineraryStatus.APPROVED);
 
-        com.casms.identity.entity.User captainUser = new com.casms.identity.entity.User();
+        User captainUser = new User();
         captainUser.setUserId(UUID.randomUUID());
         captainUser.setUsername("captain_jack");
 
-        com.casms.ship.entity.CruiseStaff captain = new com.casms.ship.entity.CruiseStaff();
+        CruiseStaff captain = new CruiseStaff();
         captain.setUser(captainUser);
         captain.setRoleInCruise("CAPTAIN");
         captain.setStatus("ACTIVE");

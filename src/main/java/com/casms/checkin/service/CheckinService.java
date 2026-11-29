@@ -33,6 +33,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
+import java.util.Map;
 
 @Slf4j
 @Service
@@ -220,7 +221,7 @@ public class CheckinService {
         if (now.isBefore(opensAt) || !now.isBefore(departure)) {
             throw new BusinessException(HttpStatus.CONFLICT, "CHECKIN_WINDOW_CLOSED",
                     "Online check-in is available from three hours before scheduled departure until departure",
-                    java.util.Map.of("opensAt", opensAt, "closesAt", departure));
+                    Map.of("opensAt", opensAt, "closesAt", departure));
         }
     }
 

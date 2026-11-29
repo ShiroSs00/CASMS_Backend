@@ -10,6 +10,8 @@ import lombok.NoArgsConstructor;
 
 import java.util.List;
 import java.util.UUID;
+import com.fasterxml.jackson.annotation.JsonAlias;
+import io.swagger.v3.oas.annotations.media.Schema;
 
 @Data
 @Builder
@@ -23,11 +25,11 @@ public class CruiseOpenSaleRequest {
     @NotBlank(message = "saleScope là bắt buộc (CABIN_ONLY, SELECTED_PACKAGES, WHOLE_CRUISE)")
     private String saleScope; // WHOLE_CRUISE, CABIN_ONLY, SELECTED_PACKAGES
 
-    @io.swagger.v3.oas.annotations.media.Schema(description = "Legacy TourPackage IDs, không phải Template/Version/Departure Offer IDs. Bắt buộc khi SELECTED_PACKAGES.")
+    @Schema(description = "Legacy TourPackage IDs, không phải Template/Version/Departure Offer IDs. Bắt buộc khi SELECTED_PACKAGES.")
     private List<UUID> packageIds;
     // Fare Offer identifiers are distinct from legacy TourPackage packageIds.
-    @com.fasterxml.jackson.annotation.JsonAlias("cruisePackageOfferIds")
-    @io.swagger.v3.oas.annotations.media.Schema(description = "Departure Cruise Package Offer IDs được chọn tường minh; nhận alias cruisePackageOfferIds. Không diễn giải packageIds thành Offer IDs.")
+    @JsonAlias("cruisePackageOfferIds")
+    @Schema(description = "Departure Cruise Package Offer IDs được chọn tường minh; nhận alias cruisePackageOfferIds. Không diễn giải packageIds thành Offer IDs.")
     private List<UUID> farePackageOfferIds;
 
     @NotBlank(message = "fingerprint là bắt buộc")

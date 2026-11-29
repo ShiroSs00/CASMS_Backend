@@ -31,6 +31,8 @@ import org.springframework.web.bind.annotation.*;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
 
 @Tag(name = "Ship Management", description = "Quản lý thông tin và vận hành tàu du lịch")
 @RestController
@@ -106,8 +108,8 @@ public class ShipController {
     }
 
     public record ShipNameRequest(
-            @jakarta.validation.constraints.NotBlank
-            @jakarta.validation.constraints.Size(max = 100) String shipName) {}
+            @NotBlank
+            @Size(max = 100) String shipName) {}
 
     @PreAuthorize("hasRole('SHIP_MANAGER') and hasAuthority('SHIP_READ')")
     @PatchMapping("/{shipId}/name")

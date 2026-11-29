@@ -23,13 +23,15 @@ import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.Optional;
 import java.util.UUID;
+import com.casms.common.exception.BusinessException;
+import com.casms.ship.service.PortCallBookingPolicy;
 
 @ExtendWith(MockitoExtension.class)
 class ActivityCatalogScheduleTest {
     @Mock OnboardActivityRepository activities;
     @Mock CruiseRepository cruises;
     @Mock BusinessCodeGenerator businessCodeGenerator;
-    @Mock com.casms.ship.service.PortCallBookingPolicy portCallBooking;
+    @Mock PortCallBookingPolicy portCallBooking;
     @InjectMocks ActivityService service;
 
     @ParameterizedTest
@@ -89,7 +91,7 @@ class ActivityCatalogScheduleTest {
         input.setCapacity(20);
         input.setCurrencyCode("EUR");
 
-        var error = assertThrows(com.casms.common.exception.BusinessException.class,
+        var error = assertThrows(BusinessException.class,
                 () -> service.saveCatalog(null, input));
 
         assertEquals("ACTIVITY_CURRENCY_UNSUPPORTED", error.getCode());

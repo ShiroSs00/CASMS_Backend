@@ -53,6 +53,11 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import com.casms.identity.entity.User;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import org.junit.jupiter.api.Assertions;
+import org.springframework.security.access.AccessDeniedException;
 
 @ExtendWith(MockitoExtension.class)
 class SepayServiceTest {
@@ -87,7 +92,7 @@ class SepayServiceTest {
     private Booking booking;
     private Installment inst1;
     private Installment inst2;
-    private final java.util.Map<UUID, SepayTransaction> txDb = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<UUID, SepayTransaction> txDb = new ConcurrentHashMap<>();
 
     @BeforeEach
     void setUp() {
@@ -1047,21 +1052,21 @@ class SepayServiceTest {
     @Test
     @DisplayName("Bảo mật chống IDOR: Người dùng ẩn danh (userId == null) không thể truy cập đơn của hành khách khác")
     void getPaymentOptions_AnonymousUserBlockedWhenBookingHasOwner_ThrowsAccessDenied() {
-        com.casms.identity.entity.User owner = new com.casms.identity.entity.User();
+        User owner = new User();
         owner.setUserId(UUID.randomUUID());
         booking.setBookedByUser(owner);
 
         when(bookingRepository.findById(bookingId)).thenReturn(Optional.of(booking));
 
-        org.junit.jupiter.api.Assertions.assertThrows(
-                org.springframework.security.access.AccessDeniedException.class,
+        Assertions.assertThrows(
+                AccessDeniedException.class,
                 () -> sepayService.getPaymentOptions(bookingId, null, false));
     }
 
     @Test
     @DisplayName("Cập nhật tỷ lệ phụ phí thẻ linh hoạt tại runtime (Admin / Manager) thành công")
     void updateSurchargeConfig_Success() {
-        java.util.Map<String, BigDecimal> brandMap = new java.util.concurrent.ConcurrentHashMap<>();
+        Map<String, BigDecimal> brandMap = new ConcurrentHashMap<>();
         brandMap.put("VISA", new BigDecimal("2.50"));
         when(sepayProperties.getBrandSurchargeRates()).thenReturn(brandMap);
         when(sepayProperties.isEnabled()).thenReturn(true);
@@ -1070,7 +1075,7 @@ class SepayServiceTest {
         req.setCardSurchargeEnabled(true);
         req.setCardSurchargePercent(new BigDecimal("3.00"));
         req.setDomesticCardSurchargePercent(new BigDecimal("1.20"));
-        req.setBrandSurchargeRates(java.util.Map.of("AMEX", new BigDecimal("4.00"), "VISA", new BigDecimal("2.20")));
+        req.setBrandSurchargeRates(Map.of("AMEX", new BigDecimal("4.00"), "VISA", new BigDecimal("2.20")));
 
         SepayConfigResponse resp = sepayService.updateSurchargeConfig(req, UUID.randomUUID(), true);
 

@@ -14,13 +14,14 @@ import org.springframework.data.domain.PageRequest;
 
 import java.util.List;
 import java.util.UUID;
+import java.util.stream.IntStream;
 
 class CruiseSaleCatalogTest {
     @Test
     void saleFilteringPrecedesPaginationAndUsesAuthoritativeState() {
         CruiseService service = mock(CruiseService.class, CALLS_REAL_METHODS);
         List<CruiseResponse> rows =
-                java.util.stream.IntStream.range(0, 5)
+                IntStream.range(0, 5)
                         .mapToObj(
                                 i -> {
                                     var c = new CruiseResponse();

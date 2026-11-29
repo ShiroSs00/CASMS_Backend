@@ -31,6 +31,8 @@ import java.time.LocalDate;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.time.Instant;
+import java.util.ArrayList;
 
 @ExtendWith(MockitoExtension.class)
 class ItineraryServiceTest {
@@ -63,8 +65,8 @@ class ItineraryServiceTest {
         sampleCruise = new Cruise();
         sampleCruise.setCruiseId(cruiseId);
         sampleCruise.setCruiseCode("CR-2026-001");
-        sampleCruise.setDepartureDatetime(java.time.Instant.parse("2026-11-01T01:00:00Z"));
-        sampleCruise.setReturnDatetime(java.time.Instant.parse("2026-11-08T01:00:00Z"));
+        sampleCruise.setDepartureDatetime(Instant.parse("2026-11-01T01:00:00Z"));
+        sampleCruise.setReturnDatetime(Instant.parse("2026-11-08T01:00:00Z"));
 
         creatorUser = new User();
         creatorUser.setUserId(creatorUserId);
@@ -361,13 +363,13 @@ class ItineraryServiceTest {
         itinerary.setItineraryId(itineraryId);
         itinerary.setCruise(sampleCruise);
         itinerary.setStartDate(LocalDate.of(2026, 11, 1));
-        sampleCruise.setReturnDatetime(java.time.Instant.parse("2026-11-03T01:00:00Z"));
+        sampleCruise.setReturnDatetime(Instant.parse("2026-11-03T01:00:00Z"));
         itinerary.setEndDate(LocalDate.of(2026, 11, 3)); // Khoảng cách 3 ngày (1, 2, 3)
 
         ItineraryDay day1 = new ItineraryDay();
         day1.setDayNumber(1);
         day1.setDate(LocalDate.of(2026, 11, 1));
-        itinerary.setDays(new java.util.ArrayList<>(List.of(day1))); // Chỉ có 1 ngày thay vì 3
+        itinerary.setDays(new ArrayList<>(List.of(day1))); // Chỉ có 1 ngày thay vì 3
 
         when(itineraryRepository.findById(itineraryId)).thenReturn(Optional.of(itinerary));
 

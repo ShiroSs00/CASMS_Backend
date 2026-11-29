@@ -36,6 +36,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import java.util.ArrayList;
 
 @Service
 @RequiredArgsConstructor
@@ -241,7 +242,7 @@ public class CancellationWorkflowService {
     private CaseView view(CancellationCase c, CasmsPrincipal actor) {
         boolean finance = isFinance(actor);
         boolean ops = isAssignedOps(c, actor);
-        var actions = new java.util.ArrayList<String>();
+        var actions = new ArrayList<String>();
         if (ops && ACTIVE.contains(c.getStatus())) actions.add("verify");
         if (finance && c.getStatus() == Status.PENDING_FINANCE
                 && !actor.getUserId().equals(c.getRequestedBy()) && !actor.getUserId().equals(c.getVerifiedBy())) {

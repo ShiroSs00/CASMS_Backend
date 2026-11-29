@@ -34,6 +34,8 @@ import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.UUID;
 import java.util.stream.Collectors;
+import com.casms.ship.util.PortTimeZoneHelper;
+import java.util.Set;
 
 @Slf4j
 @Service
@@ -144,7 +146,7 @@ public class ItineraryService {
     }
 
     @Transactional(readOnly = true)
-    public Page<ItineraryResponse> listForCruises(java.util.Set<UUID> ids, Pageable pageable) {
+    public Page<ItineraryResponse> listForCruises(Set<UUID> ids, Pageable pageable) {
         return ids.isEmpty() ? Page.empty(pageable)
                 : itineraryRepository.findByCruiseCruiseIdIn(ids, pageable).map(this::mapToResponse);
     }
@@ -281,9 +283,9 @@ public class ItineraryService {
             Cruise cruise = itinerary.getCruise();
             if (cruise.getDepartureDatetime() != null && cruise.getReturnDatetime() != null) {
                 LocalDate departureDate =
-                        cruise.getDepartureDatetime().atZone(com.casms.ship.util.PortTimeZoneHelper.SHIP_TIME_ZONE).toLocalDate();
+                        cruise.getDepartureDatetime().atZone(PortTimeZoneHelper.SHIP_TIME_ZONE).toLocalDate();
                 LocalDate returnDate =
-                        cruise.getReturnDatetime().atZone(com.casms.ship.util.PortTimeZoneHelper.SHIP_TIME_ZONE).toLocalDate();
+                        cruise.getReturnDatetime().atZone(PortTimeZoneHelper.SHIP_TIME_ZONE).toLocalDate();
                 if (itinerary.getStartDate().isBefore(departureDate)
                         || itinerary.getEndDate().isAfter(returnDate)) {
                     throw new BusinessException(

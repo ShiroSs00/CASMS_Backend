@@ -9,6 +9,9 @@ import org.springframework.context.annotation.Configuration;
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 @Getter
 @Setter
@@ -81,8 +84,8 @@ public class SepayProperties {
     private boolean cardSurchargeEnabled = true;
 
     /** Tỷ lệ phụ phí linh hoạt theo từng thương hiệu thẻ (VISA, MASTERCARD, JCB, AMEX, NAPAS). */
-    private java.util.Map<String, BigDecimal> brandSurchargeRates = new java.util.concurrent.ConcurrentHashMap<>(
-            java.util.Map.of(
+    private Map<String, BigDecimal> brandSurchargeRates = new ConcurrentHashMap<>(
+            Map.of(
                     "VISA", new BigDecimal("2.50"),
                     "MASTERCARD", new BigDecimal("2.50"),
                     "JCB", new BigDecimal("2.00"),
@@ -97,7 +100,7 @@ public class SepayProperties {
             return BigDecimal.ZERO;
         }
         if (cardBrand != null) {
-            String norm = cardBrand.trim().toUpperCase(java.util.Locale.ROOT);
+            String norm = cardBrand.trim().toUpperCase(Locale.ROOT);
             if (brandSurchargeRates != null && brandSurchargeRates.containsKey(norm)) {
                 return brandSurchargeRates.get(norm);
             }

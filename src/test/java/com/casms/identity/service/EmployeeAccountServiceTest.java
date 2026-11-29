@@ -13,6 +13,7 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.jdbc.core.JdbcTemplate;
+import java.util.List;
 
 @ExtendWith(MockitoExtension.class)
 class EmployeeAccountServiceTest {
@@ -24,7 +25,7 @@ class EmployeeAccountServiceTest {
     void adminCanCreateAnySystemRole() {
         var admin = actor();
         when(admin.hasRole(Role.ADMIN)).thenReturn(true);
-        assertEquals(java.util.List.of(Role.values()), service.assignableRoles(admin));
+        assertEquals(List.of(Role.values()), service.assignableRoles(admin));
     }
 
     @Test

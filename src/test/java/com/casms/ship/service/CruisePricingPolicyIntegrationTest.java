@@ -49,6 +49,11 @@ import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import com.casms.ship.CruiseShipFixtures;
+import java.util.function.Supplier;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.context.SecurityContextHolder;
 
 @SpringBootTest
 @ActiveProfiles("test")
@@ -79,7 +84,7 @@ public class CruisePricingPolicyIntegrationTest {
     private User testOpsManager;
     private User testCaptain;
     private User testCruiseManager;
-    @Autowired private org.springframework.jdbc.core.JdbcTemplate jdbc;
+    @Autowired private JdbcTemplate jdbc;
 
     @BeforeEach
     void setUp() {
@@ -103,7 +108,7 @@ public class CruisePricingPolicyIntegrationTest {
         testShip.setShipCode("SH-PRC-" + UUID.randomUUID().toString().substring(0, 8));
         testShip.setShipName("Pricing Explorer");
         testShip.setStatus(ShipStatus.READY);
-        com.casms.ship.CruiseShipFixtures.setClassificationExpiry(testShip);
+        CruiseShipFixtures.setClassificationExpiry(testShip);
         testShip.setTotalCapacity(100);
         testShip.setTotalDecks(2);
         testShip = shipRepository.save(testShip);
@@ -197,11 +202,11 @@ public class CruisePricingPolicyIntegrationTest {
         return cruise;
     }
 
-    private <T> T as(User actor, java.util.function.Supplier<T> action) {
-        var holder = org.springframework.security.core.context.SecurityContextHolder.getContext();
+    private <T> T as(User actor, Supplier<T> action) {
+        var holder = SecurityContextHolder.getContext();
         var previous = holder.getAuthentication();
         var principal = new CasmsPrincipal(actor, rolePermissionRepository);
-        holder.setAuthentication(new org.springframework.security.authentication.UsernamePasswordAuthenticationToken(
+        holder.setAuthentication(new UsernamePasswordAuthenticationToken(
                 principal, null, principal.getAuthorities()));
         try {
             return action.get();

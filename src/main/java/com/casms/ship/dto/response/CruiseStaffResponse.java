@@ -7,6 +7,7 @@ import lombok.Getter;
 
 import java.time.Instant;
 import java.util.UUID;
+import com.fasterxml.jackson.annotation.JsonInclude;
 
 @Getter
 @Builder
@@ -27,6 +28,6 @@ public class CruiseStaffResponse {
     private String removalReason;
     private String status;
     private String notes;
-    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     private StaffAssignmentEmailService.Status assignmentEmailStatus;
 }

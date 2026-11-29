@@ -28,6 +28,13 @@ import org.springframework.security.access.AccessDeniedException;
 
 import java.util.Optional;
 import java.util.UUID;
+import com.casms.booking.entity.Booking;
+import com.casms.booking.enums.BookingStatus;
+import com.casms.servicepackage.enums.ServiceStatus;
+import com.casms.ship.entity.Cruise;
+import com.casms.ship.enums.CruiseStatus;
+import com.casms.ship.service.PortCallBookingPolicy;
+import java.time.Instant;
 
 @ExtendWith(MockitoExtension.class)
 class ServiceRequestServiceTest {
@@ -42,8 +49,8 @@ class ServiceRequestServiceTest {
     @Mock ServiceUsageRepository usages;
     @Mock CruisePackageEntitlementService fareEntitlements;
     @Mock ShipServiceAvailability shipServices;
-    @Mock com.casms.ship.service.PortCallBookingPolicy portCallBooking;
-    @Mock com.casms.servicepackage.service.ServiceOperatingHours operatingHours;
+    @Mock PortCallBookingPolicy portCallBooking;
+    @Mock ServiceOperatingHours operatingHours;
     @InjectMocks ServiceRequestService service;
 
     @Test
@@ -54,12 +61,12 @@ class ServiceRequestServiceTest {
         r.setServiceRequestId(id);
         var catalog = new Service(); catalog.setServiceId(UUID.randomUUID()); r.setService(catalog);
         r.setQuantity(1);
-        var cruise = new com.casms.ship.entity.Cruise();
-        cruise.setStatus(com.casms.ship.enums.CruiseStatus.IN_PROGRESS);
-        cruise.setDepartureDatetime(java.time.Instant.now().minusSeconds(3600));
-        cruise.setReturnDatetime(java.time.Instant.now().plusSeconds(3600));
-        var booking = new com.casms.booking.entity.Booking();
-        booking.setBookingStatus(com.casms.booking.enums.BookingStatus.Confirmed); booking.setCruise(cruise); r.setBooking(booking);
+        var cruise = new Cruise();
+        cruise.setStatus(CruiseStatus.IN_PROGRESS);
+        cruise.setDepartureDatetime(Instant.now().minusSeconds(3600));
+        cruise.setReturnDatetime(Instant.now().plusSeconds(3600));
+        var booking = new Booking();
+        booking.setBookingStatus(BookingStatus.Confirmed); booking.setCruise(cruise); r.setBooking(booking);
         when(services.findByIdForUpdate(catalog.getServiceId())).thenReturn(Optional.of(catalog));
         when(usages.findByOperationIdentity(any())).thenReturn(Optional.empty());
         User staff = new User();
@@ -117,7 +124,7 @@ class ServiceRequestServiceTest {
         Service catalogService = new Service();
         catalogService.setServiceId(serviceId);
         catalogService.setCapacity(5);
-        catalogService.setStatus(com.casms.servicepackage.enums.ServiceStatus.ACTIVE);
+        catalogService.setStatus(ServiceStatus.ACTIVE);
         when(passengers.findByUser_UserId(userId)).thenReturn(Optional.of(passenger));
         when(services.findByIdForUpdate(serviceId)).thenReturn(Optional.of(catalogService));
         when(requests.sumActiveQuantity(eq(serviceId), any())).thenReturn(4L);
@@ -161,7 +168,7 @@ class ServiceRequestServiceTest {
         passenger.setUser(user);
         Service catalogService = new Service();
         catalogService.setServiceId(serviceId);
-        catalogService.setStatus(com.casms.servicepackage.enums.ServiceStatus.ACTIVE);
+        catalogService.setStatus(ServiceStatus.ACTIVE);
         catalogService.setRequiresSchedule(true);
         ServiceSchedule schedule = new ServiceSchedule();
         schedule.setServiceScheduleId(scheduleId);

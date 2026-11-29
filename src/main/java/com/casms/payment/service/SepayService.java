@@ -57,6 +57,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.*;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.security.MessageDigest;
 
 @Slf4j
 @Service
@@ -815,7 +816,7 @@ public class SepayService {
 
         // PAY-02: Require authentication; non-staff must bind payment to an owned booking (no orphan payments).
         if (userId == null) {
-            throw new org.springframework.security.access.AccessDeniedException(
+            throw new AccessDeniedException(
                     "Cần đăng nhập để tạo thanh toán SePay.");
         }
         Booking linkedBooking = null;
@@ -1661,7 +1662,7 @@ public class SepayService {
                 token = token.substring(7).trim();
             }
             valid =
-                    java.security.MessageDigest.isEqual(
+                    MessageDigest.isEqual(
                             expected.getBytes(StandardCharsets.UTF_8),
                             token.getBytes(StandardCharsets.UTF_8));
         }

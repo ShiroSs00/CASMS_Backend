@@ -25,6 +25,9 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Instant;
 import java.util.*;
+import java.security.NoSuchAlgorithmException;
+import java.sql.Timestamp;
+import org.springframework.security.access.AccessDeniedException;
 
 /** Explicit, Ship-scoped ID mapping; CabinType/name/amenities never prove compatibility. */
 @Service @RequiredArgsConstructor @Transactional(readOnly=true)
@@ -125,7 +128,7 @@ public class CruisePackageCabinMappingService {
     }
     public String structureFingerprint(UUID shipId) {
         try{return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest((shipId+":"+structure(shipId)).getBytes(StandardCharsets.UTF_8)));}
-        catch(java.security.NoSuchAlgorithmException e){throw new IllegalStateException(e);}
+        catch(NoSuchAlgorithmException e){throw new IllegalStateException(e);}
     }
     private Map<String,Object> latest(UUID shipId) {
         var rows=jdbc.queryForList("SELECT * FROM \"ShipCruisePackageCabinMapping\" WHERE ship_id=? ORDER BY mapping_revision DESC LIMIT 1",shipId);
@@ -144,7 +147,7 @@ public class CruisePackageCabinMappingService {
         var assignments=current==null?List.<Map<String,Object>>of():jdbc.queryForList("SELECT logical_category_id,cabin_id,cabin_id_snapshot FROM \"ShipCruisePackageCabinMappingItem\" WHERE mapping_id=? ORDER BY logical_category_id,cabin_id_snapshot",current.get("mapping_id"));
         String fingerprint=structureFingerprint(shipId);
         var confirmation=current==null?null:new ConfirmationView((UUID)current.get("mapping_id"),((Number)current.get("mapping_revision")).longValue(),
-                (UUID)current.get("confirmed_by"),((java.sql.Timestamp)current.get("confirmed_at")).toInstant(),Objects.equals(fingerprint,current.get("structure_fingerprint"))?"CURRENT":"STALE");
+                (UUID)current.get("confirmed_by"),((Timestamp)current.get("confirmed_at")).toInstant(),Objects.equals(fingerprint,current.get("structure_fingerprint"))?"CURRENT":"STALE");
         var shipCategories = categories(null).stream()
                 .filter(category -> category.sourceShipId()==null || category.sourceShipId().equals(shipId)).toList();
         return new View(shipId,fingerprint,confirmation,shipCategories,cabins,assignments);
@@ -152,7 +155,7 @@ public class CruisePackageCabinMappingService {
     @Transactional
     public View confirm(UUID shipId,Confirmation input,CasmsPrincipal actor) {
         if(actor==null||!actor.hasRole(Role.SHIP_MANAGER)||!actor.hasAuthority("SHIP_CABIN_CATEGORY_MAPPING_CONFIRM"))
-            throw new org.springframework.security.access.AccessDeniedException("Ship Manager mapping confirmation permission required");
+            throw new AccessDeniedException("Ship Manager mapping confirmation permission required");
         requireVisibleShip(shipId,actor);
         lockShip(shipId);
         var current=latest(shipId);
@@ -197,7 +200,7 @@ public class CruisePackageCabinMappingService {
             }
         }
         UUID mappingId=UUID.randomUUID();long revision=current==null?1:((Number)current.get("mapping_revision")).longValue()+1;
-        jdbc.update("INSERT INTO \"ShipCruisePackageCabinMapping\"(mapping_id,ship_id,mapping_revision,structure_fingerprint,confirmed_by,confirmed_at) VALUES(?,?,?,?,?,?)",mappingId,shipId,revision,input.expectedStructureFingerprint(),actor.getUserId(),java.sql.Timestamp.from(Instant.now()));
+        jdbc.update("INSERT INTO \"ShipCruisePackageCabinMapping\"(mapping_id,ship_id,mapping_revision,structure_fingerprint,confirmed_by,confirmed_at) VALUES(?,?,?,?,?,?)",mappingId,shipId,revision,input.expectedStructureFingerprint(),actor.getUserId(),Timestamp.from(Instant.now()));
         for(var selection:input.assignments())for(UUID cabinId:selection.cabinIds())
             jdbc.update("INSERT INTO \"ShipCruisePackageCabinMappingItem\"(mapping_id,logical_category_id,cabin_id,cabin_id_snapshot) VALUES(?,?,?,?)",mappingId,selection.logicalCategoryId(),cabinId,cabinId);
         return view(shipId);
@@ -213,7 +216,7 @@ public class CruisePackageCabinMappingService {
         var cabins=jdbc.queryForList("SELECT cabin_id FROM \"ShipCruisePackageCabinMappingItem\" WHERE mapping_id=? AND logical_category_id=? AND cabin_id IS NOT NULL ORDER BY cabin_id",UUID.class,id,categoryId);
         if(cabins.isEmpty())return new Assessment(id,List.of(),List.of(new Blocker("CABIN_MAPPING_MISSING","Revision mapping hiện hành chưa ánh xạ cabin cho hạng thương mại này.",categoryId)));
         return new Assessment(id,List.copyOf(cabins),List.of(),((Number)current.get("mapping_revision")).longValue(),
-                (UUID)current.get("confirmed_by"),((java.sql.Timestamp)current.get("confirmed_at")).toInstant());
+                (UUID)current.get("confirmed_by"),((Timestamp)current.get("confirmed_at")).toInstant());
     }
     public boolean hasInventory(UUID cruiseId,List<UUID> cabinIds) {
         return !cabinIds.isEmpty()&&bookings.getObject().hasMappedCabinInventory(cruiseId,Set.copyOf(cabinIds));

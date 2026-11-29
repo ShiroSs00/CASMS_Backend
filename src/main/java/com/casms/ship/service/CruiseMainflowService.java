@@ -19,6 +19,21 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Instant;
 import java.util.*;
+import com.casms.identity.enums.Role;
+import com.casms.security.principal.CasmsPrincipal;
+import com.casms.ship.dto.PortWindowContract;
+import com.casms.ship.dto.response.ShipAssignmentSafetyResponse;
+import com.casms.ship.enums.ReadinessStatus;
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.math.BigDecimal;
+import java.sql.Timestamp;
+import java.time.Duration;
+import java.time.OffsetDateTime;
+import java.time.temporal.ChronoUnit;
+import java.util.stream.Collectors;
+import org.springframework.security.core.context.SecurityContextHolder;
 
 /**
  * Authoritative whole-plan review and FN-042 evidence, independent from template/pricing/lifecycle.
@@ -104,12 +119,12 @@ public class CruiseMainflowService {
             Instant guidanceOpensAt,
             Instant guidanceClosesAt) {}
 
-    @com.fasterxml.jackson.annotation.JsonInclude(
-            com.fasterxml.jackson.annotation.JsonInclude.Include.ALWAYS)
+    @JsonInclude(
+            JsonInclude.Include.ALWAYS)
     public record AssignmentAction(boolean allowed, String reason) {}
 
-    @com.fasterxml.jackson.annotation.JsonInclude(
-            com.fasterxml.jackson.annotation.JsonInclude.Include.ALWAYS)
+    @JsonInclude(
+            JsonInclude.Include.ALWAYS)
     public record AssignmentContext(
             UUID cruiseId,
             long cruiseRevision,
@@ -122,8 +137,8 @@ public class CruiseMainflowService {
             Map<String, AssignmentAction> allowedActions,
             boolean requiresImpactWorkflow,
             List<String> impactBlockers,
-            com.casms.ship.dto.response.ShipAssignmentSafetyResponse changeSafety,
-            com.casms.ship.dto.response.ShipAssignmentSafetyResponse unassignSafety) {}
+            ShipAssignmentSafetyResponse changeSafety,
+            ShipAssignmentSafetyResponse unassignSafety) {}
 
     /** Minimal safety fact for CRM ship assignment; never exposes the passenger manifest. */
     public AssignmentContext assignmentContext(UUID id) {
@@ -220,7 +235,7 @@ public class CruiseMainflowService {
             List<String> allowedActions,
             Windows windows,
             List<ProgramIssue> programIssues,
-            List<com.casms.ship.dto.PortWindowContract.Check> portWindowChecks,
+            List<PortWindowContract.Check> portWindowChecks,
             boolean cruisePackagePricing,
             boolean unifiedPackageReview,
             boolean readyNeedsRefresh,
@@ -264,9 +279,9 @@ public class CruiseMainflowService {
     }
 
     private Instant time(Object t) {
-        return t instanceof java.sql.Timestamp x
+        return t instanceof Timestamp x
                 ? x.toInstant()
-                : t instanceof java.time.OffsetDateTime x ? x.toInstant() : null;
+                : t instanceof OffsetDateTime x ? x.toInstant() : null;
     }
 
     public static Windows defaultWindowsForDeparture(long revision, Instant departure, Instant referenceTime) {
@@ -274,23 +289,23 @@ public class CruiseMainflowService {
             return new Windows(revision, null, null, null, null);
         }
         Instant ref = (referenceTime != null ? referenceTime : Instant.now())
-                .truncatedTo(java.time.temporal.ChronoUnit.MINUTES);
-        java.time.Duration lead = java.time.Duration.between(ref, departure);
+                .truncatedTo(ChronoUnit.MINUTES);
+        Duration lead = Duration.between(ref, departure);
         Instant bookingClosesAt;
-        if (lead.compareTo(java.time.Duration.ofDays(8)) >= 0) {
-            bookingClosesAt = departure.minus(java.time.Duration.ofDays(7)).truncatedTo(java.time.temporal.ChronoUnit.MINUTES);
-        } else if (lead.compareTo(java.time.Duration.ofHours(24)) >= 0) {
-            bookingClosesAt = departure.minus(java.time.Duration.ofHours(12)).truncatedTo(java.time.temporal.ChronoUnit.MINUTES);
+        if (lead.compareTo(Duration.ofDays(8)) >= 0) {
+            bookingClosesAt = departure.minus(Duration.ofDays(7)).truncatedTo(ChronoUnit.MINUTES);
+        } else if (lead.compareTo(Duration.ofHours(24)) >= 0) {
+            bookingClosesAt = departure.minus(Duration.ofHours(12)).truncatedTo(ChronoUnit.MINUTES);
         } else {
-            bookingClosesAt = departure.minus(java.time.Duration.ofHours(1)).truncatedTo(java.time.temporal.ChronoUnit.MINUTES);
+            bookingClosesAt = departure.minus(Duration.ofHours(1)).truncatedTo(ChronoUnit.MINUTES);
         }
-        Instant thirtyDaysBefore = departure.minus(java.time.Duration.ofDays(30)).truncatedTo(java.time.temporal.ChronoUnit.MINUTES);
+        Instant thirtyDaysBefore = departure.minus(Duration.ofDays(30)).truncatedTo(ChronoUnit.MINUTES);
         Instant bookingOpensAt = ref.isAfter(thirtyDaysBefore) ? ref : thirtyDaysBefore;
         if (!bookingOpensAt.isBefore(bookingClosesAt)) {
-            bookingOpensAt = bookingClosesAt.minus(java.time.Duration.ofHours(1));
+            bookingOpensAt = bookingClosesAt.minus(Duration.ofHours(1));
         }
         Instant guidanceOpensAt = bookingClosesAt;
-        Instant guidanceClosesAt = departure.truncatedTo(java.time.temporal.ChronoUnit.MINUTES);
+        Instant guidanceClosesAt = departure.truncatedTo(ChronoUnit.MINUTES);
         return new Windows(revision, bookingOpensAt, bookingClosesAt, guidanceOpensAt, guidanceClosesAt);
     }
 
@@ -340,7 +355,7 @@ public class CruiseMainflowService {
                         String.class,
                         id);
         var cruiseContent = json(c);
-        if (cruiseContent instanceof com.fasterxml.jackson.databind.node.ObjectNode object
+        if (cruiseContent instanceof ObjectNode object
                 && object.hasNonNull("operating_budget_vnd"))
             object.put("operating_budget_vnd", object.get("operating_budget_vnd").decimalValue().toPlainString());
         out.put("cruise", cruiseContent);
@@ -518,7 +533,7 @@ public class CruiseMainflowService {
                                     id)));
         try {
             event(id, action, actor, null, mapper.writeValueAsString(evidence));
-        } catch (com.fasterxml.jackson.core.JsonProcessingException ex) {
+        } catch (JsonProcessingException ex) {
             throw new IllegalStateException(ex);
         }
     }
@@ -579,7 +594,7 @@ public class CruiseMainflowService {
     private List<String> planBlockers(UUID id, Map<String, Object> c, List<ProgramIssue> issues) {
         List<String> b = new ArrayList<>();
         Object budget = c.get("operating_budget_vnd");
-        if (!(budget instanceof java.math.BigDecimal amount) || amount.signum() <= 0
+        if (!(budget instanceof BigDecimal amount) || amount.signum() <= 0
                 || amount.stripTrailingZeros().scale() > 0 || amount.precision() - amount.scale() > 18)
             b.add("PREPARATION_BUDGET_REQUIRED");
         b.addAll(jdbc.queryForList("""
@@ -593,7 +608,7 @@ public class CruiseMainflowService {
         var windowChecks = portWindowEvaluator.cruise(id);
         windowChecks.stream()
                 .filter(check -> !"PASS".equals(check.status()))
-                .map(com.casms.ship.dto.PortWindowContract.Check::code)
+                .map(PortWindowContract.Check::code)
                 .distinct()
                 .forEach(b::add);
         if (c.get("ship_id") == null) b.add("SHIP_REQUIRED");
@@ -699,7 +714,7 @@ SELECT EXISTS(SELECT 1 FROM "CruisePricingPolicy" p JOIN "Cruise" c USING(cruise
         if (!(row.get("capacity") instanceof Number n) || n.longValue() < 1)
             codes.add(kind + "_CAPACITY_REQUIRED");
         if (row.get("price") instanceof Number n
-                && new java.math.BigDecimal(n.toString()).signum() < 0)
+                && new BigDecimal(n.toString()).signum() < 0)
             codes.add(kind + "_PRICE_REQUIRED");
         if (row.get("currency_code") instanceof String currency
                 && !currency.isBlank()
@@ -739,20 +754,20 @@ SELECT EXISTS(SELECT 1 FROM "CruisePricingPolicy" p JOIN "Cruise" c USING(cruise
         var submitted = json(review.get("snapshot"));
         var current = json(currentSnapshot);
         // Older immutable dossiers predate regulation snapshots; readiness still fingerprints their regulations.
-        if (submitted != null && !submitted.has("regulations") && current instanceof com.fasterxml.jackson.databind.node.ObjectNode object)
+        if (submitted != null && !submitted.has("regulations") && current instanceof ObjectNode object)
             object.remove("regulations");
         return submitted != null && crmPlanContent(submitted).equals(crmPlanContent(current));
     }
 
     private JsonNode crmPlanContent(JsonNode snapshot) {
-        if (!(snapshot instanceof com.fasterxml.jackson.databind.node.ObjectNode input)) return snapshot;
+        if (!(snapshot instanceof ObjectNode input)) return snapshot;
         var copy = input.deepCopy();
-        if (copy.path("cruise") instanceof com.fasterxml.jackson.databind.node.ObjectNode cruise
+        if (copy.path("cruise") instanceof ObjectNode cruise
                 && cruise.hasNonNull("operating_budget_vnd") && cruise.get("operating_budget_vnd").isNumber())
             cruise.put("operating_budget_vnd", cruise.get("operating_budget_vnd").decimalValue().toPlainString());
-        var stops = new ArrayList<com.fasterxml.jackson.databind.node.ObjectNode>();
+        var stops = new ArrayList<ObjectNode>();
         for (var stop : copy.path("stops")) {
-            if (!(stop instanceof com.fasterxml.jackson.databind.node.ObjectNode portCall)) return snapshot;
+            if (!(stop instanceof ObjectNode portCall)) return snapshot;
             portCall.remove(List.of("disembarkation_starts_at", "disembarkation_minutes",
                     "disembarkation_planned_arrival", "disembarkation_revision"));
             stops.add(portCall);
@@ -787,7 +802,7 @@ SELECT EXISTS(SELECT 1 FROM "CruisePricingPolicy" p JOIN "Cruise" c USING(cruise
             b.add("BOOKING_WINDOW_REQUIRED");
         {
             var operational = cruiseServices.getObject().validateOperationalReadiness(id);
-            if (operational.getStatus() == com.casms.ship.enums.ReadinessStatus.INDETERMINATE)
+            if (operational.getStatus() == ReadinessStatus.INDETERMINATE)
                 b.add("DEPENDENCY_TIMEOUT");
             if (!operational.isReady())
                 operational.getBlockers().stream()
@@ -963,10 +978,10 @@ SELECT EXISTS(SELECT 1 FROM "CruisePricingPolicy" p JOIN "Cruise" c USING(cruise
                 "UPDATE \"Cruise\" SET"
                     + " booking_opens_at=?,booking_closes_at=?,guidance_opens_at=?,guidance_closes_at=?,revision=revision+1"
                     + " WHERE cruise_id=?",
-                java.sql.Timestamp.from(w.bookingOpensAt()),
-                java.sql.Timestamp.from(w.bookingClosesAt()),
-                java.sql.Timestamp.from(w.guidanceOpensAt()),
-                java.sql.Timestamp.from(w.guidanceClosesAt()),
+                Timestamp.from(w.bookingOpensAt()),
+                Timestamp.from(w.bookingClosesAt()),
+                Timestamp.from(w.guidanceOpensAt()),
+                Timestamp.from(w.guidanceClosesAt()),
                 id);
         event(id, "CONFIGURE_WINDOWS", actor, null, planSnapshot(id));
         return get(id);
@@ -1207,13 +1222,13 @@ SELECT EXISTS(SELECT 1 FROM "CruisePricingPolicy" p JOIN "Cruise" c USING(cruise
     @Transactional
     public View setReady(UUID id, Action request, UUID actor) {
         var auth =
-                org.springframework.security.core.context.SecurityContextHolder.getContext()
+                SecurityContextHolder.getContext()
                         .getAuthentication();
         if (auth == null
                 || !(auth.getPrincipal()
-                        instanceof com.casms.security.principal.CasmsPrincipal principal)
+                        instanceof CasmsPrincipal principal)
                 || !Objects.equals(actor, principal.getUserId())
-                || !principal.hasRole(com.casms.identity.enums.Role.OPERATIONS_MANAGER)
+                || !principal.hasRole(Role.OPERATIONS_MANAGER)
                 || !principal.hasAuthority("CRUISE_VALIDATE"))
             throw new BusinessException(
                     HttpStatus.FORBIDDEN,
@@ -1348,7 +1363,7 @@ SELECT EXISTS(SELECT 1 FROM "CruisePricingPolicy" p JOIN "Cruise" c USING(cruise
             return Set.of();
         return packageSelections.getObject().selections(id).stream()
                 .map(CruisePlanPackageSelectionService.Choice::offerId)
-                .collect(java.util.stream.Collectors.toUnmodifiableSet());
+                .collect(Collectors.toUnmodifiableSet());
     }
 
     public boolean isApprovedFareRevision(UUID cruiseId, UUID offerId, UUID priceId) {

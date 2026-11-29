@@ -13,13 +13,14 @@ import org.springframework.security.access.prepost.PreAuthorize;
 
 import java.time.Instant;
 import java.util.List;
+import com.fasterxml.jackson.databind.ObjectMapper;
 
 class StoredModelCatalogTest {
     @Test
     void previewReturnsModelMetadataWithoutCreatingShip() throws Exception {
         var assets = mock(ShipModelAssetService.class);
         var manifest =
-                new com.fasterxml.jackson.databind.ObjectMapper()
+                new ObjectMapper()
                         .readTree(
                                 "{\"name\":\"Conquest\",\"passengerCapacity\":3000,\"decks\":[],\"cabins\":[]}");
         when(assets.previewStoredBundle("conquest")).thenReturn(manifest);

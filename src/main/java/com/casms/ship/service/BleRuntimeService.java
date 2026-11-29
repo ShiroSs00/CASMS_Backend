@@ -37,6 +37,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import org.springframework.security.access.AccessDeniedException;
 
 @Service
 @RequiredArgsConstructor
@@ -223,7 +224,7 @@ public class BleRuntimeService {
         UUID shipId = cruise.getShip().getShipId();
         UUID manager = CruisePlanOperationsAccess.currentShipManager();
         if (manager != null && !ships.isManagedBy(shipId, manager)) {
-            throw new org.springframework.security.access.AccessDeniedException(
+            throw new AccessDeniedException(
                     "Bạn không có quyền theo dõi hành khách trên tàu này.");
         }
         Instant now = Instant.now();

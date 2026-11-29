@@ -30,6 +30,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.stream.Collectors;
+import org.springframework.security.access.AccessDeniedException;
 
 @Service
 @RequiredArgsConstructor
@@ -53,7 +54,7 @@ public class PassengerItineraryService {
     @Transactional(readOnly = true)
     public List<PassengerItineraryResponse> mine(UUID authenticatedUserId) {
         if (authenticatedUserId == null) {
-            throw new org.springframework.security.access.AccessDeniedException(
+            throw new AccessDeniedException(
                     "Authenticated passenger is required");
         }
 

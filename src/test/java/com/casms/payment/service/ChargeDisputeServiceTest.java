@@ -31,6 +31,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import java.math.BigDecimal;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.List;
 
 @ExtendWith(MockitoExtension.class)
 class ChargeDisputeServiceTest {
@@ -189,7 +190,7 @@ class ChargeDisputeServiceTest {
         ChargeDispute existing = new ChargeDispute();
         existing.setStatus(ChargeDisputeStatus.OPEN);
         when(disputeRepository.findByCharge_ChargeIdOrderByReportedAtDesc(chargeId))
-                .thenReturn(java.util.List.of(existing));
+                .thenReturn(List.of(existing));
 
         BusinessException ex =
                 assertThrows(BusinessException.class, () -> disputeService.createDispute(req));

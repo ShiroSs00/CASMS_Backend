@@ -17,6 +17,8 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import java.math.BigDecimal;
 import java.util.Collections;
 import java.util.List;
+import java.util.Optional;
+import org.mockito.ArgumentMatchers;
 
 @ExtendWith(MockitoExtension.class)
 class CurrencyExchangeServiceTest {
@@ -39,8 +41,8 @@ class CurrencyExchangeServiceTest {
     @Test
     @DisplayName("Quy đổi hiển thị giữa USD và VND theo tỷ giá mặc định của kho bạc du thuyền")
     void testConvertForDisplay_UsdToVnd() {
-        when(exchangeRateRepository.findLatestEffectiveRate(org.mockito.ArgumentMatchers.eq("USD"), org.mockito.ArgumentMatchers.eq("VND"), org.mockito.ArgumentMatchers.any()))
-                .thenReturn(java.util.Optional.empty());
+        when(exchangeRateRepository.findLatestEffectiveRate(ArgumentMatchers.eq("USD"), ArgumentMatchers.eq("VND"), ArgumentMatchers.any()))
+                .thenReturn(Optional.empty());
 
         CurrencyExchangeService.ConversionResult result = currencyExchangeService.convertForDisplay(
                 new BigDecimal("100"), "USD", "VND");

@@ -34,6 +34,9 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import com.casms.ship.dto.response.CruiseSellabilityResponse;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
 
 /**
  * Real method-security interceptor and MVC, without starting a database or running initializers on
@@ -165,8 +168,8 @@ class BaselineRoleAuthorizationTest {
         UUID assignee = ((CasmsPrincipal) auth.getPrincipal()).getUserId();
         when(service.listOpenForSale(any(), any(), any(), any(), any(), any(), eq(assignee)))
                 .thenReturn(
-                        org.springframework.data.domain.Page.empty(
-                                org.springframework.data.domain.PageRequest.of(0, 20)));
+                        Page.empty(
+                                PageRequest.of(0, 20)));
         for (String base : new String[] {"/cruise", "/cruises"}) {
             mvc.perform(
                             get(base)
@@ -189,7 +192,7 @@ class BaselineRoleAuthorizationTest {
         when(service.detail(id)).thenReturn(cruise);
         when(service.getPublicSellability(id))
                 .thenReturn(
-                        com.casms.ship.dto.response.CruiseSellabilityResponse.builder()
+                        CruiseSellabilityResponse.builder()
                                 .saleState("STOPPED")
                                 .build());
         mvc.perform(
@@ -203,12 +206,12 @@ class BaselineRoleAuthorizationTest {
         authenticate(Role.CRUISE_MANAGER);
         when(service.listVisibleForStaff(any(), any(), any(), any(), any(), any(), any(), any()))
                 .thenReturn(
-                        org.springframework.data.domain.Page.empty(
-                                org.springframework.data.domain.PageRequest.of(0, 20)));
+                        Page.empty(
+                                PageRequest.of(0, 20)));
         when(service.listOpenForSale(any(), any(), any(), any(), any(), any()))
                 .thenReturn(
-                        org.springframework.data.domain.Page.empty(
-                                org.springframework.data.domain.PageRequest.of(0, 20)));
+                        Page.empty(
+                                PageRequest.of(0, 20)));
         var auth = SecurityContextHolder.getContext().getAuthentication();
         mvc.perform(get("/cruise").param("status", "DRAFT").principal(auth))
                 .andExpect(status().isOk());

@@ -86,7 +86,7 @@ public class PortWindowController {
         return ApiResponse.success(service.lifecycle(portId, id, body));
     }
 
-    @ResponseStatus(org.springframework.http.HttpStatus.CREATED)
+    @ResponseStatus(HttpStatus.CREATED)
     @PostMapping("/exceptions")
     @PreAuthorize("hasRole('OPERATIONS_MANAGER') and hasAuthority('PORT_CALL_WINDOW_CREATE')")
     public ApiResponse<Closure> createClosure(

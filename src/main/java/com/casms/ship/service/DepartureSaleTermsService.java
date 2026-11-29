@@ -17,6 +17,13 @@ import java.math.BigDecimal;
 import java.time.OffsetDateTime;
 import java.util.Objects;
 import java.util.UUID;
+import io.swagger.v3.oas.annotations.media.Schema;
+import java.time.Instant;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
 
 @Service
 public class DepartureSaleTermsService {
@@ -33,9 +40,9 @@ public class DepartureSaleTermsService {
     public enum Applicability { APPLICABLE, NOT_APPLICABLE }
     public record Charge(@NotNull Applicability applicability, BigDecimal value, String reason, String evidence) {}
     public record Terms(
-            @io.swagger.v3.oas.annotations.media.Schema(description = "Tax rate as a fraction from 0 to 1 when applicable")
+            @Schema(description = "Tax rate as a fraction from 0 to 1 when applicable")
             @NotNull @Valid Charge tax,
-            @io.swagger.v3.oas.annotations.media.Schema(description = "Port fee per passenger in the departure sale currency")
+            @Schema(description = "Port fee per passenger in the departure sale currency")
             @NotNull @Valid Charge portFee) {}
     public record Write(@NotNull Long expectedRevision, @NotNull @Valid Terms terms) {}
     public record Review(@NotNull Long expectedRevision, String reason) {}
@@ -43,16 +50,16 @@ public class DepartureSaleTermsService {
                        UUID submittedBy, OffsetDateTime submittedAt, UUID reviewedBy, OffsetDateTime reviewedAt,
                        String planStatus, String currency) {}
     public record SetupRequest(UUID cruiseId, String cruiseCode, String cruiseName,
-                               String departurePort, String returnPort, java.util.List<String> ports,
-                               UUID shipId, String shipName, java.time.Instant departureDatetime) {}
+                               String departurePort, String returnPort, List<String> ports,
+                               UUID shipId, String shipName, Instant departureDatetime) {}
 
     @Transactional
     public boolean requestSetup(UUID id, UUID actor) {
         jdbc.queryForObject("SELECT cruise_id FROM \"Cruise\" WHERE cruise_id=? FOR UPDATE", UUID.class, id);
         requirePackage(id);
         View view = current(id);
-        if (!java.util.Set.of("DRAFT", "WITHDRAWN", "REVISION_REQUESTED").contains(view.planStatus())
-                || !java.util.Set.of("MISSING", "RETURNED").contains(view.status())) {
+        if (!Set.of("DRAFT", "WITHDRAWN", "REVISION_REQUESTED").contains(view.planStatus())
+                || !Set.of("MISSING", "RETURNED").contains(view.status())) {
             throw conflict("INVALID_SALE_TERMS_TRANSITION");
         }
         jdbc.update("""
@@ -71,7 +78,7 @@ public class DepartureSaleTermsService {
                 """, Boolean.class, id));
     }
 
-    public java.util.List<SetupRequest> setupRequests() {
+    public List<SetupRequest> setupRequests() {
         return jdbc.query("""
                 SELECT c.cruise_id, c.cruise_code, c.cruise_name, departure.port_name, return_port.port_name,
                     ARRAY(SELECT DISTINCT p.port_name FROM "Itinerary" i
@@ -88,7 +95,7 @@ public class DepartureSaleTermsService {
                     var depTs = row.getTimestamp(9);
                     return new SetupRequest(row.getObject(1, UUID.class), row.getString(2),
                         row.getString(3), row.getString(4), row.getString(5),
-                        java.util.Arrays.asList((String[]) row.getArray(6).getArray()),
+                        Arrays.asList((String[]) row.getArray(6).getArray()),
                         row.getObject(7, UUID.class), row.getString(8),
                         depTs != null ? depTs.toInstant() : null);
                 });
@@ -154,10 +161,10 @@ public class DepartureSaleTermsService {
             throw conflict("CRUISE_PACKAGE_PRICING_REQUIRED");
     }
 
-    public record HistoryEntry(UUID actorId, String action, java.time.Instant recordedAt,
-                               com.fasterxml.jackson.databind.JsonNode evidence) {}
+    public record HistoryEntry(UUID actorId, String action, Instant recordedAt,
+                               JsonNode evidence) {}
 
-    public java.util.List<HistoryEntry> history(UUID id) {
+    public List<HistoryEntry> history(UUID id) {
         requirePackage(id);
         return jdbc.query("""
             SELECT actor_user_id,action,occurred_at,detail FROM audit_log
@@ -209,7 +216,7 @@ public class DepartureSaleTermsService {
 
     @Transactional
     public View review(UUID id, String action, Review input, UUID actor) {
-        if (!java.util.Set.of("submit","approve","return").contains(action)) throw conflict("INVALID_SALE_TERMS_TRANSITION");
+        if (!Set.of("submit","approve","return").contains(action)) throw conflict("INVALID_SALE_TERMS_TRANSITION");
         View before = lock(id,input.expectedRevision());
         if ("submit".equals(action)) {
             if (!"DRAFT".equals(before.status())) throw conflict("INVALID_SALE_TERMS_TRANSITION");
@@ -233,7 +240,7 @@ public class DepartureSaleTermsService {
                 UPDATE "DepartureSaleTerms" SET status=?,revision=revision+1,reviewed_by=?,reviewed_at=now() WHERE cruise_id=?
                 ""","approve".equals(action)?"APPROVED":"RETURNED",actor,id);
         }
-        return record(id,actor,action.toUpperCase(java.util.Locale.ROOT),input.reason());
+        return record(id,actor,action.toUpperCase(Locale.ROOT),input.reason());
     }
 
     @Transactional
@@ -274,7 +281,7 @@ public class DepartureSaleTermsService {
         event.setEntityId(id);
         event.setAction(action);
         event.setResult("SUCCESS");
-        event.setDetail(encode(java.util.Map.of("snapshot",view,"reason",Objects.toString(reason,""))));
+        event.setDetail(encode(Map.of("snapshot",view,"reason",Objects.toString(reason,""))));
         audit.save(event);
         return view;
     }

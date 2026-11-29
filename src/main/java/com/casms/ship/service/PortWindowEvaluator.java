@@ -134,7 +134,7 @@ public class PortWindowEvaluator {
         ZoneId zone;
         try {
             zone = ZoneId.of(capturedZone);
-        } catch (java.time.DateTimeException ex) {
+        } catch (DateTimeException ex) {
             return List.of(
                     result(
                             portId,

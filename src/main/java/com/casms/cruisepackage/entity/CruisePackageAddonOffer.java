@@ -10,6 +10,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import com.fasterxml.jackson.annotation.JsonFormat;
 
 /** Departure Add-on offer configuration; not a purchase, grant, reservation or payment. */
 @Entity @Table(name="\"CruisePackageAddonOffer\"") @Getter @Setter
@@ -21,7 +22,7 @@ public class CruisePackageAddonOffer {
     @Column(name="shore_excursion_id") private UUID shoreExcursionId;
     @Column(name="service_id") private UUID serviceId;
     @Column(name="resource_name",nullable=false) private String resourceName;
-    @com.fasterxml.jackson.annotation.JsonFormat(shape=com.fasterxml.jackson.annotation.JsonFormat.Shape.STRING)
+    @JsonFormat(shape=JsonFormat.Shape.STRING)
     @Column(nullable=false,precision=19,scale=4) private BigDecimal amount;
     @Column(name="currency_code",nullable=false) private String currencyCode;
     @Column(name="pricing_unit",nullable=false) private String pricingUnit;

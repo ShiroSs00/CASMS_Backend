@@ -67,6 +67,10 @@ import org.springframework.web.bind.annotation.*;
 import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
+import com.casms.identity.enums.Role;
+import jakarta.validation.constraints.NotNull;
+import java.util.Set;
+import org.springframework.security.access.AccessDeniedException;
 
 @Tag(
         name = "Cruise Management",
@@ -185,9 +189,9 @@ public class CruiseController {
                     UUID sourceVersionId,
             @RequestParam(required = false) String saleState,
             Pageable pageable,
-            org.springframework.security.core.Authentication auth) {
+            Authentication auth) {
         if (CruisePlanOperationsAccess.financeOnly(auth)) {
-            throw new org.springframework.security.access.AccessDeniedException(
+            throw new AccessDeniedException(
                     "Vai trò Tài chính không có quyền truy cập danh sách chuyến khởi hành.");
         }
         boolean hasCruiseRead =
@@ -242,9 +246,9 @@ public class CruiseController {
             @Parameter(description = "ID chuyến khởi hành", required = true) @PathVariable
                     UUID cruiseId,
             @RequestParam(required = false) String saleState,
-            org.springframework.security.core.Authentication auth) {
+            Authentication auth) {
         if (CruisePlanOperationsAccess.financeOnly(auth)) {
-            throw new org.springframework.security.access.AccessDeniedException(
+            throw new AccessDeniedException(
                     "Vai trò Tài chính không có quyền truy cập trực tiếp thông tin chuyến khởi hành.");
         }
         validateSaleState(saleState);
@@ -259,7 +263,7 @@ public class CruiseController {
                 && (response.getStatus() != CruiseStatus.PUBLISHED
                         || !"OPEN_FOR_SALE"
                                 .equals(service.getPublicSellability(cruiseId).getSaleState()))) {
-            throw new org.springframework.security.access.AccessDeniedException(
+            throw new AccessDeniedException(
                     "Chuyến khởi hành chưa mở bán");
         }
         if (!hasCruiseRead || saleState != null) {
@@ -793,8 +797,8 @@ public class CruiseController {
     public ApiResponse<CruiseSaleReadinessResponse> getSaleReadiness(
             @PathVariable UUID cruiseId,
             @RequestParam(defaultValue = "WHOLE_CRUISE") String saleScope,
-            @RequestParam(required = false) java.util.Set<UUID> selectedPackageIds,
-            @RequestParam(required = false) java.util.Set<UUID> selectedCruisePackageOfferIds,
+            @RequestParam(required = false) Set<UUID> selectedPackageIds,
+            @RequestParam(required = false) Set<UUID> selectedCruisePackageOfferIds,
             Authentication auth) {
         service.requireBookingAgentAssignment(cruiseId, BookingAgentCruiseScope.assignee(auth));
         return ApiResponse.success(
@@ -823,18 +827,18 @@ public class CruiseController {
     @PostMapping("/{cruiseId}/open-sale")
     public ApiResponse<CruiseResponse> openSale(
             @PathVariable UUID cruiseId,
-            @RequestBody @Valid @jakarta.validation.constraints.NotNull
+            @RequestBody @Valid @NotNull
                     CruiseOpenSaleRequest request,
             @AuthenticationPrincipal CasmsPrincipal principal) {
         UUID actorId = principal != null ? principal.getUserId() : null;
         CruiseResponse opened = service.openSale(cruiseId, request, actorId);
         notificationService.notifyRole(
-                com.casms.identity.enums.Role.CRUISE_MANAGER,
+                Role.CRUISE_MANAGER,
                 "CRUISE_OPENED_FOR_SALE",
                 "Chuyến " + opened.getCruiseCode() + " đã mở bán",
                 "Chuyến " + opened.getCruiseName() + " đã chính thức mở bán công khai.");
         notificationService.notifyRole(
-                com.casms.identity.enums.Role.BOOKING_AGENT,
+                Role.BOOKING_AGENT,
                 "CRUISE_OPENED_FOR_SALE",
                 "Chuyến " + opened.getCruiseCode() + " đã mở bán",
                 "Chuyến " + opened.getCruiseName() + " đã sẵn sàng tiếp nhận đặt chỗ.");

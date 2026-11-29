@@ -37,6 +37,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import com.casms.trip.service.TripDepartureWindow;
 
 @Slf4j
 @Service
@@ -88,7 +89,7 @@ public class CruiseImpactAssessmentService {
             blockers.add("Thời điểm trở về mới phải sau thời điểm khởi hành mới");
         }
         if (!Objects.equals(window.departure(), cruise.getDepartureDatetime())
-                && !com.casms.trip.service.TripDepartureWindow.includes(cruise.getSourceTrip(), window.departure())) {
+                && !TripDepartureWindow.includes(cruise.getSourceTrip(), window.departure())) {
             blockers.add("Giờ khởi hành mới nằm ngoài khung giờ được phép của lịch trình");
         }
 

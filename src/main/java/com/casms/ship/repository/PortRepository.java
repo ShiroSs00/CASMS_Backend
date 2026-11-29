@@ -15,6 +15,8 @@ import org.springframework.stereotype.Repository;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 
 @Repository
 public interface PortRepository extends JpaRepository<Port, UUID> {
@@ -43,11 +45,11 @@ public interface PortRepository extends JpaRepository<Port, UUID> {
                 + " (cast(:search as string) IS NULL OR LOWER(p.portName) LIKE LOWER(CONCAT('%',"
                 + " cast(:search as string), '%')) OR LOWER(p.portCode) LIKE LOWER(CONCAT('%',"
                 + " cast(:search as string), '%')))")
-    org.springframework.data.domain.Page<Port> findPortsWithFilters(
+    Page<Port> findPortsWithFilters(
             @Param("countryCodes") List<String> countryCodes,
             @Param("status") PortStatus status,
             @Param("search") String search,
-            org.springframework.data.domain.Pageable pageable);
+            Pageable pageable);
 
     @Query(
             "SELECT p FROM Port p WHERE p.status = 'ACTIVE' AND (:countryCodes IS NULL OR"

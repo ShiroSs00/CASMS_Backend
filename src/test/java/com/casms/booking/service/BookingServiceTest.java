@@ -79,6 +79,11 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.*;
+import com.casms.notification.service.NotificationService;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
+import org.springframework.beans.BeanUtils;
 
 @ExtendWith(MockitoExtension.class)
 class BookingServiceTest {
@@ -98,7 +103,7 @@ class BookingServiceTest {
     @Mock private PaymentRepository paymentRepository;
     @Mock private RefundRepository refundRepository;
     @Mock private NotificationRepository notificationRepository;
-    @Mock private com.casms.notification.service.NotificationService notificationService;
+    @Mock private NotificationService notificationService;
     @Mock private BookingEmailService bookingEmailService;
     @Mock private IdempotencyRecordRepository idempotencyRecordRepository;
     @Mock private BusinessCodeGenerator businessCodeGenerator;
@@ -173,8 +178,8 @@ class BookingServiceTest {
         verify(bookingRepository, never()).findByBookingReference(any());
     }
 
-    @org.junit.jupiter.params.ParameterizedTest
-    @org.junit.jupiter.params.provider.ValueSource(strings = {"same", "omitted", "differentName", "differentDocument"})
+    @ParameterizedTest
+    @ValueSource(strings = {"same", "omitted", "differentName", "differentDocument"})
     @DisplayName("Đặt tour thành công cho khách vãng lai và tự động cấp tài khoản theo email")
     void createBooking_guestSuccess(String nextTripIdentity) {
         when(businessCodeGenerator.next("BK")).thenReturn("BK-0001", "BK-0002");
@@ -283,15 +288,15 @@ class BookingServiceTest {
         verify(notificationService).notifyUser(any(), any(), any(), any(), any());
         verify(bookingContractRepository).save(any());
 
-        var profiles = org.mockito.ArgumentCaptor.forClass(Passenger.class);
+        var profiles = ArgumentCaptor.forClass(Passenger.class);
         verify(passengerRepository).save(profiles.capture());
         Passenger firstProfile = profiles.getValue();
-        savedUser.setRoles(EnumSet.of(com.casms.identity.enums.Role.PASSENGER));
-        savedUser.setStatus(com.casms.identity.enums.UserStatus.ACTIVE);
+        savedUser.setRoles(EnumSet.of(Role.PASSENGER));
+        savedUser.setStatus(UserStatus.ACTIVE);
         when(userRepository.findByNormalizedEmail("nguyenvana@example.com")).thenReturn(Optional.of(savedUser));
         when(passengerRepository.findByUser_UserId(savedUser.getUserId())).thenReturn(Optional.of(firstProfile));
         BookingQuote nextQuote = new BookingQuote();
-        org.springframework.beans.BeanUtils.copyProperties(quote, nextQuote);
+        BeanUtils.copyProperties(quote, nextQuote);
         nextQuote.setQuoteId(UUID.randomUUID()); nextQuote.setStatus("ACTIVE");
         when(bookingQuoteRepository.findById(nextQuote.getQuoteId())).thenReturn(Optional.of(nextQuote));
         request.setQuoteId(nextQuote.getQuoteId());
@@ -303,7 +308,7 @@ class BookingServiceTest {
         if ("same".equals(nextTripIdentity) || "omitted".equals(nextTripIdentity)) {
             BookingDetailResponse second = bookingService.createBooking(request, null);
             assertNotEquals(response.getBookingId(), second.getBookingId());
-            var memberships = org.mockito.ArgumentCaptor.forClass(BookingPassenger.class);
+            var memberships = ArgumentCaptor.forClass(BookingPassenger.class);
             verify(bookingPassengerRepository, times(2)).save(memberships.capture());
             assertSame(firstProfile, memberships.getAllValues().get(1).getPassenger());
             assertNotEquals(memberships.getAllValues().get(0).getBookingPassengerId(),

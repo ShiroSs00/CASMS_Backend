@@ -19,6 +19,7 @@ import java.util.Map;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.Arrays;
 
 @Configuration
 @RequiredArgsConstructor
@@ -263,7 +264,7 @@ public class CruisePlanOperationsAccess implements WebMvcConfigurer, HandlerInte
                 requireCoordinator(cruiseId, actor);
             Object[] scope = scopeArguments(actor, !managementRead || pattern.equals("/cruise-plans/{cruiseId}"),
                     !managementRead, isOnboardOperationalRoute(request.getMethod(), pattern));
-            Object[] arguments = java.util.Arrays.copyOf(scope, scope.length + 1);
+            Object[] arguments = Arrays.copyOf(scope, scope.length + 1);
             arguments[scope.length] = cruiseId;
             if (Boolean.TRUE.equals(jdbc.queryForObject(
                     "SELECT EXISTS(SELECT 1 FROM (" + VISIBLE_CRUISES + ") permitted WHERE cruise_id=?)",

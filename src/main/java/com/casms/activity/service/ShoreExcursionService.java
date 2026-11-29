@@ -31,6 +31,13 @@ import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
+import com.casms.activity.entity.Registration;
+import com.casms.ship.enums.DestinationStatus;
+import com.casms.ship.service.ActivityTimingPolicy;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import org.springframework.http.HttpStatus;
 
 @Service
 @RequiredArgsConstructor
@@ -89,8 +96,8 @@ public class ShoreExcursionService {
             if (excursion.getDestination().getDestinationId().equals(destinationId)) {
                 return excursion;
             }
-            throw new com.casms.common.exception.BusinessException(
-                    org.springframework.http.HttpStatus.CONFLICT,
+            throw new BusinessException(
+                    HttpStatus.CONFLICT,
                     "EXCURSION_DEFINITION_DESTINATION_ALREADY_SET",
                     "The excursion definition is already linked to a destination");
         }
@@ -159,20 +166,20 @@ public class ShoreExcursionService {
 
         long allocated = countRegisteredParticipants(id);
         if (request.maximumCapacity() != null && request.maximumCapacity() < allocated)
-            throw new com.casms.common.exception.BusinessException(
-                    org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY,
+            throw new BusinessException(
+                    HttpStatus.UNPROCESSABLE_ENTITY,
                     "CAPACITY_BELOW_ALLOCATED",
                     "Excursion capacity cannot be below reserved participants",
-                    java.util.Map.of(
+                    Map.of(
                             "fieldPath", "maximumCapacity", "allocatedParticipants", allocated));
         Instant previousStart = excursion.getStartTime();
         Instant previousReturn = excursion.getPlannedReturnTime();
         CruiseStop previousStop = excursion.getCruiseStop();
         applyRequest(excursion, request);
         validateExcursion(excursion, id);
-        if (!java.util.Objects.equals(previousStart, excursion.getStartTime())
-                || !java.util.Objects.equals(previousReturn, excursion.getPlannedReturnTime())
-                || !java.util.Objects.equals(previousStop, excursion.getCruiseStop())) {
+        if (!Objects.equals(previousStart, excursion.getStartTime())
+                || !Objects.equals(previousReturn, excursion.getPlannedReturnTime())
+                || !Objects.equals(previousStop, excursion.getCruiseStop())) {
             requireActivitySlot(excursion);
         }
 
@@ -223,15 +230,15 @@ public class ShoreExcursionService {
                 || price.signum() < 0
                 || currencyCode == null
                 || !currencyCode.matches("[A-Z]{3}"))
-            throw new com.casms.common.exception.BusinessException(
+            throw new BusinessException(
                     "PROGRAM_PRICE_REQUIRED",
                     "Explicit capacity, nonnegative price and currency required");
         if (maximumCapacity < allocated)
-            throw new com.casms.common.exception.BusinessException(
-                    org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY,
+            throw new BusinessException(
+                    HttpStatus.UNPROCESSABLE_ENTITY,
                     "CAPACITY_BELOW_ALLOCATED",
                     "Excursion capacity cannot be below reserved participants",
-                    java.util.Map.of(
+                    Map.of(
                             "fieldPath", "maximumCapacity", "allocatedParticipants", allocated));
         excursion.setMaximumCapacity(maximumCapacity);
         excursion.setPrice(price);
@@ -323,8 +330,8 @@ public class ShoreExcursionService {
         requireActiveDestination(destinationId);
         if (stop.getPort() == null || !portRepository.servesActiveDestination(
                 stop.getPort().getPortId(), destinationId)) {
-            throw new com.casms.common.exception.BusinessException(
-                    org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY,
+            throw new BusinessException(
+                    HttpStatus.UNPROCESSABLE_ENTITY,
                     "EXCURSION_DESTINATION_NOT_SERVED",
                     "The selected destination is not served from this port call");
         }
@@ -349,8 +356,8 @@ public class ShoreExcursionService {
                                                                         v.getDestination()
                                                                                 .getDestinationId())));
         if (!plannedForStop) {
-            throw new com.casms.common.exception.BusinessException(
-                    org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY,
+            throw new BusinessException(
+                    HttpStatus.UNPROCESSABLE_ENTITY,
                     "EXCURSION_DESTINATION_NOT_PLANNED",
                     "The destination must be planned for this exact port call");
         }
@@ -359,9 +366,9 @@ public class ShoreExcursionService {
     private Destination requireActiveDestination(UUID destinationId) {
         Destination destination = destinationRepository.findById(destinationId)
                 .orElseThrow(() -> new EntityNotFoundException("Destination not found: " + destinationId));
-        if (destination.getStatus() != com.casms.ship.enums.DestinationStatus.ACTIVE) {
-            throw new com.casms.common.exception.BusinessException(
-                    org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY,
+        if (destination.getStatus() != DestinationStatus.ACTIVE) {
+            throw new BusinessException(
+                    HttpStatus.UNPROCESSABLE_ENTITY,
                     "EXCURSION_DESTINATION_INACTIVE", "Excursion destination must be active");
         }
         return destination;
@@ -372,18 +379,18 @@ public class ShoreExcursionService {
         Instant disembarkation = call.validDisembarkationStart();
         var parent = call.getItinerary() == null ? null : call.getItinerary().getCruise();
         boolean finalPort = parent != null && cruiseStopRepository.findFirstByItineraryCruiseCruiseIdOrderByStopOrderDesc(parent.getCruiseId())
-                .filter(last -> java.util.Objects.equals(last.getCruiseStopId(), call.getCruiseStopId()))
-                .filter(last -> parent.getReturnPort() != null && java.util.Objects.equals(last.getPort().getPortId(), parent.getReturnPort().getPortId())).isPresent();
+                .filter(last -> Objects.equals(last.getCruiseStopId(), call.getCruiseStopId()))
+                .filter(last -> parent.getReturnPort() != null && Objects.equals(last.getPort().getPortId(), parent.getReturnPort().getPortId())).isPresent();
         if (finalPort && disembarkation == null)
             throw new BusinessException("DISEMBARKATION_PLAN_REQUIRED", "Cần nhập giờ trả khách trước khi thêm tour.");
-        com.casms.ship.service.ActivityTimingPolicy.requireShoreExcursionBeforeDisembarkation(
+        ActivityTimingPolicy.requireShoreExcursionBeforeDisembarkation(
                 call.getPlannedArrival(), disembarkation);
         Instant cutoff = call.getAllAboardTime() != null ? call.getAllAboardTime() : call.getPlannedDeparture();
         var cruise = call.getItinerary() == null ? null : call.getItinerary().getCruise();
         if (disembarkation != null && cruise != null && cruise.getReturnDatetime() != null) {
             cutoff = cruise.getReturnDatetime();
         }
-        com.casms.ship.service.ActivityTimingPolicy.requireNewSlot(
+        ActivityTimingPolicy.requireNewSlot(
                 excursion.getStartTime(), excursion.getPlannedReturnTime(), cutoff, Instant.now());
     }
 
@@ -405,8 +412,8 @@ public class ShoreExcursionService {
 
         Instant disembarkation = stop.validDisembarkationStart();
         if (disembarkation != null && excursion.getPlannedReturnTime().isAfter(disembarkation)) {
-            throw new com.casms.common.exception.BusinessException(
-                    org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY,
+            throw new BusinessException(
+                    HttpStatus.UNPROCESSABLE_ENTITY,
                     "EXCURSION_DISEMBARKATION_OVERLAP",
                     "Tour bờ phải kết thúc trước hoặc đúng giờ bắt đầu trả khách.");
         }
@@ -600,10 +607,10 @@ public class ShoreExcursionService {
         excursion.setCancellationReason(reason.trim());
 
         // Cascade cancel active registrations for this excursion (CASMS-EXCURSION-001)
-        List<com.casms.activity.entity.Registration> activeRegs =
+        List<Registration> activeRegs =
                 registrationRepository.findByShoreExcursion_ShoreExcursionId(id);
         if (activeRegs != null) {
-            for (com.casms.activity.entity.Registration reg : activeRegs) {
+            for (Registration reg : activeRegs) {
                 if (reg.getStatus() == RegistrationStatus.PENDING
                         || reg.getStatus() == RegistrationStatus.CONFIRMED) {
                     reg.setStatus(RegistrationStatus.CANCELLED);
@@ -669,8 +676,8 @@ public class ShoreExcursionService {
         if (stop.getPort() != null && stop.getPort().getDestination() != null) {
             return stop.getPort().getDestination();
         }
-        throw new com.casms.common.exception.BusinessException(
-                org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY,
+        throw new BusinessException(
+                HttpStatus.UNPROCESSABLE_ENTITY,
                 "DESTINATION_REQUIRED",
                 "Điểm dừng chưa được gắn điểm đến hoạt động. Vui lòng chọn điểm đến hoặc cập nhật lịch trình.");
     }
@@ -679,10 +686,10 @@ public class ShoreExcursionService {
         String normalized =
                 (currencyCode == null || currencyCode.isBlank())
                         ? "VND"
-                        : currencyCode.trim().toUpperCase(java.util.Locale.ROOT);
+                        : currencyCode.trim().toUpperCase(Locale.ROOT);
         if (!"VND".equals(normalized) && !"USD".equals(normalized)) {
-            throw new com.casms.common.exception.BusinessException(
-                    org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY,
+            throw new BusinessException(
+                    HttpStatus.UNPROCESSABLE_ENTITY,
                     "UNSUPPORTED_CURRENCY",
                     "Chỉ hỗ trợ đơn vị tiền tệ VND hoặc USD cho chuyến tham quan.");
         }

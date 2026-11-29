@@ -34,6 +34,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
+import jakarta.persistence.OptimisticLockException;
 
 @SpringBootTest
 public class TripPlanningPostgresIntegrationTest {
@@ -198,7 +199,7 @@ public class TripPlanningPostgresIntegrationTest {
                                         || (ex.getCause() != null
                                                 && ex.getCause()
                                                         instanceof
-                                                        jakarta.persistence.OptimisticLockException)
+                                                        OptimisticLockException)
                                         || (ex.getMessage() != null
                                                 && ex.getMessage()
                                                         .toLowerCase()
@@ -229,7 +230,7 @@ public class TripPlanningPostgresIntegrationTest {
                                         || (ex.getCause() != null
                                                 && ex.getCause()
                                                         instanceof
-                                                        jakarta.persistence.OptimisticLockException)
+                                                        OptimisticLockException)
                                         || (ex.getMessage() != null
                                                 && ex.getMessage()
                                                         .toLowerCase()

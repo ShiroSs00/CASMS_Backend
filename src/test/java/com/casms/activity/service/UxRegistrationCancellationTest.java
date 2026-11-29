@@ -22,6 +22,8 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import java.time.Instant;
 import java.util.Optional;
 import java.util.UUID;
+import com.casms.ship.entity.Cruise;
+import com.casms.ship.service.PortCallBookingPolicy;
 
 @ExtendWith(MockitoExtension.class)
 class UxRegistrationCancellationTest {
@@ -31,7 +33,7 @@ class UxRegistrationCancellationTest {
     @Mock BookingPassengerRepository bookingPassengers;
     @Mock CruiseRepository cruises;
     @Mock ShoreExcursionRepository excursions;
-    @Mock com.casms.ship.service.PortCallBookingPolicy portCallBooking;
+    @Mock PortCallBookingPolicy portCallBooking;
     @InjectMocks ActivityService service;
 
     Registration registration(boolean started) {
@@ -96,7 +98,7 @@ class UxRegistrationCancellationTest {
         var passenger = new Passenger();
         var bp = new BookingPassenger();
         bp.setPassenger(passenger);
-        var cruise = new com.casms.ship.entity.Cruise();
+        var cruise = new Cruise();
         cruise.setCruiseId(UUID.randomUUID());
         var booking = new Booking();
         booking.setBookingStatus(BookingStatus.Confirmed);

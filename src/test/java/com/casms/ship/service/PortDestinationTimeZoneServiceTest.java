@@ -149,7 +149,7 @@ class PortDestinationTimeZoneServiceTest {
         request.setCountryCode("JP");
         var error =
                 assertThrows(
-                        com.casms.common.exception.BusinessException.class,
+                        BusinessException.class,
                         () -> portService.create(request));
         assertEquals("TIME_ZONE_REQUIRED", error.getCode());
         verify(portRepository, never()).saveAndFlush(any());

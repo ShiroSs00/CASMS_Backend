@@ -26,6 +26,8 @@ import org.springframework.web.bind.annotation.*;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import com.casms.activity.entity.ShoreExcursion;
+import com.casms.ship.service.CruisePlanOperationsAccess;
 
 @Tag(
         name = "Shore Excursion Management",
@@ -36,7 +38,7 @@ import java.util.UUID;
 public class ShoreExcursionController {
 
     private final ShoreExcursionService shoreExcursionService;
-    private final com.casms.ship.service.CruisePlanOperationsAccess cruiseAccess;
+    private final CruisePlanOperationsAccess cruiseAccess;
 
     public record DefinitionRequest(
             @NotBlank @Size(max = 250) String name,
@@ -47,7 +49,7 @@ public class ShoreExcursionController {
     public record DefinitionDestinationRequest(@NotNull UUID destinationId) {}
 
     public record DefinitionView(UUID id, String name, String unitCode, UUID destinationId) {
-        private static DefinitionView from(com.casms.activity.entity.ShoreExcursion excursion) {
+        private static DefinitionView from(ShoreExcursion excursion) {
             return new DefinitionView(excursion.getShoreExcursionId(), excursion.getExcursionName(),
                     null, excursion.getDestination().getDestinationId());
         }

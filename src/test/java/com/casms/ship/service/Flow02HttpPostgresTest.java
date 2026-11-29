@@ -17,6 +17,8 @@ import java.net.http.*;
 import java.sql.*;
 import java.util.*;
 import static org.junit.jupiter.api.Assertions.*;
+import com.casms.identity.repository.RolePermissionRepository;
+import org.springframework.context.ApplicationContext;
 
 /** HTTP authorization and transaction regression in an independently created disposable database. */
 @EnabledIfSystemProperty(named="casms.flow02.pg-admin-url",matches="jdbc:postgresql:.*")
@@ -25,7 +27,7 @@ class Flow02HttpPostgresTest {
     private final ObjectMapper json=new ObjectMapper();
     private String base;
     private record Actor(UUID id,String token) {}
-    private Actor actor(org.springframework.context.ApplicationContext context,Role role) {
+    private Actor actor(ApplicationContext context,Role role) {
         var user=new User();user.setUsername("f02-"+UUID.randomUUID());user.setStatus(UserStatus.ACTIVE);user.setRoles(Set.of(role));
         user.setPasswordHash(context.getBean(PasswordEncoder.class).encode("Flow02-test-only!"));
         user=context.getBean(UserRepository.class).save(user);
@@ -68,8 +70,8 @@ class Flow02HttpPostgresTest {
                 assertEquals(403,request("POST",regulations,other,input).statusCode());
                 var created=success(request("POST",regulations,planner,input));UUID regulation=UUID.fromString(created.path("regulationId").asText());
                 assertEquals(cruise.toString(),created.path("owningCruiseId").asText());assertEquals("DRAFT",created.path("status").asText());
-                var opsPermissions=context.getBean(com.casms.identity.repository.RolePermissionRepository.class).findByRole(Role.OPERATIONS_MANAGER).orElseThrow().getPermissions();
-                assertTrue(opsPermissions.contains(com.casms.identity.enums.Permission.REGULATION_ACTIVATE),"OPS activation permission");
+                var opsPermissions=context.getBean(RolePermissionRepository.class).findByRole(Role.OPERATIONS_MANAGER).orElseThrow().getPermissions();
+                assertTrue(opsPermissions.contains(Permission.REGULATION_ACTIVATE),"OPS activation permission");
                 assertEquals("ACTIVE",success(request("POST",regulations+"/"+regulation+"/activate",operations,Map.of("expectedRevision",created.path("revision").asLong()))).path("status").asText());
                 assertEquals(409,request("DELETE",regulations+"/"+regulation,planner,Map.of("expectedRevision",1)).statusCode());
                 var budget=success(request("PUT",root+"/preparation/operating-budget",planner,Map.of("expectedRevision",1,"amountVnd","999999999999999999")));

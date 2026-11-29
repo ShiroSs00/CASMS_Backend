@@ -13,6 +13,8 @@ import lombok.Data;
 
 import java.time.LocalTime;
 import java.util.UUID;
+import jakarta.validation.Valid;
+import java.util.List;
 
 @Data
 @Schema(description = "Dự thảo điểm dừng cảng trong kế hoạch (hỗ trợ qua đêm xuyên ngày)")
@@ -24,12 +26,12 @@ public class TripPlanStopDraftDto {
             example = "stop-hph-01")
     private String clientKey;
 
-    @jakarta.validation.Valid
+    @Valid
     @Schema(
             description =
                     "Visit children; omitted/null preserves existing visits, [] explicitly removes"
                         + " visits in DRAFT. Never inferred from legacy destinationId.")
-    private java.util.List<DestinationVisitDraftDto> visits;
+    private List<DestinationVisitDraftDto> visits;
 
     @NotNull(message = "Port ID is required")
     @Schema(description = "ID cảng ghé thăm")

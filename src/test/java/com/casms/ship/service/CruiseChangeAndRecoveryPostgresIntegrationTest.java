@@ -39,6 +39,9 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalTime;
 import java.util.*;
+import com.casms.booking.enums.BookingPassengerParticipationStatus;
+import com.casms.identity.enums.UserStatus;
+import com.casms.ship.CruiseShipFixtures;
 
 @SpringBootTest
 public class CruiseChangeAndRecoveryPostgresIntegrationTest {
@@ -127,7 +130,7 @@ public class CruiseChangeAndRecoveryPostgresIntegrationTest {
         shipA.setShipCode("SHA-" + UUID.randomUUID().toString().substring(0, 4));
         shipA.setShipName("Tàu Ngôi Sao Phương Đông A");
         shipA.setStatus(ShipStatus.READY);
-        com.casms.ship.CruiseShipFixtures.setClassificationExpiry(shipA);
+        CruiseShipFixtures.setClassificationExpiry(shipA);
         shipA.setTotalCapacity(100);
         shipA.setTotalDecks(3);
         shipA = shipRepository.save(shipA);
@@ -153,7 +156,7 @@ public class CruiseChangeAndRecoveryPostgresIntegrationTest {
         shipB.setShipCode("SHB-" + UUID.randomUUID().toString().substring(0, 4));
         shipB.setShipName("Tàu Đại Dương Huyền Thoại B");
         shipB.setStatus(ShipStatus.READY);
-        com.casms.ship.CruiseShipFixtures.setClassificationExpiry(shipB);
+        CruiseShipFixtures.setClassificationExpiry(shipB);
         shipB.setTotalCapacity(150);
         shipB.setTotalDecks(5);
         shipB = shipRepository.save(shipB);
@@ -184,7 +187,7 @@ public class CruiseChangeAndRecoveryPostgresIntegrationTest {
                                     u.setUsername("test_owner_user");
                                     u.setEmail("owner@casms.test");
                                     u.setPasswordHash("$2a$10$xyz");
-                                    u.setStatus(com.casms.identity.enums.UserStatus.ACTIVE);
+                                    u.setStatus(UserStatus.ACTIVE);
                                     return userRepository.save(u);
                                 });
 
@@ -197,7 +200,7 @@ public class CruiseChangeAndRecoveryPostgresIntegrationTest {
                                     u.setUsername("test_resolver_actor");
                                     u.setEmail("actor@casms.test");
                                     u.setPasswordHash("$2a$10$xyz");
-                                    u.setStatus(com.casms.identity.enums.UserStatus.ACTIVE);
+                                    u.setStatus(UserStatus.ACTIVE);
                                     return userRepository.save(u);
                                 });
     }
@@ -302,7 +305,7 @@ public class CruiseChangeAndRecoveryPostgresIntegrationTest {
         bp.setBooking(b);
         bp.setPassenger(p);
         bp.setParticipationStatus(
-                com.casms.booking.enums.BookingPassengerParticipationStatus.Active);
+                BookingPassengerParticipationStatus.Active);
         bookingPassengerRepository.save(bp);
 
         return b;

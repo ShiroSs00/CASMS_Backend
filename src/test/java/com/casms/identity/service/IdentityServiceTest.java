@@ -17,6 +17,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.util.List;
 import java.util.UUID;
+import java.util.Set;
 
 @ExtendWith(MockitoExtension.class)
 class IdentityServiceTest {
@@ -26,7 +27,7 @@ class IdentityServiceTest {
         User device = new User();
         device.setUserId(UUID.randomUUID());
         device.setStatus(UserStatus.ACTIVE);
-        device.setRoles(java.util.Set.of(Role.POS, Role.ONBOARD_STAFF));
+        device.setRoles(Set.of(Role.POS, Role.ONBOARD_STAFF));
         when(userRepository.findByStatus(UserStatus.ACTIVE)).thenReturn(List.of(device));
         assertEquals(1, identityService.findUsers(UserStatus.ACTIVE, "POS").size());
         assertTrue(identityService.findUsers(UserStatus.ACTIVE, "ONBOARD_STAFF").isEmpty());

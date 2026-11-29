@@ -20,6 +20,8 @@ import org.springframework.web.bind.annotation.*;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.*;
+import com.casms.common.exception.ResourceNotFoundException;
+import java.time.OffsetDateTime;
 
 @RestController
 @RequestMapping("/cruise-plans/{cruiseId}/guidance")
@@ -55,7 +57,7 @@ public class CruiseGuidanceController {
     private Instant instant(Object x) {
         return x instanceof Timestamp t
                 ? t.toInstant()
-                : x instanceof java.time.OffsetDateTime t ? t.toInstant() : null;
+                : x instanceof OffsetDateTime t ? t.toInstant() : null;
     }
 
     private Session view(Map<String, Object> r) {
@@ -77,7 +79,7 @@ public class CruiseGuidanceController {
         List<Map<String, Object>> rows =
                 jdbc.queryForList("SELECT * FROM \"Cruise\" WHERE cruise_id=? FOR UPDATE", id);
         if (rows.isEmpty())
-            throw new com.casms.common.exception.ResourceNotFoundException("Cruise", id);
+            throw new ResourceNotFoundException("Cruise", id);
         return rows.getFirst();
     }
 

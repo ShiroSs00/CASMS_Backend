@@ -14,6 +14,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import java.util.Arrays;
 import java.util.Set;
 import java.util.stream.Collectors;
+import org.mockito.Mockito;
 
 class PermissionConstraintInitializerTest {
 
@@ -24,7 +25,7 @@ class PermissionConstraintInitializerTest {
 
         var statement = ArgumentCaptor.forClass(String.class);
         verify(jdbc).execute(contains("DROP CONSTRAINT IF EXISTS"));
-        verify(jdbc, org.mockito.Mockito.times(2)).execute(statement.capture());
+        verify(jdbc, Mockito.times(2)).execute(statement.capture());
         String definition = statement.getAllValues().getLast();
 
         Set<String> expected =

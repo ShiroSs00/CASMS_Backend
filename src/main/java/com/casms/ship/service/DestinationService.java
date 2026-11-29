@@ -26,6 +26,11 @@ import org.springframework.transaction.annotation.Transactional;
 import java.util.List;
 import java.util.UUID;
 import java.util.stream.Collectors;
+import java.util.LinkedHashMap;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import org.springframework.http.HttpStatus;
 
 @Slf4j
 @Service
@@ -63,7 +68,7 @@ public class DestinationService {
                 "Destination",
                 destination.getDestinationId(),
                 "CREATE",
-                java.util.Map.of(),
+                Map.of(),
                 snapshot(destination));
         return mapToResponse(destination);
     }
@@ -81,7 +86,7 @@ public class DestinationService {
                         search == null || search.isBlank() ? null : search.trim(),
                         countryCode == null || countryCode.isBlank()
                                 ? null
-                                : countryCode.trim().toUpperCase(java.util.Locale.ROOT),
+                                : countryCode.trim().toUpperCase(Locale.ROOT),
                         status,
                         pageable)
                 .map(this::mapToResponse);
@@ -90,7 +95,7 @@ public class DestinationService {
     private String validRegion(String region, String country) {
         if (region == null || region.isBlank()) return null;
         if (!"VN".equals(country)
-                || !java.util.Set.of("BAC_BO", "TRUNG_BO", "NAM_BO").contains(region))
+                || !Set.of("BAC_BO", "TRUNG_BO", "NAM_BO").contains(region))
             throw new BusinessException(
                     "INVALID_DOMESTIC_REGION", "Miền nội địa không hợp lệ với quốc gia.");
         return region;
@@ -151,14 +156,14 @@ public class DestinationService {
 
         if (destinationRepository.hasDirectoryReferences(destinationId)) {
             throw new BusinessException(
-                    org.springframework.http.HttpStatus.CONFLICT,
+                    HttpStatus.CONFLICT,
                     "DESTINATION_IN_USE",
                     "Điểm đến đang được cảng hoặc lịch trình tham chiếu; không thể xóa.");
         }
 
         destinationRepository.deleteDirectoryRow(destinationId);
         auditService.recordDirectoryMutation(
-                "Destination", destinationId, "DELETE_UNUSED", before, java.util.Map.of());
+                "Destination", destinationId, "DELETE_UNUSED", before, Map.of());
         log.info("Deleted unused destination: {}", destinationId);
     }
 
@@ -265,8 +270,8 @@ public class DestinationService {
         return res;
     }
 
-    private java.util.Map<String, Object> snapshot(Destination d) {
-        var fields = new java.util.LinkedHashMap<String, Object>();
+    private Map<String, Object> snapshot(Destination d) {
+        var fields = new LinkedHashMap<String, Object>();
         fields.put("destinationId", d.getDestinationId());
         fields.put("destinationName", d.getDestinationName());
         fields.put("countryCode", d.getCountryCode());

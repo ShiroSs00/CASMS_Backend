@@ -15,6 +15,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
 import java.util.UUID;
+import java.time.Instant;
 
 @Service
 @RequiredArgsConstructor
@@ -31,7 +32,7 @@ public class CruiseServiceLocationService {
                        List<Request> requests, String operatingBudgetVnd, boolean shipAssigned,
                        UUID shipId, String deckBlocker) {}
     public record InboxItem(UUID cruiseId, String name, String code, long pending) {}
-    public record ServiceOption(UUID id, String name, String type, Integer capacity, Integer requiredStaff, java.time.Instant createdAt) {}
+    public record ServiceOption(UUID id, String name, String type, Integer capacity, Integer requiredStaff, Instant createdAt) {}
     public record ServiceOptions(List<ServiceOption> content, long totalElements, int totalPages, int page) {}
 
     @Transactional(readOnly = true)

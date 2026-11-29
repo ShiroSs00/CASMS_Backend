@@ -9,6 +9,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import com.casms.cruisepackage.service.CruisePackageCabinMappingService;
 
 public final class CruisePackageContracts {
     private CruisePackageContracts() {}
@@ -59,11 +60,11 @@ public final class CruisePackageContracts {
     public record CruisePackageCatalog(UUID cruiseId,boolean fareManaged,List<AvailableCruisePackage> offers) {}
     public record Eligibility(boolean eligible, List<Blocker> blockers) {}
     public record VersionView(CruisePackageTemplateVersion version, List<CruisePackageBenefit> benefits, Map<UUID,String> resourceNames,
-            List<com.casms.cruisepackage.service.CruisePackageCabinMappingService.Category> logicalCategoryReferences,
+            List<CruisePackageCabinMappingService.Category> logicalCategoryReferences,
             String sourceShipName) {}
     public record CruisePackageContext(UUID cruiseId, UUID shipId, String planStatus, boolean canConfigure, boolean canCreatePrice, boolean canReviewPrice, boolean unifiedPackageReview,
             Instant departureDatetime, Instant returnDatetime, Instant bookingOpensAt, Instant bookingClosesAt, String currency) {}
     public record OfferView(DepartureCruisePackage offer, VersionView template, List<DepartureCruisePackageBenefit> bindings, Map<UUID,String> bindingNames, List<DepartureCruisePackagePrice> prices,
             UUID currentApprovedPriceRevisionId, Eligibility eligibility,
-            com.casms.cruisepackage.service.CruisePackageCabinMappingService.Assessment cabinMapping) {}
+            CruisePackageCabinMappingService.Assessment cabinMapping) {}
 }

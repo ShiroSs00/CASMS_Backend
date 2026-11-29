@@ -15,6 +15,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.LinkedHashSet;
 
 @Service
 @RequiredArgsConstructor
@@ -141,7 +142,7 @@ public class TripGeographyCatalog {
         }
 
         public List<String> unavailable(TripScheduleVersion version) {
-            Set<String> unavailable = new java.util.LinkedHashSet<>(unavailable(version.getTrip()));
+            Set<String> unavailable = new LinkedHashSet<>(unavailable(version.getTrip()));
             version.getDays().forEach(day -> unavailable.addAll(unavailable(day.getDeparturePort())));
             version.getStops().forEach(stop -> unavailable.addAll(unavailable(stop.getPort())));
             return List.copyOf(unavailable);

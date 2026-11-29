@@ -11,6 +11,7 @@ import org.springframework.mail.javamail.MimeMessageHelper;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import jakarta.annotation.PostConstruct;
 
 @Service
 @RequiredArgsConstructor
@@ -20,7 +21,7 @@ public class BookingEmailDispatcher {
     private final ObjectProvider<JavaMailSender> mailSender;
     @Value("${casms.booking-email.from}") private String from;
 
-    @jakarta.annotation.PostConstruct
+    @PostConstruct
     void validateConfiguration() {
         if (from == null || from.isBlank() || !from.contains("@")) {
             throw new IllegalStateException("Booking email dispatch requires a valid sender address");

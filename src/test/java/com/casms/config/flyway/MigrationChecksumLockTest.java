@@ -15,6 +15,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.TreeMap;
+import java.util.HashMap;
 
 /** BE-FIX-00: committed migrations are immutable. Guards against a repeat of the V16/V35 edits. */
 class MigrationChecksumLockTest {
@@ -80,7 +81,7 @@ class MigrationChecksumLockTest {
     void migrationVersionsAreUniqueWithinEachFlywayLocation() throws IOException {
         var resolver = new PathMatchingResourcePatternResolver();
         for (String location : LOCATIONS) {
-            var scriptsByVersion = new java.util.HashMap<String, String>();
+            var scriptsByVersion = new HashMap<String, String>();
             for (Resource resource :
                     resolver.getResources("classpath*:db/" + location + "/*.sql")) {
                 String script = resource.getFilename();

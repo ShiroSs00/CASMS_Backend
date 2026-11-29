@@ -24,6 +24,7 @@ import org.springframework.data.domain.*;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.*;
+import com.casms.ship.entity.Cruise;
 
 @ExtendWith(MockitoExtension.class)
 class ShipServiceTest {
@@ -96,7 +97,7 @@ class ShipServiceTest {
         assertEquals(ShipStatus.READY, ship.getStatus());
         ship.setStatus(ShipStatus.IN_SERVICE);
         when(cruiseRepository.findCurrentActiveCruise(eq(id), any()))
-                .thenReturn(Optional.of(new com.casms.ship.entity.Cruise()));
+                .thenReturn(Optional.of(new Cruise()));
         for (ShipStatus status :
                 List.of(
                         ShipStatus.MAINTENANCE,

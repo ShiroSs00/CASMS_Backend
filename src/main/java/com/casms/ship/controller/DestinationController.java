@@ -25,6 +25,7 @@ import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
 import java.util.UUID;
+import com.casms.ship.enums.DestinationStatus;
 
 @Tag(name = "Destination Management", description = "Quản lý điểm đến du lịch")
 @RestController
@@ -68,7 +69,7 @@ public class DestinationController {
     public ApiResponse<Page<DestinationResponse>> list(
             @RequestParam(required = false) String search,
             @RequestParam(required = false) String countryCode,
-            @RequestParam(required = false) com.casms.ship.enums.DestinationStatus status,
+            @RequestParam(required = false) DestinationStatus status,
             Pageable pageable) {
         return ApiResponse.success(service.list(search, countryCode, status, pageable));
     }

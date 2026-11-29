@@ -29,6 +29,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
+import org.springframework.http.HttpStatus;
 
 @Slf4j
 @Service
@@ -130,7 +131,7 @@ public class GuidanceSessionService {
                 || status == GuidanceSessionStatus.Completed
                         && session.getStatus() != GuidanceSessionStatus.Published)
             throw new BusinessException(
-                    org.springframework.http.HttpStatus.CONFLICT,
+                    HttpStatus.CONFLICT,
                     "INVALID_GUIDANCE_TRANSITION",
                     "Publish through the scoped API before completing; terminal sessions are"
                         + " immutable");

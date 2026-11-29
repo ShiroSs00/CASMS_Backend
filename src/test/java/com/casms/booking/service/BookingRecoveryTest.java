@@ -25,6 +25,8 @@ import java.time.Instant;
 import java.util.*;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
+import com.casms.payment.entity.Refund;
+import com.casms.payment.enums.RefundStatus;
 
 @ExtendWith(MockitoExtension.class)
 class BookingRecoveryTest {
@@ -94,9 +96,9 @@ class BookingRecoveryTest {
         var unverified = payment(booking, "500", null);
         var wrongCurrency = payment(booking, "1000", "other-reference"); wrongCurrency.setCurrency("VND");
         when(paymentRepository.findForBookingReadOnly(booking.getBookingId())).thenReturn(List.of(confirmed, unverified, wrongCurrency));
-        var refund = new com.casms.payment.entity.Refund();
-        refund.setStatus(com.casms.payment.enums.RefundStatus.Completed);
-        refund.setCompletedAt(java.time.Instant.now()); refund.setApprovedAmount(new BigDecimal("20"));
+        var refund = new Refund();
+        refund.setStatus(RefundStatus.Completed);
+        refund.setCompletedAt(Instant.now()); refund.setApprovedAmount(new BigDecimal("20"));
         refund.setCurrency("USD"); refund.setProcessorOrReceiptReference("refund-reference");
         when(refundRepository.findForBooking(booking.getBookingId())).thenReturn(List.of(refund));
         var response = service.recoverBookingByIdempotencyKey("key", null, "original-token");
@@ -107,7 +109,7 @@ class BookingRecoveryTest {
 
     @Test void fullyPaidProjectionIsSeparateFromBookingConfirmation() {
         Booking booking = storedGuestBooking(); booking.setCurrency("USD");
-        booking.setBookingStatus(com.casms.booking.enums.BookingStatus.Draft);
+        booking.setBookingStatus(BookingStatus.Draft);
         when(paymentRepository.findForBookingReadOnly(booking.getBookingId())).thenReturn(List.of(payment(booking, "100", "settled")));
         var response = service.recoverBookingByIdempotencyKey("key", null, "original-token");
         assertTrue(response.isFullyPaid());

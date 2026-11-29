@@ -10,6 +10,9 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import java.util.UUID;
+import com.casms.ship.dto.request.CabinCreateRequest;
+import com.casms.ship.dto.request.DeckCreateRequest;
+import java.util.Locale;
 
 /** Serialize existing structure writes with mapping confirmation/Open Sale. No renderer/import implementation changes. */
 @Aspect @Component @Order(0) @RequiredArgsConstructor
@@ -23,12 +26,12 @@ public class CruisePackageMappingMutationGuard {
     public Object structureWrite(ProceedingJoinPoint call) throws Throwable {
         try{return new TransactionTemplate(transactions).execute(tx->{
             UUID shipId;
-            if(call.getArgs()[0] instanceof com.casms.ship.dto.request.CabinCreateRequest input)
+            if(call.getArgs()[0] instanceof CabinCreateRequest input)
                 shipId=findShip("Deck","deck_id",input.getDeckId());
-            else if(call.getArgs()[0] instanceof com.casms.ship.dto.request.DeckCreateRequest input)shipId=input.getShipId();
+            else if(call.getArgs()[0] instanceof DeckCreateRequest input)shipId=input.getShipId();
             else {
                 String table=call.getSignature().getDeclaringTypeName().endsWith("CabinService")?"Cabin":"Deck";
-                shipId=findShip(table,table.toLowerCase(java.util.Locale.ROOT)+"_id",call.getArgs()[0]);
+                shipId=findShip(table,table.toLowerCase(Locale.ROOT)+"_id",call.getArgs()[0]);
             }
             if(shipId!=null)jdbc.queryForList("SELECT ship_id FROM \"Ship\" WHERE ship_id=? FOR UPDATE",UUID.class,shipId);
             try{return call.proceed();}catch(Throwable failure){throw new InvocationFailure(failure);}

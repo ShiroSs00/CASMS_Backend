@@ -20,6 +20,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.time.Instant;
 import java.util.*;
+import com.casms.common.exception.BusinessException;
 
 @ExtendWith(MockitoExtension.class)
 class PassengerTrackingOverviewTest {
@@ -99,7 +100,7 @@ class PassengerTrackingOverviewTest {
         cruise.setStatus(CruiseStatus.DRAFT);
         when(cruises.findById(cruise.getCruiseId())).thenReturn(Optional.of(cruise));
         assertThrows(
-                com.casms.common.exception.BusinessException.class,
+                BusinessException.class,
                 () -> service.passengerOverview(cruise.getCruiseId()));
         verifyNoInteractions(identities, devices, records);
     }

@@ -24,6 +24,7 @@ import org.springframework.web.bind.annotation.*;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
+import com.casms.ship.service.CruisePlanOperationsAccess;
 
 @Tag(
         name = "Cruise Stop Management",
@@ -34,7 +35,7 @@ import java.util.UUID;
 public class CruiseStopController {
 
     private final CruiseStopService service;
-    private final com.casms.ship.service.CruisePlanOperationsAccess cruiseAccess;
+    private final CruisePlanOperationsAccess cruiseAccess;
 
     @Operation(
             summary = "Thêm điểm dừng mới",

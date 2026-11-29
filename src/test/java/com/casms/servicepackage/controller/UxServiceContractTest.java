@@ -16,6 +16,7 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.util.Map;
 import java.util.UUID;
+import com.fasterxml.jackson.databind.SerializationFeature;
 
 class UxServiceContractTest {
     @Test
@@ -50,7 +51,7 @@ class UxServiceContractTest {
         schedule.setStatus("OPEN");
         var mapper = new ObjectMapper().findAndRegisterModules();
         mapper.disable(
-                com.fasterxml.jackson.databind.SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
+                SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
         Files.writeString(
                 Path.of("target/ux-v2-service-contract.json"),
                 mapper.writeValueAsString(

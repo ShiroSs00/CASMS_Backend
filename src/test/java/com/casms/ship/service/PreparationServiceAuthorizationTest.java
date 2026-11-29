@@ -28,6 +28,8 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import java.util.*;
 import java.math.BigDecimal;
 import java.sql.ResultSet;
+import com.casms.identity.entity.User;
+import org.springframework.beans.factory.ObjectProvider;
 
 @ExtendWith(MockitoExtension.class)
 class PreparationServiceAuthorizationTest {
@@ -179,7 +181,7 @@ class PreparationServiceAuthorizationTest {
     void savedBudgetPreservesEighteenDigitsAndCanStartPreparationWithoutSeparateApproval() {
         UUID coordinatorId=UUID.randomUUID(), cruiseId=UUID.randomUUID();
         var principal=actor(coordinatorId,true,false,true);
-        var coordinator=new com.casms.identity.entity.User();coordinator.setUserId(coordinatorId);
+        var coordinator=new User();coordinator.setUserId(coordinatorId);
         var cruise=new Cruise();cruise.setCruiseId(cruiseId);cruise.setPreparationCoordinator(coordinator);
         cruise.setStatus(CruiseStatus.DRAFT);cruise.setRevision(5L);
         when(cruises.findByIdForUpdate(cruiseId)).thenReturn(Optional.of(cruise));
@@ -268,7 +270,7 @@ class PreparationServiceAuthorizationTest {
                         jdbc,
                         mapper,
                         mock(PortWindowEvaluator.class),
-                        mock(org.springframework.beans.factory.ObjectProvider.class), programPolicy);
+                        mock(ObjectProvider.class), programPolicy);
         assertEquals(
                 "READY_ACTION_FORBIDDEN",
                 assertThrows(

@@ -31,6 +31,13 @@ import java.util.LinkedHashSet;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.util.LinkedHashMap;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 @Slf4j
 @Service
@@ -47,7 +54,7 @@ public class PortService {
     public PortResponse create(PortCreateRequest request) {
         log.info("Creating new port with code: {}", request.getPortCode());
 
-        String portCode = request.getPortCode().trim().toUpperCase(java.util.Locale.ROOT);
+        String portCode = request.getPortCode().trim().toUpperCase(Locale.ROOT);
         if (portRepository.existsByPortCode(portCode)) {
             throw new BusinessException(
                     "PORT_CODE_EXISTS", "Port code already exists: " + request.getPortCode());
@@ -88,7 +95,7 @@ public class PortService {
         port = portRepository.saveAndFlush(port);
         synchronizeServedDestinations(port, request.getServedDestinationIds(), true);
         auditService.recordDirectoryMutation(
-                "Port", port.getPortId(), "CREATE", java.util.Map.of(), snapshot(port));
+                "Port", port.getPortId(), "CREATE", Map.of(), snapshot(port));
         return mapToResponse(port);
     }
 
@@ -231,7 +238,7 @@ public class PortService {
 
         if (portRepository.hasDirectoryReferences(portId)) {
             throw new BusinessException(
-                    org.springframework.http.HttpStatus.CONFLICT,
+                    HttpStatus.CONFLICT,
                     "PORT_IN_USE",
                     "Cảng đang được lịch trình hoặc chuyến khởi hành tham chiếu; không thể xóa.");
         }
@@ -240,7 +247,7 @@ public class PortService {
         portRepository.deleteServedDestinations(portId);
         portRepository.delete(port);
         auditService.recordDirectoryMutation(
-                "Port", portId, "DELETE_UNUSED", before, java.util.Map.of());
+                "Port", portId, "DELETE_UNUSED", before, Map.of());
         log.info("Deleted unused port: {}", portId);
     }
 
@@ -298,18 +305,18 @@ public class PortService {
         return port.getStatus() == PortStatus.ACTIVE;
     }
 
-    private boolean sameNumber(java.math.BigDecimal first, java.math.BigDecimal second) {
+    private boolean sameNumber(BigDecimal first, BigDecimal second) {
         return first != null && second != null && first.compareTo(second) == 0;
     }
 
     private void validateCoordinates(
-            java.math.BigDecimal latitude, java.math.BigDecimal longitude) {
+            BigDecimal latitude, BigDecimal longitude) {
         if (latitude == null
                 || longitude == null
-                || latitude.abs().compareTo(java.math.BigDecimal.valueOf(90)) > 0
-                || longitude.abs().compareTo(java.math.BigDecimal.valueOf(180)) > 0) {
+                || latitude.abs().compareTo(BigDecimal.valueOf(90)) > 0
+                || longitude.abs().compareTo(BigDecimal.valueOf(180)) > 0) {
             throw new BusinessException(
-                    org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY,
+                    HttpStatus.UNPROCESSABLE_ENTITY,
                     "INVALID_PORT_COORDINATES",
                     "Chọn kết quả Geocoding có đủ tọa độ hợp lệ.");
         }
@@ -331,7 +338,7 @@ public class PortService {
                     "PORT_COORDINATE_SOURCE_REQUIRED",
                     "Tạo cảng hoặc đổi tọa độ cần chọn kết quả GeoNames qua Open-Meteo hợp lệ.");
         }
-        var source = new com.casms.ship.dto.PortCoordinateSource();
+        var source = new PortCoordinateSource();
         source.setProvider(input.getProvider());
         source.setDataset(input.getDataset());
         source.setExternalLocationId(input.getExternalLocationId());
@@ -341,12 +348,12 @@ public class PortService {
         source.setFeatureCode(input.getFeatureCode());
         source.setTimezone(input.getTimezone());
         source.setAdmin1(input.getAdmin1());
-        source.setRecordedAt(java.time.Instant.now()); // Never trust a client timestamp.
+        source.setRecordedAt(Instant.now()); // Never trust a client timestamp.
         return source;
     }
 
-    private java.util.Map<String, Object> snapshot(Port port) {
-        var fields = new java.util.LinkedHashMap<String, Object>();
+    private Map<String, Object> snapshot(Port port) {
+        var fields = new LinkedHashMap<String, Object>();
         fields.put("portId", port.getPortId());
         fields.put("portCode", port.getPortCode());
         fields.put("portName", port.getPortName());
@@ -368,7 +375,7 @@ public class PortService {
     }
 
     private Port getPortById(UUID portId) {
-        return (org.springframework.transaction.support.TransactionSynchronizationManager
+        return (TransactionSynchronizationManager
                                 .isCurrentTransactionReadOnly()
                         ? portRepository.findById(portId)
                         : portRepository.lockDirectory(portId))
@@ -410,7 +417,7 @@ public class PortService {
             Port port, Set<UUID> requestedDestinationIds, boolean replace) {
         var destinationIds = new LinkedHashSet<UUID>();
         if (requestedDestinationIds != null) {
-            requestedDestinationIds.stream().filter(java.util.Objects::nonNull).forEach(destinationIds::add);
+            requestedDestinationIds.stream().filter(Objects::nonNull).forEach(destinationIds::add);
         }
         if (port.getDestination() != null) destinationIds.add(port.getDestination().getDestinationId());
         for (UUID destinationId : destinationIds) {

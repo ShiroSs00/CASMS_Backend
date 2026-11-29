@@ -35,6 +35,11 @@ import java.security.SecureRandom;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
+import com.casms.booking.entity.BookingPassenger;
+import com.casms.identity.entity.Passenger;
+import com.casms.servicepackage.controller.ServicepackageController;
+import java.security.NoSuchAlgorithmException;
+import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
@@ -219,7 +224,7 @@ public class PosService {
                 available(a).stream()
                         .filter(s -> s.permissions().contains(PosPermission.SERVICE_REQUEST_READ))
                         .map(PosDtos.AvailableService::serviceId)
-                        .collect(java.util.stream.Collectors.toSet());
+                        .collect(Collectors.toSet());
         return repository
                 .requestIds(
                         a.terminal().terminalId(),
@@ -240,7 +245,7 @@ public class PosService {
 
     public ServiceRequestView action(
             String token, CasmsPrincipal user, UUID request, String action,
-            com.casms.servicepackage.controller.ServicepackageController.ServiceFulfillmentDto fulfillment) {
+            ServicepackageController.ServiceFulfillmentDto fulfillment) {
         var a = access(token, user);
         PosPermission permission =
                 switch (action) {
@@ -476,7 +481,7 @@ public class PosService {
     }
 
     private void requireBookingAccount(
-            com.casms.booking.entity.BookingPassenger passenger, OnboardAccount account) {
+            BookingPassenger passenger, OnboardAccount account) {
         var linked = passenger.getBooking().getSettlementOnboardAccount();
         if (linked != null && !account.getOnboardAccountId().equals(linked.getOnboardAccountId()))
             throw denied("Account does not match the passenger's booking");
@@ -505,7 +510,7 @@ public class PosService {
 
     private OnboardTransaction transaction(
             OnboardAccount account,
-            com.casms.identity.entity.Passenger passenger,
+            Passenger passenger,
             CasmsPrincipal user,
             BigDecimal amount,
             String currency,
@@ -642,7 +647,7 @@ public class PosService {
                     .formatHex(
                             MessageDigest.getInstance("SHA-256")
                                     .digest(value.getBytes(StandardCharsets.UTF_8)));
-        } catch (java.security.NoSuchAlgorithmException ex) {
+        } catch (NoSuchAlgorithmException ex) {
             throw new IllegalStateException(ex);
         }
     }

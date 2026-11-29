@@ -24,6 +24,10 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import java.math.BigDecimal;
 import java.util.Optional;
 import java.util.UUID;
+import com.casms.ship.entity.Cruise;
+import java.time.Instant;
+import java.util.List;
+import org.springframework.jdbc.core.JdbcTemplate;
 
 @ExtendWith(MockitoExtension.class)
 class ServicepackageWorkflowTest {
@@ -38,7 +42,7 @@ class ServicepackageWorkflowTest {
     @Mock BookingPassengerRepository bookingPassengerRepo;
     @Mock OnboardActivityRepository activityRepo;
     @Mock ShoreExcursionRepository excursionRepo;
-    @Mock org.springframework.jdbc.core.JdbcTemplate jdbc;
+    @Mock JdbcTemplate jdbc;
     @InjectMocks ServicepackageService service;
 
     @Test
@@ -46,10 +50,10 @@ class ServicepackageWorkflowTest {
         UUID bpId = UUID.randomUUID(), packageId = UUID.randomUUID();
         Booking booking = new Booking();
         booking.setBookingStatus(BookingStatus.Draft);
-        com.casms.ship.entity.Cruise cruise = new com.casms.ship.entity.Cruise();
+        Cruise cruise = new Cruise();
         cruise.setCruiseId(UUID.randomUUID());
-        cruise.setDepartureDatetime(java.time.Instant.now().plusSeconds(3600));
-        cruise.setReturnDatetime(java.time.Instant.now().plusSeconds(7200));
+        cruise.setDepartureDatetime(Instant.now().plusSeconds(3600));
+        cruise.setReturnDatetime(Instant.now().plusSeconds(7200));
         booking.setCruise(cruise);
         BookingPassenger bp = new BookingPassenger();
         bp.setBooking(booking);
@@ -75,10 +79,10 @@ class ServicepackageWorkflowTest {
         UUID bpId = UUID.randomUUID(), packageId = UUID.randomUUID();
         Booking booking = new Booking();
         booking.setBookingStatus(BookingStatus.Draft);
-        com.casms.ship.entity.Cruise cruise = new com.casms.ship.entity.Cruise();
+        Cruise cruise = new Cruise();
         cruise.setCruiseId(UUID.randomUUID());
-        cruise.setDepartureDatetime(java.time.Instant.now().plusSeconds(3600));
-        cruise.setReturnDatetime(java.time.Instant.now().plusSeconds(7200));
+        cruise.setDepartureDatetime(Instant.now().plusSeconds(3600));
+        cruise.setReturnDatetime(Instant.now().plusSeconds(7200));
         booking.setCruise(cruise);
         BookingPassenger bp = new BookingPassenger();
         bp.setBooking(booking);
@@ -99,7 +103,7 @@ class ServicepackageWorkflowTest {
         UUID packageId = UUID.randomUUID(), serviceId = UUID.randomUUID();
         TourPackage p = new TourPackage();
         p.setStatus(TourPackageStatus.DRAFT);
-        com.casms.servicepackage.entity.Service s = new com.casms.servicepackage.entity.Service();
+        Service s = new Service();
         when(packageRepo.findById(packageId)).thenReturn(Optional.of(p));
         when(assignmentRepo.existsByTourPackage_TourPackageId(packageId)).thenReturn(false);
         when(serviceRepo.findById(serviceId)).thenReturn(Optional.of(s));
@@ -120,8 +124,8 @@ class ServicepackageWorkflowTest {
         TourPackage child = new TourPackage();
         child.setTourPackageId(childId);
         child.setParentPackage(parent);
-        com.casms.servicepackage.entity.Service catalogService =
-                new com.casms.servicepackage.entity.Service();
+        Service catalogService =
+                new Service();
         catalogService.setServiceId(serviceId);
         TourPackageService parentLink = new TourPackageService();
         parentLink.setTourPackage(parent);
@@ -133,9 +137,9 @@ class ServicepackageWorkflowTest {
         childLink.setBenefitType(BenefitType.OPTIONAL);
         when(packageRepo.findById(childId)).thenReturn(Optional.of(child));
         when(packageServiceRepo.findByTourPackage_TourPackageId(childId))
-                .thenReturn(java.util.List.of(childLink));
+                .thenReturn(List.of(childLink));
         when(packageServiceRepo.findByTourPackage_TourPackageId(parentId))
-                .thenReturn(java.util.List.of(parentLink));
+                .thenReturn(List.of(parentLink));
 
         var result = service.packageServices(childId);
         assertEquals(1, result.size());

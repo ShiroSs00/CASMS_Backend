@@ -72,6 +72,8 @@ import java.time.temporal.ChronoUnit;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
+import com.casms.ship.CruiseShipFixtures;
+import org.springframework.jdbc.core.JdbcTemplate;
 
 @SpringBootTest
 @ActiveProfiles("test")
@@ -103,7 +105,7 @@ public class CruiseSaleAndHandoffPostgresIntegrationTest {
     @Autowired private TransactionTemplate transactionTemplate;
     @Autowired private CruisePricingPolicyRepository cruisePricingPolicyRepository;
     @Autowired private CruisePricingPolicyService pricing;
-    @Autowired private org.springframework.jdbc.core.JdbcTemplate jdbc;
+    @Autowired private JdbcTemplate jdbc;
     @Autowired private CruiseMainflowService mainflow;
 
     private Ship testShip;
@@ -143,7 +145,7 @@ public class CruiseSaleAndHandoffPostgresIntegrationTest {
         testShip.setShipCode(shipCode);
         testShip.setShipName("Sale Explorer Test");
         testShip.setStatus(ShipStatus.READY);
-        com.casms.ship.CruiseShipFixtures.setClassificationExpiry(testShip);
+        CruiseShipFixtures.setClassificationExpiry(testShip);
         testShip.setTotalCapacity(200);
         testShip.setTotalDecks(3);
         testShip = shipRepository.save(testShip);

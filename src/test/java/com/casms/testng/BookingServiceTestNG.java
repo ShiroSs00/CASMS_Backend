@@ -72,6 +72,7 @@ import java.util.EnumSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.ArrayList;
 
 @Listeners(CasmsTestListener.class)
 public class BookingServiceTestNG {
@@ -188,7 +189,7 @@ public class BookingServiceTestNG {
     public void testCreateBookingRejectsCabinOvercapacity() {
         BookingCreateRequest request = new BookingCreateRequest();
         request.setCruiseId(cruiseId);
-        List<PassengerBookingItemRequest> passengers = new java.util.ArrayList<>();
+        List<PassengerBookingItemRequest> passengers = new ArrayList<>();
         for (int i = 1; i <= 3; i++) {
             PassengerBookingItemRequest p = new PassengerBookingItemRequest();
             p.setFullName("Guest " + i);

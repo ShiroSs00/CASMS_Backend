@@ -35,6 +35,10 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
+import java.nio.charset.StandardCharsets;
+import java.security.DigestInputStream;
+import java.time.Instant;
+import org.springframework.web.multipart.MultipartFile;
 
 @Component
 public class ShipModelAssetStore {
@@ -52,9 +56,9 @@ public class ShipModelAssetStore {
     }
 
     public record StoredBundle(
-            String modelKey, java.time.Instant uploadedAt) {}
+            String modelKey, Instant uploadedAt) {}
 
-    public java.util.List<StoredBundle> listBundles() {
+    public List<StoredBundle> listBundles() {
         return jdbc.query(
                 "SELECT model_key,created_at FROM (SELECT DISTINCT ON (model_key) model_key,created_at"
                         + " FROM " + TABLE + " WHERE asset_path='manifest.json'"
@@ -117,10 +121,10 @@ public class ShipModelAssetStore {
         return storeZip(modelKey, assetVersion, archive, false);
     }
 
-    String storeImportZip(String modelKey, org.springframework.web.multipart.MultipartFile bundle)
+    String storeImportZip(String modelKey, MultipartFile bundle)
             throws IOException {
         MessageDigest digest = sha256();
-        try (var input = new java.security.DigestInputStream(bundle.getInputStream(), digest)) {
+        try (var input = new DigestInputStream(bundle.getInputStream(), digest)) {
             input.transferTo(OutputStream.nullOutputStream());
         }
         String version = "zip-" + HexFormat.of().formatHex(digest.digest());
@@ -541,7 +545,7 @@ public class ShipModelAssetStore {
                                                                 glbHeader,
                                                                 0,
                                                                 4,
-                                                                java.nio.charset.StandardCharsets
+                                                                StandardCharsets
                                                                         .US_ASCII))
                                         || ByteBuffer.wrap(glbHeader)
                                                         .order(ByteOrder.LITTLE_ENDIAN)

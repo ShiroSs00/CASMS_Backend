@@ -31,6 +31,16 @@ import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.Objects;
 import java.util.UUID;
+import com.casms.identity.enums.Permission;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.TreeMap;
+import java.util.stream.Stream;
+import org.springframework.security.access.AccessDeniedException;
 
 @Slf4j
 @Service
@@ -82,9 +92,9 @@ public class CruisePricingPolicyService {
                                 : Role.CRUISE_MANAGER)
                 || !principal.hasPermission(
                         review
-                                ? com.casms.identity.enums.Permission.CRUISE_PRICING_APPROVE
-                                : com.casms.identity.enums.Permission.CRUISE_UPDATE_DRAFT))
-            throw new org.springframework.security.access.AccessDeniedException(
+                                ? Permission.CRUISE_PRICING_APPROVE
+                                : Permission.CRUISE_UPDATE_DRAFT))
+            throw new AccessDeniedException(
                     "Pricing actor requires role and effective permission");
     }
 
@@ -103,7 +113,7 @@ public class CruisePricingPolicyService {
     }
 
     private String snapshot(CruisePricingPolicy p) {
-        var values = new java.util.TreeMap<String, Object>();
+        var values = new TreeMap<String, Object>();
         values.put("currency", p.getCurrency());
         values.put("policyNumber", p.getPolicyNumber());
         values.put("policyVersion", p.getPolicyVersion());
@@ -126,12 +136,12 @@ public class CruisePricingPolicyService {
 
     private String hash(String content) {
         try {
-            return java.util.HexFormat.of()
+            return HexFormat.of()
                     .formatHex(
-                            java.security.MessageDigest.getInstance("SHA-256")
+                            MessageDigest.getInstance("SHA-256")
                                     .digest(
                                             content.getBytes(
-                                                    java.nio.charset.StandardCharsets.UTF_8)));
+                                                    StandardCharsets.UTF_8)));
         } catch (Exception e) {
             throw new IllegalStateException(e);
         }
@@ -177,7 +187,7 @@ public class CruisePricingPolicyService {
                     HttpStatus.UNPROCESSABLE_ENTITY,
                     "CURRENCY_MISMATCH",
                     "Đơn vị tiền tệ phải khớp với tour (" + currency + ").");
-        if ("VND".equals(currency) && java.util.stream.Stream.of(request.getInteriorBaseFare(),
+        if ("VND".equals(currency) && Stream.of(request.getInteriorBaseFare(),
                 request.getOceanViewBaseFare(), request.getBalconyBaseFare(), request.getSuiteBaseFare(),
                 request.getPortFeePerPassenger()).filter(Objects::nonNull).anyMatch(amount -> amount.stripTrailingZeros().scale() > 0))
             throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "VND_WHOLE_AMOUNT_REQUIRED", "Nhập giá theo số đồng nguyên.");
@@ -288,28 +298,28 @@ public class CruisePricingPolicyService {
             p.setReviewedAt(Instant.now());
         }
         p.setRevision(p.getRevision() + 1);
-        event(p, action.toUpperCase(java.util.Locale.ROOT), actorId, request.reason());
+        event(p, action.toUpperCase(Locale.ROOT), actorId, request.reason());
         return toResponse(p);
     }
 
     @Transactional
     public void recallForPlan(UUID cruiseId, UUID actorId, boolean reviewer) {
         var auth =
-                org.springframework.security.core.context.SecurityContextHolder.getContext()
+                SecurityContextHolder.getContext()
                         .getAuthentication();
         if (auth == null
                 || !(auth.getPrincipal()
-                        instanceof com.casms.security.principal.CasmsPrincipal principal)
+                        instanceof CasmsPrincipal principal)
                 || !Objects.equals(actorId, principal.getUserId())
                 || !principal.hasRole(
                         reviewer
-                                ? com.casms.identity.enums.Role.OPERATIONS_MANAGER
-                                : com.casms.identity.enums.Role.CRUISE_MANAGER)
+                                ? Role.OPERATIONS_MANAGER
+                                : Role.CRUISE_MANAGER)
                 || !principal.hasPermission(
                         reviewer
-                                ? com.casms.identity.enums.Permission.ITINERARY_APPROVE
-                                : com.casms.identity.enums.Permission.CRUISE_UPDATE_DRAFT))
-            throw new org.springframework.security.access.AccessDeniedException(
+                                ? Permission.ITINERARY_APPROVE
+                                : Permission.CRUISE_UPDATE_DRAFT))
+            throw new AccessDeniedException(
                     "Plan recall requires role and effective permission");
         cruiseRepository
                 .findByIdForUpdate(cruiseId)
@@ -333,7 +343,7 @@ public class CruisePricingPolicyService {
     }
 
     @Transactional(readOnly = true)
-    public java.util.List<java.util.Map<String, Object>> history(UUID id) {
+    public List<Map<String, Object>> history(UUID id) {
         cruiseRepository
                 .findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Cruise", id));

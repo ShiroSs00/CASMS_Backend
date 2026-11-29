@@ -2,9 +2,10 @@ package com.casms.ship.dto.response;
 
 import java.util.List;
 import java.util.UUID;
+import com.fasterxml.jackson.annotation.JsonInclude;
 
 /** Current dependency evidence, never a transferable preview authorization token. */
-@com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.ALWAYS)
+@JsonInclude(JsonInclude.Include.ALWAYS)
 public record ShipAssignmentSafetyResponse(
         UUID cruiseId, UUID currentShipId, UUID requestedShipId, String operation,
         boolean assignmentChanged, boolean canProceed,

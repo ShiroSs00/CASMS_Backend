@@ -53,6 +53,11 @@ import java.time.Instant;
 import java.time.LocalTime;
 import java.util.*;
 import java.util.stream.Collectors;
+import com.casms.identity.enums.Role;
+import com.casms.ship.dto.PortFacts;
+import com.casms.ship.enums.DestinationStatus;
+import java.time.ZoneId;
+import java.util.stream.IntStream;
 
 @Slf4j
 @Service
@@ -706,11 +711,11 @@ public class TripScheduleVersionService {
                 var oldVisits =
                         stop.getVisits().stream()
                                 .collect(
-                                        java.util.stream.Collectors.toMap(
-                                                com.casms.trip.entity.DestinationVisit
+                                        Collectors.toMap(
+                                                DestinationVisit
                                                         ::getClientKey,
                                                 v -> v));
-                var nextVisits = new java.util.ArrayList<com.casms.trip.entity.DestinationVisit>();
+                var nextVisits = new ArrayList<DestinationVisit>();
                 for (var dto : stopDto.getVisits()) {
                     var visit = oldVisits.get(dto.clientKey());
                     if (dto.visitId() != null
@@ -720,7 +725,7 @@ public class TripScheduleVersionService {
                                 "VISIT_PARENT_MISMATCH",
                                 "Lượt tham quan không thuộc lần ghé trong phiên bản này.");
                     if (visit == null) {
-                        visit = new com.casms.trip.entity.DestinationVisit();
+                        visit = new DestinationVisit();
                         visit.setStop(stop);
                         visit.setClientKey(dto.clientKey());
                     }
@@ -738,7 +743,7 @@ public class TripScheduleVersionService {
                                             .equals(dto.destinationId());
                     if (!same
                             && destination.getStatus()
-                                    != com.casms.ship.enums.DestinationStatus.ACTIVE)
+                                    != DestinationStatus.ACTIVE)
                         throw new BusinessException(
                                 "INACTIVE_DESTINATION",
                                 "Chọn điểm đến đang hoạt động cho lượt tham quan mới.");
@@ -1245,7 +1250,7 @@ public class TripScheduleVersionService {
                                                 "FINALIZE_ROLE_REQUIRED",
                                                 "Chỉ Quản lý lịch trình được chốt mẫu lịch"
                                                     + " trình."));
-        if (!approver.hasRole(com.casms.identity.enums.Role.CRUISE_MANAGER)) {
+        if (!approver.hasRole(Role.CRUISE_MANAGER)) {
             throw new BusinessException(
                     HttpStatus.FORBIDDEN,
                     "FINALIZE_ROLE_REQUIRED",
@@ -1283,7 +1288,7 @@ public class TripScheduleVersionService {
         version.getStops()
                 .forEach(
                         stop -> {
-                            stop.setPortFacts(com.casms.ship.dto.PortFacts.capture(stop.getPort()));
+                            stop.setPortFacts(PortFacts.capture(stop.getPort()));
                             stop.getVisits()
                                     .forEach(
                                             visit ->
@@ -1295,7 +1300,7 @@ public class TripScheduleVersionService {
                 .forEach(
                         day ->
                                 day.setDeparturePortFacts(
-                                        com.casms.ship.dto.PortFacts.capture(
+                                        PortFacts.capture(
                                                 day.getDeparturePort())));
         version.setContentHash(computeContentHash(version));
         version.setStatus(TripScheduleVersionStatus.PUBLISHED);
@@ -1553,7 +1558,7 @@ public class TripScheduleVersionService {
             newStop.setPort(oldStop.getPort());
             newStop.setDestination(oldStop.getDestination());
             for (var oldVisit : oldStop.getVisits()) {
-                var visit = new com.casms.trip.entity.DestinationVisit();
+                var visit = new DestinationVisit();
                 visit.setStop(newStop);
                 visit.setClientKey(oldVisit.getClientKey());
                 visit.setDestination(oldVisit.getDestination());
@@ -1705,7 +1710,7 @@ public class TripScheduleVersionService {
         Set<Integer> actualDayNumbers =
                 days.stream().map(TripPlanDay::getDayNumber).collect(Collectors.toSet());
         if (actualDayNumbers.size() != days.size()
-                || java.util.stream.IntStream.rangeClosed(1, days.size())
+                || IntStream.rangeClosed(1, days.size())
                         .anyMatch(n -> !actualDayNumbers.contains(n))) {
             violations.add(
                     PlanViolation.builder()
@@ -2934,11 +2939,11 @@ public class TripScheduleVersionService {
         res.setVisits(
                 stop.getVisits().stream()
                         .sorted(
-                                java.util.Comparator.comparing(
-                                        com.casms.trip.entity.DestinationVisit::getSequence))
+                                Comparator.comparing(
+                                        DestinationVisit::getSequence))
                         .map(
                                 v ->
-                                        new com.casms.trip.dto.response.DestinationVisitResponse(
+                                        new DestinationVisitResponse(
                                                 v.getVisitId(),
                                                 v.getClientKey(),
                                                 v.getDestination().getDestinationId(),
@@ -3152,8 +3157,8 @@ public class TripScheduleVersionService {
                 for (var visit :
                         stop.getVisits().stream()
                                 .sorted(
-                                        java.util.Comparator.comparing(
-                                                com.casms.trip.entity.DestinationVisit
+                                        Comparator.comparing(
+                                                DestinationVisit
                                                         ::getSequence))
                                 .toList())
                     sb.append("V(")
@@ -3236,8 +3241,8 @@ public class TripScheduleVersionService {
 
     private static String normalizeClockZone(String zone) {
         try {
-            String id = java.time.ZoneId.of(zone.trim()).getId();
-            if (java.util.Set.of("Asia/Kuala_Lumpur", "Asia/Kuching", "Asia/Singapore", "Singapore").contains(id)) {
+            String id = ZoneId.of(zone.trim()).getId();
+            if (Set.of("Asia/Kuala_Lumpur", "Asia/Kuching", "Asia/Singapore", "Singapore").contains(id)) {
                 return "PORT_CLOCK_UTC_PLUS_08";
             }
             return id;

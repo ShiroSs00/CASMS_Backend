@@ -35,6 +35,8 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.Instant;
 import java.math.BigDecimal;
 import java.util.*;
+import com.casms.identity.enums.UserStatus;
+import com.fasterxml.jackson.core.JsonProcessingException;
 
 @Slf4j
 @Service
@@ -63,8 +65,8 @@ public class CruisePreparationService {
         return actor != null
                 && actor.hasRole(
                         submit
-                                ? com.casms.identity.enums.Role.CRUISE_MANAGER
-                                : com.casms.identity.enums.Role.OPERATIONS_MANAGER)
+                                ? Role.CRUISE_MANAGER
+                                : Role.OPERATIONS_MANAGER)
                 && actor.hasAuthority(
                         submit ? "CRUISE_PREPARATION_SUBMIT" : "CRUISE_PREPARATION_CONFIRM");
     }
@@ -286,7 +288,7 @@ public class CruisePreparationService {
         if (actor == null
                 || principal == null
                 || !actor.getUserId().equals(principal.getUserId())
-                || !actor.hasRole(com.casms.identity.enums.Role.OPERATIONS_MANAGER)
+                || !actor.hasRole(Role.OPERATIONS_MANAGER)
                 || !actor.hasAuthority("CRUISE_STAFF_ASSIGN"))
             throw new BusinessException(
                     HttpStatus.FORBIDDEN,
@@ -329,7 +331,7 @@ public class CruisePreparationService {
             var result = new LinkedHashMap<>(row);
             try {
                 result.put("snapshot", mapper.readTree((String) row.get("snapshot")));
-            } catch (com.fasterxml.jackson.core.JsonProcessingException ex) {
+            } catch (JsonProcessingException ex) {
                 throw new IllegalStateException("Không đọc được lịch sử hồ sơ chuẩn bị", ex);
             }
             return (Map<String, Object>) result;
@@ -367,7 +369,7 @@ public class CruisePreparationService {
                     mapper.writeValueAsString(snapshot),
                     previousStatus,
                     previousRevision);
-        } catch (com.fasterxml.jackson.core.JsonProcessingException ex) {
+        } catch (JsonProcessingException ex) {
             throw new IllegalStateException(ex);
         }
     }
@@ -378,7 +380,7 @@ public class CruisePreparationService {
         var actor = currentActor();
         if (actor == null
                 || !Objects.equals(actorId, actor.getUserId())
-                || !actor.hasRole(com.casms.identity.enums.Role.OPERATIONS_MANAGER)
+                || !actor.hasRole(Role.OPERATIONS_MANAGER)
                 || !actor.hasAuthority("CRUISE_STAFF_ASSIGN"))
             throw new BusinessException(
                     HttpStatus.FORBIDDEN,
@@ -392,8 +394,8 @@ public class CruisePreparationService {
                 userRepository
                         .findById(coordinatorId)
                         .orElseThrow(() -> new ResourceNotFoundException("User", coordinatorId));
-        if (!coordinator.hasRole(com.casms.identity.enums.Role.CRUISE_MANAGER)
-                || coordinator.getStatus() != com.casms.identity.enums.UserStatus.ACTIVE)
+        if (!coordinator.hasRole(Role.CRUISE_MANAGER)
+                || coordinator.getStatus() != UserStatus.ACTIVE)
             throw new BusinessException(
                     HttpStatus.UNPROCESSABLE_ENTITY,
                     "PREPARATION_COORDINATOR_INVALID",
@@ -416,7 +418,7 @@ public class CruisePreparationService {
 
     private CasmsPrincipal requireActor(UUID actorId, boolean submission) {
         var authentication =
-                org.springframework.security.core.context.SecurityContextHolder.getContext()
+                SecurityContextHolder.getContext()
                         .getAuthentication();
         if (authentication == null
                 || !(authentication.getPrincipal() instanceof CasmsPrincipal principal)
@@ -501,7 +503,7 @@ public class CruisePreparationService {
                         item.path("ready").asBoolean(), item.path("required").asBoolean()));
             }
             return checks;
-        } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+        } catch (JsonProcessingException e) {
             throw new IllegalStateException("Không đọc được hồ sơ nhóm đã gửi", e);
         }
     }
@@ -601,7 +603,7 @@ public class CruisePreparationService {
                 .canAssignCoordinator(
                         principal != null
                                 && principal.hasRole(
-                                        com.casms.identity.enums.Role.OPERATIONS_MANAGER)
+                                        Role.OPERATIONS_MANAGER)
                                 && principal.hasAuthority("CRUISE_STAFF_ASSIGN"))
                 .overallStatus(overallStatus)
                 .allConfirmed(allConfirmed)

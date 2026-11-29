@@ -36,6 +36,15 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
+import com.casms.common.util.NewWriteCurrency;
+import com.casms.cruisepackage.dto.CruisePackageContracts;
+import com.casms.servicepackage.entity.ServiceUsage;
+import com.casms.servicepackage.enums.ServiceUsagePolicy;
+import com.casms.ship.enums.CruiseStatus;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
 
 @org.springframework.stereotype.Service
 @RequiredArgsConstructor
@@ -166,10 +175,10 @@ public class ServiceRequestService {
         String canonical = serviceId + "|" + bookingPassengerId + "|" + scheduleId + "|"
                 + (quantity == null ? 1 : quantity) + "|" + (note == null ? "N" : "S" + note);
         try {
-            var digest = java.security.MessageDigest.getInstance("SHA-256");
-            return java.util.HexFormat.of().formatHex(
-                    digest.digest(canonical.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
-        } catch (java.security.NoSuchAlgorithmException e) {
+            var digest = MessageDigest.getInstance("SHA-256");
+            return HexFormat.of().formatHex(
+                    digest.digest(canonical.getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException("SHA-256 unavailable", e);
         }
     }
@@ -209,7 +218,7 @@ public class ServiceRequestService {
         if (s.getStatus() != ServiceStatus.ACTIVE)
             throw new IllegalStateException("Service is not available");
         if (s.getCurrencyCode() != null && !s.getCurrencyCode().isBlank())
-            com.casms.common.util.NewWriteCurrency.requireSupportedCurrency(s.getCurrencyCode());
+            NewWriteCurrency.requireSupportedCurrency(s.getCurrencyCode());
         int effectiveQuantity = quantity == null ? 1 : quantity;
         if (effectiveQuantity < 1) throw new IllegalArgumentException("Quantity must be positive");
         if (scheduleId == null) assertCapacity(s, effectiveQuantity, 0);
@@ -269,33 +278,33 @@ public class ServiceRequestService {
                         || !schedule.getCruise()
                                 .getCruiseId()
                                 .equals(bp.getBooking().getCruise().getCruiseId()))) {
-            throw new com.casms.common.exception.BusinessException(
-                    org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY,
+            throw new BusinessException(
+                    HttpStatus.UNPROCESSABLE_ENTITY,
                     "SERVICE_SCHEDULE_CRUISE_MISMATCH",
                     "Lịch phục vụ không thuộc chuyến khởi hành của hành khách.");
         }
         if (bp == null || bp.getBooking().getCruise() == null)
-            throw new com.casms.common.exception.BusinessException("SERVICE_BOOKING_REQUIRED", "Select a confirmed booking passenger for the service");
+            throw new BusinessException("SERVICE_BOOKING_REQUIRED", "Select a confirmed booking passenger for the service");
         var cruise = bp.getBooking().getCruise();
         var now = Instant.now();
-        if (cruise.getStatus() == com.casms.ship.enums.CruiseStatus.CANCELLED
-                || cruise.getStatus() == com.casms.ship.enums.CruiseStatus.COMPLETED)
+        if (cruise.getStatus() == CruiseStatus.CANCELLED
+                || cruise.getStatus() == CruiseStatus.COMPLETED)
             throw new IllegalStateException("Service booking cruise is no longer active");
         shipServices.requireServiceForRequest(cruise.getCruiseId(), serviceId);
         portCallBooking.requireOnboardBooking(cruise, now);
         if (onboardSale) {
             if (!s.isCanBuyOnboard() || !s.isCanSellIndependently()
-                    || cruise.getStatus() != com.casms.ship.enums.CruiseStatus.IN_PROGRESS)
-                throw new com.casms.common.exception.BusinessException("SERVICE_NOT_RETAIL_ONBOARD", "Service cannot be sold onboard this cruise");
+                    || cruise.getStatus() != CruiseStatus.IN_PROGRESS)
+                throw new BusinessException("SERVICE_NOT_RETAIL_ONBOARD", "Service cannot be sold onboard this cruise");
             if (effectiveQuantity != 1)
                 throw new IllegalArgumentException("Each onboard service sale records exactly one use");
         } else if (cruise.getDepartureDatetime() == null || now.isBefore(cruise.getDepartureDatetime())) {
             if (!s.isCanBuyPreCruise())
-                throw new com.casms.common.exception.BusinessException("SERVICE_NOT_PRE_CRUISE", "Service does not allow pre-cruise registration");
-        } else if (cruise.getStatus() != com.casms.ship.enums.CruiseStatus.IN_PROGRESS) {
+                throw new BusinessException("SERVICE_NOT_PRE_CRUISE", "Service does not allow pre-cruise registration");
+        } else if (cruise.getStatus() != CruiseStatus.IN_PROGRESS) {
             throw new IllegalStateException("Cruise is not accepting service requests");
         }
-        if (!onboardSale && s.getPreCruiseUsagePolicy() == com.casms.servicepackage.enums.ServiceUsagePolicy.PER_DAY && schedule == null)
+        if (!onboardSale && s.getPreCruiseUsagePolicy() == ServiceUsagePolicy.PER_DAY && schedule == null)
             throw new IllegalArgumentException("PER_DAY prepaid services require a schedule to identify the usage day");
         if (!onboardSale && schedule == null
                 && (cruise.getDepartureDatetime() == null || now.isBefore(cruise.getDepartureDatetime()))
@@ -306,12 +315,12 @@ public class ServiceRequestService {
         requireOperatingHours(s, cruise.getCruiseId(), schedule, now);
         ServiceRequest r = new ServiceRequest();
         r.setUsageMode(onboardSale ? "ONBOARD" : "PRE_CRUISE");
-        r.setUsagePolicySnapshot(onboardSale ? com.casms.servicepackage.enums.ServiceUsagePolicy.UNLIMITED : s.getPreCruiseUsagePolicy());
+        r.setUsagePolicySnapshot(onboardSale ? ServiceUsagePolicy.UNLIMITED : s.getPreCruiseUsagePolicy());
         r.setUsageLimitSnapshot(onboardSale ? null : s.getPreCruiseUsageLimit());
         r.setUsageTimeZoneSnapshot(s.getUsageTimeZone());
         if (!onboardSale && bp.getFareOfferId() != null) {
             r.setFareBenefitSnapshotId(fareEntitlements.reserve(bp,
-                    com.casms.cruisepackage.dto.CruisePackageContracts.ResourceType.SERVICE, serviceId, effectiveQuantity));
+                    CruisePackageContracts.ResourceType.SERVICE, serviceId, effectiveQuantity));
             if (schedule != null) fareEntitlements.validateServiceWindow(r.getFareBenefitSnapshotId(), schedule);
         }
         r.setPassenger(passenger);
@@ -362,7 +371,7 @@ public class ServiceRequestService {
         if (r.getStatus() != ServiceRequestStatus.REQUESTED)
             throw new IllegalStateException("Only requested service requests may be edited");
         if (posLedger.isPosRequest(id))
-            throw new com.casms.common.exception.BusinessException(
+            throw new BusinessException(
                     "POS_CHARGE_IMMUTABLE",
                     "Cancel the POS request to restore its allowance, then record a new one;"
                         + " charged quantities cannot be edited");
@@ -497,7 +506,7 @@ public class ServiceRequestService {
 
     private void recordUsage(ServiceRequest r, UUID userId) {
         if (r.getBooking() == null || r.getBooking().getBookingStatus() != BookingStatus.Confirmed
-                || r.getBooking().getCruise().getStatus() != com.casms.ship.enums.CruiseStatus.IN_PROGRESS)
+                || r.getBooking().getCruise().getStatus() != CruiseStatus.IN_PROGRESS)
             throw new IllegalStateException("Usage can only be recorded on an in-progress confirmed cruise");
         Instant now = Instant.now();
         if (now.isBefore(r.getBooking().getCruise().getDepartureDatetime())
@@ -513,10 +522,10 @@ public class ServiceRequestService {
         if (r.getFareBenefitSnapshotId() != null) {
             fareEntitlements.validateServiceWindow(r.getFareBenefitSnapshotId(), r.getServiceSchedule());
             fareEntitlements.fulfill(r.getFareBenefitSnapshotId(), r.getBookingPassenger(),
-                    com.casms.cruisepackage.dto.CruisePackageContracts.ResourceType.SERVICE,
+                    CruisePackageContracts.ResourceType.SERVICE,
                     r.getService().getServiceId(), r.getQuantity(), r.getService().getUnitCode(), now);
         }
-        var usage = new com.casms.servicepackage.entity.ServiceUsage();
+        var usage = new ServiceUsage();
         usage.setServiceRequest(r); usage.setQuantity(r.getQuantity()); usage.setUsedAt(now);
         usage.setRecordedBy(users.findById(userId).orElseThrow(() -> missing("User", userId)));
         usage.setFareBenefitSnapshotId(r.getFareBenefitSnapshotId());

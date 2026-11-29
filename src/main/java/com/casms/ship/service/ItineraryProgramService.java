@@ -11,6 +11,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.*;
+import java.sql.Timestamp;
 
 @Service
 @RequiredArgsConstructor
@@ -152,7 +153,7 @@ public class ItineraryProgramService {
         var departure = ItineraryProgramPolicy.instant(stop.get("planned_departure"));
         var allAboard = ItineraryProgramPolicy.instant(stop.get("all_aboard_time"));
         var returnTime = ItineraryProgramPolicy.instant(cruise.get("return_datetime"));
-        var cutoff = java.util.Objects.equals(departure, returnTime) || allAboard == null
+        var cutoff = Objects.equals(departure, returnTime) || allAboard == null
                 ? departure : allAboard;
         ActivityTimingPolicy.requireNewSlot(input.startsAt(), input.returnsAt(), cutoff, Instant.now());
         ItineraryProgramPolicy.requireDetails(input.capacity(), input.price(), "USD", input.meetingPoint());
@@ -201,5 +202,5 @@ public class ItineraryProgramService {
         if (reserved != null && capacity < reserved) throw new BusinessException("CAPACITY_BELOW_ALLOCATED", "Capacity cannot be below existing reservations");
     }
 
-    private java.sql.Timestamp timestamp(Instant value) { return java.sql.Timestamp.from(value); }
+    private Timestamp timestamp(Instant value) { return Timestamp.from(value); }
 }

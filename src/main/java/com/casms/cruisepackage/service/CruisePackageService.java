@@ -19,6 +19,9 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import java.time.Instant;
 import java.util.*;
+import java.sql.Timestamp;
+import java.time.OffsetDateTime;
+import java.util.stream.Collectors;
 
 @Service("cruisePackageCommercialService") @RequiredArgsConstructor @Transactional(readOnly=true)
 public class CruisePackageService {
@@ -273,7 +276,7 @@ public class CruisePackageService {
             fail("FARE_SERVICE_MISMATCH","Phải giữ đúng dịch vụ trong định nghĩa quyền lợi.");
         if(type==ResourceType.SERVICE&&!serviceAvailableOnCruise(cruiseId,input.occurrenceId()))
             fail("SERVICE_NOT_AVAILABLE_ON_SHIP","Dịch vụ chưa khả dụng trên tàu hoặc còn chờ xác nhận bố trí.");
-        var activeBenefitIds=repository.benefits(offer.getTemplateVersionId()).stream().map(CruisePackageBenefit::getId).collect(java.util.stream.Collectors.toSet());
+        var activeBenefitIds=repository.benefits(offer.getTemplateVersionId()).stream().map(CruisePackageBenefit::getId).collect(Collectors.toSet());
         if(repository.bindings(offerId).stream().anyMatch(b->activeBenefitIds.contains(b.getBenefitId())&&!b.getBenefitId().equals(benefit.getId())
                 &&(input.occurrenceId().equals(b.getOnboardActivityId())||input.occurrenceId().equals(b.getShoreExcursionId())||input.occurrenceId().equals(b.getServiceId()))))
             fail("FARE_BINDING_RESOURCE_DUPLICATE","Lần phục vụ đã thuộc một quyền lợi khác của phiên bản này; không cấp quyền lợi trùng.");
@@ -461,13 +464,13 @@ public class CruisePackageService {
     public Set<UUID> sellableCabinIds(UUID cruiseId) {
         return repository.offers(cruiseId).stream().filter(o->o.isSaleEnabled()&&eligibility(o).eligible())
                 .flatMap(o->cabinMappings.assess(o.getShipId(),o.getLogicalCategoryId(),o.getTemplateVersionId()).cabinIds().stream())
-                .collect(java.util.stream.Collectors.toUnmodifiableSet());
+                .collect(Collectors.toUnmodifiableSet());
     }
     /** Sale configuration gate without free-inventory filtering, so zero stock remains SOLD_OUT. */
     public Set<UUID> saleScopeCabinIds(UUID cruiseId) {
         return repository.offers(cruiseId).stream().filter(o->o.isSaleEnabled()&&eligibility(o,false,false).eligible())
                 .flatMap(o->cabinMappings.assess(o.getShipId(),o.getLogicalCategoryId(),o.getTemplateVersionId()).cabinIds().stream())
-                .collect(java.util.stream.Collectors.toUnmodifiableSet());
+                .collect(Collectors.toUnmodifiableSet());
     }
     private boolean isPlanApprovedPrice(DepartureCruisePackage offer) {
         var price = currentApprovedPrice(offer);
@@ -574,7 +577,7 @@ public class CruisePackageService {
         }
         if(eligible.size()!=requested.size()) throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY,"FARE_SALE_SCOPE_INELIGIBLE",
                 "Mọi gói du thuyền được chọn phải đủ điều kiện mở bán.",Map.of("farePackageEligibility",assessments));
-        var approvedIds=eligible.stream().map(DepartureCruisePackage::getId).collect(java.util.stream.Collectors.toSet());
+        var approvedIds=eligible.stream().map(DepartureCruisePackage::getId).collect(Collectors.toSet());
         for(var offer:repository.offers(cruiseId)) {
             offer.setSaleRequested(requested.contains(offer.getId()));
             offer.setSaleEnabled(approvedIds.contains(offer.getId()));
@@ -637,7 +640,7 @@ public class CruisePackageService {
         if (bOpen == null || bClose == null) {
             long rev = ((Number) cruise.get("revision")).longValue();
             Instant created = instant(cruise.get("created_at"));
-            var windows = com.casms.ship.service.CruiseMainflowService.defaultWindowsForDeparture(rev, dep, created);
+            var windows = CruiseMainflowService.defaultWindowsForDeparture(rev, dep, created);
             if (bOpen == null) bOpen = windows.bookingOpensAt();
             if (bClose == null) bClose = windows.bookingClosesAt();
         }
@@ -682,8 +685,8 @@ public class CruisePackageService {
         return rows.getFirst();
     }
     private Instant instant(Object value) {
-        if (value instanceof java.sql.Timestamp t) return t.toInstant();
-        if (value instanceof java.time.OffsetDateTime o) return o.toInstant();
+        if (value instanceof Timestamp t) return t.toInstant();
+        if (value instanceof OffsetDateTime o) return o.toInstant();
         if (value instanceof Instant i) return i;
         return null;
     }

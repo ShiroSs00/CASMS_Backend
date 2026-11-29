@@ -30,6 +30,12 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.util.*;
+import com.casms.ship.dto.PortFacts;
+import com.casms.ship.dto.PortWindowContract;
+import com.casms.ship.dto.response.OperationalProgramSyncResponse;
+import com.casms.trip.enums.TripDurationGroup;
+import java.time.Duration;
+import org.mockito.ArgumentCaptor;
 
 @ExtendWith(MockitoExtension.class)
 class ScheduleMaterializationServiceTest {
@@ -66,7 +72,7 @@ class ScheduleMaterializationServiceTest {
         testTrip.setStatus(TripStatus.READY);
         testTrip.setPlannedScope("DOMESTIC");
         testTrip.setDurationDays(3);
-        testTrip.setDurationGroup(com.casms.trip.enums.TripDurationGroup.LONG);
+        testTrip.setDurationGroup(TripDurationGroup.LONG);
         testTrip.setDurationNights(2);
 
         portHph = new Port();
@@ -152,7 +158,7 @@ class ScheduleMaterializationServiceTest {
                 .when(portWindowEvaluator.evaluate(any(), any(), any(), any()))
                 .thenReturn(
                         List.of(
-                                new com.casms.ship.dto.PortWindowContract.Check(
+                                new PortWindowContract.Check(
                                         portHph.getPortId(),
                                         "ARRIVAL",
                                         "PASS",
@@ -189,7 +195,7 @@ class ScheduleMaterializationServiceTest {
         assertEquals(3, res.getDurationDays());
         assertEquals(2, res.getDurationNights());
         assertEquals("Asia/Ho_Chi_Minh", res.getDurationTimeZoneId());
-        assertEquals(java.time.Duration.between(departureTime, res.getReturnDatetime()).toSeconds(),
+        assertEquals(Duration.between(departureTime, res.getReturnDatetime()).toSeconds(),
                 res.getElapsedDurationSeconds());
 
         // Ngày 1 có stop 1
@@ -291,8 +297,8 @@ class ScheduleMaterializationServiceTest {
         assertEquals("TRIP_ARCHIVED", ex.getCode());
     }
 
-    @org.junit.jupiter.params.ParameterizedTest
-    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
     @DisplayName("E03: materializeSchedule - tạo Itinerary, Days và CruiseStops thực tế trong DB")
     void materializeSchedule_success(boolean startsAtSea) {
         if (startsAtSea) {
@@ -339,7 +345,7 @@ class ScheduleMaterializationServiceTest {
 
         when(operationalProgramMappingService.mapOperationalPrograms(cruise, testVersion))
                 .thenReturn(
-                        com.casms.ship.dto.response.OperationalProgramSyncResponse.builder()
+                        OperationalProgramSyncResponse.builder()
                                 .items(List.of())
                                 .build());
         Itinerary result = materializationService.materializeSchedule(cruise, testVersion);
@@ -349,7 +355,7 @@ class ScheduleMaterializationServiceTest {
         assertEquals(ItineraryStatus.DRAFT, result.getStatus());
         verify(itineraryRepository).save(any(Itinerary.class));
         verify(itineraryDayRepository, times(3)).save(any(ItineraryDay.class));
-        var savedStops = org.mockito.ArgumentCaptor.forClass(CruiseStop.class);
+        var savedStops = ArgumentCaptor.forClass(CruiseStop.class);
         verify(cruiseStopRepository, times(2)).save(savedStops.capture());
         var terminal = savedStops.getAllValues().getLast();
         assertEquals(30, terminal.getDisembarkationMinutes());
@@ -393,7 +399,7 @@ class ScheduleMaterializationServiceTest {
         stop1.setArrivalItineraryDay(day1);
         stop1.setDepartureItineraryDay(day1);
         stop1.setPort(portHph);
-        stop1.setPortFacts(com.casms.ship.dto.PortFacts.capture(portHph));
+        stop1.setPortFacts(PortFacts.capture(portHph));
         stop1.setStopOrder(1);
         stop1.setPlannedArrival(departureTime);
         stop1.setPlannedDeparture(departureTime.plusSeconds(36000));
@@ -448,7 +454,7 @@ class ScheduleMaterializationServiceTest {
             case "missing-group" -> testTrip.setDurationGroup(null);
             case "missing-days" -> testTrip.setDurationDays(null);
             case "wrong-group" ->
-                    testTrip.setDurationGroup(com.casms.trip.enums.TripDurationGroup.SHORT);
+                    testTrip.setDurationGroup(TripDurationGroup.SHORT);
             case "missing-nights" -> testTrip.setDurationNights(null);
             case "wrong-count" -> testVersion.getDays().removeLast();
             case "duplicate-day" -> testVersion.getDays().getLast().setDayNumber(1);

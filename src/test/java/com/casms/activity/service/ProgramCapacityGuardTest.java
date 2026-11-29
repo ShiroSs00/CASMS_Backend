@@ -21,6 +21,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.*;
+import com.casms.ship.service.PortCallBookingPolicy;
 
 @ExtendWith(MockitoExtension.class)
 class ProgramCapacityGuardTest {
@@ -50,7 +51,7 @@ class ProgramCapacityGuardTest {
     @Mock CruiseStopRepository cruiseStopRepository;
     @Mock DeckRepository deckRepository;
     @Mock CabinRepository cabinRepository;
-    @Mock com.casms.ship.service.PortCallBookingPolicy portCallBooking;
+    @Mock PortCallBookingPolicy portCallBooking;
     @InjectMocks ActivityService onboard;
     @InjectMocks ShoreExcursionService shore;
 

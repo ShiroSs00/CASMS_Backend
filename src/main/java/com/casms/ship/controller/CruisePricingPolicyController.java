@@ -19,6 +19,8 @@ import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.UUID;
+import java.util.List;
+import java.util.Map;
 
 @RestController
 @RequestMapping({
@@ -104,7 +106,7 @@ public class CruisePricingPolicyController {
 
     @GetMapping("/history")
     @PreAuthorize("hasAuthority('CRUISE_READ')")
-    public ApiResponse<java.util.List<java.util.Map<String, Object>>> history(
+    public ApiResponse<List<Map<String, Object>>> history(
             @PathVariable UUID cruiseId) {
         return ApiResponse.success(pricingPolicyService.history(cruiseId));
     }

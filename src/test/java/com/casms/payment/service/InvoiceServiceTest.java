@@ -26,6 +26,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import com.casms.common.exception.BusinessException;
 
 @ExtendWith(MockitoExtension.class)
 class InvoiceServiceTest {
@@ -177,7 +178,7 @@ class InvoiceServiceTest {
         when(invoiceRepository.findById(origId)).thenReturn(Optional.of(orig));
 
         assertThrows(
-                com.casms.common.exception.BusinessException.class,
+                BusinessException.class,
                 () -> invoiceService.generateAdjustmentInvoice(origId, BigDecimal.ZERO, "Invalid amount"));
     }
 
@@ -192,7 +193,7 @@ class InvoiceServiceTest {
         when(invoiceRepository.findById(origId)).thenReturn(Optional.of(orig));
 
         assertThrows(
-                com.casms.common.exception.BusinessException.class,
+                BusinessException.class,
                 () -> invoiceService.generateAdjustmentInvoice(origId, new BigDecimal("100.00"), "Superseded"));
     }
 }

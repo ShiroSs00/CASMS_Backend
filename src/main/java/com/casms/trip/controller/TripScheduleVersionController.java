@@ -36,6 +36,11 @@ import org.springframework.web.bind.annotation.*;
 
 import java.time.LocalTime;
 import java.util.UUID;
+import com.casms.trip.enums.TripDurationGroup;
+import com.casms.trip.enums.TripScheduleVersionStatus;
+import com.casms.trip.enums.TripStatus;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
 
 @Tag(
         name = "Trip Schedule Version Management",
@@ -80,9 +85,9 @@ public class TripScheduleVersionController {
                 versionService.saveDraftById(versionId, request, actorId));
     }
 
-    public record SaveIdea(@jakarta.validation.constraints.NotNull Long expectedRevision,
-                           @jakarta.validation.constraints.NotNull
-                           @jakarta.validation.constraints.Size(max = 2000) String description) {}
+    public record SaveIdea(@NotNull Long expectedRevision,
+                           @NotNull
+                           @Size(max = 2000) String description) {}
 
     @PutMapping("/{versionId}/days/{dayNumber}/idea")
     @PreAuthorize("hasRole('CRUISE_MANAGER') and hasAuthority('TRIP_PLAN_WRITE')")
@@ -316,8 +321,8 @@ public class TripScheduleVersionController {
     }
 
     public record SourceTrip(UUID tripId, String tripCode, String name, String description,
-                             com.casms.trip.enums.TripDurationGroup durationGroup,
-                             Integer durationDays, Integer durationNights, com.casms.trip.enums.TripStatus status,
+                             TripDurationGroup durationGroup,
+                             Integer durationDays, Integer durationNights, TripStatus status,
                              @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = "HH:mm") LocalTime earliestDeparture,
                              @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = "HH:mm") LocalTime latestDeparture) {}
     public record PublishedSource(SourceTrip trip, TripScheduleVersionDetailResponse version) {}
@@ -326,10 +331,10 @@ public class TripScheduleVersionController {
     @PreAuthorize("hasRole('CRUISE_MANAGER') and hasAuthority('CRUISE_CREATE')")
     public ApiResponse<PublishedSource> getEligibleSource(@PathVariable UUID sourceId) {
         var version = versionService.getVersionDetailById(sourceId);
-        if (version.getStatus() != com.casms.trip.enums.TripScheduleVersionStatus.PUBLISHED)
+        if (version.getStatus() != TripScheduleVersionStatus.PUBLISHED)
             throw new BusinessException(HttpStatus.NOT_FOUND, "SOURCE_UNAVAILABLE", "Mẫu lịch trình chưa khả dụng.");
         var trip = tripService.getTripById(version.getTripId());
-        if (trip.getStatus() == com.casms.trip.enums.TripStatus.ARCHIVED)
+        if (trip.getStatus() == TripStatus.ARCHIVED)
             throw new BusinessException(HttpStatus.NOT_FOUND, "SOURCE_UNAVAILABLE", "Mẫu lịch trình đã lưu trữ.");
         version.setPublishedBy(null);
         version.setPublishedByName(null);

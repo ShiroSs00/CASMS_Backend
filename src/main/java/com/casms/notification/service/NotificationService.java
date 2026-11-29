@@ -31,6 +31,11 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
+import com.casms.identity.enums.Role;
+import com.casms.identity.enums.UserStatus;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 @Slf4j
 @Service
@@ -60,7 +65,7 @@ public class NotificationService {
         return notificationRepository.countByRecipientUserUserIdAndReadAtIsNull(userId);
     }
 
-    public org.springframework.web.servlet.mvc.method.annotation.SseEmitter subscribe(CasmsPrincipal principal) {
+    public SseEmitter subscribe(CasmsPrincipal principal) {
         UUID userId = requireUserId(principal);
         // Never touch JPA/DB inside the SSE controller request thread so OSIV does not hold a Hikari connection open.
         return sseHub.subscribe(userId);
@@ -120,9 +125,9 @@ public class NotificationService {
 
     @Transactional
     public void notifyRole(
-            com.casms.identity.enums.Role role, String type, String title, String content) {
+            Role role, String type, String title, String content) {
         if (role == null) return;
-        userRepository.findByStatus(com.casms.identity.enums.UserStatus.ACTIVE).stream()
+        userRepository.findByStatus(UserStatus.ACTIVE).stream()
                 .filter(u -> u.hasRole(role))
                 .forEach(u -> notifyUser(u, type, title, content, null));
     }
@@ -134,9 +139,9 @@ public class NotificationService {
     }
 
     private void afterCommit(Runnable task) {
-        if (org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()) {
-            org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
-                    new org.springframework.transaction.support.TransactionSynchronization() {
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(
+                    new TransactionSynchronization() {
                         @Override
                         public void afterCommit() {
                             task.run();

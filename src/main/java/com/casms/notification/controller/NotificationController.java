@@ -17,6 +17,9 @@ import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
 import java.util.UUID;
+import java.util.Map;
+import org.springframework.http.MediaType;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 @Tag(name = "Notifications", description = "Quản lý thông báo người dùng và hành khách")
 @RestController
@@ -37,15 +40,15 @@ public class NotificationController {
     @Operation(summary = "Số lượng thông báo chưa đọc của người dùng hiện tại")
     @GetMapping("/unread-count")
     @PreAuthorize("isAuthenticated()")
-    public ApiResponse<java.util.Map<String, Long>> unreadCount(
+    public ApiResponse<Map<String, Long>> unreadCount(
             @AuthenticationPrincipal CasmsPrincipal principal) {
-        return ApiResponse.success(java.util.Map.of("unreadCount", service.countUnread(principal)));
+        return ApiResponse.success(Map.of("unreadCount", service.countUnread(principal)));
     }
 
     @Operation(summary = "Luồng thông báo thời gian thực (SSE)")
-    @GetMapping(value = "/stream", produces = org.springframework.http.MediaType.TEXT_EVENT_STREAM_VALUE)
+    @GetMapping(value = "/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     @PreAuthorize("isAuthenticated()")
-    public org.springframework.web.servlet.mvc.method.annotation.SseEmitter stream(
+    public SseEmitter stream(
             @AuthenticationPrincipal CasmsPrincipal principal) {
         return service.subscribe(principal);
     }
@@ -61,9 +64,9 @@ public class NotificationController {
     @Operation(summary = "Đánh dấu tất cả thông báo là đã đọc")
     @PatchMapping("/read-all")
     @PreAuthorize("isAuthenticated()")
-    public ApiResponse<java.util.Map<String, Long>> markAllRead(
+    public ApiResponse<Map<String, Long>> markAllRead(
             @AuthenticationPrincipal CasmsPrincipal principal) {
-        return ApiResponse.success(java.util.Map.of("updatedCount", service.markAllRead(principal)));
+        return ApiResponse.success(Map.of("updatedCount", service.markAllRead(principal)));
     }
 
     @Operation(summary = "Xác nhận đã nhận/đọc thông báo tác động (ACK - BE-19)")

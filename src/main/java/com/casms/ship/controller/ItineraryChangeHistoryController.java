@@ -21,6 +21,7 @@ import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
 import java.util.UUID;
+import com.casms.ship.service.CruisePlanOperationsAccess;
 
 @Tag(
         name = "Itinerary Change History Management",
@@ -30,10 +31,10 @@ import java.util.UUID;
 public class ItineraryChangeHistoryController {
 
     private final ItineraryChangeHistoryService service;
-    private final com.casms.ship.service.CruisePlanOperationsAccess cruiseAccess;
+    private final CruisePlanOperationsAccess cruiseAccess;
 
     public ItineraryChangeHistoryController(ItineraryChangeHistoryService service,
-            com.casms.ship.service.CruisePlanOperationsAccess cruiseAccess) {
+            CruisePlanOperationsAccess cruiseAccess) {
         this.service = service;
         this.cruiseAccess = cruiseAccess;
     }

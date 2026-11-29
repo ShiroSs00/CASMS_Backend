@@ -48,6 +48,8 @@ import java.time.LocalTime;
 import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.*;
+import com.casms.common.exception.BusinessException;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @SpringBootTest
 public class OperationalProgramMappingPostgresIntegrationTest {
@@ -62,7 +64,7 @@ public class OperationalProgramMappingPostgresIntegrationTest {
     @Autowired private CabinRepository cabinRepository;
     @Autowired private PortRepository portRepository;
     @Autowired private DestinationRepository destinationRepository;
-    @Autowired private org.springframework.transaction.support.TransactionTemplate transactions;
+    @Autowired private TransactionTemplate transactions;
     @Autowired private ItineraryRepository itineraryRepository;
     @Autowired private ItineraryDayRepository itineraryDayRepository;
     @Autowired private CruiseStopRepository cruiseStopRepository;
@@ -688,7 +690,7 @@ public class OperationalProgramMappingPostgresIntegrationTest {
                         version);
         createTestItinerary(cruise);
 
-        var error = assertThrows(com.casms.common.exception.BusinessException.class,
+        var error = assertThrows(BusinessException.class,
                 () -> operationalProgramMappingService.mapOperationalPrograms(cruise, version));
         assertEquals("LEGACY_SOURCE_MATERIALIZATION_BLOCKED", error.getCode());
 
@@ -905,7 +907,7 @@ public class OperationalProgramMappingPostgresIntegrationTest {
         cs.setNotes("sourceStopId:" + stop.getStopId());
         cruiseStopRepository.save(cs);
 
-        var error = assertThrows(com.casms.common.exception.BusinessException.class,
+        var error = assertThrows(BusinessException.class,
                 () -> operationalProgramMappingService.mapOperationalPrograms(cruise, version));
         assertEquals("SOURCE_EXCURSION_OUTSIDE_PORT_CALL", error.getCode());
     }

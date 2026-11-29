@@ -7,6 +7,7 @@ import lombok.Getter;
 import lombok.Setter;
 
 import java.util.UUID;
+import java.math.BigDecimal;
 
 @Getter
 @Setter
@@ -31,7 +32,7 @@ public class ExpressFolioCheckoutRequest {
 
     // --- Văn hóa tiền thưởng / Tip trên du thuyền 5 sao (Tự nguyện / Không bắt buộc) ---
     @Schema(description = "Số tiền tip tự nguyện (VND hoặc USD)", example = "200000")
-    private java.math.BigDecimal gratuityAmount;
+    private BigDecimal gratuityAmount;
 
     @Schema(description = "Hình thức tip: GENERAL_CREW_POOL (Hòm tip chung tại lễ tân) hoặc INDIVIDUAL_STAFF (Tip riêng)", example = "GENERAL_CREW_POOL")
     private String gratuityType;
@@ -49,6 +50,6 @@ public class ExpressFolioCheckoutRequest {
     private Boolean waiveCardSurcharge;
 
     @Schema(description = "Tỷ lệ phụ phí thẻ tuỳ chỉnh (%) nếu muốn ghi đè cấu hình mặc định", example = "2.00")
-    private java.math.BigDecimal customSurchargePercent;
+    private BigDecimal customSurchargePercent;
 }
 

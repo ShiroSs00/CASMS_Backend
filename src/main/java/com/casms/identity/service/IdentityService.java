@@ -17,6 +17,8 @@ import org.springframework.transaction.annotation.Transactional;
 import java.util.List;
 import java.util.UUID;
 import java.time.Instant;
+import jakarta.persistence.EntityNotFoundException;
+import java.util.Arrays;
 
 @Slf4j
 @Service
@@ -33,12 +35,12 @@ public class IdentityService {
     @Transactional(readOnly = true)
     public AccountAccess accountAccess(UUID userId) {
         User user = userRepository.findById(userId)
-                .orElseThrow(() -> new jakarta.persistence.EntityNotFoundException("Account not found"));
+                .orElseThrow(() -> new EntityNotFoundException("Account not found"));
         // Use the same authority resolution as authentication, including POS isolation.
         var principal = new CasmsPrincipal(user, rolePermissions);
         var permissions = principal.getAuthorities().stream().map(a -> a.getAuthority())
                 .filter(authority -> !authority.startsWith("ROLE_"))
-                .filter(authority -> java.util.Arrays.stream(Role.values()).noneMatch(r -> r.name().equals(authority)))
+                .filter(authority -> Arrays.stream(Role.values()).noneMatch(r -> r.name().equals(authority)))
                 .sorted().toList();
         var roles = principal.hasRole(Role.POS) ? List.of("POS")
                 : user.getRoles().stream().map(Enum::name).sorted().toList();

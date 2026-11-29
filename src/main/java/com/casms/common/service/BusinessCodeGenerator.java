@@ -8,6 +8,8 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
 import java.util.Map;
+import java.sql.SQLException;
+import org.springframework.dao.DataAccessException;
 
 /** Generates user-facing business codes from database sequences. */
 @Service
@@ -42,10 +44,10 @@ public class BusinessCodeGenerator {
                 throw new IllegalStateException("Database sequence returned null for " + sequence);
             }
             return prefix + "-" + String.format("%04d", value);
-        } catch (org.springframework.dao.DataAccessException ex) {
+        } catch (DataAccessException ex) {
             Throwable cause = ex;
             while (cause != null) {
-                if (cause instanceof java.sql.SQLException sqlException
+                if (cause instanceof SQLException sqlException
                         && "2200H".equals(sqlException.getSQLState())) {
                     throw new BusinessException(
                             "BUSINESS_CODE_EXHAUSTED",

@@ -16,15 +16,17 @@ import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
+import com.casms.servicepackage.enums.ServiceOperatingPeriod;
+import java.util.Set;
 
 @Getter
 @Setter
 @Entity
 @Table(name = "\"Service\"")
 public class Service {
-    @org.hibernate.annotations.JdbcTypeCode(org.hibernate.type.SqlTypes.JSON)
+    @JdbcTypeCode(SqlTypes.JSON)
     @Column(name = "operating_periods", columnDefinition = "jsonb")
-    private java.util.Set<com.casms.servicepackage.enums.ServiceOperatingPeriod> operatingPeriods;
+    private Set<ServiceOperatingPeriod> operatingPeriods;
 
     @JdbcTypeCode(SqlTypes.JSON)
     @Column(name = "operating_windows", columnDefinition = "jsonb")

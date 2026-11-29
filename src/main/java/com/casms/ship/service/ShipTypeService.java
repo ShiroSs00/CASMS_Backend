@@ -42,6 +42,9 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.stream.Collectors;
+import com.casms.ship.util.PortTimeZoneHelper;
+import java.time.LocalDate;
+import org.springframework.jdbc.core.JdbcTemplate;
 
 @Service
 @RequiredArgsConstructor
@@ -56,7 +59,7 @@ public class ShipTypeService {
     private final ShipClassificationExpiryService classificationExpiry;
     private final IdempotencyRecordRepository idempotencyRecords;
     private final ObjectMapper mapper;
-    private final org.springframework.jdbc.core.JdbcTemplate jdbc;
+    private final JdbcTemplate jdbc;
 
     @Transactional
     public ShipTypeResponse create(String modelKey, MultipartFile bundle) {
@@ -296,8 +299,8 @@ public class ShipTypeService {
         ship.setOperationalProfile(updated);
         ships.save(ship);
         ships.flush();
-        classificationExpiry.process(shipId, java.time.LocalDate.now(
-                com.casms.ship.util.PortTimeZoneHelper.SHIP_TIME_ZONE));
+        classificationExpiry.process(shipId, LocalDate.now(
+                PortTimeZoneHelper.SHIP_TIME_ZONE));
         return updated;
     }
 

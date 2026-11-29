@@ -29,6 +29,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.util.UUID;
+import com.casms.ship.entity.DeckServiceAssignment;
 
 /** Actual PostgreSQL, MVC, security and repositories; each fixture rolls back after its test. */
 @SpringBootTest
@@ -133,7 +134,7 @@ class DeckServiceAssignmentPostgresIntegrationTest {
     @ParameterizedTest
     @ValueSource(strings = {"GET", "PUT", "DELETE"})
     void rejectsDeckOutsideRequestedShipWithoutChangingRelationship(String verb) throws Exception {
-        var link = new com.casms.ship.entity.DeckServiceAssignment();
+        var link = new DeckServiceAssignment();
         link.setDeck(deck);
         link.setService(service);
         UUID id = assignments.saveAndFlush(link).getAssignmentId();

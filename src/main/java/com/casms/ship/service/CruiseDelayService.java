@@ -37,6 +37,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import java.time.ZoneId;
+import java.time.temporal.ChronoUnit;
+import java.util.HashSet;
+import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
@@ -132,7 +137,7 @@ public class CruiseDelayService {
         cruise.setReturnDatetime(preview.after().getReturnDatetime());
         cruiseService.shiftScheduleAndPrograms(cruise, previousDeparture, cruise.getDepartureDatetime());
         var checksByStop = preview.after().getDays().stream().flatMap(day -> day.getStops().stream())
-                .collect(java.util.stream.Collectors.toMap(
+                .collect(Collectors.toMap(
                         CruiseSchedulePreviewResponse.ProjectedStopDto::getCruiseStopId,
                         CruiseSchedulePreviewResponse.ProjectedStopDto::getPortWindowChecks));
         Duration shift = Duration.ofMinutes(request.delayMinutes());
@@ -154,7 +159,7 @@ public class CruiseDelayService {
     }
 
     private void notifyAssignedStaff(Cruise cruise, UUID actorId) {
-        var notified = new java.util.HashSet<UUID>();
+        var notified = new HashSet<UUID>();
         notified.add(actorId);
         for (var member : staff.findByCruise_CruiseId(cruise.getCruiseId())) {
             if (!"ACTIVE".equals(member.getStatus()) || !notified.add(member.getUser().getUserId())) continue;
@@ -239,7 +244,7 @@ public class CruiseDelayService {
         Instant newDeparture = departure.plus(delta);
         Instant newReturn = schedule.getReturnDatetime().plus(delta);
         LocalDate firstDay = newDeparture.atZone(zone).toLocalDate();
-        long dayShift = java.time.temporal.ChronoUnit.DAYS.between(departure.atZone(zone).toLocalDate(), firstDay);
+        long dayShift = ChronoUnit.DAYS.between(departure.atZone(zone).toLocalDate(), firstDay);
         if (!schedule.getReturnDatetime().atZone(zone).toLocalDate().plusDays(dayShift)
                 .equals(newReturn.atZone(zone).toLocalDate())) blockers.add("SCHEDULE_DAY_BOUNDARY_CHANGED");
         schedule.setDepartureDatetime(newDeparture);
@@ -290,7 +295,7 @@ public class CruiseDelayService {
     }
 
     private static void checkDayBoundary(Instant time, Duration delta, long dayShift,
-            java.time.ZoneId zone, List<String> blockers) {
+            ZoneId zone, List<String> blockers) {
         if (time != null && !time.atZone(zone).toLocalDate().plusDays(dayShift)
                 .equals(time.plus(delta).atZone(zone).toLocalDate())
                 && !blockers.contains("SCHEDULE_DAY_BOUNDARY_CHANGED")) {
@@ -311,7 +316,7 @@ public class CruiseDelayService {
                     row.getActorId(), row.getTimestamp(), evidence.required("delayMinutes").asInt(),
                     evidence.required("category").asText(), row.getReason(), "CONFIRMED", row.getRevision(),
                     json.readTree(row.getBeforeDigest()), json.readTree(row.getAfterDigest()));
-        } catch (com.fasterxml.jackson.core.JsonProcessingException invalidAudit) {
+        } catch (JsonProcessingException invalidAudit) {
             throw new IllegalStateException("Invalid stored cruise delay event", invalidAudit);
         }
     }

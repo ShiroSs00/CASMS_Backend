@@ -58,6 +58,11 @@ import org.springframework.web.method.support.ModelAndViewContainer;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
+import com.casms.ship.enums.ItineraryType;
+import com.casms.trip.dto.request.VersionCancelRequest;
+import com.casms.trip.dto.request.VersionWithdrawRequest;
+import java.util.Map;
+import org.springframework.security.access.prepost.PreAuthorize;
 
 @ExtendWith(MockitoExtension.class)
 public class TripPlanningContractTest {
@@ -158,7 +163,7 @@ public class TripPlanningContractTest {
                 .thenReturn(
                         new PageImpl<>(
                                 List.of(item),
-                                org.springframework.data.domain.PageRequest.of(0, 10),
+                                PageRequest.of(0, 10),
                                 1));
 
         mockMvcTrip
@@ -177,7 +182,7 @@ public class TripPlanningContractTest {
         req.setName("Hải trình Di sản Vịnh Bắc Bộ");
         req.setDurationDays(4);
         req.setDurationNights(3);
-        req.setTripType(com.casms.ship.enums.ItineraryType.ROUND_TRIP);
+        req.setTripType(ItineraryType.ROUND_TRIP);
 
         TripDetailResponse res = new TripDetailResponse();
         res.setTripId(tripId);
@@ -206,7 +211,7 @@ public class TripPlanningContractTest {
         req.setName("Hải trình Di sản Vịnh Bắc Bộ");
         req.setDurationDays(4);
         req.setDurationNights(3);
-        req.setTripType(com.casms.ship.enums.ItineraryType.ROUND_TRIP);
+        req.setTripType(ItineraryType.ROUND_TRIP);
 
         mockMvcTrip
                 .perform(
@@ -225,7 +230,7 @@ public class TripPlanningContractTest {
         req.setName("Hải trình Di sản Vịnh Bắc Bộ");
         req.setDurationDays(4);
         req.setDurationNights(3);
-        req.setTripType(com.casms.ship.enums.ItineraryType.ROUND_TRIP);
+        req.setTripType(ItineraryType.ROUND_TRIP);
 
         when(idempotencyService.execute(eq("key-dup"), any(), eq("CREATE_TRIP"), any(), any()))
                 .thenThrow(
@@ -305,7 +310,7 @@ public class TripPlanningContractTest {
                 .andExpect(jsonPath("$.data.status").value("ACTIVE"));
         assertEquals("hasRole('CRUISE_MANAGER')", TripCatalogController.class
                 .getMethod("createCountry", TripCatalogController.CreateCountryRequest.class)
-                .getAnnotation(org.springframework.security.access.prepost.PreAuthorize.class)
+                .getAnnotation(PreAuthorize.class)
                 .value());
     }
 
@@ -503,7 +508,7 @@ public class TripPlanningContractTest {
                                 HttpStatus.UNPROCESSABLE_ENTITY,
                                 "MISSING_EMBARKATION",
                                 violation.getMessage(),
-                                java.util.Map.of("violations", List.of(violation))));
+                                Map.of("violations", List.of(violation))));
 
         mockMvcVersion
                 .perform(
@@ -679,8 +684,8 @@ public class TripPlanningContractTest {
     @DisplayName(
             "POST /trip-schedule-versions/{versionId}/cancel returns 200 with CANCELLED status")
     void testCancelDraftContract() throws Exception {
-        com.casms.trip.dto.request.VersionCancelRequest req =
-                new com.casms.trip.dto.request.VersionCancelRequest();
+        VersionCancelRequest req =
+                new VersionCancelRequest();
         req.setExpectedRevision(1L);
         req.setReason("Hủy bản nháp theo yêu cầu người lập");
 
@@ -706,8 +711,8 @@ public class TripPlanningContractTest {
     @Test
     @DisplayName("POST /trip-schedule-versions/{versionId}/withdraw returns 200 with DRAFT status")
     void testWithdrawContract() throws Exception {
-        com.casms.trip.dto.request.VersionWithdrawRequest req =
-                new com.casms.trip.dto.request.VersionWithdrawRequest();
+        VersionWithdrawRequest req =
+                new VersionWithdrawRequest();
         req.setExpectedRevision(2L);
         req.setReason("Thu hồi để điều chỉnh giờ");
 

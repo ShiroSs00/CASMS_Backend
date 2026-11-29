@@ -39,6 +39,10 @@ import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.util.Set;
+import org.mockito.ArgumentCaptor;
+import org.springframework.jdbc.core.JdbcTemplate;
 
 @ExtendWith(MockitoExtension.class)
 class ShipTypeServiceTest {
@@ -50,7 +54,7 @@ class ShipTypeServiceTest {
     @Mock BusinessCodeGenerator codes;
     @Mock ShipService shipService;
     @Mock ShipClassificationExpiryService classificationExpiry;
-    @Mock org.springframework.jdbc.core.JdbcTemplate jdbc;
+    @Mock JdbcTemplate jdbc;
     @Mock IdempotencyRecordRepository idempotencyRecords;
     @Spy ObjectMapper mapper = new ObjectMapper().findAndRegisterModules();
     @InjectMocks ShipTypeService service;
@@ -59,7 +63,7 @@ class ShipTypeServiceTest {
     @ValueSource(strings = {"name", "shipManufacturerName", "engineType"})
     void anIncompleteManifestDoesNotCreateAnyTypeOrShip(String missingField) throws Exception {
         var bundle = new MockMultipartFile("bundle", new byte[] {1});
-        var manifest = (com.fasterxml.jackson.databind.node.ObjectNode) mapper.readTree("""
+        var manifest = (ObjectNode) mapper.readTree("""
                 {"modelId":"voyager","name":"Voyager","shipManufacturerName":"Shipyard","engineType":"Diesel"}
                 """);
         manifest.remove(missingField);
@@ -127,7 +131,7 @@ class ShipTypeServiceTest {
             SecurityContextHolder.clearContext();
         }
         assertEquals(shipId, reservation.getResultingId());
-        var saved = org.mockito.ArgumentCaptor.forClass(Ship.class);
+        var saved = ArgumentCaptor.forClass(Ship.class);
         verify(ships).saveAndFlush(saved.capture());
         assertEquals(ShipStatus.READY, saved.getValue().getStatus());
         verify(importer).importForProvisioning(shipId, modelId, "manager");
@@ -176,7 +180,7 @@ class ShipTypeServiceTest {
     @ValueSource(strings = {"deliveryDate", "imoNumber", "registrationCountry", "registrationNumber",
             "classificationSociety", "classificationDate", "classificationExpiryDate"})
     void provisioningRejectsEachMissingRequiredField(String field) throws Exception {
-        var payload = (com.fasterxml.jackson.databind.node.ObjectNode) mapper.valueToTree(
+        var payload = (ObjectNode) mapper.valueToTree(
                 completeProfile(LocalDate.of(2099, 1, 1)));
         payload.remove(field);
         rejectNewProvisioning(mapper.treeToValue(payload, ShipOperationalProfile.class),
@@ -222,7 +226,7 @@ class ShipTypeServiceTest {
     private static CasmsPrincipal manager() {
         User user = new User();
         user.setUserId(UUID.randomUUID());
-        user.setRoles(java.util.Set.of(Role.SHIP_MANAGER));
+        user.setRoles(Set.of(Role.SHIP_MANAGER));
         return new CasmsPrincipal(user, null);
     }
 
@@ -237,7 +241,7 @@ class ShipTypeServiceTest {
         ship.setStatus(ShipStatus.READY);
         ship.setOperationalProfile(previous);
         when(ships.findByIdForUpdate(shipId)).thenReturn(Optional.of(ship));
-        var payload = (com.fasterxml.jackson.databind.node.ObjectNode) mapper.valueToTree(previous);
+        var payload = (ObjectNode) mapper.valueToTree(previous);
         payload.remove(field);
         var incomplete = mapper.treeToValue(payload, ShipOperationalProfile.class);
 

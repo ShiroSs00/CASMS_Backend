@@ -31,6 +31,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.UUID;
+import java.time.Duration;
+import org.springframework.security.access.AccessDeniedException;
 
 @Slf4j
 @Service
@@ -302,7 +304,7 @@ public class PaymentService {
                             .isAfter(
                                     payment.getBooking()
                                             .getHoldExpiresAt()
-                                            .plus(java.time.Duration.ofMinutes(5)))) {
+                                            .plus(Duration.ofMinutes(5)))) {
                 throw new BusinessException(
                         "BOOKING_HOLD_EXPIRED", "Booking hold has expired and cannot be confirmed");
             }
@@ -487,7 +489,7 @@ public class PaymentService {
                 && booking.getBookingStatus() == BookingStatus.Draft
                 && booking.getHoldExpiresAt() != null) {
             // Khách đã thanh toán nhưng chưa ký hợp đồng: gia hạn giữ chỗ 24h để hoàn tất hợp đồng
-            booking.setHoldExpiresAt(Instant.now().plus(java.time.Duration.ofHours(24)));
+            booking.setHoldExpiresAt(Instant.now().plus(Duration.ofHours(24)));
             bookingRepository.save(booking);
         }
     }
@@ -518,7 +520,7 @@ public class PaymentService {
                                         new ResourceNotFoundException(
                                                 "Payment not found with id: " + paymentId));
         if (payment.getBooking() == null) {
-            throw new org.springframework.security.access.AccessDeniedException(
+            throw new AccessDeniedException(
                     "Payment is not associated with an accessible booking");
         }
         assertPaymentReadAccess(payment.getBooking(), userId, canReadAll);
@@ -530,7 +532,7 @@ public class PaymentService {
                 && (userId == null
                         || booking.getBookedByUser() == null
                         || !userId.equals(booking.getBookedByUser().getUserId()))) {
-            throw new org.springframework.security.access.AccessDeniedException(
+            throw new AccessDeniedException(
                     "You can only view transactions for your own booking");
         }
     }

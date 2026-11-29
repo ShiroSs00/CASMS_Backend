@@ -44,6 +44,35 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Set;
 import java.util.UUID;
+import com.casms.activity.entity.Supplier;
+import com.casms.activity.enums.SupplierStatus;
+import com.casms.activity.enums.SupplierVerificationStatus;
+import com.casms.common.exception.BusinessException;
+import com.casms.servicepackage.entity.Service;
+import com.casms.servicepackage.enums.ServiceStatus;
+import com.casms.ship.entity.Cabin;
+import com.casms.ship.entity.Deck;
+import com.casms.ship.entity.Ship;
+import com.casms.ship.enums.CabinStatus;
+import com.casms.ship.enums.CabinType;
+import com.casms.ship.enums.ShipStatus;
+import com.casms.trip.enums.TripScheduleVersionStatus;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.math.BigDecimal;
+import java.nio.file.StandardOpenOption;
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.StreamSupport;
+import org.springframework.test.web.servlet.result.MockMvcResultMatchers;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /** Dedicated disposable-test container only. Never falls back to the developer's datasource. */
 @EnabledIfEnvironmentVariable(named = "OCVVIET_V4_TEST", matches = "true")
@@ -110,8 +139,8 @@ class MainflowRuntimePostgresTest {
         Files.writeString(
                 Path.of("docs/mainflow-alignment/runtime-http-proof.jsonl"),
                 mapper.writeValueAsString(evidence) + System.lineSeparator(),
-                java.nio.file.StandardOpenOption.CREATE,
-                java.nio.file.StandardOpenOption.APPEND);
+                StandardOpenOption.CREATE,
+                StandardOpenOption.APPEND);
         return mapper.readTree(text).path("data");
     }
 
@@ -126,15 +155,15 @@ class MainflowRuntimePostgresTest {
     }
 
     private void mainflow(boolean golden) throws Exception {
-        String crm = token(com.casms.identity.enums.Role.CRUISE_MANAGER),
-                ops = token(com.casms.identity.enums.Role.OPERATIONS_MANAGER);
-        var p = new com.casms.ship.entity.Port();
-        p.setPortCode("V4-" + java.util.UUID.randomUUID());
+        String crm = token(Role.CRUISE_MANAGER),
+                ops = token(Role.OPERATIONS_MANAGER);
+        var p = new Port();
+        p.setPortCode("V4-" + UUID.randomUUID());
         p.setPortName("Isolated fixture port");
         p.setCountryCode("VN");
         p.setDomesticRegion("BAC_BO");
         p.setTimeZoneId("Asia/Ho_Chi_Minh");
-        p.setStatus(com.casms.ship.enums.PortStatus.ACTIVE);
+        p.setStatus(PortStatus.ACTIVE);
         p = ports.save(p);
         String create =
                 "{\"name\":\"V4 isolated"
@@ -146,15 +175,15 @@ class MainflowRuntimePostgresTest {
                                         .header("Authorization", "Bearer " + crm)
                                         .header(
                                                 "Idempotency-Key",
-                                                java.util.UUID.randomUUID().toString())
+                                                UUID.randomUUID().toString())
                                         .contentType("application/json")
                                         .content(create)),
                         201);
-        java.util.UUID tripId = java.util.UUID.fromString(trip.path("tripId").asText());
+        UUID tripId = UUID.fromString(trip.path("tripId").asText());
         var all = versions.findByTrip_TripIdOrderByVersionNumberAsc(tripId);
         assertEquals(1, all.size());
         var v = all.getFirst();
-        assertEquals(com.casms.trip.enums.TripScheduleVersionStatus.DRAFT, v.getStatus());
+        assertEquals(TripScheduleVersionStatus.DRAFT, v.getStatus());
         String content =
                 """
 {"expectedRevision":%s,"days":[{"dayNumber":1,"dayType":"PORT_DAY","shipTimeZoneId":"Asia/Ho_Chi_Minh","departurePortId":"%s","plannedDepartureTime":"08:00:00"}],
@@ -250,14 +279,14 @@ class MainflowRuntimePostgresTest {
                                         .header("Authorization", "Bearer " + crm)
                                         .header(
                                                 "Idempotency-Key",
-                                                java.util.UUID.randomUUID().toString())
+                                                UUID.randomUUID().toString())
                                         .contentType("application/json")
                                         .content(cruiseBody)),
                         201);
         mvc.perform(
                         post("/cruise")
                                 .header("Authorization", "Bearer " + crm)
-                                .header("Idempotency-Key", java.util.UUID.randomUUID().toString())
+                                .header("Idempotency-Key", UUID.randomUUID().toString())
                                 .contentType("application/json")
                                 .content(
                                         cruiseBody.replace(
@@ -267,7 +296,7 @@ class MainflowRuntimePostgresTest {
         mvc.perform(
                         post("/cruise")
                                 .header("Authorization", "Bearer " + crm)
-                                .header("Idempotency-Key", java.util.UUID.randomUUID().toString())
+                                .header("Idempotency-Key", UUID.randomUUID().toString())
                                 .contentType("application/json")
                                 .content(
                                         cruiseBody.replace(
@@ -277,7 +306,7 @@ class MainflowRuntimePostgresTest {
                 .andExpect(status().isConflict());
         assertEquals("DRAFT", cruise.path("status").asText());
         assertEquals("CUSTOM", cruise.path("itineraryMode").asText());
-        java.util.UUID cruiseId = java.util.UUID.fromString(cruise.path("cruiseId").asText());
+        UUID cruiseId = UUID.fromString(cruise.path("cruiseId").asText());
         assertEquals(
                 Boolean.FALSE,
                 jdbc.queryForObject(
@@ -304,7 +333,7 @@ class MainflowRuntimePostgresTest {
                         200);
         assertEquals("DRAFT", view.path("planStatus").asText());
         assertEquals("NOT_READY", view.path("readyStatus").asText());
-        for (String endpoint : java.util.List.of("readiness", "sale-readiness")) {
+        for (String endpoint : List.of("readiness", "sale-readiness")) {
             var readiness =
                     response(
                             mvc.perform(
@@ -316,7 +345,7 @@ class MainflowRuntimePostgresTest {
                         readiness.path("itineraryConfigured").asBoolean(),
                         "Linked DRAFT itinerary exists before Plan approval");
             var approvalDetail =
-                    java.util.stream.StreamSupport.stream(
+                    StreamSupport.stream(
                                     readiness.path("details").spliterator(), false)
                             .filter(d -> "PLAN_APPROVAL_REQUIRED".equals(d.path("code").asText()))
                             .findFirst()
@@ -351,32 +380,32 @@ class MainflowRuntimePostgresTest {
                                 .content("{\"expectedRevision\":0}"))
                 .andExpect(status().isUnprocessableEntity())
                 .andExpect(
-                        org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath(
+                        MockMvcResultMatchers.jsonPath(
                                         "$.code")
                                 .value("PLAN_INCOMPLETE"));
         // Configure only CRM inputs. No OPS staffing, preparation, Ready or bookings exist.
-        var ship = new com.casms.ship.entity.Ship();
-        ship.setShipCode("V4-" + java.util.UUID.randomUUID().toString().substring(0, 8));
+        var ship = new Ship();
+        ship.setShipCode("V4-" + UUID.randomUUID().toString().substring(0, 8));
         ship.setShipName("Isolated mainflow ship");
-        ship.setStatus(com.casms.ship.enums.ShipStatus.READY);
+        ship.setStatus(ShipStatus.READY);
         ship.setTotalCapacity(100);
         ship.setTotalDecks(1);
         ship = ships.save(ship);
         jdbc.update(
                 "UPDATE \"Cruise\" SET ship_id=? WHERE cruise_id=?", ship.getShipId(), cruiseId);
         // Existing ship configuration is reused by Plan pricing checks and later preparation.
-        var deck = new com.casms.ship.entity.Deck();
+        var deck = new Deck();
         deck.setShip(ship);
         deck.setDeckNumber(1);
         deck.setDeckName("Fixture deck");
         deck = decks.save(deck);
-        var cabin = new com.casms.ship.entity.Cabin();
+        var cabin = new Cabin();
         cabin.setShip(ship);
         cabin.setDeck(deck);
         cabin.setCabinNumber("101");
-        cabin.setCabinType(com.casms.ship.enums.CabinType.INTERIOR);
+        cabin.setCabinType(CabinType.INTERIOR);
         cabin.setCapacity(2);
-        cabin.setStatus(com.casms.ship.enums.CabinStatus.AVAILABLE);
+        cabin.setStatus(CabinStatus.AVAILABLE);
         cabins.save(cabin);
         String windows =
                 """
@@ -406,19 +435,19 @@ class MainflowRuntimePostgresTest {
                                 .content(activity)),
                 200);
         cruiseRevision++;
-        var service = new com.casms.servicepackage.entity.Service();
-        service.setServiceCode("V4-" + java.util.UUID.randomUUID());
+        var service = new Service();
+        service.setServiceCode("V4-" + UUID.randomUUID());
         service.setServiceName("Isolated meal service");
         service.setServiceType("FOOD_BEVERAGE");
         service.setRequiresSchedule(true);
-        service.setStatus(com.casms.servicepackage.enums.ServiceStatus.ACTIVE);
-        service.setPrice(java.math.BigDecimal.ZERO);
+        service.setStatus(ServiceStatus.ACTIVE);
+        service.setPrice(BigDecimal.ZERO);
         service.setCurrencyCode("USD");
         service = services.save(service);
         jdbc.update(
                 "INSERT INTO \"DeckServiceAssignment\"(assignment_id,deck_id,service_id,created_at)"
                     + " VALUES(?,?,?,now())",
-                java.util.UUID.randomUUID(),
+                UUID.randomUUID(),
                 deck.getDeckId(),
                 service.getServiceId());
         String serving =
@@ -581,7 +610,7 @@ class MainflowRuntimePostgresTest {
                         200);
         assertEquals("DRAFT", returnedPrice.path("status").asText());
         var restoredPolicy = mapper.readTree(policy);
-        ((com.fasterxml.jackson.databind.node.ObjectNode) restoredPolicy)
+        ((ObjectNode) restoredPolicy)
                 .put("expectedRevision", returnedPrice.path("revision").asLong());
         response(
                 mvc.perform(
@@ -593,7 +622,7 @@ class MainflowRuntimePostgresTest {
                                 .contentType("application/json")
                                 .content(mapper.writeValueAsString(restoredPolicy))),
                 200);
-        java.util.UUID opsId = java.util.UUID.fromString(returned.path("reviewedBy").asText());
+        UUID opsId = UUID.fromString(returned.path("reviewedBy").asText());
         submitted =
                 response(
                         mvc.perform(
@@ -619,7 +648,7 @@ class MainflowRuntimePostgresTest {
                                 .content("{\"expectedRevision\":" + planRevision + "}"))
                 .andExpect(status().isUnprocessableEntity())
                 .andExpect(
-                        org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath(
+                        MockMvcResultMatchers.jsonPath(
                                         "$.code")
                                 .value("PLAN_APPROVAL_CHECK_FAILED"));
         assertEquals(
@@ -694,7 +723,7 @@ class MainflowRuntimePostgresTest {
                                                 + opsId
                                                 + "\",\"roleInCruise\":\"ONBOARD_STAFF\"}"))
                 .andExpect(status().isUnprocessableEntity());
-        String onboard = token(com.casms.identity.enums.Role.ONBOARD_STAFF);
+        String onboard = token(Role.ONBOARD_STAFF);
         var onboardId = jwt.extractUserId(onboard);
         response(
                 mvc.perform(
@@ -706,8 +735,8 @@ class MainflowRuntimePostgresTest {
                                                 + onboardId
                                                 + "\",\"roleInCruise\":\"ONBOARD_STAFF\"}")),
                 200);
-        String shipToken = token(com.casms.identity.enums.Role.SHIP_MANAGER),
-                opsB = token(com.casms.identity.enums.Role.OPERATIONS_MANAGER);
+        String shipToken = token(Role.SHIP_MANAGER),
+                opsB = token(Role.OPERATIONS_MANAGER);
         // GET cannot create/reset sections or append an event.
         Integer eventsBefore =
                 jdbc.queryForObject(
@@ -726,7 +755,7 @@ class MainflowRuntimePostgresTest {
                         Integer.class,
                         cruiseId));
         for (String section :
-                java.util.List.of(
+                List.of(
                         "TECHNICAL_NAUTICAL",
                         "HOTEL_CABIN",
                         "FOOD_BEVERAGE",
@@ -885,10 +914,10 @@ class MainflowRuntimePostgresTest {
                                                     + ",\"saleScope\":\"CABIN_ONLY\",\"fingerprint\":\""
                                                     + sale.path("fingerprint").asText()
                                                     + "\",\"eventIdentity\":\""
-                                                    + java.util.UUID.randomUUID()
+                                                    + UUID.randomUUID()
                                                     + "\"}")),
                     200);
-            String passenger = token(com.casms.identity.enums.Role.PASSENGER);
+            String passenger = token(Role.PASSENGER);
             var sellability =
                     response(
                             mvc.perform(
@@ -918,9 +947,9 @@ class MainflowRuntimePostgresTest {
                             201);
             assertEquals("USD", quote.path("currency").asText());
             assertTrue(
-                    java.time.Instant.parse(quote.path("expiresAt").asText())
-                            .isAfter(java.time.Instant.now()));
-            String other = token(com.casms.identity.enums.Role.PASSENGER);
+                    Instant.parse(quote.path("expiresAt").asText())
+                            .isAfter(Instant.now()));
+            String other = token(Role.PASSENGER);
             mvc.perform(
                             get("/booking/quotes/{id}", quote.path("quoteId").asText())
                                     .header("Authorization", "Bearer " + other))
@@ -957,7 +986,7 @@ class MainflowRuntimePostgresTest {
                             post("/booking")
                                     .header(
                                             "Idempotency-Key",
-                                            java.util.UUID.randomUUID().toString())
+                                            UUID.randomUUID().toString())
                                     .contentType("application/json")
                                     .content(guestBody))
                     .andExpect(status().isForbidden());
@@ -966,11 +995,11 @@ class MainflowRuntimePostgresTest {
                                     .header("Authorization", "Bearer " + other)
                                     .header(
                                             "Idempotency-Key",
-                                            java.util.UUID.randomUUID().toString())
+                                            UUID.randomUUID().toString())
                                     .contentType("application/json")
                                     .content(guestBody))
                     .andExpect(status().isForbidden());
-            String intent = java.util.UUID.randomUUID().toString();
+            String intent = UUID.randomUUID().toString();
             var booking =
                     response(
                             mvc.perform(
@@ -1013,8 +1042,8 @@ class MainflowRuntimePostgresTest {
                                             .header("Authorization", "Bearer " + passenger)),
                             200);
             assertEquals(booking.path("bookingId"), readBooking.path("bookingId"));
-            String finance = token(com.casms.identity.enums.Role.FINANCE_OFFICER),
-                    paymentIntent = java.util.UUID.randomUUID().toString();
+            String finance = token(Role.FINANCE_OFFICER),
+                    paymentIntent = UUID.randomUUID().toString();
             String paymentBody =
                     "{\"bookingId\":\""
                             + booking.path("bookingId").asText()
@@ -1058,8 +1087,8 @@ class MainflowRuntimePostgresTest {
                             201);
             jdbc.update(
                     "UPDATE \"BookingQuote\" SET expires_at=? WHERE quote_id=?",
-                    java.sql.Timestamp.from(java.time.Instant.now().minusSeconds(1)),
-                    java.util.UUID.fromString(expiryQuote.path("quoteId").asText()));
+                    Timestamp.from(Instant.now().minusSeconds(1)),
+                    UUID.fromString(expiryQuote.path("quoteId").asText()));
             String expiredRequest =
                     bookingBody.replace(
                             quote.path("quoteId").asText(), expiryQuote.path("quoteId").asText());
@@ -1068,12 +1097,12 @@ class MainflowRuntimePostgresTest {
                                     .header("Authorization", "Bearer " + passenger)
                                     .header(
                                             "Idempotency-Key",
-                                            java.util.UUID.randomUUID().toString())
+                                            UUID.randomUUID().toString())
                                     .contentType("application/json")
                                     .content(expiredRequest))
                     .andExpect(status().isConflict())
                     .andExpect(
-                            org.springframework.test.web.servlet.result.MockMvcResultMatchers
+                            MockMvcResultMatchers
                                     .jsonPath("$.code")
                                     .value("QUOTE_EXPIRED"));
             assertEquals(
@@ -1084,9 +1113,9 @@ class MainflowRuntimePostgresTest {
                             cruiseId));
             proof.put("expiredQuoteRejectedWithoutBooking", true);
             var guestRequest =
-                    (com.fasterxml.jackson.databind.node.ObjectNode) mapper.readTree(guestBody);
+                    (ObjectNode) mapper.readTree(guestBody);
             guestRequest.put("quoteGuestToken", guestQuote.path("guestToken").asText());
-            String guestIntent = java.util.UUID.randomUUID().toString();
+            String guestIntent = UUID.randomUUID().toString();
             var guestResult =
                     mvc.perform(
                                     post("/booking")
@@ -1148,7 +1177,7 @@ class MainflowRuntimePostgresTest {
         assertFalse(saleCabin.path("ready").asBoolean());
         assertTrue(
                 saleCabin.path("blockers").toString().contains("PRICING_POLICY_APPROVAL_REQUIRED"));
-        String passenger = token(com.casms.identity.enums.Role.PASSENGER);
+        String passenger = token(Role.PASSENGER);
         var sellability =
                 response(
                         mvc.perform(
@@ -1163,7 +1192,7 @@ class MainflowRuntimePostgresTest {
                                         .param("cruiseId", cruiseId.toString())
                                         .header("Authorization", "Bearer " + passenger))
                         .andExpect(
-                                org.springframework.test.web.servlet.result.MockMvcResultMatchers
+                                MockMvcResultMatchers
                                         .jsonPath("$.code")
                                         .value("PRICING_POLICY_APPROVAL_REQUIRED")),
                 409);
@@ -1180,7 +1209,7 @@ class MainflowRuntimePostgresTest {
                                         .contentType("application/json")
                                         .content(quote))
                         .andExpect(
-                                org.springframework.test.web.servlet.result.MockMvcResultMatchers
+                                MockMvcResultMatchers
                                         .jsonPath("$.code")
                                         .value("PRICING_POLICY_APPROVAL_REQUIRED")),
                 409);
@@ -1191,7 +1220,7 @@ class MainflowRuntimePostgresTest {
                         + " QA passenger\",\"cabinId\":\""
                         + cabin.getCabinId()
                         + "\"}]}";
-        String bookingIntent = java.util.UUID.randomUUID().toString();
+        String bookingIntent = UUID.randomUUID().toString();
         for (int attempt = 0; attempt < 2; attempt++)
             response(
                     mvc.perform(
@@ -1254,7 +1283,7 @@ class MainflowRuntimePostgresTest {
                                         .param("cruiseId", cruiseId.toString())
                                         .header("Authorization", "Bearer " + passenger))
                         .andExpect(
-                                org.springframework.test.web.servlet.result.MockMvcResultMatchers
+                                MockMvcResultMatchers
                                         .jsonPath("$.code")
                                         .value("READY_CONFIRMATION_REQUIRED")),
                 422);
@@ -1290,7 +1319,7 @@ class MainflowRuntimePostgresTest {
 
     @Test
     void customCopiesAreIndependentAndFixedRejectsStructuralWrites() throws Exception {
-        String crm = token(com.casms.identity.enums.Role.CRUISE_MANAGER);
+        String crm = token(Role.CRUISE_MANAGER);
         var source = finalizedSource(crm);
         Long sourceRevision = source.getRevision();
         String body =
@@ -1306,7 +1335,7 @@ class MainflowRuntimePostgresTest {
                                         .header("Authorization", "Bearer " + crm)
                                         .header(
                                                 "Idempotency-Key",
-                                                java.util.UUID.randomUUID().toString())
+                                                UUID.randomUUID().toString())
                                         .contentType("application/json")
                                         .content(body)),
                         201);
@@ -1317,12 +1346,12 @@ class MainflowRuntimePostgresTest {
                                         .header("Authorization", "Bearer " + crm)
                                         .header(
                                                 "Idempotency-Key",
-                                                java.util.UUID.randomUUID().toString())
+                                                UUID.randomUUID().toString())
                                         .contentType("application/json")
                                         .content(body)),
                         201);
-        java.util.UUID aid = java.util.UUID.fromString(a.path("cruiseId").asText()),
-                bid = java.util.UUID.fromString(b.path("cruiseId").asText());
+        UUID aid = UUID.fromString(a.path("cruiseId").asText()),
+                bid = UUID.fromString(b.path("cruiseId").asText());
         var context =
                 response(
                         mvc.perform(
@@ -1333,31 +1362,31 @@ class MainflowRuntimePostgresTest {
         assertTrue(context.path("editablePlan").asBoolean());
         assertEquals(a.path("revision").asLong(), context.path("cruiseRevision").asLong());
         assertFalse(context.has("passengerList"));
-        String ops = token(com.casms.identity.enums.Role.OPERATIONS_MANAGER);
+        String ops = token(Role.OPERATIONS_MANAGER);
         mvc.perform(
                         get("/cruise-plans/{id}/ship-assignment-context", aid)
                                 .header("Authorization", "Bearer " + ops))
                 .andExpect(status().isForbidden());
-        var ship = new com.casms.ship.entity.Ship();
-        ship.setShipCode("V4-" + java.util.UUID.randomUUID().toString().substring(0, 8));
+        var ship = new Ship();
+        ship.setShipCode("V4-" + UUID.randomUUID().toString().substring(0, 8));
         ship.setShipName("Assignment fixture ship");
-        ship.setStatus(com.casms.ship.enums.ShipStatus.READY);
+        ship.setStatus(ShipStatus.READY);
         CruiseShipFixtures.setClassificationExpiry(ship);
         ship.setTotalCapacity(2);
         ship.setTotalDecks(1);
         ship = ships.save(ship);
-        var deck = new com.casms.ship.entity.Deck();
+        var deck = new Deck();
         deck.setShip(ship);
         deck.setDeckNumber(1);
         deck.setDeckName("Assignment deck");
         deck = decks.save(deck);
-        var cabin = new com.casms.ship.entity.Cabin();
+        var cabin = new Cabin();
         cabin.setShip(ship);
         cabin.setDeck(deck);
         cabin.setCabinNumber("101");
-        cabin.setCabinType(com.casms.ship.enums.CabinType.INTERIOR);
+        cabin.setCabinType(CabinType.INTERIOR);
         cabin.setCapacity(2);
-        cabin.setStatus(com.casms.ship.enums.CabinStatus.AVAILABLE);
+        cabin.setStatus(CabinStatus.AVAILABLE);
         cabins.save(cabin);
         mvc.perform(
                         post("/cruise/{id}/assign-ship", aid)
@@ -1432,7 +1461,7 @@ class MainflowRuntimePostgresTest {
                                 .header("Authorization", "Bearer " + crm))
                 .andExpect(status().isConflict())
                 .andExpect(
-                        org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath(
+                        MockMvcResultMatchers.jsonPath(
                                         "$.code")
                                 .value("PROGRAMS_ALREADY_MATERIALIZED"));
         var afterSync =
@@ -1443,14 +1472,14 @@ class MainflowRuntimePostgresTest {
                         200);
         assertEquals(15, afterSync.get(0).path("capacity").asInt());
         assertEquals("Scoped custom activity", afterSync.get(0).path("name").asText());
-        var foreignShip = new com.casms.ship.entity.Ship();
-        foreignShip.setShipCode("V4-" + java.util.UUID.randomUUID().toString().substring(0, 8));
+        var foreignShip = new Ship();
+        foreignShip.setShipCode("V4-" + UUID.randomUUID().toString().substring(0, 8));
         foreignShip.setShipName("Foreign venue fixture");
-        foreignShip.setStatus(com.casms.ship.enums.ShipStatus.READY);
+        foreignShip.setStatus(ShipStatus.READY);
         foreignShip.setTotalCapacity(2);
         foreignShip.setTotalDecks(1);
         foreignShip = ships.save(foreignShip);
-        var foreignDeck = new com.casms.ship.entity.Deck();
+        var foreignDeck = new Deck();
         foreignDeck.setShip(foreignShip);
         foreignDeck.setDeckNumber(1);
         foreignDeck.setDeckName("Foreign deck");
@@ -1486,11 +1515,11 @@ class MainflowRuntimePostgresTest {
                                 .content(invalidVenue))
                 .andExpect(status().isUnprocessableEntity())
                 .andExpect(
-                        org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath(
+                        MockMvcResultMatchers.jsonPath(
                                         "$.code")
                                 .value("ACTIVITY_VENUE_MISMATCH"))
                 .andExpect(
-                        org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath(
+                        MockMvcResultMatchers.jsonPath(
                                         "$.details.fieldPath")
                                 .value("deckId"));
         mvc.perform(
@@ -1620,7 +1649,7 @@ class MainflowRuntimePostgresTest {
                                 .content(componentBody))
                 .andExpect(status().isConflict())
                 .andExpect(
-                        org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath(
+                        MockMvcResultMatchers.jsonPath(
                                         "$.code")
                                 .value("PACKAGE_COMPONENT_DUPLICATE"));
         mvc.perform(
@@ -1650,11 +1679,11 @@ class MainflowRuntimePostgresTest {
         assertNotEquals(
                 jdbc.queryForObject(
                         "SELECT itinerary_id FROM \"Itinerary\" WHERE cruise_id=?",
-                        java.util.UUID.class,
+                        UUID.class,
                         aid),
                 jdbc.queryForObject(
                         "SELECT itinerary_id FROM \"Itinerary\" WHERE cruise_id=?",
-                        java.util.UUID.class,
+                        UUID.class,
                         bid));
         assertEquals(
                 sourceRevision,
@@ -1666,11 +1695,11 @@ class MainflowRuntimePostgresTest {
                                         .header("Authorization", "Bearer " + crm)
                                         .header(
                                                 "Idempotency-Key",
-                                                java.util.UUID.randomUUID().toString())
+                                                UUID.randomUUID().toString())
                                         .contentType("application/json")
                                         .content(body.replace("CUSTOM", "FIXED"))),
                         201);
-        java.util.UUID fixedId = java.util.UUID.fromString(fixed.path("cruiseId").asText());
+        UUID fixedId = UUID.fromString(fixed.path("cruiseId").asText());
         mvc.perform(
                         post("/cruise-plans/{id}/activities", fixedId)
                                 .header("Authorization", "Bearer " + crm)
@@ -1679,12 +1708,12 @@ class MainflowRuntimePostgresTest {
                                 .content(activity.replace(aid.toString(), fixedId.toString())))
                 .andExpect(status().isConflict())
                 .andExpect(
-                        org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath(
+                        MockMvcResultMatchers.jsonPath(
                                         "$.code")
                                 .value("FIXED_ITINERARY_READ_ONLY"));
         // Seed an existing inherited FIXED activity to test commercial edits without a
         // structural-create bypass.
-        java.util.UUID fixedActivityId = java.util.UUID.randomUUID();
+        UUID fixedActivityId = UUID.randomUUID();
         jdbc.update(
                 "INSERT INTO"
                     + " \"OnboardActivity\"(onboard_activity_id,activity_code,activity_name,description,start_time,end_time,location,capacity,price,currency_code,status,created_at,updated_at,cruise_id)"
@@ -1693,7 +1722,7 @@ class MainflowRuntimePostgresTest {
                     + " FROM \"OnboardActivity\" WHERE onboard_activity_id=?",
                 fixedActivityId,
                 fixedId,
-                java.util.UUID.fromString(saved.path("id").asText()));
+                UUID.fromString(saved.path("id").asText()));
         String fixedBody =
                 activity.replace(aid.toString(), fixedId.toString())
                         .replace("\"price\":0", "\"price\":500");
@@ -1725,10 +1754,10 @@ class MainflowRuntimePostgresTest {
                                 .contentType("application/json")
                                 .content(fixedBody.replace("Main deck", "Other location")))
                 .andExpect(status().isConflict());
-        for (String field : java.util.List.of("deckId", "cabinId")) {
+        for (String field : List.of("deckId", "cabinId")) {
             var changedVenue = mapper.readTree(fixedBody);
-            ((com.fasterxml.jackson.databind.node.ObjectNode) changedVenue)
-                    .put(field, java.util.UUID.randomUUID().toString());
+            ((ObjectNode) changedVenue)
+                    .put(field, UUID.randomUUID().toString());
             mvc.perform(
                             put(
                                             "/cruise-plans/{id}/activities/{activity}",
@@ -1745,15 +1774,15 @@ class MainflowRuntimePostgresTest {
                                     .content(mapper.writeValueAsString(changedVenue)))
                     .andExpect(status().isConflict())
                     .andExpect(
-                            org.springframework.test.web.servlet.result.MockMvcResultMatchers
+                            MockMvcResultMatchers
                                     .jsonPath("$.code")
                                     .value("FIXED_ITINERARY_READ_ONLY"));
         }
         var failure =
                 assertThrows(
-                        com.casms.common.exception.BusinessException.class,
+                        BusinessException.class,
                         () ->
-                                new org.springframework.transaction.support.TransactionTemplate(
+                                new TransactionTemplate(
                                                 transactions)
                                         .execute(
                                                 tx ->
@@ -1765,7 +1794,7 @@ class MainflowRuntimePostgresTest {
                                                                         .orElseThrow())));
         assertEquals("ITINERARY_ALREADY_MATERIALIZED", failure.getCode());
         // Legacy-corrupt fixture: a package linked in A must not reveal a program belonging to B.
-        var foreignActivity = java.util.UUID.randomUUID();
+        var foreignActivity = UUID.randomUUID();
         jdbc.update(
                 "INSERT INTO"
                     + " \"OnboardActivity\"(onboard_activity_id,activity_code,activity_name,description,start_time,end_time,location,capacity,price,currency_code,status,created_at,updated_at,cruise_id)"
@@ -1774,12 +1803,12 @@ class MainflowRuntimePostgresTest {
                     + " FROM \"OnboardActivity\" WHERE onboard_activity_id=?",
                 foreignActivity,
                 bid,
-                java.util.UUID.fromString(saved.path("id").asText()));
+                UUID.fromString(saved.path("id").asText()));
         jdbc.update(
                 "INSERT INTO"
                     + " \"TourPackageActivity\"(tour_package_id,onboard_activity_id,benefit_type)"
                     + " VALUES(?,?,'INCLUDED')",
-                java.util.UUID.fromString(packageId),
+                UUID.fromString(packageId),
                 foreignActivity);
         mvc.perform(
                         get("/cruise-plans/{id}/packages/{package}/components", aid, packageId)
@@ -1791,9 +1820,9 @@ class MainflowRuntimePostgresTest {
     void withdrawalRejectionAndDualRoleMakerCheckerKeepAccurateAudit() throws Exception {
         String maker =
                 token(
-                        com.casms.identity.enums.Role.CRUISE_MANAGER,
-                        com.casms.identity.enums.Role.OPERATIONS_MANAGER);
-        String reviewer = token(com.casms.identity.enums.Role.OPERATIONS_MANAGER);
+                        Role.CRUISE_MANAGER,
+                        Role.OPERATIONS_MANAGER);
+        String reviewer = token(Role.OPERATIONS_MANAGER);
         var source = finalizedSource(maker);
         String body =
                 "{\"expectedPassengers\":1,\"cruiseName\":\"Review audit fixture\",\"sourceVersionId\":\""
@@ -1808,17 +1837,17 @@ class MainflowRuntimePostgresTest {
                                         .header("Authorization", "Bearer " + maker)
                                         .header(
                                                 "Idempotency-Key",
-                                                java.util.UUID.randomUUID().toString())
+                                                UUID.randomUUID().toString())
                                         .contentType("application/json")
                                         .content(body)),
                         201);
-        var id = java.util.UUID.fromString(cruise.path("cruiseId").asText());
+        var id = UUID.fromString(cruise.path("cruiseId").asText());
         // Independent test fixture; ship assignment itself is exercised through its real API in the
         // G2 test.
-        var ship = new com.casms.ship.entity.Ship();
-        ship.setShipCode("V4-" + java.util.UUID.randomUUID().toString().substring(0, 8));
+        var ship = new Ship();
+        ship.setShipCode("V4-" + UUID.randomUUID().toString().substring(0, 8));
         ship.setShipName("Review fixture ship");
-        ship.setStatus(com.casms.ship.enums.ShipStatus.READY);
+        ship.setStatus(ShipStatus.READY);
         ship.setTotalCapacity(2);
         ship.setTotalDecks(1);
         ship = ships.save(ship);
@@ -1859,7 +1888,7 @@ class MainflowRuntimePostgresTest {
                                         .content("{\"expectedRevision\":0}")),
                         200);
         long submittedRevision = submitted.path("revision").asLong();
-        for (String decision : java.util.List.of("approve", "reject", "request-revision")) {
+        for (String decision : List.of("approve", "reject", "request-revision")) {
             mvc.perform(
                             post("/cruise-plans/{id}/" + decision, id)
                                     .header("Authorization", "Bearer " + maker)
@@ -1870,7 +1899,7 @@ class MainflowRuntimePostgresTest {
                                                     + ",\"reason\":\"Self review forbidden\"}"))
                     .andExpect(status().isForbidden())
                     .andExpect(
-                            org.springframework.test.web.servlet.result.MockMvcResultMatchers
+                            MockMvcResultMatchers
                                     .jsonPath("$.code")
                                     .value("SELF_APPROVAL_FORBIDDEN"));
         }
@@ -1908,26 +1937,26 @@ class MainflowRuntimePostgresTest {
                                                 + submitted.path("revision").asLong()
                                                 + "}"))
                 .andExpect(status().isUnprocessableEntity());
-        String reviewerB = token(com.casms.identity.enums.Role.OPERATIONS_MANAGER);
+        String reviewerB = token(Role.OPERATIONS_MANAGER);
         String decisionBody =
                 "{\"expectedRevision\":"
                         + submitted.path("revision").asLong()
                         + ",\"reason\":\"Review fixture rejection\"}";
-        var ready = new java.util.concurrent.CountDownLatch(2);
-        var start = new java.util.concurrent.CountDownLatch(1);
-        var pool = java.util.concurrent.Executors.newFixedThreadPool(2);
-        com.fasterxml.jackson.databind.JsonNode rejected;
+        var ready = new CountDownLatch(2);
+        var start = new CountDownLatch(1);
+        var pool = Executors.newFixedThreadPool(2);
+        JsonNode rejected;
         try {
-            java.util.List<
-                            java.util.concurrent.Future<
-                                    org.springframework.test.web.servlet.MvcResult>>
-                    decisions = new java.util.ArrayList<>();
-            for (String actor : java.util.List.of(reviewer, reviewerB))
+            List<
+                            Future<
+                                    MvcResult>>
+                    decisions = new ArrayList<>();
+            for (String actor : List.of(reviewer, reviewerB))
                 decisions.add(
                         pool.submit(
                                 () -> {
                                     ready.countDown();
-                                    if (!start.await(10, java.util.concurrent.TimeUnit.SECONDS))
+                                    if (!start.await(10, TimeUnit.SECONDS))
                                         throw new IllegalStateException("Review barrier timed out");
                                     return mvc.perform(
                                                     post("/cruise-plans/{id}/reject", id)
@@ -1938,13 +1967,13 @@ class MainflowRuntimePostgresTest {
                                                             .content(decisionBody))
                                             .andReturn();
                                 }));
-            assertTrue(ready.await(5, java.util.concurrent.TimeUnit.SECONDS));
+            assertTrue(ready.await(5, TimeUnit.SECONDS));
             start.countDown();
-            var results = new java.util.ArrayList<org.springframework.test.web.servlet.MvcResult>();
+            var results = new ArrayList<MvcResult>();
             for (var decision : decisions)
-                results.add(decision.get(30, java.util.concurrent.TimeUnit.SECONDS));
+                results.add(decision.get(30, TimeUnit.SECONDS));
             assertEquals(
-                    java.util.List.of(200, 409),
+                    List.of(200, 409),
                     results.stream().map(r -> r.getResponse().getStatus()).sorted().toList());
             for (var result : results) recordHttpResult(result);
             var successful =
@@ -2015,8 +2044,8 @@ class MainflowRuntimePostgresTest {
 
     @Test
     void scopedExcursionCommercialPatchPreservesFixedSourceFields() throws Exception {
-        String crm = token(com.casms.identity.enums.Role.CRUISE_MANAGER),
-                ops = token(com.casms.identity.enums.Role.OPERATIONS_MANAGER);
+        String crm = token(Role.CRUISE_MANAGER),
+                ops = token(Role.OPERATIONS_MANAGER);
         var source = finalizedSource(crm);
         String body =
                 "{\"expectedPassengers\":1,\"cruiseName\":\"Commercial tour fixture\",\"sourceVersionId\":\""
@@ -2031,7 +2060,7 @@ class MainflowRuntimePostgresTest {
                                         .header("Authorization", "Bearer " + crm)
                                         .header(
                                                 "Idempotency-Key",
-                                                java.util.UUID.randomUUID().toString())
+                                                UUID.randomUUID().toString())
                                         .contentType("application/json")
                                         .content(body)),
                         201);
@@ -2042,30 +2071,30 @@ class MainflowRuntimePostgresTest {
                                         .header("Authorization", "Bearer " + crm)
                                         .header(
                                                 "Idempotency-Key",
-                                                java.util.UUID.randomUUID().toString())
+                                                UUID.randomUUID().toString())
                                         .contentType("application/json")
                                         .content(body.replace("CUSTOM", "FIXED"))),
                         201);
-        var aid = java.util.UUID.fromString(a.path("cruiseId").asText());
-        var bid = java.util.UUID.fromString(b.path("cruiseId").asText());
+        var aid = UUID.fromString(a.path("cruiseId").asText());
+        var bid = UUID.fromString(b.path("cruiseId").asText());
         var stopA =
                 jdbc.queryForObject(
                         "SELECT s.cruise_stop_id FROM \"CruiseStop\" s JOIN \"Itinerary\" i"
                             + " USING(itinerary_id) WHERE i.cruise_id=?",
-                        java.util.UUID.class,
+                        UUID.class,
                         aid);
         var stopB =
                 jdbc.queryForObject(
                         "SELECT s.cruise_stop_id FROM \"CruiseStop\" s JOIN \"Itinerary\" i"
                             + " USING(itinerary_id) WHERE i.cruise_id=?",
-                        java.util.UUID.class,
+                        UUID.class,
                         bid);
-        var supplier = new com.casms.activity.entity.Supplier();
+        var supplier = new Supplier();
         supplier.setSupplierName("Isolated tour provider");
         supplier.setContactName("QA fixture contact");
-        supplier.setStatus(com.casms.activity.enums.SupplierStatus.ACTIVE);
+        supplier.setStatus(SupplierStatus.ACTIVE);
         supplier.setVerificationStatus(
-                com.casms.activity.enums.SupplierVerificationStatus.VERIFIED);
+                SupplierVerificationStatus.VERIFIED);
         supplier = suppliers.save(supplier);
         String tour =
                 "{\"cruiseStopId\":\""
@@ -2084,7 +2113,7 @@ class MainflowRuntimePostgresTest {
                                         .contentType("application/json")
                                         .content(tour)),
                         200);
-        var fixedTour = java.util.UUID.randomUUID();
+        var fixedTour = UUID.randomUUID();
         jdbc.update(
                 "INSERT INTO"
                     + " \"ShoreExcursion\"(shore_excursion_id,cruise_stop_id,supplier_id,excursion_code,excursion_name,start_time,planned_return_time,meeting_point,minimum_participants,maximum_capacity,price,currency_code,status,is_mandatory,created_at,updated_at)"
@@ -2093,7 +2122,7 @@ class MainflowRuntimePostgresTest {
                     + " FROM \"ShoreExcursion\" WHERE shore_excursion_id=?",
                 fixedTour,
                 stopB,
-                java.util.UUID.fromString(original.path("shoreExcursionId").asText()));
+                UUID.fromString(original.path("shoreExcursionId").asText()));
         String commercial = "{\"maximumCapacity\":11,\"price\":0,\"currencyCode\":\"USD\"}";
         var changed =
                 response(
@@ -2154,8 +2183,8 @@ class MainflowRuntimePostgresTest {
 
     @Test
     void crmEditsAndRemovesScopedTourAndServingWindowWithRevisionAndRoleChecks() throws Exception {
-        String crm = token(com.casms.identity.enums.Role.CRUISE_MANAGER),
-                ops = token(com.casms.identity.enums.Role.OPERATIONS_MANAGER);
+        String crm = token(Role.CRUISE_MANAGER),
+                ops = token(Role.OPERATIONS_MANAGER);
         var source = finalizedSource(crm);
         String body =
                 "{\"expectedPassengers\":1,\"cruiseName\":\"Scoped CRUD signoff\",\"sourceVersionId\":\""
@@ -2170,24 +2199,24 @@ class MainflowRuntimePostgresTest {
                                         .header("Authorization", "Bearer " + crm)
                                         .header(
                                                 "Idempotency-Key",
-                                                java.util.UUID.randomUUID().toString())
+                                                UUID.randomUUID().toString())
                                         .contentType("application/json")
                                         .content(body)),
                         201);
-        var id = java.util.UUID.fromString(cruise.path("cruiseId").asText());
+        var id = UUID.fromString(cruise.path("cruiseId").asText());
         long revision = cruise.path("revision").asLong();
         var stop =
                 jdbc.queryForObject(
                         "SELECT s.cruise_stop_id FROM \"CruiseStop\" s JOIN \"Itinerary\" i"
                             + " USING(itinerary_id) WHERE i.cruise_id=?",
-                        java.util.UUID.class,
+                        UUID.class,
                         id);
-        var supplier = new com.casms.activity.entity.Supplier();
+        var supplier = new Supplier();
         supplier.setSupplierName("Signoff provider");
         supplier.setContactName("QA");
-        supplier.setStatus(com.casms.activity.enums.SupplierStatus.ACTIVE);
+        supplier.setStatus(SupplierStatus.ACTIVE);
         supplier.setVerificationStatus(
-                com.casms.activity.enums.SupplierVerificationStatus.VERIFIED);
+                SupplierVerificationStatus.VERIFIED);
         supplier = suppliers.save(supplier);
         String tour =
                 "{\"cruiseStopId\":\""
@@ -2242,13 +2271,13 @@ class MainflowRuntimePostgresTest {
                 jdbc.queryForObject(
                         "SELECT count(*) FROM \"ShoreExcursion\" WHERE shore_excursion_id=?",
                         Integer.class,
-                        java.util.UUID.fromString(tourId)));
-        var service = new com.casms.servicepackage.entity.Service();
-        service.setServiceCode("SIGN-" + java.util.UUID.randomUUID());
+                        UUID.fromString(tourId)));
+        var service = new Service();
+        service.setServiceCode("SIGN-" + UUID.randomUUID());
         service.setServiceName("Signoff scheduled service");
         service.setServiceType("DINING");
-        service.setStatus(com.casms.servicepackage.enums.ServiceStatus.ACTIVE);
-        service.setPrice(java.math.BigDecimal.ZERO);
+        service.setStatus(ServiceStatus.ACTIVE);
+        service.setPrice(BigDecimal.ZERO);
         service.setCurrencyCode("USD");
         service.setRequiresSchedule(true);
         service = services.save(service);
@@ -2303,7 +2332,7 @@ class MainflowRuntimePostgresTest {
                 jdbc.queryForObject(
                         "SELECT count(*) FROM \"ServiceSchedule\" WHERE service_schedule_id=?",
                         Integer.class,
-                        java.util.UUID.fromString(wid)));
+                        UUID.fromString(wid)));
     }
 
     private TripScheduleVersion finalizedSource(String crm) throws Exception {
@@ -2316,10 +2345,10 @@ class MainflowRuntimePostgresTest {
         String
                 maker =
                         token(
-                                com.casms.identity.enums.Role.CRUISE_MANAGER,
-                                com.casms.identity.enums.Role.OPERATIONS_MANAGER),
-                ops = token(com.casms.identity.enums.Role.OPERATIONS_MANAGER),
-                crm = token(com.casms.identity.enums.Role.CRUISE_MANAGER);
+                                Role.CRUISE_MANAGER,
+                                Role.OPERATIONS_MANAGER),
+                ops = token(Role.OPERATIONS_MANAGER),
+                crm = token(Role.CRUISE_MANAGER);
         var source = finalizedSource(maker);
         String body =
                 "{\"expectedPassengers\":1,\"cruiseName\":\"Pricing review fixture\",\"sourceVersionId\":\""
@@ -2334,7 +2363,7 @@ class MainflowRuntimePostgresTest {
                                         .header("Authorization", "Bearer " + maker)
                                         .header(
                                                 "Idempotency-Key",
-                                                java.util.UUID.randomUUID().toString())
+                                                UUID.randomUUID().toString())
                                         .contentType("application/json")
                                         .content(body)),
                         201);
@@ -2349,7 +2378,7 @@ class MainflowRuntimePostgresTest {
                                 .contentType("application/json")
                                 .content(input.toString()))
                 .andExpect(status().isForbidden());
-        var bad = ((com.fasterxml.jackson.databind.node.ObjectNode) input).deepCopy();
+        var bad = ((ObjectNode) input).deepCopy();
         bad.put("currency", "VND");
         mvc.perform(
                         put("/cruise/{id}/pricing-policy", id)
@@ -2358,7 +2387,7 @@ class MainflowRuntimePostgresTest {
                                 .content(bad.toString()))
                 .andExpect(status().isUnprocessableEntity())
                 .andExpect(
-                        org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath(
+                        MockMvcResultMatchers.jsonPath(
                                         "$.code")
                                 .value("CURRENCY_USD_REQUIRED"));
         var draft =
@@ -2407,7 +2436,7 @@ class MainflowRuntimePostgresTest {
                         200);
         assertEquals("RETURNED", returned.path("status").asText());
         assertEquals("Clarify cancellation terms", returned.path("decisionReason").asText());
-        ((com.fasterxml.jackson.databind.node.ObjectNode) input).put("expectedRevision", 3);
+        ((ObjectNode) input).put("expectedRevision", 3);
         var successor =
                 response(
                         mvc.perform(
@@ -2440,7 +2469,7 @@ class MainflowRuntimePostgresTest {
                 approvedHash = approved.path("snapshotHash").asText();
         long currentRevision = 6;
         for (String field :
-                java.util.List.of(
+                List.of(
                         "interiorBaseFare",
                         "oceanViewBaseFare",
                         "balconyBaseFare",
@@ -2451,7 +2480,7 @@ class MainflowRuntimePostgresTest {
                         "finalPaymentDueDays",
                         "fullPaymentCutoffDays",
                         "cancellationPolicy")) {
-            var edit = ((com.fasterxml.jackson.databind.node.ObjectNode) input).deepCopy();
+            var edit = ((ObjectNode) input).deepCopy();
             edit.put("expectedRevision", currentRevision);
             if (field.equals("cancellationPolicy")) edit.put(field, "Changed terms");
             else
@@ -2478,15 +2507,15 @@ class MainflowRuntimePostgresTest {
                     200);
             currentRevision++;
             if (field.equals("cancellationPolicy")) {
-                String opsB = token(com.casms.identity.enums.Role.OPERATIONS_MANAGER);
+                String opsB = token(Role.OPERATIONS_MANAGER);
                 final long raceRevision = currentRevision;
-                var startGate = new java.util.concurrent.CountDownLatch(1);
-                var pool = java.util.concurrent.Executors.newFixedThreadPool(2);
+                var startGate = new CountDownLatch(1);
+                var pool = Executors.newFixedThreadPool(2);
                 try {
                     var futures =
-                            new java.util.ArrayList<
-                                    java.util.concurrent.Future<
-                                            org.springframework.test.web.servlet.MvcResult>>();
+                            new ArrayList<
+                                    Future<
+                                            MvcResult>>();
                     for (String reviewer : new String[] {ops, opsB})
                         futures.add(
                                 pool.submit(
@@ -2507,14 +2536,14 @@ class MainflowRuntimePostgresTest {
                                                     .andReturn();
                                         }));
                     startGate.countDown();
-                    var statuses = new java.util.ArrayList<Integer>();
+                    var statuses = new ArrayList<Integer>();
                     for (var f : futures) {
-                        var result = f.get(30, java.util.concurrent.TimeUnit.SECONDS);
+                        var result = f.get(30, TimeUnit.SECONDS);
                         recordHttpResult(result);
                         statuses.add(result.getResponse().getStatus());
                     }
-                    java.util.Collections.sort(statuses);
-                    assertEquals(java.util.List.of(200, 409), statuses);
+                    Collections.sort(statuses);
+                    assertEquals(List.of(200, 409), statuses);
                 } finally {
                     pool.shutdownNow();
                 }
@@ -2532,7 +2561,7 @@ class MainflowRuntimePostgresTest {
                 jdbc.queryForMap(
                         "SELECT status,snapshot_hash,interior_base_fare,revision FROM"
                             + " \"CruisePricingPolicy\" WHERE pricing_policy_id=?",
-                        java.util.UUID.fromString(approvedId));
+                        UUID.fromString(approvedId));
         assertEquals("APPROVED", unchanged.get("status"));
         assertEquals(approvedHash, unchanged.get("snapshot_hash"));
         assertEquals(6L, ((Number) unchanged.get("revision")).longValue());
@@ -2544,14 +2573,14 @@ class MainflowRuntimePostgresTest {
                         200);
         assertEquals(
                 11,
-                java.util.stream.StreamSupport.stream(history.spliterator(), false)
+                StreamSupport.stream(history.spliterator(), false)
                         .filter(e -> "APPROVE".equals(e.path("action").asText()))
                         .count());
     }
 
     @Test
     void inlineSourceActivityStaysUnconfiguredUntilCrmSuppliesOperationalInputs() throws Exception {
-        String crm = token(com.casms.identity.enums.Role.CRUISE_MANAGER);
+        String crm = token(Role.CRUISE_MANAGER);
         var source = finalizedSource(crm, true);
         String sourceHash = source.getContentHash();
         String body =
@@ -2567,7 +2596,7 @@ class MainflowRuntimePostgresTest {
                                         .header("Authorization", "Bearer " + crm)
                                         .header(
                                                 "Idempotency-Key",
-                                                java.util.UUID.randomUUID().toString())
+                                                UUID.randomUUID().toString())
                                         .contentType("application/json")
                                         .content(body)),
                         201);
@@ -2604,7 +2633,7 @@ class MainflowRuntimePostgresTest {
                                 .content("{\"expectedRevision\":0}"))
                 .andExpect(status().isUnprocessableEntity())
                 .andExpect(
-                        org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath(
+                        MockMvcResultMatchers.jsonPath(
                                         "$.code")
                                 .value("PLAN_INCOMPLETE"));
         var configured = mapper.createObjectNode();
@@ -2654,7 +2683,7 @@ class MainflowRuntimePostgresTest {
     @Test
     void repeatedSourceOccurrencesWithSameTitleStaySeparateAndRetryDoesNotDuplicate()
             throws Exception {
-        String crm = token(com.casms.identity.enums.Role.CRUISE_MANAGER);
+        String crm = token(Role.CRUISE_MANAGER);
         var source = finalizedSource(crm, true, true);
         String sourceHash = source.getContentHash();
         String body =
@@ -2663,7 +2692,7 @@ class MainflowRuntimePostgresTest {
                         + "\",\"expectedSourceVersionRevision\":"
                         + source.getRevision()
                         + ",\"itineraryMode\":\"CUSTOM\",\"departureDatetime\":\"2028-03-01T01:00:00Z\"}";
-        String key = java.util.UUID.randomUUID().toString();
+        String key = UUID.randomUUID().toString();
         var created =
                 response(
                         mvc.perform(
@@ -2703,7 +2732,7 @@ class MainflowRuntimePostgresTest {
                 jdbc.queryForObject(
                         "SELECT count(*) FROM \"OnboardActivity\" WHERE cruise_id=?",
                         Integer.class,
-                        java.util.UUID.fromString(id)));
+                        UUID.fromString(id)));
         assertEquals(
                 sourceHash,
                 versions.findById(source.getVersionId()).orElseThrow().getContentHash());
@@ -2717,10 +2746,10 @@ class MainflowRuntimePostgresTest {
     @Test
     void crmCoordinatorSubmitsFiveSectionsOpsReviewsAndScopeReassignmentIsAudited()
             throws Exception {
-        String crm = token(com.casms.identity.enums.Role.CRUISE_MANAGER),
-                otherCrm = token(com.casms.identity.enums.Role.CRUISE_MANAGER),
-                ops = token(com.casms.identity.enums.Role.OPERATIONS_MANAGER),
-                ship = token(com.casms.identity.enums.Role.SHIP_MANAGER);
+        String crm = token(Role.CRUISE_MANAGER),
+                otherCrm = token(Role.CRUISE_MANAGER),
+                ops = token(Role.OPERATIONS_MANAGER),
+                ship = token(Role.SHIP_MANAGER);
         var source = finalizedSource(crm);
         String body =
                 "{\"expectedPassengers\":1,\"cruiseName\":\"Coordinator scope proof\",\"sourceVersionId\":\""
@@ -2735,7 +2764,7 @@ class MainflowRuntimePostgresTest {
                                         .header("Authorization", "Bearer " + crm)
                                         .header(
                                                 "Idempotency-Key",
-                                                java.util.UUID.randomUUID().toString())
+                                                UUID.randomUUID().toString())
                                         .contentType("application/json")
                                         .content(body)),
                         201);
@@ -2841,13 +2870,13 @@ class MainflowRuntimePostgresTest {
                         "SELECT count(*) FROM \"CruisePreparationEvent\" WHERE cruise_id=? AND"
                             + " action='SUBMIT'",
                         Integer.class,
-                        java.util.UUID.fromString(id)));
+                        UUID.fromString(id)));
         assertEquals(
                 5,
                 jdbc.queryForObject(
                         "SELECT count(*) FROM \"CruisePreparationSection\" WHERE cruise_id=?",
                         Integer.class,
-                        java.util.UUID.fromString(id)));
+                        UUID.fromString(id)));
         var otherView =
                 response(
                         mvc.perform(
@@ -2947,7 +2976,7 @@ class MainflowRuntimePostgresTest {
                                         .header("Authorization", "Bearer " + crm)
                                         .header(
                                                 "Idempotency-Key",
-                                                java.util.UUID.randomUUID().toString())
+                                                UUID.randomUUID().toString())
                                         .contentType("application/json")
                                         .content(
                                                 "{\"name\":\"Independent copy"
@@ -2955,7 +2984,7 @@ class MainflowRuntimePostgresTest {
                         201);
         var v =
                 versions.findByTrip_TripIdOrderByVersionNumberAsc(
-                                java.util.UUID.fromString(trip.path("tripId").asText()))
+                                UUID.fromString(trip.path("tripId").asText()))
                         .getFirst();
         String content =
                 """
@@ -2964,7 +2993,7 @@ class MainflowRuntimePostgresTest {
                         .formatted(v.getRevision(), p.getPortId());
         if (inlineActivity) {
             var document = mapper.readTree(content);
-            ((com.fasterxml.jackson.databind.node.ArrayNode) document.path("entries"))
+            ((ArrayNode) document.path("entries"))
                     .add(
                             mapper.readTree(
                                     "{\"clientKey\":\"inline-source\",\"dayNumber\":1,\"kind\":\"ONBOARD_ACTIVITY\",\"title\":\"Inline"
@@ -2972,14 +3001,14 @@ class MainflowRuntimePostgresTest {
                                         + " activity\",\"startDayNumber\":1,\"endDayNumber\":1,\"plannedStartTime\":\"10:00:00\",\"plannedEndTime\":\"11:00:00\",\"locationText\":\"Lounge\"}"));
             if (repeated) {
                 var first =
-                        (com.fasterxml.jackson.databind.node.ObjectNode)
+                        (ObjectNode)
                                 document.path("entries").get(0);
                 first.put("clientKey", "occurrence!");
                 var second = first.deepCopy();
                 second.put("clientKey", "occurrence?");
                 second.put("plannedStartTime", "11:00:00");
                 second.put("plannedEndTime", "12:00:00");
-                ((com.fasterxml.jackson.databind.node.ArrayNode) document.path("entries"))
+                ((ArrayNode) document.path("entries"))
                         .add(second);
             }
             content = mapper.writeValueAsString(document);

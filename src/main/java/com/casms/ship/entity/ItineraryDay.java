@@ -12,6 +12,7 @@ import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.time.temporal.ChronoUnit;
 
 @Getter
 @Setter
@@ -54,7 +55,7 @@ public class ItineraryDay {
         return ItineraryDayRole.forDay(
                 dayNumber,
                 Math.toIntExact(
-                        java.time.temporal.ChronoUnit.DAYS.between(
+                        ChronoUnit.DAYS.between(
                                         itinerary.getStartDate(), itinerary.getEndDate())
                                 + 1));
     }

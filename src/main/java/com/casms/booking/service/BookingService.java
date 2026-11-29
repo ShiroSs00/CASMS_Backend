@@ -111,6 +111,17 @@ import java.time.format.DateTimeFormatter;
 import java.util.*;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import com.casms.checkin.repository.CruiseCheckinRepository;
+import com.casms.cruisepackage.service.CruisePackageCabinMappingService;
+import com.casms.cruisepackage.service.CruisePackageEntitlementService;
+import com.casms.cruisepackage.service.CruisePackagePurchaseSnapshotService;
+import com.casms.cruisepackage.service.CruisePackageService;
+import com.casms.notification.service.NotificationService;
+import com.casms.ship.service.DepartureSaleTermsService;
+import java.text.DecimalFormat;
+import java.text.DecimalFormatSymbols;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.core.context.SecurityContextHolder;
 
 @Slf4j
 @Service
@@ -145,17 +156,17 @@ public class BookingService {
     private final IdempotencyRecordRepository idempotencyRecordRepository;
     private final ObjectMapper objectMapper;
     private final BookingEmailService bookingEmailService;
-    private final com.casms.notification.service.NotificationService notificationService;
+    private final NotificationService notificationService;
 
     private final CruiseMainflowService mainflow;
-    private final org.springframework.jdbc.core.JdbcTemplate jdbcTemplate;
-    private final com.casms.cruisepackage.service.CruisePackageService cruisePackageService;
-    private final com.casms.cruisepackage.service.CruisePackageCabinMappingService cruisePackageCabinMappings;
-    private final com.casms.cruisepackage.service.CruisePackagePurchaseSnapshotService cruisePackagePurchaseSnapshotService;
-    private final com.casms.cruisepackage.service.CruisePackageEntitlementService cruisePackageEntitlementService;
-    private final com.casms.ship.service.DepartureSaleTermsService departureSaleTermsService;
+    private final JdbcTemplate jdbcTemplate;
+    private final CruisePackageService cruisePackageService;
+    private final CruisePackageCabinMappingService cruisePackageCabinMappings;
+    private final CruisePackagePurchaseSnapshotService cruisePackagePurchaseSnapshotService;
+    private final CruisePackageEntitlementService cruisePackageEntitlementService;
+    private final DepartureSaleTermsService departureSaleTermsService;
     private final FareHoldInventory fareHoldInventory;
-    private final com.casms.checkin.repository.CruiseCheckinRepository cruiseCheckinRepository;
+    private final CruiseCheckinRepository cruiseCheckinRepository;
 
     /** Tra cứu danh sách các phòng còn trống trên tàu của chuyến đi để khách hàng tự chọn. */
     @Transactional(readOnly = true)
@@ -713,11 +724,11 @@ public class BookingService {
                     && (validatedQuote.getGuestToken() == null
                             || validatedQuote.getGuestToken().isBlank()
                             || request.getQuoteGuestToken() == null
-                            || !java.security.MessageDigest.isEqual(
+                            || !MessageDigest.isEqual(
                                     request.getQuoteGuestToken()
-                                            .getBytes(java.nio.charset.StandardCharsets.UTF_8),
-                                    java.util.Objects.toString(validatedQuote.getGuestToken(), "")
-                                            .getBytes(java.nio.charset.StandardCharsets.UTF_8)))) {
+                                            .getBytes(StandardCharsets.UTF_8),
+                                    Objects.toString(validatedQuote.getGuestToken(), "")
+                                            .getBytes(StandardCharsets.UTF_8)))) {
                 throw new BusinessException(
                         HttpStatus.FORBIDDEN,
                         "QUOTE_OWNERSHIP_MISMATCH",
@@ -850,7 +861,7 @@ public class BookingService {
 
             currency =
                     (request.getCurrency() != null && !request.getCurrency().isBlank())
-                            ? request.getCurrency().strip().toUpperCase(java.util.Locale.ROOT)
+                            ? request.getCurrency().strip().toUpperCase(Locale.ROOT)
                             : initialCurrency;
 
             finalPaymentDueAt = cruise.getDepartureDatetime().minus(Duration.ofDays(terms.dueDays()));
@@ -1051,7 +1062,7 @@ public class BookingService {
     }
 
     @Transactional(readOnly = true)
-    public List<com.casms.cruisepackage.service.CruisePackageEntitlementService.EntitlementView> entitlements(
+    public List<CruisePackageEntitlementService.EntitlementView> entitlements(
             UUID bookingId, CasmsPrincipal principal) {
         validateAccess(getBooking(bookingId), principal);
         return cruisePackageEntitlementService.list(bookingId);
@@ -1802,7 +1813,7 @@ public class BookingService {
                 pRes.setPhoneNumber(p.getPhoneNumber());
                 UUID currentUserId = null;
                 var auth =
-                        org.springframework.security.core.context.SecurityContextHolder.getContext()
+                        SecurityContextHolder.getContext()
                                 .getAuthentication();
                 if (auth != null && auth.getPrincipal() instanceof CasmsPrincipal principal) {
                     currentUserId = principal.getUserId();
@@ -2219,10 +2230,10 @@ public class BookingService {
                             case DEPOSIT -> "Đặt cọc 2 đợt";
                             case STAGES -> "Thanh toán theo đợt";
                         };
-        java.text.DecimalFormatSymbols viSymbols =
-                new java.text.DecimalFormatSymbols(java.util.Locale.forLanguageTag("vi-VN"));
+        DecimalFormatSymbols viSymbols =
+                new DecimalFormatSymbols(Locale.forLanguageTag("vi-VN"));
         viSymbols.setGroupingSeparator('.');
-        java.text.DecimalFormat amountFmt = new java.text.DecimalFormat("#,##0", viSymbols);
+        DecimalFormat amountFmt = new DecimalFormat("#,##0", viSymbols);
         String agreedStr =
                 booking.getAgreedFareAmount() != null
                         ? amountFmt.format(booking.getAgreedFareAmount())
@@ -2878,7 +2889,7 @@ public class BookingService {
             try {
                 bookingId = objectMapper.readValue(record.getResponsePayload(), BookingDetailResponse.class)
                         .getBookingId();
-            } catch (com.fasterxml.jackson.core.JsonProcessingException ex) {
+            } catch (JsonProcessingException ex) {
                 throw new BusinessException(HttpStatus.CONFLICT, "RECOVERY_UNAVAILABLE",
                         "Stored booking recovery result is invalid");
             }
@@ -3075,7 +3086,7 @@ public class BookingService {
 
     private static void requireSupportedSaleCurrency(String currency) {
         if (currency != null && !currency.isBlank()
-                && !Set.of("USD", "VND").contains(currency.strip().toUpperCase(java.util.Locale.ROOT))) {
+                && !Set.of("USD", "VND").contains(currency.strip().toUpperCase(Locale.ROOT))) {
             throw new BusinessException(HttpStatus.BAD_REQUEST, "BOOKING_CURRENCY_UNSUPPORTED",
                     "Đơn đặt chỗ sử dụng VND hoặc USD theo cấu hình của tour.");
         }

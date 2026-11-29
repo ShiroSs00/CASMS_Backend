@@ -16,6 +16,10 @@ import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
 import java.util.UUID;
+import com.casms.common.exception.BusinessException;
+import java.time.Instant;
+import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.JdbcTemplate;
 
 @RestController
 @RequestMapping({"/cruise-preparation-reviews", "/api/cruise-preparation-reviews"})
@@ -23,17 +27,17 @@ import java.util.UUID;
 @RequiredArgsConstructor
 public class CruisePreparationReviewController {
     private final CruisePreparationService preparation;
-    private final org.springframework.jdbc.core.JdbcTemplate jdbc;
+    private final JdbcTemplate jdbc;
 
     public record PlanningTask(UUID cruiseId, String cruiseCode, String cruiseName, String shipName,
-            java.time.Instant departureAt, java.time.Instant returnAt, String coordinatorName) {}
+            Instant departureAt, Instant returnAt, String coordinatorName) {}
     public record PlanningTasks(List<PlanningTask> content, long totalElements, int totalPages, int page) {}
 
     @GetMapping("/planning-tasks")
     public ApiResponse<PlanningTasks> planningTasks(@RequestParam(defaultValue="0") int page,
             @RequestParam(defaultValue="20") int size, @RequestParam(defaultValue="") String keyword) {
         if(page<0||size<1||size>50||page>Integer.MAX_VALUE/size||keyword.length()>200)
-            throw new com.casms.common.exception.BusinessException(org.springframework.http.HttpStatus.BAD_REQUEST,"INVALID_PAGE","Trang hoặc từ khóa không hợp lệ.");
+            throw new BusinessException(HttpStatus.BAD_REQUEST,"INVALID_PAGE","Trang hoặc từ khóa không hợp lệ.");
         String predicate="""
                 FROM "Cruise" c JOIN "User" u ON u.user_id=c.preparation_coordinator_id
                 LEFT JOIN "Ship" s USING(ship_id)

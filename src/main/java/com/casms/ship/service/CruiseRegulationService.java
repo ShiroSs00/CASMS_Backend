@@ -32,6 +32,12 @@ import java.time.Instant;
 import java.util.*;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import com.casms.identity.enums.Role;
+import com.casms.security.principal.CasmsPrincipal;
+import com.casms.ship.dto.request.OperationalRegulationRequest;
+import com.casms.ship.dto.response.OperationalRegulationResponse;
+import com.casms.ship.enums.CruiseStatus;
+import org.springframework.security.core.context.SecurityContextHolder;
 
 @Slf4j
 @Service
@@ -47,8 +53,8 @@ public class CruiseRegulationService {
 
     private final CruiseMainflowService mainflow;
 
-    public com.casms.ship.dto.response.OperationalRegulationResponse createPrivate(UUID cruiseId,
-            com.casms.ship.dto.request.OperationalRegulationRequest request) {
+    public OperationalRegulationResponse createPrivate(UUID cruiseId,
+            OperationalRegulationRequest request) {
         var cruise = privateEditableCruise(cruiseId);
         var regulation = operationalRegulationService.createPrivateDraft(cruiseId, request);
         var relation = new CruiseRegulation(); relation.setCruise(cruise); relation.setRegulation(regulation);
@@ -57,7 +63,7 @@ public class CruiseRegulationService {
         return operationalRegulationService.toResponse(regulation);
     }
 
-    public record PrivateWorkspace(List<com.casms.ship.dto.response.OperationalRegulationResponse> regulations,
+    public record PrivateWorkspace(List<OperationalRegulationResponse> regulations,
             boolean canCreate, boolean canActivate, boolean canRemove, String blockedReason) {}
 
     @Transactional(readOnly = true)
@@ -65,18 +71,18 @@ public class CruiseRegulationService {
         var cruise = cruiseRepository.findById(cruiseId).orElseThrow(() -> new EntityNotFoundException("Cruise not found: " + cruiseId));
         var actor = currentActor();
         boolean scope = privateScope(cruise, actor);
-        boolean editable = scope && cruise.getStatus() == com.casms.ship.enums.CruiseStatus.DRAFT && mainflow.isEditable(cruiseId);
+        boolean editable = scope && cruise.getStatus() == CruiseStatus.DRAFT && mainflow.isEditable(cruiseId);
         var records = cruiseRegulationRepository.findByCruise_CruiseId(cruiseId).stream()
                 .map(CruiseRegulation::getRegulation).filter(r -> cruiseId.equals(r.getOwningCruiseId()))
                 .map(operationalRegulationService::toResponse).toList();
         return new PrivateWorkspace(records, editable,
-                editable && actor.hasRole(com.casms.identity.enums.Role.OPERATIONS_MANAGER) && actor.hasAuthority("REGULATION_ACTIVATE"),
+                editable && actor.hasRole(Role.OPERATIONS_MANAGER) && actor.hasAuthority("REGULATION_ACTIVATE"),
                 editable && actor.hasAuthority("CRUISE_REGULATION_REMOVE"),
                 editable ? null : !scope ? "Chỉ người phụ trách chuyến hoặc Quản lý vận hành được sửa quy định riêng."
                         : "Hồ sơ hoặc trạng thái chuyến đang khóa việc chỉnh sửa quy định.");
     }
 
-    public com.casms.ship.dto.response.OperationalRegulationResponse activatePrivate(UUID cruiseId, UUID regulationId, Long expectedRevision) {
+    public OperationalRegulationResponse activatePrivate(UUID cruiseId, UUID regulationId, Long expectedRevision) {
         privateEditableCruise(cruiseId);
         var regulation = privateRecord(cruiseId, regulationId);
         if (!Objects.equals(regulation.getRevision(), expectedRevision))
@@ -93,8 +99,8 @@ public class CruiseRegulationService {
         return operationalRegulationService.toResponse(regulation);
     }
 
-    public com.casms.ship.dto.response.OperationalRegulationResponse updatePrivate(UUID cruiseId, UUID regulationId, Long expectedRevision,
-            com.casms.ship.dto.request.OperationalRegulationRequest request) {
+    public OperationalRegulationResponse updatePrivate(UUID cruiseId, UUID regulationId, Long expectedRevision,
+            OperationalRegulationRequest request) {
         privateEditableCruise(cruiseId);
         var regulation = privateRecord(cruiseId, regulationId);
         if (!Objects.equals(regulation.getRevision(), expectedRevision))
@@ -129,17 +135,17 @@ public class CruiseRegulationService {
         return regulation;
     }
 
-    private com.casms.security.principal.CasmsPrincipal currentActor() {
-        var auth = org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
-        if (auth == null || !(auth.getPrincipal() instanceof com.casms.security.principal.CasmsPrincipal actor))
+    private CasmsPrincipal currentActor() {
+        var auth = SecurityContextHolder.getContext().getAuthentication();
+        if (auth == null || !(auth.getPrincipal() instanceof CasmsPrincipal actor))
             throw new BusinessException(HttpStatus.FORBIDDEN, "AUTH_REQUIRED", "Cần đăng nhập.");
         return actor;
     }
 
-    private boolean privateScope(Cruise cruise, com.casms.security.principal.CasmsPrincipal actor) {
+    private boolean privateScope(Cruise cruise, CasmsPrincipal actor) {
         return actor.hasAuthority("CRUISE_REGULATION_ASSIGN")
-                && (actor.hasRole(com.casms.identity.enums.Role.OPERATIONS_MANAGER)
-                    || actor.hasRole(com.casms.identity.enums.Role.CRUISE_MANAGER) && cruise.getPreparationCoordinator() != null
+                && (actor.hasRole(Role.OPERATIONS_MANAGER)
+                    || actor.hasRole(Role.CRUISE_MANAGER) && cruise.getPreparationCoordinator() != null
                        && actor.getUserId().equals(cruise.getPreparationCoordinator().getUserId()));
     }
 
@@ -147,7 +153,7 @@ public class CruiseRegulationService {
         var cruise = cruiseRepository.findByIdForUpdate(cruiseId).orElseThrow(() -> new EntityNotFoundException("Cruise not found"));
         var actor = currentActor();
         if (!privateScope(cruise, actor)) throw new BusinessException(HttpStatus.FORBIDDEN, "PREPARATION_SCOPE_FORBIDDEN", "Chỉ người phụ trách chuyến hoặc quản lý vận hành được sửa quy định riêng.");
-        if (cruise.getStatus() != com.casms.ship.enums.CruiseStatus.DRAFT)
+        if (cruise.getStatus() != CruiseStatus.DRAFT)
             throw new BusinessException(HttpStatus.CONFLICT, "PLAN_FROZEN", "Chuyến không còn trong giai đoạn chuẩn bị.");
         mainflow.assertEditable(cruiseId);
         return cruise;

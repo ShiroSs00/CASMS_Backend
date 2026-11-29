@@ -23,6 +23,9 @@ import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.util.Optional;
 import java.util.UUID;
+import com.casms.activity.entity.Registration;
+import com.casms.activity.enums.RegistrationStatus;
+import java.util.List;
 
 @ExtendWith(MockitoExtension.class)
 class TourGroupPassengerServiceTest {
@@ -155,22 +158,22 @@ class TourGroupPassengerServiceTest {
         p2.setPassengerId(passenger2Id);
         p2.setFullName("Tran Thi B");
 
-        com.casms.activity.entity.Registration reg1 = new com.casms.activity.entity.Registration();
+        Registration reg1 = new Registration();
         reg1.setRegistrationId(UUID.randomUUID());
         reg1.setPassenger(p1);
-        reg1.setStatus(com.casms.activity.enums.RegistrationStatus.CONFIRMED);
+        reg1.setStatus(RegistrationStatus.CONFIRMED);
 
-        com.casms.activity.entity.Registration reg2 = new com.casms.activity.entity.Registration();
+        Registration reg2 = new Registration();
         reg2.setRegistrationId(UUID.randomUUID());
         reg2.setPassenger(p2);
-        reg2.setStatus(com.casms.activity.enums.RegistrationStatus.CONFIRMED);
+        reg2.setStatus(RegistrationStatus.CONFIRMED);
 
         when(registrationRepository.findConfirmedRegistrationsByExcursion(eq(excursionId), any()))
-                .thenReturn(java.util.List.of(reg1, reg2));
+                .thenReturn(List.of(reg1, reg2));
 
         // Passenger 1 is already assigned in an active status
         when(assignmentRepository.findAssignedPassengerIdsByExcursion(eq(excursionId), any()))
-                .thenReturn(java.util.List.of(passenger1Id));
+                .thenReturn(List.of(passenger1Id));
 
         var result = service.listEligiblePassengers(groupId);
 

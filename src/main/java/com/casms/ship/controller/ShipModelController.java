@@ -43,6 +43,9 @@ import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBo
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import com.casms.common.exception.BusinessException;
+import jakarta.validation.constraints.Pattern;
+import org.springframework.security.core.Authentication;
 
 @Tag(
         name = "Ship 3D Configuration",
@@ -60,9 +63,9 @@ public class ShipModelController {
     @PostMapping(value = "/ships/{shipId}/models/imports", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public ApiResponse<ModelImportJobResponse> importByCode(
             @PathVariable UUID shipId,
-            @RequestParam @jakarta.validation.constraints.Pattern(regexp = "[a-z0-9-]{1,80}") String modelKey,
+            @RequestParam @Pattern(regexp = "[a-z0-9-]{1,80}") String modelKey,
             @RequestPart("bundle") MultipartFile bundle,
-            org.springframework.security.core.Authentication authentication) {
+            Authentication authentication) {
         return ApiResponse.success(importService.importByCode(shipId, modelKey, bundle, authentication));
     }
 
@@ -78,7 +81,7 @@ public class ShipModelController {
     public ApiResponse<ModelImportJobResponse> importStructure(
             @PathVariable UUID shipId,
             @PathVariable UUID modelId,
-            org.springframework.security.core.Authentication authentication) {
+            Authentication authentication) {
         return ApiResponse.success(
                 importService.importModel(
                         shipId, modelId, authentication == null ? null : authentication.getName()));
@@ -141,7 +144,7 @@ public class ShipModelController {
     @PostMapping(value = "/ship-model-assets", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     @ResponseStatus(HttpStatus.CREATED)
     public ApiResponse<ShipModelAssetUploadResponse> uploadAssets(
-            @RequestParam @jakarta.validation.constraints.Pattern(regexp = "[a-z0-9-]{1,80}") String modelKey,
+            @RequestParam @Pattern(regexp = "[a-z0-9-]{1,80}") String modelKey,
             @RequestPart("bundle") MultipartFile bundle) {
         return ApiResponse.success(assetService.uploadBundle(modelKey, bundle));
     }
@@ -152,7 +155,7 @@ public class ShipModelController {
     @ResponseStatus(HttpStatus.CREATED)
     public ApiResponse<Map<String, UUID>> create(
             @PathVariable UUID shipId, @Valid @RequestBody ShipModelAssetRegisterRequest request,
-            org.springframework.security.core.Authentication authentication) {
+            Authentication authentication) {
         var job = importService.importStoredByCode(shipId, request.modelKey(), authentication);
         return ApiResponse.success(Map.of("id", job.modelId()));
     }
@@ -162,7 +165,7 @@ public class ShipModelController {
     @PostMapping("/ship-model-assets/{modelKey}/register")
     public ApiResponse<ShipModelManifestRegistrationResponse> registerFromManifest(
             @PathVariable String modelKey) {
-        throw new com.casms.common.exception.BusinessException(HttpStatus.GONE,
+        throw new BusinessException(HttpStatus.GONE,
                 "SHIP_TYPE_IMPORT_REQUIRED", "Upload the type model using POST /ship-types");
     }
 

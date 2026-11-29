@@ -1,5 +1,10 @@
 package com.casms.pos;
 
+import java.util.Arrays;
+import java.util.EnumSet;
+import java.util.Set;
+import java.util.stream.Collectors;
+
 /** Scoped operations, never catalogue administration or global role grants. */
 public enum PosPermission {
     SERVICE_READ(ResourceType.SERVICE, "READ"),
@@ -33,11 +38,11 @@ public enum PosPermission {
         return category;
     }
 
-    public static java.util.Set<PosPermission> forResource(ResourceType type) {
-        return java.util.Arrays.stream(values())
+    public static Set<PosPermission> forResource(ResourceType type) {
+        return Arrays.stream(values())
                 .filter(p -> p.resourceType == type)
                 .collect(
-                        java.util.stream.Collectors.toCollection(
-                                () -> java.util.EnumSet.noneOf(PosPermission.class)));
+                        Collectors.toCollection(
+                                () -> EnumSet.noneOf(PosPermission.class)));
     }
 }

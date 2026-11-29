@@ -12,6 +12,8 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.*;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.core.context.SecurityContextHolder;
 
 /**
  * Physical availability comes only from manual deck assignments, never model metadata or a schedule
@@ -68,12 +70,12 @@ public class ShipServiceAvailability {
                         packageId);
         if (!cruises.isEmpty()) {
             var auth =
-                    org.springframework.security.core.context.SecurityContextHolder.getContext()
+                    SecurityContextHolder.getContext()
                             .getAuthentication();
             if (auth == null
                     || auth.getAuthorities().stream()
                             .noneMatch(a -> a.getAuthority().equals("ROLE_CRUISE_MANAGER")))
-                throw new org.springframework.security.access.AccessDeniedException(
+                throw new AccessDeniedException(
                         "Only CRUISE_MANAGER can attach services to cruise packages");
         }
         cruises.stream().sorted().forEach(id -> requireService(id, serviceId));

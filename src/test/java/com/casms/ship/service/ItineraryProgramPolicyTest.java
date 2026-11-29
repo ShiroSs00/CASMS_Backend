@@ -10,6 +10,7 @@ import java.util.Map;
 import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
+import java.util.HashMap;
 
 class ItineraryProgramPolicyTest {
     private final ItineraryProgramPolicy policy = new ItineraryProgramPolicy(mock(JdbcTemplate.class));
@@ -90,7 +91,7 @@ class ItineraryProgramPolicyTest {
     }
 
     @Test void changedArrivalInvalidatesCapturedPlanAndNonFinalStopDoesNotNeedPlan() {
-        var stale = new java.util.HashMap<>(finalStop(120));
+        var stale = new HashMap<>(finalStop(120));
         stale.put("planned_arrival", arrival.plusSeconds(60));
         assertCode("DISEMBARKATION_PLAN_REQUIRED", () -> policy.requireFinalPortTourWindow(stale,
                 Map.of("return_datetime", departure)));

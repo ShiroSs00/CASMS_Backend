@@ -6,6 +6,7 @@ import lombok.Setter;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.UUID;
+import com.fasterxml.jackson.annotation.JsonFormat;
 
 @Entity @Table(name="\"DepartureFarePackagePrice\"") @Getter @Setter
 public class DepartureCruisePackagePrice {
@@ -14,7 +15,7 @@ public class DepartureCruisePackagePrice {
     @Column(name="template_version_id",nullable=false) private UUID templateVersionId;
     @Column(name="revision_number",nullable=false) private int revisionNumber;
     @Column(name="offer_commercial_revision",nullable=false) private long offerCommercialRevision;
-    @com.fasterxml.jackson.annotation.JsonFormat(shape=com.fasterxml.jackson.annotation.JsonFormat.Shape.STRING)
+    @JsonFormat(shape=JsonFormat.Shape.STRING)
     @Column(nullable=false,precision=19,scale=4) private BigDecimal amount;
     @Column(name="currency_code",nullable=false,length=3) private String currencyCode;
     @Column(name="price_unit",nullable=false,length=10) private String priceUnit;

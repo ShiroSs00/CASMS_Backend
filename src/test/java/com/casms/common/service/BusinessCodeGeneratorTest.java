@@ -11,6 +11,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.sql.SQLException;
+import org.springframework.jdbc.UncategorizedSQLException;
 
 class BusinessCodeGeneratorTest {
 
@@ -34,7 +35,7 @@ class BusinessCodeGeneratorTest {
         SQLException exhausted = new SQLException("maximum value reached", "2200H");
         when(jdbc.queryForObject("SELECT nextval(?)", Long.class, "casms_ship_code_seq"))
                 .thenThrow(
-                        new org.springframework.jdbc.UncategorizedSQLException(
+                        new UncategorizedSQLException(
                                 "nextval", "sequence", exhausted));
 
         BusinessCodeGenerator generator = new BusinessCodeGenerator(jdbc);

@@ -70,7 +70,7 @@ public class ChargeDisputeService {
         }
 
         if (charge.getTransaction() != null
-                && charge.getTransaction().getStatus() == com.casms.payment.enums.TransactionStatus.VOIDED) {
+                && charge.getTransaction().getStatus() == TransactionStatus.VOIDED) {
             throw new BusinessException(
                     HttpStatus.BAD_REQUEST,
                     "CHARGE_ALREADY_VOIDED",

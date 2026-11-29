@@ -19,6 +19,8 @@ import java.util.HashSet;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Stream;
+import com.casms.identity.entity.RolePermission;
+import java.util.Arrays;
 
 @Getter
 @RequiredArgsConstructor
@@ -63,7 +65,7 @@ public class CasmsPrincipal implements UserDetails {
         for (Role role : user.getRoles()) {
             rolePermissionRepository
                     .findByRole(role)
-                    .map(com.casms.identity.entity.RolePermission::getPermissions)
+                    .map(RolePermission::getPermissions)
                     .ifPresent(perms -> perms.forEach(p -> authorities.add(new SimpleGrantedAuthority(p.name()))));
         }
     }
@@ -94,11 +96,11 @@ public class CasmsPrincipal implements UserDetails {
     }
 
     public boolean hasAnyRole(Role... roles) {
-        return java.util.Arrays.stream(roles).anyMatch(this::hasRole);
+        return Arrays.stream(roles).anyMatch(this::hasRole);
     }
 
     public boolean hasAllRoles(Role... roles) {
-        return java.util.Arrays.stream(roles).allMatch(this::hasRole);
+        return Arrays.stream(roles).allMatch(this::hasRole);
     }
 
     public boolean hasPermission(Permission permission) {

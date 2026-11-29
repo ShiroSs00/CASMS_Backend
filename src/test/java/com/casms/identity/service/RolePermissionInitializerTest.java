@@ -19,6 +19,8 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
+import java.util.EnumSet;
+import java.util.Optional;
 
 @ExtendWith(MockitoExtension.class)
 class RolePermissionInitializerTest {
@@ -362,13 +364,13 @@ class RolePermissionInitializerTest {
     void initializationReplacesStaleOpsGrantsAndPreservesPortWindowBoundaries() {
         var ops = new RolePermission();
         ops.setRole(Role.OPERATIONS_MANAGER);
-        ops.setPermissions(java.util.EnumSet.of(Permission.USER_READ, Permission.TRIP_PUBLISH));
+        ops.setPermissions(EnumSet.of(Permission.USER_READ, Permission.TRIP_PUBLISH));
         when(rolePermissionRepository.findByRole(any(Role.class)))
                 .thenAnswer(
                         call ->
                                 call.getArgument(0) == Role.OPERATIONS_MANAGER
-                                        ? java.util.Optional.of(ops)
-                                        : java.util.Optional.empty());
+                                        ? Optional.of(ops)
+                                        : Optional.empty());
         initializer.initializeRolePermissions();
         assertFalse(ops.getPermissions().contains(Permission.USER_READ));
         assertFalse(ops.getPermissions().contains(Permission.TRIP_PUBLISH));

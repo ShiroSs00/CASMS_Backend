@@ -14,6 +14,8 @@ import lombok.Setter;
 import java.time.Instant;
 import java.math.BigDecimal;
 import java.util.UUID;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 
 @Getter
 @Setter
@@ -170,10 +172,10 @@ public class Cruise {
     protected void onUpdate() {
         updatedAt = Instant.now();
     }
-    @jakarta.persistence.Column(name = "sale_approval_fingerprint", length = 64)
+    @Column(name = "sale_approval_fingerprint", length = 64)
     private String saleApprovalFingerprint;
 
-    @org.hibernate.annotations.JdbcTypeCode(org.hibernate.type.SqlTypes.CHAR)
+    @JdbcTypeCode(SqlTypes.CHAR)
     @Column(name = "base_currency", nullable = false, columnDefinition = "char(3)")
     private String baseCurrency = "USD";
 

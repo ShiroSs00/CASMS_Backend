@@ -14,6 +14,8 @@ import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.authentication.BadCredentialsException;
 
 import java.util.Map;
+import org.springframework.dao.CannotAcquireLockException;
+import org.springframework.dao.DataAccessResourceFailureException;
 
 class GlobalExceptionHandlerTest {
 
@@ -120,7 +122,7 @@ class GlobalExceptionHandlerTest {
 
     @Test
     void handleDatabaseLockAndTimeout_statementTimeout_returns504GatewayTimeout() {
-        var ex = new org.springframework.dao.DataAccessResourceFailureException(
+        var ex = new DataAccessResourceFailureException(
                 "PreparedStatementCallback; SQL [SELECT pg_advisory_xact_lock(...)]; ERROR: canceling statement due to statement timeout");
 
         ResponseEntity<ApiResponse<Void>> response = handler.handleDatabaseLockAndTimeout(ex);
@@ -134,7 +136,7 @@ class GlobalExceptionHandlerTest {
 
     @Test
     void handleDatabaseLockAndTimeout_lockConflict_returns409Conflict() {
-        var ex = new org.springframework.dao.CannotAcquireLockException("could not obtain lock on relation");
+        var ex = new CannotAcquireLockException("could not obtain lock on relation");
 
         ResponseEntity<ApiResponse<Void>> response = handler.handleDatabaseLockAndTimeout(ex);
 

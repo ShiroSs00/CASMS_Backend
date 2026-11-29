@@ -10,13 +10,14 @@ import lombok.Data;
 
 import java.time.LocalTime;
 import java.util.UUID;
+import java.util.List;
 
 @Data
 @Schema(description = "Chi tiết điểm dừng cảng trong kế hoạch hành trình")
 public class TripPlanStopResponse {
 
     private UUID stopId;
-    private java.util.List<DestinationVisitResponse> visits;
+    private List<DestinationVisitResponse> visits;
     private Boolean historicalPortFactsCaptured;
 
     private String clientKey;

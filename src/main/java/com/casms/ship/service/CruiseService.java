@@ -116,6 +116,16 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
+import com.casms.identity.enums.Role;
+import com.casms.security.principal.CasmsPrincipal;
+import com.casms.servicepackage.service.ServiceScheduleManagementService;
+import com.casms.staffing.StaffingWorkflowService;
+import com.casms.trip.service.TripDepartureWindow;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.security.core.context.SecurityContextHolder;
 
 @Slf4j
 @Service
@@ -136,7 +146,7 @@ public class CruiseService {
     private final TripScheduleVersionRepository tripScheduleVersionRepository;
     private final ScheduleMaterializationService scheduleMaterializationService;
     private final CruiseStaffRepository cruiseStaffRepository;
-    private final com.casms.staffing.StaffingWorkflowService staffingWorkflow;
+    private final StaffingWorkflowService staffingWorkflow;
     private final CruiseRegulationService cruiseRegulationService;
     private final OnboardActivityRepository onboardActivityRepository;
     private final ShoreExcursionRepository shoreExcursionRepository;
@@ -155,7 +165,7 @@ public class CruiseService {
     private final CruisePackageService cruisePackageService;
     private final CruiseMainflowService mainflow;
     private final ShipClassificationExpiryService shipClassificationExpiry;
-    private final com.casms.servicepackage.service.ServiceScheduleManagementService serviceSchedules;
+    private final ServiceScheduleManagementService serviceSchedules;
     private final JdbcTemplate jdbc;
 
     @Transactional(readOnly = true)
@@ -401,12 +411,12 @@ public class CruiseService {
         cruise.setCruiseCode(cruiseCode);
         cruise.setCruiseName(request.getCruiseName());
         var creatingAuth =
-                org.springframework.security.core.context.SecurityContextHolder.getContext()
+                SecurityContextHolder.getContext()
                         .getAuthentication();
         if (creatingAuth != null
                 && creatingAuth.getPrincipal()
-                        instanceof com.casms.security.principal.CasmsPrincipal creator
-                && creator.hasRole(com.casms.identity.enums.Role.CRUISE_MANAGER))
+                        instanceof CasmsPrincipal creator
+                && creator.hasRole(Role.CRUISE_MANAGER))
             cruise.setPreparationCoordinator(creator.getUser());
         cruise.setShip(ship);
         cruise.setExpectedPassengerCount(passengers);
@@ -484,7 +494,7 @@ public class CruiseService {
                 (root, query, cb) -> {
                     List<Predicate> predicates = new ArrayList<>();
                     if (bookingAgentId != null) {
-                        predicates.add(com.casms.ship.repository.BookingAgentCruiseScope.assigned(root, query, cb, bookingAgentId));
+                        predicates.add(BookingAgentCruiseScope.assigned(root, query, cb, bookingAgentId));
                     }
                     if (receivedPlans != null) {
                         predicates.add(root.get("cruiseId").in(receivedPlans));
@@ -546,10 +556,10 @@ public class CruiseService {
                                                         getPublicSellability(c.getCruiseId())
                                                                 .getSaleState()))
                         .toList();
-        if (pageable.isUnpaged()) return new org.springframework.data.domain.PageImpl<>(open);
+        if (pageable.isUnpaged()) return new PageImpl<>(open);
         int start = (int) Math.min(pageable.getOffset(), open.size());
         int end = (int) Math.min((long) start + pageable.getPageSize(), open.size());
-        return new org.springframework.data.domain.PageImpl<>(
+        return new PageImpl<>(
                 open.subList(start, end), pageable, open.size());
     }
 
@@ -575,7 +585,7 @@ public class CruiseService {
     }
 
     public void requireBookingAgentAssignment(UUID cruiseId, UUID bookingAgentId) {
-        com.casms.ship.repository.BookingAgentCruiseScope.requireAssigned(cruiseRepository, cruiseId, bookingAgentId);
+        BookingAgentCruiseScope.requireAssigned(cruiseRepository, cruiseId, bookingAgentId);
     }
 
     @Transactional(readOnly = true)
@@ -589,7 +599,7 @@ public class CruiseService {
     @Transactional(readOnly = true)
     public Page<CruiseResponse> listVisibleForStaff(CruiseStatus status, UUID shipId, Boolean unassigned,
             CruiseCruiseType cruiseType, UUID sourceTripId, UUID sourceVersionId, Pageable pageable,
-            com.casms.security.principal.CasmsPrincipal actor) {
+            CasmsPrincipal actor) {
         List<UUID> ids = jdbc.queryForList(CruisePlanOperationsAccess.VISIBLE_CRUISES, UUID.class,
                 CruisePlanOperationsAccess.scopeArguments(actor));
         return ids.isEmpty() ? Page.empty(pageable)
@@ -714,7 +724,7 @@ public class CruiseService {
         }
 
         if (!Objects.equals(oldDep, effectiveDeparture)) {
-            com.casms.trip.service.TripDepartureWindow.requireWithin(cruise.getSourceTrip(), effectiveDeparture);
+            TripDepartureWindow.requireWithin(cruise.getSourceTrip(), effectiveDeparture);
         }
 
         if (request.getShipId() != null) {
@@ -3545,8 +3555,8 @@ public class CruiseService {
 
     private String generateFingerprint(String input) {
         try {
-            java.security.MessageDigest digest = java.security.MessageDigest.getInstance("SHA-256");
-            byte[] hash = digest.digest(input.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            byte[] hash = digest.digest(input.getBytes(StandardCharsets.UTF_8));
             StringBuilder hexString = new StringBuilder();
             for (byte b : hash) {
                 String hex = Integer.toHexString(0xff & b);
@@ -3554,7 +3564,7 @@ public class CruiseService {
                 hexString.append(hex);
             }
             return hexString.toString();
-        } catch (java.security.NoSuchAlgorithmException e) {
+        } catch (NoSuchAlgorithmException e) {
             return Integer.toHexString(input.hashCode());
         }
     }
@@ -4284,7 +4294,7 @@ public class CruiseService {
         var window = CruiseChangeWindow.resolve(cruise, request);
         boolean scheduleChanged = window.differsFrom(cruise);
         if (!Objects.equals(cruise.getDepartureDatetime(), window.departure())) {
-            com.casms.trip.service.TripDepartureWindow.requireWithin(cruise.getSourceTrip(), window.departure());
+            TripDepartureWindow.requireWithin(cruise.getSourceTrip(), window.departure());
         }
         Ship lockedShip = effectiveShipId == null ? null : shipRepository.findByIdForUpdate(effectiveShipId)
                 .orElseThrow(() -> new ResourceNotFoundException("Ship", effectiveShipId));

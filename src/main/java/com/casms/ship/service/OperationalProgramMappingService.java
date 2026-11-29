@@ -49,6 +49,10 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import com.casms.common.exception.BusinessException;
+import com.casms.trip.service.TemplateDisembarkationPolicy;
+import java.nio.charset.StandardCharsets;
+import org.springframework.http.HttpStatus;
 
 @Slf4j
 @Service
@@ -93,8 +97,8 @@ public class OperationalProgramMappingService {
         // values over CRM changes; initial materialization calls mapOperationalPrograms directly.
         if (onboardActivityRepository.countByCruise_CruiseId(cruiseId) > 0
                 || shoreExcursionRepository.countByCruiseId(cruiseId) > 0) {
-            throw new com.casms.common.exception.BusinessException(
-                    org.springframework.http.HttpStatus.CONFLICT,
+            throw new BusinessException(
+                    HttpStatus.CONFLICT,
                     "PROGRAMS_ALREADY_MATERIALIZED",
                     "Operational programs already belong to this Cruise copy");
         }
@@ -105,8 +109,8 @@ public class OperationalProgramMappingService {
     public OperationalProgramSyncResponse mapOperationalPrograms(
             Cruise cruise, TripScheduleVersion sourceVersion) {
         for (var entry : sourceVersion.getEntries()) {
-            if (entry.getKind() == com.casms.trip.enums.TripPlanEntryKind.SHORE_EXCURSION && entry.getStop() != null)
-                com.casms.trip.service.TemplateDisembarkationPolicy.requireTour(entry.getStop(), entry.getEndDayNumber(), entry.getPlannedEndTime());
+            if (entry.getKind() == TripPlanEntryKind.SHORE_EXCURSION && entry.getStop() != null)
+                TemplateDisembarkationPolicy.requireTour(entry.getStop(), entry.getEndDayNumber(), entry.getPlannedEndTime());
         }
         List<TripPlanEntry> entries =
                 tripPlanEntryRepository
@@ -115,8 +119,8 @@ public class OperationalProgramMappingService {
 
         if (entries.stream()
                 .anyMatch(entry -> entry.getKind() == TripPlanEntryKind.SERVING_WINDOW)) {
-            throw new com.casms.common.exception.BusinessException(
-                    org.springframework.http.HttpStatus.CONFLICT,
+            throw new BusinessException(
+                    HttpStatus.CONFLICT,
                     "LEGACY_SOURCE_MATERIALIZATION_BLOCKED",
                     "Nguồn có khung phục vụ lịch sử; cần quyết định CR-REVIEW-04 trước khi tạo"
                         + " chương trình.");
@@ -196,7 +200,7 @@ public class OperationalProgramMappingService {
                             || endDate == null
                             || startTimeVal == null
                             || endTimeVal == null)) {
-                throw new com.casms.common.exception.BusinessException(
+                throw new BusinessException(
                         "SOURCE_PROGRAM_SCHEDULE_REQUIRED",
                         "Source program dates and times must be explicit");
             }
@@ -217,8 +221,8 @@ public class OperationalProgramMappingService {
                             || !endTime.isAfter(startTime)
                             || startTime.isBefore(cruise.getDepartureDatetime())
                             || endTime.isAfter(cruise.getReturnDatetime())))
-                throw new com.casms.common.exception.BusinessException(
-                        org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY,
+                throw new BusinessException(
+                        HttpStatus.UNPROCESSABLE_ENTITY,
                         "SOURCE_PROGRAM_OUTSIDE_CRUISE",
                         "Hoạt động nguồn nằm ngoài thời gian chuyến: " + entry.getTitle());
 
@@ -600,7 +604,7 @@ public class OperationalProgramMappingService {
                     if (matchedStop.getDisembarkationStartsAt() != null) {
                         ActivityTimingPolicy.requireShoreExcursionBeforeDisembarkation(matchedStop.getPlannedArrival(), matchedStop.validDisembarkationStart());
                         if (matchedStop.validDisembarkationStart() == null || endTime.isAfter(matchedStop.validDisembarkationStart()))
-                            throw new com.casms.common.exception.BusinessException("EXCURSION_DISEMBARKATION_OVERLAP", "Tour nguồn xung đột với kế hoạch trả khách thực tế.");
+                            throw new BusinessException("EXCURSION_DISEMBARKATION_OVERLAP", "Tour nguồn xung đột với kế hoạch trả khách thực tế.");
                     }
                     Instant excursionLimit =
                             matchedStop.getAllAboardTime() != null
@@ -618,8 +622,8 @@ public class OperationalProgramMappingService {
                             || endTime.isAfter(excursionLimit)
                             || startTime.isBefore(cruise.getDepartureDatetime())
                             || endTime.isAfter(cruise.getReturnDatetime()))
-                        throw new com.casms.common.exception.BusinessException(
-                                org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY,
+                        throw new BusinessException(
+                                HttpStatus.UNPROCESSABLE_ENTITY,
                                 "SOURCE_EXCURSION_OUTSIDE_PORT_CALL",
                                 "Tour nguồn có thời gian ngoài lần ghé cảng: " + entry.getTitle());
 
@@ -640,15 +644,15 @@ public class OperationalProgramMappingService {
                                     ? null : entry.getDestination().getDestinationId();
                             if (template.getCruiseStop() != null
                                     || template.getStatus() != ShoreExcursionStatus.PLANNED) {
-                                throw new com.casms.common.exception.BusinessException(
-                                        org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY,
+                                throw new BusinessException(
+                                        HttpStatus.UNPROCESSABLE_ENTITY,
                                         "EXCURSION_SOURCE_REQUIRED",
                                         "Chọn mẫu tour bờ đang hoạt động");
                             }
                             if (template.getDestination() == null
                                     || !template.getDestination().getDestinationId().equals(destinationId)) {
-                                throw new com.casms.common.exception.BusinessException(
-                                        org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY,
+                                throw new BusinessException(
+                                        HttpStatus.UNPROCESSABLE_ENTITY,
                                         "EXCURSION_SOURCE_DESTINATION_MISMATCH",
                                         "Tour mẫu nguồn phải cùng địa điểm với tour tại lần ghé cảng");
                             }
@@ -974,15 +978,15 @@ public class OperationalProgramMappingService {
                                     .build());
                 }
 
-            } catch (com.casms.common.exception.BusinessException ex) {
+            } catch (BusinessException ex) {
                 throw ex;
             } catch (Exception ex) {
                 log.error(
                         "Program materialization failed for source entry {}",
                         entry.getEntryId(),
                         ex);
-                throw new com.casms.common.exception.BusinessException(
-                        org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY,
+                throw new BusinessException(
+                        HttpStatus.UNPROCESSABLE_ENTITY,
                         "SOURCE_PROGRAM_MATERIALIZATION_FAILED",
                         "Không thể sao chép đầy đủ chương trình nguồn; giao dịch phải được hủy.");
             }
@@ -1016,6 +1020,6 @@ public class OperationalProgramMappingService {
         return prefix
                 + "-"
                 + UUID.nameUUIDFromBytes(
-                        identity.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                        identity.getBytes(StandardCharsets.UTF_8));
     }
 }

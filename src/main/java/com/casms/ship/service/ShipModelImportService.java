@@ -25,6 +25,10 @@ import org.springframework.web.server.ResponseStatusException;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.*;
+import com.casms.common.exception.BusinessException;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.io.IOException;
+import java.util.function.Supplier;
 
 @Service
 @RequiredArgsConstructor
@@ -51,7 +55,7 @@ public class ShipModelImportService {
         return upsertByCode(shipId, modelKey, authentication, () -> {
             try {
                 return assets.storeImportZip(modelKey, bundle);
-            } catch (java.io.IOException ex) {
+            } catch (IOException ex) {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                         "Cannot read the uploaded model ZIP", ex);
             }
@@ -60,13 +64,13 @@ public class ShipModelImportService {
 
     @Transactional
     public ModelImportJobResponse importStoredByCode(UUID shipId, String modelKey,
-            org.springframework.security.core.Authentication authentication) {
+            Authentication authentication) {
         return upsertByCode(shipId, modelKey, authentication, () -> assets.latestVersion(modelKey));
     }
 
     private ModelImportJobResponse upsertByCode(UUID shipId, String modelKey,
-            org.springframework.security.core.Authentication authentication,
-            java.util.function.Supplier<String> resolveVersion) {
+            Authentication authentication,
+            Supplier<String> resolveVersion) {
         models.lockShip(shipId).orElseThrow(() -> new ResourceNotFoundException("Ship", shipId));
         List<ShipModel> matches = models.findByShipShipIdOrderByCreatedAtDesc(shipId).stream()
                 .filter(model -> modelKey.equals(model.getModelKey())).toList();
@@ -113,7 +117,7 @@ public class ShipModelImportService {
                     .map(issue -> new ModelImportIssueResponse(issue.getModelImportIssueId(),
                             issue.getObjectIdentifier(), issue.getObjectType(), issue.getErrorCode(),
                             issue.getMessage(), issue.getCreatedAt())).toList();
-            throw new com.casms.common.exception.BusinessException(HttpStatus.UNPROCESSABLE_ENTITY,
+            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY,
                     "SHIP_MODEL_IMPORT_REJECTED", "Import contains invalid objects", Map.of("issues", errors));
         }
         return result;
@@ -475,7 +479,7 @@ public class ShipModelImportService {
                 double[] world = areaGeometry.world(index);
                 double[] scale = ModelAreaGeometry.scale(world),
                         rotation = ModelAreaGeometry.rotation(world, scale);
-                var metadata = (com.fasterxml.jackson.databind.node.ObjectNode) source.deepCopy();
+                var metadata = (ObjectNode) source.deepCopy();
                 metadata.set("gltfNode", node);
                 metadata.set("worldMatrix", mapper.valueToTree(world));
                 metadata.put("sourceNodeIndex", index);
@@ -717,7 +721,7 @@ public class ShipModelImportService {
     }
 
     private static void rejectDesign(String id, String code, String message) {
-        throw new com.casms.common.exception.BusinessException(HttpStatus.UNPROCESSABLE_ENTITY,
+        throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY,
                 "SHIP_MODEL_IMPORT_REJECTED", "Thiết kế có đối tượng không hợp lệ.",
                 Map.of("issues", List.of(Map.of("objectIdentifier", id, "errorCode", code, "message", message))));
     }

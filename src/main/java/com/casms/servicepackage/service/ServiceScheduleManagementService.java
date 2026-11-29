@@ -24,6 +24,10 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.Instant;
 import java.time.Duration;
 import java.util.UUID;
+import com.casms.common.exception.BusinessException;
+import com.casms.ship.entity.Cruise;
+import com.casms.ship.entity.CruiseStop;
+import org.springframework.http.HttpStatus;
 
 @Service
 @RequiredArgsConstructor
@@ -118,8 +122,8 @@ public class ServiceScheduleManagementService {
     private ServiceSchedule editable(UUID id, UUID cruiseId) {
         var schedule = schedules.lockById(id).orElseThrow(() -> missing("Service schedule", id));
         if (schedule.getCruise() == null || !schedule.getCruise().getCruiseId().equals(cruiseId))
-            throw new com.casms.common.exception.BusinessException(
-                    org.springframework.http.HttpStatus.FORBIDDEN,
+            throw new BusinessException(
+                    HttpStatus.FORBIDDEN,
                     "CROSS_CRUISE_SCOPE",
                     "Schedule belongs to another Cruise");
         requireNoRequests(id);
@@ -133,14 +137,14 @@ public class ServiceScheduleManagementService {
                             + " service_schedule_id=?)",
                         Boolean.class,
                         id)))
-            throw new com.casms.common.exception.BusinessException(
-                    org.springframework.http.HttpStatus.CONFLICT,
+            throw new BusinessException(
+                    HttpStatus.CONFLICT,
                     "SERVICE_WINDOW_HAS_REQUESTS",
                     "Khung phục vụ đã có yêu cầu dịch vụ, không thể sửa hoặc xóa trực tiếp.");
     }
 
     /** The caller holds the cruise lock and has already shifted its port calls and itinerary days. */
-    public void shiftForCruise(com.casms.ship.entity.Cruise cruise, Duration shift) {
+    public void shiftForCruise(Cruise cruise, Duration shift) {
         if (shift.isZero()) return;
         var windows = schedules.lockByCruiseId(cruise.getCruiseId());
         // Validate the entire set before mutating any managed window.
@@ -149,12 +153,12 @@ public class ServiceScheduleManagementService {
             var start = window.getStartsAt().plus(shift);
             var end = window.getEndsAt().plus(shift);
             if (!end.isAfter(start) || start.isBefore(cruise.getDepartureDatetime()) || end.isAfter(cruise.getReturnDatetime()))
-                throw new com.casms.common.exception.BusinessException("SERVICE_OUTSIDE_CRUISE", "Lịch phục vụ không nằm trong thời gian chuyến sau thay đổi.");
+                throw new BusinessException("SERVICE_OUTSIDE_CRUISE", "Lịch phục vụ không nằm trong thời gian chuyến sau thay đổi.");
             var stop = window.getCruiseStop();
             if (stop != null && (stop.getItinerary() == null || stop.getItinerary().getCruise() == null
                     || !cruise.getCruiseId().equals(stop.getItinerary().getCruise().getCruiseId())
                     || start.isBefore(stop.getPlannedArrival()) || end.isAfter(stop.getPlannedDeparture())))
-                throw new com.casms.common.exception.BusinessException("SERVICE_OUTSIDE_PORT_CALL", "Lịch phục vụ không nằm trong lần ghé cảng sau thay đổi.");
+                throw new BusinessException("SERVICE_OUTSIDE_PORT_CALL", "Lịch phục vụ không nằm trong lần ghé cảng sau thay đổi.");
             requireOperatingHours(window.getService(), cruise, stop, start, end);
         }
         for (var window : windows) {
@@ -265,7 +269,7 @@ public class ServiceScheduleManagementService {
     }
 
     private void requireOperatingHours(com.casms.servicepackage.entity.Service service,
-            com.casms.ship.entity.Cruise cruise, com.casms.ship.entity.CruiseStop stop, Instant startsAt, Instant endsAt) {
+            Cruise cruise, CruiseStop stop, Instant startsAt, Instant endsAt) {
         if (!ServiceOperatingHours.isRestricted(service.getOperatingWindows(), service.getOperatingPeriods())) return;
         var facts = stop == null ? null : stop.getPortFacts();
         var zone = facts == null

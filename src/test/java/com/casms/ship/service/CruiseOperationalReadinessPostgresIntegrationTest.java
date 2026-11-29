@@ -50,6 +50,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
+import com.casms.ship.CruiseShipFixtures;
 
 @SpringBootTest
 public class CruiseOperationalReadinessPostgresIntegrationTest {
@@ -110,7 +111,7 @@ public class CruiseOperationalReadinessPostgresIntegrationTest {
         testShip.setShipCode(shipCode);
         testShip.setShipName("Ready Ship Alpha");
         testShip.setStatus(ShipStatus.READY);
-        com.casms.ship.CruiseShipFixtures.setClassificationExpiry(testShip);
+        CruiseShipFixtures.setClassificationExpiry(testShip);
         testShip.setTotalCapacity(500);
         testShip.setTotalDecks(5);
         testShip = shipRepository.save(testShip);
@@ -137,7 +138,7 @@ public class CruiseOperationalReadinessPostgresIntegrationTest {
         secondShip.setShipCode(shipCode2);
         secondShip.setShipName("Ready Ship Beta");
         secondShip.setStatus(ShipStatus.READY);
-        com.casms.ship.CruiseShipFixtures.setClassificationExpiry(secondShip);
+        CruiseShipFixtures.setClassificationExpiry(secondShip);
         secondShip.setTotalCapacity(300);
         secondShip.setTotalDecks(3);
         secondShip = shipRepository.save(secondShip);

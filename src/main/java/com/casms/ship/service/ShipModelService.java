@@ -21,6 +21,8 @@ import java.net.URI;
 import java.time.Instant;
 import java.util.*;
 import java.util.regex.Pattern;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
@@ -437,7 +439,7 @@ public class ShipModelService {
                                                     .map(this::facilityResponse)
                                                     .toList());
                                 })
-                        .collect(java.util.stream.Collectors.toCollection(ArrayList::new));
+                        .collect(Collectors.toCollection(ArrayList::new));
         modelObjects.stream()
                 .filter(
                         object ->
@@ -563,7 +565,7 @@ public class ShipModelService {
                                         size.get(1).asDouble(),
                                         size.get(2).asDouble());
                 }
-            } catch (com.fasterxml.jackson.core.JsonProcessingException ignored) {
+            } catch (JsonProcessingException ignored) {
                 // Legacy/manual mappings may have opaque metadata; preserve the object and raw
                 // metadata.
             }

@@ -15,6 +15,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.ArrayList;
 
 /**
  * In-memory SSE hub pushing real-time notification events to authenticated users.
@@ -30,7 +31,7 @@ public class NotificationSseHub {
 
     public SseEmitter subscribe(UUID userId) {
         SseEmitter emitter = new SseEmitter(SSE_TIMEOUT_MS);
-        List<SseEmitter> evicted = new java.util.ArrayList<>(1);
+        List<SseEmitter> evicted = new ArrayList<>(1);
         emittersByUser.compute(userId, (id, existing) -> {
             var emitters = existing == null ? new CopyOnWriteArrayList<SseEmitter>() : existing;
             while (emitters.size() >= MAX_EMITTERS_PER_USER) evicted.add(emitters.remove(0));

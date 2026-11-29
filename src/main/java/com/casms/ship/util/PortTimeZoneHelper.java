@@ -12,6 +12,10 @@ import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
 import java.util.stream.Collectors;
+import java.time.Duration;
+import java.time.LocalDateTime;
+import java.time.LocalTime;
+import org.springframework.http.HttpStatus;
 
 /**
  * Tiện ích hỗ trợ quản lý múi giờ, định dạng và tự động suy luận múi giờ cảng theo chuẩn IANA. Hỗ
@@ -48,26 +52,26 @@ public final class PortTimeZoneHelper {
 
     public static final ZoneId SHIP_TIME_ZONE = ZoneId.of(SHIP_TIME_ZONE_ID);
 
-    public static java.time.Duration departureOffset(java.time.LocalTime templateTime, Instant departure) {
+    public static Duration departureOffset(LocalTime templateTime, Instant departure) {
         return departureOffset(templateTime, null, null, departure);
     }
 
-    public static java.time.Duration departureOffset(
-            java.time.LocalTime dayDepartureTime,
-            java.time.LocalTime firstStopTime,
+    public static Duration departureOffset(
+            LocalTime dayDepartureTime,
+            LocalTime firstStopTime,
             ZoneId firstStopZone,
             Instant departure) {
-        if (departure == null) return java.time.Duration.ZERO;
+        if (departure == null) return Duration.ZERO;
         var day1Date = departure.atZone(SHIP_TIME_ZONE).toLocalDate();
         if (dayDepartureTime != null) {
             var templateDateTime = day1Date.atTime(dayDepartureTime);
-            return java.time.Duration.between(strictLocalInstant(templateDateTime, SHIP_TIME_ZONE), departure);
+            return Duration.between(strictLocalInstant(templateDateTime, SHIP_TIME_ZONE), departure);
         }
         if (firstStopTime != null && firstStopZone != null) {
             var templateDateTime = day1Date.atTime(firstStopTime);
-            return java.time.Duration.between(strictLocalInstant(templateDateTime, firstStopZone), departure);
+            return Duration.between(strictLocalInstant(templateDateTime, firstStopZone), departure);
         }
-        return java.time.Duration.ZERO;
+        return Duration.ZERO;
     }
 
     /**
@@ -296,11 +300,11 @@ public final class PortTimeZoneHelper {
     }
 
     /** Never silently shift a DST gap or guess one side of an ambiguous port-local time. */
-    public static Instant strictLocalInstant(java.time.LocalDateTime local, ZoneId zone) {
+    public static Instant strictLocalInstant(LocalDateTime local, ZoneId zone) {
         var offsets = zone.getRules().getValidOffsets(local);
         if (offsets.size() != 1)
             throw new BusinessException(
-                    org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY,
+                    HttpStatus.UNPROCESSABLE_ENTITY,
                     "PORT_LOCAL_TIME_UNRESOLVED",
                     "Port-local time is missing or ambiguous at a timezone transition");
         return local.toInstant(offsets.getFirst());

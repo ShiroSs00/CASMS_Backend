@@ -13,6 +13,12 @@ import jakarta.validation.constraints.Positive;
 import lombok.Data;
 
 import java.time.Instant;
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.core.JsonToken;
+import com.fasterxml.jackson.databind.DeserializationContext;
+import com.fasterxml.jackson.databind.JsonDeserializer;
+import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
+import java.io.IOException;
 
 /** DEC-PORT-02 locality provenance. The external ID is never the local Port UUID. */
 @Data
@@ -33,7 +39,7 @@ public class PortCoordinateSource {
     @NotNull
     @Positive
     @Max(9007199254740991L)
-    @com.fasterxml.jackson.databind.annotation.JsonDeserialize(
+    @JsonDeserialize(
             using = ExternalLocationIdDeserializer.class)
     private Long externalLocationId;
 
@@ -57,13 +63,13 @@ public class PortCoordinateSource {
      * Reject fractional/string IDs rather than letting Jackson silently coerce them to integers.
      */
     public static class ExternalLocationIdDeserializer
-            extends com.fasterxml.jackson.databind.JsonDeserializer<Long> {
+            extends JsonDeserializer<Long> {
         @Override
         public Long deserialize(
-                com.fasterxml.jackson.core.JsonParser parser,
-                com.fasterxml.jackson.databind.DeserializationContext context)
-                throws java.io.IOException {
-            if (parser.currentToken() != com.fasterxml.jackson.core.JsonToken.VALUE_NUMBER_INT) {
+                JsonParser parser,
+                DeserializationContext context)
+                throws IOException {
+            if (parser.currentToken() != JsonToken.VALUE_NUMBER_INT) {
                 return (Long) context.handleUnexpectedToken(Long.class, parser);
             }
             return parser.getLongValue();

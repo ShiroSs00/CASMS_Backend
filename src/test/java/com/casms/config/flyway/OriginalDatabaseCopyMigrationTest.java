@@ -9,6 +9,7 @@ import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import java.nio.file.*;
 import java.sql.*;
 import java.util.*;
+import com.fasterxml.jackson.databind.ObjectMapper;
 
 /** Original is read-only; only the explicitly restored copy is migrated. */
 @EnabledIfEnvironmentVariable(named = "OCVVIET_ORIGINAL_COPY", matches = "true")
@@ -77,7 +78,7 @@ class OriginalDatabaseCopyMigrationTest {
                             snapshot(c, table, columns.get(table), " WHERE installed_rank<=40"),
                             "Original history changed");
                 } else if (table.equals("RolePermissionMapping")) {
-                    var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+                    var mapper = new ObjectMapper();
                     var old = mapper.readTree(oldRows);
                     var current = mapper.readTree(snapshot(c, table, columns.get(table)));
                     var currentRows = new HashSet<String>();

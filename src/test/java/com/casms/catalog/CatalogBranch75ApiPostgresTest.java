@@ -30,6 +30,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import java.sql.Timestamp;
 
 @EnabledIfEnvironmentVariable(named = "CASMS_CATALOG_TEST_PG_PORT", matches = "[0-9]{1,5}")
 @SpringBootTest(properties = {
@@ -122,8 +123,8 @@ class CatalogBranch75ApiPostgresTest {
                     return_datetime,departure_port_id,return_port_id,status,revision,created_at,updated_at)
                 VALUES (?,?,'Catalog verification cruise','MULTI_DAYS',?,?,?,?, 'DRAFT',1,now(),now())
                 """, cruise, "CAT" + cruise.toString().substring(0, 12),
-                java.sql.Timestamp.from(arrival.minus(Duration.ofHours(2))),
-                java.sql.Timestamp.from(departure.plus(Duration.ofHours(2))), port, port);
+                Timestamp.from(arrival.minus(Duration.ofHours(2))),
+                Timestamp.from(departure.plus(Duration.ofHours(2))), port, port);
         jdbc.update("""
                 INSERT INTO "Itinerary"(itinerary_id,cruise_id,itinerary_name,start_date,end_date,itinerary_type,status,created_at,updated_at)
                 VALUES (?,?,'Catalog verification itinerary',current_date + 2,current_date + 2,'ROUND_TRIP','DRAFT',now(),now())
@@ -136,9 +137,9 @@ class CatalogBranch75ApiPostgresTest {
                 INSERT INTO "CruiseStop"(cruise_stop_id,itinerary_id,arrival_itinerary_day_id,departure_itinerary_day_id,
                     port_id,destination_id,stop_order,planned_arrival,planned_departure,all_aboard_time,call_type,status)
                 VALUES (?,?,?,?,?,?,1,?,?,?,'NORMAL','PLANNED')
-                """, stop, itinerary, day, day, port, destination, java.sql.Timestamp.from(arrival),
-                java.sql.Timestamp.from(departure),
-                java.sql.Timestamp.from(departure.minus(Duration.ofMinutes(15))));
+                """, stop, itinerary, day, day, port, destination, Timestamp.from(arrival),
+                Timestamp.from(departure),
+                Timestamp.from(departure.minus(Duration.ofMinutes(15))));
         jdbc.update("""
                 INSERT INTO "Supplier"(supplier_id,supplier_name,contact_name,status,verification_status,
                     created_at,updated_at)

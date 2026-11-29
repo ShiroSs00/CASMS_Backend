@@ -31,6 +31,13 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
+import com.casms.common.exception.BusinessException;
+import com.casms.identity.entity.User;
+import com.casms.payment.enums.TransactionStatus;
+import com.casms.payment.enums.TransactionType;
+import java.util.List;
+import org.junit.jupiter.api.Assertions;
+import org.springframework.security.access.AccessDeniedException;
 
 @ExtendWith(MockitoExtension.class)
 class GuestPaymentExperienceServiceTest {
@@ -251,13 +258,13 @@ class GuestPaymentExperienceServiceTest {
 
         OnboardTransaction tx = new OnboardTransaction();
         tx.setTransactionId(UUID.randomUUID());
-        tx.setTransactionType(com.casms.payment.enums.TransactionType.CHARGE);
+        tx.setTransactionType(TransactionType.CHARGE);
         tx.setAmount(new BigDecimal("650000"));
-        tx.setStatus(com.casms.payment.enums.TransactionStatus.POSTED);
+        tx.setStatus(TransactionStatus.POSTED);
 
         when(onboardAccountRepository.findById(accountId)).thenReturn(Optional.of(account));
         when(onboardTransactionRepository.findByOnboardAccount_OnboardAccountIdOrderByTransactionTimeDesc(accountId))
-                .thenReturn(java.util.List.of(tx));
+                .thenReturn(List.of(tx));
 
         LiveFolioStatementResponse statement = guestPaymentExperienceService.getLiveFolioStatement(accountId, null);
 
@@ -332,8 +339,8 @@ class GuestPaymentExperienceServiceTest {
         request.setCvv("123");
         request.setCurrency("VND");
 
-        org.junit.jupiter.api.Assertions.assertThrows(
-                com.casms.common.exception.BusinessException.class,
+        Assertions.assertThrows(
+                BusinessException.class,
                 () -> guestPaymentExperienceService.processCreditCardPayment(request));
     }
 
@@ -349,8 +356,8 @@ class GuestPaymentExperienceServiceTest {
         request.setCompanyAddress("Ha Noi");
         request.setVatEmail("abc@test.vn");
 
-        org.junit.jupiter.api.Assertions.assertThrows(
-                com.casms.common.exception.BusinessException.class,
+        Assertions.assertThrows(
+                BusinessException.class,
                 () -> guestPaymentExperienceService.issueCorporateVatInvoice(request));
     }
 
@@ -368,8 +375,8 @@ class GuestPaymentExperienceServiceTest {
         request.setOnboardAccountId(accountId);
         request.setConfirmedByGuest(true);
 
-        org.junit.jupiter.api.Assertions.assertThrows(
-                com.casms.common.exception.BusinessException.class,
+        Assertions.assertThrows(
+                BusinessException.class,
                 () -> guestPaymentExperienceService.processExpressFolioCheckout(request));
     }
 
@@ -415,13 +422,13 @@ class GuestPaymentExperienceServiceTest {
 
         OnboardTransaction tx = new OnboardTransaction();
         tx.setTransactionId(UUID.randomUUID());
-        tx.setTransactionType(com.casms.payment.enums.TransactionType.CHARGE);
+        tx.setTransactionType(TransactionType.CHARGE);
         tx.setAmount(new BigDecimal("1000000"));
-        tx.setStatus(com.casms.payment.enums.TransactionStatus.POSTED);
+        tx.setStatus(TransactionStatus.POSTED);
 
         when(onboardAccountRepository.findById(accountId)).thenReturn(Optional.of(account));
         when(onboardTransactionRepository.findByOnboardAccount_OnboardAccountIdOrderByTransactionTimeDesc(accountId))
-                .thenReturn(java.util.List.of(tx));
+                .thenReturn(List.of(tx));
         when(invoiceRepository.save(any(Invoice.class))).thenAnswer(inv -> inv.getArgument(0));
         when(sepayProperties.isCardSurchargeEnabled()).thenReturn(true);
         when(sepayProperties.getCardSurchargePercent()).thenReturn(new BigDecimal("2.50"));
@@ -582,13 +589,13 @@ class GuestPaymentExperienceServiceTest {
 
         OnboardTransaction tx = new OnboardTransaction();
         tx.setTransactionId(UUID.randomUUID());
-        tx.setTransactionType(com.casms.payment.enums.TransactionType.CHARGE);
+        tx.setTransactionType(TransactionType.CHARGE);
         tx.setAmount(new BigDecimal("1000000"));
-        tx.setStatus(com.casms.payment.enums.TransactionStatus.POSTED);
+        tx.setStatus(TransactionStatus.POSTED);
 
         when(onboardAccountRepository.findById(accountId)).thenReturn(Optional.of(account));
         when(onboardTransactionRepository.findByOnboardAccount_OnboardAccountIdOrderByTransactionTimeDesc(accountId))
-                .thenReturn(java.util.List.of(tx));
+                .thenReturn(List.of(tx));
         when(invoiceRepository.save(any(Invoice.class))).thenAnswer(inv -> inv.getArgument(0));
 
         ExpressFolioCheckoutRequest request = new ExpressFolioCheckoutRequest();
@@ -616,13 +623,13 @@ class GuestPaymentExperienceServiceTest {
 
         OnboardTransaction tx = new OnboardTransaction();
         tx.setTransactionId(UUID.randomUUID());
-        tx.setTransactionType(com.casms.payment.enums.TransactionType.CHARGE);
+        tx.setTransactionType(TransactionType.CHARGE);
         tx.setAmount(new BigDecimal("1000000"));
-        tx.setStatus(com.casms.payment.enums.TransactionStatus.POSTED);
+        tx.setStatus(TransactionStatus.POSTED);
 
         when(onboardAccountRepository.findById(accountId)).thenReturn(Optional.of(account));
         when(onboardTransactionRepository.findByOnboardAccount_OnboardAccountIdOrderByTransactionTimeDesc(accountId))
-                .thenReturn(java.util.List.of(tx));
+                .thenReturn(List.of(tx));
         when(invoiceRepository.save(any(Invoice.class))).thenAnswer(inv -> inv.getArgument(0));
 
         ExpressFolioCheckoutRequest request = new ExpressFolioCheckoutRequest();
@@ -652,20 +659,20 @@ class GuestPaymentExperienceServiceTest {
         // 1 giao dịch tiêu dùng 2,000,000 VNĐ
         OnboardTransaction chargeTx = new OnboardTransaction();
         chargeTx.setTransactionId(UUID.randomUUID());
-        chargeTx.setTransactionType(com.casms.payment.enums.TransactionType.CHARGE);
+        chargeTx.setTransactionType(TransactionType.CHARGE);
         chargeTx.setAmount(new BigDecimal("2000000"));
-        chargeTx.setStatus(com.casms.payment.enums.TransactionStatus.POSTED);
+        chargeTx.setStatus(TransactionStatus.POSTED);
 
         // 1 giao dịch đã trả trước giữa chuyến đi (Interim Payment) 1,000,000 VNĐ
         OnboardTransaction paymentTx = new OnboardTransaction();
         paymentTx.setTransactionId(UUID.randomUUID());
-        paymentTx.setTransactionType(com.casms.payment.enums.TransactionType.PAYMENT);
+        paymentTx.setTransactionType(TransactionType.PAYMENT);
         paymentTx.setAmount(new BigDecimal("1000000"));
-        paymentTx.setStatus(com.casms.payment.enums.TransactionStatus.POSTED);
+        paymentTx.setStatus(TransactionStatus.POSTED);
 
         when(onboardAccountRepository.findById(accountId)).thenReturn(Optional.of(account));
         when(onboardTransactionRepository.findByOnboardAccount_OnboardAccountIdOrderByTransactionTimeDesc(accountId))
-                .thenReturn(java.util.List.of(chargeTx, paymentTx));
+                .thenReturn(List.of(chargeTx, paymentTx));
         when(invoiceRepository.save(any(Invoice.class))).thenAnswer(inv -> inv.getArgument(0));
 
         ExpressFolioCheckoutRequest request = new ExpressFolioCheckoutRequest();
@@ -690,7 +697,7 @@ class GuestPaymentExperienceServiceTest {
         account.setOnboardAccountId(accountId);
         account.setStatus(OnboardAccountStatus.ACTIVE);
 
-        com.casms.identity.entity.User user = new com.casms.identity.entity.User();
+        User user = new User();
         user.setUserId(UUID.randomUUID());
         Passenger passenger = new Passenger();
         passenger.setUser(user);
@@ -698,8 +705,8 @@ class GuestPaymentExperienceServiceTest {
 
         when(onboardAccountRepository.findById(accountId)).thenReturn(Optional.of(account));
 
-        org.junit.jupiter.api.Assertions.assertThrows(
-                org.springframework.security.access.AccessDeniedException.class,
+        Assertions.assertThrows(
+                AccessDeniedException.class,
                 () -> guestPaymentExperienceService.getLiveFolioStatement(accountId, null, null));
     }
 }

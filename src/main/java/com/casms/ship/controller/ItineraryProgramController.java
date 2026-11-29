@@ -10,6 +10,7 @@ import org.springframework.web.bind.annotation.*;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.*;
+import org.springframework.http.HttpStatus;
 
 @RestController
 @RequestMapping("/itineraries/{itineraryId}/programs")
@@ -36,7 +37,7 @@ public class ItineraryProgramController {
     }
 
     @PostMapping("/assignments")
-    @ResponseStatus(org.springframework.http.HttpStatus.CREATED)
+    @ResponseStatus(HttpStatus.CREATED)
     @PreAuthorize("hasRole('CRUISE_MANAGER') and hasAuthority('CRUISE_UPDATE_DRAFT')")
     public ApiResponse<ItineraryProgramService.AssignmentResult> assign(@PathVariable UUID itineraryId,
             @RequestHeader("If-Match") Long expected, @RequestBody @Valid AssignRequest input) {

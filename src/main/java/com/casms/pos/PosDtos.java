@@ -6,6 +6,10 @@ import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.Set;
 import java.util.UUID;
+import com.casms.activity.controller.ActivityController;
+import com.fasterxml.jackson.annotation.JsonIgnore;
+import jakarta.validation.Valid;
+import java.util.List;
 
 public final class PosDtos {
     private PosDtos() {}
@@ -40,7 +44,7 @@ public final class PosDtos {
             boolean inherited) {}
 
     public record AvailableActivity(
-            com.casms.activity.controller.ActivityController.ActivityView activity,
+            ActivityController.ActivityView activity,
             Set<PosPermission> permissions) {}
 
     public record TerminalInput(
@@ -60,7 +64,7 @@ public final class PosDtos {
             UUID areaId,
             UUID cruiseId,
             @Size(max = 4096) String deviceAccessToken) {
-        @com.fasterxml.jackson.annotation.JsonIgnore
+        @JsonIgnore
         @AssertTrue(message = "Provide exactly one deviceSecret or deviceAccessToken")
         public boolean isDeviceCredentialComplete() {
             return (deviceSecret != null && !deviceSecret.isBlank())
@@ -140,7 +144,7 @@ public final class PosDtos {
 
     public record Context(
             Terminal terminal,
-            java.util.List<AvailableService> services,
+            List<AvailableService> services,
             UUID cruiseId,
             UUID staffAssignmentId) {}
 
@@ -154,8 +158,8 @@ public final class PosDtos {
             UUID scheduleId,
             @NotNull @Min(1) @Max(1) Integer quantity,
             @NotBlank @Size(max = 100) String idempotencyKey,
-            @jakarta.validation.constraints.DecimalMin(value = "0", inclusive = false)
-            @jakarta.validation.constraints.Digits(integer = 15, fraction = 4)
+            @DecimalMin(value = "0", inclusive = false)
+            @Digits(integer = 15, fraction = 4)
             BigDecimal expectedUnitPrice,
             @Size(max = 3) String expectedCurrency) {
         public SaleInput(UUID serviceId, UUID bookingPassengerId, UUID onboardAccountId,
@@ -200,7 +204,7 @@ public final class PosDtos {
             UUID employeeId,
             Instant recordedAt) {}
 
-    public record Statement(Budget budget, java.util.List<History> history) {}
+    public record Statement(Budget budget, List<History> history) {}
 
     public record MemberLimit(
             @NotNull UUID bookingPassengerId,
@@ -209,7 +213,7 @@ public final class PosDtos {
     public record AllowanceInput(
             @NotNull @DecimalMin("0") @Digits(integer = 15, fraction = 4) BigDecimal amount,
             @NotNull @Size(max = 1000)
-                    java.util.List<@NotNull @jakarta.validation.Valid MemberLimit> memberLimits) {}
+                    List<@NotNull @Valid MemberLimit> memberLimits) {}
 
     public record Allowance(UUID bookingId, UUID onboardAccountId, BigDecimal allocatedAmount) {}
 }

@@ -32,6 +32,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import com.casms.common.exception.BusinessException;
+import com.casms.common.util.NewWriteCurrency;
+import java.time.ZoneId;
+import org.springframework.http.HttpStatus;
 
 /** Catalogue and package lifecycle behavior. Financial sales stay in the payment module. */
 @org.springframework.stereotype.Service
@@ -75,12 +79,12 @@ public class ServicepackageService {
             throw new IllegalArgumentException("Limited services require a positive usage limit");
         if (s.getPreCruiseUsagePolicy() == ServiceUsagePolicy.PER_DAY && !s.isRequiresSchedule())
             throw new IllegalArgumentException("PER_DAY prepaid services require scheduled reservations");
-        try { java.time.ZoneId.of(s.getUsageTimeZone()); }
+        try { ZoneId.of(s.getUsageTimeZone()); }
         catch (RuntimeException e) { throw new IllegalArgumentException("Invalid usage time zone"); }
         if (s.getServiceId() == null) s.setServiceCode(businessCodeGenerator.next("SV"));
         if (s.getServiceName() == null || s.getServiceName().isBlank())
             throw new IllegalArgumentException("Tên dịch vụ không được để trống.");
-        s.setCurrencyCode(com.casms.common.util.NewWriteCurrency.normalizeOrDefaultVnd(s.getCurrencyCode()));
+        s.setCurrencyCode(NewWriteCurrency.normalizeOrDefaultVnd(s.getCurrencyCode()));
         if (s.getPrice() == null) s.setPrice(BigDecimal.ZERO);
         if (s.getPrice().signum() < 0)
             throw new IllegalArgumentException("Giá dịch vụ phải từ 0 trở lên.");
@@ -154,7 +158,7 @@ public class ServicepackageService {
         if (p.getProductId() == null) p.setProductCode(businessCodeGenerator.next("PR"));
         if (p.getProductName() == null || p.getProductName().isBlank())
             throw new IllegalArgumentException("Tên mặt hàng không được để trống.");
-        p.setCurrencyCode(com.casms.common.util.NewWriteCurrency.normalizeOrDefaultVnd(p.getCurrencyCode()));
+        p.setCurrencyCode(NewWriteCurrency.normalizeOrDefaultVnd(p.getCurrencyCode()));
         if (p.getUnitPrice() == null || p.getUnitPrice().signum() < 0)
             throw new IllegalArgumentException("Giá mặt hàng phải từ 0 trở lên.");
         if (p.getUnitPrice().compareTo(new BigDecimal("999999999999")) > 0)
@@ -208,7 +212,7 @@ public class ServicepackageService {
         if (p.getTourPackageId() == null) p.setPackageCode(businessCodeGenerator.next("PK"));
         if (p.getPackageName() == null || p.getPackageName().isBlank())
             throw new IllegalArgumentException("Tên gói dịch vụ không được để trống.");
-        p.setCurrencyCode(com.casms.common.util.NewWriteCurrency.normalizeOrDefaultVnd(p.getCurrencyCode()));
+        p.setCurrencyCode(NewWriteCurrency.normalizeOrDefaultVnd(p.getCurrencyCode()));
         if (p.getPrice() == null || p.getPrice().signum() < 0)
             throw new IllegalArgumentException("Giá gói dịch vụ phải từ 0 trở lên.");
         if (p.getPrice().compareTo(new BigDecimal("999999999999")) > 0)
@@ -563,7 +567,7 @@ public class ServicepackageService {
         UUID cruiseId=passenger.getBooking().getCruise().getCruiseId();
         jdbc.queryForObject("SELECT cruise_id FROM \"Cruise\" WHERE cruise_id=? FOR UPDATE",UUID.class,cruiseId);
         if(Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS(SELECT 1 FROM \"CruisePlanPackageSelection\" WHERE cruise_id=?)",Boolean.class,cruiseId)))
-            throw new com.casms.common.exception.BusinessException(org.springframework.http.HttpStatus.CONFLICT,
+            throw new BusinessException(HttpStatus.CONFLICT,
                     "LEGACY_TOUR_PACKAGE_UNSUPPORTED","Chuyến này sử dụng Gói du thuyền; không thể phân bổ hoặc đổi gói dịch vụ cũ.");
     }
     private static void assertAssignmentAccess(BookingPassenger bp, UUID userId, boolean staff) {

@@ -13,6 +13,7 @@ import jakarta.validation.constraints.Size;
 import lombok.Data;
 
 import java.time.LocalTime;
+import java.util.UUID;
 
 @Data
 @Schema(description = "Dự thảo ngày tương đối trong lịch trình (1..N)")
@@ -29,7 +30,7 @@ public class TripPlanDayDraftDto {
     private ItineraryDayType dayType;
 
     @Schema(description = "Cảng khởi hành riêng của ngày 1, kể cả khi ở trên biển")
-    private java.util.UUID departurePortId;
+    private UUID departurePortId;
 
     @JsonFormat(pattern = "HH:mm:ss", shape = JsonFormat.Shape.STRING)
     @Schema(

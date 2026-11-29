@@ -39,6 +39,8 @@ import java.util.function.Supplier;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
+import com.casms.security.jwt.JwtService;
+import org.hamcrest.Matchers;
 
 /** Never falls back to the application database. Fixtures use only a disposable local database. */
 @SpringBootTest(properties = "casms.booking-email.enabled=false")
@@ -65,7 +67,7 @@ class ItineraryProgramsPostgresIntegrationTest {
     @Autowired CruisePreparationService preparation;
     @Autowired RolePermissionRepository roles;
     @Autowired MockMvc mvc;
-    @Autowired com.casms.security.jwt.JwtService jwt;
+    @Autowired JwtService jwt;
     private UUID cruiseId, itineraryId, stopId, areaId, serviceAreaId, sourceActivity, sourceExcursion, destinationId, shipId;
     private final Instant departure = Instant.parse("2030-02-01T00:00:00Z");
     private final Instant arrival = departure.plusSeconds(8*3600);
@@ -337,9 +339,9 @@ class ItineraryProgramsPostgresIntegrationTest {
         mvc.perform(get("/cruise/{id}/preparation", cruiseId).header("Authorization", token(ship)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.sections[?(@.sectionCode == 'TECHNICAL_NAUTICAL')].approvalStatus",
-                        org.hamcrest.Matchers.contains("CONFIRMED")))
+                        Matchers.contains("CONFIRMED")))
                 .andExpect(jsonPath("$.data.sections[?(@.sectionCode == 'TECHNICAL_NAUTICAL')].submittedRevision",
-                        org.hamcrest.Matchers.contains(submitted.getSubmittedRevision().intValue())));
+                        Matchers.contains(submitted.getSubmittedRevision().intValue())));
 
         var staffed = advance(checked, "HR_SUBMITTED", hr);
         assertEquals("HR_SUBMITTED", staffed.status());
@@ -659,24 +661,24 @@ class ItineraryProgramsPostgresIntegrationTest {
                 .contentType("application/json").content("{\"expectedRevision\":0,\"fingerprint\":\""
                         + plans.get(cruiseId).fingerprint() + "\"}"))
                 .andExpect(status().isUnprocessableEntity()).andExpect(jsonPath("$.code").value("PLAN_INCOMPLETE"))
-                .andExpect(jsonPath("$.details.blockers",org.hamcrest.Matchers.hasItem("ACTIVITY_OUTSIDE_CRUISE")));
+                .andExpect(jsonPath("$.details.blockers",Matchers.hasItem("ACTIVITY_OUTSIDE_CRUISE")));
         mvc.perform(post("/itineraries/{id}/submit",itineraryId).header("Authorization",authorization))
                 .andExpect(status().isUnprocessableEntity()).andExpect(jsonPath("$.code").value("ITINERARY_PROGRAMS_INCOMPLETE"));
         assertEquals("DRAFT",jdbc.queryForObject("SELECT status::text FROM \"Itinerary\" WHERE itinerary_id=?",String.class,itineraryId));
     }
 
     @Test void httpAreaUsageRequiresModelUpdatePermissionWhileCrmCanRead() throws Exception {
-        String crm=token(com.casms.identity.enums.Role.CRUISE_MANAGER);
+        String crm=token(Role.CRUISE_MANAGER);
         mvc.perform(get("/ships/{ship}/areas/usages",shipId).header("Authorization",crm))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.length()").value(2));
         mvc.perform(put("/ships/{ship}/areas/{area}/usage",shipId,areaId).header("Authorization",crm)
                 .contentType("application/json").content("{\"usage\":\"OTHER\"}"))
                 .andExpect(status().isForbidden());
-        String manager=token(com.casms.identity.enums.Role.SHIP_MANAGER);
+        String manager=token(Role.SHIP_MANAGER);
         mvc.perform(put("/ships/{ship}/areas/{area}/usage",shipId,areaId).header("Authorization",manager)
                 .contentType("application/json").content("{\"usage\":\"OTHER\"}"))
                 .andExpect(status().isForbidden());
-        String admin=token(com.casms.identity.enums.Role.ADMIN);
+        String admin=token(Role.ADMIN);
         mvc.perform(put("/ships/{ship}/areas/{area}/usage",shipId,areaId).header("Authorization",admin)
                 .contentType("application/json").content("{\"usage\":\"OTHER\"}"))
                 .andExpect(status().isOk());
@@ -687,7 +689,7 @@ class ItineraryProgramsPostgresIntegrationTest {
         jdbc.update("""
                 INSERT INTO "CruisePlanReview" (cruise_id,status,submitted_at) VALUES (?,'SUBMITTED',now())
                 """, cruiseId);
-        String authorization=token(com.casms.identity.enums.Role.OPERATIONS_MANAGER);
+        String authorization=token(Role.OPERATIONS_MANAGER);
         mvc.perform(post("/itineraries/{id}/programs/assignments",itineraryId).header("Authorization",authorization).header("If-Match",revision())
                 .contentType("application/json").content("{\"activityIds\":[\""+sourceActivity+"\"],\"excursions\":[]}"))
                 .andExpect(status().isForbidden());

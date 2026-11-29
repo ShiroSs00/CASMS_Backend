@@ -23,6 +23,8 @@ import java.util.Base64;
 import java.util.HexFormat;
 import java.util.Locale;
 import java.util.UUID;
+import java.security.NoSuchAlgorithmException;
+import org.springframework.transaction.annotation.Propagation;
 
 @Service
 @RequiredArgsConstructor
@@ -43,18 +45,18 @@ public class BookingEmailService {
     @Value("${casms.booking-email.portal-url:http://localhost:5173}")
     private String portalUrl;
 
-    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    @Transactional(propagation = Propagation.MANDATORY)
     public void lockContact(String email) {
         // Serialize this provisioning flow; the database unique index also protects other writers.
         jdbc.queryForList("SELECT pg_advisory_xact_lock(hashtext(?))", email);
     }
 
-    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    @Transactional(propagation = Propagation.MANDATORY)
     public void markProvisioned(User user) {
         jdbc.update("INSERT INTO \"BookingAccountSetup\" (user_id) VALUES (?) ON CONFLICT DO NOTHING", user.getUserId());
     }
 
-    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    @Transactional(propagation = Propagation.MANDATORY)
     public void enqueueBookingCreated(Booking booking) {
         User user = booking.getBookedByUser();
         if (user == null || user.getEmail() == null || user.getEmail().isBlank()) return;
@@ -76,7 +78,7 @@ public class BookingEmailService {
                 event, booking.getBookingId(), user.getEmail(), subject, html);
     }
 
-    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    @Transactional(propagation = Propagation.MANDATORY)
     public void enqueueConfirmation(Booking booking, BigDecimal paid) {
         User user = booking.getBookedByUser();
         if (user == null || user.getEmail() == null || user.getEmail().isBlank()) {
@@ -233,6 +235,6 @@ public class BookingEmailService {
     private String hash(String token) {
         try {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(token.getBytes(StandardCharsets.UTF_8)));
-        } catch (java.security.NoSuchAlgorithmException ex) { throw new IllegalStateException(ex); }
+        } catch (NoSuchAlgorithmException ex) { throw new IllegalStateException(ex); }
     }
 }

@@ -50,6 +50,38 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
+import com.casms.servicepackage.entity.Service;
+import com.casms.servicepackage.enums.ServiceStatus;
+import com.casms.servicepackage.repository.ServiceRepository;
+import com.casms.ship.entity.ShipModelObject;
+import com.casms.ship.enums.CabinStatus;
+import com.casms.ship.enums.ModelImportStatus;
+import com.casms.ship.enums.ShipModelObjectType;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.math.BigDecimal;
+import java.sql.SQLException;
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Collectors;
+import java.util.stream.StreamSupport;
+import java.util.zip.ZipInputStream;
+import org.flywaydb.core.Flyway;
+import org.hamcrest.Matchers;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.jdbc.core.ConnectionCallback;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.web.servlet.request.MockMvcRequestBuilders;
+import org.springframework.web.server.ResponseStatusException;
 
 /**
  * Real PostgreSQL + Spring MVC import workflow tests. No importer, storage, security or
@@ -57,7 +89,7 @@ import java.util.zip.ZipOutputStream;
  */
 @SpringBootTest
 @AutoConfigureMockMvc
-@org.springframework.test.context.ActiveProfiles("test")
+@ActiveProfiles("test")
 class ShipModelImportPostgresIntegrationTest {
     private static final String ASSET_PREFIX = "model-assets/";
 
@@ -74,14 +106,14 @@ class ShipModelImportPostgresIntegrationTest {
     @Autowired ShipModelObjectRepository objects;
     @Autowired UserRepository users;
     @Autowired JwtService jwt;
-    @Autowired com.casms.servicepackage.repository.ServiceRepository catalogueServices;
-    @Autowired org.flywaydb.core.Flyway flyway;
+    @Autowired ServiceRepository catalogueServices;
+    @Autowired Flyway flyway;
 
     private final List<UUID> testShipIds = new ArrayList<>();
     private final List<UUID> testTypeIds = new ArrayList<>();
     private final List<UUID> testUserIds = new ArrayList<>();
     private final Set<String> uploadedBundles = Collections.synchronizedSet(new LinkedHashSet<>());
-    private final Map<String, String> storedVersions = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<String, String> storedVersions = new ConcurrentHashMap<>();
     private final List<Path> tempArchives = new ArrayList<>();
     private final List<UUID> testServiceIds = new ArrayList<>();
 
@@ -98,11 +130,11 @@ class ShipModelImportPostgresIntegrationTest {
         mockMvc.perform(post("/ships/{shipId}/models/{modelId}/activate", shipId, modelId)
                 .header("Authorization", "Bearer " + admin)).andExpect(status().isOk());
 
-        var service = new com.casms.servicepackage.entity.Service();
+        var service = new Service();
         service.setServiceCode("IT-" + UUID.randomUUID());
         service.setServiceName("Import test service");
         service.setServiceType("DINING");
-        service.setStatus(com.casms.servicepackage.enums.ServiceStatus.ACTIVE);
+        service.setStatus(ServiceStatus.ACTIVE);
         UUID serviceId = catalogueServices.saveAndFlush(service).getServiceId();
         testServiceIds.add(serviceId);
         UUID assignment = UUID.randomUUID();
@@ -162,7 +194,7 @@ class ShipModelImportPostgresIntegrationTest {
                         .filter(
                                 o ->
                                         o.getObjectType()
-                                                == com.casms.ship.enums.ShipModelObjectType
+                                                == ShipModelObjectType
                                                         .FACILITY)
                         .toList();
         assertEquals(2, facilities.size());
@@ -196,10 +228,10 @@ class ShipModelImportPostgresIntegrationTest {
                         .filter(
                                 o ->
                                         o.getObjectType()
-                                                == com.casms.ship.enums.ShipModelObjectType
+                                                == ShipModelObjectType
                                                         .FACILITY)
-                        .map(com.casms.ship.entity.ShipModelObject::getShipModelObjectId)
-                        .collect(java.util.stream.Collectors.toSet()));
+                        .map(ShipModelObject::getShipModelObjectId)
+                        .collect(Collectors.toSet()));
         assertEquals(definitions, catalogueServices.count());
         mockMvc.perform(
                         get("/ships/{shipId}/models/{modelId}/objects", ship.getShipId(), model)
@@ -232,8 +264,8 @@ class ShipModelImportPostgresIntegrationTest {
         assertEquals(2, count);
     }
 
-    @org.junit.jupiter.params.ParameterizedTest
-    @org.junit.jupiter.params.provider.ValueSource(
+    @ParameterizedTest
+    @ValueSource(
             strings = {"unknown-deck", "invalid-size", "invalid-transform"})
     void invalidAreaRecordsAnIssueWithoutCreatingFalseCabins(String mode) throws Exception {
         Ship ship = createShip(1);
@@ -252,7 +284,7 @@ class ShipModelImportPostgresIntegrationTest {
                         .filter(
                                 o ->
                                         o.getObjectType()
-                                                == com.casms.ship.enums.ShipModelObjectType
+                                                == ShipModelObjectType
                                                         .FACILITY)
                         .count());
         mockMvc.perform(
@@ -265,8 +297,8 @@ class ShipModelImportPostgresIntegrationTest {
                 .andExpect(jsonPath("$.data[0].objectType").value("FACILITY"));
     }
 
-    @org.junit.jupiter.params.ParameterizedTest
-    @org.junit.jupiter.params.provider.ValueSource(strings = {"duplicate-node", "missing-node"})
+    @ParameterizedTest
+    @ValueSource(strings = {"duplicate-node", "missing-node"})
     void ambiguousPhysicalStructureFailsBeforeWritingDecks(String mode) throws Exception {
         Ship ship = createShip(1);
         String token = token(Role.ADMIN);
@@ -315,7 +347,7 @@ class ShipModelImportPostgresIntegrationTest {
             assertEquals(0, decks.countByShipShipId(ship.getShipId()));
             assertEquals(0, cabins.countByShipShipId(ship.getShipId()));
             assertEquals(
-                    com.casms.ship.enums.ModelImportStatus.FAILED,
+                    ModelImportStatus.FAILED,
                     jobs.findByShipModelShipModelIdOrderByStartedAtDesc(model)
                             .getFirst()
                             .getStatus());
@@ -385,11 +417,11 @@ class ShipModelImportPostgresIntegrationTest {
                                 .header("Authorization", "Bearer " + manager))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data", hasSize(2)));
-        var catalogue = new com.casms.servicepackage.entity.Service();
+        var catalogue = new Service();
         catalogue.setServiceCode("IT-SV-" + UUID.randomUUID().toString().substring(0, 12));
         catalogue.setServiceName("Manual restaurant");
         catalogue.setServiceType("DINING");
-        catalogue.setStatus(com.casms.servicepackage.enums.ServiceStatus.ACTIVE);
+        catalogue.setStatus(ServiceStatus.ACTIVE);
         catalogue = catalogueServices.saveAndFlush(catalogue);
         UUID serviceId = catalogue.getServiceId();
         testServiceIds.add(serviceId);
@@ -480,7 +512,7 @@ class ShipModelImportPostgresIntegrationTest {
                         .path("decks");
         assertEquals(2, config.size());
         assertTrue(
-                java.util.stream.StreamSupport.stream(config.spliterator(), false)
+                StreamSupport.stream(config.spliterator(), false)
                         .anyMatch(
                                 d ->
                                         d.path("serviceLevel").asBoolean()
@@ -514,7 +546,7 @@ class ShipModelImportPostgresIntegrationTest {
         assertEquals(0, decks.countByShipShipId(ship.getShipId()));
         assertEquals(0, objects.findByShipModelShipModelId(modelId).size());
         assertEquals(
-                com.casms.ship.enums.ModelImportStatus.FAILED,
+                ModelImportStatus.FAILED,
                 jobs.findByShipModelShipModelIdOrderByStartedAtDesc(modelId)
                         .getFirst()
                         .getStatus());
@@ -531,16 +563,16 @@ class ShipModelImportPostgresIntegrationTest {
         importJob(ship.getShipId(), model, manager);
         UUID deck =
                 decks.findByShipShipIdAndDeckNumber(ship.getShipId(), 0).orElseThrow().getDeckId();
-        var service = new com.casms.servicepackage.entity.Service();
+        var service = new Service();
         service.setServiceCode("IT-SV-" + UUID.randomUUID().toString().substring(0, 12));
         service.setServiceName("Manual gym");
         service.setServiceType("FITNESS");
-        service.setStatus(com.casms.servicepackage.enums.ServiceStatus.INACTIVE);
+        service.setStatus(ServiceStatus.INACTIVE);
         UUID serviceId = catalogueServices.saveAndFlush(service).getServiceId();
         testServiceIds.add(serviceId);
         ExecutorService executor = Executors.newFixedThreadPool(2);
         try {
-            java.util.concurrent.Callable<String> assign =
+            Callable<String> assign =
                     () ->
                             mapper.readTree(
                                             mockMvc.perform(
@@ -925,13 +957,13 @@ class ShipModelImportPostgresIntegrationTest {
                         .asText());
 
         Deck existingDeck = decks.findByShipShipIdAndDeckNumber(ship.getShipId(), 1).orElseThrow();
-        existingDeck.setPriceMultiplier(new java.math.BigDecimal("1.35"));
+        existingDeck.setPriceMultiplier(new BigDecimal("1.35"));
         decks.saveAndFlush(existingDeck);
         Cabin existingCabin =
                 cabins.findByShipShipIdAndCabinNumber(ship.getShipId(), "M-101").orElseThrow();
         existingCabin.setCapacity(4);
         existingCabin.setIsAccessible(true);
-        existingCabin.setStatus(com.casms.ship.enums.CabinStatus.MAINTENANCE);
+        existingCabin.setStatus(CabinStatus.MAINTENANCE);
         existingCabin.setBedCount(2);
         existingCabin.setBedConfiguration("KING_TWIN");
         cabins.saveAndFlush(existingCabin);
@@ -966,7 +998,7 @@ class ShipModelImportPostgresIntegrationTest {
         assertEquals(existingDeck.getDeckId(), updatedDeck.getDeckId());
         assertEquals("Updated Mini Deck", updatedDeck.getDeckName());
         assertEquals(1.7, updatedDeck.getModelPositionY());
-        assertEquals(new java.math.BigDecimal("1.35"), updatedDeck.getPriceMultiplier());
+        assertEquals(new BigDecimal("1.35"), updatedDeck.getPriceMultiplier());
 
         Cabin updatedCabin =
                 cabins.findByShipShipIdAndCabinNumber(ship.getShipId(), "M-101").orElseThrow();
@@ -974,7 +1006,7 @@ class ShipModelImportPostgresIntegrationTest {
         assertEquals(CabinType.SUITE, updatedCabin.getCabinType());
         assertEquals(4, updatedCabin.getCapacity());
         assertTrue(updatedCabin.getIsAccessible());
-        assertEquals(com.casms.ship.enums.CabinStatus.MAINTENANCE, updatedCabin.getStatus());
+        assertEquals(CabinStatus.MAINTENANCE, updatedCabin.getStatus());
         assertEquals(2, updatedCabin.getBedCount());
         assertEquals("KING_TWIN", updatedCabin.getBedConfiguration());
         assertEquals(7.0, updatedCabin.getModelWidth());
@@ -1171,7 +1203,7 @@ class ShipModelImportPostgresIntegrationTest {
         long before = ships.count();
         for (String count : List.of("7", "25", "8.5", "null")) {
             if (!count.equals("null")) {
-                mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                mockMvc.perform(MockMvcRequestBuilders
                                 .patch("/ships/{shipId}", legacyId)
                                 .header("Authorization", "Bearer " + token)
                                 .contentType(MediaType.APPLICATION_JSON)
@@ -1183,7 +1215,7 @@ class ShipModelImportPostgresIntegrationTest {
         mockMvc.perform(get("/ships/{shipId}", legacyId).header("Authorization", "Bearer " + token))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.totalDecks").value(6));
-        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+        mockMvc.perform(MockMvcRequestBuilders
                         .patch("/ships/{shipId}", legacyId)
                         .header("Authorization", "Bearer " + token)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -1192,7 +1224,7 @@ class ShipModelImportPostgresIntegrationTest {
                 .andExpect(jsonPath("$.data.totalDecks").value(6));
 
         for (int count : List.of(8, 12, 24)) {
-            mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+            mockMvc.perform(MockMvcRequestBuilders
                             .patch("/ships/{shipId}", legacyId)
                             .header("Authorization", "Bearer " + token)
                             .contentType(MediaType.APPLICATION_JSON)
@@ -1228,7 +1260,7 @@ class ShipModelImportPostgresIntegrationTest {
         var uploadedAt =
                 jdbc.queryForObject(
                         "SELECT min(created_at) FROM \"ShipModelAssetBlob\" WHERE model_key=?",
-                        java.sql.Timestamp.class,
+                        Timestamp.class,
                         key);
         JsonNode first =
                 createUsingModel(key,
@@ -1269,7 +1301,7 @@ class ShipModelImportPostgresIntegrationTest {
                 uploadedAt,
                 jdbc.queryForObject(
                         "SELECT min(created_at) FROM \"ShipModelAssetBlob\" WHERE model_key=?",
-                        java.sql.Timestamp.class,
+                        Timestamp.class,
                         key));
         UUID firstId = UUID.fromString(first.path("shipId").asText()),
                 secondId = UUID.fromString(second.path("shipId").asText());
@@ -1278,14 +1310,14 @@ class ShipModelImportPostgresIntegrationTest {
         assertEquals(2019, second.path("productionYear").asInt());
         assertEquals("Diesel", second.path("engineType").asText());
         mockMvc.perform(
-                        org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                        MockMvcRequestBuilders
                                 .patch("/ships/{shipId}", secondId)
                                 .header("Authorization", "Bearer " + token)
                                 .contentType(MediaType.APPLICATION_JSON)
                                 .content("{\"productionYear\":0}"))
                 .andExpect(status().isBadRequest());
         mockMvc.perform(
-                        org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                        MockMvcRequestBuilders
                                 .patch("/ships/{shipId}", secondId)
                                 .header("Authorization", "Bearer " + token)
                                 .contentType(MediaType.APPLICATION_JSON)
@@ -1419,7 +1451,7 @@ class ShipModelImportPostgresIntegrationTest {
         Path second = smallBundle(b, "v1", "OCEAN_VIEW", "M-RACE", true),
                 third = smallBundle(c, "v1", "OCEAN_VIEW", "M-RACE", true);
         ExecutorService pool = Executors.newFixedThreadPool(2);
-        var start = new java.util.concurrent.CountDownLatch(1);
+        var start = new CountDownLatch(1);
         try {
             var f1 =
                     pool.submit(
@@ -1437,8 +1469,8 @@ class ShipModelImportPostgresIntegrationTest {
             var results =
                     new ArrayList<>(
                             List.of(
-                                    f1.get(90, java.util.concurrent.TimeUnit.SECONDS),
-                                    f2.get(90, java.util.concurrent.TimeUnit.SECONDS)));
+                                    f1.get(90, TimeUnit.SECONDS),
+                                    f2.get(90, TimeUnit.SECONDS)));
             Collections.sort(results);
             assertEquals(List.of(201, 409), results);
             assertEquals(
@@ -1494,7 +1526,7 @@ class ShipModelImportPostgresIntegrationTest {
                 .andExpect(status().isForbidden());
         UUID typeId;
         try (var executor = Executors.newFixedThreadPool(2)) {
-            java.util.concurrent.Callable<UUID> createType = () -> {
+            Callable<UUID> createType = () -> {
                 var result = mockMvc.perform(post("/ship-types/from-stored")
                                 .header("Authorization", "Bearer " + admin)
                                 .contentType(MediaType.APPLICATION_JSON).content(design))
@@ -1590,7 +1622,7 @@ class ShipModelImportPostgresIntegrationTest {
                     try {
                         return provisionedShipId(typeId, manager, firstKey, firstPayload, "Aurora 01");
                     } catch (Exception exception) {
-                        throw new java.util.concurrent.CompletionException(exception);
+                        throw new CompletionException(exception);
                     }
                 }, executor));
             }
@@ -1838,11 +1870,11 @@ class ShipModelImportPostgresIntegrationTest {
                 .andExpect(status().isConflict()).andExpect(jsonPath("$.details.blockers[0]").value("NOT_DRAFT"));
         jdbc.update("UPDATE \"Ship\" SET status='DRAFT' WHERE ship_id=?", second);
 
-        var service = new com.casms.servicepackage.entity.Service();
+        var service = new Service();
         service.setServiceCode("IT-" + UUID.randomUUID());
         service.setServiceName("Archive dependency");
         service.setServiceType("DINING");
-        service.setStatus(com.casms.servicepackage.enums.ServiceStatus.ACTIVE);
+        service.setStatus(ServiceStatus.ACTIVE);
         UUID serviceId = catalogueServices.saveAndFlush(service).getServiceId();
         testServiceIds.add(serviceId);
         UUID deck = decks.findByShipShipIdAndDeckNumber(second, 1).orElseThrow().getDeckId();
@@ -1884,15 +1916,15 @@ class ShipModelImportPostgresIntegrationTest {
         assertNotNull(ships.findById(second).orElseThrow().getShipType());
         assertNull(ships.findById(second).orElseThrow().getArchivedAt());
         jdbc.update("UPDATE \"Ship\" SET status='READY' WHERE ship_id=?", second);
-        var candidates = ships.findEligibleForCruise(1, java.time.Instant.now(),
-                java.time.Instant.now().plusSeconds(3600)).stream().map(Ship::getShipId).toList();
+        var candidates = ships.findEligibleForCruise(1, Instant.now(),
+                Instant.now().plusSeconds(3600)).stream().map(Ship::getShipId).toList();
         assertTrue(candidates.contains(second));
         assertFalse(candidates.contains(first));
         mockMvc.perform(delete("/ships/{id}/unused", first).header("Authorization", "Bearer " + admin))
                 .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("SHIP_ARCHIVED"));
         UUID cruise = insertArchiveFixtureCruise();
         try {
-            assertThrows(org.springframework.dao.DataIntegrityViolationException.class,
+            assertThrows(DataIntegrityViolationException.class,
                     () -> jdbc.update("UPDATE \"Cruise\" SET ship_id=? WHERE cruise_id=?", first, cruise));
         } finally {
             jdbc.update("DELETE FROM \"Cruise\" WHERE cruise_id=?", cruise);
@@ -1919,10 +1951,10 @@ class ShipModelImportPostgresIntegrationTest {
                 }
                 var archive = executor.submit(() -> mockMvc.perform(post("/ships/{id}/archive", id)
                         .header("Authorization", "Bearer " + manager)).andReturn());
-                assertThrows(java.util.concurrent.TimeoutException.class,
-                        () -> archive.get(200, java.util.concurrent.TimeUnit.MILLISECONDS));
+                assertThrows(TimeoutException.class,
+                        () -> archive.get(200, TimeUnit.MILLISECONDS));
                 connection.commit();
-                var result = archive.get(10, java.util.concurrent.TimeUnit.SECONDS);
+                var result = archive.get(10, TimeUnit.SECONDS);
                 assertEquals(409, result.getResponse().getStatus());
                 assertEquals("CRUISE_HISTORY", mapper.readTree(result.getResponse().getContentAsByteArray())
                         .path("details").path("blockers").get(0).asText());
@@ -1954,7 +1986,7 @@ class ShipModelImportPostgresIntegrationTest {
         String key = uniqueKey("bad-metadata");
         Path source = smallBundle(key, "v1", "OCEAN_VIEW", "HULL-01", true);
         var entries = readBundle(source, key, "v1");
-        var manifest = (com.fasterxml.jackson.databind.node.ObjectNode) mapper.readTree(entries.get("manifest.json"));
+        var manifest = (ObjectNode) mapper.readTree(entries.get("manifest.json"));
         manifest.remove("manufacturerShipCode");
         manifest.put("shipyard", 1);
         manifest.put("buildCountry", "ZZ");
@@ -1966,7 +1998,7 @@ class ShipModelImportPostgresIntegrationTest {
                         .param("assetVersion", version).header("Authorization", "Bearer " + admin))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.shipTypeManufacturingIssues",
-                        org.hamcrest.Matchers.contains("manufacturerShipCode", "shipyard", "buildCountry", "buildYear")));
+                        Matchers.contains("manufacturerShipCode", "shipyard", "buildCountry", "buildYear")));
         mockMvc.perform(post("/ship-types/from-stored").header("Authorization", "Bearer " + admin)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(mapper.writeValueAsBytes(Map.of("modelKey", key, "assetVersion", version))))
@@ -2104,7 +2136,7 @@ class ShipModelImportPostgresIntegrationTest {
                 .path("data").path("shipId").asText());
     }
 
-    private static final java.util.concurrent.atomic.AtomicInteger PROFILE_SEQUENCE = new java.util.concurrent.atomic.AtomicInteger(700000);
+    private static final AtomicInteger PROFILE_SEQUENCE = new AtomicInteger(700000);
 
     private static Map<String, Object> readyProfile(Map<String, Object> extras) {
         int number = PROFILE_SEQUENCE.incrementAndGet();
@@ -2146,7 +2178,7 @@ class ShipModelImportPostgresIntegrationTest {
         body.put("modelKey", key);
         ShipCreateRequest request = mapper.convertValue(body, ShipCreateRequest.class);
         if (expected != 201) {
-            var failure = assertThrows(org.springframework.web.server.ResponseStatusException.class,
+            var failure = assertThrows(ResponseStatusException.class,
                     () -> shipService.create(request));
             assertEquals(expected, failure.getStatusCode().value());
             return mapper.nullNode();
@@ -2175,7 +2207,7 @@ class ShipModelImportPostgresIntegrationTest {
             throws Exception {
         Map<String, byte[]> entries = readBundle(original, key, version);
         var manifest =
-                (com.fasterxml.jackson.databind.node.ObjectNode)
+                (ObjectNode)
                         mapper.readTree(entries.get("manifest.json"));
         fields.forEach(manifest::remove);
         entries.put("manifest.json", mapper.writeValueAsBytes(manifest));
@@ -2185,7 +2217,7 @@ class ShipModelImportPostgresIntegrationTest {
     private Path rewriteChecksums(Path original, String key, String version) throws Exception {
         Map<String, byte[]> entries = readBundle(original, key, version);
         var sums =
-                (com.fasterxml.jackson.databind.node.ObjectNode)
+                (ObjectNode)
                         mapper.readTree(entries.get("checksums.json"));
         sums.put("ship.glb", "0".repeat(64));
         entries.put("checksums.json", mapper.writeValueAsBytes(sums));
@@ -2196,7 +2228,7 @@ class ShipModelImportPostgresIntegrationTest {
             throws Exception {
         Map<String, byte[]> entries = new LinkedHashMap<>();
         String prefix = ASSET_PREFIX + key + "/" + version + "/";
-        try (var zip = new java.util.zip.ZipInputStream(Files.newInputStream(original))) {
+        try (var zip = new ZipInputStream(Files.newInputStream(original))) {
             ZipEntry entry;
             while ((entry = zip.getNextEntry()) != null)
                 if (!entry.isDirectory())
@@ -2234,7 +2266,7 @@ class ShipModelImportPostgresIntegrationTest {
             // Archive is intentionally irreversible through the application. Only test-owned
             // fixtures are unlocked here so teardown can remove them from the isolated test DB.
             if (Boolean.TRUE.equals(jdbc.queryForObject("SELECT archived_at IS NOT NULL FROM \"Ship\" WHERE ship_id=?",Boolean.class,shipId))) {
-                jdbc.execute((org.springframework.jdbc.core.ConnectionCallback<Void>) connection -> {
+                jdbc.execute((ConnectionCallback<Void>) connection -> {
                     boolean autoCommit=connection.getAutoCommit();
                     connection.setAutoCommit(false);
                     try (var statement=connection.createStatement()) {
@@ -2244,7 +2276,7 @@ class ShipModelImportPostgresIntegrationTest {
                         }
                         statement.execute("ALTER TABLE \"Ship\" ENABLE TRIGGER casms_archive_vessel");
                         connection.commit();
-                    } catch(java.sql.SQLException error) {
+                    } catch(SQLException error) {
                         connection.rollback();throw error;
                     } finally { connection.setAutoCommit(autoCommit); }
                     return null;
@@ -2675,8 +2707,8 @@ class ShipModelImportPostgresIntegrationTest {
             throws Exception {
         Path original = smallBundle(key, version, "OCEAN_VIEW", cabinNumber, true);
         Map<String, byte[]> entries = new LinkedHashMap<>();
-        try (var zip = new java.util.zip.ZipInputStream(Files.newInputStream(original))) {
-            java.util.zip.ZipEntry entry;
+        try (var zip = new ZipInputStream(Files.newInputStream(original))) {
+            ZipEntry entry;
             while ((entry = zip.getNextEntry()) != null) {
                 String name =
                         entry.getName()
@@ -2685,7 +2717,7 @@ class ShipModelImportPostgresIntegrationTest {
             }
         }
         var manifest =
-                (com.fasterxml.jackson.databind.node.ObjectNode)
+                (ObjectNode)
                         mapper.readTree(entries.get("manifest.json"));
         manifest.putArray("serviceDecks")
                 .add(
@@ -2718,9 +2750,9 @@ class ShipModelImportPostgresIntegrationTest {
         byte[] source = entries.get("ship.glb");
         int jsonLength = ByteBuffer.wrap(source).order(ByteOrder.LITTLE_ENDIAN).getInt(12);
         var gltf =
-                (com.fasterxml.jackson.databind.node.ObjectNode)
+                (ObjectNode)
                         mapper.readTree(Arrays.copyOfRange(source, 20, 20 + jsonLength));
-        var nodes = (com.fasterxml.jackson.databind.node.ArrayNode) gltf.path("nodes");
+        var nodes = (ArrayNode) gltf.path("nodes");
         nodes.add(
                 mapper.valueToTree(
                         Map.of(
@@ -2772,15 +2804,15 @@ class ShipModelImportPostgresIntegrationTest {
         Path original = bundleWithServiceDeck(key, version, "M-001");
         Map<String, byte[]> entries = new LinkedHashMap<>();
         String prefix = ASSET_PREFIX + key + "/" + version + "/";
-        try (var zip = new java.util.zip.ZipInputStream(Files.newInputStream(original))) {
-            java.util.zip.ZipEntry entry;
+        try (var zip = new ZipInputStream(Files.newInputStream(original))) {
+            ZipEntry entry;
             while ((entry = zip.getNextEntry()) != null)
                 entries.put(entry.getName().substring(prefix.length()), zip.readAllBytes());
         }
         var manifest =
-                (com.fasterxml.jackson.databind.node.ObjectNode)
+                (ObjectNode)
                         mapper.readTree(entries.get("manifest.json"));
-        var areas = (com.fasterxml.jackson.databind.node.ArrayNode) manifest.path("areas");
+        var areas = (ArrayNode) manifest.path("areas");
         var gym =
                 mapper.valueToTree(
                         Map.of(
@@ -2819,9 +2851,9 @@ class ShipModelImportPostgresIntegrationTest {
         byte[] source = entries.get("ship.glb");
         int jsonLength = ByteBuffer.wrap(source).order(ByteOrder.LITTLE_ENDIAN).getInt(12);
         var gltf =
-                (com.fasterxml.jackson.databind.node.ObjectNode)
+                (ObjectNode)
                         mapper.readTree(Arrays.copyOfRange(source, 20, 20 + jsonLength));
-        var nodes = (com.fasterxml.jackson.databind.node.ArrayNode) gltf.path("nodes");
+        var nodes = (ArrayNode) gltf.path("nodes");
         JsonNode gymNode =
                 mapper.valueToTree(
                         Map.of(

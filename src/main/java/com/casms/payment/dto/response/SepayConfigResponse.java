@@ -10,6 +10,7 @@ import lombok.Setter;
 
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.Map;
 
 @Getter
 @Setter
@@ -67,6 +68,6 @@ public class SepayConfigResponse {
     private boolean cardSurchargeEnabled;
 
     @Schema(description = "Bảng tỷ lệ phụ phí chi tiết theo từng thương hiệu thẻ (VISA, MASTERCARD, JCB, AMEX, NAPAS)")
-    private java.util.Map<String, BigDecimal> brandSurchargeRates;
+    private Map<String, BigDecimal> brandSurchargeRates;
 }
 
