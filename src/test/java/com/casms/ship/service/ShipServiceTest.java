@@ -42,7 +42,7 @@ class ShipServiceTest {
         ShipCreateRequest req = mock(ShipCreateRequest.class);
         when(businessCodeGenerator.next("SH")).thenReturn("SH-0001");
         when(req.getShipName()).thenReturn("Test Ship");
-        when(req.getStatus()).thenReturn(ShipStatus.values()[0]);
+        when(req.getStatus()).thenReturn(ShipStatus.READY);
         when(req.getTotalCapacity()).thenReturn(100);
         when(req.getTotalDecks()).thenReturn(12);
         when(req.getLengthMeters()).thenReturn(null);
@@ -91,14 +91,14 @@ class ShipServiceTest {
         ship.setShipId(id);
         ship.setStatus(ShipStatus.READY);
         when(shipRepository.findByIdForUpdate(id)).thenReturn(Optional.of(ship));
-        when(shipRepository.save(any(Ship.class))).thenAnswer(i -> i.getArgument(0));
-        assertEquals(
-                ShipStatus.IN_SERVICE, service.changeStatus(id, ShipStatus.IN_SERVICE).getStatus());
+        assertEquals("SYSTEM_MANAGED_STATUS",
+                assertThrows(BusinessException.class, () -> service.changeStatus(id, ShipStatus.IN_SERVICE)).getCode());
+        assertEquals(ShipStatus.READY, ship.getStatus());
+        ship.setStatus(ShipStatus.IN_SERVICE);
         when(cruiseRepository.findCurrentActiveCruise(eq(id), any()))
                 .thenReturn(Optional.of(new com.casms.ship.entity.Cruise()));
         for (ShipStatus status :
                 List.of(
-                        ShipStatus.DRAFT,
                         ShipStatus.MAINTENANCE,
                         ShipStatus.SUSPENDED,
                         ShipStatus.RETIRED)) {
@@ -124,14 +124,17 @@ class ShipServiceTest {
         BusinessException missing = assertThrows(BusinessException.class,
                 () -> service.changeStatus(id, ShipStatus.READY));
         assertEquals("SHIP_OPERATIONAL_PROFILE_INCOMPLETE", missing.getCode());
-        assertEquals(List.of("certification", "warranty", "maintenance"),
-                missing.getDetails().get("missingGroups"));
+        assertEquals(List.of("deliveryDate", "imoNumber", "registrationCountry", "registrationNumber",
+                "classificationSociety", "classificationDate", "classificationExpiryDate"),
+                missing.getDetails().get("missingFields"));
         assertEquals(ShipStatus.DRAFT, ship.getStatus());
         verify(shipRepository, never()).save(any(Ship.class));
 
-        ship.setOperationalProfile(new ShipOperationalProfile(null, null, null, null, null, null,
-                null, null, "Registry", null, LocalDate.now().plusYears(1),
-                List.of("certificate-1"), List.of("warranty-1"), List.of("maintenance-1")));
+        ship.setOperationalProfile(new ShipOperationalProfile(null, "9074729", null, null, null, LocalDate.of(2020, 1, 1),
+                "VN", "R1", "Registry", LocalDate.of(2020, 2, 1), LocalDate.now().plusYears(1),
+                List.of(), List.of(), List.of()));
+        when(deckRepository.countByShipShipId(id)).thenReturn(1L);
+        when(cabinRepository.countByShipShipId(id)).thenReturn(1L);
         when(shipRepository.save(ship)).thenReturn(ship);
         assertEquals(ShipStatus.READY, service.changeStatus(id, ShipStatus.READY).getStatus());
     }

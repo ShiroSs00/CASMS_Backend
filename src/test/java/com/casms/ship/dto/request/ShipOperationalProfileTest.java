@@ -84,10 +84,20 @@ class ShipOperationalProfileTest {
                     .anyMatch(error -> error.getPropertyPath().toString().equals("classificationDate")));
             assertTrue(validator.validate(expiresEarlier).stream().anyMatch(
                     error -> error.getPropertyPath().toString().equals("expiryNotBeforeLastClassification")));
-            assertTrue(validator.validate(sameDay).isEmpty());
+            assertTrue(validator.validate(sameDay).stream().anyMatch(
+                    error -> error.getPropertyPath().toString().equals("expiryNotBeforeLastClassification")));
             assertTrue(validator.validate(read("{\"classificationDate\":\"2025-05-20\"}")).isEmpty());
             assertTrue(validator.validate(read("{\"classificationExpiryDate\":\"2026-05-20\"}")).isEmpty());
         }
+    }
+
+    @Test
+    void profileDatesPersistAsIsoStringsAndReadLegacyArrays() throws Exception {
+        var profile = read("{\"deliveryDate\":[2020,1,1],\"classificationDate\":[2020,2,1],\"classificationExpiryDate\":[2099,1,1]}");
+        var persisted = new ObjectMapper().findAndRegisterModules().valueToTree(profile);
+        assertEquals("2020-01-01", persisted.path("deliveryDate").asText());
+        assertEquals("2020-02-01", persisted.path("classificationDate").asText());
+        assertEquals("2099-01-01", persisted.path("classificationExpiryDate").asText());
     }
 
     private ShipOperationalProfile read(String json) throws Exception {

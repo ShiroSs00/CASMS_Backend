@@ -241,9 +241,21 @@ public class GlobalExceptionHandler {
         Throwable root = ex.getMostSpecificCause();
         String rootMsg =
                 root != null && root.getMessage() != null ? root.getMessage().toLowerCase() : "";
+        String constraint = root instanceof org.postgresql.util.PSQLException pg && pg.getServerErrorMessage() != null
+                ? pg.getServerErrorMessage().getConstraint() : null;
         if (rootMsg.contains("casms_ship_archived")) {
             return ResponseEntity.status(HttpStatus.CONFLICT)
                     .body(ApiResponse.error("Tàu đã được lưu trữ.", "SHIP_ARCHIVED"));
+        }
+        if ("ck_ship_operational_profile".equals(constraint)) {
+            return ResponseEntity.status(HttpStatus.UNPROCESSABLE_ENTITY)
+                    .body(ApiResponse.error("Hồ sơ vận hành tàu thiếu thông tin hoặc không hợp lệ.",
+                            "SHIP_OPERATIONAL_PROFILE_INVALID"));
+        }
+        if (rootMsg.contains("uk_ship_profile_imo") || rootMsg.contains("uk_ship_profile_registration")) {
+            return ResponseEntity.status(HttpStatus.CONFLICT)
+                    .body(ApiResponse.error("Số IMO hoặc số đăng ký trong quốc gia này đã được sử dụng.",
+                            "DUPLICATE_RESOURCE"));
         }
         String msg =
                 ex.getMessage() != null ? ex.getMessage() : "Dữ liệu xung đột toàn vẹn dữ liệu";

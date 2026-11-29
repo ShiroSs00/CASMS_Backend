@@ -10,7 +10,7 @@ public final class CruiseShipFixtures {
 
     public static void setClassificationExpiry(Ship ship) {
         ship.setOperationalProfile(new ShipOperationalProfile(
-                null, null, null, null, null, null, null, null, null, null,
-                LocalDate.of(2100, 1, 1), null, null, null));
+                null, "9074729", null, null, null, LocalDate.of(2020, 1, 1), "VN", "TEST-" + java.util.UUID.randomUUID(),
+                "Registry", LocalDate.of(2020, 2, 1), LocalDate.of(2100, 1, 1), null, null, null));
     }
 }

@@ -35,7 +35,6 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
-import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
@@ -54,9 +53,10 @@ public class ShipTypeService {
     private final ShipModelImportService importer;
     private final BusinessCodeGenerator codes;
     private final ShipService shipService;
-    private final ShipClassificationMonitorService classificationMonitor;
+    private final ShipClassificationExpiryService classificationExpiry;
     private final IdempotencyRecordRepository idempotencyRecords;
     private final ObjectMapper mapper;
+    private final org.springframework.jdbc.core.JdbcTemplate jdbc;
 
     @Transactional
     public ShipTypeResponse create(String modelKey, MultipartFile bundle) {
@@ -248,9 +248,7 @@ public class ShipTypeService {
         ship.setCreatedByShipManagerId(managerId);
         ship.setShipName(shipName);
         ship.setShipCode(codes.next("SH"));
-        boolean expiredOnCreate = profile != null && profile.classificationExpiryDate() != null
-                && profile.classificationExpiryDate().isBefore(java.time.LocalDate.now());
-        ship.setStatus(expiredOnCreate ? ShipStatus.MAINTENANCE : ShipStatus.READY);
+        ship.setStatus(ShipStatus.READY);
         ship.setTotalCapacity(type.getTotalCapacity());
         ship.setTotalDecks(type.getTotalDecks());
         ship.setLengthMeters(type.getLengthMeters());
@@ -267,7 +265,6 @@ public class ShipTypeService {
         UUID modelId = modelAssets.register(shipId, modelKey, assetVersion);
         importer.importForProvisioning(shipId, modelId, actor);
         modelAssets.activate(shipId, modelId);
-        ship.setStatus(ShipStatus.READY);
         return shipService.detail(shipId);
     }
 
@@ -279,7 +276,7 @@ public class ShipTypeService {
         requireTypedShip(ship);
         ShipOperationalProfile previous = ship.getOperationalProfile();
         ShipOperationalProfile updated = profile.withLegacyManufacturing(previous);
-        requireCompleteProfileForReplacement(updated);
+        ShipService.requireCompleteOperationalProfile(updated);
         if (previous != null && previous.deliveryDate() != null
                 && !Objects.equals(previous.deliveryDate(), profile.deliveryDate())
                 && ships.hasAnyCruise(shipId)) {
@@ -291,26 +288,17 @@ public class ShipTypeService {
             throw new BusinessException(HttpStatus.CONFLICT, "IMO_LOCKED",
                     "Không thể thay đổi số IMO khi tàu đã được xác minh đưa vào khai thác.");
         }
+        var auth = SecurityContextHolder.getContext().getAuthentication();
+        if (auth != null && auth.getPrincipal() instanceof CasmsPrincipal principal) {
+            jdbc.queryForObject("SELECT set_config('casms.ship_profile_actor', ?, true)",
+                    String.class, principal.getUserId().toString());
+        }
         ship.setOperationalProfile(updated);
         ships.save(ship);
-        classificationMonitor.transitionToMaintenanceIfExpired(ship, java.time.LocalDate.now());
+        ships.flush();
+        classificationExpiry.process(shipId, java.time.LocalDate.now(
+                com.casms.ship.util.PortTimeZoneHelper.SHIP_TIME_ZONE));
         return updated;
-    }
-
-    private static void requireCompleteProfileForReplacement(ShipOperationalProfile profile) {
-        List<String> missingFields = new ArrayList<>();
-        if (profile.deliveryDate() == null) missingFields.add("deliveryDate");
-        if (profile.imoNumber() == null) missingFields.add("imoNumber");
-        if (profile.registrationCountry() == null) missingFields.add("registrationCountry");
-        if (profile.registrationNumber() == null) missingFields.add("registrationNumber");
-        if (profile.classificationSociety() == null) missingFields.add("classificationSociety");
-        if (profile.classificationDate() == null) missingFields.add("classificationDate");
-        if (profile.classificationExpiryDate() == null) missingFields.add("classificationExpiryDate");
-        if (!missingFields.isEmpty()) {
-            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY,
-                    "SHIP_OPERATIONAL_PROFILE_INCOMPLETE", "Hồ sơ vận hành tàu chưa đủ thông tin bắt buộc.",
-                    Map.of("missingFields", missingFields));
-        }
     }
 
     @Transactional(readOnly = true)
@@ -397,8 +385,9 @@ public class ShipTypeService {
         return value;
     }
 
-    private static ResponseStatusException invalid(String field) {
-        return new ResponseStatusException(HttpStatus.BAD_REQUEST,
-                "Missing or invalid ship type field: " + field);
+    private static BusinessException invalid(String field) {
+        return new BusinessException(HttpStatus.BAD_REQUEST, "SHIP_TYPE_FIELD_INVALID",
+                "Thông tin thiết kế bị thiếu hoặc không hợp lệ: " + field,
+                Map.of("file", "manifest.json", "field", field));
     }
 }

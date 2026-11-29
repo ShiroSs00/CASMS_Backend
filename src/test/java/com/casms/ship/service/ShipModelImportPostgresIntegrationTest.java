@@ -57,6 +57,7 @@ import java.util.zip.ZipOutputStream;
  */
 @SpringBootTest
 @AutoConfigureMockMvc
+@org.springframework.test.context.ActiveProfiles("test")
 class ShipModelImportPostgresIntegrationTest {
     private static final String ASSET_PREFIX = "model-assets/";
 
@@ -1974,52 +1975,112 @@ class ShipModelImportPostgresIntegrationTest {
 
     @Test
     void failedProvisioningRollsBackShipStructureAndLeavesTheRequestRetryable() throws Exception {
-        String admin = token(Role.ADMIN);
-        String manager = token(Role.SHIP_MANAGER);
-        String key = uniqueKey("type-rollback");
-        Path invalid = smallBundle(key, "bad", "INVALID_TYPE", "ROLLBK-01", true);
-        Path valid = smallBundle(key, "good", "SUITE", "ROLLBK-01", true);
-        String badVersion = "zip-" + sha256(Files.readAllBytes(invalid));
-        uploadedBundles.add(key + "|" + badVersion);
-        var type = mockMvc.perform(multipart("/ship-types")
-                        .file(new FileBackedMultipartFile("bundle", invalid))
-                        .param("modelKey", key).header("Authorization", "Bearer " + admin))
+        String admin=token(Role.ADMIN), manager=token(Role.SHIP_MANAGER), key=uniqueKey("rollback");
+        Path bundle=smallBundle(key,"v1","SUITE","ROLLBK-01",true);
+        upload(key,"v1",bundle,admin);
+        var created=mockMvc.perform(post("/ship-types/from-stored").header("Authorization","Bearer " + admin)
+                .contentType(MediaType.APPLICATION_JSON).content(mapper.writeValueAsBytes(Map.of(
+                        "modelKey",key,"assetVersion",storedVersions.get(key + "|v1")))))
                 .andExpect(status().isCreated()).andReturn();
-        UUID typeId = UUID.fromString(mapper.readTree(type.getResponse().getContentAsByteArray())
-                .path("data").path("shipTypeId").asText());
-        testTypeIds.add(typeId);
-        UUID legacyId = UUID.fromString("b3400000-0000-4000-8000-000000000201");
-        Ship legacy = ships.findById(legacyId).orElseThrow();
-        assertEquals("SH-PARADISE-01", legacy.getShipCode());
-        assertTrue(jdbc.queryForObject("SELECT ship_type_id IS NULL FROM \"Ship\" WHERE ship_id=?",
-                Boolean.class, legacyId));
+        UUID type=UUID.fromString(mapper.readTree(created.getResponse().getContentAsByteArray()).path("data").path("shipTypeId").asText());
+        testTypeIds.add(type);
+        UUID requestKey=UUID.randomUUID();
+        byte[] payload=mapper.writeValueAsBytes(Map.of("shipName","Retry after repair","profile",readyProfile(Map.of())));
+        var counts=List.of(ships.count(),models.count(),decks.count(),cabins.count(),objects.count(),jobs.count());
+        jdbc.execute("""
+                CREATE FUNCTION flow01_fail_cabin() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN IF NEW.cabin_number='ROLLBK-01' THEN RAISE EXCEPTION 'Test cabin persistence failure' USING ERRCODE='23514'; END IF;
+                RETURN NEW; END $$;
+                CREATE TRIGGER flow01_fail_cabin BEFORE INSERT ON "Cabin" FOR EACH ROW EXECUTE FUNCTION flow01_fail_cabin();
+                """);
+        try {
+            mockMvc.perform(post("/ship-types/{type}/ships",type).header("Authorization","Bearer " + manager)
+                    .header("Idempotency-Key",requestKey).contentType(MediaType.APPLICATION_JSON).content(payload))
+                    .andExpect(status().isConflict());
+            assertEquals(counts,List.of(ships.count(),models.count(),decks.count(),cabins.count(),objects.count(),jobs.count()));
+            assertEquals(0L,jdbc.queryForObject("SELECT count(*) FROM \"IdempotencyRecord\" WHERE operation='PROVISION_SHIP' AND idempotency_key=?",
+                    Long.class,requestKey.toString()));
+        } finally {
+            jdbc.execute("DROP TRIGGER flow01_fail_cabin ON \"Cabin\"; DROP FUNCTION flow01_fail_cabin();");
+        }
+        UUID ship=provisionedShipId(type,manager,requestKey,payload,"Retry after repair");
+        testShipIds.add(ship);
+        assertEquals(counts.getFirst()+1,ships.count());
+    }
 
+    @Test
+    void completeFlow01ProfileMaintenanceAndHistoryAreScopedAndAtomic() throws Exception {
+        String admin = token(Role.ADMIN), manager = token(Role.SHIP_MANAGER), other = token(Role.SHIP_MANAGER);
+        String key = uniqueKey("flow01");
+        Path bundle = smallBundle(key,"v1","OCEAN_VIEW","FLOW-01",true);
+        upload(key,"v1",bundle,admin);
+        var created = mockMvc.perform(post("/ship-types/from-stored").header("Authorization","Bearer " + admin)
+                .contentType(MediaType.APPLICATION_JSON).content(mapper.writeValueAsBytes(Map.of(
+                        "modelKey",key,"assetVersion",storedVersions.get(key + "|v1")))))
+                .andExpect(status().isCreated()).andReturn();
+        UUID type = UUID.fromString(mapper.readTree(created.getResponse().getContentAsByteArray()).path("data").path("shipTypeId").asText());
+        testTypeIds.add(type);
+        var profile = readyProfile(Map.of("deliveryDate","2020-01-01",
+                "registrationCountry","VN","registrationNumber","FLOW-" + UUID.randomUUID(),
+                "classificationDate","2020-02-01","certificateReferences",List.of(),
+                "warrantyReferences",List.of(),"maintenanceReferences",List.of()));
+        long count = ships.count();
+        for (String field : List.of("imoNumber","deliveryDate","registrationCountry","registrationNumber",
+                "classificationSociety","classificationDate","classificationExpiryDate")) {
+            var incomplete = new LinkedHashMap<>(profile);
+            incomplete.remove(field);
+            mockMvc.perform(post("/ship-types/{type}/ships",type).header("Authorization","Bearer " + manager)
+                    .header("Idempotency-Key",UUID.randomUUID()).contentType(MediaType.APPLICATION_JSON)
+                    .content(mapper.writeValueAsBytes(Map.of("shipName","Incomplete","profile",incomplete))))
+                    .andExpect(status().is(field.equals("registrationCountry") || field.equals("registrationNumber") ? 400 : 422))
+                    .andExpect(jsonPath("$.code").value(field.equals("registrationCountry") || field.equals("registrationNumber")
+                            ? "VALIDATION_FAILED" : "SHIP_OPERATIONAL_PROFILE_INCOMPLETE"));
+        }
+        assertEquals(count,ships.count());
         UUID requestKey = UUID.randomUUID();
-        byte[] payload = mapper.writeValueAsBytes(Map.of(
-                "shipName", "Retry after repair", "profile", readyProfile(Map.of())));
-        var initialCounts = List.of(ships.count(), models.count(), decks.count(), cabins.count(), objects.count(),
-                jobs.count());
-        mockMvc.perform(post("/ship-types/{typeId}/ships", typeId)
-                        .header("Authorization", "Bearer " + manager).header("Idempotency-Key", requestKey)
-                        .contentType(MediaType.APPLICATION_JSON).content(payload))
-                .andExpect(status().isUnprocessableEntity())
-                .andExpect(jsonPath("$.code").value("SHIP_MODEL_IMPORT_REJECTED"));
-        assertEquals(initialCounts, List.of(ships.count(), models.count(), decks.count(), cabins.count(),
-                objects.count(), jobs.count()));
-        assertEquals(0L, jdbc.queryForObject("""
-                SELECT count(*) FROM "IdempotencyRecord"
-                WHERE operation='PROVISION_SHIP' AND idempotency_key=?
-                """, Long.class, requestKey.toString()));
-
-        upload(key, "good", valid, admin);
-        String newVersion = storedVersions.get(key + "|good");
-        mockMvc.perform(put("/ship-types/{typeId}/model", typeId).header("Authorization", "Bearer " + admin)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(mapper.writeValueAsBytes(Map.of("modelKey", key, "assetVersion", newVersion))))
+        byte[] payload = mapper.writeValueAsBytes(Map.of("shipName","Flow 01","profile",profile));
+        UUID ship = provisionedShipId(type,manager,requestKey,payload,"Flow 01");
+        testShipIds.add(ship);
+        assertEquals(ship,provisionedShipId(type,manager,requestKey,payload,"Flow 01"));
+        assertEquals(count+1,ships.count());
+        assertEquals(1,cabins.countByShipShipId(ship));
+        assertTrue(decks.countByShipShipId(ship)>0);
+        assertEquals(1,models.findByShipShipIdOrderByCreatedAtDesc(ship).size());
+        UUID record = UUID.randomUUID();
+        String maintenance = "{\"work\":\"Engine service\",\"performedOn\":\"2025-01-01\",\"result\":\"Completed\",\"documentReferences\":[]}";
+        for(int i=0;i<2;i++) mockMvc.perform(put("/ships/{ship}/maintenance-records/{record}",ship,record)
+                .header("Authorization","Bearer " + manager).contentType(MediaType.APPLICATION_JSON).content(maintenance))
                 .andExpect(status().isOk());
-        UUID shipId = provisionedShipId(typeId, manager, requestKey, payload, "Retry after repair");
-        testShipIds.add(shipId);
-        assertEquals(newVersion, models.findByShipShipIdOrderByCreatedAtDesc(shipId).getFirst().getAssetVersion());
+        mockMvc.perform(get("/ships/{ship}/maintenance-records",ship).header("Authorization","Bearer " + manager))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data",hasSize(1)));
+        mockMvc.perform(get("/ships/{ship}/maintenance-records",ship).header("Authorization","Bearer " + other))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(put("/ships/{ship}/maintenance-records/{record}",ship,UUID.randomUUID())
+                .header("Authorization","Bearer " + admin).contentType(MediaType.APPLICATION_JSON).content(maintenance))
+                .andExpect(status().isForbidden());
+        var updated = new LinkedHashMap<>(profile);
+        updated.put("classificationDate","2025-01-01");
+        updated.put("classificationExpiryDate","2099-02-01");
+        mockMvc.perform(put("/ships/{ship}/operational-profile",ship).header("Authorization","Bearer " + manager)
+                .contentType(MediaType.APPLICATION_JSON).content(mapper.writeValueAsBytes(updated))).andExpect(status().isOk());
+        mockMvc.perform(get("/ships/{ship}/operational-profile/history",ship).header("Authorization","Bearer " + manager))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data",hasSize(1)))
+                .andExpect(jsonPath("$.data[0].previousProfile.classificationExpiryDate").value("2099-01-01"))
+                .andExpect(jsonPath("$.data[0].profile.classificationExpiryDate").value("2099-02-01"));
+        assertEquals(ShipStatus.READY,ships.findById(ship).orElseThrow().getStatus());
+        mockMvc.perform(post("/ships/{ship}/archive",ship).header("Authorization","Bearer " + manager))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.details.blockers[0]").value("NOT_DRAFT"));
+        // Exercise the established legacy-DRAFT archive policy without changing production lifecycle rules.
+        jdbc.update("UPDATE \"Ship\" SET status='DRAFT' WHERE ship_id=?",ship);
+        mockMvc.perform(post("/ships/{ship}/archive",ship).header("Authorization","Bearer " + manager))
+                .andExpect(status().isOk());
+        mockMvc.perform(get("/ships").param("archived","true").param("q","Flow 01")
+                .header("Authorization","Bearer " + manager)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.totalElements").value(1));
+        mockMvc.perform(get("/ships").param("q","Flow 01").header("Authorization","Bearer " + manager))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.totalElements").value(0));
+        assertEquals(1,jdbc.queryForObject("SELECT count(*) FROM ship_maintenance_record WHERE ship_id=?",Integer.class,ship));
+        assertEquals(1,jdbc.queryForObject("SELECT count(*) FROM ship_operational_profile_history WHERE ship_id=?",Integer.class,ship));
     }
 
     private UUID createTypedShip(UUID typeId, String name, String manager, Map<String, Object> profile)
@@ -2043,13 +2104,19 @@ class ShipModelImportPostgresIntegrationTest {
                 .path("data").path("shipId").asText());
     }
 
+    private static final java.util.concurrent.atomic.AtomicInteger PROFILE_SEQUENCE = new java.util.concurrent.atomic.AtomicInteger(700000);
+
     private static Map<String, Object> readyProfile(Map<String, Object> extras) {
+        int number = PROFILE_SEQUENCE.incrementAndGet();
+        String digits = String.format("%06d",number);
+        int checksum=0;
+        for(int i=0;i<6;i++) checksum+=(digits.charAt(i)-'0')*(7-i);
         Map<String, Object> profile = new LinkedHashMap<>(Map.of(
-                "classificationSociety", "Example Classification",
+                "deliveryDate", "2020-01-01", "imoNumber", digits + checksum%10,
+                "registrationCountry", "VN", "registrationNumber", "TEST-" + UUID.randomUUID(),
+                "classificationSociety", "Example Classification", "classificationDate", "2020-02-01",
                 "classificationExpiryDate", "2099-01-01",
-                "certificateReferences", List.of("certificate-1"),
-                "warrantyReferences", List.of("warranty-1"),
-                "maintenanceReferences", List.of("maintenance-1")));
+                "certificateReferences", List.of(), "warrantyReferences", List.of(), "maintenanceReferences", List.of()));
         profile.putAll(extras);
         return profile;
     }
@@ -2164,6 +2231,25 @@ class ShipModelImportPostgresIntegrationTest {
     @AfterEach
     void cleanTestRowsAndLargeObjects() {
         for (UUID shipId : testShipIds) {
+            // Archive is intentionally irreversible through the application. Only test-owned
+            // fixtures are unlocked here so teardown can remove them from the isolated test DB.
+            if (Boolean.TRUE.equals(jdbc.queryForObject("SELECT archived_at IS NOT NULL FROM \"Ship\" WHERE ship_id=?",Boolean.class,shipId))) {
+                jdbc.execute((org.springframework.jdbc.core.ConnectionCallback<Void>) connection -> {
+                    boolean autoCommit=connection.getAutoCommit();
+                    connection.setAutoCommit(false);
+                    try (var statement=connection.createStatement()) {
+                        statement.execute("ALTER TABLE \"Ship\" DISABLE TRIGGER casms_archive_vessel");
+                        try(var update=connection.prepareStatement("UPDATE \"Ship\" SET archived_at=NULL,archived_by=NULL WHERE ship_id=?")) {
+                            update.setObject(1,shipId);update.executeUpdate();
+                        }
+                        statement.execute("ALTER TABLE \"Ship\" ENABLE TRIGGER casms_archive_vessel");
+                        connection.commit();
+                    } catch(java.sql.SQLException error) {
+                        connection.rollback();throw error;
+                    } finally { connection.setAutoCommit(autoCommit); }
+                    return null;
+                });
+            }
             jdbc.update(
                     "DELETE FROM \"DeckServiceAssignment\" WHERE deck_id IN (SELECT deck_id FROM"
                         + " \"Deck\" WHERE ship_id = ?)",
@@ -2179,6 +2265,8 @@ class ShipModelImportPostgresIntegrationTest {
             jdbc.update("DELETE FROM \"Cabin\" WHERE ship_id = ?", shipId);
             jdbc.update("DELETE FROM \"Deck\" WHERE ship_id = ?", shipId);
             jdbc.update("DELETE FROM \"ShipModel\" WHERE ship_id = ?", shipId);
+            jdbc.update("DELETE FROM ship_maintenance_record WHERE ship_id=?",shipId);
+            jdbc.update("DELETE FROM ship_operational_profile_history WHERE ship_id=?",shipId);
             jdbc.update("DELETE FROM \"Ship\" WHERE ship_id = ?", shipId);
         }
         for (UUID typeId : testTypeIds) {

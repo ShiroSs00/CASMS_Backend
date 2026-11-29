@@ -416,7 +416,8 @@ class CruiseServiceTest {
 
     private static void setClassificationExpiry(Ship ship, LocalDate expiry) {
         ship.setOperationalProfile(new ShipOperationalProfile(
-                null, null, null, null, null, null, null, null, null, null, expiry, null, null, null));
+                null, "9074729", null, null, null, LocalDate.of(2020,1,1), "VN", "TEST-01",
+                "Registry", LocalDate.of(2020,2,1), expiry, null, null, null));
     }
 
     @Test

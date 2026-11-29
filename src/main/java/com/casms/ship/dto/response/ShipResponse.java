@@ -34,6 +34,7 @@ public class ShipResponse {
 
     @Schema(description = "Trạng thái tàu", example = "READY")
     private ShipStatus status;
+    private LocalDate classificationExpiryDate;
 
     @Schema(description = "Tổng sức chứa", example = "2500")
     private Integer totalCapacity;

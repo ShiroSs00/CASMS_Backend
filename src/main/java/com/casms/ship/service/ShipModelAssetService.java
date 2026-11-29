@@ -134,6 +134,7 @@ public class ShipModelAssetService {
         Ship ship =
                 ships.findById(shipId)
                         .orElseThrow(() -> new ResourceNotFoundException("Ship", shipId));
+        requirePinnedDesign(ship, modelKey, assetVersion);
         if (ship.getShipType() == null) {
             syncShipFromManifest(ship, manifest, false);
         } else if (!Objects.equals(ship.getManifestModelId(), manifest.path("modelId").asText("").trim())) {
@@ -155,6 +156,7 @@ public class ShipModelAssetService {
     }
 
     void updateImportedBundle(ShipModel model, String modelKey, String assetVersion) {
+        requirePinnedDesign(model.getShip(), modelKey, assetVersion);
         JsonNode manifest = assets.manifest(modelKey, assetVersion);
         if (model.getShip().getShipType() == null) {
             syncShipFromManifest(model.getShip(), manifest, false);
@@ -163,6 +165,14 @@ public class ShipModelAssetService {
                     "Model belongs to a different ship type design");
         }
         configureBundle(model, modelKey, assetVersion, manifest);
+    }
+
+    private static void requirePinnedDesign(Ship ship, String modelKey, String version) {
+        if (ship.getShipType() != null && (!Objects.equals(ship.getDesignModelKey(), modelKey)
+                || !Objects.equals(ship.getDesignAssetVersion(), version))) {
+            throw new com.casms.common.exception.BusinessException(HttpStatus.CONFLICT,
+                    "SHIP_TYPE_DESIGN_LOCKED", "Không thể thay phiên bản thiết kế của tàu đã tạo.");
+        }
     }
 
     private void configureBundle(ShipModel model, String modelKey, String assetVersion,

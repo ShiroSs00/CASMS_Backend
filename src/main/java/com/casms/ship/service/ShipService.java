@@ -40,6 +40,11 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class ShipService {
 
+    private static final jakarta.validation.Validator PROFILE_VALIDATOR = jakarta.validation.Validation
+            .byDefaultProvider().configure().clockProvider(() -> java.time.Clock.system(
+                    com.casms.ship.util.PortTimeZoneHelper.SHIP_TIME_ZONE))
+            .buildValidatorFactory().getValidator();
+
     private final ShipRepository shipRepository;
     private final CruiseRepository cruiseRepository;
     private final DeckRepository deckRepository;
@@ -118,7 +123,7 @@ public class ShipService {
                 .replace("%", "!%").replace("_", "!_") + "%";
         UUID manager = CruisePlanOperationsAccess.currentShipManager();
         Page<Ship> ships = manager == null
-                ? shipRepository.findFilteredShips(pattern, status, typeId, legacy, false, pageable)
+                ? shipRepository.findFilteredShips(pattern, status, typeId, legacy, archived, pageable)
                 : shipRepository.findFilteredManagedShips(manager, pattern, status, typeId, legacy, archived, pageable);
         return ships.map(this::mapToResponse);
     }
@@ -436,15 +441,11 @@ public class ShipService {
                         new ShipReadinessAssessmentResponse.Issue(
                                 "NO_CONFIGURED_CABINS", "Configure at least one cabin"));
             }
-            var opProfile = ship.getOperationalProfile();
-            if (opProfile != null && opProfile.classificationExpiryDate() != null
-                    && opProfile.classificationExpiryDate().isBefore(
-                            LocalDate.now(com.casms.ship.util.PortTimeZoneHelper.SHIP_TIME_ZONE))) {
+            try {
+                requireOperationalProfile(ship);
+            } catch (BusinessException invalid) {
                 readiness = "NOT_READY";
-                issues.add(
-                        new ShipReadinessAssessmentResponse.Issue(
-                                "CLASSIFICATION_EXPIRED",
-                                "Đăng kiểm tàu đã hết hạn (" + opProfile.classificationExpiryDate() + ")"));
+                issues.add(new ShipReadinessAssessmentResponse.Issue(invalid.getCode(), invalid.getMessage()));
             }
         }
         return new ShipReadinessAssessmentResponse(
@@ -504,22 +505,32 @@ public class ShipService {
 
     static void requireOperationalProfile(Ship ship) {
         var profile = ship.getOperationalProfile();
-        var missing = new java.util.ArrayList<String>();
-        if (profile == null || profile.classificationSociety() == null
-                || profile.classificationExpiryDate() == null) {
-            missing.add("certification");
-        }
-        if (!missing.isEmpty()) {
-            throw new BusinessException(org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY,
-                    "SHIP_OPERATIONAL_PROFILE_INCOMPLETE", "Complete the ship profile before changing status",
-                    java.util.Map.of("missingGroups", missing));
-        }
+        requireCompleteOperationalProfile(profile);
         if (profile.classificationExpiryDate().isBefore(
                 LocalDate.now(com.casms.ship.util.PortTimeZoneHelper.SHIP_TIME_ZONE))) {
             throw new BusinessException(org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY,
                     "SHIP_CLASSIFICATION_EXPIRED",
-                    "Đăng kiểm tàu đã hết hạn (" + profile.classificationExpiryDate()
-                            + "). Vui lòng gia hạn trước khi đưa tàu vào khai thác.");
+                    "Đăng kiểm tàu đã hết hạn. Vui lòng gia hạn trước khi đưa tàu vào khai thác.");
+        }
+    }
+
+    static void requireCompleteOperationalProfile(ShipOperationalProfile profile) {
+        var missing = profile == null ? List.of("deliveryDate", "imoNumber", "registrationCountry",
+                "registrationNumber", "classificationSociety", "classificationDate", "classificationExpiryDate")
+                : profile.missingRequiredFields();
+        if (!missing.isEmpty()) {
+            throw new BusinessException(org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY,
+                    "SHIP_OPERATIONAL_PROFILE_INCOMPLETE", "Hồ sơ vận hành tàu chưa đủ thông tin bắt buộc.",
+                    java.util.Map.of("missingFields", missing));
+        }
+        // Also enforce domain constraints for internal callers, outside MVC @Valid.
+        var violations = PROFILE_VALIDATOR.validate(profile);
+        if (!violations.isEmpty()) {
+            throw new BusinessException(org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY,
+                    "SHIP_OPERATIONAL_PROFILE_INVALID", "Hồ sơ vận hành tàu không hợp lệ.",
+                    java.util.Map.of("violations", violations.stream()
+                            .map(v -> java.util.Map.of("field", v.getPropertyPath().toString(), "message", v.getMessage()))
+                            .toList()));
         }
     }
 
@@ -537,6 +548,8 @@ public class ShipService {
         res.setShipCode(ship.getShipCode());
         res.setShipName(ship.getShipName());
         res.setStatus(ship.getStatus());
+        res.setClassificationExpiryDate(ship.getOperationalProfile() == null ? null
+                : ship.getOperationalProfile().classificationExpiryDate());
         res.setTotalCapacity(ship.getTotalCapacity());
         res.setTotalDecks(ship.getTotalDecks());
         res.setDeckNumberLimit(

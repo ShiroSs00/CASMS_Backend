@@ -617,8 +617,109 @@ public class ShipModelImportService {
     }
 
     static void validateProvisioningDesign(JsonNode manifest, JsonNode fullModel) {
-        indexAndValidateNodes(manifest, fullModel);
+        var nodes = indexAndValidateNodes(manifest, fullModel);
         validateManifestBusinessIdentities(manifest);
+        if (manifest.path("decks").isEmpty() || manifest.path("cabins").isEmpty()) {
+            rejectDesign("manifest.json", "SHIP_STRUCTURE_INCOMPLETE", "Thiết kế phải có boong và cabin.");
+        }
+        for (JsonNode deck : manifest.path("decks")) {
+            String id = deck.path("id").asText();
+            JsonNode extras = nodes.get(id).path("extras");
+            if (deck.path("number").asInt() < 1 || !deck.path("name").isTextual()
+                    || deck.path("name").asText().isBlank() || !deck.path("elevationMetres").isNumber()
+                    || deck.path("number").asInt() != extras.path("deckNumber").asInt()
+                    || !deck.path("name").asText().equals(extras.path("deckName").asText())
+                    || !extras.path("elevation").isNumber()
+                    || Math.abs(deck.path("elevationMetres").asDouble() - extras.path("elevation").asDouble()) > 0.01) {
+                rejectDesign(id, "MANIFEST_GLB_MISMATCH", "Thông tin boong trong GLB không khớp manifest.json.");
+            }
+        }
+        long cabinCapacity = 0;
+        for (JsonNode cabin : manifest.path("cabins")) {
+            String id = cabin.path("id").asText();
+            JsonNode extras = nodes.get(id).path("extras");
+            try {
+                CabinType.valueOf(requiredText(cabin, "cabinType"));
+                if (requiredInt(cabin, "capacity") < 1)
+                    rejectDesign(id, "INVALID_CAPACITY", "Sức chứa cabin phải lớn hơn 0.");
+                if (!cabin.path("isAccessible").isBoolean())
+                    rejectDesign(id, "MISSING_ACCESSIBILITY", "Cabin thiếu thông tin hỗ trợ tiếp cận.");
+                double[] size = vector(cabin.path("size"), "size", 3);
+                if (size[0] <= 0 || size[1] <= 0 || size[2] <= 0)
+                    rejectDesign(id, "INVALID_SIZE", "Kích thước cabin phải lớn hơn 0.");
+                cabinCapacity += cabin.path("capacity").asInt();
+                vector(nodes.get(id).path("translation"), "translation", 3);
+                for (String field : List.of("deckId", "cabinNumber", "cabinType", "capacity")) {
+                    if (!cabin.path(field).equals(extras.path(field)))
+                        rejectDesign(id, "MANIFEST_GLB_MISMATCH", "Thông tin cabin trong GLB không khớp manifest.json: " + field);
+                }
+            } catch (ObjectImportException invalid) {
+                rejectDesign(id, invalid.code, invalid.getMessage());
+            } catch (IllegalArgumentException invalid) {
+                rejectDesign(id, "INVALID_CABIN_TYPE", "Hạng cabin chưa được hỗ trợ.");
+            }
+        }
+        if (manifest.path("passengerCapacity").isIntegralNumber()
+                && cabinCapacity > manifest.path("passengerCapacity").asLong()) {
+            rejectDesign("passengerCapacity", "SHIP_CAPACITY_BELOW_CABIN_CAPACITY",
+                    "Sức chứa thiết kế không được thấp hơn tổng sức chứa cabin.");
+        }
+        validatePhysicalAreaDesign(manifest, fullModel, nodes);
+    }
+
+    private static void validatePhysicalAreaDesign(JsonNode manifest, JsonNode glb, Map<String, JsonNode> structure) {
+        Map<String, Integer> areas = new HashMap<>();
+        Set<String> services = new HashSet<>();
+        for (int i = 0; i < glb.path("nodes").size(); i++) {
+            var extras = glb.path("nodes").get(i).path("extras");
+            String id = extras.path("modelId").asText();
+            if ("service".equals(extras.path("entityType").asText())) services.add(id);
+            if (!"area".equals(extras.path("entityType").asText())) continue;
+            if (id.isBlank() || id.length() > 200 || structure.containsKey(id) || areas.putIfAbsent(id, i) != null)
+                rejectDesign(id, "INVALID_AREA_NAME", "Mã khu vực vật lý bị thiếu, trùng hoặc xung đột.");
+        }
+        if (manifest.has("areas") && !manifest.path("areas").isArray())
+            rejectDesign("areas", "MANIFEST_GLB_MISMATCH", "Danh sách khu vực trong manifest.json phải là mảng.");
+        Set<String> seen = new HashSet<>();
+        List<JsonNode> decks = new ArrayList<>();
+        manifest.path("decks").forEach(decks::add);
+        manifest.path("serviceDecks").forEach(decks::add);
+        var geometry = areas.isEmpty() ? null : new ModelAreaGeometry(glb);
+        for (var area : manifest.path("areas")) {
+            String id = area.path("id").asText();
+            if (!areas.containsKey(id) && services.contains(id)) continue;
+            if (!areas.containsKey(id) || !seen.add(id))
+                rejectDesign(id, "MANIFEST_GLB_MISMATCH", "Khu vực bị trùng hoặc không có đối tượng tương ứng trong GLB.");
+            try {
+                String name = requiredText(area, "name"), kind = requiredText(area, "kind");
+                if (name.length() > 200) rejectDesign(id, "INVALID_AREA_NAME", "Tên khu vực vượt quá 200 ký tự.");
+                var deck = decks.stream().filter(d -> d.path("id").asText().equals(area.path("deckId").asText()))
+                        .findFirst().orElse(null);
+                if (deck == null) rejectDesign(id, "UNKNOWN_DECK", "Khu vực tham chiếu boong không có trong thiết kế.");
+                var extras = glb.path("nodes").get(areas.get(id)).path("extras");
+                if (!name.equals(extras.path("areaName").asText()) || !kind.equals(extras.path("areaKind").asText())
+                        || requiredInt(extras, "deckNumber") != deck.path("number").asInt()
+                        || (area.has("deckNumber") && requiredInt(area, "deckNumber") != deck.path("number").asInt()))
+                    rejectDesign(id, "MANIFEST_GLB_MISMATCH", "Tên, loại hoặc boong của khu vực không khớp GLB.");
+                double[] size = vector(area.path("size"), "area_size", 3);
+                if (size[0] <= 0 || size[1] <= 0 || size[2] <= 0)
+                    rejectDesign(id, "INVALID_AREA_SIZE", "Kích thước khu vực phải lớn hơn 0.");
+                var world = geometry.world(areas.get(id));
+                ModelAreaGeometry.rotation(world, ModelAreaGeometry.scale(world));
+            } catch (ObjectImportException invalid) {
+                rejectDesign(id, invalid.code, invalid.getMessage());
+            } catch (IllegalArgumentException invalid) {
+                rejectDesign(id, "INVALID_AREA_TRANSFORM", "Tọa độ khu vực không hợp lệ.");
+            }
+        }
+        if (!seen.equals(areas.keySet()))
+            rejectDesign("areas", "MANIFEST_GLB_MISMATCH", "GLB có khu vực vật lý chưa khai báo trong manifest.json.");
+    }
+
+    private static void rejectDesign(String id, String code, String message) {
+        throw new com.casms.common.exception.BusinessException(HttpStatus.UNPROCESSABLE_ENTITY,
+                "SHIP_MODEL_IMPORT_REJECTED", "Thiết kế có đối tượng không hợp lệ.",
+                Map.of("issues", List.of(Map.of("objectIdentifier", id, "errorCode", code, "message", message))));
     }
 
     private static Map<String, JsonNode> indexAndValidateNodes(JsonNode manifest, JsonNode glb) {
