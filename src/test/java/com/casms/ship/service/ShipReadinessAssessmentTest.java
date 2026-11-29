@@ -58,10 +58,24 @@ class ShipReadinessAssessmentTest {
         assertEquals("SHIP_NOT_ACTIVE", result.issues().get(0).code());
     }
 
+    @Test
+    void incompleteLegacyProfileDoesNotClaimReadiness() {
+        UUID id = UUID.randomUUID();
+        Ship ship = ship(id, ShipStatus.READY);
+        ship.setOperationalProfile(null);
+        when(ships.findById(id)).thenReturn(Optional.of(ship));
+        when(decks.countByShipShipId(id)).thenReturn(2L);
+        when(cabins.countByShipShipId(id)).thenReturn(10L);
+        var result = service.assessOperationalReadiness(id);
+        assertEquals("NOT_READY", result.readiness());
+        assertEquals("SHIP_OPERATIONAL_PROFILE_INCOMPLETE", result.issues().getFirst().code());
+    }
+
     private static Ship ship(UUID id, ShipStatus status) {
         Ship ship = new Ship();
         ship.setShipId(id);
         ship.setStatus(status);
+        com.casms.ship.CruiseShipFixtures.setClassificationExpiry(ship);
         return ship;
     }
 }

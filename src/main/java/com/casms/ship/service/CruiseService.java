@@ -171,6 +171,7 @@ public class CruiseService {
                 .toLocalDate();
         var ships = shipRepository.findEligibleForCruise(request.expectedPassengerCount(),
                 request.departureDatetime(), projection.getReturnDatetime()).stream()
+                .filter(ship -> hasValidOperationalProfile(ship))
                 .filter(ship -> classificationCoversArrival(classificationExpiry(ship), arrivalDate))
                 .map(ship -> new EligibleCruiseShipsResponse.Candidate(ship.getShipId(), ship.getShipName(),
                         ship.getShipCode(), ship.getTotalCapacity(), ship.getStatus()))
@@ -186,6 +187,15 @@ public class CruiseService {
     }
 
     private record ShipConfiguration(long decks, long cabins) {}
+
+    private static boolean hasValidOperationalProfile(Ship ship) {
+        try {
+            ShipService.requireOperationalProfile(ship);
+            return true;
+        } catch (BusinessException invalid) {
+            return false;
+        }
+    }
 
     private static LocalDate classificationExpiry(Ship ship) {
         var profile = ship.getOperationalProfile();
@@ -203,6 +213,7 @@ public class CruiseService {
                     "Departure and return datetimes are required; return must be after departure");
         }
         LocalDate arrivalDate = arrival.atZone(PortTimeZoneHelper.SHIP_TIME_ZONE).toLocalDate();
+        ShipService.requireOperationalProfile(ship);
         requireClassificationThrough(classificationExpiry(ship), arrivalDate);
         requirePassengerCapacity(ship, passengers);
         UUID shipId = ship.getShipId();
@@ -1795,6 +1806,7 @@ public class CruiseService {
                     "SHIP_NOT_ACTIVE",
                     "Cannot start cruise: assigned ship is missing or not operational");
         }
+        ShipService.requireOperationalProfile(ship);
         LocalDate expiry = classificationExpiry(ship);
         if (expiry != null) {
             LocalDate today = LocalDate.now(PortTimeZoneHelper.SHIP_TIME_ZONE);
@@ -1992,7 +2004,7 @@ public class CruiseService {
                 ship, now.atZone(PortTimeZoneHelper.SHIP_TIME_ZONE).toLocalDate())) {
             shipClassificationExpiry.applyExpiry(ship, anotherCruiseActive);
         } else if (!anotherCruiseActive) {
-            ship.setStatus(ShipStatus.READY);
+            ship.setStatus(hasValidOperationalProfile(ship) ? ShipStatus.READY : ShipStatus.MAINTENANCE);
         }
     }
 

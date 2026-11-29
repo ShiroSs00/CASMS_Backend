@@ -2,6 +2,7 @@ package com.casms.ship.dto.request;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonFormat;
 import jakarta.validation.constraints.*;
 
 import java.time.LocalDate;
@@ -9,6 +10,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.ArrayList;
 
 public record ShipOperationalProfile(
         @Size(max = 80) String manufacturerShipCode,
@@ -16,14 +18,16 @@ public record ShipOperationalProfile(
         @Size(max = 150) String shipyard,
         @Pattern(regexp = "[A-Z]{2}") String buildCountry,
         @Min(1) @Max(9999) Integer buildYear,
+        @JsonFormat(shape = JsonFormat.Shape.STRING)
         @PastOrPresent(message = "Ngày bàn giao không được ở tương lai") LocalDate deliveryDate,
         @Pattern(regexp = "[A-Z]{2}", message = "Mã quốc gia đăng ký phải theo chuẩn ISO 3166-1 alpha-2") String registrationCountry,
         @Size(min = 1, max = 50, message = "Số đăng ký phải từ 1 đến 50 ký tự") String registrationNumber,
         @Size(min = 2, max = 150, message = "Tên tổ chức đăng kiểm phải từ 2 đến 150 ký tự") String classificationSociety,
         @JsonInclude(JsonInclude.Include.NON_NULL)
+        @JsonFormat(shape = JsonFormat.Shape.STRING)
         @PastOrPresent(message = "Ngày đăng kiểm gần nhất không được ở tương lai")
         LocalDate classificationDate,
-        LocalDate classificationExpiryDate,
+        @JsonFormat(shape = JsonFormat.Shape.STRING) LocalDate classificationExpiryDate,
         @Size(max = 100) List<@NotBlank @Size(max = 255) String> certificateReferences,
         @Size(max = 100) List<@NotBlank @Size(max = 255) String> warrantyReferences,
         @Size(max = 100) List<@NotBlank @Size(max = 255) String> maintenanceReferences) {
@@ -75,11 +79,25 @@ public record ShipOperationalProfile(
                 || !classificationExpiryDate.isBefore(deliveryDate);
     }
 
-    @AssertTrue(message = "Ngày hết hạn đăng kiểm không được trước ngày đăng kiểm gần nhất")
+    @AssertTrue(message = "Hạn đăng kiểm phải sau ngày đăng kiểm")
     @JsonIgnore
     public boolean isExpiryNotBeforeLastClassification() {
         return classificationDate == null || classificationExpiryDate == null
-                || !classificationExpiryDate.isBefore(classificationDate);
+                || classificationExpiryDate.isAfter(classificationDate);
+    }
+
+    /** Shared by provisioning, profile replacement, readiness and cruise eligibility. */
+    @JsonIgnore
+    public List<String> missingRequiredFields() {
+        List<String> missing = new ArrayList<>();
+        if (deliveryDate == null) missing.add("deliveryDate");
+        if (imoNumber == null) missing.add("imoNumber");
+        if (registrationCountry == null) missing.add("registrationCountry");
+        if (registrationNumber == null) missing.add("registrationNumber");
+        if (classificationSociety == null) missing.add("classificationSociety");
+        if (classificationDate == null) missing.add("classificationDate");
+        if (classificationExpiryDate == null) missing.add("classificationExpiryDate");
+        return List.copyOf(missing);
     }
 
     @AssertTrue(message = "Danh sách tham chiếu hồ sơ không được chứa mục trùng lặp")

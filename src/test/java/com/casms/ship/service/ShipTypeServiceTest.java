@@ -49,7 +49,8 @@ class ShipTypeServiceTest {
     @Mock ShipModelImportService importer;
     @Mock BusinessCodeGenerator codes;
     @Mock ShipService shipService;
-    @Mock ShipClassificationMonitorService classificationMonitor;
+    @Mock ShipClassificationExpiryService classificationExpiry;
+    @Mock org.springframework.jdbc.core.JdbcTemplate jdbc;
     @Mock IdempotencyRecordRepository idempotencyRecords;
     @Spy ObjectMapper mapper = new ObjectMapper().findAndRegisterModules();
     @InjectMocks ShipTypeService service;
@@ -65,8 +66,8 @@ class ShipTypeServiceTest {
         when(assets.storeImportZip("voyager", bundle)).thenReturn("version");
         when(assets.manifest("voyager", "version")).thenReturn(manifest);
 
-        var error = assertThrows(ResponseStatusException.class, () -> service.create("voyager", bundle));
-        assertTrue(error.getReason().contains(missingField));
+        var error = assertThrows(BusinessException.class, () -> service.create("voyager", bundle));
+        assertEquals(missingField, error.getDetails().get("field"));
         verify(types, never()).saveAndFlush(any());
         verifyNoInteractions(ships, modelAssets, importer);
     }
@@ -171,6 +172,17 @@ class ShipTypeServiceTest {
         verifyNoInteractions(types, ships, assets, codes, importer, modelAssets);
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"deliveryDate", "imoNumber", "registrationCountry", "registrationNumber",
+            "classificationSociety", "classificationDate", "classificationExpiryDate"})
+    void provisioningRejectsEachMissingRequiredField(String field) throws Exception {
+        var payload = (com.fasterxml.jackson.databind.node.ObjectNode) mapper.valueToTree(
+                completeProfile(LocalDate.of(2099, 1, 1)));
+        payload.remove(field);
+        rejectNewProvisioning(mapper.treeToValue(payload, ShipOperationalProfile.class),
+                "SHIP_OPERATIONAL_PROFILE_INCOMPLETE");
+    }
+
     private void rejectNewProvisioning(ShipOperationalProfile profile, String code) throws Exception {
         UUID typeId = UUID.randomUUID();
         UUID key = UUID.randomUUID();
@@ -258,7 +270,7 @@ class ShipTypeServiceTest {
 
     private ShipOperationalProfile completeReplacementProfile() throws Exception {
         return mapper.readValue("""
-                {"deliveryDate":"2024-01-15","imoNumber":"1234567","registrationCountry":"VN",
+                {"deliveryDate":"2024-01-15","imoNumber":"9074729","registrationCountry":"VN",
                  "registrationNumber":"TEST-01","classificationSociety":"Registry",
                  "classificationDate":"2024-03-15","classificationExpiryDate":"2099-03-15",
                  "warrantyReferences":[]}
@@ -266,7 +278,7 @@ class ShipTypeServiceTest {
     }
 
     private static ShipOperationalProfile completeProfile(LocalDate expiry) {
-        return new ShipOperationalProfile(null, null, null, null, null, null, null, null,
-                "Registry", null, expiry, List.of("certificate"), List.of("warranty"), List.of("maintenance"));
+        return new ShipOperationalProfile(null, "9074729", null, null, null, LocalDate.of(2020, 1, 1), "VN", "TEST-01",
+                "Registry", LocalDate.of(2020, 2, 1), expiry, List.of(), List.of(), List.of());
     }
 }
