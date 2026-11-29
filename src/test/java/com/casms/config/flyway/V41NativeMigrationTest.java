@@ -36,7 +36,7 @@ class V41NativeMigrationTest {
                                 "jdbc:postgresql://127.0.0.1:15436/" + db,
                                 "ocvviet_test",
                                 "ocvviet_test_only_20261028")
-                        .locations("classpath:db/migration")
+                        .locations("classpath:db/legacy-migration")
                         .cleanDisabled(true);
         if (target != null) config.target(target);
         return config.load();

@@ -43,9 +43,9 @@ spring:
 
   flyway:
     enabled: true
-    baseline-on-migrate: true
-    # Applied migrations are immutable: edits must fail validation. Reviewed historical edits are
-    # reconciled by com.casms.config.flyway.LegacyChecksumRealigner before migrate.
+    baseline-on-migrate: false
+    locations: classpath:db/legacy-migration
+    # The production profile uses the consolidated baseline by default.
     validate-on-migrate: true
 
   jackson:

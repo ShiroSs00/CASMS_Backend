@@ -20,7 +20,7 @@ import java.util.HashMap;
 /** BE-FIX-00: committed migrations are immutable. Guards against a repeat of the V16/V35 edits. */
 class MigrationChecksumLockTest {
 
-    private static final String[] LOCATIONS = {"migration", "prod-migration"};
+    private static final String[] LOCATIONS = {"migration", "legacy-migration", "prod-migration"};
 
     @Test
     void committedMigrationsMatchTheChecksumLock() throws IOException {
@@ -67,7 +67,7 @@ class MigrationChecksumLockTest {
         Map<String, Integer> actual = classpathChecksums();
         for (LegacyChecksumRealigner.AcceptedDrift drift :
                 LegacyChecksumRealigner.ACCEPTED_DRIFTS) {
-            Integer checksum = actual.get("migration/" + drift.script());
+            Integer checksum = actual.get("legacy-migration/" + drift.script());
             assertNotNull(checksum, drift.script() + " not found on classpath");
             assertEquals(drift.currentChecksum(), checksum, drift.script());
             assertTrue(drift.script().startsWith("V" + drift.version() + "__"), drift.script());
