@@ -15,7 +15,7 @@ import javax.sql.DataSource;
  * profiles.
  */
 @Component
-@Profile({"dev", "demo"})
+@Profile("demo")
 public class DemoCatalogSeeder implements ApplicationRunner {
     private final DataSource dataSource;
 

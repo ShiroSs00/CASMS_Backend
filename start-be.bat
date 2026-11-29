@@ -81,7 +81,7 @@ try {
     if ($env:SERVER_PORT -and (![int]::TryParse($env:SERVER_PORT, [ref]$backendPort) -or $backendPort -lt 1 -or $backendPort -gt 65535)) {
         throw 'SERVER_PORT phải là số từ 1 đến 65535.'
     }
-    $migrationFiles = @(& $git -C $repositoryRoot ls-files -- 'src/main/resources/db/migration/*.sql')
+    $migrationFiles = @(& $git -C $repositoryRoot ls-files -- 'src/main/resources/db/legacy-migration/*.sql')
     if ($LASTEXITCODE -ne 0 -or $migrationFiles.Count -eq 0) { throw 'Không đọc được migration do Git quản lý.' }
     $migrationVersions = @{}
     foreach ($migrationFile in $migrationFiles) {

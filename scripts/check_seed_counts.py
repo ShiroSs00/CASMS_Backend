@@ -21,5 +21,5 @@ csvpath=root/'src/main/resources/db/production-ready/employees.csv'
 with csvpath.open(encoding='utf-8-sig',newline='') as f: rows=list(csv.DictReader(f))
 if len(rows)!=120 or len(set(row['employee_code'] for row in rows))!=120:sys.exit('Employee CSV invalid')
 for f in ['V110__vi_operational_catalog_staging_and_i18n.sql','V111__package_activity_quotas_verified_tour_view.sql']:
- if not (root/'src/main/resources/db/migration'/f).exists():sys.exit('Missing migration: '+f)
+ if not (root/'src/main/resources/db/legacy-migration'/f).exists():sys.exit('Missing migration: '+f)
 print('PASS static catalogue counts:',checks,'(not PostgreSQL/Flyway tested)')

@@ -52,7 +52,7 @@ class OriginalDatabaseCopyMigrationTest {
         var flyway =
                 Flyway.configure()
                         .dataSource(url, "postgres", "12345")
-                        .locations("classpath:db/migration")
+                        .locations("classpath:db/legacy-migration")
                         .cleanDisabled(true)
                         .load();
         flyway.migrate();

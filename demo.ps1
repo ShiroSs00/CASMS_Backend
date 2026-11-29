@@ -271,7 +271,7 @@ function Start-DemoBackend {
 
     # Prepare git-tracked Flyway migrations directory (same safety convention as start-be.bat)
     $git = (Get-Command git.exe -ErrorAction Stop).Source
-    $migrationFiles = @(& $git -C $RepoRoot ls-files -- 'src/main/resources/db/migration/*.sql')
+    $migrationFiles = @(& $git -C $RepoRoot ls-files -- 'src/main/resources/db/legacy-migration/*.sql')
     if ($LASTEXITCODE -ne 0 -or $migrationFiles.Count -eq 0) {
         throw "Không đọc được danh sách Flyway migration từ Git."
     }

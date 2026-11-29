@@ -1417,7 +1417,7 @@ class PosPostgresIntegrationTest {
                                                                 connection,
                                                                 new org.springframework.core.io
                                                                         .ClassPathResource(
-                                                                        "db/migration/V71__pos_area_staff_and_service_permissions.sql"));
+                                                                        "db/legacy-migration/V71__pos_area_staff_and_service_permissions.sql"));
                                                 return null;
                                             });
                             assertEquals(
@@ -2005,7 +2005,7 @@ class PosPostgresIntegrationTest {
                                                                 connection,
                                                                 new org.springframework.core.io
                                                                         .ClassPathResource(
-                                                                        "db/migration/V72__resource_operation_permissions.sql"));
+                                                                        "db/legacy-migration/V72__resource_operation_permissions.sql"));
                                                 return null;
                                             });
                             assertEquals(

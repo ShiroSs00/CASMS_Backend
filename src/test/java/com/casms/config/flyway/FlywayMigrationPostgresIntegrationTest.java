@@ -48,9 +48,9 @@ class FlywayMigrationPostgresIntegrationTest {
             env("CASMS_PG_ADMIN_URL", "jdbc:postgresql://localhost:5432/postgres");
     private static final String USER = env("DB_USERNAME", "postgres");
     private static final String PASSWORD = env("DB_PASSWORD", "12345");
-    private static final String[] APP_LOCATIONS = {"classpath:db/migration"};
+    private static final String[] APP_LOCATIONS = {"classpath:db/legacy-migration"};
     private static final String[] PROD_LOCATIONS = {
-        "classpath:db/migration", "classpath:db/prod-migration"
+        "classpath:db/legacy-migration", "classpath:db/prod-migration"
     };
     private static final String LATEST = "153";
 
@@ -382,7 +382,7 @@ class FlywayMigrationPostgresIntegrationTest {
         }
         var resources =
                 new PathMatchingResourcePatternResolver()
-                        .getResources("classpath:db/migration/V*.sql");
+                        .getResources("classpath:db/legacy-migration/V*.sql");
         for (var resource : resources) {
             try (var input = resource.getInputStream()) {
                 Files.copy(
