@@ -696,6 +696,10 @@ public class TripScheduleVersionService {
             stop.setAllAboardTime(stopDto.getAllAboardTime());
             stop.setIsEmbarkation(Boolean.TRUE.equals(stopDto.getIsEmbarkation()));
             stop.setIsDisembarkation(Boolean.TRUE.equals(stopDto.getIsDisembarkation()));
+            stop.setDisembarkationDayNumber(stopDto.getDisembarkationDayNumber());
+            stop.setDisembarkationStartTime(stopDto.getDisembarkationStartTime());
+            stop.setDisembarkationMinutes(stopDto.getDisembarkationMinutes());
+            TemplateDisembarkationPolicy.validate(stop, false);
 
             // Older clients omitting visits must not erase children they do not understand.
             if (stopDto.getVisits() != null) {
@@ -790,6 +794,10 @@ public class TripScheduleVersionService {
                 // BE-12.3: Excursion must be within port call window
                 TripPlanStop stop = activeStopKeyMap.get(entryDto.getStopClientKey());
                 Port stopPort = stop.getPort();
+                TemplateDisembarkationPolicy.requireTour(stop,
+                        entryDto.getEndDayNumber() != null ? entryDto.getEndDayNumber()
+                                : entryDto.getStartDayNumber() != null ? entryDto.getStartDayNumber() : entryDto.getDayNumber(),
+                        entryDto.getPlannedEndTime());
                 if (entryDto.getSourceExcursionId() != null && shoreExcursionRepository != null) {
                     var source = shoreExcursionRepository.findById(entryDto.getSourceExcursionId())
                             .orElseThrow(() -> new BusinessException(HttpStatus.BAD_REQUEST,
@@ -1563,6 +1571,9 @@ public class TripScheduleVersionService {
             newStop.setAllAboardTime(oldStop.getAllAboardTime());
             newStop.setIsEmbarkation(oldStop.getIsEmbarkation());
             newStop.setIsDisembarkation(oldStop.getIsDisembarkation());
+            newStop.setDisembarkationDayNumber(oldStop.getDisembarkationDayNumber());
+            newStop.setDisembarkationStartTime(oldStop.getDisembarkationStartTime());
+            newStop.setDisembarkationMinutes(oldStop.getDisembarkationMinutes());
             clonedStops.add(newStop);
             stopMap.put(newStop.getClientKey(), newStop);
         }
@@ -1673,6 +1684,23 @@ public class TripScheduleVersionService {
         List<TripPlanDay> days = version.getDays();
         List<TripPlanStop> stops = version.getStops();
         List<TripPlanEntry> entries = version.getEntries();
+        for (var stop : stops) {
+            try { TemplateDisembarkationPolicy.validate(stop, true); }
+            catch (BusinessException ex) {
+                violations.add(PlanViolation.builder().code(ex.getCode()).severity("ERROR")
+                        .entityType("STOP").clientKey(stop.getClientKey())
+                        .field("disembarkationStartTime").message(ex.getMessage()).build());
+            }
+        }
+        for (var entry : entries) {
+            if (entry.getKind() != TripPlanEntryKind.SHORE_EXCURSION || entry.getStop() == null) continue;
+            try { TemplateDisembarkationPolicy.requireTour(entry.getStop(), entry.getEndDayNumber(), entry.getPlannedEndTime()); }
+            catch (BusinessException ex) {
+                violations.add(PlanViolation.builder().code(ex.getCode()).severity("ERROR")
+                        .entityType("ENTRY").clientKey(entry.getClientKey())
+                        .field("plannedEndTime").message(ex.getMessage()).build());
+            }
+        }
 
         Set<Integer> actualDayNumbers =
                 days.stream().map(TripPlanDay::getDayNumber).collect(Collectors.toSet());
@@ -2212,6 +2240,7 @@ public class TripScheduleVersionService {
                     ? departureDay.getShipTimeZoneId() : "Asia/Ho_Chi_Minh";
             for (TripPlanStop stop : stops) {
                 Port stopPort = stop.getPort();
+
                 DepartureConflict conflict = checkDepartureStopSequence(
                         validateEffectiveDepTime,
                         day1Zone,
@@ -2949,6 +2978,9 @@ public class TripScheduleVersionService {
         res.setAllAboardTime(stop.getAllAboardTime());
         res.setIsEmbarkation(stop.getIsEmbarkation());
         res.setIsDisembarkation(stop.getIsDisembarkation());
+        res.setDisembarkationDayNumber(stop.getDisembarkationDayNumber());
+        res.setDisembarkationStartTime(stop.getDisembarkationStartTime());
+        res.setDisembarkationMinutes(stop.getDisembarkationMinutes());
         return res;
     }
 
@@ -3109,6 +3141,13 @@ public class TripScheduleVersionService {
                         .append(stop.getArrivalDayNumber())
                         .append(",")
                         .append(stop.getDepartureDayNumber())
+                        .append(",").append(stop.getPlannedArrivalTime())
+                        .append(",").append(stop.getPlannedDepartureTime())
+                        .append(",").append(stop.getAllAboardDayNumber()).append(":").append(stop.getAllAboardTime())
+                        .append(",").append(stop.getIsDisembarkation())
+                        .append(",").append(stop.getDisembarkationDayNumber())
+                        .append(":").append(stop.getDisembarkationStartTime())
+                        .append(":").append(stop.getDisembarkationMinutes())
                         .append(");");
                 for (var visit :
                         stop.getVisits().stream()

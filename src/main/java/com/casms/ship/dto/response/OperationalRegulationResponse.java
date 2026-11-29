@@ -16,6 +16,8 @@ import java.util.UUID;
 public class OperationalRegulationResponse {
 
     private UUID regulationId;
+    private UUID owningCruiseId;
+    private Long revision;
     private String regulationCode;
     private String name;
     private String description;

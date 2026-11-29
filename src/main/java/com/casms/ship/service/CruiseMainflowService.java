@@ -339,7 +339,18 @@ public class CruiseMainflowService {
                             + " FROM \"Cruise\" c WHERE cruise_id=?",
                         String.class,
                         id);
-        out.put("cruise", json(c));
+        var cruiseContent = json(c);
+        if (cruiseContent instanceof com.fasterxml.jackson.databind.node.ObjectNode object
+                && object.hasNonNull("operating_budget_vnd"))
+            object.put("operating_budget_vnd", object.get("operating_budget_vnd").decimalValue().toPlainString());
+        out.put("cruise", cruiseContent);
+        out.put("regulations", json(aggregate("""
+                SELECT to_jsonb(r)-'updated_at' FROM "OperationalRegulation" r CROSS JOIN "Cruise" c
+                WHERE c.cruise_id=? AND (r.scope='GLOBAL'
+                    OR EXISTS(SELECT 1 FROM "CruiseRegulation" a WHERE a.regulation_id=r.regulation_id AND a.cruise_id=c.cruise_id)
+                    OR EXISTS(SELECT 1 FROM "ShipRegulation" a WHERE a.regulation_id=r.regulation_id AND a.ship_id=c.ship_id))
+                """, id)));
+
         out.put(
                 "itinerary",
                 json(
@@ -497,6 +508,7 @@ public class CruiseMainflowService {
     public void recordOperationalEvent(UUID id, String action, UUID actor) {
         Map<String, Object> evidence = new TreeMap<>();
         evidence.put("plan", json(planSnapshot(id)));
+        evidence.put("regulations", json(aggregate("SELECT to_jsonb(r) FROM \"OperationalRegulation\" r JOIN \"CruiseRegulation\" a USING(regulation_id) WHERE a.cruise_id=?", id)));
         for (String table : List.of("CruisePreparationSection", "CruiseStaff", "GuidanceSession"))
             evidence.put(
                     table,
@@ -566,6 +578,10 @@ public class CruiseMainflowService {
 
     private List<String> planBlockers(UUID id, Map<String, Object> c, List<ProgramIssue> issues) {
         List<String> b = new ArrayList<>();
+        Object budget = c.get("operating_budget_vnd");
+        if (!(budget instanceof java.math.BigDecimal amount) || amount.signum() <= 0
+                || amount.stripTrailingZeros().scale() > 0 || amount.precision() - amount.scale() > 18)
+            b.add("PREPARATION_BUDGET_REQUIRED");
         b.addAll(jdbc.queryForList("""
                 SELECT CASE work_group WHEN 'ASM' THEN 'ASM_HANDOFF_PENDING' ELSE 'SHIP_HANDOFF_PENDING' END
                 FROM "CruiseWorkHandoff"
@@ -721,13 +737,19 @@ SELECT EXISTS(SELECT 1 FROM "CruisePricingPolicy" p JOIN "Cruise" c USING(cruise
     private boolean matchesSubmittedPlan(Map<String, Object> review, String currentSnapshot) {
         if (Objects.equals(review.get("fingerprint"), hash(currentSnapshot))) return true;
         var submitted = json(review.get("snapshot"));
-        return submitted != null
-                && crmPlanContent(submitted).equals(crmPlanContent(json(currentSnapshot)));
+        var current = json(currentSnapshot);
+        // Older immutable dossiers predate regulation snapshots; readiness still fingerprints their regulations.
+        if (submitted != null && !submitted.has("regulations") && current instanceof com.fasterxml.jackson.databind.node.ObjectNode object)
+            object.remove("regulations");
+        return submitted != null && crmPlanContent(submitted).equals(crmPlanContent(current));
     }
 
     private JsonNode crmPlanContent(JsonNode snapshot) {
         if (!(snapshot instanceof com.fasterxml.jackson.databind.node.ObjectNode input)) return snapshot;
         var copy = input.deepCopy();
+        if (copy.path("cruise") instanceof com.fasterxml.jackson.databind.node.ObjectNode cruise
+                && cruise.hasNonNull("operating_budget_vnd") && cruise.get("operating_budget_vnd").isNumber())
+            cruise.put("operating_budget_vnd", cruise.get("operating_budget_vnd").decimalValue().toPlainString());
         var stops = new ArrayList<com.fasterxml.jackson.databind.node.ObjectNode>();
         for (var stop : copy.path("stops")) {
             if (!(stop instanceof com.fasterxml.jackson.databind.node.ObjectNode portCall)) return snapshot;
@@ -895,6 +917,10 @@ SELECT EXISTS(SELECT 1 FROM "CruisePricingPolicy" p JOIN "Cruise" c USING(cruise
                             + " cruise_id=p.cruise_id))",
                         Boolean.class,
                         id));
+    }
+
+    public boolean isEditable(UUID id) {
+        return Set.of("DRAFT", "WITHDRAWN", "REVISION_REQUESTED").contains(status(row(id)));
     }
 
     @Transactional

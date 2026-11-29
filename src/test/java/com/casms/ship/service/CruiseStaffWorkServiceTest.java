@@ -102,4 +102,20 @@ class CruiseStaffWorkServiceTest {
         assertEquals("STAFF_WORK_TIME_CONFLICT", error.getCode());
         verify(jdbc, never()).update(contains("INSERT"), eq(staff), eq(occurrence), eq(actor));
     }
+
+    @Test
+    void serviceOverlappingAnActivityDoesNotEndOldDutyOrInsertNewDuty() {
+        when(jdbc.queryForObject(contains("FROM \"CruiseStaffDuty\""), eq(Boolean.class),
+                eq(staff), eq(occurrence))).thenReturn(false);
+        when(jdbc.queryForObject(contains("existing.starts_at < target.ends_at"),
+                eq(Boolean.class), eq(user), eq(cruise), eq("SERVICE"), eq(occurrence), eq(true)))
+                .thenReturn(true);
+
+        var error = assertThrows(BusinessException.class,
+                () -> work.assignService(cruise, user, occurrence, actor));
+
+        assertEquals("STAFF_WORK_TIME_CONFLICT", error.getCode());
+        verify(jdbc, never()).update(contains("SET ended_at = now()"), eq(actor), eq(staff));
+        verify(jdbc, never()).update(contains("INSERT"), eq(staff), eq(occurrence), eq(actor));
+    }
 }

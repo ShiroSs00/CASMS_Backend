@@ -131,6 +131,10 @@ class ScheduleMaterializationServiceTest {
         s2.setPlannedDepartureTime(LocalTime.of(17, 0));
         s2.setCallType(CruiseStopCallType.NORMAL);
         s2.setArrivalMethod(CruiseStopArrivalMethod.BERTH);
+        s2.setIsDisembarkation(true);
+        s2.setDisembarkationDayNumber(3);
+        s2.setDisembarkationStartTime(LocalTime.of(15,0));
+        s2.setDisembarkationMinutes(30);
         stops.add(s2);
 
         testVersion.setStops(stops);
@@ -345,7 +349,15 @@ class ScheduleMaterializationServiceTest {
         assertEquals(ItineraryStatus.DRAFT, result.getStatus());
         verify(itineraryRepository).save(any(Itinerary.class));
         verify(itineraryDayRepository, times(3)).save(any(ItineraryDay.class));
-        verify(cruiseStopRepository, times(2)).save(any(CruiseStop.class));
+        var savedStops = org.mockito.ArgumentCaptor.forClass(CruiseStop.class);
+        verify(cruiseStopRepository, times(2)).save(savedStops.capture());
+        var terminal = savedStops.getAllValues().getLast();
+        assertEquals(30, terminal.getDisembarkationMinutes());
+        assertNotNull(terminal.validDisembarkationStart());
+        assertEquals(terminal.getPlannedArrival(), terminal.getDisembarkationPlannedArrival());
+        var inheritedStart = terminal.getDisembarkationStartsAt();
+        testVersion.getStops().getLast().setDisembarkationStartTime(LocalTime.of(14,0));
+        assertEquals(inheritedStart, terminal.getDisembarkationStartsAt());
     }
 
     @Test
@@ -462,6 +474,9 @@ class ScheduleMaterializationServiceTest {
         testVersion.getDays().get(0).setDayType(ItineraryDayType.SEA_DAY);
         testVersion.getStops().removeFirst();
         testVersion.getStops().getFirst().setIsDisembarkation(true);
+        testVersion.getStops().getFirst().setDisembarkationDayNumber(testVersion.getStops().getFirst().getDepartureDayNumber());
+        testVersion.getStops().getFirst().setDisembarkationStartTime(testVersion.getStops().getFirst().getPlannedDepartureTime().minusMinutes(30));
+        testVersion.getStops().getFirst().setDisembarkationMinutes(30);
         when(tripScheduleVersionRepository.findById(testVersion.getVersionId()))
                 .thenReturn(Optional.of(testVersion));
         var response =

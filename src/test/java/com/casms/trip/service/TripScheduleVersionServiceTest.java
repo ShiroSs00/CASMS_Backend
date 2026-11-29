@@ -374,6 +374,9 @@ class TripScheduleVersionServiceTest {
         arrival.setPlannedArrivalTime(LocalTime.of(8, 0));
         arrival.setPlannedDepartureTime(LocalTime.of(9, 0));
         arrival.setIsDisembarkation(true);
+        arrival.setDisembarkationDayNumber(arrival.getArrivalDayNumber());
+        arrival.setDisembarkationStartTime(arrival.getPlannedArrivalTime());
+        arrival.setDisembarkationMinutes(30);
         version.getStops().add(arrival);
         givenCurrentVersionAndCreator();
         when(versionRepository.save(version)).thenReturn(version);
@@ -555,6 +558,9 @@ class TripScheduleVersionServiceTest {
         arrival.setPlannedArrivalTime(LocalTime.of(8, 0));
         arrival.setPlannedDepartureTime(LocalTime.of(9, 0));
         arrival.setIsDisembarkation(true);
+        arrival.setDisembarkationDayNumber(arrival.getArrivalDayNumber());
+        arrival.setDisembarkationStartTime(arrival.getPlannedArrivalTime());
+        arrival.setDisembarkationMinutes(30);
         version.getStops().add(arrival);
         var violations = versionService.validateVersionInternal(version);
         assertTrue(violations.isEmpty(), () -> violations.stream().map(v -> v.getCode()
@@ -700,6 +706,7 @@ class TripScheduleVersionServiceTest {
             stop.setPlannedArrivalTime(LocalTime.of(number == 2 ? 12 : 9, 0));
             stop.setPlannedDepartureTime(LocalTime.of(number == 2 ? 13 : 10, 0));
             stop.setIsDisembarkation(number == 3);
+            if (number == 3) { stop.setDisembarkationDayNumber(2);stop.setDisembarkationStartTime(LocalTime.of(9,0));stop.setDisembarkationMinutes(30); }
             version.getStops().add(stop);
         }
         assertTrue(versionService.validateVersionInternal(version).isEmpty());

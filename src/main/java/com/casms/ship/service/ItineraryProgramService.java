@@ -86,6 +86,7 @@ public class ItineraryProgramService {
         for (ShoreSelection selection : shores) {
             var stops = jdbc.queryForList("SELECT * FROM \"CruiseStop\" WHERE cruise_stop_id=? AND itinerary_id=? FOR UPDATE", selection.cruiseStopId(), itineraryId);
             if (stops.isEmpty()) throw new BusinessException("PORT_CALL_SCOPE_MISMATCH", "Port call must belong to this itinerary");
+            policy.requireFinalPortTourWindow(stops.getFirst(), jdbc.queryForMap("SELECT * FROM \"Cruise\" WHERE cruise_id=?", cruise));
             policy.requireServedDestination(selection.cruiseStopId(), selection.destinationId());
             var sources = jdbc.queryForList("SELECT * FROM \"ShoreExcursion\" WHERE shore_excursion_id=? AND cruise_stop_id IS NULL AND status='PLANNED' FOR SHARE", selection.sourceExcursionId());
             if (sources.isEmpty()) throw new BusinessException("EXCURSION_SOURCE_REQUIRED", "Select an excursion definition");

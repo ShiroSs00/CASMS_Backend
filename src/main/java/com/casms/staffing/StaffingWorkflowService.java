@@ -6,6 +6,7 @@ import com.casms.pos.PosAccessService;
 import com.casms.pos.PosService;
 import com.casms.ship.dto.request.CruiseStaffRequest;
 import com.casms.ship.service.CruiseStaffService;
+import com.casms.ship.service.CruiseStaffWorkService;
 import com.casms.ship.service.CruiseWorkHandoffService;
 import com.casms.ship.service.DeckServiceAssignmentService;
 import jakarta.validation.constraints.NotNull;
@@ -39,18 +40,20 @@ public class StaffingWorkflowService {
     private final PosService pos;
     private final DeckServiceAssignmentService deckServices;
     private final CruiseStaffService cruiseStaff;
+    private final CruiseStaffWorkService staffWork;
     @Autowired(required = false)
     private NotificationService notificationService;
 
     public StaffingWorkflowService(JdbcTemplate jdbc, CruiseWorkHandoffService handoffs, PosAccessService posAccess,
                                    PosService pos, DeckServiceAssignmentService deckServices,
-                                   @Lazy CruiseStaffService cruiseStaff) {
+                                   @Lazy CruiseStaffService cruiseStaff, CruiseStaffWorkService staffWork) {
         this.jdbc = jdbc;
         this.handoffs = handoffs;
         this.posAccess = posAccess;
         this.pos = pos;
         this.deckServices = deckServices;
         this.cruiseStaff = cruiseStaff;
+        this.staffWork = staffWork;
     }
 
     public record Requirement(UUID serviceId, int requiredCount) {}
@@ -558,6 +561,9 @@ public class StaffingWorkflowService {
                         WHERE ? AND sa.request_id=sp.request_id AND sa.service_id=sp.service_id
                           AND EXISTS (SELECT 1 FROM "UserRole" ur WHERE ur.user_id=u.user_id AND ur.role='ONBOARD_STAFF')
                           AND NOT EXISTS (SELECT 1 FROM "UserRole" ur WHERE ur.user_id=u.user_id AND ur.role='ADMIN')
+                          AND EXISTS (SELECT 1 FROM "CruiseStaffDuty" duty
+                              WHERE duty.cruise_staff_id=cs.cruise_staff_id
+                                AND duty.service_id=sp.service_id AND duty.ended_at IS NULL)
                         ORDER BY cs.user_id
                     )
                 FROM "StaffingServicePlacement" sp
@@ -733,8 +739,15 @@ public class StaffingWorkflowService {
                         > (SELECT count(*) FROM "StaffingServiceAssignment" sa
                            JOIN "CruiseStaff" cs2 ON cs2.cruise_staff_id=sa.cruise_staff_id AND cs2.status='ACTIVE'
                            JOIN "User" u2 ON u2.user_id=cs2.user_id AND u2.status='ACTIVE'
-                           WHERE sa.request_id=sp.request_id AND sa.service_id=sp.service_id)
-                    ON CONFLICT DO NOTHING
+                           WHERE sa.request_id=sp.request_id AND sa.service_id=sp.service_id
+                             AND cs2.role_in_cruise='ONBOARD_STAFF'
+                             AND EXISTS (SELECT 1 FROM "UserRole" ur WHERE ur.user_id=u2.user_id AND ur.role='ONBOARD_STAFF')
+                             AND NOT EXISTS (SELECT 1 FROM "UserRole" ur WHERE ur.user_id=u2.user_id AND ur.role='ADMIN')
+                             AND EXISTS (SELECT 1 FROM "CruiseStaffDuty" duty
+                                 WHERE duty.cruise_staff_id=cs2.cruise_staff_id
+                                   AND duty.service_id=sp.service_id AND duty.ended_at IS NULL))
+                    ON CONFLICT (request_id, service_id, cruise_staff_id)
+                    DO UPDATE SET cruise_staff_id=EXCLUDED.cruise_staff_id
                     """, userId, id, serviceId);
             if (changed != 1) throw conflict("STAFFING_NEED_ASSIGNMENT_INVALID");
             syncServiceAreaAndDuty(cruise, areaId, serviceId, userId, true, actor);
@@ -762,6 +775,7 @@ public class StaffingWorkflowService {
     }
 
     private void syncServiceAreaAndDuty(UUID cruiseId, UUID areaId, UUID serviceId, UUID userId, boolean enabled, CasmsPrincipal actor) {
+        if (enabled) staffWork.assignService(cruiseId, userId, serviceId, actor.getUserId());
         UUID assignmentId = syncAreaAssignment(cruiseId, areaId, userId, enabled, actor);
         UUID csId = jdbc.queryForList("""
                 SELECT cruise_staff_id FROM "CruiseStaff"
@@ -770,19 +784,6 @@ public class StaffingWorkflowService {
                 """, UUID.class, cruiseId, userId).stream().findFirst().orElse(null);
         if (csId == null) return;
         if (enabled) {
-            jdbc.update("""
-                    UPDATE "CruiseStaffDuty" SET ended_at=now(), ended_by=?
-                    WHERE cruise_staff_id=? AND service_id IS NOT NULL AND service_id<>? AND ended_at IS NULL
-                    """, actor.getUserId(), csId, serviceId);
-            if (!Boolean.TRUE.equals(jdbc.queryForObject("""
-                    SELECT EXISTS (SELECT 1 FROM "CruiseStaffDuty"
-                        WHERE cruise_staff_id=? AND service_id=? AND ended_at IS NULL)
-                    """, Boolean.class, csId, serviceId))) {
-                jdbc.update("""
-                        INSERT INTO "CruiseStaffDuty" (cruise_staff_id, service_id, assigned_by)
-                        VALUES (?, ?, ?)
-                        """, csId, serviceId, actor.getUserId());
-            }
             if (assignmentId != null) {
                 jdbc.update("""
                         UPDATE "StaffServiceAssignment" SET enabled=false

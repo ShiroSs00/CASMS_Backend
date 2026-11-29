@@ -23,6 +23,30 @@ import java.util.UUID;
 @RequiredArgsConstructor
 public class CruisePreparationReviewController {
     private final CruisePreparationService preparation;
+    private final org.springframework.jdbc.core.JdbcTemplate jdbc;
+
+    public record PlanningTask(UUID cruiseId, String cruiseCode, String cruiseName, String shipName,
+            java.time.Instant departureAt, java.time.Instant returnAt, String coordinatorName) {}
+    public record PlanningTasks(List<PlanningTask> content, long totalElements, int totalPages, int page) {}
+
+    @GetMapping("/planning-tasks")
+    public ApiResponse<PlanningTasks> planningTasks(@RequestParam(defaultValue="0") int page,
+            @RequestParam(defaultValue="20") int size, @RequestParam(defaultValue="") String keyword) {
+        if(page<0||size<1||size>50||page>Integer.MAX_VALUE/size||keyword.length()>200)
+            throw new com.casms.common.exception.BusinessException(org.springframework.http.HttpStatus.BAD_REQUEST,"INVALID_PAGE","Trang hoặc từ khóa không hợp lệ.");
+        String predicate="""
+                FROM "Cruise" c JOIN "User" u ON u.user_id=c.preparation_coordinator_id
+                LEFT JOIN "Ship" s USING(ship_id)
+                WHERE c.status='DRAFT' AND (position(lower(?) in lower(c.cruise_name))>0 OR position(lower(?) in lower(c.cruise_code))>0)
+                """;
+        Long count=jdbc.queryForObject("SELECT count(*) "+predicate,Long.class,keyword.strip(),keyword.strip());
+        var rows=jdbc.query("SELECT c.cruise_id,c.cruise_code,c.cruise_name,s.ship_name,c.departure_datetime,c.return_datetime,u.username "+predicate
+                        +" ORDER BY c.departure_datetime,c.cruise_id LIMIT ? OFFSET ?",
+                (rs,i)->new PlanningTask(rs.getObject(1,UUID.class),rs.getString(2),rs.getString(3),rs.getString(4),rs.getTimestamp(5).toInstant(),rs.getTimestamp(6).toInstant(),rs.getString(7)),
+                keyword.strip(),keyword.strip(),size,page*size);
+        long total=count==null?0:count;
+        return ApiResponse.success(new PlanningTasks(rows,total,(int)((total+size-1)/size),page));
+    }
 
     @GetMapping("/operating-budgets")
     public ApiResponse<List<CruisePreparationService.SubmittedBudget>> operatingBudgets(

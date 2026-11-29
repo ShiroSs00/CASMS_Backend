@@ -22,14 +22,35 @@ public class CruiseServiceLocationService {
     private final CruiseRepository cruises;
     private final DeckServiceAssignmentService deckServices;
     private final JdbcTemplate jdbc;
+    private final CruiseWorkHandoffService handoffs;
 
     public record Option(UUID id, String name) {}
     public record Request(UUID serviceId, String serviceName, String deckName,
                           String status, String note, String reviewNote, long revision) {}
-    public record View(boolean canPropose, boolean canReview, List<Option> services,
-                       List<Option> decks, List<Request> requests, String operatingBudgetVnd, boolean shipAssigned,
+    public record View(boolean canPropose, boolean canReview, List<Option> decks,
+                       List<Request> requests, String operatingBudgetVnd, boolean shipAssigned,
                        UUID shipId, String deckBlocker) {}
     public record InboxItem(UUID cruiseId, String name, String code, long pending) {}
+    public record ServiceOption(UUID id, String name, String type, Integer capacity, Integer requiredStaff, java.time.Instant createdAt) {}
+    public record ServiceOptions(List<ServiceOption> content, long totalElements, int totalPages, int page) {}
+
+    @Transactional(readOnly = true)
+    public ServiceOptions serviceOptions(UUID cruiseId, int page, int size, String keyword, CasmsPrincipal actor) {
+        if (!asm(actor) || !handoffs.mayConfigurePrograms(cruiseId, actor)) throw forbidden();
+        if (page < 0 || size < 1 || size > 50 || page > Integer.MAX_VALUE / size)
+            throw conflict("INVALID_PAGE", "Trang không hợp lệ; mỗi trang tối đa 50 dịch vụ.");
+        String search = keyword == null ? "" : keyword.strip();
+        if (search.length() > 200) throw conflict("INVALID_SEARCH", "Từ khóa tối đa 200 ký tự.");
+        String predicate = " FROM \"Service\" s WHERE status='ACTIVE' AND (position(lower(?) in lower(service_name))>0 OR position(lower(?) in lower(service_code))>0)";
+        Long count=jdbc.queryForObject("SELECT count(*)"+predicate, Long.class, search, search);
+        var rows=jdbc.query("SELECT service_id,service_name,service_type,capacity,CASE WHEN requires_staff THEN default_required_staff ELSE NULL END,created_at"+predicate
+                + " ORDER BY created_at DESC NULLS LAST,service_name,service_id LIMIT ? OFFSET ?",
+                (rs,i)->new ServiceOption(rs.getObject(1,UUID.class),rs.getString(2),rs.getString(3),
+                        rs.getObject(4,Integer.class),rs.getObject(5,Integer.class),rs.getTimestamp(6)==null?null:rs.getTimestamp(6).toInstant()),
+                search,search,size,page*size);
+        long total=count == null ? 0 : count;
+        return new ServiceOptions(rows,total,(int)((total+size-1)/size),page);
+    }
 
     @Transactional(readOnly = true)
     public List<InboxItem> inbox(UUID actorId) {
@@ -66,9 +87,10 @@ public class CruiseServiceLocationService {
 
     private View view(Cruise cruise, CasmsPrincipal actor) {
         UUID id = cruise.getCruiseId();
-        boolean proposer = asm(actor);
+        boolean proposer = asm(actor) && handoffs.mayConfigurePrograms(id, actor);
+        boolean programReader = asm(actor) && handoffs.mayReadPrograms(id, actor);
         boolean reviewer = shipManager(id, actor);
-        if (!proposer && !reviewer) throw forbidden();
+        if (!proposer && !programReader && !reviewer) throw forbidden();
         boolean editable = cruise.getStatus() == CruiseStatus.DRAFT && cruise.getShip() != null;
         var requests = jdbc.query("""
                 SELECT r.service_id,s.service_name,coalesce(d.deck_name,'Boong ' || d.deck_number),
@@ -80,9 +102,6 @@ public class CruiseServiceLocationService {
                 WHERE r.cruise_id=? ORDER BY r.requested_at DESC, r.service_id
                 """, (rs, i) -> new Request(rs.getObject(1, UUID.class), rs.getString(2), rs.getString(3),
                         rs.getString(4), rs.getString(5), rs.getString(6), rs.getLong(7)), id);
-        var services = proposer && editable ? jdbc.query("""
-                SELECT service_id, service_name FROM "Service" WHERE status='ACTIVE' ORDER BY service_name,service_id
-                """, (rs, i) -> new Option(rs.getObject(1, UUID.class), rs.getString(2))) : List.<Option>of();
         var decks = cruise.getShip() != null ? jdbc.query("""
                 SELECT deck_id,coalesce(deck_name,'Boong ' || deck_number) FROM "Deck"
                 WHERE ship_id=? ORDER BY deck_number
@@ -95,7 +114,7 @@ public class CruiseServiceLocationService {
                 """, Boolean.class, id));
         UUID shipId = cruise.getShip() == null ? null : cruise.getShip().getShipId();
         String deckBlocker = shipId == null ? "SHIP_REQUIRED" : decks.isEmpty() ? "SHIP_DECK_REQUIRED" : null;
-        return new View(proposer && editable && !decks.isEmpty(), reviewer && editable, services, decks, requests,
+        return new View(proposer && editable && !decks.isEmpty(), reviewer && editable, decks, requests,
                 budget == null ? null : budget.toPlainString(), shipAssigned, shipId, deckBlocker);
     }
 
@@ -103,6 +122,7 @@ public class CruiseServiceLocationService {
     public View propose(UUID cruiseId, UUID serviceId, UUID deckId, String note, CasmsPrincipal actor) {
         if (!asm(actor)) throw forbidden();
         Cruise cruise = lockDraft(cruiseId);
+        if (!handoffs.mayConfigurePrograms(cruiseId, actor)) throw forbidden();
         if (!Boolean.TRUE.equals(jdbc.queryForObject("""
                 SELECT EXISTS (SELECT 1 FROM "Deck" d CROSS JOIN "Service" s
                      WHERE d.deck_id=? AND d.ship_id=? AND s.service_id=? AND s.status='ACTIVE')

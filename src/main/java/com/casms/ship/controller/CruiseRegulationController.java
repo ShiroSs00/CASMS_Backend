@@ -32,8 +32,41 @@ import java.util.UUID;
 @RequestMapping({"/cruises/{cruiseId}/regulations", "/cruise/{cruiseId}/regulations"})
 @RequiredArgsConstructor
 public class CruiseRegulationController {
+    public record PrivateAction(@jakarta.validation.constraints.NotNull @jakarta.validation.constraints.PositiveOrZero Long expectedRevision) {}
 
     private final CruiseRegulationService cruiseRegulationService;
+
+    @PostMapping("/private")
+    @PreAuthorize("hasAnyRole('CRUISE_MANAGER','OPERATIONS_MANAGER') and hasAuthority('CRUISE_REGULATION_ASSIGN')")
+    public ApiResponse<com.casms.ship.dto.response.OperationalRegulationResponse> createPrivate(@PathVariable UUID cruiseId,
+            @Valid @RequestBody com.casms.ship.dto.request.CruisePrivateRegulationRequest input) {
+        return ApiResponse.success(cruiseRegulationService.createPrivate(cruiseId, input.toRequest()));
+    }
+
+    @PutMapping("/private/{regulationId}")
+    @PreAuthorize("hasAnyRole('CRUISE_MANAGER','OPERATIONS_MANAGER') and hasAuthority('CRUISE_REGULATION_ASSIGN')")
+    public ApiResponse<com.casms.ship.dto.response.OperationalRegulationResponse> updatePrivate(@PathVariable UUID cruiseId,
+            @PathVariable UUID regulationId, @Valid @RequestBody com.casms.ship.dto.request.CruisePrivateRegulationUpdate input) {
+        return ApiResponse.success(cruiseRegulationService.updatePrivate(cruiseId, regulationId, input.expectedRevision(), input.regulation().toRequest()));
+    }
+
+    @GetMapping("/private")
+    @PreAuthorize("hasAuthority('CRUISE_REGULATION_READ')")
+    public ApiResponse<CruiseRegulationService.PrivateWorkspace> privateRegulations(@PathVariable UUID cruiseId) {
+        return ApiResponse.success(cruiseRegulationService.privateRegulations(cruiseId));
+    }
+
+    @PostMapping("/private/{regulationId}/activate")
+    @PreAuthorize("hasRole('OPERATIONS_MANAGER') and hasAuthority('REGULATION_ACTIVATE')")
+    public ApiResponse<com.casms.ship.dto.response.OperationalRegulationResponse> activatePrivate(@PathVariable UUID cruiseId, @PathVariable UUID regulationId, @Valid @RequestBody PrivateAction input) {
+        return ApiResponse.success(cruiseRegulationService.activatePrivate(cruiseId, regulationId, input.expectedRevision()));
+    }
+
+    @DeleteMapping("/private/{regulationId}")
+    @PreAuthorize("hasAnyRole('CRUISE_MANAGER','OPERATIONS_MANAGER') and hasAuthority('CRUISE_REGULATION_REMOVE')")
+    public ResponseEntity<Void> deletePrivate(@PathVariable UUID cruiseId, @PathVariable UUID regulationId, @Valid @RequestBody PrivateAction input) {
+        cruiseRegulationService.deletePrivate(cruiseId, regulationId, input.expectedRevision());return ResponseEntity.noContent().build();
+    }
 
     @Operation(
             summary = "Gán quy định cho chuyến khởi hành",

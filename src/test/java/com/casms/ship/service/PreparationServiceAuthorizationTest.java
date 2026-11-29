@@ -166,38 +166,28 @@ class PreparationServiceAuthorizationTest {
     }
 
     @Test
-    void rejectedBudgetCanBeEditedAndSubmittedAgain() throws Exception {
-        UUID coordinatorId = UUID.randomUUID(), cruiseId = UUID.randomUUID();
-        var principal = actor(coordinatorId, true, false, true);
-        var coordinator = new com.casms.identity.entity.User(); coordinator.setUserId(coordinatorId);
-        var cruise = new Cruise(); cruise.setCruiseId(cruiseId); cruise.setPreparationCoordinator(coordinator);
-        cruise.setStatus(CruiseStatus.DRAFT); cruise.setRevision(5L);
-        cruise.setOperatingBudgetVnd(new BigDecimal("100000"));
+    void legacyBudgetDecisionEndpointsAreRetiredWithoutMutatingHistory() {
+        var id = UUID.randomUUID();
+        assertEquals("OPERATING_BUDGET_REVIEW_RETIRED", assertThrows(BusinessException.class,
+                () -> service.submitOperatingBudget(id, 1, 0, UUID.randomUUID())).getCode());
+        assertEquals("OPERATING_BUDGET_REVIEW_RETIRED", assertThrows(BusinessException.class,
+                () -> service.reviewOperatingBudget(id, 0, CruisePreparationService.BudgetDecision.APPROVE, null, UUID.randomUUID())).getCode());
+        verifyNoInteractions(cruises, jdbc);
+    }
+
+    @Test
+    void savedBudgetPreservesEighteenDigitsAndCanStartPreparationWithoutSeparateApproval() {
+        UUID coordinatorId=UUID.randomUUID(), cruiseId=UUID.randomUUID();
+        var principal=actor(coordinatorId,true,false,true);
+        var coordinator=new com.casms.identity.entity.User();coordinator.setUserId(coordinatorId);
+        var cruise=new Cruise();cruise.setCruiseId(cruiseId);cruise.setPreparationCoordinator(coordinator);
+        cruise.setStatus(CruiseStatus.DRAFT);cruise.setRevision(5L);
         when(cruises.findByIdForUpdate(cruiseId)).thenReturn(Optional.of(cruise));
-        when(jdbc.query(contains("CruiseOperatingBudgetReview"), ArgumentMatchers.<RowMapper<Object>>any(),
-                eq(cruiseId))).thenAnswer(call -> {
-            var row = mock(ResultSet.class);
-            when(row.getLong(1)).thenReturn(2L);
-            when(row.getString(2)).thenReturn("REJECTED");
-            when(row.getObject(3, UUID.class)).thenReturn(coordinatorId);
-            when(row.getString(4)).thenReturn("Điều chỉnh số tiền");
-            return List.of(call.<RowMapper<Object>>getArgument(1).mapRow(row, 0));
-        });
-        when(cruises.saveAndFlush(cruise)).thenAnswer(call -> {
-            cruise.setRevision(6L);
-            return cruise;
-        });
-
-        var edited = service.saveOperatingBudget(cruiseId, 5L, new BigDecimal("125000"), principal);
-        var submitted = service.submitOperatingBudget(cruiseId, 6L, 2L, coordinatorId);
-
-        assertTrue(edited.canEdit());
-        assertEquals("125000", submitted.amountVnd());
-        assertEquals("SUBMITTED", submitted.status());
-        assertEquals(3L, submitted.reviewRevision());
-        assertFalse(submitted.canEdit());
-        verify(jdbc).update(contains("ON CONFLICT"), eq(cruiseId), eq(3L), eq("SUBMITTED"),
-                eq(coordinatorId), isNull());
+        when(cruises.saveAndFlush(cruise)).thenAnswer(call->{cruise.setRevision(6L);return cruise;});
+        var result=service.saveOperatingBudget(cruiseId,5L,new BigDecimal("999999999999999999"),principal);
+        assertEquals("999999999999999999",result.amountVnd());assertTrue(result.canEdit());
+        assertEquals("DRAFT",result.status());
+        verify(jdbc,never()).update(contains("INSERT INTO \"CruiseOperatingBudgetReview\""), any(Object[].class));
     }
 
     @Test

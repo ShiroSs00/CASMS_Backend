@@ -326,6 +326,9 @@ public class ScheduleMaterializationService {
                 stop.setPlannedArrival(stopDto.getPlannedArrival());
                 stop.setPlannedDeparture(stopDto.getPlannedDeparture());
                 stop.setAllAboardTime(stopDto.getAllAboardTime());
+                stop.setDisembarkationStartsAt(stopDto.getDisembarkationStartsAt());
+                stop.setDisembarkationMinutes(sourceStop.getDisembarkationMinutes());
+                stop.setDisembarkationPlannedArrival(stopDto.getDisembarkationStartsAt() == null ? null : stopDto.getPlannedArrival());
                 stop.setCallType(
                         stopDto.getCallType() != null
                                 ? stopDto.getCallType()
@@ -932,10 +935,22 @@ public class ScheduleMaterializationService {
                 throw new BusinessException(
                         "INVALID_ALL_ABOARD_TIME",
                         "All-aboard must be inside the actual port-call window");
+            com.casms.trip.service.TemplateDisembarkationPolicy.validate(stop, true);
+            Instant disembarkation = stop.getDisembarkationStartTime() == null ? null
+                    : PortTimeZoneHelper.strictLocalInstant(LocalDateTime.of(
+                            day1Date.plusDays(stop.getDisembarkationDayNumber() - 1L),
+                            stop.getDisembarkationStartTime()), portZone).plus(departureOffset);
+            if (disembarkation != null && (disembarkation.isBefore(plannedArr)
+                    || disembarkation.plusSeconds(stop.getDisembarkationMinutes() * 60L).isAfter(plannedDep)))
+                throw new BusinessException("DISEMBARKATION_OUTSIDE_WINDOW", "Khung trả khách không hợp lệ theo múi giờ cảng cuối.");
+            if (stop == lastStop && disembarkation == null)
+                throw new BusinessException("DISEMBARKATION_PLAN_REQUIRED", "Bổ sung kế hoạch trả khách trong bản chỉnh sửa lịch trình trước khi tạo chuyến.");
             CruiseSchedulePreviewResponse.ProjectedStopDto stopDto =
                     CruiseSchedulePreviewResponse.ProjectedStopDto.builder()
                             .sourceStopId(stop.getStopId())
                             .isDisembarkation(stop == lastStop)
+                            .disembarkationStartsAt(disembarkation)
+                            .disembarkationEndsAt(disembarkation == null ? null : disembarkation.plusSeconds(stop.getDisembarkationMinutes() * 60L))
                             .stopOrder(stop.getStopOrder())
                             .portId(port.getPortId())
                             .portCode(port.getPortCode())

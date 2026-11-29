@@ -286,7 +286,7 @@ public class TripPlanningContractTest {
     }
 
     @Test
-    void createsGeographyCountryWithAdminContract() throws Exception {
+    void createsGeographyCountryWithCruiseManagerContract() throws Exception {
         catalogController.setGeographyCatalog(geographyCatalog);
         var country = new TripGeographyCatalog.Item(
                 TripGeographyCatalog.Kind.COUNTRY, "KR", "Hàn Quốc", null,
@@ -303,7 +303,7 @@ public class TripPlanningContractTest {
                 .andExpect(jsonPath("$.data.code").value("KR"))
                 .andExpect(jsonPath("$.data.label").value("Hàn Quốc"))
                 .andExpect(jsonPath("$.data.status").value("ACTIVE"));
-        assertEquals("hasRole('ADMIN')", TripCatalogController.class
+        assertEquals("hasRole('CRUISE_MANAGER')", TripCatalogController.class
                 .getMethod("createCountry", TripCatalogController.CreateCountryRequest.class)
                 .getAnnotation(org.springframework.security.access.prepost.PreAuthorize.class)
                 .value());

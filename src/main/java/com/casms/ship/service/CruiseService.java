@@ -155,6 +155,7 @@ public class CruiseService {
     private final CruisePackageService cruisePackageService;
     private final CruiseMainflowService mainflow;
     private final ShipClassificationExpiryService shipClassificationExpiry;
+    private final com.casms.servicepackage.service.ServiceScheduleManagementService serviceSchedules;
     private final JdbcTemplate jdbc;
 
     @Transactional(readOnly = true)
@@ -4509,9 +4510,21 @@ public class CruiseService {
                 if (stop.getPlannedDeparture() != null) {
                     stop.setPlannedDeparture(stop.getPlannedDeparture().plus(shift));
                 }
+                if (stop.getAllAboardTime() != null) {
+                    stop.setAllAboardTime(stop.getAllAboardTime().plus(shift));
+                }
+                if (stop.getDisembarkationStartsAt() != null) {
+                    stop.setDisembarkationStartsAt(stop.getDisembarkationStartsAt().plus(shift));
+                    stop.setDisembarkationRevision(stop.getDisembarkationRevision() + 1);
+                }
+                if (stop.getDisembarkationPlannedArrival() != null) {
+                    stop.setDisembarkationPlannedArrival(stop.getDisembarkationPlannedArrival().plus(shift));
+                }
                 cruiseStopRepository.save(stop);
             }
         }
+
+        serviceSchedules.shiftForCruise(cruise, shift);
 
         // Dời thời gian của OnboardActivity
         List<OnboardActivity> activities =

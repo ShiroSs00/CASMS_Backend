@@ -65,4 +65,10 @@ public class TripPlanStopResponse {
 
     private Boolean isEmbarkation;
     private Boolean isDisembarkation;
+
+    private Integer disembarkationDayNumber;
+    @JsonFormat(pattern = "HH:mm:ss", shape = JsonFormat.Shape.STRING)
+    private LocalTime disembarkationStartTime;
+    private Integer disembarkationMinutes;
+
 }
