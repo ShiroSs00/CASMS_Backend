@@ -26,6 +26,53 @@ class GlobalExceptionHandlerTest {
         handler = new GlobalExceptionHandler();
     }
 
+    @org.springframework.web.bind.annotation.RestController
+    static class DisconnectedStreamController {
+        @org.springframework.web.bind.annotation.GetMapping("/disconnected-stream")
+        void stream(jakarta.servlet.http.HttpServletResponse response) throws java.io.IOException {
+            response.setContentType("text/event-stream");
+            response.getWriter().write("event: connected\ndata: {}\n\n");
+            response.flushBuffer();
+            throw new org.springframework.web.context.request.async.AsyncRequestNotUsableException("Client disconnected");
+        }
+
+        @org.springframework.web.bind.annotation.GetMapping("/disconnected-stream-io")
+        void ioStream(jakarta.servlet.http.HttpServletResponse response) throws java.io.IOException {
+            response.setContentType("text/event-stream");
+            response.getWriter().write("event: connected\ndata: {}\n\n");
+            response.flushBuffer();
+            throw new java.io.IOException("Connection aborted");
+        }
+
+        @org.springframework.web.bind.annotation.GetMapping("/server-io-failure")
+        void serverFailure() throws java.io.IOException {
+            throw new java.io.IOException("Server read failed");
+        }
+    }
+
+    @Test
+    void disconnectedCommittedStreamDoesNotAppendAnInternalErrorEnvelope() throws Exception {
+        var mvc = org.springframework.test.web.servlet.setup.MockMvcBuilders
+                .standaloneSetup(new DisconnectedStreamController()).setControllerAdvice(handler).build();
+        var result = mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                .get("/disconnected-stream")).andReturn();
+        assertEquals("event: connected\ndata: {}\n\n", result.getResponse().getContentAsString());
+        assertEquals(200, result.getResponse().getStatus());
+    }
+
+    @Test
+    void rawIoDisconnectLeavesTheCommittedEventStreamUntouched() throws Exception {
+        var mvc = org.springframework.test.web.servlet.setup.MockMvcBuilders
+                .standaloneSetup(new DisconnectedStreamController()).setControllerAdvice(handler).build();
+        var result = mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                .get("/disconnected-stream-io")).andReturn();
+        assertEquals("event: connected\ndata: {}\n\n", result.getResponse().getContentAsString());
+        assertEquals(200, result.getResponse().getStatus());
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/server-io-failure"))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isInternalServerError())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.code").value("INTERNAL_ERROR"));
+    }
+
     @Test
     void handleBusinessException_returnsCorrectStatusAndEnvelope() {
         BusinessException ex =
