@@ -62,8 +62,6 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
 import jakarta.persistence.EntityNotFoundException;
-import java.util.Arrays;
-import java.util.Comparator;
 import java.util.Map;
 
 @Tag(
@@ -755,11 +753,9 @@ public class TripCatalogController {
     @PreAuthorize("hasRole('CRUISE_MANAGER')")
     @GetMapping("/geography/country-options")
     public ApiResponse<List<CountryOption>> geographyCountryOptions() {
-        Locale vietnamese = Locale.forLanguageTag("vi");
-        return ApiResponse.success(Arrays.stream(Locale.getISOCountries())
-                .map(code -> new CountryOption(code,
-                        new Locale.Builder().setRegion(code).build().getDisplayCountry(vietnamese)))
-                .sorted(Comparator.comparing(CountryOption::label))
+        return ApiResponse.success(geographyCatalog.list(true).stream()
+                .filter(item -> item.kind() == TripGeographyCatalog.Kind.COUNTRY)
+                .map(item -> new CountryOption(item.code(), item.label()))
                 .toList());
     }
 

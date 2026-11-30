@@ -10,6 +10,7 @@ import com.casms.ship.enums.ShipStatus;
 import com.casms.ship.repository.ShipModelObjectRepository;
 import com.casms.ship.repository.ShipModelRepository;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -17,15 +18,18 @@ import org.springframework.web.server.ResponseStatusException;
 
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
+import org.springframework.http.HttpStatus;
 
 class PublicShipModelTest {
     final UUID shipId = UUID.randomUUID(), modelId = UUID.randomUUID();
     final ShipModelRepository models = mock(ShipModelRepository.class);
     final ShipModelObjectRepository objects = mock(ShipModelObjectRepository.class);
     final ShipModelAssetStore store = mock(ShipModelAssetStore.class);
+    final ShipModelPublicDisclosureService disclosure = mock(ShipModelPublicDisclosureService.class);
     final ShipModelAssetService service =
-            new ShipModelAssetService(null, models, objects, null, null, store, null);
+            new ShipModelAssetService(null, models, objects, null, null, store, null, disclosure);
     final Ship ship = new Ship();
     final ShipModel model = new ShipModel();
 
@@ -42,7 +46,7 @@ class PublicShipModelTest {
         when(models.findById(modelId)).thenReturn(Optional.of(model));
     }
 
-    void manifest() throws Exception {
+    ObjectNode manifest() throws Exception {
         var json =
                 new ObjectMapper()
                         .readTree(
@@ -51,11 +55,14 @@ class PublicShipModelTest {
 """);
         when(store.manifest("demo", "v1")).thenReturn(json);
         when(store.decks(json)).thenReturn(List.of(json.path("decks").get(0)));
+        return (ObjectNode) json;
     }
 
     @Test
     void publishedLayoutIncludesAreasAndMappings() throws Exception {
-        manifest();
+        ObjectNode safeManifest = manifest();
+        when(disclosure.requirePublic(shipId, null)).thenReturn(model);
+        when(disclosure.publicManifest(model)).thenReturn(safeManifest);
         when(objects.findByShipModelShipModelId(modelId)).thenReturn(List.of());
         when(models.findByShipShipIdAndModelKeyIsNotNullAndStatusOrderByCreatedAtDesc(
                         shipId, ShipModelStatus.READY))
@@ -69,6 +76,8 @@ class PublicShipModelTest {
 
     @Test
     void draftArchivedWrongShipAndInactiveShipCannotExposeAssets() {
+        when(disclosure.requirePublic(any(), any()))
+                .thenThrow(new ResponseStatusException(HttpStatus.NOT_FOUND, "Model unavailable"));
         for (var status : List.of(ShipModelStatus.DRAFT, ShipModelStatus.ARCHIVED)) {
             model.setStatus(status);
             assertEquals(
@@ -93,6 +102,8 @@ class PublicShipModelTest {
     @Test
     void onlyManifestReferencedGlbsArePublic() throws Exception {
         manifest();
+        when(disclosure.requirePublic(shipId, modelId)).thenReturn(model);
+        when(disclosure.publicAssets(model)).thenReturn(Set.of("exterior.glb", "deck.glb"));
         service.publicAsset(shipId, modelId, "exterior.glb");
         service.publicAsset(shipId, modelId, "deck.glb");
         for (String name :

@@ -333,10 +333,10 @@ public class TripPlanningContractTest {
                 new TripGeographyCatalog.Item(region, "TRUNG_BO", "Trung Bộ", null, active),
                 new TripGeographyCatalog.Item(region, "NAM_BO", "Nam Bộ", null, active),
                 new TripGeographyCatalog.Item(country, "VN", "Việt Nam", null, active),
+                new TripGeographyCatalog.Item(country, "JP", "Nhật Bản", null, active),
+                new TripGeographyCatalog.Item(country, "KR", "Hàn Quốc", null, active),
                 new TripGeographyCatalog.Item(country, "SG", "Singapore", null, active),
-                new TripGeographyCatalog.Item(country, "TH", "Thái Lan", null, active),
-                new TripGeographyCatalog.Item(country, "MY", "Malaysia", null, active),
-                new TripGeographyCatalog.Item(country, "JP", "Nhật Bản", null, active)));
+                new TripGeographyCatalog.Item(country, "TH", "Thái Lan", null, active)));
 
         mockMvcCatalog
                 .perform(get("/trip-planning/catalogs"))
@@ -370,7 +370,31 @@ public class TripPlanningContractTest {
                 .andExpect(
                         jsonPath(
                                 "$.data.countries[*].code",
-                                contains("VN", "SG", "TH", "MY", "JP")));
+                                contains("VN", "JP", "KR", "SG", "TH")));
+    }
+
+    @Test
+    void geographyCountryOptionsUsesActiveCatalogAndCatalogOrder() throws Exception {
+        catalogController.setGeographyCatalog(geographyCatalog);
+        when(geographyCatalog.list(true)).thenReturn(List.of(
+                new TripGeographyCatalog.Item(TripGeographyCatalog.Kind.COUNTRY, "VN", "Việt Nam", null,
+                        TripGeographyCatalog.Status.ACTIVE),
+                new TripGeographyCatalog.Item(TripGeographyCatalog.Kind.COUNTRY, "JP", "Nhật Bản", null,
+                        TripGeographyCatalog.Status.ACTIVE),
+                new TripGeographyCatalog.Item(TripGeographyCatalog.Kind.COUNTRY, "KR", "Hàn Quốc", null,
+                        TripGeographyCatalog.Status.ACTIVE),
+                new TripGeographyCatalog.Item(TripGeographyCatalog.Kind.COUNTRY, "SG", "Singapore", null,
+                        TripGeographyCatalog.Status.ACTIVE),
+                new TripGeographyCatalog.Item(TripGeographyCatalog.Kind.COUNTRY, "TH", "Thái Lan", null,
+                        TripGeographyCatalog.Status.ACTIVE),
+                new TripGeographyCatalog.Item(TripGeographyCatalog.Kind.REGION, "BAC_BO", "Bắc Bộ", null,
+                        TripGeographyCatalog.Status.ACTIVE)));
+
+        mockMvcCatalog.perform(get("/trip-planning/catalogs/geography/country-options"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[*].code", contains("VN", "JP", "KR", "SG", "TH")))
+                .andExpect(jsonPath("$.data[*].label", contains("Việt Nam", "Nhật Bản", "Hàn Quốc", "Singapore", "Thái Lan")));
+        verify(geographyCatalog).list(true);
     }
 
     // 6. GET /trips/{tripId}/schedule-versions
