@@ -9,10 +9,13 @@ import java.util.UUID;
 
 public record ShoreExcursionResponse(
         UUID shoreExcursionId,
+        UUID definitionId,
         UUID cruiseStopId,
         UUID destinationId,
         String excursionCode,
         String excursionName,
+        String description,
+        Integer estimatedDurationMinutes,
         UUID supplierId,
         String supplierName,
         Instant startTime,
@@ -38,6 +41,8 @@ public record ShoreExcursionResponse(
 
         return new ShoreExcursionResponse(
                 excursion.getShoreExcursionId(),
+                excursion.getSourceDefinition() == null ? null
+                        : excursion.getSourceDefinition().getShoreExcursionId(),
                 excursion.getCruiseStop() == null
                         ? null
                         : excursion.getCruiseStop().getCruiseStopId(),
@@ -46,6 +51,8 @@ public record ShoreExcursionResponse(
                         : excursion.getDestination().getDestinationId(),
                 excursion.getExcursionCode(),
                 excursion.getExcursionName(),
+                excursion.getDescription(),
+                excursion.getEstimatedDurationMinutes(),
                 excursion.getSupplier().getSupplierId(),
                 excursion.getSupplier().getSupplierName(),
                 excursion.getStartTime(),

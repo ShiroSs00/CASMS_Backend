@@ -28,9 +28,14 @@ class ShoreExcursionResponseTest {
         assertNull(response.cruiseStopId());
         assertEquals(supplier.getSupplierId(), response.supplierId());
         assertEquals(17, response.availableCapacity());
+        var definition = new ShoreExcursion();
+        definition.setShoreExcursionId(UUID.randomUUID());
+        tour.setSourceDefinition(definition);
         var stop = new CruiseStop();
         stop.setCruiseStopId(UUID.randomUUID());
         tour.setCruiseStop(stop);
-        assertEquals(stop.getCruiseStopId(), ShoreExcursionResponse.from(tour, 3).cruiseStopId());
+        var scheduledResponse = ShoreExcursionResponse.from(tour, 3);
+        assertEquals(stop.getCruiseStopId(), scheduledResponse.cruiseStopId());
+        assertEquals(definition.getShoreExcursionId(), scheduledResponse.definitionId());
     }
 }

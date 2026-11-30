@@ -1,6 +1,7 @@
 package com.casms.activity.entity;
 
 import com.casms.activity.enums.ShoreExcursionStatus;
+import com.casms.activity.enums.ShoreExcursionDefinitionStatus;
 import com.casms.ship.entity.CruiseStop;
 import com.casms.ship.entity.Destination;
 import com.casms.ship.entity.Port;
@@ -45,6 +46,20 @@ public class ShoreExcursion {
     @Column(name = "excursion_name", nullable = false, length = 250)
     private String excursionName;
 
+    @Column(name = "description", length = 2000)
+    private String description;
+
+    @Column(name = "estimated_duration_minutes")
+    private Integer estimatedDurationMinutes;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "definition_status", nullable = false, length = 20)
+    private ShoreExcursionDefinitionStatus definitionStatus = ShoreExcursionDefinitionStatus.ACTIVE;
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "source_excursion_id")
+    private ShoreExcursion sourceDefinition;
+
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "supplier_id", nullable = false)
     private Supplier supplier;
@@ -65,7 +80,7 @@ public class ShoreExcursion {
     @JoinColumn(name = "destination_id")
     private Destination destination;
 
-    @Column(name = "meeting_point", nullable = false, length = 250)
+    @Column(name = "meeting_point", length = 250)
     private String meetingPoint;
 
     @Column(name = "minimum_participants")

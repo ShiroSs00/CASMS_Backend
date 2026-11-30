@@ -393,7 +393,7 @@ sequenceDiagram
 
 ## Shore excursion template selection
 
-The port manager configures a destination served by the port. The activity service manager creates a planned tour definition tied to that destination or completes a legacy definition with the destination PATCH. The planner loads sources filtered by destination before selecting a template for the itinerary call.
+The port manager configures a destination served by the port. The activity service manager creates a reusable tour definition tied to that destination. Definitions have a separate `definitionStatus`; only `ACTIVE` definitions are returned to planners. The planner loads sources filtered by destination and optional port before selecting a template for the itinerary call. Supplier status is not changed by catalog operations; actual scheduled occurrences still require the active+verified supplier policy.
 
 ```mermaid
 sequenceDiagram
@@ -407,14 +407,14 @@ sequenceDiagram
     API->>Service: Validate port and destination
     Service->>Repo: Store PortDestinationAccess
     Repo->>DB: Write port access association
-    Creator->>API: POST definition with destinationId or PATCH legacy definition
+    Creator->>API: POST definition with destinationId (or PATCH legacy definition)
     API->>Service: Validate role, authority and request
-    Service->>Repo: Persist active destination on template in a write transaction
+    Service->>Repo: Persist definition with destination and independent catalog status
     Repo->>DB: INSERT or UPDATE ShoreExcursion
     Planner->>API: GET excursion sources for destinationId
-    API->>Service: Resolve planned templates for active destination
-    Service->>Repo: Read eligible sources
-    Repo->>DB: SELECT matching templates
+    API->>Service: Resolve ACTIVE definitions for active destination
+    Service->>Repo: Read cruise_stop IS NULL and definition_status ACTIVE
+    Repo->>DB: SELECT matching definitions and destination/supplier
     API-->>Planner: 200 with matching templates
     Planner->>API: POST program assignments with If-Match
     API->>Service: Authorized draft assignment

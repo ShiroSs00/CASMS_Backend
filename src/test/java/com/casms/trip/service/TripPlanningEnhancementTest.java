@@ -53,6 +53,7 @@ import com.casms.activity.entity.ShoreExcursion;
 import com.casms.activity.enums.OnboardActivityCategory;
 import com.casms.activity.enums.OnboardActivityStatus;
 import com.casms.activity.enums.ShoreExcursionStatus;
+import com.casms.activity.enums.ShoreExcursionDefinitionStatus;
 import com.casms.audit.AuditLog;
 import com.casms.ship.entity.Destination;
 import com.casms.ship.enums.CabinType;
@@ -1216,6 +1217,7 @@ public class TripPlanningEnhancementTest {
         masterTour.setExcursionName("Tour Bà Nà Hills");
         masterTour.setDestination(otherDestination);
         masterTour.setStatus(ShoreExcursionStatus.PLANNED);
+        masterTour.setDefinitionStatus(ShoreExcursionDefinitionStatus.ACTIVE);
 
         when(shoreExcursionRepository.findById(sourceExcursionId))
                 .thenReturn(Optional.of(masterTour));

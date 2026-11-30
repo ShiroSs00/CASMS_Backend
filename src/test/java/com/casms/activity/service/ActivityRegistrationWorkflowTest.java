@@ -5,6 +5,7 @@ import static org.mockito.Mockito.*;
 
 import com.casms.activity.entity.OnboardActivity;
 import com.casms.activity.entity.Registration;
+import com.casms.activity.entity.ShoreExcursion;
 import com.casms.activity.enums.OnboardActivityStatus;
 import com.casms.activity.enums.RegistrationStatus;
 import com.casms.activity.repository.*;
@@ -14,6 +15,7 @@ import com.casms.booking.enums.BookingStatus;
 import com.casms.booking.repository.BookingPassengerRepository;
 import com.casms.identity.entity.Passenger;
 import com.casms.ship.entity.Cruise;
+import com.casms.ship.entity.CruiseStop;
 import com.casms.ship.repository.CruiseRepository;
 
 import org.junit.jupiter.api.Test;
@@ -56,6 +58,7 @@ class ActivityRegistrationWorkflowTest {
         BookingPassenger bp = new BookingPassenger();
         bp.setPassenger(passenger);
         bp.setBooking(booking);
+        bp.setParticipationStatus(com.casms.booking.enums.BookingPassengerParticipationStatus.Active);
         OnboardActivity a = new OnboardActivity();
         a.setOnboardActivityId(activityId);
         a.setCruise(cruise);
@@ -92,6 +95,7 @@ class ActivityRegistrationWorkflowTest {
         BookingPassenger bp = new BookingPassenger();
         bp.setPassenger(passenger);
         bp.setBooking(booking);
+        bp.setParticipationStatus(com.casms.booking.enums.BookingPassengerParticipationStatus.Active);
         OnboardActivity a = new OnboardActivity();
         a.setOnboardActivityId(activityId);
         a.setCruise(cruise);
@@ -131,5 +135,27 @@ class ActivityRegistrationWorkflowTest {
                 AccessDeniedException.class,
                 () -> service.register(bpId, activityId, 1, userId, false));
         verify(activities, never()).lockActivity(any());
+    }
+
+    @Test
+    void registerExcursionRejectsCatalogDefinitionBeforeDereferencingCruiseStop() {
+        UUID bpId = UUID.randomUUID(), excursionId = UUID.randomUUID(), userId = UUID.randomUUID();
+        var bp = new BookingPassenger();
+        bp.setParticipationStatus(com.casms.booking.enums.BookingPassengerParticipationStatus.Active);
+        var booking = new com.casms.booking.entity.Booking();
+        booking.setBookingStatus(com.casms.booking.enums.BookingStatus.Confirmed);
+        booking.setCruise(new Cruise());
+        bp.setBooking(booking);
+        var definition = new ShoreExcursion();
+        definition.setShoreExcursionId(excursionId);
+        definition.setCruiseStop(null);
+        when(bookingPassengers.findById(bpId)).thenReturn(Optional.of(bp));
+        when(excursions.lockById(excursionId)).thenReturn(Optional.of(definition));
+
+        var error = assertThrows(com.casms.common.exception.BusinessException.class,
+                () -> service.registerExcursion(bpId, excursionId, 1, userId, true));
+
+        assertEquals("SCHEDULED_EXCURSION_REQUIRED", error.getCode());
+        verify(registrations, never()).save(any());
     }
 }

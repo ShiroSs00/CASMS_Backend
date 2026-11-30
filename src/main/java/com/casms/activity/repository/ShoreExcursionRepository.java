@@ -10,6 +10,9 @@ import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.repository.EntityGraph;
 
 import java.time.Instant;
 import java.util.List;
@@ -17,6 +20,45 @@ import java.util.Optional;
 import java.util.UUID;
 
 public interface ShoreExcursionRepository extends JpaRepository<ShoreExcursion, UUID> {
+
+    @EntityGraph(attributePaths = {"destination", "supplier"})
+    @Query(value = """
+            SELECT e.* FROM public."ShoreExcursion" e
+            LEFT JOIN public."Destination" d ON d.destination_id=e.destination_id
+            WHERE e.cruise_stop_id IS NULL
+              AND (:destinationId IS NULL OR e.destination_id=:destinationId)
+              AND (:supplierId IS NULL OR e.supplier_id=:supplierId)
+              AND (:status IS NULL OR e.definition_status=:status)
+              AND (:keyword IS NULL OR lower(e.excursion_name) LIKE concat('%', lower(:keyword), '%')
+                   OR lower(e.excursion_code) LIKE concat('%', lower(:keyword), '%'))
+              AND (:portId IS NULL OR EXISTS (
+                   SELECT 1 FROM public."PortDestinationAccess" a
+                   WHERE a.port_id=:portId AND a.destination_id=e.destination_id))
+            ORDER BY e.excursion_name, e.shore_excursion_id
+            """,
+            countQuery = """
+            SELECT count(*) FROM public."ShoreExcursion" e
+            WHERE e.cruise_stop_id IS NULL
+              AND (:destinationId IS NULL OR e.destination_id=:destinationId)
+              AND (:supplierId IS NULL OR e.supplier_id=:supplierId)
+              AND (:status IS NULL OR e.definition_status=:status)
+              AND (:keyword IS NULL OR lower(e.excursion_name) LIKE concat('%', lower(:keyword), '%')
+                   OR lower(e.excursion_code) LIKE concat('%', lower(:keyword), '%'))
+              AND (:portId IS NULL OR EXISTS (
+                   SELECT 1 FROM public."PortDestinationAccess" a
+                   WHERE a.port_id=:portId AND a.destination_id=e.destination_id))
+            """, nativeQuery = true)
+    Page<ShoreExcursion> findDefinitions(
+            @Param("destinationId") UUID destinationId,
+            @Param("portId") UUID portId,
+            @Param("supplierId") UUID supplierId,
+            @Param("status") String status,
+            @Param("keyword") String keyword,
+            Pageable pageable);
+
+    @EntityGraph(attributePaths = {"destination", "supplier"})
+    @Query("select e from ShoreExcursion e where e.shoreExcursionId=:id and e.cruiseStop is null")
+    Optional<ShoreExcursion> findDefinitionById(@Param("id") UUID id);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select e from ShoreExcursion e where e.shoreExcursionId = :id")
@@ -40,6 +82,7 @@ public interface ShoreExcursionRepository extends JpaRepository<ShoreExcursion, 
             JOIN FETCH e.supplier
             WHERE e.cruiseStop IS NULL
               AND e.status = 'PLANNED'
+              AND e.definitionStatus = 'ACTIVE'
               AND d.status = 'ACTIVE'
               AND d.destinationId = COALESCE(:destinationId, d.destinationId)
             ORDER BY e.excursionName, e.shoreExcursionId

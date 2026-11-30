@@ -2,8 +2,12 @@ package com.casms.activity.controller;
 
 import com.casms.activity.dto.request.ShoreExcursionCancellationRequest;
 import com.casms.activity.dto.request.ShoreExcursionRequest;
+import com.casms.activity.dto.request.ShoreExcursionDefinitionRequest;
+import com.casms.activity.dto.request.ScheduleShoreExcursionRequest;
 import com.casms.activity.dto.response.ShoreExcursionResponse;
+import com.casms.activity.dto.response.ShoreExcursionDefinitionResponse;
 import com.casms.activity.enums.ShoreExcursionStatus;
+import com.casms.activity.enums.ShoreExcursionDefinitionStatus;
 import com.casms.activity.service.ShoreExcursionService;
 import com.casms.common.response.ApiResponse;
 
@@ -26,6 +30,11 @@ import org.springframework.web.bind.annotation.*;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.validation.annotation.Validated;
+import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.Max;
 import com.casms.activity.entity.ShoreExcursion;
 import com.casms.ship.service.CruisePlanOperationsAccess;
 
@@ -33,6 +42,7 @@ import com.casms.ship.service.CruisePlanOperationsAccess;
         name = "Shore Excursion Management",
         description = "Quản lý tour và hoạt động tham quan trên bờ cho hành khách")
 @RestController
+@Validated
 @RequestMapping("/shore-excursions")
 @RequiredArgsConstructor
 public class ShoreExcursionController {
@@ -40,35 +50,69 @@ public class ShoreExcursionController {
     private final ShoreExcursionService shoreExcursionService;
     private final CruisePlanOperationsAccess cruiseAccess;
 
-    public record DefinitionRequest(
-            @NotBlank @Size(max = 250) String name,
-            @NotNull UUID supplierId,
-            @NotBlank @Size(max = 250) String meetingPoint,
-            @NotNull UUID destinationId) {}
-
     public record DefinitionDestinationRequest(@NotNull UUID destinationId) {}
 
-    public record DefinitionView(UUID id, String name, String unitCode, UUID destinationId) {
-        private static DefinitionView from(ShoreExcursion excursion) {
-            return new DefinitionView(excursion.getShoreExcursionId(), excursion.getExcursionName(),
-                    null, excursion.getDestination().getDestinationId());
-        }
+    public record DefinitionStatusRequest(@NotNull ShoreExcursionDefinitionStatus status) {}
+
+    @GetMapping("/definitions")
+    @PreAuthorize("hasAuthority('EXCURSION_READ')")
+    @Operation(summary = "Danh mục tour trên bờ", description = "Lọc theo địa điểm, cảng phục vụ, nhà cung cấp, trạng thái và từ khóa. Không yêu cầu chuyến hoặc điểm dừng.")
+    public ApiResponse<Page<ShoreExcursionDefinitionResponse>> listDefinitions(
+            @RequestParam(required = false) UUID destinationId,
+            @RequestParam(required = false) UUID portId,
+            @RequestParam(required = false) UUID supplierId,
+            @RequestParam(required = false) ShoreExcursionDefinitionStatus status,
+            @RequestParam(required = false) @Size(max = 100) String keyword,
+            @RequestParam(defaultValue = "0") @Min(0) int page,
+            @RequestParam(defaultValue = "20") @Min(1) @Max(100) int size) {
+        var pageable = PageRequest.of(page, size);
+        return ApiResponse.success(shoreExcursionService.listDefinitions(
+                destinationId, portId, supplierId, status, keyword, pageable));
+    }
+
+    @GetMapping("/definitions/{id}")
+    @PreAuthorize("hasAuthority('EXCURSION_READ')")
+    public ApiResponse<ShoreExcursionDefinitionResponse> getDefinition(@PathVariable UUID id) {
+        return ApiResponse.success(shoreExcursionService.getDefinition(id));
     }
 
     @PostMapping("/definitions")
     @PreAuthorize("hasRole('ACTIVITY_SERVICE_MANAGER') and hasAuthority('EXCURSION_CREATE')")
     @ResponseStatus(HttpStatus.CREATED)
-    public ApiResponse<DefinitionView> createDefinition(@Valid @RequestBody DefinitionRequest input) {
-        return ApiResponse.success(DefinitionView.from(shoreExcursionService.createDefinition(
-                input.name(), input.supplierId(), input.meetingPoint(), input.destinationId())));
+    @Operation(summary = "Tạo danh mục tour", description = "Tạo tour tái sử dụng độc lập; không cần tàu, chuyến, ngày giờ hoặc điểm tập trung thực tế.")
+    public ApiResponse<ShoreExcursionDefinitionResponse> createDefinition(
+            @Valid @RequestBody ShoreExcursionDefinitionRequest input) {
+        return ApiResponse.success(shoreExcursionService.createDefinition(input));
+    }
+
+    @PutMapping("/definitions/{id}")
+    @PreAuthorize("hasRole('ACTIVITY_SERVICE_MANAGER') and hasAuthority('EXCURSION_UPDATE')")
+    public ApiResponse<ShoreExcursionDefinitionResponse> updateDefinition(
+            @PathVariable UUID id, @Valid @RequestBody ShoreExcursionDefinitionRequest input) {
+        return ApiResponse.success(shoreExcursionService.updateDefinition(id, input));
+    }
+
+    @PatchMapping("/definitions/{id}/status")
+    @PreAuthorize("hasRole('ACTIVITY_SERVICE_MANAGER') and hasAuthority('EXCURSION_UPDATE')")
+    public ApiResponse<ShoreExcursionDefinitionResponse> changeDefinitionStatus(
+            @PathVariable UUID id, @Valid @RequestBody DefinitionStatusRequest input) {
+        return ApiResponse.success(shoreExcursionService.changeDefinitionStatus(id, input.status()));
     }
 
     @PatchMapping("/definitions/{id}/destination")
     @PreAuthorize("hasRole('ACTIVITY_SERVICE_MANAGER') and hasAuthority('EXCURSION_UPDATE')")
-    public ApiResponse<DefinitionView> linkDefinitionDestination(
+    public ApiResponse<ShoreExcursionDefinitionResponse> linkDefinitionDestination(
             @PathVariable UUID id, @Valid @RequestBody DefinitionDestinationRequest input) {
-        return ApiResponse.success(DefinitionView.from(
-                shoreExcursionService.linkDefinitionDestination(id, input.destinationId())));
+        shoreExcursionService.linkDefinitionDestination(id, input.destinationId());
+        return ApiResponse.success(shoreExcursionService.getDefinition(id));
+    }
+
+    @PostMapping("/from-definition")
+    @PreAuthorize("hasAuthority('EXCURSION_CREATE')")
+    @ResponseStatus(HttpStatus.CREATED)
+    @Operation(summary = "Bố trí tour danh mục vào lần ghé cảng", description = "Tạo một lần tổ chức độc lập từ definition, giữ nguyên snapshot và để definition có thể tái sử dụng.")
+    public ShoreExcursionResponse createFromDefinition(@Valid @RequestBody ScheduleShoreExcursionRequest request) {
+        return shoreExcursionService.createFromDefinition(request);
     }
     // CREATE
     @Operation(

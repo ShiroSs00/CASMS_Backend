@@ -3,6 +3,7 @@ package com.casms.trip.service;
 import com.casms.activity.entity.ShoreExcursion;
 import com.casms.activity.enums.OnboardActivityStatus;
 import com.casms.activity.enums.ShoreExcursionStatus;
+import com.casms.activity.enums.ShoreExcursionDefinitionStatus;
 import com.casms.activity.repository.OnboardActivityRepository;
 import com.casms.activity.repository.ShoreExcursionRepository;
 import com.casms.audit.AuditLog;
@@ -2825,7 +2826,8 @@ public class TripScheduleVersionService {
     private void validateExcursionSource(
             ShoreExcursion source, TripPlanStop stop, UUID destinationId, String clientKey) {
         Map<String, Object> details = Map.of("clientKey", Objects.toString(clientKey, ""), "field", "sourceExcursionId");
-        if (source.getStatus() != ShoreExcursionStatus.PLANNED || source.getCruiseStop() != null) {
+        if (source.getStatus() != ShoreExcursionStatus.PLANNED || source.getCruiseStop() != null
+                || source.getDefinitionStatus() != ShoreExcursionDefinitionStatus.ACTIVE) {
             throw new BusinessException(HttpStatus.BAD_REQUEST, "SOURCE_EXCURSION_INACTIVE",
                     "Chọn mẫu tour bờ đang hoạt động.", details);
         }

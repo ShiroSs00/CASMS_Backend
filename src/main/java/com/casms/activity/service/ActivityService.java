@@ -556,6 +556,7 @@ public class ActivityService {
         UUID excursionId = r.getShoreExcursion().getShoreExcursionId();
         ShoreExcursion e = excursions.lockById(excursionId)
                 .orElseThrow(() -> missing(ENTITY_EXCURSION, excursionId));
+        requireScheduledOccurrence(e);
         long other = occupiedExcursion(excursionId) - r.getQuantity();
         if (other + quantity > e.getMaximumCapacity()) {
             throw new IllegalStateException("Excursion capacity exceeded");
@@ -644,6 +645,7 @@ public class ActivityService {
         int effectiveQuantity = (quantity == null || quantity < 1) ? 1 : quantity;
         var e = excursions.lockById(excursionId)
                 .orElseThrow(() -> missing(ENTITY_EXCURSION, excursionId));
+        requireScheduledOccurrence(e);
         if (!bp.getBooking().getCruise().getCruiseId().equals(e.getCruiseStop().getItinerary().getCruise().getCruiseId())) {
             throw new IllegalStateException("Excursion does not belong to the passenger's booking cruise");
         }
@@ -718,6 +720,7 @@ public class ActivityService {
     private ShoreExcursion lockAndValidateExcursionForConfirmation(UUID excursionId) {
         ShoreExcursion e = excursions.lockById(excursionId)
                 .orElseThrow(() -> missing(ENTITY_EXCURSION, excursionId));
+        requireScheduledOccurrence(e);
         if (e.getStatus() != ShoreExcursionStatus.OPEN && e.getStatus() != ShoreExcursionStatus.FULL) {
             throw new IllegalStateException("Excursion is not open for confirmation");
         }
@@ -728,6 +731,15 @@ public class ActivityService {
             throw new IllegalStateException("Excursion capacity exceeded");
         }
         return e;
+    }
+
+    private void requireScheduledOccurrence(ShoreExcursion excursion) {
+        if (excursion.getCruiseStop() == null || excursion.getStartTime() == null
+                || excursion.getPlannedReturnTime() == null || excursion.getMaximumCapacity() == null) {
+            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY,
+                    "SCHEDULED_EXCURSION_REQUIRED",
+                    "Chỉ có thể đăng ký vào tour đã được bố trí vào một điểm dừng cảng.");
+        }
     }
 
     private void ensureParticipationRegistered(Registration r, OnboardActivity a, ShoreExcursion excursion, UUID id) {
@@ -797,6 +809,7 @@ public class ActivityService {
 
     public Participation attendance(UUID id, String action) {
         Participation p = participations.lockById(id).orElseThrow(() -> missing("Participation", id));
+        if (p.getShoreExcursion() != null) requireScheduledOccurrence(p.getShoreExcursion());
         requireAssignedParticipation(p);
         Instant now = Instant.now();
         switch (action) {

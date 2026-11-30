@@ -273,7 +273,7 @@ public class TripCatalogController {
 
     @Operation(
             summary = "Nguồn tham quan trên bờ (Shore Excursions) cho lập kế hoạch",
-            description = "Tìm mẫu tour theo địa điểm. Bộ lọc cảng chỉ lấy các địa điểm do cảng phục vụ.")
+            description = "Tìm definition ACTIVE theo địa điểm. Bộ lọc cảng chỉ lấy các địa điểm do cảng phục vụ.")
     @PreAuthorize("hasAuthority('TRIP_READ')")
     @GetMapping("/sources/excursions")
     public ApiResponse<List<PlanningSourceExcursionResponse>> getSourceExcursions(
