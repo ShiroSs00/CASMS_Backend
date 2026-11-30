@@ -168,6 +168,12 @@ public class CruiseService {
     private final ServiceScheduleManagementService serviceSchedules;
     private final JdbcTemplate jdbc;
 
+    @Autowired(required = false)
+    private CruiseShipAssignmentPolicy shipAssignmentPolicy;
+
+    @Autowired(required = false)
+    private PortWindowEvaluator portWindowEvaluator;
+
     @Transactional(readOnly = true)
     public EligibleCruiseShipsResponse eligibleShips(EligibleCruiseShipsRequest request) {
         var projection = scheduleMaterializationService.previewSchedule(request.sourceVersionId(), request.departureDatetime());
@@ -727,18 +733,12 @@ public class CruiseService {
             TripDepartureWindow.requireWithin(cruise.getSourceTrip(), effectiveDeparture);
         }
 
-        if (request.getShipId() != null) {
-            Ship targetShip =
-                    shipRepository
-                            .findByIdForUpdate(request.getShipId())
-                            .orElseThrow(
-                                    () ->
-                                            new ResourceNotFoundException(
-                                                    "Ship", request.getShipId()));
-            requireOperationalShip(targetShip, "SHIP_NOT_OPERATIONAL");
-            requireShipSchedule(targetShip, cruise.getExpectedPassengerCount(), cruise.getCruiseId(),
-                    effectiveDeparture, effectiveReturn);
-            cruise.setShip(targetShip);
+        UUID currentShipId = cruise.getShip() == null ? null : cruise.getShip().getShipId();
+        if (request.getShipId() != null && !Objects.equals(request.getShipId(), currentShipId)) {
+            throw new BusinessException(
+                    HttpStatus.CONFLICT,
+                    "SHIP_ASSIGNMENT_ENDPOINT_REQUIRED",
+                    "Thay đổi phân công tàu phải thực hiện qua quy trình gán, đổi hoặc gỡ tàu chuyên biệt.");
         } else if (cruise.getShip() != null
                 && (request.getDepartureDatetime() != null
                         || request.getReturnDatetime() != null)) {
@@ -782,14 +782,27 @@ public class CruiseService {
 
         // BE-R05b: Cập nhật ngày của Itinerary/CruiseStop/OnboardActivity/ShoreExcursion đồng bộ
         // khi dời ngày
-        shiftScheduleAndPrograms(cruise, oldDep, effectiveDeparture);
-        if (!Objects.equals(oldDep, effectiveDeparture)
-                || cruise.getBookingOpensAt() == null
+        boolean departureChanged = !Objects.equals(oldDep, effectiveDeparture);
+        if (cruise.getBookingOpensAt() == null
                 || cruise.getBookingClosesAt() == null
                 || cruise.getGuidanceOpensAt() == null
                 || cruise.getGuidanceClosesAt() == null) {
             applyDefaultBookingAndGuidanceWindows(cruise, Instant.now());
+        } else if (departureChanged) {
+            boolean windowsStillValid =
+                    cruise.getBookingOpensAt().isBefore(cruise.getBookingClosesAt())
+                            && cruise.getBookingClosesAt().isBefore(effectiveDeparture)
+                            && !cruise.getGuidanceOpensAt().isBefore(cruise.getBookingClosesAt())
+                            && cruise.getGuidanceOpensAt().isBefore(cruise.getGuidanceClosesAt())
+                            && !cruise.getGuidanceClosesAt().isAfter(effectiveDeparture);
+            if (!windowsStillValid) {
+                throw new BusinessException(
+                        HttpStatus.UNPROCESSABLE_ENTITY,
+                        "WINDOWS_INVALID_FOR_NEW_DEPARTURE",
+                        "Khung thời gian nhận đặt chỗ hoặc hướng dẫn đã cấu hình không còn hợp lệ với giờ khởi hành mới. Hãy cập nhật khung thời gian trước khi dời lịch.");
+            }
         }
+        shiftScheduleAndPrograms(cruise, oldDep, effectiveDeparture);
 
         Trip sourceTrip = cruise.getSourceTrip();
 
@@ -832,6 +845,28 @@ public class CruiseService {
 
         cruise = cruiseRepository.save(cruise);
         cruiseRepository.flush();
+        if (departureChanged) {
+            if (portWindowEvaluator != null) {
+                portWindowEvaluator.requireCruise(cruiseId);
+            }
+            if (cruisePreparationService != null) {
+                cruisePreparationService.invalidateSignoffs(cruiseId, "Cập nhật ngày giờ khởi hành");
+            }
+            if (cruiseAuditService != null) {
+                cruiseAuditService.recordEvent(
+                        cruise,
+                        "DRAFT_SCHEDULE_SHIFT",
+                        "EVT-SHIFT-" + cruise.getCruiseCode() + "-" + System.currentTimeMillis(),
+                        null,
+                        "CRM",
+                        "CRUISE_UPDATE_DRAFT",
+                        "WHOLE_CRUISE",
+                        "Departure=" + oldDep,
+                        "Departure=" + effectiveDeparture,
+                        "Cập nhật ngày giờ khởi hành bản nháp",
+                        "Return=" + effectiveReturn);
+            }
+        }
         return mapToResponse(cruise);
     }
 
@@ -916,6 +951,10 @@ public class CruiseService {
                     "Cruise already has an assigned ship. Use change-assigned-ship instead.");
         }
 
+        if (shipAssignmentPolicy != null) {
+            shipAssignmentPolicy.requireSafeDownstream(cruiseId, shipId, "ASSIGN");
+        }
+
         Ship ship =
                 shipRepository
                         .findByIdForUpdate(shipId)
@@ -998,6 +1037,10 @@ public class CruiseService {
                     "Chuyến khởi hành đã mở bán hoặc đã có đặt chỗ. Thay đổi tàu bắt buộc phải thực"
                         + " hiện thông qua quy trình đánh giá tác động (/preview-change-impact và"
                         + " /apply-change)");
+        }
+
+        if (shipAssignmentPolicy != null) {
+            shipAssignmentPolicy.requireSafeDownstream(cruiseId, newShipId, "CHANGE");
         }
 
         Ship newShip =
@@ -1086,6 +1129,10 @@ public class CruiseService {
         if (bookingRepository.existsByCruiseCruiseId(cruiseId)) {
             throw new BusinessException(
                     "CRUISE_HAS_BOOKINGS", "Cannot unassign ship because bookings already exist");
+        }
+
+        if (shipAssignmentPolicy != null) {
+            shipAssignmentPolicy.requireSafeDownstream(cruiseId, null, "UNASSIGN");
         }
 
         Ship oldShip = cruise.getShip();
@@ -4307,8 +4354,13 @@ public class CruiseService {
                             cruise.getRevision(), request.getExpectedRevision()));
         }
 
-        UUID effectiveShipId = request.getNewShipId() != null ? request.getNewShipId()
-                : cruise.getShip() == null ? null : cruise.getShip().getShipId();
+        UUID currentShipId = cruise.getShip() == null ? null : cruise.getShip().getShipId();
+        boolean shipChangeRequested = request.getNewShipId() != null && !request.getNewShipId().equals(currentShipId);
+        if (shipChangeRequested && shipAssignmentPolicy != null) {
+            shipAssignmentPolicy.requireActor(actorId);
+        }
+
+        UUID effectiveShipId = request.getNewShipId() != null ? request.getNewShipId() : currentShipId;
         var window = CruiseChangeWindow.resolve(cruise, request);
         boolean scheduleChanged = window.differsFrom(cruise);
         if (!Objects.equals(cruise.getDepartureDatetime(), window.departure())) {
@@ -4349,6 +4401,10 @@ public class CruiseService {
         if (request.getNewShipId() != null
                 && (cruise.getShip() == null
                         || !cruise.getShip().getShipId().equals(request.getNewShipId()))) {
+            if (shipAssignmentPolicy != null) {
+                shipAssignmentPolicy.requireActor(actorId);
+                shipAssignmentPolicy.requireSafeDownstream(cruiseId, request.getNewShipId(), "CHANGE");
+            }
             Ship newShip = lockedShip;
             cruise.setShip(newShip);
 
@@ -4547,6 +4603,13 @@ public class CruiseService {
                 }
                 if (stop.getDisembarkationPlannedArrival() != null) {
                     stop.setDisembarkationPlannedArrival(stop.getDisembarkationPlannedArrival().plus(shift));
+                }
+                if (portWindowEvaluator != null && stop.getPort() != null) {
+                    String zoneId = stop.getPortFacts() != null
+                            ? stop.getPortFacts().timeZoneId()
+                            : stop.getPort().getTimeZoneId();
+                    stop.setPortWindowEvidence(portWindowEvaluator.evaluate(
+                            stop.getPort().getPortId(), zoneId, stop.getPlannedArrival(), stop.getPlannedDeparture()));
                 }
                 cruiseStopRepository.save(stop);
             }

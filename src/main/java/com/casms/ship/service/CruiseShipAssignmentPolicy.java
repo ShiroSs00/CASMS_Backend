@@ -83,6 +83,12 @@ public class CruiseShipAssignmentPolicy {
                 "Có snapshot gói vé đã mua gắn hành khách và tàu; phải bảo toàn lịch sử, không tự ánh xạ lại đặt chỗ."));
         dependencies.add(dependency("CABIN_PRICING_CONFIGURATION", count("SELECT count(*) FROM \"CruisePricingPolicy\" WHERE cruise_id=?", id), true, true,
                 "Có cấu hình giá theo hạng phòng; chưa có quy trình đối soát cấu hình trên tàu khác."));
+        dependencies.add(dependency("STAFFING_WORKFLOW", count("SELECT count(*) FROM \"StaffingRequest\" WHERE cruise_id=? AND status NOT IN ('CANCELLED','RETURNED')", id), true, true,
+                "Có yêu cầu chuẩn bị nhân sự đang xử lý gắn với tàu hiện tại; không tự xóa hoặc chuyển đổi khi đổi/gỡ tàu."));
+        dependencies.add(dependency("SERVICE_LOCATIONS", count("SELECT count(*) FROM \"CruiseServiceLocationRequest\" WHERE cruise_id=? AND status IN ('PENDING','CONFIRMED')", id), true, true,
+                "Có đề nghị bố trí dịch vụ trên boong của tàu hiện tại; không tự xóa hoặc chuyển đổi."));
+        dependencies.add(dependency("SHIP_MODEL_BINDING", count("SELECT count(*) FROM \"StaffingShipModel\" WHERE cruise_id=?", id), true, true,
+                "Có mô hình tàu gắn với phương án khu vực của chuyến; không tự xóa liên kết khi đổi/gỡ tàu."));
         long confirmed = count("SELECT count(*) FROM \"CruisePreparationSection\" WHERE cruise_id=? AND status='CONFIRMED'", id);
         long submitted = count("SELECT count(*) FROM \"CruisePreparationSection\" WHERE cruise_id=? AND status='SUBMITTED'", id);
         dependencies.add(dependency("CRUISE_PLAN_APPROVAL", editable ? 0 : 1, true, false,
