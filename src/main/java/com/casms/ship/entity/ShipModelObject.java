@@ -1,6 +1,7 @@
 package com.casms.ship.entity;
 
 import com.casms.ship.enums.ShipModelObjectType;
+import com.casms.ship.enums.ShipModelPublicVisibility;
 
 import jakarta.persistence.*;
 
@@ -40,6 +41,12 @@ public class ShipModelObject {
 
     @Column(name = "display_name", length = 200)
     private String displayName;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "public_visibility", nullable = false, length = 16)
+    private ShipModelPublicVisibility publicVisibility = ShipModelPublicVisibility.UNREVIEWED;
+    @Column(name = "public_label", length = 200)
+    private String publicLabel;
 
     @Enumerated(EnumType.STRING)
     @Column(name = "object_type", nullable = false, length = 30)

@@ -761,7 +761,7 @@ public class OperationalProgramMappingService {
                         continue;
                     }
 
-                    if (maxCapacity == null || maxCapacity <= 0) {
+                    if (maxCapacity != null && maxCapacity <= 0) {
                         String capMsg =
                                 "Chưa cấu hình sức chứa tối đa hợp lệ cho tour bờ: "
                                         + entry.getTitle();
@@ -832,7 +832,7 @@ public class OperationalProgramMappingService {
                             }
                             if ((existing.getMaximumCapacity() == null
                                             || existing.getMaximumCapacity() <= 0)
-                                    && maxCapacity > 0) {
+                                    && maxCapacity != null && maxCapacity > 0) {
                                 existing.setMaximumCapacity(maxCapacity);
                             }
                             if (existing.getPrice() == null && price != null) {
@@ -848,6 +848,11 @@ public class OperationalProgramMappingService {
                             shoreExcursionRepository.save(existing);
 
                             boolean incomplete = false;
+                            if (existing.getMaximumCapacity() == null) {
+                                requiredData.append("Cần cấu hình sức chứa tối đa hợp lệ; ");
+                                incomplete = true;
+                                action = "CONFIGURE_CAPACITY";
+                            }
                             if (existing.getPrice() == null) {
                                 itemWarnings.add(
                                         "Tour bờ chưa được cấu hình giá (không tự động gán giá 0)");
@@ -894,6 +899,15 @@ public class OperationalProgramMappingService {
                         excursion.setMaximumCapacity(maxCapacity);
 
                         boolean incomplete = false;
+                        // V95 permits a PLANNED occurrence with unknown operational inputs.
+                        // Keep null until ASM configures capacity; do not invent seats or
+                        // treat this copied source as ready for registration or sale.
+                        if (maxCapacity == null) {
+                            itemWarnings.add("Tour bờ chưa được cấu hình sức chứa tối đa");
+                            requiredData.append("Cần cấu hình sức chứa tối đa hợp lệ; ");
+                            incomplete = true;
+                            action = "CONFIGURE_CAPACITY";
+                        }
                         // BE-H13: Không tự động gán minimumParticipants = 1 khi thiếu input
                         if (minParticipants != null && minParticipants > 0) {
                             excursion.setMinimumParticipants(minParticipants);

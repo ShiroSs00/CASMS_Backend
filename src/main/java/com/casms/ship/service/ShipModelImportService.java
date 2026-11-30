@@ -45,6 +45,7 @@ public class ShipModelImportService {
     private final ModelImportJobLifecycle jobLifecycle;
     private final PlatformTransactionManager transactionManager;
     private final ShipModelAssetService assetService;
+    private final ShipModelPublicDisclosureService disclosure;
 
     @Transactional
     public ModelImportJobResponse importByCode(UUID shipId, String modelKey,
@@ -91,7 +92,11 @@ public class ShipModelImportService {
             UUID id = assetService.register(shipId, modelKey, version);
             model = model(shipId, id);
         } else {
-            model = existing;
+            model = models.lockModelForShip(shipId, existing.getShipModelId())
+                    .orElseThrow(() -> new ResourceNotFoundException("Ship model", existing.getShipModelId()));
+            UUID actor = authentication != null && authentication.getPrincipal() instanceof com.casms.security.principal.CasmsPrincipal principal
+                    ? principal.getUserId() : null;
+            disclosure.invalidateImport(model, version, assets.manifest(modelKey, version).path("revision").asText(), actor);
             assetService.updateImportedBundle(model, modelKey, version);
         }
 

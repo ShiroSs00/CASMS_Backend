@@ -48,9 +48,10 @@ public class ShipController {
     @PreAuthorize("hasAuthority('SHIP_CONFIGURATION_READ')")
     @GetMapping("/{shipId}/areas")
     public ApiResponse<List<ShipAreaResponse>> areas(
-            @PathVariable UUID shipId) {
+            @PathVariable UUID shipId,
+            @RequestParam(required = false) UUID shipModelId) {
         service.detail(shipId);
-        return ApiResponse.success(shipAreas.list(shipId));
+        return ApiResponse.success(shipAreas.list(shipId, shipModelId));
     }
 
     @Operation(summary = "Đường dẫn tạo tàu cũ", deprecated = true)

@@ -1,6 +1,7 @@
 package com.casms.ship.service;
 
 import com.casms.ship.dto.response.ShipAreaResponse;
+import com.casms.common.exception.ResourceNotFoundException;
 import com.casms.ship.entity.ShipModel;
 import com.casms.ship.enums.ShipModelObjectType;
 import com.casms.ship.enums.ShipModelStatus;
@@ -46,35 +47,34 @@ public class ShipAreaService {
     }
 
     public List<ShipAreaResponse> list(UUID shipId) {
+        return list(shipId, null);
+    }
+
+    public List<ShipAreaResponse> list(UUID shipId, UUID shipModelId) {
+        if (shipModelId != null) {
+            if (!models.existsByShipModelIdAndShip_ShipId(shipModelId, shipId)) {
+                throw new ResourceNotFoundException("Ship model", shipModelId);
+            }
+            return areasForModel(shipId, shipModelId);
+        }
         return selectedModel(shipId)
-                .map(
-                        m ->
-                                objects
-                                        .findByShipModelShipModelIdAndObjectTypeAndDeckIsNotNull(
-                                                m.getShipModelId(), ShipModelObjectType.FACILITY)
-                                        .stream()
-                                        .filter(
-                                                o ->
-                                                        shipId.equals(
-                                                                o.getDeck().getShip().getShipId()))
-                                        .map(
-                                                o ->
-                                                        new ShipAreaResponse(
-                                                                shipId,
-                                                                o.getShipModelObjectId(),
-                                                                o.getDisplayName(),
-                                                                kind(o.getMetadataJson()),
-                                                                o.getDeck().getDeckId(),
-                                                                o.getDeck().getDeckName(),
-                                                                o.getDeck().getDeckNumber()))
-                                        .sorted(
-                                                Comparator.comparing(ShipAreaResponse::deckNumber)
-                                                        .thenComparing(
-                                                                a ->
-                                                                        Objects.toString(
-                                                                                a.name(), "")))
-                                        .toList())
+                .map(m -> areasForModel(shipId, m.getShipModelId()))
                 .orElseGet(List::of);
+    }
+
+    private List<ShipAreaResponse> areasForModel(UUID shipId, UUID shipModelId) {
+        return objects
+                .findByShipModelShipModelIdAndObjectTypeAndDeckIsNotNull(
+                        shipModelId, ShipModelObjectType.FACILITY)
+                .stream()
+                .filter(o -> shipId.equals(o.getDeck().getShip().getShipId()))
+                .map(o -> new ShipAreaResponse(
+                        shipId, o.getShipModelObjectId(), o.getDisplayName(),
+                        kind(o.getMetadataJson()), o.getDeck().getDeckId(),
+                        o.getDeck().getDeckName(), o.getDeck().getDeckNumber()))
+                .sorted(Comparator.comparing(ShipAreaResponse::deckNumber)
+                        .thenComparing(a -> Objects.toString(a.name(), "")))
+                .toList();
     }
 
     private String kind(String metadata) {

@@ -482,7 +482,51 @@ public class ShipModelAssetStore {
             validateAssetPath(network, false);
             paths.add(network);
         }
+        paths.addAll(publicAssets(manifest));
         return paths;
+    }
+
+    /** Explicit bundle allowlist, independent of full/internal deck assets. */
+    public Set<String> publicAssets(JsonNode manifest) {
+        JsonNode section = manifest.get("publicAssets");
+        if (section == null) return Set.of();
+        if (!section.isObject()) throw bad("publicAssets must be an object");
+        Set<String> internal = new HashSet<>();
+        manifest.path("assets").elements().forEachRemaining(value -> { if (value.isTextual()) internal.add(value.asText()); });
+        decks(manifest).forEach(deck -> internal.add(deck.path("asset").asText()));
+        internal.add(manifest.path("commonInteriors").path("networkAsset").asText());
+        Set<String> paths = new HashSet<>();
+        if (section.has("exterior")) paths.add(publicPath(section.path("exterior"), internal));
+        if (section.has("decks") && !section.path("decks").isArray()) throw bad("publicAssets.decks must be an array");
+        Set<String> ids = new HashSet<>();
+        Set<String> actual = new HashSet<>();
+        decks(manifest).forEach(deck -> actual.add(deck.path("id").asText()));
+        for (JsonNode deck : section.path("decks")) {
+            String id = deck.path("deckId").asText();
+            if (!deck.isObject() || !actual.contains(id) || !ids.add(id)) throw bad("Unknown or duplicate public deck");
+            paths.add(publicPath(deck.path("asset"), internal));
+        }
+        return Set.copyOf(paths);
+    }
+
+    private static String publicPath(JsonNode value, Set<String> internal) {
+        if (!value.isTextual()) throw bad("Public asset path must be text");
+        String path = value.asText();
+        validateAssetPath(path, false);
+        if (!path.startsWith("public/") || !path.endsWith(".glb") || internal.contains(path))
+            throw bad("Public assets require separate public/ GLB files");
+        return path;
+    }
+
+    public void validatePublicAssets(String modelKey, String version, JsonNode manifest) {
+        Set<String> paths = publicAssets(manifest);
+        String exterior = manifest.path("publicAssets").path("exterior").asText();
+        if (exterior.isBlank() || !paths.contains(exterior)) throw bad("A public-safe exterior GLB is required");
+        for (String path : paths) {
+            JsonNode document = glbDocument(modelKey, version, path);
+            if (document == null || !"2.0".equals(document.path("asset").path("version").asText()))
+                throw bad("Invalid public GLB document");
+        }
     }
 
     private StoredAsset storeEntry(
@@ -689,6 +733,7 @@ public class ShipModelAssetStore {
                 throw bad("Manifest contains a duplicate cabin or a cabin without a deck");
             }
         }
+        publicAssets(manifest);
     }
 
     private static void validateBundleKey(String modelKey, String assetVersion) {

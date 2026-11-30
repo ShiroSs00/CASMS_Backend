@@ -20,6 +20,9 @@ public interface ShipModelObjectRepository extends JpaRepository<ShipModelObject
 
     List<ShipModelObject> findByShipModelShipModelId(UUID shipModelId);
 
+    @EntityGraph(attributePaths = {"deck"})
+    List<ShipModelObject> findByShipModelShipModelIdAndObjectType(UUID shipModelId, ShipModelObjectType objectType);
+
     boolean existsByShipModelShipModelId(UUID shipModelId);
 
     Optional<ShipModelObject> findByShipModelShipModelIdAndNodeKey(

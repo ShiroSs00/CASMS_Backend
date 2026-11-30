@@ -871,7 +871,11 @@ public class BookingService {
         }
 
         validatePaymentSchedule(
-                paymentPlan, scheduleCreatedAt, finalPaymentDueAt, cruise.getDepartureDatetime());
+                paymentPlan,
+                scheduleCreatedAt,
+                finalPaymentDueAt,
+                cruise.getDepartureDatetime(),
+                terms.depositRate());
 
         // Tạo đơn Booking
         Booking booking = new Booking();
@@ -882,7 +886,7 @@ public class BookingService {
         booking.setCurrency(currency);
         booking.setRequiredDepositAmount(requiredDepositAmount);
         booking.setFinalPaymentDueAt(finalPaymentDueAt);
-        booking.setHoldExpiresAt(scheduleCreatedAt.plus(Duration.ofMinutes(30)));
+        booking.setHoldExpiresAt(resolveInitialPaymentDueAt(scheduleCreatedAt));
         booking.setBookingReference(businessCodeGenerator.next("BK"));
         if (validatedQuote != null) {
             booking.setQuote(validatedQuote);
@@ -1937,6 +1941,12 @@ public class BookingService {
         return res;
     }
 
+    private static final Duration BOOKING_HOLD_DURATION = Duration.ofMinutes(30);
+
+    private Instant resolveInitialPaymentDueAt(Instant createdAt) {
+        return createdAt.plus(BOOKING_HOLD_DURATION);
+    }
+
     private void createInstallmentsForPlan(
             Booking booking,
             PaymentPlan plan,
@@ -1946,6 +1956,10 @@ public class BookingService {
             Instant departure,
             Instant scheduleCreatedAt) {
         String currency = booking.getCurrency();
+        Instant firstDue =
+                booking.getHoldExpiresAt() != null
+                        ? booking.getHoldExpiresAt()
+                        : resolveInitialPaymentDueAt(scheduleCreatedAt);
 
         switch (plan) {
             case FULL -> {
@@ -1955,23 +1969,23 @@ public class BookingService {
                 inst.setInstallmentType(InstallmentType.FinalFare);
                 inst.setRequiredAmount(agreedFare);
                 inst.setCurrency(currency);
-                inst.setDueAt(scheduleCreatedAt.plus(Duration.ofDays(2)));
+                inst.setDueAt(firstDue);
                 inst.setStatus(InstallmentStatus.Scheduled);
                 installmentRepository.save(inst);
             }
             case DEPOSIT -> {
-                // Đợt 1: Cọc 30%
+                // Đợt 1: Cọc giữ chỗ (hạn thanh toán đồng bộ với holdExpiresAt theo BK-DEC-01)
                 Installment inst1 = new Installment();
                 inst1.setBooking(booking);
                 inst1.setSequenceNo(1);
                 inst1.setInstallmentType(InstallmentType.Deposit);
                 inst1.setRequiredAmount(depositAmount);
                 inst1.setCurrency(currency);
-                inst1.setDueAt(scheduleCreatedAt.plus(Duration.ofDays(2)));
+                inst1.setDueAt(firstDue);
                 inst1.setStatus(InstallmentStatus.Scheduled);
                 installmentRepository.save(inst1);
 
-                // Đợt 2: Còn lại 70%
+                // Đợt 2: Phần còn lại theo điều khoản thương mại đã duyệt
                 Installment inst2 = new Installment();
                 inst2.setBooking(booking);
                 inst2.setSequenceNo(2);
@@ -1993,14 +2007,14 @@ public class BookingService {
                                 .setScale(currencyScale(currency, 4), RoundingMode.HALF_UP);
                 BigDecimal s3 = agreedFare.subtract(s1).subtract(s2);
 
-                // Đợt 1: 30% cọc
+                // Đợt 1: Cọc giữ chỗ (hạn thanh toán đồng bộ với holdExpiresAt theo BK-DEC-01)
                 Installment inst1 = new Installment();
                 inst1.setBooking(booking);
                 inst1.setSequenceNo(1);
                 inst1.setInstallmentType(InstallmentType.Deposit);
                 inst1.setRequiredAmount(s1);
                 inst1.setCurrency(currency);
-                inst1.setDueAt(scheduleCreatedAt.plus(Duration.ofDays(2)));
+                inst1.setDueAt(firstDue);
                 inst1.setStatus(InstallmentStatus.Scheduled);
                 installmentRepository.save(inst1);
 
@@ -2030,9 +2044,24 @@ public class BookingService {
         }
     }
 
+    private static final BigDecimal STAGES_FIRST_RATE = new BigDecimal("0.30");
+
+    static boolean isStagesPolicyCompatible(BigDecimal depositRate) {
+        return depositRate != null && depositRate.compareTo(STAGES_FIRST_RATE) == 0;
+    }
+
     void validatePaymentSchedule(
             PaymentPlan plan, Instant createdAt, Instant finalDue, Instant departure) {
-        Instant firstDue = createdAt.plus(Duration.ofDays(2));
+        validatePaymentSchedule(plan, createdAt, finalDue, departure, STAGES_FIRST_RATE);
+    }
+
+    void validatePaymentSchedule(
+            PaymentPlan plan,
+            Instant createdAt,
+            Instant finalDue,
+            Instant departure,
+            BigDecimal depositRate) {
+        Instant firstDue = resolveInitialPaymentDueAt(createdAt);
         if (!firstDue.isBefore(departure)) {
             throw new BusinessException(
                     "PAYMENT_SCHEDULE_UNAVAILABLE",
@@ -2047,6 +2076,12 @@ public class BookingService {
                     "The final installment would be due before the initial installment");
         }
         if (plan == PaymentPlan.STAGES) {
+            if (!isStagesPolicyCompatible(depositRate)) {
+                throw new BusinessException(
+                        HttpStatus.UNPROCESSABLE_ENTITY,
+                        "PAYMENT_SCHEDULE_UNAVAILABLE",
+                        "Phương án thanh toán theo đợt (30/40/30) không khả dụng do không tương thích với tỷ lệ đặt cọc của chuyến khởi hành.");
+            }
             Instant secondDue = resolveSecondStageDue(createdAt, departure);
             if (secondDue.isAfter(finalDue) || !secondDue.isBefore(departure)) {
                 throw new BusinessException(
@@ -2067,12 +2102,17 @@ public class BookingService {
 
     void validateQuotePaymentSchedule(PaymentPlan plan, Instant issuedAt, Instant finalDue,
             Instant departure, int cutoffDays) {
+        validateQuotePaymentSchedule(plan, issuedAt, finalDue, departure, cutoffDays, STAGES_FIRST_RATE);
+    }
+
+    void validateQuotePaymentSchedule(PaymentPlan plan, Instant issuedAt, Instant finalDue,
+            Instant departure, int cutoffDays, BigDecimal depositRate) {
         try {
-            validatePaymentSchedule(plan, issuedAt, finalDue, departure);
+            validatePaymentSchedule(plan, issuedAt, finalDue, departure, depositRate);
         } catch (BusinessException unavailable) {
             throw new BusinessException(unavailable.getStatus(), unavailable.getCode(),
                     unavailable.getMessage(), Map.of("eligiblePaymentPlans",
-                            resolveEligiblePaymentPlans(issuedAt, finalDue, departure, cutoffDays)));
+                            resolveEligiblePaymentPlans(issuedAt, finalDue, departure, cutoffDays, depositRate)));
         }
     }
 
@@ -2087,7 +2127,7 @@ public class BookingService {
         if (plan == null || totalAmount == null || scheduleCreatedAt == null) {
             return List.of();
         }
-        Instant firstDue = scheduleCreatedAt.plus(Duration.ofDays(2));
+        Instant firstDue = resolveInitialPaymentDueAt(scheduleCreatedAt);
         return switch (plan) {
             case FULL ->
                     List.of(
@@ -2171,11 +2211,16 @@ public class BookingService {
 
     private List<PaymentPlan> resolveEligiblePaymentPlans(
             Instant createdAt, Instant finalDue, Instant departure, int cutoffDays) {
+        return resolveEligiblePaymentPlans(createdAt, finalDue, departure, cutoffDays, STAGES_FIRST_RATE);
+    }
+
+    private List<PaymentPlan> resolveEligiblePaymentPlans(
+            Instant createdAt, Instant finalDue, Instant departure, int cutoffDays, BigDecimal depositRate) {
         if (departure == null || createdAt == null) {
             return List.of(PaymentPlan.FULL);
         }
         List<PaymentPlan> eligible = new ArrayList<>();
-        Instant firstDue = createdAt.plus(Duration.ofDays(2));
+        Instant firstDue = resolveInitialPaymentDueAt(createdAt);
         if (!firstDue.isBefore(departure)) {
             return eligible;
         }
@@ -2184,7 +2229,9 @@ public class BookingService {
         if (!withinCutoff && finalDue != null && !firstDue.isAfter(finalDue)) {
             eligible.add(PaymentPlan.DEPOSIT);
             Instant secondDue = resolveSecondStageDue(createdAt, departure);
-            if (!secondDue.isAfter(finalDue) && secondDue.isBefore(departure)) {
+            if (isStagesPolicyCompatible(depositRate)
+                    && !secondDue.isAfter(finalDue)
+                    && secondDue.isBefore(departure)) {
                 eligible.add(PaymentPlan.STAGES);
             }
         }
@@ -2651,7 +2698,7 @@ public class BookingService {
         }
 
         // Never issue a quote with a schedule the booking command already rejects.
-        validateQuotePaymentSchedule(plan, now, finalPaymentDueAt, departure, terms.cutoffDays());
+        validateQuotePaymentSchedule(plan, now, finalPaymentDueAt, departure, terms.cutoffDays(), terms.depositRate());
 
         String policyVersion = terms.version();
         String quotePayloadJson = writeQuoteData(lineItems);
@@ -2708,7 +2755,7 @@ public class BookingService {
                         finalPaymentDueAt,
                         departure);
         List<PaymentPlan> eligiblePlans =
-                resolveEligiblePaymentPlans(now, finalPaymentDueAt, departure, terms.cutoffDays());
+                resolveEligiblePaymentPlans(now, finalPaymentDueAt, departure, terms.cutoffDays(), terms.depositRate());
 
         return BookingQuoteResponse.builder()
                 .quoteId(quote.getQuoteId())
