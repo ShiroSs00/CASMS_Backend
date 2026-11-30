@@ -1,6 +1,7 @@
 package com.casms.ship.entity;
 
 import com.casms.ship.enums.ShipModelStatus;
+import com.casms.ship.enums.ShipModelPublicReleaseStatus;
 
 import jakarta.persistence.*;
 
@@ -76,6 +77,26 @@ public class ShipModel {
     @Enumerated(EnumType.STRING)
     @Column(name = "status", nullable = false, length = 20)
     private ShipModelStatus status = ShipModelStatus.DRAFT;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "public_release_status", nullable = false, length = 16)
+    private ShipModelPublicReleaseStatus publicReleaseStatus = ShipModelPublicReleaseStatus.UNREVIEWED;
+    @Column(name = "public_release_asset_version", length = 80)
+    private String publicReleaseAssetVersion;
+    @Column(name = "public_release_asset_revision", length = 160)
+    private String publicReleaseAssetRevision;
+    @Column(name = "public_release_digest", length = 64)
+    private String publicReleaseDigest;
+    @Column(name = "public_release_approved_by")
+    private UUID publicReleaseApprovedBy;
+    @Column(name = "public_release_approved_at")
+    private Instant publicReleaseApprovedAt;
+    @Column(name = "public_release_revoked_by")
+    private UUID publicReleaseRevokedBy;
+    @Column(name = "public_release_revoked_at")
+    private Instant publicReleaseRevokedAt;
+    @Column(name = "public_disclosure_revision", nullable = false)
+    private long publicDisclosureRevision;
 
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;

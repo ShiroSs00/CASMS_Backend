@@ -553,7 +553,7 @@ public class CruiseService {
                                 c ->
                                         "OPEN_FOR_SALE"
                                                 .equals(
-                                                        getPublicSellability(c.getCruiseId())
+                                                        getCatalogSellability(c.getCruiseId())
                                                                 .getSaleState()))
                         .toList();
         if (pageable.isUnpaged()) return new PageImpl<>(open);
@@ -4099,6 +4099,16 @@ public class CruiseService {
      */
     @Transactional(readOnly = true)
     public CruiseSellabilityResponse getPublicSellability(UUID cruiseId) {
+        return assessPublicSellability(cruiseId, true);
+    }
+
+    // The catalog consumes only the authoritative state. Per-cabin and package
+    // presentation rows remain available from the unchanged detail endpoint.
+    CruiseSellabilityResponse getCatalogSellability(UUID cruiseId) {
+        return assessPublicSellability(cruiseId, false);
+    }
+
+    private CruiseSellabilityResponse assessPublicSellability(UUID cruiseId, boolean includeDetails) {
         Cruise cruise =
                 cruiseRepository
                         .findById(cruiseId)
@@ -4139,6 +4149,19 @@ public class CruiseService {
         if (unified && hasCommercialScope)
             hasInventory = !cruisePackageCommercialService().sellableCabinIds(cruiseId).isEmpty();
 
+        // One assessment per request, shared by the transaction flag and display state.
+        // No cross-request cache: mutations still perform their own current-data guards.
+        boolean currentCommercialEligibility =
+                cruise.getStatus() != CruiseStatus.DRAFT
+                        && cruise.getStatus() != CruiseStatus.CANCELLED
+                        && isDepartureFuture
+                        && !isStopped
+                        && isItineraryOpen
+                        && hasCommercialScope
+                        && cruise.getOpenedForSaleAt() != null
+                        && mainflow.isReady(cruiseId)
+                        && mainflow.isBookingWindowOpen(cruiseId)
+                        && mainflow.commercialBlockers(cruiseId).isEmpty();
         boolean sellable =
                 isPublished
                         && isItineraryOpen
@@ -4147,9 +4170,7 @@ public class CruiseService {
                         && hasInventory
                         && hasCommercialScope
                         && cruise.getOpenedForSaleAt() != null
-                        && mainflow.isReady(cruiseId)
-                        && mainflow.isBookingWindowOpen(cruiseId)
-                        && mainflow.commercialBlockers(cruiseId).isEmpty();
+                        && currentCommercialEligibility;
 
         String saleState;
         if (cruise.getStatus() == CruiseStatus.DRAFT) {
@@ -4160,12 +4181,7 @@ public class CruiseService {
             saleState = "DEPARTED";
         } else if (isStopped) {
             saleState = "STOPPED";
-        } else if (!isItineraryOpen
-                || !hasCommercialScope
-                || cruise.getOpenedForSaleAt() == null
-                || !mainflow.isReady(cruiseId)
-                || !mainflow.isBookingWindowOpen(cruiseId)
-                || !mainflow.commercialBlockers(cruiseId).isEmpty()) {
+        } else if (!currentCommercialEligibility) {
             saleState = "NOT_YET_OPEN";
         } else if (!hasInventory || totalAvailableCabinCapacity == 0) {
             saleState = "SOLD_OUT";
@@ -4184,6 +4200,7 @@ public class CruiseService {
         }
 
         List<CabinTypeSellabilityItem> cabinItems = new ArrayList<>();
+        if (includeDetails) {
         for (CabinType type : CabinType.values()) {
             long totalSlots =
                     (shipId != null)
@@ -4209,10 +4226,11 @@ public class CruiseService {
                             .sellable(cabinSellable)
                             .build());
         }
+        }
 
         List<PackageSellabilityItem> packageItems = new ArrayList<>();
         List<CruiseTourPackage> ctpList =
-                unified ? List.of() : cruiseTourPackageRepository.findByCruise_CruiseId(cruiseId);
+                !includeDetails || unified ? List.of() : cruiseTourPackageRepository.findByCruise_CruiseId(cruiseId);
         for (CruiseTourPackage ctp : ctpList) {
             TourPackage pkg = ctp.getTourPackage();
             if (pkg == null) continue;

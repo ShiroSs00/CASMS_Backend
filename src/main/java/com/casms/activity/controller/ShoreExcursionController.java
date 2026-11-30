@@ -24,6 +24,7 @@ import lombok.RequiredArgsConstructor;
 
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
@@ -114,6 +115,13 @@ public class ShoreExcursionController {
     public ShoreExcursionResponse createFromDefinition(@Valid @RequestBody ScheduleShoreExcursionRequest request) {
         return shoreExcursionService.createFromDefinition(request);
     }
+    private void requireVisibleStop(UUID cruiseStopId) {
+        var scope = cruiseAccess.visibleStops();
+        if (scope != null && (cruiseStopId == null || !scope.contains(cruiseStopId))) {
+            throw new AccessDeniedException("Điểm dừng nằm ngoài phạm vi chuyến được phân công.");
+        }
+    }
+
     // CREATE
     @Operation(
             summary = "Tạo tour tham quan trên bờ",
@@ -123,6 +131,7 @@ public class ShoreExcursionController {
     @PostMapping
     public ResponseEntity<ShoreExcursionResponse> create(
             @Valid @RequestBody ShoreExcursionRequest request) {
+        requireVisibleStop(request.cruiseStopId());
         return ResponseEntity.status(HttpStatus.CREATED)
                 .body(shoreExcursionService.create(request));
     }
@@ -171,6 +180,7 @@ public class ShoreExcursionController {
             @Parameter(description = "ID tour tham quan trên bờ", required = true) @PathVariable
                     UUID id,
             @Valid @RequestBody ShoreExcursionRequest request) {
+        requireVisibleStop(request.cruiseStopId());
         return ResponseEntity.ok(shoreExcursionService.update(id, request));
     }
 

@@ -52,6 +52,8 @@ public class RolePermissionInitializer implements CommandLineRunner {
                         Permission.SHIP_MODEL_UPDATE,
                         Permission.SHIP_MODEL_DELETE,
                         Permission.SHIP_MODEL_PUBLISH,
+                        Permission.SHIP_MODEL_PUBLIC_VISIBILITY_UPDATE,
+                        Permission.SHIP_MODEL_PUBLIC_REVIEW,
                         Permission.SHIP_MODEL_OBJECT_CREATE,
                         Permission.SHIP_MODEL_OBJECT_UPDATE,
                         Permission.SHIP_MODEL_OBJECT_DELETE,

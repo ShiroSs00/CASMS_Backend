@@ -63,6 +63,7 @@ public class ShipModelAssetService {
     private final CabinRepository cabins;
     private final ShipModelAssetStore assets;
     private final BusinessCodeGenerator businessCodes;
+    private final ShipModelPublicDisclosureService disclosure;
 
     @Transactional(readOnly = true)
     public JsonNode previewStoredBundle(String modelKey) {
@@ -414,65 +415,32 @@ public class ShipModelAssetService {
 
     @Transactional(readOnly = true)
     public PublicShipModelResponse publicModel(UUID shipId) {
-        ShipModel current =
-                models
-                        .findByShipShipIdAndModelKeyIsNotNullAndStatusOrderByCreatedAtDesc(
-                                shipId, ShipModelStatus.READY)
-                        .stream()
-                        .findFirst()
-                        .orElseThrow(
-                                () ->
-                                        new ResponseStatusException(
-                                                HttpStatus.NOT_FOUND,
-                                                "No published model on this ship"));
-        ShipModel model = publicModelVersion(shipId, current.getShipModelId());
-        return new PublicShipModelResponse(
-                shipId,
-                model.getShipModelId(),
-                manifestForClient(manifest(model)),
-                cabinMappings(shipId, model.getShipModelId()));
-    }
-
-    private ShipModel publicModelVersion(UUID shipId, UUID modelId) {
-        ShipModel model =
-                models.findById(modelId)
-                        .filter(
-                                value ->
-                                        value.getShip().getShipId().equals(shipId)
-                                                && ShipStatus.isOperational(
-                                                        value.getShip().getStatus())
-                                                && value.getStatus() == ShipModelStatus.READY
-                                                && value.getModelKey() != null)
-                        .orElseThrow(
-                                () ->
-                                        new ResponseStatusException(
-                                                HttpStatus.NOT_FOUND, "Published model not found"));
-        manifest(model);
-        return model;
-    }
-
-    private ShipModel publicAssetModel(UUID shipId, UUID modelId, String name) {
-        ShipModel model = publicModelVersion(shipId, modelId);
-        JsonNode manifest = manifest(model);
-        Set<String> allowed = new HashSet<>();
-        manifest.path("assets")
-                .elements()
-                .forEachRemaining(
-                        value -> {
-                            if (value.isTextual()) allowed.add(value.asText());
-                        });
-        assets.decks(manifest).forEach(deck -> allowed.add(deck.path("asset").asText()));
-        if (!name.endsWith(".glb") || !allowed.contains(name))
-            throw new ResponseStatusException(
-                    HttpStatus.NOT_FOUND, "Published model asset not found");
-        return model;
+        ShipModel model = disclosure.requirePublic(shipId, null);
+        JsonNode safe = disclosure.publicManifest(model);
+        Set<String> publicCabins = new HashSet<>();
+        safe.path("cabins").forEach(c -> {
+            publicCabins.add(c.path("id").asText());
+            publicCabins.add(c.path("nodeName").asText());
+        });
+        return new PublicShipModelResponse(shipId, model.getShipModelId(), safe,
+                cabinMappings(shipId, model.getShipModelId()).stream()
+                        .filter(mapping -> publicCabins.contains(mapping.modelId())).toList());
     }
 
     @Transactional(readOnly = true)
     public AssetDownload publicAsset(UUID shipId, UUID modelId, String name) {
-        ShipModel model = publicAssetModel(shipId, modelId, name);
+        ShipModel model = disclosure.requirePublic(shipId, modelId);
+        if (!disclosure.publicAssets(model).contains(name))
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Model unavailable");
         return new AssetDownload(model.getModelKey(), model.getAssetVersion(), name,
                 assets.asset(model.getModelKey(), model.getAssetVersion(), name));
+    }
+
+    /** Called on the streaming thread: do not trust the earlier response-header check. */
+    @Transactional(readOnly = true)
+    public void writePublicAsset(UUID shipId, UUID modelId, String name, OutputStream output) {
+        AssetDownload current = publicAsset(shipId, modelId, name);
+        assets.writeAsset(current.modelKey(), current.assetVersion(), current.name(), output);
     }
 
     @Transactional(readOnly = true)

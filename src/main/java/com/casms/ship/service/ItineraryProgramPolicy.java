@@ -53,9 +53,13 @@ public class ItineraryProgramPolicy {
 
     private UUID activityAreaDeck(UUID area, UUID cruiseId, boolean lock, boolean allowUnclassified) {
         var rows = jdbc.queryForList("""
-                SELECT o.area_usage, o.object_type, o.cabin_id, d.deck_id, d.ship_id,
+                SELECT o.area_usage, o.object_type, o.cabin_id, o.ship_model_id, d.deck_id, d.ship_id,
                        EXISTS(SELECT 1 FROM "AreaServiceAssignment" s
-                              WHERE s.area_object_id=o.ship_model_object_id AND s.enabled) AS service_assigned
+                              WHERE s.area_object_id=o.ship_model_object_id AND s.enabled) AS service_assigned,
+                       EXISTS(SELECT 1 FROM "PosTerminalArea" p
+                              WHERE p.area_object_id=o.ship_model_object_id AND p.enabled) AS pos_assigned,
+                       EXISTS(SELECT 1 FROM "AreaStaffAssignment" st
+                              WHERE st.area_object_id=o.ship_model_object_id AND st.enabled) AS staff_assigned
                 FROM "ShipModelObject" o JOIN "StaffingShipModel" m USING(ship_model_id)
                 JOIN "Deck" d ON d.deck_id=o.deck_id AND d.ship_id=m.ship_id
                 WHERE o.ship_model_object_id=? AND m.cruise_id=?
@@ -64,11 +68,25 @@ public class ItineraryProgramPolicy {
         if (rows.size() != 1 || !"FACILITY".equals(rows.getFirst().get("object_type"))
                 || (!"ACTIVITY_SPACE".equals(rows.getFirst().get("area_usage")) && !(allowUnclassified && unclassified))
                 || rows.getFirst().get("cabin_id") != null
-                || Boolean.TRUE.equals(rows.getFirst().get("service_assigned")))
+                || Boolean.TRUE.equals(rows.getFirst().get("service_assigned"))
+                || Boolean.TRUE.equals(rows.getFirst().get("pos_assigned"))
+                || Boolean.TRUE.equals(rows.getFirst().get("staff_assigned")))
             throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "ACTIVITY_AREA_REQUIRED",
                     "Chọn khu vực hoạt động hợp lệ trên tàu đã phân công.");
         if (unclassified) {
             jdbc.update("UPDATE \"ShipModelObject\" SET area_usage='ACTIVITY_SPACE' WHERE ship_model_object_id=?", area);
+            var auth = org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
+            UUID actorId = auth != null && auth.getPrincipal() instanceof com.casms.security.principal.CasmsPrincipal p
+                    ? p.getUserId() : null;
+            String detail = "cruiseId=" + cruiseId
+                    + "|shipId=" + rows.getFirst().get("ship_id")
+                    + "|shipModelId=" + rows.getFirst().get("ship_model_id")
+                    + "|before=OTHER|after=ACTIVITY_SPACE";
+            jdbc.update("""
+                    INSERT INTO audit_log (audit_id, actor_user_id, action, entity_type, entity_id, result, detail, occurred_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """, UUID.randomUUID(), actorId, "SHIP_AREA_USAGE_PROMOTED", "ShipModelObject", area,
+                    "SUCCESS", detail, java.sql.Timestamp.from(Instant.now()));
         }
         return (UUID) rows.getFirst().get("deck_id");
     }

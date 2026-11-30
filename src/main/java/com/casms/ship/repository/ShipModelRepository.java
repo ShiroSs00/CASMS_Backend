@@ -16,6 +16,8 @@ import java.util.Optional;
 import java.util.UUID;
 
 public interface ShipModelRepository extends JpaRepository<ShipModel, UUID> {
+    boolean existsByShipModelIdAndShip_ShipId(UUID shipModelId, UUID shipId);
+
     List<ShipModel> findByShipShipIdOrderByCreatedAtDesc(UUID shipId);
 
     List<ShipModel> findByShipShipIdAndStatusOrderByCreatedAtDesc(
