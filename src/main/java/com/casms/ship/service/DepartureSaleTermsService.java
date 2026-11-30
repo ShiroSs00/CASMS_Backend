@@ -219,6 +219,7 @@ public class DepartureSaleTermsService {
         jdbc.update("""
                 UPDATE "CruiseSaleTermsRequest" SET completed_at=now() WHERE cruise_id=? AND completed_at IS NULL
                 """, id);
+        // Notify only the actual pending requester. Existing NotificationService emits SSE after commit.
         requesters.stream().filter(requester -> !requester.equals(actor)).forEach(requester ->
                 notifications.notifyUserId(requester, "CRUISE_SALE_TERMS_UPDATED",
                         "Đã cấu hình thuế và phí cảng",
