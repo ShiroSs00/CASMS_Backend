@@ -10,11 +10,14 @@ spring:
       ddl-auto: validate
 
   flyway:
-    locations: ${CASMS_PROD_FLYWAY_LOCATIONS:classpath:db/migration}
+    locations: ${CASMS_PROD_FLYWAY_LOCATIONS:${CASMS_FLYWAY_LOCATIONS:classpath:db/migration}}
 
   h2:
     console:
       enabled: false
+
+server:
+  port: ${PORT:${SERVER_PORT:8080}}
 
 springdoc:
   api-docs:

@@ -47,7 +47,6 @@ try {
     } else {
         (Get-Command mvn.cmd -ErrorAction Stop).Source
     }
-    $git = (Get-Command git.exe -ErrorAction Stop).Source
     $versionProcess = New-Object Diagnostics.Process
     $versionProcess.StartInfo.FileName = $java
     $versionProcess.StartInfo.Arguments = '-version'
@@ -67,9 +66,13 @@ try {
     $env:SPRING_DATASOURCE_URL = $env:DB_URL
     $env:SPRING_DATASOURCE_USERNAME = $env:DB_USERNAME
     $env:SPRING_DATASOURCE_PASSWORD = $env:DB_PASSWORD
+    $env:SPRING_PROFILES_ACTIVE = 'dev'
     $databaseUri = [Uri]$env:DB_URL.Substring(5)
     if (!$databaseUri.Host -or !$databaseUri.AbsolutePath.Trim('/')) { throw 'DB_URL phải có host và tên database.' }
     $databasePort = if ($databaseUri.Port -gt 0) { $databaseUri.Port } else { 5432 }
+    if ($databaseUri.Host -notin @('localhost', '127.0.0.1') -or $databasePort -ne 5432 -or $databaseUri.AbsolutePath.Trim('/') -ne 'casms') {
+        throw 'start-be.bat chỉ chạy development với PostgreSQL localhost:5432/casms. Không tự đổi database; hãy cấu hình DB_URL đúng hoặc dùng launcher của môi trường khác.'
+    }
     $socket = New-Object Net.Sockets.TcpClient
     try {
         $connection = $socket.BeginConnect($databaseUri.Host, $databasePort, $null, $null)
@@ -78,11 +81,17 @@ try {
     } catch { throw 'Không kết nối được PostgreSQL. Hãy bật dịch vụ PostgreSQL local và kiểm tra DB_URL.' }
     finally { $socket.Dispose() }
     $backendPort = 8080
-    if ($env:SERVER_PORT -and (![int]::TryParse($env:SERVER_PORT, [ref]$backendPort) -or $backendPort -lt 1 -or $backendPort -gt 65535)) {
-        throw 'SERVER_PORT phải là số từ 1 đến 65535.'
+    if ($env:SERVER_PORT -and $env:SERVER_PORT -ne '8080') {
+        throw 'start-be.bat cố định Backend development tại cổng 8080; SERVER_PORT đang ghi đè cấu hình này.'
     }
-    $migrationFiles = @(& $git -C $repositoryRoot ls-files -- 'src/main/resources/db/legacy-migration/*.sql')
-    if ($LASTEXITCODE -ne 0 -or $migrationFiles.Count -eq 0) { throw 'Không đọc được migration do Git quản lý.' }
+    # Development uses the versioned history already present in localhost:5432/casms.
+    $selectedLocation = 'classpath:db/legacy-migration'
+    if ($env:CASMS_FLYWAY_LOCATIONS -and $env:CASMS_FLYWAY_LOCATIONS -ne $selectedLocation) {
+        throw 'start-be.bat cố định lịch sử Flyway legacy cho DB development; CASMS_FLYWAY_LOCATIONS đang ghi đè cấu hình.'
+    }
+    $migrationRoot = Join-Path $repositoryRoot 'src/main/resources/db/legacy-migration'
+    $migrationFiles = @(Get-ChildItem -LiteralPath $migrationRoot -Filter '*.sql' -File | Sort-Object Name | ForEach-Object { $_.FullName })
+    if ($migrationFiles.Count -eq 0) { throw 'Không tìm thấy migration trong src/main/resources/db/legacy-migration.' }
     $migrationVersions = @{}
     foreach ($migrationFile in $migrationFiles) {
         if (!(Test-Path -LiteralPath $migrationFile)) { throw ('Thiếu migration: ' + $migrationFile) }
@@ -99,14 +108,16 @@ try {
     } finally { $listener.Dispose() }
     if ($occupied) { throw ('Cổng ' + $backendPort + ' đang được sử dụng. Hãy dừng BE đang chạy trước khi mở file này.') }
     Write-Host ('Database: ' + $databaseUri.Host + ':' + $databasePort + '/' + $databaseUri.AbsolutePath.Trim('/'))
-    Write-Host ('Migration từ Git: ' + $migrationFiles.Count + ' file, mới nhất V' + $latestMigration)
+    Write-Host 'Profile: dev'
+    Write-Host 'Backend: http://localhost:8080/api'
+    Write-Host 'Swagger: http://localhost:8080/api/swagger-ui/index.html'
+    Write-Host ('Migration legacy: ' + $migrationFiles.Count + ' file, mới nhất V' + $latestMigration)
     if ($env:CASMS_BE_CHECK -eq '--check') {
-        Write-Host 'Preflight OK: Java 21, Maven, Git, cấu hình, cổng DB/BE và danh sách migration. Chưa chạy Flyway hoặc thay đổi database.' -ForegroundColor Green
+        Write-Host 'Preflight OK: Java 21, Maven, cấu hình, cổng DB/BE và danh sách migration. Chưa chạy Flyway hoặc thay đổi database.' -ForegroundColor Green
         exit 0
     }
-    $env:SPRING_PROFILES_ACTIVE = 'dev'
     Write-Host 'Đang biên dịch backend...' -ForegroundColor Cyan
-    & $maven -B '-Dmaven.test.skip=true' clean package
+    & $maven -B '-Dmaven.test.skip=true' package
     if ($LASTEXITCODE -ne 0) { throw 'Biên dịch BE thất bại. Xem lỗi phía trên.' }
     # Keep stale target SQL and untracked historical repair scripts out of Flyway.
     $migrationDirectory = Join-Path $repositoryRoot ('target/start-be-migrations-' + [Guid]::NewGuid().ToString('N'))
@@ -118,7 +129,7 @@ try {
     Write-Host 'Flyway sẽ validate và áp dụng migration còn thiếu; Hibernate chỉ validate schema.' -ForegroundColor Cyan
     Write-Host ('Đang chạy BE: http://localhost:' + $backendPort + '/api') -ForegroundColor Green
     Write-Host 'Nhấn Ctrl+C để dừng.'
-    & $java -jar $jars[0].FullName "--server.port=$backendPort" "--spring.flyway.locations=$migrationLocation" '--spring.flyway.target=latest' '--spring.flyway.enabled=true' '--spring.flyway.validate-on-migrate=true' '--spring.jpa.hibernate.ddl-auto=validate' '--spring.jpa.show-sql=false' '--logging.level.org.hibernate.SQL=WARN' '--logging.level.com.casms=INFO'
+    & $java -jar $jars[0].FullName "--server.port=$backendPort" "--spring.flyway.locations=$migrationLocation" "--casms.flyway.legacy-upgrade-jdbc-url=$env:DB_URL" '--spring.flyway.target=latest' '--spring.flyway.enabled=true' '--spring.flyway.validate-on-migrate=true' '--spring.jpa.hibernate.ddl-auto=validate' '--spring.jpa.show-sql=false' '--logging.level.org.hibernate.SQL=WARN' '--logging.level.com.casms=INFO'
     exit $LASTEXITCODE
 } catch {
     Write-Host ('Lỗi: ' + $_.Exception.Message) -ForegroundColor Red

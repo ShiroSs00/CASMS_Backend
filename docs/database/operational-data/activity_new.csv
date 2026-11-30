@@ -1,0 +1,17 @@
+﻿code,vi,en,category,capacity,indicative_price_vnd,duration_minutes
+OP-ACT-001,Trình diễn pha cà phê,Coffee brewing demonstration,ENTERTAINMENT,25,150000,45
+OP-ACT-002,Đêm karaoke,Karaoke night,ENTERTAINMENT,50,0,90
+OP-ACT-003,Bingo trên tàu,Cruise bingo (no wagering),ENTERTAINMENT,50,0,45
+OP-ACT-004,Câu lạc bộ đọc sách,Book club,ENTERTAINMENT,20,0,45
+OP-ACT-005,Thi ảnh phong cảnh,Scenery photo contest,ENTERTAINMENT,30,0,60
+OP-ACT-006,Lớp nhảy salsa,Salsa class,ENTERTAINMENT,30,120000,60
+OP-ACT-007,Pilates cơ bản,Beginner Pilates,SPORTS_WELLNESS,20,120000,45
+OP-ACT-008,Thái cực quyền,Tai chi,SPORTS_WELLNESS,25,0,45
+OP-ACT-009,Tập thở thư giãn,Breathing relaxation,SPORTS_WELLNESS,20,0,30
+OP-ACT-010,Đi bộ boong có hướng dẫn,Guided deck walk,SPORTS_WELLNESS,20,0,30
+OP-ACT-011,Làm thiệp biển,Ocean postcard craft,FAMILY_KIDS,20,90000,60
+OP-ACT-012,Kể chuyện gia đình,Family storytelling,FAMILY_KIDS,25,0,45
+OP-ACT-013,Vẽ tranh cát,Sand art,FAMILY_KIDS,20,100000,60
+OP-ACT-014,Thử thách xếp hình,Puzzle challenge,FAMILY_KIDS,24,0,45
+OP-ACT-015,Giới thiệu điểm đến,Destination briefing,SPECIAL_EVENTS,80,0,45
+OP-ACT-016,Ngắm hoàng hôn có hướng dẫn,Guided sunset viewing,SPECIAL_EVENTS,40,0,45

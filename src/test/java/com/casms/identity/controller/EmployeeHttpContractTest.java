@@ -28,6 +28,7 @@ import com.casms.identity.repository.RolePermissionRepository;
 import com.casms.identity.repository.UserRepository;
 import com.casms.identity.service.EmployeeAccountService;
 import com.casms.identity.service.EmployeeImportService;
+import com.casms.identity.service.EmployeeRosterService;
 import com.casms.identity.service.EmployeeWorkbook;
 import com.casms.security.jwt.JwtAuthenticationFilter;
 import com.casms.security.jwt.JwtService;
@@ -78,6 +79,11 @@ class EmployeeHttpContractTest {
         }
 
         @Bean
+        EmployeeRosterService roster() {
+            return mock(EmployeeRosterService.class);
+        }
+
+        @Bean
         JwtService jwtService() {
             return mock(JwtService.class);
         }
@@ -97,6 +103,7 @@ class EmployeeHttpContractTest {
     private MockMvc mvc;
     private EmployeeAccountService accounts;
     private EmployeeImportService imports;
+    private EmployeeRosterService roster;
 
     @BeforeEach
     void setUp() {
@@ -108,6 +115,7 @@ class EmployeeHttpContractTest {
         mvc = MockMvcBuilders.webAppContextSetup(context).apply(springSecurity()).build();
         accounts = context.getBean(EmployeeAccountService.class);
         imports = context.getBean(EmployeeImportService.class);
+        roster = context.getBean(EmployeeRosterService.class);
     }
 
     @AfterEach
@@ -119,6 +127,29 @@ class EmployeeHttpContractTest {
     void anonymousCannotReadEmployees() throws Exception {
         mvc.perform(get("/employees")).andExpect(status().isForbidden());
         verifyNoInteractions(accounts);
+    }
+
+    @Test
+    void anonymousCannotReadSeedRoster() throws Exception {
+        mvc.perform(get("/employees/roster")).andExpect(status().isForbidden());
+        verifyNoInteractions(roster);
+    }
+
+    @Test
+    void hrWithReadPermissionCanBrowseSeedRosterWithoutProposedEmail() throws Exception {
+        authenticate(Role.HR_MANAGER, Set.of(Permission.USER_READ));
+        when(roster.list(0, 20)).thenReturn(List.of(new EmployeeRosterService.RosterEntry(
+                "MD-EMP-0001", "Synthetic Crew Member", "Dining", "Steward", "ONBOARD_STAFF", "DRAFT")));
+
+        mvc.perform(get("/employees/roster")
+                        .param("page", "0")
+                        .param("size", "20")
+                        .header(HttpHeaders.AUTHORIZATION, BEARER))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].employeeCode").value("MD-EMP-0001"))
+                .andExpect(jsonPath("$.data[0].status").value("DRAFT"))
+                .andExpect(jsonPath("$.data[0].proposedEmail").doesNotExist());
+        verify(roster).list(0, 20);
     }
 
     @Test

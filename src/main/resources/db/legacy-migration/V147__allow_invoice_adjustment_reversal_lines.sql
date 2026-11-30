@@ -1,8 +1,10 @@
 -- Existing refund completion writes a signed reversal line on AdjustmentStatement.
 -- Preserve ordinary invoice line invariants and allow only that existing reversal shape.
-ALTER TABLE "InvoiceLine" DROP CONSTRAINT "InvoiceLine_base_amount_snapshot_check";
-ALTER TABLE "InvoiceLine" DROP CONSTRAINT "InvoiceLine_total_amount_snapshot_check";
-ALTER TABLE "InvoiceLine" DROP CONSTRAINT "InvoiceLine_check";
+-- Older deployed schemas may lack these legacy-generated checks entirely.
+-- Drop only when present, then install the single explicit invariant below.
+ALTER TABLE "InvoiceLine" DROP CONSTRAINT IF EXISTS "InvoiceLine_base_amount_snapshot_check";
+ALTER TABLE "InvoiceLine" DROP CONSTRAINT IF EXISTS "InvoiceLine_total_amount_snapshot_check";
+ALTER TABLE "InvoiceLine" DROP CONSTRAINT IF EXISTS "InvoiceLine_check";
 
 ALTER TABLE "InvoiceLine" ADD CONSTRAINT invoice_line_source_or_reversal_check CHECK (
     ((base_amount_snapshot >= 0 AND total_amount_snapshot >= 0)

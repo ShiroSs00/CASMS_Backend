@@ -1,0 +1,81 @@
+name: Operational master data smoke test
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  fresh-postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: casms_ci
+          POSTGRES_USER: casms_ci
+          POSTGRES_PASSWORD: ci-casms-${{ github.run_id }}-${{ github.run_attempt }}
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      DB_URL: jdbc:postgresql://127.0.0.1:5432/casms_ci?stringtype=unspecified
+      DB_USERNAME: casms_ci
+      DB_PASSWORD: ci-casms-${{ github.run_id }}-${{ github.run_attempt }}
+      PGPASSWORD: ci-casms-${{ github.run_id }}-${{ github.run_attempt }}
+      SPRING_PROFILES_ACTIVE: prod
+      CASMS_FLYWAY_LOCATIONS: classpath:db/migration
+      SEPAY_ENABLED: 'false'
+      SEPAY_CARD_ENABLED: 'false'
+      CASMS_BOOKING_EMAIL_ENABLED: 'false'
+      CASMS_EMPLOYEE_ACTIVATION_EMAIL_ENABLED: 'false'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - name: Focused database and HR regression tests
+        run: mvn -B '-Dtest=MigrationChecksumLockTest,EmployeeRosterServiceTest,EmployeeHttpContractTest,PosInventoryServiceTest,PosInventoryHttpContractTest' test
+      - name: Build packaged Backend
+        run: mvn -B -DskipTests package
+      - name: Confirm migrations are packaged
+        shell: bash
+        run: |
+          jar tf target/casms-0.0.1-SNAPSHOT.jar | grep -Fx 'BOOT-INF/classes/db/migration/V4__operational_master_data.sql'
+          jar tf target/casms-0.0.1-SNAPSHOT.jar | grep -Fx 'BOOT-INF/classes/db/migration/V5__operational_inventory_and_schedule_templates.sql'
+          jar tf target/casms-0.0.1-SNAPSHOT.jar | grep -Fx 'BOOT-INF/classes/db/migration/V6__activate_eligible_internal_catalog.sql'
+      - name: Flyway, Hibernate, and HTTP smoke test
+        shell: bash
+        run: |
+          export JWT_SECRET="$(openssl rand -hex 64)"
+          java -jar target/casms-0.0.1-SNAPSHOT.jar > /tmp/casms.log 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true; tail -n 150 /tmp/casms.log' EXIT
+          ready=false
+          for i in $(seq 1 120); do
+            kill -0 "$pid" || exit 1
+            if curl -fsS http://127.0.0.1:8080/api/ports > /dev/null; then ready=true; break; fi
+            sleep 2
+          done
+          test "$ready" = true
+          psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -U casms_ci -d casms_ci -f docs/database/operational-data/validate_fresh_install.sql
+          kill "$pid"
+          wait "$pid" || true
+          java -jar target/casms-0.0.1-SNAPSHOT.jar > /tmp/casms.log 2>&1 &
+          pid=$!
+          ready=false
+          for i in $(seq 1 120); do
+            kill -0 "$pid" || exit 1
+            if curl -fsS http://127.0.0.1:8080/api/ports > /dev/null; then ready=true; break; fi
+            sleep 2
+          done
+          test "$ready" = true
+          psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -U casms_ci -d casms_ci -f docs/database/operational-data/validate_fresh_install.sql

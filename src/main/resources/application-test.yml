@@ -1,15 +1,15 @@
 spring:
   datasource:
-    url: jdbc:postgresql://localhost:5432/casms_test?stringtype=unspecified
-    username: ${DB_USERNAME:postgres}
-    password: ${DB_PASSWORD:12345}
+    url: ${CASMS_TEST_DB_URL:jdbc:postgresql://localhost:55433/casms_test?stringtype=unspecified}
+    username: ${CASMS_TEST_DB_USERNAME:casms}
+    password: ${CASMS_TEST_DB_PASSWORD:}
     hikari:
       data-source-properties:
         stringtype: unspecified
 
   flyway:
     enabled: true
-    clean-disabled: false
+    clean-disabled: true
 
   jpa:
     hibernate:
@@ -18,6 +18,9 @@ spring:
 logging:
   level:
     com.casms: DEBUG
+
+server:
+  port: ${CASMS_TEST_SERVER_PORT:18080}
 
 casms:
   booking-email:

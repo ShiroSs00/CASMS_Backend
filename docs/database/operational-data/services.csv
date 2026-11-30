@@ -1,0 +1,76 @@
+﻿code,vi,en,category_code,indicative_price_vnd,unit,duration_minutes,required_staff
+MD-SVC-001,Buffet sáng,Breakfast buffet,MD-DINING,180000,MEAL,,1
+MD-SVC-002,Buffet trưa,Lunch buffet,MD-DINING,250000,MEAL,,1
+MD-SVC-003,Bữa tối gọi món,À la carte dinner,MD-DINING,350000,MEAL,,1
+MD-SVC-004,Thực đơn chay,Vegetarian meal,MD-DINING,180000,MEAL,,1
+MD-SVC-005,Bữa sáng tại phòng,In-room breakfast,MD-DINING,220000,MEAL,,1
+MD-SVC-006,Cà phê,Coffee,MD-BEVERAGE,55000,CUP,,1
+MD-SVC-007,Trà Việt,Vietnamese tea,MD-BEVERAGE,45000,CUP,,1
+MD-SVC-008,Nước ép trái cây,Fruit juice,MD-BEVERAGE,70000,GLASS,,1
+MD-SVC-009,Mocktail,Mocktail,MD-BEVERAGE,90000,GLASS,,1
+MD-SVC-010,Nước uống đóng chai,Bottled water,MD-BEVERAGE,25000,BOTTLE,,1
+MD-SVC-011,Dọn phòng hằng ngày,Daily housekeeping,MD-HOUSEKEEPING,0,VISIT,,1
+MD-SVC-012,Thay khăn,Towel replacement,MD-HOUSEKEEPING,0,VISIT,,1
+MD-SVC-013,Giặt ủi,Laundry,MD-HOUSEKEEPING,70000,ITEM,,1
+MD-SVC-014,Ủi quần áo,Ironing,MD-HOUSEKEEPING,45000,ITEM,,1
+MD-SVC-015,Massage thư giãn,Relaxation massage,MD-WELLNESS,650000,SESSION,60,1
+MD-SVC-016,Chăm sóc da mặt,Facial treatment,MD-WELLNESS,550000,SESSION,60,1
+MD-SVC-017,Xông hơi,Sauna,MD-WELLNESS,180000,SESSION,60,1
+MD-SVC-018,Huấn luyện thể hình,Fitness coaching,MD-WELLNESS,350000,SESSION,60,1
+MD-SVC-019,Wi-Fi tiêu chuẩn,Standard Wi-Fi,MD-CONNECTIVITY,150000,DAY,,1
+MD-SVC-020,Hỗ trợ kết nối thiết bị,Device connection assistance,MD-CONNECTIVITY,0,VISIT,,1
+MD-SVC-021,Hỗ trợ hành lý,Luggage assistance,MD-GUEST,0,VISIT,,1
+MD-SVC-022,Hỗ trợ khách cần trợ giúp,Guest assistance,MD-GUEST,0,VISIT,,1
+MD-SVC-023,Dịch vụ lễ tân,Reception service,MD-GUEST,0,VISIT,,1
+MD-SVC-024,Hỗ trợ đặt tour,Tour booking assistance,MD-GUEST,0,VISIT,,1
+MD-SVC-025,Câu lạc bộ trẻ em,Kids club,MD-FAMILY,150000,SESSION,60,1
+MD-SVC-026,Workshop thủ công,Craft workshop,MD-FAMILY,180000,SESSION,60,1
+MD-SVC-027,Chụp ảnh chân dung,Portrait photography,MD-PHOTO,350000,SESSION,60,1
+MD-SVC-028,In ảnh lưu niệm,Souvenir photo print,MD-PHOTO,80000,ITEM,,1
+MD-SVC-029,Bữa tối gọi món,À la carte dinner,MD-DINING,350000,MEAL,,1
+MD-SVC-030,Bữa ăn chay theo yêu cầu,Vegetarian meal on request,MD-DINING,200000,MEAL,,1
+MD-SVC-031,Bữa ăn theo dị ứng thực phẩm,Allergy-aware meal,MD-DINING,200000,MEAL,,1
+MD-SVC-032,Bữa ăn trẻ em,Kids meal,MD-DINING,120000,MEAL,,1
+MD-SVC-033,Hỗ trợ khách hạn chế vận động,Accessibility assistance,MD-GUEST,0,VISIT,,1
+MD-SVC-034,Hỗ trợ thất lạc hành lý,Lost luggage assistance,MD-GUEST,0,VISIT,,1
+MD-SVC-035,Thông tin điểm đến,Destination information,MD-GUEST,0,VISIT,,1
+OP-SVC-001,Bữa tối hải sản,Seafood dinner,MD-DINING,490000,MEAL,90,1
+OP-SVC-002,Bữa tối món Việt,Vietnamese set dinner,MD-DINING,290000,MEAL,75,1
+OP-SVC-003,Trà chiều,Afternoon tea,MD-DINING,180000,SET,60,1
+OP-SVC-004,Bữa sáng mang đi,Packed breakfast,MD-DINING,100000,MEAL,,1
+OP-SVC-005,Suất ăn không gluten theo yêu cầu,Gluten-free meal on request,MD-DINING,220000,MEAL,,1
+OP-SVC-006,Sinh tố trái cây,Fruit smoothie,MD-BEVERAGE,85000,GLASS,,1
+OP-SVC-007,Cà phê pha máy,Espresso bar coffee,MD-BEVERAGE,65000,CUP,,1
+OP-SVC-008,Nước dừa tươi,Fresh coconut water,MD-BEVERAGE,65000,GLASS,,1
+OP-SVC-009,Trà thảo mộc,Herbal tea,MD-BEVERAGE,55000,CUP,,1
+OP-SVC-010,Nước khoáng có ga,Sparkling water,MD-BEVERAGE,55000,BOTTLE,,1
+OP-SVC-011,Giặt nhanh,Express laundry,MD-HOUSEKEEPING,110000,ITEM,,1
+OP-SVC-012,Giặt khô áo khoác,Jacket dry cleaning,MD-HOUSEKEEPING,180000,ITEM,,1
+OP-SVC-013,Dọn phòng buổi tối,Evening turndown,MD-HOUSEKEEPING,0,VISIT,,1
+OP-SVC-014,Bổ sung vật dụng phòng,Cabin amenities refill,MD-HOUSEKEEPING,0,VISIT,,1
+OP-SVC-015,Massage chân,Foot massage,MD-WELLNESS,350000,SESSION,30,1
+OP-SVC-016,Massage đá nóng,Hot stone massage,MD-WELLNESS,850000,SESSION,90,1
+OP-SVC-017,Chăm sóc móng tay,Manicure,MD-WELLNESS,250000,SESSION,45,1
+OP-SVC-018,Chăm sóc móng chân,Pedicure,MD-WELLNESS,300000,SESSION,45,1
+OP-SVC-019,Lớp thể hình nhóm,Group fitness class,MD-WELLNESS,120000,SESSION,45,1
+OP-SVC-020,Wi-Fi cao cấp,Premium Wi-Fi,MD-CONNECTIVITY,280000,DAY,,1
+OP-SVC-021,Wi-Fi theo giờ,Hourly Wi-Fi,MD-CONNECTIVITY,65000,HOUR,,1
+OP-SVC-022,Hỗ trợ in tài liệu,Document printing,MD-CONNECTIVITY,10000,PAGE,,1
+OP-SVC-023,Hỗ trợ đặt nhà hàng,Restaurant reservation assistance,MD-GUEST,0,VISIT,,1
+OP-SVC-024,Hỗ trợ dịp kỷ niệm,Celebration arrangement,MD-GUEST,0,VISIT,,1
+OP-SVC-025,Giữ hành lý tạm thời,Temporary luggage storage,MD-GUEST,0,VISIT,,1
+OP-SVC-026,Hỗ trợ liên hệ bờ,Shore contact assistance,MD-GUEST,0,VISIT,,1
+OP-SVC-027,Góc trò chơi trẻ em có giám sát,Supervised kids play,MD-FAMILY,160000,SESSION,60,1
+OP-SVC-028,Workshop gia đình,Family workshop,MD-FAMILY,220000,SESSION,60,1
+OP-SVC-029,Bộ trò chơi gia đình,Family game kit,MD-FAMILY,100000,SET,,1
+OP-SVC-030,Chụp ảnh gia đình,Family photography,MD-PHOTO,550000,SESSION,45,1
+OP-SVC-031,Ảnh kỹ thuật số,Digital photo,MD-PHOTO,120000,ITEM,,1
+OP-SVC-032,Album ảnh hành trình,Voyage photo album,MD-PHOTO,450000,ITEM,,1
+OP-SVC-033,Quà lưu niệm,Souvenir retail,MD-RETAIL,120000,ITEM,,1
+OP-SVC-034,Bộ đồ dùng du lịch,Travel essentials kit,MD-RETAIL,180000,SET,,1
+OP-SVC-035,Phụ kiện đi biển,Beach accessories,MD-RETAIL,150000,ITEM,,1
+OP-SVC-036,Đồ dùng cá nhân,Personal care retail,MD-RETAIL,80000,ITEM,,1
+OP-SVC-037,Thuê trò chơi bàn,Board game rental,MD-ENTERTAINMENT,50000,SESSION,60,1
+OP-SVC-038,Thuê phòng karaoke,Karaoke room rental,MD-ENTERTAINMENT,400000,HOUR,60,1
+OP-SVC-039,Workshop pha mocktail,Mocktail workshop,MD-ENTERTAINMENT,250000,SESSION,60,1
+OP-SVC-040,Workshop cà phê Việt,Vietnamese coffee workshop,MD-ENTERTAINMENT,220000,SESSION,60,1

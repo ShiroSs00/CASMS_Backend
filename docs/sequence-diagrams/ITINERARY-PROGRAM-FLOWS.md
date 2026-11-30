@@ -319,6 +319,30 @@ sequenceDiagram
 
 Xem [luồng xác thực bearer](BEARER-AUTHENTICATION.md) dùng chung trước bước kiểm tra quyền HR.
 
+HR may browse the imported synthetic roster without creating an account. `GET /employees/roster` requires an active Admin or HR Manager with `USER_READ`, pages over `OperationalSeedEmployee` in a read-only transaction, uses bound limit/offset, and omits the unusable `example.invalid` contact address. It returns only the seed profile fields; no account, activation token, audit row or assignment is created.
+
+```mermaid
+sequenceDiagram
+    actor HR as Admin / HR
+    participant Auth as Spring Security
+    participant API as EmployeeAccountController
+    participant Service as EmployeeRosterService
+    participant DB as PostgreSQL
+    HR->>Auth: GET /employees/roster?page=0&size=20
+    alt Not active Admin/HR or missing USER_READ
+        Auth-->>HR: 401 / 403; no database query
+    else Authorized
+        Auth->>API: Validate pagination
+        API->>Service: list(page, size)
+        Service->>DB: Read MD-EMP rows in read-only transaction
+        DB-->>Service: Ordered page; no writes
+        Service-->>API: Roster entries without proposed email
+        API-->>HR: 200 ApiResponse
+    end
+```
+
+To provision a real employee from a roster row, HR uses the existing create flow below and supplies a real contact email. That flow creates a disabled User and pending-activation Employee; the normal activation process remains required before cruise assignment.
+
 ```mermaid
 sequenceDiagram
     actor HR as Admin / HR

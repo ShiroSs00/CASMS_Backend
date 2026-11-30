@@ -6,6 +6,8 @@ import com.casms.identity.service.EmployeeAccountService;
 import com.casms.identity.service.EmployeeAccountService.CreateInput;
 import com.casms.identity.service.EmployeeAccountService.EmployeeView;
 import com.casms.identity.service.EmployeeAccountService.UpdateInput;
+import com.casms.identity.service.EmployeeRosterService;
+import com.casms.identity.service.EmployeeRosterService.RosterEntry;
 import com.casms.security.principal.CasmsPrincipal;
 
 import jakarta.validation.Valid;
@@ -27,6 +29,7 @@ import java.util.UUID;
 @RequestMapping("/employees")
 public class EmployeeAccountController {
     private final EmployeeAccountService service;
+    private final EmployeeRosterService rosterService;
 
     public record InactivateInput(@NotBlank @Size(max = 500) String reason) {}
 
@@ -51,6 +54,14 @@ public class EmployeeAccountController {
             @RequestParam(defaultValue = "20") @Min(1) @Max(100) int size,
             @AuthenticationPrincipal CasmsPrincipal actor) {
         return ApiResponse.success(service.list(page, size, actor));
+    }
+
+    @GetMapping("/roster")
+    @PreAuthorize("hasAnyRole('ADMIN','HR_MANAGER') and hasAuthority('USER_READ')")
+    public ApiResponse<List<RosterEntry>> roster(
+            @RequestParam(defaultValue = "0") @Min(0) int page,
+            @RequestParam(defaultValue = "20") @Min(1) @Max(100) int size) {
+        return ApiResponse.success(rosterService.list(page, size));
     }
 
     @GetMapping("/{employeeId}")

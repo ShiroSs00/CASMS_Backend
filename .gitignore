@@ -54,6 +54,8 @@ Thumbs.db
 /docs/sequence-diagrams/checkin/*
 !/docs/sequence-diagrams/checkin/post-checkin-passenger-passengerid-start.md
 !/docs/sequence-diagrams/checkin/post-checkin-passenger-passengerid-complete.md
+!/docs/database/
+!/docs/database/**
 !/docs/sequence-diagrams/identity/
 /docs/sequence-diagrams/identity/*
 !/docs/sequence-diagrams/identity/post-auth-login.md

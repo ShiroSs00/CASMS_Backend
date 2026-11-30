@@ -1,0 +1,11 @@
+﻿code,vi,en,group,description
+OP-POL-01,Kiểm tra danh mục trước công bố,Catalogue publication review,SALE,"Kiểm tra giá, tiền tệ, hiệu lực, quyền lợi và thẩm quyền phê duyệt."
+OP-POL-02,Định mức gói theo hành khách,Passenger package allowance,SALE,Mỗi quyền lợi gắn chủ thể và số lượt; không vượt số lượt đã mua.
+OP-POL-03,Phân công một dịch vụ mỗi chuyến,One service per employee per cruise,STAFF,HR xác minh kỹ năng và tránh phân công trùng.
+OP-POL-04,Cấp phát thiết bị POS,POS device provisioning,POS,"Thiết bị phải gắn tàu, khu vực và quyền; cấp secret riêng, không lưu plaintext."
+OP-POL-05,Đối soát POS,POS reconciliation,POS,"Đối soát giao dịch theo chuyến, tiền tệ và tài khoản hành khách."
+OP-POL-06,Xác minh đối tác tour,Shore supplier verification,SHORE,"Xác minh đầu mối và phạm vi cung cấp, điều kiện an toàn và thương mại."
+OP-POL-07,Kiểm tra giờ quay về,Return window review,SHORE,Thời gian quay về phải nằm trong khung vận hành cảng; khoảng đệm do OPS duyệt.
+OP-POL-08,Xử lý yêu cầu dị ứng,Allergy request handling,SAFETY,"Chuyển yêu cầu cho bếp và xác nhận khả năng đáp ứng, không cam kết an toàn tuyệt đối."
+OP-POL-09,Quyền riêng tư nhân viên,Employee privacy,STAFF,Không đưa thông tin định danh thật vào dữ liệu mô phỏng.
+OP-POL-10,Hoàn tiền và hủy dịch vụ,Refund and cancellation review,SALE,Chỉ áp dụng chính sách và mức phí được người có thẩm quyền duyệt.

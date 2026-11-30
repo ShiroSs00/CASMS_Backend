@@ -1,0 +1,25 @@
+﻿code,vi,en,type,indicative_price,currency
+OP-PKG-001,Ẩm thực cơ bản,Dining essentials,BASIC,650000,VND
+OP-PKG-002,Ẩm thực cao cấp,Premium dining,PREMIUM,1250000,VND
+OP-PKG-003,Trà chiều,Afternoon tea package,ADD_ON,320000,VND
+OP-PKG-004,Cà phê và trà,Coffee and tea package,ADD_ON,220000,VND
+OP-PKG-005,Đồ uống không cồn,Non-alcoholic beverages,PLUS,380000,VND
+OP-PKG-006,Đồ uống gia đình,Family beverages,PLUS,550000,VND
+OP-PKG-007,Spa thư giãn,Relaxation spa,ADD_ON,780000,VND
+OP-PKG-008,Spa cao cấp,Premium spa,PREMIUM,1400000,VND
+OP-PKG-009,Chăm sóc móng,Nail care,ADD_ON,490000,VND
+OP-PKG-010,Thể hình,Fitness package,ADD_ON,480000,VND
+OP-PKG-011,Wi-Fi 3 ngày,Wi-Fi 3 days,ADD_ON,400000,VND
+OP-PKG-012,Wi-Fi cao cấp 3 ngày,Premium Wi-Fi 3 days,ADD_ON,750000,VND
+OP-PKG-013,Giặt ủi nhẹ,Laundry light,ADD_ON,300000,VND
+OP-PKG-014,Giặt ủi gia đình,Family laundry,PLUS,700000,VND
+OP-PKG-015,Trẻ em sáng tạo,Kids creative,ADD_ON,320000,VND
+OP-PKG-016,Gia đình vui chơi,Family fun,PLUS,490000,VND
+OP-PKG-017,Ảnh chân dung,Portrait package,ADD_ON,480000,VND
+OP-PKG-018,Ảnh gia đình,Family photography,ADD_ON,700000,VND
+OP-PKG-019,Khám phá văn hóa,Culture discovery,ADVANCED,450000,VND
+OP-PKG-020,Sức khỏe và thư giãn,Wellness and relaxation,ADVANCED,950000,VND
+OP-PKG-021,Giải trí trên tàu,Onboard entertainment,PLUS,350000,VND
+OP-PKG-022,Tiện ích cao cấp,Premium essentials,PREMIUM_PLUS,1900000,VND
+OP-PKG-023,Trọn gói trải nghiệm,Experience bundle,PREMIUM_PLUS,2600000,VND
+OP-PKG-024,Hỗ trợ hành khách,Guest assistance,BASIC,0,VND

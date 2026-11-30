@@ -1,0 +1,121 @@
+﻿employee_code,full_name,department,position,proposed_role,proposed_email,data_origin
+MD-EMP-0001,Nguyễn Quốc Nga,Nhà hàng,Nhân viên phục vụ,ONBOARD_STAFF,md-emp-0001@example.invalid,SYNTHETIC
+MD-EMP-0002,Huỳnh Văn Sơn,Nhà hàng,Nhân viên phục vụ,ONBOARD_STAFF,md-emp-0002@example.invalid,SYNTHETIC
+MD-EMP-0003,Đặng Hữu Hương,Nhà hàng,Nhân viên phục vụ,ONBOARD_STAFF,md-emp-0003@example.invalid,SYNTHETIC
+MD-EMP-0004,Phan Anh Bình,Nhà hàng,Nhân viên phục vụ,ONBOARD_STAFF,md-emp-0004@example.invalid,SYNTHETIC
+MD-EMP-0005,Lê Gia Hùng,Nhà hàng,Nhân viên phục vụ,ONBOARD_STAFF,md-emp-0005@example.invalid,SYNTHETIC
+MD-EMP-0006,Trần Ngọc Quỳnh,Nhà hàng,Nhân viên phục vụ,ONBOARD_STAFF,md-emp-0006@example.invalid,SYNTHETIC
+MD-EMP-0007,Lê Phương Thảo,Nhà hàng,Nhân viên phục vụ,ONBOARD_STAFF,md-emp-0007@example.invalid,SYNTHETIC
+MD-EMP-0008,Nguyễn Hoài Dũng,Nhà hàng,Nhân viên phục vụ,ONBOARD_STAFF,md-emp-0008@example.invalid,SYNTHETIC
+MD-EMP-0009,Vũ Hoài Trang,Nhà hàng,Nhân viên phục vụ,ONBOARD_STAFF,md-emp-0009@example.invalid,SYNTHETIC
+MD-EMP-0010,Nguyễn Ngọc Tú,Nhà hàng,Nhân viên phục vụ,ONBOARD_STAFF,md-emp-0010@example.invalid,SYNTHETIC
+MD-EMP-0011,Hồ Văn Bình,Nhà hàng,Nhân viên phục vụ,ONBOARD_STAFF,md-emp-0011@example.invalid,SYNTHETIC
+MD-EMP-0012,Ngô Khánh An,Nhà hàng,Nhân viên phục vụ,ONBOARD_STAFF,md-emp-0012@example.invalid,SYNTHETIC
+MD-EMP-0013,Lý Anh Yến,Nhà hàng,Nhân viên phục vụ,ONBOARD_STAFF,md-emp-0013@example.invalid,SYNTHETIC
+MD-EMP-0014,Đặng Hoài Bình,Nhà hàng,Nhân viên phục vụ,ONBOARD_STAFF,md-emp-0014@example.invalid,SYNTHETIC
+MD-EMP-0015,Phan Phương Chi,Nhà hàng,Nhân viên phục vụ,ONBOARD_STAFF,md-emp-0015@example.invalid,SYNTHETIC
+MD-EMP-0016,Đỗ Gia Thảo,Nhà hàng,Nhân viên phục vụ,ONBOARD_STAFF,md-emp-0016@example.invalid,SYNTHETIC
+MD-EMP-0017,Vũ Hoài Chi,Nhà hàng,Nhân viên phục vụ,ONBOARD_STAFF,md-emp-0017@example.invalid,SYNTHETIC
+MD-EMP-0018,Nguyễn Phương Uyên,Nhà hàng,Nhân viên phục vụ,ONBOARD_STAFF,md-emp-0018@example.invalid,SYNTHETIC
+MD-EMP-0019,Huỳnh Phương Thảo,Nhà hàng,Nhân viên phục vụ,ONBOARD_STAFF,md-emp-0019@example.invalid,SYNTHETIC
+MD-EMP-0020,Bùi Hoài Hà,Nhà hàng,Nhân viên phục vụ,ONBOARD_STAFF,md-emp-0020@example.invalid,SYNTHETIC
+MD-EMP-0021,Hồ Hữu Nam,Nhà hàng,Nhân viên phục vụ,ONBOARD_STAFF,md-emp-0021@example.invalid,SYNTHETIC
+MD-EMP-0022,Võ Thanh An,Nhà hàng,Nhân viên phục vụ,ONBOARD_STAFF,md-emp-0022@example.invalid,SYNTHETIC
+MD-EMP-0023,Trần Thanh Phong,Nhà hàng,Nhân viên phục vụ,ONBOARD_STAFF,md-emp-0023@example.invalid,SYNTHETIC
+MD-EMP-0024,Hoàng Ngọc Bình,Nhà hàng,Nhân viên phục vụ,ONBOARD_STAFF,md-emp-0024@example.invalid,SYNTHETIC
+MD-EMP-0025,Dương Anh Nhung,Nhà hàng,Nhân viên phục vụ,ONBOARD_STAFF,md-emp-0025@example.invalid,SYNTHETIC
+MD-EMP-0026,Lý Minh Thảo,Bếp,Nhân viên bếp,ONBOARD_STAFF,md-emp-0026@example.invalid,SYNTHETIC
+MD-EMP-0027,Phan Gia Linh,Bếp,Nhân viên bếp,ONBOARD_STAFF,md-emp-0027@example.invalid,SYNTHETIC
+MD-EMP-0028,Phan Thanh Hạnh,Bếp,Nhân viên bếp,ONBOARD_STAFF,md-emp-0028@example.invalid,SYNTHETIC
+MD-EMP-0029,Ngô Hữu Mai,Bếp,Nhân viên bếp,ONBOARD_STAFF,md-emp-0029@example.invalid,SYNTHETIC
+MD-EMP-0030,Phan Anh An,Bếp,Nhân viên bếp,ONBOARD_STAFF,md-emp-0030@example.invalid,SYNTHETIC
+MD-EMP-0031,Huỳnh Đức Linh,Bếp,Nhân viên bếp,ONBOARD_STAFF,md-emp-0031@example.invalid,SYNTHETIC
+MD-EMP-0032,Vũ Khánh Chi,Bếp,Nhân viên bếp,ONBOARD_STAFF,md-emp-0032@example.invalid,SYNTHETIC
+MD-EMP-0033,Dương Đức Yến,Bếp,Nhân viên bếp,ONBOARD_STAFF,md-emp-0033@example.invalid,SYNTHETIC
+MD-EMP-0034,Bùi Minh Nga,Bếp,Nhân viên bếp,ONBOARD_STAFF,md-emp-0034@example.invalid,SYNTHETIC
+MD-EMP-0035,Nguyễn Đức Tú,Bếp,Nhân viên bếp,ONBOARD_STAFF,md-emp-0035@example.invalid,SYNTHETIC
+MD-EMP-0036,Hồ Khánh Nhung,Bếp,Nhân viên bếp,ONBOARD_STAFF,md-emp-0036@example.invalid,SYNTHETIC
+MD-EMP-0037,Huỳnh Ngọc Phong,Bếp,Nhân viên bếp,ONBOARD_STAFF,md-emp-0037@example.invalid,SYNTHETIC
+MD-EMP-0038,Ngô Thanh Khang,Bếp,Nhân viên bếp,ONBOARD_STAFF,md-emp-0038@example.invalid,SYNTHETIC
+MD-EMP-0039,Hoàng Thanh Sơn,Bếp,Nhân viên bếp,ONBOARD_STAFF,md-emp-0039@example.invalid,SYNTHETIC
+MD-EMP-0040,Huỳnh Quốc Trung,Bếp,Nhân viên bếp,ONBOARD_STAFF,md-emp-0040@example.invalid,SYNTHETIC
+MD-EMP-0041,Hồ Thị Hiếu,Bar và đồ uống,Nhân viên pha chế,ONBOARD_STAFF,md-emp-0041@example.invalid,SYNTHETIC
+MD-EMP-0042,Trần Hữu Mai,Bar và đồ uống,Nhân viên pha chế,ONBOARD_STAFF,md-emp-0042@example.invalid,SYNTHETIC
+MD-EMP-0043,Hồ Thanh Trí,Bar và đồ uống,Nhân viên pha chế,ONBOARD_STAFF,md-emp-0043@example.invalid,SYNTHETIC
+MD-EMP-0044,Bùi Thanh Nga,Bar và đồ uống,Nhân viên pha chế,ONBOARD_STAFF,md-emp-0044@example.invalid,SYNTHETIC
+MD-EMP-0045,Đặng Thanh Nam,Bar và đồ uống,Nhân viên pha chế,ONBOARD_STAFF,md-emp-0045@example.invalid,SYNTHETIC
+MD-EMP-0046,Dương Thanh Nhung,Bar và đồ uống,Nhân viên pha chế,ONBOARD_STAFF,md-emp-0046@example.invalid,SYNTHETIC
+MD-EMP-0047,Ngô Hữu Hiếu,Bar và đồ uống,Nhân viên pha chế,ONBOARD_STAFF,md-emp-0047@example.invalid,SYNTHETIC
+MD-EMP-0048,Nguyễn Văn Hiếu,Bar và đồ uống,Nhân viên pha chế,ONBOARD_STAFF,md-emp-0048@example.invalid,SYNTHETIC
+MD-EMP-0049,Hoàng Gia Phong,Bar và đồ uống,Nhân viên pha chế,ONBOARD_STAFF,md-emp-0049@example.invalid,SYNTHETIC
+MD-EMP-0050,Dương Minh Nam,Bar và đồ uống,Nhân viên pha chế,ONBOARD_STAFF,md-emp-0050@example.invalid,SYNTHETIC
+MD-EMP-0051,Võ Quốc Hiếu,Bar và đồ uống,Nhân viên pha chế,ONBOARD_STAFF,md-emp-0051@example.invalid,SYNTHETIC
+MD-EMP-0052,Đỗ Quốc Thảo,Bar và đồ uống,Nhân viên pha chế,ONBOARD_STAFF,md-emp-0052@example.invalid,SYNTHETIC
+MD-EMP-0053,Ngô Gia Sơn,Buồng phòng,Nhân viên buồng phòng,ONBOARD_STAFF,md-emp-0053@example.invalid,SYNTHETIC
+MD-EMP-0054,Huỳnh Văn Hương,Buồng phòng,Nhân viên buồng phòng,ONBOARD_STAFF,md-emp-0054@example.invalid,SYNTHETIC
+MD-EMP-0055,Vũ Thanh An,Buồng phòng,Nhân viên buồng phòng,ONBOARD_STAFF,md-emp-0055@example.invalid,SYNTHETIC
+MD-EMP-0056,Dương Ngọc An,Buồng phòng,Nhân viên buồng phòng,ONBOARD_STAFF,md-emp-0056@example.invalid,SYNTHETIC
+MD-EMP-0057,Lý Gia Thảo,Buồng phòng,Nhân viên buồng phòng,ONBOARD_STAFF,md-emp-0057@example.invalid,SYNTHETIC
+MD-EMP-0058,Hoàng Gia Bình,Buồng phòng,Nhân viên buồng phòng,ONBOARD_STAFF,md-emp-0058@example.invalid,SYNTHETIC
+MD-EMP-0059,Hồ Hoài Yến,Buồng phòng,Nhân viên buồng phòng,ONBOARD_STAFF,md-emp-0059@example.invalid,SYNTHETIC
+MD-EMP-0060,Trần Đức Trí,Buồng phòng,Nhân viên buồng phòng,ONBOARD_STAFF,md-emp-0060@example.invalid,SYNTHETIC
+MD-EMP-0061,Vũ Thị Mai,Buồng phòng,Nhân viên buồng phòng,ONBOARD_STAFF,md-emp-0061@example.invalid,SYNTHETIC
+MD-EMP-0062,Vũ Ngọc Việt,Buồng phòng,Nhân viên buồng phòng,ONBOARD_STAFF,md-emp-0062@example.invalid,SYNTHETIC
+MD-EMP-0063,Nguyễn Ngọc Vy,Buồng phòng,Nhân viên buồng phòng,ONBOARD_STAFF,md-emp-0063@example.invalid,SYNTHETIC
+MD-EMP-0064,Hồ Minh Trí,Buồng phòng,Nhân viên buồng phòng,ONBOARD_STAFF,md-emp-0064@example.invalid,SYNTHETIC
+MD-EMP-0065,Hoàng Hoài Linh,Buồng phòng,Nhân viên buồng phòng,ONBOARD_STAFF,md-emp-0065@example.invalid,SYNTHETIC
+MD-EMP-0066,Hồ Quốc Chi,Buồng phòng,Nhân viên buồng phòng,ONBOARD_STAFF,md-emp-0066@example.invalid,SYNTHETIC
+MD-EMP-0067,Phan Khánh Quỳnh,Buồng phòng,Nhân viên buồng phòng,ONBOARD_STAFF,md-emp-0067@example.invalid,SYNTHETIC
+MD-EMP-0068,Võ Gia Hiếu,Buồng phòng,Nhân viên buồng phòng,ONBOARD_STAFF,md-emp-0068@example.invalid,SYNTHETIC
+MD-EMP-0069,Dương Thị Vy,Buồng phòng,Nhân viên buồng phòng,ONBOARD_STAFF,md-emp-0069@example.invalid,SYNTHETIC
+MD-EMP-0070,Trần Hữu An,Buồng phòng,Nhân viên buồng phòng,ONBOARD_STAFF,md-emp-0070@example.invalid,SYNTHETIC
+MD-EMP-0071,Lê Văn Hải,Buồng phòng,Nhân viên buồng phòng,ONBOARD_STAFF,md-emp-0071@example.invalid,SYNTHETIC
+MD-EMP-0072,Võ Khánh Hải,Buồng phòng,Nhân viên buồng phòng,ONBOARD_STAFF,md-emp-0072@example.invalid,SYNTHETIC
+MD-EMP-0073,Hồ Hoài Hạnh,Lễ tân,Nhân viên lễ tân,ONBOARD_STAFF,md-emp-0073@example.invalid,SYNTHETIC
+MD-EMP-0074,Hồ Minh Nhung,Lễ tân,Nhân viên lễ tân,ONBOARD_STAFF,md-emp-0074@example.invalid,SYNTHETIC
+MD-EMP-0075,Bùi Đức Dũng,Lễ tân,Nhân viên lễ tân,ONBOARD_STAFF,md-emp-0075@example.invalid,SYNTHETIC
+MD-EMP-0076,Nguyễn Gia Tâm,Lễ tân,Nhân viên lễ tân,ONBOARD_STAFF,md-emp-0076@example.invalid,SYNTHETIC
+MD-EMP-0077,Bùi Hoài Quỳnh,Lễ tân,Nhân viên lễ tân,ONBOARD_STAFF,md-emp-0077@example.invalid,SYNTHETIC
+MD-EMP-0078,Đỗ Phương Khôi,Lễ tân,Nhân viên lễ tân,ONBOARD_STAFF,md-emp-0078@example.invalid,SYNTHETIC
+MD-EMP-0079,Đỗ Hoài Linh,Lễ tân,Nhân viên lễ tân,ONBOARD_STAFF,md-emp-0079@example.invalid,SYNTHETIC
+MD-EMP-0080,Lý Ngọc An,Lễ tân,Nhân viên lễ tân,ONBOARD_STAFF,md-emp-0080@example.invalid,SYNTHETIC
+MD-EMP-0081,Vũ Gia Trung,Lễ tân,Nhân viên lễ tân,ONBOARD_STAFF,md-emp-0081@example.invalid,SYNTHETIC
+MD-EMP-0082,Hoàng Thị Giang,Lễ tân,Nhân viên lễ tân,ONBOARD_STAFF,md-emp-0082@example.invalid,SYNTHETIC
+MD-EMP-0083,Lê Ngọc Thảo,Spa,Kỹ thuật viên spa,ONBOARD_STAFF,md-emp-0083@example.invalid,SYNTHETIC
+MD-EMP-0084,Vũ Văn Uyên,Spa,Kỹ thuật viên spa,ONBOARD_STAFF,md-emp-0084@example.invalid,SYNTHETIC
+MD-EMP-0085,Đặng Thị Hạnh,Spa,Kỹ thuật viên spa,ONBOARD_STAFF,md-emp-0085@example.invalid,SYNTHETIC
+MD-EMP-0086,Đỗ Minh Trang,Spa,Kỹ thuật viên spa,ONBOARD_STAFF,md-emp-0086@example.invalid,SYNTHETIC
+MD-EMP-0087,Nguyễn Khánh Tú,Spa,Kỹ thuật viên spa,ONBOARD_STAFF,md-emp-0087@example.invalid,SYNTHETIC
+MD-EMP-0088,Phạm Hoài Trí,Spa,Kỹ thuật viên spa,ONBOARD_STAFF,md-emp-0088@example.invalid,SYNTHETIC
+MD-EMP-0089,Vũ Quốc Nam,Spa,Kỹ thuật viên spa,ONBOARD_STAFF,md-emp-0089@example.invalid,SYNTHETIC
+MD-EMP-0090,Dương Hoài Hiếu,Spa,Kỹ thuật viên spa,ONBOARD_STAFF,md-emp-0090@example.invalid,SYNTHETIC
+MD-EMP-0091,Nguyễn Anh Linh,Giải trí,Điều phối hoạt động,ONBOARD_STAFF,md-emp-0091@example.invalid,SYNTHETIC
+MD-EMP-0092,Trần Thị Phúc,Giải trí,Điều phối hoạt động,ONBOARD_STAFF,md-emp-0092@example.invalid,SYNTHETIC
+MD-EMP-0093,Huỳnh Thanh Lan,Giải trí,Điều phối hoạt động,ONBOARD_STAFF,md-emp-0093@example.invalid,SYNTHETIC
+MD-EMP-0094,Đỗ Khánh Nhung,Giải trí,Điều phối hoạt động,ONBOARD_STAFF,md-emp-0094@example.invalid,SYNTHETIC
+MD-EMP-0095,Đặng Khánh Hạnh,Giải trí,Điều phối hoạt động,ONBOARD_STAFF,md-emp-0095@example.invalid,SYNTHETIC
+MD-EMP-0096,Trần Anh Trung,Giải trí,Điều phối hoạt động,ONBOARD_STAFF,md-emp-0096@example.invalid,SYNTHETIC
+MD-EMP-0097,Dương Thanh Linh,Giải trí,Điều phối hoạt động,ONBOARD_STAFF,md-emp-0097@example.invalid,SYNTHETIC
+MD-EMP-0098,Dương Hữu Phong,Giải trí,Điều phối hoạt động,ONBOARD_STAFF,md-emp-0098@example.invalid,SYNTHETIC
+MD-EMP-0099,Võ Quốc Nga,Kỹ thuật,Nhân viên kỹ thuật,ONBOARD_STAFF,md-emp-0099@example.invalid,SYNTHETIC
+MD-EMP-0100,Nguyễn Quốc Nhung,Kỹ thuật,Nhân viên kỹ thuật,ONBOARD_STAFF,md-emp-0100@example.invalid,SYNTHETIC
+MD-EMP-0101,Đỗ Văn Quỳnh,Kỹ thuật,Nhân viên kỹ thuật,ONBOARD_STAFF,md-emp-0101@example.invalid,SYNTHETIC
+MD-EMP-0102,Ngô Hoài Hải,Kỹ thuật,Nhân viên kỹ thuật,ONBOARD_STAFF,md-emp-0102@example.invalid,SYNTHETIC
+MD-EMP-0103,Nguyễn Phương Quỳnh,Kỹ thuật,Nhân viên kỹ thuật,ONBOARD_STAFF,md-emp-0103@example.invalid,SYNTHETIC
+MD-EMP-0104,Lý Hoài Hải,Kỹ thuật,Nhân viên kỹ thuật,ONBOARD_STAFF,md-emp-0104@example.invalid,SYNTHETIC
+MD-EMP-0105,Bùi Anh Uyên,Kỹ thuật,Nhân viên kỹ thuật,ONBOARD_STAFF,md-emp-0105@example.invalid,SYNTHETIC
+MD-EMP-0106,Võ Minh Long,An toàn,Nhân viên an toàn,ONBOARD_STAFF,md-emp-0106@example.invalid,SYNTHETIC
+MD-EMP-0107,Hoàng Gia Mai,An toàn,Nhân viên an toàn,ONBOARD_STAFF,md-emp-0107@example.invalid,SYNTHETIC
+MD-EMP-0108,Lý Phương Hùng,An toàn,Nhân viên an toàn,ONBOARD_STAFF,md-emp-0108@example.invalid,SYNTHETIC
+MD-EMP-0109,Đỗ Anh Khang,An toàn,Nhân viên an toàn,ONBOARD_STAFF,md-emp-0109@example.invalid,SYNTHETIC
+MD-EMP-0110,Dương Thanh Việt,An toàn,Nhân viên an toàn,ONBOARD_STAFF,md-emp-0110@example.invalid,SYNTHETIC
+MD-EMP-0111,Nguyễn Thị Hùng,Giặt ủi,Nhân viên giặt ủi,ONBOARD_STAFF,md-emp-0111@example.invalid,SYNTHETIC
+MD-EMP-0112,Phan Văn Thảo,Giặt ủi,Nhân viên giặt ủi,ONBOARD_STAFF,md-emp-0112@example.invalid,SYNTHETIC
+MD-EMP-0113,Dương Văn Lan,Giặt ủi,Nhân viên giặt ủi,ONBOARD_STAFF,md-emp-0113@example.invalid,SYNTHETIC
+MD-EMP-0114,Huỳnh Hữu Phúc,Giặt ủi,Nhân viên giặt ủi,ONBOARD_STAFF,md-emp-0114@example.invalid,SYNTHETIC
+MD-EMP-0115,Ngô Minh Mai,Giặt ủi,Nhân viên giặt ủi,ONBOARD_STAFF,md-emp-0115@example.invalid,SYNTHETIC
+MD-EMP-0116,Nguyễn Quốc Trí,Điều phối tour,Nhân viên hỗ trợ tour,ONBOARD_STAFF,md-emp-0116@example.invalid,SYNTHETIC
+MD-EMP-0117,Hoàng Minh Trí,Điều phối tour,Nhân viên hỗ trợ tour,ONBOARD_STAFF,md-emp-0117@example.invalid,SYNTHETIC
+MD-EMP-0118,Võ Văn Quỳnh,Điều phối tour,Nhân viên hỗ trợ tour,ONBOARD_STAFF,md-emp-0118@example.invalid,SYNTHETIC
+MD-EMP-0119,Phan Đức Phúc,Điều phối tour,Nhân viên hỗ trợ tour,ONBOARD_STAFF,md-emp-0119@example.invalid,SYNTHETIC
+MD-EMP-0120,Võ Ngọc Trung,Điều phối tour,Nhân viên hỗ trợ tour,ONBOARD_STAFF,md-emp-0120@example.invalid,SYNTHETIC

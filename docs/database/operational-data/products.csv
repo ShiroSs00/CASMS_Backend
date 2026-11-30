@@ -1,0 +1,121 @@
+﻿code,vi,en,product_type,indicative_price,currency,unit
+OP-PROD-001,Nước suối 500ml,Water 500ml,BEVERAGE,25000,VND,ITEM
+OP-PROD-002,Nước suối 1.5L,Water 1.5L,BEVERAGE,45000,VND,ITEM
+OP-PROD-003,Nước khoáng có ga 330ml,Sparkling water 330ml,BEVERAGE,55000,VND,ITEM
+OP-PROD-004,Nước dừa 330ml,Coconut water 330ml,BEVERAGE,55000,VND,ITEM
+OP-PROD-005,Nước cam 250ml,Orange juice 250ml,BEVERAGE,65000,VND,ITEM
+OP-PROD-006,Nước táo 250ml,Apple juice 250ml,BEVERAGE,60000,VND,ITEM
+OP-PROD-007,Trà xanh chai 450ml,Green tea 450ml,BEVERAGE,45000,VND,ITEM
+OP-PROD-008,Trà đào 330ml,Peach tea 330ml,BEVERAGE,55000,VND,ITEM
+OP-PROD-009,Nước chanh 330ml,Lemon drink 330ml,BEVERAGE,50000,VND,ITEM
+OP-PROD-010,Sữa tươi 180ml,Milk 180ml,BEVERAGE,35000,VND,ITEM
+OP-PROD-011,Espresso,Espresso,COFFEE,55000,VND,ITEM
+OP-PROD-012,Americano,Americano,COFFEE,60000,VND,ITEM
+OP-PROD-013,Cappuccino,Cappuccino,COFFEE,75000,VND,ITEM
+OP-PROD-014,Latte,Latte,COFFEE,75000,VND,ITEM
+OP-PROD-015,Bạc xỉu,Vietnamese milk coffee,COFFEE,65000,VND,ITEM
+OP-PROD-016,Cà phê sữa đá,Vietnamese iced coffee,COFFEE,60000,VND,ITEM
+OP-PROD-017,Cold brew,Cold brew,COFFEE,85000,VND,ITEM
+OP-PROD-018,Trà sen,Lotus tea,COFFEE,55000,VND,ITEM
+OP-PROD-019,Trà gừng,Ginger tea,COFFEE,50000,VND,ITEM
+OP-PROD-020,Chocolate nóng,Hot chocolate,COFFEE,75000,VND,ITEM
+OP-PROD-021,Hạt điều 50g,Cashews 50g,SNACK,55000,VND,ITEM
+OP-PROD-022,Hạnh nhân 50g,Almonds 50g,SNACK,65000,VND,ITEM
+OP-PROD-023,Xoài sấy 60g,Dried mango 60g,SNACK,60000,VND,ITEM
+OP-PROD-024,Chuối sấy 60g,Dried banana 60g,SNACK,45000,VND,ITEM
+OP-PROD-025,Bánh quy bơ 80g,Butter cookies 80g,SNACK,45000,VND,ITEM
+OP-PROD-026,Bánh gạo 60g,Rice crackers 60g,SNACK,35000,VND,ITEM
+OP-PROD-027,Khoai tây lát 60g,Potato chips 60g,SNACK,45000,VND,ITEM
+OP-PROD-028,Socola đen 40g,Dark chocolate 40g,SNACK,55000,VND,ITEM
+OP-PROD-029,Thanh ngũ cốc 30g,Granola bar 30g,SNACK,35000,VND,ITEM
+OP-PROD-030,Trái cây cắt phần,Cut fruit cup,SNACK,65000,VND,ITEM
+OP-PROD-031,Croissant bơ,Butter croissant,BAKERY,55000,VND,ITEM
+OP-PROD-032,Bánh mì socola,Chocolate pastry,BAKERY,65000,VND,ITEM
+OP-PROD-033,Muffin việt quất,Blueberry muffin,BAKERY,55000,VND,ITEM
+OP-PROD-034,Muffin chuối,Banana muffin,BAKERY,50000,VND,ITEM
+OP-PROD-035,Bánh mì kẹp gà,Chicken sandwich,BAKERY,95000,VND,ITEM
+OP-PROD-036,Bánh mì kẹp rau,Vegetable sandwich,BAKERY,80000,VND,ITEM
+OP-PROD-037,Bánh bông lan,Sponge cake,BAKERY,50000,VND,ITEM
+OP-PROD-038,Bánh tart trứng,Egg tart,BAKERY,45000,VND,ITEM
+OP-PROD-039,Bánh tart trái cây,Fruit tart,BAKERY,75000,VND,ITEM
+OP-PROD-040,Bánh cuộn quế,Cinnamon roll,BAKERY,60000,VND,ITEM
+MD-PROD-001,Sổ tay hành trình,Voyage notebook,SOUVENIR,95000,VND,ITEM
+OP-PROD-042,Nam châm Hạ Long,Ha Long magnet,SOUVENIR,65000,VND,ITEM
+OP-PROD-043,Nam châm Hội An,Hoi An magnet,SOUVENIR,65000,VND,ITEM
+OP-PROD-044,Bưu thiếp biển,Sea postcard,SOUVENIR,25000,VND,ITEM
+OP-PROD-045,Móc khóa mỏ neo,Anchor keyring,SOUVENIR,75000,VND,ITEM
+OP-PROD-046,Mô hình tàu nhỏ,Mini ship model,SOUVENIR,250000,VND,ITEM
+OP-PROD-047,Túi vải du lịch,Travel tote,SOUVENIR,150000,VND,ITEM
+OP-PROD-048,Bình nước lưu niệm,Souvenir bottle,SOUVENIR,220000,VND,ITEM
+OP-PROD-049,Huy hiệu du thuyền,Cruise pin,SOUVENIR,65000,VND,ITEM
+OP-PROD-050,Khung ảnh lưu niệm,Souvenir frame,SOUVENIR,180000,VND,ITEM
+OP-PROD-051,Túi chống nước điện thoại,Waterproof phone pouch,TRAVEL,120000,VND,ITEM
+OP-PROD-052,Thẻ hành lý,Luggage tag,TRAVEL,80000,VND,ITEM
+OP-PROD-053,Khóa vali,Luggage lock,TRAVEL,140000,VND,ITEM
+OP-PROD-054,Gối cổ du lịch,Travel neck pillow,TRAVEL,220000,VND,ITEM
+OP-PROD-055,Bịt mắt ngủ,Sleep mask,TRAVEL,90000,VND,ITEM
+OP-PROD-056,Nút tai,Earplugs,TRAVEL,45000,VND,ITEM
+OP-PROD-057,Túi đựng hộ chiếu,Passport holder,TRAVEL,160000,VND,ITEM
+OP-PROD-058,Túi đựng mỹ phẩm,Toiletry bag,TRAVEL,160000,VND,ITEM
+OP-PROD-059,Áo mưa gấp gọn,Packable raincoat,TRAVEL,110000,VND,ITEM
+OP-PROD-060,Ô gấp,Compact umbrella,TRAVEL,180000,VND,ITEM
+OP-PROD-061,Nón rộng vành,Sun hat,BEACH,220000,VND,ITEM
+OP-PROD-062,Nón lưỡi trai,Cap,BEACH,160000,VND,ITEM
+OP-PROD-063,Kính râm,Sunglasses,BEACH,250000,VND,ITEM
+OP-PROD-064,Khăn biển,Beach towel,BEACH,240000,VND,ITEM
+OP-PROD-065,Dép đi biển,Beach sandals,BEACH,180000,VND,ITEM
+OP-PROD-066,Túi biển,Beach bag,BEACH,200000,VND,ITEM
+OP-PROD-067,Túi khô 5L,Dry bag 5L,BEACH,220000,VND,ITEM
+OP-PROD-068,Túi khô 10L,Dry bag 10L,BEACH,300000,VND,ITEM
+OP-PROD-069,Kính bơi,Swim goggles,BEACH,180000,VND,ITEM
+OP-PROD-070,Mũ bơi,Swim cap,BEACH,90000,VND,ITEM
+OP-PROD-071,Bàn chải du lịch,Travel toothbrush,PERSONAL_CARE,35000,VND,ITEM
+OP-PROD-072,Kem đánh răng 30g,Toothpaste 30g,PERSONAL_CARE,40000,VND,ITEM
+OP-PROD-073,Dầu gội 50ml,Shampoo 50ml,PERSONAL_CARE,55000,VND,ITEM
+OP-PROD-074,Sữa tắm 50ml,Body wash 50ml,PERSONAL_CARE,55000,VND,ITEM
+OP-PROD-075,Kem dưỡng tay 30ml,Hand cream 30ml,PERSONAL_CARE,90000,VND,ITEM
+OP-PROD-076,Son dưỡng môi,Lip balm,PERSONAL_CARE,85000,VND,ITEM
+OP-PROD-077,Kem chống nắng 50ml,Sunscreen 50ml,PERSONAL_CARE,220000,VND,ITEM
+OP-PROD-078,Khăn giấy bỏ túi,Pocket tissues,PERSONAL_CARE,25000,VND,ITEM
+OP-PROD-079,Khăn ướt 10 miếng,Wet wipes 10 pack,PERSONAL_CARE,35000,VND,ITEM
+OP-PROD-080,Lược gấp,Folding comb,PERSONAL_CARE,45000,VND,ITEM
+OP-PROD-081,Bộ bút màu 12 cây,Colored pencils 12 pack,FAMILY,75000,VND,ITEM
+OP-PROD-082,Sách tô màu biển,Ocean coloring book,FAMILY,65000,VND,ITEM
+OP-PROD-083,Bộ xếp hình 100 mảnh,100-piece puzzle,FAMILY,160000,VND,ITEM
+OP-PROD-084,Bộ bài Uno tương thích,Color card game,FAMILY,120000,VND,ITEM
+OP-PROD-085,Bộ cờ cá ngựa,Ludo set,FAMILY,150000,VND,ITEM
+OP-PROD-086,Bộ domino,Domino set,FAMILY,130000,VND,ITEM
+OP-PROD-087,Giấy gấp origami,Origami paper,FAMILY,55000,VND,ITEM
+OP-PROD-088,Sổ vẽ A5,A5 sketchbook,FAMILY,75000,VND,ITEM
+OP-PROD-089,Bộ sticker biển,Ocean sticker set,FAMILY,45000,VND,ITEM
+OP-PROD-090,Gấu bông cá heo,Dolphin plush,FAMILY,220000,VND,ITEM
+OP-PROD-091,Ảnh in 10x15,Photo print 10x15,PHOTO,80000,VND,ITEM
+OP-PROD-092,Ảnh in 13x18,Photo print 13x18,PHOTO,100000,VND,ITEM
+OP-PROD-093,Ảnh in 20x30,Photo print 20x30,PHOTO,180000,VND,ITEM
+OP-PROD-094,Khung ảnh 10x15,Photo frame 10x15,PHOTO,120000,VND,ITEM
+OP-PROD-095,Khung ảnh 13x18,Photo frame 13x18,PHOTO,150000,VND,ITEM
+OP-PROD-096,Album 20 ảnh,20-photo album,PHOTO,300000,VND,ITEM
+OP-PROD-097,Album 40 ảnh,40-photo album,PHOTO,450000,VND,ITEM
+OP-PROD-098,Ảnh kỹ thuật số đơn,Single digital photo,PHOTO,120000,VND,ITEM
+OP-PROD-099,Bộ 5 ảnh kỹ thuật số,5 digital photos,PHOTO,450000,VND,ITEM
+OP-PROD-100,Bộ 10 ảnh kỹ thuật số,10 digital photos,PHOTO,800000,VND,ITEM
+OP-PROD-101,Mặt nạ dưỡng ẩm,Hydrating face mask,WELLNESS,85000,VND,ITEM
+OP-PROD-102,Dầu massage 30ml,Massage oil 30ml,WELLNESS,150000,VND,ITEM
+OP-PROD-103,Muối tắm 100g,Bath salt 100g,WELLNESS,120000,VND,ITEM
+OP-PROD-104,Bọt biển tắm,Bath sponge,WELLNESS,55000,VND,ITEM
+OP-PROD-105,Băng đô spa,Spa headband,WELLNESS,75000,VND,ITEM
+OP-PROD-106,Khăn mặt cotton,Cotton face towel,WELLNESS,85000,VND,ITEM
+OP-PROD-107,Bóng massage,Massage ball,WELLNESS,110000,VND,ITEM
+OP-PROD-108,Dây kháng lực nhẹ,Light resistance band,WELLNESS,150000,VND,ITEM
+OP-PROD-109,Dây kháng lực vừa,Medium resistance band,WELLNESS,170000,VND,ITEM
+OP-PROD-110,Bình lắc thể thao,Sports shaker bottle,WELLNESS,180000,VND,ITEM
+OP-PROD-111,Cáp USB-C 1m,USB-C cable 1m,ACCESSORY,160000,VND,ITEM
+OP-PROD-112,Cáp USB-A to C,USB-A to C cable,ACCESSORY,140000,VND,ITEM
+OP-PROD-113,Bộ sạc USB-C 20W,USB-C charger 20W,ACCESSORY,320000,VND,ITEM
+OP-PROD-114,Đầu chuyển du lịch,Travel plug adapter,ACCESSORY,280000,VND,ITEM
+OP-PROD-115,Túi đựng cáp,Cable organizer,ACCESSORY,100000,VND,ITEM
+OP-PROD-116,Giá đỡ điện thoại,Phone stand,ACCESSORY,130000,VND,ITEM
+OP-PROD-117,Dây đeo điện thoại,Phone lanyard,ACCESSORY,80000,VND,ITEM
+OP-PROD-118,Túi đựng kính,Glasses pouch,ACCESSORY,90000,VND,ITEM
+OP-PROD-119,Túi đựng thẻ,Card pouch,ACCESSORY,100000,VND,ITEM
+OP-PROD-120,Bút bi du lịch,Travel pen,ACCESSORY,45000,VND,ITEM

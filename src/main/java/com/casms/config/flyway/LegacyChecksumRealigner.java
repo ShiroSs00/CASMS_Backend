@@ -111,7 +111,13 @@ public class LegacyChecksumRealigner {
                             "V35__add_activity_category_and_location_refinement.sql",
                             267207917,
                             Set.of(-1792007694),
-                            "original 4f4f5e0 restored; edit 9d894af carried forward by V40"));
+                            "original 4f4f5e0 restored; edit 9d894af carried forward by V40"),
+                    new AcceptedDrift(
+                            "147",
+                            "V147__allow_invoice_adjustment_reversal_lines.sql",
+                            660413207,
+                            Set.of(972785381),
+                            "make legacy constraint removal tolerant of schemas where those checks were absent"));
 
     private final List<AcceptedDrift> drifts;
 
