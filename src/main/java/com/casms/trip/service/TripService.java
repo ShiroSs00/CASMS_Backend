@@ -1045,6 +1045,9 @@ public class TripService {
                 newStop.setAllAboardTime(oldStop.getAllAboardTime());
                 newStop.setIsEmbarkation(oldStop.getIsEmbarkation());
                 newStop.setIsDisembarkation(oldStop.getIsDisembarkation());
+                newStop.setDisembarkationDayNumber(oldStop.getDisembarkationDayNumber());
+                newStop.setDisembarkationStartTime(oldStop.getDisembarkationStartTime());
+                newStop.setDisembarkationMinutes(oldStop.getDisembarkationMinutes());
                 if (oldStop.getVisits() != null) {
                     List<DestinationVisit> visits = new ArrayList<>();
                     for (DestinationVisit oldVisit : oldStop.getVisits()) {
@@ -1250,6 +1253,9 @@ public class TripService {
                 newStop.setAllAboardTime(oldStop.getAllAboardTime());
                 newStop.setIsEmbarkation(oldStop.getIsEmbarkation());
                 newStop.setIsDisembarkation(oldStop.getIsDisembarkation());
+                newStop.setDisembarkationDayNumber(oldStop.getDisembarkationDayNumber());
+                newStop.setDisembarkationStartTime(oldStop.getDisembarkationStartTime());
+                newStop.setDisembarkationMinutes(oldStop.getDisembarkationMinutes());
                 if (oldStop.getVisits() != null) {
                     List<DestinationVisit> visits = new ArrayList<>();
                     for (DestinationVisit oldVisit : oldStop.getVisits()) {
@@ -1659,6 +1665,9 @@ public class TripService {
                                     stopRes.setAllAboardTime(s.getAllAboardTime());
                                     stopRes.setIsEmbarkation(s.getIsEmbarkation());
                                     stopRes.setIsDisembarkation(s.getIsDisembarkation());
+                                    stopRes.setDisembarkationDayNumber(s.getDisembarkationDayNumber());
+                                    stopRes.setDisembarkationStartTime(s.getDisembarkationStartTime());
+                                    stopRes.setDisembarkationMinutes(s.getDisembarkationMinutes());
                                     if (s.getVisits() != null) {
                                         boolean frozen =
                                                 version.getStatus()

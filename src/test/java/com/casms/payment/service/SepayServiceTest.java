@@ -152,6 +152,8 @@ class SepayServiceTest {
                         webhookIngestionService);
 
         txDb.clear();
+        lenient().when(sepayProperties.isEnabled()).thenReturn(true);
+        lenient().when(sepayProperties.getApiKey()).thenReturn("test-webhook-key");
         lenient().when(sepayProperties.getCardEnabled()).thenReturn(Boolean.TRUE);
         lenient().when(sepayProperties.isCardEnabled()).thenReturn(true);
         lenient().when(paymentRepository.findForBooking(any())).thenReturn(List.of());
@@ -415,7 +417,7 @@ class SepayServiceTest {
                 + " PROCESSED")
     void processWebhook_SuccessfulMatch() {
         when(sepayProperties.isEnabled()).thenReturn(true);
-        when(sepayProperties.getApiKey()).thenReturn(null);
+        when(sepayProperties.getApiKey()).thenReturn("test-webhook-key");
         when(sepayProperties.getUsdToVndRate()).thenReturn(new BigDecimal("25400"));
 
         Payment pendingPayment = new Payment();
@@ -448,7 +450,7 @@ class SepayServiceTest {
         payload.setContent("CASMS BK20260001S1");
         payload.setReferenceCode("MBVCB.3278819588");
 
-        SepayWebhookResponse resp = sepayService.processWebhook(payload, null);
+        SepayWebhookResponse resp = sepayService.processWebhook(payload, "Apikey test-webhook-key");
 
         assertNotNull(resp);
         assertTrue(resp.isSuccess());
@@ -472,7 +474,7 @@ class SepayServiceTest {
         stdBooking.setAgreedFareAmount(new BigDecimal("1000.0000"));
 
         when(sepayProperties.isEnabled()).thenReturn(true);
-        when(sepayProperties.getApiKey()).thenReturn(null);
+        when(sepayProperties.getApiKey()).thenReturn("test-webhook-key");
         when(sepayProperties.getUsdToVndRate()).thenReturn(new BigDecimal("25400"));
 
         Payment pendingPayment = new Payment();
@@ -493,7 +495,7 @@ class SepayServiceTest {
         payload.setTransferAmount(new BigDecimal("7620000"));
         payload.setContent("CASMS BK0001S1");
 
-        SepayWebhookResponse resp = sepayService.processWebhook(payload, null);
+        SepayWebhookResponse resp = sepayService.processWebhook(payload, "Apikey test-webhook-key");
 
         assertNotNull(resp);
         assertTrue(resp.isSuccess());
@@ -505,7 +507,7 @@ class SepayServiceTest {
     @DisplayName("Webhook SePay: Khi confirmPayment ném BusinessException, giao dịch vẫn lưu UNMATCHED và trả về HTTP 200 để tránh SePay retry vô hạn")
     void processWebhook_ConfirmException_SavesAuditTrailWithoutRollback() {
         when(sepayProperties.isEnabled()).thenReturn(true);
-        when(sepayProperties.getApiKey()).thenReturn(null);
+        when(sepayProperties.getApiKey()).thenReturn("test-webhook-key");
         when(sepayProperties.getUsdToVndRate()).thenReturn(new BigDecimal("25400"));
 
         Payment pendingPayment = new Payment();
@@ -531,7 +533,7 @@ class SepayServiceTest {
         payload.setTransferAmount(new BigDecimal("7620000"));
         payload.setContent("CASMS BK20260001S1");
 
-        SepayWebhookResponse resp = sepayService.processWebhook(payload, null);
+        SepayWebhookResponse resp = sepayService.processWebhook(payload, "Apikey test-webhook-key");
 
         assertNotNull(resp);
         assertTrue(resp.isSuccess());
@@ -556,7 +558,7 @@ class SepayServiceTest {
         payload.setId(92704L);
         payload.setTransferType("in");
 
-        SepayWebhookResponse resp = sepayService.processWebhook(payload, null);
+        SepayWebhookResponse resp = sepayService.processWebhook(payload, "Apikey test-webhook-key");
 
         assertNotNull(resp);
         assertTrue(resp.isSuccess());
@@ -589,7 +591,7 @@ class SepayServiceTest {
         payload.setId(92704L);
         payload.setTransferType("out");
 
-        SepayWebhookResponse resp = sepayService.processWebhook(payload, null);
+        SepayWebhookResponse resp = sepayService.processWebhook(payload, "Apikey test-webhook-key");
 
         assertNotNull(resp);
         assertTrue(resp.isSuccess());
@@ -655,7 +657,7 @@ class SepayServiceTest {
                         .description("Thanh toán theo số tiền")
                         .build();
 
-        SepayCheckoutResponse resp = sepayService.createQuickCheckout(req);
+        SepayCheckoutResponse resp = sepayService.createQuickCheckout(req, UUID.randomUUID(), true);
 
         assertNotNull(resp);
         assertNotNull(resp.getPaymentId());
@@ -768,7 +770,7 @@ class SepayServiceTest {
     @DisplayName("Webhook: Khách chuyển khoản thừa tiền so với lệnh QR -> chuyển Finance đối soát OVERPAID")
     void processWebhook_SurplusPayment_AllocatesToSubsequentStage() {
         when(sepayProperties.isEnabled()).thenReturn(true);
-        when(sepayProperties.getApiKey()).thenReturn(null);
+        when(sepayProperties.getApiKey()).thenReturn("test-webhook-key");
         when(sepayProperties.getUsdToVndRate()).thenReturn(new BigDecimal("25400"));
 
         Payment pendingPayment1 = new Payment();
@@ -795,7 +797,7 @@ class SepayServiceTest {
         payload.setContent("CASMS BK0001S1 THANH TOAN GOP");
         payload.setReferenceCode("REF-BANK-9999");
 
-        SepayWebhookResponse resp = sepayService.processWebhook(payload, null);
+        SepayWebhookResponse resp = sepayService.processWebhook(payload, "Apikey test-webhook-key");
 
         assertNotNull(resp);
         assertTrue(resp.isSuccess());
@@ -845,8 +847,6 @@ class SepayServiceTest {
                             }
                             return p;
                         });
-        when(sepayTransactionRepository.save(any(SepayTransaction.class)))
-                .thenAnswer(inv -> inv.getArgument(0));
 
         SepayCardCheckoutRequest req =
                 SepayCardCheckoutRequest.builder()
@@ -864,7 +864,8 @@ class SepayServiceTest {
         SepayCheckoutResponse resp = sepayService.createCardCheckout(req, null, true);
 
         assertNotNull(resp);
-        assertEquals(PaymentStatus.Confirmed, resp.getStatus());
+        // PAY-01 / RG-11: Card checkout stays Pending until verified provider webhook capture.
+        assertEquals(PaymentStatus.Pending, resp.getStatus());
         assertEquals("VND", resp.getPaymentCurrency());
         assertEquals("VISA", resp.getCardBrand());
         assertEquals("VISA", resp.getPaymentChannel());
@@ -872,25 +873,13 @@ class SepayServiceTest {
         assertEquals(new BigDecimal("300.0000"), resp.getAmountUsd());
         assertEquals(new BigDecimal("7620000"), resp.getAmountVnd());
         assertEquals(new BigDecimal("7620000"), resp.getChargedAmount());
-        assertNotNull(resp.getProcessorReference());
-        assertTrue(resp.getProcessorReference().startsWith("SEPAY-VISA-VND-"));
+        assertNull(resp.getProcessorReference());
 
-        verify(paymentService).confirmPayment(eq(resp.getPaymentId()), any(PaymentConfirmRequest.class));
-        verify(sepayTransactionRepository)
-                .save(
-                        argThat(
-                                tx ->
-                                        "SEPAY_VISA".equals(tx.getGateway())
-                                                && "**** **** **** 4242"
-                                                        .equals(tx.getAccountNumber())
-                                                && tx.getTransferAmount()
-                                                                .compareTo(
-                                                                        new BigDecimal("7620000"))
-                                                        == 0));
+        verify(paymentService, never()).confirmPayment(any(), any());
     }
 
     @Test
-    @DisplayName("Thanh toán SePay bằng thẻ MASTERCARD với USD thành công & tự động gạch nợ")
+    @DisplayName("Thanh toán SePay bằng thẻ MASTERCARD với USD giữ Pending chờ webhook xác nhận (PAY-01)")
     void createCardCheckout_Mastercard_Usd_Success() {
         when(sepayProperties.isEnabled()).thenReturn(true);
         when(sepayProperties.getUsdToVndRate()).thenReturn(new BigDecimal("25400"));
@@ -908,8 +897,6 @@ class SepayServiceTest {
                             }
                             return p;
                         });
-        when(sepayTransactionRepository.save(any(SepayTransaction.class)))
-                .thenAnswer(inv -> inv.getArgument(0));
 
         SepayCardCheckoutRequest req =
                 SepayCardCheckoutRequest.builder()
@@ -927,7 +914,7 @@ class SepayServiceTest {
         SepayCheckoutResponse resp = sepayService.createCardCheckout(req, null, true);
 
         assertNotNull(resp);
-        assertEquals(PaymentStatus.Confirmed, resp.getStatus());
+        assertEquals(PaymentStatus.Pending, resp.getStatus());
         assertEquals("USD", resp.getPaymentCurrency());
         assertEquals("MASTERCARD", resp.getCardBrand());
         assertEquals("MASTERCARD", resp.getPaymentChannel());
@@ -935,25 +922,13 @@ class SepayServiceTest {
         assertEquals(new BigDecimal("1000.0000"), resp.getAmountUsd());
         assertEquals(new BigDecimal("25400000"), resp.getAmountVnd());
         assertEquals(new BigDecimal("1000.00"), resp.getChargedAmount());
-        assertNotNull(resp.getProcessorReference());
-        assertTrue(resp.getProcessorReference().startsWith("SEPAY-MASTERCARD-USD-"));
+        assertNull(resp.getProcessorReference());
 
-        verify(paymentService).confirmPayment(eq(resp.getPaymentId()), any(PaymentConfirmRequest.class));
-        verify(sepayTransactionRepository)
-                .save(
-                        argThat(
-                                tx ->
-                                        "SEPAY_MASTERCARD".equals(tx.getGateway())
-                                                && "**** **** **** 7890"
-                                                        .equals(tx.getAccountNumber())
-                                                && tx.getTransferAmount()
-                                                                .compareTo(
-                                                                        new BigDecimal("1000.00"))
-                                                        == 0));
+        verify(paymentService, never()).confirmPayment(any(), any());
     }
 
     @Test
-    @DisplayName("Quick Checkout SePay hỗ trợ thanh toán trực tiếp bằng USD qua thẻ VISA")
+    @DisplayName("Quick Checkout SePay hỗ trợ tạo lệnh USD qua thẻ VISA (Pending chờ webhook PAY-01)")
     void createQuickCheckout_Usd_Visa_Success() {
         when(sepayProperties.isEnabled()).thenReturn(true);
         when(sepayProperties.getUsdToVndRate()).thenReturn(new BigDecimal("25400"));
@@ -967,8 +942,6 @@ class SepayServiceTest {
                             }
                             return p;
                         });
-        when(sepayTransactionRepository.save(any(SepayTransaction.class)))
-                .thenAnswer(inv -> inv.getArgument(0));
 
         SepayQuickCheckoutRequest req =
                 SepayQuickCheckoutRequest.builder()
@@ -980,10 +953,10 @@ class SepayServiceTest {
                         .description("Thanh toán nhanh dịch vụ onboard bằng USD qua Visa")
                         .build();
 
-        SepayCheckoutResponse resp = sepayService.createQuickCheckout(req);
+        SepayCheckoutResponse resp = sepayService.createQuickCheckout(req, UUID.randomUUID(), true);
 
         assertNotNull(resp);
-        assertEquals(PaymentStatus.Confirmed, resp.getStatus());
+        assertEquals(PaymentStatus.Pending, resp.getStatus());
         assertEquals("USD", resp.getPaymentCurrency());
         assertEquals("VISA", resp.getCardBrand());
         assertEquals("**** **** **** 0366", resp.getMaskedCardNumber());
@@ -995,7 +968,7 @@ class SepayServiceTest {
     @DisplayName("Webhook SePay: Nhận giao dịch bằng USD từ cổng thẻ SEPAY_VISA -> xác nhận thành công")
     void processWebhook_UsdCurrency_VisaGateway_Success() {
         when(sepayProperties.isEnabled()).thenReturn(true);
-        when(sepayProperties.getApiKey()).thenReturn(null);
+        when(sepayProperties.getApiKey()).thenReturn("test-webhook-key");
 
         Payment pendingPayment = new Payment();
         pendingPayment.setPaymentId(UUID.randomUUID());
@@ -1021,7 +994,7 @@ class SepayServiceTest {
         payload.setTransferAmount(new BigDecimal("300.00"));
         payload.setContent("CASMS BK20260001S1");
 
-        SepayWebhookResponse resp = sepayService.processWebhook(payload, null);
+        SepayWebhookResponse resp = sepayService.processWebhook(payload, "Apikey test-webhook-key");
 
         assertNotNull(resp);
         assertTrue(resp.isSuccess());

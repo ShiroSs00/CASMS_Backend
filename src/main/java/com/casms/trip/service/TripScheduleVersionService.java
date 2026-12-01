@@ -2820,6 +2820,8 @@ public class TripScheduleVersionService {
             }
         }
 
+        TemplateScheduleTimingPolicy.validate(version.getTrip(), days, stops, entries, violations);
+
         return violations;
     }
 

@@ -26,8 +26,14 @@ import com.casms.ship.entity.*;
 import com.casms.ship.enums.*;
 import com.casms.ship.repository.*;
 import com.casms.ship.util.PortTimeZoneHelper;
+import com.casms.trip.entity.Trip;
+import com.casms.trip.entity.TripScheduleVersion;
+import com.casms.trip.enums.TripScheduleVersionStatus;
+import com.casms.trip.enums.TripStatus;
 import com.casms.trip.repository.TripScheduleVersionRepository;
+import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -244,6 +250,7 @@ class CruiseServiceTest {
 
     @Test
     void createWithoutSourceRejectsAssignedShipWithMissingClassificationExpiry() {
+        setClassificationExpiry(testShip, null);
         var request = new CruiseCreateRequest();
         request.setExpectedPassengerCount(25);
         request.setDepartureDatetime(testCruise.getDepartureDatetime());
@@ -257,7 +264,11 @@ class CruiseServiceTest {
 
         BusinessException error = assertThrows(BusinessException.class, () -> cruiseService.create(request));
 
-        assertEquals("SHIP_CLASSIFICATION_EXPIRY_REQUIRED", error.getCode());
+        assertEquals("SHIP_OPERATIONAL_PROFILE_INCOMPLETE", error.getCode());
+        assertTrue(
+                error.getDetails() instanceof java.util.Map<?, ?> details
+                        && details.get("missingFields") instanceof List<?> missing
+                        && missing.contains("classificationExpiryDate"));
         verify(cruiseRepository, never()).save(any());
     }
 
@@ -360,6 +371,7 @@ class CruiseServiceTest {
 
     @Test
     void startSetsShipInServiceAfterDepartureGatePasses() {
+        setClassificationExpiry(testShip, LocalDate.now(PortTimeZoneHelper.SHIP_TIME_ZONE).plusYears(1));
         testCruise.setStatus(CruiseStatus.PUBLISHED);
         testCruise.setShip(testShip);
         testCruise.setDepartureDatetime(Instant.now().minusSeconds(60));
@@ -480,37 +492,189 @@ class CruiseServiceTest {
     }
 
     @Test
-    @DisplayName("Kiểm tra sẵn sàng vận hành & Publish thành công khi đầy đủ điều kiện")
+    @DisplayName("Luồng phát hành trực tiếp /publish đã ngừng sử dụng và trả về LEGACY_PUBLISH_DISABLED")
     void publishCruise_whenReady_success() {
         testCruise.setShip(testShip);
-        Itinerary itinerary = new Itinerary();
-        itinerary.setItineraryId(UUID.randomUUID());
-        itinerary.setStatus(ItineraryStatus.APPROVED);
-
-        User captainUser = new User();
-        captainUser.setUserId(UUID.randomUUID());
-        captainUser.setUsername("captain_jack");
-
-        CruiseStaff captain = new CruiseStaff();
-        captain.setUser(captainUser);
-        captain.setRoleInCruise("CAPTAIN");
-        captain.setStatus("ACTIVE");
-
         when(cruiseRepository.findById(cruiseId)).thenReturn(Optional.of(testCruise));
-        when(deckRepository.countByShipShipId(shipId)).thenReturn(5L);
-        when(cabinRepository.countByShipShipId(shipId)).thenReturn(50L);
-        when(itineraryRepository.findByCruiseCruiseId(cruiseId)).thenReturn(Optional.of(itinerary));
-        when(cruiseStaffRepository.findByCruise_CruiseId(cruiseId)).thenReturn(List.of(captain));
-        when(cruiseStaffRepository.existsActiveOnboardStaff(cruiseId)).thenReturn(true);
-        when(staffingWorkflow.ready(cruiseId)).thenReturn(true);
-        when(cruiseStaffRepository.findConflictingAssignments(any(), any(), any(), any()))
-                .thenReturn(List.of());
-        when(mainflow.isPlanApproved(cruiseId)).thenReturn(true);
+
+        BusinessException error = assertThrows(BusinessException.class, () -> cruiseService.publish(cruiseId));
+
+        assertEquals(HttpStatus.GONE, error.getStatus());
+        assertEquals("LEGACY_PUBLISH_DISABLED", error.getCode());
+        verify(cruiseRepository, never()).save(any());
+    }
+
+    @Test
+    void createFromSeaDaySourcePreservesExplicitDeparturePortAndSourcePortOverridesClientInput() {
+        UUID versionId = UUID.randomUUID();
+        Trip trip = new Trip();
+        trip.setTripId(UUID.randomUUID());
+        trip.setTripCode("TR-SEA");
+        trip.setStatus(TripStatus.READY);
+        trip.setDurationDays(2);
+        trip.setPlannedScope("DOMESTIC");
+
+        TripScheduleVersion version = new TripScheduleVersion();
+        version.setVersionId(versionId);
+        version.setTrip(trip);
+        version.setVersionNumber(1);
+        version.setRevision(2L);
+        version.setStatus(TripScheduleVersionStatus.PUBLISHED);
+
+        depPort.setCountryCode("VN");
+        retPort.setCountryCode("VN");
+        when(tripScheduleVersionRepository.findById(versionId)).thenReturn(Optional.of(version));
+        when(portRepository.findById(depPort.getPortId())).thenReturn(Optional.of(depPort));
+        when(portRepository.findById(retPort.getPortId())).thenReturn(Optional.of(retPort));
+        when(businessCodeGenerator.next("CR")).thenReturn("CR-SEA-01", "CR-PORT-02");
+        when(cruiseRepository.save(any(Cruise.class))).thenAnswer(inv -> {
+            Cruise c = inv.getArgument(0);
+            if (c.getCruiseId() == null) c.setCruiseId(UUID.randomUUID());
+            return c;
+        });
+
+        // Case 1: SEA_DAY source has null departurePortId -> client's chosen depPort is preserved
+        Instant dep = Instant.now().plus(10, ChronoUnit.DAYS);
+        Instant ret = dep.plus(24, ChronoUnit.HOURS);
+        when(scheduleMaterializationService.previewSchedule(versionId, dep))
+                .thenReturn(CruiseSchedulePreviewResponse.builder()
+                        .departureDatetime(dep).returnDatetime(ret)
+                        .departurePortId(null).returnPortId(retPort.getPortId())
+                        .portCallWindowStatus("PASS").build());
+        CruiseCreateRequest seaReq = new CruiseCreateRequest();
+        seaReq.setCruiseName("Sea Day Departure");
+        seaReq.setSourceVersionId(versionId);
+        seaReq.setExpectedSourceVersionRevision(2L);
+        seaReq.setDepartureDatetime(dep);
+        seaReq.setDeparturePortId(depPort.getPortId());
+        seaReq.setExpectedPassengerCount(20);
+
+        CruiseResponse seaSaved = cruiseService.create(seaReq);
+        assertEquals(depPort.getPortId(), seaSaved.getDeparturePortId());
+
+        // Case 2: Source defines departurePortId -> overrides client input
+        Port sourcePort = new Port();
+        sourcePort.setPortId(UUID.randomUUID());
+        sourcePort.setPortName("Source Port");
+        sourcePort.setStatus(PortStatus.ACTIVE);
+        sourcePort.setCountryCode("VN");
+        when(portRepository.findById(sourcePort.getPortId())).thenReturn(Optional.of(sourcePort));
+        when(scheduleMaterializationService.previewSchedule(versionId, dep))
+                .thenReturn(CruiseSchedulePreviewResponse.builder()
+                        .departureDatetime(dep).returnDatetime(ret)
+                        .departurePortId(sourcePort.getPortId()).returnPortId(retPort.getPortId())
+                        .portCallWindowStatus("PASS").build());
+        CruiseCreateRequest portReq = new CruiseCreateRequest();
+        portReq.setCruiseName("Source Port Override");
+        portReq.setSourceVersionId(versionId);
+        portReq.setExpectedSourceVersionRevision(2L);
+        portReq.setDepartureDatetime(dep);
+        portReq.setDeparturePortId(depPort.getPortId());
+        portReq.setExpectedPassengerCount(20);
+
+        CruiseResponse portSaved = cruiseService.create(portReq);
+        assertEquals(sourcePort.getPortId(), portSaved.getDeparturePortId());
+    }
+
+    @Test
+    void updateDraftRejectsShipReassignmentBypass() {
+        testCruise.setShip(testShip);
+        when(cruiseRepository.findByIdForUpdate(cruiseId)).thenReturn(Optional.of(testCruise));
+        when(bookingRepository.countByCruiseCruiseId(cruiseId)).thenReturn(0L);
+
+        var req = new com.casms.ship.dto.request.CruiseUpdateDraftRequest();
+        req.setShipId(UUID.randomUUID());
+
+        BusinessException ex = assertThrows(BusinessException.class, () -> cruiseService.updateDraft(cruiseId, req));
+        assertEquals("SHIP_ASSIGNMENT_ENDPOINT_REQUIRED", ex.getCode());
+        verify(cruiseRepository, never()).save(any());
+    }
+
+    @Test
+    void shipAssignmentMutationsEnforceDownstreamImpactGuardAndActorAuthorization() {
+        CruiseShipAssignmentPolicy policy = mock(CruiseShipAssignmentPolicy.class);
+        ReflectionTestUtils.setField(cruiseService, "shipAssignmentPolicy", policy);
+        setClassificationExpiry(testShip, LocalDate.now(PortTimeZoneHelper.SHIP_TIME_ZONE).plusYears(1));
+        testCruise.setShip(testShip);
+        when(cruiseRepository.findByIdForUpdate(cruiseId)).thenReturn(Optional.of(testCruise));
+        doThrow(new BusinessException(HttpStatus.CONFLICT, "SHIP_CHANGE_IMPACT_BLOCKED", "Blocked"))
+                .when(policy).requireSafeDownstream(cruiseId, null, "UNASSIGN");
+
+        BusinessException unassignError = assertThrows(
+                BusinessException.class, () -> cruiseService.unassignShip(cruiseId, UUID.randomUUID()));
+        assertEquals("SHIP_CHANGE_IMPACT_BLOCKED", unassignError.getCode());
+        verify(cruiseRepository, never()).save(any());
+
+        UUID unauthorizedActor = UUID.randomUUID();
+        doThrow(new BusinessException(HttpStatus.FORBIDDEN, "ACCESS_DENIED", "Forbidden"))
+                .when(policy).requireActor(unauthorizedActor);
+        var changeRequest = new CruiseChangeImpactRequest();
+        changeRequest.setNewShipId(UUID.randomUUID());
+        BusinessException applyError = assertThrows(
+                BusinessException.class,
+                () -> cruiseService.applyChange(cruiseId, changeRequest, unauthorizedActor));
+        assertEquals("ACCESS_DENIED", applyError.getCode());
+    }
+
+    @Test
+    void updateDraftPreservesValidCustomWindowsAndRevalidatesPortWindowsOnShift() {
+        PortWindowEvaluator evaluator = mock(PortWindowEvaluator.class);
+        ReflectionTestUtils.setField(cruiseService, "portWindowEvaluator", evaluator);
+        Instant oldDep = Instant.now().plus(20, ChronoUnit.DAYS);
+        Instant oldRet = oldDep.plus(3, ChronoUnit.DAYS);
+        testCruise.setDepartureDatetime(oldDep);
+        testCruise.setReturnDatetime(oldRet);
+        Instant bookingOpen = oldDep.minus(10, ChronoUnit.DAYS);
+        Instant bookingClose = oldDep.minus(5, ChronoUnit.DAYS);
+        Instant guidanceOpen = oldDep.minus(4, ChronoUnit.DAYS);
+        Instant guidanceClose = oldDep.minus(1, ChronoUnit.DAYS);
+        testCruise.setBookingOpensAt(bookingOpen);
+        testCruise.setBookingClosesAt(bookingClose);
+        testCruise.setGuidanceOpensAt(guidanceOpen);
+        testCruise.setGuidanceClosesAt(guidanceClose);
+
+        var request = new com.casms.ship.dto.request.CruiseUpdateDraftRequest();
+        request.setDepartureDatetime(oldDep.plus(2, ChronoUnit.DAYS));
+        request.setReturnDatetime(oldRet.plus(2, ChronoUnit.DAYS));
+        when(cruiseRepository.findByIdForUpdate(cruiseId)).thenReturn(Optional.of(testCruise));
+        when(bookingRepository.countByCruiseCruiseId(cruiseId)).thenReturn(0L);
         when(cruiseRepository.save(any(Cruise.class))).thenAnswer(i -> i.getArgument(0));
 
-        CruiseResponse response = cruiseService.publish(cruiseId);
+        cruiseService.updateDraft(cruiseId, request);
 
-        assertEquals(CruiseStatus.PUBLISHED, response.getStatus());
-        verify(cruiseRepository).save(testCruise);
+        assertEquals(bookingOpen, testCruise.getBookingOpensAt());
+        assertEquals(bookingClose, testCruise.getBookingClosesAt());
+        assertEquals(guidanceOpen, testCruise.getGuidanceOpensAt());
+        assertEquals(guidanceClose, testCruise.getGuidanceClosesAt());
+        verify(evaluator).requireCruise(cruiseId);
+        verify(cruisePreparationService).invalidateSignoffs(eq(cruiseId), anyString());
+        verify(cruiseAuditService).recordEvent(
+                eq(testCruise), eq("DRAFT_SCHEDULE_SHIFT"), anyString(), isNull(),
+                eq("CRM"), eq("CRUISE_UPDATE_DRAFT"), eq("WHOLE_CRUISE"),
+                anyString(), anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void updateDraftRejectsShiftWhenConfiguredWindowsBecomeInvalidForNewDeparture() {
+        Instant oldDep = Instant.now().plus(20, ChronoUnit.DAYS);
+        Instant oldRet = oldDep.plus(3, ChronoUnit.DAYS);
+        testCruise.setDepartureDatetime(oldDep);
+        testCruise.setReturnDatetime(oldRet);
+        testCruise.setBookingOpensAt(oldDep.minus(10, ChronoUnit.DAYS));
+        testCruise.setBookingClosesAt(oldDep.minus(1, ChronoUnit.DAYS));
+        testCruise.setGuidanceOpensAt(oldDep.minus(20, ChronoUnit.HOURS));
+        testCruise.setGuidanceClosesAt(oldDep.minus(2, ChronoUnit.HOURS));
+
+        var request = new com.casms.ship.dto.request.CruiseUpdateDraftRequest();
+        request.setDepartureDatetime(oldDep.minus(3, ChronoUnit.DAYS));
+        request.setReturnDatetime(oldRet.minus(3, ChronoUnit.DAYS));
+        when(cruiseRepository.findByIdForUpdate(cruiseId)).thenReturn(Optional.of(testCruise));
+        when(bookingRepository.countByCruiseCruiseId(cruiseId)).thenReturn(0L);
+
+        BusinessException error = assertThrows(
+                BusinessException.class, () -> cruiseService.updateDraft(cruiseId, request));
+
+        assertEquals("WINDOWS_INVALID_FOR_NEW_DEPARTURE", error.getCode());
+        verify(cruiseRepository, never()).save(any());
     }
 }

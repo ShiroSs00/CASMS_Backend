@@ -15,7 +15,7 @@ class BookingLookupContractTest {
     @Test
     void missingReferenceReturnsBadRequestBeforeLookup() throws Exception {
         var service = mock(BookingService.class);
-        var mvc = MockMvcBuilders.standaloneSetup(new BookingController(service, null))
+        var mvc = MockMvcBuilders.standaloneSetup(new BookingController(service, null, null))
                 .setControllerAdvice(new GlobalExceptionHandler())
                 .build();
 

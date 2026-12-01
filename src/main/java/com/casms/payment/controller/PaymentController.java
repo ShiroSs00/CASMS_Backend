@@ -43,14 +43,14 @@ public class PaymentController {
     public ApiResponse<PaymentResponse> createPayment(
             @RequestBody @Valid PaymentCreateRequest request) {
         return ApiResponse.success(
-                "Payment initiated successfully", service.createPayment(request));
+                "Payment initiated successfully", service.createManualPayment(request));
     }
 
     @Operation(
-            summary = "Xác nhận giao dịch thanh toán thành công",
+            summary = "Xác nhận giao dịch thanh toán thủ công thành công",
             description =
-                    "Xác nhận kết quả thanh toán từ cổng thanh toán/quầy thu ngân, tự động chuyển"
-                        + " đơn sang Confirmed nếu đủ tiền")
+                    "Xác nhận kết quả thu tiền thủ công (Tiền mặt / Sandbox trong môi trường thử nghiệm),"
+                        + " tự động chuyển đơn sang Confirmed nếu đủ tiền và đã chấp nhận hợp đồng")
     @PreAuthorize("hasAuthority('PAYMENT_PROCESS')")
     @PostMapping("/{paymentId}/confirm")
     public ApiResponse<PaymentResponse> confirmPayment(
@@ -58,14 +58,13 @@ public class PaymentController {
                     UUID paymentId,
             @RequestBody @Valid PaymentConfirmRequest request) {
         return ApiResponse.success(
-                "Payment confirmed successfully", service.confirmPayment(paymentId, request));
+                "Payment confirmed successfully", service.confirmManualPayment(paymentId, request));
     }
 
     @Operation(
-            summary = "Ghi nhận giao dịch thanh toán thất bại (BE-16)",
+            summary = "Ghi nhận giao dịch thanh toán thủ công thất bại (BE-16)",
             description =
-                    "Cập nhật trạng thái giao dịch sang Failed kèm lý do từ cổng thanh toán"
-                        + " (Idempotent)")
+                    "Cập nhật trạng thái giao dịch thủ công sang Failed kèm lý do (Idempotent)")
     @PreAuthorize("hasAuthority('PAYMENT_PROCESS')")
     @PostMapping("/{paymentId}/fail")
     public ApiResponse<PaymentResponse> failPayment(
@@ -73,7 +72,7 @@ public class PaymentController {
                     UUID paymentId,
             @RequestParam(required = false) String reason) {
         return ApiResponse.success(
-                "Payment marked as failed", service.failPayment(paymentId, reason));
+                "Payment marked as failed", service.failManualPayment(paymentId, reason));
     }
 
     @Operation(

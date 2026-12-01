@@ -60,6 +60,18 @@ class CruiseWorkHandoffServiceTest {
         verify(jdbc, never()).update(anyString(), any(Object[].class));
     }
 
+    @Test
+    void asmMayReadProgramsMatchesConfigureEligibilityOnEditableCruise() {
+        var asm = actor(Role.ACTIVITY_SERVICE_MANAGER, "TOUR_PACKAGE_MANAGE");
+        when(jdbc.queryForObject(contains("FROM \"CruiseWorkHandoff\""), eq(Boolean.class), eq(cruise), eq(user), anyBoolean()))
+                .thenReturn(false);
+        when(jdbc.queryForObject(contains("FROM \"Cruise\" c"), eq(Boolean.class), eq(cruise), eq(user)))
+                .thenReturn(true, false);
+
+        assertEquals(true, service.mayReadPrograms(cruise, asm));
+        assertEquals(false, service.mayReadPrograms(cruise, asm));
+    }
+
     private CasmsPrincipal linkedAsm() {
         var asm = actor(Role.ACTIVITY_SERVICE_MANAGER, "TOUR_PACKAGE_MANAGE");
         when(jdbc.queryForObject(contains("coalesce(p.status"), eq(Boolean.class), eq(cruise))).thenReturn(true);

@@ -113,6 +113,57 @@ class ItineraryProgramPolicyTest {
                 stop, lateArrival.plusSeconds(60), starts.plusSeconds(1), cruise));
     }
 
+    @Test void activitySpaceAllowsAttendancePosAndBlocksServicePosOrUnclassifiedPos() {
+        JdbcTemplate jdbc = mock(JdbcTemplate.class);
+        ItineraryProgramPolicy areaPolicy = new ItineraryProgramPolicy(jdbc);
+        UUID areaId = UUID.randomUUID(), cruiseId = UUID.randomUUID(), deckId = UUID.randomUUID(),
+                shipId = UUID.randomUUID(), modelId = UUID.randomUUID();
+
+        Map<String, Object> attendancePosArea = new HashMap<>();
+        attendancePosArea.put("area_usage", "ACTIVITY_SPACE");
+        attendancePosArea.put("object_type", "FACILITY");
+        attendancePosArea.put("cabin_id", null);
+        attendancePosArea.put("ship_model_id", modelId);
+        attendancePosArea.put("deck_id", deckId);
+        attendancePosArea.put("ship_id", shipId);
+        attendancePosArea.put("service_assigned", false);
+        attendancePosArea.put("service_pos_assigned", false);
+        attendancePosArea.put("pos_assigned", true);
+        attendancePosArea.put("service_staff_assigned", false);
+        attendancePosArea.put("staff_assigned", true);
+        when(jdbc.queryForList(contains("service_pos_assigned"), eq(areaId), eq(cruiseId)))
+                .thenReturn(java.util.List.of(attendancePosArea));
+        assertEquals(deckId, areaPolicy.prepareActivityArea(areaId, cruiseId));
+
+        Map<String, Object> servicePosArea = new HashMap<>(attendancePosArea);
+        servicePosArea.put("service_pos_assigned", true);
+        when(jdbc.queryForList(contains("service_pos_assigned"), eq(areaId), eq(cruiseId)))
+                .thenReturn(java.util.List.of(servicePosArea));
+        assertCode("ACTIVITY_AREA_REQUIRED", () -> areaPolicy.prepareActivityArea(areaId, cruiseId));
+
+        Map<String, Object> serviceStaffArea = new HashMap<>(attendancePosArea);
+        serviceStaffArea.put("service_staff_assigned", true);
+        when(jdbc.queryForList(contains("service_pos_assigned"), eq(areaId), eq(cruiseId)))
+                .thenReturn(java.util.List.of(serviceStaffArea));
+        assertCode("ACTIVITY_AREA_REQUIRED", () -> areaPolicy.prepareActivityArea(areaId, cruiseId));
+
+        Map<String, Object> otherWithPos = new HashMap<>(attendancePosArea);
+        otherWithPos.put("area_usage", "OTHER");
+        when(jdbc.queryForList(contains("service_pos_assigned"), eq(areaId), eq(cruiseId)))
+                .thenReturn(java.util.List.of(otherWithPos));
+        assertCode("ACTIVITY_AREA_REQUIRED", () -> areaPolicy.prepareActivityArea(areaId, cruiseId));
+
+        Map<String, Object> cleanOther = new HashMap<>(otherWithPos);
+        cleanOther.put("pos_assigned", false);
+        cleanOther.put("staff_assigned", false);
+        when(jdbc.queryForList(contains("service_pos_assigned"), eq(areaId), eq(cruiseId)))
+                .thenReturn(java.util.List.of(cleanOther));
+        assertEquals(deckId, areaPolicy.prepareActivityArea(areaId, cruiseId));
+        verify(jdbc).update(contains("SET area_usage='ACTIVITY_SPACE'"), eq(areaId));
+        verify(jdbc).update(contains("INSERT INTO audit_log"), any(), any(), eq("SHIP_AREA_USAGE_PROMOTED"),
+                eq("ShipModelObject"), eq(areaId), eq("SUCCESS"), contains("before=OTHER|after=ACTIVITY_SPACE"), any());
+    }
+
     private void assertCode(String code, Executable action) {
         assertEquals(code, assertThrows(BusinessException.class, action).getCode());
     }

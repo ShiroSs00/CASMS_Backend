@@ -12,6 +12,7 @@ import com.casms.activity.repository.*;
 import com.casms.booking.entity.Booking;
 import com.casms.booking.entity.BookingPassenger;
 import com.casms.booking.enums.BookingStatus;
+import com.casms.booking.enums.BookingPassengerParticipationStatus;
 import com.casms.booking.repository.BookingPassengerRepository;
 import com.casms.identity.entity.Passenger;
 import com.casms.ship.entity.Cruise;
@@ -58,7 +59,7 @@ class ActivityRegistrationWorkflowTest {
         BookingPassenger bp = new BookingPassenger();
         bp.setPassenger(passenger);
         bp.setBooking(booking);
-        bp.setParticipationStatus(com.casms.booking.enums.BookingPassengerParticipationStatus.Active);
+        bp.setParticipationStatus(BookingPassengerParticipationStatus.Active);
         OnboardActivity a = new OnboardActivity();
         a.setOnboardActivityId(activityId);
         a.setCruise(cruise);
@@ -95,7 +96,7 @@ class ActivityRegistrationWorkflowTest {
         BookingPassenger bp = new BookingPassenger();
         bp.setPassenger(passenger);
         bp.setBooking(booking);
-        bp.setParticipationStatus(com.casms.booking.enums.BookingPassengerParticipationStatus.Active);
+        bp.setParticipationStatus(BookingPassengerParticipationStatus.Active);
         OnboardActivity a = new OnboardActivity();
         a.setOnboardActivityId(activityId);
         a.setCruise(cruise);
@@ -109,9 +110,10 @@ class ActivityRegistrationWorkflowTest {
                                 eq(bpId), eq(activityId), any()))
                 .thenReturn(false);
         when(registrations.sumOnboardParticipants(eq(activityId), any())).thenReturn(0L);
-        assertThrows(
+        IllegalStateException capacityError = assertThrows(
                 IllegalStateException.class,
                 () -> service.register(bpId, activityId, 2, userId, true));
+        assertEquals("Activity capacity exceeded", capacityError.getMessage());
         verify(registrations, never()).save(any());
     }
 

@@ -6,6 +6,7 @@ import static org.mockito.Mockito.*;
 
 import com.casms.booking.entity.Booking;
 import com.casms.common.exception.BusinessException;
+import com.casms.identity.entity.User;
 import com.casms.identity.repository.UserRepository;
 import com.casms.payment.dto.request.RefundApproveRequest;
 import com.casms.payment.dto.request.RefundCompleteRequest;
@@ -13,6 +14,8 @@ import com.casms.payment.dto.request.RefundCreateRequest;
 import com.casms.payment.dto.response.InvoiceResponse;
 import com.casms.payment.dto.response.RefundResponse;
 import com.casms.payment.entity.*;
+import com.casms.payment.enums.PaymentMethod;
+import com.casms.payment.enums.PaymentOperationType;
 import com.casms.payment.enums.PaymentStatus;
 import com.casms.payment.enums.RefundStatus;
 import com.casms.payment.repository.*;
@@ -59,8 +62,12 @@ class RefundServiceTest {
         payment = new Payment();
         payment.setPaymentId(paymentId);
         payment.setBooking(booking);
+        payment.setPaymentMethod(PaymentMethod.Cash);
+        payment.setOperationType(PaymentOperationType.Collect);
         payment.setStatus(PaymentStatus.Confirmed);
+        payment.setConfirmedAt(Instant.now());
         payment.setConfirmedAmount(new BigDecimal("1000.00"));
+        payment.setInternalReceiptReference("RCPT-UNIT-1");
         payment.setCurrency("USD");
     }
 
@@ -127,6 +134,10 @@ class RefundServiceTest {
         refund.setStatus(RefundStatus.Requested);
         refund.setRequestedAmount(new BigDecimal("300.00"));
 
+        UUID approverId = UUID.randomUUID();
+        User approver = new User();
+        approver.setUserId(approverId);
+        when(userRepository.findById(approverId)).thenReturn(Optional.of(approver));
         when(refundRepository.findByIdForUpdate(refId)).thenReturn(Optional.of(refund));
         when(refundRepository.save(any(Refund.class))).thenAnswer(inv -> inv.getArgument(0));
         when(refundLineRepository.findByRefund_RefundId(refId)).thenReturn(List.of());
@@ -134,7 +145,7 @@ class RefundServiceTest {
         RefundApproveRequest approveReq = new RefundApproveRequest();
         approveReq.setApprovedAmount(new BigDecimal("250.00"));
 
-        RefundResponse response = refundService.approveRefund(refId, approveReq, null);
+        RefundResponse response = refundService.approveRefund(refId, approveReq, approverId);
 
         assertNotNull(response);
         assertEquals(RefundStatus.Approved, response.getStatus());
@@ -150,6 +161,10 @@ class RefundServiceTest {
         refund.setStatus(RefundStatus.Requested);
         refund.setRequestedAmount(new BigDecimal("300.00"));
 
+        UUID approverId = UUID.randomUUID();
+        User approver = new User();
+        approver.setUserId(approverId);
+        when(userRepository.findById(approverId)).thenReturn(Optional.of(approver));
         when(refundRepository.findByIdForUpdate(refId)).thenReturn(Optional.of(refund));
 
         RefundApproveRequest approveReq = new RefundApproveRequest();
@@ -158,7 +173,7 @@ class RefundServiceTest {
         BusinessException ex =
                 assertThrows(
                         BusinessException.class,
-                        () -> refundService.approveRefund(refId, approveReq, null));
+                        () -> refundService.approveRefund(refId, approveReq, approverId));
         assertEquals("APPROVED_AMOUNT_EXCEEDED", ex.getCode());
     }
 
@@ -172,9 +187,12 @@ class RefundServiceTest {
         refund.setStatus(RefundStatus.Approved);
         refund.setRequestedAmount(new BigDecimal("300.00"));
         refund.setApprovedAmount(new BigDecimal("300.00"));
+        refund.setApprovedAt(Instant.now());
         refund.setRefundReason("Hoàn cọc hủy phòng");
 
         when(refundRepository.findByIdForUpdate(refId)).thenReturn(Optional.of(refund));
+        when(refundRepository.findByOriginalPayment_PaymentIdOrderByRequestedAtDesc(paymentId))
+                .thenReturn(List.of(refund));
         when(refundRepository.save(any(Refund.class))).thenAnswer(inv -> inv.getArgument(0));
         when(refundLineRepository.findByRefund_RefundId(refId)).thenReturn(List.of());
 

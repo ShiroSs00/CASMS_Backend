@@ -12,6 +12,7 @@ import com.casms.ship.dto.request.CruiseStaffRequest;
 import com.casms.staffing.StaffingWorkflowService;
 import com.casms.staffing.StaffingWorkflowService.*;
 import com.casms.ship.entity.*;
+import com.casms.ship.repository.ShipModelRepository;
 import com.casms.ship.enums.*;
 import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.BeforeEach;
@@ -68,6 +69,7 @@ class ItineraryProgramsPostgresIntegrationTest {
     @Autowired RolePermissionRepository roles;
     @Autowired MockMvc mvc;
     @Autowired JwtService jwt;
+    @Autowired ShipModelRepository readModels;
     private UUID cruiseId, itineraryId, stopId, areaId, serviceAreaId, sourceActivity, sourceExcursion, destinationId, shipId;
     private final Instant departure = Instant.parse("2030-02-01T00:00:00Z");
     private final Instant arrival = departure.plusSeconds(8*3600);
@@ -118,6 +120,9 @@ class ItineraryProgramsPostgresIntegrationTest {
         CruiseStop stop=new CruiseStop(); stop.setItinerary(itinerary); stop.setPort(port); stop.setDestination(destination);
         stop.setArrivalItineraryDay(first); stop.setDepartureItineraryDay(first); stop.setStopOrder(1);
         stop.setPlannedArrival(arrival); stop.setPlannedDeparture(portDeparture); stop.setAllAboardTime(portDeparture.minusSeconds(3600));
+        // Complete the final-port fixture required by the active disembarkation contract.
+        stop.setDisembarkationStartsAt(portDeparture.minusSeconds(3600));
+        stop.setDisembarkationMinutes(30); stop.setDisembarkationPlannedArrival(arrival);
         stop.setCallType(CruiseStopCallType.NORMAL); stop.setArrivalMethod(CruiseStopArrivalMethod.BERTH);
         stop.setStatus(CruiseStopStatus.PLANNED); em.persist(stop); stopId=stop.getCruiseStopId();
         em.flush(); em.clear();
@@ -511,6 +516,21 @@ class ItineraryProgramsPostgresIntegrationTest {
         assertEquals("PENDING_ASM", toAsm.status());
     }
 
+    @Test void br14DecisionAllowsSharedAndAdjacentOnboardVenuesWithoutRetiredBuffers() {
+        var first = programs.assign(itineraryId, revision(), List.of(sourceActivity), List.of());
+        programs.scheduleActivity(itineraryId, first.activityIds().getFirst(), revision(), activitySchedule(areaId));
+        var adjacent = programs.assign(itineraryId, revision(), List.of(sourceActivity), List.of());
+        programs.scheduleActivity(itineraryId, adjacent.activityIds().getFirst(), revision(),
+                new ItineraryProgramService.ActivitySchedule(arrival.plusSeconds(7200), arrival.plusSeconds(14400),
+                        areaId, "Shared venue", 20, BigDecimal.ZERO));
+        var overlapping = programs.assign(itineraryId, revision(), List.of(sourceActivity), List.of());
+        programs.scheduleActivity(itineraryId, overlapping.activityIds().getFirst(), revision(), activitySchedule(areaId));
+        assertEquals(3, jdbc.queryForObject("SELECT count(*) FROM \"OnboardActivity\" WHERE cruise_id=? AND area_object_id=?",
+                Integer.class, cruiseId, areaId));
+        assertDoesNotThrow(() -> policy.requireComplete(cruiseId));
+        // This proves only the removed exclusive-venue rule, not aggregate capacity or staff availability.
+    }
+
     @Test void stagedAssignmentCompletesOnlyAfterBothSchedulesAndAllowsConcurrentAreaActivities() {
         assertDoesNotThrow(()->policy.requireComplete(cruiseId)); // no catalog-wide requirement
         var assigned=assignBoth();
@@ -619,9 +639,44 @@ class ItineraryProgramsPostgresIntegrationTest {
         assertCode("ACTIVITY_AREA_REQUIRED",()->programs.scheduleActivity(itineraryId,id,revision(),activitySchedule(serviceAreaId)));
         assertCode("ACTIVITY_AREA_REQUIRED",()->policy.requireActivityArea(areaId,UUID.randomUUID(),false));
         jdbc.update("UPDATE \"ShipModelObject\" SET area_usage='OTHER' WHERE ship_model_object_id=?",areaId);
-        assertCode("ACTIVITY_AREA_REQUIRED",()->programs.scheduleActivity(itineraryId,id,revision(),activitySchedule(areaId)));
+        // Strict read validation still rejects OTHER; the authorized schedule command
+        // has its own controlled promotion under UX06-DEC-08.
+        assertCode("ACTIVITY_AREA_REQUIRED",()->policy.requireActivityArea(areaId,cruiseId,false));
         assertCode("ACTIVITY_OUTSIDE_CRUISE",()->programs.scheduleActivity(itineraryId,id,revision(),
                 new ItineraryProgramService.ActivitySchedule(departure.minusSeconds(1),arrival,areaId,"Deck",20,BigDecimal.ZERO)));
+    }
+
+    @Test void approvedStagedSchedulingPromotesOtherWithTransactionalActorAudit() {
+        var assigned=assignBoth(); UUID id=assigned.activityIds().getFirst();
+        jdbc.update("UPDATE \"ShipModelObject\" SET area_usage='OTHER' WHERE ship_model_object_id=?",areaId);
+        var asm=actor(Role.ACTIVITY_SERVICE_MANAGER);
+        long before=revision();
+        long after=asActor(asm,()->programs.scheduleActivity(itineraryId,id,before,activitySchedule(areaId)));
+        assertEquals(before+1,after);
+        assertEquals("ACTIVITY_SPACE",jdbc.queryForObject("SELECT area_usage FROM \"ShipModelObject\" WHERE ship_model_object_id=?",String.class,areaId));
+        var audit=jdbc.queryForMap("SELECT * FROM audit_log WHERE entity_id=? AND action='SHIP_AREA_USAGE_PROMOTED'",areaId);
+        assertEquals(asm.getUserId(),audit.get("actor_user_id"));
+        assertEquals("SUCCESS",audit.get("result"));
+        String detail=Objects.toString(audit.get("detail"));
+        assertTrue(detail.contains("cruiseId="+cruiseId));
+        assertTrue(detail.contains("shipId="+shipId));
+        assertTrue(detail.contains("before=OTHER|after=ACTIVITY_SPACE"));
+        assertNotNull(audit.get("occurred_at"));
+        assertEquals(areaId,jdbc.queryForObject("SELECT area_object_id FROM \"OnboardActivity\" WHERE onboard_activity_id=?",UUID.class,id));
+    }
+
+    @Test void failedStagedSchedulingRollsBackControlledPromotionAuditAndRevision() {
+        var assigned=assignBoth(); UUID id=assigned.activityIds().getFirst();
+        jdbc.update("UPDATE \"ShipModelObject\" SET area_usage='OTHER' WHERE ship_model_object_id=?",areaId);
+        TestTransaction.flagForCommit(); TestTransaction.end(); // only synthetic disposable-DB fixtures
+        long before=revision();
+        var valid=activitySchedule(areaId);
+        assertCode("PROGRAM_DETAILS_REQUIRED",()->programs.scheduleActivity(itineraryId,id,before,
+                new ItineraryProgramService.ActivitySchedule(valid.startsAt(),valid.endsAt(),areaId," ",valid.capacity(),valid.price())));
+        assertEquals("OTHER",jdbc.queryForObject("SELECT area_usage FROM \"ShipModelObject\" WHERE ship_model_object_id=?",String.class,areaId));
+        assertEquals(0,jdbc.queryForObject("SELECT count(*) FROM audit_log WHERE entity_id=? AND action='SHIP_AREA_USAGE_PROMOTED'",Integer.class,areaId));
+        assertEquals(before,revision());
+        assertNull(jdbc.queryForObject("SELECT area_object_id FROM \"OnboardActivity\" WHERE onboard_activity_id=?",UUID.class,id));
     }
 
     @Test void rejectsShoreReturnAtAllAboardAndMissingLocation() {
@@ -680,6 +735,84 @@ class ItineraryProgramsPostgresIntegrationTest {
         assertEquals("DRAFT",jdbc.queryForObject("SELECT status::text FROM \"Itinerary\" WHERE itinerary_id=?",String.class,itineraryId));
     }
 
+    @Test void exactModelReadsPreserveLegacyRowsAndRealJdbcJsonTypes() throws Exception {
+        var ship = em.find(Ship.class, shipId);
+        var deck = em.find(ShipModelObject.class, areaId).getDeck();
+        UUID ready = em.find(ShipModelObject.class, areaId).getShipModel().getShipModelId();
+        var draft = readModelFixture(ship, ShipModelStatus.DRAFT);
+        UUID sameName = area(draft, deck, "Event space");
+        UUID withoutDeck = area(draft, null, "Unmapped facility");
+        var empty = readModelFixture(ship, ShipModelStatus.FAILED);
+        em.flush();
+        String admin = token(Role.ADMIN);
+        assertTrue(readModels.existsByShipModelIdAndShip_ShipId(draft.getShipModelId(), shipId));
+        mvc.perform(get("/ships/{ship}/areas", shipId).header("Authorization", admin)
+                .param("shipModelId", draft.getShipModelId().toString()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.length()").value(1))
+                .andExpect(jsonPath("$.data[0].id").value(sameName.toString()));
+        mvc.perform(get("/ships/{ship}/areas/usages", shipId).header("Authorization", admin)
+                .param("shipModelId", draft.getShipModelId().toString()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.length()").value(2))
+                .andExpect(jsonPath("$.data[*].id", Matchers.containsInAnyOrder(sameName.toString(), withoutDeck.toString())))
+                .andExpect(jsonPath("$.data[*].model_status", Matchers.everyItem(Matchers.is("DRAFT"))))
+                .andExpect(jsonPath("$.data[*].has_services", Matchers.everyItem(Matchers.is(false))));
+        mvc.perform(get("/ships/{ship}/areas/usages", shipId).header("Authorization", token(Role.CRUISE_MANAGER)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.length()").value(4));
+        mvc.perform(get("/ships/{ship}/areas", shipId).header("Authorization", admin))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.length()").value(2))
+                .andExpect(jsonPath("$.data[*].id", Matchers.containsInAnyOrder(areaId.toString(), serviceAreaId.toString())));
+        for (String suffix : List.of("/areas", "/areas/usages")) {
+            mvc.perform(get("/ships/" + shipId + suffix).header("Authorization", admin)
+                    .param("shipModelId", empty.getShipModelId().toString()))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.data").isEmpty());
+            mvc.perform(get("/ships/" + shipId + suffix).header("Authorization", admin)
+                    .param("shipModelId", ready.toString()))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.data.length()").value(2));
+        }
+    }
+
+    @Test void foreignAndMissingModelsFailRealRepositoryOwnershipAndHttpReads() throws Exception {
+        var other = new Ship(); other.setShipCode("SH-" + UUID.randomUUID().toString().substring(0, 8)); other.setShipName("Other ship");
+        other.setStatus(ShipStatus.DRAFT); other.setTotalCapacity(100); other.setTotalDecks(1); em.persist(other);
+        var foreign = readModelFixture(other, ShipModelStatus.READY);
+        em.flush();
+        assertTrue(readModels.existsByShipModelIdAndShip_ShipId(foreign.getShipModelId(), other.getShipId()));
+        assertFalse(readModels.existsByShipModelIdAndShip_ShipId(foreign.getShipModelId(), shipId));
+        UUID missing = UUID.randomUUID();
+        assertFalse(readModels.existsByShipModelIdAndShip_ShipId(missing, shipId));
+        for (UUID id : List.of(foreign.getShipModelId(), missing)) {
+            for (String suffix : List.of("/areas", "/areas/usages")) {
+                mvc.perform(get("/ships/" + shipId + suffix).header("Authorization", token(Role.ADMIN))
+                        .param("shipModelId", id.toString()))
+                        .andExpect(status().isNotFound()).andExpect(jsonPath("$.code").value("RESOURCE_NOT_FOUND"));
+            }
+        }
+    }
+
+    @Test void exactReadPreservesRealJwtShipManagerScopeAndPermissions() throws Exception {
+        var manager = actor(Role.SHIP_MANAGER);
+        UUID model = em.find(ShipModelObject.class, areaId).getShipModel().getShipModelId();
+        String authorization = token(manager);
+        for (String suffix : List.of("/areas", "/areas/usages")) {
+            mvc.perform(get("/ships/" + shipId + suffix).header("Authorization", authorization)
+                    .param("shipModelId", model.toString())).andExpect(status().isForbidden());
+        }
+        var vessel = em.find(Ship.class, shipId); vessel.setCreatedByShipManagerId(manager.getUserId()); em.flush();
+        for (String suffix : List.of("/areas", "/areas/usages")) {
+            mvc.perform(get("/ships/" + shipId + suffix).header("Authorization", authorization)
+                    .param("shipModelId", model.toString())).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.length()").value(2));
+            mvc.perform(get("/ships/" + shipId + suffix).header("Authorization", token(Role.HR_MANAGER))
+                    .param("shipModelId", model.toString())).andExpect(status().isForbidden());
+        }
+    }
+
+    private ShipModel readModelFixture(Ship ship, ShipModelStatus status) {
+        var model = new ShipModel(); model.setShip(ship); model.setVersion(UUID.randomUUID().toString());
+        model.setFileUri("/fixture.glb"); model.setFileFormat("glb"); model.setStatus(status); em.persist(model);
+        return model;
+    }
+
     @Test void httpAreaUsageRequiresModelUpdatePermissionWhileCrmCanRead() throws Exception {
         String crm=token(Role.CRUISE_MANAGER);
         mvc.perform(get("/ships/{ship}/areas/usages",shipId).header("Authorization",crm))
@@ -692,10 +825,19 @@ class ItineraryProgramsPostgresIntegrationTest {
                 .contentType("application/json").content("{\"usage\":\"OTHER\"}"))
                 .andExpect(status().isForbidden());
         String admin=token(Role.ADMIN);
+        // UX06-DEC-07: READY model is read-only for manual area usage changes
         mvc.perform(put("/ships/{ship}/areas/{area}/usage",shipId,areaId).header("Authorization",admin)
                 .contentType("application/json").content("{\"usage\":\"OTHER\"}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("SHIP_MODEL_NOT_DRAFT"));
+        // On a DRAFT model, ADMIN with SHIP_MODEL_UPDATE can update area usage
+        var draftModel = readModelFixture(em.getReference(Ship.class, shipId), ShipModelStatus.DRAFT);
+        UUID draftAreaId = area(draftModel, em.find(ShipModelObject.class, areaId).getDeck(), "Draft area");
+        em.flush();
+        mvc.perform(put("/ships/{ship}/areas/{area}/usage",shipId,draftAreaId).header("Authorization",admin)
+                .contentType("application/json").content("{\"usage\":\"OTHER\"}"))
                 .andExpect(status().isOk());
-        assertEquals("OTHER",jdbc.queryForObject("SELECT area_usage FROM \"ShipModelObject\" WHERE ship_model_object_id=?",String.class,areaId));
+        assertEquals("OTHER",jdbc.queryForObject("SELECT area_usage FROM \"ShipModelObject\" WHERE ship_model_object_id=?",String.class,draftAreaId));
     }
 
     @Test void readPermissionCannotMutatePrograms() throws Exception {

@@ -54,3 +54,13 @@ Review the restored database and then remove only the explicitly named restore d
 5. Keep fresh-install and legacy-upgrade tracks separate until a tested consolidation process exists.
 
 For this task's live status and unverified requirements, see [the implementation checkpoint](operational-data/IMPLEMENTATION_STATUS.md).
+
+## Local fresh workspace checkpoint — 2026-11-30
+
+The paired workspace now runs a **new** `127.0.0.1:5432/casms` database on the existing `casms-postgres` container and volume. It uses the eight tracked consolidated main migrations V1–V8. Existing databases and test containers were not reset or removed; runtime ships, voyages and bookings are not imported from another environment. Flyway migrate/validate, Hibernate validation and the read-only `docs/database/operational-data/validate_fresh_install.sql` check passed. This is local evidence, not deployed-database acceptance.
+
+The fresh runtime follows `docs/database/DATABASE_IMPORT_GUIDE.md`; it does **not** use the legacy-only `start-be.bat`. Its guarded local launch command from the sibling Frontend checkout is `./.casms-review/run-local-main.ps1`; the SMTP capture helper is `.casms-review/local-main-mailbox.py`. Ignored Backend `.env.local` selects only the fresh migration files, localhost datasource and loopback-only SMTP. Although the fresh configuration uses the repository's `prod` Spring profile, the server binds only `127.0.0.1:8080`; it is not the deployed service. Both local web apps use that Backend through their ignored `.env.local` proxy settings. Local Swagger is explicitly enabled.
+
+Only the first local Admin was bootstrapped using the documented transaction. Other staff accounts were created through the authorized Employee API and activated using real messages captured by the loopback SMTP helper. Their login and role checks passed; private credentials are outside Git under `%LOCALAPPDATA%/CASMS/local-main/accounts.private.json`. No passenger or POS-device lifecycle was replaced with an employee fixture.
+
+The current legacy source contains two V154 scripts (`explicit_ship_model_public_disclosure` and `production_master_data`), and the migration checksum test also identifies missing lock entries. These remain a **legacy-track blocker**; the historical scripts were not renamed, edited or repaired to make startup pass. The local fresh runtime selects only tracked V1–V8 and does not scan that conflicting legacy location. No whole-suite or production-readiness claim follows from this local startup.

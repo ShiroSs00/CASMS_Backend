@@ -18,11 +18,17 @@ import java.util.UUID;
 @Setter
 public class BookingDetailResponse {
 
+    @Schema(description = "Verified gross collections (before refunds), in booking currency")
+    private BigDecimal grossCollectedAmount;
+    @Schema(description = "Completed evidenced refunds, in booking currency")
+    private BigDecimal completedRefundAmount;
     @Schema(description = "Verified collections less completed evidenced refunds, in booking currency")
     private BigDecimal totalPaidAmount;
-    @Schema(description = "Amount still owed, never negative")
+    @Schema(description = "Amount still owed (0 when booking is Cancelled), never negative")
     private BigDecimal outstandingBalance;
-    @Schema(description = "Payment balance is zero; separate from contract and booking confirmation")
+    @Schema(description = "Maximum amount currently eligible for collection under active policy")
+    private BigDecimal collectibleOutstanding;
+    @Schema(description = "Payment balance is zero on an active booking; separate from contract and booking confirmation")
     private boolean fullyPaid;
 
     @Schema(description = "ID của đơn đặt chỗ (Booking ID)")

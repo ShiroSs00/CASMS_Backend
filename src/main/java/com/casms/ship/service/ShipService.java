@@ -295,7 +295,7 @@ public class ShipService {
             throw new BusinessException(
                     HttpStatus.CONFLICT,
                     "SYSTEM_MANAGED_STATUS",
-                    "Trạng thái Đang khai thác (IN_SERVICE) do hệ thống tự động cập nhật khi chuyến bắt đầu.");
+                    "Trạng thái Đang hoạt động (IN_SERVICE) do hệ thống tự động cập nhật khi chuyến bắt đầu.");
         }
         // Legacy DRAFT ships may only move to READY
         if (ship.getStatus() == ShipStatus.DRAFT && newStatus != ShipStatus.READY) {
@@ -336,7 +336,7 @@ public class ShipService {
                 throw new BusinessException(
                         HttpStatus.CONFLICT,
                         "SHIP_ACTIVE_CRUISE",
-                        "Không thể chuyển sang trạng thái " + newStatus + " khi tàu đang khai thác chuyến.");
+                        "Không thể chuyển sang trạng thái " + newStatus + " khi tàu đang hoạt động chuyến.");
             }
         }
 
@@ -344,7 +344,7 @@ public class ShipService {
             throw new BusinessException(
                     HttpStatus.CONFLICT,
                     "SHIP_HAS_SCHEDULED_CRUISES",
-                    "Không thể ngừng khai thác vĩnh viễn khi tàu vẫn còn chuyến đang hoặc sắp khai thác.");
+                    "Không thể ngừng hoạt động vĩnh viễn khi tàu vẫn còn chuyến đang hoặc sắp hoạt động.");
         }
 
         ship.setStatus(newStatus);
@@ -515,7 +515,7 @@ public class ShipService {
                 LocalDate.now(PortTimeZoneHelper.SHIP_TIME_ZONE))) {
             throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY,
                     "SHIP_CLASSIFICATION_EXPIRED",
-                    "Đăng kiểm tàu đã hết hạn. Vui lòng gia hạn trước khi đưa tàu vào khai thác.");
+                    "Đăng kiểm tàu đã hết hạn. Vui lòng gia hạn trước khi đưa tàu vào hoạt động.");
         }
     }
 

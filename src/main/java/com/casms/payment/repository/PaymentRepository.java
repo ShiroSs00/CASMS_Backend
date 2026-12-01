@@ -26,6 +26,14 @@ public interface PaymentRepository extends JpaRepository<Payment, UUID> {
     @Query("select p from Payment p where p.paymentId = :paymentId")
     Optional<Payment> findByIdForUpdate(@Param("paymentId") UUID paymentId);
 
+    @Query(
+            "select coalesce(b.bookingId, ib.bookingId) from Payment p"
+                + " left join p.booking b"
+                + " left join p.installment i"
+                + " left join i.booking ib"
+                + " where p.paymentId = :paymentId")
+    Optional<UUID> findBookingIdByPaymentId(@Param("paymentId") UUID paymentId);
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query(PAYMENTS_FOR_BOOKING)
     List<Payment> findForBooking(@Param("bookingId") UUID bookingId);
