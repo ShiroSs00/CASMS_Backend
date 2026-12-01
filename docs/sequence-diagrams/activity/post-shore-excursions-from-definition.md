@@ -15,13 +15,13 @@ sequenceDiagram
     else Authorized
         Security->>Controller: validate ScheduleShoreExcursionRequest
         Controller->>Service: createFromDefinition(request)
-        Service->>Repository: load definition by ID under lock
+        Service->>Repository: lock selectable definition by ID
         Repository->>DB: SELECT definition row
         DB-->>Repository: definition and references
         Repository-->>Service: definition
-        alt Missing or non-ACTIVE definition
+        alt Missing or ineligible definition
             Service-->>Client: 404 or business validation error
-        else Active definition
+        else Eligible definition
             Service->>Service: copy name, supplier, destination and defaults into occurrence snapshot
             Service->>Repository: load stop, supplier, destination and validate existing operational rules
             Repository->>DB: SELECT references and operational constraints
@@ -42,3 +42,7 @@ sequenceDiagram
 ```
 
 The definition remains reusable. Later edits to the definition do not rewrite existing occurrence snapshots.
+
+## Shore excursion catalog and scheduling
+
+The controller enforces stop visibility before the transactional service. The repository takes a shared lock on the eligible definition and its joined references. Missing sources return 404 and ineligible sources return 422. The occurrence copies description, estimated duration and notes, and uses the actual call port. The supplied time window must cover the estimate. [Reviewed flow](../SHORE-EXCURSION-FLOWS.md).

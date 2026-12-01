@@ -22,7 +22,6 @@ import com.casms.ship.entity.CruiseStop;
 import com.casms.ship.entity.Destination;
 import com.casms.ship.repository.CruiseStopRepository;
 import com.casms.ship.repository.DestinationRepository;
-import com.casms.ship.repository.PortRepository;
 
 import jakarta.persistence.EntityNotFoundException;
 
@@ -37,13 +36,18 @@ import java.util.List;
 import java.util.UUID;
 import com.casms.activity.entity.Registration;
 import com.casms.ship.enums.DestinationStatus;
+import com.casms.ship.enums.CruiseStopStatus;
+import com.casms.ship.enums.PortStatus;
 import com.casms.ship.service.ActivityTimingPolicy;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import org.springframework.http.HttpStatus;
 import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.Pageable;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
@@ -55,7 +59,6 @@ public class ShoreExcursionService {
     private final SupplierRepository supplierRepository;
     private final CruiseStopRepository cruiseStopRepository;
     private final DestinationRepository destinationRepository;
-    private final PortRepository portRepository;
     private final BusinessCodeGenerator businessCodeGenerator;
     private final AssignedOnboardWorkScope onboardWorkScope;
 
@@ -79,10 +82,21 @@ public class ShoreExcursionService {
     public Page<ShoreExcursionDefinitionResponse> listDefinitions(
             UUID destinationId, UUID portId, UUID supplierId,
             ShoreExcursionDefinitionStatus status, String keyword, Pageable pageable) {
-        return excursionRepository.findDefinitions(destinationId, portId, supplierId,
+        Page<ShoreExcursion> matches = excursionRepository.findDefinitions(destinationId, portId, supplierId,
                         status == null ? null : status.name(),
-                        keyword == null || keyword.isBlank() ? null : keyword.trim(), pageable)
-                .map(ShoreExcursionDefinitionResponse::from);
+                        keyword == null || keyword.isBlank() ? null : keyword.trim(), pageable);
+        if (matches.isEmpty()) {
+            return new PageImpl<>(List.of(), pageable, matches.getTotalElements());
+        }
+
+        List<UUID> ids = matches.getContent().stream().map(ShoreExcursion::getShoreExcursionId).toList();
+        Map<UUID, ShoreExcursion> referenced = excursionRepository.findDefinitionsWithReferences(ids).stream()
+                .collect(Collectors.toMap(ShoreExcursion::getShoreExcursionId, Function.identity()));
+        List<ShoreExcursionDefinitionResponse> content = ids.stream()
+                .map(referenced::get)
+                .map(ShoreExcursionDefinitionResponse::from)
+                .toList();
+        return new PageImpl<>(content, pageable, matches.getTotalElements());
     }
 
     @Transactional(readOnly = true)
@@ -118,15 +132,8 @@ public class ShoreExcursionService {
     }
 
     public ShoreExcursionResponse createFromDefinition(ScheduleShoreExcursionRequest request) {
-        ShoreExcursion definition = requireDefinition(request.definitionId());
-        if (definition.getDefinitionStatus() != ShoreExcursionDefinitionStatus.ACTIVE) {
-            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY,
-                    "EXCURSION_DEFINITION_INACTIVE", "Chỉ danh mục tour đang ACTIVE mới được bố trí.");
-        }
-        if (definition.getDestination() == null) {
-            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY,
-                    "EXCURSION_DESTINATION_REQUIRED", "Danh mục tour chưa được gắn địa điểm.");
-        }
+        ShoreExcursion definition = excursionRepository.lockSelectableDefinition(request.definitionId())
+                .orElseThrow(() -> unavailableDefinition(request.definitionId()));
         ShoreExcursionRequest scheduled = new ShoreExcursionRequest(
                 request.cruiseStopId(), definition.getDestination().getDestinationId(),
                 definition.getSupplier().getSupplierId(), definition.getExcursionName(),
@@ -138,7 +145,7 @@ public class ShoreExcursionService {
                 request.currencyCode() == null ? definition.getCurrencyCode() : request.currencyCode(),
                 request.requiredStaffCount() == null ? defaultValue(definition.getRequiredStaffCount(), 1)
                         : request.requiredStaffCount());
-        validateEstimatedDuration(definition.getEstimatedDurationMinutes(),
+        ActivityTimingPolicy.requireEstimatedExcursionDuration(definition.getEstimatedDurationMinutes(),
                 scheduled.startTime(), scheduled.plannedReturnTime());
         if (scheduled.maximumCapacity() == null) {
             throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY,
@@ -153,19 +160,27 @@ public class ShoreExcursionService {
         row.setSourceDefinition(definition);
         row.setDescription(definition.getDescription());
         row.setEstimatedDurationMinutes(definition.getEstimatedDurationMinutes());
+        row.setNotes(definition.getNotes());
         return toResponse(excursionRepository.save(row));
     }
 
-    private int defaultValue(Integer value, int fallback) { return value == null ? fallback : value; }
-
-    private void validateEstimatedDuration(Integer estimate, Instant start, Instant end) {
-        if (estimate != null && start != null && end != null
-                && java.time.Duration.between(start, end).toMinutes() < estimate) {
-            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY,
-                    "EXCURSION_DURATION_BELOW_ESTIMATE",
-                    "Khoảng thời gian bố trí tour không được ngắn hơn thời lượng dự kiến trong danh mục.");
+    private BusinessException unavailableDefinition(UUID definitionId) {
+        ShoreExcursion definition = requireDefinition(definitionId);
+        if (definition.getDefinitionStatus() != ShoreExcursionDefinitionStatus.ACTIVE
+                || definition.getStatus() != ShoreExcursionStatus.PLANNED) {
+            return new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY,
+                    "EXCURSION_DEFINITION_INACTIVE", "Chỉ danh mục tour đang ACTIVE mới được bố trí.");
         }
+        if (definition.getDestination() == null) {
+            return new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY,
+                    "EXCURSION_DESTINATION_REQUIRED", "Danh mục tour chưa được gắn địa điểm.");
+        }
+        return new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY,
+                "EXCURSION_DEFINITION_NOT_SELECTABLE",
+                "Danh mục tour phải có địa điểm, nhà cung cấp đủ điều kiện.");
     }
+
+    private int defaultValue(Integer value, int fallback) { return value == null ? fallback : value; }
 
     private ShoreExcursion requireDefinition(UUID id) {
         return excursionRepository.findDefinitionById(id)
@@ -290,10 +305,8 @@ public class ShoreExcursionService {
         Instant previousReturn = excursion.getPlannedReturnTime();
         CruiseStop previousStop = excursion.getCruiseStop();
         applyRequest(excursion, request);
-        if (excursion.getSourceDefinition() != null) {
-            validateEstimatedDuration(excursion.getSourceDefinition().getEstimatedDurationMinutes(),
-                    excursion.getStartTime(), excursion.getPlannedReturnTime());
-        }
+        ActivityTimingPolicy.requireEstimatedExcursionDuration(excursion.getEstimatedDurationMinutes(),
+                excursion.getStartTime(), excursion.getPlannedReturnTime());
         validateExcursion(excursion, id);
         if (!Objects.equals(previousStart, excursion.getStartTime())
                 || !Objects.equals(previousReturn, excursion.getPlannedReturnTime())
@@ -441,30 +454,20 @@ public class ShoreExcursionService {
         }
     }
 
-    /** Destination is the tour subject; the port is only the access point for its cruise call. */
+    /** The destination must be planned for the exact call at an active port. */
     private void validateDestination(ShoreExcursion excursion) {
         CruiseStop stop = cruiseStopRepository.findById(excursion.getCruiseStop().getCruiseStopId())
                 .orElseThrow(() -> new EntityNotFoundException("Cruise stop not found."));
         UUID destinationId = excursion.getDestination().getDestinationId();
         requireActiveDestination(destinationId);
-        if (stop.getPort() == null || !portRepository.servesActiveDestination(
-                stop.getPort().getPortId(), destinationId)) {
+        if (stop.getPort() == null || stop.getPort().getStatus() != PortStatus.ACTIVE) {
             throw new BusinessException(
                     HttpStatus.UNPROCESSABLE_ENTITY,
-                    "EXCURSION_DESTINATION_NOT_SERVED",
-                    "The selected destination is not served from this port call");
+                    "EXCURSION_PORT_INACTIVE",
+                    "The excursion must be assigned to a call at an active port");
         }
-        boolean noExplicitStopDestinations =
-                stop.getDestination() == null
-                        && (stop.getVisits() == null || stop.getVisits().isEmpty());
-        boolean matchesPortPrimaryDestination =
-                noExplicitStopDestinations
-                        && stop.getPort() != null
-                        && stop.getPort().getDestination() != null
-                        && destinationId.equals(stop.getPort().getDestination().getDestinationId());
         boolean plannedForStop =
-                matchesPortPrimaryDestination
-                        || (stop.getDestination() != null
+                (stop.getDestination() != null
                                 && destinationId.equals(stop.getDestination().getDestinationId()))
                         || (stop.getVisits() != null
                                 && stop.getVisits().stream()
@@ -474,7 +477,8 @@ public class ShoreExcursionService {
                                                                 && destinationId.equals(
                                                                         v.getDestination()
                                                                                 .getDestinationId())));
-        if (!plannedForStop) {
+        if (!plannedForStop || stop.getStatus() == CruiseStopStatus.OMITTED
+                || stop.getStatus() == CruiseStopStatus.SUBSTITUTED) {
             throw new BusinessException(
                     HttpStatus.UNPROCESSABLE_ENTITY,
                     "EXCURSION_DESTINATION_NOT_PLANNED",
@@ -791,9 +795,6 @@ public class ShoreExcursionService {
                     return visit.getDestination();
                 }
             }
-        }
-        if (stop.getPort() != null && stop.getPort().getDestination() != null) {
-            return stop.getPort().getDestination();
         }
         throw new BusinessException(
                 HttpStatus.UNPROCESSABLE_ENTITY,

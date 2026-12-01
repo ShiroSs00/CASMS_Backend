@@ -1,5 +1,6 @@
 package com.casms.ship.service;
 
+import com.casms.activity.repository.ShoreExcursionRepository;
 import com.casms.common.exception.BusinessException;
 import com.casms.common.exception.ResourceNotFoundException;
 import com.casms.common.service.BusinessCodeGenerator;
@@ -9,6 +10,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import java.math.BigDecimal;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
 import java.sql.Timestamp;
@@ -21,6 +23,7 @@ public class ItineraryProgramService {
     private final CruiseMainflowService plans;
     private final ItineraryProgramPolicy policy;
     private final BusinessCodeGenerator codes;
+    private final ShoreExcursionRepository excursionRepository;
 
     public record ShoreSelection(UUID sourceExcursionId, UUID cruiseStopId, UUID destinationId) {}
     public record AssignmentResult(long revision, List<UUID> activityIds, List<UUID> excursionIds) {}
@@ -87,25 +90,39 @@ public class ItineraryProgramService {
         for (ShoreSelection selection : shores) {
             var stops = jdbc.queryForList("SELECT * FROM \"CruiseStop\" WHERE cruise_stop_id=? AND itinerary_id=? FOR UPDATE", selection.cruiseStopId(), itineraryId);
             if (stops.isEmpty()) throw new BusinessException("PORT_CALL_SCOPE_MISMATCH", "Port call must belong to this itinerary");
-            policy.requireFinalPortTourWindow(stops.getFirst(), jdbc.queryForMap("SELECT * FROM \"Cruise\" WHERE cruise_id=?", cruise));
-            policy.requireServedDestination(selection.cruiseStopId(), selection.destinationId());
-            var sources = jdbc.queryForList("SELECT * FROM \"ShoreExcursion\" WHERE shore_excursion_id=? AND cruise_stop_id IS NULL AND status='PLANNED' FOR SHARE", selection.sourceExcursionId());
-            if (sources.isEmpty()) throw new BusinessException("EXCURSION_SOURCE_REQUIRED", "Select an excursion definition");
-            var source = sources.getFirst();
-            if (!selection.destinationId().equals(source.get("destination_id"))) {
+            var stop = stops.getFirst();
+            var cruiseRow = jdbc.queryForMap("SELECT * FROM \"Cruise\" WHERE cruise_id=?", cruise);
+            policy.requireFinalPortTourWindow(stop, cruiseRow);
+            policy.requireDestination(selection.cruiseStopId(), selection.destinationId());
+            var source = excursionRepository.lockSelectableDefinition(selection.sourceExcursionId())
+                    .orElseThrow(() -> new BusinessException("EXCURSION_SOURCE_REQUIRED",
+                            "Select an active excursion definition with an eligible destination and supplier"));
+            if (!selection.destinationId().equals(source.getDestination().getDestinationId())) {
                 throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY,
                         "EXCURSION_SOURCE_DESTINATION_MISMATCH",
                         "The source excursion must belong to the selected destination");
             }
+            Integer estimate = source.getEstimatedDurationMinutes();
+            Instant arrival = ItineraryProgramPolicy.instant(stop.get("planned_arrival"));
+            if (estimate != null && arrival != null && stop.get("planned_departure") != null) {
+                Instant earliestStart = arrival;
+                if (stop.get("tender_transfer_minutes") instanceof Number transfer) {
+                    earliestStart = arrival.plus(Duration.ofMinutes(Math.max(0, transfer.longValue())));
+                }
+                policy.validateExcursionTimes(stop, earliestStart,
+                        earliestStart.plus(Duration.ofMinutes(estimate)), cruiseRow);
+            }
             UUID id = UUID.randomUUID();
             jdbc.update("""
                     INSERT INTO "ShoreExcursion" (shore_excursion_id,cruise_stop_id,port_id,destination_id,
-                      source_excursion_id,excursion_code,excursion_name,supplier_id,meeting_point,minimum_participants,
-                      maximum_capacity,price,currency_code,status,is_mandatory,created_at,updated_at)
-                    SELECT ?,?,?,?,shore_excursion_id,?,excursion_name,supplier_id,meeting_point,minimum_participants,
-                      maximum_capacity,price,currency_code,'PLANNED',false,now(),now()
+                      source_excursion_id,excursion_code,excursion_name,description,supplier_id,estimated_duration_minutes,
+                      meeting_point,minimum_participants,maximum_capacity,required_staff_count,price,currency_code,notes,
+                      status,definition_status,is_mandatory,created_at,updated_at)
+                    SELECT ?,?,?,?,shore_excursion_id,?,excursion_name,description,supplier_id,estimated_duration_minutes,
+                      meeting_point,minimum_participants,maximum_capacity,required_staff_count,price,currency_code,notes,
+                      'PLANNED','DRAFT',false,now(),now()
                     FROM "ShoreExcursion" WHERE shore_excursion_id=?
-                    """, id, selection.cruiseStopId(), stops.getFirst().get("port_id"), selection.destinationId(),
+                    """, id, selection.cruiseStopId(), stop.get("port_id"), selection.destinationId(),
                     codes.next("EX"), selection.sourceExcursionId());
             excursions.add(id);
         }
@@ -145,7 +162,7 @@ public class ItineraryProgramService {
         var excursion = rows.getFirst(); requirePlanned(excursion);
         var stop = jdbc.queryForMap("SELECT * FROM \"CruiseStop\" WHERE cruise_stop_id=?", excursion.get("cruise_stop_id"));
         var cruise = jdbc.queryForMap("SELECT * FROM \"Cruise\" WHERE cruise_id=?", cruiseId);
-        policy.requireServedDestination((UUID) stop.get("cruise_stop_id"), (UUID) excursion.get("destination_id"));
+        policy.requireDestination((UUID) stop.get("cruise_stop_id"), (UUID) excursion.get("destination_id"));
         policy.validateExcursionTimes(stop, input.startsAt(), input.returnsAt(), cruise);
         ActivityTimingPolicy.requireShoreExcursionBeforeDisembarkation(
                 ItineraryProgramPolicy.instant(stop.get("planned_arrival")),
@@ -156,16 +173,20 @@ public class ItineraryProgramService {
         var cutoff = Objects.equals(departure, returnTime) || allAboard == null
                 ? departure : allAboard;
         ActivityTimingPolicy.requireNewSlot(input.startsAt(), input.returnsAt(), cutoff, Instant.now());
-        ItineraryProgramPolicy.requireDetails(input.capacity(), input.price(), "USD", input.meetingPoint());
+        ActivityTimingPolicy.requireEstimatedExcursionDuration(
+                (Integer) excursion.get("estimated_duration_minutes"), input.startsAt(), input.returnsAt());
+        String currency = Objects.toString(excursion.get("currency_code"), "").trim();
+        if (currency.isEmpty()) currency = "VND";
+        ItineraryProgramPolicy.requireDetails(input.capacity(), input.price(), currency, input.meetingPoint());
         if (input.location() == null || input.location().isBlank()) throw new BusinessException("PROGRAM_DETAILS_REQUIRED", "Excursion location is required");
         if (excursion.get("minimum_participants") instanceof Number min && min.intValue() > input.capacity())
             throw new BusinessException("INVALID_CAPACITY", "Capacity cannot be below minimum participants");
         requireAllocatedCapacity("shore_excursion_id", excursionId, input.capacity());
         jdbc.update("""
                 UPDATE "ShoreExcursion" SET start_time=?,planned_return_time=?,meeting_point=?,location_text=?,
-                  maximum_capacity=?,price=?,currency_code='USD',updated_at=now() WHERE shore_excursion_id=?
+                  maximum_capacity=?,price=?,currency_code=?,updated_at=now() WHERE shore_excursion_id=?
                 """, timestamp(input.startsAt()), timestamp(input.returnsAt()), input.meetingPoint().trim(),
-                input.location().trim(), input.capacity(), input.price(), excursionId);
+                input.location().trim(), input.capacity(), input.price(), currency, excursionId);
         return finish(cruiseId);
     }
 

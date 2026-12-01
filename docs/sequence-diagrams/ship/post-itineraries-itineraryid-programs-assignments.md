@@ -29,6 +29,6 @@ sequenceDiagram
     end
 ```
 
-## Tour templates tied to a destination
+## Shore excursion catalog and scheduling
 
-For each selected excursion, load the selected stop within the locked draft itinerary. Check that the chosen active destination is planned for that call and reachable through `PortDestinationAccess`. Take a shared lock on the planned template. Reject a missing or different template destination with `EXCURSION_SOURCE_DESTINATION_MISMATCH`; the full assignment transaction rolls back. The inserted occurrence uses the template destination and the port of the itinerary call.
+Within the revision-checked transaction, the service locks eligible source and its joined references. Missing, inactive, attached or otherwise ineligible source IDs fail. It validates the port, destination and estimated duration against the call, then inserts a DRAFT snapshot with null schedule timestamps. Each batch commits with one revision increment or rolls back. [Reviewed flow](../SHORE-EXCURSION-FLOWS.md).

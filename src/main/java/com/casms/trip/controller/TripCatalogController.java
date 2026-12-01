@@ -271,38 +271,53 @@ public class TripCatalogController {
 
     @Operation(
             summary = "Nguồn tham quan trên bờ (Shore Excursions) cho lập kế hoạch",
-            description = "Tìm definition ACTIVE theo địa điểm. Bộ lọc cảng chỉ lấy các địa điểm do cảng phục vụ.")
+            description = "Tìm tour theo điểm đến đã chọn. Nếu chỉ truyền cảng, trả tour ở các điểm đến do cảng phục vụ.")
     @PreAuthorize("hasAuthority('TRIP_READ')")
     @GetMapping("/sources/excursions")
     public ApiResponse<List<PlanningSourceExcursionResponse>> getSourceExcursions(
             @RequestParam(required = false) UUID portId,
             @RequestParam(required = false) String keyword,
             @RequestParam(required = false) UUID destinationId) {
-        Port port = portId == null ? null : portRepository.findById(portId).orElse(null);
-        Set<UUID> served = port == null ? Set.of()
-                : Set.copyOf(portRepository.findServedDestinationIds(portId));
+        Port port = portId == null ? null : portRepository.findById(portId)
+                .filter(candidate -> candidate.getStatus() == PortStatus.ACTIVE).orElse(null);
+        if (portId != null && port == null) return ApiResponse.success(List.of());
+        var servingPorts = port != null && destinationId != null
+                ? Map.<UUID, Set<UUID>>of()
+                : portRepository.findActivePortDestinations(portId, destinationId).stream()
+                .collect(Collectors.groupingBy(PortRepository.ActivePortDestination::getDestinationId,
+                        Collectors.mapping(PortRepository.ActivePortDestination::getPortId, Collectors.toSet())));
         String kw = keyword == null ? "" : keyword.trim().toLowerCase(Locale.ROOT);
 
         var result = shoreExcursionRepository.findSelectableDefinitions(destinationId).stream()
-                .filter(e -> portId == null || served.contains(e.getDestination().getDestinationId()))
+                .filter(e -> destinationId != null || servingPorts.containsKey(e.getDestination().getDestinationId()))
                 .filter(e -> kw.isEmpty()
                         || e.getExcursionName().toLowerCase(Locale.ROOT).contains(kw)
                         || e.getExcursionCode().toLowerCase(Locale.ROOT).contains(kw))
-                .map(e -> PlanningSourceExcursionResponse.builder()
+                .map(e -> {
+                    Port displayPort = port;
+                    if (displayPort == null && e.getPort() != null
+                            && servingPorts.getOrDefault(e.getDestination().getDestinationId(), Set.of())
+                                    .contains(e.getPort().getPortId())) {
+                        displayPort = e.getPort();
+                    }
+                    return PlanningSourceExcursionResponse.builder()
                         .excursionId(e.getShoreExcursionId())
                         .sourceExcursionId(e.getShoreExcursionId())
                         .excursionCode(e.getExcursionCode())
                         .excursionName(e.getExcursionName())
+                        .description(e.getDescription())
                         .meetingPoint(e.getMeetingPoint())
-                        .portId(port == null ? null : port.getPortId())
-                        .portCode(port == null ? null : port.getPortCode())
-                        .portName(port == null ? null : port.getPortName())
+                        .estimatedDurationMinutes(e.getEstimatedDurationMinutes())
+                        .portId(displayPort == null ? null : displayPort.getPortId())
+                        .portCode(displayPort == null ? null : displayPort.getPortCode())
+                        .portName(displayPort == null ? null : displayPort.getPortName())
                         .destinationId(e.getDestination().getDestinationId())
                         .destinationName(e.getDestination().getDestinationName())
                         .supplierName(e.getSupplier().getSupplierName())
                         .price(e.getPrice())
                         .currencyCode(e.getCurrencyCode())
-                        .build())
+                        .build();
+                })
                 .toList();
         return ApiResponse.success(result);
     }

@@ -55,3 +55,7 @@ sequenceDiagram
     Repository->>DB: Existing bound queries
     Service-->>Client: Existing response; errors preserve current mapping
 ```
+
+## Shore excursion catalog and scheduling
+
+The scoped mutation uses the existing price and currency when omitted. If the occurrence lacks currency, the controller supplies VND for service validation. The transaction saves the commercial values on the occurrence and advances the cruise revision. [Reviewed flow](../SHORE-EXCURSION-FLOWS.md).

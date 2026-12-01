@@ -3,6 +3,8 @@ package com.casms.trip.service;
 import com.casms.activity.entity.ShoreExcursion;
 import com.casms.activity.enums.OnboardActivityStatus;
 import com.casms.activity.enums.ShoreExcursionStatus;
+import com.casms.activity.enums.SupplierStatus;
+import com.casms.activity.enums.SupplierVerificationStatus;
 import com.casms.activity.enums.ShoreExcursionDefinitionStatus;
 import com.casms.activity.repository.OnboardActivityRepository;
 import com.casms.activity.repository.ShoreExcursionRepository;
@@ -768,6 +770,7 @@ public class TripScheduleVersionService {
                                 .filter(e -> e.getKind() != TripPlanEntryKind.SERVING_WINDOW)
                                 .toList();
         Set<String> entryKeys = new HashSet<>();
+        Map<String, ShoreDraftDetails> shoreDrafts = new HashMap<>();
 
         for (TripPlanEntryDraftDto entryDto : entryDtos) {
             if (entryDto.getClientKey() == null || entryDto.getClientKey().isBlank()) {
@@ -800,28 +803,19 @@ public class TripScheduleVersionService {
                 // BE-12.3: Excursion must be within port call window
                 TripPlanStop stop = activeStopKeyMap.get(entryDto.getStopClientKey());
                 Port stopPort = stop.getPort();
-                TemplateDisembarkationPolicy.requireTour(stop,
-                        entryDto.getEndDayNumber() != null ? entryDto.getEndDayNumber()
-                                : entryDto.getStartDayNumber() != null ? entryDto.getStartDayNumber() : entryDto.getDayNumber(),
-                        entryDto.getPlannedEndTime());
-                if (entryDto.getSourceExcursionId() != null && shoreExcursionRepository != null) {
-                    var source = shoreExcursionRepository.findById(entryDto.getSourceExcursionId())
-                            .orElseThrow(() -> new BusinessException(HttpStatus.BAD_REQUEST,
-                                    "SOURCE_EXCURSION_NOT_FOUND", "Chọn tour bờ còn trong danh mục.",
-                                    Map.of("clientKey", entryDto.getClientKey(), "field", "sourceExcursionId")));
-                    validateExcursionSource(source, stop, entryDto.getDestinationId(), entryDto.getClientKey());
+                int excStartDay = entryDto.getStartDayNumber() != null ? entryDto.getStartDayNumber()
+                        : entryDto.getDayNumber() != null ? entryDto.getDayNumber() : stop.getArrivalDayNumber();
+                if (!dayMap.containsKey(excStartDay)) {
+                    throw new BusinessException(HttpStatus.BAD_REQUEST, "INVALID_DAY_REFERENCE",
+                            "Không tìm thấy ngày: " + excStartDay);
                 }
-                int excStartDay =
-                        entryDto.getStartDayNumber() != null
-                                ? entryDto.getStartDayNumber()
-                                : (entryDto.getDayNumber() != null ? entryDto.getDayNumber() : 1);
-                int excEndDay =
-                        entryDto.getEndDayNumber() != null
-                                ? entryDto.getEndDayNumber()
-                                : excStartDay;
+                var shore = resolveShoreDraft(entryDto, stop, excStartDay);
+                shoreDrafts.put(entryDto.getClientKey(), shore);
+                int excEndDay = shore.endDay();
+                TemplateDisembarkationPolicy.requireTour(stop, excEndDay, shore.endTime());
                 long excStartSecond =
                         toTimelineSeconds(excStartDay, entryDto.getPlannedStartTime(), false);
-                long excEndSecond = toTimelineSeconds(excEndDay, entryDto.getPlannedEndTime(), true);
+                long excEndSecond = toTimelineSeconds(excEndDay, shore.endTime(), true);
 
                 long stopArrivalSecond =
                         toTimelineSeconds(
@@ -841,7 +835,7 @@ public class TripScheduleVersionService {
                             HttpStatus.BAD_REQUEST,
                             "SHORE_EXCURSION_OUTSIDE_PORT_WINDOW",
                             "Tour tham quan trên bờ '"
-                                    + entryDto.getTitle()
+                                    + shore.title()
                                     + "' không thể bắt đầu trước khi tàu cập cảng '"
                                     + (stopPort != null
                                             ? stopPort.getPortName()
@@ -862,7 +856,7 @@ public class TripScheduleVersionService {
                             HttpStatus.BAD_REQUEST,
                             "SHORE_EXCURSION_OUTSIDE_PORT_WINDOW",
                             "Tour tham quan trên bờ '"
-                                    + entryDto.getTitle()
+                                    + shore.title()
                                     + "' phải kết thúc trước hạn lên tàu / rời cảng '"
                                     + (stopPort != null
                                             ? stopPort.getPortName()
@@ -870,12 +864,17 @@ public class TripScheduleVersionService {
                                     + "' (Giờ kết thúc: Ngày "
                                     + excEndDay
                                     + " "
-                                    + entryDto.getPlannedEndTime()
+                                    + shore.endTime()
                                     + ", Hạn lên tàu: Ngày "
                                     + deadlineDay
                                     + " "
                                     + deadlineTime
                                     + ").",
+                            Map.of("clientKey", entryDto.getClientKey(), "field", "plannedEndTime"));
+                }
+                if (excEndSecond <= excStartSecond) {
+                    throw new BusinessException(HttpStatus.BAD_REQUEST, "SHORE_EXCURSION_TIME_ORDER",
+                            "Giờ kết thúc tour phải sau giờ bắt đầu.",
                             Map.of("clientKey", entryDto.getClientKey(), "field", "plannedEndTime"));
                 }
             }
@@ -914,6 +913,7 @@ public class TripScheduleVersionService {
 
         List<TripPlanEntry> updatedEntries = new ArrayList<>(preservedLegacy);
         for (TripPlanEntryDraftDto entryDto : entryDtos) {
+            var shore = shoreDrafts.get(entryDto.getClientKey());
             TripPlanEntry entry = existingEntryMap.get(entryDto.getClientKey());
             UUID sourceActivityId = entryDto.getSourceActivityId();
             if (sourceActivityId != null && (entry == null
@@ -937,7 +937,9 @@ public class TripScheduleVersionService {
             }
 
             Integer primaryDayNumber =
-                    entryDto.getStartDayNumber() != null
+                    shore != null
+                            ? shore.startDay()
+                            : entryDto.getStartDayNumber() != null
                             ? entryDto.getStartDayNumber()
                             : entryDto.getDayNumber();
             TripPlanDay day = dayMap.get(primaryDayNumber);
@@ -962,7 +964,9 @@ public class TripScheduleVersionService {
             entry.setSourceExcursionId(entryDto.getSourceExcursionId());
             entry.setServiceId(entryDto.getServiceId());
             entry.setSeriesClientKey(entryDto.getSeriesClientKey());
-            if (entryDto.getDestinationId() != null) {
+            if (shore != null && shore.sourceDestination() != null) {
+                entry.setDestination(shore.sourceDestination());
+            } else if (entryDto.getDestinationId() != null) {
                 Destination dest =
                         destinationRepository
                                 .findById(entryDto.getDestinationId())
@@ -976,11 +980,11 @@ public class TripScheduleVersionService {
                 entry.setDestination(null);
             }
 
-            entry.setTitle(entryDto.getTitle().trim());
-            entry.setStartDayNumber(entryDto.getStartDayNumber());
+            entry.setTitle(shore == null ? entryDto.getTitle().trim() : shore.title());
+            entry.setStartDayNumber(shore == null ? entryDto.getStartDayNumber() : shore.startDay());
             entry.setPlannedStartTime(entryDto.getPlannedStartTime());
-            entry.setEndDayNumber(entryDto.getEndDayNumber());
-            entry.setPlannedEndTime(entryDto.getPlannedEndTime());
+            entry.setEndDayNumber(shore == null ? entryDto.getEndDayNumber() : shore.endDay());
+            entry.setPlannedEndTime(shore == null ? entryDto.getPlannedEndTime() : shore.endTime());
 
             if (entryDto.getTimeZoneId() != null && !entryDto.getTimeZoneId().isBlank()) {
                 entry.setTimeZoneId(entryDto.getTimeZoneId().trim());
@@ -993,7 +997,7 @@ public class TripScheduleVersionService {
                 entry.setTimeZoneId("Asia/Ho_Chi_Minh");
             }
 
-            entry.setLocationText(entryDto.getLocationText());
+            entry.setLocationText(shore == null ? entryDto.getLocationText() : shore.location());
 
             // Gán Deck và Cabin cho mục hoạt động / dịch vụ
             if (entryDto.getDeckId() != null && deckRepository != null) {
@@ -1036,8 +1040,8 @@ public class TripScheduleVersionService {
                 entry.setCategory(entryDto.getCategory());
             }
 
-            entry.setMeetingPoint(entryDto.getMeetingPoint());
-            entry.setNotes(entryDto.getNotes());
+            entry.setMeetingPoint(shore == null ? entryDto.getMeetingPoint() : shore.meetingPoint());
+            entry.setNotes(shore == null ? entryDto.getNotes() : shore.notes());
 
             updatedEntries.add(entry);
         }
@@ -2825,6 +2829,57 @@ public class TripScheduleVersionService {
         return violations;
     }
 
+    private record ShoreDraftDetails(Destination sourceDestination, String title, int startDay,
+            int endDay, LocalTime endTime, String location, String meetingPoint, String notes) {}
+
+    private ShoreDraftDetails resolveShoreDraft(TripPlanEntryDraftDto entry, TripPlanStop stop, int startDay) {
+        ShoreExcursion source = null;
+        Destination sourceDestination = null;
+        if (entry.getSourceExcursionId() != null && shoreExcursionRepository != null) {
+            source = shoreExcursionRepository.findById(entry.getSourceExcursionId())
+                    .orElseThrow(() -> new BusinessException(HttpStatus.BAD_REQUEST,
+                            "SOURCE_EXCURSION_NOT_FOUND", "Chọn tour bờ còn trong danh mục.",
+                            Map.of("clientKey", entry.getClientKey(), "field", "sourceExcursionId")));
+            sourceDestination = source.getDestination();
+            UUID destinationId = entry.getDestinationId();
+            if (destinationId == null && sourceDestination != null) {
+                destinationId = sourceDestination.getDestinationId();
+            }
+            validateExcursionSource(source, stop, destinationId, entry.getClientKey());
+        }
+
+        int endDay = entry.getEndDayNumber() == null ? startDay : entry.getEndDayNumber();
+        LocalTime endTime = entry.getPlannedEndTime();
+        if (endTime == null) {
+            Integer duration = source == null ? null : source.getEstimatedDurationMinutes();
+            if (duration == null || duration <= 0) {
+                throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "EXCURSION_DURATION_REQUIRED",
+                        "Tour nguồn cần có thời lượng dự kiến để tính giờ kết thúc.",
+                        Map.of("clientKey", entry.getClientKey(), "field", "sourceExcursionId"));
+            }
+            long seconds = entry.getPlannedStartTime().toSecondOfDay() + duration * 60L;
+            endDay = Math.toIntExact(startDay + seconds / 86400);
+            endTime = LocalTime.ofSecondOfDay(seconds % 86400);
+        }
+
+        String title = entry.getTitle();
+        if (title == null || title.isBlank()) {
+            if (source == null) {
+                throw new BusinessException(HttpStatus.BAD_REQUEST, "EXCURSION_SOURCE_REQUIRED",
+                        "Chọn tour nguồn để lấy tên tour.",
+                        Map.of("clientKey", entry.getClientKey(), "field", "sourceExcursionId"));
+            }
+            title = source.getExcursionName().trim();
+            if (title.codePointCount(0, title.length()) > 200) {
+                title = title.substring(0, title.offsetByCodePoints(0, 200));
+            }
+        }
+        return new ShoreDraftDetails(sourceDestination, title.trim(), startDay, endDay, endTime,
+                entry.getLocationText() == null && source != null ? source.getLocationText() : entry.getLocationText(),
+                entry.getMeetingPoint() == null && source != null ? source.getMeetingPoint() : entry.getMeetingPoint(),
+                entry.getNotes() == null && source != null ? source.getNotes() : entry.getNotes());
+    }
+
     private void validateExcursionSource(
             ShoreExcursion source, TripPlanStop stop, UUID destinationId, String clientKey) {
         Map<String, Object> details = Map.of("clientKey", Objects.toString(clientKey, ""), "field", "sourceExcursionId");
@@ -2838,16 +2893,25 @@ public class TripScheduleVersionService {
             throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "EXCURSION_SOURCE_DESTINATION_MISMATCH",
                     "Chọn mẫu tour bờ thuộc địa điểm đã chọn.", details);
         }
-        if (stop == null || stop.getPort() == null
-                || !portRepository.servesActiveDestination(stop.getPort().getPortId(), destinationId)) {
-            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "EXCURSION_DESTINATION_NOT_SERVED",
-                    "Cảng của lần ghé này phải phục vụ địa điểm đã chọn.", details);
+        if (source.getDestination().getStatus() != DestinationStatus.ACTIVE) {
+            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "EXCURSION_DESTINATION_INACTIVE",
+                    "Điểm tham quan của tour phải đang hoạt động.", details);
+        }
+        if (stop == null || stop.getPort() == null || stop.getPort().getStatus() != PortStatus.ACTIVE) {
+            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "EXCURSION_PORT_INACTIVE",
+                    "Lần ghé phải dùng cảng đang hoạt động.", details);
         }
         if ((stop.getDestination() == null || !destinationId.equals(stop.getDestination().getDestinationId()))
                 && stop.getVisits().stream().noneMatch(visit -> visit.getDestination() != null
                         && destinationId.equals(visit.getDestination().getDestinationId()))) {
             throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "EXCURSION_DESTINATION_NOT_PLANNED",
                     "Địa điểm phải nằm trong kế hoạch của lần ghé này.", details);
+        }
+        var supplier = source.getSupplier();
+        if (supplier == null || supplier.getStatus() != SupplierStatus.ACTIVE
+                || supplier.getVerificationStatus() != SupplierVerificationStatus.VERIFIED) {
+            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "EXCURSION_SUPPLIER_INVALID",
+                    "Nhà cung cấp tour phải đang hoạt động và đã được xác minh.", details);
         }
     }
 

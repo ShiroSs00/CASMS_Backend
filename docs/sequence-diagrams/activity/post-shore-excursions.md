@@ -68,3 +68,7 @@ sequenceDiagram
 See the [reviewed flow](../PORT-CALL-BOOKING-FLOWS.md) for authorization, validation, transaction boundaries and responses. This note covers the BE-09 to BE-20 change.
 
 Create uses the [final-port timing sequence](../PORT-CALL-BOOKING-FLOWS.md#final-port-shore-excursion-timing).
+
+## Shore excursion catalog and scheduling
+
+When an occurrence has a destination, the existing transactional validation queries PortDestinationAccess for the call's active port and the active destination. A call without eligible access fails validation before insertion. [Reviewed flow](../SHORE-EXCURSION-FLOWS.md).

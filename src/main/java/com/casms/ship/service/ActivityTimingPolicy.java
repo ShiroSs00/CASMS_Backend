@@ -14,6 +14,14 @@ public final class ActivityTimingPolicy {
 
     private ActivityTimingPolicy() {}
 
+    public static void requireEstimatedExcursionDuration(Integer minutes, Instant start, Instant end) {
+        if (minutes != null && start != null && end != null
+                && Duration.between(start, end).compareTo(Duration.ofMinutes(minutes)) < 0) {
+            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "EXCURSION_DURATION_BELOW_ESTIMATE",
+                    "Khoảng thời gian bố trí tour không được ngắn hơn thời lượng dự kiến.");
+        }
+    }
+
     public static void requireShoreExcursionBeforeDisembarkation(Instant arrival, Instant disembarkation) {
         if (arrival != null && disembarkation != null
                 && Duration.between(arrival, disembarkation).compareTo(MIN_TIME_REMAINING) < 0) {

@@ -76,3 +76,7 @@ A schedule edit checks active staff duties in the database transaction. An overl
 See the [reviewed flow](../PORT-CALL-BOOKING-FLOWS.md) for authorization, validation, transaction boundaries and responses. This note covers the BE-09 to BE-20 change.
 
 Update uses the [final-port timing sequence](../PORT-CALL-BOOKING-FLOWS.md#final-port-shore-excursion-timing). On this route the check runs when excursion times or the port call change.
+
+## Shore excursion catalog and scheduling
+
+The transactional update checks duration against the stored occurrence estimate and checks active port coverage for any destination. It saves the occurrence and leaves the definition data intact. Invalid duration returns 422. [Reviewed flow](../SHORE-EXCURSION-FLOWS.md).

@@ -47,16 +47,16 @@ class ItineraryProgramPolicyTest {
         assertCode("PROGRAM_DETAILS_REQUIRED", () -> ItineraryProgramPolicy.requireDetails(20, BigDecimal.ZERO, "USD", "  "));
     }
 
-    @Test void rejectsTourDestinationNotServedByThePortCall() {
+    @Test void rejectsTourDestinationNotPlannedForThePortCall() {
         JdbcTemplate jdbc = mock(JdbcTemplate.class);
         when(jdbc.queryForObject(anyString(), eq(Boolean.class), any(), any()))
-                .thenReturn(true, false);
+                .thenReturn(false);
         ItineraryProgramPolicy destinationPolicy = new ItineraryProgramPolicy(jdbc);
 
         BusinessException error = assertThrows(BusinessException.class,
-                () -> destinationPolicy.requireServedDestination(UUID.randomUUID(), UUID.randomUUID()));
+                () -> destinationPolicy.requireDestination(UUID.randomUUID(), UUID.randomUUID()));
 
-        assertEquals("EXCURSION_DESTINATION_NOT_SERVED", error.getCode());
+        assertEquals("EXCURSION_DESTINATION_NOT_PLANNED", error.getCode());
     }
 
     private Map<String,Object> finalStop(int availableMinutes) {

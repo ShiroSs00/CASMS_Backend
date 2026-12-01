@@ -26,6 +26,7 @@ import com.casms.pos.PosDtos;
 import com.casms.pos.PosLedgerService;
 import com.casms.servicepackage.entity.BookingPassengerPackage;
 import com.casms.servicepackage.entity.TourPackage;
+import com.casms.servicepackage.entity.TourPackageActivity;
 import com.casms.servicepackage.repository.BookingPassengerPackageRepository;
 import com.casms.servicepackage.repository.TourPackageActivityRepository;
 
@@ -105,8 +106,17 @@ class OnboardOperationServiceTest {
         BookingPassengerPackage bpp = new BookingPassengerPackage();
         bpp.setTourPackage(tourPackage);
         when(bookingPassengerPackageRepository.lockByBookingPassengerId(bpId)).thenReturn(Optional.of(bpp));
-        when(packageActivities.existsByTourPackage_TourPackageIdAndOnboardActivity_OnboardActivityId(pkgId, activityId))
-                .thenReturn(true);
+        TourPackageActivity mapping = new TourPackageActivity();
+        mapping.setBenefitType(com.casms.servicepackage.enums.BenefitType.INCLUDED);
+        mapping.setQuantityLimit(1);
+        mapping.setUnitCode("PARTICIPATION");
+        mapping.setOwnerScope("PASSENGER");
+        mapping.setUsagePeriod("PER_PACKAGE");
+        mapping.setOveragePolicy("BLOCK");
+        when(packageActivities.findByTourPackage_TourPackageIdAndOnboardActivity_OnboardActivityId(pkgId, activityId))
+                .thenReturn(Optional.of(mapping));
+        when(registrations.sumQuantityByPassengerAndActivity(eq(bpId), eq(activityId), anyList()))
+                .thenReturn(0L);
 
         when(registrations.save(any(Registration.class))).thenAnswer(invocation -> {
             Registration r = invocation.getArgument(0);
@@ -120,6 +130,43 @@ class OnboardOperationServiceTest {
         assertTrue(result.includedInPackage());
         assertEquals(BigDecimal.ZERO, result.chargedAmount());
         assertNull(result.folioTransactionId());
+        verify(onboardTransactionRepository, never()).save(any());
+    }
+
+    @Test
+    void bookActivity_whenPackageQuotaIsExhausted_blocksFurtherFreeUse() {
+        when(bookingPassengers.findById(bpId)).thenReturn(Optional.of(bookingPassenger));
+        when(registrations.existsByBookingPassenger_BookingPassengerIdAndOnboardActivity_OnboardActivityIdAndStatusIn(
+                eq(bpId), eq(activityId), anyList())).thenReturn(false);
+        when(activities.lockActivity(activityId)).thenReturn(Optional.of(activity));
+        when(registrations.sumOnboardParticipants(eq(activityId), anyList())).thenReturn(2L);
+
+        TourPackage tourPackage = new TourPackage();
+        UUID packageId = UUID.randomUUID();
+        tourPackage.setTourPackageId(packageId);
+        BookingPassengerPackage assignment = new BookingPassengerPackage();
+        assignment.setTourPackage(tourPackage);
+        when(bookingPassengerPackageRepository.lockByBookingPassengerId(bpId))
+                .thenReturn(Optional.of(assignment));
+
+        TourPackageActivity mapping = new TourPackageActivity();
+        mapping.setBenefitType(com.casms.servicepackage.enums.BenefitType.INCLUDED);
+        mapping.setQuantityLimit(1);
+        mapping.setUnitCode("PARTICIPATION");
+        mapping.setOwnerScope("PASSENGER");
+        mapping.setUsagePeriod("PER_PACKAGE");
+        mapping.setOveragePolicy("BLOCK");
+        when(packageActivities.findByTourPackage_TourPackageIdAndOnboardActivity_OnboardActivityId(
+                        packageId, activityId))
+                .thenReturn(Optional.of(mapping));
+        when(registrations.sumQuantityByPassengerAndActivity(eq(bpId), eq(activityId), anyList()))
+                .thenReturn(1L);
+
+        BusinessException error = assertThrows(
+                BusinessException.class, () -> service.bookActivityWithFolio(bpId, activityId, 1, operator));
+
+        assertEquals("PACKAGE_ACTIVITY_QUOTA_EXCEEDED", error.getCode());
+        verify(registrations, never()).save(any(Registration.class));
         verify(onboardTransactionRepository, never()).save(any());
     }
 

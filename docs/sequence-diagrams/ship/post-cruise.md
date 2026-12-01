@@ -94,3 +94,7 @@ sequenceDiagram
 ```
 
 Validation or materialization failure aborts creation. Inherited stops stay in their scheduled order. Cruise list/detail use the resolved port IDs, while schedule reads and operational validation use the materialized departure port facts.
+
+## Shore excursion catalog and scheduling
+
+During transactional schedule materialization, the shore mapper locks eligible catalog sources before insert, checks destination, supplier and timing, and stores the source link and full snapshot. Blocking source mapping errors abort cruise creation. [Reviewed flow](../SHORE-EXCURSION-FLOWS.md).

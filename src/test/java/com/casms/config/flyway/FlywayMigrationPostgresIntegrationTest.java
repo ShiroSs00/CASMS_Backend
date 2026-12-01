@@ -52,7 +52,7 @@ class FlywayMigrationPostgresIntegrationTest {
     private static final String[] PROD_LOCATIONS = {
         "classpath:db/legacy-migration", "classpath:db/prod-migration"
     };
-    private static final String LATEST = "153";
+    private static final String LATEST = "166";
 
     private final List<String> createdDatabases = new ArrayList<>();
 
@@ -188,6 +188,21 @@ class FlywayMigrationPostgresIntegrationTest {
                     AND column_name IN ('cruise_id','asm_completed','services_covered','fingerprint')
                     """));
             assertLineageConstraintsValidated(c);
+        }
+    }
+
+    @Test
+    void freshConsolidatedBaselineMigratesCatalogCleanupAndValidates() throws SQLException {
+        String db = createDatabase();
+        Flyway flyway = flyway(db, null, "classpath:db/migration");
+
+        flyway.migrate();
+
+        assertEquals("16", flyway.info().current().getVersion().getVersion());
+        assertTrue(flyway.validateWithResult().validationSuccessful);
+        try (Connection c = connect(db)) {
+            assertEquals(1L, count(c, "SELECT count(*) FROM flyway_schema_history WHERE version='16' AND success"));
+            assertEquals(0L, count(c, "SELECT count(*) FROM \"Service\" WHERE currency_code='USD'"));
         }
     }
 
@@ -420,15 +435,20 @@ class FlywayMigrationPostgresIntegrationTest {
             "TripScheduleVersion",
             "Cruise",
             "CruiseStop",
-            "Booking",
-            "OnboardActivity"
+            "Booking"
         };
         Map<String, Long> before = new LinkedHashMap<>();
+        long nonDemoActivitiesBefore;
         String versionBefore;
         try (Connection c = connect(db)) {
             for (String table : tables) {
                 before.put(table, count(c, "SELECT count(*) FROM \"" + table + "\""));
             }
+            nonDemoActivitiesBefore = count(c, """
+                    SELECT count(*) FROM "OnboardActivity"
+                    WHERE catalog_entry OR NOT (activity_code LIKE 'AC-%' AND cruise_id IS NULL
+                      AND currency_code='USD' AND end_time < now())
+                    """);
             versionBefore =
                     String.valueOf(
                             count(
@@ -449,12 +469,27 @@ class FlywayMigrationPostgresIntegrationTest {
                         count(c, "SELECT count(*) FROM \"" + table + "\""),
                         table);
             }
+            assertEquals(nonDemoActivitiesBefore, count(c, """
+                    SELECT count(*) FROM "OnboardActivity"
+                    WHERE catalog_entry OR NOT (activity_code LIKE 'AC-%' AND cruise_id IS NULL
+                      AND currency_code='USD' AND end_time < now())
+                    """), "non-demo activities");
             assertEquals(
                     0L,
                     count(
                             c,
                             "SELECT count(*) FROM \"OnboardActivity\" WHERE category ="
                                 + " 'WORKSHOPS_CLASSES'"));
+            assertEquals(35L, count(c, """
+                    SELECT count(*) FROM "ShoreExcursion" e
+                    JOIN "Supplier" s ON s.supplier_id=e.supplier_id
+                    WHERE e.definition_status='ACTIVE' AND e.status='PLANNED'
+                      AND s.status='ACTIVE' AND s.verification_status='VERIFIED'
+                    """), "selectable simulation shore tours");
+            assertEquals(0L, count(c, "SELECT count(*) FROM \"Service\" WHERE currency_code='USD'"), "USD service rows");
+            assertEquals(0L, count(c, "SELECT count(*) FROM \"Product\" WHERE currency_code='USD'"), "USD product rows");
+            assertEquals(0L, count(c, "SELECT count(*) FROM \"TourPackage\" WHERE currency_code='USD'"), "USD package rows");
+            assertEquals(0L, count(c, "SELECT count(*) FROM \"OnboardActivity\" WHERE currency_code='USD'"), "USD activity rows");
         }
         System.out.printf(
                 "[BE-FIX-00] clone of %s: schema V%s -> V%s, realigned %d checksum(s), row counts"
@@ -514,7 +549,11 @@ class FlywayMigrationPostgresIntegrationTest {
             var dataSource =
                     new DriverManagerDataSource(
                             url(db), USER, PASSWORD);
-            var seeder = new DemoCatalogSeeder(dataSource);
+            assertThrows(
+                    IllegalStateException.class,
+                    () -> new DemoCatalogSeeder(dataSource).run(null),
+                    "the demo seeder must reject every database except casms_demo");
+            var seeder = new DemoCatalogSeeder(dataSource, db);
             seeder.run(null);
             long ships = count(c, "SELECT count(*) FROM \"Ship\"");
             long cabins = count(c, "SELECT count(*) FROM \"Cabin\"");

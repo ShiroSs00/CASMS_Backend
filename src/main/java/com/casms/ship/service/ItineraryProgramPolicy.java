@@ -147,28 +147,16 @@ public class ItineraryProgramPolicy {
 
     public void requireDestination(UUID stop, UUID destination) {
         if (destination == null || !Boolean.TRUE.equals(jdbc.queryForObject("""
-                SELECT EXISTS(SELECT 1 FROM "CruiseStop" s JOIN "Destination" d ON d.destination_id=?
+                SELECT EXISTS(SELECT 1 FROM "CruiseStop" s
+                 JOIN "Port" p ON p.port_id=s.port_id AND p.status='ACTIVE'
+                 JOIN "Destination" d ON d.destination_id=?
                  WHERE s.cruise_stop_id=? AND s.status NOT IN ('OMITTED','SUBSTITUTED')
                  AND d.status='ACTIVE' AND (s.destination_id=d.destination_id OR EXISTS(
                    SELECT 1 FROM "CruiseDestinationVisit" v
                     WHERE v.cruise_stop_id=s.cruise_stop_id AND v.destination_id=d.destination_id)))
                 """, Boolean.class, destination, stop)))
             throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "EXCURSION_DESTINATION_NOT_PLANNED",
-                    "The destination must be explicitly planned for this exact port call");
-    }
-
-    /** A selected tour destination must be planned for this call and reachable via its port. */
-    public void requireServedDestination(UUID stop, UUID destination) {
-        requireDestination(stop, destination);
-        if (!Boolean.TRUE.equals(jdbc.queryForObject("""
-                SELECT EXISTS(
-                  SELECT 1 FROM "CruiseStop" s
-                  JOIN "PortDestinationAccess" a ON a.port_id=s.port_id AND a.destination_id=?
-                  JOIN "Destination" d ON d.destination_id=a.destination_id AND d.status='ACTIVE'
-                  WHERE s.cruise_stop_id=?)
-                """, Boolean.class, destination, stop)))
-            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "EXCURSION_DESTINATION_NOT_SERVED",
-                    "The selected destination is not served from this port call");
+                    "The active destination must be explicitly planned for this exact active port call");
     }
 
     public List<Issue> issues(UUID cruiseId) {
@@ -211,7 +199,7 @@ public class ItineraryProgramPolicy {
                 UUID id = (UUID) e.get("shore_excursion_id");
                 try {
                     validateExcursionTimes(stop, instant(e.get("start_time")), instant(e.get("planned_return_time")), cruise);
-                    requireServedDestination(stopId, (UUID) e.get("destination_id"));
+                    requireDestination(stopId, (UUID) e.get("destination_id"));
                     requireDetails(e.get("maximum_capacity"), e.get("price"), e.get("currency_code"), e.get("meeting_point"));
                     if (!Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS(SELECT 1 FROM \"Supplier\" WHERE supplier_id=? AND status='ACTIVE' AND verification_status='VERIFIED')", Boolean.class, e.get("supplier_id"))))
                         throw new BusinessException("EXCURSION_SUPPLIER_INVALID", "Excursion supplier must remain active and verified");

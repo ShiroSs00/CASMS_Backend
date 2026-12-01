@@ -13,3 +13,7 @@ See the [reviewed flow](../TRIP-DEPARTURE-WINDOW.md) for authorization, validati
 ## Shore excursion destination
 
 Shore excursion entries report their persisted destination. A legacy row without one returns an unset destination. Referenced tours must be planned definitions for the same active destination, which must be planned at and served by the selected port call. The save path rejects invalid references before persisting schedule changes. Validation reports issues, and finalize blocks invalid entries. See [the reviewed flow](../ITINERARY-PROGRAM-FLOWS.md#shore-excursion-template-selection).
+
+## Shore excursion catalog and scheduling
+
+The validation pass reports active port coverage and ACTIVE/VERIFIED supplier errors against the affected shore entry. [Reviewed flow](../SHORE-EXCURSION-FLOWS.md).

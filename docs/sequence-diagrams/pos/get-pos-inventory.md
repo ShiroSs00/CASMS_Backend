@@ -16,6 +16,7 @@ sequenceDiagram
         API->>Service: list(page, size)
         Service->>JDBC: Read-only transaction; bind limit and offset
         JDBC->>DB: SELECT inventory and optional service category
+        Note over DB: V11/V161 remove unused synthetic seed rows before inventory reads
         DB-->>JDBC: Ordered inventory rows
         JDBC-->>Service: Map non-secret inventory fields
         Note over Service,DB: No terminal is created, assigned, enabled or given credentials by this route.

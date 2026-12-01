@@ -3,9 +3,11 @@ package com.casms.trip.dto.request;
 import com.casms.activity.enums.OnboardActivityCategory;
 import com.casms.trip.enums.TripPlanEntryKind;
 import com.fasterxml.jackson.annotation.JsonFormat;
+import com.fasterxml.jackson.annotation.JsonIgnore;
 
 import io.swagger.v3.oas.annotations.media.Schema;
 
+import jakarta.validation.constraints.AssertTrue;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
@@ -28,8 +30,7 @@ public class TripPlanEntryDraftDto {
             example = "entry-halong-01")
     private String clientKey;
 
-    @NotNull(message = "Day number is required")
-    @Schema(description = "Số thứ tự ngày của hoạt động (1..N)", example = "1")
+    @Schema(description = "Số thứ tự ngày của hoạt động (1..N); tour có nguồn mặc định theo ngày cảng", example = "1")
     private Integer dayNumber;
 
     @NotNull(message = "Entry kind is required")
@@ -73,18 +74,16 @@ public class TripPlanEntryDraftDto {
             example = "series-buffet-breakfast")
     private String seriesClientKey;
 
-    @Schema(description = "ID điểm đến liên kết cho tour trên bờ (nếu có)")
+    @Schema(description = "ID điểm đến liên kết cho tour trên bờ; mặc định lấy từ tour nguồn")
     private UUID destinationId;
 
-    @NotBlank(message = "Title is required")
     @Size(max = 200)
     @Schema(
-            description = "Tên hoạt động / mục kế hoạch",
+            description = "Tên hoạt động / mục kế hoạch; mặc định lấy tên tour nguồn",
             example = "Tham quan Vịnh Hạ Long & Hang Sửng Sốt")
     private String title;
 
-    @NotNull(message = "Start day number is required")
-    @Schema(description = "Ngày bắt đầu tương đối", example = "1")
+    @Schema(description = "Ngày bắt đầu tương đối; mặc định theo dayNumber hoặc ngày cập cảng đối với tour có nguồn", example = "1")
     private Integer startDayNumber;
 
     @NotNull(message = "Planned start time is required")
@@ -96,16 +95,14 @@ public class TripPlanEntryDraftDto {
             example = "09:00:00")
     private LocalTime plannedStartTime;
 
-    @NotNull(message = "End day number is required")
-    @Schema(description = "Ngày kết thúc tương đối", example = "1")
+    @Schema(description = "Ngày kết thúc tương đối; tự tính cùng giờ kết thúc đối với tour có nguồn", example = "1")
     private Integer endDayNumber;
 
-    @NotNull(message = "Planned end time is required")
     @JsonFormat(pattern = "HH:mm:ss", shape = JsonFormat.Shape.STRING)
     @Schema(
             type = "string",
             pattern = "^(0[0-9]|1[0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]$",
-            description = "Giờ kết thúc tương đối",
+            description = "Giờ kết thúc tương đối; nếu bỏ trống với tour có nguồn, tính từ thời lượng dự kiến",
             example = "16:00:00")
     private LocalTime plannedEndTime;
 
@@ -137,4 +134,12 @@ public class TripPlanEntryDraftDto {
 
     @Schema(description = "Ghi chú thêm")
     private String notes;
+
+    @JsonIgnore
+    @AssertTrue(message = "Title, day number, start day, end day and planned end time are required unless a shore excursion source is selected")
+    public boolean isRequiredEntryDetailsPresent() {
+        return (kind == TripPlanEntryKind.SHORE_EXCURSION && sourceExcursionId != null)
+                || (title != null && !title.isBlank() && dayNumber != null
+                        && startDayNumber != null && endDayNumber != null && plannedEndTime != null);
+    }
 }

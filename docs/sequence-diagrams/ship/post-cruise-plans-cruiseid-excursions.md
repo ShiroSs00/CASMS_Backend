@@ -64,3 +64,7 @@ sequenceDiagram
 ```
 
 Create uses the [final-port timing sequence](../PORT-CALL-BOOKING-FLOWS.md#final-port-shore-excursion-timing).
+
+## Shore excursion catalog and scheduling
+
+After draft authorization and scope checks, shared excursion creation requires an active port to serve the selected destination when one is provided. [Reviewed flow](../SHORE-EXCURSION-FLOWS.md).

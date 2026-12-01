@@ -229,30 +229,42 @@ public class ServicepackageController {
         }
     }
 
-    public record PackageServiceView(UUID packageId, UUID serviceId, BenefitType benefitType) {
+    public record PackageServiceView(
+            UUID packageId, UUID serviceId, BenefitType benefitType,
+            Integer quantityLimit, String unitCode, BigDecimal discountPercent,
+            String ownerScope, String usagePeriod, String overagePolicy) {
         static PackageServiceView of(TourPackageService x) {
             return new PackageServiceView(
                     x.getTourPackage().getTourPackageId(),
                     x.getService().getServiceId(),
-                    x.getBenefitType());
+                    x.getBenefitType(), x.getQuantityLimit(), x.getUnitCode(), x.getDiscountPercent(),
+                    x.getOwnerScope(), x.getUsagePeriod(), x.getOveragePolicy());
         }
     }
 
-    public record PackageActivityView(UUID packageId, UUID activityId, BenefitType benefitType) {
+    public record PackageActivityView(
+            UUID packageId, UUID activityId, BenefitType benefitType,
+            Integer quantityLimit, String unitCode, String ownerScope,
+            String usagePeriod, String overagePolicy) {
         static PackageActivityView of(TourPackageActivity x) {
             return new PackageActivityView(
                     x.getTourPackage().getTourPackageId(),
                     x.getOnboardActivity().getOnboardActivityId(),
-                    x.getBenefitType());
+                    x.getBenefitType(), x.getQuantityLimit(), x.getUnitCode(), x.getOwnerScope(),
+                    x.getUsagePeriod(), x.getOveragePolicy());
         }
     }
 
-    public record PackageExcursionView(UUID packageId, UUID excursionId, BenefitType benefitType) {
+    public record PackageExcursionView(
+            UUID packageId, UUID excursionId, BenefitType benefitType,
+            Integer quantityLimit, String unitCode, String ownerScope,
+            String usagePeriod, String overagePolicy) {
         static PackageExcursionView of(TourPackageExcursion x) {
             return new PackageExcursionView(
                     x.getTourPackage().getTourPackageId(),
                     x.getShoreExcursion().getShoreExcursionId(),
-                    x.getBenefitType());
+                    x.getBenefitType(), x.getQuantityLimit(), x.getUnitCode(), x.getOwnerScope(),
+                    x.getUsagePeriod(), x.getOveragePolicy());
         }
     }
 

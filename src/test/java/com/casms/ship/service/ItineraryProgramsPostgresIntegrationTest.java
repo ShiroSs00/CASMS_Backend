@@ -159,7 +159,19 @@ class ItineraryProgramsPostgresIntegrationTest {
         return programs.assign(itineraryId,revision(),List.of(sourceActivity),
                 List.of(new ItineraryProgramService.ShoreSelection(sourceExcursion,stopId,destinationId)));
     }
-    private long revision() { return jdbc.queryForObject("SELECT revision FROM \"Cruise\" WHERE cruise_id=?",Long.class,cruiseId); }
+    private long revision() {
+        return jdbc.queryForObject("SELECT revision FROM \"Cruise\" WHERE cruise_id=?", Long.class, cruiseId);
+    }
+
+    private UUID stopPortId() {
+        return jdbc.queryForObject(
+                "SELECT port_id FROM \"CruiseStop\" WHERE cruise_stop_id=?", UUID.class, stopId);
+    }
+
+    private ItineraryProgramService.AssignmentResult assignExcursion(UUID source, UUID destination) {
+        return programs.assign(itineraryId, revision(), List.of(),
+                List.of(new ItineraryProgramService.ShoreSelection(source, stopId, destination)));
+    }
     private ItineraryProgramService.ActivitySchedule activitySchedule(UUID area) {
         return new ItineraryProgramService.ActivitySchedule(arrival,arrival.plusSeconds(7200),area,"Event deck",20,BigDecimal.ZERO);
     }
@@ -561,63 +573,192 @@ class ItineraryProgramsPostgresIntegrationTest {
                 List.of(new ItineraryProgramService.ShoreSelection(sourceExcursion,stopId,UUID.randomUUID()))));
     }
 
-    @Test void plannedDestinationMustAlsoBeServedByThePort() {
+    @Test void plannedDestinationCanBeVisitedWithoutPortAccessMapping() {
         jdbc.update("""
             DELETE FROM "PortDestinationAccess" WHERE destination_id=? AND port_id=
                 (SELECT port_id FROM "CruiseStop" WHERE cruise_stop_id=?)
             """,destinationId,stopId);
         long before=revision();
-        assertCode("EXCURSION_DESTINATION_NOT_SERVED",()->programs.assign(itineraryId,before,List.of(),
-                List.of(new ItineraryProgramService.ShoreSelection(sourceExcursion,stopId,destinationId))));
-        assertEquals(before,revision());
-        assertEquals(0,jdbc.queryForObject(
+        var result = programs.assign(itineraryId,before,List.of(),
+                List.of(new ItineraryProgramService.ShoreSelection(sourceExcursion,stopId,destinationId)));
+        assertEquals(before + 1,revision());
+        assertEquals(1,result.excursionIds().size());
+        assertEquals(1,jdbc.queryForObject(
                 "SELECT count(*) FROM \"ShoreExcursion\" WHERE cruise_stop_id=?",Integer.class,stopId));
     }
 
-    @Test void excursionPickerReturnsOnlyTemplatesForTheSelectedDestination() throws Exception {
+    @Test void excursionPickerHonorsOptionalFiltersAndRolePermissions() throws Exception {
+        String path = "/trip-planning/catalogs/sources/excursions";
+        String manager = token(Role.CRUISE_MANAGER);
+        String staff = token(Role.ONBOARD_STAFF);
+        UUID portId = stopPortId();
+        var assigned = assignExcursion(sourceExcursion, destinationId);
+        String definitionId = sourceExcursion.toString();
+        String occurrenceId = assigned.excursionIds().getFirst().toString();
+
+        mvc.perform(get("/shore-excursions/definitions").header("Authorization", manager))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.totalElements").value(Matchers.greaterThan(0)));
+        mvc.perform(get(path).header("Authorization", staff)).andExpect(status().isForbidden());
+        mvc.perform(get(path).header("Authorization", manager))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[*].excursionId", Matchers.hasItem(definitionId)))
+                .andExpect(jsonPath("$.data[*].excursionId", Matchers.not(Matchers.hasItem(occurrenceId))));
+        mvc.perform(get(path).header("Authorization", manager).param("portId", portId.toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(1))
+                .andExpect(jsonPath("$.data[0].portId").value(portId.toString()));
+        mvc.perform(get(path).header("Authorization", manager).param("destinationId", destinationId.toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(1))
+                .andExpect(jsonPath("$.data[0].excursionId").value(definitionId))
+                .andExpect(jsonPath("$.data[0].portId").doesNotExist());
+        mvc.perform(get(path).header("Authorization", manager)
+                        .param("destinationId", destinationId.toString()).param("portId", portId.toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(1))
+                .andExpect(jsonPath("$.data[0].sourceExcursionId").value(definitionId))
+                .andExpect(jsonPath("$.data[0].destinationId").value(destinationId.toString()));
+
+        jdbc.update("DELETE FROM \"PortDestinationAccess\" WHERE port_id=? AND destination_id=?",
+                portId, destinationId);
+        mvc.perform(get(path).header("Authorization", manager).param("portId", portId.toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(0));
+        mvc.perform(get(path).header("Authorization", manager)
+                        .param("destinationId", destinationId.toString()).param("portId", portId.toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(1))
+                .andExpect(jsonPath("$.data[0].sourceExcursionId").value(definitionId));
+    }
+
+    @Test void pendingSupplierBlocksPickerAndDirectAssignment() throws Exception {
+        jdbc.update("""
+                UPDATE "Supplier" SET verification_status='PENDING'
+                WHERE supplier_id=(SELECT supplier_id FROM "ShoreExcursion" WHERE shore_excursion_id=?)
+                """, sourceExcursion);
+        assertSourceUnavailable();
+    }
+
+    @Test void inactiveDefinitionBlocksPickerAndDirectAssignment() throws Exception {
+        jdbc.update("""
+                UPDATE "ShoreExcursion" SET definition_status='INACTIVE' WHERE shore_excursion_id=?
+                """, sourceExcursion);
+        assertSourceUnavailable();
+    }
+
+    private void assertSourceUnavailable() throws Exception {
+        mvc.perform(get("/trip-planning/catalogs/sources/excursions")
+                        .header("Authorization", token(Role.CRUISE_MANAGER))
+                        .param("destinationId", destinationId.toString())
+                        .param("portId", stopPortId().toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(0));
+        assertCode("EXCURSION_SOURCE_REQUIRED", () -> assignExcursion(sourceExcursion, destinationId));
+    }
+
+    @Test void alreadyAssignedExcursionCannotBecomeAnotherSource() {
+        UUID occurrenceId = assignExcursion(sourceExcursion, destinationId).excursionIds().getFirst();
+        assertCode("EXCURSION_SOURCE_REQUIRED", () -> assignExcursion(occurrenceId, destinationId));
+    }
+
+    @Test void sourceMustHaveDestinationAndMatchTheSelectedDestination() {
         var other = new Destination();
         other.setDestinationName("Another planned visit");
         other.setCountryCode("VN");
         other.setStatus(DestinationStatus.ACTIVE);
         em.persist(other);
         em.flush();
-        jdbc.update("""
-                INSERT INTO "ShoreExcursion" (shore_excursion_id, excursion_code, excursion_name,
-                    supplier_id, destination_id, meeting_point, status, created_at, updated_at)
-                SELECT ?, ?, excursion_name, supplier_id, ?, meeting_point, status, now(), now()
-                FROM "ShoreExcursion" WHERE shore_excursion_id=?
-                """, UUID.randomUUID(), "EX-" + UUID.randomUUID().toString().substring(0, 8),
+        jdbc.update("INSERT INTO \"PortDestinationAccess\" (port_id,destination_id) VALUES (?,?)",
+                stopPortId(), other.getDestinationId());
+        jdbc.update("UPDATE \"ShoreExcursion\" SET destination_id=? WHERE shore_excursion_id=?",
                 other.getDestinationId(), sourceExcursion);
-        jdbc.update("""
-                INSERT INTO "ShoreExcursion" (shore_excursion_id, excursion_code, excursion_name,
-                    supplier_id, meeting_point, status, created_at, updated_at)
-                SELECT ?, ?, excursion_name, supplier_id, meeting_point, status, now(), now()
-                FROM "ShoreExcursion" WHERE shore_excursion_id=?
-                """, UUID.randomUUID(), "EX-" + UUID.randomUUID().toString().substring(0, 8),
-                sourceExcursion);
-        var assigned = assignBoth();
-        assertFalse(assigned.excursionIds().isEmpty());
-        UUID portId = jdbc.queryForObject(
-                "SELECT port_id FROM \"CruiseStop\" WHERE cruise_stop_id=?", UUID.class, stopId);
+        assertCode("EXCURSION_SOURCE_DESTINATION_MISMATCH",
+                () -> assignExcursion(sourceExcursion, destinationId));
 
-        mvc.perform(get("/trip-planning/catalogs/sources/excursions")
-                        .header("Authorization", token(Role.CRUISE_MANAGER))
-                        .param("destinationId", destinationId.toString())
-                        .param("portId", portId.toString()))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.length()").value(1))
-                .andExpect(jsonPath("$.data[0].sourceExcursionId").value(sourceExcursion.toString()))
-                .andExpect(jsonPath("$.data[0].destinationId").value(destinationId.toString()));
+        jdbc.update("UPDATE \"ShoreExcursion\" SET destination_id=NULL WHERE shore_excursion_id=?", sourceExcursion);
+        assertCode("EXCURSION_SOURCE_REQUIRED", () -> assignExcursion(sourceExcursion, destinationId));
+        assertEquals(0, jdbc.queryForObject(
+                "SELECT count(*) FROM \"ShoreExcursion\" WHERE cruise_stop_id=?", Integer.class, stopId));
     }
 
-    @Test void legacyTemplateWithoutDestinationCannotBeAssigned() {
-        jdbc.update("UPDATE \"ShoreExcursion\" SET destination_id=NULL WHERE shore_excursion_id=?", sourceExcursion);
-        long before=revision();
-        assertCode("EXCURSION_SOURCE_DESTINATION_MISMATCH",()->programs.assign(itineraryId,before,List.of(),
-                List.of(new ItineraryProgramService.ShoreSelection(sourceExcursion,stopId,destinationId))));
-        assertEquals(before,revision());
-        assertEquals(0,jdbc.queryForObject(
-                "SELECT count(*) FROM \"ShoreExcursion\" WHERE cruise_stop_id=?",Integer.class,stopId));
+    @Test void assignmentCopiesBusinessFieldsAndSchedulePreservesSourceAndCurrency() throws Exception {
+        jdbc.update("""
+                UPDATE "ShoreExcursion" SET description='Guided visit', estimated_duration_minutes=180,
+                    minimum_participants=4, maximum_capacity=12, required_staff_count=3, price=125000,
+                    currency_code='VND', notes='Bring a hat' WHERE shore_excursion_id=?
+                """, sourceExcursion);
+        String manager = coordinatorToken();
+        mvc.perform(post("/itineraries/{id}/programs/assignments", itineraryId)
+                        .header("Authorization", manager).header("If-Match", revision())
+                        .contentType("application/json").content("""
+                                {"activityIds":[],"excursions":[
+                                    {"sourceExcursionId":"%s","cruiseStopId":"%s","destinationId":"%s"}]}
+                                """.formatted(sourceExcursion, stopId, destinationId)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.excursionIds.length()").value(1));
+        var source = jdbc.queryForMap("""
+                SELECT * FROM "ShoreExcursion" WHERE shore_excursion_id=?
+                """, sourceExcursion);
+        var occurrence = jdbc.queryForMap("""
+                SELECT * FROM "ShoreExcursion" WHERE cruise_stop_id=? AND source_excursion_id=?
+                """, stopId, sourceExcursion);
+        for (String column : List.of("excursion_name", "description", "destination_id", "supplier_id",
+                "estimated_duration_minutes", "meeting_point", "minimum_participants", "maximum_capacity",
+                "required_staff_count", "price", "currency_code", "notes")) {
+            assertEquals(source.get(column), occurrence.get(column), column);
+        }
+        assertEquals(stopPortId(), occurrence.get("port_id"));
+        assertNull(occurrence.get("start_time"));
+        assertNull(occurrence.get("planned_return_time"));
+
+        UUID occurrenceId = (UUID) occurrence.get("shore_excursion_id");
+        assertCode("EXCURSION_DURATION_BELOW_ESTIMATE", () -> programs.scheduleExcursion(
+                itineraryId, occurrenceId, revision(), new ItineraryProgramService.ExcursionSchedule(
+                        arrival.plusSeconds(3600), arrival.plusSeconds(10800), "New pier", "Visit", 10,
+                        BigDecimal.valueOf(150000))));
+        mvc.perform(put("/itineraries/{id}/programs/excursions/{excursionId}/schedule", itineraryId, occurrenceId)
+                        .header("Authorization", manager).header("If-Match", revision())
+                        .contentType("application/json").content("""
+                                {"startsAt":"%s","returnsAt":"%s","meetingPoint":"New pier",
+                                 "location":"Visit","capacity":10,"price":150000}
+                                """.formatted(arrival.plusSeconds(3600), arrival.plusSeconds(14400))))
+                .andExpect(status().isOk());
+        assertEquals(source, jdbc.queryForMap("""
+                SELECT * FROM "ShoreExcursion" WHERE shore_excursion_id=?
+                """, sourceExcursion));
+        assertEquals("VND", jdbc.queryForObject("""
+                SELECT currency_code FROM "ShoreExcursion" WHERE shore_excursion_id=?
+                """, String.class, occurrenceId));
+    }
+
+    @Test void sameDefinitionCanBeReusedOnASecondCruise() {
+        UUID originalSource = sourceExcursion;
+        UUID originalDestination = destinationId;
+        UUID firstCruise = cruiseId;
+        UUID firstOccurrence = assignExcursion(originalSource, originalDestination).excursionIds().getFirst();
+
+        fixture();
+        assertNotEquals(firstCruise, cruiseId);
+        jdbc.update("INSERT INTO \"PortDestinationAccess\" (port_id,destination_id) VALUES (?,?)",
+                stopPortId(), originalDestination);
+        jdbc.update("UPDATE \"CruiseStop\" SET destination_id=? WHERE cruise_stop_id=?",
+                originalDestination, stopId);
+        UUID secondOccurrence = assignExcursion(originalSource, originalDestination).excursionIds().getFirst();
+
+        assertNotEquals(firstOccurrence, secondOccurrence);
+        assertEquals(2, jdbc.queryForObject("""
+                SELECT count(DISTINCT i.cruise_id) FROM "ShoreExcursion" e
+                JOIN "CruiseStop" s USING (cruise_stop_id) JOIN "Itinerary" i USING (itinerary_id)
+                WHERE e.source_excursion_id=?
+                """, Integer.class, originalSource));
+    }
+
+    @Test void assignmentRejectsDurationBeyondThePortCall() {
+        jdbc.update("""
+                UPDATE "ShoreExcursion" SET estimated_duration_minutes=600 WHERE shore_excursion_id=?
+                """, sourceExcursion);
+        assertCode("EXCURSION_DISEMBARKATION_OVERLAP", () -> assignExcursion(sourceExcursion, destinationId));
     }
 
     @Test void normalPortCallMustFitCruiseWindowEvenWithoutExcursions() {
