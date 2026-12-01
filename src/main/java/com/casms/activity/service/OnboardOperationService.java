@@ -127,22 +127,45 @@ public class OnboardOperationService {
             throw new BusinessException("CAPACITY_EXCEEDED", "Sức chứa hoạt động đã đầy, không thể đăng ký thêm.");
         }
 
-        // 3. Mô hình 4: Kiểm tra quyền lợi gói dịch vụ của chính hành khách (All-Inclusive vs Add-on)
+        // 3. Apply only the package actually assigned to this passenger. A catalog mapping
+        // alone must not grant free access to passengers who did not purchase the package.
         boolean isIncludedInPackage = false;
+        BigDecimal totalCharge = (activity.getPrice() != null ? activity.getPrice() : BigDecimal.ZERO)
+                .multiply(BigDecimal.valueOf(effectiveQuantity));
         var bppOpt = bookingPassengerPackageRepository.lockByBookingPassengerId(bookingPassengerId);
         if (bppOpt.isPresent() && bppOpt.get().getTourPackage() != null) {
             UUID tourPkgId = bppOpt.get().getTourPackage().getTourPackageId();
-            isIncludedInPackage = packageActivities.existsByTourPackage_TourPackageIdAndOnboardActivity_OnboardActivityId(
-                    tourPkgId, activityId);
-        } else {
-            // Fallback: Kiểm tra chung nếu hoạt động nằm trong gói mặc định
-            isIncludedInPackage = packageActivities.existsByOnboardActivity_OnboardActivityId(activityId);
+            var packageActivity = packageActivities
+                    .findByTourPackage_TourPackageIdAndOnboardActivity_OnboardActivityId(tourPkgId, activityId);
+            if (packageActivity.isPresent()
+                    && "INCLUDED".equals(packageActivity.get().getBenefitType().name())) {
+                var mapping = packageActivity.get();
+                long alreadyUsed = registrations.sumQuantityByPassengerAndActivity(
+                        bookingPassengerId, activityId,
+                        List.of(RegistrationStatus.PENDING, RegistrationStatus.CONFIRMED));
+                int includedQuantity = mapping.getQuantityLimit() == null
+                        ? effectiveQuantity
+                        : (int) Math.min(effectiveQuantity,
+                                Math.max(0L, mapping.getQuantityLimit() - alreadyUsed));
+                int overageQuantity = effectiveQuantity - includedQuantity;
+                if (overageQuantity > 0 && "BLOCK".equals(mapping.getOveragePolicy())) {
+                    throw new BusinessException("PACKAGE_ACTIVITY_QUOTA_EXCEEDED",
+                            "Đã vượt số lượt hoạt động được bao gồm trong gói.");
+                }
+                if (overageQuantity > 0 && !"CHARGE_CATALOG_PRICE".equals(mapping.getOveragePolicy())) {
+                    throw new BusinessException("PACKAGE_ACTIVITY_OVERAGE_UNAVAILABLE",
+                            "Không có chính sách hợp lệ cho lượt hoạt động vượt định mức.");
+                }
+                if (overageQuantity > 0
+                        && (activity.getPrice() == null || activity.getPrice().signum() <= 0)) {
+                    throw new BusinessException("PACKAGE_ACTIVITY_OVERAGE_UNAVAILABLE",
+                            "Hoạt động chưa có giá danh mục hợp lệ để tính lượt vượt định mức.");
+                }
+                isIncludedInPackage = includedQuantity > 0 && overageQuantity == 0;
+                totalCharge = (activity.getPrice() != null ? activity.getPrice() : BigDecimal.ZERO)
+                        .multiply(BigDecimal.valueOf(overageQuantity));
+            }
         }
-
-        BigDecimal unitPrice = isIncludedInPackage
-                ? BigDecimal.ZERO
-                : (activity.getPrice() != null ? activity.getPrice() : BigDecimal.ZERO);
-        BigDecimal totalCharge = unitPrice.multiply(BigDecimal.valueOf(effectiveQuantity));
 
         UUID folioTxId = null;
 
@@ -191,7 +214,9 @@ public class OnboardOperationService {
         reg.setQuantity(effectiveQuantity);
         reg.setStatus(RegistrationStatus.CONFIRMED);
         reg.setRegistrationTime(Instant.now());
-        reg.setNotes(isIncludedInPackage ? "Bao gồm trong gói du thuyền (0 VND)" : "Đã ghi nợ vào tài khoản phòng");
+        reg.setNotes(isIncludedInPackage ? "Bao gồm trong định mức gói đã mua"
+                : totalCharge.signum() > 0 ? "Đã ghi nợ vào tài khoản phòng"
+                : "Đăng ký hoạt động theo giá hiện hành miễn phí");
         Registration savedReg = registrations.save(reg);
 
         // Cập nhật trạng thái FULL nếu đã hết chỗ

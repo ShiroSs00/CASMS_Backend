@@ -58,6 +58,15 @@ public interface RegistrationRepository extends JpaRepository<Registration, UUID
             @Param("statuses") Collection<RegistrationStatus> statuses);
 
     @Query(
+            "SELECT COALESCE(SUM(r.quantity), 0) FROM Registration r WHERE"
+                + " r.bookingPassenger.bookingPassengerId = :bookingPassengerId AND"
+                + " r.onboardActivity.onboardActivityId = :activityId AND r.status IN :statuses")
+    Long sumQuantityByPassengerAndActivity(
+            @Param("bookingPassengerId") UUID bookingPassengerId,
+            @Param("activityId") UUID activityId,
+            @Param("statuses") Collection<RegistrationStatus> statuses);
+
+    @Query(
             """
             SELECT COALESCE(SUM(r.quantity), 0)
             FROM Registration r
