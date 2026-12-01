@@ -182,6 +182,31 @@ public class PassengerCardService {
             throw conflict("PASSENGER_CARD_CHECKIN_REQUIRED",
                     "An active passenger on a confirmed booking must complete check-in");
         }
+        boolean hasValidCabin =
+                Boolean.TRUE.equals(
+                        jdbc.queryForObject(
+                                """
+                                SELECT EXISTS (
+                                    SELECT 1
+                                    FROM "CabinAssignment" ca
+                                    JOIN "Cabin" c ON c.cabin_id = ca.cabin_id
+                                    JOIN "Deck" d ON d.deck_id = c.deck_id
+                                    JOIN "BookingPassenger" bp ON bp.booking_passenger_id = ca.booking_passenger_id
+                                    JOIN "Booking" b ON b.booking_id = bp.booking_id
+                                    JOIN "Cruise" cr ON cr.cruise_id = b.cruise_id
+                                    WHERE ca.booking_passenger_id = ?
+                                      AND ca.valid_to IS NULL
+                                      AND c.status = 'AVAILABLE'
+                                      AND d.ship_id = cr.ship_id
+                                )
+                                """,
+                                Boolean.class,
+                                passenger.getBookingPassengerId()));
+        if (!hasValidCabin) {
+            throw conflict(
+                    "PASSENGER_CARD_CABIN_REQUIRED",
+                    "Hành khách cần có phân bổ cabin vật lý hợp lệ trước khi cấp thẻ lên tàu.");
+        }
     }
 
     private static String normalizeCard(String card) {

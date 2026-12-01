@@ -3644,17 +3644,6 @@ public class CruiseService {
                     "expectedRevision là bắt buộc khi mở bán");
         }
 
-        if (!request.getExpectedRevision().equals(cruise.getRevision())) {
-            throw new BusinessException(
-                    HttpStatus.CONFLICT,
-                    "STALE_REVISION",
-                    "Revision của Cruise không khớp (expected: "
-                            + request.getExpectedRevision()
-                            + ", current: "
-                            + cruise.getRevision()
-                            + ")");
-        }
-
         if (request.getSaleScope() == null || request.getSaleScope().isBlank()) {
             throw new BusinessException(
                     HttpStatus.BAD_REQUEST,
@@ -3707,12 +3696,21 @@ public class CruiseService {
                         && itineraryOpt.isPresent()
                         && itineraryOpt.get().getStatus() == ItineraryStatus.OPEN_FOR_SALE;
 
+        boolean explicitEventIdentity =
+                request.getEventIdentity() != null && !request.getEventIdentity().isBlank();
         String eventIdentity =
-                (request.getEventIdentity() != null && !request.getEventIdentity().isBlank())
+                explicitEventIdentity
                         ? request.getEventIdentity()
                         : "EVT-SALE-" + cruise.getCruiseCode() + "-" + System.currentTimeMillis();
 
-        if (alreadyOpen && eventIdentity.equals(cruise.getSaleEventIdentity())) {
+        // Idempotent retry check before optimistic-lock failure so a network retry with the same
+        // eventIdentity succeeds even after the first commit incremented cruise.revision.
+        if (explicitEventIdentity
+                && alreadyOpen
+                && cruise.getStoppedAt() == null
+                && eventIdentity.equals(cruise.getSaleEventIdentity())
+                && cruise.getRevision() != null
+                && request.getExpectedRevision() <= cruise.getRevision()) {
             if (scope.equalsIgnoreCase(cruise.getSaleScope())
                     && (!unified || fareScope.equals(cruisePackageCommercialService().requestedSaleOfferIds(cruiseId)))) {
                 return mapToResponse(cruise); // Idempotent on same payload
@@ -3724,6 +3722,17 @@ public class CruiseService {
                             + eventIdentity
                             + " đã được xử lý với phạm vi mở bán khác ("
                             + cruise.getSaleScope()
+                            + ")");
+        }
+
+        if (!request.getExpectedRevision().equals(cruise.getRevision())) {
+            throw new BusinessException(
+                    HttpStatus.CONFLICT,
+                    "STALE_REVISION",
+                    "Revision của Cruise không khớp (expected: "
+                            + request.getExpectedRevision()
+                            + ", current: "
+                            + cruise.getRevision()
                             + ")");
         }
 
@@ -3885,6 +3894,32 @@ public class CruiseService {
                         .findByIdForUpdate(cruiseId)
                         .orElseThrow(() -> new ResourceNotFoundException("Cruise", cruiseId));
 
+        String scope = (request != null && request.getPackageId() != null) ? "PACKAGE" : "CRUISE";
+        boolean explicitStopEvent =
+                request != null
+                        && request.getEventIdentity() != null
+                        && !request.getEventIdentity().isBlank();
+        String eventIdentity =
+                explicitStopEvent
+                        ? request.getEventIdentity()
+                        : "EVT-"
+                                + cruise.getCruiseCode()
+                                + "-STOP-"
+                                + scope
+                                + "-"
+                                + System.currentTimeMillis();
+
+        // Idempotent retry for cruise-wide stop-sale with the same eventIdentity.
+        if (explicitStopEvent
+                && "CRUISE".equals(scope)
+                && cruise.getStoppedAt() != null
+                && eventIdentity.equals(cruise.getStopEventIdentity())
+                && (request.getExpectedRevision() == null
+                        || (cruise.getRevision() != null
+                                && request.getExpectedRevision() <= cruise.getRevision()))) {
+            return mapToResponse(cruise);
+        }
+
         if (request != null
                 && request.getExpectedRevision() != null
                 && !request.getExpectedRevision().equals(cruise.getRevision())) {
@@ -3897,19 +3932,6 @@ public class CruiseService {
                             + cruise.getRevision()
                             + ")");
         }
-
-        String scope = (request != null && request.getPackageId() != null) ? "PACKAGE" : "CRUISE";
-        String eventIdentity =
-                (request != null
-                                && request.getEventIdentity() != null
-                                && !request.getEventIdentity().isBlank())
-                        ? request.getEventIdentity()
-                        : "EVT-"
-                                + cruise.getCruiseCode()
-                                + "-STOP-"
-                                + scope
-                                + "-"
-                                + System.currentTimeMillis();
 
         if ("PACKAGE".equals(scope)) {
             // Targeted stop-sale: deactivate only specific package
@@ -4224,7 +4246,9 @@ public class CruiseService {
             saleState = "DRAFT";
         } else if (cruise.getStatus() == CruiseStatus.CANCELLED) {
             saleState = "CANCELLED";
-        } else if (!isDepartureFuture) {
+        } else if (cruise.getStatus() == CruiseStatus.IN_PROGRESS
+                || cruise.getStatus() == CruiseStatus.COMPLETED
+                || !isDepartureFuture) {
             saleState = "DEPARTED";
         } else if (isStopped) {
             saleState = "STOPPED";

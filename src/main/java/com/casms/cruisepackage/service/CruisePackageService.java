@@ -238,9 +238,10 @@ public class CruisePackageService {
         lockEditableCruise(cruiseId);
         var offer = offer(cruiseId, offerId, true);
         revision(offer.getRevision(), input.expectedRevision());
-        if (!input.salesStart().isBefore(input.salesEnd())) {
-            fail("FARE_SALES_WINDOW_INVALID", "Thời điểm bắt đầu bán phải trước thời điểm kết thúc.");
+        if (offer.isSaleEnabled()) {
+            fail("FARE_OFFER_IMMUTABLE", "Không thể chỉnh sửa thời gian bán của gói đang mở bán.");
         }
+        validateSalesWindow(cruiseId, input.salesStart(), input.salesEnd());
         offer.setSalesStart(input.salesStart());
         offer.setSalesEnd(input.salesEnd());
         repository.flush();

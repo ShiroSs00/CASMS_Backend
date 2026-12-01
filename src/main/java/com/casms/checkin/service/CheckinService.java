@@ -4,8 +4,12 @@ import com.casms.booking.entity.BookingPassenger;
 import com.casms.booking.enums.BookingContractStatus;
 import com.casms.booking.enums.BookingStatus;
 import com.casms.booking.enums.BookingPassengerParticipationStatus;
+import com.casms.booking.entity.CabinAssignment;
 import com.casms.booking.repository.BookingContractRepository;
 import com.casms.booking.repository.BookingPassengerRepository;
+import com.casms.booking.repository.CabinAssignmentRepository;
+import com.casms.ship.entity.Cabin;
+import com.casms.ship.enums.CabinStatus;
 import com.casms.checkin.entity.CruiseCheckin;
 import com.casms.checkin.enums.CruiseCheckinStatus;
 import com.casms.checkin.repository.CruiseCheckinRepository;
@@ -45,6 +49,7 @@ public class CheckinService {
     private final CruiseCheckinRepository checkinRepository;
     private final BookingPassengerRepository bookingPassengerRepository;
     private final BookingContractRepository bookingContractRepository;
+    private final CabinAssignmentRepository cabinAssignmentRepository;
     private final InstallmentRepository installmentRepository;
     private final PaymentRepository paymentRepository;
     private final CruiseRepository cruises;
@@ -122,6 +127,9 @@ public class CheckinService {
                                                         + bookingPassengerId));
         // RG-08 (CASMS-CHECKIN-003): Both staff and self-service require Active participation on Confirmed booking
         requireActiveConfirmedPassenger(passenger);
+        // BK-10: Require a valid active physical cabin assignment on the current ship before BoardingReady,
+        // including the idempotent BoardingReady path (never rewrites historical records).
+        requireValidActiveCabinAssignment(passenger);
         // Idempotency: If already BoardingReady, return existing record
         if (checkin.getCheckinStatus() == CruiseCheckinStatus.BoardingReady) {
             log.info(
@@ -173,6 +181,38 @@ public class CheckinService {
         checkin.setBoardingReadyAt(now);
         log.info("Completed check-in for passenger {}, boarding ready.", bookingPassengerId);
         return checkinRepository.save(checkin);
+    }
+
+    private void requireValidActiveCabinAssignment(BookingPassenger passenger) {
+        var cruise = passenger.getBooking() != null ? passenger.getBooking().getCruise() : null;
+        var shipId = cruise != null && cruise.getShip() != null ? cruise.getShip().getShipId() : null;
+        if (shipId == null) {
+            throw new BusinessException(
+                    HttpStatus.CONFLICT,
+                    "CHECKIN_CABIN_ALLOCATION_REQUIRED",
+                    "Chuyến khởi hành chưa có tàu được phân công; chưa thể hoàn tất check-in.");
+        }
+        CabinAssignment active =
+                cabinAssignmentRepository
+                        .findByBookingPassengerBookingPassengerIdAndValidToIsNull(
+                                passenger.getBookingPassengerId())
+                        .orElseThrow(
+                                () ->
+                                        new BusinessException(
+                                                HttpStatus.CONFLICT,
+                                                "CHECKIN_CABIN_ALLOCATION_REQUIRED",
+                                                "Hành khách chưa được phân bổ cabin vật lý. Vui lòng chờ hoặc hoàn tất phân cabin trước khi hoàn tất check-in."));
+        Cabin cabin = active.getCabin();
+        if (cabin == null
+                || cabin.getStatus() != CabinStatus.AVAILABLE
+                || cabin.getDeck() == null
+                || cabin.getDeck().getShip() == null
+                || !shipId.equals(cabin.getDeck().getShip().getShipId())) {
+            throw new BusinessException(
+                    HttpStatus.CONFLICT,
+                    "CHECKIN_CABIN_ALLOCATION_INVALID",
+                    "Phân bổ cabin vật lý hiện tại không còn hợp lệ trên tàu của chuyến khởi hành.");
+        }
     }
 
     @Transactional(readOnly = true)

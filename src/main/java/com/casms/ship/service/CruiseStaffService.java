@@ -23,6 +23,8 @@ import com.casms.ship.repository.CruiseStaffRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.access.AccessDeniedException;
@@ -71,6 +73,8 @@ public class CruiseStaffService {
     private final StaffAssignmentEmailService assignmentEmail;
     private final NotificationRepository notifications;
     private final AuditRepository audit;
+    @Autowired(required = false)
+    private JdbcTemplate jdbc;
 
     public record StaffCandidate(UUID userId, String username, List<String> allowedRoles) {}
 
@@ -283,6 +287,7 @@ public class CruiseStaffService {
         staff.setEndedBy(actor);
         staff.setRemovalReason(removalReason);
         cruiseStaffRepository.saveAndFlush(staff);
+        cleanupRemovedStaffWorkAssignments(staff.getCruiseStaffId());
         recordRemoval(staff, actor);
         if (!cruiseStaffRepository.existsActiveOnboardStaff(cruiseId)) {
             cruisePreparationService.invalidateSignoffs(
@@ -293,6 +298,42 @@ public class CruiseStaffService {
                             + " dẫn đến thiếu Onboard Staff");
         }
         log.info("Relieved staff user {} from cruise {}", userId, cruiseId);
+    }
+
+    private void cleanupRemovedStaffWorkAssignments(UUID cruiseStaffId) {
+        if (jdbc == null || cruiseStaffId == null) return;
+        jdbc.update("""
+                UPDATE "PosSession" ps SET revoked_at=now()
+                FROM "AreaStaffAssignment" asa
+                WHERE ps.area_staff_assignment_id=asa.assignment_id
+                  AND asa.cruise_staff_id=? AND ps.revoked_at IS NULL
+                """, cruiseStaffId);
+        jdbc.update("""
+                UPDATE "StaffServiceAssignment" ssa SET enabled=false
+                FROM "AreaStaffAssignment" asa
+                WHERE ssa.assignment_id=asa.assignment_id
+                  AND asa.cruise_staff_id=? AND ssa.enabled
+                """, cruiseStaffId);
+        jdbc.update("""
+                UPDATE "AreaStaffAssignment" SET enabled=false, updated_at=now()
+                WHERE cruise_staff_id=? AND enabled
+                """, cruiseStaffId);
+        jdbc.update("""
+                UPDATE "CruiseStaffDuty" SET ended_at=now()
+                WHERE cruise_staff_id=? AND ended_at IS NULL
+                """, cruiseStaffId);
+        jdbc.update("""
+                DELETE FROM "StaffingNeedAssignment" sna
+                USING "StaffingRequest" req
+                WHERE sna.request_id=req.request_id AND sna.cruise_staff_id=?
+                  AND req.status IN ('SENT_TO_HR', 'PENDING_SHIP_REVIEW')
+                """, cruiseStaffId);
+        jdbc.update("""
+                DELETE FROM "StaffingServiceAssignment" ssa
+                USING "StaffingRequest" req
+                WHERE ssa.request_id=req.request_id AND ssa.cruise_staff_id=?
+                  AND req.status IN ('SENT_TO_HR', 'PENDING_SHIP_REVIEW')
+                """, cruiseStaffId);
     }
 
     private void recordRemoval(CruiseStaff staff, User actor) {

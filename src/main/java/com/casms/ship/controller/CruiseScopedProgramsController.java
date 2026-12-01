@@ -178,19 +178,7 @@ public class CruiseScopedProgramsController {
                                             + " c.ship_id=b.ship_id WHERE c.cruise_id=?"
                                             + " ORDER BY d.deck_number,b.cabin_number,b.cabin_id",
                                         cruiseId),
-                        "activityAreas",
-                                jdbc.queryForList("""
-                                        SELECT o.ship_model_object_id AS id, o.display_name AS name, o.deck_id AS "deckId", o.area_usage AS usage
-                                        FROM "StaffingShipModel" m
-                                        JOIN "ShipModelObject" o USING(ship_model_id)
-                                        JOIN "Deck" d ON d.deck_id=o.deck_id AND d.ship_id=m.ship_id
-                                        WHERE m.cruise_id=?
-                                          AND o.object_type='FACILITY' AND o.area_usage IN ('ACTIVITY_SPACE','OTHER')
-                                          AND o.cabin_id IS NULL AND NOT EXISTS(
-                                            SELECT 1 FROM "AreaServiceAssignment" a
-                                            WHERE a.area_object_id=o.ship_model_object_id AND a.enabled)
-                                        ORDER BY d.deck_number,o.display_name,o.ship_model_object_id
-                                        """, cruiseId),
+                        "activityAreas", programPolicy.eligibleActivityAreas(cruiseId),
                         "services",
                                 jdbc.queryForList("""
                                         SELECT s.service_id AS id,s.service_name AS name,
@@ -239,13 +227,7 @@ public class CruiseScopedProgramsController {
                         cruiseId));
     }
 
-    @PostMapping("/serving-windows")
-    public ApiResponse<Map<String, Object>> createWindow(
-            @PathVariable UUID cruiseId,
-            @RequestHeader("If-Match") Long expected,
-            @Valid @RequestBody ServingInput input) {
-        start(cruiseId, expected);
-        if (input.cruiseStopId() != null) stopScope(cruiseId, input.cruiseStopId());
+    private void requireWithinCruiseWindow(UUID cruiseId, Instant startsAt, Instant endsAt) {
         var c =
                 jdbc.queryForMap(
                         "SELECT departure_datetime,return_datetime FROM \"Cruise\" WHERE"
@@ -254,11 +236,21 @@ public class CruiseScopedProgramsController {
         Instant
                 departure = ((Timestamp) c.get("departure_datetime")).toInstant(),
                 end = ((Timestamp) c.get("return_datetime")).toInstant();
-        if (input.startsAt().isBefore(departure) || input.endsAt().isAfter(end))
+        if (startsAt.isBefore(departure) || endsAt.isAfter(end))
             throw new BusinessException(
                     HttpStatus.UNPROCESSABLE_ENTITY,
                     "SERVICE_OUTSIDE_CRUISE",
                     "Serving window must fit Cruise");
+    }
+
+    @PostMapping("/serving-windows")
+    public ApiResponse<Map<String, Object>> createWindow(
+            @PathVariable UUID cruiseId,
+            @RequestHeader("If-Match") Long expected,
+            @Valid @RequestBody ServingInput input) {
+        start(cruiseId, expected);
+        if (input.cruiseStopId() != null) stopScope(cruiseId, input.cruiseStopId());
+        requireWithinCruiseWindow(cruiseId, input.startsAt(), input.endsAt());
         var saved =
                 schedules.create(
                         input.serviceId(),
@@ -284,6 +276,7 @@ public class CruiseScopedProgramsController {
             @Valid @RequestBody ServingInput input) {
         start(cruiseId, expected);
         if (input.cruiseStopId() != null) stopScope(cruiseId, input.cruiseStopId());
+        requireWithinCruiseWindow(cruiseId, input.startsAt(), input.endsAt());
         var saved =
                 schedules.update(
                         input.serviceId(),
