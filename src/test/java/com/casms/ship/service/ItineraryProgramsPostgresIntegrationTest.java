@@ -588,6 +588,18 @@ class ItineraryProgramsPostgresIntegrationTest {
                 .andExpect(jsonPath("$.data.length()").value(1))
                 .andExpect(jsonPath("$.data[0].sourceExcursionId").value(sourceExcursion.toString()))
                 .andExpect(jsonPath("$.data[0].destinationId").value(destinationId.toString()));
+
+        jdbc.update("""
+                UPDATE "Supplier" SET verification_status='PENDING'
+                WHERE supplier_id=(SELECT supplier_id FROM "ShoreExcursion" WHERE shore_excursion_id=?)
+                """, sourceExcursion);
+
+        mvc.perform(get("/trip-planning/catalogs/sources/excursions")
+                        .header("Authorization", token(Role.CRUISE_MANAGER))
+                        .param("destinationId", destinationId.toString())
+                        .param("portId", portId.toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(0));
     }
 
     @Test void legacyTemplateWithoutDestinationCannotBeAssigned() {

@@ -79,11 +79,13 @@ public interface ShoreExcursionRepository extends JpaRepository<ShoreExcursion, 
     @Query("""
             SELECT e FROM ShoreExcursion e
             JOIN FETCH e.destination d
-            JOIN FETCH e.supplier
+            JOIN FETCH e.supplier s
             WHERE e.cruiseStop IS NULL
               AND e.status = 'PLANNED'
               AND e.definitionStatus = 'ACTIVE'
               AND d.status = 'ACTIVE'
+              AND s.status = 'ACTIVE'
+              AND s.verificationStatus = 'VERIFIED'
               AND d.destinationId = COALESCE(:destinationId, d.destinationId)
             ORDER BY e.excursionName, e.shoreExcursionId
             """)

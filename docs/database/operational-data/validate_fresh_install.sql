@@ -10,7 +10,7 @@ DO $$ BEGIN
  IF EXISTS (SELECT 1 FROM public."ShoreExcursion" WHERE excursion_code LIKE 'MD-EX-%' AND cruise_stop_id IS NULL AND btrim(meeting_point)='Chưa xác nhận điểm tập trung') THEN RAISE EXCEPTION 'Placeholder meeting point remains'; END IF;
  IF (SELECT count(*) FROM public."TourPackage" WHERE package_code LIKE 'OP-PKG-%' OR package_code='MD-PKG-001') <> 25 THEN RAISE EXCEPTION 'Package count'; END IF;
  IF (SELECT count(*) FROM public."OperationalSeedEmployee" WHERE employee_code LIKE 'MD-EMP-%') <> 120 THEN RAISE EXCEPTION 'HR roster count'; END IF;
- IF (SELECT count(*) FROM public."PosDeviceInventory" WHERE device_code LIKE 'OP-POS-%' AND status='READY_UNASSIGNED') <> 40 THEN RAISE EXCEPTION 'POS inventory count'; END IF;
+ IF EXISTS (SELECT 1 FROM public."PosDeviceInventory" WHERE data_origin='SYNTHETIC_INVENTORY' AND status='READY_UNASSIGNED') THEN RAISE EXCEPTION 'Unassigned synthetic POS inventory remains'; END IF;
  IF (SELECT count(*) FROM public."ShoreExcursionScheduleTemplate") <> 35 OR (SELECT count(*) FROM public."OnboardActivityScheduleTemplate") <> 36 THEN RAISE EXCEPTION 'Schedule template count'; END IF;
  IF EXISTS (SELECT 1 FROM public."ShoreExcursion" e WHERE e.excursion_code LIKE 'MD-EX-%' AND NOT EXISTS(SELECT 1 FROM public."PortDestinationAccess" a WHERE a.port_id=e.port_id AND a.destination_id=e.destination_id)) THEN RAISE EXCEPTION 'Tour relation missing'; END IF;
  IF (SELECT count(*) FROM public.flyway_schema_history WHERE version IN ('1','2','3','4','5','6','7') AND success) <> 7 THEN RAISE EXCEPTION 'Flyway history incomplete'; END IF;
