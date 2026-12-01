@@ -37,3 +37,11 @@ Tour danh mục **Trải nghiệm biển đảo** có cảng VNPQC, địa đi�
 ## Điều kiện nghiệm thu còn mở
 
 Production chưa được nhận diện từ cấu hình khả dụng. Các thao tác ghi và phục hồi ở trên thuộc database QA. Số lượng local trước/sau chưa phản ánh số liệu production. Các AC về xóa hoặc cách ly toàn bộ demo, duyệt trạng thái từng bản ghi, dữ liệu thương mại, API theo vai trò và triển khai/commit toàn bộ vẫn cần bằng chứng.
+
+## Bổ sung hồ sơ Phú Quốc
+
+Theo yêu cầu cập nhật, bộ chọn lịch mẫu tiếp tục hiển thị tour đang chờ xác minh nhà cung cấp. Các điều kiện của bước tạo chuyến thực tế vẫn áp dụng. Kết quả lọc 35 → 0 ở phần trên thuộc lần triển khai trước.
+
+Baseline V12 và legacy V162 bổ sung mô tả điểm đến, tuyến WaterBus công bố và thông tin liên hệ doanh nghiệp vào các trường trống của MD-EX-022 và nhà cung cấp nguồn. Chạy thử trên local trong transaction rollback cập nhật đúng một dòng tour và một dòng nhà cung cấp. Trạng thái nhà cung cấp vẫn INACTIVE/PENDING, trường điểm tập trung còn trống. Tuyến WaterBus công bố xuất phát từ An Thới, khác vị trí cảng tàu khách của TR-1005. Thời gian, điểm đón và phương án trung chuyển của chuyến vẫn cần đối tác và bộ phận vận hành xác nhận. [Trang điểm đến và liên hệ](https://phuquoctrip.com/vi/hon-may-rut-trong) · [Tuyến WaterBus](https://phuquoctrip.com/en/blog/may-rut-trong-island-the-ultimate-tropical-paradise-in-phu-quoc.html).
+
+Flyway áp dụng V12 trên database QA mới. Tám test tập trung và một test API PostgreSQL đạt. Trên PostgreSQL local đã backup, Flyway ghi nhận V162 thành công. Truy vấn xác nhận mô tả và liên hệ công khai đã có, đồng thời MD-EX-022 khớp điều kiện bộ chọn lịch mẫu.

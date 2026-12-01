@@ -554,7 +554,7 @@ class ItineraryProgramsPostgresIntegrationTest {
                 "SELECT count(*) FROM \"ShoreExcursion\" WHERE cruise_stop_id=?",Integer.class,stopId));
     }
 
-    @Test void excursionPickerReturnsOnlyTemplatesForTheSelectedDestination() throws Exception {
+    @Test void excursionPickerRetainsTemplatesAwaitingSupplierVerification() throws Exception {
         var other = new Destination();
         other.setDestinationName("Another planned visit");
         other.setCountryCode("VN");
@@ -599,7 +599,8 @@ class ItineraryProgramsPostgresIntegrationTest {
                         .param("destinationId", destinationId.toString())
                         .param("portId", portId.toString()))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.length()").value(0));
+                .andExpect(jsonPath("$.data.length()").value(1))
+                .andExpect(jsonPath("$.data[0].sourceExcursionId").value(sourceExcursion.toString()));
     }
 
     @Test void legacyTemplateWithoutDestinationCannotBeAssigned() {
