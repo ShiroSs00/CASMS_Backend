@@ -1,6 +1,6 @@
 # GET /trip-planning/catalogs/sources/excursions
 
-Requires `TRIP_READ`. The picker returns HTTP 200 with `ApiResponse.data` as a list. Missing or malformed authorization returns 401 or 403 as applicable. An invalid UUID returns 400. A non-serving, inactive or unknown port returns an empty list.
+Requires `TRIP_READ`. The picker returns HTTP 200 with `ApiResponse.data` as a list. Missing or malformed authorization returns 401 or 403 as applicable. An invalid UUID returns 400. An inactive or unknown port returns an empty list. With an explicit destination, an active port is call context and does not need a directory mapping to that destination. With only a port filter, the list suggests destinations configured for that port.
 
 ```mermaid
 sequenceDiagram
@@ -11,16 +11,22 @@ sequenceDiagram
     participant DB as PostgreSQL
     Client->>Security: GET with optional portId, destinationId and keyword
     Security->>Controller: Verify TRIP_READ and bind UUIDs
-    Controller->>Repository: Read active port coverage for the supplied filters
-    Repository->>DB: SELECT PortDestinationAccess joined to active Port
+    opt Port UUID provided
+        Controller->>Repository: Verify active call port
+        Repository->>DB: SELECT Port by ID
+    end
+    opt No destination selected
+        Controller->>Repository: Read recommended port coverage
+        Repository->>DB: SELECT PortDestinationAccess joined to active Port
+    end
     Controller->>Repository: Read selectable definitions and references
     Repository->>DB: SELECT stop-null PLANNED, ACTIVE definitions with active destination and verified active supplier
     DB-->>Controller: Definition and coverage query results
-    Controller->>Controller: Require mapped destination and apply keyword
+    Controller->>Controller: Use explicit destination or mapped suggestions, and apply keyword
     Controller-->>Client: 200 ApiResponse containing list
 ```
 
-`excursionId` and `sourceExcursionId` identify the same definition. Each row carries its code, name, description, meeting point, destination, supplier, price and currency. With a port filter, the port fields identify the selected port. Otherwise they describe the definition's default port when that port is active and serves the destination. A destination can be served by several ports. Clients should pass the stop's port UUID and the chosen visit's destination UUID when offering tours for a specific call.
+`excursionId` and `sourceExcursionId` identify the same definition. Each row carries its code, name, description, meeting point, destination, supplier, price and currency. With a port filter, the port fields identify the selected call port. Otherwise they describe the definition's default port when that port is active and serves the destination. Clients should pass the stop's port UUID and chosen visit's destination UUID. The destination selects the tours and the port identifies call context, even when no directory mapping links the pair.
 
 The management endpoint `GET /shore-excursions/definitions` requires `EXCURSION_READ` and returns `ApiResponse.data.content` plus pagination metadata. It includes catalog lifecycle states beyond the selectable subset.
 

@@ -2891,10 +2891,13 @@ public class TripScheduleVersionService {
             throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "EXCURSION_SOURCE_DESTINATION_MISMATCH",
                     "Chọn mẫu tour bờ thuộc địa điểm đã chọn.", details);
         }
-        if (stop == null || stop.getPort() == null
-                || !portRepository.servesActiveDestination(stop.getPort().getPortId(), destinationId)) {
-            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "EXCURSION_DESTINATION_NOT_SERVED",
-                    "Cảng của lần ghé này phải phục vụ địa điểm đã chọn.", details);
+        if (source.getDestination().getStatus() != DestinationStatus.ACTIVE) {
+            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "EXCURSION_DESTINATION_INACTIVE",
+                    "Điểm tham quan của tour phải đang hoạt động.", details);
+        }
+        if (stop == null || stop.getPort() == null || stop.getPort().getStatus() != PortStatus.ACTIVE) {
+            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "EXCURSION_PORT_INACTIVE",
+                    "Lần ghé phải dùng cảng đang hoạt động.", details);
         }
         if ((stop.getDestination() == null || !destinationId.equals(stop.getDestination().getDestinationId()))
                 && stop.getVisits().stream().noneMatch(visit -> visit.getDestination() != null

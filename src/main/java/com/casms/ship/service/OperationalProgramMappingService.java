@@ -579,7 +579,7 @@ public class OperationalProgramMappingService {
                         continue;
                     }
 
-                    itineraryProgramPolicy.requireServedDestination(
+                    itineraryProgramPolicy.requireDestination(
                             matchedStop.getCruiseStopId(),
                             entry.getDestination() == null ? null : entry.getDestination().getDestinationId());
 

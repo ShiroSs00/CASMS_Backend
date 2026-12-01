@@ -177,12 +177,35 @@ class ShoreExcursionDefinitionApiPostgresIntegrationTest {
         }
     }
 
+    @Test
+    @WithMockUser(authorities = "TRIP_READ")
+    void plannedPalaceToursAreSelectableFromPhuQuocCall() throws Exception {
+        var port = "b1000000-0000-0000-0000-000000000013";
+        var destination = "30c4e8f2-8b98-5699-8701-c84a1372426c";
+        assertEquals(Boolean.FALSE, jdbc.queryForObject("""
+                SELECT EXISTS (SELECT 1 FROM "PortDestinationAccess" WHERE port_id=? AND destination_id=?)
+                """, Boolean.class, UUID.fromString(port), UUID.fromString(destination)));
+        var body = mockMvc.perform(get("/trip-planning/catalogs/sources/excursions")
+                        .param("portId", port).param("destinationId", destination))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(2))
+                .andExpect(jsonPath("$.data[0].portId").value(port))
+                .andExpect(jsonPath("$.data[1].portId").value(port))
+                .andReturn().getResponse();
+        Set<String> codes = new HashSet<>();
+        for (var row : json.readTree(body.getContentAsByteArray()).path("data")) {
+            assertEquals(destination, row.path("destinationId").asText());
+            codes.add(row.path("excursionCode").asText());
+        }
+        assertEquals(Set.of("MD-EX-018", "MD-EX-020"), codes);
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     @Transactional
-    void saigonTourDerivesEndFromCatalogAndChecksAllAboard(boolean exceedsCall) throws Exception {
+    void transferTourDerivesEndFromCatalogAndChecksAllAboard(boolean exceedsCall) throws Exception {
         var source = jdbc.queryForMap("""
-                SELECT shore_excursion_id, port_id, destination_id, excursion_name, meeting_point
+                SELECT shore_excursion_id, destination_id, excursion_name, meeting_point
                 FROM "ShoreExcursion" WHERE excursion_code='MD-EX-018' AND cruise_stop_id IS NULL
                 """);
         UUID trip = jdbc.queryForObject("""
@@ -193,13 +216,13 @@ class ShoreExcursionDefinitionApiPostgresIntegrationTest {
                 INSERT INTO "TripScheduleVersion" (trip_id, version_number, status, revision)
                 VALUES (?, 1, 'DRAFT', 1) RETURNING version_id
                 """, UUID.class, trip);
-        var stop = Map.of("clientKey", "saigon-call", "portId", source.get("port_id"),
+        var stop = Map.of("clientKey", "phuquoc-call", "portId", "b1000000-0000-0000-0000-000000000013",
                 "visits", List.of(Map.of("clientKey", "palace", "destinationId", source.get("destination_id"), "sequence", 1)),
                 "stopOrder", 1, "arrivalDayNumber", 2, "plannedArrivalTime", "08:00:00",
                 "departureDayNumber", 2, "plannedDepartureTime", "18:00:00",
                 "allAboardDayNumber", 2, "allAboardTime", "17:00:00");
         var entry = Map.of("clientKey", "saigon-tour",
-                "kind", "SHORE_EXCURSION", "stopClientKey", "saigon-call",
+                "kind", "SHORE_EXCURSION", "stopClientKey", "phuquoc-call",
                 "sourceExcursionId", source.get("shore_excursion_id"),
                 "plannedStartTime", exceedsCall ? "14:00:00" : "09:00:00");
         jdbc.update("UPDATE \"Trip\" SET created_by_user_id=? WHERE trip_id=?", draftActor, trip);

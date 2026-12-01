@@ -393,7 +393,7 @@ sequenceDiagram
 
 ## Shore excursion template selection
 
-The port manager configures a destination served by the port. The activity service manager creates a reusable tour definition tied to that destination. Definitions have a separate `definitionStatus`; only `ACTIVE` definitions are returned to planners. The planner loads sources filtered by destination and optional port before selecting a template for the itinerary call. Supplier status is not changed by catalog operations; actual scheduled occurrences still require the active+verified supplier policy.
+The port manager can configure catalogue destination suggestions for a port. The activity service manager creates a reusable tour definition tied to a destination. Definitions have a separate `definitionStatus`; only `ACTIVE` definitions are returned to planners. The planner selects a source by the explicit destination planned on the itinerary call. The optional call port anchors time and operations, but does not have to map to that destination. Supplier status is not changed by catalog operations; actual scheduled occurrences still require the active+verified supplier policy.
 
 ```mermaid
 sequenceDiagram
@@ -419,8 +419,8 @@ sequenceDiagram
     Planner->>API: POST program assignments with If-Match
     API->>Service: Authorized draft assignment
     Service->>Repo: Lock draft and recheck revision, port call and template
-    Repo->>DB: Read planned destination, port access and template destination
-    alt Missing destination, mismatch or destination not served/planned
+    Repo->>DB: Read active call port, planned destination and template destination
+    alt Inactive call port, missing destination, mismatch or destination not planned
         Service-->>API: Business error and transaction rollback
         API-->>Planner: Validation error
     else Valid template for this port call destination
@@ -445,7 +445,7 @@ sequenceDiagram
     Client->>Security: Save / validate / finalize schedule, create / update cruise, or sync programs
     Security->>Controller: Existing route authorization
     Controller->>Service: Validated inputs and existing revision checks
-    Service->>Repo: Read source template, planned stop destination and active port access
+    Service->>Repo: Read source template, planned stop destination and active call port
     Repo->>DB: Bound queries under operation transaction
     alt Template missing, inactive, unlinked or tied to a different destination
         Service-->>Controller: Save error, validation issue or failed operational mapping

@@ -22,7 +22,6 @@ import com.casms.ship.entity.CruiseStop;
 import com.casms.ship.entity.Destination;
 import com.casms.ship.repository.CruiseStopRepository;
 import com.casms.ship.repository.DestinationRepository;
-import com.casms.ship.repository.PortRepository;
 
 import jakarta.persistence.EntityNotFoundException;
 
@@ -37,6 +36,8 @@ import java.util.List;
 import java.util.UUID;
 import com.casms.activity.entity.Registration;
 import com.casms.ship.enums.DestinationStatus;
+import com.casms.ship.enums.CruiseStopStatus;
+import com.casms.ship.enums.PortStatus;
 import com.casms.ship.service.ActivityTimingPolicy;
 import java.util.Locale;
 import java.util.Map;
@@ -58,7 +59,6 @@ public class ShoreExcursionService {
     private final SupplierRepository supplierRepository;
     private final CruiseStopRepository cruiseStopRepository;
     private final DestinationRepository destinationRepository;
-    private final PortRepository portRepository;
     private final BusinessCodeGenerator businessCodeGenerator;
     private final AssignedOnboardWorkScope onboardWorkScope;
 
@@ -454,30 +454,20 @@ public class ShoreExcursionService {
         }
     }
 
-    /** Destination is the tour subject; the port is only the access point for its cruise call. */
+    /** The destination must be planned for the exact call at an active port. */
     private void validateDestination(ShoreExcursion excursion) {
         CruiseStop stop = cruiseStopRepository.findById(excursion.getCruiseStop().getCruiseStopId())
                 .orElseThrow(() -> new EntityNotFoundException("Cruise stop not found."));
         UUID destinationId = excursion.getDestination().getDestinationId();
         requireActiveDestination(destinationId);
-        if (stop.getPort() == null || !portRepository.servesActiveDestination(
-                stop.getPort().getPortId(), destinationId)) {
+        if (stop.getPort() == null || stop.getPort().getStatus() != PortStatus.ACTIVE) {
             throw new BusinessException(
                     HttpStatus.UNPROCESSABLE_ENTITY,
-                    "EXCURSION_DESTINATION_NOT_SERVED",
-                    "The selected destination is not served from this port call");
+                    "EXCURSION_PORT_INACTIVE",
+                    "The excursion must be assigned to a call at an active port");
         }
-        boolean noExplicitStopDestinations =
-                stop.getDestination() == null
-                        && (stop.getVisits() == null || stop.getVisits().isEmpty());
-        boolean matchesPortPrimaryDestination =
-                noExplicitStopDestinations
-                        && stop.getPort() != null
-                        && stop.getPort().getDestination() != null
-                        && destinationId.equals(stop.getPort().getDestination().getDestinationId());
         boolean plannedForStop =
-                matchesPortPrimaryDestination
-                        || (stop.getDestination() != null
+                (stop.getDestination() != null
                                 && destinationId.equals(stop.getDestination().getDestinationId()))
                         || (stop.getVisits() != null
                                 && stop.getVisits().stream()
@@ -487,7 +477,8 @@ public class ShoreExcursionService {
                                                                 && destinationId.equals(
                                                                         v.getDestination()
                                                                                 .getDestinationId())));
-        if (!plannedForStop) {
+        if (!plannedForStop || stop.getStatus() == CruiseStopStatus.OMITTED
+                || stop.getStatus() == CruiseStopStatus.SUBSTITUTED) {
             throw new BusinessException(
                     HttpStatus.UNPROCESSABLE_ENTITY,
                     "EXCURSION_DESTINATION_NOT_PLANNED",
@@ -804,9 +795,6 @@ public class ShoreExcursionService {
                     return visit.getDestination();
                 }
             }
-        }
-        if (stop.getPort() != null && stop.getPort().getDestination() != null) {
-            return stop.getPort().getDestination();
         }
         throw new BusinessException(
                 HttpStatus.UNPROCESSABLE_ENTITY,

@@ -2,6 +2,8 @@
 
 [Source picker and response contract](trip/get-trip-planning-catalogs-sources-excursions.md)
 
+An active call port sets timing, return deadlines and the occurrence port. A transfer to an active destination can be planned on that call regardless of directory mapping. The selected destination must be explicitly planned on that exact call. Directory mappings remain port-only catalogue suggestions.
+
 ```mermaid
 sequenceDiagram
     actor Planner
@@ -14,7 +16,7 @@ sequenceDiagram
     Security->>Controller: Require CRUISE_MANAGER and CRUISE_UPDATE_DRAFT
     Controller->>Service: Assign in one transaction
     Service->>Repository: Lock cruise, draft itinerary, stop and eligible source
-    Repository->>DB: Check revision, mapped port, planned destination and source status
+    Repository->>DB: Check revision, active call port, planned destination and source status
     alt Invalid scope, source, destination or duration
         Service-->>Planner: Business error and rollback
     else Valid
@@ -46,7 +48,7 @@ sequenceDiagram
     Security->>Controller: Check trip ownership, CRUISE_MANAGER and TRIP_PLAN_WRITE
     Controller->>Service: Save with expected revision
     Service->>Repository: Load draft, catalog source and call destination references
-    Repository->>DB: Read version, source and port access
+    Repository->>DB: Read version, source, active call port and planned visit
     Service->>Service: Resolve source defaults and derive omitted end from duration
     alt Ineligible source, invalid revision or interval outside call
         Service-->>Planner: Business error and rollback

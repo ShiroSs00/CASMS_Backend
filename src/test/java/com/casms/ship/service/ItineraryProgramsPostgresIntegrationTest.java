@@ -553,16 +553,17 @@ class ItineraryProgramsPostgresIntegrationTest {
                 List.of(new ItineraryProgramService.ShoreSelection(sourceExcursion,stopId,UUID.randomUUID()))));
     }
 
-    @Test void plannedDestinationMustAlsoBeServedByThePort() {
+    @Test void plannedDestinationCanBeVisitedWithoutPortAccessMapping() {
         jdbc.update("""
             DELETE FROM "PortDestinationAccess" WHERE destination_id=? AND port_id=
                 (SELECT port_id FROM "CruiseStop" WHERE cruise_stop_id=?)
             """,destinationId,stopId);
         long before=revision();
-        assertCode("EXCURSION_DESTINATION_NOT_SERVED",()->programs.assign(itineraryId,before,List.of(),
-                List.of(new ItineraryProgramService.ShoreSelection(sourceExcursion,stopId,destinationId))));
-        assertEquals(before,revision());
-        assertEquals(0,jdbc.queryForObject(
+        var result = programs.assign(itineraryId,before,List.of(),
+                List.of(new ItineraryProgramService.ShoreSelection(sourceExcursion,stopId,destinationId)));
+        assertEquals(before + 1,revision());
+        assertEquals(1,result.excursionIds().size());
+        assertEquals(1,jdbc.queryForObject(
                 "SELECT count(*) FROM \"ShoreExcursion\" WHERE cruise_stop_id=?",Integer.class,stopId));
     }
 
@@ -601,10 +602,14 @@ class ItineraryProgramsPostgresIntegrationTest {
 
         jdbc.update("DELETE FROM \"PortDestinationAccess\" WHERE port_id=? AND destination_id=?",
                 portId, destinationId);
+        mvc.perform(get(path).header("Authorization", manager).param("portId", portId.toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(0));
         mvc.perform(get(path).header("Authorization", manager)
                         .param("destinationId", destinationId.toString()).param("portId", portId.toString()))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.length()").value(0));
+                .andExpect(jsonPath("$.data.length()").value(1))
+                .andExpect(jsonPath("$.data[0].sourceExcursionId").value(definitionId));
     }
 
     @Test void pendingSupplierBlocksPickerAndDirectAssignment() throws Exception {
