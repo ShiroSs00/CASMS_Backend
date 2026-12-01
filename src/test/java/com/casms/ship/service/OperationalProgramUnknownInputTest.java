@@ -239,9 +239,13 @@ class OperationalProgramUnknownInputTest {
         template.setMaximumCapacity(10);
         template.setMinimumParticipants(1);
         template.setPrice(BigDecimal.ZERO);
-        template.setCurrencyCode("USD");
+        template.setCurrencyCode("VND");
         template.setMeetingPoint("Pier");
-        when(excursions.findById(template.getShoreExcursionId())).thenReturn(Optional.of(template));
+        template.setDescription("Overnight visit");
+        template.setEstimatedDurationMinutes(120);
+        template.setRequiredStaffCount(2);
+        template.setNotes("Bring identification");
+        when(excursions.lockSelectableDefinition(template.getShoreExcursionId())).thenReturn(Optional.of(template));
         var entry = new TripPlanEntry();
         entry.setEntryId(UUID.randomUUID());
         entry.setKind(TripPlanEntryKind.SHORE_EXCURSION);
@@ -264,12 +268,18 @@ class OperationalProgramUnknownInputTest {
                             return row;
                         });
         var report = service.mapOperationalPrograms(cruise, version);
-        assertEquals(1, report.getShoreExcursionsCount());
+        assertEquals(1, report.getShoreExcursionsCount(), report.getWarnings().toString());
         var saved = ArgumentCaptor.forClass(ShoreExcursion.class);
         verify(excursions).save(saved.capture());
         assertEquals(Instant.parse("2028-03-01T15:00:00Z"), saved.getValue().getStartTime());
         assertEquals(
                 Instant.parse("2028-03-01T17:00:00Z"), saved.getValue().getPlannedReturnTime());
+        assertSame(template, saved.getValue().getSourceDefinition());
+        assertEquals("Overnight visit", saved.getValue().getDescription());
+        assertEquals(120, saved.getValue().getEstimatedDurationMinutes());
+        assertEquals(2, saved.getValue().getRequiredStaffCount());
+        assertEquals("Bring identification", saved.getValue().getNotes());
+        assertEquals("VND", saved.getValue().getCurrencyCode());
     }
 
     @Test

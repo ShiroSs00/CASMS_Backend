@@ -57,3 +57,7 @@ sequenceDiagram
         Controller-->>Client: HTTP success
     end
 ```
+
+## Shore excursion catalog and scheduling
+
+The excursion validation checks that the call's port is active and serves the active excursion destination. [Reviewed flow](../SHORE-EXCURSION-FLOWS.md).

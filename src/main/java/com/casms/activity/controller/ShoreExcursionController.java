@@ -113,6 +113,7 @@ public class ShoreExcursionController {
     @ResponseStatus(HttpStatus.CREATED)
     @Operation(summary = "Bố trí tour danh mục vào lần ghé cảng", description = "Tạo một lần tổ chức độc lập từ definition, giữ nguyên snapshot và để definition có thể tái sử dụng.")
     public ShoreExcursionResponse createFromDefinition(@Valid @RequestBody ScheduleShoreExcursionRequest request) {
+        requireVisibleStop(request.cruiseStopId());
         return shoreExcursionService.createFromDefinition(request);
     }
     private void requireVisibleStop(UUID cruiseStopId) {

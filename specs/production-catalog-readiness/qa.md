@@ -45,3 +45,36 @@ Theo yêu cầu cập nhật, bộ chọn lịch mẫu tiếp tục hiển thị
 Baseline V12 và legacy V162 bổ sung mô tả điểm đến, tuyến WaterBus công bố và thông tin liên hệ doanh nghiệp vào các trường trống của MD-EX-022 và nhà cung cấp nguồn. Chạy thử trên local trong transaction rollback cập nhật đúng một dòng tour và một dòng nhà cung cấp. Trạng thái nhà cung cấp vẫn INACTIVE/PENDING, trường điểm tập trung còn trống. Tuyến WaterBus công bố xuất phát từ An Thới, khác vị trí cảng tàu khách của TR-1005. Thời gian, điểm đón và phương án trung chuyển của chuyến vẫn cần đối tác và bộ phận vận hành xác nhận. [Trang điểm đến và liên hệ](https://phuquoctrip.com/vi/hon-may-rut-trong) · [Tuyến WaterBus](https://phuquoctrip.com/en/blog/may-rut-trong-island-the-ultimate-tropical-paradise-in-phu-quoc.html).
 
 Flyway áp dụng V12 trên database QA mới. Tám test tập trung và một test API PostgreSQL đạt. Trên PostgreSQL local đã backup, Flyway ghi nhận V162 thành công. Truy vấn xác nhận mô tả và liên hệ công khai đã có, đồng thời MD-EX-022 khớp điều kiện bộ chọn lịch mẫu.
+
+## Hồi quy tích hợp tour bờ tại `a4a6d6d0`
+
+Hai lần đo dùng cùng dữ liệu mô phỏng Flyway trên PostgreSQL 16 cô lập, trước và sau khi áp dụng V17. Tài khoản kiểm thử đăng nhập HTTP bằng role `CRUISE_MANAGER`, có `TRIP_READ` và `EXCURSION_READ`. Tài khoản `ONBOARD_STAFF` có `EXCURSION_READ` và nhận HTTP 403 ở nguồn lập lịch. Các truy vấn ma trận trả HTTP 200 và khớp đúng tập ID trong PostgreSQL (108 truy vấn trước, 113 truy vấn sau, gồm các cặp được phục vụ và cặp kiểm tra âm).
+
+| API hoặc bộ lọc | Trước | Sau |
+| --- | ---: | ---: |
+| Danh mục quản lý | 35 | 35 |
+| Nguồn tour, không lọc | 27 | 35 |
+| Cảng Hạ Long, VNHLG | 3 | 6 |
+| Cảng Cam Ranh, VNCNA | 1 | 3 |
+| Cảng Sài Gòn trung tâm, MD-PORT-VN-SAIGON | 1 | 4 |
+| Điểm tham quan không do cảng đã chọn phục vụ | 0 | 0 |
+
+Các số loại trừ có thể trùng trên cùng tour. Trước migration, 8 definition ở DRAFT, 8 nhà cung cấp tương ứng không ACTIVE, 8 chưa VERIFIED và 5 definition thiếu cảng đang hoạt động phục vụ điểm đến. Điều kiện `cruise_stop_id IS NULL`, `status=PLANNED`, đích tồn tại và đích ACTIVE đều loại 0. Sau migration, từng điều kiện loại 0 trong 35 tour mô phỏng.
+
+| Tour | Trạng thái ban đầu và xử lý |
+| --- | --- |
+| MD-EX-004 (Vịnh Lan Hạ), MD-EX-005 (Làng Việt Hải), MD-EX-006 (Vườn quốc gia Cát Bà) | Cảng gốc Hải Phòng inactive, điểm đến chưa có cảng active phục vụ. Bổ sung từng mapping tới VNHLG. |
+| MD-EX-016 (Hòn Mun) | Cảng gốc Nha Trang inactive, điểm đến chưa có cảng active phục vụ. Bổ sung mapping tới VNCNA. |
+| MD-EX-017 (Tháp Bà Ponagar) | Cảng gốc Nha Trang inactive. Dùng mapping VNCNA đã có. |
+| MD-EX-018 và MD-EX-020 (Dinh Độc Lập) | Cảng gốc Hiệp Phước và Cái Mép–Phú Mỹ inactive. Dùng mapping Sài Gòn trung tâm đã có. |
+| MD-EX-019 (Địa đạo Củ Chi) | Cảng gốc Hiệp Phước inactive, điểm đến chưa có cảng active phục vụ. Bổ sung mapping tới Sài Gòn trung tâm. |
+
+V17 baseline và V167 legacy có cùng nội dung. Chúng giới hạn theo mã tour, cảng gốc, điểm đến và trạng thái đã kiểm tra, giữ các mapping có sẵn và sử dụng nhà cung cấp nội bộ mô phỏng đã duyệt. Cơ sở tham chiếu phạm vi phục vụ gồm tuyến Hạ Long–Lan Hạ, khách tàu biển từ Cam Ranh tới Nha Trang, và tour Củ Chi từ cảng Sài Gòn. [Tuyến Hạ Long–Lan Hạ](https://ambassadorcruise.com/wp-content/uploads/2024/10/VIE-Ambassador-Signature-Cruise-Factsheet.pdf#page=6) · [Cục Du lịch Quốc gia Việt Nam](https://vietnamtourism.gov.vn/en/printer/20836?type=1) · [Saigontourist](https://saigontouristvietnam.com/print/-shore-excursion-cu-chi-tunnels-saigon-port-1016).
+
+Đối chiếu frontend ở `29d364aa`: màn hình lấy `stop.portId` và ID điểm tham quan đã chọn, API client bóc `data` rồi kiểm tra mảng. `sourceExcursionId` và `excursionName` là các trường bắt buộc để đọc option. `portName` là ngữ cảnh hiển thị tùy chọn. [PlanDrawers](https://github.com/ShiroSs00/CASMS_Frontend/blob/29d364aa5af3328ef407dcc9170bdd53de064649/CASMS_WebAdmin/src/features/trip-planning/components/PlanDrawers.tsx#L270-L283) · [Catalog mapper](https://github.com/ShiroSs00/CASMS_Frontend/blob/29d364aa5af3328ef407dcc9170bdd53de064649/CASMS_WebAdmin/src/features/trip-planning/api/catalogs.ts#L36-L47) · [API client](https://github.com/ShiroSs00/CASMS_Frontend/blob/29d364aa5af3328ef407dcc9170bdd53de064649/CASMS_WebAdmin/src/shared/api/client.ts#L170-L175).
+
+Kiểm tra sequence docs trên cả commit gốc và bản vá trả cùng danh sách thiếu 111 route, 557 diagram và 0 lỗi cấu trúc Mermaid. Tài liệu của các route chịu thay đổi đã được đối chiếu với mã và cập nhật trong [luồng tích hợp tour bờ](../../docs/sequence-diagrams/SHORE-EXCURSION-FLOWS.md).
+
+HTTP trên bản đóng gói dùng tour MD-EX-004 từ catalog đã migrate. Gắn tour sai điểm đến trả 422 EXCURSION_SOURCE_DESTINATION_MISMATCH, gắn đúng trả 201 và lập lịch trả 200. Truy vấn snapshot xác nhận các cột sao chép khớp bản nguồn, port thuộc stop và thời điểm còn null sau khi gắn. Sau lập lịch, điểm tập trung của nguồn giữ nguyên và bản sao giữ VND.
+
+Regression cuối đạt 94 ca, 0 thất bại, 0 lỗi, 0 bỏ qua. Trong số đó có 3 kiểm thử API catalog PostgreSQL và 10 kiểm thử itinerary PostgreSQL. Flyway legacy đã áp dụng 158 migration đến V167 trên PostgreSQL mới. Hai ca area usage ngoài phạm vi thất bại giống nhau khi chạy độc lập trên commit gốc, gồm rejectsServiceAndUnclassifiedAreasAndOutOfCruiseTimes và httpAreaUsageRequiresModelUpdatePermissionWhileCrmCanRead.

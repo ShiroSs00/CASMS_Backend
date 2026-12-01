@@ -3,6 +3,8 @@ package com.casms.trip.service;
 import com.casms.activity.entity.ShoreExcursion;
 import com.casms.activity.enums.OnboardActivityStatus;
 import com.casms.activity.enums.ShoreExcursionStatus;
+import com.casms.activity.enums.SupplierStatus;
+import com.casms.activity.enums.SupplierVerificationStatus;
 import com.casms.activity.enums.ShoreExcursionDefinitionStatus;
 import com.casms.activity.repository.OnboardActivityRepository;
 import com.casms.activity.repository.ShoreExcursionRepository;
@@ -2846,6 +2848,12 @@ public class TripScheduleVersionService {
                         && destinationId.equals(visit.getDestination().getDestinationId()))) {
             throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "EXCURSION_DESTINATION_NOT_PLANNED",
                     "Địa điểm phải nằm trong kế hoạch của lần ghé này.", details);
+        }
+        var supplier = source.getSupplier();
+        if (supplier == null || supplier.getStatus() != SupplierStatus.ACTIVE
+                || supplier.getVerificationStatus() != SupplierVerificationStatus.VERIFIED) {
+            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "EXCURSION_SUPPLIER_INVALID",
+                    "Nhà cung cấp tour phải đang hoạt động và đã được xác minh.", details);
         }
     }
 

@@ -566,9 +566,13 @@ public class CruiseScopedProgramsController {
                                 Boolean.class,
                                 id,
                                 cruiseId)));
-        var result =
-                excursions.updateCommercial(
-                        id, input.maximumCapacity(), input.price() != null ? input.price() : (excursions.detail(id).price() != null ? excursions.detail(id).price() : BigDecimal.ZERO), input.currencyCode() != null && !input.currencyCode().isBlank() ? input.currencyCode() : (excursions.detail(id).currencyCode() != null && !excursions.detail(id).currencyCode().isBlank() ? excursions.detail(id).currencyCode() : "USD"));
+        var current = excursions.detail(id);
+        BigDecimal price = input.price() != null ? input.price() : current.price();
+        String currency = input.currencyCode() != null && !input.currencyCode().isBlank()
+                ? input.currencyCode() : current.currencyCode();
+        var result = excursions.updateCommercial(id, input.maximumCapacity(),
+                price == null ? BigDecimal.ZERO : price,
+                currency == null || currency.isBlank() ? "VND" : currency);
         finish(cruiseId);
         return ApiResponse.success(result);
     }

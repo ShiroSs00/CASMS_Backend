@@ -132,15 +132,8 @@ public class ShoreExcursionService {
     }
 
     public ShoreExcursionResponse createFromDefinition(ScheduleShoreExcursionRequest request) {
-        ShoreExcursion definition = requireDefinition(request.definitionId());
-        if (definition.getDefinitionStatus() != ShoreExcursionDefinitionStatus.ACTIVE) {
-            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY,
-                    "EXCURSION_DEFINITION_INACTIVE", "Chỉ danh mục tour đang ACTIVE mới được bố trí.");
-        }
-        if (definition.getDestination() == null) {
-            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY,
-                    "EXCURSION_DESTINATION_REQUIRED", "Danh mục tour chưa được gắn địa điểm.");
-        }
+        ShoreExcursion definition = excursionRepository.lockSelectableDefinition(request.definitionId())
+                .orElseThrow(() -> unavailableDefinition(request.definitionId()));
         ShoreExcursionRequest scheduled = new ShoreExcursionRequest(
                 request.cruiseStopId(), definition.getDestination().getDestinationId(),
                 definition.getSupplier().getSupplierId(), definition.getExcursionName(),
@@ -152,7 +145,7 @@ public class ShoreExcursionService {
                 request.currencyCode() == null ? definition.getCurrencyCode() : request.currencyCode(),
                 request.requiredStaffCount() == null ? defaultValue(definition.getRequiredStaffCount(), 1)
                         : request.requiredStaffCount());
-        validateEstimatedDuration(definition.getEstimatedDurationMinutes(),
+        ActivityTimingPolicy.requireEstimatedExcursionDuration(definition.getEstimatedDurationMinutes(),
                 scheduled.startTime(), scheduled.plannedReturnTime());
         if (scheduled.maximumCapacity() == null) {
             throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY,
@@ -167,19 +160,27 @@ public class ShoreExcursionService {
         row.setSourceDefinition(definition);
         row.setDescription(definition.getDescription());
         row.setEstimatedDurationMinutes(definition.getEstimatedDurationMinutes());
+        row.setNotes(definition.getNotes());
         return toResponse(excursionRepository.save(row));
     }
 
-    private int defaultValue(Integer value, int fallback) { return value == null ? fallback : value; }
-
-    private void validateEstimatedDuration(Integer estimate, Instant start, Instant end) {
-        if (estimate != null && start != null && end != null
-                && java.time.Duration.between(start, end).toMinutes() < estimate) {
-            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY,
-                    "EXCURSION_DURATION_BELOW_ESTIMATE",
-                    "Khoảng thời gian bố trí tour không được ngắn hơn thời lượng dự kiến trong danh mục.");
+    private BusinessException unavailableDefinition(UUID definitionId) {
+        ShoreExcursion definition = requireDefinition(definitionId);
+        if (definition.getDefinitionStatus() != ShoreExcursionDefinitionStatus.ACTIVE
+                || definition.getStatus() != ShoreExcursionStatus.PLANNED) {
+            return new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY,
+                    "EXCURSION_DEFINITION_INACTIVE", "Chỉ danh mục tour đang ACTIVE mới được bố trí.");
         }
+        if (definition.getDestination() == null) {
+            return new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY,
+                    "EXCURSION_DESTINATION_REQUIRED", "Danh mục tour chưa được gắn địa điểm.");
+        }
+        return new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY,
+                "EXCURSION_DEFINITION_NOT_SELECTABLE",
+                "Danh mục tour phải có địa điểm, nhà cung cấp đủ điều kiện.");
     }
+
+    private int defaultValue(Integer value, int fallback) { return value == null ? fallback : value; }
 
     private ShoreExcursion requireDefinition(UUID id) {
         return excursionRepository.findDefinitionById(id)
@@ -304,10 +305,8 @@ public class ShoreExcursionService {
         Instant previousReturn = excursion.getPlannedReturnTime();
         CruiseStop previousStop = excursion.getCruiseStop();
         applyRequest(excursion, request);
-        if (excursion.getSourceDefinition() != null) {
-            validateEstimatedDuration(excursion.getSourceDefinition().getEstimatedDurationMinutes(),
-                    excursion.getStartTime(), excursion.getPlannedReturnTime());
-        }
+        ActivityTimingPolicy.requireEstimatedExcursionDuration(excursion.getEstimatedDurationMinutes(),
+                excursion.getStartTime(), excursion.getPlannedReturnTime());
         validateExcursion(excursion, id);
         if (!Objects.equals(previousStart, excursion.getStartTime())
                 || !Objects.equals(previousReturn, excursion.getPlannedReturnTime())

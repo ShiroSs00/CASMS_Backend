@@ -164,6 +164,7 @@ public class ItineraryProgramPolicy {
                 SELECT EXISTS(
                   SELECT 1 FROM "CruiseStop" s
                   JOIN "PortDestinationAccess" a ON a.port_id=s.port_id AND a.destination_id=?
+                  JOIN "Port" p ON p.port_id=a.port_id AND p.status='ACTIVE'
                   JOIN "Destination" d ON d.destination_id=a.destination_id AND d.status='ACTIVE'
                   WHERE s.cruise_stop_id=?)
                 """, Boolean.class, destination, stop)))

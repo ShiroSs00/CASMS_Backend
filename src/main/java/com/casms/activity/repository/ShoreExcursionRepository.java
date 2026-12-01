@@ -79,20 +79,33 @@ public interface ShoreExcursionRepository extends JpaRepository<ShoreExcursion, 
     boolean existsByExcursionCodeIgnoreCaseAndCruiseStop_CruiseStopIdAndShoreExcursionIdNot(
             String excursionCode, UUID cruiseStopId, UUID shoreExcursionId);
 
-    @Query("""
-            SELECT e FROM ShoreExcursion e
-            JOIN FETCH e.destination d
-            JOIN FETCH e.supplier s
+    String SELECTABLE_DEFINITION_CONDITIONS = """
             WHERE e.cruiseStop IS NULL
               AND e.status = 'PLANNED'
               AND e.definitionStatus = 'ACTIVE'
               AND d.status = 'ACTIVE'
               AND s.status = 'ACTIVE'
               AND s.verificationStatus = 'VERIFIED'
+            """;
+
+    @Query("""
+            SELECT e FROM ShoreExcursion e
+            JOIN FETCH e.destination d
+            JOIN FETCH e.supplier s
+            LEFT JOIN FETCH e.port
+            """ + SELECTABLE_DEFINITION_CONDITIONS + """
               AND d.destinationId = COALESCE(:destinationId, d.destinationId)
             ORDER BY e.excursionName, e.shoreExcursionId
             """)
     List<ShoreExcursion> findSelectableDefinitions(@Param("destinationId") UUID destinationId);
+
+    @Lock(LockModeType.PESSIMISTIC_READ)
+    @Query("""
+            SELECT e FROM ShoreExcursion e
+            JOIN FETCH e.destination d
+            JOIN FETCH e.supplier s
+            """ + SELECTABLE_DEFINITION_CONDITIONS + "AND e.shoreExcursionId = :id")
+    Optional<ShoreExcursion> lockSelectableDefinition(@Param("id") UUID id);
 
     List<ShoreExcursion> findByCruiseStop_CruiseStopId(UUID cruiseStopId);
 

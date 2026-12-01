@@ -72,3 +72,7 @@ sequenceDiagram
 A schedule edit checks active staff duties in the database transaction. An overlapping shift is rejected with 409 STAFF_WORK_TIME_CONFLICT. See [work scheduling](../ITINERARY-PROGRAM-FLOWS.md#dịch-vụ-và-ca-hoạt-động).
 
 Update uses the [final-port timing sequence](../PORT-CALL-BOOKING-FLOWS.md#final-port-shore-excursion-timing). On this route the check runs when excursion times or the port call change.
+
+## Shore excursion catalog and scheduling
+
+The scoped draft update checks estimated duration from the occurrence itself and requires active port coverage for a destination. It writes only the occurrence and the cruise revision. [Reviewed flow](../SHORE-EXCURSION-FLOWS.md).

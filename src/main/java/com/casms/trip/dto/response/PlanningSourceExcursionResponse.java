@@ -35,13 +35,13 @@ public class PlanningSourceExcursionResponse {
     @Schema(description = "Điểm tập trung")
     private String meetingPoint;
 
-    @Schema(description = "ID cảng liên kết (nếu có)")
+    @Schema(description = "ID cảng đang lọc hoặc cảng mặc định còn hoạt động và phục vụ điểm đến")
     private UUID portId;
 
-    @Schema(description = "Mã cảng liên kết")
+    @Schema(description = "Mã của cảng trong portId")
     private String portCode;
 
-    @Schema(description = "Tên cảng liên kết")
+    @Schema(description = "Tên của cảng trong portId")
     private String portName;
 
     @Schema(description = "ID điểm đến liên kết (nếu có)")

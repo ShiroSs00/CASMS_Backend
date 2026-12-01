@@ -34,3 +34,7 @@ sequenceDiagram
 A schedule edit checks active staff duties in the database transaction. An overlapping shift is rejected with 409 STAFF_WORK_TIME_CONFLICT. See [work scheduling](../ITINERARY-PROGRAM-FLOWS.md#dịch-vụ-và-ca-hoạt-động).
 
 Schedule uses the [final-port timing sequence](../PORT-CALL-BOOKING-FLOWS.md#final-port-shore-excursion-timing).
+
+## Shore excursion catalog and scheduling
+
+After checking cruise revision, itinerary ownership and call/all-aboard constraints, the transaction checks the requested window against the occurrence estimate. The write preserves currency if omitted and uses VND when the occurrence has no currency. Invalid duration fails before the schedule and revision change. [Reviewed flow](../SHORE-EXCURSION-FLOWS.md).

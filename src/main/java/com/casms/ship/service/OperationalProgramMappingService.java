@@ -4,6 +4,7 @@ import com.casms.activity.entity.OnboardActivity;
 import com.casms.activity.entity.ShoreExcursion;
 import com.casms.activity.entity.Supplier;
 import com.casms.activity.enums.OnboardActivityStatus;
+import com.casms.activity.enums.ShoreExcursionDefinitionStatus;
 import com.casms.activity.enums.ShoreExcursionStatus;
 import com.casms.activity.enums.SupplierStatus;
 import com.casms.activity.enums.SupplierVerificationStatus;
@@ -628,6 +629,7 @@ public class OperationalProgramMappingService {
                                 "Tour nguồn có thời gian ngoài lần ghé cảng: " + entry.getTitle());
 
                     // Kế thừa thông tin từ Tour mẫu nguồn (nếu có)
+                    ShoreExcursion sourceDefinition = null;
                     Supplier supplier = null;
                     Integer minParticipants = null;
                     Integer maxCapacity = null;
@@ -636,14 +638,16 @@ public class OperationalProgramMappingService {
                     String meetingPoint = entry.getMeetingPoint();
 
                     if (entry.getSourceExcursionId() != null) {
-                        Optional<ShoreExcursion> templateOpt =
-                                shoreExcursionRepository.findById(entry.getSourceExcursionId());
+                        var lockedSource = shoreExcursionRepository.lockSelectableDefinition(entry.getSourceExcursionId());
+                        Optional<ShoreExcursion> templateOpt = lockedSource.or(
+                                () -> shoreExcursionRepository.findById(entry.getSourceExcursionId()));
                         if (templateOpt.isPresent()) {
                             ShoreExcursion template = templateOpt.get();
                             UUID destinationId = entry.getDestination() == null
                                     ? null : entry.getDestination().getDestinationId();
                             if (template.getCruiseStop() != null
-                                    || template.getStatus() != ShoreExcursionStatus.PLANNED) {
+                                    || template.getStatus() != ShoreExcursionStatus.PLANNED
+                                    || template.getDefinitionStatus() != ShoreExcursionDefinitionStatus.ACTIVE) {
                                 throw new BusinessException(
                                         HttpStatus.UNPROCESSABLE_ENTITY,
                                         "EXCURSION_SOURCE_REQUIRED",
@@ -656,7 +660,14 @@ public class OperationalProgramMappingService {
                                         "EXCURSION_SOURCE_DESTINATION_MISMATCH",
                                         "Tour mẫu nguồn phải cùng địa điểm với tour tại lần ghé cảng");
                             }
+                            sourceDefinition = template;
                             supplier = template.getSupplier();
+                            if (lockedSource.isEmpty() && supplier != null
+                                    && supplier.getStatus() == SupplierStatus.ACTIVE
+                                    && supplier.getVerificationStatus() == SupplierVerificationStatus.VERIFIED) {
+                                throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY,
+                                        "EXCURSION_SOURCE_REQUIRED", "Chọn mẫu tour bờ đang hoạt động");
+                            }
                             minParticipants = template.getMinimumParticipants();
                             maxCapacity = template.getMaximumCapacity();
                             price = template.getPrice();
@@ -814,10 +825,12 @@ public class OperationalProgramMappingService {
                             action = "READY";
                         } else {
                             // Cập nhật an toàn chỉ thời gian và điểm dừng
+                            ActivityTimingPolicy.requireEstimatedExcursionDuration(
+                                    existing.getEstimatedDurationMinutes(), startTime, endTime);
                             existing.setCruiseStop(matchedStop);
                             existing.setPort(matchedStop.getPort());
                             existing.setLocationText(entry.getLocationText());
-                            existing.setNotes(entry.getNotes());
+                            if (entry.getNotes() != null) existing.setNotes(entry.getNotes());
                             existing.setDestination(entry.getDestination());
                             existing.setExcursionName(entry.getTitle());
                             existing.setStartTime(startTime);
@@ -884,14 +897,22 @@ public class OperationalProgramMappingService {
                                             : "Đã cập nhật theo kế hoạch nguồn (Idempotent update)";
                         }
                     } else {
+                        ActivityTimingPolicy.requireEstimatedExcursionDuration(
+                                sourceDefinition.getEstimatedDurationMinutes(), startTime, endTime);
                         ShoreExcursion excursion = new ShoreExcursion();
                         excursion.setCruiseStop(matchedStop);
                         excursion.setPort(matchedStop.getPort());
                         excursion.setLocationText(entry.getLocationText());
-                        excursion.setNotes(entry.getNotes());
+                        excursion.setNotes(entry.getNotes() == null
+                                ? sourceDefinition.getNotes() : entry.getNotes());
                         excursion.setDestination(entry.getDestination());
                         excursion.setExcursionCode(excursionCode);
                         excursion.setExcursionName(entry.getTitle());
+                        excursion.setSourceDefinition(sourceDefinition);
+                        excursion.setDefinitionStatus(ShoreExcursionDefinitionStatus.DRAFT);
+                        excursion.setDescription(sourceDefinition.getDescription());
+                        excursion.setEstimatedDurationMinutes(sourceDefinition.getEstimatedDurationMinutes());
+                        excursion.setRequiredStaffCount(sourceDefinition.getRequiredStaffCount());
                         excursion.setStartTime(startTime);
                         excursion.setPlannedReturnTime(endTime);
                         excursion.setMeetingPoint(meetingPoint);
