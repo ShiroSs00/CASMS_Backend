@@ -51,13 +51,61 @@ public class ItineraryProgramPolicy {
         return activityAreaDeck(area, cruiseId, true, true);
     }
 
+    private static final String SERVICE_POS_EXISTS_SQL = """
+            EXISTS(SELECT 1 FROM "PosTerminalArea" p
+                   JOIN "PosTerminal" t ON t.terminal_id=p.terminal_id
+                   WHERE p.area_object_id=o.ship_model_object_id AND p.enabled AND t.enabled
+                     AND (t.permissions && ARRAY['SERVICE_READ','SERVICE_REQUEST_READ','SERVICE_REQUEST_ASSIGN','SERVICE_REQUEST_EXECUTE','SERVICE_SALE']::text[]
+                          OR EXISTS(SELECT 1 FROM "PosAreaServicePermission" pasp
+                                    WHERE pasp.terminal_id=p.terminal_id AND pasp.area_object_id=p.area_object_id AND pasp.enabled)))
+            """;
+
+    private static final String SERVICE_STAFF_EXISTS_SQL = """
+            EXISTS(SELECT 1 FROM "AreaStaffAssignment" st
+                   JOIN "StaffServiceAssignment" ssa ON ssa.assignment_id=st.assignment_id AND ssa.enabled
+                   WHERE st.area_object_id=o.ship_model_object_id AND st.enabled)
+            """;
+
+    public List<Map<String, Object>> eligibleActivityAreas(UUID cruiseId) {
+        return jdbc.queryForList("""
+                SELECT o.ship_model_object_id AS id, o.display_name AS name, o.deck_id AS "deckId", o.area_usage AS usage
+                FROM "StaffingShipModel" m
+                JOIN "ShipModelObject" o USING(ship_model_id)
+                JOIN "Deck" d ON d.deck_id=o.deck_id AND d.ship_id=m.ship_id
+                WHERE m.cruise_id=?
+                  AND o.object_type='FACILITY' AND o.cabin_id IS NULL
+                  AND NOT EXISTS(
+                    SELECT 1 FROM "AreaServiceAssignment" a
+                    WHERE a.area_object_id=o.ship_model_object_id AND a.enabled)
+                  AND (
+                    (o.area_usage='ACTIVITY_SPACE'
+                     AND NOT (""" + SERVICE_POS_EXISTS_SQL + """
+                     )
+                     AND NOT (""" + SERVICE_STAFF_EXISTS_SQL + """
+                     )
+                    )
+                    OR
+                    (o.area_usage='OTHER'
+                     AND NOT EXISTS(SELECT 1 FROM "PosTerminalArea" p
+                                    WHERE p.area_object_id=o.ship_model_object_id AND p.enabled)
+                     AND NOT EXISTS(SELECT 1 FROM "AreaStaffAssignment" st
+                                    WHERE st.area_object_id=o.ship_model_object_id AND st.enabled))
+                  )
+                ORDER BY d.deck_number,o.display_name,o.ship_model_object_id
+                """, cruiseId);
+    }
+
     private UUID activityAreaDeck(UUID area, UUID cruiseId, boolean lock, boolean allowUnclassified) {
         var rows = jdbc.queryForList("""
                 SELECT o.area_usage, o.object_type, o.cabin_id, o.ship_model_id, d.deck_id, d.ship_id,
                        EXISTS(SELECT 1 FROM "AreaServiceAssignment" s
                               WHERE s.area_object_id=o.ship_model_object_id AND s.enabled) AS service_assigned,
+                       """ + SERVICE_POS_EXISTS_SQL + """
+                       AS service_pos_assigned,
                        EXISTS(SELECT 1 FROM "PosTerminalArea" p
                               WHERE p.area_object_id=o.ship_model_object_id AND p.enabled) AS pos_assigned,
+                       """ + SERVICE_STAFF_EXISTS_SQL + """
+                       AS service_staff_assigned,
                        EXISTS(SELECT 1 FROM "AreaStaffAssignment" st
                               WHERE st.area_object_id=o.ship_model_object_id AND st.enabled) AS staff_assigned
                 FROM "ShipModelObject" o JOIN "StaffingShipModel" m USING(ship_model_id)
@@ -65,12 +113,18 @@ public class ItineraryProgramPolicy {
                 WHERE o.ship_model_object_id=? AND m.cruise_id=?
                 """ + (lock ? " FOR UPDATE OF o" : ""), area, cruiseId);
         boolean unclassified = rows.size() == 1 && "OTHER".equals(rows.getFirst().get("area_usage"));
-        if (rows.size() != 1 || !"FACILITY".equals(rows.getFirst().get("object_type"))
-                || (!"ACTIVITY_SPACE".equals(rows.getFirst().get("area_usage")) && !(allowUnclassified && unclassified))
+        boolean blockedForUsage = rows.size() != 1
+                || !"FACILITY".equals(rows.getFirst().get("object_type"))
                 || rows.getFirst().get("cabin_id") != null
                 || Boolean.TRUE.equals(rows.getFirst().get("service_assigned"))
-                || Boolean.TRUE.equals(rows.getFirst().get("pos_assigned"))
-                || Boolean.TRUE.equals(rows.getFirst().get("staff_assigned")))
+                || (unclassified
+                        ? (!allowUnclassified
+                                || Boolean.TRUE.equals(rows.getFirst().get("pos_assigned"))
+                                || Boolean.TRUE.equals(rows.getFirst().get("staff_assigned")))
+                        : (!"ACTIVITY_SPACE".equals(rows.getFirst().get("area_usage"))
+                                || Boolean.TRUE.equals(rows.getFirst().get("service_pos_assigned"))
+                                || Boolean.TRUE.equals(rows.getFirst().get("service_staff_assigned"))));
+        if (blockedForUsage)
             throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "ACTIVITY_AREA_REQUIRED",
                     "Chọn khu vực hoạt động hợp lệ trên tàu đã phân công.");
         if (unclassified) {

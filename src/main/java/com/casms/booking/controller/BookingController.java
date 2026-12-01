@@ -5,11 +5,14 @@ import com.casms.booking.dto.request.BookingContractAcceptRequest;
 import com.casms.booking.dto.request.BookingCreateRequest;
 import com.casms.booking.dto.request.BookingQuoteRequest;
 import com.casms.booking.dto.request.CabinChangeRequest;
+import com.casms.booking.dto.request.InitialCabinAllocationRequest;
 import com.casms.booking.dto.response.AvailableCabinResponse;
 import com.casms.booking.dto.response.BookingDetailResponse;
 import com.casms.booking.dto.response.BookingQuoteResponse;
 import com.casms.booking.dto.response.BookingSummaryResponse;
+import com.casms.booking.dto.response.CabinAllocationOptionsResponse;
 import com.casms.booking.enums.BookingStatus;
+import com.casms.booking.service.BookingCabinAllocationService;
 import com.casms.booking.service.BookingService;
 import com.casms.common.exception.BusinessException;
 import com.casms.common.response.ApiResponse;
@@ -48,6 +51,7 @@ import java.util.UUID;
 public class BookingController {
 
     private final BookingService bookingService;
+    private final BookingCabinAllocationService bookingCabinAllocationService;
     private final IdempotencyService idempotencyService;
 
     @Value("${casms.booking.cancellation-workflow.enabled:false}")
@@ -342,5 +346,31 @@ public class BookingController {
             @RequestBody @Valid CabinChangeRequest request,
             @AuthenticationPrincipal CasmsPrincipal principal) {
         return ApiResponse.success(bookingService.changeCabin(request, principal));
+    }
+
+    @Operation(
+            summary = "Tra cứu các nhóm CATEGORY_HOLD và danh sách cabin vật lý đủ điều kiện phân bổ lần đầu",
+            description = "Dành riêng cho BOOKING_AGENT được phân công chuyến và có quyền BOOKING_CABIN_ASSIGN")
+    @PreAuthorize("hasRole('BOOKING_AGENT') and hasAuthority('BOOKING_CABIN_ASSIGN')")
+    @GetMapping("/{bookingId}/cabin-allocation-options")
+    public ApiResponse<CabinAllocationOptionsResponse> getCabinAllocationOptions(
+            @PathVariable UUID bookingId,
+            @AuthenticationPrincipal CasmsPrincipal principal) {
+        return ApiResponse.success(bookingCabinAllocationService.getOptions(bookingId, principal));
+    }
+
+    @Operation(
+            summary = "Phân bổ cabin vật lý lần đầu cho nhóm CATEGORY_HOLD sau khi Booking đã Confirmed",
+            description = "Phân bổ nguyên nhóm Active cùng cabinGroupKey, giữ nguyên CATEGORY_HOLD, giá và quyền lợi")
+    @PreAuthorize("hasRole('BOOKING_AGENT') and hasAuthority('BOOKING_CABIN_ASSIGN')")
+    @PutMapping("/{bookingId}/cabin-allocations/{groupKey}")
+    public ApiResponse<BookingDetailResponse> allocateInitialCabin(
+            @PathVariable UUID bookingId,
+            @PathVariable String groupKey,
+            @RequestBody @Valid InitialCabinAllocationRequest request,
+            @AuthenticationPrincipal CasmsPrincipal principal) {
+        return ApiResponse.success(
+                "Initial cabin allocated successfully",
+                bookingCabinAllocationService.allocateInitialCabin(bookingId, groupKey, request, principal));
     }
 }

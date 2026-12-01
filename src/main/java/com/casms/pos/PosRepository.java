@@ -18,7 +18,11 @@ import java.util.stream.Collectors;
 public class PosRepository {
     private final JdbcTemplate jdbc;
 
-    record Area(UUID id, UUID shipId, UUID deckId, String modelStatus) {}
+    record Area(UUID id, UUID shipId, UUID deckId, String modelStatus, String areaUsage) {
+        Area(UUID id, UUID shipId, UUID deckId, String modelStatus) {
+            this(id, shipId, deckId, modelStatus, "OTHER");
+        }
+    }
 
     record Device(PosDtos.Terminal terminal, String secretHash) {}
 
@@ -36,7 +40,7 @@ public class PosRepository {
     Optional<Area> area(UUID ship, UUID id, boolean lock) {
         return one(
                 jdbc.query(
-                        "SELECT o.ship_model_object_id,m.ship_id,o.deck_id,m.status FROM"
+                        "SELECT o.ship_model_object_id,m.ship_id,o.deck_id,m.status,o.area_usage FROM"
                             + " \"ShipModelObject\" o JOIN \"ShipModel\" m ON"
                             + " m.ship_model_id=o.ship_model_id WHERE o.ship_model_object_id=? AND"
                             + " m.ship_id=? AND o.object_type='FACILITY' AND o.cabin_id IS NULL AND"
@@ -48,9 +52,24 @@ public class PosRepository {
                                         id,
                                         uuid(r, "ship_id"),
                                         uuid(r, "deck_id"),
-                                        r.getString("status")),
+                                        r.getString("status"),
+                                        r.getString("area_usage")),
                         id,
                         ship));
+    }
+
+    boolean terminalLinkedToActivitySpace(UUID terminalId) {
+        return Boolean.TRUE.equals(
+                jdbc.queryForObject(
+                        """
+                        SELECT EXISTS(
+                            SELECT 1 FROM "PosTerminalArea" p
+                            JOIN "ShipModelObject" o ON o.ship_model_object_id=p.area_object_id
+                            WHERE p.terminal_id=? AND p.enabled AND o.area_usage='ACTIVITY_SPACE'
+                        )
+                        """,
+                        Boolean.class,
+                        terminalId));
     }
 
     private static final RowMapper<Device> DEVICE =

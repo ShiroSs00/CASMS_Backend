@@ -350,7 +350,8 @@ public class CruiseWorkHandoffService {
     }
 
     public boolean mayReadPrograms(UUID id, CasmsPrincipal actor) {
-        return coordinator(id, actor) || asm(actor) && asmAssigned(id, actor, false);
+        return coordinator(id, actor)
+                || asm(actor) && (asmAssigned(id, actor, false) || mayConfigurePrograms(id, actor));
     }
 
     public boolean mayConfigurePrograms(UUID id, CasmsPrincipal actor) {

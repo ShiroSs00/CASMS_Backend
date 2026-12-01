@@ -62,6 +62,50 @@ class FareHoldInventory {
         fitGroups(groups.values(), remaining);
     }
 
+    /** Read-only feasibility check used by initial cabin allocation options to avoid double counting. */
+    boolean canFitWithAllocation(
+            Cruise cruise, UUID bookingId, String groupKey, UUID candidateCabinId, int groupSize) {
+        if (cruise.getShip() == null || candidateCabinId == null || groupSize <= 0) return false;
+        String targetKey = bookingId + ":" + groupKey;
+        Map<String, Group> groups = new TreeMap<>();
+        for (var hold : passengers.findActiveUnassignedFareHolds(cruise.getCruiseId())) {
+            String key = hold.getBooking().getBookingId() + ":" + hold.getCabinGroupKey();
+            if (targetKey.equals(key)) continue;
+            add(groups, key, snapshots.intent(hold));
+        }
+        Map<UUID, Integer> remaining = new HashMap<>();
+        Map<UUID, CabinType> types = new HashMap<>();
+        jdbc.query("""
+                SELECT c.cabin_id, c.cabin_type::text, c.capacity - COALESCE(occupied.slots, 0) AS remaining
+                FROM "Cabin" c
+                LEFT JOIN (
+                    SELECT ca.cabin_id, COUNT(*) AS slots
+                    FROM "CabinAssignment" ca JOIN "BookingPassenger" p USING (booking_passenger_id)
+                    JOIN "Booking" b USING (booking_id)
+                    WHERE b.cruise_id = ? AND ca.valid_to IS NULL AND p.participation_status = 'Active'
+                      AND (b.booking_status = 'Confirmed' OR (b.booking_status = 'Draft'
+                        AND (b.hold_expires_at IS NULL OR b.hold_expires_at > CURRENT_TIMESTAMP)))
+                    GROUP BY ca.cabin_id
+                ) occupied USING (cabin_id)
+                WHERE c.ship_id = ? AND c.status = 'AVAILABLE'
+                """, rs -> {
+            UUID id = rs.getObject("cabin_id", UUID.class);
+            remaining.put(id, rs.getInt("remaining"));
+            types.put(id, CabinType.valueOf(rs.getString("cabin_type")));
+        }, cruise.getCruiseId(), cruise.getShip().getShipId());
+        Integer candidateSlots = remaining.get(candidateCabinId);
+        if (candidateSlots == null || candidateSlots < groupSize) return false;
+        remaining.put(candidateCabinId, candidateSlots - groupSize);
+        if (groups.isEmpty()) return true;
+        groups.values().forEach(group -> group.cabins.removeIf(id -> types.get(id) != group.type));
+        try {
+            fitGroups(groups.values(), remaining);
+            return true;
+        } catch (BusinessException ignored) {
+            return false;
+        }
+    }
+
     private static void add(Map<String, Group> groups, String key, CruisePackagePurchaseSelection fare) {
         if (fare == null) throw exhausted();
         Group group = groups.computeIfAbsent(key, ignored -> new Group(fare.cabinType(), fare.physicalCabinIds()));

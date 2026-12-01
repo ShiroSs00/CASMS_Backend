@@ -290,7 +290,7 @@ public class StaffingWorkflowService {
         Snapshot snapshot = read(id);
         if (snapshot.v2()) {
             if (planner && coordinator(snapshot.cruiseId(), actor)
-                    || ship && Set.of("PENDING_SHIP_REVIEW", "HR_SUBMITTED", "SHIP_CONFIRMED", "PLANNER_CONFIRMED", "OPS_APPROVED").contains(snapshot.status())
+                    || ship && Set.of("PENDING_SHIP_REVIEW", "SHIP_REVIEWED", "SENT_TO_HR", "HR_SUBMITTED", "SHIP_CONFIRMED", "PLANNER_CONFIRMED", "OPS_APPROVED").contains(snapshot.status())
                         && isShipManager(snapshot.cruiseId(), actor.getUserId(), false)
                     || hr && Set.of("SENT_TO_HR", "HR_SUBMITTED", "SHIP_CONFIRMED", "PLANNER_CONFIRMED", "OPS_APPROVED")
                         .contains(snapshot.status())
@@ -746,8 +746,7 @@ public class StaffingWorkflowService {
                              AND EXISTS (SELECT 1 FROM "CruiseStaffDuty" duty
                                  WHERE duty.cruise_staff_id=cs2.cruise_staff_id
                                    AND duty.service_id=sp.service_id AND duty.ended_at IS NULL))
-                    ON CONFLICT (request_id, service_id, cruise_staff_id)
-                    DO UPDATE SET cruise_staff_id=EXCLUDED.cruise_staff_id
+                    ON CONFLICT (request_id, service_id, cruise_staff_id) DO NOTHING
                     """, userId, id, serviceId);
             if (changed != 1) throw conflict("STAFFING_NEED_ASSIGNMENT_INVALID");
             syncServiceAreaAndDuty(cruise, areaId, serviceId, userId, true, actor);

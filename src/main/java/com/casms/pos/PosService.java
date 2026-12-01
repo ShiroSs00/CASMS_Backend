@@ -67,6 +67,17 @@ public class PosService {
     private Duration sessionTtl;
 
     private static final SecureRandom RANDOM = new SecureRandom();
+    private static final Set<PosPermission> SERVICE_POS_PERMISSIONS =
+            EnumSet.of(
+                    PosPermission.SERVICE_READ,
+                    PosPermission.SERVICE_REQUEST_READ,
+                    PosPermission.SERVICE_REQUEST_ASSIGN,
+                    PosPermission.SERVICE_REQUEST_EXECUTE,
+                    PosPermission.SERVICE_SALE);
+
+    private static boolean hasServicePermission(Set<PosPermission> permissions) {
+        return permissions != null && permissions.stream().anyMatch(SERVICE_POS_PERMISSIONS::contains);
+    }
 
     record Access(
             PosDtos.Terminal terminal,
@@ -82,6 +93,12 @@ public class PosService {
     public PosDtos.AreaService assign(
             UUID ship, UUID id, UUID service, PosDtos.AssignmentInput input) {
         var area = area(ship, id, true);
+        if ("ACTIVITY_SPACE".equals(area.areaUsage())) {
+            throw new BusinessException(
+                    HttpStatus.CONFLICT,
+                    "ACTIVITY_AREA_CONFLICT",
+                    "Khu vực hoạt động không được gắn dịch vụ bán hàng.");
+        }
         if (deckServices.findByDeckDeckIdAndServiceServiceId(area.deckId(), service).isEmpty()) {
             deckServiceAssignments.assign(area.deckId(), service, ship);
         }
@@ -108,6 +125,12 @@ public class PosService {
 
     public void enableAreaServiceForPlacement(UUID ship, UUID areaId, UUID service) {
         var area = area(ship, areaId, true);
+        if ("ACTIVITY_SPACE".equals(area.areaUsage())) {
+            throw new BusinessException(
+                    HttpStatus.CONFLICT,
+                    "ACTIVITY_AREA_CONFLICT",
+                    "Khu vực hoạt động không được gắn dịch vụ bán hàng.");
+        }
         var configured = configuredAreaService(areaId, service);
         if (configured.isEmpty()) {
             validateAreaServiceAssignment(area, service, Set.of(PosPermission.SERVICE_READ));
@@ -135,7 +158,13 @@ public class PosService {
     }
 
     public PosDtos.Credential create(UUID ship, PosDtos.TerminalInput input) {
-        area(ship, input.areaId(), true);
+        var area = area(ship, input.areaId(), true);
+        if ("ACTIVITY_SPACE".equals(area.areaUsage()) && hasServicePermission(input.permissions())) {
+            throw new BusinessException(
+                    HttpStatus.CONFLICT,
+                    "ACTIVITY_AREA_SERVICE_POS_CONFLICT",
+                    "Khu vực hoạt động chỉ cho phép cấu hình máy POS điểm danh/quản lý hoạt động, không gán quyền bán dịch vụ.");
+        }
         var t =
                 new PosDtos.Terminal(
                         UUID.randomUUID(),
@@ -152,6 +181,12 @@ public class PosService {
 
     public PosDtos.Terminal update(UUID id, PosDtos.TerminalUpdate input) {
         device(id);
+        if (hasServicePermission(input.permissions()) && repository.terminalLinkedToActivitySpace(id)) {
+            throw new BusinessException(
+                    HttpStatus.CONFLICT,
+                    "ACTIVITY_AREA_SERVICE_POS_CONFLICT",
+                    "Máy POS đang gắn với khu vực hoạt động không được cấp quyền bán dịch vụ.");
+        }
         repository.updateDevice(id, input);
         return device(id).terminal();
     }
