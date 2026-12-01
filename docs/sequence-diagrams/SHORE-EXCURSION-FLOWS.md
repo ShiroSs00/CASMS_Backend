@@ -31,3 +31,28 @@ sequenceDiagram
 The snapshot contains source ID, name, description, destination, call port, supplier, estimate, meeting point, participant bounds, staffing count, price, currency and notes. The same definition can produce independent occurrences across cruises. Editing an occurrence writes its own fields.
 
 Direct [creation from definition](activity/post-shore-excursions-from-definition.md) and [operational materialization](ship/post-cruise-cruiseid-sync-operational-programs.md) use the shared eligible-definition check. Direct creation takes explicit time fields and validates the current stop. Cruise creation materializes times from the published trip schedule. [Trip version validation](trip/post-trip-schedule-versions-versionid-validate.md) checks the trip entry's source, stop, destination and supplier before operational materialization.
+
+## Schedule a tour in a trip template
+
+```mermaid
+sequenceDiagram
+    actor Planner
+    participant Security as JWT and method security
+    participant Controller as TripScheduleVersionController
+    participant Service as TripScheduleVersionService
+    participant Repository as JPA repositories
+    participant DB as PostgreSQL
+    Planner->>Security: PUT draft content with source ID, call and start time
+    Security->>Controller: Check trip ownership, CRUISE_MANAGER and TRIP_PLAN_WRITE
+    Controller->>Service: Save with expected revision
+    Service->>Repository: Load draft, catalog source and call destination references
+    Repository->>DB: Read version, source and port access
+    Service->>Service: Resolve source defaults and derive omitted end from duration
+    alt Ineligible source, invalid revision or interval outside call
+        Service-->>Planner: Business error and rollback
+    else Eligible draft and time
+        Service->>Repository: Persist resolved trip entry and revision
+        Repository->>DB: Write draft aggregate
+        Controller-->>Planner: 200 with resolved entry
+    end
+```

@@ -23,3 +23,5 @@ sequenceDiagram
 `excursionId` and `sourceExcursionId` identify the same definition. Each row carries its code, name, description, meeting point, destination, supplier, price and currency. With a port filter, the port fields identify the selected port. Otherwise they describe the definition's default port when that port is active and serves the destination. A destination can be served by several ports. Clients should pass the stop's port UUID and the chosen visit's destination UUID when offering tours for a specific call.
 
 The management endpoint `GET /shore-excursions/definitions` requires `EXCURSION_READ` and returns `ApiResponse.data.content` plus pagination metadata. It includes catalog lifecycle states beyond the selectable subset.
+
+The response includes `estimatedDurationMinutes` from the catalog definition for start-time previews. `destinationId` identifies the actual attraction; for Sài Gòn, the seeded tours use Dinh Độc Lập, Chợ Bến Thành and Địa đạo Củ Chi.

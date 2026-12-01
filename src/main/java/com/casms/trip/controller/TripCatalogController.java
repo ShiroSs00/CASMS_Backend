@@ -305,6 +305,7 @@ public class TripCatalogController {
                         .excursionName(e.getExcursionName())
                         .description(e.getDescription())
                         .meetingPoint(e.getMeetingPoint())
+                        .estimatedDurationMinutes(e.getEstimatedDurationMinutes())
                         .portId(displayPort == null ? null : displayPort.getPortId())
                         .portCode(displayPort == null ? null : displayPort.getPortCode())
                         .portName(displayPort == null ? null : displayPort.getPortName())

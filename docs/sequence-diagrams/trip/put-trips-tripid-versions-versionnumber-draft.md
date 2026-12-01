@@ -13,3 +13,5 @@ Shore excursion entries report their persisted destination. A legacy row without
 ## Shore excursion catalog and scheduling
 
 The legacy save path invokes the same transactional draft service and rejects invalid shore sources, port coverage or supplier eligibility before writing the draft. [Reviewed flow](../SHORE-EXCURSION-FLOWS.md).
+
+The legacy route accepts the same start-time request and returns the derived end day/time and source defaults, subject to the same draft, revision and stop window validation. [Trip version content](put-trip-schedule-versions-versionid-content.md).
