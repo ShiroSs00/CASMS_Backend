@@ -21,32 +21,31 @@ import java.util.UUID;
 
 public interface ShoreExcursionRepository extends JpaRepository<ShoreExcursion, UUID> {
 
-    @EntityGraph(attributePaths = {"destination", "supplier"})
     @Query(value = """
             SELECT e.* FROM public."ShoreExcursion" e
             LEFT JOIN public."Destination" d ON d.destination_id=e.destination_id
             WHERE e.cruise_stop_id IS NULL
-              AND (:destinationId IS NULL OR e.destination_id=:destinationId)
-              AND (:supplierId IS NULL OR e.supplier_id=:supplierId)
-              AND (:status IS NULL OR e.definition_status=:status)
-              AND (:keyword IS NULL OR lower(e.excursion_name) LIKE concat('%', lower(:keyword), '%')
-                   OR lower(e.excursion_code) LIKE concat('%', lower(:keyword), '%'))
-              AND (:portId IS NULL OR EXISTS (
+              AND (CAST(:destinationId AS uuid) IS NULL OR e.destination_id=CAST(:destinationId AS uuid))
+              AND (CAST(:supplierId AS uuid) IS NULL OR e.supplier_id=CAST(:supplierId AS uuid))
+              AND (CAST(:status AS varchar) IS NULL OR e.definition_status=CAST(:status AS varchar))
+              AND (CAST(:keyword AS varchar) IS NULL OR lower(e.excursion_name) LIKE concat('%', lower(CAST(:keyword AS varchar)), '%')
+                   OR lower(e.excursion_code) LIKE concat('%', lower(CAST(:keyword AS varchar)), '%'))
+              AND (CAST(:portId AS uuid) IS NULL OR EXISTS (
                    SELECT 1 FROM public."PortDestinationAccess" a
-                   WHERE a.port_id=:portId AND a.destination_id=e.destination_id))
+                   WHERE a.port_id=CAST(:portId AS uuid) AND a.destination_id=e.destination_id))
             ORDER BY e.excursion_name, e.shore_excursion_id
             """,
             countQuery = """
             SELECT count(*) FROM public."ShoreExcursion" e
             WHERE e.cruise_stop_id IS NULL
-              AND (:destinationId IS NULL OR e.destination_id=:destinationId)
-              AND (:supplierId IS NULL OR e.supplier_id=:supplierId)
-              AND (:status IS NULL OR e.definition_status=:status)
-              AND (:keyword IS NULL OR lower(e.excursion_name) LIKE concat('%', lower(:keyword), '%')
-                   OR lower(e.excursion_code) LIKE concat('%', lower(:keyword), '%'))
-              AND (:portId IS NULL OR EXISTS (
+              AND (CAST(:destinationId AS uuid) IS NULL OR e.destination_id=CAST(:destinationId AS uuid))
+              AND (CAST(:supplierId AS uuid) IS NULL OR e.supplier_id=CAST(:supplierId AS uuid))
+              AND (CAST(:status AS varchar) IS NULL OR e.definition_status=CAST(:status AS varchar))
+              AND (CAST(:keyword AS varchar) IS NULL OR lower(e.excursion_name) LIKE concat('%', lower(CAST(:keyword AS varchar)), '%')
+                   OR lower(e.excursion_code) LIKE concat('%', lower(CAST(:keyword AS varchar)), '%'))
+              AND (CAST(:portId AS uuid) IS NULL OR EXISTS (
                    SELECT 1 FROM public."PortDestinationAccess" a
-                   WHERE a.port_id=:portId AND a.destination_id=e.destination_id))
+                   WHERE a.port_id=CAST(:portId AS uuid) AND a.destination_id=e.destination_id))
             """, nativeQuery = true)
     Page<ShoreExcursion> findDefinitions(
             @Param("destinationId") UUID destinationId,
@@ -55,6 +54,10 @@ public interface ShoreExcursionRepository extends JpaRepository<ShoreExcursion, 
             @Param("status") String status,
             @Param("keyword") String keyword,
             Pageable pageable);
+
+    @EntityGraph(attributePaths = {"destination", "supplier"})
+    @Query("select e from ShoreExcursion e where e.shoreExcursionId in :ids")
+    List<ShoreExcursion> findDefinitionsWithReferences(@Param("ids") List<UUID> ids);
 
     @EntityGraph(attributePaths = {"destination", "supplier"})
     @Query("select e from ShoreExcursion e where e.shoreExcursionId=:id and e.cruiseStop is null")
@@ -79,11 +82,13 @@ public interface ShoreExcursionRepository extends JpaRepository<ShoreExcursion, 
     @Query("""
             SELECT e FROM ShoreExcursion e
             JOIN FETCH e.destination d
-            JOIN FETCH e.supplier
+            JOIN FETCH e.supplier s
             WHERE e.cruiseStop IS NULL
               AND e.status = 'PLANNED'
               AND e.definitionStatus = 'ACTIVE'
               AND d.status = 'ACTIVE'
+              AND s.status = 'ACTIVE'
+              AND s.verificationStatus = 'VERIFIED'
               AND d.destinationId = COALESCE(:destinationId, d.destinationId)
             ORDER BY e.excursionName, e.shoreExcursionId
             """)

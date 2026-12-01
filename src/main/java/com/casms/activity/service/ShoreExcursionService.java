@@ -43,7 +43,10 @@ import java.util.Map;
 import java.util.Objects;
 import org.springframework.http.HttpStatus;
 import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.Pageable;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
@@ -79,10 +82,21 @@ public class ShoreExcursionService {
     public Page<ShoreExcursionDefinitionResponse> listDefinitions(
             UUID destinationId, UUID portId, UUID supplierId,
             ShoreExcursionDefinitionStatus status, String keyword, Pageable pageable) {
-        return excursionRepository.findDefinitions(destinationId, portId, supplierId,
+        Page<ShoreExcursion> matches = excursionRepository.findDefinitions(destinationId, portId, supplierId,
                         status == null ? null : status.name(),
-                        keyword == null || keyword.isBlank() ? null : keyword.trim(), pageable)
-                .map(ShoreExcursionDefinitionResponse::from);
+                        keyword == null || keyword.isBlank() ? null : keyword.trim(), pageable);
+        if (matches.isEmpty()) {
+            return new PageImpl<>(List.of(), pageable, matches.getTotalElements());
+        }
+
+        List<UUID> ids = matches.getContent().stream().map(ShoreExcursion::getShoreExcursionId).toList();
+        Map<UUID, ShoreExcursion> referenced = excursionRepository.findDefinitionsWithReferences(ids).stream()
+                .collect(Collectors.toMap(ShoreExcursion::getShoreExcursionId, Function.identity()));
+        List<ShoreExcursionDefinitionResponse> content = ids.stream()
+                .map(referenced::get)
+                .map(ShoreExcursionDefinitionResponse::from)
+                .toList();
+        return new PageImpl<>(content, pageable, matches.getTotalElements());
     }
 
     @Transactional(readOnly = true)
