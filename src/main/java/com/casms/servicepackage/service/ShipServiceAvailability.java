@@ -54,6 +54,33 @@ public class ShipServiceAvailability {
                 "SERVICE_NOT_AVAILABLE_ON_SHIP", "Service must be assigned to the cruise ship before registration");
     }
 
+    /** Passenger requests are limited to services included in a cruise package or explicitly
+     * scheduled for that cruise. POS sales keep the ship-level availability rule above. */
+    public void requireServiceRegisteredForCruise(UUID cruiseId, UUID serviceId) {
+        if (!registeredServiceIds(cruiseId).contains(serviceId)) throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY,
+                "SERVICE_NOT_REGISTERED_FOR_CRUISE",
+                "Service must be included in a cruise package or scheduled for this cruise before booking");
+    }
+
+    public List<UUID> registeredServiceIds(UUID cruiseId) {
+        return jdbc.queryForList("""
+                WITH RECURSIVE package_chain(tour_package_id, parent_package_id) AS (
+                    SELECT p.tour_package_id, p.parent_package_id
+                    FROM "CruiseTourPackage" cp JOIN "TourPackage" p USING(tour_package_id)
+                    WHERE cp.cruise_id=? AND cp.is_active AND p.status='ACTIVE'
+                    UNION ALL
+                    SELECT parent.tour_package_id, parent.parent_package_id
+                    FROM "TourPackage" parent JOIN package_chain child
+                      ON parent.tour_package_id=child.parent_package_id
+                    WHERE parent.status='ACTIVE'
+                )
+                SELECT service_id FROM "TourPackageService" ps JOIN package_chain pc USING(tour_package_id)
+                UNION
+                SELECT service_id FROM "ServiceSchedule"
+                WHERE cruise_id=? AND status='OPEN' AND ends_at>now()
+                """, UUID.class, cruiseId, cruiseId);
+    }
+
     public void requireServiceForPackage(UUID packageId, UUID serviceId) {
         // Both cruise-owned drafts and catalogue packages already attached to cruises must be
         // checked.

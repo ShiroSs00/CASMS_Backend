@@ -1,0 +1,45 @@
+name: Sync main to AWS CodeCommit
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository (full history)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Push main branch to AWS CodeCommit
+        env:
+          CODECOMMIT_USERNAME: ${{ secrets.CODECOMMIT_USERNAME }}
+          CODECOMMIT_PASSWORD: ${{ secrets.CODECOMMIT_PASSWORD }}
+          CODECOMMIT_REPO_URL: https://git-codecommit.ap-southeast-1.amazonaws.com/v1/repos/casms-backend
+        run: |
+          if [ -z "$CODECOMMIT_USERNAME" ] || [ -z "$CODECOMMIT_PASSWORD" ]; then
+            echo "::error::Missing CODECOMMIT_USERNAME or CODECOMMIT_PASSWORD in GitHub Actions Secrets."
+            echo "Add HTTPS Git credentials for AWS CodeCommit in GitHub -> Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+
+          ASKPASS_SCRIPT="$(mktemp)"
+          trap 'rm -f "$ASKPASS_SCRIPT"' EXIT
+          cat << 'EOF' > "$ASKPASS_SCRIPT"
+          #!/bin/sh
+          case "$1" in
+            *Username*) printf '%s\n' "$CODECOMMIT_USERNAME" ;;
+            *Password*) printf '%s\n' "$CODECOMMIT_PASSWORD" ;;
+          esac
+          EOF
+          chmod 700 "$ASKPASS_SCRIPT"
+
+          GIT_TERMINAL_PROMPT=0 GIT_ASKPASS="$ASKPASS_SCRIPT" \
+            git push "$CODECOMMIT_REPO_URL" HEAD:refs/heads/main

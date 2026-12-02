@@ -48,3 +48,22 @@ Quản lý lịch trình gửi chuyến đã lập để quản lý tàu kiểm 
 | AC7 | Bấm hoàn tất chương trình sẽ tự chuyển yêu cầu sang quản lý tàu. Nếu dữ liệu chương trình chưa đạt các kiểm tra hiện hành, trả lỗi và giữ nguyên bước hiện tại. Tái sử dụng hồ sơ đã hoàn tất khi phù hợp với chuyến. |
 | AC8 | Quản lý tàu bố trí dịch vụ của chuyến vào khu vực phục vụ trên tàu và gắn POS tại đó. Quyền ghi giới hạn theo yêu cầu và tàu đang được kiểm tra. Chặn xác nhận nếu dịch vụ hoặc khu vực phục vụ thiếu liên kết POS phù hợp. Chương trình tại cảng thuộc phần rà soát chương trình. |
 | AC9 | Sau khi tàu xác nhận, hệ thống tự chuyển sang chờ HR và thông báo cho quản lý chuyến theo AC2. |
+
+## Làm rõ API theo yêu cầu UI — 2026-12-02
+
+Thứ tự được mô tả là thứ tự tác vụ trên giao diện. Backend chỉ cưỡng chế các điều kiện dữ liệu và chuyển trạng thái được nêu dưới đây; phân trang danh sách do FE thực hiện.
+
+| ID | Tiêu chí chấp nhận |
+| --- | --- |
+| AC10 | Catalogue dịch vụ booking chỉ trả dịch vụ đang hoạt động được cấu hình trong package ACTIVE gắn với chuyến (kể cả package cha) hoặc có lịch phục vụ OPEN còn hạn trên chuyến. Tạo và sửa yêu cầu dịch vụ áp dụng cùng điều kiện, đồng thời giữ kiểm tra dịch vụ đã lắp trên tàu. POS bán onboard giữ điều kiện riêng hiện hành. |
+| AC11 | Đăng ký hoạt động/tour bờ chỉ chấp nhận occurrence thuộc đúng chuyến booking. API hiện hành đã kiểm tra cruise ownership; không cần thêm liên kết dịch vụ giả để thỏa điều kiện. |
+| AC12 | `HR_SUBMITTED` của workflow V2 yêu cầu có thành viên chuyến ACTIVE với `role_in_cruise=OPERATIONS_MANAGER`, tài khoản ACTIVE và system role tương ứng. `CAPTAIN` không thay thế vai trò này. Thiếu vai trò trả `STAFFING_OPERATIONS_MANAGER_REQUIRED`, không đổi trạng thái/revision. |
+| AC13 | Candidate, work-plan, staffing review roster và CruiseStaff response cung cấp `fullName` từ hồ sơ Employee cùng ID kỹ thuật. Username được giữ ở các response cũ để tương thích; FE dùng `fullName` để hiển thị, không dùng email hoặc employee code làm tên. Nếu thiếu hồ sơ Employee, API giữ fallback hiện hành cho tên hiển thị. |
+
+## Traceability API bổ sung
+
+| FR/BR | AC | BE impact | QA scenario |
+| --- | --- | --- | --- |
+| Booking chỉ nhận mục đã khai báo cho chuyến | AC10–AC11 | PassengerServiceCatalogue, ShipServiceAvailability, ServiceRequestService; ActivityService hiện đã kiểm tra đúng cruise | Package service và schedule cùng xuất hiện; dịch vụ khác chuyến bị 422 khi tạo/sửa; activity/excursion sai cruise bị từ chối |
+| Hoàn tất phân công quản lý vận hành trước khi HR nộp | AC12 | CruiseStaffService assignment options; StaffingWorkflowService V2 transition | Được gán OPERATIONS_MANAGER đúng quyền; thiếu vai trò chặn HR_SUBMITTED; CAPTAIN không thỏa |
+| Hiển thị tên nhân viên trong roster | AC13 | CruiseStaffService, CruiseStaffWorkService, StaffingWorkflowService | Các response có fullName và giữ ID; tên lấy từ Employee |

@@ -161,6 +161,7 @@ jobs:
           pid=$!
           wait_for_ready "startup-1" "http://127.0.0.1:8080/api/ports/active"
           verify_http_contracts "startup-1"
+          curl -fsS http://127.0.0.1:8080/api/cruise > /dev/null
           psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -U casms_ci -d casms_ci -f docs/database/operational-data/validate_fresh_install.sql
           kill "$pid"
           wait "$pid" || true
@@ -170,4 +171,5 @@ jobs:
           pid=$!
           wait_for_ready "startup-2" "http://127.0.0.1:8080/api/ports/active"
           verify_http_contracts "startup-2"
+          curl -fsS http://127.0.0.1:8080/api/cruise > /dev/null
           psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -U casms_ci -d casms_ci -f docs/database/operational-data/validate_fresh_install.sql

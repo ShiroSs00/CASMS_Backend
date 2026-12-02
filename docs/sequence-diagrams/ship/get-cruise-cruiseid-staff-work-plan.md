@@ -14,7 +14,8 @@ sequenceDiagram
     else CRUISE_STAFF_ASSIGN or CRUISE_STAFF_READ
         Auth->>Controller: Authorized request
         Controller->>Service: workPlan in transaction
-        Service->>Repository: Read sorted dated windows, assigned staff and services
+        Service->>Repository: Read sorted dated windows, assigned staff and service duties
+        Service->>Repository: Join active CruiseStaff to Employee full names
         Repository->>DB: Execute bound SQL
         DB-->>Service: Result or constraint violation
         Service-->>Controller: Return or map business error
@@ -23,3 +24,5 @@ sequenceDiagram
 ```
 
 See the [shared work scheduling flow](../ITINERARY-PROGRAM-FLOWS.md#dịch-vụ-và-ca-hoạt-động).
+
+Each work window retains `userIds` and adds `staff` entries with `userId` and Employee `fullName`. Service duties include the employee `fullName` as well.

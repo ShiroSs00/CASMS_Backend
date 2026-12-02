@@ -12,6 +12,7 @@ import com.casms.ship.entity.*;
 import com.casms.ship.enums.*;
 import com.casms.ship.repository.*;
 import com.casms.trip.entity.*;
+import com.casms.trip.enums.TripPlanEntryKind;
 import com.casms.trip.enums.TripScheduleVersionStatus;
 import com.casms.trip.enums.TripStatus;
 import com.casms.trip.repository.TripScheduleVersionRepository;
@@ -29,6 +30,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalTime;
+import java.time.ZoneId;
 import java.util.*;
 import com.casms.ship.dto.PortFacts;
 import com.casms.ship.dto.PortWindowContract;
@@ -223,6 +225,30 @@ class ScheduleMaterializationServiceTest {
         // DB không bị ghi
         verify(itineraryRepository, never()).save(any());
         verify(cruiseStopRepository, never()).save(any());
+    }
+
+    @Test
+    void previewMeasuresShoreExcursionBufferFromPortDeparture() {
+        testTrip.setEarliestDeparture(LocalTime.of(8, 0));
+        testTrip.setLatestDeparture(LocalTime.of(11, 0));
+        TripPlanStop stop = testVersion.getStops().getFirst();
+        stop.setAllAboardDayNumber(1);
+        stop.setAllAboardTime(LocalTime.of(17, 0));
+        TripPlanEntry tour = new TripPlanEntry();
+        tour.setEntryId(UUID.randomUUID());
+        tour.setKind(TripPlanEntryKind.SHORE_EXCURSION);
+        tour.setStop(stop);
+        tour.setStartDayNumber(1);
+        tour.setEndDayNumber(1);
+        tour.setPlannedStartTime(LocalTime.of(15, 45));
+        tour.setPlannedEndTime(LocalTime.of(16, 50));
+        testVersion.getEntries().add(tour);
+        when(tripScheduleVersionRepository.findById(testVersion.getVersionId()))
+                .thenReturn(Optional.of(testVersion));
+
+        ZoneId zone = ZoneId.of("Asia/Ho_Chi_Minh");
+        Instant futureDeparture = LocalDate.now(zone).plusDays(7).atTime(8, 0).atZone(zone).toInstant();
+        assertDoesNotThrow(() -> materializationService.previewSchedule(testVersion.getVersionId(), futureDeparture));
     }
 
     @Test

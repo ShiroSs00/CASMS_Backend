@@ -2,6 +2,8 @@
 
 Requires `TRIP_READ`. The picker returns HTTP 200 with `ApiResponse.data` as a list. Missing or malformed authorization returns 401 or 403 as applicable. An invalid UUID returns 400. An inactive or unknown port returns an empty list. With an explicit destination, an active port is call context and does not need a directory mapping to that destination. With only a port filter, the list suggests destinations configured for that port.
 
+The repository requires an ACTIVE and VERIFIED supplier. The read request returns HTTP 200 with an empty list when no definition matches.
+
 ```mermaid
 sequenceDiagram
     actor Client

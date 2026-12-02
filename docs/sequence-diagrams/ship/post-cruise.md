@@ -47,6 +47,7 @@ sequenceDiagram
         Controller-->>Client: HTTP response (verify DTO and status)
     Note over Service,Client: Source throws BusinessException; HTTP mapping requires exception-handler review
     end
+    Note over Service: Projected shore tour must meet all-aboard and departure minus 60 minutes
 ```
 
 
@@ -98,3 +99,7 @@ Validation or materialization failure aborts creation. Inherited stops stay in t
 ## Shore excursion catalog and scheduling
 
 During transactional schedule materialization, the shore mapper locks eligible catalog sources before insert, checks destination, supplier and timing, and stores the source link and full snapshot. Blocking source mapping errors abort cruise creation. [Reviewed flow](../SHORE-EXCURSION-FLOWS.md).
+
+## Tour bờ trong lịch đã tính
+
+Backend kiểm tra tour bờ theo giờ đã dịch. Tour phải nằm trong lần ghé cảng và kết thúc chậm nhất tại hạn trở lại tàu. Tại cảng trung gian, khoảng đệm 60 phút tính từ giờ tàu rời cảng, đồng thời vẫn áp dụng hạn trở lại tàu. Vi phạm trả HTTP 422 với `SOURCE_EXCURSION_OUTSIDE_PORT_CALL` hoặc `ACTIVITY_TIME_WINDOW_TOO_SHORT` tùy điều kiện. Lịch sau khi dịch làm số ngày đêm không khớp mẫu tiếp tục bị chặn bằng `SOURCE_DURATION_INVALID`.
