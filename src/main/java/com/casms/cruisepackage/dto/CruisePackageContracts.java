@@ -49,6 +49,11 @@ public final class CruisePackageContracts {
     public record UpdateSalesWindow(@NotNull @PositiveOrZero Long expectedRevision, @NotNull Instant salesStart, @NotNull Instant salesEnd) {}
     public record BindBenefit(@NotNull @PositiveOrZero Long expectedOfferRevision,
             @NotNull UUID benefitId, @NotNull UUID occurrenceId) {}
+    public record AutoBindRequest(@NotNull @PositiveOrZero Long expectedOfferRevision) {}
+    public record AmbiguousBinding(UUID benefitId, ResourceType resourceType, String code,
+            List<UUID> candidateOccurrenceIds) {}
+    public record AutoBindResult(OfferView offer, List<UUID> boundBenefitIds, List<UUID> missingBenefitIds,
+            List<AmbiguousBinding> ambiguousBindings) {}
     public record CreatePrice(@NotNull @PositiveOrZero Long expectedOfferRevision,
             @NotNull @DecimalMin("0") @Digits(integer=15,fraction=4) BigDecimal amount) {}
     public record ReviewPrice(@NotNull @PositiveOrZero Long expectedRevision, @Size(max=4000) String reason) {}

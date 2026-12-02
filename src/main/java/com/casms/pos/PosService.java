@@ -1,5 +1,7 @@
 package com.casms.pos;
 
+import com.casms.audit.AuditLog;
+import com.casms.audit.AuditRepository;
 import com.casms.booking.enums.BookingPassengerParticipationStatus;
 import com.casms.booking.enums.BookingStatus;
 import com.casms.booking.repository.BookingPassengerRepository;
@@ -62,6 +64,7 @@ public class PosService {
     private final PosLedgerService ledger;
     private final OnboardTransactionRepository transactions;
     private final PasswordEncoder encoder;
+    private final AuditRepository auditRepository;
 
     @Value("${casms.pos.session-ttl:PT30M}")
     private Duration sessionTtl;
@@ -196,6 +199,69 @@ public class PosService {
         String secret = secret();
         repository.rotate(id, encoder.encode(secret));
         return new PosDtos.Credential(d.terminal(), secret);
+    }
+
+    public PosDtos.TerminalRelocationResult relocateTerminal(
+            UUID terminalId, PosDtos.TerminalRelocateInput input, CasmsPrincipal actor) {
+        if (actor == null
+                || !actor.isEnabled()
+                || !actor.isAccountNonLocked()
+                || !actor.hasPermission(Permission.POS_MANAGE)) {
+            throw denied("POS_MANAGE authority is required to relocate a POS terminal");
+        }
+        var current = device(terminalId).terminal();
+        UUID previousAreaId = current.areaId();
+        UUID targetAreaId = input.targetAreaId();
+        if (previousAreaId.equals(targetAreaId)) {
+            throw conflict("POS_RELOCATION_SAME_AREA", "Máy POS đã được lắp đặt tại khu vực này.");
+        }
+        var targetArea = area(current.shipId(), targetAreaId, true);
+        if ("ACTIVITY_SPACE".equals(targetArea.areaUsage()) && hasServicePermission(current.permissions())) {
+            throw new BusinessException(
+                    HttpStatus.CONFLICT,
+                    "ACTIVITY_AREA_SERVICE_POS_CONFLICT",
+                    "Khu vực hoạt động chỉ cho phép máy POS hoạt động, không thể di chuyển máy POS có quyền bán dịch vụ vào đây.");
+        }
+        int activeCruises = repository.countActiveOrOpenCruisesUsingTerminal(terminalId);
+        if (activeCruises > 0 && !input.confirmActiveCruiseImpact()) {
+            throw conflict(
+                    "POS_RELOCATION_ACTIVE_CRUISE_IMPACT",
+                    "Máy POS đang được sử dụng bởi "
+                            + activeCruises
+                            + " chuyến đang mở bán hoặc vận hành. Cần xác nhận rõ ràng tác động trước khi di chuyển.");
+        }
+        String trimmedReason = input.reason().trim();
+        repository.relocateDevice(terminalId, targetAreaId);
+        AuditLog audit = new AuditLog();
+        audit.setActorUserId(actor.getUserId());
+        audit.setAction("POS_TERMINAL_RELOCATED");
+        audit.setEntityType("PosTerminal");
+        audit.setEntityId(terminalId);
+        audit.setResult("SUCCESS");
+        audit.setDetail(
+                "shipId="
+                        + current.shipId()
+                        + ";previousAreaId="
+                        + previousAreaId
+                        + ";targetAreaId="
+                        + targetAreaId
+                        + ";affectedActiveCruises="
+                        + activeCruises
+                        + ";reason="
+                        + trimmedReason);
+        audit.setOccurredAt(Instant.now());
+        auditRepository.save(audit);
+        var updated =
+                new PosDtos.Terminal(
+                        current.terminalId(),
+                        current.shipId(),
+                        targetAreaId,
+                        current.code(),
+                        current.name(),
+                        current.permissions(),
+                        current.enabled());
+        return new PosDtos.TerminalRelocationResult(
+                updated, previousAreaId, targetAreaId, activeCruises, trimmedReason);
     }
 
     public PosDtos.Session login(UUID id, PosDtos.LoginInput input, CasmsPrincipal user) {

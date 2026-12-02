@@ -13,7 +13,12 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 import java.time.Instant;
 
@@ -30,7 +35,16 @@ public class CruiseServiceLocationService {
                           String status, String note, String reviewNote, long revision) {}
     public record View(boolean canPropose, boolean canReview, List<Option> decks,
                        List<Request> requests, String operatingBudgetVnd, boolean shipAssigned,
-                       UUID shipId, String deckBlocker) {}
+                       UUID shipId, String deckBlocker, Long cruiseRevision) {
+        public View(boolean canPropose, boolean canReview, List<Option> decks,
+                    List<Request> requests, String operatingBudgetVnd, boolean shipAssigned,
+                    UUID shipId, String deckBlocker) {
+            this(canPropose, canReview, decks, requests, operatingBudgetVnd, shipAssigned, shipId, deckBlocker, null);
+        }
+    }
+    public record BatchItem(UUID serviceId, UUID deckId, String note) {}
+    public record RowError(UUID serviceId, String code, String message) {}
+    public record BatchResult(View view, List<RowError> rowErrors) {}
     public record InboxItem(UUID cruiseId, String name, String code, long pending) {}
     public record ServiceOption(UUID id, String name, String type, Integer capacity, Integer requiredStaff, Instant createdAt) {}
     public record ServiceOptions(List<ServiceOption> content, long totalElements, int totalPages, int page) {}
@@ -116,7 +130,8 @@ public class CruiseServiceLocationService {
         UUID shipId = cruise.getShip() == null ? null : cruise.getShip().getShipId();
         String deckBlocker = shipId == null ? "SHIP_REQUIRED" : decks.isEmpty() ? "SHIP_DECK_REQUIRED" : null;
         return new View(proposer && editable && !decks.isEmpty(), reviewer && editable, decks, requests,
-                budget == null ? null : budget.toPlainString(), shipAssigned, shipId, deckBlocker);
+                budget == null ? null : budget.toPlainString(), shipAssigned, shipId, deckBlocker,
+                cruise.getRevision());
     }
 
     @Transactional
@@ -142,6 +157,111 @@ public class CruiseServiceLocationService {
                 """, cruiseId, serviceId, deckId, actor.getUserId(), note, cruise.getShip().getShipId());
         if (changed == 0) throw conflict("SERVICE_LOCATION_ALREADY_SENT", "Dịch vụ này đã có đề nghị bố trí.");
         return view(cruise, actor);
+    }
+
+    /**
+     * FLOW-02 (UX-BR-04, SL-BR-01): Atomic batch deck-level proposal by ASM.
+     * Validates all items before persistence; if ANY item fails validation, throws HTTP 422 with rowErrors[]
+     * and persists ZERO rows (full transaction rollback). Does NOT grant POS or create physical area placement.
+     */
+    @Transactional
+    public BatchResult proposeBatch(UUID cruiseId, Long expectedCruiseRevision, String idempotencyKey,
+                                    List<BatchItem> items, CasmsPrincipal actor) {
+        if (!asm(actor)) throw forbidden();
+        if (items == null || items.isEmpty() || items.size() > 50) {
+            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "SERVICE_LOCATION_BATCH_SIZE_INVALID",
+                    "Mỗi lô đề xuất phải có từ 1 đến 50 dịch vụ.");
+        }
+        Cruise cruise = lockDraft(cruiseId);
+        if (!handoffs.mayConfigurePrograms(cruiseId, actor)) throw forbidden();
+        if (expectedCruiseRevision != null && !Objects.equals(cruise.getRevision(), expectedCruiseRevision)) {
+            throw new BusinessException(HttpStatus.CONFLICT, "STALE_REVISION",
+                    "Chuyến khởi hành đã thay đổi. Tải lại danh sách trước khi gửi lô đề xuất.",
+                    Map.of("currentRevision", cruise.getRevision()));
+        }
+
+        UUID shipId = cruise.getShip().getShipId();
+        List<RowError> rowErrors = new ArrayList<>();
+        Set<UUID> seenServices = new HashSet<>();
+
+        for (BatchItem item : items) {
+            UUID svcId = item.serviceId();
+            UUID deckId = item.deckId();
+            String trimmedNote = item.note() == null ? "" : item.note().strip();
+            if (svcId == null) {
+                rowErrors.add(new RowError(null, "SERVICE_INACTIVE_OR_INVALID", "Thiếu mã dịch vụ."));
+                continue;
+            }
+            if (!seenServices.add(svcId)) {
+                rowErrors.add(new RowError(svcId, "DUPLICATE_SERVICE_IN_BATCH",
+                        "Dịch vụ bị trùng lặp trong cùng lô đề xuất."));
+                continue;
+            }
+            if (trimmedNote.isEmpty() || trimmedNote.length() > 500) {
+                rowErrors.add(new RowError(svcId, "SERVICE_LOCATION_NOTE_REQUIRED",
+                        "Nhu cầu bố trí bắt buộc nhập (tối đa 500 ký tự)."));
+                continue;
+            }
+            Boolean serviceActive = jdbc.queryForObject(
+                    "SELECT EXISTS (SELECT 1 FROM \"Service\" WHERE service_id=? AND status='ACTIVE')",
+                    Boolean.class, svcId);
+            if (!Boolean.TRUE.equals(serviceActive)) {
+                rowErrors.add(new RowError(svcId, "SERVICE_INACTIVE_OR_INVALID",
+                        "Dịch vụ không tồn tại hoặc đã ngừng hoạt động."));
+                continue;
+            }
+            Boolean deckValid = deckId != null && Boolean.TRUE.equals(jdbc.queryForObject(
+                    "SELECT EXISTS (SELECT 1 FROM \"Deck\" WHERE deck_id=? AND ship_id=?)",
+                    Boolean.class, deckId, shipId));
+            if (!deckValid) {
+                rowErrors.add(new RowError(svcId, "DECK_NOT_ON_CRUISE_SHIP",
+                        "Boong đề xuất không thuộc tàu của chuyến khởi hành này."));
+                continue;
+            }
+            Boolean alreadySent = jdbc.queryForObject("""
+                    SELECT EXISTS (
+                        SELECT 1 FROM "CruiseServiceLocationRequest" r
+                        JOIN "Deck" d ON d.deck_id = r.deck_id
+                        WHERE r.cruise_id = ? AND r.service_id = ?
+                          AND r.status <> 'RETURNED' AND d.ship_id = ?
+                    )
+                    """, Boolean.class, cruiseId, svcId, shipId);
+            if (Boolean.TRUE.equals(alreadySent)) {
+                rowErrors.add(new RowError(svcId, "SERVICE_LOCATION_ALREADY_SENT",
+                        "Dịch vụ này đã có đề nghị bố trí đang chờ hoặc đã xác nhận."));
+            }
+        }
+
+        if (!rowErrors.isEmpty()) {
+            throw new BusinessException(
+                    HttpStatus.UNPROCESSABLE_ENTITY,
+                    "SERVICE_LOCATION_BATCH_VALIDATION_FAILED",
+                    "Có dòng đề xuất không hợp lệ; chưa có đề xuất nào trong lô được lưu.",
+                    Map.of("rowErrors", List.copyOf(rowErrors)));
+        }
+
+        for (BatchItem item : items) {
+            int changed = jdbc.update("""
+                    INSERT INTO "CruiseServiceLocationRequest" AS r
+                        (cruise_id,service_id,deck_id,requested_by,note,status)
+                    VALUES (?,?,?,?,?,'PENDING')
+                    ON CONFLICT (cruise_id, service_id) DO UPDATE SET
+                        deck_id=excluded.deck_id, requested_by=excluded.requested_by, requested_at=now(),
+                        note=excluded.note, status='PENDING', reviewed_by=NULL, review_note=NULL, revision=r.revision+1
+                    WHERE r.status='RETURNED' OR NOT EXISTS (
+                        SELECT 1 FROM "Deck" d WHERE d.deck_id=r.deck_id AND d.ship_id=?)
+                    """, cruiseId, item.serviceId(), item.deckId(), actor.getUserId(), item.note().strip(), shipId);
+            if (changed == 0) {
+                throw new BusinessException(
+                        HttpStatus.UNPROCESSABLE_ENTITY,
+                        "SERVICE_LOCATION_BATCH_VALIDATION_FAILED",
+                        "Dịch vụ đã có đề nghị bố trí trong lúc xử lý.",
+                        Map.of("rowErrors", List.of(new RowError(
+                                item.serviceId(), "SERVICE_LOCATION_ALREADY_SENT", "Dịch vụ này đã có đề nghị bố trí."))));
+            }
+        }
+
+        return new BatchResult(view(cruise, actor), List.of());
     }
 
     @Transactional

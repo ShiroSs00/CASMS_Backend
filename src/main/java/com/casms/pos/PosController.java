@@ -126,6 +126,20 @@ public class PosController {
     }
 
     @Operation(
+            summary = "Manually relocate a persistent POS terminal to another eligible area on the same ship",
+            description =
+                    "Privileged manual operation with active-cruise impact guard and mandatory audit"
+                        + " entry. Preserves PosTerminalArea history and revokes active sessions.")
+    @PreAuthorize("hasAuthority('POS_MANAGE') and principal.enabled and principal.accountNonLocked")
+    @PostMapping("/pos-terminals/{terminalId}/relocate")
+    public ApiResponse<PosDtos.TerminalRelocationResult> relocate(
+            @PathVariable UUID terminalId,
+            @Valid @RequestBody PosDtos.TerminalRelocateInput input,
+            @AuthenticationPrincipal CasmsPrincipal actor) {
+        return ApiResponse.success(service.relocateTerminal(terminalId, input, actor));
+    }
+
+    @Operation(
             summary = "Open a POS session for an assigned employee, selected area and cruise",
             description =
                     "Authorization is the employee JWT. For a bound POS account, supply its JWT as"

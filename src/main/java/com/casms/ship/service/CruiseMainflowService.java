@@ -71,6 +71,9 @@ public class CruiseMainflowService {
     @Autowired
     private ObjectProvider<CruiseShipAssignmentPolicy> shipAssignmentPolicies;
 
+    @Autowired
+    private ObjectProvider<com.casms.staffing.StaffingWorkflowService> staffingWorkflowServices;
+
     private CruiseShipAssignmentPolicy shipAssignmentPolicy() {
         CruiseShipAssignmentPolicy provided =
                 shipAssignmentPolicies == null ? null : shipAssignmentPolicies.getIfAvailable();
@@ -231,6 +234,12 @@ public class CruiseMainflowService {
             String reason,
             Instant occurredAt) {}
 
+    public record StaffingApprovalSummary(
+            UUID requestId,
+            String status,
+            Long revision,
+            String workflowVersion) {}
+
     public record View(
             UUID cruiseId,
             long revision,
@@ -261,7 +270,73 @@ public class CruiseMainflowService {
             UUID shipId,
             String shipName,
             Instant departureDatetime,
-            List<DecisionEvent> recentEvents) {}
+            List<DecisionEvent> recentEvents,
+            StaffingApprovalSummary staffingApproval) {
+        public View(
+                UUID cruiseId,
+                long revision,
+                String planStatus,
+                Long submittedRevision,
+                String cruiseCode,
+                String submittedByName,
+                UUID submittedBy,
+                Instant submittedAt,
+                UUID reviewedBy,
+                Instant reviewedAt,
+                String reason,
+                JsonNode submittedSnapshot,
+                String fingerprint,
+                String readyStatus,
+                UUID readyBy,
+                Instant readyAt,
+                List<String> planBlockers,
+                List<String> readyBlockers,
+                List<String> allowedActions,
+                Windows windows,
+                List<ProgramIssue> programIssues,
+                List<PortWindowContract.Check> portWindowChecks,
+                boolean cruisePackagePricing,
+                boolean unifiedPackageReview,
+                boolean readyNeedsRefresh,
+                String cruiseName,
+                UUID shipId,
+                String shipName,
+                Instant departureDatetime,
+                List<DecisionEvent> recentEvents) {
+            this(
+                    cruiseId,
+                    revision,
+                    planStatus,
+                    submittedRevision,
+                    cruiseCode,
+                    submittedByName,
+                    submittedBy,
+                    submittedAt,
+                    reviewedBy,
+                    reviewedAt,
+                    reason,
+                    submittedSnapshot,
+                    fingerprint,
+                    readyStatus,
+                    readyBy,
+                    readyAt,
+                    planBlockers,
+                    readyBlockers,
+                    allowedActions,
+                    windows,
+                    programIssues,
+                    portWindowChecks,
+                    cruisePackagePricing,
+                    unifiedPackageReview,
+                    readyNeedsRefresh,
+                    cruiseName,
+                    shipId,
+                    shipName,
+                    departureDatetime,
+                    recentEvents,
+                    null);
+        }
+    }
 
     public record ProgramIssue(
             String code,
@@ -917,7 +992,25 @@ SELECT EXISTS(SELECT 1 FROM "CruisePricingPolicy" p JOIN "Cruise" c USING(cruise
                 shipId,
                 shipName,
                 time(c.get("departure_datetime")),
-                recentEvents(id));
+                recentEvents(id),
+                staffingApprovalSummary(id));
+    }
+
+    private StaffingApprovalSummary staffingApprovalSummary(UUID cruiseId) {
+        List<StaffingApprovalSummary> rows = jdbc.query("""
+                SELECT request_id, status, revision, workflow_version
+                FROM "StaffingRequest"
+                WHERE cruise_id=? AND status NOT IN ('CANCELLED','RETURNED')
+                ORDER BY created_at DESC, request_id DESC
+                LIMIT 1
+                """,
+                (rs, i) -> new StaffingApprovalSummary(
+                        rs.getObject("request_id", UUID.class),
+                        rs.getString("status"),
+                        rs.getLong("revision"),
+                        rs.getString("workflow_version")),
+                cruiseId);
+        return rows.isEmpty() ? null : rows.getFirst();
     }
 
     private List<DecisionEvent> recentEvents(UUID cruiseId) {
@@ -1169,6 +1262,13 @@ SELECT EXISTS(SELECT 1 FROM "CruisePricingPolicy" p JOIN "Cruise" c USING(cruise
                         var policy = pricing.getPricingPolicy(id);
                         if (!"APPROVED".equals(policy.getStatus().name()))
                             pricing.review(id, "approve", new CruisePricingPolicyService.Review(policy.getRevision(), null), actor);
+                    }
+                    // FLOW-08 (OQ-11 Option A): Atomically approve linked StaffingRequest inside the same transaction.
+                    // Any failure rolls back both StaffingRequest and CruisePlanReview.
+                    // Never calls setReady() or openForSale() (APPROVED != SET_READY != OPEN_FOR_SALE).
+                    var staffing = staffingWorkflowServices == null ? null : staffingWorkflowServices.getIfAvailable();
+                    if (staffing != null) {
+                        staffing.approveForPlanReview(id, actor, request.reason());
                     }
                 } else if (unified) {
                     boolean isReject = "REJECT".equals(action);

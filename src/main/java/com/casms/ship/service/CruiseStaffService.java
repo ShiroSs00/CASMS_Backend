@@ -79,7 +79,7 @@ public class CruiseStaffService {
 
     public record StaffCandidate(UUID userId, String username, String fullName, List<String> allowedRoles) {
         public StaffCandidate(UUID userId, String username, List<String> allowedRoles) {
-            this(userId, username, username, allowedRoles);
+            this(userId, username, null, allowedRoles);
         }
     }
 
@@ -107,9 +107,17 @@ public class CruiseStaffService {
                 .stream().collect(java.util.stream.Collectors.toMap(
                         UserRepository.EmployeeNameProjection::getUserId,
                         UserRepository.EmployeeNameProjection::getFullName));
-        return new StaffOptions(roles, candidates.stream().map(candidate -> new StaffCandidate(
-                candidate.userId(), candidate.username(), fullNames.getOrDefault(candidate.userId(), candidate.username()),
-                candidate.allowedRoles())).toList());
+        // OQ-13: Employee.full_name is primary identity; never fabricate real name from username.
+        return new StaffOptions(roles, candidates.stream().map(candidate -> {
+            String realName = fullNames.get(candidate.userId());
+            return new StaffCandidate(
+                    candidate.userId(),
+                    candidate.username(),
+                    realName != null && !realName.isBlank() ? realName : null,
+                    candidate.allowedRoles());
+        }).sorted(Comparator.comparing(
+                (StaffCandidate c) -> c.fullName() == null ? "\uFFFF" : c.fullName(),
+                String.CASE_INSENSITIVE_ORDER).thenComparing(StaffCandidate::username, String.CASE_INSENSITIVE_ORDER)).toList());
     }
 
     private static boolean canReceiveAssignment(User user) {
@@ -399,8 +407,10 @@ public class CruiseStaffService {
     }
 
     private CruiseStaffResponse toResponse(CruiseStaff staff, StaffAssignmentEmailService.Status emailStatus) {
-        return toResponse(staff, emailStatus, userRepository.findEmployeeName(staff.getUser().getUserId())
-                .orElse(staff.getUser().getUsername()));
+        String realName = userRepository.findEmployeeName(staff.getUser().getUserId())
+                .filter(name -> !name.isBlank())
+                .orElse(null);
+        return toResponse(staff, emailStatus, realName);
     }
 
     private CruiseStaffResponse toResponse(CruiseStaff staff, StaffAssignmentEmailService.Status emailStatus,

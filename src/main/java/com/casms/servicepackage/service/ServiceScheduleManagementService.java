@@ -29,6 +29,11 @@ import com.casms.ship.entity.Cruise;
 import com.casms.ship.entity.CruiseStop;
 import org.springframework.http.HttpStatus;
 
+/**
+ * Manages Reservation Slots persisted in {@link ServiceSchedule}.
+ * Per OQ-09 Option B (FLOW-04), Cruise Service Operational Windows are managed separately
+ * by {@link CruiseServiceOperationalWindowService} without requiring physical location or fake slots.
+ */
 @Service
 @RequiredArgsConstructor
 @Transactional

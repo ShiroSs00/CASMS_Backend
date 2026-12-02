@@ -140,6 +140,49 @@ public class PosRepository {
         revokeDevice(id);
     }
 
+    int countActiveOrOpenCruisesUsingTerminal(UUID terminalId) {
+        Integer count = jdbc.queryForObject(
+                """
+                SELECT COUNT(DISTINCT cruise_id) FROM (
+                    SELECT req.cruise_id
+                    FROM "StaffingActiveArea" a
+                    JOIN "StaffingRequest" req ON req.request_id = a.request_id
+                    JOIN "Cruise" c ON c.cruise_id = req.cruise_id
+                    WHERE a.terminal_id = ?
+                      AND req.status NOT IN ('CANCELLED', 'REJECTED')
+                      AND c.status IN ('PUBLISHED', 'IN_PROGRESS')
+                    UNION
+                    SELECT s.cruise_id
+                    FROM "PosSession" s
+                    JOIN "Cruise" c ON c.cruise_id = s.cruise_id
+                    WHERE s.terminal_id = ?
+                      AND s.revoked_at IS NULL
+                      AND s.expires_at > clock_timestamp()
+                      AND c.status IN ('PUBLISHED', 'IN_PROGRESS')
+                ) active_usage
+                """,
+                Integer.class,
+                terminalId,
+                terminalId);
+        return count == null ? 0 : count;
+    }
+
+    void relocateDevice(UUID terminalId, UUID targetAreaId) {
+        jdbc.update(
+                "UPDATE \"PosTerminal\" SET area_object_id=? WHERE terminal_id=?",
+                targetAreaId,
+                terminalId);
+        jdbc.update(
+                """
+                INSERT INTO "PosTerminalArea" (terminal_id, area_object_id, enabled)
+                VALUES (?, ?, true)
+                ON CONFLICT (terminal_id, area_object_id) DO UPDATE SET enabled = true
+                """,
+                terminalId,
+                targetAreaId);
+        revokeDevice(terminalId);
+    }
+
     private void revokeDevice(UUID id) {
         jdbc.update(
                 "UPDATE \"PosSession\" SET revoked_at=now() WHERE terminal_id=? AND revoked_at IS"

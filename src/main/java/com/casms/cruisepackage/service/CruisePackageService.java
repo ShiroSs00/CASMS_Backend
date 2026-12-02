@@ -293,6 +293,107 @@ public class CruisePackageService {
         repository.increment(offer); repository.flush(); return offerView(offer);
     }
 
+    /**
+     * FLOW-01 (OQ-04 Option A, PKG-BR-06): Safe Automatic Binding.
+     * - 0 matching occurrences -> missingBenefitIds (unresolved coverage issue, no binding).
+     * - 1 matching occurrence -> automatically bind (preserving valid existing bindings & duplicate guards).
+     * - >=2 matching occurrences -> BINDING_SELECTION_REQUIRED with candidateOccurrenceIds (never arbitrary pick).
+     */
+    @Transactional
+    public AutoBindResult autoBindBenefits(UUID cruiseId, UUID offerId, AutoBindRequest input) {
+        maker();
+        lockEditableCruise(cruiseId);
+        var offer = offer(cruiseId, offerId, true);
+        revision(offer.getRevision(), input.expectedOfferRevision());
+        if (!"DRAFT".equals(offer.getStatus())) {
+            fail("FARE_OFFER_IMMUTABLE", "Không sửa quyền lợi của gói vé đã phát hành; tạo cấu hình phiên bản mới.");
+        }
+        var benefits = repository.benefits(offer.getTemplateVersionId());
+        var activeBenefitIds = benefits.stream().map(CruisePackageBenefit::getId).collect(Collectors.toSet());
+        var existingBindings = repository.bindings(offerId);
+
+        Set<UUID> boundBenefits = new HashSet<>();
+        Set<UUID> usedOccurrences = new HashSet<>();
+        for (var b : existingBindings) {
+            if (!activeBenefitIds.contains(b.getBenefitId())) continue;
+            boundBenefits.add(b.getBenefitId());
+            if (b.getOnboardActivityId() != null) usedOccurrences.add(b.getOnboardActivityId());
+            if (b.getShoreExcursionId() != null) usedOccurrences.add(b.getShoreExcursionId());
+            if (b.getServiceId() != null) usedOccurrences.add(b.getServiceId());
+        }
+
+        List<UUID> boundBenefitIds = new ArrayList<>();
+        List<UUID> missingBenefitIds = new ArrayList<>();
+        List<AmbiguousBinding> ambiguousBindings = new ArrayList<>();
+
+        for (var benefit : benefits) {
+            if ("NOT_INCLUDED".equals(benefit.getInclusion())) continue;
+            if (boundBenefits.contains(benefit.getId())) continue;
+
+            ResourceType type = resourceType(benefit);
+            List<UUID> candidates = matchingOccurrencesForAutoBind(cruiseId, benefit, type).stream()
+                    .filter(occId -> !usedOccurrences.contains(occId))
+                    .toList();
+
+            if (candidates.isEmpty()) {
+                missingBenefitIds.add(benefit.getId());
+            } else if (candidates.size() == 1) {
+                UUID occurrenceId = candidates.getFirst();
+                var binding = new DepartureCruisePackageBenefit();
+                binding.setId(UUID.randomUUID());
+                binding.setOfferId(offerId);
+                binding.setBenefitId(benefit.getId());
+                binding.setOnboardActivityId(type == ResourceType.ACTIVITY ? occurrenceId : null);
+                binding.setShoreExcursionId(type == ResourceType.EXCURSION ? occurrenceId : null);
+                binding.setServiceId(type == ResourceType.SERVICE ? occurrenceId : null);
+                repository.insert(binding);
+                usedOccurrences.add(occurrenceId);
+                boundBenefits.add(benefit.getId());
+                boundBenefitIds.add(benefit.getId());
+            } else {
+                ambiguousBindings.add(new AmbiguousBinding(
+                        benefit.getId(), type, "BINDING_SELECTION_REQUIRED", List.copyOf(candidates)));
+            }
+        }
+
+        if (!boundBenefitIds.isEmpty()) {
+            offer.setCommercialRevision(offer.getCommercialRevision() + 1);
+            repository.increment(offer);
+            repository.flush();
+        }
+        return new AutoBindResult(
+                offerView(offer),
+                List.copyOf(boundBenefitIds),
+                List.copyOf(missingBenefitIds),
+                List.copyOf(ambiguousBindings));
+    }
+
+    private List<UUID> matchingOccurrencesForAutoBind(UUID cruiseId, CruisePackageBenefit benefit, ResourceType type) {
+        return switch (type) {
+            case SERVICE -> benefit.getServiceId() != null && serviceAvailableOnCruise(cruiseId, benefit.getServiceId())
+                    ? List.of(benefit.getServiceId())
+                    : List.of();
+            case ACTIVITY -> jdbc.queryForList("""
+                    SELECT a.onboard_activity_id
+                    FROM "OnboardActivity" a
+                    WHERE a.cruise_id = ?
+                      AND a.status <> 'CANCELLED'
+                      AND (a.source_activity_id = ? OR a.onboard_activity_id = ?)
+                    ORDER BY a.onboard_activity_id
+                    """, UUID.class, cruiseId, benefit.getOnboardActivityId(), benefit.getOnboardActivityId());
+            case EXCURSION -> jdbc.queryForList("""
+                    SELECT e.shore_excursion_id
+                    FROM "ShoreExcursion" e
+                    JOIN "CruiseStop" s USING (cruise_stop_id)
+                    JOIN "Itinerary" i USING (itinerary_id)
+                    WHERE i.cruise_id = ?
+                      AND e.status <> 'CANCELLED'
+                      AND (e.source_excursion_id = ? OR e.shore_excursion_id = ?)
+                    ORDER BY e.shore_excursion_id
+                    """, UUID.class, cruiseId, benefit.getShoreExcursionId(), benefit.getShoreExcursionId());
+        };
+    }
+
     @Transactional
     public OfferView reviewPrice(UUID cruiseId, UUID offerId, UUID priceId, String action, ReviewPrice input) {
         UUID actor="submit".equals(action)?maker():checker();
