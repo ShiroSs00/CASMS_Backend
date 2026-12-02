@@ -15,6 +15,7 @@ import com.casms.payment.entity.Installment;
 import com.casms.payment.enums.InstallmentStatus;
 import com.casms.payment.enums.InstallmentType;
 import com.casms.payment.repository.InstallmentRepository;
+import com.casms.payment.service.HoldExpiryRefundRecoveryService;
 import com.casms.payment.service.SepayService;
 import com.casms.ship.entity.Cruise;
 
@@ -43,6 +44,7 @@ class PaymentSchedulerTest {
     @Mock private SepayService sepayService;
     @Mock private NotificationRepository notificationRepository;
     @Mock private JdbcTemplate jdbcTemplate;
+    @Mock private HoldExpiryRefundRecoveryService holdExpiryRefundRecoveryService;
 
     @InjectMocks private PaymentScheduler paymentScheduler;
 
@@ -169,6 +171,23 @@ class PaymentSchedulerTest {
                 contains("ĐÃ QUÁ HẠN"));
 
         verify(notificationRepository, times(1)).save(any(Notification.class));
+    }
+
+    @Test
+    @DisplayName("runHoldExpiryRefundRecovery: Delegates durable recovery outside runScan transaction")
+    void runHoldExpiryRefundRecovery_DelegatesToRecoveryService() {
+        var expected =
+                new HoldExpiryRefundRecoveryService.RecoveryBatchResult(
+                        2, 1, 1, 0, 0, 0, List.of());
+        when(holdExpiryRefundRecoveryService.recoverPendingHoldExpiredRefunds())
+                .thenReturn(expected);
+
+        var actual = paymentScheduler.runHoldExpiryRefundRecovery();
+
+        assertEquals(2, actual.candidatesExamined());
+        assertEquals(1, actual.refundRequestsCreated());
+        assertEquals(1, actual.existingValidHandoffs());
+        verify(holdExpiryRefundRecoveryService, times(1)).recoverPendingHoldExpiredRefunds();
     }
 }
 

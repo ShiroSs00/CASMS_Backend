@@ -10,6 +10,7 @@ import com.casms.notification.repository.NotificationRepository;
 import com.casms.payment.entity.Installment;
 import com.casms.payment.enums.InstallmentStatus;
 import com.casms.payment.repository.InstallmentRepository;
+import com.casms.payment.service.HoldExpiryRefundRecoveryService;
 import com.casms.payment.service.SepayService;
 
 import lombok.Builder;
@@ -22,6 +23,8 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.math.BigDecimal;
 import java.time.Duration;
@@ -49,6 +52,7 @@ public class PaymentScheduler {
     private final SepayService sepayService;
     private final NotificationRepository notificationRepository;
     private final JdbcTemplate jdbcTemplate;
+    private final HoldExpiryRefundRecoveryService holdExpiryRefundRecoveryService;
 
     private static final DateTimeFormatter DATE_FORMATTER =
             DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm").withZone(ZoneOffset.UTC);
@@ -76,9 +80,60 @@ public class PaymentScheduler {
                     result.getReleasedHoldsCount(),
                     result.getUpcomingRemindersCount(),
                     result.getOverdueAlertsCount());
+            if (holdExpiryRefundRecoveryService != null
+                    && TransactionSynchronizationManager.isSynchronizationActive()) {
+                TransactionSynchronizationManager.registerSynchronization(
+                        new TransactionSynchronization() {
+                            @Override
+                            public void afterCommit() {
+                                executeHoldExpiryRefundRecovery();
+                            }
+                        });
+            }
         } catch (Exception e) {
             log.error("Error during payment scheduler execution: {}", e.getMessage(), e);
         }
+    }
+
+    /**
+     * Durable periodic recovery scan for committed {@code HOLD_EXPIRED} bookings whose refund
+     * handoff was missed (e.g. crash between cancellation commit and afterCommit, or transient
+     * refund creation failure). Runs strictly outside {@code runScan()}'s transaction so it never
+     * contends with outer row locks.
+     */
+    @Scheduled(
+            fixedDelayString = "${casms.payment.hold-expiry-recovery.fixed-delay-ms:300000}",
+            initialDelayString = "${casms.payment.hold-expiry-recovery.initial-delay-ms:60000}")
+    public void executeHoldExpiryRefundRecovery() {
+        if (holdExpiryRefundRecoveryService == null) {
+            return;
+        }
+        try {
+            HoldExpiryRefundRecoveryService.RecoveryBatchResult result =
+                    runHoldExpiryRefundRecovery();
+            if (result.candidatesExamined() > 0) {
+                log.info(
+                        "Hold-expiry refund recovery completed: examined={}, created={},"
+                            + " existingValid={}, noEligibleBalance={}, retryableFailures={},"
+                            + " reconciliationRequired={}",
+                        result.candidatesExamined(),
+                        result.refundRequestsCreated(),
+                        result.existingValidHandoffs(),
+                        result.noEligibleBalance(),
+                        result.retryableFailures(),
+                        result.reconciliationRequired());
+            }
+        } catch (Exception e) {
+            log.error("Error during hold-expiry refund recovery scan: {}", e.getMessage(), e);
+        }
+    }
+
+    public HoldExpiryRefundRecoveryService.RecoveryBatchResult runHoldExpiryRefundRecovery() {
+        if (holdExpiryRefundRecoveryService == null) {
+            return new HoldExpiryRefundRecoveryService.RecoveryBatchResult(
+                    0, 0, 0, 0, 0, 0, List.of());
+        }
+        return holdExpiryRefundRecoveryService.recoverPendingHoldExpiredRefunds();
     }
 
     /**

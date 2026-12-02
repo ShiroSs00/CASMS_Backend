@@ -356,9 +356,9 @@ public class CruiseWorkHandoffService {
 
     public boolean mayConfigurePrograms(UUID id, CasmsPrincipal actor) {
         if (!asm(actor)) return false;
-        if (asmAssigned(id, actor, true)) return true;
-        // RG-10 (ASM-UX-06): Allow ASM to configure cruise programs on editable DRAFT/REVISION_REQUESTED
-        // cruises when no other ASM holds an active handoff lock.
+        // RG-10 (ASM-UX-06) + R04: Always require editable DRAFT cruise + editable plan review status,
+        // never bypass COMPLETED handoff or downstream StaffingRequest past PENDING_ASM,
+        // and enforce exclusive lock when another ASM holds active work.
         return Boolean.TRUE.equals(jdbc.queryForObject("""
                 SELECT EXISTS(
                     SELECT 1 FROM "Cruise" c
@@ -367,9 +367,28 @@ public class CruiseWorkHandoffService {
                       AND c.status='DRAFT'
                       AND coalesce(p.status, 'DRAFT') IN ('DRAFT', 'WITHDRAWN', 'REVISION_REQUESTED')
                       AND NOT EXISTS (
-                          SELECT 1 FROM "CruiseWorkHandoff" h
-                          WHERE h.cruise_id=c.cruise_id AND h.work_group='ASM'
-                            AND h.assignee_id<>? AND h.status IN ('IN_PROGRESS', 'REQUESTED', 'ASSIGNED')
+                          SELECT 1 FROM "StaffingRequest" sr
+                          WHERE sr.cruise_id=c.cruise_id
+                            AND sr.asm_program_workflow
+                            AND sr.status IN ('PENDING_SHIP_REVIEW','SHIP_REVIEWED','SENT_TO_HR','HR_SUBMITTED',
+                                              'SHIP_CONFIRMED','PLANNER_CONFIRMED','OPS_APPROVED')
+                      )
+                      AND EXISTS (
+                          SELECT 1 FROM (SELECT CAST(? AS uuid) AS uid) a
+                          WHERE EXISTS (
+                              SELECT 1 FROM "CruiseWorkHandoff" h
+                              WHERE h.cruise_id=c.cruise_id AND h.work_group='ASM'
+                                AND h.assignee_id=a.uid AND h.status='IN_PROGRESS'
+                          )
+                          OR NOT EXISTS (
+                              SELECT 1 FROM "CruiseWorkHandoff" h
+                              WHERE h.cruise_id=c.cruise_id AND h.work_group='ASM'
+                                AND (
+                                    h.status='COMPLETED'
+                                    OR (h.assignee_id IS DISTINCT FROM a.uid
+                                        AND h.status IN ('IN_PROGRESS', 'REQUESTED', 'ASSIGNED'))
+                                )
+                          )
                       )
                 )
                 """, Boolean.class, id, actor.getUserId()));

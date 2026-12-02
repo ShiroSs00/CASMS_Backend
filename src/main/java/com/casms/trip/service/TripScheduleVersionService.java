@@ -820,15 +820,22 @@ public class TripScheduleVersionService {
                 long stopArrivalSecond =
                         toTimelineSeconds(
                                 stop.getArrivalDayNumber(), stop.getPlannedArrivalTime(), false);
-                int deadlineDay =
+                long depSecond =
+                        toTimelineSeconds(
+                                stop.getDepartureDayNumber(), stop.getPlannedDepartureTime(), true);
+                int allAboardDay =
                         stop.getAllAboardDayNumber() != null
                                 ? stop.getAllAboardDayNumber()
                                 : stop.getDepartureDayNumber();
-                LocalTime deadlineTime =
+                long allAboardSecond =
                         stop.getAllAboardTime() != null
-                                ? stop.getAllAboardTime()
-                                : stop.getPlannedDepartureTime();
-                long deadlineSecond = toTimelineSeconds(deadlineDay, deadlineTime, true);
+                                ? toTimelineSeconds(allAboardDay, stop.getAllAboardTime(), true)
+                                : Long.MAX_VALUE;
+                boolean useAllAboard = stop.getAllAboardTime() != null && allAboardSecond <= depSecond;
+                int deadlineDay = useAllAboard ? allAboardDay : stop.getDepartureDayNumber();
+                LocalTime deadlineTime =
+                        useAllAboard ? stop.getAllAboardTime() : stop.getPlannedDepartureTime();
+                long deadlineSecond = useAllAboard ? allAboardSecond : depSecond;
 
                 if (excStartSecond < stopArrivalSecond) {
                     throw new BusinessException(
@@ -851,7 +858,7 @@ public class TripScheduleVersionService {
                                     + ").",
                             Map.of("clientKey", entryDto.getClientKey(), "field", "plannedStartTime"));
                 }
-                if (excEndSecond > deadlineSecond) {
+                if (excEndSecond >= deadlineSecond) {
                     throw new BusinessException(
                             HttpStatus.BAD_REQUEST,
                             "SHORE_EXCURSION_OUTSIDE_PORT_WINDOW",
@@ -2603,20 +2610,26 @@ public class TripScheduleVersionService {
                                         .build());
                     }
 
-                    int deadlineDay =
+                    int allAboardDay =
                             stop.getAllAboardDayNumber() != null
                                     ? stop.getAllAboardDayNumber()
                                     : stop.getDepartureDayNumber();
+                    Long depSec = stop.getDepartureDayNumber() != null && stop.getPlannedDepartureTime() != null
+                            ? toTimelineSeconds(stop.getDepartureDayNumber(), stop.getPlannedDepartureTime(), true)
+                            : null;
+                    Long allAboardSec = stop.getAllAboardTime() != null
+                            ? toTimelineSeconds(allAboardDay, stop.getAllAboardTime(), true)
+                            : null;
+                    boolean useAllAboard = allAboardSec != null && (depSec == null || allAboardSec <= depSec);
+                    int deadlineDay = useAllAboard ? allAboardDay : stop.getDepartureDayNumber();
                     LocalTime deadlineTime =
-                            stop.getAllAboardTime() != null
-                                    ? stop.getAllAboardTime()
-                                    : stop.getPlannedDepartureTime();
+                            useAllAboard ? stop.getAllAboardTime() : stop.getPlannedDepartureTime();
 
                     if (entry.getEndDayNumber() > deadlineDay
                             || (entry.getEndDayNumber().equals(deadlineDay)
                                     && deadlineTime != null
                                     && entry.getPlannedEndTime() != null
-                                    && entry.getPlannedEndTime().isAfter(deadlineTime))) {
+                                    && !entry.getPlannedEndTime().isBefore(deadlineTime))) {
                         violations.add(
                                 PlanViolation.builder()
                                         .code("SHORE_AFTER_DEPARTURE")

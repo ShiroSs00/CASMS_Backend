@@ -31,6 +31,7 @@ public class CruisePlanOperationsAccess implements WebMvcConfigurer, HandlerInte
 
     private final JdbcTemplate jdbc;
     private final DepartureSaleTermsService terms;
+    private final CruiseWorkHandoffService handoffs;
 
     public static boolean operationsOnly(Authentication auth) {
         if (auth == null) return false;
@@ -251,6 +252,12 @@ public class CruisePlanOperationsAccess implements WebMvcConfigurer, HandlerInte
                         || pattern.startsWith("/cruise-stops/") && (pattern.equals("/cruise-stops/{cruiseStopId}")
                             || Set.of("reorder","reorder-with-reason","planned-arrival","planned-departure").contains(operation)));
             if (crmWrite) requireCoordinator(cruiseId, actor);
+            if (isApprovedProgramReadRoute(request.getMethod(), pattern)) {
+                if (handoffs.mayReadPrograms(cruiseId, actor)) return true;
+            } else if (isApprovedProgramWriteRoute(request.getMethod(), pattern)) {
+                if (handoffs.mayConfigurePrograms(cruiseId, actor)) return true;
+                throw new AccessDeniedException("Bạn chưa có quyền chỉnh sửa chương trình của chuyến này.");
+            }
             if (actor.hasRole(Role.HR_MANAGER) && pattern.contains("/{cruiseId}/staff")
                     && (Boolean.TRUE.equals(jdbc.queryForObject("""
                        SELECT EXISTS(SELECT 1 FROM "StaffingRequest" WHERE cruise_id=? AND status IN
@@ -288,6 +295,41 @@ public class CruisePlanOperationsAccess implements WebMvcConfigurer, HandlerInte
                             WHERE r.cruise_id=c.cruise_id AND r.status='PENDING')))
                 )
                 """, Boolean.class, cruiseId));
+    }
+
+    private static boolean isApprovedProgramReadRoute(String method, String pattern) {
+        if (!"GET".equals(method)) return false;
+        return pattern.equals("/cruise-plans/{cruiseId}/program-options")
+                || pattern.equals("/cruise-plans/{cruiseId}/activities")
+                || pattern.equals("/cruise-plans/{cruiseId}/excursions")
+                || pattern.equals("/cruise-plans/{cruiseId}/excursions/{id}")
+                || pattern.equals("/cruise-plans/{cruiseId}/serving-windows")
+                || pattern.equals("/cruise-plans/{cruiseId}/packages")
+                || pattern.equals("/cruise-plans/{cruiseId}/packages/{id}/components");
+    }
+
+    private static boolean isApprovedProgramWriteRoute(String method, String pattern) {
+        if ("GET".equals(method)) {
+            return pattern.equals("/cruise-plans/{cruiseId}/activities/{id}/time-repair");
+        }
+        return ("POST".equals(method) && (pattern.equals("/cruise-plans/{cruiseId}/activities")
+                    || pattern.equals("/cruise-plans/{cruiseId}/activities/from-catalog")
+                    || pattern.equals("/cruise-plans/{cruiseId}/excursions")
+                    || pattern.equals("/cruise-plans/{cruiseId}/serving-windows")
+                    || pattern.equals("/cruise-plans/{cruiseId}/packages")
+                    || pattern.equals("/cruise-plans/{cruiseId}/packages/{id}/{kind:services|activities|excursions}")))
+                || ("PUT".equals(method) && (pattern.equals("/cruise-plans/{cruiseId}/activities/{id}")
+                    || pattern.equals("/cruise-plans/{cruiseId}/activities/{id}/area")
+                    || pattern.equals("/cruise-plans/{cruiseId}/activities/{id}/responsible-user")
+                    || pattern.equals("/cruise-plans/{cruiseId}/activities/{id}/time-repair")
+                    || pattern.equals("/cruise-plans/{cruiseId}/excursions/{id}")
+                    || pattern.equals("/cruise-plans/{cruiseId}/serving-windows/{id}")
+                    || pattern.equals("/cruise-plans/{cruiseId}/serving-windows/{id}/responsible-user")
+                    || pattern.equals("/cruise-plans/{cruiseId}/packages/{id}")))
+                || ("PATCH".equals(method) && pattern.equals("/cruise-plans/{cruiseId}/excursions/{id}/commercial"))
+                || ("DELETE".equals(method) && (pattern.equals("/cruise-plans/{cruiseId}/activities/{id}")
+                    || pattern.equals("/cruise-plans/{cruiseId}/excursions/{id}")
+                    || pattern.equals("/cruise-plans/{cruiseId}/serving-windows/{id}")));
     }
 
     private static boolean isOnboardOperationalRoute(String method, String pattern) {

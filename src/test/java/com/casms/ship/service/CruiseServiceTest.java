@@ -607,7 +607,7 @@ class CruiseServiceTest {
 
         UUID unauthorizedActor = UUID.randomUUID();
         doThrow(new BusinessException(HttpStatus.FORBIDDEN, "ACCESS_DENIED", "Forbidden"))
-                .when(policy).requireActor(unauthorizedActor);
+                .when(policy).requireActor(unauthorizedActor, "CHANGE");
         var changeRequest = new CruiseChangeImpactRequest();
         changeRequest.setNewShipId(UUID.randomUUID());
         BusinessException applyError = assertThrows(

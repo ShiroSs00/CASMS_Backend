@@ -935,6 +935,10 @@ public class CruiseService {
                         .findByIdForUpdate(cruiseId)
                         .orElseThrow(() -> new ResourceNotFoundException("Cruise", cruiseId));
 
+        if (shipAssignmentPolicy != null) {
+            actorId = shipAssignmentPolicy.requireActor(actorId, "ASSIGN");
+        }
+
         if (cruise.getStatus() != CruiseStatus.DRAFT
                 && cruise.getStatus() != CruiseStatus.PUBLISHED) {
             throw new BusinessException(
@@ -1015,6 +1019,10 @@ public class CruiseService {
                 cruiseRepository
                         .findByIdForUpdate(cruiseId)
                         .orElseThrow(() -> new ResourceNotFoundException("Cruise", cruiseId));
+
+        if (shipAssignmentPolicy != null) {
+            actorId = shipAssignmentPolicy.requireActor(actorId, "CHANGE");
+        }
 
         if (cruise.getStatus() != CruiseStatus.DRAFT
                 && cruise.getStatus() != CruiseStatus.PUBLISHED) {
@@ -1121,9 +1129,17 @@ public class CruiseService {
                         .findByIdForUpdate(cruiseId)
                         .orElseThrow(() -> new ResourceNotFoundException("Cruise", cruiseId));
 
+        if (shipAssignmentPolicy != null) {
+            actorId = shipAssignmentPolicy.requireActor(actorId, "UNASSIGN");
+        }
+
         if (cruise.getStatus() != CruiseStatus.DRAFT) {
             throw new BusinessException(
                     "CRUISE_NOT_DRAFT", "Cannot unassign ship unless cruise is in DRAFT status");
+        }
+
+        if (cruise.getShip() == null) {
+            return mapToResponse(cruise);
         }
 
         if (bookingRepository.existsByCruiseCruiseId(cruiseId)) {
@@ -1297,7 +1313,16 @@ public class CruiseService {
             }
         }
 
-        boolean canProceed = blockers.isEmpty();
+        var safety = shipAssignmentPolicy != null
+                ? shipAssignmentPolicy.assess(cruiseId, newShipId, currentShip == null ? "ASSIGN" : "CHANGE")
+                : null;
+        if (safety != null && !safety.canProceed()) {
+            for (String b : safety.blockers()) {
+                if (!blockers.contains(b)) blockers.add(b);
+            }
+        }
+
+        boolean canProceed = blockers.isEmpty() && (safety == null || safety.canProceed());
 
         return ShipChangeImpactResponse.builder()
                 .cruiseId(cruiseId)
@@ -1310,6 +1335,7 @@ public class CruiseService {
                 .blockers(blockers)
                 .warnings(warnings)
                 .canProceed(canProceed)
+                .shipAssignmentSafety(safety)
                 .build();
     }
 
@@ -4380,8 +4406,9 @@ public class CruiseService {
 
         UUID currentShipId = cruise.getShip() == null ? null : cruise.getShip().getShipId();
         boolean shipChangeRequested = request.getNewShipId() != null && !request.getNewShipId().equals(currentShipId);
+        String shipOperation = currentShipId == null ? "ASSIGN" : "CHANGE";
         if (shipChangeRequested && shipAssignmentPolicy != null) {
-            shipAssignmentPolicy.requireActor(actorId);
+            actorId = shipAssignmentPolicy.requireActor(actorId, shipOperation);
         }
 
         UUID effectiveShipId = request.getNewShipId() != null ? request.getNewShipId() : currentShipId;
@@ -4426,44 +4453,11 @@ public class CruiseService {
                 && (cruise.getShip() == null
                         || !cruise.getShip().getShipId().equals(request.getNewShipId()))) {
             if (shipAssignmentPolicy != null) {
-                shipAssignmentPolicy.requireActor(actorId);
-                shipAssignmentPolicy.requireSafeDownstream(cruiseId, request.getNewShipId(), "CHANGE");
+                actorId = shipAssignmentPolicy.requireActor(actorId, shipOperation);
+                shipAssignmentPolicy.requireSafeDownstream(cruiseId, request.getNewShipId(), shipOperation);
             }
             Ship newShip = lockedShip;
             cruise.setShip(newShip);
-
-            // Xử lý CabinAssignments có cabin thuộc tàu cũ: đóng assignment để bảo đảm không để
-            // cabin/booking trỏ tàu cũ
-            List<CabinAssignment> activeAssignments =
-                    cabinAssignmentRepository.findActiveAssignmentsByCruiseId(cruiseId);
-            Instant now = Instant.now();
-            for (CabinAssignment ca : activeAssignments) {
-                if (ca.getCabin() != null
-                        && ca.getCabin().getDeck() != null
-                        && ca.getCabin().getDeck().getShip() != null
-                        && !newShip.getShipId()
-                                .equals(ca.getCabin().getDeck().getShip().getShipId())) {
-                    ca.setValidTo(now);
-                    ca.setChangeReason(
-                            "Đổi tàu chuyến khởi hành sang "
-                                    + newShip.getShipName()
-                                    + "; cần tái phân bổ cabin trên tàu mới");
-                    cabinAssignmentRepository.save(ca);
-                }
-            }
-
-            // Xử lý OnboardActivities có deck thuộc tàu cũ
-            List<OnboardActivity> activities =
-                    onboardActivityRepository.findByCruise_CruiseId(cruiseId);
-            for (OnboardActivity act : activities) {
-                if (act.getDeck() != null
-                        && act.getDeck().getShip() != null
-                        && !act.getDeck().getShip().getShipId().equals(newShip.getShipId())) {
-                    act.setDeck(null);
-                    act.setCabin(null);
-                    onboardActivityRepository.save(act);
-                }
-            }
         }
 
         // 3. Thay đổi cảng

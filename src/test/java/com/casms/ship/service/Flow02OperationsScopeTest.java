@@ -21,7 +21,7 @@ class Flow02OperationsScopeTest {
         var actor=mock(CasmsPrincipal.class);when(actor.hasRole(Role.ADMIN)).thenReturn(false);
         var authorities=List.of(new SimpleGrantedAuthority("ROLE_OPERATIONS_MANAGER"));
         SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(actor,null,authorities));
-        return new CruisePlanOperationsAccess(jdbc,mock(DepartureSaleTermsService.class));
+        return new CruisePlanOperationsAccess(jdbc,mock(DepartureSaleTermsService.class),mock(CruiseWorkHandoffService.class));
     }
     private MockHttpServletRequest request(String path,UUID id) {
         var request=new MockHttpServletRequest("POST",path.replace("{cruiseId}",id.toString()));

@@ -1,5 +1,6 @@
 package com.casms.payment.service;
 
+import com.casms.booking.repository.BookingRepository;
 import com.casms.common.exception.BusinessException;
 import com.casms.common.exception.ResourceNotFoundException;
 import com.casms.identity.entity.User;
@@ -16,6 +17,7 @@ import com.casms.payment.repository.*;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
@@ -38,6 +40,46 @@ public class RefundService {
     private final InvoiceRepository invoiceRepository;
     private final UserRepository userRepository;
     private final InvoiceService invoiceService;
+    @Autowired(required = false)
+    private BookingRepository bookingRepository;
+
+    private static final int MAX_REFERENCE_LENGTH = 255;
+
+    /**
+     * Acquires aggregate locks in the approved C02/R01/R02 order:
+     * Booking (if booking-backed) -> Original Payment -> Refund.
+     * Resolves immutable scope without holding a Refund lock first to avoid lock-order inversion.
+     */
+    private Refund lockRefundAggregate(UUID refundId) {
+        Optional<RefundRepository.RefundLockScope> scopeOpt =
+                refundRepository.findLockScope(refundId);
+        if (scopeOpt.isPresent()) {
+            RefundRepository.RefundLockScope scope = scopeOpt.get();
+            if (scope.getBookingId() != null && bookingRepository != null) {
+                bookingRepository.findByIdForUpdate(scope.getBookingId());
+            }
+            if (scope.getOriginalPaymentId() != null) {
+                paymentRepository.findByIdForUpdate(scope.getOriginalPaymentId());
+            }
+            Refund locked =
+                    refundRepository
+                            .findByIdForUpdate(refundId)
+                            .orElseThrow(() -> new ResourceNotFoundException("Refund", refundId));
+            if (scope.getOriginalPaymentId() != null
+                    && (locked.getOriginalPayment() == null
+                            || !scope.getOriginalPaymentId()
+                                    .equals(locked.getOriginalPayment().getPaymentId()))) {
+                throw new BusinessException(
+                        HttpStatus.CONFLICT,
+                        "REFUND_PAYMENT_ASSOCIATION_CHANGED",
+                        "Liên kết giao dịch thanh toán gốc của hồ sơ hoàn tiền không còn nhất quán.");
+            }
+            return locked;
+        }
+        return refundRepository
+                .findByIdForUpdate(refundId)
+                .orElseThrow(() -> new ResourceNotFoundException("Refund", refundId));
+    }
 
     @Transactional
     public RefundResponse createRefund(RefundCreateRequest request) {
@@ -58,6 +100,13 @@ public class RefundService {
                     HttpStatus.BAD_REQUEST,
                     "INVALID_REQUESTED_AMOUNT",
                     "Requested refund amount must be strictly greater than 0");
+        }
+
+        // Approved C02/R01/R02 lock order: Booking (if booking-backed) -> Payment -> Refund/InvoiceLines.
+        if (bookingRepository != null && request.getOriginalPaymentId() != null) {
+            paymentRepository
+                    .findBookingIdByPaymentId(request.getOriginalPaymentId())
+                    .ifPresent(bookingRepository::findByIdForUpdate);
         }
 
         Payment payment =
@@ -323,10 +372,7 @@ public class RefundService {
                     "Approved amount must be strictly greater than 0");
         }
 
-        Refund refund =
-                refundRepository
-                        .findByIdForUpdate(refundId)
-                        .orElseThrow(() -> new ResourceNotFoundException("Refund", refundId));
+        Refund refund = lockRefundAggregate(refundId);
 
         validateRefundMoneyPrecision(
                 request.getApprovedAmount(), refund.getCurrency(), "INVALID_APPROVED_AMOUNT");
@@ -374,19 +420,30 @@ public class RefundService {
 
     @Transactional
     public RefundResponse completeRefund(UUID refundId, RefundCompleteRequest request) {
-        Refund refund =
-                refundRepository
-                        .findByIdForUpdate(refundId)
-                        .orElseThrow(() -> new ResourceNotFoundException("Refund", refundId));
-
-        String reference = request.getProcessorOrReceiptReference();
+        String reference = request != null ? request.getProcessorOrReceiptReference() : null;
         if (reference == null || reference.isBlank()) {
             throw new BusinessException(HttpStatus.BAD_REQUEST, "REFUND_REFERENCE_REQUIRED",
                     "Cần mã biên lai hoặc mã giao dịch hoàn tiền.");
         }
         reference = reference.trim();
+        if (reference.length() > MAX_REFERENCE_LENGTH) {
+            throw new BusinessException(
+                    HttpStatus.BAD_REQUEST,
+                    "REFUND_REFERENCE_TOO_LONG",
+                    "Mã biên lai hoặc giao dịch hoàn tiền không được vượt quá "
+                            + MAX_REFERENCE_LENGTH
+                            + " ký tự.");
+        }
+
+        // Approved C02/R01/R02 lock order: Booking (if booking-backed) -> Payment -> Refund -> Invoice.
+        Refund refund = lockRefundAggregate(refundId);
+
         if (refund.getStatus() == RefundStatus.Completed) {
-            if (!reference.equals(refund.getProcessorOrReceiptReference())) {
+            String persistedRef =
+                    refund.getProcessorOrReceiptReference() != null
+                            ? refund.getProcessorOrReceiptReference().trim()
+                            : null;
+            if (!reference.equals(persistedRef)) {
                 throw new BusinessException(HttpStatus.CONFLICT, "REFUND_COMPLETION_CONFLICT",
                         "Yêu cầu hoàn tiền đã hoàn tất với mã giao dịch khác.");
             }
@@ -406,25 +463,41 @@ public class RefundService {
                     "Yêu cầu hoàn tiền thiếu bằng chứng phê duyệt hợp lệ nên chưa thể hoàn tất.");
         }
 
-        // E02-07 (E02-T18): Prevent duplicate payout receipt recording across refunds of the same payment.
+        // R02-BE-02 & R02-BE-05: Under Booking -> Payment -> Refund locks, recheck monetary
+        // reservation (excluding self so this Approved refund is not subtracted twice) and
+        // reject duplicate payout references across Completed refunds of the same original Payment.
         if (refund.getOriginalPayment() != null && refund.getOriginalPayment().getPaymentId() != null) {
+            Payment originalPayment = refund.getOriginalPayment();
+            List<Refund> siblingRefunds =
+                    refundRepository.findByOriginalPayment_PaymentIdOrderByRequestedAtDesc(
+                            originalPayment.getPaymentId());
             String finalRef = reference;
             boolean duplicateRef =
-                    refundRepository
-                            .findByOriginalPayment_PaymentIdOrderByRequestedAtDesc(
-                                    refund.getOriginalPayment().getPaymentId())
-                            .stream()
+                    siblingRefunds.stream()
                             .anyMatch(
                                     other ->
                                             other.getStatus() == RefundStatus.Completed
                                                     && !refundId.equals(other.getRefundId())
+                                                    && other.getProcessorOrReceiptReference() != null
                                                     && finalRef.equals(
-                                                            other.getProcessorOrReceiptReference()));
+                                                            other.getProcessorOrReceiptReference()
+                                                                    .trim()));
             if (duplicateRef) {
                 throw new BusinessException(
                         HttpStatus.CONFLICT,
                         "REFUND_DUPLICATE_REFERENCE",
-                        "Mã biên lai hoặc giao dịch hoàn tiền này đã được ghi nhận cho khoản hoàn khác của cùng giao dịch thanh toán.");
+                        "Mã chứng từ này đã được ghi nhận cho một khoản hoàn khác của cùng giao dịch thanh toán. Vui lòng kiểm tra lại chứng từ trước khi tiếp tục.");
+            }
+            List<Refund> otherRefunds =
+                    siblingRefunds.stream()
+                            .filter(other -> !refundId.equals(other.getRefundId()))
+                            .toList();
+            BigDecimal availableForSelf = RefundBalance.remaining(originalPayment, otherRefunds);
+            if (refund.getApprovedAmount().compareTo(availableForSelf) > 0) {
+                throw new BusinessException(
+                        HttpStatus.CONFLICT,
+                        "REFUND_EXCEEDS_PAYMENT",
+                        "Số tiền duyệt hoàn vượt quá hạn mức còn lại có thể hoàn của giao dịch thanh toán gốc.");
             }
         }
 
@@ -495,10 +568,7 @@ public class RefundService {
                     "Lý do từ chối hoàn tiền là bắt buộc.");
         }
         String normalizedReason = reason.strip();
-        Refund refund =
-                refundRepository
-                        .findByIdForUpdate(refundId)
-                        .orElseThrow(() -> new ResourceNotFoundException("Refund", refundId));
+        Refund refund = lockRefundAggregate(refundId);
 
         if (refund.getStatus() == RefundStatus.Rejected
                 && actorId.equals(refund.getRejectedByUserId())
