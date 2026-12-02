@@ -9,3 +9,7 @@ See the [reviewed flow](../CRUISE-PREPARATION-REVIEW-FLOWS.md) for authorization
 Với yêu cầu staffing chờ ASM, COMPLETE kiểm tra chương trình trước khi chuyển việc cho quản lý tàu. Lỗi dữ liệu hoặc revision giữ nguyên trạng thái của cả hai yêu cầu. Khóa chuyến và cập nhật cả hai trong cùng giao dịch.
 
 [Xem luồng đầy đủ](../SHIP-STAFFING-HANDOFF.md).
+
+## Thành phần bắt buộc từ gói du thuyền
+
+Khi ASM chọn COMPLETE, kiểm tra thêm dịch vụ, hoạt động và tour bắt buộc từ các gói đang áp dụng. Nếu thiếu, trả 422 ITINERARY_PROGRAMS_INCOMPLETE và rollback cả trạng thái lẫn lịch sử. [Luồng kiểm tra và bổ sung chương trình](../ASM-PACKAGE-PROGRAM-FLOWS.md#hoàn-tất-asm)

@@ -30,6 +30,7 @@ Thumbs.db
 
 # Local documentation is ignored by default.
 /docs/*
+!/docs/ASM_PACKAGE_PROGRAM_FE_HANDOVER.md
 !/docs/reports/
 /docs/reports/*
 !/docs/reports/CASMS_BA_*.md
@@ -45,6 +46,14 @@ Thumbs.db
 !/docs/ship-redesign/
 !/docs/sequence-diagrams/
 /docs/sequence-diagrams/*
+!/docs/sequence-diagrams/ASM-PACKAGE-PROGRAM-FLOWS.md
+!/docs/sequence-diagrams/cruisepackage/
+/docs/sequence-diagrams/cruisepackage/*
+!/docs/sequence-diagrams/cruisepackage/get-cruise-cruiseid-cruise-package-offers-program-check.md
+!/docs/sequence-diagrams/cruisepackage/post-cruise-cruiseid-cruise-package-offers-program-update.md
+!/docs/sequence-diagrams/cruisepackage/post-cruise-cruiseid-cruise-package-offers-offerid-benefit-bindings.md
+!/docs/sequence-diagrams/cruisepackage/post-cruise-cruiseid-cruise-package-offers.md
+!/docs/sequence-diagrams/cruisepackage/post-cruise-cruiseid-cruise-package-offers-offerid-upgrade-version.md
 !/docs/sequence-diagrams/notification/
 /docs/sequence-diagrams/notification/*
 !/docs/sequence-diagrams/notification/get-notification-stream.md

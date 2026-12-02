@@ -1,6 +1,8 @@
 package com.casms.ship.service;
 
 import com.casms.common.exception.BusinessException;
+import com.casms.cruisepackage.dto.CruisePackageContracts.ResourceType;
+import com.casms.cruisepackage.service.CruisePackageProgramPresence;
 import com.casms.identity.enums.Role;
 import com.casms.security.principal.CasmsPrincipal;
 import org.junit.jupiter.api.Test;
@@ -17,7 +19,8 @@ import static org.mockito.Mockito.*;
 class CruiseWorkHandoffServiceTest {
     private final JdbcTemplate jdbc = mock(JdbcTemplate.class);
     private final ItineraryProgramPolicy policy = mock(ItineraryProgramPolicy.class);
-    private final CruiseWorkHandoffService service = new CruiseWorkHandoffService(jdbc, policy);
+    private final CruisePackageProgramPresence packagePrograms = mock(CruisePackageProgramPresence.class);
+    private final CruiseWorkHandoffService service = new CruiseWorkHandoffService(jdbc, policy, packagePrograms);
     private final UUID cruise = UUID.randomUUID();
     private final UUID user = UUID.randomUUID();
 
@@ -45,6 +48,22 @@ class CruiseWorkHandoffServiceTest {
                 CruiseWorkHandoffService.Group.ASM, CruiseWorkHandoffService.Action.COMPLETE, 1L, "Review", asm));
 
         assertEquals("ITINERARY_PROGRAMS_INCOMPLETE", error.getCode());
+        verify(jdbc, never()).update(contains("WITH promoted AS"), eq(cruise), eq(user));
+    }
+
+    @Test
+    void mandatoryPackageActivityBlocksAsmCompletion() {
+        var asm = linkedAsm();
+        when(packagePrograms.missing(cruise, true)).thenReturn(List.of(
+                new CruisePackageProgramPresence.MissingBenefit(ResourceType.ACTIVITY,
+                        UUID.randomUUID(), "Bingo", true, UUID.randomUUID(), 0, "VIP", UUID.randomUUID())));
+
+        var error = assertThrows(BusinessException.class, () -> service.respond(cruise,
+                CruiseWorkHandoffService.Group.ASM, CruiseWorkHandoffService.Action.COMPLETE, 1L, "Review", asm));
+
+        assertEquals("ITINERARY_PROGRAMS_INCOMPLETE", error.getCode());
+        var issues = (List<?>) error.getDetails().get("issues");
+        assertEquals("PACKAGE_PROGRAM_COMPONENT_MISSING", ((ItineraryProgramPolicy.Issue) issues.getFirst()).code());
         verify(jdbc, never()).update(contains("WITH promoted AS"), eq(cruise), eq(user));
     }
 

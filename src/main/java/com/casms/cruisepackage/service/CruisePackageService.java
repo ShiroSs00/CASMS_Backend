@@ -1,5 +1,7 @@
 package com.casms.cruisepackage.service;
 
+import com.casms.activity.controller.ActivityController.ActivityScheduleRequest;
+import com.casms.activity.service.ActivityService;
 import com.casms.common.exception.BusinessException;
 import com.casms.cruisepackage.dto.CruisePackageContracts.*;
 import com.casms.cruisepackage.dto.CruisePackagePurchaseSelection;
@@ -7,13 +9,18 @@ import com.casms.cruisepackage.entity.*;
 import com.casms.cruisepackage.repository.CruisePackageRepository;
 import com.casms.identity.enums.Role;
 import com.casms.security.principal.CasmsPrincipal;
+import com.casms.servicepackage.service.ServiceScheduleManagementService;
 import com.casms.ship.enums.CabinType;
 import com.casms.ship.service.CruiseMainflowService;
 import com.casms.ship.service.CruiseService;
+import com.casms.ship.service.CruiseServiceLocationService;
+import com.casms.ship.service.CruiseWorkHandoffService;
+import com.casms.ship.service.ItineraryProgramPolicy;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -31,6 +38,12 @@ public class CruisePackageService {
     private final CruisePackageBenefitUsagePolicy benefitUsage;
     private final CruisePackageCabinMappingService cabinMappings;
     private final ObjectProvider<CruiseService> cruiseServices;
+    private final ActivityService activities;
+    private final CruiseServiceLocationService serviceLocations;
+    private final CruiseWorkHandoffService handoffs;
+    private final ServiceScheduleManagementService schedules;
+    private final ItineraryProgramPolicy programPolicy;
+    private final CruisePackageProgramPresence programPresence;
 
     public List<CruisePackageTemplate> templates() { requireRead(); return repository.templates(); }
     public List<VersionView> versions(UUID templateId) {
@@ -41,6 +54,174 @@ public class CruisePackageService {
         requireRead(); cruise(cruiseId);
         return repository.offers(cruiseId).stream().map(this::offerView).toList();
     }
+
+    @Transactional(readOnly = true)
+    public ProgramCheck programCheck(UUID cruiseId) {
+        maker();
+        Map<String, Object> departure = cruise(cruiseId);
+        if (!handoffs.mayReadPrograms(cruiseId, currentPrincipal())) {
+            throw new AccessDeniedException("Bạn chưa có quyền xem chương trình của chuyến này.");
+        }
+        boolean canUpdate = context(cruiseId).canConfigure()
+                && handoffs.mayConfigurePrograms(cruiseId, currentPrincipal());
+        return new ProgramCheck(((Number) departure.get("revision")).longValue(), canUpdate,
+                programItems(cruiseId));
+    }
+
+    @Transactional
+    public ProgramCheck programUpdate(UUID cruiseId, ProgramUpdate input) {
+        maker();
+        lockEditableCruise(cruiseId);
+        if (!handoffs.mayConfigurePrograms(cruiseId, currentPrincipal())) {
+            throw new AccessDeniedException("Bạn chưa có quyền chỉnh sửa chương trình của chuyến này.");
+        }
+        var current = programCheck(cruiseId);
+        revision(current.cruiseRevision(), input.expectedCruiseRevision());
+        if (!current.canUpdate()) {
+            throw programConflict("FARE_PROGRAM_NOT_EDITABLE", "Chương trình chuyến chưa thể cập nhật.");
+        }
+
+        Map<ProgramResource, ProgramItem> items = new HashMap<>();
+        for (var item : current.items()) {
+            items.put(new ProgramResource(item.resourceType(), item.resourceId()), item);
+        }
+        Set<ProgramResource> selected = new HashSet<>();
+        for (var change : input.items()) {
+            var resource = new ProgramResource(change.resourceType(), change.resourceId());
+            var item = items.get(resource);
+            if (item == null || !selected.add(resource) || !matchesTargets(item, change.targets())) {
+                throw programItemError(HttpStatus.CONFLICT, "FARE_PROGRAM_STALE",
+                        "Quyền lợi hoặc phiên bản gói đã thay đổi. Kiểm tra lại chương trình.",
+                        resource, item == null ? null : item.resourceName(), "targets", Map.of());
+            }
+            validateProgramChange(item, change);
+        }
+        for (var change : input.items()) {
+            var resource = new ProgramResource(change.resourceType(), change.resourceId());
+            applyProgramChange(cruiseId, resource, items.get(resource).resourceName(), change);
+        }
+        repository.flush();
+        jdbc.update("UPDATE \"Cruise\" SET revision=revision+1 WHERE cruise_id=?", cruiseId);
+        return programCheck(cruiseId);
+    }
+
+    private boolean matchesTargets(ProgramItem item, List<ProgramTargetRevision> requested) {
+        var expected = item.targets().stream()
+                .map(target -> new ProgramTargetRevision(target.offerId(), target.offerRevision(), target.benefitId()))
+                .collect(Collectors.toSet());
+        return requested.size() == expected.size() && new HashSet<>(requested).equals(expected);
+    }
+
+    private void validateProgramChange(ProgramItem item, ProgramUpdateItem change) {
+        if (item.resourceType() == ResourceType.ACTIVITY) {
+            requireProgramField(change.activitySchedule() != null, item, "activitySchedule",
+                    "Nhập lịch tổ chức hoạt động.");
+            requireProgramField(change.serviceDeckId() == null && change.serviceLocationNote() == null
+                    && change.serviceSchedule() == null, item, "activitySchedule", "Chỉ nhập thông tin tổ chức hoạt động.");
+            return;
+        }
+        if (!currentPrincipal().hasAuthority("CRUISE_READ")) {
+            throw new AccessDeniedException("Bạn chưa có quyền đề nghị bố trí dịch vụ của chuyến này.");
+        }
+        requireProgramField(change.activitySchedule() == null, item, "activitySchedule", "Chỉ nhập thông tin phục vụ dịch vụ.");
+        requireProgramField(change.serviceDeckId() != null, item, "serviceDeckId", "Chọn boong phục vụ.");
+        requireProgramField(change.serviceLocationNote() != null && !change.serviceLocationNote().isBlank(),
+                item, "serviceLocationNote", "Nhập lý do đề nghị bố trí dịch vụ.");
+        requireProgramField(item.requiresSchedule() == (change.serviceSchedule() != null), item, "serviceSchedule",
+                item.requiresSchedule() ? "Nhập lịch phục vụ dịch vụ." : "Dịch vụ này không yêu cầu lịch phục vụ.");
+    }
+
+    private void requireProgramField(boolean valid, ProgramItem item, String field, String message) {
+        if (!valid) {
+            throw programItemError(HttpStatus.UNPROCESSABLE_ENTITY, "FARE_PROGRAM_ACTION_INVALID", message,
+                    new ProgramResource(item.resourceType(), item.resourceId()), item.resourceName(), field, Map.of());
+        }
+    }
+
+    private void applyProgramChange(UUID cruiseId, ProgramResource resource, String name, ProgramUpdateItem change) {
+        boolean service = resource.type() == ResourceType.SERVICE;
+        String field = service ? "serviceDeckId" : "activitySchedule";
+        try {
+            UUID occurrenceId = change.resourceId();
+            if (service) {
+                serviceLocations.propose(cruiseId, change.resourceId(), change.serviceDeckId(),
+                        change.serviceLocationNote().strip(), currentPrincipal());
+                if (change.serviceSchedule() != null) {
+                    field = "serviceSchedule";
+                    var window = change.serviceSchedule();
+                    schedules.create(change.resourceId(), cruiseId, null, window.supplierId(), window.startsAt(),
+                            window.endsAt(), window.location(), window.capacity(), window.requiredStaffCount(), true);
+                }
+            } else {
+                occurrenceId = createProgramActivity(cruiseId, change.resourceId(), change.activitySchedule());
+            }
+            repository.flush();
+            field = "targets";
+            for (var target : change.targets()) {
+                var packageOffer = offer(cruiseId, target.offerId(), true);
+                if ("DRAFT".equals(packageOffer.getStatus()) && !hasProgramBinding(target, occurrenceId)) {
+                    bindBenefitOccurrence(cruiseId, packageOffer, target.benefitId(), occurrenceId, service);
+                }
+            }
+        } catch (BusinessException error) {
+            throw programItemError(error.getStatus(), error.getCode(), error.getMessage(), resource, name, field, error.getDetails());
+        } catch (IllegalArgumentException | IllegalStateException error) {
+            throw programItemError(HttpStatus.UNPROCESSABLE_ENTITY, "FARE_PROGRAM_ACTION_INVALID",
+                    error.getMessage(), resource, name, field, Map.of());
+        }
+    }
+
+    private boolean hasProgramBinding(ProgramTargetRevision target, UUID occurrenceId) {
+        return repository.bindings(target.offerId()).stream().anyMatch(binding -> binding.getBenefitId().equals(target.benefitId())
+                && (occurrenceId.equals(binding.getOnboardActivityId()) || occurrenceId.equals(binding.getServiceId())));
+    }
+
+    private BusinessException programItemError(HttpStatus status, String code, String message,
+            ProgramResource resource, String name, String field, Map<String, Object> extra) {
+        Map<String, Object> details = new LinkedHashMap<>();
+        if (extra != null) details.putAll(extra);
+        details.put("resourceType", resource.type());
+        details.put("resourceId", resource.id());
+        if (name != null) details.put("resourceName", name);
+        details.put("field", field);
+        return new BusinessException(status, code, message, details);
+    }
+
+    private UUID createProgramActivity(UUID cruiseId, UUID resourceId, ProgramActivitySchedule schedule) {
+        UUID deckId = schedule.deckId();
+        if (schedule.areaId() != null) {
+            UUID areaDeckId = programPolicy.prepareActivityArea(schedule.areaId(), cruiseId);
+            if (deckId != null && !deckId.equals(areaDeckId)) {
+                throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "ACTIVITY_AREA_DECK_MISMATCH",
+                        "Khu vực hoạt động phải thuộc boong đã chọn.");
+            }
+            deckId = areaDeckId;
+        }
+        var activity = activities.scheduleCatalog(cruiseId, new ActivityScheduleRequest(resourceId,
+                schedule.startTime(), schedule.endTime(), schedule.location(), deckId, schedule.cabinId(),
+                schedule.capacity(), schedule.meetingPoint(), schedule.requiredStaffCount()));
+        activity.setAreaObjectId(schedule.areaId());
+        return activity.getOnboardActivityId();
+    }
+
+    private BusinessException programConflict(String code, String message) {
+        return new BusinessException(HttpStatus.CONFLICT, code, message);
+    }
+
+    private record ProgramResource(ResourceType type, UUID id) {}
+
+    private List<ProgramItem> programItems(UUID cruiseId) {
+        return programPresence.missing(cruiseId, false).stream().collect(Collectors.groupingBy(
+                row -> new ProgramResource(row.resourceType(), row.resourceId()), LinkedHashMap::new, Collectors.toList()))
+                .values().stream().map(rows -> {
+                    var first = rows.getFirst();
+                    var targets = rows.stream().map(row -> new ProgramTarget(row.offerId(), row.offerRevision(),
+                            row.benefitId(), row.offerName())).toList();
+                    return new ProgramItem(first.resourceType(), first.resourceId(), first.resourceName(),
+                            first.requiresSchedule(), targets);
+                }).toList();
+    }
+
     public CruisePackageContext context(UUID cruiseId) {
         requireRead();
         var cruiseData=cruise(cruiseId);
@@ -210,10 +391,16 @@ public class CruisePackageService {
     public OfferView createOffer(UUID cruiseId, OfferInput input) {
         UUID actor=maker(); lockEditableCruise(cruiseId);
         var version=offerVersion(input); UUID shipId=currentShip(cruiseId);
+        requireShoreTours(cruiseId, version);
         var offer=new DepartureCruisePackage(); offer.setId(UUID.randomUUID()); offer.setCruiseId(cruiseId);
         offer.setShipId(shipId); offer.setCreatedAt(Instant.now()); offer.setCreatedBy(actor);
         offer.setStatus("DRAFT");
-        applyOffer(offer,input,version); repository.insert(offer); repository.flush(); return offerView(offer);
+        applyOffer(offer,input,version);
+        repository.insert(offer);
+        repository.flush();
+        bindExistingProgram(cruiseId, offer);
+        repository.flush();
+        return offerView(offer);
     }
 
     @Transactional
@@ -226,11 +413,52 @@ public class CruisePackageService {
         var version=offerVersion(input.offer());
         var old=require(CruisePackageTemplateVersion.class,offer.getTemplateVersionId(),false);
         if(!old.getTemplateId().equals(version.getTemplateId())) fail("FARE_TEMPLATE_MISMATCH","Chỉ nâng phiên bản trong cùng mẫu gói vé.");
+        requireShoreTours(cruiseId, version);
         offer.setShipId(currentShip(cruiseId)); applyOffer(offer,input.offer(),version);
         offer.setStatus("DRAFT"); offer.setPublishedAt(null); offer.setPublishedBy(null);
         offer.setSaleEnabled(false);
         offer.setCommercialRevision(offer.getCommercialRevision()+1);
+        bindExistingProgram(cruiseId, offer);
         repository.flush(); return offerView(offer);
+    }
+
+    private void requireShoreTours(UUID cruiseId, CruisePackageTemplateVersion version) {
+        var tours = programPresence.missingShoreTours(cruiseId, version.getId());
+        if (!tours.isEmpty()) {
+            String names = tours.stream().map(CruisePackageProgramPresence.ShoreTour::name).collect(Collectors.joining(", "));
+            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "FARE_PACKAGE_SHORE_TOURS_MISSING",
+                    "Không thể áp dụng gói " + version.getName() + " vì chuyến chưa có tour " + names
+                            + ". Vui lòng lựa chọn gói khác hoặc điều chỉnh thông tin gói du thuyền.",
+                    Map.of("templateVersionId", version.getId(), "packageName", version.getName(), "missingTours", tours));
+        }
+    }
+
+    private void bindExistingProgram(UUID cruiseId, DepartureCruisePackage offer) {
+        Set<UUID> alreadyBound = repository.bindings(offer.getId()).stream()
+                .map(DepartureCruisePackageBenefit::getBenefitId).collect(Collectors.toSet());
+        for (var benefit : repository.benefits(offer.getTemplateVersionId())) {
+            if ("NOT_INCLUDED".equals(benefit.getInclusion()) || alreadyBound.contains(benefit.getId())) continue;
+            UUID resource = resourceId(benefit);
+            ResourceType type = resourceType(benefit);
+            List<UUID> occurrences = switch (type) {
+                case ACTIVITY -> jdbc.queryForList("""
+                        SELECT onboard_activity_id FROM "OnboardActivity"
+                        WHERE cruise_id=? AND source_activity_id=? AND NOT catalog_entry AND status<>'CANCELLED'
+                        ORDER BY onboard_activity_id LIMIT 2 FOR SHARE
+                        """, UUID.class, cruiseId, resource);
+                case EXCURSION -> jdbc.queryForList("""
+                        SELECT e.shore_excursion_id FROM "ShoreExcursion" e
+                        JOIN "CruiseStop" s USING (cruise_stop_id) JOIN "Itinerary" i USING (itinerary_id)
+                        WHERE i.cruise_id=? AND e.source_excursion_id=?
+                          AND e.status<>'CANCELLED' AND s.status NOT IN ('OMITTED','SUBSTITUTED')
+                        ORDER BY e.shore_excursion_id LIMIT 2 FOR SHARE OF e,s
+                        """, UUID.class, cruiseId, resource);
+                case SERVICE -> programPresence.serviceAttached(cruiseId, resource) ? List.of(resource) : List.of();
+            };
+            if (occurrences.size() == 1) {
+                bindBenefitOccurrence(cruiseId, offer, benefit.getId(), occurrences.getFirst(), type == ResourceType.SERVICE);
+            }
+        }
     }
 
     @Transactional
@@ -268,29 +496,39 @@ public class CruisePackageService {
     public OfferView bindBenefit(UUID cruiseId, UUID offerId, BindBenefit input) {
         maker(); lockEditableCruise(cruiseId); var offer=offer(cruiseId,offerId,true);
         revision(offer.getRevision(),input.expectedOfferRevision());
+        bindBenefitOccurrence(cruiseId, offer, input.benefitId(), input.occurrenceId(), false);
+        repository.flush(); return offerView(offer);
+    }
+
+    private void bindBenefitOccurrence(UUID cruiseId, DepartureCruisePackage offer, UUID benefitId, UUID occurrenceId,
+            boolean stagedService) {
+        UUID offerId = offer.getId();
         if(!"DRAFT".equals(offer.getStatus())) fail("FARE_OFFER_IMMUTABLE","Không sửa quyền lợi của gói vé đã phát hành; tạo cấu hình phiên bản mới.");
-        var benefit=require(CruisePackageBenefit.class,input.benefitId(),false);
+        var benefit=require(CruisePackageBenefit.class,benefitId,false);
         if(!benefit.getTemplateVersionId().equals(offer.getTemplateVersionId())) fail("FARE_BENEFIT_VERSION_MISMATCH","Quyền lợi không thuộc phiên bản mẫu của gói vé.");
-        ResourceType type=resourceType(benefit); reference(type,input.occurrenceId());
-        requireOccurrence(type,input.occurrenceId(),cruiseId);
-        if(type==ResourceType.SERVICE&&!benefit.getServiceId().equals(input.occurrenceId()))
+        ResourceType type=resourceType(benefit); reference(type,occurrenceId);
+        requireOccurrence(type,occurrenceId,cruiseId);
+        if (type == ResourceType.EXCURSION && !matchingShoreOccurrence(cruiseId, benefit.getShoreExcursionId(), occurrenceId)) {
+            fail("FARE_SHORE_TOUR_MISMATCH", "Lần phục vụ tour trên bờ phải thuộc đúng mẫu tour của quyền lợi và điểm dừng của chuyến.");
+        }
+        if(type==ResourceType.SERVICE&&!benefit.getServiceId().equals(occurrenceId))
             fail("FARE_SERVICE_MISMATCH","Phải giữ đúng dịch vụ trong định nghĩa quyền lợi.");
-        if(type==ResourceType.SERVICE&&!serviceAvailableOnCruise(cruiseId,input.occurrenceId()))
+        if(type==ResourceType.SERVICE&&!stagedService&&!serviceAvailableOnCruise(cruiseId,occurrenceId))
             fail("SERVICE_NOT_AVAILABLE_ON_SHIP","Dịch vụ chưa khả dụng trên tàu hoặc còn chờ xác nhận bố trí.");
         var activeBenefitIds=repository.benefits(offer.getTemplateVersionId()).stream().map(CruisePackageBenefit::getId).collect(Collectors.toSet());
         if(repository.bindings(offerId).stream().anyMatch(b->activeBenefitIds.contains(b.getBenefitId())&&!b.getBenefitId().equals(benefit.getId())
-                &&(input.occurrenceId().equals(b.getOnboardActivityId())||input.occurrenceId().equals(b.getShoreExcursionId())||input.occurrenceId().equals(b.getServiceId()))))
+                &&(occurrenceId.equals(b.getOnboardActivityId())||occurrenceId.equals(b.getShoreExcursionId())||occurrenceId.equals(b.getServiceId()))))
             fail("FARE_BINDING_RESOURCE_DUPLICATE","Lần phục vụ đã thuộc một quyền lợi khác của phiên bản này; không cấp quyền lợi trùng.");
         boolean duplicate=repository.bindings(offerId).stream().anyMatch(b -> b.getBenefitId().equals(benefit.getId())
-                &&(input.occurrenceId().equals(b.getOnboardActivityId())||input.occurrenceId().equals(b.getShoreExcursionId())||input.occurrenceId().equals(b.getServiceId())));
+                &&(occurrenceId.equals(b.getOnboardActivityId())||occurrenceId.equals(b.getShoreExcursionId())||occurrenceId.equals(b.getServiceId())));
         if(duplicate) fail("FARE_BINDING_DUPLICATE","Lần phục vụ đã được liên kết với quyền lợi này.");
         var binding=new DepartureCruisePackageBenefit(); binding.setId(UUID.randomUUID()); binding.setOfferId(offerId); binding.setBenefitId(benefit.getId());
-        binding.setOnboardActivityId(type==ResourceType.ACTIVITY?input.occurrenceId():null);
-        binding.setShoreExcursionId(type==ResourceType.EXCURSION?input.occurrenceId():null);
-        binding.setServiceId(type==ResourceType.SERVICE?input.occurrenceId():null);
+        binding.setOnboardActivityId(type==ResourceType.ACTIVITY?occurrenceId:null);
+        binding.setShoreExcursionId(type==ResourceType.EXCURSION?occurrenceId:null);
+        binding.setServiceId(type==ResourceType.SERVICE?occurrenceId:null);
         repository.insert(binding);
         offer.setCommercialRevision(offer.getCommercialRevision()+1);
-        repository.increment(offer); repository.flush(); return offerView(offer);
+        repository.increment(offer);
     }
 
     @Transactional
@@ -608,16 +846,20 @@ public class CruisePackageService {
     private VersionView versionView(CruisePackageTemplateVersion version) {
         var benefits=repository.benefits(version.getId()); Map<UUID,String> names=new LinkedHashMap<>();
         for(var benefit:benefits) {
-            String sql=switch(resourceType(benefit)) {
-                case ACTIVITY -> "SELECT activity_name FROM \"OnboardActivity\" WHERE onboard_activity_id=?";
-                case EXCURSION -> "SELECT excursion_name FROM \"ShoreExcursion\" WHERE shore_excursion_id=?";
-                case SERVICE -> "SELECT service_name FROM \"Service\" WHERE service_id=?";
-            };
-            names.put(benefit.getId(),jdbc.queryForObject(sql,String.class,resourceId(benefit)));
+            names.put(benefit.getId(), resourceName(resourceType(benefit), resourceId(benefit)));
         }
         String shipName = version.getSourceShipId()==null ? null : jdbc.queryForObject(
                 "SELECT ship_name FROM \"Ship\" WHERE ship_id=?", String.class, version.getSourceShipId());
         return new VersionView(version,benefits,Map.copyOf(names),cabinMappings.categories(version.getId()),shipName);
+    }
+
+    private String resourceName(ResourceType type, UUID id) {
+        String sql = switch (type) {
+            case ACTIVITY -> "SELECT activity_name FROM \"OnboardActivity\" WHERE onboard_activity_id=?";
+            case EXCURSION -> "SELECT excursion_name FROM \"ShoreExcursion\" WHERE shore_excursion_id=?";
+            case SERVICE -> "SELECT service_name FROM \"Service\" WHERE service_id=?";
+        };
+        return jdbc.queryForObject(sql, String.class, id);
     }
     private CruisePackageTemplateVersion offerVersion(OfferInput input) {
         var version=require(CruisePackageTemplateVersion.class,input.templateVersionId(),false);
@@ -722,6 +964,15 @@ public class CruisePackageService {
     }
     private void requireOccurrence(ResourceType type,UUID id,UUID cruiseId) {
         if(!sameCruise(type,id,cruiseId)) fail("FARE_BENEFIT_CRUISE_MISMATCH","Lần phục vụ phải thuộc đúng chuyến khởi hành; không liên kết theo tên.");
+    }
+
+    private boolean matchingShoreOccurrence(UUID cruiseId, UUID shoreDefinitionId, UUID occurrenceId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS(SELECT 1 FROM "ShoreExcursion" e
+                    JOIN "CruiseStop" s USING (cruise_stop_id) JOIN "Itinerary" i USING (itinerary_id)
+                    WHERE i.cruise_id=? AND e.source_excursion_id=? AND e.shore_excursion_id=?
+                      AND e.status<>'CANCELLED' AND s.status NOT IN ('OMITTED','SUBSTITUTED'))
+                """, Boolean.class, cruiseId, shoreDefinitionId, occurrenceId));
     }
     private boolean serviceAvailableOnCruise(UUID cruiseId, UUID serviceId) {
         return Boolean.TRUE.equals(jdbc.queryForObject("""
