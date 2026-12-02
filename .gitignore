@@ -30,6 +30,7 @@ Thumbs.db
 
 # Local documentation is ignored by default.
 /docs/*
+!/docs/ASM_PACKAGE_PROGRAM_FE_HANDOVER.md
 !/docs/reports/
 /docs/reports/*
 !/docs/reports/CASMS_BA_*.md
@@ -45,6 +46,14 @@ Thumbs.db
 !/docs/ship-redesign/
 !/docs/sequence-diagrams/
 /docs/sequence-diagrams/*
+!/docs/sequence-diagrams/ASM-PACKAGE-PROGRAM-FLOWS.md
+!/docs/sequence-diagrams/cruisepackage/
+/docs/sequence-diagrams/cruisepackage/*
+!/docs/sequence-diagrams/cruisepackage/get-cruise-cruiseid-cruise-package-offers-program-check.md
+!/docs/sequence-diagrams/cruisepackage/post-cruise-cruiseid-cruise-package-offers-program-update.md
+!/docs/sequence-diagrams/cruisepackage/post-cruise-cruiseid-cruise-package-offers-offerid-benefit-bindings.md
+!/docs/sequence-diagrams/cruisepackage/post-cruise-cruiseid-cruise-package-offers.md
+!/docs/sequence-diagrams/cruisepackage/post-cruise-cruiseid-cruise-package-offers-offerid-upgrade-version.md
 !/docs/sequence-diagrams/notification/
 /docs/sequence-diagrams/notification/*
 !/docs/sequence-diagrams/notification/get-notification-stream.md
@@ -153,3 +162,6 @@ Thumbs.db
 !/docs/sequence-diagrams/ship/put-cruises-cruiseid-preparation-operating-budget.md
 !/docs/sequence-diagrams/ship/get-cruise-plans.md
 !/docs/sequence-diagrams/ship/post-cruise-plans-cruiseid-action-submit-withdraw.md
+!/docs/sequence-diagrams/cruisepackage/post-cruise-cruiseid-cruise-package-offers-offerid-auto-bind.md
+!/docs/sequence-diagrams/ship/get-cruise-plans-cruiseid-package-coverage.md
+!/docs/sequence-diagrams/ship/post-cruise-plans-cruiseid-package-coverage-supplement.md

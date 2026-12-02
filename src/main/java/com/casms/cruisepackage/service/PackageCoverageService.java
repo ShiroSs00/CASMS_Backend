@@ -259,12 +259,7 @@ public class PackageCoverageService {
                                 : "Dịch vụ không ở trạng thái hoạt động (ACTIVE)."));
                 continue;
             }
-            int inserted = jdbc.update("""
-                    INSERT INTO "CruisePlannedService"(cruise_id, service_id, created_by)
-                    VALUES (?, ?, ?)
-                    ON CONFLICT (cruise_id, service_id) DO NOTHING
-                    """, cruiseId, serviceId, actor.getUserId());
-            if (inserted > 0) {
+            if (insertPlannedService(cruiseId, serviceId, actor.getUserId())) {
                 addedServiceIds.add(serviceId);
             } else {
                 skippedServiceIds.add(serviceId);
@@ -272,14 +267,7 @@ public class PackageCoverageService {
         }
 
         if (!addedServiceIds.isEmpty()) {
-            jdbc.update("""
-                    INSERT INTO "CruisePlannedServiceRevision"(cruise_id, revision, changed_by)
-                    VALUES (?, 1, ?)
-                    ON CONFLICT (cruise_id) DO UPDATE SET
-                        revision = "CruisePlannedServiceRevision".revision + 1,
-                        changed_by = excluded.changed_by,
-                        changed_at = now()
-                    """, cruiseId, actor.getUserId());
+            bumpPlannedServiceRevision(cruiseId, actor.getUserId());
         }
 
         return new SupplementResult(
@@ -287,6 +275,38 @@ public class PackageCoverageService {
                 List.copyOf(addedServiceIds),
                 List.copyOf(skippedServiceIds),
                 List.copyOf(rowErrors));
+    }
+
+    @Transactional
+    void registerProgramSupplements(UUID cruiseId, List<UUID> serviceIds, UUID actorId) {
+        boolean changed = false;
+        for (var serviceId : serviceIds) {
+            if (insertPlannedService(cruiseId, serviceId, actorId)) {
+                changed = true;
+            }
+        }
+        if (changed) {
+            bumpPlannedServiceRevision(cruiseId, actorId);
+        }
+    }
+
+    private boolean insertPlannedService(UUID cruiseId, UUID serviceId, UUID actorId) {
+        return jdbc.update("""
+                INSERT INTO "CruisePlannedService"(cruise_id, service_id, created_by)
+                VALUES (?, ?, ?)
+                ON CONFLICT (cruise_id, service_id) DO NOTHING
+                """, cruiseId, serviceId, actorId) > 0;
+    }
+
+    private void bumpPlannedServiceRevision(UUID cruiseId, UUID actorId) {
+        jdbc.update("""
+                INSERT INTO "CruisePlannedServiceRevision"(cruise_id, revision, changed_by)
+                VALUES (?, 1, ?)
+                ON CONFLICT (cruise_id) DO UPDATE SET
+                    revision = "CruisePlannedServiceRevision".revision + 1,
+                    changed_by = excluded.changed_by,
+                    changed_at = now()
+                """, cruiseId, actorId);
     }
 
     /** Gate G02 helper: returns blocking issues for any MISSING or INVALID required service (scheduled or walk-in). */

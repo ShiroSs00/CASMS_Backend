@@ -17,3 +17,7 @@ sequenceDiagram
 ```
 
 [Xem luồng bàn giao đầy đủ](../SHIP-STAFFING-HANDOFF.md).
+
+## Thành phần bắt buộc từ gói du thuyền
+
+Program context tính thêm vấn đề thành phần bắt buộc thuộc gói chưa được bố trí trên chuyến. Endpoint chỉ đọc. [Luồng kiểm tra và bổ sung chương trình](../ASM-PACKAGE-PROGRAM-FLOWS.md#hoàn-tất-asm)

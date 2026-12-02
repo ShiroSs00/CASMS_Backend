@@ -54,6 +54,25 @@ public final class CruisePackageContracts {
             List<UUID> candidateOccurrenceIds) {}
     public record AutoBindResult(OfferView offer, List<UUID> boundBenefitIds, List<UUID> missingBenefitIds,
             List<AmbiguousBinding> ambiguousBindings) {}
+    public record ProgramTarget(UUID offerId, long offerRevision, UUID benefitId, String offerName) {}
+    public record ProgramTargetRevision(@NotNull UUID offerId, @NotNull @PositiveOrZero Long offerRevision,
+            @NotNull UUID benefitId) {}
+    public record ProgramItem(ResourceType resourceType, UUID resourceId, String resourceName,
+            boolean requiresSchedule, List<ProgramTarget> targets) {}
+    public record ProgramCheck(long cruiseRevision, boolean canUpdate, List<ProgramItem> items) {}
+    public record ProgramActivitySchedule(@NotNull Instant startTime, @NotNull Instant endTime,
+            @NotBlank @Size(max=250) String location, UUID deckId, UUID cabinId, @Positive Integer capacity,
+            @Size(max=255) String meetingPoint, @Positive Integer requiredStaffCount, UUID areaId) {}
+    public record ProgramServiceSchedule(@NotNull Instant startsAt, @NotNull Instant endsAt,
+            @NotBlank @Size(max=250) String location, @NotNull @Positive Integer capacity,
+            @Positive Integer requiredStaffCount, UUID supplierId) {}
+    public record ProgramUpdateItem(@NotNull ResourceType resourceType, @NotNull UUID resourceId,
+            @NotEmpty @Size(max=200) List<@NotNull @Valid ProgramTargetRevision> targets,
+            @Valid ProgramActivitySchedule activitySchedule,
+            @Valid ProgramServiceSchedule serviceSchedule, UUID serviceDeckId,
+            @Size(max=500) String serviceLocationNote) {}
+    public record ProgramUpdate(@NotNull @PositiveOrZero Long expectedCruiseRevision,
+            @NotEmpty @Size(max=200) List<@NotNull @Valid ProgramUpdateItem> items) {}
     public record CreatePrice(@NotNull @PositiveOrZero Long expectedOfferRevision,
             @NotNull @DecimalMin("0") @Digits(integer=15,fraction=4) BigDecimal amount) {}
     public record ReviewPrice(@NotNull @PositiveOrZero Long expectedRevision, @Size(max=4000) String reason) {}

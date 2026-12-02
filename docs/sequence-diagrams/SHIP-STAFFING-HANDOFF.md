@@ -92,3 +92,7 @@ Khi bị trả lại, đọc revision mới và thực hiện tiếp từ phần
 2. ASM dùng PUT /cruise-work/{cruiseId}/ASM với ACCEPT và phiên bản công việc. Bổ sung ca phục vụ, hoạt động trên tàu và tour bờ trong nhóm API /cruise-plans/{cruiseId}. Gửi COMPLETE kèm phiên bản hiện hành và nội dung hoàn tất để tự bàn giao.
 3. Quản lý tàu dùng GET /cruises/staffing-requests/inbox và mở review-details. Gửi PUT area-pos với terminalId và expectedRevision hoặc PUT service-placements với areaId, terminalId và expectedRevision. Dùng revision trả về từ lần thay đổi gần nhất khi xác nhận SHIP_CHECKED.
 4. Sau khi kiểm tra độ phủ POS theo khu vực và dịch vụ, hệ thống ghi SENT_TO_HR và thông báo cá nhân cho quản lý chuyến. Điều kiện bố trí dịch vụ được kiểm tra lại trong các bước duyệt nhân sự.
+
+## Thành phần bắt buộc của gói trong kiểm tra ASM
+
+API program context trả danh sách vấn đề về các thành phần bắt buộc chưa có trên chuyến. Action COMPLETE kiểm tra lại ở phía máy chủ khi giữ khóa chuyến và rollback nếu còn vấn đề. Khi tạo yêu cầu nhân sự, bước kiểm tra lại ASM đã hoàn tất sử dụng cùng dữ liệu. [Xem luồng gói và chương trình](ASM-PACKAGE-PROGRAM-FLOWS.md#hoàn-tất-asm)

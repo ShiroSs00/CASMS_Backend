@@ -2,6 +2,7 @@ package com.casms.ship.service;
 
 import com.casms.common.exception.BusinessException;
 import com.casms.cruisepackage.service.PackageCoverageService;
+import com.casms.cruisepackage.service.CruisePackageProgramPresence;
 import com.casms.identity.enums.Role;
 import com.casms.notification.service.NotificationService;
 import com.casms.security.principal.CasmsPrincipal;
@@ -24,6 +25,7 @@ import java.util.UUID;
 public class CruiseWorkHandoffService {
     private final JdbcTemplate jdbc;
     private final ItineraryProgramPolicy programPolicy;
+    private final CruisePackageProgramPresence packagePrograms;
     @Autowired(required = false)
     private NotificationService notificationService;
     @Autowired(required = false)
@@ -322,6 +324,14 @@ public class CruiseWorkHandoffService {
         if (packageCoverage != null) {
             issues.addAll(packageCoverage.missingIssues(cruiseId));
         }
+        packagePrograms.missing(cruiseId, true).stream()
+                .map(row -> new ItineraryProgramPolicy.Issue("PACKAGE_PROGRAM_COMPONENT_MISSING",
+                        row.resourceType().name(), row.resourceId(), "Bổ sung thành phần thuộc gói: " + row.resourceName()))
+                .distinct().forEach(issues::add);
+        packagePrograms.missingRequiredShoreTours(cruiseId).stream()
+                .map(tour -> new ItineraryProgramPolicy.Issue("PACKAGE_SHORE_TOUR_MISSING", "EXCURSION",
+                        tour.id(), "Điều chỉnh gói du thuyền có tour trên bờ không còn trong chuyến: " + tour.name()))
+                .forEach(issues::add);
         issues.addAll(jdbc.query("""
                 SELECT DISTINCT s.service_id,s.service_name
                 FROM "DepartureFarePackage" o

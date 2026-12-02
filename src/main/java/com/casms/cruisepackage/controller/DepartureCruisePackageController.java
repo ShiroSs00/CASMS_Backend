@@ -20,6 +20,16 @@ public class DepartureCruisePackageController {
     public ApiResponse<CruisePackageCatalog> available(@PathVariable UUID cruiseId) { return ApiResponse.success(service.available(cruiseId)); }
     @GetMapping("/context") public ApiResponse<CruisePackageContext> context(@PathVariable UUID cruiseId) { return ApiResponse.success(service.context(cruiseId)); }
     @GetMapping("/cabin-options") public ApiResponse<List<String>> cabinOptions(@PathVariable UUID cruiseId) { return ApiResponse.success(service.cabinOptions(cruiseId)); }
+    @GetMapping("/program-check")
+    @PreAuthorize("hasRole('ACTIVITY_SERVICE_MANAGER') and hasAuthority('TOUR_PACKAGE_MANAGE')")
+    public ApiResponse<ProgramCheck> programCheck(@PathVariable UUID cruiseId) {
+        return ApiResponse.success(service.programCheck(cruiseId));
+    }
+    @PostMapping("/program-update")
+    @PreAuthorize("hasRole('ACTIVITY_SERVICE_MANAGER') and hasAuthority('TOUR_PACKAGE_MANAGE')")
+    public ApiResponse<ProgramCheck> programUpdate(@PathVariable UUID cruiseId, @RequestBody @Valid ProgramUpdate input) {
+        return ApiResponse.success(service.programUpdate(cruiseId, input));
+    }
     @PostMapping @PreAuthorize("hasRole('ACTIVITY_SERVICE_MANAGER') and hasAuthority('TOUR_PACKAGE_MANAGE')")
     public ApiResponse<OfferView> create(@PathVariable UUID cruiseId,@RequestBody @Valid OfferInput input) { return ApiResponse.success(service.createOffer(cruiseId,input)); }
     @PostMapping("/{offerId}/upgrade-version") @PreAuthorize("hasRole('ACTIVITY_SERVICE_MANAGER') and hasAuthority('TOUR_PACKAGE_MANAGE')")
