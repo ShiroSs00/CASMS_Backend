@@ -266,6 +266,13 @@ public class GlobalExceptionHandler {
                     .body(ApiResponse.error("Nhân viên đã được phân công vào chuyến này.",
                             "DUPLICATE_STAFF_ASSIGNMENT"));
         }
+        if ("uq_refund_completed_payment_reference".equalsIgnoreCase(constraint)
+                || rootMsg.contains("uq_refund_completed_payment_reference")) {
+            return ResponseEntity.status(HttpStatus.CONFLICT)
+                    .body(ApiResponse.error(
+                            "Mã chứng từ này đã được ghi nhận cho một khoản hoàn khác của cùng giao dịch thanh toán. Vui lòng kiểm tra lại chứng từ trước khi tiếp tục.",
+                            "REFUND_DUPLICATE_REFERENCE"));
+        }
         if (rootMsg.contains("ship_staff_schedule_conflict")) {
             return ResponseEntity.status(HttpStatus.CONFLICT)
                     .body(ApiResponse.error("Nhân viên bị trùng lịch chuyến.",

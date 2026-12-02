@@ -121,6 +121,7 @@ import com.casms.cruisepackage.service.CruisePackageService;
 import com.casms.notification.service.NotificationService;
 import com.casms.payment.dto.request.RefundCreateRequest;
 import com.casms.payment.service.BookingPaymentBalanceHelper;
+import com.casms.payment.service.HoldExpiryRefundRecoveryService;
 import com.casms.payment.service.RefundService;
 import org.springframework.beans.factory.annotation.Autowired;
 import com.casms.ship.service.DepartureSaleTermsService;
@@ -165,6 +166,8 @@ public class BookingService {
     private final NotificationService notificationService;
     @Autowired(required = false)
     private RefundService refundService;
+    @Autowired(required = false)
+    private HoldExpiryRefundRecoveryService holdExpiryRefundRecoveryService;
 
     private final CruiseMainflowService mainflow;
     private final JdbcTemplate jdbcTemplate;
@@ -458,66 +461,30 @@ public class BookingService {
     }
 
     /**
-     * B01-DEC-EXPIRED-PAID (Option A) & E02: Create idempotent Refund.Requested records for
-     * verified settled booking payments on an expired Draft booking. Never auto-approves or
-     * auto-disburses; dispatched after booking cancellation commits in an isolated REQUIRES_NEW
-     * transaction so booking cancellation & inventory release remain durable even if refund handoff
-     * fails transiently.
+     * B01-DEC-EXPIRED-PAID (Option A) & R01: Immediate best-effort post-commit trigger delegating
+     * to {@link HoldExpiryRefundRecoveryService}, which is the single source of truth for
+     * hold-expired refund eligibility, balance calculation, locking, and idempotency. If this
+     * callback fails or the JVM crashes after booking cancellation commits, the periodic durable
+     * recovery scan in {@code PaymentScheduler} recovers the same persisted booking.
      */
     private void createHoldExpiredRefunds(Booking booking) {
-        if (refundService == null || booking == null || booking.getBookingId() == null) {
+        if (holdExpiryRefundRecoveryService == null
+                || booking == null
+                || booking.getBookingId() == null) {
             return;
         }
         UUID bookingId = booking.getBookingId();
-        String bookingCurrency = booking.getCurrency();
-        List<Payment> eligiblePayments =
-                paymentRepository.findForBooking(bookingId).stream()
-                        .filter(p -> p != null
-                                && p.getStatus() == PaymentStatus.Confirmed
-                                && p.getOnboardAccount() == null
-                                && p.getOperationType() == PaymentOperationType.Collect
-                                && p.getConfirmedAt() != null
-                                && p.getConfirmedAmount() != null
-                                && p.getConfirmedAmount().signum() > 0
-                                && BookingPaymentBalanceHelper.belongsToBooking(p, bookingId)
-                                && BookingPaymentBalanceHelper.hasSettlementEvidence(p)
-                                && BookingPaymentBalanceHelper.matchesCurrency(p.getCurrency(), bookingCurrency))
-                        .toList();
-        List<RefundCreateRequest> pendingRefunds = new ArrayList<>();
-        for (Payment payment : eligiblePayments) {
-            String idemKey = "HOLD_EXPIRED:" + bookingId + ":" + payment.getPaymentId();
-            if (refundService.existsByIdempotencyKey(idemKey)) {
-                continue;
-            }
-            BigDecimal remaining = refundService.remainingRefundableAmount(payment);
-            if (remaining == null || remaining.signum() <= 0) {
-                continue;
-            }
-            RefundCreateRequest refundReq = new RefundCreateRequest();
-            refundReq.setOriginalPaymentId(payment.getPaymentId());
-            refundReq.setRequestedAmount(remaining);
-            refundReq.setCurrency(payment.getCurrency());
-            refundReq.setRefundReason(
-                    "Đặt chỗ hết hạn giữ chỗ trước khi hoàn tất điều kiện xác nhận (HOLD_EXPIRED) — chuyển bộ phận tài chính xem xét hoàn tiền.");
-            refundReq.setIdempotencyKey(idemKey);
-            pendingRefunds.add(refundReq);
-        }
-        if (pendingRefunds.isEmpty()) {
-            return;
-        }
         Runnable dispatch = () -> {
-            for (RefundCreateRequest refundReq : pendingRefunds) {
-                try {
-                    refundService.createRefundIsolated(refundReq);
-                } catch (Exception ex) {
-                    log.error(
-                            "Hold-expiry refund handoff failed for booking {} payment {} (key={}); booking cancellation and cabin release preserved: {}",
-                            bookingId,
-                            refundReq.getOriginalPaymentId(),
-                            refundReq.getIdempotencyKey(),
-                            ex.getMessage(),
-                            ex);
-                }
+            try {
+                holdExpiryRefundRecoveryService.recoverForBooking(bookingId);
+            } catch (Exception ex) {
+                log.error(
+                        "Immediate hold-expiry refund handoff failed for booking {}; booking"
+                            + " cancellation and cabin release preserved for durable scheduler"
+                            + " recovery: {}",
+                        bookingId,
+                        ex.getMessage(),
+                        ex);
             }
         };
         if (TransactionSynchronizationManager.isSynchronizationActive()) {

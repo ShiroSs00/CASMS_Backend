@@ -58,6 +58,32 @@ public interface BookingRepository
                 + " b.holdExpiresAt <= :cutoffTime")
     List<Booking> findExpiredHoldBookings(@Param("cutoffTime") Instant cutoffTime);
 
+    @Query(
+            "SELECT b.bookingId FROM Booking b "
+                + "WHERE b.bookingStatus = com.casms.booking.enums.BookingStatus.Cancelled "
+                + "AND b.cancellationReason = 'HOLD_EXPIRED' "
+                + "AND (:afterBookingId IS NULL OR b.bookingId > :afterBookingId) "
+                + "AND EXISTS ("
+                + "  SELECT 1 FROM Payment p "
+                + "  LEFT JOIN p.booking pb "
+                + "  LEFT JOIN p.installment pi "
+                + "  LEFT JOIN pi.booking pib "
+                + "  WHERE (pb.bookingId = b.bookingId OR pib.bookingId = b.bookingId) "
+                + "    AND p.status = com.casms.payment.enums.PaymentStatus.Confirmed "
+                + "    AND p.onboardAccount IS NULL "
+                + "    AND p.operationType = com.casms.payment.enums.PaymentOperationType.Collect "
+                + "    AND p.confirmedAmount IS NOT NULL "
+                + "    AND p.confirmedAmount > 0 "
+                + "    AND NOT EXISTS ("
+                + "      SELECT 1 FROM Refund r "
+                + "      WHERE r.originalPayment.paymentId = p.paymentId "
+                + "        AND r.idempotencyKey = CONCAT('HOLD_EXPIRED:', CAST(b.bookingId AS string), ':', CAST(p.paymentId AS string))"
+                + "    )"
+                + ") "
+                + "ORDER BY b.bookingId ASC")
+    List<UUID> findHoldExpiredRefundRecoveryCandidates(
+            @Param("afterBookingId") UUID afterBookingId, Pageable pageable);
+
     default Page<Booking> searchBookings(
             UUID cruiseId, BookingStatus status, UUID userId, Pageable pageable) {
         return findAll(

@@ -599,6 +599,12 @@ public class ShipModelAssetService {
                 models.findByShipShipIdAndModelKeyIsNotNullAndStatusOrderByCreatedAtDesc(
                         shipId, ShipModelStatus.READY)) {
             if (!other.getShipModelId().equals(modelId)) {
+                if (models.countActiveCruiseReferences(other.getShipModelId()) > 0) {
+                    throw new BusinessException(
+                            HttpStatus.CONFLICT,
+                            "SHIP_MODEL_REFERENCED_BY_ACTIVE_CRUISES",
+                            "Không thể tự động lưu trữ mô hình tàu hiện hành vì đang được tham chiếu bởi hoạt động hoặc yêu cầu nhân sự của chuyến khởi hành đang hoạt động.");
+                }
                 other.setStatus(ShipModelStatus.ARCHIVED);
                 models.save(other);
             }

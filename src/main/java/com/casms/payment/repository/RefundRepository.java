@@ -41,6 +41,20 @@ public interface RefundRepository extends JpaRepository<Refund, UUID> {
 
     Optional<Refund> findByIdempotencyKey(String idempotencyKey);
 
+    interface RefundLockScope {
+        UUID getRefundId();
+        UUID getOriginalPaymentId();
+        UUID getBookingId();
+    }
+
+    @Query(
+            "select r.refundId as refundId, p.paymentId as originalPaymentId, "
+                + "coalesce(b.bookingId, ib.bookingId) as bookingId "
+                + "from Refund r join r.originalPayment p "
+                + "left join p.booking b left join p.installment i left join i.booking ib "
+                + "where r.refundId = :refundId")
+    Optional<RefundLockScope> findLockScope(@Param("refundId") UUID refundId);
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select r from Refund r where r.refundId = :refundId")
     Optional<Refund> findByIdForUpdate(@Param("refundId") UUID refundId);

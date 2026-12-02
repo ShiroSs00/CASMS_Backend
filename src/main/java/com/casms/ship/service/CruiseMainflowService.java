@@ -164,36 +164,46 @@ public class CruiseMainflowService {
         var unassignSafety = policy.assess(id, null, "UNASSIGN");
         var blockers = changeSafety.blockers();
         boolean impact = "PUBLISHED".equals(c.get("status")) || policy.requiresImpact(id);
-        String reason =
-                !policy.canMutate()
-                        ? "Chỉ Quản lý lịch trình có quyền phân công tàu được thay đổi phân công."
-                        : !editablePlan
-                                ? "Kế hoạch đang bị khóa; cần thu hồi hoặc yêu cầu sửa đổi trước."
-                                : !Set.of("DRAFT", "PUBLISHED").contains(c.get("status"))
-                                        ? "Trạng thái chuyến không cho phép thay đổi phân công."
-                                        : null;
+        String baseReason =
+                !editablePlan
+                        ? "Kế hoạch đang bị khóa; cần thu hồi hoặc yêu cầu sửa đổi trước."
+                        : !Set.of("DRAFT", "PUBLISHED").contains(c.get("status"))
+                                ? "Trạng thái chuyến không cho phép thay đổi phân công."
+                                : null;
+        String assignReason =
+                !policy.canMutate("ASSIGN")
+                        ? CruiseShipAssignmentPolicy.unauthorizedMessageFor("ASSIGN")
+                        : baseReason;
+        String changeReason =
+                !policy.canMutate("CHANGE")
+                        ? CruiseShipAssignmentPolicy.unauthorizedMessageFor("CHANGE")
+                        : baseReason;
+        String unassignReason =
+                !policy.canMutate("UNASSIGN")
+                        ? CruiseShipAssignmentPolicy.unauthorizedMessageFor("UNASSIGN")
+                        : baseReason;
         String downstream = blockers.isEmpty() ? null : String.join(" ", blockers);
         Map<String, AssignmentAction> actions =
                 Map.of(
                         "assign",
                         new AssignmentAction(
-                                reason == null && shipId == null && assignSafety.canProceed(),
-                                reason != null
-                                        ? reason
+                                assignReason == null && shipId == null && assignSafety.canProceed(),
+                                assignReason != null
+                                        ? assignReason
                                         : shipId != null
                                                 ? "Chuyến đã có tàu."
                                                 : String.join(" ", assignSafety.blockers())),
                         "change",
                         new AssignmentAction(
-                                reason == null && shipId != null && changeSafety.canProceed(),
-                                reason != null
-                                        ? reason
+                                changeReason == null && shipId != null && changeSafety.canProceed(),
+                                changeReason != null
+                                        ? changeReason
                                         : shipId == null ? "Chuyến chưa có tàu để đổi." : downstream),
                         "unassign",
                         new AssignmentAction(
-                                reason == null && shipId != null && unassignSafety.canProceed(),
-                                reason != null
-                                        ? reason
+                                unassignReason == null && shipId != null && unassignSafety.canProceed(),
+                                unassignReason != null
+                                        ? unassignReason
                                         : shipId == null
                                                 ? "Chuyến chưa có tàu để gỡ."
                                                 : String.join(" ", unassignSafety.blockers())));
@@ -212,6 +222,14 @@ public class CruiseMainflowService {
                 changeSafety,
                 unassignSafety);
     }
+
+    public record DecisionEvent(
+            UUID eventId,
+            long revision,
+            String action,
+            UUID actorId,
+            String reason,
+            Instant occurredAt) {}
 
     public record View(
             UUID cruiseId,
@@ -242,7 +260,8 @@ public class CruiseMainflowService {
             String cruiseName,
             UUID shipId,
             String shipName,
-            Instant departureDatetime) {}
+            Instant departureDatetime,
+            List<DecisionEvent> recentEvents) {}
 
     public record ProgramIssue(
             String code,
@@ -897,7 +916,28 @@ SELECT EXISTS(SELECT 1 FROM "CruisePricingPolicy" p JOIN "Cruise" c USING(cruise
                 (String) c.get("cruise_name"),
                 shipId,
                 shipName,
-                time(c.get("departure_datetime")));
+                time(c.get("departure_datetime")),
+                recentEvents(id));
+    }
+
+    private List<DecisionEvent> recentEvents(UUID cruiseId) {
+        return jdbc.query(
+                """
+                SELECT event_id, revision, action, actor_id, reason, occurred_at
+                FROM "CruisePlanEvent"
+                WHERE cruise_id = ?
+                ORDER BY revision DESC, occurred_at DESC
+                LIMIT 10
+                """,
+                (rs, rowNum) ->
+                        new DecisionEvent(
+                                rs.getObject("event_id", UUID.class),
+                                rs.getLong("revision"),
+                                rs.getString("action"),
+                                rs.getObject("actor_id", UUID.class),
+                                rs.getString("reason"),
+                                time(rs.getObject("occurred_at"))),
+                cruiseId);
     }
 
     public List<View> queue() {

@@ -46,4 +46,32 @@ public interface ShipModelRepository extends JpaRepository<ShipModel, UUID> {
                 + " m.modelKey is null order by m.createdAt desc")
     List<ShipModel> findLegacyByShipAndStatus(
             @Param("shipId") UUID shipId, @Param("status") ShipModelStatus status);
+
+    @Query(
+            value =
+                    """
+                    SELECT (
+                      (SELECT count(*) FROM "OnboardActivity" oa
+                         JOIN "Cruise" c ON c.cruise_id = oa.cruise_id
+                         JOIN "ShipModelObject" o ON o.ship_model_object_id = oa.area_object_id
+                        WHERE o.ship_model_id = :shipModelId
+                          AND c.status NOT IN ('COMPLETED', 'CANCELLED'))
+                      + (SELECT count(*) FROM "StaffingActiveArea" a
+                         JOIN "StaffingRequest" r ON r.request_id = a.request_id
+                         JOIN "Cruise" c ON c.cruise_id = r.cruise_id
+                         JOIN "ShipModelObject" o ON o.ship_model_object_id = a.area_id
+                        WHERE o.ship_model_id = :shipModelId
+                          AND r.status NOT IN ('CANCELLED', 'RETURNED')
+                          AND c.status NOT IN ('COMPLETED', 'CANCELLED'))
+                      + (SELECT count(*) FROM "StaffingNeed" n
+                         JOIN "StaffingRequest" r ON r.request_id = n.request_id
+                         JOIN "Cruise" c ON c.cruise_id = r.cruise_id
+                         JOIN "ShipModelObject" o ON o.ship_model_object_id = n.area_id
+                        WHERE o.ship_model_id = :shipModelId
+                          AND r.status NOT IN ('CANCELLED', 'RETURNED')
+                          AND c.status NOT IN ('COMPLETED', 'CANCELLED'))
+                    )
+                    """,
+            nativeQuery = true)
+    long countActiveCruiseReferences(@Param("shipModelId") UUID shipModelId);
 }

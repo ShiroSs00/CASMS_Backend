@@ -24,23 +24,50 @@ public class CruiseShipAssignmentPolicy {
     private final JdbcTemplate jdbc;
 
     public boolean canMutate() {
+        return canMutate("ASSIGN");
+    }
+
+    public boolean canMutate(String operation) {
         var auth = SecurityContextHolder.getContext().getAuthentication();
+        String requiredAuthority = requiredAuthorityFor(operation);
         return auth != null && auth.isAuthenticated()
                 && auth.getPrincipal() instanceof CasmsPrincipal principal
                 && principal.hasRole(Role.CRUISE_MANAGER)
-                && auth.getAuthorities().stream().anyMatch(a -> "CRUISE_ASSIGN_SHIP".equals(a.getAuthority()));
+                && auth.getAuthorities().stream().anyMatch(a -> requiredAuthority.equals(a.getAuthority()));
     }
 
     public UUID requireActor(UUID suppliedActor) {
-        if (!canMutate()) {
+        return requireActor(suppliedActor, "ASSIGN");
+    }
+
+    public UUID requireActor(UUID suppliedActor, String operation) {
+        if (!canMutate(operation)) {
             throw new BusinessException(HttpStatus.FORBIDDEN, "ACCESS_DENIED",
-                    "Chỉ Quản lý lịch trình có quyền phân công tàu được thay đổi phân công.");
+                    unauthorizedMessageFor(operation));
         }
         var principal = (CasmsPrincipal) SecurityContextHolder.getContext().getAuthentication().getPrincipal();
         if (suppliedActor != null && !suppliedActor.equals(principal.getUserId())) {
             throw new BusinessException(HttpStatus.FORBIDDEN, "ACCESS_DENIED", "Tài khoản thao tác không khớp phiên hiện tại.");
         }
         return principal.getUserId();
+    }
+
+    public static String requiredAuthorityFor(String operation) {
+        if (operation == null) return "CRUISE_ASSIGN_SHIP";
+        return switch (operation.toUpperCase()) {
+            case "CHANGE" -> "CRUISE_CHANGE_SHIP";
+            case "UNASSIGN" -> "CRUISE_UNASSIGN_SHIP";
+            default -> "CRUISE_ASSIGN_SHIP";
+        };
+    }
+
+    public static String unauthorizedMessageFor(String operation) {
+        if (operation == null) return "Chỉ Quản lý lịch trình có quyền phân công tàu được thay đổi phân công.";
+        return switch (operation.toUpperCase()) {
+            case "CHANGE" -> "Chỉ Quản lý lịch trình có quyền đổi tàu được thay đổi tàu đã phân công.";
+            case "UNASSIGN" -> "Chỉ Quản lý lịch trình có quyền gỡ tàu được hủy phân công tàu.";
+            default -> "Chỉ Quản lý lịch trình có quyền phân công tàu được gán tàu cho chuyến.";
+        };
     }
 
     public ShipAssignmentSafetyResponse assess(UUID id, UUID requestedShipId, String operation) {
@@ -63,9 +90,9 @@ public class CruiseShipAssignmentPolicy {
                 "Có lịch sử đặt chỗ gắn chuyến; chưa có quy tắc bảo toàn tham chiếu tàu lịch sử khi thay phân công."));
         dependencies.add(dependency("CABIN_ASSIGNMENTS", count("SELECT count(*) FROM \"CabinAssignment\" a JOIN \"BookingPassenger\" p USING(booking_passenger_id) JOIN \"Booking\" b USING(booking_id) WHERE b.cruise_id=?", id), true, false,
                 "Có phân bổ cabin, gồm lịch sử phân bổ; không tự chuyển, đóng hoặc xóa liên kết cabin."));
-        dependencies.add(dependency("ACTIVITY_SHIP_LOCATION", count("SELECT count(*) FROM \"OnboardActivity\" WHERE cruise_id=? AND (deck_id IS NOT NULL OR cabin_id IS NOT NULL)", id), true, false,
-                "Hoạt động gắn boong/phòng cụ thể; chưa có quy trình chuyển địa điểm an toàn."));
-        dependencies.add(dependency("ACTIVITY_LOCATION_UNRESOLVED", currentShipId == null ? 0 : count("SELECT count(*) FROM \"OnboardActivity\" WHERE cruise_id=? AND deck_id IS NULL AND cabin_id IS NULL AND (length(trim(COALESCE(location,'')))>0 OR length(trim(COALESCE(meeting_point,'')))>0)", id), true, true,
+        dependencies.add(dependency("ACTIVITY_SHIP_LOCATION", count("SELECT count(*) FROM \"OnboardActivity\" WHERE cruise_id=? AND (deck_id IS NOT NULL OR cabin_id IS NOT NULL OR area_object_id IS NOT NULL)", id), true, false,
+                "Hoạt động gắn khu vực, boong hoặc phòng cụ thể trên tàu; chưa có quy trình chuyển địa điểm an toàn."));
+        dependencies.add(dependency("ACTIVITY_LOCATION_UNRESOLVED", currentShipId == null ? 0 : count("SELECT count(*) FROM \"OnboardActivity\" WHERE cruise_id=? AND deck_id IS NULL AND cabin_id IS NULL AND area_object_id IS NULL AND (length(trim(COALESCE(location,'')))>0 OR length(trim(COALESCE(meeting_point,'')))>0)", id), true, true,
                 "Địa điểm hoạt động đang lưu bằng mô tả; chưa xác định được có phụ thuộc tàu hiện tại hay không."));
         dependencies.add(dependency("SERVICE_CONFIGURATION", count("SELECT count(*) FROM \"ServiceSchedule\" s LEFT JOIN \"CruiseStop\" p USING(cruise_stop_id) LEFT JOIN \"Itinerary\" i USING(itinerary_id) WHERE s.cruise_id=? OR i.cruise_id=?", id, id), true, true,
                 "Lịch dịch vụ có địa điểm dạng mô tả; chưa có dữ liệu xác nhận chuyển sang tàu khác an toàn."));
@@ -87,8 +114,16 @@ public class CruiseShipAssignmentPolicy {
                 "Có yêu cầu chuẩn bị nhân sự đang xử lý gắn với tàu hiện tại; không tự xóa hoặc chuyển đổi khi đổi/gỡ tàu."));
         dependencies.add(dependency("SERVICE_LOCATIONS", count("SELECT count(*) FROM \"CruiseServiceLocationRequest\" WHERE cruise_id=? AND status IN ('PENDING','CONFIRMED')", id), true, true,
                 "Có đề nghị bố trí dịch vụ trên boong của tàu hiện tại; không tự xóa hoặc chuyển đổi."));
-        dependencies.add(dependency("SHIP_MODEL_BINDING", count("SELECT count(*) FROM \"StaffingShipModel\" WHERE cruise_id=?", id), true, true,
-                "Có mô hình tàu gắn với phương án khu vực của chuyến; không tự xóa liên kết khi đổi/gỡ tàu."));
+        // R06-BE-01: StaffingShipModel is a derived dynamic lookup view, not a persisted cruise-to-model binding.
+        // Only count actual persisted cruise-specific references to ShipModelObject (activity areas, staffing active areas, staffing needs).
+        long persistedModelBindings = count("""
+                SELECT
+                  (SELECT count(*) FROM "OnboardActivity" WHERE cruise_id=? AND area_object_id IS NOT NULL)
+                  + (SELECT count(*) FROM "StaffingActiveArea" a JOIN "StaffingRequest" r USING(request_id) WHERE r.cruise_id=? AND r.status NOT IN ('CANCELLED','RETURNED'))
+                  + (SELECT count(*) FROM "StaffingNeed" n JOIN "StaffingRequest" r USING(request_id) WHERE r.cruise_id=? AND r.status NOT IN ('CANCELLED','RETURNED'))
+                """, id, id, id);
+        dependencies.add(dependency("SHIP_MODEL_BINDING", persistedModelBindings, true, true,
+                "Có khu vực/đối tượng thuộc mô hình tàu đã lưu trong hoạt động hoặc yêu cầu nhân sự của chuyến; không tự xóa liên kết khi đổi/gỡ tàu."));
         long confirmed = count("SELECT count(*) FROM \"CruisePreparationSection\" WHERE cruise_id=? AND status='CONFIRMED'", id);
         long submitted = count("SELECT count(*) FROM \"CruisePreparationSection\" WHERE cruise_id=? AND status='SUBMITTED'", id);
         dependencies.add(dependency("CRUISE_PLAN_APPROVAL", editable ? 0 : 1, true, false,

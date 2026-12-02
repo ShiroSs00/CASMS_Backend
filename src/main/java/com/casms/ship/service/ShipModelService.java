@@ -119,6 +119,12 @@ public class ShipModelService {
         if (model.getStatus() != ShipModelStatus.READY)
             throw new BusinessException(
                     "INVALID_MODEL_TRANSITION", "Only a ready model can be archived");
+        if (models.countActiveCruiseReferences(model.getShipModelId()) > 0) {
+            throw new BusinessException(
+                    org.springframework.http.HttpStatus.CONFLICT,
+                    "SHIP_MODEL_REFERENCED_BY_ACTIVE_CRUISES",
+                    "Không thể lưu trữ mô hình tàu đang được tham chiếu bởi hoạt động hoặc yêu cầu nhân sự của chuyến khởi hành đang hoạt động.");
+        }
         model.setStatus(ShipModelStatus.ARCHIVED);
         return response(models.save(model));
     }

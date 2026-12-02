@@ -607,6 +607,14 @@ public class OperationalProgramMappingService {
                         if (matchedStop.validDisembarkationStart() == null || endTime.isAfter(matchedStop.validDisembarkationStart()))
                             throw new BusinessException("EXCURSION_DISEMBARKATION_OVERLAP", "Tour nguồn xung đột với kế hoạch trả khách thực tế.");
                     }
+                    Instant earliestExcursionStart = matchedStop.getPlannedArrival();
+                    if (earliestExcursionStart != null
+                            && matchedStop.getTenderTransferMinutes() != null
+                            && matchedStop.getTenderTransferMinutes() > 0) {
+                        earliestExcursionStart =
+                                earliestExcursionStart.plusSeconds(
+                                        matchedStop.getTenderTransferMinutes().longValue() * 60L);
+                    }
                     Instant excursionLimit =
                             matchedStop.getAllAboardTime() != null
                                             && matchedStop
@@ -617,10 +625,10 @@ public class OperationalProgramMappingService {
                     if (startTime == null
                             || endTime == null
                             || !endTime.isAfter(startTime)
-                            || matchedStop.getPlannedArrival() == null
+                            || earliestExcursionStart == null
                             || excursionLimit == null
-                            || startTime.isBefore(matchedStop.getPlannedArrival())
-                            || endTime.isAfter(excursionLimit)
+                            || startTime.isBefore(earliestExcursionStart)
+                            || !endTime.isBefore(excursionLimit)
                             || startTime.isBefore(cruise.getDepartureDatetime())
                             || endTime.isAfter(cruise.getReturnDatetime()))
                         throw new BusinessException(

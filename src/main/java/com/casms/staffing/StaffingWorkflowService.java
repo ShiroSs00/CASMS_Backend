@@ -388,14 +388,32 @@ public class StaffingWorkflowService {
                 WHERE c.status NOT IN ('COMPLETED', 'CANCELLED')
                   AND req.status <> 'CANCELLED'
                   AND (
-                    ? OR ?
-                    OR (? AND c.preparation_coordinator_id=?)
-                    OR (? AND EXISTS (
-                        SELECT 1 FROM "CruiseStaff" cs WHERE cs.cruise_id=req.cruise_id
-                            AND cs.user_id=? AND cs.status='ACTIVE' AND cs.role_in_cruise='SHIP_MANAGER'))
+                    (req.workflow_version='V2' AND (
+                      (? AND c.preparation_coordinator_id=?)
+                      OR (? AND req.status IN ('PENDING_SHIP_REVIEW','SHIP_REVIEWED','SENT_TO_HR','HR_SUBMITTED',
+                            'SHIP_CONFIRMED','PLANNER_CONFIRMED','OPS_APPROVED')
+                          AND EXISTS (
+                            SELECT 1 FROM "CruiseStaff" cs WHERE cs.cruise_id=req.cruise_id
+                                AND cs.user_id=? AND cs.status='ACTIVE' AND cs.role_in_cruise='SHIP_MANAGER'))
+                      OR (? AND req.status IN ('SENT_TO_HR','HR_SUBMITTED','SHIP_CONFIRMED','PLANNER_CONFIRMED','OPS_APPROVED'))
+                      OR (? AND req.status IN ('PLANNER_CONFIRMED','OPS_APPROVED'))
+                    ))
+                    OR (req.workflow_version<>'V2' AND (
+                      (? AND c.preparation_coordinator_id=?)
+                      OR (? AND req.status <> 'PENDING_ASM' AND (
+                          EXISTS (
+                            SELECT 1 FROM "CruiseStaff" cs WHERE cs.cruise_id=req.cruise_id
+                                AND cs.user_id=? AND cs.status='ACTIVE' AND cs.role_in_cruise='SHIP_MANAGER')
+                          OR (req.ship_review_workflow AND EXISTS (
+                            SELECT 1 FROM "Ship" s WHERE s.ship_id=c.ship_id AND s.created_by_ship_manager_id=?))))
+                      OR (? AND req.status NOT IN ('PENDING_ASM','PENDING_SHIP_REVIEW'))
+                      OR (? AND req.status IN ('PLANNER_CONFIRMED','HR_APPROVED','OPS_APPROVED'))
+                    ))
                   )
                 ORDER BY req.updated_at DESC, req.requested_at DESC, req.request_id DESC
-                """, UUID.class, hr, ops, planner, actor.getUserId(), ship, actor.getUserId())
+                """, UUID.class,
+                planner, actor.getUserId(), ship, actor.getUserId(), hr, ops,
+                planner, actor.getUserId(), ship, actor.getUserId(), actor.getUserId(), hr, ops)
                 .stream().map(this::read).toList();
     }
 
