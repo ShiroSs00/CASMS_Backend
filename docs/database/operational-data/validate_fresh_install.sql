@@ -1,7 +1,7 @@
--- Use only on disposable fresh database after V1-V7.
+-- Use only on disposable fresh database after V1-V17.
 DO $$ BEGIN
  IF (SELECT count(*) FROM public."Service" WHERE service_code LIKE 'MD-SVC-%' OR service_code LIKE 'OP-SVC-%') <> 75 THEN RAISE EXCEPTION 'Service count'; END IF;
- IF EXISTS (SELECT 1 FROM public."Service" WHERE (service_code LIKE 'MD-SVC-%' OR service_code LIKE 'OP-SVC-%') AND (status <> 'ACTIVE' OR can_sell_independently OR can_buy_pre_cruise OR can_buy_onboard)) THEN RAISE EXCEPTION 'Service activation/sale guard'; END IF;
+ IF EXISTS (SELECT 1 FROM public."Service" WHERE (service_code LIKE 'MD-SVC-%' OR service_code LIKE 'OP-SVC-%') AND (status = 'INACTIVE' OR description ILIKE '%chưa duyệt mở bán%' OR description ILIKE '%not approved for sale%') AND (can_sell_independently OR can_buy_pre_cruise OR can_buy_onboard)) THEN RAISE EXCEPTION 'Service activation/sale guard'; END IF;
  IF (SELECT count(*) FROM public."Product" WHERE product_code LIKE 'OP-PROD-%' OR product_code='MD-PROD-001') <> 120 THEN RAISE EXCEPTION 'Product count'; END IF;
  IF EXISTS (SELECT 1 FROM public."Product" WHERE (product_code LIKE 'OP-PROD-%' OR product_code='MD-PROD-001') AND unit_price > 0 AND status <> 'ACTIVE') THEN RAISE EXCEPTION 'Product activation'; END IF;
  IF (SELECT count(*) FROM public."OnboardActivity" WHERE catalog_entry AND (activity_code LIKE 'MD-ACT-%' OR activity_code LIKE 'OP-ACT-%')) <> 36 THEN RAISE EXCEPTION 'Activity count'; END IF;
