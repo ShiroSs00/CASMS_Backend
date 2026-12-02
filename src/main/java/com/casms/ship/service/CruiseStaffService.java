@@ -51,6 +51,7 @@ public class CruiseStaffService {
                     "CAPTAIN",
                     "DECK_OFFICER",
                     "SHIP_MANAGER",
+                    "OPERATIONS_MANAGER",
                     "ONBOARD_STAFF",
                     "ACTIVITY_SERVICE_MANAGER",
                     "TOUR_GUIDE",
@@ -76,7 +77,11 @@ public class CruiseStaffService {
     @Autowired(required = false)
     private JdbcTemplate jdbc;
 
-    public record StaffCandidate(UUID userId, String username, List<String> allowedRoles) {}
+    public record StaffCandidate(UUID userId, String username, String fullName, List<String> allowedRoles) {
+        public StaffCandidate(UUID userId, String username, List<String> allowedRoles) {
+            this(userId, username, username, allowedRoles);
+        }
+    }
 
     public record StaffOptions(List<String> roles, List<StaffCandidate> users) {}
 
@@ -93,11 +98,18 @@ public class CruiseStaffService {
                 .filter(CruiseStaffService::canReceiveAssignment)
                 .filter(user -> !assignedUsers.contains(user.getUserId()))
                 .sorted(Comparator.comparing(User::getUsername, String.CASE_INSENSITIVE_ORDER))
-                .map(user -> new StaffCandidate(user.getUserId(), user.getUsername(),
+                .map(user -> new StaffCandidate(user.getUserId(), user.getUsername(), user.getUsername(),
                         roles.stream().filter(role -> canReceiveRole(user, role)).toList()))
                 .filter(candidate -> !candidate.allowedRoles().isEmpty())
                 .toList();
-        return new StaffOptions(roles, candidates);
+        if (candidates.isEmpty()) return new StaffOptions(roles, candidates);
+        var fullNames = userRepository.findEmployeeNames(candidates.stream().map(StaffCandidate::userId).toList())
+                .stream().collect(java.util.stream.Collectors.toMap(
+                        UserRepository.EmployeeNameProjection::getUserId,
+                        UserRepository.EmployeeNameProjection::getFullName));
+        return new StaffOptions(roles, candidates.stream().map(candidate -> new StaffCandidate(
+                candidate.userId(), candidate.username(), fullNames.getOrDefault(candidate.userId(), candidate.username()),
+                candidate.allowedRoles())).toList());
     }
 
     private static boolean canReceiveAssignment(User user) {
@@ -106,7 +118,8 @@ public class CruiseStaffService {
     }
 
     private static boolean canReceiveRole(User user, String role) {
-        return !SHIPBOARD_ROLES.contains(role) || user.hasRole(Role.valueOf(role));
+        return !SHIPBOARD_ROLES.contains(role) && !"OPERATIONS_MANAGER".equals(role)
+                || user.hasRole(Role.valueOf(role));
     }
 
     @Transactional
@@ -210,7 +223,8 @@ public class CruiseStaffService {
                                 () -> new ResourceNotFoundException("Assigning user not found")));
 
         CruiseStaff saved = cruiseStaffRepository.saveAndFlush(staff);
-        return toResponse(saved, assignmentEmail.enqueue(saved));
+        return toResponse(saved, assignmentEmail.enqueue(saved), userRepository.findEmployeeName(user.getUserId())
+                .orElse(user.getUsername()));
     }
 
     @Transactional(readOnly = true)
@@ -228,10 +242,16 @@ public class CruiseStaffService {
         if (!cruiseRepository.existsById(cruiseId)) {
             throw new ResourceNotFoundException("Cruise not found with id: " + cruiseId);
         }
-        return cruiseStaffRepository.findByCruise_CruiseId(cruiseId).stream()
+        var rows = cruiseStaffRepository.findByCruise_CruiseId(cruiseId).stream()
                 .filter(staff -> includeAdmins || !staff.getUser().hasRole(Role.ADMIN))
-                .map(staff -> toResponse(staff, null))
                 .toList();
+        if (rows.isEmpty()) return List.of();
+        var fullNames = userRepository.findEmployeeNames(rows.stream().map(row -> row.getUser().getUserId()).toList())
+                .stream().collect(java.util.stream.Collectors.toMap(
+                        UserRepository.EmployeeNameProjection::getUserId,
+                        UserRepository.EmployeeNameProjection::getFullName));
+        return rows.stream().map(staff -> toResponse(staff, null,
+                fullNames.getOrDefault(staff.getUser().getUserId(), staff.getUser().getUsername()))).toList();
     }
 
     @Transactional
@@ -379,13 +399,19 @@ public class CruiseStaffService {
     }
 
     private CruiseStaffResponse toResponse(CruiseStaff staff, StaffAssignmentEmailService.Status emailStatus) {
+        return toResponse(staff, emailStatus, userRepository.findEmployeeName(staff.getUser().getUserId())
+                .orElse(staff.getUser().getUsername()));
+    }
+
+    private CruiseStaffResponse toResponse(CruiseStaff staff, StaffAssignmentEmailService.Status emailStatus,
+            String fullName) {
         return CruiseStaffResponse.builder()
                 .cruiseStaffId(staff.getCruiseStaffId())
                 .cruiseId(staff.getCruise().getCruiseId())
                 .cruiseCode(staff.getCruise().getCruiseCode())
                 .userId(staff.getUser().getUserId())
                 .username(staff.getUser().getUsername())
-                .fullName(staff.getUser().getUsername())
+                .fullName(fullName)
                 .roleInCruise(staff.getRoleInCruise())
                 .assignedAt(staff.getAssignedAt())
                 .assignedBy(staff.getAssignedBy() == null ? null : staff.getAssignedBy().getUserId())

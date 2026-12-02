@@ -1,5 +1,7 @@
 # GET /cruise/{cruiseId}/staff
 
+`CruiseStaffResponse.fullName` comes from the Employee profile; username remains available for compatibility. See [staffing handoff](../SHIP-STAFFING-HANDOFF.md).
+
 ```mermaid
 sequenceDiagram
     title GET /cruise/{cruiseId}/staff — CruiseController.listStaff

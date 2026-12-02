@@ -23,6 +23,8 @@ sequenceDiagram
 
 [Xem đầy đủ các bước bàn giao](../SHIP-STAFFING-HANDOFF.md).
 
+Trong workflow V2, `HR_SUBMITTED` còn yêu cầu thành viên chuyến ACTIVE có `role_in_cruise=OPERATIONS_MANAGER`, tài khoản ACTIVE và system role tương ứng. Thiếu vai trò trả `STAFFING_OPERATIONS_MANAGER_REQUIRED`, giữ nguyên trạng thái và revision. `CAPTAIN` không đáp ứng điều kiện này.
+
 ### Bàn giao chương trình trước khi kiểm tra tàu
 
 SHIP_CHECKED kiểm tra POS theo khu vực và liên kết cho các dịch vụ trên tàu đã lên chương trình. Nếu thiếu độ phủ, không chuyển trạng thái và không gửi thông báo. Nếu đủ, chuyển SENT_TO_HR và ghi thông báo cho quản lý chuyến trong cùng giao dịch.

@@ -1,6 +1,6 @@
 # GET `/cruises/staffing-requests/{requestId}/review-details`
 
-Trong phạm vi yêu cầu, đọc tàu và cabin, liên kết POS theo khu vực, các khu vực và hoạt động thiếu bố trí, danh sách phân công theo từng nhân viên.
+Trong phạm vi yêu cầu, đọc tàu và cabin, liên kết POS theo khu vực, các khu vực và hoạt động thiếu bố trí, danh sách phân công theo từng nhân viên. Roster trả `fullName` từ Employee cùng `userId` cho tham chiếu phân công.
 
 ```mermaid
 sequenceDiagram

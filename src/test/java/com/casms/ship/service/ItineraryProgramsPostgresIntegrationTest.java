@@ -682,6 +682,28 @@ class ItineraryProgramsPostgresIntegrationTest {
                 "SELECT count(*) FROM \"ShoreExcursion\" WHERE cruise_stop_id=?", Integer.class, stopId));
     }
 
+    @Test void excursionPickerOnlyReturnsTemplatesWithVerifiedSupplier() throws Exception {
+        mvc.perform(get("/trip-planning/catalogs/sources/excursions")
+                        .header("Authorization", token(Role.CRUISE_MANAGER))
+                        .param("destinationId", destinationId.toString())
+                        .param("portId", stopPortId().toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(1))
+                .andExpect(jsonPath("$.data[0].sourceExcursionId").value(sourceExcursion.toString()))
+                .andExpect(jsonPath("$.data[0].destinationId").value(destinationId.toString()));
+
+        jdbc.update("""
+                UPDATE "Supplier" SET verification_status='PENDING'
+                WHERE supplier_id=(SELECT supplier_id FROM "ShoreExcursion" WHERE shore_excursion_id=?)
+                """, sourceExcursion);
+        mvc.perform(get("/trip-planning/catalogs/sources/excursions")
+                        .header("Authorization", token(Role.CRUISE_MANAGER))
+                        .param("destinationId", destinationId.toString())
+                        .param("portId", stopPortId().toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(0));
+    }
+
     @Test void assignmentCopiesBusinessFieldsAndSchedulePreservesSourceAndCurrency() throws Exception {
         jdbc.update("""
                 UPDATE "ShoreExcursion" SET description='Guided visit', estimated_duration_minutes=180,

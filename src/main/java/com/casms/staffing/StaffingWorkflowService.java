@@ -94,7 +94,7 @@ public class StaffingWorkflowService {
     public record PosReview(UUID terminalId, String name) {}
     public record ActivityReview(UUID activityId, String kind, String name, List<UUID> staffIds,
                                  int requiredStaffCount) {}
-    public record StaffReview(UUID userId, String username, String role, List<ServiceOption> services,
+    public record StaffReview(UUID userId, String fullName, String role, List<ServiceOption> services,
                               List<ServiceOption> areas, List<ActivityReview> activities) {}
     public record Placement(UUID areaId, UUID terminalId) {}
     public record ServiceProposal(String deckName, String note, String status) {}
@@ -1050,6 +1050,9 @@ public class StaffingWorkflowService {
             default -> Set.of();
         };
         if (!from.contains(row.status())) throw conflict("STAFFING_INVALID_TRANSITION");
+        if ("HR_SUBMITTED".equals(action) && !hasCruiseOperationsManager(cruise)) {
+            throw conflict("STAFFING_OPERATIONS_MANAGER_REQUIRED");
+        }
         if ("CRM_RETURN_SHIP".equals(action) && "PLANNER_CONFIRMED".equals(row.status()) && isCurrentShipPlan(id)) {
             throw conflict("STAFFING_INVALID_TRANSITION");
         }
@@ -1599,10 +1602,11 @@ public class StaffingWorkflowService {
                             .add(new ServiceOption(rs.getObject(2, UUID.class), rs.getString(3)));
                 }, cruiseId);
         return jdbc.query("""
-                SELECT cs.user_id, u.username, cs.role_in_cruise::text
+                SELECT cs.user_id, e.full_name, cs.role_in_cruise::text
                 FROM "CruiseStaff" cs JOIN "User" u USING (user_id)
+                LEFT JOIN "Employee" e USING (user_id)
                 WHERE cs.cruise_id=? AND cs.status='ACTIVE' AND u.status='ACTIVE'
-                ORDER BY u.username, cs.user_id
+                ORDER BY e.full_name NULLS LAST, cs.user_id
                 """, (rs, row) -> {
                     UUID userId = rs.getObject(1, UUID.class);
                     return new StaffReview(userId, rs.getString(2), rs.getString(3),
@@ -1611,6 +1615,15 @@ public class StaffingWorkflowService {
                                     .map(area -> new ServiceOption(area.areaId(), area.name())).toList(),
                             activities.stream().filter(activity -> activity.staffIds().contains(userId)).toList());
                 }, cruiseId);
+    }
+
+    private boolean hasCruiseOperationsManager(UUID cruiseId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS (SELECT 1 FROM "CruiseStaff" cs JOIN "UserRole" ur USING(user_id)
+                    JOIN "User" u USING(user_id)
+                    WHERE cs.cruise_id=? AND cs.role_in_cruise='OPERATIONS_MANAGER'
+                      AND cs.status='ACTIVE' AND ur.role='OPERATIONS_MANAGER' AND u.status='ACTIVE')
+                """, Boolean.class, cruiseId));
     }
 
     private boolean serviceDemandCovered(Snapshot request, boolean optional) {

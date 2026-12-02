@@ -24,6 +24,7 @@ public class PassengerServiceCatalogue {
     private final BookingPassengerRepository passengers;
     private final JdbcTemplate jdbc;
     private final PortCallBookingPolicy bookingPolicy;
+    private final ShipServiceAvailability shipServices;
 
     @Transactional(readOnly = true)
     public Catalogue list(UUID bookingPassengerId, UUID userId) {
@@ -95,7 +96,10 @@ public class PassengerServiceCatalogue {
                     r.getBoolean(9), r.getBoolean(10), r.getObject(11, Long.class),
                     placements.getOrDefault(serviceId, List.of()), schedules.getOrDefault(serviceId, List.of()));
         }, shipId);
-        return new Catalogue(cruiseId, entries);
+        var registered = java.util.Set.copyOf(shipServices.registeredServiceIds(cruiseId));
+        return new Catalogue(cruiseId, entries.stream()
+                .filter(entry -> registered.contains(entry.serviceId()))
+                .toList());
     }
 
     public record Catalogue(UUID cruiseId, List<Entry> services) {}

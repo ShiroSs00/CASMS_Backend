@@ -36,15 +36,22 @@ public class CruiseStaffWorkService {
 
     public enum AssignmentKind { SERVICE, ONBOARD, SHORE }
     public enum CandidateStatus { AVAILABLE, ALREADY_ASSIGNED, MISSING_QUALIFICATION, SCHEDULE_CONFLICT }
-    public record Candidate(UUID userId, String username, CandidateStatus status) {}
+    public record Candidate(UUID userId, String username, String fullName, CandidateStatus status) {
+        public Candidate(UUID userId, String username, CandidateStatus status) {
+            this(userId, username, username, status);
+        }
+    }
 
     public record Qualification(ActivityKind kind, UUID activityId) {}
 
+    public record StaffDisplay(UUID userId, String fullName) {}
+
     public record WorkWindow(
             UUID windowId, UUID resourceId, UUID definitionId, String kind, String name,
-            Instant startsAt, Instant endsAt, List<UUID> userIds, int requiredStaffCount) {}
+            Instant startsAt, Instant endsAt, List<UUID> userIds, int requiredStaffCount,
+            List<StaffDisplay> staff) {}
 
-    public record ServiceDuty(UUID userId, UUID serviceId, String serviceName) {}
+    public record ServiceDuty(UUID userId, UUID serviceId, String serviceName, String fullName) {}
 
     public record WorkPlan(List<WorkWindow> windows, List<ServiceDuty> serviceAssignments) {}
 
@@ -74,17 +81,29 @@ public class CruiseStaffWorkService {
                 rs.getObject("starts_at", OffsetDateTime.class).toInstant(),
                 rs.getObject("ends_at", OffsetDateTime.class).toInstant(),
                 List.of((UUID[]) rs.getArray("staff_ids").getArray()),
-                rs.getInt("required_staff_count")), cruiseId);
+                rs.getInt("required_staff_count"), List.of()), cruiseId);
+        var staffNames = jdbc.query("""
+                SELECT cs.user_id, e.full_name
+                FROM "CruiseStaff" cs JOIN "User" u USING(user_id)
+                LEFT JOIN "Employee" e USING(user_id)
+                WHERE cs.cruise_id=? AND cs.status='ACTIVE' AND u.status='ACTIVE'
+                """, (rs, row) -> new StaffDisplay(rs.getObject(1, UUID.class), rs.getString(2)), cruiseId)
+                .stream().collect(java.util.stream.Collectors.toMap(StaffDisplay::userId, value -> value));
+        windows = windows.stream().map(window -> new WorkWindow(window.windowId(), window.resourceId(),
+                window.definitionId(), window.kind(), window.name(), window.startsAt(), window.endsAt(),
+                window.userIds(), window.requiredStaffCount(), window.userIds().stream()
+                        .map(id -> staffNames.getOrDefault(id, new StaffDisplay(id, null))).toList())).toList();
         var services = jdbc.query("""
-                SELECT cs.user_id, d.service_id, s.service_name
+                SELECT cs.user_id, d.service_id, s.service_name, e.full_name
                 FROM "CruiseStaffDuty" d JOIN "CruiseStaff" cs USING (cruise_staff_id)
                 JOIN "Service" s USING (service_id)
                 JOIN "User" u ON u.user_id = cs.user_id
+                LEFT JOIN "Employee" e ON e.user_id = cs.user_id
                 WHERE cs.cruise_id = ? AND cs.status = 'ACTIVE' AND u.status = 'ACTIVE'
                     AND d.ended_at IS NULL
                 ORDER BY s.service_name, cs.user_id
                 """, (rs, row) -> new ServiceDuty(rs.getObject("user_id", UUID.class),
-                rs.getObject("service_id", UUID.class), rs.getString("service_name")), cruiseId);
+                rs.getObject("service_id", UUID.class), rs.getString("service_name"), rs.getString(4)), cruiseId);
         return new WorkPlan(windows, services);
     }
 
@@ -102,7 +121,7 @@ public class CruiseStaffWorkService {
                 WITH target AS (
                     SELECT * FROM "CruiseStaffWorkWindow" WHERE cruise_id=? AND kind=? AND resource_id=?
                 )
-                SELECT u.user_id, u.username, CASE
+                SELECT u.user_id, u.username, e.full_name, CASE
                     WHEN EXISTS (
                         SELECT 1 FROM "CruiseStaffDuty" d WHERE d.cruise_staff_id=crew.cruise_staff_id
                         AND d.ended_at IS NULL AND (? AND d.service_id IS NOT NULL
@@ -120,13 +139,14 @@ public class CruiseStaffWorkService {
                     ) THEN 'SCHEDULE_CONFLICT'
                     ELSE 'AVAILABLE' END AS availability
                 FROM "CruiseStaff" crew JOIN "User" u USING (user_id)
+                LEFT JOIN "Employee" e USING (user_id)
                 WHERE crew.cruise_id=? AND crew.status='ACTIVE' AND crew.role_in_cruise='ONBOARD_STAFF'
                     AND u.status='ACTIVE'
                     AND EXISTS (SELECT 1 FROM "UserRole" r WHERE r.user_id=u.user_id AND r.role='ONBOARD_STAFF')
                     AND NOT EXISTS (SELECT 1 FROM "UserRole" r WHERE r.user_id=u.user_id AND r.role='ADMIN')
-                ORDER BY u.username, u.user_id
+                ORDER BY e.full_name NULLS LAST, u.user_id
                 """, (rs, row) -> new Candidate(rs.getObject(1, UUID.class), rs.getString(2),
-                CandidateStatus.valueOf(rs.getString(3))), cruiseId, kind.name(), resourceId,
+                rs.getString(3), CandidateStatus.valueOf(rs.getString(4))), cruiseId, kind.name(), resourceId,
                 kind == AssignmentKind.SERVICE, kind == AssignmentKind.SERVICE, resourceId,
                 kind == AssignmentKind.SERVICE, cruiseId);
     }

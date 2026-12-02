@@ -290,6 +290,7 @@ public class ServiceRequestService {
         if (cruise.getStatus() == CruiseStatus.CANCELLED
                 || cruise.getStatus() == CruiseStatus.COMPLETED)
             throw new IllegalStateException("Service booking cruise is no longer active");
+        if (!onboardSale) shipServices.requireServiceRegisteredForCruise(cruise.getCruiseId(), serviceId);
         shipServices.requireServiceForRequest(cruise.getCruiseId(), serviceId);
         portCallBooking.requireOnboardBooking(cruise, now);
         if (onboardSale) {
@@ -380,6 +381,10 @@ public class ServiceRequestService {
         var service =
                 services.findByIdForUpdate(r.getService().getServiceId())
                         .orElseThrow(() -> missing("Service", r.getService().getServiceId()));
+        if (r.getBooking() == null || r.getBooking().getCruise() == null)
+            throw new BusinessException("SERVICE_BOOKING_REQUIRED", "Select a confirmed booking passenger for the service");
+        shipServices.requireServiceRegisteredForCruise(
+                r.getBooking().getCruise().getCruiseId(), service.getServiceId());
         if (r.getServiceSchedule() == null) {
             assertCapacity(service, quantity, r.getQuantity());
         } else {

@@ -1,5 +1,7 @@
 # POST /cruise/{cruiseId}/staff
 
+HR may assign `roleInCruise=OPERATIONS_MANAGER` only to an account with the matching active system role. The response returns Employee `fullName`. See [staffing handoff](../SHIP-STAFFING-HANDOFF.md).
+
 ```mermaid
 sequenceDiagram
     title POST /cruise/{cruiseId}/staff — CruiseController.assignStaff

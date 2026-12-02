@@ -1204,7 +1204,7 @@ public class ScheduleMaterializationService {
                                         "entryId",
                                         entry.getEntryId()));
                     if (!Boolean.TRUE.equals(projectedStop.getIsDisembarkation())) {
-                        activityCutoff = limit;
+                        activityCutoff = projectedStop.getPlannedDeparture();
                     }
                 }
                 if (enforceNewTiming) {
