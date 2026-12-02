@@ -393,7 +393,7 @@ sequenceDiagram
 
 ## Shore excursion template selection
 
-The port manager configures a destination served by the port. The activity service manager creates a reusable tour definition tied to that destination. Definitions have a separate `definitionStatus`; only `ACTIVE` definitions are returned to planners. The planner loads sources filtered by destination and optional port before selecting a template for the itinerary call. Supplier status is not changed by catalog operations; actual scheduled occurrences still require the active+verified supplier policy.
+The port manager can configure catalogue destination suggestions for a port. The activity service manager creates a reusable tour definition tied to a destination. Definitions have a separate `definitionStatus`; only `ACTIVE` definitions are returned to planners. The planner selects a source by the explicit destination planned on the itinerary call. The optional call port anchors time and operations, but does not have to map to that destination. Supplier status is not changed by catalog operations; actual scheduled occurrences still require the active+verified supplier policy.
 
 ```mermaid
 sequenceDiagram
@@ -419,8 +419,8 @@ sequenceDiagram
     Planner->>API: POST program assignments with If-Match
     API->>Service: Authorized draft assignment
     Service->>Repo: Lock draft and recheck revision, port call and template
-    Repo->>DB: Read planned destination, port access and template destination
-    alt Missing destination, mismatch or destination not served/planned
+    Repo->>DB: Read active call port, planned destination and template destination
+    alt Inactive call port, missing destination, mismatch or destination not planned
         Service-->>API: Business error and transaction rollback
         API-->>Planner: Validation error
     else Valid template for this port call destination
@@ -445,7 +445,7 @@ sequenceDiagram
     Client->>Security: Save / validate / finalize schedule, create / update cruise, or sync programs
     Security->>Controller: Existing route authorization
     Controller->>Service: Validated inputs and existing revision checks
-    Service->>Repo: Read source template, planned stop destination and active port access
+    Service->>Repo: Read source template, planned stop destination and active call port
     Repo->>DB: Bound queries under operation transaction
     alt Template missing, inactive, unlinked or tied to a different destination
         Service-->>Controller: Save error, validation issue or failed operational mapping
@@ -456,3 +456,9 @@ sequenceDiagram
     end
     Controller-->>Client: Result or mapped error
 ```
+
+## PO BR14-DEC-01 2026-11-30
+
+Approved Shared Venue Scheduling replaces Report3 BR-14 exclusive venue/time and its mandatory setup/teardown buffers. Same-area overlapping onboard activities may be scheduled while BR-13, exact effective model/scope, eligibility, trip times, per-activity capacity, staff, permissions, revision and lifecycle remain enforced. scheduleConflicts returning0 is limited to the removed venue-exclusive rule. This decision does not amend shore excursions, POS or other resource conflicts. Earlier shore-overlap behavior described above is separate implementation history, not authorization derived from BR14-DEC-01. Existing checkout/packing timing guards are separate and retained. Aggregate simultaneous venue capacity remains an explicit policy/enforcement gap.
+
+Decision authority: paired Frontend CASMS_REQUIREMENT_DECISION_LOG.md BR14-DEC-01. Runtime result is recorded separately in PHASE_00; source alignment is not test PASS.

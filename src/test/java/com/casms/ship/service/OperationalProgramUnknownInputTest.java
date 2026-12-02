@@ -195,6 +195,21 @@ class OperationalProgramUnknownInputTest {
 
     @Test
     void shoreProgramUsesItsOwnStartAndEndCalendarDaysInPortTime() {
+        var saved = mapShore(10);
+        assertEquals(Instant.parse("2028-03-01T15:00:00Z"), saved.getStartTime());
+        assertEquals(Instant.parse("2028-03-01T17:00:00Z"), saved.getPlannedReturnTime());
+    }
+
+    @Test
+    void unconfiguredShoreDefinitionCreatesOnlyAnIncompletePlannedOccurrence() {
+        var saved = mapShore(null);
+        assertNull(saved.getMaximumCapacity());
+        assertEquals(ShoreExcursionStatus.PLANNED, saved.getStatus());
+        assertNotNull(saved.getCruiseStop());
+        assertNotNull(saved.getSupplier());
+    }
+
+    private ShoreExcursion mapShore(Integer capacity) {
         var version = new TripScheduleVersion();
         version.setVersionId(UUID.randomUUID());
         var cruise = new Cruise();
@@ -236,7 +251,7 @@ class OperationalProgramUnknownInputTest {
         template.setStatus(ShoreExcursionStatus.PLANNED);
         template.setDestination(destination);
         template.setSupplier(supplier);
-        template.setMaximumCapacity(10);
+        template.setMaximumCapacity(capacity);
         template.setMinimumParticipants(1);
         template.setPrice(BigDecimal.ZERO);
         template.setCurrencyCode("VND");
@@ -269,6 +284,8 @@ class OperationalProgramUnknownInputTest {
                         });
         var report = service.mapOperationalPrograms(cruise, version);
         assertEquals(1, report.getShoreExcursionsCount(), report.getWarnings().toString());
+        assertEquals(capacity == null ? "INCOMPLETE" : "CREATED", report.getItems().getFirst().getStatus());
+        if (capacity == null) assertTrue(report.getItems().getFirst().getRequiredData().contains("sức chứa"));
         var saved = ArgumentCaptor.forClass(ShoreExcursion.class);
         verify(excursions).save(saved.capture());
         assertEquals(Instant.parse("2028-03-01T15:00:00Z"), saved.getValue().getStartTime());
@@ -280,6 +297,7 @@ class OperationalProgramUnknownInputTest {
         assertEquals(2, saved.getValue().getRequiredStaffCount());
         assertEquals("Bring identification", saved.getValue().getNotes());
         assertEquals("VND", saved.getValue().getCurrencyCode());
+        return saved.getValue();
     }
 
     @Test

@@ -289,7 +289,7 @@ public class ShipTypeService {
         if (ShipStatus.isOperational(ship.getStatus()) && previous != null && previous.imoNumber() != null
                 && !Objects.equals(previous.imoNumber(), profile.imoNumber())) {
             throw new BusinessException(HttpStatus.CONFLICT, "IMO_LOCKED",
-                    "Không thể thay đổi số IMO khi tàu đã được xác minh đưa vào khai thác.");
+                    "Không thể thay đổi số IMO khi tàu đã được xác minh đưa vào hoạt động.");
         }
         var auth = SecurityContextHolder.getContext().getAuthentication();
         if (auth != null && auth.getPrincipal() instanceof CasmsPrincipal principal) {

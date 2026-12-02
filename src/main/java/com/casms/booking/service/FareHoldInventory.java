@@ -22,7 +22,7 @@ class FareHoldInventory {
     private final CruisePackagePurchaseSnapshotService snapshots;
     private final JdbcTemplate jdbc;
 
-    /** Caller locks the Cruise. Simulate placements only, leaving actual cabin assignment unchanged. */
+    /** Caller locks the Cruise. Simulate private-cabin placements only, leaving actual cabin assignment unchanged. */
     void verify(Cruise cruise, List<QuoteLineItem> incoming) {
         Map<String, Group> groups = new TreeMap<>();
         for (var hold : passengers.findActiveUnassignedFareHolds(cruise.getCruiseId())) {
@@ -34,32 +34,16 @@ class FareHoldInventory {
         }
         if (groups.isEmpty()) return;
 
-        Map<UUID, Integer> remaining = new HashMap<>();
-        Map<UUID, CabinType> types = new HashMap<>();
-        jdbc.query("""
-                SELECT c.cabin_id, c.cabin_type::text, c.capacity - COALESCE(occupied.slots, 0) AS remaining
-                FROM "Cabin" c
-                LEFT JOIN (
-                    SELECT ca.cabin_id, COUNT(*) AS slots
-                    FROM "CabinAssignment" ca JOIN "BookingPassenger" p USING (booking_passenger_id)
-                    JOIN "Booking" b USING (booking_id)
-                    WHERE b.cruise_id = ? AND ca.valid_to IS NULL AND p.participation_status = 'Active'
-                      AND (b.booking_status = 'Confirmed' OR (b.booking_status = 'Draft'
-                        AND (b.hold_expires_at IS NULL OR b.hold_expires_at > CURRENT_TIMESTAMP)))
-                    GROUP BY ca.cabin_id
-                ) occupied USING (cabin_id)
-                WHERE c.ship_id = ? AND c.status = 'AVAILABLE'
-                """, rs -> {
-            UUID id = rs.getObject("cabin_id", UUID.class);
-            remaining.put(id, rs.getInt("remaining"));
-            types.put(id, CabinType.valueOf(rs.getString("cabin_type")));
-        }, cruise.getCruiseId(), cruise.getShip().getShipId());
+        AvailableCabinPool pool = loadUnoccupiedAvailableCabins(cruise);
         for (var line : incoming) {
-            if (line.getCabinId() != null)
-                remaining.computeIfPresent(line.getCabinId(), (id, slots) -> slots - 1);
+            if (line.getCabinId() != null) {
+                // An incoming physical-cabin booking consumes the entire cabin for private-cabin feasibility.
+                pool.capacityByCabin().remove(line.getCabinId());
+            }
         }
-        groups.values().forEach(group -> group.cabins.removeIf(id -> types.get(id) != group.type));
-        fitGroups(groups.values(), remaining);
+        groups.values().forEach(group ->
+                group.cabins.removeIf(id -> pool.typeByCabin().get(id) != group.type || !pool.capacityByCabin().containsKey(id)));
+        fitGroups(groups.values(), pool.capacityByCabin());
     }
 
     /** Read-only feasibility check used by initial cabin allocation options to avoid double counting. */
@@ -73,10 +57,27 @@ class FareHoldInventory {
             if (targetKey.equals(key)) continue;
             add(groups, key, snapshots.intent(hold));
         }
-        Map<UUID, Integer> remaining = new HashMap<>();
-        Map<UUID, CabinType> types = new HashMap<>();
+        AvailableCabinPool pool = loadUnoccupiedAvailableCabins(cruise);
+        Integer candidateCapacity = pool.capacityByCabin().get(candidateCabinId);
+        if (candidateCapacity == null || candidateCapacity < groupSize) return false;
+        // Private-cabin policy: allocating candidateCabinId consumes the entire cabin.
+        pool.capacityByCabin().remove(candidateCabinId);
+        if (groups.isEmpty()) return true;
+        groups.values().forEach(group ->
+                group.cabins.removeIf(id -> pool.typeByCabin().get(id) != group.type || !pool.capacityByCabin().containsKey(id)));
+        try {
+            fitGroups(groups.values(), pool.capacityByCabin());
+            return true;
+        } catch (BusinessException ignored) {
+            return false;
+        }
+    }
+
+    private AvailableCabinPool loadUnoccupiedAvailableCabins(Cruise cruise) {
+        Map<UUID, Integer> capacityByCabin = new HashMap<>();
+        Map<UUID, CabinType> typeByCabin = new HashMap<>();
         jdbc.query("""
-                SELECT c.cabin_id, c.cabin_type::text, c.capacity - COALESCE(occupied.slots, 0) AS remaining
+                SELECT c.cabin_id, c.cabin_type::text, c.capacity
                 FROM "Cabin" c
                 LEFT JOIN (
                     SELECT ca.cabin_id, COUNT(*) AS slots
@@ -87,24 +88,16 @@ class FareHoldInventory {
                         AND (b.hold_expires_at IS NULL OR b.hold_expires_at > CURRENT_TIMESTAMP)))
                     GROUP BY ca.cabin_id
                 ) occupied USING (cabin_id)
-                WHERE c.ship_id = ? AND c.status = 'AVAILABLE'
+                WHERE c.ship_id = ? AND c.status = 'AVAILABLE' AND COALESCE(occupied.slots, 0) = 0
                 """, rs -> {
             UUID id = rs.getObject("cabin_id", UUID.class);
-            remaining.put(id, rs.getInt("remaining"));
-            types.put(id, CabinType.valueOf(rs.getString("cabin_type")));
+            capacityByCabin.put(id, rs.getInt("capacity"));
+            typeByCabin.put(id, CabinType.valueOf(rs.getString("cabin_type")));
         }, cruise.getCruiseId(), cruise.getShip().getShipId());
-        Integer candidateSlots = remaining.get(candidateCabinId);
-        if (candidateSlots == null || candidateSlots < groupSize) return false;
-        remaining.put(candidateCabinId, candidateSlots - groupSize);
-        if (groups.isEmpty()) return true;
-        groups.values().forEach(group -> group.cabins.removeIf(id -> types.get(id) != group.type));
-        try {
-            fitGroups(groups.values(), remaining);
-            return true;
-        } catch (BusinessException ignored) {
-            return false;
-        }
+        return new AvailableCabinPool(capacityByCabin, typeByCabin);
     }
+
+    private record AvailableCabinPool(Map<UUID, Integer> capacityByCabin, Map<UUID, CabinType> typeByCabin) {}
 
     private static void add(Map<String, Group> groups, String key, CruisePackagePurchaseSelection fare) {
         if (fare == null) throw exhausted();
@@ -114,18 +107,52 @@ class FareHoldInventory {
         group.size++;
     }
 
-    static void fitGroups(Collection<Group> groups, Map<UUID, Integer> remaining) {
-        var ordered = groups.stream()
-                .sorted(Comparator.comparingInt((Group group) -> group.cabins.size())
-                        .thenComparing(Comparator.comparingInt((Group group) -> group.size).reversed()))
-                .toList();
-        for (Group group : ordered) {
-            UUID cabin = group.cabins.stream()
-                    .filter(id -> remaining.getOrDefault(id, 0) >= group.size)
-                    .min(Comparator.comparingInt((UUID id) -> remaining.get(id)).thenComparing(Comparator.naturalOrder()))
-                    .orElseThrow(FareHoldInventory::exhausted);
-            remaining.compute(cabin, (id, slots) -> slots - group.size);
+    /**
+     * Exact private-cabin feasibility check via deterministic bipartite matching (augmenting paths).
+     * Each independent group must match its own unoccupied cabin with capacity >= group.size.
+     */
+    static void fitGroups(Collection<Group> groups, Map<UUID, Integer> availableCabins) {
+        if (groups.isEmpty()) return;
+        record EligibleGroup(int size, List<UUID> candidates) {}
+
+        List<EligibleGroup> ordered = new ArrayList<>(groups.size());
+        for (Group group : groups) {
+            List<UUID> candidates = group.cabins.stream()
+                    .filter(id -> availableCabins.getOrDefault(id, 0) >= group.size)
+                    .sorted(Comparator.comparingInt((UUID id) -> availableCabins.get(id))
+                            .thenComparing(Comparator.naturalOrder()))
+                    .toList();
+            if (candidates.isEmpty()) throw exhausted();
+            ordered.add(new EligibleGroup(group.size, candidates));
         }
+        ordered.sort(Comparator.comparingInt((EligibleGroup g) -> g.candidates().size())
+                .thenComparing(Comparator.comparingInt(EligibleGroup::size).reversed())
+                .thenComparing(g -> g.candidates().getFirst()));
+
+        Map<UUID, Integer> matchedGroupByCabin = new HashMap<>();
+        for (int groupIndex = 0; groupIndex < ordered.size(); groupIndex++) {
+            Set<UUID> visitedCabins = new HashSet<>();
+            if (!tryAugment(groupIndex, ordered.stream().map(EligibleGroup::candidates).toList(),
+                    matchedGroupByCabin, visitedCabins)) {
+                throw exhausted();
+            }
+        }
+    }
+
+    private static boolean tryAugment(
+            int groupIndex,
+            List<List<UUID>> adjacency,
+            Map<UUID, Integer> matchedGroupByCabin,
+            Set<UUID> visitedCabins) {
+        for (UUID cabinId : adjacency.get(groupIndex)) {
+            if (!visitedCabins.add(cabinId)) continue;
+            Integer currentOwner = matchedGroupByCabin.get(cabinId);
+            if (currentOwner == null || tryAugment(currentOwner, adjacency, matchedGroupByCabin, visitedCabins)) {
+                matchedGroupByCabin.put(cabinId, groupIndex);
+                return true;
+            }
+        }
+        return false;
     }
 
     static final class Group {

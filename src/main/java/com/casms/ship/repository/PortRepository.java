@@ -92,15 +92,6 @@ SELECT EXISTS (SELECT 1 FROM "PortCallWindow" WHERE port_id=:id)
     List<ActivePortDestination> findActivePortDestinations(
             @Param("portId") UUID portId, @Param("destinationId") UUID destinationId);
 
-    @Query(value = """
-            SELECT EXISTS(
-              SELECT 1 FROM \"PortDestinationAccess\" a
-              JOIN \"Port\" p ON p.port_id=a.port_id AND p.status='ACTIVE'
-              JOIN \"Destination\" d ON d.destination_id=a.destination_id AND d.status='ACTIVE'
-              WHERE a.port_id=:portId AND a.destination_id=:destinationId)
-            """, nativeQuery = true)
-    boolean servesActiveDestination(@Param("portId") UUID portId, @Param("destinationId") UUID destinationId);
-
     @Modifying
     @Query(value = "DELETE FROM \"PortDestinationAccess\" WHERE port_id=:portId", nativeQuery = true)
     void deleteServedDestinations(@Param("portId") UUID portId);

@@ -35,6 +35,9 @@ public class PlanningSourceExcursionResponse {
     @Schema(description = "Điểm tập trung")
     private String meetingPoint;
 
+    @Schema(description = "Thời lượng dự kiến của tour tính bằng phút")
+    private Integer estimatedDurationMinutes;
+
     @Schema(description = "ID cảng đang lọc hoặc cảng mặc định còn hoạt động và phục vụ điểm đến")
     private UUID portId;
 

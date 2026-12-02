@@ -14,8 +14,10 @@ import com.casms.common.exception.ResourceNotFoundException;
 import com.casms.identity.enums.Role;
 import com.casms.payment.dto.request.RefundCreateRequest;
 import com.casms.payment.entity.Payment;
+import com.casms.payment.enums.PaymentOperationType;
 import com.casms.payment.enums.PaymentStatus;
 import com.casms.payment.repository.PaymentRepository;
+import com.casms.payment.service.BookingPaymentBalanceHelper;
 import com.casms.payment.service.RefundService;
 import com.casms.security.principal.CasmsPrincipal;
 import com.casms.ship.entity.OperationalIssue;
@@ -84,7 +86,11 @@ public class CancellationWorkflowService {
             throw conflict("CANCELLATION_ALREADY_ACTIVE", "Đặt chỗ đã hủy hoặc đã có yêu cầu đang xử lý.");
         }
         Instant departureAt = booking.getCruise() == null ? null : booking.getCruise().getDepartureDatetime();
-        if (departureAt != null && !departureAt.isAfter(Instant.now())) {
+        if (departureAt == null) {
+            throw conflict("CANCELLATION_SCHEDULE_UNAVAILABLE",
+                    "Chuyến khởi hành chưa có thời gian xuất bến hợp lệ để tiếp nhận yêu cầu hủy.");
+        }
+        if (!departureAt.isAfter(Instant.now())) {
             throw conflict("CANCELLATION_AFTER_DEPARTURE", "Chuyến khởi hành đã xuất bến nên không thể gửi yêu cầu hủy đặt chỗ.");
         }
         if (issueId != null) requireIssueOnBooking(booking, issueId);
@@ -96,9 +102,9 @@ public class CancellationWorkflowService {
         cancellation.setIdempotencyKey(key);
         cancellation.setIssueId(issueId);
         cancellation.setRequestedAt(Instant.now());
-        cancellation.setDepartureAt(booking.getCruise().getDepartureDatetime());
+        cancellation.setDepartureAt(departureAt);
         cancellation.setStatus(issueId == null ? Status.PENDING_FINANCE : Status.PENDING_OPS);
-        return view(cases.saveAndFlush(cancellation), actor);
+        return view(cases.saveAndFlush(cancellation), booking, actor);
     }
 
     @Transactional(readOnly = true)
@@ -143,8 +149,12 @@ public class CancellationWorkflowService {
     @Transactional
     public CaseView transition(UUID id, String action, long revision, String reason, CasmsPrincipal actor) {
         requireActor(actor);
+        var snapshot = cases.findById(id).orElseThrow(() -> new ResourceNotFoundException("CancellationCase", id));
+        // Canonical lock ordering (C02/E01-08): acquire Booking lock BEFORE CancellationCase lock
+        // so concurrent payment/allocation/check-in/request/approval cannot deadlock.
+        var booking = bookings.findByIdForUpdate(snapshot.getBookingId())
+                .orElseThrow(() -> new ResourceNotFoundException("Booking", snapshot.getBookingId()));
         var cancellation = cases.lockById(id).orElseThrow(() -> new ResourceNotFoundException("CancellationCase", id));
-        var booking = booking(cancellation.getBookingId());
         UUID actorId = actor.getUserId();
         switch (action) {
             case "verify" -> {
@@ -155,8 +165,9 @@ public class CancellationWorkflowService {
                         || actorId.equals(cancellation.getVerifiedBy())) throw denied();
             }
             case "withdraw" -> {
-                if (!actorId.equals(cancellation.getRequestedBy())) throw denied();
-                if (!isOwner(booking, actor)) requireAssignment(booking, actor);
+                if (!actorId.equals(cancellation.getRequestedBy()) || !canWithdrawAsRequester(booking, actor)) {
+                    throw denied();
+                }
             }
             default -> throw new ResourceNotFoundException("Cancellation action", action);
         }
@@ -165,7 +176,7 @@ public class CancellationWorkflowService {
         }
         switch (action) {
             case "verify" -> {
-                if (!ACTIVE.contains(cancellation.getStatus())) throw invalidState();
+                if (!canVerifyCase(cancellation)) throw invalidState();
                 var issue = requireIssueOnBooking(booking, cancellation.getIssueId());
                 if (issue.getVerifiedAt() == null || issue.getVerifiedBy() == null) {
                     throw conflict("CANCELLATION_ISSUE_NOT_VERIFIED", "Cần xác minh sự cố vận hành trước.");
@@ -178,9 +189,14 @@ public class CancellationWorkflowService {
                 requireStatus(cancellation, Status.PENDING_FINANCE);
                 String decision = requiredText(reason, 1000);
                 if ("approve".equals(action)) {
+                    if (booking.getBookingStatus() == BookingStatus.Cancelled) {
+                        throw conflict("BOOKING_ALREADY_CANCELLED",
+                                "Đặt chỗ đã bị hủy trước đó; không thể duyệt hủy lặp lại.");
+                    }
                     if (cancellation.getIssueId() != null) {
                         var issue = requireIssueOnBooking(booking, cancellation.getIssueId());
                         if (cancellation.getVerifiedAt() == null || issue.getVerifiedAt() == null
+                                || issue.getVerifiedBy() == null
                                 || issue.getVerifiedAt().isAfter(cancellation.getVerifiedAt())) {
                             throw conflict("CANCELLATION_ISSUE_NOT_VERIFIED", "Cần xác minh lại sự cố vận hành.");
                         }
@@ -189,7 +205,7 @@ public class CancellationWorkflowService {
                     request.setReason(cancellation.getReason());
                     bookingService.cancel(booking.getBookingId(), request, actor);
                     cancellation.setStatus(Status.COMPLETED);
-                    createPendingRefundsForCancellation(booking.getBookingId(), cancellation.getCaseId(), decision);
+                    createPendingRefundsForCancellation(booking, cancellation.getCaseId(), decision);
                 } else {
                     cancellation.setStatus(Status.REJECTED);
                 }
@@ -205,7 +221,7 @@ public class CancellationWorkflowService {
             }
             default -> throw new IllegalStateException("Unexpected cancellation action");
         }
-        return view(cases.saveAndFlush(cancellation), actor);
+        return view(cases.saveAndFlush(cancellation), booking, actor);
     }
 
     private OperationalIssue requireIssueOnBooking(Booking booking, UUID id) {
@@ -239,16 +255,56 @@ public class CancellationWorkflowService {
         return bookings.findById(id).orElseThrow(() -> new ResourceNotFoundException("Booking", id));
     }
 
+    private boolean canWithdrawAsRequester(Booking booking, CasmsPrincipal actor) {
+        if (isOwner(booking, actor)) {
+            return true;
+        }
+        if (!actor.hasRole(Role.BOOKING_AGENT) || !actor.hasAuthority("BOOKING_CANCEL")) {
+            return false;
+        }
+        if (booking == null || booking.getCruise() == null || booking.getCruise().getCruiseId() == null) {
+            return false;
+        }
+        try {
+            BookingAgentCruiseScope.requireAssigned(cruises, booking.getCruise().getCruiseId(), actor.getUserId());
+            return true;
+        } catch (AccessDeniedException ex) {
+            return false;
+        }
+    }
+
+    private boolean canVerifyCase(CancellationCase c) {
+        if (c.getStatus() == Status.PENDING_OPS) {
+            return true;
+        }
+        if (c.getStatus() == Status.PENDING_FINANCE && c.getIssueId() != null) {
+            return issues.findById(c.getIssueId())
+                    .map(issue -> issue.getVerifiedAt() != null
+                            && (c.getVerifiedAt() == null || issue.getVerifiedAt().isAfter(c.getVerifiedAt())))
+                    .orElse(false);
+        }
+        return false;
+    }
+
     private CaseView view(CancellationCase c, CasmsPrincipal actor) {
+        Booking booking = bookings.findById(c.getBookingId()).orElse(null);
+        return view(c, booking, actor);
+    }
+
+    private CaseView view(CancellationCase c, Booking booking, CasmsPrincipal actor) {
         boolean finance = isFinance(actor);
         boolean ops = isAssignedOps(c, actor);
         var actions = new ArrayList<String>();
-        if (ops && ACTIVE.contains(c.getStatus())) actions.add("verify");
+        if (ops && canVerifyCase(c)) actions.add("verify");
         if (finance && c.getStatus() == Status.PENDING_FINANCE
                 && !actor.getUserId().equals(c.getRequestedBy()) && !actor.getUserId().equals(c.getVerifiedBy())) {
             actions.addAll(List.of("approve", "reject"));
         }
-        if (ACTIVE.contains(c.getStatus()) && actor.getUserId().equals(c.getRequestedBy())) actions.add("withdraw");
+        if (ACTIVE.contains(c.getStatus())
+                && actor.getUserId().equals(c.getRequestedBy())
+                && canWithdrawAsRequester(booking, actor)) {
+            actions.add("withdraw");
+        }
         return new CaseView(c.getCaseId(), c.getBookingId(), c.getScenario(), c.getStatus(), c.getReason(),
                 c.getRequestedAt(), c.getDepartureAt(), c.getRevision(), finance || ops ? c.getIssueId() : null,
                 finance || ops ? c.getVerifiedBy() : null, finance || ops ? c.getVerifiedAt() : null,
@@ -260,28 +316,41 @@ public class CancellationWorkflowService {
     }
 
     /**
-     * RG-06 (CASMS-REFUND-001): Auto-create idempotent PENDING (Requested) refund records when
-     * an approved cancellation has confirmed payments > 0. Never auto-disburses funds.
+     * RG-06 (CASMS-REFUND-001) & E01-09: Auto-create idempotent PENDING (Requested) refund records
+     * for qualifying settled booking payments with remaining refundable balance > 0.
+     * Excludes onboard collections, respects prior/outstanding refunds, never auto-disburses.
      */
-    private void createPendingRefundsForCancellation(UUID bookingId, UUID caseId, String decision) {
-        if (paymentRepository == null || refundService == null) {
-            return;
-        }
-        List<Payment> confirmedPayments =
+    private void createPendingRefundsForCancellation(Booking booking, UUID caseId, String decision) {
+        UUID bookingId = booking.getBookingId();
+        String bookingCurrency = booking.getCurrency();
+        List<Payment> eligiblePayments =
                 paymentRepository.findForBookingReadOnly(bookingId).stream()
-                        .filter(p -> p.getStatus() == PaymentStatus.Confirmed)
-                        .filter(
-                                p ->
-                                        p.getConfirmedAmount() != null
-                                                && p.getConfirmedAmount().compareTo(BigDecimal.ZERO) > 0)
+                        .filter(p -> p != null
+                                && p.getStatus() == PaymentStatus.Confirmed
+                                && p.getOnboardAccount() == null
+                                && p.getOperationType() == PaymentOperationType.Collect
+                                && p.getConfirmedAt() != null
+                                && p.getConfirmedAmount() != null
+                                && p.getConfirmedAmount().signum() > 0
+                                && BookingPaymentBalanceHelper.belongsToBooking(p, bookingId)
+                                && BookingPaymentBalanceHelper.hasSettlementEvidence(p)
+                                && BookingPaymentBalanceHelper.matchesCurrency(p.getCurrency(), bookingCurrency))
                         .toList();
-        for (Payment payment : confirmedPayments) {
+        for (Payment payment : eligiblePayments) {
+            String idemKey = "CANCEL_CASE:" + caseId + ":" + payment.getPaymentId();
+            if (refundService.existsByIdempotencyKey(idemKey)) {
+                continue;
+            }
+            BigDecimal remaining = refundService.remainingRefundableAmount(payment);
+            if (remaining == null || remaining.signum() <= 0) {
+                continue;
+            }
             RefundCreateRequest refundReq = new RefundCreateRequest();
             refundReq.setOriginalPaymentId(payment.getPaymentId());
-            refundReq.setRequestedAmount(payment.getConfirmedAmount());
+            refundReq.setRequestedAmount(remaining);
             refundReq.setCurrency(payment.getCurrency());
             refundReq.setRefundReason("Hoàn tiền theo duyệt hủy đặt chỗ: " + decision);
-            refundReq.setIdempotencyKey("CANCEL_CASE:" + caseId + ":" + payment.getPaymentId());
+            refundReq.setIdempotencyKey(idemKey);
             refundService.createRefund(refundReq);
         }
     }

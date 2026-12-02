@@ -19,6 +19,6 @@ public class TripArchiveRequest {
             example = "1")
     private Long expectedRevision;
 
-    @Schema(description = "Lý do lưu trữ Trip", example = "Ngưng khai thác lịch trình này")
+    @Schema(description = "Lý do lưu trữ Trip", example = "Ngưng hoạt động lịch trình này")
     private String reason;
 }

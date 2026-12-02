@@ -36,7 +36,7 @@ class CruiseSaleCatalogTest {
         for (int i = 0; i < rows.size(); i++)
             doReturn(CruiseSellabilityResponse.builder().saleState(states[i]).build())
                     .when(service)
-                    .getPublicSellability(rows.get(i).getCruiseId());
+                    .getCatalogSellability(rows.get(i).getCruiseId());
         var result = service.listOpenForSale(null, null, null, null, null, PageRequest.of(1, 1));
         assertEquals(2, result.getTotalElements());
         assertEquals(2, result.getTotalPages());

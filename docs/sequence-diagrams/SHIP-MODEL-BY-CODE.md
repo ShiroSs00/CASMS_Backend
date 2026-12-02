@@ -1,5 +1,57 @@
 # Ship model create and update by code
 
+## UX70-DEC-01: public disclosure contract
+
+Operational READY and public APPROVED are independent. V154 adds ShipModel public release snapshot, approval/revocation user FKs/timestamps and disclosure revision, plus FACILITY public visibility/label. Database checks enforce allowed states, coherent approval/revocation metadata, nonnegative revision, PUBLIC nonblank label and null labels otherwise. Only ADMIN receives the new visibility-update/review authorities; existing lifecycle permission is unchanged.
+
+|Method|Route (relative to /api)|Authorization / result|
+|---|---|---|
+|GET|/ships/{shipId}/models/{modelId}/public-disclosure|SHIP_MODEL_READ; model must belong to ship; original area names Admin-only|
+|PUT|/ships/{shipId}/models/{modelId}/areas/{areaId}/public-disclosure|ADMIN + SHIP_MODEL_PUBLIC_VISIBILITY_UPDATE; visibility/publicLabel; required numeric If-Match|
+|POST|/ships/{shipId}/models/{modelId}/public-release/approve|ADMIN + SHIP_MODEL_PUBLIC_REVIEW; required numeric If-Match; optional reason|
+|POST|/ships/{shipId}/models/{modelId}/public-release/revoke|Same review authorization and concurrency contract|
+|GET|/ships/{shipId}/public-model|Anonymous; latest READY, operational ship, exact approval snapshot; unavailable404, no-store|
+|GET|/ships/{shipId}/public-model/{modelId}/assets/{assetPath}|Anonymous; same checks, current model and public asset allowlist; rechecked before bytes, no-store|
+
+Stale revision returns409 PUBLIC_DISCLOSURE_STALE. Missing readiness/safe assets prevents approval with409 PUBLIC_RELEASE_NOT_READY. Invalid PUBLIC label returns422. Private lifecycle/status is not revealed through public errors. Disclosure writes and AuditRepository.saveAndFlush share the business transaction. Audit failure rolls back the mutation; generic REQUIRES_NEW audit is not used.
+
+Optional immutable bundle manifest extension:
+
+```json
+{"publicAssets":{"exterior":"public/exterior.glb","decks":[{"deckId":"deck-03","asset":"public/decks/deck-03.glb"}]}}
+```
+
+Exterior is required for public approval; deck assets are optional. Files must be separate relative public/*.glb paths, exist, parse as GLB2 and be covered by checksums.json. Existing private files remain available only to authorized internal consumers. The bundle producer must prepare/review geometry, metadata and necessary selection node identifiers before upload. Structural/checksum validation cannot certify absence of sensitive geometry. No sanitizer or raw-model fallback exists.
+
+The public projection contains only assets.exterior, safe decks(id/number/name/asset), cabins(id/nodeName/deckId/deckNumber/cabinNumber/cabinType/capacity), and PUBLIC areas(id/nodeName/deckId/deckNumber/publicLabel). Cabin mappings remain separate; live booking inventory remains authoritative. Internal names/kinds, serviceDecks, commonInteriors, interiorDetails, metadataJson, source/reference metadata and assets.full are excluded.
+
+```mermaid
+sequenceDiagram
+    actor Admin
+    participant API as Disclosure Controller
+    participant S as Disclosure Service
+    participant DB as Model/Object/Audit transaction
+    actor Customer
+    Admin->>API: PUT area visibility + label, If-Match
+    API->>S: ADMIN + visibility authority
+    S->>DB: Lock ship/model; compare revision; update area; invalidate approval; audit
+    DB-->>Admin: Current disclosure revision
+    Admin->>API: POST approve, If-Match, optional reason
+    API->>S: ADMIN + review authority
+    S->>DB: Validate readiness/safe bundle; bind digest; save approval + audit
+    Customer->>S: GET public manifest or asset
+    S->>DB: Latest READY + operational + exact approved snapshot
+    S-->>Customer: Allowlisted projection/asset, or neutral404
+    Admin->>API: POST revoke, If-Match
+    S->>DB: Lock; revoke + revision + synchronous audit
+    Customer->>S: Next manifest/asset request
+    S-->>Customer: 404; cabin list remains available
+```
+
+Import holds the same model lock: changed asset identity clears approval and FACILITY disclosure configuration atomically and audits invalidation. Identical immutable bundle import retains classifications. Streaming revalidation prevents starting a newly unauthorized response; bytes already delivered cannot be recalled.
+
+Implementation/test evidence: sibling Frontend docs/ux-redesign/PHASE_00.md §17 and evidence/deadline-recovery. Public-safe real asset packs remain a separate required input; synthetic test GLBs are not demo certification.
+
 Khi tạo tàu từ model, payload có thể cung cấp bốn trường hồ sơ riêng của tàu. Các trường này không lấy từ manifest và không được đổi khi import lại. Xem [hồ sơ Ship](SHIP-BASIC-PROFILE.md).
 
 Endpoints are relative to /api. The client selects a model with modelKey. Storage identity and optional manifest revision are managed by the server.

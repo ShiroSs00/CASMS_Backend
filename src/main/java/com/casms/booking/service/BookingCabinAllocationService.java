@@ -47,6 +47,11 @@ import org.springframework.transaction.annotation.Transactional;
 @RequiredArgsConstructor
 public class BookingCabinAllocationService {
 
+    private static final String INCONSISTENT_GROUP_MESSAGE =
+            "Thông tin phân bổ cabin của nhóm chưa nhất quán. Cần đối chiếu hồ sơ trước khi tiếp tục.";
+
+    private record AllocationBlocker(String code, String message) {}
+
     private final BookingRepository bookingRepository;
     private final BookingPassengerRepository bookingPassengerRepository;
     private final CabinAssignmentRepository cabinAssignmentRepository;
@@ -57,6 +62,40 @@ public class BookingCabinAllocationService {
     private final FareHoldInventory fareHoldInventory;
     private final CruiseAuditService cruiseAuditService;
     private final BookingService bookingService;
+
+    /**
+     * Authoritative pre-departure lifecycle predicate shared by getOptions() and allocateInitialCabin().
+     * Initial cabin allocation belongs to booking-to-boarding preparation before actual cruise departure
+     * (IN_PROGRESS is operational workflow only; COMPLETED/CANCELLED are closed).
+     */
+    static boolean isCruiseOpenForInitialAllocation(CruiseStatus status) {
+        return status != null
+                && status != CruiseStatus.IN_PROGRESS
+                && status != CruiseStatus.COMPLETED
+                && status != CruiseStatus.CANCELLED;
+    }
+
+    private static AllocationBlocker resolveBookingAllocationBlocker(Booking booking, Cruise cruise) {
+        if (booking.getBookingStatus() != BookingStatus.Confirmed) {
+            return new AllocationBlocker(
+                    "BOOKING_NOT_CONFIRMED_FOR_ALLOCATION",
+                    "Chỉ được phân cabin vật lý lần đầu sau khi đặt chỗ đã ở trạng thái Confirmed.");
+        }
+        CruiseStatus cruiseStatus = cruise.getStatus();
+        if (!isCruiseOpenForInitialAllocation(cruiseStatus)) {
+            String msg =
+                    cruiseStatus == CruiseStatus.IN_PROGRESS
+                            ? "Chuyến khởi hành đã bắt đầu (IN_PROGRESS); không thể phân bổ cabin lần đầu."
+                            : "Chuyến khởi hành đã kết thúc hoặc bị hủy; không thể phân cabin.";
+            return new AllocationBlocker("CRUISE_CLOSED_FOR_ALLOCATION", msg);
+        }
+        if (cruise.getShip() == null) {
+            return new AllocationBlocker(
+                    "SHIP_NOT_ASSIGNED",
+                    "Chuyến khởi hành chưa có tàu được phân công.");
+        }
+        return null;
+    }
 
     @Transactional(readOnly = true)
     public CabinAllocationOptionsResponse getOptions(UUID bookingId, CasmsPrincipal principal) {
@@ -69,11 +108,8 @@ public class BookingCabinAllocationService {
 
         Ship ship = cruise.getShip();
         UUID shipId = ship != null ? ship.getShipId() : null;
-        boolean canAllocate =
-                booking.getBookingStatus() == BookingStatus.Confirmed
-                        && cruise.getStatus() != CruiseStatus.COMPLETED
-                        && cruise.getStatus() != CruiseStatus.CANCELLED
-                        && shipId != null;
+        AllocationBlocker bookingBlocker = resolveBookingAllocationBlocker(booking, cruise);
+        boolean canAllocate = bookingBlocker == null;
 
         List<BookingPassenger> allPassengers = bookingPassengerRepository.findByBookingBookingId(bookingId);
         Map<String, List<BookingPassenger>> byGroup = new LinkedHashMap<>();
@@ -102,15 +138,31 @@ public class BookingCabinAllocationService {
             List<BookingPassenger> members = entry.getValue();
             members.sort(Comparator.comparing(BookingPassenger::getBookingPassengerId));
 
+            // 1. Validate purchased selection evidence for EVERY active member (synchronize read & write invariants)
             CabinType groupCabinType = null;
             String logicalCategory = null;
             Set<UUID> allowedCabinIds = null;
+            boolean missingPurchaseSelection = false;
+            boolean cabinTypeMismatch = false;
             for (BookingPassenger member : members) {
-                CruisePackagePurchaseSelection selection = snapshots.intent(member);
-                if (selection == null) continue;
+                CruisePackagePurchaseSelection selection;
+                try {
+                    selection = snapshots.intent(member);
+                } catch (BusinessException ex) {
+                    selection = null;
+                }
+                if (selection == null
+                        || selection.cabinType() == null
+                        || selection.physicalCabinIds() == null
+                        || selection.physicalCabinIds().isEmpty()) {
+                    missingPurchaseSelection = true;
+                    continue;
+                }
                 if (groupCabinType == null) {
                     groupCabinType = selection.cabinType();
                     logicalCategory = selection.logicalCategory();
+                } else if (groupCabinType != selection.cabinType()) {
+                    cabinTypeMismatch = true;
                 }
                 if (allowedCabinIds == null) {
                     allowedCabinIds = new HashSet<>(selection.physicalCabinIds());
@@ -119,26 +171,62 @@ public class BookingCabinAllocationService {
                 }
             }
 
-            UUID assignedCabinId = null;
-            String assignedCabinNumber = null;
-            Integer assignedDeckNumber = null;
-            boolean allAllocated = !members.isEmpty();
+            // 2. Inspect active assignments across ALL members to detect full, partial, or split assignments
+            UUID firstAssignedCabinId = null;
+            String firstAssignedCabinNumber = null;
+            Integer firstAssignedDeckNumber = null;
+            Set<UUID> distinctAssignedCabinIds = new LinkedHashSet<>();
+            int assignedCount = 0;
+            Map<UUID, Cabin> memberAssignedCabin = new HashMap<>();
             for (BookingPassenger member : members) {
                 Optional<CabinAssignment> active =
                         cabinAssignmentRepository.findByBookingPassengerBookingPassengerIdAndValidToIsNull(
                                 member.getBookingPassengerId());
-                if (active.isEmpty()) {
-                    allAllocated = false;
-                } else if (assignedCabinId == null) {
+                if (active.isPresent() && active.get().getCabin() != null) {
                     Cabin c = active.get().getCabin();
-                    assignedCabinId = c.getCabinId();
-                    assignedCabinNumber = c.getCabinNumber();
-                    assignedDeckNumber = c.getDeck() != null ? c.getDeck().getDeckNumber() : null;
+                    assignedCount++;
+                    distinctAssignedCabinIds.add(c.getCabinId());
+                    memberAssignedCabin.put(member.getBookingPassengerId(), c);
+                    if (firstAssignedCabinId == null) {
+                        firstAssignedCabinId = c.getCabinId();
+                        firstAssignedCabinNumber = c.getCabinNumber();
+                        firstAssignedDeckNumber = c.getDeck() != null ? c.getDeck().getDeckNumber() : null;
+                    }
                 }
             }
 
+            boolean fullyConsistentAllocated =
+                    !members.isEmpty()
+                            && assignedCount == members.size()
+                            && distinctAssignedCabinIds.size() == 1;
+            boolean partiallyAllocated = assignedCount > 0 && assignedCount < members.size();
+            boolean splitAcrossCabins = distinctAssignedCabinIds.size() > 1;
+
+            String groupBlockerCode = null;
+            String groupBlockerMessage = null;
+            if (splitAcrossCabins) {
+                groupBlockerCode = "CABIN_GROUP_ASSIGNMENT_INCONSISTENT";
+                groupBlockerMessage = INCONSISTENT_GROUP_MESSAGE;
+            } else if (partiallyAllocated) {
+                groupBlockerCode = "CABIN_GROUP_PARTIALLY_ALLOCATED";
+                groupBlockerMessage = INCONSISTENT_GROUP_MESSAGE;
+            } else if (!fullyConsistentAllocated && missingPurchaseSelection) {
+                groupBlockerCode = "FARE_PURCHASE_INTENT_INVALID";
+                groupBlockerMessage =
+                        "Thiếu snapshot gói du thuyền đã mua cho một hoặc nhiều hành khách trong nhóm; chưa thể phân bổ cabin.";
+            } else if (!fullyConsistentAllocated && cabinTypeMismatch) {
+                groupBlockerCode = "CABIN_CATEGORY_MISMATCH";
+                groupBlockerMessage =
+                        "Các hành khách trong nhóm không có cùng hạng phòng đã mua; cần đối chiếu hồ sơ trước khi phân bổ.";
+            }
+
+            // 3. Only completely unallocated, consistent groups with complete purchase selection receive eligible cabins
             List<AvailableCabinResponse> eligibleCabins = new ArrayList<>();
-            if (canAllocate && !allAllocated && groupCabinType != null && allowedCabinIds != null) {
+            if (canAllocate
+                    && assignedCount == 0
+                    && groupBlockerCode == null
+                    && groupCabinType != null
+                    && allowedCabinIds != null) {
                 for (UUID candidateId : allowedCabinIds) {
                     Cabin cabin = cabinById.get(candidateId);
                     if (cabin == null
@@ -177,16 +265,25 @@ public class BookingCabinAllocationService {
                                 .thenComparing(
                                         AvailableCabinResponse::getCabinNumber,
                                         Comparator.nullsLast(Comparator.naturalOrder())));
+                if (eligibleCabins.isEmpty()) {
+                    groupBlockerCode = "NO_ELIGIBLE_CABIN";
+                    groupBlockerMessage =
+                            "Hiện không có phòng trống đúng hạng đáp ứng đủ sức chứa cho nhóm khách này.";
+                }
             }
 
             List<CabinAllocationOptionsResponse.GroupMember> memberDtos =
                     members.stream()
                             .map(
-                                    m ->
-                                            new CabinAllocationOptionsResponse.GroupMember(
-                                                    m.getBookingPassengerId(),
-                                                    m.getPassenger().getFullName(),
-                                                    m.getParticipationStatus().name()))
+                                    m -> {
+                                        Cabin assigned = memberAssignedCabin.get(m.getBookingPassengerId());
+                                        return new CabinAllocationOptionsResponse.GroupMember(
+                                                m.getBookingPassengerId(),
+                                                m.getPassenger().getFullName(),
+                                                m.getParticipationStatus().name(),
+                                                assigned != null ? assigned.getCabinId() : null,
+                                                assigned != null ? assigned.getCabinNumber() : null);
+                                    })
                             .toList();
 
             groupOptions.add(
@@ -194,10 +291,12 @@ public class BookingCabinAllocationService {
                             groupKey,
                             groupCabinType,
                             logicalCategory,
-                            allAllocated,
-                            assignedCabinId,
-                            assignedCabinNumber,
-                            assignedDeckNumber,
+                            fullyConsistentAllocated,
+                            fullyConsistentAllocated ? firstAssignedCabinId : null,
+                            fullyConsistentAllocated ? firstAssignedCabinNumber : null,
+                            fullyConsistentAllocated ? firstAssignedDeckNumber : null,
+                            groupBlockerCode,
+                            groupBlockerMessage,
                             memberDtos,
                             eligibleCabins));
         }
@@ -207,9 +306,12 @@ public class BookingCabinAllocationService {
                 booking.getBookingReference(),
                 booking.getBookingStatus(),
                 cruise.getCruiseId(),
+                cruise.getStatus(),
                 shipId,
                 ship != null ? ship.getShipName() : null,
                 canAllocate,
+                bookingBlocker != null ? bookingBlocker.code() : null,
+                bookingBlocker != null ? bookingBlocker.message() : null,
                 groupOptions);
     }
 
@@ -245,23 +347,12 @@ public class BookingCabinAllocationService {
                         .findByIdForUpdate(cruiseId)
                         .orElseThrow(() -> new ResourceNotFoundException("Cruise", cruiseId));
 
+        // Booking must be Confirmed before inspecting/replaying allocation
         if (booking.getBookingStatus() != BookingStatus.Confirmed) {
             throw new BusinessException(
                     HttpStatus.CONFLICT,
                     "BOOKING_NOT_CONFIRMED_FOR_ALLOCATION",
                     "Chỉ được phân cabin vật lý lần đầu sau khi đặt chỗ đã ở trạng thái Confirmed.");
-        }
-        if (cruise.getStatus() == CruiseStatus.COMPLETED || cruise.getStatus() == CruiseStatus.CANCELLED) {
-            throw new BusinessException(
-                    HttpStatus.CONFLICT,
-                    "CRUISE_CLOSED_FOR_ALLOCATION",
-                    "Chuyến khởi hành đã kết thúc hoặc bị hủy; không thể phân cabin.");
-        }
-        if (cruise.getShip() == null) {
-            throw new BusinessException(
-                    HttpStatus.CONFLICT,
-                    "SHIP_NOT_ASSIGNED",
-                    "Chuyến khởi hành chưa có tàu được phân công.");
         }
 
         List<BookingPassenger> groupMembers =
@@ -274,6 +365,12 @@ public class BookingCabinAllocationService {
                         .toList();
 
         if (groupMembers.isEmpty()) {
+            // Check cruise lifecycle blocker before 404 when cruise is already closed
+            AllocationBlocker lifecycleBlocker = resolveBookingAllocationBlocker(booking, cruise);
+            if (lifecycleBlocker != null) {
+                throw new BusinessException(
+                        HttpStatus.CONFLICT, lifecycleBlocker.code(), lifecycleBlocker.message());
+            }
             throw new BusinessException(
                     HttpStatus.NOT_FOUND,
                     "CABIN_GROUP_NOT_FOUND",
@@ -293,7 +390,8 @@ public class BookingCabinAllocationService {
                                                     member.getBookingPassengerId())));
         }
 
-        // Idempotent retry vs already allocated to another cabin
+        // Idempotent readback of an already completed identical assignment is preserved even if cruise
+        // has transitioned (never reinterprets a historical assignment as a new mutation).
         UUID requestedCabinId = request.cabinId();
         boolean allSameCabin = true;
         boolean anyAllocated = false;
@@ -301,7 +399,7 @@ public class BookingCabinAllocationService {
             Optional<CabinAssignment> existing =
                     cabinAssignmentRepository.findByBookingPassengerBookingPassengerIdAndValidToIsNull(
                             member.getBookingPassengerId());
-            if (existing.isPresent()) {
+            if (existing.isPresent() && existing.get().getCabin() != null) {
                 anyAllocated = true;
                 if (!requestedCabinId.equals(existing.get().getCabin().getCabinId())) {
                     allSameCabin = false;
@@ -313,6 +411,13 @@ public class BookingCabinAllocationService {
         if (allSameCabin) {
             return bookingService.detail(bookingId, principal);
         }
+
+        // Enforce authoritative pre-departure lifecycle predicate for any NEW initial allocation mutation
+        AllocationBlocker blocker = resolveBookingAllocationBlocker(booking, cruise);
+        if (blocker != null) {
+            throw new BusinessException(HttpStatus.CONFLICT, blocker.code(), blocker.message());
+        }
+
         if (anyAllocated) {
             throw new BusinessException(
                     HttpStatus.CONFLICT,
@@ -408,8 +513,6 @@ public class BookingCabinAllocationService {
         cabinAssignmentRepository.flush();
 
         // Re-verify remaining unassigned CATEGORY_HOLD groups on this cruise can still be accommodated.
-        // Newly flushed CabinAssignments are excluded from findActiveUnassignedFareHolds and counted
-        // in occupied.slots, preventing double counting.
         fareHoldInventory.verify(cruise, List.of());
 
         if (cruiseAuditService != null) {

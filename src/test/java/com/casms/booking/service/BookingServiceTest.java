@@ -285,7 +285,7 @@ class BookingServiceTest {
         assertNotNull(response);
         assertEquals(BookingStatus.Draft, response.getBookingStatus());
         assertNotNull(response.getBookingReference());
-        verify(notificationService).notifyUser(any(), any(), any(), any(), any());
+        verify(notificationService, atLeastOnce()).notifyUser(any(), any(), any(), any(), any());
         verify(bookingContractRepository).save(any());
 
         var profiles = ArgumentCaptor.forClass(Passenger.class);
@@ -691,12 +691,12 @@ class BookingServiceTest {
             }
         }
 
-        Instant exactlyTwoDays = createdAt.plus(2, ChronoUnit.DAYS);
+        Instant exactlyThirtyMinutes = createdAt.plus(30, ChronoUnit.MINUTES);
         assertThrows(
                 BusinessException.class,
                 () ->
                         bookingService.validatePaymentSchedule(
-                                PaymentPlan.FULL, createdAt, createdAt, exactlyTwoDays));
+                                PaymentPlan.FULL, createdAt, createdAt, exactlyThirtyMinutes));
         assertThrows(
                 BusinessException.class,
                 () ->

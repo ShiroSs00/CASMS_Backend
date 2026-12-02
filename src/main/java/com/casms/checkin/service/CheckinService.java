@@ -1,5 +1,6 @@
 package com.casms.checkin.service;
 
+import com.casms.booking.entity.Booking;
 import com.casms.booking.entity.BookingPassenger;
 import com.casms.booking.enums.BookingContractStatus;
 import com.casms.booking.enums.BookingStatus;
@@ -7,6 +8,7 @@ import com.casms.booking.enums.BookingPassengerParticipationStatus;
 import com.casms.booking.entity.CabinAssignment;
 import com.casms.booking.repository.BookingContractRepository;
 import com.casms.booking.repository.BookingPassengerRepository;
+import com.casms.booking.repository.BookingRepository;
 import com.casms.booking.repository.CabinAssignmentRepository;
 import com.casms.ship.entity.Cabin;
 import com.casms.ship.enums.CabinStatus;
@@ -17,10 +19,12 @@ import com.casms.common.exception.BusinessException;
 import com.casms.common.exception.ResourceNotFoundException;
 import com.casms.payment.entity.Installment;
 import com.casms.payment.entity.Payment;
+import com.casms.payment.entity.Refund;
 import com.casms.payment.enums.InstallmentStatus;
-import com.casms.payment.enums.PaymentStatus;
 import com.casms.payment.repository.InstallmentRepository;
 import com.casms.payment.repository.PaymentRepository;
+import com.casms.payment.repository.RefundRepository;
+import com.casms.payment.service.BookingPaymentBalanceHelper;
 import com.casms.ship.repository.CruiseRepository;
 import com.casms.ship.repository.BookingAgentCruiseScope;
 
@@ -48,10 +52,12 @@ public class CheckinService {
 
     private final CruiseCheckinRepository checkinRepository;
     private final BookingPassengerRepository bookingPassengerRepository;
+    private final BookingRepository bookingRepository;
     private final BookingContractRepository bookingContractRepository;
     private final CabinAssignmentRepository cabinAssignmentRepository;
     private final InstallmentRepository installmentRepository;
     private final PaymentRepository paymentRepository;
+    private final RefundRepository refundRepository;
     private final CruiseRepository cruises;
 
     @Transactional
@@ -92,6 +98,15 @@ public class CheckinService {
 
         if (checkin.getCheckinStatus() == CruiseCheckinStatus.BoardingReady) {
             return checkin;
+        }
+        if (checkin.getCheckinStatus() == CruiseCheckinStatus.NeedsReview
+                || checkin.getCheckinStatus() == CruiseCheckinStatus.Completed) {
+            throw new BusinessException(
+                    HttpStatus.CONFLICT,
+                    "CHECKIN_INVALID_TRANSITION",
+                    "Hồ sơ check-in đang ở trạng thái "
+                            + checkin.getCheckinStatus()
+                            + ", không thể khởi tạo lại.");
         }
         checkin.setCheckinStatus(CruiseCheckinStatus.InProgress);
         if (checkin.getStartedAt() == null) {
@@ -161,7 +176,7 @@ public class CheckinService {
         }
 
         // RG-08 (CASMS-CHECKIN-003): Verify pre-departure payable balance is settled (excludes onboard charges)
-        requirePreDeparturePaymentSettled(booking.getBookingId(), booking.getAgreedFareAmount());
+        requirePreDeparturePaymentSettled(booking);
 
         // Validate emergency contact details
         if (checkin.getEmergencyContactName() == null
@@ -223,21 +238,24 @@ public class CheckinService {
     @Transactional(readOnly = true)
     public CruiseCheckin getStatus(UUID bookingPassengerId, UUID userId, boolean staff,
             UUID assignedAgentId) {
-        if (assignedAgentId != null) {
-            var passenger = bookingPassengerRepository.findById(bookingPassengerId)
-                    .orElseThrow(() -> new ResourceNotFoundException("Booking passenger", bookingPassengerId));
-            requireAgentAssignment(passenger, assignedAgentId);
-        }
-        CruiseCheckin checkin =
-                checkinRepository
-                        .findByBookingPassenger_BookingPassengerId(bookingPassengerId)
+        BookingPassenger passenger =
+                bookingPassengerRepository
+                        .findById(bookingPassengerId)
                         .orElseThrow(
                                 () ->
                                         new ResourceNotFoundException(
-                                                "Checkin record not found for passenger: "
-                                                        + bookingPassengerId));
-        assertOwner(checkin.getBookingPassenger(), userId, staff);
-        return checkin;
+                                                "Booking passenger", bookingPassengerId));
+        requireAgentAssignment(passenger, assignedAgentId);
+        assertOwner(passenger, userId, staff);
+        return checkinRepository
+                .findByBookingPassenger_BookingPassengerId(bookingPassengerId)
+                .orElseThrow(
+                        () ->
+                                new BusinessException(
+                                        HttpStatus.NOT_FOUND,
+                                        "CHECKIN_RECORD_NOT_FOUND",
+                                        "Checkin record not found for passenger: "
+                                                + bookingPassengerId));
     }
 
     private void requireAgentAssignment(BookingPassenger passenger, UUID assignedAgentId) {
@@ -246,6 +264,11 @@ public class CheckinService {
     }
 
     private BookingPassenger lockPassenger(UUID id) {
+        // Preserve C02 lock ordering: lock parent Booking row before BookingPassenger row
+        // to prevent deadlocks with payment/cancellation/cabin allocation transactions.
+        bookingPassengerRepository
+                .findBookingIdByBookingPassengerId(id)
+                .ifPresent(bookingRepository::findByIdForUpdate);
         return bookingPassengerRepository.lockById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Booking passenger", id));
     }
@@ -265,10 +288,8 @@ public class CheckinService {
         }
     }
 
-    private void requirePreDeparturePaymentSettled(UUID bookingId, BigDecimal agreedFareAmount) {
-        if (installmentRepository == null || paymentRepository == null) {
-            return;
-        }
+    private void requirePreDeparturePaymentSettled(Booking booking) {
+        UUID bookingId = booking.getBookingId();
         List<Installment> scheduledInstallments =
                 installmentRepository.findByBookingBookingIdOrderBySequenceNoAsc(bookingId).stream()
                         .filter(i -> i.getStatus() == InstallmentStatus.Scheduled)
@@ -276,7 +297,9 @@ public class CheckinService {
 
         BigDecimal preDepartureRequired =
                 scheduledInstallments.isEmpty()
-                        ? (agreedFareAmount != null ? agreedFareAmount : BigDecimal.ZERO)
+                        ? (booking.getAgreedFareAmount() != null
+                                ? booking.getAgreedFareAmount()
+                                : BigDecimal.ZERO)
                         : scheduledInstallments.stream()
                                 .map(Installment::getRequiredAmount)
                                 .filter(a -> a != null)
@@ -286,22 +309,30 @@ public class CheckinService {
             return;
         }
 
-        BigDecimal paidPreDeparture =
+        // Reuse C03 single source of truth (BookingPaymentBalanceHelper):
+        // verified Confirmed/Captured Collect payments in booking currency with settlement evidence
+        // and non-null confirmedAmount (never falls back to requestedAmount), minus completed
+        // evidenced refunds, strictly excluding onboard charges.
+        List<Payment> preDeparturePayments =
                 paymentRepository.findForBookingReadOnly(bookingId).stream()
-                        .filter(p -> p.getOnboardAccount() == null)
+                        .filter(p -> p != null && p.getOnboardAccount() == null)
+                        .toList();
+        List<Refund> preDepartureRefunds =
+                refundRepository.findForBooking(bookingId).stream()
                         .filter(
-                                p ->
-                                        p.getStatus() == PaymentStatus.Captured
-                                                || p.getStatus() == PaymentStatus.Confirmed)
-                        .map(
-                                p ->
-                                        p.getConfirmedAmount() != null
-                                                ? p.getConfirmedAmount()
-                                                : p.getRequestedAmount())
-                        .filter(a -> a != null)
-                        .reduce(BigDecimal.ZERO, BigDecimal::add);
+                                r ->
+                                        r != null
+                                                && (r.getOriginalPayment() == null
+                                                        || r.getOriginalPayment()
+                                                                        .getOnboardAccount()
+                                                                == null))
+                        .toList();
 
-        if (paidPreDeparture.compareTo(preDepartureRequired) < 0) {
+        BigDecimal verifiedNetPaid =
+                BookingPaymentBalanceHelper.verifiedNetPaid(
+                        booking, preDeparturePayments, preDepartureRefunds);
+
+        if (verifiedNetPaid.compareTo(preDepartureRequired) < 0) {
             throw new BusinessException(
                     HttpStatus.CONFLICT,
                     "PRE_DEPARTURE_PAYMENT_INCOMPLETE",

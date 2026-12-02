@@ -29,7 +29,7 @@ public class ShipCompatibilityResponse {
     @Schema(description = "Tàu có tương thích để gán vào chuyến khởi hành hay không")
     private boolean compatible;
 
-    @Schema(description = "Tàu có đang ở trạng thái cho phép khai thác READY hoặc IN_SERVICE hay không")
+    @Schema(description = "Tàu có đang ở trạng thái cho phép hoạt động READY hoặc IN_SERVICE hay không")
     private boolean shipActive;
 
     @Schema(

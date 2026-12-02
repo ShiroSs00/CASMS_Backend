@@ -212,7 +212,7 @@ public class InvoiceService {
             UUID originalInvoiceId, BigDecimal adjustmentAmount, String reason) {
         Invoice original =
                 invoiceRepository
-                        .findById(originalInvoiceId)
+                        .findByIdForUpdate(originalInvoiceId)
                         .orElseThrow(
                                 () -> new ResourceNotFoundException("Invoice", originalInvoiceId));
 

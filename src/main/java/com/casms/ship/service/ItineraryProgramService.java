@@ -93,7 +93,7 @@ public class ItineraryProgramService {
             var stop = stops.getFirst();
             var cruiseRow = jdbc.queryForMap("SELECT * FROM \"Cruise\" WHERE cruise_id=?", cruise);
             policy.requireFinalPortTourWindow(stop, cruiseRow);
-            policy.requireServedDestination(selection.cruiseStopId(), selection.destinationId());
+            policy.requireDestination(selection.cruiseStopId(), selection.destinationId());
             var source = excursionRepository.lockSelectableDefinition(selection.sourceExcursionId())
                     .orElseThrow(() -> new BusinessException("EXCURSION_SOURCE_REQUIRED",
                             "Select an active excursion definition with an eligible destination and supplier"));
@@ -162,7 +162,7 @@ public class ItineraryProgramService {
         var excursion = rows.getFirst(); requirePlanned(excursion);
         var stop = jdbc.queryForMap("SELECT * FROM \"CruiseStop\" WHERE cruise_stop_id=?", excursion.get("cruise_stop_id"));
         var cruise = jdbc.queryForMap("SELECT * FROM \"Cruise\" WHERE cruise_id=?", cruiseId);
-        policy.requireServedDestination((UUID) stop.get("cruise_stop_id"), (UUID) excursion.get("destination_id"));
+        policy.requireDestination((UUID) stop.get("cruise_stop_id"), (UUID) excursion.get("destination_id"));
         policy.validateExcursionTimes(stop, input.startsAt(), input.returnsAt(), cruise);
         ActivityTimingPolicy.requireShoreExcursionBeforeDisembarkation(
                 ItineraryProgramPolicy.instant(stop.get("planned_arrival")),
