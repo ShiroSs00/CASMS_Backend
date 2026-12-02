@@ -78,7 +78,27 @@ public class ShipServiceAvailability {
                 UNION
                 SELECT service_id FROM "ServiceSchedule"
                 WHERE cruise_id=? AND status='OPEN' AND ends_at>now()
-                """, UUID.class, cruiseId, cruiseId);
+                UNION
+                SELECT s.service_id
+                FROM "DepartureFarePackage" dfp
+                JOIN "DepartureFarePackageBenefit" dfpb ON dfpb.offer_id = dfp.offer_id
+                JOIN "FarePackageBenefit" fpb ON fpb.benefit_id = dfpb.benefit_id
+                    AND fpb.template_version_id = dfp.template_version_id
+                JOIN "Service" s ON s.service_id = dfpb.service_id
+                JOIN "Cruise" c ON c.cruise_id = dfp.cruise_id
+                WHERE dfp.cruise_id=?
+                  AND dfp.status='PUBLISHED'
+                  AND fpb.inclusion IN ('INCLUDED', 'LIMITED_INCLUDED')
+                  AND fpb.service_id IS NOT NULL
+                  AND dfpb.service_id = fpb.service_id
+                  AND s.status='ACTIVE'
+                  AND COALESCE(s.requires_schedule, false) = false
+                  AND EXISTS (
+                      SELECT 1 FROM "Deck" d
+                      JOIN "DeckServiceAssignment" dsa ON dsa.deck_id = d.deck_id
+                      WHERE d.ship_id = c.ship_id AND dsa.service_id = s.service_id
+                  )
+                """, UUID.class, cruiseId, cruiseId, cruiseId);
     }
 
     public void requireServiceForPackage(UUID packageId, UUID serviceId) {

@@ -1,6 +1,7 @@
 package com.casms.ship.controller;
 
 import com.casms.common.response.ApiResponse;
+import com.casms.cruisepackage.service.PackageCoverageService;
 import com.casms.security.principal.CasmsPrincipal;
 import com.casms.ship.service.CruiseMainflowService;
 import com.casms.ship.service.CruisePlanPackageSelectionService;
@@ -26,6 +27,7 @@ public class CruiseMainflowController {
     private final CruiseMainflowService service;
 
     private final CruisePlanPackageSelectionService selections;
+    private final PackageCoverageService packageCoverage;
     private final DepartureSaleTermsService saleTerms;
     private final NotificationService notifications;
 
@@ -60,6 +62,34 @@ public class CruiseMainflowController {
             @PathVariable UUID cruiseId, @Valid @RequestBody CruisePlanPackageSelectionService.Write input,
             @AuthenticationPrincipal CasmsPrincipal principal) {
         return ApiResponse.success(selections.save(cruiseId, input, principal.getUserId()));
+    }
+
+    @GetMapping("/{cruiseId}/package-intents")
+    @PreAuthorize("hasAnyRole('CRUISE_MANAGER','ACTIVITY_SERVICE_MANAGER','OPERATIONS_MANAGER') and hasAnyAuthority('CRUISE_READ','TOUR_PACKAGE_MANAGE')")
+    public ApiResponse<CruisePlanPackageSelectionService.IntentView> packageIntents(@PathVariable UUID cruiseId) {
+        return ApiResponse.success(selections.readIntents(cruiseId));
+    }
+
+    @PutMapping("/{cruiseId}/package-intents")
+    @PreAuthorize("hasRole('CRUISE_MANAGER') and hasAuthority('CRUISE_UPDATE_DRAFT')")
+    public ApiResponse<CruisePlanPackageSelectionService.IntentView> savePackageIntents(
+            @PathVariable UUID cruiseId, @Valid @RequestBody CruisePlanPackageSelectionService.WriteIntent input,
+            @AuthenticationPrincipal CasmsPrincipal principal) {
+        return ApiResponse.success(selections.saveIntents(cruiseId, input, principal.getUserId()));
+    }
+
+    @GetMapping("/{cruiseId}/package-coverage")
+    @PreAuthorize("hasAnyRole('ACTIVITY_SERVICE_MANAGER','CRUISE_MANAGER','OPERATIONS_MANAGER') and hasAnyAuthority('TOUR_PACKAGE_MANAGE','CRUISE_READ')")
+    public ApiResponse<PackageCoverageService.CoverageView> packageCoverage(@PathVariable UUID cruiseId) {
+        return ApiResponse.success(packageCoverage.coverage(cruiseId));
+    }
+
+    @PostMapping("/{cruiseId}/package-coverage/supplement")
+    @PreAuthorize("hasRole('ACTIVITY_SERVICE_MANAGER') and hasAuthority('TOUR_PACKAGE_MANAGE')")
+    public ApiResponse<PackageCoverageService.SupplementResult> supplementPackageCoverage(
+            @PathVariable UUID cruiseId, @Valid @RequestBody PackageCoverageService.SupplementRequest input,
+            @AuthenticationPrincipal CasmsPrincipal principal) {
+        return ApiResponse.success(packageCoverage.supplement(cruiseId, input, principal));
     }
 
     @GetMapping("/{cruiseId}/commercial-terms/sale")

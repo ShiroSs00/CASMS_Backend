@@ -5,7 +5,9 @@ import com.casms.security.principal.CasmsPrincipal;
 import com.casms.ship.service.CruiseServiceLocationService;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.PositiveOrZero;
 import jakarta.validation.constraints.Size;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -23,6 +25,10 @@ public class CruiseServiceLocationController {
 
     public record Proposal(@NotNull UUID serviceId, @NotNull UUID deckId,
                            @NotBlank @Size(max = 500) String note) {}
+    public record BatchProposal(
+            @PositiveOrZero Long expectedCruiseRevision,
+            @Size(max = 120) String idempotencyKey,
+            @NotEmpty @Size(max = 50) List<@NotNull @Valid Proposal> items) {}
     public record Review(@NotNull Long revision, @NotNull Boolean confirm, @Size(max = 500) String note) {}
 
     @GetMapping("/service-locations/inbox")
@@ -54,6 +60,18 @@ public class CruiseServiceLocationController {
             @AuthenticationPrincipal CasmsPrincipal actor) {
         return ApiResponse.success(service.propose(cruiseId, proposal.serviceId(),
                 proposal.deckId(), proposal.note().strip(), actor));
+    }
+
+    @PostMapping("/{cruiseId}/service-locations/batch")
+    @PreAuthorize("hasAuthority('CRUISE_READ') and hasAuthority('TOUR_PACKAGE_MANAGE')")
+    public ApiResponse<CruiseServiceLocationService.BatchResult> proposeBatch(
+            @PathVariable UUID cruiseId, @Valid @RequestBody BatchProposal batch,
+            @AuthenticationPrincipal CasmsPrincipal actor) {
+        var items = batch.items().stream()
+                .map(p -> new CruiseServiceLocationService.BatchItem(p.serviceId(), p.deckId(), p.note().strip()))
+                .toList();
+        return ApiResponse.success(service.proposeBatch(
+                cruiseId, batch.expectedCruiseRevision(), batch.idempotencyKey(), items, actor));
     }
 
     @PostMapping("/{cruiseId}/service-locations/{serviceId}/review")

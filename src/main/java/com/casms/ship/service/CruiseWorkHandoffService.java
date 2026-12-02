@@ -1,6 +1,7 @@
 package com.casms.ship.service;
 
 import com.casms.common.exception.BusinessException;
+import com.casms.cruisepackage.service.PackageCoverageService;
 import com.casms.identity.enums.Role;
 import com.casms.notification.service.NotificationService;
 import com.casms.security.principal.CasmsPrincipal;
@@ -25,6 +26,12 @@ public class CruiseWorkHandoffService {
     private final ItineraryProgramPolicy programPolicy;
     @Autowired(required = false)
     private NotificationService notificationService;
+    @Autowired(required = false)
+    private PackageCoverageService packageCoverage;
+
+    void setPackageCoverage(PackageCoverageService packageCoverage) {
+        this.packageCoverage = packageCoverage;
+    }
 
     public enum Group { ASM, SHIP }
     public enum Action { ACCEPT, COMPLETE, RETURN }
@@ -43,7 +50,7 @@ public class CruiseWorkHandoffService {
 
     private static final String SELECT_TASKS = """
             SELECT c.cruise_id,c.cruise_name,c.cruise_code,w.work_group,w.status,w.request_text,w.response_text,
-                   u.username,c.operating_budget_vnd::text,w.revision,w.assignee_id,w.requested_by,
+                   NULLIF(TRIM(emp.full_name), '') AS assignee_full_name,c.operating_budget_vnd::text,w.revision,w.assignee_id,w.requested_by,
                    s.ship_id,s.ship_name,s.total_capacity,
                    c.departure_datetime,c.return_datetime,c.expected_passenger_count,
                    t.trip_code,t.name,tv.version_number,
@@ -54,6 +61,7 @@ public class CruiseWorkHandoffService {
             FROM "CruiseWorkHandoff" w
             JOIN "Cruise" c USING(cruise_id)
             LEFT JOIN "User" u ON u.user_id=w.assignee_id
+            LEFT JOIN "Employee" emp ON emp.user_id=w.assignee_id
             LEFT JOIN "Ship" s ON s.ship_id=c.ship_id
             LEFT JOIN "Trip" t ON t.trip_id=c.source_trip_id
             LEFT JOIN "TripScheduleVersion" tv ON tv.version_id=c.source_version_id
@@ -233,8 +241,14 @@ public class CruiseWorkHandoffService {
         if (group == Group.ASM && action == Action.COMPLETE) {
             var issues = asmIssues(cruiseId);
             if (!issues.isEmpty()) {
-                throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "ITINERARY_PROGRAMS_INCOMPLETE",
-                        "Hoàn thiện chương trình trước khi chuyển yêu cầu cho quản lý tàu.", Map.of("issues", issues));
+                boolean hasCoverageGap = issues.stream().anyMatch(i -> "PACKAGE_COVERAGE_INCOMPLETE".equals(i.code()));
+                throw new BusinessException(
+                        HttpStatus.UNPROCESSABLE_ENTITY,
+                        hasCoverageGap ? "PACKAGE_COVERAGE_INCOMPLETE" : "ITINERARY_PROGRAMS_INCOMPLETE",
+                        hasCoverageGap
+                                ? "Còn thiếu dịch vụ bắt buộc thuộc gói dự kiến trước khi hoàn tất bàn giao."
+                                : "Hoàn thiện chương trình trước khi chuyển yêu cầu cho quản lý tàu.",
+                        Map.of("issues", issues));
             }
             jdbc.update("""
                     WITH promoted AS (
@@ -305,6 +319,9 @@ public class CruiseWorkHandoffService {
 
     private List<ItineraryProgramPolicy.Issue> asmIssues(UUID cruiseId) {
         var issues = new ArrayList<>(programPolicy.issues(cruiseId));
+        if (packageCoverage != null) {
+            issues.addAll(packageCoverage.missingIssues(cruiseId));
+        }
         issues.addAll(jdbc.query("""
                 SELECT DISTINCT s.service_id,s.service_name
                 FROM "DepartureFarePackage" o
@@ -346,6 +363,31 @@ public class CruiseWorkHandoffService {
                 ORDER BY w.service_schedule_id
                 """, (rs, row) -> new ItineraryProgramPolicy.Issue("SERVING_WINDOW_INVALID", "SERVICE_WINDOW",
                 rs.getObject(1, UUID.class), "Kiểm tra dịch vụ, nhà cung cấp, địa điểm và thời gian phục vụ."), cruiseId));
+        // FLOW-04 (OQ-09 Option B): Validate operational time coverage for planned services at G02
+        // without requiring physical area/POS placement (which belongs to Ship Manager in FLOW-03).
+        issues.addAll(jdbc.query("""
+                SELECT cps.service_id, s.service_name
+                FROM "CruisePlannedService" cps
+                JOIN "Service" s USING (service_id)
+                WHERE cps.cruise_id=? AND s.status='ACTIVE'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM "CruiseServiceOperationalWindow" ow
+                      WHERE ow.cruise_id=cps.cruise_id
+                        AND ow.service_id=cps.service_id
+                        AND ow.status='ACTIVE'
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1 FROM "ServiceSchedule" w
+                      WHERE w.cruise_id=cps.cruise_id
+                        AND w.service_id=cps.service_id
+                        AND w.status='OPEN'
+                  )
+                ORDER BY s.service_name, cps.service_id
+                """, (rs, row) -> new ItineraryProgramPolicy.Issue(
+                "OPERATIONAL_WINDOW_REQUIRED",
+                "OPERATIONAL_WINDOW",
+                rs.getObject(1, UUID.class),
+                "Bổ sung khung giờ vận hành cho dịch vụ trong chương trình: " + rs.getString(2)), cruiseId));
         return issues;
     }
 

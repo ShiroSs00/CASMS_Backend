@@ -10,11 +10,14 @@ import com.casms.activity.service.ShoreExcursionService;
 import com.casms.common.exception.BusinessException;
 import com.casms.common.response.ApiResponse;
 import com.casms.security.principal.CasmsPrincipal;
+import com.casms.servicepackage.dto.OperationalWindowDtos;
 import com.casms.servicepackage.entity.TourPackage;
 import com.casms.servicepackage.enums.BenefitType;
 import com.casms.servicepackage.enums.TourPackageType;
+import com.casms.servicepackage.service.CruiseServiceOperationalWindowService;
 import com.casms.servicepackage.service.ServiceScheduleManagementService;
 import com.casms.servicepackage.service.ServicepackageService;
+import com.casms.staffing.service.StaffingDemandCalculator;
 import com.casms.ship.dto.request.CruisePricingPolicyRequest;
 import com.casms.ship.dto.response.CruisePricingPolicyResponse;
 import com.casms.ship.service.CruiseMainflowService;
@@ -62,6 +65,8 @@ public class CruiseScopedProgramsController {
     private final JdbcTemplate jdbc;
     private final EntityManager em;
     private final ServiceScheduleManagementService schedules;
+    private final CruiseServiceOperationalWindowService operationalWindows;
+    private final StaffingDemandCalculator demandCalculator;
 
     public record ResponsibleUserInput(UUID userId) {}
     public record ActivityAreaInput(@NotNull UUID areaId) {}
@@ -304,6 +309,67 @@ public class CruiseScopedProgramsController {
         schedules.remove(id, cruiseId);
         finish(cruiseId);
         return ApiResponse.success(null);
+    }
+
+    @GetMapping("/operational-windows")
+    @PreAuthorize(
+            "@cruiseWorkHandoffService.mayReadPrograms(#cruiseId, authentication.principal) or"
+                    + " (hasRole('OPERATIONS_MANAGER') and hasAuthority('CRUISE_READ'))")
+    @Transactional(readOnly = true)
+    public ApiResponse<List<OperationalWindowDtos.OperationalWindowView>> listOperationalWindows(
+            @PathVariable UUID cruiseId) {
+        plans.get(cruiseId);
+        return ApiResponse.success(operationalWindows.listByCruise(cruiseId));
+    }
+
+    @PostMapping("/operational-windows")
+    public ApiResponse<OperationalWindowDtos.OperationalWindowView> createOperationalWindow(
+            @PathVariable UUID cruiseId,
+            @RequestHeader("If-Match") Long expected,
+            @Valid @RequestBody OperationalWindowDtos.OperationalWindowInput input,
+            @AuthenticationPrincipal CasmsPrincipal actor) {
+        start(cruiseId, expected);
+        var saved = operationalWindows.create(cruiseId, input, actor == null ? null : actor.getUserId());
+        finish(cruiseId);
+        return ApiResponse.success(saved);
+    }
+
+    @PutMapping("/operational-windows/{id}")
+    public ApiResponse<OperationalWindowDtos.OperationalWindowView> updateOperationalWindow(
+            @PathVariable UUID cruiseId,
+            @PathVariable UUID id,
+            @RequestHeader("If-Match") Long expected,
+            @Valid @RequestBody OperationalWindowDtos.OperationalWindowInput input) {
+        start(cruiseId, expected);
+        var saved = operationalWindows.update(cruiseId, id, input);
+        finish(cruiseId);
+        return ApiResponse.success(saved);
+    }
+
+    @DeleteMapping("/operational-windows/{id}")
+    public ApiResponse<Void> removeOperationalWindow(
+            @PathVariable UUID cruiseId,
+            @PathVariable UUID id,
+            @RequestHeader("If-Match") Long expected) {
+        start(cruiseId, expected);
+        operationalWindows.remove(cruiseId, id);
+        finish(cruiseId);
+        return ApiResponse.success(null);
+    }
+
+    @GetMapping("/operational-windows/concurrent-demand")
+    @PreAuthorize(
+            "@cruiseWorkHandoffService.mayReadPrograms(#cruiseId, authentication.principal) or"
+                    + " (hasRole('OPERATIONS_MANAGER') and hasAuthority('CRUISE_READ'))")
+    @Transactional(readOnly = true)
+    public ApiResponse<StaffingDemandCalculator.ConcurrentDemandResult> operationalWindowDemand(
+            @PathVariable UUID cruiseId) {
+        plans.get(cruiseId);
+        var intervals = operationalWindows.listByCruise(cruiseId).stream()
+                .map(w -> new StaffingDemandCalculator.DemandInterval(
+                        w.startsAt(), w.endsAt(), w.requiredStaffCount()))
+                .toList();
+        return ApiResponse.success(demandCalculator.calculate(intervals));
     }
 
     public record PackageInput(

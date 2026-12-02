@@ -11,7 +11,7 @@ import java.util.List;
 import java.util.UUID;
 
 @RestController @RequiredArgsConstructor
-@RequestMapping({"/cruise/{cruiseId}/cruise-package-offers","/api/cruise/{cruiseId}/cruise-package-offers","/cruise/{cruiseId}/fare-package-offers","/api/cruise/{cruiseId}/fare-package-offers"})
+@RequestMapping({"/cruise/{cruiseId}/cruise-package-offers","/api/cruise/{cruiseId}/cruise-package-offers","/cruise/{cruiseId}/fare-package-offers","/api/cruise/{cruiseId}/fare-package-offers","/cruises/{cruiseId}/cruise-packages","/api/cruises/{cruiseId}/cruise-packages"})
 @PreAuthorize("hasAnyRole('ACTIVITY_SERVICE_MANAGER','OPERATIONS_MANAGER','CRUISE_MANAGER','BOOKING_AGENT') and hasAnyAuthority('TOUR_PACKAGE_MANAGE','CRUISE_READ','CRUISE_PRICING_APPROVE','BOOKING_READ')")
 public class DepartureCruisePackageController {
     private final CruisePackageService service;
@@ -32,6 +32,8 @@ public class DepartureCruisePackageController {
     public ApiResponse<OfferView> price(@PathVariable UUID cruiseId,@PathVariable UUID offerId,@RequestBody @Valid CreatePrice input) { return ApiResponse.success(service.createPrice(cruiseId,offerId,input)); }
     @PostMapping("/{offerId}/benefit-bindings") @PreAuthorize("hasRole('ACTIVITY_SERVICE_MANAGER') and hasAuthority('TOUR_PACKAGE_MANAGE')")
     public ApiResponse<OfferView> bind(@PathVariable UUID cruiseId,@PathVariable UUID offerId,@RequestBody @Valid BindBenefit input) { return ApiResponse.success(service.bindBenefit(cruiseId,offerId,input)); }
+    @PostMapping("/{offerId}/auto-bind") @PreAuthorize("hasRole('ACTIVITY_SERVICE_MANAGER') and hasAuthority('TOUR_PACKAGE_MANAGE')")
+    public ApiResponse<AutoBindResult> autoBind(@PathVariable UUID cruiseId,@PathVariable UUID offerId,@RequestBody @Valid AutoBindRequest input) { return ApiResponse.success(service.autoBindBenefits(cruiseId,offerId,input)); }
     @PostMapping("/{offerId}/prices/{priceId}/submit") @PreAuthorize("hasRole('ACTIVITY_SERVICE_MANAGER') and hasAuthority('TOUR_PACKAGE_MANAGE')")
     public ApiResponse<OfferView> submit(@PathVariable UUID cruiseId,@PathVariable UUID offerId,@PathVariable UUID priceId,@RequestBody @Valid ReviewPrice input) { return ApiResponse.success(service.reviewPrice(cruiseId,offerId,priceId,"submit",input)); }
     @PostMapping("/{offerId}/prices/{priceId}/approve") @PreAuthorize("hasRole('OPERATIONS_MANAGER') and hasAuthority('CRUISE_PRICING_APPROVE')")

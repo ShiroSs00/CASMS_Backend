@@ -59,6 +59,18 @@ public final class PosDtos {
             @NotNull Set<@NotNull PosPermission> permissions,
             boolean enabled) {}
 
+    public record TerminalRelocateInput(
+            @NotNull UUID targetAreaId,
+            @NotBlank @Size(max = 500) String reason,
+            boolean confirmActiveCruiseImpact) {}
+
+    public record TerminalRelocationResult(
+            Terminal terminal,
+            UUID previousAreaId,
+            UUID targetAreaId,
+            int affectedActiveCruises,
+            String reason) {}
+
     public record LoginInput(
             @Size(max = 128) String deviceSecret,
             UUID areaId,

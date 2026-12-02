@@ -6,11 +6,13 @@ import com.casms.cruisepackage.service.CruisePackageEntitlementService;
 import com.casms.cruisepackage.service.CruisePackageEntitlementService.OperationEntitlement;
 import com.casms.security.principal.CasmsPrincipal;
 import com.casms.ship.repository.BookingAgentCruiseScope;
+import com.casms.servicepackage.dto.OperationalWindowDtos;
 import com.casms.servicepackage.dto.ServiceOperatingWindow;
 import com.casms.servicepackage.entity.*;
 import com.casms.servicepackage.entity.Service;
 import com.casms.servicepackage.enums.*;
 import com.casms.servicepackage.repository.ServiceCategoryRepository;
+import com.casms.servicepackage.service.CruiseServiceOperationalWindowService;
 import com.casms.servicepackage.service.ServiceCatalogReadService;
 import com.casms.servicepackage.service.ServiceRequestService;
 import com.casms.servicepackage.service.ServiceScheduleManagementService;
@@ -22,6 +24,7 @@ import com.casms.servicepackage.enums.ServiceOperatingPeriod;
 
 import lombok.RequiredArgsConstructor;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.AccessDeniedException;
@@ -47,6 +50,16 @@ public class ServicepackageController {
     private final ServiceScheduleManagementService scheduleManagement;
     private final ServiceCategoryRepository categoryRepository;
     private final CruisePackageEntitlementService fareEntitlements;
+    @Autowired(required = false)
+    private CruiseServiceOperationalWindowService operationalWindows;
+
+    @PreAuthorize("hasAnyAuthority('SERVICE_READ','SERVICE_UPDATE','CRUISE_READ')")
+    @GetMapping("/services/{serviceId}/operational-windows")
+    public ApiResponse<List<OperationalWindowDtos.OperationalWindowView>> serviceOperationalWindows(
+            @PathVariable UUID serviceId) {
+        if (operationalWindows == null) return ApiResponse.success(List.of());
+        return ApiResponse.success(operationalWindows.listByService(serviceId));
+    }
  @PreAuthorize("hasAnyAuthority('SERVICE_REQUEST_READ','SERVICE_REQUEST_CREATE','SERVICE_REQUEST_EXECUTE')")
  @GetMapping("/requests/{id}/fare-entitlement")
  public ApiResponse<OperationEntitlement> requestEntitlement(@PathVariable UUID id,Authentication auth){

@@ -38,7 +38,7 @@ public class CruiseStaffWorkService {
     public enum CandidateStatus { AVAILABLE, ALREADY_ASSIGNED, MISSING_QUALIFICATION, SCHEDULE_CONFLICT }
     public record Candidate(UUID userId, String username, String fullName, CandidateStatus status) {
         public Candidate(UUID userId, String username, CandidateStatus status) {
-            this(userId, username, username, status);
+            this(userId, username, null, status);
         }
     }
 
@@ -51,7 +51,11 @@ public class CruiseStaffWorkService {
             Instant startsAt, Instant endsAt, List<UUID> userIds, int requiredStaffCount,
             List<StaffDisplay> staff) {}
 
-    public record ServiceDuty(UUID userId, UUID serviceId, String serviceName, String fullName) {}
+    public record ServiceDuty(UUID userId, UUID serviceId, String serviceName, String fullName, UUID operationalWindowId) {
+        public ServiceDuty(UUID userId, UUID serviceId, String serviceName, String fullName) {
+            this(userId, serviceId, serviceName, fullName, null);
+        }
+    }
 
     public record WorkPlan(List<WorkWindow> windows, List<ServiceDuty> serviceAssignments) {}
 
@@ -66,8 +70,9 @@ public class CruiseStaffWorkService {
                     WHERE d.cruise_id = w.cruise_id AND d.kind = w.kind AND d.window_id = w.window_id
                     ORDER BY d.user_id
                 ) AS staff_ids,
-                COALESCE(ss.required_staff_count, oa.required_staff_count, se.required_staff_count, 1) AS required_staff_count
+                COALESCE(ow.required_staff_count, ss.required_staff_count, oa.required_staff_count, se.required_staff_count, 1) AS required_staff_count
                 FROM "CruiseStaffWorkWindow" w
+                LEFT JOIN "CruiseServiceOperationalWindow" ow ON w.kind = 'SERVICE' AND ow.operational_window_id = w.window_id
                 LEFT JOIN "ServiceSchedule" ss ON w.kind = 'SERVICE' AND ss.service_schedule_id = w.window_id
                 LEFT JOIN "OnboardActivity" oa ON w.kind = 'ONBOARD' AND oa.onboard_activity_id = w.window_id
                 LEFT JOIN "ShoreExcursion" se ON w.kind = 'SHORE' AND se.shore_excursion_id = w.window_id
@@ -94,7 +99,7 @@ public class CruiseStaffWorkService {
                 window.userIds(), window.requiredStaffCount(), window.userIds().stream()
                         .map(id -> staffNames.getOrDefault(id, new StaffDisplay(id, null))).toList())).toList();
         var services = jdbc.query("""
-                SELECT cs.user_id, d.service_id, s.service_name, e.full_name
+                SELECT cs.user_id, d.service_id, s.service_name, e.full_name, d.operational_window_id
                 FROM "CruiseStaffDuty" d JOIN "CruiseStaff" cs USING (cruise_staff_id)
                 JOIN "Service" s USING (service_id)
                 JOIN "User" u ON u.user_id = cs.user_id
@@ -103,7 +108,8 @@ public class CruiseStaffWorkService {
                     AND d.ended_at IS NULL
                 ORDER BY s.service_name, cs.user_id
                 """, (rs, row) -> new ServiceDuty(rs.getObject("user_id", UUID.class),
-                rs.getObject("service_id", UUID.class), rs.getString("service_name"), rs.getString(4)), cruiseId);
+                rs.getObject("service_id", UUID.class), rs.getString("service_name"), rs.getString(4),
+                rs.getObject("operational_window_id", UUID.class)), cruiseId);
         return new WorkPlan(windows, services);
     }
 
@@ -124,7 +130,7 @@ public class CruiseStaffWorkService {
                 SELECT u.user_id, u.username, e.full_name, CASE
                     WHEN EXISTS (
                         SELECT 1 FROM "CruiseStaffDuty" d WHERE d.cruise_staff_id=crew.cruise_staff_id
-                        AND d.ended_at IS NULL AND (? AND d.service_id IS NOT NULL
+                        AND d.ended_at IS NULL AND (? AND d.service_id = ?
                             OR NOT ? AND ? IN (d.onboard_activity_id, d.shore_excursion_id))
                     ) THEN 'ALREADY_ASSIGNED'
                     WHEN NOT ? AND NOT EXISTS (
@@ -147,7 +153,7 @@ public class CruiseStaffWorkService {
                 ORDER BY e.full_name NULLS LAST, u.user_id
                 """, (rs, row) -> new Candidate(rs.getObject(1, UUID.class), rs.getString(2),
                 rs.getString(3), CandidateStatus.valueOf(rs.getString(4))), cruiseId, kind.name(), resourceId,
-                kind == AssignmentKind.SERVICE, kind == AssignmentKind.SERVICE, resourceId,
+                kind == AssignmentKind.SERVICE, resourceId, kind == AssignmentKind.SERVICE, resourceId,
                 kind == AssignmentKind.SERVICE, cruiseId);
     }
 
@@ -201,9 +207,52 @@ public class CruiseStaffWorkService {
         if (hasDuty(staffId, "service_id", serviceId)) {
             return;
         }
-        requireNoOverlap(cruiseId, userId, "SERVICE", serviceId, true);
-        endService(staffId, actorId);
+        // FLOW-06 (HR-BR-03): Allow multiple non-overlapping service assignments using [start, end).
+        // Do NOT terminate unrelated active service duties when adding a non-overlapping service.
+        requireNoOverlap(cruiseId, userId, "SERVICE", serviceId, false);
         insertDuty(staffId, "service_id", serviceId, actorId);
+    }
+
+    @Transactional
+    public void assignOperationalWindow(UUID cruiseId, UUID userId, UUID operationalWindowId, UUID actorId) {
+        UUID staffId = activeStaff(cruiseId, userId, true);
+        var windowRows = jdbc.queryForList("""
+                SELECT service_id FROM "CruiseServiceOperationalWindow"
+                WHERE operational_window_id = ? AND cruise_id = ? AND status = 'ACTIVE'
+                """, UUID.class, operationalWindowId, cruiseId);
+        if (windowRows.isEmpty()) {
+            throw new ResourceNotFoundException("CruiseServiceOperationalWindow", operationalWindowId);
+        }
+        UUID serviceId = windowRows.getFirst();
+        if (exists("""
+                SELECT EXISTS (SELECT 1 FROM "CruiseStaffDuty"
+                    WHERE cruise_staff_id = ? AND operational_window_id = ? AND ended_at IS NULL)
+                """, staffId, operationalWindowId)) {
+            return;
+        }
+        if (exists("""
+                SELECT EXISTS (
+                    SELECT 1 FROM "CruiseServiceOperationalWindow" target
+                    JOIN "CruiseStaffDutyWindow" existing ON existing.user_id = ?
+                        AND target.starts_at < existing.ends_at AND existing.starts_at < target.ends_at
+                    WHERE target.operational_window_id = ? AND target.cruise_id = ? AND target.status = 'ACTIVE'
+                )
+                """, userId, operationalWindowId, cruiseId)) {
+            throw conflict("STAFF_WORK_TIME_CONFLICT", "Thời gian khung vận hành bị trùng với ca đã phân công cho nhân viên.");
+        }
+        jdbc.update("""
+                INSERT INTO "CruiseStaffDuty" (cruise_staff_id, service_id, operational_window_id, assigned_by)
+                VALUES (?, ?, ?, ?)
+                """, staffId, serviceId, operationalWindowId, actorId);
+    }
+
+    @Transactional
+    public void removeOperationalWindow(UUID cruiseId, UUID userId, UUID operationalWindowId, UUID actorId) {
+        UUID staffId = activeStaff(cruiseId, userId, false);
+        jdbc.update("""
+                UPDATE "CruiseStaffDuty" SET ended_at = now(), ended_by = ?
+                WHERE cruise_staff_id = ? AND operational_window_id = ? AND ended_at IS NULL
+                """, actorId, staffId, operationalWindowId);
     }
 
     @Transactional
