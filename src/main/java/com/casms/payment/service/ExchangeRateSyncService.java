@@ -412,9 +412,8 @@ public class ExchangeRateSyncService {
         List<UUID> financeOrAdmin = jdbc.queryForList("""
                 SELECT u.user_id FROM "User" u
                 JOIN "UserRole" ur ON ur.user_id = u.user_id
-                JOIN "Role" r ON r.role_id = ur.role_id
-                WHERE u.status = 'ACTIVE' AND r.role_name IN ('FINANCE_OFFICER', 'ADMIN')
-                ORDER BY CASE WHEN r.role_name = 'FINANCE_OFFICER' THEN 0 ELSE 1 END, u.created_at ASC
+                WHERE u.status = 'ACTIVE' AND ur.role IN ('FINANCE_OFFICER', 'ADMIN')
+                ORDER BY CASE WHEN ur.role = 'FINANCE_OFFICER' THEN 0 ELSE 1 END, u.created_at ASC
                 LIMIT 1
                 """, UUID.class);
         if (!financeOrAdmin.isEmpty()) {
