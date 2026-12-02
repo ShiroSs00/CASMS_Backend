@@ -55,7 +55,7 @@ public interface BookingRepository
     @Query(
             "SELECT b FROM Booking b WHERE b.bookingStatus ="
                 + " com.casms.booking.enums.BookingStatus.Draft AND b.holdExpiresAt IS NOT NULL AND"
-                + " b.holdExpiresAt < :cutoffTime")
+                + " b.holdExpiresAt <= :cutoffTime")
     List<Booking> findExpiredHoldBookings(@Param("cutoffTime") Instant cutoffTime);
 
     default Page<Booking> searchBookings(

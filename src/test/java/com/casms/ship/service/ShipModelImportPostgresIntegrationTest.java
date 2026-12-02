@@ -130,6 +130,19 @@ class ShipModelImportPostgresIntegrationTest {
         mockMvc.perform(post("/ships/{shipId}/models/{modelId}/activate", shipId, modelId)
                 .header("Authorization", "Bearer " + admin)).andExpect(status().isOk());
 
+        long disclosureRevision = models.findById(modelId).orElseThrow().getPublicDisclosureRevision();
+        mockMvc.perform(put("/ships/{shipId}/models/{modelId}/areas/{areaId}/public-disclosure",
+                        shipId, modelId, lounge.getShipModelObjectId())
+                .header("Authorization", "Bearer " + admin).header("If-Match", disclosureRevision)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"visibility\":\"INTERNAL\",\"publicLabel\":null}"))
+                .andExpect(status().isOk());
+        long configuredRevision = models.findById(modelId).orElseThrow().getPublicDisclosureRevision();
+        importByCode(shipId, key, original, admin, 200);
+        assertEquals(configuredRevision, models.findById(modelId).orElseThrow().getPublicDisclosureRevision());
+        assertEquals(com.casms.ship.enums.ShipModelPublicVisibility.INTERNAL,
+                objects.findById(lounge.getShipModelObjectId()).orElseThrow().getPublicVisibility());
+
         var service = new Service();
         service.setServiceCode("IT-" + UUID.randomUUID());
         service.setServiceName("Import test service");
@@ -150,6 +163,13 @@ class ShipModelImportPostgresIntegrationTest {
                     .andExpect(status().isCreated())
                     .andExpect(jsonPath("$.data.id").value(modelId.toString()));
             assertEquals(ShipModelStatus.READY, models.findById(modelId).orElseThrow().getStatus());
+            assertEquals(configuredRevision + 1, models.findById(modelId).orElseThrow().getPublicDisclosureRevision());
+            assertEquals(com.casms.ship.enums.ShipModelPublicReleaseStatus.UNREVIEWED,
+                    models.findById(modelId).orElseThrow().getPublicReleaseStatus());
+            assertEquals(com.casms.ship.enums.ShipModelPublicVisibility.UNREVIEWED,
+                    objects.findById(lounge.getShipModelObjectId()).orElseThrow().getPublicVisibility());
+            assertNull(objects.findById(lounge.getShipModelObjectId()).orElseThrow().getPublicLabel());
+            assertEquals(1, jdbc.queryForObject("SELECT count(*) FROM audit_log WHERE entity_id=? AND action='SHIP_MODEL_PUBLIC_IMPORT_INVALIDATED'", Integer.class, modelId));
             assertEquals(1, models.findByShipShipIdOrderByCreatedAtDesc(shipId).size());
             assertEquals(lounge.getShipModelObjectId(), objects.findByShipModelShipModelIdAndNodeKey(
                     modelId, "physical-lounge").orElseThrow().getShipModelObjectId());
@@ -1560,6 +1580,11 @@ class ShipModelImportPostgresIntegrationTest {
         mockMvc.perform(get("/ship-types").param("q", key).param("status", "INACTIVE")
                         .header("Authorization", "Bearer " + admin))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.totalElements").value(1));
+        mockMvc.perform(post("/ship-types/{typeId}/ships",typeId)
+                        .header("Authorization","Bearer "+manager).header("Idempotency-Key",UUID.randomUUID())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(mapper.writeValueAsBytes(Map.of("shipName","Rejected inactive type","profile",readyProfile(Map.of())))))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("SHIP_TYPE_INACTIVE"));
         assertEquals(shipCount, ships.count());
     }
 
@@ -1639,7 +1664,11 @@ class ShipModelImportPostgresIntegrationTest {
         mockMvc.perform(get("/ship-types/{typeId}/ships/provisioning/{key}", typeId, firstKey)
                         .header("Authorization", "Bearer " + otherManager))
                 .andExpect(status().isNotFound());
-        UUID second = createTypedShip(typeId, "Aurora 02", manager, profile);
+        // Two physical vessels share design assets, never the same IMO/registration.
+        var secondProfile = new LinkedHashMap<>(profile);
+        secondProfile.remove("imoNumber");
+        secondProfile.remove("registrationNumber");
+        UUID second = createTypedShip(typeId, "Aurora 02", manager, secondProfile);
         assertEquals(shipCount + 2, ships.count());
         assertNull(ships.findById(first).orElseThrow().getOperationalProfile().manufacturerShipCode());
         mockMvc.perform(get("/ships/{id}", second).header("Authorization", "Bearer " + manager))
@@ -1732,7 +1761,8 @@ class ShipModelImportPostgresIntegrationTest {
                             .param("status", "READY").header("Authorization", "Bearer " + manager))
                     .andExpect(status().isOk());
             mockMvc.perform(get("/ships/{shipId}/public-model", shipId))
-                    .andExpect(status().isOk());
+                    // UX70-DEC-01: operational READY never approves public disclosure.
+                    .andExpect(status().isNotFound());
         }
     }
 
@@ -2312,6 +2342,8 @@ class ShipModelImportPostgresIntegrationTest {
                     identity[1]);
         }
         for (UUID userId : testUserIds) {
+            // Delete only this isolated fixture actor's new disclosure audit rows before its FK owner.
+            jdbc.update("DELETE FROM audit_log WHERE actor_user_id=? AND entity_type='ShipModel' AND action LIKE 'SHIP_MODEL_PUBLIC_%'", userId);
             jdbc.update("""
                     DELETE FROM "IdempotencyRecord" WHERE actor_id=? AND operation='PROVISION_SHIP'
                     """, userId);

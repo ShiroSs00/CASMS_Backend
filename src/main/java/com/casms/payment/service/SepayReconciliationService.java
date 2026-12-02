@@ -338,7 +338,7 @@ public class SepayReconciliationService {
             reconciledPayment.setInternalReceiptReference(evidenceRef);
             reconciledPayment = paymentRepository.save(reconciledPayment);
 
-            paymentService.confirmPayment(
+            paymentService.confirmTrustedProviderPayment(
                     reconciledPayment.getPaymentId(),
                     new PaymentConfirmRequest(amount, processorRef));
 

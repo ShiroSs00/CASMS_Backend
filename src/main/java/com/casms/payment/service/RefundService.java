@@ -8,6 +8,7 @@ import com.casms.payment.dto.request.*;
 import com.casms.payment.dto.response.RefundLineResponse;
 import com.casms.payment.dto.response.RefundResponse;
 import com.casms.payment.entity.*;
+import com.casms.payment.enums.PaymentOperationType;
 import com.casms.payment.enums.PaymentStatus;
 import com.casms.payment.enums.RefundStatus;
 import com.casms.payment.repository.*;
@@ -17,6 +18,7 @@ import lombok.extern.slf4j.Slf4j;
 
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
@@ -100,6 +102,27 @@ public class RefundService {
                     "PAYMENT_NOT_CONFIRMED",
                     "Can only refund confirmed payments");
         }
+        if (payment.getOperationType() != null
+                && payment.getOperationType() != PaymentOperationType.Collect) {
+            throw new BusinessException(
+                    HttpStatus.BAD_REQUEST,
+                    "PAYMENT_OPERATION_NOT_REFUNDABLE",
+                    "Chỉ có thể hoàn tiền cho giao dịch thu tiền hợp lệ.");
+        }
+        if (payment.getConfirmedAmount() == null || payment.getConfirmedAmount().signum() <= 0) {
+            throw new BusinessException(
+                    HttpStatus.BAD_REQUEST,
+                    "PAYMENT_SETTLEMENT_EVIDENCE_REQUIRED",
+                    "Giao dịch thanh toán chưa có số tiền xác nhận thực thu hợp lệ.");
+        }
+        if (bookingId(payment) != null
+                && (payment.getConfirmedAt() == null
+                        || !BookingPaymentBalanceHelper.hasSettlementEvidence(payment))) {
+            throw new BusinessException(
+                    HttpStatus.BAD_REQUEST,
+                    "PAYMENT_SETTLEMENT_EVIDENCE_REQUIRED",
+                    "Giao dịch thanh toán đặt chỗ thiếu chứng từ hoặc thời điểm xác nhận thu tiền.");
+        }
 
         BigDecimal remainingRefundable = RefundBalance.remaining(payment,
                 refundRepository.findByOriginalPayment_PaymentIdOrderByRequestedAtDesc(payment.getPaymentId()));
@@ -152,14 +175,54 @@ public class RefundService {
         return toRefundResponse(savedRefund, savedLines);
     }
 
+    /**
+     * Durable independent-transaction wrapper for system-triggered hold-expiry refund handoff
+     * (B01-DEC-EXPIRED-PAID). Invoked after booking cancellation commits so any refund creation
+     * error cannot roll back expired booking cancellation or cabin release, and avoids self-deadlock
+     * on the Booking row lock.
+     */
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public RefundResponse createRefundIsolated(RefundCreateRequest request) {
+        return createRefund(request);
+    }
+
+    /**
+     * Authoritative remaining refundable amount for a Confirmed payment, subtracting both
+     * gateway-refunded amounts and all non-Rejected manual refund requests (C03/E01-09).
+     */
+    @Transactional(readOnly = true)
+    public BigDecimal remainingRefundableAmount(Payment payment) {
+        if (payment == null || payment.getPaymentId() == null) {
+            return BigDecimal.ZERO;
+        }
+        return RefundBalance.remaining(
+                payment,
+                refundRepository.findByOriginalPayment_PaymentIdOrderByRequestedAtDesc(
+                        payment.getPaymentId()));
+    }
+
+    @Transactional(readOnly = true)
+    public boolean existsByIdempotencyKey(String idempotencyKey) {
+        return idempotencyKey != null
+                && !idempotencyKey.isBlank()
+                && refundRepository.findByIdempotencyKey(idempotencyKey.trim()).isPresent();
+    }
+
     private void validateRefundMoneyPrecision(
             BigDecimal amount, String currency, String errorCode) {
         if (amount == null || currency == null) return;
-        if ("VND".equalsIgnoreCase(currency.strip()) && amount.stripTrailingZeros().scale() > 0) {
+        int scale = amount.stripTrailingZeros().scale();
+        if ("VND".equalsIgnoreCase(currency.strip()) && scale > 0) {
             throw new BusinessException(
                     HttpStatus.BAD_REQUEST,
                     errorCode,
                     "Số tiền hoàn bằng VND phải là số nguyên (không chứa phần thập phân).");
+        }
+        if (scale > 4) {
+            throw new BusinessException(
+                    HttpStatus.BAD_REQUEST,
+                    errorCode,
+                    "Số tiền hoàn vượt quá độ chính xác thập phân tối đa được hỗ trợ (4 chữ số).");
         }
     }
 
@@ -236,17 +299,21 @@ public class RefundService {
     @Transactional
     public RefundResponse approveRefund(
             UUID refundId, RefundApproveRequest request, UUID approvedByUserId) {
-        Refund refund =
-                refundRepository
-                        .findByIdForUpdate(refundId)
-                        .orElseThrow(() -> new ResourceNotFoundException("Refund", refundId));
-
-        if (refund.getStatus() != RefundStatus.Requested) {
+        if (approvedByUserId == null) {
             throw new BusinessException(
-                    HttpStatus.BAD_REQUEST,
-                    "INVALID_REFUND_STATUS",
-                    "Can only approve refunds in Requested status, current: " + refund.getStatus());
+                    HttpStatus.FORBIDDEN,
+                    "REFUND_ACTOR_REQUIRED",
+                    "Cần danh tính người phê duyệt yêu cầu hoàn tiền.");
         }
+        User user =
+                userRepository
+                        .findById(approvedByUserId)
+                        .orElseThrow(
+                                () ->
+                                        new BusinessException(
+                                                HttpStatus.FORBIDDEN,
+                                                "REFUND_ACTOR_REQUIRED",
+                                                "Không tìm thấy tài khoản người phê duyệt yêu cầu hoàn tiền."));
 
         if (request.getApprovedAmount() == null
                 || request.getApprovedAmount().compareTo(BigDecimal.ZERO) <= 0) {
@@ -255,8 +322,37 @@ public class RefundService {
                     "INVALID_APPROVED_AMOUNT",
                     "Approved amount must be strictly greater than 0");
         }
+
+        Refund refund =
+                refundRepository
+                        .findByIdForUpdate(refundId)
+                        .orElseThrow(() -> new ResourceNotFoundException("Refund", refundId));
+
         validateRefundMoneyPrecision(
                 request.getApprovedAmount(), refund.getCurrency(), "INVALID_APPROVED_AMOUNT");
+
+        if (refund.getStatus() == RefundStatus.Approved) {
+            UUID existingApprover =
+                    refund.getApprovedByUser() != null
+                            ? refund.getApprovedByUser().getUserId()
+                            : null;
+            if (approvedByUserId.equals(existingApprover)
+                    && refund.getApprovedAmount() != null
+                    && request.getApprovedAmount().compareTo(refund.getApprovedAmount()) == 0) {
+                return toRefundResponse(refund, refundLineRepository.findByRefund_RefundId(refundId));
+            }
+            throw new BusinessException(
+                    HttpStatus.CONFLICT,
+                    "REFUND_APPROVAL_CONFLICT",
+                    "Yêu cầu hoàn tiền đã được phê duyệt với số tiền hoặc người duyệt khác.");
+        }
+
+        if (refund.getStatus() != RefundStatus.Requested) {
+            throw new BusinessException(
+                    HttpStatus.BAD_REQUEST,
+                    "INVALID_REFUND_STATUS",
+                    "Can only approve refunds in Requested status, current: " + refund.getStatus());
+        }
 
         if (request.getApprovedAmount().compareTo(refund.getRequestedAmount()) > 0) {
             throw new BusinessException(
@@ -264,11 +360,6 @@ public class RefundService {
                     "APPROVED_AMOUNT_EXCEEDED",
                     "Approved amount cannot exceed requested amount of "
                             + refund.getRequestedAmount());
-        }
-
-        User user = null;
-        if (approvedByUserId != null) {
-            user = userRepository.findById(approvedByUserId).orElse(null);
         }
 
         refund.setApprovedAmount(request.getApprovedAmount());
@@ -305,9 +396,40 @@ public class RefundService {
             throw new BusinessException(HttpStatus.BAD_REQUEST, "INVALID_REFUND_STATUS",
                     "Can only complete refunds in Approved status, current: " + refund.getStatus());
         }
+        // E02-07: Never fall back to requestedAmount when approval evidence is missing.
+        if (refund.getApprovedAmount() == null
+                || refund.getApprovedAmount().signum() <= 0
+                || refund.getApprovedAt() == null) {
+            throw new BusinessException(
+                    HttpStatus.CONFLICT,
+                    "REFUND_APPROVAL_EVIDENCE_MISSING",
+                    "Yêu cầu hoàn tiền thiếu bằng chứng phê duyệt hợp lệ nên chưa thể hoàn tất.");
+        }
+
+        // E02-07 (E02-T18): Prevent duplicate payout receipt recording across refunds of the same payment.
+        if (refund.getOriginalPayment() != null && refund.getOriginalPayment().getPaymentId() != null) {
+            String finalRef = reference;
+            boolean duplicateRef =
+                    refundRepository
+                            .findByOriginalPayment_PaymentIdOrderByRequestedAtDesc(
+                                    refund.getOriginalPayment().getPaymentId())
+                            .stream()
+                            .anyMatch(
+                                    other ->
+                                            other.getStatus() == RefundStatus.Completed
+                                                    && !refundId.equals(other.getRefundId())
+                                                    && finalRef.equals(
+                                                            other.getProcessorOrReceiptReference()));
+            if (duplicateRef) {
+                throw new BusinessException(
+                        HttpStatus.CONFLICT,
+                        "REFUND_DUPLICATE_REFERENCE",
+                        "Mã biên lai hoặc giao dịch hoàn tiền này đã được ghi nhận cho khoản hoàn khác của cùng giao dịch thanh toán.");
+            }
+        }
 
         List<RefundLine> lines = refundLineRepository.findByRefund_RefundId(refundId);
-        BigDecimal amount = Objects.requireNonNullElse(refund.getApprovedAmount(), refund.getRequestedAmount());
+        BigDecimal amount = refund.getApprovedAmount();
         if (!lines.isEmpty()) {
             UUID invoiceId = lines.getFirst().getInvoiceLine().getInvoice().getInvoiceId();
             for (var line : lines) {

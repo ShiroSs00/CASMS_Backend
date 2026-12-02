@@ -97,6 +97,8 @@ import org.springframework.http.HttpStatus;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -117,6 +119,10 @@ import com.casms.cruisepackage.service.CruisePackageEntitlementService;
 import com.casms.cruisepackage.service.CruisePackagePurchaseSnapshotService;
 import com.casms.cruisepackage.service.CruisePackageService;
 import com.casms.notification.service.NotificationService;
+import com.casms.payment.dto.request.RefundCreateRequest;
+import com.casms.payment.service.BookingPaymentBalanceHelper;
+import com.casms.payment.service.RefundService;
+import org.springframework.beans.factory.annotation.Autowired;
 import com.casms.ship.service.DepartureSaleTermsService;
 import java.text.DecimalFormat;
 import java.text.DecimalFormatSymbols;
@@ -157,6 +163,8 @@ public class BookingService {
     private final ObjectMapper objectMapper;
     private final BookingEmailService bookingEmailService;
     private final NotificationService notificationService;
+    @Autowired(required = false)
+    private RefundService refundService;
 
     private final CruiseMainflowService mainflow;
     private final JdbcTemplate jdbcTemplate;
@@ -374,28 +382,31 @@ public class BookingService {
         return results;
     }
 
+    @jakarta.persistence.PersistenceContext
+    private jakarta.persistence.EntityManager entityManager;
+
     /** Tự động giải phóng các đơn đặt chỗ tạm (Draft/Hold) đã quá hạn giữ chỗ (Hold TTL). */
     @Transactional
     public int releaseExpiredHolds() {
-        Instant now = Instant.now();
-        List<Booking> expired = bookingRepository.findExpiredHoldBookings(now);
+        Instant scanTime = Instant.now();
+        List<Booking> expired = bookingRepository.findExpiredHoldBookings(scanTime);
         int count = 0;
-        for (Booking b : expired) {
-            // Không giải phóng nếu đơn đã có tiền thanh toán thực tế (tránh hủy nhầm khi khách đang đợi ký hợp đồng)
-            boolean hasConfirmedPayments =
-                    paymentRepository.findForBooking(b.getBookingId()).stream()
-                            .anyMatch(
-                                    p ->
-                                            (p.getStatus() == PaymentStatus.Confirmed || p.getStatus() == PaymentStatus.Captured)
-                                                    && p.getOperationType()
-                                                            == PaymentOperationType.Collect);
-            if (hasConfirmedPayments) {
-                log.warn(
-                        "Skipping hold cancellation for booking {} because it has confirmed payments",
-                        b.getBookingId());
+        for (Booking candidate : expired) {
+            Booking b =
+                    candidate.getBookingId() != null
+                            ? bookingRepository.findByIdForUpdate(candidate.getBookingId()).orElse(candidate)
+                            : candidate;
+            if (entityManager != null && entityManager.contains(b)) {
+                entityManager.refresh(b);
+            }
+            Instant now = Instant.now();
+            if (b.getBookingStatus() != BookingStatus.Draft
+                    || !BookingPaymentBalanceHelper.isHoldExpired(b, now)) {
                 continue;
             }
-
+            // B01-DEC-EXPIRED-PAID (Option A): Terminate expired Draft bookings even when
+            // confirmed payments exist; preserve payment evidence, release inventory, and hand off
+            // eligible refundable balance to Finance via Refund.Requested (HOLD_EXPIRED:{bookingId}:{paymentId}).
             b.setBookingStatus(BookingStatus.Cancelled);
             b.setCancelledAt(now);
             b.setCancellationReason("HOLD_EXPIRED");
@@ -417,12 +428,109 @@ public class BookingService {
                                     cabinAssignmentRepository.save(ca);
                                 });
             }
+
+            bookingContractRepository
+                    .findByBookingBookingId(b.getBookingId())
+                    .ifPresent(
+                            c -> {
+                                if (c.getStatus() != BookingContractStatus.Cancelled) {
+                                    c.setStatus(BookingContractStatus.Cancelled);
+                                    bookingContractRepository.save(c);
+                                }
+                            });
+
+            List<Installment> installments =
+                    installmentRepository.findByBookingBookingIdOrderBySequenceNoAsc(b.getBookingId());
+            for (Installment inst : installments) {
+                if (inst.getStatus() != InstallmentStatus.Cancelled) {
+                    inst.setStatus(InstallmentStatus.Cancelled);
+                    installmentRepository.save(inst);
+                }
+            }
+
+            createHoldExpiredRefunds(b);
             count++;
         }
         if (count > 0) {
             log.info("Released {} expired booking holds", count);
         }
         return count;
+    }
+
+    /**
+     * B01-DEC-EXPIRED-PAID (Option A) & E02: Create idempotent Refund.Requested records for
+     * verified settled booking payments on an expired Draft booking. Never auto-approves or
+     * auto-disburses; dispatched after booking cancellation commits in an isolated REQUIRES_NEW
+     * transaction so booking cancellation & inventory release remain durable even if refund handoff
+     * fails transiently.
+     */
+    private void createHoldExpiredRefunds(Booking booking) {
+        if (refundService == null || booking == null || booking.getBookingId() == null) {
+            return;
+        }
+        UUID bookingId = booking.getBookingId();
+        String bookingCurrency = booking.getCurrency();
+        List<Payment> eligiblePayments =
+                paymentRepository.findForBooking(bookingId).stream()
+                        .filter(p -> p != null
+                                && p.getStatus() == PaymentStatus.Confirmed
+                                && p.getOnboardAccount() == null
+                                && p.getOperationType() == PaymentOperationType.Collect
+                                && p.getConfirmedAt() != null
+                                && p.getConfirmedAmount() != null
+                                && p.getConfirmedAmount().signum() > 0
+                                && BookingPaymentBalanceHelper.belongsToBooking(p, bookingId)
+                                && BookingPaymentBalanceHelper.hasSettlementEvidence(p)
+                                && BookingPaymentBalanceHelper.matchesCurrency(p.getCurrency(), bookingCurrency))
+                        .toList();
+        List<RefundCreateRequest> pendingRefunds = new ArrayList<>();
+        for (Payment payment : eligiblePayments) {
+            String idemKey = "HOLD_EXPIRED:" + bookingId + ":" + payment.getPaymentId();
+            if (refundService.existsByIdempotencyKey(idemKey)) {
+                continue;
+            }
+            BigDecimal remaining = refundService.remainingRefundableAmount(payment);
+            if (remaining == null || remaining.signum() <= 0) {
+                continue;
+            }
+            RefundCreateRequest refundReq = new RefundCreateRequest();
+            refundReq.setOriginalPaymentId(payment.getPaymentId());
+            refundReq.setRequestedAmount(remaining);
+            refundReq.setCurrency(payment.getCurrency());
+            refundReq.setRefundReason(
+                    "Đặt chỗ hết hạn giữ chỗ trước khi hoàn tất điều kiện xác nhận (HOLD_EXPIRED) — chuyển bộ phận tài chính xem xét hoàn tiền.");
+            refundReq.setIdempotencyKey(idemKey);
+            pendingRefunds.add(refundReq);
+        }
+        if (pendingRefunds.isEmpty()) {
+            return;
+        }
+        Runnable dispatch = () -> {
+            for (RefundCreateRequest refundReq : pendingRefunds) {
+                try {
+                    refundService.createRefundIsolated(refundReq);
+                } catch (Exception ex) {
+                    log.error(
+                            "Hold-expiry refund handoff failed for booking {} payment {} (key={}); booking cancellation and cabin release preserved: {}",
+                            bookingId,
+                            refundReq.getOriginalPaymentId(),
+                            refundReq.getIdempotencyKey(),
+                            ex.getMessage(),
+                            ex);
+                }
+            }
+        };
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(
+                    new TransactionSynchronization() {
+                        @Override
+                        public void afterCommit() {
+                            dispatch.run();
+                        }
+                    });
+        } else {
+            dispatch.run();
+        }
     }
 
     /** Đặt chỗ chuyến đi mới - Hành khách tự chọn phòng cụ thể và gói dịch vụ. */
@@ -602,6 +710,14 @@ public class BookingService {
                             cabinId, cruise.getCruiseId());
             int remaining = cabin.getCapacity() - (int) currentOccupied;
 
+            if (unified && currentOccupied > 0) {
+                throw new BusinessException(
+                        "CABIN_OVERCAPACITY",
+                        String.format(
+                                "Cabin %s is already occupied by another booking and cannot be"
+                                    + " shared across independent cruise-package groups",
+                                cabin.getCabinNumber()));
+            }
             if (passengersInCabin.size() > remaining) {
                 throw new BusinessException(
                         "CABIN_OVERCAPACITY",
@@ -739,6 +855,7 @@ public class BookingService {
             matchedQuoteLines = matchQuoteLines(requested, quoteLineItems);
             if (unified) {
                 acceptedSaleTerms = verifyUnifiedQuote(cruise, validatedQuote, quoteLineItems);
+                verifyFareGroupIntegrity(matchedQuoteLines);
                 for (QuoteLineItem line : matchedQuoteLines)
                     verifyFareCabin(cruise, validatedCabins.get(line.getCabinId()), line.getFareSelection());
                 fareHoldInventory.verify(cruise, matchedQuoteLines);
@@ -1166,25 +1283,47 @@ public class BookingService {
                                                 "BOOKING_CONTRACT_REQUIRED",
                                                 "Booking contract is required"));
 
+        String rawDocRef = request.getDocumentReference();
+        String trimmedDocRef = (rawDocRef != null && !rawDocRef.isBlank()) ? rawDocRef.trim() : null;
+        final UUID requestedSignerId = request.getAcceptedByBookingPassengerId();
+
         if (contract.getStatus() == BookingContractStatus.Accepted) {
+            boolean docConflict =
+                    trimmedDocRef != null
+                            && !Objects.equals(trimmedDocRef, contract.getDocumentReference());
+            boolean signerConflict =
+                    requestedSignerId != null
+                            && !Objects.equals(
+                                    requestedSignerId, contract.getAcceptedByBookingPassengerId());
+            if (docConflict || signerConflict) {
+                throw new BusinessException(
+                        HttpStatus.CONFLICT,
+                        "CONTRACT_ALREADY_ACCEPTED_CONFLICT",
+                        "Hợp đồng đã được chấp nhận với hồ sơ khác; không thể ghi đè chứng từ đã ký.");
+            }
             return mapToDetailResponse(booking);
         }
 
-        String rawDocRef = request.getDocumentReference();
-        if (isStaffContractManager && (rawDocRef == null || rawDocRef.isBlank())) {
+        if (BookingPaymentBalanceHelper.isHoldExpired(booking, Instant.now())) {
+            throw new BusinessException(
+                    HttpStatus.CONFLICT,
+                    "BOOKING_HOLD_EXPIRED",
+                    "Thời hạn giữ chỗ đã kết thúc; không thể chấp nhận hợp đồng để xác nhận đặt chỗ này.");
+        }
+
+        if (isStaffContractManager && trimmedDocRef == null) {
             throw new BusinessException(
                     HttpStatus.BAD_REQUEST,
                     "DOCUMENT_REFERENCE_REQUIRED",
                     "Document reference / physical filing code is required");
         }
         String effectiveDocRef =
-                (rawDocRef != null && !rawDocRef.isBlank())
-                        ? rawDocRef.trim()
+                trimmedDocRef != null
+                        ? trimmedDocRef
                         : ("E-CONTRACT-" + booking.getBookingReference());
 
         List<BookingPassenger> passengers =
                 bookingPassengerRepository.findByBookingBookingId(bookingId);
-        final UUID requestedSignerId = request.getAcceptedByBookingPassengerId();
         UUID signerId = requestedSignerId;
         if (requestedSignerId != null) {
             boolean belongs =
@@ -1378,10 +1517,13 @@ public class BookingService {
         boolean unifiedPurchase = capacityPassengers.stream().anyMatch(p -> p.getFareOfferId() != null)
                 || (booking.getQuote() != null && booking.getQuote().getPolicyVersion() != null
                         && booking.getQuote().getPolicyVersion().startsWith("TERMS-"));
+        if (BookingPaymentBalanceHelper.isHoldExpired(booking, Instant.now())) {
+            throw new BusinessException(
+                    HttpStatus.CONFLICT,
+                    "BOOKING_HOLD_EXPIRED",
+                    "Giữ chỗ theo báo giá đã hết hạn. Cần đối soát trước khi xác nhận.");
+        }
         if (unifiedPurchase) {
-            if (booking.getHoldExpiresAt() != null && !booking.getHoldExpiresAt().isAfter(Instant.now()))
-                throw new BusinessException(HttpStatus.CONFLICT, "BOOKING_HOLD_EXPIRED",
-                        "Giữ chỗ theo báo giá đã hết hạn. Cần đối soát trước khi xác nhận.");
             fareHoldInventory.verify(capacityLockedCruise, List.of());
         }
         List<UUID> cabinIds =
@@ -1418,6 +1560,8 @@ public class BookingService {
                             .findByIdForUpdate(cabinId)
                             .orElseThrow(() -> new ResourceNotFoundException("Cabin", cabinId)));
         }
+        Map<UUID, String> confirmedCabinGroups = new HashMap<>();
+        Map<UUID, Long> confirmedBookingCabinCounts = new HashMap<>();
         for (BookingPassenger passenger : capacityPassengers) {
             if (passenger.getParticipationStatus() != BookingPassengerParticipationStatus.Active)
                 continue;
@@ -1443,8 +1587,28 @@ public class BookingService {
                 throw new BusinessException(
                         "BOOKING_CAPACITY_INVALID", "A cabin no longer has sufficient capacity");
             }
+            if (unifiedPurchase) {
+                String rawGroup = passenger.getCabinGroupKey() == null ? "" : passenger.getCabinGroupKey().trim();
+                String normalizedGroup = rawGroup.isEmpty() ? "CABIN:" + lockedCabin.getCabinId() : rawGroup;
+                String previousGroup = confirmedCabinGroups.putIfAbsent(lockedCabin.getCabinId(), normalizedGroup);
+                if (previousGroup != null && !previousGroup.equals(normalizedGroup)) {
+                    throw quoteSelectionMismatch();
+                }
+                confirmedBookingCabinCounts.merge(lockedCabin.getCabinId(), 1L, Long::sum);
+            }
             if (passenger.getFareOfferId() != null)
                 verifyFareCabin(capacityLockedCruise, lockedCabin, cruisePackagePurchaseSnapshotService.intent(passenger));
+        }
+        if (unifiedPurchase) {
+            for (Map.Entry<UUID, Long> entry : confirmedBookingCabinCounts.entrySet()) {
+                long totalActiveInCabin = cabinAssignmentRepository.countActiveAssignmentsByCabinAndCruise(
+                        entry.getKey(), capacityLockedCruise.getCruiseId());
+                if (totalActiveInCabin != entry.getValue()) {
+                    throw new BusinessException(
+                            "BOOKING_CAPACITY_INVALID",
+                            "A physical cabin cannot be shared across independent cruise-package bookings");
+                }
+            }
         }
 
         booking.setBookingStatus(BookingStatus.Confirmed);
@@ -1477,7 +1641,7 @@ public class BookingService {
             return false;
         }
         // RG-11 (CASMS-E2E-001): Never auto-confirm a Draft booking whose hold has already expired
-        if (booking.getHoldExpiresAt() != null && Instant.now().isAfter(booking.getHoldExpiresAt())) {
+        if (BookingPaymentBalanceHelper.isHoldExpired(booking, Instant.now())) {
             log.warn(
                     "Skipping auto-confirm for booking {} because hold expired at {}",
                     booking.getBookingReference(),
@@ -1491,45 +1655,11 @@ public class BookingService {
         if (contract == null || contract.getStatus() != BookingContractStatus.Accepted) {
             return false;
         }
-        final String bookingCurrency =
-                booking.getCurrency() != null ? booking.getCurrency().trim() : null;
         BigDecimal collectedAmount =
-                paymentRepository.findForBooking(booking.getBookingId()).stream()
-                        .filter(
-                                payment ->
-                                        (payment.getStatus() == PaymentStatus.Confirmed || payment.getStatus() == PaymentStatus.Captured)
-                                                && payment.getConfirmedAt() != null
-                                                && payment.getConfirmedAmount() != null
-                                                && payment.getConfirmedAmount().signum() > 0
-                                                && paymentBelongsToBooking(
-                                                        payment, booking.getBookingId())
-                                                && paymentHasSettlementEvidence(payment)
-                                                && payment.getOperationType()
-                                                        == PaymentOperationType.Collect
-                                                && payment.getCurrency() != null
-                                                && (bookingCurrency == null
-                                                        || bookingCurrency.equalsIgnoreCase(
-                                                                payment.getCurrency().trim())))
-                        .map(Payment::getConfirmedAmount)
-                        .reduce(BigDecimal.ZERO, BigDecimal::add);
-        BigDecimal completedRefunds =
-                refundRepository.findForBooking(booking.getBookingId()).stream()
-                        .filter(
-                                refund ->
-                                        refund.getStatus() == RefundStatus.Completed
-                                                && refund.getCompletedAt() != null
-                                                && refund.getApprovedAmount() != null
-                                                && refund.getApprovedAmount().signum() > 0
-                                                && refund.getCurrency() != null
-                                                && (bookingCurrency == null
-                                                        || bookingCurrency.equalsIgnoreCase(
-                                                                refund.getCurrency().trim()))
-                                                && refund.getProcessorOrReceiptReference() != null
-                                                && !refund.getProcessorOrReceiptReference()
-                                                        .isBlank())
-                        .map(Refund::getApprovedAmount)
-                        .reduce(BigDecimal.ZERO, BigDecimal::add);
-        collectedAmount = collectedAmount.subtract(completedRefunds);
+                BookingPaymentBalanceHelper.verifiedNetPaid(
+                        booking,
+                        paymentRepository.findForBooking(booking.getBookingId()),
+                        refundRepository.findForBooking(booking.getBookingId()));
 
         BigDecimal requiredDeposit =
                 booking.getRequiredDepositAmount() != null
@@ -1765,10 +1895,17 @@ public class BookingService {
         res.setRequiredDepositAmount(booking.getRequiredDepositAmount());
         res.setFinalPaymentDueAt(booking.getFinalPaymentDueAt());
         res.setHoldExpiresAt(booking.getHoldExpiresAt());
-        BigDecimal netPaid = verifiedNetPaid(booking);
+        List<Payment> bookingPayments = paymentRepository.findForBookingReadOnly(booking.getBookingId());
+        List<Refund> bookingRefunds = refundRepository.findForBooking(booking.getBookingId());
+        BookingPaymentBalanceHelper.FinancialSummary fin =
+                BookingPaymentBalanceHelper.summarize(booking, bookingPayments, bookingRefunds, Instant.now());
+        BigDecimal netPaid = fin.verifiedNetPaid();
+        res.setGrossCollectedAmount(fin.verifiedGrossPaid());
+        res.setCompletedRefundAmount(fin.completedRefunds());
         res.setTotalPaidAmount(netPaid);
-        res.setOutstandingBalance(booking.getAgreedFareAmount().subtract(netPaid).max(BigDecimal.ZERO));
-        res.setFullyPaid(res.getOutstandingBalance().signum() == 0);
+        res.setOutstandingBalance(fin.outstandingBalance());
+        res.setCollectibleOutstanding(fin.collectibleOutstanding());
+        res.setFullyPaid(fin.fullyPaid());
 
         res.setBookedByUserId(booking.getBookedByUser().getUserId());
         res.setBookedByUsername(booking.getBookedByUser().getUsername());
@@ -1879,12 +2016,14 @@ public class BookingService {
         }
         res.setPassengers(passengerResponses);
 
-        // Lộ trình các đợt thanh toán (Installments)
+        // Lộ trình các đợt thanh toán (Installments) — authoritative waterfall from BookingPaymentBalanceHelper
         List<Installment> installments =
                 installmentRepository.findByBookingBookingIdOrderBySequenceNoAsc(
                         booking.getBookingId());
+        Map<UUID, BigDecimal> allocatedMap =
+                BookingPaymentBalanceHelper.allocateWaterfall(netPaid, installments);
+        boolean bookingCancelled = booking.getBookingStatus() == BookingStatus.Cancelled;
         List<InstallmentResponse> installmentResponses = new ArrayList<>();
-        BigDecimal unallocatedPaid = netPaid;
         for (Installment inst : installments) {
             InstallmentResponse iRes = new InstallmentResponse();
             iRes.setInstallmentId(inst.getInstallmentId());
@@ -1894,26 +2033,34 @@ public class BookingService {
             iRes.setCurrency(inst.getCurrency());
             iRes.setDueAt(inst.getDueAt());
             iRes.setStatus(inst.getStatus());
-            BigDecimal allocated = inst.getStatus() == InstallmentStatus.Cancelled ? BigDecimal.ZERO
-                    : unallocatedPaid.min(inst.getRequiredAmount());
+            boolean cancelled = bookingCancelled || inst.getStatus() == InstallmentStatus.Cancelled;
+            BigDecimal allocated =
+                    inst.getStatus() == InstallmentStatus.Cancelled
+                            ? BigDecimal.ZERO
+                            : allocatedMap.getOrDefault(inst.getInstallmentId(), BigDecimal.ZERO);
             iRes.setPaidAmount(allocated);
-            iRes.setOutstandingAmount(inst.getRequiredAmount().subtract(allocated).max(BigDecimal.ZERO));
-            iRes.setPaid(iRes.getOutstandingAmount().signum() == 0);
-            unallocatedPaid = unallocatedPaid.subtract(allocated);
+            if (cancelled) {
+                iRes.setOutstandingAmount(BigDecimal.ZERO);
+                iRes.setPaid(false);
+            } else {
+                BigDecimal rem = inst.getRequiredAmount().subtract(allocated).max(BigDecimal.ZERO);
+                iRes.setOutstandingAmount(rem);
+                iRes.setPaid(rem.signum() == 0);
+            }
 
             if (installments.size() == 1) {
-                iRes.setDescription("Thanh toán toàn bộ 100% tiền vé");
+                iRes.setDescription("Thanh toán toàn bộ tiền vé");
             } else if (installments.size() == 2) {
                 iRes.setDescription(
                         inst.getSequenceNo() == 1
-                                ? "Đợt 1: Đặt cọc 30% khi ký hợp đồng"
-                                : "Đợt 2: Thanh toán 70% còn lại trước ngày khởi hành");
+                                ? "Đợt 1: Đặt cọc giữ chỗ"
+                                : "Đợt 2: Thanh toán phần còn lại");
             } else {
                 if (inst.getSequenceNo() == 1)
-                    iRes.setDescription("Đợt 1: Đặt cọc giữ chỗ 30% khi ký hợp đồng");
+                    iRes.setDescription("Đợt 1: Đặt cọc giữ chỗ");
                 else if (inst.getSequenceNo() == 2)
-                    iRes.setDescription("Đợt 2: Thanh toán giữa kỳ 40%");
-                else iRes.setDescription("Đợt 3: Thanh toán 30% còn lại trước ngày khởi hành");
+                    iRes.setDescription("Đợt 2: Thanh toán giữa kỳ");
+                else iRes.setDescription("Đợt 3: Thanh toán phần còn lại");
             }
             installmentResponses.add(iRes);
         }
@@ -1932,11 +2079,10 @@ public class BookingService {
                         ? res.getContractReference()
                         : "CTR-" + booking.getBookingReference();
         res.setContractSigningInstructions(
-                "Vì lý do bảo mật thông tin cá nhân, hợp đồng được ký bản cứng theo quy trình hiện"
-                    + " hành. Vui lòng sử dụng mã đối chiếu "
+                "Bạn có thể chấp nhận hợp đồng điện tử trực tuyến (RG-11) trên trang chi tiết đặt"
+                    + " chỗ, hoặc ký hợp đồng bản cứng với mã đối chiếu "
                         + contractRef
-                        + " và liên hệ OceVie để xác nhận địa điểm, thời hạn ký và hướng dẫn thanh"
-                        + " toán.");
+                        + " để nhân viên OceVie đối chiếu và xác nhận.");
 
         return res;
     }
@@ -2529,6 +2675,14 @@ public class BookingService {
                             cabinId, cruise.getCruiseId());
             int remaining = cabin.getCapacity() - (int) currentOccupied;
 
+            if (unified && currentOccupied > 0) {
+                throw new BusinessException(
+                        HttpStatus.UNPROCESSABLE_ENTITY,
+                        "CABIN_OVERCAPACITY",
+                        String.format(
+                                "Phòng %s đã được giữ/đặt bởi nhóm khác và không thể dùng chung",
+                                cabin.getCabinNumber()));
+            }
             if (passengersInCabin.size() > remaining) {
                 throw new BusinessException(
                         HttpStatus.UNPROCESSABLE_ENTITY,
@@ -3040,7 +3194,6 @@ public class BookingService {
     private List<QuoteLineItem> prepareFareLines(Cruise cruise, List<BookingResourceSelection> requested,
             Map<UUID, Cabin> cabins) {
         Map<OfferPrice, CruisePackagePurchaseSelection> selections = new HashMap<>();
-        Map<String, String> groupResources = new HashMap<>();
         List<QuoteLineItem> lines = new ArrayList<>();
         for (var choice : requested) {
             var fare = selections.computeIfAbsent(new OfferPrice(choice.offerId(), choice.priceRevisionId()),
@@ -3048,9 +3201,6 @@ public class BookingService {
             requireMatchingCurrency(cruise.getSaleCurrency(), fare.currencyCode());
             Cabin cabin = cabins.get(choice.cabinId());
             verifyFareCabin(cruise, cabin, fare);
-            String resource = choice.mode() + ":" + (cabin != null ? cabin.getCabinId() : fare.cabinType());
-            String previous = groupResources.putIfAbsent(choice.groupKey(), resource);
-            if (previous != null && !previous.equals(resource)) throw quoteSelectionMismatch();
             lines.add(QuoteLineItem.builder()
                     .cabinId(choice.cabinId())
                     .cabinNumber(cabin == null ? null : cabin.getCabinNumber())
@@ -3062,7 +3212,29 @@ public class BookingService {
                     .itemTotal(fare.amount())
                     .build());
         }
+        verifyFareGroupIntegrity(lines);
         return lines;
+    }
+
+    static void verifyFareGroupIntegrity(List<QuoteLineItem> lines) {
+        Map<String, String> groupResources = new HashMap<>();
+        Map<UUID, String> physicalCabinOwners = new HashMap<>();
+        for (QuoteLineItem line : lines) {
+            BookingResourceSelection selection = BookingResourceSelection.from(line);
+            String resource = selection.mode() + ":" + (line.getCabinId() != null
+                    ? line.getCabinId()
+                    : line.getCabinType());
+            String previousResource = groupResources.putIfAbsent(selection.groupKey(), resource);
+            if (previousResource != null && !previousResource.equals(resource)) {
+                throw quoteSelectionMismatch();
+            }
+            if (selection.mode() == CabinSelectionMode.PHYSICAL_CABIN && line.getCabinId() != null) {
+                String previousGroup = physicalCabinOwners.putIfAbsent(line.getCabinId(), selection.groupKey());
+                if (previousGroup != null && !previousGroup.equals(selection.groupKey())) {
+                    throw quoteSelectionMismatch();
+                }
+            }
+        }
     }
 
     private void verifyFareCabin(Cruise cruise, Cabin cabin, CruisePackagePurchaseSelection selection) {
@@ -3480,7 +3652,7 @@ public class BookingService {
                 + "      <div class=\"info-row\"><span class=\"info-label\">Doanh nghiệp:</span>"
                 + " CÔNG TY CỔ PHẦN HẢI TRÌNH DU THUYỀN CASMS</div>\n"
                 + "      <div class=\"info-row\"><span class=\"info-label\">Đại diện bởi:</span>"
-                + " Ban Quản lý Khai thác Hải trình CASMS</div>\n"
+                + " Ban Quản lý Hoạt động Hải trình CASMS</div>\n"
                 + "      <div class=\"info-row\"><span class=\"info-label\">Du thuyền:</span> "
                 + escapeHtml(
                         detail.getShipName() != null ? detail.getShipName() : "Đội tàu CASMS")

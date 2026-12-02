@@ -36,6 +36,9 @@ public interface BookingPassengerRepository extends JpaRepository<BookingPasseng
     @Query("select bp from BookingPassenger bp where bp.bookingPassengerId = :id")
     Optional<BookingPassenger> lockById(@Param("id") UUID id);
 
+    @Query("select bp.booking.bookingId from BookingPassenger bp where bp.bookingPassengerId = :id")
+    Optional<UUID> findBookingIdByBookingPassengerId(@Param("id") UUID id);
+
     @Query(
             "SELECT COUNT(bp) FROM BookingPassenger bp WHERE bp.booking.cruise.cruiseId = :cruiseId"
                 + " AND bp.participationStatus ="

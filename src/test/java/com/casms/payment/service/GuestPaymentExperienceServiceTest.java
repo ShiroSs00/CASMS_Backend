@@ -33,11 +33,15 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 import com.casms.common.exception.BusinessException;
 import com.casms.identity.entity.User;
+import com.casms.identity.enums.Role;
 import com.casms.payment.enums.TransactionStatus;
 import com.casms.payment.enums.TransactionType;
+import com.casms.security.principal.CasmsPrincipal;
 import java.util.List;
+import java.util.Set;
 import org.junit.jupiter.api.Assertions;
 import org.springframework.security.access.AccessDeniedException;
+import org.springframework.test.util.ReflectionTestUtils;
 
 @ExtendWith(MockitoExtension.class)
 class GuestPaymentExperienceServiceTest {
@@ -78,11 +82,15 @@ class GuestPaymentExperienceServiceTest {
     @Mock
     private SepayProperties sepayProperties;
 
+    @Mock
+    private OnboardFinancialAccess financialAccess;
+
     @InjectMocks
     private GuestPaymentExperienceService guestPaymentExperienceService;
 
     private Booking mockBooking;
     private UUID bookingId;
+    private CasmsPrincipal financePrincipal;
 
     @BeforeEach
     void setUp() {
@@ -93,6 +101,12 @@ class GuestPaymentExperienceServiceTest {
         mockBooking.setBookingStatus(BookingStatus.Draft);
         mockBooking.setAgreedFareAmount(new BigDecimal("25000000"));
         mockBooking.setCurrency("VND");
+        ReflectionTestUtils.setField(guestPaymentExperienceService, "guestCardSimulationEnabled", true);
+        User financeUser = new User();
+        financeUser.setUserId(UUID.randomUUID());
+        financeUser.setUsername("finance.test");
+        financeUser.setRoles(Set.of(Role.FINANCE_OFFICER));
+        financePrincipal = new CasmsPrincipal(financeUser, null);
     }
 
     @Test
@@ -211,7 +225,7 @@ class GuestPaymentExperienceServiceTest {
         request.setTotalAmount(new BigDecimal("30000000"));
         request.setNumberOfShares(3);
 
-        GroupSplitResponse response = guestPaymentExperienceService.createGroupSplitPayment(request);
+        GroupSplitResponse response = guestPaymentExperienceService.createGroupSplitPayment(request, financePrincipal);
 
         assertThat(response).isNotNull();
         assertThat(response.getNumberOfShares()).isEqualTo(3);
@@ -237,7 +251,7 @@ class GuestPaymentExperienceServiceTest {
         request.setCompanyAddress("Quận 1, TP. Hồ Chí Minh");
         request.setVatEmail("ketoan@dulich.vn");
 
-        CorporateVatInvoiceResponse response = guestPaymentExperienceService.issueCorporateVatInvoice(request);
+        CorporateVatInvoiceResponse response = guestPaymentExperienceService.issueCorporateVatInvoice(request, financePrincipal);
 
         assertThat(response).isNotNull();
         assertThat(response.getTaxCode()).isEqualTo("0312345678");
@@ -358,7 +372,7 @@ class GuestPaymentExperienceServiceTest {
 
         Assertions.assertThrows(
                 BusinessException.class,
-                () -> guestPaymentExperienceService.issueCorporateVatInvoice(request));
+                () -> guestPaymentExperienceService.issueCorporateVatInvoice(request, financePrincipal));
     }
 
     @Test
@@ -704,6 +718,9 @@ class GuestPaymentExperienceServiceTest {
         account.setPrimaryPassenger(passenger);
 
         when(onboardAccountRepository.findById(accountId)).thenReturn(Optional.of(account));
+
+        doThrow(new AccessDeniedException("Authentication required"))
+                .when(financialAccess).requireAuthenticated(null);
 
         Assertions.assertThrows(
                 AccessDeniedException.class,

@@ -312,17 +312,33 @@ public class SepayWebhookIngestionService {
                     null);
         }
 
-        // 5. Lock payment & booking to evaluate authoritative state safely
+        // 5. C02 Lock order: SepayTransaction (already held) -> Booking -> Payment.
+        // Resolve authoritative booking identity first without locking Payment before Booking.
+        UUID targetBookingId =
+                paymentRepository
+                        .findBookingIdByPaymentId(matchedPayment.getPaymentId())
+                        .orElse(
+                                matchedPayment.getBooking() != null
+                                        ? matchedPayment.getBooking().getBookingId()
+                                        : (matchedBooking != null
+                                                ? matchedBooking.getBookingId()
+                                                : null));
+        Booking lockedBooking =
+                targetBookingId != null
+                        ? bookingRepository
+                                .findByIdForUpdate(targetBookingId)
+                                .orElse(matchedBooking)
+                        : matchedBooking;
+        if (entityManager != null && lockedBooking != null && entityManager.contains(lockedBooking)) {
+            entityManager.refresh(lockedBooking);
+        }
         Payment lockedPayment =
                 paymentRepository
                         .findByIdForUpdate(matchedPayment.getPaymentId())
                         .orElse(matchedPayment);
-        Booking lockedBooking =
-                lockedPayment.getBooking() != null
-                        ? bookingRepository
-                                .findByIdForUpdate(lockedPayment.getBooking().getBookingId())
-                                .orElse(lockedPayment.getBooking())
-                        : matchedBooking;
+        if (entityManager != null && lockedPayment != null && entityManager.contains(lockedPayment)) {
+            entityManager.refresh(lockedPayment);
+        }
         tx.setPayment(lockedPayment);
         tx.setBooking(lockedBooking);
 
@@ -484,7 +500,7 @@ public class SepayWebhookIngestionService {
         // 6. Exact match confirmed -> post payment into authoritative PaymentService ledger
         String processorRef = resolveProcessorReference(tx);
         try {
-            paymentService.confirmPayment(
+            paymentService.confirmTrustedProviderPayment(
                     lockedPayment.getPaymentId(),
                     new PaymentConfirmRequest(lockedPayment.getRequestedAmount(), processorRef));
         } catch (BusinessException bizEx) {

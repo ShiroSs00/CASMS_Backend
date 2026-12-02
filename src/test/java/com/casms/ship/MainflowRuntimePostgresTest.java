@@ -2988,9 +2988,9 @@ class MainflowRuntimePostgresTest {
                         .getFirst();
         String content =
                 """
-{"expectedRevision":%s,"days":[{"dayNumber":1,"dayType":"PORT_DAY","shipTimeZoneId":"Asia/Ho_Chi_Minh"}],"stops":[{"clientKey":"visit-copy","portId":"%s","stopOrder":1,"arrivalDayNumber":1,"departureDayNumber":1,"plannedArrivalTime":"08:00:00","plannedDepartureTime":"18:00:00","allAboardDayNumber":1,"allAboardTime":"17:00:00","isEmbarkation":true,"isDisembarkation":true}],"entries":[]}
+{"expectedRevision":%s,"days":[{"dayNumber":1,"dayType":"PORT_DAY","shipTimeZoneId":"Asia/Ho_Chi_Minh","departurePortId":"%s","plannedDepartureTime":"08:00:00"}],"stops":[{"clientKey":"visit-copy","portId":"%s","stopOrder":1,"arrivalDayNumber":1,"departureDayNumber":1,"plannedArrivalTime":"08:00:00","plannedDepartureTime":"18:00:00","allAboardDayNumber":1,"allAboardTime":"17:00:00","isEmbarkation":true,"isDisembarkation":true,"disembarkationDayNumber":1,"disembarkationStartTime":"16:00:00","disembarkationMinutes":60}],"entries":[]}
 """
-                        .formatted(v.getRevision(), p.getPortId());
+                        .formatted(v.getRevision(), p.getPortId(), p.getPortId());
         if (inlineActivity) {
             var document = mapper.readTree(content);
             ((ArrayNode) document.path("entries"))

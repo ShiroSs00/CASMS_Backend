@@ -20,12 +20,20 @@ import com.casms.payment.repository.PaymentRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.env.Environment;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
@@ -44,8 +52,155 @@ public class PaymentService {
     private final InstallmentRepository installmentRepository;
     private final BookingService bookingService;
 
-    @Transactional
+    @Value("${casms.payment.sandbox-enabled:true}")
+    private boolean sandboxEnabled = true;
+
+    @Autowired(required = false)
+    private Environment environment;
+
+    @Autowired(required = false)
+    private PlatformTransactionManager transactionManager;
+
+    private boolean isSandboxCurrentlyAllowed() {
+        if (!sandboxEnabled) {
+            return false;
+        }
+        if (environment != null) {
+            boolean prodActive =
+                    Arrays.stream(environment.getActiveProfiles())
+                            .anyMatch(
+                                    p ->
+                                            "prod".equalsIgnoreCase(p)
+                                                    || "production".equalsIgnoreCase(p));
+            if (prodActive) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private void assertManualPaymentMethodAllowed(PaymentMethod method) {
+        if (method == PaymentMethod.Cash) {
+            return;
+        }
+        if (method == PaymentMethod.GatewaySandbox) {
+            if (!isSandboxCurrentlyAllowed()) {
+                throw new BusinessException(
+                        HttpStatus.FORBIDDEN,
+                        "PAYMENT_SANDBOX_DISABLED",
+                        "Phương thức cổng thanh toán thử nghiệm không được bật trong môi trường hiện tại.");
+            }
+            return;
+        }
+        throw new BusinessException(
+                HttpStatus.UNPROCESSABLE_ENTITY,
+                "MANUAL_PAYMENT_METHOD_NOT_ALLOWED",
+                "Giao dịch qua cổng thanh toán không thể tạo hoặc xác nhận thủ công; cần xác nhận tự động từ cổng thanh toán hoặc qua quy trình đối soát Tài chính.");
+    }
+
+    private void assertTrustedProviderMethod(PaymentMethod method) {
+        if (method == PaymentMethod.Sepay
+                || method == PaymentMethod.CreditCard
+                || method == PaymentMethod.TokenizedCard) {
+            return;
+        }
+        throw new BusinessException(
+                HttpStatus.UNPROCESSABLE_ENTITY,
+                "PROVIDER_PAYMENT_METHOD_REQUIRED",
+                "Luồng xác nhận từ cổng thanh toán chỉ áp dụng cho phương thức thanh toán qua cổng.");
+    }
+
+    /**
+     * Staff/manual payment creation entry point exposed by {@code POST /payment/process}.
+     * Only Cash (and GatewaySandbox in non-prod when enabled) may be created manually.
+     * Resolves concurrent duplicate idempotency keys safely outside an aborted transaction (C04).
+     */
+    public PaymentResponse createManualPayment(PaymentCreateRequest request) {
+        assertManualPaymentMethodAllowed(request.getPaymentMethod());
+        if (transactionManager == null) {
+            return createPaymentInternal(request);
+        }
+        TransactionTemplate writeTx = new TransactionTemplate(transactionManager);
+        try {
+            return writeTx.execute(status -> createPaymentInternal(request));
+        } catch (DataIntegrityViolationException dupEx) {
+            String key =
+                    request.getIdempotencyKey() != null ? request.getIdempotencyKey().trim() : null;
+            if (key != null && !key.isBlank()) {
+                TransactionTemplate readTx = new TransactionTemplate(transactionManager);
+                readTx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+                readTx.setReadOnly(true);
+                Payment existing =
+                        readTx.execute(
+                                status ->
+                                        paymentRepository
+                                                .findByIdempotencyKey(key)
+                                                .orElse(null));
+                if (existing != null) {
+                    return verifyIdempotentCreateReplay(existing, request, key);
+                }
+            }
+            throw dupEx;
+        }
+    }
+
     public PaymentResponse createPayment(PaymentCreateRequest request) {
+        return createManualPayment(request);
+    }
+
+    private PaymentResponse verifyIdempotentCreateReplay(
+            Payment existing, PaymentCreateRequest request, String idempotencyKey) {
+        boolean bookingMatches =
+                existing.getBooking() != null
+                        && existing.getBooking().getBookingId().equals(request.getBookingId());
+        boolean operationMatches = existing.getOperationType() == PaymentOperationType.Collect;
+        boolean methodMatches = existing.getPaymentMethod() == request.getPaymentMethod();
+        boolean amountMatches =
+                existing.getRequestedAmount() != null
+                        && request.getRequestedAmount() != null
+                        && existing.getRequestedAmount().compareTo(request.getRequestedAmount())
+                                == 0;
+        String reqCurrency =
+                request.getCurrency() != null && !request.getCurrency().isBlank()
+                        ? request.getCurrency().trim()
+                        : (existing.getBooking() != null
+                                ? existing.getBooking().getCurrency()
+                                : null);
+        boolean currencyMatches =
+                reqCurrency == null
+                        || (existing.getCurrency() != null
+                                && existing.getCurrency().equalsIgnoreCase(reqCurrency));
+        boolean installmentMatches = true;
+        if (request.getInstallmentId() != null) {
+            installmentMatches =
+                    existing.getInstallment() != null
+                            && request.getInstallmentId()
+                                    .equals(existing.getInstallment().getInstallmentId());
+        }
+        if (installmentMatches && request.getSequenceNo() != null) {
+            installmentMatches =
+                    existing.getInstallment() != null
+                            && request.getSequenceNo()
+                                    .equals(existing.getInstallment().getSequenceNo());
+        }
+
+        if (!bookingMatches
+                || !operationMatches
+                || !methodMatches
+                || !amountMatches
+                || !currencyMatches
+                || !installmentMatches) {
+            throw new BusinessException(
+                    HttpStatus.CONFLICT,
+                    "IDEMPOTENCY_KEY_CONFLICT",
+                    "Idempotency key already exists with different payment parameters");
+        }
+
+        log.info("Returning existing payment for idempotency key: {}", idempotencyKey);
+        return toResponse(existing);
+    }
+
+    private PaymentResponse createPaymentInternal(PaymentCreateRequest request) {
         log.info(
                 "Processing payment creation for booking {} with idempotency key {}",
                 request.getBookingId(),
@@ -67,63 +222,34 @@ public class PaymentService {
                     "Requested amount must be strictly positive");
         }
 
-        // 1. Idempotency check - if duplicate key found, verify payload or return existing record
+        // 1. Fast-path idempotency check
         Optional<Payment> existingPayment = paymentRepository.findByIdempotencyKey(idempotencyKey);
         if (existingPayment.isPresent()) {
-            Payment existing = existingPayment.get();
-            boolean bookingMatches =
-                    existing.getBooking() != null
-                            && existing.getBooking().getBookingId().equals(request.getBookingId());
-            boolean amountMatches =
-                    existing.getRequestedAmount() != null
-                            && existing.getRequestedAmount().compareTo(request.getRequestedAmount())
-                                    == 0;
-            String reqCurrency =
-                    request.getCurrency() != null
-                            ? request.getCurrency().trim()
-                            : (existing.getBooking() != null
-                                    ? existing.getBooking().getCurrency()
-                                    : null);
-            boolean currencyMatches =
-                    reqCurrency == null
-                            || (existing.getCurrency() != null
-                                    && existing.getCurrency().equalsIgnoreCase(reqCurrency));
-            boolean installmentMatches = true;
-            if (request.getInstallmentId() != null) {
-                installmentMatches =
-                        existing.getInstallment() != null
-                                && request.getInstallmentId()
-                                        .equals(existing.getInstallment().getInstallmentId());
-            }
-
-            if (!bookingMatches || !amountMatches || !currencyMatches || !installmentMatches) {
-                throw new BusinessException(
-                        HttpStatus.CONFLICT,
-                        "IDEMPOTENCY_KEY_CONFLICT",
-                        "Idempotency key already exists with different payment parameters");
-            }
-
-            log.info("Returning existing payment for idempotency key: {}", idempotencyKey);
-            return toResponse(existing);
+            return verifyIdempotentCreateReplay(existingPayment.get(), request, idempotencyKey);
         }
 
-        // 2. Validate booking existence and status
+        // 2. Acquire booking-level pessimistic lock FIRST to serialize all booking financial mutations
         Booking booking =
                 bookingRepository
-                        .findById(request.getBookingId())
+                        .findByIdForUpdate(request.getBookingId())
+                        .or(() -> bookingRepository.findById(request.getBookingId()))
                         .orElseThrow(
                                 () ->
                                         new ResourceNotFoundException(
                                                 "Booking not found with id: "
                                                         + request.getBookingId()));
 
+        // 2b. Recheck idempotency key inside the authoritative Booking lock (handles same-booking concurrent retries)
+        Optional<Payment> lockedExisting = paymentRepository.findByIdempotencyKey(idempotencyKey);
+        if (lockedExisting.isPresent()) {
+            return verifyIdempotentCreateReplay(lockedExisting.get(), request, idempotencyKey);
+        }
+
         if (booking.getBookingStatus() == BookingStatus.Cancelled) {
             throw new BusinessException(
                     "BOOKING_CANCELLED", "Cannot initiate payment for a cancelled booking");
         }
-        if (booking.getBookingStatus() == BookingStatus.Draft
-                && booking.getHoldExpiresAt() != null
-                && Instant.now().isAfter(booking.getHoldExpiresAt())) {
+        if (BookingPaymentBalanceHelper.isHoldExpired(booking, Instant.now())) {
             throw new BusinessException(
                     "BOOKING_HOLD_EXPIRED",
                     "Booking hold has expired. Please create a new booking.");
@@ -145,34 +271,21 @@ public class PaymentService {
                     "Nhập số tiền thu theo số đồng nguyên.");
         }
 
-        // 3. Outstanding balance validation (total agreed fare - total confirmed collect payments)
-        BigDecimal totalConfirmed =
-                paymentRepository.findForBooking(booking.getBookingId()).stream()
-                        .filter(
-                                p ->
-                                        (p.getStatus() == PaymentStatus.Confirmed || p.getStatus() == PaymentStatus.Captured)
-                                                && p.getOperationType()
-                                                        == PaymentOperationType.Collect
-                                                && p.getConfirmedAmount() != null)
-                        .map(Payment::getConfirmedAmount)
-                        .reduce(BigDecimal.ZERO, BigDecimal::add);
+        // 3. Authoritative collectible outstanding validation via BookingPaymentBalanceHelper (C03)
+        List<Payment> existingPayments = paymentRepository.findForBooking(booking.getBookingId());
+        BigDecimal collectibleOutstanding =
+                BookingPaymentBalanceHelper.summarize(
+                                booking, existingPayments, List.of(), Instant.now())
+                        .collectibleOutstanding();
 
-        BigDecimal outstandingBalance =
-                booking.getAgreedFareAmount() != null
-                        ? booking.getAgreedFareAmount().subtract(totalConfirmed)
-                        : BigDecimal.ZERO;
-        if (outstandingBalance.compareTo(BigDecimal.ZERO) < 0) {
-            outstandingBalance = BigDecimal.ZERO;
-        }
-
-        if (request.getRequestedAmount().compareTo(outstandingBalance) > 0) {
+        if (request.getRequestedAmount().compareTo(collectibleOutstanding) > 0) {
             throw new BusinessException(
                     HttpStatus.BAD_REQUEST,
                     "AMOUNT_EXCEEDS_OUTSTANDING_BALANCE",
                     "Requested amount "
                             + request.getRequestedAmount()
                             + " exceeds outstanding balance "
-                            + outstandingBalance);
+                            + collectibleOutstanding);
         }
 
         // 4. Create payment record and associate installment
@@ -262,14 +375,43 @@ public class PaymentService {
         payment.setRequestedAt(Instant.now());
         payment.setStatus(PaymentStatus.Pending);
         payment.setIdempotencyKey(idempotencyKey);
-        Payment saved = paymentRepository.save(payment);
+        Payment saved =
+                transactionManager != null
+                        ? paymentRepository.saveAndFlush(payment)
+                        : paymentRepository.save(payment);
         return toResponse(saved);
     }
 
-    @Transactional
-    public PaymentResponse confirmPayment(UUID paymentId, PaymentConfirmRequest request) {
-        log.info("Confirming payment {} with amount {}", paymentId, request.getConfirmedAmount());
+    private record LockedPaymentContext(Booking booking, Payment payment) {}
 
+    private static UUID resolveAuthoritativeBookingId(Payment payment) {
+        if (payment == null) {
+            return null;
+        }
+        if (payment.getBooking() != null && payment.getBooking().getBookingId() != null) {
+            return payment.getBooking().getBookingId();
+        }
+        if (payment.getInstallment() != null
+                && payment.getInstallment().getBooking() != null
+                && payment.getInstallment().getBooking().getBookingId() != null) {
+            return payment.getInstallment().getBooking().getBookingId();
+        }
+        return null;
+    }
+
+    /**
+     * Common booking-level serialization boundary (C02):
+     * 1) Resolve authoritative bookingId via scalar query without locking Payment first.
+     * 2) Acquire pessimistic Booking lock FIRST.
+     * 3) Acquire pessimistic Payment lock SECOND.
+     * 4) Revalidate payment-to-booking association.
+     */
+    private LockedPaymentContext lockBookingThenPayment(UUID paymentId) {
+        UUID preBookingId = paymentRepository.findBookingIdByPaymentId(paymentId).orElse(null);
+        Booking lockedBooking =
+                preBookingId != null
+                        ? bookingRepository.findByIdForUpdate(preBookingId).orElse(null)
+                        : null;
         Payment payment =
                 paymentRepository
                         .findByIdForUpdate(paymentId)
@@ -277,10 +419,80 @@ public class PaymentService {
                                 () ->
                                         new ResourceNotFoundException(
                                                 "Payment not found with id: " + paymentId));
+        UUID actualBookingId = resolveAuthoritativeBookingId(payment);
+        if (preBookingId != null && actualBookingId != null && !preBookingId.equals(actualBookingId)) {
+            throw new BusinessException(
+                    HttpStatus.CONFLICT,
+                    "PAYMENT_BOOKING_CHANGED",
+                    "Liên kết đặt chỗ của giao dịch vừa thay đổi. Vui lòng tải lại và thử lại.");
+        }
+        if (lockedBooking == null && actualBookingId != null && preBookingId != null) {
+            lockedBooking = bookingRepository.findByIdForUpdate(actualBookingId).orElse(null);
+        }
+        return new LockedPaymentContext(lockedBooking, payment);
+    }
 
-        // Idempotent confirmation
+    /**
+     * Staff/manual payment confirmation entry point exposed by {@code POST /payment/{paymentId}/confirm}.
+     * Enforces manual trust boundary: only Cash (and GatewaySandbox when enabled in non-prod) may be confirmed manually.
+     */
+    @Transactional
+    public PaymentResponse confirmManualPayment(UUID paymentId, PaymentConfirmRequest request) {
+        log.info("Confirming manual payment {}", paymentId);
+        LockedPaymentContext ctx = lockBookingThenPayment(paymentId);
+        assertManualPaymentMethodAllowed(ctx.payment().getPaymentMethod());
+        return confirmPaymentInternal(ctx.booking(), ctx.payment(), request);
+    }
+
+    /**
+     * Trusted internal confirmation entry point for verified provider webhooks and approved Finance reconciliation.
+     * NEVER expose this method directly to client HTTP controllers.
+     */
+    @Transactional
+    public PaymentResponse confirmTrustedProviderPayment(
+            UUID paymentId, PaymentConfirmRequest request) {
+        log.info("Confirming trusted provider payment {}", paymentId);
+        LockedPaymentContext ctx = lockBookingThenPayment(paymentId);
+        assertTrustedProviderMethod(ctx.payment().getPaymentMethod());
+        return confirmPaymentInternal(ctx.booking(), ctx.payment(), request);
+    }
+
+    @Transactional
+    public PaymentResponse confirmPayment(UUID paymentId, PaymentConfirmRequest request) {
+        return confirmManualPayment(paymentId, request);
+    }
+
+    private PaymentResponse confirmPaymentInternal(
+            Booking preLockedBooking, Payment payment, PaymentConfirmRequest request) {
+        UUID paymentId = payment.getPaymentId();
+
+        // Idempotent confirmation — replay MUST strictly match persisted amount & settlement evidence (C04-03)
         if (payment.getStatus() == PaymentStatus.Confirmed) {
-            log.info("Payment {} is already confirmed", paymentId);
+            String incomingRef =
+                    request.getProcessorReference() != null
+                            ? request.getProcessorReference().trim()
+                            : null;
+            String existingRef =
+                    payment.getPaymentMethod() == PaymentMethod.Cash
+                            ? payment.getInternalReceiptReference()
+                            : payment.getProcessorReference();
+            boolean amountMatches =
+                    request.getConfirmedAmount() != null
+                            && payment.getConfirmedAmount() != null
+                            && request.getConfirmedAmount().compareTo(payment.getConfirmedAmount())
+                                    == 0;
+            boolean refMatches =
+                    incomingRef != null
+                            && !incomingRef.isBlank()
+                            && existingRef != null
+                            && incomingRef.equals(existingRef.trim());
+            if (!amountMatches || !refMatches) {
+                throw new BusinessException(
+                        HttpStatus.CONFLICT,
+                        "PAYMENT_ALREADY_CONFIRMED",
+                        "Giao dịch đã được xác nhận trước đó với thông tin khác và không thể ghi đè.");
+            }
+            log.info("Payment {} is already confirmed with matching evidence", paymentId);
             return toResponse(payment);
         }
 
@@ -293,26 +505,28 @@ public class PaymentService {
                     "PAYMENT_NOT_COLLECTION",
                     "Only collection payments can be confirmed through this endpoint");
         }
-        if (payment.getBooking() != null) {
-            if (payment.getBooking().getBookingStatus() == BookingStatus.Cancelled) {
+        Booking authoritativeBooking =
+                preLockedBooking != null
+                        ? preLockedBooking
+                        : (payment.getBooking() != null
+                                ? payment.getBooking()
+                                : (payment.getInstallment() != null
+                                        ? payment.getInstallment().getBooking()
+                                        : null));
+        if (authoritativeBooking != null) {
+            if (authoritativeBooking.getBookingStatus() == BookingStatus.Cancelled) {
                 throw new BusinessException(
                         "BOOKING_CANCELLED", "Cannot confirm payment for a cancelled booking");
             }
-            if (payment.getBooking().getBookingStatus() == BookingStatus.Draft
-                    && payment.getBooking().getHoldExpiresAt() != null
-                    && Instant.now()
-                            .isAfter(
-                                    payment.getBooking()
-                                            .getHoldExpiresAt()
-                                            .plus(Duration.ofMinutes(5)))) {
+            if (BookingPaymentBalanceHelper.isHoldExpired(authoritativeBooking, Instant.now())) {
                 throw new BusinessException(
                         "BOOKING_HOLD_EXPIRED", "Booking hold has expired and cannot be confirmed");
             }
             if (payment.getCurrency() == null
-                    || payment.getBooking().getCurrency() == null
+                    || authoritativeBooking.getCurrency() == null
                     || !payment.getCurrency()
                             .trim()
-                            .equalsIgnoreCase(payment.getBooking().getCurrency().trim())) {
+                            .equalsIgnoreCase(authoritativeBooking.getCurrency().trim())) {
                 throw new BusinessException(
                         "PAYMENT_CURRENCY_MISMATCH",
                         "Payment currency must match the booking currency");
@@ -328,25 +542,16 @@ public class PaymentService {
                     "Confirmed amount must be positive and cannot exceed the requested payment"
                         + " amount");
         }
-        // E02: Prevent manual confirmation from exceeding remaining booking balance.
-        if (payment.getBooking() != null && payment.getBooking().getAgreedFareAmount() != null) {
-            BigDecimal alreadyConfirmed =
-                    paymentRepository.findForBooking(payment.getBooking().getBookingId()).stream()
-                            .filter(
-                                    p ->
-                                            p.getStatus() == PaymentStatus.Confirmed
-                                                    && p.getOperationType()
-                                                            == PaymentOperationType.Collect
-                                                    && !paymentId.equals(p.getPaymentId())
-                                                    && p.getConfirmedAmount() != null
-                                                    && p.getConfirmedAmount().signum() > 0)
-                            .map(Payment::getConfirmedAmount)
-                            .reduce(BigDecimal.ZERO, BigDecimal::add);
+        // E02 / C03: Prevent confirmation from exceeding authoritative collectible balance (serialized under Booking lock).
+        if (authoritativeBooking != null && authoritativeBooking.getAgreedFareAmount() != null) {
+            List<Payment> otherPayments =
+                    paymentRepository.findForBooking(authoritativeBooking.getBookingId()).stream()
+                            .filter(p -> !paymentId.equals(p.getPaymentId()))
+                            .toList();
             BigDecimal remainingBalance =
-                    payment.getBooking()
-                            .getAgreedFareAmount()
-                            .subtract(alreadyConfirmed)
-                            .max(BigDecimal.ZERO);
+                    BookingPaymentBalanceHelper.summarize(
+                                    authoritativeBooking, otherPayments, List.of(), Instant.now())
+                            .collectibleOutstanding();
             if (confirmedAmount.compareTo(remainingBalance) > 0) {
                 throw new BusinessException(
                         HttpStatus.CONFLICT,
@@ -397,17 +602,26 @@ public class PaymentService {
         return toResponse(updated);
     }
 
+    /**
+     * Staff/manual payment failure entry point exposed by {@code POST /payment/{paymentId}/fail}.
+     * Provider-managed payments cannot be manually failed via this endpoint.
+     */
+    @Transactional
+    public PaymentResponse failManualPayment(UUID paymentId, String reason) {
+        log.warn("Recording manual payment failure for {} with reason: {}", paymentId, reason);
+        LockedPaymentContext ctx = lockBookingThenPayment(paymentId);
+        assertManualPaymentMethodAllowed(ctx.payment().getPaymentMethod());
+        return failPaymentInternal(ctx.payment(), reason);
+    }
+
     /** BE-16: Ghi nhận trạng thái thanh toán thất bại (Failed) có Idempotent. */
     @Transactional
     public PaymentResponse failPayment(UUID paymentId, String reason) {
-        log.warn("Recording payment failure for {} with reason: {}", paymentId, reason);
-        Payment payment =
-                paymentRepository
-                        .findByIdForUpdate(paymentId)
-                        .orElseThrow(
-                                () ->
-                                        new ResourceNotFoundException(
-                                                "Payment not found with id: " + paymentId));
+        return failManualPayment(paymentId, reason);
+    }
+
+    private PaymentResponse failPaymentInternal(Payment payment, String reason) {
+        UUID paymentId = payment.getPaymentId();
 
         if (payment.getStatus() == PaymentStatus.Failed) {
             log.info("Payment {} is already marked as Failed", paymentId);
@@ -424,7 +638,10 @@ public class PaymentService {
         payment.setStatus(PaymentStatus.Failed);
         payment.setFailureReason(
                 reason != null && !reason.isBlank() ? reason.trim() : "Payment processing failed");
-        Payment saved = paymentRepository.save(payment);
+        Payment saved =
+                transactionManager != null
+                        ? paymentRepository.saveAndFlush(payment)
+                        : paymentRepository.save(payment);
         return toResponse(saved);
     }
 
@@ -434,6 +651,12 @@ public class PaymentService {
                         booking.getBookingId());
         if (installments.isEmpty()) return;
 
+        List<Installment> activeInstallments =
+                installments.stream()
+                        .filter(i -> i.getStatus() != com.casms.payment.enums.InstallmentStatus.Cancelled)
+                        .toList();
+        if (activeInstallments.isEmpty()) return;
+
         List<Payment> confirmedPayments =
                 paymentRepository.findForBooking(booking.getBookingId()).stream()
                         .filter(
@@ -442,7 +665,9 @@ public class PaymentService {
                                                 && p.getOperationType()
                                                         == PaymentOperationType.Collect
                                                 && p.getConfirmedAmount() != null
-                                                && p.getConfirmedAmount().signum() > 0)
+                                                && p.getConfirmedAmount().signum() > 0
+                                                && BookingPaymentBalanceHelper.belongsToBooking(p, booking.getBookingId())
+                                                && BookingPaymentBalanceHelper.hasSettlementEvidence(p))
                         .sorted(
                                 Comparator.comparing(
                                                 Payment::getConfirmedAt,
@@ -453,15 +678,15 @@ public class PaymentService {
         int instIdx = 0;
         BigDecimal allocatedForCurrentInst = BigDecimal.ZERO;
         for (Payment p : confirmedPayments) {
-            if (p.getInstallment() == null && instIdx < installments.size()) {
-                p.setInstallment(installments.get(instIdx));
+            if (p.getInstallment() == null && instIdx < activeInstallments.size()) {
+                p.setInstallment(activeInstallments.get(instIdx));
                 paymentRepository.save(p);
             }
             if (p.getConfirmedAmount() != null) {
                 BigDecimal remainingFromPayment = p.getConfirmedAmount();
-                while (instIdx < installments.size() && remainingFromPayment.signum() > 0) {
+                while (instIdx < activeInstallments.size() && remainingFromPayment.signum() > 0) {
                     BigDecimal neededForCurrent =
-                            installments
+                            activeInstallments
                                     .get(instIdx)
                                     .getRequiredAmount()
                                     .subtract(allocatedForCurrentInst);
@@ -482,16 +707,9 @@ public class PaymentService {
             }
         }
 
-        // Auto-confirm booking if deposit requirement is satisfied and contract is Accepted!
-        boolean autoConfirmed = bookingService.tryAutoConfirm(booking);
-        if (!autoConfirmed
-                && !confirmedPayments.isEmpty()
-                && booking.getBookingStatus() == BookingStatus.Draft
-                && booking.getHoldExpiresAt() != null) {
-            // Khách đã thanh toán nhưng chưa ký hợp đồng: gia hạn giữ chỗ 24h để hoàn tất hợp đồng
-            booking.setHoldExpiresAt(Instant.now().plus(Duration.ofHours(24)));
-            bookingRepository.save(booking);
-        }
+        // Auto-confirm booking if deposit requirement is satisfied and contract is Accepted.
+        // BK-DEC-01: Do NOT auto-extend holdExpiresAt when contract is unsigned or payment is partial.
+        bookingService.tryAutoConfirm(booking);
     }
 
     @Transactional(readOnly = true)

@@ -1532,7 +1532,7 @@ public class SepayService {
                 }
                 PaymentConfirmRequest confirmReq =
                         new PaymentConfirmRequest(firstConfirmAmount, processorRef);
-                paymentService.confirmPayment(payment.getPaymentId(), confirmReq);
+                paymentService.confirmTrustedProviderPayment(payment.getPaymentId(), confirmReq);
                 payment.setStatus(PaymentStatus.Confirmed);
                 payment.setConfirmedAmount(firstConfirmAmount);
                 payment.setAuthorizedAmount(bookingBaseAmount);
@@ -2296,12 +2296,11 @@ public class SepayService {
         if (bookingId == null) {
             return BigDecimal.ZERO;
         }
-        Booking stub = new Booking();
-        stub.setBookingId(bookingId);
-        List<Payment> payments = paymentRepository.findForBookingReadOnly(bookingId);
-        List<Refund> refunds =
-                refundRepository != null ? refundRepository.findForBooking(bookingId) : List.of();
-        return BookingPaymentBalanceHelper.verifiedNetPaid(stub, payments, refunds);
+        Booking booking = bookingRepository.findById(bookingId).orElse(null);
+        if (booking == null) {
+            return BigDecimal.ZERO;
+        }
+        return calculateVerifiedNetPaidReadOnly(booking);
     }
 
     private BookingContractStatus resolveContractStatus(UUID bookingId) {
