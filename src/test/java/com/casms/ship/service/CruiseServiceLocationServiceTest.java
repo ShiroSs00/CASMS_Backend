@@ -4,6 +4,7 @@ import com.casms.common.exception.BusinessException;
 import com.casms.identity.enums.Role;
 import com.casms.security.principal.CasmsPrincipal;
 import com.casms.ship.entity.Cruise;
+import com.casms.ship.entity.Ship;
 import com.casms.ship.enums.CruiseStatus;
 import com.casms.ship.repository.CruiseRepository;
 import org.junit.jupiter.api.Test;
@@ -22,16 +23,25 @@ import static org.mockito.Mockito.*;
 
 class CruiseServiceLocationServiceTest {
     private final CruiseRepository cruises = mock(CruiseRepository.class);
+    private final DeckServiceAssignmentService deckServices = mock(DeckServiceAssignmentService.class);
     private final JdbcTemplate jdbc = mock(JdbcTemplate.class);
     private final CruiseWorkHandoffService handoffs = mock(CruiseWorkHandoffService.class);
     private final CruiseServiceLocationService subject = new CruiseServiceLocationService(
-            cruises, mock(DeckServiceAssignmentService.class), jdbc, handoffs);
+            cruises, deckServices, jdbc, handoffs);
     private final UUID cruiseId = UUID.randomUUID();
 
     private CasmsPrincipal asm() {
         var actor = mock(CasmsPrincipal.class);
         when(actor.hasRole(Role.ACTIVITY_SERVICE_MANAGER)).thenReturn(true);
         when(actor.hasAuthority("TOUR_PACKAGE_MANAGE")).thenReturn(true);
+        return actor;
+    }
+
+    private CasmsPrincipal shipManager(UUID userId) {
+        var actor = mock(CasmsPrincipal.class);
+        when(actor.getUserId()).thenReturn(userId);
+        when(actor.hasRole(Role.SHIP_MANAGER)).thenReturn(true);
+        when(actor.hasAuthority("CRUISE_PREPARATION_READ")).thenReturn(true);
         return actor;
     }
 
@@ -102,5 +112,82 @@ class CruiseServiceLocationServiceTest {
         assertEquals(created, options.content().getFirst().createdAt());
         assertNull(options.content().getFirst().capacity());
         assertNull(options.content().getFirst().requiredStaff());
+    }
+
+    @Test
+    void reviewConfirmRejectsWithoutVerifiedActualPlacementAndNeverBindsProposalDeck() {
+        UUID shipManagerId = UUID.randomUUID();
+        UUID serviceId = UUID.randomUUID();
+        var actor = shipManager(shipManagerId);
+        var ship = new Ship();
+        ship.setShipId(UUID.randomUUID());
+        var cruise = new Cruise();
+        cruise.setCruiseId(cruiseId);
+        cruise.setShip(ship);
+        cruise.setStatus(CruiseStatus.DRAFT);
+        when(cruises.findByIdForUpdate(cruiseId)).thenReturn(Optional.of(cruise));
+        when(jdbc.queryForObject(contains("role_in_cruise='SHIP_MANAGER'"), eq(Boolean.class), eq(cruiseId), eq(shipManagerId)))
+                .thenReturn(true);
+        when(jdbc.queryForObject(contains("StaffingServicePlacement"), eq(Boolean.class), eq(cruiseId), eq(serviceId)))
+                .thenReturn(false);
+
+        var error = assertThrows(BusinessException.class,
+                () -> subject.review(cruiseId, serviceId, 1L, true, null, actor));
+
+        assertEquals("SERVICE_LOCATION_ASSIGNMENT_REQUIRED", error.getCode());
+        verifyNoInteractions(deckServices);
+        verify(jdbc, never()).update(anyString(), any(Object[].class));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void reviewReturnRejectsWhenStaffingRequestAlreadyPastPendingAsm() throws Exception {
+        UUID shipManagerId = UUID.randomUUID();
+        UUID serviceId = UUID.randomUUID();
+        UUID requestId = UUID.randomUUID();
+        var actor = shipManager(shipManagerId);
+        var ship = new Ship();
+        ship.setShipId(UUID.randomUUID());
+        var cruise = new Cruise();
+        cruise.setCruiseId(cruiseId);
+        cruise.setShip(ship);
+        cruise.setStatus(CruiseStatus.DRAFT);
+        when(cruises.findByIdForUpdate(cruiseId)).thenReturn(Optional.of(cruise));
+        when(jdbc.queryForObject(contains("role_in_cruise='SHIP_MANAGER'"), eq(Boolean.class), eq(cruiseId), eq(shipManagerId)))
+                .thenReturn(true);
+        var row = mock(ResultSet.class);
+        when(row.getObject(1, UUID.class)).thenReturn(requestId);
+        when(row.getString(2)).thenReturn("PENDING_SHIP_REVIEW");
+        when(row.getBoolean(3)).thenReturn(true);
+        when(jdbc.query(contains("FROM \"StaffingRequest\""), any(RowMapper.class), eq(cruiseId)))
+                .thenAnswer(call -> List.of(call.<RowMapper<?>>getArgument(1).mapRow(row, 0)));
+
+        var error = assertThrows(BusinessException.class,
+                () -> subject.review(cruiseId, serviceId, 1L, false, "Cần bổ sung", actor));
+
+        assertEquals("HANDOFF_MANAGED_BY_STAFFING", error.getCode());
+        verify(jdbc, never()).update(anyString(), any(Object[].class));
+    }
+
+    @Test
+    void viewReportsStaffingRequestRequiredWithoutCreatingRequest() {
+        UUID shipManagerId = UUID.randomUUID();
+        var actor = shipManager(shipManagerId);
+        var ship = new Ship();
+        ship.setShipId(UUID.randomUUID());
+        var cruise = new Cruise();
+        cruise.setCruiseId(cruiseId);
+        cruise.setShip(ship);
+        cruise.setStatus(CruiseStatus.DRAFT);
+        when(cruises.findById(cruiseId)).thenReturn(Optional.of(cruise));
+        when(jdbc.queryForObject(contains("role_in_cruise='SHIP_MANAGER'"), eq(Boolean.class), eq(cruiseId), eq(shipManagerId)))
+                .thenReturn(true);
+
+        var view = subject.view(cruiseId, actor);
+
+        assertNull(view.assignmentRequestId());
+        assertFalse(view.canAssign());
+        assertEquals("STAFFING_REQUEST_REQUIRED", view.assignmentBlocker());
+        verify(jdbc, never()).update(anyString(), any(Object[].class));
     }
 }

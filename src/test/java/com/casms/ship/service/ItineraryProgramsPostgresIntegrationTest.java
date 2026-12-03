@@ -1013,4 +1013,105 @@ class ItineraryProgramsPostgresIntegrationTest {
                 .andExpect(status().isForbidden());
         mvc.perform(get("/itineraries/{id}/programs",itineraryId).header("Authorization",authorization)).andExpect(status().isOk());
     }
+
+    @Test void planAndProgramGetsWorkOnCanonicalStaffingRequestSchema() throws Exception {
+        Integer hasCreatedAt = jdbc.queryForObject("""
+                SELECT count(*) FROM information_schema.columns
+                WHERE table_schema = 'public' AND table_name = 'StaffingRequest' AND column_name = 'created_at'
+                """, Integer.class);
+        Integer hasRequestedAt = jdbc.queryForObject("""
+                SELECT count(*) FROM information_schema.columns
+                WHERE table_schema = 'public' AND table_name = 'StaffingRequest' AND column_name = 'requested_at'
+                """, Integer.class);
+        assertEquals(0, hasCreatedAt);
+        assertEquals(1, hasRequestedAt);
+
+        var crm = actor(Role.CRUISE_MANAGER);
+        jdbc.update("UPDATE \"Cruise\" SET preparation_coordinator_id=? WHERE cruise_id=?", crm.getUserId(), cruiseId);
+        String auth = token(crm);
+
+        mvc.perform(get("/cruise-plans/{id}", cruiseId).header("Authorization", auth))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.staffingApproval").value(Matchers.nullValue()));
+        for (String suffix : List.of("/program-options", "/activities", "/excursions", "/serving-windows", "/operational-windows")) {
+            mvc.perform(get("/cruise-plans/{id}" + suffix, cruiseId).header("Authorization", auth))
+                    .andExpect(status().isOk());
+        }
+
+        UUID returnedId = UUID.randomUUID();
+        UUID cancelledId = UUID.randomUUID();
+        Instant t1 = Instant.parse("2030-01-01T08:00:00Z");
+        Instant t2 = Instant.parse("2030-01-01T09:00:00Z");
+        Instant t3 = Instant.parse("2030-01-01T12:00:00Z");
+        jdbc.update("""
+                INSERT INTO "StaffingRequest" (request_id, cruise_id, schedule_revision, status, revision,
+                    requested_by, requested_at, updated_at, workflow_version)
+                VALUES (?, ?, ?, 'RETURNED', 1, ?, ?, ?, 'V2'),
+                       (?, ?, ?, 'CANCELLED', 1, ?, ?, ?, 'V2')
+                """,
+                returnedId, cruiseId, revision(), crm.getUserId(), Timestamp.from(t1), Timestamp.from(t3),
+                cancelledId, cruiseId, revision(), crm.getUserId(), Timestamp.from(t3), Timestamp.from(t3));
+
+        mvc.perform(get("/cruise-plans/{id}", cruiseId).header("Authorization", auth))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.staffingApproval").value(Matchers.nullValue()));
+
+        UUID activeId = UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO "StaffingRequest" (request_id, cruise_id, schedule_revision, status, revision,
+                    requested_by, requested_at, updated_at, workflow_version)
+                VALUES (?, ?, ?, 'PENDING_ASM', 2, ?, ?, ?, 'V2')
+                """, activeId, cruiseId, revision(), crm.getUserId(), Timestamp.from(t2), Timestamp.from(t2));
+
+        mvc.perform(get("/cruise-plans/{id}", cruiseId).header("Authorization", auth))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.staffingApproval.requestId").value(activeId.toString()))
+                .andExpect(jsonPath("$.data.staffingApproval.status").value("PENDING_ASM"))
+                .andExpect(jsonPath("$.data.staffingApproval.revision").value(2))
+                .andExpect(jsonPath("$.data.staffingApproval.workflowVersion").value("V2"));
+    }
+
+    @Test void staffingApprovalSummaryOrdersByRequestedAtNotUpdatedAt() throws Exception {
+        var crm = actor(Role.CRUISE_MANAGER);
+        jdbc.update("UPDATE \"Cruise\" SET preparation_coordinator_id=? WHERE cruise_id=?", crm.getUserId(), cruiseId);
+        String auth = token(crm);
+
+        // Temporarily relax the single-open-request index inside this rolled-back test transaction
+        // so we can directly prove ORDER BY requested_at DESC, request_id DESC over multiple open rows.
+        jdbc.execute("DROP INDEX staffing_one_open_request_per_cruise");
+
+        UUID olderId = UUID.fromString("ffffffff-0000-4000-8000-000000000001");
+        UUID newerLowerId = UUID.fromString("11111111-0000-4000-8000-000000000001");
+        UUID newerHigherId = UUID.fromString("eeeeeeee-0000-4000-8000-000000000001");
+        Instant t1 = Instant.parse("2030-01-01T08:00:00Z");
+        Instant t2 = Instant.parse("2030-01-01T09:00:00Z");
+        Instant t3 = Instant.parse("2030-01-01T15:00:00Z");
+
+        // Older request was updated AFTER the newer request; requested_at must still win.
+        jdbc.update("""
+                INSERT INTO "StaffingRequest" (request_id, cruise_id, schedule_revision, status, revision,
+                    requested_by, requested_at, updated_at, workflow_version)
+                VALUES (?, ?, ?, 'PENDING_ASM', 1, ?, ?, ?, 'V2'),
+                       (?, ?, ?, 'SENT_TO_HR', 3, ?, ?, ?, 'V2')
+                """,
+                olderId, cruiseId, revision(), crm.getUserId(), Timestamp.from(t1), Timestamp.from(t3),
+                newerLowerId, cruiseId, revision(), crm.getUserId(), Timestamp.from(t2), Timestamp.from(t2));
+
+        mvc.perform(get("/cruise-plans/{id}", cruiseId).header("Authorization", auth))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.staffingApproval.requestId").value(newerLowerId.toString()))
+                .andExpect(jsonPath("$.data.staffingApproval.status").value("SENT_TO_HR"));
+
+        // Tie-break on identical requested_at must pick the higher request_id DESC.
+        jdbc.update("""
+                INSERT INTO "StaffingRequest" (request_id, cruise_id, schedule_revision, status, revision,
+                    requested_by, requested_at, updated_at, workflow_version)
+                VALUES (?, ?, ?, 'PENDING_SHIP_REVIEW', 4, ?, ?, ?, 'V2')
+                """, newerHigherId, cruiseId, revision(), crm.getUserId(), Timestamp.from(t2), Timestamp.from(t1));
+
+        mvc.perform(get("/cruise-plans/{id}", cruiseId).header("Authorization", auth))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.staffingApproval.requestId").value(newerHigherId.toString()))
+                .andExpect(jsonPath("$.data.staffingApproval.status").value("PENDING_SHIP_REVIEW"));
+    }
 }

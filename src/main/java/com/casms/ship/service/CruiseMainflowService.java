@@ -1001,7 +1001,7 @@ SELECT EXISTS(SELECT 1 FROM "CruisePricingPolicy" p JOIN "Cruise" c USING(cruise
                 SELECT request_id, status, revision, workflow_version
                 FROM "StaffingRequest"
                 WHERE cruise_id=? AND status NOT IN ('CANCELLED','RETURNED')
-                ORDER BY created_at DESC, request_id DESC
+                ORDER BY requested_at DESC, request_id DESC
                 LIMIT 1
                 """,
                 (rs, i) -> new StaffingApprovalSummary(

@@ -697,6 +697,12 @@ public class CruisePackageService {
 
     private Eligibility eligibility(DepartureCruisePackage offer, boolean publishing,
             boolean checkFreeCabinInventory, boolean requireApprovedPrice) {
+        return eligibility(offer, publishing, checkFreeCabinInventory, requireApprovedPrice, true);
+    }
+
+    private Eligibility eligibility(DepartureCruisePackage offer, boolean publishing,
+            boolean checkFreeCabinInventory, boolean requireApprovedPrice,
+            boolean requireOpenForRegistration) {
         var blockers=new ArrayList<Blocker>(); var version=require(CruisePackageTemplateVersion.class,offer.getTemplateVersionId(),false);
         if(!publishing&&!"PUBLISHED".equals(offer.getStatus())) blockers.add(new Blocker("OFFER_NOT_PUBLISHED","Gói vé của chuyến chưa được phát hành.",offer.getId()));
         if(!List.of("PUBLISHED","SUPERSEDED").contains(version.getStatus()))
@@ -725,8 +731,14 @@ public class CruisePackageService {
                     blockers.add(new Blocker("BENEFIT_OCCURRENCE_WRONG_CRUISE","Lần phục vụ không thuộc đúng chuyến khởi hành.",benefit.getId()));
             }
             if(List.of("INCLUDED","LIMITED_INCLUDED").contains(benefit.getInclusion())
-                    &&slots.stream().noneMatch(b -> available(b,offer.getCruiseId())))
-                blockers.add(new Blocker("INCLUDED_BENEFIT_UNAVAILABLE","Không còn lần phục vụ khả dụng cho quyền lợi đã bao gồm. Mua gói vé không tự giữ chỗ phục vụ.",benefit.getId()));
+                    &&slots.stream().noneMatch(b -> requireOpenForRegistration
+                            ? available(b,offer.getCruiseId())
+                            : configurationReady(b,offer.getCruiseId())))
+                blockers.add(new Blocker("INCLUDED_BENEFIT_UNAVAILABLE",
+                        requireOpenForRegistration
+                                ? "Không còn lần phục vụ khả dụng cho quyền lợi đã bao gồm. Mua gói vé không tự giữ chỗ phục vụ."
+                                : "Chưa có lần phục vụ được cấu hình hợp lệ cho quyền lợi đã bao gồm.",
+                        benefit.getId()));
         }
         return new Eligibility(blockers.isEmpty(),List.copyOf(blockers));
     }
@@ -752,7 +764,7 @@ public class CruisePackageService {
     }
 
     private Eligibility planEligibility(DepartureCruisePackage offer, DepartureCruisePackagePrice price) {
-        var blockers = new ArrayList<>(eligibility(offer, true, false, false).blockers());
+        var blockers = new ArrayList<>(eligibility(offer, true, false, false, false).blockers());
         if (price == null) blockers.add(new Blocker("FARE_PRICE_SUBMISSION_REQUIRED",
                 "ASM cần gửi phiên bản giá cho gói.", offer.getId()));
         if (!Set.of("DRAFT", "PUBLISHED").contains(offer.getStatus()))
@@ -1095,6 +1107,26 @@ public class CruisePackageService {
             case SERVICE -> Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS(SELECT 1 FROM \"Service\" WHERE service_id=?)",Boolean.class,id));
         };
     }
+    private boolean configurationReady(DepartureCruisePackageBenefit binding, UUID cruiseId) {
+        if (binding.getOnboardActivityId() != null) {
+            return Boolean.TRUE.equals(jdbc.queryForObject(
+                    "SELECT EXISTS(SELECT 1 FROM \"OnboardActivity\" a WHERE a.onboard_activity_id=? AND a.cruise_id=? AND a.catalog_entry=false AND a.status IN ('PLANNED','OPEN') AND a.end_time>now() AND a.capacity>0)",
+                    Boolean.class, binding.getOnboardActivityId(), cruiseId));
+        }
+        if (binding.getShoreExcursionId() != null) {
+            return Boolean.TRUE.equals(jdbc.queryForObject(
+                    "SELECT EXISTS(SELECT 1 FROM \"ShoreExcursion\" e WHERE e.shore_excursion_id=? AND e.status IN ('PLANNED','OPEN') AND e.planned_return_time>now() AND e.maximum_capacity>0)",
+                    Boolean.class, binding.getShoreExcursionId()));
+        }
+        return Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS(SELECT 1 FROM "Service" s WHERE s.service_id=? AND s.status='ACTIVE'
+                  AND (NOT s.requires_schedule OR EXISTS(SELECT 1 FROM "ServiceSchedule" w
+                    LEFT JOIN "CruiseStop" p USING(cruise_stop_id) LEFT JOIN "Itinerary" i USING(itinerary_id)
+                    WHERE w.service_id=s.service_id AND (w.cruise_id=? OR i.cruise_id=?) AND w.status IN ('PLANNED','OPEN') AND w.ends_at>now()
+                      AND w.capacity>0)))
+                """, Boolean.class, binding.getServiceId(), cruiseId, cruiseId));
+    }
+
     private boolean available(DepartureCruisePackageBenefit binding,UUID cruiseId) {
         if(binding.getOnboardActivityId()!=null) return Boolean.TRUE.equals(jdbc.queryForObject(
                 "SELECT EXISTS(SELECT 1 FROM \"OnboardActivity\" a WHERE a.onboard_activity_id=? AND a.cruise_id=? AND a.status='OPEN' AND a.end_time>now() AND a.capacity>COALESCE((SELECT sum(r.quantity) FROM \"Registration\" r WHERE r.onboard_activity_id=a.onboard_activity_id AND r.status IN ('PENDING','CONFIRMED')),0))",Boolean.class,binding.getOnboardActivityId(),cruiseId));

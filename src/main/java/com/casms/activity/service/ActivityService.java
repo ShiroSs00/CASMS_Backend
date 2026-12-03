@@ -81,13 +81,87 @@ public class ActivityService {
         return activities.findById(id).orElseThrow(() -> missing(ENTITY_ACTIVITY, id));
     }
 
+    public record ActivityAvailabilityDetail(
+            UUID activityId,
+            Integer capacity,
+            Integer availableSeats,
+            String status,
+            Integer physicalRemaining,
+            boolean acceptingRegistrations,
+            String registrationBlocker,
+            boolean canManageLifecycle,
+            String lifecycleBlocker,
+            String cruiseStatus) {}
+
     @Transactional(readOnly = true)
     public int availableSeats(UUID id) {
+        return availabilityDetail(id).availableSeats();
+    }
+
+    @Transactional(readOnly = true)
+    public ActivityAvailabilityDetail availabilityDetail(UUID id) {
         OnboardActivity a = findActivityOrThrow(id);
-        if (a.getStatus() != OnboardActivityStatus.OPEN || !a.getEndTime().isAfter(Instant.now())) {
-            return 0;
+        int capacity = a.getCapacity() != null ? a.getCapacity() : 0;
+        long used = occupied(id);
+        int physicalRemaining = (int) Math.max(0, capacity - used);
+        String cruiseStatus = a.getCruise() != null && a.getCruise().getStatus() != null
+                ? a.getCruise().getStatus().name()
+                : null;
+        boolean inPreparation = a.getCruise() != null && a.getCruise().getStatus() == CruiseStatus.DRAFT;
+
+        boolean accepting;
+        String registrationBlocker;
+        int available;
+        if (a.isCatalogEntry()) {
+            accepting = false;
+            registrationBlocker = "CATALOG_ENTRY";
+            available = 0;
+        } else if (inPreparation) {
+            accepting = false;
+            registrationBlocker = "CRUISE_IN_PREPARATION";
+            available = 0;
+        } else if (a.getStatus() == OnboardActivityStatus.CANCELLED) {
+            accepting = false;
+            registrationBlocker = "ACTIVITY_CANCELLED";
+            available = 0;
+        } else if (a.getStatus() == OnboardActivityStatus.COMPLETED) {
+            accepting = false;
+            registrationBlocker = "ACTIVITY_COMPLETED";
+            available = 0;
+        } else if (a.getStatus() != OnboardActivityStatus.OPEN) {
+            accepting = false;
+            registrationBlocker = a.getStatus() == OnboardActivityStatus.FULL ? "CAPACITY_FULL" : "ACTIVITY_NOT_OPEN";
+            available = 0;
+        } else if (a.getEndTime() == null || !a.getEndTime().isAfter(Instant.now())) {
+            accepting = false;
+            registrationBlocker = "ACTIVITY_EXPIRED";
+            available = 0;
+        } else if (physicalRemaining <= 0) {
+            accepting = false;
+            registrationBlocker = "CAPACITY_FULL";
+            available = 0;
+        } else {
+            accepting = true;
+            registrationBlocker = null;
+            available = physicalRemaining;
         }
-        return (int) Math.max(0, a.getCapacity() - occupied(id));
+
+        boolean canManageLifecycle = !a.isCatalogEntry() && !inPreparation;
+        String lifecycleBlocker = a.isCatalogEntry()
+                ? "CATALOG_ENTRY"
+                : inPreparation ? "CRUISE_IN_PREPARATION" : null;
+
+        return new ActivityAvailabilityDetail(
+                id,
+                a.getCapacity(),
+                available,
+                a.getStatus().name(),
+                physicalRemaining,
+                accepting,
+                registrationBlocker,
+                canManageLifecycle,
+                lifecycleBlocker,
+                cruiseStatus);
     }
 
     @Transactional(readOnly = true)
@@ -363,6 +437,12 @@ public class ActivityService {
     }
 
     private void handleOpenLifecycle(OnboardActivity a, UUID id) {
+        if (a.getCruise() != null && a.getCruise().getStatus() == CruiseStatus.DRAFT) {
+            throw new BusinessException(
+                    HttpStatus.CONFLICT,
+                    "ACTIVITY_OPEN_FORBIDDEN_IN_PREPARATION",
+                    "Không thể mở đăng ký hoạt động khi chuyến khởi hành đang trong giai đoạn chuẩn bị.");
+        }
         if (a.getStatus() != OnboardActivityStatus.PLANNED) {
             invalid();
         }
@@ -598,6 +678,12 @@ public class ActivityService {
             throw new IllegalStateException("Activity does not belong to the passenger's booking cruise");
         }
         var now = Instant.now();
+        if (a.getCruise().getStatus() == CruiseStatus.DRAFT) {
+            throw new BusinessException(
+                    HttpStatus.CONFLICT,
+                    "ACTIVITY_REGISTRATION_FORBIDDEN_IN_PREPARATION",
+                    "Chuyến khởi hành đang trong giai đoạn chuẩn bị, chưa tiếp nhận đăng ký hoạt động.");
+        }
         if (a.getCruise().getStatus() == CruiseStatus.CANCELLED
                 || a.getCruise().getStatus() == CruiseStatus.COMPLETED) {
             throw new IllegalStateException("Activity booking cruise is no longer active");

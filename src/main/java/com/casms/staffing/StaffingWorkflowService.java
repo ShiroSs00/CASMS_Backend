@@ -106,10 +106,22 @@ public class StaffingWorkflowService {
                               List<ServiceOption> areas, List<ActivityReview> activities) {}
     public record Placement(UUID areaId, UUID terminalId) {}
     public record ServiceProposal(String deckName, String note, String status) {}
+    public record AssignmentOption(UUID deckId, String deckName, UUID areaId, String areaName,
+                                   UUID terminalId, String terminalName, boolean assignable,
+                                   List<String> blockers, List<String> availableActions) {}
     public record PlannedService(UUID serviceId, String name, List<UUID> eligibleAreaIds,
                                  List<Placement> placements, ServiceProposal proposal,
                                  List<Placement> eligiblePlacements, List<Placement> configuredPlacements,
-                                 String placementBlocker, int requiredStaffCount) {}
+                                 String placementBlocker, int requiredStaffCount,
+                                 List<AssignmentOption> assignmentOptions) {
+        public PlannedService(UUID serviceId, String name, List<UUID> eligibleAreaIds,
+                              List<Placement> placements, ServiceProposal proposal,
+                              List<Placement> eligiblePlacements, List<Placement> configuredPlacements,
+                              String placementBlocker, int requiredStaffCount) {
+            this(serviceId, name, eligibleAreaIds, placements, proposal,
+                    eligiblePlacements, configuredPlacements, placementBlocker, requiredStaffCount, List.of());
+        }
+    }
     public record ReviewDetails(Snapshot request, ShipReview ship, List<AreaReview> areas,
                                 List<ActivityReview> activities, List<StaffReview> staff,
                                 List<PosReview> terminalOptions, List<PlannedService> plannedServices,
@@ -1528,16 +1540,20 @@ public class StaffingWorkflowService {
     }
 
     private void placeV2(UUID id, UUID cruise, UUID area, UUID terminal, UUID service) {
-        if (!Boolean.TRUE.equals(jdbc.queryForObject("""
-                SELECT EXISTS (SELECT 1 FROM "StaffingActiveArea" a
+        var placement = jdbc.query("""
+                SELECT eligible.ship_id, deck.deck_id
+                FROM "StaffingActiveArea" a
                 JOIN "StaffingV2EligibleArea" eligible ON eligible.area_id=a.area_id AND eligible.cruise_id=?
-                JOIN "StaffingAreaPos" p ON p.area_id=a.area_id AND p.cruise_id=eligible.cruise_id
-                JOIN "PosTerminal" t ON t.terminal_id=p.terminal_id AND 'SERVICE_READ'=ANY(t.permissions)
-                WHERE a.request_id=? AND a.area_id=? AND p.terminal_id=?)
-                """, Boolean.class, cruise, id, area, terminal))) {
-            throw conflict("STAFFING_POS_PLACEMENT_OUT_OF_SCOPE");
-        }
+                JOIN "ShipModelObject" object ON object.ship_model_object_id=a.area_id AND object.cabin_id IS NULL
+                JOIN "Deck" deck ON deck.deck_id=object.deck_id AND deck.ship_id=eligible.ship_id
+                JOIN "PosTerminal" t ON t.ship_id=eligible.ship_id AND t.terminal_id=?
+                    AND t.enabled AND 'SERVICE_READ'=ANY(t.permissions)
+                WHERE a.request_id=? AND a.area_id=?
+                """, (rs, row) -> new PlacementContext(rs.getObject(1, UUID.class), rs.getObject(2, UUID.class)),
+                cruise, terminal, id, area).stream().findFirst()
+                .orElseThrow(() -> conflict("STAFFING_POS_PLACEMENT_OUT_OF_SCOPE"));
         if (service == null) {
+            posAccess.ensureAreaLinkForPlacement(terminal, area);
             jdbc.update("""
                     UPDATE "StaffingActiveArea" SET terminal_id=? WHERE request_id=? AND area_id=?
                     """, terminal, id, area);
@@ -1548,8 +1564,15 @@ public class StaffingWorkflowService {
                     WHERE request_id=? AND area_id=? AND terminal_id=?)
                 """, Boolean.class, id, area, terminal))) throw conflict("STAFFING_AREA_POS_REQUIRED");
         if (!Boolean.TRUE.equals(jdbc.queryForObject("""
-                SELECT EXISTS (SELECT 1 FROM "StaffingPlannedOnboardService" WHERE cruise_id=? AND service_id=?)
+                SELECT EXISTS (
+                    SELECT 1 FROM "StaffingPlannedOnboardService" planned
+                    JOIN "Service" s USING (service_id)
+                    WHERE planned.cruise_id=? AND planned.service_id=? AND s.status='ACTIVE'
+                )
                 """, Boolean.class, cruise, service))) throw conflict("STAFFING_SERVICE_PLACEMENT_OUT_OF_SCOPE");
+        posAccess.ensureAreaLinkForPlacement(terminal, area);
+        deckServices.assign(placement.deckId(), service, placement.shipId());
+        pos.enableAreaServiceForPlacement(placement.shipId(), area, service);
         if (!Boolean.TRUE.equals(jdbc.queryForObject("""
                 SELECT EXISTS (SELECT 1 FROM "StaffingPlannedServicePlacement"
                     WHERE cruise_id=? AND service_id=? AND area_id=? AND terminal_id=?)
@@ -1731,6 +1754,75 @@ public class StaffingWorkflowService {
                     configured.computeIfAbsent(service, ignored -> new ArrayList<>()).add(candidate);
                     if (rs.getBoolean(4)) eligible.computeIfAbsent(service, ignored -> new ArrayList<>()).add(candidate);
                 }, request.id(), cruiseId);
+        Map<UUID, List<AssignmentOption>> assignmentOptionsByService = new LinkedHashMap<>();
+        if (request.v2()) jdbc.query("""
+                SELECT sp.service_id,
+                       d.deck_id,
+                       COALESCE(d.deck_name, 'Boong ' || d.deck_number) AS deck_name,
+                       sa.area_id,
+                       sa.area_name,
+                       t.terminal_id,
+                       t.terminal_name,
+                       NOT EXISTS (
+                           SELECT 1 FROM "StaffingV2EligibleArea" e
+                           WHERE e.cruise_id=sp.cruise_id AND e.area_id=sa.area_id
+                       ) AS activity_conflict,
+                       (s.status='ACTIVE'
+                           AND 'SERVICE_READ'=ANY(policy.permissions)
+                           AND 'SERVICE_READ'=ANY(t.permissions)
+                           AND (asa.service_id IS NULL OR asa.inherit_permissions OR 'SERVICE_READ'=ANY(asa.permissions))
+                           AND (perm.service_id IS NULL OR (perm.enabled
+                               AND (perm.inherit_permissions OR 'SERVICE_READ'=ANY(perm.permissions))))
+                       ) AS permission_ok,
+                       (pta.terminal_id IS NOT NULL AND NOT pta.enabled) AS pos_link_disabled,
+                       (asa.service_id IS NOT NULL AND NOT asa.enabled) AS area_service_disabled,
+                       (active.area_id IS NOT NULL) AS area_active,
+                       (active.terminal_id IS NOT NULL AND active.terminal_id=t.terminal_id) AS area_pos_selected
+                FROM "StaffingPlannedOnboardService" sp
+                JOIN "Service" s ON s.service_id=sp.service_id
+                LEFT JOIN "ServiceOperationPolicy" policy ON policy.service_id=sp.service_id
+                JOIN "StaffingServingArea" sa ON sa.cruise_id=sp.cruise_id
+                JOIN "ShipModelObject" o ON o.ship_model_object_id=sa.area_id AND o.cabin_id IS NULL
+                JOIN "Deck" d ON d.deck_id=o.deck_id AND d.ship_id=sa.ship_id
+                JOIN "PosTerminal" t ON t.ship_id=sa.ship_id AND t.enabled
+                LEFT JOIN "StaffingActiveArea" active ON active.request_id=? AND active.area_id=sa.area_id
+                LEFT JOIN "PosTerminalArea" pta ON pta.terminal_id=t.terminal_id AND pta.area_object_id=sa.area_id
+                LEFT JOIN "AreaServiceAssignment" asa ON asa.area_object_id=sa.area_id AND asa.service_id=sp.service_id
+                LEFT JOIN "PosAreaServicePermission" perm ON perm.terminal_id=t.terminal_id
+                    AND perm.area_object_id=sa.area_id AND perm.service_id=sp.service_id
+                WHERE sp.cruise_id=?
+                ORDER BY d.deck_number, d.deck_id, sa.area_name, sa.area_id, t.terminal_name, t.terminal_id
+                """, rs -> {
+                    UUID service = rs.getObject(1, UUID.class);
+                    boolean activityConflict = rs.getBoolean(8);
+                    boolean permissionOk = rs.getBoolean(9);
+                    boolean posLinkDisabled = rs.getBoolean(10);
+                    boolean areaServiceDisabled = rs.getBoolean(11);
+                    boolean areaActive = rs.getBoolean(12);
+                    boolean areaPosSelected = rs.getBoolean(13);
+                    List<String> blockers = new ArrayList<>();
+                    if (activityConflict) blockers.add("ACTIVITY_AREA_CONFLICT");
+                    if (!permissionOk) blockers.add("SERVICE_POS_PERMISSION_REQUIRED");
+                    if (posLinkDisabled) blockers.add("POS_AREA_LINK_DISABLED");
+                    if (areaServiceDisabled) blockers.add("AREA_SERVICE_DISABLED");
+                    boolean hardBlocked = !blockers.isEmpty();
+                    List<String> actions = new ArrayList<>();
+                    if (!areaActive) {
+                        blockers.add("AREA_NOT_ACTIVE");
+                        if (!hardBlocked) actions.add("OPEN_AREA");
+                    } else if (!areaPosSelected) {
+                        blockers.add("AREA_POS_NOT_SELECTED");
+                        if (!hardBlocked) actions.add("ASSIGN_AREA_POS");
+                    } else if (!hardBlocked) {
+                        actions.add("ASSIGN_SERVICE");
+                    }
+                    assignmentOptionsByService.computeIfAbsent(service, ignored -> new ArrayList<>())
+                            .add(new AssignmentOption(
+                                    rs.getObject(2, UUID.class), rs.getString(3),
+                                    rs.getObject(4, UUID.class), rs.getString(5),
+                                    rs.getObject(6, UUID.class), rs.getString(7),
+                                    blockers.isEmpty(), List.copyOf(blockers), List.copyOf(actions)));
+                }, request.id(), cruiseId);
         return jdbc.query("""
                 SELECT service.service_id,service.service_name,ARRAY(
                     SELECT a.area_id FROM "StaffingServingArea" a
@@ -1780,15 +1872,21 @@ public class StaffingWorkflowService {
                     UUID service = rs.getObject(1, UUID.class);
                     var pairs = eligible.getOrDefault(service, List.of());
                     var configuredPairs = configured.getOrDefault(service, List.of());
+                    var options = assignmentOptionsByService.getOrDefault(service, List.of());
                     var areas = request.v2() ? pairs.stream().map(Placement::areaId).distinct().toList()
                             : Arrays.asList((UUID[]) rs.getArray(3).getArray());
-                    String blocker = !request.v2() || !pairs.isEmpty() ? null
-                            : configuredPairs.isEmpty() ? rs.getString(7) : "ACTIVE_AREA_POS_SELECTION_REQUIRED";
+                    boolean hasAssignableOption = options.stream().anyMatch(AssignmentOption::assignable);
+                    boolean hasUnlockableOption = options.stream().anyMatch(option -> !option.blockers().isEmpty()
+                            && option.blockers().stream().allMatch(b -> "AREA_NOT_ACTIVE".equals(b)
+                                    || "AREA_POS_NOT_SELECTED".equals(b)));
+                    String blocker = !request.v2() || !pairs.isEmpty() || hasAssignableOption ? null
+                            : (!configuredPairs.isEmpty() || hasUnlockableOption) ? "ACTIVE_AREA_POS_SELECTION_REQUIRED"
+                            : rs.getString(7);
                     return new PlannedService(service, rs.getString(2), areas,
                             placements.getOrDefault(service, List.of()),
                             rs.getString(6) == null ? null
                                     : new ServiceProposal(rs.getString(4), rs.getString(5), rs.getString(6)),
-                            pairs, configuredPairs, blocker, rs.getInt(8));
+                            pairs, configuredPairs, blocker, rs.getInt(8), options);
                 }, cruiseId);
     }
 

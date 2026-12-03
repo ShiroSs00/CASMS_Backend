@@ -15,6 +15,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -31,23 +32,45 @@ public class CruiseServiceLocationService {
     private final CruiseWorkHandoffService handoffs;
 
     public record Option(UUID id, String name) {}
+    public record ActualPlacement(UUID deckId, String deckName, UUID areaId, String areaName,
+                                  UUID terminalId, String terminalName, boolean valid) {}
     public record Request(UUID serviceId, String serviceName, String deckName,
-                          String status, String note, String reviewNote, long revision) {}
+                          String status, String note, String reviewNote, long revision,
+                          ActualPlacement actualPlacement) {
+        public Request(UUID serviceId, String serviceName, String deckName,
+                       String status, String note, String reviewNote, long revision) {
+            this(serviceId, serviceName, deckName, status, note, reviewNote, revision, null);
+        }
+    }
     public record View(boolean canPropose, boolean canReview, List<Option> decks,
                        List<Request> requests, String operatingBudgetVnd, boolean shipAssigned,
-                       UUID shipId, String deckBlocker, Long cruiseRevision) {
+                       UUID shipId, String deckBlocker, Long cruiseRevision,
+                       UUID assignmentRequestId, boolean canAssign, String assignmentBlocker) {
+        public View(boolean canPropose, boolean canReview, List<Option> decks,
+                    List<Request> requests, String operatingBudgetVnd, boolean shipAssigned,
+                    UUID shipId, String deckBlocker, Long cruiseRevision) {
+            this(canPropose, canReview, decks, requests, operatingBudgetVnd, shipAssigned, shipId,
+                    deckBlocker, cruiseRevision, null, false, null);
+        }
         public View(boolean canPropose, boolean canReview, List<Option> decks,
                     List<Request> requests, String operatingBudgetVnd, boolean shipAssigned,
                     UUID shipId, String deckBlocker) {
-            this(canPropose, canReview, decks, requests, operatingBudgetVnd, shipAssigned, shipId, deckBlocker, null);
+            this(canPropose, canReview, decks, requests, operatingBudgetVnd, shipAssigned, shipId,
+                    deckBlocker, null, null, false, null);
         }
     }
     public record BatchItem(UUID serviceId, UUID deckId, String note) {}
     public record RowError(UUID serviceId, String code, String message) {}
     public record BatchResult(View view, List<RowError> rowErrors) {}
-    public record InboxItem(UUID cruiseId, String name, String code, long pending) {}
+    public record InboxItem(UUID cruiseId, String name, String code, long pending,
+                            UUID shipId, String shipName, Instant departureAt, Instant returnAt) {
+        public InboxItem(UUID cruiseId, String name, String code, long pending) {
+            this(cruiseId, name, code, pending, null, null, null, null);
+        }
+    }
     public record ServiceOption(UUID id, String name, String type, Integer capacity, Integer requiredStaff, Instant createdAt) {}
     public record ServiceOptions(List<ServiceOption> content, long totalElements, int totalPages, int page) {}
+    private record OpenStaffingRequest(UUID requestId, String status, boolean asmProgramWorkflow) {}
 
     @Transactional(readOnly = true)
     public ServiceOptions serviceOptions(UUID cruiseId, int page, int size, String keyword, CasmsPrincipal actor) {
@@ -70,16 +93,23 @@ public class CruiseServiceLocationService {
     @Transactional(readOnly = true)
     public List<InboxItem> inbox(UUID actorId) {
         return jdbc.query("""
-                SELECT c.cruise_id,c.cruise_name,c.cruise_code,count(*)
+                SELECT c.cruise_id,c.cruise_name,c.cruise_code,count(*),
+                       c.ship_id,s.ship_name,c.departure_datetime,c.return_datetime
                 FROM "CruiseServiceLocationRequest" r
-                JOIN "Cruise" c USING(cruise_id) JOIN "Deck" d ON d.deck_id=r.deck_id AND d.ship_id=c.ship_id
+                JOIN "Cruise" c USING(cruise_id)
+                JOIN "Ship" s USING(ship_id)
+                JOIN "Deck" d ON d.deck_id=r.deck_id AND d.ship_id=c.ship_id
                 WHERE r.status='PENDING' AND c.status='DRAFT' AND EXISTS (
                     SELECT 1 FROM "CruiseStaff" a WHERE a.cruise_id=c.cruise_id AND a.user_id=?
                     AND a.role_in_cruise='SHIP_MANAGER' AND a.status='ACTIVE')
-                GROUP BY c.cruise_id,c.cruise_name,c.cruise_code,c.departure_datetime
+                GROUP BY c.cruise_id,c.cruise_name,c.cruise_code,c.ship_id,s.ship_name,
+                         c.departure_datetime,c.return_datetime
                 ORDER BY c.departure_datetime,c.cruise_id
                 """, (rs, i) -> new InboxItem(rs.getObject(1, UUID.class), rs.getString(2),
-                        rs.getString(3), rs.getLong(4)), actorId);
+                        rs.getString(3), rs.getLong(4),
+                        rs.getObject(5, UUID.class), rs.getString(6),
+                        rs.getTimestamp(7) == null ? null : rs.getTimestamp(7).toInstant(),
+                        rs.getTimestamp(8) == null ? null : rs.getTimestamp(8).toInstant()), actorId);
     }
 
     private boolean asm(CasmsPrincipal actor) {
@@ -107,6 +137,38 @@ public class CruiseServiceLocationService {
         boolean reviewer = shipManager(id, actor);
         if (!proposer && !programReader && !reviewer) throw forbidden();
         boolean editable = cruise.getStatus() == CruiseStatus.DRAFT && cruise.getShip() != null;
+        OpenStaffingRequest openStaffing = latestOpenStaffingRequest(id);
+        UUID shipId = cruise.getShip() == null ? null : cruise.getShip().getShipId();
+        Map<UUID, ActualPlacement> actualPlacements = new LinkedHashMap<>();
+        if (openStaffing != null && shipId != null) {
+            jdbc.query("""
+                    SELECT sp.service_id,
+                           ad.deck_id,
+                           COALESCE(ad.deck_name, 'Boong ' || ad.deck_number) AS deck_name,
+                           sp.area_id,
+                           COALESCE(sa.area_name, 'Khu vực ' || left(sp.area_id::text, 8)) AS area_name,
+                           aa.terminal_id,
+                           t.terminal_name,
+                           EXISTS (
+                               SELECT 1 FROM "StaffingPlannedServicePlacement" valid_p
+                               WHERE valid_p.cruise_id=? AND valid_p.service_id=sp.service_id
+                                 AND valid_p.area_id=sp.area_id AND valid_p.terminal_id=aa.terminal_id
+                           ) AS valid_placement
+                    FROM "StaffingServicePlacement" sp
+                    JOIN "StaffingActiveArea" aa ON aa.request_id=sp.request_id AND aa.area_id=sp.area_id
+                    JOIN "ShipModelObject" o ON o.ship_model_object_id=sp.area_id AND o.cabin_id IS NULL
+                    JOIN "Deck" ad ON ad.deck_id=o.deck_id AND ad.ship_id=?
+                    LEFT JOIN "StaffingServingArea" sa ON sa.cruise_id=? AND sa.area_id=sp.area_id
+                    LEFT JOIN "PosTerminal" t ON t.terminal_id=aa.terminal_id
+                    WHERE sp.request_id=?
+                    """, rs -> {
+                actualPlacements.put(rs.getObject(1, UUID.class), new ActualPlacement(
+                        rs.getObject(2, UUID.class), rs.getString(3),
+                        rs.getObject(4, UUID.class), rs.getString(5),
+                        rs.getObject(6, UUID.class), rs.getString(7),
+                        rs.getBoolean(8)));
+            }, id, shipId, id, openStaffing.requestId());
+        }
         var requests = jdbc.query("""
                 SELECT r.service_id,s.service_name,coalesce(d.deck_name,'Boong ' || d.deck_number),
                        CASE WHEN d.ship_id IS DISTINCT FROM c.ship_id THEN 'RETURNED' ELSE r.status END,
@@ -115,8 +177,12 @@ public class CruiseServiceLocationService {
                 FROM "CruiseServiceLocationRequest" r JOIN "Service" s USING(service_id) JOIN "Deck" d USING(deck_id)
                 JOIN "Cruise" c ON c.cruise_id=r.cruise_id
                 WHERE r.cruise_id=? ORDER BY r.requested_at DESC, r.service_id
-                """, (rs, i) -> new Request(rs.getObject(1, UUID.class), rs.getString(2), rs.getString(3),
-                        rs.getString(4), rs.getString(5), rs.getString(6), rs.getLong(7)), id);
+                """, (rs, i) -> {
+                    UUID svcId = rs.getObject(1, UUID.class);
+                    return new Request(svcId, rs.getString(2), rs.getString(3),
+                            rs.getString(4), rs.getString(5), rs.getString(6), rs.getLong(7),
+                            actualPlacements.get(svcId));
+                }, id);
         var decks = cruise.getShip() != null ? jdbc.query("""
                 SELECT deck_id,coalesce(deck_name,'Boong ' || deck_number) FROM "Deck"
                 WHERE ship_id=? ORDER BY deck_number
@@ -127,11 +193,39 @@ public class CruiseServiceLocationService {
                 SELECT EXISTS (SELECT 1 FROM "CruiseStaff" WHERE cruise_id=?
                       AND role_in_cruise='SHIP_MANAGER' AND status='ACTIVE')
                 """, Boolean.class, id));
-        UUID shipId = cruise.getShip() == null ? null : cruise.getShip().getShipId();
         String deckBlocker = shipId == null ? "SHIP_REQUIRED" : decks.isEmpty() ? "SHIP_DECK_REQUIRED" : null;
+        UUID assignmentRequestId = openStaffing == null ? null : openStaffing.requestId();
+        boolean canAssign;
+        String assignmentBlocker;
+        if (openStaffing == null) {
+            canAssign = false;
+            assignmentBlocker = "STAFFING_REQUEST_REQUIRED";
+        } else if ("PENDING_ASM".equals(openStaffing.status())) {
+            canAssign = false;
+            assignmentBlocker = "ASM_COMPLETION_REQUIRED";
+        } else if ("PENDING_SHIP_REVIEW".equals(openStaffing.status())) {
+            canAssign = reviewer && editable;
+            assignmentBlocker = canAssign ? null
+                    : (editable ? "SHIP_MANAGER_ASSIGNMENT_REQUIRED" : "CRUISE_NOT_EDITABLE");
+        } else {
+            canAssign = false;
+            assignmentBlocker = "STAFFING_STAGE_LOCKED";
+        }
         return new View(proposer && editable && !decks.isEmpty(), reviewer && editable, decks, requests,
                 budget == null ? null : budget.toPlainString(), shipAssigned, shipId, deckBlocker,
-                cruise.getRevision());
+                cruise.getRevision(), assignmentRequestId, canAssign, assignmentBlocker);
+    }
+
+    private OpenStaffingRequest latestOpenStaffingRequest(UUID cruiseId) {
+        return jdbc.query("""
+                SELECT request_id, status, asm_program_workflow
+                FROM "StaffingRequest"
+                WHERE cruise_id=? AND status NOT IN ('CANCELLED','RETURNED')
+                ORDER BY requested_at DESC, request_id DESC
+                LIMIT 1
+                """, (rs, i) -> new OpenStaffingRequest(
+                        rs.getObject(1, UUID.class), rs.getString(2), rs.getBoolean(3)), cruiseId)
+                .stream().findFirst().orElse(null);
     }
 
     @Transactional
@@ -274,17 +368,31 @@ public class CruiseServiceLocationService {
             throw conflict("SERVICE_LOCATION_REASON_REQUIRED", "Nhập lý do để ASM biết nội dung cần bổ sung.");
         }
         if (confirm) {
-            List<UUID> deckIds = jdbc.query("""
-                    SELECT r.deck_id FROM "CruiseServiceLocationRequest" r
-                    JOIN "Deck" d USING(deck_id) JOIN "Service" s USING(service_id)
-                    WHERE r.cruise_id=? AND r.service_id=? AND d.ship_id=? AND s.status='ACTIVE'
-                    """, (rs, i) -> rs.getObject(1, UUID.class), cruiseId, serviceId, cruise.getShip().getShipId());
-            if (deckIds.isEmpty()) {
-                throw conflict("SERVICE_LOCATION_NOT_AVAILABLE",
-                        "Boong đề xuất không thuộc tàu hiện tại hoặc dịch vụ đã ngừng hoạt động.");
+            boolean hasVerifiedPlacement = Boolean.TRUE.equals(jdbc.queryForObject("""
+                    SELECT EXISTS (
+                        SELECT 1
+                        FROM "StaffingRequest" sr
+                        JOIN "StaffingServicePlacement" sp ON sp.request_id=sr.request_id
+                        JOIN "StaffingActiveArea" aa ON aa.request_id=sp.request_id AND aa.area_id=sp.area_id
+                        JOIN "StaffingPlannedServicePlacement" vp
+                          ON vp.cruise_id=sr.cruise_id AND vp.service_id=sp.service_id
+                          AND vp.area_id=sp.area_id AND vp.terminal_id=aa.terminal_id
+                        WHERE sr.cruise_id=? AND sr.status NOT IN ('CANCELLED','RETURNED')
+                          AND sp.service_id=?
+                    )
+                    """, Boolean.class, cruiseId, serviceId));
+            if (!hasVerifiedPlacement) {
+                throw conflict("SERVICE_LOCATION_ASSIGNMENT_REQUIRED",
+                        "Không thể xác nhận boong đề xuất riêng lẻ. Hãy phân công boong, khu vực và máy POS thực tế trong màn hình rà soát tàu.");
             }
-            // Idempotently bind service to the confirmed deck on this ship (same pattern as StaffingWorkflowService)
-            deckServices.assign(deckIds.get(0), serviceId, cruise.getShip().getShipId());
+        } else {
+            OpenStaffingRequest openStaffing = latestOpenStaffingRequest(cruiseId);
+            if (openStaffing != null && openStaffing.asmProgramWorkflow()
+                    && !"PENDING_ASM".equals(openStaffing.status())) {
+                throw new BusinessException(HttpStatus.CONFLICT, "HANDOFF_MANAGED_BY_STAFFING",
+                        "Yêu cầu nhân sự đã qua bước ASM. Hãy dùng thao tác trả bổ sung ASM trong rà soát nhân sự để mở lại quyền chỉnh sửa cho ASM.",
+                        Map.of("assignmentRequestId", openStaffing.requestId(), "staffingStatus", openStaffing.status()));
+            }
         }
         int changed = jdbc.update("""
                 UPDATE "CruiseServiceLocationRequest"

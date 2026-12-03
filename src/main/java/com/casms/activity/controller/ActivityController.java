@@ -258,7 +258,44 @@ public class ActivityController {
     }
 
     public record ActivityAvailabilityView(
-            UUID activityId, Integer capacity, Integer availableSeats, String status) {}
+            UUID activityId,
+            Integer capacity,
+            Integer availableSeats,
+            String status,
+            Integer physicalRemaining,
+            boolean acceptingRegistrations,
+            String registrationBlocker,
+            boolean canManageLifecycle,
+            String lifecycleBlocker,
+            String cruiseStatus) {
+        public ActivityAvailabilityView(UUID activityId, Integer capacity, Integer availableSeats, String status) {
+            this(
+                    activityId,
+                    capacity,
+                    availableSeats,
+                    status,
+                    availableSeats,
+                    "OPEN".equals(status) && availableSeats != null && availableSeats > 0,
+                    null,
+                    true,
+                    null,
+                    null);
+        }
+
+        public static ActivityAvailabilityView of(ActivityService.ActivityAvailabilityDetail detail) {
+            return new ActivityAvailabilityView(
+                    detail.activityId(),
+                    detail.capacity(),
+                    detail.availableSeats(),
+                    detail.status(),
+                    detail.physicalRemaining(),
+                    detail.acceptingRegistrations(),
+                    detail.registrationBlocker(),
+                    detail.canManageLifecycle(),
+                    detail.lifecycleBlocker(),
+                    detail.cruiseStatus());
+        }
+    }
 
     public record ActivityScheduleCheckView(
             UUID activityId, boolean conflictFree, long conflicts) {}
@@ -291,10 +328,7 @@ public class ActivityController {
     @GetMapping("/{id}/availability")
     public ApiResponse<ActivityAvailabilityView> availability(
             @Parameter(description = "ID hoạt động", required = true) @PathVariable UUID id) {
-        OnboardActivity a = service.activity(id);
-        return ApiResponse.success(
-                new ActivityAvailabilityView(
-                        id, a.getCapacity(), service.availableSeats(id), a.getStatus().name()));
+        return ApiResponse.success(ActivityAvailabilityView.of(service.availabilityDetail(id)));
     }
 
     @Operation(

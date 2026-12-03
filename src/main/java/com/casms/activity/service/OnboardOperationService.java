@@ -23,10 +23,12 @@ import com.casms.pos.PosDtos;
 import com.casms.pos.PosLedgerService;
 import com.casms.servicepackage.repository.BookingPassengerPackageRepository;
 import com.casms.servicepackage.repository.TourPackageActivityRepository;
+import com.casms.ship.enums.CruiseStatus;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -254,6 +256,13 @@ public class OnboardOperationService {
 
         OnboardActivity activity = activities.lockActivity(activityId)
                 .orElseThrow(() -> new ResourceNotFoundException("OnboardActivity", activityId));
+
+        if (activity.getCruise() != null && activity.getCruise().getStatus() == CruiseStatus.DRAFT) {
+            throw new BusinessException(
+                    HttpStatus.CONFLICT,
+                    "ACTIVITY_OPERATION_FORBIDDEN_IN_PREPARATION",
+                    "Không thể dời lịch vận hành theo thời tiết khi chuyến đang trong giai đoạn chuẩn bị.");
+        }
 
         String oldLocation = activity.getLocation();
         activity.setLocation(newLocation);
