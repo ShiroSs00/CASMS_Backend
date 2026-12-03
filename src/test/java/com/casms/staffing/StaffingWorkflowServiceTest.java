@@ -160,13 +160,13 @@ class StaffingWorkflowServiceTest {
     }
 
     @Test
-    void hrCannotHandOffBeforeShipHasReviewedRoster() throws Exception {
+    void legacyHrApprovalActionIsRetired() throws Exception {
         var review = newReview("HR_SUBMITTED", Role.HR_MANAGER, "CRUISE_STAFF_ASSIGN");
 
         var error = assertThrows(BusinessException.class, () -> subject.transition(review.request(),
                 "HR_APPROVED", new StaffingWorkflowService.ReviewRequest(4L, null), review.actor()));
 
-        assertEquals("STAFFING_INVALID_TRANSITION", error.getCode());
+        assertEquals("STAFFING_INVALID_ACTION", error.getCode());
         verify(jdbc, never()).update(anyString(), any(Object[].class));
     }
 
@@ -265,7 +265,7 @@ class StaffingWorkflowServiceTest {
         UUID request = UUID.randomUUID();
         UUID cruise = UUID.randomUUID();
         UUID actorId = UUID.randomUUID();
-        UUID coordinator = UUID.randomUUID();
+        UUID coordinator = role == Role.CRUISE_MANAGER ? actorId : UUID.randomUUID();
         CasmsPrincipal actor = mock(CasmsPrincipal.class);
         when(actor.getUserId()).thenReturn(actorId);
         when(actor.isEnabled()).thenReturn(true);
@@ -290,7 +290,7 @@ class StaffingWorkflowServiceTest {
                 .thenAnswer(call -> List.of(call.<RowMapper<?>>getArgument(1).mapRow(requestRow, 0)));
         if (role == Role.SHIP_MANAGER) {
             when(jdbc.queryForObject(contains("role_in_cruise='SHIP_MANAGER'"), eq(Boolean.class),
-                    eq(cruise), eq(actorId))).thenReturn(true);
+                    eq(cruise), eq(actorId), eq(actorId))).thenReturn(true);
         }
         return new ReviewFixture(request, cruise, coordinator, actor);
     }
@@ -301,7 +301,7 @@ class StaffingWorkflowServiceTest {
         UUID service = UUID.randomUUID(), user = UUID.randomUUID(), area = UUID.randomUUID();
         when(jdbc.queryForList(contains("SELECT md5"), eq(String.class), eq(review.request())))
                 .thenReturn(List.of("checked"));
-        when(jdbc.queryForObject(contains("cs.user_id=r.ship_reviewed_by"), eq(Boolean.class), eq(review.request())))
+        when(jdbc.queryForObject(contains("u.user_id=r.ship_reviewed_by"), eq(Boolean.class), eq(review.request())))
                 .thenReturn(true);
         when(jdbc.queryForList(contains("SELECT sp.area_id"), eq(UUID.class), eq(review.request()), eq(service)))
                 .thenReturn(List.of(area));
@@ -319,6 +319,25 @@ class StaffingWorkflowServiceTest {
         assertEquals("STAFF_WORK_TIME_CONFLICT", error.getCode());
         verify(jdbc, never()).update(contains("INSERT INTO \"AreaStaffAssignment\""), any(Object[].class));
         verify(jdbc, never()).update(contains("INSERT INTO \"StaffingDecision\""), any(Object[].class));
+    }
+
+    @Test
+    void plannerConfirmsDirectlyAfterHrSubmissionWithoutShipConfirmation() throws Exception {
+        var review = newReview("HR_SUBMITTED", Role.CRUISE_MANAGER, "CRUISE_PREPARATION_SUBMIT", true, "V2");
+        when(jdbc.queryForList(contains("SELECT md5"), eq(String.class), eq(review.request())))
+                .thenReturn(List.of("checked"));
+        when(jdbc.queryForObject(contains("u.user_id=r.ship_reviewed_by"), eq(Boolean.class), eq(review.request())))
+                .thenReturn(true);
+        when(jdbc.queryForObject(contains("CruiseStaffWorkWindow"), eq(Boolean.class), eq(review.cruise())))
+                .thenReturn(true);
+        stubSnapshot(review, "PLANNER_CONFIRMED");
+
+        var result = subject.transition(review.request(), "PLANNER_CONFIRMED",
+                new StaffingWorkflowService.ReviewRequest(4L, null), review.actor());
+
+        assertEquals("PLANNER_CONFIRMED", result.status());
+        verify(jdbc).update(contains("INSERT INTO \"StaffingDecision\""), eq(review.request()), eq(5L),
+                eq("PLANNER_CONFIRMED"), eq(review.coordinator()), isNull());
     }
 
     private void inspectShip(UUID cruiseId, UUID modelId, boolean posCovered, String fingerprint) throws Exception {

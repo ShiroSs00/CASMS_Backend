@@ -60,8 +60,11 @@ public class CruiseServiceLocationService {
                 FROM "CruiseServiceLocationRequest" r
                 JOIN "Cruise" c USING(cruise_id) JOIN "Deck" d ON d.deck_id=r.deck_id AND d.ship_id=c.ship_id
                 WHERE r.status='PENDING' AND c.status='DRAFT' AND EXISTS (
-                    SELECT 1 FROM "CruiseStaff" a WHERE a.cruise_id=c.cruise_id AND a.user_id=?
-                    AND a.role_in_cruise='SHIP_MANAGER' AND a.status='ACTIVE')
+                    SELECT 1 FROM "Ship" s WHERE s.ship_id=c.ship_id AND EXISTS (SELECT 1 FROM "User" owner WHERE owner.user_id=? AND (
+                      owner.user_id=s.created_by_ship_manager_id OR (s.created_by_ship_manager_id IS NULL
+                          AND EXISTS (SELECT 1 FROM "CruiseStaff" legacy WHERE legacy.cruise_id=c.cruise_id
+                              AND legacy.user_id=owner.user_id AND legacy.role_in_cruise='SHIP_MANAGER'
+                              AND legacy.status='ACTIVE')))))
                 GROUP BY c.cruise_id,c.cruise_name,c.cruise_code,c.departure_datetime
                 ORDER BY c.departure_datetime,c.cruise_id
                 """, (rs, i) -> new InboxItem(rs.getObject(1, UUID.class), rs.getString(2),
@@ -73,11 +76,7 @@ public class CruiseServiceLocationService {
     }
 
     private boolean shipManager(UUID cruiseId, CasmsPrincipal actor) {
-        return actor.hasRole(Role.SHIP_MANAGER) && actor.hasAuthority("CRUISE_PREPARATION_READ")
-                && Boolean.TRUE.equals(jdbc.queryForObject("""
-                SELECT EXISTS (SELECT 1 FROM "CruiseStaff" WHERE cruise_id=? AND user_id=?
-                      AND role_in_cruise='SHIP_MANAGER' AND status='ACTIVE')
-                """, Boolean.class, cruiseId, actor.getUserId()));
+        return handoffs.assignedShip(cruiseId, actor);
     }
 
     @Transactional(readOnly = true)
@@ -109,10 +108,7 @@ public class CruiseServiceLocationService {
                 """, (rs, i) -> new Option(rs.getObject(1, UUID.class), rs.getString(2)),
                 cruise.getShip().getShipId()) : List.<Option>of();
         var budget = cruise.getOperatingBudgetVnd();
-        boolean shipAssigned = reviewer || proposer && Boolean.TRUE.equals(jdbc.queryForObject("""
-                SELECT EXISTS (SELECT 1 FROM "CruiseStaff" WHERE cruise_id=?
-                      AND role_in_cruise='SHIP_MANAGER' AND status='ACTIVE')
-                """, Boolean.class, id));
+        boolean shipAssigned = reviewer || proposer && handoffs.hasShipReviewer(id);
         UUID shipId = cruise.getShip() == null ? null : cruise.getShip().getShipId();
         String deckBlocker = shipId == null ? "SHIP_REQUIRED" : decks.isEmpty() ? "SHIP_DECK_REQUIRED" : null;
         return new View(proposer && editable && !decks.isEmpty(), reviewer && editable, decks, requests,

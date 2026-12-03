@@ -28,3 +28,5 @@ sequenceDiagram
 Quản lý tàu không thấy yêu cầu ở PENDING_ASM. Quản lý dịch vụ và hoạt động nhận việc qua GET /cruise-work/inbox.
 
 [Xem luồng đầy đủ](../SHIP-STAFFING-HANDOFF.md).
+
+HR_SUBMITTED is visible to the cruise coordinator. Physical review uses the current ship owner. See [the handoff flow](../SHIP-STAFFING-HANDOFF.md).

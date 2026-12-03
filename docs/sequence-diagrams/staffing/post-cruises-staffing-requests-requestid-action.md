@@ -30,3 +30,5 @@ Trong workflow V2, `HR_SUBMITTED` còn yêu cầu thành viên chuyến ACTIVE c
 SHIP_CHECKED kiểm tra POS theo khu vực và liên kết cho các dịch vụ trên tàu đã lên chương trình. Nếu thiếu độ phủ, không chuyển trạng thái và không gửi thông báo. Nếu đủ, chuyển SENT_TO_HR và ghi thông báo cho quản lý chuyến trong cùng giao dịch.
 
 [Xem luồng đầy đủ](../SHIP-STAFFING-HANDOFF.md).
+
+HR_SUBMITTED enters the itinerary planner inbox. PLANNER_CONFIRMED accepts HR_SUBMITTED with the current revision and routes the request to operations. See [the handoff flow](../SHIP-STAFFING-HANDOFF.md).

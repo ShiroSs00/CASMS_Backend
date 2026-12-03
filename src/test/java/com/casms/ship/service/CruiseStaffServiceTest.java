@@ -96,19 +96,19 @@ class CruiseStaffServiceTest {
 
         var options = cruiseStaffService.staffOptions(cruiseId, true);
 
-        assertEquals(List.of("SHIP_MANAGER", "ONBOARD_STAFF", "FINANCE_OFFICER"), options.roles());
+        assertEquals(List.of("ONBOARD_STAFF", "FINANCE_OFFICER"), options.roles());
         assertEquals(List.of(
                 new CruiseStaffService.StaffCandidate(userId, user.getUsername(), List.of("ONBOARD_STAFF")),
-                new CruiseStaffService.StaffCandidate(finance.getUserId(), "finance", List.of("FINANCE_OFFICER")),
-                new CruiseStaffService.StaffCandidate(manager.getUserId(), "manager", List.of("SHIP_MANAGER"))),
+                new CruiseStaffService.StaffCandidate(finance.getUserId(), "finance", List.of("FINANCE_OFFICER"))),
                 options.users());
     }
 
     @Test
-    void assignStaffRejectsShipboardRoleThatTheAccountDoesNotHave() {
+    void assignStaffRejectsShipManagerAssignment() {
         CruiseStaffRequest request = new CruiseStaffRequest();
         request.setUserId(userId);
         request.setRoleInCruise("SHIP_MANAGER");
+        user.addRole(Role.SHIP_MANAGER);
         when(cruiseRepository.findByIdForUpdate(cruiseId)).thenReturn(Optional.of(cruise));
         when(userRepository.findById(userId)).thenReturn(Optional.of(user));
 

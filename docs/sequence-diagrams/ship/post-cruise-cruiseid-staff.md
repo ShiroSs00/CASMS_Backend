@@ -44,7 +44,7 @@ sequenceDiagram
 
 ## Shipboard roles
 
-SHIP_MANAGER, ONBOARD_STAFF and FINANCE_OFFICER require the matching account role. The service rejects an invalid role with INVALID_CRUISE_STAFF_ROLE before saving the assignment. See the [reviewed flow](../ITINERARY-PROGRAM-FLOWS.md).
+ONBOARD_STAFF and FINANCE_OFFICER require the matching account role. The service rejects an invalid role with INVALID_CRUISE_STAFF_ROLE before saving the assignment. See the [reviewed flow](../ITINERARY-PROGRAM-FLOWS.md).
 
 ## Assignment email
 
@@ -55,3 +55,5 @@ Assignment locks the target account row before active status validation so emplo
 ## HR assignment lifecycle
 
 Service checks actor, locks cruise and account, rejects existing ACTIVE assignments globally, and preserves the previous specialty and overlap checks. V100 enforces a partial unique index. See [assignment lifecycle](../ITINERARY-PROGRAM-FLOWS.md#một-chuyến-đang-hiệu-lực-cho-mỗi-nhân-viên).
+
+The assignment API rejects SHIP_MANAGER with INVALID_CRUISE_STAFF_ROLE. Physical ship and POS work uses the ship owner scope.

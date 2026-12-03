@@ -24,3 +24,5 @@ sequenceDiagram
 ```
 
 [Xem luồng bàn giao đầy đủ](../SHIP-STAFFING-HANDOFF.md).
+
+Physical review and POS work use the current ship owner scope. The itinerary planner receives the completed staffing request directly from HR. See [the handoff flow](../SHIP-STAFFING-HANDOFF.md).

@@ -32,3 +32,5 @@ Giao việc ASM hoặc dùng lại phần chương trình đã hoàn tất. Yêu
 ## Thành phần bắt buộc từ gói du thuyền
 
 Khi đánh giá công việc ASM đã hoàn tất và còn hợp lệ, kiểm tra thêm thành phần bắt buộc của gói. Nếu ASM chưa đủ điều kiện, xử lý qua luồng PENDING_ASM hiện hành. [Luồng kiểm tra và bổ sung chương trình](../ASM-PACKAGE-PROGRAM-FLOWS.md#hoàn-tất-asm)
+
+Physical review and POS work use the current ship owner scope. The itinerary planner receives the completed staffing request directly from HR. See [the handoff flow](../SHIP-STAFFING-HANDOFF.md).

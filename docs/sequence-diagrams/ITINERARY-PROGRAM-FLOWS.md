@@ -179,7 +179,7 @@ sequenceDiagram
     end
 ```
 
-Chế độ `shipboardOnly=true` trả `SHIP_MANAGER`, `ONBOARD_STAFF`, `FINANCE_OFFICER`. Khi bỏ tham số, API trả danh sách vai trò phân công đầy đủ. Phân công ghi vai trò trên chuyến và không cấp role tài khoản.
+Chế độ `shipboardOnly=true` trả `ONBOARD_STAFF` và `FINANCE_OFFICER`. Khi bỏ tham số, API trả danh sách vai trò phân công đầy đủ. Phân công ghi vai trò trên chuyến và không cấp role tài khoản. API từ chối `SHIP_MANAGER` bằng `INVALID_CRUISE_STAFF_ROLE`.
 
 ### Một chuyến đang hiệu lực cho mỗi nhân viên
 

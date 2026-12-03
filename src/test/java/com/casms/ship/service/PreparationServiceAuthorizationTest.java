@@ -107,9 +107,9 @@ class PreparationServiceAuthorizationTest {
         var assignee = actor(id, false, false, true);
         when(assignee.hasRole(Role.SHIP_MANAGER)).thenReturn(true);
         var cruise = new Cruise(); cruise.setCruiseId(cruiseId);
-        var assignment = new CruiseStaff(); assignment.setRoleInCruise("SHIP_MANAGER");
-        when(staff.findFirstByCruise_CruiseIdAndUser_UserIdAndStatusOrderByAssignedAtDesc(
-                cruiseId, id, "ACTIVE")).thenReturn(Optional.of(assignment));
+        var ship = new Ship();
+        ship.setCreatedByShipManagerId(id);
+        cruise.setShip(ship);
         var section = new CruisePreparationSection(); section.setCruise(cruise);
         section.setSectionCode("TECHNICAL_NAUTICAL"); section.setStatus("NOT_STARTED"); section.setRevision(1L);
         when(cruises.findByIdForUpdate(cruiseId)).thenReturn(Optional.of(cruise));
@@ -124,11 +124,14 @@ class PreparationServiceAuthorizationTest {
     }
 
     @Test
-    void unassignedShipManagerCannotSubmitTechnicalSection() {
+    void otherShipManagerCannotSubmitTechnicalSection() {
         UUID id = UUID.randomUUID(), cruiseId = UUID.randomUUID();
         var assignee = actor(id, false, false, true);
         when(assignee.hasRole(Role.SHIP_MANAGER)).thenReturn(true);
         var cruise = new Cruise(); cruise.setCruiseId(cruiseId);
+        var ship = new Ship();
+        ship.setCreatedByShipManagerId(UUID.randomUUID());
+        cruise.setShip(ship);
         when(cruises.findByIdForUpdate(cruiseId)).thenReturn(Optional.of(cruise));
 
         assertEquals("PREPARATION_CRUISE_SCOPE_FORBIDDEN", assertThrows(BusinessException.class, () ->

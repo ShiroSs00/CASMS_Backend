@@ -87,8 +87,12 @@ public class CruisePlanOperationsAccess implements WebMvcConfigurer, HandlerInte
             SELECT c.cruise_id FROM "Cruise" c LEFT JOIN "Trip" t ON t.trip_id=c.source_trip_id
             WHERE (? AND coalesce(c.preparation_coordinator_id,t.created_by_user_id)=?)
                OR (? AND c.cruise_id IN (%s))
-               OR (? AND EXISTS (SELECT 1 FROM "CruiseStaff" s WHERE s.cruise_id=c.cruise_id
-                    AND s.role_in_cruise='SHIP_MANAGER' AND s.status='ACTIVE' AND s.user_id=?))
+               OR (? AND EXISTS (SELECT 1 FROM "Ship" s WHERE s.ship_id=c.ship_id
+                    AND EXISTS (SELECT 1 FROM "User" owner WHERE owner.user_id=? AND (
+                      owner.user_id=s.created_by_ship_manager_id OR (s.created_by_ship_manager_id IS NULL
+                          AND EXISTS (SELECT 1 FROM "CruiseStaff" legacy WHERE legacy.cruise_id=c.cruise_id
+                              AND legacy.user_id=owner.user_id AND legacy.role_in_cruise='SHIP_MANAGER'
+                              AND legacy.status='ACTIVE'))))))
                OR (? AND (EXISTS (SELECT 1 FROM "CruiseWorkHandoff" w WHERE w.cruise_id=c.cruise_id
                     AND w.work_group='ASM' AND w.assignee_id=?)
                     OR EXISTS (SELECT 1 FROM "DepartureFarePackage" f WHERE f.cruise_id=c.cruise_id AND f.created_by=?)))
@@ -236,9 +240,7 @@ public class CruisePlanOperationsAccess implements WebMvcConfigurer, HandlerInte
                         && (pattern.endsWith("/{cruiseId}/staff") || pattern.contains("/{cruiseId}/staff/"))) {
                 if (actor.hasRole(Role.HR_MANAGER) && (Boolean.TRUE.equals(jdbc.queryForObject("""
                         SELECT EXISTS(SELECT 1 FROM "StaffingRequest" WHERE cruise_id=? AND status='SENT_TO_HR')
-                        """, Boolean.class, cruiseId))
-                        || ("POST".equals(request.getMethod()) && pattern.endsWith("/{cruiseId}/staff")
-                            && needsShipManagerAssignment(cruiseId)))) return true;
+                        """, Boolean.class, cruiseId)))) return true;
                 throw new AccessDeniedException("Yêu cầu nhân sự này ngoài phạm vi phân công.");
             }
             boolean crmWrite = !"GET".equals(request.getMethod()) &&
@@ -255,8 +257,7 @@ public class CruisePlanOperationsAccess implements WebMvcConfigurer, HandlerInte
                     && (Boolean.TRUE.equals(jdbc.queryForObject("""
                        SELECT EXISTS(SELECT 1 FROM "StaffingRequest" WHERE cruise_id=? AND status IN
                            ('PENDING_ASM','PENDING_SHIP_REVIEW','SHIP_REVIEWED','SENT_TO_HR','HR_SUBMITTED','SHIP_CONFIRMED','PLANNER_CONFIRMED','OPS_APPROVED'))
-                       """, Boolean.class, cruiseId))
-                       || needsShipManagerAssignment(cruiseId))) return true;
+                       """, Boolean.class, cruiseId)))) return true;
             boolean managementRead = pattern.equals("/cruise-plans/{cruiseId}")
                     || pattern.equals("/cruise-plans/{cruiseId}/cruise-packages") || saleTerms;
             if (pattern.equals("/cruise-plans/{cruiseId}/sale-terms-request")
@@ -271,23 +272,6 @@ public class CruisePlanOperationsAccess implements WebMvcConfigurer, HandlerInte
                     Boolean.class, arguments))) return true;
         }
         throw new AccessDeniedException("Chuyến khởi hành ngoài phạm vi công việc.");
-    }
-
-    private boolean needsShipManagerAssignment(UUID cruiseId) {
-        return Boolean.TRUE.equals(jdbc.queryForObject("""
-                SELECT EXISTS(
-                    SELECT 1 FROM "Cruise" c
-                    WHERE c.cruise_id=? AND c.status NOT IN ('CANCELLED','COMPLETED') AND c.ship_id IS NOT NULL
-                        AND NOT EXISTS (SELECT 1 FROM "CruiseStaff" crew WHERE crew.cruise_id=c.cruise_id
-                            AND crew.status='ACTIVE' AND crew.role_in_cruise='SHIP_MANAGER')
-                        AND (EXISTS (SELECT 1 FROM "StaffingRequest" r WHERE r.cruise_id=c.cruise_id
-                            AND r.asm_program_workflow AND r.status IN ('PENDING_ASM','PENDING_SHIP_REVIEW'))
-                          OR (c.status='DRAFT' AND EXISTS (
-                            SELECT 1 FROM "CruiseServiceLocationRequest" r
-                            JOIN "Deck" d ON d.deck_id=r.deck_id AND d.ship_id=c.ship_id
-                            WHERE r.cruise_id=c.cruise_id AND r.status='PENDING')))
-                )
-                """, Boolean.class, cruiseId));
     }
 
     private static boolean isOnboardOperationalRoute(String method, String pattern) {

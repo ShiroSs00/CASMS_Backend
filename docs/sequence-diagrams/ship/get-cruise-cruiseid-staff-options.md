@@ -37,7 +37,7 @@ sequenceDiagram
 
 ## Shipboard roles
 
-Requires CRUISE_STAFF_ASSIGN at the controller. Optional shipboardOnly=true returns only SHIP_MANAGER, ONBOARD_STAFF and FINANCE_OFFICER and includes active users with at least one matching role. Omitting the filter returns the full list, including OPERATIONS_MANAGER candidates who have that system role. Each candidate includes `fullName` from Employee as the display value; username remains for compatibility. See the [reviewed flow](../ITINERARY-PROGRAM-FLOWS.md).
+Requires CRUISE_STAFF_ASSIGN at the controller. Optional shipboardOnly=true returns only ONBOARD_STAFF and FINANCE_OFFICER and includes active users with at least one matching role. Omitting the filter returns the full list, including OPERATIONS_MANAGER candidates who have that system role. Each candidate includes `fullName` from Employee as the display value; username remains for compatibility. See the [reviewed flow](../ITINERARY-PROGRAM-FLOWS.md).
 
 ## HR assignment lifecycle
 

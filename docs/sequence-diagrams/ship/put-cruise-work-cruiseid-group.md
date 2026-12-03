@@ -13,3 +13,5 @@ Với yêu cầu staffing chờ ASM, COMPLETE kiểm tra chương trình trướ
 ## Thành phần bắt buộc từ gói du thuyền
 
 Khi ASM chọn COMPLETE, kiểm tra thêm dịch vụ, hoạt động và tour bắt buộc từ các gói đang áp dụng. Nếu thiếu, trả 422 ITINERARY_PROGRAMS_INCOMPLETE và rollback cả trạng thái lẫn lịch sử. [Luồng kiểm tra và bổ sung chương trình](../ASM-PACKAGE-PROGRAM-FLOWS.md#hoàn-tất-asm)
+
+SHIP work uses ownership of the physical ship on the cruise. See [the handoff flow](../SHIP-STAFFING-HANDOFF.md).

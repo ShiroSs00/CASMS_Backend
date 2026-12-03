@@ -44,13 +44,12 @@ import java.util.UUID;
 public class CruiseStaffService {
 
     private static final List<String> SHIPBOARD_ROLES =
-            List.of("SHIP_MANAGER", "ONBOARD_STAFF", "FINANCE_OFFICER");
+            List.of("ONBOARD_STAFF", "FINANCE_OFFICER");
 
     private static final Set<String> ALLOWED_ASSIGNMENT_ROLES =
             Set.of(
                     "CAPTAIN",
                     "DECK_OFFICER",
-                    "SHIP_MANAGER",
                     "OPERATIONS_MANAGER",
                     "ONBOARD_STAFF",
                     "ACTIVITY_SERVICE_MANAGER",
@@ -62,7 +61,6 @@ public class CruiseStaffService {
             Set.of(
                     Role.OPERATIONS_MANAGER,
                     Role.BOOKING_AGENT,
-                    Role.SHIP_MANAGER,
                     Role.ONBOARD_STAFF,
                     Role.FINANCE_OFFICER,
                     Role.ACTIVITY_SERVICE_MANAGER);

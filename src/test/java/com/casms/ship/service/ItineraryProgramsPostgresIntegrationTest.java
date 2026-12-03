@@ -205,7 +205,7 @@ class ItineraryProgramsPostgresIntegrationTest {
         return new CasmsPrincipal(createUser(role), roles);
     }
 
-    private void staffingFixture(CasmsPrincipal crm, CasmsPrincipal ship, CasmsPrincipal hr) {
+    private void staffingFixture(CasmsPrincipal crm, CasmsPrincipal ship) {
         var cabin = new Cabin();
         cabin.setShip(em.getReference(Ship.class, shipId));
         cabin.setDeck(em.getReference(Deck.class, serviceDeck()));
@@ -218,10 +218,8 @@ class ItineraryProgramsPostgresIntegrationTest {
         jdbc.update("UPDATE \"Cruise\" SET preparation_coordinator_id=? WHERE cruise_id=?", crm.getUserId(), cruiseId);
         em.clear();
         preparation.saveOperatingBudget(cruiseId, revision(), BigDecimal.valueOf(1000), crm);
-        var membership = new CruiseStaffRequest();
-        membership.setUserId(ship.getUserId());
-        membership.setRoleInCruise("SHIP_MANAGER");
-        cruiseStaff.assignStaff(cruiseId, membership, hr);
+        jdbc.update("UPDATE \"Ship\" SET created_by_ship_manager_id=? WHERE ship_id=?", ship.getUserId(), shipId);
+        em.clear();
     }
 
     private UUID serviceDeck() {
@@ -324,7 +322,7 @@ class ItineraryProgramsPostgresIntegrationTest {
         var ship = actor(Role.SHIP_MANAGER, Role.OPERATIONS_MANAGER);
         var hr = actor(Role.HR_MANAGER);
         var ops = actor(Role.OPERATIONS_MANAGER);
-        staffingFixture(crm, ship, hr);
+        staffingFixture(crm, ship);
         var pending = staffing.submit(cruiseId, new CreateRequest(revision(), List.of()), crm);
         assertEquals("PENDING_ASM", pending.status());
         var shipReview = completeAsm(pending, asm, crm);
@@ -366,16 +364,18 @@ class ItineraryProgramsPostgresIntegrationTest {
                 .andExpect(jsonPath("$.data.sections[?(@.sectionCode == 'TECHNICAL_NAUTICAL')].submittedRevision",
                         Matchers.contains(submitted.getSubmittedRevision().intValue())));
 
-        var staffed = advance(checked, "HR_SUBMITTED", hr);
+        var operations = new CruiseStaffRequest();
+        operations.setUserId(ops.getUserId());
+        operations.setRoleInCruise("OPERATIONS_MANAGER");
+        cruiseStaff.assignStaff(cruiseId, operations, hr);
+        var staffed = advance(staffing.detail(checked.id(), crm), "HR_SUBMITTED", hr);
         assertEquals("HR_SUBMITTED", staffed.status());
-        assertCode("STAFFING_INVALID_TRANSITION", () -> advance(staffed, "PLANNER_CONFIRMED", crm));
-        var shipConfirmed = advance(staffed, "SHIP_CONFIRMED", ship);
-        assertEquals("SHIP_CONFIRMED", shipConfirmed.status());
-        assertCode("STAFFING_ROLE_REQUIRED", () -> advance(shipConfirmed, "PLANNER_CONFIRMED", ship));
-        assertCode("STAFFING_PLANNER_SCOPE_FORBIDDEN", () -> advance(shipConfirmed, "PLANNER_CONFIRMED", actor(Role.CRUISE_MANAGER)));
-        assertCode("STAFFING_REVISION_CONFLICT", () -> staffing.transition(shipConfirmed.id(), "PLANNER_CONFIRMED",
-                new ReviewRequest(shipConfirmed.revision() - 1, null), crm));
-        var reviewed = advance(shipConfirmed, "PLANNER_CONFIRMED", crm);
+        assertCode("STAFFING_INVALID_ACTION", () -> advance(staffed, "SHIP_CONFIRMED", ship));
+        assertCode("STAFFING_ROLE_REQUIRED", () -> advance(staffed, "PLANNER_CONFIRMED", ship));
+        assertCode("STAFFING_PLANNER_SCOPE_FORBIDDEN", () -> advance(staffed, "PLANNER_CONFIRMED", actor(Role.CRUISE_MANAGER)));
+        assertCode("STAFFING_REVISION_CONFLICT", () -> staffing.transition(staffed.id(), "PLANNER_CONFIRMED",
+                new ReviewRequest(staffed.revision() - 1, null), crm));
+        var reviewed = advance(staffed, "PLANNER_CONFIRMED", crm);
         assertEquals("PLANNER_CONFIRMED", reviewed.status());
         var approved = advance(reviewed, "OPS_APPROVED", ops);
         assertEquals("OPS_APPROVED", approved.status());
@@ -413,7 +413,7 @@ class ItineraryProgramsPostgresIntegrationTest {
         var hr = actor(Role.HR_MANAGER);
         var worker = actor(Role.ONBOARD_STAFF);
         var replacement = actor(Role.ONBOARD_STAFF);
-        staffingFixture(crm, ship, hr);
+        staffingFixture(crm, ship);
         UUID service = UUID.randomUUID(), terminal = UUID.randomUUID(), deck = serviceDeck();
         jdbc.update("""
                 INSERT INTO "Service" (service_id,service_code,service_name,service_type,status,

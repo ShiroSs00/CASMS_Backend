@@ -28,3 +28,5 @@ sequenceDiagram
 Chi tiết phục vụ bố trí: dịch vụ trên tàu của chuyến, khu vực phục vụ, máy POS phù hợp và độ phủ từng dịch vụ. Chương trình tại cảng không được dùng làm đầu vào gắn POS.
 
 [Xem luồng đầy đủ](../SHIP-STAFFING-HANDOFF.md).
+
+Physical review and POS work use the current ship owner scope. The itinerary planner receives the completed staffing request directly from HR. See [the handoff flow](../SHIP-STAFFING-HANDOFF.md).

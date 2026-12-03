@@ -17,3 +17,5 @@ sequenceDiagram
 ```
 
 [Xem luồng bàn giao đầy đủ](../SHIP-STAFFING-HANDOFF.md).
+
+SHIP work uses ownership of the physical ship on the cruise. See [the handoff flow](../SHIP-STAFFING-HANDOFF.md).

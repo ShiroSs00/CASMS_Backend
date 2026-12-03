@@ -51,8 +51,12 @@ public class CruiseWorkHandoffService {
                    t.trip_code,t.name,tv.version_number,
                    (SELECT req.status FROM "StaffingRequest" req WHERE req.cruise_id=c.cruise_id
                        AND req.asm_program_workflow AND req.status NOT IN ('CANCELLED','RETURNED')),
-                   EXISTS (SELECT 1 FROM "CruiseStaff" crew WHERE crew.cruise_id=c.cruise_id
-                       AND crew.status='ACTIVE' AND crew.role_in_cruise='SHIP_MANAGER')
+                   EXISTS (SELECT 1 FROM "User" owner JOIN "UserRole" ur USING(user_id)
+                       WHERE (owner.user_id=s.created_by_ship_manager_id OR (s.created_by_ship_manager_id IS NULL
+                           AND EXISTS (SELECT 1 FROM "CruiseStaff" legacy WHERE legacy.cruise_id=c.cruise_id
+                               AND legacy.user_id=owner.user_id AND legacy.role_in_cruise='SHIP_MANAGER'
+                               AND legacy.status='ACTIVE'))) AND owner.status='ACTIVE'
+                         AND ur.role='SHIP_MANAGER')
             FROM "CruiseWorkHandoff" w
             JOIN "Cruise" c USING(cruise_id)
             LEFT JOIN "User" u ON u.user_id=w.assignee_id
@@ -103,9 +107,11 @@ public class CruiseWorkHandoffService {
                   OR (? AND w.work_group='SHIP' AND NOT EXISTS (
                      SELECT 1 FROM "StaffingRequest" req WHERE req.cruise_id=c.cruise_id
                      AND req.asm_program_workflow AND req.status NOT IN ('CANCELLED','RETURNED'))
-                     AND EXISTS (
-                     SELECT 1 FROM "CruiseStaff" crew WHERE crew.cruise_id=c.cruise_id
-                     AND crew.user_id=? AND crew.role_in_cruise='SHIP_MANAGER' AND crew.status='ACTIVE')))
+                     AND EXISTS (SELECT 1 FROM "User" owner WHERE owner.user_id=? AND (
+                       owner.user_id=s.created_by_ship_manager_id OR (s.created_by_ship_manager_id IS NULL
+                           AND EXISTS (SELECT 1 FROM "CruiseStaff" legacy WHERE legacy.cruise_id=c.cruise_id
+                               AND legacy.user_id=owner.user_id AND legacy.role_in_cruise='SHIP_MANAGER'
+                               AND legacy.status='ACTIVE'))))))
                 ORDER BY w.updated_at DESC,c.cruise_id,w.work_group
                 """, actor, true, asm(actor), actor.getUserId(), ship(actor), actor.getUserId());
     }
@@ -122,7 +128,7 @@ public class CruiseWorkHandoffService {
         }
         requireStandaloneShipHandoff(cruiseId, group);
         if (group == Group.SHIP && !hasShipReviewer(cruiseId))
-            throw conflict("SHIP_MANAGER_REQUIRED", "Phân công Quản lý tàu cho tour trước khi gửi.");
+            throw conflict("SHIP_MANAGER_REQUIRED", "Tàu của chuyến cần có Quản lý tàu đang hoạt động.");
         sendTask(cruiseId, group, request, actor, false);
         return forCoordinator(cruiseId, actor);
     }
@@ -254,15 +260,21 @@ public class CruiseWorkHandoffService {
             String cName = cruiseMeta.isEmpty() ? "" : String.valueOf(cruiseMeta.getFirst().get("cruise_name"));
             String cLabel = (cName != null && !cName.isBlank()) ? cCode + " — " + cName.trim() : cCode;
             List<UUID> shipManagers = jdbc.queryForList("""
-                    SELECT cs.user_id
-                    FROM "StaffingRequest" req JOIN "CruiseStaff" cs USING(cruise_id)
+                    SELECT owner.user_id
+                    FROM "StaffingRequest" req JOIN "Cruise" c USING(cruise_id)
+                    JOIN "Ship" s USING(ship_id)
+                    JOIN "User" owner ON (owner.user_id=s.created_by_ship_manager_id OR (s.created_by_ship_manager_id IS NULL
+                           AND EXISTS (SELECT 1 FROM "CruiseStaff" legacy WHERE legacy.cruise_id=c.cruise_id
+                               AND legacy.user_id=owner.user_id AND legacy.role_in_cruise='SHIP_MANAGER'
+                               AND legacy.status='ACTIVE')))
+                    JOIN "UserRole" ur ON ur.user_id=owner.user_id
                     WHERE req.cruise_id=? AND req.workflow_version='V2' AND req.status='PENDING_SHIP_REVIEW'
-                        AND cs.status='ACTIVE' AND cs.role_in_cruise='SHIP_MANAGER'
+                        AND owner.status='ACTIVE' AND ur.role='SHIP_MANAGER'
                     """, UUID.class, cruiseId);
             if (!shipManagers.isEmpty()) {
                 String sTitle = "Chương trình chuyến " + cCode + " đã hoàn tất";
                 String sBody = "Quản lý hoạt động và dịch vụ đã hoàn tất chương trình chuyến "
-                        + cLabel + ". Vui lòng mở khu vực, gán máy POS và lập định biên nhân sự.";
+                        + cLabel + ". Vui lòng kiểm tra khu vực phục vụ và gán máy POS.";
                 for (UUID smId : shipManagers) {
                     if (notificationService != null) {
                         notificationService.notifyUserId(smId, "STAFFING_WORKFLOW", sTitle, sBody);
@@ -271,26 +283,6 @@ public class CruiseWorkHandoffService {
                                 INSERT INTO "Notification" (notification_id,recipient_user_id,notification_type,title,content,created_at)
                                 VALUES (gen_random_uuid(),?,'STAFFING_WORKFLOW',?,?,now())
                                 """, smId, sTitle, sBody);
-                    }
-                }
-            } else {
-                boolean hasPendingShipReview = Boolean.TRUE.equals(jdbc.queryForObject("""
-                        SELECT EXISTS (SELECT 1 FROM "StaffingRequest"
-                            WHERE cruise_id=? AND workflow_version='V2' AND status='PENDING_SHIP_REVIEW')
-                        """, Boolean.class, cruiseId));
-                if (hasPendingShipReview) {
-                    String hrTitle = "Chuyến " + cCode + " cần phân công Quản lý tàu";
-                    String hrBody = "Chương trình chuyến " + cLabel
-                            + " đã hoàn tất nhưng chưa có Quản lý tàu phụ trách. Vui lòng phân công tại mục Phân công nhân sự.";
-                    if (notificationService != null) {
-                        notificationService.notifyRole(Role.HR_MANAGER, "STAFFING_SHIP_MANAGER_NEEDED", hrTitle, hrBody);
-                    } else {
-                        jdbc.update("""
-                                INSERT INTO "Notification" (notification_id,recipient_user_id,notification_type,title,content,created_at)
-                                SELECT gen_random_uuid(), u.user_id, 'STAFFING_SHIP_MANAGER_NEEDED', ?, ?, now()
-                                FROM "User" u JOIN "UserRole" ur USING(user_id)
-                                WHERE u.status='ACTIVE' AND ur.role='HR_MANAGER'
-                                """, hrTitle, hrBody);
                     }
                 }
             }
@@ -419,17 +411,26 @@ public class CruiseWorkHandoffService {
         return actor != null && actor.hasRole(Role.SHIP_MANAGER) && actor.hasAuthority("CRUISE_PREPARATION_READ");
     }
 
-    private boolean assignedShip(UUID id, CasmsPrincipal actor) {
+    boolean assignedShip(UUID id, CasmsPrincipal actor) {
         return ship(actor) && Boolean.TRUE.equals(jdbc.queryForObject("""
-                SELECT EXISTS(SELECT 1 FROM "CruiseStaff" WHERE cruise_id=? AND user_id=?
-                    AND status='ACTIVE' AND role_in_cruise='SHIP_MANAGER')
+                SELECT EXISTS(SELECT 1 FROM "Cruise" c JOIN "Ship" s USING(ship_id)
+                    JOIN "User" owner ON (owner.user_id=s.created_by_ship_manager_id OR (s.created_by_ship_manager_id IS NULL
+                        AND EXISTS (SELECT 1 FROM "CruiseStaff" legacy WHERE legacy.cruise_id=c.cruise_id
+                            AND legacy.user_id=owner.user_id AND legacy.role_in_cruise='SHIP_MANAGER'
+                            AND legacy.status='ACTIVE')))
+                    WHERE c.cruise_id=? AND owner.user_id=?)
                 """, Boolean.class, id, actor.getUserId()));
     }
 
-    private boolean hasShipReviewer(UUID id) {
+    boolean hasShipReviewer(UUID id) {
         return Boolean.TRUE.equals(jdbc.queryForObject("""
-                SELECT EXISTS(SELECT 1 FROM "CruiseStaff" WHERE cruise_id=?
-                    AND status='ACTIVE' AND role_in_cruise='SHIP_MANAGER')
+                SELECT EXISTS(SELECT 1 FROM "Cruise" c JOIN "Ship" s USING(ship_id)
+                    JOIN "User" owner ON (owner.user_id=s.created_by_ship_manager_id OR (s.created_by_ship_manager_id IS NULL
+                           AND EXISTS (SELECT 1 FROM "CruiseStaff" legacy WHERE legacy.cruise_id=c.cruise_id
+                               AND legacy.user_id=owner.user_id AND legacy.role_in_cruise='SHIP_MANAGER'
+                               AND legacy.status='ACTIVE')))
+                    JOIN "UserRole" ur ON ur.user_id=owner.user_id
+                    WHERE c.cruise_id=? AND owner.status='ACTIVE' AND ur.role='SHIP_MANAGER')
                 """, Boolean.class, id));
     }
 

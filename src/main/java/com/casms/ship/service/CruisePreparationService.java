@@ -82,11 +82,13 @@ public class CruisePreparationService {
         return switch (sectionCode) {
             case "HOTEL_CABIN", "ENTERTAINMENT_SHORE" -> submissionScope(cruise, actor);
             case "TECHNICAL_NAUTICAL" -> actor.hasRole(Role.SHIP_MANAGER)
-                    && cruiseStaffRepository
-                            .findFirstByCruise_CruiseIdAndUser_UserIdAndStatusOrderByAssignedAtDesc(
-                                    cruise.getCruiseId(), actor.getUserId(), "ACTIVE")
-                            .filter(member -> "SHIP_MANAGER".equals(member.getRoleInCruise()))
-                            .isPresent();
+                    && cruise.getShip() != null
+                    && (cruise.getShip().getCreatedByShipManagerId() != null
+                            ? actor.getUserId().equals(cruise.getShip().getCreatedByShipManagerId())
+                            : cruiseStaffRepository.findFirstByCruise_CruiseIdAndUser_UserIdAndStatusOrderByAssignedAtDesc(
+                                            cruise.getCruiseId(), actor.getUserId(), "ACTIVE")
+                                    .filter(member -> "SHIP_MANAGER".equals(member.getRoleInCruise()))
+                                    .isPresent());
             case "SAFETY_CREW" -> submissionScope(cruise, actor);
             default -> false;
         };
@@ -102,7 +104,7 @@ public class CruisePreparationService {
         if (!actor.hasRole(Role.valueOf(role))) return "SECTION_SUBMITTER_ROLE_REQUIRED";
         if (sectionSubmissionScope(section.getCruise(), section.getSectionCode(), actor)) return null;
         return switch (section.getSectionCode()) {
-            case "TECHNICAL_NAUTICAL" -> "ASSIGNED_SHIP_MANAGER_REQUIRED";
+            case "TECHNICAL_NAUTICAL" -> "SHIP_OWNER_REQUIRED";
             default -> "PREPARATION_COORDINATOR_REQUIRED";
         };
     }

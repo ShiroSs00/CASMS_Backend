@@ -7,10 +7,10 @@ Mỗi thao tác dùng revision hiện tại của yêu cầu. Các chuyển tr�
 | Thao tác | Vai trò và phạm vi | Đầu vào và điều kiện | Kết quả và người tiếp nhận |
 | --- | --- | --- | --- |
 | Tạo yêu cầu | CRM phụ trách chuyến, `CRUISE_PREPARATION_SUBMIT` | Revision chuyến khớp, có ngân sách VND dự kiến, không có yêu cầu đang mở | `PENDING_ASM` → ASM. Nếu chương trình ASM đã hoàn tất và vẫn hợp lệ, tái sử dụng và chuyển thẳng `PENDING_SHIP_REVIEW` → Ship |
-| Nhận và hoàn tất chương trình | ASM có `TOUR_PACKAGE_MANAGE`, người đã tiếp nhận hoàn tất với revision của handoff | `PENDING_ASM`, chương trình và lịch hợp lệ, có nội dung phản hồi | `PENDING_SHIP_REVIEW` → Ship được phân công |
-| `SHIP_CHECKED` | Ship Manager là thành viên ACTIVE của chuyến, `CRUISE_PREPARATION_READ`, khác CRM gửi | `PENDING_SHIP_REVIEW`, tàu và model hiệu lực, chương trình đã hoàn tất, khu vực SERVICE đã mở có người cần bố trí và POS hợp lệ, dịch vụ onboard có placement | `SHIP_REVIEWED` → CRM. Lưu fingerprint và người kiểm tra |
-| `SEND_TO_HR` | CRM phụ trách chuyến | `SHIP_REVIEWED`, phương án tàu còn hiệu lực | `SENT_TO_HR` → HR |
-| `HR_SUBMITTED` | HR, `CRUISE_STAFF_ASSIGN`, độc lập với người gửi và người kiểm tàu | `SENT_TO_HR`, đủ phân công hợp lệ theo nhu cầu và ca hoạt động | `HR_SUBMITTED` → CRM |
+| Nhận và hoàn tất chương trình | ASM có `TOUR_PACKAGE_MANAGE`, người đã tiếp nhận hoàn tất với revision của handoff | `PENDING_ASM`, chương trình và lịch hợp lệ, có nội dung phản hồi | `PENDING_SHIP_REVIEW` → Ship theo phạm vi hồ sơ tàu |
+| `SHIP_CHECKED` | Ship Manager theo phạm vi tàu vật lý, `CRUISE_PREPARATION_READ`, khác CRM gửi | `PENDING_SHIP_REVIEW`, tàu và model hiệu lực, chương trình đã hoàn tất, khu vực SERVICE đã mở có người cần bố trí và POS hợp lệ, dịch vụ onboard có placement | `SENT_TO_HR` → HR. Lưu fingerprint và người kiểm tra |
+| `SEND_TO_HR` với trạng thái cũ | CRM phụ trách chuyến | `SHIP_REVIEWED`, phương án tàu còn hiệu lực | `SENT_TO_HR` → HR |
+| `HR_SUBMITTED` | HR, `CRUISE_STAFF_ASSIGN`, độc lập với người gửi và người kiểm tàu | `SENT_TO_HR`, đủ phân công hợp lệ theo nhu cầu và ca hoạt động, có Quản lý vận hành đang hoạt động | `HR_SUBMITTED` → CRM |
 | `PLANNER_CONFIRMED` | CRM phụ trách chuyến, khác Ship và HR đã xử lý | `HR_SUBMITTED`, phương án và độ phủ vẫn hợp lệ | `PLANNER_CONFIRMED` → OPS |
 | `OPS_APPROVED` | OPS, `CRUISE_VALIDATE`, độc lập với người gửi, Ship và HR | `PLANNER_CONFIRMED`, phương án và độ phủ vẫn hợp lệ | `OPS_APPROVED`, revision duyệt khớp revision yêu cầu |
 

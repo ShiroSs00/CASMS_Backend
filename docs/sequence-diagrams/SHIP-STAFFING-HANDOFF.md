@@ -45,7 +45,7 @@ sequenceDiagram
     alt Còn khu vực hoặc dịch vụ trên tàu thiếu bố trí POS
         WF-->>Ship: 409
     else Đủ POS
-        WF->>DB: Ghi SENT_TO_HR, lịch sử và thông báo quản lý chuyến
+        WF->>DB: Ghi SENT_TO_HR, lịch sử và thông báo
         WF-->>Ship: SENT_TO_HR và revision mới
     end
     HR->>API: HR_SUBMITTED sau khi bố trí
@@ -54,23 +54,19 @@ sequenceDiagram
     alt Thiếu nhân sự
         WF-->>HR: 409
     else Đủ nhân sự
-        WF->>DB: Ghi HR_SUBMITTED và lịch sử
+        WF->>DB: Ghi HR_SUBMITTED, lịch sử và thông báo Quản lý lịch trình
         WF-->>HR: Revision mới
     end
-    Ship->>API: Đọc roster theo nhân viên và SHIP_CONFIRMED
-    API->>WF: reviewDetails và transition
-    WF->>DB: Đọc roster, kiểm tra và ghi SHIP_CONFIRMED
-    HR->>API: HR_APPROVED hoặc trả lại một phần
-    API->>WF: transition
-    alt Duyệt HR
-        WF->>DB: Ghi HR_APPROVED, phát hành vào inbox vận hành
-        Ops->>API: Đọc inbox và OPS_APPROVED
+    Planner->>API: Đọc inbox và gửi PLANNER_CONFIRMED
+    API->>WF: transition với expectedRevision
+    WF->>DB: Khóa chuyến và yêu cầu, kiểm tra phương án hiện hành
+    alt Revision cũ hoặc phương án chưa hợp lệ
+        WF-->>Planner: 409, giữ trạng thái
+    else Phương án hợp lệ
+        WF->>DB: Ghi PLANNER_CONFIRMED và thông báo Vận hành
+        Ops->>API: Đọc inbox và gửi OPS_APPROVED
         API->>WF: transition
-        WF->>DB: Kiểm tra lại và ghi OPS_APPROVED
-    else HR_RETURN_SHIP kèm lý do
-        WF->>DB: Ghi PENDING_SHIP_REVIEW
-    else HR_RETURN_STAFF kèm lý do
-        WF->>DB: Ghi SENT_TO_HR
+        WF->>DB: Kiểm tra lại, ghi OPS_APPROVED và lịch sử
     end
 ```
 
@@ -78,20 +74,20 @@ Khi bị trả lại, đọc revision mới và thực hiện tiếp từ phần
 
 ## Điều kiện kiểm tra và trường hợp phải làm lại
 
-- Quản lý lịch trình phải là quản lý chuyến phụ trách. Quản lý tàu phải là người quản lý tàu theo hồ sơ tàu hoặc được phân công quản lý tàu cho chuyến. Dùng API cabin theo quyền hiện hành. Đọc thông báo bằng API thông báo cá nhân.
+- Quản lý lịch trình phải là quản lý chuyến phụ trách. Hệ thống lấy Quản lý tàu từ hồ sơ tàu của chuyến để kiểm tra thông tin vật lý và POS. Với tàu cũ chưa có người phụ trách trong hồ sơ, hệ thống dùng phạm vi đã có từ bản ghi chuyến còn hiệu lực. Tàu thiếu cả hai nguồn dữ liệu cần bổ sung người phụ trách vào hồ sơ tàu trước khi kiểm tra. Dùng API cabin theo quyền hiện hành. Đọc thông báo bằng API thông báo cá nhân.
 - Kiểm tra tàu yêu cầu tàu có trạng thái READY hoặc IN_SERVICE, có cabin AVAILABLE hoặc OCCUPIED và có mô hình READY hiện hành. Mỗi khu vực phục vụ trong mô hình cần ít nhất một POS đang bật và liên kết đang bật. Lần xác nhận lưu cấu hình POS đã kiểm tra. Nếu mô hình, khu vực hoặc liên kết thay đổi, các bước duyệt tiếp theo yêu cầu quản lý tàu kiểm tra lại. HR có thể trả về phần tàu từ hàng chờ HR hoặc sau khi rà soát và có thể mở lại kết quả đã duyệt nếu cấu hình tàu đã thay đổi.
-- HR dùng API phân công theo khu vực và ca hoạt động. Khi gửi, hệ thống kiểm tra định mức dịch vụ, ít nhất một bố trí khu vực còn hiệu lực cho mỗi khu vực phục vụ và ít nhất một người đang hoạt động cho mỗi hoạt động đã lên lịch. Nhân viên có thể có nhiều nhiệm vụ hoặc chưa được gắn khu vực.
+- HR dùng API phân công dịch vụ, khu vực và ca hoạt động. Danh sách vị trí phân công và định biên không có Quản lý tàu. Khi gửi, hệ thống kiểm tra định mức dịch vụ, ít nhất một bố trí khu vực còn hiệu lực cho mỗi khu vực phục vụ và ít nhất một người đang hoạt động cho mỗi hoạt động đã lên lịch. Nhân viên có thể có nhiều nhiệm vụ hoặc chưa được gắn khu vực.
 - Ở workflow V2, HR cần gán một thành viên chuyến ACTIVE với `role_in_cruise=OPERATIONS_MANAGER` (tài khoản có cùng system role) trước `HR_SUBMITTED`; `CAPTAIN` là vai trò lái tàu và không thay thế. Thiếu vai trò trả `STAFFING_OPERATIONS_MANAGER_REQUIRED` và giữ nguyên trạng thái.
 - Ứng viên và roster staffing trả trường `fullName` từ Employee; `CruiseStaffResponse.fullName` cũng dùng tên nhân viên. UI dùng trường này để hiển thị thay cho username/email hoặc mã nhân viên. Khi thiếu hồ sơ Employee, API giữ fallback tên hiển thị tương thích hiện hành.
 - Bố trí khu vực thay đổi sau lần gửi HR có thể đưa yêu cầu về SENT_TO_HR và vô hiệu hóa kết quả kiểm tra SAFETY_CREW. Các API chuẩn bị, mở bán và khởi hành sử dụng lại điều kiện nhân sự đã được vận hành duyệt.
-- Yêu cầu đã tồn tại trước migration tiếp tục theo nhánh có PLANNER_CONFIRMED. Yêu cầu mới có shipReviewWorkflow và sử dụng bước HR_APPROVED trước vận hành.
+- Khi HR gửi phương án, yêu cầu vào thẳng inbox của Quản lý lịch trình ở trạng thái `HR_SUBMITTED`. Quản lý lịch trình xác nhận và gửi sang Vận hành bằng `PLANNER_CONFIRMED`. Các trạng thái xác nhận cũ vẫn được đọc để xử lý yêu cầu đã có.
 
 ## Điểm tích hợp giao diện
 
 1. Quản lý lịch trình dùng POST /cruises/{cruiseId}/staffing-requests. Trong giai đoạn PENDING_ASM, mở hàng chờ của ASM bằng GET /cruise-work/inbox.
 2. ASM dùng PUT /cruise-work/{cruiseId}/ASM với ACCEPT và phiên bản công việc. Bổ sung ca phục vụ, hoạt động trên tàu và tour bờ trong nhóm API /cruise-plans/{cruiseId}. Gửi COMPLETE kèm phiên bản hiện hành và nội dung hoàn tất để tự bàn giao.
 3. Quản lý tàu dùng GET /cruises/staffing-requests/inbox và mở review-details. Gửi PUT area-pos với terminalId và expectedRevision hoặc PUT service-placements với areaId, terminalId và expectedRevision. Dùng revision trả về từ lần thay đổi gần nhất khi xác nhận SHIP_CHECKED.
-4. Sau khi kiểm tra độ phủ POS theo khu vực và dịch vụ, hệ thống ghi SENT_TO_HR và thông báo cá nhân cho quản lý chuyến. Điều kiện bố trí dịch vụ được kiểm tra lại trong các bước duyệt nhân sự.
+4. Sau khi kiểm tra độ phủ POS theo khu vực và dịch vụ, hệ thống ghi SENT_TO_HR. Điều kiện bố trí dịch vụ được kiểm tra lại trong các bước duyệt nhân sự.
 
 ## Thành phần bắt buộc của gói trong kiểm tra ASM
 
