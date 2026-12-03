@@ -188,8 +188,13 @@ Thumbs.db
 !/docs/sequence-diagrams/ship/get-cruise-cruiseid-service-locations-options.md
 !/docs/sequence-diagrams/ship/post-cruise-cruiseid-service-locations.md
 !/docs/sequence-diagrams/ship/post-cruise-cruiseid-service-locations-batch.md
-!/docs/sequence-diagrams/staffing/get-cruises-staffing-requests-ship-manager-needed.md
+!/docs/sequence-diagrams/staffing/
+/docs/sequence-diagrams/staffing/*
 !/docs/sequence-diagrams/staffing/get-cruises-staffing-requests-requestid-review-details.md
 !/docs/sequence-diagrams/staffing/put-cruises-staffing-requests-requestid-service-placements-serviceid.md
 !/docs/sequence-diagrams/staffing/put-cruises-staffing-requests-requestid-area-pos-areaid.md
-!/docs/sequence-diagrams/staffing/put-cruises-staffing-requests-requestid-ship-plan.md
+!/docs/sequence-diagrams/ship/post-cruise-plans-cruiseid-action-approve-reject-request-revision.md
+!/docs/sequence-diagrams/staffing/post-cruises-staffing-requests-requestid-action.md
+!/docs/sequence-diagrams/ship/put-cruise-cruiseid-staff-userid-service.md
+!/docs/sequence-diagrams/staffing/put-cruises-staffing-requests-requestid-service-assignments-serviceid-userid.md
+!/docs/sequence-diagrams/staffing/put-cruises-staffing-requests-requestid-window-assignments.md

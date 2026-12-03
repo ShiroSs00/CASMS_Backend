@@ -332,6 +332,10 @@ public class CruiseWorkHandoffService {
                 .map(row -> new ItineraryProgramPolicy.Issue("PACKAGE_PROGRAM_COMPONENT_MISSING",
                         row.resourceType().name(), row.resourceId(), "Bổ sung thành phần thuộc gói: " + row.resourceName()))
                 .distinct().forEach(issues::add);
+        packagePrograms.unboundBenefits(cruiseId).stream()
+                .map(benefit -> new ItineraryProgramPolicy.Issue("PACKAGE_BENEFIT_UNBOUND", "PACKAGE_BENEFIT",
+                        benefit.id(), "Liên kết quyền lợi với chương trình chuyến cho gói: " + benefit.packageName()))
+                .distinct().forEach(issues::add);
         packagePrograms.missingRequiredShoreTours(cruiseId).stream()
                 .map(tour -> new ItineraryProgramPolicy.Issue("PACKAGE_SHORE_TOUR_MISSING", "EXCURSION",
                         tour.id(), "Điều chỉnh gói du thuyền có tour trên bờ không còn trong chuyến: " + tour.name()))

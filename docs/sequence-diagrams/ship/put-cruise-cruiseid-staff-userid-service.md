@@ -27,3 +27,9 @@ See the [shared work scheduling flow](../ITINERARY-PROGRAM-FLOWS.md#dịch-vụ-
 ## HR assignment lifecycle
 
 The target user lock excludes Admin accounts. Existing service, qualification and overlap rules continue to apply. See [assignment lifecycle](../ITINERARY-PROGRAM-FLOWS.md#một-chuyến-đang-hiệu-lực-cho-mỗi-nhân-viên).
+
+## Bàn giao trực tiếp theo vai trò
+
+Khi khóa chuyến và nhân viên, từ chối STAFF_VOYAGE_SERVICE_CONFLICT nếu nhân viên đang có nhiệm vụ dịch vụ khác trên cùng chuyến. Cùng dịch vụ vẫn giữ hành vi lặp lại an toàn. Kiểm tra xung đột thời gian với hoạt động vẫn áp dụng.
+
+[Sơ đồ bàn giao](../SHIP-STAFFING-HANDOFF.md).

@@ -72,3 +72,9 @@ sequenceDiagram
 ```
 
 Khi duyệt, chọn yêu cầu nhân sự còn hiệu lực mới nhất theo requested_at, rồi lấy khóa và áp dụng quy tắc phê duyệt trong giao dịch.
+
+## Bàn giao trực tiếp theo vai trò
+
+OPS xử lý hồ sơ đã SUBMITTED. APPROVE vẫn duyệt staffing cùng giao dịch và giữ SET_READY và mở bán là hai thao tác riêng. REQUEST_REVISION yêu cầu lý do, đưa hồ sơ về REVISION_REQUESTED và yêu cầu nhân sự V2 về HR_SUBMITTED trong cùng giao dịch. Giữ các phân công HR, xóa dấu phê duyệt và ghi lý do vào StaffingDecision để CRM xem lại hoặc trả HR sửa.
+
+[Sơ đồ bàn giao](../SHIP-STAFFING-HANDOFF.md).

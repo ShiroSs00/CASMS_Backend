@@ -368,17 +368,17 @@ class ItineraryProgramsPostgresIntegrationTest {
 
         var staffed = advance(checked, "HR_SUBMITTED", hr);
         assertEquals("HR_SUBMITTED", staffed.status());
-        assertCode("STAFFING_INVALID_TRANSITION", () -> advance(staffed, "PLANNER_CONFIRMED", crm));
-        var shipConfirmed = advance(staffed, "SHIP_CONFIRMED", ship);
-        assertEquals("SHIP_CONFIRMED", shipConfirmed.status());
-        assertCode("STAFFING_ROLE_REQUIRED", () -> advance(shipConfirmed, "PLANNER_CONFIRMED", ship));
-        assertCode("STAFFING_PLANNER_SCOPE_FORBIDDEN", () -> advance(shipConfirmed, "PLANNER_CONFIRMED", actor(Role.CRUISE_MANAGER)));
-        assertCode("STAFFING_REVISION_CONFLICT", () -> staffing.transition(shipConfirmed.id(), "PLANNER_CONFIRMED",
-                new ReviewRequest(shipConfirmed.revision() - 1, null), crm));
-        var reviewed = advance(shipConfirmed, "PLANNER_CONFIRMED", crm);
+        assertCode("STAFFING_REVIEW_IN_CRUISE_PLAN", () -> advance(staffed, "SHIP_CONFIRMED", ship));
+        assertCode("STAFFING_REVIEW_IN_CRUISE_PLAN", () -> advance(staffed, "PLANNER_CONFIRMED", crm));
+        assertCode("STAFFING_ROLE_REQUIRED", () -> advance(staffed, "PLANNER_CONFIRMED", ship));
+        assertCode("STAFFING_PLANNER_SCOPE_FORBIDDEN", () -> advance(staffed, "PLANNER_CONFIRMED", actor(Role.CRUISE_MANAGER)));
+
+        staffing.confirmForPlanSubmission(cruiseId, crm.getUserId(), true);
+        var reviewed = staffing.detail(staffed.id(), crm);
         assertEquals("PLANNER_CONFIRMED", reviewed.status());
-        var approved = advance(reviewed, "OPS_APPROVED", ops);
-        assertEquals("OPS_APPROVED", approved.status());
+        assertCode("STAFFING_REVIEW_IN_CRUISE_PLAN", () -> advance(reviewed, "OPS_APPROVED", ops));
+        staffing.approveForPlanReview(cruiseId, ops.getUserId(), null);
+        assertEquals("OPS_APPROVED", staffing.detail(staffed.id(), ops).status());
         assertTrue(staffing.ready(cruiseId));
 
         var changedProgram = programs.assign(itineraryId, revision(), List.of(sourceActivity), List.of());

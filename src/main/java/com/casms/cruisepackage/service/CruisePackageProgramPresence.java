@@ -29,6 +29,35 @@ public class CruisePackageProgramPresence {
     public record MissingBenefit(ResourceType resourceType, UUID resourceId, String resourceName,
             boolean requiresSchedule, UUID offerId, long offerRevision, String offerName, UUID benefitId) {}
     public record ShoreTour(UUID id, String name) {}
+    public record UnboundBenefit(UUID id, String packageName) {}
+
+    public List<UnboundBenefit> unboundBenefits(UUID cruiseId) {
+        return jdbc.query("""
+                WITH benefits AS (
+                    SELECT o.cruise_id, o.offer_id, v.name, f.benefit_id, f.service_id,
+                           f.onboard_activity_id, f.shore_excursion_id
+                    FROM "DepartureFarePackage" o JOIN "FarePackageTemplateVersion" v USING (template_version_id)
+                    JOIN "FarePackageBenefit" f USING (template_version_id)
+                    WHERE o.cruise_id=? AND o.status<>'RETIRED' AND f.inclusion<>'NOT_INCLUDED'
+                )
+                SELECT b.benefit_id, b.name FROM benefits b WHERE NOT EXISTS (
+                    SELECT 1 FROM "DepartureFarePackageBenefit" x
+                    WHERE x.offer_id=b.offer_id AND x.benefit_id=b.benefit_id AND (
+                        (x.service_id=b.service_id AND EXISTS (SELECT 1 FROM "Service" s
+                            WHERE s.service_id=x.service_id AND s.status='ACTIVE') AND NOT (%s))
+                        OR EXISTS (SELECT 1 FROM "OnboardActivity" a
+                            WHERE a.onboard_activity_id=x.onboard_activity_id AND a.source_activity_id=b.onboard_activity_id
+                              AND a.cruise_id=b.cruise_id AND NOT a.catalog_entry AND a.status<>'CANCELLED')
+                        OR EXISTS (SELECT 1 FROM "ShoreExcursion" e
+                            JOIN "CruiseStop" stop USING (cruise_stop_id) JOIN "Itinerary" i USING (itinerary_id)
+                            WHERE e.shore_excursion_id=x.shore_excursion_id AND e.source_excursion_id=b.shore_excursion_id
+                              AND i.cruise_id=b.cruise_id AND e.status<>'CANCELLED'
+                              AND stop.status NOT IN ('OMITTED','SUBSTITUTED'))
+                    )
+                ) ORDER BY b.name, b.offer_id, b.benefit_id
+                """.formatted(SERVICE_MISSING), (row, index) -> new UnboundBenefit(
+                row.getObject(1, UUID.class), row.getString(2)), cruiseId);
+    }
 
     public List<MissingBenefit> missing(UUID cruiseId, boolean requiredOnly) {
         return jdbc.query("""
