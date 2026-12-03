@@ -48,3 +48,9 @@ sequenceDiagram
 ## Kiểm tra tour khi áp dụng phiên bản mẫu
 
 Service so quyền lợi tour trong phiên bản mẫu với các lần phục vụ trên đúng chuyến bằng ID nguồn. Khi thiếu, trả 422 kèm tên gói và danh sách tour. Giao dịch dừng trước khi lưu cấu hình gói. Khi đủ, tiếp tục kiểm tra và lưu theo luồng hiện hành. [Sơ đồ gắn gói và bổ sung chương trình](../ASM-PACKAGE-PROGRAM-FLOWS.md#gắn-hoặc-nâng-phiên-bản-gói)
+
+## Chuẩn bị và bàn giao ASM
+
+Điều kiện chuẩn bị ASM và kiểm tra mẫu trùng theo chuyến được thực thi trong cùng giao dịch.
+
+[Sơ đồ chi tiết](../ASM-PREPARATION-EDITS.md).

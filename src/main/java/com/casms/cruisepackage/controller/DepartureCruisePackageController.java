@@ -4,6 +4,7 @@ import com.casms.common.response.ApiResponse;
 import com.casms.cruisepackage.dto.CruisePackageContracts.*;
 import com.casms.cruisepackage.service.CruisePackageService;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.PositiveOrZero;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
@@ -32,6 +33,13 @@ public class DepartureCruisePackageController {
     }
     @PostMapping @PreAuthorize("hasRole('ACTIVITY_SERVICE_MANAGER') and hasAuthority('TOUR_PACKAGE_MANAGE')")
     public ApiResponse<OfferView> create(@PathVariable UUID cruiseId,@RequestBody @Valid OfferInput input) { return ApiResponse.success(service.createOffer(cruiseId,input)); }
+    @DeleteMapping("/{offerId}")
+    @PreAuthorize("hasRole('ACTIVITY_SERVICE_MANAGER') and hasAuthority('TOUR_PACKAGE_MANAGE')")
+    public ApiResponse<Void> remove(@PathVariable UUID cruiseId, @PathVariable UUID offerId,
+            @RequestParam @PositiveOrZero long expectedRevision) {
+        service.removeOffer(cruiseId, offerId, expectedRevision);
+        return ApiResponse.success(null);
+    }
     @PostMapping("/{offerId}/upgrade-version") @PreAuthorize("hasRole('ACTIVITY_SERVICE_MANAGER') and hasAuthority('TOUR_PACKAGE_MANAGE')")
     public ApiResponse<OfferView> upgrade(@PathVariable UUID cruiseId,@PathVariable UUID offerId,@RequestBody @Valid UpgradeOffer input) { return ApiResponse.success(service.upgradeOffer(cruiseId,offerId,input)); }
     @PatchMapping("/{offerId}/sales-window") @PreAuthorize("hasAnyRole('ACTIVITY_SERVICE_MANAGER','CRUISE_MANAGER') and hasAnyAuthority('TOUR_PACKAGE_MANAGE','CRUISE_UPDATE_DRAFT')")

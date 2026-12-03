@@ -5,6 +5,7 @@ import com.casms.cruisepackage.dto.CruisePackageContracts;
 import com.casms.cruisepackage.entity.CruisePackageAddonOffer;
 import com.casms.cruisepackage.service.CruisePackageAddonService;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.PositiveOrZero;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
@@ -24,6 +25,13 @@ public class CruisePackageAddonController {
     }
     @PostMapping @PreAuthorize("hasRole('ACTIVITY_SERVICE_MANAGER') and hasAuthority('TOUR_PACKAGE_MANAGE')")
     public ApiResponse<CruisePackageAddonOffer> create(@PathVariable UUID cruiseId,@RequestBody @Valid CruisePackageAddonService.Input input){return ApiResponse.success(service.create(cruiseId,input));}
+    @DeleteMapping("/{offerId}")
+    @PreAuthorize("hasRole('ACTIVITY_SERVICE_MANAGER') and hasAuthority('TOUR_PACKAGE_MANAGE')")
+    public ApiResponse<Void> remove(@PathVariable UUID cruiseId, @PathVariable UUID offerId,
+            @RequestParam @PositiveOrZero long expectedRevision) {
+        service.remove(cruiseId, offerId, expectedRevision);
+        return ApiResponse.success(null);
+    }
     @PostMapping("/{offerId}/publish") @PreAuthorize("hasRole('ACTIVITY_SERVICE_MANAGER') and hasAuthority('TOUR_PACKAGE_MANAGE')")
     public ApiResponse<CruisePackageAddonOffer> publish(@PathVariable UUID cruiseId,@PathVariable UUID offerId,@RequestBody @Valid CruisePackageContracts.Revision input){return ApiResponse.success(service.publish(cruiseId,offerId,input.expectedRevision()));}
 }

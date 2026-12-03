@@ -19,3 +19,9 @@ sequenceDiagram
     end
     C-->>ASM: Danh sách ứng viên
 ```
+
+## Chuẩn bị và bàn giao ASM
+
+canCreate phản ánh phạm vi chuẩn bị ASM. Nguồn dịch vụ dựa vào chương trình chuyến và đề nghị bố trí, không dùng bố trí cấp tàu làm bằng chứng chương trình chuyến.
+
+[Sơ đồ chi tiết](../ASM-PREPARATION-EDITS.md).

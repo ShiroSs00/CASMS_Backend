@@ -28,3 +28,9 @@ sequenceDiagram
 Chi tiết phục vụ bố trí: dịch vụ trên tàu của chuyến, khu vực phục vụ, máy POS phù hợp và độ phủ từng dịch vụ. Chương trình tại cảng không được dùng làm đầu vào gắn POS.
 
 [Xem luồng đầy đủ](../SHIP-STAFFING-HANDOFF.md).
+
+## Chuẩn bị và bàn giao ASM
+
+Thông tin bố trí nhân sự loại đề nghị đã rút khỏi dữ liệu boong đề nghị.
+
+[Sơ đồ và điều kiện](../ASM-PREPARATION-EDITS.md).

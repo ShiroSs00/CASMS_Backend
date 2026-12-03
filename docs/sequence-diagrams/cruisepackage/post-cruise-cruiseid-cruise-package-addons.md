@@ -23,3 +23,9 @@ sequenceDiagram
         S-->>C: Cấu hình mới
     end
 ```
+
+## Chuẩn bị và bàn giao ASM
+
+Khóa chuyến và kiểm tra phạm vi chuẩn bị ASM. Xác minh dịch vụ đã thuộc chương trình chuyến trước khi lưu cấu hình mua thêm.
+
+[Sơ đồ chi tiết](../ASM-PREPARATION-EDITS.md).

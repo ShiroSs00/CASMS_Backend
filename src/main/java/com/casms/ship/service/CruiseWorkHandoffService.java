@@ -319,6 +319,10 @@ public class CruiseWorkHandoffService {
                 """, Boolean.class, cruiseId));
     }
 
+    public boolean asmHandoffCompleted(UUID cruiseId) {
+        return "COMPLETED".equals(currentRevision(cruiseId, Group.ASM).status());
+    }
+
     private List<ItineraryProgramPolicy.Issue> asmIssues(UUID cruiseId) {
         var issues = new ArrayList<>(programPolicy.issues(cruiseId));
         if (packageCoverage != null) {

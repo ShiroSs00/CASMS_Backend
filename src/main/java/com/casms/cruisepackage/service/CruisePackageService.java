@@ -249,7 +249,8 @@ public class CruisePackageService {
             if (bOpen == null) bOpen = defaults.bookingOpensAt();
             if (bClose == null) bClose = defaults.bookingClosesAt();
         }
-        return new CruisePackageContext(cruiseId,shipId,status,shipId!=null&&planning&&editable&&maker,
+        return new CruisePackageContext(cruiseId,shipId,status,
+                shipId!=null&&planning&&editable&&maker&&handoffs.mayConfigurePrograms(cruiseId,currentPrincipal()),
                 planning&&editable&&maker,planning&&!unified&&hasActor(Role.OPERATIONS_MANAGER,"CRUISE_PRICING_APPROVE"),
                 unified, dep, ret, bOpen, bClose, saleCurrency(cruiseId));
     }
@@ -395,8 +396,9 @@ public class CruisePackageService {
 
     @Transactional
     public OfferView createOffer(UUID cruiseId, OfferInput input) {
-        UUID actor=maker(); lockEditableCruise(cruiseId);
+        UUID actor=maker(); lockPreparationCruise(cruiseId);
         var version=offerVersion(input); UUID shipId=currentShip(cruiseId);
+        requireUniqueTemplate(cruiseId, version.getTemplateId(), null);
         requireShoreTours(cruiseId, version);
         var offer=new DepartureCruisePackage(); offer.setId(UUID.randomUUID()); offer.setCruiseId(cruiseId);
         offer.setShipId(shipId); offer.setCreatedAt(Instant.now()); offer.setCreatedBy(actor);
@@ -411,7 +413,7 @@ public class CruisePackageService {
 
     @Transactional
     public OfferView upgradeOffer(UUID cruiseId, UUID offerId, UpgradeOffer input) {
-        maker(); lockEditableCruise(cruiseId);
+        maker(); lockPreparationCruise(cruiseId);
         var offer=offer(cruiseId,offerId,true); revision(offer.getRevision(),input.expectedRevision());
         // A different product version is an explicit action. Old price approvals remain history only.
         if(offer.getTemplateVersionId().equals(input.offer().templateVersionId()))
@@ -419,6 +421,7 @@ public class CruisePackageService {
         var version=offerVersion(input.offer());
         var old=require(CruisePackageTemplateVersion.class,offer.getTemplateVersionId(),false);
         if(!old.getTemplateId().equals(version.getTemplateId())) fail("FARE_TEMPLATE_MISMATCH","Chỉ nâng phiên bản trong cùng mẫu gói vé.");
+        requireUniqueTemplate(cruiseId, version.getTemplateId(), offerId);
         requireShoreTours(cruiseId, version);
         offer.setShipId(currentShip(cruiseId)); applyOffer(offer,input.offer(),version);
         offer.setStatus("DRAFT"); offer.setPublishedAt(null); offer.setPublishedBy(null);
@@ -426,6 +429,38 @@ public class CruisePackageService {
         offer.setCommercialRevision(offer.getCommercialRevision()+1);
         bindExistingProgram(cruiseId, offer);
         repository.flush(); return offerView(offer);
+    }
+
+    @Transactional
+    public void removeOffer(UUID cruiseId, UUID offerId, long expectedRevision) {
+        maker();
+        lockPreparationCruise(cruiseId);
+        var offer = offer(cruiseId, offerId, true);
+        revision(offer.getRevision(), expectedRevision);
+        if (Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS(SELECT 1 FROM "BookingFareSnapshot" WHERE offer_id=?
+                    UNION ALL SELECT 1 FROM "BookingPassenger" WHERE fare_offer_id=?
+                    UNION ALL SELECT 1 FROM "CruisePlanPackageSelectionItem" WHERE offer_id=?)
+                """, Boolean.class, offerId, offerId, offerId))) {
+            throw new BusinessException(HttpStatus.CONFLICT, "FARE_OFFER_IN_USE",
+                    "Gói đang có dữ liệu đặt chỗ hoặc đang được chọn trong hồ sơ chuyến. Không thể gỡ gói.");
+        }
+        offer.setStatus("RETIRED");
+        offer.setSaleEnabled(false);
+        offer.setSaleRequested(false);
+        repository.flush();
+    }
+
+    private void requireUniqueTemplate(UUID cruiseId, UUID templateId, UUID excludedOfferId) {
+        if (Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS(SELECT 1 FROM "DepartureFarePackage" o
+                    JOIN "FarePackageTemplateVersion" v USING(template_version_id)
+                    WHERE o.cruise_id=? AND v.template_id=? AND o.status<>'RETIRED'
+                      AND o.offer_id IS DISTINCT FROM CAST(? AS uuid))
+                """, Boolean.class, cruiseId, templateId, excludedOfferId))) {
+            throw new BusinessException(HttpStatus.CONFLICT, "FARE_TEMPLATE_ALREADY_APPLIED",
+                    "Mẫu gói này đã được áp dụng cho chuyến. Hãy chỉnh sửa gói đang có.");
+        }
     }
 
     private void requireShoreTours(UUID cruiseId, CruisePackageTemplateVersion version) {
@@ -469,7 +504,8 @@ public class CruisePackageService {
 
     @Transactional
     public OfferView updateSalesWindow(UUID cruiseId, UUID offerId, UpdateSalesWindow input) {
-        lockEditableCruise(cruiseId);
+        if (hasActor(Role.ACTIVITY_SERVICE_MANAGER, "TOUR_PACKAGE_MANAGE")) lockPreparationCruise(cruiseId);
+        else lockEditableCruise(cruiseId);
         var offer = offer(cruiseId, offerId, true);
         revision(offer.getRevision(), input.expectedRevision());
         if (offer.isSaleEnabled()) {
@@ -500,7 +536,7 @@ public class CruisePackageService {
 
     @Transactional
     public OfferView bindBenefit(UUID cruiseId, UUID offerId, BindBenefit input) {
-        maker(); lockEditableCruise(cruiseId); var offer=offer(cruiseId,offerId,true);
+        maker(); lockPreparationCruise(cruiseId); var offer=offer(cruiseId,offerId,true);
         revision(offer.getRevision(),input.expectedOfferRevision());
         bindBenefitOccurrence(cruiseId, offer, input.benefitId(), input.occurrenceId(), false);
         repository.flush(); return offerView(offer);
@@ -546,7 +582,7 @@ public class CruisePackageService {
     @Transactional
     public AutoBindResult autoBindBenefits(UUID cruiseId, UUID offerId, AutoBindRequest input) {
         maker();
-        lockEditableCruise(cruiseId);
+        lockPreparationCruise(cruiseId);
         var offer = offer(cruiseId, offerId, true);
         revision(offer.getRevision(), input.expectedOfferRevision());
         if (!"DRAFT".equals(offer.getStatus())) {
@@ -774,7 +810,7 @@ public class CruisePackageService {
 
     public boolean validPlanChoice(UUID cruiseId, UUID offerId, UUID priceId) {
         var offer = repository.find(DepartureCruisePackage.class, offerId, false);
-        if (offer == null || !cruiseId.equals(offer.getCruiseId())) return false;
+        if (offer == null || !cruiseId.equals(offer.getCruiseId()) || "RETIRED".equals(offer.getStatus())) return false;
         var price = planPrice(offer);
         return price != null && priceId.equals(price.getId()) && planEligibility(offer, price).eligible();
     }
@@ -1034,7 +1070,17 @@ public class CruisePackageService {
     private DepartureCruisePackage offer(UUID cruiseId,UUID id,boolean lock) {
         var offer=require(DepartureCruisePackage.class,id,lock);
         if(!offer.getCruiseId().equals(cruiseId)) fail("FARE_OFFER_CRUISE_MISMATCH","Gói vé không thuộc chuyến khởi hành.");
+        if ("RETIRED".equals(offer.getStatus())) {
+            throw new BusinessException(HttpStatus.NOT_FOUND, "FARE_OFFER_RETIRED", "Gói đã được gỡ khỏi chuyến.");
+        }
         return offer;
+    }
+    private void lockPreparationCruise(UUID cruiseId) {
+        lockEditableCruise(cruiseId);
+        if (!handoffs.mayConfigurePrograms(cruiseId, currentPrincipal())) {
+            throw new BusinessException(HttpStatus.CONFLICT, "ASM_PREPARATION_CLOSED",
+                    "Chuyến đã qua bước chuẩn bị chương trình hoặc chưa được giao cho bạn.");
+        }
     }
     private void lockEditableCruise(UUID cruiseId) { lockPricingCruise(cruiseId); }
     private void lockPricingCruise(UUID cruiseId) {

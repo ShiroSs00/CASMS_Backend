@@ -26,3 +26,9 @@ sequenceDiagram
 ```
 
 Bước kiểm tra và lưu liên kết dùng chung với [luồng bổ sung chương trình theo gói](../ASM-PACKAGE-PROGRAM-FLOWS.md).
+
+## Chuẩn bị và bàn giao ASM
+
+Kiểm tra điều kiện chuẩn bị ASM dưới khóa chuyến trước khi sửa liên kết.
+
+[Sơ đồ chi tiết](../ASM-PREPARATION-EDITS.md).

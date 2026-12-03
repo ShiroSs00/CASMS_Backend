@@ -137,12 +137,19 @@ public class PackageCoverageService {
                 UNION
                 SELECT service_id FROM "CruiseAvailablePackageService" WHERE cruise_id = ?
                 UNION
+                SELECT r.service_id
+                FROM "CruiseServiceLocationRequest" r
+                JOIN "Cruise" c USING (cruise_id)
+                JOIN "Deck" d ON d.deck_id=r.deck_id AND d.ship_id=c.ship_id
+                JOIN "Service" s USING (service_id)
+                WHERE r.cruise_id = ? AND r.status='PENDING' AND s.status='ACTIVE' AND NOT s.requires_schedule
+                UNION
                 SELECT DISTINCT w.service_id
                 FROM "ServiceSchedule" w
                 LEFT JOIN "CruiseStop" stop USING (cruise_stop_id)
                 LEFT JOIN "Itinerary" it USING (itinerary_id)
                 WHERE (w.cruise_id = ? OR it.cruise_id = ?) AND w.status <> 'CANCELLED'
-                """, UUID.class, cruiseId, cruiseId, cruiseId, cruiseId));
+                """, UUID.class, cruiseId, cruiseId, cruiseId, cruiseId, cruiseId));
 
         List<CoverageItem> requiredItems = new ArrayList<>();
         List<CoverageItem> optionalItems = new ArrayList<>();

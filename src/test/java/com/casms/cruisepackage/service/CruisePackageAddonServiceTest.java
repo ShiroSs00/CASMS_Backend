@@ -7,6 +7,7 @@ import com.casms.cruisepackage.repository.CruisePackageRepository;
 import com.casms.identity.enums.Role;
 import com.casms.security.principal.CasmsPrincipal;
 import com.casms.ship.service.CruiseMainflowService;
+import com.casms.ship.service.CruiseWorkHandoffService;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.TypedQuery;
 import java.math.BigDecimal;
@@ -34,6 +35,7 @@ class CruisePackageAddonServiceTest {
     @Mock TypedQuery<UUID> existing;
     @Mock JdbcTemplate jdbc;
     @Mock CruiseMainflowService plans;
+    @Mock CruiseWorkHandoffService handoffs;
     @Mock CasmsPrincipal actor;
     @InjectMocks CruisePackageAddonService service;
 
@@ -44,7 +46,7 @@ class CruisePackageAddonServiceTest {
     @BeforeEach void authenticate() {
         when(actor.hasRole(Role.ACTIVITY_SERVICE_MANAGER)).thenReturn(true);
         when(actor.hasAuthority("TOUR_PACKAGE_MANAGE")).thenReturn(true);
-        when(actor.getUserId()).thenReturn(UUID.randomUUID());
+        lenient().when(actor.getUserId()).thenReturn(UUID.randomUUID());
         SecurityContextHolder.getContext().setAuthentication(
                 new UsernamePasswordAuthenticationToken(actor, null, List.of()));
     }
@@ -54,6 +56,7 @@ class CruisePackageAddonServiceTest {
     }
 
     @Test void rejectsDuplicateDraftOrPublishedOfferBeforeInsert() {
+        when(handoffs.mayConfigurePrograms(cruise, actor)).thenReturn(true);
         when(jdbc.queryForObject(contains("SELECT ship_id"), eq(UUID.class), eq(cruise))).thenReturn(ship);
         mockExisting("onboardActivityId=:resourceId");
         var input = new CruisePackageAddonService.Input(ResourceType.ACTIVITY, activity,
@@ -65,6 +68,27 @@ class CruisePackageAddonServiceTest {
         order.verify(plans).lockOperational(cruise);
         order.verify(em).createQuery(contains("onboardActivityId=:resourceId"), eq(UUID.class));
         verifyNoInteractions(repository);
+    }
+
+    @Test void removesPublishedAddonWhilePreparationIsOpen() {
+        UUID id = UUID.randomUUID();
+        var offer = new CruisePackageAddonOffer();
+        offer.setCruiseId(cruise);
+        offer.setPublishedAt(java.time.Instant.now());
+        when(handoffs.mayConfigurePrograms(cruise, actor)).thenReturn(true);
+        when(repository.find(CruisePackageAddonOffer.class, id, true)).thenReturn(offer);
+
+        service.remove(cruise, id, 0L);
+
+        verify(em).remove(offer);
+        verify(repository).flush();
+    }
+
+    @Test void rejectsRemovalAfterPreparationClosed() {
+        var error = assertThrows(BusinessException.class,
+                () -> service.remove(cruise, UUID.randomUUID(), 0L));
+        assertEquals("ASM_PREPARATION_CLOSED", error.getCode());
+        verifyNoInteractions(repository, em);
     }
 
     @Test void rejectsPublishingLegacyDuplicateDraft() {

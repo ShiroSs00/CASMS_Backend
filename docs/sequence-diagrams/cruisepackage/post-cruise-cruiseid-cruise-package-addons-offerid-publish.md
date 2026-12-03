@@ -21,3 +21,9 @@ sequenceDiagram
         S-->>C: Cấu hình đã phát hành
     end
 ```
+
+## Chuẩn bị và bàn giao ASM
+
+Điều kiện phát hành vẫn xác minh bố trí thực tế và điều kiện bán.
+
+[Sơ đồ chi tiết](../ASM-PREPARATION-EDITS.md).
