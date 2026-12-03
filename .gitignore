@@ -170,3 +170,6 @@ Thumbs.db
 !/docs/sequence-diagrams/ship/get-cruise-plans-cruiseid-program-options.md
 !/docs/sequence-diagrams/ship/get-cruise-plans-cruiseid-serving-windows.md
 !/docs/sequence-diagrams/ship/get-cruise-plans-cruiseid-operational-windows.md
+!/docs/sequence-diagrams/cruisepackage/post-cruise-cruiseid-cruise-package-addons-offerid-publish.md
+!/docs/sequence-diagrams/cruisepackage/post-cruise-cruiseid-cruise-package-addons.md
+!/docs/sequence-diagrams/cruisepackage/get-cruise-cruiseid-cruise-package-addons-configuration.md

@@ -57,6 +57,7 @@ public class CruisePackageAddonService {
                 var type = CruisePackageContracts.ResourceType.valueOf((String) source.get("kind"));
                 UUID id = (UUID) source.get("id");
                 try {
+                    requireUniqueResource(cruiseId, shipId, type, id, null, false);
                     var resource = resource(type, id, cruiseId, shipId);
                     candidates.add(new Candidate(type, id, (String) resource.get("name"),
                             (String) resource.get("unit_code"), instant(resource.get("cutoff_limit")), true, null, allowedStages(resource)));
@@ -83,6 +84,7 @@ public class CruisePackageAddonService {
         plans.lockOperational(cruiseId);
         UUID shipId=jdbc.queryForObject("SELECT ship_id FROM \"Cruise\" WHERE cruise_id=? AND status IN ('DRAFT','PUBLISHED')",UUID.class,cruiseId);
         if(shipId==null)throw error("CRUISE_SHIP_REQUIRED","Cần phân công tàu trước khi cấu hình Add-on.");
+        requireUniqueResource(cruiseId, shipId, input.resourceType(), input.resourceId(), null, false);
         var resource=resource(input.resourceType(),input.resourceId(),cruiseId,shipId);
         validateWindows(cruiseId,input.windows(),resource);
         var offer=new CruisePackageAddonOffer();offer.setId(UUID.randomUUID());offer.setCruiseId(cruiseId);offer.setShipId(shipId);
@@ -97,16 +99,39 @@ public class CruisePackageAddonService {
         UUID actor=maker();plans.lockOperational(cruiseId);var offer=repository.find(CruisePackageAddonOffer.class,id,true);
         if(offer==null||!offer.getCruiseId().equals(cruiseId))throw error("ADDON_OFFER_NOT_FOUND","Không tìm thấy Add-on của chuyến.");
         if(expected==null||expected!=offer.getRevision())throw error("STALE_REVISION","Revision Add-on đã thay đổi.");
-        if (offer.getPublishedAt()==null&&!"VND".equals(offer.getCurrencyCode())) throw error("ADDON_CURRENCY_INVALID", "Cấu hình USD cũ không thể phát hành mới. Tạo cấu hình VND với giá đã được xác nhận; không tự quy đổi.");
+        if (offer.getPublishedAt()==null&&!"VND".equals(offer.getCurrencyCode())) throw error("ADDON_CURRENCY_INVALID", "Cấu hình USD cũ không thể phát hành mới. Cần rà soát giá VND đã được xác nhận; không tự quy đổi.");
         UUID ship=jdbc.queryForObject("SELECT ship_id FROM \"Cruise\" WHERE cruise_id=?",UUID.class,cruiseId);
         if(!offer.getShipId().equals(ship))throw error("SHIP_CHANGED","Tàu đã đổi; không tự chuyển Add-on.");
         var type=offer.getServiceId()!=null?CruisePackageContracts.ResourceType.SERVICE:offer.getOnboardActivityId()!=null?CruisePackageContracts.ResourceType.ACTIVITY:CruisePackageContracts.ResourceType.EXCURSION;
         UUID resourceId=offer.getServiceId()!=null?offer.getServiceId():offer.getOnboardActivityId()!=null?offer.getOnboardActivityId():offer.getShoreExcursionId();
+        if (offer.getPublishedAt() == null) {
+            requireUniqueResource(cruiseId, ship, type, resourceId, id, true);
+        }
         var resource=resource(type,resourceId,cruiseId,ship);
         if(type==CruisePackageContracts.ResourceType.SERVICE&&!Objects.equals(offer.getServiceUnitCode(),resource.get("unit_code")))throw error("BENEFIT_USAGE_UNIT_UNSUPPORTED","Đơn vị dịch vụ đã thay đổi; không tự quy đổi.");
         validateWindows(cruiseId,offer.getSalesWindows().stream().map(w->new Window(Stage.valueOf(w.get("stage")),Instant.parse(w.get("startsAt")),Instant.parse(w.get("endsAt")),Instant.parse(w.get("operationalCutoff")))).toList(),resource);
         if(offer.getPublishedAt()!=null)return offer;
         offer.setPublishedBy(actor);offer.setPublishedAt(Instant.now());repository.flush();return offer;
+    }
+    private void requireUniqueResource(UUID cruiseId, UUID shipId, CruisePackageContracts.ResourceType type,
+            UUID resourceId, UUID currentOffer, boolean publishedOnly) {
+        String resourceField = switch (type) {
+            case ACTIVITY -> "onboardActivityId";
+            case EXCURSION -> "shoreExcursionId";
+            case SERVICE -> "serviceId";
+        };
+        var existing = em.createQuery("""
+                select id from CruisePackageAddonOffer
+                where cruiseId=:cruiseId and shipId=:shipId and %s=:resourceId
+                """.formatted(resourceField)
+                + (publishedOnly ? " and publishedAt is not null and id<>:currentOffer" : ""), UUID.class)
+                .setParameter("cruiseId", cruiseId).setParameter("shipId", shipId)
+                .setParameter("resourceId", resourceId);
+        if (publishedOnly) existing.setParameter("currentOffer", currentOffer);
+        if (!existing.setMaxResults(1).getResultList().isEmpty()) {
+            throw error("ADDON_RESOURCE_ALREADY_CONFIGURED",
+                    "Dịch vụ, hoạt động hoặc tour này đã có cấu hình mua thêm trên chuyến.");
+        }
     }
     private Map<String,Object> resource(CruisePackageContracts.ResourceType type,UUID id,UUID cruiseId,UUID shipId){
         String sql=switch(type){
