@@ -36,3 +36,5 @@ SHIP_CHECKED kiểm tra POS theo khu vực và liên kết cho các dịch vụ 
 V2 ASM hoàn thành bàn giao qua cruise-work; Ship CHECKED chuyển SENT_TO_HR; HR_SUBMITTED chuyển thẳng CRM. V2 các thao tác PLANNER_CONFIRMED, SHIP_CONFIRMED, RETURNED, OPS_APPROVED và OPS_RETURN_CRM qua endpoint này trả STAFFING_REVIEW_IN_CRUISE_PLAN. CRM dùng nộp hồ sơ chuyến và OPS dùng xét duyệt hồ sơ chuyến. Luồng LEGACY vẫn sử dụng kiểm tra hiện có.
 
 [Sơ đồ bàn giao](../SHIP-STAFFING-HANDOFF.md).
+
+Phần thay đổi đã rà soát về quyền theo tàu, thông báo và bước HR được mô tả trong [luồng staffing](../SHIP-STAFFING-HANDOFF.md#phạm-vi-quản-lý-tàu-và-chuyển-giao-v2).

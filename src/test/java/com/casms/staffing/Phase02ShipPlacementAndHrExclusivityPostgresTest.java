@@ -219,12 +219,14 @@ class Phase02ShipPlacementAndHrExclusivityPostgresTest {
                         .param("expectedRevision", String.valueOf(rev0 + 1))
                         .header(HttpHeaders.AUTHORIZATION, bearer(asm)))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.requests[0].status").value("WITHDRAWN"))
-                .andExpect(jsonPath("$.data.requests[0].revision").value(rev0 + 2));
+                .andExpect(jsonPath("$.data.requests[0]").doesNotExist());
 
         assertEquals("WITHDRAWN", jdbc.queryForObject(
                 "SELECT status FROM \"CruiseServiceLocationRequest\" WHERE cruise_id=? AND service_id=?",
                 String.class, cruise.getCruiseId(), svc.getServiceId()));
+        assertEquals(rev0 + 2, jdbc.queryForObject("""
+                SELECT revision FROM "CruiseServiceLocationRequest" WHERE cruise_id=? AND service_id=?
+                """, Long.class, cruise.getCruiseId(), svc.getServiceId()));
     }
 
     @Test

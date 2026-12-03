@@ -67,7 +67,14 @@ public class CruiseServiceLocationService {
     public record RowError(UUID serviceId, String code, String message) {}
     public record BatchResult(View view, List<RowError> rowErrors) {}
     public record InboxItem(UUID cruiseId, String name, String code, long pending,
-                            UUID shipId, String shipName, Instant departureAt, Instant returnAt) {
+                            UUID shipId, String shipName, Instant departureAt, Instant returnAt,
+                            boolean canAssign, String assignmentBlocker, UUID assignmentRequestId, UUID recipientId) {
+        public InboxItem(UUID cruiseId, String name, String code, long pending,
+                         UUID shipId, String shipName, Instant departureAt, Instant returnAt) {
+            this(cruiseId, name, code, pending, shipId, shipName, departureAt, returnAt,
+                    false, null, null, null);
+        }
+
         public InboxItem(UUID cruiseId, String name, String code, long pending) {
             this(cruiseId, name, code, pending, null, null, null, null);
         }
@@ -98,26 +105,33 @@ public class CruiseServiceLocationService {
     public List<InboxItem> inbox(UUID actorId) {
         return jdbc.query("""
                 SELECT c.cruise_id,c.cruise_name,c.cruise_code,count(*),
-                       c.ship_id,s.ship_name,c.departure_datetime,c.return_datetime
+                       c.ship_id,s.ship_name,c.departure_datetime,c.return_datetime,
+                       coalesce(staffing.status='PENDING_SHIP_REVIEW',false),
+                       CASE WHEN staffing.request_id IS NULL THEN 'STAFFING_REQUEST_REQUIRED'
+                            WHEN staffing.status='PENDING_ASM' THEN 'ASM_COMPLETION_REQUIRED'
+                            WHEN staffing.status<>'PENDING_SHIP_REVIEW' THEN 'STAFFING_STAGE_LOCKED'
+                       END, staffing.request_id
                 FROM "CruiseServiceLocationRequest" r
                 JOIN "Cruise" c USING(cruise_id)
                 JOIN "Ship" s USING(ship_id)
                 LEFT JOIN "Deck" d ON d.deck_id=r.deck_id
+                LEFT JOIN LATERAL (
+                    SELECT request_id,status FROM "StaffingRequest"
+                    WHERE cruise_id=c.cruise_id AND status NOT IN ('CANCELLED','RETURNED')
+                    ORDER BY requested_at DESC, request_id DESC LIMIT 1
+                ) staffing ON true
                 WHERE r.status='PENDING' AND c.status='DRAFT'
                   AND (r.deck_id IS NULL OR d.ship_id=c.ship_id)
-                  AND EXISTS (
-                    SELECT 1 FROM "CruiseStaff" a WHERE a.cruise_id=c.cruise_id AND a.user_id=?
-                    AND a.role_in_cruise='SHIP_MANAGER' AND a.status='ACTIVE')
-                  AND EXISTS (SELECT 1 FROM "CruiseWorkHandoff" w WHERE w.cruise_id=c.cruise_id
-                    AND w.work_group='ASM' AND w.status='COMPLETED')
+                  AND %s
                 GROUP BY c.cruise_id,c.cruise_name,c.cruise_code,c.ship_id,s.ship_name,
-                         c.departure_datetime,c.return_datetime
+                         c.departure_datetime,c.return_datetime,staffing.status,staffing.request_id
                 ORDER BY c.departure_datetime,c.cruise_id
-                """, (rs, i) -> new InboxItem(rs.getObject(1, UUID.class), rs.getString(2),
+                """.formatted(ShipManagementScope.exists("c.ship_id", "manager.user_id=?")), (rs, i) -> new InboxItem(rs.getObject(1, UUID.class), rs.getString(2),
                         rs.getString(3), rs.getLong(4),
                         rs.getObject(5, UUID.class), rs.getString(6),
                         rs.getTimestamp(7) == null ? null : rs.getTimestamp(7).toInstant(),
-                        rs.getTimestamp(8) == null ? null : rs.getTimestamp(8).toInstant()), actorId);
+                        rs.getTimestamp(8) == null ? null : rs.getTimestamp(8).toInstant(),
+                        rs.getBoolean(9), rs.getString(10), rs.getObject(11, UUID.class), actorId), actorId);
     }
 
     private boolean asm(CasmsPrincipal actor) {
@@ -127,9 +141,9 @@ public class CruiseServiceLocationService {
     private boolean shipManager(UUID cruiseId, CasmsPrincipal actor) {
         return actor.hasRole(Role.SHIP_MANAGER) && actor.hasAuthority("CRUISE_PREPARATION_READ")
                 && Boolean.TRUE.equals(jdbc.queryForObject("""
-                SELECT EXISTS (SELECT 1 FROM "CruiseStaff" WHERE cruise_id=? AND user_id=?
-                      AND role_in_cruise='SHIP_MANAGER' AND status='ACTIVE')
-                """, Boolean.class, cruiseId, actor.getUserId()));
+                SELECT EXISTS (SELECT 1 FROM "Cruise" c WHERE c.cruise_id=? AND %s)
+                """.formatted(ShipManagementScope.exists("c.ship_id", "manager.user_id=?")),
+                Boolean.class, cruiseId, actor.getUserId()));
     }
 
     @Transactional(readOnly = true)
@@ -200,9 +214,8 @@ public class CruiseServiceLocationService {
                 cruise.getShip().getShipId()) : List.<Option>of();
         var budget = cruise.getOperatingBudgetVnd();
         boolean shipAssigned = reviewer || proposer && Boolean.TRUE.equals(jdbc.queryForObject("""
-                SELECT EXISTS (SELECT 1 FROM "CruiseStaff" WHERE cruise_id=?
-                      AND role_in_cruise='SHIP_MANAGER' AND status='ACTIVE')
-                """, Boolean.class, id));
+                SELECT EXISTS (SELECT 1 FROM "Cruise" c WHERE c.cruise_id=? AND %s)
+                """.formatted(ShipManagementScope.exists("c.ship_id", "true")), Boolean.class, id));
         String deckBlocker = shipId == null ? "SHIP_REQUIRED" : decks.isEmpty() ? "SHIP_DECK_REQUIRED" : null;
         UUID assignmentRequestId = openStaffing == null ? null : openStaffing.requestId();
         boolean canAssign;

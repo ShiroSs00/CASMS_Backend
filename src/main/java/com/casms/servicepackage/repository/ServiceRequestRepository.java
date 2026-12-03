@@ -70,6 +70,21 @@ public interface ServiceRequestRepository extends JpaRepository<ServiceRequest, 
                           @Param("hash") String hash, @Param("resultId") UUID resultId);
 
 
+    @Modifying
+    @Query(value = """
+            INSERT INTO "IdempotencyRecord"(actor_id,operation,idempotency_key,request_hash,resulting_id)
+            VALUES (:actor,'RESCHEDULE_SERVICE_REQUEST',:key,:hash,:resultId)
+            ON CONFLICT (actor_id,operation,idempotency_key) DO NOTHING
+            """, nativeQuery = true)
+    int claimRescheduleKey(@Param("actor") UUID actor, @Param("key") String key,
+                           @Param("hash") String hash, @Param("resultId") UUID resultId);
+
+    @Query(value = """
+            SELECT request_hash FROM "IdempotencyRecord"
+            WHERE actor_id=:actor AND operation='RESCHEDULE_SERVICE_REQUEST' AND idempotency_key=:key
+            """, nativeQuery = true)
+    Optional<String> findRescheduleHash(@Param("actor") UUID actor, @Param("key") String key);
+
     @Query(
             "select coalesce(sum(r.quantity),0) from ServiceRequest r where"
                 + " r.serviceSchedule.serviceScheduleId=:id and r.status in :statuses")

@@ -34,3 +34,5 @@ Chi tiết phục vụ bố trí: dịch vụ trên tàu của chuyến, khu v�
 Thông tin bố trí nhân sự loại đề nghị đã rút khỏi dữ liệu boong đề nghị.
 
 [Sơ đồ và điều kiện](../ASM-PREPARATION-EDITS.md).
+
+Phần thay đổi đã rà soát về quyền theo tàu, thông báo và bước HR được mô tả trong [luồng staffing](../SHIP-STAFFING-HANDOFF.md#phạm-vi-quản-lý-tàu-và-chuyển-giao-v2).

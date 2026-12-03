@@ -482,140 +482,17 @@ public class CruisePackageService {
         repository.increment(offer); repository.flush(); return offerView(offer);
     }
 
-    @Transactional
     public OfferView bindBenefit(UUID cruiseId, UUID offerId, BindBenefit input) {
-        maker(); lockPreparationCruise(cruiseId); var offer=offer(cruiseId,offerId,true);
-        revision(offer.getRevision(),input.expectedOfferRevision());
-        bindBenefitOccurrence(cruiseId, offer, input.benefitId(), input.occurrenceId(), false);
-        repository.flush(); return offerView(offer);
+        throw benefitBindingRemoved();
     }
 
-    @Transactional
     public AutoBindResult autoBindBenefits(UUID cruiseId, UUID offerId, AutoBindRequest input) {
-        maker();
-        lockPreparationCruise(cruiseId);
-        var offer = offer(cruiseId, offerId, true);
-        revision(offer.getRevision(), input.expectedOfferRevision());
-        if (!"DRAFT".equals(offer.getStatus())) {
-            fail("FARE_OFFER_IMMUTABLE", "Không sửa quyền lợi của gói vé đã phát hành; tạo cấu hình phiên bản mới.");
-        }
-        var benefits = repository.benefits(offer.getTemplateVersionId());
-        var activeBenefitIds = benefits.stream().map(CruisePackageBenefit::getId).collect(Collectors.toSet());
-        var existingBindings = repository.bindings(offerId);
-
-        Set<UUID> boundBenefits = new HashSet<>();
-        Set<UUID> usedOccurrences = new HashSet<>();
-        for (var b : existingBindings) {
-            if (!activeBenefitIds.contains(b.getBenefitId())) continue;
-            boundBenefits.add(b.getBenefitId());
-            if (b.getOnboardActivityId() != null) usedOccurrences.add(b.getOnboardActivityId());
-            if (b.getShoreExcursionId() != null) usedOccurrences.add(b.getShoreExcursionId());
-            if (b.getServiceId() != null) usedOccurrences.add(b.getServiceId());
-        }
-
-        List<UUID> boundBenefitIds = new ArrayList<>();
-        List<UUID> missingBenefitIds = new ArrayList<>();
-        List<AmbiguousBinding> ambiguousBindings = new ArrayList<>();
-
-        for (var benefit : benefits) {
-            if ("NOT_INCLUDED".equals(benefit.getInclusion())) continue;
-            if (boundBenefits.contains(benefit.getId())) continue;
-
-            ResourceType type = resourceType(benefit);
-            List<UUID> candidates = matchingOccurrencesForAutoBind(cruiseId, benefit, type).stream()
-                    .filter(occId -> !usedOccurrences.contains(occId))
-                    .toList();
-
-            if (candidates.isEmpty()) {
-                missingBenefitIds.add(benefit.getId());
-            } else if (candidates.size() == 1) {
-                UUID occurrenceId = candidates.getFirst();
-                var binding = new DepartureCruisePackageBenefit();
-                binding.setId(UUID.randomUUID());
-                binding.setOfferId(offerId);
-                binding.setBenefitId(benefit.getId());
-                binding.setOnboardActivityId(type == ResourceType.ACTIVITY ? occurrenceId : null);
-                binding.setShoreExcursionId(type == ResourceType.EXCURSION ? occurrenceId : null);
-                binding.setServiceId(type == ResourceType.SERVICE ? occurrenceId : null);
-                repository.insert(binding);
-                usedOccurrences.add(occurrenceId);
-                boundBenefits.add(benefit.getId());
-                boundBenefitIds.add(benefit.getId());
-            } else {
-                ambiguousBindings.add(new AmbiguousBinding(
-                        benefit.getId(), type, "BINDING_SELECTION_REQUIRED", List.copyOf(candidates)));
-            }
-        }
-
-        if (!boundBenefitIds.isEmpty()) {
-            offer.setCommercialRevision(offer.getCommercialRevision() + 1);
-            repository.increment(offer);
-            repository.flush();
-        }
-        return new AutoBindResult(
-                offerView(offer),
-                List.copyOf(boundBenefitIds),
-                List.copyOf(missingBenefitIds),
-                List.copyOf(ambiguousBindings));
+        throw benefitBindingRemoved();
     }
 
-    private void bindBenefitOccurrence(UUID cruiseId, DepartureCruisePackage offer, UUID benefitId, UUID occurrenceId,
-            boolean stagedService) {
-        UUID offerId = offer.getId();
-        if(!"DRAFT".equals(offer.getStatus())) fail("FARE_OFFER_IMMUTABLE","Không sửa quyền lợi của gói vé đã phát hành; tạo cấu hình phiên bản mới.");
-        var benefit=require(CruisePackageBenefit.class,benefitId,false);
-        if(!benefit.getTemplateVersionId().equals(offer.getTemplateVersionId())) fail("FARE_BENEFIT_VERSION_MISMATCH","Quyền lợi không thuộc phiên bản mẫu của gói vé.");
-        ResourceType type=resourceType(benefit); reference(type,occurrenceId);
-        requireOccurrence(type,occurrenceId,cruiseId);
-        if (type == ResourceType.EXCURSION && !matchingShoreOccurrence(cruiseId, benefit.getShoreExcursionId(), occurrenceId)) {
-            fail("FARE_SHORE_TOUR_MISMATCH", "Lần phục vụ tour trên bờ phải thuộc đúng mẫu tour của quyền lợi và điểm dừng của chuyến.");
-        }
-        if(type==ResourceType.SERVICE&&!benefit.getServiceId().equals(occurrenceId))
-            fail("FARE_SERVICE_MISMATCH","Phải giữ đúng dịch vụ trong định nghĩa quyền lợi.");
-        if(type==ResourceType.SERVICE&&!stagedService&&!programPresence.serviceAttached(cruiseId,occurrenceId))
-            fail("SERVICE_NOT_AVAILABLE_ON_SHIP","Dịch vụ chưa khả dụng trên tàu hoặc còn chờ xác nhận bố trí.");
-        var activeBenefitIds=repository.benefits(offer.getTemplateVersionId()).stream().map(CruisePackageBenefit::getId).collect(Collectors.toSet());
-        if(repository.bindings(offerId).stream().anyMatch(b->activeBenefitIds.contains(b.getBenefitId())&&!b.getBenefitId().equals(benefit.getId())
-                &&(occurrenceId.equals(b.getOnboardActivityId())||occurrenceId.equals(b.getShoreExcursionId())||occurrenceId.equals(b.getServiceId()))))
-            fail("FARE_BINDING_RESOURCE_DUPLICATE","Lần phục vụ đã thuộc một quyền lợi khác của phiên bản này; không cấp quyền lợi trùng.");
-        boolean duplicate=repository.bindings(offerId).stream().anyMatch(b -> b.getBenefitId().equals(benefit.getId())
-                &&(occurrenceId.equals(b.getOnboardActivityId())||occurrenceId.equals(b.getShoreExcursionId())||occurrenceId.equals(b.getServiceId())));
-        if(duplicate) fail("FARE_BINDING_DUPLICATE","Lần phục vụ đã được liên kết với quyền lợi này.");
-        var binding=new DepartureCruisePackageBenefit(); binding.setId(UUID.randomUUID()); binding.setOfferId(offerId); binding.setBenefitId(benefit.getId());
-        binding.setOnboardActivityId(type==ResourceType.ACTIVITY?occurrenceId:null);
-        binding.setShoreExcursionId(type==ResourceType.EXCURSION?occurrenceId:null);
-        binding.setServiceId(type==ResourceType.SERVICE?occurrenceId:null);
-        repository.insert(binding);
-        offer.setCommercialRevision(offer.getCommercialRevision()+1);
-        repository.increment(offer);
-    }
-
-    private List<UUID> matchingOccurrencesForAutoBind(UUID cruiseId, CruisePackageBenefit benefit, ResourceType type) {
-        return switch (type) {
-            case SERVICE -> benefit.getServiceId() != null && programPresence.serviceAttached(cruiseId, benefit.getServiceId())
-                    ? List.of(benefit.getServiceId())
-                    : List.of();
-            case ACTIVITY -> jdbc.queryForList("""
-                    SELECT a.onboard_activity_id
-                    FROM "OnboardActivity" a
-                    WHERE a.cruise_id = ?
-                      AND a.status <> 'CANCELLED'
-                      AND (a.source_activity_id = ? OR a.onboard_activity_id = ?)
-                    ORDER BY a.onboard_activity_id
-                    """, UUID.class, cruiseId, benefit.getOnboardActivityId(), benefit.getOnboardActivityId());
-            case EXCURSION -> jdbc.queryForList("""
-                    SELECT e.shore_excursion_id
-                    FROM "ShoreExcursion" e
-                    JOIN "CruiseStop" s USING (cruise_stop_id)
-                    JOIN "Itinerary" i USING (itinerary_id)
-                    WHERE i.cruise_id = ?
-                      AND e.status <> 'CANCELLED'
-                      AND s.status NOT IN ('OMITTED','SUBSTITUTED')
-                      AND e.source_excursion_id = ?
-                    ORDER BY e.shore_excursion_id
-                    FOR SHARE OF e,s
-                    """, UUID.class, cruiseId, benefit.getShoreExcursionId());
-        };
+    private static BusinessException benefitBindingRemoved() {
+        return new BusinessException(HttpStatus.GONE, "BENEFIT_BINDING_REMOVED",
+                "Quyền lợi được đối chiếu theo phiên bản gói và chương trình chuyến.");
     }
 
     private record ResolvedOccurrence(UUID id, String name) {}
@@ -1133,29 +1010,10 @@ public class CruisePackageService {
         };
         if(operational) fail("FARE_SHARED_RESOURCE_REQUIRED","Mẫu dùng chung không được trỏ trực tiếp vào hoạt động/địa điểm của một chuyến hoặc tàu cụ thể.");
     }
-    private void requireOccurrence(ResourceType type,UUID id,UUID cruiseId) {
-        if(!sameCruise(type,id,cruiseId)) fail("FARE_BENEFIT_CRUISE_MISMATCH","Lần phục vụ phải thuộc đúng chuyến khởi hành; không liên kết theo tên.");
-    }
-
-    private boolean matchingShoreOccurrence(UUID cruiseId, UUID shoreDefinitionId, UUID occurrenceId) {
-        return Boolean.TRUE.equals(jdbc.queryForObject("""
-                SELECT EXISTS(SELECT 1 FROM "ShoreExcursion" e
-                    JOIN "CruiseStop" s USING (cruise_stop_id) JOIN "Itinerary" i USING (itinerary_id)
-                    WHERE i.cruise_id=? AND e.source_excursion_id=? AND e.shore_excursion_id=?
-                      AND e.status<>'CANCELLED' AND s.status NOT IN ('OMITTED','SUBSTITUTED'))
-                """, Boolean.class, cruiseId, shoreDefinitionId, occurrenceId));
-    }
     private boolean serviceAvailableOnCruise(UUID cruiseId, UUID serviceId) {
         return Boolean.TRUE.equals(jdbc.queryForObject("""
                 SELECT EXISTS(SELECT 1 FROM "CruiseAvailablePackageService" WHERE cruise_id=? AND service_id=?)
                 """, Boolean.class, cruiseId, serviceId));
-    }
-    private boolean sameCruise(ResourceType type,UUID id,UUID cruiseId) {
-        return switch(type) {
-            case ACTIVITY -> Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS(SELECT 1 FROM \"OnboardActivity\" WHERE onboard_activity_id=? AND cruise_id=?)",Boolean.class,id,cruiseId));
-            case EXCURSION -> Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS(SELECT 1 FROM \"ShoreExcursion\" e JOIN \"CruiseStop\" s USING(cruise_stop_id) JOIN \"Itinerary\" i USING(itinerary_id) WHERE e.shore_excursion_id=? AND i.cruise_id=?)",Boolean.class,id,cruiseId));
-            case SERVICE -> Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS(SELECT 1 FROM \"Service\" WHERE service_id=?)",Boolean.class,id));
-        };
     }
     private boolean configurationReady(ResourceType type, UUID occurrenceId, UUID cruiseId) {
         return switch (type) {

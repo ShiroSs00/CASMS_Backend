@@ -40,3 +40,5 @@ Khi nhánh xử lý gọi kiểm tra chuẩn bị vận hành, yêu cầu nhân 
 Voyage departure window validation compares the ship-local departure minute against the template bounds. See the [departure window flow](../TRIP-DEPARTURE-WINDOW.md).
 
 The departure port facts used here come from [source port inheritance](post-cruise.md#source-port-inheritance) for newly materialized cruises. When the source has no departure port, the facts are captured from the chosen departure port.
+
+Khung đã có lượt sinh được bảo vệ bởi service. Dời chuyến khi còn lượt sinh trả FIXED_SLOT_SOURCE_WINDOW_LOCKED. Xem [luồng lượt đặt cố định](../FIXED-SERVICE-RESERVATION-SLOTS.md).

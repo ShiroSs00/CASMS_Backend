@@ -40,6 +40,12 @@ public class ServiceSchedule {
     @JoinColumn(name = "cruise_stop_id")
     private CruiseStop cruiseStop;
 
+    @Column(name = "pool_allocated", nullable = false)
+    private boolean poolAllocated;
+
+    @Column(name = "operational_window_id")
+    private UUID operationalWindowId;
+
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "supplier_id")
     private Supplier supplier;

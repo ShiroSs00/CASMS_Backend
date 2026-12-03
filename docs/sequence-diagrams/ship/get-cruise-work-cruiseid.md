@@ -17,3 +17,5 @@ sequenceDiagram
 ```
 
 [Xem luồng bàn giao đầy đủ](../SHIP-STAFFING-HANDOFF.md).
+
+Scope Quản lý tàu của phần thay đổi này lấy từ quan hệ tàu và tài khoản còn hoạt động. Xem [luồng staffing](../SHIP-STAFFING-HANDOFF.md#phạm-vi-quản-lý-tàu-và-chuyển-giao-v2).

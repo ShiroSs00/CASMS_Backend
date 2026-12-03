@@ -88,14 +88,13 @@ public class CruisePlanOperationsAccess implements WebMvcConfigurer, HandlerInte
             SELECT c.cruise_id FROM "Cruise" c LEFT JOIN "Trip" t ON t.trip_id=c.source_trip_id
             WHERE (? AND coalesce(c.preparation_coordinator_id,t.created_by_user_id)=?)
                OR (? AND c.cruise_id IN (%s))
-               OR (? AND EXISTS (SELECT 1 FROM "CruiseStaff" s WHERE s.cruise_id=c.cruise_id
-                    AND s.role_in_cruise='SHIP_MANAGER' AND s.status='ACTIVE' AND s.user_id=?))
+               OR (? AND %s)
                OR (? AND (EXISTS (SELECT 1 FROM "CruiseWorkHandoff" w WHERE w.cruise_id=c.cruise_id
                     AND w.work_group='ASM' AND w.assignee_id=?)
                     OR EXISTS (SELECT 1 FROM "DepartureFarePackage" f WHERE f.cruise_id=c.cruise_id AND f.created_by=?)))
                OR (? AND EXISTS (SELECT 1 FROM "CruiseStaff" s WHERE s.cruise_id=c.cruise_id
                     AND s.role_in_cruise='ONBOARD_STAFF' AND s.status='ACTIVE' AND s.user_id=?))
-            """.formatted(RECEIVED_PLANS);
+            """.formatted(RECEIVED_PLANS, ShipManagementScope.exists("c.ship_id", "manager.user_id=?"));
 
     static Object[] scopeArguments(CasmsPrincipal actor) {
         return scopeArguments(actor, true, true, true);
@@ -218,6 +217,12 @@ public class CruisePlanOperationsAccess implements WebMvcConfigurer, HandlerInte
                 SELECT EXISTS(SELECT 1 FROM "Cruise" WHERE cruise_id=? AND status='DRAFT'
                     AND preparation_coordinator_id IS NOT NULL)
                 """, Boolean.class, cruiseId))) return true;
+        String operationalWindows = "/cruise-plans/{cruiseId}/operational-windows";
+        String fixedSlots = operationalWindows + "/{windowId}/reservation-slots";
+        if (ops
+                && (pattern.equals(operationalWindows) || pattern.equals(operationalWindows + "/{id}")
+                    || pattern.equals(fixedSlots) || pattern.equals(fixedSlots + "/preview"))
+                && mayConfigureOperationalWindows(cruiseId)) return true;
         boolean saleTerms = pattern.equals("/cruise-plans/{cruiseId}/commercial-terms/sale")
                 || pattern.equals("/cruise-plans/{cruiseId}/commercial-terms/sale/history");
         boolean saleHistory = pattern.equals("/cruise-plans/{cruiseId}/commercial-terms/sale/history");
@@ -280,13 +285,19 @@ public class CruisePlanOperationsAccess implements WebMvcConfigurer, HandlerInte
         throw new AccessDeniedException("Chuyến khởi hành ngoài phạm vi công việc.");
     }
 
+    public boolean mayConfigureOperationalWindows(UUID cruiseId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS (SELECT 1 FROM "Cruise" WHERE cruise_id=? AND status='DRAFT'
+                    AND ship_id IS NOT NULL AND preparation_coordinator_id IS NOT NULL)
+                """, Boolean.class, cruiseId));
+    }
+
     private boolean needsShipManagerAssignment(UUID cruiseId) {
         return Boolean.TRUE.equals(jdbc.queryForObject("""
                 SELECT EXISTS(
                     SELECT 1 FROM "Cruise" c
                     WHERE c.cruise_id=? AND c.status NOT IN ('CANCELLED','COMPLETED') AND c.ship_id IS NOT NULL
-                        AND NOT EXISTS (SELECT 1 FROM "CruiseStaff" crew WHERE crew.cruise_id=c.cruise_id
-                            AND crew.status='ACTIVE' AND crew.role_in_cruise='SHIP_MANAGER')
+                        AND NOT %s
                         AND (EXISTS (SELECT 1 FROM "StaffingRequest" r WHERE r.cruise_id=c.cruise_id
                             AND r.asm_program_workflow AND r.status IN ('PENDING_ASM','PENDING_SHIP_REVIEW'))
                           OR (c.status='DRAFT'
@@ -298,7 +309,7 @@ public class CruisePlanOperationsAccess implements WebMvcConfigurer, HandlerInte
                             WHERE r.cruise_id=c.cruise_id AND r.status='PENDING'
                               AND (r.deck_id IS NULL OR d.ship_id=c.ship_id))))
                 )
-                """, Boolean.class, cruiseId));
+                """.formatted(ShipManagementScope.exists("c.ship_id", "true")), Boolean.class, cruiseId));
     }
 
     private static boolean isApprovedProgramReadRoute(String method, String pattern) {

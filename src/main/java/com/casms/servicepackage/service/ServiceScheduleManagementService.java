@@ -83,6 +83,16 @@ public class ServiceScheduleManagementService {
                 stagedProgram);
     }
 
+    ServiceSchedule createFixed(com.casms.servicepackage.entity.CruiseServiceOperationalWindow window,
+            Instant startsAt, Instant endsAt, String location, int capacity) {
+        var schedule = new ServiceSchedule();
+        schedule.setOperationalWindowId(window.getOperationalWindowId());
+        schedule.setStatus("DRAFT");
+        return configure(schedule, window.getService().getServiceId(), window.getCruise().getCruiseId(),
+                window.getCruiseStop() == null ? null : window.getCruiseStop().getCruiseStopId(),
+                null, startsAt, endsAt, location, capacity, window.getRequiredStaffCount(), true);
+    }
+
     public ServiceSchedule update(
             UUID serviceId,
             UUID cruiseId,
@@ -105,6 +115,7 @@ public class ServiceScheduleManagementService {
     public ServiceSchedule update(
             UUID serviceId, UUID cruiseId, UUID cruiseStopId, UUID supplierId, Instant startsAt,
             Instant endsAt, String location, Integer capacity, Integer requiredStaffCount, UUID id, boolean stagedProgram) {
+        lockCruise(cruiseId);
         var schedule = editable(id, cruiseId);
         return configure(
                 schedule,
@@ -121,6 +132,7 @@ public class ServiceScheduleManagementService {
     }
 
     public void remove(UUID id, UUID cruiseId) {
+        lockCruise(cruiseId);
         schedules.delete(editable(id, cruiseId));
     }
 
@@ -131,6 +143,10 @@ public class ServiceScheduleManagementService {
                     HttpStatus.FORBIDDEN,
                     "CROSS_CRUISE_SCOPE",
                     "Schedule belongs to another Cruise");
+        if (schedule.getOperationalWindowId() != null) {
+            throw new BusinessException(HttpStatus.CONFLICT, "FIXED_SLOT_MANAGED",
+                    "Lượt đặt cố định phải được quản lý theo khung vận hành.");
+        }
         requireNoRequests(id);
         return schedule;
     }
@@ -154,6 +170,10 @@ public class ServiceScheduleManagementService {
         var windows = schedules.lockByCruiseId(cruise.getCruiseId());
         // Validate the entire set before mutating any managed window.
         for (var window : windows) {
+            if (window.getOperationalWindowId() != null) {
+                throw new BusinessException("FIXED_SLOT_SOURCE_WINDOW_LOCKED",
+                        "Chuyến có lượt đặt phải được xử lý cùng khung vận hành trước khi dời lịch.");
+            }
             requireNoRequests(window.getServiceScheduleId());
             var start = window.getStartsAt().plus(shift);
             var end = window.getEndsAt().plus(shift);
@@ -236,6 +256,18 @@ public class ServiceScheduleManagementService {
         if (cruise == null)
             throw new IllegalArgumentException(
                     "A cruise or cruise stop is required to assign a service");
+        if (schedule.getOperationalWindowId() == null) {
+            lockCruise(cruise.getCruiseId());
+            if (schedules.hasOverlappingBookableService(cruise.getCruiseId(), serviceId, startsAt, endsAt, true)) {
+                throw new BusinessException("FIXED_SLOT_SHARED_CAPACITY",
+                        "Nguồn lực phục vụ trùng giờ hoặc chưa xác minh được.");
+            }
+            if (schedules.findOverlappingSlots(cruise.getCruiseId(), serviceId, startsAt, endsAt).stream()
+                    .anyMatch(existing -> existing.getOperationalWindowId() != null)) {
+                throw new BusinessException(HttpStatus.CONFLICT, "FIXED_SLOT_OVERLAP",
+                        "Khoảng giờ chồng lấn với lượt đặt cố định đã tồn tại.");
+            }
+        }
         if (stagedProgram) {
             if (cruise.getShip() == null || service.getStatus() != ServiceStatus.ACTIVE)
                 throw new IllegalArgumentException("Staged programs require an assigned ship and an active service");
@@ -267,7 +299,7 @@ public class ServiceScheduleManagementService {
                         ? schedule.getRequiredStaffCount()
                         : (service.getDefaultRequiredStaff() != null && service.getDefaultRequiredStaff() >= 1 ? service.getDefaultRequiredStaff() : 1));
         schedule.setRequiredStaffCount(effectiveStaff);
-        schedule.setStatus("OPEN");
+        if (schedule.getOperationalWindowId() == null) schedule.setStatus("OPEN");
         if (schedule.getCreatedAt() == null) schedule.setCreatedAt(Instant.now());
         schedule.setUpdatedAt(Instant.now());
         return schedules.save(schedule);
@@ -286,6 +318,10 @@ public class ServiceScheduleManagementService {
                         .findFirst().orElse(PortTimeZoneHelper.SHIP_TIME_ZONE)
                 : PortTimeZoneHelper.resolveZone(facts.timeZoneId());
         operatingHours.requireOpen(service.getOperatingWindows(), service.getOperatingPeriods(), startsAt, endsAt, zone);
+    }
+
+    private void lockCruise(UUID cruiseId) {
+        if (cruiseId != null) cruises.findByIdForUpdate(cruiseId);
     }
 
     private static EntityNotFoundException missing(String type, UUID id) {

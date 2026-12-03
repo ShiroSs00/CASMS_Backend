@@ -6,6 +6,7 @@ import com.casms.pos.PosAccessService;
 import com.casms.pos.PosService;
 import com.casms.ship.dto.request.CruiseStaffRequest;
 import com.casms.ship.service.CruiseStaffService;
+import com.casms.ship.service.ShipManagementScope;
 import com.casms.ship.service.CruiseStaffWorkService;
 import com.casms.ship.service.CruiseWorkHandoffService;
 import com.casms.ship.service.DeckServiceAssignmentService;
@@ -267,14 +268,11 @@ public class StaffingWorkflowService {
         return state;
     }
 
-    private boolean isShipManager(UUID cruiseId, UUID actorId, boolean shipReview) {
+    private boolean isShipManager(UUID cruiseId, UUID actorId) {
         return Boolean.TRUE.equals(jdbc.queryForObject("""
-                SELECT EXISTS(SELECT 1 FROM "CruiseStaff" WHERE cruise_id=? AND user_id=?
-                    AND status='ACTIVE' AND role_in_cruise='SHIP_MANAGER')
-                """, Boolean.class, cruiseId, actorId)) || shipReview && Boolean.TRUE.equals(jdbc.queryForObject("""
-                SELECT EXISTS (SELECT 1 FROM "Cruise" c JOIN "Ship" s USING (ship_id)
-                    WHERE c.cruise_id=? AND s.created_by_ship_manager_id=?)
-                """, Boolean.class, cruiseId, actorId));
+                SELECT EXISTS (SELECT 1 FROM "Cruise" c WHERE c.cruise_id=? AND %s)
+                """.formatted(ShipManagementScope.exists("c.ship_id", "manager.user_id=?")),
+                Boolean.class, cruiseId, actorId));
     }
 
     private BusinessException conflict(String code) {
@@ -384,7 +382,7 @@ public class StaffingWorkflowService {
         if (snapshot.v2()) {
             if (planner && coordinator(snapshot.cruiseId(), actor)
                     || ship && Set.of("PENDING_SHIP_REVIEW", "SHIP_REVIEWED", "SENT_TO_HR", "HR_SUBMITTED", "SHIP_CONFIRMED", "PLANNER_CONFIRMED", "OPS_APPROVED").contains(snapshot.status())
-                        && isShipManager(snapshot.cruiseId(), actor.getUserId(), false)
+                        && isShipManager(snapshot.cruiseId(), actor.getUserId())
                     || hr && Set.of("SENT_TO_HR", "HR_SUBMITTED", "SHIP_CONFIRMED", "PLANNER_CONFIRMED", "OPS_APPROVED")
                         .contains(snapshot.status())
                     || ops && Set.of("PLANNER_CONFIRMED", "OPS_APPROVED").contains(snapshot.status())) {
@@ -395,7 +393,7 @@ public class StaffingWorkflowService {
         if (hr && !Set.of("PENDING_ASM", "PENDING_SHIP_REVIEW").contains(snapshot.status())
                 || ops && Set.of("PLANNER_CONFIRMED", "HR_APPROVED", "OPS_APPROVED").contains(snapshot.status())
                 || (ship && !"PENDING_ASM".equals(snapshot.status())
-                    && isShipManager(snapshot.cruiseId(), actor.getUserId(), snapshot.shipReviewWorkflow()))
+                    && isShipManager(snapshot.cruiseId(), actor.getUserId()))
                 || (planner && Boolean.TRUE.equals(jdbc.queryForObject("""
                     SELECT EXISTS(SELECT 1 FROM "Cruise" WHERE cruise_id=? AND preparation_coordinator_id=?)
                     """, Boolean.class, snapshot.cruiseId(), actor.getUserId())))) {
@@ -410,8 +408,7 @@ public class StaffingWorkflowService {
         return jdbc.query("""
                 SELECT c.cruise_id,c.cruise_name,c.cruise_code FROM "Cruise" c
                 WHERE c.status NOT IN ('CANCELLED','COMPLETED') AND c.ship_id IS NOT NULL
-                    AND NOT EXISTS (SELECT 1 FROM "CruiseStaff" crew WHERE crew.cruise_id=c.cruise_id
-                        AND crew.status='ACTIVE' AND crew.role_in_cruise='SHIP_MANAGER')
+                    AND NOT %s
                     AND (EXISTS (SELECT 1 FROM "StaffingRequest" r WHERE r.cruise_id=c.cruise_id
                         AND r.asm_program_workflow AND r.status IN ('PENDING_ASM','PENDING_SHIP_REVIEW'))
                       OR (c.status='DRAFT'
@@ -423,7 +420,7 @@ public class StaffingWorkflowService {
                         WHERE r.cruise_id=c.cruise_id AND r.status='PENDING'
                           AND (r.deck_id IS NULL OR d.ship_id=c.ship_id))))
                 ORDER BY c.departure_datetime,c.cruise_id
-                """, (rs, row) -> new ShipManagerNeeded(rs.getObject(1, UUID.class), rs.getString(2), rs.getString(3)));
+                """.formatted(ShipManagementScope.exists("c.ship_id", "true")), (rs, row) -> new ShipManagerNeeded(rs.getObject(1, UUID.class), rs.getString(2), rs.getString(3)));
     }
 
     @Transactional(readOnly = true)
@@ -440,9 +437,7 @@ public class StaffingWorkflowService {
                 WHERE c.status NOT IN ('COMPLETED', 'CANCELLED') AND (
                   (req.workflow_version='V2' AND (
                     (? AND req.status='SENT_TO_HR')
-                    OR (? AND req.status='PENDING_SHIP_REVIEW' AND EXISTS (
-                        SELECT 1 FROM "CruiseStaff" cs WHERE cs.cruise_id=req.cruise_id
-                            AND cs.user_id=? AND cs.status='ACTIVE' AND cs.role_in_cruise='SHIP_MANAGER'))
+                    OR (? AND req.status='PENDING_SHIP_REVIEW' AND %s)
                     OR (? AND req.status IN ('SHIP_REVIEWED','HR_SUBMITTED','SHIP_CONFIRMED') AND c.preparation_coordinator_id=?)
                     OR (? AND req.status='PLANNER_CONFIRMED')
                   )) OR (req.workflow_version='LEGACY' AND (
@@ -457,17 +452,15 @@ public class StaffingWorkflowService {
                                 OR req.asm_program_workflow AND (NOT program.asm_completed OR NOT program.services_covered
                                 OR program.fingerprint IS DISTINCT FROM req.service_review_fingerprint))
                         ))))
-                    OR (? AND req.status IN ('PENDING_SHIP_REVIEW','HR_SUBMITTED') AND (
-                        EXISTS (SELECT 1 FROM "CruiseStaff" cs WHERE cs.cruise_id=req.cruise_id
-                            AND cs.user_id=? AND cs.status='ACTIVE' AND cs.role_in_cruise='SHIP_MANAGER')
-                        OR (req.ship_review_workflow AND EXISTS (SELECT 1 FROM "Ship" s
-                            WHERE s.ship_id=c.ship_id AND s.created_by_ship_manager_id=?))))
+                    OR (? AND req.status IN ('PENDING_SHIP_REVIEW','HR_SUBMITTED') AND %s)
                     OR (? AND NOT req.ship_review_workflow AND req.status='SHIP_CONFIRMED' AND c.preparation_coordinator_id=?)
                     OR (? AND req.status IN ('PLANNER_CONFIRMED','HR_APPROVED'))
                 )))
                 ORDER BY req.requested_at, req.request_id
-                """, UUID.class, hr, ship, actor.getUserId(), planner, actor.getUserId(), ops,
-                hr, ship, actor.getUserId(), actor.getUserId(), planner, actor.getUserId(), ops)
+                """.formatted(ShipManagementScope.exists("c.ship_id", "manager.user_id=?"),
+                        ShipManagementScope.exists("c.ship_id", "manager.user_id=?")),
+                UUID.class, hr, ship, actor.getUserId(), planner, actor.getUserId(), ops,
+                hr, ship, actor.getUserId(), planner, actor.getUserId(), ops)
                 .stream().map(this::read).toList();
     }
 
@@ -489,28 +482,22 @@ public class StaffingWorkflowService {
                       (? AND c.preparation_coordinator_id=?)
                       OR (? AND req.status IN ('PENDING_SHIP_REVIEW','SHIP_REVIEWED','SENT_TO_HR','HR_SUBMITTED',
                             'SHIP_CONFIRMED','PLANNER_CONFIRMED','OPS_APPROVED')
-                          AND EXISTS (
-                            SELECT 1 FROM "CruiseStaff" cs WHERE cs.cruise_id=req.cruise_id
-                                AND cs.user_id=? AND cs.status='ACTIVE' AND cs.role_in_cruise='SHIP_MANAGER'))
+                          AND %s)
                       OR (? AND req.status IN ('SENT_TO_HR','HR_SUBMITTED','SHIP_CONFIRMED','PLANNER_CONFIRMED','OPS_APPROVED'))
                       OR (? AND req.status IN ('PLANNER_CONFIRMED','OPS_APPROVED'))
                     ))
                     OR (req.workflow_version<>'V2' AND (
                       (? AND c.preparation_coordinator_id=?)
-                      OR (? AND req.status <> 'PENDING_ASM' AND (
-                          EXISTS (
-                            SELECT 1 FROM "CruiseStaff" cs WHERE cs.cruise_id=req.cruise_id
-                                AND cs.user_id=? AND cs.status='ACTIVE' AND cs.role_in_cruise='SHIP_MANAGER')
-                          OR (req.ship_review_workflow AND EXISTS (
-                            SELECT 1 FROM "Ship" s WHERE s.ship_id=c.ship_id AND s.created_by_ship_manager_id=?))))
+                      OR (? AND req.status <> 'PENDING_ASM' AND %s)
                       OR (? AND req.status NOT IN ('PENDING_ASM','PENDING_SHIP_REVIEW'))
                       OR (? AND req.status IN ('PLANNER_CONFIRMED','HR_APPROVED','OPS_APPROVED'))
                     ))
                   )
-                ORDER BY req.updated_at DESC, req.requested_at DESC, req.request_id DESC
-                """, UUID.class,
+                ORDER BY req.requested_at DESC, req.request_id DESC
+                """.formatted(ShipManagementScope.exists("c.ship_id", "manager.user_id=?"),
+                        ShipManagementScope.exists("c.ship_id", "manager.user_id=?")), UUID.class,
                 planner, actor.getUserId(), ship, actor.getUserId(), hr, ops,
-                planner, actor.getUserId(), ship, actor.getUserId(), actor.getUserId(), hr, ops)
+                planner, actor.getUserId(), ship, actor.getUserId(), hr, ops)
                 .stream().map(this::read).toList();
     }
 
@@ -545,7 +532,7 @@ public class StaffingWorkflowService {
             }
             return transitionV2(id, cruiseId, row, action, input, actor, role);
         }
-        if (role == Role.SHIP_MANAGER && !isShipManager(cruiseId, actorId, row.shipReview())) {
+        if (role == Role.SHIP_MANAGER && !isShipManager(cruiseId, actorId)) {
             throw forbidden("STAFFING_SHIP_SCOPE_FORBIDDEN");
         }
         checkRevision(row, input == null ? null : input.expectedRevision());
@@ -782,7 +769,7 @@ public class StaffingWorkflowService {
     }
 
     private void requireShipEditor(UUID cruise, ReviewState row, CasmsPrincipal actor) {
-        if (!isShipManager(cruise, actor.getUserId(), false) || actor.getUserId().equals(row.requester())) {
+        if (!isShipManager(cruise, actor.getUserId()) || actor.getUserId().equals(row.requester())) {
             throw forbidden("STAFFING_SHIP_SCOPE_FORBIDDEN");
         }
         if (!row.v2() || !"PENDING_SHIP_REVIEW".equals(row.status())) {
@@ -1273,13 +1260,10 @@ public class StaffingWorkflowService {
 
     private boolean currentShipReviewer(UUID id) {
         return Boolean.TRUE.equals(jdbc.queryForObject("""
-                SELECT EXISTS (SELECT 1 FROM "StaffingRequest" r
-                    JOIN "CruiseStaff" cs ON cs.cruise_id=r.cruise_id AND cs.user_id=r.ship_reviewed_by
-                        AND cs.status='ACTIVE' AND cs.role_in_cruise='SHIP_MANAGER'
-                    JOIN "User" u ON u.user_id=cs.user_id AND u.status='ACTIVE'
-                    JOIN "UserRole" ur ON ur.user_id=u.user_id AND ur.role='SHIP_MANAGER'
-                    WHERE r.request_id=?)
-                """, Boolean.class, id));
+                SELECT EXISTS (SELECT 1 FROM "StaffingRequest" r JOIN "Cruise" c USING (cruise_id)
+                    WHERE r.request_id=? AND %s)
+                """.formatted(ShipManagementScope.exists("c.ship_id", "manager.user_id=r.ship_reviewed_by")),
+                Boolean.class, id));
     }
 
     private boolean needsCovered(UUID id, UUID cruise) {
@@ -1346,7 +1330,7 @@ public class StaffingWorkflowService {
         if (role == Role.SHIP_MANAGER) {
             if ("SHIP_CHECKED".equals(action) || "SHIP_RETURN_ASM".equals(action)) {
                 requireShipEditor(cruise, row, actor);
-            } else if (!isShipManager(cruise, actor.getUserId(), false)) {
+            } else if (!isShipManager(cruise, actor.getUserId())) {
                 throw forbidden("STAFFING_SHIP_SCOPE_FORBIDDEN");
             }
         }
@@ -1364,9 +1348,6 @@ public class StaffingWorkflowService {
             default -> Set.of();
         };
         if (!from.contains(row.status())) throw conflict("STAFFING_INVALID_TRANSITION");
-        if ("HR_SUBMITTED".equals(action) && !hasCruiseOperationsManager(cruise)) {
-            throw conflict("STAFFING_OPERATIONS_MANAGER_REQUIRED");
-        }
         if ("CRM_RETURN_SHIP".equals(action) && "PLANNER_CONFIRMED".equals(row.status()) && isCurrentShipPlan(id)) {
             throw conflict("STAFFING_INVALID_TRANSITION");
         }
@@ -1383,7 +1364,7 @@ public class StaffingWorkflowService {
             // FLOW-07 (OQ-10 Option A): Direct V2 HR_SUBMITTED -> PLANNER_CONFIRMED does not require
             // a redundant second ship_confirmed_by; if present (historical SHIP_CONFIRMED), validate it.
             if (Set.of("PLANNER_CONFIRMED", "OPS_APPROVED").contains(action)
-                    && row.ship() != null && !isShipManager(cruise, row.ship(), false)) {
+                    && row.ship() != null && !isShipManager(cruise, row.ship())) {
                 throw conflict("STAFFING_SHIP_CONFIRMATION_REQUIRED");
             }
             if (!"SEND_TO_HR".equals(action) && !needsCovered(id, cruise)) {
@@ -1511,31 +1492,15 @@ public class StaffingWorkflowService {
                         SELECT 1 FROM "UserRole" ur WHERE ur.user_id=u.user_id AND ur.role='HR_MANAGER')
                         ELSE u.user_id=c.preparation_coordinator_id END
                     WHEN 'OPS_APPROVED' THEN u.user_id=c.preparation_coordinator_id
-                    WHEN 'PENDING_SHIP_REVIEW' THEN EXISTS (
-                        SELECT 1 FROM "CruiseStaff" cs WHERE cs.cruise_id=c.cruise_id AND cs.user_id=u.user_id
-                            AND cs.status='ACTIVE' AND cs.role_in_cruise='SHIP_MANAGER')
+                    WHEN 'PENDING_SHIP_REVIEW' THEN %s
                     WHEN 'SENT_TO_HR' THEN EXISTS (
                         SELECT 1 FROM "UserRole" ur WHERE ur.user_id=u.user_id AND ur.role='HR_MANAGER')
                     WHEN 'PLANNER_CONFIRMED' THEN EXISTS (
                         SELECT 1 FROM "UserRole" ur WHERE ur.user_id=u.user_id AND ur.role='OPERATIONS_MANAGER')
                     ELSE false END
-                """, UUID.class, cruise, status, legacyHrReview);
+                """.formatted(ShipManagementScope.exists("c.ship_id", "manager.user_id=u.user_id")),
+                UUID.class, cruise, status, legacyHrReview);
 
-        if ("PENDING_SHIP_REVIEW".equals(status) && recipients.isEmpty()) {
-            String hrTitle = "Chuyến " + code + " cần phân công Quản lý tàu";
-            String hrContent = "Chuyến " + label
-                    + " đã sẵn sàng lập phương án tàu nhưng chưa có Quản lý tàu phụ trách. Vui lòng phân công tại mục Phân công nhân sự.";
-            if (notificationService != null) {
-                notificationService.notifyRole(Role.HR_MANAGER, "STAFFING_SHIP_MANAGER_NEEDED", hrTitle, hrContent);
-            } else {
-                List<UUID> hrs = jdbc.queryForList("""
-                        SELECT u.user_id FROM "User" u JOIN "UserRole" ur USING(user_id)
-                        WHERE u.status='ACTIVE' AND ur.role='HR_MANAGER'
-                        """, UUID.class);
-                hrs.forEach(hrId -> sendUserNotice(hrId, "STAFFING_SHIP_MANAGER_NEEDED", hrTitle, hrContent));
-            }
-            return;
-        }
         recipients.forEach(uid -> sendUserNotice(uid, "STAFFING_WORKFLOW", title, content));
     }
 
@@ -1593,7 +1558,7 @@ public class StaffingWorkflowService {
                     actor, "area=" + areaId + " terminal=" + terminalId + " service=" + serviceId);
             return reviewDetails(requestId, actor);
         }
-        if (!isShipManager(cruiseId, actor.getUserId(), request.shipReview())
+        if (!isShipManager(cruiseId, actor.getUserId())
                 || actor.getUserId().equals(request.requester())) {
             throw forbidden("STAFFING_SHIP_SCOPE_FORBIDDEN");
         }
@@ -2041,15 +2006,6 @@ public class StaffingWorkflowService {
                 }, cruiseId);
     }
 
-    private boolean hasCruiseOperationsManager(UUID cruiseId) {
-        return Boolean.TRUE.equals(jdbc.queryForObject("""
-                SELECT EXISTS (SELECT 1 FROM "CruiseStaff" cs JOIN "UserRole" ur USING(user_id)
-                    JOIN "User" u USING(user_id)
-                    WHERE cs.cruise_id=? AND cs.role_in_cruise='OPERATIONS_MANAGER'
-                      AND cs.status='ACTIVE' AND ur.role='OPERATIONS_MANAGER' AND u.status='ACTIVE')
-                """, Boolean.class, cruiseId));
-    }
-
     private boolean serviceDemandCovered(Snapshot request, boolean optional) {
         return (optional || !request.requirements().isEmpty())
                 && request.requirements().stream().allMatch(r -> r.assigned() >= r.required());
@@ -2236,7 +2192,7 @@ public class StaffingWorkflowService {
                 throw conflict("STAFFING_SELF_APPROVAL");
             }
             requireCurrentShipPlan(requestId, row);
-            if (row.ship() != null && !isShipManager(cruiseId, row.ship(), false)) {
+            if (row.ship() != null && !isShipManager(cruiseId, row.ship())) {
                 throw conflict("STAFFING_SHIP_CONFIRMATION_REQUIRED");
             }
             if (!needsCovered(requestId, cruiseId)) {

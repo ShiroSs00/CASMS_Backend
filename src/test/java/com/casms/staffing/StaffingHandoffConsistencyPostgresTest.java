@@ -712,6 +712,8 @@ class StaffingHandoffConsistencyPostgresTest {
         assertNotNull(inboxItem.shipName());
         assertNotNull(inboxItem.departureAt());
         assertNotNull(inboxItem.returnAt());
+        assertFalse(inboxItem.canAssign());
+        assertEquals("ASM_COMPLETION_REQUIRED", inboxItem.assignmentBlocker());
 
         // While PENDING_ASM, view reports ASM_COMPLETION_REQUIRED
         var pendingAsmView = serviceLocations.view(fx.cruiseId(), shm1);

@@ -30,3 +30,5 @@ sequenceDiagram
 Kết quả ReviewDetails không chứa boong đề nghị đã rút.
 
 [Sơ đồ và điều kiện](../ASM-PREPARATION-EDITS.md).
+
+Phần thay đổi đã rà soát về quyền theo tàu, thông báo và bước HR được mô tả trong [luồng staffing](../SHIP-STAFFING-HANDOFF.md#phạm-vi-quản-lý-tàu-và-chuyển-giao-v2).

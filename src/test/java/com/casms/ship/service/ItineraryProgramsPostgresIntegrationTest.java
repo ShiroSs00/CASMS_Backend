@@ -1,6 +1,13 @@
 package com.casms.ship.service;
 
+import com.casms.booking.entity.Booking;
+import com.casms.booking.entity.BookingPassenger;
+import com.casms.booking.enums.BookingPassengerParticipationStatus;
+import com.casms.booking.enums.BookingStatus;
 import com.casms.common.exception.BusinessException;
+import com.casms.identity.entity.Passenger;
+import com.casms.servicepackage.repository.ServiceScheduleRepository;
+import com.casms.servicepackage.service.ServiceRequestService;
 import com.casms.identity.entity.User;
 import com.casms.identity.enums.Role;
 import com.casms.identity.enums.UserStatus;
@@ -36,6 +43,9 @@ import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.*;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
@@ -57,6 +67,9 @@ class ItineraryProgramsPostgresIntegrationTest {
         properties.add("spring.datasource.username", () -> "postgres");
         properties.add("spring.datasource.password", () -> "");
     }
+    @Autowired com.casms.servicepackage.service.FixedServiceSlotService fixedSlots;
+    @Autowired ServiceScheduleRepository slotRepository;
+    @Autowired ServiceRequestService serviceRequests;
     @Autowired EntityManager em;
     @Autowired JdbcTemplate jdbc;
     @Autowired ItineraryProgramService programs;
@@ -206,6 +219,10 @@ class ItineraryProgramsPostgresIntegrationTest {
     }
 
     private void staffingFixture(CasmsPrincipal crm, CasmsPrincipal ship, CasmsPrincipal hr) {
+        staffingFixture(crm, ship, hr, false);
+    }
+
+    private void staffingFixture(CasmsPrincipal crm, CasmsPrincipal ship, CasmsPrincipal hr, boolean vesselOwnerOnly) {
         var cabin = new Cabin();
         cabin.setShip(em.getReference(Ship.class, shipId));
         cabin.setDeck(em.getReference(Deck.class, serviceDeck()));
@@ -218,10 +235,14 @@ class ItineraryProgramsPostgresIntegrationTest {
         jdbc.update("UPDATE \"Cruise\" SET preparation_coordinator_id=? WHERE cruise_id=?", crm.getUserId(), cruiseId);
         em.clear();
         preparation.saveOperatingBudget(cruiseId, revision(), BigDecimal.valueOf(1000), crm);
-        var membership = new CruiseStaffRequest();
-        membership.setUserId(ship.getUserId());
-        membership.setRoleInCruise("SHIP_MANAGER");
-        cruiseStaff.assignStaff(cruiseId, membership, hr);
+        if (vesselOwnerOnly) {
+            jdbc.update("UPDATE \"Ship\" SET created_by_ship_manager_id=? WHERE ship_id=?", ship.getUserId(), shipId);
+        } else {
+            var membership = new CruiseStaffRequest();
+            membership.setUserId(ship.getUserId());
+            membership.setRoleInCruise("SHIP_MANAGER");
+            cruiseStaff.assignStaff(cruiseId, membership, hr);
+        }
     }
 
     private UUID serviceDeck() {
@@ -239,6 +260,358 @@ class ItineraryProgramsPostgresIntegrationTest {
         var promoted = staffing.detail(request.id(), crm);
         assertEquals("PENDING_SHIP_REVIEW", promoted.status());
         return promoted;
+    }
+
+    @Test void operationsMayConfigureDraftWindowsWithCurrentRevision() throws Exception {
+        String crm = coordinatorToken();
+        String ops = token(actor(Role.OPERATIONS_MANAGER));
+        UUID serviceId = UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO "Service" (service_id,service_code,service_name,service_type,status,
+                    requires_schedule,duration_minutes,capacity,created_at,updated_at)
+                VALUES (?,?,'QA OPS window','FOOD','ACTIVE',true,60,3,now(),now())
+                """, serviceId, "QA-" + serviceId);
+        String body = """
+                {"serviceId":"%s","startsAt":"%s","endsAt":"%s","requiredStaffCount":1}
+                """.formatted(serviceId, departure.plusSeconds(3600), departure.plusSeconds(7200));
+        String route = "/cruise-plans/{cruiseId}/operational-windows";
+        long revisionBefore = revision();
+
+        mvc.perform(post(route, cruiseId).header("Authorization", crm).header("If-Match", revisionBefore)
+                        .contentType("application/json").content(body))
+                .andExpect(status().isForbidden());
+        mvc.perform(post(route, cruiseId).header("Authorization", ops).header("If-Match", revisionBefore)
+                        .contentType("application/json").content(body))
+                .andExpect(status().isOk());
+        assertEquals(revisionBefore + 1, revision());
+        UUID id = jdbc.queryForObject("""
+                SELECT operational_window_id FROM "CruiseServiceOperationalWindow"
+                WHERE cruise_id=? AND service_id=?
+                """, UUID.class, cruiseId, serviceId);
+        mvc.perform(put(route + "/{id}", cruiseId, id).header("Authorization", ops)
+                        .header("If-Match", revisionBefore).contentType("application/json").content(body))
+                .andExpect(status().isConflict());
+        mvc.perform(delete(route + "/{id}", cruiseId, id).header("Authorization", ops)
+                        .header("If-Match", revision()))
+                .andExpect(status().isOk());
+        assertEquals(0L, jdbc.queryForObject("""
+                SELECT count(*) FROM "CruiseServiceOperationalWindow" WHERE operational_window_id=?
+                """, Long.class, id));
+    }
+
+    @Test void fixedServiceSlotsGenerateDraftAndReuseStoredIds() {
+        UUID serviceId = UUID.randomUUID();
+        UUID windowId = UUID.randomUUID();
+        Instant startsAt = departure.plusSeconds(3600);
+        Instant endsAt = startsAt.plusSeconds(14 * 3600);
+        jdbc.update("""
+                INSERT INTO "Service" (service_id,service_code,service_name,service_type,status,
+                    requires_schedule,duration_minutes,capacity,created_at,updated_at)
+                VALUES (?,?,'QA fixed slots','FOOD','ACTIVE',true,60,3,now(),now())
+                """, serviceId, "QA-" + serviceId);
+        jdbc.update("""
+                INSERT INTO "CruiseServiceOperationalWindow"
+                    (operational_window_id,cruise_id,service_id,starts_at,ends_at)
+                VALUES (?,?,?,?,?)
+                """, windowId, cruiseId, serviceId, Timestamp.from(startsAt), Timestamp.from(endsAt));
+
+        assertEquals(14, fixedSlots.preview(cruiseId, windowId).size());
+        assertTrue(fixedSlots.list(cruiseId, windowId).isEmpty());
+        var generated = fixedSlots.generate(cruiseId, windowId, "QA room");
+        assertEquals(14, generated.size());
+        assertEquals(42L, generated.stream().mapToLong(slot -> slot.remaining()).sum());
+        assertTrue(generated.stream().allMatch(slot -> "DRAFT".equals(slot.status()) && !slot.available()));
+        assertEquals(generated, fixedSlots.generate(cruiseId, windowId, "QA room"));
+        assertEquals(generated, fixedSlots.list(cruiseId, windowId));
+        assertEquals(14L, jdbc.queryForObject("""
+                SELECT count(*) FROM "ServiceSchedule" WHERE operational_window_id=?
+                """, Long.class, windowId));
+        assertCode("FIXED_SLOT_NOT_BOOKABLE",
+                () -> fixedSlots.setOpen(cruiseId, windowId, generated.getFirst().id(), true));
+    }
+
+    @Test void fixedPoolUsesPeakOverlapAndCountsClosedHolds() {
+        var owner = actor(Role.CRUISE_MANAGER);
+        UUID request = UUID.randomUUID(), terminal = UUID.randomUUID();
+        em.flush();
+        jdbc.update("""
+                INSERT INTO "StaffingRequest" (request_id,cruise_id,schedule_revision,requested_by)
+                VALUES (?,?,?,?)
+                """, request, cruiseId, revision(), owner.getUserId());
+        jdbc.update("""
+                INSERT INTO "PosTerminal" (terminal_id,ship_id,area_object_id,terminal_code,terminal_name,secret_hash)
+                VALUES (?,?,?,?,'QA terminal','unused')
+                """, terminal, shipId, serviceAreaId, "QA-" + terminal);
+        jdbc.update("""
+                INSERT INTO "StaffingActiveArea" (request_id,area_id,terminal_id) VALUES (?,?,?)
+                """, request, serviceAreaId, terminal);
+        var start = departure.plusSeconds(3600);
+        var first = poolFixture(request, start, 60, 2);
+        var second = poolFixture(request, start.plusSeconds(3600), 90, 3);
+        var mixed = poolFixture(request, start, 150, 2);
+        var extra = poolFixture(request, start.plusSeconds(1800), 30, 2);
+        jdbc.update("UPDATE \"Cruise\" SET status='PUBLISHED' WHERE cruise_id=?", cruiseId);
+        em.flush();
+        em.clear();
+
+        assertTrue(fixedSlots.setOpen(cruiseId, first.windowId(), first.slotId(), true, 5, 2).poolAllocated());
+        em.flush();
+        assertTrue(fixedSlots.setOpen(cruiseId, second.windowId(), second.slotId(), true).poolAllocated());
+        em.flush();
+        // The two shorter open allocations peak at 3, not 2+3.
+        var opened = fixedSlots.setOpen(cruiseId, mixed.windowId(), mixed.slotId(), true);
+        assertEquals(5, opened.poolCapacity());
+        assertEquals(2, opened.capacity());
+        em.flush();
+
+        var buyer = fixedSlotBuyer();
+        serviceRequests.create(buyer.userId(), first.serviceId(), buyer.bookingPassengerId(), first.slotId(),
+                2, null, null);
+        em.flush();
+        fixedSlots.setOpen(cruiseId, first.windowId(), first.slotId(), false);
+        em.flush();
+        // Closed first slot still contributes 2 held places, plus the mixed allocation of 2.
+        assertCode("FIXED_SLOT_SHARED_CAPACITY",
+                () -> fixedSlots.setOpen(cruiseId, extra.windowId(), extra.slotId(), true));
+        assertEquals("DRAFT", jdbc.queryForObject("""
+                SELECT status FROM "ServiceSchedule" WHERE service_schedule_id=?
+                """, String.class, extra.slotId()));
+    }
+
+    private record PoolFixture(UUID serviceId, UUID windowId, UUID slotId) {}
+
+    private PoolFixture poolFixture(UUID staffingRequest, Instant start, int minutes, int capacity) {
+        UUID service = UUID.randomUUID(), window = UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO "Service" (service_id,service_code,service_name,service_type,status,
+                    requires_schedule,duration_minutes,capacity,price,currency_code,unit_code,can_buy_pre_cruise,
+                    created_at,updated_at)
+                VALUES (?,?,'QA pool service','FOOD','ACTIVE',true,?,?,0,'VND','SESSION',true,now(),now())
+                """, service, "QA-" + service, minutes, capacity);
+        jdbc.update("""
+                INSERT INTO "DeckServiceAssignment" (assignment_id,deck_id,service_id,created_at)
+                VALUES (gen_random_uuid(),?,?,now())
+                """, serviceDeck(), service);
+        jdbc.update("""
+                INSERT INTO "AreaServiceAssignment" (assignment_id,area_object_id,service_id,inherit_permissions)
+                VALUES (gen_random_uuid(),?,?,true)
+                """, serviceAreaId, service);
+        jdbc.update("""
+                INSERT INTO "StaffingServicePlacement" (request_id,service_id,area_id)
+                VALUES (?,?,?)
+                """, staffingRequest, service, serviceAreaId);
+        jdbc.update("""
+                INSERT INTO "CruiseServiceOperationalWindow"
+                    (operational_window_id,cruise_id,service_id,starts_at,ends_at)
+                VALUES (?,?,?,?,?)
+                """, window, cruiseId, service, Timestamp.from(start),
+                Timestamp.from(start.plusSeconds(minutes * 60L)));
+        var slot = fixedSlots.generate(cruiseId, window, "QA common pool").getFirst();
+        return new PoolFixture(service, window, slot.id());
+    }
+
+    @Test void concurrentFixedSlotBookingsAndRescheduleNeverExceedCapacity() throws Exception {
+        UUID serviceId = UUID.randomUUID();
+        UUID windowId = UUID.randomUUID();
+        Instant start = departure.plusSeconds(3600);
+        jdbc.update("""
+                INSERT INTO "Service" (service_id,service_code,service_name,service_type,status,
+                    requires_schedule,duration_minutes,capacity,price,currency_code,unit_code,created_at,updated_at)
+                VALUES (?,?,'QA fixed slot race','FOOD','ACTIVE',true,60,1,0,'VND','SESSION',now(),now())
+                """, serviceId, "QA-" + serviceId);
+        jdbc.update("""
+                INSERT INTO "CruiseServiceOperationalWindow"
+                    (operational_window_id,cruise_id,service_id,starts_at,ends_at)
+                VALUES (?,?,?,?,?)
+                """, windowId, cruiseId, serviceId, Timestamp.from(start), Timestamp.from(start.plusSeconds(7200)));
+        jdbc.update("""
+                INSERT INTO "DeckServiceAssignment" (assignment_id,deck_id,service_id,created_at)
+                SELECT gen_random_uuid(), deck_id, ?, now() FROM "Deck" WHERE ship_id=?
+                """, serviceId, shipId);
+        var slots = fixedSlots.generate(cruiseId, windowId, "QA race room");
+        assertEquals(2, slots.size());
+        UUID firstSlot = slots.getFirst().id();
+        UUID secondSlot = slots.getLast().id();
+        UUID otherService = UUID.randomUUID();
+        em.flush();
+        // Seed open inventory directly so this test isolates the passenger transaction.
+        jdbc.update("""
+                UPDATE "Cruise" SET status='PUBLISHED' WHERE cruise_id=?
+                """, cruiseId);
+        jdbc.update("""
+                UPDATE "ServiceSchedule" SET status='OPEN' WHERE operational_window_id=?
+                """, windowId);
+        assertTrue(slotRepository.hasOverlappingBookableService(cruiseId, otherService,
+                start.plusSeconds(60), start.plusSeconds(120), true));
+        assertFalse(slotRepository.hasOverlappingBookableService(cruiseId, otherService,
+                start.plusSeconds(7200), start.plusSeconds(10800), true));
+        var firstBuyer = fixedSlotBuyer();
+        var secondBuyer = fixedSlotBuyer();
+        em.flush();
+        UUID grant = seedFixedSlotEntitlement(firstBuyer, serviceId);
+        TestTransaction.flagForCommit();
+        TestTransaction.end();
+
+        var ready = new CountDownLatch(2);
+        var go = new CountDownLatch(1);
+        UUID firstRequest;
+        UUID secondRequest;
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            var firstResult = executor.submit(() -> raceForSlot(firstBuyer, serviceId, firstSlot, ready, go));
+            var secondResult = executor.submit(() -> raceForSlot(secondBuyer, serviceId, firstSlot, ready, go));
+            try {
+                assertTrue(ready.await(15, TimeUnit.SECONDS));
+            } finally {
+                go.countDown();
+            }
+            firstRequest = firstResult.get(60, TimeUnit.SECONDS);
+            secondRequest = secondResult.get(60, TimeUnit.SECONDS);
+        }
+        assertTrue((firstRequest == null) != (secondRequest == null), "One transaction must get the last seat");
+        assertEquals(1L, reservedQuantity(firstSlot));
+        assertEquals(0L, reservedQuantity(secondSlot));
+        assertEquals(1L, jdbc.queryForObject("""
+                SELECT count(*) FROM "ServiceRequest" WHERE service_id=?
+                """, Long.class, serviceId));
+
+        UUID winnerRequest = firstRequest != null ? firstRequest : secondRequest;
+        var winner = firstRequest != null ? firstBuyer : secondBuyer;
+        var other = firstRequest != null ? secondBuyer : firstBuyer;
+        String moveKey = UUID.randomUUID().toString();
+        var moved = serviceRequests.reschedule(winnerRequest, winner.userId(), firstSlot, secondSlot, 1, moveKey);
+        assertEquals(moved, serviceRequests.reschedule(winnerRequest, winner.userId(), firstSlot, secondSlot, 1, moveKey));
+        assertCode("IDEMPOTENCY_CONFLICT",
+                () -> serviceRequests.reschedule(winnerRequest, winner.userId(), firstSlot, secondSlot, 2, moveKey));
+        assertEquals(0L, reservedQuantity(firstSlot));
+        assertEquals(1L, reservedQuantity(secondSlot));
+
+        serviceRequests.create(other.userId(), serviceId, other.bookingPassengerId(), firstSlot, 1, null,
+                UUID.randomUUID().toString());
+        assertCode("SERVICE_SCHEDULE_FULL",
+                () -> serviceRequests.reschedule(winnerRequest, winner.userId(), secondSlot, firstSlot, 1,
+                        UUID.randomUUID().toString()));
+        assertEquals(secondSlot, jdbc.queryForObject("""
+                SELECT service_schedule_id FROM "ServiceRequest" WHERE service_request_id=?
+                """, UUID.class, winnerRequest));
+        assertEquals(1L, reservedQuantity(firstSlot));
+        assertEquals(1L, reservedQuantity(secondSlot));
+        assertEquals(1L, jdbc.queryForObject("""
+                SELECT count(*) FROM "ServiceRequest"
+                WHERE service_id=? AND fare_benefit_snapshot_id=?
+                  AND status IN ('REQUESTED','ACCEPTED','IN_PROGRESS')
+                """, Long.class, serviceId, grant));
+        assertEquals(1L, jdbc.queryForObject("""
+                SELECT count(*) FROM "ServiceRequest" WHERE service_id=? AND fare_benefit_snapshot_id IS NULL
+                """, Long.class, serviceId));
+        assertEquals(0L, jdbc.queryForObject("""
+                SELECT count(*) FROM "ServiceUsage" WHERE fare_benefit_snapshot_id=?
+                """, Long.class, grant));
+    }
+
+    private UUID seedFixedSlotEntitlement(FixedSlotBuyer buyer, UUID serviceId) {
+        UUID template = UUID.randomUUID();
+        UUID version = UUID.randomUUID();
+        UUID offer = UUID.randomUUID();
+        UUID price = UUID.randomUUID();
+        UUID benefit = UUID.randomUUID();
+        UUID grant = UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO "FarePackageTemplate" (template_id,template_code,created_by,created_at)
+                VALUES (?,?,?,now())
+                """, template, "QA-" + template, buyer.userId());
+        jdbc.update("""
+                INSERT INTO "FarePackageTemplateVersion"
+                    (template_version_id,template_id,version_number,name,logical_categories,status,created_at)
+                VALUES (?,?,1,'QA package','[]','PUBLISHED',now())
+                """, version, template);
+        jdbc.update("""
+                INSERT INTO "DepartureFarePackage" (offer_id,cruise_id,template_version_id,ship_id,
+                    logical_category,proposed_cabin_type,sales_start,sales_end,status,created_at,created_by)
+                VALUES (?,?,?,?,'QA','OCEAN_VIEW',now(),?,'PUBLISHED',now(),?)
+                """, offer, cruiseId, version, shipId, Timestamp.from(departure), buyer.userId());
+        jdbc.update("""
+                INSERT INTO "DepartureFarePackagePrice" (price_revision_id,offer_id,template_version_id,
+                    revision_number,offer_commercial_revision,amount,currency_code,price_unit,status,
+                    created_by,created_at)
+                VALUES (?,?,?,1,0,0,'VND','PERSON','DRAFT',?,now())
+                """, price, offer, version, buyer.userId());
+        jdbc.update("""
+                INSERT INTO "FarePackageBenefit" (benefit_id,template_version_id,inclusion,service_id,
+                    quantity_limit,eligibility,usage_unit,usage_policy,service_unit_code,requires_reservation)
+                VALUES (?,?,'LIMITED_INCLUDED',?,1,'QA','SERVICE_UNIT','LIMITED','SESSION',true)
+                """, benefit, version, serviceId);
+        jdbc.update("""
+                UPDATE "BookingPassenger" SET fare_offer_id=?, fare_price_revision_id=?, fare_template_version_id=?,
+                    fare_cabin_category='QA', fare_selection_payload='{}'::jsonb, cabin_group_key='qa',
+                    cabin_selection_mode='CATEGORY_HOLD' WHERE booking_passenger_id=?
+                """, offer, price, version, buyer.bookingPassengerId());
+        jdbc.update("""
+                INSERT INTO "BookingFareSnapshot" (booking_passenger_id,booking_id,offer_id,template_version_id,
+                    price_revision_id,ship_id,logical_category,cabin_type,amount,currency_code,price_unit,
+                    template_name,purchased_at)
+                SELECT booking_passenger_id,booking_id,?,?,?,?, 'QA','OCEAN_VIEW',0,'VND','PERSON','QA package',now()
+                FROM "BookingPassenger" WHERE booking_passenger_id=?
+                """, offer, version, price, shipId, buyer.bookingPassengerId());
+        jdbc.update("""
+                INSERT INTO "BookingFareBenefitSnapshot" (snapshot_benefit_id,booking_passenger_id,
+                    source_benefit_id,inclusion,service_id,quantity_limit,eligibility,resource_name,
+                    occurrence_bindings,usage_unit,usage_policy,service_unit_code,requires_reservation,
+                    entitlement_granted_at)
+                VALUES (?,?,?,'LIMITED_INCLUDED',?,1,'QA','QA service','[]','SERVICE_UNIT','LIMITED','SESSION',true,now())
+                """, grant, buyer.bookingPassengerId(), benefit, serviceId);
+        return grant;
+    }
+
+    private record FixedSlotBuyer(UUID userId, UUID bookingPassengerId) {}
+
+    private FixedSlotBuyer fixedSlotBuyer() {
+        var user = new User();
+        user.setUsername("slot-race-" + UUID.randomUUID());
+        user.setPasswordHash("not-used");
+        user.setStatus(UserStatus.ACTIVE);
+        em.persist(user);
+
+        var passenger = new Passenger();
+        passenger.setUser(user);
+        passenger.setFullName("QA fixed slot passenger");
+        em.persist(passenger);
+
+        var booking = new Booking();
+        booking.setCruise(em.getReference(Cruise.class, cruiseId));
+        booking.setBookedByUser(user);
+        booking.setBookingReference("slot-race-" + UUID.randomUUID());
+        booking.setBookingStatus(BookingStatus.Confirmed);
+        booking.setAgreedFareAmount(BigDecimal.ZERO);
+        booking.setRequiredDepositAmount(BigDecimal.ZERO);
+        booking.setCurrency("VND");
+        em.persist(booking);
+
+        var bookingPassenger = new BookingPassenger();
+        bookingPassenger.setBooking(booking);
+        bookingPassenger.setPassenger(passenger);
+        bookingPassenger.setParticipationStatus(BookingPassengerParticipationStatus.Active);
+        em.persist(bookingPassenger);
+        return new FixedSlotBuyer(user.getUserId(), bookingPassenger.getBookingPassengerId());
+    }
+
+    private UUID raceForSlot(FixedSlotBuyer buyer, UUID serviceId, UUID slotId,
+            CountDownLatch ready, CountDownLatch go) throws InterruptedException {
+        ready.countDown();
+        assertTrue(go.await(15, TimeUnit.SECONDS));
+        try {
+            return serviceRequests.create(buyer.userId(), serviceId, buyer.bookingPassengerId(), slotId, 1,
+                    null, UUID.randomUUID().toString()).getServiceRequestId();
+        } catch (IllegalStateException e) {
+            assertEquals("Requested quantity exceeds remaining schedule capacity", e.getMessage());
+            return null;
+        }
+    }
+
+    private long reservedQuantity(UUID slotId) {
+        return jdbc.queryForObject("""
+                SELECT coalesce(sum(quantity),0) FROM "ServiceRequest"
+                WHERE service_schedule_id=? AND status IN ('REQUESTED','ACCEPTED','IN_PROGRESS')
+                """, Long.class, slotId);
     }
 
     @Test void activitySelectionUsesOnlyTheEffectiveReadyModel() throws Exception {
@@ -271,7 +644,7 @@ class ItineraryProgramsPostgresIntegrationTest {
                 .andExpect(jsonPath("$.data.activityAreas[0].id").value(draftArea.toString()));
     }
 
-    @Test void budgetGateAndDeckBlockersUseThePublishedHttpContract() throws Exception {
+    @Test void budgetGateAndOptionalDeckUseThePublishedHttpContract() throws Exception {
         String crm = coordinatorToken();
         var asm = actor(Role.ACTIVITY_SERVICE_MANAGER);
         String budget = "/cruise/{id}/preparation/operating-budget";
@@ -311,7 +684,7 @@ class ItineraryProgramsPostgresIntegrationTest {
         em.clear();
         mvc.perform(get(locations, cruiseId).header("Authorization", token(asm)))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.deckBlocker").value("SHIP_DECK_REQUIRED"))
-                .andExpect(jsonPath("$.data.canPropose").value(false));
+                .andExpect(jsonPath("$.data.canPropose").value(true));
         jdbc.update("UPDATE \"Cruise\" SET ship_id=NULL WHERE cruise_id=?", cruiseId);
         em.clear();
         mvc.perform(get(locations, cruiseId).header("Authorization", token(asm)))
@@ -324,10 +697,12 @@ class ItineraryProgramsPostgresIntegrationTest {
         var ship = actor(Role.SHIP_MANAGER, Role.OPERATIONS_MANAGER);
         var hr = actor(Role.HR_MANAGER);
         var ops = actor(Role.OPERATIONS_MANAGER);
-        staffingFixture(crm, ship, hr);
+        staffingFixture(crm, ship, hr, true);
         var pending = staffing.submit(cruiseId, new CreateRequest(revision(), List.of()), crm);
         assertEquals("PENDING_ASM", pending.status());
         var shipReview = completeAsm(pending, asm, crm);
+        assertTrue(staffing.inbox(ship).stream().anyMatch(item -> pending.id().equals(item.id())));
+        assertTrue(staffing.inbox(actor(Role.SHIP_MANAGER)).stream().noneMatch(item -> pending.id().equals(item.id())));
         var empty = staffing.saveShipPlan(pending.id(), new ShipPlanInput(shipReview.revision(), List.of(), List.of()), ship);
         assertTrue(empty.shipPlanReady());
         assertTrue(empty.plannedServices().isEmpty());

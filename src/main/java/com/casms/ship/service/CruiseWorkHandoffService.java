@@ -58,8 +58,7 @@ public class CruiseWorkHandoffService {
                    t.trip_code,t.name,tv.version_number,
                    (SELECT req.status FROM "StaffingRequest" req WHERE req.cruise_id=c.cruise_id
                        AND req.asm_program_workflow AND req.status NOT IN ('CANCELLED','RETURNED')),
-                   EXISTS (SELECT 1 FROM "CruiseStaff" crew WHERE crew.cruise_id=c.cruise_id
-                       AND crew.status='ACTIVE' AND crew.role_in_cruise='SHIP_MANAGER')
+                   %s
             FROM "CruiseWorkHandoff" w
             JOIN "Cruise" c USING(cruise_id)
             LEFT JOIN "User" u ON u.user_id=w.assignee_id
@@ -67,7 +66,7 @@ public class CruiseWorkHandoffService {
             LEFT JOIN "Ship" s ON s.ship_id=c.ship_id
             LEFT JOIN "Trip" t ON t.trip_id=c.source_trip_id
             LEFT JOIN "TripScheduleVersion" tv ON tv.version_id=c.source_version_id
-            """;
+            """.formatted(ShipManagementScope.exists("c.ship_id", "true"));
 
     private record HandoffRevision(String status, long revision) {}
 
@@ -111,11 +110,10 @@ public class CruiseWorkHandoffService {
                   OR (? AND w.work_group='SHIP' AND NOT EXISTS (
                      SELECT 1 FROM "StaffingRequest" req WHERE req.cruise_id=c.cruise_id
                      AND req.asm_program_workflow AND req.status NOT IN ('CANCELLED','RETURNED'))
-                     AND EXISTS (
-                     SELECT 1 FROM "CruiseStaff" crew WHERE crew.cruise_id=c.cruise_id
-                     AND crew.user_id=? AND crew.role_in_cruise='SHIP_MANAGER' AND crew.status='ACTIVE')))
+                     AND %s))
                 ORDER BY w.updated_at DESC,c.cruise_id,w.work_group
-                """, actor, true, asm(actor), actor.getUserId(), ship(actor), actor.getUserId());
+                """.formatted(ShipManagementScope.exists("c.ship_id", "manager.user_id=?")),
+                actor, true, asm(actor), actor.getUserId(), ship(actor), actor.getUserId());
     }
 
     @Transactional
@@ -130,7 +128,7 @@ public class CruiseWorkHandoffService {
         }
         requireStandaloneShipHandoff(cruiseId, group);
         if (group == Group.SHIP && !hasShipReviewer(cruiseId))
-            throw conflict("SHIP_MANAGER_REQUIRED", "Phân công Quản lý tàu cho tour trước khi gửi.");
+            throw conflict("SHIP_MANAGER_CONFIGURATION_REQUIRED", "Tàu cần có Quản lý tàu đang hoạt động trước khi gửi.");
         sendTask(cruiseId, group, request, actor, false);
         return forCoordinator(cruiseId, actor);
     }
@@ -272,11 +270,12 @@ public class CruiseWorkHandoffService {
             String cName = cruiseMeta.isEmpty() ? "" : String.valueOf(cruiseMeta.getFirst().get("cruise_name"));
             String cLabel = (cName != null && !cName.isBlank()) ? cCode + " — " + cName.trim() : cCode;
             List<UUID> shipManagers = jdbc.queryForList("""
-                    SELECT cs.user_id
-                    FROM "StaffingRequest" req JOIN "CruiseStaff" cs USING(cruise_id)
-                    WHERE req.cruise_id=? AND req.workflow_version='V2' AND req.status='PENDING_SHIP_REVIEW'
-                        AND cs.status='ACTIVE' AND cs.role_in_cruise='SHIP_MANAGER'
-                    """, UUID.class, cruiseId);
+                    SELECT u.user_id FROM "Cruise" c JOIN "User" u ON %s
+                    WHERE c.cruise_id=? AND EXISTS (
+                        SELECT 1 FROM "StaffingRequest" req WHERE req.cruise_id=c.cruise_id
+                            AND req.workflow_version='V2' AND req.status='PENDING_SHIP_REVIEW')
+                    """.formatted(ShipManagementScope.exists("c.ship_id", "manager.user_id=u.user_id")),
+                    UUID.class, cruiseId);
             if (!shipManagers.isEmpty()) {
                 String sTitle = "Chương trình chuyến " + cCode + " đã hoàn tất";
                 String sBody = "Quản lý hoạt động và dịch vụ đã hoàn tất chương trình chuyến "
@@ -289,26 +288,6 @@ public class CruiseWorkHandoffService {
                                 INSERT INTO "Notification" (notification_id,recipient_user_id,notification_type,title,content,created_at)
                                 VALUES (gen_random_uuid(),?,'STAFFING_WORKFLOW',?,?,now())
                                 """, smId, sTitle, sBody);
-                    }
-                }
-            } else {
-                boolean hasPendingShipReview = Boolean.TRUE.equals(jdbc.queryForObject("""
-                        SELECT EXISTS (SELECT 1 FROM "StaffingRequest"
-                            WHERE cruise_id=? AND workflow_version='V2' AND status='PENDING_SHIP_REVIEW')
-                        """, Boolean.class, cruiseId));
-                if (hasPendingShipReview) {
-                    String hrTitle = "Chuyến " + cCode + " cần phân công Quản lý tàu";
-                    String hrBody = "Chương trình chuyến " + cLabel
-                            + " đã hoàn tất nhưng chưa có Quản lý tàu phụ trách. Vui lòng phân công tại mục Phân công nhân sự.";
-                    if (notificationService != null) {
-                        notificationService.notifyRole(Role.HR_MANAGER, "STAFFING_SHIP_MANAGER_NEEDED", hrTitle, hrBody);
-                    } else {
-                        jdbc.update("""
-                                INSERT INTO "Notification" (notification_id,recipient_user_id,notification_type,title,content,created_at)
-                                SELECT gen_random_uuid(), u.user_id, 'STAFFING_SHIP_MANAGER_NEEDED', ?, ?, now()
-                                FROM "User" u JOIN "UserRole" ur USING(user_id)
-                                WHERE u.status='ACTIVE' AND ur.role='HR_MANAGER'
-                                """, hrTitle, hrBody);
                     }
                 }
             }
@@ -335,10 +314,6 @@ public class CruiseWorkHandoffService {
         packagePrograms.missing(cruiseId, true).stream()
                 .map(row -> new ItineraryProgramPolicy.Issue("PACKAGE_PROGRAM_COMPONENT_MISSING",
                         row.resourceType().name(), row.resourceId(), "Bổ sung thành phần thuộc gói: " + row.resourceName()))
-                .distinct().forEach(issues::add);
-        packagePrograms.unboundBenefits(cruiseId).stream()
-                .map(benefit -> new ItineraryProgramPolicy.Issue("PACKAGE_BENEFIT_UNBOUND", "PACKAGE_BENEFIT",
-                        benefit.id(), "Liên kết quyền lợi với chương trình chuyến cho gói: " + benefit.packageName()))
                 .distinct().forEach(issues::add);
         packagePrograms.missingRequiredShoreTours(cruiseId).stream()
                 .map(tour -> new ItineraryProgramPolicy.Issue("PACKAGE_SHORE_TOUR_MISSING", "EXCURSION",
@@ -430,16 +405,15 @@ public class CruiseWorkHandoffService {
 
     private boolean assignedShip(UUID id, CasmsPrincipal actor) {
         return ship(actor) && Boolean.TRUE.equals(jdbc.queryForObject("""
-                SELECT EXISTS(SELECT 1 FROM "CruiseStaff" WHERE cruise_id=? AND user_id=?
-                    AND status='ACTIVE' AND role_in_cruise='SHIP_MANAGER')
-                """, Boolean.class, id, actor.getUserId()));
+                SELECT EXISTS (SELECT 1 FROM "Cruise" c WHERE c.cruise_id=? AND %s)
+                """.formatted(ShipManagementScope.exists("c.ship_id", "manager.user_id=?")),
+                Boolean.class, id, actor.getUserId()));
     }
 
     private boolean hasShipReviewer(UUID id) {
         return Boolean.TRUE.equals(jdbc.queryForObject("""
-                SELECT EXISTS(SELECT 1 FROM "CruiseStaff" WHERE cruise_id=?
-                    AND status='ACTIVE' AND role_in_cruise='SHIP_MANAGER')
-                """, Boolean.class, id));
+                SELECT EXISTS (SELECT 1 FROM "Cruise" c WHERE c.cruise_id=? AND %s)
+                """.formatted(ShipManagementScope.exists("c.ship_id", "true")), Boolean.class, id));
     }
 
     private void requireCoordinator(UUID id, CasmsPrincipal actor) {

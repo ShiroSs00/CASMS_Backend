@@ -43,6 +43,7 @@ public class CruiseServiceOperationalWindowService {
     private final CruiseStopRepository stops;
     private final ItineraryDayRepository itineraryDays;
     private final ServiceOperatingHours operatingHours;
+    private final com.casms.servicepackage.repository.ServiceScheduleRepository schedules;
 
     @Transactional(readOnly = true)
     public List<OperationalWindowDtos.OperationalWindowView> listByCruise(UUID cruiseId) {
@@ -64,12 +65,25 @@ public class CruiseServiceOperationalWindowService {
     public OperationalWindowDtos.OperationalWindowView update(
             UUID cruiseId, UUID windowId, OperationalWindowDtos.OperationalWindowInput input) {
         var existing = lockForCruise(windowId, cruiseId);
+        if (schedules.existsByOperationalWindowId(windowId)
+                && (!existing.getStartsAt().equals(input.startsAt()) || !existing.getEndsAt().equals(input.endsAt())
+                    || !existing.getService().getServiceId().equals(input.serviceId())
+                    || !java.util.Objects.equals(existing.getCruiseStop() == null ? null : existing.getCruiseStop().getCruiseStopId(),
+                            input.cruiseStopId()))) {
+            throw fixedSlotsExist();
+        }
         return toView(configure(existing, cruiseId, input, windowId));
     }
 
     public void remove(UUID cruiseId, UUID windowId) {
         var existing = lockForCruise(windowId, cruiseId);
+        if (schedules.existsByOperationalWindowId(windowId)) throw fixedSlotsExist();
         windows.delete(existing);
+    }
+
+    private static BusinessException fixedSlotsExist() {
+        return new BusinessException(HttpStatus.CONFLICT, "OPERATIONAL_WINDOW_HAS_FIXED_SLOTS",
+                "Khung vận hành đã có lượt đặt và không thể đổi thời gian, dịch vụ, cảng hoặc xóa.");
     }
 
     private CruiseServiceOperationalWindow lockForCruise(UUID windowId, UUID cruiseId) {

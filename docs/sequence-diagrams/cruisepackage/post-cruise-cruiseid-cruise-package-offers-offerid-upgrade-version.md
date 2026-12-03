@@ -54,3 +54,5 @@ Service so quyền lợi tour trong phiên bản mẫu với các lần phục v
 Điều kiện chuẩn bị ASM và kiểm tra mẫu trùng theo chuyến được thực thi trong cùng giao dịch.
 
 [Sơ đồ chi tiết](../ASM-PREPARATION-EDITS.md).
+
+Kiểm tour còn thiếu khi tạo hoặc nâng phiên bản áp dụng cho quyền lợi INCLUDED và LIMITED_INCLUDED. OPTIONAL không chặn bước này.

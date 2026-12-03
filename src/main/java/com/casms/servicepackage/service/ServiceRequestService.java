@@ -41,6 +41,8 @@ import com.casms.cruisepackage.dto.CruisePackageContracts;
 import com.casms.servicepackage.entity.ServiceUsage;
 import com.casms.servicepackage.enums.ServiceUsagePolicy;
 import com.casms.ship.enums.CruiseStatus;
+import com.casms.ship.entity.Cruise;
+import java.time.temporal.ChronoUnit;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -174,6 +176,10 @@ public class ServiceRequestService {
         // Fixed-width IDs and scalar fields precede the final, nullable free-text field.
         String canonical = serviceId + "|" + bookingPassengerId + "|" + scheduleId + "|"
                 + (quantity == null ? 1 : quantity) + "|" + (note == null ? "N" : "S" + note);
+        return hash(canonical);
+    }
+
+    private static String hash(String canonical) {
         try {
             var digest = MessageDigest.getInstance("SHA-256");
             return HexFormat.of().formatHex(
@@ -290,6 +296,9 @@ public class ServiceRequestService {
         if (cruise.getStatus() == CruiseStatus.CANCELLED
                 || cruise.getStatus() == CruiseStatus.COMPLETED)
             throw new IllegalStateException("Service booking cruise is no longer active");
+        if (schedule != null && schedule.getOperationalWindowId() != null) {
+            requireBookableSlot(cruise, s, schedule, now);
+        }
         if (!onboardSale) shipServices.requireServiceRegisteredForCruise(cruise.getCruiseId(), serviceId);
         shipServices.requireServiceForRequest(cruise.getCruiseId(), serviceId);
         portCallBooking.requireOnboardBooking(cruise, now);
@@ -399,6 +408,9 @@ public class ServiceRequestService {
             if (!schedule.getService().getServiceId().equals(service.getServiceId())
                     || !"OPEN".equals(schedule.getStatus()))
                 throw new IllegalStateException("Service schedule is not open for this service");
+            if (schedule.getOperationalWindowId() != null) {
+                requireBookableSlot(r.getBooking().getCruise(), service, schedule, Instant.now());
+            }
             long other =
                     requests.sumActiveQuantityForSchedule(
                                     schedule.getServiceScheduleId(),
@@ -418,6 +430,113 @@ public class ServiceRequestService {
             fareEntitlements.validateServiceReservation(r.getFareBenefitSnapshotId(), r.getBookingPassenger(), service.getServiceId(), quantity, id);
         r.setNote(note);
         return r;
+    }
+
+    public record ServiceRequestRescheduleResult(UUID requestId, UUID scheduleId, int quantity) {}
+
+    public ServiceRequestRescheduleResult reschedule(UUID id, UUID userId, UUID expectedScheduleId,
+            UUID targetScheduleId, int quantity, String operationKey) {
+        var request = requests.lockById(id).orElseThrow(() -> missing("Service request", id));
+        assertOwner(request, userId, false);
+        String payloadHash = hash(id + "|" + expectedScheduleId + "|" + targetScheduleId + "|" + quantity);
+        var outcome = new ServiceRequestRescheduleResult(id, targetScheduleId, quantity);
+        if (requests.claimRescheduleKey(userId, operationKey, payloadHash, id) == 0) {
+            if (requests.findRescheduleHash(userId, operationKey).filter(payloadHash::equals).isEmpty()) {
+                throw replayConflict();
+            }
+            return outcome;
+        }
+
+        if (request.getStatus() != ServiceRequestStatus.REQUESTED || request.getServiceSchedule() == null
+                || request.getAssignedUser() != null) {
+            throw new BusinessException(HttpStatus.CONFLICT, "SERVICE_REQUEST_RESCHEDULE_BLOCKED",
+                    "Chỉ đổi được yêu cầu có lượt đặt đang chờ và chưa phân công.");
+        }
+        if (posLedger.isPosRequest(id)) {
+            throw new BusinessException(HttpStatus.CONFLICT, "POS_CHARGE_IMMUTABLE",
+                    "Không thể đổi lượt của yêu cầu đã ghi nhận thanh toán qua POS.");
+        }
+
+        UUID oldScheduleId = request.getServiceSchedule().getServiceScheduleId();
+        if (!oldScheduleId.equals(expectedScheduleId)) {
+            throw new BusinessException(HttpStatus.CONFLICT, "SERVICE_REQUEST_SLOT_CHANGED",
+                    "Lượt hiện tại đã thay đổi. Vui lòng tải lại yêu cầu.");
+        }
+        UUID serviceId = request.getService().getServiceId();
+        var service = services.findByIdForUpdate(serviceId).orElseThrow(() -> missing("Service", serviceId));
+        var first = lockSchedule(oldScheduleId.compareTo(targetScheduleId) <= 0 ? oldScheduleId : targetScheduleId);
+        var second = oldScheduleId.equals(targetScheduleId) ? first
+                : lockSchedule(first.getServiceScheduleId().equals(oldScheduleId) ? targetScheduleId : oldScheduleId);
+        var oldSchedule = oldScheduleId.equals(first.getServiceScheduleId()) ? first : second;
+        var target = oldScheduleId.equals(targetScheduleId) ? oldSchedule
+                : oldScheduleId.equals(first.getServiceScheduleId()) ? second : first;
+
+        var passenger = request.getBookingPassenger();
+        var booking = request.getBooking();
+        if (passenger == null || booking == null || booking.getCruise() == null
+                || booking.getBookingStatus() != BookingStatus.Confirmed
+                || passenger.getParticipationStatus() != BookingPassengerParticipationStatus.Active) {
+            throw new BusinessException("SERVICE_BOOKING_REQUIRED", "Đặt chỗ và hành khách phải còn hiệu lực.");
+        }
+        var cruise = booking.getCruise();
+        Instant now = Instant.now();
+        if (!oldSchedule.getStartsAt().isAfter(now)) {
+            throw new BusinessException(HttpStatus.CONFLICT, "SERVICE_REQUEST_SLOT_STARTED",
+                    "Lượt đặt hiện tại đã bắt đầu.");
+        }
+        if (!serviceId.equals(target.getService().getServiceId()) || target.getCruise() == null
+                || !cruise.getCruiseId().equals(target.getCruise().getCruiseId())) {
+            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "SERVICE_SCHEDULE_CRUISE_MISMATCH",
+                    "Lượt mới phải thuộc đúng dịch vụ và chuyến của hành khách.");
+        }
+        if (!"OPEN".equals(target.getStatus()) || service.getStatus() != ServiceStatus.ACTIVE) {
+            throw new BusinessException(HttpStatus.CONFLICT, "FIXED_SLOT_NOT_BOOKABLE",
+                    "Lượt mới hoặc dịch vụ không mở nhận đặt.");
+        }
+        requireBookableSlot(cruise, service, target, now);
+        if (cruise.getStatus() != CruiseStatus.IN_PROGRESS && !service.isCanBuyPreCruise()) {
+            throw new BusinessException("SERVICE_NOT_PRE_CRUISE", "Dịch vụ không nhận đặt trước chuyến.");
+        }
+        shipServices.requireServiceRegisteredForCruise(cruise.getCruiseId(), serviceId);
+        shipServices.requireServiceForRequest(cruise.getCruiseId(), serviceId);
+        portCallBooking.requireOnboardBooking(cruise, now);
+        requireOperatingHours(service, cruise.getCruiseId(), target, now);
+
+        long reserved = requests.sumActiveQuantityForSchedule(targetScheduleId, List.of(
+                ServiceRequestStatus.REQUESTED, ServiceRequestStatus.ACCEPTED, ServiceRequestStatus.IN_PROGRESS));
+        long existing = oldScheduleId.equals(targetScheduleId) ? request.getQuantity() : 0;
+        if (reserved - existing + quantity > target.getCapacity()) {
+            throw new BusinessException(HttpStatus.CONFLICT, "SERVICE_SCHEDULE_FULL",
+                    "Lượt mới không còn đủ chỗ.");
+        }
+
+        if (request.getFareBenefitSnapshotId() != null) {
+            fareEntitlements.validateServiceWindow(request.getFareBenefitSnapshotId(), target);
+            fareEntitlements.validateServiceReservation(request.getFareBenefitSnapshotId(), passenger,
+                    serviceId, quantity, id);
+        }
+        request.setQuantity(quantity);
+        requireLegacyPrepaid(request);
+        usageQuotas.requireAvailable(request, target.getStartsAt());
+        request.setServiceSchedule(target);
+        return outcome;
+    }
+
+    private ServiceSchedule lockSchedule(UUID id) {
+        return schedules.lockById(id).orElseThrow(() -> missing("Service schedule", id));
+    }
+
+    private void requireBookableSlot(Cruise cruise, Service service, ServiceSchedule schedule, Instant now) {
+        if ((cruise.getStatus() != CruiseStatus.PUBLISHED && cruise.getStatus() != CruiseStatus.IN_PROGRESS)
+                || schedule.isNeedsRevalidation()) {
+            throw new BusinessException(HttpStatus.CONFLICT, "FIXED_SLOT_NOT_BOOKABLE",
+                    "Lượt đặt chưa sẵn sàng cho chuyến này.");
+        }
+        int notice = service.getAdvanceNoticeMinutes() == null ? 0 : service.getAdvanceNoticeMinutes();
+        if (!schedule.getStartsAt().isAfter(now.plus(notice, ChronoUnit.MINUTES))) {
+            throw new BusinessException(HttpStatus.CONFLICT, "FIXED_SLOT_NOTICE_EXPIRED",
+                    "Đã hết thời hạn đăng ký lượt này.");
+        }
     }
 
     public ServiceRequest transition(UUID id, UUID userId, String action) {

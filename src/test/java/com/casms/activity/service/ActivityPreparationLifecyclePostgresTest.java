@@ -288,7 +288,7 @@ class ActivityPreparationLifecyclePostgresTest {
     }
 
     @Test
-    @DisplayName("08-AC03: Package planEligibility accepts valid PLANNED activity without OPEN, rejects CANCELLED")
+    @DisplayName("08-AC03: Package planEligibility accepts valid unbound PLANNED activity, rejects CANCELLED")
     void packagePlanEligibility_acceptsValidPlannedActivity_andRejectsCancelled() {
         Fixture f = createFixture();
         String tag = UUID.randomUUID().toString().substring(0, 8);
@@ -296,7 +296,6 @@ class ActivityPreparationLifecyclePostgresTest {
         UUID versionId = UUID.randomUUID();
         UUID benefitId = UUID.randomUUID();
         UUID offerId = UUID.randomUUID();
-        UUID bindingId = UUID.randomUUID();
         UUID priceId = UUID.randomUUID();
         UUID categoryId = UUID.randomUUID();
 
@@ -339,12 +338,6 @@ class ActivityPreparationLifecyclePostgresTest {
                 Timestamp.from(now.minus(1, ChronoUnit.DAYS)),
                 Timestamp.from(now.plus(5, ChronoUnit.DAYS)),
                 f.asm().getUserId(), categoryId);
-
-        jdbc.update("""
-                INSERT INTO "DepartureFarePackageBenefit"(
-                    binding_id, offer_id, benefit_id, onboard_activity_id)
-                VALUES (?, ?, ?, ?)
-                """, bindingId, offerId, benefitId, f.draftPlannedActivity().getOnboardActivityId());
 
         jdbc.update("""
                 INSERT INTO "DepartureFarePackagePrice"(
@@ -393,7 +386,7 @@ class ActivityPreparationLifecyclePostgresTest {
                 .andExpect(jsonPath("$.data.summary.missingCount").value(0))
                 .andExpect(jsonPath("$.data.requiredItems.length()").value(0));
 
-        // 2. Add a package intent with an ACTIVE required service -> MISSING
+        // 2. A package intent alone does not contribute to offer coverage.
         String tag = UUID.randomUUID().toString().substring(0, 8);
         UUID svcId = UUID.randomUUID();
         UUID tplId = UUID.randomUUID();
@@ -420,6 +413,30 @@ class ActivityPreparationLifecyclePostgresTest {
                 INSERT INTO "CruisePackageIntent"(cruise_id, template_version_id, created_by)
                 VALUES (?, ?, ?)
                 """, cruiseId, verId, f.asm().getUserId());
+
+        mvc.perform(get("/cruise-plans/{cruiseId}/package-coverage", cruiseId)
+                        .header("Authorization", bearer(f.asm())))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.summary.requiredCount").value(0))
+                .andExpect(jsonPath("$.data.requiredItems.length()").value(0));
+
+        // 3. Apply the version as an offer to expose the missing required service.
+        UUID categoryId = UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO "CruisePackageLogicalCategory"(
+                    logical_category_id, origin_template_id, display_name, source_ship_id, source_cabin_type)
+                VALUES (?, ?, ?, ?, 'INTERIOR')
+                """, categoryId, tplId, "Interior " + tag, f.ship().getShipId());
+        jdbc.update("""
+                INSERT INTO "CruisePackageVersionCategory"(logical_category_id, template_version_id)
+                VALUES (?, ?)
+                """, categoryId, verId);
+        jdbc.update("""
+                INSERT INTO "DepartureFarePackage"(
+                    offer_id, cruise_id, template_version_id, ship_id, logical_category, proposed_cabin_type,
+                    commercial_revision, sales_start, sales_end, status, created_at, created_by, logical_category_id)
+                VALUES (?, ?, ?, ?, 'INTERIOR', 'INTERIOR', 1, now(), now() + interval '1 day', 'DRAFT', now(), ?, ?)
+                """, UUID.randomUUID(), cruiseId, verId, f.ship().getShipId(), f.asm().getUserId(), categoryId);
 
         mvc.perform(get("/cruise-plans/{cruiseId}/package-coverage", cruiseId)
                         .header("Authorization", bearer(f.asm())))

@@ -54,3 +54,5 @@ Service so quyền lợi tour trong phiên bản mẫu với các lần phục v
 Khóa chuyến và kiểm tra quyền chuẩn bị ASM rồi đối chiếu ID mẫu trên mọi phiên bản đang áp dụng.
 
 [Sơ đồ chi tiết](../ASM-PREPARATION-EDITS.md).
+
+Kiểm tour còn thiếu khi tạo hoặc nâng phiên bản áp dụng cho quyền lợi INCLUDED và LIMITED_INCLUDED. OPTIONAL không chặn bước này.

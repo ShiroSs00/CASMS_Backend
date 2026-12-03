@@ -337,7 +337,7 @@ class StaffingWorkflowServiceTest {
         UUID service = UUID.randomUUID(), user = UUID.randomUUID(), area = UUID.randomUUID();
         when(jdbc.queryForList(contains("SELECT md5"), eq(String.class), eq(review.request())))
                 .thenReturn(List.of("checked"));
-        when(jdbc.queryForObject(contains("cs.user_id=r.ship_reviewed_by"), eq(Boolean.class), eq(review.request())))
+        when(jdbc.queryForObject(contains("manager.user_id=r.ship_reviewed_by"), eq(Boolean.class), eq(review.request())))
                 .thenReturn(true);
         when(jdbc.queryForList(contains("SELECT sp.area_id"), eq(UUID.class), eq(review.request()), eq(service)))
                 .thenReturn(List.of(area));

@@ -82,11 +82,10 @@ public class CruisePreparationService {
         return switch (sectionCode) {
             case "HOTEL_CABIN", "ENTERTAINMENT_SHORE" -> submissionScope(cruise, actor);
             case "TECHNICAL_NAUTICAL" -> actor.hasRole(Role.SHIP_MANAGER)
-                    && cruiseStaffRepository
-                            .findFirstByCruise_CruiseIdAndUser_UserIdAndStatusOrderByAssignedAtDesc(
-                                    cruise.getCruiseId(), actor.getUserId(), "ACTIVE")
-                            .filter(member -> "SHIP_MANAGER".equals(member.getRoleInCruise()))
-                            .isPresent();
+                    && Boolean.TRUE.equals(jdbc.queryForObject("""
+                    SELECT EXISTS (SELECT 1 FROM "Cruise" c WHERE c.cruise_id=? AND %s)
+                    """.formatted(ShipManagementScope.exists("c.ship_id", "manager.user_id=?")),
+                    Boolean.class, cruise.getCruiseId(), actor.getUserId()));
             case "SAFETY_CREW" -> submissionScope(cruise, actor);
             default -> false;
         };

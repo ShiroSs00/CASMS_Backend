@@ -90,7 +90,19 @@ public class ServicepackageController {
             @Size(max=100) String usageTimeZone,
             Set<@NotNull ServiceOperatingPeriod> operatingPeriods,
             @Positive Integer defaultRequiredStaff,
-            List<@NotNull @Valid ServiceOperatingWindow> operatingWindows) {
+            List<@NotNull @Valid ServiceOperatingWindow> operatingWindows,
+            @Positive Integer durationMinutes,
+            @PositiveOrZero Integer advanceNoticeMinutes) {
+        public ServiceCatalogDto(String name, String description, String type, BigDecimal price,
+                String currency, Integer capacity, Boolean scheduled, UUID categoryId,
+                Boolean canBuyPreCruise, Boolean canBuyOnboard, Boolean canSellIndependently,
+                String unitCode, ServiceUsagePolicy preCruiseUsagePolicy, Integer preCruiseUsageLimit,
+                String usageTimeZone, Set<ServiceOperatingPeriod> operatingPeriods,
+                Integer defaultRequiredStaff, List<ServiceOperatingWindow> operatingWindows) {
+            this(name, description, type, price, currency, capacity, scheduled, categoryId, canBuyPreCruise,
+                    canBuyOnboard, canSellIndependently, unitCode, preCruiseUsagePolicy, preCruiseUsageLimit,
+                    usageTimeZone, operatingPeriods, defaultRequiredStaff, operatingWindows, null, null);
+        }
         public ServiceCatalogDto(String name, String description, String type, BigDecimal price,
                 String currency, Integer capacity, Boolean scheduled, UUID categoryId,
                 Boolean canBuyPreCruise, Boolean canBuyOnboard, Boolean canSellIndependently,
@@ -149,6 +161,9 @@ public class ServicepackageController {
 
     public record ServiceRequestUpdateDto(
             @NotNull @Positive Integer quantity, @Size(max = 500) String note) {}
+
+    public record RescheduleServiceRequestInput(@NotNull UUID expectedScheduleId, @NotNull UUID scheduleId,
+            @NotNull @Positive Integer quantity, @NotBlank @Size(max = 100) String idempotencyKey) {}
 
     public record ServiceFulfillmentDto(
             @NotNull @Positive Integer fulfilledQuantity, @NotBlank @Size(max = 30) String unitCode) {}
@@ -300,7 +315,8 @@ public class ServicepackageController {
             ServiceUsagePolicy preCruiseUsagePolicy, Integer preCruiseUsageLimit, String usageTimeZone,
             Set<ServiceOperatingPeriod> operatingPeriods,
             Integer defaultRequiredStaff,
-            List<ServiceOperatingWindow> operatingWindows) {
+            List<ServiceOperatingWindow> operatingWindows,
+            Integer durationMinutes, Integer advanceNoticeMinutes) {
         static ServiceView of(Service s) {
             return new ServiceView(
                     s.getServiceId(),
@@ -320,7 +336,7 @@ public class ServicepackageController {
                     s.isCanSellIndependently(), s.getPreCruiseUsagePolicy(), s.getPreCruiseUsageLimit(),
                     s.getUsageTimeZone(), s.getOperatingPeriods(),
                     s.getDefaultRequiredStaff() == null ? 1 : s.getDefaultRequiredStaff(),
-                    s.getOperatingWindows());
+                    s.getOperatingWindows(), s.getDurationMinutes(), s.getAdvanceNoticeMinutes());
         }
     }
 
@@ -765,6 +781,15 @@ public class ServicepackageController {
                                 r.idempotencyKey())));
     }
 
+    @PreAuthorize("hasAuthority('SERVICE_REQUEST_CREATE')")
+    @PostMapping("/requests/{id}/reschedule")
+    public ApiResponse<ServiceRequestService.ServiceRequestRescheduleResult> rescheduleRequest(
+            @PathVariable UUID id, @Valid @RequestBody RescheduleServiceRequestInput input, Authentication auth) {
+        var principal = (CasmsPrincipal) auth.getPrincipal();
+        return ApiResponse.success(serviceRequests.reschedule(id, principal.getUserId(), input.expectedScheduleId(),
+                input.scheduleId(), input.quantity(), input.idempotencyKey()));
+    }
+
     @PreAuthorize("hasAnyAuthority('SERVICE_REQUEST_CREATE', 'SERVICE_REQUEST_EXECUTE')")
     @PutMapping("/requests/{id}")
     public ApiResponse<ServiceRequestView> updateRequest(
@@ -1027,6 +1052,13 @@ public class ServicepackageController {
         }
         if (r.requiresSchedule() != null) {
             s.setRequiresSchedule(r.requiresSchedule());
+        }
+        if (r.durationMinutes() != null) s.setDurationMinutes(r.durationMinutes());
+        if (r.advanceNoticeMinutes() != null) s.setAdvanceNoticeMinutes(r.advanceNoticeMinutes());
+        if (s.isRequiresSchedule() && (s.getDurationMinutes() == null || s.getDurationMinutes() < 1
+                || s.getCapacity() == null || s.getCapacity() < 1)) {
+            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "FIXED_SLOT_CATALOG_INCOMPLETE",
+                    "Dịch vụ đặt trước cần có thời lượng và công suất dương.");
         }
         if (r.categoryId() != null) {
             var cat =

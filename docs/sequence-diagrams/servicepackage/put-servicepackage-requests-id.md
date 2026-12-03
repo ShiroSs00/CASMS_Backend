@@ -29,3 +29,6 @@ sequenceDiagram
 ```
 
 See the [service/activity flow](../SERVICE-ACTIVITY-FLOWS.md#passenger-service-catalogue-eligibility). POS charged requests remain immutable and are rejected before this update path.
+
+
+Cập nhật số lượng trên lượt sinh kiểm thêm phase và thời hạn báo trước. Để đổi lịch hoặc retry theo key, dùng [luồng đổi lượt](post-servicepackage-requests-id-reschedule.md).

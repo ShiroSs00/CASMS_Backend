@@ -1,0 +1,111 @@
+# Báo cáo triển khai Backend
+
+## Git và baseline
+
+GitHub refs/heads/main trả SHA 587fa4af37951f27acbbdb9f5fe33e95c0512716. Lần kết nối trong sandbox offline thất bại. Lệnh xác minh và clone đã chạy qua quyền kết nối GitHub được duyệt. Checkout độc lập là .casms-main-587fa4af. Checkout gốc 46fc5b6a0475f3ae77c1e1487f81785d50359ff0 giữ các chỉnh sửa có sẵn. Thư mục clone xuất hiện như một mục untracked trong checkout gốc.
+
+## Hai commit riêng
+
+| Commit | Đã đối chiếu | Quyết định |
+|---|---|---|
+| 0f86a171 | Program check, batch supplement, DTO, tests và tài liệu đã có bản tích hợp b4df5e6 trên main. | Dựa trên hành vi hiện tại của main. |
+| 46fc5b6a | Bỏ bước Ship xác nhận lần hai trong V2 đã có trên main, gồm V22/V173. Một phần logic local áp dụng creator chưa kiểm active/current role và bỏ các action LEGACY. V18/V168 ở cả hai nhánh đã mang hai nội dung khác nhau. | Giữ migration main và đường LEGACY. Dùng lại các quyết định nghiệp vụ phù hợp qua patch hẹp. |
+
+## Kiểm tra baseline
+
+- Trình kiểm tra sequence trên main ghi 109 route và 545 sơ đồ còn thiếu, 0 route lỗi thời và 0 lỗi cấu trúc Mermaid. Checkout gốc ghi 98/150.
+- Java 21.0.11 có sẵn. Main không có Maven Wrapper, sử dụng Maven cài sẵn và profile junit. PostgreSQL QA là PostgreSQL 16 trong container riêng trên loopback.
+- Kiểm tra tĩnh xác định các lỗi còn lại về nguồn quyền Ship Manager, thông báo yêu cầu HR gán Ship Manager, điều kiện OPS ở bước HR và gate binding. Các quan sát này có bằng chứng tại source, còn trạng thái nghiệm thu theo ca kiểm trong ma trận.
+- Main đã có assess cabin tự động, đường V2 từ SHIP_CHECKED sang SENT_TO_HR và đánh giá PLANNED trong package eligibility. Cần kiểm thử các điều kiện cụ thể trước khi xác nhận toàn bộ AC.
+
+## Thay đổi Backend
+
+- ShipManagementScope gom điều kiện tàu, tài khoản ACTIVE, role SHIP_MANAGER hiện hành và quan hệ quản lý tàu theo domain. CruiseWorkHandoffService, StaffingWorkflowService, CruisePlanOperationsAccess, CruisePreparationService và CruiseServiceLocationService dùng điều kiện này ở các điểm chuẩn bị/placement đã sửa. Đã bỏ fallback báo HR gán quản lý và bỏ gate gán OPS trước HR_SUBMITTED. Quyền và phê duyệt OPS ở bước tương ứng.
+- CruisePackageProgramPresence và CruiseWorkHandoffService bỏ gate binding khi ASM hoàn tất. Create/upgrade không chặn vì OPTIONAL thiếu tour. Các endpoint binding cũ và dữ liệu mua tiếp tục phục vụ tương thích. Eligibility và entitlement theo nguồn hiện có vẫn được sử dụng.
+- FixedServiceSlotController và FixedServiceSlotService bổ sung list, preview, generate và booking-status. Dùng window có sẵn và tạo ServiceSchedule DRAFT. Duration/capacity phải dương khi catalog bật đặt trước. Sinh dùng khóa chuyến cùng khóa khung, kiểm overlap và có unique index. ServiceRequestService thêm guard phase và thời hạn cho lượt sinh.
+- Flyway V26 và V176 bổ sung khóa ngoại/index và loại lượt sinh khỏi nguồn lịch nhân sự cũ. Thay đổi là schema tiến về trước, các checksum migration cũ được giữ.
+- Tài liệu sequence dùng generator repo để điền trace còn thiếu, giữ các mô tả đã có và bổ sung kiểm tra tay cho các flow thay đổi. Các trace tự sinh còn trạng thái chờ rà nghiệp vụ. Checker pass 863 route.
+
+## Bằng chứng PostgreSQL
+
+- PostgreSQL 16.15 trong container QA loopback. Lần baseline chạy 87 test, 0 failures, 18 errors, 0 skips. 18 lỗi có chung nguyên nhân JWT secret QA chưa cấu hình. Flyway legacy đã tới V175.
+- Lần chạy kế tiếp áp dụng V176. Đọc lại từ kết nối psql riêng thấy V168, V173, V175, V176 đều success và đúng một index uq_service_schedule_operational_window_start. Bộ kiểm checksum có 3 test pass trong lần này.
+- Đường cài mới chạy Flyway trên database thứ hai trong cùng container QA. Kết quả immutable migration runner ghi executed=25, version=26, validation=true.
+- Fixture UxScheduledRequestTest đã được cập nhật theo điều kiện passenger active, giờ và request hiện tại. Lần test trước cập nhật fixture ghi 111 test, 5 failures, 19 errors, 0 skips. Trong số này có 18 lỗi JWT, 5 kết quả đỏ ở UxScheduledRequestTest và một mock staffing còn phụ thuộc SQL cũ.
+
+## Phạm vi cần hoàn tất
+
+- Chưa có đủ bằng chứng độc lập hậu giao dịch cho rollback sau khi gắn mapping và đua chỗ cuối. Chưa nghiệm thu toàn tuyến bằng cùng một cruise fixture từ ASM đến OPS và hành khách.
+- Model hiện chặn mở slot chồng lấn khi chung hoặc thiếu placement xác định. Chưa có định lượng pool thiết bị/nhân sự đa khu vực. Chưa có đổi giờ đặt đã lưu, tái sinh sau thay đổi cấu hình có lịch cũ, hoặc kiểm ghi nhận hết hạn đồng thời.
+- Không tái hiện lỗi coverage lịch sử theo trace gốc. Checklist permission, lifecycle, giá và entitlement vẫn có nhánh chưa kiểm đủ theo ma trận.
+- Đã đối chiếu các prompt phụ 04, 06, 08, 09 ở Downloads theo phạm vi BE. Ma trận liệt kê tập AC ở mục 11 của prompt tổng hợp, với trạng thái từng mục. Chưa đối chiếu đầy đủ toàn bộ catalog 55 AC.
+- FE kiểm tra source từ GitHub, chưa có checkout FE tại các vị trí đã tìm để đối chiếu git status trước/sau. Không có chỉnh sửa, commit, push, merge, deploy hoặc chạy UI phía FE.
+- Vai trò đã thực hiện gồm BA xác minh scope và migration, Backend triển khai slot và tài liệu liên quan, QA rà source và nguyên nhân lỗi test, phiên chính đối chiếu Git, triển khai staffing/package, chạy kiểm thử và tổng hợp.
+- Quyền OPS mới gồm thao tác với lượt đặt trên khung đã có. Quyền tạo/sửa khung vận hành gốc còn theo workflow chuẩn bị hiện hữu.
+
+## Kết quả thực chạy theo tính năng
+
+- Ca PostgreSQL fixedServiceSlotsGenerateDraftAndReuseStoredIds trả 14 lượt DRAFT và 42 chỗ từ dữ liệu 08:00–22:00, duration 60, capacity 3. Đọc lại 14 dòng ServiceSchedule theo window ID và so đúng ID sau generate lần hai. Gọi mở lượt trong DRAFT bị từ chối bằng FIXED_SLOT_NOT_BOOKABLE. Ca này chạy trong transaction fixture. Readback riêng của index Flyway được ghi ở trên.
+- Ca staffingV2ShipsWithoutServiceAreasAndTechnicalApprovalHasItsOwnRevision đi qua hồ sơ có người sở hữu tàu ACTIVE đúng role, không tạo CruiseStaff SHIP_MANAGER cho chuyến đó. Manager không có scope không thấy request trong inbox. MockMvc review-details dùng JWT. Ca kiểm SHIP_CHECKED → SENT_TO_HR → HR_SUBMITTED → PLANNER_CONFIRMED → OPS_APPROVED.
+- Kết quả có JWT trước khi đồng bộ nốt hai kỳ vọng test là 113 test, 2 failures, 0 errors, 0 skips. Một kỳ vọng cũ bắt boong mới cho phép đề xuất, một kỳ vọng cũ từ chối giá danh mục VND. Hai ca được sửa để giữ hợp đồng boong tùy chọn và snapshot VND mà main đã hỗ trợ.
+- Giới hạn một lần preview/generate là 500 lượt cho mỗi khung. Nếu đạt giới hạn này response báo FIXED_SLOT_BATCH_LIMIT và OPS chia khung thành các đợt nhỏ hơn.
+- Không tìm thấy REQUIREMENTS_ACCEPTANCE_CATALOG.json/csv ở thư mục chứa các prompt đã cung cấp. Danh sách đã xác minh có 50 ID thuộc prompt tổng hợp.
+
+## Kết quả bộ regression chính
+
+Maven hoàn tất exit 0 trên checkout độc lập, 113 tests, 0 failures, 0 errors và 0 skips, gồm 38 ca của ItineraryProgramsPostgresIntegrationTest. JAVA_HOME và Maven lấy từ môi trường cài sẵn. JWT ngẫu nhiên chỉ dùng trong process test.
+
+```powershell
+mvn -B -Pjunit '-Dtest=ItineraryProgramsPostgresIntegrationTest,CruiseWorkHandoffServiceTest,CruisePackageProgramTest,ShoreExcursionServiceTest,StaffingWorkflowServiceTest,FixedServiceSlotServiceTest,MigrationChecksumLockTest,ServiceScheduleEditingTest,UxScheduledRequestTest' test
+python scripts/sequence_docs.py --check
+git diff --check
+```
+
+Ví dụ bằng chứng API đã lược định danh và chỉ giữ trường được assert
+
+- GET /cruises/staffing-requests/{requestId}/review-details với JWT QA của quản lý hợp lệ trả HTTP 200 và data.shipPlanReady=true.
+- GET /cruise/{cruiseId}/service-locations khi tàu chưa có boong trả HTTP 200, data.deckBlocker=SHIP_DECK_REQUIRED và data.canPropose=true. Cảnh báo boong không chặn đề xuất không có boong.
+- PostgreSQL readback theo operational_window_id ghi count=14 ngay sau generate. Đây là dữ liệu fixture cùng giao dịch. Đọc riêng PostgreSQL cho migration kiểm sample cấu trúc và index, không chứa dữ liệu khách.
+
+Inventory baseline thiếu route đang có trong source. Một phần file generator còn bị quy tắc .gitignore chặn. Đã bổ sung trace bằng script hiện hành, giữ các sơ đồ viết tay và mở allowlist cho Markdown/Mermaid. Checker đạt 863 route và cấu trúc file trong lần chạy sau sửa.
+
+HEAD của checkout độc lập sau công việc vẫn là 587fa4af37951f27acbbdb9f5fe33e95c0512716. Thay đổi ở working tree của checkout này.
+
+Bộ bổ sung lifecycle và coverage ở lần đầu có 8 test, 1 failure, 0 errors, 0 skips. Ca coverage nhận HTTP 200 và requiredCount=0 cho intent-only. Kỳ vọng cũ là 1, trong khi source trên main đọc các DepartureFarePackage đã áp dụng. Fixture đã tách intent-only và applied offer để kiểm đúng từng nghĩa. Fixture PLANNED cũng đã bỏ bản ghi binding đặt tay.
+
+## Kết quả bổ sung lifecycle và coverage
+
+Lệnh mvn -B -Pjunit '-Dtest=ActivityPreparationLifecyclePostgresTest,Phase01AsmOwnershipAndLifecyclePostgresTest' test hoàn tất exit 0 với 8 tests, 0 failures, 0 errors và 0 skips. Bộ chính hoàn tất 18:43:07 ICT và bộ bổ sung hoàn tất 18:49:58 ICT ngày 03/12/2026. Tổng 121 ca trong hai lần chạy cuối, gồm 46 ca PostgreSQL.
+
+- Open và dời thời tiết qua API trên DRAFT trả HTTP 409. Activity vẫn PLANNED sau direct open bị từ chối. Dữ liệu OPEN lịch sử và bản ghi đăng ký hiện hữu được giữ.
+- planCandidates chấp nhận cấu hình PLANNED khi fixture không tạo binding. Hủy occurrence làm xuất hiện blocker INCLUDED_BENEFIT_UNAVAILABLE.
+- GET /cruise-plans/{cruiseId}/package-coverage trả HTTP 200. Intent-only có requiredCount=0. Khi tạo applied offer với dịch vụ chưa có trên chuyến, response có requiredCount=1, missingCount=1 và item MISSING. Lỗi 500 lịch sử chưa được tái hiện với fixture này.
+
+## Bổ sung sau kiểm thử baseline
+
+- ServiceRequestService, ServiceRequestRepository và ServicepackageController bổ sung đổi lượt hoặc số lượng bằng POST /servicepackage/requests/{id}/reschedule. Trong cùng transaction, khóa request, service và hai lượt theo thứ tự UUID, kiểm sức chứa và giữ snapshot. Operation key dùng IdempotencyRecord hiện có.
+- CruiseScopedProgramsController và CruisePlanOperationsAccess mở quyền cấu hình khung cho OPS có CRUISE_VALIDATE khi chuyến DRAFT có tàu và điều phối viên. Vẫn kiểm trạng thái hồ sơ editable, If-Match và lịch phụ thuộc. Giữ scope ASM cho nhiệm vụ chuẩn bị hiện có.
+- FixedServiceSlotService và ServiceScheduleManagementService chặn hai dịch vụ mở lượt chồng nhau trong cùng chuyến khi chưa có bằng chứng nguồn lực độc lập. Chính sách bảo thủ này không định lượng sức chứa thiết bị hoặc nhân sự và chưa bao phủ walk-in ngoài ServiceSchedule.
+- CruiseServiceLocationService trả đề xuất trước khi bàn giao ở inbox kèm canAssign, assignmentBlocker, assignmentRequestId và recipientId. Đường GET chỉ đọc.
+- ShipServiceAvailability lấy service walk-in từ quyền lợi của phiên bản offer PUBLISHED, cùng mapping hoạt động đúng tàu. Phần này không cần binding từng occurrence.
+- Lần kiểm thử đầu của đợt bổ sung chạy 37 ca, có 1 failure và 3 errors. Ca race chưa flush lịch trước JDBC update. Ba ca placement dùng user mặc định của CI. Trong lần chạy placement riêng trước đó, rollback mapping qua kết nối riêng và sai quyền/revision đều qua, ca bố trí khác boong gợi ý dừng ở inbox trước sửa.
+- API inventory và sequence check qua 864 route. Đợt bổ sung không thêm migration.
+
+PostgreSQL xác nhận ba ca ItineraryProgramsPostgresIntegrationTest đạt. OPS tạo và xóa khung với revision hợp lệ, CRM bị từ chối và revision cũ trả 409. Race mở sẵn fixture bằng SQL, sau đó chạy hai transaction đặt dịch vụ thật với capacity=1 và đọc lại một yêu cầu giữ chỗ sau commit. Đổi sang lượt trống, retry cùng key, từ chối key trùng khác payload và giữ nguyên lượt cũ khi lượt đích đầy đều qua. Ca này dùng dịch vụ giá 0 và chưa chứng minh double charge hay double consume quyền lợi.
+
+Lần chạy lại kết thúc exit 0 với 6/6 ca PostgreSQL, 0 failures, 0 errors, 0 skips. Ba ca placement xác nhận lưu vị trí khác boong gợi ý, từ chối actor ngoài scope hoặc revision cũ, và rollback các mapping sau lỗi qua kết nối đọc lại riêng. Sau lần chạy lại, cả 37 ca khác nhau của đợt này đều có kết quả đạt. Hai ca đã đạt ở lần đầu cũng được chạy lại. BA rà scope OPS và pool, Backend triển khai đổi lượt, QA triển khai và xác minh fixture, phiên chính tích hợp và kiểm tra tài liệu.
+
+## Định lượng nguồn lực và ngừng ghi binding
+
+- FixedServiceSlotService cấp công suất theo đỉnh tải giao nhau của các lượt trong cùng chuyến. Lượt OPEN giữ công suất đã cấp. Lượt đóng chỉ tính các yêu cầu còn giữ chỗ. Chuyến khác có hạn mức riêng. Lượt giao nhau chưa xác minh nguồn lực vẫn chặn mở.
+- API booking-status nhận poolCapacity và slotCapacity tùy chọn. Mô hình hiện dùng một nguồn lực chung cho mỗi chuyến, với hạn mức cố định sau cấu hình đầu tiên. V27/V177 tạo bảng CruiseFixedSlotPool và cờ pool_allocated giữ lịch cũ.
+- CruisePackageService ngừng hai thao tác ghi binding thủ công và tự động. Payload hợp lệ từ actor có quyền nhận 410 BENEFIT_BINDING_REMOVED. Dữ liệu binding lịch sử vẫn được đọc. Program-check và entitlement theo version và nguồn chương trình hiện hành.
+- Đợt kiểm thử mở rộng trước patch chạy 5 ca PostgreSQL, có 2 failures. Một ca xác nhận API binding cũ trả 422 thay vì 410. Ca còn lại kỳ vọng danh sách proposal hiện hành trả record đã thu hồi. Đã đồng bộ test withdrawal để kiểm HTTP 200 với danh sách hiện hành rỗng và đọc riêng status/revision đã lưu trong DB.
+
+V27 cài mới có 26 migration thực thi và validate=true. Legacy V177 đã áp dụng được trên V176 và psql xác nhận cả hai success từ một kết nối riêng. MigrationChecksumLockTest chạy 3 ca, 0 lỗi. FixedServiceSlotServiceTest chạy 4 ca, 0 lỗi.
+
+Ca PostgreSQL công suất hỗn hợp 60/90/150/30 phút đi qua phương thức mở thật, cho phép tổng tải đỉnh bằng hạn mức 5 và chặn khi lượt đóng còn hai chỗ giữ. Ca tranh chỗ và đổi lượt với khách gói/khách lẻ xác nhận readback một grant giữ và không consume trước hoàn tất. Ca MockMvc upgrade/tour xác nhận version thiếu tour bị chặn, hai occurrence hợp lệ không tạo binding, hai POST legacy trả 410.
+
+Hai ca POS PostgreSQL đạt, không fail/error/skip. Replay cùng key trả cùng saleId, key trùng khác payload trả 409 và DB có đúng một Charge. Khi hai thiết bị tranh hạn mức, hai response là 201 và 422, DB vẫn chỉ có một Charge. Đây là bằng chứng riêng cho POS và không gộp với race đặt lượt cố định.
+
+Kết quả đợt sửa: 18 ca khác nhau đã đạt qua các lần chạy có chọn lọc, gồm 11 ca đạt ban đầu, 4 ca đạt ở lần chạy lại (upgrade/410, pool, race quyền lợi, HR), 1 ca withdrawal đạt sau khi xác nhận response lược mảng rỗng, và 2 ca POS. Lượt chạy withdrawal cuối exit 0, 1 test, 0 failures, 0 errors, 0 skips. QA viết ca race quyền lợi, Backend triển khai pool và phiên chính ngừng ghi binding, chạy kiểm thử và đồng bộ tài liệu. Checker đạt 864 route.

@@ -117,3 +117,44 @@ sequenceDiagram
         OPS-->>CRM: REQUEST_REVISION và staffing HR_SUBMITTED kèm lý do
     end
 ```
+
+## Phạm vi Quản lý tàu và chuyển giao V2
+
+```mermaid
+sequenceDiagram
+    actor ASM
+    actor Ship as Quản lý tàu
+    actor HR
+    participant Security as Spring Security và quyền theo chuyến
+    participant API as CruiseWorkHandoffController / StaffingWorkflowController
+    participant Service as CruiseWorkHandoffService / StaffingWorkflowService
+    participant DB as PostgreSQL
+    ASM->>Security: COMPLETE nhóm ASM với revision hiện tại
+    Security->>API: Vai trò và quyền nhóm ASM
+    API->>Service: respond và khóa chuyến
+    Service->>DB: Kiểm coverage theo nguồn và công việc chương trình
+    alt Thành phần bắt buộc còn thiếu
+        Service-->>API: 422 kèm issues, không ghi trạng thái
+    else Chương trình đủ
+        Service->>DB: Ghi handoff, nâng PENDING_SHIP_REVIEW, audit và thông báo
+        Note over Service,DB: Cùng transaction. Người nhận là quản lý tàu ACTIVE có role SHIP_MANAGER hiện tại.
+        Service-->>API: Task và revision sau cập nhật
+    end
+    Ship->>Security: Inbox và thao tác placement/ship plan
+    Security->>API: Vai trò, quyền, phạm vi tàu
+    API->>Service: Kiểm phân công theo tàu và bước PENDING_SHIP_REVIEW
+    Service->>DB: So revision, khóa và ghi vị trí cùng mapping
+    Service-->>Ship: Response có readback hoặc 403/409
+    Ship->>API: SHIP_CHECKED với revision hiện tại
+    API->>Service: Kiểm kế hoạch tàu và định biên
+    Service->>DB: Ghi SENT_TO_HR ở V2 và audit
+    HR->>API: HR_SUBMITTED với revision hiện tại
+    API->>Service: Kiểm phân công thực tế
+    Service->>DB: Ghi HR_SUBMITTED và thông báo CRM
+    Note over Service,DB: OPS phê duyệt ở bước riêng. V2 giữ đường đọc record SHIP_CONFIRMED lịch sử.
+```
+
+Cùng nguồn phạm vi tàu cho công việc, danh sách staffing và placement.
+Quan hệ tàu theo creator đã được domain quy định hoặc phân công đang hoạt động trên cùng tàu ở chuyến chưa kết thúc.
+Tài khoản phải ACTIVE và đang có role SHIP_MANAGER. Lỗi cấu hình khi gửi công việc nhóm SHIP là SHIP_MANAGER_CONFIGURATION_REQUIRED.
+Endpoint HR ship-manager-needed tiếp tục đọc để tương thích và chỉ trả chuyến thiếu quản lý hợp lệ theo nguồn mới.

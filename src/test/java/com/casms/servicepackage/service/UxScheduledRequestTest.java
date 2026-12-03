@@ -7,6 +7,7 @@ import static org.mockito.Mockito.*;
 import com.casms.booking.entity.Booking;
 import com.casms.booking.entity.BookingPassenger;
 import com.casms.booking.enums.BookingStatus;
+import com.casms.booking.enums.BookingPassengerParticipationStatus;
 import com.casms.booking.repository.BookingPassengerRepository;
 import com.casms.common.exception.BusinessException;
 import com.casms.cruisepackage.service.CruisePackageEntitlementService;
@@ -31,6 +32,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.util.Optional;
 import java.util.UUID;
 import com.casms.ship.enums.CruiseStatus;
@@ -77,11 +79,13 @@ class UxScheduledRequestTest {
         bp = new BookingPassenger();
         bp.setBookingPassengerId(bpId);
         bp.setBooking(booking);
+        bp.setParticipationStatus(BookingPassengerParticipationStatus.Active);
         bp.setPassenger(passenger);
         item = new Service();
         item.setServiceId(serviceId);
         item.setStatus(ServiceStatus.ACTIVE);
         item.setRequiresSchedule(true);
+        item.setCanBuyPreCruise(true);
         item.setPrice(new BigDecimal("12.3456"));
         item.setCurrencyCode("USD");
         schedule = new ServiceSchedule();
@@ -89,6 +93,8 @@ class UxScheduledRequestTest {
         schedule.setService(item);
         schedule.setCruise(cruise);
         schedule.setCapacity(5);
+        schedule.setStartsAt(Instant.now().plusSeconds(3600));
+        schedule.setEndsAt(schedule.getStartsAt().plusSeconds(3600));
         schedule.setStatus("OPEN");
     }
 
@@ -111,15 +117,17 @@ class UxScheduledRequestTest {
     }
 
     @Test
-    void newRequestCannotSnapshotForeignCurrencyAsUsd() {
+    void newRequestPreservesSupportedVndPriceSnapshot() {
         prepareCreate();
+        prepareSchedule();
+        when(bookingPassengers.findById(bpId)).thenReturn(Optional.of(bp));
+        when(requests.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
         item.setCurrencyCode("VND");
-        var error =
-                assertThrows(
-                        BusinessException.class,
-                        () -> service.create(userId, serviceId, bpId, scheduleId, 1, "", null));
-        assertEquals("CURRENCY_USD_REQUIRED", error.getCode());
-        verify(requests, never()).save(any());
+        item.setPrice(new BigDecimal("250000.0000"));
+
+        var saved = service.create(userId, serviceId, bpId, scheduleId, 1, "", null);
+        assertEquals("VND", saved.getCurrencySnapshot());
+        assertEquals(0, new BigDecimal("250000").compareTo(saved.getUnitPriceSnapshot()));
     }
 
     @Test
@@ -166,6 +174,18 @@ class UxScheduledRequestTest {
         assertEquals(new BigDecimal("12.3456"), saved.getUnitPriceSnapshot());
         assertEquals("USD", saved.getCurrencySnapshot());
         assertEquals(BookingStatus.Confirmed, booking.getBookingStatus());
+    }
+
+    @Test
+    void generatedSlotCannotBookInDraft() {
+        prepareCreate();
+        prepareSchedule();
+        schedule.setOperationalWindowId(UUID.randomUUID());
+        booking.getCruise().setStatus(CruiseStatus.DRAFT);
+        when(bookingPassengers.findById(bpId)).thenReturn(Optional.of(bp));
+        assertEquals("FIXED_SLOT_NOT_BOOKABLE", assertThrows(BusinessException.class,
+                () -> service.create(userId, serviceId, bpId, scheduleId, 1, null, null)).getCode());
+        verify(requests, never()).save(any());
     }
 
     @Test
@@ -241,5 +261,80 @@ class UxScheduledRequestTest {
                 () -> service.transition(r.getServiceRequestId(), userId, "cancel"));
         assertEquals(ServiceRequestStatus.IN_PROGRESS, r.getStatus());
         verifyNoInteractions(posLedger);
+    }
+
+    @Test
+    void rescheduleMovesOnlyTheQuantityAndSlotAndReplaysTheOriginalResult() {
+        var pending = pendingForReschedule();
+        var target = targetForReschedule();
+        var requestId = pending.getServiceRequestId();
+        var savedHash = new java.util.concurrent.atomic.AtomicReference<String>();
+        when(requests.claimRescheduleKey(eq(userId), eq("move"), anyString(), eq(requestId)))
+                .thenAnswer(call -> savedHash.compareAndSet(null, call.getArgument(2)) ? 1 : 0);
+        when(requests.findRescheduleHash(userId, "move")).thenAnswer(call -> Optional.of(savedHash.get()));
+        when(requests.sumActiveQuantityForSchedule(eq(target.getServiceScheduleId()), anyList())).thenReturn(2L);
+
+        var first = service.reschedule(requestId, userId, scheduleId, target.getServiceScheduleId(), 3, "move");
+
+        assertSame(target, pending.getServiceSchedule());
+        assertEquals(3, pending.getQuantity());
+        assertEquals("VND", pending.getCurrencySnapshot());
+        assertEquals(new BigDecimal("200000"), pending.getUnitPriceSnapshot());
+        assertEquals("keep this note", pending.getNote());
+        assertEquals(first, service.reschedule(requestId, userId, scheduleId, target.getServiceScheduleId(), 3, "move"));
+        var conflict = assertThrows(BusinessException.class,
+                () -> service.reschedule(requestId, userId, scheduleId, target.getServiceScheduleId(), 4, "move"));
+        assertEquals("IDEMPOTENCY_CONFLICT", conflict.getCode());
+        verify(requests, times(1)).sumActiveQuantityForSchedule(eq(target.getServiceScheduleId()), anyList());
+    }
+
+    @Test
+    void rescheduleKeepsTheExistingSlotWhenTheTargetIsFull() {
+        var pending = pendingForReschedule();
+        var target = targetForReschedule();
+        var requestId = pending.getServiceRequestId();
+        when(requests.claimRescheduleKey(eq(userId), eq("full"), anyString(), eq(requestId))).thenReturn(1);
+        when(requests.sumActiveQuantityForSchedule(eq(target.getServiceScheduleId()), anyList())).thenReturn(4L);
+
+        var error = assertThrows(BusinessException.class,
+                () -> service.reschedule(requestId, userId, scheduleId, target.getServiceScheduleId(), 2, "full"));
+
+        assertEquals("SERVICE_SCHEDULE_FULL", error.getCode());
+        assertSame(schedule, pending.getServiceSchedule());
+        assertEquals(1, pending.getQuantity());
+        verifyNoInteractions(usageQuotas, fareEntitlements);
+    }
+
+    private ServiceRequest pendingForReschedule() {
+        booking.getCruise().setStatus(CruiseStatus.PUBLISHED);
+        var pending = new ServiceRequest();
+        pending.setServiceRequestId(UUID.randomUUID());
+        pending.setPassenger(passenger);
+        pending.setBooking(booking);
+        pending.setBookingPassenger(bp);
+        pending.setStatus(ServiceRequestStatus.REQUESTED);
+        pending.setService(item);
+        pending.setServiceSchedule(schedule);
+        pending.setQuantity(1);
+        pending.setUnitPriceSnapshot(new BigDecimal("200000"));
+        pending.setCurrencySnapshot("VND");
+        pending.setNote("keep this note");
+        when(requests.lockById(pending.getServiceRequestId())).thenReturn(Optional.of(pending));
+        when(services.findByIdForUpdate(serviceId)).thenReturn(Optional.of(item));
+        prepareSchedule();
+        return pending;
+    }
+
+    private ServiceSchedule targetForReschedule() {
+        var target = new ServiceSchedule();
+        target.setServiceScheduleId(UUID.randomUUID());
+        target.setService(item);
+        target.setCruise(booking.getCruise());
+        target.setStatus("OPEN");
+        target.setStartsAt(schedule.getEndsAt());
+        target.setEndsAt(target.getStartsAt().plusSeconds(3600));
+        target.setCapacity(5);
+        when(schedules.lockById(target.getServiceScheduleId())).thenReturn(Optional.of(target));
+        return target;
     }
 }

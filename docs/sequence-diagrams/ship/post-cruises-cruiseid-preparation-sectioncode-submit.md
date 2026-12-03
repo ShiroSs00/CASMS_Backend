@@ -81,3 +81,5 @@ See the [reviewed flow](../CRUISE-PREPARATION-REVIEW-FLOWS.md) for authorization
 ### Kiểm tra tàu và bố trí nhân sự
 
 Khi tính checklist SAFETY_CREW, hệ thống kiểm tra nhân sự onboard và trạng thái duyệt yêu cầu nhân sự. Yêu cầu mới cần được vận hành duyệt và đáp ứng lại điều kiện về tàu, POS, định mức dịch vụ, khu vực và hoạt động. Kết quả ảnh hưởng trạng thái checklist và khả năng xác nhận phần này. [Luồng kiểm tra và bàn giao](../SHIP-STAFFING-HANDOFF.md).
+
+Scope Quản lý tàu của phần thay đổi này lấy từ quan hệ tàu và tài khoản còn hoạt động. Xem [luồng staffing](../SHIP-STAFFING-HANDOFF.md#phạm-vi-quản-lý-tàu-và-chuyển-giao-v2).

@@ -81,16 +81,13 @@ public class ShipServiceAvailability {
                 UNION
                 SELECT s.service_id
                 FROM "DepartureFarePackage" dfp
-                JOIN "DepartureFarePackageBenefit" dfpb ON dfpb.offer_id = dfp.offer_id
-                JOIN "FarePackageBenefit" fpb ON fpb.benefit_id = dfpb.benefit_id
-                    AND fpb.template_version_id = dfp.template_version_id
-                JOIN "Service" s ON s.service_id = dfpb.service_id
+                JOIN "FarePackageBenefit" fpb ON fpb.template_version_id = dfp.template_version_id
+                JOIN "Service" s ON s.service_id = fpb.service_id
                 JOIN "Cruise" c ON c.cruise_id = dfp.cruise_id
                 WHERE dfp.cruise_id=?
                   AND dfp.status='PUBLISHED'
                   AND fpb.inclusion IN ('INCLUDED', 'LIMITED_INCLUDED')
                   AND fpb.service_id IS NOT NULL
-                  AND dfpb.service_id = fpb.service_id
                   AND s.status='ACTIVE'
                   AND COALESCE(s.requires_schedule, false) = false
                   AND EXISTS (

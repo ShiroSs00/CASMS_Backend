@@ -21,6 +21,7 @@ import com.casms.staffing.service.StaffingDemandCalculator;
 import com.casms.ship.dto.request.CruisePricingPolicyRequest;
 import com.casms.ship.dto.response.CruisePricingPolicyResponse;
 import com.casms.ship.service.CruiseMainflowService;
+import com.casms.ship.service.CruisePlanOperationsAccess;
 import com.casms.ship.service.CruiseWorkHandoffService;
 import com.casms.ship.service.CruisePricingPolicyService;
 
@@ -56,6 +57,7 @@ import org.springframework.security.core.context.SecurityContextHolder;
 @Transactional
 public class CruiseScopedProgramsController {
     private final CruiseMainflowService plans;
+    private final CruisePlanOperationsAccess operationsAccess;
     private final CruiseWorkHandoffService handoffs;
     private final ActivityService activities;
     private final ItineraryProgramPolicy programPolicy;
@@ -296,35 +298,41 @@ public class CruiseScopedProgramsController {
     }
 
     @PostMapping("/operational-windows")
+    @PreAuthorize("@cruiseWorkHandoffService.mayConfigurePrograms(#cruiseId, authentication.principal)"
+            + " or (hasRole('OPERATIONS_MANAGER') and hasAuthority('CRUISE_VALIDATE'))")
     public ApiResponse<OperationalWindowDtos.OperationalWindowView> createOperationalWindow(
             @PathVariable UUID cruiseId,
             @RequestHeader("If-Match") Long expected,
             @Valid @RequestBody OperationalWindowDtos.OperationalWindowInput input,
             @AuthenticationPrincipal CasmsPrincipal actor) {
-        start(cruiseId, expected);
+        startOperationalWindow(cruiseId, expected);
         var saved = operationalWindows.create(cruiseId, input, actor == null ? null : actor.getUserId());
         finish(cruiseId);
         return ApiResponse.success(saved);
     }
 
     @PutMapping("/operational-windows/{id}")
+    @PreAuthorize("@cruiseWorkHandoffService.mayConfigurePrograms(#cruiseId, authentication.principal)"
+            + " or (hasRole('OPERATIONS_MANAGER') and hasAuthority('CRUISE_VALIDATE'))")
     public ApiResponse<OperationalWindowDtos.OperationalWindowView> updateOperationalWindow(
             @PathVariable UUID cruiseId,
             @PathVariable UUID id,
             @RequestHeader("If-Match") Long expected,
             @Valid @RequestBody OperationalWindowDtos.OperationalWindowInput input) {
-        start(cruiseId, expected);
+        startOperationalWindow(cruiseId, expected);
         var saved = operationalWindows.update(cruiseId, id, input);
         finish(cruiseId);
         return ApiResponse.success(saved);
     }
 
     @DeleteMapping("/operational-windows/{id}")
+    @PreAuthorize("@cruiseWorkHandoffService.mayConfigurePrograms(#cruiseId, authentication.principal)"
+            + " or (hasRole('OPERATIONS_MANAGER') and hasAuthority('CRUISE_VALIDATE'))")
     public ApiResponse<Void> removeOperationalWindow(
             @PathVariable UUID cruiseId,
             @PathVariable UUID id,
             @RequestHeader("If-Match") Long expected) {
-        start(cruiseId, expected);
+        startOperationalWindow(cruiseId, expected);
         operationalWindows.remove(cruiseId, id);
         finish(cruiseId);
         return ApiResponse.success(null);
@@ -369,6 +377,21 @@ public class CruiseScopedProgramsController {
                 || !handoffs.mayConfigurePrograms(id, actor))
             throw new AccessDeniedException("Bạn chưa nhận yêu cầu chương trình cho tour này.");
         checkRevision(id, expected);
+    }
+
+    private void startOperationalWindow(UUID id, Long expected) {
+        var auth = SecurityContextHolder.getContext().getAuthentication();
+        if (auth != null && auth.getPrincipal() instanceof CasmsPrincipal actor
+                && actor.hasRole(com.casms.identity.enums.Role.OPERATIONS_MANAGER)
+                && actor.hasAuthority("CRUISE_VALIDATE")) {
+            plans.assertEditable(id);
+            if (!operationsAccess.mayConfigureOperationalWindows(id)) {
+                throw new AccessDeniedException("Khung vận hành ngoài phạm vi chuẩn bị của Quản lý vận hành.");
+            }
+            checkRevision(id, expected);
+        } else {
+            start(id, expected);
+        }
     }
 
     private void startPricing(UUID id, Long expected) {

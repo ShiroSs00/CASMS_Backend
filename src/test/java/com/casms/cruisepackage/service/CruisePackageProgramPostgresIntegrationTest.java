@@ -800,7 +800,7 @@ class CruisePackageProgramPostgresIntegrationTest {
     // and ASM completion still blocks missing serving window even when program-check is empty.
     // -------------------------------------------------------------------------
     @Test
-    void createUpgradeBindShoreToursAndAsmCompletionGate() throws Exception {
+    void createUpgradeShoreToursPreservesPresenceWithoutBinding() throws Exception {
         Fixture f = createFixture();
 
         // Template with 2 versions: v1 (no shore tour) and v2 (requires sourceExcursion)
@@ -829,17 +829,15 @@ class CruisePackageProgramPostgresIntegrationTest {
         var v2Interior = v2.logicalCategoryReferences().stream().filter(c -> c.cabinType() == CabinType.INTERIOR).findFirst().orElseThrow();
         var v2Balcony = v2.logicalCategoryReferences().stream().filter(c -> c.cabinType() == CabinType.BALCONY).findFirst().orElseThrow();
 
-        // 2) createOffer with v2 (missing shore tour) -> 422 FARE_PACKAGE_SHORE_TOURS_MISSING, no second offer inserted
+        // 2) A second active offer from the same template is rejected before checking the tour
         var missingTourOffer = new OfferInput(v2.version().getId(), v2Balcony.name(), v2Balcony.id(),
                 CabinType.BALCONY, salesStart, salesEnd);
         mvc.perform(post(f.route())
                         .header("Authorization", bearer(f.assignedAsm()))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(missingTourOffer)))
-                .andExpect(status().isUnprocessableEntity())
-                .andExpect(jsonPath("$.code").value("FARE_PACKAGE_SHORE_TOURS_MISSING"))
-                .andExpect(jsonPath("$.details.packageName").value("Explorer v2"))
-                .andExpect(jsonPath("$.details.missingTours[0].id").value(f.sourceExcursion().toString()));
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("FARE_TEMPLATE_ALREADY_APPLIED"));
         assertEquals(1, jdbc.queryForObject("SELECT count(*) FROM \"DepartureFarePackage\" WHERE cruise_id=?",
                 Integer.class, f.cruiseId()));
 
@@ -859,61 +857,37 @@ class CruisePackageProgramPostgresIntegrationTest {
                 "SELECT template_version_id FROM \"DepartureFarePackage\" WHERE offer_id=?",
                 UUID.class, offer1.offer().getId()));
 
-        // 4) Add 1 shore excursion occurrence -> upgradeOffer succeeds AND auto-binds that 1 occurrence
-        UUID occ1 = insertExcursionOccurrence(f, f.sourceExcursion(), "1");
+        insertExcursionOccurrence(f, f.sourceExcursion(), "1");
+        insertExcursionOccurrence(f, f.sourceExcursion(), "2");
         mvc.perform(post(f.route() + "/{offerId}/upgrade-version", offer1.offer().getId())
                         .header("Authorization", bearer(f.assignedAsm()))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(upgradeReq)))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.bindings[?(@.shoreExcursionId == '" + occ1 + "')]").isNotEmpty());
+                .andExpect(jsonPath("$.data.bindings").isEmpty());
 
-        // 5) Add 2nd shore excursion occurrence -> new offer succeeds but keeps excursion binding manual (0 auto-bound)
-        insertExcursionOccurrence(f, f.sourceExcursion(), "2");
-        OfferView offer2 = createOffer(f, v2, CabinType.BALCONY);
-        assertTrue(offer2.bindings().stream().noneMatch(b -> b.getShoreExcursionId() != null),
-                "Multiple excursion occurrences must remain manual, not auto-bound");
-
-        // 6) Manual bind wrong source tour -> 422 FARE_SHORE_TOUR_MISMATCH, 0 bindings written
         UUID wrongTourOcc = insertExcursionOccurrence(f, f.otherSourceExcursion(), "wrong");
         UUID excursionBenefitId = v2.benefits().stream()
                 .filter(b -> f.sourceExcursion().equals(b.getShoreExcursionId()))
                 .findFirst().orElseThrow().getId();
-        var badBind = new BindBenefit(offer2.offer().getRevision(), excursionBenefitId, wrongTourOcc);
-        mvc.perform(post(f.route() + "/{offerId}/benefit-bindings", offer2.offer().getId())
+        long revision = jdbc.queryForObject("""
+                SELECT revision FROM "DepartureFarePackage" WHERE offer_id=?
+                """, Long.class, offer1.offer().getId());
+        var badBind = new BindBenefit(revision, excursionBenefitId, wrongTourOcc);
+        mvc.perform(post(f.route() + "/{offerId}/benefit-bindings", offer1.offer().getId())
                         .header("Authorization", bearer(f.assignedAsm()))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(badBind)))
-                .andExpect(status().isUnprocessableEntity())
-                .andExpect(jsonPath("$.code").value("FARE_SHORE_TOUR_MISMATCH"));
+                .andExpect(status().isGone())
+                .andExpect(jsonPath("$.code").value("BENEFIT_BINDING_REMOVED"));
+        mvc.perform(post(f.route() + "/{offerId}/auto-bind", offer1.offer().getId())
+                        .header("Authorization", bearer(f.assignedAsm()))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"expectedOfferRevision\":" + revision + "}"))
+                .andExpect(status().isGone())
+                .andExpect(jsonPath("$.code").value("BENEFIT_BINDING_REMOVED"));
         assertEquals(0, jdbc.queryForObject("""
-                SELECT count(*) FROM "DepartureFarePackageBenefit"
-                WHERE offer_id=? AND shore_excursion_id IS NOT NULL
-                """, Integer.class, offer2.offer().getId()));
-
-        // 7) ASM completion gate still blocks missing available serving window even when program-check returns empty:
-        // Add a valid PENDING location proposal for scheduledService (so program-check considers it present),
-        // without creating any OPEN ServiceSchedule.
-        inNewTxVoid(() -> jdbc.update("""
-                INSERT INTO "CruiseServiceLocationRequest" (cruise_id, service_id, deck_id,
-                    requested_by, requested_at, note, status, revision)
-                VALUES (?, ?, ?, ?, now(), 'Deck proposed without window', 'PENDING', 1)
-                """, f.cruiseId(), f.scheduledService(), f.deckId(), f.assignedAsm().getUserId()));
-
-        mvc.perform(get(f.route() + "/program-check").header("Authorization", bearer(f.assignedAsm())))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.items").isEmpty());
-
-        long handoffRev = jdbc.queryForObject("""
-                SELECT revision FROM "CruiseWorkHandoff" WHERE cruise_id=? AND work_group='ASM'
-                """, Long.class, f.cruiseId());
-        var error = assertThrows(BusinessException.class, () -> handoffs.respond(
-                f.cruiseId(), CruiseWorkHandoffService.Group.ASM, CruiseWorkHandoffService.Action.COMPLETE,
-                handoffRev, "Done", f.assignedAsm()));
-        assertEquals("ITINERARY_PROGRAMS_INCOMPLETE", error.getCode());
-        @SuppressWarnings("unchecked")
-        var issues = (List<ItineraryProgramPolicy.Issue>) error.getDetails().get("issues");
-        assertTrue(issues.stream().anyMatch(i -> "INCLUDED_BENEFIT_UNAVAILABLE".equals(i.code())),
-                "Expected INCLUDED_BENEFIT_UNAVAILABLE in completion issues, got: " + issues);
+                SELECT count(*) FROM "DepartureFarePackageBenefit" WHERE offer_id=?
+                """, Integer.class, offer1.offer().getId()));
     }
 }

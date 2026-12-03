@@ -9,3 +9,5 @@ See the [reviewed flow](../CRUISE-PREPARATION-REVIEW-FLOWS.md) for authorization
 Đối với yêu cầu đã đi qua luồng staffing, việc ASM được tạo hoặc tái sử dụng từ bước khởi tạo. Không thể gửi yêu cầu SHIP độc lập để bỏ qua bước hoàn tất ASM.
 
 [Xem luồng đầy đủ](../SHIP-STAFFING-HANDOFF.md).
+
+Scope Quản lý tàu của phần thay đổi này lấy từ quan hệ tàu và tài khoản còn hoạt động. Xem [luồng staffing](../SHIP-STAFFING-HANDOFF.md#phạm-vi-quản-lý-tàu-và-chuyển-giao-v2).

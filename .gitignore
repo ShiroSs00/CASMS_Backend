@@ -198,3 +198,11 @@ Thumbs.db
 !/docs/sequence-diagrams/ship/put-cruise-cruiseid-staff-userid-service.md
 !/docs/sequence-diagrams/staffing/put-cruises-staffing-requests-requestid-service-assignments-serviceid-userid.md
 !/docs/sequence-diagrams/staffing/put-cruises-staffing-requests-requestid-window-assignments.md
+
+# Keep API source traces and reviewed sequence documents visible to Git.
+!/docs/sequence-diagrams/**/
+!/docs/sequence-diagrams/**/*.md
+!/docs/sequence-diagrams/**/*.mmd
+!/docs/reports/BE_IMPLEMENTATION_REPORT.md
+!/docs/reports/BE_ACCEPTANCE_MATRIX.md
+!/docs/reports/BE_FE_HANDOFF.md

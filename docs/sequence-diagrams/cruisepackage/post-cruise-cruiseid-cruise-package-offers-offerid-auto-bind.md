@@ -1,9 +1,16 @@
-# POST /cruise/{cruiseId}/cruise-package-offers/{offerId}/auto-bind
+# API ghi liên kết quyền lợi đã ngừng
 
-Trong giao dịch ghi, khóa chuyến và gói, kiểm tra revision. Chỉ dùng lại tour đúng ID nguồn và điểm dừng còn hiệu lực. Nhiều ứng viên hoặc không có ứng viên được báo để người dùng xử lý. Xem [luồng bổ sung chương trình từ gói](../ASM-PACKAGE-PROGRAM-FLOWS.md).
+```mermaid
+sequenceDiagram
+    actor ASM
+    participant Security as Spring Security
+    participant Controller as DepartureCruisePackageController
+    participant Service as CruisePackageService
+    ASM->>Security: Gửi payload liên kết theo contract cũ
+    Security->>Controller: Kiểm vai trò ASM và TOUR_PACKAGE_MANAGE
+    Controller->>Controller: Kiểm Bean Validation
+    Controller->>Service: Gọi phương thức tương thích cũ
+    Service-->>ASM: 410 BENEFIT_BINDING_REMOVED
+```
 
-## Chuẩn bị và bàn giao ASM
-
-Kiểm tra điều kiện chuẩn bị ASM dưới khóa chuyến trước khi tự liên kết.
-
-[Sơ đồ chi tiết](../ASM-PREPARATION-EDITS.md).
+Giữ route để client đã cập nhật có thể nhận mã lỗi rõ ràng. Không mở transaction ghi, không gọi repository, không cập nhật revision hoặc lịch sử. Các binding và snapshot cũ vẫn được đọc theo contract hiện hành. Sử dụng program-check và program-update cho chương trình chuyến.
