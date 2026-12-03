@@ -70,3 +70,5 @@ sequenceDiagram
         Controller-->>Client: HTTP success
     end
 ```
+
+Khi duyệt, chọn yêu cầu nhân sự còn hiệu lực mới nhất theo requested_at, rồi lấy khóa và áp dụng quy tắc phê duyệt trong giao dịch.

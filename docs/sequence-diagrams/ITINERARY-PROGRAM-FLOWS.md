@@ -462,3 +462,7 @@ sequenceDiagram
 Approved Shared Venue Scheduling replaces Report3 BR-14 exclusive venue/time and its mandatory setup/teardown buffers. Same-area overlapping onboard activities may be scheduled while BR-13, exact effective model/scope, eligibility, trip times, per-activity capacity, staff, permissions, revision and lifecycle remain enforced. scheduleConflicts returning0 is limited to the removed venue-exclusive rule. This decision does not amend shore excursions, POS or other resource conflicts. Earlier shore-overlap behavior described above is separate implementation history, not authorization derived from BR14-DEC-01. Existing checkout/packing timing guards are separate and retained. Aggregate simultaneous venue capacity remains an explicit policy/enforcement gap.
 
 Decision authority: paired Frontend CASMS_REQUIREMENT_DECISION_LOG.md BR14-DEC-01. Runtime result is recorded separately in PHASE_00; source alignment is not test PASS.
+
+## Thứ tự yêu cầu nhân sự
+
+Đọc kế hoạch chuyến dùng requested_at và request_id để xác định yêu cầu nhân sự mới nhất chưa hủy hoặc trả lại. Bước duyệt kế hoạch dùng cùng thứ tự khi chọn yêu cầu cần phê duyệt trong giao dịch.

@@ -165,3 +165,8 @@ Thumbs.db
 !/docs/sequence-diagrams/cruisepackage/post-cruise-cruiseid-cruise-package-offers-offerid-auto-bind.md
 !/docs/sequence-diagrams/ship/get-cruise-plans-cruiseid-package-coverage.md
 !/docs/sequence-diagrams/ship/post-cruise-plans-cruiseid-package-coverage-supplement.md
+!/docs/sequence-diagrams/ship/get-cruise-plans-cruiseid-activities.md
+!/docs/sequence-diagrams/ship/get-cruise-plans-cruiseid-excursions.md
+!/docs/sequence-diagrams/ship/get-cruise-plans-cruiseid-program-options.md
+!/docs/sequence-diagrams/ship/get-cruise-plans-cruiseid-serving-windows.md
+!/docs/sequence-diagrams/ship/get-cruise-plans-cruiseid-operational-windows.md
