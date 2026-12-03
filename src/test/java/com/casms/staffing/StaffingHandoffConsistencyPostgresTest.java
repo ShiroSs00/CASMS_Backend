@@ -26,6 +26,7 @@ import com.casms.ship.repository.CruiseRepository;
 import com.casms.ship.repository.DeckRepository;
 import com.casms.ship.repository.PortRepository;
 import com.casms.ship.repository.ShipRepository;
+import com.casms.ship.service.CruiseServiceLocationService;
 import com.casms.ship.service.CruiseWorkHandoffService;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -68,6 +69,7 @@ class StaffingHandoffConsistencyPostgresTest {
 
     @Autowired private StaffingWorkflowService staffing;
     @Autowired private CruiseWorkHandoffService handoffs;
+    @Autowired private CruiseServiceLocationService serviceLocations;
     @Autowired private UserRepository userRepository;
     @Autowired private RolePermissionRepository rolePermissionRepository;
     @Autowired private ShipRepository shipRepository;
@@ -702,6 +704,347 @@ class StaffingHandoffConsistencyPostgresTest {
         assertFalse(staffing.pipeline(ops).stream().anyMatch(s -> s.id().equals(legacyId)));
         BusinessException opsEx = assertThrows(BusinessException.class, () -> staffing.detail(legacyId, ops));
         assertEquals("STAFFING_READ_FORBIDDEN", opsEx.getCode());
+    }
+
+    private record MultiDeckServiceFixture(
+            ReadyFixture base, UUID modelId, UUID deckBId, UUID areaBId, UUID posBId, UUID serviceId) {}
+
+    private MultiDeckServiceFixture addDeckBAndPlannedService(ReadyFixture fx) {
+        UUID modelId = jdbc.queryForObject(
+                "SELECT ship_model_id FROM \"ShipModel\" WHERE ship_id=? AND status='READY' LIMIT 1",
+                UUID.class, fx.shipId());
+        Deck deckB = new Deck();
+        deckB.setShip(shipRepository.findById(fx.shipId()).orElseThrow());
+        deckB.setDeckNumber(2);
+        deckB.setDeckName("Sun Deck B");
+        deckB = deckRepository.saveAndFlush(deckB);
+
+        UUID areaBId = UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO "ShipModelObject"
+                    (ship_model_object_id, ship_model_id, node_key, display_name, object_type, deck_id, area_usage)
+                VALUES (?, ?, ?, 'Sky Bar B', 'FACILITY', ?, 'SERVICE')
+                """, areaBId, modelId, "area_b_" + areaBId.toString().substring(0, 6), deckB.getDeckId());
+
+        // POS B on same ship with SERVICE_READ, intentionally NO PosTerminalArea link to areaBId yet
+        UUID posBId = UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO "PosTerminal"
+                    (terminal_id, ship_id, area_object_id, terminal_code, terminal_name, secret_hash, permissions, enabled)
+                VALUES (?, ?, ?, ?, 'POS Sky B', 'hash', ARRAY['SERVICE_READ'], true)
+                """, posBId, fx.shipId(), fx.areaId(), "POSB-" + posBId.toString().substring(0, 6));
+
+        // ACTIVE Service + ServiceOperationPolicy + ServiceSchedule on cruise (NO DeckServiceAssignment / AreaServiceAssignment!)
+        UUID serviceId = UUID.randomUUID();
+        String svcCode = "SVC-" + serviceId.toString().substring(0, 6).toUpperCase();
+        jdbc.update("""
+                INSERT INTO "Service"
+                    (service_id, service_code, service_name, service_type, price, currency_code, capacity, status, requires_schedule, created_at, updated_at)
+                VALUES (?, ?, 'Cocktail Lounge', 'DINING', 250000, 'VND', 40, 'ACTIVE', true, now(), now())
+                """, serviceId, svcCode);
+        jdbc.update("""
+                INSERT INTO "ServiceOperationPolicy" (service_id, permissions)
+                VALUES (?, ARRAY['SERVICE_READ'])
+                """, serviceId);
+        jdbc.update("""
+                INSERT INTO "ServiceSchedule"
+                    (service_schedule_id, schedule_code, service_id, cruise_id, cruise_stop_id, starts_at, ends_at, location, capacity, status)
+                VALUES (gen_random_uuid(), ?, ?, ?, NULL,
+                        (SELECT departure_datetime + interval '2 hour' FROM "Cruise" WHERE cruise_id=?),
+                        (SELECT departure_datetime + interval '4 hour' FROM "Cruise" WHERE cruise_id=?),
+                        'Onboard', 40, 'OPEN')
+                """, "SCH-" + svcCode, serviceId, fx.cruiseId(), fx.cruiseId(), fx.cruiseId());
+
+        return new MultiDeckServiceFixture(fx, modelId, deckB.getDeckId(), areaBId, posBId, serviceId);
+    }
+
+    @Test
+    @DisplayName("Prompt 04 (04-AC01/02/08): Ship Manager assigns Deck B/Area B/POS B when ASM proposed Deck A")
+    void prompt04_shipManagerAssignsServiceOnDifferentDeckAndViewReflectsActualPlacement() {
+        ReadyFixture fx = createReadyCruiseFixture(true);
+        MultiDeckServiceFixture mfx = addDeckBAndPlannedService(fx);
+
+        var submitted = staffing.submit(fx.cruiseId(), new StaffingWorkflowService.CreateRequest(fx.scheduleRev(), List.of()), crm);
+        assertEquals("PENDING_ASM", submitted.status());
+
+        var handoffRev = jdbc.queryForObject(
+                "SELECT revision FROM \"CruiseWorkHandoff\" WHERE cruise_id=? AND work_group='ASM'",
+                Long.class, fx.cruiseId());
+        var accepted = handoffs.respond(fx.cruiseId(), CruiseWorkHandoffService.Group.ASM,
+                CruiseWorkHandoffService.Action.ACCEPT, handoffRev, null, asm1);
+
+        // ASM proposes Deck A (fx.deckId())
+        serviceLocations.propose(fx.cruiseId(), mfx.serviceId(), fx.deckId(), "Gợi ý Boong A", asm1);
+
+        // Verify additive InboxItem fields (shipId, shipName, departureAt, returnAt)
+        var inbox = serviceLocations.inbox(shm1.getUserId());
+        var inboxItem = inbox.stream().filter(i -> i.cruiseId().equals(fx.cruiseId())).findFirst().orElseThrow();
+        assertEquals(fx.shipId(), inboxItem.shipId());
+        assertNotNull(inboxItem.shipName());
+        assertNotNull(inboxItem.departureAt());
+        assertNotNull(inboxItem.returnAt());
+
+        // While PENDING_ASM, view reports ASM_COMPLETION_REQUIRED
+        var pendingAsmView = serviceLocations.view(fx.cruiseId(), shm1);
+        assertEquals(submitted.id(), pendingAsmView.assignmentRequestId());
+        assertFalse(pendingAsmView.canAssign());
+        assertEquals("ASM_COMPLETION_REQUIRED", pendingAsmView.assignmentBlocker());
+
+        // ASM completes handoff -> PENDING_SHIP_REVIEW
+        handoffs.respond(fx.cruiseId(), CruiseWorkHandoffService.Group.ASM,
+                CruiseWorkHandoffService.Action.COMPLETE, accepted.revision(), "ASM xong", asm1);
+        var pendingShip = staffing.detail(submitted.id(), shm1);
+        assertEquals("PENDING_SHIP_REVIEW", pendingShip.status());
+
+        // View now allows assignment and has null actualPlacement before placement
+        var preAssignView = serviceLocations.view(fx.cruiseId(), shm1);
+        assertEquals(submitted.id(), preAssignView.assignmentRequestId());
+        assertTrue(preAssignView.canAssign());
+        assertNull(preAssignView.assignmentBlocker());
+        assertEquals(1, preAssignView.requests().size());
+        assertNull(preAssignView.requests().getFirst().actualPlacement());
+
+        // ReviewDetails exposes assignmentOptions for Deck B / Area B / POS B before opening Area B
+        var detailsBefore = staffing.reviewDetails(submitted.id(), shm1);
+        var svcBefore = detailsBefore.plannedServices().stream()
+                .filter(s -> s.serviceId().equals(mfx.serviceId())).findFirst().orElseThrow();
+        var optBefore = svcBefore.assignmentOptions().stream()
+                .filter(o -> o.areaId().equals(mfx.areaBId()) && o.terminalId().equals(mfx.posBId()))
+                .findFirst().orElseThrow();
+        assertEquals(mfx.deckBId(), optBefore.deckId());
+        assertFalse(optBefore.assignable());
+        assertTrue(optBefore.blockers().contains("AREA_NOT_ACTIVE"));
+        assertTrue(optBefore.availableActions().contains("OPEN_AREA"));
+
+        // Ship Manager opens Area B on Deck B and binds POS B (no prior PosTerminalArea/DeckServiceAssignment/AreaServiceAssignment)
+        var planSaved = staffing.saveShipPlan(submitted.id(),
+                new StaffingWorkflowService.ShipPlanInput(
+                        pendingShip.revision(),
+                        List.of(mfx.areaBId()),
+                        List.of(new StaffingWorkflowService.NeedInput(mfx.areaBId(), "ONBOARD_STAFF", 1))),
+                shm1);
+        var posAssigned = staffing.placeAreaPos(submitted.id(), mfx.areaBId(),
+                new StaffingWorkflowService.AreaPosInput(mfx.posBId(), planSaved.request().revision()), shm1);
+
+        // assignmentOptions now marks Deck B / Area B / POS B as immediately assignable
+        var svcReady = posAssigned.plannedServices().stream()
+                .filter(s -> s.serviceId().equals(mfx.serviceId())).findFirst().orElseThrow();
+        var optReady = svcReady.assignmentOptions().stream()
+                .filter(o -> o.areaId().equals(mfx.areaBId()) && o.terminalId().equals(mfx.posBId()))
+                .findFirst().orElseThrow();
+        assertTrue(optReady.assignable());
+        assertTrue(optReady.blockers().isEmpty());
+        assertEquals(List.of("ASSIGN_SERVICE"), optReady.availableActions());
+        assertNull(svcReady.placementBlocker());
+
+        // Ship Manager places service on Deck B / Area B / POS B
+        staffing.placeService(submitted.id(), mfx.serviceId(),
+                new StaffingWorkflowService.ServicePlacementInput(mfx.areaBId(), mfx.posBId(), posAssigned.request().revision()),
+                shm1);
+
+        // Verify Deck B was bound and proposed Deck A was NOT auto-bound
+        Integer deckBCount = jdbc.queryForObject(
+                "SELECT count(*) FROM \"DeckServiceAssignment\" WHERE deck_id=? AND service_id=?",
+                Integer.class, mfx.deckBId(), mfx.serviceId());
+        Integer deckACount = jdbc.queryForObject(
+                "SELECT count(*) FROM \"DeckServiceAssignment\" WHERE deck_id=? AND service_id=?",
+                Integer.class, fx.deckId(), mfx.serviceId());
+        assertEquals(1, deckBCount);
+        assertEquals(0, deckACount);
+
+        // Verify CruiseServiceLocationService.view reflects Deck A proposal + Deck B/Area B/POS B actualPlacement
+        var postAssignView = serviceLocations.view(fx.cruiseId(), shm1);
+        var reqRow = postAssignView.requests().getFirst();
+        assertEquals("Main Deck", reqRow.deckName());
+        assertNotNull(reqRow.actualPlacement());
+        assertEquals(mfx.deckBId(), reqRow.actualPlacement().deckId());
+        assertEquals("Sun Deck B", reqRow.actualPlacement().deckName());
+        assertEquals(mfx.areaBId(), reqRow.actualPlacement().areaId());
+        assertEquals(mfx.posBId(), reqRow.actualPlacement().terminalId());
+        assertEquals("POS Sky B", reqRow.actualPlacement().terminalName());
+        assertTrue(reqRow.actualPlacement().valid());
+    }
+
+    @Test
+    @DisplayName("Prompt 04 (04-AC03): Failed placement rolls back DeckServiceAssignment, AreaServiceAssignment, and StaffingServicePlacement")
+    void prompt04_failedPlacementRollsBackAllMappingWrites() {
+        ReadyFixture fx = createReadyCruiseFixture(true);
+        MultiDeckServiceFixture mfx = addDeckBAndPlannedService(fx);
+        var pendingShip = advanceToPendingShipReview(fx);
+
+        var planSaved = staffing.saveShipPlan(pendingShip.id(),
+                new StaffingWorkflowService.ShipPlanInput(
+                        pendingShip.revision(),
+                        List.of(mfx.areaBId()),
+                        List.of(new StaffingWorkflowService.NeedInput(mfx.areaBId(), "ONBOARD_STAFF", 1))),
+                shm1);
+        var posAssigned = staffing.placeAreaPos(pendingShip.id(), mfx.areaBId(),
+                new StaffingWorkflowService.AreaPosInput(mfx.posBId(), planSaved.request().revision()), shm1);
+
+        // Remove SERVICE_READ from ServiceOperationPolicy so placeV2 runs ensureAreaLinkForPlacement +
+        // deckServices.assign + enableAreaServiceForPlacement and THEN fails StaffingPlannedServicePlacement
+        jdbc.update("""
+                UPDATE "ServiceOperationPolicy" SET permissions='{}' WHERE service_id=?
+                """, mfx.serviceId());
+
+        BusinessException permEx = assertThrows(BusinessException.class, () -> staffing.placeService(
+                pendingShip.id(), mfx.serviceId(),
+                new StaffingWorkflowService.ServicePlacementInput(mfx.areaBId(), mfx.posBId(), posAssigned.request().revision()),
+                shm1));
+        assertEquals("POS_PERMISSION_OUTSIDE_PARENT_SCOPE", permEx.getCode());
+
+        // Real DB readback confirms full transaction rollback: ZERO half-written rows!
+        assertEquals(0, jdbc.queryForObject(
+                "SELECT count(*) FROM \"DeckServiceAssignment\" WHERE deck_id=? AND service_id=?",
+                Integer.class, mfx.deckBId(), mfx.serviceId()));
+        assertEquals(0, jdbc.queryForObject(
+                "SELECT count(*) FROM \"AreaServiceAssignment\" WHERE area_object_id=? AND service_id=?",
+                Integer.class, mfx.areaBId(), mfx.serviceId()));
+        assertEquals(0, jdbc.queryForObject(
+                "SELECT count(*) FROM \"StaffingServicePlacement\" WHERE request_id=? AND service_id=?",
+                Integer.class, pendingShip.id(), mfx.serviceId()));
+
+        // Case B: Explicitly disabled AreaServiceAssignment must never be re-enabled and must roll back DeckServiceAssignment
+        jdbc.update("""
+                UPDATE "ServiceOperationPolicy" SET permissions=ARRAY['SERVICE_READ'] WHERE service_id=?
+                """, mfx.serviceId());
+        jdbc.update("""
+                INSERT INTO "AreaServiceAssignment" (assignment_id, area_object_id, service_id, enabled, inherit_permissions, permissions)
+                VALUES (gen_random_uuid(), ?, ?, false, true, '{}')
+                """, mfx.areaBId(), mfx.serviceId());
+
+        BusinessException disabledEx = assertThrows(BusinessException.class, () -> staffing.placeService(
+                pendingShip.id(), mfx.serviceId(),
+                new StaffingWorkflowService.ServicePlacementInput(mfx.areaBId(), mfx.posBId(), posAssigned.request().revision()),
+                shm1));
+        assertEquals("POS_AREA_SERVICE_DISABLED", disabledEx.getCode());
+        assertEquals(0, jdbc.queryForObject(
+                "SELECT count(*) FROM \"DeckServiceAssignment\" WHERE deck_id=? AND service_id=?",
+                Integer.class, mfx.deckBId(), mfx.serviceId()));
+        assertEquals(Boolean.FALSE, jdbc.queryForObject(
+                "SELECT enabled FROM \"AreaServiceAssignment\" WHERE area_object_id=? AND service_id=?",
+                Boolean.class, mfx.areaBId(), mfx.serviceId()));
+    }
+
+    @Test
+    @DisplayName("Prompt 04 (04-AC04): Unassigned Ship Manager gets 403 and stale expectedRevision gets 409 without DB mutation")
+    void prompt04_unauthorizedShipManagerAndStaleRevisionRejectedWithoutMutation() {
+        ReadyFixture fx = createReadyCruiseFixture(true);
+        MultiDeckServiceFixture mfx = addDeckBAndPlannedService(fx);
+        var pendingShip = advanceToPendingShipReview(fx);
+
+        var planSaved = staffing.saveShipPlan(pendingShip.id(),
+                new StaffingWorkflowService.ShipPlanInput(
+                        pendingShip.revision(),
+                        List.of(mfx.areaBId()),
+                        List.of(new StaffingWorkflowService.NeedInput(mfx.areaBId(), "ONBOARD_STAFF", 1))),
+                shm1);
+        var posAssigned = staffing.placeAreaPos(pendingShip.id(), mfx.areaBId(),
+                new StaffingWorkflowService.AreaPosInput(mfx.posBId(), planSaved.request().revision()), shm1);
+        long revBefore = posAssigned.request().revision();
+
+        BusinessException unauthEx = assertThrows(BusinessException.class, () -> staffing.placeService(
+                pendingShip.id(), mfx.serviceId(),
+                new StaffingWorkflowService.ServicePlacementInput(mfx.areaBId(), mfx.posBId(), revBefore),
+                shmUnassigned));
+        assertEquals(403, unauthEx.getStatus().value());
+        assertEquals("STAFFING_SHIP_SCOPE_FORBIDDEN", unauthEx.getCode());
+
+        BusinessException staleEx = assertThrows(BusinessException.class, () -> staffing.placeService(
+                pendingShip.id(), mfx.serviceId(),
+                new StaffingWorkflowService.ServicePlacementInput(mfx.areaBId(), mfx.posBId(), revBefore - 1),
+                shm1));
+        assertEquals(409, staleEx.getStatus().value());
+        assertEquals("STAFFING_REVISION_CONFLICT", staleEx.getCode());
+
+        assertEquals(0, jdbc.queryForObject(
+                "SELECT count(*) FROM \"StaffingServicePlacement\" WHERE request_id=? AND service_id=?",
+                Integer.class, pendingShip.id(), mfx.serviceId()));
+        assertEquals(revBefore, jdbc.queryForObject(
+                "SELECT revision FROM \"StaffingRequest\" WHERE request_id=?",
+                Long.class, pendingShip.id()));
+    }
+
+    @Test
+    @DisplayName("Prompt 04 (04-AC05/07/08): Proposal-only cruise never creates StaffingRequest, blocks review(confirm=true), and keeps historical CONFIRMED actualPlacement=null")
+    void prompt04_proposalOnlyCruiseAndHistoricalConfirmedWithoutPlacement() {
+        ReadyFixture fx = createReadyCruiseFixture(true);
+        MultiDeckServiceFixture mfx = addDeckBAndPlannedService(fx);
+
+        // Give ASM handoff without creating any StaffingRequest
+        handoffs.ensureAsmForStaffing(fx.cruiseId(), crm);
+        var hRev = jdbc.queryForObject(
+                "SELECT revision FROM \"CruiseWorkHandoff\" WHERE cruise_id=? AND work_group='ASM'",
+                Long.class, fx.cruiseId());
+        handoffs.respond(fx.cruiseId(), CruiseWorkHandoffService.Group.ASM,
+                CruiseWorkHandoffService.Action.ACCEPT, hRev, null, asm1);
+
+        serviceLocations.propose(fx.cruiseId(), mfx.serviceId(), fx.deckId(), "Gợi ý Boong A", asm1);
+
+        // GET service-locations must NOT create a StaffingRequest
+        var view = serviceLocations.view(fx.cruiseId(), shm1);
+        assertNull(view.assignmentRequestId());
+        assertFalse(view.canAssign());
+        assertEquals("STAFFING_REQUEST_REQUIRED", view.assignmentBlocker());
+        assertEquals(0, jdbc.queryForObject(
+                "SELECT count(*) FROM \"StaffingRequest\" WHERE cruise_id=?", Integer.class, fx.cruiseId()));
+
+        // review(confirm=true) must reject with 409 SERVICE_LOCATION_ASSIGNMENT_REQUIRED and NOT bind Deck A
+        long proposalRev = view.requests().getFirst().revision();
+        BusinessException confirmEx = assertThrows(BusinessException.class, () -> serviceLocations.review(
+                fx.cruiseId(), mfx.serviceId(), proposalRev, true, null, shm1));
+        assertEquals(409, confirmEx.getStatus().value());
+        assertEquals("SERVICE_LOCATION_ASSIGNMENT_REQUIRED", confirmEx.getCode());
+        assertEquals(0, jdbc.queryForObject(
+                "SELECT count(*) FROM \"DeckServiceAssignment\" WHERE deck_id=? AND service_id=?",
+                Integer.class, fx.deckId(), mfx.serviceId()));
+
+        // Historical CONFIRMED proposal without real placement must still report actualPlacement == null
+        jdbc.update("UPDATE \"CruiseServiceLocationRequest\" SET status='CONFIRMED' WHERE cruise_id=? AND service_id=?",
+                fx.cruiseId(), mfx.serviceId());
+        var historicalView = serviceLocations.view(fx.cruiseId(), shm1);
+        assertEquals("CONFIRMED", historicalView.requests().getFirst().status());
+        assertNull(historicalView.requests().getFirst().actualPlacement());
+    }
+
+    @Test
+    @DisplayName("Prompt 04 (04-AC06): SHIP_RETURN_ASM reopens PENDING_ASM and restores ASM edit permission; proposal-only return is blocked")
+    void prompt04_shipReturnAsmReopensWorkflowAndRestoresAsmEditPermission() {
+        ReadyFixture fx = createReadyCruiseFixture(true);
+        MultiDeckServiceFixture mfx = addDeckBAndPlannedService(fx);
+
+        var submitted = staffing.submit(fx.cruiseId(), new StaffingWorkflowService.CreateRequest(fx.scheduleRev(), List.of()), crm);
+        var hRev = jdbc.queryForObject(
+                "SELECT revision FROM \"CruiseWorkHandoff\" WHERE cruise_id=? AND work_group='ASM'",
+                Long.class, fx.cruiseId());
+        var accepted = handoffs.respond(fx.cruiseId(), CruiseWorkHandoffService.Group.ASM,
+                CruiseWorkHandoffService.Action.ACCEPT, hRev, null, asm1);
+        serviceLocations.propose(fx.cruiseId(), mfx.serviceId(), fx.deckId(), "Gợi ý Boong A", asm1);
+        handoffs.respond(fx.cruiseId(), CruiseWorkHandoffService.Group.ASM,
+                CruiseWorkHandoffService.Action.COMPLETE, accepted.revision(), "ASM xong", asm1);
+
+        var pendingShip = staffing.detail(submitted.id(), shm1);
+        assertEquals("PENDING_SHIP_REVIEW", pendingShip.status());
+        assertFalse(handoffs.mayConfigurePrograms(fx.cruiseId(), asm1));
+
+        // Direct proposal return is blocked once staffing has moved past PENDING_ASM
+        var locView = serviceLocations.view(fx.cruiseId(), shm1);
+        BusinessException returnBlock = assertThrows(BusinessException.class, () -> serviceLocations.review(
+                fx.cruiseId(), mfx.serviceId(), locView.requests().getFirst().revision(), false, "Thiếu ca", shm1));
+        assertEquals(409, returnBlock.getStatus().value());
+        assertEquals("HANDOFF_MANAGED_BY_STAFFING", returnBlock.getCode());
+
+        // Ship Manager uses SHIP_RETURN_ASM -> staffing returns to PENDING_ASM and ASM handoff reopens
+        var returned = staffing.transition(pendingShip.id(), "SHIP_RETURN_ASM",
+                new StaffingWorkflowService.ReviewRequest(pendingShip.revision(), "Cần bổ sung lịch dịch vụ"), shm1);
+        assertEquals("PENDING_ASM", returned.status());
+
+        var reopenedRev = jdbc.queryForObject(
+                "SELECT revision FROM \"CruiseWorkHandoff\" WHERE cruise_id=? AND work_group='ASM'",
+                Long.class, fx.cruiseId());
+        handoffs.respond(fx.cruiseId(), CruiseWorkHandoffService.Group.ASM,
+                CruiseWorkHandoffService.Action.ACCEPT, reopenedRev, null, asm1);
+        assertTrue(handoffs.mayConfigurePrograms(fx.cruiseId(), asm1));
     }
 
     private int countNotifications(UUID userId, String type) {
