@@ -43,6 +43,11 @@ public class ServiceRequest {
     @Column(name="usage_time_zone_snapshot", nullable=false, length=100)
     private String usageTimeZoneSnapshot = "Asia/Ho_Chi_Minh";
 
+    @Column(name="fulfillment_unit_code_snapshot", length=30)
+    private String fulfillmentUnitCodeSnapshot;
+    @Column(name="no_show_at")
+    private Instant noShowAt;
+
     @Column(name="fare_benefit_snapshot_id")
     private UUID fareBenefitSnapshotId;
     @OneToMany(mappedBy="serviceRequest")
@@ -54,7 +59,7 @@ public class ServiceRequest {
     }
     @Transient public String getFareFulfillmentUnitCode() {
         if(fareBenefitSnapshotId==null)return null;
-        return usageRecords.stream().filter(u->fareBenefitSnapshotId.equals(u.getFareBenefitSnapshotId())).map(ServiceUsage::getUnitCodeSnapshot).filter(Objects::nonNull).findFirst().orElse(service.getUnitCode());
+        return usageRecords.stream().filter(u->fareBenefitSnapshotId.equals(u.getFareBenefitSnapshotId())).map(ServiceUsage::getUnitCodeSnapshot).filter(Objects::nonNull).findFirst().orElse(fulfillmentUnitCodeSnapshot);
     }
 
     @ManyToOne(fetch = FetchType.LAZY)

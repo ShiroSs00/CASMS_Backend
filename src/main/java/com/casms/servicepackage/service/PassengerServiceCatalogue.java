@@ -68,7 +68,10 @@ public class PassengerServiceCatalogue {
                 FROM "ServiceSchedule" ss
                 LEFT JOIN "ServiceRequest" r ON r.service_schedule_id = ss.service_schedule_id
                     AND r.status IN ('REQUESTED','ACCEPTED','IN_PROGRESS')
-                WHERE ss.cruise_id = ? AND ss.status = 'OPEN' AND ss.ends_at > now()
+                JOIN "Service" cfg ON cfg.service_id=ss.service_id
+                WHERE ss.cruise_id = ? AND ss.status = 'OPEN' AND NOT ss.needs_revalidation
+                  AND cfg.status='ACTIVE'
+                  AND ss.starts_at > now() + make_interval(mins => coalesce(cfg.advance_notice_minutes,0))
                 GROUP BY ss.service_schedule_id
                 ORDER BY ss.starts_at, ss.service_schedule_id
                 """, (r, row) -> new Schedule(
@@ -78,7 +81,7 @@ public class PassengerServiceCatalogue {
         var entries = jdbc.query("""
                 SELECT s.service_id, s.service_name, s.description, s.unit_code, s.price, s.currency_code,
                        s.can_buy_pre_cruise, s.can_buy_onboard, s.can_sell_independently,
-                       s.requires_schedule, CASE WHEN s.capacity IS NULL THEN NULL
+                       s.requires_schedule, CASE WHEN s.requires_schedule OR s.capacity IS NULL THEN NULL
                            ELSE greatest(s.capacity - coalesce(sum(r.quantity), 0), 0) END AS remaining
                 FROM "Service" s
                 LEFT JOIN "ServiceRequest" r ON r.service_id = s.service_id

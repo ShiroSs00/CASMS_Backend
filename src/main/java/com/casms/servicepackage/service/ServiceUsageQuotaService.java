@@ -36,7 +36,7 @@ public class ServiceUsageQuotaService {
         var grant = links.getFirst();
         if (!"PASSENGER".equals(grant.get("owner_scope")))
             throw new BusinessException("BENEFIT_USAGE_UNIT_UNSUPPORTED", "Legacy service entitlement must be scoped to the passenger");
-        if (grant.get("unit_code") != null && !grant.get("unit_code").equals(request.getService().getUnitCode()))
+        if (grant.get("unit_code") != null && !grant.get("unit_code").equals(request.getFulfillmentUnitCodeSnapshot() == null ? request.getService().getUnitCode() : request.getFulfillmentUnitCodeSnapshot()))
             throw new BusinessException("BENEFIT_USAGE_UNIT_UNSUPPORTED", "Legacy service unit differs from the configured service unit");
         if (grant.get("quantity_limit") instanceof Number limit) {
             Long allocated = jdbc.queryForObject("""

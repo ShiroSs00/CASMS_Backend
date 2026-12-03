@@ -355,6 +355,8 @@ class StaffingHandoffConsistencyPostgresTest {
         assertTrue(staffing.inbox(hr).stream().anyMatch(s -> s.id().equals(submitted.id())));
         assertTrue(countNotifications(hr.getUserId(), "STAFFING_WORKFLOW") >= 1);
 
+        // Assign voyage OPS ownership before testing the independent crew-shortage guard.
+        assignCruiseStaff(fx.cruiseId(), ops.getUserId(), "OPERATIONS_MANAGER");
         // HR cannot submit with missing coverage (R03-T12)
         BusinessException shortage = assertThrows(BusinessException.class, () ->
                 staffing.transition(sentToHr.id(), "HR_SUBMITTED",

@@ -32,6 +32,7 @@ import java.util.UUID;
 class ServicepackageControllerTest {
     @Mock ServicepackageService service;
     @Mock ServiceRequestService serviceRequests;
+    @Mock com.casms.servicepackage.service.ServiceRequestScope requestScope;
     @Mock ServiceCatalogReadService catalogReads;
     @Mock ServiceScheduleManagementService scheduleManagement;
     @Mock ServiceCategoryRepository categoryRepository;
@@ -48,6 +49,7 @@ class ServicepackageControllerTest {
                 new ServicepackageController(
                         service,
                         serviceRequests,
+                        requestScope,
                         catalogReads,
                         scheduleManagement,
                         categoryRepository,
