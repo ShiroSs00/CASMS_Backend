@@ -323,6 +323,10 @@ public class CruiseWorkHandoffService {
                 """, Boolean.class, cruiseId));
     }
 
+    public boolean asmHandoffCompleted(UUID cruiseId) {
+        return "COMPLETED".equals(currentRevision(cruiseId, Group.ASM).status());
+    }
+
     private List<ItineraryProgramPolicy.Issue> asmIssues(UUID cruiseId) {
         var issues = new ArrayList<>(programPolicy.issues(cruiseId));
         if (packageCoverage != null) {
@@ -331,6 +335,10 @@ public class CruiseWorkHandoffService {
         packagePrograms.missing(cruiseId, true).stream()
                 .map(row -> new ItineraryProgramPolicy.Issue("PACKAGE_PROGRAM_COMPONENT_MISSING",
                         row.resourceType().name(), row.resourceId(), "Bổ sung thành phần thuộc gói: " + row.resourceName()))
+                .distinct().forEach(issues::add);
+        packagePrograms.unboundBenefits(cruiseId).stream()
+                .map(benefit -> new ItineraryProgramPolicy.Issue("PACKAGE_BENEFIT_UNBOUND", "PACKAGE_BENEFIT",
+                        benefit.id(), "Liên kết quyền lợi với chương trình chuyến cho gói: " + benefit.packageName()))
                 .distinct().forEach(issues::add);
         packagePrograms.missingRequiredShoreTours(cruiseId).stream()
                 .map(tour -> new ItineraryProgramPolicy.Issue("PACKAGE_SHORE_TOUR_MISSING", "EXCURSION",

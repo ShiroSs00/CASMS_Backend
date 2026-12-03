@@ -427,7 +427,7 @@ class Phase02ShipPlacementAndHrExclusivityPostgresTest {
                 """, Long.class, reqId, staff1.getUserId());
         assertEquals(1L, staff1ServiceCount, "One staff member must only be assigned to 1 service in the same cruise");
 
-        // Even with fresh revision, sequential attempt to assign staff1 to the OTHER service is rejected with 409 STAFF_ALREADY_ASSIGNED_TO_ANOTHER_SERVICE
+        // Even with fresh revision, sequential attempt to assign staff1 to the OTHER service is rejected with 409 STAFF_VOYAGE_SERVICE_CONFLICT
         long latestRev = jdbc.queryForObject("SELECT revision FROM \"StaffingRequest\" WHERE request_id=?", Long.class, reqId);
         UUID otherSvc = s1 == 200 ? svc2.getServiceId() : svc1.getServiceId();
         mvc.perform(put("/cruises/staffing-requests/{reqId}/service-assignments/{svcId}/{uid}",
@@ -436,7 +436,7 @@ class Phase02ShipPlacementAndHrExclusivityPostgresTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"expectedRevision\":" + latestRev + ",\"assigned\":true}"))
                 .andExpect(status().isConflict())
-                .andExpect(jsonPath("$.code").value("STAFF_ALREADY_ASSIGNED_TO_ANOTHER_SERVICE"));
+                .andExpect(jsonPath("$.code").value("STAFF_VOYAGE_SERVICE_CONFLICT"));
 
         // P02-AC04: Resource health reports shared physical resource (capacityPoolCount=1) and historical staff conflict (preserved!)
         mvc.perform(get("/cruises/staffing-requests/{reqId}/resource-health", reqId)

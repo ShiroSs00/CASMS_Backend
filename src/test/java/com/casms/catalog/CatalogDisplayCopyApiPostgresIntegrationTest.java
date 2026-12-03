@@ -61,20 +61,27 @@ class CatalogDisplayCopyApiPostgresIntegrationTest {
     @EnabledIfEnvironmentVariable(named = "CASMS_QA_PG_DATABASE", matches = "casms_qa_upgrade")
     void readsCruiseProgramAfterModelBUpgrade() throws Exception {
         var cruiseId = UUID.fromString("6e48faf9-68fc-429d-bae4-3dddc553c34d");
-        var user = new User();
-        user.setUserId(jdbc.queryForObject("SELECT user_id FROM \"User\" WHERE username=?",
-                UUID.class, "activity_manager"));
-        user.setUsername("activity_manager");
-        user.setStatus(UserStatus.ACTIVE);
-        user.addRole(Role.ACTIVITY_SERVICE_MANAGER);
-        var principal = new CasmsPrincipal(user, rolePermissions);
-        var auth = new UsernamePasswordAuthenticationToken(principal, null, principal.getAuthorities());
+        var auth = assignedAsmAuthentication();
         for (var path : new String[]{"program-options", "activities", "excursions",
                 "serving-windows", "operational-windows"}) {
             mvc.perform(get("/api/cruise-plans/{cruiseId}/" + path, cruiseId)
                             .contextPath("/api").with(authentication(auth)))
                     .andExpect(status().isOk());
         }
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "CASMS_QA_PG_DATABASE", matches = "casms_qa_upgrade")
+    void coverageUsesAppliedPackagesWithoutPlanSelection() throws Exception {
+        var cruiseId = UUID.fromString("6e48faf9-68fc-429d-bae4-3dddc553c34d");
+        assertEquals(0, jdbc.queryForObject(
+                "SELECT count(*) FROM \"CruisePackageIntent\" WHERE cruise_id=?", Integer.class, cruiseId));
+        var response = mvc.perform(get("/api/cruise-plans/{cruiseId}/package-coverage", cruiseId)
+                        .contextPath("/api").with(authentication(assignedAsmAuthentication())))
+                .andExpect(status().isOk()).andReturn().getResponse();
+        var data = json.readTree(response.getContentAsByteArray()).path("data");
+        assertTrue(data.path("summary").path("requiredCount").asInt() > 0);
+        assertEquals(data.path("requiredItems").size(), data.path("summary").path("requiredCount").asInt());
     }
 
     @Test
@@ -148,12 +155,23 @@ class CatalogDisplayCopyApiPostgresIntegrationTest {
         user.addRole(Role.ACTIVITY_SERVICE_MANAGER);
         var principal = new CasmsPrincipal(user, null);
         var auth = new UsernamePasswordAuthenticationToken(principal, null, AuthorityUtils.createAuthorityList(
-                "ROLE_ACTIVITY_SERVICE_MANAGER", "ACTIVITY_READ", "SERVICE_READ"));
+                "ROLE_ACTIVITY_SERVICE_MANAGER", "ACTIVITY_READ", "SERVICE_READ", "CRUISE_READ"));
         var response = mvc.perform(request.contextPath("/api").with(authentication(auth)))
                 .andExpect(status().isOk()).andReturn().getResponse();
         var body = json.readTree(response.getContentAsByteArray());
         assertTrue(body.path("success").asBoolean());
         return body.path("data");
+    }
+
+    private UsernamePasswordAuthenticationToken assignedAsmAuthentication() {
+        var user = new User();
+        user.setUserId(jdbc.queryForObject("SELECT user_id FROM \"User\" WHERE username=?",
+                UUID.class, "activity_manager"));
+        user.setUsername("activity_manager");
+        user.setStatus(UserStatus.ACTIVE);
+        user.addRole(Role.ACTIVITY_SERVICE_MANAGER);
+        var principal = new CasmsPrincipal(user, rolePermissions);
+        return new UsernamePasswordAuthenticationToken(principal, null, principal.getAuthorities());
     }
 
     private JsonNode byCode(JsonNode rows, String code) {

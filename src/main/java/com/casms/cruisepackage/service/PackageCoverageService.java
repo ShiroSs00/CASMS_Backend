@@ -25,7 +25,7 @@ import java.util.UUID;
 
 /**
  * FLOW-01 (OQ-01, OQ-02, PKG-BR-02..05, G02):
- * Computes RequiredServices (INCLUDED + LIMITED_INCLUDED union across CruisePackageIntent),
+ * Computes RequiredServices (INCLUDED + LIMITED_INCLUDED union across departure package offers),
  * OptionalServices (OPTIONAL, non-blocking), MissingServices vs CruisePlannedService (scheduled + walk-in),
  * and executes idempotent PARTIAL SUCCESS batch supplementation.
  */
@@ -103,8 +103,6 @@ public class PackageCoverageService {
         Map<UUID, ServiceAccumulator> byService = new LinkedHashMap<>();
         jdbc.query("""
                 WITH package_versions AS (
-                    SELECT template_version_id FROM "CruisePackageIntent" WHERE cruise_id = ?
-                    UNION
                     SELECT template_version_id FROM "DepartureFarePackage" WHERE cruise_id = ? AND status <> 'RETIRED'
                 )
                 SELECT b.service_id, s.service_name, s.service_type, s.requires_schedule, s.status,
@@ -135,7 +133,7 @@ public class PackageCoverageService {
             if (templateName != null && !templateName.isBlank()) {
                 acc.templateNames.add(templateName);
             }
-        }, cruiseId, cruiseId);
+        }, cruiseId);
 
         Set<UUID> plannedIds = programPresence.attachedServiceIds(cruiseId);
 
@@ -212,8 +210,8 @@ public class PackageCoverageService {
         List<UUID> candidateIds = new ArrayList<>();
         List<RowError> rowErrors = new ArrayList<>();
 
+        CoverageView current = coverage(cruiseId);
         if (input.mode() == SupplementMode.ALL_ELIGIBLE) {
-            CoverageView current = coverage(cruiseId);
             for (CoverageItem item : current.requiredItems()) {
                 if ("MISSING".equals(item.status())) {
                     candidateIds.add(item.serviceId());
@@ -245,7 +243,23 @@ public class PackageCoverageService {
         List<UUID> addedServiceIds = new ArrayList<>();
         List<UUID> skippedServiceIds = new ArrayList<>();
 
+        Set<UUID> coveredIds = new HashSet<>();
+        Set<UUID> plannedIds = new HashSet<>();
+        java.util.stream.Stream.concat(current.requiredItems().stream(), current.optionalItems().stream())
+                .forEach(item -> {
+                    coveredIds.add(item.serviceId());
+                    if ("PLANNED".equals(item.status())) plannedIds.add(item.serviceId());
+                });
         for (UUID serviceId : candidateIds) {
+            if (!coveredIds.contains(serviceId)) {
+                rowErrors.add(new RowError(serviceId, "SERVICE_NOT_IN_APPLIED_PACKAGE",
+                        "Dịch vụ không thuộc gói đã gắn vào chuyến."));
+                continue;
+            }
+            if (plannedIds.contains(serviceId)) {
+                skippedServiceIds.add(serviceId);
+                continue;
+            }
             String status = serviceStatuses.get(serviceId);
             if (!"ACTIVE".equals(status)) {
                 rowErrors.add(new RowError(
@@ -316,26 +330,27 @@ public class PackageCoverageService {
                         "PACKAGE_COVERAGE_INCOMPLETE",
                         "SERVICE_COVERAGE",
                         item.serviceId(),
-                        "Thiếu dịch vụ bắt buộc trong gói dự kiến: " + item.serviceName()));
+                        "Thiếu dịch vụ bắt buộc trong gói đã gắn: " + item.serviceName()));
             } else if ("INVALID".equals(item.status())) {
                 issues.add(new ItineraryProgramPolicy.Issue(
                         "PACKAGE_COVERAGE_INCOMPLETE",
                         "SERVICE_COVERAGE",
                         item.serviceId(),
-                        "Dịch vụ bắt buộc trong gói dự kiến không còn hoạt động: " + item.serviceName()));
+                        "Dịch vụ bắt buộc trong gói đã gắn không còn hoạt động: " + item.serviceName()));
             }
         }
         return List.copyOf(issues);
     }
 
     public long currentRevision(UUID cruiseId) {
-        long intentRev = jdbc.query(
-                "SELECT revision FROM \"CruisePackageIntentRevision\" WHERE cruise_id = ?",
-                (rs, n) -> rs.getLong(1), cruiseId).stream().findFirst().orElse(0L);
+        long offerRev = jdbc.queryForObject("""
+                SELECT count(*) + coalesce(sum(revision), 0)
+                FROM "DepartureFarePackage" WHERE cruise_id = ?
+                """, Long.class, cruiseId);
         long plannedRev = jdbc.query(
                 "SELECT revision FROM \"CruisePlannedServiceRevision\" WHERE cruise_id = ?",
                 (rs, n) -> rs.getLong(1), cruiseId).stream().findFirst().orElse(0L);
-        return intentRev + plannedRev;
+        return offerRev + plannedRev;
     }
 
     private void requireCruiseExists(UUID cruiseId) {

@@ -207,8 +207,7 @@ public class CruiseStaffWorkService {
         if (hasDuty(staffId, "service_id", serviceId)) {
             return;
         }
-        // FLOW-06 (HR-BR-03): Allow multiple non-overlapping service assignments using [start, end).
-        // Do NOT terminate unrelated active service duties when adding a non-overlapping service.
+        requireSameVoyageService(staffId, serviceId);
         requireNoOverlap(cruiseId, userId, "SERVICE", serviceId, false);
         insertDuty(staffId, "service_id", serviceId, actorId);
     }
@@ -224,6 +223,7 @@ public class CruiseStaffWorkService {
             throw new ResourceNotFoundException("CruiseServiceOperationalWindow", operationalWindowId);
         }
         UUID serviceId = windowRows.getFirst();
+        requireSameVoyageService(staffId, serviceId);
         if (exists("""
                 SELECT EXISTS (SELECT 1 FROM "CruiseStaffDuty"
                     WHERE cruise_staff_id = ? AND operational_window_id = ? AND ended_at IS NULL)
@@ -253,6 +253,15 @@ public class CruiseStaffWorkService {
                 UPDATE "CruiseStaffDuty" SET ended_at = now(), ended_by = ?
                 WHERE cruise_staff_id = ? AND operational_window_id = ? AND ended_at IS NULL
                 """, actorId, staffId, operationalWindowId);
+    }
+
+    private void requireSameVoyageService(UUID staffId, UUID serviceId) {
+        if (exists("""
+                SELECT EXISTS (SELECT 1 FROM "CruiseStaffDuty"
+                    WHERE cruise_staff_id=? AND service_id<>? AND ended_at IS NULL)
+                """, staffId, serviceId)) {
+            throw conflict("STAFF_VOYAGE_SERVICE_CONFLICT", "Nhân viên đã được phân công cho dịch vụ khác trên chuyến này.");
+        }
     }
 
     @Transactional

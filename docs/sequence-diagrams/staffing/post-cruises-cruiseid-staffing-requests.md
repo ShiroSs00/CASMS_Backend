@@ -32,3 +32,5 @@ Giao việc ASM hoặc dùng lại phần chương trình đã hoàn tất. Yêu
 ## Thành phần bắt buộc từ gói du thuyền
 
 Khi đánh giá công việc ASM đã hoàn tất và còn hợp lệ, kiểm tra thêm thành phần bắt buộc của gói. Nếu ASM chưa đủ điều kiện, xử lý qua luồng PENDING_ASM hiện hành. [Luồng kiểm tra và bổ sung chương trình](../ASM-PACKAGE-PROGRAM-FLOWS.md#hoàn-tất-asm)
+
+Coverage gom theo ID dịch vụ từ gói đã gắn. Một dịch vụ đã bố trí trên tàu, đã lập hoặc có ca phục vụ còn hiệu lực được tính đã lập. Nhánh ghi giữ khóa chuyến, kiểm tra revision và phạm vi từng dịch vụ, bỏ qua dịch vụ đã lập và trả lỗi từng dòng khi dịch vụ nằm ngoài gói.

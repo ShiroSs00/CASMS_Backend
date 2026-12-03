@@ -13,3 +13,13 @@ Với yêu cầu staffing chờ ASM, COMPLETE kiểm tra chương trình trướ
 ## Thành phần bắt buộc từ gói du thuyền
 
 Khi ASM chọn COMPLETE, kiểm tra thêm dịch vụ, hoạt động và tour bắt buộc từ các gói đang áp dụng. Nếu thiếu, trả 422 ITINERARY_PROGRAMS_INCOMPLETE và rollback cả trạng thái lẫn lịch sử. [Luồng kiểm tra và bổ sung chương trình](../ASM-PACKAGE-PROGRAM-FLOWS.md#hoàn-tất-asm)
+
+Coverage gom theo ID dịch vụ từ gói đã gắn. Một dịch vụ đã bố trí trên tàu, đã lập hoặc có ca phục vụ còn hiệu lực được tính đã lập. Nhánh ghi giữ khóa chuyến, kiểm tra revision và phạm vi từng dịch vụ, bỏ qua dịch vụ đã lập và trả lỗi từng dòng khi dịch vụ nằm ngoài gói.
+
+## Chuẩn bị và bàn giao ASM
+
+Bàn giao ASM và sửa cấu hình đều khóa cùng chuyến. Hàng đợi Ship Manager đọc đề nghị sau ASM COMPLETED.
+
+[Sơ đồ chi tiết](../ASM-PREPARATION-EDITS.md).
+
+Kiểm tra hoàn tất ASM đọc liên kết quyền lợi của từng gói còn gắn với chuyến. Nếu quyền lợi áp dụng chưa liên kết hợp lệ với hoạt động, tour hoặc dịch vụ của chính chuyến, `issues` có `PACKAGE_BENEFIT_UNBOUND`. Kiểm tra này không yêu cầu duyệt giá hoặc duyệt bố trí của Ship Manager.

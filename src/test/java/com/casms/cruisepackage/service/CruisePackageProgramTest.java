@@ -134,6 +134,7 @@ class CruisePackageProgramTest {
         template.setId(UUID.randomUUID());
         template.setStatus("PUBLISHED");
         template.setName("Premium");
+        template.setTemplateId(UUID.randomUUID());
         template.setSourceShipId(shipId);
         template.setLogicalCategories(List.of("Premium"));
         UUID categoryId = UUID.randomUUID();
@@ -150,6 +151,8 @@ class CruisePackageProgramTest {
                 "booking_closes_at", Instant.parse("2031-04-03T00:00:00Z")));
         when(jdbc.queryForObject(contains("SELECT sale_currency"), eq(String.class), eq(cruiseId))).thenReturn("VND");
         when(jdbc.queryForObject(contains("SELECT ship_name"), eq(String.class), eq(shipId))).thenReturn("CenLaVi");
+        when(jdbc.queryForObject(contains("v.template_id=?"), eq(Boolean.class), eq(cruiseId),
+                eq(template.getTemplateId()), isNull())).thenReturn(false);
         doReturn(new Eligibility(false, List.of())).when(service).eligibility(any(DepartureCruisePackage.class));
         if (hasShoreTour) {
             var benefit = new CruisePackageBenefit();
@@ -262,6 +265,75 @@ class CruisePackageProgramTest {
     private void stubEditable() {
         when(handoffs.mayConfigurePrograms(cruiseId, actor)).thenReturn(true);
         when(jdbc.queryForObject(contains("status IN"), eq(Boolean.class), eq(cruiseId))).thenReturn(true);
+        when(handoffs.mayConfigurePrograms(cruiseId, actor)).thenReturn(true);
+    }
+
+    @Test
+    void retiresPublishedPackageWithoutDeletingItsChildrenWhenNotInUse() {
+        stubEditable();
+        UUID id = UUID.randomUUID();
+        var offer = new DepartureCruisePackage();
+        offer.setCruiseId(cruiseId);
+        offer.setStatus("PUBLISHED");
+        offer.setSaleRequested(true);
+        when(repository.find(DepartureCruisePackage.class, id, true)).thenReturn(offer);
+        when(jdbc.queryForObject(contains("BookingFareSnapshot"), eq(Boolean.class), eq(id), eq(id), eq(id)))
+                .thenReturn(false);
+
+        service.removeOffer(cruiseId, id, 0L);
+
+        assertEquals("RETIRED", offer.getStatus());
+        assertFalse(offer.isSaleEnabled());
+        assertFalse(offer.isSaleRequested());
+        verify(repository).flush();
+        verify(repository, never()).insert(any());
+        verify(jdbc, never()).update(anyString(), any(Object[].class));
+    }
+
+    @Test
+    void refusesAnotherVersionOfAnAlreadyAppliedTemplate() {
+        stubEditable();
+        var version = new CruisePackageTemplateVersion();
+        version.setId(UUID.randomUUID());
+        version.setTemplateId(UUID.randomUUID());
+        version.setName("Premium");
+        version.setStatus("PUBLISHED");
+        version.setSourceShipId(shipId);
+        version.setLogicalCategories(List.of("Premium"));
+        UUID categoryId = UUID.randomUUID();
+        when(repository.find(CruisePackageTemplateVersion.class, version.getId(), false)).thenReturn(version);
+        when(cabinMappings.requireCategory(categoryId, version.getId())).thenReturn(
+                new CruisePackageCabinMappingService.Category(categoryId, version.getId(), "Premium",
+                        version.getName(), shipId, CabinType.INTERIOR));
+        when(jdbc.queryForList(contains("SELECT ship_id"), eq(cruiseId))).thenReturn(List.of(Map.of("ship_id", shipId)));
+        when(jdbc.queryForObject(contains("v.template_id=?"), eq(Boolean.class), eq(cruiseId),
+                eq(version.getTemplateId()), isNull())).thenReturn(true);
+        var input = new OfferInput(version.getId(), "Premium", categoryId, CabinType.INTERIOR,
+                Instant.parse("2031-04-01T00:00:00Z"), Instant.parse("2031-04-02T00:00:00Z"));
+
+        var error = assertThrows(BusinessException.class, () -> service.createOffer(cruiseId, input));
+
+        assertEquals("FARE_TEMPLATE_ALREADY_APPLIED", error.getCode());
+        verify(repository, never()).insert(any());
+        verifyNoInteractions(presence);
+    }
+
+    @Test
+    void rejectsRemovalWhilePackageIsReferencedByBookingOrPlanSelection() {
+        stubEditable();
+        UUID id = UUID.randomUUID();
+        var offer = new DepartureCruisePackage();
+        offer.setCruiseId(cruiseId);
+        offer.setStatus("PUBLISHED");
+        when(repository.find(DepartureCruisePackage.class, id, true)).thenReturn(offer);
+        when(jdbc.queryForObject(contains("CruisePlanPackageSelectionItem"), eq(Boolean.class), eq(id), eq(id), eq(id)))
+                .thenReturn(true);
+
+        var error = assertThrows(BusinessException.class, () -> service.removeOffer(cruiseId, id, 0L));
+
+        assertEquals("FARE_OFFER_IN_USE", error.getCode());
+        assertEquals("PUBLISHED", offer.getStatus());
+        verify(repository, never()).flush();
     }
 
     private void stubBinding(ProgramItem item, UUID occurrenceId) {

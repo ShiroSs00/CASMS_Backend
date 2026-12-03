@@ -414,7 +414,10 @@ public class StaffingWorkflowService {
                         AND crew.status='ACTIVE' AND crew.role_in_cruise='SHIP_MANAGER')
                     AND (EXISTS (SELECT 1 FROM "StaffingRequest" r WHERE r.cruise_id=c.cruise_id
                         AND r.asm_program_workflow AND r.status IN ('PENDING_ASM','PENDING_SHIP_REVIEW'))
-                      OR (c.status='DRAFT' AND EXISTS (
+                      OR (c.status='DRAFT'
+                          AND EXISTS (SELECT 1 FROM "CruiseWorkHandoff" h WHERE h.cruise_id=c.cruise_id
+                              AND h.work_group='ASM' AND h.status='COMPLETED')
+                          AND EXISTS (
                         SELECT 1 FROM "CruiseServiceLocationRequest" r
                         LEFT JOIN "Deck" d ON d.deck_id=r.deck_id
                         WHERE r.cruise_id=c.cruise_id AND r.status='PENDING'
@@ -536,7 +539,12 @@ public class StaffingWorkflowService {
             throw forbidden("STAFFING_PLANNER_SCOPE_FORBIDDEN");
         }
         ReviewState row = lockRequest(id);
-        if (row.v2()) return transitionV2(id, cruiseId, row, action, input, actor, role);
+        if (row.v2()) {
+            if (Set.of("PLANNER_CONFIRMED", "OPS_APPROVED", "OPS_RETURN_CRM", "SHIP_CONFIRMED", "RETURNED").contains(action)) {
+                throw conflict("STAFFING_REVIEW_IN_CRUISE_PLAN");
+            }
+            return transitionV2(id, cruiseId, row, action, input, actor, role);
+        }
         if (role == Role.SHIP_MANAGER && !isShipManager(cruiseId, actorId, row.shipReview())) {
             throw forbidden("STAFFING_SHIP_SCOPE_FORBIDDEN");
         }
@@ -883,7 +891,7 @@ public class StaffingWorkflowService {
                         )
                         """, Boolean.class, id, lockedStaffId, serviceId, lockedStaffId, serviceId));
                 if (assignedOtherService) {
-                    throw new BusinessException(HttpStatus.CONFLICT, "STAFF_ALREADY_ASSIGNED_TO_ANOTHER_SERVICE",
+                    throw new BusinessException(HttpStatus.CONFLICT, "STAFF_VOYAGE_SERVICE_CONFLICT",
                             "Mỗi nhân viên chỉ được phân công phục vụ một dịch vụ trong cùng một chuyến khởi hành.");
                 }
             }
@@ -1275,7 +1283,14 @@ public class StaffingWorkflowService {
     }
 
     private boolean needsCovered(UUID id, UUID cruise) {
-        return readServiceNeeds(id, true).stream()
+        return !Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS (SELECT 1
+                    FROM "CruiseStaff" cs JOIN "CruiseStaffDuty" d USING(cruise_staff_id)
+                    WHERE cs.cruise_id=? AND cs.status='ACTIVE' AND cs.role_in_cruise='ONBOARD_STAFF'
+                      AND d.service_id IS NOT NULL AND d.ended_at IS NULL
+                    GROUP BY cs.user_id HAVING count(DISTINCT d.service_id)>1)
+                """, Boolean.class, cruise))
+                && readServiceNeeds(id, true).stream()
                         .allMatch(need -> need.assignedUserIds().size() >= need.requiredCount()
                                 && need.uncoveredWindowCount() == 0)
                 && operationalWindowsCovered(cruise)
@@ -2133,23 +2148,66 @@ public class StaffingWorkflowService {
             """, id, revision, action, actorId, comment);
     }
 
-    /**
-     * FLOW-08 (OQ-11 Option A): Transaction-participating atomic OPS approval invoked inside
-     * {@code CruiseMainflowService.transition(cruiseId, "APPROVE", ...)}.
-     * Participates in the caller's database transaction (no REQUIRES_NEW, no async) so any
-     * failure in either StaffingRequest or CruisePlanReview rolls back both aggregates.
-     */
+    /** Confirm the V2 staffing evidence in the same transaction as the coordinator's dossier submission. */
     @Transactional
-    public UUID approveForPlanReview(UUID cruiseId, UUID actorUserId, String reason) {
-        if (actorUserId == null) {
-            throw forbidden("AUTH_REQUIRED");
+    public void confirmForPlanSubmission(UUID cruiseId, UUID actorUserId, boolean staffingRequired) {
+        UUID requestId = latestActiveRequest(cruiseId);
+        if (requestId == null) {
+            if (staffingRequired) throw conflict("STAFFING_ASSIGNMENT_REQUIRED");
+            return;
         }
-        UUID requestId = jdbc.queryForList("""
+        var row = lockRequest(requestId);
+        if (!row.v2()) return;
+        if (!Set.of("HR_SUBMITTED", "SHIP_CONFIRMED", "PLANNER_CONFIRMED", "OPS_APPROVED").contains(row.status())) {
+            throw conflict("STAFFING_HR_SUBMISSION_REQUIRED");
+        }
+        if (actorUserId.equals(row.hr()) || actorUserId.equals(row.shipReviewer()) || actorUserId.equals(row.ship())) {
+            throw conflict("STAFFING_SELF_APPROVAL");
+        }
+        requireCurrentShipPlan(requestId, row);
+        if (!needsCovered(requestId, cruiseId)) throw conflict("STAFFING_CREW_SHORTAGE");
+        if (Set.of("HR_SUBMITTED", "SHIP_CONFIRMED").contains(row.status())) {
+            jdbc.update("""
+                    UPDATE "StaffingRequest"
+                    SET status='PLANNER_CONFIRMED', revision=revision+1, updated_at=now(), planner_confirmed_by=?
+                    WHERE request_id=?
+                    """, actorUserId, requestId);
+            decision(requestId, row.revision() + 1, "PLANNER_CONFIRMED", actorUserId, null);
+        }
+    }
+
+    private UUID latestActiveRequest(UUID cruiseId) {
+        return jdbc.queryForList("""
                 SELECT request_id FROM "StaffingRequest"
                 WHERE cruise_id=? AND status NOT IN ('CANCELLED','RETURNED')
                 ORDER BY requested_at DESC, request_id DESC
                 LIMIT 1
                 """, UUID.class, cruiseId).stream().findFirst().orElse(null);
+    }
+
+    @Transactional
+    public void returnForPlanRevision(UUID cruiseId, UUID actorUserId, String reason) {
+        UUID requestId = latestActiveRequest(cruiseId);
+        if (requestId == null) return;
+        var row = lockRequest(requestId);
+        if (!row.v2() || !Set.of("PLANNER_CONFIRMED", "OPS_APPROVED").contains(row.status())) return;
+        jdbc.update("""
+                UPDATE "StaffingRequest"
+                SET status='HR_SUBMITTED', revision=revision+1, updated_at=now(),
+                    ship_confirmed_by=NULL, planner_confirmed_by=NULL,
+                    ops_approved_by=NULL, staffing_approved_revision=NULL
+                WHERE request_id=?
+                """, requestId);
+        decision(requestId, row.revision() + 1, "OPS_RETURN_CRM", actorUserId, reason);
+    }
+
+    /** Record the staffing decision in the same transaction as OPS approval of the dossier. */
+    @Transactional
+    public UUID approveForPlanReview(UUID cruiseId, UUID actorUserId, String reason) {
+        if (actorUserId == null) {
+            throw forbidden("AUTH_REQUIRED");
+        }
+        UUID requestId = latestActiveRequest(cruiseId);
         if (requestId == null) {
             return null;
         }

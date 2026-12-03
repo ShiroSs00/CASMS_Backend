@@ -32,6 +32,8 @@ public class CruiseServiceLocationController {
             @Size(max = 120) String idempotencyKey,
             @NotEmpty @Size(max = 50) List<@NotNull @Valid Proposal> items) {}
     public record Review(@NotNull Long revision, @NotNull Boolean confirm, @Size(max = 500) String note) {}
+    public record EditProposal(@NotNull @PositiveOrZero Long expectedRevision, UUID deckId,
+                               @NotBlank @Size(max = 500) String note) {}
 
     @GetMapping("/service-locations/inbox")
     @PreAuthorize("hasRole('SHIP_MANAGER') and hasAuthority('CRUISE_PREPARATION_READ')")
@@ -78,21 +80,20 @@ public class CruiseServiceLocationController {
 
     @PutMapping("/{cruiseId}/service-locations/{serviceId}")
     @PreAuthorize("hasAuthority('CRUISE_READ') and hasAuthority('TOUR_PACKAGE_MANAGE')")
-    public ApiResponse<CruiseServiceLocationService.View> updatePending(
-            @PathVariable UUID cruiseId, @PathVariable UUID serviceId,
-            @Valid @RequestBody UpdateProposal input,
+    public ApiResponse<CruiseServiceLocationService.View> edit(
+            @PathVariable UUID cruiseId, @PathVariable UUID serviceId, @Valid @RequestBody EditProposal input,
             @AuthenticationPrincipal CasmsPrincipal actor) {
-        return ApiResponse.success(service.updatePending(
-                cruiseId, serviceId, input.deckId(), input.note().strip(), input.expectedRevision(), actor));
+        return ApiResponse.success(service.edit(cruiseId, serviceId, input.expectedRevision(), input.deckId(),
+                input.note().strip(), actor));
     }
 
     @DeleteMapping("/{cruiseId}/service-locations/{serviceId}")
     @PreAuthorize("hasAuthority('CRUISE_READ') and hasAuthority('TOUR_PACKAGE_MANAGE')")
-    public ApiResponse<CruiseServiceLocationService.View> withdraw(
+    public ApiResponse<Void> remove(
             @PathVariable UUID cruiseId, @PathVariable UUID serviceId,
-            @RequestParam @NotNull @PositiveOrZero Long expectedRevision,
-            @AuthenticationPrincipal CasmsPrincipal actor) {
-        return ApiResponse.success(service.withdraw(cruiseId, serviceId, expectedRevision, actor));
+            @RequestParam @PositiveOrZero long expectedRevision, @AuthenticationPrincipal CasmsPrincipal actor) {
+        service.remove(cruiseId, serviceId, expectedRevision, actor);
+        return ApiResponse.success(null);
     }
 
     @PostMapping("/{cruiseId}/service-locations/{serviceId}/review")

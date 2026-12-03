@@ -36,10 +36,14 @@ public class CruiseServiceLocationService {
                                   UUID terminalId, String terminalName, boolean valid) {}
     public record Request(UUID serviceId, String serviceName, String deckName,
                           String status, String note, String reviewNote, long revision,
-                          ActualPlacement actualPlacement) {
+                          ActualPlacement actualPlacement, UUID proposedDeckId) {
         public Request(UUID serviceId, String serviceName, String deckName,
                        String status, String note, String reviewNote, long revision) {
-            this(serviceId, serviceName, deckName, status, note, reviewNote, revision, null);
+            this(serviceId, serviceName, deckName, status, note, reviewNote, revision, null, null);
+        }
+        public Request(UUID serviceId, String serviceName, String deckName,
+                       String status, String note, String reviewNote, long revision, ActualPlacement placement) {
+            this(serviceId, serviceName, deckName, status, note, reviewNote, revision, placement, null);
         }
     }
     public record View(boolean canPropose, boolean canReview, List<Option> decks,
@@ -104,6 +108,8 @@ public class CruiseServiceLocationService {
                   AND EXISTS (
                     SELECT 1 FROM "CruiseStaff" a WHERE a.cruise_id=c.cruise_id AND a.user_id=?
                     AND a.role_in_cruise='SHIP_MANAGER' AND a.status='ACTIVE')
+                  AND EXISTS (SELECT 1 FROM "CruiseWorkHandoff" w WHERE w.cruise_id=c.cruise_id
+                    AND w.work_group='ASM' AND w.status='COMPLETED')
                 GROUP BY c.cruise_id,c.cruise_name,c.cruise_code,c.ship_id,s.ship_name,
                          c.departure_datetime,c.return_datetime
                 ORDER BY c.departure_datetime,c.cruise_id
@@ -137,6 +143,7 @@ public class CruiseServiceLocationService {
         boolean proposer = asm(actor) && handoffs.mayConfigurePrograms(id, actor);
         boolean programReader = asm(actor) && handoffs.mayReadPrograms(id, actor);
         boolean reviewer = shipManager(id, actor);
+        boolean handedOff = reviewer && handoffs.asmHandoffCompleted(id);
         if (!proposer && !programReader && !reviewer) throw forbidden();
         boolean editable = cruise.getStatus() == CruiseStatus.DRAFT && cruise.getShip() != null;
         OpenStaffingRequest openStaffing = latestOpenStaffingRequest(id);
@@ -171,20 +178,20 @@ public class CruiseServiceLocationService {
                         rs.getBoolean(8)));
             }, id, shipId, id, openStaffing.requestId());
         }
-        var requests = jdbc.query("""
+        var requests = reviewer && !handedOff && !programReader && !proposer ? List.<Request>of() : jdbc.query("""
                 SELECT r.service_id,s.service_name,
                        CASE WHEN r.deck_id IS NULL THEN NULL ELSE coalesce(d.deck_name,'Boong ' || d.deck_number) END,
                        CASE WHEN r.deck_id IS NOT NULL AND d.ship_id IS DISTINCT FROM c.ship_id THEN 'RETURNED' ELSE r.status END,
                        r.note,CASE WHEN r.deck_id IS NOT NULL AND d.ship_id IS DISTINCT FROM c.ship_id
-                           THEN 'Tour đã đổi tàu. Chọn boong trên tàu mới.' ELSE r.review_note END,r.revision
+                           THEN 'Tour đã đổi tàu. Chọn boong trên tàu mới.' ELSE r.review_note END,r.revision,r.deck_id
                 FROM "CruiseServiceLocationRequest" r JOIN "Service" s USING(service_id) LEFT JOIN "Deck" d USING(deck_id)
                 JOIN "Cruise" c ON c.cruise_id=r.cruise_id
-                WHERE r.cruise_id=? ORDER BY r.requested_at DESC, r.service_id
+                WHERE r.cruise_id=? AND r.status<>'WITHDRAWN' ORDER BY r.requested_at DESC, r.service_id
                 """, (rs, i) -> {
                     UUID svcId = rs.getObject(1, UUID.class);
                     return new Request(svcId, rs.getString(2), rs.getString(3),
                             rs.getString(4), rs.getString(5), rs.getString(6), rs.getLong(7),
-                            actualPlacements.get(svcId));
+                            actualPlacements.get(svcId), rs.getObject(8, UUID.class));
                 }, id);
         var decks = cruise.getShip() != null ? jdbc.query("""
                 SELECT deck_id,coalesce(deck_name,'Boong ' || deck_number) FROM "Deck"
@@ -214,7 +221,7 @@ public class CruiseServiceLocationService {
             canAssign = false;
             assignmentBlocker = "STAFFING_STAGE_LOCKED";
         }
-        return new View(proposer && editable, reviewer && editable, decks, requests,
+        return new View(proposer && editable, handedOff && editable, decks, requests,
                 budget == null ? null : budget.toPlainString(), shipAssigned, shipId, deckBlocker,
                 cruise.getRevision(), assignmentRequestId, canAssign, assignmentBlocker);
     }
@@ -293,21 +300,7 @@ public class CruiseServiceLocationService {
         if (!asm(actor)) throw forbidden();
         Cruise cruise = lockDraft(cruiseId);
         if (!handoffs.mayConfigurePrograms(cruiseId, actor)) throw forbidden();
-        boolean hasPlacementOrBooking = Boolean.TRUE.equals(jdbc.queryForObject("""
-                SELECT EXISTS (
-                    SELECT 1 FROM "StaffingRequest" sr
-                    JOIN "StaffingServicePlacement" sp ON sp.request_id=sr.request_id
-                    WHERE sr.cruise_id=? AND sr.status NOT IN ('CANCELLED','RETURNED') AND sp.service_id=?
-                ) OR EXISTS (
-                    SELECT 1 FROM "ServiceRequest" r
-                    JOIN "Booking" b USING (booking_id)
-                    WHERE b.cruise_id=? AND r.service_id=? AND r.status NOT IN ('CANCELLED','REJECTED')
-                )
-                """, Boolean.class, cruiseId, serviceId, cruiseId, serviceId));
-        if (hasPlacementOrBooking) {
-            throw conflict("SERVICE_LOCATION_HAS_ACTIVE_DEPENDENCIES",
-                    "Không thể thu hồi đề nghị khi đã có phân công vị trí thực tế hoặc yêu cầu dịch vụ đang hoạt động.");
-        }
+        requireNoActiveDependencies(cruiseId, serviceId);
         int changed = jdbc.update("""
                 UPDATE "CruiseServiceLocationRequest"
                 SET status='WITHDRAWN', requested_by=?, requested_at=now(), revision=revision+1
@@ -427,11 +420,80 @@ public class CruiseServiceLocationService {
     }
 
     @Transactional
+    public View edit(UUID cruiseId, UUID serviceId, long expectedRevision, UUID deckId, String note, CasmsPrincipal actor) {
+        Cruise cruise = lockPreparation(cruiseId, actor);
+        requireProposalResource(cruise, serviceId, deckId);
+        int changed = jdbc.update("""
+                UPDATE "CruiseServiceLocationRequest"
+                SET deck_id=?,note=?,requested_by=?,requested_at=now(),status='PENDING',
+                    reviewed_by=NULL,review_note=NULL,revision=revision+1
+                WHERE cruise_id=? AND service_id=? AND revision=? AND status<>'WITHDRAWN'
+                """, deckId, note, actor.getUserId(), cruiseId, serviceId, expectedRevision);
+        requireProposalChanged(changed);
+        return view(cruise, actor);
+    }
+
+    @Transactional
+    public void remove(UUID cruiseId, UUID serviceId, long expectedRevision, CasmsPrincipal actor) {
+        lockPreparation(cruiseId, actor);
+        requireNoActiveDependencies(cruiseId, serviceId);
+        int changed = jdbc.update("""
+                UPDATE "CruiseServiceLocationRequest"
+                SET status='WITHDRAWN',revision=revision+1
+                WHERE cruise_id=? AND service_id=? AND revision=? AND status<>'WITHDRAWN'
+                """, cruiseId, serviceId, expectedRevision);
+        requireProposalChanged(changed);
+    }
+
+    private void requireNoActiveDependencies(UUID cruiseId, UUID serviceId) {
+        boolean hasPlacementOrBooking = Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS (
+                    SELECT 1 FROM "StaffingRequest" sr
+                    JOIN "StaffingServicePlacement" sp ON sp.request_id=sr.request_id
+                    WHERE sr.cruise_id=? AND sr.status NOT IN ('CANCELLED','RETURNED') AND sp.service_id=?
+                ) OR EXISTS (
+                    SELECT 1 FROM "ServiceRequest" r
+                    JOIN "Booking" b USING (booking_id)
+                    WHERE b.cruise_id=? AND r.service_id=? AND r.status NOT IN ('CANCELLED','REJECTED')
+                )
+                """, Boolean.class, cruiseId, serviceId, cruiseId, serviceId));
+        if (hasPlacementOrBooking) {
+            throw conflict("SERVICE_LOCATION_HAS_ACTIVE_DEPENDENCIES",
+                    "Không thể thu hồi đề nghị khi đã có phân công vị trí thực tế hoặc yêu cầu dịch vụ đang hoạt động.");
+        }
+    }
+
+    private void requireProposalChanged(int changed) {
+        if (changed != 1) throw conflict("SERVICE_LOCATION_CHANGED",
+                "Không tìm thấy đề nghị hoặc đề nghị đã được cập nhật. Tải lại trước khi thao tác.");
+    }
+
+    private Cruise lockPreparation(UUID cruiseId, CasmsPrincipal actor) {
+        if (!asm(actor)) throw forbidden();
+        Cruise cruise = lockDraft(cruiseId);
+        if (!handoffs.mayConfigurePrograms(cruiseId, actor)) throw forbidden();
+        return cruise;
+    }
+
+    private void requireProposalResource(Cruise cruise, UUID serviceId, UUID deckId) {
+        boolean serviceValid = Boolean.TRUE.equals(jdbc.queryForObject(
+                "SELECT EXISTS (SELECT 1 FROM \"Service\" WHERE service_id=? AND status='ACTIVE')",
+                Boolean.class, serviceId));
+        boolean deckValid = deckId == null || Boolean.TRUE.equals(jdbc.queryForObject(
+                "SELECT EXISTS (SELECT 1 FROM \"Deck\" WHERE deck_id=? AND ship_id=?)",
+                Boolean.class, deckId, cruise.getShip().getShipId()));
+        if (!serviceValid || !deckValid) throw conflict("SERVICE_LOCATION_INVALID", "Chọn dịch vụ đang hoạt động và boong gợi ý thuộc tàu của chuyến, hoặc để trống boong gợi ý.");
+    }
+
+    @Transactional
     public View review(UUID cruiseId, UUID serviceId, long revision, boolean confirm, String note,
                        CasmsPrincipal actor) {
         if (!shipManager(cruiseId, actor)) throw forbidden();
         Cruise cruise = lockDraft(cruiseId);
         if (!shipManager(cruiseId, actor)) throw forbidden();
+        if (!handoffs.asmHandoffCompleted(cruiseId)) {
+            throw conflict("ASM_HANDOFF_REQUIRED", "Chờ ASM bàn giao chương trình trước khi rà soát đề nghị.");
+        }
         if (!confirm && (note == null || note.isBlank())) {
             throw conflict("SERVICE_LOCATION_REASON_REQUIRED", "Nhập lý do để ASM biết nội dung cần bổ sung.");
         }
