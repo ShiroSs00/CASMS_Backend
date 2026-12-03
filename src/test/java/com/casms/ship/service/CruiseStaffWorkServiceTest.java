@@ -47,16 +47,28 @@ class CruiseStaffWorkServiceTest {
     }
 
     @Test
-    void serviceReplacementClosesPreviousDutyBeforeCreatingNewDuty() {
+    void assignsServiceWhenEmployeeHasNoDifferentVoyageService() {
         work.assignService(cruise, user, occurrence, actor);
 
         var order = inOrder(shipServices, jdbc);
         order.verify(shipServices).requireServiceForRequest(cruise, occurrence);
         order.verify(jdbc).queryForObject(contains("target.starts_at < existing.ends_at"),
-                eq(Boolean.class), eq(user), eq(cruise), eq("SERVICE"), eq(occurrence), eq(true));
-        order.verify(jdbc).update(contains("SET ended_at = now()"), eq(actor), eq(staff));
+                eq(Boolean.class), eq(user), eq(cruise), eq("SERVICE"), eq(occurrence), eq(false));
         order.verify(jdbc).update(contains("(cruise_staff_id, service_id, assigned_by)"),
                 eq(staff), eq(occurrence), eq(actor));
+    }
+
+    @Test
+    void differentServiceIsRejectedBeforeLookingForTimeOverlap() {
+        when(jdbc.queryForObject(contains("service_id = ?"), eq(Boolean.class), eq(staff), eq(occurrence)))
+                .thenReturn(false);
+        when(jdbc.queryForObject(contains("service_id<>?"), eq(Boolean.class), eq(staff), eq(occurrence)))
+                .thenReturn(true);
+
+        var error = assertThrows(BusinessException.class, () -> work.assignService(cruise, user, occurrence, actor));
+
+        assertEquals("STAFF_VOYAGE_SERVICE_CONFLICT", error.getCode());
+        verify(jdbc, never()).update(contains("INSERT"), eq(staff), eq(occurrence), eq(actor));
     }
 
     @Test
@@ -88,7 +100,7 @@ class CruiseStaffWorkServiceTest {
     void activityOverlappingAnExistingDutyIsRejectedBeforeInsert() {
         when(jdbc.queryForList(contains("SELECT definition_id"), eq(UUID.class),
                 eq(cruise), eq("SHORE"), eq(occurrence))).thenReturn(List.of(definition));
-        when(jdbc.queryForObject(contains("FROM \"CruiseStaffDuty\""), eq(Boolean.class),
+        when(jdbc.queryForObject(contains("shore_excursion_id = ?"), eq(Boolean.class),
                 eq(staff), eq(occurrence))).thenReturn(false);
         when(jdbc.queryForObject(contains("FROM \"StaffActivityQualification\""),
                 eq(Boolean.class), eq(user), eq(definition))).thenReturn(true);
@@ -105,10 +117,12 @@ class CruiseStaffWorkServiceTest {
 
     @Test
     void serviceOverlappingAnActivityDoesNotEndOldDutyOrInsertNewDuty() {
-        when(jdbc.queryForObject(contains("FROM \"CruiseStaffDuty\""), eq(Boolean.class),
+        when(jdbc.queryForObject(contains("service_id = ?"), eq(Boolean.class),
                 eq(staff), eq(occurrence))).thenReturn(false);
+        when(jdbc.queryForObject(contains("service_id<>?"), eq(Boolean.class), eq(staff), eq(occurrence)))
+                .thenReturn(false);
         when(jdbc.queryForObject(contains("existing.starts_at < target.ends_at"),
-                eq(Boolean.class), eq(user), eq(cruise), eq("SERVICE"), eq(occurrence), eq(true)))
+                eq(Boolean.class), eq(user), eq(cruise), eq("SERVICE"), eq(occurrence), eq(false)))
                 .thenReturn(true);
 
         var error = assertThrows(BusinessException.class,

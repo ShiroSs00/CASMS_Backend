@@ -135,7 +135,7 @@ public class CruisePackageCabinMappingService {
         return rows.isEmpty()?null:rows.getFirst();
     }
     public View view(UUID shipId) {
-        if(!ships.existsById(shipId))throw error("SHIP_NOT_FOUND","Không tìm thấy tàu cần đối chiếu mapping.");
+        if(!ships.existsById(shipId))throw error("SHIP_NOT_FOUND","Không tìm thấy tàu cần đối chiếu cabin theo gói.");
         var current=latest(shipId);
         var cabins=jdbc.queryForList("""
                 SELECT c.cabin_id,c.cabin_number,c.capacity,c.deck_id,d.deck_name,c.status::text,c.cabin_type::text
@@ -144,96 +144,93 @@ public class CruisePackageCabinMappingService {
                     AND d.deck_number>=1 AND c.capacity>=1
                 ORDER BY d.deck_number,c.cabin_number
                 """,shipId);
-        var assignments=current==null?List.<Map<String,Object>>of():jdbc.queryForList("SELECT logical_category_id,cabin_id,cabin_id_snapshot FROM \"ShipCruisePackageCabinMappingItem\" WHERE mapping_id=? ORDER BY logical_category_id,cabin_id_snapshot",current.get("mapping_id"));
         String fingerprint=structureFingerprint(shipId);
         var confirmation=current==null?null:new ConfirmationView((UUID)current.get("mapping_id"),((Number)current.get("mapping_revision")).longValue(),
                 (UUID)current.get("confirmed_by"),((Timestamp)current.get("confirmed_at")).toInstant(),Objects.equals(fingerprint,current.get("structure_fingerprint"))?"CURRENT":"STALE");
         var shipCategories = categories(null).stream()
                 .filter(category -> category.sourceShipId()==null || category.sourceShipId().equals(shipId)).toList();
-        return new View(shipId,fingerprint,confirmation,shipCategories,cabins,assignments);
+        List<Map<String,Object>> derivedAssignments = new ArrayList<>();
+        for (var category : shipCategories) {
+            if (category.cabinType() == null) continue;
+            for (var cabin : cabins) {
+                if (category.cabinType().name().equals(cabin.get("cabin_type"))
+                        && "AVAILABLE".equals(cabin.get("status"))) {
+                    UUID cabinId = (UUID) cabin.get("cabin_id");
+                    derivedAssignments.add(Map.of(
+                            "logical_category_id", category.id(),
+                            "cabin_id", cabinId,
+                            "cabin_id_snapshot", cabinId));
+                }
+            }
+        }
+        return new View(shipId,fingerprint,confirmation,shipCategories,cabins,List.copyOf(derivedAssignments));
     }
     @Transactional
     public View confirm(UUID shipId,Confirmation input,CasmsPrincipal actor) {
         if(actor==null||!actor.hasRole(Role.SHIP_MANAGER)||!actor.hasAuthority("SHIP_CABIN_CATEGORY_MAPPING_CONFIRM"))
             throw new AccessDeniedException("Ship Manager mapping confirmation permission required");
-        requireVisibleShip(shipId,actor);
-        lockShip(shipId);
-        var current=latest(shipId);
-        if(!Objects.equals(input.expectedMappingId(),current==null?null:current.get("mapping_id"))
-                ||!Objects.equals(input.expectedStructureFingerprint(),structureFingerprint(shipId)))
-            throw error("STALE_REVISION","Mapping hoặc cấu trúc tàu đã đổi; tải lại và xác nhận đúng dữ liệu hiện tại.");
-        if(Boolean.TRUE.equals(jdbc.queryForObject("""
-                SELECT EXISTS(SELECT 1 FROM "BookingPassenger" p JOIN "Booking" b USING(booking_id) JOIN "Cruise" c USING(cruise_id)
-                 WHERE c.ship_id=? AND c.status NOT IN ('CANCELLED','COMPLETED') AND p.fare_offer_id IS NOT NULL
-                  AND p.participation_status='Active' AND (b.booking_status='Confirmed' OR (b.booking_status='Draft' AND (b.hold_expires_at IS NULL OR b.hold_expires_at>now()))))
-                """,Boolean.class,shipId)))
-            throw error("CABIN_MAPPING_BOOKING_DEPENDENCY","Có giữ chỗ hoặc Booking gói du thuyền đang hiệu lực; chưa chứng minh an toàn khi thay revision mapping. Không tự chuyển hạng/cabin đã mua.");
-        var cabins=structure(shipId);Set<UUID> seenCabins=new HashSet<>(),seenCategories=new HashSet<>();
-        var cabinTypes = jdbc.query(
-                "SELECT cabin_id,cabin_type::text FROM \"Cabin\" WHERE ship_id=?",
-                records -> {
-                    Map<UUID,CabinType> result = new HashMap<>();
-                    while (records.next()) {
-                        String type = records.getString(2);
-                        if (type!=null) result.put(records.getObject(1,UUID.class), CabinType.valueOf(type));
-                    }
-                    return result;
-                }, shipId);
-        for(var selection:input.assignments()) {
-            if(!seenCategories.add(selection.logicalCategoryId()))throw error("CABIN_MAPPING_DUPLICATE","Hạng thương mại bị lặp trong revision mapping.");
-            var category=categories(null).stream().filter(c->c.id().equals(selection.logicalCategoryId())).findFirst()
-                    .orElseThrow(()->error("CABIN_CATEGORY_REFERENCE_INVALID","Không tìm thấy ID hạng thương mại."));
-            if(category.sourceShipId()!=null && !category.sourceShipId().equals(shipId))
-                throw error("CABIN_MAPPING_WRONG_SHIP","Hạng cabin được chọn thuộc tàu khác.");
-            String state=jdbc.queryForObject("SELECT status FROM \"FarePackageTemplateVersion\" WHERE template_version_id=?",String.class,category.templateVersionId());
-            if(!Set.of("PUBLISHED","SUPERSEDED").contains(state))throw error("TEMPLATE_NOT_PUBLISHED","Chỉ xác nhận mapping cho phiên bản đã phát hành.");
-            for(UUID cabinId:selection.cabinIds()) {
-                if(!seenCabins.add(cabinId))throw error("CABIN_MAPPING_DUPLICATE","Một cabin vật lý chỉ thuộc một hạng thương mại trong revision mapping.");
-                var cabin=cabins.stream().filter(c->cabinId.equals(c.get("cabin_id"))).findFirst()
-                        .orElseThrow(()->error("CABIN_MAPPING_WRONG_SHIP","Cabin không tồn tại trên đúng tàu."));
-                if(category.cabinType()!=null && !Objects.equals(cabinTypes.get(cabinId), category.cabinType()))
-                    throw error("CABIN_MAPPING_WRONG_TYPE","Cabin đã chọn không thuộc hạng cabin của mẫu.");
-                if(!shipId.equals(cabin.get("deck_ship_id"))||Boolean.TRUE.equals(cabin.get("service_level"))
-                        ||!(cabin.get("deck_number") instanceof Number deck)||deck.intValue()<1
-                        ||!(cabin.get("capacity") instanceof Number n)||n.intValue()<1)
-                    throw error("CABIN_STRUCTURE_INVALID","Cabin phải có Deck thuộc đúng Ship và sức chứa cấu trúc hợp lệ.");
-            }
-        }
-        UUID mappingId=UUID.randomUUID();long revision=current==null?1:((Number)current.get("mapping_revision")).longValue()+1;
-        jdbc.update("INSERT INTO \"ShipCruisePackageCabinMapping\"(mapping_id,ship_id,mapping_revision,structure_fingerprint,confirmed_by,confirmed_at) VALUES(?,?,?,?,?,?)",mappingId,shipId,revision,input.expectedStructureFingerprint(),actor.getUserId(),Timestamp.from(Instant.now()));
-        for(var selection:input.assignments())for(UUID cabinId:selection.cabinIds())
-            jdbc.update("INSERT INTO \"ShipCruisePackageCabinMappingItem\"(mapping_id,logical_category_id,cabin_id,cabin_id_snapshot) VALUES(?,?,?,?)",mappingId,selection.logicalCategoryId(),cabinId,cabinId);
-        return view(shipId);
+        throw new BusinessException(HttpStatus.GONE, "CABIN_MAPPING_CONFIRMATION_REMOVED",
+                "Bước Quản lý tàu xác nhận cabin cho gói đã được gỡ bỏ; hệ thống tự động đối chiếu cabin theo tàu và hạng cabin của phiên bản gói.");
     }
     public Assessment assess(UUID shipId,UUID categoryId,UUID versionId) {
         if(categoryId==null)return new Assessment(null,List.of(),List.of(new Blocker("CABIN_CATEGORY_ID_REQUIRED","Chưa có ID ổn định cho hạng thương mại; không suy luận từ tên/enum.",versionId)));
-        try{requireCategory(categoryId,versionId);}catch(BusinessException e){return new Assessment(null,List.of(),List.of(new Blocker("CABIN_CATEGORY_REFERENCE_INVALID","Hạng thương mại không thuộc phiên bản mẫu đã bán.",categoryId)));}
-        var current=latest(shipId);
-        if(current==null)return new Assessment(null,List.of(),List.of(new Blocker("CABIN_MAPPING_CONFIRMATION_REQUIRED","Quản lý tàu cần xác nhận mapping hạng thương mại tới cabin vật lý.",shipId)));
-        UUID id=(UUID)current.get("mapping_id");
-        if(!Objects.equals(current.get("structure_fingerprint"),structureFingerprint(shipId)))
-            return new Assessment(id,List.of(),List.of(new Blocker("CABIN_MAPPING_STALE","Cấu trúc hoặc sức chứa cabin đã thay đổi sau xác nhận mapping.",id)));
-        var cabins=jdbc.queryForList("SELECT cabin_id FROM \"ShipCruisePackageCabinMappingItem\" WHERE mapping_id=? AND logical_category_id=? AND cabin_id IS NOT NULL ORDER BY cabin_id",UUID.class,id,categoryId);
-        if(cabins.isEmpty())return new Assessment(id,List.of(),List.of(new Blocker("CABIN_MAPPING_MISSING","Revision mapping hiện hành chưa ánh xạ cabin cho hạng thương mại này.",categoryId)));
-        return new Assessment(id,List.copyOf(cabins),List.of(),((Number)current.get("mapping_revision")).longValue(),
-                (UUID)current.get("confirmed_by"),((Timestamp)current.get("confirmed_at")).toInstant());
+        Category category;
+        try {
+            category = requireCategory(categoryId, versionId);
+        } catch (BusinessException e) {
+            return new Assessment(null,List.of(),List.of(new Blocker("CABIN_CATEGORY_REFERENCE_INVALID","Hạng thương mại không thuộc phiên bản mẫu đã bán.",categoryId)));
+        }
+        if (category.cabinType() == null) {
+            return new Assessment(null, List.of(), List.of(new Blocker("CABIN_CATEGORY_TYPE_REQUIRED",
+                    "Hạng thương mại chưa có hạng cabin chuẩn (CabinType) để đối chiếu tự động.", categoryId)));
+        }
+        if (category.sourceShipId() != null && !category.sourceShipId().equals(shipId)) {
+            return new Assessment(null, List.of(), List.of(new Blocker("SHIP_CHANGED",
+                    "Tàu của chuyến không khớp tàu nguồn của phiên bản gói; cần chọn lại phiên bản gói phù hợp.", shipId)));
+        }
+        var structuralCabins = jdbc.query("""
+                SELECT c.cabin_id, c.status::text AS status
+                FROM "Cabin" c
+                JOIN "Deck" d USING (deck_id)
+                WHERE c.ship_id = ?
+                  AND d.ship_id = c.ship_id
+                  AND NOT d.service_level
+                  AND d.deck_number >= 1
+                  AND c.capacity >= 1
+                  AND c.cabin_type::text = ?
+                ORDER BY c.cabin_id
+                """, (rs, n) -> Map.entry(rs.getObject("cabin_id", UUID.class), rs.getString("status")),
+                shipId, category.cabinType().name());
+        if (structuralCabins.isEmpty()) {
+            return new Assessment(null, List.of(), List.of(new Blocker("FARE_CABIN_TYPE_NOT_ON_SHIP",
+                    "Tàu hiện tại không có cabin thuộc hạng " + category.cabinType().name() + ".", categoryId)));
+        }
+        List<UUID> availableCabins = structuralCabins.stream()
+                .filter(entry -> "AVAILABLE".equals(entry.getValue()))
+                .map(Map.Entry::getKey)
+                .toList();
+        if (availableCabins.isEmpty()) {
+            return new Assessment(null, List.of(), List.of(new Blocker("CABIN_TYPE_UNAVAILABLE_ON_SHIP",
+                    "Tất cả cabin thuộc hạng " + category.cabinType().name() + " trên tàu hiện không ở trạng thái sẵn sàng (AVAILABLE).", categoryId)));
+        }
+        return new Assessment(null, List.copyOf(availableCabins), List.of(), null, null, null);
     }
     public boolean hasInventory(UUID cruiseId,List<UUID> cabinIds) {
         return !cabinIds.isEmpty()&&bookings.getObject().hasMappedCabinInventory(cruiseId,Set.copyOf(cabinIds));
     }
     public Set<UUID> requirePurchasedCabins(CruisePackagePurchaseSelection selection) {
-        if(selection==null||selection.logicalCategoryId()==null||selection.cabinMappingId()==null||selection.physicalCabinIds().isEmpty())
-            throw error("CABIN_MAPPING_PURCHASE_EVIDENCE_REQUIRED","Nội dung mua chưa có bằng chứng mapping bằng ID; không tự suy luận hoặc backfill từ hạng cabin cũ.");
+        if(selection==null||selection.logicalCategoryId()==null||selection.physicalCabinIds().isEmpty())
+            throw error("CABIN_MAPPING_PURCHASE_EVIDENCE_REQUIRED","Nội dung mua chưa có danh sách cabin hợp lệ theo hạng của phiên bản gói.");
         var assessment=assess(selection.shipId(),selection.logicalCategoryId(),selection.templateVersionId());
-        if(!assessment.blockers().isEmpty()||!Objects.equals(assessment.mappingId(),selection.cabinMappingId())
+        if(!assessment.blockers().isEmpty()
                 ||!new HashSet<>(assessment.cabinIds()).equals(new HashSet<>(selection.physicalCabinIds())))
-            throw error("CABIN_MAPPING_STALE","Mapping đã thay đổi so với nội dung đã chọn/mua; không tự đổi cabin hoặc quyền lợi.");
+            throw error("CABIN_MAPPING_STALE","Danh sách cabin khả dụng theo tàu và hạng phòng đã thay đổi so với báo giá; vui lòng cập nhật lại báo giá.");
         return Set.copyOf(assessment.cabinIds());
     }
     @Transactional public void lockShip(UUID shipId){
         ships.findByIdForUpdate(shipId).orElseThrow(()->error("SHIP_NOT_FOUND","Không tìm thấy tàu."));
         jdbc.queryForList("SELECT cabin_id FROM \"Cabin\" WHERE ship_id=? ORDER BY cabin_id FOR SHARE",UUID.class,shipId);
     }
-    public String evidence(UUID shipId) {var current=latest(shipId);return current==null?"NONE":current.get("mapping_id")+":"+current.get("mapping_revision")+":"+structureFingerprint(shipId);}
+    public String evidence(UUID shipId) {return "AUTO:"+structureFingerprint(shipId);}
     private BusinessException error(String code,String message){return new BusinessException(HttpStatus.CONFLICT,code,message);}
 }

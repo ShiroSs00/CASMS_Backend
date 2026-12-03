@@ -62,6 +62,12 @@ public class ServiceSchedule {
     @Column(name = "status", nullable = false, length = 20)
     private String status = "OPEN";
 
+    @Column(name = "needs_revalidation", nullable = false)
+    private boolean needsRevalidation = false;
+
+    @Column(name = "revalidation_reason", columnDefinition = "text")
+    private String revalidationReason;
+
     @Column(name = "created_at", nullable = false)
     private Instant createdAt;
 

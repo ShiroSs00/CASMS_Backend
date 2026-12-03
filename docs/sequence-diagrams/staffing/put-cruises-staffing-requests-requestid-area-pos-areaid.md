@@ -24,3 +24,9 @@ sequenceDiagram
 ```
 
 [Xem luồng bàn giao đầy đủ](../SHIP-STAFFING-HANDOFF.md).
+
+## Chuẩn bị và bàn giao ASM
+
+Kết quả ReviewDetails không chứa boong đề nghị đã rút.
+
+[Sơ đồ và điều kiện](../ASM-PREPARATION-EDITS.md).

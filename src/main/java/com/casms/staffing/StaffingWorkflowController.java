@@ -68,6 +68,12 @@ public class StaffingWorkflowController {
         return ApiResponse.success(workflow.reviewDetails(requestId, actor));
     }
 
+    @GetMapping("/staffing-requests/{requestId}/resource-health")
+    public ApiResponse<StaffingWorkflowService.ResourceHealth> resourceHealth(
+            @PathVariable UUID requestId, @AuthenticationPrincipal CasmsPrincipal actor) {
+        return ApiResponse.success(workflow.resourceHealth(requestId, actor));
+    }
+
     @PutMapping("/staffing-requests/{requestId}/service-placements/{serviceId}")
     public ApiResponse<StaffingWorkflowService.ReviewDetails> placeService(
             @PathVariable UUID requestId, @PathVariable UUID serviceId,

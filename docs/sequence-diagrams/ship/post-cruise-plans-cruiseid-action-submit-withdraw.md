@@ -74,3 +74,9 @@ sequenceDiagram
 ## Department submission
 
 The CRM workspace offers dossier submission for pending CRM-owned sections. SHIP and OPS submit their assigned sections separately. See [preparation review](../CRUISE-PREPARATION-REVIEW-FLOWS.md).
+
+## Bàn giao trực tiếp theo vai trò
+
+CRM nộp hồ sơ với revision và fingerprint hiện hành. Sau các kiểm tra kế hoạch, cùng giao dịch khóa chuyến và yêu cầu nhân sự. V2 kiểm tra HR đã bàn giao, phương án tàu còn hiệu lực và đủ người, ghi PLANNER_CONFIRMED và sự kiện nhân sự, rồi lưu hồ sơ SUBMITTED. Hồ sơ unified thiếu yêu cầu nhân sự trả STAFFING_ASSIGNMENT_REQUIRED. Nếu giao dịch lỗi, không chuyển trạng thái nào.
+
+[Sơ đồ bàn giao](../SHIP-STAFFING-HANDOFF.md).

@@ -109,23 +109,19 @@ public class CruiseScopedProgramsController {
     @PutMapping("/activities/{id}/responsible-user")
     public ApiResponse<Void> assignActivityResponsible(@PathVariable UUID cruiseId, @PathVariable UUID id,
             @RequestHeader("If-Match") Long expected, @Valid @RequestBody ResponsibleUserInput input) {
-        start(cruiseId, expected);
-        requireResponsibleStaff(cruiseId, input.userId());
-        scope(jdbc.update("UPDATE \"OnboardActivity\" SET responsible_user_id=?,updated_at=now() WHERE onboard_activity_id=? AND cruise_id=? AND NOT catalog_entry",
-                input.userId(), id, cruiseId) == 1);
-        finish(cruiseId);
-        return ApiResponse.success(null);
+        throw new BusinessException(
+                HttpStatus.FORBIDDEN,
+                "ASM_INDIVIDUAL_ASSIGNMENT_REMOVED",
+                "Quản lý hoạt động và dịch vụ không còn gán cá nhân phụ trách. Việc phân bổ nhân sự thuộc quy trình HR.");
     }
 
     @PutMapping("/serving-windows/{id}/responsible-user")
     public ApiResponse<Void> assignServiceResponsible(@PathVariable UUID cruiseId, @PathVariable UUID id,
             @RequestHeader("If-Match") Long expected, @Valid @RequestBody ResponsibleUserInput input) {
-        start(cruiseId, expected);
-        requireResponsibleStaff(cruiseId, input.userId());
-        scope(jdbc.update("UPDATE \"ServiceSchedule\" SET responsible_user_id=?,updated_at=now() WHERE service_schedule_id=? AND cruise_id=?",
-                input.userId(), id, cruiseId) == 1);
-        finish(cruiseId);
-        return ApiResponse.success(null);
+        throw new BusinessException(
+                HttpStatus.FORBIDDEN,
+                "ASM_INDIVIDUAL_ASSIGNMENT_REMOVED",
+                "Quản lý hoạt động và dịch vụ không còn gán cá nhân phụ trách. Việc phân bổ nhân sự thuộc quy trình HR.");
     }
 
     private void requireResponsibleStaff(UUID cruiseId, UUID userId) {
@@ -196,7 +192,7 @@ public class CruiseScopedProgramsController {
                                             WHERE c.cruise_id=? AND a.service_id=s.service_id) AS on_ship) config
                                         WHERE s.status='ACTIVE' AND ((? AND s.requires_schedule) OR config.on_ship)
                                         ORDER BY s.service_name,s.service_id
-                                        """, cruiseId, handoffs.hasPendingStaffingProgram(cruiseId)),
+                                        """, cruiseId, mayPrepareServingWindows(cruiseId)),
                         "suppliers",
                                 jdbc.queryForList(
                                         "SELECT supplier_id AS id,supplier_name AS name FROM"
@@ -248,29 +244,21 @@ public class CruiseScopedProgramsController {
                     "Serving window must fit Cruise");
     }
 
+    private boolean mayPrepareServingWindows(UUID cruiseId) {
+        var auth = SecurityContextHolder.getContext().getAuthentication();
+        return auth != null && auth.getPrincipal() instanceof CasmsPrincipal actor
+                && handoffs.mayConfigurePrograms(cruiseId, actor);
+    }
+
     @PostMapping("/serving-windows")
     public ApiResponse<Map<String, Object>> createWindow(
             @PathVariable UUID cruiseId,
             @RequestHeader("If-Match") Long expected,
             @Valid @RequestBody ServingInput input) {
-        start(cruiseId, expected);
-        if (input.cruiseStopId() != null) stopScope(cruiseId, input.cruiseStopId());
-        requireWithinCruiseWindow(cruiseId, input.startsAt(), input.endsAt());
-        var saved =
-                schedules.create(
-                        input.serviceId(),
-                        cruiseId,
-                        input.cruiseStopId(),
-                        input.supplierId(),
-                        input.startsAt(),
-                        input.endsAt(),
-                        input.location(),
-                        input.capacity(),
-                        input.requiredStaffCount(),
-                        handoffs.hasPendingStaffingProgram(cruiseId));
-        finish(cruiseId);
-        return ApiResponse.success(
-                Map.of("id", saved.getServiceScheduleId(), "cruiseId", cruiseId));
+        throw new BusinessException(
+                HttpStatus.FORBIDDEN,
+                "ASM_SERVING_WINDOW_WRITE_REMOVED",
+                "ASM chỉ chọn dịch vụ và gửi nhu cầu bố trí; suất đặt dịch vụ do bộ phận vận hành quản lý sau khi Quản lý tàu bố trí.");
     }
 
     @PutMapping("/serving-windows/{id}")
@@ -279,25 +267,10 @@ public class CruiseScopedProgramsController {
             @PathVariable UUID id,
             @RequestHeader("If-Match") Long expected,
             @Valid @RequestBody ServingInput input) {
-        start(cruiseId, expected);
-        if (input.cruiseStopId() != null) stopScope(cruiseId, input.cruiseStopId());
-        requireWithinCruiseWindow(cruiseId, input.startsAt(), input.endsAt());
-        var saved =
-                schedules.update(
-                        input.serviceId(),
-                        cruiseId,
-                        input.cruiseStopId(),
-                        input.supplierId(),
-                        input.startsAt(),
-                        input.endsAt(),
-                        input.location(),
-                        input.capacity(),
-                        input.requiredStaffCount(),
-                        id,
-                        handoffs.hasPendingStaffingProgram(cruiseId));
-        finish(cruiseId);
-        return ApiResponse.success(
-                Map.of("id", saved.getServiceScheduleId(), "cruiseId", cruiseId));
+        throw new BusinessException(
+                HttpStatus.FORBIDDEN,
+                "ASM_SERVING_WINDOW_WRITE_REMOVED",
+                "ASM chỉ chọn dịch vụ và gửi nhu cầu bố trí; suất đặt dịch vụ do bộ phận vận hành quản lý sau khi Quản lý tàu bố trí.");
     }
 
     @DeleteMapping("/serving-windows/{id}")
@@ -305,10 +278,10 @@ public class CruiseScopedProgramsController {
             @PathVariable UUID cruiseId,
             @PathVariable UUID id,
             @RequestHeader("If-Match") Long expected) {
-        start(cruiseId, expected);
-        schedules.remove(id, cruiseId);
-        finish(cruiseId);
-        return ApiResponse.success(null);
+        throw new BusinessException(
+                HttpStatus.FORBIDDEN,
+                "ASM_SERVING_WINDOW_WRITE_REMOVED",
+                "ASM chỉ chọn dịch vụ và gửi nhu cầu bố trí; suất đặt dịch vụ do bộ phận vận hành quản lý sau khi Quản lý tàu bố trí.");
     }
 
     @GetMapping("/operational-windows")

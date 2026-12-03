@@ -58,7 +58,12 @@ public final class CruisePackageContracts {
     public record ProgramTargetRevision(@NotNull UUID offerId, @NotNull @PositiveOrZero Long offerRevision,
             @NotNull UUID benefitId) {}
     public record ProgramItem(ResourceType resourceType, UUID resourceId, String resourceName,
-            boolean requiresSchedule, List<ProgramTarget> targets) {}
+            boolean requiresSchedule, List<ProgramTarget> targets, boolean required) {
+        public ProgramItem(ResourceType resourceType, UUID resourceId, String resourceName,
+                boolean requiresSchedule, List<ProgramTarget> targets) {
+            this(resourceType, resourceId, resourceName, requiresSchedule, targets, true);
+        }
+    }
     public record ProgramCheck(long cruiseRevision, boolean canUpdate, List<ProgramItem> items) {}
     public record ProgramActivitySchedule(@NotNull Instant startTime, @NotNull Instant endTime,
             @NotBlank @Size(max=250) String location, UUID deckId, UUID cabinId, @Positive Integer capacity,
@@ -90,5 +95,12 @@ public final class CruisePackageContracts {
             Instant departureDatetime, Instant returnDatetime, Instant bookingOpensAt, Instant bookingClosesAt, String currency) {}
     public record OfferView(DepartureCruisePackage offer, VersionView template, List<DepartureCruisePackageBenefit> bindings, Map<UUID,String> bindingNames, List<DepartureCruisePackagePrice> prices,
             UUID currentApprovedPriceRevisionId, Eligibility eligibility,
-            CruisePackageCabinMappingService.Assessment cabinMapping) {}
+            CruisePackageCabinMappingService.Assessment cabinMapping,
+            Eligibility preparationEligibility) {
+        public OfferView(DepartureCruisePackage offer, VersionView template, List<DepartureCruisePackageBenefit> bindings, Map<UUID,String> bindingNames, List<DepartureCruisePackagePrice> prices,
+                UUID currentApprovedPriceRevisionId, Eligibility eligibility,
+                CruisePackageCabinMappingService.Assessment cabinMapping) {
+            this(offer, template, bindings, bindingNames, prices, currentApprovedPriceRevisionId, eligibility, cabinMapping, null);
+        }
+    }
 }

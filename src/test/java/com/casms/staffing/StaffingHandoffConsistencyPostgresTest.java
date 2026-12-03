@@ -264,12 +264,15 @@ class StaffingHandoffConsistencyPostgresTest {
         var pendingShip = advanceToPendingShipReview(fx);
         var sentToHr = advanceToSentToHr(fx, pendingShip);
         var hrSub = advanceToHrSubmitted(fx, sentToHr);
-        var shipConf = staffing.transition(hrSub.id(), "SHIP_CONFIRMED",
-                new StaffingWorkflowService.ReviewRequest(hrSub.revision(), null), shm1);
-        var plannerConf = staffing.transition(shipConf.id(), "PLANNER_CONFIRMED",
-                new StaffingWorkflowService.ReviewRequest(shipConf.revision(), null), crm);
-        return staffing.transition(plannerConf.id(), "OPS_APPROVED",
-                new StaffingWorkflowService.ReviewRequest(plannerConf.revision(), null), ops);
+        confirmFromDossier(fx, hrSub, crm);
+        staffing.approveForPlanReview(fx.cruiseId(), ops.getUserId(), null);
+        return staffing.detail(hrSub.id(), ops);
+    }
+
+    private StaffingWorkflowService.Snapshot confirmFromDossier(
+            ReadyFixture fx, StaffingWorkflowService.Snapshot submitted, CasmsPrincipal coordinator) {
+        staffing.confirmForPlanSubmission(fx.cruiseId(), coordinator.getUserId(), true);
+        return staffing.detail(submitted.id(), coordinator);
     }
 
     private void assertPipelineDetailConsistent(UUID requestId, String expectedStatus,
@@ -362,30 +365,19 @@ class StaffingHandoffConsistencyPostgresTest {
         var hrSub = advanceToHrSubmitted(fx, sentToHr);
         assertEquals("HR_SUBMITTED", hrSub.status());
         assertPipelineDetailConsistent(submitted.id(), "HR_SUBMITTED", true, true, false);
-        assertTrue(staffing.inbox(shm1).stream().anyMatch(s -> s.id().equals(submitted.id())));
-
-        // 5. SHM 2nd review -> SHIP_CONFIRMED
-        var shipConf = staffing.transition(hrSub.id(), "SHIP_CONFIRMED",
-                new StaffingWorkflowService.ReviewRequest(hrSub.revision(), null), shm1);
-        assertEquals("SHIP_CONFIRMED", shipConf.status());
-        assertPipelineDetailConsistent(submitted.id(), "SHIP_CONFIRMED", true, true, false);
+        assertFalse(staffing.inbox(shm1).stream().anyMatch(s -> s.id().equals(submitted.id())));
         assertTrue(staffing.inbox(crm).stream().anyMatch(s -> s.id().equals(submitted.id())));
 
-        // 6. CRM review -> PLANNER_CONFIRMED
-        var plannerConf = staffing.transition(shipConf.id(), "PLANNER_CONFIRMED",
-                new StaffingWorkflowService.ReviewRequest(shipConf.revision(), null), crm);
+        var plannerConf = confirmFromDossier(fx, hrSub, crm);
         assertEquals("PLANNER_CONFIRMED", plannerConf.status());
         assertPipelineDetailConsistent(submitted.id(), "PLANNER_CONFIRMED", true, true, true);
-        assertTrue(staffing.inbox(ops).stream().anyMatch(s -> s.id().equals(submitted.id())));
-        assertTrue(countNotifications(ops.getUserId(), "STAFFING_WORKFLOW") >= 1);
 
-        // 7. OPS approve -> OPS_APPROVED (Cruise remains DRAFT, NOT auto-Ready/Open Sale)
-        var approved = staffing.transition(plannerConf.id(), "OPS_APPROVED",
-                new StaffingWorkflowService.ReviewRequest(plannerConf.revision(), null), ops);
+        staffing.approveForPlanReview(fx.cruiseId(), ops.getUserId(), null);
+        var approved = staffing.detail(plannerConf.id(), ops);
         assertEquals("OPS_APPROVED", approved.status());
         assertPipelineDetailConsistent(submitted.id(), "OPS_APPROVED", true, true, true);
         String cruiseStatus = jdbc.queryForObject("SELECT status::text FROM \"Cruise\" WHERE cruise_id=?", String.class, fx.cruiseId());
-        assertEquals("DRAFT", cruiseStatus, "OPS_APPROVED must NOT auto-approve Cruise Plan or Open Sale");
+        assertEquals("DRAFT", cruiseStatus, "Approving staffing cannot automatically open sales");
     }
 
     @Test
@@ -526,38 +518,22 @@ class StaffingHandoffConsistencyPostgresTest {
         var sentAgain = staffing.transition(returnedShip.id(), "SHIP_CHECKED",
                 new StaffingWorkflowService.ReviewRequest(returnedShip.revision(), null), shm1);
         var hrSub = advanceToHrSubmitted(fx, sentAgain);
-        var returnedHr = staffing.transition(hrSub.id(), "RETURNED",
-                new StaffingWorkflowService.ReviewRequest(hrSub.revision(), "Swap shift staff"), shm1);
-        assertEquals("SENT_TO_HR", returnedHr.status());
-        assertEquals("Swap shift staff", returnedHr.returnReason());
-
-        // HR resubmits -> SHM confirms -> CRM_RETURN_HR -> SENT_TO_HR
-        var hrSub2 = staffing.transition(returnedHr.id(), "HR_SUBMITTED",
-                new StaffingWorkflowService.ReviewRequest(returnedHr.revision(), null), hr);
-        var shipConf = staffing.transition(hrSub2.id(), "SHIP_CONFIRMED",
-                new StaffingWorkflowService.ReviewRequest(hrSub2.revision(), null), shm1);
-        var crmReturnedHr = staffing.transition(shipConf.id(), "CRM_RETURN_HR",
-                new StaffingWorkflowService.ReviewRequest(shipConf.revision(), "Need backup staff"), crm);
+        var crmReturnedHr = staffing.transition(hrSub.id(), "CRM_RETURN_HR",
+                new StaffingWorkflowService.ReviewRequest(hrSub.revision(), "Need backup staff"), crm);
         assertEquals("SENT_TO_HR", crmReturnedHr.status());
         assertEquals("Need backup staff", crmReturnedHr.returnReason());
 
-        // Advance to PLANNER_CONFIRMED -> OPS_RETURN_CRM -> SHIP_CONFIRMED
-        var hrSub3 = staffing.transition(crmReturnedHr.id(), "HR_SUBMITTED",
+        var hrSub2 = staffing.transition(crmReturnedHr.id(), "HR_SUBMITTED",
                 new StaffingWorkflowService.ReviewRequest(crmReturnedHr.revision(), null), hr);
-        var shipConf2 = staffing.transition(hrSub3.id(), "SHIP_CONFIRMED",
-                new StaffingWorkflowService.ReviewRequest(hrSub3.revision(), null), shm1);
-        var plannerConf = staffing.transition(shipConf2.id(), "PLANNER_CONFIRMED",
-                new StaffingWorkflowService.ReviewRequest(shipConf2.revision(), null), crm);
-        var opsReturnedCrm = staffing.transition(plannerConf.id(), "OPS_RETURN_CRM",
-                new StaffingWorkflowService.ReviewRequest(plannerConf.revision(), "Confirm cabin lead"), ops);
-        assertEquals("SHIP_CONFIRMED", opsReturnedCrm.status());
+        var plannerConf = confirmFromDossier(fx, hrSub2, crm);
+        staffing.returnForPlanRevision(fx.cruiseId(), ops.getUserId(), "Confirm cabin lead");
+        var opsReturnedCrm = staffing.detail(plannerConf.id(), crm);
+        assertEquals("HR_SUBMITTED", opsReturnedCrm.status());
         assertEquals("Confirm cabin lead", opsReturnedCrm.returnReason());
 
-        // Re-submit to OPS_APPROVED, then CRM_RETURN_SHIP invalidates OPS approval
-        var plannerConf2 = staffing.transition(opsReturnedCrm.id(), "PLANNER_CONFIRMED",
-                new StaffingWorkflowService.ReviewRequest(opsReturnedCrm.revision(), null), crm);
-        var approved = staffing.transition(plannerConf2.id(), "OPS_APPROVED",
-                new StaffingWorkflowService.ReviewRequest(plannerConf2.revision(), null), ops);
+        var plannerConf2 = confirmFromDossier(fx, opsReturnedCrm, crm);
+        staffing.approveForPlanReview(fx.cruiseId(), ops.getUserId(), null);
+        var approved = staffing.detail(plannerConf2.id(), ops);
         assertEquals("OPS_APPROVED", approved.status());
 
         var invalidated = staffing.transition(approved.id(), "CRM_RETURN_SHIP",
@@ -575,10 +551,7 @@ class StaffingHandoffConsistencyPostgresTest {
         var pendingShip = advanceToPendingShipReview(fx);
         var sentToHr = advanceToSentToHr(fx, pendingShip);
         var hrSub = advanceToHrSubmitted(fx, sentToHr);
-        var shipConf = staffing.transition(hrSub.id(), "SHIP_CONFIRMED",
-                new StaffingWorkflowService.ReviewRequest(hrSub.revision(), null), shm1);
-        var plannerConf = staffing.transition(shipConf.id(), "PLANNER_CONFIRMED",
-                new StaffingWorkflowService.ReviewRequest(shipConf.revision(), null), crm);
+        var plannerConf = confirmFromDossier(fx, hrSub, crm);
 
         // While NOT stale, CRM_RETURN_SHIP from PLANNER_CONFIRMED is forbidden
         BusinessException notStale = assertThrows(BusinessException.class, () ->
@@ -598,8 +571,7 @@ class StaffingHandoffConsistencyPostgresTest {
 
         // OPS_APPROVED is blocked by stale plan
         BusinessException staleEx = assertThrows(BusinessException.class, () ->
-                staffing.transition(staleSnapshot.id(), "OPS_APPROVED",
-                        new StaffingWorkflowService.ReviewRequest(staleSnapshot.revision(), null), ops));
+                staffing.approveForPlanReview(fx.cruiseId(), ops.getUserId(), null));
         assertEquals("STAFFING_SHIP_REVIEW_STALE", staleEx.getCode());
 
         // CRM_RETURN_SHIP is now allowed from PLANNER_CONFIRMED to let SHM re-verify
@@ -619,72 +591,29 @@ class StaffingHandoffConsistencyPostgresTest {
     }
 
     @Test
-    @DisplayName("R03-T24/T25/T26/T27: Stale revision, concurrent OPS approve vs return, and multi-role maker-checker")
-    void testStaleRevisionConcurrentOpsAndMakerChecker() throws Exception {
-        // Grant crm user both CRUISE_MANAGER & OPERATIONS_MANAGER BEFORE workflow starts
+    @DisplayName("R03-T24/T25/T26/T27: V2 standalone transitions cannot bypass the dossier or maker-checker")
+    void testDossierApprovalRequiredAndMakerChecker() {
         User crmUser = userRepository.findById(crm.getUserId()).orElseThrow();
         CasmsPrincipal crmAndOps = principalFor(crmUser, Set.of(Role.CRUISE_MANAGER, Role.OPERATIONS_MANAGER));
-
         ReadyFixture fx = createReadyCruiseFixture(true);
         var pendingShip = advanceToPendingShipReview(fx);
         var sentToHr = advanceToSentToHr(fx, pendingShip);
         var hrSub = advanceToHrSubmitted(fx, sentToHr);
-        var shipConf = staffing.transition(hrSub.id(), "SHIP_CONFIRMED",
-                new StaffingWorkflowService.ReviewRequest(hrSub.revision(), null), shm1);
-        var plannerConf = staffing.transition(shipConf.id(), "PLANNER_CONFIRMED",
-                new StaffingWorkflowService.ReviewRequest(shipConf.revision(), null), crmAndOps);
 
-        // Stale revision rejected
-        BusinessException staleRev = assertThrows(BusinessException.class, () ->
-                staffing.transition(plannerConf.id(), "OPS_APPROVED",
-                        new StaffingWorkflowService.ReviewRequest(plannerConf.revision() - 1, null), ops));
-        assertEquals("STAFFING_REVISION_CONFLICT", staleRev.getCode());
-
-        // Multi-role self-approval rejected (same user submitted as CRM cannot approve as OPS)
-        BusinessException selfApprove = assertThrows(BusinessException.class, () ->
-                staffing.transition(plannerConf.id(), "OPS_APPROVED",
-                        new StaffingWorkflowService.ReviewRequest(plannerConf.revision(), null), crmAndOps));
-        assertEquals("STAFFING_SELF_APPROVAL", selfApprove.getCode());
-
-        // Concurrent OPS_APPROVED vs OPS_RETURN_CRM on same revision -> exactly 1 wins
-        ExecutorService pool = Executors.newFixedThreadPool(2);
-        CountDownLatch ready = new CountDownLatch(2);
-        CountDownLatch start = new CountDownLatch(1);
-        Callable<String> approveTask = () -> {
-            ready.countDown();
-            start.await(5, TimeUnit.SECONDS);
-            try {
-                staffing.transition(plannerConf.id(), "OPS_APPROVED",
-                        new StaffingWorkflowService.ReviewRequest(plannerConf.revision(), null), ops);
-                return "APPROVED";
-            } catch (BusinessException ex) {
-                return ex.getCode();
-            }
-        };
-        Callable<String> returnTask = () -> {
-            ready.countDown();
-            start.await(5, TimeUnit.SECONDS);
-            try {
-                staffing.transition(plannerConf.id(), "OPS_RETURN_CRM",
-                        new StaffingWorkflowService.ReviewRequest(plannerConf.revision(), "Recheck"), ops);
-                return "RETURNED";
-            } catch (BusinessException ex) {
-                return ex.getCode();
-            }
-        };
-        try {
-            Future<String> f1 = pool.submit(approveTask);
-            Future<String> f2 = pool.submit(returnTask);
-            assertTrue(ready.await(5, TimeUnit.SECONDS));
-            start.countDown();
-            List<String> results = List.of(f1.get(15, TimeUnit.SECONDS), f2.get(15, TimeUnit.SECONDS));
-            long wins = results.stream().filter(r -> "APPROVED".equals(r) || "RETURNED".equals(r)).count();
-            long conflicts = results.stream().filter("STAFFING_REVISION_CONFLICT"::equals).count();
-            assertEquals(1, wins, "Results: " + results);
-            assertEquals(1, conflicts, "Results: " + results);
-        } finally {
-            pool.shutdownNow();
+        var redundantShipStep = assertThrows(BusinessException.class, () ->
+                staffing.transition(hrSub.id(), "SHIP_CONFIRMED",
+                        new StaffingWorkflowService.ReviewRequest(hrSub.revision(), null), shm1));
+        assertEquals("STAFFING_REVIEW_IN_CRUISE_PLAN", redundantShipStep.getCode());
+        var plannerConf = confirmFromDossier(fx, hrSub, crmAndOps);
+        for (String action : List.of("OPS_APPROVED", "OPS_RETURN_CRM")) {
+            var bypass = assertThrows(BusinessException.class, () ->
+                    staffing.transition(plannerConf.id(), action,
+                            new StaffingWorkflowService.ReviewRequest(plannerConf.revision(), "Recheck"), ops));
+            assertEquals("STAFFING_REVIEW_IN_CRUISE_PLAN", bypass.getCode());
         }
+        var selfApproval = assertThrows(BusinessException.class, () ->
+                staffing.approveForPlanReview(fx.cruiseId(), crmAndOps.getUserId(), null));
+        assertEquals("STAFFING_SELF_APPROVAL", selfApproval.getCode());
     }
 
     @Test

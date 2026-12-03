@@ -130,8 +130,43 @@ public class CruisePackageEntitlementService {
     }
     private boolean matches(BookingCruisePackageBenefitSnapshot grant,ResourceType type,UUID id) {
         if(type==ResourceType.SERVICE&&Objects.equals(grant.getServiceId(),id))return true;
-        return grant.getOccurrenceBindings()!=null&&grant.getOccurrenceBindings().stream()
-                .anyMatch(o->type.name().equals(o.get("resourceType"))&&id.toString().equals(o.get("resourceId")));
+        if(grant.getOccurrenceBindings()!=null&&grant.getOccurrenceBindings().stream()
+                .anyMatch(o->type.name().equals(o.get("resourceType"))&&id.toString().equals(o.get("resourceId")))) {
+            return true;
+        }
+        // SPEC_108 (R020, R021): Dynamic resolution by source resource on the passenger's cruise
+        // without requiring ASM manual bindings and without multiplying quota across multiple occurrences.
+        if (type == ResourceType.ACTIVITY && grant.getOnboardActivityId() != null) {
+            return Boolean.TRUE.equals(jdbc.queryForObject("""
+                    SELECT EXISTS(
+                        SELECT 1 FROM "OnboardActivity" a
+                        JOIN "Booking" b ON b.cruise_id = a.cruise_id
+                        JOIN "BookingPassenger" p ON p.booking_id = b.booking_id
+                        WHERE p.booking_passenger_id = ?
+                          AND a.onboard_activity_id = ?
+                          AND NOT a.catalog_entry
+                          AND a.status <> 'CANCELLED'
+                          AND (a.source_activity_id = ? OR a.onboard_activity_id = ?)
+                    )
+                    """, Boolean.class, grant.getBookingPassengerId(), id, grant.getOnboardActivityId(), grant.getOnboardActivityId()));
+        }
+        if (type == ResourceType.EXCURSION && grant.getShoreExcursionId() != null) {
+            return Boolean.TRUE.equals(jdbc.queryForObject("""
+                    SELECT EXISTS(
+                        SELECT 1 FROM "ShoreExcursion" e
+                        JOIN "CruiseStop" s USING (cruise_stop_id)
+                        JOIN "Itinerary" i USING (itinerary_id)
+                        JOIN "Booking" b ON b.cruise_id = i.cruise_id
+                        JOIN "BookingPassenger" p ON p.booking_id = b.booking_id
+                        WHERE p.booking_passenger_id = ?
+                          AND e.shore_excursion_id = ?
+                          AND e.status <> 'CANCELLED'
+                          AND s.status NOT IN ('OMITTED', 'SUBSTITUTED')
+                          AND e.source_excursion_id = ?
+                    )
+                    """, Boolean.class, grant.getBookingPassengerId(), id, grant.getShoreExcursionId()));
+        }
+        return false;
     }
     private List<Blocker> blockers(BookingCruisePackageBenefitSnapshot grant) {
         var result=new ArrayList<Blocker>();

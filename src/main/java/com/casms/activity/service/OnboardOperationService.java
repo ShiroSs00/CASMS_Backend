@@ -117,7 +117,14 @@ public class OnboardOperationService {
 
         if (AssignedOnboardWorkScope.restricted()) onboardWorkScope.requireActivity(activityId);
 
-        if (activity.getStatus() != OnboardActivityStatus.OPEN && activity.getStatus() != OnboardActivityStatus.PLANNED) {
+        if (activity.getCruise() != null && activity.getCruise().getStatus() == CruiseStatus.DRAFT) {
+            throw new BusinessException(
+                    HttpStatus.CONFLICT,
+                    "ACTIVITY_OPEN_FORBIDDEN_IN_PREPARATION",
+                    "Không thể mở đăng ký hoạt động khi chuyến khởi hành đang trong giai đoạn chuẩn bị.");
+        }
+
+        if (activity.getStatus() != OnboardActivityStatus.OPEN) {
             throw new BusinessException("ACTIVITY_NOT_OPEN", "Hoạt động giải trí không mở nhận đăng ký.");
         }
 

@@ -30,7 +30,7 @@ public class CruisePackageRepository {
                 .setParameter("id",versionId).getResultList();
     }
     public List<DepartureCruisePackage> offers(UUID cruiseId) {
-        return em.createQuery("from DepartureCruisePackage where cruiseId=:id order by createdAt,id",DepartureCruisePackage.class)
+        return em.createQuery("from DepartureCruisePackage where cruiseId=:id and status<>'RETIRED' order by createdAt,id",DepartureCruisePackage.class)
                 .setParameter("id",cruiseId).getResultList();
     }
     public List<DepartureCruisePackagePrice> prices(UUID offerId) {

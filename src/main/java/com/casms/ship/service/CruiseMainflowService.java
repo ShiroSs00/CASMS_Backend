@@ -1174,6 +1174,10 @@ SELECT EXISTS(SELECT 1 FROM "CruisePricingPolicy" p JOIN "Cruise" c USING(cruise
                             "PLAN_INCOMPLETE",
                             "Plan configuration incomplete",
                             Map.of("blockers", blockers));
+                var staffing = staffingWorkflowServices == null ? null : staffingWorkflowServices.getIfAvailable();
+                if (staffing != null) {
+                    staffing.confirmForPlanSubmission(id, actor, unified);
+                }
                 if (unified) {
                     var terms = saleTermsServices.getObject();
                     var view = terms.read(id);
@@ -1282,6 +1286,10 @@ SELECT EXISTS(SELECT 1 FROM "CruisePricingPolicy" p JOIN "Cruise" c USING(cruise
                     pricingServices.getObject().recallForPlan(id, actor, true);
                 }
                 if (!"APPROVE".equals(action)) {
+                    if ("REQUEST_REVISION".equals(action) && staffingWorkflowServices != null) {
+                        var staffing = staffingWorkflowServices.getIfAvailable();
+                        if (staffing != null) staffing.returnForPlanRevision(id, actor, request.reason());
+                    }
                     jdbc.update(
                             """
                             UPDATE "CruisePreparationSection"

@@ -77,6 +77,42 @@ class StaffingWorkflowServiceTest {
     }
 
     @Test
+    void unifiedPlanCannotBeSubmittedWithoutAStaffingRequest() {
+        UUID cruise = UUID.randomUUID();
+        UUID coordinator = UUID.randomUUID();
+        var error = assertThrows(BusinessException.class,
+                () -> subject.confirmForPlanSubmission(cruise, coordinator, true));
+        assertEquals("STAFFING_ASSIGNMENT_REQUIRED", error.getCode());
+        verify(jdbc, never()).update(anyString(), any(Object[].class));
+    }
+
+    @Test
+    void standaloneOperationsApprovalCannotBypassTheV2Dossier() throws Exception {
+        var review = newReview("PLANNER_CONFIRMED", Role.OPERATIONS_MANAGER, "CRUISE_VALIDATE", true, "V2");
+
+        var error = assertThrows(BusinessException.class, () -> subject.transition(review.request(),
+                "OPS_APPROVED", new StaffingWorkflowService.ReviewRequest(4L, null), review.actor()));
+
+        assertEquals("STAFFING_REVIEW_IN_CRUISE_PLAN", error.getCode());
+        verify(jdbc, never()).update(anyString(), any(Object[].class));
+    }
+
+    @Test
+    void returningPlanReopensCrmReviewWithoutClearingHrAssignments() throws Exception {
+        var review = newReview("PLANNER_CONFIRMED", Role.OPERATIONS_MANAGER, "CRUISE_VALIDATE", true, "V2");
+        UUID operator = review.actor().getUserId();
+        when(jdbc.queryForList(contains("SELECT request_id FROM"), eq(UUID.class), eq(review.cruise())))
+                .thenReturn(List.of(review.request()));
+
+        subject.returnForPlanRevision(review.cruise(), operator, "Điều chỉnh hồ sơ");
+
+        verify(jdbc).update(contains("SET status='HR_SUBMITTED'"), eq(review.request()));
+        verify(jdbc).update(contains("INSERT INTO \"StaffingDecision\""), eq(review.request()), eq(5L),
+                eq("OPS_RETURN_CRM"), eq(operator), eq("Điều chỉnh hồ sơ"));
+        verify(jdbc, never()).update(contains("DELETE FROM"), any(Object[].class));
+    }
+
+    @Test
     @SuppressWarnings("unchecked")
     void staleRequestRevisionPreventsReview() throws Exception {
         UUID request = UUID.randomUUID();

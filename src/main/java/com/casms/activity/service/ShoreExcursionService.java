@@ -649,9 +649,22 @@ public class ShoreExcursionService {
 
     // ==================== LIFECYCLE ====================
 
+    private static void requireNotInPreparation(ShoreExcursion excursion) {
+        var stop = excursion.getCruiseStop();
+        var itinerary = stop == null ? null : stop.getItinerary();
+        var cruise = itinerary == null ? null : itinerary.getCruise();
+        if (cruise != null && cruise.getStatus() == com.casms.ship.enums.CruiseStatus.DRAFT) {
+            throw new BusinessException(
+                    HttpStatus.CONFLICT,
+                    "EXCURSION_LIFECYCLE_FORBIDDEN_IN_PREPARATION",
+                    "Không thể mở đăng ký hoặc vận hành tour tham quan khi chuyến khởi hành đang trong giai đoạn chuẩn bị.");
+        }
+    }
+
     public ShoreExcursionResponse confirm(UUID id) {
         ShoreExcursion excursion = getById(id);
 
+        requireNotInPreparation(excursion);
         requireStatus(excursion, ShoreExcursionStatus.PLANNED);
         validateExcursion(excursion, id);
 
@@ -676,6 +689,7 @@ public class ShoreExcursionService {
     public ShoreExcursionResponse reopen(UUID id) {
         ShoreExcursion excursion = getById(id);
 
+        requireNotInPreparation(excursion);
         if (excursion.getStatus() != ShoreExcursionStatus.CLOSED) {
             throw new IllegalStateException("Only CLOSED excursions can be reopened.");
         }
@@ -688,6 +702,7 @@ public class ShoreExcursionService {
     public ShoreExcursionResponse start(UUID id) {
         ShoreExcursion excursion = getById(id);
 
+        requireNotInPreparation(excursion);
         if (excursion.getStatus() != ShoreExcursionStatus.OPEN
                 && excursion.getStatus() != ShoreExcursionStatus.FULL
                 && excursion.getStatus() != ShoreExcursionStatus.CLOSED) {

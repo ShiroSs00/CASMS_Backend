@@ -42,3 +42,13 @@ mvn.cmd -B -ntp "-Dtest=StaffingWorkflowServiceTest,CruiseWorkHandoffServiceTest
 **42/42 đạt**. Lỗi assertion 0, lỗi thực thi 0, bỏ qua 0. Bao gồm 15 ca staffing, 3 ca chuyển giao ASM, 2 ca bảo toàn liên kết POS bị tắt (kể cả xung đột ghi), 3 ca ca phục vụ, 3 ca checksum và 16 ca hồi quy liên quan.
 
 `python scripts/sequence_docs.py --check` còn báo 71 route và 542 sơ đồ thiếu từ trước. Đối chiếu tập lỗi với tài liệu origin/main cho thấy 0 lỗi mới và 0 lỗi cấu trúc Mermaid. `git diff HEAD --check` đạt. Chưa áp migration V135 hoặc chạy các ca đầu cuối trên PostgreSQL cô lập.
+
+## Đối chiếu luồng chuẩn bị sáu bước
+
+- Mốc source đối chiếu là `origin/main` tại `696053f1`.
+- Defense 1.1, bản `CASMS_Defense_1_1_EN.pdf` 39 trang: trang 15 trình bày lập chuyến, quyền lợi package và điều khoản thương mại. Trang 16 thể hiện quản lý tàu chuyển nhu cầu sang HR, HR trả kết quả cho quản lý lịch trình và quản lý lịch trình tổng hợp gửi OPS. Trang 33 đặt readiness và điều kiện thương mại trước thao tác mở bán. Yêu cầu nghiệp vụ hiện tại làm rõ ASM bàn giao trực tiếp cho Ship Manager và bỏ xác nhận tàu sau HR trong V2.
+- Web Admin triển khai: bundle `cruises-CyWsqWrF.js` có hành động staffing `PLANNER_CONFIRMED` với nhãn “Xác nhận & gửi Quản lý vận hành duyệt” sau `HR_SUBMITTED`, đồng thời có hành động “Gửi duyệt” ở hồ sơ chuyến. Bundle còn chứa nhãn xác nhận sau HR dành cho các nhánh cũ. Bằng chứng lấy từ bundle công khai, chưa chạy UAT bằng các role.
+- FE với V2 cần dẫn Cruise Manager từ `HR_SUBMITTED` đến hồ sơ chuyến và dùng một thao tác Submit hồ sơ. OPS dùng thao tác duyệt/trả của hồ sơ. Giữ xác nhận readiness và mở bán ở các bước riêng. Chỉ hiển thị các đường chuyển cũ cho hồ sơ lịch sử còn dùng chúng.
+- `selectPackages` lưu gói/giá được chọn cho hồ sơ thương mại. `savePackageIntents` lưu dự kiến thương mại và giữ quyền Cruise Manager. ASM dùng gói gắn vào chuyến, kiểm tra chương trình và bổ sung quyền lợi trong bước của mình.
+- Kiểm thử tập trung bằng Maven offline, profile `junit`: `CruiseStaffWorkServiceTest` 6/6, `StaffingWorkflowServiceTest` 19/19 và `CruiseWorkHandoffServiceTest` 6/6. Tổng 31 ca đạt, 0 lỗi, 0 bỏ qua. Chưa chạy tích hợp PostgreSQL hoặc UAT theo từng role.
+- `python scripts/sequence_docs.py --check` vẫn báo 108 route và 542 sơ đồ còn thiếu trên toàn kho, 0 lỗi cấu trúc Mermaid. Các route thay đổi có mục tham chiếu tài liệu.

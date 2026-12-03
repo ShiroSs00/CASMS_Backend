@@ -83,4 +83,8 @@ Kết quả kiểm tra thành phần bắt buộc tham gia điều kiện hoàn 
 
 ## Tương thích luồng gói dự kiến
 
-Danh sách dịch vụ đã có xét các dịch vụ dự kiến của chuyến. API cập nhật đăng ký dịch vụ bổ sung vào cùng danh sách gói dự kiến trong giao dịch. Tiếp tục kiểm tra cả gói dự kiến và quyền lợi gói đã áp dụng ở bước hoàn tất ASM.
+Danh sách dịch vụ đã có xét các dịch vụ dự kiến của chuyến. API cập nhật đăng ký dịch vụ bổ sung vào cùng danh sách gói dự kiến trong giao dịch. Kiểm tra quyền lợi gói đã áp dụng ở bước hoàn tất ASM.
+
+Coverage gom theo ID dịch vụ từ gói đã gắn. Một dịch vụ đã bố trí trên tàu, đã lập hoặc có ca phục vụ còn hiệu lực được tính đã lập. Nhánh ghi giữ khóa chuyến, kiểm tra revision và phạm vi từng dịch vụ, bỏ qua dịch vụ đã lập và trả lỗi từng dòng khi dịch vụ nằm ngoài gói.
+
+Kiểm tra hoàn tất ASM đọc liên kết quyền lợi của từng gói còn gắn với chuyến. Nếu quyền lợi áp dụng chưa liên kết hợp lệ với hoạt động, tour hoặc dịch vụ của chính chuyến, `issues` có `PACKAGE_BENEFIT_UNBOUND`. Kiểm tra này không yêu cầu duyệt giá hoặc duyệt bố trí của Ship Manager.

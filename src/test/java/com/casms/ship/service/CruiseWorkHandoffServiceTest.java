@@ -68,6 +68,23 @@ class CruiseWorkHandoffServiceTest {
     }
 
     @Test
+    void unboundPackageBenefitBlocksAsmCompletionEvenWhenProgramExists() {
+        var asm = linkedAsm();
+        UUID benefitId = UUID.randomUUID();
+        when(packagePrograms.unboundBenefits(cruise)).thenReturn(List.of(
+                new CruisePackageProgramPresence.UnboundBenefit(benefitId, "VIP")));
+
+        var error = assertThrows(BusinessException.class, () -> service.respond(cruise,
+                CruiseWorkHandoffService.Group.ASM, CruiseWorkHandoffService.Action.COMPLETE, 1L, "Review", asm));
+
+        assertEquals("ITINERARY_PROGRAMS_INCOMPLETE", error.getCode());
+        var issues = (List<?>) error.getDetails().get("issues");
+        assertEquals(new ItineraryProgramPolicy.Issue("PACKAGE_BENEFIT_UNBOUND", "PACKAGE_BENEFIT", benefitId,
+                "Liên kết quyền lợi với chương trình chuyến cho gói: VIP"), issues.getFirst());
+        verify(jdbc, never()).update(contains("WITH promoted AS"), eq(cruise), eq(user));
+    }
+
+    @Test
     void directShipHandoffCannotBypassLinkedStaffing() {
         var ship = actor(Role.SHIP_MANAGER, "CRUISE_PREPARATION_READ");
         when(jdbc.queryForObject(contains("asm_program_workflow"), eq(Boolean.class), eq(cruise))).thenReturn(true);

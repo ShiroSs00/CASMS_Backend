@@ -130,6 +130,7 @@ class CruiseServiceLocationServiceTest {
                 .thenReturn(true);
         when(jdbc.queryForObject(contains("StaffingServicePlacement"), eq(Boolean.class), eq(cruiseId), eq(serviceId)))
                 .thenReturn(false);
+        when(handoffs.asmHandoffCompleted(cruiseId)).thenReturn(true);
 
         var error = assertThrows(BusinessException.class,
                 () -> subject.review(cruiseId, serviceId, 1L, true, null, actor));
@@ -161,12 +162,69 @@ class CruiseServiceLocationServiceTest {
         when(row.getBoolean(3)).thenReturn(true);
         when(jdbc.query(contains("FROM \"StaffingRequest\""), any(RowMapper.class), eq(cruiseId)))
                 .thenAnswer(call -> List.of(call.<RowMapper<?>>getArgument(1).mapRow(row, 0)));
+        when(handoffs.asmHandoffCompleted(cruiseId)).thenReturn(true);
 
         var error = assertThrows(BusinessException.class,
                 () -> subject.review(cruiseId, serviceId, 1L, false, "Cần bổ sung", actor));
 
         assertEquals("HANDOFF_MANAGED_BY_STAFFING", error.getCode());
         verify(jdbc, never()).update(anyString(), any(Object[].class));
+    }
+
+    @Test
+    void editsProposalInPreparationWithoutChangingActualPlacement() {
+        var actor = asm();
+        UUID actorId = UUID.randomUUID(), serviceId = UUID.randomUUID(), deckId = UUID.randomUUID();
+        var ship = new Ship();
+        ship.setShipId(UUID.randomUUID());
+        var cruise = new Cruise();
+        cruise.setCruiseId(cruiseId);
+        cruise.setShip(ship);
+        cruise.setStatus(CruiseStatus.DRAFT);
+        when(actor.getUserId()).thenReturn(actorId);
+        when(cruises.findByIdForUpdate(cruiseId)).thenReturn(Optional.of(cruise));
+        when(handoffs.mayConfigurePrograms(cruiseId, actor)).thenReturn(true);
+        when(jdbc.queryForObject(contains("service_id=? AND status='ACTIVE'"), eq(Boolean.class), eq(serviceId)))
+                .thenReturn(true);
+        when(jdbc.queryForObject(contains("deck_id=? AND ship_id=?"), eq(Boolean.class), eq(deckId), eq(ship.getShipId())))
+                .thenReturn(true);
+        when(jdbc.update(contains("status='PENDING'"), eq(deckId), eq("Bố trí lại"), eq(actorId),
+                eq(cruiseId), eq(serviceId), eq(3L))).thenReturn(1);
+
+        subject.edit(cruiseId, serviceId, 3L, deckId, "Bố trí lại", actor);
+
+        verify(jdbc).update(contains("revision=revision+1"), eq(deckId), eq("Bố trí lại"), eq(actorId),
+                eq(cruiseId), eq(serviceId), eq(3L));
+        verifyNoInteractions(deckServices);
+    }
+
+    @Test
+    void withdrawalRetainsTheProposalRevisionAndRejectsAnOldEdit() {
+        var actor = asm();
+        UUID actorId = UUID.randomUUID(), serviceId = UUID.randomUUID(), deckId = UUID.randomUUID();
+        var ship = new Ship();
+        ship.setShipId(UUID.randomUUID());
+        var cruise = new Cruise();
+        cruise.setCruiseId(cruiseId);
+        cruise.setShip(ship);
+        cruise.setStatus(CruiseStatus.DRAFT);
+        when(actor.getUserId()).thenReturn(actorId);
+        when(cruises.findByIdForUpdate(cruiseId)).thenReturn(Optional.of(cruise));
+        when(handoffs.mayConfigurePrograms(cruiseId, actor)).thenReturn(true);
+        when(jdbc.update(contains("SET status='WITHDRAWN',revision=revision+1"), eq(cruiseId),
+                eq(serviceId), eq(3L))).thenReturn(1);
+        when(jdbc.queryForObject(contains("service_id=? AND status='ACTIVE'"), eq(Boolean.class), eq(serviceId)))
+                .thenReturn(true);
+        when(jdbc.queryForObject(contains("deck_id=? AND ship_id=?"), eq(Boolean.class), eq(deckId), eq(ship.getShipId())))
+                .thenReturn(true);
+
+        subject.remove(cruiseId, serviceId, 3L, actor);
+        var error = assertThrows(BusinessException.class,
+                () -> subject.edit(cruiseId, serviceId, 3L, deckId, "Yêu cầu cũ", actor));
+
+        assertEquals("SERVICE_LOCATION_CHANGED", error.getCode());
+        verify(jdbc, never()).update(contains("DELETE FROM"), any(Object[].class));
+        verifyNoInteractions(deckServices);
     }
 
     @Test

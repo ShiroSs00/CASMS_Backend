@@ -7,6 +7,7 @@ import com.casms.cruisepackage.repository.CruisePackageRepository;
 import com.casms.identity.enums.Role;
 import com.casms.security.principal.CasmsPrincipal;
 import com.casms.ship.service.CruiseMainflowService;
+import com.casms.ship.service.CruiseWorkHandoffService;
 import jakarta.persistence.EntityManager;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
@@ -29,6 +30,18 @@ public class CruisePackageAddonService {
     private final EntityManager em;
     private final JdbcTemplate jdbc;
     private final CruiseMainflowService plans;
+    private final CruiseWorkHandoffService handoffs;
+    private static final String VOYAGE_SERVICE = """
+            (EXISTS (SELECT 1 FROM "CruisePlannedService" p
+                     WHERE p.cruise_id=c.cruise_id AND p.service_id=s.service_id)
+             OR EXISTS (SELECT 1 FROM "CruiseServiceLocationRequest" r JOIN "Deck" d USING(deck_id)
+                        WHERE r.cruise_id=c.cruise_id AND r.service_id=s.service_id
+                          AND d.ship_id=c.ship_id AND r.status IN ('PENDING','CONFIRMED'))
+             OR EXISTS (SELECT 1 FROM "ServiceSchedule" w
+                        LEFT JOIN "CruiseStop" p USING(cruise_stop_id) LEFT JOIN "Itinerary" i USING(itinerary_id)
+                        WHERE (w.cruise_id=c.cruise_id OR i.cruise_id=c.cruise_id)
+                          AND w.service_id=s.service_id AND w.status<>'CANCELLED'))
+            """;
     public enum Stage {BOOKING,PRE_DEPARTURE,ONBOARD}
     public record Window(@NotNull Stage stage,@NotNull Instant startsAt,@NotNull Instant endsAt,@NotNull Instant operationalCutoff) {}
     public record Input(@NotNull CruisePackageContracts.ResourceType resourceType,@NotNull UUID resourceId,
@@ -42,22 +55,30 @@ public class CruisePackageAddonService {
             List<Candidate> candidates) {}
     /** Advisory read; writes re-run resource and window validation under the existing voyage lock. */
     public Configuration configuration(UUID cruiseId) {
-        maker();
+        var actor = maker();
         var rows = jdbc.queryForList("SELECT ship_id,status,departure_datetime,return_datetime,booking_opens_at,booking_closes_at FROM \"Cruise\" WHERE cruise_id=?", cruiseId);
         if (rows.isEmpty()) throw error("CRUISE_NOT_FOUND", "Không tìm thấy chuyến khởi hành.");
         var cruise = rows.getFirst();
         UUID shipId = (UUID) cruise.get("ship_id");
-        boolean editable = Set.of("DRAFT", "PUBLISHED").contains(cruise.get("status"));
+        boolean editable = handoffs.mayConfigurePrograms(cruiseId, actor);
         String reason = !editable ? "Trạng thái chuyến không cho phép tạo cấu hình Add-on."
                 : shipId == null ? "Cần phân công tàu trước khi cấu hình Add-on." : null;
         List<Candidate> candidates = new ArrayList<>();
         if (shipId != null) {
-            var sources = jdbc.queryForList("SELECT 'ACTIVITY' AS kind,onboard_activity_id AS id,activity_name AS name FROM \"OnboardActivity\" WHERE cruise_id=? UNION ALL SELECT 'EXCURSION',e.shore_excursion_id,e.excursion_name FROM \"ShoreExcursion\" e JOIN \"CruiseStop\" p USING(cruise_stop_id) JOIN \"Itinerary\" i USING(itinerary_id) WHERE i.cruise_id=? UNION ALL SELECT 'SERVICE',s.service_id,s.service_name FROM \"Service\" s WHERE EXISTS(SELECT 1 FROM \"DeckServiceAssignment\" a JOIN \"Deck\" d USING(deck_id) WHERE a.service_id=s.service_id AND d.ship_id=?) ORDER BY kind,name,id", cruiseId, cruiseId, shipId);
+            var sources = jdbc.queryForList("""
+                    SELECT 'ACTIVITY' AS kind,onboard_activity_id AS id,activity_name AS name FROM "OnboardActivity" WHERE cruise_id=?
+                    UNION ALL SELECT 'EXCURSION',e.shore_excursion_id,e.excursion_name FROM "ShoreExcursion" e
+                        JOIN "CruiseStop" p USING(cruise_stop_id) JOIN "Itinerary" i USING(itinerary_id) WHERE i.cruise_id=?
+                    UNION ALL SELECT 'SERVICE',s.service_id,s.service_name FROM "Service" s JOIN "Cruise" c ON c.cruise_id=?
+                        WHERE %s
+                    ORDER BY kind,name,id
+                    """.formatted(VOYAGE_SERVICE), cruiseId, cruiseId, cruiseId);
             for (var source : sources) {
                 var type = CruisePackageContracts.ResourceType.valueOf((String) source.get("kind"));
                 UUID id = (UUID) source.get("id");
                 try {
-                    var resource = resource(type, id, cruiseId, shipId);
+                    requireUniqueResource(cruiseId, shipId, type, id, null, false);
+                    var resource = resource(type, id, cruiseId, false);
                     candidates.add(new Candidate(type, id, (String) resource.get("name"),
                             (String) resource.get("unit_code"), instant(resource.get("cutoff_limit")), true, null, allowedStages(resource)));
                 } catch (BusinessException blocked) {
@@ -75,15 +96,22 @@ public class CruisePackageAddonService {
                 : value instanceof OffsetDateTime t ? t.toInstant() : null;
     }
     public List<CruisePackageAddonOffer> list(UUID cruiseId){return em.createQuery("from CruisePackageAddonOffer where cruiseId=:id order by createdAt,id",CruisePackageAddonOffer.class).setParameter("id",cruiseId).getResultList();}
-    private UUID maker(){var auth=SecurityContextHolder.getContext().getAuthentication();
-        if(auth==null||!(auth.getPrincipal() instanceof CasmsPrincipal actor)||!actor.hasRole(Role.ACTIVITY_SERVICE_MANAGER)||!actor.hasAuthority("TOUR_PACKAGE_MANAGE"))throw new AccessDeniedException("ASM Add-on configuration permission required");return actor.getUserId();}
-    @Transactional public CruisePackageAddonOffer create(UUID cruiseId,Input input){
-        UUID actor=maker();
-        if (!"VND".equals(input.currencyCode())) throw error("ADDON_CURRENCY_INVALID", "Giá dịch vụ mua thêm mới phải được khai báo bằng VND. Tải lại biểu mẫu trước khi lưu.");
+    private CasmsPrincipal maker(){var auth=SecurityContextHolder.getContext().getAuthentication();
+        if(auth==null||!(auth.getPrincipal() instanceof CasmsPrincipal actor)||!actor.hasRole(Role.ACTIVITY_SERVICE_MANAGER)||!actor.hasAuthority("TOUR_PACKAGE_MANAGE"))throw new AccessDeniedException("ASM Add-on configuration permission required");return actor;}
+    private void lockPreparation(UUID cruiseId, CasmsPrincipal actor) {
         plans.lockOperational(cruiseId);
+        if (!handoffs.mayConfigurePrograms(cruiseId, actor)) {
+            throw error("ASM_PREPARATION_CLOSED", "Chuyến đã qua bước chuẩn bị chương trình hoặc chưa được giao cho bạn.");
+        }
+    }
+    @Transactional public CruisePackageAddonOffer create(UUID cruiseId,Input input){
+        var actor=maker();
+        if (!"VND".equals(input.currencyCode())) throw error("ADDON_CURRENCY_INVALID", "Giá dịch vụ mua thêm mới phải được khai báo bằng VND. Tải lại biểu mẫu trước khi lưu.");
+        lockPreparation(cruiseId, actor);
         UUID shipId=jdbc.queryForObject("SELECT ship_id FROM \"Cruise\" WHERE cruise_id=? AND status IN ('DRAFT','PUBLISHED')",UUID.class,cruiseId);
         if(shipId==null)throw error("CRUISE_SHIP_REQUIRED","Cần phân công tàu trước khi cấu hình Add-on.");
-        var resource=resource(input.resourceType(),input.resourceId(),cruiseId,shipId);
+        requireUniqueResource(cruiseId, shipId, input.resourceType(), input.resourceId(), null, false);
+        var resource=resource(input.resourceType(),input.resourceId(),cruiseId,false);
         validateWindows(cruiseId,input.windows(),resource);
         var offer=new CruisePackageAddonOffer();offer.setId(UUID.randomUUID());offer.setCruiseId(cruiseId);offer.setShipId(shipId);
         switch(input.resourceType()){case ACTIVITY->offer.setOnboardActivityId(input.resourceId());case EXCURSION->offer.setShoreExcursionId(input.resourceId());case SERVICE->offer.setServiceId(input.resourceId());}
@@ -91,28 +119,71 @@ public class CruisePackageAddonService {
         offer.setPricingUnit(input.resourceType()==CruisePackageContracts.ResourceType.SERVICE?"SERVICE_UNIT":"PERSON");
         offer.setServiceUnitCode(input.resourceType()==CruisePackageContracts.ResourceType.SERVICE?(String)resource.get("unit_code"):null);
         offer.setSalesWindows(input.windows().stream().map(w->Map.of("stage",w.stage().name(),"startsAt",w.startsAt().toString(),"endsAt",w.endsAt().toString(),"operationalCutoff",w.operationalCutoff().toString())).toList());
-        offer.setEligibility(input.eligibility());offer.setCreatedBy(actor);offer.setCreatedAt(Instant.now());repository.insert(offer);repository.flush();return offer;
+        offer.setEligibility(input.eligibility());offer.setCreatedBy(actor.getUserId());offer.setCreatedAt(Instant.now());repository.insert(offer);repository.flush();return offer;
+    }
+    @Transactional
+    public void remove(UUID cruiseId, UUID id, long expectedRevision) {
+        lockPreparation(cruiseId, maker());
+        var offer = repository.find(CruisePackageAddonOffer.class, id, true);
+        if (offer == null || !cruiseId.equals(offer.getCruiseId())) {
+            throw error("ADDON_OFFER_NOT_FOUND", "Không tìm thấy Add-on của chuyến.");
+        }
+        if (expectedRevision != offer.getRevision()) {
+            throw error("STALE_REVISION", "Revision Add-on đã thay đổi.");
+        }
+        em.remove(offer);
+        repository.flush();
     }
     @Transactional public CruisePackageAddonOffer publish(UUID cruiseId,UUID id,Long expected){
-        UUID actor=maker();plans.lockOperational(cruiseId);var offer=repository.find(CruisePackageAddonOffer.class,id,true);
+        UUID actor=maker().getUserId();plans.lockOperational(cruiseId);var offer=repository.find(CruisePackageAddonOffer.class,id,true);
         if(offer==null||!offer.getCruiseId().equals(cruiseId))throw error("ADDON_OFFER_NOT_FOUND","Không tìm thấy Add-on của chuyến.");
         if(expected==null||expected!=offer.getRevision())throw error("STALE_REVISION","Revision Add-on đã thay đổi.");
-        if (offer.getPublishedAt()==null&&!"VND".equals(offer.getCurrencyCode())) throw error("ADDON_CURRENCY_INVALID", "Cấu hình USD cũ không thể phát hành mới. Tạo cấu hình VND với giá đã được xác nhận; không tự quy đổi.");
+        if (offer.getPublishedAt()==null&&!"VND".equals(offer.getCurrencyCode())) throw error("ADDON_CURRENCY_INVALID", "Cấu hình USD cũ không thể phát hành mới. Cần rà soát giá VND đã được xác nhận; không tự quy đổi.");
         UUID ship=jdbc.queryForObject("SELECT ship_id FROM \"Cruise\" WHERE cruise_id=?",UUID.class,cruiseId);
         if(!offer.getShipId().equals(ship))throw error("SHIP_CHANGED","Tàu đã đổi; không tự chuyển Add-on.");
         var type=offer.getServiceId()!=null?CruisePackageContracts.ResourceType.SERVICE:offer.getOnboardActivityId()!=null?CruisePackageContracts.ResourceType.ACTIVITY:CruisePackageContracts.ResourceType.EXCURSION;
         UUID resourceId=offer.getServiceId()!=null?offer.getServiceId():offer.getOnboardActivityId()!=null?offer.getOnboardActivityId():offer.getShoreExcursionId();
-        var resource=resource(type,resourceId,cruiseId,ship);
+        if (offer.getPublishedAt() == null) {
+            requireUniqueResource(cruiseId, ship, type, resourceId, id, true);
+        }
+        var resource=resource(type,resourceId,cruiseId,true);
         if(type==CruisePackageContracts.ResourceType.SERVICE&&!Objects.equals(offer.getServiceUnitCode(),resource.get("unit_code")))throw error("BENEFIT_USAGE_UNIT_UNSUPPORTED","Đơn vị dịch vụ đã thay đổi; không tự quy đổi.");
         validateWindows(cruiseId,offer.getSalesWindows().stream().map(w->new Window(Stage.valueOf(w.get("stage")),Instant.parse(w.get("startsAt")),Instant.parse(w.get("endsAt")),Instant.parse(w.get("operationalCutoff")))).toList(),resource);
         if(offer.getPublishedAt()!=null)return offer;
         offer.setPublishedBy(actor);offer.setPublishedAt(Instant.now());repository.flush();return offer;
     }
-    private Map<String,Object> resource(CruisePackageContracts.ResourceType type,UUID id,UUID cruiseId,UUID shipId){
+    private void requireUniqueResource(UUID cruiseId, UUID shipId, CruisePackageContracts.ResourceType type,
+            UUID resourceId, UUID currentOffer, boolean publishedOnly) {
+        String resourceField = switch (type) {
+            case ACTIVITY -> "onboardActivityId";
+            case EXCURSION -> "shoreExcursionId";
+            case SERVICE -> "serviceId";
+        };
+        var existing = em.createQuery("""
+                select id from CruisePackageAddonOffer
+                where cruiseId=:cruiseId and shipId=:shipId and %s=:resourceId
+                """.formatted(resourceField)
+                + (publishedOnly ? " and publishedAt is not null and id<>:currentOffer" : ""), UUID.class)
+                .setParameter("cruiseId", cruiseId).setParameter("shipId", shipId)
+                .setParameter("resourceId", resourceId);
+        if (publishedOnly) existing.setParameter("currentOffer", currentOffer);
+        if (!existing.setMaxResults(1).getResultList().isEmpty()) {
+            throw error("ADDON_RESOURCE_ALREADY_CONFIGURED",
+                    "Dịch vụ, hoạt động hoặc tour này đã có cấu hình mua thêm trên chuyến.");
+        }
+    }
+    private Map<String,Object> resource(CruisePackageContracts.ResourceType type,UUID id,UUID cruiseId,boolean publishing){
         String sql=switch(type){
             case ACTIVITY->"SELECT a.activity_name AS name,a.price,a.currency_code,a.end_time AS cutoff_limit,NULL::text AS unit_code FROM \"OnboardActivity\" a WHERE a.onboard_activity_id=? AND a.cruise_id=? AND a.status IN ('PLANNED','OPEN','FULL')";
             case EXCURSION->"SELECT e.excursion_name AS name,e.price,e.currency_code,e.planned_return_time AS cutoff_limit,NULL::text AS unit_code FROM \"ShoreExcursion\" e JOIN \"CruiseStop\" p USING(cruise_stop_id) JOIN \"Itinerary\" i USING(itinerary_id) JOIN \"Supplier\" s USING(supplier_id) WHERE e.shore_excursion_id=? AND i.cruise_id=? AND e.status IN ('PLANNED','OPEN','FULL') AND s.status='ACTIVE' AND s.verification_status='VERIFIED'";
-            case SERVICE->"SELECT s.service_name AS name,s.price,s.currency_code,s.can_buy_pre_cruise,s.can_buy_onboard,CASE WHEN s.requires_schedule THEN (SELECT max(w.ends_at) FROM \"ServiceSchedule\" w WHERE w.service_id=s.service_id AND w.cruise_id=c.cruise_id AND w.status='OPEN') ELSE c.return_datetime END AS cutoff_limit,s.unit_code FROM \"Service\" s JOIN \"Cruise\" c ON c.cruise_id=? WHERE s.service_id=? AND s.status='ACTIVE' AND EXISTS(SELECT 1 FROM \"DeckServiceAssignment\" a JOIN \"Deck\" d USING(deck_id) WHERE a.service_id=s.service_id AND d.ship_id=c.ship_id)";
+            case SERVICE->publishing
+                    ? "SELECT s.service_name AS name,s.price,s.currency_code,s.can_buy_pre_cruise,s.can_buy_onboard,CASE WHEN s.requires_schedule THEN (SELECT max(w.ends_at) FROM \"ServiceSchedule\" w WHERE w.service_id=s.service_id AND w.cruise_id=c.cruise_id AND w.status='OPEN') ELSE c.return_datetime END AS cutoff_limit,s.unit_code FROM \"Service\" s JOIN \"Cruise\" c ON c.cruise_id=? WHERE s.service_id=? AND s.status='ACTIVE' AND EXISTS(SELECT 1 FROM \"DeckServiceAssignment\" a JOIN \"Deck\" d USING(deck_id) WHERE a.service_id=s.service_id AND d.ship_id=c.ship_id)"
+                    : """
+                        SELECT s.service_name AS name,s.price,s.currency_code,s.can_buy_pre_cruise,s.can_buy_onboard,
+                               c.return_datetime AS cutoff_limit,s.unit_code
+                        FROM "Service" s JOIN "Cruise" c ON c.cruise_id=?
+                        WHERE s.service_id=? AND s.status='ACTIVE' AND %s
+                        """.formatted(VOYAGE_SERVICE);
         };
         var rows=type==CruisePackageContracts.ResourceType.SERVICE?jdbc.queryForList(sql,cruiseId,id):jdbc.queryForList(sql,id,cruiseId);
         if(rows.size()!=1)throw error("ADDON_RESOURCE_INVALID","Add-on phải tham chiếu đúng hoạt động/tour/dịch vụ hợp lệ của chuyến và tàu hiện tại.");

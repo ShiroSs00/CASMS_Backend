@@ -96,3 +96,24 @@ Khi bị trả lại, đọc revision mới và thực hiện tiếp từ phần
 ## Thành phần bắt buộc của gói trong kiểm tra ASM
 
 API program context trả danh sách vấn đề về các thành phần bắt buộc chưa có trên chuyến. Action COMPLETE kiểm tra lại ở phía máy chủ khi giữ khóa chuyến và rollback nếu còn vấn đề. Khi tạo yêu cầu nhân sự, bước kiểm tra lại ASM đã hoàn tất sử dụng cùng dữ liệu. [Xem luồng gói và chương trình](ASM-PACKAGE-PROGRAM-FLOWS.md#hoàn-tất-asm)
+# Bàn giao trực tiếp trong luồng V2
+
+ASM hoàn tất chương trình và chuyển yêu cầu tới Ship Manager. Ship Manager xác nhận khu vực, POS và nhu cầu; yêu cầu chuyển thẳng tới HR. HR bàn giao danh sách đủ nhân sự cho Cruise Manager. Cruise Manager nộp hồ sơ chuyến một lần để ghi nhận xác nhận nhân sự và nộp hồ sơ trong cùng giao dịch. OPS phê duyệt qua hồ sơ chuyến hoặc trả về với lý do. Xác nhận sẵn sàng và mở bán là các hành động tiếp theo.
+
+```mermaid
+sequenceDiagram
+    participant ASM
+    participant Ship
+    participant HR
+    participant CRM
+    participant OPS
+    ASM->>Ship: COMPLETE / PENDING_SHIP_REVIEW
+    Ship->>HR: SHIP_CHECKED / SENT_TO_HR
+    HR->>CRM: HR_SUBMITTED
+    CRM->>OPS: SUBMIT / PLANNER_CONFIRMED và SUBMITTED
+    alt Phê duyệt hồ sơ và nhân sự
+        OPS-->>CRM: APPROVE / OPS_APPROVED
+    else Trả hồ sơ
+        OPS-->>CRM: REQUEST_REVISION và staffing HR_SUBMITTED kèm lý do
+    end
+```
