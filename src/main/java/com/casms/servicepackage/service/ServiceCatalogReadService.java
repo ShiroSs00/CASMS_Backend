@@ -45,7 +45,14 @@ public class ServiceCatalogReadService {
             throw new EntityNotFoundException("Service not found: " + serviceId);
         }
         return scheduleRepository.findByService_ServiceIdAndStatusOrderByStartsAtAsc(
-                serviceId, "OPEN");
+                serviceId, "OPEN").stream().filter(schedule -> {
+                    var cruise = schedule.getCruise();
+                    int notice = schedule.getService().getAdvanceNoticeMinutes() == null ? 0 : schedule.getService().getAdvanceNoticeMinutes();
+                    return cruise != null && (cruise.getStatus() == com.casms.ship.enums.CruiseStatus.PUBLISHED
+                            || cruise.getStatus() == com.casms.ship.enums.CruiseStatus.IN_PROGRESS)
+                            && !schedule.isNeedsRevalidation() && schedule.getService().getStatus() == com.casms.servicepackage.enums.ServiceStatus.ACTIVE
+                            && schedule.getStartsAt().isAfter(java.time.Instant.now().plusSeconds(60L * notice));
+                }).toList();
     }
 
     public List<PackageEntitlement> entitlements(UUID packageId) {

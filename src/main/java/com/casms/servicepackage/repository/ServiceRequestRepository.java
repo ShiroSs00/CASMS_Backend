@@ -19,6 +19,29 @@ import java.util.UUID;
 
 @Repository
 public interface ServiceRequestRepository extends JpaRepository<ServiceRequest, UUID> {
+    List<ServiceRequest> findByBooking_Cruise_CruiseIdIn(Collection<UUID> cruiseIds);
+
+    @Query("""
+            select r from ServiceRequest r left join r.assignedUser assigned
+            where r.serviceSchedule.serviceScheduleId=:scheduleId
+              and (:assignedUser is null or assigned.userId=:assignedUser)
+            order by r.requestTime asc, r.serviceRequestId asc
+            """)
+    org.springframework.data.domain.Page<ServiceRequest> findScheduleRoster(
+            @Param("scheduleId") UUID scheduleId, @Param("assignedUser") UUID assignedUser,
+            org.springframework.data.domain.Pageable pageable);
+
+    @Query(value = """
+            SELECT EXISTS (
+                SELECT 1 FROM "ServiceRequest" r JOIN "Booking" b ON b.booking_id=r.booking_id
+                JOIN "CruiseStaff" cs ON cs.cruise_id=b.cruise_id AND cs.user_id=:userId
+                JOIN "User" u ON u.user_id=cs.user_id AND u.status='ACTIVE'
+                WHERE r.service_request_id=:requestId AND cs.status='ACTIVE' AND cs.role_in_cruise='ONBOARD_STAFF'
+                  AND EXISTS (SELECT 1 FROM "UserRole" ur WHERE ur.user_id=u.user_id AND ur.role='ONBOARD_STAFF')
+            )
+            """, nativeQuery = true)
+    boolean isEligibleAssignee(@Param("requestId") UUID requestId, @Param("userId") UUID userId);
+
     boolean existsByService_ServiceId(UUID serviceId);
 
     List<ServiceRequest> findByPassenger_PassengerId(UUID passengerId);

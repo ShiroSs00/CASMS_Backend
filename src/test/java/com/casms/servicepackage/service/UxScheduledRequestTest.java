@@ -73,6 +73,7 @@ class UxScheduledRequestTest {
         passenger.setUser(owner);
         var cruise = new Cruise();
         cruise.setCruiseId(UUID.randomUUID());
+        cruise.setStatus(CruiseStatus.PUBLISHED);
         booking = new Booking();
         booking.setBookingStatus(BookingStatus.Confirmed);
         booking.setCruise(cruise);
@@ -183,7 +184,7 @@ class UxScheduledRequestTest {
         schedule.setOperationalWindowId(UUID.randomUUID());
         booking.getCruise().setStatus(CruiseStatus.DRAFT);
         when(bookingPassengers.findById(bpId)).thenReturn(Optional.of(bp));
-        assertEquals("FIXED_SLOT_NOT_BOOKABLE", assertThrows(BusinessException.class,
+        assertEquals("SERVICE_BOOKING_NOT_OPEN", assertThrows(BusinessException.class,
                 () -> service.create(userId, serviceId, bpId, scheduleId, 1, null, null)).getCode());
         verify(requests, never()).save(any());
     }

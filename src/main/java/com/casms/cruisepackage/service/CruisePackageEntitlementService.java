@@ -72,6 +72,11 @@ public class CruisePackageEntitlementService {
     }
 
     @Transactional
+    public String serviceUnitForReservation(UUID grantId, BookingPassenger passenger, UUID serviceId) {
+        return require(grantId, passenger.getBookingPassengerId(), ResourceType.SERVICE, serviceId, true).getServiceUnitCode();
+    }
+
+    @Transactional
     public void fulfill(UUID grantId,BookingPassenger passenger,ResourceType type,UUID resourceId,
             int fulfilledQuantity,String serviceUnitCode,Instant occurredAt) {
         if(passenger.getFareOfferId()==null&&grantId==null)return;

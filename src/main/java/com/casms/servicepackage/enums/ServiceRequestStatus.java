@@ -6,5 +6,6 @@ public enum ServiceRequestStatus {
     IN_PROGRESS,
     COMPLETED,
     REJECTED,
-    CANCELLED
+    CANCELLED,
+    NO_SHOW
 }

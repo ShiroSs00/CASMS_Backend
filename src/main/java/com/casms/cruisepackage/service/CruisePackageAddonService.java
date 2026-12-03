@@ -111,7 +111,7 @@ public class CruisePackageAddonService {
         UUID shipId=jdbc.queryForObject("SELECT ship_id FROM \"Cruise\" WHERE cruise_id=? AND status IN ('DRAFT','PUBLISHED')",UUID.class,cruiseId);
         if(shipId==null)throw error("CRUISE_SHIP_REQUIRED","Cần phân công tàu trước khi cấu hình Add-on.");
         requireUniqueResource(cruiseId, shipId, input.resourceType(), input.resourceId(), null, false);
-        var resource=resource(input.resourceType(),input.resourceId(),cruiseId,false);
+        var resource=resource(input.resourceType(),input.resourceId(),cruiseId,true);
         validateWindows(cruiseId,input.windows(),resource);
         var offer=new CruisePackageAddonOffer();offer.setId(UUID.randomUUID());offer.setCruiseId(cruiseId);offer.setShipId(shipId);
         switch(input.resourceType()){case ACTIVITY->offer.setOnboardActivityId(input.resourceId());case EXCURSION->offer.setShoreExcursionId(input.resourceId());case SERVICE->offer.setServiceId(input.resourceId());}
@@ -119,7 +119,10 @@ public class CruisePackageAddonService {
         offer.setPricingUnit(input.resourceType()==CruisePackageContracts.ResourceType.SERVICE?"SERVICE_UNIT":"PERSON");
         offer.setServiceUnitCode(input.resourceType()==CruisePackageContracts.ResourceType.SERVICE?(String)resource.get("unit_code"):null);
         offer.setSalesWindows(input.windows().stream().map(w->Map.of("stage",w.stage().name(),"startsAt",w.startsAt().toString(),"endsAt",w.endsAt().toString(),"operationalCutoff",w.operationalCutoff().toString())).toList());
-        offer.setEligibility(input.eligibility());offer.setCreatedBy(actor.getUserId());offer.setCreatedAt(Instant.now());repository.insert(offer);repository.flush();return offer;
+        Instant now=Instant.now();
+        offer.setEligibility(input.eligibility());offer.setCreatedBy(actor.getUserId());offer.setCreatedAt(now);
+        offer.setPublishedBy(actor.getUserId());offer.setPublishedAt(now);
+        repository.insert(offer);repository.flush();return offer;
     }
     @Transactional
     public void remove(UUID cruiseId, UUID id, long expectedRevision) {

@@ -59,7 +59,7 @@ class ServiceRequestServiceTest {
         ServiceRequest r = new ServiceRequest();
         r.setStatus(ServiceRequestStatus.REQUESTED);
         r.setServiceRequestId(id);
-        var catalog = new Service(); catalog.setServiceId(UUID.randomUUID()); r.setService(catalog);
+        var catalog = new Service(); catalog.setServiceId(UUID.randomUUID()); catalog.setStatus(ServiceStatus.ACTIVE); r.setService(catalog);
         r.setQuantity(1);
         var cruise = new Cruise();
         cruise.setStatus(CruiseStatus.IN_PROGRESS);
@@ -71,6 +71,8 @@ class ServiceRequestServiceTest {
         when(usages.findByOperationIdentity(any())).thenReturn(Optional.empty());
         User staff = new User();
         staff.setUserId(staffId);
+        staff.setStatus(com.casms.identity.enums.UserStatus.ACTIVE);
+        when(requests.isEligibleAssignee(id, staffId)).thenReturn(true);
         when(requests.lockById(id)).thenReturn(Optional.of(r));
         when(users.findById(staffId)).thenReturn(Optional.of(staff));
         service.transition(id, staffId, "assign");
@@ -148,6 +150,14 @@ class ServiceRequestServiceTest {
         request.setStatus(ServiceRequestStatus.REQUESTED);
         request.setService(catalogService);
         request.setQuantity(3);
+        // A valid confirmed passenger is needed before the capacity branch can be exercised.
+        catalogService.setStatus(ServiceStatus.ACTIVE);
+        var cruise = new Cruise(); cruise.setCruiseId(UUID.randomUUID()); cruise.setStatus(CruiseStatus.PUBLISHED);
+        var booking = new Booking(); booking.setCruise(cruise); booking.setBookingStatus(BookingStatus.Confirmed);
+        var bookingPassenger = new com.casms.booking.entity.BookingPassenger();
+        bookingPassenger.setBooking(booking);
+        bookingPassenger.setParticipationStatus(com.casms.booking.enums.BookingPassengerParticipationStatus.Active);
+        request.setBooking(booking); request.setBookingPassenger(bookingPassenger);
         when(requests.lockById(requestId)).thenReturn(Optional.of(request));
         when(services.findByIdForUpdate(serviceId)).thenReturn(Optional.of(catalogService));
         when(requests.sumActiveQuantity(eq(serviceId), any())).thenReturn(4L);
@@ -185,5 +195,46 @@ class ServiceRequestServiceTest {
                 () -> service.create(userId, serviceId, null, scheduleId, 2, "demo", "request-1"));
         verify(schedules).lockById(scheduleId);
         verify(requests, never()).save(any());
+    }
+
+    @Test
+    void startRejectsFutureExpiredAndPreparationButAllowsActiveClosedSlot() {
+        UUID id=UUID.randomUUID(), employeeId=UUID.randomUUID();
+        var employee=new User();employee.setUserId(employeeId);
+        var catalog=new Service();catalog.setStatus(ServiceStatus.ACTIVE);
+        var cruise=new Cruise();cruise.setStatus(CruiseStatus.IN_PROGRESS);
+        cruise.setDepartureDatetime(Instant.now().minusSeconds(7200));cruise.setReturnDatetime(Instant.now().plusSeconds(7200));
+        var booking=new Booking();booking.setBookingStatus(BookingStatus.Confirmed);booking.setCruise(cruise);
+        var slot=new ServiceSchedule();slot.setStartsAt(Instant.now().plusSeconds(3600));slot.setEndsAt(Instant.now().plusSeconds(7200));
+        var r=new ServiceRequest();r.setServiceRequestId(id);r.setStatus(ServiceRequestStatus.ACCEPTED);
+        r.setAssignedUser(employee);r.setService(catalog);r.setBooking(booking);r.setServiceSchedule(slot);
+        when(requests.lockById(id)).thenReturn(Optional.of(r));
+        assertEquals("SERVICE_START_OUTSIDE_WINDOW",assertThrows(com.casms.common.exception.BusinessException.class,()->service.transition(id,employeeId,"start")).getCode());
+        assertEquals(ServiceRequestStatus.ACCEPTED,r.getStatus());
+        slot.setStartsAt(Instant.now().minusSeconds(7200));slot.setEndsAt(Instant.now().minusSeconds(1));
+        assertEquals("SERVICE_START_OUTSIDE_WINDOW",assertThrows(com.casms.common.exception.BusinessException.class,()->service.transition(id,employeeId,"start")).getCode());
+        slot.setStartsAt(Instant.now().minusSeconds(60));slot.setEndsAt(Instant.now().plusSeconds(3600));
+        cruise.setStatus(CruiseStatus.PUBLISHED);
+        assertEquals("SERVICE_START_NOT_ALLOWED",assertThrows(com.casms.common.exception.BusinessException.class,()->service.transition(id,employeeId,"start")).getCode());
+        cruise.setStatus(CruiseStatus.IN_PROGRESS);slot.setStatus("CLOSED");
+        when(requests.isEligibleAssignee(id,employeeId)).thenReturn(true);
+        service.transition(id,employeeId,"start");
+        assertEquals(ServiceRequestStatus.IN_PROGRESS,r.getStatus());
+    }
+
+    @Test
+    void explicitAssignmentRequiresSelectedActiveCruiseEmployee() {
+        UUID id=UUID.randomUUID(), employeeId=UUID.randomUUID();
+        var r=new ServiceRequest();r.setServiceRequestId(id);r.setStatus(ServiceRequestStatus.REQUESTED);
+        var employee=new User();employee.setUserId(employeeId);employee.setStatus(com.casms.identity.enums.UserStatus.ACTIVE);
+        when(requests.lockById(id)).thenReturn(Optional.of(r));
+        assertEquals("SERVICE_ASSIGNEE_REQUIRED",assertThrows(com.casms.common.exception.BusinessException.class,()->service.assignRequest(id,null)).getCode());
+        when(users.findById(employeeId)).thenReturn(Optional.of(employee));
+        assertEquals("SERVICE_ASSIGNEE_INELIGIBLE",assertThrows(com.casms.common.exception.BusinessException.class,()->service.assignRequest(id,employeeId)).getCode());
+        assertNull(r.getAssignedUser());
+        when(requests.isEligibleAssignee(id,employeeId)).thenReturn(true);
+        service.assignRequest(id,employeeId);assertEquals(employeeId,r.getAssignedUser().getUserId());
+        employee.setStatus(com.casms.identity.enums.UserStatus.LOCKED);
+        assertEquals("SERVICE_ASSIGNEE_INELIGIBLE",assertThrows(com.casms.common.exception.BusinessException.class,()->service.assignRequest(id,employeeId)).getCode());
     }
 }

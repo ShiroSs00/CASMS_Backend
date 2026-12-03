@@ -25,13 +25,13 @@ public class CruisePackageBenefitUsagePolicy {
     }
     public List<Blocker> blockers(CruisePackageBenefit benefit) {
         return blockers(benefit.getId(),benefit.getInclusion(),benefit.getQuantityLimit(),benefit.getUsageUnit(),benefit.getRequiresReservation(),
-                benefit.getUsagePolicy(),benefit.getServiceUnitCode(),benefit.getServiceId());
+                benefit.getUsagePolicy(),benefit.getServiceUnitCode(),benefit.getServiceId(),false);
     }
     public List<Blocker> blockers(BookingCruisePackageBenefitSnapshot benefit) {
         return blockers(benefit.getId(),benefit.getInclusion(),benefit.getQuantityLimit(),benefit.getUsageUnit(),benefit.getRequiresReservation(),
-                benefit.getUsagePolicy(),benefit.getServiceUnitCode(),benefit.getServiceId());
+                benefit.getUsagePolicy(),benefit.getServiceUnitCode(),benefit.getServiceId(),true);
     }
-    private List<Blocker> blockers(UUID id,String inclusion,Integer quantity,String unit,Boolean reservation,String policy,String serviceUnitCode,UUID serviceId) {
+    private List<Blocker> blockers(UUID id,String inclusion,Integer quantity,String unit,Boolean reservation,String policy,String serviceUnitCode,UUID serviceId,boolean snapshot) {
         if(!List.of("INCLUDED","LIMITED_INCLUDED").contains(inclusion))return List.of();
         var blockers=new ArrayList<Blocker>();
         if(reservation==null)blockers.add(new Blocker("BENEFIT_RESERVATION_CONFIGURATION_REQUIRED","Chưa khai báo yêu cầu đăng ký trước khi dùng quyền lợi.",id));
@@ -45,6 +45,10 @@ public class CruisePackageBenefitUsagePolicy {
         if(serviceId==null) {
             if(!"PARTICIPATION".equals(unit)||serviceUnitCode!=null)
                 blockers.add(new Blocker("BENEFIT_USAGE_UNIT_UNSUPPORTED","Hoạt động và tour bờ dùng PARTICIPATION cho mỗi hành khách hoàn thành session; không quy đổi số lượng đăng ký thành lượt dùng.",id));
+        } else if (snapshot) {
+            // Purchased snapshots remain immutable even if the catalog Service unit_code is edited later (R102).
+            if(!"SERVICE_UNIT".equals(unit)||serviceUnitCode==null||serviceUnitCode.isBlank())
+                blockers.add(new Blocker("BENEFIT_USAGE_UNIT_UNSUPPORTED","SERVICE_UNIT phải giữ đúng unitCode cấu trúc của dịch vụ trong snapshot đã mua.",id));
         } else {
             var codes=jdbc.queryForList("SELECT unit_code FROM \"Service\" WHERE service_id=?",String.class,serviceId);
             String current=codes.isEmpty()?null:codes.getFirst();

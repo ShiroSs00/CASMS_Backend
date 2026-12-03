@@ -46,6 +46,7 @@ public class ServicepackageController {
 
     private final ServicepackageService service;
     private final ServiceRequestService serviceRequests;
+    private final com.casms.servicepackage.service.ServiceRequestScope requestScope;
     private final ServiceCatalogReadService catalogReads;
     private final ServiceScheduleManagementService scheduleManagement;
     private final ServiceCategoryRepository categoryRepository;
@@ -63,7 +64,7 @@ public class ServicepackageController {
  @PreAuthorize("hasAnyAuthority('SERVICE_REQUEST_READ','SERVICE_REQUEST_CREATE','SERVICE_REQUEST_EXECUTE')")
  @GetMapping("/requests/{id}/fare-entitlement")
  public ApiResponse<OperationEntitlement> requestEntitlement(@PathVariable UUID id,Authentication auth){
-  var principal=(CasmsPrincipal)auth.getPrincipal();var request=serviceRequests.getForActor(id,principal.getUserId(),principal.isStaff(),principal.hasRole(Role.ONBOARD_STAFF));
+  var principal=(CasmsPrincipal)auth.getPrincipal();var request=requestScope.get(id,principal);
   return ApiResponse.success(new OperationEntitlement(id,fareEntitlements.operationGrant(request.getFareBenefitSnapshotId(),request.getBookingPassenger()==null?null:request.getBookingPassenger().getBookingPassengerId())));
  }
 
@@ -166,7 +167,9 @@ public class ServicepackageController {
             @NotNull @Positive Integer quantity, @NotBlank @Size(max = 100) String idempotencyKey) {}
 
     public record ServiceFulfillmentDto(
-            @NotNull @Positive Integer fulfilledQuantity, @NotBlank @Size(max = 30) String unitCode) {}
+            @Positive Integer fulfilledQuantity, @Size(max = 30) String unitCode, UUID assignedUserId) {
+        public ServiceFulfillmentDto(Integer fulfilledQuantity, String unitCode) { this(fulfilledQuantity, unitCode, null); }
+    }
 
     public record ServiceScheduleCreateDto(
             @NotNull UUID serviceId,
@@ -203,7 +206,7 @@ public class ServicepackageController {
             String usageMode, ServiceUsagePolicy usagePolicySnapshot, Integer usageLimitSnapshot,
             String usageTimeZoneSnapshot, UUID fareBenefitSnapshotId, Integer fulfilledQuantity, String fulfillmentUnitCode,
             String serviceName, String passengerName, String bookingReference, String cruiseName,
-            String shipName, Instant scheduledStart, Instant scheduledEnd, String location, String unitCode) {
+            String shipName, Instant scheduledStart, Instant scheduledEnd, String location, String unitCode, Instant noShowAt) {
         public static ServiceRequestView of(ServiceRequest r) {
             return new ServiceRequestView(
                     r.getServiceRequestId(),
@@ -233,7 +236,7 @@ public class ServicepackageController {
                     r.getServiceSchedule() == null ? null : r.getServiceSchedule().getStartsAt(),
                     r.getServiceSchedule() == null ? null : r.getServiceSchedule().getEndsAt(),
                     r.getServiceSchedule() == null ? null : r.getServiceSchedule().getLocation(),
-                    r.getService().getUnitCode());
+                    r.getFulfillmentUnitCodeSnapshot(), r.getNoShowAt());
         }
     }
 
@@ -739,7 +742,7 @@ public class ServicepackageController {
     public ApiResponse<List<ServiceRequestView>> requests(Authentication auth) {
         var principal = (CasmsPrincipal) auth.getPrincipal();
         return ApiResponse.success(
-                serviceRequests.listForActor(principal.getUserId(), principal.isStaff(), principal.hasRole(Role.ONBOARD_STAFF)).stream()
+                requestScope.list(principal).stream()
                         .map(ServiceRequestView::of)
                         .toList());
     }
@@ -750,7 +753,7 @@ public class ServicepackageController {
         var principal = (CasmsPrincipal) auth.getPrincipal();
         return ApiResponse.success(
                 ServiceRequestView.of(
-                        serviceRequests.getForActor(id, principal.getUserId(), principal.isStaff(), principal.hasRole(Role.ONBOARD_STAFF))));
+                        requestScope.get(id, principal)));
     }
 
     @PreAuthorize("hasAuthority('SERVICE_REQUEST_CREATE')")
@@ -797,6 +800,7 @@ public class ServicepackageController {
             @Valid @RequestBody ServiceRequestUpdateDto r,
             Authentication auth) {
         var p = (CasmsPrincipal) auth.getPrincipal();
+        requestScope.get(id, p);
         if (p.hasRole(Role.ONBOARD_STAFF))
             throw new AccessDeniedException("Nhân viên phục vụ không thay đổi nội dung yêu cầu của khách.");
         return ApiResponse.success(
@@ -811,7 +815,24 @@ public class ServicepackageController {
             @PathVariable UUID id, @PathVariable String action, Authentication auth,
             @Valid @RequestBody(required = false) ServiceFulfillmentDto fulfillment) {
         var p = (CasmsPrincipal) auth.getPrincipal();
-        if (p.hasRole(Role.ONBOARD_STAFF))
+        boolean canAssign = auth.getAuthorities().stream()
+                .anyMatch(a -> "SERVICE_REQUEST_ASSIGN".equals(a.getAuthority()));
+        boolean canExecute = auth.getAuthorities().stream()
+                .anyMatch(a -> "SERVICE_REQUEST_EXECUTE".equals(a.getAuthority()));
+        if ("assign".equals(action) && !canAssign) {
+            throw new AccessDeniedException("Cần quyền phân công yêu cầu dịch vụ.");
+        }
+        if (!"assign".equals(action) && !canExecute) {
+            throw new AccessDeniedException("Cần quyền thực hiện yêu cầu dịch vụ.");
+        }
+        requestScope.get(id, p);
+        if ("assign".equals(action)) {
+            if (!p.isStaff() || (p.hasRole(Role.ONBOARD_STAFF) && !p.hasRole(Role.ADMIN) && !p.hasRole(Role.OPERATIONS_MANAGER)))
+                throw new AccessDeniedException("Phân công yêu cầu thuộc người quản lý có quyền phân công trên chuyến.");
+            return ApiResponse.success(ServiceRequestView.of(serviceRequests.assignRequest(id,
+                    fulfillment == null ? null : fulfillment.assignedUserId())));
+        }
+        if (p.hasRole(Role.ONBOARD_STAFF) && !p.hasRole(Role.ADMIN) && !p.hasRole(Role.OPERATIONS_MANAGER))
             return ApiResponse.success(ServiceRequestView.of(serviceRequests.transitionAssignedRequest(
                     id, p.getUserId(), action,
                     fulfillment == null ? null : fulfillment.fulfilledQuantity(),
@@ -828,7 +849,7 @@ public class ServicepackageController {
     public ApiResponse<ServiceRequestView> cancelRequest(
             @PathVariable UUID id, Authentication auth) {
         var p = (CasmsPrincipal) auth.getPrincipal();
-        var r = serviceRequests.get(id, p.getUserId(), p.isStaff());
+        requestScope.get(id, p);
         return ApiResponse.success(
                 ServiceRequestView.of(serviceRequests.transition(id, p.getUserId(), "cancel")));
     }
