@@ -35,6 +35,7 @@ import java.util.UUID;
 public class PackageCoverageService {
     private final JdbcTemplate jdbc;
     private final ObjectProvider<CruiseWorkHandoffService> handoffs;
+    private final CruisePackageProgramPresence programPresence;
 
     public enum SupplementMode { SELECTED, ALL_ELIGIBLE }
 
@@ -101,14 +102,18 @@ public class PackageCoverageService {
         long rev = currentRevision(cruiseId);
         Map<UUID, ServiceAccumulator> byService = new LinkedHashMap<>();
         jdbc.query("""
+                WITH package_versions AS (
+                    SELECT template_version_id FROM "CruisePackageIntent" WHERE cruise_id = ?
+                    UNION
+                    SELECT template_version_id FROM "DepartureFarePackage" WHERE cruise_id = ? AND status <> 'RETIRED'
+                )
                 SELECT b.service_id, s.service_name, s.service_type, s.requires_schedule, s.status,
-                       b.inclusion, i.template_version_id, v.name AS template_name
-                FROM "CruisePackageIntent" i
-                JOIN "FarePackageTemplateVersion" v ON v.template_version_id = i.template_version_id
-                JOIN "FarePackageBenefit" b ON b.template_version_id = i.template_version_id
+                       b.inclusion, pv.template_version_id, v.name AS template_name
+                FROM package_versions pv
+                JOIN "FarePackageTemplateVersion" v ON v.template_version_id = pv.template_version_id
+                JOIN "FarePackageBenefit" b ON b.template_version_id = pv.template_version_id
                 JOIN "Service" s ON s.service_id = b.service_id
-                WHERE i.cruise_id = ?
-                  AND b.service_id IS NOT NULL
+                WHERE b.service_id IS NOT NULL
                   AND b.inclusion <> 'NOT_INCLUDED'
                 ORDER BY s.service_name, b.service_id, v.name
                 """, rs -> {
@@ -130,17 +135,9 @@ public class PackageCoverageService {
             if (templateName != null && !templateName.isBlank()) {
                 acc.templateNames.add(templateName);
             }
-        }, cruiseId);
+        }, cruiseId, cruiseId);
 
-        Set<UUID> plannedIds = new HashSet<>(jdbc.queryForList("""
-                SELECT service_id FROM "CruisePlannedService" WHERE cruise_id = ?
-                UNION
-                SELECT DISTINCT w.service_id
-                FROM "ServiceSchedule" w
-                LEFT JOIN "CruiseStop" stop USING (cruise_stop_id)
-                LEFT JOIN "Itinerary" it USING (itinerary_id)
-                WHERE (w.cruise_id = ? OR it.cruise_id = ?) AND w.status <> 'CANCELLED'
-                """, UUID.class, cruiseId, cruiseId, cruiseId));
+        Set<UUID> plannedIds = programPresence.attachedServiceIds(cruiseId);
 
         List<CoverageItem> requiredItems = new ArrayList<>();
         List<CoverageItem> optionalItems = new ArrayList<>();

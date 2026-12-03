@@ -48,6 +48,7 @@ class CruisePackageProgramTest {
     @Mock private CruiseWorkHandoffService handoffs;
     @Mock private CruisePackageProgramPresence presence;
     @Mock private PackageCoverageService packageCoverage;
+    @Mock private CruisePackageBenefitUsagePolicy benefitUsage;
     @Mock private CruisePackageCabinMappingService cabinMappings;
     @Mock private CruiseServiceLocationService serviceLocations;
     @Mock private ServiceScheduleManagementService schedules;
@@ -141,6 +142,8 @@ class CruisePackageProgramTest {
                 new CruisePackageCabinMappingService.Category(categoryId, template.getId(), "Premium",
                         template.getName(), shipId, CabinType.INTERIOR));
         when(cabinMappings.structuralCabinTypes(shipId)).thenReturn(List.of(new ShipCabinType(CabinType.INTERIOR, 1)));
+        when(cabinMappings.assess(any(), any(), any())).thenReturn(
+                new CruisePackageCabinMappingService.Assessment(null, List.of(UUID.randomUUID()), List.of()));
         when(jdbc.queryForList(contains("SELECT ship_id"), eq(cruiseId))).thenReturn(List.of(Map.of("ship_id", shipId)));
         when(jdbc.queryForMap(contains("booking_opens_at"), eq(cruiseId))).thenReturn(Map.of(
                 "booking_opens_at", Instant.parse("2031-03-01T00:00:00Z"),
@@ -154,15 +157,7 @@ class CruisePackageProgramTest {
             benefit.setTemplateVersionId(template.getId());
             benefit.setInclusion("INCLUDED");
             benefit.setShoreExcursionId(UUID.randomUUID());
-            UUID occurrenceId = UUID.randomUUID();
             when(repository.benefits(template.getId())).thenReturn(List.of(benefit));
-            when(repository.find(CruisePackageBenefit.class, benefit.getId(), false)).thenReturn(benefit);
-            when(jdbc.queryForList(contains("FOR SHARE OF e,s"), eq(UUID.class), eq(cruiseId),
-                    eq(benefit.getShoreExcursionId()))).thenReturn(List.of(occurrenceId));
-            when(jdbc.queryForObject(contains("SELECT EXISTS"), eq(Boolean.class), eq(occurrenceId))).thenReturn(true);
-            when(jdbc.queryForObject(contains("SELECT EXISTS"), eq(Boolean.class), eq(occurrenceId), eq(cruiseId))).thenReturn(true);
-            when(jdbc.queryForObject(contains("e.source_excursion_id"), eq(Boolean.class), eq(cruiseId),
-                    eq(benefit.getShoreExcursionId()), eq(occurrenceId))).thenReturn(true);
             when(jdbc.queryForObject(contains("SELECT excursion_name"), eq(String.class), eq(benefit.getShoreExcursionId())))
                     .thenReturn("Hang Sửng Sốt");
         }
@@ -173,13 +168,13 @@ class CruisePackageProgramTest {
 
         assertEquals(template.getId(), result.offer().getTemplateVersionId());
         verify(repository).insert(isA(DepartureCruisePackage.class));
-        verify(repository, times(hasShoreTour ? 1 : 0)).insert(isA(DepartureCruisePackageBenefit.class));
+        // SPEC_108 (R019, R020): Benefits resolve dynamically; no manual/auto binding rows are inserted on createOffer.
+        verify(repository, never()).insert(isA(DepartureCruisePackageBenefit.class));
     }
 
     @Test
     void supplementsActivityAndUnscheduledServiceInOneUpdate() {
         stubEditable();
-        when(handoffs.mayConfigurePrograms(cruiseId, actor)).thenReturn(true);
         when(actor.hasAuthority("CRUISE_READ")).thenReturn(true);
         var activity = group(ResourceType.ACTIVITY, true);
         var wifi = group(ResourceType.SERVICE, false);
@@ -189,8 +184,6 @@ class CruisePackageProgramTest {
         var scheduled = new OnboardActivity();
         scheduled.setOnboardActivityId(activityOccurrenceId);
         when(activities.scheduleCatalog(eq(cruiseId), any())).thenReturn(scheduled);
-        stubBinding(activity, activityOccurrenceId);
-        stubBinding(wifi, wifi.resourceId());
         UUID deckId = UUID.randomUUID();
 
         var updated = service.programUpdate(cruiseId, new ProgramUpdate(5L, List.of(
@@ -201,19 +194,16 @@ class CruisePackageProgramTest {
         verify(activities).scheduleCatalog(eq(cruiseId), any());
         verify(serviceLocations).propose(cruiseId, wifi.resourceId(), deckId, "Lắp ở sảnh", actor);
         verify(packageCoverage).registerProgramSupplements(eq(cruiseId), eq(List.of(wifi.resourceId())), any(UUID.class));
-        verify(repository, times(2)).insert(isA(DepartureCruisePackageBenefit.class));
+        verify(repository, never()).insert(isA(DepartureCruisePackageBenefit.class));
         verify(jdbc).update(contains("SET revision=revision+1"), eq(cruiseId));
     }
 
     @Test
-    void stagesWindowWithServicePlacementProposalInOneUpdate() {
+    void rejectsServiceScheduleSlotCreationInProgramUpdate() {
         stubEditable();
-        when(handoffs.mayConfigurePrograms(cruiseId, actor)).thenReturn(true);
         when(actor.hasAuthority("CRUISE_READ")).thenReturn(true);
         var massage = group(ResourceType.SERVICE, true);
-        doReturn(new ProgramCheck(5L, true, List.of(massage)), new ProgramCheck(6L, true, List.of()))
-                .when(service).programCheck(cruiseId);
-        stubBinding(massage, massage.resourceId());
+        doReturn(new ProgramCheck(5L, true, List.of(massage))).when(service).programCheck(cruiseId);
         UUID deck = UUID.randomUUID();
         var target = massage.targets().getFirst();
         var window = new ProgramServiceSchedule(Instant.parse("2031-04-01T00:00:00Z"),
@@ -222,28 +212,27 @@ class CruisePackageProgramTest {
                 List.of(new ProgramTargetRevision(target.offerId(), target.offerRevision(), target.benefitId())),
                 null, window, deck, "Dùng khu spa");
 
-        service.programUpdate(cruiseId, new ProgramUpdate(5L, List.of(update)));
+        var error = assertThrows(BusinessException.class, () ->
+                service.programUpdate(cruiseId, new ProgramUpdate(5L, List.of(update))));
 
-        var order = inOrder(serviceLocations, schedules);
-        order.verify(serviceLocations).propose(cruiseId, massage.resourceId(), deck, "Dùng khu spa", actor);
-        order.verify(schedules).create(massage.resourceId(), cruiseId, null, null, window.startsAt(), window.endsAt(),
-                "Spa", 10, 2, true);
+        assertEquals("FARE_PROGRAM_ACTION_INVALID", error.getCode());
+        assertEquals("serviceSchedule", error.getDetails().get("field"));
+        verifyNoInteractions(serviceLocations, schedules);
     }
 
     @Test
     void reportsMissingFieldBeforeApplyingAnyOfTheBatch() {
         stubEditable();
-        when(handoffs.mayConfigurePrograms(cruiseId, actor)).thenReturn(true);
         when(actor.hasAuthority("CRUISE_READ")).thenReturn(true);
         var activity = group(ResourceType.ACTIVITY, true);
         var massage = group(ResourceType.SERVICE, true);
         doReturn(new ProgramCheck(5L, true, List.of(activity, massage))).when(service).programCheck(cruiseId);
 
         var error = assertThrows(BusinessException.class, () -> service.programUpdate(cruiseId, new ProgramUpdate(5L,
-                List.of(item(activity, schedule(), null, null), item(massage, null, UUID.randomUUID(), "Bố trí")))));
+                List.of(item(activity, schedule(), null, null), item(massage, null, UUID.randomUUID(), "   ")))));
 
         assertEquals("FARE_PROGRAM_ACTION_INVALID", error.getCode());
-        assertEquals("serviceSchedule", error.getDetails().get("field"));
+        assertEquals("serviceLocationNote", error.getDetails().get("field"));
         assertEquals(massage.resourceId(), error.getDetails().get("resourceId"));
         verifyNoInteractions(activities, serviceLocations, repository);
     }
@@ -271,6 +260,7 @@ class CruisePackageProgramTest {
     }
 
     private void stubEditable() {
+        when(handoffs.mayConfigurePrograms(cruiseId, actor)).thenReturn(true);
         when(jdbc.queryForObject(contains("status IN"), eq(Boolean.class), eq(cruiseId))).thenReturn(true);
     }
 

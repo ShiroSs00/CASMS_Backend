@@ -291,8 +291,9 @@ public class CruisePlanOperationsAccess implements WebMvcConfigurer, HandlerInte
                             AND r.asm_program_workflow AND r.status IN ('PENDING_ASM','PENDING_SHIP_REVIEW'))
                           OR (c.status='DRAFT' AND EXISTS (
                             SELECT 1 FROM "CruiseServiceLocationRequest" r
-                            JOIN "Deck" d ON d.deck_id=r.deck_id AND d.ship_id=c.ship_id
-                            WHERE r.cruise_id=c.cruise_id AND r.status='PENDING')))
+                            LEFT JOIN "Deck" d ON d.deck_id=r.deck_id
+                            WHERE r.cruise_id=c.cruise_id AND r.status='PENDING'
+                              AND (r.deck_id IS NULL OR d.ship_id=c.ship_id))))
                 )
                 """, Boolean.class, cruiseId));
     }

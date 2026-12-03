@@ -451,6 +451,12 @@ public class ActivityService {
     }
 
     private static void handleStartLifecycle(OnboardActivity a) {
+        if (a.getCruise() != null && a.getCruise().getStatus() == CruiseStatus.DRAFT) {
+            throw new BusinessException(
+                    HttpStatus.CONFLICT,
+                    "ACTIVITY_OPEN_FORBIDDEN_IN_PREPARATION",
+                    "Không thể vận hành hoạt động khi chuyến khởi hành đang trong giai đoạn chuẩn bị.");
+        }
         if (a.getStatus() != OnboardActivityStatus.OPEN && a.getStatus() != OnboardActivityStatus.FULL) {
             invalid();
         }

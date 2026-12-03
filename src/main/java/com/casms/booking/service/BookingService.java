@@ -197,13 +197,11 @@ public class BookingService {
         if (cruiseId == null || cabinIds == null || cabinIds.isEmpty()) {
             return false;
         }
-        return cabinRepository.findAllById(cabinIds).stream()
-                .anyMatch(
-                        cabin ->
-                                cabin.getCapacity()
-                                        > cabinAssignmentRepository
-                                                .countActiveAssignmentsByCabinAndCruise(
-                                                        cabin.getCabinId(), cruiseId));
+        Cruise cruise = cruiseRepository.findById(cruiseId).orElse(null);
+        if (cruise == null || cruise.getShip() == null) {
+            return false;
+        }
+        return fareHoldInventory.hasAvailableCabinInPool(cruise, cabinIds);
     }
 
     private List<AvailableCabinResponse> findAvailableCabins(
@@ -3206,7 +3204,7 @@ public class BookingService {
 
     private void verifyFareCabin(Cruise cruise, Cabin cabin, CruisePackagePurchaseSelection selection) {
         if (selection == null || !selection.shipId().equals(cruise.getShip().getShipId())
-                || selection.logicalCategoryId() == null || selection.cabinMappingId() == null
+                || selection.logicalCategoryId() == null
                 || selection.physicalCabinIds().isEmpty()
                 || (cabin != null && (cabin.getCabinType() != selection.cabinType()
                         || !selection.physicalCabinIds().contains(cabin.getCabinId())))) {

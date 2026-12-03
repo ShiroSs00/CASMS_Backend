@@ -23,8 +23,10 @@ import java.util.List;
 public class CruiseServiceLocationController {
     private final CruiseServiceLocationService service;
 
-    public record Proposal(@NotNull UUID serviceId, @NotNull UUID deckId,
+    public record Proposal(@NotNull UUID serviceId, UUID deckId,
                            @NotBlank @Size(max = 500) String note) {}
+    public record UpdateProposal(@NotNull @PositiveOrZero Long expectedRevision, UUID deckId,
+                                 @NotBlank @Size(max = 500) String note) {}
     public record BatchProposal(
             @PositiveOrZero Long expectedCruiseRevision,
             @Size(max = 120) String idempotencyKey,
@@ -72,6 +74,25 @@ public class CruiseServiceLocationController {
                 .toList();
         return ApiResponse.success(service.proposeBatch(
                 cruiseId, batch.expectedCruiseRevision(), batch.idempotencyKey(), items, actor));
+    }
+
+    @PutMapping("/{cruiseId}/service-locations/{serviceId}")
+    @PreAuthorize("hasAuthority('CRUISE_READ') and hasAuthority('TOUR_PACKAGE_MANAGE')")
+    public ApiResponse<CruiseServiceLocationService.View> updatePending(
+            @PathVariable UUID cruiseId, @PathVariable UUID serviceId,
+            @Valid @RequestBody UpdateProposal input,
+            @AuthenticationPrincipal CasmsPrincipal actor) {
+        return ApiResponse.success(service.updatePending(
+                cruiseId, serviceId, input.deckId(), input.note().strip(), input.expectedRevision(), actor));
+    }
+
+    @DeleteMapping("/{cruiseId}/service-locations/{serviceId}")
+    @PreAuthorize("hasAuthority('CRUISE_READ') and hasAuthority('TOUR_PACKAGE_MANAGE')")
+    public ApiResponse<CruiseServiceLocationService.View> withdraw(
+            @PathVariable UUID cruiseId, @PathVariable UUID serviceId,
+            @RequestParam @NotNull @PositiveOrZero Long expectedRevision,
+            @AuthenticationPrincipal CasmsPrincipal actor) {
+        return ApiResponse.success(service.withdraw(cruiseId, serviceId, expectedRevision, actor));
     }
 
     @PostMapping("/{cruiseId}/service-locations/{serviceId}/review")

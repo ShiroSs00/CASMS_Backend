@@ -73,6 +73,45 @@ class FareHoldInventory {
         }
     }
 
+    /** Checks whether at least one unoccupied AVAILABLE cabin in candidateCabinIds remains free after active CATEGORY_HOLD groups. */
+    boolean hasAvailableCabinInPool(Cruise cruise, Set<UUID> candidateCabinIds) {
+        if (cruise == null || cruise.getShip() == null || candidateCabinIds == null || candidateCabinIds.isEmpty()) {
+            return false;
+        }
+        AvailableCabinPool pool = loadUnoccupiedAvailableCabins(cruise);
+        Set<UUID> freeCandidates = new HashSet<>();
+        CabinType poolType = null;
+        for (UUID id : candidateCabinIds) {
+            if (pool.capacityByCabin().containsKey(id)) {
+                freeCandidates.add(id);
+                if (poolType == null) {
+                    poolType = pool.typeByCabin().get(id);
+                }
+            }
+        }
+        if (freeCandidates.isEmpty() || poolType == null) {
+            return false;
+        }
+        Map<String, Group> groups = new TreeMap<>();
+        for (var hold : passengers.findActiveUnassignedFareHolds(cruise.getCruiseId())) {
+            add(groups, hold.getBooking().getBookingId() + ":" + hold.getCabinGroupKey(), snapshots.intent(hold));
+        }
+        if (groups.isEmpty()) {
+            return true;
+        }
+        Group probe = new Group(poolType, freeCandidates);
+        probe.size = 1;
+        groups.put("probe:new", probe);
+        groups.values().forEach(group ->
+                group.cabins.removeIf(id -> pool.typeByCabin().get(id) != group.type || !pool.capacityByCabin().containsKey(id)));
+        try {
+            fitGroups(groups.values(), pool.capacityByCabin());
+            return true;
+        } catch (BusinessException ignored) {
+            return false;
+        }
+    }
+
     private AvailableCabinPool loadUnoccupiedAvailableCabins(Cruise cruise) {
         Map<UUID, Integer> capacityByCabin = new HashMap<>();
         Map<UUID, CabinType> typeByCabin = new HashMap<>();

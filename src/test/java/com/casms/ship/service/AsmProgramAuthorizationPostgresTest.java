@@ -529,13 +529,14 @@ class AsmProgramAuthorizationPostgresTest {
                         .content("{\"areaId\":\"" + fx2.activityAreaId() + "\"}"))
                 .andExpect(status().is4xxClientError());
 
-        // T18: Unassigned responsible user rejected with 422
+        // T18 (updated for SPEC_108 R001): ASM individual responsible-user assignment is removed -> 403 ASM_INDIVIDUAL_ASSIGNMENT_REMOVED
         mvc.perform(put("/cruise-plans/{id}/activities/{actId}/responsible-user", fx1.cruiseId(), activityId)
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + asmAToken)
                         .header("If-Match", cruiseRevision(fx1.cruiseId()))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"userId\":\"" + passengerUser.getUserId() + "\"}"))
-                .andExpect(status().isUnprocessableEntity());
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("ASM_INDIVIDUAL_ASSIGNMENT_REMOVED"));
 
         // T28: Two concurrent program mutations with same If-Match revision -> 1 succeeds (200), 1 gets 409 STALE_REVISION
         long sharedRev = cruiseRevision(fx2.cruiseId());

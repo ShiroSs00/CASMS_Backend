@@ -231,16 +231,9 @@ public class CruiseWorkHandoffService {
         String expectedStatus = group == Group.SHIP || accepting ? "PENDING" : "IN_PROGRESS";
         String assignment = group == Group.SHIP || accepting ? "assignee_id IS NULL" : "assignee_id=request_actor.actor";
         var previous = currentRevision(cruiseId, group);
-        int changed = jdbc.update("""
-                UPDATE "CruiseWorkHandoff" w SET status=?,assignee_id=request_actor.actor,response_text=?,
-                    revision=w.revision+1,updated_at=now()
-                FROM (SELECT CAST(? AS uuid) AS actor) request_actor
-                WHERE w.cruise_id=? AND w.work_group=? AND w.status=? AND w.revision=?
-                  AND w.requested_by<>request_actor.actor AND %s
-                """.formatted(assignment), status, text, actor.getUserId(), cruiseId, group.name(), expectedStatus, revision);
-        if (changed != 1) throw conflict("HANDOFF_CHANGED", "Yêu cầu đã thay đổi hoặc do chính bạn gửi. Tải lại để kiểm tra.");
-        recordEvent(cruiseId, group, actor, action.name(), previous);
-        if (group == Group.ASM && action == Action.COMPLETE) {
+        if (group == Group.ASM && action == Action.COMPLETE
+                && (previous.status() == null
+                        || (expectedStatus.equals(previous.status()) && previous.revision() == revision))) {
             var issues = asmIssues(cruiseId);
             if (!issues.isEmpty()) {
                 boolean hasCoverageGap = issues.stream().anyMatch(i -> "PACKAGE_COVERAGE_INCOMPLETE".equals(i.code()));
@@ -252,6 +245,17 @@ public class CruiseWorkHandoffService {
                                 : "Hoàn thiện chương trình trước khi chuyển yêu cầu cho quản lý tàu.",
                         Map.of("issues", issues));
             }
+        }
+        int changed = jdbc.update("""
+                UPDATE "CruiseWorkHandoff" w SET status=?,assignee_id=request_actor.actor,response_text=?,
+                    revision=w.revision+1,updated_at=now()
+                FROM (SELECT CAST(? AS uuid) AS actor) request_actor
+                WHERE w.cruise_id=? AND w.work_group=? AND w.status=? AND w.revision=?
+                  AND w.requested_by<>request_actor.actor AND %s
+                """.formatted(assignment), status, text, actor.getUserId(), cruiseId, group.name(), expectedStatus, revision);
+        if (changed != 1) throw conflict("HANDOFF_CHANGED", "Yêu cầu đã thay đổi hoặc do chính bạn gửi. Tải lại để kiểm tra.");
+        recordEvent(cruiseId, group, actor, action.name(), previous);
+        if (group == Group.ASM && action == Action.COMPLETE) {
             jdbc.update("""
                     WITH promoted AS (
                         UPDATE "StaffingRequest" SET status='PENDING_SHIP_REVIEW',
@@ -332,72 +336,8 @@ public class CruiseWorkHandoffService {
                 .map(tour -> new ItineraryProgramPolicy.Issue("PACKAGE_SHORE_TOUR_MISSING", "EXCURSION",
                         tour.id(), "Điều chỉnh gói du thuyền có tour trên bờ không còn trong chuyến: " + tour.name()))
                 .forEach(issues::add);
-        issues.addAll(jdbc.query("""
-                SELECT DISTINCT s.service_id,s.service_name
-                FROM "DepartureFarePackage" o
-                JOIN "FarePackageBenefit" b ON b.template_version_id=o.template_version_id
-                JOIN "Service" s ON s.service_id=b.service_id
-                WHERE o.cruise_id=? AND o.status<>'RETIRED'
-                  AND b.inclusion IN ('INCLUDED','LIMITED_INCLUDED') AND s.requires_schedule
-                  AND NOT EXISTS (SELECT 1 FROM "ServiceSchedule" w
-                    LEFT JOIN "CruiseStop" stop USING(cruise_stop_id)
-                    LEFT JOIN "Itinerary" i USING(itinerary_id)
-                    WHERE w.service_id=s.service_id AND (w.cruise_id=o.cruise_id OR i.cruise_id=o.cruise_id)
-                      AND w.status='OPEN' AND w.ends_at>now()
-                      AND w.capacity>coalesce((SELECT sum(r.quantity) FROM "ServiceRequest" r
-                        WHERE r.service_schedule_id=w.service_schedule_id
-                          AND r.status IN ('REQUESTED','ACCEPTED','IN_PROGRESS')),0))
-                """, (rs, row) -> new ItineraryProgramPolicy.Issue("INCLUDED_BENEFIT_UNAVAILABLE", "SERVICE_WINDOW",
-                    rs.getObject(1, UUID.class), "Bổ sung khung giờ phục vụ còn chỗ cho quyền lợi trong gói: " + rs.getString(2)), cruiseId));
-        issues.addAll(jdbc.query("""
-                SELECT w.service_schedule_id
-                FROM "ServiceSchedule" w
-                JOIN "Cruise" c USING (cruise_id)
-                JOIN "Service" s USING (service_id)
-                LEFT JOIN "CruiseStop" stop USING (cruise_stop_id)
-                LEFT JOIN "Itinerary" itinerary ON itinerary.itinerary_id=stop.itinerary_id
-                LEFT JOIN "Supplier" supplier ON supplier.supplier_id=w.supplier_id
-                WHERE w.cruise_id=? AND w.status<>'CANCELLED' AND (
-                    s.status<>'ACTIVE' OR NOT s.requires_schedule OR trim(w.location)=''
-                    OR w.starts_at<c.departure_datetime OR w.ends_at>c.return_datetime
-                    OR w.cruise_stop_id IS NOT NULL AND (
-                        itinerary.cruise_id IS DISTINCT FROM c.cruise_id OR stop.status IN ('OMITTED','SUBSTITUTED')
-                        OR stop.planned_arrival IS NULL OR stop.planned_departure IS NULL
-                        OR w.starts_at<stop.planned_arrival OR w.ends_at>stop.planned_departure
-                    )
-                    OR w.supplier_id IS NOT NULL AND (
-                        supplier.status IS DISTINCT FROM 'ACTIVE'
-                        OR supplier.verification_status IS DISTINCT FROM 'VERIFIED'
-                    )
-                )
-                ORDER BY w.service_schedule_id
-                """, (rs, row) -> new ItineraryProgramPolicy.Issue("SERVING_WINDOW_INVALID", "SERVICE_WINDOW",
-                rs.getObject(1, UUID.class), "Kiểm tra dịch vụ, nhà cung cấp, địa điểm và thời gian phục vụ."), cruiseId));
-        // FLOW-04 (OQ-09 Option B): Validate operational time coverage for planned services at G02
-        // without requiring physical area/POS placement (which belongs to Ship Manager in FLOW-03).
-        issues.addAll(jdbc.query("""
-                SELECT cps.service_id, s.service_name
-                FROM "CruisePlannedService" cps
-                JOIN "Service" s USING (service_id)
-                WHERE cps.cruise_id=? AND s.status='ACTIVE'
-                  AND NOT EXISTS (
-                      SELECT 1 FROM "CruiseServiceOperationalWindow" ow
-                      WHERE ow.cruise_id=cps.cruise_id
-                        AND ow.service_id=cps.service_id
-                        AND ow.status='ACTIVE'
-                  )
-                  AND NOT EXISTS (
-                      SELECT 1 FROM "ServiceSchedule" w
-                      WHERE w.cruise_id=cps.cruise_id
-                        AND w.service_id=cps.service_id
-                        AND w.status='OPEN'
-                  )
-                ORDER BY s.service_name, cps.service_id
-                """, (rs, row) -> new ItineraryProgramPolicy.Issue(
-                "OPERATIONAL_WINDOW_REQUIRED",
-                "OPERATIONAL_WINDOW",
-                rs.getObject(1, UUID.class),
-                "Bổ sung khung giờ vận hành cho dịch vụ trong chương trình: " + rs.getString(2)), cruiseId));
+        // SPEC_108 (R013, R076, R078, R088): ASM handoff is decoupled from passenger service reservation slots
+        // (ServiceSchedule), individual staff assignment, and downstream operational window setup.
         return issues;
     }
 
