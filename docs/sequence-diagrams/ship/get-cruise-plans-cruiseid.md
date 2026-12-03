@@ -69,3 +69,5 @@ sequenceDiagram
         Controller-->>Client: HTTP success
     end
 ```
+
+Yêu cầu nhân sự mới nhất được xác định theo requested_at rồi request_id. Truy vấn loại yêu cầu đã hủy hoặc trả lại.

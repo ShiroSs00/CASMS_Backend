@@ -1942,7 +1942,7 @@ public class StaffingWorkflowService {
         UUID requestId = jdbc.queryForList("""
                 SELECT request_id FROM "StaffingRequest"
                 WHERE cruise_id=? AND status NOT IN ('CANCELLED','RETURNED')
-                ORDER BY created_at DESC, request_id DESC
+                ORDER BY requested_at DESC, request_id DESC
                 LIMIT 1
                 """, UUID.class, cruiseId).stream().findFirst().orElse(null);
         if (requestId == null) {
