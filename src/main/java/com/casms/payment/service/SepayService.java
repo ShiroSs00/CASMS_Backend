@@ -45,6 +45,11 @@ import org.springframework.http.HttpStatus;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -74,6 +79,9 @@ public class SepayService {
     private final PaymentService paymentService;
     private final BookingService bookingService;
     private final SepayWebhookIngestionService webhookIngestionService;
+
+    @Autowired(required = false)
+    private PlatformTransactionManager transactionManager;
 
     private static final DateTimeFormatter SEPAY_DATE_FORMATTER =
             DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
@@ -158,12 +166,16 @@ public class SepayService {
         BigDecimal exchangeRate = resolveDefaultExchangeRate();
         boolean isBookingVnd = "VND".equalsIgnoreCase(booking.getCurrency());
 
-        BigDecimal totalPaid = calculateVerifiedNetPaidReadOnly(booking);
-        BigDecimal outstanding = BookingPaymentBalanceHelper.outstandingBalance(booking, totalPaid);
-        boolean fullyPaid = outstanding.signum() == 0;
+        var financial = BookingPaymentBalanceHelper.summarize(booking,
+                paymentRepository.findForBookingReadOnly(bookingId),
+                refundRepository.findForBooking(bookingId), now);
+        BigDecimal totalPaid = financial.verifiedNetPaid();
+        BigDecimal outstanding = financial.outstandingBalance();
+        BigDecimal collectible = financial.collectibleOutstanding();
+        boolean fullyPaid = booking.getBookingStatus() != BookingStatus.Cancelled && outstanding.signum() == 0;
         boolean holdExpired = BookingPaymentBalanceHelper.isHoldExpired(booking, now);
         boolean isCancelled = booking.getBookingStatus() == BookingStatus.Cancelled;
-        boolean canCollect = !isCancelled && !holdExpired && !fullyPaid;
+        boolean canCollect = !isCancelled && !holdExpired && !fullyPaid && collectible.signum() > 0;
 
         BookingContractStatus contractStatus = resolveContractStatus(bookingId);
 
@@ -193,8 +205,8 @@ public class SepayService {
         List<Installment> installments =
                 installmentRepository.findByBookingBookingIdOrderBySequenceNoAsc(bookingId);
 
-        BigDecimal fullUsd = toUsdAmount(outstanding, isBookingVnd, exchangeRate);
-        BigDecimal fullVnd = toVndAmount(outstanding, isBookingVnd, exchangeRate);
+        BigDecimal fullUsd = toUsdAmount(collectible, isBookingVnd, exchangeRate);
+        BigDecimal fullVnd = toVndAmount(collectible, isBookingVnd, exchangeRate);
         Instant fullDueAt =
                 installments.size() == 1
                         ? installments.get(0).getDueAt()
@@ -245,8 +257,8 @@ public class SepayService {
                                     toVndAmount(inst1.getRequiredAmount(), isBookingVnd, exchangeRate))
                             .paidAmountUsd(toUsdAmount(paidForInst1, isBookingVnd, exchangeRate))
                             .paidAmountVnd(toVndAmount(paidForInst1, isBookingVnd, exchangeRate))
-                            .remainingAmountUsd(toUsdAmount(remInst1, isBookingVnd, exchangeRate))
-                            .remainingAmountVnd(toVndAmount(remInst1, isBookingVnd, exchangeRate))
+                            .remainingAmountUsd(toUsdAmount(remInst1.min(collectible), isBookingVnd, exchangeRate))
+                            .remainingAmountVnd(toVndAmount(remInst1.min(collectible), isBookingVnd, exchangeRate))
                             .dueAt(inst1.getDueAt())
                             .description(
                                     "Đặt cọc giữ chỗ ("
@@ -288,8 +300,8 @@ public class SepayService {
                                     toVndAmount(inst.getRequiredAmount(), isBookingVnd, exchangeRate))
                             .paidAmountUsd(toUsdAmount(paidForInst, isBookingVnd, exchangeRate))
                             .paidAmountVnd(toVndAmount(paidForInst, isBookingVnd, exchangeRate))
-                            .remainingAmountUsd(toUsdAmount(remInst, isBookingVnd, exchangeRate))
-                            .remainingAmountVnd(toVndAmount(remInst, isBookingVnd, exchangeRate))
+                            .remainingAmountUsd(toUsdAmount(remInst.min(collectible), isBookingVnd, exchangeRate))
+                            .remainingAmountVnd(toVndAmount(remInst.min(collectible), isBookingVnd, exchangeRate))
                             .dueAt(inst.getDueAt())
                             .status(inst.getStatus().name())
                             .isPaid(isPaid)
@@ -315,7 +327,7 @@ public class SepayService {
                         booking,
                         plan,
                         canCollect,
-                        outstanding,
+                        collectible,
                         fullVnd,
                         fullDueAt,
                         depositOption,
@@ -338,11 +350,12 @@ public class SepayService {
                 .contractStatus(contractStatus)
                 .holdExpiresAt(booking.getHoldExpiresAt())
                 .currency(booking.getCurrency())
-                .agreedFareAmount(toUsdAmount(agreedFare, isBookingVnd, exchangeRate))
+                .agreedFareAmount(agreedFare)
                 .agreedFareAmountVnd(toVndAmount(agreedFare, isBookingVnd, exchangeRate))
-                .totalPaidAmount(toUsdAmount(totalPaid, isBookingVnd, exchangeRate))
+                .totalPaidAmount(totalPaid)
                 .totalPaidAmountVnd(toVndAmount(totalPaid, isBookingVnd, exchangeRate))
-                .outstandingBalance(fullUsd)
+                .outstandingBalance(outstanding)
+                .collectibleOutstanding(collectible)
                 .outstandingBalanceVnd(fullVnd)
                 .fullyPaid(fullyPaid)
                 .exchangeRate(exchangeRate)
@@ -368,8 +381,32 @@ public class SepayService {
      * <p>Thiết kế Idempotent và cố định thông tin lệnh Pending đã tạo để tránh lệch số tiền/mã QR
      * khi tải lại trang hoặc bấm lặp.
      */
-    @Transactional
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public SepayCheckoutResponse createCheckout(
+            SepayCheckoutRequest request, UUID userId, boolean canReadAll) {
+        if (transactionManager == null) return createCheckoutInternal(request, userId, canReadAll);
+        TransactionTemplate transaction = new TransactionTemplate(transactionManager);
+        transaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        try {
+            return transaction.execute(status -> createCheckoutInternal(request, userId, canReadAll));
+        } catch (DataIntegrityViolationException conflict) {
+            // The failed write has rolled back. Never query a PostgreSQL transaction in 25P02.
+            // Re-run all ownership, hold, balance and replay checks in a fresh transaction.
+            if (!isCheckoutUniquenessConflict(conflict)) throw conflict;
+            return transaction.execute(status -> createCheckoutInternal(request, userId, canReadAll));
+        }
+    }
+
+    private boolean isCheckoutUniquenessConflict(Throwable error) {
+        for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+            String message = cause.getMessage();
+            if (message != null && (message.contains("idempotency_key")
+                    || message.contains("uk_payment_active_sepay_vietqr_booking"))) return true;
+        }
+        return false;
+    }
+
+    private SepayCheckoutResponse createCheckoutInternal(
             SepayCheckoutRequest request, UUID userId, boolean canReadAll) {
         log.info(
                 "Creating SePay checkout for booking {} with payment type {}, currency={}, channel={}",
@@ -447,8 +484,8 @@ public class SepayService {
         switch (request.getPaymentType()) {
             case FULL -> {
                 bookingBaseAmount = outstanding;
-                targetInstallment =
-                        findFirstUnpaidInstallment(installments, installmentPaidMap);
+                // FULL is a booking-wide intent; do not silently attach the first installment.
+                targetInstallment = null;
                 stageDesc = "Thanh toán toàn bộ 100% số dư còn lại";
             }
             case DEPOSIT -> {
@@ -566,6 +603,12 @@ public class SepayService {
         }
 
         boolean isBookingVnd = "VND".equalsIgnoreCase(booking.getCurrency());
+        BigDecimal cap = BookingPaymentBalanceHelper.summarize(booking,
+                paymentRepository.findForBookingReadOnly(booking.getBookingId()),
+                refundRepository.findForBooking(booking.getBookingId()), now).collectibleOutstanding();
+        if (cap.signum() <= 0) throw new BusinessException(HttpStatus.CONFLICT,
+                "PAYMENT_BALANCE_CHANGED", "Chưa có khoản được phép thu thêm. Vui lòng tải lại để đối chiếu các giao dịch đã ghi nhận.");
+        bookingBaseAmount = bookingBaseAmount.min(cap);
         BigDecimal amountUsd = toUsdAmount(bookingBaseAmount, isBookingVnd, exchangeRate);
         BigDecimal amountVnd = toVndAmount(bookingBaseAmount, isBookingVnd, exchangeRate);
 
@@ -754,37 +797,8 @@ public class SepayService {
         payment.setQrAccountNumber(accountNumber);
         payment.setQrAccountHolderName(accountName);
 
-        try {
-            payment = paymentRepository.save(payment);
-        } catch (DataIntegrityViolationException race) {
-            log.warn(
-                    "Concurrent SePay checkout race detected for booking {} key={}",
-                    booking.getBookingId(),
-                    idempotencyKey);
-            Optional<Payment> racedByKey = paymentRepository.findByIdempotencyKey(idempotencyKey);
-            if (racedByKey.isPresent()) {
-                return buildVietQrResponseFromPayment(
-                        racedByKey.get(),
-                        booking,
-                        contractStatus,
-                        request.getPaymentType(),
-                        stageDesc,
-                        exchangeRate,
-                        false);
-            }
-            List<Payment> racedPending = findActivePendingVietQrPayments(booking.getBookingId());
-            if (!racedPending.isEmpty()) {
-                return buildVietQrResponseFromPayment(
-                        racedPending.get(0),
-                        booking,
-                        contractStatus,
-                        request.getPaymentType(),
-                        stageDesc,
-                        exchangeRate,
-                        false);
-            }
-            throw race;
-        }
+        payment = paymentRepository.save(payment);
+        paymentRepository.flush();
 
         return buildVietQrResponseFromPayment(
                 payment,
@@ -1785,7 +1799,8 @@ public class SepayService {
                 booking != null
                         ? BookingPaymentBalanceHelper.outstandingBalance(booking, totalPaid)
                         : BigDecimal.ZERO;
-        boolean fullyPaid = booking != null && remaining.signum() == 0;
+        boolean fullyPaid = booking != null && booking.getBookingStatus() != BookingStatus.Cancelled
+                && remaining.signum() == 0;
         boolean isConfirmed =
                 booking != null && booking.getBookingStatus() == BookingStatus.Confirmed;
         BookingContractStatus contractStatus =

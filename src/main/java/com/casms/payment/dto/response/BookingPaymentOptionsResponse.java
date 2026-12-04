@@ -46,6 +46,9 @@ public class BookingPaymentOptionsResponse {
     @Schema(description = "Tổng giá tour phải trả (USD hoặc đơn vị gốc)")
     private BigDecimal agreedFareAmount;
 
+    @Schema(description = "Số tiền còn được phép thu theo tiền tệ gốc của đặt chỗ")
+    private BigDecimal collectibleOutstanding;
+
     @Schema(description = "Tổng giá tour quy đổi sang VNĐ")
     private BigDecimal agreedFareAmountVnd;
 
