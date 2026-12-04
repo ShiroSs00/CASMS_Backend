@@ -269,6 +269,42 @@ public class SupplierController {
                 principal.getUserId()));
     }
 
+    public record RosterRequest(
+            @jakarta.validation.constraints.NotBlank @jakarta.validation.constraints.Size(max=80) String memberCode,
+            @jakarta.validation.constraints.NotBlank @jakarta.validation.constraints.Size(max=180) String fullName,
+            @jakarta.validation.constraints.NotBlank @jakarta.validation.constraints.Size(max=80) String positionCode,
+            @jakarta.validation.constraints.Size(max=2000) String credentialReference,
+            java.time.LocalDate credentialValidUntil,
+            @jakarta.validation.constraints.NotNull SupplierService.MemberStatus status,
+            @jakarta.validation.constraints.NotNull @jakarta.validation.constraints.PositiveOrZero Long expectedRevision) {
+        SupplierService.RosterInput toInput() {
+            return new SupplierService.RosterInput(memberCode, fullName, positionCode, credentialReference,
+                    credentialValidUntil, status, expectedRevision);
+        }
+    }
+
+    @GetMapping("/{id}/workforce")
+    @PreAuthorize("hasRole('OPERATIONS_MANAGER') and hasAuthority('SUPPLIER_READ')")
+    public ApiResponse<List<SupplierService.RosterMember>> roster(@PathVariable UUID id,
+            @RequestParam(required = false) SupplierService.MemberStatus status) {
+        return ApiResponse.success(supplierService.roster(id, status));
+    }
+
+    @PostMapping("/{id}/workforce")
+    @ResponseStatus(HttpStatus.CREATED)
+    @PreAuthorize("hasRole('OPERATIONS_MANAGER') and hasAuthority('SUPPLIER_UPDATE')")
+    public ApiResponse<SupplierService.RosterMember> createRosterMember(@PathVariable UUID id,
+            @Valid @RequestBody RosterRequest request) {
+        return ApiResponse.success(supplierService.createRosterMember(id, request.toInput()));
+    }
+
+    @PutMapping("/{id}/workforce/{memberId}")
+    @PreAuthorize("hasRole('OPERATIONS_MANAGER') and hasAuthority('SUPPLIER_UPDATE')")
+    public ApiResponse<SupplierService.RosterMember> updateRosterMember(@PathVariable UUID id,
+            @PathVariable UUID memberId, @Valid @RequestBody RosterRequest request) {
+        return ApiResponse.success(supplierService.updateRosterMember(id, memberId, request.toInput()));
+    }
+
     private UUID getAuthenticatedEmployeeId(CasmsPrincipal principal) {
         if (principal != null && principal.getUserId() != null) {
             return principal.getUserId();

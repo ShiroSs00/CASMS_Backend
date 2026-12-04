@@ -346,6 +346,90 @@ public class SupplierService {
         }
     }
 
+    public enum MemberStatus { PENDING, ACTIVE, INACTIVE }
+    public record RosterInput(String memberCode, String fullName, String positionCode, String credentialReference,
+                              java.time.LocalDate credentialValidUntil, MemberStatus status, long expectedRevision) {}
+    public record RosterMember(UUID memberId, String memberCode, String fullName, String positionCode,
+                               String credentialReference, java.time.LocalDate credentialValidUntil,
+                               MemberStatus status, long revision) {}
+    private static final String ROSTER_FIELDS = """
+            member_id,member_code,full_name,position_code,credential_reference,credential_valid_until,status,revision
+            """;
+
+    private RosterMember mapRosterMember(java.sql.ResultSet rs, int row) throws java.sql.SQLException {
+        return new RosterMember(rs.getObject(1, UUID.class), rs.getString(2), rs.getString(3),
+                rs.getString(4), rs.getString(5), rs.getObject(6, java.time.LocalDate.class),
+                MemberStatus.valueOf(rs.getString(7)), rs.getLong(8));
+    }
+
+    public List<RosterMember> roster(UUID supplier, MemberStatus status) {
+        requireExternalSupplier(supplier, false);
+        String filter = status == null ? null : status.name();
+        return jdbc.query("SELECT " + ROSTER_FIELDS + """
+                FROM "SupplierWorkforceMember" WHERE supplier_id=? AND (?::text IS NULL OR status=?)
+                ORDER BY member_code
+                """, this::mapRosterMember, supplier, filter, filter);
+    }
+
+    public RosterMember createRosterMember(UUID supplier, RosterInput input) {
+        requireExternalSupplier(supplier, true);
+        if (input.status() != MemberStatus.PENDING || input.expectedRevision() != 0) {
+            throw invalidSupply("SUPPLIER_MEMBER_CREATE_INVALID", "Thành viên mới phải ở trạng thái PENDING với revision 0.");
+        }
+        validateRosterMember(supplier, input);
+        return jdbc.query("""
+                INSERT INTO "SupplierWorkforceMember" (supplier_id,member_code,full_name,position_code,
+                    credential_reference,credential_valid_until) VALUES (?,?,?,?,?,?)
+                ON CONFLICT (supplier_id,member_code) DO NOTHING RETURNING
+                """ + ROSTER_FIELDS, this::mapRosterMember, supplier, input.memberCode().strip(),
+                input.fullName().strip(), input.positionCode().strip(), input.credentialReference(),
+                input.credentialValidUntil()).stream().findFirst()
+                .orElseThrow(() -> supplyConflict("SUPPLIER_MEMBER_CODE_EXISTS", "Mã thành viên đã tồn tại."));
+    }
+
+    public RosterMember updateRosterMember(UUID supplier, UUID memberId, RosterInput input) {
+        requireExternalSupplier(supplier, true);
+        var current = jdbc.query("SELECT " + ROSTER_FIELDS + """
+                FROM "SupplierWorkforceMember" WHERE supplier_id=? AND member_id=?
+                """, this::mapRosterMember, supplier, memberId).stream().findFirst()
+                .orElseThrow(() -> new com.casms.common.exception.ResourceNotFoundException("Supplier workforce member", memberId));
+        if (!current.memberCode().equals(input.memberCode().strip())) {
+            throw invalidSupply("SUPPLIER_MEMBER_CODE_IMMUTABLE", "Mã thành viên giữ nguyên sau khi tạo.");
+        }
+        if (input.expectedRevision() != current.revision()) {
+            throw supplyConflict("STALE_REVISION", "Tải lại thành viên trước khi lưu.");
+        }
+        validateRosterMember(supplier, input);
+        return jdbc.queryForObject("""
+                UPDATE "SupplierWorkforceMember" SET full_name=?,position_code=?,credential_reference=?,
+                    credential_valid_until=?,status=?,revision=revision+1 WHERE supplier_id=? AND member_id=? RETURNING
+                """ + ROSTER_FIELDS, this::mapRosterMember, input.fullName().strip(), input.positionCode().strip(),
+                input.credentialReference(), input.credentialValidUntil(), input.status().name(), supplier, memberId);
+    }
+
+    private void validateRosterMember(UUID supplier, RosterInput input) {
+        boolean hasReference = input.credentialReference() != null && !input.credentialReference().isBlank();
+        if ((input.credentialReference() != null && !hasReference)
+                || hasReference != (input.credentialValidUntil() != null)
+                || (input.status() == MemberStatus.ACTIVE && (input.credentialValidUntil() != null
+                    && input.credentialValidUntil().isBefore(java.time.LocalDate.now(java.time.ZoneId.of("Asia/Ho_Chi_Minh")))
+                    || "CAPTAIN".equalsIgnoreCase(input.positionCode().strip()) && !hasReference))) {
+            throw invalidSupply("SUPPLIER_MEMBER_CREDENTIAL_INVALID", "Kiểm tra tham chiếu và thời hạn chứng chỉ.");
+        }
+        if (input.status() != MemberStatus.INACTIVE && !Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS (SELECT FROM "SupplierCapability"
+                    WHERE supplier_id=? AND capability IN ('CREW_SUPPLY','HOUSEKEEPING_CREW'))
+                """, Boolean.class, supplier))) {
+            throw invalidSupply("SUPPLIER_WORKFORCE_CAPABILITY_REQUIRED", "Nhà cung cấp chưa có năng lực cung ứng nhân sự.");
+        }
+        if (input.status() == MemberStatus.ACTIVE && !Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS (SELECT FROM "Supplier" WHERE supplier_id=?
+                    AND status='ACTIVE' AND verification_status='VERIFIED')
+                """, Boolean.class, supplier))) {
+            throw invalidSupply("SUPPLIER_CONTRACT_NOT_READY", "Nhà cung cấp cần hoạt động và đã xác minh.");
+        }
+    }
+
     private void requireExternalSupplier(UUID supplierId, boolean lock) {
         jdbc.query("""
                 SELECT s.supplier_id FROM "Supplier" s WHERE s.supplier_id=?

@@ -274,3 +274,13 @@ OPS mở offering dịch vụ thuộc hợp đồng LONG_TERM. Đọc GET /api/s
 OPS có SUPPLIER_UPDATE lưu tại PUT cùng prefix thêm /{shipId}. Body gồm areaId, terminalId và expectedRevision. Gửi 0 cho station đầu tiên của offering trên tàu đó, sau đó dùng revision vừa đọc. Khu vực phải là cơ sở dịch vụ thuộc mô hình READY cùng tàu. Chọn máy POS đang hoạt động tại đúng khu vực và có SERVICE_READ. Thao tác chỉ lưu cấu hình station cho offering. Việc di chuyển thiết bị vẫn theo luồng POS hiện hành.
 
 Khi nhận 409 STALE_REVISION, tải lại station. SUPPLIER_STATION_OFFERING_INVALID báo loại offering, tàu hoặc khu vực ngoài phạm vi hợp đồng. SUPPLIER_STATION_PLACEMENT_INVALID báo vị trí hoặc POS không phù hợp. SUPPLIER_CONTRACT_NOT_READY báo hợp đồng hoặc nhà cung cấp chưa đủ điều kiện. Các lỗi nghiệp vụ này trả HTTP 422. Việc dùng station khi chọn nguồn cung vào chuyến chưa thuộc phần này.
+
+### V3 phần 5 · Danh mục roster bên ngoài
+
+OPS có SUPPLIER_READ đọc GET /api/suppliers/{id}/workforce, có thể lọc status. Response data là danh sách memberId, memberCode, fullName, positionCode, credentialReference, credentialValidUntil, status và revision. Chỉ hiển thị dữ liệu cá nhân trong trang OPS có quyền.
+
+OPS có SUPPLIER_UPDATE tạo qua POST cùng route. Ví dụ {"memberCode":"CREW-01","fullName":"Tên theo hồ sơ","positionCode":"HOUSEKEEPER","status":"PENDING","expectedRevision":0}. Trả 201 với memberId và revision 1. Nhà cung cấp cần có năng lực CREW_SUPPLY hoặc HOUSEKEEPING_CREW.
+
+Cập nhật bằng PUT /api/suppliers/{id}/workforce/{memberId}. Gửi đủ các trường, giữ memberCode và dùng revision từ response trước. Dùng INACTIVE để ngừng sử dụng. Nếu có tham chiếu chứng chỉ, gửi kèm ngày hết hạn. CAPTAIN cần tham chiếu còn hạn khi chuyển sang ACTIVE. ACTIVE xác định trạng thái danh mục. Kiểm chứng thực tế và đủ điều kiện theo chuyến thực hiện riêng.
+
+Khi nhận 409 STALE_REVISION, tải lại thành viên. SUPPLIER_MEMBER_CODE_EXISTS báo mã trùng. SUPPLIER_MEMBER_CREDENTIAL_INVALID hoặc SUPPLIER_WORKFORCE_CAPABILITY_REQUIRED trả 422. Roster không tạo tài khoản CASMS. Chọn nhân sự theo hợp đồng, kiểm trùng lịch và phân công chuyến chưa thuộc phần này.

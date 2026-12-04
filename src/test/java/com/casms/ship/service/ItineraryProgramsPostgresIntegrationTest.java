@@ -554,6 +554,26 @@ class ItineraryProgramsPostgresIntegrationTest {
         mvc.perform(get("/suppliers/classifications").header("Authorization", token(asm))
                         .param("capability", "HOUSEKEEPING_CREW").param("engagementType", "LONG_TERM"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data[0].supplierId").value(supplier.toString()));
+        String roster = "/suppliers/{id}/workforce";
+        var member = staffingHttp(post(roster, supplier), ops, java.util.Map.of(
+                "memberCode", "QA-01", "fullName", "QA member", "positionCode", "HOUSEKEEPER",
+                "status", "PENDING", "expectedRevision", 0));
+        assertEquals("PENDING", member.path("status").asText());
+        String memberId = member.path("memberId").asText();
+        mvc.perform(get(roster, supplier).header("Authorization", token(asm)))
+                .andExpect(status().isForbidden());
+        String edit = """
+                {"memberCode":"QA-01","fullName":"QA member","positionCode":"HOUSEKEEPER",
+                 "status":"ACTIVE","expectedRevision":1}
+                """;
+        mvc.perform(put(roster + "/{memberId}", supplier, memberId).header("Authorization", token(ops))
+                        .contentType("application/json").content(edit))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.revision").value(2));
+        mvc.perform(put(roster + "/{memberId}", supplier, memberId).header("Authorization", token(ops))
+                        .contentType("application/json").content(edit))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("STALE_REVISION"));
+        mvc.perform(get(roster, supplier).param("status", "ACTIVE").header("Authorization", token(ops)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data[0].memberId").value(memberId));
         String contracts = "/suppliers/{id}/contracts";
         var draft = staffingHttp(post(contracts, supplier), ops, java.util.Map.of(
                 "code", "QA-V3", "engagementType", "LONG_TERM",
