@@ -27,7 +27,7 @@ class CruiseServiceLocationServiceTest {
     private final JdbcTemplate jdbc = mock(JdbcTemplate.class);
     private final CruiseWorkHandoffService handoffs = mock(CruiseWorkHandoffService.class);
     private final CruiseServiceLocationService subject = new CruiseServiceLocationService(
-            cruises, deckServices, jdbc, handoffs);
+            cruises, deckServices, jdbc, handoffs, new com.fasterxml.jackson.databind.ObjectMapper());
     private final UUID cruiseId = UUID.randomUUID();
 
     private CasmsPrincipal asm() {
@@ -126,7 +126,7 @@ class CruiseServiceLocationServiceTest {
         cruise.setShip(ship);
         cruise.setStatus(CruiseStatus.DRAFT);
         when(cruises.findByIdForUpdate(cruiseId)).thenReturn(Optional.of(cruise));
-        when(jdbc.queryForObject(contains("role_in_cruise='SHIP_MANAGER'"), eq(Boolean.class), eq(cruiseId), eq(shipManagerId)))
+        when(jdbc.queryForObject(contains("role_in_cruise='SHIP_MANAGER'"), eq(Boolean.class), eq(cruiseId), eq(shipManagerId), eq(shipManagerId)))
                 .thenReturn(true);
         when(jdbc.queryForObject(contains("StaffingServicePlacement"), eq(Boolean.class), eq(cruiseId), eq(serviceId)))
                 .thenReturn(false);
@@ -154,7 +154,7 @@ class CruiseServiceLocationServiceTest {
         cruise.setShip(ship);
         cruise.setStatus(CruiseStatus.DRAFT);
         when(cruises.findByIdForUpdate(cruiseId)).thenReturn(Optional.of(cruise));
-        when(jdbc.queryForObject(contains("role_in_cruise='SHIP_MANAGER'"), eq(Boolean.class), eq(cruiseId), eq(shipManagerId)))
+        when(jdbc.queryForObject(contains("role_in_cruise='SHIP_MANAGER'"), eq(Boolean.class), eq(cruiseId), eq(shipManagerId), eq(shipManagerId)))
                 .thenReturn(true);
         var row = mock(ResultSet.class);
         when(row.getObject(1, UUID.class)).thenReturn(requestId);
@@ -238,7 +238,7 @@ class CruiseServiceLocationServiceTest {
         cruise.setShip(ship);
         cruise.setStatus(CruiseStatus.DRAFT);
         when(cruises.findById(cruiseId)).thenReturn(Optional.of(cruise));
-        when(jdbc.queryForObject(contains("role_in_cruise='SHIP_MANAGER'"), eq(Boolean.class), eq(cruiseId), eq(shipManagerId)))
+        when(jdbc.queryForObject(contains("role_in_cruise='SHIP_MANAGER'"), eq(Boolean.class), eq(cruiseId), eq(shipManagerId), eq(shipManagerId)))
                 .thenReturn(true);
 
         var view = subject.view(cruiseId, actor);

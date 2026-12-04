@@ -181,6 +181,71 @@ class ItineraryProgramsPostgresIntegrationTest {
         input.put("price",100000);input.put("currencyCode","VND");return input;
     }
 
+    private UUID locationService(String name) {
+        UUID id=UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO "Service" (service_id,service_code,service_name,service_type,status,requires_schedule,created_at,updated_at)
+                VALUES (?,?,?,'FOOD','ACTIVE',false,now(),now())
+                """,id,"LOC-"+id,name);
+        return id;
+    }
+
+    private String locationActor() {
+        var asm=actor(Role.ACTIVITY_SERVICE_MANAGER);var crm=actor(Role.CRUISE_MANAGER);
+        jdbc.update("UPDATE \"Cruise\" SET preparation_coordinator_id=? WHERE cruise_id=?",crm.getUserId(),cruiseId);
+        jdbc.update("INSERT INTO \"CruiseWorkHandoff\" (cruise_id,work_group,requested_by,assignee_id,request_text,status,revision,updated_at) VALUES (?,'ASM',?,?,'Location test','IN_PROGRESS',2,now())",cruiseId,crm.getUserId(),asm.getUserId());
+        return token(asm);
+    }
+
+    @Test void locationBatchReplayIsAtomicAndRejectsPayloadReuse() throws Exception {
+        String auth=locationActor(),key="location-"+UUID.randomUUID();UUID service=locationService("Location service A");
+        var input=new LinkedHashMap<String,Object>();input.put("expectedCruiseRevision",revision());input.put("idempotencyKey",key);
+        input.put("items",List.of(new CruiseServiceLocationService.BatchItem(service,null,"Near reception")));
+        TestTransaction.flagForCommit();TestTransaction.end();
+        var mapper=new com.fasterxml.jackson.databind.ObjectMapper();String body=mapper.writeValueAsString(input);
+        String route="/cruise/{id}/service-locations/batch";
+        var first=mvc.perform(post(route,cruiseId).header("Authorization",auth).contentType("application/json").content(body))
+                .andExpect(status().isOk()).andReturn();
+        long rowRevision=jdbc.queryForObject("SELECT revision FROM \"CruiseServiceLocationRequest\" WHERE cruise_id=? AND service_id=?",Long.class,cruiseId,service);
+        jdbc.update("UPDATE \"Cruise\" SET revision=revision+1 WHERE cruise_id=?",cruiseId);
+        var replay=mvc.perform(post(route,cruiseId).header("Authorization",auth).contentType("application/json").content(body))
+                .andExpect(status().isOk()).andReturn();
+        assertEquals(mapper.readTree(first.getResponse().getContentAsString()).get("data"),mapper.readTree(replay.getResponse().getContentAsString()).get("data"));
+        assertEquals(rowRevision,jdbc.queryForObject("SELECT revision FROM \"CruiseServiceLocationRequest\" WHERE cruise_id=? AND service_id=?",Long.class,cruiseId,service));
+        input.put("items",List.of(new CruiseServiceLocationService.BatchItem(service,null,"Different requirement")));
+        mvc.perform(post(route,cruiseId).header("Authorization",auth).contentType("application/json").content(mapper.writeValueAsString(input)))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("IDEMPOTENCY_CONFLICT"));
+        assertEquals("Near reception",jdbc.queryForObject("SELECT note FROM \"CruiseServiceLocationRequest\" WHERE cruise_id=? AND service_id=?",String.class,cruiseId,service));
+        assertEquals(1,jdbc.queryForObject("SELECT count(*) FROM \"IdempotencyRecord\" WHERE operation='SERVICE_LOCATION_BATCH' AND idempotency_key=?",Integer.class,key));
+    }
+
+    @Test void locationBatchValidationRollsBackReservationAndAllowsCorrectedRetry() throws Exception {
+        String auth=locationActor(),key="location-"+UUID.randomUUID();UUID a=locationService("Service A"),b=locationService("Service B");
+        jdbc.update("UPDATE \"Service\" SET status='INACTIVE' WHERE service_id=?",b);
+        var input=Map.of("expectedCruiseRevision",revision(),"idempotencyKey",key,"items",List.of(new CruiseServiceLocationService.BatchItem(a,null,"Near reception"),new CruiseServiceLocationService.BatchItem(b,null,"Near restaurant")));
+        TestTransaction.flagForCommit();TestTransaction.end();
+        String body=new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(input);
+        mvc.perform(post("/cruise/{id}/service-locations/batch",cruiseId).header("Authorization",auth).contentType("application/json").content(body))
+                .andExpect(status().isUnprocessableEntity()).andExpect(jsonPath("$.details.rowErrors[0].code").value("SERVICE_INACTIVE_OR_INVALID"));
+        assertEquals(0,jdbc.queryForObject("SELECT count(*) FROM \"CruiseServiceLocationRequest\" WHERE cruise_id=?",Integer.class,cruiseId));
+        assertEquals(0,jdbc.queryForObject("SELECT count(*) FROM \"IdempotencyRecord\" WHERE operation='SERVICE_LOCATION_BATCH' AND idempotency_key=?",Integer.class,key));
+        jdbc.update("UPDATE \"Service\" SET status='ACTIVE' WHERE service_id=?",b);
+        mvc.perform(post("/cruise/{id}/service-locations/batch",cruiseId).header("Authorization",auth).contentType("application/json").content(body)).andExpect(status().isOk());
+        assertEquals(2,jdbc.queryForObject("SELECT count(*) FROM \"CruiseServiceLocationRequest\" WHERE cruise_id=?",Integer.class,cruiseId));
+    }
+
+    @Test void locationBatchConcurrentReplayCreatesOneReceiptAndOneProposal() throws Exception {
+        String auth=locationActor(),key="location-"+UUID.randomUUID();UUID service=locationService("Concurrent service");
+        String body=new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(Map.of("expectedCruiseRevision",revision(),"idempotencyKey",key,"items",List.of(new CruiseServiceLocationService.BatchItem(service,null,"Near reception"))));
+        TestTransaction.flagForCommit();TestTransaction.end();
+        var pool=Executors.newFixedThreadPool(2);var ready=new CountDownLatch(2);var go=new CountDownLatch(1);
+        java.util.concurrent.Callable<Integer> send=()->{ready.countDown();assertTrue(go.await(10,TimeUnit.SECONDS));return mvc.perform(post("/cruise/{id}/service-locations/batch",cruiseId).header("Authorization",auth).contentType("application/json").content(body)).andReturn().getResponse().getStatus();};
+        try {var first=pool.submit(send);var second=pool.submit(send);assertTrue(ready.await(10,TimeUnit.SECONDS));go.countDown();assertEquals(200,first.get(20,TimeUnit.SECONDS));assertEquals(200,second.get(20,TimeUnit.SECONDS));}
+        finally{pool.shutdownNow();}
+        assertEquals(1,jdbc.queryForObject("SELECT count(*) FROM \"CruiseServiceLocationRequest\" WHERE cruise_id=?",Integer.class,cruiseId));
+        assertEquals(1,jdbc.queryForObject("SELECT count(*) FROM \"IdempotencyRecord\" WHERE operation='SERVICE_LOCATION_BATCH' AND idempotency_key=?",Integer.class,key));
+    }
+
     @Test
     @EnabledIfEnvironmentVariable(named="CASMS_TEST_POSTGRES_CONTAINER", matches="casms-asm02-.+")
     void asm03PrepareIsolatedBrowserFixture() throws Exception {
@@ -207,6 +272,8 @@ class ItineraryProgramsPostgresIntegrationTest {
         fixture.put("stop_id",stopId.toString());fixture.put("other_stop_id",otherStop.toString());fixture.put("destination_id",destinationId.toString());
         fixture.put("other_destination_id",otherDestination.toString());fixture.put("supplier_id",asm03Input().get("supplierId").toString());
         fixture.put("departure_datetime",departure.toString());fixture.put("arrival_datetime",arrival.toString());fixture.put("port_departure_datetime",portDeparture.toString());
+        fixture.put("location_service_a",locationService("Dịch vụ bố trí A").toString());
+        fixture.put("location_service_b",locationService("Dịch vụ bố trí B").toString());
         var session=Map.of("fixture",fixture,"password",password,"container",System.getenv("CASMS_TEST_POSTGRES_CONTAINER"));
         java.nio.file.Files.writeString(java.nio.file.Path.of("target/asm03-live-session.json"),new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(session));
         TestTransaction.flagForCommit();TestTransaction.end(); // Synthetic data, guarded disposable PostgreSQL URL only.
