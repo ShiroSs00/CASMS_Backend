@@ -231,9 +231,11 @@ public class CruisePlanOperationsAccess implements WebMvcConfigurer, HandlerInte
                 || Set.of("approve","reject","request-revision","ready","open-sale","stop-sale","resume-sale",
                         "confirm","return","disembarkation").contains(uri.substring(uri.lastIndexOf('/') + 1)));
         if (operationsOnly || ops && (reviewAction || saleHistory)) {
-            if (Boolean.TRUE.equals(jdbc.queryForObject(
-                    "SELECT EXISTS(" + RECEIVED_PLANS + " AND cruise_id=?)", Boolean.class, cruiseId))) return true;
-            throw new AccessDeniedException("Chuyến khởi hành chưa được gửi xét duyệt");
+            if (auth.getPrincipal() instanceof CasmsPrincipal actor
+                    && com.casms.staffing.AssignedCruiseManagers.mayReadReceivedDossier(jdbc, cruiseId, actor.getUserId())) {
+                return true;
+            }
+            throw new AccessDeniedException("Chuyến khởi hành chưa được gửi xét duyệt hoặc ngoài phân công.");
         }
         if (auth.getPrincipal() instanceof CasmsPrincipal actor) {
             String operation = uri.substring(uri.lastIndexOf('/') + 1);

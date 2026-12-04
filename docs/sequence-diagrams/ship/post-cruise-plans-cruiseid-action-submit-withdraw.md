@@ -88,3 +88,7 @@ CRM nộp yêu cầu mới sau SHIP_REVIEWED. Kiểm fingerprint và revision hi
 [Luồng đầy đủ](../SHIP-STAFFING-HANDOFF.md).
 
 Thông báo theo vai trò toàn hệ thống chỉ áp dụng cho luồng cũ. Với yêu cầu mới, staffing gửi thông báo theo chuyến. Khi từ chối, hồ sơ gửi thông báo tới người đã nộp.
+
+## Phiên bản giá READY
+
+CRM nộp với giá READY đủ điều kiện. Thu hồi hồ sơ giữ giá READY để tiếp tục chỉnh sửa.

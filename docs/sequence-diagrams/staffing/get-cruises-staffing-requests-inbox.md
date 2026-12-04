@@ -36,3 +36,7 @@ Phần thay đổi đã rà soát về quyền theo tàu, thông báo và bướ
 HR nhận SENT_TO_HR. Từ PENDING_SHIP_REVIEW, Ship được chỉ định có thể nhận việc theo trạng thái.
 
 [Luồng đầy đủ](../SHIP-STAFFING-HANDOFF.md#yêu-cầu-v2-mới-theo-thứ-tự-hr-trước-ship).
+
+## Phạm vi đọc hồ sơ
+
+Snapshot theo quyền. CRM nhận tổng quan. OPS mới chỉ nhận hồ sơ đến lượt xét duyệt được phân công.

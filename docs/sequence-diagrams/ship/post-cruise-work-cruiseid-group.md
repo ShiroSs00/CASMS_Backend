@@ -17,3 +17,5 @@ Scope Quản lý tàu của phần thay đổi này lấy từ quan hệ tàu v�
 Việc nhóm ASM của yêu cầu mới được bàn giao tiếp cho HR khi hoàn tất.
 
 [Luồng đầy đủ](../SHIP-STAFFING-HANDOFF.md).
+
+CRM nhận trạng thái và revision của việc nhóm Ship. Dữ liệu yêu cầu, phản hồi và người nhận việc Ship được lược bỏ khỏi panel.

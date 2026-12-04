@@ -192,12 +192,6 @@ public class CruisePlanPackageSelectionService {
             packages.approveForPlan(cruiseId, choice.offerId(), choice.priceRevisionId(), actor);
     }
 
-    @Transactional
-    public void recall(UUID cruiseId, UUID actor, String reason) {
-        for (var choice : selections(cruiseId))
-            packages.recallPriceForPlan(cruiseId, choice.offerId(), choice.priceRevisionId(), actor, reason);
-    }
-
     private long revision(UUID cruiseId) {
         return jdbc.query("""
                 SELECT revision FROM "CruisePlanPackageSelection" WHERE cruise_id=?

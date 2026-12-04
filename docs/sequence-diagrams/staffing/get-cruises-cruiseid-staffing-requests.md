@@ -24,3 +24,7 @@ sequenceDiagram
 [Xem đầy đủ các bước bàn giao](../SHIP-STAFFING-HANDOFF.md).
 
 Phần thay đổi đã rà soát về quyền theo tàu, thông báo và bước HR được mô tả trong [luồng staffing](../SHIP-STAFFING-HANDOFF.md#phạm-vi-quản-lý-tàu-và-chuyển-giao-v2).
+
+## Phạm vi đọc hồ sơ
+
+CRM được giao chuyến nhận tiến độ và tổng số theo dịch vụ từ Snapshot đã rút gọn. Response có departmentProgress để nhóm trạng thái và việc còn thiếu.

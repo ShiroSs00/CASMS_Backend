@@ -198,10 +198,16 @@ class FlywayMigrationPostgresIntegrationTest {
 
         flyway.migrate();
 
-        assertEquals("16", flyway.info().current().getVersion().getVersion());
+        assertEquals("31", flyway.info().current().getVersion().getVersion());
         assertTrue(flyway.validateWithResult().validationSuccessful);
         try (Connection c = connect(db)) {
             assertEquals(1L, count(c, "SELECT count(*) FROM flyway_schema_history WHERE version='16' AND success"));
+            assertEquals(1L, count(c, """
+                    SELECT count(*) FROM pg_constraint
+                    WHERE conrelid='public."DepartureFarePackagePrice"'::regclass
+                      AND conname='DepartureFarePackagePrice_status_check'
+                      AND pg_get_constraintdef(oid) LIKE '%READY%'
+                    """));
             assertEquals(0L, count(c, "SELECT count(*) FROM \"Service\" WHERE currency_code='USD'"));
         }
     }

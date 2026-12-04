@@ -86,3 +86,7 @@ Yêu cầu mới giới hạn quyết định cho OPS được HR phân công. O
 [Luồng đầy đủ](../SHIP-STAFFING-HANDOFF.md).
 
 Thông báo theo vai trò toàn hệ thống chỉ áp dụng cho luồng cũ. Với yêu cầu mới, staffing gửi thông báo theo chuyến. Khi từ chối, hồ sơ gửi thông báo tới người đã nộp.
+
+## Phiên bản giá READY
+
+Trong giao dịch phê duyệt hồ sơ, OPS chuyển đúng phiên bản READY đã chọn sang APPROVED. Lỗi maker-checker, revision hoặc dữ liệu hoàn tác giao dịch. Mở bán vẫn là thao tác riêng.

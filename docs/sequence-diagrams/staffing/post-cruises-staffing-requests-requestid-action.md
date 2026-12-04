@@ -44,3 +44,7 @@ Phần thay đổi đã rà soát về quyền theo tàu, thông báo và bướ
 HR_SUBMITTED kiểm roster đã chọn, nhu cầu dịch vụ và revision rồi gửi Ship đã được chỉ định. SHIP_CHECKED kiểm placement/POS và chuyển CRM. Các nhánh trong sơ đồ cũ áp dụng khi hrBeforeShip=false.
 
 [Luồng đầy đủ](../SHIP-STAFFING-HANDOFF.md#yêu-cầu-v2-mới-theo-thứ-tự-hr-trước-ship).
+
+## Phạm vi đọc hồ sơ
+
+Kết quả thao tác CRM trả Snapshot tổng quan, kể cả trả hồ sơ về Ship hoặc HR.

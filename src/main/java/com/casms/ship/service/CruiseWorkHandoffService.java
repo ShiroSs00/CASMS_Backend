@@ -461,8 +461,10 @@ public class CruiseWorkHandoffService {
             boolean allowed = responder && !actor.getUserId().equals(rs.getObject(12, UUID.class));
             var depTs = rs.getTimestamp(16);
             var retTs = rs.getTimestamp(17);
+            boolean shipSummary = group == Group.SHIP && !responder && actor.hasRole(Role.CRUISE_MANAGER);
             return new Task(rs.getObject(1, UUID.class), rs.getString(2), rs.getString(3), group, status,
-                    rs.getString(6), rs.getString(7), rs.getString(8), rs.getString(9), rs.getLong(10),
+                    shipSummary ? null : rs.getString(6), shipSummary ? null : rs.getString(7),
+                    shipSummary ? null : rs.getString(8), rs.getString(9), rs.getLong(10),
                     allowed && group == Group.ASM && "PENDING".equals(status),
                     allowed && (group == Group.SHIP && "PENDING".equals(status)
                         || group == Group.ASM && actor.getUserId().equals(assignee) && "IN_PROGRESS".equals(status)),

@@ -42,3 +42,7 @@ Phần thay đổi đã rà soát về quyền theo tàu, thông báo và bướ
 Yêu cầu mới đọc nhu cầu dịch vụ từ chương trình trước khi có placement. Ship xử lý theo phân công chuyến.
 
 [Luồng đầy đủ](../SHIP-STAFFING-HANDOFF.md#yêu-cầu-v2-mới-theo-thứ-tự-hr-trước-ship).
+
+## Phạm vi đọc hồ sơ
+
+CRM nhận 403. Giữ dữ liệu vị trí, ca, nhân sự và POS cho đúng người xử lý. OPS được phân công đọc khi hồ sơ tới bước xét duyệt.

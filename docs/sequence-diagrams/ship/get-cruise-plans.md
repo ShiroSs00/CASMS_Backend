@@ -61,3 +61,7 @@ sequenceDiagram
 ## Department submission
 
 The CRM workspace offers dossier submission for pending CRM-owned sections. SHIP and OPS submit their assigned sections separately. See [preparation review](../CRUISE-PREPARATION-REVIEW-FLOWS.md).
+
+## Phạm vi xét duyệt
+
+Hồ sơ HR trước Ship giới hạn xét duyệt trong phạm vi OPS được phân công. Snapshot gửi CRM loại trường vị trí và định danh phân công khi trả về. Snapshot lưu và fingerprint giữ cấu trúc hiện hành.

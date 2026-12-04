@@ -467,13 +467,45 @@ class ItineraryProgramsPostgresIntegrationTest {
         assertEquals(serviceAreaId, checked.serviceNeeds().getFirst().areaId());
         assertEquals(List.of(worker.getUserId()), checked.serviceNeeds().getFirst().assignedUserIds());
         assertEquals("SHIP_REVIEWED", checked.status());
+        mvc.perform(get(workflow + "/review-details", request.id()).header("Authorization", token(ops)))
+                .andExpect(status().isForbidden());
+        mvc.perform(get("/cruises/{id}/staffing-requests", cruiseId)
+                        .header("Authorization", token(actor(Role.CRUISE_MANAGER))))
+                .andExpect(status().isForbidden());
+        var overview = mvc.perform(get("/cruises/{id}/staffing-requests", cruiseId)
+                        .header("Authorization", token(crm)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.request.status").value("SHIP_REVIEWED"))
+                .andExpect(jsonPath("$.data.departmentProgress").isArray())
+                .andReturn().getResponse().getContentAsString();
+        var summary = mvc.perform(get(workflow, request.id()).header("Authorization", token(crm)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.activeAreaIds").isEmpty())
+                .andExpect(jsonPath("$.data.needs").isEmpty())
+                .andExpect(jsonPath("$.data.serviceNeeds").isEmpty())
+                .andReturn().getResponse().getContentAsString();
+        for (UUID protectedId : List.of(worker.getUserId(), serviceAreaId, terminal)) {
+            assertFalse(overview.contains(protectedId.toString()));
+            assertFalse(summary.contains(protectedId.toString()));
+        }
+        for (String route : List.of(workflow + "/review-details", workflow + "/resource-health")) {
+            mvc.perform(get(route, request.id()).header("Authorization", token(crm)))
+                    .andExpect(status().isForbidden());
+        }
+        for (String route : List.of("/cruise/{id}/service-locations", "/cruise/{id}/staff",
+                "/cruise/{id}/staff/work-plan")) {
+            mvc.perform(get(route, cruiseId).header("Authorization", token(crm)))
+                    .andExpect(status().isForbidden());
+        }
         var returnedToShip = staffingHttpAction(checked, "CRM_RETURN_SHIP", "QA check service placement", crm);
         assertEquals("PENDING_SHIP_REVIEW", returnedToShip.status());
         var checkedAgain = staffingHttpAction(returnedToShip, "SHIP_CHECKED", null, selected);
         assertEquals("SHIP_REVIEWED", checkedAgain.status());
         var crmReturned = staffingHttpAction(checkedAgain, "CRM_RETURN_HR", "QA confirm staffing", crm);
         assertEquals("SENT_TO_HR", crmReturned.status());
-        assertEquals(List.of(worker.getUserId()), crmReturned.serviceNeeds().getFirst().assignedUserIds());
+        assertTrue(crmReturned.serviceNeeds().isEmpty());
+        assertEquals(List.of(worker.getUserId()),
+                staffing.detail(request.id(), hr).serviceNeeds().getFirst().assignedUserIds());
         var hrResubmitted = staffingHttpAction(crmReturned, "HR_SUBMITTED", null, hr);
         assertEquals("SHIP_REVIEWED", staffingHttpAction(hrResubmitted, "SHIP_CHECKED", null, selected).status());
 
@@ -493,6 +525,38 @@ class ItineraryProgramsPostgresIntegrationTest {
         assertEquals("SHIP_REVIEWED", staffing.detail(request.id(), crm).status());
         staffing.confirmForPlanSubmission(cruiseId, crm.getUserId(), true);
         assertEquals("PLANNER_CONFIRMED", staffing.detail(request.id(), crm).status());
+        // Model the received dossier only for read-scope assertions. The submit endpoint above
+        // separately checks that an incomplete commercial fixture cannot be submitted.
+        jdbc.update("""
+                INSERT INTO "CruisePlanReview" (cruise_id,status,submitted_at,submitted_by,snapshot)
+                VALUES (?, 'SUBMITTED', now(), ?, jsonb_build_object('activity', jsonb_build_object('area_object_id', ?::text)))
+                """, cruiseId, crm.getUserId(), serviceAreaId.toString());
+        mvc.perform(get("/cruise-plans/{id}", cruiseId).header("Authorization", token(crm)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.submittedSnapshot.activity.area_object_id").doesNotExist());
+        mvc.perform(get("/cruise-plans/{id}", cruiseId).header("Authorization", token(otherOps)))
+                .andExpect(status().isForbidden());
+        var opsReview = mvc.perform(get(workflow + "/review-details", request.id())
+                        .header("Authorization", token(ops)))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        for (UUID visibleId : List.of(worker.getUserId(), serviceAreaId, terminal)) {
+            assertTrue(opsReview.contains(visibleId.toString()));
+        }
+        mvc.perform(get(workflow + "/review-details", request.id()).header("Authorization", token(otherOps)))
+                .andExpect(status().isForbidden());
+        for (String route : List.of("/cruise/{id}/service-locations", "/cruise/{id}/staff",
+                "/cruise/{id}/staff/work-plan")) {
+            mvc.perform(get(route, cruiseId).header("Authorization", token(ops))).andExpect(status().isOk());
+            mvc.perform(get(route, cruiseId).header("Authorization", token(otherOps))).andExpect(status().isForbidden());
+        }
+        mvc.perform(post("/cruise/{id}/staff", cruiseId).header("Authorization", token(ops))
+                        .contentType("application/json").content(staffingJson.writeValueAsString(
+                                java.util.Map.of("userId", worker.getUserId(), "roleInCruise", "ONBOARD_STAFF"))))
+                .andExpect(status().isForbidden());
+        mvc.perform(put(workflow + "/area-pos/{area}", request.id(), serviceAreaId)
+                        .header("Authorization", token(ops)).contentType("application/json")
+                        .content(staffingJson.writeValueAsString(new AreaPosInput(terminal, hrResubmitted.revision()))))
+                .andExpect(status().isForbidden());
         assertCode("STAFFING_OPS_SCOPE_FORBIDDEN",
                 () -> staffing.approveForPlanReview(cruiseId, otherOps.getUserId(), null));
         staffing.approveForPlanReview(cruiseId, ops.getUserId(), null);

@@ -979,7 +979,7 @@ SELECT EXISTS(SELECT 1 FROM "CruisePricingPolicy" p JOIN "Cruise" c USING(cruise
                 (UUID) r.get("reviewed_by"),
                 time(r.get("reviewed_at")),
                 (String) r.get("reason"),
-                json(r.get("snapshot")),
+                visibleSubmittedSnapshot(r.get("snapshot")),
                 fingerprint,
                 readyStatus,
                 (UUID) r.get("ready_by"),
@@ -1036,6 +1036,44 @@ SELECT EXISTS(SELECT 1 FROM "CruisePricingPolicy" p JOIN "Cruise" c USING(cruise
                                 rs.getString("reason"),
                                 time(rs.getObject("occurred_at"))),
                 cruiseId);
+    }
+
+    private JsonNode visibleSubmittedSnapshot(Object raw) {
+        JsonNode result = json(raw);
+        var auth = SecurityContextHolder.getContext().getAuthentication();
+        if (auth != null && auth.getPrincipal() instanceof CasmsPrincipal principal
+                && principal.hasRole(Role.CRUISE_MANAGER) && !principal.hasRole(Role.OPERATIONS_MANAGER)
+                && result != null) {
+            result = result.deepCopy();
+            removePlacementFields(result);
+        }
+        return result;
+    }
+
+    private void removePlacementFields(JsonNode node) {
+        if (node instanceof com.fasterxml.jackson.databind.node.ObjectNode object) {
+            object.remove(List.of("area_object_id", "deck_id", "cabin_id", "area_id", "terminal_id",
+                    "staff_ids", "assigned_user_ids", "areaId", "areaObjectId", "deckId", "cabinId",
+                    "terminalId", "staffIds", "assignedUserIds"));
+        }
+        node.forEach(this::removePlacementFields);
+    }
+
+    public View readForReview(UUID id, CasmsPrincipal actor) {
+        if (actor.hasRole(Role.OPERATIONS_MANAGER)
+                && !com.casms.staffing.AssignedCruiseManagers.mayReadReceivedDossier(jdbc, id, actor.getUserId())
+                && usesAssignedPlanRecipients(id)) {
+            throw new org.springframework.security.access.AccessDeniedException("Cruise dossier is outside assigned review scope");
+        }
+        return get(id);
+    }
+
+    public List<View> reviewQueue(boolean includeReviewed, CasmsPrincipal actor) {
+        return (includeReviewed ? operationsWorkspace() : queue()).stream()
+                .filter(view -> !usesAssignedPlanRecipients(view.cruiseId())
+                        || com.casms.staffing.AssignedCruiseManagers.mayReadReceivedDossier(
+                                jdbc, view.cruiseId(), actor.getUserId()))
+                .toList();
     }
 
     public List<View> queue() {
@@ -1221,7 +1259,6 @@ SELECT EXISTS(SELECT 1 FROM "CruisePricingPolicy" p JOIN "Cruise" c USING(cruise
                 if (!"SUBMITTED".equals(before)) throw conflict();
                 if (unified) {
                     saleTermsServices.getObject().recallForPlan(id, actor, request.reason());
-                    packageSelections.getObject().recall(id, actor, request.reason());
                 }
                 else pricingServices.getObject().recallForPlan(id, actor, false);
                 after = "WITHDRAWN";
@@ -1285,9 +1322,6 @@ SELECT EXISTS(SELECT 1 FROM "CruisePricingPolicy" p JOIN "Cruise" c USING(cruise
                     boolean isReject = "REJECT".equals(action);
                     if (isReject || Boolean.TRUE.equals(request.recallSaleTerms())) {
                         saleTermsServices.getObject().recallForPlan(id, actor, request.reason());
-                    }
-                    if (isReject || Boolean.TRUE.equals(request.recallPackages())) {
-                        packageSelections.getObject().recall(id, actor, request.reason());
                     }
                 } else {
                     pricingServices.getObject().recallForPlan(id, actor, true);

@@ -1,5 +1,9 @@
 package com.casms.ship.service;
 
+import org.springframework.security.access.AccessDeniedException;
+import com.casms.identity.enums.Role;
+import com.casms.security.principal.CasmsPrincipal;
+import com.casms.staffing.AssignedCruiseManagers;
 import com.casms.common.exception.BusinessException;
 import com.casms.common.exception.ResourceNotFoundException;
 import com.casms.servicepackage.service.ShipServiceAvailability;
@@ -58,6 +62,19 @@ public class CruiseStaffWorkService {
     }
 
     public record WorkPlan(List<WorkWindow> windows, List<ServiceDuty> serviceAssignments) {}
+
+    @Transactional(readOnly = true)
+    public WorkPlan workPlan(UUID cruiseId, CasmsPrincipal actor) {
+        if (!actor.hasRole(Role.ADMIN) && !actor.hasRole(Role.HR_MANAGER)) {
+            if (actor.hasRole(Role.OPERATIONS_MANAGER)) {
+                if (!AssignedCruiseManagers.mayReadReceivedDossier(jdbc, cruiseId, actor.getUserId()))
+                    throw new AccessDeniedException("Cruise dossier is outside assigned review scope");
+            } else if (actor.hasRole(Role.CRUISE_MANAGER)) {
+                throw new AccessDeniedException("Cruise coordination has summary access only");
+            }
+        }
+        return workPlan(cruiseId);
+    }
 
     @Transactional(readOnly = true)
     public WorkPlan workPlan(UUID cruiseId) {

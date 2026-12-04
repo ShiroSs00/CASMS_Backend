@@ -30,3 +30,7 @@ sequenceDiagram
 ```
 
 Phần thay đổi đã rà soát về quyền theo tàu, thông báo và bước HR được mô tả trong [luồng staffing](../SHIP-STAFFING-HANDOFF.md#phạm-vi-quản-lý-tàu-và-chuyển-giao-v2).
+
+## Phạm vi đọc hồ sơ
+
+Áp quyền chi tiết như review-details vì dữ liệu có tài nguyên và định danh nhân sự. CRM theo dõi cảnh báo tổng hợp.

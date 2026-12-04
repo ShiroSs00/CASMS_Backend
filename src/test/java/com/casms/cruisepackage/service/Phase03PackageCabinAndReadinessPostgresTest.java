@@ -1,5 +1,7 @@
 package com.casms.cruisepackage.service;
 
+import com.casms.ship.service.CruisePlanPackageSelectionService;
+
 import com.casms.booking.dto.request.BookingCreateRequest;
 import com.casms.booking.dto.request.BookingQuoteRequest;
 import com.casms.booking.dto.request.PassengerBookingItemRequest;
@@ -89,6 +91,7 @@ class Phase03PackageCabinAndReadinessPostgresTest {
     @Autowired CruiseWorkHandoffService handoffs;
     @Autowired CruiseMainflowService mainframeService;
     @Autowired DepartureSaleTermsService saleTermsService;
+    @Autowired CruisePlanPackageSelectionService selections;
     @Autowired BookingService bookingService;
     @Autowired BookingRepository bookingRepository;
     @Autowired BookingContractRepository bookingContractRepository;
@@ -438,9 +441,37 @@ class Phase03PackageCabinAndReadinessPostgresTest {
         assertTrue(offerB.cabinMapping().blockers().isEmpty());
         assertEquals(List.of(f.balconyCabinId()), offerB.cabinMapping().cabinIds());
 
-        // Create, submit, approve prices (maker/checker via approveForPlan) and publish both offers
-        OfferView pricedA = createSubmitApproveAndPublish(f, offerA, new BigDecimal("5000000"));
-        OfferView pricedB = createSubmitApproveAndPublish(f, offerB, new BigDecimal("7000000"));
+        var firstReady = asActor(f.asm(), () -> packageService.createPrice(f.cruiseId(), offerA.offer().getId(),
+                new CreatePrice(offerA.offer().getRevision(), new BigDecimal("4500000"))));
+        var historicPrice = firstReady.prices().getFirst();
+        assertEquals("READY", historicPrice.getStatus());
+        assertEquals(historicPrice.getId(), firstReady.currentPreparationPriceRevisionId());
+        assertNull(firstReady.currentApprovedPriceRevisionId());
+        for (String action : List.of("submit", "approve", "return")) {
+            var retiredReview = assertThrows(BusinessException.class, () -> asActor(
+                    action.equals("submit") ? f.asm() : f.ops(),
+                    () -> packageService.reviewPrice(f.cruiseId(), offerA.offer().getId(), historicPrice.getId(),
+                            action, new ReviewPrice(historicPrice.getRevision(), "QA"))));
+            assertEquals(HttpStatus.GONE, retiredReview.getStatus());
+            assertEquals("FARE_PRICE_REVIEW_REMOVED", retiredReview.getCode());
+        }
+        assertTrue(packageService.validPlanChoice(f.cruiseId(), offerA.offer().getId(), historicPrice.getId()));
+        assertThrows(BusinessException.class, () -> packageService.preparePurchase(
+                f.cruiseId(), offerA.offer().getId(), historicPrice.getId()));
+
+        var initialSelection = asActor(f.crm(), () -> selections.save(f.cruiseId(),
+                new CruisePlanPackageSelectionService.Write(0L, List.of(
+                        new CruisePlanPackageSelectionService.Choice(offerA.offer().getId(), historicPrice.getId()))),
+                f.crm().getUserId()));
+        OfferView pricedA = createReadyAndApproveForPlan(f, firstReady, new BigDecimal("5000000"));
+        var refreshedSelection = selections.read(f.cruiseId());
+        assertEquals(initialSelection.selectionRevision() + 1, refreshedSelection.selectionRevision());
+        assertEquals(pricedA.currentApprovedPriceRevisionId(), refreshedSelection.selections().getFirst().priceRevisionId());
+        OfferView pricedB = createReadyAndApproveForPlan(f, offerB, new BigDecimal("7000000"));
+        assertEquals(2, pricedA.prices().size());
+        assertEquals("READY", pricedA.prices().stream().filter(price -> price.getId().equals(historicPrice.getId()))
+                .findFirst().orElseThrow().getStatus());
+        assertFalse(packageService.validPlanChoice(f.cruiseId(), offerA.offer().getId(), historicPrice.getId()));
 
         // Approve departure sale terms (CRM maker -> OPS checker) and activate unified plan & open sale
         var savedTerms = saleTermsService.save(f.cruiseId(), new DepartureSaleTermsService.Write(
@@ -464,6 +495,7 @@ class Phase03PackageCabinAndReadinessPostgresTest {
                         INSERT INTO "CruisePlanPackageSelectionItem"
                             (cruise_id, offer_id, price_revision_id, template_version_id, offer_revision, commercial_revision)
                         VALUES (?, ?, ?, ?, ?, ?)
+                        ON CONFLICT (cruise_id, offer_id) DO UPDATE SET offer_revision=EXCLUDED.offer_revision
                         """, f.cruiseId(), o.offer().getId(), o.currentApprovedPriceRevisionId(),
                         o.offer().getTemplateVersionId(), o.offer().getRevision(), o.offer().getCommercialRevision());
             }
@@ -609,15 +641,14 @@ class Phase03PackageCabinAndReadinessPostgresTest {
         });
     }
 
-    private OfferView createSubmitApproveAndPublish(BaseFixture f, OfferView offer, BigDecimal amount) {
+    private OfferView createReadyAndApproveForPlan(BaseFixture f, OfferView offer, BigDecimal amount) {
         OfferView withPrice = asActor(f.asm(), () -> packageService.createPrice(
                 f.cruiseId(), offer.offer().getId(), new CreatePrice(offer.offer().getRevision(), amount)));
         var price = withPrice.prices().getFirst();
-        OfferView submitted = asActor(f.asm(), () -> packageService.reviewPrice(
-                f.cruiseId(), offer.offer().getId(), price.getId(), "submit", new ReviewPrice(price.getRevision(), null)));
-        var submittedPrice = submitted.prices().stream().filter(p -> p.getId().equals(price.getId())).findFirst().orElseThrow();
+        assertEquals("READY", price.getStatus());
+        assertTrue(packageService.validPlanChoice(f.cruiseId(), offer.offer().getId(), price.getId()));
         asActor(f.ops(), () -> {
-            packageService.approveForPlan(f.cruiseId(), offer.offer().getId(), submittedPrice.getId(), f.ops().getUserId());
+            packageService.approveForPlan(f.cruiseId(), offer.offer().getId(), price.getId(), f.ops().getUserId());
             return null;
         });
         return asActor(f.asm(), () -> packageService.offers(f.cruiseId()).stream()

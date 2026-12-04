@@ -1,5 +1,6 @@
 package com.casms.ship.service;
 
+import com.casms.staffing.AssignedCruiseManagers;
 import com.casms.staffing.StaffingWorkflowService;
 
 import com.casms.activity.repository.OnboardActivityRepository;
@@ -471,12 +472,17 @@ public class CruisePreparationService {
         requireActor(actorId, false);
         return preparationSectionRepository.findSubmittedReviews(
                 TEMPLATES.stream().map(SectionTemplate::code).toList(), REVIEW_STATES)
-                .stream().map(this::reviewSummary).toList();
+                .stream()
+                .filter(section -> hasPreparationReviewScope(section.getCruise().getCruiseId(), actorId))
+                .map(this::reviewSummary).toList();
     }
 
     @Transactional(readOnly = true)
     public GroupReview submittedGroupReview(UUID cruiseId, String sectionCode, UUID actorId) {
         requireActor(actorId, false);
+        if (!hasPreparationReviewScope(cruiseId, actorId)) {
+            throw new org.springframework.security.access.AccessDeniedException("Cruise dossier is outside assigned review scope");
+        }
         var section = preparationSectionRepository.findByCruiseCruiseIdAndSectionCode(cruiseId, sectionCode)
                 .filter(s -> s.getSubmittedAt() != null && REVIEW_STATES.contains(s.getStatus()))
                 .filter(s -> TEMPLATES.stream().anyMatch(template -> template.code().equals(sectionCode)))
@@ -491,6 +497,12 @@ public class CruisePreparationService {
                 section.getReturnReason(), checks, allowedActions(section,
                         computeCheckItems(section.getCruise(), sectionCode)).stream()
                         .filter(action -> !action.equals("SUBMIT")).toList());
+    }
+
+    private boolean hasPreparationReviewScope(UUID cruiseId, UUID actorId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT %s FROM "Cruise" c WHERE c.cruise_id=?
+                """.formatted(AssignedCruiseManagers.reviewScope("c.cruise_id", "?")), Boolean.class, actorId, cruiseId));
     }
 
     private List<SubmittedCheck> submittedChecks(String snapshot) {

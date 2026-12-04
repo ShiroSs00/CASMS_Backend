@@ -923,6 +923,44 @@ class CruisePackageProgramPostgresIntegrationTest {
     }
 
     // -------------------------------------------------------------------------
+    @Test
+    void priceHttpReturnsReadyAndRetiresStandaloneReview() throws Exception {
+        Fixture f = createFixture();
+        var version = createAndPublishTemplate(f, "PRICE", "Price Pkg", List.of(CabinType.INTERIOR), List.of(
+                benefit(ResourceType.SERVICE, f.walkinService(), Inclusion.INCLUDED, "PASS")));
+        var offer = createOffer(f, version, CabinType.INTERIOR).offer();
+        String route = f.route() + "/" + offer.getId() + "/prices";
+        String input = objectMapper.writeValueAsString(new CreatePrice(offer.getRevision(), new BigDecimal("4500000")));
+
+        for (var forbidden : List.of(f.crm(), f.otherAsm())) {
+            mvc.perform(post(route).header("Authorization", bearer(forbidden))
+                            .contentType(MediaType.APPLICATION_JSON).content(input))
+                    .andExpect(status().isForbidden());
+        }
+        var result = mvc.perform(post(route).header("Authorization", bearer(f.assignedAsm()))
+                        .contentType(MediaType.APPLICATION_JSON).content(input))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.prices[0].status").value("READY"))
+                .andExpect(jsonPath("$.data.prices[0].priceUnit").value("PERSON"))
+                .andExpect(jsonPath("$.data.currentApprovedPriceRevisionId").doesNotExist())
+                .andReturn();
+        var data = objectMapper.readTree(result.getResponse().getContentAsByteArray()).path("data");
+        var price = data.path("prices").get(0);
+        String priceId = price.path("id").asText();
+        assertEquals(priceId, data.path("currentPreparationPriceRevisionId").asText());
+        mvc.perform(get(f.route()).header("Authorization", bearer(f.assignedAsm())))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].currentPreparationPriceRevisionId").value(priceId));
+        mvc.perform(post(route + "/" + priceId + "/submit").header("Authorization", bearer(f.assignedAsm()))
+                        .contentType(MediaType.APPLICATION_JSON).content(objectMapper.writeValueAsString(
+                                new ReviewPrice(price.path("revision").asLong(), null))))
+                .andExpect(status().isGone())
+                .andExpect(jsonPath("$.code").value("FARE_PRICE_REVIEW_REMOVED"));
+        mvc.perform(post(route).header("Authorization", bearer(f.assignedAsm()))
+                        .contentType(MediaType.APPLICATION_JSON).content(input))
+                .andExpect(status().isConflict());
+    }
+
     // 01-AC06 & Section 5.7: createOffer/upgradeOffer missing shore tour -> 422 structured,
     // 1 occurrence auto-binds, 2 occurrences stays manual, manual bind wrong source -> FARE_SHORE_TOUR_MISMATCH,
     // and ASM completion still blocks missing serving window even when program-check is empty.
