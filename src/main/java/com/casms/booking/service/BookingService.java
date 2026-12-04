@@ -1433,44 +1433,9 @@ public class BookingService {
                                         "Cruise is not currently open for sale");
                             }
                         });
-        final String bookingCurrency =
-                booking.getCurrency() != null ? booking.getCurrency().trim() : null;
-        BigDecimal collectedAmount =
-                paymentRepository.findForBooking(bookingId).stream()
-                        .filter(
-                                payment ->
-                                        (payment.getStatus() == PaymentStatus.Confirmed || payment.getStatus() == PaymentStatus.Captured)
-                                                && payment.getConfirmedAt() != null
-                                                && payment.getConfirmedAmount() != null
-                                                && payment.getConfirmedAmount().signum() > 0
-                                                && paymentBelongsToBooking(payment, bookingId)
-                                                && paymentHasSettlementEvidence(payment)
-                                                && payment.getOperationType()
-                                                        == PaymentOperationType.Collect
-                                                && payment.getCurrency() != null
-                                                && (bookingCurrency == null
-                                                        || bookingCurrency.equalsIgnoreCase(
-                                                                payment.getCurrency().trim())))
-                        .map(Payment::getConfirmedAmount)
-                        .reduce(BigDecimal.ZERO, BigDecimal::add);
-        BigDecimal completedRefunds =
-                refundRepository.findForBooking(bookingId).stream()
-                        .filter(
-                                refund ->
-                                        refund.getStatus() == RefundStatus.Completed
-                                                && refund.getCompletedAt() != null
-                                                && refund.getApprovedAmount() != null
-                                                && refund.getApprovedAmount().signum() > 0
-                                                && refund.getCurrency() != null
-                                                && (bookingCurrency == null
-                                                        || bookingCurrency.equalsIgnoreCase(
-                                                                refund.getCurrency().trim()))
-                                                && refund.getProcessorOrReceiptReference() != null
-                                                && !refund.getProcessorOrReceiptReference()
-                                                        .isBlank())
-                        .map(Refund::getApprovedAmount)
-                        .reduce(BigDecimal.ZERO, BigDecimal::add);
-        collectedAmount = collectedAmount.subtract(completedRefunds);
+        BigDecimal collectedAmount = BookingPaymentBalanceHelper.verifiedNetPaid(
+                booking, paymentRepository.findForBooking(bookingId),
+                refundRepository.findForBooking(bookingId));
         if (collectedAmount.compareTo(booking.getRequiredDepositAmount()) < 0) {
             throw new BusinessException(
                     "BOOKING_DEPOSIT_NOT_PAID",
@@ -2468,6 +2433,15 @@ public class BookingService {
         res.setCruiseCode(booking.getCruise().getCruiseCode());
         res.setCruiseName(booking.getCruise().getCruiseName());
         res.setBookingStatus(booking.getBookingStatus());
+        res.setHoldExpiresAt(booking.getHoldExpiresAt());
+        res.setContractStatus(bookingContractRepository.findByBookingBookingId(booking.getBookingId())
+                .map(BookingContract::getStatus).orElse(null));
+        var financial = BookingPaymentBalanceHelper.summarize(booking,
+                paymentRepository.findForBookingReadOnly(booking.getBookingId()),
+                refundRepository.findForBooking(booking.getBookingId()), Instant.now());
+        res.setOutstandingBalance(financial.outstandingBalance());
+        res.setCollectibleOutstanding(financial.collectibleOutstanding());
+        res.setFullyPaid(financial.fullyPaid());
         res.setAgreedFareAmount(booking.getAgreedFareAmount());
         res.setCurrency(booking.getCurrency());
         res.setDepartureDatetime(booking.getCruise().getDepartureDatetime());
@@ -3439,20 +3413,9 @@ public class BookingService {
     }
 
     private BigDecimal verifiedNetPaid(Booking booking) {
-        BigDecimal paid = paymentRepository.findForBookingReadOnly(booking.getBookingId()).stream()
-                .filter(p -> (p.getStatus() == PaymentStatus.Confirmed || p.getStatus() == PaymentStatus.Captured) && p.getConfirmedAt() != null
-                        && p.getConfirmedAmount() != null && p.getConfirmedAmount().signum() > 0
-                        && p.getOperationType() == PaymentOperationType.Collect
-                        && paymentBelongsToBooking(p, booking.getBookingId()) && paymentHasSettlementEvidence(p)
-                        && p.getCurrency() != null && p.getCurrency().trim().equalsIgnoreCase(booking.getCurrency()))
-                .map(Payment::getConfirmedAmount).reduce(BigDecimal.ZERO, BigDecimal::add);
-        BigDecimal refunds = refundRepository.findForBooking(booking.getBookingId()).stream()
-                .filter(r -> r.getStatus() == RefundStatus.Completed && r.getCompletedAt() != null
-                        && r.getApprovedAmount() != null && r.getApprovedAmount().signum() > 0
-                        && r.getCurrency() != null && r.getCurrency().trim().equalsIgnoreCase(booking.getCurrency())
-                        && r.getProcessorOrReceiptReference() != null && !r.getProcessorOrReceiptReference().isBlank())
-                .map(Refund::getApprovedAmount).reduce(BigDecimal.ZERO, BigDecimal::add);
-        return paid.subtract(refunds).max(BigDecimal.ZERO);
+        return BookingPaymentBalanceHelper.verifiedNetPaid(booking,
+                paymentRepository.findForBookingReadOnly(booking.getBookingId()),
+                refundRepository.findForBooking(booking.getBookingId()));
     }
 
     public void requireAssignedCruise(UUID cruiseId, CasmsPrincipal principal) {

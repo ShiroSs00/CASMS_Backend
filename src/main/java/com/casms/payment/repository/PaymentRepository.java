@@ -20,7 +20,7 @@ import java.util.UUID;
 public interface PaymentRepository extends JpaRepository<Payment, UUID> {
     String PAYMENTS_FOR_BOOKING =
             "select p from Payment p left join p.booking b left join p.installment i left join"
-                    + " i.booking ib where b.bookingId = :bookingId or ib.bookingId = :bookingId";
+                    + " i.booking ib where p.onboardAccount is null and (b.bookingId = :bookingId or ib.bookingId = :bookingId)";
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select p from Payment p where p.paymentId = :paymentId")

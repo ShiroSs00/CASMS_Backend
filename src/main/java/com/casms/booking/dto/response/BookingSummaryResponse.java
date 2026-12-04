@@ -33,6 +33,12 @@ public class BookingSummaryResponse {
     @Schema(description = "Trạng thái đặt chỗ", example = "Draft")
     private BookingStatus bookingStatus;
 
+    private Instant holdExpiresAt;
+    private com.casms.booking.enums.BookingContractStatus contractStatus;
+    private BigDecimal outstandingBalance;
+    private BigDecimal collectibleOutstanding;
+    private Boolean fullyPaid;
+
     @Schema(description = "Tổng giá vé", example = "1200.0000")
     private BigDecimal agreedFareAmount;
 
