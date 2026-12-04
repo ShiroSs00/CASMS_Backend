@@ -18,6 +18,10 @@ public class CruisePackageRepository {
     public void insert(Object entity) { em.persist(entity); }
     public void flush() { em.flush(); }
     public void increment(Object entity) { em.lock(entity,LockModeType.OPTIMISTIC_FORCE_INCREMENT); }
+
+    public void incrementLockedOffer(DepartureCruisePackage offer) {
+        em.lock(offer, LockModeType.PESSIMISTIC_FORCE_INCREMENT);
+    }
     public List<CruisePackageTemplate> templates() {
         return em.createQuery("from CruisePackageTemplate order by createdAt desc, id",CruisePackageTemplate.class).getResultList();
     }

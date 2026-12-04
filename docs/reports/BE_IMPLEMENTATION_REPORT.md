@@ -150,3 +150,16 @@ Lượt mở rộng chạy 43 ca trên PostgreSQL QA. Có 42 ca qua và một as
 ## Nghiệm thu HTTP bổ sung
 
 MockMvc và PostgreSQL kiểm cùng một chuyến từ CRM tạo yêu cầu qua ASM, HR, Ship bố trí và CRM nhận lại. Đã kiểm Ship trả HR, CRM trả Ship và CRM trả HR, giữ nhân viên đã phân công. API hồ sơ trả 422 khi thiếu lựa chọn gói và 403 với OPS ngoài phân công. Nhánh OPS trả CRM, gửi lại và duyệt được kiểm ở service trên cùng chuyến. Cần fixture thương mại đủ điều kiện để nghiệm thu nộp, trả và duyệt thành công qua API hồ sơ. Lượt MockMvc và toàn vẹn quyết định qua 4/4; lượt mở rộng cuối qua 1/1, cùng ca phân công được chạy lại. Không có lỗi hoặc ca bỏ qua trong hai lượt đạt.
+
+
+## Phiên bản giá gói vé READY
+
+Luồng cũ lưu giá ở DRAFT rồi chỉ xét SUBMITTED hoặc APPROVED khi CRM chọn giá. Vì vậy một giá hợp lệ vừa lưu vẫn chặn hồ sơ. Ngoài ra, khóa tăng revision lạc quan không cập nhật revision khi offer đã được khóa ghi bi quan. Ca HTTP tái hiện request revision cũ tạo thêm một giá.
+
+CruisePackageService tạo giá READY, chọn phiên bản hợp lệ mới nhất và đồng bộ lựa chọn đã lưu khi hồ sơ còn chỉnh sửa. CruisePackageRepository tăng revision dưới khóa ghi trước khi trả response. CruisePackageContracts trả riêng ID giá chuẩn bị và giá đã duyệt. CruiseMainflowService dùng bước phê duyệt hồ sơ để chuyển giá được chọn sang APPROVED. Trả hoặc thu hồi hồ sơ giữ giá READY. Điều khoản thương mại của luồng hợp nhất vẫn được gửi và phê duyệt tự động cùng hồ sơ nếu đủ điều kiện. Không gắn thêm bước riêng cho ASM, HR, Ship hoặc CRM.
+
+Migration V31/V181 thêm trạng thái READY và chuyển giá DRAFT hoặc SUBMITTED còn hợp lệ trong hồ sơ đang chuẩn bị. Giá SUBMITTED đang được chọn trong hồ sơ đã nộp cũng được chuyển để hồ sơ có thể tiếp tục duyệt. Giá đã duyệt, cấu hình cũ hoặc giá có tham chiếu booking giữ nguyên. Các API xét duyệt giá riêng trả HTTP 410 khi request hợp lệ và đủ quyền. API tạo và đọc giá thay đổi như mô tả trong tài liệu bàn giao FE.
+
+Hồi quy cuối đạt 26/26 với 0 lỗi và 0 bỏ qua. Nhóm HTTP xác nhận READY, GET đọc lại ID, quyền ASM, 410 và 409 khi revision cũ. Nhóm Phase03 xác nhận lưu giá READY trong hồ sơ, thay lựa chọn bằng giá mới, giữ lịch sử, chặn mua bằng READY và giữ giá booking đã chốt. Bộ cài mới V31 và HTTP tập trung đạt 2/2. PostgreSQL QA nâng cấp V180 → V181 thành công, cùng ba ca khóa checksum. Sequence docs bao phủ 867 route.
+
+Lượt kiểm rộng ban đầu còn một ca ngoài phần giá thuộc programUpdateMixedBatchReadbackAndIdempotentRevisionGuard. Fixture yêu cầu ASM tạo suất đặt dịch vụ và nhận 422 theo guard hiện có. Kết quả 26/26 không gồm ca này. Phê duyệt giá và các guard hồ sơ đã được kiểm riêng. Chưa có một ca HTTP dương xuyên toàn bộ vai trò với hồ sơ thương mại đầy đủ trên cùng chuyến.

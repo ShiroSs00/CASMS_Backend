@@ -96,7 +96,14 @@ public final class CruisePackageContracts {
     public record OfferView(DepartureCruisePackage offer, VersionView template, List<DepartureCruisePackageBenefit> bindings, Map<UUID,String> bindingNames, List<DepartureCruisePackagePrice> prices,
             UUID currentApprovedPriceRevisionId, Eligibility eligibility,
             CruisePackageCabinMappingService.Assessment cabinMapping,
-            Eligibility preparationEligibility) {
+            Eligibility preparationEligibility, UUID currentPreparationPriceRevisionId) {
+        public OfferView(DepartureCruisePackage offer, VersionView template, List<DepartureCruisePackageBenefit> bindings,
+                Map<UUID,String> bindingNames, List<DepartureCruisePackagePrice> prices, UUID currentApprovedPriceRevisionId,
+                Eligibility eligibility, CruisePackageCabinMappingService.Assessment cabinMapping,
+                Eligibility preparationEligibility) {
+            this(offer, template, bindings, bindingNames, prices, currentApprovedPriceRevisionId, eligibility, cabinMapping,
+                    preparationEligibility, currentApprovedPriceRevisionId);
+        }
         public OfferView(DepartureCruisePackage offer, VersionView template, List<DepartureCruisePackageBenefit> bindings, Map<UUID,String> bindingNames, List<DepartureCruisePackagePrice> prices,
                 UUID currentApprovedPriceRevisionId, Eligibility eligibility,
                 CruisePackageCabinMappingService.Assessment cabinMapping) {

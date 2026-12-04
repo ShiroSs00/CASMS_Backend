@@ -31,3 +31,7 @@ sequenceDiagram
     Note over Service,Client: Source throws BusinessException; HTTP mapping requires exception-handler review
     end
 ```
+
+## Phiên bản giá READY
+
+Kiểm phiên bản giá READY hiện hành thuộc gói, chuyến, tiền tệ và cấu hình trước khi lưu lựa chọn.

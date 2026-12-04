@@ -233,7 +233,7 @@ public class CruisePackageService {
             if (bClose == null) bClose = defaults.bookingClosesAt();
         }
         return new CruisePackageContext(cruiseId,shipId,status,shipId!=null&&planning&&editable&&asmEditable,
-                planning&&editable&&asmEditable,planning&&!unified&&hasActor(Role.OPERATIONS_MANAGER,"CRUISE_PRICING_APPROVE"),
+                planning&&editable&&asmEditable,false,
                 unified, dep, ret, bOpen, bClose, saleCurrency(cruiseId));
     }
     public List<ResourceOption> resources(ResourceType type,UUID cruiseId) {
@@ -468,18 +468,57 @@ public class CruisePackageService {
 
     @Transactional
     public OfferView createPrice(UUID cruiseId, UUID offerId, CreatePrice input) {
-        UUID actor=maker(); requireAsmProgramAccess(cruiseId); lockPricingCruise(cruiseId); var offer=offer(cruiseId,offerId,true);
-        revision(offer.getRevision(),input.expectedOfferRevision());
-        var price=new DepartureCruisePackagePrice(); price.setId(UUID.randomUUID()); price.setOfferId(offerId);
+        UUID actor = maker();
+        lockPreparationCruise(cruiseId);
+        plans.assertEditable(cruiseId);
+        var offer = offer(cruiseId, offerId, true);
+        revision(offer.getRevision(), input.expectedOfferRevision());
+        if (offer.isSaleEnabled()) {
+            fail("FARE_OFFER_IMMUTABLE", "Không thể đổi giá của gói đang mở bán.");
+        }
+        if (!Objects.equals(offer.getShipId(), currentShip(cruiseId))) {
+            fail("FARE_PRICE_VERSION_STALE", "Gói không còn thuộc cấu hình tàu của chuyến.");
+        }
+        var price = new DepartureCruisePackagePrice();
+        price.setId(UUID.randomUUID());
+        price.setOfferId(offerId);
         price.setTemplateVersionId(offer.getTemplateVersionId());
         price.setOfferCommercialRevision(offer.getCommercialRevision());
-        price.setRevisionNumber(repository.prices(offerId).stream().mapToInt(DepartureCruisePackagePrice::getRevisionNumber).max().orElse(0)+1);
+        price.setRevisionNumber(repository.prices(offerId).stream()
+                .mapToInt(DepartureCruisePackagePrice::getRevisionNumber).max().orElse(0) + 1);
         String currency = saleCurrency(cruiseId);
-        if ("VND".equals(currency) && input.amount().stripTrailingZeros().scale() > 0)
+        if ("VND".equals(currency) && input.amount().stripTrailingZeros().scale() > 0) {
             fail("VND_WHOLE_AMOUNT_REQUIRED", "Nhập giá theo số đồng nguyên.");
-        price.setAmount(input.amount()); price.setCurrencyCode(currency); price.setPriceUnit("PERSON"); price.setStatus("DRAFT");
-        price.setCreatedAt(Instant.now()); price.setCreatedBy(actor); repository.insert(price);
-        repository.increment(offer); repository.flush(); return offerView(offer);
+        }
+        price.setAmount(input.amount());
+        price.setCurrencyCode(currency);
+        price.setPriceUnit("PERSON");
+        price.setStatus("READY");
+        price.setCreatedAt(Instant.now());
+        price.setCreatedBy(actor);
+        repository.insert(price);
+        repository.incrementLockedOffer(offer);
+        repository.flush();
+        refreshSelectedPreparationPrice(offer, price, actor);
+        return offerView(offer);
+    }
+
+    private void refreshSelectedPreparationPrice(DepartureCruisePackage offer, DepartureCruisePackagePrice price,
+            UUID actor) {
+        int changed = jdbc.update("""
+                UPDATE "CruisePlanPackageSelectionItem"
+                SET price_revision_id=?, offer_revision=?
+                WHERE cruise_id=? AND offer_id=? AND template_version_id=? AND commercial_revision=?
+                  AND price_revision_id<>?
+                """, price.getId(), offer.getRevision(), offer.getCruiseId(), offer.getId(), offer.getTemplateVersionId(),
+                offer.getCommercialRevision(), price.getId());
+        if (changed > 0) {
+            jdbc.update("""
+                    UPDATE "CruisePlanPackageSelection"
+                    SET revision=revision+1, changed_by=?, changed_at=now()
+                    WHERE cruise_id=?
+                    """, actor, offer.getCruiseId());
+        }
     }
 
     public OfferView bindBenefit(UUID cruiseId, UUID offerId, BindBenefit input) {
@@ -538,37 +577,9 @@ public class CruisePackageService {
         };
     }
 
-    @Transactional
     public OfferView reviewPrice(UUID cruiseId, UUID offerId, UUID priceId, String action, ReviewPrice input) {
-        UUID actor="submit".equals(action)?maker():checker();
-        if ("submit".equals(action)) requireAsmProgramAccess(cruiseId);
-        lockPricingCruise(cruiseId);
-        if (!"submit".equals(action) && plans.usesUnifiedPackages(cruiseId))
-            fail("FARE_PRICE_REVIEW_IN_PLAN", "Xét duyệt phiên bản giá cùng hồ sơ chuyến khởi hành.");
-        if ("submit".equals(action) && plans.usesUnifiedPackages(cruiseId)) plans.assertEditable(cruiseId);
-        var offer=offer(cruiseId,offerId,true);
-        var price=require(DepartureCruisePackagePrice.class,priceId,true);
-        if(!price.getOfferId().equals(offerId)) fail("FARE_PRICE_OFFER_MISMATCH","Revision giá không thuộc gói vé của chuyến.");
-        revision(price.getRevision(),input.expectedRevision());
-        if(!price.getTemplateVersionId().equals(offer.getTemplateVersionId())||price.getOfferCommercialRevision()!=offer.getCommercialRevision())
-            fail("FARE_PRICE_VERSION_STALE","Nội dung thương mại đã đổi; cần tạo revision giá mới.");
-        if("submit".equals(action)) {
-            if(!"DRAFT".equals(price.getStatus())) fail("FARE_PRICE_STATE_INVALID","Chỉ gửi duyệt revision giá nháp.");
-            if(repository.prices(offerId).stream().anyMatch(p -> "SUBMITTED".equals(p.getStatus())
-                    &&p.getTemplateVersionId().equals(offer.getTemplateVersionId())&&p.getOfferCommercialRevision()==offer.getCommercialRevision()))
-                fail("FARE_PRICE_REVIEW_PENDING","Gói vé đã có một revision giá chờ duyệt.");
-            price.setStatus("SUBMITTED"); price.setSubmittedBy(actor); price.setSubmittedAt(Instant.now());
-        } else {
-            if(!List.of("approve","return").contains(action)) fail("FARE_REVIEW_ACTION_INVALID","Thao tác duyệt không hợp lệ.");
-            if(!"SUBMITTED".equals(price.getStatus())) fail("FARE_PRICE_STATE_INVALID","Chỉ xét duyệt revision giá đã gửi.");
-            if(actor.equals(price.getCreatedBy())||actor.equals(price.getSubmittedBy()))
-                throw new BusinessException(HttpStatus.FORBIDDEN,"MAKER_CHECKER_VIOLATION","Người lập/gửi giá không được tự xét duyệt.");
-            if("return".equals(action)&&(input.reason()==null||input.reason().isBlank()))
-                fail("FARE_REVIEW_REASON_REQUIRED","Cần nêu lý do trả giá.");
-            price.setStatus("approve".equals(action)?"APPROVED":"RETURNED");
-            price.setReviewedBy(actor); price.setReviewedAt(Instant.now()); price.setReviewReason(input.reason());
-        }
-        repository.increment(offer); repository.flush(); return offerView(offer);
+        throw new BusinessException(HttpStatus.GONE, "FARE_PRICE_REVIEW_REMOVED",
+                "Phiên bản giá hợp lệ có thể dùng ngay trong hồ sơ. Xét duyệt toàn bộ hồ sơ chuyến để phê duyệt giá.");
     }
 
     public Eligibility eligibility(DepartureCruisePackage offer) {
@@ -659,19 +670,27 @@ public class CruisePackageService {
     }
 
     private DepartureCruisePackagePrice planPrice(DepartureCruisePackage offer) {
-        String currency = saleCurrency(offer.getCruiseId());
-        return repository.prices(offer.getId()).stream()
-                .filter(p -> "SUBMITTED".equals(p.getStatus()) && p.getSubmittedBy() != null
-                        && offer.getTemplateVersionId().equals(p.getTemplateVersionId())
-                        && offer.getCommercialRevision() == p.getOfferCommercialRevision()
-                        && currency.equals(p.getCurrencyCode()) && "PERSON".equals(p.getPriceUnit()))
-                .findFirst().orElseGet(() -> currentApprovedPrice(offer));
+        return currentPrice(offer, repository.prices(offer.getId()), saleCurrency(offer.getCruiseId()), true);
+    }
+
+    private DepartureCruisePackagePrice currentPrice(DepartureCruisePackage offer,
+            List<DepartureCruisePackagePrice> prices, String currency, boolean includeReady) {
+        return prices.stream().filter(price -> ("APPROVED".equals(price.getStatus())
+                    || includeReady && "READY".equals(price.getStatus()))
+                && offer.getId().equals(price.getOfferId())
+                && Objects.equals(currency, price.getCurrencyCode())
+                && offer.getTemplateVersionId().equals(price.getTemplateVersionId())
+                && offer.getCommercialRevision() == price.getOfferCommercialRevision()
+                && "PERSON".equals(price.getPriceUnit())
+                && price.getAmount() != null && price.getAmount().signum() >= 0
+                && (!"VND".equals(currency) || price.getAmount().stripTrailingZeros().scale() <= 0))
+                .findFirst().orElse(null);
     }
 
     private Eligibility planEligibility(DepartureCruisePackage offer, DepartureCruisePackagePrice price) {
         var blockers = new ArrayList<>(eligibility(offer, true, false, false, false).blockers());
-        if (price == null) blockers.add(new Blocker("FARE_PRICE_SUBMISSION_REQUIRED",
-                "ASM cần gửi phiên bản giá cho gói.", offer.getId()));
+        if (price == null) blockers.add(new Blocker("FARE_PRICE_REQUIRED",
+                "Gói chưa có phiên bản giá hợp lệ cho cấu hình hiện tại.", offer.getId()));
         if (!Set.of("DRAFT", "PUBLISHED").contains(offer.getStatus()))
             blockers.add(new Blocker("FARE_OFFER_STATE_INVALID", "Gói không còn dùng được.", offer.getId()));
         return new Eligibility(blockers.isEmpty(), List.copyOf(blockers));
@@ -684,20 +703,6 @@ public class CruisePackageService {
         return price != null && priceId.equals(price.getId()) && planEligibility(offer, price).eligible();
     }
 
-    @Transactional
-    public void recallPriceForPlan(UUID cruiseId, UUID offerId, UUID priceId, UUID actor, String reason) {
-        offer(cruiseId, offerId, true);
-        var price = require(DepartureCruisePackagePrice.class, priceId, true);
-        if (!offerId.equals(price.getOfferId())) fail("FARE_PRICE_OFFER_MISMATCH", "Giá không thuộc gói.");
-        if ("SUBMITTED".equals(price.getStatus())) {
-            price.setStatus("RETURNED");
-            price.setReviewedBy(actor);
-            price.setReviewedAt(Instant.now());
-            price.setReviewReason(reason);
-        }
-        repository.flush();
-    }
-
     /** Called by whole-plan review after the Cruise row is locked and the snapshot is checked. */
     @Transactional
     public void approveForPlan(UUID cruiseId, UUID offerId, UUID priceId, UUID reviewer) {
@@ -707,8 +712,8 @@ public class CruisePackageService {
         var price = require(DepartureCruisePackagePrice.class, priceId, true);
         if (reviewer.equals(price.getCreatedBy()) || reviewer.equals(price.getSubmittedBy()))
             throw new BusinessException(HttpStatus.FORBIDDEN, "MAKER_CHECKER_VIOLATION",
-                    "Người lập hoặc gửi giá không được duyệt giá trong hồ sơ.");
-        if ("SUBMITTED".equals(price.getStatus())) {
+                    "Người lập hoặc từng gửi giá không được tự phê duyệt hồ sơ.");
+        if ("READY".equals(price.getStatus())) {
             price.setStatus("APPROVED");
             price.setReviewedBy(reviewer);
             price.setReviewedAt(Instant.now());
@@ -853,21 +858,27 @@ public class CruisePackageService {
     }
 
     private OfferView offerView(DepartureCruisePackage offer) {
-        var current=currentApprovedPrice(offer);
+        var prices = repository.prices(offer.getId());
+        var currency = saleCurrency(offer.getCruiseId());
+        var current = currentPrice(offer, prices, currency, false);
+        var preparation = currentPrice(offer, prices, currency, true);
         var bindings=repository.bindings(offer.getId()); Map<UUID,String> names=new LinkedHashMap<>();
         for(var binding:bindings) {
             if(binding.getOnboardActivityId()!=null) names.put(binding.getId(),jdbc.queryForObject("SELECT activity_name FROM \"OnboardActivity\" WHERE onboard_activity_id=?",String.class,binding.getOnboardActivityId()));
             else if(binding.getShoreExcursionId()!=null) names.put(binding.getId(),jdbc.queryForObject("SELECT excursion_name FROM \"ShoreExcursion\" WHERE shore_excursion_id=?",String.class,binding.getShoreExcursionId()));
             else names.put(binding.getId(),jdbc.queryForObject("SELECT service_name FROM \"Service\" WHERE service_id=?",String.class,binding.getServiceId()));
         }
-        return new OfferView(offer,versionView(require(CruisePackageTemplateVersion.class,offer.getTemplateVersionId(),false)),bindings,Map.copyOf(names),repository.prices(offer.getId()),current==null?null:current.getId(),eligibility(offer),cabinMappings.assess(offer.getShipId(),offer.getLogicalCategoryId(),offer.getTemplateVersionId()),eligibility(offer,true,false,false,false));
+        return new OfferView(offer,
+                versionView(require(CruisePackageTemplateVersion.class, offer.getTemplateVersionId(), false)),
+                bindings, Map.copyOf(names), prices, current == null ? null : current.getId(), eligibility(offer),
+                cabinMappings.assess(offer.getShipId(), offer.getLogicalCategoryId(), offer.getTemplateVersionId()),
+                eligibility(offer, true, false, false, false), preparation == null ? null : preparation.getId());
     }
+
     private DepartureCruisePackagePrice currentApprovedPrice(DepartureCruisePackage offer) {
-        String currency = saleCurrency(offer.getCruiseId());
-        return repository.prices(offer.getId()).stream().filter(p -> "APPROVED".equals(p.getStatus())
-                &&currency.equals(p.getCurrencyCode())&&p.getTemplateVersionId().equals(offer.getTemplateVersionId())
-                &&p.getOfferCommercialRevision()==offer.getCommercialRevision()).findFirst().orElse(null);
+        return currentPrice(offer, repository.prices(offer.getId()), saleCurrency(offer.getCruiseId()), false);
     }
+
     private String saleCurrency(UUID cruiseId) {
         return jdbc.queryForObject("SELECT sale_currency FROM \"Cruise\" WHERE cruise_id=?", String.class, cruiseId);
     }

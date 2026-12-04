@@ -1221,7 +1221,6 @@ SELECT EXISTS(SELECT 1 FROM "CruisePricingPolicy" p JOIN "Cruise" c USING(cruise
                 if (!"SUBMITTED".equals(before)) throw conflict();
                 if (unified) {
                     saleTermsServices.getObject().recallForPlan(id, actor, request.reason());
-                    packageSelections.getObject().recall(id, actor, request.reason());
                 }
                 else pricingServices.getObject().recallForPlan(id, actor, false);
                 after = "WITHDRAWN";
@@ -1285,9 +1284,6 @@ SELECT EXISTS(SELECT 1 FROM "CruisePricingPolicy" p JOIN "Cruise" c USING(cruise
                     boolean isReject = "REJECT".equals(action);
                     if (isReject || Boolean.TRUE.equals(request.recallSaleTerms())) {
                         saleTermsServices.getObject().recallForPlan(id, actor, request.reason());
-                    }
-                    if (isReject || Boolean.TRUE.equals(request.recallPackages())) {
-                        packageSelections.getObject().recall(id, actor, request.reason());
                     }
                 } else {
                     pricingServices.getObject().recallForPlan(id, actor, true);

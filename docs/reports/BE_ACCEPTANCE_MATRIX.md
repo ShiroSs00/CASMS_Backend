@@ -90,3 +90,14 @@ AC 06-AC01–04, 08-AC04, 08-AC07 và SLOT-AC15 có yêu cầu trình bày/đi�
 | D · Đặt chỗ | PostgreSQL đã kiểm sự độc lập giữa dịch vụ, xung đột cùng placement, giữ lượt đã đặt khi sinh lại, hủy, hoàn thành, NO_SHOW và đổi lượt theo phạm vi Phase05. |
 | E · Package, cabin và chương trình | Worktree mới chạy 3 ca PostgreSQL Phase03, 1 ca package coverage và các ca quyền chọn mô hình hoạt động và bộ lọc tour. Chưa nghiệm thu lại tất cả tình huống runtime. |
 | F · Database | PostgreSQL QA cô lập áp dụng V178–V180 khi nâng cấp. Cài mới Flyway thực thi 29 migration, tới V30, validate thành công. |
+
+
+## Phiên bản giá gói vé READY
+
+| Phạm vi | Kết quả |
+| --- | --- |
+| ASM tạo và đọc giá | MockMvc PostgreSQL xác nhận 200, trạng thái READY, ID giá hiện hành, quyền đúng ASM và 409 với revision cũ. |
+| Chọn giá trong hồ sơ | Phase03 lưu lựa chọn với READY, tự chuyển lựa chọn sang giá mới, tăng revision lựa chọn, giữ bản ghi cũ. |
+| Duyệt hồ sơ và điều khoản | Kiểm bước duyệt giá của hồ sơ và hồi quy quyết định hồ sơ. Chưa có ca dương xuyên HTTP qua tất cả vai trò trên cùng chuyến có gói và điều khoản hợp lệ. |
+| Khách và booking | Phase03 chặn mua bằng READY, kiểm giá đã duyệt và snapshot khi đổi phiên bản gói. |
+| Route cũ và dữ liệu | Kiểm 410, Flyway cài mới V31, nâng cấp QA V181 và khóa checksum. |
