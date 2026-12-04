@@ -19,3 +19,6 @@ sequenceDiagram
 ```
 
 See the [reviewed HR flow](../ITINERARY-PROGRAM-FLOWS.md#tài-khoản-nhân-viên-và-nhập-excel).
+
+
+Danh sách vai trò cấp được còn phải tồn tại trong RolePermission. ADMIN và HR vẫn theo cùng chính sách phân quyền. [Danh mục hồ sơ](get-employees-profile-options.md).

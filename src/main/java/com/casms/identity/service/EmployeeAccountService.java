@@ -34,6 +34,7 @@ import java.util.EnumSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 
 @Service
@@ -67,7 +68,13 @@ public class EmployeeAccountService {
             @Size(max = 350) String address,
             @Size(max = 150) String department,
             @Size(max = 150) String position,
-            @NotNull Role role) {}
+            @NotNull Role role) {
+        public CreateInput {
+            employeeCode = normalizeEmployeeCode(employeeCode);
+        }
+    }
+
+    public record ProfileOption(Role role, String department, String position) {}
 
     public record EmployeeView(
             UUID employeeId, UUID userId, String employeeCode, String fullName, String email,
@@ -93,16 +100,74 @@ public class EmployeeAccountService {
 
     public List<Role> assignableRoles(CasmsPrincipal actor) {
         requireAuthority(actor, "USER_CREATE");
-        return actor.hasRole(Role.ADMIN) ? List.of(Role.values()) : HR_ROLES;
+        List<Role> allowed = actor.hasRole(Role.ADMIN) ? List.of(Role.values()) : HR_ROLES;
+        var configured = jdbc.queryForList("SELECT role FROM \"RolePermission\"", String.class);
+        return allowed.stream().filter(role -> configured.contains(role.name())).toList();
+    }
+
+    @Transactional(readOnly = true)
+    public List<ProfileOption> profileOptions(CasmsPrincipal actor) {
+        requireAuthority(actor, actor.hasAuthority("USER_READ") ? "USER_READ" : "USER_CREATE");
+        return profileOptions();
+    }
+
+    private List<ProfileOption> profileOptions() {
+        return jdbc.query("""
+                SELECT role, department, position FROM "EmployeeProfileOption"
+                ORDER BY role, department, position
+                """, (rs, row) -> new ProfileOption(Role.valueOf(rs.getString("role")),
+                rs.getString("department"), rs.getString("position")));
+    }
+
+    static String normalizeEmployeeCode(String code) {
+        if (code == null) return null;
+        String trimmed = code.strip();
+        return trimmed.matches("[a-zA-Z0-9][a-zA-Z0-9_.-]{0,49}") ? trimmed.toUpperCase(Locale.ROOT) : trimmed;
+    }
+
+    boolean employeeCodeExists(String code) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS(SELECT 1 FROM "Employee" WHERE upper(btrim(employee_code)) = ?)
+                """, Boolean.class, code));
+    }
+
+    static ProfileOption requireProfileOption(String department, String position, List<Role> roles,
+            List<ProfileOption> options) {
+        if ((department == null || department.isBlank()) && (position == null || position.isBlank())) return null;
+        if (department != null && position != null) {
+            for (var option : options) {
+                if (roles.contains(option.role()) && option.department().equalsIgnoreCase(department.strip())
+                        && option.position().equalsIgnoreCase(position.strip())) {
+                    return option;
+                }
+            }
+        }
+        throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "EMPLOYEE_PROFILE_OPTION_INVALID",
+                "Phòng ban và chức vụ phải là cặp danh mục hợp lệ cho vai trò tài khoản.");
+    }
+
+    private static boolean isCaptainProfile(ProfileOption option) {
+        return option != null && option.role() == Role.ONBOARD_STAFF
+                && "Hàng hải".equals(option.department()) && "Thuyền trưởng".equals(option.position());
     }
 
     @Transactional
     public EmployeeView create(CreateInput input, CasmsPrincipal actor) {
-        if (!assignableRoles(actor).contains(input.role())) {
+        requireAuthority(actor, "USER_CREATE");
+        if ((!actor.hasRole(Role.ADMIN) && !HR_ROLES.contains(input.role()))
+                || !assignableRoles(actor).contains(input.role())) {
             throw new BusinessException(HttpStatus.FORBIDDEN, "EMPLOYEE_ROLE_FORBIDDEN",
                     "Không có quyền cấp role đã chọn.");
         }
-        String code = input.employeeCode().toUpperCase(Locale.ROOT);
+        String code = input.employeeCode();
+        if (code == null || !code.matches("[A-Z0-9][A-Z0-9_.-]{0,49}")) {
+            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "EMPLOYEE_CODE_INVALID",
+                    "Mã nhân viên phải có từ 1 đến 50 ký tự hợp lệ.");
+        }
+        var option = requireProfileOption(input.department(), input.position(), List.of(input.role()), profileOptions());
+        if (employeeCodeExists(code)) {
+            throw new BusinessException(HttpStatus.CONFLICT, "EMPLOYEE_CODE_EXISTS", "Mã nhân viên đã tồn tại.");
+        }
         String email = input.email().trim().toLowerCase(Locale.ROOT);
         if (users.findByNormalizedEmail(email).isPresent() || users.existsByUsername(email)) {
             throw new BusinessException(HttpStatus.CONFLICT, "EMPLOYEE_EMAIL_EXISTS",
@@ -119,11 +184,11 @@ public class EmployeeAccountService {
         UUID id = jdbc.queryForObject("""
                 INSERT INTO "Employee"
                     (user_id, employee_code, full_name, phone, gender, date_of_birth, address,
-                        department, position, status, created_by)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING_ACTIVATION', ?) RETURNING employee_id
+                        department, position, captain_profile_verified, status, created_by)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING_ACTIVATION', ?) RETURNING employee_id
                 """, UUID.class, account.getUserId(), code, input.fullName().trim(), input.phone(),
-                input.gender(), input.dateOfBirth(), input.address(), input.department(),
-                input.position(), actor.getUserId());
+                input.gender(), input.dateOfBirth(), input.address(), option == null ? null : option.department(),
+                option == null ? null : option.position(), isCaptainProfile(option), actor.getUserId());
         jdbc.update("INSERT INTO \"EmployeeActivationOutbox\" (employee_id) VALUES (?)", id);
         audit(actor.getUserId(), id, "EMPLOYEE_CREATED",
                 Map.of("employeeCode", code, "role", input.role().name(), "status", "PENDING_ACTIVATION"));
@@ -153,6 +218,12 @@ public class EmployeeAccountService {
     public EmployeeView update(UUID id, UpdateInput input, CasmsPrincipal actor) {
         requireAuthority(actor, "USER_UPDATE");
         var before = lockedProfile(id, actor);
+        boolean profileChanged = !Objects.equals(before.department(), input.department())
+                || !Objects.equals(before.position(), input.position());
+        var option = profileChanged ? requireProfileOption(input.department(), input.position(),
+                before.roles().stream().map(Role::valueOf).toList(), profileOptions()) : null;
+        String department = profileChanged ? option == null ? null : option.department() : before.department();
+        String position = profileChanged ? option == null ? null : option.position() : before.position();
         String email = input.email().trim().toLowerCase(Locale.ROOT);
         if (!email.equals(before.email())) {
             jdbc.update("UPDATE \"User\" SET email = ?, username = ?, updated_at = now() WHERE user_id = ?",
@@ -167,9 +238,11 @@ public class EmployeeAccountService {
         }
         jdbc.update("""
                 UPDATE "Employee" SET full_name = ?, phone = ?, gender = ?, date_of_birth = ?,
-                    address = ?, department = ?, position = ?, updated_at = now() WHERE employee_id = ?
+                    address = ?, department = ?, position = ?,
+                    captain_profile_verified = CASE WHEN ? THEN ? ELSE captain_profile_verified END,
+                    updated_at = now() WHERE employee_id = ?
                 """, input.fullName().trim(), input.phone(), input.gender(), input.dateOfBirth(), input.address(),
-                input.department(), input.position(), id);
+                department, position, profileChanged, isCaptainProfile(option), id);
         var after = profile(id, actor);
         audit(actor.getUserId(), id, "EMPLOYEE_UPDATED", Map.of("before", before, "after", after));
         return after;

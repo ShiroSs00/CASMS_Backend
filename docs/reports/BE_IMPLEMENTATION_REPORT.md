@@ -109,3 +109,36 @@ Ca PostgreSQL công suất hỗn hợp 60/90/150/30 phút đi qua phương thứ
 Hai ca POS PostgreSQL đạt, không fail/error/skip. Replay cùng key trả cùng saleId, key trùng khác payload trả 409 và DB có đúng một Charge. Khi hai thiết bị tranh hạn mức, hai response là 201 và 422, DB vẫn chỉ có một Charge. Đây là bằng chứng riêng cho POS và không gộp với race đặt lượt cố định.
 
 Kết quả đợt sửa: 18 ca khác nhau đã đạt qua các lần chạy có chọn lọc, gồm 11 ca đạt ban đầu, 4 ca đạt ở lần chạy lại (upgrade/410, pool, race quyền lợi, HR), 1 ca withdrawal đạt sau khi xác nhận response lược mảng rỗng, và 2 ca POS. Lượt chạy withdrawal cuối exit 0, 1 test, 0 failures, 0 errors, 0 skips. QA viết ca race quyền lợi, Backend triển khai pool và phiên chính ngừng ghi binding, chạy kiểm thử và đồng bộ tài liệu. Checker đạt 864 route.
+
+## Đợt bổ sung sau commit f204ab8
+
+- Backend bổ sung regenerate=true cho POST sinh lượt. Service khóa chuyến, khung và các lượt nguồn trong một transaction. Lượt cũ đã qua, đã hủy hoặc có lịch sử đặt được giữ nguyên. Lượt tương lai lệch cấu hình và chưa từng có request được thay bằng DRAFT, bỏ qua ứng viên giao với lịch sử. Không có migration.
+- PostgreSQL xác nhận grant cạn khi ghế vẫn còn, hủy và từ chối nhả grant và ghế, đặt lại qua giao dịch mới, hoàn tất và retry chỉ tạo một ServiceUsage với unit SESSION. Fixture dịch chuyển thời gian tổng hợp sang giờ vận hành trước khi gọi hành động thật qua service.
+- Bộ PostgreSQL bổ sung gồm hai ca POS và hai ca giờ tour đạt 4/4. Lần kiểm thử kết hợp chạy 31 ca, 0 failures, 1 error, 0 skips. Ca tái sinh ban đầu đọc trạng thái DRAFT cũ từ persistence context dù fixture đã cập nhật SQL thành OPEN. Đã làm mới persistence context trong fixture để chạy lại.
+
+Ca PostgreSQL tái sinh đạt sau khi làm mới fixture, exit 0 với 1 test và 0 failures/errors/skips. Đọc lại đúng ID và giờ của lượt đã đặt, hai giờ DRAFT thay thế và cùng kết quả khi retry. Đợt này có 35 ca khác nhau đạt qua các lệnh đã chọn. QA bổ sung ca vòng đời grant, Backend thực hiện tái sinh, phiên chính thêm bằng chứng PostgreSQL tái sinh và cập nhật tài liệu. Checker đạt 864 route.
+
+## Quyết định công suất mới
+
+GitHub main và checkout độc lập đều ở f204ab8 trước thay đổi. Quyết định mới thay hạn mức toàn chuyến bằng công suất mặc định từ danh mục từng dịch vụ. FixedServiceSlotService và ServiceScheduleManagementService chỉ chặn chồng giờ giữa các dịch vụ khi bố trí hiện hành xác nhận chung area hoặc POS, và lượt đối chiếu đang mở hoặc còn giữ chỗ. Có thể giảm công suất của lượt chưa có lịch sử đặt qua slotCapacity tùy chọn. Không cần poolCapacity. Các migration V27/V177 và dữ liệu lịch sử được giữ nguyên. Đợt này không thêm migration hoặc dependency.
+
+## Tích hợp baseline ecac21b
+
+Main đã bao gồm Phase05 lifecycle/snapshot/roster/no-show. Đã ghép phần tái sinh và đảm bảo công suất riêng mặc định từ working tree trước vào worktree độc lập tại ecac21b. Trong xung đột ServiceScheduleManagementService, giữ kiểm overlap cho các lịch hiện hành thông qua nguồn lực được xác minh. Bộ 83 ca đã đạt trên nền f204ab8 sau tinh giản, trước khi ghép main. Kết quả này không đại diện cho worktree mới.
+
+Đã thêm danh mục EmployeeProfileOption và hợp đồng đọc role/department/position, dùng cho form và import. Template đặt mã là Text. Phát hiện từ code baseline là formatter có thể làm mất ý nghĩa mã dạng số, kiểm tra khoảng trắng diễn ra trước chuẩn hóa và kiểm trùng theo casing chưa nhất quán. Chưa có tái hiện HTTP trước patch. Đã thêm regression HTTP bằng template thực tải từ API.
+
+Nhóm nhân viên trên worktree ecac21b đạt 23 ca, gồm 16 ca contract HTTP, 2 ca account, 3 ca import PostgreSQL và 2 ca workbook. Các ca import sử dụng template tải thật, xác nhận ghi mã được chuẩn hóa, đọc lại kết quả và giữ guard retry/concurrent confirm. PostgreSQL QA áp dụng V178–V180, còn bộ Phase05 theo phạm vi hoàn thành, hủy, no-show và đổi lịch đạt 4/4 trong lượt kiểm thử ghép.
+
+
+## Luồng phân công mới và nguồn danh mục
+
+Yêu cầu V2 mới lưu cờ hrBeforeShip và chuyển CRM → ASM → HR → Ship Manager đã được chọn → CRM → OPS đã được chọn. HR có thể phân nhân viên theo nhu cầu dịch vụ trước placement. Ship đồng bộ vị trí và quyền vận hành khi kiểm tra. CAPTAIN dùng chức vụ Thuyền trưởng từ danh mục nhân viên đã xác thực. Hồ sơ cũ giữ cờ mặc định false.
+
+PostgreSQL QA nâng cấp và validate tới V180. Cài mới trên database QA riêng thực thi 29 migration, tới V30, validate thành công. Kiểm tra tài liệu ghi nhận 867 route. Kiểm tra bao phủ route và cấu trúc Mermaid độc lập với nghiệm thu nghiệp vụ.
+
+Vai trò đã tham gia gồm BA rà hợp đồng và triển khai phần luồng đã chốt, Backend triển khai nhân viên và Excel, QA đọc độc lập các điều kiện scope, revision và fingerprint. Phiên chính tích hợp worktree, sửa các phát hiện, chạy hồi quy và cập nhật bàn giao.
+
+Bộ hồi quy tích hợp chạy 46 ca, 0 lỗi và 0 bỏ qua, gồm nhân viên và Excel, workflow, fixed slot và Phase05, package/cabin, coverage và checksum. Sau khi gỡ thông báo toàn nhóm tại Controller cho yêu cầu mới, lượt riêng chạy 4 ca với 0 lỗi và 0 bỏ qua. Lượt này xác minh người nhận thông báo staffing, từ chối revision cũ, luồng phân công và toàn vẹn quyết định ở API hồ sơ. Hai lượt có ca trùng nhau.
+
+Ca PostgreSQL xuyên vai trò mở rộng đạt 1/1, 0 lỗi và 0 bỏ qua. HR phân nhân viên khi chưa có placement. Ship từ chối yêu cầu trả HR thiếu lý do mà không tăng revision. Khi trả hợp lệ, HR gửi lại và cùng nhân viên được giữ qua bố trí area/POS, CRM nộp và OPS duyệt. Ca cũng kiểm đếm thông báo cho Ship và OPS được chọn.

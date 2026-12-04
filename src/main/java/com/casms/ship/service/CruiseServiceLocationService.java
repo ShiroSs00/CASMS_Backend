@@ -21,6 +21,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import com.casms.staffing.AssignedCruiseManagers;
 import java.time.Instant;
 
 @Service
@@ -116,22 +117,23 @@ public class CruiseServiceLocationService {
                 JOIN "Ship" s USING(ship_id)
                 LEFT JOIN "Deck" d ON d.deck_id=r.deck_id
                 LEFT JOIN LATERAL (
-                    SELECT request_id,status FROM "StaffingRequest"
+                    SELECT request_id,status,hr_before_ship FROM "StaffingRequest"
                     WHERE cruise_id=c.cruise_id AND status NOT IN ('CANCELLED','RETURNED')
                     ORDER BY requested_at DESC, request_id DESC LIMIT 1
                 ) staffing ON true
                 WHERE r.status='PENDING' AND c.status='DRAFT'
                   AND (r.deck_id IS NULL OR d.ship_id=c.ship_id)
-                  AND %s
+                  AND CASE WHEN staffing.hr_before_ship THEN staffing.status='PENDING_SHIP_REVIEW' AND %s ELSE %s END
                 GROUP BY c.cruise_id,c.cruise_name,c.cruise_code,c.ship_id,s.ship_name,
                          c.departure_datetime,c.return_datetime,staffing.status,staffing.request_id
                 ORDER BY c.departure_datetime,c.cruise_id
-                """.formatted(ShipManagementScope.exists("c.ship_id", "manager.user_id=?")), (rs, i) -> new InboxItem(rs.getObject(1, UUID.class), rs.getString(2),
+                """.formatted(AssignedCruiseManagers.exists("c.cruise_id", "?", "SHIP_MANAGER"),
+                        ShipManagementScope.exists("c.ship_id", "manager.user_id=?")), (rs, i) -> new InboxItem(rs.getObject(1, UUID.class), rs.getString(2),
                         rs.getString(3), rs.getLong(4),
                         rs.getObject(5, UUID.class), rs.getString(6),
                         rs.getTimestamp(7) == null ? null : rs.getTimestamp(7).toInstant(),
                         rs.getTimestamp(8) == null ? null : rs.getTimestamp(8).toInstant(),
-                        rs.getBoolean(9), rs.getString(10), rs.getObject(11, UUID.class), actorId), actorId);
+                        rs.getBoolean(9), rs.getString(10), rs.getObject(11, UUID.class), actorId), actorId, actorId);
     }
 
     private boolean asm(CasmsPrincipal actor) {
@@ -141,9 +143,13 @@ public class CruiseServiceLocationService {
     private boolean shipManager(UUID cruiseId, CasmsPrincipal actor) {
         return actor.hasRole(Role.SHIP_MANAGER) && actor.hasAuthority("CRUISE_PREPARATION_READ")
                 && Boolean.TRUE.equals(jdbc.queryForObject("""
-                SELECT EXISTS (SELECT 1 FROM "Cruise" c WHERE c.cruise_id=? AND %s)
-                """.formatted(ShipManagementScope.exists("c.ship_id", "manager.user_id=?")),
-                Boolean.class, cruiseId, actor.getUserId()));
+                SELECT EXISTS (SELECT 1 FROM "Cruise" c WHERE c.cruise_id=? AND
+                    CASE WHEN EXISTS (SELECT 1 FROM "StaffingRequest" req WHERE req.cruise_id=c.cruise_id
+                                      AND req.hr_before_ship AND req.status NOT IN ('CANCELLED','RETURNED'))
+                        THEN %s ELSE %s END)
+                """.formatted(AssignedCruiseManagers.exists("c.cruise_id", "?", "SHIP_MANAGER"),
+                        ShipManagementScope.exists("c.ship_id", "manager.user_id=?")),
+                Boolean.class, cruiseId, actor.getUserId(), actor.getUserId()));
     }
 
     @Transactional(readOnly = true)

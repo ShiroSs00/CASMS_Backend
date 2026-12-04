@@ -156,7 +156,7 @@ public class StaffingWorkflowService {
     }
     private static final Set<String> AREA_POSITIONS = Set.of("ONBOARD_STAFF", "SHIP_MANAGER", "FINANCE_OFFICER");
     private record RequestState(UUID id, UUID cruiseId, String status, long revision, long scheduleRevision,
-                                boolean shipReview, boolean asmProgram, String workflowVersion) {}
+                                boolean shipReview, boolean asmProgram, String workflowVersion, boolean hrBeforeShip) {}
 
     public record Snapshot(UUID id, UUID cruiseId, String status, long revision, long scheduleRevision,
                            List<RequirementProgress> requirements, String cruiseName, String cruiseCode,
@@ -164,7 +164,7 @@ public class StaffingWorkflowService {
                            String returnReason, boolean shipReviewWorkflow, boolean asmProgramWorkflow,
                            String workflowVersion, List<UUID> activeAreaIds, List<NeedProgress> needs,
                            List<ServiceNeedProgress> serviceNeeds,
-                           boolean shipPlanStale, PlanResetImpact planResetImpact) {
+                           boolean shipPlanStale, PlanResetImpact planResetImpact, boolean hrBeforeShip) {
         boolean v2() { return "V2".equals(workflowVersion); }
     }
     public record PlanResetImpact(long needsToReplaceOnSave, long assignmentsToClear) {}
@@ -304,11 +304,11 @@ public class StaffingWorkflowService {
                  AND status NOT IN ('CANCELLED','RETURNED'))
                 """, Boolean.class, cruiseId))) throw conflict("STAFFING_OPEN_REQUEST_EXISTS");
         String initialStatus = handoffs.ensureAsmForStaffing(cruiseId, actor)
-                ? "PENDING_SHIP_REVIEW" : "PENDING_ASM";
+                ? "SENT_TO_HR" : "PENDING_ASM";
         UUID requestId = jdbc.queryForObject("""
                 INSERT INTO "StaffingRequest"
-                    (cruise_id,schedule_revision,requested_by,status,ship_review_workflow,asm_program_workflow,workflow_version)
-                VALUES (?,?,?,?,true,true,'V2') RETURNING request_id
+                    (cruise_id,schedule_revision,requested_by,status,ship_review_workflow,asm_program_workflow,workflow_version,hr_before_ship)
+                VALUES (?,?,?,?,true,true,'V2',true) RETURNING request_id
                 """, UUID.class, cruiseId, input.scheduleRevision(), actor.getUserId(), initialStatus);
         decision(requestId, 0, initialStatus, actor, null);
         notifyNext(requestId, cruiseId, initialStatus);
@@ -318,13 +318,13 @@ public class StaffingWorkflowService {
     private Snapshot read(UUID id) {
         var requests = jdbc.query("""
                 SELECT request_id,cruise_id,status,revision,schedule_revision,ship_review_workflow,
-                    asm_program_workflow,workflow_version
+                    asm_program_workflow,workflow_version,hr_before_ship
                 FROM "StaffingRequest" WHERE request_id=?
                 """, (rs, i) -> new RequestState(rs.getObject("request_id", UUID.class),
                     rs.getObject("cruise_id", UUID.class), rs.getString("status"),
                     rs.getLong("revision"), rs.getLong("schedule_revision"),
                     rs.getBoolean("ship_review_workflow"), rs.getBoolean("asm_program_workflow"),
-                    rs.getString("workflow_version")), id);
+                    rs.getString("workflow_version"), rs.getBoolean("hr_before_ship")), id);
         RequestState request = requests.stream().findFirst()
                 .orElseThrow(() -> conflict("STAFFING_REQUEST_NOT_FOUND"));
         boolean v2 = "V2".equals(request.workflowVersion());
@@ -342,7 +342,7 @@ public class StaffingWorkflowService {
                 """, (rs,i) -> new RequirementProgress(rs.getObject(1,UUID.class),rs.getInt(2),rs.getLong(3),rs.getString(4)),id);
         String reason = jdbc.queryForList("""
                 SELECT comment FROM "StaffingDecision" WHERE request_id=? AND revision=?
-                    AND action IN ('RETURNED','HR_RETURN_SHIP','HR_RETURN_STAFF','CRM_RETURN_HR',
+                    AND action IN ('RETURNED','HR_RETURN_SHIP','HR_RETURN_STAFF','SHIP_RETURN_HR','CRM_RETURN_HR',
                         'OPS_RETURN_CRM','CRM_RETURN_SHIP','SHIP_RETURN_ASM')
                 """, String.class, id, request.revision()).stream()
                 .filter(Objects::nonNull).findFirst().orElse(null);
@@ -355,9 +355,11 @@ public class StaffingWorkflowService {
                 """, Long.class, id, id) : 0;
         boolean shipPlanStale = v2 && Set.of("SHIP_REVIEWED", "SENT_TO_HR", "HR_SUBMITTED", "SHIP_CONFIRMED",
                 "PLANNER_CONFIRMED", "OPS_APPROVED").contains(request.status())
+                && !(request.hrBeforeShip() && "SENT_TO_HR".equals(request.status()))
                 && !isCurrentShipPlan(id);
         List<NeedProgress> needs = v2 ? readNeeds(id, !shipPlanStale) : List.of();
-        List<ServiceNeedProgress> serviceNeeds = v2 ? readServiceNeeds(id, !shipPlanStale) : List.of();
+        List<ServiceNeedProgress> serviceNeeds = request.hrBeforeShip() ? readPlannedServiceNeeds(id)
+                : v2 ? readServiceNeeds(id, !shipPlanStale) : List.of();
         var resetImpact = v2 ? new PlanResetImpact(needs.size(), assignments) : null;
         return jdbc.queryForObject("""
                 SELECT cruise_name,cruise_code,departure_datetime,return_datetime,operating_budget_vnd::text
@@ -366,7 +368,8 @@ public class StaffingWorkflowService {
                 request.revision(), request.scheduleRevision(), progress, rs.getString(1), rs.getString(2),
                 rs.getObject(3, OffsetDateTime.class), rs.getObject(4, OffsetDateTime.class),
                 rs.getString(5), reason, request.shipReview(), request.asmProgram(),
-                request.workflowVersion(), activeAreas, needs, serviceNeeds, shipPlanStale, resetImpact), request.cruiseId());
+                request.workflowVersion(), activeAreas, needs, serviceNeeds, shipPlanStale, resetImpact,
+                request.hrBeforeShip()), request.cruiseId());
     }
 
     @Transactional(readOnly = true)
@@ -382,10 +385,14 @@ public class StaffingWorkflowService {
         if (snapshot.v2()) {
             if (planner && coordinator(snapshot.cruiseId(), actor)
                     || ship && Set.of("PENDING_SHIP_REVIEW", "SHIP_REVIEWED", "SENT_TO_HR", "HR_SUBMITTED", "SHIP_CONFIRMED", "PLANNER_CONFIRMED", "OPS_APPROVED").contains(snapshot.status())
-                        && isShipManager(snapshot.cruiseId(), actor.getUserId())
-                    || hr && Set.of("SENT_TO_HR", "HR_SUBMITTED", "SHIP_CONFIRMED", "PLANNER_CONFIRMED", "OPS_APPROVED")
-                        .contains(snapshot.status())
-                    || ops && Set.of("PLANNER_CONFIRMED", "OPS_APPROVED").contains(snapshot.status())) {
+                        && (snapshot.hrBeforeShip() ? !"SENT_TO_HR".equals(snapshot.status())
+                            && hasSelectedManager(snapshot.cruiseId(), actor.getUserId(), Role.SHIP_MANAGER)
+                            : isShipManager(snapshot.cruiseId(), actor.getUserId()))
+                    || hr && (snapshot.hrBeforeShip() && "PENDING_SHIP_REVIEW".equals(snapshot.status())
+                        || Set.of("SENT_TO_HR", "HR_SUBMITTED", "SHIP_REVIEWED", "SHIP_CONFIRMED", "PLANNER_CONFIRMED", "OPS_APPROVED")
+                        .contains(snapshot.status()))
+                    || ops && Set.of("PLANNER_CONFIRMED", "OPS_APPROVED").contains(snapshot.status())
+                        && (!snapshot.hrBeforeShip() || hasSelectedManager(snapshot.cruiseId(), actor.getUserId(), Role.OPERATIONS_MANAGER))) {
                 return snapshot;
             }
             throw forbidden("STAFFING_READ_FORBIDDEN");
@@ -437,9 +444,9 @@ public class StaffingWorkflowService {
                 WHERE c.status NOT IN ('COMPLETED', 'CANCELLED') AND (
                   (req.workflow_version='V2' AND (
                     (? AND req.status='SENT_TO_HR')
-                    OR (? AND req.status='PENDING_SHIP_REVIEW' AND %s)
+                    OR (? AND req.status='PENDING_SHIP_REVIEW' AND CASE WHEN req.hr_before_ship THEN %s ELSE %s END)
                     OR (? AND req.status IN ('SHIP_REVIEWED','HR_SUBMITTED','SHIP_CONFIRMED') AND c.preparation_coordinator_id=?)
-                    OR (? AND req.status='PLANNER_CONFIRMED')
+                    OR (? AND req.status='PLANNER_CONFIRMED' AND (NOT req.hr_before_ship OR %s))
                   )) OR (req.workflow_version='LEGACY' AND (
                     (? AND (req.status='SENT_TO_HR'
                         OR (req.ship_review_workflow AND req.status='SHIP_CONFIRMED')
@@ -457,9 +464,11 @@ public class StaffingWorkflowService {
                     OR (? AND req.status IN ('PLANNER_CONFIRMED','HR_APPROVED'))
                 )))
                 ORDER BY req.requested_at, req.request_id
-                """.formatted(ShipManagementScope.exists("c.ship_id", "manager.user_id=?"),
+                """.formatted(AssignedCruiseManagers.exists("c.cruise_id", "?", "SHIP_MANAGER"),
+                        ShipManagementScope.exists("c.ship_id", "manager.user_id=?"),
+                        AssignedCruiseManagers.exists("c.cruise_id", "?", "OPERATIONS_MANAGER"),
                         ShipManagementScope.exists("c.ship_id", "manager.user_id=?")),
-                UUID.class, hr, ship, actor.getUserId(), planner, actor.getUserId(), ops,
+                UUID.class, hr, ship, actor.getUserId(), actor.getUserId(), planner, actor.getUserId(), ops, actor.getUserId(),
                 hr, ship, actor.getUserId(), planner, actor.getUserId(), ops)
                 .stream().map(this::read).toList();
     }
@@ -482,9 +491,10 @@ public class StaffingWorkflowService {
                       (? AND c.preparation_coordinator_id=?)
                       OR (? AND req.status IN ('PENDING_SHIP_REVIEW','SHIP_REVIEWED','SENT_TO_HR','HR_SUBMITTED',
                             'SHIP_CONFIRMED','PLANNER_CONFIRMED','OPS_APPROVED')
-                          AND %s)
-                      OR (? AND req.status IN ('SENT_TO_HR','HR_SUBMITTED','SHIP_CONFIRMED','PLANNER_CONFIRMED','OPS_APPROVED'))
-                      OR (? AND req.status IN ('PLANNER_CONFIRMED','OPS_APPROVED'))
+                          AND CASE WHEN req.hr_before_ship THEN req.status <> 'SENT_TO_HR' AND %s ELSE %s END)
+                      OR (? AND (req.status IN ('SENT_TO_HR','HR_SUBMITTED','SHIP_CONFIRMED','PLANNER_CONFIRMED','OPS_APPROVED')
+                          OR req.hr_before_ship AND req.status IN ('PENDING_SHIP_REVIEW','SHIP_REVIEWED')))
+                      OR (? AND req.status IN ('PLANNER_CONFIRMED','OPS_APPROVED') AND (NOT req.hr_before_ship OR %s))
                     ))
                     OR (req.workflow_version<>'V2' AND (
                       (? AND c.preparation_coordinator_id=?)
@@ -494,9 +504,11 @@ public class StaffingWorkflowService {
                     ))
                   )
                 ORDER BY req.requested_at DESC, req.request_id DESC
-                """.formatted(ShipManagementScope.exists("c.ship_id", "manager.user_id=?"),
+                """.formatted(AssignedCruiseManagers.exists("c.cruise_id", "?", "SHIP_MANAGER"),
+                        ShipManagementScope.exists("c.ship_id", "manager.user_id=?"),
+                        AssignedCruiseManagers.exists("c.cruise_id", "?", "OPERATIONS_MANAGER"),
                         ShipManagementScope.exists("c.ship_id", "manager.user_id=?")), UUID.class,
-                planner, actor.getUserId(), ship, actor.getUserId(), hr, ops,
+                planner, actor.getUserId(), ship, actor.getUserId(), actor.getUserId(), hr, ops, actor.getUserId(),
                 planner, actor.getUserId(), ship, actor.getUserId(), hr, ops)
                 .stream().map(this::read).toList();
     }
@@ -504,7 +516,7 @@ public class StaffingWorkflowService {
     private record ReviewState(String status, long revision, UUID requester, UUID hr, UUID ship, UUID planner,
                                boolean shipReview, UUID hrApprover, String shipFingerprint,
                                boolean asmProgram, String serviceFingerprint, String workflowVersion,
-                               UUID shipReviewer) {
+                               UUID shipReviewer, boolean hrBeforeShip) {
         boolean v2() { return "V2".equals(workflowVersion); }
     }
 
@@ -512,7 +524,7 @@ public class StaffingWorkflowService {
     public Snapshot transition(UUID id, String action, ReviewRequest input, CasmsPrincipal actor) {
         Role role = switch (action) {
             case "HR_SUBMITTED", "HR_APPROVED", "HR_RETURN_SHIP", "HR_RETURN_STAFF" -> Role.HR_MANAGER;
-            case "SHIP_CHECKED", "SHIP_CONFIRMED", "SHIP_RETURN_ASM" -> Role.SHIP_MANAGER;
+            case "SHIP_CHECKED", "SHIP_CONFIRMED", "SHIP_RETURN_ASM", "SHIP_RETURN_HR" -> Role.SHIP_MANAGER;
             case "PLANNER_CONFIRMED", "SEND_TO_HR", "CRM_RETURN_HR", "CRM_RETURN_SHIP" -> Role.CRUISE_MANAGER;
             case "OPS_APPROVED", "OPS_RETURN_CRM" -> Role.OPERATIONS_MANAGER;
             case "RETURNED" -> Role.SHIP_MANAGER;
@@ -723,6 +735,45 @@ public class StaffingWorkflowService {
                 includeAssignments, requestId);
     }
 
+    private List<ServiceNeedProgress> readPlannedServiceNeeds(UUID requestId) {
+        return jdbc.query("""
+                SELECT planned.service_id, planned.service_name, placement.area_id, area.display_name,
+                    active_area.terminal_id, terminal.terminal_name,
+                    GREATEST(1, COALESCE(service.default_required_staff,1),
+                        COALESCE((SELECT MAX(w.required_staff_count) FROM "CruiseServiceOperationalWindow" w
+                            WHERE w.cruise_id=req.cruise_id AND w.service_id=planned.service_id
+                              AND w.cruise_stop_id IS NULL AND w.status='ACTIVE'),0),
+                        COALESCE((SELECT MAX(s.required_staff_count) FROM "ServiceSchedule" s
+                            WHERE s.cruise_id=req.cruise_id AND s.service_id=planned.service_id
+                              AND s.cruise_stop_id IS NULL AND s.status<>'CANCELLED'),0)),
+                    ARRAY(SELECT cs.user_id FROM "StaffingServiceAssignment" assignment
+                        JOIN "CruiseStaff" cs ON cs.cruise_staff_id=assignment.cruise_staff_id
+                          AND cs.cruise_id=req.cruise_id AND cs.status='ACTIVE' AND cs.role_in_cruise='ONBOARD_STAFF'
+                        JOIN "User" u ON u.user_id=cs.user_id AND u.status='ACTIVE'
+                        WHERE assignment.request_id=req.request_id AND assignment.service_id=planned.service_id
+                          AND EXISTS (SELECT 1 FROM "UserRole" role WHERE role.user_id=cs.user_id AND role.role='ONBOARD_STAFF')
+                          AND NOT EXISTS (SELECT 1 FROM "UserRole" role WHERE role.user_id=cs.user_id AND role.role='ADMIN')
+                        ORDER BY cs.user_id)
+                FROM "StaffingRequest" req
+                JOIN "StaffingPlannedOnboardService" planned ON planned.cruise_id=req.cruise_id
+                JOIN "Service" service ON service.service_id=planned.service_id
+                LEFT JOIN "StaffingServicePlacement" placement ON placement.request_id=req.request_id
+                    AND placement.service_id=planned.service_id
+                LEFT JOIN "StaffingActiveArea" active_area ON active_area.request_id=req.request_id
+                    AND active_area.area_id=placement.area_id
+                LEFT JOIN "ShipModelObject" area ON area.ship_model_object_id=placement.area_id
+                LEFT JOIN "PosTerminal" terminal ON terminal.terminal_id=active_area.terminal_id
+                WHERE req.request_id=? ORDER BY planned.service_name, planned.service_id
+                """, (rs, i) -> new ServiceNeedProgress(rs.getObject(1, UUID.class), rs.getString(2),
+                        rs.getObject(3, UUID.class), rs.getString(4), rs.getObject(5, UUID.class), rs.getString(6),
+                        rs.getInt(7), Arrays.asList((UUID[]) rs.getArray(8).getArray())), requestId);
+    }
+
+    private boolean plannedNeedsCovered(UUID requestId, UUID cruiseId) {
+        return readPlannedServiceNeeds(requestId).stream()
+                .allMatch(need -> need.assignedUserIds().size() >= need.requiredCount()) && activitiesCovered(cruiseId);
+    }
+
     @Transactional
     public ReviewDetails saveShipPlan(UUID id, ShipPlanInput input, CasmsPrincipal actor) {
         authorize(actor, Role.SHIP_MANAGER);
@@ -769,7 +820,8 @@ public class StaffingWorkflowService {
     }
 
     private void requireShipEditor(UUID cruise, ReviewState row, CasmsPrincipal actor) {
-        if (!isShipManager(cruise, actor.getUserId()) || actor.getUserId().equals(row.requester())) {
+        if (!(row.hrBeforeShip() ? hasSelectedManager(cruise, actor.getUserId(), Role.SHIP_MANAGER)
+                : isShipManager(cruise, actor.getUserId())) || actor.getUserId().equals(row.requester())) {
             throw forbidden("STAFFING_SHIP_SCOPE_FORBIDDEN");
         }
         if (!row.v2() || !"PENDING_SHIP_REVIEW".equals(row.status())) {
@@ -841,6 +893,7 @@ public class StaffingWorkflowService {
         checkRevision(row, input.expectedRevision());
         if (!row.v2() || !"SENT_TO_HR".equals(row.status())) throw conflict("STAFFING_INVALID_TRANSITION");
         requireIndependentReviewer(row, actor, Role.HR_MANAGER);
+        if (row.hrBeforeShip()) return assignPlannedServiceNeed(id, cruise, serviceId, userId, input, row, actor);
         requireCurrentShipPlan(id, row);
         if (input.assigned() == null) throw conflict("STAFFING_NEED_ASSIGNMENT_INVALID");
 
@@ -938,6 +991,50 @@ public class StaffingWorkflowService {
         bump(id);
         decision(id, row.revision() + 1, input.assigned() ? "SERVICE_STAFF_ASSIGNED" : "SERVICE_STAFF_UNASSIGNED",
                 actor, "Service " + serviceId + " / Area " + areaId + " / User " + userId);
+        return read(id);
+    }
+
+    private Snapshot assignPlannedServiceNeed(UUID id, UUID cruise, UUID service, UUID user, NeedAssignmentInput input,
+                                              ReviewState row, CasmsPrincipal actor) {
+        var need = readPlannedServiceNeeds(id).stream().filter(item -> item.serviceId().equals(service)).findFirst()
+                .orElseThrow(() -> conflict("STAFFING_NEED_ASSIGNMENT_INVALID"));
+        if (input.assigned() == null) throw conflict("STAFFING_NEED_ASSIGNMENT_INVALID");
+        int changed;
+        if (input.assigned()) {
+            if (need.assignedUserIds().size() >= need.requiredCount()) throw conflict("STAFFING_NEED_ASSIGNMENT_INVALID");
+            if (!Boolean.TRUE.equals(jdbc.queryForObject("""
+                    SELECT EXISTS (SELECT 1 FROM "CruiseStaff" WHERE cruise_id=? AND user_id=? AND status='ACTIVE')
+                    """, Boolean.class, cruise, user))) {
+                var membership = new CruiseStaffRequest();
+                membership.setUserId(user);
+                membership.setRoleInCruise("ONBOARD_STAFF");
+                cruiseStaff.assignStaff(cruise, membership, actor);
+            }
+            changed = jdbc.update("""
+                    INSERT INTO "StaffingServiceAssignment" (request_id, service_id, cruise_staff_id)
+                    SELECT ?, ?, cs.cruise_staff_id FROM "CruiseStaff" cs
+                    JOIN "User" u ON u.user_id=cs.user_id AND u.status='ACTIVE'
+                    WHERE cs.cruise_id=? AND cs.user_id=? AND cs.status='ACTIVE' AND cs.role_in_cruise='ONBOARD_STAFF'
+                      AND EXISTS (SELECT 1 FROM "UserRole" role WHERE role.user_id=u.user_id AND role.role='ONBOARD_STAFF')
+                      AND NOT EXISTS (SELECT 1 FROM "UserRole" role WHERE role.user_id=u.user_id AND role.role='ADMIN')
+                      AND NOT EXISTS (SELECT 1 FROM "CruiseStaffDuty" duty WHERE duty.cruise_staff_id=cs.cruise_staff_id
+                          AND duty.service_id IS NOT NULL AND duty.service_id<>? AND duty.ended_at IS NULL)
+                    ON CONFLICT DO NOTHING
+                    """, id, service, cruise, user, service);
+        } else {
+            changed = jdbc.update("""
+                    DELETE FROM "StaffingServiceAssignment" assignment USING "CruiseStaff" cs
+                    WHERE assignment.request_id=? AND assignment.service_id=?
+                      AND assignment.cruise_staff_id=cs.cruise_staff_id AND cs.user_id=?
+                    """, id, service, user);
+            if (changed == 1 && need.areaId() != null) {
+                syncServiceAreaAndDuty(cruise, need.areaId(), service, user, false, actor);
+            }
+        }
+        if (changed != 1) throw conflict("STAFFING_NEED_ASSIGNMENT_INVALID");
+        bump(id);
+        decision(id, row.revision()+1, input.assigned() ? "SERVICE_STAFF_ASSIGNED" : "SERVICE_STAFF_UNASSIGNED",
+                actor, "Service " + service + " / User " + user);
         return read(id);
     }
 
@@ -1163,6 +1260,7 @@ public class StaffingWorkflowService {
                     ARRAY(SELECT jsonb_build_array(w.service_schedule_id,w.service_id,w.cruise_stop_id,
                         w.starts_at,w.ends_at,w.location,w.supplier_id,w.status,w.required_staff_count)
                         FROM "ServiceSchedule" w WHERE w.cruise_id=c.cruise_id AND w.status<>'CANCELLED'
+                          AND (NOT req.hr_before_ship OR w.operational_window_id IS NULL)
                         ORDER BY w.service_schedule_id),
                     ARRAY(SELECT jsonb_build_array(w.kind,w.window_id,w.starts_at,w.ends_at,
                         COALESCE(oa.required_staff_count, se.required_staff_count, 1))
@@ -1261,8 +1359,9 @@ public class StaffingWorkflowService {
     private boolean currentShipReviewer(UUID id) {
         return Boolean.TRUE.equals(jdbc.queryForObject("""
                 SELECT EXISTS (SELECT 1 FROM "StaffingRequest" r JOIN "Cruise" c USING (cruise_id)
-                    WHERE r.request_id=? AND %s)
-                """.formatted(ShipManagementScope.exists("c.ship_id", "manager.user_id=r.ship_reviewed_by")),
+                    WHERE r.request_id=? AND CASE WHEN r.hr_before_ship THEN %s ELSE %s END)
+                """.formatted(AssignedCruiseManagers.exists("c.cruise_id", "r.ship_reviewed_by", "SHIP_MANAGER"),
+                        ShipManagementScope.exists("c.ship_id", "manager.user_id=r.ship_reviewed_by")),
                 Boolean.class, id));
     }
 
@@ -1327,6 +1426,7 @@ public class StaffingWorkflowService {
     private Snapshot transitionV2(UUID id, UUID cruise, ReviewState row, String action, ReviewRequest input,
                                   CasmsPrincipal actor, Role role) {
         checkRevision(row, input == null ? null : input.expectedRevision());
+        if (row.hrBeforeShip()) return transitionHrBeforeShip(id, cruise, row, action, input, actor, role);
         if (role == Role.SHIP_MANAGER) {
             if ("SHIP_CHECKED".equals(action) || "SHIP_RETURN_ASM".equals(action)) {
                 requireShipEditor(cruise, row, actor);
@@ -1421,6 +1521,109 @@ public class StaffingWorkflowService {
         return read(id);
     }
 
+    private Snapshot transitionHrBeforeShip(UUID id, UUID cruise, ReviewState row, String action,
+                                            ReviewRequest input, CasmsPrincipal actor, Role role) {
+        UUID actorId = actor.getUserId();
+        if (role == Role.SHIP_MANAGER) requireShipEditor(cruise, row, actor);
+        if (role == Role.OPERATIONS_MANAGER && !hasSelectedManager(cruise, actorId, role)) {
+            throw forbidden("STAFFING_OPS_SCOPE_FORBIDDEN");
+        }
+        requireIndependentReviewer(row, actor, role);
+        Set<String> from = switch (action) {
+            case "HR_SUBMITTED" -> Set.of("SENT_TO_HR");
+            case "SHIP_CHECKED", "SHIP_RETURN_HR", "SHIP_RETURN_ASM" -> Set.of("PENDING_SHIP_REVIEW");
+            case "PLANNER_CONFIRMED" -> Set.of("SHIP_REVIEWED");
+            case "CRM_RETURN_HR", "CRM_RETURN_SHIP" -> Set.of("SHIP_REVIEWED", "PLANNER_CONFIRMED");
+            case "OPS_APPROVED", "OPS_RETURN_CRM" -> Set.of("PLANNER_CONFIRMED");
+            default -> Set.of();
+        };
+        if (!from.contains(row.status())) throw conflict("STAFFING_INVALID_TRANSITION");
+
+        boolean returning = action.contains("_RETURN_");
+        if (returning && (input.comment() == null || input.comment().isBlank())) {
+            throw conflict("STAFFING_RETURN_REASON_REQUIRED");
+        }
+        String next = switch (action) {
+            case "HR_SUBMITTED", "CRM_RETURN_SHIP" -> "PENDING_SHIP_REVIEW";
+            case "SHIP_CHECKED", "OPS_RETURN_CRM" -> "SHIP_REVIEWED";
+            case "SHIP_RETURN_HR", "CRM_RETURN_HR" -> "SENT_TO_HR";
+            case "SHIP_RETURN_ASM" -> "PENDING_ASM";
+            default -> action;
+        };
+        UUID hr = row.hr();
+        UUID ship = row.shipReviewer();
+        String fingerprint = row.shipFingerprint();
+        if ("HR_SUBMITTED".equals(action)) {
+            requireSelectedCrew(cruise, row, actorId);
+            if (!plannedNeedsCovered(id, cruise)) throw conflict("STAFFING_CREW_SHORTAGE");
+            hr = actorId;
+        } else if ("SHIP_CHECKED".equals(action)) {
+            requireSelectedCrew(cruise, row, row.hr());
+            fingerprint = validShipPlanFingerprint(id);
+            if (fingerprint == null) throw conflict("STAFFING_SHIP_PLAN_INCOMPLETE");
+            for (var need : readPlannedServiceNeeds(id)) {
+                if (need.areaId() == null) throw conflict("STAFFING_SHIP_PLAN_INCOMPLETE");
+                for (UUID member : need.assignedUserIds()) {
+                    syncServiceAreaAndDuty(cruise, need.areaId(), need.serviceId(), member, true, actor);
+                }
+            }
+            if (!needsCovered(id, cruise)) throw conflict("STAFFING_CREW_SHORTAGE");
+            ship = actorId;
+            handoffs.completeShipForStaffing(cruise, actor);
+        } else if (!returning) {
+            requireCurrentShipPlan(id, row);
+            requireSelectedCrew(cruise, row, row.hr());
+            if (!needsCovered(id, cruise)) throw conflict("STAFFING_CREW_SHORTAGE");
+        }
+        if (Set.of("PENDING_ASM", "SENT_TO_HR", "PENDING_SHIP_REVIEW").contains(next)) {
+            fingerprint = null;
+            ship = null;
+        }
+        if (Set.of("PENDING_ASM", "SENT_TO_HR").contains(next)) hr = null;
+        if ("SHIP_RETURN_ASM".equals(action)) handoffs.returnAsmFromStaffing(cruise, actor, input.comment());
+
+        jdbc.update("""
+                UPDATE "StaffingRequest" SET status=?, revision=revision+1, updated_at=now(),
+                    ship_review_fingerprint=?, ship_reviewed_by=?, dispatched_by=COALESCE(?, requested_by),
+                    hr_submitted_by=?, planner_confirmed_by=?, ops_approved_by=?,
+                    staffing_approved_revision=CASE WHEN ? THEN revision+1 ELSE NULL END
+                WHERE request_id=?
+                """, next, fingerprint, ship, hr, hr,
+                "PLANNER_CONFIRMED".equals(action) ? actorId : "OPS_APPROVED".equals(action) ? row.planner() : null,
+                "OPS_APPROVED".equals(action) ? actorId : null, "OPS_APPROVED".equals(action), id);
+        if ("PENDING_ASM".equals(next)) {
+            clearSyncedAssignmentsOnReturn(id, actor);
+        }
+        decision(id, row.revision() + 1, action, actor, input.comment());
+        notifyNext(id, cruise, next);
+        return read(id);
+    }
+
+    private boolean hasSelectedManager(UUID cruise, UUID user, Role role) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("SELECT "
+                + AssignedCruiseManagers.exists("?", "?", role.name()), Boolean.class, cruise, user));
+    }
+
+    private void requireSelectedCrew(UUID cruise, ReviewState row, UUID hr) {
+        for (Role role : List.of(Role.SHIP_MANAGER, Role.OPERATIONS_MANAGER)) {
+            List<UUID> selected = jdbc.queryForList("""
+                    SELECT c.user_id FROM "CruiseStaff" c WHERE c.cruise_id=? AND c.role_in_cruise=? AND %s
+                    """.formatted(AssignedCruiseManagers.exists("c.cruise_id", "c.user_id", role.name())),
+                    UUID.class, cruise, role.name());
+            if (selected.size() != 1 || selected.contains(hr) || selected.contains(row.requester())) {
+                throw conflict(role == Role.SHIP_MANAGER ? "STAFFING_SHIP_MANAGER_REQUIRED" : "STAFFING_OPERATIONS_MANAGER_REQUIRED");
+            }
+        }
+        Integer captains = jdbc.queryForObject("""
+                SELECT count(*) FROM "CruiseStaff" cs
+                JOIN "User" u ON u.user_id=cs.user_id AND u.status='ACTIVE'
+                JOIN "Employee" e ON e.user_id=cs.user_id AND e.status='ACTIVE' AND e.captain_profile_verified
+                WHERE cs.cruise_id=? AND cs.role_in_cruise='CAPTAIN' AND cs.status='ACTIVE'
+                  AND EXISTS (SELECT 1 FROM "UserRole" r WHERE r.user_id=u.user_id AND r.role='ONBOARD_STAFF')
+                """, Integer.class, cruise);
+        if (!Integer.valueOf(1).equals(captains)) throw conflict("STAFFING_CAPTAIN_REQUIRED");
+    }
+
     private String cruiseCodeOf(UUID cruiseId) {
         return jdbc.queryForList("SELECT cruise_code FROM \"Cruise\" WHERE cruise_id=?", String.class, cruiseId)
                 .stream().findFirst().orElse("chuyến khởi hành");
@@ -1452,6 +1655,8 @@ public class StaffingWorkflowService {
     private void notifyNext(UUID id, UUID cruise, String status) {
         String code = cruiseCodeOf(cruise);
         String label = cruiseDisplayLabel(cruise);
+        boolean hrBeforeShip = Boolean.TRUE.equals(jdbc.queryForObject(
+                "SELECT hr_before_ship FROM \"StaffingRequest\" WHERE request_id=?", Boolean.class, id));
         boolean legacyHrReview = "SHIP_CONFIRMED".equals(status) && Boolean.TRUE.equals(jdbc.queryForObject("""
                 SELECT workflow_version='LEGACY' AND ship_review_workflow
                 FROM "StaffingRequest" WHERE request_id=?
@@ -1469,8 +1674,10 @@ public class StaffingWorkflowService {
         String content = switch (status) {
             case "PENDING_ASM" -> "Quản lý lịch trình đã gửi yêu cầu chuẩn bị chương trình & dịch vụ cho chuyến " + label + ".";
             case "PENDING_SHIP_REVIEW" -> "Chương trình và định biên dịch vụ chuyến " + label + " đã sẵn sàng. Vui lòng mở khu vực, gán máy POS và bố trí dịch vụ.";
-            case "SHIP_REVIEWED" -> "Quản lý tàu đã xác nhận phương án tàu cho chuyến " + label + ". Vui lòng kiểm tra và chuyển Quản lý nhân sự phân công.";
-            case "SENT_TO_HR" -> "Phương án tàu chuyến " + label + " đã sẵn sàng. Vui lòng phân công nhân sự cho các vị trí và ca hoạt động.";
+            case "SHIP_REVIEWED" -> hrBeforeShip ? "Quản lý tàu đã bố trí chuyến " + label + ". Vui lòng rà soát và trình vận hành."
+                    : "Quản lý tàu đã xác nhận phương án tàu cho chuyến " + label + ". Vui lòng kiểm tra và chuyển Quản lý nhân sự phân công.";
+            case "SENT_TO_HR" -> hrBeforeShip ? "Vui lòng phân công nhân sự theo chương trình chuyến " + label + "."
+                    : "Phương án tàu chuyến " + label + " đã sẵn sàng. Vui lòng phân công nhân sự cho các vị trí và ca hoạt động.";
             case "HR_SUBMITTED" -> "Quản lý nhân sự đã hoàn tất phân công cho chuyến " + label + ". Quản lý lịch trình cần rà soát tổng thể và trình Quản lý vận hành phê duyệt.";
             case "SHIP_CONFIRMED" -> "Quản lý tàu đã xác nhận phương án nhân sự chuyến " + label
                     + (legacyHrReview ? ". Quản lý nhân sự cần xét duyệt phương án."
@@ -1483,6 +1690,7 @@ public class StaffingWorkflowService {
         List<UUID> recipients = jdbc.queryForList("""
                 SELECT u.user_id
                 FROM "User" u JOIN "Cruise" c ON c.cruise_id=?
+                JOIN "StaffingRequest" req ON req.cruise_id=c.cruise_id AND req.request_id=?
                 WHERE u.status='ACTIVE' AND CASE ?
                     WHEN 'PENDING_ASM' THEN EXISTS (
                         SELECT 1 FROM "UserRole" ur WHERE ur.user_id=u.user_id AND ur.role='ACTIVITY_SERVICE_MANAGER')
@@ -1492,14 +1700,16 @@ public class StaffingWorkflowService {
                         SELECT 1 FROM "UserRole" ur WHERE ur.user_id=u.user_id AND ur.role='HR_MANAGER')
                         ELSE u.user_id=c.preparation_coordinator_id END
                     WHEN 'OPS_APPROVED' THEN u.user_id=c.preparation_coordinator_id
-                    WHEN 'PENDING_SHIP_REVIEW' THEN %s
+                    WHEN 'PENDING_SHIP_REVIEW' THEN CASE WHEN req.hr_before_ship THEN %s ELSE %s END
                     WHEN 'SENT_TO_HR' THEN EXISTS (
                         SELECT 1 FROM "UserRole" ur WHERE ur.user_id=u.user_id AND ur.role='HR_MANAGER')
-                    WHEN 'PLANNER_CONFIRMED' THEN EXISTS (
-                        SELECT 1 FROM "UserRole" ur WHERE ur.user_id=u.user_id AND ur.role='OPERATIONS_MANAGER')
+                    WHEN 'PLANNER_CONFIRMED' THEN CASE WHEN req.hr_before_ship THEN %s ELSE EXISTS (
+                        SELECT 1 FROM "UserRole" ur WHERE ur.user_id=u.user_id AND ur.role='OPERATIONS_MANAGER') END
                     ELSE false END
-                """.formatted(ShipManagementScope.exists("c.ship_id", "manager.user_id=u.user_id")),
-                UUID.class, cruise, status, legacyHrReview);
+                """.formatted(AssignedCruiseManagers.exists("c.cruise_id", "u.user_id", "SHIP_MANAGER"),
+                        ShipManagementScope.exists("c.ship_id", "manager.user_id=u.user_id"),
+                        AssignedCruiseManagers.exists("c.cruise_id", "u.user_id", "OPERATIONS_MANAGER")),
+                UUID.class, cruise, id, status, legacyHrReview);
 
         recipients.forEach(uid -> sendUserNotice(uid, "STAFFING_WORKFLOW", title, content));
     }
@@ -1515,12 +1725,13 @@ public class StaffingWorkflowService {
         return jdbc.query("""
                 SELECT status,revision,requested_by,hr_submitted_by,ship_confirmed_by,planner_confirmed_by,
                     ship_review_workflow,hr_approved_by,ship_review_fingerprint,
-                    asm_program_workflow,service_review_fingerprint,workflow_version,ship_reviewed_by
+                    asm_program_workflow,service_review_fingerprint,workflow_version,ship_reviewed_by,hr_before_ship
                 FROM "StaffingRequest" WHERE request_id=? FOR UPDATE
                 """, (rs, i) -> new ReviewState(rs.getString(1), rs.getLong(2), rs.getObject(3, UUID.class),
                         rs.getObject(4, UUID.class), rs.getObject(5, UUID.class), rs.getObject(6, UUID.class),
                         rs.getBoolean(7), rs.getObject(8, UUID.class), rs.getString(9),
-                        rs.getBoolean(10), rs.getString(11), rs.getString(12), rs.getObject(13, UUID.class)), requestId)
+                        rs.getBoolean(10), rs.getString(11), rs.getString(12), rs.getObject(13, UUID.class),
+                        rs.getBoolean(14)), requestId)
                 .stream().findFirst().orElseThrow(() -> conflict("STAFFING_REQUEST_NOT_FOUND"));
     }
 
@@ -1549,6 +1760,12 @@ public class StaffingWorkflowService {
         if (request.v2()) {
             requireShipEditor(cruiseId, request, actor);
             checkRevision(request, expectedRevision);
+            if (request.hrBeforeShip() && serviceId != null) {
+                readPlannedServiceNeeds(requestId).stream().filter(need -> need.serviceId().equals(serviceId))
+                        .filter(need -> need.areaId() != null && !need.areaId().equals(areaId))
+                        .forEach(need -> need.assignedUserIds().forEach(member ->
+                                syncServiceAreaAndDuty(cruiseId, need.areaId(), serviceId, member, false, actor)));
+            }
             placeV2(requestId, cruiseId, areaId, terminalId, serviceId);
             if (serviceId != null) {
                 confirmServiceLocationProposal(cruiseId, serviceId, actor.getUserId());
@@ -2114,21 +2331,25 @@ public class StaffingWorkflowService {
         }
         var row = lockRequest(requestId);
         if (!row.v2()) return;
-        if (!Set.of("HR_SUBMITTED", "SHIP_CONFIRMED", "PLANNER_CONFIRMED", "OPS_APPROVED").contains(row.status())) {
+        Set<String> readyStatuses = row.hrBeforeShip() ? Set.of("SHIP_REVIEWED", "PLANNER_CONFIRMED", "OPS_APPROVED")
+                : Set.of("HR_SUBMITTED", "SHIP_CONFIRMED", "PLANNER_CONFIRMED", "OPS_APPROVED");
+        if (!readyStatuses.contains(row.status())) {
             throw conflict("STAFFING_HR_SUBMISSION_REQUIRED");
         }
         if (actorUserId.equals(row.hr()) || actorUserId.equals(row.shipReviewer()) || actorUserId.equals(row.ship())) {
             throw conflict("STAFFING_SELF_APPROVAL");
         }
         requireCurrentShipPlan(requestId, row);
+        if (row.hrBeforeShip()) requireSelectedCrew(cruiseId, row, row.hr());
         if (!needsCovered(requestId, cruiseId)) throw conflict("STAFFING_CREW_SHORTAGE");
-        if (Set.of("HR_SUBMITTED", "SHIP_CONFIRMED").contains(row.status())) {
+        if (Set.of("HR_SUBMITTED", "SHIP_CONFIRMED", "SHIP_REVIEWED").contains(row.status())) {
             jdbc.update("""
                     UPDATE "StaffingRequest"
                     SET status='PLANNER_CONFIRMED', revision=revision+1, updated_at=now(), planner_confirmed_by=?
                     WHERE request_id=?
                     """, actorUserId, requestId);
             decision(requestId, row.revision() + 1, "PLANNER_CONFIRMED", actorUserId, null);
+            if (row.hrBeforeShip()) notifyNext(requestId, cruiseId, "PLANNER_CONFIRMED");
         }
     }
 
@@ -2149,12 +2370,28 @@ public class StaffingWorkflowService {
         if (!row.v2() || !Set.of("PLANNER_CONFIRMED", "OPS_APPROVED").contains(row.status())) return;
         jdbc.update("""
                 UPDATE "StaffingRequest"
-                SET status='HR_SUBMITTED', revision=revision+1, updated_at=now(),
+                SET status=CASE WHEN hr_before_ship THEN 'SHIP_REVIEWED' ELSE 'HR_SUBMITTED' END,
+                    revision=revision+1, updated_at=now(),
                     ship_confirmed_by=NULL, planner_confirmed_by=NULL,
                     ops_approved_by=NULL, staffing_approved_revision=NULL
                 WHERE request_id=?
                 """, requestId);
         decision(requestId, row.revision() + 1, "OPS_RETURN_CRM", actorUserId, reason);
+        if (row.hrBeforeShip()) notifyNext(requestId, cruiseId, "SHIP_REVIEWED");
+    }
+
+    public boolean usesAssignedPlanRecipients(UUID cruiseId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS (SELECT 1 FROM "StaffingRequest" WHERE cruise_id=? AND hr_before_ship
+                    AND status NOT IN ('CANCELLED','RETURNED'))
+                """, Boolean.class, cruiseId));
+    }
+
+    public void requireSelectedPlanReviewer(UUID cruiseId, UUID actorUserId) {
+        if (usesAssignedPlanRecipients(cruiseId)
+                && !hasSelectedManager(cruiseId, actorUserId, Role.OPERATIONS_MANAGER)) {
+            throw forbidden("STAFFING_OPS_SCOPE_FORBIDDEN");
+        }
     }
 
     /** Record the staffing decision in the same transaction as OPS approval of the dossier. */
@@ -2168,6 +2405,7 @@ public class StaffingWorkflowService {
             return null;
         }
         ReviewState row = lockRequest(requestId);
+        if (row.hrBeforeShip()) requireSelectedPlanReviewer(cruiseId, actorUserId);
         if ("OPS_APPROVED".equals(row.status())) {
             // Idempotent: verify current ship plan is still valid, do not create duplicate decision or bump revision.
             if (row.v2()) {

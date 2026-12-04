@@ -39,6 +39,13 @@ public class EmployeeAccountController {
         return ApiResponse.success(service.assignableRoles(actor));
     }
 
+    @GetMapping("/profile-options")
+    @PreAuthorize("hasAnyRole('ADMIN','HR_MANAGER') and hasAnyAuthority('USER_READ','USER_CREATE')")
+    public ApiResponse<List<EmployeeAccountService.ProfileOption>> profileOptions(
+            @AuthenticationPrincipal CasmsPrincipal actor) {
+        return ApiResponse.success(service.profileOptions(actor));
+    }
+
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
     @PreAuthorize("hasAnyRole('ADMIN','HR_MANAGER') and hasAuthority('USER_CREATE')")

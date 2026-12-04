@@ -19,3 +19,6 @@ sequenceDiagram
 ```
 
 See the [reviewed HR flow](../ITINERARY-PROGRAM-FLOWS.md#tài-khoản-nhân-viên-và-nhập-excel).
+
+
+Cột employeeCode mặc định dùng định dạng Text. Sheet Profile options chứa bộ ba role, department, position đã lọc bằng quyền cấp vai trò. Header sheet Employees giữ tương thích với mẫu cũ. [Danh mục hồ sơ](get-employees-profile-options.md).

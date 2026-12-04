@@ -93,6 +93,11 @@ public class CruiseMainflowService {
                 """, Boolean.class, id));
     }
 
+    public boolean usesAssignedPlanRecipients(UUID cruiseId) {
+        var staffing = staffingWorkflowServices == null ? null : staffingWorkflowServices.getIfAvailable();
+        return staffing != null && staffing.usesAssignedPlanRecipients(cruiseId);
+    }
+
     public record Action(
             Long expectedRevision,
             String reason,
@@ -1222,6 +1227,8 @@ SELECT EXISTS(SELECT 1 FROM "CruisePricingPolicy" p JOIN "Cruise" c USING(cruise
                 after = "WITHDRAWN";
             }
             case "APPROVE", "REJECT", "REQUEST_REVISION" -> {
+                var assignedStaffing = staffingWorkflowServices == null ? null : staffingWorkflowServices.getIfAvailable();
+                if (assignedStaffing != null) assignedStaffing.requireSelectedPlanReviewer(id, actor);
                 if ("APPROVE".equals(action)) portWindowEvaluator.requireCruise(id);
                 boolean reopening =
                         "REQUEST_REVISION".equals(action)

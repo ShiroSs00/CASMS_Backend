@@ -891,7 +891,7 @@ class Phase05PostgresIntegrationTest {
     // CASE 7: Shared Pool — Concurrent Open, Adjacent [start,end), Closed Holds, Legacy Bypass, Cruise Isolation
     // =========================================================================
     @Test
-    void case07_sharedPoolConcurrentOpenAdjacentClosedHoldsLegacyAndCruiseIsolation() throws Exception {
+    void case07_sharedPlacementConcurrentOpenAdjacentClosedHoldsAndCruiseIsolation() throws Exception {
         Fixture f = createBaseFixture(CruiseStatus.PUBLISHED, BigDecimal.ZERO, "VND",
                 "SESSION", ServiceUsagePolicy.UNLIMITED, null, null, null);
         // Add second service on same ship/deck + valid staffing placement for both services
@@ -928,8 +928,8 @@ class Phase05PostgresIntegrationTest {
                     VALUES (?, ?, 1, 'qa://model', 'GLB', 'READY')
                     """, modelId, f.shipId());
             jdbc.update("""
-                    INSERT INTO "ShipModelObject"(ship_model_object_id, ship_model_id, deck_id, node_key, object_type, display_name)
-                    VALUES (?, ?, ?, 'area-qa', 'FACILITY', 'Spa Zone')
+                    INSERT INTO "ShipModelObject"(ship_model_object_id, ship_model_id, deck_id, node_key, object_type, display_name, area_usage)
+                    VALUES (?, ?, ?, 'area-qa', 'FACILITY', 'Spa Zone', 'SERVICE')
                     """, areaId, modelId, f.deckId());
             jdbc.update("""
                     INSERT INTO "AreaServiceAssignment"(assignment_id, area_object_id, service_id, enabled)
@@ -986,7 +986,7 @@ class Phase05PostgresIntegrationTest {
         assertEquals(2, slotsA.size());
         assertEquals(2, slotsB.size());
 
-        // 7a. Concurrent open on same interval [T, T+1h) with pool=4, each asking cap=3 (3+3=6 > 4)
+        // 7a. Concurrent open on same interval [T, T+1h) for two services sharing a verified placement
         ExecutorService pool = Executors.newFixedThreadPool(2);
         try {
             CyclicBarrier barrier = new CyclicBarrier(2);
@@ -994,7 +994,7 @@ class Phase05PostgresIntegrationTest {
             Future<?> openA = pool.submit(() -> {
                 try {
                     barrier.await(5, TimeUnit.SECONDS);
-                    inNewTx(() -> fixedSlotService.setOpen(f.cruiseId(), winAId, slotsA.get(0).id(), true, 4, 3));
+                    inNewTx(() -> fixedSlotService.setOpen(f.cruiseId(), winAId, slotsA.get(0).id(), true, 3));
                     ok.incrementAndGet();
                 } catch (Exception e) {
                     requireExpectedRaceRejection(e,"FIXED_SLOT_SHARED_CAPACITY");
@@ -1004,7 +1004,7 @@ class Phase05PostgresIntegrationTest {
             Future<?> openB = pool.submit(() -> {
                 try {
                     barrier.await(5, TimeUnit.SECONDS);
-                    inNewTx(() -> fixedSlotService.setOpen(f.cruiseId(), winBId, slotsB.get(0).id(), true, 4, 3));
+                    inNewTx(() -> fixedSlotService.setOpen(f.cruiseId(), winBId, slotsB.get(0).id(), true, 3));
                     ok.incrementAndGet();
                 } catch (Exception e) {
                     requireExpectedRaceRejection(e,"FIXED_SLOT_SHARED_CAPACITY");
@@ -1013,7 +1013,7 @@ class Phase05PostgresIntegrationTest {
             });
             openA.get(15, TimeUnit.SECONDS);
             openB.get(15, TimeUnit.SECONDS);
-            assertEquals(1, ok.get(), "Only 1 overlapping slot may open when 3+3 > pool 4");
+            assertEquals(1, ok.get(), "Only one overlapping slot may open at the shared placement");
             assertEquals(1, fail.get());
         } finally {
             pool.shutdownNow();
@@ -1029,46 +1029,20 @@ class Phase05PostgresIntegrationTest {
         UUID loserWin = aWon ? winBId : winAId;
         UUID loserSlot1 = aWon ? slotsB.get(1).id() : slotsA.get(1).id();
 
-        // 7b. Adjacent [T+1h, T+2h) slot opens with full pool cap=4 (half-open [start,end) does NOT add!)
-        var adjView = inNewTx(() -> fixedSlotService.setOpen(f.cruiseId(), loserWin, loserSlot1, true, 4, 4));
+        // 7b. Adjacent [T+1h, T+2h) slot does not overlap because intervals are half-open
+        var adjView = inNewTx(() -> fixedSlotService.setOpen(f.cruiseId(), loserWin, loserSlot1, true, 4));
         assertEquals("OPEN", adjView.status());
 
-        // 7c. Winner slot 0 gets booking of qty=2, then closes -> closed slot still holds 2 against pool 4!
+        // 7c. Winner slot 0 gets booking of qty=2, then closes -> closed slot still holds 2 at the shared placement
         inNewTx(() -> requestService.create(f.passengerUserId(), winnerSvc, f.bookingPassengerId(), winnerSlot0, 2, "hold2", null));
         inNewTx(() -> fixedSlotService.setOpen(f.cruiseId(), winnerWin, winnerSlot0, false));
-        // Loser slot 0 asking cap=3 must fail (2 held + 3 = 5 > 4)
+        // The other slot cannot open while the closed slot still has holds
         assertEquals("FIXED_SLOT_SHARED_CAPACITY", assertThrows(BusinessException.class, () ->
-                inNewTx(() -> fixedSlotService.setOpen(f.cruiseId(), loserWin, loserSlot0, true, 4, 3))).getCode());
-        // Loser slot 0 asking cap=2 succeeds (2 held + 2 = 4 <= 4)
-        var opened2 = inNewTx(() -> fixedSlotService.setOpen(f.cruiseId(), loserWin, loserSlot0, true, 4, 2));
-        assertEquals("OPEN", opened2.status());
+                inNewTx(() -> fixedSlotService.setOpen(f.cruiseId(), loserWin, loserSlot0, true, 3))).getCode());
+        ServiceScheduleManagementService unwrapped =
+                org.springframework.test.util.AopTestUtils.getTargetObject(scheduleManagement);
 
-        // 7d. Legacy schedule API cannot bypass shared pool overlap
-        UUID thirdSvcId = inNewTx(() -> {
-            String t = tag();
-            Service s3 = new Service();
-            s3.setServiceCode("SV3-" + t); s3.setServiceName("Legacy " + t); s3.setServiceType("WELLNESS");
-            s3.setPrice(BigDecimal.ZERO); s3.setCurrencyCode("VND"); s3.setCapacity(10);
-            s3.setRequiresSchedule(true); s3.setCanBuyPreCruise(true); s3.setCanBuyOnboard(true);
-            s3.setCanSellIndependently(true); s3.setUnitCode("SESSION");
-            s3.setPreCruiseUsagePolicy(ServiceUsagePolicy.UNLIMITED); s3.setUsageTimeZone("Asia/Ho_Chi_Minh");
-            s3.setDurationMinutes(60); s3.setStatus(ServiceStatus.ACTIVE);
-            s3 = serviceRepo.saveAndFlush(s3);
-            DeckServiceAssignment dsa3 = new DeckServiceAssignment();
-            dsa3.setDeck(deckRepo.findById(f.deckId()).orElseThrow()); dsa3.setService(s3);
-            deckServiceRepo.saveAndFlush(dsa3);
-            return s3.getServiceId();
-        });
-        // 7d. Legacy schedule API cannot bypass shared pool overlap (blocked by both PLAN_FROZEN guard and FIXED_SLOT_SHARED_CAPACITY)
-        assertEquals("PLAN_FROZEN", assertThrows(BusinessException.class, () ->
-                inNewTx(() -> scheduleManagement.create(thirdSvcId, f.cruiseId(), null, null,
-                        slotsA.get(0).startsAt(), slotsA.get(0).endsAt(), "Deck 1", 2))).getCode());
-        ServiceScheduleManagementService unwrapped = org.springframework.test.util.AopTestUtils.getTargetObject(scheduleManagement);
-        assertEquals("FIXED_SLOT_SHARED_CAPACITY", assertThrows(BusinessException.class, () ->
-                inNewTx(() -> unwrapped.create(thirdSvcId, f.cruiseId(), null, null,
-                        slotsA.get(0).startsAt(), slotsA.get(0).endsAt(), "Deck 1", 2))).getCode());
-
-        // 7e. Different cruise is completely isolated from Cruise 1's pool
+        // 7e. Different cruise is completely isolated from Cruise 1's placement
         Fixture f2 = createBaseFixture(CruiseStatus.PUBLISHED, BigDecimal.ZERO, "VND",
                 "SESSION", ServiceUsagePolicy.UNLIMITED, null, null, null);
         var otherCruiseSched = inNewTx(() -> unwrapped.create(f2.serviceId(), f2.cruiseId(), null, null,

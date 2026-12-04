@@ -30,3 +30,9 @@ Quản lý tàu không thấy yêu cầu ở PENDING_ASM. Quản lý dịch vụ
 [Xem luồng đầy đủ](../SHIP-STAFFING-HANDOFF.md).
 
 Phần thay đổi đã rà soát về quyền theo tàu, thông báo và bước HR được mô tả trong [luồng staffing](../SHIP-STAFFING-HANDOFF.md#phạm-vi-quản-lý-tàu-và-chuyển-giao-v2).
+
+## Yêu cầu mới HR trước Ship
+
+HR nhận SENT_TO_HR. Từ PENDING_SHIP_REVIEW, Ship được chỉ định có thể nhận việc theo trạng thái.
+
+[Luồng đầy đủ](../SHIP-STAFFING-HANDOFF.md#yêu-cầu-v2-mới-theo-thứ-tự-hr-trước-ship).

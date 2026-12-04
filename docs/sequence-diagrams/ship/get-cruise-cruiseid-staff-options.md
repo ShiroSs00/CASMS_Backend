@@ -42,3 +42,9 @@ Requires CRUISE_STAFF_ASSIGN at the controller. Optional shipboardOnly=true retu
 ## HR assignment lifecycle
 
 Only eligible accounts without any ACTIVE cruise assignment are included. See [assignment lifecycle](../ITINERARY-PROGRAM-FLOWS.md#một-chuyến-đang-hiệu-lực-cho-mỗi-nhân-viên).
+
+## Yêu cầu mới HR trước Ship
+
+Danh sách CAPTAIN dùng hồ sơ nhân viên có chức vụ Thuyền trưởng đã xác thực. SHIP_MANAGER và OPERATIONS_MANAGER dùng vai trò tài khoản hiện hành.
+
+[Luồng đầy đủ](../SHIP-STAFFING-HANDOFF.md#yêu-cầu-v2-mới-theo-thứ-tự-hr-trước-ship).

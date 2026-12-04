@@ -11,3 +11,9 @@ See the [reviewed flow](../CRUISE-PREPARATION-REVIEW-FLOWS.md) for authorization
 [Xem luồng đầy đủ](../SHIP-STAFFING-HANDOFF.md).
 
 Scope Quản lý tàu của phần thay đổi này lấy từ quan hệ tàu và tài khoản còn hoạt động. Xem [luồng staffing](../SHIP-STAFFING-HANDOFF.md#phạm-vi-quản-lý-tàu-và-chuyển-giao-v2).
+
+## Yêu cầu mới HR trước Ship
+
+Việc nhóm ASM của yêu cầu mới được bàn giao tiếp cho HR khi hoàn tất.
+
+[Luồng đầy đủ](../SHIP-STAFFING-HANDOFF.md).

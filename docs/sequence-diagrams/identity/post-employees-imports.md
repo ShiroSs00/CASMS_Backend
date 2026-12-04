@@ -34,3 +34,6 @@ sequenceDiagram
 ```
 
 See the [shared bearer authentication flow](../BEARER-AUTHENTICATION.md) and the [reviewed HR flow](../ITINERARY-PROGRAM-FLOWS.md#tài-khoản-nhân-viên-và-nhập-excel).
+
+
+Parser giữ mã có số 0 đầu từ ô Text, đọc ô numeric nguyên tối đa 15 chữ số, giữ zero-mask 0 của mẫu cũ và trả INVALID_EMPLOYEE_CODE_NUMERIC cho số không phù hợp. Upload kiểm danh mục role/phòng ban/chức vụ và mã chuẩn hóa trùng trong file hoặc database. Cặp không hợp lệ trả EMPLOYEE_PROFILE_OPTION_INVALID theo số dòng Excel. Preview chỉ ghi batch. [Danh mục hồ sơ](get-employees-profile-options.md).

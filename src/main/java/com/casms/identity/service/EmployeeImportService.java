@@ -7,6 +7,7 @@ import com.casms.common.exception.ResourceNotFoundException;
 import com.casms.identity.enums.Role;
 import com.casms.identity.repository.UserRepository;
 import com.casms.identity.service.EmployeeAccountService.CreateInput;
+import com.casms.identity.service.EmployeeAccountService.ProfileOption;
 import com.casms.security.principal.CasmsPrincipal;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -42,12 +43,15 @@ public class EmployeeImportService {
     public record Batch(UUID batchId, String status, List<RowResult> rows) {}
 
     public byte[] template(CasmsPrincipal actor) {
-        return EmployeeWorkbook.template(accounts.assignableRoles(actor));
+        var roles = accounts.assignableRoles(actor);
+        return EmployeeWorkbook.template(roles,
+                accounts.profileOptions(actor).stream().filter(option -> roles.contains(option.role())).toList());
     }
 
     @Transactional
     public Batch upload(byte[] workbook, CasmsPrincipal actor) {
         List<Role> roles = accounts.assignableRoles(actor);
+        var options = accounts.profileOptions(actor);
         var parsed = EmployeeWorkbook.read(workbook);
         UUID batch = jdbc.queryForObject("""
                 INSERT INTO "EmployeeImportBatch" (created_by) VALUES (?) RETURNING batch_id
@@ -57,7 +61,7 @@ public class EmployeeImportService {
         for (var row : parsed) {
             CreateInput input = row.input();
             String error = row.error();
-            if (error == null) error = validate(input, roles, codes, emails);
+            if (error == null) error = validate(input, roles, options, codes, emails);
             jdbc.update("""
                     INSERT INTO "EmployeeImportRow" (batch_id, row_number, payload, validation_error, result)
                     VALUES (?, ?, ?::jsonb, ?, ?)
@@ -118,7 +122,7 @@ public class EmployeeImportService {
                 """, String.class, batch, number);
         if (rows.isEmpty()) return;
         var input = deserialize(rows.getFirst());
-        String error = validate(input, accounts.assignableRoles(actor), new HashSet<>(), new HashSet<>());
+        String error = validate(input, accounts.assignableRoles(actor), accounts.profileOptions(actor), new HashSet<>(), new HashSet<>());
         if (error != null) {
             failRow(batch, number, error);
             return;
@@ -137,21 +141,25 @@ public class EmployeeImportService {
                 """, error, batch, number);
     }
 
-    private String validate(CreateInput input, List<Role> roles, Set<String> codes, Set<String> emails) {
+    private String validate(CreateInput input, List<Role> roles, List<ProfileOption> options,
+            Set<String> codes, Set<String> emails) {
         var violations = validator.validate(input);
         if (!violations.isEmpty()) {
             return "INVALID_FIELDS:" + violations.stream().map(v -> v.getPropertyPath().toString())
                     .distinct().sorted().collect(Collectors.joining(","));
         }
         if (!roles.contains(input.role())) return "EMPLOYEE_ROLE_FORBIDDEN";
-        String code = input.employeeCode().toUpperCase(Locale.ROOT);
+        try {
+            EmployeeAccountService.requireProfileOption(input.department(), input.position(), List.of(input.role()), options);
+        } catch (BusinessException failure) {
+            return failure.getCode();
+        }
+        String code = input.employeeCode();
         String email = input.email().trim().toLowerCase(Locale.ROOT);
         if (!codes.add(code)) return "DUPLICATE_EMPLOYEE_CODE_IN_BATCH";
         if (!emails.add(email)) return "DUPLICATE_EMAIL_IN_BATCH";
         if (users.findByNormalizedEmail(email).isPresent() || users.existsByUsername(email)) return "EMPLOYEE_EMAIL_EXISTS";
-        if (Boolean.TRUE.equals(jdbc.queryForObject("""
-                SELECT EXISTS(SELECT 1 FROM "Employee" WHERE employee_code = ?)
-                """, Boolean.class, code))) return "EMPLOYEE_CODE_EXISTS";
+        if (accounts.employeeCodeExists(code)) return "EMPLOYEE_CODE_EXISTS";
         return null;
     }
 

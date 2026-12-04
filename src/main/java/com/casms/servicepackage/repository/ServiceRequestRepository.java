@@ -44,6 +44,8 @@ public interface ServiceRequestRepository extends JpaRepository<ServiceRequest, 
 
     boolean existsByService_ServiceId(UUID serviceId);
 
+    boolean existsByServiceSchedule_ServiceScheduleId(UUID scheduleId);
+
     List<ServiceRequest> findByPassenger_PassengerId(UUID passengerId);
 
     List<ServiceRequest> findByPassenger_User_UserId(UUID userId);

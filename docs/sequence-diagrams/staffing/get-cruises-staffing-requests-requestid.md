@@ -24,3 +24,9 @@ sequenceDiagram
 [Xem đầy đủ các bước bàn giao](../SHIP-STAFFING-HANDOFF.md).
 
 Phần thay đổi đã rà soát về quyền theo tàu, thông báo và bước HR được mô tả trong [luồng staffing](../SHIP-STAFFING-HANDOFF.md#phạm-vi-quản-lý-tàu-và-chuyển-giao-v2).
+
+## Yêu cầu mới HR trước Ship
+
+Snapshot trả hrBeforeShip. SENT_TO_HR của yêu cầu mới xảy ra trước khi Ship thực hiện bố trí.
+
+[Luồng đầy đủ](../SHIP-STAFFING-HANDOFF.md#yêu-cầu-v2-mới-theo-thứ-tự-hr-trước-ship).

@@ -21,3 +21,6 @@ sequenceDiagram
 ```
 
 See the [reviewed HR flow](../ITINERARY-PROGRAM-FLOWS.md#tài-khoản-nhân-viên-và-nhập-excel).
+
+
+Confirm kiểm lại quyền cấp role, cặp hồ sơ, mã và email trùng trong từng transaction dòng. Chỉ dòng PENDING được xét. Kết quả và khóa dòng giữ chính sách batch hiện có. [Danh mục hồ sơ](get-employees-profile-options.md).

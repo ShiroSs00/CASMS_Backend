@@ -258,9 +258,9 @@ public class ServiceScheduleManagementService {
                     "A cruise or cruise stop is required to assign a service");
         if (schedule.getOperationalWindowId() == null) {
             lockCruise(cruise.getCruiseId());
-            if (schedules.hasOverlappingBookableService(cruise.getCruiseId(), serviceId, startsAt, endsAt, false)) {
+            if (schedules.hasOverlappingSharedResource(cruise.getCruiseId(), serviceId, startsAt, endsAt, false)) {
                 throw new BusinessException(HttpStatus.CONFLICT, "FIXED_SLOT_SHARED_CAPACITY",
-                        "Nguồn lực phục vụ trùng giờ hoặc chưa xác minh được.");
+                        "Một dịch vụ khác đang sử dụng cùng khu vực hoặc POS trong khoảng giờ này.");
             }
             if (schedules.findOverlappingSlots(cruise.getCruiseId(), serviceId, startsAt, endsAt).stream()
                     .anyMatch(existing -> existing.getOperationalWindowId() != null)) {

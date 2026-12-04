@@ -1,5 +1,48 @@
 # Bàn giao chương trình, kiểm tra tàu và bố trí nhân sự
 
+## Yêu cầu V2 mới theo thứ tự HR trước Ship
+
+`hrBeforeShip=true` xác định trình tự dưới đây. Các sơ đồ tiếp theo mô tả yêu cầu được tạo trước khi áp dụng cờ.
+
+```mermaid
+sequenceDiagram
+    actor CRM
+    actor ASM
+    actor HR
+    actor Ship as Ship Manager được chọn
+    actor OPS as OPS được chọn
+    participant API as Controllers
+    participant WF as Handoff và Staffing Services
+    participant DB as PostgreSQL
+    CRM->>API: Gửi chương trình
+    ASM->>API: Hoàn thành bàn giao nhóm ASM
+    API->>WF: Kiểm tra quyền, revision và chương trình
+    WF->>DB: Ghi SENT_TO_HR và thông báo HR cùng giao dịch
+    HR->>API: Gán CAPTAIN, SHIP_MANAGER, OPERATIONS_MANAGER và nhân sự dịch vụ
+    API->>WF: Kiểm tra hồ sơ chức vụ, vai trò hiện hành và trạng thái
+    WF->>DB: Ghi CruiseStaff và StaffingServiceAssignment theo yêu cầu
+    HR->>API: HR_SUBMITTED
+    API->>WF: Xác thực roster, độ phủ và revision
+    WF->>DB: Ghi PENDING_SHIP_REVIEW và thông báo Ship đã được chọn
+    Ship->>API: Lưu placement và SHIP_CHECKED
+    API->>WF: Xác thực người được giao, POS và sơ đồ
+    WF->>DB: Ghi SHIP_REVIEWED và thông báo CRM
+    CRM->>API: Nộp hồ sơ chuyến
+    API->>WF: Kiểm tra readiness và revision
+    WF->>DB: Gửi thông báo OPS đã được chọn
+    OPS->>API: Duyệt hoặc trả hồ sơ cho CRM
+    API->>WF: Kiểm tra người được giao và phiên bản
+    alt Đủ điều kiện
+        WF->>DB: Ghi quyết định và audit trong giao dịch
+        API-->>OPS: Kết quả
+    else Sai phạm vi hoặc revision
+        API-->>OPS: 403 hoặc 409
+    end
+```
+
+Ship có thể trả HR hoặc ASM. CRM có thể trả Ship hoặc HR. Mỗi lần sửa dùng revision hiện hành. Sơ đồ nhân sự của yêu cầu mới dựa vào lịch nguồn và placement, bỏ qua các lượt đặt khách được sinh từ khung vận hành.
+
+
 Các URL dưới đây tính từ context path của API. Dùng [xác thực Bearer](BEARER-AUTHENTICATION.md) và principal hiện hành để xác định vai trò và phạm vi chuyến. Gửi `expectedRevision` từ yêu cầu vừa đọc khi xác nhận hoặc trả lại.
 
 ```mermaid

@@ -6,19 +6,29 @@ Mở công việc theo chuyến và đọc tàu, ngày, revision và nhóm công
 
 Xem chi tiết hoặc sửa cấu hình theo quyền. Trong preparation, ẩn thao tác mở đăng ký, ghi danh hộ, điểm danh và điều hành thời tiết. Khi quay lại, giữ cùng cruise, work, asmTab và selection. Chỉ nhận URL nội bộ cùng cruise và tham số allowlist. Trong phần package, hiển thị phiên bản, hạng cabin, mức bao gồm, giới hạn, thời gian và điều kiện. Bỏ thao tác xác nhận cabin. Quy trình mục tiêu đối chiếu thành phần theo nguồn và bổ sung mục thiếu. Dừng gọi ghi binding và dùng đối chiếu theo phiên bản gói.
 
-Khi bàn giao, lấy revision mới nhất, hiển thị blocker theo nhóm, tên đối tượng và owner. Ship xử lý vị trí, HR phân công, OPS cấu hình lượt đặt và duyệt. Khi bị trả lại, đọc lại trạng thái và revision trước khi mở sửa.
+Khi bàn giao, lấy revision mới nhất, hiển thị blocker theo nhóm, tên đối tượng và owner. HR phân công, Ship bố trí vị trí, CRM rà soát, OPS đã được chỉ định cấu hình lượt đặt và duyệt. Khi bị trả lại, đọc lại trạng thái và revision trước khi mở sửa.
 
-## Ship Manager và HR
+## HR phân công
 
-Ship Manager mở inbox, chọn chuyến, đối chiếu tàu/ngày và bước hiện tại. Đề xuất boong là thông tin tham khảo. Chọn area và POS thật, xem lý do không hợp lệ, rồi lưu và đọc lại actualPlacement. Ví dụ gợi ý A và area/POS hợp lệ thuộc B thì hiển thị B sau khi lưu. Trước khi được giao việc, chỉ xem và hiển thị owner hoặc lý do chờ. Khi trả ASM, nhập lý do qua action workflow. Bỏ nút xác nhận boong hoặc xác nhận cabin riêng.
+Với yêu cầu mới, đọc `hrBeforeShip=true` và trạng thái `SENT_TO_HR` từ inbox. Mở chi tiết để xem nhu cầu dịch vụ do ASM bàn giao. Gọi GET /cruise/{cruiseId}/staff/options để tải ứng viên. Gọi POST /cruise/{cruiseId}/staff với `userId` và `roleInCruise` để gán một `CAPTAIN`, một `SHIP_MANAGER` và một `OPERATIONS_MANAGER`. Ứng viên thuyền trưởng được xác định từ hồ sơ nhân viên có chức vụ Thuyền trưởng đã được xác thực trong danh mục. Giữ các vai trò tài khoản hiện có.
 
-HR nhận yêu cầu sau khi Ship đã kiểm tra. Mở chi tiết, chọn nhân viên theo role, ca và dịch vụ, hiển thị trùng lịch hoặc trùng phân công trước khi gửi. Reload request sau sửa hoặc xung đột revision. Luồng V2 gửi CRM rà soát sau HR_SUBMITTED và giữ record lịch sử nếu có SHIP_CONFIRMED.
+Bố trí nhân viên cho từng dịch vụ bằng PUT /cruises/staffing-requests/{requestId}/service-assignments/{serviceId}/{userId} với `assigned` và `expectedRevision`. Hiển thị nhu cầu còn thiếu và lý do từ chối khi trùng lịch hoặc phân công. Khi đủ, gửi `HR_SUBMITTED` để tới `PENDING_SHIP_REVIEW`. Khi nhận lại từ CRM hoặc Ship, đọc lại roster và các phân công đã giữ.
+
+## Ship Manager bố trí trên tàu
+
+Quản lý tàu được HR chọn mở inbox và review-details. Chọn area và POS thật từ dữ liệu tàu. Đề xuất boong của ASM dùng làm tham khảo. Lưu rồi đọc lại actualPlacement và revision. Khi hoàn tất, gửi `SHIP_CHECKED` để chuyển `SHIP_REVIEWED` cho CRM. Khi cần bổ sung, dùng `SHIP_RETURN_HR` hoặc `SHIP_RETURN_ASM` với lý do. Chỉ hiện hành động theo trạng thái và tài khoản được giao.
+
+Khi `hrBeforeShip=false`, giữ flow cũ của hồ sơ đang xử lý. Trong V2 cũ, Ship kiểm tra trước HR và HR gửi CRM sau `HR_SUBMITTED`.
 
 ## CRM rà soát
 
 Tải core facts độc lập. Khi plan lỗi, giữ tên tàu và ngày từ core. Phân biệt loading, ready, empty, denied, error và stale. Chỉ hiện chưa gán tàu khi core trả shipId null. Một blocker cần có tên đối tượng, lý do, owner và việc hợp quyền. CRM đọc chương trình, placement và offer, giữ priceRevisionId đã chọn. Hiển thị giá nháp và giá đủ điều kiện theo trạng thái. Khi quay lại, refresh theo chuyến và nguồn, giữ draft/selection/scroll và loại phản hồi muộn của context cũ. Khi nguồn stale hoặc lỗi, khóa submit phụ thuộc nguồn đó và retry riêng.
 
+Khi `SHIP_REVIEWED`, CRM mở GET /cruise-plans/{cruiseId}, đọc blockers, revision, fingerprint và các hành động được phép. Khi đủ điều kiện, nộp bằng POST /cruise-plans/{cruiseId}/submit. Khi cần sửa nhân sự hoặc bố trí, dùng action staffing `CRM_RETURN_HR` hoặc `CRM_RETURN_SHIP` kèm lý do.
+
 ## OPS, nhân viên và khách
+
+OPS được HR chỉ định mở hồ sơ đã nộp, đối chiếu revision và fingerprint. Gửi POST /cruise-plans/{cruiseId}/approve hoặc /request-revision kèm `expectedRevision`, `fingerprint` và lý do nếu trả hồ sơ. Tải lại hồ sơ sau quyết định.
 
 OPS mở chuyến và cấu hình khung vận hành theo dịch vụ, ngày, timezone, nguồn lực và quyền. Dịch vụ đặt trước cần thời lượng và công suất. Xem preview, kiểm số lượt và số chỗ, rồi sinh lượt và đọc lại. Ví dụ 08:00–22:00, 60 phút và 3 chỗ tạo 14 lượt, tối đa 42 chỗ. Khi quản lý lịch có booking, giữ giờ và booking đã chốt và hiển thị tác động của đóng lượt trước thao tác.
 
@@ -85,7 +95,7 @@ OPS có thể tạo, sửa và xóa khung vận hành bằng POST /cruise-plans/
 
 Trong editor offer, ASM có TOUR_PACKAGE_MANAGE tạo revision qua POST /cruise/{cruiseId}/cruise-package-offers/{offerId}/prices và gửi qua POST /cruise/{cruiseId}/cruise-package-offers/{offerId}/prices/{priceId}/submit. OPS có CRUISE_PRICING_APPROVE duyệt hoặc trả qua cùng prefix với /approve hoặc /return. CRM giữ đúng priceRevisionId đã chọn khi nguồn hợp lệ. Nếu revision mất điều kiện sau refresh, hiện cảnh báo để người dùng chọn lại. Các bước giá độc lập với trạng thái chuyến APPROVED, READY và OPEN_FOR_SALE.
 
-Staffing dùng POST /cruises/staffing-requests/{requestId}/{action} với expectedRevision và comment nếu bắt buộc. SHIP_CHECKED từ V2 chuyển SENT_TO_HR, HR_SUBMITTED chuyển hồ sơ sang CRM. Khi server trả 409, refetch request và points/options trước khi cho phép gửi lại. Với người dùng Ship khác tàu, trạng thái scope có hiệu lực là 403 kể cả gọi trực tiếp.
+Staffing dùng POST /cruises/staffing-requests/{requestId}/{action} với expectedRevision và comment nếu bắt buộc. Dùng hrBeforeShip để chọn thứ tự bước. Với yêu cầu mới, CRM nộp hồ sơ sau SHIP_REVIEWED để giao cho OPS đã được HR chọn. Khi server trả 409, refetch request và points/options trước khi cho phép gửi lại. Ship Manager hoặc OPS ngoài phân công nhận 403 khi gọi trực tiếp API xử lý yêu cầu mới.
 
 Ví dụ hình dạng dữ liệu một lượt vừa sinh, dùng ID giả minh họa contract
 
@@ -119,10 +129,30 @@ Ví dụ hình dạng dữ liệu một lượt vừa sinh, dùng ID giả minh 
 
 Với yêu cầu đang chờ, chưa phân công và chưa ghi thanh toán POS, người sở hữu có SERVICE_REQUEST_CREATE gửi POST /servicepackage/requests/{id}/reschedule. Body gồm expectedScheduleId, scheduleId, quantity và idempotencyKey. Lấy expectedScheduleId theo dữ liệu vừa tải và khóa nút gửi khi đang chờ kết quả. Thành công trả requestId, scheduleId và quantity. Retry cùng key và payload trả lại kết quả ban đầu. Khi schedule đã thay đổi hoặc lượt đích hết chỗ, tải lại yêu cầu và danh sách lượt, giữ lựa chọn để người dùng chọn lại. Chỉ dùng key mới khi tạo ý định thay đổi mới.
 
-Nếu OPS gặp FIXED_SLOT_SHARED_CAPACITY, giữ draft và hiển thị khung giờ đang xung đột. Backend bảo vệ chồng giờ của dịch vụ khác ở phạm vi chuyến khi lịch kia đang mở hoặc còn người giữ chỗ. Khi cần phục vụ song song phải có mô hình xác nhận nguồn lực phù hợp.
+Nếu OPS gặp FIXED_SLOT_SHARED_CAPACITY, giữ draft và hiển thị xung đột bố trí theo area hoặc POS hiện hành. Hai dịch vụ ở hai vị trí độc lập có thể mở cùng giờ.
 
 Inbox đề xuất của Ship Manager trả thêm canAssign, assignmentBlocker, assignmentRequestId và recipientId. Trước bàn giao, đề xuất vẫn hiển thị. Khi ASM_COMPLETION_REQUIRED, Ship đọc và chờ ASM. Khi STAFFING_REQUEST_REQUIRED, không tự tạo hồ sơ từ thao tác mở trang. Client chỉ mở editor khi canAssign=true và có assignmentRequestId.
 
-### Công suất nguồn lực dùng chung
+### Công suất theo dịch vụ và lượt
 
-OPS dùng PUT /cruise-plans/{cruiseId}/operational-windows/{windowId}/reservation-slots/{slotId}/booking-status. Khi mở lần đầu với công suất chung đã xác minh, có thể gửi {"open":true,"poolCapacity":5,"slotCapacity":2}. poolCapacity cố định theo chuyến sau khi xác lập. slotCapacity tùy chọn, không vượt catalog và không thể đổi khi lượt có lịch sử đặt. Đọc poolCapacity và poolAllocated từ API đọc lượt. Lượt đang mở chiếm phần đã cấp, lượt đóng còn yêu cầu giữ chỗ chiếm phần đang giữ. Khi FIXED_SLOT_SHARED_CAPACITY, giữ dữ liệu form và hiển thị xung đột thay vì gửi lại tự động.
+OPS mở lượt với PUT /cruise-plans/{cruiseId}/operational-windows/{windowId}/reservation-slots/{slotId}/booking-status và body {"open":true}. Công suất lấy từ danh mục theo từng dịch vụ. Khi phương án bố trí cần ít chỗ hơn, OPS có thể gửi slotCapacity tùy chọn. Lượt có lịch sử đặt giữ công suất hiện tại. Chỉ chặn chồng giờ giữa hai dịch vụ khi placement hiện hành xác nhận dùng chung area hoặc POS. UI dùng capacity, reserved và remaining của từng lượt.
+
+### Tái sinh lượt khi danh mục thay đổi
+
+Gửi POST tại prefix reservation-slots với {"location":"Phòng dịch vụ","regenerate":true}. Thao tác này dùng thời lượng và công suất danh mục hiện hành. Chỉ lượt tương lai lệch cấu hình và chưa có bất kỳ lịch sử đặt nào mới được thay. Lượt thay thế ở DRAFT. Lượt có lịch sử đặt, đã qua hoặc đã hủy giữ nguyên. Lượt mới giao với giờ phải giữ sẽ được bỏ qua. Nếu giao với khung khác, server trả FIXED_SLOT_OVERLAP và rollback mọi thay đổi.
+
+Sau khi sinh lại, đọc danh sách theo ID server và refresh lịch đang hiển thị. Không suy số lượt từ duration nếu có giờ đã có khách. Việc thay giờ, dịch vụ hoặc cảng của khung đã có lịch sinh vẫn gặp OPERATIONAL_WINDOW_HAS_FIXED_SLOTS.
+
+## Nhân viên và import Excel
+
+HR hoặc Admin mở form nhân viên, đọc GET /employees/assignable-roles để biết quyền được cấp và GET /employees/profile-options để lấy bộ role, department, position hợp lệ. Chọn role trước rồi lọc phòng ban và chức vụ theo bộ trả về. Giữ nguyên giá trị lịch sử nếu người dùng chưa sửa mục này. Khi đổi, chọn cặp hợp lệ cho role tài khoản. Chức vụ Thuyền trưởng là điều kiện cho vai trò chuyến CAPTAIN theo quyết định PO. Đây là hai trường nghiệp vụ khác nhau.
+
+Tải template mới từ GET /employees/imports/template và giữ cột employeeCode ở Text để bảo toàn số 0 đầu. Luồng dùng cùng upload/preview và confirm hiện tại. Hiện đúng số dòng Excel và lỗi từng dòng. Preview chưa tạo nhân viên. Confirm kiểm lại quyền, mã, email và danh mục. Khi timeout, đọc kết quả batch hiện hành trước khi gửi lại. Không phát sinh quyền mới từ văn bản trong Excel.
+
+Màn hình phục vụ lấy roster theo chuyến và lượt. GET /servicepackage/cruises/{cruiseId}/schedules/{scheduleId}/requests trả danh sách phân trang theo quyền. Nút no-show gọi POST cùng prefix thêm /{requestId}/no-show, áp dụng phase và scope từ Backend. Refresh roster và chi tiết yêu cầu sau thao tác.
+
+### Hợp đồng tải và xác nhận Excel
+
+Các route import dưới context /api yêu cầu HR hoặc Admin có USER_CREATE. GET /employees/imports/template tải XLSX. POST /employees/imports nhận multipart file tối đa 2 MiB và trả HTTP 201 với batch preview. GET /employees/imports/{batchId} đọc lại batch. POST /employees/imports/{batchId}/confirm không có body. GET /employees/imports/{batchId}/result tải XLSX kết quả.
+
+Batch chứa batchId, status và rows. Mỗi row có rowNumber, employeeCode, result, error và employeeId. Hiển thị từng dòng theo PENDING, INVALID, CREATED hoặc FAILED. File sai hoặc thiếu trả EMPLOYEE_XLSX_INVALID. Khi confirm mất kết nối, đọc batch trước để phân biệt PREVIEW và CONFIRMED. Quyền đọc/xác nhận batch còn phụ thuộc chủ batch theo contract hiện hành.

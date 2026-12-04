@@ -36,3 +36,9 @@ Thông tin bố trí nhân sự loại đề nghị đã rút khỏi dữ liệu
 [Sơ đồ và điều kiện](../ASM-PREPARATION-EDITS.md).
 
 Phần thay đổi đã rà soát về quyền theo tàu, thông báo và bước HR được mô tả trong [luồng staffing](../SHIP-STAFFING-HANDOFF.md#phạm-vi-quản-lý-tàu-và-chuyển-giao-v2).
+
+## Yêu cầu mới HR trước Ship
+
+Yêu cầu mới đọc nhu cầu dịch vụ từ chương trình trước khi có placement. Ship xử lý theo phân công chuyến.
+
+[Luồng đầy đủ](../SHIP-STAFFING-HANDOFF.md#yêu-cầu-v2-mới-theo-thứ-tự-hr-trước-ship).

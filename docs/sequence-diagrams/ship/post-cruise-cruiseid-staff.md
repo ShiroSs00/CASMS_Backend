@@ -55,3 +55,9 @@ Assignment locks the target account row before active status validation so emplo
 ## HR assignment lifecycle
 
 Service checks actor, locks cruise and account, rejects existing ACTIVE assignments globally, and preserves the previous specialty and overlap checks. V100 enforces a partial unique index. See [assignment lifecycle](../ITINERARY-PROGRAM-FLOWS.md#một-chuyến-đang-hiệu-lực-cho-mỗi-nhân-viên).
+
+## Yêu cầu mới HR trước Ship
+
+Trong yêu cầu mới, HR chọn CAPTAIN theo hồ sơ chức vụ đã xác thực và chọn đúng một quản lý tàu, một OPS theo vai trò tài khoản. Phạm vi ghi được kiểm riêng với quyền xem lựa chọn.
+
+[Luồng đầy đủ](../SHIP-STAFFING-HANDOFF.md#yêu-cầu-v2-mới-theo-thứ-tự-hr-trước-ship).
