@@ -74,3 +74,5 @@ sequenceDiagram
 ### Kiểm tra tàu và bố trí nhân sự
 
 Khi nhánh xử lý gọi kiểm tra chuẩn bị vận hành, yêu cầu nhân sự mới phải được vận hành duyệt và vẫn đáp ứng điều kiện về tàu, POS, định mức dịch vụ, khu vực và hoạt động. Kết quả còn thiếu được phản ánh qua kiểm tra staffing của bước hiện tại. [Luồng kiểm tra và bàn giao](../SHIP-STAFFING-HANDOFF.md).
+
+Phép đối chiếu snapshot đã duyệt bao gồm bằng chứng giá phòng. Nếu căn cứ của giá đề xuất đã lưu thay đổi sau khi duyệt nhưng trước khi sẵn sàng, hồ sơ phải được cập nhật và duyệt lại.

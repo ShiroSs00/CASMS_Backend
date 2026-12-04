@@ -340,3 +340,11 @@ Hồ sơ V3 trả V3_PROGRAM_SUPPLY_REQUIRED hoặc V3_PROGRAM_PRICE_REQUIRED tr
 Ship Manager đã được phân công gửi SHIP_CHECKED bằng route chuyển bước staffing hiện có với expectedRevision. Backend kiểm tra phương án tàu và bằng chứng bảo hiểm theo chương trình hiện hành. Sau khi trạng thái thành SHIP_REVIEWED, CRM dùng route nộp hồ sơ chuyến. OPS được phân công dùng route duyệt hồ sơ chuyến. Backend lưu PLANNER_CONFIRMED và OPS_APPROVED cùng giao dịch hồ sơ tương ứng.
 
 Trạng thái OPS_APPROVED không thay thế kiểm tra sẵn sàng mở bán. V3 kiểm lại người phụ trách, phương án, bảo hiểm và đội cung ứng cho toàn bộ chuyến. Thiếu dữ liệu thuyền trưởng, thủy thủ hoặc buồng phòng làm điều kiện nhân sự chưa đạt READY.
+
+### Refactor · Lưu giá phòng đề xuất
+
+CRM phụ trách gọi PUT /api/cruise-plans/{cruiseId}/cabin-rate-proposals/{cabinType} với {"expectedRevision":0,"enteredRoomAmountVnd":3300000,"reason":"Căn cứ điều chỉnh"}. Gửi revision 0 khi tạo. Lý do bắt buộc khi khác mức tham chiếu của chuyến. Chỉ lưu trong giai đoạn hồ sơ được chỉnh sửa. GET trả thêm enteredRoomAmountVnd, reason, revision, adjustmentPercent và stale. Dùng stale để yêu cầu rà soát lại khi tàu, số đêm hoặc mức tham chiếu thay đổi.
+
+Giá nhập có mặt trong snapshot xét duyệt hồ sơ. Booking chưa dùng nó để tính tiền phòng hoặc giữ phòng độc quyền.
+
+OPS đọc giá đề xuất và tỷ lệ điều chỉnh từ `submittedSnapshot.roomPriceProposals` trong GET /api/cruise-plans/{cruiseId}. Nếu dossier báo `CABIN_RATE_PROPOSAL_STALE`, CRM mở lại màn hình giá, đọc reference theo lịch trình hiện tại, cập nhật đề xuất rồi nộp hồ sơ. Nếu căn cứ thay đổi sau khi nộp, API duyệt trả 409 `READINESS_FINGERPRINT_STALE` hoặc `PLAN_SNAPSHOT_STALE`.

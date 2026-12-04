@@ -19,6 +19,7 @@ sequenceDiagram
             Controller->>Controller: Validate request constraints
         end
         Controller->>Service: service.transition()
+        Note over Service,DB: SUBMIT khoá chuyến rồi đọc giá phòng và căn cứ hiện tại; proposal lỗi thời trả PLAN_INCOMPLETE (422).
 
     Note over Controller,Service: Source branch: if !"APPROVE".equals(action
     Note over Controller,Service: Source branch: if !"SUBMITTED".equals(before) && !reopening) throw conflict(
@@ -98,3 +99,7 @@ Fingerprint hồ sơ gồm ID các phiên bản văn bản đã gắn và nội 
 ### Phương án nhân sự trong hồ sơ V3
 
 Khi CRM điều phối gửi hồ sơ, cùng transaction khóa hồ sơ nhân sự liên quan, kiểm tra trạng thái Ship đã xác nhận, fingerprint phương án tàu và bảo hiểm BASELINE theo chương trình hiện tại. Lỗi xác thực trả 403 hoặc 409 và rollback. Hồ sơ đủ điều kiện chuyển staffing sang `PLANNER_CONFIRMED` và thông báo OPS được phân công. Các blocker thương mại của hồ sơ vẫn áp dụng.
+
+Giá phòng nhập theo loại, số đêm, tàu và mức tham chiếu được đưa vào snapshot hồ sơ khi đã lưu.
+
+Khi nộp, backend kiểm tra căn cứ của giá phòng đề xuất trước khi lưu snapshot. Nếu giá lệch tàu, số đêm hoặc giá tham chiếu, phản hồi 422 kèm `CABIN_RATE_PROPOSAL_STALE` trong danh sách blocker. Snapshot hợp lệ gồm tỷ lệ điều chỉnh.

@@ -546,6 +546,32 @@ class ItineraryProgramsPostgresIntegrationTest {
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data[0].cabinType").value("INTERIOR"))
                 .andExpect(jsonPath("$.data[0].nights").value(2))
                 .andExpect(jsonPath("$.data[0].proposedRoomAmountVnd").value(3000000));
+        String route = "/cruise-plans/{id}/cabin-rate-proposals/INTERIOR";
+        mvc.perform(put(route,cruiseId).header("Authorization",token(crm)).contentType("application/json")
+                        .content("""
+                             {"expectedRevision":0,"enteredRoomAmountVnd":3300000}
+                             """))
+                .andExpect(status().isUnprocessableEntity()).andExpect(jsonPath("$.code").value("CABIN_RATE_REASON_REQUIRED"));
+        String payload = """
+                {"expectedRevision":0,"enteredRoomAmountVnd":3300000,"reason":"QA adjustment"}
+                """;
+        mvc.perform(put(route,cruiseId).header("Authorization",token(crm))
+                        .contentType("application/json").content(payload))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data[0].revision").value(1))
+                .andExpect(jsonPath("$.data[0].enteredRoomAmountVnd").value(3300000));
+        mvc.perform(put(route,cruiseId).header("Authorization",token(crm))
+                        .contentType("application/json").content(payload))
+                .andExpect(status().isConflict());
+        var roomPrice = staffingJson.readTree(plans.planSnapshot(cruiseId)).path("roomPriceProposals").get(0);
+        assertEquals(10, roomPrice.path("adjustment_percent").intValue());
+        assertFalse(roomPrice.path("stale").asBoolean());
+        jdbc.update("""
+                UPDATE "Itinerary" SET end_date=end_date+1 WHERE itinerary_id=?
+                """,itineraryId);
+        mvc.perform(get("/cruise-plans/{id}/cabin-rate-proposals",cruiseId).header("Authorization",token(crm)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data[0].stale").value(true));
+        assertTrue(plans.get(cruiseId).planBlockers().contains("CABIN_RATE_PROPOSAL_STALE"));
+
     }
 
     @Test void assignedFinanceConfirmsInsuranceForCurrentProgram() throws Exception {

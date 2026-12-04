@@ -80,3 +80,7 @@ Fingerprint hồ sơ gồm ID các phiên bản văn bản đã gắn và nội 
 
 
 Giới hạn bán tách số khách và số cabin; tồn cabin vẫn dùng chung. [Luồng giới hạn](../cruisepackage/put-cruise-cruiseid-cruise-package-offers-offerid-sale-caps.md).
+
+Giá phòng nhập theo loại, số đêm, tàu và mức tham chiếu được đưa vào snapshot hồ sơ khi đã lưu.
+
+Snapshot đã nộp có `roomPriceProposals` khi có giá đề xuất cho loại cabin trên tàu. Các trường `adjustment_percent` và `stale` đi cùng giá, lý do và revision. `planBlockers` báo `CABIN_RATE_PROPOSAL_STALE` theo căn cứ hiện tại.

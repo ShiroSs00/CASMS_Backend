@@ -19,6 +19,7 @@ sequenceDiagram
             Controller->>Controller: Validate request constraints
         end
         Controller->>Service: service.transition()
+        Note over Service,DB: APPROVE khoá chuyến và đối chiếu giá phòng trong fingerprint; fingerprint lệch trả 409 trước khi ghi quyết định.
 
     Note over Controller,Service: Source branch: if !"APPROVE".equals(action
     Note over Controller,Service: Source branch: if !"SUBMITTED".equals(before) && !reopening) throw conflict(
@@ -99,3 +100,7 @@ Giới hạn bán tách số khách và số cabin; tồn cabin vẫn dùng chun
 ### Duyệt hồ sơ V3
 
 OPS được phân công duyệt hồ sơ đã nhận. Trong transaction duyệt, backend kiểm tra phân công, độc lập người duyệt, fingerprint phương án tàu và bảo hiểm BASELINE hiện tại trước khi lưu `OPS_APPROVED` cùng lịch sử và revision. Yêu cầu chỉnh sửa đưa staffing về `SHIP_REVIEWED`; approval riêng biệt với READY. READY còn kiểm tra thuyền trưởng, thủy thủ và buồng phòng từ hợp đồng cung ứng đủ điều kiện trong toàn bộ chuyến.
+
+Giá phòng nhập theo loại, số đêm, tàu và mức tham chiếu được đưa vào snapshot hồ sơ khi đã lưu.
+
+Khi duyệt, backend tính lại fingerprint cùng bằng chứng giá phòng và trạng thái `stale`. Căn cứ thay đổi sau khi nộp khiến fingerprint lệch, trả 409 `READINESS_FINGERPRINT_STALE` hoặc `PLAN_SNAPSHOT_STALE`. Tỷ lệ điều chỉnh được lưu trong snapshot của hồ sơ đã nộp.

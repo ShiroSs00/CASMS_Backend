@@ -457,6 +457,8 @@ public class CruiseMainflowService {
         if (cruiseContent instanceof ObjectNode object
                 && object.hasNonNull("operating_budget_vnd"))
             object.put("operating_budget_vnd", object.get("operating_budget_vnd").decimalValue().toPlainString());
+        var roomPrices = roomPriceProposals(id);
+        if (!roomPrices.isEmpty()) out.put("roomPriceProposals", roomPrices);
         var privateRegulation = jdbc.queryForList("""
                 SELECT private_regulation_revision,private_regulation_content FROM "Cruise"
                 WHERE cruise_id=? AND private_regulation_revision>0
@@ -702,12 +704,35 @@ public class CruiseMainflowService {
         return hash(evidence.toString());
     }
 
+    private List<Map<String, Object>> roomPriceProposals(UUID id) {
+        return jdbc.queryForList("""
+                SELECT p.cabin_type::text, p.ship_id, p.nights, p.nightly_reference_vnd,
+                       p.proposed_vnd, p.reason, p.revision,
+                       round(100 * (p.proposed_vnd - p.nightly_reference_vnd * p.nights)
+                             / (p.nightly_reference_vnd * p.nights), 2) AS adjustment_percent,
+                       p.ship_id IS DISTINCT FROM c.ship_id
+                         OR p.nights IS DISTINCT FROM i.end_date - i.start_date
+                         OR p.nightly_reference_vnd IS DISTINCT FROM r.amount_vnd AS stale
+                FROM "CruiseRoomPriceProposal" p
+                JOIN "Cruise" c ON c.cruise_id = p.cruise_id
+                LEFT JOIN "Itinerary" i ON i.cruise_id = c.cruise_id
+                LEFT JOIN "CabinNightlyBaseRate" r ON r.cabin_type = p.cabin_type
+                WHERE p.cruise_id = ?
+                  AND EXISTS (SELECT 1 FROM "Cabin" b
+                              WHERE b.ship_id = c.ship_id AND b.cabin_type = p.cabin_type)
+                ORDER BY p.cabin_type::text
+                """, id);
+    }
+
     private List<String> planBlockers(UUID id, Map<String, Object> c) {
         return planBlockers(id, c, programIssues(id));
     }
 
     private List<String> planBlockers(UUID id, Map<String, Object> c, List<ProgramIssue> issues) {
         List<String> b = new ArrayList<>();
+        if (roomPriceProposals(id).stream().anyMatch(row -> Boolean.TRUE.equals(row.get("stale"))))
+            b.add("CABIN_RATE_PROPOSAL_STALE");
+
         Object budget = c.get("operating_budget_vnd");
         if (!(budget instanceof BigDecimal amount) || amount.signum() <= 0
                 || amount.stripTrailingZeros().scale() > 0 || amount.precision() - amount.scale() > 18)
