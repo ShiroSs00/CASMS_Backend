@@ -577,7 +577,7 @@ class ItineraryProgramsPostgresIntegrationTest {
         String contracts = "/suppliers/{id}/contracts";
         var draft = staffingHttp(post(contracts, supplier), ops, java.util.Map.of(
                 "code", "QA-V3", "engagementType", "LONG_TERM",
-                "validFrom", "2029-01-01", "validTo", "2029-12-31", "terms", "QA draft"));
+                "validFrom", "2029-01-01", "validTo", "2030-12-31", "terms", "QA draft"));
         assertEquals("DRAFT", draft.path("status").asText());
         var contractId = UUID.fromString(draft.path("contractId").asText());
         String offerings = contracts + "/{contractId}/offerings";
@@ -626,10 +626,34 @@ class ItineraryProgramsPostgresIntegrationTest {
         jdbc.update("UPDATE \"PosTerminal\" SET enabled=false WHERE terminal_id=?", terminal);
         mvc.perform(get(stations, supplier, contractId, onboardId).header("Authorization", token(ops)))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data[0].placementReady").value(false));
+        jdbc.update("""
+                UPDATE "PosTerminal" SET enabled=true WHERE terminal_id=?
+                """, terminal);
+        var crm = actor(Role.CRUISE_MANAGER);
+        jdbc.update("""
+                INSERT INTO "CruiseWorkHandoff" (cruise_id,work_group,requested_by,assignee_id,request_text,status)
+                VALUES (?,'ASM',?,?,'QA supply','IN_PROGRESS')
+                """, cruiseId, crm.getUserId(), asm.getUserId());
+        UUID schedule = jdbc.queryForObject("""
+                INSERT INTO "ServiceSchedule" (schedule_code,service_id,cruise_id,starts_at,ends_at,location,capacity)
+                VALUES (?,?,?,?,?,'QA service schedule',10) RETURNING service_schedule_id
+                """, UUID.class, "QA-" + UUID.randomUUID(), service, cruiseId,
+                Timestamp.from(departure.plusSeconds(3600)), Timestamp.from(departure.plusSeconds(7200)));
+        String supply = "/cruise-plans/{id}/service-supply";
+        mvc.perform(get(supply + "/{scheduleId}/options", cruiseId, schedule).header("Authorization", token(asm)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data[0].offeringId").value(onboardId));
+        var picked = staffingHttp(post(supply + "/{scheduleId}", cruiseId, schedule), asm,
+                java.util.Map.of("offeringId", onboardId, "quantity", 2));
+        assertEquals(station.path("stationId").asText(), picked.path("stationId").asText());
+        assertEquals("DRAFT", picked.path("status").asText());
+        mvc.perform(delete(supply + "/{scheduleId}", cruiseId, schedule).header("Authorization", token(asm)))
+                .andExpect(status().isNoContent());
+        mvc.perform(get(supply, cruiseId).header("Authorization", token(asm)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data[0].status").value("CANCELLED"));
         String renewal = contracts + "/{contractId}/renew";
         var next = staffingHttp(post(renewal, supplier, contractId), ops, java.util.Map.of(
-                "engagementType", "SHORT_TERM", "validFrom", "2030-01-01",
-                "validTo", "2030-12-31", "terms", "QA renewal"));
+                "engagementType", "SHORT_TERM", "validFrom", "2031-01-01",
+                "validTo", "2031-12-31", "terms", "QA renewal"));
         assertEquals(2, next.path("version").asInt());
         assertEquals("DRAFT", next.path("status").asText());
         assertEquals(contractId.toString(), next.path("previousContractId").asText());

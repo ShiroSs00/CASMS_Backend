@@ -147,8 +147,19 @@ public class ServiceScheduleManagementService {
             throw new BusinessException(HttpStatus.CONFLICT, "FIXED_SLOT_MANAGED",
                     "Lượt đặt cố định phải được quản lý theo khung vận hành.");
         }
+        requireNoSupply(id);
         requireNoRequests(id);
         return schedule;
+    }
+
+    private void requireNoSupply(UUID id) {
+        if (Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS(SELECT FROM "CruiseSupplyAssignment"
+                    WHERE service_schedule_id=? AND status<>'CANCELLED')
+                """, Boolean.class, id))) {
+            throw new BusinessException(HttpStatus.CONFLICT, "SERVICE_SCHEDULE_HAS_SUPPLY",
+                    "Hủy lựa chọn nguồn cung trước khi sửa hoặc xóa lịch dịch vụ.");
+        }
     }
 
     private void requireNoRequests(UUID id) {
@@ -174,6 +185,7 @@ public class ServiceScheduleManagementService {
                 throw new BusinessException("FIXED_SLOT_SOURCE_WINDOW_LOCKED",
                         "Chuyến có lượt đặt phải được xử lý cùng khung vận hành trước khi dời lịch.");
             }
+            requireNoSupply(window.getServiceScheduleId());
             requireNoRequests(window.getServiceScheduleId());
             var start = window.getStartsAt().plus(shift);
             var end = window.getEndsAt().plus(shift);

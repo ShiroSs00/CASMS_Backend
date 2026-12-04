@@ -11,3 +11,5 @@ Voyage departure window validation compares the ship-local departure minute agai
 ## Shore excursion destination
 
 When applying a schedule or synchronizing its programs, materialization verifies the destination of the exact port call and checks that referenced tours are planned templates tied to that destination. An unlinked, mismatched or ineligible existing template raises a 422 and rolls back the operation. A missing source or supplier produces a failed mapping without a tour. See [the reviewed flow](../ITINERARY-PROGRAM-FLOWS.md#shore-excursion-template-selection).
+
+Nếu dời lịch dịch vụ có nguồn cung chưa hủy, ServiceScheduleManagementService trả 409 SERVICE_SCHEDULE_HAS_SUPPLY và transaction rollback. ASM hủy lựa chọn nháp trước khi đổi lịch, sau đó chọn lại theo thời hạn mới.

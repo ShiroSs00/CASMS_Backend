@@ -1,0 +1,166 @@
+package com.casms.ship.service;
+
+import com.casms.activity.service.SupplierService;
+import com.casms.common.exception.BusinessException;
+import com.casms.common.exception.ResourceNotFoundException;
+import com.casms.security.principal.CasmsPrincipal;
+import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.math.BigDecimal;
+import java.util.List;
+import java.util.UUID;
+
+@Service
+@RequiredArgsConstructor
+public class CruiseServiceSupply {
+    private final JdbcTemplate jdbc;
+    private final CruiseWorkHandoffService handoffs;
+    private final SupplierService suppliers;
+
+    public record Selection(UUID assignmentId, UUID serviceScheduleId, UUID supplierId, UUID offeringId,
+                            UUID stationId, BigDecimal quantity, BigDecimal unitCost, String currency,
+                            String unit, String costComponent, String engagementType, String status) {}
+    private record Eligible(UUID supplier, UUID contract, UUID ship, UUID offering, String code, String supplierName, BigDecimal unitCost, String currency,
+                            String unit, String component, String engagement, Integer maximum) {}
+
+    private static final String FIELDS = """
+            assignment_id,service_schedule_id,supplier_id,offering_id,station_id,quantity,unit_cost_snapshot,
+            currency,unit_snapshot,cost_component_snapshot,engagement_type_snapshot,status
+            """;
+
+    private Selection map(java.sql.ResultSet rs, int row) throws java.sql.SQLException {
+        return new Selection(rs.getObject(1, UUID.class), rs.getObject(2, UUID.class), rs.getObject(3, UUID.class),
+                rs.getObject(4, UUID.class), rs.getObject(5, UUID.class), rs.getBigDecimal(6),
+                rs.getBigDecimal(7), rs.getString(8), rs.getString(9), rs.getString(10), rs.getString(11), rs.getString(12));
+    }
+
+    @Transactional(readOnly = true)
+    public List<Selection> list(UUID cruise, CasmsPrincipal actor) {
+        if (!handoffs.asmAssigned(cruise, actor, false) && !handoffs.coordinator(cruise, actor)) throw forbidden();
+        return jdbc.query("SELECT " + FIELDS + """
+                FROM "CruiseSupplyAssignment" WHERE cruise_id=? AND unit_snapshot IS NOT NULL
+                ORDER BY starts_at, assignment_id
+                """, this::map, cruise);
+    }
+
+    @Transactional
+    public Selection select(UUID cruise, UUID schedule, UUID offering, BigDecimal quantity, CasmsPrincipal actor) {
+        requireEdit(cruise, actor);
+        var eligible = eligibleOfferings(cruise, schedule, offering, true).stream().findFirst()
+                .orElseThrow(() -> invalid("CRUISE_SUPPLY_OFFERING_INVALID",
+                        "Offering không đủ điều kiện áp dụng cho lịch dịch vụ."));
+        if (eligible.maximum() != null) {
+            BigDecimal used = jdbc.queryForObject("""
+                    SELECT COALESCE(sum(quantity),0) FROM "CruiseSupplyAssignment"
+                    WHERE cruise_id=? AND offering_id=? AND status<>'CANCELLED'
+                    """, BigDecimal.class, cruise, offering);
+            if (used.add(quantity).compareTo(BigDecimal.valueOf(eligible.maximum())) > 0) {
+                throw invalid("CRUISE_SUPPLY_QUANTITY_EXCEEDED", "Vượt định mức của offering trên chuyến.");
+            }
+        }
+        UUID station = station(eligible);
+        if ("LONG_TERM".equals(eligible.engagement()) && station == null) {
+            throw invalid("CRUISE_SUPPLY_STATION_REQUIRED", "Cần station khả dụng trên đúng tàu.");
+        }
+        return jdbc.query("""
+                INSERT INTO "CruiseSupplyAssignment" (cruise_id,service_schedule_id,service_id,
+                    source_type,offering_id,supplier_id,quantity,unit_cost_snapshot,currency,
+                    unit_snapshot,cost_component_snapshot,engagement_type_snapshot,station_id,
+                    starts_at,ends_at,created_by)
+                SELECT cruise_id,service_schedule_id,service_id,'OUTSOURCED',?,?,?,?,?,?,?,?,?,starts_at,ends_at,?
+                FROM "ServiceSchedule" WHERE service_schedule_id=?
+                ON CONFLICT (service_schedule_id) WHERE service_schedule_id IS NOT NULL AND status<>'CANCELLED'
+                DO NOTHING RETURNING
+                """ + FIELDS, this::map, offering, eligible.supplier(), quantity, eligible.unitCost(), eligible.currency(),
+                eligible.unit(), eligible.component(), eligible.engagement(), station, actor.getUserId(), schedule)
+                .stream().findFirst().orElseThrow(() -> new BusinessException(HttpStatus.CONFLICT,
+                        "CRUISE_SUPPLY_ALREADY_SELECTED", "Lịch dịch vụ đã có lựa chọn nguồn cung."));
+    }
+
+    public record OfferingOption(UUID offeringId, String code, UUID supplierId, String supplierName,
+                                 UUID stationId, BigDecimal unitCost, String currency, String unit,
+                                 String costComponent, String engagementType, Integer maxQuantity,
+                                 boolean selectable) {}
+
+    @Transactional(readOnly = true)
+    public List<OfferingOption> options(UUID cruise, UUID schedule, CasmsPrincipal actor) {
+        if (!handoffs.asmAssigned(cruise, actor, true) || !handoffs.canChange(cruise)) throw forbidden();
+        return eligibleOfferings(cruise, schedule, null, false).stream().map(item -> {
+            UUID station = station(item);
+            return new OfferingOption(item.offering(), item.code(), item.supplier(), item.supplierName(), station,
+                    item.unitCost(), item.currency(), item.unit(), item.component(), item.engagement(), item.maximum(),
+                    !"LONG_TERM".equals(item.engagement()) || station != null);
+        }).toList();
+    }
+
+    private UUID station(Eligible eligible) {
+        if (!"LONG_TERM".equals(eligible.engagement())) return null;
+        return suppliers.stations(eligible.supplier(), eligible.contract(), eligible.offering()).stream()
+                .filter(item -> eligible.ship().equals(item.shipId()) && item.placementReady())
+                .map(SupplierService.ServiceStation::stationId).findFirst().orElse(null);
+    }
+
+    private List<Eligible> eligibleOfferings(UUID cruise, UUID schedule, UUID offering, boolean lock) {
+        return jdbc.query("""
+                SELECT s.supplier_id,k.contract_id,c.ship_id,o.offering_id,o.offering_code,s.supplier_name,o.unit_cost,o.currency,o.unit,
+                    o.cost_component,k.engagement_type,o.max_quantity
+                FROM "Cruise" c JOIN "ServiceSchedule" w USING(cruise_id)
+                JOIN "Service" item ON item.service_id=w.service_id AND item.status='ACTIVE'
+                JOIN "SupplierContractOffering" o ON o.service_id=w.service_id
+                JOIN "SupplierContract" k USING(contract_id)
+                JOIN "Supplier" s ON s.supplier_id=k.supplier_id
+                WHERE c.cruise_id=? AND w.service_schedule_id=? AND (?::uuid IS NULL OR o.offering_id=?)
+                  AND w.cruise_stop_id IS NULL AND w.operational_window_id IS NULL AND w.status<>'CANCELLED'
+                  AND w.starts_at>=c.departure_datetime AND w.ends_at<=c.return_datetime
+                  AND (w.supplier_id IS NULL OR w.supplier_id=s.supplier_id)
+                  AND s.status='ACTIVE' AND s.verification_status='VERIFIED'
+                  AND COALESCE(s.supplier_type,'') NOT IN ('INTERNAL_FLEET','INTERNAL_SHIP','UNRESOLVED_SOURCE','CASMS_SIMULATION_ONLY')
+                  AND NOT EXISTS (SELECT FROM "SupplierInternalShip" i WHERE i.supplier_id=s.supplier_id)
+                  AND EXISTS (SELECT FROM "SupplierCapability" capability WHERE capability.supplier_id=s.supplier_id
+                      AND capability.capability='ONBOARD_SERVICE')
+                  AND k.status='ACTIVE' AND k.engagement_type IS NOT NULL AND o.cost_component IS NOT NULL
+                  AND k.valid_from<=(w.starts_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+                  AND k.valid_to>=((w.ends_at - interval '1 microsecond') AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+                  AND c.ship_id IS NOT NULL AND (o.ship_id IS NULL OR o.ship_id=c.ship_id)
+                ORDER BY s.supplier_name,o.offering_code,o.offering_id
+                """ + (lock ? " FOR SHARE OF w,o,k,s" : ""), (rs, row) -> new Eligible(
+                rs.getObject(1, UUID.class), rs.getObject(2, UUID.class), rs.getObject(3, UUID.class),
+                rs.getObject(4, UUID.class), rs.getString(5), rs.getString(6), rs.getBigDecimal(7),
+                rs.getString(8), rs.getString(9), rs.getString(10), rs.getString(11), rs.getObject(12, Integer.class)),
+                cruise, schedule, offering, offering);
+    }
+
+    @Transactional
+    public void cancel(UUID cruise, UUID schedule, CasmsPrincipal actor) {
+        requireEdit(cruise, actor);
+        if (jdbc.update("""
+                UPDATE "CruiseSupplyAssignment" SET status='CANCELLED',revision=revision+1
+                WHERE cruise_id=? AND service_schedule_id=? AND status='DRAFT'
+                """, cruise, schedule) != 1) {
+            throw new ResourceNotFoundException("Draft service supply selection", schedule);
+        }
+    }
+
+    private void requireEdit(UUID cruise, CasmsPrincipal actor) {
+        var status = jdbc.queryForList("""
+                SELECT status::text FROM "Cruise" WHERE cruise_id=? FOR UPDATE
+                """, String.class, cruise).stream().findFirst()
+                .orElseThrow(() -> new ResourceNotFoundException("Cruise", cruise));
+        if (!"DRAFT".equals(status) || !handoffs.asmAssigned(cruise, actor, true) || !handoffs.canChange(cruise)) {
+            throw forbidden();
+        }
+    }
+
+    private BusinessException invalid(String code, String message) {
+        return new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, code, message);
+    }
+
+    private BusinessException forbidden() {
+        return new BusinessException(HttpStatus.FORBIDDEN, "CRUISE_SUPPLY_SCOPE_FORBIDDEN",
+                "Tài khoản không có quyền xử lý nguồn cung trên chuyến hoặc chuyến đã qua bước ASM.");
+    }
+}

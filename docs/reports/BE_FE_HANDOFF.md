@@ -284,3 +284,11 @@ OPS có SUPPLIER_UPDATE tạo qua POST cùng route. Ví dụ {"memberCode":"CREW
 Cập nhật bằng PUT /api/suppliers/{id}/workforce/{memberId}. Gửi đủ các trường, giữ memberCode và dùng revision từ response trước. Dùng INACTIVE để ngừng sử dụng. Nếu có tham chiếu chứng chỉ, gửi kèm ngày hết hạn. CAPTAIN cần tham chiếu còn hạn khi chuyển sang ACTIVE. ACTIVE xác định trạng thái danh mục. Kiểm chứng thực tế và đủ điều kiện theo chuyến thực hiện riêng.
 
 Khi nhận 409 STALE_REVISION, tải lại thành viên. SUPPLIER_MEMBER_CODE_EXISTS báo mã trùng. SUPPLIER_MEMBER_CREDENTIAL_INVALID hoặc SUPPLIER_WORKFORCE_CAPABILITY_REQUIRED trả 422. Roster không tạo tài khoản CASMS. Chọn nhân sự theo hợp đồng, kiểm trùng lịch và phân công chuyến chưa thuộc phần này.
+
+### V3 phần 6 · Chọn nguồn cung cho lịch dịch vụ trên tàu
+
+ASM được giao và đang xử lý chuyến dùng POST /api/cruise-plans/{cruiseId}/service-supply/{scheduleId} với {"offeringId":"UUID","quantity":2}. Chọn lịch dịch vụ hiện có trên tàu. Lượt đặt tự sinh và lịch tại điểm dừng nằm ngoài route này. Dùng GET trên route có scheduleId thêm /options để xem lựa chọn, gồm supplierName, code, giá vốn, stationId và selectable. API ghi kiểm lại điều kiện hiện hành.
+
+API trả 201 với assignmentId, serviceScheduleId, supplierId, offeringId, stationId, quantity, unitCost, currency, unit, costComponent, engagementType và status DRAFT. Server chốt giá vốn từ offering. Hợp đồng phải bao phủ thời gian cung cấp theo ngày Việt Nam. LONG_TERM cần station dùng được trên tàu. SHORT_TERM trả stationId null, bước bố trí trên chuyến sẽ xử lý sau.
+
+GET /api/cruise-plans/{cruiseId}/service-supply cho ASM được giao và CRM phụ trách xem các lựa chọn, gồm dữ liệu đã hủy. DELETE trên route có scheduleId trả 204, giữ bản ghi CANCELLED. Khi lịch bị xóa sau khi hủy, serviceScheduleId trong lịch sử có thể null. Lỗi nghiệp vụ gồm CRUISE_SUPPLY_OFFERING_INVALID, CRUISE_SUPPLY_STATION_REQUIRED, CRUISE_SUPPLY_QUANTITY_EXCEEDED (422) và CRUISE_SUPPLY_ALREADY_SELECTED (409).
