@@ -142,3 +142,7 @@ Vai trò đã tham gia gồm BA rà hợp đồng và triển khai phần luồn
 Bộ hồi quy tích hợp chạy 46 ca, 0 lỗi và 0 bỏ qua, gồm nhân viên và Excel, workflow, fixed slot và Phase05, package/cabin, coverage và checksum. Sau khi gỡ thông báo toàn nhóm tại Controller cho yêu cầu mới, lượt riêng chạy 4 ca với 0 lỗi và 0 bỏ qua. Lượt này xác minh người nhận thông báo staffing, từ chối revision cũ, luồng phân công và toàn vẹn quyết định ở API hồ sơ. Hai lượt có ca trùng nhau.
 
 Ca PostgreSQL xuyên vai trò mở rộng đạt 1/1, 0 lỗi và 0 bỏ qua. HR phân nhân viên khi chưa có placement. Ship từ chối yêu cầu trả HR thiếu lý do mà không tăng revision. Khi trả hợp lệ, HR gửi lại và cùng nhân viên được giữ qua bố trí area/POS, CRM nộp và OPS duyệt. Ca cũng kiểm đếm thông báo cho Ship và OPS được chọn.
+
+## Nghiệm thu sau push
+
+Lượt mở rộng chạy 43 ca trên PostgreSQL QA. Có 42 ca qua và một assertion Phase05 vẫn yêu cầu version Flyway cuối là V28/V178. Đã sửa assertion để kiểm tra migration tính năng thực sự được áp dụng. Chạy lại toàn bộ Phase05 trên PostgreSQL QA và database nâng cấp riêng đạt 11/11, 0 lỗi và 0 bỏ qua. Ca migration xác minh nâng cấp V27 → V28 và dữ liệu backfill. Kết quả 43 ca đều có bằng chứng đạt qua hai lượt.

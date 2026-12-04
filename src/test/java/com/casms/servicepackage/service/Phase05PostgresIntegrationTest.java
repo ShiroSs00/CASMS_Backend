@@ -453,11 +453,13 @@ class Phase05PostgresIntegrationTest {
     // =========================================================================
     @Test
     void case01_freshAndUpgradeMigrationValidated() {
-        // 1a. Verify fresh DB is at V28 (fresh) or V178 (legacy) with NO_SHOW enum, snapshot column, no_show_at, and roster index
-        String maxVersion = jdbc.queryForObject(
-                "SELECT version FROM flyway_schema_history WHERE success = true ORDER BY installed_rank DESC LIMIT 1",
-                String.class);
-        assertTrue(Set.of("28", "178").contains(maxVersion), "Expected V28 or V178, got " + maxVersion);
+        // Verify the feature migration even when later migrations are installed.
+        Integer installed = jdbc.queryForObject("""
+                SELECT count(*) FROM flyway_schema_history
+                WHERE success AND script IN ('V28__service_request_snapshot_and_no_show.sql',
+                                             'V178__service_request_snapshot_and_no_show.sql')
+                """, Integer.class);
+        assertEquals(1, installed);
 
         Integer noShowEnum = jdbc.queryForObject("""
                 SELECT COUNT(*) FROM pg_enum e
@@ -525,6 +527,7 @@ class Phase05PostgresIntegrationTest {
         Flyway upgraded = Flyway.configure()
                 .dataSource(upgradeUrl, user, pass)
                 .locations("classpath:db/migration")
+                .target("28")
                 .load();
         var upgResult = upgraded.migrate();
         assertEquals("28", upgResult.targetSchemaVersion);
