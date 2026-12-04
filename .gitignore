@@ -208,3 +208,8 @@ Thumbs.db
 !/docs/reports/BE_FE_HANDOFF.md
 
 !/docs/sequence-diagrams/identity/get-employees-profile-options.md
+
+!/docs/sequence-diagrams/ship/*regulation-documents*.md
+!/docs/sequence-diagrams/ship/REGULATION-DOCUMENT-FLOWS.md
+
+!/docs/sequence-diagrams/cruisepackage/put-cruise-cruiseid-cruise-package-offers-offerid-sale-caps.md

@@ -121,6 +121,9 @@ class PosPostgresIntegrationTest {
                             o.setObjectType(ShipModelObjectType.FACILITY);
                             objects.saveAndFlush(o);
                             area = o.getShipModelObjectId();
+                            jdbc.update("""
+                                    UPDATE "ShipModelObject" SET area_usage='SERVICE' WHERE ship_model_object_id=?
+                                    """, area);
                             var sv = new Service();
                             sv.setServiceCode(code());
                             sv.setServiceName("Spa service");
@@ -2132,7 +2135,11 @@ class PosPostgresIntegrationTest {
                             o.setDeck(decks.findById(deck).orElseThrow());
                             o.setNodeKey(code());
                             o.setObjectType(ShipModelObjectType.FACILITY);
-                            return objects.saveAndFlush(o).getShipModelObjectId();
+                            UUID id = objects.saveAndFlush(o).getShipModelObjectId();
+                            jdbc.update("""
+                                    UPDATE "ShipModelObject" SET area_usage='SERVICE' WHERE ship_model_object_id=?
+                                    """, id);
+                            return id;
                         });
     }
 

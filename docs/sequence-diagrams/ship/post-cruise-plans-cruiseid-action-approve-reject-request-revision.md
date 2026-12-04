@@ -90,3 +90,8 @@ Thông báo theo vai trò toàn hệ thống chỉ áp dụng cho luồng cũ. V
 ## Phiên bản giá READY
 
 Trong giao dịch phê duyệt hồ sơ, OPS chuyển đúng phiên bản READY đã chọn sang APPROVED. Lỗi maker-checker, revision hoặc dữ liệu hoàn tác giao dịch. Mở bán vẫn là thao tác riêng.
+
+Fingerprint hồ sơ gồm ID các phiên bản văn bản đã gắn và nội dung, revision của quy định riêng nếu có.
+
+
+Giới hạn bán tách số khách và số cabin; tồn cabin vẫn dùng chung. [Luồng giới hạn](../cruisepackage/put-cruise-cruiseid-cruise-package-offers-offerid-sale-caps.md).

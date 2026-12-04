@@ -257,7 +257,7 @@ public class CruiseWorkHandoffService {
         if (group == Group.ASM && action == Action.COMPLETE) {
             jdbc.update("""
                     WITH promoted AS (
-                        UPDATE "StaffingRequest" SET status=CASE WHEN hr_before_ship THEN 'SENT_TO_HR' ELSE 'PENDING_SHIP_REVIEW' END,
+                        UPDATE "StaffingRequest" SET status=CASE WHEN workflow_version='V3' THEN 'PENDING_FINANCE' WHEN hr_before_ship THEN 'SENT_TO_HR' ELSE 'PENDING_SHIP_REVIEW' END,
                             revision=revision+1, updated_at=now()
                         WHERE cruise_id=? AND asm_program_workflow AND status='PENDING_ASM'
                         RETURNING request_id, revision
@@ -265,6 +265,13 @@ public class CruiseWorkHandoffService {
                     INSERT INTO "StaffingDecision" (request_id,revision,action,actor_id)
                     SELECT request_id,revision,'ASM_COMPLETED',? FROM promoted
                     """, cruiseId, actor.getUserId());
+            jdbc.update("""
+                    INSERT INTO "Notification" (notification_id,recipient_user_id,notification_type,title,content,created_at)
+                    SELECT gen_random_uuid(),u.user_id,'STAFFING_WORKFLOW',
+                           'Xác nhận bảo hiểm chuyến','Chương trình đã hoàn tất ASM và chờ xác nhận bảo hiểm.',now()
+                    FROM "User" u WHERE %s AND EXISTS (
+                        SELECT FROM "StaffingRequest" WHERE cruise_id=? AND workflow_version='V3' AND status='PENDING_FINANCE')
+                    """.formatted(AssignedCruiseManagers.exists("?", "u.user_id", "FINANCE_OFFICER")), cruiseId, cruiseId);
             var cruiseMeta = jdbc.queryForList(
                     "SELECT cruise_code, cruise_name FROM \"Cruise\" WHERE cruise_id=?", cruiseId);
             String cCode = cruiseMeta.isEmpty() ? "chuyến khởi hành" : String.valueOf(cruiseMeta.getFirst().get("cruise_code"));
@@ -304,7 +311,7 @@ public class CruiseWorkHandoffService {
 
     private boolean assignedStaffingShip(UUID cruiseId, CasmsPrincipal actor) {
         boolean hrBeforeShip = Boolean.TRUE.equals(jdbc.queryForObject("""
-                SELECT EXISTS (SELECT 1 FROM "StaffingRequest" WHERE cruise_id=? AND hr_before_ship
+                SELECT EXISTS (SELECT 1 FROM "StaffingRequest" WHERE cruise_id=? AND (hr_before_ship OR workflow_version='V3')
                     AND status NOT IN ('CANCELLED','RETURNED'))
                 """, Boolean.class, cruiseId));
         return !hrBeforeShip ? assignedShip(cruiseId, actor) : ship(actor)
@@ -362,7 +369,7 @@ public class CruiseWorkHandoffService {
                           SELECT 1 FROM "StaffingRequest" sr
                           WHERE sr.cruise_id=c.cruise_id
                             AND sr.asm_program_workflow
-                            AND sr.status IN ('PENDING_SHIP_REVIEW','SHIP_REVIEWED','SENT_TO_HR','HR_SUBMITTED',
+                            AND sr.status IN ('PENDING_FINANCE','PENDING_SHIP_REVIEW','SHIP_REVIEWED','SENT_TO_HR','HR_SUBMITTED',
                                               'SHIP_CONFIRMED','PLANNER_CONFIRMED','OPS_APPROVED')
                       )
                       AND EXISTS (

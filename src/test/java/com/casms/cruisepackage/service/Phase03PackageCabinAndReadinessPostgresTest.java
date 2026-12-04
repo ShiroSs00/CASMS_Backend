@@ -441,8 +441,18 @@ class Phase03PackageCabinAndReadinessPostgresTest {
         assertTrue(offerB.cabinMapping().blockers().isEmpty());
         assertEquals(List.of(f.balconyCabinId()), offerB.cabinMapping().cabinIds());
 
+        var invalidCap = assertThrows(BusinessException.class, () -> asActor(f.asm(),
+                () -> packageService.updateSaleCaps(f.cruiseId(),offerA.offer().getId(),
+                        new SaleCaps(offerA.offer().getRevision(),1,2))));
+        assertEquals("FARE_CAP_EXCEEDS_CABIN_POOL",invalidCap.getCode());
+        var cappedA=asActor(f.asm(), () -> packageService.updateSaleCaps(f.cruiseId(),offerA.offer().getId(),
+                new SaleCaps(offerA.offer().getRevision(),1,1)));
+        assertEquals(1,cappedA.offer().getMaxSaleQuantity());
+        var cappedB=asActor(f.asm(), () -> packageService.updateSaleCaps(f.cruiseId(),offerB.offer().getId(),
+                new SaleCaps(offerB.offer().getRevision(),1,1)));
+
         var firstReady = asActor(f.asm(), () -> packageService.createPrice(f.cruiseId(), offerA.offer().getId(),
-                new CreatePrice(offerA.offer().getRevision(), new BigDecimal("4500000"))));
+                new CreatePrice(cappedA.offer().getRevision(), new BigDecimal("4500000"))));
         var historicPrice = firstReady.prices().getFirst();
         assertEquals("READY", historicPrice.getStatus());
         assertEquals(historicPrice.getId(), firstReady.currentPreparationPriceRevisionId());
@@ -467,7 +477,7 @@ class Phase03PackageCabinAndReadinessPostgresTest {
         var refreshedSelection = selections.read(f.cruiseId());
         assertEquals(initialSelection.selectionRevision() + 1, refreshedSelection.selectionRevision());
         assertEquals(pricedA.currentApprovedPriceRevisionId(), refreshedSelection.selections().getFirst().priceRevisionId());
-        OfferView pricedB = createReadyAndApproveForPlan(f, offerB, new BigDecimal("7000000"));
+        OfferView pricedB = createReadyAndApproveForPlan(f, cappedB, new BigDecimal("7000000"));
         assertEquals(2, pricedA.prices().size());
         assertEquals("READY", pricedA.prices().stream().filter(price -> price.getId().equals(historicPrice.getId()))
                 .findFirst().orElseThrow().getStatus());
@@ -557,6 +567,8 @@ class Phase03PackageCabinAndReadinessPostgresTest {
 
         // Verify preparePurchase resolves BOTH activity occurrences without multiplying quantityLimit=1
         var selectionA = packageService.preparePurchase(f.cruiseId(), pricedA.offer().getId(), pricedA.currentApprovedPriceRevisionId());
+        assertEquals(1,selectionA.maxSaleQuantity());
+        assertEquals(1,selectionA.maxCabins());
         assertNull(selectionA.cabinMappingId());
         assertEquals(List.of(f.balconyCabinId()), selectionA.physicalCabinIds());
         assertEquals(2, selectionA.benefits().getFirst().occurrences().size());

@@ -181,6 +181,11 @@ public class CruisePlanOperationsAccess implements WebMvcConfigurer, HandlerInte
             return true; // Let Spring report the invalid route parameter.
         }
         if (cruiseId == null) throw new AccessDeniedException("Chuyến khởi hành ngoài phạm vi công việc.");
+        if (financeOnly && ("GET".equals(request.getMethod()) && pattern.equals("/cruise-plans/{cruiseId}/insurance")
+                || "PUT".equals(request.getMethod()) && pattern.equals("/cruise-plans/{cruiseId}/insurance/baseline"))) {
+            // Controller and service enforce Finance role and the active assignment for this cruise.
+            return true;
+        }
         if (financeOnly) {
             throw new AccessDeniedException("Vai trò Tài chính không có quyền truy cập trực tiếp dữ liệu chuyến khởi hành.");
         }

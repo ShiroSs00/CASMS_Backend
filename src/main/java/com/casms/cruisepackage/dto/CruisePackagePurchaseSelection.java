@@ -14,7 +14,16 @@ public record CruisePackagePurchaseSelection(UUID offerId, UUID templateVersionI
         @JsonFormat(shape=JsonFormat.Shape.STRING) BigDecimal amount,
         String templateName, String templateDescription, int templateVersionNumber, int priceRevisionNumber,
         long commercialRevision, List<Benefit> benefits, UUID logicalCategoryId, UUID cabinMappingId,
-        List<UUID> physicalCabinIds, String currencyCode) {
+        List<UUID> physicalCabinIds, String currencyCode, Integer maxSaleQuantity, Integer maxCabins) {
+    public CruisePackagePurchaseSelection(UUID offerId, UUID templateVersionId, UUID priceRevisionId, UUID shipId,
+            String logicalCategory, CabinType cabinType, BigDecimal amount, String templateName,
+            String templateDescription, int templateVersionNumber, int priceRevisionNumber, long commercialRevision,
+            List<Benefit> benefits, UUID logicalCategoryId, UUID cabinMappingId, List<UUID> physicalCabinIds,
+            String currencyCode) {
+        this(offerId,templateVersionId,priceRevisionId,shipId,logicalCategory,cabinType,amount,templateName,
+                templateDescription,templateVersionNumber,priceRevisionNumber,commercialRevision,benefits,
+                logicalCategoryId,cabinMappingId,physicalCabinIds,currencyCode,null,null);
+    }
     public CruisePackagePurchaseSelection {
         Objects.requireNonNull(offerId);Objects.requireNonNull(templateVersionId);Objects.requireNonNull(priceRevisionId);
         Objects.requireNonNull(shipId);Objects.requireNonNull(logicalCategory);Objects.requireNonNull(cabinType);

@@ -92,3 +92,5 @@ Thông báo theo vai trò toàn hệ thống chỉ áp dụng cho luồng cũ. V
 ## Phiên bản giá READY
 
 CRM nộp với giá READY đủ điều kiện. Thu hồi hồ sơ giữ giá READY để tiếp tục chỉnh sửa.
+
+Fingerprint hồ sơ gồm ID các phiên bản văn bản đã gắn và nội dung, revision của quy định riêng nếu có.

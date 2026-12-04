@@ -535,6 +535,107 @@ class ItineraryProgramsPostgresIntegrationTest {
         runAssignedStaffingWorkflow(false);
     }
 
+    @Test void coordinatorReadsNightlyRoomPriceWithoutDeckMultiplier() throws Exception {
+        var crm = actor(Role.CRUISE_MANAGER);
+        staffingFixture(crm,actor(Role.SHIP_MANAGER),actor(Role.HR_MANAGER),true);
+        jdbc.update("""
+                UPDATE "Deck" SET price_multiplier=2 WHERE ship_id=?
+                """,shipId);
+        mvc.perform(get("/cruise-plans/{id}/cabin-rate-proposals",cruiseId)
+                        .header("Authorization",token(crm)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data[0].cabinType").value("INTERIOR"))
+                .andExpect(jsonPath("$.data[0].nights").value(2))
+                .andExpect(jsonPath("$.data[0].proposedRoomAmountVnd").value(3000000));
+    }
+
+    @Test void assignedFinanceConfirmsInsuranceForCurrentProgram() throws Exception {
+        var crm = actor(Role.CRUISE_MANAGER);
+        var asm = actor(Role.ACTIVITY_SERVICE_MANAGER);
+        var finance = actor(Role.FINANCE_OFFICER);
+        var ship = actor(Role.SHIP_MANAGER);
+        var ops = actor(Role.OPERATIONS_MANAGER);
+        var hr = actor(Role.HR_MANAGER);
+        staffingFixture(crm, ship, hr, true);
+        var request = staffingHttp(post("/cruises/{id}/staffing-requests",cruiseId),crm,
+                java.util.Map.of("scheduleRevision",revision(),"workflowVersion","V3","requirements",List.of(),
+                        "managers",java.util.Map.of("financeOfficerId",finance.getUserId(),"shipManagerId",ship.getUserId(),
+                                "operationsManagerId",ops.getUserId())));
+        assertEquals("V3",request.path("workflowVersion").asText());
+        assertEquals("PENDING_ASM",request.path("status").asText());
+        UUID staffingId = UUID.fromString(request.path("id").asText());
+        var pending = handoffs.inbox(asm).stream().filter(task -> cruiseId.equals(task.cruiseId())).findFirst().orElseThrow();
+        var accepted = staffingHttp(put("/cruise-work/{id}/ASM",cruiseId),asm,
+                java.util.Map.of("revision",pending.revision(),"action","ACCEPT"));
+        staffingHttp(put("/cruise-work/{id}/ASM",cruiseId),asm,
+                java.util.Map.of("revision",accepted.path("revision").asLong(),"action","COMPLETE","response","QA program complete"));
+        assertEquals("PENDING_FINANCE",staffing.detail(staffingId,crm).status());
+        assertTrue(staffing.inbox(hr).stream().noneMatch(task -> task.id().equals(staffingId)));
+        UUID supplier = jdbc.queryForObject("""
+                SELECT supplier_id FROM "Supplier" WHERE supplier_name='Synthetic provider'
+                ORDER BY created_at DESC LIMIT 1
+                """, UUID.class);
+        jdbc.update("""
+                INSERT INTO "SupplierCapability" (supplier_id,capability) VALUES (?,'INSURANCE')
+                """, supplier);
+        String route = "/cruise-plans/{id}/insurance";
+        mvc.perform(get(route, cruiseId).header("Authorization", token(actor(Role.FINANCE_OFFICER))))
+                .andExpect(status().isForbidden());
+        var before = mvc.perform(get(route, cruiseId).header("Authorization", token(finance)))
+                .andExpect(status().isOk()).andReturn().getResponse();
+        String fingerprint = staffingJson.readTree(before.getContentAsByteArray()).path("data").path("programFingerprint").asText();
+        var input = java.util.Map.ofEntries(
+                java.util.Map.entry("expectedFingerprint", fingerprint), java.util.Map.entry("expectedRevision", 0),
+                java.util.Map.entry("supplierId", supplier), java.util.Map.entry("riskLevel", "LOW"),
+                java.util.Map.entry("assessmentNote", "QA assessment"), java.util.Map.entry("premiumPerPersonDayVnd", 100),
+                java.util.Map.entry("sumInsuredVnd", 10000), java.util.Map.entry("validFrom", "2030-01-01T00:00:00Z"),
+                java.util.Map.entry("validTo", "2030-12-31T00:00:00Z"), java.util.Map.entry("policyReference", "QA policy"),
+                java.util.Map.entry("coverageTerms", "QA coverage"), java.util.Map.entry("exclusions", "QA exclusions"));
+        var confirmed = staffingHttp(put(route + "/baseline", cruiseId), finance, input);
+        assertTrue(confirmed.path("current").asBoolean());
+        assertEquals("PENDING_SHIP_REVIEW",staffing.detail(staffingId,crm).status());
+        assertTrue(staffing.inbox(ship).stream().anyMatch(task -> task.id().equals(staffingId)));
+        assertTrue(staffing.inbox(actor(Role.SHIP_MANAGER)).stream().noneMatch(task -> task.id().equals(staffingId)));
+        assertNull(jdbc.queryForObject("""
+                SELECT hr_submitted_by FROM "StaffingRequest" WHERE request_id=?
+                """,UUID.class,staffingId));
+        mvc.perform(put(route + "/baseline", cruiseId).header("Authorization", token(finance))
+                        .contentType("application/json").content(staffingJson.writeValueAsBytes(input)))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("INSURANCE_PROGRAM_STALE"));
+        var shipTask = staffing.detail(staffingId,ship);
+        String shipPlanRoute = "/cruises/staffing-requests/{id}/ship-plan";
+        var layout = staffingHttp(put(shipPlanRoute,staffingId),ship,
+                new ShipPlanInput(shipTask.revision(),List.of(),List.of()));
+        assertEquals(shipTask.revision()+1,layout.path("request").path("revision").asLong());
+        shipTask = staffing.detail(staffingId,ship);
+        var returned = staffingHttpAction(shipTask,"SHIP_RETURN_FINANCE","QA review evidence",ship);
+        assertEquals("PENDING_FINANCE",returned.status());
+        var updatedInput = new java.util.HashMap<>(input);
+        updatedInput.put("expectedRevision",1);
+        var revised = staffingHttp(put(route + "/baseline",cruiseId),finance,updatedInput);
+        assertEquals(2,revised.path("revision").asInt());
+        assertEquals("PENDING_SHIP_REVIEW",staffing.detail(staffingId,crm).status());
+
+    }
+
+    @Test void coordinatorPinsPublishedRegulationVersionsForCruise() throws Exception {
+        var ops = actor(Role.OPERATIONS_MANAGER);
+        String crm = coordinatorToken();
+        var draft = staffingHttp(post("/regulation-documents"), ops, java.util.Map.of(
+                "documentCode", "QA-" + UUID.randomUUID().toString().toUpperCase(java.util.Locale.ROOT),
+                "titleVi", "QA policy", "scope", "ALL", "contentVi", "# QA policy", "effectiveFrom", "2026-01-01"));
+        String id = draft.path("id").asText();
+        mvc.perform(post("/regulation-documents/{id}/publish", id).header("Authorization", token(ops))
+                        .header("If-Match", draft.path("revision").asText()))
+                .andExpect(status().isOk());
+        String route = "/cruise-plans/{id}/regulation-documents";
+        mvc.perform(put(route, cruiseId).header("Authorization", crm).header("If-Match", "0")
+                        .contentType("application/json").content("{\"content\":\"# Private draft\"}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.privateRevision").value(1));
+        mvc.perform(get(route, cruiseId).header("Authorization", crm))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.documents[*].id",
+                        org.hamcrest.Matchers.hasItem(id)));
+    }
+
     @Test void opsClassifiesExternalSupplierForV3() throws Exception {
         var ops = actor(Role.OPERATIONS_MANAGER);
         var asm = actor(Role.ACTIVITY_SERVICE_MANAGER);
@@ -681,6 +782,19 @@ class ItineraryProgramsPostgresIntegrationTest {
                 "offeringId", activityOffer.path("offeringId").asText(), "quantity", 1));
         assertEquals(activity.toString(), pickedActivity.path("activityId").asText());
         mvc.perform(delete(programsRoute, cruiseId, "ACTIVITY", activity).header("Authorization", token(asm)))
+                .andExpect(status().isNoContent());
+        String workforce = "/cruise-plans/{id}/supplier-workforce";
+        String crmToken = coordinatorToken();
+        String workforceBody = staffingJson.writeValueAsString(java.util.Map.of(
+                "offeringId", offering.path("offeringId").asText(), "duty", "HOUSEKEEPING", "memberIds", List.of(memberId)));
+        var crewResponse = mvc.perform(post(workforce, cruiseId).header("Authorization", crmToken)
+                        .contentType("application/json").content(workforceBody))
+                .andExpect(status().isCreated()).andReturn().getResponse();
+        String assignmentId = staffingJson.readTree(crewResponse.getContentAsByteArray()).path("data").path("assignmentId").asText();
+        mvc.perform(post(workforce, cruiseId).header("Authorization", crmToken)
+                        .contentType("application/json").content(workforceBody))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("CRUISE_WORKFORCE_OVERLAP"));
+        mvc.perform(delete(workforce + "/{assignmentId}", cruiseId, assignmentId).header("Authorization", crmToken))
                 .andExpect(status().isNoContent());
         String renewal = contracts + "/{contractId}/renew";
         var next = staffingHttp(post(renewal, supplier, contractId), ops, java.util.Map.of(

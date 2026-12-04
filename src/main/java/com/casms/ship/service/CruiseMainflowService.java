@@ -449,7 +449,7 @@ public class CruiseMainflowService {
         String c =
                 jdbc.queryForObject(
                         "SELECT"
-                            + " (to_jsonb(c)-ARRAY['status','revision','created_at','updated_at','opened_for_sale_at','opened_for_sale_by','sale_event_identity','sale_scope','stopped_at','stopped_by','stop_reason','stop_evidence','stop_scope','stop_event_identity','actual_departure_datetime','actual_return_datetime','departure_actor_id','completion_actor_id','closure_notes','preparation_coordinator_id'])::text"
+                            + " (to_jsonb(c)-ARRAY['status','revision','created_at','updated_at','opened_for_sale_at','opened_for_sale_by','sale_event_identity','sale_scope','stopped_at','stopped_by','stop_reason','stop_evidence','stop_scope','stop_event_identity','actual_departure_datetime','actual_return_datetime','departure_actor_id','completion_actor_id','closure_notes','preparation_coordinator_id','private_regulation_content','private_regulation_revision'])::text"
                             + " FROM \"Cruise\" c WHERE cruise_id=?",
                         String.class,
                         id);
@@ -457,6 +457,16 @@ public class CruiseMainflowService {
         if (cruiseContent instanceof ObjectNode object
                 && object.hasNonNull("operating_budget_vnd"))
             object.put("operating_budget_vnd", object.get("operating_budget_vnd").decimalValue().toPlainString());
+        var privateRegulation = jdbc.queryForList("""
+                SELECT private_regulation_revision,private_regulation_content FROM "Cruise"
+                WHERE cruise_id=? AND private_regulation_revision>0
+                """, id);
+        if (!privateRegulation.isEmpty()) out.put("privateRegulation", privateRegulation.getFirst());
+        var documentVersions = jdbc.queryForList("""
+                SELECT document_version_id FROM "CruiseRegulationDocument"
+                WHERE cruise_id=? ORDER BY display_order
+                """, UUID.class, id);
+        if (!documentVersions.isEmpty()) out.put("regulationDocumentVersions", documentVersions);
         out.put("cruise", cruiseContent);
         out.put("regulations", json(aggregate("""
                 SELECT to_jsonb(r)-'updated_at' FROM "OperationalRegulation" r CROSS JOIN "Cruise" c
@@ -589,7 +599,9 @@ public class CruiseMainflowService {
                 out.remove(legacy);
             out.put("packageEvidence", json(aggregate("""
                     SELECT jsonb_build_object(
-                        'offer',to_jsonb(f)-ARRAY['status','revision','published_at','published_by','sale_enabled','sale_requested'],
+                        'offer',(to_jsonb(f)-ARRAY['status','revision','published_at','published_by','sale_enabled','sale_requested',
+                            'max_sale_quantity','max_cabins']) || CASE WHEN f.max_sale_quantity IS NULL THEN '{}'::jsonb
+                            ELSE jsonb_build_object('max_sale_quantity',f.max_sale_quantity,'max_cabins',f.max_cabins) END,
                         'price',to_jsonb(p)-ARRAY['status','revision','reviewed_at','reviewed_by','review_reason'],
                         'template',to_jsonb(t)-ARRAY['status','revision','superseded_at'],
                         'benefits',COALESCE((SELECT jsonb_agg(to_jsonb(b) ORDER BY b.benefit_id)

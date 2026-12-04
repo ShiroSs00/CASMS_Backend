@@ -28,3 +28,5 @@ sequenceDiagram
 
     end
 ```
+
+V3 dùng phương án nháp theo revision. Chỉ Ship Manager được phân công được ghi tại PENDING_SHIP_REVIEW.

@@ -24,6 +24,7 @@ class FareHoldInventory {
 
     /** Caller locks the Cruise. Simulate private-cabin placements only, leaving actual cabin assignment unchanged. */
     void verify(Cruise cruise, List<QuoteLineItem> incoming) {
+        verifyFareCaps(cruise.getCruiseId(), incoming);
         Map<String, Group> groups = new TreeMap<>();
         for (var hold : passengers.findActiveUnassignedFareHolds(cruise.getCruiseId())) {
             add(groups, hold.getBooking().getBookingId() + ":" + hold.getCabinGroupKey(), snapshots.intent(hold));
@@ -44,6 +45,44 @@ class FareHoldInventory {
         groups.values().forEach(group ->
                 group.cabins.removeIf(id -> pool.typeByCabin().get(id) != group.type || !pool.capacityByCabin().containsKey(id)));
         fitGroups(groups.values(), pool.capacityByCabin());
+    }
+
+    private record CapUsage(Integer maxPeople, Integer maxCabins, long usedPeople, long usedCabins) {}
+
+    private void verifyFareCaps(UUID cruiseId,List<QuoteLineItem> incoming) {
+        Map<UUID,List<QuoteLineItem>> lines=new TreeMap<>();
+        for (var line:incoming) {
+            if (line.getFareSelection()!=null) {
+                lines.computeIfAbsent(line.getFareSelection().offerId(),ignored->new ArrayList<>()).add(line);
+            }
+        }
+        for (var entry:lines.entrySet()) {
+            UUID offerId=entry.getKey();
+            var usage=jdbc.queryForObject("""
+                    SELECT f.max_sale_quantity,f.max_cabins,
+                           count(DISTINCT p.booking_passenger_id) used_people,
+                           count(DISTINCT CASE WHEN a.cabin_id IS NOT NULL THEN 'cabin:'||a.cabin_id
+                               ELSE b.booking_id||':'||p.cabin_group_key END) used_cabins
+                    FROM "DepartureFarePackage" f
+                    LEFT JOIN "Booking" b ON b.cruise_id=f.cruise_id AND (b.booking_status='Confirmed'
+                         OR (b.booking_status='Draft' AND (b.hold_expires_at IS NULL OR b.hold_expires_at>now())))
+                    LEFT JOIN "BookingPassenger" p ON p.booking_id=b.booking_id AND p.fare_offer_id=f.offer_id
+                        AND p.participation_status='Active'
+                    LEFT JOIN "CabinAssignment" a ON a.booking_passenger_id=p.booking_passenger_id AND a.valid_to IS NULL
+                    WHERE f.cruise_id=? AND f.offer_id=?
+                    GROUP BY f.max_sale_quantity,f.max_cabins
+                    """,(r,n)->new CapUsage(r.getObject(1,Integer.class),r.getObject(2,Integer.class),
+                    r.getLong(3),r.getLong(4)),cruiseId,offerId);
+            if (usage.maxPeople()==null || usage.maxCabins()==null) continue;
+            long rooms=entry.getValue().stream().map(line->line.getCabinId()!=null
+                    ? "cabin:"+line.getCabinId() : "group:"+line.getCabinGroupKey()).distinct().count();
+            if (usage.usedPeople()+entry.getValue().size()>usage.maxPeople()
+                    || usage.usedCabins()+rooms>usage.maxCabins()) {
+                throw new BusinessException(HttpStatus.CONFLICT,"FARE_SALE_CAP_EXHAUSTED",
+                        "Gói đã vượt số khách hoặc số cabin có thể bán.",
+                        Map.of("offerId",offerId,"maxSaleQuantity",usage.maxPeople(),"maxCabins",usage.maxCabins()));
+            }
+        }
     }
 
     /** Read-only feasibility check used by initial cabin allocation options to avoid double counting. */

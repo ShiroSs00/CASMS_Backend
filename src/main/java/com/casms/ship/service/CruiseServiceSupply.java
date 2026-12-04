@@ -43,7 +43,7 @@ public class CruiseServiceSupply {
     public List<Selection> list(UUID cruise, CasmsPrincipal actor) {
         if (!handoffs.asmAssigned(cruise, actor, false) && !handoffs.coordinator(cruise, actor)) throw forbidden();
         return jdbc.query("SELECT " + FIELDS + """
-                FROM "CruiseSupplyAssignment" WHERE cruise_id=? AND unit_snapshot IS NOT NULL
+                FROM "CruiseSupplyAssignment" WHERE cruise_id=? AND unit_snapshot IS NOT NULL AND workforce_position IS NULL
                 ORDER BY starts_at, assignment_id
                 """, this::map, cruise);
     }

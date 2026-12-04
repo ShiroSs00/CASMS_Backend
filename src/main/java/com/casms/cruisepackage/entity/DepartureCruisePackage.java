@@ -16,6 +16,8 @@ public class DepartureCruisePackage {
     @Column(name="logical_category_id") private UUID logicalCategoryId;
     @Column(name="proposed_cabin_type",nullable=false,length=30) private String proposedCabinType;
     @Column(name="commercial_revision",nullable=false) private long commercialRevision;
+    @Column(name="max_sale_quantity") private Integer maxSaleQuantity;
+    @Column(name="max_cabins") private Integer maxCabins;
     @Column(name="sale_enabled",nullable=false) private boolean saleEnabled;
     @Column(name="sale_requested",nullable=false) private boolean saleRequested;
     @Column(name="sales_start",nullable=false) private Instant salesStart;

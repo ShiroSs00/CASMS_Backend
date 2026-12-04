@@ -75,3 +75,8 @@ Yêu cầu nhân sự mới nhất được xác định theo requested_at rồi
 ## Phạm vi xét duyệt
 
 Hồ sơ HR trước Ship giới hạn xét duyệt trong phạm vi OPS được phân công. Snapshot gửi CRM loại trường vị trí và định danh phân công khi trả về. Snapshot lưu và fingerprint giữ cấu trúc hiện hành.
+
+Fingerprint hồ sơ gồm ID các phiên bản văn bản đã gắn và nội dung, revision của quy định riêng nếu có.
+
+
+Giới hạn bán tách số khách và số cabin; tồn cabin vẫn dùng chung. [Luồng giới hạn](../cruisepackage/put-cruise-cruiseid-cruise-package-offers-offerid-sale-caps.md).

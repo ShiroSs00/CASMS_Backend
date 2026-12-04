@@ -300,3 +300,27 @@ ASM đang phụ trách chuyến đọc GET /api/cruise-plans/{cruiseId}/service-
 POST cùng route bỏ /options với {"offeringId":"UUID","quantity":2} trả 201. Response dùng activityId hoặc excursionId và chốt đơn giá, đơn vị, tiền tệ và thành phần giá vốn như phần dịch vụ. engagementType và stationId để null cho hai nhóm này. DELETE cùng route trả 204 khi hủy lựa chọn DRAFT. Danh sách chung service-supply trả cả hai loại lựa chọn và lịch sử đã hủy.
 
 Cả hai route áp dụng phạm vi ASM được giao, giá vốn lấy từ hợp đồng. CRUISE_SUPPLY_OFFERING_INVALID (422) báo không đủ điều kiện và CRUISE_SUPPLY_ALREADY_SELECTED (409) báo đã có lựa chọn. Phần phân công hướng dẫn nội bộ, khu vực và POS hoạt động vẫn đang triển khai.
+
+### V3 · Văn bản quy định
+
+OPS quản lý danh mục ở /api/regulation-documents. GET hỗ trợ documentCode, status, page và size. POST tạo nháp với documentCode, titleVi, titleEn, scope, contentVi, contentEn, contentFormat, effectiveFrom và effectiveTo. contentFormat hiện hỗ trợ MARKDOWN. Render nội dung có escaping. PUT, DELETE, POST /{id}/publish và POST /{id}/retire dùng If-Match theo revision. POST /{id}/versions tạo bản nháp kế tiếp. effectiveTo là ngày đầu tiên ngừng hiệu lực. Bản công bố giữ nguyên nội dung. Khoảng hiệu lực cùng mã không được chồng lấn.
+
+Trên hồ sơ chuyến, GET /api/cruise-plans/{cruiseId}/regulation-documents trả privateRevision, privateContent và documents theo thứ tự. CRM phụ trách dùng PUT với If-Match và body {"content":"# Quy định riêng"} để cập nhật và lấy các bản OPS đã công bố còn hiệu lực theo phạm vi chuyến. Hồ sơ xét duyệt dùng các phiên bản đã gắn trong fingerprint. Luồng quote và xác nhận của khách chưa dùng contract này.
+
+### V3 · Xác nhận bảo hiểm cơ bản
+
+Finance Officer được phân công gọi GET /api/cruise-plans/{cruiseId}/insurance để đọc programFingerprint, selectionId, current và revision. Dùng PUT /api/cruise-plans/{cruiseId}/insurance/baseline sau khi ASM hoàn thành. Gửi expectedFingerprint, expectedRevision, supplierId, riskLevel, assessmentNote, premiumPerPersonDayVnd, sumInsuredVnd, validFrom, validTo, policyReference, coverageTerms và exclusions. Ngày giờ dùng ISO-8601 có offset. Dữ liệu phải dựa trên hồ sơ thực và bao phủ lịch chuyến.
+
+API trả 409 INSURANCE_PROGRAM_STALE khi chương trình hoặc revision thay đổi và 409 INSURANCE_PROGRAM_NOT_READY khi chưa đúng giai đoạn. Nhà cung cấp hoặc khoảng hiệu lực không phù hợp trả 422 INSURANCE_COVERAGE_INVALID. Phần này chưa tự chuyển nhiệm vụ sang Ship Manager hoặc bán bảo hiểm bổ sung.
+
+### V3 · Chọn thành viên đội cung ứng theo chuyến
+
+CRM phụ trách gọi POST /api/cruise-plans/{cruiseId}/supplier-workforce với offeringId, duty (CAPTAIN, SHIP_CREW hoặc HOUSEKEEPING) và memberIds. ID đến từ roster của đối tác có offering theo chức danh. Trả 201 với assignmentId, offeringId, duty và danh sách memberIds. Backend kiểm hiệu lực hợp đồng, chức danh, chứng chỉ cho crew, đúng một thành viên cho vai trò CAPTAIN và trùng lịch theo toàn bộ thời gian khai thác. DELETE cùng prefix thêm /{assignmentId} hủy lựa chọn nháp và giải phóng lịch, trả 204.
+
+Mã CRUISE_WORKFORCE_OVERLAP trả 409. CRUISE_WORKFORCE_OFFERING_INVALID, CRUISE_WORKFORCE_MEMBER_INVALID hoặc số lượng CAPTAIN trong request sai trả 422. Màn hình tra cứu roster phù hợp dành riêng cho CRM và bước bắt buộc đủ crew trước khi dispatch vẫn đang triển khai.
+
+### Refactor · Giá tham chiếu cabin
+
+CRM phụ trách đọc GET /api/cruise-plans/{cruiseId}/cabin-rate-proposals. Kết quả gồm cabinType, nights, nightlyAmountVnd, proposedRoomAmountVnd và sourceNote theo loại phòng trên tàu. Đề xuất bằng giá phòng/đêm nhân số đêm lịch trình. Thiếu số đêm dương hoặc mức tham chiếu thì proposedRoomAmountVnd là null. Đây là giá đề xuất nội bộ CASMS. API chưa làm thay đổi cách chốt giá trong Booking, POS hoặc hóa đơn.
+
+CRM tạo hồ sơ V3 bằng POST /api/cruises/{cruiseId}/staffing-requests với workflowVersion=V3, scheduleRevision và managers gồm financeOfficerId, shipManagerId và operationsManagerId. Nếu đã phân công đủ đúng vai trò, có thể bỏ managers. Không gửi workflowVersion để dùng luồng V2 hiện hành. ASM hoàn thành chuyển PENDING_FINANCE; Finance xác nhận bảo hiểm chuyển PENDING_SHIP_REVIEW. Ship được giao có thể trả lại Finance bằng SHIP_RETURN_FINANCE với expectedRevision và comment.

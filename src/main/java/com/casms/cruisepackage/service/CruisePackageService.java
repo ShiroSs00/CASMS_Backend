@@ -467,6 +467,40 @@ public class CruisePackageService {
     }
 
     @Transactional
+    public OfferView updateSaleCaps(UUID cruiseId, UUID offerId, SaleCaps input) {
+        maker();
+        lockPreparationCruise(cruiseId);
+        var offer = offer(cruiseId,offerId,true);
+        revision(offer.getRevision(),input.expectedOfferRevision());
+        if (offer.isSaleEnabled()) fail("FARE_OFFER_IMMUTABLE","Không sửa giới hạn của gói đang mở bán.");
+        var eligible = cabinMappings.assess(offer.getShipId(),offer.getLogicalCategoryId(),offer.getTemplateVersionId());
+        if (!eligible.blockers().isEmpty() || !withinCabinPool(eligible.cabinIds(),input.maxCabins(),input.maxSaleQuantity())) {
+            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY,"FARE_CAP_EXCEEDS_CABIN_POOL",
+                    "Giới hạn phải nằm trong sức chứa và số cabin phù hợp với gói.");
+        }
+        offer.setMaxSaleQuantity(input.maxSaleQuantity());
+        offer.setMaxCabins(input.maxCabins());
+        repository.flush();
+        return offerView(offer);
+    }
+
+    private boolean withinCabinPool(List<UUID> cabinIds,int maxCabins,int maxPeople) {
+        if (cabinIds.isEmpty()) return false;
+        return Boolean.TRUE.equals(jdbc.queryForObject("""
+                WITH eligible AS (
+                    SELECT least(capacity,coalesce(bed_count,capacity)) places
+                    FROM "Cabin"
+                    WHERE cabin_id=ANY(?::uuid[]) AND status IN ('AVAILABLE','OCCUPIED')
+                        AND coalesce(minimum_occupancy,1)<=least(capacity,coalesce(bed_count,capacity))
+                )
+                SELECT (SELECT count(*) FROM eligible)>=?
+                    AND (SELECT COALESCE(sum(places),0) FROM (SELECT places FROM eligible
+                        ORDER BY places DESC LIMIT ?) top_rooms)>=?
+                """,Boolean.class,"{"+String.join(",",cabinIds.stream().map(UUID::toString).toList())+"}",
+                maxCabins,maxCabins,maxPeople));
+    }
+
+    @Transactional
     public OfferView createPrice(UUID cruiseId, UUID offerId, CreatePrice input) {
         UUID actor = maker();
         lockPreparationCruise(cruiseId);
@@ -621,6 +655,11 @@ public class CruisePackageService {
             blockers.add(new Blocker("SHIP_CHANGED","Tàu của chuyến không khớp cấu hình gói vé.",offer.getShipId()));
         var mapping=cabinMappings.assess(offer.getShipId(),offer.getLogicalCategoryId(),version.getId());
         blockers.addAll(mapping.blockers());
+        if (offer.getMaxSaleQuantity()!=null && offer.getMaxCabins()!=null
+                && !withinCabinPool(mapping.cabinIds(),offer.getMaxCabins(),offer.getMaxSaleQuantity())) {
+            blockers.add(new Blocker("FARE_CAP_EXCEEDS_CABIN_POOL",
+                    "Giới hạn bán hiện vượt số cabin hoặc sức chứa phù hợp.",offer.getId()));
+        }
         if(checkFreeCabinInventory&&mapping.blockers().isEmpty()&&!cabinMappings.hasInventory(offer.getCruiseId(),mapping.cabinIds()))
             blockers.add(new Blocker("CABIN_INVENTORY_EXHAUSTED","Hạng cabin này đã hết phòng trống khả dụng trên chuyến khởi hành.",offer.getLogicalCategoryId()));
         if(requireApprovedPrice&&currentApprovedPrice(offer)==null) blockers.add(new Blocker("PRICE_NOT_APPROVED","Chưa có revision giá được duyệt cho phiên bản mẫu này.",offer.getId()));
@@ -790,7 +829,8 @@ public class CruisePackageService {
         return new CruisePackagePurchaseSelection(offerId,version.getId(),priceId,offer.getShipId(),
                 offer.getLogicalCategory(),CabinType.valueOf(offer.getProposedCabinType()),price.getAmount(),
                 version.getName(),version.getDescription(),version.getVersionNumber(),price.getRevisionNumber(),offer.getCommercialRevision(),benefits,
-                offer.getLogicalCategoryId(),view.cabinMapping().mappingId(),view.cabinMapping().cabinIds(),price.getCurrencyCode());
+                offer.getLogicalCategoryId(),view.cabinMapping().mappingId(),view.cabinMapping().cabinIds(),price.getCurrencyCode(),
+                offer.getMaxSaleQuantity(),offer.getMaxCabins());
     }
     /** Caller holds the Cruise lock and validates this booking's existing allocation separately. */
     public void validateHeldPurchase(UUID cruiseId,CruisePackagePurchaseSelection selection) {

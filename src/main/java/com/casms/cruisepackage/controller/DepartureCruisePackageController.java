@@ -46,6 +46,13 @@ public class DepartureCruisePackageController {
     public ApiResponse<OfferView> updateSalesWindow(@PathVariable UUID cruiseId,@PathVariable UUID offerId,@RequestBody @Valid UpdateSalesWindow input) { return ApiResponse.success(service.updateSalesWindow(cruiseId,offerId,input)); }
     @PostMapping("/{offerId}/publish") @PreAuthorize("hasRole('ACTIVITY_SERVICE_MANAGER') and hasAuthority('TOUR_PACKAGE_MANAGE')")
     public ApiResponse<OfferView> publish(@PathVariable UUID cruiseId,@PathVariable UUID offerId,@RequestBody @Valid Revision input) { return ApiResponse.success(service.publishOffer(cruiseId,offerId,input)); }
+    @PutMapping("/{offerId}/sale-caps")
+    @PreAuthorize("hasRole('ACTIVITY_SERVICE_MANAGER') and hasAuthority('TOUR_PACKAGE_MANAGE')")
+    public ApiResponse<OfferView> updateSaleCaps(@PathVariable UUID cruiseId,@PathVariable UUID offerId,
+            @Valid @RequestBody SaleCaps input) {
+        return ApiResponse.success(service.updateSaleCaps(cruiseId,offerId,input));
+    }
+
     @PostMapping("/{offerId}/prices") @PreAuthorize("hasRole('ACTIVITY_SERVICE_MANAGER') and hasAuthority('TOUR_PACKAGE_MANAGE')")
     public ApiResponse<OfferView> price(@PathVariable UUID cruiseId,@PathVariable UUID offerId,@RequestBody @Valid CreatePrice input) { return ApiResponse.success(service.createPrice(cruiseId,offerId,input)); }
     @PostMapping("/{offerId}/benefit-bindings") @PreAuthorize("hasRole('ACTIVITY_SERVICE_MANAGER') and hasAuthority('TOUR_PACKAGE_MANAGE')")

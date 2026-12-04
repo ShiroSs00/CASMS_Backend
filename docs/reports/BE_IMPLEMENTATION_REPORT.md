@@ -237,3 +237,15 @@ GET và PUT economics-assumption phục vụ đọc và lưu giả định bởi
 ### Dòng chi phí dự toán trên chuyến
 
 GET/PUT cost-lines cho phép Cruise Manager phụ trách đọc và nhập dự toán trong giai đoạn chỉnh sửa. Lưu revision mới dưới khóa chuyến, giữ revision cũ ở SUPERSEDED và lưu lý do cùng người thao tác. PostgreSQL HTTP 1/1 xác minh tạo dòng cố định, sửa dòng, từ chối revision cũ, tạo dòng biến đổi và tính hòa vốn 7 khách với tổng 2.000 VND. Ca này nhập các dòng chi phí qua API.
+
+## V3 tích hợp cục bộ sau abc3faa
+
+Thay đổi giữ trong worktree để tích hợp và kiểm thử cùng các phần còn lại. OPS có vòng đời văn bản quy định, CRM gắn phiên bản đã công bố vào hồ sơ và chỉnh văn bản riêng. Giới hạn hành khách và cabin theo gói được kiểm cùng tồn cabin dùng chung. Finance được phân công có thể xác nhận bảo hiểm cơ bản với chứng từ và fingerprint chương trình. CRM phụ trách có thể chọn thành viên đội cung ứng từ hợp đồng đủ điều kiện; PostgreSQL bảo vệ lịch chồng lấn.
+
+Điểm còn thiếu trước nghiệm thu tổng thể gồm dispatch V3 qua ASM → Finance → Ship → CRM → OPS, chuyển phiên bản hồ sơ draft, hướng dẫn nội bộ, bố trí hoạt động và dịch vụ ngắn hạn, điều kiện dùng offering ở mọi đường ghi, lựa chọn bảo hiểm bổ sung và coverage hành khách, quyền lợi và giá vốn gói, chấp nhận văn bản của khách, thuế từng dòng và quyết toán. Cần chạy E2E V3 và hồi quy hồ sơ V2, booking và quyết toán trước khi push tổng thể.
+
+### Refactor · Bàn giao Finance và giá tham chiếu phòng
+
+Hồ sơ opt-in V3 đi từ CRM chỉ định người phụ trách qua ASM và Finance tới Ship Manager được giao. Ca HTTP xác nhận Ship lưu phương án nháp, trả Finance và Finance gửi lại. V2 giữ mặc định. Duyệt hồ sơ V3 sau bước Ship đang bị chặn tới khi đủ điều kiện kiểm tra còn thiếu.
+
+Giá tham chiếu phòng mỗi đêm được lưu bằng V48/V198. API đề xuất dựa trên số đêm trong lịch trình và loại cabin trên tàu. Ngắt yêu cầu giới hạn fare có cabin khỏi việc nhận diện workflow V3. Chưa chuyển Booking sang mô hình độc quyền theo phòng và chưa có package dịch vụ độc lập trong báo giá.

@@ -16,3 +16,5 @@ sequenceDiagram
     end
     API-->>Staff: HTTP response
 ```
+
+Projection nguồn cung dịch vụ và chương trình loại dòng đội nhân sự. Đội nhân sự có contract riêng theo quyền CRM của chuyến.

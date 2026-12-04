@@ -78,6 +78,8 @@ public final class CruisePackageContracts {
             @Size(max=500) String serviceLocationNote) {}
     public record ProgramUpdate(@NotNull @PositiveOrZero Long expectedCruiseRevision,
             @NotEmpty @Size(max=200) List<@NotNull @Valid ProgramUpdateItem> items) {}
+    public record SaleCaps(@NotNull @PositiveOrZero Long expectedOfferRevision,
+            @NotNull @Positive Integer maxSaleQuantity, @NotNull @Positive Integer maxCabins) {}
     public record CreatePrice(@NotNull @PositiveOrZero Long expectedOfferRevision,
             @NotNull @DecimalMin("0") @Digits(integer=15,fraction=4) BigDecimal amount) {}
     public record ReviewPrice(@NotNull @PositiveOrZero Long expectedRevision, @Size(max=4000) String reason) {}
