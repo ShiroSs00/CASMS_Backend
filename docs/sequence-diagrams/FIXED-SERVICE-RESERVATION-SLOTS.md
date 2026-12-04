@@ -17,15 +17,23 @@ Mỗi lượt trả id, startsAt, endsAt, timeZoneId, capacity, reserved, remain
 
 Ví dụ 08:00–22:00, thời lượng 60 phút, công suất 3 tạo 14 lượt và 42 chỗ. Thời lượng 90 phút tạo 9 lượt và bỏ 30 phút cuối. Hai khung trước và sau giờ nghỉ được sinh riêng. Khung qua ngày được chia tại nửa đêm theo múi giờ cảng, múi giờ dịch vụ hoặc múi giờ tàu.
 
-Chỉ PUBLISHED hoặc IN_PROGRESS được mở. Server kiểm thời hạn đặt, trạng thái dịch vụ, công suất danh mục, cảnh báo cần tái xác minh, phân công thực tế và sơ bộ nguồn lực chồng lấn. Lịch mở hoặc đang giữ chỗ giao nhau phải qua kiểm tra công suất nguồn lực dùng chung. Đóng lịch giữ nguyên các ServiceRequest. Khung có lượt sinh bị chặn xóa hoặc đổi dịch vụ, thời gian và cảng. API lịch cũ bị chặn sửa/xóa trực tiếp dòng sinh; luồng tái sinh tự động khi đổi cấu hình chưa có.
+Chỉ PUBLISHED hoặc IN_PROGRESS được mở. Server kiểm thời hạn đặt, trạng thái dịch vụ, công suất danh mục, cảnh báo cần tái xác minh, phân công thực tế và sơ bộ nguồn lực chồng lấn. Lịch mở hoặc đang giữ chỗ chỉ chặn lịch khác giao giờ khi bố trí đã xác thực cho thấy cùng khu vực phục vụ hoặc cùng POS. Đóng lịch giữ nguyên các ServiceRequest. Khung có lượt sinh bị chặn xóa hoặc đổi dịch vụ, thời gian và cảng. API lịch cũ chặn sửa hoặc xóa trực tiếp lịch đã sinh.
 
-## Công suất nguồn lực dùng chung
+## Tái sinh sau khi đổi thời lượng hoặc công suất danh mục
 
-Khi mở lượt, OPS có thể gửi `{"open":true,"poolCapacity":5,"slotCapacity":2}` sau khi xác minh chuyến chỉ sử dụng một nguồn lực chung có công suất 5. Cấu hình đầu tiên áp dụng theo cruiseId và không đổi qua API này. Sau khi xác lập, các lượt mở tiếp theo tự dùng công suất chung. Nếu vẫn gửi poolCapacity, giá trị phải khớp cấu hình đã lưu. Một lượt đã tham gia nguồn lực giữ liên kết khi đóng rồi mở lại. Dùng poolCapacity và poolAllocated trong SlotView để hiển thị cấu hình và trạng thái của từng lượt. Khi chưa có lượt để đọc, preview dự kiến vẫn trả công suất cấu hình nếu đã xác lập.
+Sau khi cập nhật cấu hình danh mục, OPS gọi cùng POST sinh lượt với `{"location":"Spa tầng 3","regenerate":true}`. Ở mặc định `regenerate:false`, Backend tiếp tục giữ nguyên ID lịch khớp giờ và trả 409 khi phát hiện lịch chồng lấn.
 
-slotCapacity là phần công suất cấp trước cho lượt. Giá trị mặc định là công suất hiện tại và tối đa bằng công suất danh mục. Khi đã có lịch sử ServiceRequest, lượt giữ nguyên công suất. Dưới khóa chuyến, Backend tính cực đại theo các đoạn thời gian đồng thời. Lượt OPEN chiếm công suất đã cấp, lượt không mở chỉ chiếm số lượng REQUESTED, ACCEPTED, IN_PROGRESS. Khoảng giờ dùng [bắt đầu, kết thúc), vì vậy hai lượt nối nhau không cộng công suất. Chuyến khác được tính riêng. Khi có lượt giao giờ mà công suất nguồn lực chưa xác minh, trả 409 FIXED_SLOT_SHARED_CAPACITY. Lượt cũ và khu vực khác không được tự suy diễn là có nguồn lực độc lập. Backend vẫn hỗ trợ mở từng dịch vụ khi không có lịch khác giao giờ mà chưa xác minh được công suất chung. Nếu một chuyến thực sự có nhiều nguồn lực độc lập, contract hiện tại dùng chung một mức trần bảo thủ.
+Tái sinh khóa chuyến, khung vận hành và các lượt nguồn theo ID. Backend chỉ thay các lượt tương lai chưa từng có ServiceRequest khi khoảng giờ không còn khớp, công suất vượt danh mục mới, hoặc lượt DRAFT có công suất khác danh mục mới. Các lượt khớp và còn hợp lệ giữ nguyên ID và công suất đã cấp. Lượt đã có lịch sử, đã bắt đầu hoặc đã hủy giữ nguyên. Backend bỏ qua ứng viên chồng lấn các lượt được bảo toàn và trả về danh sách lịch thực tế của khung, gồm cả các lượt bảo toàn. Nếu lịch dịch vụ ngoài khung chồng lấn, trả 409 FIXED_SLOT_OVERLAP và rollback toàn bộ thay đổi.
 
-409 FIXED_SLOT_POOL_CAPACITY_MISMATCH yêu cầu OPS tải lại và dùng công suất đã xác lập. 409 FIXED_SLOT_CAPACITY_HAS_HISTORY giữ công suất của lượt có lịch sử, 409 FIXED_SLOT_CAPACITY_BELOW_RESERVED giữ các chỗ đã đặt. Đóng lượt chỉ dùng `{"open":false}`, vì giữ chỗ đang có vẫn chiếm nguồn lực.
+Lượt tạo thay thế bắt đầu ở DRAFT. OPS kiểm danh sách và mở lại từng lượt theo công suất hiện hành. Khung đã sinh vẫn chặn thay đổi thời gian, dịch vụ hoặc cảng trực tiếp. So sánh giờ và trạng thái trên danh sách trả về trước khi quyết định mở lượt mới.
+
+## Công suất từng dịch vụ và xung đột tài nguyên
+
+Mỗi dịch vụ dùng công suất riêng. OPS có thể gửi `{"open":true,"slotCapacity":2}` khi mở để đặt công suất của lượt. Nếu bỏ slotCapacity, Backend dùng công suất hiện tại. Công suất lượt tối đa bằng công suất danh mục. Lượt đã có lịch sử ServiceRequest giữ nguyên công suất.
+
+Hai dịch vụ được mở đồng thời khi dùng nguồn lực khác nhau hoặc dữ liệu chưa xác nhận dùng chung. Khi bố trí đã xác thực cho thấy cùng khu vực phục vụ hoặc cùng POS, lượt đang OPEN hoặc còn yêu cầu giữ chỗ sẽ chặn dịch vụ khác mở cùng giờ với 409 FIXED_SLOT_SHARED_CAPACITY. Hai khoảng nối tiếp không được coi là giao nhau. Kiểm tra chỉ áp dụng trong cùng chuyến và chạy dưới khóa chuyến.
+
+409 FIXED_SLOT_CAPACITY_HAS_HISTORY giữ công suất của lượt có lịch sử. 409 FIXED_SLOT_CAPACITY_BELOW_RESERVED giữ các chỗ đã đặt. Dùng `{"open":false}` để đóng đặt mới. Các yêu cầu hiện hữu tiếp tục giữ chỗ theo trạng thái.
 
 ## Danh mục, khách và POS
 

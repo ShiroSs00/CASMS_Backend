@@ -206,3 +206,5 @@ Thumbs.db
 !/docs/reports/BE_IMPLEMENTATION_REPORT.md
 !/docs/reports/BE_ACCEPTANCE_MATRIX.md
 !/docs/reports/BE_FE_HANDOFF.md
+
+!/docs/sequence-diagrams/identity/get-employees-profile-options.md

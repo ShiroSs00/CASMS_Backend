@@ -92,6 +92,11 @@ public class CruiseStaffService {
         List<String> roles = shipboardOnly
                 ? SHIPBOARD_ROLES
                 : ALLOWED_ASSIGNMENT_ROLES.stream().sorted().toList();
+        boolean hrBeforeShip = hrBeforeShipStage(cruiseId) != null;
+        Set<UUID> captainCandidates = !hrBeforeShip || !roles.contains("CAPTAIN") ? Set.of()
+                : new HashSet<>(jdbc.queryForList("""
+                        SELECT user_id FROM "Employee" WHERE status='ACTIVE' AND captain_profile_verified
+                        """, UUID.class));
         var assignedUsers = new HashSet<>(cruiseStaffRepository.findUnavailableUserIds(
                 cruiseId, target.getDepartureDatetime(), target.getReturnDatetime()));
         List<StaffCandidate> candidates = userRepository.findByStatus(UserStatus.ACTIVE).stream()
@@ -99,7 +104,10 @@ public class CruiseStaffService {
                 .filter(user -> !assignedUsers.contains(user.getUserId()))
                 .sorted(Comparator.comparing(User::getUsername, String.CASE_INSENSITIVE_ORDER))
                 .map(user -> new StaffCandidate(user.getUserId(), user.getUsername(), user.getUsername(),
-                        roles.stream().filter(role -> canReceiveRole(user, role)).toList()))
+                        roles.stream().filter(role -> canReceiveRole(user, role))
+                                .filter(role -> !hrBeforeShip || !"CAPTAIN".equals(role)
+                                        || user.hasRole(Role.ONBOARD_STAFF) && captainCandidates.contains(user.getUserId()))
+                                .toList()))
                 .filter(candidate -> !candidate.allowedRoles().isEmpty())
                 .toList();
         if (candidates.isEmpty()) return new StaffOptions(roles, candidates);
@@ -178,6 +186,22 @@ public class CruiseStaffService {
         }
 
         String assignmentRole = request.getRoleInCruise().trim().toUpperCase(Locale.ROOT);
+        String stage = hrBeforeShipStage(cruiseId);
+        if (stage != null) {
+            requireHrStaffingStage(stage);
+            if ("CAPTAIN".equals(assignmentRole) && (!user.hasRole(Role.ONBOARD_STAFF)
+                    || !Boolean.TRUE.equals(jdbc.queryForObject("""
+                        SELECT EXISTS (SELECT 1 FROM "Employee" WHERE user_id=? AND status='ACTIVE' AND captain_profile_verified)
+                        """, Boolean.class, user.getUserId())))) {
+                throw conflict("CRUISE_CAPTAIN_PROFILE_REQUIRED", "Nhân viên chưa có chức vụ Thuyền trưởng trong danh mục.");
+            }
+            if (Set.of("CAPTAIN", "SHIP_MANAGER", "OPERATIONS_MANAGER").contains(assignmentRole)
+                    && Boolean.TRUE.equals(jdbc.queryForObject("""
+                        SELECT EXISTS (SELECT 1 FROM "CruiseStaff" WHERE cruise_id=? AND role_in_cruise=? AND status='ACTIVE')
+                        """, Boolean.class, cruiseId, assignmentRole))) {
+                throw conflict("CRUISE_MANAGER_ALREADY_ASSIGNED", "Chuyến đã có nhân sự giữ vai trò này.");
+            }
+        }
         if (!ALLOWED_ASSIGNMENT_ROLES.contains(assignmentRole)) {
             throw new BusinessException(
                     "INVALID_CRUISE_STAFF_ROLE",
@@ -268,7 +292,24 @@ public class CruiseStaffService {
         if (!actor.hasRole(Role.HR_MANAGER)) {
             throw new AccessDeniedException("Only HR can manage cruise staffing");
         }
+        lockCruise(cruiseId);
+        String stage = hrBeforeShipStage(cruiseId);
+        if (stage != null) requireHrStaffingStage(stage);
         removeStaff(cruiseId, userId, assignmentId, reason, actor.getUserId());
+    }
+
+    private String hrBeforeShipStage(UUID cruiseId) {
+        if (jdbc == null) return null;
+        return jdbc.queryForList("""
+                SELECT status FROM "StaffingRequest" WHERE cruise_id=? AND hr_before_ship
+                    AND status NOT IN ('CANCELLED','RETURNED') ORDER BY requested_at DESC, request_id DESC LIMIT 1
+                """, String.class, cruiseId).stream().findFirst().orElse(null);
+    }
+
+    private void requireHrStaffingStage(String stage) {
+        if (!"SENT_TO_HR".equals(stage)) {
+            throw conflict("CRUISE_STAFFING_NOT_WITH_HR", "Chuyến chưa đến bước phân công nhân sự hoặc đã được bàn giao.");
+        }
     }
 
     @Transactional

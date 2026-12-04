@@ -19,7 +19,6 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
@@ -27,7 +26,6 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
-import java.util.TreeMap;
 import java.util.UUID;
 
 @Service
@@ -46,44 +44,46 @@ public class FixedServiceSlotService {
     private final ShipServiceAvailability shipServices;
 
     public record SlotView(UUID id, Instant startsAt, Instant endsAt, String timeZoneId, int capacity,
-            long reserved, long remaining, String status, boolean available, String blocker,
-            Integer poolCapacity, boolean poolAllocated) {}
+            long reserved, long remaining, String status, boolean available, String blocker) {}
 
     record SlotTime(Instant startsAt, Instant endsAt) {}
 
     @Transactional(readOnly = true)
     public List<SlotView> preview(UUID cruiseId, UUID windowId) {
         var window = requireWindow(cruiseId, windows.findById(windowId).orElseThrow(() -> missing(windowId)));
-        return slots(window, null);
+        return slots(window, null, false);
     }
 
     @Transactional
     public List<SlotView> generate(UUID cruiseId, UUID windowId, String location) {
+        return generate(cruiseId, windowId, location, false);
+    }
+
+    @Transactional
+    public List<SlotView> generate(UUID cruiseId, UUID windowId, String location, boolean regenerate) {
         Cruise cruise = cruises.findByIdForUpdate(cruiseId)
                 .orElseThrow(() -> new EntityNotFoundException("Cruise not found: " + cruiseId));
         if (cruise.getStatus() == CruiseStatus.CANCELLED || cruise.getStatus() == CruiseStatus.COMPLETED) {
             throw conflict("FIXED_SLOT_CRUISE_INACTIVE", "Chuyến đã kết thúc hoặc bị hủy.");
         }
         var window = requireWindow(cruiseId, windows.lockById(windowId).orElseThrow(() -> missing(windowId)));
-        return slots(window, location);
+        return slots(window, location, regenerate);
     }
 
     @Transactional(readOnly = true)
     public List<SlotView> list(UUID cruiseId, UUID windowId) {
         var window = requireWindow(cruiseId, windows.findById(windowId).orElseThrow(() -> missing(windowId)));
-        Integer poolCapacity = configuredPoolCapacity(cruiseId);
         return schedules.findByOperationalWindowIdOrderByStartsAtAsc(windowId).stream()
-                .map(slot -> slotView(window, slot, poolCapacity)).toList();
+                .map(slot -> slotView(window, slot)).toList();
     }
 
     @Transactional
     public SlotView setOpen(UUID cruiseId, UUID windowId, UUID slotId, boolean open) {
-        return setOpen(cruiseId, windowId, slotId, open, null, null);
+        return setOpen(cruiseId, windowId, slotId, open, null);
     }
 
     @Transactional
-    public SlotView setOpen(UUID cruiseId, UUID windowId, UUID slotId, boolean open,
-            Integer poolCapacity, Integer slotCapacity) {
+    public SlotView setOpen(UUID cruiseId, UUID windowId, UUID slotId, boolean open, Integer slotCapacity) {
         var cruise = cruises.findByIdForUpdate(cruiseId)
                 .orElseThrow(() -> new EntityNotFoundException("Cruise not found: " + cruiseId));
         var window = requireWindow(cruiseId, windows.lockById(windowId).orElseThrow(() -> missing(windowId)));
@@ -96,19 +96,24 @@ public class FixedServiceSlotService {
         if ("CANCELLED".equals(slot.getStatus())) {
             throw conflict("FIXED_SLOT_CANCELLED", "Lượt đặt đã hủy.");
         }
-        if (!open && (poolCapacity != null || slotCapacity != null)) {
+        if (!open && slotCapacity != null) {
             throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "FIXED_SLOT_ALLOCATION_REQUIRES_OPEN",
                     "Chỉ cấu hình công suất khi mở lượt đặt.");
         }
         if (open) {
             int allocation = slotCapacity == null ? slot.getCapacity() : slotCapacity;
             requireCanOpen(cruise, window, slot, allocation);
-            reservePoolCapacity(cruiseId, slot, poolCapacity, allocation);
+            requireMutableCapacity(slot, allocation);
+            if (schedules.hasOverlappingSharedResource(cruiseId, slot.getService().getServiceId(),
+                    slot.getStartsAt(), slot.getEndsAt(), false)) {
+                throw conflict("FIXED_SLOT_SHARED_CAPACITY",
+                        "Một dịch vụ khác đang sử dụng cùng khu vực hoặc POS trong khoảng giờ này.");
+            }
             slot.setCapacity(allocation);
         }
         slot.setStatus(open ? "OPEN" : "CLOSED");
         slot.setUpdatedAt(Instant.now());
-        return slotView(window, slot, configuredPoolCapacity(cruiseId));
+        return slotView(window, slot);
     }
 
     private void requireCanOpen(Cruise cruise, CruiseServiceOperationalWindow window, ServiceSchedule slot,
@@ -139,7 +144,7 @@ public class FixedServiceSlotService {
         }
     }
 
-    private void reservePoolCapacity(UUID cruiseId, ServiceSchedule slot, Integer poolCapacity, int allocation) {
+    private void requireMutableCapacity(ServiceSchedule slot, int allocation) {
         long currentHolds = requests.sumActiveQuantityForSchedule(slot.getServiceScheduleId(), HOLDING_STATUSES);
         if (allocation < currentHolds) {
             throw conflict("FIXED_SLOT_CAPACITY_BELOW_RESERVED", "Công suất không được thấp hơn số chỗ đã giữ.");
@@ -151,83 +156,11 @@ public class FixedServiceSlotService {
             throw conflict("FIXED_SLOT_CAPACITY_HAS_HISTORY", "Lượt đã từng có yêu cầu giữ nguyên công suất.");
         }
 
-        Integer configured = configuredPoolCapacity(cruiseId);
-        if (poolCapacity == null && configured == null && !slot.isPoolAllocated()) {
-            // Distinct physical areas alone do not prove independent equipment or personnel.
-            if (schedules.hasOverlappingBookableService(cruiseId, slot.getService().getServiceId(),
-                    slot.getStartsAt(), slot.getEndsAt(), false)) {
-                throw unverifiedCapacity();
-            }
-            return;
-        }
-        if (poolCapacity != null && poolCapacity < 1) {
-            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "FIXED_SLOT_POOL_CAPACITY_INVALID",
-                    "Công suất nguồn lực chung phải dương.");
-        }
-        if (configured == null) {
-            if (poolCapacity == null) throw unverifiedCapacity();
-            jdbc.update("INSERT INTO \"CruiseFixedSlotPool\"(cruise_id,capacity) VALUES (?,?)", cruiseId, poolCapacity);
-            configured = poolCapacity;
-        } else if (poolCapacity != null && !configured.equals(poolCapacity)) {
-            throw conflict("FIXED_SLOT_POOL_CAPACITY_MISMATCH", "Công suất nguồn lực chung đã được xác lập cho chuyến.");
-        }
-
-        var overlapping = jdbc.query("""
-                SELECT s.starts_at, s.ends_at, s.pool_allocated,
-                    CASE WHEN s.status='OPEN' THEN GREATEST(s.capacity, COALESCE(h.held, 0))
-                         ELSE COALESCE(h.held, 0) END AS load
-                FROM "ServiceSchedule" s
-                LEFT JOIN LATERAL (
-                    SELECT SUM(r.quantity) AS held FROM "ServiceRequest" r
-                    WHERE r.service_schedule_id=s.service_schedule_id
-                      AND r.status IN ('REQUESTED','ACCEPTED','IN_PROGRESS')
-                ) h ON true
-                WHERE s.cruise_id=? AND s.service_schedule_id<>? AND s.starts_at<? AND s.ends_at>?
-                  AND (s.status='OPEN' OR h.held>0)
-                """, (rs, row) -> new PoolDemand(rs.getTimestamp("starts_at").toInstant(),
-                        rs.getTimestamp("ends_at").toInstant(), rs.getBoolean("pool_allocated"), rs.getLong("load")),
-                cruiseId, slot.getServiceScheduleId(), Timestamp.from(slot.getEndsAt()), Timestamp.from(slot.getStartsAt()));
-        if (overlapping.stream().anyMatch(demand -> !demand.allocated())) throw unverifiedCapacity();
-        if (peakDemand(slot.getStartsAt(), slot.getEndsAt(), overlapping) + allocation > configured) {
-            throw conflict("FIXED_SLOT_SHARED_CAPACITY", "Công suất nguồn lực chung không đủ trong khoảng giờ này.");
-        }
-        slot.setPoolAllocated(true);
     }
 
-    record PoolDemand(Instant startsAt, Instant endsAt, boolean allocated, long load) {}
-
-    static long peakDemand(Instant startsAt, Instant endsAt, List<PoolDemand> demands) {
-        var events = new TreeMap<Instant, Long>();
-        for (var demand : demands) {
-            Instant start = demand.startsAt().isBefore(startsAt) ? startsAt : demand.startsAt();
-            Instant end = demand.endsAt().isAfter(endsAt) ? endsAt : demand.endsAt();
-            if (start.isBefore(end)) {
-                events.merge(start, demand.load(), Long::sum);
-                events.merge(end, -demand.load(), Long::sum);
-            }
-        }
-        long concurrent = 0;
-        long peak = 0;
-        for (long delta : events.values()) {
-            concurrent += delta;
-            peak = Math.max(peak, concurrent);
-        }
-        return peak;
-    }
-
-    private static BusinessException unverifiedCapacity() {
-        return conflict("FIXED_SLOT_SHARED_CAPACITY", "Có lượt trùng giờ chưa xác minh công suất nguồn lực chung.");
-    }
-
-    private Integer configuredPoolCapacity(UUID cruiseId) {
-        return jdbc.queryForList("""
-                SELECT capacity FROM "CruiseFixedSlotPool" WHERE cruise_id=?
-                """, Integer.class, cruiseId).stream().findFirst().orElse(null);
-    }
-
-    private SlotView slotView(CruiseServiceOperationalWindow window, ServiceSchedule slot, Integer poolCapacity) {
+    private SlotView slotView(CruiseServiceOperationalWindow window, ServiceSchedule slot) {
         return view(new SlotTime(slot.getStartsAt(), slot.getEndsAt()), zone(window), slot.getCapacity(), slot,
-                noticeMinutes(window.getService()), poolCapacity);
+                noticeMinutes(window.getService()));
     }
 
     private static int noticeMinutes(com.casms.servicepackage.entity.Service service) {
@@ -240,7 +173,7 @@ public class FixedServiceSlotService {
         return zone == null || zone.isBlank() ? PortTimeZoneHelper.SHIP_TIME_ZONE : PortTimeZoneHelper.resolveZone(zone);
     }
 
-    private List<SlotView> slots(CruiseServiceOperationalWindow window, String location) {
+    private List<SlotView> slots(CruiseServiceOperationalWindow window, String location, boolean regenerate) {
         var service = window.getService();
         Integer capacity = service.getCapacity();
         Integer minutes = service.getDurationMinutes();
@@ -251,28 +184,83 @@ public class FixedServiceSlotService {
         }
         ZoneId zone = zone(window);
         var times = split(window.getStartsAt(), window.getEndsAt(), Duration.ofMinutes(minutes), zone);
-        var existing = schedules.findOverlappingSlots(window.getCruise().getCruiseId(), service.getServiceId(),
-                window.getStartsAt(), window.getEndsAt());
-        Integer poolCapacity = configuredPoolCapacity(window.getCruise().getCruiseId());
+        Instant now = Instant.now();
+        UUID windowId = window.getOperationalWindowId();
+        var kept = regenerate ? replaceObsoleteSlots(windowId, times, capacity, now) : List.<ServiceSchedule>of();
+        var existing = new ArrayList<>(schedules.findOverlappingSlots(window.getCruise().getCruiseId(),
+                service.getServiceId(), window.getStartsAt(), window.getEndsAt()));
+        if (regenerate) {
+            // Include cancelled rows of this source: the historical key remains reserved.
+            existing.removeIf(slot -> windowId.equals(slot.getOperationalWindowId()));
+            existing.addAll(kept);
+        }
         var result = new ArrayList<SlotView>(times.size());
         for (var time : times) {
             List<ServiceSchedule> overlapping = existing.stream()
-                    .filter(s -> s.getStartsAt().isBefore(time.endsAt()) && s.getEndsAt().isAfter(time.startsAt()))
+                    .filter(s -> overlaps(s, time))
                     .toList();
+            if (regenerate && overlapping.stream().anyMatch(slot ->
+                    windowId.equals(slot.getOperationalWindowId())
+                    && (!matches(slot, time) || "CANCELLED".equals(slot.getStatus())))) {
+                if (overlapping.stream().anyMatch(slot ->
+                        !Objects.equals(slot.getOperationalWindowId(), window.getOperationalWindowId()))) {
+                    throw conflict("FIXED_SLOT_OVERLAP", "Khoảng giờ chồng lấn với lượt đặt ngoài khung vận hành.");
+                }
+                continue;
+            }
             ServiceSchedule saved = null;
             if (!overlapping.isEmpty()) {
                 var first = overlapping.getFirst();
                 if (overlapping.size() != 1 || !Objects.equals(first.getOperationalWindowId(), window.getOperationalWindowId())
-                        || !first.getStartsAt().equals(time.startsAt()) || !first.getEndsAt().equals(time.endsAt())) {
+                        || !matches(first, time)) {
                     throw conflict("FIXED_SLOT_OVERLAP", "Khoảng giờ chồng lấn với lượt đặt đã tồn tại.");
                 }
                 saved = first;
-            } else if (location != null && time.startsAt().isAfter(Instant.now())) {
+            } else if (location != null && time.startsAt().isAfter(now)) {
                 saved = scheduleManagement.createFixed(window, time.startsAt(), time.endsAt(), location, capacity);
             }
-            result.add(view(time, zone, capacity, saved, noticeMinutes(service), poolCapacity));
+            result.add(view(time, zone, capacity, saved, noticeMinutes(service)));
+        }
+        if (regenerate) {
+            schedules.flush();
+            return schedules.findByOperationalWindowIdOrderByStartsAtAsc(window.getOperationalWindowId()).stream()
+                    .map(slot -> slotView(window, slot)).toList();
         }
         return List.copyOf(result);
+    }
+
+    private List<ServiceSchedule> replaceObsoleteSlots(UUID windowId, List<SlotTime> times, int capacity, Instant now) {
+        var kept = new ArrayList<ServiceSchedule>();
+        var obsolete = new ArrayList<ServiceSchedule>();
+        for (var slot : schedules.lockByOperationalWindowId(windowId)) {
+            if (obsolete(slot, times, capacity, now)
+                    && !requests.existsByServiceSchedule_ServiceScheduleId(slot.getServiceScheduleId())) {
+                obsolete.add(slot);
+            } else {
+                kept.add(slot);
+            }
+        }
+        if (!obsolete.isEmpty()) {
+            // Flush deletions before creating replacement rows with the same source/window start.
+            schedules.deleteAll(obsolete);
+            schedules.flush();
+        }
+        return kept;
+    }
+
+    static boolean obsolete(ServiceSchedule slot, List<SlotTime> times, int capacity, Instant now) {
+        if (!slot.getStartsAt().isAfter(now) || "CANCELLED".equals(slot.getStatus())) return false;
+        return times.stream().noneMatch(time -> matches(slot, time))
+                || slot.getCapacity() > capacity
+                || "DRAFT".equals(slot.getStatus()) && slot.getCapacity() != capacity;
+    }
+
+    private static boolean overlaps(ServiceSchedule slot, SlotTime time) {
+        return slot.getStartsAt().isBefore(time.endsAt()) && slot.getEndsAt().isAfter(time.startsAt());
+    }
+
+    private static boolean matches(ServiceSchedule slot, SlotTime time) {
+        return slot.getStartsAt().equals(time.startsAt()) && slot.getEndsAt().equals(time.endsAt());
     }
 
     private static boolean bookablePhase(Cruise cruise) {
@@ -280,11 +268,11 @@ public class FixedServiceSlotService {
                 || cruise.getStatus() == CruiseStatus.IN_PROGRESS);
     }
 
-    private SlotView view(SlotTime time, ZoneId zone, int capacity, ServiceSchedule saved, int notice, Integer poolCapacity) {
+    private SlotView view(SlotTime time, ZoneId zone, int capacity, ServiceSchedule saved, int notice) {
         if (saved == null) {
             String blocker = time.startsAt().isAfter(Instant.now()) ? "NOT_GENERATED" : "PAST";
             return new SlotView(null, time.startsAt(), time.endsAt(), zone.getId(), capacity, 0, capacity,
-                    "PREVIEW", false, blocker, poolCapacity, false);
+                    "PREVIEW", false, blocker);
         }
         long reserved = requests.sumActiveQuantityForSchedule(saved.getServiceScheduleId(), HOLDING_STATUSES);
         long remaining = Math.max(0L, saved.getCapacity() - reserved);
@@ -297,7 +285,7 @@ public class FixedServiceSlotService {
                         ? "SERVICE_NOT_BOOKABLE"
                 : remaining == 0 ? "FULL" : null;
         return new SlotView(saved.getServiceScheduleId(), time.startsAt(), time.endsAt(), zone.getId(),
-                saved.getCapacity(), reserved, remaining, saved.getStatus(), blocker == null, blocker, poolCapacity, saved.isPoolAllocated());
+                saved.getCapacity(), reserved, remaining, saved.getStatus(), blocker == null, blocker);
     }
 
     static List<SlotTime> split(Instant start, Instant end, Duration duration, ZoneId zone) {

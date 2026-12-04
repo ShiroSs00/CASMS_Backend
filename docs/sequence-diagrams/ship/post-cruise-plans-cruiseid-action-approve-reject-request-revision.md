@@ -78,3 +78,11 @@ Khi duyệt, chọn yêu cầu nhân sự còn hiệu lực mới nhất theo re
 OPS xử lý hồ sơ đã SUBMITTED. APPROVE vẫn duyệt staffing cùng giao dịch và giữ SET_READY và mở bán là hai thao tác riêng. REQUEST_REVISION yêu cầu lý do, đưa hồ sơ về REVISION_REQUESTED và yêu cầu nhân sự V2 về HR_SUBMITTED trong cùng giao dịch. Giữ các phân công HR, xóa dấu phê duyệt và ghi lý do vào StaffingDecision để CRM xem lại hoặc trả HR sửa.
 
 [Sơ đồ bàn giao](../SHIP-STAFFING-HANDOFF.md).
+
+## Yêu cầu mới HR trước Ship
+
+Yêu cầu mới giới hạn quyết định cho OPS được HR phân công. OPS ngoài phạm vi nhận STAFFING_OPS_SCOPE_FORBIDDEN trước khi ghi quyết định.
+
+[Luồng đầy đủ](../SHIP-STAFFING-HANDOFF.md).
+
+Thông báo theo vai trò toàn hệ thống chỉ áp dụng cho luồng cũ. Với yêu cầu mới, staffing gửi thông báo theo chuyến. Khi từ chối, hồ sơ gửi thông báo tới người đã nộp.

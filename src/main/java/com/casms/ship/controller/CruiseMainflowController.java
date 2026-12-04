@@ -158,7 +158,7 @@ public class CruiseMainflowController {
                 action.toUpperCase(Locale.ROOT),
                 request,
                 principal.getUserId());
-        if ("submit".equalsIgnoreCase(action)) {
+        if ("submit".equalsIgnoreCase(action) && !service.usesAssignedPlanRecipients(cruiseId)) {
             String cruiseLabel = formatCruiseLabel(view);
             notifyBestEffort(
                     cruiseId,
@@ -186,6 +186,15 @@ public class CruiseMainflowController {
                 action.toUpperCase(Locale.ROOT).replace('-', '_'),
                 request,
                 principal.getUserId());
+        if (service.usesAssignedPlanRecipients(cruiseId)) {
+            if ("reject".equalsIgnoreCase(action) && view.submittedBy() != null) {
+                notifyBestEffort(cruiseId, "CRUISE_PLAN_REJECTED", () -> notifications.notifyUserId(
+                        view.submittedBy(), "CRUISE_PLAN_REJECTED",
+                        "Hồ sơ chuyến " + view.cruiseCode() + " bị từ chối",
+                        request.reason()));
+            }
+            return ApiResponse.success(view);
+        }
         String cruiseLabel = formatCruiseLabel(view);
         if ("approve".equalsIgnoreCase(action)) {
             notifyBestEffort(cruiseId, "CRUISE_PLAN_APPROVED", () -> {

@@ -38,3 +38,9 @@ V2 ASM hoàn thành bàn giao qua cruise-work; Ship CHECKED chuyển SENT_TO_HR;
 [Sơ đồ bàn giao](../SHIP-STAFFING-HANDOFF.md).
 
 Phần thay đổi đã rà soát về quyền theo tàu, thông báo và bước HR được mô tả trong [luồng staffing](../SHIP-STAFFING-HANDOFF.md#phạm-vi-quản-lý-tàu-và-chuyển-giao-v2).
+
+## Yêu cầu mới HR trước Ship
+
+HR_SUBMITTED kiểm roster đã chọn, nhu cầu dịch vụ và revision rồi gửi Ship đã được chỉ định. SHIP_CHECKED kiểm placement/POS và chuyển CRM. Các nhánh trong sơ đồ cũ áp dụng khi hrBeforeShip=false.
+
+[Luồng đầy đủ](../SHIP-STAFFING-HANDOFF.md#yêu-cầu-v2-mới-theo-thứ-tự-hr-trước-ship).

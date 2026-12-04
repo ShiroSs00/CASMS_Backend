@@ -19,6 +19,7 @@ import java.util.ArrayList;
 import java.util.Map;
 import java.util.List;
 import java.util.UUID;
+import com.casms.staffing.AssignedCruiseManagers;
 
 @Service
 @RequiredArgsConstructor
@@ -150,7 +151,7 @@ public class CruiseWorkHandoffService {
     @Transactional
     public void returnAsmFromStaffing(UUID cruiseId, CasmsPrincipal actor, String reason) {
         lock(cruiseId);
-        if (!assignedShip(cruiseId, actor)) throw denied();
+        if (!assignedStaffingShip(cruiseId, actor)) throw denied();
         requireEditable(cruiseId);
         sendTask(cruiseId, Group.ASM, reason, actor, true);
     }
@@ -256,7 +257,7 @@ public class CruiseWorkHandoffService {
         if (group == Group.ASM && action == Action.COMPLETE) {
             jdbc.update("""
                     WITH promoted AS (
-                        UPDATE "StaffingRequest" SET status='PENDING_SHIP_REVIEW',
+                        UPDATE "StaffingRequest" SET status=CASE WHEN hr_before_ship THEN 'SENT_TO_HR' ELSE 'PENDING_SHIP_REVIEW' END,
                             revision=revision+1, updated_at=now()
                         WHERE cruise_id=? AND asm_program_workflow AND status='PENDING_ASM'
                         RETURNING request_id, revision
@@ -269,30 +270,46 @@ public class CruiseWorkHandoffService {
             String cCode = cruiseMeta.isEmpty() ? "chuyến khởi hành" : String.valueOf(cruiseMeta.getFirst().get("cruise_code"));
             String cName = cruiseMeta.isEmpty() ? "" : String.valueOf(cruiseMeta.getFirst().get("cruise_name"));
             String cLabel = (cName != null && !cName.isBlank()) ? cCode + " — " + cName.trim() : cCode;
-            List<UUID> shipManagers = jdbc.queryForList("""
-                    SELECT u.user_id FROM "Cruise" c JOIN "User" u ON %s
-                    WHERE c.cruise_id=? AND EXISTS (
-                        SELECT 1 FROM "StaffingRequest" req WHERE req.cruise_id=c.cruise_id
-                            AND req.workflow_version='V2' AND req.status='PENDING_SHIP_REVIEW')
+            var recipients = jdbc.query("""
+                    SELECT u.user_id, req.hr_before_ship FROM "Cruise" c
+                    JOIN "StaffingRequest" req ON req.cruise_id=c.cruise_id AND req.workflow_version='V2'
+                    JOIN "User" u ON u.status='ACTIVE'
+                    WHERE c.cruise_id=? AND ((req.hr_before_ship AND req.status='SENT_TO_HR'
+                        AND EXISTS (SELECT 1 FROM "UserRole" r WHERE r.user_id=u.user_id AND r.role='HR_MANAGER'))
+                        OR (NOT req.hr_before_ship AND req.status='PENDING_SHIP_REVIEW' AND %s))
                     """.formatted(ShipManagementScope.exists("c.ship_id", "manager.user_id=u.user_id")),
-                    UUID.class, cruiseId);
-            if (!shipManagers.isEmpty()) {
+                    (rs, index) -> new StaffingRecipient(rs.getObject(1, UUID.class), rs.getBoolean(2)), cruiseId);
+            if (!recipients.isEmpty()) {
                 String sTitle = "Chương trình chuyến " + cCode + " đã hoàn tất";
-                String sBody = "Quản lý hoạt động và dịch vụ đã hoàn tất chương trình chuyến "
-                        + cLabel + ". Vui lòng mở khu vực, gán máy POS và lập định biên nhân sự.";
-                for (UUID smId : shipManagers) {
+                for (StaffingRecipient recipient : recipients) {
+                    UUID userId = recipient.userId();
+                    String sBody = "Quản lý hoạt động và dịch vụ đã hoàn tất chương trình chuyến " + cLabel
+                            + (recipient.hrBeforeShip() ? ". Vui lòng phân công nhân sự theo chương trình."
+                            : ". Vui lòng mở khu vực, gán máy POS và lập định biên nhân sự.");
                     if (notificationService != null) {
-                        notificationService.notifyUserId(smId, "STAFFING_WORKFLOW", sTitle, sBody);
+                        notificationService.notifyUserId(userId, "STAFFING_WORKFLOW", sTitle, sBody);
                     } else {
                         jdbc.update("""
                                 INSERT INTO "Notification" (notification_id,recipient_user_id,notification_type,title,content,created_at)
                                 VALUES (gen_random_uuid(),?,'STAFFING_WORKFLOW',?,?,now())
-                                """, smId, sTitle, sBody);
+                                """, userId, sTitle, sBody);
                     }
                 }
             }
         }
         return select(SELECT_TASKS + " WHERE c.cruise_id=? AND w.work_group=?", actor, true, cruiseId, group.name()).getFirst();
+    }
+
+    private record StaffingRecipient(UUID userId, boolean hrBeforeShip) {}
+
+    private boolean assignedStaffingShip(UUID cruiseId, CasmsPrincipal actor) {
+        boolean hrBeforeShip = Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS (SELECT 1 FROM "StaffingRequest" WHERE cruise_id=? AND hr_before_ship
+                    AND status NOT IN ('CANCELLED','RETURNED'))
+                """, Boolean.class, cruiseId));
+        return !hrBeforeShip ? assignedShip(cruiseId, actor) : ship(actor)
+                && Boolean.TRUE.equals(jdbc.queryForObject("SELECT "
+                    + AssignedCruiseManagers.exists("?", "?", "SHIP_MANAGER"), Boolean.class, cruiseId, actor.getUserId()));
     }
 
     public boolean hasPendingStaffingProgram(UUID cruiseId) {

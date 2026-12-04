@@ -26,10 +26,9 @@ import java.util.UUID;
 public class FixedServiceSlotController {
     private final FixedServiceSlotService slots;
 
-    public record GenerateSlotsInput(@NotBlank @Size(max = 250) String location) {}
+    public record GenerateSlotsInput(@NotBlank @Size(max = 250) String location, boolean regenerate) {}
 
-    public record OpenSlotInput(@NotNull Boolean open, @Positive Integer poolCapacity,
-            @Positive Integer slotCapacity) {}
+    public record OpenSlotInput(@NotNull Boolean open, @Positive Integer slotCapacity) {}
 
     @GetMapping
     @PreAuthorize("hasRole('OPERATIONS_MANAGER') and hasAuthority('CRUISE_READ')")
@@ -49,7 +48,7 @@ public class FixedServiceSlotController {
     @PreAuthorize("hasRole('OPERATIONS_MANAGER') and hasAuthority('CRUISE_VALIDATE')")
     public ApiResponse<List<FixedServiceSlotService.SlotView>> generate(
             @PathVariable UUID cruiseId, @PathVariable UUID windowId, @Valid @RequestBody GenerateSlotsInput input) {
-        return ApiResponse.success(slots.generate(cruiseId, windowId, input.location()));
+        return ApiResponse.success(slots.generate(cruiseId, windowId, input.location(), input.regenerate()));
     }
 
     @PutMapping("/{slotId}/booking-status")
@@ -57,7 +56,6 @@ public class FixedServiceSlotController {
     public ApiResponse<FixedServiceSlotService.SlotView> setBookingStatus(
             @PathVariable UUID cruiseId, @PathVariable UUID windowId, @PathVariable UUID slotId,
             @Valid @RequestBody OpenSlotInput input) {
-        return ApiResponse.success(slots.setOpen(cruiseId, windowId, slotId, input.open(), input.poolCapacity(),
-                input.slotCapacity()));
+        return ApiResponse.success(slots.setOpen(cruiseId, windowId, slotId, input.open(), input.slotCapacity()));
     }
 }

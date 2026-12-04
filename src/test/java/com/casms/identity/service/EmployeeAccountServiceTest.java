@@ -25,6 +25,8 @@ class EmployeeAccountServiceTest {
     void adminCanCreateAnySystemRole() {
         var admin = actor();
         when(admin.hasRole(Role.ADMIN)).thenReturn(true);
+        when(jdbc.queryForList("SELECT role FROM \"RolePermission\"", String.class))
+                .thenReturn(java.util.Arrays.stream(Role.values()).map(Role::name).toList());
         assertEquals(List.of(Role.values()), service.assignableRoles(admin));
     }
 

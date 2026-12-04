@@ -29,14 +29,14 @@ Phạm vi gồm các ID trong mục 11 của prompt tổng hợp. HANDOFF_FE ghi
 | 08-AC08 | Given GET coverage success-empty hoặc service missing, when xem, then phân biệt chưa có gói dự kiến với còn thiếu dịch vụ và offer-based check. | GET package-coverage HTTP 200. Trống khi chưa áp offer hoặc chỉ có intent. Offer áp dụng với service thiếu trả requiredCount=1, missingCount=1 và trạng thái MISSING. | VERIFIED_PASS / HANDOFF_FE |
 | 08-AC09 | Given đăng ký hành khách thực tế khi phase cho phép, when gọi API, then vẫn kiểm confirmed booking, đúng cruise/passenger, capacity/window/entitlement; không tăng BOOKING_READ cho ASM để giải quyết UI preparation. | Ca đăng ký PUBLISHED kiểm scope booking và điều kiện runtime qua API. Chưa kiểm hết quyền lợi và quota cho mọi biến thể. | NOT_TESTED |
 | 08-AC10 | Given activity đã OPEN từ dữ liệu lịch sử hoặc có đăng ký, when áp dụng bản sửa, then không tự reset status/xóa registration; mutation mới vẫn bị phase policy kiểm tra. | Lịch sử OPEN được giữ, physicalRemaining=17 từ 20 với đăng ký cũ còn nguyên. Mutation mới ở DRAFT bị chặn. | VERIFIED_PASS |
-| PO-AC01 | Chuyến đã có tàu và người quản lý hợp lệ, không có CruiseStaff SHIP_MANAGER, ASM bàn giao thì đúng người quản lý nhận; actor tàu khác bị từ chối; không gửi HR yêu cầu gán quản lý. | staffingV2ShipsWithoutServiceAreasAndTechnicalApprovalHasItsOwnRevision qua trên PostgreSQL với quản lý tàu có quyền từ vessel, actor tàu khác bị loại khỏi inbox. Chưa đối chiếu đủ notification recipients qua API. | NOT_TESTED |
+| PO-AC01 | Chuyến đã có tàu và người quản lý hợp lệ, không có CruiseStaff SHIP_MANAGER, ASM bàn giao thì đúng người quản lý nhận; actor tàu khác bị từ chối; không gửi HR yêu cầu gán quản lý. | staffingV2ShipsWithoutServiceAreasAndTechnicalApprovalHasItsOwnRevision qua trên PostgreSQL với quản lý tàu có quyền từ vessel, actor tàu khác bị loại khỏi inbox. Chưa đối chiếu đủ notification recipients qua API. | SUPERSEDED cho yêu cầu mới, giữ để regression V2 cũ |
 | PO-AC02 | ASM gửi proposal không boong gợi ý, không cá nhân/giờ cá nhân; sửa/thu hồi hợp lệ; hoàn thành không chờ Ship/HR/OPS; lỗi bàn giao không cập nhật nửa chừng. | Chưa có bằng chứng đủ cho toàn bộ nhánh BE. | NOT_TESTED / HANDOFF_FE |
-| PO-AC03 | Ship chỉ bố trí sau bàn giao, chọn B khác gợi ý A; chuyển HR trực tiếp; HR phân công một nhân viên một dịch vụ/chuyến; không xác nhận tàu lần hai; trả bổ sung đúng nhóm và revision. | Hai ca staffing PostgreSQL kiểm V2 bàn giao trực tiếp đến HR, nộp CRM/OPS và trả việc. Chưa bao phủ mọi tổ hợp phân công. | NOT_TESTED |
+| PO-AC03 | Ship chỉ bố trí sau bàn giao, chọn B khác gợi ý A; chuyển HR trực tiếp; HR phân công một nhân viên một dịch vụ/chuyến; không xác nhận tàu lần hai; trả bổ sung đúng nhóm và revision. | Hai ca staffing PostgreSQL kiểm V2 bàn giao trực tiếp đến HR, nộp CRM/OPS và trả việc. Chưa bao phủ mọi tổ hợp phân công. | SUPERSEDED cho yêu cầu mới, giữ để regression V2 cũ |
 | PO-AC04 | Gắn package không xác nhận cabin, đúng tàu/hạng/status/tồn kho; hai package chung hạng chia sẻ tồn kho; đổi tàu/version đánh giá lại, giữ booking cũ. | Chưa có bằng chứng đủ cho toàn bộ nhánh BE. | NOT_TESTED / HANDOFF_FE |
 | PO-AC05 | Thành phần đã có không bind, không tạo trùng; nhiều occurrence đủ presence; bổ sung từng mục thiếu; optional/NOT_INCLUDED không chặn; tour sai stop/location bị từ chối; entitlement đúng version và giới hạn khi khách đăng ký. | Domain test bàn giao có chương trình mà chưa bind đã qua ở lần 111 ca. Runtime nhiều occurrence, tour và entitlement chưa kiểm đủ. | NOT_TESTED / HANDOFF_FE |
 | PO-AC06 | Giá snapshot và maker-checker, readiness/sale riêng; khóa đồng nhất tất cả nhóm, direct API sai role/revision không ghi. | Chưa có bằng chứng đủ cho toàn bộ nhánh BE. | NOT_TESTED / HANDOFF_FE |
 | PO-AC07 | Proposal đa trang/search/note/draft, batch 1–50 khác program update 1–200, retry/uncertain/partial errors, readback, numeric alignment và context đúng. | Chưa có bằng chứng đủ cho toàn bộ nhánh BE. | NOT_TESTED / HANDOFF_FE |
-| PO-AC08 | Shore excursion cùng phase guards với activity; lịch PLANNED đủ preparation; runtime registration hợp lệ vẫn hoạt động và lịch sử không reset. | Chưa có bằng chứng đủ cho toàn bộ nhánh BE. | NOT_TESTED |
+| PO-AC08 | Shore excursion cùng phase guards với activity; lịch PLANNED đủ preparation; runtime registration hợp lệ vẫn hoạt động và lịch sử không reset. | Hai ca PostgreSQL xác nhận giờ tour dẫn xuất, giới hạn lần ghé cảng và giữ snapshot. Chưa kiểm đủ thao tác runtime của tour. | NOT_TESTED |
 | SLOT-AC01 | requiresSchedule=true thiếu duration hoặc capacity hoặc giá trị không dương bị từ chối ở BE; dịch vụ thường không bắt buộc và không sinh lịch. | Chưa có bằng chứng đủ cho toàn bộ nhánh BE. | NOT_TESTED |
 | SLOT-AC02 | 08–22, 60 phút, capacity 3 sinh đúng 14 lượt, tổng 42 chỗ; không sinh 42 schedule records. | PostgreSQL fixedServiceSlotsGenerateDraftAndReuseStoredIds đọc 14 dòng và tổng 42 chỗ. | VERIFIED_PASS |
 | SLOT-AC03 | Thời lượng 90 phút trong 08–22 sinh 9 lượt, bỏ dư 30 phút; không có lượt vượt giờ đóng. | JUnit ninetyMinuteSlotsDiscardTheRemainder xác nhận 9 lượt và phần dư 30 phút. | VERIFIED_PASS |
@@ -44,12 +44,12 @@ Phạm vi gồm các ID trong mục 11 của prompt tổng hợp. HANDOFF_FE ghi
 | SLOT-AC05 | Generate/retry/concurrent generate idempotent, không duplicate hoặc overlap cùng service/pool. | PostgreSQL fixedServiceSlotsGenerateDraftAndReuseStoredIds giữ nguyên ID khi retry tuần tự; race hai transaction chưa kiểm. | NOT_TESTED |
 | SLOT-AC06 | DRAFT có thể chuẩn bị nhưng không mở đặt; phase hợp lệ mới mở, không yêu cầu ASM tạo slot để bàn giao. | PostgreSQL generate tạo DRAFT, setOpen bị chặn khi chuyến DRAFT; ca gen draft pass. Chưa xác nhận mở thành công toàn luồng OPS. | NOT_TESTED |
 | SLOT-AC07 | Khách chỉ chọn scheduleId đúng service/cruise, không nhận giờ tự nhập; sai scope, closed, past, advance notice, outside window bị chặn. | Chưa có bằng chứng đủ cho toàn bộ nhánh BE. | NOT_TESTED |
-| SLOT-AC08 | Capacity 3, đặt 1 rồi 2 thì hết, yêu cầu tiếp bị từ chối; hủy hợp lệ mở lại 1 chỗ; kiểm các trạng thái chiếm chỗ và hết hạn. | Chưa có bằng chứng đủ cho toàn bộ nhánh BE. | NOT_TESTED |
+| SLOT-AC08 | Capacity 3, đặt 1 rồi 2 thì hết, yêu cầu tiếp bị từ chối; hủy hợp lệ mở lại 1 chỗ; kiểm các trạng thái chiếm chỗ và hết hạn. | PostgreSQL xác nhận hủy và từ chối nhả chỗ, có thể đặt lại qua transaction mới. Chưa kiểm đủ case capacity 3 và không có expiry riêng cho ServiceRequest. | NOT_TESTED |
 | SLOT-AC09 | Hai khách tranh chỗ cuối, chỉ một thành công; verify DB mới, không vượt công suất và không double charge/consume. | Khách gói và khách lẻ tranh một chỗ. Đọc lại một request thắng, một lần giữ quyền lợi và 0 lần consume trước phục vụ. Ca này chưa thực hiện thu tiền. | NOT_TESTED |
 | SLOT-AC10 | Đổi giờ/số lượng thành công hoặc rollback giữ lịch cũ; retry cùng key trả kết quả cũ, key khác payload bị chặn. | PostgreSQL xác nhận đổi lượt, replay và xung đột key. Lượt đích đầy giữ đúng lịch cũ khi đọc lại sau transaction. | VERIFIED_PASS |
-| SLOT-AC11 | Công suất hai chuyến tách biệt; nguồn lực vật lý dùng chung trong chuyến không bị nhân đôi kể cả các dịch vụ có duration khác nhau. | PG test 60/90/150/30 phút xác nhận cấp tải theo đỉnh, tách lượt liền kề và tính 2 chỗ giữ ở lượt đóng. Mỗi chuyến có khóa và cấu hình riêng. Chưa kiểm song song hai chuyến trong cùng fixture. | NOT_TESTED |
-| SLOT-AC12 | Khách package/lẻ dùng chung capacity; giữ/consume/refund quyền lợi đúng policy, hết quyền lợi xử lý đúng, không bind từng schedule và không tính phí trùng. | Ca race và reschedule PostgreSQL chia sẻ sức chứa, giữ đúng một grant theo service/version dù không có binding. Chưa bao phủ consume/refund sau phục vụ. | NOT_TESTED |
-| SLOT-AC13 | Đổi giờ/capacity/duration không sửa/xóa lịch có booking, không giảm dưới booked, không tạo lịch mới chồng lịch cũ; đóng đặt mới giữ booking. | Chưa có bằng chứng đủ cho toàn bộ nhánh BE. | NOT_TESTED |
+| SLOT-AC11 | Công suất hai chuyến tách biệt; nguồn lực vật lý dùng chung trong chuyến không bị nhân đôi kể cả các dịch vụ có duration khác nhau. | Quyết định mới thay hạn mức chung toàn chuyến bằng công suất riêng từng dịch vụ và kiểm chồng giờ khi xác minh cùng area/POS. Xem nhóm 8. | SUPERSEDED |
+| SLOT-AC12 | Khách package/lẻ dùng chung capacity; giữ/consume/refund quyền lợi đúng policy, hết quyền lợi xử lý đúng, không bind từng schedule và không tính phí trùng. | PostgreSQL kiểm grant cạn khi lượt khác còn chỗ. Hủy và từ chối nhả ghế lẫn quyền lợi. Hoàn tất và retry chỉ ghi một ServiceUsage linked grant. POS riêng xác nhận hoàn hạn mức và rollback giao dịch. | VERIFIED_PASS |
+| SLOT-AC13 | Đổi giờ/capacity/duration không sửa/xóa lịch có booking, không giảm dưới booked, không tạo lịch mới chồng lịch cũ; đóng đặt mới giữ booking. | PostgreSQL đổi duration 60 thành 30 phút, giữ slot có booking và đúng ID, thay lịch tương lai chưa đặt bằng hai DRAFT, retry giữ nguyên kết quả. Ca pool đã xác nhận đóng lượt vẫn giữ chỗ. Thay giờ khung đã có slot hiện trả 409. | VERIFIED_PASS |
 | SLOT-AC14 | Lịch sử ServiceSchedule/ServiceRequest/price/entitlement snapshot và consumer POS/quota/catalogue/booking không regression. | Chưa có bằng chứng đủ cho toàn bộ nhánh BE. | NOT_TESTED |
 | SLOT-AC15 | FE preview/list đúng 14 lượt, hiện còn/hết/closed riêng, chọn ngày/slot, không ô giờ tự do, giữ draft khi race/API lỗi. | Checklist bàn giao. Chờ kiểm thử FE. | HANDOFF_FE |
 | SLOT-AC16 | OPS và nhân viên đúng scope, actor ngoài scope bị từ chối; API generate/list/close/readback đúng dữ liệu. | MockMvc xác nhận scope OPS, CRM 403, stale revision 409 và readback sau ghi khung. Chưa kiểm đủ nhân viên và API mở đặt. | NOT_TESTED / HANDOFF_FE |
@@ -59,3 +59,34 @@ Phạm vi gồm các ID trong mục 11 của prompt tổng hợp. HANDOFF_FE ghi
 
 - PostgreSQL 16 QA, Fresh Flyway V26 và Legacy V176 được kiểm tách riêng. Mô tả lệnh, dữ liệu đọc lại và kết quả lần chạy trong [báo cáo triển khai](BE_IMPLEMENTATION_REPORT.md).
 - 50 ID trong prompt tổng hợp. Các ca chỉ kiểm UI được chuyển qua [bàn giao FE](BE_FE_HANDOFF.md).
+
+## Đối chiếu 12 nhóm trọng tâm
+
+| Nhóm | AC nguồn | Phạm vi hoặc bằng chứng |
+|---|---|---|
+| 1. Workflow xuyên role | PO-AC01–03, PO-AC06 | Có ca luồng V2 đến OPS. Phiên xuyên đến khách trong cùng fixture chưa được nghiệm thu đầy đủ. |
+| 2. Quản lý tàu | PO-AC01, A | Yêu cầu mới dùng Ship Manager được HR chỉ định. Hồ sơ có hrBeforeShip=false giữ phạm vi theo tàu. |
+| 3. Bố trí và rollback | 04-AC01–08 | Có bằng chứng lưu khác boong, sai quyền/revision và rollback đọc lại riêng. Các nhánh FE giữ HANDOFF_FE. |
+| 4. Nhân sự | PO-AC03 | Có ca V2 và HR độc quyền một người một dịch vụ. |
+| 5. Package và cabin | PO-AC04–05, 06-AC05 | Các ca Phase03 kiểm đối chiếu cabin và công suất vật lý dùng chung. FE giữ priceRevisionId. |
+| 6. Activity và tour | 08-AC01–10, PO-AC08 | Có ca DRAFT, availability và lịch tour. Chưa kiểm đủ mọi thao tác runtime tour. |
+| 7. Sinh lượt | SLOT-AC01–06, SLOT-AC13 | Có chia khung, idempotency tuần tự, qua nửa đêm và tái sinh với booking lịch sử. |
+| 8. Độc lập công suất và concurrent | SLOT-AC08–09, SLOT-AC11 | Công suất theo dịch vụ. Chồng giờ chỉ bị chặn khi cùng nguồn lực hiện hành được xác minh. |
+| 9. Hủy và đổi lịch | SLOT-AC08, SLOT-AC10, SLOT-AC13 | Có kiểm readback sau race, lỗi đổi lượt, retry và hủy. |
+| 10. Quyền lợi và giá | PO-AC05–06, SLOT-AC09, SLOT-AC12, SLOT-AC14 | Ca giữ/nhả/consume, POS và idempotency. Tranh chỗ giá 0 và POS trả phí dùng fixture riêng. |
+| 11. Quyền và toàn vẹn | 04-AC03–04, 06-AC06–07, PO-AC06–07, SLOT-AC07, SLOT-AC16 | Đã kiểm một số 403/409 và rollback. Giữ verdict từng nhánh ở phần trên. |
+| 12. Migration và regression | SLOT-AC17, SLOT-AC14 | V26/V27 và V176/V177 đã validate trên QA. Tinh giản mới giữ lịch sử migration. |
+
+AC 06-AC01–04, 08-AC04, 08-AC07 và SLOT-AC15 có yêu cầu trình bày/điều hướng được bàn giao FE. Các AC giao nhau được nhóm tại bảng này và giữ nguyên ID để truy vết.
+
+
+## Nghiệm thu theo prompt mới
+
+| Nhóm | Phạm vi và bằng chứng |
+| --- | --- |
+| A · Phân công | Ca PostgreSQL dùng cùng chuyến để đi qua CRM, ASM, HR, Ship được chọn, CRM và OPS được chọn. Trạng thái, phạm vi đọc/duyệt, revision cũ và người nhận thông báo Ship/OPS đã được kiểm. Đã kiểm HR phân người trước placement, Ship trả HR và gửi lại giữ nhân viên qua bố trí area/POS đến OPS duyệt. MockMvc trên cùng chuyến đã kiểm Ship → HR, CRM → Ship và CRM → HR. OPS → CRM và duyệt đã kiểm qua service. API hồ sơ đã kiểm 422 thiếu lựa chọn gói và 403 ngoài phân công. Còn ca thành công qua API hồ sơ khi fixture thương mại đủ điều kiện. |
+| B · Nhân viên | 23 ca kiểm HTTP, account, import PostgreSQL và workbook qua trên baseline tích hợp. CAPTAIN dùng hồ sơ chức vụ đã xác thực. |
+| C · Excel | Đã dùng template tải thật và kiểm upload, preview, confirm, đọc lại PostgreSQL, retry và confirm đồng thời. |
+| D · Đặt chỗ | PostgreSQL đã kiểm sự độc lập giữa dịch vụ, xung đột cùng placement, giữ lượt đã đặt khi sinh lại, hủy, hoàn thành, NO_SHOW và đổi lượt theo phạm vi Phase05. |
+| E · Package, cabin và chương trình | Worktree mới chạy 3 ca PostgreSQL Phase03, 1 ca package coverage và các ca quyền chọn mô hình hoạt động và bộ lọc tour. Chưa nghiệm thu lại tất cả tình huống runtime. |
+| F · Database | PostgreSQL QA cô lập áp dụng V178–V180 khi nâng cấp. Cài mới Flyway thực thi 29 migration, tới V30, validate thành công. |

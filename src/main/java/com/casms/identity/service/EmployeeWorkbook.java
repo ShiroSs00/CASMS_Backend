@@ -3,6 +3,7 @@ package com.casms.identity.service;
 import com.casms.common.exception.BusinessException;
 import com.casms.identity.enums.Role;
 import com.casms.identity.service.EmployeeAccountService.CreateInput;
+import com.casms.identity.service.EmployeeAccountService.ProfileOption;
 
 import org.apache.poi.ss.usermodel.Cell;
 import org.apache.poi.ss.usermodel.CellType;
@@ -38,12 +39,25 @@ public final class EmployeeWorkbook {
     public record InputRow(int number, CreateInput input, String error) {}
 
     public static byte[] template(List<Role> allowed) {
+        return template(allowed, List.of());
+    }
+
+    public static byte[] template(List<Role> allowed, List<ProfileOption> options) {
         try (var book = new XSSFWorkbook(); var bytes = new ByteArrayOutputStream()) {
             Sheet employees = book.createSheet("Employees");
             write(employees.createRow(0), COLUMNS);
+            var textStyle = book.createCellStyle();
+            textStyle.setDataFormat(book.createDataFormat().getFormat("@"));
+            employees.setDefaultColumnStyle(0, textStyle);
             Sheet roles = book.createSheet("Roles");
             write(roles.createRow(0), List.of("role"));
             for (int i = 0; i < allowed.size(); i++) write(roles.createRow(i + 1), List.of(allowed.get(i).name()));
+            Sheet profiles = book.createSheet("Profile options");
+            write(profiles.createRow(0), List.of("role", "department", "position"));
+            for (int i = 0; i < options.size(); i++) {
+                var option = options.get(i);
+                write(profiles.createRow(i + 1), List.of(option.role().name(), option.department(), option.position()));
+            }
             book.write(bytes);
             return bytes.toByteArray();
         } catch (IOException failure) {
@@ -110,7 +124,20 @@ public final class EmployeeWorkbook {
             if (cell != null && (cell.getCellType() == CellType.FORMULA || cell.getCellType() == CellType.ERROR)) {
                 return new InputRow(number, null, "FORMULA_OR_CELL_ERROR");
             }
-            String value = format.formatCellValue(cell).trim();
+            String value;
+            if (i == 0 && cell != null && cell.getCellType() == CellType.NUMERIC) {
+                double numeric = cell.getNumericCellValue();
+                if (DateUtil.isCellDateFormatted(cell) || numeric < 0 || numeric > 999_999_999_999_999L
+                        || numeric != Math.rint(numeric)) {
+                    return new InputRow(number, null, "INVALID_EMPLOYEE_CODE_NUMERIC");
+                }
+                String digits = Long.toString((long) numeric);
+                String cellFormat = cell.getCellStyle().getDataFormatString();
+                value = cellFormat.matches("0{1,50}") && cellFormat.length() > digits.length()
+                        ? "0".repeat(cellFormat.length() - digits.length()) + digits : digits;
+            } else {
+                value = format.formatCellValue(cell).strip();
+            }
             values.add(value.isEmpty() ? null : value);
         }
         if (values.stream().allMatch(Objects::isNull)) return null;

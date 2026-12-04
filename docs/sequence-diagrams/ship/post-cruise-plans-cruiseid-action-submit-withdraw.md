@@ -80,3 +80,11 @@ The CRM workspace offers dossier submission for pending CRM-owned sections. SHIP
 CRM nộp hồ sơ với revision và fingerprint hiện hành. Sau các kiểm tra kế hoạch, cùng giao dịch khóa chuyến và yêu cầu nhân sự. V2 kiểm tra HR đã bàn giao, phương án tàu còn hiệu lực và đủ người, ghi PLANNER_CONFIRMED và sự kiện nhân sự, rồi lưu hồ sơ SUBMITTED. Hồ sơ unified thiếu yêu cầu nhân sự trả STAFFING_ASSIGNMENT_REQUIRED. Nếu giao dịch lỗi, không chuyển trạng thái nào.
 
 [Sơ đồ bàn giao](../SHIP-STAFFING-HANDOFF.md).
+
+## Yêu cầu mới HR trước Ship
+
+CRM nộp yêu cầu mới sau SHIP_REVIEWED. Kiểm fingerprint và revision hiện hành rồi ghi PLANNER_CONFIRMED trong giao dịch nộp hồ sơ. Thông báo OPS theo phân công chuyến.
+
+[Luồng đầy đủ](../SHIP-STAFFING-HANDOFF.md).
+
+Thông báo theo vai trò toàn hệ thống chỉ áp dụng cho luồng cũ. Với yêu cầu mới, staffing gửi thông báo theo chuyến. Khi từ chối, hồ sơ gửi thông báo tới người đã nộp.
