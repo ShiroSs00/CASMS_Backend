@@ -4,6 +4,7 @@ import com.casms.activity.dto.request.SupplierRequest;
 import com.casms.activity.dto.request.SupplierVerificationRequest;
 import com.casms.activity.entity.Supplier;
 import com.casms.activity.service.SupplierService;
+import com.casms.activity.service.SupplierService.Capability;
 import com.casms.common.exception.BusinessException;
 import com.casms.common.response.ApiResponse;
 import com.casms.identity.entity.User;
@@ -146,6 +147,25 @@ public class SupplierController {
 
         return ResponseEntity.ok(
                 ApiResponse.success(Map.of("message", "Supplier information is valid")));
+    }
+
+    public record ClassificationRequest(
+            @jakarta.validation.constraints.NotNull SupplierService.Engagement engagementType,
+            @jakarta.validation.constraints.NotEmpty java.util.Set<@jakarta.validation.constraints.NotNull Capability> capabilities) {}
+
+    @GetMapping("/classifications")
+    @PreAuthorize("hasAuthority('SUPPLIER_READ')")
+    public ApiResponse<List<SupplierService.Classification>> classifications(
+            @RequestParam(required = false) SupplierService.Capability capability,
+            @RequestParam(required = false) SupplierService.Engagement engagementType) {
+        return ApiResponse.success(supplierService.classifications(capability, engagementType));
+    }
+
+    @PutMapping("/{id}/classification")
+    @PreAuthorize("hasRole('OPERATIONS_MANAGER') and hasAuthority('SUPPLIER_UPDATE')")
+    public ApiResponse<SupplierService.Classification> classify(@PathVariable UUID id,
+            @Valid @RequestBody ClassificationRequest request) {
+        return ApiResponse.success(supplierService.classify(id, request.engagementType(), request.capabilities()));
     }
 
     private UUID getAuthenticatedEmployeeId(CasmsPrincipal principal) {

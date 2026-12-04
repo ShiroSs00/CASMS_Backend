@@ -535,6 +535,27 @@ class ItineraryProgramsPostgresIntegrationTest {
         runAssignedStaffingWorkflow(false);
     }
 
+    @Test void opsClassifiesExternalSupplierForV3() throws Exception {
+        var ops = actor(Role.OPERATIONS_MANAGER);
+        var asm = actor(Role.ACTIVITY_SERVICE_MANAGER);
+        UUID supplier = jdbc.queryForObject("""
+                SELECT supplier_id FROM "Supplier" WHERE supplier_name='Synthetic provider'
+                ORDER BY created_at DESC LIMIT 1
+                """, UUID.class);
+        String body = """
+                {"engagementType":"LONG_TERM","capabilities":["HOUSEKEEPING_CREW","ONBOARD_SERVICE"]}
+                """;
+        mvc.perform(put("/suppliers/{id}/classification", supplier).header("Authorization", token(asm))
+                        .contentType("application/json").content(body))
+                .andExpect(status().isForbidden());
+        mvc.perform(put("/suppliers/{id}/classification", supplier).header("Authorization", token(ops))
+                        .contentType("application/json").content(body))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.engagementType").value("LONG_TERM"));
+        mvc.perform(get("/suppliers/classifications").header("Authorization", token(asm))
+                        .param("capability", "HOUSEKEEPING_CREW").param("engagementType", "LONG_TERM"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data[0].supplierId").value(supplier.toString()));
+    }
+
     @Test void coordinatorSavesForecastAssumptionsAndReadsEconomics() throws Exception {
         String crm = coordinatorToken();
         jdbc.update("""

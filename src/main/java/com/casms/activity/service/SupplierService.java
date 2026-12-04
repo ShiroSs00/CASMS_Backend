@@ -28,11 +28,74 @@ public class SupplierService {
     private final SupplierRepository supplierRepository;
     private final ShoreExcursionRepository shoreExcursionRepository;
 
+    private final org.springframework.jdbc.core.JdbcTemplate jdbc;
+
+    public enum Engagement { LONG_TERM, SHORT_TERM }
+    public enum Capability { SHORE_TOUR, ONBOARD_SERVICE, ONBOARD_ACTIVITY, CREW_SUPPLY,
+        HOUSEKEEPING_CREW, INSURANCE, INTERNAL_SHIP, UNCLASSIFIED }
+
+    public record Classification(UUID supplierId, String supplierName, String status,
+                                 String verificationStatus, Engagement engagementType,
+                                 List<String> capabilities) {}
+
+    private static final String EXTERNAL_SUPPLIER = """
+             AND COALESCE(s.supplier_type, '') NOT IN ('UNRESOLVED_SOURCE', 'INTERNAL_SHIP', 'INTERNAL_FLEET')
+             AND NOT EXISTS (SELECT 1 FROM "SupplierInternalShip" i WHERE i.supplier_id=s.supplier_id)
+            """;
+
+    public List<Classification> classifications(Capability capability, Engagement engagement) {
+        return classifications(null, capability, engagement);
+    }
+
+    private List<Classification> classifications(UUID supplierId, Capability capability, Engagement engagement) {
+        return jdbc.query("""
+                SELECT s.supplier_id,s.supplier_name,s.status,s.verification_status,s.engagement_type,
+                    ARRAY(SELECT c.capability FROM "SupplierCapability" c
+                          WHERE c.supplier_id=s.supplier_id ORDER BY c.capability)
+                FROM "Supplier" s WHERE (?::uuid IS NULL OR s.supplier_id=?)
+                  AND (?::text IS NULL OR s.engagement_type=?)
+                  AND (?::text IS NULL OR EXISTS (SELECT 1 FROM "SupplierCapability" c
+                       WHERE c.supplier_id=s.supplier_id AND c.capability=?))
+                """ + EXTERNAL_SUPPLIER + " ORDER BY s.supplier_name,s.supplier_id", (rs, row) -> {
+                    String type = rs.getString(5);
+                    return new Classification(rs.getObject(1, UUID.class), rs.getString(2), rs.getString(3),
+                            rs.getString(4), type == null ? null : Engagement.valueOf(type),
+                            java.util.Arrays.asList((String[]) rs.getArray(6).getArray()));
+                }, supplierId, supplierId, engagement == null ? null : engagement.name(),
+                engagement == null ? null : engagement.name(), capability == null ? null : capability.name(),
+                capability == null ? null : capability.name());
+    }
+
+    public Classification classify(UUID supplierId, Engagement engagement, java.util.Set<Capability> capabilities) {
+        if (capabilities.contains(Capability.INTERNAL_SHIP) || capabilities.contains(Capability.UNCLASSIFIED)) {
+            throw new com.casms.common.exception.BusinessException(org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY,
+                    "SUPPLIER_CAPABILITY_INVALID", "Chọn năng lực cung ứng bên ngoài đã xác định.");
+        }
+        jdbc.query("""
+                SELECT s.supplier_id FROM "Supplier" s WHERE s.supplier_id=?
+                """ + EXTERNAL_SUPPLIER + " FOR UPDATE", (rs, row) -> rs.getObject(1, UUID.class), supplierId)
+                .stream().findFirst().orElseThrow(() -> new com.casms.common.exception.ResourceNotFoundException(
+                        "External supplier", supplierId));
+        jdbc.update("""
+                UPDATE "Supplier" SET engagement_type=?, updated_at=now() WHERE supplier_id=?
+                """, engagement.name(), supplierId);
+        jdbc.update("""
+                DELETE FROM "SupplierCapability" WHERE supplier_id=?
+                """, supplierId);
+        for (var capability : capabilities) {
+            jdbc.update("""
+                    INSERT INTO "SupplierCapability" (supplier_id,capability) VALUES (?,?)
+                    """, supplierId, capability.name());
+        }
+        return classifications(supplierId, null, null).getFirst();
+    }
+
     public SupplierService(
             SupplierRepository supplierRepository,
-            ShoreExcursionRepository shoreExcursionRepository) {
+            ShoreExcursionRepository shoreExcursionRepository, org.springframework.jdbc.core.JdbcTemplate jdbc) {
         this.supplierRepository = supplierRepository;
         this.shoreExcursionRepository = shoreExcursionRepository;
+        this.jdbc = jdbc;
     }
 
     // CREATE

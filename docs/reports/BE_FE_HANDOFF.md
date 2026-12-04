@@ -240,3 +240,11 @@ Cruise Manager phụ trách gửi PUT trên cùng route khi hồ sơ còn chỉn
 GET /api/cruises/{cruiseId}/preparation/cost-lines trả revision mới nhất của mỗi dòng theo phạm vi đọc ngân sách. Cruise Manager phụ trách lưu bằng PUT trên cùng route khi hồ sơ còn chỉnh sửa được.
 
 Ví dụ tạo dòng mới với {"expectedRevision":0,"category":"SHIP","description":"Chi phí thuê tàu","unit":"TRIP","basis":"FIXED","quantity":1,"unitCost":10000000,"estimateBasis":"Dự toán thuê tàu"}. Backend trả data.lineKey, revision, status và estimatedVnd. Với chi phí biến đổi, gửi quantity là số đơn vị dự kiến cho toàn chuyến ở quy mô dự báo. Khi chỉnh sửa, gửi lineKey, expectedRevision và changeReason. Tải lại khi nhận 409 STALE_REVISION. Dòng trước được giữ với trạng thái SUPERSEDED. Chỉ tính phiên bản mới nhất trong dự báo.
+
+## V3 phần 1 · Phân loại nhà cung cấp
+
+Trang OPS dùng GET /api/suppliers/classifications để xem nhà cung cấp bên ngoài. Có thể lọc theo capability và engagementType. Response data là danh sách supplierId, supplierName, status, verificationStatus, engagementType và capabilities. Loại cung ứng có thể null với dữ liệu cũ. Phân loại chưa đủ điều kiện để chọn nhà cung cấp vào chuyến.
+
+OPS có SUPPLIER_UPDATE lưu với PUT /api/suppliers/{id}/classification và body {"engagementType":"LONG_TERM","capabilities":["ONBOARD_SERVICE","HOUSEKEEPING_CREW"]}. Danh sách capability gửi lên là tập đầy đủ mới. Đọc lại từ response 200. Mã enum không hợp lệ trả 400. Nguồn nội bộ hoặc trạng thái chưa phân loại trong body trả 422 SUPPLIER_CAPABILITY_INVALID. Thiếu quyền ghi trả 403. ID không thuộc danh mục nhà cung cấp bên ngoài trả 404.
+
+Các API hồ sơ Supplier hiện có vẫn dùng cho thông tin danh tính. Hợp đồng, offering, station và workflow lựa chọn vào chuyến sẽ bàn giao theo phần riêng.
