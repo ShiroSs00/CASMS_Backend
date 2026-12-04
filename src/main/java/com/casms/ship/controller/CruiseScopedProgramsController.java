@@ -159,9 +159,10 @@ public class CruiseScopedProgramsController {
                 Map.of(
                         "ship",
                                 jdbc.queryForMap(
-                                        "SELECT c.ship_id AS id,s.ship_name AS name,m.ship_model_id AS \"modelId\" FROM \"Cruise\""
+                                        "SELECT c.ship_id AS id,s.ship_name AS name,model.ship_model_id AS \"modelId\",model.status AS \"modelStatus\" FROM \"Cruise\""
                                                 + " c LEFT JOIN \"Ship\" s USING(ship_id)"
-                                                + " LEFT JOIN \"StaffingShipModel\" m USING(cruise_id) WHERE"
+                                                + " LEFT JOIN \"StaffingShipModel\" m USING(cruise_id)"
+                                                + " LEFT JOIN \"ShipModel\" model ON model.ship_model_id=m.ship_model_id AND model.ship_id=c.ship_id AND m.ship_id=c.ship_id WHERE"
                                                 + " c.cruise_id=?",
                                         cruiseId),
                         "decks",
@@ -201,13 +202,26 @@ public class CruiseScopedProgramsController {
                                                 + " \"Supplier\" WHERE status='ACTIVE' AND"
                                                 + " verification_status='VERIFIED' ORDER BY"
                                                 + " supplier_name"),
+                        "itineraryMode", Objects.toString(jdbc.queryForObject("SELECT itinerary_mode FROM \"Cruise\" WHERE cruise_id=?", String.class, cruiseId), ""),
+                        "destinations", jdbc.queryForList("""
+                                SELECT s.cruise_stop_id AS "cruiseStopId",d.destination_id AS id,d.destination_name AS name
+                                FROM "CruiseStop" s JOIN "Itinerary" i USING(itinerary_id)
+                                JOIN "Port" p ON p.port_id=s.port_id AND p.status='ACTIVE'
+                                JOIN "Destination" d ON d.status='ACTIVE' AND (d.destination_id=s.destination_id OR EXISTS(
+                                    SELECT 1 FROM "CruiseDestinationVisit" v WHERE v.cruise_stop_id=s.cruise_stop_id AND v.destination_id=d.destination_id))
+                                WHERE i.cruise_id=? AND s.status NOT IN ('OMITTED','SUBSTITUTED')
+                                ORDER BY s.stop_order,d.destination_name,d.destination_id
+                                """, cruiseId),
                         "stops",
                                 jdbc.queryForList(
                                         "SELECT s.cruise_stop_id AS id,s.stop_order AS"
                                             + " sequence,p.port_name AS name,p.time_zone_id AS"
-                                            + " \"timeZoneId\" FROM \"CruiseStop\" s JOIN \"Port\""
+                                            + " \"timeZoneId\",s.planned_arrival AS \"arrivalTime\",s.planned_departure AS \"departureTime\","
+                                            + " s.all_aboard_time AS \"allAboardTime\",s.tender_transfer_minutes AS \"tenderTransferMinutes\","
+                                            + " CASE WHEN s.disembarkation_planned_arrival=s.planned_arrival AND s.disembarkation_minutes>0 AND s.disembarkation_starts_at>=s.planned_arrival AND s.disembarkation_starts_at+s.disembarkation_minutes*interval '1 minute'<=s.planned_departure THEN s.disembarkation_starts_at END AS \"disembarkationStartTime\","
+                                            + " (s.port_id=c.return_port_id AND NOT EXISTS(SELECT 1 FROM \"CruiseStop\" later WHERE later.itinerary_id=s.itinerary_id AND later.stop_order>s.stop_order)) AS \"finalPort\" FROM \"CruiseStop\" s JOIN \"Port\""
                                             + " p USING(port_id) JOIN \"Itinerary\" i"
-                                            + " USING(itinerary_id) WHERE i.cruise_id=? ORDER BY"
+                                            + " USING(itinerary_id) JOIN \"Cruise\" c USING(cruise_id) WHERE i.cruise_id=? AND s.status NOT IN ('OMITTED','SUBSTITUTED') ORDER BY"
                                             + " s.stop_order",
                                         cruiseId)));
     }
@@ -560,7 +574,7 @@ public class CruiseScopedProgramsController {
         return ApiResponse.success(
                 jdbc.queryForList(
                         "SELECT e.shore_excursion_id AS id,e.excursion_name AS"
-                            + " name,e.maximum_capacity AS capacity,e.required_staff_count AS \"requiredStaffCount\",e.price,e.currency_code AS"
+                            + " name,i.cruise_id AS \"cruiseId\",e.destination_id AS \"destinationId\",e.supplier_id AS \"supplierId\",e.minimum_participants AS \"minimumParticipants\",e.maximum_capacity AS capacity,e.required_staff_count AS \"requiredStaffCount\",e.price,e.currency_code AS"
                             + " currency,e.cruise_stop_id AS \"cruiseStopId\",e.start_time AS"
                             + " \"startsAt\",e.planned_return_time AS \"endsAt\",e.meeting_point AS"
                             + " location FROM \"ShoreExcursion\" e JOIN \"CruiseStop\" s"
@@ -854,6 +868,10 @@ public class CruiseScopedProgramsController {
         start(cruiseId, expected);
         price(input.price(), input.currencyCode());
         stopScope(cruiseId, input.cruiseStopId());
+        programPolicy.validateExcursionTimes(
+                jdbc.queryForMap("SELECT * FROM \"CruiseStop\" WHERE cruise_stop_id=?", input.cruiseStopId()),
+                input.startTime(), input.plannedReturnTime(),
+                jdbc.queryForMap("SELECT * FROM \"Cruise\" WHERE cruise_id=?", cruiseId));
         var result = excursions.create(input);
         finish(cruiseId);
         return ApiResponse.success(result);

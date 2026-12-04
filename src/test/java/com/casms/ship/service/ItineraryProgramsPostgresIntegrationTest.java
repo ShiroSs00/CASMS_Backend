@@ -83,6 +83,8 @@ class ItineraryProgramsPostgresIntegrationTest {
     @Autowired MockMvc mvc;
     @Autowired JwtService jwt;
     @Autowired ShipModelRepository readModels;
+    @Autowired ShipModelService shipModels;
+    @Autowired com.casms.pos.PosService pos;
     private UUID cruiseId, itineraryId, stopId, areaId, serviceAreaId, sourceActivity, sourceExcursion, destinationId, shipId;
     private final Instant departure = Instant.parse("2030-02-01T00:00:00Z");
     private final Instant arrival = departure.plusSeconds(8*3600);
@@ -167,6 +169,113 @@ class ItineraryProgramsPostgresIntegrationTest {
         ShipModelObject area=new ShipModelObject(); area.setShipModel(model); area.setDeck(deck);
         area.setNodeKey(UUID.randomUUID().toString()); area.setDisplayName(name); area.setObjectType(ShipModelObjectType.FACILITY);
         em.persist(area); return area.getShipModelObjectId();
+    }
+
+    private Map<String,Object> asm03Input() {
+        UUID supplier=jdbc.queryForObject("SELECT supplier_id FROM \"ShoreExcursion\" WHERE shore_excursion_id=?",UUID.class,sourceExcursion);
+        var input=new LinkedHashMap<String,Object>();
+        input.put("cruiseStopId",stopId); input.put("destinationId",destinationId);input.put("supplierId",supplier);
+        input.put("excursionName","ASM03 tour");input.put("meetingPoint","Port gate");
+        input.put("startTime",arrival.plusSeconds(3600).toString());input.put("plannedReturnTime",arrival.plusSeconds(10800).toString());
+        input.put("minimumParticipants",2);input.put("maximumCapacity",20);input.put("requiredStaffCount",2);
+        input.put("price",100000);input.put("currencyCode","VND");return input;
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named="CASMS_TEST_POSTGRES_CONTAINER", matches="casms-asm02-.+")
+    void asm03PrepareIsolatedBrowserFixture() throws Exception {
+        var asm=actor(Role.ACTIVITY_SERVICE_MANAGER);var crm=actor(Role.CRUISE_MANAGER);
+        String password=UUID.randomUUID().toString()+"Aa1!";
+        var user=em.find(User.class,asm.getUserId());
+        user.setPasswordHash(new org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder().encode(password));em.flush();
+        jdbc.update("UPDATE \"Cruise\" SET itinerary_mode='FIXED',preparation_coordinator_id=? WHERE cruise_id=?",crm.getUserId(),cruiseId);
+        jdbc.update("INSERT INTO \"CruiseWorkHandoff\" (cruise_id,work_group,requested_by,assignee_id,request_text,status,revision,updated_at) VALUES (?,'ASM',?,?,'ASM03 isolated browser','IN_PROGRESS',2,now())",cruiseId,crm.getUserId(),asm.getUserId());
+        UUID otherDestination=UUID.randomUUID(),otherStop=UUID.randomUUID();
+        jdbc.update("INSERT INTO \"Destination\" (destination_id,destination_name,country_code,status,created_at,updated_at) VALUES (?,'ASM03 second visit','VN','ACTIVE',now(),now())",otherDestination);
+        jdbc.update("INSERT INTO \"PortDestinationAccess\"(port_id,destination_id) VALUES (?,?)",stopPortId(),otherDestination);
+        jdbc.update("""
+                INSERT INTO "CruiseStop" (cruise_stop_id,itinerary_id,arrival_itinerary_day_id,departure_itinerary_day_id,port_id,destination_id,
+                    stop_order,planned_arrival,planned_departure,call_type,arrival_method,all_aboard_time,status,
+                    disembarkation_starts_at,disembarkation_minutes,disembarkation_planned_arrival)
+                SELECT ?,s.itinerary_id,d.itinerary_day_id,d.itinerary_day_id,s.port_id,?,2,
+                    s.planned_arrival+interval '1 day',s.planned_departure+interval '1 day',s.call_type,s.arrival_method,s.all_aboard_time+interval '1 day',s.status,
+                    s.disembarkation_starts_at+interval '1 day',s.disembarkation_minutes,s.disembarkation_planned_arrival+interval '1 day'
+                FROM "CruiseStop" s JOIN "ItineraryDay" d ON d.itinerary_id=s.itinerary_id AND d.day_number=2 WHERE s.cruise_stop_id=?
+                """,otherStop,otherDestination,stopId);
+        var fixture=new LinkedHashMap<String,Object>();
+        fixture.put("cruise_id",cruiseId.toString());fixture.put("ship_id",shipId.toString());fixture.put("username",asm.getUsername());
+        fixture.put("stop_id",stopId.toString());fixture.put("other_stop_id",otherStop.toString());fixture.put("destination_id",destinationId.toString());
+        fixture.put("other_destination_id",otherDestination.toString());fixture.put("supplier_id",asm03Input().get("supplierId").toString());
+        fixture.put("departure_datetime",departure.toString());fixture.put("arrival_datetime",arrival.toString());fixture.put("port_departure_datetime",portDeparture.toString());
+        var session=Map.of("fixture",fixture,"password",password,"container",System.getenv("CASMS_TEST_POSTGRES_CONTAINER"));
+        java.nio.file.Files.writeString(java.nio.file.Path.of("target/asm03-live-session.json"),new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(session));
+        TestTransaction.flagForCommit();TestTransaction.end(); // Synthetic data, guarded disposable PostgreSQL URL only.
+    }
+
+    @Test void asm03CreatesCustomAndFixedToursWithoutChangingPlannedCalls() throws Exception {
+        String auth=token(Role.ACTIVITY_SERVICE_MANAGER);
+        String before=jdbc.queryForObject("SELECT to_jsonb(s)::text FROM \"CruiseStop\" s WHERE cruise_stop_id=?",String.class,stopId);
+        for(String mode:List.of("CUSTOM","FIXED")) {
+            jdbc.update("UPDATE \"Cruise\" SET itinerary_mode=? WHERE cruise_id=?",mode,cruiseId);
+            mvc.perform(get("/cruise-plans/{id}/program-options",cruiseId).header("Authorization",auth))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.itineraryMode").value(mode))
+                .andExpect(jsonPath("$.data.destinations[0].id").value(destinationId.toString()))
+                .andExpect(jsonPath("$.data.stops[0].arrivalTime").exists());
+            long beforeRevision=revision();
+            var created=mvc.perform(post("/cruise-plans/{id}/excursions",cruiseId).header("Authorization",auth)
+                .header("If-Match",beforeRevision).contentType("application/json").content(new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(asm03Input())))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.cruiseStopId").value(stopId.toString()))
+                .andExpect(jsonPath("$.data.minimumParticipants").value(2)).andReturn();
+            UUID id=UUID.fromString(new com.fasterxml.jackson.databind.ObjectMapper().readTree(created.getResponse().getContentAsString()).at("/data/shoreExcursionId").asText());
+            assertEquals(beforeRevision+1,revision());
+            mvc.perform(get("/cruise-plans/{cruise}/excursions/{id}",cruiseId,id).header("Authorization",auth))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.destinationId").value(destinationId.toString()));
+            mvc.perform(patch("/cruise-plans/{cruise}/excursions/{id}/commercial",cruiseId,id).header("Authorization",auth)
+                .header("If-Match",revision()).contentType("application/json")
+                .content("{\"maximumCapacity\":25,\"price\":200000,\"currencyCode\":\"VND\"}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.maximumCapacity").value(25));
+        }
+        assertEquals(before,jdbc.queryForObject("SELECT to_jsonb(s)::text FROM \"CruiseStop\" s WHERE cruise_stop_id=?",String.class,stopId));
+    }
+
+    @Test void asm03RejectsInvalidInputsStaleRevisionAndFrozenWorkspace() throws Exception {
+        String auth=token(Role.ACTIVITY_SERVICE_MANAGER);
+        var mapper=new com.fasterxml.jackson.databind.ObjectMapper();
+        jdbc.update("UPDATE \"Cruise\" SET itinerary_mode='CUSTOM' WHERE cruise_id=?",cruiseId);
+        var invalid=new LinkedHashMap<>(asm03Input()); invalid.put("plannedReturnTime",arrival.toString());
+        mvc.perform(post("/cruise-plans/{id}/excursions",cruiseId).header("Authorization",auth).header("If-Match",revision())
+            .contentType("application/json").content(mapper.writeValueAsString(invalid)))
+            .andExpect(status().isUnprocessableEntity()).andExpect(jsonPath("$.code").value("EXCURSION_OUTSIDE_PORT_CALL"));
+        invalid=new LinkedHashMap<>(asm03Input());invalid.put("plannedReturnTime",portDeparture.toString());
+        mvc.perform(post("/cruise-plans/{id}/excursions",cruiseId).header("Authorization",auth).header("If-Match",revision())
+            .contentType("application/json").content(mapper.writeValueAsString(invalid))).andExpect(status().is4xxClientError());
+        invalid=new LinkedHashMap<>(asm03Input());invalid.put("minimumParticipants",21);
+        mvc.perform(post("/cruise-plans/{id}/excursions",cruiseId).header("Authorization",auth).header("If-Match",revision())
+            .contentType("application/json").content(mapper.writeValueAsString(invalid)))
+            .andExpect(status().isUnprocessableEntity()).andExpect(jsonPath("$.code").value("EXCURSION_MINIMUM_EXCEEDS_CAPACITY"));
+        UUID unrelated=UUID.randomUUID();
+        jdbc.update("INSERT INTO \"Destination\" (destination_id,destination_name,country_code,status,created_at,updated_at) VALUES (?,'Unplanned','VN','ACTIVE',now(),now())",unrelated);
+        invalid=new LinkedHashMap<>(asm03Input());invalid.put("destinationId",unrelated);
+        mvc.perform(post("/cruise-plans/{id}/excursions",cruiseId).header("Authorization",auth).header("If-Match",revision())
+            .contentType("application/json").content(mapper.writeValueAsString(invalid)))
+            .andExpect(status().isUnprocessableEntity()).andExpect(jsonPath("$.code").value("EXCURSION_DESTINATION_NOT_PLANNED"));
+        UUID supplier=(UUID)asm03Input().get("supplierId");
+        for(String update:List.of("status='INACTIVE'","status='ACTIVE',verification_status='PENDING'")) {
+            jdbc.update("UPDATE \"Supplier\" SET "+update+" WHERE supplier_id=?",supplier);em.clear();
+            mvc.perform(post("/cruise-plans/{id}/excursions",cruiseId).header("Authorization",auth).header("If-Match",revision())
+                .contentType("application/json").content(mapper.writeValueAsString(asm03Input())))
+                .andExpect(status().isUnprocessableEntity()).andExpect(jsonPath("$.code").value("EXCURSION_SUPPLIER_INVALID"));
+        }
+        jdbc.update("UPDATE \"Supplier\" SET status='ACTIVE',verification_status='VERIFIED' WHERE supplier_id=?",supplier);em.clear();
+        mvc.perform(post("/cruise-plans/{id}/excursions",cruiseId).header("Authorization",auth).header("If-Match",revision()+1)
+            .contentType("application/json").content(mapper.writeValueAsString(asm03Input())))
+            .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("STALE_REVISION"));
+        mvc.perform(post("/cruise-plans/{id}/excursions",cruiseId).header("Authorization",token(Role.HR_MANAGER)).header("If-Match",revision())
+            .contentType("application/json").content(mapper.writeValueAsString(asm03Input()))).andExpect(status().isForbidden());
+        jdbc.update("INSERT INTO \"CruisePlanReview\"(cruise_id,status) VALUES (?,'SUBMITTED') ON CONFLICT(cruise_id) DO UPDATE SET status='SUBMITTED'",cruiseId);
+        mvc.perform(post("/cruise-plans/{id}/excursions",cruiseId).header("Authorization",auth).header("If-Match",revision())
+            .contentType("application/json").content(mapper.writeValueAsString(asm03Input()))).andExpect(status().is4xxClientError());
+        assertEquals(0,jdbc.queryForObject("SELECT count(*) FROM \"ShoreExcursion\" WHERE cruise_stop_id=?",Integer.class,stopId));
     }
     private ItineraryProgramService.AssignmentResult assignBoth() {
         return programs.assign(itineraryId,revision(),List.of(sourceActivity),
@@ -881,7 +990,7 @@ class ItineraryProgramsPostgresIntegrationTest {
         em.flush();
         jdbc.update("UPDATE \"ShipModelObject\" SET area_usage='ACTIVITY_SPACE' WHERE ship_model_object_id=?", draftArea);
         assertEquals(serviceDeck(), policy.requireActivityArea(areaId, cruiseId, false));
-        assertCode("ACTIVITY_AREA_REQUIRED", () -> policy.requireActivityArea(draftArea, cruiseId, false));
+        assertCode("ACTIVITY_AREA_MODEL_MISMATCH", () -> policy.requireActivityArea(draftArea, cruiseId, false));
         mvc.perform(get("/cruise-plans/{id}/program-options", cruiseId).header("Authorization", crm))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.ship.modelId").value(readyModel.toString()))
@@ -889,12 +998,36 @@ class ItineraryProgramsPostgresIntegrationTest {
                 .andExpect(jsonPath("$.data.activityAreas[0].id").value(areaId.toString()));
         jdbc.update("UPDATE \"ShipModel\" SET status='READY' WHERE ship_model_id=?", draft.getShipModelId());
         assertEquals(serviceDeck(), policy.requireActivityArea(draftArea, cruiseId, false));
-        assertCode("ACTIVITY_AREA_REQUIRED", () -> policy.requireActivityArea(areaId, cruiseId, false));
+        assertCode("ACTIVITY_AREA_MODEL_MISMATCH", () -> policy.requireActivityArea(areaId, cruiseId, false));
         mvc.perform(get("/cruise-plans/{id}/program-options", cruiseId).header("Authorization", crm))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.ship.modelId").value(draft.getShipModelId().toString()))
                 .andExpect(jsonPath("$.data.activityAreas.length()").value(1))
                 .andExpect(jsonPath("$.data.activityAreas[0].id").value(draftArea.toString()));
+    }
+
+    @Test void asm02DraftClassificationAndValidatedReadinessGatePos() throws Exception {
+        var draft = readModelFixture(em.getReference(Ship.class, shipId), ShipModelStatus.DRAFT);
+        UUID target = area(draft, em.find(ShipModelObject.class, areaId).getDeck(), "Crew Washrooms");
+        em.flush();
+        String admin = token(Role.ADMIN);
+        mvc.perform(get("/ships/{ship}/areas/usages", shipId).param("shipModelId", draft.getShipModelId().toString())
+                .header("Authorization", admin)).andExpect(status().isOk());
+        mvc.perform(put("/ships/{ship}/areas/{area}/usage", shipId, target).header("Authorization", admin)
+                .contentType("application/json").content("{\"usage\":\"SERVICE\"}"))
+                .andExpect(status().isOk());
+        var input = new com.casms.pos.PosDtos.TerminalInput(target, "ASM02-"+UUID.randomUUID().toString().substring(0,8),
+                "Service terminal", Set.of(com.casms.pos.PosPermission.SERVICE_READ), true);
+        assertCode("POS_AREA_NOT_PUBLISHED", () -> pos.create(shipId, input));
+        em.clear();
+        shipModels.setReady(shipId, draft.getShipModelId());
+        em.flush(); // The next real HTTP operation sees the committed readiness transition.
+        var created = pos.create(shipId, input);
+        assertEquals(target, created.terminal().areaId());
+        assertEquals("SERVICE", jdbc.queryForObject("SELECT area_usage FROM \"ShipModelObject\" WHERE ship_model_object_id=?", String.class, target));
+        mvc.perform(put("/ships/{ship}/areas/{area}/usage", shipId, target).header("Authorization", admin)
+                .contentType("application/json").content("{\"usage\":\"ACTIVITY_SPACE\"}"))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("SHIP_MODEL_NOT_DRAFT"));
     }
 
     @Test void budgetGateAndOptionalDeckUseThePublishedHttpContract() throws Exception {
@@ -1433,33 +1566,24 @@ class ItineraryProgramsPostgresIntegrationTest {
 
     @Test void rejectsServiceAndUnclassifiedAreasAndOutOfCruiseTimes() {
         var assigned=assignBoth(); UUID id=assigned.activityIds().getFirst();
-        assertCode("ACTIVITY_AREA_REQUIRED",()->programs.scheduleActivity(itineraryId,id,revision(),activitySchedule(serviceAreaId)));
-        assertCode("ACTIVITY_AREA_REQUIRED",()->policy.requireActivityArea(areaId,UUID.randomUUID(),false));
+        assertCode("ACTIVITY_AREA_INCOMPATIBLE",()->programs.scheduleActivity(itineraryId,id,revision(),activitySchedule(serviceAreaId)));
+        assertCode("ACTIVITY_AREA_MODEL_MISMATCH",()->policy.requireActivityArea(areaId,UUID.randomUUID(),false));
         jdbc.update("UPDATE \"ShipModelObject\" SET area_usage='OTHER' WHERE ship_model_object_id=?",areaId);
-        // Strict read validation still rejects OTHER; the authorized schedule command
-        // has its own controlled promotion under UX06-DEC-08.
-        assertCode("ACTIVITY_AREA_REQUIRED",()->policy.requireActivityArea(areaId,cruiseId,false));
+        // ASM-02: neither read validation nor scheduling may change classification.
+        assertCode("ACTIVITY_AREA_INCOMPATIBLE",()->policy.requireActivityArea(areaId,cruiseId,false));
         assertCode("ACTIVITY_OUTSIDE_CRUISE",()->programs.scheduleActivity(itineraryId,id,revision(),
                 new ItineraryProgramService.ActivitySchedule(departure.minusSeconds(1),arrival,areaId,"Deck",20,BigDecimal.ZERO)));
     }
 
-    @Test void approvedStagedSchedulingPromotesOtherWithTransactionalActorAudit() {
+    @Test void stagedSchedulingRejectsOtherWithoutChangingClassificationOrHistory() {
         var assigned=assignBoth(); UUID id=assigned.activityIds().getFirst();
         jdbc.update("UPDATE \"ShipModelObject\" SET area_usage='OTHER' WHERE ship_model_object_id=?",areaId);
-        var asm=actor(Role.ACTIVITY_SERVICE_MANAGER);
         long before=revision();
-        long after=asActor(asm,()->programs.scheduleActivity(itineraryId,id,before,activitySchedule(areaId)));
-        assertEquals(before+1,after);
-        assertEquals("ACTIVITY_SPACE",jdbc.queryForObject("SELECT area_usage FROM \"ShipModelObject\" WHERE ship_model_object_id=?",String.class,areaId));
-        var audit=jdbc.queryForMap("SELECT * FROM audit_log WHERE entity_id=? AND action='SHIP_AREA_USAGE_PROMOTED'",areaId);
-        assertEquals(asm.getUserId(),audit.get("actor_user_id"));
-        assertEquals("SUCCESS",audit.get("result"));
-        String detail=Objects.toString(audit.get("detail"));
-        assertTrue(detail.contains("cruiseId="+cruiseId));
-        assertTrue(detail.contains("shipId="+shipId));
-        assertTrue(detail.contains("before=OTHER|after=ACTIVITY_SPACE"));
-        assertNotNull(audit.get("occurred_at"));
-        assertEquals(areaId,jdbc.queryForObject("SELECT area_object_id FROM \"OnboardActivity\" WHERE onboard_activity_id=?",UUID.class,id));
+        assertCode("ACTIVITY_AREA_INCOMPATIBLE",()->programs.scheduleActivity(itineraryId,id,before,activitySchedule(areaId)));
+        assertEquals(before,revision());
+        assertEquals("OTHER",jdbc.queryForObject("SELECT area_usage FROM \"ShipModelObject\" WHERE ship_model_object_id=?",String.class,areaId));
+        assertEquals(0,jdbc.queryForObject("SELECT count(*) FROM audit_log WHERE entity_id=? AND action='SHIP_AREA_USAGE_PROMOTED'",Integer.class,areaId));
+        assertNull(jdbc.queryForObject("SELECT area_object_id FROM \"OnboardActivity\" WHERE onboard_activity_id=?",UUID.class,id));
     }
 
     @Test void failedStagedSchedulingRollsBackControlledPromotionAuditAndRevision() {

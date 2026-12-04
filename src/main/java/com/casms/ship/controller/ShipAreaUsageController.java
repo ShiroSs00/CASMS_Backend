@@ -70,6 +70,11 @@ public class ShipAreaUsageController {
                     "Chỉ được sửa phân loại thủ công trên mô hình nháp. Mô hình Sẵn sàng chỉ được xem; gắn hoạt động theo chuyến dùng luồng riêng.");
         String beforeUsage = String.valueOf(rows.get(0).get("area_usage"));
         UUID shipModelId = (UUID) rows.get(0).get("ship_model_id");
+        if ("ACTIVITY_SPACE".equals(beforeUsage) && input.usage() != Usage.ACTIVITY_SPACE
+                && Boolean.TRUE.equals(jdbc.queryForObject(
+                    "SELECT EXISTS(SELECT 1 FROM \"OnboardActivity\" WHERE area_object_id=?)", Boolean.class, areaId)))
+            throw new BusinessException(HttpStatus.CONFLICT, "AREA_HAS_ACTIVITY_PLACEMENTS",
+                    "Khu vực đã được dùng trong lịch hoạt động. Không đổi phân loại làm mất tính hợp lệ của lịch; cần rà soát các hoạt động liên quan trước.");
         boolean leavingService = "SERVICE".equals(beforeUsage) && input.usage() != Usage.SERVICE;
         if (input.usage() == Usage.ACTIVITY_SPACE || leavingService) {
             if (Boolean.TRUE.equals(jdbc.queryForObject(

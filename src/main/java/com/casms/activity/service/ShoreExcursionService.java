@@ -421,8 +421,8 @@ public class ShoreExcursionService {
         if (excursion.getMinimumParticipants() != null
                 && (excursion.getMinimumParticipants() < 1
                         || excursion.getMinimumParticipants() > excursion.getMaximumCapacity())) {
-            throw new IllegalArgumentException(
-                    "Minimum participants must be between 1 " + "and maximum capacity.");
+            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY,
+                    "EXCURSION_MINIMUM_EXCEEDS_CAPACITY", "Số khách tối thiểu phải từ 1 và không vượt sức chứa tối đa.");
         }
 
         if (!excursion.getPlannedReturnTime().isAfter(excursion.getStartTime())) {
@@ -446,11 +446,13 @@ public class ShoreExcursionService {
                                                 "Supplier not found: " + supplierId));
 
         if (supplier.getStatus() != SupplierStatus.ACTIVE) {
-            throw new IllegalStateException("Supplier is not active.");
+            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY,
+                    "EXCURSION_SUPPLIER_INVALID", "Nhà cung cấp đã ngừng hoạt động. Chọn nhà cung cấp đang hoạt động và đã xác minh.");
         }
 
         if (supplier.getVerificationStatus() != SupplierVerificationStatus.VERIFIED) {
-            throw new IllegalStateException("Supplier must be verified before use.");
+            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY,
+                    "EXCURSION_SUPPLIER_INVALID", "Nhà cung cấp chưa được xác minh. Chọn nhà cung cấp đã xác minh để tổ chức tour.");
         }
     }
 

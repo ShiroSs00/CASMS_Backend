@@ -59,6 +59,7 @@ public class ActivityService {
     private final DeckRepository deckRepository;
     private final CabinRepository cabinRepository;
     private final AssignedOnboardWorkScope onboardWorkScope;
+    private final com.casms.ship.service.ItineraryProgramPolicy activityAreas;
 
     @Transactional(readOnly = true)
     public List<OnboardActivity> listActivities() {
@@ -495,6 +496,12 @@ public class ActivityService {
         validateActivitySchedule(a);
         validateActivityPricing(a);
         validateUniqueActivityCode(a.getActivityCode(), exclude);
+        if (a.getAreaObjectId() != null && a.getCruise() != null) {
+            UUID areaDeck = activityAreas.requireActivityArea(a.getAreaObjectId(), a.getCruise().getCruiseId(), true);
+            if (a.getDeck() == null || !areaDeck.equals(a.getDeck().getDeckId()))
+                throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "ACTIVITY_AREA_DECK_MISMATCH",
+                        "Khu vực hoạt động không thuộc boong đang chọn. Giữ lịch hiện tại và chọn lại khu vực phù hợp.");
+        }
     }
 
     private static void validateActivityBasicInfo(OnboardActivity a) {

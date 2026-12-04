@@ -26,7 +26,7 @@ class PosAccessServicePlacementTest {
         when(repository.device(terminal, true)).thenReturn(Optional.of(new PosRepository.Device(
                 new PosDtos.Terminal(terminal, ship, area, "POS", "Terminal", Set.of(), true), "")));
         when(repository.area(ship, area, true)).thenReturn(Optional.of(
-                new PosRepository.Area(area, ship, UUID.randomUUID(), "READY")));
+                new PosRepository.Area(area, ship, UUID.randomUUID(), "READY", "SERVICE")));
         when(jdbc.queryForList(contains("PosTerminalArea"), eq(Boolean.class), eq(terminal), eq(area)))
                 .thenReturn(List.of(false));
 
@@ -46,7 +46,7 @@ class PosAccessServicePlacementTest {
         when(repository.device(terminal, true)).thenReturn(Optional.of(new PosRepository.Device(
                 new PosDtos.Terminal(terminal, ship, area, "POS", "Terminal", Set.of(), true), "")));
         when(repository.area(ship, area, true)).thenReturn(Optional.of(
-                new PosRepository.Area(area, ship, UUID.randomUUID(), "READY")));
+                new PosRepository.Area(area, ship, UUID.randomUUID(), "READY", "SERVICE")));
         when(jdbc.queryForList(contains("PosTerminalArea"), eq(Boolean.class), eq(terminal), eq(area)))
                 .thenReturn(List.of(), List.of(false));
         when(jdbc.update(contains("DO NOTHING"), eq(terminal), eq(area))).thenReturn(0);

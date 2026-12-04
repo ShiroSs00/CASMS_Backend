@@ -487,28 +487,31 @@ class AsmProgramAuthorizationPostgresTest {
     }
 
     @Test
-    @DisplayName("R04-T15/T18/T20/T21/T28: Cross-cruise isolation, OTHER->ACTIVITY_SPACE promotion + audit, SERVICE reject, concurrency")
+    @DisplayName("R04-T15/T18/T20/T21/T28: Cross-cruise isolation, explicit classification, no promotion, SERVICE reject, concurrency")
     void testCrossCruiseAreaPromotionAndConcurrency() throws Exception {
         CruiseFixture fx1 = createDraftCruise();
         CruiseFixture fx2 = createDraftCruise();
+        jdbc.update("UPDATE \"ShipModelObject\" SET display_name='Crew Washrooms' WHERE ship_model_object_id IN (?,?)",
+                fx1.otherAreaId(), fx1.activityAreaId());
 
-        // T20: Controlled OTHER -> ACTIVITY_SPACE promotion writes SHIP_AREA_USAGE_PROMOTED audit with ASM actor
-        MvcResult created = mvc.perform(post("/cruise-plans/{id}/activities", fx1.cruiseId())
+        // ASM-02: OTHER is not eligible; scheduling must not reclassify a shared model.
+        mvc.perform(post("/cruise-plans/{id}/activities", fx1.cruiseId())
                         .param("areaId", fx1.otherAreaId().toString())
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + asmAToken)
                         .header("If-Match", cruiseRevision(fx1.cruiseId()))
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(activityPayload(fx1, "Deck Stargazing")))
-                .andExpect(status().isOk())
-                .andReturn();
+                        .contentType(MediaType.APPLICATION_JSON).content(activityPayload(fx1, "Bingo trên tàu")))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.code").value("ACTIVITY_AREA_INCOMPATIBLE"));
+        assertEquals("OTHER", jdbc.queryForObject("SELECT area_usage FROM \"ShipModelObject\" WHERE ship_model_object_id=?", String.class, fx1.otherAreaId()));
+        assertEquals(0, jdbc.queryForObject("SELECT count(*) FROM audit_log WHERE entity_id=? AND action='SHIP_AREA_USAGE_PROMOTED'", Integer.class, fx1.otherAreaId()));
+        MvcResult created = mvc.perform(post("/cruise-plans/{id}/activities", fx1.cruiseId())
+                        .param("areaId", fx1.activityAreaId().toString())
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + asmAToken)
+                        .header("If-Match", cruiseRevision(fx1.cruiseId()))
+                        .contentType(MediaType.APPLICATION_JSON).content(activityPayload(fx1, "Compatible activity")))
+                .andExpect(status().isOk()).andReturn();
         String activityId = mapper.readTree(created.getResponse().getContentAsString()).at("/data/id").asText();
-        assertEquals("ACTIVITY_SPACE", jdbc.queryForObject(
-                "SELECT area_usage FROM \"ShipModelObject\" WHERE ship_model_object_id=?", String.class, fx1.otherAreaId()));
-        Integer auditCount = jdbc.queryForObject("""
-                SELECT count(*) FROM audit_log
-                WHERE entity_id=? AND action='SHIP_AREA_USAGE_PROMOTED' AND actor_user_id=?
-                """, Integer.class, fx1.otherAreaId(), asmAUser.getUserId());
-        assertTrue(auditCount != null && auditCount >= 1, "Promotion must record SHIP_AREA_USAGE_PROMOTED audit with ASM actor");
+        var originalPlacement = jdbc.queryForMap("SELECT area_object_id,deck_id,start_time,end_time FROM \"OnboardActivity\" WHERE onboard_activity_id=?", UUID.fromString(activityId));
 
         // T21: SERVICE area must be rejected and remain SERVICE
         mvc.perform(post("/cruise-plans/{id}/activities", fx1.cruiseId())
@@ -566,5 +569,6 @@ class AsmProgramAuthorizationPostgresTest {
         } finally {
             pool.shutdownNow();
         }
+        assertEquals(originalPlacement, jdbc.queryForMap("SELECT area_object_id,deck_id,start_time,end_time FROM \"OnboardActivity\" WHERE onboard_activity_id=?", UUID.fromString(activityId)));
     }
 }

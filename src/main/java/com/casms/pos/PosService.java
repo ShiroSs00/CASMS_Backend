@@ -102,6 +102,7 @@ public class PosService {
                     "ACTIVITY_AREA_CONFLICT",
                     "Khu vực hoạt động không được gắn dịch vụ bán hàng.");
         }
+        requireServiceClassification(area);
         if (deckServices.findByDeckDeckIdAndServiceServiceId(area.deckId(), service).isEmpty()) {
             deckServiceAssignments.assign(area.deckId(), service, ship);
         }
@@ -115,6 +116,7 @@ public class PosService {
 
     private void validateAreaServiceAssignment(PosRepository.Area area, UUID service,
                                                Set<PosPermission> permissions) {
+        requireServiceClassification(area);
         services.findById(service)
                 .orElseThrow(() -> new ResourceNotFoundException("Service", service));
         if (deckServices.findByDeckDeckIdAndServiceServiceId(area.deckId(), service).isEmpty())
@@ -134,6 +136,7 @@ public class PosService {
                     "ACTIVITY_AREA_CONFLICT",
                     "Khu vực hoạt động không được gắn dịch vụ bán hàng.");
         }
+        requireServiceClassification(area);
         var configured = configuredAreaService(areaId, service);
         if (configured.isEmpty()) {
             validateAreaServiceAssignment(area, service, Set.of(PosPermission.SERVICE_READ));
@@ -689,7 +692,16 @@ public class PosService {
         if (!"READY".equals(a.modelStatus()))
             throw invalid(
                     "POS_AREA_NOT_PUBLISHED", "POS requires a physical area in a READY model");
+        if (!Set.of("SERVICE", "ACTIVITY_SPACE").contains(a.areaUsage()))
+            throw invalid("POS_AREA_CLASSIFICATION_REQUIRED",
+                    "Khu vực chưa được phân loại để vận hành. Hoàn tất phân loại trên mô hình nháp và kiểm tra Sẵn sàng trước khi gắn dịch vụ hoặc POS.");
         return a;
+    }
+
+    private static void requireServiceClassification(PosRepository.Area area) {
+        if (!"SERVICE".equals(area.areaUsage()))
+            throw invalid("POS_AREA_CLASSIFICATION_REQUIRED",
+                    "Chỉ gắn dịch vụ vào khu vực đã được phân loại phục vụ dịch vụ trên mô hình Sẵn sàng.");
     }
 
     private static PosDtos.Terminal scopedTerminal(PosDtos.Terminal d, UUID area) {
