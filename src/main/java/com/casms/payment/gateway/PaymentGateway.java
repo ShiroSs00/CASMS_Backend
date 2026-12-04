@@ -12,6 +12,22 @@ public interface PaymentGateway {
 
     String getProviderName();
 
+    /**
+     * Returns true only when a real or explicitly authorized test gateway is ready to process
+     * operations. Fail-closed implementations return false.
+     */
+    default boolean isAvailable() {
+        return true;
+    }
+
+    /**
+     * Returns true for dev/test simulation gateways that must never represent production
+     * financial settlement.
+     */
+    default boolean isSimulated() {
+        return false;
+    }
+
     GatewayResult authorize(GatewayPaymentRequest request);
 
     GatewayResult capture(

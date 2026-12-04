@@ -11,11 +11,13 @@ import com.casms.payment.dto.request.PaymentCreateRequest;
 import com.casms.payment.dto.response.PaymentResponse;
 import com.casms.payment.entity.Installment;
 import com.casms.payment.entity.Payment;
+import com.casms.payment.entity.Refund;
 import com.casms.payment.enums.PaymentMethod;
 import com.casms.payment.enums.PaymentOperationType;
 import com.casms.payment.enums.PaymentStatus;
 import com.casms.payment.repository.InstallmentRepository;
 import com.casms.payment.repository.PaymentRepository;
+import com.casms.payment.repository.RefundRepository;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -60,6 +62,21 @@ public class PaymentService {
 
     @Autowired(required = false)
     private PlatformTransactionManager transactionManager;
+
+    @Autowired(required = false)
+    private RefundRepository refundRepository;
+
+    void setRefundRepository(RefundRepository refundRepository) {
+        this.refundRepository = refundRepository;
+    }
+
+    private List<Refund> loadBookingRefunds(UUID bookingId) {
+        if (refundRepository == null || bookingId == null) {
+            return List.of();
+        }
+        List<Refund> found = refundRepository.findForBooking(bookingId);
+        return found != null ? found : List.of();
+    }
 
     private boolean isSandboxCurrentlyAllowed() {
         if (!sandboxEnabled) {
@@ -271,12 +288,13 @@ public class PaymentService {
                     "Nhập số tiền thu theo số đồng nguyên.");
         }
 
-        // 3. Authoritative collectible outstanding validation via BookingPaymentBalanceHelper (C03)
+        // 3. Authoritative collectible outstanding validation via BookingPaymentBalanceHelper (C03 / OQ-02)
         List<Payment> existingPayments = paymentRepository.findForBooking(booking.getBookingId());
-        BigDecimal collectibleOutstanding =
+        List<Refund> existingRefunds = loadBookingRefunds(booking.getBookingId());
+        BookingPaymentBalanceHelper.FinancialSummary balanceSummary =
                 BookingPaymentBalanceHelper.summarize(
-                                booking, existingPayments, List.of(), Instant.now())
-                        .collectibleOutstanding();
+                        booking, existingPayments, existingRefunds, Instant.now());
+        BigDecimal collectibleOutstanding = balanceSummary.collectibleOutstanding();
 
         if (request.getRequestedAmount().compareTo(collectibleOutstanding) > 0) {
             throw new BusinessException(
@@ -288,9 +306,16 @@ public class PaymentService {
                             + collectibleOutstanding);
         }
 
-        // 4. Create payment record and associate installment
+        // 4. Create payment record and associate installment (BP-023: waterfall-aware remaining)
         Payment payment = new Payment();
         payment.setBooking(booking);
+
+        List<Installment> allInstallments =
+                installmentRepository.findByBookingBookingIdOrderBySequenceNoAsc(
+                        booking.getBookingId());
+        java.util.Map<UUID, BigDecimal> waterfallPaid =
+                BookingPaymentBalanceHelper.allocateWaterfall(
+                        balanceSummary.verifiedNetPaid(), allInstallments);
 
         Installment targetInstallment = null;
         if (request.getInstallmentId() != null) {
@@ -308,26 +333,15 @@ public class PaymentService {
                         "INSTALLMENT_BOOKING_MISMATCH",
                         "The specified installment does not belong to the booking");
             }
-            final UUID targetInstId = targetInstallment.getInstallmentId();
-            BigDecimal confirmedForInst =
-                    paymentRepository.findForBooking(booking.getBookingId()).stream()
-                            .filter(
-                                    p ->
-                                            (p.getStatus() == PaymentStatus.Confirmed || p.getStatus() == PaymentStatus.Captured)
-                                                    && p.getOperationType()
-                                                            == PaymentOperationType.Collect
-                                                    && p.getInstallment() != null
-                                                    && p.getInstallment()
-                                                            .getInstallmentId()
-                                                            .equals(targetInstId)
-                                                    && p.getConfirmedAmount() != null)
-                            .map(Payment::getConfirmedAmount)
-                            .reduce(BigDecimal.ZERO, BigDecimal::add);
+            BigDecimal allocatedForInst =
+                    waterfallPaid.getOrDefault(
+                            targetInstallment.getInstallmentId(), BigDecimal.ZERO);
             BigDecimal remainingForInst =
-                    targetInstallment.getRequiredAmount().subtract(confirmedForInst);
-            if (remainingForInst.compareTo(BigDecimal.ZERO) < 0) {
-                remainingForInst = BigDecimal.ZERO;
-            }
+                    targetInstallment
+                            .getRequiredAmount()
+                            .subtract(allocatedForInst)
+                            .max(BigDecimal.ZERO)
+                            .min(collectibleOutstanding);
             if (request.getRequestedAmount().compareTo(remainingForInst) > 0) {
                 throw new BusinessException(
                         HttpStatus.BAD_REQUEST,
@@ -338,32 +352,19 @@ public class PaymentService {
                                 + remainingForInst);
             }
         } else {
-            List<Installment> insts =
-                    installmentRepository.findByBookingBookingIdOrderBySequenceNoAsc(
-                            booking.getBookingId());
-            for (Installment inst : insts) {
-                final UUID instId = inst.getInstallmentId();
-                BigDecimal confirmedForInst =
-                        paymentRepository.findForBooking(booking.getBookingId()).stream()
-                                .filter(
-                                        p ->
-                                                (p.getStatus() == PaymentStatus.Confirmed || p.getStatus() == PaymentStatus.Captured)
-                                                        && p.getOperationType()
-                                                                == PaymentOperationType.Collect
-                                                        && p.getInstallment() != null
-                                                        && p.getInstallment()
-                                                                .getInstallmentId()
-                                                                .equals(instId)
-                                                        && p.getConfirmedAmount() != null)
-                                .map(Payment::getConfirmedAmount)
-                                .reduce(BigDecimal.ZERO, BigDecimal::add);
-                if (confirmedForInst.compareTo(inst.getRequiredAmount()) < 0) {
+            for (Installment inst : allInstallments) {
+                if (inst.getStatus() == com.casms.payment.enums.InstallmentStatus.Cancelled) {
+                    continue;
+                }
+                BigDecimal allocatedForInst =
+                        waterfallPaid.getOrDefault(inst.getInstallmentId(), BigDecimal.ZERO);
+                if (allocatedForInst.compareTo(inst.getRequiredAmount()) < 0) {
                     targetInstallment = inst;
                     break;
                 }
             }
-            if (targetInstallment == null && !insts.isEmpty()) {
-                targetInstallment = insts.get(insts.size() - 1);
+            if (targetInstallment == null && !allInstallments.isEmpty()) {
+                targetInstallment = allInstallments.get(allInstallments.size() - 1);
             }
         }
         payment.setInstallment(targetInstallment);
@@ -550,7 +551,10 @@ public class PaymentService {
                             .toList();
             BigDecimal remainingBalance =
                     BookingPaymentBalanceHelper.summarize(
-                                    authoritativeBooking, otherPayments, List.of(), Instant.now())
+                                    authoritativeBooking,
+                                    otherPayments,
+                                    loadBookingRefunds(authoritativeBooking.getBookingId()),
+                                    Instant.now())
                             .collectibleOutstanding();
             if (confirmedAmount.compareTo(remainingBalance) > 0) {
                 throw new BusinessException(
@@ -633,6 +637,14 @@ public class PaymentService {
                     HttpStatus.CONFLICT,
                     "PAYMENT_ALREADY_CONFIRMED",
                     "Cannot mark an already confirmed payment as failed");
+        }
+        if (payment.getStatus() != PaymentStatus.Pending
+                && payment.getStatus() != PaymentStatus.Initiated
+                && payment.getStatus() != PaymentStatus.Authorized) {
+            throw new BusinessException(
+                    HttpStatus.CONFLICT,
+                    "PAYMENT_STATE_NOT_FAILABLE",
+                    "Cannot mark payment in status " + payment.getStatus() + " as failed");
         }
 
         payment.setStatus(PaymentStatus.Failed);

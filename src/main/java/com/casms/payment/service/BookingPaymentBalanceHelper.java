@@ -36,10 +36,33 @@ public final class BookingPaymentBalanceHelper {
             BigDecimal collectibleOutstanding,
             boolean fullyPaid) {}
 
+    public static boolean isSettledBookingPaymentStatus(PaymentStatus status) {
+        return status == PaymentStatus.Confirmed
+                || status == PaymentStatus.Captured
+                || status == PaymentStatus.PartiallyRefunded
+                || status == PaymentStatus.Refunded;
+    }
+
+    public static BigDecimal settledAmount(Payment p) {
+        if (p == null) {
+            return BigDecimal.ZERO;
+        }
+        if (p.getConfirmedAmount() != null && p.getConfirmedAmount().signum() > 0) {
+            return p.getConfirmedAmount();
+        }
+        if (p.getStatus() != PaymentStatus.Confirmed
+                && p.getCapturedAmount() != null
+                && p.getCapturedAmount().signum() > 0) {
+            return p.getCapturedAmount();
+        }
+        return BigDecimal.ZERO;
+    }
+
     /**
-     * Authoritative verified gross collections (Confirmed or Captured Collect payments belonging
-     * strictly to this booking, in the booking's currency, with valid confirmation timestamp and
-     * settlement evidence). Missing bookingId or booking currency NEVER widens scope.
+     * Authoritative verified gross collections (Confirmed, Captured, PartiallyRefunded, or
+     * Refunded Collect payments belonging strictly to this booking, excluding onboard accounts, in
+     * the booking's currency, with valid confirmation timestamp and settlement evidence).
+     * Preserves historical gross collected amount even after partial or full gateway refunds (BP-011).
      */
     public static BigDecimal verifiedGrossPaid(Booking booking, List<Payment> payments) {
         if (booking == null
@@ -55,23 +78,22 @@ public final class BookingPaymentBalanceHelper {
                 .filter(
                         p ->
                                 p != null
-                                        && (p.getStatus() == PaymentStatus.Confirmed
-                                                || p.getStatus() == PaymentStatus.Captured)
+                                        && isSettledBookingPaymentStatus(p.getStatus())
+                                        && p.getOnboardAccount() == null
                                         && p.getConfirmedAt() != null
-                                        && p.getConfirmedAmount() != null
-                                        && p.getConfirmedAmount().signum() > 0
+                                        && settledAmount(p).signum() > 0
                                         && p.getOperationType() == PaymentOperationType.Collect
                                         && belongsToBooking(p, bookingId)
                                         && hasSettlementEvidence(p)
                                         && matchesCurrency(p.getCurrency(), bookingCurrency))
-                .map(Payment::getConfirmedAmount)
+                .map(BookingPaymentBalanceHelper::settledAmount)
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
     }
 
     /**
-     * Raw Confirmed/Captured Collect collections for this booking regardless of missing historical
-     * receipt evidence. Used as a conservative floor for collection limits so malformed historical
-     * rows can never silently inflate collectible balance (C03-T22).
+     * Raw settled Collect collections for this booking regardless of missing historical receipt
+     * evidence. Used as a conservative floor for collection limits so malformed historical rows
+     * can never silently inflate collectible balance (C03-T22).
      */
     public static BigDecimal rawConfirmedGrossPaid(Booking booking, List<Payment> payments) {
         if (booking == null
@@ -87,14 +109,45 @@ public final class BookingPaymentBalanceHelper {
                 .filter(
                         p ->
                                 p != null
-                                        && (p.getStatus() == PaymentStatus.Confirmed
-                                                || p.getStatus() == PaymentStatus.Captured)
-                                        && p.getConfirmedAmount() != null
-                                        && p.getConfirmedAmount().signum() > 0
+                                        && isSettledBookingPaymentStatus(p.getStatus())
+                                        && p.getOnboardAccount() == null
+                                        && settledAmount(p).signum() > 0
                                         && p.getOperationType() == PaymentOperationType.Collect
                                         && belongsToBooking(p, bookingId)
                                         && matchesCurrency(p.getCurrency(), bookingCurrency))
-                .map(Payment::getConfirmedAmount)
+                .map(BookingPaymentBalanceHelper::settledAmount)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+    }
+
+    /**
+     * Authoritative completed gateway refunds recorded directly on settled booking payments
+     * (Payment.refundedAmount). Distinct from manual Refund entities so combining both never
+     * double-counts (BP-011).
+     */
+    public static BigDecimal completedGatewayRefunds(Booking booking, List<Payment> payments) {
+        if (booking == null
+                || booking.getBookingId() == null
+                || booking.getCurrency() == null
+                || booking.getCurrency().isBlank()) {
+            return BigDecimal.ZERO;
+        }
+        UUID bookingId = booking.getBookingId();
+        String bookingCurrency = booking.getCurrency().trim();
+        return (payments == null ? List.<Payment>of() : payments)
+                .stream()
+                .filter(
+                        p ->
+                                p != null
+                                        && isSettledBookingPaymentStatus(p.getStatus())
+                                        && p.getOnboardAccount() == null
+                                        && p.getConfirmedAt() != null
+                                        && p.getOperationType() == PaymentOperationType.Collect
+                                        && p.getRefundedAmount() != null
+                                        && p.getRefundedAmount().signum() > 0
+                                        && belongsToBooking(p, bookingId)
+                                        && hasSettlementEvidence(p)
+                                        && matchesCurrency(p.getCurrency(), bookingCurrency))
+                .map(p -> p.getRefundedAmount().min(settledAmount(p)).max(BigDecimal.ZERO))
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
     }
 
@@ -132,7 +185,9 @@ public final class BookingPaymentBalanceHelper {
     public static BigDecimal verifiedNetPaid(
             Booking booking, List<Payment> payments, List<Refund> refunds) {
         BigDecimal gross = verifiedGrossPaid(booking, payments);
-        BigDecimal completedRefunds = completedEvidencedRefunds(booking, refunds);
+        BigDecimal completedRefunds =
+                completedEvidencedRefunds(booking, refunds)
+                        .add(completedGatewayRefunds(booking, payments));
         return gross.subtract(completedRefunds).max(BigDecimal.ZERO);
     }
 
@@ -143,7 +198,9 @@ public final class BookingPaymentBalanceHelper {
                         ? booking.getAgreedFareAmount().max(BigDecimal.ZERO)
                         : BigDecimal.ZERO;
         BigDecimal gross = verifiedGrossPaid(booking, payments);
-        BigDecimal refunded = completedEvidencedRefunds(booking, refunds);
+        BigDecimal refunded =
+                completedEvidencedRefunds(booking, refunds)
+                        .add(completedGatewayRefunds(booking, payments));
         BigDecimal netPaid = gross.subtract(refunded).max(BigDecimal.ZERO);
 
         if (booking == null || booking.getBookingStatus() == BookingStatus.Cancelled) {
@@ -152,11 +209,15 @@ public final class BookingPaymentBalanceHelper {
         }
 
         BigDecimal outstanding = agreedFare.subtract(netPaid).max(BigDecimal.ZERO);
+        // OQ-02 Option A (approved with safety conditions): active eligible bookings may re-collect
+        // amounts after verified completed refunds while rawConfirmedGrossPaid continues to protect
+        // against unverified historical rows inflating collection capacity (C03-T22).
         BigDecimal grossFloor = gross.max(rawConfirmedGrossPaid(booking, payments));
+        BigDecimal netFloor = grossFloor.subtract(refunded).max(BigDecimal.ZERO);
         BigDecimal collectible =
                 isHoldExpired(booking, now)
                         ? BigDecimal.ZERO
-                        : agreedFare.subtract(grossFloor).max(BigDecimal.ZERO);
+                        : agreedFare.subtract(netFloor).max(BigDecimal.ZERO);
         boolean fullyPaid = outstanding.signum() == 0;
         return new FinancialSummary(
                 agreedFare, gross, refunded, netPaid, outstanding, collectible, fullyPaid);

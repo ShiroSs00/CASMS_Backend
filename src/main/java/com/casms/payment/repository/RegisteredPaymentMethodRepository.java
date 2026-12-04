@@ -15,6 +15,8 @@ public interface RegisteredPaymentMethodRepository extends JpaRepository<Registe
 
     List<RegisteredPaymentMethod> findByPassenger_PassengerIdOrderByCreatedAtDesc(UUID passengerId);
 
+    List<RegisteredPaymentMethod> findByPassenger_User_UserIdOrderByCreatedAtDesc(UUID userId);
+
     Optional<RegisteredPaymentMethod> findByPaymentToken(String paymentToken);
 
     Optional<RegisteredPaymentMethod> findFirstByPassenger_PassengerIdAndStatusAndIsDefaultTrue(

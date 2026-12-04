@@ -52,8 +52,16 @@ public class InvoiceService {
     public InvoiceResponse generateBookingInvoice(UUID bookingId) {
         Booking booking =
                 bookingRepository
-                        .findById(bookingId)
+                        .findByIdForUpdate(bookingId)
+                        .or(() -> bookingRepository.findById(bookingId))
                         .orElseThrow(() -> new ResourceNotFoundException("Booking", bookingId));
+
+        if (booking.getBookingStatus() != com.casms.booking.enums.BookingStatus.Confirmed) {
+            throw new BusinessException(
+                    HttpStatus.CONFLICT,
+                    "BOOKING_NOT_CONFIRMED",
+                    "Chỉ có thể phát hành hóa đơn đặt chỗ cho đơn đã xác nhận (Confirmed).");
+        }
 
         Optional<Invoice> existing =
                 invoiceRepository.findFirstByBooking_BookingIdOrderByVersionNoDesc(bookingId);

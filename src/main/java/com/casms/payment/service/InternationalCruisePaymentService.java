@@ -494,7 +494,13 @@ public class InternationalCruisePaymentService {
 
         Optional<RegisteredPaymentMethod> existingToken = registeredPaymentMethodRepository.findByPaymentToken(token);
         if (existingToken.isPresent()) {
-            return toPaymentMethodResponse(existingToken.get());
+            RegisteredPaymentMethod existingMethod = existingToken.get();
+            assertPassengerAccess(existingMethod.getPassenger(), principal);
+            if (existingMethod.getPassenger() != null
+                    && !existingMethod.getPassenger().getPassengerId().equals(passenger.getPassengerId())) {
+                throw new AccessDeniedException("Payment token belongs to another passenger");
+            }
+            return toPaymentMethodResponse(existingMethod);
         }
 
         if (Boolean.TRUE.equals(request.setAsDefault())) {
@@ -531,6 +537,7 @@ public class InternationalCruisePaymentService {
     public List<RegisteredPaymentMethodResponse> getPaymentMethods(
             UUID passengerId,
             CasmsPrincipal principal) {
+        assertActivePrincipal(principal);
         if (passengerId != null) {
             Passenger passenger = passengerRepository.findById(passengerId)
                     .orElseThrow(() -> new ResourceNotFoundException("Passenger", passengerId));
@@ -540,7 +547,14 @@ public class InternationalCruisePaymentService {
                     .map(this::toPaymentMethodResponse)
                     .toList();
         }
-        return registeredPaymentMethodRepository.findAll().stream()
+        if (isFinanceOrAdminPaymentMethodViewer(principal)) {
+            return registeredPaymentMethodRepository.findAll().stream()
+                    .map(this::toPaymentMethodResponse)
+                    .toList();
+        }
+        return registeredPaymentMethodRepository
+                .findByPassenger_User_UserIdOrderByCreatedAtDesc(principal.getUserId())
+                .stream()
                 .map(this::toPaymentMethodResponse)
                 .toList();
     }
@@ -562,17 +576,39 @@ public class InternationalCruisePaymentService {
     public GatewayPaymentResponse authorizePayment(
             AuthorizePaymentRequest request,
             CasmsPrincipal principal) {
+        assertActivePrincipal(principal);
         String idempotencyKey = request.idempotencyKey().trim();
+        String baseCurr = request.currency().trim().toUpperCase(Locale.ROOT);
+        BigDecimal requestedAmount = request.amount().setScale(4, RoundingMode.HALF_UP);
+
         Optional<Payment> existing = paymentRepository.findByIdempotencyKey(idempotencyKey);
         if (existing.isPresent()) {
-            return toGatewayPaymentResponse(existing.get());
+            Payment existingPayment = existing.get();
+            assertPaymentReadAccess(existingPayment, principal);
+            assertGatewayIdempotencyReplayMatches(
+                    existingPayment,
+                    "AUTHORIZE",
+                    request.accountId(),
+                    request.bookingId(),
+                    request.registeredPaymentMethodId(),
+                    requestedAmount,
+                    baseCurr);
+            return toGatewayPaymentResponse(existingPayment);
         }
 
         PaymentTarget target = resolvePaymentTarget(request.accountId(), request.bookingId(), principal);
-        TokenResolution tokenRes = resolveToken(request.registeredPaymentMethodId(), request.paymentToken(), target.account());
-
-        String baseCurr = request.currency().trim().toUpperCase(Locale.ROOT);
-        BigDecimal requestedAmount = request.amount().setScale(4, RoundingMode.HALF_UP);
+        if (target.booking() != null) {
+            BookingPaymentGuard.assertBookingEligibleForCollection(
+                    target.booking(),
+                    baseCurr,
+                    requestedAmount,
+                    paymentRepository.findForBooking(target.booking().getBookingId()),
+                    refundRepository.findForBooking(target.booking().getBookingId()),
+                    Instant.now());
+        }
+        TokenResolution tokenRes = resolveToken(
+                request.registeredPaymentMethodId(), request.paymentToken(), target, principal);
+        assertGatewayAvailable();
 
         String settlementCurr = request.settlementCurrency() != null && !request.settlementCurrency().isBlank()
                 ? request.settlementCurrency().trim().toUpperCase(Locale.ROOT)
@@ -646,8 +682,8 @@ public class InternationalCruisePaymentService {
     public GatewayPaymentResponse capturePayment(
             CapturePaymentRequest request,
             CasmsPrincipal principal) {
-        Payment payment = paymentRepository.findByIdForUpdate(request.paymentId())
-                .orElseThrow(() -> new ResourceNotFoundException("Payment", request.paymentId()));
+        assertFinanceStaffAccess(principal, "Only authorized staff can capture authorized payments");
+        Payment payment = lockPaymentInCanonicalOrder(request.paymentId());
 
         if (payment.getStatus() == PaymentStatus.Captured || payment.getStatus() == PaymentStatus.Confirmed) {
             return toGatewayPaymentResponse(payment);
@@ -669,6 +705,17 @@ public class InternationalCruisePaymentService {
                     "CAPTURE_EXCEEDS_AUTHORIZED_AMOUNT",
                     "Capture amount " + captureAmt + " cannot exceed authorized amount " + maxAuthorized);
         }
+        if (payment.getBooking() != null) {
+            BookingPaymentGuard.assertBookingEligibleForCollection(
+                    payment.getBooking(),
+                    payment.getCurrency(),
+                    captureAmt,
+                    paymentRepository.findForBooking(payment.getBooking().getBookingId()),
+                    refundRepository.findForBooking(payment.getBooking().getBookingId()),
+                    Instant.now());
+        }
+
+        assertGatewayAvailable();
 
         GatewayResult gwResult = paymentGateway.capture(
                 payment.getProcessorReference(),
@@ -700,17 +747,40 @@ public class InternationalCruisePaymentService {
     public GatewayPaymentResponse chargePayment(
             DirectChargePaymentRequest request,
             CasmsPrincipal principal) {
+        assertActivePrincipal(principal);
         String idempotencyKey = request.idempotencyKey().trim();
+        String baseCurr = request.currency().trim().toUpperCase(Locale.ROOT);
+        BigDecimal requestedAmount = request.amount().setScale(4, RoundingMode.HALF_UP);
+
         Optional<Payment> existing = paymentRepository.findByIdempotencyKey(idempotencyKey);
         if (existing.isPresent()) {
-            return toGatewayPaymentResponse(existing.get());
+            Payment existingPayment = existing.get();
+            assertPaymentReadAccess(existingPayment, principal);
+            assertGatewayIdempotencyReplayMatches(
+                    existingPayment,
+                    "CHARGE",
+                    request.accountId(),
+                    request.bookingId(),
+                    request.registeredPaymentMethodId(),
+                    requestedAmount,
+                    baseCurr);
+            return toGatewayPaymentResponse(existingPayment);
         }
 
         PaymentTarget target = resolvePaymentTarget(request.accountId(), request.bookingId(), principal);
-        TokenResolution tokenRes = resolveToken(request.registeredPaymentMethodId(), request.paymentToken(), target.account());
+        if (target.booking() != null) {
+            BookingPaymentGuard.assertBookingEligibleForCollection(
+                    target.booking(),
+                    baseCurr,
+                    requestedAmount,
+                    paymentRepository.findForBooking(target.booking().getBookingId()),
+                    refundRepository.findForBooking(target.booking().getBookingId()),
+                    Instant.now());
+        }
+        TokenResolution tokenRes = resolveToken(
+                request.registeredPaymentMethodId(), request.paymentToken(), target, principal);
+        assertGatewayAvailable();
 
-        String baseCurr = request.currency().trim().toUpperCase(Locale.ROOT);
-        BigDecimal requestedAmount = request.amount().setScale(4, RoundingMode.HALF_UP);
         String settlementCurr = request.settlementCurrency() != null && !request.settlementCurrency().isBlank()
                 ? request.settlementCurrency().trim().toUpperCase(Locale.ROOT)
                 : baseCurr;
@@ -780,11 +850,13 @@ public class InternationalCruisePaymentService {
             UUID paymentId,
             GatewayRefundRequest request,
             CasmsPrincipal principal) {
-        if (principal == null || !principal.hasRole(Role.FINANCE_OFFICER)) {
+        if (principal == null
+                || !principal.isEnabled()
+                || !principal.isAccountNonLocked()
+                || !principal.hasRole(Role.FINANCE_OFFICER)) {
             throw new AccessDeniedException("Only Finance can refund gateway payments");
         }
-        Payment payment = paymentRepository.findByIdForUpdate(paymentId)
-                .orElseThrow(() -> new ResourceNotFoundException("Payment", paymentId));
+        Payment payment = lockPaymentInCanonicalOrder(paymentId);
 
         String requestKey = request.idempotencyKey().strip();
         BigDecimal refundAmt = request.refundAmount().setScale(4, RoundingMode.HALF_UP);
@@ -821,6 +893,8 @@ public class InternationalCruisePaymentService {
                     "REFUND_EXCEEDS_REMAINING_CAPTURED_BALANCE",
                     "Refund amount " + refundAmt + " exceeds remaining refundable amount " + remaining);
         }
+
+        assertGatewayAvailable();
 
         GatewayResult gwResult = paymentGateway.refund(
                 payment.getProcessorReference(),
@@ -861,29 +935,13 @@ public class InternationalCruisePaymentService {
         return toGatewayPaymentResponse(payment);
     }
 
-    @Transactional
+    @Transactional(readOnly = true)
     public GatewayPaymentResponse queryAndSyncPaymentStatus(UUID paymentId, CasmsPrincipal principal) {
-        Payment payment = paymentRepository.findByIdForUpdate(paymentId)
+        Payment payment = paymentRepository.findById(paymentId)
                 .orElseThrow(() -> new ResourceNotFoundException("Payment", paymentId));
         assertPaymentReadAccess(payment, principal);
-
-        if (payment.getProcessorReference() != null && payment.getStatus() == PaymentStatus.Pending) {
-            GatewayResult gwStatus = paymentGateway.getPaymentStatus(payment.getProcessorReference());
-            if (gwStatus.successful()) {
-                if ("AUTHORIZED".equals(gwStatus.gatewayStatus())) {
-                    payment.setStatus(PaymentStatus.Authorized);
-                    payment.setAuthorizedAmount(payment.getRequestedAmount());
-                    payment.setAuthorizedAt(Instant.now());
-                } else if ("CAPTURED".equals(gwStatus.gatewayStatus())) {
-                    payment.setStatus(PaymentStatus.Captured);
-                    payment.setCapturedAmount(payment.getRequestedAmount());
-                    payment.setConfirmedAmount(payment.getRequestedAmount());
-                    payment.setCapturedAt(Instant.now());
-                    payment.setConfirmedAt(Instant.now());
-                }
-                payment = paymentRepository.save(payment);
-            }
-        }
+        // REV-05: GET /status is strictly non-mutating; settlement transitions occur only via
+        // authenticated staff capture or verified provider webhooks under Booking -> Payment lock.
         return toGatewayPaymentResponse(payment);
     }
 
@@ -896,8 +954,8 @@ public class InternationalCruisePaymentService {
             assertAccountReadAccess(payment.getOnboardAccount(), principal);
             return;
         }
-        if (principal.hasPermission(Permission.PAYMENT_READ)
-                || principal.hasPermission(Permission.PAYMENT_PROCESS)) {
+        if (hasPermSafe(principal, Permission.PAYMENT_READ)
+                || hasPermSafe(principal, Permission.PAYMENT_PROCESS)) {
             return;
         }
         if (payment.getBooking() != null
@@ -914,14 +972,59 @@ public class InternationalCruisePaymentService {
             String provider,
             String signatureHeader,
             String rawPayloadJson,
+            com.fasterxml.jackson.databind.ObjectMapper objectMapper)
+            throws com.fasterxml.jackson.core.JsonProcessingException {
+        assertGatewayAvailable();
+        if (rawPayloadJson == null
+                || rawPayloadJson.isBlank()
+                || !paymentGateway.verifyWebhookSignature(rawPayloadJson, signatureHeader)) {
+            throw new BusinessException(
+                    HttpStatus.UNAUTHORIZED,
+                    "WEBHOOK_SIGNATURE_INVALID",
+                    "Invalid HMAC-SHA256 webhook signature");
+        }
+        WebhookNotificationPayload payload;
+        try {
+            payload = objectMapper.readValue(rawPayloadJson, WebhookNotificationPayload.class);
+        } catch (com.fasterxml.jackson.core.JsonProcessingException ex) {
+            throw new BusinessException(
+                    HttpStatus.BAD_REQUEST,
+                    "INVALID_WEBHOOK_PAYLOAD",
+                    "Malformed webhook notification payload");
+        }
+        if (payload == null
+                || payload.externalEventId() == null
+                || payload.externalEventId().isBlank()
+                || payload.eventType() == null
+                || payload.eventType().isBlank()) {
+            throw new BusinessException(
+                    HttpStatus.BAD_REQUEST,
+                    "INVALID_WEBHOOK_PAYLOAD",
+                    "Webhook payload requires non-blank externalEventId and eventType");
+        }
+        return processVerifiedGatewayWebhook(provider, rawPayloadJson, payload);
+    }
+
+    @Transactional
+    public Map<String, Object> processGatewayWebhook(
+            String provider,
+            String signatureHeader,
+            String rawPayloadJson,
             WebhookNotificationPayload payload) {
+        assertGatewayAvailable();
         if (!paymentGateway.verifyWebhookSignature(rawPayloadJson, signatureHeader)) {
             throw new BusinessException(
                     HttpStatus.UNAUTHORIZED,
                     "WEBHOOK_SIGNATURE_INVALID",
                     "Invalid HMAC-SHA256 webhook signature");
         }
+        return processVerifiedGatewayWebhook(provider, rawPayloadJson, payload);
+    }
 
+    private Map<String, Object> processVerifiedGatewayWebhook(
+            String provider,
+            String rawPayloadJson,
+            WebhookNotificationPayload payload) {
         Optional<PaymentWebhookEvent> existingEvent =
                 paymentWebhookEventRepository.findByExternalEventId(payload.externalEventId().trim());
         if (existingEvent.isPresent()) {
@@ -931,13 +1034,7 @@ public class InternationalCruisePaymentService {
                     "externalEventId", payload.externalEventId());
         }
 
-        Payment payment = null;
-        if (payload.paymentId() != null) {
-            payment = paymentRepository.findByIdForUpdate(payload.paymentId()).orElse(null);
-        }
-        if (payment == null && payload.processorReference() != null) {
-            payment = paymentRepository.findByProcessorReference(payload.processorReference()).orElse(null);
-        }
+        Payment payment = resolveAndLockWebhookPaymentInCanonicalOrder(payload);
 
         PaymentWebhookEvent event = new PaymentWebhookEvent();
         event.setProvider(provider != null ? provider.toUpperCase(Locale.ROOT) : paymentGateway.getProviderName());
@@ -949,32 +1046,100 @@ public class InternationalCruisePaymentService {
         event.setReceivedAt(Instant.now());
 
         if (payment != null) {
-            switch (payload.eventType().trim().toUpperCase(Locale.ROOT)) {
-                case "PAYMENT_AUTHORIZED" -> {
-                    payment.setStatus(PaymentStatus.Authorized);
-                    payment.setAuthorizedAmount(payload.amount() != null ? payload.amount() : payment.getRequestedAmount());
-                    payment.setAuthorizedAt(Instant.now());
+            String eventType = payload.eventType().trim().toUpperCase(Locale.ROOT);
+            boolean terminalState =
+                    payment.getStatus() == PaymentStatus.Refunded
+                            || payment.getStatus() == PaymentStatus.Cancelled;
+            boolean alreadySettled =
+                    payment.getStatus() == PaymentStatus.Confirmed
+                            || payment.getStatus() == PaymentStatus.Captured
+                            || payment.getStatus() == PaymentStatus.PartiallyRefunded;
+
+            if (terminalState) {
+                event.setProcessingStatus("IGNORED");
+                event.setErrorMessage("Terminal payment state cannot be reversed by webhook");
+            } else {
+                switch (eventType) {
+                    case "PAYMENT_AUTHORIZED" -> {
+                        if (alreadySettled) {
+                            event.setProcessingStatus("IGNORED");
+                            event.setErrorMessage("Cannot downgrade settled payment to Authorized");
+                        } else {
+                            payment.setStatus(PaymentStatus.Authorized);
+                            payment.setAuthorizedAmount(payload.amount() != null ? payload.amount() : payment.getRequestedAmount());
+                            payment.setAuthorizedAt(Instant.now());
+                            paymentRepository.save(payment);
+                            event.setProcessingStatus("PROCESSED");
+                        }
+                    }
+                    case "PAYMENT_CAPTURED", "PAYMENT_SUCCEEDED" -> {
+                        if (payment.getBooking() != null
+                                && (payment.getBooking().getBookingStatus() == com.casms.booking.enums.BookingStatus.Cancelled
+                                        || BookingPaymentBalanceHelper.isHoldExpired(payment.getBooking(), Instant.now()))) {
+                            // REV-03 / OQ-01: Never resurrect cancelled/expired booking, but conserve
+                            // verified settlement evidence for Finance reconciliation/refund.
+                            if ((payment.getProcessorReference() == null || payment.getProcessorReference().isBlank())
+                                    && payload.processorReference() != null
+                                    && !payload.processorReference().isBlank()) {
+                                payment.setProcessorReference(payload.processorReference().trim());
+                                paymentRepository.save(payment);
+                            }
+                            event.setProcessingStatus("RECONCILIATION_REQUIRED");
+                            event.setErrorMessage(
+                                    "Late verified settlement for cancelled/hold-expired booking; requires Finance reconciliation/refund"
+                                            + (payload.processorReference() != null ? " (ref=" + payload.processorReference() + ")" : ""));
+                        } else if (alreadySettled) {
+                            event.setProcessingStatus("DUPLICATE_IGNORED");
+                        } else {
+                            payment.setStatus(PaymentStatus.Captured);
+                            BigDecimal amt = payload.amount() != null ? payload.amount() : payment.getRequestedAmount();
+                            payment.setCapturedAmount(amt);
+                            payment.setConfirmedAmount(amt);
+                            payment.setCapturedAt(Instant.now());
+                            payment.setConfirmedAt(Instant.now());
+                            paymentRepository.save(payment);
+                            event.setProcessingStatus("PROCESSED");
+                        }
+                    }
+                    case "PAYMENT_FAILED" -> {
+                        if (alreadySettled) {
+                            event.setProcessingStatus("IGNORED");
+                            event.setErrorMessage("Cannot mark settled payment as Failed via webhook");
+                        } else {
+                            payment.setStatus(PaymentStatus.Failed);
+                            payment.setFailureReason(payload.failureReason() != null ? payload.failureReason() : "Failed via webhook");
+                            paymentRepository.save(payment);
+                            event.setProcessingStatus("PROCESSED");
+                        }
+                    }
+                    case "PAYMENT_REFUNDED" -> {
+                        BigDecimal eligibleAmt = RefundBalance.eligible(payment);
+                        BigDecimal alreadyRef = RefundBalance.gatewayRefunded(payment);
+                        BigDecimal refundDelta = payload.amount() != null && payload.amount().signum() > 0
+                                ? payload.amount()
+                                : eligibleAmt.subtract(alreadyRef).max(BigDecimal.ZERO);
+                        BigDecimal newTotal = alreadyRef.add(refundDelta);
+                        if (eligibleAmt.signum() > 0 && newTotal.compareTo(eligibleAmt) > 0) {
+                            newTotal = eligibleAmt;
+                        }
+                        payment.setRefundedAmount(newTotal);
+                        if (eligibleAmt.signum() > 0 && newTotal.compareTo(eligibleAmt) >= 0) {
+                            payment.setStatus(PaymentStatus.Refunded);
+                        } else {
+                            payment.setStatus(PaymentStatus.PartiallyRefunded);
+                        }
+                        paymentRepository.save(payment);
+                        if (payment.getBooking() != null) {
+                            paymentService.allocateInstallmentsAndSync(payment.getBooking());
+                        }
+                        event.setProcessingStatus("PROCESSED");
+                    }
+                    default -> {
+                        log.info("Unhandled webhook eventType={}", payload.eventType());
+                        event.setProcessingStatus("IGNORED");
+                    }
                 }
-                case "PAYMENT_CAPTURED", "PAYMENT_SUCCEEDED" -> {
-                    payment.setStatus(PaymentStatus.Captured);
-                    BigDecimal amt = payload.amount() != null ? payload.amount() : payment.getRequestedAmount();
-                    payment.setCapturedAmount(amt);
-                    payment.setConfirmedAmount(amt);
-                    payment.setCapturedAt(Instant.now());
-                    payment.setConfirmedAt(Instant.now());
-                }
-                case "PAYMENT_FAILED" -> {
-                    payment.setStatus(PaymentStatus.Failed);
-                    payment.setFailureReason(payload.failureReason() != null ? payload.failureReason() : "Failed via webhook");
-                }
-                case "PAYMENT_REFUNDED" -> {
-                    payment.setStatus(PaymentStatus.Refunded);
-                    payment.setRefundedAmount(payload.amount() != null ? payload.amount() : payment.getRequestedAmount());
-                }
-                default -> log.info("Unhandled webhook eventType={}", payload.eventType());
             }
-            paymentRepository.save(payment);
-            event.setProcessingStatus("PROCESSED");
         } else {
             event.setProcessingStatus("IGNORED");
             event.setErrorMessage("Target payment not found");
@@ -1455,6 +1620,12 @@ public class InternationalCruisePaymentService {
     private record PaymentTarget(OnboardAccount account, Booking booking) {}
 
     private PaymentTarget resolvePaymentTarget(UUID accountId, UUID bookingId, CasmsPrincipal principal) {
+        if (accountId != null && bookingId != null) {
+            throw new BusinessException(
+                    HttpStatus.BAD_REQUEST,
+                    "PAYMENT_TARGET_AMBIGUOUS",
+                    "Specify either accountId or bookingId, not both");
+        }
         OnboardAccount account = null;
         Booking booking = null;
         if (accountId != null) {
@@ -1463,8 +1634,10 @@ public class InternationalCruisePaymentService {
             assertAccountReadAccess(account, principal);
         }
         if (bookingId != null) {
-            booking = bookingRepository.findById(bookingId)
+            booking = bookingRepository.findByIdForUpdate(bookingId)
+                    .or(() -> bookingRepository.findById(bookingId))
                     .orElseThrow(() -> new ResourceNotFoundException("Booking", bookingId));
+            BookingPaymentGuard.assertBookingPaymentActorAccess(booking, principal);
         }
         if (account == null && booking == null) {
             throw new BusinessException(
@@ -1477,10 +1650,32 @@ public class InternationalCruisePaymentService {
 
     private record TokenResolution(RegisteredPaymentMethod method, String token, String provider) {}
 
-    private TokenResolution resolveToken(UUID registeredPaymentMethodId, String rawToken, OnboardAccount account) {
+    private TokenResolution resolveToken(
+            UUID registeredPaymentMethodId,
+            String rawToken,
+            PaymentTarget target,
+            CasmsPrincipal principal) {
+        OnboardAccount account = target != null ? target.account() : null;
         if (registeredPaymentMethodId != null) {
             RegisteredPaymentMethod pm = registeredPaymentMethodRepository.findById(registeredPaymentMethodId)
                     .orElseThrow(() -> new ResourceNotFoundException("RegisteredPaymentMethod", registeredPaymentMethodId));
+            assertPassengerAccess(pm.getPassenger(), principal);
+            if (account != null
+                    && account.getPrimaryPassenger() != null
+                    && pm.getPassenger() != null
+                    && !isStaffOrFinance(principal)
+                    && !account.getPrimaryPassenger().getPassengerId().equals(pm.getPassenger().getPassengerId())) {
+                throw new AccessDeniedException("Payment method does not belong to this onboard account");
+            }
+            if (target != null
+                    && target.booking() != null
+                    && target.booking().getBookedByUser() != null
+                    && pm.getPassenger() != null
+                    && pm.getPassenger().getUser() != null
+                    && !isStaffOrFinance(principal)
+                    && !target.booking().getBookedByUser().getUserId().equals(pm.getPassenger().getUser().getUserId())) {
+                throw new AccessDeniedException("Payment method does not belong to the booking owner");
+            }
             if (!"ACTIVE".equalsIgnoreCase(pm.getStatus())) {
                 throw new BusinessException(
                         HttpStatus.CONFLICT,
@@ -1511,6 +1706,113 @@ public class InternationalCruisePaymentService {
                 HttpStatus.BAD_REQUEST,
                 "PAYMENT_METHOD_REQUIRED",
                 "A registered payment method or payment token is required");
+    }
+
+    private void assertGatewayAvailable() {
+        if (paymentGateway == null || !paymentGateway.isAvailable()) {
+            throw new BusinessException(
+                    HttpStatus.SERVICE_UNAVAILABLE,
+                    "INTERNATIONAL_GATEWAY_UNAVAILABLE",
+                    "Cổng thanh toán quốc tế chưa được kích hoạt trong môi trường này.");
+        }
+    }
+
+    private void assertActivePrincipal(CasmsPrincipal principal) {
+        if (principal == null || !principal.isEnabled() || !principal.isAccountNonLocked()) {
+            throw new AccessDeniedException("An active account is required");
+        }
+    }
+
+    private boolean isFinanceOrAdminPaymentMethodViewer(CasmsPrincipal principal) {
+        if (principal == null || principal.hasRole(Role.PASSENGER)) {
+            return false;
+        }
+        return principal.hasAnyRole(Role.ADMIN, Role.FINANCE_OFFICER)
+                && (hasPermSafe(principal, Permission.PAYMENT_READ)
+                        || hasPermSafe(principal, Permission.PAYMENT_REPORT)
+                        || principal.hasRole(Role.ADMIN));
+    }
+
+    private Payment lockPaymentInCanonicalOrder(UUID paymentId) {
+        Payment peek = paymentRepository.findById(paymentId)
+                .orElseThrow(() -> new ResourceNotFoundException("Payment", paymentId));
+        if (peek.getBooking() != null && peek.getBooking().getBookingId() != null) {
+            bookingRepository.findByIdForUpdate(peek.getBooking().getBookingId());
+        }
+        return paymentRepository.findByIdForUpdate(paymentId)
+                .orElseThrow(() -> new ResourceNotFoundException("Payment", paymentId));
+    }
+
+    private Payment resolveAndLockWebhookPaymentInCanonicalOrder(WebhookNotificationPayload payload) {
+        Payment peek = null;
+        if (payload.paymentId() != null) {
+            peek = paymentRepository.findById(payload.paymentId()).orElse(null);
+        }
+        if (peek == null && payload.processorReference() != null) {
+            peek = paymentRepository.findByProcessorReference(payload.processorReference()).orElse(null);
+        }
+        if (peek == null) {
+            return null;
+        }
+        if (peek.getBooking() != null && peek.getBooking().getBookingId() != null) {
+            bookingRepository.findByIdForUpdate(peek.getBooking().getBookingId());
+        }
+        return paymentRepository.findByIdForUpdate(peek.getPaymentId()).orElse(peek);
+    }
+
+    private void assertGatewayIdempotencyReplayMatches(
+            Payment existing,
+            String expectedOperation,
+            UUID accountId,
+            UUID bookingId,
+            UUID registeredPaymentMethodId,
+            BigDecimal requestedAmount,
+            String baseCurrency) {
+        UUID existingAccountId = existing.getOnboardAccount() != null
+                ? existing.getOnboardAccount().getOnboardAccountId() : null;
+        UUID existingBookingId = existing.getBooking() != null
+                ? existing.getBooking().getBookingId() : null;
+        UUID existingMethodId = existing.getRegisteredPaymentMethod() != null
+                ? existing.getRegisteredPaymentMethod().getPaymentMethodId() : null;
+
+        boolean accountMatches = Objects.equals(existingAccountId, accountId);
+        boolean bookingMatches = Objects.equals(existingBookingId, bookingId);
+        boolean methodIdMatches = Objects.equals(existingMethodId, registeredPaymentMethodId);
+        boolean amountMatches = existing.getRequestedAmount() != null
+                && requestedAmount != null
+                && existing.getRequestedAmount().compareTo(requestedAmount) == 0;
+        boolean currencyMatches = BookingPaymentBalanceHelper.matchesCurrency(existing.getCurrency(), baseCurrency);
+        boolean methodMatches = existing.getPaymentMethod() == PaymentMethod.TokenizedCard
+                && existing.getOperationType() == PaymentOperationType.Collect;
+
+        boolean operationIntentMatches = true;
+        if (expectedOperation != null) {
+            List<PaymentAttempt> attempts =
+                    paymentAttemptRepository.findByPayment_PaymentIdOrderByAttemptNoAsc(existing.getPaymentId());
+            if (attempts != null && !attempts.isEmpty()) {
+                String firstOp = attempts.get(0).getOperation();
+                operationIntentMatches = firstOp != null && expectedOperation.equalsIgnoreCase(firstOp.trim());
+            } else if ("CHARGE".equalsIgnoreCase(expectedOperation)
+                    && existing.getStatus() == PaymentStatus.Authorized) {
+                operationIntentMatches = false;
+            } else if ("AUTHORIZE".equalsIgnoreCase(expectedOperation)
+                    && existing.getStatus() == PaymentStatus.Captured) {
+                operationIntentMatches = false;
+            }
+        }
+
+        if (!accountMatches
+                || !bookingMatches
+                || !methodIdMatches
+                || !amountMatches
+                || !currencyMatches
+                || !methodMatches
+                || !operationIntentMatches) {
+            throw new BusinessException(
+                    HttpStatus.CONFLICT,
+                    "IDEMPOTENCY_KEY_CONFLICT",
+                    "Idempotency key already used with a different payment target, intent, amount, currency, or method");
+        }
     }
 
     private void recordPaymentAttempt(
@@ -1591,9 +1893,11 @@ public class InternationalCruisePaymentService {
     }
 
     private void assertPassengerAccess(Passenger passenger, CasmsPrincipal principal) {
-        if (principal == null) return;
-        if (isStaffOrFinance(principal)) return;
-        if (passenger.getUser() != null && principal.getUserId().equals(passenger.getUser().getUserId())) {
+        assertActivePrincipal(principal);
+        if (isFinanceOrAdminPaymentMethodViewer(principal)) return;
+        if (passenger != null
+                && passenger.getUser() != null
+                && principal.getUserId().equals(passenger.getUser().getUserId())) {
             return;
         }
         throw new AccessDeniedException("Passengers may only access their own payment methods");
@@ -1694,7 +1998,7 @@ public class InternationalCruisePaymentService {
                 pm.getPaymentMethodId(),
                 pm.getPassenger() != null ? pm.getPassenger().getPassengerId() : null,
                 pm.getProvider(),
-                pm.getPaymentToken(),
+                null,
                 pm.getCardBrand(),
                 pm.getCardLast4() != null ? pm.getCardLast4().trim() : null,
                 pm.getCardHolderName(),

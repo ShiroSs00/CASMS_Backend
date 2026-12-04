@@ -145,11 +145,11 @@ public class RefundService {
             return toRefundResponse(refund, lines);
         }
 
-        if (payment.getStatus() != PaymentStatus.Confirmed) {
+        if (!RefundBalance.isRefundableStatus(payment.getStatus())) {
             throw new BusinessException(
                     HttpStatus.BAD_REQUEST,
                     "PAYMENT_NOT_CONFIRMED",
-                    "Can only refund confirmed payments");
+                    "Can only refund confirmed or captured payments");
         }
         if (payment.getOperationType() != null
                 && payment.getOperationType() != PaymentOperationType.Collect) {
@@ -158,7 +158,7 @@ public class RefundService {
                     "PAYMENT_OPERATION_NOT_REFUNDABLE",
                     "Chỉ có thể hoàn tiền cho giao dịch thu tiền hợp lệ.");
         }
-        if (payment.getConfirmedAmount() == null || payment.getConfirmedAmount().signum() <= 0) {
+        if (RefundBalance.eligible(payment).signum() <= 0) {
             throw new BusinessException(
                     HttpStatus.BAD_REQUEST,
                     "PAYMENT_SETTLEMENT_EVIDENCE_REQUIRED",

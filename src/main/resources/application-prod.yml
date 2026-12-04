@@ -30,6 +30,9 @@ casms:
     allowed-origins: ${CASMS_CORS_ALLOWED_ORIGINS:}
   payment:
     guest-card-simulation-enabled: false
+    gateway:
+      mock:
+        enabled: false
 
 logging:
   level:

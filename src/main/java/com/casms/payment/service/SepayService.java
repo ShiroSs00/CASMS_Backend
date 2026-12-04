@@ -823,7 +823,8 @@ public class SepayService {
         if (request.getBookingId() != null) {
             linkedBooking =
                     bookingRepository
-                            .findById(request.getBookingId())
+                            .findByIdForUpdate(request.getBookingId())
+                            .or(() -> bookingRepository.findById(request.getBookingId()))
                             .orElseThrow(
                                     () ->
                                             new ResourceNotFoundException(
@@ -947,7 +948,14 @@ public class SepayService {
 
         // Tự động tìm booking nếu transferContent chứa mã tham chiếu của một đơn đặt tour có thật
         if (booking == null && transferContent != null) {
-            booking = findMatchingBooking(transferContent);
+            Booking matched = findMatchingBooking(transferContent);
+            if (matched != null) {
+                booking =
+                        bookingRepository
+                                .findByIdForUpdate(matched.getBookingId())
+                                .orElse(matched);
+                assertAccess(booking, userId, canReadAll);
+            }
         }
 
         String defaultIdempotencyKey = "QUICK-" + transferContent.replaceAll("[^A-Za-z0-9]", "");
@@ -961,31 +969,62 @@ public class SepayService {
                 booking != null && "VND".equalsIgnoreCase(booking.getCurrency())
                         ? amountVnd
                         : amountUsd;
+        String bookingCurrency =
+                booking != null && booking.getCurrency() != null
+                        ? booking.getCurrency()
+                        : "USD";
 
-        // Kiểm tra nếu đã có Payment tương ứng đang Pending
+        // Kiểm tra nếu đã có Payment tương ứng: xác thực quyền & phạm vi trước khi replay, tuyệt đối không ghi đè
         Optional<Payment> existingPaymentOpt =
                 paymentRepository.findByIdempotencyKey(idempotencyKey);
         Payment payment;
         if (existingPaymentOpt.isPresent()) {
             payment = existingPaymentOpt.get();
+            assertExistingCheckoutPaymentReplayMatches(
+                    payment,
+                    userId,
+                    canReadAll,
+                    booking,
+                    null,
+                    "SEPAY_VIETQR",
+                    bookingCurrency,
+                    paymentCurrency,
+                    requestedBaseAmount);
             if (payment.getStatus() == PaymentStatus.Confirmed) {
                 throw new BusinessException(
                         HttpStatus.BAD_REQUEST,
                         "PAYMENT_ALREADY_CONFIRMED",
                         "Lệnh thanh toán nhanh này đã được xác nhận trước đó!");
             }
-            payment.setRequestedAmount(requestedBaseAmount);
-            payment.setOriginalAmount(chargedAmount);
-            payment.setOriginalCurrency(paymentCurrency);
-            payment.setConvertedAmount(chargedAmount);
-            payment.setSettlementCurrency(paymentCurrency);
-            payment.setExchangeRateApplied(exchangeRate);
-            payment.setExchangeRateSource("SEPAY_CONFIG");
-            payment.setExchangeRateTimestamp(Instant.now());
-            payment.setProvider("SEPAY_VIETQR");
-            payment.setRequestedAt(Instant.now());
-            payment = paymentRepository.save(payment);
+            if (payment.getStatus() != PaymentStatus.Pending) {
+                throw new BusinessException(
+                        HttpStatus.CONFLICT,
+                        "PAYMENT_ORDER_CLOSED",
+                        "Lệnh thanh toán trước đã hết hiệu lực. Vui lòng tạo yêu cầu mới.");
+            }
+            if (booking != null) {
+                BookingPaymentGuard.assertBookingEligibleForCollection(
+                        booking,
+                        bookingCurrency,
+                        requestedBaseAmount,
+                        paymentRepository.findForBooking(booking.getBookingId()),
+                        refundRepository.findForBooking(booking.getBookingId()),
+                        Instant.now());
+            }
+            if (payment.getInternalReceiptReference() != null
+                    && !payment.getInternalReceiptReference().isBlank()) {
+                transferContent = payment.getInternalReceiptReference();
+            }
         } else {
+            if (booking != null) {
+                BookingPaymentGuard.assertBookingEligibleForCollection(
+                        booking,
+                        bookingCurrency,
+                        requestedBaseAmount,
+                        paymentRepository.findForBooking(booking.getBookingId()),
+                        refundRepository.findForBooking(booking.getBookingId()),
+                        Instant.now());
+            }
             payment = new Payment();
             if (booking != null) {
                 payment.setBooking(booking);
@@ -994,10 +1033,7 @@ public class SepayService {
             payment.setPaymentMethod(PaymentMethod.Sepay);
             payment.setProvider("SEPAY_VIETQR");
             payment.setRequestedAmount(requestedBaseAmount);
-            payment.setCurrency(
-                    booking != null && booking.getCurrency() != null
-                            ? booking.getCurrency()
-                            : "USD");
+            payment.setCurrency(bookingCurrency);
             payment.setOriginalAmount(chargedAmount);
             payment.setOriginalCurrency(paymentCurrency);
             payment.setConvertedAmount(chargedAmount);
@@ -1126,7 +1162,8 @@ public class SepayService {
         if (request.getBookingId() != null) {
             booking =
                     bookingRepository
-                            .findById(request.getBookingId())
+                            .findByIdForUpdate(request.getBookingId())
+                            .or(() -> bookingRepository.findById(request.getBookingId()))
                             .orElseThrow(
                                     () ->
                                             new ResourceNotFoundException(
@@ -1134,34 +1171,16 @@ public class SepayService {
                                                             + request.getBookingId()));
             assertAccess(booking, userId, canReadAll);
 
-            if (booking.getBookingStatus() == BookingStatus.Cancelled) {
-                throw new BusinessException(
-                        "BOOKING_CANCELLED", "Không thể thanh toán cho đơn đặt chỗ đã bị hủy");
-            }
-            if (booking.getBookingStatus() == BookingStatus.Draft
-                    && booking.getHoldExpiresAt() != null
-                    && Instant.now().isAfter(booking.getHoldExpiresAt())) {
-                throw new BusinessException(
-                        "BOOKING_HOLD_EXPIRED",
-                        "Thời gian giữ chỗ của đơn đã hết hạn. Vui lòng tạo đơn mới.");
-            }
+            Instant now = Instant.now();
+            BookingPaymentGuard.assertBookingOpenForCollection(booking, now);
 
-            BigDecimal agreedFare =
-                    booking.getAgreedFareAmount() != null
-                            ? booking.getAgreedFareAmount()
-                            : BigDecimal.ZERO;
-            BigDecimal totalPaid =
-                    paymentRepository.findForBooking(booking.getBookingId()).stream()
-                            .filter(
-                                    p ->
-                                            p.getStatus() == PaymentStatus.Confirmed
-                                                    && p.getOperationType()
-                                                            == PaymentOperationType.Collect
-                                                    && p.getConfirmedAmount() != null)
-                            .map(Payment::getConfirmedAmount)
-                            .reduce(BigDecimal.ZERO, BigDecimal::add);
-
-            BigDecimal outstanding = agreedFare.subtract(totalPaid);
+            BookingPaymentBalanceHelper.FinancialSummary balanceSummary =
+                    BookingPaymentBalanceHelper.summarize(
+                            booking,
+                            paymentRepository.findForBooking(booking.getBookingId()),
+                            refundRepository.findForBooking(booking.getBookingId()),
+                            now);
+            BigDecimal outstanding = balanceSummary.collectibleOutstanding();
             if (outstanding.compareTo(BigDecimal.ZERO) <= 0) {
                 throw new BusinessException(
                         HttpStatus.BAD_REQUEST,
@@ -1435,44 +1454,64 @@ public class SepayService {
                         ? request.getIdempotencyKey().trim()
                         : defaultIdempotencyKey;
 
+        String expectedBookingCurrency =
+                booking != null && booking.getCurrency() != null
+                        ? booking.getCurrency()
+                        : paymentCurrency;
         Optional<Payment> existingPaymentOpt =
                 paymentRepository.findByIdempotencyKey(idempotencyKey);
         Payment payment;
         if (existingPaymentOpt.isPresent()) {
             payment = existingPaymentOpt.get();
+            assertExistingCheckoutPaymentReplayMatches(
+                    payment,
+                    userId,
+                    canReadAll,
+                    booking,
+                    targetInstallment,
+                    "SEPAY_" + cardBrand,
+                    expectedBookingCurrency,
+                    paymentCurrency,
+                    bookingBaseAmount);
             if (payment.getStatus() == PaymentStatus.Confirmed) {
                 throw new BusinessException(
                         HttpStatus.BAD_REQUEST,
                         "PAYMENT_ALREADY_CONFIRMED",
                         "Giao dịch thẻ này đã được xác nhận thành công trước đó!");
             }
+            if (payment.getStatus() != PaymentStatus.Pending) {
+                throw new BusinessException(
+                        HttpStatus.CONFLICT,
+                        "PAYMENT_ORDER_CLOSED",
+                        "Lệnh thanh toán trước đã hết hiệu lực. Vui lòng tạo yêu cầu mới.");
+            }
+            if (payment.getInternalReceiptReference() != null
+                    && !payment.getInternalReceiptReference().isBlank()) {
+                transferContent = payment.getInternalReceiptReference();
+            }
         } else {
             payment = new Payment();
+            payment.setBooking(booking);
+            payment.setInstallment(targetInstallment);
+            payment.setOperationType(PaymentOperationType.Collect);
+            payment.setPaymentMethod(PaymentMethod.Sepay);
+            payment.setProvider("SEPAY_" + cardBrand);
+            payment.setPaymentToken(resolvedToken);
+            payment.setRequestedAmount(bookingBaseAmount);
+            payment.setCurrency(expectedBookingCurrency);
+            payment.setOriginalAmount(chargedAmount);
+            payment.setOriginalCurrency(paymentCurrency);
+            payment.setConvertedAmount(chargedAmount);
+            payment.setSettlementCurrency(paymentCurrency);
+            payment.setExchangeRateApplied(exchangeRate);
+            payment.setExchangeRateSource("SEPAY_CONFIG");
+            payment.setExchangeRateTimestamp(Instant.now());
+            payment.setRequestedAt(Instant.now());
+            payment.setStatus(PaymentStatus.Pending);
+            payment.setIdempotencyKey(idempotencyKey);
+            payment.setInternalReceiptReference(transferContent);
+            payment = paymentRepository.save(payment);
         }
-
-        payment.setBooking(booking);
-        payment.setInstallment(targetInstallment);
-        payment.setOperationType(PaymentOperationType.Collect);
-        payment.setPaymentMethod(PaymentMethod.Sepay);
-        payment.setProvider("SEPAY_" + cardBrand);
-        payment.setPaymentToken(resolvedToken);
-        payment.setRequestedAmount(bookingBaseAmount);
-        payment.setCurrency(
-                booking != null && booking.getCurrency() != null
-                        ? booking.getCurrency()
-                        : paymentCurrency);
-        payment.setOriginalAmount(chargedAmount);
-        payment.setOriginalCurrency(paymentCurrency);
-        payment.setConvertedAmount(chargedAmount);
-        payment.setSettlementCurrency(paymentCurrency);
-        payment.setExchangeRateApplied(exchangeRate);
-        payment.setExchangeRateSource("SEPAY_CONFIG");
-        payment.setExchangeRateTimestamp(Instant.now());
-        payment.setRequestedAt(Instant.now());
-        payment.setStatus(PaymentStatus.Pending);
-        payment.setIdempotencyKey(idempotencyKey);
-        payment.setInternalReceiptReference(transferContent);
-        payment = paymentRepository.save(payment);
 
         // PAY-01: Never self-confirm card payments from client request/autoCapture without verified provider capture.
         boolean shouldAutoCapture = false;
@@ -2557,7 +2596,12 @@ public class SepayService {
                         : existing.getCurrency();
         boolean currencyMatches =
                 existingCurrency == null || existingCurrency.equalsIgnoreCase(paymentCurrency);
-        boolean methodMatches = existing.getPaymentMethod() == PaymentMethod.Sepay;
+        boolean methodMatches =
+                existing.getPaymentMethod() == PaymentMethod.Sepay
+                        && existing.getOperationType() == PaymentOperationType.Collect
+                        && existing.getOnboardAccount() == null
+                        && (existing.getProvider() == null
+                                || "SEPAY_VIETQR".equalsIgnoreCase(existing.getProvider().trim()));
 
         if (!bookingMatches
                 || !typeMatches
@@ -2568,6 +2612,78 @@ public class SepayService {
                     HttpStatus.CONFLICT,
                     "IDEMPOTENCY_KEY_CONFLICT",
                     "Mã yêu cầu thanh toán đã tồn tại với phạm vi hoặc khoản thanh toán khác.");
+        }
+    }
+
+    /**
+     * Strict ownership and scope verification for quick-checkout and card-checkout idempotency
+     * replay (BP-019 / F03 / F04). Never reassigns or mutates an existing payment.
+     */
+    private void assertExistingCheckoutPaymentReplayMatches(
+            Payment existing,
+            UUID userId,
+            boolean canReadAll,
+            Booking targetBooking,
+            Installment targetInstallment,
+            String expectedProvider,
+            String expectedBookingCurrency,
+            String expectedPaymentCurrency,
+            BigDecimal expectedBaseAmount) {
+        if (existing.getBooking() != null) {
+            assertAccess(existing.getBooking(), userId, canReadAll);
+        } else if (!canReadAll) {
+            throw new AccessDeniedException(
+                    "Bạn không có quyền truy cập lệnh thanh toán này.");
+        }
+
+        UUID existingBookingId =
+                existing.getBooking() != null ? existing.getBooking().getBookingId() : null;
+        UUID targetBookingId = targetBooking != null ? targetBooking.getBookingId() : null;
+        boolean bookingMatches = Objects.equals(existingBookingId, targetBookingId);
+
+        UUID existingInstallmentId =
+                existing.getInstallment() != null
+                        ? existing.getInstallment().getInstallmentId()
+                        : null;
+        UUID targetInstallmentId =
+                targetInstallment != null ? targetInstallment.getInstallmentId() : null;
+        boolean installmentMatches = Objects.equals(existingInstallmentId, targetInstallmentId);
+
+        boolean onboardMatches = existing.getOnboardAccount() == null;
+        boolean operationMatches = existing.getOperationType() == PaymentOperationType.Collect;
+        boolean methodMatches = existing.getPaymentMethod() == PaymentMethod.Sepay;
+        boolean providerMatches =
+                expectedProvider != null
+                        && existing.getProvider() != null
+                        && expectedProvider.equalsIgnoreCase(existing.getProvider().trim());
+        boolean bookingCurrencyMatches =
+                BookingPaymentBalanceHelper.matchesCurrency(
+                        existing.getCurrency(), expectedBookingCurrency);
+        String existingOrigCurrency =
+                existing.getOriginalCurrency() != null
+                        ? existing.getOriginalCurrency()
+                        : existing.getCurrency();
+        boolean paymentCurrencyMatches =
+                BookingPaymentBalanceHelper.matchesCurrency(
+                        existingOrigCurrency, expectedPaymentCurrency);
+        boolean amountMatches =
+                existing.getRequestedAmount() != null
+                        && expectedBaseAmount != null
+                        && existing.getRequestedAmount().compareTo(expectedBaseAmount) == 0;
+
+        if (!bookingMatches
+                || !installmentMatches
+                || !onboardMatches
+                || !operationMatches
+                || !methodMatches
+                || !providerMatches
+                || !bookingCurrencyMatches
+                || !paymentCurrencyMatches
+                || !amountMatches) {
+            throw new BusinessException(
+                    HttpStatus.CONFLICT,
+                    "IDEMPOTENCY_KEY_CONFLICT",
+                    "Mã yêu cầu thanh toán đã tồn tại với phạm vi, số tiền hoặc phương thức khác.");
         }
     }
 
