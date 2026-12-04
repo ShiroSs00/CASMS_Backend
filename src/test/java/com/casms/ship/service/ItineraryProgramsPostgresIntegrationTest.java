@@ -543,7 +543,7 @@ class ItineraryProgramsPostgresIntegrationTest {
                 ORDER BY created_at DESC LIMIT 1
                 """, UUID.class);
         String body = """
-                {"engagementType":"LONG_TERM","capabilities":["HOUSEKEEPING_CREW","ONBOARD_SERVICE"]}
+                {"engagementType":"LONG_TERM","capabilities":["HOUSEKEEPING_CREW","ONBOARD_SERVICE","ONBOARD_ACTIVITY","SHORE_TOUR"]}
                 """;
         mvc.perform(put("/suppliers/{id}/classification", supplier).header("Authorization", token(asm))
                         .contentType("application/json").content(body))
@@ -595,6 +595,12 @@ class ItineraryProgramsPostgresIntegrationTest {
                 """, UUID.class);
         var onboard = staffingHttp(post(offerings, supplier, contractId), ops, java.util.Map.of(
                 "code", "SERVICE", "serviceId", service, "unit", "DAY", "unitCost", 500000,
+                "currency", "VND", "costComponent", "ALL_IN"));
+        var activityOffer = staffingHttp(post(offerings, supplier, contractId), ops, java.util.Map.of(
+                "code", "ACTIVITY", "activityId", sourceActivity, "unit", "SESSION", "unitCost", 200000,
+                "currency", "VND", "costComponent", "ALL_IN"));
+        var shoreOffer = staffingHttp(post(offerings, supplier, contractId), ops, java.util.Map.of(
+                "code", "SHORE", "excursionId", sourceExcursion, "unit", "PERSON", "unitCost", 150000,
                 "currency", "VND", "costComponent", "ALL_IN"));
         String activation = contracts + "/{contractId}/activate";
         String evidence = """
@@ -650,6 +656,32 @@ class ItineraryProgramsPostgresIntegrationTest {
                 .andExpect(status().isNoContent());
         mvc.perform(get(supply, cruiseId).header("Authorization", token(asm)))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data[0].status").value("CANCELLED"));
+        UUID activity = jdbc.queryForObject("""
+                INSERT INTO "OnboardActivity" (onboard_activity_id,activity_code,activity_name,cruise_id,
+                    source_activity_id,start_time,end_time,status,created_at,updated_at)
+                VALUES (gen_random_uuid(),?,'QA activity occurrence',?,?,?,?,'PLANNED',now(),now())
+                RETURNING onboard_activity_id
+                """, UUID.class, "QA-" + UUID.randomUUID(), cruiseId, sourceActivity,
+                Timestamp.from(departure.plusSeconds(3600)), Timestamp.from(departure.plusSeconds(7200)));
+        UUID excursion = jdbc.queryForObject("""
+                INSERT INTO "ShoreExcursion" (shore_excursion_id,excursion_code,excursion_name,cruise_stop_id,
+                    source_excursion_id,supplier_id,destination_id,start_time,planned_return_time,meeting_point,
+                    status,created_at,updated_at)
+                VALUES (gen_random_uuid(),?,'QA tour occurrence',?,?,?,?,?,?,'QA pier','PLANNED',now(),now())
+                RETURNING shore_excursion_id
+                """, UUID.class, "QA-" + UUID.randomUUID(), stopId, sourceExcursion, supplier, destinationId,
+                Timestamp.from(arrival.plusSeconds(60)), Timestamp.from(arrival.plusSeconds(600)));
+        String programsRoute = supply + "/programs/{kind}/{programId}";
+        mvc.perform(get(programsRoute + "/options", cruiseId, "SHORE", excursion).header("Authorization", token(asm)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data[0].offeringId").value(shoreOffer.path("offeringId").asText()));
+        var pickedShore = staffingHttp(post(programsRoute, cruiseId, "SHORE", excursion), asm, java.util.Map.of(
+                "offeringId", shoreOffer.path("offeringId").asText(), "quantity", 2));
+        assertEquals(excursion.toString(), pickedShore.path("excursionId").asText());
+        var pickedActivity = staffingHttp(post(programsRoute, cruiseId, "ACTIVITY", activity), asm, java.util.Map.of(
+                "offeringId", activityOffer.path("offeringId").asText(), "quantity", 1));
+        assertEquals(activity.toString(), pickedActivity.path("activityId").asText());
+        mvc.perform(delete(programsRoute, cruiseId, "ACTIVITY", activity).header("Authorization", token(asm)))
+                .andExpect(status().isNoContent());
         String renewal = contracts + "/{contractId}/renew";
         var next = staffingHttp(post(renewal, supplier, contractId), ops, java.util.Map.of(
                 "engagementType", "SHORT_TERM", "validFrom", "2031-01-01",

@@ -56,4 +56,30 @@ public class CruiseServiceSupplyController {
                        @AuthenticationPrincipal CasmsPrincipal actor) {
         service.cancel(cruiseId, scheduleId, actor);
     }
+
+    @GetMapping("/programs/{kind}/{programId}/options")
+    @PreAuthorize("hasRole('ACTIVITY_SERVICE_MANAGER')")
+    public ApiResponse<List<CruiseServiceSupply.OfferingOption>> programOptions(@PathVariable UUID cruiseId,
+            @PathVariable CruiseServiceSupply.ProgramKind kind, @PathVariable UUID programId,
+            @AuthenticationPrincipal CasmsPrincipal actor) {
+        return ApiResponse.success(service.programOptions(cruiseId, kind, programId, actor));
+    }
+
+    @PostMapping("/programs/{kind}/{programId}")
+    @ResponseStatus(HttpStatus.CREATED)
+    @PreAuthorize("hasRole('ACTIVITY_SERVICE_MANAGER')")
+    public ApiResponse<CruiseServiceSupply.Selection> selectProgram(@PathVariable UUID cruiseId,
+            @PathVariable CruiseServiceSupply.ProgramKind kind, @PathVariable UUID programId,
+            @Valid @RequestBody SelectRequest request, @AuthenticationPrincipal CasmsPrincipal actor) {
+        return ApiResponse.success(service.selectProgram(cruiseId, kind, programId,
+                request.offeringId(), request.quantity(), actor));
+    }
+
+    @DeleteMapping("/programs/{kind}/{programId}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    @PreAuthorize("hasRole('ACTIVITY_SERVICE_MANAGER')")
+    public void cancelProgram(@PathVariable UUID cruiseId, @PathVariable CruiseServiceSupply.ProgramKind kind,
+            @PathVariable UUID programId, @AuthenticationPrincipal CasmsPrincipal actor) {
+        service.cancelProgram(cruiseId, kind, programId, actor);
+    }
 }

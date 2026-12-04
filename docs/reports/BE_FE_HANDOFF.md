@@ -292,3 +292,11 @@ ASM được giao và đang xử lý chuyến dùng POST /api/cruise-plans/{crui
 API trả 201 với assignmentId, serviceScheduleId, supplierId, offeringId, stationId, quantity, unitCost, currency, unit, costComponent, engagementType và status DRAFT. Server chốt giá vốn từ offering. Hợp đồng phải bao phủ thời gian cung cấp theo ngày Việt Nam. LONG_TERM cần station dùng được trên tàu. SHORT_TERM trả stationId null, bước bố trí trên chuyến sẽ xử lý sau.
 
 GET /api/cruise-plans/{cruiseId}/service-supply cho ASM được giao và CRM phụ trách xem các lựa chọn, gồm dữ liệu đã hủy. DELETE trên route có scheduleId trả 204, giữ bản ghi CANCELLED. Khi lịch bị xóa sau khi hủy, serviceScheduleId trong lịch sử có thể null. Lỗi nghiệp vụ gồm CRUISE_SUPPLY_OFFERING_INVALID, CRUISE_SUPPLY_STATION_REQUIRED, CRUISE_SUPPLY_QUANTITY_EXCEEDED (422) và CRUISE_SUPPLY_ALREADY_SELECTED (409).
+
+### V3 phần 7 · Nguồn cung hoạt động và tour bờ
+
+ASM đang phụ trách chuyến đọc GET /api/cruise-plans/{cruiseId}/service-supply/programs/{kind}/{programId}/options. kind nhận ACTIVITY hoặc SHORE. programId là ID occurrence trên chuyến. Offering phải khớp định nghĩa nguồn. Tour bờ phải nằm trong lần ghé cảng có điểm đến hợp lệ và khớp nhà cung cấp hiện hành của occurrence.
+
+POST cùng route bỏ /options với {"offeringId":"UUID","quantity":2} trả 201. Response dùng activityId hoặc excursionId và chốt đơn giá, đơn vị, tiền tệ và thành phần giá vốn như phần dịch vụ. engagementType và stationId để null cho hai nhóm này. DELETE cùng route trả 204 khi hủy lựa chọn DRAFT. Danh sách chung service-supply trả cả hai loại lựa chọn và lịch sử đã hủy.
+
+Cả hai route áp dụng phạm vi ASM được giao, giá vốn lấy từ hợp đồng. CRUISE_SUPPLY_OFFERING_INVALID (422) báo không đủ điều kiện và CRUISE_SUPPLY_ALREADY_SELECTED (409) báo đã có lựa chọn. Phần phân công hướng dẫn nội bộ, khu vực và POS hoạt động vẫn đang triển khai.
