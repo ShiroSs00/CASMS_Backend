@@ -31,6 +31,7 @@ public class CruiseServiceLocationService {
     private final DeckServiceAssignmentService deckServices;
     private final JdbcTemplate jdbc;
     private final CruiseWorkHandoffService handoffs;
+    private final com.fasterxml.jackson.databind.ObjectMapper mapper;
 
     public record Option(UUID id, String name) {}
     public record ActualPlacement(UUID deckId, String deckName, UUID areaId, String areaName,
@@ -343,12 +344,35 @@ public class CruiseServiceLocationService {
     public BatchResult proposeBatch(UUID cruiseId, Long expectedCruiseRevision, String idempotencyKey,
                                     List<BatchItem> items, CasmsPrincipal actor) {
         if (!asm(actor)) throw forbidden();
-        if (items == null || items.isEmpty() || items.size() > 50) {
+        if (items == null || items.isEmpty() || items.size() > 50 || items.stream().anyMatch(Objects::isNull)) {
             throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "SERVICE_LOCATION_BATCH_SIZE_INVALID",
                     "Mỗi lô đề xuất phải có từ 1 đến 50 dịch vụ.");
         }
         Cruise cruise = lockDraft(cruiseId);
         if (!handoffs.mayConfigurePrograms(cruiseId, actor)) throw forbidden();
+        String key = idempotencyKey == null || idempotencyKey.isBlank() ? null : idempotencyKey.strip();
+        if (key != null && key.length() > 120)
+            throw new BusinessException(HttpStatus.BAD_REQUEST, "INVALID_IDEMPOTENCY_KEY", "Mã lần gửi không hợp lệ. Tải lại trước khi gửi đề nghị.");
+        if (key != null) {
+            String hash = batchHash(cruiseId, items);
+            int inserted = jdbc.update("""
+                    INSERT INTO "IdempotencyRecord" (idempotency_id,actor_id,operation,idempotency_key,request_hash,created_at)
+                    VALUES (?,?,'SERVICE_LOCATION_BATCH',?,?,now())
+                    ON CONFLICT (actor_id,operation,idempotency_key) DO NOTHING
+                    """, UUID.randomUUID(), actor.getUserId(), key, hash);
+            var receipt = jdbc.queryForMap("""
+                    SELECT request_hash,response_payload FROM "IdempotencyRecord"
+                    WHERE actor_id=? AND operation='SERVICE_LOCATION_BATCH' AND idempotency_key=? FOR UPDATE
+                    """, actor.getUserId(), key);
+            if (!hash.equals(receipt.get("request_hash")))
+                throw new BusinessException(HttpStatus.CONFLICT, "IDEMPOTENCY_CONFLICT", "Lần gửi này có nội dung khác bản đã ghi nhận. Giữ bản nháp để đối chiếu trước khi gửi tiếp.");
+            if (inserted == 0) {
+                if (!(receipt.get("response_payload") instanceof String json) || json.isBlank())
+                    throw new BusinessException(HttpStatus.CONFLICT, "SERVICE_LOCATION_BATCH_IN_PROGRESS", "Đề nghị đang được xử lý. Giữ bản nháp và kiểm tra lại kết quả.");
+                try { return mapper.readValue(json, BatchResult.class); }
+                catch (com.fasterxml.jackson.core.JsonProcessingException ex) { throw new IllegalStateException("Cannot read service location batch receipt", ex); }
+            }
+        }
         if (expectedCruiseRevision != null && !Objects.equals(cruise.getRevision(), expectedCruiseRevision)) {
             throw new BusinessException(HttpStatus.CONFLICT, "STALE_REVISION",
                     "Chuyến khởi hành đã thay đổi. Tải lại danh sách trước khi gửi lô đề xuất.",
@@ -437,7 +461,28 @@ public class CruiseServiceLocationService {
             }
         }
 
-        return new BatchResult(view(cruise, actor), List.of());
+        var result = new BatchResult(view(cruise, actor), List.of());
+        if (key != null) {
+            try {
+                jdbc.update("""
+                        UPDATE "IdempotencyRecord" SET resulting_id=?,response_payload=?
+                        WHERE actor_id=? AND operation='SERVICE_LOCATION_BATCH' AND idempotency_key=?
+                        """, cruiseId, mapper.writeValueAsString(result), actor.getUserId(), key);
+            } catch (com.fasterxml.jackson.core.JsonProcessingException ex) {
+                throw new IllegalStateException("Cannot store service location batch receipt", ex);
+            }
+        }
+        return result;
+    }
+
+    private static String batchHash(UUID cruiseId, List<BatchItem> items) {
+        String body = cruiseId + ":" + items.stream()
+                .sorted(java.util.Comparator.comparing(item -> Objects.toString(item.serviceId(), "")))
+                .map(item -> Objects.toString(item.serviceId(), "") + ":" + Objects.toString(item.deckId(), "") + ":"
+                        + java.util.Base64.getEncoder().encodeToString(Objects.toString(item.note(), "").strip().getBytes(java.nio.charset.StandardCharsets.UTF_8)))
+                .collect(java.util.stream.Collectors.joining("|"));
+        try { return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(body.getBytes(java.nio.charset.StandardCharsets.UTF_8))); }
+        catch (java.security.NoSuchAlgorithmException ex) { throw new IllegalStateException(ex); }
     }
 
     @Transactional
