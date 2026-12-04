@@ -248,6 +248,27 @@ public class SupplierController {
                         request.terms(), request.costComponent())));
     }
 
+    public record StationRequest(@jakarta.validation.constraints.NotNull UUID areaId,
+            @jakarta.validation.constraints.NotNull UUID terminalId,
+            @jakarta.validation.constraints.NotNull @jakarta.validation.constraints.PositiveOrZero Long expectedRevision) {}
+
+    @GetMapping("/{id}/contracts/{contractId}/offerings/{offeringId}/stations")
+    @PreAuthorize("hasRole('OPERATIONS_MANAGER') and hasAuthority('SUPPLIER_READ')")
+    public ApiResponse<List<SupplierService.ServiceStation>> stations(@PathVariable UUID id,
+            @PathVariable UUID contractId, @PathVariable UUID offeringId) {
+        return ApiResponse.success(supplierService.stations(id, contractId, offeringId));
+    }
+
+    @PutMapping("/{id}/contracts/{contractId}/offerings/{offeringId}/stations/{shipId}")
+    @PreAuthorize("hasRole('OPERATIONS_MANAGER') and hasAuthority('SUPPLIER_UPDATE')")
+    public ApiResponse<SupplierService.ServiceStation> saveStation(@PathVariable UUID id,
+            @PathVariable UUID contractId, @PathVariable UUID offeringId, @PathVariable UUID shipId,
+            @Valid @RequestBody StationRequest request, @AuthenticationPrincipal CasmsPrincipal principal) {
+        return ApiResponse.success(supplierService.saveStation(id, contractId, offeringId, shipId,
+                new SupplierService.StationChange(request.areaId(), request.terminalId(), request.expectedRevision()),
+                principal.getUserId()));
+    }
+
     private UUID getAuthenticatedEmployeeId(CasmsPrincipal principal) {
         if (principal != null && principal.getUserId() != null) {
             return principal.getUserId();

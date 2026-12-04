@@ -262,6 +262,90 @@ public class SupplierService {
                 .orElseThrow(() -> supplyConflict("SUPPLIER_OFFERING_CODE_EXISTS", "Mã phạm vi cung ứng đã tồn tại."));
     }
 
+    public record ServiceStation(UUID stationId, UUID shipId, UUID areaId, UUID terminalId,
+                                 long revision, boolean placementReady) {}
+    public record StationChange(UUID areaId, UUID terminalId, long expectedRevision) {}
+
+    private static final String MATCHED_STATION = """
+            SELECT 1 FROM "Ship" sh JOIN "Deck" d USING(ship_id)
+            JOIN "ShipModelObject" a ON a.deck_id=d.deck_id
+            JOIN "ShipModel" m ON m.ship_model_id=a.ship_model_id AND m.ship_id=sh.ship_id
+            JOIN "PosTerminal" t ON t.ship_id=sh.ship_id AND t.area_object_id=a.ship_model_object_id
+            JOIN "PosTerminalArea" link ON link.terminal_id=t.terminal_id
+                AND link.area_object_id=a.ship_model_object_id AND link.enabled
+            WHERE sh.archived_at IS NULL AND m.status='READY' AND a.cabin_id IS NULL
+              AND a.object_type='FACILITY' AND a.area_usage='SERVICE'
+              AND t.enabled AND 'SERVICE_READ'=ANY(t.permissions)
+            """;
+
+    private ServiceStation mapStation(java.sql.ResultSet rs, int row) throws java.sql.SQLException {
+        return new ServiceStation(rs.getObject(1, UUID.class), rs.getObject(2, UUID.class),
+                rs.getObject(3, UUID.class), rs.getObject(4, UUID.class), rs.getLong(5), rs.getBoolean(6));
+    }
+
+    public List<ServiceStation> stations(UUID supplier, UUID contract, UUID offering) {
+        requireExternalSupplier(supplier, false);
+        contractStatus(supplier, contract, false);
+        validateStationOffering(contract, offering, null, null);
+        return listStations(offering);
+    }
+
+    private List<ServiceStation> listStations(UUID offering) {
+        return jdbc.query("""
+                SELECT s.station_id,s.ship_id,s.area_id,s.terminal_id,s.revision,EXISTS (
+                """ + MATCHED_STATION + """
+                    AND sh.ship_id=s.ship_id AND a.ship_model_object_id=s.area_id AND t.terminal_id=s.terminal_id)
+                FROM "SupplierServiceStation" s WHERE s.offering_id=? AND s.active ORDER BY s.ship_id
+                """, this::mapStation, offering);
+    }
+
+    public ServiceStation saveStation(UUID supplier, UUID contract, UUID offering, UUID ship,
+                                      StationChange input, UUID actor) {
+        requireExternalSupplier(supplier, true);
+        Contract current = lockedContract(supplier, contract);
+        if (!"ACTIVE".equals(current.status()) || !Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS (SELECT FROM "Supplier" WHERE supplier_id=?
+                    AND status='ACTIVE' AND verification_status='VERIFIED')
+                """, Boolean.class, supplier))) {
+            throw invalidSupply("SUPPLIER_CONTRACT_NOT_READY", "Cần hợp đồng và nhà cung cấp đủ điều kiện.");
+        }
+        validateStationOffering(contract, offering, ship, input.areaId());
+        jdbc.queryForList("""
+                SELECT terminal_id FROM "PosTerminal" WHERE terminal_id=? FOR SHARE
+                """, UUID.class, input.terminalId());
+        if (!Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS (" + MATCHED_STATION
+                + " AND sh.ship_id=? AND a.ship_model_object_id=? AND t.terminal_id=?)",
+                Boolean.class, ship, input.areaId(), input.terminalId()))) {
+            throw invalidSupply("SUPPLIER_STATION_PLACEMENT_INVALID", "Chọn POS đang hoạt động tại khu vực dịch vụ đúng tàu.");
+        }
+        int changed;
+        if (input.expectedRevision() == 0) {
+            changed = jdbc.update("""
+                    INSERT INTO "SupplierServiceStation" (offering_id,ship_id,area_id,terminal_id,created_by)
+                    VALUES (?,?,?,?,?) ON CONFLICT (offering_id,ship_id) WHERE active DO NOTHING
+                    """, offering, ship, input.areaId(), input.terminalId(), actor);
+        } else {
+            changed = jdbc.update("""
+                    UPDATE "SupplierServiceStation"
+                    SET area_id=?,terminal_id=?,revision=revision+1,updated_at=now()
+                    WHERE offering_id=? AND ship_id=? AND revision=? AND active
+                    """, input.areaId(), input.terminalId(), offering, ship, input.expectedRevision());
+        }
+        if (changed != 1) throw supplyConflict("STALE_REVISION", "Tải lại station trước khi lưu.");
+        return listStations(offering).stream().filter(station -> ship.equals(station.shipId())).findFirst().orElseThrow();
+    }
+
+    private void validateStationOffering(UUID contract, UUID offering, UUID ship, UUID area) {
+        if (!Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS (SELECT FROM "SupplierContractOffering" o JOIN "SupplierContract" c USING(contract_id)
+                    WHERE c.contract_id=? AND o.offering_id=? AND c.engagement_type='LONG_TERM'
+                      AND o.service_id IS NOT NULL AND (?::uuid IS NULL OR o.ship_id IS NULL OR o.ship_id=?)
+                      AND (?::uuid IS NULL OR o.area_id IS NULL OR o.area_id=?))
+                """, Boolean.class, contract, offering, ship, ship, area, area))) {
+            throw invalidSupply("SUPPLIER_STATION_OFFERING_INVALID", "Station chỉ áp dụng cho offering dịch vụ dài hạn đúng tàu.");
+        }
+    }
+
     private void requireExternalSupplier(UUID supplierId, boolean lock) {
         jdbc.query("""
                 SELECT s.supplier_id FROM "Supplier" s WHERE s.supplier_id=?

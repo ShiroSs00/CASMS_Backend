@@ -266,3 +266,11 @@ OPS có SUPPLIER_UPDATE gọi POST /api/suppliers/{id}/contracts/{contractId}/ac
 OPS gọi POST /api/suppliers/{id}/contracts/{contractId}/renew với engagementType, validFrom, validTo và terms. Ngày bắt đầu phải sau ngày cuối phiên bản trước. Trả 201, bản mới là DRAFT, version tăng một và previousContractId trỏ về hợp đồng cũ. Sau khi tạo phiên bản mới, nhập offering theo điều khoản gia hạn.
 
 Hiển thị 409 SUPPLIER_CONTRACT_PERIOD_OVERLAP khi khoảng hiệu lực trùng, 409 SUPPLIER_CONTRACT_RENEWAL_INVALID khi chọn sai phiên bản, 422 SUPPLIER_CONTRACT_NOT_READY khi thiếu điều kiện và 422 SUPPLIER_CONTRACT_DATES_INVALID khi ngày không hợp lệ. Tải lại danh sách hợp đồng sau mỗi thao tác. API chọn nguồn cung vào chuyến chưa thuộc phần này.
+
+### V3 phần 4 · Station cho dịch vụ dài hạn
+
+OPS mở offering dịch vụ thuộc hợp đồng LONG_TERM. Đọc GET /api/suppliers/{id}/contracts/{contractId}/offerings/{offeringId}/stations với SUPPLIER_READ. Mỗi station trả stationId, shipId, areaId, terminalId, revision và placementReady. Nếu POS đã chuyển khu vực, bị tắt hoặc mất liên kết, hiển thị station cần kiểm tra lại.
+
+OPS có SUPPLIER_UPDATE lưu tại PUT cùng prefix thêm /{shipId}. Body gồm areaId, terminalId và expectedRevision. Gửi 0 cho station đầu tiên của offering trên tàu đó, sau đó dùng revision vừa đọc. Khu vực phải là cơ sở dịch vụ thuộc mô hình READY cùng tàu. Chọn máy POS đang hoạt động tại đúng khu vực và có SERVICE_READ. Thao tác chỉ lưu cấu hình station cho offering. Việc di chuyển thiết bị vẫn theo luồng POS hiện hành.
+
+Khi nhận 409 STALE_REVISION, tải lại station. SUPPLIER_STATION_OFFERING_INVALID báo loại offering, tàu hoặc khu vực ngoài phạm vi hợp đồng. SUPPLIER_STATION_PLACEMENT_INVALID báo vị trí hoặc POS không phù hợp. SUPPLIER_CONTRACT_NOT_READY báo hợp đồng hoặc nhà cung cấp chưa đủ điều kiện. Các lỗi nghiệp vụ này trả HTTP 422. Việc dùng station khi chọn nguồn cung vào chuyến chưa thuộc phần này.

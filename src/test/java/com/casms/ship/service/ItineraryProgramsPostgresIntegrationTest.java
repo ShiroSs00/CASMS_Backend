@@ -570,6 +570,12 @@ class ItineraryProgramsPostgresIntegrationTest {
         mvc.perform(get(contracts, supplier).header("Authorization", token(ops)))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data[0].code").value("QA-V3"));
 
+        UUID service = jdbc.queryForObject("""
+                SELECT service_id FROM "Service" WHERE status='ACTIVE' ORDER BY service_id LIMIT 1
+                """, UUID.class);
+        var onboard = staffingHttp(post(offerings, supplier, contractId), ops, java.util.Map.of(
+                "code", "SERVICE", "serviceId", service, "unit", "DAY", "unitCost", 500000,
+                "currency", "VND", "costComponent", "ALL_IN"));
         String activation = contracts + "/{contractId}/activate";
         String evidence = """
                 {"signedOn":"2026-01-01","documentRef":"QA-only evidence"}
@@ -579,6 +585,27 @@ class ItineraryProgramsPostgresIntegrationTest {
                 .andExpect(status().isForbidden());
         var active = staffingHttp(post(activation, supplier, contractId), ops, staffingJson.readTree(evidence));
         assertEquals("ACTIVE", active.path("status").asText());
+        UUID terminal = UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO "PosTerminal" (terminal_id,ship_id,area_object_id,terminal_code,terminal_name,secret_hash,permissions)
+                VALUES (?,?,?,?,'QA station POS','unused',ARRAY['SERVICE_READ'])
+                """, terminal, shipId, serviceAreaId, "QA-" + terminal);
+        jdbc.update("""
+                INSERT INTO "PosTerminalArea" (terminal_id,area_object_id,enabled) VALUES (?,?,true)
+                ON CONFLICT DO NOTHING
+                """, terminal, serviceAreaId);
+        String stations = offerings + "/{offeringId}/stations";
+        String onboardId = onboard.path("offeringId").asText();
+        var input = java.util.Map.of("areaId", serviceAreaId, "terminalId", terminal, "expectedRevision", 0);
+        var station = staffingHttp(put(stations + "/{shipId}", supplier, contractId, onboardId, shipId), ops, input);
+        assertTrue(station.path("placementReady").asBoolean());
+        mvc.perform(put(stations + "/{shipId}", supplier, contractId, onboardId, shipId)
+                        .header("Authorization", token(ops)).contentType("application/json")
+                        .content(staffingJson.writeValueAsString(input)))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("STALE_REVISION"));
+        jdbc.update("UPDATE \"PosTerminal\" SET enabled=false WHERE terminal_id=?", terminal);
+        mvc.perform(get(stations, supplier, contractId, onboardId).header("Authorization", token(ops)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data[0].placementReady").value(false));
         String renewal = contracts + "/{contractId}/renew";
         var next = staffingHttp(post(renewal, supplier, contractId), ops, java.util.Map.of(
                 "engagementType", "SHORT_TERM", "validFrom", "2030-01-01",
