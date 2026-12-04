@@ -26,8 +26,8 @@ public class CruiseStaffWorkController {
 
     @GetMapping({"/cruise/{cruiseId}/staff/work-plan", "/cruises/{cruiseId}/staff/work-plan"})
     @PreAuthorize("hasAnyAuthority('CRUISE_STAFF_ASSIGN','CRUISE_STAFF_READ')")
-    public ApiResponse<CruiseStaffWorkService.WorkPlan> workPlan(@PathVariable UUID cruiseId) {
-        return ApiResponse.success(service.workPlan(cruiseId));
+    public ApiResponse<CruiseStaffWorkService.WorkPlan> workPlan(@PathVariable UUID cruiseId, @AuthenticationPrincipal CasmsPrincipal actor) {
+        return ApiResponse.success(service.workPlan(cruiseId, actor));
     }
 
     @GetMapping("/cruise/{cruiseId}/staff/candidates")

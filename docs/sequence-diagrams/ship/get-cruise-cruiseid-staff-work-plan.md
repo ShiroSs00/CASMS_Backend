@@ -26,3 +26,7 @@ sequenceDiagram
 See the [shared work scheduling flow](../ITINERARY-PROGRAM-FLOWS.md#dịch-vụ-và-ca-hoạt-động).
 
 Each work window retains `userIds` and adds `staff` entries with `userId` and Employee `fullName`. Service duties include the employee `fullName` as well.
+
+## Phạm vi đọc hồ sơ
+
+CRM nhận 403. OPS được phân công nhận ca và nhiệm vụ khi xét duyệt. Quyền đọc không cấp quyền sửa nhân sự.

@@ -1,5 +1,6 @@
 package com.casms.ship.service;
 
+import com.casms.staffing.AssignedCruiseManagers;
 import com.casms.audit.AuditLog;
 import com.casms.audit.AuditRepository;
 import com.casms.common.exception.BusinessException;
@@ -262,6 +263,14 @@ public class CruiseStaffService {
     @Transactional(readOnly = true)
     public List<CruiseStaffResponse> listStaff(UUID cruiseId, CasmsPrincipal actor) {
         requirePermission(actor, "CRUISE_STAFF_READ");
+        if (!actor.hasRole(Role.ADMIN) && !actor.hasRole(Role.HR_MANAGER)) {
+            if (actor.hasRole(Role.OPERATIONS_MANAGER)) {
+                if (!AssignedCruiseManagers.mayReadReceivedDossier(jdbc, cruiseId, actor.getUserId()))
+                    throw new AccessDeniedException("Cruise dossier is outside assigned review scope");
+            } else if (actor.hasRole(Role.CRUISE_MANAGER)) {
+                throw new AccessDeniedException("Cruise coordination has summary access only");
+            }
+        }
         return listStaff(cruiseId, !actor.hasRole(Role.HR_MANAGER) || actor.hasRole(Role.ADMIN));
     }
 

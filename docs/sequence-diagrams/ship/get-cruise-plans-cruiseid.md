@@ -71,3 +71,7 @@ sequenceDiagram
 ```
 
 Yêu cầu nhân sự mới nhất được xác định theo requested_at rồi request_id. Truy vấn loại yêu cầu đã hủy hoặc trả lại.
+
+## Phạm vi xét duyệt
+
+Hồ sơ HR trước Ship giới hạn xét duyệt trong phạm vi OPS được phân công. Snapshot gửi CRM loại trường vị trí và định danh phân công khi trả về. Snapshot lưu và fingerprint giữ cấu trúc hiện hành.

@@ -126,15 +126,16 @@ public class CruiseMainflowController {
     @PreAuthorize(
             "hasAuthority('CRUISE_READ') and"
                 + " hasAnyRole('CRUISE_MANAGER','OPERATIONS_MANAGER','SHIP_MANAGER')")
-    public ApiResponse<CruiseMainflowService.View> get(@PathVariable UUID cruiseId) {
-        return ApiResponse.success(service.get(cruiseId));
+    public ApiResponse<CruiseMainflowService.View> get(@PathVariable UUID cruiseId, @AuthenticationPrincipal CasmsPrincipal actor) {
+        return ApiResponse.success(service.readForReview(cruiseId, actor));
     }
 
     @GetMapping
     @PreAuthorize("hasRole('OPERATIONS_MANAGER') and hasAuthority('CRUISE_READ')")
     public ApiResponse<List<CruiseMainflowService.View>> queue(
-            @RequestParam(defaultValue = "false") boolean includeReviewed) {
-        return ApiResponse.success(includeReviewed ? service.operationsWorkspace() : service.queue());
+            @RequestParam(defaultValue = "false") boolean includeReviewed,
+            @AuthenticationPrincipal CasmsPrincipal actor) {
+        return ApiResponse.success(service.reviewQueue(includeReviewed, actor));
     }
 
     @PutMapping("/{cruiseId}/windows")

@@ -22,9 +22,15 @@ Khi `hrBeforeShip=false`, giữ flow cũ của hồ sơ đang xử lý. Trong V2
 
 ## CRM rà soát
 
-Tải core facts độc lập. Khi plan lỗi, giữ tên tàu và ngày từ core. Phân biệt loading, ready, empty, denied, error và stale. Chỉ hiện chưa gán tàu khi core trả shipId null. Một blocker cần có tên đối tượng, lý do, owner và việc hợp quyền. CRM đọc chương trình, placement và offer, giữ priceRevisionId đã chọn. Hiển thị giá READY và giá đã duyệt theo các ID trong dữ liệu gói. Khi quay lại, refresh theo chuyến và nguồn, giữ draft/selection/scroll và loại phản hồi muộn của context cũ. Khi nguồn stale hoặc lỗi, khóa submit phụ thuộc nguồn đó và retry riêng.
+Tải core facts độc lập. Khi plan lỗi, giữ tên tàu và ngày từ core. Phân biệt loading, ready, empty, denied, error và stale. Chỉ hiện chưa gán tàu khi core trả shipId null. Một blocker cần có tên đối tượng, lý do, owner và việc hợp quyền. CRM đọc chương trình và gói vé, giữ priceRevisionId đã chọn. Hiển thị giá READY và giá đã duyệt theo các ID trong dữ liệu gói. Khi quay lại, refresh theo chuyến và nguồn, giữ draft/selection/scroll và loại phản hồi muộn của context cũ. Khi nguồn stale hoặc lỗi, khóa submit phụ thuộc nguồn đó và retry riêng.
 
 Khi `SHIP_REVIEWED`, CRM mở GET /cruise-plans/{cruiseId}, đọc blockers, revision, fingerprint và các hành động được phép. Khi đủ điều kiện, nộp bằng POST /cruise-plans/{cruiseId}/submit. Khi cần sửa nhân sự hoặc bố trí, dùng action staffing `CRM_RETURN_HR` hoặc `CRM_RETURN_SHIP` kèm lý do.
+
+## Phạm vi xem hồ sơ theo vai trò
+
+**CRM được giao chuyến.** Dùng GET /cruises/{cruiseId}/staffing-requests để hiển thị tiến độ theo bộ phận. Mỗi phần tử `departmentProgress` có `department`, `status` (WAITING, IN_PROGRESS hoặc COMPLETED), `incompleteCount` và `blockers`. Chỉ hiển thị lỗi thực tế ở bộ phận đang xử lý. GET /cruises/staffing-requests/{requestId} trả trạng thái, revision và tổng số định biên theo dịch vụ. Bỏ nút “Xem điều phối tàu & nhân sự” và “Xem nhân sự chuyến”. Khi nhận 403 từ API chi tiết, quay về trang tổng quan. Các nút nộp hồ sơ và trả bổ sung vẫn dựa vào trạng thái và quyền hiện hành.
+
+**OPS được phân công.** Mở chi tiết khi hồ sơ đến bước xét duyệt. Dùng GET /cruises/staffing-requests/{requestId}/review-details để xem vị trí, nhân sự, hoạt động, POS và kết quả kiểm tra. Dùng GET /cruise/{cruiseId}/staff và /staff/work-plan cho danh sách và ca làm. GET /cruise/{cruiseId}/service-locations đối chiếu dịch vụ với khu vực/boong. Các màn hình này chỉ đọc trong vai trò xét duyệt. Tải GET /cruise-plans và GET /cruise-plans/{cruiseId} bằng phiên OPS để lấy hồ sơ trong phạm vi. OPS duyệt hoặc trả hồ sơ kèm lý do ở cấp chuyến.
 
 ## OPS, nhân viên và khách
 
@@ -43,7 +49,7 @@ Các đường dẫn dưới đây tương đối với context /api. Đọc sta
 | GET /cruise-work/inbox | Danh sách công việc theo quyền. Reload sau khi nhận, nộp hoặc bị trả việc. |
 | GET /cruise-work/{cruiseId}/program-context | Đọc dữ liệu công việc chương trình. Giữ riêng trạng thái tải/lỗi của endpoint. |
 | GET /cruises/{cruiseId}/staffing-requests | Đọc yêu cầu staffing theo chuyến. Dùng revision từ request hiện hành. |
-| GET /cruises/staffing-requests/{requestId}/review-details | Đọc proposal, vị trí thực, option và blocker trước khi cập nhật. |
+| GET /cruises/staffing-requests/{requestId}/review-details | Ship xem phương án trong bước bố trí. OPS được giao xem chi tiết khi xét duyệt. CRM dùng API tổng quan. |
 | PUT /cruises/staffing-requests/{requestId}/service-placements/{serviceId} | Ship lưu vị trí thực. Gửi expectedRevision, areaId, terminalId. Server suy boong từ area và kiểm POS/mapping. Reload chi tiết trước khi tiếp tục. |
 | POST /cruises/staffing-requests/{requestId}/{action} | Thao tác theo phase, actor và revision. Sử dụng lý do khi luồng yêu cầu trả việc. |
 | GET /cruise/{cruiseId}/cruise-package-offers/program-check | Đối chiếu chương trình theo offer đã gắn. Một resource có thể có nhiều targets. |

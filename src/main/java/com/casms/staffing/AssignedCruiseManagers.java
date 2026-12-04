@@ -13,4 +13,23 @@ public final class AssignedCruiseManagers {
                       AND selected.status='ACTIVE' AND selected.role_in_cruise='%s')
                 """.formatted(role, cruiseId, userId, role);
     }
+
+    /** Older dossiers preserve their review scope; active HR-first dossiers are assigned. */
+    public static String reviewScope(String cruiseId, String userId) {
+        return """
+                (NOT EXISTS (SELECT 1 FROM "StaffingRequest" assigned_workflow
+                    WHERE assigned_workflow.cruise_id=%s AND assigned_workflow.hr_before_ship
+                      AND assigned_workflow.status NOT IN ('CANCELLED','RETURNED'))
+                 OR %s)
+                """.formatted(cruiseId, exists(cruiseId, userId, "OPERATIONS_MANAGER"));
+    }
+
+    public static boolean mayReadReceivedDossier(org.springframework.jdbc.core.JdbcTemplate jdbc,
+            java.util.UUID cruiseId, java.util.UUID actorId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS (SELECT 1 FROM "CruisePlanReview" r WHERE r.cruise_id=?
+                    AND r.submitted_at IS NOT NULL
+                    AND r.status IN ('SUBMITTED','APPROVED','REJECTED','REVISION_REQUESTED') AND %s)
+                """.formatted(reviewScope("r.cruise_id", "?")), Boolean.class, cruiseId, actorId));
+    }
 }

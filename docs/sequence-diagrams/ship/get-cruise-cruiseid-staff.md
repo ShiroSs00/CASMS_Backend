@@ -40,3 +40,7 @@ sequenceDiagram
 ## HR assignment lifecycle
 
 Returns assignment history with assigned and ended actor, time and removal reason. HR-only callers cannot see assignments of Admin accounts. See [assignment lifecycle](../ITINERARY-PROGRAM-FLOWS.md#một-chuyến-đang-hiệu-lực-cho-mỗi-nhân-viên).
+
+## Phạm vi đọc hồ sơ
+
+CRM nhận 403 khi đọc roster. OPS bị giới hạn theo phân công và giai đoạn xét duyệt ở workflow mới.

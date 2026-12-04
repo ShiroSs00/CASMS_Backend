@@ -163,3 +163,12 @@ Migration V31/V181 thêm trạng thái READY và chuyển giá DRAFT hoặc SUBM
 Hồi quy cuối đạt 26/26 với 0 lỗi và 0 bỏ qua. Nhóm HTTP xác nhận READY, GET đọc lại ID, quyền ASM, 410 và 409 khi revision cũ. Nhóm Phase03 xác nhận lưu giá READY trong hồ sơ, thay lựa chọn bằng giá mới, giữ lịch sử, chặn mua bằng READY và giữ giá booking đã chốt. Bộ cài mới V31 và HTTP tập trung đạt 2/2. PostgreSQL QA nâng cấp V180 → V181 thành công, cùng ba ca khóa checksum. Sequence docs bao phủ 867 route.
 
 Lượt kiểm rộng ban đầu còn một ca ngoài phần giá thuộc programUpdateMixedBatchReadbackAndIdempotentRevisionGuard. Fixture yêu cầu ASM tạo suất đặt dịch vụ và nhận 422 theo guard hiện có. Kết quả 26/26 không gồm ca này. Phê duyệt giá và các guard hồ sơ đã được kiểm riêng. Chưa có một ca HTTP dương xuyên toàn bộ vai trò với hồ sơ thương mại đầy đủ trên cùng chuyến.
+
+
+## Phạm vi CRM và OPS
+
+Staffing trả projection tổng quan cho CRM trên yêu cầu, pipeline và response thao tác. Tiến độ nhóm phân biệt WAITING, IN_PROGRESS và COMPLETED. Các trường nhân sự, khu vực, POS và chi tiết reset được lược bỏ. Panel bàn giao Ship giữ trạng thái và revision, lược bỏ nội dung điều phối. Snapshot hồ sơ trả CRM bỏ các trường bố trí, còn snapshot lưu và fingerprint giữ nguyên.
+
+OPS được giao nhận chi tiết staffing, roster, work-plan và vị trí dịch vụ khi hồ sơ HR trước Ship đã được gửi. Phạm vi cũng áp dụng ở danh sách và API xét duyệt. Quyền ghi phân công và bố trí tiếp tục thuộc HR và Ship. Hồ sơ lịch sử giữ cơ chế xét duyệt hiện hành. Đợt sửa không cần migration hay bổ sung quyền toàn cục cho CRM.
+
+Hồi quy PostgreSQL đạt 7/7, 0 lỗi và 0 bỏ qua. MockMvc kiểm CRM đúng chuyến được thấy tổng quan, không thấy định danh nhân sự, khu vực và POS lồng nhau, OPS đúng phân công đọc chi tiết sau khi nhận hồ sơ, OPS khác nhận 403 và OPS không sửa staffing. Fixture tạo hồ sơ đã nhận để kiểm riêng quyền đọc. Ba ca quyết định hồ sơ và ba ca package/cabin cũng qua. Chưa chạy một ca HTTP dương đi từ tạo chuyến có đầy đủ điều kiện thương mại tới phê duyệt cuối trên cùng chuyến.
