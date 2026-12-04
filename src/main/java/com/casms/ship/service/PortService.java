@@ -234,9 +234,10 @@ public class PortService {
 
     @Transactional
     public void deleteUnused(UUID portId) {
-        Port port = getPortById(portId);
+        Port port = portRepository.lockDirectory(portId)
+                .orElseThrow(() -> new ResourceNotFoundException("Port", portId));
 
-        if (portRepository.hasDirectoryReferences(portId)) {
+        if (portRepository.hasDirectoryReferences(portId) || portRepository.hasPortFeeHistory(portId)) {
             throw new BusinessException(
                     HttpStatus.CONFLICT,
                     "PORT_IN_USE",
@@ -244,6 +245,7 @@ public class PortService {
         }
 
         var before = snapshot(port);
+        portRepository.deleteUnusedPortFeeDefaults(portId);
         portRepository.deleteServedDestinations(portId);
         portRepository.delete(port);
         auditService.recordDirectoryMutation(

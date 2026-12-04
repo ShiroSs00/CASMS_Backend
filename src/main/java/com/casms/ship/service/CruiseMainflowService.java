@@ -604,10 +604,14 @@ public class CruiseMainflowService {
                     """, id)));
             var terms = saleTermsServices.getObject().read(id);
             out.put("saleTerms", terms.terms());
-            out.put("saleTermsMakerIds", json(jdbc.queryForObject("""
-                    SELECT COALESCE((SELECT to_jsonb(maker_ids) FROM "DepartureSaleTerms"
-                        WHERE cruise_id=?),'[]'::jsonb)::text
-                    """, String.class, id)));
+            if (terms.catalog()!=null) {
+                out.put("saleTermsCatalog",terms.catalog());
+            } else {
+                out.put("saleTermsMakerIds", json(jdbc.queryForObject("""
+                        SELECT COALESCE((SELECT to_jsonb(maker_ids) FROM "DepartureSaleTerms"
+                            WHERE cruise_id=?),'[]'::jsonb)::text
+                        """, String.class, id)));
+            }
             UUID shipId = (UUID) cruise(id, false).get("ship_id");
             out.put("cabinMappingEvidence", shipId == null ? "NONE" : cabinMappings.getObject().evidence(shipId));
         }
@@ -754,8 +758,10 @@ public class CruiseMainflowService {
         if (usesUnifiedPackages(id)) {
             b.addAll(packageSelections.getObject().blockers(id));
             var terms = saleTermsServices.getObject().read(id);
-            if (!Set.of("DRAFT", "PENDING_APPROVAL", "APPROVED").contains(terms.status()))
-                b.add("SALE_TERMS_REQUIRED");
+            if (terms.catalog()!=null)
+                terms.catalog().blockers().stream().map(DepartureChargeResolver.Blocker::code).distinct().forEach(b::add);
+            else if (!"APPROVED".equals(terms.status()))
+                b.add("COMMERCIAL_CATALOG_CONFIGURATION_REQUIRED");
         } else if (Boolean.TRUE.equals(
                 jdbc.queryForObject(
                         "SELECT EXISTS(SELECT 1 FROM \"CruisePricingPolicy\" WHERE cruise_id=?)",
@@ -1185,8 +1191,11 @@ SELECT EXISTS(SELECT 1 FROM "CruisePricingPolicy" p JOIN "Cruise" c USING(cruise
         Map<String, Object> c = cruise(id, true), r = row(id);
         expected(r, request.expectedRevision());
         String before = status(r), after;
-        String snapshot = planSnapshot(id);
         boolean unified = usesUnifiedPackages(id);
+        if (unified && Set.of("SUBMIT","APPROVE").contains(action)) {
+            saleTermsServices.getObject().lockCatalogForApproval();
+        }
+        String snapshot = planSnapshot(id);
         if (unified && !Objects.equals(request.fingerprint(), readinessFingerprint(id)))
             throw new BusinessException(HttpStatus.CONFLICT, "READINESS_FINGERPRINT_STALE",
                     "Hồ sơ đã thay đổi. Tải lại để đối chiếu trước khi quyết định.");
@@ -1221,12 +1230,7 @@ SELECT EXISTS(SELECT 1 FROM "CruisePricingPolicy" p JOIN "Cruise" c USING(cruise
                 if (staffing != null) {
                     staffing.confirmForPlanSubmission(id, actor, unified);
                 }
-                if (unified) {
-                    var terms = saleTermsServices.getObject();
-                    var view = terms.read(id);
-                    if ("DRAFT".equals(view.status()))
-                        terms.review(id, "submit", new DepartureSaleTermsService.Review(view.revision(), null), actor);
-                } else if (Boolean.TRUE.equals(
+                if (!unified && Boolean.TRUE.equals(
                         jdbc.queryForObject(
                                 "SELECT EXISTS(SELECT 1 FROM \"CruisePricingPolicy\" WHERE cruise_id=?)",
                                 Boolean.class,
@@ -1257,10 +1261,7 @@ SELECT EXISTS(SELECT 1 FROM "CruisePricingPolicy" p JOIN "Cruise" c USING(cruise
             }
             case "WITHDRAW" -> {
                 if (!"SUBMITTED".equals(before)) throw conflict();
-                if (unified) {
-                    saleTermsServices.getObject().recallForPlan(id, actor, request.reason());
-                }
-                else pricingServices.getObject().recallForPlan(id, actor, false);
+                if (!unified) pricingServices.getObject().recallForPlan(id, actor, false);
                 after = "WITHDRAWN";
             }
             case "APPROVE", "REJECT", "REQUEST_REVISION" -> {
@@ -1318,12 +1319,7 @@ SELECT EXISTS(SELECT 1 FROM "CruisePricingPolicy" p JOIN "Cruise" c USING(cruise
                     if (staffing != null) {
                         staffing.approveForPlanReview(id, actor, request.reason());
                     }
-                } else if (unified) {
-                    boolean isReject = "REJECT".equals(action);
-                    if (isReject || Boolean.TRUE.equals(request.recallSaleTerms())) {
-                        saleTermsServices.getObject().recallForPlan(id, actor, request.reason());
-                    }
-                } else {
+                } else if (!unified) {
                     pricingServices.getObject().recallForPlan(id, actor, true);
                 }
                 if (!"APPROVE".equals(action)) {
@@ -1469,7 +1465,7 @@ SELECT EXISTS(SELECT 1 FROM "CruisePricingPolicy" p JOIN "Cruise" c USING(cruise
         if (usesUnifiedPackages(id)) {
             var blockers = new ArrayList<String>();
             if (saleTermsServices.getObject().approvedFingerprint(id) == null)
-                blockers.add("SALE_TERMS_APPROVAL_REQUIRED");
+                blockers.add("COMMERCIAL_CATALOG_SNAPSHOT_REQUIRED");
             if (!Boolean.TRUE.equals(jdbc.queryForObject("""
                     SELECT EXISTS(SELECT 1 FROM "CruisePlanPackageSelectionItem" WHERE cruise_id=?)
                     AND NOT EXISTS(

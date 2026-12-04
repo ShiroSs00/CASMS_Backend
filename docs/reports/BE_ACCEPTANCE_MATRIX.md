@@ -101,3 +101,15 @@ AC 06-AC01–04, 08-AC04, 08-AC07 và SLOT-AC15 có yêu cầu trình bày/đi�
 | Duyệt hồ sơ và điều khoản | Kiểm bước duyệt giá của hồ sơ và hồi quy quyết định hồ sơ. Chưa có ca dương xuyên HTTP qua tất cả vai trò trên cùng chuyến có gói và điều khoản hợp lệ. |
 | Khách và booking | Phase03 chặn mua bằng READY, kiểm giá đã duyệt và snapshot khi đổi phiên bản gói. |
 | Route cũ và dữ liệu | Kiểm 410, Flyway cài mới V31, nâng cấp QA V181 và khóa checksum. |
+
+
+## Danh mục thuế và phí cảng
+
+| Phạm vi | Kết quả |
+| --- | --- |
+| Phủ danh mục | Bản sao PostgreSQL QA có 249 cảng và 996 dòng nội bộ. Tạo một cảng Singapore trong giao dịch xác minh đủ bốn dòng hoạt động. |
+| Quyền và luồng thương mại | MockMvc từ chối CRM ghi thuế. CRM phụ trách đọc tự động, OPS chưa nhận hồ sơ bị chặn. Ba ca contract HTTP xác minh 410 và không ghi yêu cầu cũ. |
+| Lượt qua cảng và thay thế | Ca PostgreSQL kiểm chuyến nội địa, quốc tế, lượt ghé lặp hợp lệ, trùng lượt đầu/cuối và một biểu phí được dùng. Đổi sang giá công bố giữ dòng nội bộ cũ đã đóng hiệu lực. |
+| Thuế và snapshot | Phí nội bộ tính thuế riêng. Phí công bố đã bao gồm VAT giữ mức công bố. Booking và hộp báo giá hồi quy qua. Tỷ giá, giá vé hỗn hợp và thuế ngoài chính sách được hỗ trợ cần xác minh riêng. |
+| Migration | Flyway cài mới đến V34, PostgreSQL QA nâng cấp V184 và kiểm khóa checksum. Bộ hồi quy 11/11, 0 lỗi, 0 bỏ qua. |
+| Một chuyến nội địa qua HTTP | 1/1 trên PostgreSQL QA. Từ chuẩn bị hồ sơ theo từng vai trò đến mở bán, báo giá 1.276.000 VND, tạo booking, xác nhận hợp đồng và thanh toán mô phỏng bằng Finance Officer, đọc lại booking Confirmed sau khi OPS đổi phí. Chuyến và lịch trình ban đầu dùng fixture. |

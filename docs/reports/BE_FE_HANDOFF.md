@@ -171,3 +171,72 @@ Màn hình phục vụ lấy roster theo chuyến và lượt. GET /servicepacka
 Các route import dưới context /api yêu cầu HR hoặc Admin có USER_CREATE. GET /employees/imports/template tải XLSX. POST /employees/imports nhận multipart file tối đa 2 MiB và trả HTTP 201 với batch preview. GET /employees/imports/{batchId} đọc lại batch. POST /employees/imports/{batchId}/confirm không có body. GET /employees/imports/{batchId}/result tải XLSX kết quả.
 
 Batch chứa batchId, status và rows. Mỗi row có rowNumber, employeeCode, result, error và employeeId. Hiển thị từng dòng theo PENDING, INVALID, CREATED hoặc FAILED. File sai hoặc thiếu trả EMPLOYEE_XLSX_INVALID. Khi confirm mất kết nối, đọc batch trước để phân biệt PREVIEW và CONFIRMED. Quyền đọc/xác nhận batch còn phụ thuộc chủ batch theo contract hiện hành.
+
+
+## Danh mục thuế và phí cảng
+
+OPS mở hai tab danh mục. Các route dưới context /api yêu cầu OPERATIONS_MANAGER. GET yêu cầu PORT_READ. POST và PUT yêu cầu PORT_UPDATE. POST trả 201, PUT trả 200. Đọc response `data` dưới dạng danh sách hoặc đối tượng `{id,data,updatedAt}`. Trạng thái hiệu lực phụ thuộc `active` và ngày. `effectiveTo` là ngày đầu tiên ngừng hiệu lực.
+
+| Tab | API | Bộ lọc GET |
+| --- | --- | --- |
+| Thuế | GET, POST /tax-rates và PUT /tax-rates/{id} | countryCode, taxCode, effectiveOn, active |
+| Phí cảng | GET, POST /port-passenger-fees và PUT /port-passenger-fees/{id} | keyword, portId, countryCode, trafficScope, passengerScope, chargeEvent, effectiveOn, active |
+
+Body thuế gồm taxCode, countryCode, nameVi, nameEn, rate, effectiveFrom, effectiveTo, active, sourceRef, sourceUrl và applicabilityNote. Rate là phần số, ví dụ 0.10 cho 10%. Body phí thay taxCode/countryCode/rate bằng portId, feeCode, trafficScope, passengerScope, chargeEvent, amount, currencyCode, vatIncluded và sourceKind. Hiển thị sourceKind theo nhãn PUBLISHED (công bố), CONTRACT (hợp đồng) hoặc INTERNAL_POLICY (quy ước nội bộ CASMS). Chỉ yêu cầu URL công bố cho nguồn PUBLISHED. Dùng DOMESTIC/INTERNATIONAL, CRUISE_PASSENGER/LOCAL_TOURIST_PASSAGE và ARRIVAL/DEPARTURE. Để ngừng sử dụng, gửi PUT với các trường hiện hành và active=false. Khi nhận 409 do thời gian chồng lấn, tải lại danh mục và kiểm khoảng hiệu lực.
+
+CRM bỏ thao tác yêu cầu thiết lập và form nhập thuế, phí theo chuyến. Dùng GET /cruise-plans/{cruiseId}/commercial-terms/sale. Hiển thị READY, MISSING hoặc APPROVED. Trong `catalog`, đọc `tax`, `fees`, `totalFeePerPassenger`, `currency` và `blockers`. Mỗi dòng phí có mã cảng, sự kiện, ngày hiệu lực và tariff với nguồn, ngày cập nhật và vatIncluded. Hồ sơ lịch sử có thể trả `catalog=null` cùng điều khoản đã lưu.
+
+Khi thiếu dữ liệu, hiển thị cảng và lượt trong blocker. Mỗi cảng có bốn cấu hình phí khách cruise theo mặc định. Tổng phí null biểu thị thuế hoặc tiền tệ chưa đủ điều kiện tính. Mức nội bộ hiển thị số tiền trước thuế, tiền thuế áp dụng và tổng phải trả theo từng lượt. Mức nội bộ phải được ghi rõ là quy ước CASMS. Các công việc chuẩn bị vẫn tiếp tục. CRM nộp và OPS duyệt ở cấp hồ sơ. Khi nguồn đổi sau khi nộp, mở lại hồ sơ để cập nhật bằng chứng. Route thiết lập cũ trả 410 SALE_TERMS_SETUP_RETIRED với caller đủ quyền.
+
+
+Ví dụ body cập nhật mức nội bộ có hiệu lực mới cho lượt rời.
+
+```json
+{
+  "portId": "b1000000-0000-0000-0000-000000000007",
+  "feeCode": "VNHLG-DOM-OUT",
+  "nameVi": "Phí hành khách nội bộ - lượt rời",
+  "nameEn": "Internal passenger charge - departure",
+  "trafficScope": "DOMESTIC",
+  "passengerScope": "CRUISE_PASSENGER",
+  "chargeEvent": "DEPARTURE",
+  "amount": 40000,
+  "currencyCode": "VND",
+  "vatIncluded": false,
+  "effectiveFrom": "2027-01-01",
+  "effectiveTo": null,
+  "active": true,
+  "sourceKind": "INTERNAL_POLICY",
+  "sourceRef": "CASMS-PORT-FEE-POLICY-V1",
+  "sourceUrl": null,
+  "applicabilityNote": "Mức quy ước CASMS. Chưa gồm thuế áp dụng."
+}
+```
+
+Khi PUT thay nguồn hoặc số tiền, dùng ngày hiệu lực mới và lưu lại ID trong response. Đối tượng mới có thể có ID khác ID trên URL. Trên màn hình chuyến, mỗi phần tử `catalog.fees` có `feeTaxAmount` và `payableAmount`. `catalog.internalFeeTax` ghi nguồn thuế áp cho phí nội bộ. Số tiền `totalFeePerPassenger` đã gồm phần thuế của phí.
+
+
+Tìm kiếm với `GET /api/port-passenger-fees?keyword=Ha%20Long`. Server so khớp chuỗi theo tên cảng, mã cảng, mã hoặc tên quốc gia. Bỏ lọc `effectiveOn` và `active` nếu cần xem lịch sử. Dùng `data[].data.portId` nhóm biểu phí theo cảng. Đọc mã và tên cảng từ danh mục cảng hiện hành.
+
+Hồ sơ vé du lịch nội địa Việt Nam theo mô hình giá chưa VAT dùng chính sách `VAT_CRUISE_FARE_EXCLUSIVE`. Hiển thị thuế suất từ `catalog.tax.data.rate` cùng căn cứ và ngày hiệu lực. Khi cả hành trình bán và biểu phí dùng VND, FE gửi số tiền VND bình thường và không yêu cầu nhập tỷ giá. Mã `PORT_FEE_CURRENCY_UNSUPPORTED` báo lệch tiền tệ biểu phí, còn `TAX_CATALOG_POLICY_MISSING` báo chưa có chính sách thuế phù hợp cho phạm vi sản phẩm. Hồ sơ cần rà lại khi nhận `READINESS_FINGERPRINT_STALE` hoặc `PLAN_SNAPSHOT_STALE`. Booking lịch sử tiếp tục đọc tổng tiền đã lưu.
+
+### Màn hình OPS xét duyệt chuyến
+
+OPS được phân công mở hồ sơ đã nhận rồi đọc GET /api/cruise-plans/{cruiseId}/commercial-terms/sale. Hiển thị phạm vi từ catalog.trafficScope và thuế giá vé từ catalog.tax. Trong bảng lượt cảng, dùng stopId nếu có, portCode, portName, event và effectiveOn để phân biệt các lượt ghé cùng cảng. Hiển thị tariff.data.amount, tariff.data.sourceKind, feeTaxAmount và payableAmount. Dùng catalog.totalFeePerPassenger cho tổng phí mỗi khách. Khi hồ sơ đã duyệt, API trả kết quả đã chốt trên hồ sơ đó.
+
+Nút duyệt hồ sơ gọi POST /api/cruise-plans/{cruiseId}/approve bằng revision và fingerprint trên hồ sơ đang hiển thị. Tải lại chi tiết khi nhận 409 do hồ sơ đổi. Các API danh mục chịu quyền PORT_READ hoặc PORT_UPDATE riêng. Nguồn PUBLISHED thiếu URL trả 422 PORT_FEE_PUBLISHED_SOURCE_REQUIRED. API thiết lập cũ trả 410 cho người có quyền gọi route.
+
+## Giả định và dự báo kinh tế chuyến
+
+Dùng GET /api/cruises/{cruiseId}/preparation/economics-assumption để đọc revision và giả định hiện hành. Revision 0 nghĩa là chuyến chưa có giả định. Quyền đọc theo màn hình ngân sách.
+
+Cruise Manager phụ trách gửi PUT trên cùng route khi hồ sơ còn chỉnh sửa được. Ví dụ request {"expectedRevision":0,"minimumOperationalPassengers":20,"forecastNetFareVnd":1200000,"forecastAncillaryNetVnd":0,"assumptionNote":"Dự báo từ phương án bán hiện tại"}. Số tiền là VND thuần trên một khách. Có thể để null nếu chưa có căn cứ. Mỗi lần lưu tăng revision và lưu audit trước/sau. Với 409 STALE_REVISION, tải lại dữ liệu trước khi lưu tiếp.
+
+Đọc lại GET /api/cruises/{cruiseId}/preparation/economics-forecast. Hiển thị minimumOperationalPassengers riêng với breakEvenPassengers. Khi INCOMPLETE, giữ các số chưa tính ở trạng thái thiếu dữ liệu. Khi NO_FINITE_BREAK_EVEN, hiển thị đóng góp trên khách không dương. Sau khi lưu dòng chi phí, tải lại dự báo.
+
+
+### Dòng chi phí của Cruise Manager
+
+GET /api/cruises/{cruiseId}/preparation/cost-lines trả revision mới nhất của mỗi dòng theo phạm vi đọc ngân sách. Cruise Manager phụ trách lưu bằng PUT trên cùng route khi hồ sơ còn chỉnh sửa được.
+
+Ví dụ tạo dòng mới với {"expectedRevision":0,"category":"SHIP","description":"Chi phí thuê tàu","unit":"TRIP","basis":"FIXED","quantity":1,"unitCost":10000000,"estimateBasis":"Dự toán thuê tàu"}. Backend trả data.lineKey, revision, status và estimatedVnd. Với chi phí biến đổi, gửi quantity là số đơn vị dự kiến cho toàn chuyến ở quy mô dự báo. Khi chỉnh sửa, gửi lineKey, expectedRevision và changeReason. Tải lại khi nhận 409 STALE_REVISION. Dòng trước được giữ với trạng thái SUPERSEDED. Chỉ tính phiên bản mới nhất trong dự báo.

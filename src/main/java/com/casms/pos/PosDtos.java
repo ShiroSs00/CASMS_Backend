@@ -8,6 +8,7 @@ import java.util.Set;
 import java.util.UUID;
 import com.casms.activity.controller.ActivityController;
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import jakarta.validation.Valid;
 import java.util.List;
 
@@ -48,7 +49,7 @@ public final class PosDtos {
             Set<PosPermission> permissions) {}
 
     public record TerminalInput(
-            @NotNull UUID areaId,
+            UUID areaId,
             @NotBlank @Size(max = 60) String code,
             @NotBlank @Size(max = 200) String name,
             @NotNull Set<@NotNull PosPermission> permissions,
@@ -128,7 +129,10 @@ public final class PosDtos {
             String code,
             String name,
             Set<PosPermission> permissions,
-            boolean enabled) {}
+            boolean enabled) {
+        @JsonProperty("placementStatus")
+        public String placementStatus() { return areaId == null ? "UNASSIGNED" : "ASSIGNED"; }
+    }
 
     public record Credential(Terminal terminal, String deviceSecret) {}
 

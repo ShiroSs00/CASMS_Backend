@@ -1,30 +1,30 @@
-# GET `/cruises/{cruiseId}/staffing-requests`
-
-Đọc revision lịch trình, dịch vụ và yêu cầu hiện có trong phạm vi chuyến.
+# GET /cruises/{cruiseId}/staffing-requests
 
 ```mermaid
 sequenceDiagram
-    actor Caller as Người dùng có quyền
-    participant API as StaffingWorkflowController
-    participant WF as StaffingWorkflowService
-    participant DB as PostgreSQL
-    Caller->>API: GET /cruises/{cruiseId}/staffing-requests
-    API->>WF: preparation với principal hiện hành
-    WF->>DB: Đọc và kiểm tra phạm vi dữ liệu
-    alt Thiếu quyền hoặc điều kiện xử lý
-        WF-->>API: BusinessException
-        API-->>Caller: Phản hồi lỗi
-    else Đủ điều kiện
-        DB-->>WF: Dữ liệu yêu cầu
-        WF-->>API: Kết quả
-        API-->>Caller: ApiResponse
+    title GET /cruises/{cruiseId}/staffing-requests — StaffingWorkflowController.preparation
+    actor Client
+    participant Security as Spring Security / JWT filters
+    participant Controller as StaffingWorkflowController
+    participant Service as Resolved application service
+    participant Repository as Repository collaborators
+    participant DB as Database
+
+    Client->>Security: GET /cruises/{cruiseId}/staffing-requests + request
+    alt Authentication or authorization rejected
+        Security-->>Client: 401 / 403
+    else Request reaches handler
+        Security->>Controller: invoke preparation(...)
+        opt Bean validation when handler parameter has @Valid
+            Controller->>Controller: Validate request constraints
+        end
+        Controller->>Service: workflow.preparation()
+
+
+        Note over Service,Repository: No @Transactional found on traced service method; repository calls may still join an outer transaction. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
+        Note over Controller,Repository: No direct repository interaction found in traced method body
+        Service-->>Controller: Domain result
+        Controller-->>Client: HTTP response (verify DTO and status)
+
     end
 ```
-
-[Xem đầy đủ các bước bàn giao](../SHIP-STAFFING-HANDOFF.md).
-
-Phần thay đổi đã rà soát về quyền theo tàu, thông báo và bước HR được mô tả trong [luồng staffing](../SHIP-STAFFING-HANDOFF.md#phạm-vi-quản-lý-tàu-và-chuyển-giao-v2).
-
-## Phạm vi đọc hồ sơ
-
-CRM được giao chuyến nhận tiến độ và tổng số theo dịch vụ từ Snapshot đã rút gọn. Response có departmentProgress để nhóm trạng thái và việc còn thiếu.

@@ -105,6 +105,11 @@ public class PosRepository {
                 .toList();
     }
 
+    boolean shipExists(UUID ship) {
+        return Boolean.TRUE.equals(jdbc.queryForObject(
+                "SELECT EXISTS (SELECT 1 FROM \"Ship\" WHERE ship_id=?)", Boolean.class, ship));
+    }
+
     void createDevice(PosDtos.Terminal t, String hash) {
         jdbc.update(
                 "INSERT INTO \"PosTerminal\""
@@ -118,10 +123,12 @@ public class PosRepository {
                 hash,
                 csv(t.permissions()),
                 t.enabled());
-        jdbc.update(
-                "INSERT INTO \"PosTerminalArea\" (terminal_id,area_object_id) VALUES (?,?)",
-                t.terminalId(),
-                t.areaId());
+        if (t.areaId() != null) {
+            jdbc.update(
+                    "INSERT INTO \"PosTerminalArea\" (terminal_id,area_object_id) VALUES (?,?)",
+                    t.terminalId(),
+                    t.areaId());
+        }
     }
 
     void updateDevice(UUID id, PosDtos.TerminalUpdate input) {
@@ -167,19 +174,44 @@ public class PosRepository {
         return count == null ? 0 : count;
     }
 
+    boolean hasBlockingCruiseUsage(UUID terminal, UUID currentCruiseId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("""
+                WITH target AS (
+                    SELECT departure_datetime,return_datetime FROM "Cruise" WHERE cruise_id=?
+                )
+                SELECT EXISTS (
+                    SELECT 1 FROM "StaffingActiveArea" a JOIN "StaffingRequest" r USING(request_id)
+                    JOIN "Cruise" c USING(cruise_id)
+                    LEFT JOIN "CruisePlanReview" p USING(cruise_id)
+                    WHERE a.terminal_id=? AND r.status NOT IN ('CANCELLED','RETURNED','REJECTED')
+                      AND c.status NOT IN ('CANCELLED','COMPLETED')
+                      AND (c.status IN ('PUBLISHED','IN_PROGRESS') OR (
+                           c.cruise_id IS DISTINCT FROM ? AND (p.status='APPROVED' OR r.status='OPS_APPROVED')
+                           AND (NOT EXISTS(SELECT 1 FROM target) OR EXISTS(
+                               SELECT 1 FROM target t WHERE t.departure_datetime<c.return_datetime
+                                   AND c.departure_datetime<t.return_datetime))))
+                    UNION ALL
+                    SELECT 1 FROM "PosSession" s JOIN "Cruise" c USING(cruise_id)
+                    WHERE s.terminal_id=? AND s.revoked_at IS NULL AND s.expires_at>clock_timestamp()
+                      AND c.status IN ('PUBLISHED','IN_PROGRESS')
+                )
+                """,Boolean.class,currentCruiseId,terminal,currentCruiseId,terminal));
+    }
+
     void relocateDevice(UUID terminalId, UUID targetAreaId) {
-        jdbc.update(
-                "UPDATE \"PosTerminal\" SET area_object_id=? WHERE terminal_id=?",
-                targetAreaId,
-                terminalId);
-        jdbc.update(
-                """
-                INSERT INTO "PosTerminalArea" (terminal_id, area_object_id, enabled)
-                VALUES (?, ?, true)
-                ON CONFLICT (terminal_id, area_object_id) DO UPDATE SET enabled = true
-                """,
-                terminalId,
-                targetAreaId);
+        // Callers hold the terminal row lock while updating all active placement state.
+        jdbc.update("""
+                UPDATE "PosTerminalArea" SET enabled=false
+                WHERE terminal_id=? AND enabled AND area_object_id IS DISTINCT FROM ?
+                """, terminalId,targetAreaId);
+        jdbc.update("UPDATE \"PosTerminal\" SET area_object_id=? WHERE terminal_id=?",targetAreaId,terminalId);
+        if (targetAreaId != null) {
+            jdbc.update("""
+                    INSERT INTO "PosTerminalArea" (terminal_id, area_object_id, enabled)
+                    VALUES (?, ?, true)
+                    ON CONFLICT (terminal_id, area_object_id) DO UPDATE SET enabled=true
+                    """,terminalId,targetAreaId);
+        }
         revokeDevice(terminalId);
     }
 

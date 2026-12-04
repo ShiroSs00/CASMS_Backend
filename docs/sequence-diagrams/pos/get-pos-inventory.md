@@ -2,27 +2,29 @@
 
 ```mermaid
 sequenceDiagram
-    actor Client as POS Manager
-    participant Auth as Spring Security / method security
-    participant API as PosInventoryController
-    participant Service as PosInventoryService
-    participant JDBC as JdbcTemplate
-    participant DB as PostgreSQL
-    Client->>Auth: GET /pos/inventory?page=0&size=20
-    alt Inactive principal, missing POS_MANAGE or invalid identity
-        Auth-->>Client: 401 / 403; inventory service is not invoked
-    else Enabled principal with POS_MANAGE
-        Auth->>API: Validate page >= 0 and size 1..100
-        API->>Service: list(page, size)
-        Service->>JDBC: Read-only transaction; bind limit and offset
-        JDBC->>DB: SELECT inventory and optional service category
-        Note over DB: V11/V161 remove unused synthetic seed rows before inventory reads
-        DB-->>JDBC: Ordered inventory rows
-        JDBC-->>Service: Map non-secret inventory fields
-        Note over Service,DB: No terminal is created, assigned, enabled or given credentials by this route.
-        Service-->>API: Page entries, including status and nullable terminal ID
-        API-->>Client: 200 ApiResponse<List<InventoryItem>>
+    title GET /pos/inventory — PosInventoryController.list
+    actor Client
+    participant Security as Spring Security / JWT filters
+    participant Controller as PosInventoryController
+    participant Service as Resolved application service
+    participant Repository as Repository collaborators
+    participant DB as Database
+
+    Client->>Security: GET /pos/inventory + request
+    alt Authentication or authorization rejected
+        Security-->>Client: 401 / 403
+    else Request reaches handler
+        Security->>Controller: invoke list(...)
+        opt Bean validation when handler parameter has @Valid
+            Controller->>Controller: Validate request constraints
+        end
+        Controller->>Service: inventory.list()
+
+
+        Note over Service,Repository: No @Transactional found on traced service method; repository calls may still join an outer transaction. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
+        Note over Controller,Repository: No direct repository interaction found in traced method body
+        Service-->>Controller: Domain result
+        Controller-->>Client: HTTP response (verify DTO and status)
+
     end
 ```
-
-`READY_UNASSIGNED` is inventory only. A separate approved POS provisioning flow must validate the ship, published physical area, account, permissions and credentials before creating or enabling a terminal.

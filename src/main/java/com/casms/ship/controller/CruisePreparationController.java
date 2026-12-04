@@ -72,6 +72,68 @@ public class CruisePreparationController {
         return ApiResponse.success(preparationService.operatingBudget(cruiseId, principal));
     }
 
+    public record CostLineRequest(
+            UUID lineKey, @NotNull @jakarta.validation.constraints.PositiveOrZero Integer expectedRevision,
+            @NotBlank @Size(max=30) String category, @NotBlank @Size(max=2000) String description,
+            @NotBlank @Size(max=30) String unit, @NotNull CruisePreparationService.CostBasis basis,
+            @NotNull @jakarta.validation.constraints.PositiveOrZero @jakarta.validation.constraints.Digits(integer=10,fraction=4)
+            BigDecimal quantity,
+            @NotNull @jakarta.validation.constraints.PositiveOrZero @jakarta.validation.constraints.Digits(integer=15,fraction=4)
+            BigDecimal unitCost,
+            @NotBlank @Size(max=2000) String estimateBasis, @Size(max=2000) String changeReason) {}
+
+    @GetMapping("/cost-lines")
+    @PreAuthorize("hasAnyAuthority('CRUISE_PREPARATION_SUBMIT','CRUISE_PREPARATION_CONFIRM')")
+    public ApiResponse<List<CruisePreparationService.CostLine>> costLines(
+            @PathVariable UUID cruiseId, @AuthenticationPrincipal CasmsPrincipal principal) {
+        return ApiResponse.success(preparationService.costLines(cruiseId, principal));
+    }
+
+    @PutMapping("/cost-lines")
+    @PreAuthorize("hasRole('CRUISE_MANAGER') and hasAuthority('CRUISE_PREPARATION_SUBMIT')")
+    public ApiResponse<CruisePreparationService.CostLine> saveCostLine(
+            @PathVariable UUID cruiseId, @Valid @RequestBody CostLineRequest request,
+            @AuthenticationPrincipal CasmsPrincipal principal) {
+        return ApiResponse.success(preparationService.saveCostLine(cruiseId,
+                new CruisePreparationService.CostLine(request.lineKey(), request.expectedRevision(), null,
+                        request.category(), request.description(), request.unit(), request.basis(), request.quantity(),
+                        request.unitCost(), null, null, request.estimateBasis(), request.changeReason()), principal));
+    }
+
+    public record ForecastAssumptionRequest(
+            @NotNull @jakarta.validation.constraints.PositiveOrZero Long expectedRevision,
+            @jakarta.validation.constraints.Positive Integer minimumOperationalPassengers,
+            @jakarta.validation.constraints.PositiveOrZero @jakarta.validation.constraints.Digits(integer = 15, fraction = 4)
+            BigDecimal forecastNetFareVnd,
+            @jakarta.validation.constraints.PositiveOrZero @jakarta.validation.constraints.Digits(integer = 15, fraction = 4)
+            BigDecimal forecastAncillaryNetVnd,
+            @NotBlank @Size(max = 2000) String assumptionNote) {}
+
+    @GetMapping("/economics-assumption")
+    @PreAuthorize("hasAnyAuthority('CRUISE_PREPARATION_SUBMIT','CRUISE_PREPARATION_CONFIRM')")
+    public ApiResponse<CruisePreparationService.ForecastAssumption> forecastAssumption(
+            @PathVariable UUID cruiseId, @AuthenticationPrincipal CasmsPrincipal principal) {
+        return ApiResponse.success(preparationService.forecastAssumption(cruiseId, principal));
+    }
+
+    @PutMapping("/economics-assumption")
+    @PreAuthorize("hasRole('CRUISE_MANAGER') and hasAuthority('CRUISE_PREPARATION_SUBMIT')")
+    public ApiResponse<CruisePreparationService.ForecastAssumption> saveForecastAssumption(
+            @PathVariable UUID cruiseId, @Valid @RequestBody ForecastAssumptionRequest request,
+            @AuthenticationPrincipal CasmsPrincipal principal) {
+        return ApiResponse.success(preparationService.saveForecastAssumption(cruiseId,
+                new CruisePreparationService.ForecastAssumption(request.expectedRevision(),
+                        request.minimumOperationalPassengers(), request.forecastNetFareVnd(),
+                        request.forecastAncillaryNetVnd(), request.assumptionNote()), principal));
+    }
+
+    @GetMapping("/economics-forecast")
+    @PreAuthorize("hasAnyAuthority('CRUISE_PREPARATION_SUBMIT','CRUISE_PREPARATION_CONFIRM')")
+    public ApiResponse<CruisePreparationService.EconomicsForecast> economicsForecast(
+            @PathVariable UUID cruiseId, @AuthenticationPrincipal CasmsPrincipal principal) {
+        return ApiResponse.success(preparationService.economicsForecast(cruiseId, principal));
+    }
+
     @PreAuthorize("hasRole('CRUISE_MANAGER') and hasAuthority('CRUISE_PREPARATION_SUBMIT')")
     @PostMapping("/operating-budget/submit")
     public ApiResponse<CruisePreparationService.OperatingBudget> submitBudget(

@@ -9,6 +9,7 @@ import com.casms.common.exception.BusinessException;
 import com.casms.common.exception.ResourceNotFoundException;
 import com.casms.common.util.NewWriteCurrency;
 import com.casms.identity.enums.Permission;
+import com.casms.identity.enums.Role;
 import com.casms.payment.entity.*;
 import com.casms.payment.enums.*;
 import com.casms.payment.repository.*;
@@ -26,6 +27,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -160,12 +162,15 @@ public class PosService {
     }
 
     public List<PosDtos.Terminal> terminals(UUID ship) {
+        requireCatalogOperator();
         return repository.devices(ship);
     }
 
     public PosDtos.Credential create(UUID ship, PosDtos.TerminalInput input) {
-        var area = area(ship, input.areaId(), true);
-        if ("ACTIVITY_SPACE".equals(area.areaUsage()) && hasServicePermission(input.permissions())) {
+        requireCatalogOperator();
+        if (!repository.shipExists(ship)) throw new ResourceNotFoundException("Ship", ship);
+        var area = input.areaId() == null ? null : area(ship, input.areaId(), true);
+        if (area != null && "ACTIVITY_SPACE".equals(area.areaUsage()) && hasServicePermission(input.permissions())) {
             throw new BusinessException(
                     HttpStatus.CONFLICT,
                     "ACTIVITY_AREA_SERVICE_POS_CONFLICT",
@@ -186,6 +191,7 @@ public class PosService {
     }
 
     public PosDtos.Terminal update(UUID id, PosDtos.TerminalUpdate input) {
+        requireCatalogOperator();
         device(id);
         if (hasServicePermission(input.permissions()) && repository.terminalLinkedToActivitySpace(id)) {
             throw new BusinessException(
@@ -198,6 +204,7 @@ public class PosService {
     }
 
     public PosDtos.Credential rotate(UUID id) {
+        requireCatalogOperator();
         var d = device(id);
         String secret = secret();
         repository.rotate(id, encoder.encode(secret));
@@ -206,16 +213,11 @@ public class PosService {
 
     public PosDtos.TerminalRelocationResult relocateTerminal(
             UUID terminalId, PosDtos.TerminalRelocateInput input, CasmsPrincipal actor) {
-        if (actor == null
-                || !actor.isEnabled()
-                || !actor.isAccountNonLocked()
-                || !actor.hasPermission(Permission.POS_MANAGE)) {
-            throw denied("POS_MANAGE authority is required to relocate a POS terminal");
-        }
+        requireCatalogOperator(actor);
         var current = device(terminalId).terminal();
         UUID previousAreaId = current.areaId();
         UUID targetAreaId = input.targetAreaId();
-        if (previousAreaId.equals(targetAreaId)) {
+        if (Objects.equals(previousAreaId, targetAreaId)) {
             throw conflict("POS_RELOCATION_SAME_AREA", "Máy POS đã được lắp đặt tại khu vực này.");
         }
         var targetArea = area(current.shipId(), targetAreaId, true);
@@ -226,13 +228,7 @@ public class PosService {
                     "Khu vực hoạt động chỉ cho phép máy POS hoạt động, không thể di chuyển máy POS có quyền bán dịch vụ vào đây.");
         }
         int activeCruises = repository.countActiveOrOpenCruisesUsingTerminal(terminalId);
-        if (activeCruises > 0 && !input.confirmActiveCruiseImpact()) {
-            throw conflict(
-                    "POS_RELOCATION_ACTIVE_CRUISE_IMPACT",
-                    "Máy POS đang được sử dụng bởi "
-                            + activeCruises
-                            + " chuyến đang mở bán hoặc vận hành. Cần xác nhận rõ ràng tác động trước khi di chuyển.");
-        }
+        accessRules.requireNoBlockingUsage(terminalId,null);
         String trimmedReason = input.reason().trim();
         repository.relocateDevice(terminalId, targetAreaId);
         AuditLog audit = new AuditLog();
@@ -271,6 +267,7 @@ public class PosService {
         employee(user);
         var d = device(id);
         if (!d.terminal().enabled()) throw denied("Invalid or inactive POS device");
+        if (d.terminal().areaId() == null) throw denied("POS device has no assigned serving area");
         Instant deviceExpiry = deviceAccounts.authenticate(id, input);
         if (deviceExpiry == null
                 && (input.deviceSecret() == null
@@ -666,6 +663,19 @@ public class PosService {
             throw denied("POS session expired or revoked");
         var scoped = scopedTerminal(d, assignment.areaId());
         return new Access(scoped, area(d.shipId(), assignment.areaId(), true), user, assignment);
+    }
+
+    static void requireCatalogOperator() {
+        var auth = SecurityContextHolder.getContext().getAuthentication();
+        requireCatalogOperator(auth != null && auth.getPrincipal() instanceof CasmsPrincipal actor ? actor : null);
+    }
+
+    private static void requireCatalogOperator(CasmsPrincipal actor) {
+        if (actor == null || !actor.isEnabled() || !actor.isAccountNonLocked()
+                || !actor.hasAnyRole(Role.ADMIN, Role.OPERATIONS_MANAGER)
+                || !actor.hasPermission(Permission.POS_MANAGE)) {
+            throw denied("POS catalog requires an active ADMIN or OPERATIONS_MANAGER with POS_MANAGE");
+        }
     }
 
     private static void employee(CasmsPrincipal user) {

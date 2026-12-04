@@ -74,7 +74,7 @@ class SaleTermsInboxPostgresIntegrationTest {
     @BeforeEach
     void setUp() {
         crm = actor(Role.CRUISE_MANAGER, "CRUISE_UPDATE_DRAFT", "CRUISE_READ");
-        ops = actor(Role.OPERATIONS_MANAGER, "CRUISE_PRICING_APPROVE", "CRUISE_READ");
+        ops = actor(Role.OPERATIONS_MANAGER, "CRUISE_PRICING_APPROVE", "CRUISE_READ", "PORT_READ");
         opsWithoutPricingPermission = actor(Role.OPERATIONS_MANAGER, "CRUISE_READ");
         departurePort = port("Inbox departure");
         returnPort = port("Inbox return");
@@ -89,94 +89,48 @@ class SaleTermsInboxPostgresIntegrationTest {
     }
 
     @Test
-    void returnsEmptyInbox() throws Exception {
+    void setupQueueIsRetiredForAuthorizedOps() throws Exception {
         mvc.perform(get(INBOX).with(ops))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.length()").value(0));
+                .andExpect(status().isGone())
+                .andExpect(jsonPath("$.code").value("SALE_TERMS_SETUP_RETIRED"));
+        mvc.perform(get(INBOX).with(opsWithoutPricingPermission)).andExpect(status().isForbidden());
     }
 
     @Test
-    void listsOnlyPendingCruiseWithItsPorts() throws Exception {
-        UUID pending = cruise("Pending setup");
-        cruise("Unrequested draft");
-        requestSetup(pending);
-        String cruiseCode = jdbc.queryForObject(
-                "SELECT cruise_code FROM \"Cruise\" WHERE cruise_id=?", String.class, pending);
-
-        mvc.perform(get(INBOX).with(ops))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.length()").value(1))
-                .andExpect(jsonPath("$.data[0].cruiseId").value(pending.toString()))
-                .andExpect(jsonPath("$.data[0].cruiseCode").value(cruiseCode))
-                .andExpect(jsonPath("$.data[0].cruiseName").value("Pending setup"))
-                .andExpect(jsonPath("$.data[0].departurePort").value("Inbox departure"))
-                .andExpect(jsonPath("$.data[0].returnPort").value("Inbox return"))
-                .andExpect(jsonPath("$.data[0].ports.length()").value(0));
-    }
-
-    @Test
-    void deniesOpsWithoutPricingPermission() throws Exception {
-        UUID cruise = cruise("Pending setup");
-        requestSetup(cruise);
-
-        mvc.perform(get(INBOX).with(opsWithoutPricingPermission))
-                .andExpect(status().isForbidden());
-        mvc.perform(get(TERMS, cruise).with(opsWithoutPricingPermission))
-                .andExpect(status().isForbidden());
-    }
-
-    @Test
-    void allowsOpsToReadTermsOnlyForRequestedDraft() throws Exception {
-        UUID requested = cruise("Pending setup");
-        UUID unrelated = cruise("Unrequested draft");
-        requestSetup(requested);
-
-        mvc.perform(get(TERMS, requested).with(ops))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.status").value("MISSING"));
-        mvc.perform(get(TERMS, unrelated).with(ops))
-                .andExpect(status().isForbidden());
-    }
-
-    @Test
-    void savingTermsCompletesRequestAndRemovesItFromInbox() throws Exception {
-        UUID cruise = cruise("Pending setup");
-        requestSetup(cruise);
-
-        mvc.perform(put(TERMS, cruise).with(ops).with(csrf()).contentType(MediaType.APPLICATION_JSON)
-                        .content("""
-                                {
-                                  "expectedRevision": 0,
-                                  "terms": {
-                                    "tax": {"applicability": "NOT_APPLICABLE", "reason": "Test tax"},
-                                    "portFee": {"applicability": "NOT_APPLICABLE", "reason": "Test port fee"}
-                                  }
-                                }
-                                """))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.status").value("DRAFT"))
-                .andExpect(jsonPath("$.data.revision").value(1));
-
-        assertTrue(Boolean.TRUE.equals(jdbc.queryForObject("""
-                SELECT completed_at IS NOT NULL FROM "CruiseSaleTermsRequest" WHERE cruise_id=?
-                """, Boolean.class, cruise)));
-        assertEquals(1L, jdbc.queryForObject("""
-                SELECT count(*) FROM "Notification" n
-                JOIN "CruiseSaleTermsRequest" r ON r.requested_by=n.recipient_user_id
-                WHERE r.cruise_id=? AND n.notification_type='CRUISE_SALE_TERMS_UPDATED'
-                """, Long.class, cruise));
-        mvc.perform(get(INBOX).with(ops))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.length()").value(0));
-        mvc.perform(get(REQUEST, cruise).with(crm))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data").value(false));
-    }
-
-    private void requestSetup(UUID cruise) throws Exception {
+    void retiredRequestDoesNotCreateRows() throws Exception {
+        UUID cruise = cruise("Deprecated setup");
         mvc.perform(post(REQUEST, cruise).with(crm).with(csrf()))
+                .andExpect(status().isGone())
+                .andExpect(jsonPath("$.code").value("SALE_TERMS_SETUP_RETIRED"));
+        mvc.perform(get(REQUEST, cruise).with(crm)).andExpect(status().isGone());
+        assertEquals(0L, jdbc.queryForObject("""
+                SELECT count(*) FROM "CruiseSaleTermsRequest" WHERE cruise_id=?
+                """, Long.class, cruise));
+    }
+
+    @Test
+    void assignedCoordinatorReadsAutomaticTermsWithoutASetupRequest() throws Exception {
+        UUID cruise = cruise("Catalog setup");
+        mvc.perform(get(TERMS, cruise).with(crm))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data").value(true));
+                .andExpect(jsonPath("$.data.catalog.fees.length()").value(2))
+                .andExpect(jsonPath("$.data.catalog.fees[0].tariff.data.sourceKind").value("INTERNAL_POLICY"));
+        mvc.perform(get(TERMS, cruise).with(ops)).andExpect(status().isForbidden());
+        mvc.perform(get(TERMS, cruise).with(opsWithoutPricingPermission)).andExpect(status().isForbidden());
+    }
+
+    @Test
+    void searchesFeeByPortNameCodeAndCountry() throws Exception {
+        String portCode = jdbc.queryForObject("SELECT port_code FROM \"Port\" WHERE port_id=?", String.class, departurePort);
+        for (String keyword : java.util.List.of(" inbox departure ", portCode.toLowerCase(java.util.Locale.ROOT), "VN")) {
+            mvc.perform(get("/port-passenger-fees").param("portId", departurePort.toString())
+                            .param("active", "true").param("keyword", keyword).with(ops))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.data.length()").value(4));
+        }
+        mvc.perform(get("/port-passenger-fees").param("portId", departurePort.toString())
+                        .param("keyword", "%").with(ops))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data").isEmpty());
+        mvc.perform(get("/port-passenger-fees").with(crm)).andExpect(status().isForbidden());
     }
 
     private UUID cruise(String name) {

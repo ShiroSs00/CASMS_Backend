@@ -92,7 +92,7 @@ public class PosController {
     }
 
     @Operation(summary = "List configured POS terminals on a ship, without device credentials")
-    @PreAuthorize("hasAuthority('POS_MANAGE') and principal.enabled and principal.accountNonLocked")
+    @PreAuthorize("hasAnyRole('ADMIN','OPERATIONS_MANAGER') and hasAuthority('POS_MANAGE') and principal.enabled and principal.accountNonLocked")
     @GetMapping("/ships/{shipId}/pos-terminals")
     public ApiResponse<List<PosDtos.Terminal>> terminals(@PathVariable UUID shipId) {
         return ApiResponse.success(service.terminals(shipId));
@@ -100,8 +100,8 @@ public class PosController {
 
     @Operation(
             summary =
-                    "Create a POS terminal in a published physical area; return device secret once")
-    @PreAuthorize("hasAuthority('POS_MANAGE') and principal.enabled and principal.accountNonLocked")
+                    "Create a ship POS terminal with optional area; return device secret once")
+    @PreAuthorize("hasAnyRole('ADMIN','OPERATIONS_MANAGER') and hasAuthority('POS_MANAGE') and principal.enabled and principal.accountNonLocked")
     @PostMapping("/ships/{shipId}/pos-terminals")
     @ResponseStatus(HttpStatus.CREATED)
     public ApiResponse<PosDtos.Credential> create(
@@ -110,7 +110,7 @@ public class PosController {
     }
 
     @Operation(summary = "Update POS permissions or enabled state and revoke all device sessions")
-    @PreAuthorize("hasAuthority('POS_MANAGE') and principal.enabled and principal.accountNonLocked")
+    @PreAuthorize("hasAnyRole('ADMIN','OPERATIONS_MANAGER') and hasAuthority('POS_MANAGE') and principal.enabled and principal.accountNonLocked")
     @PutMapping("/pos-terminals/{terminalId}")
     public ApiResponse<PosDtos.Terminal> update(
             @PathVariable UUID terminalId, @Valid @RequestBody PosDtos.TerminalUpdate input) {
@@ -119,7 +119,7 @@ public class PosController {
 
     @Operation(
             summary = "Rotate the POS device secret, returning it once and revoking all sessions")
-    @PreAuthorize("hasAuthority('POS_MANAGE') and principal.enabled and principal.accountNonLocked")
+    @PreAuthorize("hasAnyRole('ADMIN','OPERATIONS_MANAGER') and hasAuthority('POS_MANAGE') and principal.enabled and principal.accountNonLocked")
     @PostMapping("/pos-terminals/{terminalId}/credentials")
     public ApiResponse<PosDtos.Credential> rotate(@PathVariable UUID terminalId) {
         return ApiResponse.success(service.rotate(terminalId));
@@ -130,7 +130,7 @@ public class PosController {
             description =
                     "Privileged manual operation with active-cruise impact guard and mandatory audit"
                         + " entry. Preserves PosTerminalArea history and revokes active sessions.")
-    @PreAuthorize("hasAuthority('POS_MANAGE') and principal.enabled and principal.accountNonLocked")
+    @PreAuthorize("hasAnyRole('ADMIN','OPERATIONS_MANAGER') and hasAuthority('POS_MANAGE') and principal.enabled and principal.accountNonLocked")
     @PostMapping("/pos-terminals/{terminalId}/relocate")
     public ApiResponse<PosDtos.TerminalRelocationResult> relocate(
             @PathVariable UUID terminalId,

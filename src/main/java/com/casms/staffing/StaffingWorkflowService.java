@@ -127,12 +127,22 @@ public class StaffingWorkflowService {
     public record ShipManagerNeeded(UUID cruiseId, String cruiseName, String cruiseCode) {}
     public record CreateRequest(Long scheduleRevision, List<Requirement> requirements) {}
     public record ReviewRequest(Long expectedRevision, String comment) {}
-    public record ServicePlacementInput(@NotNull UUID areaId, @NotNull UUID terminalId,
-                                        @NotNull @PositiveOrZero Long expectedRevision) {}
-    public record AreaPosInput(@NotNull UUID terminalId, @NotNull @PositiveOrZero Long expectedRevision) {}
+    public record ServicePlacementInput(@NotNull UUID areaId, UUID terminalId,
+                                        @NotNull @PositiveOrZero Long expectedRevision,
+                                        Boolean confirmMove, UUID expectedCurrentAreaId) {
+        public ServicePlacementInput(UUID areaId, UUID terminalId, Long expectedRevision) {
+            this(areaId, terminalId, expectedRevision, null, null);
+        }
+    }
+    public record AreaPosInput(@NotNull UUID terminalId, @NotNull @PositiveOrZero Long expectedRevision,
+                               Boolean confirmMove, UUID expectedCurrentAreaId, Boolean detach) {
+        public AreaPosInput(UUID terminalId, Long expectedRevision) {
+            this(terminalId, expectedRevision, null, null, null);
+        }
+    }
     public record NeedInput(UUID areaId, String positionCode, int requiredCount) {}
     public record ShipPlanInput(@NotNull @PositiveOrZero Long expectedRevision,
-                                @NotNull List<UUID> activeAreaIds, @NotNull List<NeedInput> needs) {}
+                                @NotNull List<UUID> activeAreaIds, List<NeedInput> needs) {}
     public record NeedAssignmentInput(@NotNull @PositiveOrZero Long expectedRevision, @NotNull Boolean assigned) {}
     public record NeedProgress(UUID needId, UUID areaId, String areaName, String positionCode,
                                int requiredCount, long planRevision, List<UUID> assignedUserIds) {}
@@ -166,7 +176,13 @@ public class StaffingWorkflowService {
     public record CabinReview(UUID cabinId, String number, String status) {}
     public record AreaReview(UUID areaId, String name, List<PosReview> terminals, List<UUID> staffIds,
                              List<PosReview> eligibleTerminals) {}
-    public record PosReview(UUID terminalId, String name) {}
+    public record PosReview(UUID terminalId, String name, String code, Boolean enabled,
+                            UUID areaId, String areaName, UUID deckId, String deckName,
+                            List<String> permissions, String placementStatus) {
+        public PosReview(UUID terminalId, String name) {
+            this(terminalId, name, null, null, null, null, null, null, null, null);
+        }
+    }
     public record ActivityReview(UUID activityId, String kind, String name, List<UUID> staffIds,
                                  int requiredStaffCount) {}
     public record StaffReview(UUID userId, String fullName, String role, List<ServiceOption> services,
@@ -711,7 +727,7 @@ public class StaffingWorkflowService {
         return jdbc.query("""
                 SELECT sp.service_id, s.service_name, sp.area_id, o.display_name AS area_name,
                     a.terminal_id, t.terminal_name,
-                    GREATEST(1, COALESCE((
+                    CASE WHEN NOT s.requires_staff THEN 0 ELSE GREATEST(COALESCE((
                         SELECT GREATEST(
                             COALESCE((
                                 SELECT MAX(ow.required_staff_count)
@@ -726,7 +742,7 @@ public class StaffingWorkflowService {
                                   AND w.cruise_stop_id IS NULL AND w.status<>'CANCELLED'
                             ), 0)
                         )
-                    ), 0), COALESCE(s.default_required_staff, 1)) AS required_count,
+                    ), 0), COALESCE(s.default_required_staff, 1)) END AS required_count,
                     ARRAY(
                         SELECT cs.user_id FROM "StaffingServiceAssignment" sa
                         JOIN "CruiseStaff" cs ON cs.cruise_staff_id=sa.cruise_staff_id
@@ -751,7 +767,7 @@ public class StaffingWorkflowService {
                         SELECT count(*)::int
                         FROM "CruiseServiceOperationalWindow" ow
                         WHERE ow.cruise_id=req.cruise_id AND ow.service_id=sp.service_id
-                          AND ow.cruise_stop_id IS NULL AND ow.status='ACTIVE'
+                          AND ow.cruise_stop_id IS NULL AND ow.status='ACTIVE' AND s.requires_staff
                           AND (
                               SELECT count(DISTINCT cs.user_id)
                               FROM "CruiseStaff" cs
@@ -784,18 +800,23 @@ public class StaffingWorkflowService {
         return jdbc.query("""
                 SELECT planned.service_id, planned.service_name, placement.area_id, area.display_name,
                     active_area.terminal_id, terminal.terminal_name,
-                    GREATEST(1, COALESCE(service.default_required_staff,1),
+                    CASE WHEN NOT service.requires_staff THEN 0 ELSE GREATEST(COALESCE(service.default_required_staff,1),
                         COALESCE((SELECT MAX(w.required_staff_count) FROM "CruiseServiceOperationalWindow" w
                             WHERE w.cruise_id=req.cruise_id AND w.service_id=planned.service_id
                               AND w.cruise_stop_id IS NULL AND w.status='ACTIVE'),0),
                         COALESCE((SELECT MAX(s.required_staff_count) FROM "ServiceSchedule" s
                             WHERE s.cruise_id=req.cruise_id AND s.service_id=planned.service_id
-                              AND s.cruise_stop_id IS NULL AND s.status<>'CANCELLED'),0)),
-                    ARRAY(SELECT cs.user_id FROM "StaffingServiceAssignment" assignment
-                        JOIN "CruiseStaff" cs ON cs.cruise_staff_id=assignment.cruise_staff_id
-                          AND cs.cruise_id=req.cruise_id AND cs.status='ACTIVE' AND cs.role_in_cruise='ONBOARD_STAFF'
-                        JOIN "User" u ON u.user_id=cs.user_id AND u.status='ACTIVE'
-                        WHERE assignment.request_id=req.request_id AND assignment.service_id=planned.service_id
+                              AND s.cruise_stop_id IS NULL AND s.status<>'CANCELLED'),0)) END,
+                    ARRAY(SELECT cs.user_id FROM "CruiseStaff" cs JOIN "User" u USING(user_id)
+                        WHERE cs.cruise_id=req.cruise_id AND cs.status='ACTIVE'
+                          AND cs.role_in_cruise='ONBOARD_STAFF' AND u.status='ACTIVE'
+                          AND (EXISTS (SELECT 1 FROM "StaffingServiceAssignment" a
+                              WHERE a.request_id=req.request_id AND a.service_id=planned.service_id
+                                AND a.cruise_staff_id=cs.cruise_staff_id)
+                            OR EXISTS (SELECT 1 FROM "CruiseStaffDuty" d
+                                JOIN "CruiseServiceOperationalWindow" w USING(operational_window_id)
+                                WHERE d.cruise_staff_id=cs.cruise_staff_id AND d.service_id=planned.service_id
+                                  AND d.ended_at IS NULL AND w.status='ACTIVE'))
                           AND EXISTS (SELECT 1 FROM "UserRole" role WHERE role.user_id=cs.user_id AND role.role='ONBOARD_STAFF')
                           AND NOT EXISTS (SELECT 1 FROM "UserRole" role WHERE role.user_id=cs.user_id AND role.role='ADMIN')
                         ORDER BY cs.user_id)
@@ -816,7 +837,9 @@ public class StaffingWorkflowService {
 
     private boolean plannedNeedsCovered(UUID requestId, UUID cruiseId) {
         return readPlannedServiceNeeds(requestId).stream()
-                .allMatch(need -> need.assignedUserIds().size() >= need.requiredCount()) && activitiesCovered(cruiseId);
+                .allMatch(need -> need.assignedUserIds().size() >= need.requiredCount())
+                && operationalWindowsCovered(cruiseId, requestId)
+                && activitiesCovered(cruiseId);
     }
 
     @Transactional
@@ -827,7 +850,7 @@ public class StaffingWorkflowService {
         ReviewState row = lockRequest(id);
         requireShipEditor(cruise, row, actor);
         checkRevision(row, input.expectedRevision());
-        if (input.activeAreaIds() == null || input.needs() == null) {
+        if (input.activeAreaIds() == null || !row.hrBeforeShip() && input.needs() == null) {
             throw conflict("STAFFING_SHIP_PLAN_REQUIRED");
         }
         Set<UUID> areas = new HashSet<>(input.activeAreaIds());
@@ -836,8 +859,12 @@ public class StaffingWorkflowService {
                     UUID.class, cruise).containsAll(areas)) {
             throw conflict("STAFFING_AREA_OUT_OF_SCOPE");
         }
+        List<NeedInput> needs = input.needs() == null ? List.of() : input.needs();
+        if (row.hrBeforeShip() && !needs.isEmpty()) {
+            throw conflict("STAFFING_SHIP_PLAN_NEEDS_NOT_EDITABLE");
+        }
         Map<UUID, Set<String>> positions = new LinkedHashMap<>();
-        for (NeedInput need : input.needs()) {
+        for (NeedInput need : needs) {
             if (need == null || !areas.contains(need.areaId()) || need.positionCode() == null
                     || !AREA_POSITIONS.contains(need.positionCode()) || need.requiredCount() < 1
                     || !positions.computeIfAbsent(need.areaId(), ignored -> new HashSet<>()).add(need.positionCode())) {
@@ -855,12 +882,12 @@ public class StaffingWorkflowService {
                 """, id, area);
         jdbc.update("DELETE FROM \"StaffingNeed\" WHERE request_id=?", id);
         long revision = row.revision() + 1;
-        for (NeedInput need : input.needs()) jdbc.update("""
+        for (NeedInput need : needs) jdbc.update("""
                 INSERT INTO "StaffingNeed" (request_id,area_id,position_code,required_count,plan_revision)
                 VALUES (?,?,?,?,?)
                 """, id, need.areaId(), need.positionCode(), need.requiredCount(), revision);
         bump(id);
-        decision(id, revision, "SHIP_PLAN_SAVED", actor, "Areas " + areas + " / Needs " + input.needs());
+        decision(id, revision, "SHIP_PLAN_SAVED", actor, "Areas " + areas + " / Needs " + needs);
         return reviewDetails(id, actor);
     }
 
@@ -1062,10 +1089,15 @@ public class StaffingWorkflowService {
                     WHERE cs.cruise_id=? AND cs.user_id=? AND cs.status='ACTIVE' AND cs.role_in_cruise='ONBOARD_STAFF'
                       AND EXISTS (SELECT 1 FROM "UserRole" role WHERE role.user_id=u.user_id AND role.role='ONBOARD_STAFF')
                       AND NOT EXISTS (SELECT 1 FROM "UserRole" role WHERE role.user_id=u.user_id AND role.role='ADMIN')
+                      AND NOT EXISTS (SELECT 1 FROM "Employee" e
+                          WHERE e.user_id=u.user_id AND e.captain_profile_verified)
                       AND NOT EXISTS (SELECT 1 FROM "CruiseStaffDuty" duty WHERE duty.cruise_staff_id=cs.cruise_staff_id
                           AND duty.service_id IS NOT NULL AND duty.service_id<>? AND duty.ended_at IS NULL)
+                      AND NOT EXISTS (SELECT 1 FROM "StaffingServiceAssignment" existing
+                          WHERE existing.request_id=? AND existing.cruise_staff_id=cs.cruise_staff_id
+                            AND existing.service_id<>?)
                     ON CONFLICT DO NOTHING
-                    """, id, service, cruise, user, service);
+                    """, id, service, cruise, user, service, id, service);
         } else {
             changed = jdbc.update("""
                     DELETE FROM "StaffingServiceAssignment" assignment USING "CruiseStaff" cs
@@ -1102,7 +1134,7 @@ public class StaffingWorkflowService {
         checkRevision(row, input.expectedRevision());
         if (!row.v2() || !"SENT_TO_HR".equals(row.status())) throw conflict("STAFFING_INVALID_TRANSITION");
         requireIndependentReviewer(row, actor, Role.HR_MANAGER);
-        requireCurrentShipPlan(id, row);
+        if (!row.hrBeforeShip()) requireCurrentShipPlan(id, row);
         if (input.operationalWindowId() == null || input.userId() == null || input.assigned() == null) {
             throw conflict("STAFFING_NEED_ASSIGNMENT_INVALID");
         }
@@ -1119,7 +1151,12 @@ public class StaffingWorkflowService {
                 """, UUID.class, input.operationalWindowId(), cruise).stream().findFirst()
                 .orElseThrow(() -> conflict("STAFFING_WINDOW_NOT_FOUND"));
 
-        UUID areaId = jdbc.queryForList("""
+        if (row.hrBeforeShip() && readPlannedServiceNeeds(id).stream()
+                .noneMatch(need -> need.serviceId().equals(serviceId))) {
+            throw conflict("STAFFING_WINDOW_NOT_FOUND");
+        }
+
+        UUID areaId = row.hrBeforeShip() ? null : jdbc.queryForList("""
                 SELECT sp.area_id FROM "StaffingServicePlacement" sp
                 WHERE sp.request_id = ? AND sp.service_id = ?
                 """, UUID.class, id, serviceId).stream().findFirst().orElse(null);
@@ -1133,7 +1170,13 @@ public class StaffingWorkflowService {
                           AND NOT EXISTS (SELECT 1 FROM "UserRole" ur WHERE ur.user_id = u.user_id AND ur.role IN ('ADMIN', 'CAPTAIN'))
                     )
                     """, Boolean.class, input.userId()));
-            if (!eligibleUser) throw conflict("STAFFING_NEED_ASSIGNMENT_INVALID");
+            if (!eligibleUser || row.hrBeforeShip() && Boolean.TRUE.equals(jdbc.queryForObject("""
+                    SELECT EXISTS (SELECT 1 FROM "Employee" e WHERE e.user_id=? AND e.captain_profile_verified)
+                        OR EXISTS (SELECT 1 FROM "StaffingServiceAssignment" a JOIN "CruiseStaff" cs USING(cruise_staff_id)
+                            WHERE a.request_id=? AND cs.user_id=? AND a.service_id<>?)
+                    """, Boolean.class, input.userId(), id, input.userId(), serviceId))) {
+                throw conflict("STAFFING_NEED_ASSIGNMENT_INVALID");
+            }
 
             if (!Boolean.TRUE.equals(jdbc.queryForObject("""
                     SELECT EXISTS (SELECT 1 FROM "CruiseStaff" WHERE cruise_id = ? AND user_id = ? AND status = 'ACTIVE')
@@ -1173,7 +1216,12 @@ public class StaffingWorkflowService {
     }
 
     private void syncServiceAreaAndDuty(UUID cruiseId, UUID areaId, UUID serviceId, UUID userId, boolean enabled, CasmsPrincipal actor) {
-        if (enabled) staffWork.assignService(cruiseId, userId, serviceId, actor.getUserId());
+        syncServiceAreaAndDuty(cruiseId, areaId, serviceId, userId, enabled, actor, true);
+    }
+
+    private void syncServiceAreaAndDuty(UUID cruiseId, UUID areaId, UUID serviceId, UUID userId,
+                                        boolean enabled, CasmsPrincipal actor, boolean updateDuty) {
+        if (enabled && updateDuty) staffWork.assignService(cruiseId, userId, serviceId, actor.getUserId());
         UUID assignmentId = syncAreaAssignment(cruiseId, areaId, userId, enabled, actor);
         UUID csId = jdbc.queryForList("""
                 SELECT cruise_staff_id FROM "CruiseStaff"
@@ -1201,9 +1249,9 @@ public class StaffingWorkflowService {
                         WHERE assignment_id=? AND service_id=? AND enabled
                         """, assignmentId, serviceId);
             }
-            jdbc.update("""
+            if (updateDuty) jdbc.update("""
                     UPDATE "CruiseStaffDuty" SET ended_at=now(), ended_by=?
-                    WHERE cruise_staff_id=? AND service_id=? AND ended_at IS NULL
+                    WHERE cruise_staff_id=? AND service_id=? AND operational_window_id IS NULL AND ended_at IS NULL
                     """, actor.getUserId(), csId, serviceId);
         }
     }
@@ -1318,7 +1366,16 @@ public class StaffingWorkflowService {
                         FROM "StaffingActiveArea" a JOIN "PosTerminal" t USING (terminal_id)
                         WHERE a.request_id=req.request_id ORDER BY a.area_id),
                     ARRAY(SELECT jsonb_build_array(p.service_id,p.area_id,p.terminal_id,p.permissions_snapshot)
-                        FROM "StaffingV2ServicePlacement" p WHERE p.request_id=req.request_id ORDER BY p.service_id),
+                        FROM (
+                          SELECT service_id,area_id,terminal_id,permissions_snapshot
+                          FROM "StaffingV2ServicePlacement" WHERE request_id=req.request_id
+                          UNION ALL
+                          SELECT service_id,area_id,NULL,NULL
+                          FROM "StaffingServicePlacement" sp JOIN "Service" svc USING(service_id)
+                          WHERE sp.request_id=req.request_id AND req.hr_before_ship AND NOT svc.can_buy_onboard
+                            AND NOT EXISTS (SELECT 1 FROM "StaffingV2ServicePlacement" v
+                                WHERE v.request_id=sp.request_id AND v.service_id=sp.service_id)
+                        ) p ORDER BY p.service_id),
                     ARRAY(SELECT jsonb_build_array(n.area_id,n.position_code,n.required_count,n.plan_revision)
                         FROM "StaffingNeed" n WHERE n.request_id=req.request_id ORDER BY n.area_id,n.position_code)
                 )::text)
@@ -1338,8 +1395,10 @@ public class StaffingWorkflowService {
                               WHERE ass.area_object_id=o.ship_model_object_id AND ass.enabled)))
                   AND NOT EXISTS (
                     SELECT 1 FROM "StaffingActiveArea" a WHERE a.request_id=req.request_id AND (
-                        NOT EXISTS (SELECT 1 FROM "StaffingAreaPos" p JOIN "PosTerminal" t USING (terminal_id)
-                            WHERE 'SERVICE_READ'=ANY(t.permissions) AND p.cruise_id=c.cruise_id AND p.area_id=a.area_id AND p.terminal_id=a.terminal_id)
+                        ((NOT req.hr_before_ship OR a.terminal_id IS NOT NULL)
+                        AND NOT EXISTS (SELECT 1 FROM "StaffingAreaPos" p JOIN "PosTerminal" t USING (terminal_id)
+                            WHERE (req.hr_before_ship OR 'SERVICE_READ'=ANY(t.permissions)) AND p.cruise_id=c.cruise_id
+                              AND p.area_id=a.area_id AND p.terminal_id=a.terminal_id))
                         OR NOT EXISTS (SELECT 1 FROM "StaffingV2EligibleArea" e
                             WHERE e.cruise_id=c.cruise_id AND e.area_id=a.area_id)
                         OR (NOT EXISTS (SELECT 1 FROM "StaffingNeed" n
@@ -1347,9 +1406,13 @@ public class StaffingWorkflowService {
                             AND NOT EXISTS (SELECT 1 FROM "StaffingServicePlacement" sp
                                 WHERE sp.request_id=req.request_id AND sp.area_id=a.area_id))))
                   AND NOT EXISTS (
-                    SELECT 1 FROM "StaffingPlannedOnboardService" s WHERE s.cruise_id=c.cruise_id AND NOT EXISTS (
-                        SELECT 1 FROM "StaffingV2ServicePlacement" p
-                        WHERE p.request_id=req.request_id AND p.service_id=s.service_id))
+                    SELECT 1 FROM "StaffingPlannedOnboardService" s JOIN "Service" svc USING(service_id)
+                    WHERE s.cruise_id=c.cruise_id
+                      AND NOT EXISTS (SELECT 1 FROM "StaffingV2ServicePlacement" p
+                          WHERE p.request_id=req.request_id AND p.service_id=s.service_id)
+                      AND NOT (req.hr_before_ship AND NOT svc.can_buy_onboard AND EXISTS (
+                          SELECT 1 FROM "StaffingServicePlacement" sp
+                          WHERE sp.request_id=req.request_id AND sp.service_id=s.service_id)))
                 """, String.class, id).stream().findFirst().orElse(null);
     }
 
@@ -1410,6 +1473,12 @@ public class StaffingWorkflowService {
                 Boolean.class, id));
     }
 
+    private boolean isHrFirstRequest(UUID requestId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT hr_before_ship FROM "StaffingRequest" WHERE request_id=?
+                """, Boolean.class, requestId));
+    }
+
     private boolean needsCovered(UUID id, UUID cruise) {
         return !Boolean.TRUE.equals(jdbc.queryForObject("""
                 SELECT EXISTS (SELECT 1
@@ -1418,7 +1487,7 @@ public class StaffingWorkflowService {
                       AND d.service_id IS NOT NULL AND d.ended_at IS NULL
                     GROUP BY cs.user_id HAVING count(DISTINCT d.service_id)>1)
                 """, Boolean.class, cruise))
-                && readServiceNeeds(id, true).stream()
+                && (isHrFirstRequest(id) ? readPlannedServiceNeeds(id) : readServiceNeeds(id, true)).stream()
                         .allMatch(need -> need.assignedUserIds().size() >= need.requiredCount()
                                 && need.uncoveredWindowCount() == 0)
                 && operationalWindowsCovered(cruise)
@@ -1432,6 +1501,10 @@ public class StaffingWorkflowService {
      * service as a whole), rather than relying only on service-level MAX(required_staff_count).
      */
     private boolean operationalWindowsCovered(UUID cruiseId) {
+        return operationalWindowsCovered(cruiseId, null);
+    }
+
+    private boolean operationalWindowsCovered(UUID cruiseId, UUID pendingRequest) {
         return !Boolean.TRUE.equals(jdbc.queryForObject("""
                 SELECT EXISTS (
                     SELECT 1
@@ -1441,21 +1514,25 @@ public class StaffingWorkflowService {
                       AND ow.cruise_stop_id IS NULL
                       AND ow.status = 'ACTIVE'
                       AND s.status = 'ACTIVE'
+                      AND s.requires_staff
                       AND (
                           SELECT count(DISTINCT cs.user_id)
                           FROM "CruiseStaff" cs
-                          JOIN "CruiseStaffDuty" d ON d.cruise_staff_id = cs.cruise_staff_id
                           JOIN "User" u ON u.user_id = cs.user_id
                           WHERE cs.cruise_id = ow.cruise_id
                             AND cs.status = 'ACTIVE'
                             AND cs.role_in_cruise = 'ONBOARD_STAFF'
                             AND u.status = 'ACTIVE'
-                            AND d.ended_at IS NULL
-                            AND d.service_id = ow.service_id
-                            AND (d.operational_window_id IS NULL OR d.operational_window_id = ow.operational_window_id)
+                            AND (EXISTS (SELECT 1 FROM "CruiseStaffDuty" d
+                                WHERE d.cruise_staff_id=cs.cruise_staff_id AND d.ended_at IS NULL
+                                  AND d.service_id=ow.service_id
+                                  AND (d.operational_window_id IS NULL OR d.operational_window_id=ow.operational_window_id))
+                              OR EXISTS (SELECT 1 FROM "StaffingServiceAssignment" a
+                                WHERE a.request_id=? AND a.cruise_staff_id=cs.cruise_staff_id
+                                  AND a.service_id=ow.service_id))
                       ) < GREATEST(1, COALESCE(ow.required_staff_count, s.default_required_staff, 1))
                 )
-                """, Boolean.class, cruiseId));
+                """, Boolean.class, cruiseId, pendingRequest));
     }
 
     private void requireIndependentReviewer(ReviewState row, CasmsPrincipal actor, Role role) {
@@ -1609,7 +1686,12 @@ public class StaffingWorkflowService {
             for (var need : readPlannedServiceNeeds(id)) {
                 if (need.areaId() == null) throw conflict("STAFFING_SHIP_PLAN_INCOMPLETE");
                 for (UUID member : need.assignedUserIds()) {
-                    syncServiceAreaAndDuty(cruise, need.areaId(), need.serviceId(), member, true, actor);
+                    boolean wholeService = Boolean.TRUE.equals(jdbc.queryForObject("""
+                            SELECT EXISTS (SELECT 1 FROM "StaffingServiceAssignment" a
+                                JOIN "CruiseStaff" cs USING(cruise_staff_id)
+                                WHERE a.request_id=? AND a.service_id=? AND cs.user_id=?)
+                            """, Boolean.class, id, need.serviceId(), member));
+                    syncServiceAreaAndDuty(cruise, need.areaId(), need.serviceId(), member, true, actor, wholeService);
                 }
             }
             if (!needsCovered(id, cruise)) throw conflict("STAFFING_CREW_SHORTAGE");
@@ -1786,18 +1868,38 @@ public class StaffingWorkflowService {
 
     @Transactional
     public ReviewDetails placeService(UUID requestId, UUID serviceId, ServicePlacementInput input, CasmsPrincipal actor) {
-        return place(requestId, input.areaId(), input.terminalId(), serviceId, input.expectedRevision(), actor);
+        return place(requestId, input.areaId(), input.terminalId(), serviceId, input.expectedRevision(),
+                input.confirmMove(), input.expectedCurrentAreaId(), actor);
     }
 
     @Transactional
     public ReviewDetails placeAreaPos(UUID requestId, UUID areaId, AreaPosInput input, CasmsPrincipal actor) {
-        return place(requestId, areaId, input.terminalId(), null, input.expectedRevision(), actor);
+        if (Boolean.TRUE.equals(input.detach())) {
+            authorize(actor, Role.SHIP_MANAGER);
+            UUID cruise = requestCruise(requestId);
+            lockCruise(cruise);
+            var request = lockRequest(requestId);
+            requireShipEditor(cruise, request, actor);
+            checkRevision(request, input.expectedRevision());
+            int cleared = jdbc.update("""
+                    UPDATE "StaffingActiveArea" SET terminal_id=NULL
+                    WHERE request_id=? AND area_id=? AND terminal_id=?
+                    """, requestId, areaId, input.terminalId());
+            if (cleared != 1) throw conflict("STAFFING_POS_PLACEMENT_OUT_OF_SCOPE");
+            posAccess.detachAreaForPlacement(input.terminalId(), areaId, cruise);
+            bump(requestId);
+            decision(requestId, request.revision()+1, "AREA_POS_DETACHED", actor,
+                    "area=" + areaId + " terminal=" + input.terminalId());
+            return reviewDetails(requestId, actor);
+        }
+        return place(requestId, areaId, input.terminalId(), null, input.expectedRevision(),
+                input.confirmMove(), input.expectedCurrentAreaId(), actor);
     }
 
     private record PlacementContext(UUID shipId, UUID deckId) {}
 
     private ReviewDetails place(UUID requestId, UUID areaId, UUID terminalId, UUID serviceId, Long expectedRevision,
-                                CasmsPrincipal actor) {
+                                Boolean confirmMove, UUID expectedCurrentAreaId, CasmsPrincipal actor) {
         authorize(actor, Role.SHIP_MANAGER);
         UUID cruiseId = requestCruise(requestId);
         lockCruise(cruiseId);
@@ -1809,9 +1911,10 @@ public class StaffingWorkflowService {
                 readPlannedServiceNeeds(requestId).stream().filter(need -> need.serviceId().equals(serviceId))
                         .filter(need -> need.areaId() != null && !need.areaId().equals(areaId))
                         .forEach(need -> need.assignedUserIds().forEach(member ->
-                                syncServiceAreaAndDuty(cruiseId, need.areaId(), serviceId, member, false, actor)));
+                                syncServiceAreaAndDuty(cruiseId, need.areaId(), serviceId, member, false, actor, false)));
             }
-            placeV2(requestId, cruiseId, areaId, terminalId, serviceId);
+            placeV2(requestId, cruiseId, areaId, terminalId, serviceId, request.hrBeforeShip(),
+                    Boolean.TRUE.equals(confirmMove), expectedCurrentAreaId);
             if (serviceId != null) {
                 confirmServiceLocationProposal(cruiseId, serviceId, actor.getUserId());
             }
@@ -1846,7 +1949,8 @@ public class StaffingWorkflowService {
                 """, Boolean.class, cruiseId, serviceId))) {
             throw conflict("STAFFING_SERVICE_PLACEMENT_OUT_OF_SCOPE");
         }
-        posAccess.ensureAreaLinkForPlacement(terminalId, areaId);
+        posAccess.ensureAreaLinkForPlacement(terminalId, areaId, cruiseId,
+                Boolean.TRUE.equals(confirmMove), expectedCurrentAreaId);
         if (serviceId != null) {
             deckServices.assign(placement.deckId(), serviceId, placement.shipId());
             pos.enableAreaServiceForPlacement(placement.shipId(), areaId, serviceId);
@@ -1887,45 +1991,52 @@ public class StaffingWorkflowService {
                 """, reviewerId, cruiseId, serviceId, reviewerId);
     }
 
-    private void placeV2(UUID id, UUID cruise, UUID area, UUID terminal, UUID service) {
+    private void placeV2(UUID id, UUID cruise, UUID area, UUID terminal, UUID service,
+                         boolean hrBeforeShip, boolean confirmMove, UUID expectedCurrentAreaId) {
         var placement = jdbc.query("""
                 SELECT eligible.ship_id, deck.deck_id
                 FROM "StaffingActiveArea" a
                 JOIN "StaffingV2EligibleArea" eligible ON eligible.area_id=a.area_id AND eligible.cruise_id=?
                 JOIN "ShipModelObject" object ON object.ship_model_object_id=a.area_id AND object.cabin_id IS NULL
                 JOIN "Deck" deck ON deck.deck_id=object.deck_id AND deck.ship_id=eligible.ship_id
-                JOIN "PosTerminal" t ON t.ship_id=eligible.ship_id AND t.terminal_id=?
-                    AND t.enabled AND 'SERVICE_READ'=ANY(t.permissions)
                 WHERE a.request_id=? AND a.area_id=?
                 """, (rs, row) -> new PlacementContext(rs.getObject(1, UUID.class), rs.getObject(2, UUID.class)),
-                cruise, terminal, id, area).stream().findFirst()
+                cruise, id, area).stream().findFirst()
                 .orElseThrow(() -> conflict("STAFFING_POS_PLACEMENT_OUT_OF_SCOPE"));
-        if (service == null) {
-            posAccess.ensureAreaLinkForPlacement(terminal, area);
+        boolean serviceRequiresPos = service != null && jdbc.queryForList("""
+                SELECT s.can_buy_onboard FROM "StaffingPlannedOnboardService" planned
+                JOIN "Service" s USING (service_id)
+                WHERE planned.cruise_id=? AND planned.service_id=? AND s.status='ACTIVE'
+                """, Boolean.class, cruise, service).stream().findFirst()
+                .orElseThrow(() -> conflict("STAFFING_SERVICE_PLACEMENT_OUT_OF_SCOPE"));
+        boolean requiresPos = service == null || !hrBeforeShip || serviceRequiresPos;
+        if (requiresPos && terminal == null) throw conflict("STAFFING_AREA_POS_REQUIRED");
+        if (terminal != null) {
+            if (!Boolean.TRUE.equals(jdbc.queryForObject("""
+                    SELECT EXISTS (SELECT 1 FROM "PosTerminal" WHERE terminal_id=? AND ship_id=? AND enabled
+                        AND (NOT ? OR 'SERVICE_READ'=ANY(permissions)))
+                    """, Boolean.class, terminal, placement.shipId(), service != null || !hrBeforeShip))) {
+                throw conflict("STAFFING_POS_PLACEMENT_OUT_OF_SCOPE");
+            }
+            posAccess.ensureAreaLinkForPlacement(terminal, area, cruise, confirmMove, expectedCurrentAreaId);
+            jdbc.update("""
+                    UPDATE "StaffingActiveArea" SET terminal_id=NULL
+                    WHERE request_id=? AND area_id<>? AND terminal_id=?
+                    """, id, area, terminal);
             jdbc.update("""
                     UPDATE "StaffingActiveArea" SET terminal_id=? WHERE request_id=? AND area_id=?
                     """, terminal, id, area);
-            return;
         }
-        if (!Boolean.TRUE.equals(jdbc.queryForObject("""
-                SELECT EXISTS (SELECT 1 FROM "StaffingActiveArea"
-                    WHERE request_id=? AND area_id=? AND terminal_id=?)
-                """, Boolean.class, id, area, terminal))) throw conflict("STAFFING_AREA_POS_REQUIRED");
-        if (!Boolean.TRUE.equals(jdbc.queryForObject("""
-                SELECT EXISTS (
-                    SELECT 1 FROM "StaffingPlannedOnboardService" planned
-                    JOIN "Service" s USING (service_id)
-                    WHERE planned.cruise_id=? AND planned.service_id=? AND s.status='ACTIVE'
-                )
-                """, Boolean.class, cruise, service))) throw conflict("STAFFING_SERVICE_PLACEMENT_OUT_OF_SCOPE");
-        posAccess.ensureAreaLinkForPlacement(terminal, area);
+        if (service == null) return;
         deckServices.assign(placement.deckId(), service, placement.shipId());
-        pos.enableAreaServiceForPlacement(placement.shipId(), area, service);
-        if (!Boolean.TRUE.equals(jdbc.queryForObject("""
-                SELECT EXISTS (SELECT 1 FROM "StaffingPlannedServicePlacement"
-                    WHERE cruise_id=? AND service_id=? AND area_id=? AND terminal_id=?)
-                """, Boolean.class, cruise, service, area, terminal))) {
-            throw conflict("STAFFING_SERVICE_POS_PERMISSION_REQUIRED");
+        if (terminal != null) {
+            pos.enableAreaServiceForPlacement(placement.shipId(), area, service);
+            if (!Boolean.TRUE.equals(jdbc.queryForObject("""
+                    SELECT EXISTS (SELECT 1 FROM "StaffingPlannedServicePlacement"
+                        WHERE cruise_id=? AND service_id=? AND area_id=? AND terminal_id=?)
+                    """, Boolean.class, cruise, service, area, terminal))) {
+                throw conflict("STAFFING_SERVICE_POS_PERMISSION_REQUIRED");
+            }
         }
         jdbc.update("""
                 INSERT INTO "StaffingServicePlacement" (request_id,service_id,area_id) VALUES (?,?,?)
@@ -2062,9 +2173,19 @@ public class StaffingWorkflowService {
                 """, (rs, row) -> new ActivityReview(rs.getObject(1, UUID.class), rs.getString(2),
                 rs.getString(3), Arrays.asList((UUID[]) rs.getArray(4).getArray()), rs.getInt(5)), cruiseId);
         List<PosReview> terminalOptions = !request.asmProgramWorkflow() ? List.of() : jdbc.query("""
-                SELECT t.terminal_id, t.terminal_name FROM "Cruise" c JOIN "PosTerminal" t USING (ship_id)
-                WHERE c.cruise_id=? AND t.enabled ORDER BY t.terminal_name,t.terminal_id
-                """, (rs, row) -> new PosReview(rs.getObject(1, UUID.class), rs.getString(2)), cruiseId);
+                SELECT t.terminal_id,t.terminal_name,t.terminal_code,t.enabled,t.area_object_id,
+                    o.display_name,d.deck_id,d.deck_name,t.permissions
+                FROM "Cruise" c JOIN "PosTerminal" t USING (ship_id)
+                LEFT JOIN "ShipModelObject" o ON o.ship_model_object_id=t.area_object_id
+                LEFT JOIN "Deck" d ON d.deck_id=o.deck_id
+                WHERE c.cruise_id=? ORDER BY t.terminal_name,t.terminal_id
+                """, (rs, row) -> {
+                    UUID areaId = rs.getObject(5, UUID.class);
+                    return new PosReview(rs.getObject(1, UUID.class), rs.getString(2), rs.getString(3),
+                            rs.getBoolean(4), areaId, rs.getString(6), rs.getObject(7, UUID.class),
+                            rs.getString(8), Arrays.asList((String[]) rs.getArray(9).getArray()),
+                            areaId == null ? "UNASSIGNED" : "ASSIGNED");
+                }, cruiseId);
         return new ReviewDetails(request, ship, areas, activities, staffRoster(cruiseId, areas, activities),
                 terminalOptions, request.asmProgramWorkflow() ? plannedServices(cruiseId, request) : List.of(),
                 request.v2() ? AREA_POSITIONS.stream().sorted().toList() : List.of(),
@@ -2079,7 +2200,14 @@ public class StaffingWorkflowService {
                 JOIN "StaffingRequest" r USING (request_id)
                 JOIN "StaffingPlannedServicePlacement" p ON p.cruise_id=r.cruise_id
                     AND p.service_id=v.service_id AND p.area_id=v.area_id AND p.terminal_id=v.terminal_id
-                WHERE v.request_id=? ORDER BY v.area_id,v.terminal_id
+                WHERE v.request_id=?
+                UNION ALL
+                SELECT sp.service_id,sp.area_id,NULL
+                FROM "StaffingServicePlacement" sp JOIN "StaffingRequest" r USING(request_id)
+                WHERE sp.request_id=? AND r.hr_before_ship
+                  AND NOT EXISTS (SELECT 1 FROM "StaffingV2ServicePlacement" v
+                      WHERE v.request_id=sp.request_id AND v.service_id=sp.service_id)
+                ORDER BY 2,3
                 """ : """
                 SELECT service_id,area_id,terminal_id FROM "StaffingPlannedServicePlacement"
                 WHERE cruise_id=? ORDER BY area_id,terminal_id
@@ -2087,7 +2215,7 @@ public class StaffingWorkflowService {
         jdbc.query(query, rs -> {
                     placements.computeIfAbsent(rs.getObject(1, UUID.class), ignored -> new ArrayList<>())
                             .add(new Placement(rs.getObject(2, UUID.class), rs.getObject(3, UUID.class)));
-                }, request.v2() ? request.id() : cruiseId);
+                }, request.v2() ? new Object[]{request.id(), request.id()} : new Object[]{cruiseId});
         Map<UUID, List<Placement>> configured = new LinkedHashMap<>();
         Map<UUID, List<Placement>> eligible = new LinkedHashMap<>();
         if (request.v2()) jdbc.query("""
@@ -2203,11 +2331,11 @@ public class StaffingWorkflowService {
                         THEN 'SERVICE_AREA_POS_REQUIRED'
                     ELSE 'SERVICE_POS_PERMISSION_REQUIRED'
                 END AS configuration_blocker,
-                GREATEST(1, COALESCE((
+                CASE WHEN NOT s.requires_staff THEN 0 ELSE GREATEST(1, COALESCE((
                     SELECT MAX(w.required_staff_count) FROM "ServiceSchedule" w
                     WHERE w.cruise_id=service.cruise_id AND w.service_id=service.service_id
                       AND w.cruise_stop_id IS NULL AND w.status<>'CANCELLED'
-                ), s.default_required_staff, 1)) AS required_staff_count
+                ), s.default_required_staff, 1)) END AS required_staff_count, s.can_buy_onboard
                 FROM "StaffingPlannedOnboardService" service
                 JOIN "Service" s USING (service_id)
                 JOIN "Cruise" c ON c.cruise_id=service.cruise_id
@@ -2222,13 +2350,14 @@ public class StaffingWorkflowService {
                     var pairs = eligible.getOrDefault(service, List.of());
                     var configuredPairs = configured.getOrDefault(service, List.of());
                     var options = assignmentOptionsByService.getOrDefault(service, List.of());
-                    var areas = request.v2() ? pairs.stream().map(Placement::areaId).distinct().toList()
+                    boolean optionalPos = request.hrBeforeShip() && !rs.getBoolean(9);
+                    var areas = request.v2() && !optionalPos ? pairs.stream().map(Placement::areaId).distinct().toList()
                             : Arrays.asList((UUID[]) rs.getArray(3).getArray());
                     boolean hasAssignableOption = options.stream().anyMatch(AssignmentOption::assignable);
                     boolean hasUnlockableOption = options.stream().anyMatch(option -> !option.blockers().isEmpty()
                             && option.blockers().stream().allMatch(b -> "AREA_NOT_ACTIVE".equals(b)
                                     || "AREA_POS_NOT_SELECTED".equals(b)));
-                    String blocker = !request.v2() || !pairs.isEmpty() || hasAssignableOption ? null
+                    String blocker = optionalPos || !request.v2() || !pairs.isEmpty() || hasAssignableOption ? null
                             : (!configuredPairs.isEmpty() || hasUnlockableOption) ? "ACTIVE_AREA_POS_SELECTION_REQUIRED"
                             : rs.getString(7);
                     return new PlannedService(service, rs.getString(2), areas,

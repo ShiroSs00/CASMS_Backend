@@ -238,6 +238,64 @@ class PosPostgresIntegrationTest {
     }
 
     @Test
+    void unplacedTerminalIsCatalogVisibleButCannotSignIn() throws Exception {
+        var secretResponse = createUnplacedTerminal();
+        var terminalView = secretResponse.path("terminal");
+        UUID device = UUID.fromString(terminalView.path("terminalId").asText());
+        assertTrue(terminalView.path("enabled").asBoolean());
+        assertFalse(terminalView.hasNonNull("areaId"));
+        assertEquals("UNASSIGNED",terminalView.path("placementStatus").asText());
+        assertEquals(0L,jdbc.queryForObject("""
+                SELECT count(*) FROM "PosTerminalArea" WHERE terminal_id=?
+                """,Long.class,device));
+        var listed = perform(get("/ships/{shipId}/pos-terminals",ship),manager,null,200);
+        assertTrue(java.util.stream.StreamSupport.stream(listed.spliterator(),false).anyMatch(row -> row.path("terminalId").asText().equals(device.toString())));
+        var available = perform(get("/pos/terminals"),manager,null,200);
+        assertFalse(java.util.stream.StreamSupport.stream(available.spliterator(),false).anyMatch(row -> row.path("terminalId").asText().equals(device.toString())));
+        perform(post("/pos-terminals/{id}/sessions",device),manager,
+                Map.of("deviceSecret",secretResponse.path("deviceSecret").asText(),"areaId",area,"cruiseId",cruise),403);
+        String shipManager = token(user(Role.SHIP_MANAGER));
+        perform(post("/ships/{shipId}/pos-terminals",ship),shipManager,
+                Map.of("code",code(),"name","Forbidden POS","permissions",List.of("SERVICE_READ"),"enabled",true),403);
+    }
+
+    @Test
+    void relocationDisablesOldLinkAndLeavesSingleUsableArea() throws Exception {
+        UUID device = UUID.fromString(createUnplacedTerminal().path("terminal").path("terminalId").asText());
+        UUID alternate = createArea();
+        perform(put("/pos-terminals/{id}/areas/{areaId}",device,area),manager,Map.of("enabled",true),200);
+        perform(put("/pos-terminals/{id}/areas/{areaId}",device,alternate),manager,Map.of("enabled",true),409);
+        var moved = perform(post("/pos-terminals/{id}/relocate",device),manager,
+                Map.of("targetAreaId",alternate,"reason","Fixture movement","confirmActiveCruiseImpact",true),200);
+        assertEquals(alternate.toString(),moved.path("terminal").path("areaId").asText());
+        assertEquals(Boolean.FALSE,jdbc.queryForObject("""
+                SELECT enabled FROM "PosTerminalArea" WHERE terminal_id=? AND area_object_id=?
+                """,Boolean.class,device,area));
+        assertEquals(1L,jdbc.queryForObject("""
+                SELECT count(*) FROM "PosTerminalArea" WHERE terminal_id=? AND enabled
+                """,Long.class,device));
+        assertEquals(alternate,jdbc.queryForObject("""
+                SELECT area_object_id FROM "PosTerminal" WHERE terminal_id=?
+                """,UUID.class,device));
+    }
+
+    @Test
+    void confirmedRelocationStillBlocksActiveCruiseSession() throws Exception {
+        UUID alternate = createArea();
+        perform(post("/pos-terminals/{id}/relocate",terminal),manager,
+                Map.of("targetAreaId",alternate,"reason","Must not move a live terminal",
+                        "confirmActiveCruiseImpact",true),409);
+        assertEquals(area,jdbc.queryForObject("""
+                SELECT area_object_id FROM "PosTerminal" WHERE terminal_id=?
+                """,UUID.class,terminal));
+    }
+
+    private JsonNode createUnplacedTerminal() throws Exception {
+        return perform(post("/ships/{shipId}/pos-terminals",ship),manager,
+                Map.of("code",code(),"name","Unplaced POS","permissions",List.of("SERVICE_READ"),"enabled",true),201);
+    }
+
+    @Test
     void employeeResourceAssignmentsRestrictSpecificOperationsAndApplyChangesLive()
             throws Exception {
         UUID employee = jwt.extractUserId(staff);
@@ -2429,7 +2487,10 @@ class PosPostgresIntegrationTest {
         }
         if (sourceTrip != null) jdbc.update("DELETE FROM \"Trip\" WHERE trip_id=?", sourceTrip);
         if (service != null) jdbc.update("DELETE FROM \"Service\" WHERE service_id=?", service);
-        if (port != null) jdbc.update("DELETE FROM \"Port\" WHERE port_id=?", port);
+        if (port != null) {
+            jdbc.update("DELETE FROM \"PortPassengerFeeCatalog\" WHERE port_id=?", port);
+            jdbc.update("DELETE FROM \"Port\" WHERE port_id=?", port);
+        }
         for (UUID passenger : passengerIds)
             jdbc.update("DELETE FROM \"Passenger\" WHERE passenger_id=?", passenger);
         for (UUID user : userIds) {

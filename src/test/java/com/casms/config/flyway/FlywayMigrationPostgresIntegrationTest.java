@@ -52,7 +52,7 @@ class FlywayMigrationPostgresIntegrationTest {
     private static final String[] PROD_LOCATIONS = {
         "classpath:db/legacy-migration", "classpath:db/prod-migration"
     };
-    private static final String LATEST = "166";
+    private static final String LATEST = "186";
 
     private final List<String> createdDatabases = new ArrayList<>();
 
@@ -198,7 +198,7 @@ class FlywayMigrationPostgresIntegrationTest {
 
         flyway.migrate();
 
-        assertEquals("31", flyway.info().current().getVersion().getVersion());
+        assertEquals("36", flyway.info().current().getVersion().getVersion());
         assertTrue(flyway.validateWithResult().validationSuccessful);
         try (Connection c = connect(db)) {
             assertEquals(1L, count(c, "SELECT count(*) FROM flyway_schema_history WHERE version='16' AND success"));
@@ -209,6 +209,29 @@ class FlywayMigrationPostgresIntegrationTest {
                       AND pg_get_constraintdef(oid) LIKE '%READY%'
                     """));
             assertEquals(0L, count(c, "SELECT count(*) FROM \"Service\" WHERE currency_code='USD'"));
+            assertEquals(4L, count(c, """
+                    SELECT count(*) FROM "TaxRateCatalog" WHERE country_code='VN'
+                    """));
+            assertEquals(1L, count(c, """
+                    SELECT count(*) FROM "TaxRateCatalog" WHERE tax_code='VAT_CRUISE_FARE_EXCLUSIVE'
+                        AND country_code='VN' AND rate=0.10 AND active
+                    """));
+            assertEquals(2L, count(c, """
+                    SELECT count(*) FROM "PortPassengerFeeCatalog" f JOIN "Port" p USING(port_id)
+                    WHERE p.port_code='VNHLG' AND passenger_scope='LOCAL_TOURIST_PASSAGE'
+                      AND effective_from='2026-07-01' AND amount=40000 AND vat_included
+                    """));
+            assertEquals(2L, count(c, """
+                    SELECT count(*) FROM pg_constraint WHERE conname IN
+                       ('tax_rate_catalog_active_period_excl','port_passenger_fee_active_period_excl')
+                    """));
+            assertEquals(4L * count(c, "SELECT count(*) FROM \"Port\""), count(c, """
+                    SELECT count(*) FROM "PortPassengerFeeCatalog" WHERE source_kind='INTERNAL_POLICY' AND active
+                    """));
+            assertEquals(0L, count(c, """
+                    SELECT count(*) FROM "PortPassengerFeeCatalog" WHERE source_kind='INTERNAL_POLICY'
+                       AND (amount<=0 OR vat_included OR currency_code<>'VND')
+                    """));
         }
     }
 

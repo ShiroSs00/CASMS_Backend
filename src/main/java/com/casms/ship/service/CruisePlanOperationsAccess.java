@@ -226,7 +226,6 @@ public class CruisePlanOperationsAccess implements WebMvcConfigurer, HandlerInte
         boolean saleTerms = pattern.equals("/cruise-plans/{cruiseId}/commercial-terms/sale")
                 || pattern.equals("/cruise-plans/{cruiseId}/commercial-terms/sale/history");
         boolean saleHistory = pattern.equals("/cruise-plans/{cruiseId}/commercial-terms/sale/history");
-        if (ops && saleTerms && terms.pendingSetup(cruiseId)) return true;
         boolean reviewAction = !"GET".equals(request.getMethod()) && (saleTerms
                 || Set.of("approve","reject","request-revision","ready","open-sale","stop-sale","resume-sale",
                         "confirm","return","disembarkation").contains(uri.substring(uri.lastIndexOf('/') + 1)));

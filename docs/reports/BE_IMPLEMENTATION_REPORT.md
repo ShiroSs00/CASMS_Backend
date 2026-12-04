@@ -172,3 +172,68 @@ Staffing trả projection tổng quan cho CRM trên yêu cầu, pipeline và res
 OPS được giao nhận chi tiết staffing, roster, work-plan và vị trí dịch vụ khi hồ sơ HR trước Ship đã được gửi. Phạm vi cũng áp dụng ở danh sách và API xét duyệt. Quyền ghi phân công và bố trí tiếp tục thuộc HR và Ship. Hồ sơ lịch sử giữ cơ chế xét duyệt hiện hành. Đợt sửa không cần migration hay bổ sung quyền toàn cục cho CRM.
 
 Hồi quy PostgreSQL đạt 7/7, 0 lỗi và 0 bỏ qua. MockMvc kiểm CRM đúng chuyến được thấy tổng quan, không thấy định danh nhân sự, khu vực và POS lồng nhau, OPS đúng phân công đọc chi tiết sau khi nhận hồ sơ, OPS khác nhận 403 và OPS không sửa staffing. Fixture tạo hồ sơ đã nhận để kiểm riêng quyền đọc. Ba ca quyết định hồ sơ và ba ca package/cabin cũng qua. Chưa chạy một ca HTTP dương đi từ tạo chuyến có đầy đủ điều kiện thương mại tới phê duyệt cuối trên cùng chuyến.
+
+
+## Danh mục thuế và phí cảng
+
+V32/V182 thêm hai bảng danh mục. Khoảng hiệu lực dùng ngày bắt đầu bao gồm và ngày kết thúc loại trừ. PostgreSQL dùng ràng buộc loại trừ GiST để chặn khoảng hoạt động chồng lấn theo phạm vi ngay cả khi ghi đồng thời. Bảng DepartureSaleTerms có thêm catalog_snapshot. Migration giữ lịch sử điều khoản, yêu cầu thiết lập và booking hiện có.
+
+Dữ liệu gốc gồm thuế 10%, mức 8% cho đối tượng đủ điều kiện đến hết 31/12/2026, và 0% cho vận tải quốc tế đủ điều kiện. Các mã tham chiếu thuế có sẵn để tra cứu căn cứ. Mức dùng cho giá vé tổng hợp cần cấu hình theo cách xử lý thuế đã xác minh. Tham khảo [Luật Thuế GTGT](https://vanban.chinhphu.vn/?docid=212476&pageid=27160), [Luật 09/2026/QH16](https://vanban.chinhphu.vn/?docid=218095&pageid=27160), [Nghị quyết 204/2025/QH15](https://vanban.chinhphu.vn/?docid=214209&pageid=27160) và [Văn bản hợp nhất 67/2026/VBHN-NĐ-BTC](https://vanban.chinhphu.vn/?docid=220406&pageid=27160).
+
+VNHLG có giá vé qua cảng 40.000 VND một chiều và 80.000 VND khứ hồi, đã gồm VAT, từ 01/07/2026. Hai dòng seed dùng riêng cho LOCAL_TOURIST_PASSAGE. Điều kiện CRUISE_PASSENGER của VNHLG và các cảng còn lại dùng mức nội bộ khi chưa có biểu phí công bố hoặc hợp đồng đủ căn cứ. Khung 809 chỉ là căn cứ tham khảo. [Thông báo 03/2026/TB-HLP](https://halongbay.com.vn/vi/p/523-dieu-chinh-gia-ve-hanh-khach-quoc-te-ha-long-tu-ngay-0172026) · [Quyết định 809/QĐ-BGTVT](https://vimawa.gov.vn/vi/noi-dung/quy-dinh-co-che-chinh-sach-quan-ly-gia-dich-vu-tai-cang-bien-viet-nam-khung-gia-gia-dich-vu)
+
+Các điểm cần ưu tiên xác minh thêm gồm VNHPH, VNDAD, VNNHA và VNSGN. Các nguồn công khai dưới đây chưa đủ căn cứ để áp biểu phí cho hợp đồng và đối tượng hành khách CASMS. OPS có thể thay mức nội bộ bằng biểu phí có căn cứ xác minh theo cảng, ngày, hướng di chuyển và nhóm khách. [Cảng Hải Phòng](https://haiphongport.com.vn/FileUpload/Documents/Cuoc%202026/4888.%20Bieu%20gia%20ngoai%202026.pdf) · [Cảng Đà Nẵng](https://danangport.com/dich-vu-khach-hang/bieu-cuoc-cang-da-nang-va-quyet-dinh-ban-hanh-ve-gia/) · [Cảng vụ Nha Trang](https://cangvuhanghainhatrang.gov.vn/index.aspx?cat=2032&page=news) · [Cảng Sài Gòn](https://saigonport.vn/bieu-cuoc/)
+
+DDL chạy thành công trên bản sao QA. Kiểm trực tiếp có 3 dòng thuế, 2 dòng phí Hạ Long và PostgreSQL từ chối khoảng hiệu lực chồng lấn của từng danh mục.
+
+
+Yêu cầu bổ sung dùng thiết kế từ CASMS_tax_port_fee_catalog_full.sql. V33/V183 thêm provenance PUBLISHED, CONTRACT và INTERNAL_POLICY, seed tất cả cảng và tạo bốn dòng phí ngay trong transaction thêm cảng. Giá nội bộ tại cảng VN là 40.000 VND nội địa và 80.000 VND quốc tế. Cảng ngoài VN dùng 80.000 VND nội địa và 120.000 VND quốc tế. Các mức này chưa gồm thuế, được ghi nhãn nội bộ. Hạ Long giữ hai dòng giá công bố tách nhóm khách.
+
+Bản sao QA có 249 cảng và 996 dòng nội bộ. Kiểm mới một cảng foreign trong transaction cho đủ bốn dòng. Thuế phí nội bộ được xác định riêng theo mã chính sách VAT áp dụng và ghi trên từng dòng. Phí công bố đã gồm VAT giữ nguyên số tiền. Biểu phí khác tiền tệ hoặc VAT chưa xử lý theo chính sách phù hợp hiển thị blocker; không tự chọn tỷ giá. Hồ sơ đã gửi dùng fingerprint để kiểm thay đổi. Booking đã chốt tiếp tục theo dữ liệu đã cam kết.
+
+Bộ danh mục đầy đủ đạt 11/11, 0 lỗi và 0 bỏ qua. Bộ contract tách riêng đạt 3/3, xác minh route thiết lập trả 410 và CRM đọc được phí tự động. Kiểm thử tập trung gọi chốt điều khoản và kiểm booking; chưa có ca HTTP dương bao phủ toàn bộ khâu chuẩn bị và phê duyệt chuyến trên một hồ sơ mới.
+
+Bản build cuối chạy lại hai ca PostgreSQL đạt 2/2. Ca xóa cảng mới bảo toàn contract bằng cách xóa cấu hình nội bộ mặc định chưa từng sửa cùng cảng chưa sử dụng và giữ biểu phí có lịch sử. Ca còn lại lặp từ bộ 11 ca, bao phủ thuế phí, thay thế nguồn và tổng theo lượt. Tài liệu API có 873 route. Backend triển khai, QA rà quote/booking và phiên chính tích hợp migration, chạy kiểm thử, cập nhật bàn giao.
+
+
+### Hoàn thiện phạm vi bán nội địa VND
+
+V34/V184 bổ sung mã VAT_CRUISE_FARE_EXCLUSIVE cho mô hình vé du lịch nội địa Việt Nam chịu mức VAT chuẩn, giá chưa gồm VAT. Dữ liệu trước đây thiếu mã thuế theo loại vé này dù có các mức tham chiếu. Migration tôn trọng cấu hình đang hiệu lực của OPS và kết thúc ở ngày cấu hình tương lai bắt đầu nếu đã có. Mức 8% và 0% vẫn phụ thuộc điều kiện áp dụng. [Luật Thuế GTGT](https://vanban.chinhphu.vn/?docid=212476&pageid=27160) · [Nghị quyết về giảm VAT](https://vanban.chinhphu.vn/?docid=214209&pageid=27160)
+
+Danh mục phí hỗ trợ keyword theo cảng và quốc gia. Range và nguồn áp dụng vẫn do OPS quản lý. Chuyến VND dùng phí VND không cần tỷ giá. Các endpoint thiết lập theo chuyến giữ phản hồi 410 và không tạo yêu cầu, notification hay phê duyệt riêng. Phê duyệt hồ sơ không so người quản lý danh mục với người duyệt chuyến. Dữ liệu lịch sử vẫn đọc theo snapshot.
+
+Bộ hồi quy 11/11, không bỏ qua ca nào, gồm Flyway mới V34, khóa checksum, bốn ca HTTP contract và Phase03 PostgreSQL. Worktree hiện tại dùng detached HEAD afcfd86. Thay đổi giữ trong worktree này.
+
+Migration phí đọc toàn bộ bảng Port. Số 249 cảng và 996 dòng nội bộ là số đo trên bản sao QA nguồn. Cơ sở dữ liệu chạy test có thêm cảng fixture nên tổng dòng khác. Các cảng từ bộ dữ liệu nền hoặc thêm qua API đều qua cùng quy tắc tạo phí.
+
+### Bằng chứng HTTP trên một chuyến nội địa VND
+
+Ca approvedDomesticFareRunsThroughAssignedDossierHttpWorkflow chạy MockMvc với PostgreSQL QA. Tài khoản theo vai trò CRM, ASM, HR, Ship Manager, OPS và Passenger. Ca đi qua phiên bản giá READY, phân công, bàn giao, phê duyệt hồ sơ, xác nhận Ready và mở bán bằng WHOLE_CRUISE. OPS ngoài phân công nhận 403. Passenger gọi POST /booking/quotes và POST /booking. Giá gốc 1.000.000 VND, thuế vé 100.000 VND, tổng phí cảng đã gồm thuế 176.000 VND cho bốn lượt, tổng 1.276.000 VND. PUT /port-passenger-fees/{id} bằng OPS làm thay đổi phí danh mục trực tiếp, còn GET /booking/{id} và snapshot điều khoản giữ nguyên. Lượt chạy gồm 1 ca, 0 lỗi, 0 bỏ qua.
+
+Chuyến, lịch trình và một phần danh mục tác nghiệp ban đầu do fixture tạo. Ca này chưa xác minh POST /cruise và toàn bộ thao tác tạo hoạt động, tour qua HTTP trên cùng hồ sơ.
+
+Lượt chạy tiếp theo xác nhận thanh toán tiền mặt mô phỏng bằng tài khoản Finance Officer trên QA sau khi hành khách chấp nhận hợp đồng. GET booking trả Confirmed, agreedFareAmount 1.276.000 VND. Sau khi OPS đổi phí, API trả cùng dữ liệu booking và snapshot điều khoản. Kết quả 1/1, 0 lỗi, 0 bỏ qua. Hai cảng mã fixture P3 trong cơ sở dữ liệu kiểm thử khác bị bộ Phase03 chủ động tắt cấu hình để kiểm trường hợp thiếu phí; chúng không thuộc 249 cảng nguồn.
+
+## HR-first và bố trí POS
+
+Luồng chuyển trực tiếp ASM → HR → Ship Manager đã phân công giữ nguyên. HR tìm và phân công trước khi có boong hay POS. Kiểm đủ nhân sự theo định mức và theo khung. Ship Manager chỉ lưu khu vực bố trí trong kế hoạch HR-first. Khi thay vị trí dịch vụ, giữ phân công HR và các ca đã lưu.
+
+V35/V185 cho phép thiết bị chưa bố trí. OPS có thể tạo thiết bị với hoặc không có vị trí. Gán hoặc di chuyển khóa bản ghi thiết bị và cập nhật liên kết, vị trí cùng quyền phiên cũ trong một transaction. Tùy chọn di chuyển dùng vị trí kỳ vọng và revision ứng dụng. Thiết bị chưa bố trí hoặc liên kết ngoài vị trí chính không dùng để mở phiên vận hành. Di dời giữ lịch sử và chặn phương án có xung đột đang được bảo vệ.
+
+Bàn giao màn hình và contract trong HR_FIRST_POS_FE_HANDOFF.md.
+
+## Kinh tế và nguồn cung chuyến v2
+
+V36/V186 tích hợp schema, dữ liệu tham chiếu và backfill nguồn cung từ CASMS_Database_Full_v2.sql bằng transaction của Flyway. Phần dọn demo phụ thuộc tham chiếu thực tế được giữ ngoài migration tự động. Dữ liệu ước tính giữ trạng thái tham chiếu hoặc chờ xác định. Migration không thay biểu phí cảng hay booking. Cài mới và khóa checksum đã chạy 4/4.
+
+GET /api/cruises/{cruiseId}/preparation/economics-forecast dùng phạm vi đọc ngân sách. Báo cáo đọc revision cuối của từng dòng dự toán, yêu cầu đủ cả chi phí cố định, tổng chi phí biến đổi ở số khách dự báo và giả định doanh thu thuần. Hiện hỗ trợ chuyến nội địa bán bằng VND. INCOMPLETE giữ giá trị thiếu dưới dạng null. NO_FINITE_BREAK_EVEN biểu thị phần đóng góp trên khách không dương.
+
+Còn thiếu ghi và phê duyệt dòng chi phí, snapshot từ khung lịch, ghi nguồn cung và kiểm hợp đồng qua API, bảo hiểm theo chương trình, giá vốn gói theo quyền lợi, kiểm concurrency sức chứa và refund. Các bảng v2 chưa được dùng để bật blocker mới lên hồ sơ vận hành. PostgreSQL production chưa được truy cập hoặc sửa. Kết quả HTTP trước đó không bao phủ các tính năng kinh tế mới.
+
+### Giả định dự báo
+
+GET và PUT economics-assumption phục vụ đọc và lưu giả định bởi người có phạm vi ngân sách. PUT khóa chuyến, kiểm revision, ghi người thao tác và audit trước/sau. Ca MockMvc PostgreSQL đạt 1/1, kiểm revision đầu, xung đột khi ghi lại, dự báo thiếu dữ liệu và dự báo ra hòa vốn 7 khách với tổng chi phí 2.000 VND. Các dòng chi phí trong ca này được chuẩn bị bằng fixture. PostgreSQL QA áp dụng V186 thành công trong lần chạy.
+
+### Dòng chi phí dự toán trên chuyến
+
+GET/PUT cost-lines cho phép Cruise Manager phụ trách đọc và nhập dự toán trong giai đoạn chỉnh sửa. Lưu revision mới dưới khóa chuyến, giữ revision cũ ở SUPERSEDED và lưu lý do cùng người thao tác. PostgreSQL HTTP 1/1 xác minh tạo dòng cố định, sửa dòng, từ chối revision cũ, tạo dòng biến đổi và tính hòa vốn 7 khách với tổng 2.000 VND. Ca này nhập các dòng chi phí qua API.

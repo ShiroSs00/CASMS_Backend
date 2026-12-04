@@ -28,11 +28,3 @@ sequenceDiagram
 
     end
 ```
-
-Phần thay đổi đã rà soát về quyền theo tàu, thông báo và bước HR được mô tả trong [luồng staffing](../SHIP-STAFFING-HANDOFF.md#phạm-vi-quản-lý-tàu-và-chuyển-giao-v2).
-
-## Yêu cầu mới HR trước Ship
-
-Kiểm người quản lý tàu được phân công và revision khi ghi kế hoạch cho yêu cầu mới.
-
-[Luồng đầy đủ](../SHIP-STAFFING-HANDOFF.md#yêu-cầu-v2-mới-theo-thứ-tự-hr-trước-ship).

@@ -71,21 +71,21 @@ public class PosAssignmentController {
         service.unassignStaff(shipId, areaId, userId, cruiseId);
     }
 
-    @Operation(summary = "List the areas linked to a POS; the original area remains its default")
+    @Operation(summary = "List historical area links for a POS and their current enabled state")
     @GetMapping("/pos-terminals/{terminalId}/areas")
-    @PreAuthorize("hasAuthority('POS_MANAGE') and principal.enabled and principal.accountNonLocked")
+    @PreAuthorize("hasAnyRole('ADMIN','OPERATIONS_MANAGER') and hasAuthority('POS_MANAGE') and principal.enabled and principal.accountNonLocked")
     public ApiResponse<List<PosDtos.TerminalArea>> areas(@PathVariable UUID terminalId) {
         return ApiResponse.success(service.areas(terminalId));
     }
 
     @Operation(
-            summary = "Link an additional area on the same ship to this POS",
+            summary = "Place an unassigned POS in one area on the same ship",
             description =
-                    "New links inherit canonical resource operations through area assignments,"
+                    "The current area inherits canonical resource operations through area assignments,"
                         + " capped by terminal permissions. Explicit POS policies can restrict them"
                         + " further. Changing the link revokes sessions using that area.")
     @PutMapping("/pos-terminals/{terminalId}/areas/{areaId}")
-    @PreAuthorize("hasAuthority('POS_MANAGE') and principal.enabled and principal.accountNonLocked")
+    @PreAuthorize("hasAnyRole('ADMIN','OPERATIONS_MANAGER') and hasAuthority('POS_MANAGE') and principal.enabled and principal.accountNonLocked")
     public ApiResponse<PosDtos.TerminalArea> linkArea(
             @PathVariable UUID terminalId,
             @PathVariable UUID areaId,
@@ -99,7 +99,7 @@ public class PosAssignmentController {
                         + " history")
     @DeleteMapping("/pos-terminals/{terminalId}/areas/{areaId}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
-    @PreAuthorize("hasAuthority('POS_MANAGE') and principal.enabled and principal.accountNonLocked")
+    @PreAuthorize("hasAnyRole('ADMIN','OPERATIONS_MANAGER') and hasAuthority('POS_MANAGE') and principal.enabled and principal.accountNonLocked")
     public void unlinkArea(@PathVariable UUID terminalId, @PathVariable UUID areaId) {
         service.linkArea(terminalId, areaId, false);
     }

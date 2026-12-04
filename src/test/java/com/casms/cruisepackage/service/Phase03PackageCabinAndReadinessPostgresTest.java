@@ -473,16 +473,23 @@ class Phase03PackageCabinAndReadinessPostgresTest {
                 .findFirst().orElseThrow().getStatus());
         assertFalse(packageService.validPlanChoice(f.cruiseId(), offerA.offer().getId(), historicPrice.getId()));
 
-        // Approve departure sale terms (CRM maker -> OPS checker) and activate unified plan & open sale
-        var savedTerms = saleTermsService.save(f.cruiseId(), new DepartureSaleTermsService.Write(
-                0L,
-                new DepartureSaleTermsService.Terms(
-                        new DepartureSaleTermsService.Charge(DepartureSaleTermsService.Applicability.NOT_APPLICABLE, null, "Miễn thuế thử nghiệm", "P03"),
-                        new DepartureSaleTermsService.Charge(DepartureSaleTermsService.Applicability.NOT_APPLICABLE, null, "Không phí cảng thử nghiệm", "P03"))),
-                f.crm().getUserId());
-        var submittedTerms = saleTermsService.review(f.cruiseId(), "submit",
-                new DepartureSaleTermsService.Review(savedTerms.revision(), null), f.crm().getUserId());
-        assertEquals("PENDING_APPROVAL", submittedTerms.status());
+        // Supply effective catalog fixtures before freezing the commercial portion of the dossier.
+        inNewTxVoid(() -> {
+            jdbc.update("""
+                    UPDATE "PortPassengerFeeCatalog" f SET active=false FROM "Cruise" c
+                    WHERE c.cruise_id=? AND f.port_id=c.departure_port_id AND f.source_kind='INTERNAL_POLICY'
+                    """, f.cruiseId());
+            jdbc.update("""
+                    INSERT INTO "PortPassengerFeeCatalog" (port_id,fee_code,name_vi,name_en,traffic_scope,
+                        passenger_scope,charge_event,amount,currency_code,vat_included,effective_from,
+                        source_ref,source_url,applicability_note)
+                    SELECT c.departure_port_id,'QA-' || event,'QA port fee','QA port fee','DOMESTIC',
+                        'CRUISE_PASSENGER',event,0,'VND',true,DATE '2020-01-01',
+                        'QA','https://example.test/fee','QA no-charge policy'
+                    FROM "Cruise" c CROSS JOIN (VALUES ('ARRIVAL'),('DEPARTURE')) e(event)
+                    WHERE c.cruise_id=?
+                    """, f.cruiseId());
+        });
         saleTermsService.ensureApprovedForPlan(f.cruiseId(), f.ops().getUserId());
 
         inNewTxVoid(() -> {

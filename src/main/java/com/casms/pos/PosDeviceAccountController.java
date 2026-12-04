@@ -20,7 +20,7 @@ public class PosDeviceAccountController {
     private final PosDeviceAccountService service;
 
     @Operation(summary = "Read a terminal's dedicated POS account")
-    @PreAuthorize("hasAuthority('POS_MANAGE') and principal.enabled and principal.accountNonLocked")
+    @PreAuthorize("hasAnyRole('ADMIN','OPERATIONS_MANAGER') and hasAuthority('POS_MANAGE') and principal.enabled and principal.accountNonLocked")
     @GetMapping
     public ApiResponse<PosDtos.DeviceAccount> account(@PathVariable UUID terminalId) {
         return ApiResponse.success(service.account(terminalId));
@@ -33,7 +33,7 @@ public class PosDeviceAccountController {
                         + " terminal. Binding revokes sessions; subsequent employee logins require"
                         + " deviceAccessToken from this account, with the employee JWT in"
                         + " Authorization. Device secret cannot bypass a bound account.")
-    @PreAuthorize("hasAuthority('POS_MANAGE') and principal.enabled and principal.accountNonLocked")
+    @PreAuthorize("hasAnyRole('ADMIN','OPERATIONS_MANAGER') and hasAuthority('POS_MANAGE') and principal.enabled and principal.accountNonLocked")
     @PutMapping
     public ApiResponse<PosDtos.DeviceAccount> bind(
             @PathVariable UUID terminalId, @Valid @RequestBody PosDtos.DeviceAccountInput input) {

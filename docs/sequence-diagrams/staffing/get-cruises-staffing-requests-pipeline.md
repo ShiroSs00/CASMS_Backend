@@ -28,15 +28,3 @@ sequenceDiagram
 
     end
 ```
-
-Phần thay đổi đã rà soát về quyền theo tàu, thông báo và bước HR được mô tả trong [luồng staffing](../SHIP-STAFFING-HANDOFF.md#phạm-vi-quản-lý-tàu-và-chuyển-giao-v2).
-
-## Yêu cầu mới HR trước Ship
-
-Pipeline xử lý hrBeforeShip theo trạng thái và người được chỉ định cho chuyến.
-
-[Luồng đầy đủ](../SHIP-STAFFING-HANDOFF.md#yêu-cầu-v2-mới-theo-thứ-tự-hr-trước-ship).
-
-## Phạm vi đọc hồ sơ
-
-Pipeline CRM dùng cùng projection tổng quan với chi tiết Snapshot. Quyền đọc chi tiết của OPS phụ thuộc phân công.

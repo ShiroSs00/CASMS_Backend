@@ -233,6 +233,175 @@ public class CruisePreparationService {
         return budgetView(cruise, actor, planReview(cruiseId));
     }
 
+    public enum CostBasis { FIXED, VARIABLE }
+
+    public record CostLine(UUID lineKey, int revision, String ownerRole, String category,
+                           String description, String unit, CostBasis basis, BigDecimal quantity,
+                           BigDecimal unitCost, BigDecimal estimatedVnd, String status,
+                           String estimateBasis, String changeReason) {}
+
+    private static final String COST_COLUMNS = """
+            line_key, revision, owner_role, category, description, unit, basis, quantity,
+            unit_cost, estimated_vnd, status, estimate_basis, change_reason
+            """;
+
+    private CostLine costLine(java.sql.ResultSet rs, int row) throws java.sql.SQLException {
+        return new CostLine(rs.getObject(1, UUID.class), rs.getInt(2), rs.getString(3), rs.getString(4),
+                rs.getString(5), rs.getString(6), CostBasis.valueOf(rs.getString(7)), rs.getBigDecimal(8),
+                rs.getBigDecimal(9), rs.getBigDecimal(10), rs.getString(11), rs.getString(12), rs.getString(13));
+    }
+
+    @Transactional(readOnly = true)
+    public List<CostLine> costLines(UUID cruiseId, CasmsPrincipal actor) {
+        operatingBudget(cruiseId, actor);
+        return jdbc.query("SELECT DISTINCT ON (line_key) " + COST_COLUMNS
+                + " FROM \"CruiseCostLine\" WHERE cruise_id=? ORDER BY line_key, revision DESC",
+                this::costLine, cruiseId);
+    }
+
+    @Transactional
+    public CostLine saveCostLine(UUID cruiseId, CostLine input, CasmsPrincipal actor) {
+        Cruise cruise = lockedCruise(cruiseId);
+        if (!canEditOperatingBudget(cruise, actor, planReview(cruiseId))) {
+            throw new BusinessException(HttpStatus.FORBIDDEN, "PREPARATION_BUDGET_EDIT_FORBIDDEN",
+                    "Chỉ người phụ trách được cập nhật dự toán trong giai đoạn chuẩn bị.");
+        }
+        UUID key = input.lineKey() == null ? UUID.randomUUID() : input.lineKey();
+        int revision = 1;
+        if (input.lineKey() == null) {
+            if (input.revision() != 0) throw staleCostLine();
+        } else {
+            CostLine current = jdbc.query("SELECT " + COST_COLUMNS
+                    + " FROM \"CruiseCostLine\" WHERE cruise_id=? AND line_key=? ORDER BY revision DESC LIMIT 1",
+                    this::costLine, cruiseId, key).stream().findFirst()
+                    .orElseThrow(() -> new ResourceNotFoundException("CruiseCostLine", key));
+            if (input.revision() != current.revision() || !"DRAFT".equals(current.status())) throw staleCostLine();
+            if (!"CRUISE_MANAGER".equals(current.ownerRole())) {
+                throw new BusinessException(HttpStatus.FORBIDDEN, "COST_LINE_OWNER_FORBIDDEN",
+                        "Dòng chi phí thuộc bộ phận khác.");
+            }
+            if (input.changeReason() == null || input.changeReason().isBlank()) {
+                throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "COST_LINE_REASON_REQUIRED",
+                        "Cần lý do khi điều chỉnh dự toán.");
+            }
+            jdbc.update("""
+                    UPDATE "CruiseCostLine" SET status='SUPERSEDED'
+                    WHERE cruise_id=? AND line_key=? AND revision=?
+                    """, cruiseId, key, current.revision());
+            revision = current.revision() + 1;
+        }
+        return jdbc.queryForObject("""
+                INSERT INTO "CruiseCostLine" (cruise_id,line_key,revision,owner_role,category,description,
+                    unit,basis,quantity,unit_cost,estimate_basis,change_reason,actor_id)
+                VALUES (?,?,?,'CRUISE_MANAGER',?,?,?,?,?,?,?,?,?)
+                RETURNING
+                """ + COST_COLUMNS, this::costLine, cruiseId, key, revision, input.category(),
+                input.description(), input.unit(), input.basis().name(), input.quantity(), input.unitCost(),
+                input.estimateBasis(), input.changeReason(), actor.getUserId());
+    }
+
+    private BusinessException staleCostLine() {
+        return new BusinessException(HttpStatus.CONFLICT, "STALE_REVISION",
+                "Phiên bản dự toán đã thay đổi hoặc không còn ở trạng thái chỉnh sửa.");
+    }
+
+    public record ForecastAssumption(long revision, Integer minimumOperationalPassengers,
+                                     BigDecimal forecastNetFareVnd, BigDecimal forecastAncillaryNetVnd,
+                                     String assumptionNote) {}
+
+    @Transactional(readOnly = true)
+    public ForecastAssumption forecastAssumption(UUID cruiseId, CasmsPrincipal actor) {
+        operatingBudget(cruiseId, actor);
+        return readForecastAssumption(cruiseId);
+    }
+
+    private ForecastAssumption readForecastAssumption(UUID cruiseId) {
+        return jdbc.query("""
+                SELECT revision, minimum_operational_passengers, forecast_net_fare_vnd,
+                       forecast_ancillary_net_vnd, assumption_note
+                FROM "CruiseEconomicsAssumption" WHERE cruise_id=?
+                """, (rs, row) -> new ForecastAssumption(rs.getLong(1), rs.getObject(2, Integer.class),
+                        rs.getBigDecimal(3), rs.getBigDecimal(4), rs.getString(5)), cruiseId)
+                .stream().findFirst().orElse(new ForecastAssumption(0, null, null, null, null));
+    }
+
+    @Transactional
+    public ForecastAssumption saveForecastAssumption(UUID cruiseId, ForecastAssumption input, CasmsPrincipal actor) {
+        Cruise cruise = lockedCruise(cruiseId);
+        var review = planReview(cruiseId);
+        if (!canEditOperatingBudget(cruise, actor, review)) {
+            throw new BusinessException(HttpStatus.FORBIDDEN, "PREPARATION_BUDGET_EDIT_FORBIDDEN",
+                    "Chỉ người phụ trách chuyến được sửa dự báo trong giai đoạn chuẩn bị.");
+        }
+        var before = readForecastAssumption(cruiseId);
+        if (input.revision() != before.revision()) {
+            throw new BusinessException(HttpStatus.CONFLICT, "STALE_REVISION",
+                    "Dự báo đã được thay đổi. Tải lại trước khi lưu.");
+        }
+        jdbc.update("""
+                INSERT INTO "CruiseEconomicsAssumption" (cruise_id, revision, minimum_operational_passengers,
+                    forecast_net_fare_vnd, forecast_ancillary_net_vnd, assumption_note, updated_by)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (cruise_id) DO UPDATE SET revision=excluded.revision,
+                    minimum_operational_passengers=excluded.minimum_operational_passengers,
+                    forecast_net_fare_vnd=excluded.forecast_net_fare_vnd,
+                    forecast_ancillary_net_vnd=excluded.forecast_ancillary_net_vnd,
+                    assumption_note=excluded.assumption_note, updated_by=excluded.updated_by, updated_at=now()
+                """, cruiseId, before.revision()+1, input.minimumOperationalPassengers(),
+                input.forecastNetFareVnd(), input.forecastAncillaryNetVnd(), input.assumptionNote(), actor.getUserId());
+        var after = readForecastAssumption(cruiseId);
+        event(cruise, BUDGET_SECTION, cruise.getRevision(), "ECONOMICS_ASSUMPTION_SAVE", actor.getUserId(),
+                after.assumptionNote(), Map.of("before", before, "after", after), review.status(), cruise.getRevision());
+        return after;
+    }
+
+    public record EconomicsForecast(String status, Integer passengers, Integer minimumOperationalPassengers,
+                                    BigDecimal fixedVnd, BigDecimal variablePerPassengerVnd,
+                                    BigDecimal projectedCostVnd, BigDecimal contributionVnd,
+                                    BigDecimal breakEvenPassengers, BigDecimal requiredAverageNetVnd) {}
+
+    @Transactional(readOnly = true)
+    public EconomicsForecast economicsForecast(UUID cruiseId, CasmsPrincipal actor) {
+        operatingBudget(cruiseId, actor);
+        return jdbc.queryForObject("""
+                WITH latest AS (
+                    SELECT DISTINCT ON (line_key) basis, status, estimated_vnd
+                    FROM "CruiseCostLine" WHERE cruise_id=? ORDER BY line_key, revision DESC
+                )
+                SELECT c.expected_passenger_count, a.minimum_operational_passengers,
+                       a.forecast_net_fare_vnd, a.forecast_ancillary_net_vnd,
+                       (SELECT sum(estimated_vnd) FROM latest WHERE status IN ('DRAFT','APPROVED') AND basis='FIXED'),
+                       (SELECT sum(estimated_vnd) FROM latest WHERE status IN ('DRAFT','APPROVED') AND basis='VARIABLE'),
+                       c.sale_currency, c.planned_scope
+                FROM "Cruise" c LEFT JOIN "CruiseEconomicsAssumption" a USING(cruise_id)
+                WHERE c.cruise_id=?
+                """, (rs, row) -> {
+                    Integer passengers = rs.getObject(1, Integer.class);
+                    Integer minimum = rs.getObject(2, Integer.class);
+                    BigDecimal fare = rs.getBigDecimal(3);
+                    BigDecimal ancillary = rs.getBigDecimal(4);
+                    BigDecimal fixed = rs.getBigDecimal(5);
+                    BigDecimal variableTotal = rs.getBigDecimal(6);
+                    if (!"VND".equals(rs.getString(7)) || !"DOMESTIC".equals(rs.getString(8))
+                            || passengers == null || passengers <= 0 || fare == null || ancillary == null
+                            || fixed == null || variableTotal == null) {
+                        return new EconomicsForecast("INCOMPLETE", passengers, minimum,
+                                fixed, null, null, null, null, null);
+                    }
+                    BigDecimal count = BigDecimal.valueOf(passengers);
+                    BigDecimal variable = variableTotal.divide(count, 8, java.math.RoundingMode.HALF_UP);
+                    BigDecimal contributionTotal = fare.add(ancillary).multiply(count).subtract(variableTotal);
+                    BigDecimal contribution = contributionTotal.divide(count, 8, java.math.RoundingMode.HALF_UP);
+                    boolean finite = contributionTotal.signum() > 0;
+                    BigDecimal breakEven = finite ? fixed.multiply(count)
+                            .divide(contributionTotal, 0, java.math.RoundingMode.CEILING) : null;
+                    BigDecimal cost = fixed.add(variableTotal);
+                    return new EconomicsForecast(finite ? "COMPLETE" : "NO_FINITE_BREAK_EVEN",
+                            passengers, minimum, fixed, variable, cost, contribution, breakEven,
+                            cost.divide(count, 8, java.math.RoundingMode.HALF_UP));
+                }, cruiseId, cruiseId);
+    }
+
     @Transactional
     public OperatingBudget saveOperatingBudget(
             UUID cruiseId, Long expectedRevision, BigDecimal amount, CasmsPrincipal actor) {

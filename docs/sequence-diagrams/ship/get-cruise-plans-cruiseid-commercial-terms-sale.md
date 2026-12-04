@@ -21,7 +21,8 @@ sequenceDiagram
         Controller->>Service: saleTerms.read()
 
     Note over Controller,Service: Source branch: if !Boolean.TRUE.equals(jdbc.queryForObject(PACKAGE_MANAGED_SQL, Boolean.class, id))
-        Note over Service,Repository: No @Transactional found on traced service method; repository calls may still join an outer transaction. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
+    Note over Controller,Service: Source branch: if useFrozen(id,row)
+        Note over Service,Repository: @Transactional present on traced service method. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
         Note over Controller,Repository: No direct repository interaction found in traced method body
         Service-->>Controller: Domain result
         Controller-->>Client: HTTP response (verify DTO and status)

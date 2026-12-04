@@ -155,6 +155,7 @@ public class PosAccessService {
     }
 
     public List<PosDtos.TerminalArea> areas(UUID terminal) {
+        PosService.requireCatalogOperator();
         device(terminal);
         return jdbc.query(
                 "SELECT * FROM \"PosTerminalArea\" WHERE terminal_id=? ORDER BY area_object_id",
@@ -167,30 +168,69 @@ public class PosAccessService {
     }
 
     public PosDtos.TerminalArea linkArea(UUID terminal, UUID area, boolean enabled) {
-        var d = device(terminal);
-        area(d.shipId(), area, true, enabled);
-        return writeAreaLink(terminal, area, enabled);
+        PosService.requireCatalogOperator();
+        var device = device(terminal);
+        area(device.shipId(),area,true,enabled);
+        if (enabled) {
+            if (device.areaId()!=null && !device.areaId().equals(area)) throw moveRequired(device.areaId());
+            if (device.areaId()==null || !areaLinkEnabled(terminal,area).orElse(false)) {
+                repository.relocateDevice(terminal,area);
+            }
+        } else if (area.equals(device.areaId())) {
+            requireNoBlockingUsage(terminal,null);
+            repository.relocateDevice(terminal,null);
+        } else if (areaLinkEnabled(terminal,area).orElse(false)) {
+            writeAreaLink(terminal,area,false);
+        }
+        return new PosDtos.TerminalArea(terminal,area,enabled);
     }
 
     public void ensureAreaLinkForPlacement(UUID terminal, UUID area) {
-        var d = device(terminal);
-        if (!d.enabled()) throw invalid("POS_TERMINAL_DISABLED", "Select an enabled POS terminal");
-        area(d.shipId(), area, true, true);
-        var existing = areaLinkEnabled(terminal, area);
-        if (existing.isEmpty()) {
-            int inserted = jdbc.update("""
-                    INSERT INTO "PosTerminalArea" (terminal_id,area_object_id,enabled) VALUES (?,?,true)
-                    ON CONFLICT (terminal_id,area_object_id) DO NOTHING
-                    """, terminal, area);
-            if (inserted == 1) {
-                revokeAreaSessions(terminal, area);
-                return;
-            }
-            existing = areaLinkEnabled(terminal, area);
+        ensureAreaLinkForPlacement(terminal,area,null,false,null);
+    }
+
+    public void ensureAreaLinkForPlacement(UUID terminal, UUID area, UUID cruiseId,
+            boolean confirmMove, UUID expectedCurrentAreaId) {
+        var device = device(terminal);
+        if (!device.enabled()) throw invalid("POS_TERMINAL_DISABLED", "Select an enabled POS terminal");
+        area(device.shipId(),area,true,true);
+        var current = device.areaId();
+        if (confirmMove && !Objects.equals(current,expectedCurrentAreaId)) {
+            throw new BusinessException(HttpStatus.CONFLICT,"POS_MOVE_STALE",
+                    "Vị trí của POS đã thay đổi. Tải lại trước khi lưu.");
         }
-        if (!existing.orElse(false)) {
-            throw new BusinessException(HttpStatus.CONFLICT, "POS_AREA_LINK_DISABLED",
+        if (Objects.equals(current,area) && areaLinkEnabled(terminal,area).orElse(false)) return;
+        if (current!=null && !current.equals(area)) {
+            if (!confirmMove) throw moveRequired(current);
+            requireNoBlockingUsage(terminal,cruiseId);
+        } else if (!confirmMove && areaLinkEnabled(terminal,area).filter(enabled -> !enabled).isPresent()) {
+            throw new BusinessException(HttpStatus.CONFLICT,"POS_AREA_LINK_DISABLED",
                     "The POS-area link is disabled or no longer available");
+        }
+        repository.relocateDevice(terminal,area);
+    }
+
+    public void detachAreaForPlacement(UUID terminal, UUID expectedAreaId, UUID cruiseId) {
+        var device = device(terminal);
+        if (device.areaId()==null) return;
+        if (!Objects.equals(device.areaId(),expectedAreaId)) {
+            throw new BusinessException(HttpStatus.CONFLICT,"POS_MOVE_STALE",
+                    "Vị trí của POS đã thay đổi. Tải lại trước khi lưu.");
+        }
+        requireNoBlockingUsage(terminal,cruiseId);
+        repository.relocateDevice(terminal,null);
+    }
+
+    private static BusinessException moveRequired(UUID currentAreaId) {
+        return new BusinessException(HttpStatus.CONFLICT,"POS_MOVE_CONFIRMATION_REQUIRED",
+                "Máy POS đã ở khu vực khác. Xác nhận di chuyển trước khi lưu.",
+                Map.of("currentAreaId",currentAreaId));
+    }
+
+    void requireNoBlockingUsage(UUID terminal, UUID currentCruiseId) {
+        if (repository.hasBlockingCruiseUsage(terminal,currentCruiseId)) {
+            throw new BusinessException(HttpStatus.CONFLICT,"POS_MOVE_CRUISE_CONFLICT",
+                    "Máy POS đang phục vụ chuyến mở bán, vận hành hoặc trùng lịch với phương án đã duyệt.");
         }
     }
 
@@ -318,12 +358,13 @@ public class PosAccessService {
                 SELECT t.terminal_id, t.ship_id, o.ship_model_object_id, c.cruise_id,
                        t.terminal_code, t.terminal_name
                 FROM "PosTerminal" t
-                JOIN "PosTerminalArea" l ON l.terminal_id = t.terminal_id AND l.enabled
+                JOIN "PosTerminalArea" l ON l.terminal_id = t.terminal_id
+                    AND l.area_object_id = t.area_object_id AND l.enabled
                 JOIN "ShipModelObject" o ON o.ship_model_object_id = l.area_object_id
                 JOIN "ShipModel" m ON m.ship_model_id = o.ship_model_id
                 JOIN "Deck" d ON d.deck_id = o.deck_id AND d.ship_id = t.ship_id
                 JOIN "Cruise" c ON c.ship_id = t.ship_id
-                WHERE t.enabled AND m.ship_id = t.ship_id AND m.status = 'READY'
+                WHERE t.enabled AND t.area_object_id IS NOT NULL AND m.ship_id = t.ship_id AND m.status = 'READY'
                   AND o.object_type = 'FACILITY' AND o.cabin_id IS NULL
                   AND c.status IN ('PUBLISHED','IN_PROGRESS','COMPLETED')
                 """ + assignments + " ORDER BY t.terminal_code, c.cruise_id, o.ship_model_object_id",
@@ -431,7 +472,7 @@ public class PosAccessService {
     }
 
     private void requireAreaLink(PosDtos.Terminal terminal, UUID area) {
-        if (!Boolean.TRUE.equals(
+        if (terminal.areaId() == null || !terminal.areaId().equals(area) || !Boolean.TRUE.equals(
                 jdbc.queryForObject(
                         "SELECT EXISTS(SELECT 1 FROM \"PosTerminalArea\" WHERE terminal_id=? AND"
                             + " area_object_id=? AND enabled)",

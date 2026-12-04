@@ -1,7 +1,30 @@
 # POST /checkin/passenger/{passengerId}/card-claim
 
-**Authorization** · hasRole('PASSENGER') and hasAuthority('CHECKIN_READ').
+```mermaid
+sequenceDiagram
+    title POST /checkin/passenger/{passengerId}/card-claim — PassengerCardController.issue
+    actor Client
+    participant Security as Spring Security / JWT filters
+    participant Controller as PassengerCardController
+    participant Service as Resolved application service
+    participant Repository as Repository collaborators
+    participant DB as Database
 
-Verify ownership, BoardingReady, confirmed booking and active passenger. Lock the booking passenger, then upsert the hashed claim with a 10-minute expiry. Return the opaque code and expiry only to the owner.
+    Client->>Security: POST /checkin/passenger/{passengerId}/card-claim + request
+    alt Authentication or authorization rejected
+        Security-->>Client: 401 / 403
+    else Request reaches handler
+        Security->>Controller: invoke issue(...)
+        opt Bean validation when handler parameter has @Valid
+            Controller->>Controller: Validate request constraints
+        end
+        Controller->>Service: service.issue()
 
-See [the sequence and transaction boundaries](../ONLINE-CHECKIN-NFC-CARD.md).
+
+        Note over Service,Repository: No @Transactional found on traced service method; repository calls may still join an outer transaction. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
+        Note over Controller,Repository: No direct repository interaction found in traced method body
+        Service-->>Controller: Domain result
+        Controller-->>Client: HTTP response (verify DTO and status)
+
+    end
+```

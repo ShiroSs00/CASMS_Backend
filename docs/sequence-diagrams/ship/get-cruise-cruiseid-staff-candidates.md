@@ -20,6 +20,7 @@ sequenceDiagram
         end
         Controller->>Service: service.candidates()
 
+    Note over Controller,Service: Source branch: if !plannedHrService) shipServices.requireServiceForRequest(cruiseId, resourceId
     Note over Controller,Service: Source branch: if kind == AssignmentKind.SERVICE
         Note over Service,Repository: @Transactional present on traced service method. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
         Note over Controller,Repository: No direct repository interaction found in traced method body

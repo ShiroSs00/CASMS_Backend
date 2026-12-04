@@ -1,40 +1,30 @@
-# PUT `/cruises/staffing-requests/{requestId}/area-pos/{areaId}`
-
-Gắn POS vào khu vực phục vụ, kể cả khu vực chưa được chọn để bố trí một dịch vụ của chuyến. Yêu cầu phải đang chờ quản lý tàu và có revision hiện hành. Liên kết được quản trị viên tắt trả lỗi 409.
+# PUT /cruises/staffing-requests/{requestId}/area-pos/{areaId}
 
 ```mermaid
 sequenceDiagram
-    actor Ship as Quản lý tàu
-    participant API as StaffingWorkflowController
-    participant WF as StaffingWorkflowService
-    participant POS as PosAccessService
-    participant DB as PostgreSQL
-    Ship->>API: PUT với expectedRevision
-    API->>WF: Xác thực quyền và phạm vi thao tác
-    WF->>DB: Khóa chuyến, kiểm tra yêu cầu, POS và khu vực
-    alt Sai phạm vi hoặc yêu cầu đã đổi
-        WF-->>API: Phản hồi lỗi
-    else Đủ điều kiện
-        WF->>POS: Dùng lại hoặc tạo liên kết trong phạm vi đã kiểm tra
-        POS->>DB: Ghi liên kết mới, giữ cấu hình đã bị tắt
-        WF->>DB: Cập nhật bố trí và revision
-        WF-->>API: ReviewDetails với revision sau khi lưu
+    title PUT /cruises/staffing-requests/{requestId}/area-pos/{areaId} — StaffingWorkflowController.placeAreaPos
+    actor Client
+    participant Security as Spring Security / JWT filters
+    participant Controller as StaffingWorkflowController
+    participant Service as Resolved application service
+    participant Repository as Repository collaborators
+    participant DB as Database
+
+    Client->>Security: PUT /cruises/staffing-requests/{requestId}/area-pos/{areaId} + request
+    alt Authentication or authorization rejected
+        Security-->>Client: 401 / 403
+    else Request reaches handler
+        Security->>Controller: invoke placeAreaPos(...)
+        opt Bean validation when handler parameter has @Valid
+            Controller->>Controller: Validate request constraints
+        end
+        Controller->>Service: workflow.placeAreaPos()
+
+
+        Note over Service,Repository: No @Transactional found on traced service method; repository calls may still join an outer transaction. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
+        Note over Controller,Repository: No direct repository interaction found in traced method body
+        Service-->>Controller: Domain result
+        Controller-->>Client: HTTP response (verify DTO and status)
+
     end
-    API-->>Ship: Phản hồi API
 ```
-
-[Xem luồng bàn giao đầy đủ](../SHIP-STAFFING-HANDOFF.md).
-
-## Chuẩn bị và bàn giao ASM
-
-Kết quả ReviewDetails không chứa boong đề nghị đã rút.
-
-[Sơ đồ và điều kiện](../ASM-PREPARATION-EDITS.md).
-
-Phần thay đổi đã rà soát về quyền theo tàu, thông báo và bước HR được mô tả trong [luồng staffing](../SHIP-STAFFING-HANDOFF.md#phạm-vi-quản-lý-tàu-và-chuyển-giao-v2).
-
-## Yêu cầu mới HR trước Ship
-
-Ship được HR chọn thực hiện bố trí POS ở bước review của yêu cầu mới.
-
-[Luồng đầy đủ](../SHIP-STAFFING-HANDOFF.md#yêu-cầu-v2-mới-theo-thứ-tự-hr-trước-ship).

@@ -19,20 +19,20 @@ sequenceDiagram
             Controller->>Controller: Validate request constraints
         end
         Controller->>Service: bookingService.createBooking()
-        Controller->>Service: idempotencyService.execute()
+        Controller->>Service: idempotencyService.executeBookingCreate()
 
-    Note over Controller,Service: Source branch: for Booking b : expired
+    Note over Controller,Service: Source branch: for Booking candidate : expired
     Note over Controller,Service: Source branch: for BookingPassenger bp : bookingPassengers
     Note over Controller,Service: Source branch: for BookingPassenger bp : passengers
     Note over Controller,Service: Source branch: for Installment inst : installments
     Note over Controller,Service: Source branch: for Map.Entry<CabinType, Long> entry : requestedPassengersByType.entrySet()
     Note over Controller,Service: Source branch: for PassengerBookingItemRequest pReq : request.getPassengers()
+    Note over Controller,Service: Source branch: for QuoteLineItem line : matchedQuoteLines
     Note over Controller,Service: Source branch: for UUID cabinId : sortedCabinIds
-    Note over Controller,Service: Source branch: if !assignedToCruise
-    Note over Controller,Service: Source branch: if !cabin.getShip().getShipId().equals(cruise.getShip().getShipId())
-    Note over Controller,Service: Source branch: if !documentNumbers.add(doc)
-    Note over Controller,Service: Source branch: if !isOwner && !isStaff
-    Note over Controller,Service: Source branch: if !isStaff && (idempotencyKey == null || idempotencyKey.isBlank())
+    Note over Controller,Service: Source branch: for int i = 0; i < maxAttempts; i++
+    Note over Controller,Service: Source branch: for int i = 0; i < request.getPassengers().size(); i++
+    Note over Controller,Service: Source branch: for var line : lines
+    Note over Controller,Service: Source branch: if !Boolean.TRUE.equals(request.getBookForOthers()
         Note over Service,Repository: @Transactional present on traced service method. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
         opt Repository interactions found in traced handler/service code
             Service->>Repository: BookingContractRepository.save()
@@ -40,6 +40,7 @@ sequenceDiagram
             Service->>Repository: BookingPassengerRepository.countActivePassengersByCruiseId()
             Service->>Repository: BookingPassengerRepository.save()
             Service->>Repository: BookingQuoteRepository.save()
+            Service->>Repository: BookingRepository.flush()
             Service->>Repository: BookingRepository.save()
             Service->>Repository: CabinAssignmentRepository.countActiveAssignmentsByCabinAndCruise()
             Service->>Repository: CabinAssignmentRepository.countActiveAssignmentsByCabinTypeAndCruise()
@@ -53,11 +54,6 @@ sequenceDiagram
         Service-->>Controller: Domain result
         Controller-->>Client: HTTP response (verify DTO and status)
     Note over Service,Client: Source throws BusinessException; HTTP mapping requires exception-handler review
+    Note over Service,Client: Source throws IllegalStateException; HTTP mapping requires exception-handler review
     end
 ```
-
-## CASMS-92 changed behavior review
-
-See [booking end-to-end flows](../CASMS-92-BOOKING-FLOWS.md) for reviewed ownership, identity mapping, financial projection, physical contract and transaction changes. Unchanged branches retain their earlier review status.
-
-When reusing a representative passenger profile, omitted birth date and document fields retain their saved values. A conflicting supplied field returns 409 PASSENGER_IDENTITY_MISMATCH and rolls back creation. See [CASMS-92 booking flow](../CASMS-92-BOOKING-FLOWS.md).

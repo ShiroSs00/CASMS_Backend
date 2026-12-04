@@ -28,11 +28,13 @@ public class PosDeviceAccountService {
     private final JwtService jwt;
 
     public PosDtos.DeviceAccount account(UUID terminal) {
+        PosService.requireCatalogOperator();
         terminal(terminal);
         return new PosDtos.DeviceAccount(terminal, linkedUser(terminal));
     }
 
     public PosDtos.DeviceAccount bind(UUID terminal, UUID userId) {
+        PosService.requireCatalogOperator();
         terminal(terminal);
         if (jdbc.queryForList(
                         "SELECT user_id FROM \"User\" WHERE user_id=? FOR UPDATE",

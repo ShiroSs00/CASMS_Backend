@@ -1,10 +1,30 @@
 # POST /pos/sales/reviewed
 
-Route security uses `hasAuthority('POS_ACCESS') and principal.enabled and principal.accountNonLocked`.
+```mermaid
+sequenceDiagram
+    title POST /pos/sales/reviewed — PosController.sellReviewed
+    actor Client
+    participant Security as Spring Security / JWT filters
+    participant Controller as PosController
+    participant Service as Resolved application service
+    participant Repository as Repository collaborators
+    participant DB as Database
 
-The reviewed sale validates the quoted catalogue price, then uses the same transactional POS sale and service-request path as POST /pos/sales. Exact hours are checked before recording a new sale.
+    Client->>Security: POST /pos/sales/reviewed + request
+    alt Authentication or authorization rejected
+        Security-->>Client: 401 / 403
+    else Request reaches handler
+        Security->>Controller: invoke sellReviewed(...)
+        opt Bean validation when handler parameter has @Valid
+            Controller->>Controller: Validate request constraints
+        end
+        Controller->>Service: service.sellReviewed()
 
-See [exact daily service hours](../PORT-CALL-BOOKING-FLOWS.md#exact-daily-service-hours).
 
+        Note over Service,Repository: No @Transactional found on traced service method; repository calls may still join an outer transaction. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
+        Note over Controller,Repository: No direct repository interaction found in traced method body
+        Service-->>Controller: Domain result
+        Controller-->>Client: HTTP response (verify DTO and status)
 
-Thay đổi khi dùng lượt cố định. Nếu có scheduleId của một lượt sinh, kiểm cùng phase và thời hạn đặt trước khi ghi bán. [Luồng lượt đặt](../FIXED-SERVICE-RESERVATION-SLOTS.md).
+    end
+```

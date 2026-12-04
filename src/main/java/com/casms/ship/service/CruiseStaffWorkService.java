@@ -132,8 +132,15 @@ public class CruiseStaffWorkService {
 
     @Transactional(readOnly = true)
     public List<Candidate> candidates(UUID cruiseId, AssignmentKind kind, UUID resourceId) {
+        boolean plannedHrService = kind == AssignmentKind.SERVICE && exists("""
+                    SELECT EXISTS (SELECT 1 FROM "StaffingRequest" r
+                        JOIN "StaffingPlannedOnboardService" p USING(cruise_id)
+                        JOIN "Service" s USING(service_id)
+                        WHERE r.cruise_id=? AND p.service_id=? AND r.hr_before_ship
+                          AND r.status='SENT_TO_HR' AND s.status='ACTIVE')
+                    """, cruiseId, resourceId);
         if (kind == AssignmentKind.SERVICE) {
-            shipServices.requireServiceForRequest(cruiseId, resourceId);
+            if (!plannedHrService) shipServices.requireServiceForRequest(cruiseId, resourceId);
         } else if (!exists("""
                 SELECT EXISTS (SELECT 1 FROM "CruiseStaffWorkWindow"
                     WHERE cruise_id=? AND kind=? AND resource_id=?)
@@ -150,6 +157,21 @@ public class CruiseStaffWorkService {
                         AND d.ended_at IS NULL AND (? AND d.service_id = ?
                             OR NOT ? AND ? IN (d.onboard_activity_id, d.shore_excursion_id))
                     ) THEN 'ALREADY_ASSIGNED'
+                    WHEN EXISTS (SELECT 1 FROM "StaffingServiceAssignment" a
+                        JOIN "StaffingRequest" r USING(request_id)
+                        WHERE ? AND r.cruise_id=voyage.cruise_id AND r.status='SENT_TO_HR'
+                          AND a.cruise_staff_id=crew.cruise_staff_id AND a.service_id=?)
+                        THEN 'ALREADY_ASSIGNED'
+                    WHEN EXISTS (SELECT 1 FROM "StaffingServiceAssignment" a
+                        JOIN "StaffingRequest" r USING(request_id)
+                        WHERE ? AND r.cruise_id=voyage.cruise_id AND r.status='SENT_TO_HR'
+                          AND a.cruise_staff_id=crew.cruise_staff_id AND a.service_id<>?)
+                        THEN 'SCHEDULE_CONFLICT'
+                    WHEN EXISTS (SELECT 1 FROM "CruiseStaff" other JOIN "Cruise" c USING(cruise_id)
+                        WHERE other.user_id=u.user_id AND other.cruise_id<>voyage.cruise_id
+                          AND other.status='ACTIVE' AND c.status NOT IN ('CANCELLED','COMPLETED')
+                          AND voyage.departure_datetime<c.return_datetime AND c.departure_datetime<voyage.return_datetime)
+                        THEN 'SCHEDULE_CONFLICT'
                     WHEN NOT ? AND NOT EXISTS (
                         SELECT 1 FROM target t JOIN "StaffActivityQualification" q
                           ON (t.kind='ONBOARD' AND q.onboard_activity_id=t.definition_id
@@ -161,9 +183,13 @@ public class CruiseStaffWorkService {
                           AND t.starts_at < d.ends_at AND d.starts_at < t.ends_at
                     ) THEN 'SCHEDULE_CONFLICT'
                     ELSE 'AVAILABLE' END AS availability
-                FROM "CruiseStaff" crew JOIN "User" u USING (user_id)
-                LEFT JOIN "Employee" e USING (user_id)
-                WHERE crew.cruise_id=? AND crew.status='ACTIVE' AND crew.role_in_cruise='ONBOARD_STAFF'
+                FROM "Cruise" voyage CROSS JOIN "User" u
+                LEFT JOIN "CruiseStaff" crew ON crew.user_id=u.user_id AND crew.cruise_id=voyage.cruise_id
+                    AND crew.status='ACTIVE'
+                LEFT JOIN "Employee" e ON e.user_id=u.user_id
+                WHERE voyage.cruise_id=? AND (crew.role_in_cruise='ONBOARD_STAFF'
+                    OR (? AND crew.cruise_staff_id IS NULL))
+                    AND (NOT ? OR NOT COALESCE(e.captain_profile_verified,false))
                     AND u.status='ACTIVE'
                     AND EXISTS (SELECT 1 FROM "UserRole" r WHERE r.user_id=u.user_id AND r.role='ONBOARD_STAFF')
                     AND NOT EXISTS (SELECT 1 FROM "UserRole" r WHERE r.user_id=u.user_id AND r.role='ADMIN')
@@ -171,7 +197,8 @@ public class CruiseStaffWorkService {
                 """, (rs, row) -> new Candidate(rs.getObject(1, UUID.class), rs.getString(2),
                 rs.getString(3), CandidateStatus.valueOf(rs.getString(4))), cruiseId, kind.name(), resourceId,
                 kind == AssignmentKind.SERVICE, resourceId, kind == AssignmentKind.SERVICE, resourceId,
-                kind == AssignmentKind.SERVICE, cruiseId);
+                plannedHrService, resourceId, plannedHrService, resourceId,
+                kind == AssignmentKind.SERVICE, cruiseId, plannedHrService, kind == AssignmentKind.SERVICE);
     }
 
     @Transactional(readOnly = true)

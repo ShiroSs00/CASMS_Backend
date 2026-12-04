@@ -3,7 +3,6 @@ package com.casms.ship.service;
 import com.casms.audit.AuditLog;
 import com.casms.audit.AuditRepository;
 import com.casms.common.exception.BusinessException;
-import com.casms.notification.service.NotificationService;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -16,29 +15,27 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.time.OffsetDateTime;
+import java.time.LocalDate;
 import java.util.Objects;
 import java.util.UUID;
 import io.swagger.v3.oas.annotations.media.Schema;
 import java.time.Instant;
-import java.util.Arrays;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
 
 @Service
 public class DepartureSaleTermsService {
     private final JdbcTemplate jdbc;
     private final ObjectMapper mapper;
     private final AuditRepository audit;
-    private final NotificationService notifications;
+    private final DepartureChargeResolver resolver;
 
     public DepartureSaleTermsService(JdbcTemplate jdbc, ObjectMapper mapper, AuditRepository audit,
-                                     NotificationService notifications) {
+                                     DepartureChargeResolver resolver) {
         this.jdbc = jdbc;
         this.mapper = mapper;
         this.audit = audit;
-        this.notifications = notifications;
+        this.resolver = resolver;
     }
 
     public enum Applicability { APPLICABLE, NOT_APPLICABLE }
@@ -52,94 +49,75 @@ public class DepartureSaleTermsService {
     public record Review(@NotNull Long expectedRevision, String reason) {}
     public record View(long revision, String status, Terms terms, String submittedHash,
                        UUID submittedBy, OffsetDateTime submittedAt, UUID reviewedBy, OffsetDateTime reviewedAt,
-                       String planStatus, String currency) {}
+                       String planStatus, String currency, DepartureChargeResolver.Resolution catalog) {
+        public View(long revision, String status, Terms terms, String submittedHash,
+               UUID submittedBy, OffsetDateTime submittedAt, UUID reviewedBy, OffsetDateTime reviewedAt,
+               String planStatus, String currency) {
+            this(revision,status,terms,submittedHash,submittedBy,submittedAt,reviewedBy,reviewedAt,planStatus,currency,null);
+        }
+    }
     public record SetupRequest(UUID cruiseId, String cruiseCode, String cruiseName,
                                String departurePort, String returnPort, List<String> ports,
                                UUID shipId, String shipName, Instant departureDatetime) {}
 
-    @Transactional
-    public boolean requestSetup(UUID id, UUID actor) {
-        jdbc.queryForObject("SELECT cruise_id FROM \"Cruise\" WHERE cruise_id=? FOR UPDATE", UUID.class, id);
-        requirePackage(id);
-        View view = current(id);
-        if (!Set.of("DRAFT", "WITHDRAWN", "REVISION_REQUESTED").contains(view.planStatus())
-                || !Set.of("MISSING", "RETURNED").contains(view.status())) {
-            throw conflict("INVALID_SALE_TERMS_TRANSITION");
-        }
-        jdbc.update("""
-                INSERT INTO "CruiseSaleTermsRequest"(cruise_id, requested_by) VALUES (?,?)
-                ON CONFLICT (cruise_id) DO UPDATE SET requested_by=excluded.requested_by,
-                    requested_at=now(), completed_at=NULL
-                WHERE "CruiseSaleTermsRequest".completed_at IS NOT NULL
-                """, id, actor);
-        return true;
-    }
+    public boolean requestSetup(UUID id, UUID actor) { throw retired(); }
 
-    public boolean pendingSetup(UUID id) {
-        return Boolean.TRUE.equals(jdbc.queryForObject("""
-                SELECT EXISTS(SELECT 1 FROM "CruiseSaleTermsRequest" r JOIN "Cruise" c USING(cruise_id)
-                  WHERE r.cruise_id=? AND r.completed_at IS NULL AND c.status IN ('DRAFT','PUBLISHED'))
-                """, Boolean.class, id));
-    }
+    public boolean pendingSetup(UUID id) { throw retired(); }
 
-    public List<SetupRequest> setupRequests() {
-        return jdbc.query("""
-                SELECT c.cruise_id, c.cruise_code, c.cruise_name, departure.port_name, return_port.port_name,
-                    ARRAY(SELECT DISTINCT p.port_name FROM "Itinerary" i
-                          JOIN "CruiseStop" s USING(itinerary_id) JOIN "Port" p ON p.port_id=s.port_id
-                          WHERE i.cruise_id=c.cruise_id ORDER BY p.port_name),
-                    sh.ship_id, sh.ship_name, c.departure_datetime
-                FROM "CruiseSaleTermsRequest" r JOIN "Cruise" c USING(cruise_id)
-                JOIN "Port" departure ON departure.port_id=c.departure_port_id
-                JOIN "Port" return_port ON return_port.port_id=c.return_port_id
-                LEFT JOIN "Ship" sh ON sh.ship_id=c.ship_id
-                WHERE r.completed_at IS NULL AND c.status IN ('DRAFT','PUBLISHED')
-                ORDER BY r.requested_at DESC
-                """, (row, index) -> {
-                    var depTs = row.getTimestamp(9);
-                    return new SetupRequest(row.getObject(1, UUID.class), row.getString(2),
-                        row.getString(3), row.getString(4), row.getString(5),
-                        Arrays.asList((String[]) row.getArray(6).getArray()),
-                        row.getObject(7, UUID.class), row.getString(8),
-                        depTs != null ? depTs.toInstant() : null);
-                });
-    }
+    public List<SetupRequest> setupRequests() { throw retired(); }
 
+    @Transactional(readOnly=true)
     public View read(UUID id) {
         requirePackage(id);
-        return current(id);
+        View row = current(id);
+        if (useFrozen(id,row)) return row;
+        var resolution = resolver.resolve(id);
+        return new View(row.revision(), resolution.ready() ? "READY" : "MISSING", terms(resolution), null,
+                null, null, null, null, row.planStatus(), resolution.currency(), resolution);
     }
 
-    /** The caller has checked the submitted whole-plan snapshot and reviewer authority. */
+    private boolean useFrozen(UUID id, View row) {
+        return "APPROVED".equals(row.status()) && ("APPROVED".equals(row.planStatus())
+                || Boolean.TRUE.equals(jdbc.queryForObject("""
+                    SELECT opened_for_sale_at IS NOT NULL OR status IN ('PUBLISHED','IN_PROGRESS','COMPLETED')
+                    FROM "Cruise" WHERE cruise_id=?
+                    """, Boolean.class, id)));
+    }
+
+    public void lockCatalogForApproval() {
+        jdbc.execute("LOCK TABLE \"TaxRateCatalog\", \"PortPassengerFeeCatalog\" IN SHARE MODE");
+    }
+
+    /** Called after the submitted dossier fingerprint was verified under the cruise/catalog locks. */
     @Transactional
     public void ensureApprovedForPlan(UUID id, UUID actor) {
         requirePackage(id);
-        View before = current(id);
-        if ("APPROVED".equals(before.status())) {
-            approvedForBooking(id);
-            return;
+        var resolution = resolver.resolve(id);
+        if (!resolution.ready()) {
+            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "COMMERCIAL_CATALOG_CONFIGURATION_REQUIRED",
+                    "Thiếu cấu hình thuế/phí hợp lệ.", Map.of("blockers",resolution.blockers()));
         }
-        if (!"PENDING_APPROVAL".equals(before.status()) || before.terms() == null)
-            throw conflict("SALE_TERMS_REQUIRED");
-        validate(before.terms().tax(), true);
-        validate(before.terms().portFee(), false);
-        String termsHash = hash(before.terms());
-        if (!Objects.equals(termsHash, before.submittedHash()))
-            throw conflict("SALE_TERMS_SNAPSHOT_STALE");
-        if (before.submittedBy() == null || before.submittedAt() == null) throw conflict("SALE_TERMS_SNAPSHOT_STALE");
-        if (actor.equals(before.submittedBy()) || Boolean.TRUE.equals(jdbc.queryForObject("""
-                SELECT ? = ANY(maker_ids) FROM "DepartureSaleTerms" WHERE cruise_id=?
-                """, Boolean.class, actor, id))) {
-            throw new BusinessException(HttpStatus.FORBIDDEN, "SELF_APPROVAL_FORBIDDEN",
-                    "Sale terms maker cannot review this revision");
-        }
-        int updated = jdbc.update("""
-                UPDATE "DepartureSaleTerms"
-                SET status='APPROVED', revision=revision+1, reviewed_by=?, reviewed_at=now()
-                WHERE cruise_id=? AND revision=?
-                """, actor, id, before.revision());
-        if (updated != 1) throw conflict("SALE_TERMS_SNAPSHOT_STALE");
-        record(id, actor, "APPROVE_WITH_PLAN", "Phê duyệt đồng bộ cùng kế hoạch khởi hành");
+        var terms = terms(resolution);
+        var evidence = encode(resolution);
+        var fingerprint = CruiseMainflowService.hash(evidence);
+        jdbc.update("""
+                INSERT INTO "DepartureSaleTerms" (cruise_id,revision,status,terms,catalog_snapshot,submitted_hash,
+                    reviewed_by,reviewed_at,maker_ids)
+                VALUES (?,1,'APPROVED',?,?::jsonb,?,?,now(),ARRAY[]::uuid[])
+                ON CONFLICT (cruise_id) DO UPDATE SET revision="DepartureSaleTerms".revision+1,
+                    status='APPROVED',terms=excluded.terms,catalog_snapshot=excluded.catalog_snapshot,
+                    submitted_hash=excluded.submitted_hash,reviewed_by=excluded.reviewed_by,reviewed_at=excluded.reviewed_at
+                """,id,encode(terms),evidence,fingerprint,actor);
+        record(id,actor,"FREEZE_CATALOG_WITH_PLAN",null);
+    }
+
+    private Terms terms(DepartureChargeResolver.Resolution resolution) {
+        var tax = resolution.tax();
+        return new Terms(tax == null ? null : new Charge(Applicability.APPLICABLE,tax.data().rate(),
+                tax.data().applicabilityNote(),tax.data().sourceRef()),
+                resolution.totalFeePerPassenger() == null ? null
+                        : new Charge(Applicability.APPLICABLE,resolution.totalFeePerPassenger(),
+                            "Tổng phí theo lượt đã đối chiếu", "PortPassengerFeeCatalog"));
     }
 
     private View current(UUID id) {
@@ -147,11 +125,11 @@ public class DepartureSaleTermsService {
         String planStatus = jdbc.query("SELECT status FROM \"CruisePlanReview\" WHERE cruise_id=?",
                 (row,n) -> row.getString(1), id).stream().findFirst().orElse("DRAFT");
         return jdbc.query("""
-            SELECT revision,status,terms,submitted_hash,submitted_by,submitted_at,reviewed_by,reviewed_at
+            SELECT revision,status,terms,submitted_hash,submitted_by,submitted_at,reviewed_by,reviewed_at,catalog_snapshot
             FROM "DepartureSaleTerms" WHERE cruise_id=?
             """, (r,n) -> new View(r.getLong(1),r.getString(2),decode(r.getString(3)),r.getString(4),
                 r.getObject(5,UUID.class),r.getObject(6,OffsetDateTime.class),
-                r.getObject(7,UUID.class),r.getObject(8,OffsetDateTime.class),planStatus,currency), id)
+                r.getObject(7,UUID.class),r.getObject(8,OffsetDateTime.class),planStatus,currency,decodeCatalog(r.getString(9))), id)
                 .stream().findFirst().orElse(new View(0,"MISSING",null,null,null,null,null,null,planStatus,currency));
     }
 
@@ -183,87 +161,13 @@ public class DepartureSaleTermsService {
         catch (JsonProcessingException ex) { throw new IllegalStateException("Cannot decode sale terms evidence",ex); }
     }
 
-    private View lock(UUID id, Long expected) {
-        jdbc.queryForObject("SELECT cruise_id FROM \"Cruise\" WHERE cruise_id=? FOR UPDATE", UUID.class, id);
-        requirePackage(id);
-        View current = current(id);
-        if (!Objects.equals(expected,current.revision())) throw conflict("STALE_REVISION");
-        return current;
-    }
+    public View save(UUID id, Write input, UUID actor) { throw retired(); }
 
-    @Transactional
-    public View save(UUID id, Write input, UUID actor) {
-        View before = lock(id,input.expectedRevision());
-        if (Boolean.TRUE.equals(jdbc.queryForObject("""
-                SELECT EXISTS(SELECT 1 FROM "CruisePlanReview"
-                WHERE cruise_id=? AND status IN ('SUBMITTED','APPROVED'))
-                """, Boolean.class, id))) throw conflict("PLAN_FROZEN");
-        if ("PENDING_APPROVAL".equals(before.status())) throw conflict("SALE_TERMS_PENDING");
-        validate(input.terms().tax(),true);
-        validate(input.terms().portFee(),false);
-        BigDecimal portFee = input.terms().portFee().value();
-        if ("VND".equals(before.currency()) && portFee != null && portFee.stripTrailingZeros().scale() > 0)
-            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "VND_WHOLE_AMOUNT_REQUIRED", "Nhập phí cảng theo số đồng nguyên.");
-        jdbc.update("""
-            INSERT INTO "DepartureSaleTerms"(cruise_id,revision,status,terms,maker_ids)
-            VALUES (?,1,'DRAFT',?::jsonb,ARRAY[?]::uuid[])
-            ON CONFLICT(cruise_id) DO UPDATE SET revision="DepartureSaleTerms".revision+1,status='DRAFT',
-            terms=excluded.terms,maker_ids=CASE WHEN "DepartureSaleTerms".status='DRAFT'
-                THEN "DepartureSaleTerms".maker_ids || excluded.maker_ids ELSE excluded.maker_ids END,
-            submitted_hash=NULL,submitted_by=NULL,submitted_at=NULL,reviewed_by=NULL,reviewed_at=NULL
-            """,id,encode(input.terms()),actor);
-        var requesters = jdbc.queryForList("""
-                SELECT requested_by FROM "CruiseSaleTermsRequest"
-                WHERE cruise_id=? AND completed_at IS NULL
-                """, UUID.class, id);
-        jdbc.update("""
-                UPDATE "CruiseSaleTermsRequest" SET completed_at=now() WHERE cruise_id=? AND completed_at IS NULL
-                """, id);
-        // Notify only the actual pending requester. Existing NotificationService emits SSE after commit.
-        requesters.stream().filter(requester -> !requester.equals(actor)).forEach(requester ->
-                notifications.notifyUserId(requester, "CRUISE_SALE_TERMS_UPDATED",
-                        "Đã cấu hình thuế và phí cảng",
-                        "Quản lý vận hành đã lưu cấu hình được yêu cầu. Kiểm tra hồ sơ trước khi gửi duyệt."));
-        return record(id,actor,"SAVE",null);
-    }
+    public View review(UUID id, String action, Review input, UUID actor) { throw retired(); }
 
-    @Transactional
-    public View review(UUID id, String action, Review input, UUID actor) {
-        if (!Set.of("submit","approve","return").contains(action)) throw conflict("INVALID_SALE_TERMS_TRANSITION");
-        View before = lock(id,input.expectedRevision());
-        if ("submit".equals(action)) {
-            if (!"DRAFT".equals(before.status())) throw conflict("INVALID_SALE_TERMS_TRANSITION");
-            validate(before.terms().tax(), true);
-            validate(before.terms().portFee(), false);
-            jdbc.update("""
-                UPDATE "DepartureSaleTerms" SET status='PENDING_APPROVAL',revision=revision+1,
-                submitted_hash=?,submitted_by=?,submitted_at=now() WHERE cruise_id=?
-                """,hash(before.terms()),actor,id);
-        } else {
-            if (!"PENDING_APPROVAL".equals(before.status())) throw conflict("INVALID_SALE_TERMS_TRANSITION");
-            if (actor.equals(before.submittedBy()) || Boolean.TRUE.equals(jdbc.queryForObject("""
-                SELECT ? = ANY(maker_ids) FROM "DepartureSaleTerms" WHERE cruise_id=?
-                """,Boolean.class,actor,id))) {
-                throw new BusinessException(HttpStatus.FORBIDDEN,"SELF_APPROVAL_FORBIDDEN","Sale terms maker cannot review this revision");
-            }
-            if (!Objects.equals(before.submittedHash(),hash(before.terms()))) throw conflict("SALE_TERMS_SNAPSHOT_STALE");
-            if ("return".equals(action) && (input.reason()==null || input.reason().isBlank()))
-                throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY,"REASON_REQUIRED","A return reason is required");
-            jdbc.update("""
-                UPDATE "DepartureSaleTerms" SET status=?,revision=revision+1,reviewed_by=?,reviewed_at=now() WHERE cruise_id=?
-                ""","approve".equals(action)?"APPROVED":"RETURNED",actor,id);
-        }
-        return record(id,actor,action.toUpperCase(Locale.ROOT),input.reason());
-    }
-
-    @Transactional
-    void recallForPlan(UUID id, UUID actor, String reason) {
-        if (!"PENDING_APPROVAL".equals(current(id).status())) return;
-        jdbc.update("""
-                UPDATE "DepartureSaleTerms" SET status='RETURNED',revision=revision+1
-                WHERE cruise_id=? AND status='PENDING_APPROVAL'
-                """, id);
-        record(id, actor, "RETURN_WITH_PLAN", reason);
+    private static BusinessException retired() {
+        return new BusinessException(HttpStatus.GONE, "SALE_TERMS_SETUP_RETIRED",
+                "Thuế và phí cảng được lấy từ danh mục dùng chung và chốt cùng hồ sơ chuyến.");
     }
 
     public String approvedFingerprint(UUID id) {
@@ -272,13 +176,32 @@ public class DepartureSaleTermsService {
 
     public View approvedForBooking(UUID id) {
         View row = current(id);
-        if (approvedFingerprint(row) == null) throw conflict("SALE_TERMS_APPROVAL_REQUIRED");
+        if (approvedFingerprint(row) == null) throw conflict("COMMERCIAL_CATALOG_SNAPSHOT_REQUIRED");
+        if (row.catalog()!=null) {
+            LocalDate now=LocalDate.now(DepartureChargeResolver.VIETNAM);
+            if (!taxEffective(row.catalog().tax(),now) || row.catalog().internalFeeTax()!=null
+                    && !taxEffective(row.catalog().internalFeeTax(),now)) {
+                throw conflict("CLOSED_TAX_POLICY_NOT_EFFECTIVE");
+            }
+        }
         validate(row.terms().tax(), true);
         validate(row.terms().portFee(), false);
         return row;
     }
 
+    private static boolean taxEffective(PassengerChargeCatalogService.Tax tax, LocalDate date) {
+        var policy=tax.data();
+        return !date.isBefore(policy.effectiveFrom()) && (policy.effectiveTo()==null || date.isBefore(policy.effectiveTo()));
+    }
+
     private String approvedFingerprint(View row) {
+        if (row.catalog()!=null) {
+            if (!"APPROVED".equals(row.status()) || row.reviewedBy()==null || row.reviewedAt()==null
+                    || !row.catalog().ready() || row.catalog().tax()==null || row.terms()==null
+                    || !Objects.equals(row.terms(),terms(row.catalog()))
+                    || !Objects.equals(row.submittedHash(),CruiseMainflowService.hash(encode(row.catalog())))) return null;
+            return row.revision()+":"+row.submittedHash();
+        }
         if (!"APPROVED".equals(row.status()) || row.submittedBy()==null || row.submittedAt()==null
                 || row.reviewedBy()==null || row.reviewedAt()==null || row.submittedBy().equals(row.reviewedBy())
                 || row.terms()==null || row.terms().tax()==null || row.terms().portFee()==null
@@ -315,6 +238,12 @@ public class DepartureSaleTermsService {
     private String encode(Object value) {
         try { return mapper.writeValueAsString(value); }
         catch (JsonProcessingException ex) { throw new IllegalStateException("Cannot encode sale terms",ex); }
+    }
+
+    private DepartureChargeResolver.Resolution decodeCatalog(String value) {
+        if (value==null) return null;
+        try { return mapper.readValue(value,DepartureChargeResolver.Resolution.class); }
+        catch (JsonProcessingException ex) { throw new IllegalStateException("Cannot decode catalog snapshot",ex); }
     }
 
     private Terms decode(String value) {

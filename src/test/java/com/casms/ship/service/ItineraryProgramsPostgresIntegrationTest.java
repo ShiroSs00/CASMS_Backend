@@ -438,7 +438,163 @@ class ItineraryProgramsPostgresIntegrationTest {
         return promoted;
     }
 
+    @Autowired DepartureChargeResolver departureCharges;
+
+    @Test void unusedPortCanBeDeletedWithItsGeneratedFeeDefaults() throws Exception {
+        var ops = actor(Role.OPERATIONS_MANAGER);
+        UUID portId = jdbc.queryForObject("""
+                INSERT INTO "Port" (port_id,port_code,port_name,country_code,status,created_at,updated_at,time_zone_id)
+                VALUES (gen_random_uuid(),?,'QA New Port','SG','ACTIVE',now(),now(),'Asia/Singapore')
+                RETURNING port_id
+                """, UUID.class, "QA-" + UUID.randomUUID().toString().substring(0, 8));
+        assertEquals(4, jdbc.queryForObject("""
+                SELECT count(*) FROM "PortPassengerFeeCatalog" WHERE port_id=? AND active
+                """, Integer.class, portId));
+        mvc.perform(delete("/ports/{id}/unused", portId).header("Authorization", token(ops)))
+                .andExpect(status().is2xxSuccessful());
+        assertEquals(0, jdbc.queryForObject("""
+                SELECT count(*) FROM "PortPassengerFeeCatalog" WHERE port_id=?
+                """, Integer.class, portId));
+    }
+
+
+    @Test void sharedTaxAndPortFeesUseEffectiveScopeAndDeduplicateEndpointCalls() throws Exception {
+        var ops = actor(Role.OPERATIONS_MANAGER);
+        var crm = actor(Role.CRUISE_MANAGER);
+        var date = LocalDate.now(java.time.ZoneId.of("Asia/Ho_Chi_Minh"));
+        var tax = new PassengerChargeCatalogService.TaxInput("QA_CATALOG_EXPIRY", "VN",
+                "QA tax", "QA tax", new BigDecimal("0.10"), date.minusDays(1), date.plusDays(1), true,
+                "QA source", "https://example.test/tax", "QA homogeneous fare exclusive of VAT");
+        String taxJson = staffingJson.writeValueAsString(tax);
+        mvc.perform(post("/tax-rates").header("Authorization", token(crm)).contentType("application/json")
+                        .content(taxJson)).andExpect(status().isForbidden());
+        mvc.perform(post("/tax-rates").header("Authorization", token(ops)).contentType("application/json")
+                        .content(taxJson)).andExpect(status().isCreated());
+        mvc.perform(get("/tax-rates").param("taxCode", "QA_CATALOG_EXPIRY")
+                        .param("effectiveOn", date.plusDays(1).toString()).header("Authorization", token(ops)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data").isEmpty());
+
+        assertEquals(4, jdbc.queryForObject("""
+                SELECT count(*) FROM "PortPassengerFeeCatalog" fee
+                JOIN "Cruise" c ON c.departure_port_id=fee.port_id
+                WHERE c.cruise_id=? AND fee.active AND fee.source_kind='INTERNAL_POLICY'
+                """, Integer.class, cruiseId));
+        var resolved = departureCharges.resolve(cruiseId);
+        assertTrue(resolved.ready(), () -> resolved.blockers().toString());
+        assertEquals(4, resolved.fees().size(), "Distinct mid-voyage same-port calls remain chargeable");
+        assertEquals(0, new BigDecimal("176000").compareTo(resolved.totalFeePerPassenger()));
+
+        jdbc.update("""
+                UPDATE "CruiseStop" SET planned_arrival=?, disembarkation_planned_arrival=?
+                WHERE cruise_stop_id=?
+                """, Timestamp.from(departure), Timestamp.from(departure), stopId);
+        var endpoint = departureCharges.resolve(cruiseId);
+        assertTrue(endpoint.ready(), () -> endpoint.blockers().toString());
+        assertEquals(2, endpoint.fees().size(), "Endpoint already represented in CruiseStop is counted once");
+        assertEquals(0, new BigDecimal("88000").compareTo(endpoint.totalFeePerPassenger()));
+
+        var departureFee = endpoint.fees().stream()
+                .filter(line -> line.event() == PassengerChargeCatalogService.Event.DEPARTURE).findFirst().orElseThrow().tariff();
+        var replacement = new PassengerChargeCatalogService.FeeInput(departureFee.data().portId(), "QA-PUBLISHED",
+                "QA published", "QA published", PassengerChargeCatalogService.Traffic.DOMESTIC,
+                PassengerChargeCatalogService.Passenger.CRUISE_PASSENGER, PassengerChargeCatalogService.Event.DEPARTURE,
+                new BigDecimal("50000"), "VND", true, LocalDate.of(2029, 1, 1), null, true,
+                "QA reference", "https://example.test/tariff", "QA applicable published fare",
+                PassengerChargeCatalogService.SourceKind.PUBLISHED);
+        mvc.perform(put("/port-passenger-fees/{id}", departureFee.id()).header("Authorization", token(ops))
+                        .contentType("application/json").content(staffingJson.writeValueAsString(replacement)))
+                .andExpect(status().isOk());
+        var updated = departureCharges.resolve(cruiseId);
+        assertTrue(updated.ready(), () -> updated.blockers().toString());
+        assertEquals(2, updated.fees().size());
+        assertEquals(0, new BigDecimal("94000").compareTo(updated.totalFeePerPassenger()));
+        assertEquals(1, jdbc.queryForObject("""
+                SELECT count(*) FROM "PortPassengerFeeCatalog"
+                WHERE port_fee_id=? AND amount=40000 AND effective_to=DATE '2029-01-01'
+                """, Integer.class, departureFee.id()));
+
+        UUID foreignPort = jdbc.queryForObject("""
+                SELECT port_id FROM "Port" WHERE country_code='SG' ORDER BY port_code LIMIT 1
+                """, UUID.class);
+        jdbc.update("UPDATE \"Cruise\" SET return_port_id=? WHERE cruise_id=?", foreignPort, cruiseId);
+        var foreignTax = new PassengerChargeCatalogService.TaxInput("VAT_CRUISE_INTL_FARE_EXCLUSIVE", "VN",
+                "QA international tax", "QA international tax", BigDecimal.ZERO,
+                date.minusDays(1), date.plusDays(1), true, "QA source", "https://example.test/international",
+                "QA international fare policy");
+        mvc.perform(post("/tax-rates").header("Authorization", token(ops)).contentType("application/json")
+                        .content(staffingJson.writeValueAsString(foreignTax))).andExpect(status().isCreated());
+        var international = departureCharges.resolve(cruiseId);
+        assertTrue(international.ready(), () -> international.blockers().toString());
+        assertEquals(PassengerChargeCatalogService.Traffic.INTERNATIONAL, international.trafficScope());
+        assertEquals(2, international.fees().size());
+        assertEquals(0, new BigDecimal("220000").compareTo(international.totalFeePerPassenger()));
+
+    }
+
     @Test void newStaffingRequestsGoFromAsmToHrThenOnlyToSelectedShipManager() throws Exception {
+        runAssignedStaffingWorkflow(false);
+    }
+
+    @Test void coordinatorSavesForecastAssumptionsAndReadsEconomics() throws Exception {
+        String crm = coordinatorToken();
+        jdbc.update("""
+                UPDATE "Cruise" SET expected_passenger_count=20, planned_scope='DOMESTIC',
+                    sale_currency='VND' WHERE cruise_id=?
+                """, cruiseId);
+        String route = "/cruises/{id}/preparation/economics-assumption";
+        mvc.perform(get(route, cruiseId).header("Authorization", crm))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.revision").value(0));
+        String body = """
+                {"expectedRevision":0,"minimumOperationalPassengers":5,"forecastNetFareVnd":200,
+                 "forecastAncillaryNetVnd":0,"assumptionNote":"QA forecast"}
+                """;
+        mvc.perform(put(route, cruiseId).header("Authorization", crm)
+                        .contentType("application/json").content(body))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.revision").value(1));
+        mvc.perform(put(route, cruiseId).header("Authorization", crm)
+                        .contentType("application/json").content(body))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("STALE_REVISION"));
+        String forecast = "/cruises/{id}/preparation/economics-forecast";
+        mvc.perform(get(forecast, cruiseId).header("Authorization", crm))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("INCOMPLETE"));
+        String cost = "/cruises/{id}/preparation/cost-lines";
+        String fixed = """
+                {"expectedRevision":0,"category":"SHIP","description":"QA ship","unit":"TRIP",
+                 "basis":"FIXED","quantity":1,"unitCost":900,"estimateBasis":"QA estimate"}
+                """;
+        var result = mvc.perform(put(cost, cruiseId).header("Authorization", crm)
+                        .contentType("application/json").content(fixed))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.revision").value(1))
+                .andReturn().getResponse();
+        String key = staffingJson.readTree(result.getContentAsByteArray()).path("data").path("lineKey").asText();
+        String update = """
+                {"lineKey":"%s","expectedRevision":1,"category":"SHIP","description":"QA ship","unit":"TRIP",
+                 "basis":"FIXED","quantity":1,"unitCost":1000,"estimateBasis":"QA estimate",
+                 "changeReason":"QA revision"}
+                """.formatted(key);
+        mvc.perform(put(cost, cruiseId).header("Authorization", crm)
+                        .contentType("application/json").content(update))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.revision").value(2));
+        mvc.perform(put(cost, cruiseId).header("Authorization", crm)
+                        .contentType("application/json").content(update))
+                .andExpect(status().isConflict());
+        mvc.perform(put(cost, cruiseId).header("Authorization", crm).contentType("application/json").content("""
+                {"expectedRevision":0,"category":"SUPPLY","description":"QA materials","unit":"PERSON",
+                 "basis":"VARIABLE","quantity":20,"unitCost":50,"estimateBasis":"QA estimate"}
+                """)).andExpect(status().isOk());
+        mvc.perform(get(cost, cruiseId).header("Authorization", crm))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.length()").value(2));
+        mvc.perform(get(forecast, cruiseId).header("Authorization", crm))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("COMPLETE"))
+                .andExpect(jsonPath("$.data.projectedCostVnd").value(2000))
+                .andExpect(jsonPath("$.data.breakEvenPassengers").value(7));
+    }
+
+    @Test void approvedDomesticFareRunsThroughAssignedDossierHttpWorkflow() throws Exception {
+        runAssignedStaffingWorkflow(true);
+    }
+
+    private void runAssignedStaffingWorkflow(boolean submitCompleteDossier) throws Exception {
         var crm = actor(Role.CRUISE_MANAGER);
         var asm = actor(Role.ACTIVITY_SERVICE_MANAGER);
         var hr = actor(Role.HR_MANAGER);
@@ -448,17 +604,23 @@ class ItineraryProgramsPostgresIntegrationTest {
         var otherOps = actor(Role.OPERATIONS_MANAGER);
         var captain = actor(Role.ONBOARD_STAFF);
         staffingFixture(crm, vesselCreator, hr, true);
+        if (submitCompleteDossier) {
+            var windows = plans.get(cruiseId).windows();
+            staffingHttp(put("/cruise-plans/{id}/windows", cruiseId), crm,
+                    new CruiseMainflowService.Windows(windows.expectedRevision(), Instant.now().minusSeconds(3600),
+                            windows.bookingClosesAt(), windows.guidanceOpensAt(), windows.guidanceClosesAt()));
+        }
         jdbc.update("""
                 INSERT INTO "Employee" (user_id, employee_code, full_name, department, position,
                     captain_profile_verified, status, created_by)
                 VALUES (?, ?, 'QA Captain', 'Hàng hải', 'Thuyền trưởng', true, 'ACTIVE', ?)
                 """, captain.getUserId(), "CAPTAIN-" + UUID.randomUUID(), hr.getUserId());
         var worker = actor(Role.ONBOARD_STAFF);
-        UUID service = UUID.randomUUID(), terminal = UUID.randomUUID();
+        UUID service = UUID.randomUUID();
         jdbc.update("""
                 INSERT INTO "Service" (service_id,service_code,service_name,service_type,status,
-                    requires_schedule,created_at,updated_at)
-                VALUES (?,?,'QA staffing service','FOOD','ACTIVE',true,now(),now())
+                    requires_schedule,requires_staff,created_at,updated_at)
+                VALUES (?,?,'QA staffing service','FOOD','ACTIVE',true,true,now(),now())
                 """, service, "QA-" + service);
         jdbc.update("""
                 INSERT INTO "ServiceSchedule" (schedule_code,service_id,cruise_id,starts_at,ends_at,location,capacity)
@@ -471,6 +633,7 @@ class ItineraryProgramsPostgresIntegrationTest {
         var pending = handoffs.inbox(asm).stream().filter(task -> cruiseId.equals(task.cruiseId())).findFirst().orElseThrow();
         staffingHttp(put("/cruise-work/{id}/ASM", cruiseId), asm,
                 java.util.Map.of("action", "ACCEPT", "revision", pending.revision()));
+        if (submitCompleteDossier) prepareCommercialDossier(crm, asm);
         var task = handoffs.inbox(asm).stream().filter(item -> cruiseId.equals(item.cruiseId())).findFirst().orElseThrow();
         staffingHttp(put("/cruise-work/{id}/ASM", cruiseId), asm,
                 java.util.Map.of("action", "COMPLETE", "revision", task.revision(), "response", "QA program complete"));
@@ -486,6 +649,14 @@ class ItineraryProgramsPostgresIntegrationTest {
         }
         assertCode("STAFFING_REVISION_CONFLICT", () -> staffing.transition(request.id(), "HR_SUBMITTED",
                 new ReviewRequest(hrTask.revision() - 1, null), hr));
+        var candidates = mvc.perform(get("/cruise/{id}/staff/candidates", cruiseId)
+                        .param("kind", "SERVICE").param("resourceId", service.toString())
+                        .header("Authorization", token(hr)))
+                .andExpect(status().isOk()).andReturn().getResponse();
+        assertTrue(java.util.stream.StreamSupport.stream(
+                        staffingJson.readTree(candidates.getContentAsByteArray()).path("data").spliterator(), false)
+                .anyMatch(option -> worker.getUserId().toString().equals(option.path("userId").asText())
+                        && "AVAILABLE".equals(option.path("status").asText())));
         staffingHttp(put("/cruises/staffing-requests/{id}/service-assignments/{service}/{user}",
                 request.id(), service, worker.getUserId()), hr, new NeedAssignmentInput(hrTask.revision(), true));
         var assigned = staffing.detail(request.id(), hr);
@@ -511,14 +682,11 @@ class ItineraryProgramsPostgresIntegrationTest {
                 INSERT INTO "AreaServiceAssignment" (assignment_id,area_object_id,service_id,inherit_permissions)
                 VALUES (gen_random_uuid(),?,?,true)
                 """, serviceAreaId, service);
-        jdbc.update("""
-                INSERT INTO "PosTerminal" (terminal_id,ship_id,area_object_id,terminal_code,terminal_name,secret_hash,permissions)
-                VALUES (?,?,?,?,'QA terminal','unused',ARRAY['SERVICE_READ'])
-                """, terminal, shipId, serviceAreaId, "QA-" + terminal);
-        jdbc.update("""
-                INSERT INTO "PosTerminalArea" (terminal_id,area_object_id,enabled) VALUES (?,?,true)
-                ON CONFLICT DO NOTHING
-                """, terminal, serviceAreaId);
+        var unplaced = staffingHttp(post("/ships/{id}/pos-terminals", shipId), ops, java.util.Map.of(
+                "code", "QA-" + UUID.randomUUID(), "name", "QA terminal",
+                "permissions", List.of("SERVICE_READ"), "enabled", true)).path("terminal");
+        var terminal = UUID.fromString(unplaced.path("terminalId").asText());
+        assertEquals("UNASSIGNED", unplaced.path("placementStatus").asText());
         jdbc.update("""
                 INSERT INTO "ServiceOperationPolicy" (service_id,permissions) VALUES (?,ARRAY['SERVICE_READ'])
                 ON CONFLICT (service_id) DO UPDATE SET permissions=excluded.permissions
@@ -528,6 +696,9 @@ class ItineraryProgramsPostgresIntegrationTest {
                 new ShipPlanInput(resubmitted.revision(), List.of(serviceAreaId), List.of()));
         var position = staffingHttp(put(workflow + "/area-pos/{area}", request.id(), serviceAreaId), selected,
                 new AreaPosInput(terminal, plan.path("request").path("revision").asLong()));
+        assertTrue(java.util.stream.StreamSupport.stream(position.path("terminalOptions").spliterator(), false)
+                .anyMatch(option -> terminal.toString().equals(option.path("terminalId").asText())
+                        && "ASSIGNED".equals(option.path("placementStatus").asText())));
         staffingHttp(put(workflow + "/service-placements/{service}", request.id(), service), selected,
                 new ServicePlacementInput(serviceAreaId, terminal, position.path("request").path("revision").asLong()));
         var checked = staffingHttpAction(staffing.detail(request.id(), selected), "SHIP_CHECKED", null, selected);
@@ -575,6 +746,14 @@ class ItineraryProgramsPostgresIntegrationTest {
                 staffing.detail(request.id(), hr).serviceNeeds().getFirst().assignedUserIds());
         var hrResubmitted = staffingHttpAction(crmReturned, "HR_SUBMITTED", null, hr);
         assertEquals("SHIP_REVIEWED", staffingHttpAction(hrResubmitted, "SHIP_CHECKED", null, selected).status());
+
+        if (submitCompleteDossier) {
+            var approved = submitCommercialDossier(crm, ops, otherOps);
+            assertEquals("APPROVED", approved.path("planStatus").asText());
+            assertEquals("OPS_APPROVED", staffing.detail(request.id(), ops).status());
+            openDomesticSaleAndCheckQuote(ops);
+            return;
+        }
 
         var dossier = plans.get(cruiseId);
         String decision = staffingJson.writeValueAsString(
@@ -632,6 +811,159 @@ class ItineraryProgramsPostgresIntegrationTest {
         assertEquals(0, staffingNotifications(vesselCreator.getUserId()));
         assertEquals(2, staffingNotifications(ops.getUserId()));
         assertEquals(0, staffingNotifications(otherOps.getUserId()));
+    }
+
+    private void prepareCommercialDossier(CasmsPrincipal crm, CasmsPrincipal asm) throws Exception {
+        em.clear();
+        var cruise = em.find(Cruise.class, cruiseId);
+        cruise.setPlannedScope("DOMESTIC");
+        cruise.setSaleCurrency("VND");
+        var portFacts = com.casms.ship.dto.PortFacts.capture(cruise.getDeparturePort());
+        var itinerary = em.find(Itinerary.class, itineraryId);
+        itinerary.setDeparturePortFacts(portFacts);
+        itinerary.setReturnPortFacts(portFacts);
+        em.find(CruiseStop.class, stopId).setPortFacts(portFacts);
+        em.flush();
+        String terms = "/cruise-plans/{id}/commercial-terms/sale";
+        mvc.perform(get(terms, cruiseId).header("Authorization", token(crm)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("READY"));
+        var version = staffingHttp(post("/cruise-package-templates/with-version"), asm, java.util.Map.of(
+                "code", "QA-" + UUID.randomUUID(),
+                "version", java.util.Map.of("expectedTemplateRevision", 0, "name", "QA domestic fare",
+                        "sourceShipId", shipId, "cabinTypes", List.of("INTERIOR"), "benefits", List.of())));
+        UUID versionId = UUID.fromString(version.path("version").path("id").asText());
+        var published = staffingHttp(post("/cruise-package-templates/versions/{id}/publish", versionId), asm,
+                java.util.Map.of("expectedRevision", version.path("version").path("revision").asLong()));
+        var category = published.path("logicalCategoryReferences").get(0);
+        String offerPath = "/cruise/{id}/cruise-package-offers";
+        var salesWindow = plans.get(cruiseId).windows();
+        var offer = staffingHttp(post(offerPath, cruiseId), asm, java.util.Map.of(
+                "templateVersionId", versionId, "logicalCategory", category.path("name").asText(),
+                "logicalCategoryId", category.path("id").asText(), "proposedCabinType", "INTERIOR",
+                "salesStart", salesWindow.bookingOpensAt().toString(),
+                "salesEnd", salesWindow.bookingClosesAt().toString()));
+        UUID offerId = UUID.fromString(offer.path("offer").path("id").asText());
+        var priced = staffingHttp(post(offerPath + "/{offer}/prices", cruiseId, offerId), asm,
+                java.util.Map.of("expectedOfferRevision", offer.path("offer").path("revision").asLong(), "amount", 1000000));
+        UUID priceId = UUID.fromString(priced.path("currentPreparationPriceRevisionId").asText());
+        assertEquals("READY", priced.path("prices").get(0).path("status").asText());
+
+        String selectionPath = "/cruise-plans/{id}/cruise-packages";
+        var selection = mvc.perform(get(selectionPath, cruiseId).header("Authorization", token(crm)))
+                .andExpect(status().isOk()).andReturn().getResponse();
+        long selectionRevision = staffingJson.readTree(selection.getContentAsByteArray()).path("data").path("selectionRevision").asLong();
+        staffingHttp(put(selectionPath, cruiseId), crm, new CruisePlanPackageSelectionService.Write(selectionRevision,
+                List.of(new CruisePlanPackageSelectionService.Choice(offerId, priceId))));
+
+    }
+
+    private com.fasterxml.jackson.databind.JsonNode submitCommercialDossier(
+            CasmsPrincipal crm, CasmsPrincipal ops, CasmsPrincipal otherOps) throws Exception {
+        var submitted = staffingHttp(post("/cruise-plans/{id}/submit", cruiseId), crm, dossierAction(crm));
+        assertEquals("SUBMITTED", submitted.path("planStatus").asText());
+        String decisionPath = "/cruise-plans/{id}/approve";
+        var decision = dossierAction(ops);
+        mvc.perform(post(decisionPath, cruiseId).header("Authorization", token(otherOps))
+                        .contentType("application/json").content(staffingJson.writeValueAsBytes(decision)))
+                .andExpect(status().isForbidden());
+        return staffingHttp(post(decisionPath, cruiseId), ops, decision);
+    }
+
+    private void openDomesticSaleAndCheckQuote(CasmsPrincipal ops) throws Exception {
+        String termsRoute = "/cruise-plans/{id}/commercial-terms/sale";
+        var termsResponse = mvc.perform(get(termsRoute, cruiseId).header("Authorization", token(ops)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("APPROVED"))
+                .andReturn().getResponse();
+        var catalog = staffingJson.readTree(termsResponse.getContentAsByteArray()).path("data").path("catalog");
+        BigDecimal portFees = new BigDecimal(catalog.path("totalFeePerPassenger").asText());
+        assertEquals(0, new BigDecimal("176000").compareTo(portFees));
+        staffingHttp(post("/cruise-plans/{id}/ready", cruiseId), ops, dossierAction(ops));
+
+        var selectionResponse = mvc.perform(get("/cruise-plans/{id}/cruise-packages", cruiseId)
+                        .header("Authorization", token(ops)))
+                .andExpect(status().isOk()).andReturn().getResponse();
+        var selected = staffingJson.readTree(selectionResponse.getContentAsByteArray()).path("data").path("selections").get(0);
+        var offer = selected.path("offerId").asText();
+        var price = selected.path("priceRevisionId").asText();
+        var saleResponse = mvc.perform(get("/cruise/{id}/sale-readiness", cruiseId)
+                        .param("saleScope", "WHOLE_CRUISE").param("selectedCruisePackageOfferIds", offer)
+                        .header("Authorization", token(ops)))
+                .andExpect(status().isOk()).andReturn().getResponse();
+        var sale = staffingJson.readTree(saleResponse.getContentAsByteArray()).path("data");
+        assertTrue(sale.path("ready").asBoolean(), sale::toPrettyString);
+        var opened = staffingHttp(post("/cruise/{id}/open-sale", cruiseId), ops, java.util.Map.of(
+                "expectedRevision", sale.path("cruiseRevision").asLong(), "saleScope", "WHOLE_CRUISE",
+                "farePackageOfferIds", List.of(offer), "fingerprint", sale.path("fingerprint").asText(),
+                "eventIdentity", UUID.randomUUID().toString()));
+
+        assertEquals("VND", opened.path("saleCurrency").asText());
+        var customer = createUser(Role.PASSENGER);
+        customer.setEmail("qa-passenger@example.test");
+        em.flush();
+        var passenger = new CasmsPrincipal(customer, roles);
+        var quote = staffingHttp(post("/booking/quotes"), passenger, java.util.Map.of(
+                "cruiseId", cruiseId, "currency", "VND", "paymentPlan", "FULL",
+                "passengers", List.of(java.util.Map.of("farePackageOfferId", offer,
+                        "farePackagePriceRevisionId", price, "cabinSelectionMode", "CATEGORY_HOLD", "cabinGroupKey", "G1"))));
+        assertEquals(0, new BigDecimal("1000000").compareTo(new BigDecimal(quote.path("subtotalAmount").asText())));
+        assertEquals(0, new BigDecimal("100000").compareTo(new BigDecimal(quote.path("taxesAmount").asText())));
+        assertEquals(0, portFees.compareTo(new BigDecimal(quote.path("portFeesAmount").asText())));
+        assertEquals(0, new BigDecimal("1276000").compareTo(new BigDecimal(quote.path("totalAmount").asText())));
+
+        var booking = staffingHttp(post("/booking").header("Idempotency-Key", UUID.randomUUID().toString()),
+                passenger, java.util.Map.of(
+                        "cruiseId", cruiseId, "quoteId", quote.path("quoteId").asText(),
+                        "currency", "VND", "paymentPlan", "FULL",
+                        "passengers", List.of(java.util.Map.of("fullName", "QA Domestic Passenger", "email", "qa-passenger@example.test",
+                                "farePackageOfferId", offer, "farePackagePriceRevisionId", price,
+                                "cabinSelectionMode", "CATEGORY_HOLD", "cabinGroupKey", "G1"))));
+        String bookingId = booking.path("bookingId").asText();
+        staffingHttp(post("/booking/{id}/contract/accept", bookingId), passenger, java.util.Map.of());
+        var finance = actor(Role.FINANCE_OFFICER);
+        var payment = staffingHttp(post("/payment/process"), finance, java.util.Map.of(
+                "bookingId", bookingId, "requestedAmount", quote.path("totalAmount").decimalValue(),
+                "paymentMethod", "Cash", "idempotencyKey", UUID.randomUUID().toString()));
+        staffingHttp(post("/payment/{id}/confirm", payment.path("paymentId").asText()), finance,
+                java.util.Map.of("confirmedAmount", quote.path("totalAmount").decimalValue(),
+                        "processorReference", "QA-CASH-" + UUID.randomUUID()));
+        var before = readDomesticBooking(bookingId, passenger);
+        assertEquals("Confirmed", before.path("bookingStatus").asText());
+        assertEquals(0, new BigDecimal("1276000").compareTo(before.path("agreedFareAmount").decimalValue()));
+        var departureFee = departureCharges.resolve(cruiseId).fees().stream()
+                .filter(line -> line.event() == PassengerChargeCatalogService.Event.DEPARTURE)
+                .findFirst().orElseThrow().tariff();
+        var replacement = new PassengerChargeCatalogService.FeeInput(departureFee.data().portId(),
+                "QA-INTERNAL", "QA internal", "QA internal", PassengerChargeCatalogService.Traffic.DOMESTIC,
+                PassengerChargeCatalogService.Passenger.CRUISE_PASSENGER, PassengerChargeCatalogService.Event.DEPARTURE,
+                new BigDecimal("50000"), "VND", true, LocalDate.of(2029, 1, 1), null, true,
+                "QA internal policy", null, "QA tariff replacement",
+                PassengerChargeCatalogService.SourceKind.INTERNAL_POLICY);
+        staffingHttp(put("/port-passenger-fees/{id}", departureFee.id()), ops, replacement);
+        assertTrue(departureCharges.resolve(cruiseId).totalFeePerPassenger().compareTo(portFees) > 0);
+        assertEquals(before, readDomesticBooking(bookingId, passenger));
+        var frozen = mvc.perform(get(termsRoute, cruiseId).header("Authorization", token(ops)))
+                .andExpect(status().isOk()).andReturn().getResponse();
+        assertEquals(catalog, staffingJson.readTree(frozen.getContentAsByteArray()).path("data").path("catalog"));
+    }
+
+    private com.fasterxml.jackson.databind.JsonNode readDomesticBooking(String id, CasmsPrincipal passenger)
+            throws Exception {
+        var response = mvc.perform(get("/booking/{id}", id).header("Authorization", token(passenger)))
+                .andExpect(status().isOk()).andReturn().getResponse();
+        return staffingJson.readTree(response.getContentAsByteArray()).path("data");
+    }
+
+    private CruiseMainflowService.Action dossierAction(CasmsPrincipal role) throws Exception {
+        var response = mvc.perform(get("/cruise-plans/{id}", cruiseId).header("Authorization", token(role)))
+                .andExpect(status().isOk()).andReturn().getResponse();
+        var dossier = staffingJson.readTree(response.getContentAsByteArray()).path("data");
+        var revisions = new java.util.LinkedHashMap<String, Long>();
+        for (var section : preparation.getPreparationDashboard(cruiseId).getSections()) {
+            revisions.put(section.getSectionCode(), section.getRevision());
+        }
+        return new CruiseMainflowService.Action(dossier.path("revision").asLong(), null,
+                dossier.path("fingerprint").asText(null), "QA commercial dossier evidence", revisions);
     }
 
     @Autowired com.fasterxml.jackson.databind.ObjectMapper staffingJson;

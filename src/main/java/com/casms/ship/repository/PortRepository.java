@@ -74,6 +74,21 @@ SELECT EXISTS (SELECT 1 FROM "PortCallWindow" WHERE port_id=:id)
             nativeQuery = true)
     boolean hasDirectoryReferences(@Param("id") UUID id);
 
+    @Query(value = """
+            SELECT EXISTS (SELECT 1 FROM "PortPassengerFeeCatalog"
+                WHERE port_id=:id AND (source_kind<>'INTERNAL_POLICY' OR effective_to IS NOT NULL
+                    OR NOT active OR updated_at<>created_at))
+            """, nativeQuery = true)
+    boolean hasPortFeeHistory(@Param("id") UUID id);
+
+    @Modifying
+    @Query(value = """
+            DELETE FROM "PortPassengerFeeCatalog" WHERE port_id=:id AND source_kind='INTERNAL_POLICY'
+                AND effective_to IS NULL AND active AND updated_at=created_at
+            """, nativeQuery = true)
+    void deleteUnusedPortFeeDefaults(@Param("id") UUID id);
+
+
     @Query(value = "SELECT destination_id FROM \"PortDestinationAccess\" WHERE port_id=:portId ORDER BY destination_id", nativeQuery = true)
     List<UUID> findServedDestinationIds(@Param("portId") UUID portId);
 
