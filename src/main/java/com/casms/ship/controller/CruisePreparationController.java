@@ -127,6 +127,13 @@ public class CruisePreparationController {
                         request.forecastAncillaryNetVnd(), request.assumptionNote()), principal));
     }
 
+    @GetMapping("/supply-costs")
+    @PreAuthorize("hasAnyAuthority('CRUISE_PREPARATION_SUBMIT','CRUISE_PREPARATION_CONFIRM')")
+    public ApiResponse<CruisePreparationService.SupplyCostSummary> supplyCosts(@PathVariable UUID cruiseId,
+            @AuthenticationPrincipal CasmsPrincipal principal) {
+        return ApiResponse.success(preparationService.supplyCosts(cruiseId,principal));
+    }
+
     @GetMapping("/economics-forecast")
     @PreAuthorize("hasAnyAuthority('CRUISE_PREPARATION_SUBMIT','CRUISE_PREPARATION_CONFIRM')")
     public ApiResponse<CruisePreparationService.EconomicsForecast> economicsForecast(

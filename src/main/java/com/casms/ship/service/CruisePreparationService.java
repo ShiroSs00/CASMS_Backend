@@ -355,6 +355,32 @@ public class CruisePreparationService {
         return after;
     }
 
+    public record SupplyCostTotal(String currency, String component, BigDecimal amount, long assignments) {}
+    public record SupplyCostSummary(String status, long missingPriceCount, List<SupplyCostTotal> totals) {}
+
+    @Transactional(readOnly = true)
+    public SupplyCostSummary supplyCosts(UUID cruiseId, CasmsPrincipal actor) {
+        operatingBudget(cruiseId, actor);
+        var rows = jdbc.query("""
+                SELECT currency,cost_component_snapshot,
+                    sum(quantity*unit_cost_snapshot) FILTER (WHERE unit_cost_snapshot IS NOT NULL
+                        AND cost_component_snapshot IS NOT NULL),
+                    count(*) FILTER (WHERE unit_cost_snapshot IS NOT NULL AND cost_component_snapshot IS NOT NULL),
+                    count(*) FILTER (WHERE unit_cost_snapshot IS NULL OR cost_component_snapshot IS NULL)
+                FROM "CruiseSupplyAssignment"
+                WHERE cruise_id=? AND status IN ('DRAFT','CONFIRMED')
+                GROUP BY currency,cost_component_snapshot ORDER BY currency,cost_component_snapshot
+                """, (rs, row) -> new SupplyCostRow(rs.getString(1),rs.getString(2),rs.getBigDecimal(3),
+                        rs.getLong(4),rs.getLong(5)), cruiseId);
+        long missing = rows.stream().mapToLong(SupplyCostRow::missing).sum();
+        var totals = rows.stream().filter(row -> row.count()>0)
+                .map(row -> new SupplyCostTotal(row.currency(),row.component(),row.amount(),row.count())).toList();
+        return new SupplyCostSummary(rows.isEmpty() ? "NO_SELECTIONS" : missing>0 ? "INCOMPLETE" : "AVAILABLE",
+                missing,totals);
+    }
+
+    private record SupplyCostRow(String currency, String component, BigDecimal amount, long count, long missing) {}
+
     public record EconomicsForecast(String status, Integer passengers, Integer minimumOperationalPassengers,
                                     BigDecimal fixedVnd, BigDecimal variablePerPassengerVnd,
                                     BigDecimal projectedCostVnd, BigDecimal contributionVnd,

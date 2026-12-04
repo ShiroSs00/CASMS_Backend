@@ -95,3 +95,7 @@ Fingerprint hồ sơ gồm ID các phiên bản văn bản đã gắn và nội 
 
 
 Giới hạn bán tách số khách và số cabin; tồn cabin vẫn dùng chung. [Luồng giới hạn](../cruisepackage/put-cruise-cruiseid-cruise-package-offers-offerid-sale-caps.md).
+
+### Duyệt hồ sơ V3
+
+OPS được phân công duyệt hồ sơ đã nhận. Trong transaction duyệt, backend kiểm tra phân công, độc lập người duyệt, fingerprint phương án tàu và bảo hiểm BASELINE hiện tại trước khi lưu `OPS_APPROVED` cùng lịch sử và revision. Yêu cầu chỉnh sửa đưa staffing về `SHIP_REVIEWED`; approval riêng biệt với READY. READY còn kiểm tra thuyền trưởng, thủy thủ và buồng phòng từ hợp đồng cung ứng đủ điều kiện trong toàn bộ chuyến.

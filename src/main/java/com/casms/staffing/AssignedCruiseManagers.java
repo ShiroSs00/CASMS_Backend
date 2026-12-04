@@ -18,7 +18,7 @@ public final class AssignedCruiseManagers {
     public static String reviewScope(String cruiseId, String userId) {
         return """
                 (NOT EXISTS (SELECT 1 FROM "StaffingRequest" assigned_workflow
-                    WHERE assigned_workflow.cruise_id=%s AND assigned_workflow.hr_before_ship
+                    WHERE assigned_workflow.cruise_id=%s AND (assigned_workflow.hr_before_ship OR assigned_workflow.workflow_version='V3')
                       AND assigned_workflow.status NOT IN ('CANCELLED','RETURNED'))
                  OR %s)
                 """.formatted(cruiseId, exists(cruiseId, userId, "OPERATIONS_MANAGER"));

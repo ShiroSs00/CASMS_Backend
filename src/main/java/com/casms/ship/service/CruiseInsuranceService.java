@@ -103,6 +103,17 @@ public class CruiseInsuranceService {
         return view(cruise,fingerprint);
     }
 
+    public boolean hasCurrentEvidence(UUID cruise) {
+        return view(cruise, fingerprint(cruise)).current();
+    }
+
+    public void requireCurrentEvidence(UUID cruise) {
+        if (!hasCurrentEvidence(cruise)) {
+            throw new BusinessException(HttpStatus.CONFLICT,"INSURANCE_PROGRAM_STALE",
+                    "Cần xác nhận bảo hiểm theo chương trình hiện tại.");
+        }
+    }
+
     private void requireAssigned(UUID cruise, CasmsPrincipal actor) {
         if (!Boolean.TRUE.equals(jdbc.queryForObject("SELECT " +
                 AssignedCruiseManagers.exists("?","?","FINANCE_OFFICER"),
@@ -127,7 +138,11 @@ public class CruiseInsuranceService {
                     (SELECT jsonb_agg(jsonb_build_array(s.cruise_stop_id,s.port_id,s.destination_id,s.planned_arrival,
                          s.planned_departure,s.status) ORDER BY s.cruise_stop_id)
                      FROM "CruiseStop" s JOIN "Itinerary" i USING(itinerary_id) WHERE i.cruise_id=c.cruise_id),
-                    (SELECT jsonb_agg(to_jsonb(a)-ARRAY['updated_at','created_at','area_object_id','deck_id','cabin_id'] ORDER BY a.onboard_activity_id)
+                    (SELECT jsonb_agg(to_jsonb(a)-CASE WHEN EXISTS (
+                         SELECT FROM "StaffingRequest" r WHERE r.cruise_id=c.cruise_id AND r.workflow_version='V3'
+                            AND r.status NOT IN ('CANCELLED','RETURNED')
+                     ) THEN ARRAY['updated_at','created_at','area_object_id','deck_id','cabin_id']
+                       ELSE ARRAY['updated_at','created_at'] END ORDER BY a.onboard_activity_id)
                      FROM "OnboardActivity" a WHERE a.cruise_id=c.cruise_id AND a.status<>'CANCELLED'),
                     (SELECT jsonb_agg(to_jsonb(e)-ARRAY['updated_at','created_at'] ORDER BY e.shore_excursion_id)
                      FROM "ShoreExcursion" e JOIN "CruiseStop" s USING(cruise_stop_id)

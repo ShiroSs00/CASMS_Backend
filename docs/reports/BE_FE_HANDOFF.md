@@ -324,3 +324,19 @@ Mã CRUISE_WORKFORCE_OVERLAP trả 409. CRUISE_WORKFORCE_OFFERING_INVALID, CRUIS
 CRM phụ trách đọc GET /api/cruise-plans/{cruiseId}/cabin-rate-proposals. Kết quả gồm cabinType, nights, nightlyAmountVnd, proposedRoomAmountVnd và sourceNote theo loại phòng trên tàu. Đề xuất bằng giá phòng/đêm nhân số đêm lịch trình. Thiếu số đêm dương hoặc mức tham chiếu thì proposedRoomAmountVnd là null. Đây là giá đề xuất nội bộ CASMS. API chưa làm thay đổi cách chốt giá trong Booking, POS hoặc hóa đơn.
 
 CRM tạo hồ sơ V3 bằng POST /api/cruises/{cruiseId}/staffing-requests với workflowVersion=V3, scheduleRevision và managers gồm financeOfficerId, shipManagerId và operationsManagerId. Nếu đã phân công đủ đúng vai trò, có thể bỏ managers. Không gửi workflowVersion để dùng luồng V2 hiện hành. ASM hoàn thành chuyển PENDING_FINANCE; Finance xác nhận bảo hiểm chuyển PENDING_SHIP_REVIEW. Ship được giao có thể trả lại Finance bằng SHIP_RETURN_FINANCE với expectedRevision và comment.
+
+### Refactor · Tổng giá vốn nguồn cung
+
+GET /api/cruises/{cruiseId}/preparation/supply-costs theo quyền đọc ngân sách chuyến. Response gồm status, missingPriceCount và totals. Mỗi dòng totals có currency, component, amount và assignments. Tổng dùng quantity nhân đơn giá vốn snapshot cho lựa chọn DRAFT hoặc CONFIRMED. Bản hủy được loại khỏi dự toán.
+
+Hiển thị riêng từng currency và thành phần ALL_IN hoặc DIRECT_NON_LABOR. Khi status=INCOMPLETE, tổng hiện có là số liệu một phần. NO_SELECTIONS biểu thị chưa có lựa chọn. API chưa nhập các tổng này vào forecast hay phân bổ lao động giữa offering và các dòng chi phí nhập riêng.
+
+### Refactor · Kiểm nguồn cung trước khi bàn giao ASM
+
+Hồ sơ V3 trả V3_PROGRAM_SUPPLY_REQUIRED hoặc V3_PROGRAM_PRICE_REQUIRED trong danh sách issues nếu lịch dịch vụ trên tàu, hoạt động hoặc tour bờ còn thiếu căn cứ hiện hành. Ca bàn giao trả HTTP 422 khi chưa xử lý. Dòng giá bằng 0 hợp lệ nếu có tiền tệ. Kiểm tra giá dịch vụ đang dùng giá ghi trong danh mục, còn hoạt động và tour dùng giá của occurrence. Chốt giá riêng của chuyến và lựa chọn hướng dẫn nội bộ vẫn cần tích hợp.
+
+### V3 · Hoàn tất kiểm tra tàu và phê duyệt hồ sơ
+
+Ship Manager đã được phân công gửi SHIP_CHECKED bằng route chuyển bước staffing hiện có với expectedRevision. Backend kiểm tra phương án tàu và bằng chứng bảo hiểm theo chương trình hiện hành. Sau khi trạng thái thành SHIP_REVIEWED, CRM dùng route nộp hồ sơ chuyến. OPS được phân công dùng route duyệt hồ sơ chuyến. Backend lưu PLANNER_CONFIRMED và OPS_APPROVED cùng giao dịch hồ sơ tương ứng.
+
+Trạng thái OPS_APPROVED không thay thế kiểm tra sẵn sàng mở bán. V3 kiểm lại người phụ trách, phương án, bảo hiểm và đội cung ứng cho toàn bộ chuyến. Thiếu dữ liệu thuyền trưởng, thủy thủ hoặc buồng phòng làm điều kiện nhân sự chưa đạt READY.

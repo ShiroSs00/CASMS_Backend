@@ -94,3 +94,7 @@ Thông báo theo vai trò toàn hệ thống chỉ áp dụng cho luồng cũ. V
 CRM nộp với giá READY đủ điều kiện. Thu hồi hồ sơ giữ giá READY để tiếp tục chỉnh sửa.
 
 Fingerprint hồ sơ gồm ID các phiên bản văn bản đã gắn và nội dung, revision của quy định riêng nếu có.
+
+### Phương án nhân sự trong hồ sơ V3
+
+Khi CRM điều phối gửi hồ sơ, cùng transaction khóa hồ sơ nhân sự liên quan, kiểm tra trạng thái Ship đã xác nhận, fingerprint phương án tàu và bảo hiểm BASELINE theo chương trình hiện tại. Lỗi xác thực trả 403 hoặc 409 và rollback. Hồ sơ đủ điều kiện chuyển staffing sang `PLANNER_CONFIRMED` và thông báo OPS được phân công. Các blocker thương mại của hồ sơ vẫn áp dụng.

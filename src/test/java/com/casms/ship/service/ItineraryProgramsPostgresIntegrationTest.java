@@ -566,6 +566,22 @@ class ItineraryProgramsPostgresIntegrationTest {
         var pending = handoffs.inbox(asm).stream().filter(task -> cruiseId.equals(task.cruiseId())).findFirst().orElseThrow();
         var accepted = staffingHttp(put("/cruise-work/{id}/ASM",cruiseId),asm,
                 java.util.Map.of("revision",pending.revision(),"action","ACCEPT"));
+        UUID standardService = jdbc.queryForObject("""
+                SELECT service_id FROM "Service" WHERE status='ACTIVE' AND price>0 ORDER BY service_id LIMIT 1
+                """, UUID.class);
+        UUID missingSupply = jdbc.queryForObject("""
+                INSERT INTO "ServiceSchedule"(schedule_code,service_id,cruise_id,starts_at,ends_at,location,capacity)
+                VALUES (?,?,?,?,?,'QA missing supply',5) RETURNING service_schedule_id
+                """, UUID.class, "QA-"+UUID.randomUUID(),standardService,cruiseId,
+                Timestamp.from(departure.plusSeconds(3600)),Timestamp.from(departure.plusSeconds(7200)));
+        mvc.perform(put("/cruise-work/{id}/ASM",cruiseId).header("Authorization",token(asm))
+                        .contentType("application/json").content(staffingJson.writeValueAsBytes(java.util.Map.of(
+                                "revision",accepted.path("revision").asLong(),"action","COMPLETE","response","QA supply guard"))))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.details.issues[*].code",org.hamcrest.Matchers.hasItem("V3_PROGRAM_SUPPLY_REQUIRED")));
+        jdbc.update("""
+                UPDATE "ServiceSchedule" SET status='CANCELLED' WHERE service_schedule_id=?
+                """,missingSupply);
         staffingHttp(put("/cruise-work/{id}/ASM",cruiseId),asm,
                 java.util.Map.of("revision",accepted.path("revision").asLong(),"action","COMPLETE","response","QA program complete"));
         assertEquals("PENDING_FINANCE",staffing.detail(staffingId,crm).status());
@@ -614,6 +630,16 @@ class ItineraryProgramsPostgresIntegrationTest {
         var revised = staffingHttp(put(route + "/baseline",cruiseId),finance,updatedInput);
         assertEquals(2,revised.path("revision").asInt());
         assertEquals("PENDING_SHIP_REVIEW",staffing.detail(staffingId,crm).status());
+        var checked = staffingHttpAction(staffing.detail(staffingId, ship), "SHIP_CHECKED", null, ship);
+        assertEquals("SHIP_REVIEWED", checked.status());
+        staffing.confirmForPlanSubmission(cruiseId, crm.getUserId(), true);
+        assertEquals("PLANNER_CONFIRMED", staffing.detail(staffingId, crm).status());
+        var unassignedOps = actor(Role.OPERATIONS_MANAGER);
+        assertCode("STAFFING_OPS_SCOPE_FORBIDDEN",
+                () -> staffing.approveForPlanReview(cruiseId, unassignedOps.getUserId(), "QA unauthorized"));
+        assertEquals(staffingId, staffing.approveForPlanReview(cruiseId, ops.getUserId(), "QA authorized"));
+        assertEquals("OPS_APPROVED", staffing.detail(staffingId, crm).status());
+
 
     }
 
@@ -785,6 +811,11 @@ class ItineraryProgramsPostgresIntegrationTest {
                 .andExpect(status().isNoContent());
         String workforce = "/cruise-plans/{id}/supplier-workforce";
         String crmToken = coordinatorToken();
+        mvc.perform(get("/cruises/{id}/preparation/supply-costs",cruiseId)
+                        .header("Authorization",crmToken))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("AVAILABLE"))
+                .andExpect(jsonPath("$.data.totals[0].component").value("ALL_IN"))
+                .andExpect(jsonPath("$.data.totals[0].amount").value(300000));
         String workforceBody = staffingJson.writeValueAsString(java.util.Map.of(
                 "offeringId", offering.path("offeringId").asText(), "duty", "HOUSEKEEPING", "memberIds", List.of(memberId)));
         var crewResponse = mvc.perform(post(workforce, cruiseId).header("Authorization", crmToken)

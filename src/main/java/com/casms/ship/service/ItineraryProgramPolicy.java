@@ -20,6 +20,49 @@ public class ItineraryProgramPolicy {
     private final JdbcTemplate jdbc;
     public record Issue(String code, String kind, UUID id, String message) {}
 
+    public List<Issue> v3CommercialSupplyIssues(UUID cruiseId) {
+        return jdbc.query("""
+                WITH voyage AS (
+                    SELECT ?::uuid AS id WHERE EXISTS (SELECT FROM "StaffingRequest"
+                        WHERE cruise_id=? AND workflow_version='V3' AND status NOT IN ('CANCELLED','RETURNED'))
+                ), program AS (
+                    SELECT 'SERVICE' AS kind,w.service_schedule_id AS id,w.starts_at,w.ends_at,s.price,s.currency_code
+                    FROM voyage v JOIN "ServiceSchedule" w ON w.cruise_id=v.id JOIN "Service" s USING(service_id)
+                    WHERE w.status<>'CANCELLED' AND w.cruise_stop_id IS NULL AND w.operational_window_id IS NULL
+                    UNION ALL
+                    SELECT 'ACTIVITY',a.onboard_activity_id,a.start_time,a.end_time,a.price,a.currency_code
+                    FROM voyage v JOIN "OnboardActivity" a ON a.cruise_id=v.id
+                    WHERE NOT a.catalog_entry AND a.status<>'CANCELLED'
+                    UNION ALL
+                    SELECT 'SHORE',e.shore_excursion_id,e.start_time,e.planned_return_time,e.price,e.currency_code
+                    FROM voyage v JOIN "Itinerary" i ON i.cruise_id=v.id JOIN "CruiseStop" st USING(itinerary_id)
+                    JOIN "ShoreExcursion" e USING(cruise_stop_id) WHERE e.status<>'CANCELLED'
+                )
+                SELECT p.kind,p.id,'V3_PROGRAM_PRICE_REQUIRED' AS code FROM program p
+                WHERE p.price IS NULL OR p.price<0 OR nullif(btrim(p.currency_code),'') IS NULL
+                UNION ALL
+                SELECT p.kind,p.id,'V3_PROGRAM_SUPPLY_REQUIRED' FROM program p
+                WHERE NOT EXISTS (
+                    SELECT FROM "CruiseSupplyAssignment" x JOIN "SupplierContractOffering" o USING(offering_id)
+                    JOIN "SupplierContract" k USING(contract_id) JOIN "Supplier" s ON s.supplier_id=k.supplier_id
+                    WHERE x.cruise_id=? AND x.status<>'CANCELLED' AND x.supplier_id=s.supplier_id
+                      AND x.unit_cost_snapshot IS NOT NULL AND x.unit_snapshot IS NOT NULL
+                      AND x.cost_component_snapshot IS NOT NULL AND x.starts_at=p.starts_at AND x.ends_at=p.ends_at
+                      AND p.starts_at<p.ends_at AND s.status='ACTIVE' AND s.verification_status='VERIFIED'
+                      AND k.status='ACTIVE'
+                      AND k.valid_from<=(p.starts_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+                      AND k.valid_to>=((p.ends_at-interval '1 microsecond') AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+                      AND CASE p.kind WHEN 'SERVICE' THEN x.service_schedule_id=p.id
+                          WHEN 'ACTIVITY' THEN x.activity_id=p.id ELSE x.excursion_id=p.id END)
+                ORDER BY 1,2,3
+                """, (rs,row) -> {
+                    String code = rs.getString(3);
+                    return new Issue(code,rs.getString(1),rs.getObject(2,UUID.class),
+                            "V3_PROGRAM_PRICE_REQUIRED".equals(code) ? "Chương trình chưa có giá bán hợp lệ."
+                                    : "Chương trình chưa có nguồn cung và giá vốn còn hiệu lực.");
+                }, cruiseId,cruiseId,cruiseId);
+    }
+
     /** Same lock order as staged edits: cruise, then itinerary, before reading transition state. */
     @Transactional
     public void lockForTransition(UUID itineraryId) {

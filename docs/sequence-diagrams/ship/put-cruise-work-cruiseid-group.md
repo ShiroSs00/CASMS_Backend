@@ -31,3 +31,5 @@ Scope Quản lý tàu của phần thay đổi này lấy từ quan hệ tàu v�
 Khi ASM hoàn tất trên yêu cầu mới, service chuyển staffing tới SENT_TO_HR và ghi thông báo trong cùng giao dịch.
 
 [Luồng đầy đủ](../SHIP-STAFFING-HANDOFF.md).
+
+Với hồ sơ V3, ASM thấy V3_PROGRAM_SUPPLY_REQUIRED nếu lịch dịch vụ, hoạt động hoặc tour chưa có snapshot nguồn cung còn khớp thời gian và hợp đồng. V3_PROGRAM_PRICE_REQUIRED báo thiếu giá hoặc tiền tệ. Khi hoàn thành bước ASM, hệ thống kiểm lại và trả 422 nếu còn lỗi.

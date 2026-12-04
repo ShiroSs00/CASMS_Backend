@@ -33,3 +33,5 @@ Gói đã gỡ không nằm trong danh sách thành phần của gói cần hoà
 Kiểm tra hoàn tất ASM đọc liên kết quyền lợi của từng gói còn gắn với chuyến. Nếu quyền lợi áp dụng chưa liên kết hợp lệ với hoạt động, tour hoặc dịch vụ của chính chuyến, `issues` có `PACKAGE_BENEFIT_UNBOUND`. Kiểm tra này không yêu cầu duyệt giá hoặc duyệt bố trí của Ship Manager.
 
 Scope Quản lý tàu của phần thay đổi này lấy từ quan hệ tàu và tài khoản còn hoạt động. Xem [luồng staffing](../SHIP-STAFFING-HANDOFF.md#phạm-vi-quản-lý-tàu-và-chuyển-giao-v2).
+
+Với hồ sơ V3, ASM thấy V3_PROGRAM_SUPPLY_REQUIRED nếu lịch dịch vụ, hoạt động hoặc tour chưa có snapshot nguồn cung còn khớp thời gian và hợp đồng. V3_PROGRAM_PRICE_REQUIRED báo thiếu giá hoặc tiền tệ. Khi hoàn thành bước ASM, hệ thống kiểm lại và trả 422 nếu còn lỗi.

@@ -332,6 +332,7 @@ public class CruiseWorkHandoffService {
 
     private List<ItineraryProgramPolicy.Issue> asmIssues(UUID cruiseId) {
         var issues = new ArrayList<>(programPolicy.issues(cruiseId));
+        issues.addAll(programPolicy.v3CommercialSupplyIssues(cruiseId));
         if (packageCoverage != null) {
             issues.addAll(packageCoverage.missingIssues(cruiseId));
         }
