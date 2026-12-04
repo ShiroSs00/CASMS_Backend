@@ -84,7 +84,7 @@ AC 06-AC01–04, 08-AC04, 08-AC07 và SLOT-AC15 có yêu cầu trình bày/đi�
 
 | Nhóm | Phạm vi và bằng chứng |
 | --- | --- |
-| A · Phân công | Ca PostgreSQL dùng cùng chuyến để đi qua CRM, ASM, HR, Ship được chọn, CRM và OPS được chọn. Trạng thái, phạm vi đọc/duyệt, revision cũ và người nhận thông báo Ship/OPS đã được kiểm. Đã kiểm HR phân người trước placement, Ship trả HR và gửi lại giữ nhân viên qua bố trí area/POS đến OPS duyệt. Còn các nhánh trả khác và nghiệm thu xuyên HTTP trên một chuyến. |
+| A · Phân công | Ca PostgreSQL dùng cùng chuyến để đi qua CRM, ASM, HR, Ship được chọn, CRM và OPS được chọn. Trạng thái, phạm vi đọc/duyệt, revision cũ và người nhận thông báo Ship/OPS đã được kiểm. Đã kiểm HR phân người trước placement, Ship trả HR và gửi lại giữ nhân viên qua bố trí area/POS đến OPS duyệt. MockMvc trên cùng chuyến đã kiểm Ship → HR, CRM → Ship và CRM → HR. OPS → CRM và duyệt đã kiểm qua service. API hồ sơ đã kiểm 422 thiếu lựa chọn gói và 403 ngoài phân công. Còn ca thành công qua API hồ sơ khi fixture thương mại đủ điều kiện. |
 | B · Nhân viên | 23 ca kiểm HTTP, account, import PostgreSQL và workbook qua trên baseline tích hợp. CAPTAIN dùng hồ sơ chức vụ đã xác thực. |
 | C · Excel | Đã dùng template tải thật và kiểm upload, preview, confirm, đọc lại PostgreSQL, retry và confirm đồng thời. |
 | D · Đặt chỗ | PostgreSQL đã kiểm sự độc lập giữa dịch vụ, xung đột cùng placement, giữ lượt đã đặt khi sinh lại, hủy, hoàn thành, NO_SHOW và đổi lượt theo phạm vi Phase05. |

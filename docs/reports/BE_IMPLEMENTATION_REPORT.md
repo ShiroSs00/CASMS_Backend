@@ -146,3 +146,7 @@ Ca PostgreSQL xuyên vai trò mở rộng đạt 1/1, 0 lỗi và 0 bỏ qua. HR
 ## Nghiệm thu sau push
 
 Lượt mở rộng chạy 43 ca trên PostgreSQL QA. Có 42 ca qua và một assertion Phase05 vẫn yêu cầu version Flyway cuối là V28/V178. Đã sửa assertion để kiểm tra migration tính năng thực sự được áp dụng. Chạy lại toàn bộ Phase05 trên PostgreSQL QA và database nâng cấp riêng đạt 11/11, 0 lỗi và 0 bỏ qua. Ca migration xác minh nâng cấp V27 → V28 và dữ liệu backfill. Kết quả 43 ca đều có bằng chứng đạt qua hai lượt.
+
+## Nghiệm thu HTTP bổ sung
+
+MockMvc và PostgreSQL kiểm cùng một chuyến từ CRM tạo yêu cầu qua ASM, HR, Ship bố trí và CRM nhận lại. Đã kiểm Ship trả HR, CRM trả Ship và CRM trả HR, giữ nhân viên đã phân công. API hồ sơ trả 422 khi thiếu lựa chọn gói và 403 với OPS ngoài phân công. Nhánh OPS trả CRM, gửi lại và duyệt được kiểm ở service trên cùng chuyến. Cần fixture thương mại đủ điều kiện để nghiệm thu nộp, trả và duyệt thành công qua API hồ sơ. Lượt MockMvc và toàn vẹn quyết định qua 4/4; lượt mở rộng cuối qua 1/1, cùng ca phân công được chạy lại. Không có lỗi hoặc ca bỏ qua trong hai lượt đạt.

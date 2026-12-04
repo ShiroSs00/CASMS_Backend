@@ -262,7 +262,7 @@ class ItineraryProgramsPostgresIntegrationTest {
         return promoted;
     }
 
-    @Test void newStaffingRequestsGoFromAsmToHrThenOnlyToSelectedShipManager() {
+    @Test void newStaffingRequestsGoFromAsmToHrThenOnlyToSelectedShipManager() throws Exception {
         var crm = actor(Role.CRUISE_MANAGER);
         var asm = actor(Role.ACTIVITY_SERVICE_MANAGER);
         var hr = actor(Role.HR_MANAGER);
@@ -288,13 +288,16 @@ class ItineraryProgramsPostgresIntegrationTest {
                 INSERT INTO "ServiceSchedule" (schedule_code,service_id,cruise_id,starts_at,ends_at,location,capacity)
                 VALUES (?,?,?,?,?,'Fixture location',10)
                 """, "QA-" + service, service, cruiseId, Timestamp.from(arrival), Timestamp.from(arrival.plusSeconds(900)));
-        var request = staffing.submit(cruiseId, new CreateRequest(revision(), List.of()), crm);
+        var created = staffingHttp(post("/cruises/{id}/staffing-requests", cruiseId), crm,
+                new CreateRequest(revision(), List.of()));
+        var request = staffing.detail(UUID.fromString(created.path("id").asText()), crm);
         assertTrue(request.hrBeforeShip());
         var pending = handoffs.inbox(asm).stream().filter(task -> cruiseId.equals(task.cruiseId())).findFirst().orElseThrow();
-        var task = handoffs.respond(cruiseId, CruiseWorkHandoffService.Group.ASM,
-                CruiseWorkHandoffService.Action.ACCEPT, pending.revision(), null, asm);
-        handoffs.respond(cruiseId, CruiseWorkHandoffService.Group.ASM,
-                CruiseWorkHandoffService.Action.COMPLETE, task.revision(), "QA program complete", asm);
+        staffingHttp(put("/cruise-work/{id}/ASM", cruiseId), asm,
+                java.util.Map.of("action", "ACCEPT", "revision", pending.revision()));
+        var task = handoffs.inbox(asm).stream().filter(item -> cruiseId.equals(item.cruiseId())).findFirst().orElseThrow();
+        staffingHttp(put("/cruise-work/{id}/ASM", cruiseId), asm,
+                java.util.Map.of("action", "COMPLETE", "revision", task.revision(), "response", "QA program complete"));
         var hrTask = staffing.inbox(hr).stream().filter(item -> request.id().equals(item.id())).findFirst().orElseThrow();
         assertEquals("SENT_TO_HR", hrTask.status());
         assertFalse(hrTask.shipPlanStale());
@@ -303,15 +306,16 @@ class ItineraryProgramsPostgresIntegrationTest {
             var input = new CruiseStaffRequest();
             input.setUserId(member.getUserId());
             input.setRoleInCruise(member == selected ? "SHIP_MANAGER" : member == ops ? "OPERATIONS_MANAGER" : "CAPTAIN");
-            cruiseStaff.assignStaff(cruiseId, input, hr);
+            staffingHttp(post("/cruise/{id}/staff", cruiseId), hr, input);
         }
         assertCode("STAFFING_REVISION_CONFLICT", () -> staffing.transition(request.id(), "HR_SUBMITTED",
                 new ReviewRequest(hrTask.revision() - 1, null), hr));
-        var assigned = staffing.assignServiceNeed(request.id(), service, worker.getUserId(),
-                new NeedAssignmentInput(hrTask.revision(), true), hr);
+        staffingHttp(put("/cruises/staffing-requests/{id}/service-assignments/{service}/{user}",
+                request.id(), service, worker.getUserId()), hr, new NeedAssignmentInput(hrTask.revision(), true));
+        var assigned = staffing.detail(request.id(), hr);
         assertNull(assigned.serviceNeeds().getFirst().areaId());
         assertEquals(List.of(worker.getUserId()), assigned.serviceNeeds().getFirst().assignedUserIds());
-        var reviewed = staffing.transition(request.id(), "HR_SUBMITTED", new ReviewRequest(assigned.revision(), null), hr);
+        var reviewed = staffingHttpAction(assigned, "HR_SUBMITTED", null, hr);
         assertEquals("PENDING_SHIP_REVIEW", reviewed.status());
         assertTrue(staffing.inbox(selected).stream().anyMatch(item -> request.id().equals(item.id())));
         assertTrue(staffing.inbox(vesselCreator).stream().noneMatch(item -> request.id().equals(item.id())));
@@ -319,12 +323,10 @@ class ItineraryProgramsPostgresIntegrationTest {
         assertCode("STAFFING_RETURN_REASON_REQUIRED", () -> staffing.transition(request.id(), "SHIP_RETURN_HR",
                 new ReviewRequest(reviewed.revision(), null), selected));
         assertEquals(reviewed.revision(), staffing.detail(request.id(), selected).revision());
-        var returned = staffing.transition(request.id(), "SHIP_RETURN_HR",
-                new ReviewRequest(reviewed.revision(), "QA verify roster"), selected);
+        var returned = staffingHttpAction(reviewed, "SHIP_RETURN_HR", "QA verify roster", selected);
         assertEquals("SENT_TO_HR", returned.status());
         assertEquals(List.of(worker.getUserId()), returned.serviceNeeds().getFirst().assignedUserIds());
-        var resubmitted = staffing.transition(request.id(), "HR_SUBMITTED",
-                new ReviewRequest(returned.revision(), null), hr);
+        var resubmitted = staffingHttpAction(returned, "HR_SUBMITTED", null, hr);
         jdbc.update("""
                 INSERT INTO "DeckServiceAssignment" (assignment_id,deck_id,service_id,created_at)
                 VALUES (gen_random_uuid(),?,?,now())
@@ -345,26 +347,69 @@ class ItineraryProgramsPostgresIntegrationTest {
                 INSERT INTO "ServiceOperationPolicy" (service_id,permissions) VALUES (?,ARRAY['SERVICE_READ'])
                 ON CONFLICT (service_id) DO UPDATE SET permissions=excluded.permissions
                 """, service);
-        var plan = staffing.saveShipPlan(request.id(),
-                new ShipPlanInput(resubmitted.revision(), List.of(serviceAreaId), List.of()), selected);
-        var position = staffing.placeAreaPos(request.id(), serviceAreaId,
-                new AreaPosInput(terminal, plan.request().revision()), selected);
-        var placement = staffing.placeService(request.id(), service,
-                new ServicePlacementInput(serviceAreaId, terminal, position.request().revision()), selected);
-        var checked = advance(placement.request(), "SHIP_CHECKED", selected);
+        String workflow = "/cruises/staffing-requests/{id}";
+        var plan = staffingHttp(put(workflow + "/ship-plan", request.id()), selected,
+                new ShipPlanInput(resubmitted.revision(), List.of(serviceAreaId), List.of()));
+        var position = staffingHttp(put(workflow + "/area-pos/{area}", request.id(), serviceAreaId), selected,
+                new AreaPosInput(terminal, plan.path("request").path("revision").asLong()));
+        staffingHttp(put(workflow + "/service-placements/{service}", request.id(), service), selected,
+                new ServicePlacementInput(serviceAreaId, terminal, position.path("request").path("revision").asLong()));
+        var checked = staffingHttpAction(staffing.detail(request.id(), selected), "SHIP_CHECKED", null, selected);
         assertEquals(serviceAreaId, checked.serviceNeeds().getFirst().areaId());
         assertEquals(List.of(worker.getUserId()), checked.serviceNeeds().getFirst().assignedUserIds());
         assertEquals("SHIP_REVIEWED", checked.status());
+        var returnedToShip = staffingHttpAction(checked, "CRM_RETURN_SHIP", "QA check service placement", crm);
+        assertEquals("PENDING_SHIP_REVIEW", returnedToShip.status());
+        var checkedAgain = staffingHttpAction(returnedToShip, "SHIP_CHECKED", null, selected);
+        assertEquals("SHIP_REVIEWED", checkedAgain.status());
+        var crmReturned = staffingHttpAction(checkedAgain, "CRM_RETURN_HR", "QA confirm staffing", crm);
+        assertEquals("SENT_TO_HR", crmReturned.status());
+        assertEquals(List.of(worker.getUserId()), crmReturned.serviceNeeds().getFirst().assignedUserIds());
+        var hrResubmitted = staffingHttpAction(crmReturned, "HR_SUBMITTED", null, hr);
+        assertEquals("SHIP_REVIEWED", staffingHttpAction(hrResubmitted, "SHIP_CHECKED", null, selected).status());
+
+        var dossier = plans.get(cruiseId);
+        String decision = staffingJson.writeValueAsString(
+                new CruiseMainflowService.Action(dossier.revision(), null, dossier.fingerprint()));
+        mvc.perform(post("/cruise-plans/{id}/submit", cruiseId).header("Authorization", token(crm))
+                        .contentType("application/json").content(decision))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.details.blockers", Matchers.hasItem("FARE_PLAN_SELECTION_REQUIRED")));
+        mvc.perform(post("/cruise-plans/{id}/approve", cruiseId).header("Authorization", token(otherOps))
+                        .contentType("application/json").content(decision))
+                .andExpect(status().isForbidden());
+
+        staffing.confirmForPlanSubmission(cruiseId, crm.getUserId(), true);
+        staffing.returnForPlanRevision(cruiseId, ops.getUserId(), "QA review dossier");
+        assertEquals("SHIP_REVIEWED", staffing.detail(request.id(), crm).status());
         staffing.confirmForPlanSubmission(cruiseId, crm.getUserId(), true);
         assertEquals("PLANNER_CONFIRMED", staffing.detail(request.id(), crm).status());
         assertCode("STAFFING_OPS_SCOPE_FORBIDDEN",
                 () -> staffing.approveForPlanReview(cruiseId, otherOps.getUserId(), null));
         staffing.approveForPlanReview(cruiseId, ops.getUserId(), null);
         assertEquals("OPS_APPROVED", staffing.detail(request.id(), ops).status());
-        assertEquals(2, staffingNotifications(selected.getUserId()));
+        assertEquals(4, staffingNotifications(selected.getUserId()));
         assertEquals(0, staffingNotifications(vesselCreator.getUserId()));
-        assertEquals(1, staffingNotifications(ops.getUserId()));
+        assertEquals(2, staffingNotifications(ops.getUserId()));
         assertEquals(0, staffingNotifications(otherOps.getUserId()));
+    }
+
+    @Autowired com.fasterxml.jackson.databind.ObjectMapper staffingJson;
+
+    private com.fasterxml.jackson.databind.JsonNode staffingHttp(
+            org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder request,
+            CasmsPrincipal actor, Object body) throws Exception {
+        var response = mvc.perform(request.header("Authorization", token(actor))
+                        .contentType("application/json").content(staffingJson.writeValueAsString(body)))
+                .andExpect(status().is2xxSuccessful()).andReturn().getResponse();
+        return staffingJson.readTree(response.getContentAsByteArray()).path("data");
+    }
+
+    private Snapshot staffingHttpAction(Snapshot current, String action, String comment, CasmsPrincipal actor)
+            throws Exception {
+        var result = staffingHttp(post("/cruises/staffing-requests/{id}/{action}", current.id(), action),
+                actor, new ReviewRequest(current.revision(), comment));
+        return staffingJson.treeToValue(result, Snapshot.class);
     }
 
     private int staffingNotifications(UUID userId) {
