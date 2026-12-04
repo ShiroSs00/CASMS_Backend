@@ -168,6 +168,59 @@ public class SupplierController {
         return ApiResponse.success(supplierService.classify(id, request.engagementType(), request.capabilities()));
     }
 
+    public record ContractRequest(
+            @jakarta.validation.constraints.NotBlank @jakarta.validation.constraints.Size(max=80) String code,
+            @jakarta.validation.constraints.NotNull SupplierService.Engagement engagementType,
+            @jakarta.validation.constraints.NotNull java.time.LocalDate validFrom,
+            @jakarta.validation.constraints.NotNull java.time.LocalDate validTo,
+            @jakarta.validation.constraints.NotBlank @jakarta.validation.constraints.Size(max=20000) String terms) {}
+
+    public record OfferingRequest(
+            @jakarta.validation.constraints.NotBlank @jakarta.validation.constraints.Size(max=80) String code,
+            UUID serviceId, UUID activityId, UUID excursionId,
+            @jakarta.validation.constraints.Size(max=150) String workforcePosition, UUID shipId, UUID areaId,
+            @jakarta.validation.constraints.NotBlank @jakarta.validation.constraints.Size(max=30) String unit,
+            @jakarta.validation.constraints.NotNull @jakarta.validation.constraints.PositiveOrZero
+            @jakarta.validation.constraints.Digits(integer=15,fraction=4) java.math.BigDecimal unitCost,
+            @jakarta.validation.constraints.NotNull SupplierService.Currency currency,
+            @jakarta.validation.constraints.Positive Integer maxQuantity,
+            @jakarta.validation.constraints.Size(max=20000) String terms,
+            @jakarta.validation.constraints.NotNull SupplierService.CostComponent costComponent) {}
+
+    @GetMapping("/{id}/contracts")
+    @PreAuthorize("hasRole('OPERATIONS_MANAGER') and hasAuthority('SUPPLIER_READ')")
+    public ApiResponse<List<SupplierService.Contract>> contracts(@PathVariable UUID id) {
+        return ApiResponse.success(supplierService.contracts(id));
+    }
+
+    @PostMapping("/{id}/contracts")
+    @ResponseStatus(HttpStatus.CREATED)
+    @PreAuthorize("hasRole('OPERATIONS_MANAGER') and hasAuthority('SUPPLIER_UPDATE')")
+    public ApiResponse<SupplierService.Contract> createContract(@PathVariable UUID id,
+            @Valid @RequestBody ContractRequest request, @AuthenticationPrincipal CasmsPrincipal principal) {
+        return ApiResponse.success(supplierService.createContract(id,
+                new SupplierService.Contract(null, request.code(), 0, null, request.engagementType(),
+                        request.validFrom(), request.validTo(), request.terms()), principal.getUserId()));
+    }
+
+    @GetMapping("/{id}/contracts/{contractId}/offerings")
+    @PreAuthorize("hasRole('OPERATIONS_MANAGER') and hasAuthority('SUPPLIER_READ')")
+    public ApiResponse<List<SupplierService.Offering>> offerings(@PathVariable UUID id, @PathVariable UUID contractId) {
+        return ApiResponse.success(supplierService.offerings(id, contractId));
+    }
+
+    @PostMapping("/{id}/contracts/{contractId}/offerings")
+    @ResponseStatus(HttpStatus.CREATED)
+    @PreAuthorize("hasRole('OPERATIONS_MANAGER') and hasAuthority('SUPPLIER_UPDATE')")
+    public ApiResponse<SupplierService.Offering> createOffering(@PathVariable UUID id, @PathVariable UUID contractId,
+            @Valid @RequestBody OfferingRequest request) {
+        return ApiResponse.success(supplierService.createOffering(id, contractId,
+                new SupplierService.Offering(null, request.code(), request.serviceId(), request.activityId(),
+                        request.excursionId(), request.workforcePosition(), request.shipId(), request.areaId(),
+                        request.unit(), request.unitCost(), request.currency().name(), request.maxQuantity(),
+                        request.terms(), request.costComponent())));
+    }
+
     private UUID getAuthenticatedEmployeeId(CasmsPrincipal principal) {
         if (principal != null && principal.getUserId() != null) {
             return principal.getUserId();

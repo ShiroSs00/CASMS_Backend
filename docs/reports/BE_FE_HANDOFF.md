@@ -248,3 +248,13 @@ Trang OPS dùng GET /api/suppliers/classifications để xem nhà cung cấp bê
 OPS có SUPPLIER_UPDATE lưu với PUT /api/suppliers/{id}/classification và body {"engagementType":"LONG_TERM","capabilities":["ONBOARD_SERVICE","HOUSEKEEPING_CREW"]}. Danh sách capability gửi lên là tập đầy đủ mới. Đọc lại từ response 200. Mã enum không hợp lệ trả 400. Nguồn nội bộ hoặc trạng thái chưa phân loại trong body trả 422 SUPPLIER_CAPABILITY_INVALID. Thiếu quyền ghi trả 403. ID không thuộc danh mục nhà cung cấp bên ngoài trả 404.
 
 Các API hồ sơ Supplier hiện có vẫn dùng cho thông tin danh tính. Hợp đồng, offering, station và workflow lựa chọn vào chuyến sẽ bàn giao theo phần riêng.
+
+## V3 phần 2 · Hợp đồng nháp và phạm vi cung ứng
+
+OPS có SUPPLIER_READ dùng GET /api/suppliers/{id}/contracts và GET /api/suppliers/{id}/contracts/{contractId}/offerings. Response data là danh sách. Loại cung ứng lấy từ engagementType của hợp đồng đang xem. Hợp đồng và offering cũ có thể thiếu engagementType hoặc costComponent.
+
+OPS có SUPPLIER_UPDATE tạo hợp đồng bằng POST trên route hợp đồng. Ví dụ {"code":"HD-BP-01","engagementType":"LONG_TERM","validFrom":"2027-01-01","validTo":"2027-12-31","terms":"Phạm vi theo hồ sơ thương lượng"}. Trả 201 với contractId, code, version, status, engagementType và các trường ngày, điều khoản. Status luôn DRAFT khi tạo.
+
+POST trên route offerings để thêm đối tượng vào hợp đồng nháp. Chọn đúng một trong serviceId, activityId, excursionId hoặc workforcePosition. Gửi code, unit, unitCost, currency và costComponent. Có thể gửi maxQuantity, shipId, areaId và terms. Khu vực phải thuộc tàu đã chọn. costComponent nhận ALL_IN hoặc DIRECT_NON_LABOR. Ví dụ {"code":"BP-01","workforcePosition":"HOUSEKEEPER","unit":"DAY","unitCost":900000,"currency":"VND","costComponent":"ALL_IN"}. Trả 201 với offeringId và các thông tin đã lưu.
+
+Lỗi 403 khi thiếu quyền, 404 khi sai nhà cung cấp hoặc hợp đồng, 409 khi mã trùng hoặc hợp đồng không còn nháp, 422 khi ngày hoặc phạm vi cung ứng không hợp lệ. Việc lưu nháp không xác nhận đối tác, không kích hoạt hợp đồng và chưa mở quyền chọn hợp đồng cho chuyến.

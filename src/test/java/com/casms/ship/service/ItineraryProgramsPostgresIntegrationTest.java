@@ -554,6 +554,22 @@ class ItineraryProgramsPostgresIntegrationTest {
         mvc.perform(get("/suppliers/classifications").header("Authorization", token(asm))
                         .param("capability", "HOUSEKEEPING_CREW").param("engagementType", "LONG_TERM"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data[0].supplierId").value(supplier.toString()));
+        String contracts = "/suppliers/{id}/contracts";
+        var draft = staffingHttp(post(contracts, supplier), ops, java.util.Map.of(
+                "code", "QA-V3", "engagementType", "LONG_TERM",
+                "validFrom", "2029-01-01", "validTo", "2029-12-31", "terms", "QA draft"));
+        assertEquals("DRAFT", draft.path("status").asText());
+        var contractId = UUID.fromString(draft.path("contractId").asText());
+        String offerings = contracts + "/{contractId}/offerings";
+        var offering = staffingHttp(post(offerings, supplier, contractId), ops, java.util.Map.of(
+                "code", "HOUSEKEEPING", "workforcePosition", "HOUSEKEEPER", "unit", "DAY", "unitCost", 900000,
+                "currency", "VND", "costComponent", "ALL_IN"));
+        assertEquals("ALL_IN", offering.path("costComponent").asText());
+        mvc.perform(get(offerings, supplier, contractId).header("Authorization", token(ops)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data[0].code").value("HOUSEKEEPING"));
+        mvc.perform(get(contracts, supplier).header("Authorization", token(ops)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data[0].code").value("QA-V3"));
+
     }
 
     @Test void coordinatorSavesForecastAssumptionsAndReadsEconomics() throws Exception {

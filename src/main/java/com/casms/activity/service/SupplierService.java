@@ -90,6 +90,128 @@ public class SupplierService {
         return classifications(supplierId, null, null).getFirst();
     }
 
+    public record Contract(UUID contractId, String code, int version, String status, Engagement engagementType,
+                           java.time.LocalDate validFrom, java.time.LocalDate validTo, String terms) {}
+    public record Offering(UUID offeringId, String code, UUID serviceId, UUID activityId, UUID excursionId,
+                           String workforcePosition, UUID shipId, UUID areaId, String unit,
+                           java.math.BigDecimal unitCost, String currency, Integer maxQuantity, String terms,
+                           CostComponent costComponent) {}
+    public enum CostComponent { ALL_IN, DIRECT_NON_LABOR }
+    public enum Currency { VND, USD }
+
+    private static final String CONTRACT_FIELDS =
+            "contract_id,contract_code,version,status,engagement_type,valid_from,valid_to,terms";
+    private static final String OFFERING_FIELDS = """
+            offering_id,offering_code,service_id,activity_id,excursion_id,workforce_position,
+            ship_id,area_id,unit,unit_cost,currency,max_quantity,terms,cost_component
+            """;
+
+    private Contract mapContract(java.sql.ResultSet rs, int row) throws java.sql.SQLException {
+        String engagement = rs.getString(5);
+        return new Contract(rs.getObject(1, UUID.class), rs.getString(2), rs.getInt(3), rs.getString(4),
+                engagement == null ? null : Engagement.valueOf(engagement),
+                rs.getObject(6, java.time.LocalDate.class), rs.getObject(7, java.time.LocalDate.class), rs.getString(8));
+    }
+
+    private Offering mapOffering(java.sql.ResultSet rs, int row) throws java.sql.SQLException {
+        String component = rs.getString(14);
+        return new Offering(rs.getObject(1, UUID.class), rs.getString(2), rs.getObject(3, UUID.class),
+                rs.getObject(4, UUID.class), rs.getObject(5, UUID.class), rs.getString(6),
+                rs.getObject(7, UUID.class), rs.getObject(8, UUID.class), rs.getString(9), rs.getBigDecimal(10),
+                rs.getString(11), rs.getObject(12, Integer.class), rs.getString(13),
+                component == null ? null : CostComponent.valueOf(component));
+    }
+
+    public List<Contract> contracts(UUID supplierId) {
+        requireExternalSupplier(supplierId, false);
+        return jdbc.query("SELECT " + CONTRACT_FIELDS + " " + """
+                FROM "SupplierContract" WHERE supplier_id=? ORDER BY contract_code,version DESC
+                """, this::mapContract, supplierId);
+    }
+
+    public Contract createContract(UUID supplierId, Contract input, UUID actorId) {
+        requireExternalSupplier(supplierId, true);
+        if (input.validTo().isBefore(input.validFrom())) {
+            throw invalidSupply("SUPPLIER_CONTRACT_DATES_INVALID", "Ngày kết thúc phải từ ngày bắt đầu trở đi.");
+        }
+        return jdbc.query("""
+                INSERT INTO "SupplierContract" (supplier_id,contract_code,engagement_type,valid_from,valid_to,terms,created_by)
+                VALUES (?,?,?,?,?,?,?) ON CONFLICT (supplier_id,contract_code,version) DO NOTHING RETURNING
+                """ + CONTRACT_FIELDS, this::mapContract, supplierId, input.code().strip(), input.engagementType().name(),
+                input.validFrom(), input.validTo(), input.terms(), actorId).stream().findFirst()
+                .orElseThrow(() -> supplyConflict("SUPPLIER_CONTRACT_CODE_EXISTS", "Mã hợp đồng đã tồn tại."));
+    }
+
+    public List<Offering> offerings(UUID supplierId, UUID contractId) {
+        requireExternalSupplier(supplierId, false);
+        contractStatus(supplierId, contractId, false);
+        return jdbc.query("SELECT " + OFFERING_FIELDS + " " + """
+                FROM "SupplierContractOffering" WHERE contract_id=? ORDER BY offering_code
+                """, this::mapOffering, contractId);
+    }
+
+    public Offering createOffering(UUID supplierId, UUID contractId, Offering input) {
+        requireExternalSupplier(supplierId, true);
+        if (!"DRAFT".equals(contractStatus(supplierId, contractId, true))) {
+            throw supplyConflict("SUPPLIER_CONTRACT_IMMUTABLE", "Chỉ thêm phạm vi cung ứng cho hợp đồng nháp.");
+        }
+        if (java.util.stream.Stream.of(input.serviceId(), input.activityId(), input.excursionId(), input.workforcePosition())
+                .filter(Objects::nonNull).count() != 1 || input.workforcePosition() != null && input.workforcePosition().isBlank()) {
+            throw invalidSupply("SUPPLIER_OFFERING_SCOPE_INVALID", "Chọn đúng một đối tượng cung ứng.");
+        }
+        if (!Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS (SELECT FROM "SupplierCapability" WHERE supplier_id=? AND
+                    ((?::uuid IS NOT NULL AND capability='ONBOARD_SERVICE')
+                    OR (?::uuid IS NOT NULL AND capability='ONBOARD_ACTIVITY')
+                    OR (?::uuid IS NOT NULL AND capability='SHORE_TOUR')
+                    OR (?::text IS NOT NULL AND capability IN ('CREW_SUPPLY','HOUSEKEEPING_CREW'))))
+                AND (?::uuid IS NULL OR EXISTS (SELECT FROM "OnboardActivity"
+                     WHERE onboard_activity_id=? AND catalog_entry))
+                AND (?::uuid IS NULL OR EXISTS (SELECT FROM "ShoreExcursion"
+                     WHERE shore_excursion_id=? AND cruise_stop_id IS NULL AND source_excursion_id IS NULL))
+                AND (?::uuid IS NULL OR EXISTS (SELECT FROM "Service" WHERE service_id=?))
+                AND (?::uuid IS NULL OR EXISTS (SELECT FROM "Ship" WHERE ship_id=? AND archived_at IS NULL))
+                AND (?::uuid IS NULL OR EXISTS (SELECT FROM "ShipModelObject" a JOIN "Deck" d USING(deck_id)
+                     WHERE a.ship_model_object_id=? AND d.ship_id=?))
+                """, Boolean.class, supplierId, input.serviceId(), input.activityId(), input.excursionId(),
+                input.workforcePosition(), input.activityId(), input.activityId(), input.excursionId(), input.excursionId(),
+                input.serviceId(), input.serviceId(), input.shipId(), input.shipId(), input.areaId(), input.areaId(), input.shipId()))) {
+            throw invalidSupply("SUPPLIER_OFFERING_SCOPE_INVALID", "Nguồn cung, danh mục hoặc khu vực không khớp.");
+        }
+        return jdbc.query("""
+                INSERT INTO "SupplierContractOffering" (contract_id,offering_code,service_id,activity_id,excursion_id,
+                    workforce_position,ship_id,area_id,unit,unit_cost,currency,max_quantity,terms,cost_component)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT (contract_id,offering_code) DO NOTHING RETURNING
+                """ + OFFERING_FIELDS, this::mapOffering, contractId, input.code().strip(), input.serviceId(),
+                input.activityId(), input.excursionId(), input.workforcePosition(), input.shipId(), input.areaId(),
+                input.unit().strip(), input.unitCost(), input.currency(), input.maxQuantity(), input.terms(),
+                input.costComponent().name()).stream().findFirst()
+                .orElseThrow(() -> supplyConflict("SUPPLIER_OFFERING_CODE_EXISTS", "Mã phạm vi cung ứng đã tồn tại."));
+    }
+
+    private void requireExternalSupplier(UUID supplierId, boolean lock) {
+        jdbc.query("""
+                SELECT s.supplier_id FROM "Supplier" s WHERE s.supplier_id=?
+                """ + EXTERNAL_SUPPLIER + (lock ? " FOR UPDATE" : ""), (rs, row) -> rs.getObject(1, UUID.class), supplierId).stream().findFirst()
+                .orElseThrow(() -> new com.casms.common.exception.ResourceNotFoundException("External supplier", supplierId));
+    }
+
+    private String contractStatus(UUID supplierId, UUID contractId, boolean lock) {
+        return jdbc.queryForList("""
+                SELECT status FROM "SupplierContract" WHERE supplier_id=? AND contract_id=?
+                """ + (lock ? " FOR UPDATE" : ""), String.class, supplierId, contractId).stream().findFirst()
+                .orElseThrow(() -> new com.casms.common.exception.ResourceNotFoundException("SupplierContract", contractId));
+    }
+
+    private com.casms.common.exception.BusinessException invalidSupply(String code, String message) {
+        return new com.casms.common.exception.BusinessException(org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY,
+                code, message);
+    }
+
+    private com.casms.common.exception.BusinessException supplyConflict(String code, String message) {
+        return new com.casms.common.exception.BusinessException(org.springframework.http.HttpStatus.CONFLICT, code, message);
+    }
+
     public SupplierService(
             SupplierRepository supplierRepository,
             ShoreExcursionRepository shoreExcursionRepository, org.springframework.jdbc.core.JdbcTemplate jdbc) {
