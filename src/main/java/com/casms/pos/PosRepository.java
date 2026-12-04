@@ -46,7 +46,7 @@ public class PosRepository {
                             + " m.ship_id=? AND o.object_type='FACILITY' AND o.cabin_id IS NULL AND"
                             + " o.deck_id IS NOT NULL AND EXISTS(SELECT 1 FROM \"Deck\" d WHERE"
                             + " d.deck_id=o.deck_id AND d.ship_id=m.ship_id)"
-                                + (lock ? " FOR UPDATE OF o" : ""),
+                                + (lock ? " FOR UPDATE OF m,o" : ""),
                         (r, n) ->
                                 new Area(
                                         id,
@@ -221,11 +221,6 @@ public class PosRepository {
                 csv(input.permissions()),
                 input.enabled(),
                 input.permissions() == null);
-        if (input.enabled()) {
-            jdbc.update(
-                    "UPDATE \"ShipModelObject\" SET area_usage='SERVICE' WHERE ship_model_object_id=? AND object_type='FACILITY' AND area_usage='OTHER'",
-                    area);
-        }
     }
 
     int insertAreaServiceForPlacement(UUID area, UUID service) {

@@ -95,6 +95,7 @@ public class ShipModelService {
 
     @Transactional
     public ShipModelResponse setReady(UUID shipId, UUID modelId) {
+        models.lockShip(shipId).orElseThrow(() -> new ResourceNotFoundException("Ship", shipId));
         ShipModel model = getModel(shipId, modelId);
         if (model.getModelKey() != null) {
             throw new BusinessException(

@@ -7,6 +7,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.Map;
+import java.util.List;
 import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -121,6 +122,7 @@ class ItineraryProgramPolicyTest {
 
         Map<String, Object> attendancePosArea = new HashMap<>();
         attendancePosArea.put("area_usage", "ACTIVITY_SPACE");
+        attendancePosArea.put("model_status", "READY");
         attendancePosArea.put("object_type", "FACILITY");
         attendancePosArea.put("cabin_id", null);
         attendancePosArea.put("ship_model_id", modelId);
@@ -139,29 +141,33 @@ class ItineraryProgramPolicyTest {
         servicePosArea.put("service_pos_assigned", true);
         when(jdbc.queryForList(contains("service_pos_assigned"), eq(areaId), eq(cruiseId)))
                 .thenReturn(java.util.List.of(servicePosArea));
-        assertCode("ACTIVITY_AREA_REQUIRED", () -> areaPolicy.prepareActivityArea(areaId, cruiseId));
+        assertCode("ACTIVITY_AREA_RESOURCE_CONFLICT", () -> areaPolicy.prepareActivityArea(areaId, cruiseId));
 
         Map<String, Object> serviceStaffArea = new HashMap<>(attendancePosArea);
         serviceStaffArea.put("service_staff_assigned", true);
         when(jdbc.queryForList(contains("service_pos_assigned"), eq(areaId), eq(cruiseId)))
                 .thenReturn(java.util.List.of(serviceStaffArea));
-        assertCode("ACTIVITY_AREA_REQUIRED", () -> areaPolicy.prepareActivityArea(areaId, cruiseId));
+        assertCode("ACTIVITY_AREA_RESOURCE_CONFLICT", () -> areaPolicy.prepareActivityArea(areaId, cruiseId));
 
         Map<String, Object> otherWithPos = new HashMap<>(attendancePosArea);
         otherWithPos.put("area_usage", "OTHER");
         when(jdbc.queryForList(contains("service_pos_assigned"), eq(areaId), eq(cruiseId)))
                 .thenReturn(java.util.List.of(otherWithPos));
-        assertCode("ACTIVITY_AREA_REQUIRED", () -> areaPolicy.prepareActivityArea(areaId, cruiseId));
+        assertCode("ACTIVITY_AREA_INCOMPATIBLE", () -> areaPolicy.prepareActivityArea(areaId, cruiseId));
 
         Map<String, Object> cleanOther = new HashMap<>(otherWithPos);
         cleanOther.put("pos_assigned", false);
         cleanOther.put("staff_assigned", false);
         when(jdbc.queryForList(contains("service_pos_assigned"), eq(areaId), eq(cruiseId)))
                 .thenReturn(java.util.List.of(cleanOther));
-        assertEquals(deckId, areaPolicy.prepareActivityArea(areaId, cruiseId));
-        verify(jdbc).update(contains("SET area_usage='ACTIVITY_SPACE'"), eq(areaId));
-        verify(jdbc).update(contains("INSERT INTO audit_log"), any(), any(), eq("SHIP_AREA_USAGE_PROMOTED"),
-                eq("ShipModelObject"), eq(areaId), eq("SUCCESS"), contains("before=OTHER|after=ACTIVITY_SPACE"), any());
+        assertCode("ACTIVITY_AREA_INCOMPATIBLE", () -> areaPolicy.prepareActivityArea(areaId, cruiseId));
+        verify(jdbc, never()).update(anyString(), any(Object[].class));
+        var draft = new HashMap<>(attendancePosArea); draft.put("model_status", "DRAFT");
+        when(jdbc.queryForList(contains("service_pos_assigned"), eq(areaId), eq(cruiseId))).thenReturn(List.of(draft));
+        assertCode("ACTIVITY_AREA_MODEL_NOT_READY", () -> areaPolicy.prepareActivityArea(areaId, cruiseId));
+        when(jdbc.queryForList(contains("service_pos_assigned"), eq(areaId), eq(cruiseId))).thenReturn(List.of());
+        assertCode("ACTIVITY_AREA_MODEL_MISMATCH", () -> areaPolicy.prepareActivityArea(areaId, cruiseId));
+
     }
 
     private void assertCode(String code, Executable action) {

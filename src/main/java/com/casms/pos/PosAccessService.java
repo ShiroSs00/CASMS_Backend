@@ -450,6 +450,9 @@ public class PosAccessService {
         if (published && !"READY".equals(row.modelStatus()))
             throw invalid(
                     "POS_AREA_NOT_PUBLISHED", "POS requires a physical area in a READY model");
+        if (published && !Set.of("SERVICE", "ACTIVITY_SPACE").contains(row.areaUsage()))
+            throw invalid("POS_AREA_CLASSIFICATION_REQUIRED",
+                    "Khu vực chưa được phân loại để sử dụng POS. Cần hoàn tất phân loại trên mô hình nháp và kiểm tra sẵn sàng.");
     }
 
     private static BusinessException invalid(String code, String message) {

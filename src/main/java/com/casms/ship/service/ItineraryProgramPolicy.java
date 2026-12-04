@@ -43,12 +43,12 @@ public class ItineraryProgramPolicy {
     }
 
     public UUID requireActivityArea(UUID area, UUID cruiseId, boolean lock) {
-        return activityAreaDeck(area, cruiseId, lock, false);
+        return activityAreaDeck(area, cruiseId, lock);
     }
 
     @Transactional
     public UUID prepareActivityArea(UUID area, UUID cruiseId) {
-        return activityAreaDeck(area, cruiseId, true, true);
+        return activityAreaDeck(area, cruiseId, true);
     }
 
     private static final String SERVICE_POS_EXISTS_SQL = """
@@ -68,36 +68,33 @@ public class ItineraryProgramPolicy {
 
     public List<Map<String, Object>> eligibleActivityAreas(UUID cruiseId) {
         return jdbc.queryForList("""
-                SELECT o.ship_model_object_id AS id, o.display_name AS name, o.deck_id AS "deckId", o.area_usage AS usage
+                SELECT o.ship_model_object_id AS id, o.display_name AS name, o.deck_id AS "deckId", o.area_usage AS usage, o.ship_model_id AS "modelId", model.status AS "modelStatus"
                 FROM "StaffingShipModel" m
                 JOIN "ShipModelObject" o USING(ship_model_id)
+                JOIN "ShipModel" model ON model.ship_model_id=o.ship_model_id AND model.ship_id=m.ship_id
+                JOIN "Cruise" c ON c.cruise_id=m.cruise_id AND c.ship_id=m.ship_id
                 JOIN "Deck" d ON d.deck_id=o.deck_id AND d.ship_id=m.ship_id
                 WHERE m.cruise_id=?
                   AND o.object_type='FACILITY' AND o.cabin_id IS NULL
                   AND NOT EXISTS(
                     SELECT 1 FROM "AreaServiceAssignment" a
                     WHERE a.area_object_id=o.ship_model_object_id AND a.enabled)
-                  AND (
-                    (o.area_usage='ACTIVITY_SPACE'
-                     AND NOT (""" + SERVICE_POS_EXISTS_SQL + """
-                     )
-                     AND NOT (""" + SERVICE_STAFF_EXISTS_SQL + """
-                     )
-                    )
-                    OR
-                    (o.area_usage='OTHER'
-                     AND NOT EXISTS(SELECT 1 FROM "PosTerminalArea" p
-                                    WHERE p.area_object_id=o.ship_model_object_id AND p.enabled)
-                     AND NOT EXISTS(SELECT 1 FROM "AreaStaffAssignment" st
-                                    WHERE st.area_object_id=o.ship_model_object_id AND st.enabled))
+                  AND model.status='READY' AND o.area_usage='ACTIVITY_SPACE'
+                  AND NOT (""" + SERVICE_POS_EXISTS_SQL + """
+                  )
+                  AND NOT (""" + SERVICE_STAFF_EXISTS_SQL + """
                   )
                 ORDER BY d.deck_number,o.display_name,o.ship_model_object_id
                 """, cruiseId);
     }
 
-    private UUID activityAreaDeck(UUID area, UUID cruiseId, boolean lock, boolean allowUnclassified) {
+    private UUID activityAreaDeck(UUID area, UUID cruiseId, boolean lock) {
+        if (lock) jdbc.queryForList("""
+                SELECT s.ship_id FROM "Ship" s JOIN "Cruise" c ON c.ship_id=s.ship_id
+                WHERE c.cruise_id=? FOR UPDATE OF s
+                """, cruiseId);
         var rows = jdbc.queryForList("""
-                SELECT o.area_usage, o.object_type, o.cabin_id, o.ship_model_id, d.deck_id, d.ship_id,
+                SELECT o.area_usage, o.object_type, o.cabin_id, o.ship_model_id, d.deck_id, d.ship_id, model.status AS model_status,
                        EXISTS(SELECT 1 FROM "AreaServiceAssignment" s
                               WHERE s.area_object_id=o.ship_model_object_id AND s.enabled) AS service_assigned,
                        """ + SERVICE_POS_EXISTS_SQL + """
@@ -109,39 +106,27 @@ public class ItineraryProgramPolicy {
                        EXISTS(SELECT 1 FROM "AreaStaffAssignment" st
                               WHERE st.area_object_id=o.ship_model_object_id AND st.enabled) AS staff_assigned
                 FROM "ShipModelObject" o JOIN "StaffingShipModel" m USING(ship_model_id)
+                JOIN "ShipModel" model ON model.ship_model_id=o.ship_model_id AND model.ship_id=m.ship_id
+                JOIN "Cruise" c ON c.cruise_id=m.cruise_id AND c.ship_id=m.ship_id
                 JOIN "Deck" d ON d.deck_id=o.deck_id AND d.ship_id=m.ship_id
                 WHERE o.ship_model_object_id=? AND m.cruise_id=?
-                """ + (lock ? " FOR UPDATE OF o" : ""), area, cruiseId);
-        boolean unclassified = rows.size() == 1 && "OTHER".equals(rows.getFirst().get("area_usage"));
-        boolean blockedForUsage = rows.size() != 1
-                || !"FACILITY".equals(rows.getFirst().get("object_type"))
-                || rows.getFirst().get("cabin_id") != null
-                || Boolean.TRUE.equals(rows.getFirst().get("service_assigned"))
-                || (unclassified
-                        ? (!allowUnclassified
-                                || Boolean.TRUE.equals(rows.getFirst().get("pos_assigned"))
-                                || Boolean.TRUE.equals(rows.getFirst().get("staff_assigned")))
-                        : (!"ACTIVITY_SPACE".equals(rows.getFirst().get("area_usage"))
-                                || Boolean.TRUE.equals(rows.getFirst().get("service_pos_assigned"))
-                                || Boolean.TRUE.equals(rows.getFirst().get("service_staff_assigned"))));
-        if (blockedForUsage)
-            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "ACTIVITY_AREA_REQUIRED",
-                    "Chọn khu vực hoạt động hợp lệ trên tàu đã phân công.");
-        if (unclassified) {
-            jdbc.update("UPDATE \"ShipModelObject\" SET area_usage='ACTIVITY_SPACE' WHERE ship_model_object_id=?", area);
-            var auth = org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
-            UUID actorId = auth != null && auth.getPrincipal() instanceof com.casms.security.principal.CasmsPrincipal p
-                    ? p.getUserId() : null;
-            String detail = "cruiseId=" + cruiseId
-                    + "|shipId=" + rows.getFirst().get("ship_id")
-                    + "|shipModelId=" + rows.getFirst().get("ship_model_id")
-                    + "|before=OTHER|after=ACTIVITY_SPACE";
-            jdbc.update("""
-                    INSERT INTO audit_log (audit_id, actor_user_id, action, entity_type, entity_id, result, detail, occurred_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                    """, UUID.randomUUID(), actorId, "SHIP_AREA_USAGE_PROMOTED", "ShipModelObject", area,
-                    "SUCCESS", detail, java.sql.Timestamp.from(Instant.now()));
-        }
+                """ + (lock ? " FOR UPDATE OF model,o" : ""), area, cruiseId);
+        if (rows.size() != 1)
+            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "ACTIVITY_AREA_MODEL_MISMATCH",
+                    "Khu vực không thuộc mô hình đang được chọn cho tàu của chuyến. Tải lại danh sách và chọn khu vực trên đúng mô hình.");
+        var row = rows.getFirst();
+        if (!"READY".equals(row.get("model_status")))
+            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "ACTIVITY_AREA_MODEL_NOT_READY",
+                    "Mô hình khu vực chưa sẵn sàng. Quản trị viên cần hoàn tất kiểm tra và phát hành mô hình trước khi gán hoạt động.");
+        if (!"FACILITY".equals(row.get("object_type")) || row.get("cabin_id") != null
+                || !"ACTIVITY_SPACE".equals(row.get("area_usage")))
+            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "ACTIVITY_AREA_INCOMPATIBLE",
+                    "Khu vực chưa được phân loại để tổ chức hoạt động. Chọn khu vực hoạt động đã được cấu hình; không tự đổi phân loại khi gán lịch.");
+        if (Boolean.TRUE.equals(row.get("service_assigned"))
+                || Boolean.TRUE.equals(row.get("service_pos_assigned"))
+                || Boolean.TRUE.equals(row.get("service_staff_assigned")))
+            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "ACTIVITY_AREA_RESOURCE_CONFLICT",
+                    "Khu vực đang được dùng cho dịch vụ hoặc POS dịch vụ. Chọn khu vực hoạt động khác hoặc yêu cầu Quản lý tàu xử lý bố trí xung đột.");
         return (UUID) rows.getFirst().get("deck_id");
     }
 

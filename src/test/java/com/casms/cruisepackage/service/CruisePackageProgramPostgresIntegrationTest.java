@@ -36,6 +36,9 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.util.*;
 import java.util.function.Supplier;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 import static org.hamcrest.Matchers.*;
 import static org.junit.jupiter.api.Assertions.*;
@@ -409,6 +412,131 @@ class CruisePackageProgramPostgresIntegrationTest {
 
     private long cruiseRevision(UUID cruiseId) {
         return jdbc.queryForObject("SELECT revision FROM \"Cruise\" WHERE cruise_id=?", Long.class, cruiseId);
+    }
+
+    private OfferInput asm01Input(VersionView version) {
+        var category = version.logicalCategoryReferences().stream()
+                .filter(c -> c.cabinType() == CabinType.INTERIOR).findFirst().orElseThrow();
+        return new OfferInput(version.version().getId(), category.name(), category.id(),
+                CabinType.INTERIOR, salesStart, salesEnd);
+    }
+
+    @Test
+    void asm01ActiveTemplateLifecycleAndReapplicationPreserveHistory() throws Exception {
+        Fixture f = createFixture();
+        var v1 = createAndPublishTemplate(f, "ASM01", "Lifecycle", List.of(CabinType.INTERIOR), List.of());
+        var first = createOffer(f, v1, CabinType.INTERIOR);
+        mvc.perform(post(f.route()).header("Authorization", bearer(f.assignedAsm()))
+                        .contentType(MediaType.APPLICATION_JSON).content(objectMapper.writeValueAsString(asm01Input(v1))))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("FARE_TEMPLATE_ALREADY_APPLIED"));
+        long templateRevision = jdbc.queryForObject("SELECT revision FROM \"FarePackageTemplate\" WHERE template_id=?",
+                Long.class, v1.version().getTemplateId());
+        var v2 = asActor(f.assignedAsm(), () -> {
+            var draft = packageService.createVersion(v1.version().getTemplateId(), new CreateVersion(templateRevision,
+                    "Lifecycle v2", "Upgrade", f.shipId(), List.of(CabinType.INTERIOR), List.of()));
+            return packageService.publish(draft.version().getId(), new Revision(draft.version().getRevision()));
+        });
+        mvc.perform(post(f.route()).header("Authorization", bearer(f.assignedAsm()))
+                        .contentType(MediaType.APPLICATION_JSON).content(objectMapper.writeValueAsString(asm01Input(v2))))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("FARE_TEMPLATE_ALREADY_APPLIED"));
+        var upgraded = asActor(f.assignedAsm(), () -> packageService.upgradeOffer(f.cruiseId(), first.offer().getId(),
+                new UpgradeOffer(first.offer().getRevision(), asm01Input(v2))));
+        assertEquals(first.offer().getId(), upgraded.offer().getId());
+        assertEquals(v2.version().getId(), upgraded.offer().getTemplateVersionId());
+        var otherTemplate = createAndPublishTemplate(f, "ASM01OTHER", "Same cabin", List.of(CabinType.INTERIOR), List.of());
+        var otherOffer = createOffer(f, otherTemplate, CabinType.INTERIOR);
+        assertNotEquals(upgraded.offer().getId(), otherOffer.offer().getId());
+
+        Fixture otherCruise = createFixture();
+        inNewTxVoid(() -> jdbc.update("UPDATE \"Cruise\" SET ship_id=? WHERE cruise_id=?", f.shipId(), otherCruise.cruiseId()));
+        assertNotNull(createOffer(otherCruise, v2, CabinType.INTERIOR).offer().getId());
+
+        var priced = asActor(f.assignedAsm(), () -> packageService.createPrice(f.cruiseId(), upgraded.offer().getId(),
+                new CreatePrice(upgraded.offer().getRevision(), new BigDecimal("500000"))));
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete(f.route()+"/{id}",priced.offer().getId())
+                        .param("expectedRevision",String.valueOf(priced.offer().getRevision()-1))
+                        .header("Authorization",bearer(f.assignedAsm())))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("STALE_REVISION"));
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete(f.route()+"/{id}",priced.offer().getId())
+                        .param("expectedRevision",String.valueOf(priced.offer().getRevision()))
+                        .header("Authorization",bearer(f.shipManager())))
+                .andExpect(status().isForbidden());
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete(f.route()+"/{id}",priced.offer().getId())
+                        .param("expectedRevision",String.valueOf(priced.offer().getRevision()))
+                        .header("Authorization",bearer(f.assignedAsm())))
+                .andExpect(status().isOk());
+        assertEquals("RETIRED",jdbc.queryForObject("SELECT status FROM \"DepartureFarePackage\" WHERE offer_id=?",String.class,priced.offer().getId()));
+        assertEquals(1,jdbc.queryForObject("SELECT count(*) FROM \"DepartureFarePackagePrice\" WHERE offer_id=?",Integer.class,priced.offer().getId()));
+        var reapplied = createOffer(f,v2,CabinType.INTERIOR);
+        assertNotEquals(priced.offer().getId(),reapplied.offer().getId());
+        assertTrue(asActor(f.assignedAsm(),()->packageService.offers(f.cruiseId())).stream()
+                .noneMatch(o->o.offer().getId().equals(priced.offer().getId())));
+    }
+
+    @Test
+    void asm01ConcurrentCreateHasOneWinnerAndOneBusinessConflict() throws Exception {
+        Fixture f=createFixture();
+        var version=createAndPublishTemplate(f,"ASM01RACE","Concurrent",List.of(CabinType.INTERIOR),List.of());
+        var input=asm01Input(version);
+        var gate=new CountDownLatch(1);
+        try(var pool=Executors.newFixedThreadPool(2)) {
+            java.util.concurrent.Callable<String> attempt=()->{
+                assertTrue(gate.await(10,TimeUnit.SECONDS));
+                try {
+                    asActor(f.assignedAsm(),()->packageService.createOffer(f.cruiseId(),input));
+                    return "CREATED";
+                } catch(BusinessException error) {
+                    assertEquals("FARE_TEMPLATE_ALREADY_APPLIED",error.getCode());
+                    return error.getCode();
+                }
+            };
+            var a=pool.submit(attempt);var b=pool.submit(attempt);gate.countDown();
+            var results=List.of(a.get(30,TimeUnit.SECONDS),b.get(30,TimeUnit.SECONDS));
+            assertEquals(1,Collections.frequency(results,"CREATED"));
+            assertEquals(1,Collections.frequency(results,"FARE_TEMPLATE_ALREADY_APPLIED"));
+        }
+        assertEquals(1,jdbc.queryForObject("""
+                SELECT count(*) FROM "DepartureFarePackage" o JOIN "FarePackageTemplateVersion" v USING(template_version_id)
+                WHERE o.cruise_id=? AND v.template_id=? AND o.status<>'RETIRED'
+                """,Integer.class,f.cruiseId(),version.version().getTemplateId()));
+    }
+
+    @Test
+    void asm01RemovalRejectsBookingDependencyAndKeepsSnapshot() throws Exception {
+        Fixture f=createFixture();
+        var version=createAndPublishTemplate(f,"ASM01BOOK","Booked package",List.of(CabinType.INTERIOR),List.of());
+        var initial=createOffer(f,version,CabinType.INTERIOR);
+        var priced=asActor(f.assignedAsm(),()->packageService.createPrice(f.cruiseId(),initial.offer().getId(),
+                new CreatePrice(initial.offer().getRevision(),new BigDecimal("500000"))));
+        UUID booking=UUID.randomUUID(),passenger=UUID.randomUUID(),bp=UUID.randomUUID();
+        var price=priced.prices().getFirst();
+        inNewTxVoid(()->{
+            jdbc.update("INSERT INTO \"Passenger\" (passenger_id,full_name,created_at) VALUES (?,'ASM01 synthetic guest',now())",passenger);
+            jdbc.update("""
+                    INSERT INTO "Booking" (booking_id,cruise_id,booking_reference,booked_by_user_id,
+                        booking_status,agreed_fare_amount,currency,required_deposit_amount,created_at)
+                    VALUES (?, ?, ?, ?, 'Draft', 500000, 'VND', 0, now())
+                    """,booking,f.cruiseId(),"ASM01-"+booking,f.crm().getUserId());
+            jdbc.update("""
+                    INSERT INTO "BookingPassenger" (booking_passenger_id,booking_id,passenger_id,participation_status,
+                        cabin_selection_mode,cabin_group_key,fare_offer_id,fare_price_revision_id,
+                        fare_template_version_id,fare_cabin_category,fare_selection_payload)
+                    VALUES (?,?,?,'Active','CATEGORY_HOLD','asm01',?,?,?,'INTERIOR','{}'::jsonb)
+                    """,bp,booking,passenger,priced.offer().getId(),price.getId(),version.version().getId());
+            jdbc.update("""
+                    INSERT INTO "BookingFareSnapshot" (booking_passenger_id,booking_id,offer_id,template_version_id,
+                        price_revision_id,ship_id,logical_category,cabin_type,amount,currency_code,price_unit,template_name,purchased_at)
+                    VALUES (?,?,?,?,?,?,'Interior','INTERIOR',500000,'VND','PERSON','Booked package',now())
+                    """,bp,booking,priced.offer().getId(),version.version().getId(),price.getId(),f.shipId());
+        });
+        var before=jdbc.queryForMap("SELECT * FROM \"BookingFareSnapshot\" WHERE booking_passenger_id=?",bp);
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete(f.route()+"/{id}",priced.offer().getId())
+                        .param("expectedRevision",String.valueOf(priced.offer().getRevision()))
+                        .header("Authorization",bearer(f.assignedAsm())))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("FARE_OFFER_IN_USE"));
+        assertEquals(before,jdbc.queryForMap("SELECT * FROM \"BookingFareSnapshot\" WHERE booking_passenger_id=?",bp));
+        assertEquals("DRAFT",jdbc.queryForObject("SELECT status FROM \"DepartureFarePackage\" WHERE offer_id=?",String.class,priced.offer().getId()));
+        assertEquals(1,jdbc.queryForObject("SELECT count(*) FROM \"BookingPassenger\" WHERE booking_passenger_id=?",Integer.class,bp));
     }
 
     // -------------------------------------------------------------------------
