@@ -326,12 +326,13 @@ public class CancellationWorkflowService {
         List<Payment> eligiblePayments =
                 paymentRepository.findForBookingReadOnly(bookingId).stream()
                         .filter(p -> p != null
-                                && p.getStatus() == PaymentStatus.Confirmed
+                                && (p.getStatus() == PaymentStatus.Confirmed
+                                        || p.getStatus() == PaymentStatus.Captured
+                                        || p.getStatus() == PaymentStatus.PartiallyRefunded)
                                 && p.getOnboardAccount() == null
                                 && p.getOperationType() == PaymentOperationType.Collect
                                 && p.getConfirmedAt() != null
-                                && p.getConfirmedAmount() != null
-                                && p.getConfirmedAmount().signum() > 0
+                                && BookingPaymentBalanceHelper.settledAmount(p).signum() > 0
                                 && BookingPaymentBalanceHelper.belongsToBooking(p, bookingId)
                                 && BookingPaymentBalanceHelper.hasSettlementEvidence(p)
                                 && BookingPaymentBalanceHelper.matchesCurrency(p.getCurrency(), bookingCurrency))

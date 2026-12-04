@@ -86,9 +86,7 @@ public class GuestPaymentExperienceService {
         if (booking.getBookingStatus() == BookingStatus.Cancelled) {
             throw new BusinessException(HttpStatus.BAD_REQUEST, "BOOKING_CANCELLED", "Không thể thanh toán cho đơn hàng đã bị hủy");
         }
-        if (booking.getBookingStatus() == BookingStatus.Draft
-                && booking.getHoldExpiresAt() != null
-                && Instant.now().isAfter(booking.getHoldExpiresAt())) {
+        if (BookingPaymentBalanceHelper.isHoldExpired(booking, Instant.now())) {
             throw new BusinessException(HttpStatus.BAD_REQUEST, "BOOKING_HOLD_EXPIRED", "Thời gian giữ chỗ của đơn hàng đã hết hạn. Vui lòng tạo đơn mới.");
         }
 

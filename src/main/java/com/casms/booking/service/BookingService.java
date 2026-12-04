@@ -1252,6 +1252,13 @@ public class BookingService {
         String trimmedDocRef = (rawDocRef != null && !rawDocRef.isBlank()) ? rawDocRef.trim() : null;
         final UUID requestedSignerId = request.getAcceptedByBookingPassengerId();
 
+        if (contract.getStatus() == BookingContractStatus.Cancelled) {
+            throw new BusinessException(
+                    HttpStatus.CONFLICT,
+                    "CONTRACT_CANCELLED",
+                    "Hợp đồng đã bị hủy; không thể chấp nhận lại hợp đồng này.");
+        }
+
         if (contract.getStatus() == BookingContractStatus.Accepted) {
             boolean docConflict =
                     trimmedDocRef != null
@@ -1717,6 +1724,31 @@ public class BookingService {
                             c.setStatus(BookingContractStatus.Cancelled);
                             bookingContractRepository.save(c);
                         });
+
+        // BP-018: Hủy các đợt trả góp chưa hủy và các lệnh VietQR/SePay Pending (giữ nguyên mọi giao dịch đã thu)
+        List<Installment> installments =
+                installmentRepository.findByBookingBookingIdOrderBySequenceNoAsc(bookingId);
+        if (installments != null) {
+            for (Installment inst : installments) {
+                if (inst.getStatus() != InstallmentStatus.Cancelled) {
+                    inst.setStatus(InstallmentStatus.Cancelled);
+                    installmentRepository.save(inst);
+                }
+            }
+        }
+        List<Payment> bookingPayments = paymentRepository.findForBooking(bookingId);
+        if (bookingPayments != null) {
+            for (Payment p : bookingPayments) {
+                if (p != null
+                        && p.getStatus() == PaymentStatus.Pending
+                        && p.getPaymentMethod() == com.casms.payment.enums.PaymentMethod.Sepay
+                        && p.getOnboardAccount() == null) {
+                    p.setStatus(PaymentStatus.Cancelled);
+                    p.setFailureReason("BOOKING_CANCELLED");
+                    paymentRepository.save(p);
+                }
+            }
+        }
 
         log.info(
                 "Cancelled booking reference: {} with reason: {}",

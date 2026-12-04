@@ -1,8 +1,6 @@
 package com.casms.payment.gateway;
 
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Value;
-import org.springframework.stereotype.Component;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
@@ -16,13 +14,11 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
 @Slf4j
-@Component
 public class MockInternationalPaymentGateway implements PaymentGateway {
 
     public static final String PROVIDER_NAME = "MOCK_INTL_GATEWAY";
 
-    @Value("${casms.payment.gateway.webhook-secret:casms-webhook-secret-key-2026}")
-    private String webhookSecret = "casms-webhook-secret-key-2026";
+    private String webhookSecret = "";
 
     private final Map<String, GatewayResult> idempotencyStore = new ConcurrentHashMap<>();
     private final Map<String, GatewayResult> transactionStore = new ConcurrentHashMap<>();
@@ -32,6 +28,11 @@ public class MockInternationalPaymentGateway implements PaymentGateway {
     @Override
     public String getProviderName() {
         return PROVIDER_NAME;
+    }
+
+    @Override
+    public boolean isSimulated() {
+        return true;
     }
 
     @Override
@@ -210,7 +211,11 @@ public class MockInternationalPaymentGateway implements PaymentGateway {
 
     @Override
     public boolean verifyWebhookSignature(String payloadJson, String signatureHeader) {
-        if (payloadJson == null || signatureHeader == null || signatureHeader.isBlank()) {
+        if (payloadJson == null
+                || signatureHeader == null
+                || signatureHeader.isBlank()
+                || webhookSecret == null
+                || webhookSecret.isBlank()) {
             return false;
         }
         String expected = computeHmacSha256(payloadJson, webhookSecret);

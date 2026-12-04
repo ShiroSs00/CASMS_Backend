@@ -270,8 +270,8 @@ public class HoldExpiryRefundRecoveryService {
         }
         Payment payment = paymentOpt.get();
 
-        // Base scope & payment type checks
-        if (payment.getStatus() != PaymentStatus.Confirmed
+        // Base scope & payment type checks (BP-010: include Confirmed, Captured, PartiallyRefunded)
+        if (!RefundBalance.isRefundableStatus(payment.getStatus())
                 || payment.getOnboardAccount() != null
                 || payment.getOperationType() != PaymentOperationType.Collect
                 || !BookingPaymentBalanceHelper.belongsToBooking(payment, bookingId)) {
@@ -281,7 +281,7 @@ public class HoldExpiryRefundRecoveryService {
                     idemKey,
                     PaymentRecoveryOutcome.INELIGIBLE_PAYMENT,
                     null,
-                    "Payment is not an eligible Confirmed booking Collect payment");
+                    "Payment is not an eligible settled booking Collect payment");
         }
 
         if (!BookingPaymentBalanceHelper.matchesCurrency(payment.getCurrency(), booking.getCurrency())) {

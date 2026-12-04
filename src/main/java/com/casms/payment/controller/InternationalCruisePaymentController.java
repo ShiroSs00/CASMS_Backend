@@ -220,11 +220,10 @@ public class InternationalCruisePaymentController {
     public ApiResponse<Map<String, Object>> handlePaymentWebhook(
             @PathVariable("provider") String provider,
             @RequestHeader(value = "X-Webhook-Signature", required = false) String signature,
-            @RequestBody @Valid WebhookNotificationPayload payload) throws JsonProcessingException {
-        String rawPayloadJson = objectMapper.writeValueAsString(payload);
+            @RequestBody String rawPayloadJson) throws JsonProcessingException {
         return ApiResponse.success(
                 "Webhook processed",
-                paymentService.processGatewayWebhook(provider, signature, rawPayloadJson, payload));
+                paymentService.processGatewayWebhook(provider, signature, rawPayloadJson, objectMapper));
     }
 
     // =========================================================================
