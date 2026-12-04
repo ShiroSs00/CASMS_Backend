@@ -16,3 +16,5 @@ sequenceDiagram
     end
     API-->>Ops: HTTP response
 ```
+
+Danh sách trả thêm previousContractId, signedOn và documentRef theo dữ liệu của từng phiên bản. Các trường này có thể null.

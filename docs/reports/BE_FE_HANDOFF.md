@@ -258,3 +258,11 @@ OPS có SUPPLIER_UPDATE tạo hợp đồng bằng POST trên route hợp đồn
 POST trên route offerings để thêm đối tượng vào hợp đồng nháp. Chọn đúng một trong serviceId, activityId, excursionId hoặc workforcePosition. Gửi code, unit, unitCost, currency và costComponent. Có thể gửi maxQuantity, shipId, areaId và terms. Khu vực phải thuộc tàu đã chọn. costComponent nhận ALL_IN hoặc DIRECT_NON_LABOR. Ví dụ {"code":"BP-01","workforcePosition":"HOUSEKEEPER","unit":"DAY","unitCost":900000,"currency":"VND","costComponent":"ALL_IN"}. Trả 201 với offeringId và các thông tin đã lưu.
 
 Lỗi 403 khi thiếu quyền, 404 khi sai nhà cung cấp hoặc hợp đồng, 409 khi mã trùng hoặc hợp đồng không còn nháp, 422 khi ngày hoặc phạm vi cung ứng không hợp lệ. Việc lưu nháp không xác nhận đối tác, không kích hoạt hợp đồng và chưa mở quyền chọn hợp đồng cho chuyến.
+
+### V3 phần 3 · Kích hoạt và gia hạn hợp đồng
+
+OPS có SUPPLIER_UPDATE gọi POST /api/suppliers/{id}/contracts/{contractId}/activate với {"signedOn":"2026-12-04","documentRef":"HD-2026-001"}. Trả 200 với hợp đồng ACTIVE và thông tin chứng từ. Dùng chứng từ đã ký thực tế. Chỉ kích hoạt bản nháp có offering phù hợp và nhà cung cấp ACTIVE, VERIFIED. Dùng validFrom và validTo để hiển thị hiệu lực thực tế của hợp đồng đã kích hoạt.
+
+OPS gọi POST /api/suppliers/{id}/contracts/{contractId}/renew với engagementType, validFrom, validTo và terms. Ngày bắt đầu phải sau ngày cuối phiên bản trước. Trả 201, bản mới là DRAFT, version tăng một và previousContractId trỏ về hợp đồng cũ. Sau khi tạo phiên bản mới, nhập offering theo điều khoản gia hạn.
+
+Hiển thị 409 SUPPLIER_CONTRACT_PERIOD_OVERLAP khi khoảng hiệu lực trùng, 409 SUPPLIER_CONTRACT_RENEWAL_INVALID khi chọn sai phiên bản, 422 SUPPLIER_CONTRACT_NOT_READY khi thiếu điều kiện và 422 SUPPLIER_CONTRACT_DATES_INVALID khi ngày không hợp lệ. Tải lại danh sách hợp đồng sau mỗi thao tác. API chọn nguồn cung vào chuyến chưa thuộc phần này.

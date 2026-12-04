@@ -39,7 +39,7 @@ public class SupplierService {
                                  List<String> capabilities) {}
 
     private static final String EXTERNAL_SUPPLIER = """
-             AND COALESCE(s.supplier_type, '') NOT IN ('UNRESOLVED_SOURCE', 'INTERNAL_SHIP', 'INTERNAL_FLEET')
+             AND COALESCE(s.supplier_type, '') NOT IN ('UNRESOLVED_SOURCE', 'INTERNAL_SHIP', 'INTERNAL_FLEET', 'CASMS_SIMULATION_ONLY')
              AND NOT EXISTS (SELECT 1 FROM "SupplierInternalShip" i WHERE i.supplier_id=s.supplier_id)
             """;
 
@@ -91,7 +91,10 @@ public class SupplierService {
     }
 
     public record Contract(UUID contractId, String code, int version, String status, Engagement engagementType,
-                           java.time.LocalDate validFrom, java.time.LocalDate validTo, String terms) {}
+                           java.time.LocalDate validFrom, java.time.LocalDate validTo, String terms,
+                           UUID previousContractId, java.time.LocalDate signedOn, String documentRef) {}
+    public record ContractDraft(String code, Engagement engagementType, java.time.LocalDate validFrom,
+                                java.time.LocalDate validTo, String terms) {}
     public record Offering(UUID offeringId, String code, UUID serviceId, UUID activityId, UUID excursionId,
                            String workforcePosition, UUID shipId, UUID areaId, String unit,
                            java.math.BigDecimal unitCost, String currency, Integer maxQuantity, String terms,
@@ -100,7 +103,7 @@ public class SupplierService {
     public enum Currency { VND, USD }
 
     private static final String CONTRACT_FIELDS =
-            "contract_id,contract_code,version,status,engagement_type,valid_from,valid_to,terms";
+            "contract_id,contract_code,version,status,engagement_type,valid_from,valid_to,terms,previous_contract_id,signed_on,document_ref";
     private static final String OFFERING_FIELDS = """
             offering_id,offering_code,service_id,activity_id,excursion_id,workforce_position,
             ship_id,area_id,unit,unit_cost,currency,max_quantity,terms,cost_component
@@ -110,7 +113,8 @@ public class SupplierService {
         String engagement = rs.getString(5);
         return new Contract(rs.getObject(1, UUID.class), rs.getString(2), rs.getInt(3), rs.getString(4),
                 engagement == null ? null : Engagement.valueOf(engagement),
-                rs.getObject(6, java.time.LocalDate.class), rs.getObject(7, java.time.LocalDate.class), rs.getString(8));
+                rs.getObject(6, java.time.LocalDate.class), rs.getObject(7, java.time.LocalDate.class), rs.getString(8),
+                rs.getObject(9, UUID.class), rs.getObject(10, java.time.LocalDate.class), rs.getString(11));
     }
 
     private Offering mapOffering(java.sql.ResultSet rs, int row) throws java.sql.SQLException {
@@ -129,7 +133,7 @@ public class SupplierService {
                 """, this::mapContract, supplierId);
     }
 
-    public Contract createContract(UUID supplierId, Contract input, UUID actorId) {
+    public Contract createContract(UUID supplierId, ContractDraft input, UUID actorId) {
         requireExternalSupplier(supplierId, true);
         if (input.validTo().isBefore(input.validFrom())) {
             throw invalidSupply("SUPPLIER_CONTRACT_DATES_INVALID", "Ngày kết thúc phải từ ngày bắt đầu trở đi.");
@@ -140,6 +144,75 @@ public class SupplierService {
                 """ + CONTRACT_FIELDS, this::mapContract, supplierId, input.code().strip(), input.engagementType().name(),
                 input.validFrom(), input.validTo(), input.terms(), actorId).stream().findFirst()
                 .orElseThrow(() -> supplyConflict("SUPPLIER_CONTRACT_CODE_EXISTS", "Mã hợp đồng đã tồn tại."));
+    }
+
+    public Contract activateContract(UUID supplierId, UUID contractId, java.time.LocalDate signedOn, String documentRef) {
+        requireExternalSupplier(supplierId, true);
+        Contract contract = lockedContract(supplierId, contractId);
+        if (!"DRAFT".equals(contract.status())) {
+            throw supplyConflict("SUPPLIER_CONTRACT_IMMUTABLE", "Chỉ kích hoạt hợp đồng nháp.");
+        }
+        var today = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Ho_Chi_Minh"));
+        if (signedOn.isAfter(today) || contract.validTo().isBefore(today)
+                || signedOn.isAfter(contract.validTo())) {
+            throw invalidSupply("SUPPLIER_CONTRACT_DATES_INVALID", "Ngày ký và thời hạn hợp đồng không hợp lệ.");
+        }
+        if (contract.engagementType() == null || !Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS (SELECT FROM "Supplier" WHERE supplier_id=?
+                    AND status='ACTIVE' AND verification_status='VERIFIED')
+                AND EXISTS (SELECT FROM "SupplierContractOffering" WHERE contract_id=?)
+                AND NOT EXISTS (SELECT FROM "SupplierContractOffering" o
+                    WHERE o.contract_id=? AND (o.cost_component IS NULL OR NOT EXISTS (
+                        SELECT FROM "SupplierCapability" c WHERE c.supplier_id=? AND
+                          ((o.service_id IS NOT NULL AND c.capability='ONBOARD_SERVICE')
+                           OR (o.activity_id IS NOT NULL AND c.capability='ONBOARD_ACTIVITY')
+                           OR (o.excursion_id IS NOT NULL AND c.capability='SHORE_TOUR')
+                           OR (o.workforce_position IS NOT NULL AND c.capability IN ('CREW_SUPPLY','HOUSEKEEPING_CREW'))))))
+                """, Boolean.class, supplierId, contractId, contractId, supplierId))) {
+            throw invalidSupply("SUPPLIER_CONTRACT_NOT_READY",
+                    "Cần nhà cung cấp đã xác minh và đang hoạt động, loại cung ứng và offering có loại giá vốn.");
+        }
+        if (Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS (SELECT FROM "SupplierContract" WHERE supplier_id=? AND contract_code=?
+                    AND contract_id<>? AND status='ACTIVE' AND valid_from<=? AND valid_to>=?)
+                """, Boolean.class, supplierId, contract.code(), contractId, contract.validTo(), contract.validFrom()))) {
+            throw supplyConflict("SUPPLIER_CONTRACT_PERIOD_OVERLAP", "Thời hạn trùng phiên bản đã kích hoạt.");
+        }
+        return jdbc.queryForObject("""
+                UPDATE "SupplierContract" SET status='ACTIVE',signed_on=?,document_ref=?
+                WHERE supplier_id=? AND contract_id=? RETURNING
+                """ + CONTRACT_FIELDS, this::mapContract, signedOn, documentRef.strip(), supplierId, contractId);
+    }
+
+    public Contract renewContract(UUID supplierId, UUID contractId, ContractDraft input, UUID actorId) {
+        requireExternalSupplier(supplierId, true);
+        Contract prior = lockedContract(supplierId, contractId);
+        if (!List.of("ACTIVE","EXPIRED").contains(prior.status())) {
+            throw supplyConflict("SUPPLIER_CONTRACT_RENEWAL_INVALID", "Chỉ gia hạn phiên bản đã kích hoạt hoặc hết hạn.");
+        }
+        Integer latest = jdbc.queryForObject("""
+                SELECT max(version) FROM "SupplierContract" WHERE supplier_id=? AND contract_code=?
+                """, Integer.class, supplierId, prior.code());
+        if (!Objects.equals(latest, prior.version())) {
+            throw supplyConflict("SUPPLIER_CONTRACT_RENEWAL_INVALID", "Chỉ gia hạn từ phiên bản mới nhất.");
+        }
+        if (!input.validFrom().isAfter(prior.validTo()) || input.validTo().isBefore(input.validFrom())) {
+            throw invalidSupply("SUPPLIER_CONTRACT_DATES_INVALID", "Thời hạn gia hạn phải bắt đầu sau phiên bản trước.");
+        }
+        return jdbc.queryForObject("""
+                INSERT INTO "SupplierContract" (supplier_id,contract_code,version,previous_contract_id,
+                    engagement_type,valid_from,valid_to,terms,created_by)
+                VALUES (?,?,?,?,?,?,?,?,?) RETURNING
+                """ + CONTRACT_FIELDS, this::mapContract, supplierId, prior.code(), prior.version()+1,
+                prior.contractId(), input.engagementType().name(), input.validFrom(), input.validTo(),
+                input.terms(), actorId);
+    }
+
+    private Contract lockedContract(UUID supplierId, UUID contractId) {
+        return jdbc.query("SELECT " + CONTRACT_FIELDS + " " + """
+                 FROM "SupplierContract" WHERE supplier_id=? AND contract_id=? FOR UPDATE
+                """, this::mapContract, supplierId, contractId).stream().findFirst()
+                .orElseThrow(() -> new com.casms.common.exception.ResourceNotFoundException("SupplierContract", contractId));
     }
 
     public List<Offering> offerings(UUID supplierId, UUID contractId) {

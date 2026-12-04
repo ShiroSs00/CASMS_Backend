@@ -199,8 +199,35 @@ public class SupplierController {
     public ApiResponse<SupplierService.Contract> createContract(@PathVariable UUID id,
             @Valid @RequestBody ContractRequest request, @AuthenticationPrincipal CasmsPrincipal principal) {
         return ApiResponse.success(supplierService.createContract(id,
-                new SupplierService.Contract(null, request.code(), 0, null, request.engagementType(),
+                new SupplierService.ContractDraft(request.code(), request.engagementType(),
                         request.validFrom(), request.validTo(), request.terms()), principal.getUserId()));
+    }
+
+    public record ContractActivationRequest(
+            @jakarta.validation.constraints.NotNull java.time.LocalDate signedOn,
+            @jakarta.validation.constraints.NotBlank @jakarta.validation.constraints.Size(max=2000) String documentRef) {}
+
+    public record ContractRenewalRequest(
+            @jakarta.validation.constraints.NotNull SupplierService.Engagement engagementType,
+            @jakarta.validation.constraints.NotNull java.time.LocalDate validFrom,
+            @jakarta.validation.constraints.NotNull java.time.LocalDate validTo,
+            @jakarta.validation.constraints.NotBlank @jakarta.validation.constraints.Size(max=20000) String terms) {}
+
+    @PostMapping("/{id}/contracts/{contractId}/activate")
+    @PreAuthorize("hasRole('OPERATIONS_MANAGER') and hasAuthority('SUPPLIER_UPDATE')")
+    public ApiResponse<SupplierService.Contract> activateContract(@PathVariable UUID id, @PathVariable UUID contractId,
+            @Valid @RequestBody ContractActivationRequest request) {
+        return ApiResponse.success(supplierService.activateContract(id, contractId, request.signedOn(), request.documentRef()));
+    }
+
+    @PostMapping("/{id}/contracts/{contractId}/renew")
+    @ResponseStatus(HttpStatus.CREATED)
+    @PreAuthorize("hasRole('OPERATIONS_MANAGER') and hasAuthority('SUPPLIER_UPDATE')")
+    public ApiResponse<SupplierService.Contract> renewContract(@PathVariable UUID id, @PathVariable UUID contractId,
+            @Valid @RequestBody ContractRenewalRequest request, @AuthenticationPrincipal CasmsPrincipal principal) {
+        return ApiResponse.success(supplierService.renewContract(id, contractId,
+                new SupplierService.ContractDraft(null, request.engagementType(), request.validFrom(),
+                        request.validTo(), request.terms()), principal.getUserId()));
     }
 
     @GetMapping("/{id}/contracts/{contractId}/offerings")

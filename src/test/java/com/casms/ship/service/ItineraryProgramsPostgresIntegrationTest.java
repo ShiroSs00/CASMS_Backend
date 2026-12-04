@@ -570,6 +570,27 @@ class ItineraryProgramsPostgresIntegrationTest {
         mvc.perform(get(contracts, supplier).header("Authorization", token(ops)))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data[0].code").value("QA-V3"));
 
+        String activation = contracts + "/{contractId}/activate";
+        String evidence = """
+                {"signedOn":"2026-01-01","documentRef":"QA-only evidence"}
+                """;
+        mvc.perform(post(activation, supplier, contractId).header("Authorization", token(asm))
+                        .contentType("application/json").content(evidence))
+                .andExpect(status().isForbidden());
+        var active = staffingHttp(post(activation, supplier, contractId), ops, staffingJson.readTree(evidence));
+        assertEquals("ACTIVE", active.path("status").asText());
+        String renewal = contracts + "/{contractId}/renew";
+        var next = staffingHttp(post(renewal, supplier, contractId), ops, java.util.Map.of(
+                "engagementType", "SHORT_TERM", "validFrom", "2030-01-01",
+                "validTo", "2030-12-31", "terms", "QA renewal"));
+        assertEquals(2, next.path("version").asInt());
+        assertEquals("DRAFT", next.path("status").asText());
+        assertEquals(contractId.toString(), next.path("previousContractId").asText());
+        mvc.perform(post(activation, supplier, next.path("contractId").asText()).header("Authorization", token(ops))
+                        .contentType("application/json").content(evidence))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.code").value("SUPPLIER_CONTRACT_NOT_READY"));
+
     }
 
     @Test void coordinatorSavesForecastAssumptionsAndReadsEconomics() throws Exception {
