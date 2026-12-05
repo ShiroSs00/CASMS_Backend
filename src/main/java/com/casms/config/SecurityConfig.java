@@ -134,7 +134,7 @@ public class SecurityConfig {
                                                 "/servicepackage/packages/**")
                                         .permitAll()
                                         .requestMatchers(
-                                                HttpMethod.POST, "/booking", "/booking/quotes")
+                                                HttpMethod.POST, "/booking", "/booking/quotes", "/booking/cabin-price-preview")
                                         .permitAll()
                                         .anyRequest()
                                         .authenticated();

@@ -15,3 +15,5 @@ sequenceDiagram
         API-->>CRM: Danh sách giá đề xuất
     end
 ```
+
+    Note over Controller,Service: Source branch: if proposal.proposedRoomAmountVnd()==null) throw invalid("CABIN_RATE_BASIS_MISSING","Thiếu số đêm hoặc giá tham chiếu."

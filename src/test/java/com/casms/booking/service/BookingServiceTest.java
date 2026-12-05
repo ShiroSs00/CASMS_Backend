@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 
+import com.casms.booking.dto.request.CabinPricePreviewRequest;
 import com.casms.booking.dto.request.BookingCancelRequest;
 import com.casms.booking.dto.request.BookingCreateRequest;
 import com.casms.booking.dto.request.PassengerBookingItemRequest;
@@ -164,6 +165,62 @@ class BookingServiceTest {
         cruise.setDepartureDatetime(Instant.now().plus(30, ChronoUnit.DAYS));
         cruise.setReturnDatetime(Instant.now().plus(33, ChronoUnit.DAYS));
         cruise.setShip(ship);
+    }
+
+    @Test
+    void availableCabinsShowApprovedRoomPriceWithoutApplyingDeckMultiplier() {
+        var type = cabin.getCabinType();
+        var approvedAmount = new BigDecimal("3300000");
+        cabin.getDeck().setPriceMultiplier(new BigDecimal("1.50"));
+        var itinerary = new Itinerary();
+        itinerary.setStatus(ItineraryStatus.OPEN_FOR_SALE);
+        when(cruiseRepository.findById(cruiseId)).thenReturn(Optional.of(cruise));
+        when(itineraryRepository.findByCruiseCruiseId(cruiseId)).thenReturn(Optional.of(itinerary));
+        when(mainflow.usesUnifiedPackages(cruiseId)).thenReturn(true);
+        when(mainflow.approvedRoomRates(cruiseId)).thenReturn(java.util.Map.of(
+                type, new CruiseMainflowService.ApprovedRoomRate(approvedAmount, 1L)));
+        when(cabinRepository.searchAvailable(ship.getShipId(), null, type, null, null))
+                .thenReturn(List.of(cabin));
+
+        var result = bookingService.getAvailableCabins(cruiseId, null, type, null);
+
+        assertEquals(1, result.size());
+        assertEquals(approvedAmount, result.getFirst().getApprovedRoomPriceVnd());
+        assertNull(result.getFirst().getEstimatedPrice());
+    }
+
+    @Test
+    void cabinPricePreviewChargesEachPrivateRoomOnce() {
+        var second = new Cabin();
+        second.setCabinId(UUID.randomUUID());
+        second.setShip(ship);
+        second.setCabinType(CabinType.BALCONY);
+        second.setCapacity(2);
+        second.setStatus(CabinStatus.AVAILABLE);
+        var amount = new BigDecimal("3300000");
+        var itinerary = new Itinerary();
+        itinerary.setStatus(ItineraryStatus.OPEN_FOR_SALE);
+        when(cruiseRepository.findById(cruiseId)).thenReturn(Optional.of(cruise));
+        when(itineraryRepository.findByCruiseCruiseId(cruiseId)).thenReturn(Optional.of(itinerary));
+        when(mainflow.usesUnifiedPackages(cruiseId)).thenReturn(true);
+        when(mainflow.approvedRoomRates(cruiseId)).thenReturn(java.util.Map.of(
+                CabinType.BALCONY, new CruiseMainflowService.ApprovedRoomRate(amount, 7L)));
+        when(cabinRepository.findAllById(any())).thenReturn(List.of(cabin,second));
+        var first = new CabinPricePreviewRequest.Room(cabinId,2);
+        var other = new CabinPricePreviewRequest.Room(second.getCabinId(),1);
+
+        var result = bookingService.previewCabinPrices(new CabinPricePreviewRequest(cruiseId,List.of(first,other)),null);
+        assertEquals(7L,result.approvedRevision());
+        assertEquals(new BigDecimal("6600000"),result.roomSubtotalVnd());
+        assertEquals(List.of(amount,amount),result.rooms().stream().map(room -> room.roomAmountVnd()).toList());
+
+        var duplicate = new CabinPricePreviewRequest(cruiseId,List.of(first,first));
+        assertEquals("CABIN_ROOM_DUPLICATE",assertThrows(BusinessException.class,
+                () -> bookingService.previewCabinPrices(duplicate,null)).getCode());
+        when(cabinAssignmentRepository.countActiveAssignmentsByCabinAndCruise(cabinId,cruiseId)).thenReturn(1L);
+        var occupied = new CabinPricePreviewRequest(cruiseId,List.of(first));
+        assertEquals("CABIN_ROOM_UNAVAILABLE",assertThrows(BusinessException.class,
+                () -> bookingService.previewCabinPrices(occupied,null)).getCode());
     }
 
     @Test

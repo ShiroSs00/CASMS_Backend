@@ -1,5 +1,6 @@
 package com.casms.ship.service;
 
+import com.casms.ship.enums.CabinType;
 import com.casms.common.exception.BusinessException;
 import com.casms.common.exception.ResourceNotFoundException;
 import com.casms.cruisepackage.service.CruisePackageCabinMappingService;
@@ -445,6 +446,10 @@ public class CruiseMainflowService {
 
     /** Only CRM-owned inputs: staff, preparations and attendance do not gate plan submission. */
     public String planSnapshot(UUID id) {
+        return planSnapshot(id, true);
+    }
+
+    private String planSnapshot(UUID id, boolean includeV3RoomRates) {
         Map<String, Object> out = new TreeMap<>();
         String c =
                 jdbc.queryForObject(
@@ -459,6 +464,7 @@ public class CruiseMainflowService {
             object.put("operating_budget_vnd", object.get("operating_budget_vnd").decimalValue().toPlainString());
         var roomPrices = roomPriceProposals(id);
         if (!roomPrices.isEmpty()) out.put("roomPriceProposals", roomPrices);
+        if (includeV3RoomRates && usesV3Staffing(id)) out.put("roomRatesV3", currentV3RoomRates(id));
         var privateRegulation = jdbc.queryForList("""
                 SELECT private_regulation_revision,private_regulation_content FROM "Cruise"
                 WHERE cruise_id=? AND private_regulation_revision>0
@@ -667,11 +673,11 @@ public class CruiseMainflowService {
     }
 
     private String readinessFingerprint(UUID id) {
-        return readinessFingerprint(id, "[]");
+        return readinessFingerprint(id, "[]", !usesLegacyRoomSnapshot(row(id)));
     }
 
-    private String readinessFingerprint(UUID id, String staffingEvidence) {
-        StringBuilder evidence = new StringBuilder(planSnapshot(id));
+    private String readinessFingerprint(UUID id, String staffingEvidence, boolean includeV3RoomRates) {
+        StringBuilder evidence = new StringBuilder(planSnapshot(id, includeV3RoomRates));
         evidence.append(staffingEvidence);
         for (String table : List.of("CruiseRegulation"))
             evidence.append(
@@ -704,6 +710,79 @@ public class CruiseMainflowService {
         return hash(evidence.toString());
     }
 
+    private boolean usesV3Staffing(UUID cruiseId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS (SELECT FROM "StaffingRequest" WHERE cruise_id=? AND workflow_version='V3'
+                    AND status NOT IN ('CANCELLED','RETURNED'))
+                """, Boolean.class, cruiseId));
+    }
+
+    private List<Map<String, Object>> currentV3RoomRates(UUID cruiseId) {
+        return jdbc.queryForList("""
+                WITH basis AS (
+                    SELECT types.cabin_type::text AS cabin_type, i.end_date-i.start_date AS nights,
+                        r.amount_vnd AS nightly_reference_vnd,
+                        p.revision AS proposal_revision, p.reason, p.proposed_vnd,
+                        p.revision IS NOT NULL AND (p.ship_id IS DISTINCT FROM c.ship_id
+                            OR p.nights IS DISTINCT FROM i.end_date-i.start_date
+                            OR p.nightly_reference_vnd IS DISTINCT FROM r.amount_vnd) AS stale
+                    FROM "Cruise" c
+                    JOIN LATERAL (SELECT DISTINCT b.cabin_type FROM "Cabin" b WHERE b.ship_id=c.ship_id) types ON true
+                    LEFT JOIN "Itinerary" i USING (cruise_id)
+                    LEFT JOIN "CabinNightlyBaseRate" r ON r.cabin_type=types.cabin_type
+                    LEFT JOIN "CruiseRoomPriceProposal" p ON p.cruise_id=c.cruise_id AND p.cabin_type=types.cabin_type
+                    WHERE c.cruise_id=?
+                )
+                SELECT cabin_type,nights,nightly_reference_vnd,proposal_revision,reason,stale,
+                    CASE WHEN nights>0 AND nightly_reference_vnd>0 AND NOT stale
+                        THEN COALESCE(proposed_vnd,nightly_reference_vnd*nights) END AS room_amount_vnd,
+                    CASE WHEN proposal_revision IS NULL THEN 'REFERENCE' ELSE 'PROPOSAL' END AS rate_source
+                FROM basis ORDER BY cabin_type
+                """, cruiseId);
+    }
+
+    public record ApprovedRoomRate(BigDecimal roomAmountVnd, long approvedRevision) {}
+
+    /** The approved departure snapshot owns this read. Never reprice from the live catalogue here. */
+    public Map<CabinType, ApprovedRoomRate> approvedRoomRates(UUID cruiseId) {
+        return jdbc.query("""
+                SELECT rate->>'cabin_type' AS cabin_type, r.submitted_revision,
+                       CASE WHEN jsonb_typeof(rate->'room_amount_vnd') = 'number'
+                            THEN (rate->>'room_amount_vnd')::numeric END AS amount_vnd,
+                       rate->'stale' = 'false'::jsonb AS current_when_submitted
+                FROM "CruisePlanReview" r JOIN "Cruise" c USING (cruise_id)
+                CROSS JOIN LATERAL jsonb_array_elements(
+                    CASE WHEN jsonb_typeof(r.snapshot->'roomRatesV3') = 'array'
+                         THEN r.snapshot->'roomRatesV3' ELSE '[]'::jsonb END) AS rates(rate)
+                WHERE r.cruise_id = ? AND r.status = 'APPROVED'
+                  AND r.reviewed_at IS NOT NULL AND r.reviewed_by IS NOT NULL
+                  AND r.submitted_revision > 0 AND r.revision > r.submitted_revision
+                  AND c.sale_currency = 'VND'
+                  AND r.snapshot->'cruise'->>'sale_currency' = 'VND'
+                  AND r.snapshot->'cruise'->>'ship_id' = c.ship_id::text
+                """, rs -> {
+                    Map<CabinType, ApprovedRoomRate> rates = new java.util.EnumMap<>(CabinType.class);
+                    while (rs.next()) {
+                        BigDecimal amount = rs.getBigDecimal("amount_vnd");
+                        String code = rs.getString("cabin_type");
+                        if (amount == null || amount.signum() <= 0 || amount.stripTrailingZeros().scale() > 0
+                                || !rs.getBoolean("current_when_submitted") || code == null) {
+                            return Map.<CabinType, ApprovedRoomRate>of();
+                        }
+                        CabinType type;
+                        try {
+                            type = CabinType.valueOf(code);
+                        } catch (IllegalArgumentException invalidType) {
+                            return Map.<CabinType, ApprovedRoomRate>of();
+                        }
+                        if (rates.putIfAbsent(type, new ApprovedRoomRate(amount, rs.getLong("submitted_revision"))) != null) {
+                            return Map.<CabinType, ApprovedRoomRate>of();
+                        }
+                    }
+                    return Map.copyOf(rates);
+                }, cruiseId);
+    }
+
     private List<Map<String, Object>> roomPriceProposals(UUID id) {
         return jdbc.queryForList("""
                 SELECT p.cabin_type::text, p.ship_id, p.nights, p.nightly_reference_vnd,
@@ -732,6 +811,13 @@ public class CruiseMainflowService {
         List<String> b = new ArrayList<>();
         if (roomPriceProposals(id).stream().anyMatch(row -> Boolean.TRUE.equals(row.get("stale"))))
             b.add("CABIN_RATE_PROPOSAL_STALE");
+        if (usesV3Staffing(id) && !usesLegacyRoomSnapshot(row(id))) {
+            var rates = currentV3RoomRates(id);
+            if (rates.isEmpty() || rates.stream().anyMatch(rate -> rate.get("room_amount_vnd")==null
+                    && !Boolean.TRUE.equals(rate.get("stale")))) {
+                b.add("CABIN_RATE_BASIS_MISSING");
+            }
+        }
 
         Object budget = c.get("operating_budget_vnd");
         if (!(budget instanceof BigDecimal amount) || amount.signum() <= 0
@@ -891,13 +977,21 @@ SELECT EXISTS(SELECT 1 FROM "CruisePricingPolicy" p JOIN "Cruise" c USING(cruise
                             (String) row.get("zone")));
     }
 
+    private boolean usesLegacyRoomSnapshot(Map<String, Object> review) {
+        if (!Set.of("SUBMITTED", "APPROVED").contains(status(review))) return false;
+        var submitted = json(review.get("snapshot"));
+        return submitted != null && submitted.isObject() && !submitted.has("roomRatesV3");
+    }
+
     private boolean matchesSubmittedPlan(Map<String, Object> review, String currentSnapshot) {
         if (Objects.equals(review.get("fingerprint"), hash(currentSnapshot))) return true;
         var submitted = json(review.get("snapshot"));
         var current = json(currentSnapshot);
         // Older immutable dossiers predate regulation snapshots; readiness still fingerprints their regulations.
-        if (submitted != null && !submitted.has("regulations") && current instanceof ObjectNode object)
-            object.remove("regulations");
+        if (submitted != null && current instanceof ObjectNode object) {
+            if (!submitted.has("regulations")) object.remove("regulations");
+            if (usesLegacyRoomSnapshot(review)) object.remove("roomRatesV3");
+        }
         return submitted != null && crmPlanContent(submitted).equals(crmPlanContent(current));
     }
 
@@ -932,7 +1026,8 @@ SELECT EXISTS(SELECT 1 FROM "CruisePricingPolicy" p JOIN "Cruise" c USING(cruise
 
     public View get(UUID id) {
         Map<String, Object> c = cruise(id, false), r = row(id);
-        String fingerprint = readinessFingerprint(id);
+        boolean includeV3RoomRates = !usesLegacyRoomSnapshot(r);
+        String fingerprint = readinessFingerprint(id, "[]", includeV3RoomRates);
         List<ProgramIssue> issues = programIssues(id);
         List<String> planIssues = planBlockers(id, c, issues);
         List<String> b = new ArrayList<>(planIssues);
@@ -972,7 +1067,7 @@ SELECT EXISTS(SELECT 1 FROM "CruisePricingPolicy" p JOIN "Cruise" c USING(cruise
                     || Objects.equals(savedFingerprint, readinessFingerprint(id, aggregate("""
                         SELECT jsonb_build_object('id', request_id, 'revision', revision, 'status', status)
                         FROM "StaffingRequest" WHERE cruise_id=? AND status NOT IN ('CANCELLED','RETURNED')
-                        """, id))));
+                        """, id), includeV3RoomRates)));
         String readyStatus =
                 !ready
                         ? "NOT_READY"

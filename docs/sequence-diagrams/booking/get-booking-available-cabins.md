@@ -40,3 +40,5 @@ sequenceDiagram
     Note over Service,Client: Source throws BusinessException; HTTP mapping requires exception-handler review
     end
 ```
+
+Sau khi kiểm tra mở bán, BookingService truy vấn snapshot V3 đã duyệt theo chuyến. `approvedRoomPriceVnd` là giá một phòng cho cả chuyến theo loại cabin và không nhân hệ số boong. Dữ liệu phục vụ hiển thị.

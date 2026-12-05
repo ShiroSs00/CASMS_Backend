@@ -104,3 +104,5 @@ OPS được phân công duyệt hồ sơ đã nhận. Trong transaction duyệt
 Giá phòng nhập theo loại, số đêm, tàu và mức tham chiếu được đưa vào snapshot hồ sơ khi đã lưu.
 
 Khi duyệt, backend tính lại fingerprint cùng bằng chứng giá phòng và trạng thái `stale`. Căn cứ thay đổi sau khi nộp khiến fingerprint lệch, trả 409 `READINESS_FINGERPRINT_STALE` hoặc `PLAN_SNAPSHOT_STALE`. Tỷ lệ điều chỉnh được lưu trong snapshot của hồ sơ đã nộp.
+
+Duyệt trong transaction hồ sơ và đối chiếu căn cứ giá V3. Snapshot đã duyệt là nguồn giá công khai theo cabin type. Hồ sơ đã nộp trước đó dùng fingerprint tương thích.

@@ -103,3 +103,5 @@ Khi CRM điều phối gửi hồ sơ, cùng transaction khóa hồ sơ nhân s�
 Giá phòng nhập theo loại, số đêm, tàu và mức tham chiếu được đưa vào snapshot hồ sơ khi đã lưu.
 
 Khi nộp, backend kiểm tra căn cứ của giá phòng đề xuất trước khi lưu snapshot. Nếu giá lệch tàu, số đêm hoặc giá tham chiếu, phản hồi 422 kèm `CABIN_RATE_PROPOSAL_STALE` trong danh sách blocker. Snapshot hợp lệ gồm tỷ lệ điều chỉnh.
+
+Khi nộp hồ sơ V3 mới, backend lưu `roomRatesV3` vào snapshot. Thiếu căn cứ giá hợp lệ trả 422 với blocker `CABIN_RATE_BASIS_MISSING`.

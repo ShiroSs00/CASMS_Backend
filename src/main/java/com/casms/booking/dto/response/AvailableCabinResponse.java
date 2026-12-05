@@ -51,6 +51,9 @@ public class AvailableCabinResponse {
             example = "747.50")
     private BigDecimal estimatedPrice;
 
+    @Schema(description = "Giá phòng/chuyến VND từ hồ sơ V3 đã duyệt, theo loại cabin.", example = "3300000")
+    private BigDecimal approvedRoomPriceVnd;
+
     @Schema(description = "ID phiên bản model 3D READY đang ánh xạ cabin")
     private UUID modelId;
 

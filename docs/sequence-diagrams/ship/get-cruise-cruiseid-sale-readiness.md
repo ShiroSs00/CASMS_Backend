@@ -34,3 +34,5 @@ sequenceDiagram
 Khi nhánh xử lý gọi kiểm tra chuẩn bị vận hành, yêu cầu nhân sự mới phải được vận hành duyệt và vẫn đáp ứng điều kiện về tàu, POS, định mức dịch vụ, khu vực và hoạt động. Kết quả còn thiếu được phản ánh qua kiểm tra staffing của bước hiện tại. [Luồng kiểm tra và bàn giao](../SHIP-STAFFING-HANDOFF.md).
 
 Xác nhận sẵn sàng phụ thuộc vào fingerprint hồ sơ. Khi bằng chứng giá phòng đề xuất thay đổi và làm mất hiệu lực xác nhận, cổng mở bán trả blocker `READY_CONFIRMATION_REQUIRED`.
+
+Kiểm tra hồ sơ V3 mới tính cả căn cứ giá phòng trong fingerprint. Hồ sơ đã nộp trước khi có `roomRatesV3` tiếp tục dùng định dạng fingerprint tương thích.

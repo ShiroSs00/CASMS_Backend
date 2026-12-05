@@ -348,3 +348,15 @@ CRM phụ trách gọi PUT /api/cruise-plans/{cruiseId}/cabin-rate-proposals/{ca
 Giá nhập có mặt trong snapshot xét duyệt hồ sơ. Booking chưa dùng nó để tính tiền phòng hoặc giữ phòng độc quyền.
 
 OPS đọc giá đề xuất và tỷ lệ điều chỉnh từ `submittedSnapshot.roomPriceProposals` trong GET /api/cruise-plans/{cruiseId}. Nếu dossier báo `CABIN_RATE_PROPOSAL_STALE`, CRM mở lại màn hình giá, đọc reference theo lịch trình hiện tại, cập nhật đề xuất rồi nộp hồ sơ. Nếu căn cứ thay đổi sau khi nộp, API duyệt trả 409 `READINESS_FINGERPRINT_STALE` hoặc `PLAN_SNAPSHOT_STALE`.
+
+### V3 · Giá phòng trong hồ sơ và tra cứu cabin
+
+Hồ sơ V3 gửi duyệt có `submittedSnapshot.roomRatesV3`, một dòng theo mỗi loại cabin trên tàu. `room_amount_vnd` là đơn giá phòng cho cả chuyến. `rate_source` là `REFERENCE` khi lấy giá đêm nhân số đêm hoặc `PROPOSAL` khi dùng giá CRM đề xuất hợp lệ.
+
+GET /api/booking/available-cabins và GET /api/booking/3d-available-cabins trả thêm `approvedRoomPriceVnd` khi chuyến có snapshot giá V3 đã duyệt. Phòng cùng loại có cùng đơn giá. FE có thể dùng trường này để hiển thị giá đã duyệt. Báo giá và thanh toán vẫn dùng các trường thương mại của quote hiện hành cho đến khi luồng booking V3 được tích hợp.
+
+#### Tính trước tiền phòng V3
+
+Gọi `POST /api/booking/cabin-price-preview` với `cruiseId` và `rooms: [{cabinId, passengerCount}]`. Khách chưa đăng nhập có thể gọi. Booking Agent phải được phân công chuyến. Gửi từ 1 đến 50 phòng khác nhau, mỗi phòng tối đa 2 khách và trong giới hạn sức chứa thực tế.
+
+Phản hồi `200` trả `currency=VND`, `approvedRevision`, `rooms[].roomAmountVnd` và `roomSubtotalVnd`. Nội dung này dùng để hiển thị tiền phòng trước thuế, phí, bảo hiểm và dịch vụ. API chưa giữ chỗ hoặc phát hành mã báo giá thanh toán. Tải lại danh sách phòng khi gặp `409 CABIN_ROOM_UNAVAILABLE`. `409 CABIN_ROOM_RATE_NOT_APPROVED` cho biết chưa có giá duyệt phù hợp. Phòng trùng trả `400 CABIN_ROOM_DUPLICATE`.

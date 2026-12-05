@@ -1,5 +1,7 @@
 package com.casms.booking.controller;
 
+import com.casms.booking.dto.request.CabinPricePreviewRequest;
+import com.casms.booking.dto.response.CabinPricePreviewResponse;
 import com.casms.booking.dto.request.BookingCancelRequest;
 import com.casms.booking.dto.request.BookingContractAcceptRequest;
 import com.casms.booking.dto.request.BookingCreateRequest;
@@ -97,6 +99,14 @@ public class BookingController {
         return ApiResponse.success(
                 bookingService.getThreeDimensionalAvailableCabins(
                         cruiseId, deckId, cabinType, minCapacity));
+    }
+
+    @Operation(summary = "Xem giá phòng V3 dự kiến, không giữ chỗ và không dùng để thanh toán")
+    @PostMapping("/cabin-price-preview")
+    public ApiResponse<CabinPricePreviewResponse> previewCabinPrices(
+            @RequestBody @Valid CabinPricePreviewRequest request,
+            @AuthenticationPrincipal CasmsPrincipal principal) {
+        return ApiResponse.success(bookingService.previewCabinPrices(request, principal));
     }
 
     @Operation(

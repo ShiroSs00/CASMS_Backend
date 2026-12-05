@@ -67,3 +67,5 @@ The CRM workspace offers dossier submission for pending CRM-owned sections. SHIP
 Hồ sơ HR trước Ship giới hạn xét duyệt trong phạm vi OPS được phân công. Snapshot gửi CRM loại trường vị trí và định danh phân công khi trả về. Snapshot lưu và fingerprint giữ cấu trúc hiện hành.
 
 Danh sách hồ sơ dùng chung dữ liệu với chi tiết. `planBlockers` có thể chứa `CABIN_RATE_PROPOSAL_STALE` nếu giá đề xuất của loại cabin hiện có lệch tàu, số đêm hoặc giá tham chiếu.
+
+Kiểm tra hồ sơ V3 mới tính cả căn cứ giá phòng trong fingerprint. Hồ sơ đã nộp trước khi có `roomRatesV3` tiếp tục dùng định dạng fingerprint tương thích.

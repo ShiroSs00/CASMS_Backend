@@ -565,12 +565,83 @@ class ItineraryProgramsPostgresIntegrationTest {
         var roomPrice = staffingJson.readTree(plans.planSnapshot(cruiseId)).path("roomPriceProposals").get(0);
         assertEquals(10, roomPrice.path("adjustment_percent").intValue());
         assertFalse(roomPrice.path("stale").asBoolean());
+        assertFalse(staffingJson.readTree(plans.planSnapshot(cruiseId)).has("roomRatesV3"));
+        var suite = new Cabin();
+        suite.setShip(em.getReference(Ship.class, shipId));
+        suite.setDeck(em.getReference(Deck.class, serviceDeck()));
+        suite.setCabinNumber("102");
+        suite.setCabinType(CabinType.SUITE);
+        suite.setCapacity(2);
+        suite.setStatus(CabinStatus.AVAILABLE);
+        em.persist(suite);
+        em.flush();
+        jdbc.update("""
+                INSERT INTO "StaffingRequest" (cruise_id,schedule_revision,requested_by,status,workflow_version,
+                    ship_review_workflow,asm_program_workflow)
+                VALUES (?,?,?,'PENDING_ASM','V3',true,true)
+                """, cruiseId,revision(),crm.getUserId());
+        jdbc.update("""
+                UPDATE "Cruise" SET sale_currency='VND' WHERE cruise_id=?
+                """, cruiseId);
+        String snapshot = plans.planSnapshot(cruiseId);
+        var rates = staffingJson.readTree(snapshot).path("roomRatesV3");
+        assertEquals(2,rates.size());
+        assertEquals("INTERIOR",rates.get(0).path("cabin_type").asText());
+        assertEquals("PROPOSAL",rates.get(0).path("rate_source").asText());
+        assertEquals(3300000,rates.get(0).path("room_amount_vnd").intValue());
+        assertEquals("SUITE",rates.get(1).path("cabin_type").asText());
+        assertEquals("REFERENCE",rates.get(1).path("rate_source").asText());
+        assertEquals(10000000,rates.get(1).path("room_amount_vnd").intValue());
+        jdbc.update("""
+                INSERT INTO "CruisePlanReview" (cruise_id,status,revision,submitted_revision,submitted_by,submitted_at,snapshot)
+                VALUES (?,'SUBMITTED',3,3,?,now(),?::jsonb)
+                ON CONFLICT (cruise_id) DO UPDATE SET status='SUBMITTED',revision=3,submitted_revision=3,
+                    submitted_by=excluded.submitted_by,submitted_at=excluded.submitted_at,snapshot=excluded.snapshot
+                """, cruiseId,crm.getUserId(),snapshot);
+        assertTrue(plans.approvedRoomRates(cruiseId).isEmpty());
+        var ops = actor(Role.OPERATIONS_MANAGER);
+        jdbc.update("""
+                UPDATE "CruisePlanReview" SET status='APPROVED',revision=4,reviewed_at=now(),reviewed_by=? WHERE cruise_id=?
+                """, ops.getUserId(),cruiseId);
+        assertEquals(3,plans.approvedRoomRates(cruiseId).get(CabinType.INTERIOR).approvedRevision());
+        jdbc.update("""
+                UPDATE "CruisePlanReview" SET snapshot=snapshot-'roomRatesV3' WHERE cruise_id=?
+                """, cruiseId);
+        assertTrue(plans.approvedRoomRates(cruiseId).isEmpty());
+        assertTrue(plans.isPlanApproved(cruiseId));
+        jdbc.update("""
+                UPDATE "CruisePlanReview" SET snapshot=?::jsonb WHERE cruise_id=?
+                """, snapshot,cruiseId);
+        jdbc.update("""
+                UPDATE "CruisePlanReview" SET snapshot=jsonb_set(snapshot,'{cruise,ship_id}',to_jsonb(?::text))
+                WHERE cruise_id=?
+                """, UUID.randomUUID(),cruiseId);
+        assertTrue(plans.approvedRoomRates(cruiseId).isEmpty());
+        jdbc.update("""
+                UPDATE "CruisePlanReview" SET snapshot=?::jsonb WHERE cruise_id=?
+                """, snapshot,cruiseId);
         jdbc.update("""
                 UPDATE "Itinerary" SET end_date=end_date+1 WHERE itinerary_id=?
                 """,itineraryId);
         mvc.perform(get("/cruise-plans/{id}/cabin-rate-proposals",cruiseId).header("Authorization",token(crm)))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data[0].stale").value(true));
         assertTrue(plans.get(cruiseId).planBlockers().contains("CABIN_RATE_PROPOSAL_STALE"));
+        var pinned = plans.approvedRoomRates(cruiseId);
+        assertEquals(3300000,pinned.get(CabinType.INTERIOR).roomAmountVnd().intValueExact());
+        assertEquals(10000000,pinned.get(CabinType.SUITE).roomAmountVnd().intValueExact());
+
+        var exactAmount = new BigDecimal("9007199254740993.00");
+        String updateSnapshotAmount = """
+                UPDATE "CruisePlanReview"
+                SET snapshot = jsonb_set(snapshot, '{roomRatesV3,0,room_amount_vnd}', to_jsonb(?::numeric))
+                WHERE cruise_id = ?
+                """;
+        jdbc.update(updateSnapshotAmount, exactAmount, cruiseId);
+        assertEquals(0, exactAmount.compareTo(plans.approvedRoomRates(cruiseId)
+                .get(CabinType.INTERIOR).roomAmountVnd()));
+        jdbc.update(updateSnapshotAmount, exactAmount.add(new BigDecimal("0.01")), cruiseId);
+        assertTrue(plans.approvedRoomRates(cruiseId).isEmpty());
+
 
     }
 

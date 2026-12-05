@@ -1,5 +1,7 @@
 package com.casms.booking.service;
 
+import com.casms.booking.dto.request.CabinPricePreviewRequest;
+import com.casms.booking.dto.response.CabinPricePreviewResponse;
 import com.casms.booking.dto.request.BookingCancelRequest;
 import com.casms.booking.dto.request.BookingContractAcceptRequest;
 import com.casms.booking.dto.request.BookingCreateRequest;
@@ -204,12 +206,51 @@ public class BookingService {
         return fareHoldInventory.hasAvailableCabinInPool(cruise, cabinIds);
     }
 
-    private List<AvailableCabinResponse> findAvailableCabins(
-            UUID cruiseId,
-            UUID deckId,
-            CabinType cabinType,
-            Integer minCapacity,
-            boolean includeModelPlacement) {
+    @Transactional(readOnly = true)
+    public CabinPricePreviewResponse previewCabinPrices(CabinPricePreviewRequest request, CasmsPrincipal principal) {
+        UUID cruiseId = request.cruiseId();
+        if (principal != null) requireAssignedCruise(cruiseId, principal);
+        Cruise cruise = requireCabinSale(cruiseId);
+        var available = cabinRepository.findAllById(request.rooms().stream()
+                        .map(CabinPricePreviewRequest.Room::cabinId).toList()).stream()
+                .collect(Collectors.toMap(Cabin::getCabinId, cabin -> cabin));
+        var rates = mainflow.approvedRoomRates(cruiseId);
+        if (rates.isEmpty()) {
+            throw new BusinessException(HttpStatus.CONFLICT, "CABIN_ROOM_RATE_NOT_APPROVED",
+                    "Chuyến chưa có giá phòng VND V3 được phê duyệt.");
+        }
+        var seen = new HashSet<UUID>();
+        var rooms = new ArrayList<CabinPricePreviewResponse.Room>();
+        BigDecimal subtotal = BigDecimal.ZERO;
+        long approvedRevision = 0;
+        for (var room : request.rooms()) {
+            if (!seen.add(room.cabinId())) {
+                throw new BusinessException(HttpStatus.BAD_REQUEST, "CABIN_ROOM_DUPLICATE",
+                        "Mỗi phòng chỉ được chọn một lần trong bản tính giá.");
+            }
+            var cabin = available.get(room.cabinId());
+            if (cabin == null || cabin.getStatus() != CabinStatus.AVAILABLE || cabin.getShip() == null
+                    || !cruise.getShip().getShipId().equals(cabin.getShip().getShipId())
+                    || cabin.getCapacity() == null || cabin.getCapacity() > 20
+                    || cabin.getCapacity() < room.passengerCount()
+                    || cabinAssignmentRepository.countActiveAssignmentsByCabinAndCruise(room.cabinId(), cruiseId)>0) {
+                throw new BusinessException(HttpStatus.CONFLICT, "CABIN_ROOM_UNAVAILABLE",
+                        "Phòng đã chọn không trống nguyên phòng hoặc không đủ sức chứa.");
+            }
+            var rate = rates.get(cabin.getCabinType());
+            if (rate == null) {
+                throw new BusinessException(HttpStatus.CONFLICT, "CABIN_ROOM_RATE_NOT_APPROVED",
+                        "Loại phòng đã chọn chưa có giá VND V3 được phê duyệt.");
+            }
+            approvedRevision = rate.approvedRevision();
+            subtotal = subtotal.add(rate.roomAmountVnd());
+            rooms.add(new CabinPricePreviewResponse.Room(room.cabinId(), cabin.getCabinType(),
+                    room.passengerCount(), rate.roomAmountVnd()));
+        }
+        return new CabinPricePreviewResponse(cruiseId, "VND", approvedRevision, List.copyOf(rooms), subtotal);
+    }
+
+    private Cruise requireCabinSale(UUID cruiseId) {
         Cruise cruise = getCruise(cruiseId);
         mainflow.requireBookable(cruiseId);
         if (cruise.getOpenedForSaleAt() == null || cruise.getStatus() != CruiseStatus.PUBLISHED) {
@@ -272,6 +313,16 @@ public class BookingService {
             }
         }
 
+        return cruise;
+    }
+
+    private List<AvailableCabinResponse> findAvailableCabins(
+            UUID cruiseId,
+            UUID deckId,
+            CabinType cabinType,
+            Integer minCapacity,
+            boolean includeModelPlacement) {
+        Cruise cruise = requireCabinSale(cruiseId);
         UUID shipId = cruise.getShip().getShipId();
 
         ShipModel model =
@@ -298,6 +349,7 @@ public class BookingService {
 
         List<Cabin> cabins =
                 cabinRepository.searchAvailable(shipId, deckId, cabinType, minCapacity, null);
+        var approvedRoomRates = mainflow.approvedRoomRates(cruiseId);
         List<AvailableCabinResponse> results = new ArrayList<>();
 
         for (Cabin cabin : cabins) {
@@ -330,6 +382,10 @@ public class BookingService {
                         baseFare != null
                                 ? baseFare.multiply(multiplier).setScale(2, RoundingMode.HALF_UP)
                                 : null);
+                var approvedRoomRate = approvedRoomRates.get(cabin.getCabinType());
+                if (approvedRoomRate != null) {
+                    res.setApprovedRoomPriceVnd(approvedRoomRate.roomAmountVnd());
+                }
                 if (includeModelPlacement) {
                     ShipModelObject mapping = modelObjectsByCabinId.get(cabin.getCabinId());
                     if (model != null) res.setModelId(model.getShipModelId());
