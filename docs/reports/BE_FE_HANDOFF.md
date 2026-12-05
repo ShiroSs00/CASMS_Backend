@@ -367,7 +367,7 @@ Phản hồi `200` trả `currency=VND`, `approvedRevision`, `rooms[].roomAmount
 1. Chọn cabin vật lý từ danh sách phòng. Mỗi phòng nhận tối đa 2 khách và giá phòng tính một lần.
 2. Gửi POST /api/booking/quotes với `cabinOnly: true`, `currency: "VND"`, `cruiseId`, `paymentPlan` và `passengers: [{cabinId}, ...]`. Không gửi gói, giá gói hoặc chế độ giữ hạng. Khách có thể xem giá qua preview trước khi yêu cầu quote. Quote trả thuế, phí theo điều khoản bán của chuyến, quote ID và revision giá phòng đã duyệt.
 3. Gửi POST /api/booking cùng `cabinOnly: true`, `quoteId`, cabinId và số người tương ứng, thông tin khách và Idempotency-Key. Khách vãng lai gửi thêm quoteGuestToken. Backend chỉ giữ cabin khi tạo Draft thành công. Nếu cabin vừa được giữ hoặc giá đổi, tải lại lựa chọn và báo giá.
-4. Chấp nhận hợp đồng và thanh toán theo luồng booking hiện hành. Xác nhận giữ nguyên giá đã chốt. Đổi cabin sau đặt chưa hỗ trợ cho chế độ này.
+4. Chấp nhận hợp đồng và thanh toán theo luồng booking hiện hành. Xác nhận giữ nguyên giá đã chốt. Để chuyển cả nhóm sang cabin trống cùng hạng, gọi POST /api/booking/change-cabin với bookingPassengerId, newCabinId và assignWholeGroup: true cho nhóm hai người. Chỉ đổi trước khởi hành, khi giữ chỗ còn hiệu lực và nhóm chưa lên hoặc rời tàu. Giá, quote và thanh toán giữ nguyên.
 
 Phạm vi hiện tại áp dụng với chuyến V3 mở bán có snapshot giá phòng VND và điều khoản thương mại chung. Booking phòng độc lập dùng giá phòng và điều khoản thương mại chung; fare không tham gia tính giá hay cấp quyền lợi.
 

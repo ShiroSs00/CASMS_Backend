@@ -1829,7 +1829,7 @@ public class BookingService {
             throw new BusinessException(
                     "BOOKING_CANCELLED", "Cannot change cabin for a cancelled booking");
         }
-        if (bp.getFareOfferId() != null || isCommittedCabinOnly(booking))
+        if (bp.getFareOfferId() != null)
             throw new BusinessException(HttpStatus.CONFLICT, "FARE_CABIN_CHANGE_NOT_SUPPORTED",
                     "Đổi cabin của gói du thuyền cần kiểm tra lại nhóm và mapping đã mua.");
 
@@ -1840,6 +1840,8 @@ public class BookingService {
                                 () ->
                                         new ResourceNotFoundException(
                                                 "Cruise", booking.getCruise().getCruiseId()));
+        if (isCommittedCabinOnly(booking))
+            return changeCabinOnlyGroup(booking, bp, cruise, request, principal);
         Cabin newCabin =
                 cabinRepository
                         .findByIdForUpdate(request.getNewCabinId())
@@ -1904,6 +1906,85 @@ public class BookingService {
                 bp.getBookingPassengerId(),
                 newCabin.getCabinNumber());
         return mapToDetailResponse(booking);
+    }
+
+    private BookingDetailResponse changeCabinOnlyGroup(Booking booking, BookingPassenger selected,
+            Cruise cruise, CabinChangeRequest request, CasmsPrincipal principal) {
+        Instant now = Instant.now();
+        if (cruise.getStatus()!=CruiseStatus.PUBLISHED || cruise.getActualDepartureDatetime()!=null
+                || cruise.getDepartureDatetime()==null || !now.isBefore(cruise.getDepartureDatetime())
+                || BookingPaymentBalanceHelper.isHoldExpired(booking, now)) {
+            throw new BusinessException(HttpStatus.CONFLICT, "CABIN_GROUP_MOVE_CLOSED",
+                    "Chỉ chuyển phòng trước khởi hành khi giữ chỗ còn hiệu lực.");
+        }
+        String groupKey = selected.getCabinGroupKey();
+        if (groupKey==null || selected.getParticipationStatus()!=BookingPassengerParticipationStatus.Active)
+            throw cabinGroupMoveInvalid();
+        var members = bookingPassengerRepository.findByBookingBookingId(booking.getBookingId()).stream()
+                .filter(member -> member.getParticipationStatus()==BookingPassengerParticipationStatus.Active
+                        && groupKey.equals(member.getCabinGroupKey()))
+                .toList();
+        if (members.isEmpty() || members.size()>2) throw cabinGroupMoveInvalid();
+        var assignments = members.stream().map(member -> cabinAssignmentRepository
+                .findByBookingPassengerBookingPassengerIdAndValidToIsNull(member.getBookingPassengerId())
+                .orElseThrow(this::cabinGroupMoveInvalid)).toList();
+        UUID sourceId = assignments.getFirst().getCabin().getCabinId();
+        if (assignments.stream().anyMatch(assignment -> !sourceId.equals(assignment.getCabin().getCabinId())))
+            throw cabinGroupMoveInvalid();
+        UUID destinationId = request.getNewCabinId();
+        if (sourceId.equals(destinationId)) return mapToDetailResponse(booking);
+        if (members.size()>1 && !Boolean.TRUE.equals(request.getAssignWholeGroup())) {
+            throw new BusinessException(HttpStatus.CONFLICT, "CABIN_GROUP_MOVE_CONFIRMATION_REQUIRED",
+                    "Xác nhận chuyển cả nhóm đang ở chung phòng.");
+        }
+        if (cruiseCheckinRepository.existsBoardedOrDisembarkedByPassengerIds(
+                members.stream().map(BookingPassenger::getBookingPassengerId).toList())) {
+            throw new BusinessException(HttpStatus.CONFLICT, "CABIN_GROUP_ALREADY_BOARDED",
+                    "Không chuyển phòng khi nhóm đã qua bước lên hoặc rời tàu.");
+        }
+        var pinnedType = readQuoteLines(booking.getQuote()).stream()
+                .filter(line -> groupKey.equals(line.getCabinGroupKey()))
+                .map(QuoteLineItem::getCabinType).filter(Objects::nonNull).findFirst()
+                .orElseThrow(this::cabinGroupMoveInvalid);
+        Map<UUID, Cabin> locked = new HashMap<>();
+        for (UUID id : List.of(sourceId,destinationId).stream().sorted().toList()) {
+            locked.put(id, cabinRepository.findByIdForUpdate(id)
+                    .orElseThrow(() -> new ResourceNotFoundException("Cabin", id)));
+        }
+        Cabin destination = locked.get(destinationId);
+        if (destination.getShip()==null || cruise.getShip()==null
+                || !cruise.getShip().getShipId().equals(destination.getShip().getShipId())
+                || destination.getStatus()!=CabinStatus.AVAILABLE || destination.getCabinType()!=pinnedType
+                || destination.getCapacity()==null || destination.getCapacity()<members.size()
+                || destination.getCapacity()>20
+                || cabinAssignmentRepository.countActiveAssignmentsByCabinAndCruise(destinationId,cruise.getCruiseId())>0) {
+            throw new BusinessException(HttpStatus.CONFLICT, "CABIN_ROOM_UNAVAILABLE",
+                    "Chọn cabin còn trống cùng hạng đã mua và đủ sức chứa.");
+        }
+        String reason = Objects.requireNonNullElse(request.getChangeReason(), "Chuyển cả nhóm sang phòng khác");
+        User actor = getUser(principal.getUserId());
+        for (CabinAssignment assignment : assignments) {
+            assignment.setValidTo(now);
+            assignment.setChangeReason(reason);
+        }
+        cabinAssignmentRepository.flush();
+        for (BookingPassenger member : members) {
+            CabinAssignment assignment = new CabinAssignment();
+            assignment.setBookingPassenger(member);
+            assignment.setCabin(destination);
+            assignment.setValidFrom(now);
+            assignment.setAssignedByUser(actor);
+            assignment.setChangeReason(reason);
+            cabinAssignmentRepository.save(assignment);
+        }
+        cabinAssignmentRepository.flush();
+        fareHoldInventory.verify(cruise, List.of());
+        return mapToDetailResponse(booking);
+    }
+
+    private BusinessException cabinGroupMoveInvalid() {
+        return new BusinessException(HttpStatus.CONFLICT, "CABIN_GROUP_ASSIGNMENT_INVALID",
+                "Nhóm cabin không còn được phân cùng một phòng hợp lệ.");
     }
 
     // ==========================================

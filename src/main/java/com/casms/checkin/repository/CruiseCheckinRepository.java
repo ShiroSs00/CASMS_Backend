@@ -41,4 +41,14 @@ public interface CruiseCheckinRepository extends JpaRepository<CruiseCheckin, UU
                 + " :bookingId AND (c.boardingReadyAt IS NOT NULL OR c.checkinStatus ="
                 + " com.casms.checkin.enums.CruiseCheckinStatus.BoardingReady)")
     boolean existsBoardedByBookingId(@Param("bookingId") UUID bookingId);
+    @Query("""
+            SELECT COUNT(c)>0 FROM CruiseCheckin c
+            WHERE c.bookingPassenger.bookingPassengerId IN :passengerIds
+              AND (c.boardingReadyAt IS NOT NULL
+                OR c.checkinStatus=com.casms.checkin.enums.CruiseCheckinStatus.BoardingReady
+                OR EXISTS (SELECT 1 FROM GangwayEvent event
+                    WHERE event.passengerIdentifier.cruiseCheckin=c
+                      AND event.result=com.casms.checkin.enums.GangwayEventResult.Accepted))
+            """)
+    boolean existsBoardedOrDisembarkedByPassengerIds(@Param("passengerIds") List<UUID> passengerIds);
 }

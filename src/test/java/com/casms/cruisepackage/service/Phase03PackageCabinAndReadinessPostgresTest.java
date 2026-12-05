@@ -1,6 +1,7 @@
 package com.casms.cruisepackage.service;
 
 import org.springframework.boot.test.mock.mockito.SpyBean;
+import com.casms.booking.dto.request.CabinChangeRequest;
 import com.casms.ship.service.CruisePlanPackageSelectionService;
 
 import com.casms.booking.dto.request.BookingCreateRequest;
@@ -734,6 +735,7 @@ class Phase03PackageCabinAndReadinessPostgresTest {
             asActor(fixture.agent(), () -> {
                 var quoteInput = BookingQuoteRequest.builder().cruiseId(fixture.cruiseId()).currency("VND")
                         .cabinOnly(true).paymentPlan(PaymentPlan.FULL).passengers(List.of(
+                                PassengerQuoteItem.builder().cabinId(fixture.balconyCabinId()).build(),
                                 PassengerQuoteItem.builder().cabinId(fixture.balconyCabinId()).build())).build();
                 var firstQuote = bookingService.createQuote(quoteInput, fixture.agent());
                 var secondQuote = bookingService.createQuote(quoteInput, fixture.agent());
@@ -752,9 +754,51 @@ class Phase03PackageCabinAndReadinessPostgresTest {
                 request.setCurrency("VND");
                 request.setCabinOnly(true);
                 request.setQuoteId(firstQuote.getQuoteId());
-                request.setPassengers(List.of(contact));
+                var companion = new PassengerBookingItemRequest();
+                companion.setFullName("QA cabin companion");
+                companion.setDateOfBirth(LocalDate.of(1992,2,2));
+                companion.setNationality("VNM");
+                companion.setDocumentNumber("P-ROOM-QA-2");
+                companion.setCabinId(fixture.balconyCabinId());
+                request.setPassengers(List.of(contact,companion));
                 var booking = bookingService.createBooking(request, fixture.agent());
                 assertEquals(0,booking.getAgreedFareAmount().compareTo(firstQuote.getTotalAmount()));
+                var secondCabin = new Cabin();
+                secondCabin.setShip(em.getReference(Ship.class,fixture.shipId()));
+                secondCabin.setDeck(em.getReference(Deck.class,fixture.deckId()));
+                secondCabin.setCabinNumber("QA-MOVE");
+                secondCabin.setCabinType(CabinType.BALCONY);
+                secondCabin.setCapacity(2);
+                secondCabin.setStatus(CabinStatus.AVAILABLE);
+                em.persist(secondCabin);
+                em.flush();
+
+                var move = new CabinChangeRequest();
+                move.setBookingPassengerId(booking.getPassengers().getFirst().getBookingPassengerId());
+                move.setNewCabinId(secondCabin.getCabinId());
+                move.setAssignWholeGroup(true);
+                var moved = bookingService.changeCabin(move,fixture.agent());
+                assertEquals(2,moved.getPassengers().size());
+                assertTrue(moved.getPassengers().stream().allMatch(p -> secondCabin.getCabinId().equals(p.getCabinId())));
+                assertEquals(0,moved.getAgreedFareAmount().compareTo(firstQuote.getTotalAmount()));
+                assertEquals(booking.getHoldExpiresAt(),moved.getHoldExpiresAt());
+                bookingService.changeCabin(move,fixture.agent());
+                int history = jdbc.queryForObject("""
+                        SELECT count(*) FROM "CabinAssignment" a JOIN "BookingPassenger" p USING (booking_passenger_id)
+                        WHERE p.booking_id=?
+                        """, Integer.class,booking.getBookingId());
+                assertEquals(4,history);
+                move.setNewCabinId(fixture.balconyCabinId());
+                bookingService.changeCabin(move,fixture.agent());
+                var readinessTarget = AopTestUtils.<CruiseMainflowService>getTargetObject(mainframeService);
+                String plan = readinessTarget.planSnapshot(fixture.cruiseId());
+                jdbc.update("""
+                        UPDATE "CruisePlanReview" SET snapshot=?::jsonb,fingerprint=? WHERE cruise_id=?
+                        """, plan,CruiseMainflowService.hash(plan),fixture.cruiseId());
+                String readyFingerprint = ReflectionTestUtils.invokeMethod(readinessTarget, "readinessFingerprint", fixture.cruiseId());
+                jdbc.update("""
+                        UPDATE "CruisePlanReview" SET ready_fingerprint=? WHERE cruise_id=?
+                        """, readyFingerprint,fixture.cruiseId());
                 request.setQuoteId(secondQuote.getQuoteId());
                 assertEquals("CABIN_OVERCAPACITY", assertThrows(BusinessException.class,
                         () -> bookingService.createBooking(request, fixture.agent())).getCode());
