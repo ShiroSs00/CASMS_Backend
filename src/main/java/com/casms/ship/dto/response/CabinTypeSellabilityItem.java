@@ -24,6 +24,8 @@ public class CabinTypeSellabilityItem {
     @Schema(description = "Giá cơ bản của hạng phòng")
     private BigDecimal baseFare;
 
+    private BigDecimal approvedRoomPriceVnd;
+
     @Schema(description = "Đơn vị tiền tệ")
     private String currency;
 

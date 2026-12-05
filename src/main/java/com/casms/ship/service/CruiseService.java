@@ -2491,7 +2491,7 @@ public class CruiseService {
 
     @Transactional(readOnly = true, noRollbackFor = Exception.class)
     public CruiseSaleReadinessResponse validateSaleReadiness(UUID cruiseId) {
-        return validateSaleReadiness(cruiseId, "WHOLE_CRUISE", null);
+        return validateSaleReadiness(cruiseId, mainflow.isApprovedCabinOnly(cruiseId) ? "CABIN_ONLY" : "WHOLE_CRUISE", null);
     }
 
     @Transactional(readOnly = true, noRollbackFor = Exception.class)
@@ -2505,7 +2505,8 @@ public class CruiseService {
             UUID cruiseId, String saleScope, Set<UUID> requestedPackageIds, Set<UUID> requestedOfferIds) {
         Cruise cruise = getCruiseById(cruiseId);
         boolean unified = mainflow.usesUnifiedPackages(cruiseId);
-        Set<UUID> fareScope = !unified ? Set.of() : requestedOfferIds != null ? requestedOfferIds
+        boolean approvedCabinOnly = unified && mainflow.isApprovedCabinOnly(cruiseId);
+        Set<UUID> fareScope = !unified || approvedCabinOnly ? Set.of() : requestedOfferIds != null ? requestedOfferIds
                 : cruisePackageCommercialService().requestedSaleOfferIds(cruiseId);
         List<String> blockers = new ArrayList<>();
         List<String> warnings = new ArrayList<>();
@@ -2729,12 +2730,23 @@ public class CruiseService {
 
         if (unified) {
             targetPackages = List.of();
-            if (!"WHOLE_CRUISE".equals(effectiveScope) || requestedPackageIds != null && !requestedPackageIds.isEmpty())
-                blockers.add("FARE_SALE_SCOPE_INVALID");
-            if (fareScope.isEmpty()) blockers.add("FARE_SALE_SCOPE_REQUIRED");
-            if (!mainflow.approvedOfferIds(cruiseId).containsAll(fareScope)
-                    || !cruisePackageCommercialService().eligibleOfferIds(cruiseId).containsAll(fareScope))
-                blockers.add("FARE_SALE_SCOPE_INELIGIBLE");
+            if (approvedCabinOnly && "CABIN_ONLY".equals(effectiveScope)) {
+                cabinOnlySalePermitted = true;
+                if ((requestedOfferIds!=null && !requestedOfferIds.isEmpty())
+                        || (requestedPackageIds!=null && !requestedPackageIds.isEmpty()))
+                    blockers.add("FARE_SALE_SCOPE_INVALID");
+                if (cruise.getShip()!=null
+                        && cabinAssignmentRepository.countFreePrivateRoomSeats(cruiseId,cruise.getShip().getShipId(),null)==0)
+                    blockers.add("CABIN_INVENTORY_EXHAUSTED");
+            } else {
+                if (approvedCabinOnly || !"WHOLE_CRUISE".equals(effectiveScope)
+                        || (requestedPackageIds!=null && !requestedPackageIds.isEmpty()))
+                    blockers.add("FARE_SALE_SCOPE_INVALID");
+                if (fareScope.isEmpty()) blockers.add("FARE_SALE_SCOPE_REQUIRED");
+                if (!mainflow.approvedOfferIds(cruiseId).containsAll(fareScope)
+                        || !cruisePackageCommercialService().eligibleOfferIds(cruiseId).containsAll(fareScope))
+                    blockers.add("FARE_SALE_SCOPE_INELIGIBLE");
+            }
         } else if ("CABIN_ONLY".equals(effectiveScope)) {
             targetPackages = Collections.emptyList();
             cabinOnlySalePermitted = true;
@@ -3696,14 +3708,19 @@ public class CruiseService {
 
         boolean unified = mainflow.usesUnifiedPackages(cruiseId);
         List<UUID> requestedOffers = request.getFarePackageOfferIds();
-        if (unified && (requestedOffers == null || requestedOffers.isEmpty()
+        boolean approvedCabinOnly = unified && mainflow.isApprovedCabinOnly(cruiseId);
+        if (approvedCabinOnly && (!"CABIN_ONLY".equals(scope)
+                || (requestedOffers!=null && !requestedOffers.isEmpty())
+                || (request.getPackageIds()!=null && !request.getPackageIds().isEmpty())))
+            throw new BusinessException("FARE_SALE_SCOPE_INVALID", "Chỉ mở bán cabin, không chọn gói fare.");
+        if (unified && !approvedCabinOnly && (requestedOffers == null || requestedOffers.isEmpty()
                 || requestedOffers.stream().anyMatch(Objects::isNull)
                 || new HashSet<>(requestedOffers).size() != requestedOffers.size()
                 || request.getPackageIds() != null && !request.getPackageIds().isEmpty()))
             throw new BusinessException("FARE_SALE_SCOPE_REQUIRED", "Chọn các gói du thuyền trong hồ sơ đã duyệt.");
-        if (unified && !"WHOLE_CRUISE".equals(scope))
+        if (unified && !approvedCabinOnly && !"WHOLE_CRUISE".equals(scope))
             throw new BusinessException("FARE_SALE_SCOPE_INVALID", "Chọn phạm vi bán theo gói du thuyền.");
-        Set<UUID> fareScope = unified ? Set.copyOf(requestedOffers) : null;
+        Set<UUID> fareScope = approvedCabinOnly ? Set.of() : unified ? Set.copyOf(requestedOffers) : null;
 
         Set<UUID> requestedPackageIds = Collections.emptySet();
         if ("SELECTED_PACKAGES".equals(scope)) {
@@ -3786,9 +3803,10 @@ public class CruiseService {
         List<CruiseTourPackage> allAssigned =
                 cruiseTourPackageRepository.findByCruise_CruiseId(cruiseId);
 
-        if (unified) {
+        if (unified && !approvedCabinOnly) {
             cruisePackageCommercialService().activateSaleScope(cruiseId, requestedOffers);
         } else if ("CABIN_ONLY".equals(scope)) {
+            if (approvedCabinOnly) cruisePackageCommercialService().deactivateFareSaleForCabinOnly(cruiseId);
             // Cabin-only: deactivate all packages for this cruise
             for (CruiseTourPackage ctp : allAssigned) {
                 if (ctp.isActive()) {
@@ -4238,11 +4256,16 @@ public class CruiseService {
                         .filter(p -> p.getStatus() == PricingPolicyStatus.APPROVED);
 
         boolean unified = mainflow.usesUnifiedPackages(cruiseId);
-        boolean hasCommercialScope = unified
+        boolean cabinOnly = unified && "CABIN_ONLY".equals(cruise.getSaleScope()) && mainflow.isApprovedCabinOnly(cruiseId);
+        boolean hasCommercialScope = cabinOnly || (unified
                 ? !cruisePackageCommercialService().requestedSaleOfferIds(cruiseId).isEmpty()
-                : policyOpt.isPresent();
-        if (unified && hasCommercialScope)
+                : policyOpt.isPresent());
+        if (cabinOnly && shipId!=null) {
+            sellableInventory = cabinAssignmentRepository.countFreePrivateRoomSeats(cruiseId, shipId, null);
+            hasInventory = sellableInventory>0;
+        } else if (unified && hasCommercialScope) {
             hasInventory = !cruisePackageCommercialService().sellableCabinIds(cruiseId).isEmpty();
+        }
 
         // One assessment per request, shared by the transaction flag and display state.
         // No cross-request cache: mutations still perform their own current-data guards.
@@ -4298,6 +4321,8 @@ public class CruiseService {
 
         List<CabinTypeSellabilityItem> cabinItems = new ArrayList<>();
         if (includeDetails) {
+        var roomRates = cabinOnly ? mainflow.approvedRoomRates(cruiseId)
+                : Map.<CabinType, CruiseMainflowService.ApprovedRoomRate>of();
         for (CabinType type : CabinType.values()) {
             long totalSlots =
                     (shipId != null)
@@ -4312,11 +4337,16 @@ public class CruiseService {
                             type, cruiseId);
             long availableSlots = Math.max(0, totalSlots - activeAssignments);
             BigDecimal baseFare = policy != null ? policy.getBaseFareForCabinType(type) : null;
-            boolean cabinSellable = sellable && availableSlots > 0 && baseFare != null;
+            var approvedRoom = roomRates.get(type);
+            if (cabinOnly && shipId!=null)
+                availableSlots = cabinAssignmentRepository.countFreePrivateRoomSeats(cruiseId,shipId,type.name());
+            boolean cabinSellable = sellable && availableSlots > 0
+                    && (cabinOnly ? approvedRoom!=null : baseFare!=null);
             cabinItems.add(
                     CabinTypeSellabilityItem.builder()
                             .cabinType(type)
                             .baseFare(baseFare)
+                            .approvedRoomPriceVnd(approvedRoom == null ? null : approvedRoom.roomAmountVnd())
                             .currency(currency)
                             .totalSlots(totalSlots)
                             .availableSlots(availableSlots)
@@ -4355,6 +4385,7 @@ public class CruiseService {
                 .transactionReady(sellable)
                 .publicDisplayEligible(sellable)
                 .publicSaleState(saleState)
+                .saleScope(cruise.getSaleScope())
                 .openedForSaleAt(cruise.getOpenedForSaleAt())
                 .evaluatedAt(Instant.now())
                 .saleState(saleState)

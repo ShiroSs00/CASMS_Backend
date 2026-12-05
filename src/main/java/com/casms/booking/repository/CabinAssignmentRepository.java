@@ -98,4 +98,18 @@ public interface CabinAssignmentRepository extends JpaRepository<CabinAssignment
             UUID bookingPassengerId);
 
     List<CabinAssignment> findByBookingPassengerBookingPassengerId(UUID bookingPassengerId);
+    @Query(value = """
+            SELECT COALESCE(sum(least(2,c.capacity)),0) FROM "Cabin" c
+            WHERE c.ship_id=:shipId AND c.status='AVAILABLE' AND c.capacity BETWEEN 1 AND 20
+              AND (CAST(:cabinType AS text) IS NULL OR c.cabin_type::text=:cabinType)
+              AND NOT EXISTS (
+                SELECT FROM "CabinAssignment" a
+                JOIN "BookingPassenger" p USING (booking_passenger_id)
+                JOIN "Booking" b USING (booking_id)
+                WHERE a.cabin_id=c.cabin_id AND b.cruise_id=:cruiseId AND a.valid_to IS NULL
+                  AND p.participation_status='Active' AND (b.booking_status='Confirmed'
+                    OR (b.booking_status='Draft' AND (b.hold_expires_at IS NULL OR b.hold_expires_at>now()))))
+            """, nativeQuery = true)
+    long countFreePrivateRoomSeats(@Param("cruiseId") UUID cruiseId, @Param("shipId") UUID shipId,
+            @Param("cabinType") String cabinType);
 }

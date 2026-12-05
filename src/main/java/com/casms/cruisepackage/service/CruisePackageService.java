@@ -897,6 +897,19 @@ public class CruisePackageService {
         repository.flush();
     }
 
+    @Transactional
+    public void deactivateFareSaleForCabinOnly(UUID cruiseId) {
+        actor(Role.OPERATIONS_MANAGER,"CRUISE_OPEN_SALE");
+        plans.lockOperational(cruiseId);
+        if (!plans.isApprovedCabinOnly(cruiseId))
+            fail("FARE_SALE_SCOPE_INVALID","Hồ sơ chưa duyệt phạm vi bán phòng độc lập.");
+        for (var offer : repository.offers(cruiseId)) {
+            offer.setSaleRequested(false);
+            offer.setSaleEnabled(false);
+        }
+        repository.flush();
+    }
+
     private OfferView offerView(DepartureCruisePackage offer) {
         var prices = repository.prices(offer.getId());
         var currency = saleCurrency(offer.getCruiseId());

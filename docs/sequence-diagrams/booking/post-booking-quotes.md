@@ -55,3 +55,9 @@ sequenceDiagram
 
 
 Giới hạn bán tách số khách và số cabin; tồn cabin vẫn dùng chung. [Luồng giới hạn](../cruisepackage/put-cruise-cruiseid-cruise-package-offers-offerid-sale-caps.md).
+
+### Booking chỉ cabin V3
+
+Gửi `cabinOnly: true` cùng cabinId vật lý của từng khách để lấy báo giá V3 chính thức. Tối đa 2 người/phòng, không nhận gói. Giá phòng VND từ hồ sơ OPS duyệt tính một lần theo cabin, thuế áp trên tổng tiền phòng và phí cảng tính theo hành khách. Backend lưu `roomRateApprovalRevision` và phân bổ giá phòng vào line đầu của mỗi cabin. Báo giá có thời hạn và chưa giữ chỗ.
+
+Chuyến mở CABIN_ONLY yêu cầu `cabinOnly: true`. Với chuyến WHOLE_CRUISE, điều kiện gói fare đang mở vẫn áp dụng dù khách chỉ chọn cabin.

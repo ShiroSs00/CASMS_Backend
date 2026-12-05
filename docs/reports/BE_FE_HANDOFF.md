@@ -360,3 +360,21 @@ GET /api/booking/available-cabins và GET /api/booking/3d-available-cabins trả
 Gọi `POST /api/booking/cabin-price-preview` với `cruiseId` và `rooms: [{cabinId, passengerCount}]`. Khách chưa đăng nhập có thể gọi. Booking Agent phải được phân công chuyến. Gửi từ 1 đến 50 phòng khác nhau, mỗi phòng tối đa 2 khách và trong giới hạn sức chứa thực tế.
 
 Phản hồi `200` trả `currency=VND`, `approvedRevision`, `rooms[].roomAmountVnd` và `roomSubtotalVnd`. Nội dung này dùng để hiển thị tiền phòng trước thuế, phí, bảo hiểm và dịch vụ. API chưa giữ chỗ hoặc phát hành mã báo giá thanh toán. Tải lại danh sách phòng khi gặp `409 CABIN_ROOM_UNAVAILABLE`. `409 CABIN_ROOM_RATE_NOT_APPROVED` cho biết chưa có giá duyệt phù hợp. Phòng trùng trả `400 CABIN_ROOM_DUPLICATE`.
+
+
+### Đặt phòng độc lập V3
+
+1. Chọn cabin vật lý từ danh sách phòng. Mỗi phòng nhận tối đa 2 khách và giá phòng tính một lần.
+2. Gửi POST /api/booking/quotes với `cabinOnly: true`, `currency: "VND"`, `cruiseId`, `paymentPlan` và `passengers: [{cabinId}, ...]`. Không gửi gói, giá gói hoặc chế độ giữ hạng. Khách có thể xem giá qua preview trước khi yêu cầu quote. Quote trả thuế, phí theo điều khoản bán của chuyến, quote ID và revision giá phòng đã duyệt.
+3. Gửi POST /api/booking cùng `cabinOnly: true`, `quoteId`, cabinId và số người tương ứng, thông tin khách và Idempotency-Key. Khách vãng lai gửi thêm quoteGuestToken. Backend chỉ giữ cabin khi tạo Draft thành công. Nếu cabin vừa được giữ hoặc giá đổi, tải lại lựa chọn và báo giá.
+4. Chấp nhận hợp đồng và thanh toán theo luồng booking hiện hành. Xác nhận giữ nguyên giá đã chốt. Đổi cabin sau đặt chưa hỗ trợ cho chế độ này.
+
+Phạm vi hiện tại áp dụng với chuyến V3 mở bán có snapshot giá phòng VND và điều khoản thương mại chung. Booking phòng độc lập dùng giá phòng và điều khoản thương mại chung; fare không tham gia tính giá hay cấp quyền lợi.
+
+### Mở bán chuyến V3 chỉ có cabin
+
+1. CRM cấu hình giá phòng VND và các bước chuẩn bị V3. Xóa lựa chọn fare trong hồ sơ nếu đã chọn. GET hồ sơ nháp vẫn trả `FARE_PLAN_SELECTION_REQUIRED` cho phương án bán fare mặc định; có thể chọn luồng phòng độc lập khi các điều kiện V3 khác đạt.
+2. Khi trình hồ sơ mới, thêm `saleScope: "CABIN_ONLY"` vào payload POST /api/cruise-plans/{cruiseId}/submit cùng revision, fingerprint và bằng chứng chuẩn bị. Hồ sơ đã trình trả `submittedSnapshot.plannedSaleScope: "CABIN_ONLY"`. Nếu vẫn có fare đã chọn, backend trả blocker `CABIN_ONLY_FARE_SELECTION_NOT_ALLOWED`.
+3. OPS được phân công duyệt hồ sơ và xác nhận READY như thông thường. Màn hình phê duyệt hiển thị giá từng hạng phòng và giữ nguyên các điều kiện bảo hiểm, nhân sự và điều khoản thương mại.
+4. Gọi GET /api/cruise/{cruiseId}/sale-readiness?saleScope=CABIN_ONLY, bỏ các tham số ID gói. Khi đủ điều kiện, POST /api/cruise/{cruiseId}/open-sale với `saleScope: "CABIN_ONLY"`, `expectedRevision`, `fingerprint`, `eventIdentity`. Chuyến mở bán không bật gói fare.
+5. Trang khám phá đọc `saleScope` và giá `cabinTypes[].approvedRoomPriceVnd` từ sellability. Dùng luồng báo giá và booking với `cabinOnly: true`; số chỗ hiển thị là chỗ trong phòng còn trống nguyên phòng và tối đa hai người/phòng.

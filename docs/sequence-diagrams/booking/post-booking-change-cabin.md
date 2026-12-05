@@ -50,3 +50,7 @@ sequenceDiagram
 ## CASMS-92 changed behavior review
 
 See [booking end-to-end flows](../CASMS-92-BOOKING-FLOWS.md) for reviewed ownership, identity mapping, financial projection, physical contract and transaction changes. Unchanged branches retain their earlier review status.
+
+### Booking chỉ cabin V3
+
+Booking phòng độc lập V3 chặn đổi phòng để bảo toàn cabin và giá đã chốt. Trên chuyến dùng unified package, cabin đích có người chiếm chỗ cũng bị từ chối để tránh dùng chung.

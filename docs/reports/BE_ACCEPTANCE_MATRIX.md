@@ -113,3 +113,16 @@ AC 06-AC01–04, 08-AC04, 08-AC07 và SLOT-AC15 có yêu cầu trình bày/đi�
 | Thuế và snapshot | Phí nội bộ tính thuế riêng. Phí công bố đã bao gồm VAT giữ mức công bố. Booking và hộp báo giá hồi quy qua. Tỷ giá, giá vé hỗn hợp và thuế ngoài chính sách được hỗ trợ cần xác minh riêng. |
 | Migration | Flyway cài mới đến V34, PostgreSQL QA nâng cấp V184 và kiểm khóa checksum. Bộ hồi quy 11/11, 0 lỗi, 0 bỏ qua. |
 | Một chuyến nội địa qua HTTP | 1/1 trên PostgreSQL QA. Từ chuẩn bị hồ sơ theo từng vai trò đến mở bán, báo giá 1.276.000 VND, tạo booking, xác nhận hợp đồng và thanh toán mô phỏng bằng Finance Officer, đọc lại booking Confirmed sau khi OPS đổi phí. Chuyến và lịch trình ban đầu dùng fixture. |
+
+### Booking V3 chỉ chọn cabin
+
+| Tiêu chí | Bằng chứng |
+| --- | --- |
+| Báo giá từ giá phòng đã duyệt | Suite Phase03 tạo hai báo giá VND trên chuyến thật đã mở bán. Giá phòng đã duyệt được cấp qua test spy, còn điều khoản, báo giá và booking chạy trên PostgreSQL QA. |
+| Giữ cabin độc quyền | Booking đầu lưu Draft theo tổng tiền trong quote. Booking thứ hai dùng quote riêng cho cùng cabin bị từ chối. Fixture rollback và chạy tiếp hồi quy tranh cabin cuối của fare package. |
+| Hồi quy và tài liệu | 20/20 ca đạt, gồm 19 ca BookingService và 1 ca tích hợp Phase03. Kiểm tra tài liệu đạt 917 route. |
+| Chưa có bằng chứng | Mở bán chuyến V3 chỉ có cabin, HTTP từ tạo chuyến đến thanh toán, sửa nhóm phòng, package riêng, voucher, quota quyền lợi và POS. |
+
+### Mở bán V3 chỉ cabin
+
+Ca tích hợp PostgreSQL Phase03 kiểm preflight không có fare, mở bán `CABIN_ONLY`, dữ liệu khám phá công khai theo loại phòng và báo giá thanh toán từ giá VND trong snapshot. Snapshot trạng thái APPROVED được dựng bằng bộ tạo snapshot thật, cổng READY nhân sự được giả lập. Ca này không thay thế nghiệm thu HTTP CRM trình hồ sơ, OPS duyệt và thanh toán trên cùng chuyến.

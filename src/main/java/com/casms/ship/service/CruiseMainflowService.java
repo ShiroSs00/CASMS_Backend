@@ -106,7 +106,13 @@ public class CruiseMainflowService {
             String preparationEvidence,
             Map<String, Long> preparationRevisions,
             Boolean recallPackages,
-            Boolean recallSaleTerms) {
+            Boolean recallSaleTerms,
+            String saleScope) {
+        public Action(Long expectedRevision, String reason, String fingerprint, String preparationEvidence,
+                Map<String, Long> preparationRevisions, Boolean recallPackages, Boolean recallSaleTerms) {
+            this(expectedRevision, reason, fingerprint, preparationEvidence, preparationRevisions,
+                    recallPackages, recallSaleTerms, null);
+        }
         public Action(Long expectedRevision, String reason, String fingerprint) {
             this(expectedRevision, reason, fingerprint, null, null, null, null);
         }
@@ -446,11 +452,12 @@ public class CruiseMainflowService {
 
     /** Only CRM-owned inputs: staff, preparations and attendance do not gate plan submission. */
     public String planSnapshot(UUID id) {
-        return planSnapshot(id, true);
+        return planSnapshot(id, true, cabinOnlyDossier(row(id)));
     }
 
-    private String planSnapshot(UUID id, boolean includeV3RoomRates) {
+    private String planSnapshot(UUID id, boolean includeV3RoomRates, boolean cabinOnly) {
         Map<String, Object> out = new TreeMap<>();
+        if (cabinOnly) out.put("plannedSaleScope", "CABIN_ONLY");
         String c =
                 jdbc.queryForObject(
                         "SELECT"
@@ -677,7 +684,7 @@ public class CruiseMainflowService {
     }
 
     private String readinessFingerprint(UUID id, String staffingEvidence, boolean includeV3RoomRates) {
-        StringBuilder evidence = new StringBuilder(planSnapshot(id, includeV3RoomRates));
+        StringBuilder evidence = new StringBuilder(planSnapshot(id, includeV3RoomRates, cabinOnlyDossier(row(id))));
         evidence.append(staffingEvidence);
         for (String table : List.of("CruiseRegulation"))
             evidence.append(
@@ -803,11 +810,7 @@ public class CruiseMainflowService {
                 """, id);
     }
 
-    private List<String> planBlockers(UUID id, Map<String, Object> c) {
-        return planBlockers(id, c, programIssues(id));
-    }
-
-    private List<String> planBlockers(UUID id, Map<String, Object> c, List<ProgramIssue> issues) {
+    private List<String> planBlockers(UUID id, Map<String, Object> c, List<ProgramIssue> issues, boolean cabinOnly) {
         List<String> b = new ArrayList<>();
         if (roomPriceProposals(id).stream().anyMatch(row -> Boolean.TRUE.equals(row.get("stale"))))
             b.add("CABIN_RATE_PROPOSAL_STALE");
@@ -879,7 +882,14 @@ public class CruiseMainflowService {
                         Boolean.class,
                         id))) b.add("ITINERARY_DAY_DATE_MISMATCH");
         if (usesUnifiedPackages(id)) {
-            b.addAll(packageSelections.getObject().blockers(id));
+            if (cabinOnly) {
+                if (!usesV3Staffing(id) || !"VND".equals(c.get("sale_currency")))
+                    b.add("CABIN_ONLY_V3_VND_REQUIRED");
+                if (!packageSelections.getObject().selections(id).isEmpty())
+                    b.add("CABIN_ONLY_FARE_SELECTION_NOT_ALLOWED");
+            } else {
+                b.addAll(packageSelections.getObject().blockers(id));
+            }
             var terms = saleTermsServices.getObject().read(id);
             if (terms.catalog()!=null)
                 terms.catalog().blockers().stream().map(DepartureChargeResolver.Blocker::code).distinct().forEach(b::add);
@@ -977,6 +987,17 @@ SELECT EXISTS(SELECT 1 FROM "CruisePricingPolicy" p JOIN "Cruise" c USING(cruise
                             (String) row.get("zone")));
     }
 
+    private boolean cabinOnlyDossier(Map<String, Object> review) {
+        if (!Set.of("SUBMITTED", "APPROVED").contains(status(review))) return false;
+        var submitted = json(review.get("snapshot"));
+        return submitted != null && "CABIN_ONLY".equals(submitted.path("plannedSaleScope").asText());
+    }
+
+    public boolean isApprovedCabinOnly(UUID id) {
+        var review = row(id);
+        return "APPROVED".equals(status(review)) && cabinOnlyDossier(review);
+    }
+
     private boolean usesLegacyRoomSnapshot(Map<String, Object> review) {
         if (!Set.of("SUBMITTED", "APPROVED").contains(status(review))) return false;
         var submitted = json(review.get("snapshot"));
@@ -1029,7 +1050,7 @@ SELECT EXISTS(SELECT 1 FROM "CruisePricingPolicy" p JOIN "Cruise" c USING(cruise
         boolean includeV3RoomRates = !usesLegacyRoomSnapshot(r);
         String fingerprint = readinessFingerprint(id, "[]", includeV3RoomRates);
         List<ProgramIssue> issues = programIssues(id);
-        List<String> planIssues = planBlockers(id, c, issues);
+        List<String> planIssues = planBlockers(id, c, issues, cabinOnlyDossier(r));
         List<String> b = new ArrayList<>(planIssues);
         if (!approved(id, r)) b.add("PLAN_APPROVAL_REQUIRED");
         if (usesUnifiedPackages(id)) b.addAll(commercialBlockers(id));
@@ -1327,7 +1348,18 @@ SELECT EXISTS(SELECT 1 FROM "CruisePricingPolicy" p JOIN "Cruise" c USING(cruise
         if (unified && Set.of("SUBMIT","APPROVE").contains(action)) {
             saleTermsServices.getObject().lockCatalogForApproval();
         }
-        String snapshot = planSnapshot(id);
+        boolean submittingNew = "SUBMIT".equals(action)
+                && Set.of("DRAFT", "WITHDRAWN", "REVISION_REQUESTED").contains(before);
+        boolean cabinOnly = cabinOnlyDossier(r);
+        if (submittingNew) {
+            if (request.saleScope()!=null && !Set.of("WHOLE_CRUISE","CABIN_ONLY").contains(request.saleScope()))
+                throw new BusinessException(HttpStatus.BAD_REQUEST, "FARE_SALE_SCOPE_INVALID", "Phạm vi bán không hợp lệ.");
+            cabinOnly = "CABIN_ONLY".equals(request.saleScope());
+            if (cabinOnly && (!unified || !usesV3Staffing(id) || !"VND".equals(c.get("sale_currency"))))
+                throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "CABIN_ONLY_V3_VND_REQUIRED",
+                        "Hồ sơ bán phòng độc lập cần chuẩn bị V3 và tiền tệ VND.");
+        }
+        String snapshot = planSnapshot(id, true, cabinOnly);
         if (unified && !Objects.equals(request.fingerprint(), readinessFingerprint(id)))
             throw new BusinessException(HttpStatus.CONFLICT, "READINESS_FINGERPRINT_STALE",
                     "Hồ sơ đã thay đổi. Tải lại để đối chiếu trước khi quyết định.");
@@ -1351,7 +1383,7 @@ SELECT EXISTS(SELECT 1 FROM "CruisePricingPolicy" p JOIN "Cruise" c USING(cruise
                 }
                 if (!Set.of("DRAFT", "WITHDRAWN", "REVISION_REQUESTED").contains(before))
                     throw conflict();
-                List<String> blockers = planBlockers(id, c);
+                List<String> blockers = planBlockers(id, c, programIssues(id), cabinOnly);
                 if (!blockers.isEmpty())
                     throw new BusinessException(
                             HttpStatus.UNPROCESSABLE_ENTITY,
@@ -1423,7 +1455,7 @@ SELECT EXISTS(SELECT 1 FROM "CruisePricingPolicy" p JOIN "Cruise" c USING(cruise
                 if ("APPROVE".equals(action)) {
                     // Review CRM-owned plan inputs here; staffing, preparation and guidance belong
                     // to FN-042.
-                    var blockers = planBlockers(id, c);
+                    var blockers = planBlockers(id, c, programIssues(id), cabinOnly);
                     if (!blockers.isEmpty())
                         throw new BusinessException(
                                 HttpStatus.UNPROCESSABLE_ENTITY,
@@ -1431,7 +1463,7 @@ SELECT EXISTS(SELECT 1 FROM "CruisePricingPolicy" p JOIN "Cruise" c USING(cruise
                                 "Plan approval checks incomplete",
                                 Map.of("blockers", blockers));
                     if (unified) {
-                        packageSelections.getObject().approve(id, actor);
+                        if (!cabinOnly) packageSelections.getObject().approve(id, actor);
                         var terms = saleTermsServices.getObject();
                         terms.ensureApprovedForPlan(id, actor);
                     } else if (Boolean.TRUE.equals(
@@ -1598,6 +1630,10 @@ SELECT EXISTS(SELECT 1 FROM "CruisePricingPolicy" p JOIN "Cruise" c USING(cruise
             var blockers = new ArrayList<String>();
             if (saleTermsServices.getObject().approvedFingerprint(id) == null)
                 blockers.add("COMMERCIAL_CATALOG_SNAPSHOT_REQUIRED");
+            if (isApprovedCabinOnly(id)) {
+                if (approvedRoomRates(id).isEmpty()) blockers.add("CABIN_ROOM_RATE_NOT_APPROVED");
+                return blockers;
+            }
             if (!Boolean.TRUE.equals(jdbc.queryForObject("""
                     SELECT EXISTS(SELECT 1 FROM "CruisePlanPackageSelectionItem" WHERE cruise_id=?)
                     AND NOT EXISTS(
@@ -1629,6 +1665,15 @@ SELECT EXISTS(SELECT 1 FROM "CruisePricingPolicy" p JOIN "Cruise" c USING(cruise
     // Quote readback converts an expected sale rejection into the persisted quote's INVALIDATED view.
     @Transactional(readOnly = true, noRollbackFor = BusinessException.class)
     public void requireBookable(UUID id) {
+        requireBookable(id, false);
+    }
+
+    @Transactional(readOnly = true, noRollbackFor = BusinessException.class)
+    public void requireCabinOnlyBookable(UUID id) {
+        requireBookable(id, true);
+    }
+
+    private void requireBookable(UUID id, boolean cabinOnly) {
         Map<String, Object> c = cruise(id, false);
         requireReady(id);
         var blockers = commercialBlockers(id);
@@ -1638,7 +1683,12 @@ SELECT EXISTS(SELECT 1 FROM "CruisePricingPolicy" p JOIN "Cruise" c USING(cruise
                     blockers.get(0),
                     "Điều kiện thương mại của chuyến chưa hoàn tất phê duyệt.");
         }
-        if (usesUnifiedPackages(id)) {
+        boolean approvedCabinOnly = isApprovedCabinOnly(id);
+        if (approvedCabinOnly && (!cabinOnly || !"CABIN_ONLY".equals(c.get("sale_scope")))) {
+            throw new BusinessException(HttpStatus.CONFLICT, "CABIN_ONLY_SCOPE_REQUIRED",
+                    "Chuyến này cần mở bán đúng phạm vi phòng độc lập đã duyệt.");
+        }
+        if (!approvedCabinOnly && usesUnifiedPackages(id)) {
             boolean hasBookablePackage = Boolean.TRUE.equals(jdbc.queryForObject("""
                     SELECT EXISTS(
                         SELECT 1 FROM "CruisePlanPackageSelectionItem" x
@@ -1676,7 +1726,7 @@ SELECT EXISTS(SELECT 1 FROM "CruisePricingPolicy" p JOIN "Cruise" c USING(cruise
     }
 
     public Set<UUID> approvedOfferIds(UUID id) {
-        if (!usesUnifiedPackages(id) || !isPlanApproved(id) || !commercialBlockers(id).isEmpty())
+        if (!usesUnifiedPackages(id) || isApprovedCabinOnly(id) || !isPlanApproved(id) || !commercialBlockers(id).isEmpty())
             return Set.of();
         return packageSelections.getObject().selections(id).stream()
                 .map(CruisePlanPackageSelectionService.Choice::offerId)

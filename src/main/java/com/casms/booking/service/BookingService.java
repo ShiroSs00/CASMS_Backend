@@ -252,7 +252,9 @@ public class BookingService {
 
     private Cruise requireCabinSale(UUID cruiseId) {
         Cruise cruise = getCruise(cruiseId);
-        mainflow.requireBookable(cruiseId);
+        if ("CABIN_ONLY".equals(cruise.getSaleScope()) && mainflow.isApprovedCabinOnly(cruiseId))
+            mainflow.requireCabinOnlyBookable(cruiseId);
+        else mainflow.requireBookable(cruiseId);
         if (cruise.getOpenedForSaleAt() == null || cruise.getStatus() != CruiseStatus.PUBLISHED) {
             throw new BusinessException(
                     HttpStatus.CONFLICT,
@@ -361,6 +363,8 @@ public class BookingService {
                             cabin.getCabinId(), cruiseId);
             int remaining = cabin.getCapacity() - (int) currentOccupied;
 
+            if (currentOccupied>0 && "CABIN_ONLY".equals(cruise.getSaleScope())
+                    && approvedRoomRates.containsKey(cabin.getCabinType())) continue;
             if (remaining > 0 && (minCapacity == null || remaining >= minCapacity)) {
                 AvailableCabinResponse res = new AvailableCabinResponse();
                 res.setCabinId(cabin.getCabinId());
@@ -631,7 +635,9 @@ public class BookingService {
                                 () ->
                                         new ResourceNotFoundException(
                                                 "Cruise", request.getCruiseId()));
-        mainflow.requireBookable(cruise.getCruiseId());
+        boolean cabinOnly = Boolean.TRUE.equals(request.getCabinOnly());
+        if (cabinOnly) mainflow.requireCabinOnlyBookable(cruise.getCruiseId());
+        else mainflow.requireBookable(cruise.getCruiseId());
         if (cruise.getOpenedForSaleAt() == null || cruise.getStatus() != CruiseStatus.PUBLISHED) {
             throw new BusinessException(
                     "INVALID_CRUISE_STATUS",
@@ -672,7 +678,8 @@ public class BookingService {
 
         boolean unified = mainflow.usesUnifiedPackages(cruise.getCruiseId());
         List<BookingResourceSelection> requested = request.getPassengers().stream()
-                .map(item -> BookingResourceSelection.from(item).validate(unified))
+                .map(BookingResourceSelection::from)
+                .map(selection -> cabinOnly ? selection.validateCabinOnly(unified) : selection.validate(unified))
                 .toList();
         if (unified) cruisePackageCabinMappings.lockShip(cruise.getShip().getShipId());
 
@@ -739,7 +746,7 @@ public class BookingService {
                                     + " shared across independent cruise-package groups",
                                 cabin.getCabinNumber()));
             }
-            if (passengersInCabin.size() > remaining) {
+            if (passengersInCabin.size() > remaining || (cabinOnly && passengersInCabin.size()>2)) {
                 throw new BusinessException(
                         "CABIN_OVERCAPACITY",
                         String.format(
@@ -873,12 +880,19 @@ public class BookingService {
             }
 
             quoteLineItems = readQuoteLines(validatedQuote);
+            if (cabinOnly != isCabinOnlyQuote(quoteLineItems)) throw quoteSelectionMismatch();
             matchedQuoteLines = matchQuoteLines(requested, quoteLineItems);
             if (unified) {
                 acceptedSaleTerms = verifyUnifiedQuote(cruise, validatedQuote, quoteLineItems);
                 verifyFareGroupIntegrity(matchedQuoteLines);
-                for (QuoteLineItem line : matchedQuoteLines)
-                    verifyFareCabin(cruise, validatedCabins.get(line.getCabinId()), line.getFareSelection());
+                for (QuoteLineItem line : matchedQuoteLines) {
+                    Cabin cabin = validatedCabins.get(line.getCabinId());
+                    if (cabinOnly) {
+                        if (cabin == null || cabin.getCabinType()!=line.getCabinType()) throw quoteSelectionMismatch();
+                    } else {
+                        verifyFareCabin(cruise, cabin, line.getFareSelection());
+                    }
+                }
                 fareHoldInventory.verify(cruise, matchedQuoteLines);
             }
         }
@@ -1100,7 +1114,12 @@ public class BookingService {
             bp.setBooking(booking);
             bp.setPassenger(passenger);
             bp.setParticipationStatus(BookingPassengerParticipationStatus.Active);
-            if (unified) {
+            if (cabinOnly) {
+                QuoteLineItem line = matchedQuoteLines.get(i);
+                bp.setRequestedCabinCategory(line.getCabinType().name());
+                bp.setCabinSelectionMode(line.getCabinSelectionMode());
+                bp.setCabinGroupKey(line.getCabinGroupKey());
+            } else if (unified) {
                 QuoteLineItem line = matchedQuoteLines.get(i);
                 var selection = line.getFareSelection();
                 bp.setRequestedCabinCategory(selection.cabinType().name());
@@ -1609,7 +1628,8 @@ public class BookingService {
         booking.setHoldExpiresAt(null);
         booking = bookingRepository.save(booking);
 
-        if (unifiedPurchase)
+        if (unifiedPurchase && (capacityPassengers.stream().anyMatch(p -> p.getFareOfferId()!=null)
+                || !isCommittedCabinOnly(booking)))
             cruisePackagePurchaseSnapshotService.captureConfirmed(booking.getBookingId());
 
         log.info("Confirmed booking reference: {}", booking.getBookingReference());
@@ -1809,7 +1829,7 @@ public class BookingService {
             throw new BusinessException(
                     "BOOKING_CANCELLED", "Cannot change cabin for a cancelled booking");
         }
-        if (bp.getFareOfferId() != null)
+        if (bp.getFareOfferId() != null || isCommittedCabinOnly(booking))
             throw new BusinessException(HttpStatus.CONFLICT, "FARE_CABIN_CHANGE_NOT_SUPPORTED",
                     "Đổi cabin của gói du thuyền cần kiểm tra lại nhóm và mapping đã mua.");
 
@@ -1839,7 +1859,8 @@ public class BookingService {
         long currentOccupied =
                 cabinAssignmentRepository.countActiveAssignmentsByCabinAndCruise(
                         newCabin.getCabinId(), cruise.getCruiseId());
-        if (currentOccupied >= newCabin.getCapacity()) {
+        if (currentOccupied >= newCabin.getCapacity()
+                || (currentOccupied>0 && mainflow.usesUnifiedPackages(cruise.getCruiseId()))) {
             throw new BusinessException("CABIN_FULL", "New cabin is already at full capacity");
         }
 
@@ -2551,15 +2572,18 @@ public class BookingService {
             throw new BusinessException(HttpStatus.BAD_REQUEST, "PASSENGER_REQUIRED", "Thiếu thông tin hành khách.");
 
         boolean unified = mainflow.usesUnifiedPackages(request.getCruiseId());
+        boolean cabinOnly = Boolean.TRUE.equals(request.getCabinOnly());
         List<BookingResourceSelection> requested = request.getPassengers().stream()
-                .map(item -> BookingResourceSelection.from(item).validate(unified))
+                .map(BookingResourceSelection::from)
+                .map(selection -> cabinOnly ? selection.validateCabinOnly(unified) : selection.validate(unified))
                 .toList();
 
         Cruise cruise = (unified ? cruiseRepository.findByIdForUpdate(request.getCruiseId())
                 : cruiseRepository.findById(request.getCruiseId()))
                 .orElseThrow(() -> new ResourceNotFoundException("Cruise", request.getCruiseId()));
 
-        mainflow.requireBookable(cruise.getCruiseId());
+        if (cabinOnly) mainflow.requireCabinOnlyBookable(cruise.getCruiseId());
+        else mainflow.requireBookable(cruise.getCruiseId());
         if (cruise.getOpenedForSaleAt() == null || cruise.getStatus() != CruiseStatus.PUBLISHED) {
             throw new BusinessException(
                     HttpStatus.UNPROCESSABLE_ENTITY,
@@ -2710,7 +2734,7 @@ public class BookingService {
                                 "Phòng %s đã được giữ/đặt bởi nhóm khác và không thể dùng chung",
                                 cabin.getCabinNumber()));
             }
-            if (passengersInCabin.size() > remaining) {
+            if (passengersInCabin.size() > remaining || (cabinOnly && passengersInCabin.size()>2)) {
                 throw new BusinessException(
                         HttpStatus.UNPROCESSABLE_ENTITY,
                         "CABIN_OVERCAPACITY",
@@ -2760,9 +2784,9 @@ public class BookingService {
             }
         }
 
-        List<QuoteLineItem> lineItems = unified
-                ? prepareFareLines(cruise, requested, validatedCabins)
-                : new ArrayList<>();
+        List<QuoteLineItem> lineItems = cabinOnly
+                ? prepareCabinOnlyLines(cruise, requested, validatedCabins)
+                : unified ? prepareFareLines(cruise, requested, validatedCabins) : new ArrayList<>();
         if (unified) fareHoldInventory.verify(cruise, lineItems);
         BigDecimal subtotalCabin = BigDecimal.ZERO;
         BigDecimal subtotalPackage = BigDecimal.ZERO;
@@ -3032,8 +3056,10 @@ public class BookingService {
                 var cruise = quote.getCruise();
                 EffectiveCommercialTermsService.SaleTerms saleTerms = null;
                 if (unifiedQuote) {
-                    mainflow.requireBookable(cruise.getCruiseId());
-                    saleTerms = verifyUnifiedQuote(cruise, quote, readQuoteLines(quote));
+                    var lines = readQuoteLines(quote);
+                    if (isCabinOnlyQuote(lines)) mainflow.requireCabinOnlyBookable(cruise.getCruiseId());
+                    else mainflow.requireBookable(cruise.getCruiseId());
+                    saleTerms = verifyUnifiedQuote(cruise, quote, lines);
                 }
                 if (quote.getCommercialTermsFingerprint() != null) {
                     if (unifiedQuote != mainflow.usesUnifiedPackages(cruise.getCruiseId())) {
@@ -3218,6 +3244,50 @@ public class BookingService {
 
     private record OfferPrice(UUID offerId, UUID priceId) {}
 
+    private boolean isCommittedCabinOnly(Booking booking) {
+        var quote = booking.getQuote();
+        return quote != null && quote.getPolicyVersion() != null && quote.getPolicyVersion().startsWith("TERMS-")
+                && isCabinOnlyQuote(readQuoteLines(quote));
+    }
+
+    private static boolean isCabinOnlyQuote(List<QuoteLineItem> lines) {
+        return lines.stream().anyMatch(line -> line.getRoomRateApprovalRevision()!=null);
+    }
+
+    private List<QuoteLineItem> prepareCabinOnlyLines(Cruise cruise, List<BookingResourceSelection> requested,
+            Map<UUID, Cabin> cabins) {
+        var rates = mainflow.approvedRoomRates(cruise.getCruiseId());
+        Set<UUID> chargedCabins = new HashSet<>();
+        List<QuoteLineItem> lines = new ArrayList<>();
+        for (var choice : requested) {
+            var cabin = cabins.get(choice.cabinId());
+            var rate = rates.get(cabin.getCabinType());
+            if (rate == null) throw new BusinessException(HttpStatus.CONFLICT, "CABIN_ROOM_RATE_NOT_APPROVED",
+                    "Loại phòng đã chọn chưa có giá VND V3 được phê duyệt.");
+            BigDecimal charge = chargedCabins.add(choice.cabinId()) ? rate.roomAmountVnd() : BigDecimal.ZERO;
+            lines.add(QuoteLineItem.builder().cabinId(choice.cabinId()).cabinType(cabin.getCabinType())
+                    .cabinNumber(cabin.getCabinNumber()).cabinSelectionMode(choice.mode()).cabinGroupKey(choice.groupKey())
+                    .roomRateApprovalRevision(rate.approvedRevision()).cabinPrice(charge).itemTotal(charge).build());
+        }
+        return lines;
+    }
+
+    private void verifyCabinOnlyRates(Cruise cruise, List<QuoteLineItem> lines) {
+        var rates = mainflow.approvedRoomRates(cruise.getCruiseId());
+        Map<UUID, List<QuoteLineItem>> grouped = lines.stream().collect(Collectors.groupingBy(QuoteLineItem::getCabinId));
+        for (var room : grouped.values()) {
+            var rate = rates.get(room.getFirst().getCabinType());
+            if (rate == null || room.size()>2 || room.stream().anyMatch(line -> line.getFareSelection()!=null
+                    || !Objects.equals(line.getRoomRateApprovalRevision(),rate.approvedRevision())
+                    || line.getCabinType()!=room.getFirst().getCabinType())
+                    || room.stream().map(QuoteLineItem::getItemTotal).reduce(BigDecimal.ZERO,BigDecimal::add)
+                            .compareTo(rate.roomAmountVnd())!=0) {
+                throw new BusinessException(HttpStatus.CONFLICT, "CABIN_ROOM_RATE_STALE",
+                        "Giá phòng trong báo giá đã thay đổi. Vui lòng lấy báo giá mới.");
+            }
+        }
+    }
+
     private List<QuoteLineItem> prepareFareLines(Cruise cruise, List<BookingResourceSelection> requested,
             Map<UUID, Cabin> cabins) {
         Map<OfferPrice, CruisePackagePurchaseSelection> selections = new HashMap<>();
@@ -3283,6 +3353,10 @@ public class BookingService {
                         .equals(quote.getFingerprint())) {
             throw new BusinessException(HttpStatus.CONFLICT, "QUOTE_POLICY_MISMATCH",
                     "Cấu hình thương mại đã thay đổi. Vui lòng lấy báo giá mới.");
+        }
+        if (isCabinOnlyQuote(lines)) {
+            verifyCabinOnlyRates(cruise, lines);
+            return terms;
         }
         Map<OfferPrice, CruisePackagePurchaseSelection> current = new HashMap<>();
         for (var line : lines) {

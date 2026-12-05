@@ -25,6 +25,8 @@ public class BookingQuoteRequest {
 
     private String currency;
 
+    private Boolean cabinOnly;
+
     private PaymentPlan paymentPlan;
 
     @NotEmpty(message = "Passenger items cannot be empty")

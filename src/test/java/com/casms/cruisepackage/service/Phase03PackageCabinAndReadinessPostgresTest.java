@@ -1,5 +1,6 @@
 package com.casms.cruisepackage.service;
 
+import org.springframework.boot.test.mock.mockito.SpyBean;
 import com.casms.ship.service.CruisePlanPackageSelectionService;
 
 import com.casms.booking.dto.request.BookingCreateRequest;
@@ -29,7 +30,9 @@ import com.casms.identity.enums.Role;
 import com.casms.identity.enums.UserStatus;
 import com.casms.identity.repository.RolePermissionRepository;
 import com.casms.security.principal.CasmsPrincipal;
+import com.casms.ship.dto.request.CruiseOpenSaleRequest;
 import com.casms.ship.entity.*;
+import com.casms.ship.service.CruiseService;
 import com.casms.ship.enums.*;
 import com.casms.ship.service.CruiseMainflowService;
 import com.casms.ship.service.CruiseWorkHandoffService;
@@ -89,8 +92,9 @@ class Phase03PackageCabinAndReadinessPostgresTest {
     @Autowired PackageCoverageService packageCoverageService;
     @Autowired CruisePackageRepository packageRepository;
     @Autowired CruiseWorkHandoffService handoffs;
-    @Autowired CruiseMainflowService mainframeService;
+    @SpyBean CruiseMainflowService mainframeService;
     @Autowired DepartureSaleTermsService saleTermsService;
+    @Autowired CruiseService cruiseService;
     @Autowired CruisePlanPackageSelectionService selections;
     @Autowired BookingService bookingService;
     @Autowired BookingRepository bookingRepository;
@@ -565,6 +569,9 @@ class Phase03PackageCabinAndReadinessPostgresTest {
         var mfView = mainframeService.get(f.cruiseId());
         assertEquals("READY", mfView.readyStatus(), () -> "Expected READY, view=" + mfView);
 
+        verifyCabinOnlyCommit(f);
+        verifyNoFareSaleScope(f);
+
         // Verify preparePurchase resolves BOTH activity occurrences without multiplying quantityLimit=1
         var selectionA = packageService.preparePurchase(f.cruiseId(), pricedA.offer().getId(), pricedA.currentApprovedPriceRevisionId());
         assertEquals(1,selectionA.maxSaleQuantity());
@@ -657,6 +664,102 @@ class Phase03PackageCabinAndReadinessPostgresTest {
             List<BookingCruisePackageBenefitSnapshot> bSnaps = packageRepository.purchasedBenefits(passengerId);
             assertEquals(1, bSnaps.size());
             assertEquals(1, bSnaps.getFirst().getQuantityLimit());
+        });
+    }
+
+    private void verifyNoFareSaleScope(BaseFixture fixture) {
+        // Keep real sale/catalog/availability paths while isolating the approved-workforce gate.
+        var target = AopTestUtils.<CruiseMainflowService>getTargetObject(mainframeService);
+        org.mockito.Mockito.doReturn(true).when(target).isReady(fixture.cruiseId());
+        org.mockito.Mockito.doCallRealMethod().when(mainframeService).approvedRoomRates(fixture.cruiseId());
+        var tx = new TransactionTemplate(txManager);
+        tx.executeWithoutResult(status -> {
+            status.setRollbackOnly();
+            jdbc.update("""
+                    DELETE FROM "CruisePlanPackageSelectionItem" WHERE cruise_id=?
+                    """, fixture.cruiseId());
+            jdbc.update("""
+                    INSERT INTO "StaffingRequest" (cruise_id,schedule_revision,requested_by,status,workflow_version,
+                        ship_review_workflow,asm_program_workflow)
+                    SELECT cruise_id,revision,?,'PENDING_ASM','V3',true,true FROM "Cruise" WHERE cruise_id=?
+                    """, fixture.crm().getUserId(), fixture.cruiseId());
+            jdbc.update("""
+                    UPDATE "Cruise" SET opened_for_sale_at=NULL,sale_scope=NULL,sale_event_identity=NULL
+                    WHERE cruise_id=?
+                    """, fixture.cruiseId());
+            String roomSnapshot = ReflectionTestUtils.invokeMethod(target, "planSnapshot", fixture.cruiseId(), true, true);
+            jdbc.update("""
+                    UPDATE "CruisePlanReview" SET revision=2, submitted_revision=1,
+                        snapshot=?::jsonb, fingerprint=?
+                    WHERE cruise_id=?
+                    """, roomSnapshot, CruiseMainflowService.hash(roomSnapshot), fixture.cruiseId());
+            BigDecimal roomPrice = mainframeService.approvedRoomRates(fixture.cruiseId())
+                    .get(CabinType.BALCONY).roomAmountVnd();
+            var ready = asActor(fixture.ops(), () -> cruiseService.validateSaleReadiness(
+                    fixture.cruiseId(), "CABIN_ONLY", Set.of(), Set.of()));
+            assertTrue(ready.isReady(), () -> "Cabin-only preflight " + ready.getBlockers());
+            var input = new CruiseOpenSaleRequest();
+            input.setExpectedRevision(ready.getCruiseRevision());
+            input.setSaleScope("CABIN_ONLY");
+            input.setFingerprint(ready.getFingerprint());
+            input.setEventIdentity("QA-CABIN-ONLY-" + UUID.randomUUID());
+            var opened = asActor(fixture.ops(), () -> cruiseService.openSale(fixture.cruiseId(),input,fixture.ops().getUserId()));
+            assertEquals("CABIN_ONLY",opened.getSaleScope());
+            assertTrue(packageService.requestedSaleOfferIds(fixture.cruiseId()).isEmpty());
+            var publicSale = cruiseService.getPublicSellability(fixture.cruiseId());
+            assertEquals("OPEN_FOR_SALE",publicSale.getSaleState());
+            assertEquals("CABIN_ONLY",publicSale.getSaleScope());
+            var balcony = publicSale.getCabinTypes().stream().filter(item -> item.getCabinType()==CabinType.BALCONY)
+                    .findFirst().orElseThrow();
+            assertTrue(balcony.isSellable());
+            assertEquals(2,balcony.getAvailableSlots());
+            assertEquals(0,roomPrice.compareTo(balcony.getApprovedRoomPriceVnd()));
+            var quoted = asActor(fixture.agent(), () -> bookingService.createQuote(BookingQuoteRequest.builder()
+                    .cruiseId(fixture.cruiseId()).currency("VND").paymentPlan(PaymentPlan.FULL).cabinOnly(true)
+                    .passengers(List.of(PassengerQuoteItem.builder().cabinId(fixture.balconyCabinId()).build()))
+                    .build(), fixture.agent()));
+            assertEquals(0,roomPrice.compareTo(quoted.getSubtotalAmount()));
+        });
+        org.mockito.Mockito.doCallRealMethod().when(target).isReady(fixture.cruiseId());
+    }
+
+    private void verifyCabinOnlyCommit(BaseFixture fixture) {
+        var rate = new BigDecimal("3300000");
+        org.mockito.Mockito.doReturn(java.util.Map.of(CabinType.BALCONY,
+                        new CruiseMainflowService.ApprovedRoomRate(rate, 8L)))
+                .when(mainframeService).approvedRoomRates(fixture.cruiseId());
+        var tx = new TransactionTemplate(txManager);
+        tx.executeWithoutResult(status -> {
+            status.setRollbackOnly();
+            asActor(fixture.agent(), () -> {
+                var quoteInput = BookingQuoteRequest.builder().cruiseId(fixture.cruiseId()).currency("VND")
+                        .cabinOnly(true).paymentPlan(PaymentPlan.FULL).passengers(List.of(
+                                PassengerQuoteItem.builder().cabinId(fixture.balconyCabinId()).build())).build();
+                var firstQuote = bookingService.createQuote(quoteInput, fixture.agent());
+                var secondQuote = bookingService.createQuote(quoteInput, fixture.agent());
+                assertEquals(0,rate.compareTo(firstQuote.getSubtotalAmount()));
+                assertEquals(8L, firstQuote.getLineItems().getFirst().getRoomRateApprovalRevision());
+                var contact = new PassengerBookingItemRequest();
+                contact.setFullName("QA private cabin");
+                contact.setDateOfBirth(LocalDate.of(1990, 1, 1));
+                contact.setNationality("VNM");
+                contact.setDocumentNumber("P-ROOM-QA");
+                contact.setEmail("qa-private-cabin@example.com");
+                contact.setPhoneNumber("+84900000003");
+                contact.setCabinId(fixture.balconyCabinId());
+                var request = new BookingCreateRequest();
+                request.setCruiseId(fixture.cruiseId());
+                request.setCurrency("VND");
+                request.setCabinOnly(true);
+                request.setQuoteId(firstQuote.getQuoteId());
+                request.setPassengers(List.of(contact));
+                var booking = bookingService.createBooking(request, fixture.agent());
+                assertEquals(0,booking.getAgreedFareAmount().compareTo(firstQuote.getTotalAmount()));
+                request.setQuoteId(secondQuote.getQuoteId());
+                assertEquals("CABIN_OVERCAPACITY", assertThrows(BusinessException.class,
+                        () -> bookingService.createBooking(request, fixture.agent())).getCode());
+                return null;
+            });
         });
     }
 

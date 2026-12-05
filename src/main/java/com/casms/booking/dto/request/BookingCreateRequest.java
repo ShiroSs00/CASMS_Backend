@@ -30,6 +30,9 @@ public class BookingCreateRequest {
     @Size(min = 3, max = 3, message = "Currency must be a 3-character ISO code")
     private String currency;
 
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private Boolean cabinOnly;
+
     @Schema(
             description = "Danh sách hành khách tham gia chuyến khởi hành (tối thiểu 1 người)",
             requiredMode = Schema.RequiredMode.REQUIRED)

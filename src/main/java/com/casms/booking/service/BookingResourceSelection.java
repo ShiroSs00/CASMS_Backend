@@ -50,6 +50,17 @@ record BookingResourceSelection(UUID cabinId, UUID tourPackageId, CabinSelection
         return new BookingResourceSelection(cabinId, null, mode, group, offerId, priceRevisionId);
     }
 
+    BookingResourceSelection validateCabinOnly(boolean unified) {
+        if (!unified || cabinId == null || tourPackageId != null || offerId != null || priceRevisionId != null
+                || (mode != null && mode != CabinSelectionMode.PHYSICAL_CABIN)
+                || (groupKey != null && !groupKey.isBlank() && !("CABIN:" + cabinId).equals(groupKey))) {
+            throw invalid("CABIN_ONLY_SELECTION_INVALID",
+                    "Chỉ chọn cabin vật lý, không kèm gói hoặc nhóm khác với cabin.");
+        }
+        return new BookingResourceSelection(cabinId, null, CabinSelectionMode.PHYSICAL_CABIN,
+                "CABIN:" + cabinId, null, null);
+    }
+
     private static BusinessException invalid(String code, String message) {
         return new BusinessException(HttpStatus.BAD_REQUEST, code, message);
     }

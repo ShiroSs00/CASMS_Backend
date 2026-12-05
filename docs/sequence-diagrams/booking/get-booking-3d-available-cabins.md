@@ -42,3 +42,7 @@ sequenceDiagram
 ```
 
 Sau khi kiểm tra mở bán, BookingService truy vấn snapshot V3 đã duyệt theo chuyến. `approvedRoomPriceVnd` là giá một phòng cho cả chuyến theo loại cabin và không nhân hệ số boong. Dữ liệu phục vụ hiển thị.
+
+### Booking chỉ cabin V3
+
+Chuyến đã mở CABIN_ONLY dùng kiểm tra điều khoản đã duyệt và danh sách cabin nguyên phòng; dữ liệu vị trí 3D giữ nguyên.

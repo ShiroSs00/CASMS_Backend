@@ -28,3 +28,7 @@ sequenceDiagram
 
     end
 ```
+
+### Booking chỉ cabin V3
+
+Quote phòng V3 còn hiệu lực giữ giá đã lưu và hiển thị `lineItems[].roomRateApprovalRevision`. Khi hồ sơ giá hoặc điều kiện bán thay đổi, quote đang ACTIVE có thể trả INVALIDATED.

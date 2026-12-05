@@ -51,6 +51,8 @@ public class CruiseSellabilityResponse {
                         + " DEPARTED, SOLD_OUT, DRAFT, CANCELLED)")
     private String saleState;
 
+    private String saleScope;
+
     private boolean transactionReady;
     private boolean publicDisplayEligible;
     private String publicSaleState;

@@ -78,3 +78,7 @@ Khi nhánh xử lý gọi kiểm tra chuẩn bị vận hành, yêu cầu nhân 
 Phép đối chiếu snapshot đã duyệt bao gồm bằng chứng giá phòng. Nếu căn cứ của giá đề xuất đã lưu thay đổi sau khi duyệt nhưng trước khi sẵn sàng, hồ sơ phải được cập nhật và duyệt lại.
 
 Kiểm tra hồ sơ V3 mới tính cả căn cứ giá phòng trong fingerprint. Hồ sơ đã nộp trước khi có `roomRatesV3` tiếp tục dùng định dạng fingerprint tương thích.
+
+### Phạm vi mở bán CABIN_ONLY V3
+
+Hồ sơ V3 CABIN_ONLY đã duyệt phải có giá phòng VND hợp lệ trong snapshot và điều khoản thương mại đã duyệt. Giữ kiểm tra bảo hiểm, external workforce, lịch, cửa sổ bán và các điều kiện vận hành chung.

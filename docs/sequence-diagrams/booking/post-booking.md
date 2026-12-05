@@ -60,3 +60,9 @@ sequenceDiagram
 
 
 Giới hạn bán tách số khách và số cabin; tồn cabin vẫn dùng chung. [Luồng giới hạn](../cruisepackage/put-cruise-cruiseid-cruise-package-offers-offerid-sale-caps.md).
+
+### Booking chỉ cabin V3
+
+Để đặt phòng V3, gửi `cabinOnly: true` cùng quoteId, cabinId và đúng số hành khách trong từng phòng. Backend khóa chuyến rồi cabin theo UUID, kiểm tra báo giá và revision giá hiện hành, đối chiếu nhóm, kiểm tra cabin chưa có người chiếm chỗ và nguồn cung đang giữ hạng. Transaction lưu Draft, cabin assignments, thời hạn giữ và quote đã sử dụng. Gửi lại với cùng Idempotency-Key theo quy tắc hiện có.
+
+Booking V3 cabin-only tái kiểm tra phạm vi đã mở và điều khoản chung trong giao dịch giữ chỗ.

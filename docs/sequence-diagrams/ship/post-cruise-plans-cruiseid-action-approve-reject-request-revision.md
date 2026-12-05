@@ -106,3 +106,7 @@ Giá phòng nhập theo loại, số đêm, tàu và mức tham chiếu được
 Khi duyệt, backend tính lại fingerprint cùng bằng chứng giá phòng và trạng thái `stale`. Căn cứ thay đổi sau khi nộp khiến fingerprint lệch, trả 409 `READINESS_FINGERPRINT_STALE` hoặc `PLAN_SNAPSHOT_STALE`. Tỷ lệ điều chỉnh được lưu trong snapshot của hồ sơ đã nộp.
 
 Duyệt trong transaction hồ sơ và đối chiếu căn cứ giá V3. Snapshot đã duyệt là nguồn giá công khai theo cabin type. Hồ sơ đã nộp trước đó dùng fingerprint tương thích.
+
+### Phạm vi mở bán CABIN_ONLY V3
+
+Hồ sơ room-only lấy phạm vi từ snapshot đã trình, đối chiếu fingerprint, duyệt điều khoản thuế/phí và staffing theo quy trình hiện hành. Không có giá/gói fare cần chuyển sang APPROVED. Một lần trình mới sau trả chỉnh sửa cần chọn lại scope.

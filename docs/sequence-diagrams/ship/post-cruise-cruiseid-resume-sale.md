@@ -32,3 +32,7 @@ sequenceDiagram
 ### Kiểm tra tàu và bố trí nhân sự
 
 Khi nhánh xử lý gọi kiểm tra chuẩn bị vận hành, yêu cầu nhân sự mới phải được vận hành duyệt và vẫn đáp ứng điều kiện về tàu, POS, định mức dịch vụ, khu vực và hoạt động. Kết quả còn thiếu được phản ánh qua kiểm tra staffing của bước hiện tại. [Luồng kiểm tra và bàn giao](../SHIP-STAFFING-HANDOFF.md).
+
+### Booking chỉ cabin V3
+
+Tiếp tục mở bán cả chuyến CABIN_ONLY dùng preflight cùng scope đã duyệt; không bật gói fare để đáp ứng readiness.

@@ -40,3 +40,7 @@ sequenceDiagram
 
     end
 ```
+
+### Booking chỉ cabin V3
+
+Kết quả gồm `saleScope`. CABIN_ONLY dùng giá phòng VND đã duyệt và tồn kho phòng chưa bị chiếm. `cabinTypes[].approvedRoomPriceVnd` là giá nguyên phòng. Số chỗ khả dụng của mỗi phòng tối đa hai và không có chỗ lẻ trong phòng đã giữ.

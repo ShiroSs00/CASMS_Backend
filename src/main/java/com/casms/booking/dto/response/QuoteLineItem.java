@@ -37,4 +37,6 @@ public class QuoteLineItem {
     private String cabinGroupKey;
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private CruisePackagePurchaseSelection fareSelection;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Long roomRateApprovalRevision;
 }
