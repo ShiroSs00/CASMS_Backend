@@ -109,3 +109,5 @@ Khi nộp hồ sơ V3 mới, backend lưu `roomRatesV3` vào snapshot. Thiếu c
 ### Phạm vi mở bán CABIN_ONLY V3
 
 CRM gửi `saleScope: "CABIN_ONLY"` khi trình mới hồ sơ V3 VND và danh sách fare đã chọn trống. Backend khóa chuyến, kiểm tra revision/fingerprint cùng các điều kiện chung, ghi `plannedSaleScope` trong snapshot. Có lựa chọn fare trả `CABIN_ONLY_FARE_SELECTION_NOT_ALLOWED`. Nếu không gửi scope, trình theo luồng fare hiện có.
+
+Hồ sơ V3 mới ghi `programSalePricesV3` theo mã lịch dịch vụ, hoạt động và tour bờ còn hiệu lực. Snapshot lưu số tiền, tiền tệ và đơn vị bán. Fingerprint đối chiếu căn cứ này trước khi duyệt và mở bán. Hồ sơ đã nộp trước thay đổi tiếp tục dùng định dạng snapshot đã lưu.

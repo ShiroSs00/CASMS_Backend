@@ -86,3 +86,5 @@ Giá phòng nhập theo loại, số đêm, tàu và mức tham chiếu được
 Snapshot đã nộp có `roomPriceProposals` khi có giá đề xuất cho loại cabin trên tàu. Các trường `adjustment_percent` và `stale` đi cùng giá, lý do và revision. `planBlockers` báo `CABIN_RATE_PROPOSAL_STALE` theo căn cứ hiện tại.
 
 `submittedSnapshot.roomRatesV3` gồm một dòng cho mỗi loại cabin có trên tàu, giá phòng/chuyến VND, số đêm và nguồn `REFERENCE` hoặc `PROPOSAL`.
+
+Hồ sơ V3 mới ghi `programSalePricesV3` theo mã lịch dịch vụ, hoạt động và tour bờ còn hiệu lực. Snapshot lưu số tiền, tiền tệ và đơn vị bán. Fingerprint đối chiếu căn cứ này trước khi duyệt và mở bán. Hồ sơ đã nộp trước thay đổi tiếp tục dùng định dạng snapshot đã lưu.

@@ -110,3 +110,5 @@ Duyệt trong transaction hồ sơ và đối chiếu căn cứ giá V3. Snapsho
 ### Phạm vi mở bán CABIN_ONLY V3
 
 Hồ sơ room-only lấy phạm vi từ snapshot đã trình, đối chiếu fingerprint, duyệt điều khoản thuế/phí và staffing theo quy trình hiện hành. Không có giá/gói fare cần chuyển sang APPROVED. Một lần trình mới sau trả chỉnh sửa cần chọn lại scope.
+
+Hồ sơ V3 mới ghi `programSalePricesV3` theo mã lịch dịch vụ, hoạt động và tour bờ còn hiệu lực. Snapshot lưu số tiền, tiền tệ và đơn vị bán. Fingerprint đối chiếu căn cứ này trước khi duyệt và mở bán. Hồ sơ đã nộp trước thay đổi tiếp tục dùng định dạng snapshot đã lưu.

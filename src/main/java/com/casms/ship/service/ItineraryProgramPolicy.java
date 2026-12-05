@@ -20,13 +20,36 @@ public class ItineraryProgramPolicy {
     private final JdbcTemplate jdbc;
     public record Issue(String code, String kind, UUID id, String message) {}
 
+    public List<java.util.Map<String, Object>> v3ProgramSalePrices(UUID cruiseId) {
+        return jdbc.queryForList("""
+                SELECT 'SERVICE' AS kind, w.service_schedule_id AS occurrence_id,
+                       COALESCE(w.proposed_sale_amount, s.price) AS amount,
+                       COALESCE(w.proposed_sale_currency, s.currency_code) AS currency,
+                       s.unit_code AS unit_code, w.proposed_sale_reason AS adjustment_reason
+                FROM "ServiceSchedule" w JOIN "Service" s USING (service_id)
+                WHERE w.cruise_id = ? AND w.status <> 'CANCELLED'
+                  AND w.cruise_stop_id IS NULL AND w.operational_window_id IS NULL
+                UNION ALL
+                SELECT 'ACTIVITY', a.onboard_activity_id, a.price, a.currency_code, 'PERSON', NULL
+                FROM "OnboardActivity" a
+                WHERE a.cruise_id = ? AND NOT a.catalog_entry AND a.status <> 'CANCELLED'
+                UNION ALL
+                SELECT 'SHORE', e.shore_excursion_id, e.price, e.currency_code, 'PERSON', NULL
+                FROM "Itinerary" i JOIN "CruiseStop" st USING (itinerary_id)
+                JOIN "ShoreExcursion" e USING (cruise_stop_id)
+                WHERE i.cruise_id = ? AND e.status <> 'CANCELLED'
+                ORDER BY kind, occurrence_id
+                """, cruiseId, cruiseId, cruiseId);
+    }
+
     public List<Issue> v3CommercialSupplyIssues(UUID cruiseId) {
         return jdbc.query("""
                 WITH voyage AS (
                     SELECT ?::uuid AS id WHERE EXISTS (SELECT FROM "StaffingRequest"
                         WHERE cruise_id=? AND workflow_version='V3' AND status NOT IN ('CANCELLED','RETURNED'))
                 ), program AS (
-                    SELECT 'SERVICE' AS kind,w.service_schedule_id AS id,w.starts_at,w.ends_at,s.price,s.currency_code
+                    SELECT 'SERVICE' AS kind,w.service_schedule_id AS id,w.starts_at,w.ends_at,COALESCE(w.proposed_sale_amount,s.price) AS price,
+                        COALESCE(w.proposed_sale_currency,s.currency_code) AS currency_code
                     FROM voyage v JOIN "ServiceSchedule" w ON w.cruise_id=v.id JOIN "Service" s USING(service_id)
                     WHERE w.status<>'CANCELLED' AND w.cruise_stop_id IS NULL AND w.operational_window_id IS NULL
                     UNION ALL

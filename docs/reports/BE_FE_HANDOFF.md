@@ -378,3 +378,9 @@ Phạm vi hiện tại áp dụng với chuyến V3 mở bán có snapshot giá 
 3. OPS được phân công duyệt hồ sơ và xác nhận READY như thông thường. Màn hình phê duyệt hiển thị giá từng hạng phòng và giữ nguyên các điều kiện bảo hiểm, nhân sự và điều khoản thương mại.
 4. Gọi GET /api/cruise/{cruiseId}/sale-readiness?saleScope=CABIN_ONLY, bỏ các tham số ID gói. Khi đủ điều kiện, POST /api/cruise/{cruiseId}/open-sale với `saleScope: "CABIN_ONLY"`, `expectedRevision`, `fingerprint`, `eventIdentity`. Chuyến mở bán không bật gói fare.
 5. Trang khám phá đọc `saleScope` và giá `cabinTypes[].approvedRoomPriceVnd` từ sellability. Dùng luồng báo giá và booking với `cabinOnly: true`; số chỗ hiển thị là chỗ trong phòng còn trống nguyên phòng và tối đa hai người/phòng.
+
+### Giá bán chương trình V3
+
+Trong chi tiết hồ sơ, OPS đọc `submittedSnapshot.programSalePricesV3`. Dùng `kind` và `occurrence_id` để xác định lịch. `amount`, `currency` và `unit_code` là căn cứ giá bán đã trình, tách khỏi giá vốn nhà cung ứng. Hồ sơ cũ có thể thiếu mảng này. API đặt dịch vụ và POS hiện chưa tính tiền theo mảng này.
+
+ASM cập nhật giá qua PUT /api/cruise-plans/{cruiseId}/service-schedules/{id}/sale-price với If-Match là revision chuyến và body gồm `amount` (số nguyên VND, có thể bằng 0) và `reason`. Khi lưu thành công, dùng `cruiseRevision` mới. Hồ sơ có thêm `adjustment_reason` cho dòng đã chỉnh.

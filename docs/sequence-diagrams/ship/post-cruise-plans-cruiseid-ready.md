@@ -82,3 +82,5 @@ Kiểm tra hồ sơ V3 mới tính cả căn cứ giá phòng trong fingerprint.
 ### Phạm vi mở bán CABIN_ONLY V3
 
 Hồ sơ V3 CABIN_ONLY đã duyệt phải có giá phòng VND hợp lệ trong snapshot và điều khoản thương mại đã duyệt. Giữ kiểm tra bảo hiểm, external workforce, lịch, cửa sổ bán và các điều kiện vận hành chung.
+
+Hồ sơ V3 mới ghi `programSalePricesV3` theo mã lịch dịch vụ, hoạt động và tour bờ còn hiệu lực. Snapshot lưu số tiền, tiền tệ và đơn vị bán. Fingerprint đối chiếu căn cứ này trước khi duyệt và mở bán. Hồ sơ đã nộp trước thay đổi tiếp tục dùng định dạng snapshot đã lưu.

@@ -52,7 +52,7 @@ class FlywayMigrationPostgresIntegrationTest {
     private static final String[] PROD_LOCATIONS = {
         "classpath:db/legacy-migration", "classpath:db/prod-migration"
     };
-    private static final String LATEST = "200";
+    private static final String LATEST = "201";
 
     private final List<String> createdDatabases = new ArrayList<>();
 
@@ -198,7 +198,7 @@ class FlywayMigrationPostgresIntegrationTest {
 
         flyway.migrate();
 
-        assertEquals("50", flyway.info().current().getVersion().getVersion());
+        assertEquals("51", flyway.info().current().getVersion().getVersion());
         assertTrue(flyway.validateWithResult().validationSuccessful);
         try (Connection c = connect(db)) {
             assertEquals(1L, count(c, "SELECT count(*) FROM flyway_schema_history WHERE version='16' AND success"));

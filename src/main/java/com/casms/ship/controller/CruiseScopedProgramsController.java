@@ -73,6 +73,38 @@ public class CruiseScopedProgramsController {
     public record ResponsibleUserInput(UUID userId) {}
     public record ActivityAreaInput(@NotNull UUID areaId) {}
 
+    public record ServiceSalePriceInput(@NotNull @PositiveOrZero @Digits(integer=15, fraction=4) BigDecimal amount,
+                                        @NotBlank @Size(max=1000) String reason) {}
+    public record ServiceSalePriceView(UUID scheduleId, BigDecimal amount, String currency, String reason,
+                                       long cruiseRevision) {}
+
+    @PutMapping("/service-schedules/{id}/sale-price")
+    public ApiResponse<ServiceSalePriceView> updateServiceSalePrice(
+            @PathVariable UUID cruiseId, @PathVariable UUID id, @RequestHeader("If-Match") Long expected,
+            @Valid @RequestBody ServiceSalePriceInput input) {
+        start(cruiseId, expected);
+        String currency = jdbc.queryForObject("SELECT sale_currency FROM \"Cruise\" WHERE cruise_id=?",
+                String.class, cruiseId);
+        if (!"VND".equals(currency) || input.amount().stripTrailingZeros().scale() > 0) {
+            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "SERVICE_SALE_PRICE_VND_REQUIRED",
+                    "Giá dịch vụ V3 dùng số tiền nguyên VND.");
+        }
+        int changed = jdbc.update("""
+                UPDATE "ServiceSchedule" w
+                SET proposed_sale_amount=?, proposed_sale_currency=?, proposed_sale_reason=?
+                WHERE w.service_schedule_id=? AND w.cruise_id=? AND w.status<>'CANCELLED'
+                  AND w.cruise_stop_id IS NULL AND w.operational_window_id IS NULL
+                  AND EXISTS (SELECT 1 FROM "StaffingRequest" r WHERE r.cruise_id=w.cruise_id
+                              AND r.workflow_version='V3' AND r.status NOT IN ('CANCELLED','RETURNED'))
+                """, input.amount(), currency, input.reason().trim(), id, cruiseId);
+        if (changed == 0) {
+            throw new BusinessException(HttpStatus.NOT_FOUND, "V3_SERVICE_SCHEDULE_NOT_FOUND",
+                    "Không tìm thấy lịch dịch vụ V3 còn hiệu lực trong chuyến.");
+        }
+        finish(cruiseId);
+        return ApiResponse.success(new ServiceSalePriceView(id, input.amount(), currency, input.reason().trim(), expected + 1));
+    }
+
     private void setActivityArea(OnboardActivity activity, UUID areaId) {
         if (areaId == null) return;
         UUID deckId = programPolicy.prepareActivityArea(areaId, activity.getCruise().getCruiseId());

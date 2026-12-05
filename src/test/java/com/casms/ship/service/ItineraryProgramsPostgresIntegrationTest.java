@@ -671,6 +671,22 @@ class ItineraryProgramsPostgresIntegrationTest {
                 VALUES (?,?,?,?,?,'QA missing supply',5) RETURNING service_schedule_id
                 """, UUID.class, "QA-"+UUID.randomUUID(),standardService,cruiseId,
                 Timestamp.from(departure.plusSeconds(3600)),Timestamp.from(departure.plusSeconds(7200)));
+        var programPrices = staffingJson.readTree(plans.planSnapshot(cruiseId)).path("programSalePricesV3");
+        assertTrue(java.util.stream.StreamSupport.stream(programPrices.spliterator(), false)
+                .anyMatch(rate -> missingSupply.toString().equals(rate.path("occurrence_id").asText())
+                        && "SERVICE".equals(rate.path("kind").asText()) && rate.path("amount").decimalValue().signum()>0));
+        jdbc.update("UPDATE \"Cruise\" SET sale_currency='VND' WHERE cruise_id=?", cruiseId);
+        mvc.perform(put("/cruise-plans/{id}/service-schedules/{schedule}/sale-price", cruiseId, missingSupply)
+                        .header("Authorization", token(asm)).header("If-Match", revision())
+                        .contentType("application/json").content("""
+                        {"amount":0,"reason":"Đã bao gồm trong chuyến"}
+                        """))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.amount").value(0));
+        var adjustedPrices = staffingJson.readTree(plans.planSnapshot(cruiseId)).path("programSalePricesV3");
+        assertTrue(java.util.stream.StreamSupport.stream(adjustedPrices.spliterator(), false)
+                .anyMatch(rate -> missingSupply.toString().equals(rate.path("occurrence_id").asText())
+                        && rate.path("amount").decimalValue().signum() == 0
+                        && !rate.path("adjustment_reason").asText().isBlank()));
         mvc.perform(put("/cruise-work/{id}/ASM",cruiseId).header("Authorization",token(asm))
                         .contentType("application/json").content(staffingJson.writeValueAsBytes(java.util.Map.of(
                                 "revision",accepted.path("revision").asLong(),"action","COMPLETE","response","QA supply guard"))))

@@ -472,6 +472,14 @@ public class CruiseMainflowService {
         var roomPrices = roomPriceProposals(id);
         if (!roomPrices.isEmpty()) out.put("roomPriceProposals", roomPrices);
         if (includeV3RoomRates && usesV3Staffing(id)) out.put("roomRatesV3", currentV3RoomRates(id));
+        if (usesV3Staffing(id)) {
+            var review = row(id);
+            var submitted = json(review.get("snapshot"));
+            if (!Set.of("SUBMITTED", "APPROVED").contains(status(review))
+                    || submitted != null && submitted.has("programSalePricesV3")) {
+                out.put("programSalePricesV3", programPolicy.v3ProgramSalePrices(id));
+            }
+        }
         var privateRegulation = jdbc.queryForList("""
                 SELECT private_regulation_revision,private_regulation_content FROM "Cruise"
                 WHERE cruise_id=? AND private_regulation_revision>0

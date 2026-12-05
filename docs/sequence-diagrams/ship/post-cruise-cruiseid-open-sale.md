@@ -37,6 +37,8 @@ Xác nhận sẵn sàng phụ thuộc vào fingerprint hồ sơ. Khi bằng ch�
 
 Kiểm tra hồ sơ V3 mới tính cả căn cứ giá phòng trong fingerprint. Hồ sơ đã nộp trước khi có `roomRatesV3` tiếp tục dùng định dạng fingerprint tương thích.
 
-### Booking chỉ cabin V3
+### Phạm vi mở bán CABIN_ONLY V3
 
 OPS gửi `saleScope: "CABIN_ONLY"`, expectedRevision, fingerprint từ preflight CABIN_ONLY và eventIdentity, bỏ package IDs. Backend tái kiểm tra dưới khóa chuyến, vô hiệu hóa cờ bán của mọi fare đã cấu hình, lưu phạm vi và mở itinerary. Báo giá cabin chỉ bỏ điều kiện fare đang bán khi phạm vi thực tế và phạm vi đã duyệt cùng là CABIN_ONLY.
+
+Hồ sơ V3 mới ghi `programSalePricesV3` theo mã lịch dịch vụ, hoạt động và tour bờ còn hiệu lực. Snapshot lưu số tiền, tiền tệ và đơn vị bán. Fingerprint đối chiếu căn cứ này trước khi duyệt và mở bán. Hồ sơ đã nộp trước thay đổi tiếp tục dùng định dạng snapshot đã lưu.
