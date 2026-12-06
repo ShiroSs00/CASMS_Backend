@@ -31,7 +31,12 @@ public class CruisePackageEntitlementService {
             List<Map<String,Object>> registrations,List<Blocker> blockers,boolean canRegister) {}
 
     public List<EntitlementView> list(UUID bookingId) {
-        return jdbc.queryForList("SELECT booking_passenger_id FROM \"BookingFareSnapshot\" WHERE booking_id=? ORDER BY booking_passenger_id",UUID.class,bookingId)
+        return jdbc.queryForList("""
+                SELECT booking_passenger_id FROM "BookingFareSnapshot" WHERE booking_id=?
+                UNION
+                SELECT booking_passenger_id FROM "BookingServicePackageSnapshot" WHERE booking_id=?
+                ORDER BY 1
+                """, UUID.class, bookingId, bookingId)
                 .stream().flatMap(id->repository.purchasedBenefits(id).stream()).map(this::view).toList();
     }
     @JsonInclude(JsonInclude.Include.ALWAYS)
@@ -181,9 +186,14 @@ public class CruisePackageEntitlementService {
     private List<Blocker> blockers(BookingCruisePackageBenefitSnapshot grant) {
         var result=new ArrayList<Blocker>();
         boolean confirmed=Boolean.TRUE.equals(jdbc.queryForObject("""
-                SELECT EXISTS(SELECT 1 FROM "BookingFareSnapshot" f JOIN "BookingPassenger" p USING(booking_passenger_id)
-                JOIN "Booking" b ON b.booking_id=f.booking_id AND b.booking_id=p.booking_id
-                WHERE f.booking_passenger_id=? AND b.booking_status='Confirmed' AND p.participation_status='Active')
+                SELECT EXISTS(
+                    SELECT 1 FROM "BookingPassenger" p JOIN "Booking" b USING(booking_id)
+                    WHERE p.booking_passenger_id=? AND b.booking_status='Confirmed' AND p.participation_status='Active'
+                      AND (
+                          EXISTS(SELECT 1 FROM "BookingFareSnapshot" f WHERE f.booking_passenger_id=p.booking_passenger_id AND f.booking_id=b.booking_id)
+                          OR EXISTS(SELECT 1 FROM "BookingServicePackageSnapshot" s WHERE s.booking_passenger_id=p.booking_passenger_id AND s.booking_id=b.booking_id)
+                      )
+                )
                 """,Boolean.class,grant.getBookingPassengerId()));
         if(!confirmed)result.add(new Blocker("ENTITLEMENT_NOT_ACTIVE","Đặt chỗ chưa xác nhận hoặc hành khách/đặt chỗ không còn hiệu lực.",grant.getId()));
         if(grant.getEntitlementGrantedAt()==null)result.add(new Blocker("ENTITLEMENT_NOT_FOUND","Chưa có grant được cấp từ xác nhận mua thực tế.",grant.getId()));
@@ -237,7 +247,12 @@ public class CruisePackageEntitlementService {
         if(remaining!=null&&remaining==0)issues.add(new Blocker("ENTITLEMENT_EXHAUSTED","Quyền lợi đã dùng hết số lượng được cấp.",grant.getId()));
         if(grant.getUsageEndsAt()!=null&&!grant.getUsageEndsAt().isAfter(Instant.now()))
             issues.add(new Blocker("BENEFIT_USAGE_WINDOW_INVALID","Khoảng sử dụng đã kết thúc; không đăng ký lần phục vụ mới.",grant.getId()));
-        String packageName=jdbc.queryForObject("SELECT template_name FROM \"BookingFareSnapshot\" WHERE booking_passenger_id=?",String.class,grant.getBookingPassengerId());
+        String packageName=jdbc.queryForObject("""
+                SELECT COALESCE(
+                    (SELECT template_name FROM "BookingFareSnapshot" WHERE booking_passenger_id=? LIMIT 1),
+                    (SELECT package_name FROM "BookingServicePackageSnapshot" WHERE booking_passenger_id=? LIMIT 1)
+                )
+                """, String.class, grant.getBookingPassengerId(), grant.getBookingPassengerId());
         var registrations=new ArrayList<Map<String,Object>>(jdbc.queryForList("SELECT registration_id AS operation_id,'REGISTRATION' AS operation_type,status::text AS status,quantity FROM \"Registration\" WHERE fare_benefit_snapshot_id=? ORDER BY registration_time,registration_id",grant.getId()));
         registrations.addAll(jdbc.queryForList("SELECT service_request_id AS operation_id,'SERVICE_REQUEST' AS operation_type,status::text AS status,quantity FROM \"ServiceRequest\" WHERE fare_benefit_snapshot_id=? ORDER BY request_time,service_request_id",grant.getId()));
         return new EntitlementView(grant.getId(),grant.getBookingPassengerId(),grant.getResourceName(),grant.getInclusion(),packageName,

@@ -455,29 +455,35 @@ public class CruisePreparationService {
                     BigDecimal fixed = rs.getBigDecimal(5);
                     BigDecimal variableTotal = rs.getBigDecimal(6);
                     var supplyRows = jdbc.queryForList("""
-                            SELECT currency, cost_component_snapshot, unit_snapshot,
-                                   workforce_position IS NOT NULL AS is_workforce,
-                                   COALESCE(SUM(quantity * unit_cost_snapshot), 0) AS amt,
-                                   COUNT(*) FILTER (WHERE unit_cost_snapshot IS NULL OR cost_component_snapshot IS NULL) AS missing_cnt
+                            SELECT assignment_id, currency, cost_component_snapshot, unit_snapshot,
+                                   workforce_position,
+                                   quantity * unit_cost_snapshot AS amt,
+                                   (unit_cost_snapshot IS NULL OR cost_component_snapshot IS NULL) AS is_missing
                             FROM "CruiseSupplyAssignment"
                             WHERE cruise_id=? AND status IN ('DRAFT','CONFIRMED')
-                            GROUP BY currency, cost_component_snapshot, unit_snapshot, workforce_position IS NOT NULL
                             """, cruiseId);
                     BigDecimal supplyFixedVnd = BigDecimal.ZERO;
                     BigDecimal supplyVariableVnd = BigDecimal.ZERO;
-                    boolean hasAllInWorkforce = false;
+                    Set<UUID> activeSupplyIds = new java.util.HashSet<>();
+                    Set<String> allInWorkforcePositions = new java.util.HashSet<>();
                     boolean supplyIncomplete = false;
                     for (var sRow : supplyRows) {
-                        long missingCnt = ((Number) sRow.get("missing_cnt")).longValue();
-                        String cur = sRow.get("currency") == null ? "" : String.valueOf(sRow.get("currency")).trim();
-                        if (missingCnt > 0 || !"VND".equals(cur)) {
+                        if (Boolean.TRUE.equals(sRow.get("is_missing"))) {
                             supplyIncomplete = true;
                             break;
                         }
+                        String cur = sRow.get("currency") == null ? "" : String.valueOf(sRow.get("currency")).trim();
+                        if (!"VND".equals(cur)) {
+                            supplyIncomplete = true;
+                            break;
+                        }
+                        UUID aId = (UUID) sRow.get("assignment_id");
+                        if (aId != null) activeSupplyIds.add(aId);
                         String comp = String.valueOf(sRow.get("cost_component_snapshot"));
                         String unit = sRow.get("unit_snapshot") == null ? "" : String.valueOf(sRow.get("unit_snapshot")).toUpperCase();
-                        if ("ALL_IN".equals(comp) && Boolean.TRUE.equals(sRow.get("is_workforce"))) {
-                            hasAllInWorkforce = true;
+                        String wfPos = sRow.get("workforce_position") == null ? null : String.valueOf(sRow.get("workforce_position")).trim().toUpperCase();
+                        if ("ALL_IN".equals(comp) && wfPos != null && !wfPos.isEmpty()) {
+                            allInWorkforcePositions.add(wfPos);
                         }
                         BigDecimal amt = (BigDecimal) sRow.get("amt");
                         if (amt != null) {
@@ -488,21 +494,43 @@ public class CruisePreparationService {
                             }
                         }
                     }
-                    // Avoid double-counting manual CREW/LABOR/STAFF lines when ALL_IN workforce offering already covers labor
+                    // Dedup ONLY manual cost lines that actually overlap with an active supply assignment or an ALL_IN workforce position
                     BigDecimal manualFixed = fixed;
-                    if (hasAllInWorkforce && manualFixed != null) {
-                        BigDecimal dupLabor = jdbc.queryForObject("""
+                    if (manualFixed != null && (!activeSupplyIds.isEmpty() || !allInWorkforcePositions.isEmpty())) {
+                        var manualFixedLines = jdbc.queryForList("""
                                 WITH latest AS (
-                                    SELECT DISTINCT ON (line_key) status, basis, category, estimated_vnd
+                                    SELECT DISTINCT ON (line_key) status, basis, category, rate_code, description,
+                                           supply_assignment_id, estimated_vnd
                                     FROM "CruiseCostLine" WHERE cruise_id=?
                                     ORDER BY line_key, revision DESC
                                 )
-                                SELECT COALESCE(SUM(estimated_vnd), 0) FROM latest
+                                SELECT category, rate_code, description, supply_assignment_id, estimated_vnd
+                                FROM latest
                                 WHERE status IN ('DRAFT','APPROVED') AND basis='FIXED'
-                                  AND upper(category) IN ('CREW','LABOR','STAFF')
-                                """, BigDecimal.class, cruiseId);
-                        if (dupLabor != null && dupLabor.signum() > 0) {
-                            manualFixed = manualFixed.subtract(dupLabor).max(BigDecimal.ZERO);
+                                """, cruiseId);
+                        BigDecimal dupAmount = BigDecimal.ZERO;
+                        for (var mLine : manualFixedLines) {
+                            BigDecimal est = (BigDecimal) mLine.get("estimated_vnd");
+                            if (est == null || est.signum() <= 0) continue;
+                            UUID linkedSupplyId = (UUID) mLine.get("supply_assignment_id");
+                            if (linkedSupplyId != null && activeSupplyIds.contains(linkedSupplyId)) {
+                                dupAmount = dupAmount.add(est);
+                                continue;
+                            }
+                            if (!allInWorkforcePositions.isEmpty()) {
+                                String cat = mLine.get("category") == null ? "" : String.valueOf(mLine.get("category")).trim().toUpperCase();
+                                String rc = mLine.get("rate_code") == null ? "" : String.valueOf(mLine.get("rate_code")).trim().toUpperCase();
+                                String desc = mLine.get("description") == null ? "" : String.valueOf(mLine.get("description")).trim().toUpperCase();
+                                boolean laborCat = Set.of("CREW", "LABOR", "STAFF", "CAPTAIN", "HOUSEKEEPING").contains(cat);
+                                boolean matchesAllInPos = allInWorkforcePositions.stream()
+                                        .anyMatch(pos -> cat.equals(pos) || rc.contains(pos) || desc.contains(pos));
+                                if (laborCat && matchesAllInPos) {
+                                    dupAmount = dupAmount.add(est);
+                                }
+                            }
+                        }
+                        if (dupAmount.signum() > 0) {
+                            manualFixed = manualFixed.subtract(dupAmount).max(BigDecimal.ZERO);
                         }
                     }
                     BigDecimal totalFixed = manualFixed == null
@@ -510,23 +538,32 @@ public class CruisePreparationService {
                             : manualFixed.add(supplyFixedVnd);
                     BigDecimal totalVariable = (variableTotal == null ? BigDecimal.ZERO : variableTotal).add(supplyVariableVnd);
 
-                    // Compute V3 revenue: room-mix (rooms_by_type * room_rate) + package (count * net_price) + ancillary
+                    // Compute V3 revenue: V3 cruises MUST provide room-mix basis (no fallback to fare * passengers)
+                    boolean isV3Cruise = Boolean.TRUE.equals(jdbc.queryForObject("""
+                            SELECT EXISTS(SELECT 1 FROM "StaffingRequest" WHERE cruise_id=? AND workflow_version='V3')
+                                OR EXISTS(SELECT 1 FROM "CruiseRoomPriceProposal" WHERE cruise_id=?)
+                            """, Boolean.class, cruiseId, cruiseId));
                     ForecastAssumption assumption = readForecastAssumption(cruiseId);
                     BigDecimal totalRevenue = null;
                     boolean revenueIncomplete = false;
                     if (assumption.forecastRoomsByType() != null && !assumption.forecastRoomsByType().isEmpty()) {
                         BigDecimal roomRev = BigDecimal.ZERO;
+                        int totalForecastRooms = 0;
+                        int totalForecastRoomCapacity = 0;
                         for (var entry : assumption.forecastRoomsByType().entrySet()) {
                             String cType = entry.getKey().trim().toUpperCase();
                             int rooms = entry.getValue() == null ? 0 : entry.getValue();
                             if (rooms < 0) { revenueIncomplete = true; break; }
                             if (rooms == 0) continue;
-                            // Validate room count does not exceed ship physical cabins of this type
-                            Integer physicalRooms = jdbc.queryForObject("""
-                                    SELECT count(*) FROM "Cabin" b JOIN "Cruise" c USING (ship_id)
+                            // Validate room count & physical cabin capacity for this cabin type
+                            var capRows = jdbc.queryForList("""
+                                    SELECT count(*) AS cnt, COALESCE(MAX(b.capacity), 2) AS max_cap
+                                    FROM "Cabin" b JOIN "Cruise" c USING (ship_id)
                                     WHERE c.cruise_id=? AND b.cabin_type::text=?
-                                    """, Integer.class, cruiseId, cType);
-                            if (physicalRooms == null || rooms > physicalRooms) {
+                                    """, cruiseId, cType);
+                            int physicalRooms = capRows.isEmpty() ? 0 : ((Number) capRows.getFirst().get("cnt")).intValue();
+                            int maxCapPerRoom = capRows.isEmpty() ? 2 : Math.min(2, ((Number) capRows.getFirst().get("max_cap")).intValue());
+                            if (rooms > physicalRooms) {
                                 revenueIncomplete = true; break;
                             }
                             BigDecimal roomRate = jdbc.queryForList("""
@@ -539,18 +576,39 @@ public class CruisePreparationService {
                             if (roomRate == null || roomRate.signum() <= 0) {
                                 revenueIncomplete = true; break;
                             }
+                            totalForecastRooms += rooms;
+                            totalForecastRoomCapacity += rooms * Math.max(1, maxCapPerRoom);
                             roomRev = roomRev.add(roomRate.multiply(BigDecimal.valueOf(rooms)));
                         }
+                        if (totalForecastRooms <= 0 || passengers == null || passengers <= 0 || passengers > totalForecastRoomCapacity) {
+                            revenueIncomplete = true;
+                        }
+                        // Validate package forecast count and price consistency
+                        BigDecimal pkgRev = BigDecimal.ZERO;
                         if (!revenueIncomplete) {
-                            BigDecimal pkgRev = (assumption.forecastPackageCount() != null && assumption.forecastPackageNetVnd() != null)
-                                    ? assumption.forecastPackageNetVnd().multiply(BigDecimal.valueOf(assumption.forecastPackageCount()))
-                                    : BigDecimal.ZERO;
+                            Integer pkgCount = assumption.forecastPackageCount();
+                            BigDecimal pkgNet = assumption.forecastPackageNetVnd();
+                            if (pkgCount != null) {
+                                if (pkgCount < 0 || pkgCount > passengers) {
+                                    revenueIncomplete = true;
+                                } else if (pkgCount > 0) {
+                                    if (pkgNet == null || pkgNet.signum() <= 0) {
+                                        revenueIncomplete = true;
+                                    } else {
+                                        pkgRev = pkgNet.multiply(BigDecimal.valueOf(pkgCount));
+                                    }
+                                }
+                            } else if (pkgNet != null && pkgNet.signum() > 0) {
+                                revenueIncomplete = true;
+                            }
+                        }
+                        if (!revenueIncomplete) {
                             BigDecimal ancRev = (ancillary != null && passengers != null && passengers > 0)
                                     ? ancillary.multiply(BigDecimal.valueOf(passengers))
                                     : BigDecimal.ZERO;
                             totalRevenue = roomRev.add(pkgRev).add(ancRev);
                         }
-                    } else if (fare != null && ancillary != null && passengers != null && passengers > 0) {
+                    } else if (!isV3Cruise && fare != null && ancillary != null && passengers != null && passengers > 0) {
                         BigDecimal pkgRev = (assumption.forecastPackageCount() != null && assumption.forecastPackageNetVnd() != null)
                                 ? assumption.forecastPackageNetVnd().multiply(BigDecimal.valueOf(assumption.forecastPackageCount()))
                                 : BigDecimal.ZERO;

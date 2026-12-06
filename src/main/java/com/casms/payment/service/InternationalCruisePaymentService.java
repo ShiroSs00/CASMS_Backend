@@ -1391,7 +1391,12 @@ public class InternationalCruisePaymentService {
                 item.setFinalSettlement(savedSettlement);
                 item.setSourceTransaction(tx);
                 item.setItemType(tx.getTransactionType().name());
-                item.setDescription(tx.getDescription() != null ? tx.getDescription() : tx.getServiceReference());
+                String desc = tx.getDescription() != null && !tx.getDescription().isBlank()
+                        ? tx.getDescription()
+                        : (tx.getServiceReference() != null && !tx.getServiceReference().isBlank()
+                                ? tx.getServiceReference()
+                                : "Onboard " + tx.getTransactionType().name());
+                item.setDescription(desc);
                 item.setAmount(tx.getAmount());
                 item.setCurrency(baseCurr);
                 item.setOccurredAt(tx.getTransactionTime());

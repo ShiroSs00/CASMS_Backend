@@ -503,20 +503,35 @@ public class PosService {
         String taxBasis = "ZERO_RATED";
         if (v3Approved && jdbc != null) {
             java.time.LocalDate effectiveDate = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Ho_Chi_Minh"));
-            var taxRows = jdbc.queryForList("""
-                    SELECT tax_code, rate FROM "TaxRateCatalog"
-                    WHERE active AND country_code='VN'
-                      AND tax_code IN ('VAT_STANDARD','VAT_REDUCED_ELIGIBLE')
-                      AND effective_from <= ?
-                      AND (effective_to IS NULL OR ? < effective_to)
-                    ORDER BY CASE WHEN tax_code='VAT_STANDARD' THEN 0 ELSE 1 END, effective_from DESC
-                    LIMIT 1
-                    """, java.sql.Date.valueOf(effectiveDate), java.sql.Date.valueOf(effectiveDate));
-            if (taxRows.isEmpty()) {
-                throw invalid("TAX_CATALOG_POLICY_MISSING", "Thiếu chính sách thuế trong TaxRateCatalog cho dịch vụ bán trên tàu.");
+            String svcType = catalog.getServiceType() == null ? "GENERAL" : catalog.getServiceType().toString().trim().toUpperCase(java.util.Locale.ROOT);
+            Set<String> excludedTypes = Set.of(
+                    "TELECOM", "WIFI", "INTERNET", "FINANCE", "BANKING", "INSURANCE",
+                    "REAL_ESTATE", "CASINO", "ALCOHOL", "TOBACCO", "EXCISE", "RETAIL_LUXURY");
+            List<String> preferredCodes = excludedTypes.contains(svcType)
+                    ? List.of("VAT_STANDARD")
+                    : List.of("VAT_REDUCED_ELIGIBLE", "VAT_STANDARD");
+            Map<String, Object> matchedTax = null;
+            for (String code : preferredCodes) {
+                var taxRows = jdbc.queryForList("""
+                        SELECT tax_code, rate FROM "TaxRateCatalog"
+                        WHERE active AND country_code='VN'
+                          AND tax_code=?
+                          AND effective_from <= ?
+                          AND (effective_to IS NULL OR ? < effective_to)
+                        ORDER BY effective_from DESC
+                        LIMIT 1
+                        """, code, java.sql.Date.valueOf(effectiveDate), java.sql.Date.valueOf(effectiveDate));
+                if (!taxRows.isEmpty()) {
+                    matchedTax = taxRows.getFirst();
+                    break;
+                }
             }
-            taxCode = String.valueOf(taxRows.getFirst().get("tax_code"));
-            taxRate = (BigDecimal) taxRows.getFirst().get("rate");
+            if (matchedTax == null) {
+                throw invalid("TAX_CATALOG_POLICY_MISSING",
+                        "Thiếu chính sách thuế trong TaxRateCatalog cho dịch vụ " + svcType + " ngày " + effectiveDate + ".");
+            }
+            taxCode = String.valueOf(matchedTax.get("tax_code"));
+            taxRate = (BigDecimal) matchedTax.get("rate");
             taxBasis = taxRate.signum() == 0 ? "ZERO_RATED" : "EXCLUSIVE";
         }
         int moneyScale = "VND".equals(currency) ? 0 : 2;

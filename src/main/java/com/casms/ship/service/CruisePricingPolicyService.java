@@ -174,6 +174,13 @@ public class CruisePricingPolicyService {
     public CruisePricingPolicyResponse savePricingPolicy(
             UUID cruiseId, CruisePricingPolicyRequest request, UUID actorId) {
         actor(actorId, false);
+        if (jdbc != null && Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS(SELECT 1 FROM "StaffingRequest" WHERE cruise_id=? AND workflow_version='V3')
+                    OR EXISTS(SELECT 1 FROM "CruiseRoomPriceProposal" WHERE cruise_id=?)
+                """, Boolean.class, cruiseId, cruiseId))) {
+            throw new BusinessException(HttpStatus.GONE, "LEGACY_PRICING_POLICY_RETIRED_FOR_V3",
+                    "Chính sách giá cũ (fare/hệ số boong) đã ngừng áp dụng cho chuyến V3. Sử dụng đề xuất giá phòng V3.");
+        }
         plans.assertEditable(cruiseId);
         var cruise =
                 cruiseRepository

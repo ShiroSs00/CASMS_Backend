@@ -78,7 +78,18 @@ public class CruisePlanPackageSelectionService {
     }
 
     @Transactional
+    private void rejectLegacyFareOnV3(UUID cruiseId) {
+        if (Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS(SELECT 1 FROM "StaffingRequest" WHERE cruise_id=? AND workflow_version='V3')
+                    OR EXISTS(SELECT 1 FROM "CruiseRoomPriceProposal" WHERE cruise_id=?)
+                """, Boolean.class, cruiseId, cruiseId))) {
+            throw new BusinessException(HttpStatus.GONE, "LEGACY_FARE_PACKAGE_RETIRED_FOR_V3",
+                    "Không thể gắn gói fare cũ lên chuyến V3. Sử dụng gói dịch vụ V3 (service-packages).");
+        }
+    }
+
     public IntentView saveIntents(UUID cruiseId, WriteIntent input, UUID actor) {
+        rejectLegacyFareOnV3(cruiseId);
         plans.assertEditable(cruiseId);
         List<UUID> shipRows = jdbc.query(
                 "SELECT ship_id FROM \"Cruise\" WHERE cruise_id = ? FOR NO KEY UPDATE",
@@ -143,6 +154,7 @@ public class CruisePlanPackageSelectionService {
 
     @Transactional
     public View save(UUID cruiseId, Write input, UUID actor) {
+        rejectLegacyFareOnV3(cruiseId);
         plans.assertEditable(cruiseId);
         requireUnified(cruiseId);
         if (revision(cruiseId) != input.expectedSelectionRevision())

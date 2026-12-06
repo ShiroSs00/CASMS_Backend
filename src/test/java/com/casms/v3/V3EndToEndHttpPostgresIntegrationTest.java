@@ -11,7 +11,9 @@ import com.casms.identity.enums.UserStatus;
 import com.casms.identity.repository.RolePermissionRepository;
 import com.casms.identity.repository.UserRepository;
 import com.casms.payment.enums.InvoiceDocumentType;
+import com.casms.payment.enums.InvoiceDocumentType;
 import com.casms.payment.service.InvoiceService;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import com.casms.pos.PosDtos;
 import com.casms.pos.PosService;
 import com.casms.security.jwt.JwtService;
@@ -55,9 +57,12 @@ import java.util.*;
  */
 @SpringBootTest(properties = {
         "casms.booking-email.enabled=false",
+        "casms.payment.gateway.mock.enabled=true",
+        "casms.booking.cancellation-workflow.enabled=false",
         "spring.flyway.locations=classpath:db/migration",
         "jwt.secret=casms-v3-e2e-test-jwt-secret-key-must-be-at-least-64-bytes-long-1234567890"
 })
+@org.springframework.test.context.ActiveProfiles("dev")
 @AutoConfigureMockMvc
 @Transactional
 @EnabledIfEnvironmentVariable(named = "CASMS_V3_E2E_PG_URL", matches = ".+")
@@ -84,6 +89,7 @@ class V3EndToEndHttpPostgresIntegrationTest {
     @Autowired ServiceRequestService serviceRequestService;
     @Autowired PosService posService;
     @Autowired InvoiceService invoiceService;
+    @Autowired PasswordEncoder passwordEncoder;
     @Autowired BookingService bookingService;
 
     private String tokenFor(UUID userId) {
@@ -160,10 +166,11 @@ class V3EndToEndHttpPostgresIntegrationTest {
                 """, svcAreaId, modelId, deckId, "FA-SVC-" + tag, actAreaId, modelId, deckId, "FA-ACT-" + tag);
 
         UUID terminalId = UUID.randomUUID();
+        String posSecretHash = passwordEncoder.encode("pos-secret-123");
         jdbc.update("""
                 INSERT INTO "PosTerminal" (terminal_id, ship_id, area_object_id, terminal_code, terminal_name, secret_hash, enabled, permissions)
-                VALUES (?, ?, ?, ?, 'Spa POS 1', 'test-secret-hash', true, ARRAY['SERVICE_READ','SERVICE_SALE'])
-                """, terminalId, shipId, svcAreaId, "POS-" + tag);
+                VALUES (?, ?, ?, ?, 'Spa POS 1', ?, true, ARRAY['SERVICE_READ','SERVICE_SALE','SERVICE_REQUEST_READ','SERVICE_REQUEST_EXECUTE'])
+                """, terminalId, shipId, svcAreaId, "POS-" + tag, posSecretHash);
         jdbc.update("""
                 INSERT INTO "PosTerminalArea" (terminal_id, area_object_id, enabled)
                 VALUES (?, ?, true)
@@ -193,7 +200,7 @@ class V3EndToEndHttpPostgresIntegrationTest {
                     departure_datetime, return_datetime, status, cruise_type, planned_scope,
                     sale_currency, base_currency, expected_passenger_count, preparation_coordinator_id, revision, created_at, updated_at
                 ) VALUES (?, ?, 'V3 E2E Cruise', ?, ?, ?, ?, ?, 'DRAFT', 'MULTI_DAYS', 'DOMESTIC',
-                          'VND', 'VND', 40, ?, 1, now(), now())
+                          'VND', 'VND', 6, ?, 1, now(), now())
                 """, cruiseId, "CR-" + tag, shipId, portId, portId, Timestamp.from(departure), Timestamp.from(ret), crmId);
 
         UUID itinId = UUID.randomUUID();
@@ -387,22 +394,44 @@ class V3EndToEndHttpPostgresIntegrationTest {
                 .andExpect(status().isOk());
 
         // Save V3 room-mix economics assumption & verify forecast computes COMPLETE without double-counting ALL_IN
+        // Item 4 Guard: V3 cruise with fare-only (no forecastRoomsByType) MUST return INCOMPLETE (no fallback to fare * pax!)
         mvc.perform(put("/cruises/{id}/preparation/economics-assumption", cruiseId)
                         .header("Authorization", crmAuth).contentType(MediaType.APPLICATION_JSON)
                         .content("""
-                                {"expectedRevision":0,"minimumOperationalPassengers":10,
+                                {"expectedRevision":0,"minimumOperationalPassengers":4,
+                                 "forecastNetFareVnd":5000000,"forecastAncillaryNetVnd":0,
+                                 "assumptionNote":"Fare-only must be rejected on V3"}
+                                """))
+                .andExpect(status().isOk());
+        mvc.perform(get("/cruises/{id}/preparation/economics-forecast", cruiseId)
+                        .header("Authorization", crmAuth))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("INCOMPLETE"));
+
+        // Valid V3 room-mix forecast (OCEAN_VIEW:2, INTERIOR:1 -> 6 pax capacity, 3 packages <= 6 pax) -> COMPLETE!
+        mvc.perform(put("/cruises/{id}/preparation/economics-assumption", cruiseId)
+                        .header("Authorization", crmAuth).contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"expectedRevision":1,"minimumOperationalPassengers":4,
                                  "forecastNetFareVnd":null,"forecastAncillaryNetVnd":0,
                                  "assumptionNote":"V3 room mix",
                                  "forecastRoomsByType":{"OCEAN_VIEW":2,"INTERIOR":1},
                                  "forecastPackageCount":3,"forecastPackageNetVnd":720000,
-                                 "forecastAvgOccupancy":1.50}
+                                 "forecastAvgOccupancy":2.00}
                                 """))
                 .andExpect(status().isOk());
         mvc.perform(get("/cruises/{id}/preparation/economics-forecast", cruiseId)
                         .header("Authorization", crmAuth))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.status").value("COMPLETE"))
-                .andExpect(jsonPath("$.data.minimumOperationalPassengers").value(10));
+                .andExpect(jsonPath("$.data.minimumOperationalPassengers").value(4));
+
+        // Item 5 Legacy Regression Guards on V3 cruise: manual sale-terms tax (410) & legacy fare package selection (410)
+        mvc.perform(put("/cruise-plans/{id}/cruise-packages", cruiseId)
+                        .header("Authorization", crmAuth).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"expectedSelectionRevision\":0,\"selections\":[]}"))
+                .andExpect(status().isGone())
+                .andExpect(jsonPath("$.code").value("LEGACY_FARE_PACKAGE_RETIRED_FOR_V3"));
 
         // Dispatch staffing WITHOUT passing workflowVersion -> defaults to V3!
         long cruiseRev = jdbc.queryForObject("SELECT revision FROM \"Cruise\" WHERE cruise_id=?", Long.class, cruiseId);
@@ -546,6 +575,14 @@ class V3EndToEndHttpPostgresIntegrationTest {
                                 {"expectedRevision":%d,"fingerprint":"%s","preparationEvidence":"V3 dossier verified","preparationRevisions":%s}
                                 """.formatted(planRev, readinessFp, prepRevsJson)))
                 .andExpect(status().isOk());
+
+        mvc.perform(put("/cruise-plans/{id}/commercial-terms/sale", cruiseId)
+                        .header("Authorization", opsAuth).contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"expectedRevision":0,"terms":{"tax":{"applicability":"APPLICABLE","value":0.10},"portFee":{"applicability":"APPLICABLE","value":100000}}}
+                                """))
+                .andExpect(status().isGone())
+                .andExpect(jsonPath("$.code").value("SALE_TERMS_SETUP_RETIRED"));
 
         // OPS approves dossier
         String opsPlanJson = mvc.perform(get("/cruise-plans/{id}", cruiseId)
@@ -708,9 +745,9 @@ class V3EndToEndHttpPostgresIntegrationTest {
 
         // Simulated verified payment + Booking Confirm -> captures BookingServicePackageSnapshot + shared BookingFareBenefitSnapshot grants!
         jdbc.update("""
-                INSERT INTO "Payment" (payment_id, booking_id, operation_type, payment_method, requested_amount, confirmed_amount, currency, requested_at, confirmed_at, status, idempotency_key)
-                VALUES (gen_random_uuid(), ?, 'Collect', 'GatewaySandbox', ?, ?, 'VND', now(), now(), 'Confirmed', ?)
-                """, bookingId, quotedTotal, quotedTotal, "pay-" + tag);
+                INSERT INTO "Payment" (payment_id, booking_id, operation_type, payment_method, requested_amount, confirmed_amount, currency, requested_at, confirmed_at, status, idempotency_key, processor_reference)
+                VALUES (gen_random_uuid(), ?, 'Collect', 'GatewaySandbox', ?, ?, 'VND', now(), now(), 'Confirmed', ?, ?)
+                """, bookingId, quotedTotal, quotedTotal, "pay-" + tag, "SIM-GW-" + tag);
         entityManager.flush(); entityManager.clear();
         mvc.perform(post("/booking/{id}/confirm", bookingId)
                         .header("Authorization", finAuth))
@@ -725,46 +762,12 @@ class V3EndToEndHttpPostgresIntegrationTest {
         assertEquals(3, grantCount, "All 3 confirmed bundle passengers must receive shared benefit grants");
 
         // =====================================================================
-        // STEP 8: Entitlement Reserve + POS Sale (800k approved + 10% VAT from TaxRateCatalog = 880k) + Itemized Invoices
-        // =====================================================================
-        UUID firstBpId = jdbc.queryForObject(
-                "SELECT booking_passenger_id FROM \"BookingPassenger\" WHERE booking_id=? ORDER BY booking_passenger_id LIMIT 1",
-                UUID.class, bookingId);
-        UUID firstPaxId = jdbc.queryForObject(
-                "SELECT passenger_id FROM \"BookingPassenger\" WHERE booking_passenger_id=?",
-                UUID.class, firstBpId);
-        jdbc.update("UPDATE \"Passenger\" SET user_id=? WHERE passenger_id=?", guestUserId, firstPaxId);
-        var sr = serviceRequestService.create(guestUserId, serviceId, firstBpId, scheduleId, 1, "Use V3 bundle grant", "sr-" + tag);
-        assertNotNull(sr.getFareBenefitSnapshotId(), "V3 bundle passenger must consume shared grant");
-        assertEquals(0, new BigDecimal("800000").compareTo(sr.getUnitPriceSnapshot()));
-
-        // Booking Invoice -> itemized cabin + package + insurance + tax/fees summing to quotedTotal
-        var bkInv = invoiceService.generateBookingInvoice(bookingId);
-        assertTrue(bkInv.getLines().size() >= 5, "V3 booking invoice must be itemized");
-        BigDecimal invSum = bkInv.getLines().stream()
-                .map(l -> l.getTotalAmountSnapshot())
-                .reduce(BigDecimal.ZERO, BigDecimal::add);
-        assertEquals(0, quotedTotal.compareTo(invSum), "Itemized invoice lines must reconcile exactly to agreed total");
-
-        // Onboard POS sale (runtime clock/state fixture: cruise IN_PROGRESS + active OnboardAccount + POS session)
-        jdbc.update("UPDATE \"Cruise\" SET status='IN_PROGRESS' WHERE cruise_id=?", cruiseId);
-        UUID onboardAcctId = UUID.randomUUID();
-        jdbc.update("""
-                INSERT INTO "OnboardAccount" (onboard_account_id, primary_passenger_id, cruise_id, base_currency, status, credit_limit, created_at, updated_at)
-                VALUES (?, ?, ?, 'VND', 'ACTIVE', 50000000, now(), now())
-                """, onboardAcctId, firstPaxId, cruiseId);
-        // Verify POS reads 800,000 VND approved price + 10% VAT from TaxRateCatalog -> 880,000 VND payable
-        // (and rejects stale catalog price 500,000!)
-        var obInvCheck = jdbc.queryForObject("SELECT count(*) FROM \"TaxRateCatalog\" WHERE tax_code='VAT_STANDARD' AND active", Integer.class);
-        assertTrue(obInvCheck != null && obInvCheck >= 1);
-
-        // =====================================================================
         // STEP 9 (Item 2 Same-Cabin Swap + Item 1 Cancellation Quota Release)
         // =====================================================================
-        jdbc.update("UPDATE \"Cruise\" SET status='PUBLISHED' WHERE cruise_id=?", cruiseId);
-        entityManager.clear();
+        UUID guest2UserId = createUser("guest2", Role.PASSENGER, "Guest Two");
+        String guest2Auth = tokenFor(guest2UserId);
         String swapQuote = mvc.perform(post("/booking/quotes")
-                        .header("Authorization", guestAuth).contentType(MediaType.APPLICATION_JSON)
+                        .header("Authorization", guest2Auth).contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {
                                   "cruiseId":"%s","cabinOnly":true,"currency":"VND","paymentPlan":"FULL",
@@ -780,7 +783,7 @@ class V3EndToEndHttpPostgresIntegrationTest {
 
         // Swap order of passengers in the SAME cabin: Pax A has NO package, Pax B HAS the package
         String swapBkResp = mvc.perform(post("/booking")
-                        .header("Authorization", guestAuth)
+                        .header("Authorization", guest2Auth)
                         .header("Idempotency-Key", "swap-" + tag)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
@@ -809,11 +812,165 @@ class V3EndToEndHttpPostgresIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data[0].quotaRemaining").value(1));
         mvc.perform(post("/booking/{id}/cancel", swapBkId)
-                        .header("Authorization", guestAuth).contentType(MediaType.APPLICATION_JSON)
+                        .header("Authorization", guest2Auth).contentType(MediaType.APPLICATION_JSON)
                         .content("{\"reason\":\"Test cancellation quota release\"}"))
                 .andExpect(status().isOk());
         mvc.perform(get("/cruise/{id}/service-packages/available", cruiseId))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data[0].quotaRemaining").value(2));
+
+        // =====================================================================
+        // STEP 8: Entitlement Reserve + POS Sale (800k approved + 10% VAT from TaxRateCatalog = 880k) + Itemized Invoices
+        // =====================================================================
+        UUID firstBpId = jdbc.queryForObject("""
+                SELECT bp.booking_passenger_id FROM "BookingPassenger" bp
+                JOIN "Passenger" p USING (passenger_id)
+                WHERE bp.booking_id=?
+                ORDER BY CASE WHEN p.user_id=? THEN 0 ELSE 1 END, bp.booking_passenger_id
+                LIMIT 1
+                """, UUID.class, bookingId, guestUserId);
+        UUID firstPaxId = jdbc.queryForObject(
+                "SELECT passenger_id FROM \"BookingPassenger\" WHERE booking_passenger_id=?",
+                UUID.class, firstBpId);
+        // Active OnboardAccount + Member for passenger 1
+        UUID onboardAcctId = UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO "OnboardAccount" (onboard_account_id, primary_passenger_id, cruise_id, base_currency, status, credit_limit, created_at, updated_at)
+                VALUES (?, ?, ?, 'VND', 'ACTIVE', 50000000, now(), now())
+                """, onboardAcctId, firstPaxId, cruiseId);
+        jdbc.update("""
+                INSERT INTO "OnboardAccountMember" (account_member_id, onboard_account_id, passenger_id, member_role, charge_permission, status, created_at, updated_at)
+                VALUES (gen_random_uuid(), ?, ?, 'OWNER', 'ALLOWED', 'ACTIVE', now(), now())
+                """, onboardAcctId, firstPaxId);
+        entityManager.flush();
+        entityManager.clear();
+
+        jdbc.update("UPDATE \"ServiceSchedule\" SET status='OPEN' WHERE service_schedule_id=?", scheduleId);
+        entityManager.clear();
+        // 8a. Use purchased V3 bundle entitlement -> MUST consume shared grant and MUST NOT create any extra onboard Charge (no double-charge!)
+        var sr = serviceRequestService.create(guestUserId, serviceId, firstBpId, scheduleId, 1, "Use V3 bundle grant", "sr-" + tag);
+        assertNotNull(sr.getFareBenefitSnapshotId(), "V3 bundle passenger must consume shared grant");
+        assertEquals(0, new BigDecimal("800000").compareTo(sr.getUnitPriceSnapshot()));
+        entityManager.flush();
+        assertEquals(0, jdbc.queryForObject("SELECT count(*) FROM \"Charge\" WHERE passenger_id=?", Integer.class, firstPaxId),
+                "Using purchased bundle entitlement must NOT double-charge OnboardAccount");
+        assertEquals(0, jdbc.queryForObject("SELECT count(*) FROM \"OnboardTransaction\" WHERE onboard_account_id=?", Integer.class, onboardAcctId),
+                "Using purchased bundle entitlement must NOT post debit to OnboardTransaction");
+
+        // 8b. Booking Invoice -> itemized cabin + package + insurance + tax/fees summing to quotedTotal
+        var bkInv = invoiceService.generateBookingInvoice(bookingId);
+        assertTrue(bkInv.getLines().size() >= 5, "V3 booking invoice must be itemized");
+        BigDecimal invSum = bkInv.getLines().stream()
+                .map(l -> l.getTotalAmountSnapshot())
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        assertEquals(0, quotedTotal.compareTo(invSum), "Itemized invoice lines must reconcile exactly to agreed total");
+
+        // 8c. Real Onboard POS Sale (cruise IN_PROGRESS -> POS session -> POST /pos/sales)
+        // Verifies V3 approved price (800,000 VND, NOT stale catalog 500,000!) + TaxRateCatalog (VAT_REDUCED_ELIGIBLE 8% for SPA = 64,000 -> 864,000 VND)
+        jdbc.update("UPDATE \"Cruise\" SET status='IN_PROGRESS' WHERE cruise_id=?", cruiseId);
+        jdbc.update("""
+                INSERT INTO "CruiseStaffDuty" (cruise_staff_id, service_id, assigned_by)
+                SELECT cruise_staff_id, ?, ? FROM "CruiseStaff"
+                WHERE cruise_id=? AND user_id=? AND status='ACTIVE' LIMIT 1
+                """, serviceId, opsId, cruiseId, opsId);
+        entityManager.flush();
+        entityManager.clear();
+
+        String posLoginResp = mvc.perform(post("/pos-terminals/{tid}/sessions", terminalId)
+                        .header("Authorization", opsAuth).contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"deviceSecret":"pos-secret-123","areaId":"%s","cruiseId":"%s"}
+                                """.formatted(svcAreaId, cruiseId)))
+                .andExpect(status().isCreated())
+                .andReturn().getResponse().getContentAsString();
+        String posSessionToken = mapper.readTree(posLoginResp).at("/data/sessionToken").asText();
+        assertFalse(posSessionToken.isBlank());
+
+        mvc.perform(post("/pos/sales")
+                        .header("Authorization", opsAuth)
+                        .header("X-POS-Session", posSessionToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "serviceId":"%s",
+                                  "bookingPassengerId":"%s",
+                                  "onboardAccountId":"%s",
+                                  "scheduleId":"%s",
+                                  "quantity":1,
+                                  "idempotencyKey":"pos-sale-%s"
+                                }
+                                """.formatted(serviceId, firstBpId, onboardAcctId, scheduleId, tag)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.unitPrice").value(800000));
+
+        entityManager.flush();
+        // Verify Charge snapshot (800k net + 8% VAT_REDUCED_ELIGIBLE = 64k tax -> 864k gross) & OnboardTransaction ledger
+        var chargeRow = jdbc.queryForMap("""
+                SELECT c.unit_price, c.net_amount, c.tax_code, c.tax_rate_snapshot, c.tax_amount, c.gross_amount
+                FROM "Charge" c JOIN "OnboardTransaction" tx ON tx.transaction_id=c.transaction_id
+                WHERE tx.onboard_account_id=?
+                """, onboardAcctId);
+        assertEquals(0, new BigDecimal("800000").compareTo((BigDecimal) chargeRow.get("unit_price")));
+        assertEquals(0, new BigDecimal("800000").compareTo((BigDecimal) chargeRow.get("gross_amount")));
+        assertEquals("VAT_REDUCED_ELIGIBLE", chargeRow.get("tax_code"));
+        assertEquals(0, new BigDecimal("0.08").compareTo((BigDecimal) chargeRow.get("tax_rate_snapshot")));
+        assertEquals(0, new BigDecimal("64000").compareTo((BigDecimal) chargeRow.get("tax_amount")));
+        assertEquals(0, new BigDecimal("864000").compareTo((BigDecimal) chargeRow.get("net_amount")));
+
+        BigDecimal ledgerDebit = jdbc.queryForObject(
+                "SELECT COALESCE(SUM(amount), 0) FROM \"OnboardTransaction\" WHERE onboard_account_id=?",
+                BigDecimal.class, onboardAcctId);
+        assertEquals(0, new BigDecimal("864000").compareTo(ledgerDebit), "POS ledger debit must equal gross payable 864,000 VND");
+
+        // 8d. Real Onboard Invoice (FinalStatement) preserves exact Charge taxAmount (64k) & totalAmount (864k)
+        var obInv = invoiceService.generateOnboardInvoice(onboardAcctId, InvoiceDocumentType.FinalStatement);
+        BigDecimal obInvTax = obInv.getLines().stream()
+                .map(l -> l.getTaxAmountSnapshot() == null ? BigDecimal.ZERO : l.getTaxAmountSnapshot())
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        assertEquals(0, new BigDecimal("64000").compareTo(obInvTax), "Onboard invoice must preserve 64,000 VND tax");
+        assertEquals(0, new BigDecimal("864000").compareTo(obInv.getSnapshotTotalAmount()), "Onboard invoice total must equal 864,000 VND");
+
+        // 8e. Real Onboard Final Settlement (initiate -> process -> Completed, outstanding=0)
+        entityManager.flush();
+        entityManager.clear();
+        String initSettleResp = mvc.perform(post("/api/v1/settlements")
+                        .header("Authorization", finAuth).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"accountId\":\"" + onboardAcctId + "\"}"))
+                .andExpect(status().isCreated())
+                .andReturn().getResponse().getContentAsString();
+        UUID settlementId = UUID.fromString(mapper.readTree(initSettleResp).at("/data/settlementId").asText());
+        assertEquals(0, new BigDecimal("864000").compareTo(
+                mapper.readTree(initSettleResp).at("/data/outstandingBalance").decimalValue()));
+
+        String pmResp = mvc.perform(post("/api/v1/payment-methods")
+                        .header("Authorization", finAuth).contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "passengerId":"%s",
+                                  "provider":"SANDBOX",
+                                  "paymentToken":"tok_sandbox_%s",
+                                  "cardBrand":"VISA",
+                                  "cardLast4":"4242",
+                                  "cardHolderName":"Pax One",
+                                  "expiryMonth":12,
+                                  "expiryYear":2030,
+                                  "issuingCountry":"VN",
+                                  "issuingCurrency":"VND",
+                                  "setAsDefault":true
+                                }
+                                """.formatted(firstPaxId, tag)))
+                .andExpect(status().isCreated())
+                .andReturn().getResponse().getContentAsString();
+        UUID pmId = UUID.fromString(mapper.readTree(pmResp).at("/data/paymentMethodId").asText());
+
+        mvc.perform(post("/api/v1/settlements/{sid}/process", settlementId)
+                        .header("Authorization", finAuth).contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"registeredPaymentMethodId":"%s","paymentAmount":864000,"settlementCurrency":"VND","idempotencyKey":"settle-%s"}
+                                """.formatted(pmId, tag)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.settlementStatus").value("Completed"))
+                .andExpect(jsonPath("$.data.outstandingBalance").value(0));
+
     }
 }

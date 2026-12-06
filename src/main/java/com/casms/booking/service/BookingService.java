@@ -1451,6 +1451,29 @@ public class BookingService {
                 request.getAcceptedAt() != null ? request.getAcceptedAt() : Instant.now());
         contract.setAcceptedByBookingPassengerId(signerId);
         bookingContractRepository.save(contract);
+        bookingContractRepository.flush();
+        if (jdbc != null) {
+            jdbc.update("""
+                    UPDATE "BookingContract"
+                    SET regulation_snapshot = jsonb_build_object(
+                        'capturedAt', now(),
+                        'cruiseId', ?::text,
+                        'documents', COALESCE((
+                            SELECT jsonb_agg(jsonb_build_object(
+                                'documentVersionId', crd.document_version_id,
+                                'displayOrder', crd.display_order
+                            ) ORDER BY crd.display_order, crd.document_version_id)
+                            FROM "CruiseRegulationDocument" crd
+                            WHERE crd.cruise_id = ?
+                        ), '[]'::jsonb)
+                    )
+                    WHERE booking_contract_id = ?
+                      AND regulation_snapshot IS NULL
+                    """,
+                    booking.getCruise().getCruiseId().toString(),
+                    booking.getCruise().getCruiseId(),
+                    contract.getBookingContractId());
+        }
 
         log.info(
                 "Contract {} accepted for booking {} by {} with document ref {}",
@@ -3033,15 +3056,10 @@ public class BookingService {
         BigDecimal taxesAmount;
         if (cabinOnly) {
             int moneyScale = "VND".equals(currency) ? 0 : currencyScale(currency, 2);
-            BigDecimal pkgTaxRate = BigDecimal.ZERO;
-            String pkgTaxCode = null;
-            boolean hasAnyPackage = lineItems.stream().anyMatch(l -> l.getPackagePrice() != null && l.getPackagePrice().signum() > 0);
-            if (hasAnyPackage) {
-                var pkgTax = resolveComponentTaxRateFromCatalog(cruise, "SERVICE_PACKAGE");
-                pkgTaxCode = pkgTax.getKey();
-                pkgTaxRate = pkgTax.getValue();
-            }
+            String cruiseScope = cruise.getPlannedScope() != null ? cruise.getPlannedScope() : "DOMESTIC";
             BigDecimal sumTax = BigDecimal.ZERO;
+            Map<UUID, CruiseServiceBundleService.BundleView> bundleCache = new HashMap<>();
+            Map<UUID, String> serviceTypeCache = new HashMap<>();
             for (QuoteLineItem line : lineItems) {
                 BigDecimal cBase = line.getCabinPrice() == null ? BigDecimal.ZERO : line.getCabinPrice();
                 BigDecimal cTax = cBase.signum() > 0
@@ -3051,12 +3069,63 @@ public class BookingService {
                 line.setCabinTaxRate(taxRate);
 
                 BigDecimal pBase = line.getPackagePrice() == null ? BigDecimal.ZERO : line.getPackagePrice();
-                BigDecimal pTax = pBase.signum() > 0
-                        ? pBase.multiply(pkgTaxRate).setScale(moneyScale, RoundingMode.HALF_UP)
-                        : BigDecimal.ZERO;
+                BigDecimal pTax = BigDecimal.ZERO;
+                String linePkgTaxCode = null;
+                BigDecimal linePkgTaxRate = null;
+                if (pBase.signum() > 0) {
+                    CruiseServiceBundleService.BundleView bundleView = null;
+                    if (line.getServicePackageId() != null && serviceBundleService != null && jdbc != null) {
+                        bundleView = bundleCache.computeIfAbsent(line.getServicePackageId(),
+                                pid -> serviceBundleService.getBundle(cruise.getCruiseId(), pid, true));
+                    }
+                    if (bundleView != null && bundleView.components() != null && !bundleView.components().isEmpty()) {
+                        BigDecimal compGrossSum = bundleView.components().stream()
+                                .map(c -> c.lineGrossAmount() == null ? BigDecimal.ZERO : c.lineGrossAmount())
+                                .reduce(BigDecimal.ZERO, BigDecimal::add);
+                        BigDecimal totalDiscount = compGrossSum.subtract(pBase).max(BigDecimal.ZERO);
+                        BigDecimal allocatedDiscount = BigDecimal.ZERO;
+                        Set<String> distinctCodes = new LinkedHashSet<>();
+                        BigDecimal singleRate = null;
+                        for (int ci = 0; ci < bundleView.components().size(); ci++) {
+                            var comp = bundleView.components().get(ci);
+                            BigDecimal cGross = comp.lineGrossAmount() == null ? BigDecimal.ZERO : comp.lineGrossAmount();
+                            BigDecimal cDisc;
+                            if (ci == bundleView.components().size() - 1) {
+                                cDisc = totalDiscount.subtract(allocatedDiscount).max(BigDecimal.ZERO);
+                            } else if (compGrossSum.signum() > 0) {
+                                cDisc = totalDiscount.multiply(cGross)
+                                        .divide(compGrossSum, moneyScale, RoundingMode.HALF_UP);
+                                allocatedDiscount = allocatedDiscount.add(cDisc);
+                            } else {
+                                cDisc = BigDecimal.ZERO;
+                            }
+                            BigDecimal cNet = cGross.subtract(cDisc).max(BigDecimal.ZERO);
+                            String productType = "ACTIVITY";
+                            if (comp.kind() == CruiseServiceBundleService.ComponentKind.SERVICE && comp.resourceId() != null) {
+                                productType = serviceTypeCache.computeIfAbsent(comp.resourceId(), sid -> {
+                                    var st = jdbc.queryForList("SELECT service_type FROM \"Service\" WHERE service_id=?",
+                                            String.class, sid);
+                                    return st.isEmpty() || st.getFirst() == null ? "GENERAL" : st.getFirst();
+                                });
+                            }
+                            var compTaxPolicy = resolveComponentTaxRateFromCatalog(cruise, productType, cruiseScope);
+                            distinctCodes.add(compTaxPolicy.getKey());
+                            singleRate = compTaxPolicy.getValue();
+                            pTax = pTax.add(cNet.multiply(compTaxPolicy.getValue()).setScale(moneyScale, RoundingMode.HALF_UP));
+                        }
+                        linePkgTaxCode = distinctCodes.size() == 1 ? distinctCodes.iterator().next() : "MIXED";
+                        linePkgTaxRate = distinctCodes.size() == 1 ? singleRate
+                                : pTax.divide(pBase, 6, RoundingMode.HALF_UP);
+                    } else {
+                        var pkgTax = resolveComponentTaxRateFromCatalog(cruise, "SERVICE_PACKAGE", cruiseScope);
+                        linePkgTaxCode = pkgTax.getKey();
+                        linePkgTaxRate = pkgTax.getValue();
+                        pTax = pBase.multiply(linePkgTaxRate).setScale(moneyScale, RoundingMode.HALF_UP);
+                    }
+                }
                 line.setPackageTaxAmount(pTax);
-                line.setPackageTaxCode(pkgTaxCode);
-                line.setPackageTaxRate(hasAnyPackage ? pkgTaxRate : null);
+                line.setPackageTaxCode(linePkgTaxCode);
+                line.setPackageTaxRate(linePkgTaxRate);
 
                 sumTax = sumTax.add(cTax).add(pTax);
             }
@@ -3545,28 +3614,49 @@ public class BookingService {
         return perDay.multiply(BigDecimal.valueOf(days)).setScale(0, RoundingMode.HALF_UP);
     }
 
-    private Map.Entry<String, BigDecimal> resolveComponentTaxRateFromCatalog(Cruise cruise, String componentCategory) {
+    private static final Set<String> VAT_REDUCTION_EXCLUDED_TYPES = Set.of(
+            "TELECOM", "WIFI", "INTERNET", "FINANCE", "BANKING", "INSURANCE",
+            "REAL_ESTATE", "CASINO", "ALCOHOL", "TOBACCO", "EXCISE", "RETAIL_LUXURY");
+
+    private Map.Entry<String, BigDecimal> resolveComponentTaxRateFromCatalog(
+            Cruise cruise, String productType, String cruiseScope) {
         if (jdbc == null) {
             return Map.entry("VAT_STANDARD", new BigDecimal("0.10"));
         }
         java.time.LocalDate effectiveDate = cruise.getDepartureDatetime() != null
                 ? cruise.getDepartureDatetime().atZone(java.time.ZoneId.of("Asia/Ho_Chi_Minh")).toLocalDate()
                 : java.time.LocalDate.now(java.time.ZoneId.of("Asia/Ho_Chi_Minh"));
-        var rows = jdbc.queryForList("""
-                SELECT tax_code, rate
-                FROM "TaxRateCatalog"
-                WHERE active AND country_code='VN'
-                  AND tax_code IN ('VAT_STANDARD','VAT_REDUCED_ELIGIBLE')
-                  AND effective_from <= ?
-                  AND (effective_to IS NULL OR ? < effective_to)
-                ORDER BY CASE WHEN tax_code='VAT_STANDARD' THEN 0 ELSE 1 END, effective_from DESC
-                LIMIT 1
-                """, java.sql.Date.valueOf(effectiveDate), java.sql.Date.valueOf(effectiveDate));
-        if (rows.isEmpty()) {
-            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "TAX_CATALOG_POLICY_MISSING",
-                    "Thiếu chính sách thuế trong TaxRateCatalog cho cấu phần " + componentCategory + ".");
+        String normType = productType == null ? "GENERAL" : productType.trim().toUpperCase(Locale.ROOT);
+        String normScope = cruiseScope == null ? "DOMESTIC" : cruiseScope.trim().toUpperCase(Locale.ROOT);
+        List<String> preferredCodes;
+        if ("INTERNATIONAL_TRANSPORT".equals(normType) && "INTERNATIONAL".equals(normScope)) {
+            preferredCodes = List.of("VAT_INTL_TRANSPORT_ELIGIBLE");
+        } else if ("CABIN".equals(normType)) {
+            preferredCodes = "INTERNATIONAL".equals(normScope)
+                    ? List.of("VAT_INTL_TRANSPORT_ELIGIBLE", "VAT_CRUISE_FARE_EXCLUSIVE", "VAT_STANDARD")
+                    : List.of("VAT_CRUISE_FARE_EXCLUSIVE", "VAT_STANDARD");
+        } else if (VAT_REDUCTION_EXCLUDED_TYPES.contains(normType)) {
+            preferredCodes = List.of("VAT_STANDARD");
+        } else {
+            preferredCodes = List.of("VAT_REDUCED_ELIGIBLE", "VAT_STANDARD");
         }
-        return Map.entry(String.valueOf(rows.getFirst().get("tax_code")), (BigDecimal) rows.getFirst().get("rate"));
+        for (String code : preferredCodes) {
+            var rows = jdbc.queryForList("""
+                    SELECT tax_code, rate
+                    FROM "TaxRateCatalog"
+                    WHERE active AND country_code='VN'
+                      AND tax_code=?
+                      AND effective_from <= ?
+                      AND (effective_to IS NULL OR ? < effective_to)
+                    ORDER BY effective_from DESC
+                    LIMIT 1
+                    """, code, java.sql.Date.valueOf(effectiveDate), java.sql.Date.valueOf(effectiveDate));
+            if (!rows.isEmpty()) {
+                return Map.entry(String.valueOf(rows.getFirst().get("tax_code")), (BigDecimal) rows.getFirst().get("rate"));
+            }
+        }
+        throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "TAX_CATALOG_POLICY_MISSING",
+                "Thiếu chính sách thuế trong TaxRateCatalog cho loại " + normType + " (" + normScope + ") ngày " + effectiveDate + ".");
     }
 
     private void verifyCabinOnlyRates(Cruise cruise, List<QuoteLineItem> lines) {

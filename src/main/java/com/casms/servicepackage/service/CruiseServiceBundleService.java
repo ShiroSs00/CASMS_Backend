@@ -450,7 +450,7 @@ public class CruiseServiceBundleService {
                             usage_unit, usage_policy, service_unit_code, requires_reservation,
                             entitlement_granted_at
                         ) VALUES (?, ?, NULL, ?, NULL, ?, 'LIMITED_INCLUDED', ?, NULL, ?, ?, 'V3_SERVICE_BUNDLE', ?,
-                                  CAST(? AS jsonb), ?, 'PER_PACKAGE', ?, ?, ?)
+                                  CAST(? AS jsonb), ?, 'LIMITED', ?, ?, ?)
                         """,
                         grantId, bpId, bpId, comp.componentKey(),
                         comp.kind() == ComponentKind.ACTIVITY ? comp.occurrenceId() : null,
@@ -458,9 +458,9 @@ public class CruiseServiceBundleService {
                         comp.quantityLimit(),
                         comp.resourceName(),
                         toJson(bindings),
-                        comp.kind() == ComponentKind.ACTIVITY ? "PARTICIPATION" : comp.unitCode(),
+                        comp.kind() == ComponentKind.ACTIVITY ? "PARTICIPATION" : "SERVICE_UNIT",
                         comp.kind() == ComponentKind.SERVICE ? comp.unitCode() : null,
-                        comp.kind() == ComponentKind.SERVICE,
+                        true,
                         Timestamp.from(ts));
             }
         }
