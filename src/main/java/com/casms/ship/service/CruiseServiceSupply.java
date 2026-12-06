@@ -329,9 +329,9 @@ public class CruiseServiceSupply {
     public void inheritLongTermStations(UUID requestId, UUID cruiseId) {
         if (requestId == null || cruiseId == null) return;
         var stations = jdbc.queryForList("""
-                SELECT DISTINCT a.service_id, st.area_id, st.terminal_id
+                SELECT DISTINCT a.service_id, st.area_id, st.terminal_id, ea.deck_id
                 FROM "CruiseSupplyAssignment" a
-                JOIN "SupplierOfferingStation" st ON st.station_id=a.station_id
+                JOIN "SupplierServiceStation" st ON st.station_id=a.station_id AND st.active
                 JOIN "Cruise" c ON c.cruise_id=a.cruise_id AND st.ship_id=c.ship_id
                 JOIN "StaffingV2EligibleArea" ea ON ea.cruise_id=c.cruise_id AND ea.area_id=st.area_id
                 JOIN "StaffingAreaPos" ap ON ap.cruise_id=c.cruise_id AND ap.area_id=st.area_id AND ap.terminal_id=st.terminal_id
@@ -348,6 +348,7 @@ public class CruiseServiceSupply {
             UUID serviceId = (UUID) row.get("service_id");
             UUID areaId = (UUID) row.get("area_id");
             UUID terminalId = (UUID) row.get("terminal_id");
+            UUID deckId = (UUID) row.get("deck_id");
             jdbc.update("""
                     INSERT INTO "StaffingActiveArea" (request_id, area_id, terminal_id)
                     VALUES (?, ?, ?)
@@ -358,10 +359,17 @@ public class CruiseServiceSupply {
                     VALUES (?, ?, ?)
                     ON CONFLICT (request_id, service_id) DO NOTHING
                     """, requestId, serviceId, areaId);
+            if (deckId != null) {
+                jdbc.update("""
+                        INSERT INTO "DeckServiceAssignment" (assignment_id, deck_id, service_id, created_at)
+                        VALUES (gen_random_uuid(), ?, ?, now())
+                        ON CONFLICT (deck_id, service_id) DO NOTHING
+                        """, deckId, serviceId);
+            }
             jdbc.update("""
-                    INSERT INTO "AreaServiceAssignment" (area_object_id, service_id, enabled)
-                    VALUES (?, ?, true)
-                    ON CONFLICT (area_object_id, service_id) DO UPDATE SET enabled=true
+                    INSERT INTO "AreaServiceAssignment" (assignment_id, area_object_id, service_id, enabled, inherit_permissions)
+                    VALUES (gen_random_uuid(), ?, ?, true, true)
+                    ON CONFLICT (area_object_id, service_id) DO UPDATE SET enabled=true, inherit_permissions=true
                     """, areaId, serviceId);
         }
     }

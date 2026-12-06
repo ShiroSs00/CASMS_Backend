@@ -379,6 +379,15 @@ public class StaffingWorkflowService {
         if (cruise.revision() != input.scheduleRevision()) {
             throw conflict("STAFFING_SOURCE_REVISION_STALE");
         }
+        String rawVersion = input.workflowVersion() == null || input.workflowVersion().isBlank()
+                ? "V3" : input.workflowVersion().trim().toUpperCase(java.util.Locale.ROOT);
+        if ("V2".equals(rawVersion) || "LEGACY".equals(rawVersion)) {
+            throw new BusinessException(HttpStatus.GONE, "STAFFING_V2_CREATION_RETIRED",
+                    "Quy trình chuẩn bị V2/HR đã ngừng áp dụng cho yêu cầu mới. Sử dụng quy trình V3.");
+        }
+        if (!"V3".equals(rawVersion)) {
+            throw conflict("STAFFING_WORKFLOW_VERSION_INVALID");
+        }
         if (!cruise.hasBudget()) {
             throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "PREPARATION_BUDGET_REQUIRED",
                     "Lưu ngân sách vận hành dự kiến trước khi gửi yêu cầu nhân sự.");
@@ -390,15 +399,6 @@ public class StaffingWorkflowService {
                 SELECT EXISTS (SELECT 1 FROM "StaffingRequest" WHERE cruise_id=?
                  AND status NOT IN ('CANCELLED','RETURNED'))
                 """, Boolean.class, cruiseId))) throw conflict("STAFFING_OPEN_REQUEST_EXISTS");
-        String rawVersion = input.workflowVersion() == null || input.workflowVersion().isBlank()
-                ? "V3" : input.workflowVersion().trim().toUpperCase(java.util.Locale.ROOT);
-        if ("V2".equals(rawVersion) || "LEGACY".equals(rawVersion)) {
-            throw new BusinessException(HttpStatus.GONE, "STAFFING_V2_CREATION_RETIRED",
-                    "Quy trình chuẩn bị V2/HR đã ngừng áp dụng cho yêu cầu mới. Sử dụng quy trình V3.");
-        }
-        if (!"V3".equals(rawVersion)) {
-            throw conflict("STAFFING_WORKFLOW_VERSION_INVALID");
-        }
         if (input.managers() != null) {
             if (input.managers().financeOfficerId() == null || input.managers().shipManagerId() == null
                     || input.managers().operationsManagerId() == null) {

@@ -53,4 +53,16 @@ public class QuoteLineItem {
     private UUID optionalInsuranceSelectionId;
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private BigDecimal optionalInsuranceAmount;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private BigDecimal cabinTaxAmount;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private BigDecimal packageTaxAmount;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String cabinTaxCode;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private BigDecimal cabinTaxRate;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String packageTaxCode;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private BigDecimal packageTaxRate;
 }

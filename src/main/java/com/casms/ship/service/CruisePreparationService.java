@@ -307,7 +307,18 @@ public class CruisePreparationService {
 
     public record ForecastAssumption(long revision, Integer minimumOperationalPassengers,
                                      BigDecimal forecastNetFareVnd, BigDecimal forecastAncillaryNetVnd,
-                                     String assumptionNote) {}
+                                     String assumptionNote,
+                                     Map<String, Integer> forecastRoomsByType,
+                                     Integer forecastPackageCount,
+                                     BigDecimal forecastPackageNetVnd,
+                                     BigDecimal forecastAvgOccupancy) {
+        public ForecastAssumption(long revision, Integer minimumOperationalPassengers,
+                                  BigDecimal forecastNetFareVnd, BigDecimal forecastAncillaryNetVnd,
+                                  String assumptionNote) {
+            this(revision, minimumOperationalPassengers, forecastNetFareVnd, forecastAncillaryNetVnd,
+                    assumptionNote, null, null, null, null);
+        }
+    }
 
     @Transactional(readOnly = true)
     public ForecastAssumption forecastAssumption(UUID cruiseId, CasmsPrincipal actor) {
@@ -318,11 +329,37 @@ public class CruisePreparationService {
     private ForecastAssumption readForecastAssumption(UUID cruiseId) {
         return jdbc.query("""
                 SELECT revision, minimum_operational_passengers, forecast_net_fare_vnd,
-                       forecast_ancillary_net_vnd, assumption_note
+                       forecast_ancillary_net_vnd, assumption_note,
+                       forecast_rooms_by_type::text, forecast_package_count,
+                       forecast_package_net_vnd, forecast_avg_occupancy
                 FROM "CruiseEconomicsAssumption" WHERE cruise_id=?
-                """, (rs, row) -> new ForecastAssumption(rs.getLong(1), rs.getObject(2, Integer.class),
-                        rs.getBigDecimal(3), rs.getBigDecimal(4), rs.getString(5)), cruiseId)
+                """, (rs, row) -> new ForecastAssumption(
+                        rs.getLong(1), rs.getObject(2, Integer.class),
+                        rs.getBigDecimal(3), rs.getBigDecimal(4), rs.getString(5),
+                        parseRoomsMap(rs.getString(6)),
+                        rs.getObject(7, Integer.class),
+                        rs.getBigDecimal(8),
+                        rs.getBigDecimal(9)), cruiseId)
                 .stream().findFirst().orElse(new ForecastAssumption(0, null, null, null, null));
+    }
+
+    private Map<String, Integer> parseRoomsMap(String json) {
+        if (json == null || json.isBlank()) return null;
+        try {
+            return new com.fasterxml.jackson.databind.ObjectMapper().readValue(
+                    json, new com.fasterxml.jackson.core.type.TypeReference<Map<String, Integer>>() {});
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private String writeRoomsMap(Map<String, Integer> map) {
+        if (map == null || map.isEmpty()) return null;
+        try {
+            return new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(map);
+        } catch (Exception e) {
+            throw new IllegalStateException("Failed to serialize forecastRoomsByType", e);
+        }
     }
 
     @Transactional
@@ -340,15 +377,24 @@ public class CruisePreparationService {
         }
         jdbc.update("""
                 INSERT INTO "CruiseEconomicsAssumption" (cruise_id, revision, minimum_operational_passengers,
-                    forecast_net_fare_vnd, forecast_ancillary_net_vnd, assumption_note, updated_by)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                    forecast_net_fare_vnd, forecast_ancillary_net_vnd, assumption_note,
+                    forecast_rooms_by_type, forecast_package_count, forecast_package_net_vnd, forecast_avg_occupancy,
+                    updated_by)
+                VALUES (?, ?, ?, ?, ?, ?, CAST(? AS jsonb), ?, ?, ?, ?)
                 ON CONFLICT (cruise_id) DO UPDATE SET revision=excluded.revision,
                     minimum_operational_passengers=excluded.minimum_operational_passengers,
                     forecast_net_fare_vnd=excluded.forecast_net_fare_vnd,
                     forecast_ancillary_net_vnd=excluded.forecast_ancillary_net_vnd,
-                    assumption_note=excluded.assumption_note, updated_by=excluded.updated_by, updated_at=now()
+                    assumption_note=excluded.assumption_note,
+                    forecast_rooms_by_type=excluded.forecast_rooms_by_type,
+                    forecast_package_count=excluded.forecast_package_count,
+                    forecast_package_net_vnd=excluded.forecast_package_net_vnd,
+                    forecast_avg_occupancy=excluded.forecast_avg_occupancy,
+                    updated_by=excluded.updated_by, updated_at=now()
                 """, cruiseId, before.revision()+1, input.minimumOperationalPassengers(),
-                input.forecastNetFareVnd(), input.forecastAncillaryNetVnd(), input.assumptionNote(), actor.getUserId());
+                input.forecastNetFareVnd(), input.forecastAncillaryNetVnd(), input.assumptionNote(),
+                writeRoomsMap(input.forecastRoomsByType()), input.forecastPackageCount(),
+                input.forecastPackageNetVnd(), input.forecastAvgOccupancy(), actor.getUserId());
         var after = readForecastAssumption(cruiseId);
         event(cruise, BUDGET_SECTION, cruise.getRevision(), "ECONOMICS_ASSUMPTION_SAVE", actor.getUserId(),
                 after.assumptionNote(), Map.of("before", before, "after", after), review.status(), cruise.getRevision());
@@ -409,14 +455,17 @@ public class CruisePreparationService {
                     BigDecimal fixed = rs.getBigDecimal(5);
                     BigDecimal variableTotal = rs.getBigDecimal(6);
                     var supplyRows = jdbc.queryForList("""
-                            SELECT currency, cost_component_snapshot,
+                            SELECT currency, cost_component_snapshot, unit_snapshot,
+                                   workforce_position IS NOT NULL AS is_workforce,
                                    COALESCE(SUM(quantity * unit_cost_snapshot), 0) AS amt,
                                    COUNT(*) FILTER (WHERE unit_cost_snapshot IS NULL OR cost_component_snapshot IS NULL) AS missing_cnt
                             FROM "CruiseSupplyAssignment"
                             WHERE cruise_id=? AND status IN ('DRAFT','CONFIRMED')
-                            GROUP BY currency, cost_component_snapshot
+                            GROUP BY currency, cost_component_snapshot, unit_snapshot, workforce_position IS NOT NULL
                             """, cruiseId);
                     BigDecimal supplyFixedVnd = BigDecimal.ZERO;
+                    BigDecimal supplyVariableVnd = BigDecimal.ZERO;
+                    boolean hasAllInWorkforce = false;
                     boolean supplyIncomplete = false;
                     for (var sRow : supplyRows) {
                         long missingCnt = ((Number) sRow.get("missing_cnt")).longValue();
@@ -425,22 +474,100 @@ public class CruisePreparationService {
                             supplyIncomplete = true;
                             break;
                         }
+                        String comp = String.valueOf(sRow.get("cost_component_snapshot"));
+                        String unit = sRow.get("unit_snapshot") == null ? "" : String.valueOf(sRow.get("unit_snapshot")).toUpperCase();
+                        if ("ALL_IN".equals(comp) && Boolean.TRUE.equals(sRow.get("is_workforce"))) {
+                            hasAllInWorkforce = true;
+                        }
                         BigDecimal amt = (BigDecimal) sRow.get("amt");
-                        if (amt != null) supplyFixedVnd = supplyFixedVnd.add(amt);
+                        if (amt != null) {
+                            if ("PERSON".equals(unit) || "PAX".equals(unit)) {
+                                supplyVariableVnd = supplyVariableVnd.add(amt);
+                            } else {
+                                supplyFixedVnd = supplyFixedVnd.add(amt);
+                            }
+                        }
                     }
-                    BigDecimal totalFixed = fixed == null
+                    // Avoid double-counting manual CREW/LABOR/STAFF lines when ALL_IN workforce offering already covers labor
+                    BigDecimal manualFixed = fixed;
+                    if (hasAllInWorkforce && manualFixed != null) {
+                        BigDecimal dupLabor = jdbc.queryForObject("""
+                                WITH latest AS (
+                                    SELECT DISTINCT ON (line_key) status, basis, category, estimated_vnd
+                                    FROM "CruiseCostLine" WHERE cruise_id=?
+                                    ORDER BY line_key, revision DESC
+                                )
+                                SELECT COALESCE(SUM(estimated_vnd), 0) FROM latest
+                                WHERE status IN ('DRAFT','APPROVED') AND basis='FIXED'
+                                  AND upper(category) IN ('CREW','LABOR','STAFF')
+                                """, BigDecimal.class, cruiseId);
+                        if (dupLabor != null && dupLabor.signum() > 0) {
+                            manualFixed = manualFixed.subtract(dupLabor).max(BigDecimal.ZERO);
+                        }
+                    }
+                    BigDecimal totalFixed = manualFixed == null
                             ? (supplyFixedVnd.signum() > 0 ? supplyFixedVnd : null)
-                            : fixed.add(supplyFixedVnd);
-                    BigDecimal totalVariable = variableTotal == null ? BigDecimal.ZERO : variableTotal;
-                    if (supplyIncomplete || !"VND".equals(rs.getString(7)) || !"DOMESTIC".equals(rs.getString(8))
-                            || passengers == null || passengers <= 0 || fare == null || ancillary == null
-                            || totalFixed == null) {
+                            : manualFixed.add(supplyFixedVnd);
+                    BigDecimal totalVariable = (variableTotal == null ? BigDecimal.ZERO : variableTotal).add(supplyVariableVnd);
+
+                    // Compute V3 revenue: room-mix (rooms_by_type * room_rate) + package (count * net_price) + ancillary
+                    ForecastAssumption assumption = readForecastAssumption(cruiseId);
+                    BigDecimal totalRevenue = null;
+                    boolean revenueIncomplete = false;
+                    if (assumption.forecastRoomsByType() != null && !assumption.forecastRoomsByType().isEmpty()) {
+                        BigDecimal roomRev = BigDecimal.ZERO;
+                        for (var entry : assumption.forecastRoomsByType().entrySet()) {
+                            String cType = entry.getKey().trim().toUpperCase();
+                            int rooms = entry.getValue() == null ? 0 : entry.getValue();
+                            if (rooms < 0) { revenueIncomplete = true; break; }
+                            if (rooms == 0) continue;
+                            // Validate room count does not exceed ship physical cabins of this type
+                            Integer physicalRooms = jdbc.queryForObject("""
+                                    SELECT count(*) FROM "Cabin" b JOIN "Cruise" c USING (ship_id)
+                                    WHERE c.cruise_id=? AND b.cabin_type::text=?
+                                    """, Integer.class, cruiseId, cType);
+                            if (physicalRooms == null || rooms > physicalRooms) {
+                                revenueIncomplete = true; break;
+                            }
+                            BigDecimal roomRate = jdbc.queryForList("""
+                                    SELECT COALESCE(p.proposed_vnd, r.amount_vnd * GREATEST(1, EXTRACT(DAY FROM (c.return_datetime - c.departure_datetime))::int))
+                                    FROM "Cruise" c
+                                    LEFT JOIN "CruiseRoomPriceProposal" p ON p.cruise_id=c.cruise_id AND p.cabin_type::text=?
+                                    LEFT JOIN "CabinNightlyBaseRate" r ON r.cabin_type::text=?
+                                    WHERE c.cruise_id=?
+                                    """, BigDecimal.class, cType, cType, cruiseId).stream().findFirst().orElse(null);
+                            if (roomRate == null || roomRate.signum() <= 0) {
+                                revenueIncomplete = true; break;
+                            }
+                            roomRev = roomRev.add(roomRate.multiply(BigDecimal.valueOf(rooms)));
+                        }
+                        if (!revenueIncomplete) {
+                            BigDecimal pkgRev = (assumption.forecastPackageCount() != null && assumption.forecastPackageNetVnd() != null)
+                                    ? assumption.forecastPackageNetVnd().multiply(BigDecimal.valueOf(assumption.forecastPackageCount()))
+                                    : BigDecimal.ZERO;
+                            BigDecimal ancRev = (ancillary != null && passengers != null && passengers > 0)
+                                    ? ancillary.multiply(BigDecimal.valueOf(passengers))
+                                    : BigDecimal.ZERO;
+                            totalRevenue = roomRev.add(pkgRev).add(ancRev);
+                        }
+                    } else if (fare != null && ancillary != null && passengers != null && passengers > 0) {
+                        BigDecimal pkgRev = (assumption.forecastPackageCount() != null && assumption.forecastPackageNetVnd() != null)
+                                ? assumption.forecastPackageNetVnd().multiply(BigDecimal.valueOf(assumption.forecastPackageCount()))
+                                : BigDecimal.ZERO;
+                        totalRevenue = fare.add(ancillary).multiply(BigDecimal.valueOf(passengers)).add(pkgRev);
+                    } else {
+                        revenueIncomplete = true;
+                    }
+
+                    if (supplyIncomplete || revenueIncomplete || totalRevenue == null
+                            || !"VND".equals(rs.getString(7)) || !"DOMESTIC".equals(rs.getString(8))
+                            || passengers == null || passengers <= 0 || totalFixed == null) {
                         return new EconomicsForecast("INCOMPLETE", passengers, minimum,
                                 totalFixed, null, null, null, null, null);
                     }
                     BigDecimal count = BigDecimal.valueOf(passengers);
                     BigDecimal variable = totalVariable.divide(count, 8, java.math.RoundingMode.HALF_UP);
-                    BigDecimal contributionTotal = fare.add(ancillary).multiply(count).subtract(totalVariable);
+                    BigDecimal contributionTotal = totalRevenue.subtract(totalVariable);
                     BigDecimal contribution = contributionTotal.divide(count, 8, java.math.RoundingMode.HALF_UP);
                     boolean finite = contributionTotal.signum() > 0;
                     BigDecimal breakEven = finite ? totalFixed.multiply(count)

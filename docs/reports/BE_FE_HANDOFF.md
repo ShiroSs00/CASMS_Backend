@@ -430,13 +430,21 @@ ASM cập nhật giá qua PUT /api/cruise-plans/{cruiseId}/service-schedules/{id
 
 ### 4. Thuế, POS, Hóa đơn, Bảo hiểm bổ sung, Quy định & Kinh tế chuyến (Groups D & E)
 
-- `PosService.recordServiceSale`: kiểm `schedule.serviceId == input.serviceId` (`POS_SCHEDULE_SERVICE_MISMATCH`), lấy giá từ `ApprovedProgramPriceService` trên chuyến V3 (không fallback giá catalog), tính thuế từ `TaxRate` (`TAX_CATALOG_POLICY_MISSING` nếu thiếu cấu hình, không mặc định 0), lưu snapshot thuế trên `Charge` (`V54/V204`), và trừ `payableTotal` trên ledger.
+- `PosService.recordServiceSale`: kiểm `schedule.serviceId == input.serviceId` (`POS_SCHEDULE_SERVICE_MISMATCH`), lấy giá từ `ApprovedProgramPriceService` trên chuyến V3 (không fallback giá catalog), tính thuế từ `TaxRateCatalog` theo phạm vi, danh mục và ngày hiệu lực (`TAX_CATALOG_POLICY_MISSING` nếu thiếu cấu hình, không mặc định 0), lưu snapshot thuế trên `Charge` (`V54/V204`), và trừ `payableTotal` trên ledger.
 - `InvoiceService`:
   - `generateBookingInvoice` tách dòng cabin, service package, optional insurance, và thuế/phí cảng cho booking V3 từ quote snapshot; giữ nguyên 1 dòng fare cho booking lịch sử.
   - `generateOnboardInvoice` đọc đúng `Charge.taxAmount` và `grossAmount`, không đặt `tax=0`.
 - Bảo hiểm bổ sung tùy chọn:
   - `POST /api/cruise-plans/{cruiseId}/insurance/optional-addons` (`FINANCE_OFFICER`) tạo phương án `OPTIONAL_ADDON` (không thay thế baseline).
   - `GET /api/cruise/{cruiseId}/insurance/optional-addons` (public `permitAll`) cho Booking đọc danh sách gói bảo hiểm bổ sung.
-  - Lưu `CruisePassengerCoverage` (`RESERVED` khi Draft -> `ACTIVE` khi Confirmed) kèm `premium_snapshot_vnd`.
+  - Lưu `CruisePassengerCoverage` (`PENDING` khi Draft -> `CONFIRMED` kèm `certificate_reference` khi Confirmed) kèm `premium_snapshot_vnd`.
 - Quy định: `BookingService.acceptContract` lưu `BookingContract.regulation_snapshot` (JSONB các phiên bản `RegulationDocument` đã công bố + `private_regulation_revision` tại thời điểm chấp nhận) để bản OPS công bố sau không ảnh hưởng booking đã chốt.
 - Kinh tế chuyến (`CruisePreparationService.economicsForecast`): tích hợp chi phí `CruiseSupplyAssignment` (`DRAFT`/`CONFIRMED`, chỉ VND; thiếu giá hoặc khác tiền tệ trả `INCOMPLETE`).
+
+### 5. Bổ sung chuẩn hóa sau audit V3 (Post-e0202314)
+
+- **Quota & Schema Service Bundle:** `CruiseServiceBundleService.countActiveOrHeld()` và `captureConfirmedBundles()` sử dụng đúng cột `bp.participation_status <> 'Cancelled'` và enum `b.booking_status = 'Confirmed'` (bỏ giá trị `CheckedIn`/`Completed` không có trong enum `Booking_booking_status`), đồng thời dùng `benefit_type = 'INCLUDED'` đúng schema PostgreSQL. Voucher tự động lưu `appliedCode = null`.
+- **Đối chiếu Quote & Chống sửa lựa chọn khi tạo Booking:** `BookingResourceSelection` và `BookingService.matchQuoteLines()` đối chiếu đầy đủ tuple `(cabinId, servicePackageId, servicePackageRevision, packageVoucherCode, optionalInsuranceSelectionId)` theo `matchKey()`, từ chối HTTP 400 `QUOTE_SELECTION_MISMATCH` nếu request lệch báo giá, hỗ trợ hoán đổi lựa chọn giữa 2 hành khách cùng cabin, và ghi `BookingPassengerPackage` / `CruisePassengerCoverage` trực tiếp từ quote đã xác thực.
+- **Thuế theo cấu phần & POS TaxRateCatalog:** `BookingService.createQuote` tính thuế tách biệt theo từng cấu phần (`cabinTaxAmount`, `packageTaxAmount` sau voucher từ `TaxRateCatalog`, bảo hiểm tùy chọn miễn thuế 0%, không đánh thuế chồng lên phí cảng) và snapshot trên `QuoteLineItem` để `InvoiceService.generateBookingInvoice` đọc trực tiếp; `PosService` đọc chính sách thuế từ `TaxRateCatalog` theo ngày hiệu lực, không fallback 0.
+- **Kinh tế chuyến V3 (`CruisePreparationService.economicsForecast`):** hỗ trợ dự báo doanh thu theo cơ cấu phòng (`forecastRoomsByType × roomRate`) và gói dịch vụ (`forecastPackageCount × forecastPackageNetVnd`), tách chi phí cố định/biến đổi/nguồn cung, loại bỏ tính trùng nhân lực thủ công đã nằm trong offering `ALL_IN`, và trả `INCOMPLETE` khi thiếu căn cứ.
+- **Tích hợp thực tế V3 trên PostgreSQL:** sửa `CruiseServiceSupply.inheritLongTermStations()` (bổ sung `assignment_id`, `DeckServiceAssignment`, `inherit_permissions = true`), mở quyền `CruisePlanOperationsAccess` cho `POST /cruise-plans/{id}/insurance/optional-addons`, sửa `CruiseInsuranceService.createOptionalAddon()` (revision kế tiếp, `status = 'CONFIRMED'`, hỗ trợ `planCode` tùy chỉnh), và cho phép `DepartureSaleTermsService` / `CruiseMainflowService` vận hành hồ sơ V3 `CABIN_ONLY` không cần `DepartureFarePackage`.

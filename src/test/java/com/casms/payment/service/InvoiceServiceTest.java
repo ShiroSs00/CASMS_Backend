@@ -109,7 +109,7 @@ class InvoiceServiceTest {
         oldLine.setBaseAmountSnapshot(new BigDecimal("1500.00"));
         oldLine.setTotalAmountSnapshot(new BigDecimal("1500.00"));
 
-        when(invoiceRepository.findById(origId)).thenReturn(Optional.of(orig));
+        when(invoiceRepository.findByIdForUpdate(origId)).thenReturn(Optional.of(orig));
         when(invoiceLineRepository.findByInvoice_InvoiceIdOrderByLineNoAsc(origId))
                 .thenReturn(List.of(oldLine));
         when(invoiceRepository.save(any(Invoice.class)))
@@ -175,7 +175,7 @@ class InvoiceServiceTest {
         orig.setInvoiceId(origId);
         orig.setStatus(InvoiceStatus.Issued);
 
-        when(invoiceRepository.findById(origId)).thenReturn(Optional.of(orig));
+        when(invoiceRepository.findByIdForUpdate(origId)).thenReturn(Optional.of(orig));
 
         assertThrows(
                 BusinessException.class,
@@ -190,7 +190,7 @@ class InvoiceServiceTest {
         orig.setInvoiceId(origId);
         orig.setStatus(InvoiceStatus.Superseded);
 
-        when(invoiceRepository.findById(origId)).thenReturn(Optional.of(orig));
+        when(invoiceRepository.findByIdForUpdate(origId)).thenReturn(Optional.of(orig));
 
         assertThrows(
                 BusinessException.class,

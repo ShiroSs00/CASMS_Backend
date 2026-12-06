@@ -38,6 +38,7 @@ sequenceDiagram
             Service->>Repository: BookingContractRepository.save()
             Service->>Repository: BookingPassengerPackageRepository.save()
             Service->>Repository: BookingPassengerRepository.countActivePassengersByCruiseId()
+            Service->>Repository: BookingPassengerRepository.flush()
             Service->>Repository: BookingPassengerRepository.save()
             Service->>Repository: BookingQuoteRepository.save()
             Service->>Repository: BookingRepository.flush()

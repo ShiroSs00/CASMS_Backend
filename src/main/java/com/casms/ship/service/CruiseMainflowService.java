@@ -1058,7 +1058,7 @@ SELECT EXISTS(SELECT 1 FROM "CruisePricingPolicy" p JOIN "Cruise" c USING(cruise
         boolean includeV3RoomRates = !usesLegacyRoomSnapshot(r);
         String fingerprint = readinessFingerprint(id, "[]", includeV3RoomRates);
         List<ProgramIssue> issues = programIssues(id);
-        List<String> planIssues = planBlockers(id, c, issues, cabinOnlyDossier(r));
+        List<String> planIssues = planBlockers(id, c, issues, cabinOnlyDossier(r) || (r.get("submitted_snapshot") == null && usesV3Staffing(id)));
         List<String> b = new ArrayList<>(planIssues);
         if (!approved(id, r)) b.add("PLAN_APPROVAL_REQUIRED");
         if (usesUnifiedPackages(id)) b.addAll(commercialBlockers(id));

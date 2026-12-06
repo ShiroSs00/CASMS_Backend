@@ -502,17 +502,18 @@ public class PosService {
         String taxCode = null;
         String taxBasis = "ZERO_RATED";
         if (v3Approved && jdbc != null) {
+            java.time.LocalDate effectiveDate = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Ho_Chi_Minh"));
             var taxRows = jdbc.queryForList("""
-                    SELECT tax_code, rate FROM "TaxRate"
+                    SELECT tax_code, rate FROM "TaxRateCatalog"
                     WHERE active AND country_code='VN'
-                      AND tax_code IN ('VAT_STANDARD','VAT_ONBOARD_SERVICE')
-                      AND effective_from <= CURRENT_DATE
-                      AND (effective_to IS NULL OR effective_to > CURRENT_DATE)
-                    ORDER BY CASE WHEN tax_code='VAT_ONBOARD_SERVICE' THEN 0 ELSE 1 END, effective_from DESC
+                      AND tax_code IN ('VAT_STANDARD','VAT_REDUCED_ELIGIBLE')
+                      AND effective_from <= ?
+                      AND (effective_to IS NULL OR ? < effective_to)
+                    ORDER BY CASE WHEN tax_code='VAT_STANDARD' THEN 0 ELSE 1 END, effective_from DESC
                     LIMIT 1
-                    """);
+                    """, java.sql.Date.valueOf(effectiveDate), java.sql.Date.valueOf(effectiveDate));
             if (taxRows.isEmpty()) {
-                throw invalid("TAX_CATALOG_POLICY_MISSING", "Thiếu chính sách thuế cho dịch vụ bán trên tàu.");
+                throw invalid("TAX_CATALOG_POLICY_MISSING", "Thiếu chính sách thuế trong TaxRateCatalog cho dịch vụ bán trên tàu.");
             }
             taxCode = String.valueOf(taxRows.getFirst().get("tax_code"));
             taxRate = (BigDecimal) taxRows.getFirst().get("rate");

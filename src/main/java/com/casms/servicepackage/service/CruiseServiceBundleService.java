@@ -321,7 +321,7 @@ public class CruiseServiceBundleService {
                 // Automatic package discount
                 discount = computeDiscount(bundle.grossPrice(), bundle.voucherType(), bundle.voucherValue(),
                         bundle.voucherMaxDiscount(), bundle.voucherValidFrom(), bundle.voucherValidTo(), now);
-                if (discount.signum() > 0) appliedCode = "AUTO";
+                appliedCode = null;
             } else if (normInputCode != null) {
                 if (!bundle.voucherCode().equalsIgnoreCase(normInputCode)) {
                     throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "PACKAGE_VOUCHER_INVALID",
@@ -402,7 +402,7 @@ public class CruiseServiceBundleService {
                 JOIN "Booking" b ON b.booking_id=bp.booking_id
                 JOIN "TourPackage" tp ON tp.tour_package_id=bpp.tour_package_id
                 WHERE bp.booking_id=? AND tp.commercial_model='SERVICE_BUNDLE'
-                  AND bp.booking_passenger_status <> 'Cancelled'
+                  AND bp.participation_status <> 'Cancelled'
                   AND NOT EXISTS (
                       SELECT 1 FROM "BookingServicePackageSnapshot" s
                       WHERE s.booking_passenger_id=bpp.booking_passenger_id
@@ -618,14 +618,14 @@ public class CruiseServiceBundleService {
                         INSERT INTO "TourPackageService" (
                             tour_package_id, service_id, benefit_type, quantity_limit, unit_code,
                             owner_scope, usage_period, overage_policy, source_schedule_id
-                        ) VALUES (?, ?, 'LIMITED_INCLUDED', ?, ?, 'PASSENGER', 'PER_PACKAGE', 'BLOCK', ?)
+                        ) VALUES (?, ?, 'INCLUDED', ?, ?, 'PASSENGER', 'PER_PACKAGE', 'BLOCK', ?)
                         """, packageId, comp.resourceId(), comp.quantityLimit(), comp.unitCode(), comp.occurrenceId());
             } else {
                 jdbc.update("""
                         INSERT INTO "TourPackageActivity" (
                             tour_package_id, onboard_activity_id, benefit_type, quantity_limit, unit_code,
                             owner_scope, usage_period, overage_policy
-                        ) VALUES (?, ?, 'LIMITED_INCLUDED', ?, ?, 'PASSENGER', 'PER_PACKAGE', 'BLOCK')
+                        ) VALUES (?, ?, 'INCLUDED', ?, ?, 'PASSENGER', 'PER_PACKAGE', 'BLOCK')
                         """, packageId, comp.occurrenceId(), comp.quantityLimit(), comp.unitCode());
             }
         }
@@ -699,9 +699,9 @@ public class CruiseServiceBundleService {
                 JOIN "BookingPassenger" bp ON bp.booking_passenger_id=bpp.booking_passenger_id
                 JOIN "Booking" b ON b.booking_id=bp.booking_id
                 WHERE bpp.tour_package_id=?
-                  AND bp.booking_passenger_status <> 'Cancelled'
+                  AND bp.participation_status <> 'Cancelled'
                   AND (
-                      b.booking_status IN ('Confirmed','CheckedIn','Completed')
+                      b.booking_status = 'Confirmed'
                       OR (b.booking_status='Draft' AND (b.hold_expires_at IS NULL OR b.hold_expires_at > now()))
                   )
                 """, Integer.class, packageId);

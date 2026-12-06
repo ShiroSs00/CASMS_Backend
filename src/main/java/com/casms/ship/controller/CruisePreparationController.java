@@ -107,7 +107,12 @@ public class CruisePreparationController {
             BigDecimal forecastNetFareVnd,
             @jakarta.validation.constraints.PositiveOrZero @jakarta.validation.constraints.Digits(integer = 15, fraction = 4)
             BigDecimal forecastAncillaryNetVnd,
-            @NotBlank @Size(max = 2000) String assumptionNote) {}
+            @NotBlank @Size(max = 2000) String assumptionNote,
+            java.util.Map<String, Integer> forecastRoomsByType,
+            @jakarta.validation.constraints.PositiveOrZero Integer forecastPackageCount,
+            @jakarta.validation.constraints.PositiveOrZero BigDecimal forecastPackageNetVnd,
+            @jakarta.validation.constraints.DecimalMin("0.01") @jakarta.validation.constraints.DecimalMax("2.00")
+            BigDecimal forecastAvgOccupancy) {}
 
     @GetMapping("/economics-assumption")
     @PreAuthorize("hasAnyAuthority('CRUISE_PREPARATION_SUBMIT','CRUISE_PREPARATION_CONFIRM')")
@@ -124,7 +129,9 @@ public class CruisePreparationController {
         return ApiResponse.success(preparationService.saveForecastAssumption(cruiseId,
                 new CruisePreparationService.ForecastAssumption(request.expectedRevision(),
                         request.minimumOperationalPassengers(), request.forecastNetFareVnd(),
-                        request.forecastAncillaryNetVnd(), request.assumptionNote()), principal));
+                        request.forecastAncillaryNetVnd(), request.assumptionNote(),
+                        request.forecastRoomsByType(), request.forecastPackageCount(),
+                        request.forecastPackageNetVnd(), request.forecastAvgOccupancy()), principal));
     }
 
     @GetMapping("/supply-costs")

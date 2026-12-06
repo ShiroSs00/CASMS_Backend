@@ -22,10 +22,12 @@ sequenceDiagram
 
     Note over Controller,Service: Source branch: if !canEditOperatingBudget(cruise, actor, review)
     Note over Controller,Service: Source branch: if input.revision() != before.revision()
+    Note over Controller,Service: Source branch: if map == null || map.isEmpty()
         Note over Service,Repository: @Transactional present on traced service method. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
         Note over Controller,Repository: No direct repository interaction found in traced method body
         Service-->>Controller: Domain result
         Controller-->>Client: HTTP response (verify DTO and status)
     Note over Service,Client: Source throws BusinessException; HTTP mapping requires exception-handler review
+    Note over Service,Client: Source throws IllegalStateException; HTTP mapping requires exception-handler review
     end
 ```

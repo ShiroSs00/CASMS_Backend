@@ -23,6 +23,7 @@ sequenceDiagram
     Note over Controller,Service: Source branch: for Map.Entry<CabinType, Long> entry : requestedPassengersByType.entrySet()
     Note over Controller,Service: Source branch: for Map.Entry<UUID, List<PassengerQuoteItem>> entry : cabinPassengersMap.entrySet()
     Note over Controller,Service: Source branch: for PassengerQuoteItem pReq : request.getPassengers()
+    Note over Controller,Service: Source branch: for QuoteLineItem line : lineItems
     Note over Controller,Service: Source branch: for byte b : hash
     Note over Controller,Service: Source branch: for int i = 0; i < requested.size(); i++
     Note over Controller,Service: Source branch: for var choice : requested
@@ -31,7 +32,6 @@ sequenceDiagram
     Note over Controller,Service: Source branch: if !cabin.getShip().getShipId().equals(cruise.getShip().getShipId())
     Note over Controller,Service: Source branch: if !request.getCurrency().trim().equalsIgnoreCase(currency)
     Note over Controller,Service: Source branch: if !unified
-    Note over Controller,Service: Source branch: if "CABIN_ONLY".equals(saleScope)
         Note over Service,Repository: @Transactional present on traced service method. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
         opt Repository interactions found in traced handler/service code
             Service->>Repository: BookingPassengerRepository.countActivePassengersByCruiseId()

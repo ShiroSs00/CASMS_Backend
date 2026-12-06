@@ -192,6 +192,13 @@ public class CruiseInsuranceService {
             throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "INSURANCE_COVERAGE_INVALID",
                     "Nhà cung cấp bảo hiểm bổ sung chưa được xác minh hoặc thiếu năng lực INSURANCE.");
         }
+        String normalizedPlanCode = input.planCode().trim().toUpperCase(java.util.Locale.ROOT);
+        boolean refPlanExists = Boolean.TRUE.equals(jdbc.queryForObject(
+                "SELECT EXISTS(SELECT 1 FROM \"InsuranceReferencePlan\" WHERE plan_code=?)",
+                Boolean.class, normalizedPlanCode));
+        int nextRevision = jdbc.queryForObject(
+                "SELECT COALESCE(max(revision),0)+1 FROM \"CruiseInsuranceSelection\" WHERE cruise_id=?",
+                Integer.class, cruise);
         UUID selectionId = UUID.randomUUID();
         jdbc.update("""
                 INSERT INTO "CruiseInsuranceSelection" (
@@ -199,10 +206,10 @@ public class CruiseInsuranceService {
                     program_fingerprint, assessment_note, premium_per_person_day_vnd, sum_insured_vnd,
                     valid_from, valid_to, policy_reference, coverage_terms, exclusions,
                     status, actor_id, created_at, coverage_kind
-                ) VALUES (?, ?, 1, ?, ?, 'LOW', ?, 'OPTIONAL_ADDON', ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, now(), 'OPTIONAL_ADDON')
+                ) VALUES (?, ?, ?, ?, ?, 'LOW', ?, ?, ?, ?, ?, ?, ?, ?, ?, 'CONFIRMED', ?, now(), 'OPTIONAL_ADDON')
                 """,
-                selectionId, cruise, input.planCode().trim().toUpperCase(java.util.Locale.ROOT),
-                input.supplierId(), fingerprint(cruise), input.premiumPerPersonDayVnd(), input.sumInsuredVnd(),
+                selectionId, cruise, nextRevision, refPlanExists ? normalizedPlanCode : null,
+                input.supplierId(), fingerprint(cruise), normalizedPlanCode, input.premiumPerPersonDayVnd(), input.sumInsuredVnd(),
                 java.sql.Timestamp.from(input.validFrom().toInstant()),
                 java.sql.Timestamp.from(input.validTo().toInstant()),
                 input.policyReference(), input.coverageTerms(), input.exclusions(), actor.getUserId());
@@ -214,7 +221,7 @@ public class CruiseInsuranceService {
     @Transactional(readOnly = true)
     public List<OptionalAddonView> listOptionalAddons(UUID cruise) {
         return jdbc.query("""
-                SELECT selection_id, cruise_id, supplier_id, plan_code,
+                SELECT selection_id, cruise_id, supplier_id, COALESCE(plan_code, assessment_note) AS plan_code,
                        premium_per_person_day_vnd, sum_insured_vnd,
                        valid_from, valid_to, policy_reference, coverage_terms, exclusions, status
                 FROM "CruiseInsuranceSelection"

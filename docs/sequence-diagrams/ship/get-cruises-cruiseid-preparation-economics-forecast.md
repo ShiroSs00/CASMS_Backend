@@ -20,11 +20,18 @@ sequenceDiagram
         end
         Controller->>Service: preparationService.economicsForecast()
 
+    Note over Controller,Service: Source branch: for var entry : assumption.forecastRoomsByType().entrySet()
     Note over Controller,Service: Source branch: for var sRow : supplyRows
+    Note over Controller,Service: Source branch: if !revenueIncomplete
     Note over Controller,Service: Source branch: if !submissionScope(cruise, actor) && !(permitted(actor, false) && (review.revision() > 0 || planReview(cruiseId).revision() > 0))
-    Note over Controller,Service: Source branch: if amt != null) supplyFixedVnd = supplyFixedVnd.add(amt
+    Note over Controller,Service: Source branch: if "ALL_IN".equals(comp) && Boolean.TRUE.equals(sRow.get("is_workforce"))
+    Note over Controller,Service: Source branch: if "PERSON".equals(unit) || "PAX".equals(unit)
+    Note over Controller,Service: Source branch: if amt != null
+    Note over Controller,Service: Source branch: if assumption.forecastRoomsByType() != null && !assumption.forecastRoomsByType().isEmpty()
+    Note over Controller,Service: Source branch: if dupLabor != null && dupLabor.signum() > 0
+    Note over Controller,Service: Source branch: if fare != null && ancillary != null && passengers != null && passengers > 0
+    Note over Controller,Service: Source branch: if hasAllInWorkforce && manualFixed != null
     Note over Controller,Service: Source branch: if missingCnt > 0 || !"VND".equals(cur)
-    Note over Controller,Service: Source branch: if supplyIncomplete || !"VND".equals(rs.getString(7)) || !"DOMESTIC".equals(rs.getString(8)
         Note over Service,Repository: @Transactional present on traced service method. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
         Note over Controller,Repository: No direct repository interaction found in traced method body
         Service-->>Controller: Domain result

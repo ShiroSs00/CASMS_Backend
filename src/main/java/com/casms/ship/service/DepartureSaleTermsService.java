@@ -135,7 +135,10 @@ public class DepartureSaleTermsService {
 
     static final String PACKAGE_MANAGED_SQL = """
         SELECT EXISTS(SELECT 1 FROM "Cruise" c WHERE cruise_id=? AND
-          (source_version_id IS NOT NULL OR EXISTS(SELECT 1 FROM "DepartureFarePackage" f WHERE f.cruise_id=c.cruise_id)))
+          (source_version_id IS NOT NULL
+           OR EXISTS(SELECT 1 FROM "DepartureFarePackage" f WHERE f.cruise_id=c.cruise_id)
+           OR EXISTS(SELECT 1 FROM "CruiseRoomPriceProposal" rp WHERE rp.cruise_id=c.cruise_id)
+           OR EXISTS(SELECT 1 FROM "StaffingRequest" sr WHERE sr.cruise_id=c.cruise_id AND sr.workflow_version='V3')))
         """;
 
     private void requirePackage(UUID id) {

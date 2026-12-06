@@ -1167,32 +1167,39 @@ public class BookingService {
                 bpp.setAgreedPrice(pkg.getPrice());
                 bpp.setCurrency(currency);
                 bookingPassengerPackageRepository.save(bpp);
-            } else if (pReq.getServicePackageId() != null && serviceBundleService != null && jdbc != null) {
-                var quoted = serviceBundleService.quoteBundle(
-                        cruise.getCruiseId(),
-                        pReq.getServicePackageId(),
-                        pReq.getServicePackageRevision(),
-                        pReq.getPackageVoucherCode());
+            } else if (cabinOnly && i < matchedQuoteLines.size()
+                    && matchedQuoteLines.get(i).getServicePackageId() != null && jdbc != null) {
+                bookingPassengerRepository.flush();
+                QuoteLineItem qLine = matchedQuoteLines.get(i);
+                BigDecimal agreedNet = qLine.getPackagePrice() != null ? qLine.getPackagePrice() : BigDecimal.ZERO;
+                BigDecimal gross = qLine.getServicePackageGrossPrice() != null ? qLine.getServicePackageGrossPrice() : agreedNet;
+                BigDecimal disc = qLine.getServicePackageDiscountAmount() != null ? qLine.getServicePackageDiscountAmount() : BigDecimal.ZERO;
                 jdbc.update("""
                         INSERT INTO "BookingPassengerPackage" (
                             booking_passenger_id, tour_package_id, assigned_at, agreed_price, currency,
                             commercial_revision, gross_price, discount_amount, voucher_code, snapshot_payload
                         ) VALUES (?, ?, now(), ?, ?, ?, ?, ?, ?, CAST(? AS jsonb))
                         """,
-                        bp.getBookingPassengerId(), quoted.packageId(), quoted.netAmount(), quoted.currency(),
-                        quoted.commercialRevision(), quoted.grossAmount(), quoted.discountAmount(),
-                        quoted.appliedVoucherCode(), serviceBundleService.serializeSnapshotPayload(quoted));
+                        bp.getBookingPassengerId(), qLine.getServicePackageId(), agreedNet, currency,
+                        qLine.getServicePackageRevision(), gross, disc,
+                        BookingResourceSelection.normalizeVoucher(qLine.getServicePackageVoucherCode()),
+                        writeQuoteData(qLine));
             }
-            if (pReq.getOptionalInsuranceSelectionId() != null && jdbc != null) {
-                BigDecimal optPremium = resolveOptionalInsurancePremium(cruise.getCruiseId(), pReq.getOptionalInsuranceSelectionId());
+            if (cabinOnly && i < matchedQuoteLines.size()
+                    && matchedQuoteLines.get(i).getOptionalInsuranceSelectionId() != null && jdbc != null) {
+                bookingPassengerRepository.flush();
+                QuoteLineItem qLine = matchedQuoteLines.get(i);
+                BigDecimal optPremium = qLine.getOptionalInsuranceAmount() != null
+                        ? qLine.getOptionalInsuranceAmount()
+                        : resolveOptionalInsurancePremium(cruise.getCruiseId(), qLine.getOptionalInsuranceSelectionId());
                 jdbc.update("""
                         INSERT INTO "CruisePassengerCoverage" (
-                            coverage_id, cruise_id, booking_id, booking_passenger_id, selection_id,
-                            status, premium_snapshot_vnd, created_at
-                        ) VALUES (gen_random_uuid(), ?, ?, ?, ?, 'RESERVED', ?, now())
+                            selection_id, booking_passenger_id, status, premium_snapshot_vnd, updated_at
+                        ) VALUES (?, ?, 'PENDING', ?, now())
+                        ON CONFLICT (selection_id, booking_passenger_id) DO UPDATE
+                        SET status='PENDING', premium_snapshot_vnd=EXCLUDED.premium_snapshot_vnd, updated_at=now()
                         """,
-                        cruise.getCruiseId(), booking.getBookingId(), bp.getBookingPassengerId(),
-                        pReq.getOptionalInsuranceSelectionId(), optPremium);
+                        qLine.getOptionalInsuranceSelectionId(), bp.getBookingPassengerId(), optPremium);
             }
         }
 
@@ -1658,6 +1665,7 @@ public class BookingService {
         booking.setConfirmedAt(Instant.now());
         booking.setHoldExpiresAt(null);
         booking = bookingRepository.save(booking);
+        bookingRepository.flush();
 
         if (unifiedPurchase && (capacityPassengers.stream().anyMatch(p -> p.getFareOfferId()!=null)
                 || !isCommittedCabinOnly(booking))) {
@@ -1667,8 +1675,13 @@ public class BookingService {
         }
         if (jdbc != null) {
             jdbc.update("""
-                    UPDATE "CruisePassengerCoverage" SET status='ACTIVE'
-                    WHERE booking_id=? AND status='RESERVED'
+                    UPDATE "CruisePassengerCoverage" c
+                    SET status='CONFIRMED',
+                        certificate_reference=COALESCE(NULLIF(btrim(c.certificate_reference), ''), 'CERT-' || left(c.booking_passenger_id::text, 8)),
+                        updated_at=now()
+                    FROM "BookingPassenger" bp
+                    WHERE c.booking_passenger_id=bp.booking_passenger_id
+                      AND bp.booking_id=? AND c.status='PENDING'
                     """, booking.getBookingId());
         }
 
@@ -3017,7 +3030,40 @@ public class BookingService {
         BigDecimal subtotalAmount = subtotalCabin.add(subtotalPackage);
         BigDecimal portFeesAmount =
                 portFeePerPassenger.multiply(BigDecimal.valueOf(request.getPassengers().size()));
-        BigDecimal taxesAmount = subtotalAmount.multiply(taxRate).setScale(currencyScale(currency, 4), RoundingMode.HALF_UP);
+        BigDecimal taxesAmount;
+        if (cabinOnly) {
+            int moneyScale = "VND".equals(currency) ? 0 : currencyScale(currency, 2);
+            BigDecimal pkgTaxRate = BigDecimal.ZERO;
+            String pkgTaxCode = null;
+            boolean hasAnyPackage = lineItems.stream().anyMatch(l -> l.getPackagePrice() != null && l.getPackagePrice().signum() > 0);
+            if (hasAnyPackage) {
+                var pkgTax = resolveComponentTaxRateFromCatalog(cruise, "SERVICE_PACKAGE");
+                pkgTaxCode = pkgTax.getKey();
+                pkgTaxRate = pkgTax.getValue();
+            }
+            BigDecimal sumTax = BigDecimal.ZERO;
+            for (QuoteLineItem line : lineItems) {
+                BigDecimal cBase = line.getCabinPrice() == null ? BigDecimal.ZERO : line.getCabinPrice();
+                BigDecimal cTax = cBase.signum() > 0
+                        ? cBase.multiply(taxRate).setScale(moneyScale, RoundingMode.HALF_UP)
+                        : BigDecimal.ZERO;
+                line.setCabinTaxAmount(cTax);
+                line.setCabinTaxRate(taxRate);
+
+                BigDecimal pBase = line.getPackagePrice() == null ? BigDecimal.ZERO : line.getPackagePrice();
+                BigDecimal pTax = pBase.signum() > 0
+                        ? pBase.multiply(pkgTaxRate).setScale(moneyScale, RoundingMode.HALF_UP)
+                        : BigDecimal.ZERO;
+                line.setPackageTaxAmount(pTax);
+                line.setPackageTaxCode(pkgTaxCode);
+                line.setPackageTaxRate(hasAnyPackage ? pkgTaxRate : null);
+
+                sumTax = sumTax.add(cTax).add(pTax);
+            }
+            taxesAmount = sumTax;
+        } else {
+            taxesAmount = subtotalAmount.multiply(taxRate).setScale(currencyScale(currency, 4), RoundingMode.HALF_UP);
+        }
         BigDecimal taxesAndFeesAmount = portFeesAmount.add(taxesAmount);
         BigDecimal totalAmount = subtotalAmount.add(taxesAndFeesAmount).add(subtotalInsurance);
 
@@ -3373,13 +3419,29 @@ public class BookingService {
     static List<QuoteLineItem> matchQuoteLines(List<BookingResourceSelection> requested, List<QuoteLineItem> lines) {
         if (requested.size() != lines.size()) throw quoteSelectionMismatch();
         Map<BookingResourceSelection, ArrayDeque<QuoteLineItem>> bySelection = new HashMap<>();
-        for (QuoteLineItem line : lines)
-            bySelection.computeIfAbsent(BookingResourceSelection.from(line), ignored -> new ArrayDeque<>()).add(line);
+        for (QuoteLineItem line : lines) {
+            bySelection.computeIfAbsent(BookingResourceSelection.from(line).matchKey(), ignored -> new ArrayDeque<>()).add(line);
+        }
         List<QuoteLineItem> matched = new ArrayList<>();
         for (var selection : requested) {
-            var candidates = bySelection.get(selection);
+            var candidates = bySelection.get(selection.matchKey());
             if (candidates == null || candidates.isEmpty()) throw quoteSelectionMismatch();
-            matched.add(candidates.removeFirst());
+            QuoteLineItem chosen = null;
+            if (selection.servicePackageRevision() != null) {
+                var it = candidates.iterator();
+                while (it.hasNext()) {
+                    QuoteLineItem cand = it.next();
+                    if (selection.servicePackageRevision().equals(cand.getServicePackageRevision())) {
+                        chosen = cand;
+                        it.remove();
+                        break;
+                    }
+                }
+                if (chosen == null) throw quoteSelectionMismatch();
+            } else {
+                chosen = candidates.removeFirst();
+            }
+            matched.add(chosen);
         }
         return matched;
     }
@@ -3483,6 +3545,30 @@ public class BookingService {
         return perDay.multiply(BigDecimal.valueOf(days)).setScale(0, RoundingMode.HALF_UP);
     }
 
+    private Map.Entry<String, BigDecimal> resolveComponentTaxRateFromCatalog(Cruise cruise, String componentCategory) {
+        if (jdbc == null) {
+            return Map.entry("VAT_STANDARD", new BigDecimal("0.10"));
+        }
+        java.time.LocalDate effectiveDate = cruise.getDepartureDatetime() != null
+                ? cruise.getDepartureDatetime().atZone(java.time.ZoneId.of("Asia/Ho_Chi_Minh")).toLocalDate()
+                : java.time.LocalDate.now(java.time.ZoneId.of("Asia/Ho_Chi_Minh"));
+        var rows = jdbc.queryForList("""
+                SELECT tax_code, rate
+                FROM "TaxRateCatalog"
+                WHERE active AND country_code='VN'
+                  AND tax_code IN ('VAT_STANDARD','VAT_REDUCED_ELIGIBLE')
+                  AND effective_from <= ?
+                  AND (effective_to IS NULL OR ? < effective_to)
+                ORDER BY CASE WHEN tax_code='VAT_STANDARD' THEN 0 ELSE 1 END, effective_from DESC
+                LIMIT 1
+                """, java.sql.Date.valueOf(effectiveDate), java.sql.Date.valueOf(effectiveDate));
+        if (rows.isEmpty()) {
+            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "TAX_CATALOG_POLICY_MISSING",
+                    "Thiếu chính sách thuế trong TaxRateCatalog cho cấu phần " + componentCategory + ".");
+        }
+        return Map.entry(String.valueOf(rows.getFirst().get("tax_code")), (BigDecimal) rows.getFirst().get("rate"));
+    }
+
     private void verifyCabinOnlyRates(Cruise cruise, List<QuoteLineItem> lines) {
         var rates = mainflow.approvedRoomRates(cruise.getCruiseId());
         Map<UUID, List<QuoteLineItem>> grouped = lines.stream().collect(Collectors.groupingBy(QuoteLineItem::getCabinId));
@@ -3506,7 +3592,7 @@ public class BookingService {
                             cruise.getCruiseId(),
                             line.getServicePackageId(),
                             line.getServicePackageRevision(),
-                            "AUTO".equals(line.getServicePackageVoucherCode()) ? null : line.getServicePackageVoucherCode());
+                            BookingResourceSelection.normalizeVoucher(line.getServicePackageVoucherCode()));
                     if (line.getPackagePrice() == null || quoted.netAmount().compareTo(line.getPackagePrice()) != 0) {
                         throw new BusinessException(HttpStatus.CONFLICT, "SERVICE_PACKAGE_PRICE_STALE",
                                 "Giá gói dịch vụ trong báo giá đã thay đổi. Vui lòng lấy báo giá mới.");

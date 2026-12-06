@@ -181,8 +181,10 @@ public class CruisePlanOperationsAccess implements WebMvcConfigurer, HandlerInte
             return true; // Let Spring report the invalid route parameter.
         }
         if (cruiseId == null) throw new AccessDeniedException("Chuyến khởi hành ngoài phạm vi công việc.");
-        if (financeOnly && ("GET".equals(request.getMethod()) && pattern.equals("/cruise-plans/{cruiseId}/insurance")
-                || "PUT".equals(request.getMethod()) && pattern.equals("/cruise-plans/{cruiseId}/insurance/baseline"))) {
+        if (financeOnly && ("GET".equals(request.getMethod()) && (pattern.equals("/cruise-plans/{cruiseId}/insurance")
+                    || pattern.equals("/cruise/{cruiseId}/insurance/optional-addons"))
+                || "PUT".equals(request.getMethod()) && pattern.equals("/cruise-plans/{cruiseId}/insurance/baseline")
+                || "POST".equals(request.getMethod()) && pattern.equals("/cruise-plans/{cruiseId}/insurance/optional-addons"))) {
             // Controller and service enforce Finance role and the active assignment for this cruise.
             return true;
         }
@@ -204,6 +206,7 @@ public class CruisePlanOperationsAccess implements WebMvcConfigurer, HandlerInte
         }
         if ("GET".equals(request.getMethod()) && (pattern.endsWith("/public-itinerary")
                 || pattern.endsWith("/sellability") || pattern.endsWith("/cruise-package-offers/available")
+                || pattern.endsWith("/service-packages/available") || pattern.endsWith("/insurance/optional-addons")
                 || (pattern.equals("/cruise/{cruiseId}") || pattern.equals("/cruises/{cruiseId}"))
                     && "OPEN_FOR_SALE".equals(request.getParameter("saleState"))))
             return true;

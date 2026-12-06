@@ -114,12 +114,14 @@ public class InvoiceService {
                         cl.setLineNo(ln++);
                         cl.setDescriptionSnapshot("Cabin " + (ql.getCabinNumber() != null ? ql.getCabinNumber() : ql.getCabinType()));
                         cl.setQuantitySnapshot(BigDecimal.ONE);
+                        BigDecimal cTax = ql.getCabinTaxAmount() != null ? ql.getCabinTaxAmount() : BigDecimal.ZERO;
+                        BigDecimal cTotal = ql.getCabinPrice().add(cTax);
                         cl.setBaseAmountSnapshot(ql.getCabinPrice());
-                        cl.setTaxAmountSnapshot(BigDecimal.ZERO);
-                        cl.setTotalAmountSnapshot(ql.getCabinPrice());
-                        cl.setBookingFareAmountSnapshot(ql.getCabinPrice());
+                        cl.setTaxAmountSnapshot(cTax);
+                        cl.setTotalAmountSnapshot(cTotal);
+                        cl.setBookingFareAmountSnapshot(cTotal);
                         savedLines.add(invoiceLineRepository.save(cl));
-                        running = running.add(ql.getCabinPrice());
+                        running = running.add(cTotal);
                     }
                     if (ql.getPackagePrice() != null && ql.getPackagePrice().signum() > 0) {
                         InvoiceLine pl = new InvoiceLine();
@@ -127,12 +129,14 @@ public class InvoiceService {
                         pl.setLineNo(ln++);
                         pl.setDescriptionSnapshot("Service Package - " + (ql.getPackageName() != null ? ql.getPackageName() : ql.getServicePackageId()));
                         pl.setQuantitySnapshot(BigDecimal.ONE);
+                        BigDecimal pTax = ql.getPackageTaxAmount() != null ? ql.getPackageTaxAmount() : BigDecimal.ZERO;
+                        BigDecimal pTotal = ql.getPackagePrice().add(pTax);
                         pl.setBaseAmountSnapshot(ql.getPackagePrice());
-                        pl.setTaxAmountSnapshot(BigDecimal.ZERO);
-                        pl.setTotalAmountSnapshot(ql.getPackagePrice());
-                        pl.setBookingFareAmountSnapshot(ql.getPackagePrice());
+                        pl.setTaxAmountSnapshot(pTax);
+                        pl.setTotalAmountSnapshot(pTotal);
+                        pl.setBookingFareAmountSnapshot(pTotal);
                         savedLines.add(invoiceLineRepository.save(pl));
-                        running = running.add(ql.getPackagePrice());
+                        running = running.add(pTotal);
                     }
                     if (ql.getOptionalInsuranceAmount() != null && ql.getOptionalInsuranceAmount().signum() > 0) {
                         InvoiceLine il = new InvoiceLine();
