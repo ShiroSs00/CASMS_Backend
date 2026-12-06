@@ -37,5 +37,3 @@ sequenceDiagram
     Note over Service,Client: Source throws BusinessException; HTTP mapping requires exception-handler review
     end
 ```
-
-Đối chiếu [scope OPS, revision và công suất dùng chung](../FIXED-SERVICE-RESERVATION-SLOTS.md#ops-cấu-hình-khung-và-kiểm-nguồn-lực).

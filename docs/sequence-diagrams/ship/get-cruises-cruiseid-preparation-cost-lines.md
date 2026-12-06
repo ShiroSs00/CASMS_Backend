@@ -2,13 +2,29 @@
 
 ```mermaid
 sequenceDiagram
-    actor User
-    participant API as CruisePreparationController
-    participant Service as CruisePreparationService
-    participant DB as PostgreSQL
-    User->>API: GET với JWT
-    API->>Service: costLines
-    Service->>DB: Kiểm phạm vi ngân sách và đọc revision cuối của mỗi dòng
-    Service-->>API: Danh sách dòng chi phí
-    API-->>User: HTTP response
+    title GET /cruises/{cruiseId}/preparation/cost-lines — CruisePreparationController.costLines
+    actor Client
+    participant Security as Spring Security / JWT filters
+    participant Controller as CruisePreparationController
+    participant Service as Resolved application service
+    participant Repository as Repository collaborators
+    participant DB as Database
+
+    Client->>Security: GET /cruises/{cruiseId}/preparation/cost-lines + request
+    alt Authentication or authorization rejected
+        Security-->>Client: 401 / 403
+    else Request reaches handler
+        Security->>Controller: invoke costLines(...)
+        opt Bean validation when handler parameter has @Valid
+            Controller->>Controller: Validate request constraints
+        end
+        Controller->>Service: preparationService.costLines()
+
+    Note over Controller,Service: Source branch: if !submissionScope(cruise, actor) && !(permitted(actor, false) && (review.revision() > 0 || planReview(cruiseId).revision() > 0))
+        Note over Service,Repository: @Transactional present on traced service method. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
+        Note over Controller,Repository: No direct repository interaction found in traced method body
+        Service-->>Controller: Domain result
+        Controller-->>Client: HTTP response (verify DTO and status)
+    Note over Service,Client: Source throws BusinessException; HTTP mapping requires exception-handler review
+    end
 ```

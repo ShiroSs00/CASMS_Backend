@@ -1,13 +1,50 @@
 # POST /trips/{tripId}/clone
 
-Yêu cầu quyền `TRIP_CREATE`.
+```mermaid
+sequenceDiagram
+    title POST /trips/{tripId}/clone — TripController.cloneTrip
+    actor Client
+    participant Security as Spring Security / JWT filters
+    participant Controller as TripController
+    participant Service as Resolved application service
+    participant Repository as Repository collaborators
+    participant DB as Database
 
-Controller qua IdempotencyService gọi TripService. Service kiểm tra phạm vi Trip, cảng khởi hành và các cảng dừng của bản nguồn trước khi sao chép qua repository. 422 khi phát hiện địa lý không khả dụng.
+    Client->>Security: POST /trips/{tripId}/clone + request
+    alt Authentication or authorization rejected
+        Security-->>Client: 401 / 403
+    else Request reaches handler
+        Security->>Controller: invoke cloneTrip(...)
+        opt Bean validation when handler parameter has @Valid
+            Controller->>Controller: Validate request constraints
+        end
+        Controller->>Service: idempotencyService.execute()
+        Controller->>Service: tripService.cloneTrip()
 
-Trình tự xác thực, service, PostgreSQL và phản hồi nằm trong [luồng danh mục địa lý](../TRIP-GEOGRAPHY-FLOWS.md).
-
-## Ship schedule and fleet
-
-See the [reviewed flow](../TRIP-DEPARTURE-WINDOW.md) for authorization, validation, transaction boundaries and responses. This note covers the BE-09 to BE-20 change.
-
-Trip bounds use inclusive ship-local `HH:mm` values. See the [departure window flow](../TRIP-DEPARTURE-WINDOW.md).
+    Note over Controller,Service: Source branch: for DestinationVisit oldVisit : oldStop.getVisits()
+    Note over Controller,Service: Source branch: for TripPlanDay oldDay : sourceVer.getDays()
+    Note over Controller,Service: Source branch: for TripPlanEntry oldEntry : sourceVer.getEntries()
+    Note over Controller,Service: Source branch: for TripPlanStop oldStop : sourceVer.getStops()
+    Note over Controller,Service: Source branch: for int i = 1; i <= newTrip.getDurationDays(); i++
+    Note over Controller,Service: Source branch: if !versions.isEmpty()
+    Note over Controller,Service: Source branch: if actorId != null
+    Note over Controller,Service: Source branch: if auditService != null
+    Note over Controller,Service: Source branch: if geographyCatalog != null
+    Note over Controller,Service: Source branch: if idempotencyKey == null || idempotencyKey.trim().isEmpty()
+    Note over Controller,Service: Source branch: if oldEntry.getStop() != null
+    Note over Controller,Service: Source branch: if oldStop.getVisits() != null
+        Note over Service,Repository: @Transactional present on traced service method. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
+        opt Repository interactions found in traced handler/service code
+            Service->>Repository: TripRepository.save()
+            Service->>Repository: TripScheduleVersionRepository.findByTrip_TripIdOrderByVersionNumberAsc()
+            Service->>Repository: TripScheduleVersionRepository.save()
+            Service->>Repository: UserRepository.findById()
+            Repository->>DB: Database operation via repository
+            DB-->>Repository: Result / persistence outcome
+            Repository-->>Service: Result (caller may be Controller for inline repository use)
+        end
+        Service-->>Controller: Domain result
+        Controller-->>Client: HTTP response (verify DTO and status)
+    Note over Service,Client: Source throws BusinessException; HTTP mapping requires exception-handler review
+    end
+```

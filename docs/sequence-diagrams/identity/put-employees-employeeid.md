@@ -2,25 +2,32 @@
 
 ```mermaid
 sequenceDiagram
+    title PUT /employees/{employeeId} — EmployeeAccountController.update
     actor Client
-    participant Security as Spring Security
-    participant API as EmployeeAccountController
-    participant Service as Employee account / import service
-    participant DB as PostgreSQL
-    Client->>Security: PUT /employees/{employeeId}
-    alt Rejected by security
+    participant Security as Spring Security / JWT filters
+    participant Controller as EmployeeAccountController
+    participant Service as Resolved application service
+    participant Repository as Repository collaborators
+    participant DB as Database
+
+    Client->>Security: PUT /employees/{employeeId} + request
+    alt Authentication or authorization rejected
         Security-->>Client: 401 / 403
-    else Admin/HR + USER_UPDATE
-        Security->>API: Invoke update
-        API->>Service: Lock profile and account, apply changes and audit; rotate pending token on email change
-        Service->>DB: Execute scoped bound queries in service transaction
-        DB-->>Service: Result or constraint error
-        Service-->>API: Result or mapped failure
-        API-->>Client: 200 profile; 404 unknown or out of scope; 409 conflict
+    else Request reaches handler
+        Security->>Controller: invoke update(...)
+        opt Bean validation when handler parameter has @Valid
+            Controller->>Controller: Validate request constraints
+        end
+        Controller->>Service: service.update()
+
+    Note over Controller,Service: Source branch: if !email.equals(before.email())
+    Note over Controller,Service: Source branch: if "PENDING_ACTIVATION".equals(before.status())
+    Note over Controller,Service: Source branch: if actor == null || !actor.isEnabled() || !actor.isAccountNonLocked(
+        Note over Service,Repository: @Transactional present on traced service method. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
+        Note over Controller,Repository: No direct repository interaction found in traced method body
+        Service-->>Controller: Domain result
+        Controller-->>Client: HTTP response (verify DTO and status)
+    Note over Service,Client: Source throws AccessDeniedException; HTTP mapping requires exception-handler review
+    Note over Service,Client: Source throws IllegalStateException; HTTP mapping requires exception-handler review
     end
 ```
-
-See the [reviewed HR flow](../ITINERARY-PROGRAM-FLOWS.md#tài-khoản-nhân-viên-và-nhập-excel).
-
-
-Sửa cặp phòng ban/chức vụ kiểm tra EmployeeProfileOption với vai trò tài khoản đang có. Cặp lịch sử gửi lại nguyên vẹn được giữ. Cặp mới sai trả 422 EMPLOYEE_PROFILE_OPTION_INVALID trước khi cập nhật email hoặc hồ sơ. Có thể gửi trống cả hai. [Danh mục hồ sơ](get-employees-profile-options.md).

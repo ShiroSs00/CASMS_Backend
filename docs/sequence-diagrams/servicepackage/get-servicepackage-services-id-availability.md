@@ -35,5 +35,3 @@ sequenceDiagram
     Note over Service,Client: Source throws IllegalArgumentException; HTTP mapping requires exception-handler review
     end
 ```
-
-Dịch vụ walk-in của offer PUBLISHED được đối chiếu trực tiếp với quyền lợi INCLUDED/LIMITED_INCLUDED ở phiên bản áp dụng và mapping đúng tàu. Luồng này đọc theo serviceId và bảo toàn điều kiện ACTIVE.

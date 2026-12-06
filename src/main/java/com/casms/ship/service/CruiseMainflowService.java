@@ -1362,7 +1362,7 @@ SELECT EXISTS(SELECT 1 FROM "CruisePricingPolicy" p JOIN "Cruise" c USING(cruise
         if (submittingNew) {
             if (request.saleScope()!=null && !Set.of("WHOLE_CRUISE","CABIN_ONLY").contains(request.saleScope()))
                 throw new BusinessException(HttpStatus.BAD_REQUEST, "FARE_SALE_SCOPE_INVALID", "Phạm vi bán không hợp lệ.");
-            cabinOnly = "CABIN_ONLY".equals(request.saleScope());
+            cabinOnly = request.saleScope() == null ? usesV3Staffing(id) : "CABIN_ONLY".equals(request.saleScope());
             if (cabinOnly && (!unified || !usesV3Staffing(id) || !"VND".equals(c.get("sale_currency"))))
                 throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "CABIN_ONLY_V3_VND_REQUIRED",
                         "Hồ sơ bán phòng độc lập cần chuẩn bị V3 và tiền tệ VND.");

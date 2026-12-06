@@ -20,11 +20,13 @@ sequenceDiagram
         end
         Controller->>Service: service.recordActualDeparture()
 
+    Note over Controller,Service: Source branch: if (arrival != null && arrival.isAfter(now)
     Note over Controller,Service: Source branch: if stop.getArrivalItineraryDay() != null
     Note over Controller,Service: Source branch: if stop.getDestination() != null
     Note over Controller,Service: Source branch: if stop.getPortFacts() != null
         Note over Service,Repository: @Transactional present on traced service method. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
         opt Repository interactions found in traced handler/service code
+            Service->>Repository: CruiseStopRepository.findByIdForUpdate()
             Service->>Repository: CruiseStopRepository.save()
             Repository->>DB: Database operation via repository
             DB-->>Repository: Result / persistence outcome
@@ -32,12 +34,6 @@ sequenceDiagram
         end
         Service-->>Controller: Domain result
         Controller-->>Client: HTTP response (verify DTO and status)
-
+    Note over Service,Client: Source throws BusinessException; HTTP mapping requires exception-handler review
     end
 ```
-
-Actual departure recording locks the stop row before writing, sharing the row lock with delay confirmation. See [departure and delay flows](../CRUISE-DEPARTURE-DELAY.md).
-
-## Port-call and booking
-
-See the [reviewed flow](../PORT-CALL-BOOKING-FLOWS.md) for authorization, validation, transaction boundaries and responses. This note covers the BE-09 to BE-20 change.

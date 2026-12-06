@@ -2,25 +2,29 @@
 
 ```mermaid
 sequenceDiagram
-    actor Client as HR hoặc Admin
-    participant Security as Spring Security
+    title GET /employees/profile-options — EmployeeAccountController.profileOptions
+    actor Client
+    participant Security as Spring Security / JWT filters
     participant Controller as EmployeeAccountController
-    participant Service as EmployeeAccountService
-    participant JDBC as JdbcTemplate
-    participant DB as PostgreSQL
-    Client->>Security: GET /api/employees/profile-options
-    alt Thiếu vai trò hay quyền hoặc tài khoản bị khóa
-        Security-->>Client: 401 hoặc 403
-    else ADMIN hoặc HR_MANAGER và USER_READ hoặc USER_CREATE
-        Security->>Controller: principal
-        Controller->>Service: profileOptions(actor)
-        Service->>JDBC: đọc danh mục trong transaction read-only
-        JDBC->>DB: SELECT role,department,position FROM EmployeeProfileOption
-        DB-->>JDBC: các cặp hợp lệ đã cấu hình
-        JDBC-->>Service: danh sách ProfileOption
-        Service-->>Controller: danh sách
-        Controller-->>Client: 200 ApiResponse
+    participant Service as Resolved application service
+    participant Repository as Repository collaborators
+    participant DB as Database
+
+    Client->>Security: GET /employees/profile-options + request
+    alt Authentication or authorization rejected
+        Security-->>Client: 401 / 403
+    else Request reaches handler
+        Security->>Controller: invoke profileOptions(...)
+        opt Bean validation when handler parameter has @Valid
+            Controller->>Controller: Validate request constraints
+        end
+        Controller->>Service: service.profileOptions()
+
+    Note over Controller,Service: Source branch: if actor == null || !actor.isEnabled() || !actor.isAccountNonLocked(
+        Note over Service,Repository: @Transactional present on traced service method. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
+        Note over Controller,Repository: No direct repository interaction found in traced method body
+        Service-->>Controller: Domain result
+        Controller-->>Client: HTTP response (verify DTO and status)
+    Note over Service,Client: Source throws AccessDeniedException; HTTP mapping requires exception-handler review
     end
 ```
-
-Danh sách phục vụ chọn cặp trường hồ sơ. Quyền cấp tài khoản phải lấy từ [assignable roles](get-employees-assignable-roles.md). Khi tạo, lọc cặp theo vai trò chọn. Khi sửa, lọc theo các vai trò trên hồ sơ. Ví dụ cặp ONBOARD_STAFF, Nhà hàng, Nhân viên phục vụ.

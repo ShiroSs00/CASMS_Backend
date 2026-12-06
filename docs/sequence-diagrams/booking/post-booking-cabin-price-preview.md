@@ -1,29 +1,47 @@
 # POST /booking/cabin-price-preview
 
-Khách vãng lai hoặc người dùng gửi `cruiseId` và `rooms[{cabinId,passengerCount}]`. Mỗi phòng có tối đa hai khách và chỉ tính giá một lần. Bản tính trả `currency: VND`, `approvedRevision`, `rooms` và `roomSubtotalVnd`. Giá không gồm giá gói, thuế, phí hay khoản thanh toán. Bản tính chỉ phản ánh phòng đang không có cabin assignment, không giữ tồn kho và không bảo đảm tính khả dụng khi các lượt giữ hạng phòng hoặc lượt đặt khác thay đổi.
-
 ```mermaid
 sequenceDiagram
+    title POST /booking/cabin-price-preview — BookingController.previewCabinPrices
     actor Client
-    participant Security as SecurityConfig
-    participant C as BookingController
-    participant S as BookingService
-    participant R as Cabin / CabinAssignment Repository
-    participant M as CruiseMainflowService
-    participant DB as PostgreSQL
-    Client->>Security: POST cabin-price-preview
-    Security->>C: Allow guests or authenticated callers
-    C->>C: Validate selected cabin IDs and 1–2 passengers per room
-    C->>S: previewCabinPrices in read-only transaction
-    S->>S: Check booking-agent cruise assignment and sale eligibility
-    S->>R: Load selected physical cabins and active assignment counts
-    R->>DB: SELECT
-    S->>M: Read approvedRoomRates for cruise
-    M->>DB: Read approved V3 dossier snapshot
-    alt Invalid duplicate, sale, room or approved rate
-        S-->>C: Business error 400 / 403 / 409
-    else Preview available
-        S-->>C: Sum each selected room once in VND
+    participant Security as Spring Security / JWT filters
+    participant Controller as BookingController
+    participant Service as Resolved application service
+    participant Repository as Repository collaborators
+    participant DB as Database
+
+    Client->>Security: POST /booking/cabin-price-preview + request
+    alt Authentication or authorization rejected
+        Security-->>Client: 401 / 403
+    else Request reaches handler
+        Security->>Controller: invoke previewCabinPrices(...)
+        opt Bean validation when handler parameter has @Valid
+            Controller->>Controller: Validate request constraints
+        end
+        Controller->>Service: bookingService.previewCabinPrices()
+
+    Note over Controller,Service: Source branch: for var room : request.rooms()
+    Note over Controller,Service: Source branch: if !mainflow.usesUnifiedPackages(cruiseId)
+    Note over Controller,Service: Source branch: if !seen.add(room.cabinId())
+    Note over Controller,Service: Source branch: if "CABIN_ONLY".equals(cruise.getSaleScope()) && mainflow.isApprovedCabinOnly(cruiseId)
+    Note over Controller,Service: Source branch: if cabin == null || cabin.getStatus() != CabinStatus.AVAILABLE || cabin.getShip(
+    Note over Controller,Service: Source branch: if cruise.getDepartureDatetime(
+    Note over Controller,Service: Source branch: if cruise.getOpenedForSaleAt() == null || cruise.getStatus() != CruiseStatus.PUBLISHED
+    Note over Controller,Service: Source branch: if cruise.getShip() == null
+    Note over Controller,Service: Source branch: if cruise.getStoppedAt() != null
+    Note over Controller,Service: Source branch: if itinerary.getStatus() != ItineraryStatus.OPEN_FOR_SALE
+    Note over Controller,Service: Source branch: if itinerary.getStatus() == ItineraryStatus.SUSPENDED
+    Note over Controller,Service: Source branch: if policyOpt.isEmpty()
+        Note over Service,Repository: @Transactional present on traced service method. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
+        opt Repository interactions found in traced handler/service code
+            Service->>Repository: CabinAssignmentRepository.countActiveAssignmentsByCabinAndCruise()
+            Service->>Repository: CabinRepository.findAllById()
+            Repository->>DB: Database operation via repository
+            DB-->>Repository: Result / persistence outcome
+            Repository-->>Service: Result (caller may be Controller for inline repository use)
+        end
+        Service-->>Controller: Domain result
+        Controller-->>Client: HTTP response (verify DTO and status)
+    Note over Service,Client: Source throws BusinessException; HTTP mapping requires exception-handler review
     end
-    C-->>Client: API response
 ```

@@ -2,16 +2,35 @@
 
 ```mermaid
 sequenceDiagram
+    title POST /servicepackage/cruises/{cruiseId}/schedules/{scheduleId}/requests/{requestId}/no-show — ServiceRosterController.noShow
     actor Client
-    participant Security as Spring Security
+    participant Security as Spring Security / JWT filters
     participant Controller as ServiceRosterController
-    participant Service as ServiceRosterService
-    participant DB as PostgreSQL
-    Client->>Security: POST roster
-    Security->>Controller: ADMIN, OPERATIONS_MANAGER hoặc ONBOARD_STAFF và SERVICE_REQUEST_EXECUTE
-    Controller->>Service: noShow
-    Service->>DB: Kiểm scope và đọc hoặc cập nhật yêu cầu
-    Service-->>Client: ApiResponse hoặc domain error
-```
+    participant Service as Resolved application service
+    participant Repository as Repository collaborators
+    participant DB as Database
 
-Kiểm scope chuyến, lượt và yêu cầu. Service kiểm điều kiện NO_SHOW và lưu trạng thái trong transaction. Lỗi domain trả theo status và code hiện hành.
+    Client->>Security: POST /servicepackage/cruises/{cruiseId}/schedules/{scheduleId}/requests/{requestId}/no-show + request
+    alt Authentication or authorization rejected
+        Security-->>Client: 401 / 403
+    else Request reaches handler
+        Security->>Controller: invoke noShow(...)
+        opt Bean validation when handler parameter has @Valid
+            Controller->>Controller: Validate request constraints
+        end
+        Controller->>Service: roster.noShow()
+
+    Note over Controller,Service: Source branch: if request.getServiceSchedule(
+    Note over Controller,Service: Source branch: if schedule.getCruise() == null || !cruiseId.equals(schedule.getCruise().getCruiseId())) throw denied(
+        Note over Service,Repository: @Transactional present on traced service method. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
+        opt Repository interactions found in traced handler/service code
+            Service->>Repository: ServiceRequestRepository.lockById()
+            Repository->>DB: Database operation via repository
+            DB-->>Repository: Result / persistence outcome
+            Repository-->>Service: Result (caller may be Controller for inline repository use)
+        end
+        Service-->>Controller: Domain result
+        Controller-->>Client: HTTP response (verify DTO and status)
+
+    end
+```

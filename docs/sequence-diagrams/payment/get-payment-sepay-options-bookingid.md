@@ -27,14 +27,16 @@ sequenceDiagram
     Note over Controller,Service: Source branch: if !isBookingVnd
     Note over Controller,Service: Source branch: if !sepayProperties.isEnabled()
     Note over Controller,Service: Source branch: if activeList.isEmpty()
-    Note over Controller,Service: Source branch: if booking == null || booking.getBookingId() == null
     Note over Controller,Service: Source branch: if bookingContractRepository == null || bookingId == null
     Note over Controller,Service: Source branch: if canReadAll
     Note over Controller,Service: Source branch: if currentDueStage != null
     Note over Controller,Service: Source branch: if fullyPaid
+    Note over Controller,Service: Source branch: if holdExpired
         Note over Service,Repository: @Transactional present on traced service method. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
         opt Repository interactions found in traced handler/service code
             Service->>Repository: InstallmentRepository.findByBookingBookingIdOrderBySequenceNoAsc()
+            Service->>Repository: PaymentRepository.findForBookingReadOnly()
+            Service->>Repository: RefundRepository.findForBooking()
             Repository->>DB: Database operation via repository
             DB-->>Repository: Result / persistence outcome
             Repository-->>Service: Result (caller may be Controller for inline repository use)

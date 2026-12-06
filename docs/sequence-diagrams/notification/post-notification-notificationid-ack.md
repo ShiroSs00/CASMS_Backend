@@ -21,6 +21,7 @@ sequenceDiagram
         Controller->>Service: service.acknowledgeNotification()
 
     Note over Controller,Service: Source branch: for ImpactNotificationOutbox o : outboxes
+    Note over Controller,Service: Source branch: if TransactionSynchronizationManager.isSynchronizationActive()
     Note over Controller,Service: Source branch: if notification.getReadAt() == null
     Note over Controller,Service: Source branch: if principal == null || principal.getUserId() == null
     Note over Controller,Service: Source branch: if remainingUnack == 0
@@ -28,8 +29,9 @@ sequenceDiagram
         opt Repository interactions found in traced handler/service code
             Service->>Repository: CruiseImpactTaskRepository.save()
             Service->>Repository: ImpactNotificationOutboxRepository.countByCruise_CruiseIdAndStatus()
-            Service->>Repository: ImpactNotificationOutboxRepository.findByRecipientUser_UserIdAndAcknowledgedAtIsNull()
+            Service->>Repository: ImpactNotificationOutboxRepository.findByNotification_NotificationIdAndRecipientUser_UserId()
             Service->>Repository: ImpactNotificationOutboxRepository.save()
+            Service->>Repository: NotificationRepository.countByRecipientUserUserIdAndReadAtIsNull()
             Service->>Repository: NotificationRepository.save()
             Repository->>DB: Database operation via repository
             DB-->>Repository: Result / persistence outcome
@@ -40,9 +42,3 @@ sequenceDiagram
     Note over Service,Client: Source throws BusinessException; HTTP mapping requires exception-handler review
     end
 ```
-
-### Thông báo bàn giao nhân sự
-
-Quyền NOTIFICATION_READ mặc định của quản lý chuyến áp dụng cho API này. Khi danh sách thông báo cá nhân được tải, hệ thống có thể trả bản ghi STAFFING_SENT_TO_HR của chính người dùng. Các thao tác đọc và xác nhận vẫn kiểm tra chủ sở hữu thông báo.
-
-[Luồng kiểm tra và bàn giao](../SHIP-STAFFING-HANDOFF.md).

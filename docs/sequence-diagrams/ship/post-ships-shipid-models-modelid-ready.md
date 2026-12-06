@@ -27,6 +27,7 @@ sequenceDiagram
     Note over Controller,Service: Source branch: if model.getStatus(
         Note over Service,Repository: @Transactional present on traced service method. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
         opt Repository interactions found in traced handler/service code
+            Service->>Repository: ShipModelRepository.lockShip()
             Service->>Repository: ShipModelRepository.save()
             Repository->>DB: Database operation via repository
             DB-->>Repository: Result / persistence outcome

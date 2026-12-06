@@ -1,15 +1,51 @@
 # PATCH /cruise/{cruiseId}/draft
 
-Khi yêu cầu chọn tàu hoặc đổi thời gian của chuyến đã gán tàu, service kiểm tra hạn đăng kiểm của tàu đã khóa theo ngày về hiệu lực tại Việt Nam. Thiếu hạn hoặc hạn trước ngày về trả 422.
+```mermaid
+sequenceDiagram
+    title PATCH /cruise/{cruiseId}/draft — CruiseController.updateDraft
+    actor Client
+    participant Security as Spring Security / JWT filters
+    participant Controller as CruiseController
+    participant Service as Resolved application service
+    participant Repository as Repository collaborators
+    participant DB as Database
 
-## Ship schedule and fleet
+    Client->>Security: PATCH /cruise/{cruiseId}/draft + request
+    alt Authentication or authorization rejected
+        Security-->>Client: 401 / 403
+    else Request reaches handler
+        Security->>Controller: invoke updateDraft(...)
+        opt Bean validation when handler parameter has @Valid
+            Controller->>Controller: Validate request constraints
+        end
+        Controller->>Service: service.updateDraft()
 
-See the [reviewed flow](../TRIP-DEPARTURE-WINDOW.md) for authorization, validation, transaction boundaries and responses. This note covers the BE-09 to BE-20 change.
-
-Voyage departure window validation compares the ship-local departure minute against the template bounds. See the [departure window flow](../TRIP-DEPARTURE-WINDOW.md).
-
-## Shore excursion destination
-
-When applying a schedule or synchronizing its programs, materialization verifies the destination of the exact port call and checks that referenced tours are planned templates tied to that destination. An unlinked, mismatched or ineligible existing template raises a 422 and rolls back the operation. A missing source or supplier produces a failed mapping without a tour. See [the reviewed flow](../ITINERARY-PROGRAM-FLOWS.md#shore-excursion-template-selection).
-
-Nếu dời lịch dịch vụ có nguồn cung chưa hủy, ServiceScheduleManagementService trả 409 SERVICE_SCHEDULE_HAS_SUPPLY và transaction rollback. ASM hủy lựa chọn nháp trước khi đổi lịch, sau đó chọn lại theo thời hạn mới.
+    Note over Controller,Service: Source branch: if !Objects.equals(oldDep, effectiveDeparture
+    Note over Controller,Service: Source branch: if !Objects.equals(oldDep, effectiveDeparture)
+    Note over Controller,Service: Source branch: if !Set.of("DOMESTIC", "INTERNATIONAL").contains(request.getPlannedScope())
+    Note over Controller,Service: Source branch: if !Set.of("FIXED", "CUSTOM").contains(request.getItineraryMode())
+    Note over Controller,Service: Source branch: if !ShipStatus.isOperational(ship.getStatus())
+    Note over Controller,Service: Source branch: if !days.isEmpty() && days.size() != expectedDays
+    Note over Controller,Service: Source branch: if !windowsStillValid
+    Note over Controller,Service: Source branch: if (cruise.getSourceVersion() != null || cruise.getSourceTrip() != null
+    Note over Controller,Service: Source branch: if bookedCount > 0
+    Note over Controller,Service: Source branch: if cruise == null || cruise.getDepartureDatetime() == null
+    Note over Controller,Service: Source branch: if cruise.getBookingOpensAt(
+    Note over Controller,Service: Source branch: if cruise.getCompletionActor() != null
+        Note over Service,Repository: @Transactional present on traced service method. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
+        opt Repository interactions found in traced handler/service code
+            Service->>Repository: BookingRepository.countByCruiseCruiseId()
+            Service->>Repository: CruiseRepository.flush()
+            Service->>Repository: CruiseRepository.save()
+            Service->>Repository: ItineraryDayRepository.findByItineraryItineraryIdOrderByDayNumberAsc()
+            Service->>Repository: ItineraryRepository.findByCruiseCruiseId()
+            Service->>Repository: ShipRepository.findByIdForUpdate()
+            Repository->>DB: Database operation via repository
+            DB-->>Repository: Result / persistence outcome
+            Repository-->>Service: Result (caller may be Controller for inline repository use)
+        end
+        Service-->>Controller: Domain result
+        Controller-->>Client: HTTP response (verify DTO and status)
+    Note over Service,Client: Source throws BusinessException; HTTP mapping requires exception-handler review
+    end
+```

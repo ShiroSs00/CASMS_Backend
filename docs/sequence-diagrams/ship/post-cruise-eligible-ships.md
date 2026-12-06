@@ -1,13 +1,36 @@
 # POST /cruise/eligible-ships
 
-Tính ngày về từ lịch nguồn và giờ khởi hành đã chọn theo múi giờ `Asia/Ho_Chi_Minh`. Kết quả chỉ giữ tàu có `classificationExpiryDate` bằng hoặc sau ngày đó. Tàu thiếu hạn đăng kiểm được loại khỏi danh sách.
+```mermaid
+sequenceDiagram
+    title POST /cruise/eligible-ships — CruiseController.eligibleShips
+    actor Client
+    participant Security as Spring Security / JWT filters
+    participant Controller as CruiseController
+    participant Service as Resolved application service
+    participant Repository as Repository collaborators
+    participant DB as Database
 
-## Ship schedule and fleet
+    Client->>Security: POST /cruise/eligible-ships + request
+    alt Authentication or authorization rejected
+        Security-->>Client: 401 / 403
+    else Request reaches handler
+        Security->>Controller: invoke eligibleShips(...)
+        opt Bean validation when handler parameter has @Valid
+            Controller->>Controller: Validate request constraints
+        end
+        Controller->>Service: service.eligibleShips()
 
-See the [reviewed flow](../TRIP-DEPARTURE-WINDOW.md) for authorization, validation, transaction boundaries and responses. This note covers the BE-09 to BE-20 change.
-
-Voyage departure window validation compares the ship-local departure minute against the template bounds. See the [departure window flow](../TRIP-DEPARTURE-WINDOW.md).
-
-## Tour bờ trong lịch đã tính
-
-Backend kiểm tra tour bờ theo giờ đã dịch. Tour phải nằm trong lần ghé cảng và kết thúc chậm nhất tại hạn trở lại tàu. Tại cảng trung gian, khoảng đệm 60 phút tính từ giờ tàu rời cảng, đồng thời vẫn áp dụng hạn trở lại tàu. Vi phạm trả HTTP 422 với `SOURCE_EXCURSION_OUTSIDE_PORT_CALL` hoặc `ACTIVITY_TIME_WINDOW_TOO_SHORT` tùy điều kiện. Lịch sau khi dịch làm số ngày đêm không khớp mẫu tiếp tục bị chặn bằng `SOURCE_DURATION_INVALID`.
+    Note over Controller,Service: Source branch: if !Objects.equals(projection.getSourceVersionRevision(), request.expectedSourceVersionRevision())
+    Note over Controller,Service: Source branch: if projection.getReturnDatetime() == null || !projection.getReturnDatetime().isAfter(request.departureDatetime())
+        Note over Service,Repository: @Transactional present on traced service method. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
+        opt Repository interactions found in traced handler/service code
+            Service->>Repository: ShipRepository.findEligibleForCruise()
+            Repository->>DB: Database operation via repository
+            DB-->>Repository: Result / persistence outcome
+            Repository-->>Service: Result (caller may be Controller for inline repository use)
+        end
+        Service-->>Controller: Domain result
+        Controller-->>Client: HTTP response (verify DTO and status)
+    Note over Service,Client: Source throws BusinessException; HTTP mapping requires exception-handler review
+    end
+```

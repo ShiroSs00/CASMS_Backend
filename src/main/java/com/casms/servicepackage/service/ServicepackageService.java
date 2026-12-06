@@ -85,11 +85,20 @@ public class ServicepackageService {
         if (s.getServiceName() == null || s.getServiceName().isBlank())
             throw new IllegalArgumentException("Tên dịch vụ không được để trống.");
         s.setCurrencyCode(NewWriteCurrency.normalizeOrDefaultVnd(s.getCurrencyCode()));
-        if (s.getPrice() == null) s.setPrice(BigDecimal.ZERO);
-        if (s.getPrice().signum() < 0)
-            throw new IllegalArgumentException("Giá dịch vụ phải từ 0 trở lên.");
-        if (s.getPrice().compareTo(new BigDecimal("999999999999")) > 0)
-            throw new IllegalArgumentException("Giá dịch vụ vượt quá giới hạn cho phép.");
+        if (s.getStatus() == null) s.setStatus(ServiceStatus.ACTIVE);
+        if (s.getPrice() == null) {
+            if (s.getStatus() == ServiceStatus.ACTIVE) {
+                throw new com.casms.common.exception.BusinessException(
+                        org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY,
+                        "SERVICE_PRICE_REQUIRED",
+                        "Giá dịch vụ là bắt buộc khi kích hoạt (nhập 0 nếu miễn phí).");
+            }
+        } else {
+            if (s.getPrice().signum() < 0)
+                throw new IllegalArgumentException("Giá dịch vụ phải từ 0 trở lên.");
+            if (s.getPrice().compareTo(new BigDecimal("999999999999")) > 0)
+                throw new IllegalArgumentException("Giá dịch vụ vượt quá giới hạn cho phép.");
+        }
         if (s.getCapacity() != null && s.getCapacity() < 1)
             throw new IllegalArgumentException("Capacity must be positive");
         if (s.getDefaultRequiredStaff() == null) s.setDefaultRequiredStaff(1);
@@ -107,6 +116,13 @@ public class ServicepackageService {
         switch (action) {
             case "activate" -> {
                 if (s.getStatus() != ServiceStatus.INACTIVE) invalid();
+                if (s.getPrice() == null || s.getCurrencyCode() == null || s.getCurrencyCode().isBlank()
+                        || s.getUnitCode() == null || s.getUnitCode().isBlank()) {
+                    throw new com.casms.common.exception.BusinessException(
+                            org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY,
+                            "SERVICE_PRICE_REQUIRED",
+                            "Cần đầy đủ giá, tiền tệ và đơn vị trước khi kích hoạt dịch vụ.");
+                }
                 s.setStatus(ServiceStatus.ACTIVE);
             }
             case "suspend" -> {

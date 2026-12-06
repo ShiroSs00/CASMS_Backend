@@ -28,7 +28,3 @@ sequenceDiagram
     Note over Service,Client: Source throws BusinessException; HTTP mapping requires exception-handler review
     end
 ```
-
-## Phiên bản giá READY
-
-Kết quả eligiblePriceRevisionId ưu tiên giá READY hiện hành và báo khi thiếu giá phù hợp.

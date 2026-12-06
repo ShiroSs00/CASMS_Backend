@@ -25,13 +25,13 @@ sequenceDiagram
     Note over Controller,Service: Source branch: for var input : requested
     Note over Controller,Service: Source branch: for var line : existing) byInvoiceLine.put(line.getInvoiceLine().getInvoiceLineId(), line
     Note over Controller,Service: Source branch: for var line : lines
+    Note over Controller,Service: Source branch: if !RefundBalance.isRefundableStatus(payment.getStatus())
     Note over Controller,Service: Source branch: if !invoiceId.equals(source.getInvoice().getInvoiceId())
     Note over Controller,Service: Source branch: if !lineIds.add(lineId)
     Note over Controller,Service: Source branch: if !matchesRequestedLines(request.getLines(), lines)
     Note over Controller,Service: Source branch: if !payment.getPaymentId().equals(refund.getOriginalPayment().getPaymentId()
     Note over Controller,Service: Source branch: if "VND".equalsIgnoreCase(currency.strip()) && scale > 0
-    Note over Controller,Service: Source branch: if allocation.getRefund().getStatus() == RefundStatus.Rejected
-    Note over Controller,Service: Source branch: if amount == null || currency == null
+    Note over Controller,Service: Source branch: if RefundBalance.eligible(payment).signum() <= 0
         Note over Service,Repository: @Transactional present on traced service method. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
         opt Repository interactions found in traced handler/service code
             Service->>Repository: RefundLineRepository.findByRefund_RefundId()

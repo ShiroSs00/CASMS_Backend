@@ -20,18 +20,13 @@ sequenceDiagram
         end
         Controller->>Service: paymentService.queryAndSyncPaymentStatus()
 
-    Note over Controller,Service: Source branch: if "AUTHORIZED".equals(gwStatus.gatewayStatus())
-    Note over Controller,Service: Source branch: if "CAPTURED".equals(gwStatus.gatewayStatus())
-    Note over Controller,Service: Source branch: if gwStatus.successful()
+    Note over Controller,Service: Source branch: if hasPermSafe(principal, Permission.PAYMENT_READ
     Note over Controller,Service: Source branch: if payment.getBooking(
     Note over Controller,Service: Source branch: if payment.getOnboardAccount() != null
-    Note over Controller,Service: Source branch: if payment.getProcessorReference() != null && payment.getStatus() == PaymentStatus.Pending
     Note over Controller,Service: Source branch: if principal == null
-    Note over Controller,Service: Source branch: if principal.hasPermission(Permission.PAYMENT_READ
         Note over Service,Repository: @Transactional present on traced service method. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
         opt Repository interactions found in traced handler/service code
-            Service->>Repository: PaymentRepository.findByIdForUpdate()
-            Service->>Repository: PaymentRepository.save()
+            Service->>Repository: PaymentRepository.findById()
             Repository->>DB: Database operation via repository
             DB-->>Repository: Result / persistence outcome
             Repository-->>Service: Result (caller may be Controller for inline repository use)

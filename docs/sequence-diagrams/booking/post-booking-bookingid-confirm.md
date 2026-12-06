@@ -21,7 +21,10 @@ sequenceDiagram
         Controller->>Service: bookingService.confirm()
 
     Note over Controller,Service: Source branch: for BookingPassenger passenger : capacityPassengers
+    Note over Controller,Service: Source branch: for Map.Entry<UUID, Long> entry : confirmedBookingCabinCounts.entrySet()
     Note over Controller,Service: Source branch: for UUID cabinId : cabinIds
+    Note over Controller,Service: Source branch: if BookingAgentCruiseScope.assignee(principal) != null
+    Note over Controller,Service: Source branch: if BookingPaymentBalanceHelper.isHoldExpired(booking, Instant.now())
     Note over Controller,Service: Source branch: if booking.getBookingStatus() == BookingStatus.Cancelled
     Note over Controller,Service: Source branch: if booking.getBookingStatus() == BookingStatus.Confirmed
     Note over Controller,Service: Source branch: if capacityLockedCruise.getShip(
@@ -29,9 +32,6 @@ sequenceDiagram
     Note over Controller,Service: Source branch: if capacityLockedCruise.getStoppedAt() != null
     Note over Controller,Service: Source branch: if collectedAmount.compareTo(booking.getRequiredDepositAmount()) < 0
     Note over Controller,Service: Source branch: if contract.getStatus() != BookingContractStatus.Accepted
-    Note over Controller,Service: Source branch: if itinerary.getStatus() != ItineraryStatus.OPEN_FOR_SALE
-    Note over Controller,Service: Source branch: if itinerary.getStatus() == ItineraryStatus.SUSPENDED
-    Note over Controller,Service: Source branch: if passenger.getParticipationStatus() != BookingPassengerParticipationStatus.Active
         Note over Service,Repository: @Transactional present on traced service method. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
         Note over Controller,Repository: No direct repository interaction found in traced method body
         Service-->>Controller: Domain result
@@ -39,11 +39,3 @@ sequenceDiagram
     Note over Service,Client: Source throws BusinessException; HTTP mapping requires exception-handler review
     end
 ```
-
-## CASMS-92 changed behavior review
-
-See [booking end-to-end flows](../CASMS-92-BOOKING-FLOWS.md) for reviewed ownership, identity mapping, financial projection, physical contract and transaction changes. Unchanged branches retain their earlier review status.
-
-### Booking chỉ cabin V3
-
-Booking phòng V3 dùng xác nhận hợp đồng và thanh toán hiện có. Backend kiểm tra hold, cabin và tính độc quyền trước khi xác nhận. Giữ giá và revision trên báo giá gốc, không tạo quyền lợi gói cho booking phòng độc lập.

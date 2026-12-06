@@ -18,6 +18,7 @@ import com.casms.servicepackage.controller.ServicepackageController.ServiceReque
 import com.casms.servicepackage.entity.ServiceRequest;
 import com.casms.servicepackage.repository.*;
 import com.casms.servicepackage.service.ServiceRequestService;
+import com.casms.ship.service.ApprovedProgramPriceService;
 import com.casms.ship.enums.CruiseStatus;
 import com.casms.ship.repository.DeckServiceAssignmentRepository;
 import com.casms.ship.service.DeckServiceAssignmentService;
@@ -58,6 +59,10 @@ public class PosService {
     private final DeckServiceAssignmentRepository deckServices;
     private final DeckServiceAssignmentService deckServiceAssignments;
     private final ServiceRequestService serviceRequests;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ApprovedProgramPriceService approvedProgramPrices;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private org.springframework.jdbc.core.JdbcTemplate jdbc;
     private final ServiceRequestRepository requests;
     private final ServiceScheduleRepository schedules;
     private final BookingPassengerRepository passengers;
@@ -450,15 +455,6 @@ public class PosService {
         if (!catalog.isCanSellIndependently() || !catalog.isCanBuyOnboard())
             throw invalid(
                     "SERVICE_NOT_RETAIL_ONBOARD", "Service cannot be sold independently onboard");
-        String currency = NewWriteCurrency.requireSupportedCurrency(catalog.getCurrencyCode());
-        if (!currency.equals(NewWriteCurrency.requireSupportedCurrency(account.getBaseCurrency()))
-                || !currency.equals(NewWriteCurrency.requireSupportedCurrency(cruise.getBaseCurrency())))
-            throw conflict("POS_ACCOUNT_CURRENCY_MISMATCH", "Catalogue and account currency must match");
-        if (catalog.getPrice() == null || catalog.getPrice().signum() <= 0)
-            throw invalid("POS_PRICE_REQUIRED", "A positive catalogue price is required");
-        if (reviewedCurrency != null && (!reviewedCurrency.equals(currency)
-                || input.expectedUnitPrice().compareTo(catalog.getPrice()) != 0))
-            throw conflict("POS_PRICE_CHANGED", "Review the current catalogue price before recording the sale");
         if (input.scheduleId() != null) {
             var schedule =
                     schedules
@@ -470,12 +466,64 @@ public class PosService {
             if (schedule.getCruise() == null
                     || !schedule.getCruise().getCruiseId().equals(cruise.getCruiseId()))
                 throw denied("Schedule belongs to another cruise");
+            if (schedule.getService() == null
+                    || !schedule.getService().getServiceId().equals(input.serviceId()))
+                throw invalid("POS_SCHEDULE_SERVICE_MISMATCH", "Lịch dịch vụ không khớp với dịch vụ đang bán.");
         }
+        BigDecimal effectiveUnitPrice = catalog.getPrice();
+        String effectiveCurrencyRaw = catalog.getCurrencyCode();
+        Long priceApprovalRevision = null;
+        boolean v3Approved = approvedProgramPrices != null
+                && approvedProgramPrices.hasApprovedV3ProgramPrices(cruise.getCruiseId());
+        if (v3Approved) {
+            var approvedOpt = input.scheduleId() != null
+                    ? approvedProgramPrices.resolveServiceSchedulePrice(cruise.getCruiseId(), input.scheduleId())
+                    : approvedProgramPrices.resolveSingleServicePrice(cruise.getCruiseId(), input.serviceId());
+            if (approvedOpt.isEmpty()) {
+                throw conflict("PROGRAM_PRICE_NOT_APPROVED",
+                        "Dịch vụ chưa có giá bán chính thức được OPS phê duyệt trên chuyến.");
+            }
+            effectiveUnitPrice = approvedOpt.get().amount();
+            effectiveCurrencyRaw = approvedOpt.get().currency();
+            priceApprovalRevision = approvedOpt.get().approvalRevision();
+        }
+        String currency = NewWriteCurrency.requireSupportedCurrency(effectiveCurrencyRaw);
+        if (!currency.equals(NewWriteCurrency.requireSupportedCurrency(account.getBaseCurrency()))
+                || !currency.equals(NewWriteCurrency.requireSupportedCurrency(cruise.getBaseCurrency())))
+            throw conflict("POS_ACCOUNT_CURRENCY_MISMATCH", "Catalogue and account currency must match");
+        if (effectiveUnitPrice == null || effectiveUnitPrice.signum() <= 0)
+            throw invalid("POS_PRICE_REQUIRED", "A positive approved price is required");
+        if (reviewedCurrency != null && (!reviewedCurrency.equals(currency)
+                || input.expectedUnitPrice().compareTo(effectiveUnitPrice) != 0))
+            throw conflict("POS_PRICE_CHANGED", "Review the current approved price before recording the sale");
         var passenger = bp.getPassenger();
-        BigDecimal total = catalog.getPrice().multiply(BigDecimal.valueOf(input.quantity()));
-        if (total.precision() - total.scale() > 15)
+        BigDecimal baseTotal = effectiveUnitPrice.multiply(BigDecimal.valueOf(input.quantity()));
+        BigDecimal taxRate = BigDecimal.ZERO;
+        String taxCode = null;
+        String taxBasis = "ZERO_RATED";
+        if (v3Approved && jdbc != null) {
+            var taxRows = jdbc.queryForList("""
+                    SELECT tax_code, rate FROM "TaxRate"
+                    WHERE active AND country_code='VN'
+                      AND tax_code IN ('VAT_STANDARD','VAT_ONBOARD_SERVICE')
+                      AND effective_from <= CURRENT_DATE
+                      AND (effective_to IS NULL OR effective_to > CURRENT_DATE)
+                    ORDER BY CASE WHEN tax_code='VAT_ONBOARD_SERVICE' THEN 0 ELSE 1 END, effective_from DESC
+                    LIMIT 1
+                    """);
+            if (taxRows.isEmpty()) {
+                throw invalid("TAX_CATALOG_POLICY_MISSING", "Thiếu chính sách thuế cho dịch vụ bán trên tàu.");
+            }
+            taxCode = String.valueOf(taxRows.getFirst().get("tax_code"));
+            taxRate = (BigDecimal) taxRows.getFirst().get("rate");
+            taxBasis = taxRate.signum() == 0 ? "ZERO_RATED" : "EXCLUSIVE";
+        }
+        int moneyScale = "VND".equals(currency) ? 0 : 2;
+        BigDecimal taxAmount = baseTotal.multiply(taxRate).setScale(moneyScale, java.math.RoundingMode.HALF_UP);
+        BigDecimal payableTotal = baseTotal.add(taxAmount);
+        if (payableTotal.precision() - payableTotal.scale() > 15)
             throw invalid("POS_AMOUNT_TOO_LARGE", "Sale exceeds supported monetary precision");
-        ledger.assertCanSpend(account, passenger.getPassengerId(), total);
+        ledger.assertCanSpend(account, passenger.getPassengerId(), payableTotal);
         var request =
                 serviceRequests.createForPos(
                         input.bookingPassengerId(),
@@ -489,7 +537,7 @@ public class PosService {
                         account,
                         passenger,
                         user,
-                        total,
+                        payableTotal,
                         currency,
                         TransactionType.CHARGE,
                         "POS_SALE",
@@ -501,11 +549,16 @@ public class PosService {
         charge.setSourceType("POS_SALE");
         charge.setSourceReferenceId(saleId);
         charge.setQuantity(BigDecimal.valueOf(input.quantity()));
-        charge.setUnitPrice(catalog.getPrice());
-        charge.setGrossAmount(total);
+        charge.setUnitPrice(effectiveUnitPrice);
+        charge.setGrossAmount(baseTotal);
         charge.setDiscountAmount(BigDecimal.ZERO);
-        charge.setNetAmount(total);
-        charge.setTaxAmount(BigDecimal.ZERO);
+        charge.setNetAmount(payableTotal);
+        charge.setTaxAmount(taxAmount);
+        charge.setTaxCode(taxCode);
+        charge.setTaxRateSnapshot(taxRate);
+        charge.setTaxIncludedSnapshot(false);
+        charge.setTaxBasisSnapshot(taxBasis);
+        charge.setPriceApprovalRevision(priceApprovalRevision);
         charge.setChargedAt(now);
         charge.setCreatedByUser(user.getUser());
         charges.saveAndFlush(charge);
@@ -519,8 +572,8 @@ public class PosService {
                         account.getOnboardAccountId(),
                         bp.getBookingPassengerId(),
                         input.quantity(),
-                        catalog.getPrice(),
-                        total,
+                        effectiveUnitPrice,
+                        payableTotal,
                         currency,
                         user.getUserId(),
                         charge.getChargeId(),

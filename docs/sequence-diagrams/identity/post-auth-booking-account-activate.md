@@ -2,23 +2,34 @@
 
 ```mermaid
 sequenceDiagram
-    actor Passenger
-    participant Security as Spring Security
+    title POST /auth/booking-account/activate — BookingAccountController.activate
+    actor Client
+    participant Security as Spring Security / JWT filters
     participant Controller as BookingAccountController
-    participant Service as BookingEmailService
-    participant Repository as JdbcTemplate
-    participant DB as PostgreSQL
-    Passenger->>Security: Emailed token and new password
-    Security->>Controller: Public auth route
-    Controller->>Service: Validate request then activate
-    Service->>Repository: Hash token, SELECT FOR UPDATE unexpired unused setup
-    Repository->>DB: Begin transaction and lock setup row
-    alt Invalid / expired / reused / disabled
-        Service-->>Passenger: 400 or 403; no password change
-    else Valid
-        Service->>DB: Encoded password, consume setup token, redact email link
-        DB-->>Passenger: Commit then 200
+    participant Service as Resolved application service
+    participant Repository as Repository collaborators
+    participant DB as Database
+
+    Client->>Security: POST /auth/booking-account/activate + request
+    alt Authentication or authorization rejected
+        Security-->>Client: 401 / 403
+    else Request reaches handler
+        Security->>Controller: invoke activate(...)
+        opt Bean validation when handler parameter has @Valid
+            Controller->>Controller: Validate request constraints
+        end
+        Controller->>Service: service.activate()
+
+    Note over Controller,Service: Source branch: if password != null && password.getBytes(StandardCharsets.UTF_8).length > 72
+    Note over Controller,Service: Source branch: if password == null || password.isBlank(
+    Note over Controller,Service: Source branch: if token == null || token.isBlank() || token.length() > MAX_ACTIVATION_TOKEN_LENGTH
+    Note over Controller,Service: Source branch: if updated != 1) throw new BusinessException(HttpStatus.FORBIDDEN, "ACCOUNT_DISABLED", "Account is disabled"
+    Note over Controller,Service: Source branch: if users.isEmpty()) throw invalidSetupToken(
+        Note over Service,Repository: @Transactional present on traced service method. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
+        Note over Controller,Repository: No direct repository interaction found in traced method body
+        Service-->>Controller: Domain result
+        Controller-->>Client: HTTP response (verify DTO and status)
+    Note over Service,Client: Source throws BusinessException; HTTP mapping requires exception-handler review
+    Note over Service,Client: Source throws IllegalStateException; HTTP mapping requires exception-handler review
     end
 ```
-
-See [reviewed flow and integration requirements](../CASMS-92-BOOKING-FLOWS.md).

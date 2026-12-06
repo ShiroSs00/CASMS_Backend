@@ -38,11 +38,7 @@ sequenceDiagram
         end
         Service-->>Controller: Domain result
         Controller-->>Client: HTTP response (verify DTO and status)
+    Note over Service,Client: Source throws AccessDeniedException; HTTP mapping requires exception-handler review
     Note over Service,Client: Source throws BusinessException; HTTP mapping requires exception-handler review
-    Note over Service,Client: Source throws org.springframework.security.access.AccessDeniedException; HTTP mapping requires exception-handler review
     end
 ```
-
-## CASMS-92 integration review
-
-See [reviewed end-to-end flow](../CASMS-92-BOOKING-FLOWS.md): payment confirmation can atomically enqueue booking confirmation mail; passenger itinerary keeps bookingPassenger/cruise scope. Other branches retain prior review status.

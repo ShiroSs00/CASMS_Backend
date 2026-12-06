@@ -1,27 +1,36 @@
 # POST /shore-excursions/definitions
 
-`ACTIVITY_SERVICE_MANAGER` with `EXCURSION_CREATE` creates a reusable catalog definition. The request requires `excursionName` (legacy alias `name`), supplier and active destination IDs, positive estimated duration and required staff count. `defaultMeetingPoint` is optional guidance, not a scheduled pickup point. The supplier must exist; this endpoint does not verify or activate it. HTTP 201 returns the definition DTO.
-
 ```mermaid
 sequenceDiagram
+    title POST /shore-excursions/definitions — ShoreExcursionController.createDefinition
     actor Client
-    participant Security as Spring Security
+    participant Security as Spring Security / JWT filters
     participant Controller as ShoreExcursionController
-    participant Service as ShoreExcursionService
-    participant Repo as JPA repositories
-    participant DB as PostgreSQL
-    Client->>Security: POST definition
-    Security->>Controller: Authenticate and check role and authority
-    Controller->>Service: Validated definition fields
-    Note over Service,DB: Transactional create; no ship, cruise stop, schedule or operational meeting point is required.
-    Service->>Repo: Load supplier and active destination
-    Repo->>DB: Read existing master rows
-    alt Missing supplier or destination is not active
-        Service-->>Controller: 404 missing reference or business validation error
-    else References valid
-        Service->>Repo: Generate code and save DRAFT definition with destination FK
-        Repo->>DB: INSERT ShoreExcursion
-        Service-->>Controller: Saved ShoreExcursionDefinitionResponse
-        Controller-->>Client: 201 ApiResponse
+    participant Service as Resolved application service
+    participant Repository as Repository collaborators
+    participant DB as Database
+
+    Client->>Security: POST /shore-excursions/definitions + request
+    alt Authentication or authorization rejected
+        Security-->>Client: 401 / 403
+    else Request reaches handler
+        Security->>Controller: invoke createDefinition(...)
+        opt Bean validation when handler parameter has @Valid
+            Controller->>Controller: Validate request constraints
+        end
+        Controller->>Service: shoreExcursionService.createDefinition()
+
+    Note over Controller,Service: Source branch: if request.defaultMinimumParticipants() != null && request.defaultMaximumCapacity(
+    Note over Controller,Service: Source branch: if request.defaultPrice() != null && request.currencyCode() == null
+        Note over Service,Repository: @Transactional present on traced service method. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
+        opt Repository interactions found in traced handler/service code
+            Service->>Repository: ShoreExcursionRepository.save()
+            Repository->>DB: Database operation via repository
+            DB-->>Repository: Result / persistence outcome
+            Repository-->>Service: Result (caller may be Controller for inline repository use)
+        end
+        Service-->>Controller: Domain result
+        Controller-->>Client: HTTP response (verify DTO and status)
+    Note over Service,Client: Source throws BusinessException; HTTP mapping requires exception-handler review
     end
 ```

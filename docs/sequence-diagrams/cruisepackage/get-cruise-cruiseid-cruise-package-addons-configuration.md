@@ -1,27 +1,41 @@
-# get-cruise-cruiseid-cruise-package-addons-configuration
-
-Sau khi xác thực Activity Manager, service đọc cấu hình cùng chuyến và tàu. Tài nguyên đã có add-on được trả về với eligible=false và blocker ADDON_RESOURCE_ALREADY_CONFIGURED. Đây là kiểm tra chỉ đọc.
+# GET /cruise/{cruiseId}/cruise-package-addons/configuration
 
 ```mermaid
 sequenceDiagram
-    actor ASM as Activity Manager
-    participant C as CruisePackageAddonController
-    participant S as CruisePackageAddonService
-    participant DB as PostgreSQL
-    ASM->>C: GET configuration với quyền TOUR_PACKAGE_MANAGE
-    C->>S: configuration
-    S->>DB: Đọc chuyến, ứng viên và cấu hình hiện có
-    alt Ứng viên đã có cấu hình
-        S-->>C: eligible=false và lý do
-    else Ứng viên chưa có cấu hình
-        S->>DB: Đọc điều kiện và lịch phục vụ
-        S-->>C: Trạng thái khả dụng
+    title GET /cruise/{cruiseId}/cruise-package-addons/configuration — CruisePackageAddonController.configuration
+    actor Client
+    participant Security as Spring Security / JWT filters
+    participant Controller as CruisePackageAddonController
+    participant Service as Resolved application service
+    participant Repository as Repository collaborators
+    participant DB as Database
+
+    Client->>Security: GET /cruise/{cruiseId}/cruise-package-addons/configuration + request
+    alt Authentication or authorization rejected
+        Security-->>Client: 401 / 403
+    else Request reaches handler
+        Security->>Controller: invoke configuration(...)
+        opt Bean validation when handler parameter has @Valid
+            Controller->>Controller: Validate request constraints
+        end
+        Controller->>Service: service.configuration()
+
+    Note over Controller,Service: Source branch: for var source : sources
+    Note over Controller,Service: Source branch: if !existing.setMaxResults(1).getResultList().isEmpty()
+    Note over Controller,Service: Source branch: if !resource.containsKey("can_buy_pre_cruise")) return List.of(Stage.values()
+    Note over Controller,Service: Source branch: if Boolean.TRUE.equals(resource.get("can_buy_onboard"))) stages.add(Stage.ONBOARD
+    Note over Controller,Service: Source branch: if Boolean.TRUE.equals(resource.get("can_buy_pre_cruise"))
+    Note over Controller,Service: Source branch: if auth==null||!(auth.getPrincipal() instanceof CasmsPrincipal actor)||!actor.hasRole(Role.ACTIVITY_SERVICE_MANAGER
+    Note over Controller,Service: Source branch: if publishedOnly) existing.setParameter("currentOffer", currentOffer
+    Note over Controller,Service: Source branch: if row.get("cutoff_limit")==null
+    Note over Controller,Service: Source branch: if rows.isEmpty()) throw error("CRUISE_NOT_FOUND", "Không tìm thấy chuyến khởi hành."
+    Note over Controller,Service: Source branch: if rows.size()!=1
+    Note over Controller,Service: Source branch: if shipId != null
+    Note over Controller,Service: Source branch: if type==CruisePackageContracts.ResourceType.SERVICE&&(row.get("unit_code")==null||row.get("unit_code").toString().isBlank())
+        Note over Service,Repository: No @Transactional found on traced service method; repository calls may still join an outer transaction. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
+        Note over Controller,Repository: No direct repository interaction found in traced method body
+        Service-->>Controller: Domain result
+        Controller-->>Client: HTTP response (verify DTO and status)
+    Note over Service,Client: Source throws AccessDeniedException; HTTP mapping requires exception-handler review
     end
-    C-->>ASM: Danh sách ứng viên
 ```
-
-## Chuẩn bị và bàn giao ASM
-
-canCreate phản ánh phạm vi chuẩn bị ASM. Nguồn dịch vụ dựa vào chương trình chuyến và đề nghị bố trí, không dùng bố trí cấp tàu làm bằng chứng chương trình chuyến.
-
-[Sơ đồ chi tiết](../ASM-PREPARATION-EDITS.md).

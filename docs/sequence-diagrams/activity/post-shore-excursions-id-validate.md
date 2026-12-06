@@ -20,44 +20,12 @@ sequenceDiagram
         end
         Controller->>Service: shoreExcursionService.validateExcursion()
 
-
+    Note over Controller,Service: Source branch: if AssignedOnboardWorkScope.restricted()) onboardWorkScope.requireExcursion(id
+    Note over Controller,Service: Source branch: if row.getCruiseStop() == null
         Note over Service,Repository: No @Transactional found on traced service method; repository calls may still join an outer transaction. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
         Note over Controller,Repository: No direct repository interaction found in traced method body
         Service-->>Controller: Domain result
         Controller-->>Client: HTTP response (verify DTO and status)
-
+    Note over Service,Client: Source throws EntityNotFoundException; HTTP mapping requires exception-handler review
     end
 ```
-
-## CASMS-75 behavior change
-
-Same location/port-call and overlapping time alone no longer constitute a conflict. Existing authorization, editable-plan/revision guards on cruise-scoped routes, ordered times, cruise/port/tender bounds, allocation/capacity, currency, supplier, venue and lifecycle checks remain. Activity scheduleConflicts checks existence then returns zero for the removed exclusive-venue rule. Operations completeness still requires a dedicated area and planned shore destination. This addendum supersedes obsolete exclusive-venue branches in the historical static trace above; unrelated branches keep their previous review status.
-
-Reviewed delta only; full shared flow and important branches: [ITINERARY-PROGRAM-FLOWS.md](../ITINERARY-PROGRAM-FLOWS.md). Permission evidence: `hasAuthority('EXCURSION_VALIDATE')` (also see class annotations and central review).
-
-```mermaid
-sequenceDiagram
-    actor Client
-    participant Security as Spring Security
-    participant Controller as ShoreExcursionController
-    participant Service as Application service / policy
-    participant Repository as JDBC / JPA repository
-    participant DB as PostgreSQL
-    Client->>Security: POST /shore-excursions/{id}/validate
-    Security->>Controller: Existing authentication and effective authorization
-    Controller->>Service: validate request
-    Service->>Service: Run existing program validation without exclusive same-venue overlap rejection
-    Service->>Repository: Existing bound repository reads/writes; preserve transactional allocation and time guards
-    Repository->>DB: Read or mutate in declared transaction
-    alt Validation, authorization, revision or integrity failure
-        Service-->>Client: Existing 400 / 401 / 403 / 404 / 409 / 422; mutation rolls back
-    else Valid operation
-        DB-->>Service: Current result / committed mutation
-        Service-->>Controller: Existing DTO or documented new program response
-        Controller-->>Client: HTTP success
-    end
-```
-
-## Shore excursion catalog and scheduling
-
-The excursion validation checks that the call's port is active and serves the active excursion destination. [Reviewed flow](../SHORE-EXCURSION-FLOWS.md).

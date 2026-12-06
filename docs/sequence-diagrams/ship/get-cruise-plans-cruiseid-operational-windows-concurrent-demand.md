@@ -23,16 +23,16 @@ sequenceDiagram
 
     Note over Controller,Service: Source branch: for var row : activities) collectProgramIssues(issues, row, "ACTIVITY"
     Note over Controller,Service: Source branch: for var row : excursions) collectProgramIssues(issues, row, "EXCURSION"
-    Note over Controller,Service: Source branch: if !"[]".equals(visits)) out.put("destinationVisits", json(visits)
+    Note over Controller,Service: Source branch: if !"APPROVED".equals(terms.status())
+    Note over Controller,Service: Source branch: if !(budget instanceof BigDecimal amount) || amount.signum(
+    Note over Controller,Service: Source branch: if !Set.of("DOMESTIC", "INTERNATIONAL"
+    Note over Controller,Service: Source branch: if !Set.of("SUBMITTED", "APPROVED").contains(status(review))
     Note over Controller,Service: Source branch: if !approved(id, r)) b.add("PLAN_APPROVAL_REQUIRED"
     Note over Controller,Service: Source branch: if !operational.isReady()
+    Note over Controller,Service: Source branch: if !packageSelections.getObject().selections(id).isEmpty()
     Note over Controller,Service: Source branch: if !planIssues.isEmpty()) actions.remove("APPROVE"
-    Note over Controller,Service: Source branch: if "APPROVED".equals(status(r)) && (usesUnifiedPackages(id) || !b.isEmpty() || pricingReturned(id))
-    Note over Controller,Service: Source branch: if "SUBMITTED".equals(status(r))
-    Note over Controller,Service: Source branch: if Objects.equals(review.get("fingerprint"), hash(currentSnapshot))
-    Note over Controller,Service: Source branch: if Set.of("DRAFT", "WITHDRAWN", "REVISION_REQUESTED").contains(status(r))
-    Note over Controller,Service: Source branch: if Set.of("SUBMITTED", "APPROVED").contains(status(r)
-    Note over Controller,Service: Source branch: if b.isEmpty()) actions.add("SET_READY"
+    Note over Controller,Service: Source branch: if !submitted.has("regulations")) object.remove("regulations"
+    Note over Controller,Service: Source branch: if !usesV3Staffing(id) || !"VND".equals(c.get("sale_currency"))
         Note over Service,Repository: @Transactional present on traced service method. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
         opt Repository interactions found in traced handler/service code
             Service->>Repository: CruiseServiceOperationalWindowRepository.findActiveByCruiseId()
@@ -42,9 +42,6 @@ sequenceDiagram
         end
         Service-->>Controller: Domain result
         Controller-->>Client: HTTP response (verify DTO and status)
-    Note over Service,Client: Source throws IllegalStateException; HTTP mapping requires exception-handler review
     Note over Service,Client: Source throws ResourceNotFoundException; HTTP mapping requires exception-handler review
     end
 ```
-
-Đối chiếu [scope OPS, revision và công suất dùng chung](../FIXED-SERVICE-RESERVATION-SLOTS.md#ops-cấu-hình-khung-và-kiểm-nguồn-lực).

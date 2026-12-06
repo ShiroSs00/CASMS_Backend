@@ -1,11 +1,30 @@
 # GET /cruise/service-locations/inbox
 
-## Chuẩn bị và bàn giao ASM
+```mermaid
+sequenceDiagram
+    title GET /cruise/service-locations/inbox — CruiseServiceLocationController.inbox
+    actor Client
+    participant Security as Spring Security / JWT filters
+    participant Controller as CruiseServiceLocationController
+    participant Service as Resolved application service
+    participant Repository as Repository collaborators
+    participant DB as Database
 
-Controller yêu cầu SHIP_MANAGER và CRUISE_PREPARATION_READ. Service truy vấn chuyến DRAFT mà người dùng được phân công, chỉ đếm đề nghị PENDING cùng tàu sau ASM COMPLETED. Trả danh sách InboxItem.
+    Client->>Security: GET /cruise/service-locations/inbox + request
+    alt Authentication or authorization rejected
+        Security-->>Client: 401 / 403
+    else Request reaches handler
+        Security->>Controller: invoke inbox(...)
+        opt Bean validation when handler parameter has @Valid
+            Controller->>Controller: Validate request constraints
+        end
+        Controller->>Service: service.inbox()
 
-[Sơ đồ luồng và các nhánh giao dịch](../ASM-PREPARATION-EDITS.md).
 
-Scope Quản lý tàu của phần thay đổi này lấy từ quan hệ tàu và tài khoản còn hoạt động. Xem [luồng staffing](../SHIP-STAFFING-HANDOFF.md#phạm-vi-quản-lý-tàu-và-chuyển-giao-v2).
+        Note over Service,Repository: @Transactional present on traced service method. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
+        Note over Controller,Repository: No direct repository interaction found in traced method body
+        Service-->>Controller: Domain result
+        Controller-->>Client: HTTP response (verify DTO and status)
 
-Inbox đọc đề xuất PENDING trong chuyến DRAFT thuộc tàu của người gọi. Scope vẫn yêu cầu role và quyền đọc ở controller, cùng quan hệ tàu hiện hành trong query. Trước khi ASM hoàn tất, dữ liệu có canAssign=false và blocker ASM_COMPLETION_REQUIRED. Khi chưa có staffing, blocker là STAFFING_REQUEST_REQUIRED. assignmentRequestId có thể null. recipientId là người quản lý đang đọc trong phạm vi. GET không ghi staffing hoặc proposal.
+    end
+```

@@ -12,12 +12,15 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.time.OffsetDateTime;
+import java.util.List;
 import java.util.UUID;
 
 @Service
 @RequiredArgsConstructor
 public class CruiseInsuranceService {
     private final JdbcTemplate jdbc;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private CruiseServiceSupply serviceSupply;
     private final CruiseWorkHandoffService handoffs;
 
     public enum Risk { LOW, MEDIUM, HIGH }
@@ -100,6 +103,10 @@ public class CruiseInsuranceService {
                 FROM "User" u WHERE %s AND EXISTS (SELECT FROM promoted)
                 """.formatted(AssignedCruiseManagers.exists("?", "u.user_id", "SHIP_MANAGER")),
                 cruise, actor.getUserId(), cruise);
+        if (serviceSupply != null) {
+            jdbc.queryForList("SELECT request_id FROM \"StaffingRequest\" WHERE cruise_id=? AND workflow_version='V3' AND status='PENDING_SHIP_REVIEW'",
+                    UUID.class, cruise).forEach(reqId -> serviceSupply.inheritLongTermStations(reqId, cruise));
+        }
         return view(cruise,fingerprint);
     }
 
@@ -152,5 +159,71 @@ public class CruiseInsuranceService {
                 FROM "Cruise" c WHERE c.cruise_id=?
                 """, String.class, cruise);
         return CruiseMainflowService.hash(evidence);
+    }
+
+    public record OptionalAddonInput(
+            UUID supplierId, String planCode, BigDecimal premiumPerPersonDayVnd, BigDecimal sumInsuredVnd,
+            OffsetDateTime validFrom, OffsetDateTime validTo, String policyReference,
+            String coverageTerms, String exclusions) {}
+    public record OptionalAddonView(
+            UUID selectionId, UUID cruiseId, UUID supplierId, String planCode,
+            BigDecimal premiumPerPersonDayVnd, BigDecimal sumInsuredVnd,
+            OffsetDateTime validFrom, OffsetDateTime validTo, String policyReference,
+            String coverageTerms, String exclusions, String status) {}
+
+    @Transactional
+    public OptionalAddonView createOptionalAddon(UUID cruise, OptionalAddonInput input, CasmsPrincipal actor) {
+        requireAssigned(cruise, actor);
+        if (input == null || input.supplierId() == null || input.planCode() == null || input.planCode().isBlank()
+                || input.premiumPerPersonDayVnd() == null || input.premiumPerPersonDayVnd().signum() <= 0
+                || input.sumInsuredVnd() == null || input.sumInsuredVnd().signum() <= 0
+                || input.validFrom() == null || input.validTo() == null || !input.validTo().isAfter(input.validFrom())) {
+            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "OPTIONAL_INSURANCE_INVALID",
+                    "Thông tin gói bảo hiểm bổ sung không hợp lệ.");
+        }
+        boolean validSupplier = Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS (
+                    SELECT 1 FROM "Supplier" s
+                    JOIN "SupplierCapability" c ON c.supplier_id=s.supplier_id AND c.capability='INSURANCE'
+                    WHERE s.supplier_id=? AND s.status='ACTIVE' AND s.verification_status='VERIFIED'
+                )
+                """, Boolean.class, input.supplierId()));
+        if (!validSupplier) {
+            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "INSURANCE_COVERAGE_INVALID",
+                    "Nhà cung cấp bảo hiểm bổ sung chưa được xác minh hoặc thiếu năng lực INSURANCE.");
+        }
+        UUID selectionId = UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO "CruiseInsuranceSelection" (
+                    selection_id, cruise_id, revision, plan_code, supplier_id, risk_level,
+                    program_fingerprint, assessment_note, premium_per_person_day_vnd, sum_insured_vnd,
+                    valid_from, valid_to, policy_reference, coverage_terms, exclusions,
+                    status, actor_id, created_at, coverage_kind
+                ) VALUES (?, ?, 1, ?, ?, 'LOW', ?, 'OPTIONAL_ADDON', ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, now(), 'OPTIONAL_ADDON')
+                """,
+                selectionId, cruise, input.planCode().trim().toUpperCase(java.util.Locale.ROOT),
+                input.supplierId(), fingerprint(cruise), input.premiumPerPersonDayVnd(), input.sumInsuredVnd(),
+                java.sql.Timestamp.from(input.validFrom().toInstant()),
+                java.sql.Timestamp.from(input.validTo().toInstant()),
+                input.policyReference(), input.coverageTerms(), input.exclusions(), actor.getUserId());
+        return listOptionalAddons(cruise).stream()
+                .filter(item -> selectionId.equals(item.selectionId()))
+                .findFirst().orElseThrow();
+    }
+
+    @Transactional(readOnly = true)
+    public List<OptionalAddonView> listOptionalAddons(UUID cruise) {
+        return jdbc.query("""
+                SELECT selection_id, cruise_id, supplier_id, plan_code,
+                       premium_per_person_day_vnd, sum_insured_vnd,
+                       valid_from, valid_to, policy_reference, coverage_terms, exclusions, status
+                FROM "CruiseInsuranceSelection"
+                WHERE cruise_id=? AND coverage_kind='OPTIONAL_ADDON' AND status IN ('ACTIVE','CONFIRMED')
+                ORDER BY created_at, selection_id
+                """, (rs, i) -> new OptionalAddonView(
+                rs.getObject(1, UUID.class), rs.getObject(2, UUID.class), rs.getObject(3, UUID.class),
+                rs.getString(4), rs.getBigDecimal(5), rs.getBigDecimal(6),
+                rs.getObject(7, OffsetDateTime.class), rs.getObject(8, OffsetDateTime.class),
+                rs.getString(9), rs.getString(10), rs.getString(11), rs.getString(12)), cruise);
     }
 }

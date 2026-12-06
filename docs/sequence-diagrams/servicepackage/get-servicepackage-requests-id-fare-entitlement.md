@@ -19,13 +19,10 @@ sequenceDiagram
             Controller->>Controller: Validate request constraints
         end
         Controller->>Service: fareEntitlements.operationGrant()
-        Controller->>Service: serviceRequests.getForActor()
 
     Note over Controller,Service: Source branch: if !grant.getBookingPassengerId().equals(passengerId)
-    Note over Controller,Service: Source branch: if !requests.isAssignedWork(id, userId)
     Note over Controller,Service: Source branch: if "NOT_INCLUDED".equals(grant.getInclusion())
     Note over Controller,Service: Source branch: if "OPTIONAL".equals(grant.getInclusion())
-    Note over Controller,Service: Source branch: if assignedOnly) requireAssignedWork(id, userId
     Note over Controller,Service: Source branch: if grant.getUsageEndsAt()!=null&&!grant.getUsageEndsAt().isAfter(Instant.now())
     Note over Controller,Service: Source branch: if grant==null)throw business("ENTITLEMENT_NOT_FOUND","Không tìm thấy quyền lợi của operation."
     Note over Controller,Service: Source branch: if grantId==null
@@ -39,6 +36,6 @@ sequenceDiagram
         end
         Service-->>Controller: Domain result
         Controller-->>Client: HTTP response (verify DTO and status)
-    Note over Service,Client: Source throws AccessDeniedException; HTTP mapping requires exception-handler review
+
     end
 ```

@@ -1,17 +1,30 @@
 # GET /ship-model-assets/{modelKey}/versions/{assetVersion}/assets/{*assetPath}
 
-See [the WebAdmin contract](../../ship-redesign/CASMS_SHIP_BE_HANDOFF_FOR_FE.md) for request parameters, response fields, and errors.
-
 ```mermaid
 sequenceDiagram
+    title GET /ship-model-assets/{modelKey}/versions/{assetVersion}/assets/{*assetPath} — ShipModelController.storedAsset
     actor Client
-    participant Security as JWT and method policy
-    participant API as Ship API
-    participant DB as PostgreSQL
-    Client->>Security: GET /ship-model-assets/{modelKey}/versions/{assetVersion}/assets/{*assetPath}
-    Security->>API: ADMIN with SHIP_MODEL_READ
-    API->>API: Authorize requested asset against pinned manifest
-    API->>DB: Stream stored blob by exact version
-    DB-->>API: Domain result
-    API-->>Client: 200 GLB or JSON, 404 if asset is unavailable
+    participant Security as Spring Security / JWT filters
+    participant Controller as ShipModelController
+    participant Service as Resolved application service
+    participant Repository as Repository collaborators
+    participant DB as Database
+
+    Client->>Security: GET /ship-model-assets/{modelKey}/versions/{assetVersion}/assets/{*assetPath} + request
+    alt Authentication or authorization rejected
+        Security-->>Client: 401 / 403
+    else Request reaches handler
+        Security->>Controller: invoke storedAsset(...)
+        opt Bean validation when handler parameter has @Valid
+            Controller->>Controller: Validate request constraints
+        end
+        Controller->>Service: assetService.storedAsset()
+
+
+        Note over Service,Repository: @Transactional present on traced service method. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
+        Note over Controller,Repository: No direct repository interaction found in traced method body
+        Service-->>Controller: Domain result
+        Controller-->>Client: HTTP response (verify DTO and status)
+
+    end
 ```

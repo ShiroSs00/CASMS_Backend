@@ -37,9 +37,3 @@ sequenceDiagram
 
     end
 ```
-
-### Thông báo bàn giao nhân sự
-
-Quyền NOTIFICATION_READ mặc định của quản lý chuyến áp dụng cho API này. Khi danh sách thông báo cá nhân được tải, hệ thống có thể trả bản ghi STAFFING_SENT_TO_HR của chính người dùng. Các thao tác đọc và xác nhận vẫn kiểm tra chủ sở hữu thông báo.
-
-[Luồng kiểm tra và bàn giao](../SHIP-STAFFING-HANDOFF.md).

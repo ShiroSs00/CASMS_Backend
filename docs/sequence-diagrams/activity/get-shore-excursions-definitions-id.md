@@ -2,29 +2,29 @@
 
 ```mermaid
 sequenceDiagram
+    title GET /shore-excursions/definitions/{id} — ShoreExcursionController.getDefinition
     actor Client
-    participant Security as JWT and method security
+    participant Security as Spring Security / JWT filters
     participant Controller as ShoreExcursionController
-    participant Service as ShoreExcursionService (read-only transaction)
-    participant Repository as ShoreExcursionRepository
-    participant DB as PostgreSQL
+    participant Service as Resolved application service
+    participant Repository as Repository collaborators
+    participant DB as Database
 
-    Client->>Security: GET definition by ID
-    alt EXCURSION_READ denied
-        Security-->>Client: 403
-    else Authorized
-        Security->>Controller: getDefinition(id)
-        Controller->>Service: getDefinition(id)
-        Service->>Repository: findDefinitionById(id)
-        Repository->>DB: SELECT row with destination and supplier
-        DB-->>Repository: definition row or empty
-        Repository-->>Service: Optional definition
-        alt Missing or ID is a scheduled occurrence
-            Service-->>Controller: 404 definition not found
-        else Catalog definition
-            Service->>Service: map row to ShoreExcursionDefinitionResponse
-            Service-->>Controller: definition DTO
-            Controller-->>Client: 200 ApiResponse
+    Client->>Security: GET /shore-excursions/definitions/{id} + request
+    alt Authentication or authorization rejected
+        Security-->>Client: 401 / 403
+    else Request reaches handler
+        Security->>Controller: invoke getDefinition(...)
+        opt Bean validation when handler parameter has @Valid
+            Controller->>Controller: Validate request constraints
         end
+        Controller->>Service: shoreExcursionService.getDefinition()
+
+
+        Note over Service,Repository: @Transactional present on traced service method. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
+        Note over Controller,Repository: No direct repository interaction found in traced method body
+        Service-->>Controller: Domain result
+        Controller-->>Client: HTTP response (verify DTO and status)
+
     end
 ```

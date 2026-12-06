@@ -1,9 +1,33 @@
 # DELETE /cruise/{cruiseId}/service-locations/{serviceId}
 
-## Chuẩn bị và bàn giao ASM
+```mermaid
+sequenceDiagram
+    title DELETE /cruise/{cruiseId}/service-locations/{serviceId} — CruiseServiceLocationController.remove
+    actor Client
+    participant Security as Spring Security / JWT filters
+    participant Controller as CruiseServiceLocationController
+    participant Service as Resolved application service
+    participant Repository as Repository collaborators
+    participant DB as Database
 
-Controller yêu cầu CRUISE_READ và TOUR_PACKAGE_MANAGE. Service khóa chuyến, kiểm tra quyền chuẩn bị ASM và đánh dấu WITHDRAWN và tăng revision của đề nghị theo serviceId, cruiseId, expectedRevision; trả ApiResponse rỗng. Xung đột hoặc đề nghị không còn trả SERVICE_LOCATION_CHANGED.
+    Client->>Security: DELETE /cruise/{cruiseId}/service-locations/{serviceId} + request
+    alt Authentication or authorization rejected
+        Security-->>Client: 401 / 403
+    else Request reaches handler
+        Security->>Controller: invoke remove(...)
+        opt Bean validation when handler parameter has @Valid
+            Controller->>Controller: Validate request constraints
+        end
+        Controller->>Service: service.remove()
 
-[Sơ đồ luồng và các nhánh giao dịch](../ASM-PREPARATION-EDITS.md).
+    Note over Controller,Service: Source branch: if !asm(actor)) throw forbidden(
+    Note over Controller,Service: Source branch: if !handoffs.mayConfigurePrograms(cruiseId, actor)) throw forbidden(
+    Note over Controller,Service: Source branch: if changed != 1
+    Note over Controller,Service: Source branch: if hasPlacementOrBooking
+        Note over Service,Repository: @Transactional present on traced service method. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
+        Note over Controller,Repository: No direct repository interaction found in traced method body
+        Service-->>Controller: Domain result
+        Controller-->>Client: HTTP response (verify DTO and status)
 
-Scope Quản lý tàu của phần thay đổi này lấy từ quan hệ tàu và tài khoản còn hoạt động. Xem [luồng staffing](../SHIP-STAFFING-HANDOFF.md#phạm-vi-quản-lý-tàu-và-chuyển-giao-v2).
+    end
+```

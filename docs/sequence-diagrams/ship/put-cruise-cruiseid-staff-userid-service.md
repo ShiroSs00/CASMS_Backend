@@ -2,34 +2,33 @@
 
 ```mermaid
 sequenceDiagram
+    title PUT /cruise/{cruiseId}/staff/{userId}/service — CruiseStaffWorkController.assignService
     actor Client
-    participant Auth as Spring Security
+    participant Security as Spring Security / JWT filters
     participant Controller as CruiseStaffWorkController
-    participant Service as CruiseStaffWorkService
-    participant Repository as JdbcTemplate
-    participant DB as PostgreSQL
-    Client->>Auth: PUT /cruise/{cruiseId}/staff/{userId}/service
-    alt Unauthorized
-        Auth-->>Client: 401 or 403
-    else CRUISE_STAFF_ASSIGN
-        Auth->>Controller: Authorized request
-        Controller->>Service: assignService in transaction
-        Service->>Repository: Validate service on ship and check overlap before ending previous service and writing new duty
-        Repository->>DB: Execute bound SQL
-        DB-->>Service: Result or constraint violation
-        Service-->>Controller: Return or map business error
-        Controller-->>Client: 204; 422 service unavailable; 409 overlap or invalid staff
+    participant Service as Resolved application service
+    participant Repository as Repository collaborators
+    participant DB as Database
+
+    Client->>Security: PUT /cruise/{cruiseId}/staff/{userId}/service + request
+    alt Authentication or authorization rejected
+        Security-->>Client: 401 / 403
+    else Request reaches handler
+        Security->>Controller: invoke assignService(...)
+        opt Bean validation when handler parameter has @Valid
+            Controller->>Controller: Validate request constraints
+        end
+        Controller->>Service: service.assignService()
+
+    Note over Controller,Service: Source branch: if List.of("COMPLETED", "CANCELLED").contains(cruises.getFirst())
+    Note over Controller,Service: Source branch: if assigning
+    Note over Controller,Service: Source branch: if cruises.isEmpty()
+    Note over Controller,Service: Source branch: if hasDuty(staffId, "service_id", serviceId)
+    Note over Controller,Service: Source branch: if staff.isEmpty()
+        Note over Service,Repository: @Transactional present on traced service method. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
+        Note over Controller,Repository: No direct repository interaction found in traced method body
+        Service-->>Controller: Domain result
+        Controller-->>Client: HTTP response (verify DTO and status)
+    Note over Service,Client: Source throws ResourceNotFoundException; HTTP mapping requires exception-handler review
     end
 ```
-
-See the [shared work scheduling flow](../ITINERARY-PROGRAM-FLOWS.md#dịch-vụ-và-ca-hoạt-động).
-
-## HR assignment lifecycle
-
-The target user lock excludes Admin accounts. Existing service, qualification and overlap rules continue to apply. See [assignment lifecycle](../ITINERARY-PROGRAM-FLOWS.md#một-chuyến-đang-hiệu-lực-cho-mỗi-nhân-viên).
-
-## Bàn giao trực tiếp theo vai trò
-
-Khi khóa chuyến và nhân viên, từ chối STAFF_VOYAGE_SERVICE_CONFLICT nếu nhân viên đang có nhiệm vụ dịch vụ khác trên cùng chuyến. Cùng dịch vụ vẫn giữ hành vi lặp lại an toàn. Kiểm tra xung đột thời gian với hoạt động vẫn áp dụng.
-
-[Sơ đồ bàn giao](../SHIP-STAFFING-HANDOFF.md).

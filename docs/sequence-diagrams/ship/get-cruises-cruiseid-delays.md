@@ -1,24 +1,36 @@
 # GET /cruises/{cruiseId}/delays
 
-CRUISE_READ. See [departure and delay flows](../CRUISE-DEPARTURE-DELAY.md).
-
 ```mermaid
 sequenceDiagram
+    title GET /cruises/{cruiseId}/delays — CruiseDelayController.history
     actor Client
-    participant Auth as Spring Security
-    participant C as CruiseDelayController
-    participant S as CruiseDelayService
-    participant R as Repositories and existing services
-    participant DB as PostgreSQL
-    Client->>Auth: GET /cruises/{cruiseId}/delays
-    Auth->>C: Require CRUISE_READ
-    C->>S: Read history in read-only transaction
-    S->>R: Load Cruise and delay audit events
-    R->>DB: SELECT cruise and ordered snapshots
-    S-->>C: Original, expected and actual departure, total delay, events
-    C-->>Client: 200 ApiResponse on success
+    participant Security as Spring Security / JWT filters
+    participant Controller as CruiseDelayController
+    participant Service as Resolved application service
+    participant Repository as Repository collaborators
+    participant DB as Database
+
+    Client->>Security: GET /cruises/{cruiseId}/delays + request
+    alt Authentication or authorization rejected
+        Security-->>Client: 401 / 403
+    else Request reaches handler
+        Security->>Controller: invoke history(...)
+        opt Bean validation when handler parameter has @Valid
+            Controller->>Controller: Validate request constraints
+        end
+        Controller->>Service: service.history()
+
+
+        Note over Service,Repository: @Transactional present on traced service method. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
+        opt Repository interactions found in traced handler/service code
+            Service->>Repository: CruiseAuditEventRepository.findByCruise_CruiseIdAndEventTypeOrderByTimestampDesc()
+            Service->>Repository: CruiseRepository.findById()
+            Repository->>DB: Database operation via repository
+            DB-->>Repository: Result / persistence outcome
+            Repository-->>Service: Result (caller may be Controller for inline repository use)
+        end
+        Service-->>Controller: Domain result
+        Controller-->>Client: HTTP response (verify DTO and status)
+
+    end
 ```
-
-## Ship schedule and fleet
-
-See the [reviewed flow](../TRIP-DEPARTURE-WINDOW.md) for authorization, validation, transaction boundaries and responses. This note covers the BE-09 to BE-20 change.

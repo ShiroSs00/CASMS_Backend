@@ -6,6 +6,7 @@ import com.casms.booking.enums.BookingPassengerParticipationStatus;
 import com.casms.booking.repository.BookingPassengerRepository;
 import com.casms.common.exception.BusinessException;
 import com.casms.cruisepackage.service.CruisePackageEntitlementService;
+import com.casms.ship.service.ApprovedProgramPriceService;
 import com.casms.identity.entity.Passenger;
 import com.casms.identity.entity.User;
 import com.casms.identity.repository.PassengerRepository;
@@ -63,6 +64,8 @@ public class ServiceRequestService {
     private final ServiceUsageQuotaService usageQuotas;
     private final ServiceUsageRepository usages;
     private final CruisePackageEntitlementService fareEntitlements;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ApprovedProgramPriceService approvedProgramPrices;
     private final ShipServiceAvailability shipServices;
     private final PortCallBookingPolicy portCallBooking;
     private final ServiceOperatingHours operatingHours;
@@ -329,7 +332,7 @@ public class ServiceRequestService {
         r.setUsagePolicySnapshot(onboardSale ? ServiceUsagePolicy.UNLIMITED : s.getPreCruiseUsagePolicy());
         r.setUsageLimitSnapshot(onboardSale ? null : s.getPreCruiseUsageLimit());
         r.setUsageTimeZoneSnapshot(s.getUsageTimeZone());
-        if (!onboardSale && bp.getFareOfferId() != null) {
+        if (!onboardSale && (bp.getFareOfferId() != null || fareEntitlements.hasPurchasedBenefits(bp.getBookingPassengerId()))) {
             r.setFareBenefitSnapshotId(fareEntitlements.reserve(bp,
                     CruisePackageContracts.ResourceType.SERVICE, serviceId, effectiveQuantity));
             if (schedule != null) fareEntitlements.validateServiceWindow(r.getFareBenefitSnapshotId(), schedule);
@@ -339,8 +342,19 @@ public class ServiceRequestService {
         r.setPassenger(passenger);
         r.setService(s);
         r.setServiceSchedule(schedule);
-        r.setUnitPriceSnapshot(s.getPrice());
-        r.setCurrencySnapshot(s.getCurrencyCode());
+        java.math.BigDecimal resolvedUnitPrice = s.getPrice();
+        String resolvedCurrency = s.getCurrencyCode();
+        if (approvedProgramPrices != null && cruise != null && approvedProgramPrices.hasApprovedV3ProgramPrices(cruise.getCruiseId())) {
+            var approvedOpt = schedule != null
+                    ? approvedProgramPrices.resolveServiceSchedulePrice(cruise.getCruiseId(), schedule.getServiceScheduleId())
+                    : approvedProgramPrices.resolveSingleServicePrice(cruise.getCruiseId(), serviceId);
+            if (approvedOpt.isPresent()) {
+                resolvedUnitPrice = approvedOpt.get().amount();
+                resolvedCurrency = approvedOpt.get().currency();
+            }
+        }
+        r.setUnitPriceSnapshot(resolvedUnitPrice);
+        r.setCurrencySnapshot(resolvedCurrency);
         r.setIdempotencyKey(
                 idempotencyKey == null || idempotencyKey.isBlank() ? null : idempotencyKey);
         r.setBookingPassenger(bp);

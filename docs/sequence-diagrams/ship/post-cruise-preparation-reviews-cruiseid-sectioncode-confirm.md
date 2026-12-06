@@ -1,13 +1,51 @@
 # POST /cruise-preparation-reviews/{cruiseId}/{sectionCode}/confirm
 
-## Operations preparation
+```mermaid
+sequenceDiagram
+    title POST /cruise-preparation-reviews/{cruiseId}/{sectionCode}/confirm — CruisePreparationReviewController.confirm
+    actor Client
+    participant Security as Spring Security / JWT filters
+    participant Controller as CruisePreparationReviewController
+    participant Service as Resolved application service
+    participant Repository as Repository collaborators
+    participant DB as Database
 
-See the [reviewed flow](../CRUISE-PREPARATION-REVIEW-FLOWS.md) for authorization, validation, transaction boundaries and responses. This note covers the BE-09 to BE-20 change.
+    Client->>Security: POST /cruise-preparation-reviews/{cruiseId}/{sectionCode}/confirm + request
+    alt Authentication or authorization rejected
+        Security-->>Client: 401 / 403
+    else Request reaches handler
+        Security->>Controller: invoke confirm(...)
+        opt Bean validation when handler parameter has @Valid
+            Controller->>Controller: Validate request constraints
+        end
+        Controller->>Service: preparation.confirmSection()
+        Controller->>Service: preparation.submittedGroupReview()
 
-### Kiểm tra tàu và bố trí nhân sự
-
-Khi tính checklist SAFETY_CREW, hệ thống kiểm tra nhân sự onboard và trạng thái duyệt yêu cầu nhân sự. Yêu cầu mới cần được vận hành duyệt và đáp ứng lại điều kiện về tàu, POS, định mức dịch vụ, khu vực và hoạt động. Kết quả ảnh hưởng trạng thái checklist và khả năng xác nhận phần này. [Luồng kiểm tra và bàn giao](../SHIP-STAFFING-HANDOFF.md).
-
-## Phạm vi xét duyệt
-
-Kiểm phạm vi OPS được phân công trước khi đọc hồ sơ nhóm HR trước Ship hoặc thao tác qua route xét duyệt nhóm. Hồ sơ ngoài phạm vi trả 403 hoặc bị loại khỏi danh sách.
+    Note over Controller,Service: Source branch: for var item : mapper.readTree(snapshot).path("checkItems")
+    Note over Controller,Service: Source branch: if !"SUBMITTED".equalsIgnoreCase(section.getStatus())
+    Note over Controller,Service: Source branch: if !failedRequired.isEmpty()
+    Note over Controller,Service: Source branch: if !hasPreparationReviewScope(cruiseId, actorId)
+    Note over Controller,Service: Source branch: if "SUBMITTED".equals(section.getStatus()
+    Note over Controller,Service: Source branch: if (!submission && !principal.hasRole(Role.OPERATIONS_MANAGER)
+    Note over Controller,Service: Source branch: if Set.of("SUBMITTED", "CONFIRMED").contains(section.getStatus()
+    Note over Controller,Service: Source branch: if TEMPLATES.stream().noneMatch(template -> template.code().equals(sectionCode))
+    Note over Controller,Service: Source branch: if permitted(actor, false)
+    Note over Controller,Service: Source branch: if request != null && request.getNotes() != null
+    Note over Controller,Service: Source branch: if section.getSubmittedByUserId(
+    Note over Controller,Service: Source branch: if sectionSubmissionScope(section.getCruise(), section.getSectionCode(), actor
+        Note over Service,Repository: @Transactional present on traced service method. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
+        opt Repository interactions found in traced handler/service code
+            Service->>Repository: CruisePreparationSectionRepository.findByCruiseCruiseIdAndSectionCode()
+            Service->>Repository: CruisePreparationSectionRepository.saveAndFlush()
+            Repository->>DB: Database operation via repository
+            DB-->>Repository: Result / persistence outcome
+            Repository-->>Service: Result (caller may be Controller for inline repository use)
+        end
+        Service-->>Controller: Domain result
+        Controller-->>Client: HTTP response (verify DTO and status)
+    Note over Service,Client: Source throws BusinessException; HTTP mapping requires exception-handler review
+    Note over Service,Client: Source throws IllegalStateException; HTTP mapping requires exception-handler review
+    Note over Service,Client: Source throws ResourceNotFoundException; HTTP mapping requires exception-handler review
+    Note over Service,Client: Source throws org.springframework.security.access.AccessDeniedException; HTTP mapping requires exception-handler review
+    end
+```

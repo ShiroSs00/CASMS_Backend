@@ -2,17 +2,29 @@
 
 ```mermaid
 sequenceDiagram
-    actor ASM
-    participant API as CruiseServiceSupplyController
-    participant Service as CruiseServiceSupply
-    participant DB as PostgreSQL
-    ASM->>API: GET với JWT
-    API->>Service: programOptions
-    Service->>DB: Kiểm phạm vi ASM, nguồn gốc chương trình và hợp đồng đang hiệu lực
-    alt Không hợp lệ
-        Service-->>API: Phản hồi lỗi
-    else Hợp lệ
-        Service-->>API: Kết quả giao dịch
+    title GET /cruise-plans/{cruiseId}/service-supply/programs/{kind}/{programId}/options — CruiseServiceSupplyController.programOptions
+    actor Client
+    participant Security as Spring Security / JWT filters
+    participant Controller as CruiseServiceSupplyController
+    participant Service as Resolved application service
+    participant Repository as Repository collaborators
+    participant DB as Database
+
+    Client->>Security: GET /cruise-plans/{cruiseId}/service-supply/programs/{kind}/{programId}/options + request
+    alt Authentication or authorization rejected
+        Security-->>Client: 401 / 403
+    else Request reaches handler
+        Security->>Controller: invoke programOptions(...)
+        opt Bean validation when handler parameter has @Valid
+            Controller->>Controller: Validate request constraints
+        end
+        Note over Controller: Handler contains inline logic; no application service invocation detected
+
+
+        Note over Service,Repository: No @Transactional found on traced service method; repository calls may still join an outer transaction. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
+        Note over Controller,Repository: No direct repository interaction found in traced method body
+
+        Controller-->>Client: HTTP response (verify DTO and status)
+
     end
-    API-->>ASM: HTTP response
 ```

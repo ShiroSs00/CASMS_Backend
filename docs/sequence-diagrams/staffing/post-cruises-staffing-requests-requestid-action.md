@@ -28,30 +28,3 @@ sequenceDiagram
 
     end
 ```
-
-V3 đi qua Finance thay HR. CRM có thể gửi managers khi tạo. Ship được giao có thể trả Finance với revision và lý do.
-
-### Xác nhận phương án tàu V3
-
-```mermaid
-sequenceDiagram
-    actor Ship as Ship Manager được phân công
-    participant S as Security và StaffingWorkflowController
-    participant W as StaffingWorkflowService
-    participant I as CruiseInsuranceService
-    participant DB as PostgreSQL
-    Ship->>S: POST /cruises/staffing-requests/{id}/ship-checked
-    S->>W: transition cùng expectedRevision
-    W->>DB: Khóa Cruise và StaffingRequest trong transaction
-    W->>DB: Kiểm tra phân công Ship, trạng thái và revision
-    W->>I: Kiểm tra bảo hiểm theo chương trình đang hiệu lực
-    I->>DB: Đọc fingerprint và xác nhận BASELINE
-    W->>DB: Kiểm tra bố trí tàu, khu vực, POS và dịch vụ
-    alt Sai phân công hoặc dữ liệu không hợp lệ
-        W-->>S: 403 hoặc 409 và rollback
-    else Phương án hợp lệ
-        W->>DB: Lưu SHIP_REVIEWED, fingerprint, quyết định và thông báo CRM
-        W-->>S: Tóm tắt hồ sơ sau cập nhật
-    end
-    S-->>Ship: HTTP response
-```

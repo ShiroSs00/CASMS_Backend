@@ -326,95 +326,10 @@ public class GuestPaymentExperienceService {
     // 2. MÃ KHUYẾN MÃI / VOUCHER GIẢM GIÁ (PROMO CODE)
     // =========================================================================
     public PromoCodeResponse validateAndApplyPromoCode(PromoCodeValidateRequest request) {
-        String code = request.getCode() != null ? request.getCode().trim().toUpperCase(Locale.ROOT) : "";
-        BigDecimal originalAmount = request.getOriginalAmount();
-
-        if (code.isBlank()) {
-            return PromoCodeResponse.builder()
-                    .code(code)
-                    .valid(false)
-                    .originalAmount(originalAmount)
-                    .finalAmount(originalAmount)
-                    .discountAmount(BigDecimal.ZERO)
-                    .message("Vui lòng nhập mã khuyến mãi")
-                    .build();
-        }
-
-        BigDecimal discountRate = BigDecimal.ZERO;
-        BigDecimal fixedDiscount = BigDecimal.ZERO;
-        BigDecimal maxDiscount = null;
-        String desc = "";
-
-        switch (code) {
-            case "SUMMER2026" -> {
-                discountRate = new BigDecimal("0.10"); // 10%
-                maxDiscount = new BigDecimal("2000000"); // Tối đa 2 triệu VND
-                desc = "Ưu đãi chào hè 2026: Giảm 10% tổng giá trị tour (tối đa 2.000.000 VNĐ)";
-            }
-            case "VIPCRUISE" -> {
-                discountRate = new BigDecimal("0.15"); // 15%
-                maxDiscount = new BigDecimal("5000000"); // Tối đa 5 triệu VND
-                desc = "Đặc quyền hội viên VIP: Giảm 15% tổng giá trị tour (tối đa 5.000.000 VNĐ)";
-            }
-            case "CASMSWELCOME" -> {
-                fixedDiscount = new BigDecimal("500000"); // Giảm thẳng 500k
-                desc = "Quà tặng khách hàng mới: Giảm trực tiếp 500.000 VNĐ cho đơn từ 3.000.000 VNĐ";
-                if (originalAmount.compareTo(new BigDecimal("3000000")) < 0) {
-                    return PromoCodeResponse.builder()
-                            .code(code)
-                            .valid(false)
-                            .originalAmount(originalAmount)
-                            .finalAmount(originalAmount)
-                            .discountAmount(BigDecimal.ZERO)
-                            .description(desc)
-                            .message("Mã CASMSWELCOME chỉ áp dụng cho đơn hàng từ 3.000.000 VNĐ trở lên")
-                            .build();
-                }
-            }
-            case "FAMILYFUN" -> {
-                discountRate = new BigDecimal("0.08"); // 8%
-                maxDiscount = new BigDecimal("3000000");
-                desc = "Kỳ nghỉ gia đình hạnh phúc: Giảm 8% tổng chi phí tour (tối đa 3.000.000 VNĐ)";
-            }
-            default -> {
-                return PromoCodeResponse.builder()
-                        .code(code)
-                        .valid(false)
-                        .originalAmount(originalAmount)
-                        .finalAmount(originalAmount)
-                        .discountAmount(BigDecimal.ZERO)
-                        .message("Mã khuyến mãi '" + code + "' không tồn tại hoặc đã hết lượt sử dụng")
-                        .build();
-            }
-        }
-
-        BigDecimal discountAmount;
-        if (discountRate.compareTo(BigDecimal.ZERO) > 0) {
-            discountAmount = originalAmount.multiply(discountRate).setScale(0, RoundingMode.HALF_UP);
-            if (maxDiscount != null && discountAmount.compareTo(maxDiscount) > 0) {
-                discountAmount = maxDiscount;
-            }
-        } else {
-            discountAmount = fixedDiscount;
-        }
-
-        if (discountAmount.compareTo(originalAmount) > 0) {
-            discountAmount = originalAmount;
-        }
-
-        BigDecimal finalAmount = originalAmount.subtract(discountAmount);
-
-        return PromoCodeResponse.builder()
-                .code(code)
-                .valid(true)
-                .discountType(discountRate.compareTo(BigDecimal.ZERO) > 0 ? "PERCENT" : "FIXED")
-                .discountValue(discountRate.compareTo(BigDecimal.ZERO) > 0 ? discountRate.multiply(new BigDecimal("100")) : fixedDiscount)
-                .discountAmount(discountAmount)
-                .originalAmount(originalAmount)
-                .finalAmount(finalAmount)
-                .description(desc)
-                .message("Áp dụng mã ưu đãi thành công! Quý khách tiết kiệm được " + String.format("%,d", discountAmount.longValue()) + " VNĐ")
-                .build();
+        throw new BusinessException(
+                HttpStatus.GONE,
+                "PROMO_CODE_RETIRED",
+                "Mã khuyến mãi cố định đã ngừng áp dụng. Ưu đãi gói dịch vụ V3 được tính trực tiếp từ cấu hình gói trên server.");
     }
 
     // =========================================================================

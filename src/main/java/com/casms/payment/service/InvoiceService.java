@@ -95,22 +95,94 @@ public class InvoiceService {
 
         Invoice savedInvoice = invoiceRepository.save(invoice);
 
-        InvoiceLine line = new InvoiceLine();
-        line.setInvoice(savedInvoice);
-        line.setLineNo(1);
-        line.setDescriptionSnapshot(
-                "Giá vé du thuyền trọn gói (Cruise Tour Fare) - Mã đặt chỗ: "
-                        + booking.getBookingReference());
-        line.setQuantitySnapshot(BigDecimal.ONE);
-        line.setBaseAmountSnapshot(fare);
-        line.setTaxAmountSnapshot(BigDecimal.ZERO);
-        line.setTotalAmountSnapshot(fare);
-        line.setBookingFareAmountSnapshot(fare);
-        line.setSourceCharge(null);
+        List<InvoiceLine> savedLines = new ArrayList<>();
+        com.casms.booking.entity.BookingQuote quote = booking.getQuote();
+        boolean itemized = false;
+        if (quote != null && quote.getQuotePayloadJson() != null && quote.getQuotePayloadJson().contains("roomRateApprovalRevision")) {
+            try {
+                com.fasterxml.jackson.databind.ObjectMapper mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+                mapper.findAndRegisterModules();
+                List<com.casms.booking.dto.response.QuoteLineItem> qLines = mapper.readValue(
+                        quote.getQuotePayloadJson(),
+                        new com.fasterxml.jackson.core.type.TypeReference<List<com.casms.booking.dto.response.QuoteLineItem>>() {});
+                int ln = 1;
+                BigDecimal running = BigDecimal.ZERO;
+                for (var ql : qLines) {
+                    if (ql.getCabinPrice() != null && ql.getCabinPrice().signum() > 0) {
+                        InvoiceLine cl = new InvoiceLine();
+                        cl.setInvoice(savedInvoice);
+                        cl.setLineNo(ln++);
+                        cl.setDescriptionSnapshot("Cabin " + (ql.getCabinNumber() != null ? ql.getCabinNumber() : ql.getCabinType()));
+                        cl.setQuantitySnapshot(BigDecimal.ONE);
+                        cl.setBaseAmountSnapshot(ql.getCabinPrice());
+                        cl.setTaxAmountSnapshot(BigDecimal.ZERO);
+                        cl.setTotalAmountSnapshot(ql.getCabinPrice());
+                        cl.setBookingFareAmountSnapshot(ql.getCabinPrice());
+                        savedLines.add(invoiceLineRepository.save(cl));
+                        running = running.add(ql.getCabinPrice());
+                    }
+                    if (ql.getPackagePrice() != null && ql.getPackagePrice().signum() > 0) {
+                        InvoiceLine pl = new InvoiceLine();
+                        pl.setInvoice(savedInvoice);
+                        pl.setLineNo(ln++);
+                        pl.setDescriptionSnapshot("Service Package - " + (ql.getPackageName() != null ? ql.getPackageName() : ql.getServicePackageId()));
+                        pl.setQuantitySnapshot(BigDecimal.ONE);
+                        pl.setBaseAmountSnapshot(ql.getPackagePrice());
+                        pl.setTaxAmountSnapshot(BigDecimal.ZERO);
+                        pl.setTotalAmountSnapshot(ql.getPackagePrice());
+                        pl.setBookingFareAmountSnapshot(ql.getPackagePrice());
+                        savedLines.add(invoiceLineRepository.save(pl));
+                        running = running.add(ql.getPackagePrice());
+                    }
+                    if (ql.getOptionalInsuranceAmount() != null && ql.getOptionalInsuranceAmount().signum() > 0) {
+                        InvoiceLine il = new InvoiceLine();
+                        il.setInvoice(savedInvoice);
+                        il.setLineNo(ln++);
+                        il.setDescriptionSnapshot("Optional Insurance Add-on");
+                        il.setQuantitySnapshot(BigDecimal.ONE);
+                        il.setBaseAmountSnapshot(ql.getOptionalInsuranceAmount());
+                        il.setTaxAmountSnapshot(BigDecimal.ZERO);
+                        il.setTotalAmountSnapshot(ql.getOptionalInsuranceAmount());
+                        il.setBookingFareAmountSnapshot(ql.getOptionalInsuranceAmount());
+                        savedLines.add(invoiceLineRepository.save(il));
+                        running = running.add(ql.getOptionalInsuranceAmount());
+                    }
+                }
+                BigDecimal remainder = fare.subtract(running);
+                if (remainder.signum() > 0) {
+                    InvoiceLine tf = new InvoiceLine();
+                    tf.setInvoice(savedInvoice);
+                    tf.setLineNo(ln);
+                    tf.setDescriptionSnapshot("Taxes & Mandatory Port Passenger Fees - " + booking.getBookingReference());
+                    tf.setQuantitySnapshot(BigDecimal.ONE);
+                    tf.setBaseAmountSnapshot(BigDecimal.ZERO);
+                    tf.setTaxAmountSnapshot(remainder);
+                    tf.setTotalAmountSnapshot(remainder);
+                    tf.setBookingFareAmountSnapshot(remainder);
+                    savedLines.add(invoiceLineRepository.save(tf));
+                }
+                itemized = !savedLines.isEmpty();
+            } catch (Exception ignored) {
+                savedLines.clear();
+            }
+        }
+        if (!itemized) {
+            InvoiceLine line = new InvoiceLine();
+            line.setInvoice(savedInvoice);
+            line.setLineNo(1);
+            line.setDescriptionSnapshot(
+                    "Giá vé du thuyền trọn gói (Cruise Tour Fare) - Mã đặt chỗ: "
+                            + booking.getBookingReference());
+            line.setQuantitySnapshot(BigDecimal.ONE);
+            line.setBaseAmountSnapshot(fare);
+            line.setTaxAmountSnapshot(BigDecimal.ZERO);
+            line.setTotalAmountSnapshot(fare);
+            line.setBookingFareAmountSnapshot(fare);
+            line.setSourceCharge(null);
+            savedLines.add(invoiceLineRepository.save(line));
+        }
 
-        InvoiceLine savedLine = invoiceLineRepository.save(line);
-
-        return toInvoiceResponse(savedInvoice, List.of(savedLine));
+        return toInvoiceResponse(savedInvoice, savedLines);
     }
 
     @Transactional
@@ -203,9 +275,12 @@ public class InvoiceService {
                     c.getQuantity() != null && c.getQuantity().compareTo(BigDecimal.ZERO) > 0
                             ? c.getQuantity()
                             : BigDecimal.ONE);
-            line.setBaseAmountSnapshot(
-                    c.getGrossAmount() != null ? c.getGrossAmount() : c.getNetAmount());
-            line.setTaxAmountSnapshot(BigDecimal.ZERO);
+            BigDecimal chargeTax = c.getTaxAmount() != null ? c.getTaxAmount() : BigDecimal.ZERO;
+            BigDecimal chargeBase = c.getGrossAmount() != null
+                    ? c.getGrossAmount()
+                    : c.getNetAmount().subtract(chargeTax).max(BigDecimal.ZERO);
+            line.setBaseAmountSnapshot(chargeBase);
+            line.setTaxAmountSnapshot(chargeTax);
             line.setTotalAmountSnapshot(c.getNetAmount());
             line.setSourceCharge(c);
             line.setBookingFareAmountSnapshot(null);

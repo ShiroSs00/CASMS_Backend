@@ -1,11 +1,41 @@
 # POST /cruise-plans/{cruiseId}/package-coverage/supplement
 
-Bổ sung theo quyền lợi của gói đã gắn vào chuyến. Chia sẻ hàm ghi danh sách dịch vụ và revision với API bổ sung chương trình. Chèn có chống trùng qua khóa duy nhất và chỉ tăng revision nếu có dòng mới. Xem [luồng bổ sung chương trình từ gói](../ASM-PACKAGE-PROGRAM-FLOWS.md).
+```mermaid
+sequenceDiagram
+    title POST /cruise-plans/{cruiseId}/package-coverage/supplement — CruiseMainflowController.supplementPackageCoverage
+    actor Client
+    participant Security as Spring Security / JWT filters
+    participant Controller as CruiseMainflowController
+    participant Service as Resolved application service
+    participant Repository as Repository collaborators
+    participant DB as Database
 
-Coverage gom theo ID dịch vụ từ gói đã gắn. Một dịch vụ đã bố trí trên tàu, đã lập hoặc có ca phục vụ còn hiệu lực được tính đã lập. Nhánh ghi giữ khóa chuyến, kiểm tra revision và phạm vi từng dịch vụ, bỏ qua dịch vụ đã lập và trả lỗi từng dòng khi dịch vụ nằm ngoài gói.
+    Client->>Security: POST /cruise-plans/{cruiseId}/package-coverage/supplement + request
+    alt Authentication or authorization rejected
+        Security-->>Client: 401 / 403
+    else Request reaches handler
+        Security->>Controller: invoke supplementPackageCoverage(...)
+        opt Bean validation when handler parameter has @Valid
+            Controller->>Controller: Validate request constraints
+        end
+        Controller->>Service: packageCoverage.supplement()
 
-## Độ phủ trước bàn giao ASM
-
-Khi tính lại các mục cần bổ sung, Service bỏ qua dịch vụ đã có đề nghị PENDING đúng tàu thuộc loại không yêu cầu lịch. Các kiểm tra lịch riêng vẫn thực thi.
-
-[Sơ đồ và quy tắc chung](../ASM-PREPARATION-EDITS.md).
+    Note over Controller,Service: Source branch: for CoverageItem item : current.requiredItems()
+    Note over Controller,Service: Source branch: for ServiceAccumulator acc : byService.values()
+    Note over Controller,Service: Source branch: for UUID serviceId : candidateIds
+    Note over Controller,Service: Source branch: if !"ACTIVE".equals(acc.serviceStatus)
+    Note over Controller,Service: Source branch: if !"ACTIVE".equals(status)
+    Note over Controller,Service: Source branch: if !addedServiceIds.isEmpty()
+    Note over Controller,Service: Source branch: if !candidateIds.isEmpty()
+    Note over Controller,Service: Source branch: if !coveredIds.contains(serviceId)
+    Note over Controller,Service: Source branch: if "INCLUDED".equals(inclusion) || "LIMITED_INCLUDED".equals(inclusion)
+    Note over Controller,Service: Source branch: if "INVALID".equals(item.status())
+    Note over Controller,Service: Source branch: if "MISSING".equals(item.status())
+    Note over Controller,Service: Source branch: if "PLANNED".equals(item.status())) plannedIds.add(item.serviceId()
+        Note over Service,Repository: @Transactional present on traced service method. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
+        Note over Controller,Repository: No direct repository interaction found in traced method body
+        Service-->>Controller: Domain result
+        Controller-->>Client: HTTP response (verify DTO and status)
+    Note over Service,Client: Source throws BusinessException; HTTP mapping requires exception-handler review
+    end
+```

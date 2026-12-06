@@ -61,6 +61,7 @@ import com.casms.servicepackage.entity.BookingPassengerPackage;
 import com.casms.servicepackage.entity.TourPackage;
 import com.casms.servicepackage.enums.TourPackageStatus;
 import com.casms.servicepackage.repository.BookingPassengerPackageRepository;
+import com.casms.servicepackage.service.CruiseServiceBundleService;
 import com.casms.servicepackage.repository.TourPackageRepository;
 import com.casms.ship.dto.response.Ship3dConfigurationResponse.Vector3;
 import com.casms.ship.entity.Cabin;
@@ -148,6 +149,10 @@ public class BookingService {
     private final PassengerRepository passengerRepository;
     private final TourPackageRepository tourPackageRepository;
     private final BookingPassengerPackageRepository bookingPassengerPackageRepository;
+    @Autowired(required = false)
+    private CruiseServiceBundleService serviceBundleService;
+    @Autowired(required = false)
+    private org.springframework.jdbc.core.JdbcTemplate jdbc;
     private final UserRepository userRepository;
     private final PasswordEncoder passwordEncoder;
     private final InstallmentRepository installmentRepository;
@@ -1152,7 +1157,7 @@ public class BookingService {
                 cabinAssignmentRepository.save(assignment);
             }
 
-            // Gán gói dịch vụ (BookingPassengerPackage) nếu có chọn
+            // Gán gói dịch vụ (BookingPassengerPackage) nếu có chọn (legacy hoặc V3 SERVICE_BUNDLE)
             if (pReq.getTourPackageId() != null) {
                 TourPackage pkg = validatedPackages.get(pReq.getTourPackageId());
                 BookingPassengerPackage bpp = new BookingPassengerPackage();
@@ -1162,6 +1167,32 @@ public class BookingService {
                 bpp.setAgreedPrice(pkg.getPrice());
                 bpp.setCurrency(currency);
                 bookingPassengerPackageRepository.save(bpp);
+            } else if (pReq.getServicePackageId() != null && serviceBundleService != null && jdbc != null) {
+                var quoted = serviceBundleService.quoteBundle(
+                        cruise.getCruiseId(),
+                        pReq.getServicePackageId(),
+                        pReq.getServicePackageRevision(),
+                        pReq.getPackageVoucherCode());
+                jdbc.update("""
+                        INSERT INTO "BookingPassengerPackage" (
+                            booking_passenger_id, tour_package_id, assigned_at, agreed_price, currency,
+                            commercial_revision, gross_price, discount_amount, voucher_code, snapshot_payload
+                        ) VALUES (?, ?, now(), ?, ?, ?, ?, ?, ?, CAST(? AS jsonb))
+                        """,
+                        bp.getBookingPassengerId(), quoted.packageId(), quoted.netAmount(), quoted.currency(),
+                        quoted.commercialRevision(), quoted.grossAmount(), quoted.discountAmount(),
+                        quoted.appliedVoucherCode(), serviceBundleService.serializeSnapshotPayload(quoted));
+            }
+            if (pReq.getOptionalInsuranceSelectionId() != null && jdbc != null) {
+                BigDecimal optPremium = resolveOptionalInsurancePremium(cruise.getCruiseId(), pReq.getOptionalInsuranceSelectionId());
+                jdbc.update("""
+                        INSERT INTO "CruisePassengerCoverage" (
+                            coverage_id, cruise_id, booking_id, booking_passenger_id, selection_id,
+                            status, premium_snapshot_vnd, created_at
+                        ) VALUES (gen_random_uuid(), ?, ?, ?, ?, 'RESERVED', ?, now())
+                        """,
+                        cruise.getCruiseId(), booking.getBookingId(), bp.getBookingPassengerId(),
+                        pReq.getOptionalInsuranceSelectionId(), optPremium);
             }
         }
 
@@ -1629,8 +1660,17 @@ public class BookingService {
         booking = bookingRepository.save(booking);
 
         if (unifiedPurchase && (capacityPassengers.stream().anyMatch(p -> p.getFareOfferId()!=null)
-                || !isCommittedCabinOnly(booking)))
+                || !isCommittedCabinOnly(booking))) {
             cruisePackagePurchaseSnapshotService.captureConfirmed(booking.getBookingId());
+        } else if (serviceBundleService != null && isCommittedCabinOnly(booking)) {
+            serviceBundleService.captureConfirmedBundles(booking.getBookingId(), booking.getConfirmedAt());
+        }
+        if (jdbc != null) {
+            jdbc.update("""
+                    UPDATE "CruisePassengerCoverage" SET status='ACTIVE'
+                    WHERE booking_id=? AND status='RESERVED'
+                    """, booking.getBookingId());
+        }
 
         log.info("Confirmed booking reference: {}", booking.getBookingReference());
         bookingEmailService.enqueueConfirmation(booking, verifiedNetPaid(booking));
@@ -2866,14 +2906,35 @@ public class BookingService {
         }
 
         List<QuoteLineItem> lineItems = cabinOnly
-                ? prepareCabinOnlyLines(cruise, requested, validatedCabins)
+                ? prepareCabinOnlyLines(cruise, requested, validatedCabins, request.getPassengers())
                 : unified ? prepareFareLines(cruise, requested, validatedCabins) : new ArrayList<>();
         if (unified) fareHoldInventory.verify(cruise, lineItems);
         BigDecimal subtotalCabin = BigDecimal.ZERO;
         BigDecimal subtotalPackage = BigDecimal.ZERO;
+        BigDecimal subtotalPackageGross = BigDecimal.ZERO;
+        BigDecimal packageDiscountTotal = BigDecimal.ZERO;
+        BigDecimal subtotalInsurance = BigDecimal.ZERO;
 
         if (unified) {
-            subtotalCabin = lineItems.stream().map(QuoteLineItem::getItemTotal).reduce(BigDecimal.ZERO, BigDecimal::add);
+            if (cabinOnly) {
+                subtotalCabin = lineItems.stream()
+                        .map(l -> l.getCabinPrice() == null ? BigDecimal.ZERO : l.getCabinPrice())
+                        .reduce(BigDecimal.ZERO, BigDecimal::add);
+                subtotalPackage = lineItems.stream()
+                        .map(l -> l.getPackagePrice() == null ? BigDecimal.ZERO : l.getPackagePrice())
+                        .reduce(BigDecimal.ZERO, BigDecimal::add);
+                subtotalPackageGross = lineItems.stream()
+                        .map(l -> l.getServicePackageGrossPrice() == null ? BigDecimal.ZERO : l.getServicePackageGrossPrice())
+                        .reduce(BigDecimal.ZERO, BigDecimal::add);
+                packageDiscountTotal = lineItems.stream()
+                        .map(l -> l.getServicePackageDiscountAmount() == null ? BigDecimal.ZERO : l.getServicePackageDiscountAmount())
+                        .reduce(BigDecimal.ZERO, BigDecimal::add);
+                subtotalInsurance = lineItems.stream()
+                        .map(l -> l.getOptionalInsuranceAmount() == null ? BigDecimal.ZERO : l.getOptionalInsuranceAmount())
+                        .reduce(BigDecimal.ZERO, BigDecimal::add);
+            } else {
+                subtotalCabin = lineItems.stream().map(QuoteLineItem::getItemTotal).reduce(BigDecimal.ZERO, BigDecimal::add);
+            }
         } else {
             for (PassengerQuoteItem pReq : request.getPassengers()) {
                 Cabin cabin = validatedCabins.get(pReq.getCabinId());
@@ -2958,7 +3019,7 @@ public class BookingService {
                 portFeePerPassenger.multiply(BigDecimal.valueOf(request.getPassengers().size()));
         BigDecimal taxesAmount = subtotalAmount.multiply(taxRate).setScale(currencyScale(currency, 4), RoundingMode.HALF_UP);
         BigDecimal taxesAndFeesAmount = portFeesAmount.add(taxesAmount);
-        BigDecimal totalAmount = subtotalAmount.add(taxesAndFeesAmount);
+        BigDecimal totalAmount = subtotalAmount.add(taxesAndFeesAmount).add(subtotalInsurance);
 
         // Payment plan and cutoff rules
         PaymentPlan plan =
@@ -3052,6 +3113,11 @@ public class BookingService {
                 .policyVersion(quote.getPolicyVersion())
                 .currency(currency)
                 .lineItems(lineItems)
+                .subtotalCabinAmount(subtotalCabin)
+                .subtotalPackageGrossAmount(subtotalPackageGross)
+                .packageDiscountAmount(packageDiscountTotal)
+                .subtotalPackageAmount(subtotalPackage)
+                .subtotalInsuranceAmount(subtotalInsurance)
                 .subtotalAmount(subtotalAmount)
                 .portFeesAmount(portFeesAmount)
                 .taxesAmount(taxesAmount)
@@ -3336,21 +3402,85 @@ public class BookingService {
     }
 
     private List<QuoteLineItem> prepareCabinOnlyLines(Cruise cruise, List<BookingResourceSelection> requested,
-            Map<UUID, Cabin> cabins) {
+            Map<UUID, Cabin> cabins, List<PassengerQuoteItem> passengerInputs) {
         var rates = mainflow.approvedRoomRates(cruise.getCruiseId());
         Set<UUID> chargedCabins = new HashSet<>();
         List<QuoteLineItem> lines = new ArrayList<>();
-        for (var choice : requested) {
+        Map<UUID, Integer> requestedBundleCounts = new LinkedHashMap<>();
+        for (int i = 0; i < requested.size(); i++) {
+            var choice = requested.get(i);
+            var paxInput = passengerInputs != null && i < passengerInputs.size() ? passengerInputs.get(i) : null;
             var cabin = cabins.get(choice.cabinId());
             var rate = rates.get(cabin.getCabinType());
             if (rate == null) throw new BusinessException(HttpStatus.CONFLICT, "CABIN_ROOM_RATE_NOT_APPROVED",
                     "Loại phòng đã chọn chưa có giá VND V3 được phê duyệt.");
-            BigDecimal charge = chargedCabins.add(choice.cabinId()) ? rate.roomAmountVnd() : BigDecimal.ZERO;
-            lines.add(QuoteLineItem.builder().cabinId(choice.cabinId()).cabinType(cabin.getCabinType())
-                    .cabinNumber(cabin.getCabinNumber()).cabinSelectionMode(choice.mode()).cabinGroupKey(choice.groupKey())
-                    .roomRateApprovalRevision(rate.approvedRevision()).cabinPrice(charge).itemTotal(charge).build());
+            BigDecimal cabinCharge = chargedCabins.add(choice.cabinId()) ? rate.roomAmountVnd() : BigDecimal.ZERO;
+            var builder = QuoteLineItem.builder()
+                    .cabinId(choice.cabinId())
+                    .cabinType(cabin.getCabinType())
+                    .cabinNumber(cabin.getCabinNumber())
+                    .cabinSelectionMode(choice.mode())
+                    .cabinGroupKey(choice.groupKey())
+                    .roomRateApprovalRevision(rate.approvedRevision())
+                    .cabinPrice(cabinCharge);
+            BigDecimal pkgNet = BigDecimal.ZERO;
+            if (paxInput != null && paxInput.getServicePackageId() != null) {
+                if (serviceBundleService == null) {
+                    throw new BusinessException(HttpStatus.SERVICE_UNAVAILABLE, "SERVICE_PACKAGE_UNAVAILABLE",
+                            "Dịch vụ gói không khả dụng.");
+                }
+                var quoted = serviceBundleService.quoteBundle(
+                        cruise.getCruiseId(),
+                        paxInput.getServicePackageId(),
+                        paxInput.getServicePackageRevision(),
+                        paxInput.getPackageVoucherCode());
+                requestedBundleCounts.merge(quoted.packageId(), 1, Integer::sum);
+                pkgNet = quoted.netAmount();
+                builder.servicePackageId(quoted.packageId())
+                        .servicePackageRevision(quoted.commercialRevision())
+                        .packageName(quoted.packageName())
+                        .servicePackageGrossPrice(quoted.grossAmount())
+                        .servicePackageDiscountAmount(quoted.discountAmount())
+                        .servicePackageVoucherCode(quoted.appliedVoucherCode())
+                        .packagePrice(pkgNet);
+            }
+            if (paxInput != null && paxInput.getOptionalInsuranceSelectionId() != null && jdbc != null) {
+                BigDecimal optIns = resolveOptionalInsurancePremium(cruise.getCruiseId(), paxInput.getOptionalInsuranceSelectionId());
+                builder.optionalInsuranceSelectionId(paxInput.getOptionalInsuranceSelectionId())
+                        .optionalInsuranceAmount(optIns);
+            }
+            builder.itemTotal(cabinCharge.add(pkgNet));
+            lines.add(builder.build());
+        }
+        // Check aggregate requested count against remaining quota on quote preview
+        if (serviceBundleService != null) {
+            for (var entry : requestedBundleCounts.entrySet()) {
+                var view = serviceBundleService.getBundle(cruise.getCruiseId(), entry.getKey(), true);
+                if (entry.getValue() > view.quotaRemaining()) {
+                    throw new BusinessException(HttpStatus.CONFLICT, "SERVICE_PACKAGE_QUOTA_EXHAUSTED",
+                            "Số lượng gói dịch vụ chọn vượt quá hạn mức còn lại.");
+                }
+            }
         }
         return lines;
+    }
+
+    private BigDecimal resolveOptionalInsurancePremium(UUID cruiseId, UUID selectionId) {
+        var rows = jdbc.queryForList("""
+                SELECT s.premium_per_person_day_vnd,
+                       GREATEST(1, EXTRACT(DAY FROM (c.return_datetime - c.departure_datetime))::int) AS days
+                FROM "CruiseInsuranceSelection" s
+                JOIN "Cruise" c ON c.cruise_id=s.cruise_id
+                WHERE s.selection_id=? AND s.cruise_id=? AND s.coverage_kind='OPTIONAL_ADDON'
+                  AND s.status IN ('ACTIVE','CONFIRMED')
+                """, selectionId, cruiseId);
+        if (rows.isEmpty()) {
+            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "OPTIONAL_INSURANCE_INVALID",
+                    "Gói bảo hiểm bổ sung không hợp lệ cho chuyến này.");
+        }
+        BigDecimal perDay = (BigDecimal) rows.getFirst().get("premium_per_person_day_vnd");
+        int days = ((Number) rows.getFirst().get("days")).intValue();
+        return perDay.multiply(BigDecimal.valueOf(days)).setScale(0, RoundingMode.HALF_UP);
     }
 
     private void verifyCabinOnlyRates(Cruise cruise, List<QuoteLineItem> lines) {
@@ -3361,10 +3491,31 @@ public class BookingService {
             if (rate == null || room.size()>2 || room.stream().anyMatch(line -> line.getFareSelection()!=null
                     || !Objects.equals(line.getRoomRateApprovalRevision(),rate.approvedRevision())
                     || line.getCabinType()!=room.getFirst().getCabinType())
-                    || room.stream().map(QuoteLineItem::getItemTotal).reduce(BigDecimal.ZERO,BigDecimal::add)
+                    || room.stream().map(l -> l.getCabinPrice() == null ? BigDecimal.ZERO : l.getCabinPrice())
+                            .reduce(BigDecimal.ZERO, BigDecimal::add)
                             .compareTo(rate.roomAmountVnd())!=0) {
                 throw new BusinessException(HttpStatus.CONFLICT, "CABIN_ROOM_RATE_STALE",
                         "Giá phòng trong báo giá đã thay đổi. Vui lòng lấy báo giá mới.");
+            }
+        }
+        if (serviceBundleService != null) {
+            Map<UUID, Integer> bundleCounts = new LinkedHashMap<>();
+            for (var line : lines) {
+                if (line.getServicePackageId() != null) {
+                    var quoted = serviceBundleService.quoteBundle(
+                            cruise.getCruiseId(),
+                            line.getServicePackageId(),
+                            line.getServicePackageRevision(),
+                            "AUTO".equals(line.getServicePackageVoucherCode()) ? null : line.getServicePackageVoucherCode());
+                    if (line.getPackagePrice() == null || quoted.netAmount().compareTo(line.getPackagePrice()) != 0) {
+                        throw new BusinessException(HttpStatus.CONFLICT, "SERVICE_PACKAGE_PRICE_STALE",
+                                "Giá gói dịch vụ trong báo giá đã thay đổi. Vui lòng lấy báo giá mới.");
+                    }
+                    bundleCounts.merge(line.getServicePackageId(), 1, Integer::sum);
+                }
+            }
+            if (!bundleCounts.isEmpty()) {
+                serviceBundleService.verifyAndLockBundleQuota(cruise.getCruiseId(), bundleCounts);
             }
         }
     }

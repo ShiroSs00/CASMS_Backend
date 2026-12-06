@@ -1,7 +1,46 @@
 # PATCH /cruise/{cruiseId}/cruise-package-offers/{offerId}/sales-window
 
-## Chuẩn bị và bàn giao ASM
+```mermaid
+sequenceDiagram
+    title PATCH /cruise/{cruiseId}/cruise-package-offers/{offerId}/sales-window — DepartureCruisePackageController.updateSalesWindow
+    actor Client
+    participant Security as Spring Security / JWT filters
+    participant Controller as DepartureCruisePackageController
+    participant Service as Resolved application service
+    participant Repository as Repository collaborators
+    participant DB as Database
 
-Controller yêu cầu ASM hoặc Cruise Manager theo quyền cấu hình tương ứng. Service khóa chuyến rồi khóa gói, kiểm tra quyền chuẩn bị nếu người dùng là ASM, kiểm tra revision và khoảng thời gian nhận đặt chỗ. Gói đang mở bán hoặc đã gỡ bị chặn. Khi hợp lệ, flush và trả OfferView.
+    Client->>Security: PATCH /cruise/{cruiseId}/cruise-package-offers/{offerId}/sales-window + request
+    alt Authentication or authorization rejected
+        Security-->>Client: 401 / 403
+    else Request reaches handler
+        Security->>Controller: invoke updateSalesWindow(...)
+        opt Bean validation when handler parameter has @Valid
+            Controller->>Controller: Validate request constraints
+        end
+        Controller->>Service: service.updateSalesWindow()
 
-[Sơ đồ luồng và các nhánh giao dịch](../ASM-PREPARATION-EDITS.md).
+    Note over Controller,Service: Source branch: for var binding:bindings
+    Note over Controller,Service: Source branch: if !handoffs.mayConfigurePrograms(cruiseId, currentPrincipal())
+    Note over Controller,Service: Source branch: if !offer.getCruiseId().equals(cruiseId)) fail("FARE_OFFER_CRUISE_MISMATCH","Gói vé không thuộc chuyến khởi hành."
+    Note over Controller,Service: Source branch: if "RETIRED".equals(offer.getStatus())
+    Note over Controller,Service: Source branch: if bClose != null && salesEnd.isAfter(bClose)
+    Note over Controller,Service: Source branch: if bClose == null) bClose = windows.bookingClosesAt(
+    Note over Controller,Service: Source branch: if bOpen != null && salesStart.isBefore(bOpen)
+    Note over Controller,Service: Source branch: if bOpen == null || bClose == null
+    Note over Controller,Service: Source branch: if bOpen == null) bOpen = windows.bookingOpensAt(
+    Note over Controller,Service: Source branch: if binding.getOnboardActivityId()!=null) names.put(binding.getId(
+    Note over Controller,Service: Source branch: if binding.getShoreExcursionId()!=null) names.put(binding.getId(
+    Note over Controller,Service: Source branch: if expected==null||actual!=expected
+        Note over Service,Repository: @Transactional present on traced service method. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
+        opt Repository interactions found in traced handler/service code
+            Service->>Repository: CruisePackageRepository.flush()
+            Repository->>DB: Database operation via repository
+            DB-->>Repository: Result / persistence outcome
+            Repository-->>Service: Result (caller may be Controller for inline repository use)
+        end
+        Service-->>Controller: Domain result
+        Controller-->>Client: HTTP response (verify DTO and status)
+    Note over Service,Client: Source throws BusinessException; HTTP mapping requires exception-handler review
+    end
+```

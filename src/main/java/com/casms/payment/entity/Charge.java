@@ -64,4 +64,19 @@ public class Charge {
 
     @Column(name = "tax_amount", nullable = false, precision = 19, scale = 4)
     private BigDecimal taxAmount;
+
+    @Column(name = "tax_code", length = 64)
+    private String taxCode;
+
+    @Column(name = "tax_rate_snapshot", precision = 10, scale = 6)
+    private BigDecimal taxRateSnapshot;
+
+    @Column(name = "tax_included_snapshot")
+    private Boolean taxIncludedSnapshot;
+
+    @Column(name = "tax_basis_snapshot", length = 30)
+    private String taxBasisSnapshot;
+
+    @Column(name = "price_approval_revision")
+    private Long priceApprovalRevision;
 }

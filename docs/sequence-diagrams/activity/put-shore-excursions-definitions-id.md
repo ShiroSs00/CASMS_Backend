@@ -2,40 +2,37 @@
 
 ```mermaid
 sequenceDiagram
+    title PUT /shore-excursions/definitions/{id} — ShoreExcursionController.updateDefinition
     actor Client
-    participant Security as JWT and method security
+    participant Security as Spring Security / JWT filters
     participant Controller as ShoreExcursionController
-    participant Service as ShoreExcursionService (@Transactional)
-    participant Repository as ShoreExcursionRepository and destination/supplier repositories
-    participant DB as PostgreSQL
+    participant Service as Resolved application service
+    participant Repository as Repository collaborators
+    participant DB as Database
 
-    Client->>Security: PUT definition fields
-    alt Manager role or EXCURSION_UPDATE missing
-        Security-->>Client: 403
-    else Authorized
-        Security->>Controller: validate request DTO
-        Controller->>Service: updateDefinition(id, request)
-        Service->>Repository: lockById(id)
-        Repository->>DB: SELECT definition FOR UPDATE
-        DB-->>Repository: definition row
-        Repository-->>Service: definition
-        alt ID is not a catalog definition
-            Service-->>Controller: 404 or wrong-kind business error
-        else Definition exists
-            Service->>Repository: resolve active destination and existing supplier
-            Repository->>DB: SELECT referenced master rows
-            DB-->>Repository: destination and supplier
-            Repository-->>Service: references
-            alt Invalid fields or missing destination
-                Service-->>Controller: validation error; transaction rolls back
-            else Valid
-                Service->>Repository: save changed definition defaults
-                Note over Service,DB: Existing scheduled occurrences retain their copied snapshot values.
-                Repository->>DB: UPDATE definition row
-                DB-->>Repository: updated row
-                Service-->>Controller: definition DTO
-                Controller-->>Client: 200 ApiResponse
-            end
+    Client->>Security: PUT /shore-excursions/definitions/{id} + request
+    alt Authentication or authorization rejected
+        Security-->>Client: 401 / 403
+    else Request reaches handler
+        Security->>Controller: invoke updateDefinition(...)
+        opt Bean validation when handler parameter has @Valid
+            Controller->>Controller: Validate request constraints
         end
+        Controller->>Service: shoreExcursionService.updateDefinition()
+
+    Note over Controller,Service: Source branch: if request.defaultMinimumParticipants() != null && request.defaultMaximumCapacity(
+    Note over Controller,Service: Source branch: if request.defaultPrice() != null && request.currencyCode() == null
+    Note over Controller,Service: Source branch: if request.status() != null) row.setDefinitionStatus(request.status()
+        Note over Service,Repository: No @Transactional found on traced service method; repository calls may still join an outer transaction. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
+        opt Repository interactions found in traced handler/service code
+            Service->>Repository: ShoreExcursionRepository.lockById()
+            Service->>Repository: ShoreExcursionRepository.save()
+            Repository->>DB: Database operation via repository
+            DB-->>Repository: Result / persistence outcome
+            Repository-->>Service: Result (caller may be Controller for inline repository use)
+        end
+        Service-->>Controller: Domain result
+        Controller-->>Client: HTTP response (verify DTO and status)
+    Note over Service,Client: Source throws BusinessException; HTTP mapping requires exception-handler review
     end
 ```

@@ -67,4 +67,9 @@ public class PassengerBookingItemRequest {
     private CabinSelectionMode cabinSelectionMode;
     @Size(max = 100)
     private String cabinGroupKey;
+    private UUID servicePackageId;
+    private Long servicePackageRevision;
+    @Size(max = 64)
+    private String packageVoucherCode;
+    private UUID optionalInsuranceSelectionId;
 }

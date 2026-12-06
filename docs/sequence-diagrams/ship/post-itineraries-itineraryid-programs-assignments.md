@@ -1,34 +1,43 @@
 # POST /itineraries/{itineraryId}/programs/assignments
 
-## CASMS-75 behavior change
-
-CRM + CRUISE_UPDATE_DRAFT; validate input and If-Match; lock Cruise then DRAFT Itinerary, scope/lock occurrences or source and stop, enforce area/destination/window/capacity rules, atomically write and increment Cruise revision. Assignment is additive (201); schedule/removal returns revision (200). Invalid scope 404/422; stale/frozen 409; invalid input 400. Any failure rolls back the batch.
-
-Reviewed delta only; full shared flow and important branches: [ITINERARY-PROGRAM-FLOWS.md](../ITINERARY-PROGRAM-FLOWS.md). Permission evidence: `hasRole('CRUISE_MANAGER') and hasAuthority('CRUISE_UPDATE_DRAFT')` (also see class annotations and central review).
-
 ```mermaid
 sequenceDiagram
+    title POST /itineraries/{itineraryId}/programs/assignments — ItineraryProgramController.assign
     actor Client
-    participant Security as Spring Security
+    participant Security as Spring Security / JWT filters
     participant Controller as ItineraryProgramController
-    participant Service as Application service / policy
-    participant Repository as JDBC / JPA repository
-    participant DB as PostgreSQL
-    Client->>Security: POST /itineraries/{itineraryId}/programs/assignments
-    Security->>Controller: Existing authentication and effective authorization
-    Controller->>Service: assign request
-    Service->>Service: Validate staged mutation; lock Cruise and Itinerary; validate revision/scope
-    Service->>Repository: SELECT FOR UPDATE / FOR SHARE; bound INSERT or UPDATE; revision increment
-    Repository->>DB: Read or mutate in declared transaction
-    alt Validation, authorization, revision or integrity failure
-        Service-->>Client: Existing 400 / 401 / 403 / 404 / 409 / 422; mutation rolls back
-    else Valid operation
-        DB-->>Service: Current result / committed mutation
-        Service-->>Controller: Existing DTO or documented new program response
-        Controller-->>Client: HTTP success
+    participant Service as Resolved application service
+    participant Repository as Repository collaborators
+    participant DB as Database
+
+    Client->>Security: POST /itineraries/{itineraryId}/programs/assignments + request
+    alt Authentication or authorization rejected
+        Security-->>Client: 401 / 403
+    else Request reaches handler
+        Security->>Controller: invoke assign(...)
+        opt Bean validation when handler parameter has @Valid
+            Controller->>Controller: Validate request constraints
+        end
+        Controller->>Service: service.assign()
+
+    Note over Controller,Service: Source branch: for ShoreSelection selection : shores
+    Note over Controller,Service: Source branch: for UUID sourceId : onboard
+    Note over Controller,Service: Source branch: if !"DRAFT".equals(Objects.toString(i.get("status")))
+    Note over Controller,Service: Source branch: if !selection.destinationId().equals(source.getDestination().getDestinationId())
+    Note over Controller,Service: Source branch: if estimate != null && arrival != null && stop.get("planned_departure") != null
+    Note over Controller,Service: Source branch: if revision == null || !revision.equals(current)
+    Note over Controller,Service: Source branch: if sources.isEmpty()) throw new BusinessException("ACTIVITY_SOURCE_REQUIRED", "Select an active activity definition"
+    Note over Controller,Service: Source branch: if stop.get("tender_transfer_minutes") instanceof Number transfer
+    Note over Controller,Service: Source branch: if stops.isEmpty()) throw new BusinessException("PORT_CALL_SCOPE_MISMATCH", "Port call must belong to this itinerary"
+        Note over Service,Repository: No @Transactional found on traced service method; repository calls may still join an outer transaction. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
+        opt Repository interactions found in traced handler/service code
+            Service->>Repository: ShoreExcursionRepository.lockSelectableDefinition()
+            Repository->>DB: Database operation via repository
+            DB-->>Repository: Result / persistence outcome
+            Repository-->>Service: Result (caller may be Controller for inline repository use)
+        end
+        Service-->>Controller: Domain result
+        Controller-->>Client: HTTP response (verify DTO and status)
+    Note over Service,Client: Source throws BusinessException; HTTP mapping requires exception-handler review
     end
 ```
-
-## Shore excursion catalog and scheduling
-
-Within the revision-checked transaction, the service locks eligible source and its joined references. Missing, inactive, attached or otherwise ineligible source IDs fail. It validates the port, destination and estimated duration against the call, then inserts a DRAFT snapshot with null schedule timestamps. Each batch commits with one revision increment or rolls back. [Reviewed flow](../SHORE-EXCURSION-FLOWS.md).

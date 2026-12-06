@@ -2,34 +2,35 @@
 
 ```mermaid
 sequenceDiagram
+    title PATCH /shore-excursions/definitions/{id}/status — ShoreExcursionController.changeDefinitionStatus
     actor Client
-    participant Security as JWT and method security
+    participant Security as Spring Security / JWT filters
     participant Controller as ShoreExcursionController
-    participant Service as ShoreExcursionService (@Transactional)
-    participant Repository as ShoreExcursionRepository
-    participant DB as PostgreSQL
+    participant Service as Resolved application service
+    participant Repository as Repository collaborators
+    participant DB as Database
 
-    Client->>Security: PATCH definition status
-    alt Manager role or EXCURSION_UPDATE missing
-        Security-->>Client: 403
-    else Authorized
-        Security->>Controller: validate non-null status enum
-        Controller->>Service: changeDefinitionStatus(id, status)
-        Service->>Repository: lockById(id)
-        Repository->>DB: SELECT row FOR UPDATE
-        DB-->>Repository: definition row
-        Repository-->>Service: definition
-        alt Missing or scheduled occurrence ID
-            Service-->>Controller: 404 / wrong-kind business error
-        else Catalog definition
-            Service->>Repository: save definition lifecycle status
-            Repository->>DB: UPDATE definition_status
-            DB-->>Repository: updated row
-            Repository-->>Service: updated definition
-            Service-->>Controller: definition DTO
-            Controller-->>Client: 200 ApiResponse
+    Client->>Security: PATCH /shore-excursions/definitions/{id}/status + request
+    alt Authentication or authorization rejected
+        Security-->>Client: 401 / 403
+    else Request reaches handler
+        Security->>Controller: invoke changeDefinitionStatus(...)
+        opt Bean validation when handler parameter has @Valid
+            Controller->>Controller: Validate request constraints
         end
+        Controller->>Service: shoreExcursionService.changeDefinitionStatus()
+
+
+        Note over Service,Repository: No @Transactional found on traced service method; repository calls may still join an outer transaction. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
+        opt Repository interactions found in traced handler/service code
+            Service->>Repository: ShoreExcursionRepository.lockById()
+            Service->>Repository: ShoreExcursionRepository.save()
+            Repository->>DB: Database operation via repository
+            DB-->>Repository: Result / persistence outcome
+            Repository-->>Service: Result (caller may be Controller for inline repository use)
+        end
+        Service-->>Controller: Domain result
+        Controller-->>Client: HTTP response (verify DTO and status)
+
     end
 ```
-
-The transition does not verify a supplier or alter prior scheduled occurrences. Only `ACTIVE` definitions pass the later schedule-from-definition check.

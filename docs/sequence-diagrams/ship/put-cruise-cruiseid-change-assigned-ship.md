@@ -1,7 +1,30 @@
 # PUT /cruise/{cruiseId}/change-assigned-ship
 
-Đổi tàu kiểm tra hạn đăng kiểm của tàu mới đã khóa theo ngày về của chuyến tại Việt Nam. Thiếu hạn hoặc hạn trước ngày về trả 422.
+```mermaid
+sequenceDiagram
+    title PUT /cruise/{cruiseId}/change-assigned-ship — CruiseController.changeAssignedShip
+    actor Client
+    participant Security as Spring Security / JWT filters
+    participant Controller as CruiseController
+    participant Service as Resolved application service
+    participant Repository as Repository collaborators
+    participant DB as Database
 
-## Ship schedule and fleet
+    Client->>Security: PUT /cruise/{cruiseId}/change-assigned-ship + request
+    alt Authentication or authorization rejected
+        Security-->>Client: 401 / 403
+    else Request reaches handler
+        Security->>Controller: invoke changeAssignedShip(...)
+        opt Bean validation when handler parameter has @Valid
+            Controller->>Controller: Validate request constraints
+        end
+        Controller->>Service: service.changeAssignedShip()
 
-See the [reviewed flow](../TRIP-DEPARTURE-WINDOW.md) for authorization, validation, transaction boundaries and responses. This note covers the BE-09 to BE-20 change.
+
+        Note over Service,Repository: @Transactional present on traced service method. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
+        Note over Controller,Repository: No direct repository interaction found in traced method body
+        Service-->>Controller: Domain result
+        Controller-->>Client: HTTP response (verify DTO and status)
+
+    end
+```

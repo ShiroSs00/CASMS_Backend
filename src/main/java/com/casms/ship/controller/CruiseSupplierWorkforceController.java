@@ -2,8 +2,10 @@ package com.casms.ship.controller;
 
 import com.casms.common.response.ApiResponse;
 import com.casms.security.principal.CasmsPrincipal;
+import com.casms.ship.dto.response.CruiseStaffResponse;
 import com.casms.ship.service.CruiseSupplierWorkforceService;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
@@ -19,14 +21,59 @@ import java.util.UUID;
 @RestController
 @RequiredArgsConstructor
 @RequestMapping("/cruise-plans/{cruiseId}/supplier-workforce")
-@PreAuthorize("hasRole('CRUISE_MANAGER') and hasAuthority('CRUISE_PREPARATION_SUBMIT')")
 public class CruiseSupplierWorkforceController {
     private final CruiseSupplierWorkforceService service;
+
     public record Selection(@NotNull UUID offeringId, @NotNull CruiseSupplierWorkforceService.Duty duty,
                             @NotEmpty @Size(max=200) Set<@NotNull UUID> memberIds) {}
+    public record ManagersSelection(@NotNull UUID financeOfficerId, @NotNull UUID shipManagerId,
+                                    @NotNull UUID operationsManagerId) {}
+    public record CompanyStaffSelection(@NotNull UUID userId, @NotBlank String roleInCruise) {}
+
+    @GetMapping("/options")
+    @PreAuthorize("hasRole('CRUISE_MANAGER') and hasAuthority('CRUISE_PREPARATION_SUBMIT')")
+    public ApiResponse<CruiseSupplierWorkforceService.Options> options(
+            @PathVariable UUID cruiseId, @AuthenticationPrincipal CasmsPrincipal actor) {
+        return ApiResponse.success(service.options(cruiseId, actor));
+    }
+
+    @GetMapping
+    @PreAuthorize("(hasRole('CRUISE_MANAGER') and hasAuthority('CRUISE_PREPARATION_SUBMIT')) or hasAnyRole('OPERATIONS_MANAGER','SHIP_MANAGER','FINANCE_OFFICER')")
+    public ApiResponse<CruiseSupplierWorkforceService.WorkforceSummary> summary(
+            @PathVariable UUID cruiseId, @AuthenticationPrincipal CasmsPrincipal actor) {
+        return ApiResponse.success(service.summary(cruiseId, actor));
+    }
+
+    @PutMapping("/managers")
+    @PreAuthorize("hasRole('CRUISE_MANAGER') and hasAuthority('CRUISE_PREPARATION_SUBMIT')")
+    public ApiResponse<CruiseSupplierWorkforceService.WorkforceSummary> updateManagers(
+            @PathVariable UUID cruiseId, @Valid @RequestBody ManagersSelection input,
+            @AuthenticationPrincipal CasmsPrincipal actor) {
+        return ApiResponse.success(service.updateManagers(
+                cruiseId, input.financeOfficerId(), input.shipManagerId(), input.operationsManagerId(), actor));
+    }
+
+    @PostMapping("/company-staff")
+    @ResponseStatus(HttpStatus.CREATED)
+    @PreAuthorize("hasRole('CRUISE_MANAGER') and hasAuthority('CRUISE_PREPARATION_SUBMIT')")
+    public ApiResponse<CruiseStaffResponse> selectCompanyStaff(
+            @PathVariable UUID cruiseId, @Valid @RequestBody CompanyStaffSelection input,
+            @AuthenticationPrincipal CasmsPrincipal actor) {
+        return ApiResponse.success(service.selectCompanyStaff(cruiseId, input.userId(), input.roleInCruise(), actor));
+    }
+
+    @DeleteMapping("/company-staff/{userId}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    @PreAuthorize("hasRole('CRUISE_MANAGER') and hasAuthority('CRUISE_PREPARATION_SUBMIT')")
+    public void removeCompanyStaff(
+            @PathVariable UUID cruiseId, @PathVariable UUID userId,
+            @AuthenticationPrincipal CasmsPrincipal actor) {
+        service.removeCompanyStaff(cruiseId, userId, actor);
+    }
 
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
+    @PreAuthorize("hasRole('CRUISE_MANAGER') and hasAuthority('CRUISE_PREPARATION_SUBMIT')")
     public ApiResponse<CruiseSupplierWorkforceService.Assignment> select(@PathVariable UUID cruiseId,
             @Valid @RequestBody Selection input,@AuthenticationPrincipal CasmsPrincipal actor) {
         return ApiResponse.success(service.select(cruiseId,input.offeringId(),input.duty(),input.memberIds(),actor));
@@ -34,6 +81,7 @@ public class CruiseSupplierWorkforceController {
 
     @DeleteMapping("/{assignmentId}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
+    @PreAuthorize("hasRole('CRUISE_MANAGER') and hasAuthority('CRUISE_PREPARATION_SUBMIT')")
     public void cancel(@PathVariable UUID cruiseId,@PathVariable UUID assignmentId,
             @AuthenticationPrincipal CasmsPrincipal actor) {
         service.cancel(cruiseId,assignmentId,actor);

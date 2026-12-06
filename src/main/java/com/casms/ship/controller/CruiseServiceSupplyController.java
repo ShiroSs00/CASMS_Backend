@@ -82,4 +82,15 @@ public class CruiseServiceSupplyController {
             @PathVariable UUID programId, @AuthenticationPrincipal CasmsPrincipal actor) {
         service.cancelProgram(cruiseId, kind, programId, actor);
     }
+
+    public record InternalGuidanceRequest(@NotNull UUID responsibleUserId) {}
+
+    @PutMapping("/programs/ACTIVITY/{activityId}/internal-guidance")
+    @PreAuthorize("hasRole('ACTIVITY_SERVICE_MANAGER')")
+    public ApiResponse<CruiseServiceSupply.InternalGuidanceResult> configureInternalGuidance(
+            @PathVariable UUID cruiseId, @PathVariable UUID activityId,
+            @Valid @RequestBody InternalGuidanceRequest request, @AuthenticationPrincipal CasmsPrincipal actor) {
+        return ApiResponse.success(service.configureInternalGuidance(
+                cruiseId, activityId, request.responsibleUserId(), actor));
+    }
 }

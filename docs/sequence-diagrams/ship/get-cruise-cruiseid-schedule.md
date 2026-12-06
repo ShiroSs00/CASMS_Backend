@@ -19,6 +19,7 @@ sequenceDiagram
             Controller->>Controller: Validate request constraints
         end
         Controller->>Service: scheduleMaterializationService.getCruiseSchedule()
+        Controller->>Service: service.requireBookingAgentAssignment()
 
     Note over Controller,Service: Source branch: for CruiseStop stop : stops
     Note over Controller,Service: Source branch: for ItineraryDay d : days
@@ -46,14 +47,3 @@ sequenceDiagram
 
     end
 ```
-
-
-Changed branches for adjacent port identity, terminal role and time checks are reviewed in [Port call sequence](../PORT-CALL-SEQUENCE.md). This addendum does not certify the static trace for unrelated behavior.
-
-Reads reflect the committed operational times after a delay. The delay history route retains before and after snapshots. See [departure and delay flows](../CRUISE-DEPARTURE-DELAY.md).
-
-## Ship schedule and fleet
-
-See the [reviewed flow](../TRIP-DEPARTURE-WINDOW.md) for authorization, validation, transaction boundaries and responses. This note covers the BE-09 to BE-20 change.
-
-For newly materialized cruises, endpoint ports follow the [source port inheritance flow](post-cruise.md#source-port-inheritance). If the template has no departure port, the saved itinerary departure facts come from the selected cruise port.

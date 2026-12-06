@@ -1,34 +1,51 @@
-# PUT `/servicepackage/requests/{id}`
-
-Updates quantity/note on a passenger request that remains REQUESTED. The service and request rows are locked before validating capacity and quota.
+# PUT /servicepackage/requests/{id}
 
 ```mermaid
 sequenceDiagram
-    actor Passenger
-    participant Security as JWT and method security
+    title PUT /servicepackage/requests/{id} — ServicepackageController.updateRequest
+    actor Client
+    participant Security as Spring Security / JWT filters
     participant Controller as ServicepackageController
-    participant RequestService as ServiceRequestService
-    participant Availability as ShipServiceAvailability
-    participant DB as PostgreSQL
-    Passenger->>Security: PUT request quantity/note
-    alt Missing permission or invalid account
-        Security-->>Passenger: 401 / 403
-    else Authorized
-        Security->>Controller: Validate DTO and ownership scope
-        Controller->>RequestService: updatePending in transaction
-        RequestService->>DB: Lock request and service
-        RequestService->>Availability: require service registered for booking cruise
-        Availability->>DB: Check active attached package ancestry or open future cruise schedule
-        alt Service no longer registered, wrong owner/status, capacity or quota failure
-            RequestService-->>Passenger: Business error; rollback
-        else Valid
-            RequestService->>DB: Update quantity and note
-            RequestService-->>Passenger: 200 updated request
+    participant Service as Resolved application service
+    participant Repository as Repository collaborators
+    participant DB as Database
+
+    Client->>Security: PUT /servicepackage/requests/{id} + request
+    alt Authentication or authorization rejected
+        Security-->>Client: 401 / 403
+    else Request reaches handler
+        Security->>Controller: invoke updateRequest(...)
+        opt Bean validation when handler parameter has @Valid
+            Controller->>Controller: Validate request constraints
         end
+        Controller->>Service: serviceRequests.updatePending()
+
+    Note over Controller,Service: Source branch: if !ServiceOperatingHours.isRestricted(service.getOperatingWindows(), service.getOperatingPeriods())
+    Note over Controller,Service: Source branch: if !lockedSchedule.getService().getServiceId().equals(service.getServiceId()
+    Note over Controller,Service: Source branch: if !schedule.getStartsAt().isAfter(now.plus(notice, ChronoUnit.MINUTES))
+    Note over Controller,Service: Source branch: if "PRE_CRUISE".equals(request.getUsageMode()) && request.getFareBenefitSnapshotId(
+    Note over Controller,Service: Source branch: if (cruise.getStatus() != CruiseStatus.PUBLISHED && cruise.getStatus() != CruiseStatus.IN_PROGRESS
+    Note over Controller,Service: Source branch: if cruise.getStatus() != CruiseStatus.IN_PROGRESS && !service.isCanBuyPreCruise()
+    Note over Controller,Service: Source branch: if lockedSchedule != null) fareEntitlements.validateServiceWindow(r.getFareBenefitSnapshotId(), lockedSchedule
+    Note over Controller,Service: Source branch: if other + quantity > lockedSchedule.getCapacity()
+    Note over Controller,Service: Source branch: if p.hasRole(Role.ONBOARD_STAFF)
+    Note over Controller,Service: Source branch: if posLedger.isPosRequest(id)
+    Note over Controller,Service: Source branch: if quantity == null || quantity < 1
+    Note over Controller,Service: Source branch: if r.getBooking() == null || r.getBooking().getCruise() == null
+        Note over Service,Repository: No @Transactional found on traced service method; repository calls may still join an outer transaction. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
+        opt Repository interactions found in traced handler/service code
+            Service->>Repository: ServiceRepository.findByIdForUpdate()
+            Service->>Repository: ServiceRequestRepository.lockById()
+            Service->>Repository: ServiceRequestRepository.sumActiveQuantityForSchedule()
+            Repository->>DB: Database operation via repository
+            DB-->>Repository: Result / persistence outcome
+            Repository-->>Service: Result (caller may be Controller for inline repository use)
+        end
+        Service-->>Controller: Domain result
+        Controller-->>Client: HTTP response (verify DTO and status)
+    Note over Service,Client: Source throws AccessDeniedException; HTTP mapping requires exception-handler review
+    Note over Service,Client: Source throws BusinessException; HTTP mapping requires exception-handler review
+    Note over Service,Client: Source throws IllegalArgumentException; HTTP mapping requires exception-handler review
+    Note over Service,Client: Source throws IllegalStateException; HTTP mapping requires exception-handler review
     end
 ```
-
-See the [service/activity flow](../SERVICE-ACTIVITY-FLOWS.md#passenger-service-catalogue-eligibility). POS charged requests remain immutable and are rejected before this update path.
-
-
-Cập nhật số lượng trên lượt sinh kiểm thêm phase và thời hạn báo trước. Để đổi lịch hoặc retry theo key, dùng [luồng đổi lượt](post-servicepackage-requests-id-reschedule.md).

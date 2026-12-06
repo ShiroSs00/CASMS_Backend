@@ -2,19 +2,29 @@
 
 ```mermaid
 sequenceDiagram
+    title POST /cruise/{cruiseId}/cruise-package-offers/{offerId}/prices/{priceId}/submit — DepartureCruisePackageController.submit
     actor Client
-    participant Auth as Spring Security
-    participant API as DepartureCruisePackageController
-    participant S as CruisePackageService
-    Client->>Auth: Gọi endpoint duyệt giá cũ
-    alt Thiếu quyền
-        Auth-->>Client: 401 hoặc 403
-    else Đủ quyền và request hợp lệ
-        Auth->>API: Chuyển request
-        API->>S: reviewPrice
-        S-->>API: FARE_PRICE_REVIEW_REMOVED
-        API-->>Client: HTTP 410
+    participant Security as Spring Security / JWT filters
+    participant Controller as DepartureCruisePackageController
+    participant Service as Resolved application service
+    participant Repository as Repository collaborators
+    participant DB as Database
+
+    Client->>Security: POST /cruise/{cruiseId}/cruise-package-offers/{offerId}/prices/{priceId}/submit + request
+    alt Authentication or authorization rejected
+        Security-->>Client: 401 / 403
+    else Request reaches handler
+        Security->>Controller: invoke submit(...)
+        opt Bean validation when handler parameter has @Valid
+            Controller->>Controller: Validate request constraints
+        end
+        Controller->>Service: service.reviewPrice()
+
+
+        Note over Service,Repository: No @Transactional found on traced service method; repository calls may still join an outer transaction. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
+        Note over Controller,Repository: No direct repository interaction found in traced method body
+        Service-->>Controller: Domain result
+        Controller-->>Client: HTTP response (verify DTO and status)
+    Note over Service,Client: Source throws BusinessException; HTTP mapping requires exception-handler review
     end
 ```
-
-Gọi endpoint này không thay đổi dữ liệu giá. Chuyển giá READY sang APPROVED khi OPS phê duyệt toàn bộ hồ sơ.

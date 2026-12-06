@@ -1,7 +1,5 @@
 # GET /cruise/{cruiseId}/staff
 
-`CruiseStaffResponse.fullName` comes from the Employee profile; username remains available for compatibility. See [staffing handoff](../SHIP-STAFFING-HANDOFF.md).
-
 ```mermaid
 sequenceDiagram
     title GET /cruise/{cruiseId}/staff — CruiseController.listStaff
@@ -22,25 +20,15 @@ sequenceDiagram
         end
         Controller->>Service: staffService.listStaff()
 
-    Note over Controller,Service: Source branch: if !cruiseRepository.existsById(cruiseId)
+    Note over Controller,Service: Source branch: if !AssignedCruiseManagers.mayReadReceivedDossier(jdbc, cruiseId, actor.getUserId())
+    Note over Controller,Service: Source branch: if !actor.hasRole(Role.ADMIN) && !actor.hasRole(Role.HR_MANAGER)
+    Note over Controller,Service: Source branch: if actor == null || !actor.isEnabled() || !actor.hasAuthority(permission)
+    Note over Controller,Service: Source branch: if actor.hasRole(Role.CRUISE_MANAGER)
+    Note over Controller,Service: Source branch: if actor.hasRole(Role.OPERATIONS_MANAGER)
         Note over Service,Repository: @Transactional present on traced service method. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
-        opt Repository interactions found in traced handler/service code
-            Service->>Repository: CruiseRepository.existsById()
-            Service->>Repository: CruiseStaffRepository.findByCruise_CruiseId()
-            Repository->>DB: Database operation via repository
-            DB-->>Repository: Result / persistence outcome
-            Repository-->>Service: Result (caller may be Controller for inline repository use)
-        end
+        Note over Controller,Repository: No direct repository interaction found in traced method body
         Service-->>Controller: Domain result
         Controller-->>Client: HTTP response (verify DTO and status)
-    Note over Service,Client: Source throws ResourceNotFoundException; HTTP mapping requires exception-handler review
+    Note over Service,Client: Source throws AccessDeniedException; HTTP mapping requires exception-handler review
     end
 ```
-
-## HR assignment lifecycle
-
-Returns assignment history with assigned and ended actor, time and removal reason. HR-only callers cannot see assignments of Admin accounts. See [assignment lifecycle](../ITINERARY-PROGRAM-FLOWS.md#một-chuyến-đang-hiệu-lực-cho-mỗi-nhân-viên).
-
-## Phạm vi đọc hồ sơ
-
-CRM nhận 403 khi đọc roster. OPS bị giới hạn theo phân công và giai đoạn xét duyệt ở workflow mới.

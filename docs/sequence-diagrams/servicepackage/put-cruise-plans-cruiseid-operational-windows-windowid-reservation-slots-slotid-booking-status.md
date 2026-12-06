@@ -1,9 +1,30 @@
 # PUT /cruise-plans/{cruiseId}/operational-windows/{windowId}/reservation-slots/{slotId}/booking-status
 
-Validate open, khóa nguồn và lượt, kiểm phase và cấu hình trước khi mở. Đóng lượt giữ các yêu cầu hiện có.
+```mermaid
+sequenceDiagram
+    title PUT /cruise-plans/{cruiseId}/operational-windows/{windowId}/reservation-slots/{slotId}/booking-status — FixedServiceSlotController.setBookingStatus
+    actor Client
+    participant Security as Spring Security / JWT filters
+    participant Controller as FixedServiceSlotController
+    participant Service as Resolved application service
+    participant Repository as Repository collaborators
+    participant DB as Database
 
-Yêu cầu OPERATIONS_MANAGER và CRUISE_VALIDATE, cùng phạm vi hồ sơ chuyến đã nhận. Đường không đúng scope hoặc không có quyền trả lỗi theo lớp bảo mật và service.
+    Client->>Security: PUT /cruise-plans/{cruiseId}/operational-windows/{windowId}/reservation-slots/{slotId}/booking-status + request
+    alt Authentication or authorization rejected
+        Security-->>Client: 401 / 403
+    else Request reaches handler
+        Security->>Controller: invoke setBookingStatus(...)
+        opt Bean validation when handler parameter has @Valid
+            Controller->>Controller: Validate request constraints
+        end
+        Controller->>Service: slots.setOpen()
 
-[Mermaid và nhánh nghiệp vụ của lượt đặt cố định](../FIXED-SERVICE-RESERVATION-SLOTS.md)
 
-Đối chiếu [scope OPS, revision và công suất dùng chung](../FIXED-SERVICE-RESERVATION-SLOTS.md#ops-cấu-hình-khung-và-kiểm-nguồn-lực).
+        Note over Service,Repository: @Transactional present on traced service method. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
+        Note over Controller,Repository: No direct repository interaction found in traced method body
+        Service-->>Controller: Domain result
+        Controller-->>Client: HTTP response (verify DTO and status)
+
+    end
+```

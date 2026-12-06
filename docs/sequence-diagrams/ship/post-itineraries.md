@@ -39,32 +39,3 @@ sequenceDiagram
     Note over Service,Client: Source throws BusinessException; HTTP mapping requires exception-handler review
     end
 ```
-
-## CASMS-75 behavior change
-
-Draft create/update and feasibility checks retain calendar/day validation in ship timezone without full activity coverage. Submit/approve/publish call shared program completeness; mainflow plan/ready blockers and transition responses reflect current issues. Direct itinerary transitions serialize via Cruise then Itinerary locks. Departmental submissions remain independent. Existing maker-checker, pricing, readiness, state/revision checks and response shape remain; incomplete operations submission is 422 and no state is advanced.
-
-Reviewed delta only; full shared flow and important branches: [ITINERARY-PROGRAM-FLOWS.md](../ITINERARY-PROGRAM-FLOWS.md). Permission evidence: `hasAuthority('ITINERARY_CREATE')` (also see class annotations and central review).
-
-```mermaid
-sequenceDiagram
-    actor Client
-    participant Security as Spring Security
-    participant Controller as ItineraryController
-    participant Service as Application service / policy
-    participant Repository as JDBC / JPA repository
-    participant DB as PostgreSQL
-    Client->>Security: POST /itineraries
-    Security->>Controller: Existing authentication and effective authorization
-    Controller->>Service: create request
-    Service->>Service: Retain existing rules; collect current completeness issues at operations boundary
-    Service->>Repository: Bound reads of programs/stops/areas/destinations/supplier; transition writes only if all gates pass
-    Repository->>DB: Read or mutate in declared transaction
-    alt Validation, authorization, revision or integrity failure
-        Service-->>Client: Existing 400 / 401 / 403 / 404 / 409 / 422; mutation rolls back
-    else Valid operation
-        DB-->>Service: Current result / committed mutation
-        Service-->>Controller: Existing DTO or documented new program response
-        Controller-->>Client: HTTP success
-    end
-```

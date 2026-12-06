@@ -2,13 +2,29 @@
 
 ```mermaid
 sequenceDiagram
-    actor User
-    participant API as CruiseRegulationDocumentController
-    participant Service as RegulationDocumentService
-    participant DB as PostgreSQL
-    User->>API: GET với JWT
-    API->>Service: documents
-    Service->>DB: Kiểm phạm vi chương trình và đọc phiên bản đã gắn
-    Service-->>API: Văn bản đã gắn hoặc lỗi nghiệp vụ
-    API-->>User: HTTP response
+    title GET /cruise-plans/{cruiseId}/regulation-documents — CruiseRegulationDocumentController.documents
+    actor Client
+    participant Security as Spring Security / JWT filters
+    participant Controller as CruiseRegulationDocumentController
+    participant Service as Resolved application service
+    participant Repository as Repository collaborators
+    participant DB as Database
+
+    Client->>Security: GET /cruise-plans/{cruiseId}/regulation-documents + request
+    alt Authentication or authorization rejected
+        Security-->>Client: 401 / 403
+    else Request reaches handler
+        Security->>Controller: invoke documents(...)
+        opt Bean validation when handler parameter has @Valid
+            Controller->>Controller: Validate request constraints
+        end
+        Controller->>Service: service.cruiseDocuments()
+
+
+        Note over Service,Repository: @Transactional present on traced service method. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
+        Note over Controller,Repository: No direct repository interaction found in traced method body
+        Service-->>Controller: Domain result
+        Controller-->>Client: HTTP response (verify DTO and status)
+
+    end
 ```

@@ -24,14 +24,14 @@ sequenceDiagram
     Note over Controller,Service: Source branch: for Map.Entry<UUID, List<PassengerQuoteItem>> entry : cabinPassengersMap.entrySet()
     Note over Controller,Service: Source branch: for PassengerQuoteItem pReq : request.getPassengers()
     Note over Controller,Service: Source branch: for byte b : hash
+    Note over Controller,Service: Source branch: for int i = 0; i < requested.size(); i++
     Note over Controller,Service: Source branch: for var choice : requested
+    Note over Controller,Service: Source branch: for var entry : requestedBundleCounts.entrySet()
     Note over Controller,Service: Source branch: if !assigned
     Note over Controller,Service: Source branch: if !cabin.getShip().getShipId().equals(cruise.getShip().getShipId())
     Note over Controller,Service: Source branch: if !request.getCurrency().trim().equalsIgnoreCase(currency)
     Note over Controller,Service: Source branch: if !unified
     Note over Controller,Service: Source branch: if "CABIN_ONLY".equals(saleScope)
-    Note over Controller,Service: Source branch: if actual == null || !expected.equalsIgnoreCase(actual.strip())
-    Note over Controller,Service: Source branch: if baseFare == null
         Note over Service,Repository: @Transactional present on traced service method. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
         opt Repository interactions found in traced handler/service code
             Service->>Repository: BookingPassengerRepository.countActivePassengersByCruiseId()
@@ -52,12 +52,3 @@ sequenceDiagram
     Note over Service,Client: Source throws IllegalStateException; HTTP mapping requires exception-handler review
     end
 ```
-
-
-Giới hạn bán tách số khách và số cabin; tồn cabin vẫn dùng chung. [Luồng giới hạn](../cruisepackage/put-cruise-cruiseid-cruise-package-offers-offerid-sale-caps.md).
-
-### Booking chỉ cabin V3
-
-Gửi `cabinOnly: true` cùng cabinId vật lý của từng khách để lấy báo giá V3 chính thức. Tối đa 2 người/phòng, không nhận gói. Giá phòng VND từ hồ sơ OPS duyệt tính một lần theo cabin, thuế áp trên tổng tiền phòng và phí cảng tính theo hành khách. Backend lưu `roomRateApprovalRevision` và phân bổ giá phòng vào line đầu của mỗi cabin. Báo giá có thời hạn và chưa giữ chỗ.
-
-Chuyến mở CABIN_ONLY yêu cầu `cabinOnly: true`. Với chuyến WHOLE_CRUISE, điều kiện gói fare đang mở vẫn áp dụng dù khách chỉ chọn cabin.

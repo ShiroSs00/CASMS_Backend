@@ -1,7 +1,32 @@
 # GET /cruise/{cruiseId}/service-locations/options
 
-Chỉ ASM còn quyền chuẩn bị được đọc danh mục dịch vụ đang hoạt động với tham số page, size và keyword.
+```mermaid
+sequenceDiagram
+    title GET /cruise/{cruiseId}/service-locations/options — CruiseServiceLocationController.options
+    actor Client
+    participant Security as Spring Security / JWT filters
+    participant Controller as CruiseServiceLocationController
+    participant Service as Resolved application service
+    participant Repository as Repository collaborators
+    participant DB as Database
 
-[Sơ đồ giao dịch](../ASM-PREPARATION-EDITS.md).
+    Client->>Security: GET /cruise/{cruiseId}/service-locations/options + request
+    alt Authentication or authorization rejected
+        Security-->>Client: 401 / 403
+    else Request reaches handler
+        Security->>Controller: invoke options(...)
+        opt Bean validation when handler parameter has @Valid
+            Controller->>Controller: Validate request constraints
+        end
+        Controller->>Service: service.serviceOptions()
 
-Scope Quản lý tàu của phần thay đổi này lấy từ quan hệ tàu và tài khoản còn hoạt động. Xem [luồng staffing](../SHIP-STAFFING-HANDOFF.md#phạm-vi-quản-lý-tàu-và-chuyển-giao-v2).
+    Note over Controller,Service: Source branch: if !asm(actor) || !handoffs.mayConfigurePrograms(cruiseId, actor)) throw forbidden(
+    Note over Controller,Service: Source branch: if page < 0 || size < 1 || size > 50 || page > Integer.MAX_VALUE / size
+    Note over Controller,Service: Source branch: if search.length() > 200) throw conflict("INVALID_SEARCH", "Từ khóa tối đa 200 ký tự."
+        Note over Service,Repository: @Transactional present on traced service method. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
+        Note over Controller,Repository: No direct repository interaction found in traced method body
+        Service-->>Controller: Domain result
+        Controller-->>Client: HTTP response (verify DTO and status)
+
+    end
+```

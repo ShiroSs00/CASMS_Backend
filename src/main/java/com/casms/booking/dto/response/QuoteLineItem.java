@@ -39,4 +39,18 @@ public class QuoteLineItem {
     private CruisePackagePurchaseSelection fareSelection;
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private Long roomRateApprovalRevision;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private UUID servicePackageId;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Long servicePackageRevision;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private BigDecimal servicePackageGrossPrice;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private BigDecimal servicePackageDiscountAmount;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String servicePackageVoucherCode;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private UUID optionalInsuranceSelectionId;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private BigDecimal optionalInsuranceAmount;
 }

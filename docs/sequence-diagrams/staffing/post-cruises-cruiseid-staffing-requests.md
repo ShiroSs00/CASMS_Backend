@@ -28,5 +28,3 @@ sequenceDiagram
 
     end
 ```
-
-V3 đi qua Finance thay HR. CRM có thể gửi managers khi tạo. Ship được giao có thể trả Finance với revision và lý do.

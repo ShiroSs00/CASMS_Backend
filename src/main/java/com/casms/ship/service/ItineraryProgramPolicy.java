@@ -22,19 +22,22 @@ public class ItineraryProgramPolicy {
 
     public List<java.util.Map<String, Object>> v3ProgramSalePrices(UUID cruiseId) {
         return jdbc.queryForList("""
-                SELECT 'SERVICE' AS kind, w.service_schedule_id AS occurrence_id,
+                SELECT 'SERVICE' AS kind, w.service_id AS service_id, w.service_schedule_id AS occurrence_id,
                        COALESCE(w.proposed_sale_amount, s.price) AS amount,
                        COALESCE(w.proposed_sale_currency, s.currency_code) AS currency,
-                       s.unit_code AS unit_code, w.proposed_sale_reason AS adjustment_reason
+                       s.unit_code AS unit_code, w.proposed_sale_reason AS adjustment_reason,
+                       false AS internal_guidance
                 FROM "ServiceSchedule" w JOIN "Service" s USING (service_id)
                 WHERE w.cruise_id = ? AND w.status <> 'CANCELLED'
                   AND w.cruise_stop_id IS NULL AND w.operational_window_id IS NULL
                 UNION ALL
-                SELECT 'ACTIVITY', a.onboard_activity_id, a.price, a.currency_code, 'PERSON', NULL
+                SELECT 'ACTIVITY', NULL::uuid, a.onboard_activity_id, a.price, a.currency_code, 'PERSON', NULL,
+                       COALESCE(a.internal_guidance_source, false)
                 FROM "OnboardActivity" a
                 WHERE a.cruise_id = ? AND NOT a.catalog_entry AND a.status <> 'CANCELLED'
                 UNION ALL
-                SELECT 'SHORE', e.shore_excursion_id, e.price, e.currency_code, 'PERSON', NULL
+                SELECT 'SHORE', NULL::uuid, e.shore_excursion_id, e.price, e.currency_code, 'PERSON', NULL,
+                       false
                 FROM "Itinerary" i JOIN "CruiseStop" st USING (itinerary_id)
                 JOIN "ShoreExcursion" e USING (cruise_stop_id)
                 WHERE i.cruise_id = ? AND e.status <> 'CANCELLED'
@@ -48,24 +51,47 @@ public class ItineraryProgramPolicy {
                     SELECT ?::uuid AS id WHERE EXISTS (SELECT FROM "StaffingRequest"
                         WHERE cruise_id=? AND workflow_version='V3' AND status NOT IN ('CANCELLED','RETURNED'))
                 ), program AS (
-                    SELECT 'SERVICE' AS kind,w.service_schedule_id AS id,w.starts_at,w.ends_at,COALESCE(w.proposed_sale_amount,s.price) AS price,
-                        COALESCE(w.proposed_sale_currency,s.currency_code) AS currency_code
+                    SELECT 'SERVICE' AS kind,w.service_schedule_id AS id,w.starts_at,w.ends_at,
+                        COALESCE(w.proposed_sale_amount,s.price) AS price,
+                        COALESCE(w.proposed_sale_currency,s.currency_code) AS currency_code,
+                        false AS internal_guidance_source, NULL::uuid AS source_activity_id, NULL::uuid AS responsible_user_id
                     FROM voyage v JOIN "ServiceSchedule" w ON w.cruise_id=v.id JOIN "Service" s USING(service_id)
                     WHERE w.status<>'CANCELLED' AND w.cruise_stop_id IS NULL AND w.operational_window_id IS NULL
                     UNION ALL
-                    SELECT 'ACTIVITY',a.onboard_activity_id,a.start_time,a.end_time,a.price,a.currency_code
+                    SELECT 'ACTIVITY',a.onboard_activity_id,a.start_time,a.end_time,a.price,a.currency_code,
+                        COALESCE(a.internal_guidance_source,false), a.source_activity_id, a.responsible_user_id
                     FROM voyage v JOIN "OnboardActivity" a ON a.cruise_id=v.id
                     WHERE NOT a.catalog_entry AND a.status<>'CANCELLED'
                     UNION ALL
-                    SELECT 'SHORE',e.shore_excursion_id,e.start_time,e.planned_return_time,e.price,e.currency_code
+                    SELECT 'SHORE',e.shore_excursion_id,e.start_time,e.planned_return_time,e.price,e.currency_code,
+                        false, NULL::uuid, NULL::uuid
                     FROM voyage v JOIN "Itinerary" i ON i.cruise_id=v.id JOIN "CruiseStop" st USING(itinerary_id)
                     JOIN "ShoreExcursion" e USING(cruise_stop_id) WHERE e.status<>'CANCELLED'
                 )
                 SELECT p.kind,p.id,'V3_PROGRAM_PRICE_REQUIRED' AS code FROM program p
                 WHERE p.price IS NULL OR p.price<0 OR nullif(btrim(p.currency_code),'') IS NULL
                 UNION ALL
+                SELECT p.kind,p.id,'V3_INTERNAL_GUIDANCE_INVALID' AS code FROM program p
+                WHERE p.kind='ACTIVITY' AND p.internal_guidance_source
+                  AND (
+                    p.price IS NULL OR p.price <> 0
+                    OR NOT EXISTS (
+                        SELECT 1 FROM "OnboardActivity" cat
+                        WHERE cat.onboard_activity_id=p.source_activity_id
+                          AND cat.catalog_entry AND COALESCE(cat.internal_guidance_allowed, false)
+                    )
+                    OR p.responsible_user_id IS NULL
+                    OR NOT EXISTS (
+                        SELECT 1 FROM "CruiseStaff" cs
+                        JOIN "User" u ON u.user_id=cs.user_id AND u.status='ACTIVE'
+                        WHERE cs.cruise_id=? AND cs.user_id=p.responsible_user_id AND cs.status='ACTIVE'
+                          AND NOT EXISTS (SELECT 1 FROM "UserRole" ur WHERE ur.user_id=u.user_id AND ur.role='ADMIN')
+                    )
+                  )
+                UNION ALL
                 SELECT p.kind,p.id,'V3_PROGRAM_SUPPLY_REQUIRED' FROM program p
-                WHERE NOT EXISTS (
+                WHERE NOT (p.kind='ACTIVITY' AND p.internal_guidance_source)
+                  AND NOT EXISTS (
                     SELECT FROM "CruiseSupplyAssignment" x JOIN "SupplierContractOffering" o USING(offering_id)
                     JOIN "SupplierContract" k USING(contract_id) JOIN "Supplier" s ON s.supplier_id=k.supplier_id
                     WHERE x.cruise_id=? AND x.status<>'CANCELLED' AND x.supplier_id=s.supplier_id
@@ -80,10 +106,13 @@ public class ItineraryProgramPolicy {
                 ORDER BY 1,2,3
                 """, (rs,row) -> {
                     String code = rs.getString(3);
-                    return new Issue(code,rs.getString(1),rs.getObject(2,UUID.class),
-                            "V3_PROGRAM_PRICE_REQUIRED".equals(code) ? "Chương trình chưa có giá bán hợp lệ."
-                                    : "Chương trình chưa có nguồn cung và giá vốn còn hiệu lực.");
-                }, cruiseId,cruiseId,cruiseId);
+                    String msg = switch (code) {
+                        case "V3_PROGRAM_PRICE_REQUIRED" -> "Chương trình chưa có giá bán hợp lệ.";
+                        case "V3_INTERNAL_GUIDANCE_INVALID" -> "Hoạt động hướng dẫn nội bộ phải miễn phí (0), thuộc danh mục được phép và có nhân viên công ty được phân công vào chuyến.";
+                        default -> "Chương trình chưa có nguồn cung và giá vốn còn hiệu lực.";
+                    };
+                    return new Issue(code,rs.getString(1),rs.getObject(2,UUID.class),msg);
+                }, cruiseId,cruiseId,cruiseId,cruiseId);
     }
 
     /** Same lock order as staged edits: cruise, then itinerary, before reading transition state. */

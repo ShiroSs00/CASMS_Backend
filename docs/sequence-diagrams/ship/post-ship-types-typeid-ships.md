@@ -1,15 +1,44 @@
 # POST /ship-types/{typeId}/ships
 
-Ship Manager enters a vessel name and a complete profile. The service checks certification, warranty, maintenance and expiry before allocating a ship code. An incomplete or expired profile returns 422. One transaction provisions the ship, activates its model and returns 201 with the ship READY. Rejected structure or duplicate identities roll back creation.
+```mermaid
+sequenceDiagram
+    title POST /ship-types/{typeId}/ships — ShipTypeController.createShip
+    actor Client
+    participant Security as Spring Security / JWT filters
+    participant Controller as ShipTypeController
+    participant Service as Resolved application service
+    participant Repository as Repository collaborators
+    participant DB as Database
 
-The JSON decoder reads the survey date from `profile.classificationDate` before validation. Future dates or an expiry before the survey date return 400. The creation transaction writes the date to the ship's existing profile JSONB when present. Read `classificationDate` via GET operational profile.
+    Client->>Security: POST /ship-types/{typeId}/ships + request
+    alt Authentication or authorization rejected
+        Security-->>Client: 401 / 403
+    else Request reaches handler
+        Security->>Controller: invoke createShip(...)
+        opt Bean validation when handler parameter has @Valid
+            Controller->>Controller: Validate request constraints
+        end
+        Controller->>Service: service.createShip()
 
-See the [reviewed ship-type sequence](../SHIP-TYPE-FLOWS.md) for security, the transaction and related operations.
-
-## Ship-type change
-
-The model and physical ship become READY after structural import and mapping validation. Replay of a previously committed request returns its existing ship, including an older DRAFT ship.
-
-See [ship type flow](../SHIP-TYPE-FLOWS.md).
-
-On first insert, JPA derives commissionDate from createdAt in Asia/Ho_Chi_Minh and saves both in the provisioning transaction. The 201 response includes commissionDate, and a replay returns the saved date.
+    Note over Controller,Service: Source branch: for JsonNode deck : manifest.path("decks")
+    Note over Controller,Service: Source branch: if !hash.equals(record.getRequestHash())
+    Note over Controller,Service: Source branch: if !type.isActive()
+    Note over Controller,Service: Source branch: if authentication != null && authentication.getPrincipal(
+    Note over Controller,Service: Source branch: if inserted == 0
+    Note over Controller,Service: Source branch: if request.profile() != null && request.profile().classificationDate() != null
+    Note over Controller,Service: Source branch: if shipId == null
+        Note over Service,Repository: @Transactional present on traced service method. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
+        opt Repository interactions found in traced handler/service code
+            Service->>Repository: IdempotencyRecordRepository.findByActorIdAndOperationAndIdempotencyKey()
+            Service->>Repository: IdempotencyRecordRepository.reserveShipProvisioning()
+            Repository->>DB: Database operation via repository
+            DB-->>Repository: Result / persistence outcome
+            Repository-->>Service: Result (caller may be Controller for inline repository use)
+        end
+        Service-->>Controller: Domain result
+        Controller-->>Client: HTTP response (verify DTO and status)
+    Note over Service,Client: Source throws AccessDeniedException; HTTP mapping requires exception-handler review
+    Note over Service,Client: Source throws BusinessException; HTTP mapping requires exception-handler review
+    Note over Service,Client: Source throws IllegalStateException; HTTP mapping requires exception-handler review
+    end
+```

@@ -1,5 +1,30 @@
 # GET /ship-types/{typeId}
 
-Read-only type lookup. Admin sees any type. Ship Manager receives 404 for an inactive or missing type.
+```mermaid
+sequenceDiagram
+    title GET /ship-types/{typeId} — ShipTypeController.detail
+    actor Client
+    participant Security as Spring Security / JWT filters
+    participant Controller as ShipTypeController
+    participant Service as Resolved application service
+    participant Repository as Repository collaborators
+    participant DB as Database
 
-See the [reviewed ship-type sequence](../SHIP-TYPE-FLOWS.md) for security, the transaction and related operations.
+    Client->>Security: GET /ship-types/{typeId} + request
+    alt Authentication or authorization rejected
+        Security-->>Client: 401 / 403
+    else Request reaches handler
+        Security->>Controller: invoke detail(...)
+        opt Bean validation when handler parameter has @Valid
+            Controller->>Controller: Validate request constraints
+        end
+        Controller->>Service: service.detail()
+
+
+        Note over Service,Repository: @Transactional present on traced service method. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
+        Note over Controller,Repository: No direct repository interaction found in traced method body
+        Service-->>Controller: Domain result
+        Controller-->>Client: HTTP response (verify DTO and status)
+
+    end
+```

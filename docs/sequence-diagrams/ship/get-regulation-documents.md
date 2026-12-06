@@ -2,27 +2,29 @@
 
 ```mermaid
 sequenceDiagram
-    actor OPS
-    participant Security as Spring Security
-    participant API as RegulationDocumentController
-    participant Service as RegulationDocumentService
-    participant DB as PostgreSQL
-    OPS->>Security: GET /api/regulation-documents
-    alt JWT hoặc quyền không hợp lệ
-        Security-->>OPS: 401 hoặc 403
-    else OPERATIONS_MANAGER và REGULATION_READ
-        Security->>API: Bind đầu vào
-        API->>Service: list, transaction read-only
-        Service->>DB: Đọc danh mục phân trang theo code và trạng thái
-        alt Đầu vào, revision, trạng thái hoặc hiệu lực không hợp lệ
-            Service-->>API: Lỗi nghiệp vụ, rollback nếu ghi
-            API-->>OPS: 400, 404, 409 hoặc 422 theo nhánh
-        else Thành công
-            DB-->>Service: Kết quả truy vấn hoặc ghi
-            Service-->>API: Kết quả
-            API-->>OPS: HTTP 200
+    title GET /regulation-documents — RegulationDocumentController.documents
+    actor Client
+    participant Security as Spring Security / JWT filters
+    participant Controller as RegulationDocumentController
+    participant Service as Resolved application service
+    participant Repository as Repository collaborators
+    participant DB as Database
+
+    Client->>Security: GET /regulation-documents + request
+    alt Authentication or authorization rejected
+        Security-->>Client: 401 / 403
+    else Request reaches handler
+        Security->>Controller: invoke documents(...)
+        opt Bean validation when handler parameter has @Valid
+            Controller->>Controller: Validate request constraints
         end
+        Controller->>Service: service.list()
+
+
+        Note over Service,Repository: @Transactional present on traced service method. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
+        Note over Controller,Repository: No direct repository interaction found in traced method body
+        Service-->>Controller: Domain result
+        Controller-->>Client: HTTP response (verify DTO and status)
+
     end
 ```
-
-[Xem phạm vi, hợp đồng và cách hiển thị](REGULATION-DOCUMENT-FLOWS.md).

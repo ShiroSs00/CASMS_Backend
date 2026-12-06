@@ -1,9 +1,30 @@
 # PATCH /trip-planning/catalogs/geography/{kind}/{code}/status
 
-Yêu cầu quyền `ROLE_ADMIN`.
+```mermaid
+sequenceDiagram
+    title PATCH /trip-planning/catalogs/geography/{kind}/{code}/status — TripCatalogController.changeGeographyStatus
+    actor Client
+    participant Security as Spring Security / JWT filters
+    participant Controller as TripCatalogController
+    participant Service as Resolved application service
+    participant Repository as Repository collaborators
+    participant DB as Database
 
-Controller kiểm tra kind COUNTRY hoặc REGION và body status ACTIVE hoặc INACTIVE. TripGeographyCatalog cập nhật PostgreSQL trong transaction. Đổi trạng thái Việt Nam hoặc miền lấy khóa mục Việt Nam trước. Tắt Việt Nam tắt cả ba miền trong cùng transaction. Bật miền khi Việt Nam đang tắt trả 409, mã không tồn tại trả 404. Thành công trả 200 và mục vừa sửa.
+    Client->>Security: PATCH /trip-planning/catalogs/geography/{kind}/{code}/status + request
+    alt Authentication or authorization rejected
+        Security-->>Client: 401 / 403
+    else Request reaches handler
+        Security->>Controller: invoke changeGeographyStatus(...)
+        opt Bean validation when handler parameter has @Valid
+            Controller->>Controller: Validate request constraints
+        end
+        Note over Controller: Handler contains inline logic; no application service invocation detected
 
-Trình tự xác thực, service, PostgreSQL và phản hồi nằm trong [luồng danh mục địa lý](../TRIP-GEOGRAPHY-FLOWS.md).
 
-Quốc gia được thêm qua API tạo có thể đổi trạng thái theo cùng quy tắc. Khi chuyển sang INACTIVE, quốc gia vẫn nằm trong danh mục cấu hình và được loại khỏi danh mục chọn.
+        Note over Service,Repository: No @Transactional found on traced service method; repository calls may still join an outer transaction. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
+        Note over Controller,Repository: No direct repository interaction found in traced method body
+
+        Controller-->>Client: HTTP response (verify DTO and status)
+
+    end
+```

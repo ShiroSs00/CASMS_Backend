@@ -384,3 +384,59 @@ Phạm vi hiện tại áp dụng với chuyến V3 mở bán có snapshot giá 
 Trong chi tiết hồ sơ, OPS đọc `submittedSnapshot.programSalePricesV3`. Dùng `kind` và `occurrence_id` để xác định lịch. `amount`, `currency` và `unit_code` là căn cứ giá bán đã trình, tách khỏi giá vốn nhà cung ứng. Hồ sơ cũ có thể thiếu mảng này. API đặt dịch vụ và POS hiện chưa tính tiền theo mảng này.
 
 ASM cập nhật giá qua PUT /api/cruise-plans/{cruiseId}/service-schedules/{id}/sale-price với If-Match là revision chuyến và body gồm `amount` (số nguyên VND, có thể bằng 0) và `reason`. Khi lưu thành công, dùng `cruiseRevision` mới. Hồ sơ có thêm `adjustment_reason` cho dòng đã chỉnh.
+
+
+---
+
+## Hoàn thiện V3 · CRM, Nguồn cung, Giá chính thức, Service Bundle & Tài chính (V52–V54 / V202–V204)
+
+### 1. Workflow V3 mặc định và gỡ blocker CRM (Group A)
+
+- `POST /api/cruises/{cruiseId}/staffing-requests`: mặc định `workflowVersion="V3"` khi không truyền. Gửi `workflowVersion="V2"` hoặc `"LEGACY"` cho yêu cầu mới trả **HTTP 410 `STAFFING_V2_CREATION_RETIRED`**. Hồ sơ V2/LEGACY đã tồn tại vẫn đọc và hoàn tất theo trạng thái lịch sử.
+- Gate trước khi dispatch V3: bắt buộc đủ 3 người phụ trách (`FINANCE_OFFICER`, `SHIP_MANAGER`, `OPERATIONS_MANAGER`) và đủ đội nhân lực thuê ngoài (`CAPTAIN` đúng 1 người, `SHIP_CREW >= 1`, `HOUSEKEEPING >= 1`). Thiếu đội trả **HTTP 422 `CRUISE_WORKFORCE_INCOMPLETE`**.
+- `departmentProgress` của hồ sơ V3 trả đúng 5 bước `ASM -> FINANCE_OFFICER -> SHIP_MANAGER -> CRUISE_MANAGER -> OPERATIONS_MANAGER` (không có bước `HR`).
+- V3 transitions hợp lệ qua `POST /api/cruises/staffing-requests/{requestId}/{action}`: `SHIP_CHECKED`, `SHIP_RETURN_FINANCE`, `SHIP_RETURN_ASM`, `CRM_RETURN_SHIP` (không có đường chuyển về HR).
+- Các API CRM V3 mới (đều dưới `/api/cruise-plans/{cruiseId}/supplier-workforce`):
+  - `GET /options` (`CRUISE_MANAGER` + `CRUISE_PREPARATION_SUBMIT`): trả `managers{finance,ship,operations}`, `companyStaff[{userId,fullName,allowedRoles}]`, `offerings[{offeringId,supplierId,supplierName,duty,unitCost,currency,unit,maxQuantity,members[{memberId,memberCode,fullName,positionCode,credentialValidUntil,selectable,blockers}]}]` (không lộ `credentialReference`).
+  - `GET` (CRM coordinator hoặc OPS/Ship/Finance được phân công): trả `assignments`, `managers`, `companyStaff`, `blockers`.
+  - `PUT /managers` (`CRUISE_MANAGER` + `CRUISE_PREPARATION_SUBMIT`): cập nhật/thay thế 3 người phụ trách trong giai đoạn DRAFT trước dispatch (giữ lịch sử `CruiseStaff`).
+  - `POST /company-staff` (`{userId, roleInCruise}`) và `DELETE /company-staff/{userId}`: chọn/hủy nhân viên công ty trên tàu khi hồ sơ còn chỉnh sửa.
+
+### 2. Nguồn cung, Hoạt động hướng dẫn nội bộ, Station & Giá bán chính thức (Group B)
+
+- `ServicepackageService.saveService`: bỏ mặc định `null -> 0`. Dịch vụ `ACTIVE` thiếu giá trả **HTTP 422 `SERVICE_PRICE_REQUIRED`**; giá `0` tường minh hợp lệ cho miễn phí.
+- Hoạt động hướng dẫn nội bộ miễn phí (`V52/V202`):
+  - Danh mục `OnboardActivity` có `internal_guidance_allowed`; occurrence có `internal_guidance_source` và `pos_terminal_id`.
+  - `PUT /api/cruise-plans/{cruiseId}/service-supply/programs/ACTIVITY/{activityId}/internal-guidance` (`ACTIVITY_SERVICE_MANAGER`, body `{"responsibleUserId": "UUID"}`): chọn nhân viên công ty đã được CRM phân công vào chuyến, đặt `price=0`, `currency_code='VND'`, không yêu cầu hợp đồng/offering bên ngoài.
+  - `ItineraryProgramPolicy.v3CommercialSupplyIssues` kiểm riêng dịch vụ/hoạt động/tour thuê ngoài vs hoạt động hướng dẫn nội bộ hợp lệ (`V3_INTERNAL_GUIDANCE_INVALID`).
+- Kế thừa station dài hạn: khi `CruiseServiceSupply.select` chọn offering `LONG_TERM`, đồng bộ `ServiceSchedule.supplier_id`; khi Finance xác nhận bảo hiểm thúc đẩy V3 sang `PENDING_SHIP_REVIEW`, tự động kế thừa `(area_id, terminal_id)` từ `SupplierOfferingStation` vào `StaffingActiveArea` + `StaffingServicePlacement` mà không ghi đè placement Ship Manager đã xác nhận.
+- `ApprovedProgramPriceService`: một nguồn đọc giá bán chính thức duy nhất từ `CruisePlanReview.snapshot->'programSalePricesV3'` (`status='APPROVED'`), dùng chung cho Package, ServiceRequest, POS và Invoice. Slot tự sinh resolve về lịch nguồn; nhiều nguồn khác giá trả **HTTP 409 `PROGRAM_PRICE_AMBIGUOUS`**.
+- `POST /api/cruise-plans/{cruiseId}/submit`: mặc định `saleScope="CABIN_ONLY"` cho hồ sơ V3 khi FE không truyền `saleScope`.
+
+### 3. Gói dịch vụ độc lập (Service Bundle), Voucher & Booking Cabin+Package (Group C)
+
+- Tái sử dụng `TourPackage` (`commercial_model='SERVICE_BUNDLE'`), `TourPackageService`, `TourPackageActivity`, `BookingPassengerPackage`, bổ sung `BookingServicePackageSnapshot` và mở rộng `BookingFareBenefitSnapshot` thành bảng grant dùng chung cho cả legacy fare và V3 service bundle (`V53/V203`).
+- API cấu hình & khám phá gói dịch vụ (không chứa cabin, không chứa shore excursion):
+  - `GET / POST /api/cruise-plans/{cruiseId}/service-packages` (`POST`: `ACTIVITY_SERVICE_MANAGER`)
+  - `GET / PUT /api/cruise-plans/{cruiseId}/service-packages/{packageId}` (`PUT` yêu cầu `expectedRevision`)
+  - `GET /api/cruise/{cruiseId}/service-packages/available` (public `permitAll`, trả `components`, `grossPrice`, `discountAmount`, `netPrice`, `currency`, `quotaRemaining`, `commercialRevision`).
+  - Giá gốc tự tính từ tổng `(giá bán chính thức × quantityLimit)`; không cho nhập giá tùy ý. Voucher hỗ trợ `NONE`/`PERCENT`/`FIXED` có hiệu lực và `voucherMaxDiscount`, chỉ giảm phần package.
+- Tích hợp Booking Cabin-first (`cabinOnly: true`):
+  - `PassengerQuoteItem` và `PassengerBookingItemRequest` bổ sung additive: `servicePackageId`, `servicePackageRevision`, `packageVoucherCode`, `optionalInsuranceSelectionId`.
+  - `BookingQuoteResponse` bổ sung additive: `subtotalCabinAmount`, `subtotalPackageGrossAmount`, `packageDiscountAmount`, `subtotalPackageAmount`, `subtotalInsuranceAmount`.
+  - `verifyCabinOnlyRates` kiểm tổng `cabinPrice` theo phòng (tối đa 2 khách/phòng, giá 1 khách = 2 khách), không trộn `packagePrice`.
+  - Khi `Draft` khóa đồng thời cabin và quota gói; khi `Confirmed` ghi `BookingServicePackageSnapshot` và cấp grant trên `BookingFareBenefitSnapshot`; `CruisePackageEntitlementService` và `ServiceRequestService` hỗ trợ grant V3.
+- Hardcoded promo codes (`SUMMER2026`, `VIPCRUISE`, `CASMSWELCOME`, `FAMILYFUN`) trong `GuestPaymentExperienceService.validateAndApplyPromoCode` đã bị xóa và trả **HTTP 410 `PROMO_CODE_RETIRED`**.
+
+### 4. Thuế, POS, Hóa đơn, Bảo hiểm bổ sung, Quy định & Kinh tế chuyến (Groups D & E)
+
+- `PosService.recordServiceSale`: kiểm `schedule.serviceId == input.serviceId` (`POS_SCHEDULE_SERVICE_MISMATCH`), lấy giá từ `ApprovedProgramPriceService` trên chuyến V3 (không fallback giá catalog), tính thuế từ `TaxRate` (`TAX_CATALOG_POLICY_MISSING` nếu thiếu cấu hình, không mặc định 0), lưu snapshot thuế trên `Charge` (`V54/V204`), và trừ `payableTotal` trên ledger.
+- `InvoiceService`:
+  - `generateBookingInvoice` tách dòng cabin, service package, optional insurance, và thuế/phí cảng cho booking V3 từ quote snapshot; giữ nguyên 1 dòng fare cho booking lịch sử.
+  - `generateOnboardInvoice` đọc đúng `Charge.taxAmount` và `grossAmount`, không đặt `tax=0`.
+- Bảo hiểm bổ sung tùy chọn:
+  - `POST /api/cruise-plans/{cruiseId}/insurance/optional-addons` (`FINANCE_OFFICER`) tạo phương án `OPTIONAL_ADDON` (không thay thế baseline).
+  - `GET /api/cruise/{cruiseId}/insurance/optional-addons` (public `permitAll`) cho Booking đọc danh sách gói bảo hiểm bổ sung.
+  - Lưu `CruisePassengerCoverage` (`RESERVED` khi Draft -> `ACTIVE` khi Confirmed) kèm `premium_snapshot_vnd`.
+- Quy định: `BookingService.acceptContract` lưu `BookingContract.regulation_snapshot` (JSONB các phiên bản `RegulationDocument` đã công bố + `private_regulation_revision` tại thời điểm chấp nhận) để bản OPS công bố sau không ảnh hưởng booking đã chốt.
+- Kinh tế chuyến (`CruisePreparationService.economicsForecast`): tích hợp chi phí `CruiseSupplyAssignment` (`DRAFT`/`CONFIRMED`, chỉ VND; thiếu giá hoặc khác tiền tệ trả `INCOMPLETE`).

@@ -2,28 +2,35 @@
 
 ```mermaid
 sequenceDiagram
+    title GET /shore-excursions/definitions — ShoreExcursionController.listDefinitions
     actor Client
-    participant Security as JWT and method security
+    participant Security as Spring Security / JWT filters
     participant Controller as ShoreExcursionController
-    participant Service as ShoreExcursionService (read-only transaction)
-    participant Repository as ShoreExcursionRepository
-    participant DB as PostgreSQL
+    participant Service as Resolved application service
+    participant Repository as Repository collaborators
+    participant DB as Database
 
-    Client->>Security: GET definitions with filters and page/size
-    alt EXCURSION_READ denied
-        Security-->>Client: 403
-    else Authorized
-        Security->>Controller: validate keyword, page and size
-        Controller->>Service: listDefinitions(filters, pageable)
-        Service->>Repository: findDefinitions(filters, pageable)
-        Repository->>DB: Bound paged query over rows with cruise_stop_id IS NULL
-        Note over Repository,DB: Optional port filter resolves destination through PortDestinationAccess; count query mirrors filters.
-        DB-->>Repository: Catalog page and total count
-        Repository-->>Service: Page<ShoreExcursion>
-        Service->>Service: map definitions to catalog DTOs
-        Service-->>Controller: Page<ShoreExcursionDefinitionResponse>
-        Controller-->>Client: 200 ApiResponse with Page data
+    Client->>Security: GET /shore-excursions/definitions + request
+    alt Authentication or authorization rejected
+        Security-->>Client: 401 / 403
+    else Request reaches handler
+        Security->>Controller: invoke listDefinitions(...)
+        opt Bean validation when handler parameter has @Valid
+            Controller->>Controller: Validate request constraints
+        end
+        Controller->>Service: shoreExcursionService.listDefinitions()
+
+    Note over Controller,Service: Source branch: if matches.isEmpty()
+        Note over Service,Repository: @Transactional present on traced service method. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
+        opt Repository interactions found in traced handler/service code
+            Service->>Repository: ShoreExcursionRepository.findDefinitions()
+            Service->>Repository: ShoreExcursionRepository.findDefinitionsWithReferences()
+            Repository->>DB: Database operation via repository
+            DB-->>Repository: Result / persistence outcome
+            Repository-->>Service: Result (caller may be Controller for inline repository use)
+        end
+        Service-->>Controller: Domain result
+        Controller-->>Client: HTTP response (verify DTO and status)
+
     end
 ```
-
-This endpoint lists reusable definitions only; scheduled occurrences are excluded.

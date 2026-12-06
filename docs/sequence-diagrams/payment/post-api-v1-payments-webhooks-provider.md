@@ -20,23 +20,19 @@ sequenceDiagram
         end
         Controller->>Service: paymentService.processGatewayWebhook()
 
-    Note over Controller,Service: Source branch: if !paymentGateway.verifyWebhookSignature(rawPayloadJson, signatureHeader)
+    Note over Controller,Service: Source branch: if (payment.getProcessorReference() == null || payment.getProcessorReference().isBlank()
+    Note over Controller,Service: Source branch: if alreadySettled
+    Note over Controller,Service: Source branch: if eligibleAmt.signum() > 0 && newTotal.compareTo(eligibleAmt) > 0
+    Note over Controller,Service: Source branch: if eligibleAmt.signum() > 0 && newTotal.compareTo(eligibleAmt) >= 0
     Note over Controller,Service: Source branch: if existingEvent.isPresent()
-    Note over Controller,Service: Source branch: if payload.paymentId() != null
     Note over Controller,Service: Source branch: if payment != null
-    Note over Controller,Service: Source branch: if payment == null && payload.processorReference() != null
-    Note over Controller,Service: Source branch: switch payload.eventType().trim().toUpperCase(Locale.ROOT)
+    Note over Controller,Service: Source branch: if payment.getBooking(
+    Note over Controller,Service: Source branch: if payment.getBooking() != null
+    Note over Controller,Service: Source branch: if paymentGateway == null || !paymentGateway.isAvailable()
+    Note over Controller,Service: Source branch: if terminalState
+    Note over Controller,Service: Source branch: switch eventType
         Note over Service,Repository: @Transactional present on traced service method. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
-        opt Repository interactions found in traced handler/service code
-            Service->>Repository: PaymentRepository.findByIdForUpdate()
-            Service->>Repository: PaymentRepository.findByProcessorReference()
-            Service->>Repository: PaymentRepository.save()
-            Service->>Repository: PaymentWebhookEventRepository.findByExternalEventId()
-            Service->>Repository: PaymentWebhookEventRepository.save()
-            Repository->>DB: Database operation via repository
-            DB-->>Repository: Result / persistence outcome
-            Repository-->>Service: Result (caller may be Controller for inline repository use)
-        end
+        Note over Controller,Repository: No direct repository interaction found in traced method body
         Service-->>Controller: Domain result
         Controller-->>Client: HTTP response (verify DTO and status)
     Note over Service,Client: Source throws BusinessException; HTTP mapping requires exception-handler review

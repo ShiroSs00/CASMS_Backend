@@ -16,8 +16,7 @@ import java.util.UUID;
 
 @RestController
 @RequiredArgsConstructor
-@RequestMapping("/cruise-plans/{cruiseId}/insurance")
-@PreAuthorize("hasRole('FINANCE_OFFICER')")
+
 public class CruiseInsuranceController {
     private final CruiseInsuranceService service;
 
@@ -30,18 +29,47 @@ public class CruiseInsuranceController {
             @NotBlank @Size(max=2000) String policyReference, @NotBlank @Size(max=20000) String coverageTerms,
             @NotNull @Size(max=20000) String exclusions) {}
 
-    @GetMapping
+    @GetMapping("/cruise-plans/{cruiseId}/insurance")
+    @PreAuthorize("hasRole('FINANCE_OFFICER')")
     public ApiResponse<CruiseInsuranceService.View> current(@PathVariable UUID cruiseId,
             @AuthenticationPrincipal CasmsPrincipal actor) {
         return ApiResponse.success(service.current(cruiseId,actor));
     }
 
-    @PutMapping("/baseline")
+    @PutMapping("/cruise-plans/{cruiseId}/insurance/baseline")
+    @PreAuthorize("hasRole('FINANCE_OFFICER')")
     public ApiResponse<CruiseInsuranceService.View> confirm(@PathVariable UUID cruiseId,
             @Valid @RequestBody ConfirmInput input,@AuthenticationPrincipal CasmsPrincipal actor) {
         return ApiResponse.success(service.confirm(cruiseId,new CruiseInsuranceService.Confirmation(
                 input.expectedFingerprint(),input.expectedRevision(),input.supplierId(),input.riskLevel(),input.assessmentNote(),
                 input.premiumPerPersonDayVnd(),input.sumInsuredVnd(),input.validFrom(),input.validTo(),
                 input.policyReference(),input.coverageTerms(),input.exclusions()),actor));
+    }
+
+    public record OptionalAddonRequest(
+            @NotNull UUID supplierId, @NotBlank @Size(max=100) String planCode,
+            @NotNull @Positive @Digits(integer=15,fraction=4) BigDecimal premiumPerPersonDayVnd,
+            @NotNull @Positive @Digits(integer=15,fraction=4) BigDecimal sumInsuredVnd,
+            @NotNull OffsetDateTime validFrom, @NotNull OffsetDateTime validTo,
+            @NotBlank @Size(max=2000) String policyReference, @NotBlank @Size(max=20000) String coverageTerms,
+            @NotNull @Size(max=20000) String exclusions) {}
+
+    @PostMapping("/cruise-plans/{cruiseId}/insurance/optional-addons")
+    @ResponseStatus(org.springframework.http.HttpStatus.CREATED)
+    @PreAuthorize("hasRole('FINANCE_OFFICER')")
+    public ApiResponse<CruiseInsuranceService.OptionalAddonView> createOptionalAddon(
+            @PathVariable UUID cruiseId, @Valid @RequestBody OptionalAddonRequest input,
+            @AuthenticationPrincipal CasmsPrincipal actor) {
+        return ApiResponse.success(service.createOptionalAddon(cruiseId,
+                new CruiseInsuranceService.OptionalAddonInput(
+                        input.supplierId(), input.planCode(), input.premiumPerPersonDayVnd(), input.sumInsuredVnd(),
+                        input.validFrom(), input.validTo(), input.policyReference(),
+                        input.coverageTerms(), input.exclusions()), actor));
+    }
+
+    @GetMapping("/cruise/{cruiseId}/insurance/optional-addons")
+    public ApiResponse<java.util.List<CruiseInsuranceService.OptionalAddonView>> listOptionalAddons(
+            @PathVariable UUID cruiseId) {
+        return ApiResponse.success(service.listOptionalAddons(cruiseId));
     }
 }

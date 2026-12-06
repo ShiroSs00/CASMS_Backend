@@ -1,11 +1,30 @@
 # POST /cruise-plans/{cruiseId}/operational-windows/{windowId}/reservation-slots
 
-Validate location, khóa chuyến và nguồn, tái sử dụng lượt đã sinh và ghi các lượt DRAFT trong transaction. Trả danh sách readback.
+```mermaid
+sequenceDiagram
+    title POST /cruise-plans/{cruiseId}/operational-windows/{windowId}/reservation-slots — FixedServiceSlotController.generate
+    actor Client
+    participant Security as Spring Security / JWT filters
+    participant Controller as FixedServiceSlotController
+    participant Service as Resolved application service
+    participant Repository as Repository collaborators
+    participant DB as Database
 
-Yêu cầu OPERATIONS_MANAGER và CRUISE_VALIDATE, cùng phạm vi hồ sơ chuyến đã nhận. Đường không đúng scope hoặc không có quyền trả lỗi theo lớp bảo mật và service.
+    Client->>Security: POST /cruise-plans/{cruiseId}/operational-windows/{windowId}/reservation-slots + request
+    alt Authentication or authorization rejected
+        Security-->>Client: 401 / 403
+    else Request reaches handler
+        Security->>Controller: invoke generate(...)
+        opt Bean validation when handler parameter has @Valid
+            Controller->>Controller: Validate request constraints
+        end
+        Controller->>Service: slots.generate()
 
-[Mermaid và nhánh nghiệp vụ của lượt đặt cố định](../FIXED-SERVICE-RESERVATION-SLOTS.md)
 
-Đối chiếu [scope OPS, revision và công suất dùng chung](../FIXED-SERVICE-RESERVATION-SLOTS.md#ops-cấu-hình-khung-và-kiểm-nguồn-lực).
+        Note over Service,Repository: @Transactional present on traced service method. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
+        Note over Controller,Repository: No direct repository interaction found in traced method body
+        Service-->>Controller: Domain result
+        Controller-->>Client: HTTP response (verify DTO and status)
 
-POST accepts regenerate=true to replace obsolete, future request-free slots. Historical rows keep their IDs and capacity. The same cruise, window and affected slot locks cover deletion and replacement in one transaction. See [fixed slot flow](../FIXED-SERVICE-RESERVATION-SLOTS.md).
+    end
+```

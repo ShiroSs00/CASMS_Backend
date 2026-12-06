@@ -21,9 +21,7 @@ sequenceDiagram
         Controller->>Service: plans.recordOperationalEvent()
 
     Note over Controller,Service: Source branch: for String table : List.of("CruisePreparationSection", "CruiseStaff", "GuidanceSession")
-    Note over Controller,Service: Source branch: if !"[]".equals(visits)) out.put("destinationVisits", json(visits)
     Note over Controller,Service: Source branch: if actor == null
-    Note over Controller,Service: Source branch: if usesUnifiedPackages(id)
         Note over Service,Repository: @Transactional present on traced service method. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
         Note over Controller,Repository: No direct repository interaction found in traced method body
         Service-->>Controller: Domain result

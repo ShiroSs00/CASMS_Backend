@@ -22,11 +22,10 @@ sequenceDiagram
 
     Note over Controller,Service: Source branch: for RegisteredPaymentMethod pm : activeMethods
     Note over Controller,Service: Source branch: if Boolean.TRUE.equals(request.setAsDefault())
+    Note over Controller,Service: Source branch: if existingMethod.getPassenger(
     Note over Controller,Service: Source branch: if existingToken.isPresent()
-    Note over Controller,Service: Source branch: if isStaffOrFinance(principal)
-    Note over Controller,Service: Source branch: if passenger.getUser() != null && principal.getUserId().equals(passenger.getUser().getUserId())
+    Note over Controller,Service: Source branch: if isFinanceOrAdminPaymentMethodViewer(principal)
     Note over Controller,Service: Source branch: if pm.isDefault()
-    Note over Controller,Service: Source branch: if principal == null
         Note over Service,Repository: @Transactional present on traced service method. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
         opt Repository interactions found in traced handler/service code
             Service->>Repository: PassengerRepository.findById()

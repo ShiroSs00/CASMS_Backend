@@ -25,14 +25,14 @@ sequenceDiagram
     Note over Controller,Service: Source branch: if gwResult.successful() && saved.getBooking() != null
     Note over Controller,Service: Source branch: if newRefundedTotal.compareTo(captured) >= 0
     Note over Controller,Service: Source branch: if payment.getStatus(
-    Note over Controller,Service: Source branch: if principal == null || !principal.hasRole(Role.FINANCE_OFFICER)
+    Note over Controller,Service: Source branch: if paymentGateway == null || !paymentGateway.isAvailable()
+    Note over Controller,Service: Source branch: if peek.getBooking() != null && peek.getBooking().getBookingId() != null
     Note over Controller,Service: Source branch: if prior.isPresent()
     Note over Controller,Service: Source branch: if refundAmt.compareTo(attempt.getAmount()) != 0
     Note over Controller,Service: Source branch: if refundAmt.compareTo(remaining) > 0
         Note over Service,Repository: @Transactional present on traced service method. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
         opt Repository interactions found in traced handler/service code
             Service->>Repository: PaymentAttemptRepository.findFirstByPayment_PaymentIdAndOperationAndIdempotencyKeyOrderByAttemptNoDesc()
-            Service->>Repository: PaymentRepository.findByIdForUpdate()
             Service->>Repository: PaymentRepository.save()
             Service->>Repository: RefundRepository.findByOriginalPayment_PaymentIdOrderByRequestedAtDesc()
             Repository->>DB: Database operation via repository

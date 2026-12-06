@@ -155,17 +155,88 @@ public class CruiseStaffService {
                 """, Boolean.class,cruiseId))) {
             throw conflict("CRUISE_STAFFING_ALREADY_DISPATCHED","Hồ sơ đã được bàn giao.");
         }
-        var existing = jdbc.queryForList("""
-                SELECT user_id FROM "CruiseStaff" WHERE cruise_id=? AND role_in_cruise=? AND status='ACTIVE'
-                """, UUID.class,cruiseId,role);
-        if (existing.equals(List.of(userId))) return;
-        if (!existing.isEmpty()) {
-            throw conflict("CRUISE_MANAGER_ALREADY_ASSIGNED","Chuyến đã có người khác giữ vai trò này.");
+        var existing = jdbc.query("""
+                SELECT cruise_staff_id, user_id FROM "CruiseStaff"
+                WHERE cruise_id=? AND role_in_cruise=? AND status='ACTIVE'
+                """, (rs, i) -> java.util.Map.entry(rs.getObject(1, UUID.class), rs.getObject(2, UUID.class)), cruiseId, role);
+        if (existing.size() == 1 && userId.equals(existing.getFirst().getValue())) return;
+        for (var prev : existing) {
+            removeStaff(cruiseId, prev.getValue(), prev.getKey(), "CRM cập nhật người phụ trách V3", actor.getUserId());
         }
         var request = new CruiseStaffRequest();
         request.setRoleInCruise(role);
         request.setUserId(userId);
         assignStaff(cruiseId,request,actor.getUserId());
+    }
+
+    @Transactional
+    public CruiseStaffResponse selectV3CompanyStaff(UUID cruiseId, UUID userId, String roleInCruise, CasmsPrincipal actor) {
+        requirePermission(actor, "CRUISE_PREPARATION_SUBMIT");
+        Cruise cruise = lockCruise(cruiseId);
+        String normalizedRole = roleInCruise == null ? "" : roleInCruise.trim().toUpperCase(Locale.ROOT);
+        Set<String> companyRoles = Set.of("ONBOARD_STAFF", "TOUR_GUIDE", "PORT_COORDINATOR",
+                "BOOKING_AGENT", "ACTIVITY_SERVICE_MANAGER", "FINANCE_OFFICER", "SHIP_MANAGER", "OPERATIONS_MANAGER");
+        if (!actor.hasRole(Role.CRUISE_MANAGER) || cruise.getStatus() != CruiseStatus.DRAFT
+                || cruise.getPreparationCoordinator() == null
+                || !actor.getUserId().equals(cruise.getPreparationCoordinator().getUserId())) {
+            throw new AccessDeniedException("Only the cruise coordinator can manage V3 company staff in draft");
+        }
+        if (!companyRoles.contains(normalizedRole)) {
+            throw new BusinessException("INVALID_CRUISE_STAFF_ROLE", "Vai trò nhân viên công ty không hợp lệ.");
+        }
+        if (Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS (SELECT FROM "StaffingRequest" WHERE cruise_id=?
+                    AND status NOT IN ('CANCELLED','RETURNED'))
+                """, Boolean.class, cruiseId))) {
+            throw conflict("CRUISE_STAFFING_ALREADY_DISPATCHED", "Hồ sơ đã được bàn giao.");
+        }
+        if (Set.of("FINANCE_OFFICER", "SHIP_MANAGER", "OPERATIONS_MANAGER").contains(normalizedRole)) {
+            selectV3Manager(cruiseId, normalizedRole, userId, actor);
+            return listStaff(cruiseId, false).stream()
+                    .filter(item -> userId.equals(item.getUserId()) && "ACTIVE".equals(item.getStatus()))
+                    .findFirst().orElseThrow();
+        }
+        var existing = jdbc.query("""
+                SELECT cruise_staff_id, role_in_cruise FROM "CruiseStaff"
+                WHERE cruise_id=? AND user_id=? AND status='ACTIVE'
+                """, (rs, i) -> java.util.Map.entry(rs.getObject(1, UUID.class), rs.getString(2)), cruiseId, userId);
+        if (!existing.isEmpty()) {
+            if (normalizedRole.equals(existing.getFirst().getValue())) {
+                return listStaff(cruiseId, false).stream()
+                        .filter(item -> userId.equals(item.getUserId()) && "ACTIVE".equals(item.getStatus()))
+                        .findFirst().orElseThrow();
+            }
+            for (var prev : existing) {
+                removeStaff(cruiseId, userId, prev.getKey(), "CRM cập nhật vai trò nhân viên công ty V3", actor.getUserId());
+            }
+        }
+        var request = new CruiseStaffRequest();
+        request.setRoleInCruise(normalizedRole);
+        request.setUserId(userId);
+        return assignStaff(cruiseId, request, actor.getUserId());
+    }
+
+    @Transactional
+    public void removeV3CompanyStaff(UUID cruiseId, UUID userId, CasmsPrincipal actor) {
+        requirePermission(actor, "CRUISE_PREPARATION_SUBMIT");
+        Cruise cruise = lockCruise(cruiseId);
+        if (!actor.hasRole(Role.CRUISE_MANAGER) || cruise.getStatus() != CruiseStatus.DRAFT
+                || cruise.getPreparationCoordinator() == null
+                || !actor.getUserId().equals(cruise.getPreparationCoordinator().getUserId())) {
+            throw new AccessDeniedException("Only the cruise coordinator can remove V3 company staff in draft");
+        }
+        if (Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS (SELECT FROM "StaffingRequest" WHERE cruise_id=?
+                    AND status NOT IN ('CANCELLED','RETURNED'))
+                """, Boolean.class, cruiseId))) {
+            throw conflict("CRUISE_STAFFING_ALREADY_DISPATCHED", "Hồ sơ đã được bàn giao.");
+        }
+        var active = cruiseStaffRepository.findFirstByCruise_CruiseIdAndUser_UserIdAndStatusOrderByAssignedAtDesc(
+                cruiseId, userId, "ACTIVE");
+        if (active.isEmpty()) {
+            throw new ResourceNotFoundException("Cruise staff assignment", userId);
+        }
+        removeStaff(cruiseId, userId, active.get().getCruiseStaffId(), "CRM hủy phân công nhân viên công ty V3", actor.getUserId());
     }
 
     @Transactional

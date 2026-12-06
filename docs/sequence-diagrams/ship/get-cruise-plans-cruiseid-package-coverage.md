@@ -1,11 +1,36 @@
 # GET /cruise-plans/{cruiseId}/package-coverage
 
-Đối chiếu dịch vụ của các gói đã gắn và chưa ngừng sử dụng với chương trình của chuyến. Dịch vụ từ API bổ sung chương trình được đăng ký vào cùng danh sách dịch vụ dự kiến. Xem [luồng bổ sung chương trình từ gói](../ASM-PACKAGE-PROGRAM-FLOWS.md).
+```mermaid
+sequenceDiagram
+    title GET /cruise-plans/{cruiseId}/package-coverage — CruiseMainflowController.packageCoverage
+    actor Client
+    participant Security as Spring Security / JWT filters
+    participant Controller as CruiseMainflowController
+    participant Service as Resolved application service
+    participant Repository as Repository collaborators
+    participant DB as Database
 
-Coverage gom theo ID dịch vụ từ gói đã gắn. Một dịch vụ đã bố trí trên tàu, đã lập hoặc có ca phục vụ còn hiệu lực được tính đã lập. Nhánh ghi giữ khóa chuyến, kiểm tra revision và phạm vi từng dịch vụ, bỏ qua dịch vụ đã lập và trả lỗi từng dòng khi dịch vụ nằm ngoài gói.
+    Client->>Security: GET /cruise-plans/{cruiseId}/package-coverage + request
+    alt Authentication or authorization rejected
+        Security-->>Client: 401 / 403
+    else Request reaches handler
+        Security->>Controller: invoke packageCoverage(...)
+        opt Bean validation when handler parameter has @Valid
+            Controller->>Controller: Validate request constraints
+        end
+        Controller->>Service: packageCoverage.coverage()
 
-## Độ phủ trước bàn giao ASM
-
-Độ phủ tính đề nghị boong PENDING của chuyến đang dùng tàu tương ứng cho dịch vụ đang hoạt động và không yêu cầu lịch.
-
-[Sơ đồ và quy tắc chung](../ASM-PREPARATION-EDITS.md).
+    Note over Controller,Service: Source branch: for ServiceAccumulator acc : byService.values()
+    Note over Controller,Service: Source branch: if !"ACTIVE".equals(acc.serviceStatus)
+    Note over Controller,Service: Source branch: if !Boolean.TRUE.equals(exists)
+    Note over Controller,Service: Source branch: if "INCLUDED".equals(inclusion) || "LIMITED_INCLUDED".equals(inclusion)
+    Note over Controller,Service: Source branch: if acc.required
+    Note over Controller,Service: Source branch: if plannedIds.contains(acc.serviceId)
+    Note over Controller,Service: Source branch: if templateName != null && !templateName.isBlank()
+        Note over Service,Repository: No @Transactional found on traced service method; repository calls may still join an outer transaction. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
+        Note over Controller,Repository: No direct repository interaction found in traced method body
+        Service-->>Controller: Domain result
+        Controller-->>Client: HTTP response (verify DTO and status)
+    Note over Service,Client: Source throws BusinessException; HTTP mapping requires exception-handler review
+    end
+```

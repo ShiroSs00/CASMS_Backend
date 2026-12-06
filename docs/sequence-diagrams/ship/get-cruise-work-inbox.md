@@ -1,21 +1,30 @@
-# GET `/cruise-work/inbox`
-
-Hàng chờ ASM nhận các việc do luồng staffing khởi tạo. Công việc SHIP độc lập bị ẩn khi chuyến đang dùng bước kiểm tra tàu trong staffing.
+# GET /cruise-work/inbox
 
 ```mermaid
 sequenceDiagram
-    actor Caller as Người dùng có quyền
-    participant API as CruiseWorkHandoffController
-    participant Service as CruiseWorkHandoffService
-    participant DB as PostgreSQL
-    Caller->>API: GET /cruise-work/inbox
-    API->>Service: inbox
-    Service->>DB: Đọc công việc và kiểm tra phạm vi
-    DB-->>Service: Công việc và trạng thái
-    Service-->>API: Kết quả trong phạm vi người gọi
-    API-->>Caller: ApiResponse
+    title GET /cruise-work/inbox — CruiseWorkHandoffController.inbox
+    actor Client
+    participant Security as Spring Security / JWT filters
+    participant Controller as CruiseWorkHandoffController
+    participant Service as Resolved application service
+    participant Repository as Repository collaborators
+    participant DB as Database
+
+    Client->>Security: GET /cruise-work/inbox + request
+    alt Authentication or authorization rejected
+        Security-->>Client: 401 / 403
+    else Request reaches handler
+        Security->>Controller: invoke inbox(...)
+        opt Bean validation when handler parameter has @Valid
+            Controller->>Controller: Validate request constraints
+        end
+        Controller->>Service: service.inbox()
+
+    Note over Controller,Service: Source branch: if !asm(actor) && !ship(actor)) throw denied(
+        Note over Service,Repository: @Transactional present on traced service method. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
+        Note over Controller,Repository: No direct repository interaction found in traced method body
+        Service-->>Controller: Domain result
+        Controller-->>Client: HTTP response (verify DTO and status)
+
+    end
 ```
-
-[Xem luồng bàn giao đầy đủ](../SHIP-STAFFING-HANDOFF.md).
-
-Scope Quản lý tàu của phần thay đổi này lấy từ quan hệ tàu và tài khoản còn hoạt động. Xem [luồng staffing](../SHIP-STAFFING-HANDOFF.md#phạm-vi-quản-lý-tàu-và-chuyển-giao-v2).

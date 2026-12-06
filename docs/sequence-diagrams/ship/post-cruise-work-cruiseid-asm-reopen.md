@@ -33,7 +33,3 @@ sequenceDiagram
 
     end
 ```
-
-Scope Quản lý tàu của phần thay đổi này lấy từ quan hệ tàu và tài khoản còn hoạt động. Xem [luồng staffing](../SHIP-STAFFING-HANDOFF.md#phạm-vi-quản-lý-tàu-và-chuyển-giao-v2).
-
-CRM nhận trạng thái và revision của việc nhóm Ship. Dữ liệu yêu cầu, phản hồi và người nhận việc Ship được lược bỏ khỏi panel.

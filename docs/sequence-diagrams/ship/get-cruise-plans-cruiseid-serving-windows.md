@@ -1,5 +1,41 @@
-# GET /cruise-plans/{cruiseId}/operational-windows
+# GET /cruise-plans/{cruiseId}/serving-windows
 
-## Đọc yêu cầu nhân sự hiện tại
+```mermaid
+sequenceDiagram
+    title GET /cruise-plans/{cruiseId}/serving-windows — CruiseScopedProgramsController.windows
+    actor Client
+    participant Security as Spring Security / JWT filters
+    participant Controller as CruiseScopedProgramsController
+    participant Service as Resolved application service
+    participant Repository as Repository collaborators
+    participant DB as Database
 
-Đọc kế hoạch chuyến dùng requested_at và request_id để xác định yêu cầu nhân sự mới nhất chưa hủy hoặc trả lại. Bước duyệt kế hoạch dùng cùng thứ tự khi chọn yêu cầu cần phê duyệt trong giao dịch.
+    Client->>Security: GET /cruise-plans/{cruiseId}/serving-windows + request
+    alt Authentication or authorization rejected
+        Security-->>Client: 401 / 403
+    else Request reaches handler
+        Security->>Controller: invoke windows(...)
+        opt Bean validation when handler parameter has @Valid
+            Controller->>Controller: Validate request constraints
+        end
+        Controller->>Service: plans.get()
+
+    Note over Controller,Service: Source branch: for var row : activities) collectProgramIssues(issues, row, "ACTIVITY"
+    Note over Controller,Service: Source branch: for var row : excursions) collectProgramIssues(issues, row, "EXCURSION"
+    Note over Controller,Service: Source branch: if !"APPROVED".equals(terms.status())
+    Note over Controller,Service: Source branch: if !(budget instanceof BigDecimal amount) || amount.signum(
+    Note over Controller,Service: Source branch: if !Set.of("DOMESTIC", "INTERNATIONAL"
+    Note over Controller,Service: Source branch: if !Set.of("SUBMITTED", "APPROVED").contains(status(review))
+    Note over Controller,Service: Source branch: if !approved(id, r)) b.add("PLAN_APPROVAL_REQUIRED"
+    Note over Controller,Service: Source branch: if !operational.isReady()
+    Note over Controller,Service: Source branch: if !packageSelections.getObject().selections(id).isEmpty()
+    Note over Controller,Service: Source branch: if !planIssues.isEmpty()) actions.remove("APPROVE"
+    Note over Controller,Service: Source branch: if !submitted.has("regulations")) object.remove("regulations"
+    Note over Controller,Service: Source branch: if !usesV3Staffing(id) || !"VND".equals(c.get("sale_currency"))
+        Note over Service,Repository: No @Transactional found on traced service method; repository calls may still join an outer transaction. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
+        Note over Controller,Repository: No direct repository interaction found in traced method body
+        Service-->>Controller: Domain result
+        Controller-->>Client: HTTP response (verify DTO and status)
+    Note over Service,Client: Source throws ResourceNotFoundException; HTTP mapping requires exception-handler review
+    end
+```

@@ -1,7 +1,38 @@
 # DELETE /cruise/{cruiseId}/cruise-package-offers/{offerId}
 
-## Chuẩn bị và bàn giao ASM
+```mermaid
+sequenceDiagram
+    title DELETE /cruise/{cruiseId}/cruise-package-offers/{offerId} — DepartureCruisePackageController.remove
+    actor Client
+    participant Security as Spring Security / JWT filters
+    participant Controller as DepartureCruisePackageController
+    participant Service as Resolved application service
+    participant Repository as Repository collaborators
+    participant DB as Database
 
-Controller yêu cầu vai trò ASM và TOUR_PACKAGE_MANAGE. Khóa chuyến rồi khóa gói; kiểm tra expectedRevision, dữ liệu đặt chỗ và lựa chọn trong hồ sơ chuyến. Khi hợp lệ, ghi RETIRED và tắt hai cờ bán. Trả ApiResponse rỗng. Giữ giá và quyền lợi.
+    Client->>Security: DELETE /cruise/{cruiseId}/cruise-package-offers/{offerId} + request
+    alt Authentication or authorization rejected
+        Security-->>Client: 401 / 403
+    else Request reaches handler
+        Security->>Controller: invoke remove(...)
+        opt Bean validation when handler parameter has @Valid
+            Controller->>Controller: Validate request constraints
+        end
+        Controller->>Service: service.removeOffer()
 
-[Sơ đồ luồng và các nhánh giao dịch](../ASM-PREPARATION-EDITS.md).
+    Note over Controller,Service: Source branch: if !handoffs.mayConfigurePrograms(cruiseId, currentPrincipal())
+    Note over Controller,Service: Source branch: if !offer.getCruiseId().equals(cruiseId)) fail("FARE_OFFER_CRUISE_MISMATCH","Gói vé không thuộc chuyến khởi hành."
+    Note over Controller,Service: Source branch: if "RETIRED".equals(offer.getStatus())
+    Note over Controller,Service: Source branch: if expected==null||actual!=expected
+        Note over Service,Repository: @Transactional present on traced service method. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
+        opt Repository interactions found in traced handler/service code
+            Service->>Repository: CruisePackageRepository.flush()
+            Repository->>DB: Database operation via repository
+            DB-->>Repository: Result / persistence outcome
+            Repository-->>Service: Result (caller may be Controller for inline repository use)
+        end
+        Service-->>Controller: Domain result
+        Controller-->>Client: HTTP response (verify DTO and status)
+    Note over Service,Client: Source throws BusinessException; HTTP mapping requires exception-handler review
+    end
+```

@@ -20,10 +20,10 @@ sequenceDiagram
         end
         Controller->>Service: paymentService.getGatewayPayment()
 
+    Note over Controller,Service: Source branch: if hasPermSafe(principal, Permission.PAYMENT_READ
     Note over Controller,Service: Source branch: if payment.getBooking(
     Note over Controller,Service: Source branch: if payment.getOnboardAccount() != null
     Note over Controller,Service: Source branch: if principal == null
-    Note over Controller,Service: Source branch: if principal.hasPermission(Permission.PAYMENT_READ
         Note over Service,Repository: @Transactional present on traced service method. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
         opt Repository interactions found in traced handler/service code
             Service->>Repository: PaymentRepository.findById()

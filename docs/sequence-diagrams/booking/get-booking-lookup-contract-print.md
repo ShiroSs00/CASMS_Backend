@@ -1,21 +1,37 @@
 # GET /booking/lookup/contract/print
 
-Coverage restored for a route inherited from main; **static baseline, semantic review pending**. Booking implementation is not changed by CASMS-75. Permission evidence: `permitAll (SecurityConfig /booking/lookup/**); service lookup verification requires review`.
-
 ```mermaid
 sequenceDiagram
+    title GET /booking/lookup/contract/print — BookingController.printContractByLookup
     actor Client
-    participant Security as Spring Security
+    participant Security as Spring Security / JWT filters
     participant Controller as BookingController
-    participant Service as BookingService
-    participant Repository as Booking repositories
-    participant DB as PostgreSQL
-    Client->>Security: GET /booking/lookup/contract/print
-    Security->>Controller: Apply route security and handler annotation
-    Controller->>Service: generateContractHtmlByLookup(request context)
-    Note over Service,DB: Lookup/ownership, transitive reads and error branches require semantic review
-    Service->>Repository: Resolve booking contract input
-    Repository->>DB: Read booking data
-    Service-->>Controller: Generated HTML
-    Controller-->>Client: 200 text/html;charset=UTF-8 or existing error mapping
+    participant Service as Resolved application service
+    participant Repository as Repository collaborators
+    participant DB as Database
+
+    Client->>Security: GET /booking/lookup/contract/print + request
+    alt Authentication or authorization rejected
+        Security-->>Client: 401 / 403
+    else Request reaches handler
+        Security->>Controller: invoke printContractByLookup(...)
+        opt Bean validation when handler parameter has @Valid
+            Controller->>Controller: Validate request constraints
+        end
+        Controller->>Service: bookingService.generateContractHtmlByLookup()
+
+    Note over Controller,Service: Source branch: for BookingPassenger bp : passengers
+    Note over Controller,Service: Source branch: if !matched
+    Note over Controller,Service: Source branch: if !matched && (email != null || phoneNumber != null)
+    Note over Controller,Service: Source branch: if (email == null || email.isBlank()) && (phoneNumber == null || phoneNumber.isBlank())
+    Note over Controller,Service: Source branch: if booking.getBookedByUser(
+    Note over Controller,Service: Source branch: if bp.getPassenger() != null
+    Note over Controller,Service: Source branch: if email != null && !email.isBlank()
+    Note over Controller,Service: Source branch: if reference == null || reference.isBlank()
+        Note over Service,Repository: @Transactional present on traced service method. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
+        Note over Controller,Repository: No direct repository interaction found in traced method body
+        Service-->>Controller: Domain result
+        Controller-->>Client: HTTP response (verify DTO and status)
+    Note over Service,Client: Source throws BusinessException; HTTP mapping requires exception-handler review
+    end
 ```

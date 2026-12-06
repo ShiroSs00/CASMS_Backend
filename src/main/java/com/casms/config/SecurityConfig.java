@@ -100,7 +100,7 @@ public class SecurityConfig {
                                 }
                                 auth.requestMatchers(
                                                 "/auth/**",
-                                                "/booking/available-cabins",
+                                                "/booking/available-cabins", "/cruise/*/service-packages/available", "/cruise/*/insurance/optional-addons",
                                                 "/booking/3d-available-cabins",
                                                 "/booking/lookup",
                                                 "/booking/lookup/**",

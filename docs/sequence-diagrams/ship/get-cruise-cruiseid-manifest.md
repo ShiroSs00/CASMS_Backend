@@ -21,7 +21,11 @@ sequenceDiagram
         Controller->>Service: service.getManifest()
         Controller->>Service: staffService.listStaff()
 
+    Note over Controller,Service: Source branch: if !AssignedCruiseManagers.mayReadReceivedDossier(jdbc, cruiseId, actor.getUserId())
+    Note over Controller,Service: Source branch: if !actor.hasRole(Role.ADMIN) && !actor.hasRole(Role.HR_MANAGER)
     Note over Controller,Service: Source branch: if actor == null || !actor.isEnabled() || !actor.hasAuthority(permission)
+    Note over Controller,Service: Source branch: if actor.hasRole(Role.CRUISE_MANAGER)
+    Note over Controller,Service: Source branch: if actor.hasRole(Role.OPERATIONS_MANAGER)
         Note over Service,Repository: @Transactional present on traced service method. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
         opt Repository interactions found in traced handler/service code
             Service->>Repository: BookingPassengerRepository.countActivePassengersByCruiseId()

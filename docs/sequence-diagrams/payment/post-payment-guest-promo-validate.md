@@ -20,16 +20,11 @@ sequenceDiagram
         end
         Controller->>Service: guestPaymentExperienceService.validateAndApplyPromoCode()
 
-    Note over Controller,Service: Source branch: if code.isBlank()
-    Note over Controller,Service: Source branch: if discountAmount.compareTo(originalAmount) > 0
-    Note over Controller,Service: Source branch: if discountRate.compareTo(BigDecimal.ZERO) > 0
-    Note over Controller,Service: Source branch: if maxDiscount != null && discountAmount.compareTo(maxDiscount) > 0
-    Note over Controller,Service: Source branch: if originalAmount.compareTo(new BigDecimal("3000000")) < 0
-    Note over Controller,Service: Source branch: switch code
+
         Note over Service,Repository: No @Transactional found on traced service method; repository calls may still join an outer transaction. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
         Note over Controller,Repository: No direct repository interaction found in traced method body
         Service-->>Controller: Domain result
         Controller-->>Client: HTTP response (verify DTO and status)
-
+    Note over Service,Client: Source throws BusinessException; HTTP mapping requires exception-handler review
     end
 ```

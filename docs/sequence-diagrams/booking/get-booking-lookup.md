@@ -28,10 +28,10 @@ sequenceDiagram
     Note over Controller,Service: Source branch: if (email == null || email.isBlank()) && (phoneNumber == null || phoneNumber.isBlank())
     Note over Controller,Service: Source branch: if auth != null && auth.getPrincipal() instanceof CasmsPrincipal principal
     Note over Controller,Service: Source branch: if booking.getBookedByUser(
+    Note over Controller,Service: Source branch: if booking.getBookingStatus() == BookingStatus.Confirmed
+    Note over Controller,Service: Source branch: if bp.getFareOfferId() != null
     Note over Controller,Service: Source branch: if bp.getPassenger() != null
     Note over Controller,Service: Source branch: if bpp != null && bpp.getTourPackage() != null
-    Note over Controller,Service: Source branch: if c.getDeck() != null
-    Note over Controller,Service: Source branch: if email != null && !email.isBlank()
         Note over Service,Repository: @Transactional present on traced service method. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
         opt Repository interactions found in traced handler/service code
             Service->>Repository: BookingPassengerRepository.findByBookingBookingId()
@@ -44,7 +44,3 @@ sequenceDiagram
     Note over Service,Client: Source throws BusinessException; HTTP mapping requires exception-handler review
     end
 ```
-
-## CASMS-92 changed behavior review
-
-See [booking end-to-end flows](../CASMS-92-BOOKING-FLOWS.md) for reviewed ownership, identity mapping, financial projection, physical contract and transaction changes. Unchanged branches retain their earlier review status.

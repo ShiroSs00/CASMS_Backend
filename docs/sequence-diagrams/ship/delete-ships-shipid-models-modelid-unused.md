@@ -1,54 +1,40 @@
 # DELETE /ships/{shipId}/models/{modelId}/unused
 
-The endpoint removes a ship-specific model record. Registered asset bundles are shared and remain available.
-
 ```mermaid
 sequenceDiagram
+    title DELETE /ships/{shipId}/models/{modelId}/unused — ShipModelController.deleteDraft
     actor Client
-    participant Auth as JWT and method security
-    participant Scope as CruisePlanOperationsAccess
+    participant Security as Spring Security / JWT filters
     participant Controller as ShipModelController
-    participant Service as ShipModelService
-    participant Repo as Model, object and import job repositories
-    participant DB as PostgreSQL
-    Client->>Auth: DELETE with bearer token
-    alt JWT invalid or absent
-        Auth-->>Client: 401
-    else Authenticated
-        Auth->>Scope: Check ship record scope for non-admin ship managers
-        Scope->>DB: For scoped manager, check ship creator or active cruise assignment
-        alt Manager outside ship scope
-            Scope-->>Client: 403
-        else Scope permits request
-            Scope->>Auth: Continue to method security
-            alt Missing SHIP_MODEL_DELETE
-                Auth-->>Client: 403
-            else Permission granted
-                Auth->>Controller: Invoke deleteDraft
-                Controller->>Service: deleteDraft(shipId, modelId)
-                Note over Service,DB: Transaction begins
-                Service->>Repo: Lock model by ship ID and model ID
-                Repo->>DB: Select matching model for update
-                alt Model absent or belongs to another ship
-                    Service-->>Client: 404 RESOURCE_NOT_FOUND
-                else Status does not allow deletion
-                    Service-->>Client: 422 SHIP_MODEL_IN_USE
-                else Status allows deletion
-                    Service->>Repo: Check for mapped objects and import jobs
-                    Repo->>DB: Query model references
-                    alt Object mapping or import history exists
-                        Service-->>Client: 422 SHIP_MODEL_HAS_OBJECTS or SHIP_MODEL_IN_USE
-                    else No references
-                        Service->>Repo: Delete model
-                        Repo->>DB: Delete model row at flush
-                        Note over Service,DB: Commit
-                        Service-->>Controller: Deletion completed
-                        Controller-->>Client: 204 No Content
-                    end
-                end
-            end
+    participant Service as Resolved application service
+    participant Repository as Repository collaborators
+    participant DB as Database
+
+    Client->>Security: DELETE /ships/{shipId}/models/{modelId}/unused + request
+    alt Authentication or authorization rejected
+        Security-->>Client: 401 / 403
+    else Request reaches handler
+        Security->>Controller: invoke deleteDraft(...)
+        opt Bean validation when handler parameter has @Valid
+            Controller->>Controller: Validate request constraints
         end
+        Controller->>Service: service.deleteDraft()
+
+    Note over Controller,Service: Source branch: if importJobs.existsByShipModelShipModelId(modelId)
+    Note over Controller,Service: Source branch: if model.getStatus(
+    Note over Controller,Service: Source branch: if objects.existsByShipModelShipModelId(modelId)
+        Note over Service,Repository: @Transactional present on traced service method. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
+        opt Repository interactions found in traced handler/service code
+            Service->>Repository: ModelImportJobRepository.existsByShipModelShipModelId()
+            Service->>Repository: ShipModelObjectRepository.existsByShipModelShipModelId()
+            Service->>Repository: ShipModelRepository.delete()
+            Service->>Repository: ShipModelRepository.lockModelForShip()
+            Repository->>DB: Database operation via repository
+            DB-->>Repository: Result / persistence outcome
+            Repository-->>Service: Result (caller may be Controller for inline repository use)
+        end
+        Service-->>Controller: Domain result
+        Controller-->>Client: HTTP response (verify DTO and status)
+    Note over Service,Client: Source throws BusinessException; HTTP mapping requires exception-handler review
     end
 ```
-
-The role initializer grants `SHIP_MODEL_DELETE` to `SHIP_MANAGER` at startup. A ship manager without the admin role can delete only a `DRAFT`. Other authorized actors may also delete a `FAILED` model. Refusals in the service roll back the transaction and the global exception handler serializes the error.

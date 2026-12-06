@@ -1,7 +1,30 @@
 # GET /trip-planning/catalogs/geography
 
-Yêu cầu quyền `ROLE_ADMIN`.
+```mermaid
+sequenceDiagram
+    title GET /trip-planning/catalogs/geography — TripCatalogController.listGeography
+    actor Client
+    participant Security as Spring Security / JWT filters
+    participant Controller as TripCatalogController
+    participant Service as Resolved application service
+    participant Repository as Repository collaborators
+    participant DB as Database
 
-Controller gọi TripGeographyCatalog để đọc toàn bộ mục theo loại, thứ tự hiển thị rồi mã. Phản hồi 200 gồm kind, code, label, description và status, bao gồm quốc gia mới sau khi tạo thành công.
+    Client->>Security: GET /trip-planning/catalogs/geography + request
+    alt Authentication or authorization rejected
+        Security-->>Client: 401 / 403
+    else Request reaches handler
+        Security->>Controller: invoke listGeography(...)
+        opt Bean validation when handler parameter has @Valid
+            Controller->>Controller: Validate request constraints
+        end
+        Note over Controller: Handler contains inline logic; no application service invocation detected
 
-Trình tự xác thực, service, PostgreSQL và phản hồi nằm trong [luồng danh mục địa lý](../TRIP-GEOGRAPHY-FLOWS.md).
+
+        Note over Service,Repository: No @Transactional found on traced service method; repository calls may still join an outer transaction. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
+        Note over Controller,Repository: No direct repository interaction found in traced method body
+
+        Controller-->>Client: HTTP response (verify DTO and status)
+
+    end
+```

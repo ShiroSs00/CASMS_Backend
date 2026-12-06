@@ -27,6 +27,11 @@ public class BookingQuoteResponse {
 
     private List<QuoteLineItem> lineItems;
 
+    private BigDecimal subtotalCabinAmount;
+    private BigDecimal subtotalPackageGrossAmount;
+    private BigDecimal packageDiscountAmount;
+    private BigDecimal subtotalPackageAmount;
+    private BigDecimal subtotalInsuranceAmount;
     private BigDecimal subtotalAmount;
     private BigDecimal portFeesAmount;
     private BigDecimal taxesAmount;

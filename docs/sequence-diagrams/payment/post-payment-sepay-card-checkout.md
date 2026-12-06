@@ -21,6 +21,7 @@ sequenceDiagram
         Controller->>Service: sepayService.createCardCheckout()
 
     Note over Controller,Service: Source branch: for Installment inst : installments
+    Note over Controller,Service: Source branch: if !canReadAll
     Note over Controller,Service: Source branch: if !isAllowed
     Note over Controller,Service: Source branch: if !isCardPaymentEnabled()
     Note over Controller,Service: Source branch: if !sepayProperties.isEnabled()
@@ -31,13 +32,14 @@ sequenceDiagram
     Note over Controller,Service: Source branch: if (rawCurrency == null || rawCurrency.isBlank())
     Note over Controller,Service: Source branch: if alloc.compareTo(BigDecimal.ZERO) > 0
     Note over Controller,Service: Source branch: if booking != null && payment.getPaymentId() != null
-    Note over Controller,Service: Source branch: if booking.getBookingStatus(
         Note over Service,Repository: @Transactional present on traced service method. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
         opt Repository interactions found in traced handler/service code
+            Service->>Repository: BookingRepository.findById()
             Service->>Repository: InstallmentRepository.findByBookingBookingIdOrderBySequenceNoAsc()
             Service->>Repository: PaymentRepository.findByIdempotencyKey()
             Service->>Repository: PaymentRepository.findForBooking()
             Service->>Repository: PaymentRepository.save()
+            Service->>Repository: RefundRepository.findForBooking()
             Service->>Repository: SepayTransactionRepository.save()
             Repository->>DB: Database operation via repository
             DB-->>Repository: Result / persistence outcome

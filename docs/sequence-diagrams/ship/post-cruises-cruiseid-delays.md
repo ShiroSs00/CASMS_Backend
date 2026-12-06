@@ -1,44 +1,51 @@
 # POST /cruises/{cruiseId}/delays
 
-OPERATIONS_MANAGER + CRUISE_START. See [departure and delay flows](../CRUISE-DEPARTURE-DELAY.md).
-
 ```mermaid
 sequenceDiagram
+    title POST /cruises/{cruiseId}/delays — CruiseDelayController.confirm
     actor Client
-    participant Auth as Spring Security
-    participant C as CruiseDelayController
-    participant S as CruiseDelayService
-    participant R as Repositories and existing services
-    participant DB as PostgreSQL
-    Client->>Auth: POST /cruises/{cruiseId}/delays
-    Auth->>C: Require OPERATIONS_MANAGER + CRUISE_START
-    C->>S: Validate body, pass actor and begin write transaction
-    S->>R: Lock cruise, check audit identity and revision
-    R->>DB: SELECT FOR UPDATE and read audit event
-    alt Matching retry
-        S-->>C: Return existing event
-    else Fresh request
-        S->>R: Lock assigned ship and stops and recheck current readiness and port constraints
-        alt Blocked or stale
-            S-->>C: 422 / 409 and rollback
-        else Eligible
-            R->>DB: Shift schedule, persist snapshots and internal notifications
-            S-->>C: Confirmed audit event after commit
+    participant Security as Spring Security / JWT filters
+    participant Controller as CruiseDelayController
+    participant Service as Resolved application service
+    participant Repository as Repository collaborators
+    participant DB as Database
+
+    Client->>Security: POST /cruises/{cruiseId}/delays + request
+    alt Authentication or authorization rejected
+        Security-->>Client: 401 / 403
+    else Request reaches handler
+        Security->>Controller: invoke confirm(...)
+        opt Bean validation when handler parameter has @Valid
+            Controller->>Controller: Validate request constraints
         end
+        Controller->>Service: service.confirm()
+
+    Note over Controller,Service: Source branch: for CruiseStop call : calls
+    Note over Controller,Service: Source branch: for var member : staff.findByCruise_CruiseId(cruise.getCruiseId())
+    Note over Controller,Service: Source branch: if !"ACTIVE".equals(member.getStatus()) || !notified.add(member.getUser().getUserId())
+    Note over Controller,Service: Source branch: if !Instant.now().isBefore(previousDeparture)
+    Note over Controller,Service: Source branch: if !Objects.equals(cruise.getRevision(), request.expectedRevision())
+    Note over Controller,Service: Source branch: if !Objects.equals(result.createdBy(), actorId
+    Note over Controller,Service: Source branch: if !TripDepartureWindow.includes(cruise.getSourceTrip(), newDeparture)
+    Note over Controller,Service: Source branch: if !gate.isReady()
+    Note over Controller,Service: Source branch: if !preview.blockers().isEmpty()
+    Note over Controller,Service: Source branch: if blockers.isEmpty()
+    Note over Controller,Service: Source branch: if cruise.getActualDepartureDatetime(
+    Note over Controller,Service: Source branch: if cruise.getDeparturePort() == null) blockers.add("DEPARTURE_PORT_REQUIRED"
+        Note over Service,Repository: @Transactional present on traced service method. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
+        opt Repository interactions found in traced handler/service code
+            Service->>Repository: CruiseAuditEventRepository.findByCruise_CruiseIdAndEventTypeAndEventIdentity()
+            Service->>Repository: CruiseRepository.findByIdForUpdate()
+            Service->>Repository: CruiseRepository.flush()
+            Service->>Repository: ItineraryRepository.findByCruiseCruiseId()
+            Service->>Repository: ShipRepository.findByIdForUpdate()
+            Repository->>DB: Database operation via repository
+            DB-->>Repository: Result / persistence outcome
+            Repository-->>Service: Result (caller may be Controller for inline repository use)
+        end
+        Service-->>Controller: Domain result
+        Controller-->>Client: HTTP response (verify DTO and status)
+    Note over Service,Client: Source throws BusinessException; HTTP mapping requires exception-handler review
+    Note over Service,Client: Source throws IllegalStateException; HTTP mapping requires exception-handler review
     end
-    C-->>Client: 200 ApiResponse on success
 ```
-
-## Ship schedule and fleet
-
-See the [reviewed flow](../TRIP-DEPARTURE-WINDOW.md) for authorization, validation, transaction boundaries and responses. This note covers the BE-09 to BE-20 change.
-
-### Kiểm tra tàu và bố trí nhân sự
-
-Khi nhánh xử lý gọi kiểm tra chuẩn bị vận hành, yêu cầu nhân sự mới phải được vận hành duyệt và vẫn đáp ứng điều kiện về tàu, POS, định mức dịch vụ, khu vực và hoạt động. Kết quả còn thiếu được phản ánh qua kiểm tra staffing của bước hiện tại. [Luồng kiểm tra và bàn giao](../SHIP-STAFFING-HANDOFF.md).
-
-Voyage departure window validation compares the ship-local departure minute against the template bounds. See the [departure window flow](../TRIP-DEPARTURE-WINDOW.md).
-
-The departure port facts used here come from [source port inheritance](post-cruise.md#source-port-inheritance) for newly materialized cruises. When the source has no departure port, the facts are captured from the chosen departure port.
-
-Khung đã có lượt sinh được bảo vệ bởi service. Dời chuyến khi còn lượt sinh trả FIXED_SLOT_SOURCE_WINDOW_LOCKED. Xem [luồng lượt đặt cố định](../FIXED-SERVICE-RESERVATION-SLOTS.md).

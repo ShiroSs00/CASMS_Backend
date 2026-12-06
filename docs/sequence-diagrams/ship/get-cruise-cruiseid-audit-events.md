@@ -36,5 +36,3 @@ sequenceDiagram
     Note over Service,Client: Source throws ResourceNotFoundException; HTTP mapping requires exception-handler review
     end
 ```
-
-Confirmed delay events are included in the existing audit timeline and can be filtered by CRUISE_PRE_DEPARTURE_DELAY. See [departure and delay flows](../CRUISE-DEPARTURE-DELAY.md).

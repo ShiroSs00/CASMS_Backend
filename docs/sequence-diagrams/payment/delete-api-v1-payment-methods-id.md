@@ -20,9 +20,7 @@ sequenceDiagram
         end
         Controller->>Service: paymentService.revokePaymentMethod()
 
-    Note over Controller,Service: Source branch: if isStaffOrFinance(principal)
-    Note over Controller,Service: Source branch: if passenger.getUser() != null && principal.getUserId().equals(passenger.getUser().getUserId())
-    Note over Controller,Service: Source branch: if principal == null
+    Note over Controller,Service: Source branch: if isFinanceOrAdminPaymentMethodViewer(principal)
         Note over Service,Repository: @Transactional present on traced service method. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
         opt Repository interactions found in traced handler/service code
             Service->>Repository: RegisteredPaymentMethodRepository.findById()

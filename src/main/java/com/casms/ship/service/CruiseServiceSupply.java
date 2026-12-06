@@ -59,7 +59,7 @@ public class CruiseServiceSupply {
         if ("LONG_TERM".equals(eligible.engagement()) && station == null) {
             throw invalid("CRUISE_SUPPLY_STATION_REQUIRED", "Cần station khả dụng trên đúng tàu.");
         }
-        return jdbc.query("""
+        Selection created = jdbc.query("""
                 INSERT INTO "CruiseSupplyAssignment" (cruise_id,service_schedule_id,service_id,
                     source_type,offering_id,supplier_id,quantity,unit_cost_snapshot,currency,
                     unit_snapshot,cost_component_snapshot,engagement_type_snapshot,station_id,
@@ -72,6 +72,11 @@ public class CruiseServiceSupply {
                 eligible.unit(), eligible.component(), eligible.engagement(), station, actor.getUserId(), schedule)
                 .stream().findFirst().orElseThrow(() -> new BusinessException(HttpStatus.CONFLICT,
                         "CRUISE_SUPPLY_ALREADY_SELECTED", "Lịch dịch vụ đã có lựa chọn nguồn cung."));
+        jdbc.update("""
+                UPDATE "ServiceSchedule" SET supplier_id=?, updated_at=now()
+                WHERE service_schedule_id=? AND cruise_id=?
+                """, eligible.supplier(), schedule, cruise);
+        return created;
     }
 
     public enum ProgramKind {
@@ -275,5 +280,89 @@ public class CruiseServiceSupply {
     private BusinessException forbidden() {
         return new BusinessException(HttpStatus.FORBIDDEN, "CRUISE_SUPPLY_SCOPE_FORBIDDEN",
                 "Tài khoản không có quyền xử lý nguồn cung trên chuyến hoặc chuyến đã qua bước ASM.");
+    }
+
+    public record InternalGuidanceResult(UUID activityId, boolean internalGuidanceSource, UUID responsibleUserId,
+                                         BigDecimal price, String currencyCode) {}
+
+    @Transactional
+    public InternalGuidanceResult configureInternalGuidance(UUID cruise, UUID activityId, UUID responsibleUserId,
+                                                            CasmsPrincipal actor) {
+        requireEdit(cruise, actor);
+        var rows = jdbc.queryForList("""
+                SELECT a.onboard_activity_id, a.source_activity_id,
+                       COALESCE(cat.internal_guidance_allowed, false) AS allowed
+                FROM "OnboardActivity" a
+                LEFT JOIN "OnboardActivity" cat ON cat.onboard_activity_id=a.source_activity_id AND cat.catalog_entry
+                WHERE a.onboard_activity_id=? AND a.cruise_id=? AND NOT a.catalog_entry AND a.status<>'CANCELLED'
+                """, activityId, cruise);
+        if (rows.isEmpty()) throw new ResourceNotFoundException("Onboard activity", activityId);
+        if (!Boolean.TRUE.equals(rows.getFirst().get("allowed"))) {
+            throw invalid("V3_INTERNAL_GUIDANCE_NOT_ALLOWED",
+                    "Hoạt động danh mục chưa được bật internal_guidance_allowed.");
+        }
+        boolean staffAssigned = Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS (
+                    SELECT 1 FROM "CruiseStaff" cs
+                    JOIN "User" u ON u.user_id=cs.user_id AND u.status='ACTIVE'
+                    WHERE cs.cruise_id=? AND cs.user_id=? AND cs.status='ACTIVE'
+                      AND NOT EXISTS (SELECT 1 FROM "UserRole" ur WHERE ur.user_id=u.user_id AND ur.role='ADMIN')
+                )
+                """, Boolean.class, cruise, responsibleUserId));
+        if (!staffAssigned) {
+            throw invalid("V3_INTERNAL_GUIDANCE_STAFF_REQUIRED",
+                    "Nhân viên hướng dẫn nội bộ phải là nhân viên công ty đã được CRM phân công vào chuyến.");
+        }
+        jdbc.update("""
+                UPDATE "CruiseSupplyAssignment" SET status='CANCELLED', revision=revision+1
+                WHERE cruise_id=? AND activity_id=? AND status='DRAFT'
+                """, cruise, activityId);
+        jdbc.update("""
+                UPDATE "OnboardActivity"
+                SET internal_guidance_source=true, responsible_user_id=?, price=0, currency_code='VND', updated_at=now()
+                WHERE onboard_activity_id=? AND cruise_id=?
+                """, responsibleUserId, activityId, cruise);
+        return new InternalGuidanceResult(activityId, true, responsibleUserId, BigDecimal.ZERO, "VND");
+    }
+
+    @Transactional
+    public void inheritLongTermStations(UUID requestId, UUID cruiseId) {
+        if (requestId == null || cruiseId == null) return;
+        var stations = jdbc.queryForList("""
+                SELECT DISTINCT a.service_id, st.area_id, st.terminal_id
+                FROM "CruiseSupplyAssignment" a
+                JOIN "SupplierOfferingStation" st ON st.station_id=a.station_id
+                JOIN "Cruise" c ON c.cruise_id=a.cruise_id AND st.ship_id=c.ship_id
+                JOIN "StaffingV2EligibleArea" ea ON ea.cruise_id=c.cruise_id AND ea.area_id=st.area_id
+                JOIN "StaffingAreaPos" ap ON ap.cruise_id=c.cruise_id AND ap.area_id=st.area_id AND ap.terminal_id=st.terminal_id
+                JOIN "PosTerminal" t ON t.terminal_id=st.terminal_id AND 'SERVICE_READ'=ANY(t.permissions)
+                WHERE a.cruise_id=? AND a.status<>'CANCELLED'
+                  AND a.engagement_type_snapshot='LONG_TERM'
+                  AND a.service_id IS NOT NULL AND a.station_id IS NOT NULL
+                  AND NOT EXISTS (
+                      SELECT 1 FROM "StaffingServicePlacement" sp
+                      WHERE sp.request_id=? AND sp.service_id=a.service_id
+                  )
+                """, cruiseId, requestId);
+        for (var row : stations) {
+            UUID serviceId = (UUID) row.get("service_id");
+            UUID areaId = (UUID) row.get("area_id");
+            UUID terminalId = (UUID) row.get("terminal_id");
+            jdbc.update("""
+                    INSERT INTO "StaffingActiveArea" (request_id, area_id, terminal_id)
+                    VALUES (?, ?, ?)
+                    ON CONFLICT (request_id, area_id) DO NOTHING
+                    """, requestId, areaId, terminalId);
+            jdbc.update("""
+                    INSERT INTO "StaffingServicePlacement" (request_id, service_id, area_id)
+                    VALUES (?, ?, ?)
+                    ON CONFLICT (request_id, service_id) DO NOTHING
+                    """, requestId, serviceId, areaId);
+            jdbc.update("""
+                    INSERT INTO "AreaServiceAssignment" (area_object_id, service_id, enabled)
+                    VALUES (?, ?, true)
+                    ON CONFLICT (area_object_id, service_id) DO UPDATE SET enabled=true
+                    """, areaId, serviceId);
+        }
     }
 }

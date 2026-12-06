@@ -23,15 +23,15 @@ sequenceDiagram
     Note over Controller,Service: Source branch: for BookingPassenger bp : bookingPassengers
     Note over Controller,Service: Source branch: for Installment inst : installments
     Note over Controller,Service: Source branch: if !belongs
-    Note over Controller,Service: Source branch: if !passengers.isEmpty()
+    Note over Controller,Service: Source branch: if !isStaffContractManager && !isBookingOwner
+    Note over Controller,Service: Source branch: if BookingPaymentBalanceHelper.isHoldExpired(booking, Instant.now())
     Note over Controller,Service: Source branch: if auth != null && auth.getPrincipal() instanceof CasmsPrincipal principal
     Note over Controller,Service: Source branch: if booking.getBookingStatus() != BookingStatus.Draft
     Note over Controller,Service: Source branch: if booking.getBookingStatus() == BookingStatus.Cancelled
+    Note over Controller,Service: Source branch: if booking.getBookingStatus() == BookingStatus.Confirmed
+    Note over Controller,Service: Source branch: if bp.getFareOfferId() != null
     Note over Controller,Service: Source branch: if bpp != null && bpp.getTourPackage() != null
     Note over Controller,Service: Source branch: if c.getDeck() != null
-    Note over Controller,Service: Source branch: if contract == null || contract.getStatus() != BookingContractStatus.Accepted
-    Note over Controller,Service: Source branch: if contract.getStatus() == BookingContractStatus.Accepted
-    Note over Controller,Service: Source branch: if inst.getSequenceNo() == 1
         Note over Service,Repository: @Transactional present on traced service method. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
         opt Repository interactions found in traced handler/service code
             Service->>Repository: BookingContractRepository.save()
@@ -45,7 +45,3 @@ sequenceDiagram
     Note over Service,Client: Source throws BusinessException; HTTP mapping requires exception-handler review
     end
 ```
-
-## CASMS-92 changed behavior review
-
-See [booking end-to-end flows](../CASMS-92-BOOKING-FLOWS.md) for reviewed ownership, identity mapping, financial projection, physical contract and transaction changes. Unchanged branches retain their earlier review status.

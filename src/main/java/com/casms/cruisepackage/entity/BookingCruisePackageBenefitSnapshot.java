@@ -15,7 +15,7 @@ import java.util.UUID;
 public class BookingCruisePackageBenefitSnapshot {
     protected BookingCruisePackageBenefitSnapshot() {}
     public static BookingCruisePackageBenefitSnapshot capture(UUID passengerId,CruisePackagePurchaseSelection.Benefit source,Instant purchasedAt) {
-        var snapshot=new BookingCruisePackageBenefitSnapshot(); snapshot.id=UUID.randomUUID(); snapshot.bookingPassengerId=passengerId;
+        var snapshot=new BookingCruisePackageBenefitSnapshot(); snapshot.id=UUID.randomUUID(); snapshot.bookingPassengerId=passengerId; snapshot.legacyFarePassengerId=passengerId;
         snapshot.sourceBenefitId=source.sourceBenefitId(); snapshot.inclusion=source.inclusion();
         snapshot.onboardActivityId=source.onboardActivityId(); snapshot.shoreExcursionId=source.shoreExcursionId();
         snapshot.serviceId=source.serviceId(); snapshot.quantityLimit=source.quantityLimit();
@@ -30,7 +30,10 @@ public class BookingCruisePackageBenefitSnapshot {
     }
     @Id @Column(name="snapshot_benefit_id") private UUID id;
     @Column(name="booking_passenger_id",nullable=false) private UUID bookingPassengerId;
-    @Column(name="source_benefit_id",nullable=false) private UUID sourceBenefitId;
+    @Column(name="legacy_fare_passenger_id") private UUID legacyFarePassengerId;
+    @Column(name="service_package_passenger_id") private UUID servicePackagePassengerId;
+    @Column(name="component_key",length=160) private String componentKey;
+    @Column(name="source_benefit_id") private UUID sourceBenefitId;
     @Column(nullable=false,length=25) private String inclusion;
     @Column(name="onboard_activity_id") private UUID onboardActivityId;
     @Column(name="shore_excursion_id") private UUID shoreExcursionId;

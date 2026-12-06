@@ -1,7 +1,5 @@
 # GET /ships/{shipId}
 
-Ship profile: ShipResponse chi tiết chứa bốn trường. Xem [luồng đã rà soát](../SHIP-BASIC-PROFILE.md).
-
 ```mermaid
 sequenceDiagram
     title GET /ships/{shipId} — ShipController.detail
@@ -22,7 +20,7 @@ sequenceDiagram
         end
         Controller->>Service: service.detail()
 
-
+    Note over Controller,Service: Source branch: if ship.getDesignModelKey() != null
         Note over Service,Repository: @Transactional present on traced service method. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
         Note over Controller,Repository: No direct repository interaction found in traced method body
         Service-->>Controller: Domain result
@@ -30,11 +28,3 @@ sequenceDiagram
 
     end
 ```
-
-## Ship-type change
-
-The scoped read includes shipTypeId for typed ships. Detailed operational records have their own scoped endpoint.
-
-See [ship type flow](../SHIP-TYPE-FLOWS.md).
-
-The ShipResponse returns the stored commissionDate for newly provisioned typed ships.

@@ -1,9 +1,5 @@
 # POST /ships/{shipId}/status
 
-The manual typed-ship profile guard checks expiry against today's date in Vietnam, inclusive. After renewing the profile, a manager with the required authority can use this route to change status; [classification expiry automation](../SHIP-TYPE-FLOWS.md#automatic-maintenance-for-classification-expiry) only changes status to MAINTENANCE.
-
-Ship profile: ShipResponse sau đổi trạng thái chứa bốn trường. Xem [luồng đã rà soát](../SHIP-BASIC-PROFILE.md).
-
 ```mermaid
 sequenceDiagram
     title POST /ships/{shipId}/status — ShipController.changeStatus
@@ -26,11 +22,23 @@ sequenceDiagram
 
     Note over Controller,Service: Source branch: if !ShipStatus.isOperational(newStatus)
     Note over Controller,Service: Source branch: if currentCruise.isPresent()
+    Note over Controller,Service: Source branch: if deckRepository.countByShipShipId(shipId) == 0 || cabinRepository.countByShipShipId(shipId) == 0
+    Note over Controller,Service: Source branch: if newStatus == ShipStatus.DRAFT
+    Note over Controller,Service: Source branch: if newStatus == ShipStatus.IN_SERVICE
+    Note over Controller,Service: Source branch: if newStatus == ShipStatus.READY
+    Note over Controller,Service: Source branch: if newStatus == ShipStatus.RETIRED && shipRepository.hasActiveOrScheduledCruise(shipId)
     Note over Controller,Service: Source branch: if newStatus == null
-    Note over Controller,Service: Source branch: if ship.getStatus() == newStatus
+    Note over Controller,Service: Source branch: if ship.getShipType() != null
+    Note over Controller,Service: Source branch: if ship.getStatus() == ShipStatus.DRAFT && newStatus != ShipStatus.READY
+    Note over Controller,Service: Source branch: if ship.getStatus() == ShipStatus.IN_SERVICE && newStatus == ShipStatus.READY
+    Note over Controller,Service: Source branch: if ship.getStatus() == ShipStatus.RETIRED
         Note over Service,Repository: @Transactional present on traced service method. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
         opt Repository interactions found in traced handler/service code
+            Service->>Repository: CabinRepository.countByShipShipId()
             Service->>Repository: CruiseRepository.findCurrentActiveCruise()
+            Service->>Repository: DeckRepository.countByShipShipId()
+            Service->>Repository: ShipRepository.findByIdForUpdate()
+            Service->>Repository: ShipRepository.hasActiveOrScheduledCruise()
             Service->>Repository: ShipRepository.save()
             Repository->>DB: Database operation via repository
             DB-->>Repository: Result / persistence outcome
@@ -41,9 +49,3 @@ sequenceDiagram
     Note over Service,Client: Source throws BusinessException; HTTP mapping requires exception-handler review
     end
 ```
-
-## Ship-type change
-
-The Ship row is locked. A typed ship must complete certification, warranty, and maintenance groups before an actual state change. Missing groups return 422. Existing guard behavior and six states are preserved.
-
-See [ship type flow](../SHIP-TYPE-FLOWS.md).

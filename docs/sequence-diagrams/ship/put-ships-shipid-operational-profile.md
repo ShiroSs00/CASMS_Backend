@@ -1,11 +1,41 @@
 # PUT /ships/{shipId}/operational-profile
 
-Ship Manager with ship access replaces the profile. The service locks the ship and rejects legacy ships for this endpoint. PostgreSQL enforces normalized identity uniqueness.
+```mermaid
+sequenceDiagram
+    title PUT /ships/{shipId}/operational-profile — ShipOperationalProfileController.replace
+    actor Client
+    participant Security as Spring Security / JWT filters
+    participant Controller as ShipOperationalProfileController
+    participant Service as Resolved application service
+    participant Repository as Repository collaborators
+    participant DB as Database
 
-The JSON decoder reads the survey date from `classificationDate` before validation. An expiry before the survey date or a future survey date returns 400. The replacement transaction stores the date in the existing JSONB and returns `classificationDate`.
+    Client->>Security: PUT /ships/{shipId}/operational-profile + request
+    alt Authentication or authorization rejected
+        Security-->>Client: 401 / 403
+    else Request reaches handler
+        Security->>Controller: invoke replace(...)
+        opt Bean validation when handler parameter has @Valid
+            Controller->>Controller: Validate request constraints
+        end
+        Controller->>Service: service.replaceProfile()
 
-Regardless of ship status, replacement requires `deliveryDate`, `imoNumber`, `registrationCountry`, `registrationNumber`, `classificationSociety`, `classificationDate` and `classificationExpiryDate`. The certification, warranty and maintenance reference lists may be omitted or empty. Missing required fields return 422 `SHIP_OPERATIONAL_PROFILE_INCOMPLETE` with `details.missingFields` before the stored profile changes. A registration country/number pair that fails DTO validation returns 400.
-
-See the [reviewed ship-type sequence](../SHIP-TYPE-FLOWS.md) for security, the transaction and related operations.
-
-The delivery date may precede the system commissioning date. Existing validation and the cruise-related delivery-date lock still apply.
+    Note over Controller,Service: Source branch: if ShipStatus.isOperational(ship.getStatus()) && previous != null && previous.imoNumber(
+    Note over Controller,Service: Source branch: if auth != null && auth.getPrincipal() instanceof CasmsPrincipal principal
+    Note over Controller,Service: Source branch: if previous != null && previous.deliveryDate(
+    Note over Controller,Service: Source branch: if ship.getShipType() == null
+        Note over Service,Repository: @Transactional present on traced service method. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
+        opt Repository interactions found in traced handler/service code
+            Service->>Repository: ShipRepository.findByIdForUpdate()
+            Service->>Repository: ShipRepository.flush()
+            Service->>Repository: ShipRepository.hasAnyCruise()
+            Service->>Repository: ShipRepository.save()
+            Repository->>DB: Database operation via repository
+            DB-->>Repository: Result / persistence outcome
+            Repository-->>Service: Result (caller may be Controller for inline repository use)
+        end
+        Service-->>Controller: Domain result
+        Controller-->>Client: HTTP response (verify DTO and status)
+    Note over Service,Client: Source throws BusinessException; HTTP mapping requires exception-handler review
+    end
+```

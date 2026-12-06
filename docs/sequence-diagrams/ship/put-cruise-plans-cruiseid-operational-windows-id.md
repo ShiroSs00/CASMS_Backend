@@ -44,7 +44,3 @@ sequenceDiagram
     Note over Service,Client: Source throws BusinessException; HTTP mapping requires exception-handler review
     end
 ```
-
-Khung đã có lượt sinh được bảo vệ bởi service. Dời chuyến khi còn lượt sinh trả FIXED_SLOT_SOURCE_WINDOW_LOCKED. Xem [luồng lượt đặt cố định](../FIXED-SERVICE-RESERVATION-SLOTS.md).
-
-Đối chiếu [scope OPS, revision và công suất dùng chung](../FIXED-SERVICE-RESERVATION-SLOTS.md#ops-cấu-hình-khung-và-kiểm-nguồn-lực).

@@ -1,29 +1,47 @@
-# post-cruise-cruiseid-cruise-package-addons-offerid-publish
-
-Service khóa chuyến, khóa bản ghi và kiểm tra revision. Bản nháp trùng một cấu hình đã phát hành cùng nguồn bị từ chối 409 ADDON_RESOURCE_ALREADY_CONFIGURED. Gọi lại phát hành trên cùng bản ghi vẫn theo quy tắc revision hiện hành.
+# POST /cruise/{cruiseId}/cruise-package-addons/{offerId}/publish
 
 ```mermaid
 sequenceDiagram
-    actor ASM as Activity Manager
-    participant C as CruisePackageAddonController
-    participant S as CruisePackageAddonService
-    participant DB as PostgreSQL
-    ASM->>C: POST publish và revision với quyền TOUR_PACKAGE_MANAGE
-    C->>S: publish
-    S->>DB: Khóa chuyến và khóa cấu hình
-    S->>S: Kiểm tra revision và tàu
-    S->>DB: Với bản nháp, tìm cấu hình cùng tài nguyên đã phát hành
-    alt Có bản phát hành khác
-        S-->>C: 409 ADDON_RESOURCE_ALREADY_CONFIGURED
-    else Bản ghi hợp lệ
-        S->>S: Kiểm tra tài nguyên, đơn vị và khung bán
-        S->>DB: Ghi thời điểm phát hành nếu cần
-        S-->>C: Cấu hình đã phát hành
+    title POST /cruise/{cruiseId}/cruise-package-addons/{offerId}/publish — CruisePackageAddonController.publish
+    actor Client
+    participant Security as Spring Security / JWT filters
+    participant Controller as CruisePackageAddonController
+    participant Service as Resolved application service
+    participant Repository as Repository collaborators
+    participant DB as Database
+
+    Client->>Security: POST /cruise/{cruiseId}/cruise-package-addons/{offerId}/publish + request
+    alt Authentication or authorization rejected
+        Security-->>Client: 401 / 403
+    else Request reaches handler
+        Security->>Controller: invoke publish(...)
+        opt Bean validation when handler parameter has @Valid
+            Controller->>Controller: Validate request constraints
+        end
+        Controller->>Service: service.publish()
+
+    Note over Controller,Service: Source branch: for var w:windows
+    Note over Controller,Service: Source branch: for var w:windows)if(!stages.add(w.stage())||!w.startsAt().isBefore(w.endsAt())||w.endsAt(
+    Note over Controller,Service: Source branch: if !(cruise.get("booking_opens_at") instanceof Timestamp open)||!(cruise.get("booking_closes_at") instanceof Timestamp close
+    Note over Controller,Service: Source branch: if !allowed
+    Note over Controller,Service: Source branch: if !existing.setMaxResults(1).getResultList().isEmpty()
+    Note over Controller,Service: Source branch: if !offer.getShipId().equals(ship))throw error("SHIP_CHANGED","Tàu đã đổi; không tự chuyển Add-on."
+    Note over Controller,Service: Source branch: if !stages.add(w.stage())||!w.startsAt().isBefore(w.endsAt())||w.endsAt().isAfter(w.operationalCutoff())||w.operationalCutoff(
+    Note over Controller,Service: Source branch: if auth==null||!(auth.getPrincipal() instanceof CasmsPrincipal actor)||!actor.hasRole(Role.ACTIVITY_SERVICE_MANAGER
+    Note over Controller,Service: Source branch: if expected==null||expected!=offer.getRevision())throw error("STALE_REVISION","Revision Add-on đã thay đổi."
+    Note over Controller,Service: Source branch: if offer.getPublishedAt() == null
+    Note over Controller,Service: Source branch: if offer.getPublishedAt()!=null
+    Note over Controller,Service: Source branch: if offer.getPublishedAt()==null&&!"VND".equals(offer.getCurrencyCode())
+        Note over Service,Repository: @Transactional present on traced service method. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
+        opt Repository interactions found in traced handler/service code
+            Service->>Repository: CruisePackageRepository.find()
+            Service->>Repository: CruisePackageRepository.flush()
+            Repository->>DB: Database operation via repository
+            DB-->>Repository: Result / persistence outcome
+            Repository-->>Service: Result (caller may be Controller for inline repository use)
+        end
+        Service-->>Controller: Domain result
+        Controller-->>Client: HTTP response (verify DTO and status)
+    Note over Service,Client: Source throws AccessDeniedException; HTTP mapping requires exception-handler review
     end
 ```
-
-## Chuẩn bị và bàn giao ASM
-
-Điều kiện phát hành vẫn xác minh bố trí thực tế và điều kiện bán.
-
-[Sơ đồ chi tiết](../ASM-PREPARATION-EDITS.md).

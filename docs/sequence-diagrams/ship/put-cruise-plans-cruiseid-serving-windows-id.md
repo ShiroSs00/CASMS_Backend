@@ -18,29 +18,13 @@ sequenceDiagram
         opt Bean validation when handler parameter has @Valid
             Controller->>Controller: Validate request constraints
         end
-        Controller->>Service: schedules.update()
+        Note over Controller: Handler contains inline logic; no application service invocation detected
 
-    Note over Controller,Service: Source branch: if input.cruiseStopId() != null) stopScope(cruiseId, input.cruiseStopId()
+
         Note over Service,Repository: No @Transactional found on traced service method; repository calls may still join an outer transaction. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
         Note over Controller,Repository: No direct repository interaction found in traced method body
-        Service-->>Controller: Domain result
-        Controller-->>Client: HTTP response (verify DTO and status)
 
+        Controller-->>Client: HTTP response (verify DTO and status)
+    Note over Service,Client: Source throws BusinessException; HTTP mapping requires exception-handler review
     end
 ```
-
-## Semantic review for service usage and activity catalog
-
-This route was traced to its shared service callers for the V90 change. The reviewed end-to-end sequence, including security, controller, service/repository/database interactions, locks, transaction rollback, error branches and response changes, is in [the relevant flow](../SERVICE-ACTIVITY-FLOWS.md#assign-responsible-user-after-scheduling). API payloads and compatibility details are in [the client handoff](../../SERVICE-ACTIVITY-API-CHANGE.md). The source-level diagram above is a partial static trace, not a claim of complete semantic verification.
-
-Scheduling and staff assignment occur after catalog creation. Responsible user must be ACTIVE and actively assigned to the same cruise; null clears it. Writes use editable-plan and If-Match checks and share resource/revision rollback. Schedule read views include responsibleUserId. Existing service-window time/capacity/ship/supplier checks remain in force.
-
-## Staff scheduling constraint
-
-A schedule edit checks active staff duties in the database transaction. An overlapping shift is rejected with 409 STAFF_WORK_TIME_CONFLICT. See [work scheduling](../ITINERARY-PROGRAM-FLOWS.md#dịch-vụ-và-ca-hoạt-động).
-
-### Chuẩn bị chương trình trước khi gán POS
-
-Nhánh sửa ca hiện có áp dụng điều kiện chương trình chờ ASM cho trường hợp bố trí dịch vụ và gán tầng ở bước tàu. Các kiểm tra revision, ca thuộc chuyến, ngày giờ, sức chứa và xung đột vẫn áp dụng.
-
-[Luồng bàn giao](../SHIP-STAFFING-HANDOFF.md).

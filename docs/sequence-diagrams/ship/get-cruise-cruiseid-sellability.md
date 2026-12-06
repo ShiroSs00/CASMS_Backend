@@ -25,6 +25,7 @@ sequenceDiagram
     Note over Controller,Service: Source branch: for CruiseTourPackage ctp : ctpList
     Note over Controller,Service: Source branch: if !currentCommercialEligibility
     Note over Controller,Service: Source branch: if !hasInventory || totalAvailableCabinCapacity == 0
+    Note over Controller,Service: Source branch: if cabinOnly && shipId!=null
     Note over Controller,Service: Source branch: if cruise.getStatus(
     Note over Controller,Service: Source branch: if cruise.getStatus() == CruiseStatus.CANCELLED
     Note over Controller,Service: Source branch: if cruise.getStatus() == CruiseStatus.DRAFT
@@ -32,7 +33,6 @@ sequenceDiagram
     Note over Controller,Service: Source branch: if includeDetails
     Note over Controller,Service: Source branch: if isStopped
     Note over Controller,Service: Source branch: if pkg == null
-    Note over Controller,Service: Source branch: if unified && hasCommercialScope
         Note over Service,Repository: @Transactional present on traced service method. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
         Note over Controller,Repository: No direct repository interaction found in traced method body
         Service-->>Controller: Domain result
@@ -40,7 +40,3 @@ sequenceDiagram
 
     end
 ```
-
-### Booking chỉ cabin V3
-
-Kết quả gồm `saleScope`. CABIN_ONLY dùng giá phòng VND đã duyệt và tồn kho phòng chưa bị chiếm. `cabinTypes[].approvedRoomPriceVnd` là giá nguyên phòng. Số chỗ khả dụng của mỗi phòng tối đa hai và không có chỗ lẻ trong phòng đã giữ.

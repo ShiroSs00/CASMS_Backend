@@ -1,6 +1,30 @@
 # POST /trips/{tripId}/versions/{versionNumber}/withdraw
 
+```mermaid
+sequenceDiagram
+    title POST /trips/{tripId}/versions/{versionNumber}/withdraw — LegacyTripScheduleVersionController.withdraw
+    actor Client
+    participant Security as Spring Security / JWT filters
+    participant Controller as LegacyTripScheduleVersionController
+    participant Service as Resolved application service
+    participant Repository as Repository collaborators
+    participant DB as Database
 
-## Shore excursion destination
+    Client->>Security: POST /trips/{tripId}/versions/{versionNumber}/withdraw + request
+    alt Authentication or authorization rejected
+        Security-->>Client: 401 / 403
+    else Request reaches handler
+        Security->>Controller: invoke withdraw(...)
+        opt Bean validation when handler parameter has @Valid
+            Controller->>Controller: Validate request constraints
+        end
+        Controller->>Service: versionService.withdraw()
 
-Shore excursion entries report their persisted destination. A legacy row without one returns an unset destination. See [the reviewed flow](../ITINERARY-PROGRAM-FLOWS.md#shore-excursion-template-selection).
+
+        Note over Service,Repository: @Transactional present on traced service method. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
+        Note over Controller,Repository: No direct repository interaction found in traced method body
+        Service-->>Controller: Domain result
+        Controller-->>Client: HTTP response (verify DTO and status)
+
+    end
+```

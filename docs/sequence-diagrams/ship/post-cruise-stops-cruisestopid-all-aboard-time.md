@@ -1,5 +1,47 @@
 # POST /cruise-stops/{cruiseStopId}/all-aboard-time
 
-## Port-call and booking
+```mermaid
+sequenceDiagram
+    title POST /cruise-stops/{cruiseStopId}/all-aboard-time — CruiseStopController.setAllAboardTime
+    actor Client
+    participant Security as Spring Security / JWT filters
+    participant Controller as CruiseStopController
+    participant Service as Resolved application service
+    participant Repository as Repository collaborators
+    participant DB as Database
 
-See the [reviewed flow](../PORT-CALL-BOOKING-FLOWS.md) for authorization, validation, transaction boundaries and responses. This note covers the BE-09 to BE-20 change.
+    Client->>Security: POST /cruise-stops/{cruiseStopId}/all-aboard-time + request
+    alt Authentication or authorization rejected
+        Security-->>Client: 401 / 403
+    else Request reaches handler
+        Security->>Controller: invoke setAllAboardTime(...)
+        opt Bean validation when handler parameter has @Valid
+            Controller->>Controller: Validate request constraints
+        end
+        Controller->>Service: service.setAllAboardTime()
+
+    Note over Controller,Service: Source branch: for ShoreExcursion exc : excursions
+    Note over Controller,Service: Source branch: if allAboardTime != null
+    Note over Controller,Service: Source branch: if exc.getPlannedReturnTime(
+    Note over Controller,Service: Source branch: if exc.getPlannedReturnTime() != null && exc.getPlannedReturnTime().isAfter(starts)
+    Note over Controller,Service: Source branch: if exc.getStartTime(
+    Note over Controller,Service: Source branch: if exc.getStatus() != null && "CANCELLED".equals(exc.getStatus().name())
+    Note over Controller,Service: Source branch: if itinerary.getStatus() != ItineraryStatus.DRAFT
+    Note over Controller,Service: Source branch: if shoreExcursionRepository == null || stop.getCruiseStopId() == null
+    Note over Controller,Service: Source branch: if starts != null
+    Note over Controller,Service: Source branch: if starts != null && (arrival == null || departure == null || starts.isBefore(arrival
+    Note over Controller,Service: Source branch: if stop == null
+    Note over Controller,Service: Source branch: if stop.getArrivalItineraryDay() != null
+        Note over Service,Repository: @Transactional present on traced service method. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
+        opt Repository interactions found in traced handler/service code
+            Service->>Repository: CruiseStopRepository.save()
+            Service->>Repository: ItineraryRepository.findById()
+            Repository->>DB: Database operation via repository
+            DB-->>Repository: Result / persistence outcome
+            Repository-->>Service: Result (caller may be Controller for inline repository use)
+        end
+        Service-->>Controller: Domain result
+        Controller-->>Client: HTTP response (verify DTO and status)
+    Note over Service,Client: Source throws BusinessException; HTTP mapping requires exception-handler review
+    end
+```

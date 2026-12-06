@@ -21,6 +21,7 @@ sequenceDiagram
         Controller->>Service: shoreExcursionService.reopen()
 
     Note over Controller,Service: Source branch: if AssignedOnboardWorkScope.restricted()) onboardWorkScope.requireExcursion(id
+    Note over Controller,Service: Source branch: if cruise != null && cruise.getStatus() == com.casms.ship.enums.CruiseStatus.DRAFT
     Note over Controller,Service: Source branch: if excursion.getStatus(
     Note over Controller,Service: Source branch: if excursion.getStatus() != ShoreExcursionStatus.CLOSED
     Note over Controller,Service: Source branch: if excursion.getStatus() == ShoreExcursionStatus.FULL
@@ -35,6 +36,7 @@ sequenceDiagram
         end
         Service-->>Controller: Domain result
         Controller-->>Client: HTTP response (verify DTO and status)
+    Note over Service,Client: Source throws BusinessException; HTTP mapping requires exception-handler review
     Note over Service,Client: Source throws EntityNotFoundException; HTTP mapping requires exception-handler review
     Note over Service,Client: Source throws IllegalStateException; HTTP mapping requires exception-handler review
     end

@@ -55,9 +55,14 @@ public class CruisePackageEntitlementService {
     }
 
     /** Underlying service has already verified the authenticated owner/staff and locked the operational resource. */
+    @Transactional(readOnly = true)
+    public boolean hasPurchasedBenefits(UUID bookingPassengerId) {
+        return bookingPassengerId != null && !repository.purchasedBenefits(bookingPassengerId).isEmpty();
+    }
+
     @Transactional
     public UUID reserve(BookingPassenger passenger,ResourceType type,UUID resourceId,int quantity) {
-        if(passenger.getFareOfferId()==null)return null;
+        if(passenger.getFareOfferId()==null && repository.purchasedBenefits(passenger.getBookingPassengerId()).isEmpty())return null;
         var matches=repository.purchasedBenefits(passenger.getBookingPassengerId()).stream()
                 .filter(b->matches(b,type,resourceId)).toList();
         if(matches.isEmpty())throw business("ADDON_PURCHASE_REQUIRED","Không có quyền lợi đã mua cho lần phục vụ này; cần giao dịch mua thêm hợp lệ.");

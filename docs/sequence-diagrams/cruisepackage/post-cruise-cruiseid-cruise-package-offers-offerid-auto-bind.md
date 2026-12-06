@@ -1,16 +1,30 @@
-# API ghi liên kết quyền lợi đã ngừng
+# POST /cruise/{cruiseId}/cruise-package-offers/{offerId}/auto-bind
 
 ```mermaid
 sequenceDiagram
-    actor ASM
-    participant Security as Spring Security
+    title POST /cruise/{cruiseId}/cruise-package-offers/{offerId}/auto-bind — DepartureCruisePackageController.autoBind
+    actor Client
+    participant Security as Spring Security / JWT filters
     participant Controller as DepartureCruisePackageController
-    participant Service as CruisePackageService
-    ASM->>Security: Gửi payload liên kết theo contract cũ
-    Security->>Controller: Kiểm vai trò ASM và TOUR_PACKAGE_MANAGE
-    Controller->>Controller: Kiểm Bean Validation
-    Controller->>Service: Gọi phương thức tương thích cũ
-    Service-->>ASM: 410 BENEFIT_BINDING_REMOVED
-```
+    participant Service as Resolved application service
+    participant Repository as Repository collaborators
+    participant DB as Database
 
-Giữ route để client đã cập nhật có thể nhận mã lỗi rõ ràng. Không mở transaction ghi, không gọi repository, không cập nhật revision hoặc lịch sử. Các binding và snapshot cũ vẫn được đọc theo contract hiện hành. Sử dụng program-check và program-update cho chương trình chuyến.
+    Client->>Security: POST /cruise/{cruiseId}/cruise-package-offers/{offerId}/auto-bind + request
+    alt Authentication or authorization rejected
+        Security-->>Client: 401 / 403
+    else Request reaches handler
+        Security->>Controller: invoke autoBind(...)
+        opt Bean validation when handler parameter has @Valid
+            Controller->>Controller: Validate request constraints
+        end
+        Controller->>Service: service.autoBindBenefits()
+
+
+        Note over Service,Repository: No @Transactional found on traced service method; repository calls may still join an outer transaction. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
+        Note over Controller,Repository: No direct repository interaction found in traced method body
+        Service-->>Controller: Domain result
+        Controller-->>Client: HTTP response (verify DTO and status)
+
+    end
+```

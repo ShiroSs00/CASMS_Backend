@@ -24,6 +24,7 @@ sequenceDiagram
     Note over Controller,Service: Source branch: if lockedBooking == null && actualBookingId != null && preBookingId != null
     Note over Controller,Service: Source branch: if method == PaymentMethod.Cash
     Note over Controller,Service: Source branch: if method == PaymentMethod.GatewaySandbox
+    Note over Controller,Service: Source branch: if payment.getStatus(
     Note over Controller,Service: Source branch: if payment.getStatus() == PaymentStatus.Confirmed
     Note over Controller,Service: Source branch: if payment.getStatus() == PaymentStatus.Failed
     Note over Controller,Service: Source branch: if preBookingId != null && actualBookingId != null && !preBookingId.equals(actualBookingId)

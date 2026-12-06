@@ -23,6 +23,11 @@ public class PassengerQuoteItem {
     private CabinSelectionMode cabinSelectionMode;
     @Size(max = 100)
     private String cabinGroupKey;
+    private UUID servicePackageId;
+    private Long servicePackageRevision;
+    @Size(max = 64)
+    private String packageVoucherCode;
+    private UUID optionalInsuranceSelectionId;
 
     public PassengerQuoteItem(UUID cabinId, UUID tourPackageId) {
         this.cabinId = cabinId;

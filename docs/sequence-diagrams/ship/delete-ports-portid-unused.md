@@ -20,12 +20,15 @@ sequenceDiagram
         end
         Controller->>Service: service.deleteUnused()
 
-    Note over Controller,Service: Source branch: if portRepository.hasDirectoryReferences(portId)
+    Note over Controller,Service: Source branch: if portRepository.hasDirectoryReferences(portId) || portRepository.hasPortFeeHistory(portId)
         Note over Service,Repository: @Transactional present on traced service method. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
         opt Repository interactions found in traced handler/service code
             Service->>Repository: PortRepository.delete()
             Service->>Repository: PortRepository.deleteServedDestinations()
+            Service->>Repository: PortRepository.deleteUnusedPortFeeDefaults()
             Service->>Repository: PortRepository.hasDirectoryReferences()
+            Service->>Repository: PortRepository.hasPortFeeHistory()
+            Service->>Repository: PortRepository.lockDirectory()
             Repository->>DB: Database operation via repository
             DB-->>Repository: Result / persistence outcome
             Repository-->>Service: Result (caller may be Controller for inline repository use)

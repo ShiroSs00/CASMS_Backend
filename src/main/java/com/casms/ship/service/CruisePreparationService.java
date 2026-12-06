@@ -408,22 +408,46 @@ public class CruisePreparationService {
                     BigDecimal ancillary = rs.getBigDecimal(4);
                     BigDecimal fixed = rs.getBigDecimal(5);
                     BigDecimal variableTotal = rs.getBigDecimal(6);
-                    if (!"VND".equals(rs.getString(7)) || !"DOMESTIC".equals(rs.getString(8))
+                    var supplyRows = jdbc.queryForList("""
+                            SELECT currency, cost_component_snapshot,
+                                   COALESCE(SUM(quantity * unit_cost_snapshot), 0) AS amt,
+                                   COUNT(*) FILTER (WHERE unit_cost_snapshot IS NULL OR cost_component_snapshot IS NULL) AS missing_cnt
+                            FROM "CruiseSupplyAssignment"
+                            WHERE cruise_id=? AND status IN ('DRAFT','CONFIRMED')
+                            GROUP BY currency, cost_component_snapshot
+                            """, cruiseId);
+                    BigDecimal supplyFixedVnd = BigDecimal.ZERO;
+                    boolean supplyIncomplete = false;
+                    for (var sRow : supplyRows) {
+                        long missingCnt = ((Number) sRow.get("missing_cnt")).longValue();
+                        String cur = sRow.get("currency") == null ? "" : String.valueOf(sRow.get("currency")).trim();
+                        if (missingCnt > 0 || !"VND".equals(cur)) {
+                            supplyIncomplete = true;
+                            break;
+                        }
+                        BigDecimal amt = (BigDecimal) sRow.get("amt");
+                        if (amt != null) supplyFixedVnd = supplyFixedVnd.add(amt);
+                    }
+                    BigDecimal totalFixed = fixed == null
+                            ? (supplyFixedVnd.signum() > 0 ? supplyFixedVnd : null)
+                            : fixed.add(supplyFixedVnd);
+                    BigDecimal totalVariable = variableTotal == null ? BigDecimal.ZERO : variableTotal;
+                    if (supplyIncomplete || !"VND".equals(rs.getString(7)) || !"DOMESTIC".equals(rs.getString(8))
                             || passengers == null || passengers <= 0 || fare == null || ancillary == null
-                            || fixed == null || variableTotal == null) {
+                            || totalFixed == null) {
                         return new EconomicsForecast("INCOMPLETE", passengers, minimum,
-                                fixed, null, null, null, null, null);
+                                totalFixed, null, null, null, null, null);
                     }
                     BigDecimal count = BigDecimal.valueOf(passengers);
-                    BigDecimal variable = variableTotal.divide(count, 8, java.math.RoundingMode.HALF_UP);
-                    BigDecimal contributionTotal = fare.add(ancillary).multiply(count).subtract(variableTotal);
+                    BigDecimal variable = totalVariable.divide(count, 8, java.math.RoundingMode.HALF_UP);
+                    BigDecimal contributionTotal = fare.add(ancillary).multiply(count).subtract(totalVariable);
                     BigDecimal contribution = contributionTotal.divide(count, 8, java.math.RoundingMode.HALF_UP);
                     boolean finite = contributionTotal.signum() > 0;
-                    BigDecimal breakEven = finite ? fixed.multiply(count)
+                    BigDecimal breakEven = finite ? totalFixed.multiply(count)
                             .divide(contributionTotal, 0, java.math.RoundingMode.CEILING) : null;
-                    BigDecimal cost = fixed.add(variableTotal);
+                    BigDecimal cost = totalFixed.add(totalVariable);
                     return new EconomicsForecast(finite ? "COMPLETE" : "NO_FINITE_BREAK_EVEN",
-                            passengers, minimum, fixed, variable, cost, contribution, breakEven,
+                            passengers, minimum, totalFixed, variable, cost, contribution, breakEven,
                             cost.divide(count, 8, java.math.RoundingMode.HALF_UP));
                 }, cruiseId, cruiseId);
     }

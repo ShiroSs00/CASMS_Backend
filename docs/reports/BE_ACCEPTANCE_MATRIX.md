@@ -126,3 +126,15 @@ AC 06-AC01–04, 08-AC04, 08-AC07 và SLOT-AC15 có yêu cầu trình bày/đi�
 ### Mở bán V3 chỉ cabin
 
 Ca tích hợp PostgreSQL Phase03 kiểm preflight không có fare, mở bán `CABIN_ONLY`, dữ liệu khám phá công khai theo loại phòng và báo giá thanh toán từ giá VND trong snapshot. Snapshot trạng thái APPROVED được dựng bằng bộ tạo snapshot thật, cổng READY nhân sự được giả lập. Ca này không thay thế nghiệm thu HTTP CRM trình hồ sơ, OPS duyệt và thanh toán trên cùng chuyến.
+
+
+## Hoàn thiện V3 Final Refactor (V52–V54 / V202–V204)
+
+| Nhóm | Phạm vi triển khai | Bằng chứng kiểm thử |
+| --- | --- | --- |
+| A · CRM & Workflow V3 | V3 mặc định, explicit V2 trả 410 `STAFFING_V2_CREATION_RETIRED`, gate đủ captain/crew/housekeeping trước dispatch, API `GET /options`, `GET`, `PUT /managers`, `POST/DELETE /company-staff`, bỏ HR khỏi `departmentProgress` V3. | Biên dịch sạch + kiểm contract controller/service. |
+| B · Nguồn cung & Giá chính thức | Bỏ `null->0` ở `ServicepackageService`, bổ sung `internal_guidance_allowed/source` + API chọn nhân viên hướng dẫn nội bộ, kế thừa station `LONG_TERM`, `ApprovedProgramPriceService` dùng chung (xử lý generated slot & `PROGRAM_PRICE_AMBIGUOUS`), mặc định `CABIN_ONLY` cho hồ sơ V3. | Biên dịch sạch + Flyway V52/V202. |
+| C · Service Bundle, Voucher & Booking | `CruiseServiceBundleService/Controller` (chỉ service+activity, giá từ thành phần, voucher %/cố định chỉ giảm gói, quota độc lập), `BookingService` cabin+package quote/verify/hold/confirm, `BookingServicePackageSnapshot` + grant chung `BookingFareBenefitSnapshot`, retire promo hardcode 410 `PROMO_CODE_RETIRED`. | `V3FinalAcceptanceTest` (3/3 PASS: 16,160,000 VND math, voucher caps/expiry, 410 promo), `BookingServiceTest` (19/19 PASS), Flyway V53/V203. |
+| D · Thuế, POS & Hóa đơn | `PosService` đọc giá approved + check `schedule.serviceId` + tính thuế từ `TaxRate` + lưu tax snapshot trên `Charge`; `InvoiceService` tách dòng V3 booking invoice & giữ `Charge.taxAmount` trên onboard invoice. | `InvoiceServiceTest` (booking & onboard lines PASS; 3 ca adjustment cũ lỗi pre-existing), Flyway V54/V204. |
+| E · Bảo hiểm, Quy định & Kinh tế | API optional insurance add-on (Finance tạo + public đọc), `CruisePassengerCoverage` snapshot theo khách, `BookingContract.regulation_snapshot` bất biến khi accept, tích hợp `CruiseSupplyAssignment` vào `economicsForecast`. | Biên dịch sạch + Flyway V54/V204. |
+| F · Migration & Inventory | `MigrationChecksumLockTest` (V1–V54 & V1–V204), `FlywayMigrationPostgresIntegrationTest` fresh V54 & upgrade V204 từ clone `casms`, `scripts/sequence_docs.py`. | Đang nghiệm thu kết quả Flyway PostgreSQL QA. |

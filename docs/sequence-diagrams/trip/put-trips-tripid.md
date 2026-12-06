@@ -1,13 +1,41 @@
 # PUT /trips/{tripId}
 
-Yêu cầu quyền `TRIP_UPDATE`.
+```mermaid
+sequenceDiagram
+    title PUT /trips/{tripId} — TripController.updateTrip
+    actor Client
+    participant Security as Spring Security / JWT filters
+    participant Controller as TripController
+    participant Service as Resolved application service
+    participant Repository as Repository collaborators
+    participant DB as Database
 
-TripService chuyển yêu cầu sang nhánh cập nhật draft và kiểm tra phạm vi nếu request ghi scope, countryCodes hoặc domesticRegions. Trip chưa khóa có địa lý đã bị tắt bị từ chối trước khi ghi, kể cả khi đổi sang địa lý đang bật. API trả 422 và yêu cầu tạo lại.
+    Client->>Security: PUT /trips/{tripId} + request
+    alt Authentication or authorization rejected
+        Security-->>Client: 401 / 403
+    else Request reaches handler
+        Security->>Controller: invoke updateTrip(...)
+        opt Bean validation when handler parameter has @Valid
+            Controller->>Controller: Validate request constraints
+        end
+        Controller->>Service: tripService.updateTrip()
 
-Trình tự xác thực, service, PostgreSQL và phản hồi nằm trong [luồng danh mục địa lý](../TRIP-GEOGRAPHY-FLOWS.md).
-
-## Ship schedule and fleet
-
-See the [reviewed flow](../TRIP-DEPARTURE-WINDOW.md) for authorization, validation, transaction boundaries and responses. This note covers the BE-09 to BE-20 change.
-
-Trip bounds use inclusive ship-local `HH:mm` values. See the [departure window flow](../TRIP-DEPARTURE-WINDOW.md).
+    Note over Controller,Service: Source branch: for TripPlanEntry entry : v.getEntries()
+    Note over Controller,Service: Source branch: for TripPlanStop stop : v.getStops()
+    Note over Controller,Service: Source branch: for TripScheduleVersion v : versions
+    Note over Controller,Service: Source branch: if !"VN".equalsIgnoreCase(excCountry)
+    Note over Controller,Service: Source branch: if !"VN".equalsIgnoreCase(portCountry)
+    Note over Controller,Service: Source branch: if !Objects.equals(trip.getEarliestDeparture(), request.getEarliestDeparture()
+    Note over Controller,Service: Source branch: if !invalidPortViolations.isEmpty()
+    Note over Controller,Service: Source branch: if !isLocked && geographyCatalog != null
+    Note over Controller,Service: Source branch: if !request.getDurationGroup().isValidDays(trip.getDurationDays())
+    Note over Controller,Service: Source branch: if !upperAllowed.contains(portCountry)
+    Note over Controller,Service: Source branch: if "DOMESTIC".equalsIgnoreCase(targetScope)
+    Note over Controller,Service: Source branch: if "INTERNATIONAL".equalsIgnoreCase(targetScope)
+        Note over Service,Repository: @Transactional present on traced service method. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
+        Note over Controller,Repository: No direct repository interaction found in traced method body
+        Service-->>Controller: Domain result
+        Controller-->>Client: HTTP response (verify DTO and status)
+    Note over Service,Client: Source throws BusinessException; HTTP mapping requires exception-handler review
+    end
+```

@@ -2,17 +2,32 @@
 
 ```mermaid
 sequenceDiagram
-    actor Ops as Operations Manager
-    participant API as SupplierController
-    participant Service as SupplierService
-    participant DB as PostgreSQL
-    Ops->>API: PUT với JWT
-    API->>Service: Kiểm quyền OPS và DTO
-    Service->>DB: Khóa Supplier, đối chiếu memberId và revision, kiểm điều kiện rồi cập nhật
-    alt Không hợp lệ
-        Service-->>API: Lỗi nghiệp vụ và rollback khi ghi
-    else Hợp lệ
-        Service-->>API: Kết quả roster
+    title PUT /suppliers/{id}/workforce/{memberId} — SupplierController.updateRosterMember
+    actor Client
+    participant Security as Spring Security / JWT filters
+    participant Controller as SupplierController
+    participant Service as Resolved application service
+    participant Repository as Repository collaborators
+    participant DB as Database
+
+    Client->>Security: PUT /suppliers/{id}/workforce/{memberId} + request
+    alt Authentication or authorization rejected
+        Security-->>Client: 401 / 403
+    else Request reaches handler
+        Security->>Controller: invoke updateRosterMember(...)
+        opt Bean validation when handler parameter has @Valid
+            Controller->>Controller: Validate request constraints
+        end
+        Controller->>Service: supplierService.updateRosterMember()
+
+    Note over Controller,Service: Source branch: if !current.memberCode().equals(input.memberCode().strip())
+    Note over Controller,Service: Source branch: if (input.credentialReference() != null && !hasReference
+    Note over Controller,Service: Source branch: if input.expectedRevision() != current.revision()
+    Note over Controller,Service: Source branch: if input.status(
+        Note over Service,Repository: No @Transactional found on traced service method; repository calls may still join an outer transaction. Static trace covers direct service body and immediate helper branches; deeper call paths may need review.
+        Note over Controller,Repository: No direct repository interaction found in traced method body
+        Service-->>Controller: Domain result
+        Controller-->>Client: HTTP response (verify DTO and status)
+
     end
-    API-->>Ops: HTTP response
 ```
