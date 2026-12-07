@@ -32,6 +32,8 @@ public class InvoiceService {
     private final InvoiceLineRepository invoiceLineRepository;
     private final BookingRepository bookingRepository;
     private final OnboardAccountRepository onboardAccountRepository;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private OnboardTransactionRepository onboardTransactionRepository;
 
     @Transactional
     public InvoiceResponse generateBookingInvoice(UUID bookingId, Integer expectedVersion) {
@@ -193,11 +195,12 @@ public class InvoiceService {
     public InvoiceResponse generateOnboardInvoice(
             UUID onboardAccountId, InvoiceDocumentType documentType) {
         if (documentType != InvoiceDocumentType.PreliminaryFolio
-                && documentType != InvoiceDocumentType.FinalStatement) {
+                && documentType != InvoiceDocumentType.FinalStatement
+                && documentType != InvoiceDocumentType.AdjustmentStatement) {
             throw new BusinessException(
                     HttpStatus.BAD_REQUEST,
                     "INVALID_DOCUMENT_TYPE",
-                    "Document type must be PreliminaryFolio or FinalStatement");
+                    "Document type must be PreliminaryFolio, FinalStatement, or AdjustmentStatement");
         }
 
         OnboardAccount account =
@@ -212,6 +215,25 @@ public class InvoiceService {
                 chargeRepository
                         .findByTransaction_OnboardAccount_OnboardAccountIdOrderByChargedAtAsc(
                                 onboardAccountId);
+
+        List<OnboardTransaction> reversalTxs = onboardTransactionRepository == null ? List.of() :
+                onboardTransactionRepository
+                        .findByOnboardAccount_OnboardAccountIdOrderByTransactionTimeDesc(
+                                onboardAccountId)
+                        .stream()
+                        .filter(tx -> tx.getStatus() == com.casms.payment.enums.TransactionStatus.POSTED
+                                && (tx.getTransactionType() == com.casms.payment.enums.TransactionType.VOID
+                                        || tx.getTransactionType() == com.casms.payment.enums.TransactionType.REVERSAL
+                                        || tx.getTransactionType() == com.casms.payment.enums.TransactionType.REFUND))
+                        .sorted(Comparator.comparing(OnboardTransaction::getTransactionTime))
+                        .toList();
+
+        Map<UUID, Charge> chargeByTxId = new HashMap<>();
+        for (Charge c : charges) {
+            if (c.getTransaction() != null && c.getTransaction().getTransactionId() != null) {
+                chargeByTxId.put(c.getTransaction().getTransactionId(), c);
+            }
+        }
 
         Optional<Invoice> existing =
                 invoiceRepository.findFirstByOnboardAccount_OnboardAccountIdOrderByVersionNoDesc(
@@ -231,6 +253,10 @@ public class InvoiceService {
         for (Charge c : charges) {
             totalAmount = totalAmount.add(c.getNetAmount());
         }
+        for (OnboardTransaction rev : reversalTxs) {
+            totalAmount = totalAmount.subtract(rev.getAmount().abs());
+        }
+        BigDecimal netDue = totalAmount.max(BigDecimal.ZERO);
 
         String onboardCurrency =
                 charges.stream()
@@ -241,7 +267,8 @@ public class InvoiceService {
                                                 && !c.getTransaction().getCurrencyCode().isBlank())
                         .map(c -> c.getTransaction().getCurrencyCode().trim())
                         .findFirst()
-                        .orElse("USD");
+                        .orElse(account.getBaseCurrency() != null && !account.getBaseCurrency().isBlank()
+                                ? account.getBaseCurrency().trim() : "USD");
 
         Invoice invoice = new Invoice();
         invoice.setOnboardAccount(account);
@@ -251,8 +278,8 @@ public class InvoiceService {
         invoice.setIssuedAt(Instant.now());
         invoice.setSourceCutoffAt(Instant.now());
         invoice.setCurrency(onboardCurrency);
-        invoice.setSnapshotTotalAmount(totalAmount);
-        invoice.setSnapshotNetAmountDue(totalAmount);
+        invoice.setSnapshotTotalAmount(netDue);
+        invoice.setSnapshotNetAmountDue(netDue);
         invoice.setStatus(InvoiceStatus.Issued);
         invoice.setDocumentReference("DOC-" + reference);
 
@@ -260,35 +287,137 @@ public class InvoiceService {
 
         List<InvoiceLine> savedLines = new ArrayList<>();
         int lineNo = 1;
-        for (Charge c : charges) {
-            InvoiceLine line = new InvoiceLine();
-            line.setInvoice(savedInvoice);
-            line.setLineNo(lineNo++);
-            String passengerName =
-                    c.getPassenger() != null && c.getPassenger().getFullName() != null
-                            ? c.getPassenger().getFullName()
-                            : "Khách hàng";
-            line.setDescriptionSnapshot(
-                    c.getSourceType()
-                            + " - "
-                            + passengerName
-                            + " (Ref: "
-                            + c.getSourceReferenceId()
-                            + ")");
-            line.setQuantitySnapshot(
-                    c.getQuantity() != null && c.getQuantity().compareTo(BigDecimal.ZERO) > 0
-                            ? c.getQuantity()
-                            : BigDecimal.ONE);
-            BigDecimal chargeTax = c.getTaxAmount() != null ? c.getTaxAmount() : BigDecimal.ZERO;
-            BigDecimal chargeBase = c.getGrossAmount() != null
-                    ? c.getGrossAmount()
-                    : c.getNetAmount().subtract(chargeTax).max(BigDecimal.ZERO);
-            line.setBaseAmountSnapshot(chargeBase);
-            line.setTaxAmountSnapshot(chargeTax);
-            line.setTotalAmountSnapshot(c.getNetAmount());
-            line.setSourceCharge(c);
-            line.setBookingFareAmountSnapshot(null);
-            savedLines.add(invoiceLineRepository.save(line));
+        if (documentType == InvoiceDocumentType.AdjustmentStatement) {
+            // AdjustmentStatement preserves full audit trail with signed negative reversal lines
+            // (enforced by DB trigger validate_invoice_reversal_document).
+            for (Charge c : charges) {
+                InvoiceLine line = new InvoiceLine();
+                line.setInvoice(savedInvoice);
+                line.setLineNo(lineNo++);
+                String passengerName =
+                        c.getPassenger() != null && c.getPassenger().getFullName() != null
+                                ? c.getPassenger().getFullName()
+                                : "Khách hàng";
+                line.setDescriptionSnapshot(
+                        c.getSourceType()
+                                + " - "
+                                + passengerName
+                                + " (Ref: "
+                                + c.getSourceReferenceId()
+                                + ")");
+                line.setQuantitySnapshot(
+                        c.getQuantity() != null && c.getQuantity().compareTo(BigDecimal.ZERO) > 0
+                                ? c.getQuantity()
+                                : BigDecimal.ONE);
+                BigDecimal chargeTax = c.getTaxAmount() != null ? c.getTaxAmount() : BigDecimal.ZERO;
+                BigDecimal chargeBase = c.getGrossAmount() != null
+                        ? c.getGrossAmount()
+                        : c.getNetAmount().subtract(chargeTax).max(BigDecimal.ZERO);
+                line.setBaseAmountSnapshot(chargeBase);
+                line.setTaxAmountSnapshot(chargeTax);
+                line.setTotalAmountSnapshot(c.getNetAmount());
+                line.setSourceCharge(c);
+                line.setBookingFareAmountSnapshot(null);
+                savedLines.add(invoiceLineRepository.save(line));
+            }
+            for (OnboardTransaction rev : reversalTxs) {
+                BigDecimal revAbs = rev.getAmount().abs();
+                Charge origCharge = rev.getOriginalTransaction() != null
+                        ? chargeByTxId.get(rev.getOriginalTransaction().getTransactionId())
+                        : null;
+                BigDecimal revTaxNote = BigDecimal.ZERO;
+                if (origCharge != null && origCharge.getNetAmount() != null && origCharge.getNetAmount().signum() > 0) {
+                    BigDecimal origTax = origCharge.getTaxAmount() != null ? origCharge.getTaxAmount() : BigDecimal.ZERO;
+                    if (revAbs.compareTo(origCharge.getNetAmount()) >= 0) {
+                        revTaxNote = origTax;
+                    } else {
+                        int scale = "VND".equalsIgnoreCase(onboardCurrency) ? 0 : 2;
+                        revTaxNote = origTax.multiply(revAbs)
+                                .divide(origCharge.getNetAmount(), scale, java.math.RoundingMode.HALF_UP);
+                    }
+                }
+                InvoiceLine revLine = new InvoiceLine();
+                revLine.setInvoice(savedInvoice);
+                revLine.setLineNo(lineNo++);
+                String revDesc = rev.getDescription() != null && !rev.getDescription().isBlank()
+                        ? rev.getDescription()
+                        : (rev.getSourceType() != null ? rev.getSourceType() : rev.getTransactionType().name());
+                revLine.setDescriptionSnapshot(
+                        "Hoàn tiền / Đảo giao dịch (" + rev.getTransactionType().name() + ") - " + revDesc
+                                + (revTaxNote.signum() > 0 ? " [VAT đảo: " + revTaxNote.toPlainString() + "]" : ""));
+                revLine.setQuantitySnapshot(BigDecimal.ONE);
+                // Match invoice_line_source_or_reversal_check: signed reversal lines carry
+                // base=total=-revAbs, tax=0, source_charge_id=null, booking_fare_amount_snapshot=null.
+                revLine.setBaseAmountSnapshot(revAbs.negate());
+                revLine.setTaxAmountSnapshot(BigDecimal.ZERO);
+                revLine.setTotalAmountSnapshot(revAbs.negate());
+                revLine.setSourceCharge(null);
+                revLine.setBookingFareAmountSnapshot(null);
+                savedLines.add(invoiceLineRepository.save(revLine));
+            }
+        } else {
+            // PreliminaryFolio / FinalStatement only carry non-negative net lines
+            // (signed reversal lines belong strictly on AdjustmentStatement).
+            Map<UUID, BigDecimal> reversedByOrigTxId = new HashMap<>();
+            for (OnboardTransaction rev : reversalTxs) {
+                if (rev.getOriginalTransaction() != null && rev.getOriginalTransaction().getTransactionId() != null) {
+                    reversedByOrigTxId.merge(
+                            rev.getOriginalTransaction().getTransactionId(),
+                            rev.getAmount().abs(),
+                            BigDecimal::add);
+                }
+            }
+            int scale = "VND".equalsIgnoreCase(onboardCurrency) ? 0 : 2;
+            for (Charge c : charges) {
+                BigDecimal origNet = c.getNetAmount() != null ? c.getNetAmount() : BigDecimal.ZERO;
+                BigDecimal reversed = (c.getTransaction() != null && c.getTransaction().getTransactionId() != null)
+                        ? reversedByOrigTxId.getOrDefault(c.getTransaction().getTransactionId(), BigDecimal.ZERO)
+                        : BigDecimal.ZERO;
+                BigDecimal remainingNet = origNet.subtract(reversed);
+                if (remainingNet.signum() <= 0) {
+                    // Fully voided/refunded before statement issuance: omit from positive statement
+                    // while preserving the historical Charge row intact in the ledger.
+                    continue;
+                }
+                BigDecimal origTax = c.getTaxAmount() != null ? c.getTaxAmount() : BigDecimal.ZERO;
+                BigDecimal origBase = c.getGrossAmount() != null
+                        ? c.getGrossAmount()
+                        : origNet.subtract(origTax).max(BigDecimal.ZERO);
+                BigDecimal lineTax;
+                BigDecimal lineBase;
+                if (reversed.signum() <= 0) {
+                    lineTax = origTax;
+                    lineBase = origBase;
+                } else {
+                    lineTax = origTax.multiply(remainingNet)
+                            .divide(origNet, scale, java.math.RoundingMode.HALF_UP);
+                    lineBase = remainingNet.subtract(lineTax).max(BigDecimal.ZERO);
+                }
+                InvoiceLine line = new InvoiceLine();
+                line.setInvoice(savedInvoice);
+                line.setLineNo(lineNo++);
+                String passengerName =
+                        c.getPassenger() != null && c.getPassenger().getFullName() != null
+                                ? c.getPassenger().getFullName()
+                                : "Khách hàng";
+                line.setDescriptionSnapshot(
+                        c.getSourceType()
+                                + " - "
+                                + passengerName
+                                + " (Ref: "
+                                + c.getSourceReferenceId()
+                                + ")");
+                line.setQuantitySnapshot(
+                        c.getQuantity() != null && c.getQuantity().compareTo(BigDecimal.ZERO) > 0
+                                ? c.getQuantity()
+                                : BigDecimal.ONE);
+                line.setBaseAmountSnapshot(lineBase);
+                line.setTaxAmountSnapshot(lineTax);
+                line.setTotalAmountSnapshot(remainingNet);
+                line.setSourceCharge(c);
+                line.setBookingFareAmountSnapshot(null);
+                savedLines.add(invoiceLineRepository.save(line));
+            }
         }
 
         return toInvoiceResponse(savedInvoice, savedLines);

@@ -171,7 +171,12 @@ public final class PosDtos {
 
     public record ReverseSaleInput(
             ReversalKind reversalKind,
-            @Size(max = 500) String reason) {}
+            @Min(1) @Max(500) Integer returnedQuantity,
+            @Size(max = 500) String reason) {
+        public ReverseSaleInput(ReversalKind reversalKind, String reason) {
+            this(reversalKind, null, reason);
+        }
+    }
 
     public enum SaleKind { SERVICE, PRODUCT }
 

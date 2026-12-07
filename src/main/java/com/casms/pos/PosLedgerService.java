@@ -22,7 +22,7 @@ import java.util.UUID;
 @Transactional
 public class PosLedgerService {
     private final JdbcTemplate jdbc;
-    private static final String USAGE_TYPES = "transaction_type IN ('CHARGE','VOID','ADJUSTMENT')";
+    private static final String USAGE_TYPES = "transaction_type IN ('CHARGE','VOID','ADJUSTMENT','REVERSAL','REFUND')";
 
     public void lockAccount(UUID id) {
         if (jdbc.queryForList(

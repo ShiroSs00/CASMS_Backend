@@ -1517,6 +1517,11 @@ public class StaffingWorkflowService {
                             AND NOT EXISTS (SELECT 1 FROM "StaffingV2ServicePlacement" v
                                 WHERE v.request_id=sp.request_id AND v.service_id=sp.service_id)
                         ) p ORDER BY p.service_id),
+                    ARRAY(SELECT jsonb_build_array(csa.assignment_id,csa.area_id,csa.terminal_id)
+                        FROM "CruiseSupplyAssignment" csa
+                        WHERE csa.cruise_id=c.cruise_id AND csa.status<>'CANCELLED'
+                          AND csa.service_schedule_id IS NOT NULL
+                        ORDER BY csa.assignment_id),
                     ARRAY(SELECT jsonb_build_array(n.area_id,n.position_code,n.required_count,n.plan_revision)
                         FROM "StaffingNeed" n WHERE n.request_id=req.request_id ORDER BY n.area_id,n.position_code)
                 )::text)
@@ -1545,7 +1550,9 @@ public class StaffingWorkflowService {
                         OR (NOT EXISTS (SELECT 1 FROM "StaffingNeed" n
                                 WHERE n.request_id=req.request_id AND n.area_id=a.area_id)
                             AND NOT EXISTS (SELECT 1 FROM "StaffingServicePlacement" sp
-                                WHERE sp.request_id=req.request_id AND sp.area_id=a.area_id))))
+                                WHERE sp.request_id=req.request_id AND sp.area_id=a.area_id)
+                            AND NOT EXISTS (SELECT 1 FROM "CruiseSupplyAssignment" csa
+                                WHERE csa.cruise_id=c.cruise_id AND csa.area_id=a.area_id AND csa.status<>'CANCELLED'))))
                   AND NOT EXISTS (
                     SELECT 1 FROM "StaffingPlannedOnboardService" s JOIN "Service" svc USING(service_id)
                     WHERE s.cruise_id=c.cruise_id
@@ -1574,6 +1581,11 @@ public class StaffingWorkflowService {
                         WHERE a.request_id=req.request_id ORDER BY a.area_id),
                     ARRAY(SELECT jsonb_build_array(p.service_id,p.area_id,p.terminal_id,p.permissions_snapshot)
                         FROM "StaffingV2ServicePlacement" p WHERE p.request_id=req.request_id ORDER BY p.service_id),
+                    ARRAY(SELECT jsonb_build_array(csa.assignment_id,csa.area_id,csa.terminal_id)
+                        FROM "CruiseSupplyAssignment" csa
+                        WHERE csa.cruise_id=c.cruise_id AND csa.status<>'CANCELLED'
+                          AND csa.service_schedule_id IS NOT NULL
+                        ORDER BY csa.assignment_id),
                     ARRAY(SELECT jsonb_build_array(n.area_id,n.position_code,n.required_count,n.plan_revision)
                         FROM "StaffingNeed" n WHERE n.request_id=req.request_id ORDER BY n.area_id,n.position_code)
                 )::text)
@@ -2030,6 +2042,11 @@ public class StaffingWorkflowService {
                     WHERE request_id=? AND area_id=? AND terminal_id=?
                     """, requestId, areaId, input.terminalId());
             if (cleared != 1) throw conflict("STAFFING_POS_PLACEMENT_OUT_OF_SCOPE");
+            jdbc.update("""
+                    UPDATE "CruiseSupplyAssignment"
+                    SET terminal_id=NULL, revision=revision+1
+                    WHERE cruise_id=? AND area_id=? AND terminal_id=? AND status<>'CANCELLED'
+                    """, cruise, areaId, input.terminalId());
             posAccess.detachAreaForPlacement(input.terminalId(), areaId, cruise);
             bump(requestId);
             decision(requestId, request.revision()+1, "AREA_POS_DETACHED", actor,
@@ -2058,11 +2075,24 @@ public class StaffingWorkflowService {
                         .forEach(need -> need.assignedUserIds().forEach(member ->
                                 syncServiceAreaAndDuty(cruiseId, need.areaId(), serviceId, member, false, actor, false)));
             }
+            boolean multipleAssignments = false;
+            if (serviceId != null) {
+                long assignCount = jdbc.queryForObject("""
+                        SELECT count(*) FROM "CruiseSupplyAssignment" a
+                        JOIN "ServiceSchedule" ss ON ss.service_schedule_id=a.service_schedule_id
+                        WHERE a.cruise_id=? AND ss.service_id=? AND a.status<>'CANCELLED'
+                        """, Long.class, cruiseId, serviceId);
+                multipleAssignments = assignCount > 1;
+                if (multipleAssignments && supplyAssignmentId == null) {
+                    throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "STAFFING_SUPPLY_ASSIGNMENT_REQUIRED",
+                            "Dịch vụ có nhiều nguồn cung trên chuyến; bắt buộc chỉ định supplyAssignmentId khi gán khu vực/POS.");
+                }
+            }
             placeV2(requestId, cruiseId, areaId, terminalId, serviceId, request.hrBeforeShip(),
-                    Boolean.TRUE.equals(confirmMove), expectedCurrentAreaId);
+                    Boolean.TRUE.equals(confirmMove), expectedCurrentAreaId, multipleAssignments);
             if (serviceId != null) {
                 confirmServiceLocationProposal(cruiseId, serviceId, actor.getUserId());
-                bindSupplyAssignmentPlacement(cruiseId, serviceId, supplyAssignmentId, areaId, terminalId);
+                bindSupplyAssignmentPlacement(requestId, cruiseId, serviceId, supplyAssignmentId, areaId, terminalId);
             }
             bump(requestId);
             decision(requestId, expectedRevision + 1, serviceId == null ? "AREA_POS_PLACED" : "SERVICE_PLACED",
@@ -2126,8 +2156,14 @@ public class StaffingWorkflowService {
         return reviewDetails(requestId, actor);
     }
 
-    private void bindSupplyAssignmentPlacement(UUID cruiseId, UUID serviceId, UUID supplyAssignmentId,
+    private void bindSupplyAssignmentPlacement(UUID requestId, UUID cruiseId, UUID serviceId, UUID supplyAssignmentId,
                                                UUID areaId, UUID terminalId) {
+        UUID effectiveTerminal = terminalId;
+        if (effectiveTerminal == null && requestId != null && areaId != null) {
+            effectiveTerminal = jdbc.queryForList(
+                    "SELECT terminal_id FROM \"StaffingActiveArea\" WHERE request_id=? AND area_id=?",
+                    UUID.class, requestId, areaId).stream().filter(Objects::nonNull).findFirst().orElse(null);
+        }
         if (supplyAssignmentId != null) {
             int updated = jdbc.update("""
                     UPDATE "CruiseSupplyAssignment" a
@@ -2135,7 +2171,7 @@ public class StaffingWorkflowService {
                     FROM "ServiceSchedule" ss
                     WHERE a.assignment_id=? AND a.cruise_id=? AND a.status<>'CANCELLED'
                       AND ss.service_schedule_id=a.service_schedule_id AND ss.service_id=?
-                    """, areaId, terminalId, supplyAssignmentId, cruiseId, serviceId);
+                    """, areaId, effectiveTerminal, supplyAssignmentId, cruiseId, serviceId);
             if (updated != 1) {
                 throw conflict("STAFFING_SUPPLY_ASSIGNMENT_OUT_OF_SCOPE");
             }
@@ -2148,12 +2184,16 @@ public class StaffingWorkflowService {
                 JOIN "ServiceSchedule" ss ON ss.service_schedule_id=a.service_schedule_id
                 WHERE a.cruise_id=? AND ss.service_id=? AND a.status<>'CANCELLED'
                 """, UUID.class, cruiseId, serviceId);
+        if (candidates.size() > 1) {
+            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "STAFFING_SUPPLY_ASSIGNMENT_REQUIRED",
+                    "Dịch vụ có nhiều nguồn cung trên chuyến; bắt buộc chỉ định supplyAssignmentId khi gán khu vực/POS.");
+        }
         if (candidates.size() == 1) {
             jdbc.update("""
                     UPDATE "CruiseSupplyAssignment"
                     SET area_id=?, terminal_id=COALESCE(?, terminal_id), revision=revision+1
                     WHERE assignment_id=?
-                    """, areaId, terminalId, candidates.getFirst());
+                    """, areaId, effectiveTerminal, candidates.getFirst());
         }
     }
 
@@ -2169,7 +2209,8 @@ public class StaffingWorkflowService {
     }
 
     private void placeV2(UUID id, UUID cruise, UUID area, UUID terminal, UUID service,
-                         boolean hrBeforeShip, boolean confirmMove, UUID expectedCurrentAreaId) {
+                         boolean hrBeforeShip, boolean confirmMove, UUID expectedCurrentAreaId,
+                         boolean multipleSupplyAssignments) {
         var placement = jdbc.query("""
                 SELECT eligible.ship_id, deck.deck_id
                 FROM "StaffingActiveArea" a
@@ -2201,6 +2242,10 @@ public class StaffingWorkflowService {
                     WHERE request_id=? AND area_id<>? AND terminal_id=?
                     """, id, area, terminal);
             jdbc.update("""
+                    UPDATE "CruiseSupplyAssignment" SET terminal_id=NULL, revision=revision+1
+                    WHERE cruise_id=? AND area_id IS DISTINCT FROM ? AND terminal_id=? AND status<>'CANCELLED'
+                    """, cruise, area, terminal);
+            jdbc.update("""
                     UPDATE "StaffingActiveArea" SET terminal_id=? WHERE request_id=? AND area_id=?
                     """, terminal, id, area);
         }
@@ -2215,10 +2260,19 @@ public class StaffingWorkflowService {
                 throw conflict("STAFFING_SERVICE_POS_PERMISSION_REQUIRED");
             }
         }
-        jdbc.update("""
-                INSERT INTO "StaffingServicePlacement" (request_id,service_id,area_id) VALUES (?,?,?)
-                ON CONFLICT (request_id,service_id) DO UPDATE SET area_id=excluded.area_id
-                """, id, service, area);
+        if (multipleSupplyAssignments) {
+            // Preserve existing legacy/compat row without overwriting another supplier's placement;
+            // CruiseSupplyAssignment.(area_id, terminal_id) is the authoritative V3 per-assignment placement.
+            jdbc.update("""
+                    INSERT INTO "StaffingServicePlacement" (request_id,service_id,area_id) VALUES (?,?,?)
+                    ON CONFLICT (request_id,service_id) DO NOTHING
+                    """, id, service, area);
+        } else {
+            jdbc.update("""
+                    INSERT INTO "StaffingServicePlacement" (request_id,service_id,area_id) VALUES (?,?,?)
+                    ON CONFLICT (request_id,service_id) DO UPDATE SET area_id=excluded.area_id
+                    """, id, service, area);
+        }
     }
 
     private record ApprovedRequest(boolean shipReview, String fingerprint, boolean asmProgram, String serviceFingerprint,

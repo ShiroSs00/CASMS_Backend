@@ -497,7 +497,13 @@ public class CruiseServiceBundleService {
                         SELECT w.service_schedule_id, s.service_name, s.unit_code,
                                COALESCE(w.proposed_sale_amount, s.price) AS sale_price,
                                COALESCE(w.proposed_sale_currency, s.currency_code) AS currency,
-                               COALESCE(w.capacity, s.capacity) AS cap
+                               COALESCE(w.capacity, s.capacity) AS cap,
+                               COALESCE((
+                                   SELECT o.fulfillment_mode FROM "CruiseSupplyAssignment" a
+                                   JOIN "SupplierContractOffering" o ON o.offering_id=a.offering_id
+                                   WHERE a.service_schedule_id=w.service_schedule_id AND a.status IN ('DRAFT','CONFIRMED')
+                                   ORDER BY a.created_at DESC LIMIT 1
+                               ), 'SERVICE_ONLY') AS fulfillment_mode
                         FROM "ServiceSchedule" w
                         JOIN "Service" s USING (service_id)
                         WHERE w.cruise_id=? AND w.service_id=? AND w.status<>'CANCELLED'
@@ -509,7 +515,17 @@ public class CruiseServiceBundleService {
                     throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "SERVICE_PACKAGE_PROGRAM_MISSING",
                             "Dịch vụ không nằm trong chương trình hợp lệ của chuyến.");
                 }
-                var pRow = progRows.getFirst();
+                // Filter out MENU_ONLY schedules: SERVICE_ONLY and HYBRID service portion are packagable,
+                // MENU_ONLY sells retail products via menu only and cannot be included as a service entitlement.
+                // Never block the whole Service if another supplier on the same cruise provides SERVICE_ONLY or HYBRID.
+                var eligibleRows = progRows.stream()
+                        .filter(r -> !"MENU_ONLY".equals(String.valueOf(r.get("fulfillment_mode"))))
+                        .toList();
+                if (eligibleRows.isEmpty()) {
+                    throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "SERVICE_MENU_ONLY_NOT_PACKAGABLE",
+                            "Lịch dịch vụ này chỉ bán sản phẩm theo menu (MENU_ONLY), không thể đưa vào quyền lợi gói dịch vụ.");
+                }
+                var pRow = eligibleRows.getFirst();
                 UUID resolvedScheduleId = (UUID) pRow.get("service_schedule_id");
                 String unitCode = item.unitCode() != null && !item.unitCode().isBlank()
                         ? item.unitCode().trim() : String.valueOf(pRow.get("unit_code"));

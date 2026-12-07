@@ -1390,7 +1390,10 @@ public class InternationalCruisePaymentService {
                 SettlementItem item = new SettlementItem();
                 item.setFinalSettlement(savedSettlement);
                 item.setSourceTransaction(tx);
-                item.setItemType(tx.getTransactionType().name());
+                item.setItemType(
+                        tx.getTransactionType() == TransactionType.VOID
+                                ? "REVERSAL"
+                                : tx.getTransactionType().name());
                 String desc = tx.getDescription() != null && !tx.getDescription().isBlank()
                         ? tx.getDescription()
                         : (tx.getServiceReference() != null && !tx.getServiceReference().isBlank()

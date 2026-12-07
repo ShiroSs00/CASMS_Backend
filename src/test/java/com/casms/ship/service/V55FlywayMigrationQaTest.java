@@ -50,7 +50,7 @@ class V55FlywayMigrationQaTest {
                 .load();
         var res56 = cons56.migrate();
         assertTrue(res56.success);
-        assertEquals("56", res56.targetSchemaVersion);
+        assertEquals("57", res56.targetSchemaVersion);
 
         // 3. Fresh Consolidated V1..V56
         Flyway fresh56 = Flyway.configure()
@@ -59,7 +59,7 @@ class V55FlywayMigrationQaTest {
                 .load();
         var resFresh = fresh56.migrate();
         assertTrue(resFresh.success);
-        assertEquals("56", resFresh.targetSchemaVersion);
+        assertEquals("57", resFresh.targetSchemaVersion);
 
         // 4. Legacy V1..V204 -> V206 (includes V205 + V206)
         Flyway leg204 = Flyway.configure()
@@ -77,7 +77,7 @@ class V55FlywayMigrationQaTest {
                 .load();
         var res206 = leg206.migrate();
         assertTrue(res206.success);
-        assertEquals("206", res206.targetSchemaVersion);
+        assertEquals("207", res206.targetSchemaVersion);
 
         // Verify key seeded records remain ESTIMATE / INACTIVE (never auto-activated)
         try (Connection c = DriverManager.getConnection(url("qa_cons_upgrade"), user, pass);

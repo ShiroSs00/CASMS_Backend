@@ -295,6 +295,7 @@ public class CruiseSupplierWorkforceService {
         // Check valid assigned members (both team-based and individual)
         var assignedRows = jdbc.queryForList("""
                 SELECT m.member_id, m.duty_role, upper(member.position_code) AS position_code,
+                       member.credential_type,
                        member.credential_reference,
                        nullif(btrim(member.credential_reference),'') IS NOT NULL
                            AND member.credential_valid_until >= ((c.return_datetime - interval '1 microsecond')
@@ -338,6 +339,7 @@ public class CruiseSupplierWorkforceService {
         long hk = 0;
         Map<String, Integer> roleCounts = new LinkedHashMap<>();
         Map<String, Integer> validCredByRole = new LinkedHashMap<>();
+        Map<String, List<String>> credTypesByRole = new LinkedHashMap<>();
         Map<String, List<String>> credRefsByRole = new LinkedHashMap<>();
         Map<UUID, Map<String, Integer>> rolesByAssignment = new LinkedHashMap<>();
         Set<UUID> seenMembers = new java.util.HashSet<>();
@@ -348,6 +350,7 @@ public class CruiseSupplierWorkforceService {
             String dutyRole = String.valueOf(r.get("duty_role"));
             String pos = String.valueOf(r.get("position_code"));
             boolean credValid = Boolean.TRUE.equals(r.get("cred_valid"));
+            String credType = r.get("credential_type") == null ? "" : String.valueOf(r.get("credential_type")).trim().toUpperCase(Locale.ROOT);
             String credRef = r.get("credential_reference") == null ? "" : String.valueOf(r.get("credential_reference"));
             if ("CAPTAIN".equals(dutyRole)) {
                 captains++;
@@ -361,6 +364,7 @@ public class CruiseSupplierWorkforceService {
             rolesByAssignment.computeIfAbsent(aid, k -> new LinkedHashMap<>()).merge(pos, 1, Integer::sum);
             if (credValid) {
                 validCredByRole.merge(pos, 1, Integer::sum);
+                credTypesByRole.computeIfAbsent(pos, k -> new ArrayList<>()).add(credType);
                 credRefsByRole.computeIfAbsent(pos, k -> new ArrayList<>()).add(credRef);
             }
         }
@@ -434,14 +438,18 @@ public class CruiseSupplierWorkforceService {
                 """, Long.class, cruiseId);
         if (staleWindowCount > 0) blockers.add("WORKFORCE_SCHEDULE_WINDOW_STALE");
 
-        // Preserve already-approved pre-V55 dossiers (which had no workforceRequirementV3 or team assignments)
+        // Preserve already-approved pre-V55 dossiers that are PUBLISHED/IN_PROGRESS/COMPLETED (not re-opened/edited).
+        // When a dossier is edited or re-submitted (DRAFT or latest review <> APPROVED), apply current V55 requirements.
         boolean preV55ApprovedDossier = teamAssignments.isEmpty() && Boolean.TRUE.equals(jdbc.queryForObject("""
                 SELECT EXISTS (
-                    SELECT 1 FROM "CruisePlanReview"
-                    WHERE cruise_id=? AND status='APPROVED'
-                      AND snapshot IS NOT NULL
-                      AND snapshot -> 'workforceRequirementV3' IS NULL
-                      AND snapshot -> 'workforceTeamsV3' IS NULL
+                    SELECT 1 FROM "CruisePlanReview" r
+                    JOIN "Cruise" c ON c.cruise_id=r.cruise_id
+                    WHERE r.cruise_id=? AND r.status='APPROVED'
+                      AND r.revision = (SELECT MAX(revision) FROM "CruisePlanReview" WHERE cruise_id=r.cruise_id)
+                      AND c.status IN ('PUBLISHED','IN_PROGRESS','COMPLETED')
+                      AND r.snapshot IS NOT NULL
+                      AND r.snapshot -> 'workforceRequirementV3' IS NULL
+                      AND r.snapshot -> 'workforceTeamsV3' IS NULL
                 )
                 """, Boolean.class, cruiseId));
 
@@ -469,11 +477,26 @@ public class CruiseSupplierWorkforceService {
             for (var e : req.credentialRequirements().entrySet()) {
                 String role = e.getKey().toUpperCase(Locale.ROOT);
                 int required = req.minimumRoleCounts().getOrDefault(role, 0);
+                List<String> types = credTypesByRole.getOrDefault(role, List.of());
                 List<String> refs = credRefsByRole.getOrDefault(role, List.of());
                 String requiredType = extractRequiredCredentialType(e.getValue());
-                long matchedCount = requiredType == null
-                        ? validCredByRole.getOrDefault(role, 0)
-                        : refs.stream().filter(ref -> ref.toUpperCase(Locale.ROOT).contains(requiredType)).count();
+                long matchedCount;
+                if (requiredType == null) {
+                    matchedCount = validCredByRole.getOrDefault(role, 0);
+                } else {
+                    long count = 0;
+                    for (int i = 0; i < types.size(); i++) {
+                        String ct = types.get(i);
+                        String ref = i < refs.size() ? refs.get(i) : "";
+                        // Prefer structured credential_type exact match; fallback to structured prefix only for legacy null rows
+                        if (!ct.isEmpty()) {
+                            if (requiredType.equals(ct)) count++;
+                        } else if (ref.toUpperCase(Locale.ROOT).startsWith(requiredType)) {
+                            count++;
+                        }
+                    }
+                    matchedCount = count;
+                }
                 if (required > 0 && matchedCount < required) {
                     blockers.add(requiredType == null
                             ? "WORKFORCE_CREDENTIAL_SHORTAGE:" + role + ":required=" + required + ",actual=" + matchedCount
@@ -679,11 +702,12 @@ public class CruiseSupplierWorkforceService {
                 blockers.add("ROSTER_ROLE_MISMATCH");
             }
             int billableQty = computeBillableQuantity(pricingUnit, plannedHeadcount, ctx.chargeableDays());
+            int quotaNeeded = computeQuotaConsumption(pricingUnit, plannedHeadcount);
             Integer maxQty = r.get("offering_max_qty") == null ? null : ((Number) r.get("offering_max_qty")).intValue();
             if (offeringId != null && maxQty != null) {
-                int usedQty = existingOfferingUsedQuantity(offeringId, ctx);
-                if (usedQty + billableQty > maxQty) {
-                    blockers.add("OFFERING_QUOTA_EXCEEDED:used=" + usedQty + ",requested=" + billableQty + ",max=" + maxQty);
+                int usedQuota = existingOfferingUsedQuota(offeringId, ctx);
+                if (usedQuota + quotaNeeded > maxQty) {
+                    blockers.add("OFFERING_QUOTA_EXCEEDED:used=" + usedQuota + ",requested=" + quotaNeeded + ",max=" + maxQty);
                 }
             }
             BigDecimal unitCost = r.get("offering_unit_cost") != null
@@ -865,13 +889,14 @@ public class CruiseSupplierWorkforceService {
             throw conflict("CRUISE_WORKFORCE_CAPTAIN_COUNT");
         }
 
-        // Cumulative offering quota check
+        // Cumulative concurrent offering quota check (distinct from billableDays & billableQty)
         String pricingUnit = String.valueOf(t.get("pricing_unit"));
         int billableQty = computeBillableQuantity(pricingUnit, plannedHeadcount, ctx.chargeableDays());
+        int quotaNeeded = computeQuotaConsumption(pricingUnit, plannedHeadcount);
         Integer maxQty = t.get("max_quantity") == null ? null : ((Number) t.get("max_quantity")).intValue();
         if (maxQty != null) {
-            int usedQty = existingOfferingUsedQuantity(offeringId, ctx);
-            if (usedQty + billableQty > maxQty) {
+            int usedQuota = existingOfferingUsedQuota(offeringId, ctx);
+            if (usedQuota + quotaNeeded > maxQty) {
                 throw conflict("WORKFORCE_OFFERING_QUOTA_EXCEEDED");
             }
         }
@@ -926,9 +951,25 @@ public class CruiseSupplierWorkforceService {
                 currency);
     }
 
-    private int existingOfferingUsedQuantity(UUID offeringId, CruiseContext ctx) {
+    /**
+     * Concurrent offering supply quota consumed by one assignment:
+     * TEAM_TRIP / TEAM_DAY consume 1 team unit (never multiplied by days);
+     * PERSON_* / individual units consume actual concurrent headcount (never multiplied by days).
+     */
+    public static int computeQuotaConsumption(String pricingUnit, int headcount) {
+        String u = pricingUnit == null ? "" : pricingUnit.trim().toUpperCase(Locale.ROOT);
+        if ("TEAM_TRIP".equals(u) || "TEAM_DAY".equals(u)) return 1;
+        return Math.max(1, headcount);
+    }
+
+    private int existingOfferingUsedQuota(UUID offeringId, CruiseContext ctx) {
         BigDecimal used = jdbc.queryForObject("""
-                SELECT COALESCE(SUM(a.quantity), 0)
+                SELECT COALESCE(SUM(
+                    CASE
+                        WHEN UPPER(COALESCE(a.unit_snapshot, '')) IN ('TEAM_TRIP','TEAM_DAY') THEN 1
+                        ELSE COALESCE(a.workforce_headcount_snapshot, a.quantity::int)
+                    END
+                ), 0)
                 FROM "CruiseSupplyAssignment" a
                 WHERE a.offering_id=? AND a.status<>'CANCELLED'
                   AND a.starts_at < ? AND ? < a.ends_at
@@ -1129,7 +1170,7 @@ public class CruiseSupplierWorkforceService {
                   AND (o.ship_id IS NULL OR o.ship_id=c.ship_id) AND o.area_id IS NULL
                   AND k.valid_from<=(c.departure_datetime AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
                   AND k.valid_to>=((c.return_datetime - interval '1 microsecond') AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
-                FOR SHARE OF s,k,o
+                FOR SHARE OF s,k FOR UPDATE OF o
                 """, cruise, offering, duty == Duty.HOUSEKEEPING ? "HOUSEKEEPING_CREW" : "CREW_SUPPLY");
         if (offeringRows.isEmpty()) {
             throw invalid("CRUISE_WORKFORCE_OFFERING_INVALID", "Hợp đồng cung ứng nhân sự không phù hợp với chuyến.");
@@ -1138,10 +1179,11 @@ public class CruiseSupplierWorkforceService {
         UUID supplier = (UUID) oRow.get("supplier_id");
         String unit = String.valueOf(oRow.get("unit"));
         int billableQty = computeBillableQuantity(unit, members.size(), ctx.chargeableDays());
+        int quotaNeeded = computeQuotaConsumption(unit, members.size());
         Integer maxQty = oRow.get("max_quantity") == null ? null : ((Number) oRow.get("max_quantity")).intValue();
         if (maxQty != null) {
-            int usedQty = existingOfferingUsedQuantity(offering, ctx);
-            if (usedQty + billableQty > maxQty) {
+            int usedQuota = existingOfferingUsedQuota(offering, ctx);
+            if (usedQuota + quotaNeeded > maxQty) {
                 throw conflict("WORKFORCE_OFFERING_QUOTA_EXCEEDED");
             }
         }

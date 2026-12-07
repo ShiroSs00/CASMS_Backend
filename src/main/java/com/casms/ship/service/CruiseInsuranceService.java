@@ -209,7 +209,7 @@ public class CruiseInsuranceService {
                     (SELECT jsonb_agg(to_jsonb(e)-ARRAY['updated_at','created_at'] ORDER BY e.shore_excursion_id)
                      FROM "ShoreExcursion" e JOIN "CruiseStop" s USING(cruise_stop_id)
                      JOIN "Itinerary" i USING(itinerary_id) WHERE i.cruise_id=c.cruise_id AND e.status<>'CANCELLED'),
-                    (SELECT jsonb_agg(to_jsonb(x)-ARRAY['area_id','terminal_id'] ORDER BY x.assignment_id)
+                    (SELECT jsonb_agg(to_jsonb(x)-ARRAY['area_id','terminal_id','revision'] ORDER BY x.assignment_id)
                      FROM "CruiseSupplyAssignment" x WHERE x.cruise_id=c.cruise_id AND x.status<>'CANCELLED'),
                     (SELECT jsonb_agg(to_jsonb(mi) ORDER BY mi.selection_id)
                      FROM "CruiseSupplierMenuItem" mi JOIN "CruiseSupplyAssignment" xa ON xa.assignment_id=mi.supply_assignment_id
