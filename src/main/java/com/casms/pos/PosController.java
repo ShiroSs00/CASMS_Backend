@@ -274,6 +274,18 @@ public class PosController {
         return ApiResponse.success(service.sale(session, employee, saleId));
     }
 
+    @Operation(
+            summary = "Reverse/refund a POS PRODUCT sale, distinguishing REFUND_ONLY (no restock) vs PHYSICAL_RETURN (restock)")
+    @PreAuthorize("hasAuthority('POS_ACCESS') and principal.enabled and principal.accountNonLocked")
+    @PostMapping("/pos/sales/{saleId}/reverse")
+    public ApiResponse<PosDtos.Sale> reverseSale(
+            @PathVariable UUID saleId,
+            @Valid @RequestBody(required = false) PosDtos.ReverseSaleInput input,
+            @RequestHeader("X-POS-Session") String session,
+            @AuthenticationPrincipal CasmsPrincipal employee) {
+        return ApiResponse.success(service.reverseProductSale(session, employee, saleId, input));
+    }
+
     @PreAuthorize("hasAuthority('POS_ACCESS') and principal.enabled and principal.accountNonLocked")
     @GetMapping("/pos/sales/by-idempotency-key")
     public ApiResponse<PosDtos.Sale> recoverSale(

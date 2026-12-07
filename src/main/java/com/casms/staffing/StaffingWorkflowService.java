@@ -141,9 +141,14 @@ public class StaffingWorkflowService {
     public record ReviewRequest(Long expectedRevision, String comment) {}
     public record ServicePlacementInput(@NotNull UUID areaId, UUID terminalId,
                                         @NotNull @PositiveOrZero Long expectedRevision,
-                                        Boolean confirmMove, UUID expectedCurrentAreaId) {
+                                        Boolean confirmMove, UUID expectedCurrentAreaId,
+                                        UUID supplyAssignmentId) {
         public ServicePlacementInput(UUID areaId, UUID terminalId, Long expectedRevision) {
-            this(areaId, terminalId, expectedRevision, null, null);
+            this(areaId, terminalId, expectedRevision, null, null, null);
+        }
+        public ServicePlacementInput(UUID areaId, UUID terminalId, Long expectedRevision,
+                                     Boolean confirmMove, UUID expectedCurrentAreaId) {
+            this(areaId, terminalId, expectedRevision, confirmMove, expectedCurrentAreaId, null);
         }
     }
     public record AreaPosInput(@NotNull UUID terminalId, @NotNull @PositiveOrZero Long expectedRevision,
@@ -2008,7 +2013,7 @@ public class StaffingWorkflowService {
     @Transactional
     public ReviewDetails placeService(UUID requestId, UUID serviceId, ServicePlacementInput input, CasmsPrincipal actor) {
         return place(requestId, input.areaId(), input.terminalId(), serviceId, input.expectedRevision(),
-                input.confirmMove(), input.expectedCurrentAreaId(), actor);
+                input.confirmMove(), input.expectedCurrentAreaId(), input.supplyAssignmentId(), actor);
     }
 
     @Transactional
@@ -2032,13 +2037,14 @@ public class StaffingWorkflowService {
             return reviewDetails(requestId, actor);
         }
         return place(requestId, areaId, input.terminalId(), null, input.expectedRevision(),
-                input.confirmMove(), input.expectedCurrentAreaId(), actor);
+                input.confirmMove(), input.expectedCurrentAreaId(), null, actor);
     }
 
     private record PlacementContext(UUID shipId, UUID deckId) {}
 
     private ReviewDetails place(UUID requestId, UUID areaId, UUID terminalId, UUID serviceId, Long expectedRevision,
-                                Boolean confirmMove, UUID expectedCurrentAreaId, CasmsPrincipal actor) {
+                                Boolean confirmMove, UUID expectedCurrentAreaId, UUID supplyAssignmentId,
+                                CasmsPrincipal actor) {
         authorize(actor, Role.SHIP_MANAGER);
         UUID cruiseId = requestCruise(requestId);
         lockCruise(cruiseId);
@@ -2056,6 +2062,7 @@ public class StaffingWorkflowService {
                     Boolean.TRUE.equals(confirmMove), expectedCurrentAreaId);
             if (serviceId != null) {
                 confirmServiceLocationProposal(cruiseId, serviceId, actor.getUserId());
+                bindSupplyAssignmentPlacement(cruiseId, serviceId, supplyAssignmentId, areaId, terminalId);
             }
             bump(requestId);
             decision(requestId, expectedRevision + 1, serviceId == null ? "AREA_POS_PLACED" : "SERVICE_PLACED",
@@ -2117,6 +2124,37 @@ public class StaffingWorkflowService {
         decision(requestId, expectedRevision + 1, serviceId == null ? "AREA_POS_PLACED" : "SERVICE_PLACED",
                 actor, "area=" + areaId + " terminal=" + terminalId + (serviceId == null ? "" : " service=" + serviceId));
         return reviewDetails(requestId, actor);
+    }
+
+    private void bindSupplyAssignmentPlacement(UUID cruiseId, UUID serviceId, UUID supplyAssignmentId,
+                                               UUID areaId, UUID terminalId) {
+        if (supplyAssignmentId != null) {
+            int updated = jdbc.update("""
+                    UPDATE "CruiseSupplyAssignment" a
+                    SET area_id=?, terminal_id=COALESCE(?, a.terminal_id), revision=a.revision+1
+                    FROM "ServiceSchedule" ss
+                    WHERE a.assignment_id=? AND a.cruise_id=? AND a.status<>'CANCELLED'
+                      AND ss.service_schedule_id=a.service_schedule_id AND ss.service_id=?
+                    """, areaId, terminalId, supplyAssignmentId, cruiseId, serviceId);
+            if (updated != 1) {
+                throw conflict("STAFFING_SUPPLY_ASSIGNMENT_OUT_OF_SCOPE");
+            }
+            return;
+        }
+        // When no explicit supplyAssignmentId is passed, bind automatically only if there is a single active assignment for this service
+        List<UUID> candidates = jdbc.queryForList("""
+                SELECT a.assignment_id
+                FROM "CruiseSupplyAssignment" a
+                JOIN "ServiceSchedule" ss ON ss.service_schedule_id=a.service_schedule_id
+                WHERE a.cruise_id=? AND ss.service_id=? AND a.status<>'CANCELLED'
+                """, UUID.class, cruiseId, serviceId);
+        if (candidates.size() == 1) {
+            jdbc.update("""
+                    UPDATE "CruiseSupplyAssignment"
+                    SET area_id=?, terminal_id=COALESCE(?, terminal_id), revision=revision+1
+                    WHERE assignment_id=?
+                    """, areaId, terminalId, candidates.getFirst());
+        }
     }
 
     private void confirmServiceLocationProposal(UUID cruiseId, UUID serviceId, UUID reviewerId) {

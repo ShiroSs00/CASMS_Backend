@@ -319,22 +319,30 @@ public class CruiseSupplierMenuService {
                        cmi.unit_cost_snapshot_vnd, cmi.proposed_sale_amount_vnd,
                        cmi.proposed_sale_reason, cmi.planned_quantity, cmi.stock_limit,
                        smi.tax_code, smi.tax_included, cmi.revision, cmi.status,
-                       pl.area_id, pl.terminal_id
+                       COALESCE(a.area_id, st.area_id, single_pl.area_id) AS area_id,
+                       COALESCE(a.terminal_id, st.terminal_id, single_pl.terminal_id) AS terminal_id
                 FROM "CruiseSupplierMenuItem" cmi
                 JOIN "CruiseSupplyAssignment" a ON a.assignment_id=cmi.supply_assignment_id
+                JOIN "Cruise" c ON c.cruise_id=a.cruise_id
                 JOIN "ServiceSchedule" ss ON ss.service_schedule_id=a.service_schedule_id
                 JOIN "Supplier" s ON s.supplier_id=a.supplier_id
                 JOIN "SupplierMenuItem" smi ON smi.menu_item_id=cmi.menu_item_id
                 JOIN "SupplierMenu" m ON m.menu_id=smi.menu_id
                 JOIN "Product" p ON p.product_id=smi.product_id
+                LEFT JOIN "SupplierServiceStation" st
+                    ON st.offering_id=a.offering_id AND st.ship_id=c.ship_id AND st.active
                 LEFT JOIN LATERAL (
                     SELECT sp.area_id, aa.terminal_id
                     FROM "StaffingRequest" sr
                     JOIN "StaffingServicePlacement" sp ON sp.request_id=sr.request_id AND sp.service_id=ss.service_id
                     JOIN "StaffingActiveArea" aa ON aa.request_id=sr.request_id AND aa.area_id=sp.area_id
                     WHERE sr.cruise_id=a.cruise_id AND sr.status NOT IN ('CANCELLED','RETURNED')
+                      AND (SELECT count(*) FROM "CruiseSupplyAssignment" a2
+                           JOIN "ServiceSchedule" ss2 ON ss2.service_schedule_id=a2.service_schedule_id
+                           WHERE a2.cruise_id=a.cruise_id AND ss2.service_id=ss.service_id
+                             AND a2.status IN ('DRAFT','CONFIRMED')) = 1
                     ORDER BY sr.requested_at DESC LIMIT 1
-                ) pl ON true
+                ) single_pl ON a.area_id IS NULL AND st.area_id IS NULL
                 WHERE a.cruise_id=? AND a.status IN ('DRAFT','CONFIRMED') AND cmi.status<>'CANCELLED'
                 """);
         List<Object> params = new ArrayList<>();

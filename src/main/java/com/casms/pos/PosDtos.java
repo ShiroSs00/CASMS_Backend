@@ -167,6 +167,12 @@ public final class PosDtos {
     public record TerminalChoice(
             UUID terminalId, UUID shipId, UUID areaId, UUID cruiseId, String code, String name) {}
 
+    public enum ReversalKind { REFUND_ONLY, PHYSICAL_RETURN }
+
+    public record ReverseSaleInput(
+            ReversalKind reversalKind,
+            @Size(max = 500) String reason) {}
+
     public enum SaleKind { SERVICE, PRODUCT }
 
     public record AvailableMenuItem(

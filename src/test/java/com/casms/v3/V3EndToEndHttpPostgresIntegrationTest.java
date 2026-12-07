@@ -354,6 +354,16 @@ class V3EndToEndHttpPostgresIntegrationTest {
                 .andReturn().getResponse().getContentAsString();
         assertFalse(optionsJson.contains("SECRET-CERT-001"), "Options must not expose private credentialReference");
 
+        // V55 requirement: OPS configures an APPROVED ShipWorkforceRequirement for the new cruise's ship
+        jdbc.update("""
+                INSERT INTO "ShipWorkforceRequirement" (
+                    requirement_id, requirement_code, revision, ship_id, traffic_scope, max_service_passengers,
+                    min_crew, min_housekeeping, minimum_role_counts, credential_requirements,
+                    evidence, effective_from, status, approved_by, approved_at
+                ) VALUES (?, ?, 1, ?, 'DOMESTIC', 500, 1, 1, '{}'::jsonb, '{}'::jsonb,
+                    'V3 E2E QA safe manning certificate', CURRENT_DATE - 30, 'APPROVED', ?, now())
+                """, UUID.randomUUID(), "REQ-V3-" + shipId.toString().substring(0, 6), shipId, opsId);
+
         // Select Captain, Ship Crew, Housekeeping, Company Staff, and 3 Managers via HTTP
         mvc.perform(post("/cruise-plans/{id}/supplier-workforce", cruiseId)
                         .header("Authorization", crmAuth).contentType(MediaType.APPLICATION_JSON)

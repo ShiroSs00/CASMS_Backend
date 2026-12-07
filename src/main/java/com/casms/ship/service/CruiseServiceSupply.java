@@ -335,8 +335,10 @@ public class CruiseServiceSupply {
     public void inheritLongTermStations(UUID requestId, UUID cruiseId) {
         if (requestId == null || cruiseId == null) return;
         var stations = jdbc.queryForList("""
-                SELECT DISTINCT a.service_id, st.area_id, st.terminal_id, ea.deck_id
+                SELECT DISTINCT a.assignment_id, COALESCE(a.service_id, ss.service_id) AS service_id,
+                       st.area_id, st.terminal_id, ea.deck_id
                 FROM "CruiseSupplyAssignment" a
+                LEFT JOIN "ServiceSchedule" ss ON ss.service_schedule_id=a.service_schedule_id
                 JOIN "SupplierServiceStation" st ON st.station_id=a.station_id AND st.active
                 JOIN "Cruise" c ON c.cruise_id=a.cruise_id AND st.ship_id=c.ship_id
                 JOIN "StaffingV2EligibleArea" ea ON ea.cruise_id=c.cruise_id AND ea.area_id=st.area_id
@@ -344,22 +346,31 @@ public class CruiseServiceSupply {
                 JOIN "PosTerminal" t ON t.terminal_id=st.terminal_id AND 'SERVICE_READ'=ANY(t.permissions)
                 WHERE a.cruise_id=? AND a.status<>'CANCELLED'
                   AND a.engagement_type_snapshot='LONG_TERM'
-                  AND a.service_id IS NOT NULL AND a.station_id IS NOT NULL
-                  AND NOT EXISTS (
-                      SELECT 1 FROM "StaffingServicePlacement" sp
-                      WHERE sp.request_id=? AND sp.service_id=a.service_id
-                  )
-                """, cruiseId, requestId);
+                  AND COALESCE(a.service_id, ss.service_id) IS NOT NULL
+                  AND a.station_id IS NOT NULL
+                """, cruiseId);
         for (var row : stations) {
+            UUID assignmentId = (UUID) row.get("assignment_id");
             UUID serviceId = (UUID) row.get("service_id");
             UUID areaId = (UUID) row.get("area_id");
             UUID terminalId = (UUID) row.get("terminal_id");
             UUID deckId = (UUID) row.get("deck_id");
+            // Always bind exact area_id & terminal_id onto this specific supply assignment
+            jdbc.update("""
+                    UPDATE "CruiseSupplyAssignment"
+                    SET area_id=?, terminal_id=?
+                    WHERE assignment_id=? AND (area_id IS DISTINCT FROM ? OR terminal_id IS DISTINCT FROM ?)
+                    """, areaId, terminalId, assignmentId, areaId, terminalId);
             jdbc.update("""
                     INSERT INTO "StaffingActiveArea" (request_id, area_id, terminal_id)
                     VALUES (?, ?, ?)
                     ON CONFLICT (request_id, area_id) DO NOTHING
                     """, requestId, areaId, terminalId);
+            jdbc.update("""
+                    INSERT INTO "StaffingServicePlacement" (request_id, service_id, area_id)
+                    VALUES (?, ?, ?)
+                    ON CONFLICT (request_id, service_id) DO NOTHING
+                    """, requestId, serviceId, areaId);
             jdbc.update("""
                     INSERT INTO "StaffingServicePlacement" (request_id, service_id, area_id)
                     VALUES (?, ?, ?)

@@ -378,6 +378,124 @@ public class PosService {
                 fulfillment == null ? null : fulfillment.unitCode()));
     }
 
+    private record LiveMenuCheck(boolean available, String blockerCode, String blockerMessage, int soldQuantity) {}
+
+    private LiveMenuCheck checkLiveMenuAvailability(
+            UUID cruiseId, UUID terminalId, UUID areaId,
+            ApprovedProgramPriceService.ApprovedMenuPrice item,
+            Instant atTime, boolean lockSelection) {
+        if (!terminalId.equals(item.terminalId()) || !areaId.equals(item.areaId())) {
+            return new LiveMenuCheck(false, "POS_MENU_TERMINAL_MISMATCH",
+                    "Menu này không được phân công phục vụ tại khu vực/POS hiện tại.", 0);
+        }
+        String sql = """
+                SELECT cmi.selection_id, cmi.status AS sel_status,
+                       a.status AS assign_status, a.starts_at AS assign_start, a.ends_at AS assign_end,
+                       a.area_id AS assign_area, a.terminal_id AS assign_term,
+                       ss.status::text AS sched_status, ss.starts_at AS sched_start, ss.ends_at AS sched_end,
+                       smi.enabled AS item_enabled,
+                       p.status::text AS product_status,
+                       m.status AS menu_status, m.version AS menu_version,
+                       m.supplier_id AS menu_supplier, m.offering_id AS menu_offering,
+                       m.effective_from AS menu_eff_from, m.effective_to AS menu_eff_to,
+                       k.status AS contract_status, k.valid_from AS contract_from, k.valid_to AS contract_to,
+                       s.status AS supplier_status, s.verification_status,
+                       st.area_id AS station_area, st.terminal_id AS station_term
+                FROM "CruiseSupplierMenuItem" cmi
+                JOIN "CruiseSupplyAssignment" a ON a.assignment_id=cmi.supply_assignment_id
+                JOIN "Cruise" c ON c.cruise_id=a.cruise_id
+                JOIN "ServiceSchedule" ss ON ss.service_schedule_id=a.service_schedule_id
+                JOIN "SupplierMenuItem" smi ON smi.menu_item_id=cmi.menu_item_id
+                JOIN "SupplierMenu" m ON m.menu_id=smi.menu_id
+                JOIN "Product" p ON p.product_id=smi.product_id
+                JOIN "SupplierContractOffering" o ON o.offering_id=a.offering_id
+                JOIN "SupplierContract" k ON k.contract_id=o.contract_id
+                JOIN "Supplier" s ON s.supplier_id=a.supplier_id
+                LEFT JOIN "SupplierServiceStation" st
+                    ON st.offering_id=a.offering_id AND st.ship_id=c.ship_id AND st.active
+                WHERE cmi.selection_id=? AND a.cruise_id=?
+                """ + (lockSelection ? " FOR UPDATE OF cmi" : "");
+        var rows = jdbc.queryForList(sql, item.selectionId(), cruiseId);
+        if (rows.isEmpty()) {
+            return new LiveMenuCheck(false, "MENU_PRICE_NOT_APPROVED", "Không tìm thấy lựa chọn menu trên chuyến.", 0);
+        }
+        var r = rows.getFirst();
+        if (!Set.of("DRAFT", "CONFIRMED").contains(String.valueOf(r.get("assign_status")))) {
+            return new LiveMenuCheck(false, "POS_ASSIGNMENT_CANCELLED", "Phân công nguồn cung của menu đã bị hủy.", 0);
+        }
+        if ("CANCELLED".equals(String.valueOf(r.get("sel_status")))) {
+            return new LiveMenuCheck(false, "POS_MENU_SELECTION_CANCELLED", "Lựa chọn mặt hàng menu đã bị hủy.", 0);
+        }
+        if (!Boolean.TRUE.equals(r.get("item_enabled"))) {
+            return new LiveMenuCheck(false, "POS_MENU_ITEM_DISABLED", "Mặt hàng menu đang bị tắt.", 0);
+        }
+        if (!"ACTIVE".equals(String.valueOf(r.get("product_status")))) {
+            return new LiveMenuCheck(false, "POS_PRODUCT_INACTIVE", "Sản phẩm không còn ở trạng thái ACTIVE.", 0);
+        }
+        if (!"ACTIVE".equals(String.valueOf(r.get("menu_status")))
+                || !item.supplierId().equals(r.get("menu_supplier"))
+                || !item.offeringId().equals(r.get("menu_offering"))
+                || !"ACTIVE".equals(String.valueOf(r.get("contract_status")))
+                || !"ACTIVE".equals(String.valueOf(r.get("supplier_status")))
+                || !"VERIFIED".equals(String.valueOf(r.get("verification_status")))) {
+            return new LiveMenuCheck(false, "POS_SUPPLIER_OR_MENU_INACTIVE",
+                    "Nhà cung cấp, hợp đồng hoặc menu không còn hiệu lực.", 0);
+        }
+        // Check effective dates of contract & menu at time of usage
+        java.time.LocalDate usageDate = atTime.atZone(java.time.ZoneId.of("Asia/Ho_Chi_Minh")).toLocalDate();
+        java.time.LocalDate kFrom = toLocalDateVal(r.get("contract_from"));
+        java.time.LocalDate kTo = toLocalDateVal(r.get("contract_to"));
+        if (kFrom == null || kTo == null || usageDate.isBefore(kFrom) || usageDate.isAfter(kTo)) {
+            return new LiveMenuCheck(false, "POS_CONTRACT_EXPIRED",
+                    "Hợp đồng nhà cung cấp không còn hiệu lực tại thời điểm bán.", 0);
+        }
+        java.time.LocalDate mFrom = toLocalDateVal(r.get("menu_eff_from"));
+        java.time.LocalDate mTo = toLocalDateVal(r.get("menu_eff_to"));
+        if (mFrom == null || usageDate.isBefore(mFrom) || (mTo != null && usageDate.isAfter(mTo))) {
+            return new LiveMenuCheck(false, "POS_MENU_EXPIRED",
+                    "Menu không còn hiệu lực tại thời điểm bán.", 0);
+        }
+        // Check schedule & supply operating window
+        if ("CANCELLED".equals(String.valueOf(r.get("sched_status")))) {
+            return new LiveMenuCheck(false, "POS_SCHEDULE_CANCELLED", "Lịch phục vụ dịch vụ đã bị hủy.", 0);
+        }
+        Instant schedStart = toInstantVal(r.get("sched_start"));
+        Instant schedEnd = toInstantVal(r.get("sched_end"));
+        if ((schedStart != null && atTime.isBefore(schedStart)) || (schedEnd != null && atTime.isAfter(schedEnd))) {
+            return new LiveMenuCheck(false, "POS_OUTSIDE_SERVICE_WINDOW",
+                    "Ngoài khung giờ phục vụ của lịch cung ứng.", 0);
+        }
+        // Verify live per-assignment placement still matches terminal/area if explicitly set
+        UUID liveArea = r.get("assign_area") != null ? (UUID) r.get("assign_area") : (UUID) r.get("station_area");
+        UUID liveTerm = r.get("assign_term") != null ? (UUID) r.get("assign_term") : (UUID) r.get("station_term");
+        if ((liveArea != null && !areaId.equals(liveArea)) || (liveTerm != null && !terminalId.equals(liveTerm))) {
+            return new LiveMenuCheck(false, "POS_MENU_TERMINAL_MISMATCH",
+                    "Menu không còn được phân công tại khu vực/POS hiện tại.", 0);
+        }
+        // Count consumed stock: refund of consumed goods (restock_on_reversal=false) does NOT restore stock!
+        Integer soldObj = jdbc.queryForObject("""
+                SELECT COALESCE(SUM(quantity), 0) FROM "PosSale"
+                WHERE menu_item_selection_id=? AND (reversed_at IS NULL OR NOT restock_on_reversal)
+                """, Integer.class, item.selectionId());
+        int sold = soldObj == null ? 0 : soldObj;
+        return new LiveMenuCheck(true, null, null, sold);
+    }
+
+    private static java.time.LocalDate toLocalDateVal(Object v) {
+        if (v == null) return null;
+        if (v instanceof java.time.LocalDate ld) return ld;
+        if (v instanceof java.sql.Date d) return d.toLocalDate();
+        return java.time.LocalDate.parse(v.toString());
+    }
+
+    private static Instant toInstantVal(Object v) {
+        if (v == null) return null;
+        if (v instanceof Instant inst) return inst;
+        if (v instanceof java.sql.Timestamp ts) return ts.toInstant();
+        if (v instanceof java.time.OffsetDateTime odt) return odt.toInstant();
+        return Instant.parse(v.toString());
+    }
+
     public List<PosDtos.AvailableMenuItem> availableMenuItems(String token, CasmsPrincipal user) {
         var a = access(token, user);
         if (!a.terminal().permissions().contains(PosPermission.SERVICE_READ)
@@ -388,27 +506,14 @@ public class PosService {
         UUID cruiseId = a.assignment().cruiseId();
         UUID terminalId = a.terminal().terminalId();
         UUID areaId = a.area().id();
+        Instant now = Instant.now();
         var approved = approvedProgramPrices.listApprovedMenuPrices(cruiseId);
         List<PosDtos.AvailableMenuItem> out = new ArrayList<>();
         for (var item : approved) {
             if (!terminalId.equals(item.terminalId()) || !areaId.equals(item.areaId())) continue;
-            // Verify live Product & SupplierMenu are still ACTIVE
-            boolean liveActive = Boolean.TRUE.equals(jdbc.queryForObject("""
-                    SELECT EXISTS (
-                        SELECT 1 FROM "CruiseSupplierMenuItem" cmi
-                        JOIN "SupplierMenuItem" smi ON smi.menu_item_id=cmi.menu_item_id
-                        JOIN "SupplierMenu" m ON m.menu_id=smi.menu_id
-                        JOIN "Product" p ON p.product_id=smi.product_id
-                        WHERE cmi.selection_id=? AND cmi.status<>'CANCELLED'
-                          AND m.status='ACTIVE' AND smi.enabled AND p.status='ACTIVE'
-                    )
-                    """, Boolean.class, item.selectionId()));
-            if (!liveActive) continue;
-            Integer soldObj = jdbc.queryForObject("""
-                    SELECT COALESCE(SUM(quantity), 0) FROM "PosSale"
-                    WHERE menu_item_selection_id=? AND reversed_at IS NULL
-                    """, Integer.class, item.selectionId());
-            int sold = soldObj == null ? 0 : soldObj;
+            LiveMenuCheck check = checkLiveMenuAvailability(cruiseId, terminalId, areaId, item, now, false);
+            if (!check.available()) continue;
+            int sold = check.soldQuantity();
             Integer remaining = item.stockLimit() == null ? null : Math.max(0, item.stockLimit() - sold);
             boolean avail = remaining == null || remaining > 0;
             // Never expose unitCostVnd to POS!
@@ -765,71 +870,46 @@ public class PosService {
             throw conflict("POS_PRICE_CHANGED", "Reviewed unit price does not match OPS-approved menu price");
         }
 
-        // Lock selection row FOR UPDATE to serialize stock checks and verify live product/supplier status
-        var liveRows = jdbc.queryForList("""
-                SELECT cmi.selection_id, cmi.status AS sel_status,
-                       p.status::text AS product_status,
-                       m.status AS menu_status,
-                       k.status AS contract_status,
-                       s.status AS supplier_status, s.verification_status
-                FROM "CruiseSupplierMenuItem" cmi
-                JOIN "CruiseSupplyAssignment" a ON a.assignment_id=cmi.supply_assignment_id
-                JOIN "SupplierMenuItem" smi ON smi.menu_item_id=cmi.menu_item_id
-                JOIN "SupplierMenu" m ON m.menu_id=smi.menu_id
-                JOIN "Product" p ON p.product_id=smi.product_id
-                JOIN "SupplierContractOffering" o ON o.offering_id=a.offering_id
-                JOIN "SupplierContract" k ON k.contract_id=o.contract_id
-                JOIN "Supplier" s ON s.supplier_id=a.supplier_id
-                WHERE cmi.selection_id=?
-                FOR UPDATE OF cmi
-                """, input.menuItemSelectionId());
-        if (liveRows.isEmpty()) {
-            throw conflict("MENU_PRICE_NOT_APPROVED", "Không tìm thấy lựa chọn menu.");
-        }
-        var live = liveRows.getFirst();
-        if (!"ACTIVE".equals(live.get("product_status"))) {
-            throw invalid("POS_PRODUCT_INACTIVE", "Sản phẩm không còn ở trạng thái ACTIVE.");
-        }
-        if (!"ACTIVE".equals(live.get("menu_status")) || !"ACTIVE".equals(live.get("contract_status"))
-                || !"ACTIVE".equals(live.get("supplier_status")) || !"VERIFIED".equals(live.get("verification_status"))) {
-            throw conflict("POS_SUPPLIER_OR_MENU_INACTIVE", "Menu hoặc hợp đồng nhà cung cấp không còn hiệu lực.");
+        // Unified live availability check with FOR UPDATE lock on CruiseSupplierMenuItem
+        Instant now = Instant.now();
+        LiveMenuCheck liveCheck = checkLiveMenuAvailability(
+                cruise.getCruiseId(), a.terminal().terminalId(), a.area().id(), menuPrice, now, true);
+        if (!liveCheck.available()) {
+            if ("POS_PRODUCT_INACTIVE".equals(liveCheck.blockerCode())
+                    || "POS_MENU_ITEM_DISABLED".equals(liveCheck.blockerCode())) {
+                throw invalid(liveCheck.blockerCode(), liveCheck.blockerMessage());
+            }
+            throw conflict(liveCheck.blockerCode(), liveCheck.blockerMessage());
         }
         if (menuPrice.stockLimit() != null) {
-            Integer soldObj = jdbc.queryForObject("""
-                    SELECT COALESCE(SUM(quantity), 0) FROM "PosSale"
-                    WHERE menu_item_selection_id=? AND reversed_at IS NULL
-                    """, Integer.class, input.menuItemSelectionId());
-            int sold = soldObj == null ? 0 : soldObj;
+            int sold = liveCheck.soldQuantity();
             if (sold + input.quantity() > menuPrice.stockLimit()) {
                 throw conflict("POS_STOCK_EXHAUSTED",
                         "Số lượng vượt quá tồn kho khả dụng (còn " + Math.max(0, menuPrice.stockLimit() - sold) + ").");
             }
         }
 
-        // Resolve tax strictly from TaxRateCatalog (never silently default to 0)
-        java.time.LocalDate effectiveDate = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Ho_Chi_Minh"));
-        List<String> taxCodesToTry = menuPrice.taxCode() != null && !menuPrice.taxCode().isBlank()
-                ? List.of(menuPrice.taxCode().trim())
-                : List.of("VAT_REDUCED_ELIGIBLE", "VAT_STANDARD");
-        Map<String, Object> matchedTax = null;
-        for (String tc : taxCodesToTry) {
-            var taxRows = jdbc.queryForList("""
-                    SELECT tax_code, rate FROM "TaxRateCatalog"
-                    WHERE active AND country_code='VN'
-                      AND tax_code=?
-                      AND effective_from <= ?
-                      AND (effective_to IS NULL OR ? < effective_to)
-                    ORDER BY effective_from DESC LIMIT 1
-                    """, tc, java.sql.Date.valueOf(effectiveDate), java.sql.Date.valueOf(effectiveDate));
-            if (!taxRows.isEmpty()) {
-                matchedTax = taxRows.getFirst();
-                break;
-            }
-        }
-        if (matchedTax == null) {
+        // Resolve tax strictly from TaxRateCatalog at transaction date:
+        // Never silently default to VAT_REDUCED_ELIGIBLE for unclassified products;
+        // if explicit taxCode is set, it MUST be active & in-effect on effectiveDate (no silent rate switching).
+        java.time.LocalDate effectiveDate = now.atZone(java.time.ZoneId.of("Asia/Ho_Chi_Minh")).toLocalDate();
+        String targetTaxCode = (menuPrice.taxCode() != null && !menuPrice.taxCode().isBlank())
+                ? menuPrice.taxCode().trim()
+                : "VAT_STANDARD";
+        var taxRows = jdbc.queryForList("""
+                SELECT tax_code, rate FROM "TaxRateCatalog"
+                WHERE active AND country_code='VN'
+                  AND tax_code=?
+                  AND effective_from <= ?
+                  AND (effective_to IS NULL OR ? < effective_to)
+                ORDER BY effective_from DESC LIMIT 1
+                """, targetTaxCode, java.sql.Date.valueOf(effectiveDate), java.sql.Date.valueOf(effectiveDate));
+        if (taxRows.isEmpty()) {
             throw invalid("TAX_CATALOG_POLICY_MISSING",
-                    "Thiếu chính sách thuế trong TaxRateCatalog cho mặt hàng " + menuPrice.itemCode() + " ngày " + effectiveDate + ".");
+                    "Chính sách thuế '" + targetTaxCode + "' không tồn tại hoặc đã hết hiệu lực ngày "
+                            + effectiveDate + " cho mặt hàng " + menuPrice.itemCode() + ".");
         }
+        var matchedTax = taxRows.getFirst();
         String taxCode = String.valueOf(matchedTax.get("tax_code"));
         BigDecimal taxRate = (BigDecimal) matchedTax.get("rate");
         int moneyScale = "VND".equals(currency) ? 0 : 2;
@@ -858,7 +938,6 @@ public class PosService {
         ledger.assertCanSpend(account, passenger.getPassengerId(), payableTotal);
 
         UUID saleId = UUID.randomUUID();
-        Instant now = Instant.now();
         var transaction = transaction(
                 account, passenger, user, payableTotal, currency,
                 TransactionType.CHARGE, "POS_SALE", saleId, now);
@@ -936,6 +1015,43 @@ public class PosService {
                 snapshot);
         repository.sale(sale, input.idempotencyKey().trim(), fingerprint);
         return sale;
+    }
+
+    public PosDtos.Sale reverseProductSale(String token, CasmsPrincipal user, UUID saleId,
+                                           PosDtos.ReverseSaleInput input) {
+        var a = access(token, user);
+        if (!a.terminal().permissions().contains(PosPermission.SERVICE_SALE)) {
+            throw denied("POS terminal lacks SERVICE_SALE permission");
+        }
+        var sale = scopedSale(a, saleId);
+        if (sale.saleKind() != PosDtos.SaleKind.PRODUCT) {
+            throw invalid("POS_REVERSE_PRODUCT_ONLY", "Chỉ dùng endpoint này cho giao dịch bán sản phẩm (PRODUCT).");
+        }
+        if (sale.reversedAt() != null) {
+            throw conflict("POS_SALE_ALREADY_REVERSED", "Giao dịch đã được hoàn/hủy trước đó.");
+        }
+        PosDtos.ReversalKind kind = (input == null || input.reversalKind() == null)
+                ? PosDtos.ReversalKind.REFUND_ONLY : input.reversalKind();
+        boolean restock = kind == PosDtos.ReversalKind.PHYSICAL_RETURN;
+
+        ledger.lockAccount(sale.onboardAccountId());
+        var account = accounts.findById(sale.onboardAccountId())
+                .orElseThrow(() -> new ResourceNotFoundException("Onboard account", sale.onboardAccountId()));
+        var bp = passengers.findById(sale.bookingPassengerId())
+                .orElseThrow(() -> new ResourceNotFoundException("Booking passenger", sale.bookingPassengerId()));
+        Instant now = Instant.now();
+        var revTx = transaction(
+                account, bp.getPassenger(), user, sale.amount().negate(), sale.currency(),
+                TransactionType.REVERSAL, "POS_SALE_REVERSAL", saleId, now);
+        int updated = jdbc.update("""
+                UPDATE "PosSale"
+                SET reversed_at=?, reversal_transaction_id=?, reversal_kind=?, restock_on_reversal=?
+                WHERE sale_id=? AND reversed_at IS NULL
+                """, java.sql.Timestamp.from(now), revTx.getTransactionId(), kind.name(), restock, saleId);
+        if (updated != 1) {
+            throw conflict("POS_SALE_ALREADY_REVERSED", "Giao dịch đã được hoàn/hủy trước đó.");
+        }
+        return repository.sale(saleId).orElseThrow().sale();
     }
 
     public PosDtos.Sale sale(String token, CasmsPrincipal user, UUID id) {
@@ -1050,7 +1166,7 @@ public class PosService {
         t.setCreatedByUser(user.getUser());
         t.setSyncStatus(TransactionSyncStatus.SYNCED);
         t.setSyncedAt(now);
-        return transactions.save(t);
+        return transactions.saveAndFlush(t);
     }
 
     Access access(String token, CasmsPrincipal user) {
