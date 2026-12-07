@@ -1339,6 +1339,22 @@ SELECT EXISTS(SELECT 1 FROM "CruisePricingPolicy" p JOIN "Cruise" c USING(cruise
                       OR k.valid_to < ((c.return_datetime - interval '1 microsecond') AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
                       OR COALESCE(a.area_id, st.area_id, single_pl.area_id) IS NULL
                       OR COALESCE(a.terminal_id, st.terminal_id, single_pl.terminal_id) IS NULL
+                      OR NOT EXISTS (
+                          SELECT 1 FROM "ShipModel" sm
+                          JOIN "ShipModelObject" mo ON mo.ship_model_id=sm.ship_model_id
+                              AND mo.ship_model_object_id=COALESCE(a.area_id, st.area_id, single_pl.area_id)
+                              AND mo.cabin_id IS NULL
+                          JOIN "PosTerminal" pt ON pt.terminal_id=COALESCE(a.terminal_id, st.terminal_id, single_pl.terminal_id)
+                              AND pt.ship_id=c.ship_id AND pt.enabled
+                              AND (pt.area_object_id=mo.ship_model_object_id OR EXISTS (
+                                  SELECT 1 FROM "PosTerminalArea" pta
+                                  WHERE pta.terminal_id=pt.terminal_id
+                                    AND pta.area_object_id=mo.ship_model_object_id
+                                    AND pta.enabled
+                              ))
+                              AND 'SERVICE_SALE'=ANY(pt.permissions)
+                          WHERE sm.ship_id=c.ship_id AND sm.status='READY'
+                      )
                   )
                 """, Long.class, cruiseId);
         if (invalidItems > 0) blockers.add("MENU_ITEM_INVALID_OR_UNPLACED");

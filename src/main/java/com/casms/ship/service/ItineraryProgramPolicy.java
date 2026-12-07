@@ -30,6 +30,13 @@ public class ItineraryProgramPolicy {
                 FROM "ServiceSchedule" w JOIN "Service" s USING (service_id)
                 WHERE w.cruise_id = ? AND w.status <> 'CANCELLED'
                   AND w.cruise_stop_id IS NULL AND w.operational_window_id IS NULL
+                  AND NOT EXISTS (
+                      SELECT 1 FROM "CruiseSupplyAssignment" a
+                      JOIN "SupplierContractOffering" o ON o.offering_id=a.offering_id
+                      WHERE a.service_schedule_id=w.service_schedule_id
+                        AND a.status IN ('DRAFT','CONFIRMED')
+                        AND o.fulfillment_mode='MENU_ONLY'
+                  )
                 UNION ALL
                 SELECT 'ACTIVITY', NULL::uuid, a.onboard_activity_id, a.price, a.currency_code, 'PERSON', NULL,
                        COALESCE(a.internal_guidance_source, false)
@@ -57,6 +64,13 @@ public class ItineraryProgramPolicy {
                         false AS internal_guidance_source, NULL::uuid AS source_activity_id, NULL::uuid AS responsible_user_id
                     FROM voyage v JOIN "ServiceSchedule" w ON w.cruise_id=v.id JOIN "Service" s USING(service_id)
                     WHERE w.status<>'CANCELLED' AND w.cruise_stop_id IS NULL AND w.operational_window_id IS NULL
+                      AND NOT EXISTS (
+                          SELECT 1 FROM "CruiseSupplyAssignment" a
+                          JOIN "SupplierContractOffering" o ON o.offering_id=a.offering_id
+                          WHERE a.service_schedule_id=w.service_schedule_id
+                            AND a.status IN ('DRAFT','CONFIRMED')
+                            AND o.fulfillment_mode='MENU_ONLY'
+                      )
                     UNION ALL
                     SELECT 'ACTIVITY',a.onboard_activity_id,a.start_time,a.end_time,a.price,a.currency_code,
                         COALESCE(a.internal_guidance_source,false), a.source_activity_id, a.responsible_user_id

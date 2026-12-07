@@ -1943,6 +1943,9 @@ public class CruiseService {
                             if (!stops.isEmpty()) {
                                 CruiseStop firstStop = stops.get(0);
                                 if (firstStop.getActualDeparture() == null) {
+                                    if (firstStop.getActualArrival() == null) {
+                                        firstStop.setActualArrival(now);
+                                    }
                                     firstStop.setActualDeparture(now);
                                     cruiseStopRepository.save(firstStop);
                                 }

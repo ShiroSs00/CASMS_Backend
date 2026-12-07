@@ -66,6 +66,8 @@ public class ServiceRequestService {
     private final CruisePackageEntitlementService fareEntitlements;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private ApprovedProgramPriceService approvedProgramPrices;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private org.springframework.jdbc.core.JdbcTemplate jdbc;
     private final ShipServiceAvailability shipServices;
     private final PortCallBookingPolicy portCallBooking;
     private final ServiceOperatingHours operatingHours;
@@ -252,6 +254,17 @@ public class ServiceRequestService {
             if (reserved + effectiveQuantity > schedule.getCapacity())
                 throw new IllegalStateException(
                         "Requested quantity exceeds remaining schedule capacity");
+            if (jdbc != null && Boolean.TRUE.equals(jdbc.queryForObject("""
+                    SELECT EXISTS (
+                        SELECT 1 FROM "CruiseSupplyAssignment" a
+                        JOIN "SupplierContractOffering" o ON o.offering_id=a.offering_id
+                        WHERE a.service_schedule_id=? AND a.status IN ('DRAFT','CONFIRMED')
+                          AND o.fulfillment_mode='MENU_ONLY'
+                    )
+                    """, Boolean.class, scheduleId))) {
+                throw new BusinessException(HttpStatus.CONFLICT, "SERVICE_MENU_ONLY_NO_SERVICE_REQUEST",
+                        "Lịch dịch vụ bán theo menu (MENU_ONLY) không tạo ServiceRequest; vui lòng bán sản phẩm theo menu.");
+            }
         } else if (s.isRequiresSchedule()) {
             throw new IllegalArgumentException("This service requires a schedule reservation");
         }

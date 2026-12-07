@@ -236,6 +236,32 @@ public class PosService {
         accessRules.requireNoBlockingUsage(terminalId,null);
         String trimmedReason = input.reason().trim();
         repository.relocateDevice(terminalId, targetAreaId);
+        // Sync all affected non-completed cruise supply assignments & open staffing requests
+        if (jdbc != null) {
+            jdbc.update("""
+                    UPDATE "CruiseSupplyAssignment" a
+                    SET terminal_id=NULL, revision=a.revision+1
+                    FROM "Cruise" c
+                    WHERE a.cruise_id=c.cruise_id AND a.terminal_id=? AND a.area_id IS DISTINCT FROM ?
+                      AND a.status<>'CANCELLED' AND c.status NOT IN ('COMPLETED','CANCELLED')
+                    """, terminalId, targetAreaId);
+            jdbc.update("""
+                    UPDATE "StaffingActiveArea" aa
+                    SET terminal_id=NULL
+                    FROM "StaffingRequest" sr
+                    JOIN "Cruise" c ON c.cruise_id=sr.cruise_id
+                    WHERE aa.request_id=sr.request_id AND aa.terminal_id=? AND aa.area_id IS DISTINCT FROM ?
+                      AND sr.status NOT IN ('CANCELLED','RETURNED') AND c.status NOT IN ('COMPLETED','CANCELLED')
+                    """, terminalId, targetAreaId);
+            jdbc.update("""
+                    UPDATE "StaffingRequest" sr
+                    SET revision=sr.revision+1, updated_at=now()
+                    FROM "Cruise" c
+                    WHERE sr.cruise_id=c.cruise_id AND c.ship_id=?
+                      AND sr.status IN ('PENDING_SHIP_REVIEW','SHIP_REVIEWED','OPS_APPROVED')
+                      AND c.status NOT IN ('COMPLETED','CANCELLED')
+                    """, current.shipId());
+        }
         AuditLog audit = new AuditLog();
         audit.setActorUserId(actor.getUserId());
         audit.setAction("POS_TERMINAL_RELOCATED");
@@ -465,17 +491,44 @@ public class PosService {
             return new LiveMenuCheck(false, "POS_OUTSIDE_SERVICE_WINDOW",
                     "Ngoài khung giờ phục vụ của lịch cung ứng.", 0);
         }
-        // Verify live per-assignment placement still matches terminal/area if explicitly set
+        // Verify live per-assignment placement AND real physical terminal-area-ship link
         UUID liveArea = r.get("assign_area") != null ? (UUID) r.get("assign_area") : (UUID) r.get("station_area");
         UUID liveTerm = r.get("assign_term") != null ? (UUID) r.get("assign_term") : (UUID) r.get("station_term");
         if ((liveArea != null && !areaId.equals(liveArea)) || (liveTerm != null && !terminalId.equals(liveTerm))) {
             return new LiveMenuCheck(false, "POS_MENU_TERMINAL_MISMATCH",
                     "Menu không còn được phân công tại khu vực/POS hiện tại.", 0);
         }
-        // Count consumed stock: refund of consumed goods (restock_on_reversal=false) does NOT restore stock!
+        boolean physicallyValid = Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS (
+                    SELECT 1 FROM "Cruise" c
+                    JOIN "ShipModel" sm ON sm.ship_id=c.ship_id AND sm.status='READY'
+                    JOIN "ShipModelObject" o ON o.ship_model_id=sm.ship_model_id AND o.ship_model_object_id=? AND o.cabin_id IS NULL
+                    JOIN "PosTerminal" pt ON pt.terminal_id=? AND pt.ship_id=c.ship_id AND pt.enabled
+                        AND (pt.area_object_id=o.ship_model_object_id OR EXISTS (
+                            SELECT 1 FROM "PosTerminalArea" pta
+                            WHERE pta.terminal_id=pt.terminal_id
+                              AND pta.area_object_id=o.ship_model_object_id
+                              AND pta.enabled
+                        ))
+                        AND 'SERVICE_SALE'=ANY(pt.permissions)
+                    WHERE c.cruise_id=?
+                )
+                """, Boolean.class, areaId, terminalId, cruiseId));
+        if (!physicallyValid) {
+            return new LiveMenuCheck(false, "POS_MENU_TERMINAL_MISMATCH",
+                    "Liên kết vật lý tàu – khu vực – máy POS không còn hợp lệ hoặc máy POS đã bị vô hiệu/di chuyển.", 0);
+        }
+        // Count consumed stock: REFUND_ONLY (restock_on_reversal=false) restores 0;
+        // PHYSICAL_RETURN restores only the actually returned quantity (restocked_quantity).
         Integer soldObj = jdbc.queryForObject("""
-                SELECT COALESCE(SUM(quantity), 0) FROM "PosSale"
-                WHERE menu_item_selection_id=? AND (reversed_at IS NULL OR NOT restock_on_reversal)
+                SELECT COALESCE(SUM(
+                    CASE
+                        WHEN reversed_at IS NOT NULL AND restock_on_reversal
+                            THEN GREATEST(0, quantity - CASE WHEN restocked_quantity > 0 THEN restocked_quantity ELSE quantity END)
+                        ELSE quantity
+                    END
+                ), 0) FROM "PosSale"
+                WHERE menu_item_selection_id=?
                 """, Integer.class, item.selectionId());
         int sold = soldObj == null ? 0 : soldObj;
         return new LiveMenuCheck(true, null, null, sold);
@@ -643,19 +696,46 @@ public class PosService {
         boolean v3Approved = approvedProgramPrices != null
                 && approvedProgramPrices.hasApprovedV3ProgramPrices(cruise.getCruiseId());
         if (v3Approved && jdbc != null) {
-            // Block standalone SERVICE sale if this service is MENU_ONLY on this cruise
-            boolean isMenuOnly = Boolean.TRUE.equals(jdbc.queryForObject("""
-                    SELECT EXISTS (
-                        SELECT 1 FROM "CruiseSupplyAssignment" a
+            // Check fulfillment_mode strictly for the targeted schedule/POS assignment;
+            // never block the whole Service if another supplier on the same cruise uses SERVICE_ONLY or HYBRID.
+            boolean blockedMenuOnly;
+            if (input.scheduleId() != null) {
+                blockedMenuOnly = Boolean.TRUE.equals(jdbc.queryForObject("""
+                        SELECT EXISTS (
+                            SELECT 1 FROM "CruiseSupplyAssignment" a
+                            JOIN "SupplierContractOffering" o ON o.offering_id=a.offering_id
+                            WHERE a.cruise_id=? AND a.service_schedule_id=? AND a.status IN ('DRAFT','CONFIRMED')
+                              AND o.fulfillment_mode='MENU_ONLY'
+                        )
+                        """, Boolean.class, cruise.getCruiseId(), input.scheduleId()));
+            } else {
+                // Check if this POS/area has an assignment for this service: if so, check THAT assignment's mode;
+                // otherwise block only if ALL active assignments for this service on this cruise are MENU_ONLY.
+                List<String> posModes = jdbc.queryForList("""
+                        SELECT COALESCE(o.fulfillment_mode, 'SERVICE_ONLY')
+                        FROM "CruiseSupplyAssignment" a
                         JOIN "ServiceSchedule" ss ON ss.service_schedule_id=a.service_schedule_id
-                        JOIN "SupplierContractOffering" o ON o.offering_id=a.offering_id
+                        LEFT JOIN "SupplierContractOffering" o ON o.offering_id=a.offering_id
                         WHERE a.cruise_id=? AND ss.service_id=? AND a.status IN ('DRAFT','CONFIRMED')
-                          AND o.fulfillment_mode='MENU_ONLY'
-                    )
-                    """, Boolean.class, cruise.getCruiseId(), input.serviceId()));
-            if (isMenuOnly) {
+                          AND (a.terminal_id=? OR (a.terminal_id IS NULL AND a.area_id=?))
+                        """, String.class, cruise.getCruiseId(), input.serviceId(),
+                        a.terminal().terminalId(), a.area().id());
+                if (!posModes.isEmpty()) {
+                    blockedMenuOnly = posModes.stream().allMatch("MENU_ONLY"::equals);
+                } else {
+                    List<String> allModes = jdbc.queryForList("""
+                            SELECT COALESCE(o.fulfillment_mode, 'SERVICE_ONLY')
+                            FROM "CruiseSupplyAssignment" a
+                            JOIN "ServiceSchedule" ss ON ss.service_schedule_id=a.service_schedule_id
+                            LEFT JOIN "SupplierContractOffering" o ON o.offering_id=a.offering_id
+                            WHERE a.cruise_id=? AND ss.service_id=? AND a.status IN ('DRAFT','CONFIRMED')
+                            """, String.class, cruise.getCruiseId(), input.serviceId());
+                    blockedMenuOnly = !allModes.isEmpty() && allModes.stream().allMatch("MENU_ONLY"::equals);
+                }
+            }
+            if (blockedMenuOnly) {
                 throw conflict("SERVICE_MENU_ONLY_USE_PRODUCT_SALE",
-                        "Dịch vụ này bán theo menu (MENU_ONLY). Vui lòng dùng saleKind=PRODUCT với menuItemSelectionId.");
+                        "Nguồn cung dịch vụ tại POS/lịch này bán theo menu (MENU_ONLY). Vui lòng dùng saleKind=PRODUCT với menuItemSelectionId.");
             }
         }
         if (v3Approved) {
@@ -1023,34 +1103,109 @@ public class PosService {
         if (!a.terminal().permissions().contains(PosPermission.SERVICE_SALE)) {
             throw denied("POS terminal lacks SERVICE_SALE permission");
         }
+        String reason = input == null || input.reason() == null ? "" : input.reason().trim();
+        if (reason.isEmpty()) {
+            throw invalid("POS_REVERSAL_REASON_REQUIRED", "Vui lòng nhập lý do hoàn tiền / trả hàng.");
+        }
+        PosDtos.ReversalKind kind = (input == null || input.reversalKind() == null)
+                ? PosDtos.ReversalKind.REFUND_ONLY : input.reversalKind();
         var sale = scopedSale(a, saleId);
         if (sale.saleKind() != PosDtos.SaleKind.PRODUCT) {
             throw invalid("POS_REVERSE_PRODUCT_ONLY", "Chỉ dùng endpoint này cho giao dịch bán sản phẩm (PRODUCT).");
         }
-        if (sale.reversedAt() != null) {
+
+        // Serialize on OnboardAccount and PosSale row to prevent duplicate concurrent refunds
+        ledger.lockAccount(sale.onboardAccountId());
+        var lockedRows = jdbc.queryForList("""
+                SELECT sale_id, charge_id, quantity, amount, currency, reversed_at
+                FROM "PosSale" WHERE sale_id=? FOR UPDATE
+                """, saleId);
+        if (lockedRows.isEmpty()) {
+            throw new ResourceNotFoundException("POS sale", saleId);
+        }
+        if (lockedRows.getFirst().get("reversed_at") != null) {
             throw conflict("POS_SALE_ALREADY_REVERSED", "Giao dịch đã được hoàn/hủy trước đó.");
         }
-        PosDtos.ReversalKind kind = (input == null || input.reversalKind() == null)
-                ? PosDtos.ReversalKind.REFUND_ONLY : input.reversalKind();
-        boolean restock = kind == PosDtos.ReversalKind.PHYSICAL_RETURN;
-
-        ledger.lockAccount(sale.onboardAccountId());
         var account = accounts.findById(sale.onboardAccountId())
                 .orElseThrow(() -> new ResourceNotFoundException("Onboard account", sale.onboardAccountId()));
+        if (account.getStatus() == OnboardAccountStatus.CLOSED) {
+            throw conflict("POS_ACCOUNT_CLOSED", "Tài khoản trên tàu đã đóng/quyết toán, không thể hoàn tiền tại POS.");
+        }
         var bp = passengers.findById(sale.bookingPassengerId())
                 .orElseThrow(() -> new ResourceNotFoundException("Booking passenger", sale.bookingPassengerId()));
+
+        int restockedQty = 0;
+        boolean restock = false;
+        if (kind == PosDtos.ReversalKind.PHYSICAL_RETURN) {
+            int reqQty = input.returnedQuantity() != null ? input.returnedQuantity() : sale.quantity();
+            if (reqQty <= 0 || reqQty > sale.quantity()) {
+                throw invalid("POS_RETURN_QUANTITY_INVALID",
+                        "Số lượng hàng trả thực tế phải từ 1 đến " + sale.quantity() + ".");
+            }
+            restock = true;
+            restockedQty = reqQty;
+        }
+
+        // Fetch original Charge & OnboardTransaction (never delete historical Charge or OnboardTransaction)
+        Charge originalCharge = sale.chargeId() == null ? null : charges.findById(sale.chargeId()).orElse(null);
+        OnboardTransaction originalTx = originalCharge != null ? originalCharge.getTransaction() : null;
+        if (originalTx != null) {
+            boolean alreadyReversedInLedger = Boolean.TRUE.equals(jdbc.queryForObject("""
+                    SELECT EXISTS (
+                        SELECT 1 FROM "OnboardTransaction"
+                        WHERE original_transaction_id=? AND status='POSTED'
+                          AND transaction_type IN ('VOID','REVERSAL','REFUND')
+                    )
+                    """, Boolean.class, originalTx.getTransactionId()));
+            if (alreadyReversedInLedger) {
+                throw conflict("POS_SALE_ALREADY_REVERSED", "Giao dịch gốc đã có bút toán đảo trên sổ cái.");
+            }
+        }
+
         Instant now = Instant.now();
-        var revTx = transaction(
-                account, bp.getPassenger(), user, sale.amount().negate(), sale.currency(),
-                TransactionType.REVERSAL, "POS_SALE_REVERSAL", saleId, now);
+        var revTx = new OnboardTransaction();
+        revTx.setOnboardAccount(account);
+        revTx.setPassenger(bp.getPassenger());
+        revTx.setTransactionType(TransactionType.VOID);
+        revTx.setAmount(sale.amount().negate());
+        revTx.setCurrencyCode(sale.currency());
+        revTx.setTransactionTime(now);
+        revTx.setPostedAt(now);
+        revTx.setStatus(TransactionStatus.POSTED);
+        revTx.setSourceType("POS_PRODUCT_REVERSAL");
+        revTx.setSourceReferenceId(saleId);
+        revTx.setOriginalTransaction(originalTx);
+        revTx.setDescription(kind.name() + " (restock=" + restockedQty + "): " + reason);
+        revTx.setCreatedByUser(user.getUser());
+        revTx.setSyncStatus(TransactionSyncStatus.SYNCED);
+        revTx.setSyncedAt(now);
+        revTx = transactions.saveAndFlush(revTx);
+
         int updated = jdbc.update("""
                 UPDATE "PosSale"
-                SET reversed_at=?, reversal_transaction_id=?, reversal_kind=?, restock_on_reversal=?
+                SET reversed_at=?, reversal_transaction_id=?, reversal_kind=?, restock_on_reversal=?, restocked_quantity=?
                 WHERE sale_id=? AND reversed_at IS NULL
-                """, java.sql.Timestamp.from(now), revTx.getTransactionId(), kind.name(), restock, saleId);
+                """, java.sql.Timestamp.from(now), revTx.getTransactionId(), kind.name(), restock, restockedQty, saleId);
         if (updated != 1) {
             throw conflict("POS_SALE_ALREADY_REVERSED", "Giao dịch đã được hoàn/hủy trước đó.");
         }
+
+        AuditLog audit = new AuditLog();
+        audit.setActorUserId(user.getUserId());
+        audit.setAction("POS_PRODUCT_SALE_REVERSED");
+        audit.setEntityType("PosSale");
+        audit.setEntityId(saleId);
+        audit.setResult("SUCCESS");
+        audit.setDetail(
+                "kind=" + kind.name()
+                        + "; restockedQuantity=" + restockedQty
+                        + "; amount=" + sale.amount().toPlainString() + " " + sale.currency()
+                        + "; originalTx=" + (originalTx != null ? originalTx.getTransactionId() : "none")
+                        + "; reversalTx=" + revTx.getTransactionId()
+                        + "; reason=" + reason);
+        audit.setOccurredAt(now);
+        auditRepository.save(audit);
+
         return repository.sale(saleId).orElseThrow().sale();
     }
 

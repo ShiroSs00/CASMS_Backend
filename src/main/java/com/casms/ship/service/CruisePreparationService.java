@@ -428,6 +428,7 @@ public class CruisePreparationService {
             BigDecimal totalFixedVnd,
             BigDecimal totalVariableVnd,
             BigDecimal totalCostVnd,
+            BigDecimal projectedMenuRevenueVnd,
             List<CostGroupTotal> groups) {}
 
     /**
@@ -439,8 +440,8 @@ public class CruisePreparationService {
         Map<String, BigDecimal> varByGroup = new java.util.LinkedHashMap<>();
         Map<String, Long> countByGroup = new java.util.LinkedHashMap<>();
         Set<UUID> activeSupplyIds = new java.util.HashSet<>();
-        Set<String> allInWorkforceGroups = new java.util.HashSet<>();
         long missingBasis = 0;
+        BigDecimal projectedMenuNetRevenue = BigDecimal.ZERO;
 
         // 1. Supply assignments (workforce teams, individual workforce, services, activities, shore tours)
         var supplyRows = jdbc.queryForList("""
@@ -485,9 +486,6 @@ public class CruisePreparationService {
             } else {
                 group = "OTHER";
             }
-            if ("ALL_IN".equals(comp) && isWorkforce) {
-                allInWorkforceGroups.add(group);
-            }
             boolean isVariable = !isWorkforce && ("PERSON".equals(unit) || "PAX".equals(unit) || "PERSON_TRIP".equals(unit));
             if (isVariable) {
                 varByGroup.merge(group, amt, BigDecimal::add);
@@ -497,29 +495,62 @@ public class CruisePreparationService {
             countByGroup.merge(group, 1L, Long::sum);
         }
 
-        // 2. Menu goods COGS — excluded ONLY when contract offering explicitly sets menu_goods_included_in_contract = true
-        // Missing planned_quantity or unit_cost_snapshot_vnd marks forecast INCOMPLETE (never silently skipped!)
+        // 2. Menu goods COGS & projected net menu revenue — COGS excluded ONLY when offering sets menu_goods_included_in_contract = true.
+        // Missing planned_quantity, missing unit_cost_snapshot_vnd, or planned_quantity > stock_limit (without replenishment basis) marks INCOMPLETE.
         var menuRows = jdbc.queryForList("""
-                SELECT mi.selection_id, mi.planned_quantity, mi.unit_cost_snapshot_vnd,
-                       COALESCE(o.menu_goods_included_in_contract, false) AS included_in_contract
+                SELECT mi.selection_id, mi.planned_quantity, mi.stock_limit,
+                       mi.unit_cost_snapshot_vnd, mi.proposed_sale_amount_vnd,
+                       smi.tax_code, smi.tax_included,
+                       COALESCE(o.menu_goods_included_in_contract, false) AS included_in_contract,
+                       (c.departure_datetime AT TIME ZONE 'Asia/Ho_Chi_Minh')::date AS dep_date
                 FROM "CruiseSupplierMenuItem" mi
                 JOIN "CruiseSupplyAssignment" a ON a.assignment_id=mi.supply_assignment_id
+                JOIN "Cruise" c ON c.cruise_id=a.cruise_id
                 JOIN "SupplierContractOffering" o ON o.offering_id=a.offering_id
+                JOIN "SupplierMenuItem" smi ON smi.menu_item_id=mi.menu_item_id
                 WHERE a.cruise_id=? AND a.status IN ('DRAFT','CONFIRMED')
                   AND mi.status IN ('DRAFT','CONFIRMED')
                 """, cruiseId);
         for (var mr : menuRows) {
-            if (Boolean.TRUE.equals(mr.get("included_in_contract"))) continue;
             Integer plannedQty = mr.get("planned_quantity") == null ? null : ((Number) mr.get("planned_quantity")).intValue();
+            Integer stockLimit = mr.get("stock_limit") == null ? null : ((Number) mr.get("stock_limit")).intValue();
             BigDecimal unitCost = (BigDecimal) mr.get("unit_cost_snapshot_vnd");
-            if (plannedQty == null || unitCost == null) {
+            BigDecimal salePrice = (BigDecimal) mr.get("proposed_sale_amount_vnd");
+            boolean includedInContract = Boolean.TRUE.equals(mr.get("included_in_contract"));
+            if (plannedQty == null || plannedQty < 0 || (!includedInContract && unitCost == null)
+                    || salePrice == null || salePrice.signum() < 0) {
+                missingBasis++;
+                continue;
+            }
+            if (stockLimit != null && plannedQty > stockLimit) {
                 missingBasis++;
                 continue;
             }
             if (plannedQty > 0) {
-                BigDecimal lineCost = unitCost.multiply(BigDecimal.valueOf(plannedQty));
-                varByGroup.merge("MENU_GOODS", lineCost, BigDecimal::add);
-                countByGroup.merge("MENU_GOODS", 1L, Long::sum);
+                if (!includedInContract) {
+                    BigDecimal lineCost = unitCost.multiply(BigDecimal.valueOf(plannedQty));
+                    varByGroup.merge("MENU_GOODS", lineCost, BigDecimal::add);
+                    countByGroup.merge("MENU_GOODS", 1L, Long::sum);
+                }
+                BigDecimal netUnitSale = salePrice;
+                if (Boolean.TRUE.equals(mr.get("tax_included"))) {
+                    String tc = mr.get("tax_code") == null || String.valueOf(mr.get("tax_code")).isBlank()
+                            ? "VAT_STANDARD" : String.valueOf(mr.get("tax_code")).trim();
+                    Object depObj = mr.get("dep_date");
+                    java.sql.Date effDate = depObj instanceof java.sql.Date d ? d : java.sql.Date.valueOf(java.time.LocalDate.now());
+                    BigDecimal rate = jdbc.queryForList("""
+                            SELECT rate FROM "TaxRateCatalog"
+                            WHERE active AND country_code='VN' AND tax_code=?
+                              AND effective_from <= ? AND (effective_to IS NULL OR ? < effective_to)
+                            ORDER BY effective_from DESC LIMIT 1
+                            """, BigDecimal.class, tc, effDate, effDate).stream().findFirst().orElse(null);
+                    if (rate == null) {
+                        missingBasis++;
+                        continue;
+                    }
+                    netUnitSale = salePrice.divide(BigDecimal.ONE.add(rate), 4, java.math.RoundingMode.HALF_UP);
+                }
+                projectedMenuNetRevenue = projectedMenuNetRevenue.add(netUnitSale.multiply(BigDecimal.valueOf(plannedQty)));
             }
         }
 
@@ -557,9 +588,6 @@ public class CruisePreparationService {
                 case "MENU_GOODS" -> "MENU_GOODS";
                 default -> "OTHER";
             };
-            if (allInWorkforceGroups.contains(group)) {
-                continue; // Confirmed ALL_IN workforce scope deduplication (strictly by canonical category)
-            }
             if ("INSURANCE".equals(group)) hasManualInsurance = true;
             String basis = String.valueOf(ml.get("basis"));
             if ("VARIABLE".equalsIgnoreCase(basis)) {
@@ -608,7 +636,7 @@ public class CruisePreparationService {
             groups.add(new CostGroupTotal(g, sum, countByGroup.getOrDefault(g, 0L), f, v));
         }
         return new UnifiedCostAggregation(
-                missingBasis > 0, missingBasis, totalFixed, totalVar, totalFixed.add(totalVar), groups);
+                missingBasis > 0, missingBasis, totalFixed, totalVar, totalFixed.add(totalVar), projectedMenuNetRevenue, groups);
     }
 
     @Transactional(readOnly = true)
@@ -651,13 +679,21 @@ public class CruisePreparationService {
                                     BigDecimal fixedVnd, BigDecimal variablePerPassengerVnd,
                                     BigDecimal projectedCostVnd, BigDecimal contributionVnd,
                                     BigDecimal breakEvenPassengers, BigDecimal requiredAverageNetVnd,
-                                    List<CostGroupTotal> costGroups) {
+                                    List<CostGroupTotal> costGroups, BigDecimal projectedMenuRevenueVnd) {
         public EconomicsForecast(String status, Integer passengers, Integer minimumOperationalPassengers,
                                  BigDecimal fixedVnd, BigDecimal variablePerPassengerVnd,
                                  BigDecimal projectedCostVnd, BigDecimal contributionVnd,
                                  BigDecimal breakEvenPassengers, BigDecimal requiredAverageNetVnd) {
             this(status, passengers, minimumOperationalPassengers, fixedVnd, variablePerPassengerVnd,
-                    projectedCostVnd, contributionVnd, breakEvenPassengers, requiredAverageNetVnd, List.of());
+                    projectedCostVnd, contributionVnd, breakEvenPassengers, requiredAverageNetVnd, List.of(), BigDecimal.ZERO);
+        }
+        public EconomicsForecast(String status, Integer passengers, Integer minimumOperationalPassengers,
+                                 BigDecimal fixedVnd, BigDecimal variablePerPassengerVnd,
+                                 BigDecimal projectedCostVnd, BigDecimal contributionVnd,
+                                 BigDecimal breakEvenPassengers, BigDecimal requiredAverageNetVnd,
+                                 List<CostGroupTotal> costGroups) {
+            this(status, passengers, minimumOperationalPassengers, fixedVnd, variablePerPassengerVnd,
+                    projectedCostVnd, contributionVnd, breakEvenPassengers, requiredAverageNetVnd, costGroups, BigDecimal.ZERO);
         }
     }
 
@@ -747,13 +783,14 @@ public class CruisePreparationService {
                             BigDecimal ancRev = (ancillary != null && passengers != null && passengers > 0)
                                     ? ancillary.multiply(BigDecimal.valueOf(passengers))
                                     : BigDecimal.ZERO;
-                            totalRevenue = roomRev.add(pkgRev).add(ancRev);
+                            // Add projected menu net revenue separately (never double-counted into forecastAncillaryNetVnd)
+                            totalRevenue = roomRev.add(pkgRev).add(ancRev).add(agg.projectedMenuRevenueVnd());
                         }
                     } else if (!isV3Cruise && fare != null && ancillary != null && passengers != null && passengers > 0) {
                         BigDecimal pkgRev = (assumption.forecastPackageCount() != null && assumption.forecastPackageNetVnd() != null)
                                 ? assumption.forecastPackageNetVnd().multiply(BigDecimal.valueOf(assumption.forecastPackageCount()))
                                 : BigDecimal.ZERO;
-                        totalRevenue = fare.add(ancillary).multiply(BigDecimal.valueOf(passengers)).add(pkgRev);
+                        totalRevenue = fare.add(ancillary).multiply(BigDecimal.valueOf(passengers)).add(pkgRev).add(agg.projectedMenuRevenueVnd());
                     } else {
                         revenueIncomplete = true;
                     }
@@ -762,7 +799,7 @@ public class CruisePreparationService {
                             || !"VND".equals(rs.getString(5)) || !"DOMESTIC".equals(rs.getString(6))
                             || passengers == null || passengers <= 0 || totalFixed == null) {
                         return new EconomicsForecast("INCOMPLETE", passengers, minimum,
-                                totalFixed, null, null, null, null, null, agg.groups());
+                                totalFixed, null, null, null, null, null, agg.groups(), agg.projectedMenuRevenueVnd());
                     }
                     BigDecimal count = BigDecimal.valueOf(passengers);
                     BigDecimal variable = totalVariable.divide(count, 8, java.math.RoundingMode.HALF_UP);
@@ -774,7 +811,7 @@ public class CruisePreparationService {
                     BigDecimal cost = agg.totalCostVnd();
                     return new EconomicsForecast(finite ? "COMPLETE" : "NO_FINITE_BREAK_EVEN",
                             passengers, minimum, totalFixed, variable, cost, contribution, breakEven,
-                            cost.divide(count, 8, java.math.RoundingMode.HALF_UP), agg.groups());
+                            cost.divide(count, 8, java.math.RoundingMode.HALF_UP), agg.groups(), agg.projectedMenuRevenueVnd());
                 }, cruiseId);
     }
 
