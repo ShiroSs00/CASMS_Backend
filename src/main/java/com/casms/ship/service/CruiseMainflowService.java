@@ -452,10 +452,10 @@ public class CruiseMainflowService {
 
     /** Only CRM-owned inputs: staff, preparations and attendance do not gate plan submission. */
     public String planSnapshot(UUID id) {
-        return planSnapshot(id, true, cabinOnlyDossier(row(id)));
+        return planSnapshot(id, cabinOnlyDossier(row(id)));
     }
 
-    private String planSnapshot(UUID id, boolean includeV3RoomRates, boolean cabinOnly) {
+    private String planSnapshot(UUID id, boolean cabinOnly) {
         Map<String, Object> out = new TreeMap<>();
         if (cabinOnly) out.put("plannedSaleScope", "CABIN_ONLY");
         String c =
@@ -471,7 +471,7 @@ public class CruiseMainflowService {
             object.put("operating_budget_vnd", object.get("operating_budget_vnd").decimalValue().toPlainString());
         var roomPrices = roomPriceProposals(id);
         if (!roomPrices.isEmpty()) out.put("roomPriceProposals", roomPrices);
-        if (includeV3RoomRates && usesV3Staffing(id)) out.put("roomRatesV3", currentV3RoomRates(id));
+        if (usesV3Staffing(id)) out.put("roomRatesV3", currentV3RoomRates(id));
         if (usesV3Staffing(id)) {
             var review = row(id);
             var submitted = json(review.get("snapshot"));
@@ -700,11 +700,11 @@ public class CruiseMainflowService {
     }
 
     private String readinessFingerprint(UUID id) {
-        return readinessFingerprint(id, "[]", !usesLegacyRoomSnapshot(row(id)));
+        return readinessFingerprint(id, "[]");
     }
 
-    private String readinessFingerprint(UUID id, String staffingEvidence, boolean includeV3RoomRates) {
-        StringBuilder evidence = new StringBuilder(planSnapshot(id, includeV3RoomRates, cabinOnlyDossier(row(id))));
+    private String readinessFingerprint(UUID id, String staffingEvidence) {
+        StringBuilder evidence = new StringBuilder(planSnapshot(id, cabinOnlyDossier(row(id))));
         evidence.append(staffingEvidence);
         for (String table : List.of("CruiseRegulation"))
             evidence.append(
@@ -834,7 +834,7 @@ public class CruiseMainflowService {
         List<String> b = new ArrayList<>();
         if (roomPriceProposals(id).stream().anyMatch(row -> Boolean.TRUE.equals(row.get("stale"))))
             b.add("CABIN_RATE_PROPOSAL_STALE");
-        if (usesV3Staffing(id) && !usesLegacyRoomSnapshot(row(id))) {
+        if (usesV3Staffing(id)) {
             var rates = currentV3RoomRates(id);
             if (rates.isEmpty() || rates.stream().anyMatch(rate -> rate.get("room_amount_vnd")==null
                     && !Boolean.TRUE.equals(rate.get("stale")))) {
@@ -1019,20 +1019,13 @@ SELECT EXISTS(SELECT 1 FROM "CruisePricingPolicy" p JOIN "Cruise" c USING(cruise
         return "APPROVED".equals(status(review)) && cabinOnlyDossier(review);
     }
 
-    private boolean usesLegacyRoomSnapshot(Map<String, Object> review) {
-        if (!Set.of("SUBMITTED", "APPROVED").contains(status(review))) return false;
-        var submitted = json(review.get("snapshot"));
-        return submitted != null && submitted.isObject() && !submitted.has("roomRatesV3");
-    }
-
     private boolean matchesSubmittedPlan(Map<String, Object> review, String currentSnapshot) {
         if (Objects.equals(review.get("fingerprint"), hash(currentSnapshot))) return true;
         var submitted = json(review.get("snapshot"));
         var current = json(currentSnapshot);
         // Older immutable dossiers predate regulation snapshots; readiness still fingerprints their regulations.
-        if (submitted != null && current instanceof ObjectNode object) {
-            if (!submitted.has("regulations")) object.remove("regulations");
-            if (usesLegacyRoomSnapshot(review)) object.remove("roomRatesV3");
+        if (submitted != null && current instanceof ObjectNode object && !submitted.has("regulations")) {
+            object.remove("regulations");
         }
         return submitted != null && crmPlanContent(submitted).equals(crmPlanContent(current));
     }
@@ -1068,8 +1061,7 @@ SELECT EXISTS(SELECT 1 FROM "CruisePricingPolicy" p JOIN "Cruise" c USING(cruise
 
     public View get(UUID id) {
         Map<String, Object> c = cruise(id, false), r = row(id);
-        boolean includeV3RoomRates = !usesLegacyRoomSnapshot(r);
-        String fingerprint = readinessFingerprint(id, "[]", includeV3RoomRates);
+        String fingerprint = readinessFingerprint(id, "[]");
         List<ProgramIssue> issues = programIssues(id);
         List<String> planIssues = planBlockers(id, c, issues, cabinOnlyDossier(r) || r.get("submitted_snapshot") == null);
         List<String> b = new ArrayList<>(planIssues);
@@ -1109,7 +1101,7 @@ SELECT EXISTS(SELECT 1 FROM "CruisePricingPolicy" p JOIN "Cruise" c USING(cruise
                     || Objects.equals(savedFingerprint, readinessFingerprint(id, aggregate("""
                         SELECT jsonb_build_object('id', request_id, 'revision', revision, 'status', status)
                         FROM "StaffingRequest" WHERE cruise_id=? AND status NOT IN ('CANCELLED','RETURNED')
-                        """, id), includeV3RoomRates)));
+                        """, id))));
         String readyStatus =
                 !ready
                         ? "NOT_READY"
@@ -1543,7 +1535,7 @@ SELECT EXISTS(SELECT 1 FROM "CruisePricingPolicy" p JOIN "Cruise" c USING(cruise
                 throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "CABIN_ONLY_V3_VND_REQUIRED",
                         "Hồ sơ bán phòng cần chuẩn bị đầy đủ quy trình và tiền tệ VND.");
         }
-        String snapshot = planSnapshot(id, true, cabinOnly);
+        String snapshot = planSnapshot(id, cabinOnly);
         if (unified && !Objects.equals(request.fingerprint(), readinessFingerprint(id)))
             throw new BusinessException(HttpStatus.CONFLICT, "READINESS_FINGERPRINT_STALE",
                     "Hồ sơ đã thay đổi. Tải lại để đối chiếu trước khi quyết định.");
