@@ -38,6 +38,8 @@ public class SupplierWorkforceTeamService {
     public record TeamMemberView(UUID memberId, String memberCode, String fullName, String positionCode,
                                  String credentialReference, LocalDate credentialValidUntil, String status) {}
 
+    public record PlanningSlotView(String slotCode, String positionCode, String displayName, boolean actualPerson) {}
+
     public record TeamView(UUID teamId, UUID supplierId, String supplierName, String teamCode, String teamName,
                            String teamType, UUID offeringId, UUID shipTypeId, UUID shipId, String trafficScope,
                            int minPassengers, int maxPassengers, Integer maxCabins,
@@ -45,7 +47,9 @@ public class SupplierWorkforceTeamService {
                            Map<String, Integer> roleCounts, String pricingUnit,
                            BigDecimal referenceUnitCostVnd, BigDecimal offeringUnitCostVnd, String costComponent,
                            String status, String evidence, String sourceUrl, long revision,
-                           List<TeamMemberView> members) {}
+                           List<TeamMemberView> members,
+                           boolean planningReady, boolean operationalReady, String dataOrigin,
+                           List<String> operationalBlockers, List<PlanningSlotView> planningSlots) {}
 
     public record TeamInput(String teamCode, String teamName, String teamType, UUID offeringId,
                             UUID shipTypeId, UUID shipId, String trafficScope,
@@ -60,7 +64,8 @@ public class SupplierWorkforceTeamService {
                                   int maxServicePassengers, int minCrew, int minHousekeeping,
                                   Map<String, Integer> minimumRoleCounts, Map<String, Object> credentialRequirements,
                                   String evidence, LocalDate effectiveFrom, LocalDate effectiveTo,
-                                  String status, UUID approvedBy, Instant approvedAt) {}
+                                  String status, UUID approvedBy, Instant approvedAt,
+                                  boolean planningReady, boolean operationalReady, String dataOrigin) {}
 
     public record RequirementInput(String requirementCode, UUID shipTypeId, UUID shipId, String trafficScope,
                                    int maxServicePassengers, int minCrew, int minHousekeeping,
@@ -525,41 +530,73 @@ public class SupplierWorkforceTeamService {
                        t.min_passengers, t.max_passengers, t.max_cabins,
                        t.min_trip_days, t.max_trip_days, t.planned_headcount, t.role_counts::text,
                        t.pricing_unit, t.reference_unit_cost_vnd, o.unit_cost, t.cost_component,
-                       t.status, t.evidence, t.source_url, t.revision
+                       t.status, t.evidence, t.source_url, t.revision,
+                       EXISTS (
+                           SELECT 1 FROM "MasterDataSourceEvidence" e
+                           WHERE e.entity_kind='PLAN_TEAM' AND e.source_kind='ESTIMATE' AND e.entity_code=t.team_code
+                       ) AS has_plan_marker
                 FROM "SupplierWorkforceTeam" t
                 JOIN "Supplier" s ON s.supplier_id=t.supplier_id
                 LEFT JOIN "SupplierContractOffering" o ON o.offering_id=t.offering_id
                 WHERE t.supplier_id=? AND t.team_id=?
-                """, (rs, i) -> new TeamView(
-                rs.getObject(1, UUID.class),
-                rs.getObject(2, UUID.class),
-                rs.getString(3),
-                rs.getString(4),
-                rs.getString(5),
-                rs.getString(6),
-                rs.getObject(7, UUID.class),
-                rs.getObject(8, UUID.class),
-                rs.getObject(9, UUID.class),
-                rs.getString(10),
-                rs.getInt(11),
-                rs.getInt(12),
-                rs.getObject(13, Integer.class),
-                rs.getInt(14),
-                rs.getInt(15),
-                rs.getInt(16),
-                members.size(),
-                parseRoleCounts(rs.getString(17)),
-                rs.getString(18),
-                rs.getBigDecimal(19),
-                rs.getBigDecimal(20),
-                rs.getString(21),
-                rs.getString(22),
-                rs.getString(23),
-                rs.getString(24),
-                rs.getLong(25),
-                members
-        ), supplierId, teamId).stream().findFirst()
+                """, (rs, i) -> {
+            String teamCode = rs.getString(4);
+            UUID offId = rs.getObject(7, UUID.class);
+            int plannedHc = rs.getInt(16);
+            String st = rs.getString(22);
+            List<PlanningSlotView> slots = readPlanningSlots(teamCode);
+            boolean opReady = "ACTIVE".equals(st);
+            boolean planReady = opReady || (rs.getBoolean(26) && offId != null && slots.size() == plannedHc);
+            List<String> blockers = new ArrayList<>();
+            if (!opReady) {
+                blockers.add("TEAM_STATUS_" + st);
+                if (members.size() < plannedHc) blockers.add("WORKFORCE_ROSTER_MISSING");
+            }
+            return new TeamView(
+                    rs.getObject(1, UUID.class),
+                    rs.getObject(2, UUID.class),
+                    rs.getString(3),
+                    teamCode,
+                    rs.getString(5),
+                    rs.getString(6),
+                    offId,
+                    rs.getObject(8, UUID.class),
+                    rs.getObject(9, UUID.class),
+                    rs.getString(10),
+                    rs.getInt(11),
+                    rs.getInt(12),
+                    rs.getObject(13, Integer.class),
+                    rs.getInt(14),
+                    rs.getInt(15),
+                    plannedHc,
+                    members.size(),
+                    parseRoleCounts(rs.getString(17)),
+                    rs.getString(18),
+                    rs.getBigDecimal(19),
+                    rs.getBigDecimal(20),
+                    rs.getString(21),
+                    st,
+                    rs.getString(23),
+                    rs.getString(24),
+                    rs.getLong(25),
+                    members,
+                    planReady, opReady, "ESTIMATE".equals(st) ? "ESTIMATE" : "OPERATIONAL",
+                    List.copyOf(blockers), slots);
+        }, supplierId, teamId).stream().findFirst()
                 .orElseThrow(() -> new ResourceNotFoundException("SupplierWorkforceTeam", teamId));
+    }
+
+    private List<PlanningSlotView> readPlanningSlots(String teamCode) {
+        return jdbc.query("""
+                SELECT split_part(entity_code, ':', 2) AS slot_code,
+                       assumption::jsonb->>'positionCode' AS pos_code,
+                       assumption::jsonb->>'displayName' AS display_name
+                FROM "MasterDataSourceEvidence"
+                WHERE entity_kind='WORKFORCE_PLAN_SLOT' AND source_kind='ESTIMATE'
+                  AND split_part(entity_code, ':', 1)=?
+                ORDER BY entity_code
+                """, (rs, i) -> new PlanningSlotView(
+                rs.getString(1), rs.getString(2), rs.getString(3), false), teamCode);
     }
 
     private List<TeamMemberView> readTeamMembers(UUID teamId) {
@@ -595,9 +632,18 @@ public class SupplierWorkforceTeamService {
 
     private RequirementView mapRequirement(java.sql.ResultSet rs) throws java.sql.SQLException {
         var approvedTs = rs.getTimestamp(17);
+        String code = rs.getString(2);
+        String st = rs.getString(15);
+        boolean opReady = "APPROVED".equals(st);
+        boolean planReady = opReady || ("ESTIMATE".equals(st) && Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS (
+                    SELECT 1 FROM "MasterDataSourceEvidence"
+                    WHERE entity_kind='PLAN_REQUIREMENT' AND source_kind='ESTIMATE' AND entity_code=?
+                )
+                """, Boolean.class, code)));
         return new RequirementView(
                 rs.getObject(1, UUID.class),
-                rs.getString(2),
+                code,
                 rs.getLong(3),
                 rs.getObject(4, UUID.class),
                 rs.getObject(5, UUID.class),
@@ -610,9 +656,10 @@ public class SupplierWorkforceTeamService {
                 rs.getString(12),
                 rs.getObject(13, LocalDate.class),
                 rs.getObject(14, LocalDate.class),
-                rs.getString(15),
+                st,
                 rs.getObject(16, UUID.class),
-                approvedTs == null ? null : approvedTs.toInstant());
+                approvedTs == null ? null : approvedTs.toInstant(),
+                planReady, opReady, "ESTIMATE".equals(st) ? "ESTIMATE" : "OPERATIONAL");
     }
 
     private void requireSupplierExists(UUID supplierId) {

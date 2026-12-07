@@ -228,10 +228,10 @@ class V55FullHttpE2ePostgresTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.status").value("APPROVED"));
 
-        // 5. OPS creates & activates 3 teams (Small max 100 pax, Medium max 200 pax, HK 6) with structured credential_type
-        List<UUID> smallRoster = createRoster(crewSup, "S", Map.of("CAPTAIN", 1, "DECK_OFFICER", 1, "ENGINEER", 2, "SAILOR", 4), "STCW_MASTER", "STCW-S", validTo);
-        List<UUID> medRoster = createRoster(crewSup, "M", Map.of("CAPTAIN", 1, "DECK_OFFICER", 2, "ENGINEER", 3, "SAILOR", 6), "STCW_MASTER", "STCW-M", validTo);
-        List<UUID> hkRoster = createRoster(hkSup, "H", Map.of("HOUSEKEEPING", 6), "HK_CERT", "HK-REF", validTo);
+        // 5. OPS creates & activates 3 teams (Small max 100 pax, Medium max 200 pax, HK 6) via HTTP roster API (PENDING -> ACTIVE, structured credentialType)
+        List<UUID> smallRoster = createRosterViaHttp(opsAuth, crewSup, "S", Map.of("CAPTAIN", 1, "DECK_OFFICER", 1, "ENGINEER", 2, "SAILOR", 4), "STCW_MASTER", "STCW-S", validTo);
+        List<UUID> medRoster = createRosterViaHttp(opsAuth, crewSup, "M", Map.of("CAPTAIN", 1, "DECK_OFFICER", 2, "ENGINEER", 3, "SAILOR", 6), "STCW_MASTER", "STCW-M", validTo);
+        List<UUID> hkRoster = createRosterViaHttp(opsAuth, hkSup, "H", Map.of("HOUSEKEEPING", 6), "HK_CERT", "HK-REF", validTo);
 
         UUID smallTeamId = createAndActivateTeam(opsAuth, crewSup, "QA-T-S", "Small Crew", "SHIP_CREW", crewOffSmall, 100, 40, 8, Map.of("CAPTAIN", 1, "DECK_OFFICER", 1, "ENGINEER", 2, "SAILOR", 4), "TEAM_TRIP", new BigDecimal("40000000"), smallRoster);
         UUID medTeamId = createAndActivateTeam(opsAuth, crewSup, "QA-T-M", "Med Crew", "SHIP_CREW", crewOffMed, 200, 100, 12, Map.of("CAPTAIN", 1, "DECK_OFFICER", 2, "ENGINEER", 3, "SAILOR", 6), "TEAM_TRIP", new BigDecimal("60000000"), medRoster);
@@ -1197,20 +1197,56 @@ class V55FullHttpE2ePostgresTest {
         return UUID.fromString(off.path("offeringId").asText());
     }
 
-    private List<UUID> createRoster(UUID supplierId, String prefix, Map<String, Integer> roles,
-                                    String credType, String credPrefix, LocalDate validUntil) {
+    private List<UUID> createRosterViaHttp(String opsAuth, UUID supplierId, String prefix, Map<String, Integer> roles,
+                                           String credType, String credPrefix, LocalDate validUntil) throws Exception {
         List<UUID> ids = new ArrayList<>();
         int idx = 1;
         for (var e : roles.entrySet()) {
             for (int i = 0; i < e.getValue(); i++) {
-                UUID mid = UUID.randomUUID();
-                jdbc.update("""
-                        INSERT INTO "SupplierWorkforceMember" (member_id, supplier_id, member_code, full_name, position_code,
-                            credential_type, credential_reference, credential_valid_until, status, revision)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', 1)
-                        """, mid, supplierId, prefix + "-" + idx, "QA Member " + idx, e.getKey(),
-                        "CAPTAIN".equals(e.getKey()) ? credType : null,
-                        credPrefix + "-" + idx, Date.valueOf(validUntil));
+                String code = prefix + "-" + idx;
+                String memberCredType = "CAPTAIN".equals(e.getKey()) ? credType : null;
+                Map<String, Object> createPayload = new LinkedHashMap<>();
+                createPayload.put("memberCode", code);
+                createPayload.put("fullName", "QA Member " + idx);
+                createPayload.put("positionCode", e.getKey());
+                if (memberCredType != null) createPayload.put("credentialType", " " + memberCredType.toLowerCase(Locale.ROOT) + " ");
+                createPayload.put("credentialReference", credPrefix + "-" + idx);
+                createPayload.put("credentialValidUntil", validUntil.toString());
+                createPayload.put("status", "PENDING");
+                createPayload.put("expectedRevision", 0);
+
+                JsonNode created = mapper.readTree(mvc.perform(post("/suppliers/" + supplierId + "/workforce")
+                                .header("Authorization", opsAuth).contentType(MediaType.APPLICATION_JSON)
+                                .content(mapper.writeValueAsString(createPayload)))
+                        .andExpect(status().isCreated())
+                        .andExpect(jsonPath("$.data.status").value("PENDING"))
+                        .andReturn().getResponse().getContentAsString()).path("data");
+                UUID mid = UUID.fromString(created.path("memberId").asText());
+                if (memberCredType != null) {
+                    assertEquals(memberCredType, created.path("credentialType").asText(),
+                            "credentialType must be canonicalized on POST");
+                }
+
+                // Activate via PUT without passing credentialType (verifies legacy update preserves existing credentialType!)
+                Map<String, Object> activatePayload = new LinkedHashMap<>();
+                activatePayload.put("memberCode", code);
+                activatePayload.put("fullName", "QA Member " + idx);
+                activatePayload.put("positionCode", e.getKey());
+                activatePayload.put("credentialReference", credPrefix + "-" + idx);
+                activatePayload.put("credentialValidUntil", validUntil.toString());
+                activatePayload.put("status", "ACTIVE");
+                activatePayload.put("expectedRevision", 1);
+
+                JsonNode activated = mapper.readTree(mvc.perform(put("/suppliers/" + supplierId + "/workforce/" + mid)
+                                .header("Authorization", opsAuth).contentType(MediaType.APPLICATION_JSON)
+                                .content(mapper.writeValueAsString(activatePayload)))
+                        .andExpect(status().isOk())
+                        .andExpect(jsonPath("$.data.status").value("ACTIVE"))
+                        .andReturn().getResponse().getContentAsString()).path("data");
+                if (memberCredType != null) {
+                    assertEquals(memberCredType, activated.path("credentialType").asText(),
+                            "Legacy PUT omitting credentialType must preserve existing credentialType");
+                }
                 ids.add(mid);
                 idx++;
             }

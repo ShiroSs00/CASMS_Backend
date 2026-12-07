@@ -65,7 +65,7 @@ public class SupplierMenuController {
     public record ActivateRequest(Long expectedVersion) {}
 
     @GetMapping
-    @PreAuthorize("hasRole('OPERATIONS_MANAGER') and hasAuthority('SUPPLIER_READ')")
+    @PreAuthorize("hasAnyRole('OPERATIONS_MANAGER','CRUISE_MANAGER','ACTIVITY_SERVICE_MANAGER','FINANCE_OFFICER')")
     public ApiResponse<List<SupplierMenuService.MenuView>> list(
             @PathVariable UUID supplierId,
             @RequestParam(required = false) UUID serviceId,
@@ -75,7 +75,7 @@ public class SupplierMenuController {
     }
 
     @GetMapping("/{menuId}")
-    @PreAuthorize("hasRole('OPERATIONS_MANAGER') and hasAuthority('SUPPLIER_READ')")
+    @PreAuthorize("hasAnyRole('OPERATIONS_MANAGER','CRUISE_MANAGER','ACTIVITY_SERVICE_MANAGER','FINANCE_OFFICER')")
     public ApiResponse<SupplierMenuService.MenuView> detail(
             @PathVariable UUID supplierId, @PathVariable UUID menuId) {
         return ApiResponse.success(service.getMenu(supplierId, menuId));

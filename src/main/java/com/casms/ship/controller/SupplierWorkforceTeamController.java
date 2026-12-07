@@ -85,13 +85,13 @@ public class SupplierWorkforceTeamController {
     }
 
     @GetMapping("/suppliers/{supplierId}/workforce-teams")
-    @PreAuthorize("hasRole('OPERATIONS_MANAGER') and hasAuthority('SUPPLIER_READ')")
+    @PreAuthorize("hasAnyRole('OPERATIONS_MANAGER','CRUISE_MANAGER','FINANCE_OFFICER')")
     public ApiResponse<List<SupplierWorkforceTeamService.TeamView>> listTeams(@PathVariable UUID supplierId) {
         return ApiResponse.success(service.listTeams(supplierId));
     }
 
     @GetMapping("/suppliers/{supplierId}/workforce-teams/{teamId}")
-    @PreAuthorize("hasRole('OPERATIONS_MANAGER') and hasAuthority('SUPPLIER_READ')")
+    @PreAuthorize("hasAnyRole('OPERATIONS_MANAGER','CRUISE_MANAGER','FINANCE_OFFICER')")
     public ApiResponse<SupplierWorkforceTeamService.TeamView> getTeam(
             @PathVariable UUID supplierId, @PathVariable UUID teamId) {
         return ApiResponse.success(service.getTeam(supplierId, teamId));

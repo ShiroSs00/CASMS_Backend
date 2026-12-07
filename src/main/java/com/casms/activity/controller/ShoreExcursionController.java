@@ -56,7 +56,7 @@ public class ShoreExcursionController {
     public record DefinitionStatusRequest(@NotNull ShoreExcursionDefinitionStatus status) {}
 
     @GetMapping("/definitions")
-    @PreAuthorize("hasAuthority('EXCURSION_READ')")
+    @PreAuthorize("hasAuthority('EXCURSION_READ') and !hasRole('PASSENGER')")
     @Operation(summary = "Danh mục tour trên bờ", description = "Lọc theo địa điểm, cảng phục vụ, nhà cung cấp, trạng thái và từ khóa. Không yêu cầu chuyến hoặc điểm dừng.")
     public ApiResponse<Page<ShoreExcursionDefinitionResponse>> listDefinitions(
             @RequestParam(required = false) UUID destinationId,
@@ -72,7 +72,7 @@ public class ShoreExcursionController {
     }
 
     @GetMapping("/definitions/{id}")
-    @PreAuthorize("hasAuthority('EXCURSION_READ')")
+    @PreAuthorize("hasAuthority('EXCURSION_READ') and !hasRole('PASSENGER')")
     public ApiResponse<ShoreExcursionDefinitionResponse> getDefinition(@PathVariable UUID id) {
         return ApiResponse.success(shoreExcursionService.getDefinition(id));
     }
