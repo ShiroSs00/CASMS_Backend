@@ -91,14 +91,6 @@ public class StaffingWorkflowController {
         return ApiResponse.success(workflow.saveShipPlan(requestId, input, actor));
     }
 
-    @PutMapping("/staffing-requests/{requestId}/window-assignments")
-    public ApiResponse<StaffingWorkflowService.Snapshot> assignOperationalWindow(
-            @PathVariable UUID requestId,
-            @Valid @RequestBody StaffingWorkflowService.WindowAssignmentInput input,
-            @AuthenticationPrincipal CasmsPrincipal actor) {
-        return ApiResponse.success(workflow.assignOperationalWindow(requestId, input, actor));
-    }
-
     @PostMapping("/staffing-requests/{requestId}/{action}")
     public ApiResponse<StaffingWorkflowService.Snapshot> review(
             @PathVariable UUID requestId, @PathVariable String action,

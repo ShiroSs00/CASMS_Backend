@@ -77,67 +77,13 @@ public class CruisePlanPackageSelectionService {
         return new IntentView(cruiseId, rev, intents, eligible);
     }
 
-    @Transactional
-    private void rejectLegacyFareOnV3(UUID cruiseId) {
-        if (Boolean.TRUE.equals(jdbc.queryForObject("""
-                SELECT EXISTS(SELECT 1 FROM "StaffingRequest" WHERE cruise_id=? AND workflow_version='V3')
-                    OR EXISTS(SELECT 1 FROM "CruiseRoomPriceProposal" WHERE cruise_id=?)
-                """, Boolean.class, cruiseId, cruiseId))) {
-            throw new BusinessException(HttpStatus.GONE, "LEGACY_FARE_PACKAGE_RETIRED_FOR_V3",
-                    "Không thể gắn gói fare cũ lên chuyến V3. Sử dụng gói dịch vụ V3 (service-packages).");
-        }
+    private void rejectLegacyFarePreparation() {
+        throw new BusinessException(HttpStatus.GONE, "LEGACY_FARE_PACKAGE_RETIRED",
+                "Không thể gắn gói fare cũ trong quy trình chuẩn bị sản xuất. Sử dụng giá phòng và gói dịch vụ (service-packages).");
     }
 
     public IntentView saveIntents(UUID cruiseId, WriteIntent input, UUID actor) {
-        rejectLegacyFareOnV3(cruiseId);
-        plans.assertEditable(cruiseId);
-        List<UUID> shipRows = jdbc.query(
-                "SELECT ship_id FROM \"Cruise\" WHERE cruise_id = ? FOR NO KEY UPDATE",
-                (rs, n) -> rs.getObject(1, UUID.class), cruiseId);
-        if (shipRows.isEmpty()) {
-            throw new BusinessException(HttpStatus.NOT_FOUND, "CRUISE_NOT_FOUND", "Không tìm thấy chuyến khởi hành.");
-        }
-        UUID shipId = shipRows.getFirst();
-        if (shipId == null) {
-            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "FARE_SHIP_REQUIRED",
-                    "Chuyến khởi hành cần chọn tàu trước khi lưu gói dự kiến.");
-        }
-        long currentRev = intentRevision(cruiseId);
-        if (currentRev != input.expectedRevision()) {
-            throw new BusinessException(HttpStatus.CONFLICT, "STALE_REVISION",
-                    "Lựa chọn gói dự kiến đã thay đổi. Tải lại hồ sơ trước khi lưu.",
-                    Map.of("currentRevision", currentRev));
-        }
-        LinkedHashSet<UUID> uniqueIds = new LinkedHashSet<>(input.templateVersionIds());
-        for (UUID templateVersionId : uniqueIds) {
-            Boolean valid = jdbc.queryForObject("""
-                    SELECT EXISTS(
-                        SELECT 1 FROM "FarePackageTemplateVersion" v
-                        WHERE v.template_version_id = ?
-                          AND v.status = 'PUBLISHED'
-                          AND v.source_ship_id = ?
-                    )
-                    """, Boolean.class, templateVersionId, shipId);
-            if (!Boolean.TRUE.equals(valid)) {
-                throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "TEMPLATE_NOT_PUBLISHED",
-                        "Chỉ được chọn phiên bản mẫu gói đã phát hành (PUBLISHED) thuộc đúng tàu của chuyến.");
-            }
-        }
-        jdbc.update("""
-                INSERT INTO "CruisePackageIntentRevision"(cruise_id, revision, changed_by)
-                VALUES (?, 1, ?)
-                ON CONFLICT (cruise_id) DO UPDATE SET
-                    revision = "CruisePackageIntentRevision".revision + 1,
-                    changed_by = excluded.changed_by,
-                    changed_at = now()
-                """, cruiseId, actor);
-        jdbc.update("DELETE FROM \"CruisePackageIntent\" WHERE cruise_id = ?", cruiseId);
-        for (UUID templateVersionId : uniqueIds) {
-            jdbc.update("""
-                    INSERT INTO "CruisePackageIntent"(cruise_id, template_version_id, created_by)
-                    VALUES (?, ?, ?)
-                    """, cruiseId, templateVersionId, actor);
-        }
+        rejectLegacyFarePreparation();
         return readIntents(cruiseId);
     }
 
@@ -154,31 +100,7 @@ public class CruisePlanPackageSelectionService {
 
     @Transactional
     public View save(UUID cruiseId, Write input, UUID actor) {
-        rejectLegacyFareOnV3(cruiseId);
-        plans.assertEditable(cruiseId);
-        requireUnified(cruiseId);
-        if (revision(cruiseId) != input.expectedSelectionRevision())
-            throw new BusinessException(HttpStatus.CONFLICT, "STALE_REVISION",
-                    "Lựa chọn gói đã thay đổi. Tải lại hồ sơ trước khi lưu.");
-        var ids = new HashSet<UUID>();
-        for (var choice : input.selections()) {
-            if (!ids.add(choice.offerId()) || !packages.validPlanChoice(cruiseId, choice.offerId(), choice.priceRevisionId()))
-                throw new BusinessException("FARE_PLAN_SELECTION_INVALID", "Chọn mỗi gói một lần với phiên bản giá đủ điều kiện.");
-        }
-        jdbc.update("""
-                INSERT INTO "CruisePlanPackageSelection"(cruise_id,revision,changed_by)
-                VALUES (?,1,?) ON CONFLICT(cruise_id) DO UPDATE SET
-                revision="CruisePlanPackageSelection".revision+1,changed_by=excluded.changed_by,changed_at=now()
-                """, cruiseId, actor);
-        jdbc.update("DELETE FROM \"CruisePlanPackageSelectionItem\" WHERE cruise_id=?", cruiseId);
-        for (var choice : input.selections()) {
-            jdbc.update("""
-                    INSERT INTO "CruisePlanPackageSelectionItem"
-                    (cruise_id,offer_id,price_revision_id,template_version_id,offer_revision,commercial_revision)
-                    SELECT cruise_id,offer_id,?,template_version_id,revision,commercial_revision
-                    FROM "DepartureFarePackage" WHERE cruise_id=? AND offer_id=?
-                    """, choice.priceRevisionId(), cruiseId, choice.offerId());
-        }
+        rejectLegacyFarePreparation();
         return read(cruiseId);
     }
 

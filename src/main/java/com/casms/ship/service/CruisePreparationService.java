@@ -717,11 +717,7 @@ public class CruisePreparationService {
                     BigDecimal totalFixed = agg.groups().isEmpty() ? null : agg.totalFixedVnd();
                     BigDecimal totalVariable = agg.totalVariableVnd();
 
-                    // Compute V3 revenue: V3 cruises MUST provide room-mix basis (no fallback to fare * passengers)
-                    boolean isV3Cruise = Boolean.TRUE.equals(jdbc.queryForObject("""
-                            SELECT EXISTS(SELECT 1 FROM "StaffingRequest" WHERE cruise_id=? AND workflow_version='V3')
-                                OR EXISTS(SELECT 1 FROM "CruiseRoomPriceProposal" WHERE cruise_id=?)
-                            """, Boolean.class, cruiseId, cruiseId));
+                    // Canonical commercial revenue: room-mix + service package + ancillary + projected menu revenue
                     ForecastAssumption assumption = readForecastAssumption(cruiseId);
                     BigDecimal totalRevenue = null;
                     boolean revenueIncomplete = false;
@@ -786,11 +782,6 @@ public class CruisePreparationService {
                             // Add projected menu net revenue separately (never double-counted into forecastAncillaryNetVnd)
                             totalRevenue = roomRev.add(pkgRev).add(ancRev).add(agg.projectedMenuRevenueVnd());
                         }
-                    } else if (!isV3Cruise && fare != null && ancillary != null && passengers != null && passengers > 0) {
-                        BigDecimal pkgRev = (assumption.forecastPackageCount() != null && assumption.forecastPackageNetVnd() != null)
-                                ? assumption.forecastPackageNetVnd().multiply(BigDecimal.valueOf(assumption.forecastPackageCount()))
-                                : BigDecimal.ZERO;
-                        totalRevenue = fare.add(ancillary).multiply(BigDecimal.valueOf(passengers)).add(pkgRev).add(agg.projectedMenuRevenueVnd());
                     } else {
                         revenueIncomplete = true;
                     }

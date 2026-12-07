@@ -2,9 +2,11 @@ package com.casms.servicepackage.service;
 
 import com.casms.common.exception.BusinessException;
 import com.casms.common.exception.ResourceNotFoundException;
+import com.casms.identity.enums.Role;
 import com.casms.security.principal.CasmsPrincipal;
 import com.casms.ship.service.ApprovedProgramPriceService;
 import com.casms.ship.service.CruiseWorkHandoffService;
+import com.casms.staffing.AssignedCruiseManagers;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
@@ -115,6 +117,18 @@ public class CruiseServiceBundleService {
             List<BundleComponentView> components) {}
 
     @Transactional(readOnly = true)
+    public List<BundleView> listForCruise(UUID cruiseId, CasmsPrincipal actor) {
+        requireCruiseReadScope(cruiseId, actor);
+        return listForCruise(cruiseId);
+    }
+
+    @Transactional(readOnly = true)
+    public BundleView getBundleForActor(UUID cruiseId, UUID packageId, CasmsPrincipal actor) {
+        requireCruiseReadScope(cruiseId, actor);
+        return getBundle(cruiseId, packageId, false);
+    }
+
+    @Transactional(readOnly = true)
     public List<BundleView> listForCruise(UUID cruiseId) {
         List<UUID> ids = jdbc.queryForList("""
                 SELECT tour_package_id FROM "TourPackage"
@@ -198,6 +212,8 @@ public class CruiseServiceBundleService {
 
     @Transactional
     public BundleView create(UUID cruiseId, BundleInput input, CasmsPrincipal actor) {
+        requireAsmWriteScope(cruiseId, actor);
+        lockActiveCruise(cruiseId);
         validateInput(cruiseId, input, false);
         String targetStatus = normalizeStatus(input.status(), "INACTIVE");
         boolean requireApproved = "ACTIVE".equals(targetStatus);
@@ -238,6 +254,8 @@ public class CruiseServiceBundleService {
 
     @Transactional
     public BundleView update(UUID cruiseId, UUID packageId, BundleInput input, CasmsPrincipal actor) {
+        requireAsmWriteScope(cruiseId, actor);
+        lockActiveCruise(cruiseId);
         validateInput(cruiseId, input, true);
         var existing = jdbc.queryForList("""
                 SELECT commercial_revision, status FROM "TourPackage"
@@ -287,11 +305,14 @@ public class CruiseServiceBundleService {
     }
 
     /**
-     * Narrowly scoped post-approval activation: validates expectedRevision, approved program prices,
-     * and shared component capacity before transitioning INACTIVE -> ACTIVE without reopening full editing.
+     * Narrowly scoped post-approval activation: enforces cruise-scoped authorization, locks the cruise first
+     * to serialize shared component capacity checks across concurrent activations, validates expectedRevision
+     * and approved program prices, and transitions INACTIVE -> ACTIVE without reopening full editing.
      */
     @Transactional
     public BundleView activate(UUID cruiseId, UUID packageId, Long expectedRevision, CasmsPrincipal actor) {
+        requireLifecycleScope(cruiseId, actor);
+        lockActiveCruise(cruiseId);
         var existing = jdbc.queryForList("""
                 SELECT commercial_revision, status, max_sale_quantity FROM "TourPackage"
                 WHERE tour_package_id=? AND owner_cruise_id=? AND commercial_model='SERVICE_BUNDLE'
@@ -305,9 +326,12 @@ public class CruiseServiceBundleService {
                     "Gói dịch vụ đã thay đổi. Tải lại trước khi kích hoạt.");
         }
         String currentStatus = String.valueOf(row.get("status"));
-        if ("ARCHIVED".equals(currentStatus)) {
-            throw new BusinessException(HttpStatus.CONFLICT, "SERVICE_PACKAGE_ARCHIVED",
-                    "Không thể kích hoạt gói dịch vụ đã lưu trữ.");
+        if (!"INACTIVE".equals(currentStatus)) {
+            throw new BusinessException(HttpStatus.CONFLICT,
+                    "ARCHIVED".equals(currentStatus) ? "SERVICE_PACKAGE_ARCHIVED" : "SERVICE_PACKAGE_ALREADY_ACTIVE",
+                    "ARCHIVED".equals(currentStatus)
+                            ? "Không thể kích hoạt gói dịch vụ đã lưu trữ."
+                            : "Gói dịch vụ đã ở trạng thái đang mở bán.");
         }
         int maxQty = row.get("max_sale_quantity") == null ? 0 : ((Number) row.get("max_sale_quantity")).intValue();
         if (maxQty < 1) {
@@ -334,16 +358,23 @@ public class CruiseServiceBundleService {
 
     @Transactional
     public BundleView archive(UUID cruiseId, UUID packageId, Long expectedRevision, CasmsPrincipal actor) {
+        requireLifecycleScope(cruiseId, actor);
+        lockActiveCruise(cruiseId);
         var existing = jdbc.queryForList("""
-                SELECT commercial_revision FROM "TourPackage"
+                SELECT commercial_revision, status FROM "TourPackage"
                 WHERE tour_package_id=? AND owner_cruise_id=? AND commercial_model='SERVICE_BUNDLE'
                 FOR UPDATE
                 """, packageId, cruiseId);
         if (existing.isEmpty()) throw new ResourceNotFoundException("Service bundle package", packageId);
-        long currentRev = ((Number) existing.getFirst().get("commercial_revision")).longValue();
+        var row = existing.getFirst();
+        long currentRev = ((Number) row.get("commercial_revision")).longValue();
         if (expectedRevision == null || expectedRevision != currentRev) {
             throw new BusinessException(HttpStatus.CONFLICT, "SERVICE_PACKAGE_STALE_REVISION",
                     "Gói dịch vụ đã thay đổi. Tải lại trước khi lưu trữ.");
+        }
+        if ("ARCHIVED".equals(String.valueOf(row.get("status")))) {
+            throw new BusinessException(HttpStatus.CONFLICT, "SERVICE_PACKAGE_ARCHIVED",
+                    "Gói dịch vụ đã ở trạng thái lưu trữ.");
         }
         jdbc.update("""
                 UPDATE "TourPackage"
@@ -351,6 +382,59 @@ public class CruiseServiceBundleService {
                 WHERE tour_package_id=? AND owner_cruise_id=?
                 """, packageId, cruiseId);
         return getBundle(cruiseId, packageId, false);
+    }
+
+    private void lockActiveCruise(UUID cruiseId) {
+        var rows = jdbc.queryForList("SELECT status FROM \"Cruise\" WHERE cruise_id=? FOR UPDATE", cruiseId);
+        if (rows.isEmpty()) throw new ResourceNotFoundException("Cruise", cruiseId);
+        String status = String.valueOf(rows.getFirst().get("status"));
+        if ("CANCELLED".equals(status) || "COMPLETED".equals(status)) {
+            throw new BusinessException(HttpStatus.CONFLICT, "CRUISE_NOT_MODIFIABLE",
+                    "Chuyến khởi hành đã kết thúc hoặc đã hủy.");
+        }
+    }
+
+    private boolean isAssignedOps(UUID cruiseId, CasmsPrincipal actor) {
+        return actor != null
+                && actor.hasRole(Role.OPERATIONS_MANAGER)
+                && (AssignedCruiseManagers.mayReadReceivedDossier(jdbc, cruiseId, actor.getUserId())
+                    || Boolean.TRUE.equals(jdbc.queryForObject(
+                        "SELECT " + AssignedCruiseManagers.exists("?", "?", "OPERATIONS_MANAGER"),
+                        Boolean.class, cruiseId, actor.getUserId())));
+    }
+
+    private void requireCruiseReadScope(UUID cruiseId, CasmsPrincipal actor) {
+        if (actor == null) {
+            throw new BusinessException(HttpStatus.FORBIDDEN, "SERVICE_PACKAGE_FORBIDDEN",
+                    "Không có quyền xem gói dịch vụ của chuyến này.");
+        }
+        boolean allowed = (actor.hasRole(Role.ACTIVITY_SERVICE_MANAGER) && handoffs.asmAssigned(cruiseId, actor, false))
+                || (actor.hasRole(Role.CRUISE_MANAGER) && AssignedCruiseManagers.isCruiseCoordinator(jdbc, cruiseId, actor.getUserId()))
+                || isAssignedOps(cruiseId, actor);
+        if (!allowed) {
+            throw new BusinessException(HttpStatus.FORBIDDEN, "SERVICE_PACKAGE_FORBIDDEN",
+                    "Bạn không được phân công phụ trách chuyến khởi hành này.");
+        }
+    }
+
+    private void requireAsmWriteScope(UUID cruiseId, CasmsPrincipal actor) {
+        if (actor == null
+                || !actor.hasRole(Role.ACTIVITY_SERVICE_MANAGER)
+                || !handoffs.mayConfigurePrograms(cruiseId, actor)
+                || !handoffs.canChange(cruiseId)) {
+            throw new BusinessException(HttpStatus.FORBIDDEN, "SERVICE_PACKAGE_WRITE_FORBIDDEN",
+                    "Chỉ ASM được phân công và đang trong giai đoạn chuẩn bị mới được tạo hoặc chỉnh sửa gói dịch vụ.");
+        }
+    }
+
+    private void requireLifecycleScope(UUID cruiseId, CasmsPrincipal actor) {
+        boolean allowed = actor != null && (
+                isAssignedOps(cruiseId, actor)
+                || (actor.hasRole(Role.ACTIVITY_SERVICE_MANAGER) && handoffs.asmAssigned(cruiseId, actor, false)));
+        if (!allowed) {
+            throw new BusinessException(HttpStatus.FORBIDDEN, "SERVICE_PACKAGE_LIFECYCLE_FORBIDDEN",
+                    "Chỉ Quản lý vận hành hoặc ASM được phân công của chuyến này mới được kích hoạt hoặc lưu trữ gói dịch vụ.");
+        }
     }
 
     /**

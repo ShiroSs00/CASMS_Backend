@@ -174,69 +174,8 @@ public class CruisePricingPolicyService {
     public CruisePricingPolicyResponse savePricingPolicy(
             UUID cruiseId, CruisePricingPolicyRequest request, UUID actorId) {
         actor(actorId, false);
-        if (jdbc != null && Boolean.TRUE.equals(jdbc.queryForObject("""
-                SELECT EXISTS(SELECT 1 FROM "StaffingRequest" WHERE cruise_id=? AND workflow_version='V3')
-                    OR EXISTS(SELECT 1 FROM "CruiseRoomPriceProposal" WHERE cruise_id=?)
-                """, Boolean.class, cruiseId, cruiseId))) {
-            throw new BusinessException(HttpStatus.GONE, "LEGACY_PRICING_POLICY_RETIRED_FOR_V3",
-                    "Chính sách giá cũ (fare/hệ số boong) đã ngừng áp dụng cho chuyến V3. Sử dụng đề xuất giá phòng V3.");
-        }
-        plans.assertEditable(cruiseId);
-        var cruise =
-                cruiseRepository
-                        .findByIdForUpdate(cruiseId)
-                        .orElseThrow(() -> new ResourceNotFoundException("Cruise", cruiseId));
-        var current = pricingPolicyRepository.findByCruise_CruiseId(cruiseId).orElse(null);
-        revision(current, request.getExpectedRevision());
-        String currency = cruise.getSaleCurrency();
-        if (!currency.equals(request.getCurrency()))
-            throw new BusinessException(
-                    HttpStatus.UNPROCESSABLE_ENTITY,
-                    "CURRENCY_MISMATCH",
-                    "Đơn vị tiền tệ phải khớp với tour (" + currency + ").");
-        if ("VND".equals(currency) && Stream.of(request.getInteriorBaseFare(),
-                request.getOceanViewBaseFare(), request.getBalconyBaseFare(), request.getSuiteBaseFare(),
-                request.getPortFeePerPassenger()).filter(Objects::nonNull).anyMatch(amount -> amount.stripTrailingZeros().scale() > 0))
-            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "VND_WHOLE_AMOUNT_REQUIRED", "Nhập giá theo số đồng nguyên.");
-        if (current != null && current.getStatus() == PricingPolicyStatus.PENDING_APPROVAL)
-            throw conflict("PRICING_POLICY_PENDING");
-        boolean successor =
-                current == null
-                        || !currency.equals(current.getCurrency())
-                        || current.getStatus() == PricingPolicyStatus.APPROVED
-                        || current.getStatus() == PricingPolicyStatus.RETURNED
-                        || current.getStatus() == PricingPolicyStatus.ARCHIVED;
-        var policy = successor ? new CruisePricingPolicy() : current;
-        long nextRevision = current == null ? 1 : current.getRevision() + 1;
-        if (successor) {
-            policy.setCruise(cruise);
-            policy.setPolicyNumber(current == null ? 1 : current.getPolicyNumber() + 1);
-        }
-        policy.setPolicyVersion("PRC-" + cruise.getCruiseCode() + "-V" + policy.getPolicyNumber());
-        policy.setRevision(nextRevision);
-        policy.setCurrency(currency);
-        policy.setInteriorBaseFare(request.getInteriorBaseFare());
-        policy.setOceanViewBaseFare(request.getOceanViewBaseFare());
-        policy.setBalconyBaseFare(request.getBalconyBaseFare());
-        policy.setSuiteBaseFare(request.getSuiteBaseFare());
-        policy.setPortFeePerPassenger(request.getPortFeePerPassenger());
-        policy.setTaxRate(request.getTaxRate());
-        policy.setDepositPercentage(request.getDepositPercentage());
-        policy.setFinalPaymentDueDays(request.getFinalPaymentDueDays());
-        policy.setFullPaymentCutoffDays(request.getFullPaymentCutoffDays());
-        policy.setCancellationPolicy(request.getCancellationPolicy());
-        policy.setStatus(PricingPolicyStatus.DRAFT);
-        policy.setUpdatedAt(Instant.now());
-        policy = pricingPolicyRepository.saveAndFlush(policy);
-        jdbc.update(
-                "INSERT INTO \"CruisePricingMaker\"(pricing_policy_id,user_id) VALUES(?,?) ON"
-                    + " CONFLICT DO NOTHING",
-                policy.getPricingPolicyId(),
-                actorId);
-        bookingQuoteRepository.invalidateActiveQuotesByCruiseId(cruiseId);
-        event(policy, "SAVE_DRAFT", actorId, null);
-        cruisePreparationService.invalidateSignoffs(cruiseId, "Pricing draft revision changed");
-        return toResponse(policy);
+        throw new BusinessException(HttpStatus.GONE, "LEGACY_PRICING_POLICY_RETIRED",
+                "Chính sách giá cũ (fare/hệ số boong) đã ngừng áp dụng. Sử dụng đề xuất giá phòng theo hạng cabin.");
     }
 
     public record Review(Long expectedRevision, String reason) {}

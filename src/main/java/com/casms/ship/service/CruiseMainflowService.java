@@ -904,7 +904,7 @@ public class CruiseMainflowService {
                         id))) b.add("ITINERARY_DAY_DATE_MISMATCH");
         if (usesUnifiedPackages(id)) {
             if (cabinOnly) {
-                if (!usesV3Staffing(id) || !"VND".equals(c.get("sale_currency")))
+                if (!"VND".equals(c.get("sale_currency")))
                     b.add("CABIN_ONLY_V3_VND_REQUIRED");
                 if (!packageSelections.getObject().selections(id).isEmpty())
                     b.add("CABIN_ONLY_FARE_SELECTION_NOT_ALLOWED");
@@ -1071,7 +1071,7 @@ SELECT EXISTS(SELECT 1 FROM "CruisePricingPolicy" p JOIN "Cruise" c USING(cruise
         boolean includeV3RoomRates = !usesLegacyRoomSnapshot(r);
         String fingerprint = readinessFingerprint(id, "[]", includeV3RoomRates);
         List<ProgramIssue> issues = programIssues(id);
-        List<String> planIssues = planBlockers(id, c, issues, cabinOnlyDossier(r) || (r.get("submitted_snapshot") == null && usesV3Staffing(id)));
+        List<String> planIssues = planBlockers(id, c, issues, cabinOnlyDossier(r) || r.get("submitted_snapshot") == null);
         List<String> b = new ArrayList<>(planIssues);
         if (!approved(id, r)) b.add("PLAN_APPROVAL_REQUIRED");
         if (usesUnifiedPackages(id)) b.addAll(commercialBlockers(id));
@@ -1531,12 +1531,17 @@ SELECT EXISTS(SELECT 1 FROM "CruisePricingPolicy" p JOIN "Cruise" c USING(cruise
                 && Set.of("DRAFT", "WITHDRAWN", "REVISION_REQUESTED").contains(before);
         boolean cabinOnly = cabinOnlyDossier(r);
         if (submittingNew) {
-            if (request.saleScope()!=null && !Set.of("WHOLE_CRUISE","CABIN_ONLY").contains(request.saleScope()))
+            if (request.saleScope() != null && !"CABIN_ONLY".equals(request.saleScope())) {
+                if ("WHOLE_CRUISE".equals(request.saleScope())) {
+                    throw new BusinessException(HttpStatus.GONE, "LEGACY_FARE_PACKAGE_RETIRED",
+                            "Mô hình gói fare cũ (WHOLE_CRUISE) đã ngừng áp dụng. Sử dụng hồ sơ bán phòng và gói dịch vụ.");
+                }
                 throw new BusinessException(HttpStatus.BAD_REQUEST, "FARE_SALE_SCOPE_INVALID", "Phạm vi bán không hợp lệ.");
-            cabinOnly = request.saleScope() == null ? usesV3Staffing(id) : "CABIN_ONLY".equals(request.saleScope());
-            if (cabinOnly && (!unified || !usesV3Staffing(id) || !"VND".equals(c.get("sale_currency"))))
+            }
+            cabinOnly = true;
+            if (!unified || !usesV3Staffing(id) || !"VND".equals(c.get("sale_currency")))
                 throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "CABIN_ONLY_V3_VND_REQUIRED",
-                        "Hồ sơ bán phòng độc lập cần chuẩn bị V3 và tiền tệ VND.");
+                        "Hồ sơ bán phòng cần chuẩn bị đầy đủ quy trình và tiền tệ VND.");
         }
         String snapshot = planSnapshot(id, true, cabinOnly);
         if (unified && !Objects.equals(request.fingerprint(), readinessFingerprint(id)))

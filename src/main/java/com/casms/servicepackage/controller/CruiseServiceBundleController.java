@@ -20,15 +20,17 @@ public class CruiseServiceBundleController {
 
     @GetMapping("/cruise-plans/{cruiseId}/service-packages")
     @PreAuthorize("hasAnyRole('ACTIVITY_SERVICE_MANAGER','CRUISE_MANAGER','OPERATIONS_MANAGER')")
-    public ApiResponse<List<CruiseServiceBundleService.BundleView>> list(@PathVariable UUID cruiseId) {
-        return ApiResponse.success(service.listForCruise(cruiseId));
+    public ApiResponse<List<CruiseServiceBundleService.BundleView>> list(
+            @PathVariable UUID cruiseId, @AuthenticationPrincipal CasmsPrincipal actor) {
+        return ApiResponse.success(service.listForCruise(cruiseId, actor));
     }
 
     @GetMapping("/cruise-plans/{cruiseId}/service-packages/{packageId}")
     @PreAuthorize("hasAnyRole('ACTIVITY_SERVICE_MANAGER','CRUISE_MANAGER','OPERATIONS_MANAGER')")
     public ApiResponse<CruiseServiceBundleService.BundleView> get(
-            @PathVariable UUID cruiseId, @PathVariable UUID packageId) {
-        return ApiResponse.success(service.getBundle(cruiseId, packageId, false));
+            @PathVariable UUID cruiseId, @PathVariable UUID packageId,
+            @AuthenticationPrincipal CasmsPrincipal actor) {
+        return ApiResponse.success(service.getBundleForActor(cruiseId, packageId, actor));
     }
 
     @PostMapping("/cruise-plans/{cruiseId}/service-packages")

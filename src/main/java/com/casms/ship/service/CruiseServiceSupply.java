@@ -23,7 +23,16 @@ public class CruiseServiceSupply {
 
     public record Selection(UUID assignmentId, UUID serviceScheduleId, UUID supplierId, UUID offeringId,
                             UUID stationId, BigDecimal quantity, BigDecimal unitCost, String currency,
-                            String unit, String costComponent, String engagementType, String status, UUID activityId, UUID excursionId) {}
+                            String unit, String costComponent, String engagementType, String status,
+                            UUID activityId, UUID excursionId, String fulfillmentMode) {
+        public Selection(UUID assignmentId, UUID serviceScheduleId, UUID supplierId, UUID offeringId,
+                         UUID stationId, BigDecimal quantity, BigDecimal unitCost, String currency,
+                         String unit, String costComponent, String engagementType, String status,
+                         UUID activityId, UUID excursionId) {
+            this(assignmentId, serviceScheduleId, supplierId, offeringId, stationId, quantity, unitCost,
+                    currency, unit, costComponent, engagementType, status, activityId, excursionId, null);
+        }
+    }
     private record Eligible(UUID supplier, UUID contract, UUID ship, UUID offering, String code, String supplierName, BigDecimal unitCost, String currency,
                             String unit, String component, String engagement, Integer maximum) {}
 
@@ -39,13 +48,25 @@ public class CruiseServiceSupply {
                 rs.getObject(13, UUID.class), rs.getObject(14, UUID.class));
     }
 
+    private Selection mapWithMode(java.sql.ResultSet rs, int row) throws java.sql.SQLException {
+        return new Selection(rs.getObject(1, UUID.class), rs.getObject(2, UUID.class), rs.getObject(3, UUID.class),
+                rs.getObject(4, UUID.class), rs.getObject(5, UUID.class), rs.getBigDecimal(6),
+                rs.getBigDecimal(7), rs.getString(8), rs.getString(9), rs.getString(10), rs.getString(11), rs.getString(12),
+                rs.getObject(13, UUID.class), rs.getObject(14, UUID.class), rs.getString(15));
+    }
+
     @Transactional(readOnly = true)
     public List<Selection> list(UUID cruise, CasmsPrincipal actor) {
         if (!handoffs.asmAssigned(cruise, actor, false) && !handoffs.coordinator(cruise, actor)) throw forbidden();
-        return jdbc.query("SELECT " + FIELDS + """
-                FROM "CruiseSupplyAssignment" WHERE cruise_id=? AND unit_snapshot IS NOT NULL AND workforce_position IS NULL
-                ORDER BY starts_at, assignment_id
-                """, this::map, cruise);
+        return jdbc.query("""
+                SELECT a.assignment_id,a.service_schedule_id,a.supplier_id,a.offering_id,a.station_id,a.quantity,a.unit_cost_snapshot,
+                       a.currency,a.unit_snapshot,a.cost_component_snapshot,a.engagement_type_snapshot,a.status,a.activity_id,a.excursion_id,
+                       o.fulfillment_mode
+                FROM "CruiseSupplyAssignment" a
+                LEFT JOIN "SupplierContractOffering" o ON o.offering_id = a.offering_id
+                WHERE a.cruise_id=? AND a.unit_snapshot IS NOT NULL AND a.workforce_position IS NULL
+                ORDER BY a.starts_at, a.assignment_id
+                """, this::mapWithMode, cruise);
     }
 
     @Transactional
