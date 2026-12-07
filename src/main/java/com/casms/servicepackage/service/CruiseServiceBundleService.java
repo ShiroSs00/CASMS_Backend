@@ -2,9 +2,11 @@ package com.casms.servicepackage.service;
 
 import com.casms.common.exception.BusinessException;
 import com.casms.common.exception.ResourceNotFoundException;
+import com.casms.identity.enums.Role;
 import com.casms.security.principal.CasmsPrincipal;
 import com.casms.ship.service.ApprovedProgramPriceService;
 import com.casms.ship.service.CruiseWorkHandoffService;
+import com.casms.staffing.AssignedCruiseManagers;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
@@ -98,7 +100,23 @@ public class CruiseServiceBundleService {
             int quotaRemaining,
             LocalDate startDate,
             LocalDate endDate,
-            List<BundleComponentView> components) {}
+            List<BundleComponentView> components,
+            boolean canEdit,
+            boolean canActivate,
+            boolean canArchive) {
+        public BundleView(
+                UUID packageId, UUID cruiseId, String packageCode, String packageName, String description,
+                String status, long commercialRevision, String currency, BigDecimal grossPrice,
+                VoucherType voucherType, BigDecimal voucherValue, String voucherCode,
+                BigDecimal voucherMaxDiscount, Instant voucherValidFrom, Instant voucherValidTo,
+                BigDecimal discountAmount, BigDecimal netPrice, int maxSaleQuantity, int soldOrHeldCount,
+                int quotaRemaining, LocalDate startDate, LocalDate endDate, List<BundleComponentView> components) {
+            this(packageId, cruiseId, packageCode, packageName, description, status, commercialRevision,
+                    currency, grossPrice, voucherType, voucherValue, voucherCode, voucherMaxDiscount,
+                    voucherValidFrom, voucherValidTo, discountAmount, netPrice, maxSaleQuantity, soldOrHeldCount,
+                    quotaRemaining, startDate, endDate, components, false, false, false);
+        }
+    }
 
     public record QuotedBundle(
             UUID packageId,
@@ -115,13 +133,30 @@ public class CruiseServiceBundleService {
             List<BundleComponentView> components) {}
 
     @Transactional(readOnly = true)
+    public List<BundleView> listForCruise(UUID cruiseId, CasmsPrincipal actor) {
+        requireCruiseReadScope(cruiseId, actor);
+        List<UUID> ids = jdbc.queryForList("""
+                SELECT tour_package_id FROM "TourPackage"
+                WHERE owner_cruise_id=? AND commercial_model='SERVICE_BUNDLE'
+                ORDER BY created_at, tour_package_id
+                """, UUID.class, cruiseId);
+        return ids.stream().map(id -> getBundle(cruiseId, id, false, actor)).toList();
+    }
+
+    @Transactional(readOnly = true)
+    public BundleView getBundleForActor(UUID cruiseId, UUID packageId, CasmsPrincipal actor) {
+        requireCruiseReadScope(cruiseId, actor);
+        return getBundle(cruiseId, packageId, false, actor);
+    }
+
+    @Transactional(readOnly = true)
     public List<BundleView> listForCruise(UUID cruiseId) {
         List<UUID> ids = jdbc.queryForList("""
                 SELECT tour_package_id FROM "TourPackage"
                 WHERE owner_cruise_id=? AND commercial_model='SERVICE_BUNDLE'
                 ORDER BY created_at, tour_package_id
                 """, UUID.class, cruiseId);
-        return ids.stream().map(id -> getBundle(cruiseId, id, false)).toList();
+        return ids.stream().map(id -> getBundle(cruiseId, id, false, null)).toList();
     }
 
     @Transactional(readOnly = true)
@@ -142,6 +177,10 @@ public class CruiseServiceBundleService {
 
     @Transactional(readOnly = true)
     public BundleView getBundle(UUID cruiseId, UUID packageId, boolean approvedOnly) {
+        return getBundle(cruiseId, packageId, approvedOnly, null);
+    }
+
+    private BundleView getBundle(UUID cruiseId, UUID packageId, boolean approvedOnly, CasmsPrincipal actor) {
         var rows = jdbc.queryForList("""
                 SELECT tour_package_id, owner_cruise_id, package_code, package_name, description, status,
                        commercial_revision, currency_code, price, voucher_type, voucher_value, voucher_code,
@@ -152,6 +191,7 @@ public class CruiseServiceBundleService {
                 """, packageId, cruiseId);
         if (rows.isEmpty()) throw new ResourceNotFoundException("Service bundle package", packageId);
         var row = rows.getFirst();
+        String status = (String) row.get("status");
         List<BundleComponentView> components = loadComponents(cruiseId, packageId, approvedOnly);
         BigDecimal gross = components.stream()
                 .map(BundleComponentView::lineGrossAmount)
@@ -170,13 +210,28 @@ public class CruiseServiceBundleService {
         BigDecimal net = gross.subtract(autoDiscount).max(BigDecimal.ZERO);
         int maxQty = row.get("max_sale_quantity") == null ? 0 : ((Number) row.get("max_sale_quantity")).intValue();
         int used = countActiveOrHeld(packageId);
+
+        boolean canEdit = false;
+        boolean canActivate = false;
+        boolean canArchive = false;
+        if (actor != null && isCruiseModifiable(cruiseId)) {
+            canEdit = canAsmWrite(cruiseId, actor);
+            boolean canLifecycle = canManageLifecycle(cruiseId, actor);
+            if (canLifecycle) {
+                canArchive = !"ARCHIVED".equals(status);
+                if ("INACTIVE".equals(status) && maxQty >= 1 && approvedPrices.hasApprovedV3ProgramPrices(cruiseId)) {
+                    canActivate = isActivationEligible(cruiseId, packageId, maxQty, components);
+                }
+            }
+        }
+
         return new BundleView(
                 packageId,
                 cruiseId,
                 (String) row.get("package_code"),
                 (String) row.get("package_name"),
                 (String) row.get("description"),
-                (String) row.get("status"),
+                status,
                 ((Number) row.get("commercial_revision")).longValue(),
                 (String) row.get("currency_code"),
                 gross,
@@ -193,11 +248,16 @@ public class CruiseServiceBundleService {
                 Math.max(0, maxQty - used),
                 row.get("start_date") == null ? null : ((Date) row.get("start_date")).toLocalDate(),
                 row.get("end_date") == null ? null : ((Date) row.get("end_date")).toLocalDate(),
-                components);
+                components,
+                canEdit,
+                canActivate,
+                canArchive);
     }
 
     @Transactional
     public BundleView create(UUID cruiseId, BundleInput input, CasmsPrincipal actor) {
+        requireAsmWriteScope(cruiseId, actor);
+        lockActiveCruise(cruiseId);
         validateInput(cruiseId, input, false);
         String targetStatus = normalizeStatus(input.status(), "INACTIVE");
         boolean requireApproved = "ACTIVE".equals(targetStatus);
@@ -233,11 +293,13 @@ public class CruiseServiceBundleService {
                 input.endDate() == null ? null : Date.valueOf(input.endDate()));
 
         persistComponents(packageId, resolved);
-        return getBundle(cruiseId, packageId, requireApproved);
+        return getBundle(cruiseId, packageId, requireApproved, actor);
     }
 
     @Transactional
     public BundleView update(UUID cruiseId, UUID packageId, BundleInput input, CasmsPrincipal actor) {
+        requireAsmWriteScope(cruiseId, actor);
+        lockActiveCruise(cruiseId);
         validateInput(cruiseId, input, true);
         var existing = jdbc.queryForList("""
                 SELECT commercial_revision, status FROM "TourPackage"
@@ -283,7 +345,170 @@ public class CruiseServiceBundleService {
         jdbc.update("DELETE FROM \"TourPackageService\" WHERE tour_package_id=?", packageId);
         jdbc.update("DELETE FROM \"TourPackageActivity\" WHERE tour_package_id=?", packageId);
         persistComponents(packageId, resolved);
-        return getBundle(cruiseId, packageId, requireApproved);
+        return getBundle(cruiseId, packageId, requireApproved, actor);
+    }
+
+    /**
+     * Narrowly scoped post-approval activation: enforces cruise-scoped authorization, locks the cruise first
+     * to serialize shared component capacity checks across concurrent activations, validates expectedRevision
+     * and approved program prices, and transitions INACTIVE -> ACTIVE without reopening full editing.
+     */
+    @Transactional
+    public BundleView activate(UUID cruiseId, UUID packageId, Long expectedRevision, CasmsPrincipal actor) {
+        requireLifecycleScope(cruiseId, actor);
+        lockActiveCruise(cruiseId);
+        var existing = jdbc.queryForList("""
+                SELECT commercial_revision, status, max_sale_quantity FROM "TourPackage"
+                WHERE tour_package_id=? AND owner_cruise_id=? AND commercial_model='SERVICE_BUNDLE'
+                FOR UPDATE
+                """, packageId, cruiseId);
+        if (existing.isEmpty()) throw new ResourceNotFoundException("Service bundle package", packageId);
+        var row = existing.getFirst();
+        long currentRev = ((Number) row.get("commercial_revision")).longValue();
+        if (expectedRevision == null || expectedRevision != currentRev) {
+            throw new BusinessException(HttpStatus.CONFLICT, "SERVICE_PACKAGE_STALE_REVISION",
+                    "Gói dịch vụ đã thay đổi. Tải lại trước khi kích hoạt.");
+        }
+        String currentStatus = String.valueOf(row.get("status"));
+        if (!"INACTIVE".equals(currentStatus)) {
+            throw new BusinessException(HttpStatus.CONFLICT,
+                    "ARCHIVED".equals(currentStatus) ? "SERVICE_PACKAGE_ARCHIVED" : "SERVICE_PACKAGE_ALREADY_ACTIVE",
+                    "ARCHIVED".equals(currentStatus)
+                            ? "Không thể kích hoạt gói dịch vụ đã lưu trữ."
+                            : "Gói dịch vụ đã ở trạng thái đang mở bán.");
+        }
+        int maxQty = row.get("max_sale_quantity") == null ? 0 : ((Number) row.get("max_sale_quantity")).intValue();
+        if (maxQty < 1) {
+            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "SERVICE_PACKAGE_QUOTA_INVALID",
+                    "Hạn mức bán gói phải là số nguyên dương.");
+        }
+        BundleView current = getBundle(cruiseId, packageId, false);
+        List<ComponentInput> compInputs = current.components().stream()
+                .map(c -> new ComponentInput(c.kind(), c.resourceId(), c.occurrenceId(), c.quantityLimit(), c.unitCode()))
+                .toList();
+        List<ResolvedComponent> resolved = resolveAndValidateComponents(cruiseId, compInputs, true);
+        validateSharedResourceCapacity(cruiseId, packageId, maxQty, resolved);
+        BigDecimal gross = resolved.stream()
+                .map(c -> c.unitPrice().multiply(BigDecimal.valueOf(c.quantityLimit())))
+                .reduce(BigDecimal.ZERO, BigDecimal::add)
+                .setScale(0, RoundingMode.HALF_UP);
+        jdbc.update("""
+                UPDATE "TourPackage"
+                SET status='ACTIVE', price=?, commercial_revision=commercial_revision+1, updated_at=now()
+                WHERE tour_package_id=? AND owner_cruise_id=?
+                """, gross, packageId, cruiseId);
+        return getBundle(cruiseId, packageId, true, actor);
+    }
+
+    @Transactional
+    public BundleView archive(UUID cruiseId, UUID packageId, Long expectedRevision, CasmsPrincipal actor) {
+        requireLifecycleScope(cruiseId, actor);
+        lockActiveCruise(cruiseId);
+        var existing = jdbc.queryForList("""
+                SELECT commercial_revision, status FROM "TourPackage"
+                WHERE tour_package_id=? AND owner_cruise_id=? AND commercial_model='SERVICE_BUNDLE'
+                FOR UPDATE
+                """, packageId, cruiseId);
+        if (existing.isEmpty()) throw new ResourceNotFoundException("Service bundle package", packageId);
+        var row = existing.getFirst();
+        long currentRev = ((Number) row.get("commercial_revision")).longValue();
+        if (expectedRevision == null || expectedRevision != currentRev) {
+            throw new BusinessException(HttpStatus.CONFLICT, "SERVICE_PACKAGE_STALE_REVISION",
+                    "Gói dịch vụ đã thay đổi. Tải lại trước khi lưu trữ.");
+        }
+        if ("ARCHIVED".equals(String.valueOf(row.get("status")))) {
+            throw new BusinessException(HttpStatus.CONFLICT, "SERVICE_PACKAGE_ARCHIVED",
+                    "Gói dịch vụ đã ở trạng thái lưu trữ.");
+        }
+        jdbc.update("""
+                UPDATE "TourPackage"
+                SET status='ARCHIVED', commercial_revision=commercial_revision+1, updated_at=now()
+                WHERE tour_package_id=? AND owner_cruise_id=?
+                """, packageId, cruiseId);
+        return getBundle(cruiseId, packageId, false, actor);
+    }
+
+    private boolean isCruiseModifiable(UUID cruiseId) {
+        var rows = jdbc.queryForList("SELECT status FROM \"Cruise\" WHERE cruise_id=?", cruiseId);
+        if (rows.isEmpty()) return false;
+        String status = String.valueOf(rows.getFirst().get("status"));
+        return !"CANCELLED".equals(status) && !"COMPLETED".equals(status);
+    }
+
+    private boolean isActivationEligible(UUID cruiseId, UUID packageId, int maxQty,
+                                         List<BundleComponentView> components) {
+        if (components.isEmpty()) return false;
+        try {
+            List<ComponentInput> compInputs = components.stream()
+                    .map(c -> new ComponentInput(c.kind(), c.resourceId(), c.occurrenceId(), c.quantityLimit(), c.unitCode()))
+                    .toList();
+            List<ResolvedComponent> resolved = resolveAndValidateComponents(cruiseId, compInputs, true);
+            validateSharedResourceCapacity(cruiseId, packageId, maxQty, resolved);
+            return true;
+        } catch (BusinessException ex) {
+            return false;
+        }
+    }
+
+    private void lockActiveCruise(UUID cruiseId) {
+        var rows = jdbc.queryForList("SELECT status FROM \"Cruise\" WHERE cruise_id=? FOR UPDATE", cruiseId);
+        if (rows.isEmpty()) throw new ResourceNotFoundException("Cruise", cruiseId);
+        String status = String.valueOf(rows.getFirst().get("status"));
+        if ("CANCELLED".equals(status) || "COMPLETED".equals(status)) {
+            throw new BusinessException(HttpStatus.CONFLICT, "CRUISE_NOT_MODIFIABLE",
+                    "Chuyến khởi hành đã kết thúc hoặc đã hủy.");
+        }
+    }
+
+    private boolean isAssignedOps(UUID cruiseId, CasmsPrincipal actor) {
+        return actor != null
+                && actor.hasRole(Role.OPERATIONS_MANAGER)
+                && actor.hasAuthority("CRUISE_VALIDATE")
+                && (AssignedCruiseManagers.mayReadReceivedDossier(jdbc, cruiseId, actor.getUserId())
+                    || Boolean.TRUE.equals(jdbc.queryForObject(
+                        "SELECT " + AssignedCruiseManagers.exists("?", "?", "OPERATIONS_MANAGER"),
+                        Boolean.class, cruiseId, actor.getUserId())));
+    }
+
+    private boolean canAsmWrite(UUID cruiseId, CasmsPrincipal actor) {
+        return actor != null
+                && actor.hasRole(Role.ACTIVITY_SERVICE_MANAGER)
+                && handoffs.mayConfigurePrograms(cruiseId, actor)
+                && handoffs.canChange(cruiseId);
+    }
+
+    private boolean canManageLifecycle(UUID cruiseId, CasmsPrincipal actor) {
+        return actor != null && (
+                isAssignedOps(cruiseId, actor)
+                || (actor.hasRole(Role.ACTIVITY_SERVICE_MANAGER) && handoffs.asmAssigned(cruiseId, actor, false)));
+    }
+
+    private void requireCruiseReadScope(UUID cruiseId, CasmsPrincipal actor) {
+        if (actor == null) {
+            throw new BusinessException(HttpStatus.FORBIDDEN, "SERVICE_PACKAGE_FORBIDDEN",
+                    "Không có quyền xem gói dịch vụ của chuyến này.");
+        }
+        boolean allowed = (actor.hasRole(Role.ACTIVITY_SERVICE_MANAGER) && handoffs.asmAssigned(cruiseId, actor, false))
+                || (actor.hasRole(Role.CRUISE_MANAGER) && AssignedCruiseManagers.isCruiseCoordinator(jdbc, cruiseId, actor.getUserId()))
+                || isAssignedOps(cruiseId, actor);
+        if (!allowed) {
+            throw new BusinessException(HttpStatus.FORBIDDEN, "SERVICE_PACKAGE_FORBIDDEN",
+                    "Bạn không được phân công phụ trách chuyến khởi hành này.");
+        }
+    }
+
+    private void requireAsmWriteScope(UUID cruiseId, CasmsPrincipal actor) {
+        if (!canAsmWrite(cruiseId, actor)) {
+            throw new BusinessException(HttpStatus.FORBIDDEN, "SERVICE_PACKAGE_WRITE_FORBIDDEN",
+                    "Chỉ ASM được phân công và đang trong giai đoạn chuẩn bị mới được tạo hoặc chỉnh sửa gói dịch vụ.");
+        }
+    }
+
+    private void requireLifecycleScope(UUID cruiseId, CasmsPrincipal actor) {
+        if (!canManageLifecycle(cruiseId, actor)) {
+            throw new BusinessException(HttpStatus.FORBIDDEN, "SERVICE_PACKAGE_LIFECYCLE_FORBIDDEN",
+                    "Chỉ Quản lý vận hành hoặc ASM được phân công của chuyến này mới được kích hoạt hoặc lưu trữ gói dịch vụ.");
+        }
     }
 
     /**

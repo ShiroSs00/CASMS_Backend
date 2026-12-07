@@ -57,7 +57,8 @@ public class CruiseSupplierWorkforceService {
     public record ManagersOptions(List<PersonOption> finance, List<PersonOption> ship, List<PersonOption> operations) {}
     public record CompanyStaffOption(UUID userId, String fullName, List<String> allowedRoles) {}
     public record MemberOption(UUID memberId, String memberCode, String fullName, String positionCode,
-                               LocalDate credentialValidUntil, boolean selectable, List<String> blockers) {}
+                               String credentialType, LocalDate credentialValidUntil, boolean selectable,
+                               List<String> blockers) {}
     public record OfferingOption(UUID offeringId, UUID supplierId, String supplierName, Duty duty,
                                  BigDecimal unitCost, String currency, String unit, Integer maxQuantity,
                                  List<MemberOption> members) {}
@@ -736,7 +737,7 @@ public class CruiseSupplierWorkforceService {
 
             List<MemberOption> members = jdbc.query("""
                     SELECT m.member_id, m.member_code, m.full_name, m.position_code,
-                           m.credential_valid_until, m.status,
+                           m.credential_type, m.credential_valid_until, m.status,
                            (nullif(btrim(m.credential_reference),'') IS NOT NULL
                                AND m.credential_valid_until >= ?) AS cred_valid,
                            EXISTS (
@@ -750,12 +751,12 @@ public class CruiseSupplierWorkforceService {
                     ORDER BY m.position_code, m.member_code
                     """, (rs, i) -> {
                 List<String> mb = new ArrayList<>();
-                if (!"ACTIVE".equals(rs.getString(6))) mb.add("MEMBER_INACTIVE");
-                if ("SHIP_CREW".equals(teamType) && !rs.getBoolean(7)) mb.add("CREDENTIAL_INVALID_OR_EXPIRED");
-                if (rs.getBoolean(8)) mb.add("SCHEDULE_OVERLAP");
+                if (!"ACTIVE".equals(rs.getString(7))) mb.add("MEMBER_INACTIVE");
+                if ("SHIP_CREW".equals(teamType) && !rs.getBoolean(8)) mb.add("CREDENTIAL_INVALID_OR_EXPIRED");
+                if (rs.getBoolean(9)) mb.add("SCHEDULE_OVERLAP");
                 return new MemberOption(
                         rs.getObject(1, UUID.class), rs.getString(2), rs.getString(3),
-                        rs.getString(4), rs.getObject(5, LocalDate.class), mb.isEmpty(), mb);
+                        rs.getString(4), rs.getString(5), rs.getObject(6, LocalDate.class), mb.isEmpty(), mb);
             }, java.sql.Date.valueOf(ctx.retDate()), ctx.returnAt(), ctx.departure(), teamId);
 
             if (members.size() != plannedHeadcount) {
@@ -1182,7 +1183,7 @@ public class CruiseSupplierWorkforceService {
             }
             List<MemberOption> members = jdbc.query("""
                     SELECT m.member_id, m.member_code, m.full_name, m.position_code,
-                           m.credential_valid_until, m.status,
+                           m.credential_type, m.credential_valid_until, m.status,
                            (nullif(btrim(m.credential_reference),'') IS NOT NULL
                                AND m.credential_valid_until >= ((c.return_datetime - interval '1 microsecond')
                                    AT TIME ZONE 'Asia/Ho_Chi_Minh')::date) AS cred_valid,
@@ -1197,9 +1198,9 @@ public class CruiseSupplierWorkforceService {
                     ORDER BY m.full_name, m.member_code
                     """, (rs, i) -> {
                 List<String> blockers = new ArrayList<>();
-                String status = rs.getString(6);
-                boolean credValid = rs.getBoolean(7);
-                boolean overlap = rs.getBoolean(8);
+                String status = rs.getString(7);
+                boolean credValid = rs.getBoolean(8);
+                boolean overlap = rs.getBoolean(9);
                 if (!"ACTIVE".equals(status)) blockers.add("MEMBER_INACTIVE");
                 if (duty != Duty.HOUSEKEEPING && !credValid) blockers.add("CREDENTIAL_INVALID_OR_EXPIRED");
                 if (overlap) blockers.add("SCHEDULE_OVERLAP");
@@ -1208,7 +1209,8 @@ public class CruiseSupplierWorkforceService {
                         rs.getString(2),
                         rs.getString(3),
                         rs.getString(4),
-                        rs.getObject(5, LocalDate.class),
+                        rs.getString(5),
+                        rs.getObject(6, LocalDate.class),
                         blockers.isEmpty(),
                         blockers);
             }, cruiseId, supplierId, pos);
