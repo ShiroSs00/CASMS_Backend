@@ -549,32 +549,22 @@ public class StaffingWorkflowService {
     }
 
     private boolean mayReadDetailed(Snapshot snapshot, CasmsPrincipal actor) {
-        boolean hr = allowed(actor, Role.HR_MANAGER);
+        if (!"V3".equals(snapshot.workflowVersion())) {
+            return false;
+        }
         boolean ship = allowed(actor, Role.SHIP_MANAGER);
         boolean ops = allowed(actor, Role.OPERATIONS_MANAGER);
         boolean crm = allowed(actor, Role.CRUISE_MANAGER);
         String status = snapshot.status();
         UUID cruiseId = snapshot.cruiseId();
-        if (crm && "V3".equals(snapshot.workflowVersion())
-                && AssignedCruiseManagers.isCruiseCoordinator(jdbc, cruiseId, actor.getUserId())) {
+        if (crm && AssignedCruiseManagers.isCruiseCoordinator(jdbc, cruiseId, actor.getUserId())) {
             return true;
         }
-        if (snapshot.v2()) {
-            boolean shipStage = Set.of("PENDING_SHIP_REVIEW", "SHIP_REVIEWED", "SENT_TO_HR", "HR_SUBMITTED",
-                    "SHIP_CONFIRMED", "PLANNER_CONFIRMED", "OPS_APPROVED").contains(status);
-            return hr && !"V3".equals(snapshot.workflowVersion()) && (snapshot.hrBeforeShip() && "PENDING_SHIP_REVIEW".equals(status)
-                        || Set.of("SENT_TO_HR", "HR_SUBMITTED", "SHIP_REVIEWED", "SHIP_CONFIRMED",
-                                "PLANNER_CONFIRMED", "OPS_APPROVED").contains(status))
-                    || ship && shipStage && ((snapshot.hrBeforeShip() || "V3".equals(snapshot.workflowVersion()))
-                        ? !"SENT_TO_HR".equals(status) && hasSelectedManager(cruiseId, actor.getUserId(), Role.SHIP_MANAGER)
-                        : isShipManager(cruiseId, actor.getUserId()))
-                    || ops && Set.of("PLANNER_CONFIRMED", "OPS_APPROVED").contains(status)
-                        && ((!snapshot.hrBeforeShip() && !"V3".equals(snapshot.workflowVersion()))
-                            || AssignedCruiseManagers.mayReadReceivedDossier(jdbc, cruiseId, actor.getUserId()));
-        }
-        return hr && !Set.of("PENDING_ASM", "PENDING_SHIP_REVIEW").contains(status)
-                || ops && Set.of("PLANNER_CONFIRMED", "HR_APPROVED", "OPS_APPROVED").contains(status)
-                || ship && !"PENDING_ASM".equals(status) && isShipManager(cruiseId, actor.getUserId());
+        boolean shipStage = Set.of("PENDING_SHIP_REVIEW", "SHIP_REVIEWED", "PLANNER_CONFIRMED", "OPS_APPROVED")
+                .contains(status);
+        return ship && shipStage && hasSelectedManager(cruiseId, actor.getUserId(), Role.SHIP_MANAGER)
+                || ops && Set.of("PLANNER_CONFIRMED", "OPS_APPROVED").contains(status)
+                    && AssignedCruiseManagers.mayReadReceivedDossier(jdbc, cruiseId, actor.getUserId());
     }
 
     @Transactional(readOnly = true)
@@ -695,11 +685,8 @@ public class StaffingWorkflowService {
     @Transactional
     public Snapshot transition(UUID id, String action, ReviewRequest input, CasmsPrincipal actor) {
         Role role = switch (action) {
-            case "HR_SUBMITTED", "HR_APPROVED", "HR_RETURN_SHIP", "HR_RETURN_STAFF" -> Role.HR_MANAGER;
-            case "SHIP_CHECKED", "SHIP_CONFIRMED", "SHIP_RETURN_ASM", "SHIP_RETURN_HR", "SHIP_RETURN_FINANCE" -> Role.SHIP_MANAGER;
-            case "PLANNER_CONFIRMED", "SEND_TO_HR", "CRM_RETURN_HR", "CRM_RETURN_SHIP" -> Role.CRUISE_MANAGER;
-            case "OPS_APPROVED", "OPS_RETURN_CRM" -> Role.OPERATIONS_MANAGER;
-            case "RETURNED" -> Role.SHIP_MANAGER;
+            case "SHIP_CHECKED", "SHIP_RETURN_ASM", "SHIP_RETURN_FINANCE" -> Role.SHIP_MANAGER;
+            case "CRM_RETURN_SHIP" -> Role.CRUISE_MANAGER;
             default -> throw conflict("STAFFING_INVALID_ACTION");
         };
         authorize(actor, role);
@@ -710,169 +697,64 @@ public class StaffingWorkflowService {
             throw forbidden("STAFFING_PLANNER_SCOPE_FORBIDDEN");
         }
         ReviewState row = lockRequest(id);
-        if ("V3".equals(row.workflowVersion()) && !"CANCELLED".equals(action)) {
-            if (!Set.of("SHIP_CHECKED", "SHIP_RETURN_FINANCE", "SHIP_RETURN_ASM", "CRM_RETURN_SHIP").contains(action)) {
-                throw conflict("STAFFING_V3_TRANSITION_UNAVAILABLE");
-            }
-            checkRevision(row, input == null ? null : input.expectedRevision());
-            if ("CRM_RETURN_SHIP".equals(action)) {
-                if (!Set.of("SHIP_REVIEWED", "PLANNER_CONFIRMED").contains(row.status())) {
-                    throw conflict("STAFFING_INVALID_TRANSITION");
-                }
-                if (input == null || input.comment() == null || input.comment().isBlank()) {
-                    throw conflict("STAFFING_RETURN_REASON_REQUIRED");
-                }
-                jdbc.update("""
-                        UPDATE "StaffingRequest" SET status='PENDING_SHIP_REVIEW',revision=revision+1,updated_at=now(),
-                            planner_confirmed_by=NULL,ship_reviewed_by=NULL,ship_review_fingerprint=NULL
-                        WHERE request_id=?
-                        """, id);
-                decision(id, row.revision() + 1, action, actor, input.comment());
-                notifyNext(id, cruiseId, "PENDING_SHIP_REVIEW");
-                return actorView(read(id), actor);
-            }
-            if (!hasSelectedManager(cruiseId, actorId, Role.SHIP_MANAGER)) {
-                throw forbidden("STAFFING_SHIP_SCOPE_FORBIDDEN");
-            }
-            if (!"PENDING_SHIP_REVIEW".equals(row.status())) throw conflict("STAFFING_INVALID_TRANSITION");
-            if ("SHIP_CHECKED".equals(action)) {
-                insurance.requireCurrentEvidence(cruiseId);
-                String fingerprint = validShipPlanFingerprint(id);
-                if (fingerprint == null) throw conflict("STAFFING_SHIP_PLAN_INCOMPLETE");
-                jdbc.update("""
-                        UPDATE "StaffingRequest" SET status='SHIP_REVIEWED',revision=revision+1,updated_at=now(),
-                            ship_reviewed_by=?,ship_review_fingerprint=?,dispatched_by=requested_by
-                        WHERE request_id=?
-                        """, actorId, fingerprint, id);
-                handoffs.completeShipForStaffing(cruiseId, actor);
-                decision(id, row.revision()+1, action, actor, input.comment());
-                notifyNext(id, cruiseId, "SHIP_REVIEWED");
-                return actorView(read(id), actor);
+        if (!"V3".equals(row.workflowVersion())) {
+            throw conflict("STAFFING_WORKFLOW_VERSION_UNSUPPORTED");
+        }
+        checkRevision(row, input == null ? null : input.expectedRevision());
+        if ("CRM_RETURN_SHIP".equals(action)) {
+            if (!Set.of("SHIP_REVIEWED", "PLANNER_CONFIRMED").contains(row.status())) {
+                throw conflict("STAFFING_INVALID_TRANSITION");
             }
             if (input == null || input.comment() == null || input.comment().isBlank()) {
                 throw conflict("STAFFING_RETURN_REASON_REQUIRED");
             }
-            if ("SHIP_RETURN_ASM".equals(action)) {
-                handoffs.returnAsmFromStaffing(cruiseId, actor, input.comment());
-                jdbc.update("""
-                        UPDATE "StaffingRequest" SET status='PENDING_ASM',revision=revision+1,updated_at=now(),
-                            ship_reviewed_by=NULL,ship_review_fingerprint=NULL
-                        WHERE request_id=?
-                        """, id);
-                decision(id, row.revision() + 1, action, actor, input.comment());
-                notifyNext(id, cruiseId, "PENDING_ASM");
-                return actorView(read(id), actor);
-            }
             jdbc.update("""
-                    UPDATE "StaffingRequest" SET status='PENDING_FINANCE',revision=revision+1,updated_at=now()
+                    UPDATE "StaffingRequest" SET status='PENDING_SHIP_REVIEW',revision=revision+1,updated_at=now(),
+                        planner_confirmed_by=NULL,ship_reviewed_by=NULL,ship_review_fingerprint=NULL
                     WHERE request_id=?
                     """, id);
-            decision(id, row.revision()+1, action, actor, input.comment());
-            notifyNext(id, cruiseId, "PENDING_FINANCE");
+            decision(id, row.revision() + 1, action, actor, input.comment());
+            notifyNext(id, cruiseId, "PENDING_SHIP_REVIEW");
             return actorView(read(id), actor);
         }
-        if (row.v2()) {
-            if (Set.of("PLANNER_CONFIRMED", "OPS_APPROVED", "OPS_RETURN_CRM", "SHIP_CONFIRMED", "RETURNED").contains(action)) {
-                throw conflict("STAFFING_REVIEW_IN_CRUISE_PLAN");
-            }
-            return transitionV2(id, cruiseId, row, action, input, actor, role);
-        }
-        if (role == Role.SHIP_MANAGER && !isShipManager(cruiseId, actorId)) {
+        if (!hasSelectedManager(cruiseId, actorId, Role.SHIP_MANAGER)) {
             throw forbidden("STAFFING_SHIP_SCOPE_FORBIDDEN");
         }
-        checkRevision(row, input == null ? null : input.expectedRevision());
-        String expected = switch (action) {
-            case "SHIP_CHECKED" -> row.shipReview() ? "PENDING_SHIP_REVIEW" : null;
-            case "HR_SUBMITTED" -> "SENT_TO_HR";
-            case "SHIP_CONFIRMED", "RETURNED" -> "HR_SUBMITTED";
-            case "PLANNER_CONFIRMED" -> row.shipReview() ? null : "SHIP_CONFIRMED";
-            case "HR_APPROVED", "HR_RETURN_STAFF" -> row.shipReview() ? "SHIP_CONFIRMED" : null;
-            case "HR_RETURN_SHIP" -> canReturnShipReview(cruiseId, row) ? row.status() : null;
-            case "OPS_APPROVED" -> row.shipReview() ? "HR_APPROVED" : "PLANNER_CONFIRMED";
-            default -> null;
-        };
-        if (!row.status().equals(expected)) {
-            throw conflict("STAFFING_INVALID_TRANSITION");
+        if (!"PENDING_SHIP_REVIEW".equals(row.status())) throw conflict("STAFFING_INVALID_TRANSITION");
+        if ("SHIP_CHECKED".equals(action)) {
+            insurance.requireCurrentEvidence(cruiseId);
+            String fingerprint = validShipPlanFingerprint(id);
+            if (fingerprint == null) throw conflict("STAFFING_SHIP_PLAN_INCOMPLETE");
+            jdbc.update("""
+                    UPDATE "StaffingRequest" SET status='SHIP_REVIEWED',revision=revision+1,updated_at=now(),
+                        ship_reviewed_by=?,ship_review_fingerprint=?,dispatched_by=requested_by
+                    WHERE request_id=?
+                    """, actorId, fingerprint, id);
+            handoffs.completeShipForStaffing(cruiseId, actor);
+            decision(id, row.revision() + 1, action, actor, input == null ? null : input.comment());
+            notifyNext(id, cruiseId, "SHIP_REVIEWED");
+            return actorView(read(id), actor);
         }
-        if (role == Role.CRUISE_MANAGER && !actorId.equals(row.requester())) {
-            throw forbidden("STAFFING_NOT_REQUEST_OWNER");
-        }
-        boolean hrFinal = Set.of("HR_APPROVED", "HR_RETURN_SHIP", "HR_RETURN_STAFF").contains(action);
-        if ((!hrFinal && actorId.equals(row.hr())) || actorId.equals(row.ship()) || actorId.equals(row.planner())
-                || (!"HR_RETURN_SHIP".equals(action) && actorId.equals(row.hrApprover()))
-                || (role != Role.CRUISE_MANAGER && actorId.equals(row.requester()))) {
-            throw conflict("STAFFING_SELF_APPROVAL");
-        }
-        boolean returning = Set.of("RETURNED", "HR_RETURN_SHIP", "HR_RETURN_STAFF").contains(action);
-        if (returning && (input.comment() == null || input.comment().isBlank())) {
+        if (input == null || input.comment() == null || input.comment().isBlank()) {
             throw conflict("STAFFING_RETURN_REASON_REQUIRED");
         }
-        ShipInspection checked = null;
-        if (row.shipReview() && !returning) {
-            var inspection = validateShipReview(cruiseId, row.asmProgram());
-            if ("SHIP_CHECKED".equals(action)) {
-                checked = inspection;
-            } else if (!inspection.matches(row.shipFingerprint(), row.asmProgram(), row.serviceFingerprint())) {
-                throw conflict("STAFFING_SHIP_REVIEW_STALE");
-            }
-        }
-        if (!returning && !action.equals("SHIP_CHECKED")) {
-            Snapshot before = read(id);
-            if (!serviceDemandCovered(before, row.asmProgram())) {
-                throw conflict("STAFFING_CREW_SHORTAGE");
-            }
-            if (row.shipReview()) {
-                validateStaffCoverage(cruiseId);
-            } else if (!activitiesCovered(cruiseId)) {
-                throw conflict("STAFFING_ACTIVITY_COVERAGE_REQUIRED");
-            }
-        }
-        String nextStatus = switch (action) {
-            case "SHIP_CHECKED", "HR_RETURN_STAFF" -> "SENT_TO_HR";
-            case "HR_RETURN_SHIP" -> "PENDING_SHIP_REVIEW";
-            case "RETURNED" -> row.shipReview() ? "SENT_TO_HR" : "RETURNED";
-            default -> action;
-        };
-        String column = switch (action) {
-            case "HR_SUBMITTED" -> "hr_submitted_by";
-            case "SHIP_CONFIRMED" -> "ship_confirmed_by";
-            case "PLANNER_CONFIRMED" -> "planner_confirmed_by";
-            case "HR_APPROVED" -> "hr_approved_by";
-            case "OPS_APPROVED" -> "ops_approved_by";
-            default -> null;
-        };
-        if (returning) {
+        if ("SHIP_RETURN_ASM".equals(action)) {
+            handoffs.returnAsmFromStaffing(cruiseId, actor, input.comment());
             jdbc.update("""
-                    UPDATE "StaffingRequest" SET status=?, revision=revision+1, updated_at=now(),
-                        hr_submitted_by=NULL, ship_confirmed_by=NULL, hr_approved_by=NULL,
-                        ops_approved_by=NULL, ship_review_fingerprint=CASE WHEN ? THEN NULL ELSE ship_review_fingerprint END,
-                        service_review_fingerprint=CASE WHEN ? THEN NULL ELSE service_review_fingerprint END
+                    UPDATE "StaffingRequest" SET status='PENDING_ASM',revision=revision+1,updated_at=now(),
+                        ship_reviewed_by=NULL,ship_review_fingerprint=NULL
                     WHERE request_id=?
-                    """, nextStatus, "HR_RETURN_SHIP".equals(action), "HR_RETURN_SHIP".equals(action), id);
-        } else if ("SHIP_CHECKED".equals(action)) {
-            jdbc.update("""
-                    UPDATE "StaffingRequest" SET status=?, revision=revision+1, updated_at=now(),
-                        ship_review_fingerprint=?, service_review_fingerprint=? WHERE request_id=?
-                    """, nextStatus, checked.fingerprint(), row.asmProgram() ? checked.serviceFingerprint() : null, id);
-        } else {
-            jdbc.update("""
-                    UPDATE "StaffingRequest" SET status=?, revision=revision+1, updated_at=now(), %s=?
-                    WHERE request_id=?
-                    """.formatted(column), nextStatus, actorId, id);
+                    """, id);
+            decision(id, row.revision() + 1, action, actor, input.comment());
+            notifyNext(id, cruiseId, "PENDING_ASM");
+            return actorView(read(id), actor);
         }
-        decision(id, input.expectedRevision() + 1, action, actor, input.comment());
-        if ("HR_RETURN_SHIP".equals(action) && "OPS_APPROVED".equals(row.status())) {
-            jdbc.queryForList("SELECT invalidate_staffing_preparation(?)", cruiseId);
-        }
-        if ("SHIP_CHECKED".equals(action)) {
-            if (row.asmProgram()) handoffs.completeShipForStaffing(cruiseId, actor);
-            String label = cruiseDisplayLabel(cruiseId);
-            sendUserNotice(
-                    cruise.coordinator(),
-                    "STAFFING_SENT_TO_HR",
-                    "Chuyến " + cruiseCodeOf(cruiseId) + " đã xác nhận phương án tàu",
-                    "Quản lý tàu đã xác nhận phương án tàu cho chuyến " + label + " và chuyển bước bố trí nhân sự.");
-        }
+        jdbc.update("""
+                UPDATE "StaffingRequest" SET status='PENDING_FINANCE',revision=revision+1,updated_at=now()
+                WHERE request_id=?
+                """, id);
+        decision(id, row.revision() + 1, action, actor, input.comment());
+        notifyNext(id, cruiseId, "PENDING_FINANCE");
         return actorView(read(id), actor);
     }
 

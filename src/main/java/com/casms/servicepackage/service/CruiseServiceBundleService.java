@@ -287,6 +287,73 @@ public class CruiseServiceBundleService {
     }
 
     /**
+     * Narrowly scoped post-approval activation: validates expectedRevision, approved program prices,
+     * and shared component capacity before transitioning INACTIVE -> ACTIVE without reopening full editing.
+     */
+    @Transactional
+    public BundleView activate(UUID cruiseId, UUID packageId, Long expectedRevision, CasmsPrincipal actor) {
+        var existing = jdbc.queryForList("""
+                SELECT commercial_revision, status, max_sale_quantity FROM "TourPackage"
+                WHERE tour_package_id=? AND owner_cruise_id=? AND commercial_model='SERVICE_BUNDLE'
+                FOR UPDATE
+                """, packageId, cruiseId);
+        if (existing.isEmpty()) throw new ResourceNotFoundException("Service bundle package", packageId);
+        var row = existing.getFirst();
+        long currentRev = ((Number) row.get("commercial_revision")).longValue();
+        if (expectedRevision == null || expectedRevision != currentRev) {
+            throw new BusinessException(HttpStatus.CONFLICT, "SERVICE_PACKAGE_STALE_REVISION",
+                    "Gói dịch vụ đã thay đổi. Tải lại trước khi kích hoạt.");
+        }
+        String currentStatus = String.valueOf(row.get("status"));
+        if ("ARCHIVED".equals(currentStatus)) {
+            throw new BusinessException(HttpStatus.CONFLICT, "SERVICE_PACKAGE_ARCHIVED",
+                    "Không thể kích hoạt gói dịch vụ đã lưu trữ.");
+        }
+        int maxQty = row.get("max_sale_quantity") == null ? 0 : ((Number) row.get("max_sale_quantity")).intValue();
+        if (maxQty < 1) {
+            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "SERVICE_PACKAGE_QUOTA_INVALID",
+                    "Hạn mức bán gói phải là số nguyên dương.");
+        }
+        BundleView current = getBundle(cruiseId, packageId, false);
+        List<ComponentInput> compInputs = current.components().stream()
+                .map(c -> new ComponentInput(c.kind(), c.resourceId(), c.occurrenceId(), c.quantityLimit(), c.unitCode()))
+                .toList();
+        List<ResolvedComponent> resolved = resolveAndValidateComponents(cruiseId, compInputs, true);
+        validateSharedResourceCapacity(cruiseId, packageId, maxQty, resolved);
+        BigDecimal gross = resolved.stream()
+                .map(c -> c.unitPrice().multiply(BigDecimal.valueOf(c.quantityLimit())))
+                .reduce(BigDecimal.ZERO, BigDecimal::add)
+                .setScale(0, RoundingMode.HALF_UP);
+        jdbc.update("""
+                UPDATE "TourPackage"
+                SET status='ACTIVE', price=?, commercial_revision=commercial_revision+1, updated_at=now()
+                WHERE tour_package_id=? AND owner_cruise_id=?
+                """, gross, packageId, cruiseId);
+        return getBundle(cruiseId, packageId, true);
+    }
+
+    @Transactional
+    public BundleView archive(UUID cruiseId, UUID packageId, Long expectedRevision, CasmsPrincipal actor) {
+        var existing = jdbc.queryForList("""
+                SELECT commercial_revision FROM "TourPackage"
+                WHERE tour_package_id=? AND owner_cruise_id=? AND commercial_model='SERVICE_BUNDLE'
+                FOR UPDATE
+                """, packageId, cruiseId);
+        if (existing.isEmpty()) throw new ResourceNotFoundException("Service bundle package", packageId);
+        long currentRev = ((Number) existing.getFirst().get("commercial_revision")).longValue();
+        if (expectedRevision == null || expectedRevision != currentRev) {
+            throw new BusinessException(HttpStatus.CONFLICT, "SERVICE_PACKAGE_STALE_REVISION",
+                    "Gói dịch vụ đã thay đổi. Tải lại trước khi lưu trữ.");
+        }
+        jdbc.update("""
+                UPDATE "TourPackage"
+                SET status='ARCHIVED', commercial_revision=commercial_revision+1, updated_at=now()
+                WHERE tour_package_id=? AND owner_cruise_id=?
+                """, packageId, cruiseId);
+        return getBundle(cruiseId, packageId, false);
+    }
+
+    /**
      * Authoritative server-side bundle quote for a passenger during Cabin-first V3 booking.
      * Voucher ONLY discounts the package portion (never cabin, port fee, or insurance).
      */

@@ -50,12 +50,6 @@ public class StaffingWorkflowController {
         return ApiResponse.success(workflow.pipeline(actor));
     }
 
-    @GetMapping("/staffing-requests/ship-manager-needed")
-    public ApiResponse<List<StaffingWorkflowService.ShipManagerNeeded>> cruisesWithoutShipManager(
-            @AuthenticationPrincipal CasmsPrincipal actor) {
-        return ApiResponse.success(workflow.cruisesWithoutShipManager(actor));
-    }
-
     @GetMapping("/staffing-requests/{requestId}")
     public ApiResponse<StaffingWorkflowService.Snapshot> detail(
             @PathVariable UUID requestId, @AuthenticationPrincipal CasmsPrincipal actor) {
@@ -95,22 +89,6 @@ public class StaffingWorkflowController {
             @PathVariable UUID requestId, @Valid @RequestBody StaffingWorkflowService.ShipPlanInput input,
             @AuthenticationPrincipal CasmsPrincipal actor) {
         return ApiResponse.success(workflow.saveShipPlan(requestId, input, actor));
-    }
-
-    @PutMapping("/staffing-requests/{requestId}/needs/{needId}/assignments/{userId}")
-    public ApiResponse<StaffingWorkflowService.Snapshot> assignNeed(
-            @PathVariable UUID requestId, @PathVariable UUID needId, @PathVariable UUID userId,
-            @Valid @RequestBody StaffingWorkflowService.NeedAssignmentInput input,
-            @AuthenticationPrincipal CasmsPrincipal actor) {
-        return ApiResponse.success(workflow.assignNeed(requestId, needId, userId, input, actor));
-    }
-
-    @PutMapping("/staffing-requests/{requestId}/service-assignments/{serviceId}/{userId}")
-    public ApiResponse<StaffingWorkflowService.Snapshot> assignServiceNeed(
-            @PathVariable UUID requestId, @PathVariable UUID serviceId, @PathVariable UUID userId,
-            @Valid @RequestBody StaffingWorkflowService.NeedAssignmentInput input,
-            @AuthenticationPrincipal CasmsPrincipal actor) {
-        return ApiResponse.success(workflow.assignServiceNeed(requestId, serviceId, userId, input, actor));
     }
 
     @PutMapping("/staffing-requests/{requestId}/window-assignments")

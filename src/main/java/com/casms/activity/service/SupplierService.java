@@ -378,19 +378,25 @@ public class SupplierService {
     }
 
     public enum MemberStatus { PENDING, ACTIVE, INACTIVE }
-    public record RosterInput(String memberCode, String fullName, String positionCode, String credentialReference,
-                              java.time.LocalDate credentialValidUntil, MemberStatus status, long expectedRevision) {}
+    public record RosterInput(String memberCode, String fullName, String positionCode, String credentialType,
+                              String credentialReference, java.time.LocalDate credentialValidUntil,
+                              MemberStatus status, long expectedRevision) {
+        public RosterInput(String memberCode, String fullName, String positionCode, String credentialReference,
+                           java.time.LocalDate credentialValidUntil, MemberStatus status, long expectedRevision) {
+            this(memberCode, fullName, positionCode, null, credentialReference, credentialValidUntil, status, expectedRevision);
+        }
+    }
     public record RosterMember(UUID memberId, String memberCode, String fullName, String positionCode,
-                               String credentialReference, java.time.LocalDate credentialValidUntil,
+                               String credentialType, String credentialReference, java.time.LocalDate credentialValidUntil,
                                MemberStatus status, long revision) {}
     private static final String ROSTER_FIELDS = """
-            member_id,member_code,full_name,position_code,credential_reference,credential_valid_until,status,revision
+            member_id,member_code,full_name,position_code,credential_type,credential_reference,credential_valid_until,status,revision
             """;
 
     private RosterMember mapRosterMember(java.sql.ResultSet rs, int row) throws java.sql.SQLException {
         return new RosterMember(rs.getObject(1, UUID.class), rs.getString(2), rs.getString(3),
-                rs.getString(4), rs.getString(5), rs.getObject(6, java.time.LocalDate.class),
-                MemberStatus.valueOf(rs.getString(7)), rs.getLong(8));
+                rs.getString(4), rs.getString(5), rs.getString(6), rs.getObject(7, java.time.LocalDate.class),
+                MemberStatus.valueOf(rs.getString(8)), rs.getLong(9));
     }
 
     public List<RosterMember> roster(UUID supplier, MemberStatus status) {
@@ -408,12 +414,13 @@ public class SupplierService {
             throw invalidSupply("SUPPLIER_MEMBER_CREATE_INVALID", "Thành viên mới phải ở trạng thái PENDING với revision 0.");
         }
         validateRosterMember(supplier, input);
+        String normCredType = normalizeOptionalCredentialType(input.credentialType());
         return jdbc.query("""
                 INSERT INTO "SupplierWorkforceMember" (supplier_id,member_code,full_name,position_code,
-                    credential_reference,credential_valid_until) VALUES (?,?,?,?,?,?)
+                    credential_type,credential_reference,credential_valid_until) VALUES (?,?,?,?,?,?,?)
                 ON CONFLICT (supplier_id,member_code) DO NOTHING RETURNING
                 """ + ROSTER_FIELDS, this::mapRosterMember, supplier, input.memberCode().strip(),
-                input.fullName().strip(), input.positionCode().strip(), input.credentialReference(),
+                input.fullName().strip(), input.positionCode().strip(), normCredType, input.credentialReference(),
                 input.credentialValidUntil()).stream().findFirst()
                 .orElseThrow(() -> supplyConflict("SUPPLIER_MEMBER_CODE_EXISTS", "Mã thành viên đã tồn tại."));
     }
@@ -431,11 +438,18 @@ public class SupplierService {
             throw supplyConflict("STALE_REVISION", "Tải lại thành viên trước khi lưu.");
         }
         validateRosterMember(supplier, input);
+        String normCredType = normalizeOptionalCredentialType(input.credentialType());
         return jdbc.queryForObject("""
-                UPDATE "SupplierWorkforceMember" SET full_name=?,position_code=?,credential_reference=?,
+                UPDATE "SupplierWorkforceMember" SET full_name=?,position_code=?,credential_type=?,credential_reference=?,
                     credential_valid_until=?,status=?,revision=revision+1 WHERE supplier_id=? AND member_id=? RETURNING
                 """ + ROSTER_FIELDS, this::mapRosterMember, input.fullName().strip(), input.positionCode().strip(),
-                input.credentialReference(), input.credentialValidUntil(), input.status().name(), supplier, memberId);
+                normCredType, input.credentialReference(), input.credentialValidUntil(), input.status().name(), supplier, memberId);
+    }
+
+    private String normalizeOptionalCredentialType(String raw) {
+        if (raw == null) return null;
+        String trimmed = raw.strip();
+        return trimmed.isEmpty() ? null : trimmed.toUpperCase(java.util.Locale.ROOT);
     }
 
     private void validateRosterMember(UUID supplier, RosterInput input) {

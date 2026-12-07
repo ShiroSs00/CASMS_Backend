@@ -36,7 +36,8 @@ public class SupplierWorkforceTeamService {
     private final ObjectMapper mapper;
 
     public record TeamMemberView(UUID memberId, String memberCode, String fullName, String positionCode,
-                                 String credentialReference, LocalDate credentialValidUntil, String status) {}
+                                 String credentialType, String credentialReference, LocalDate credentialValidUntil,
+                                 String status) {}
 
     public record TeamView(UUID teamId, UUID supplierId, String supplierName, String teamCode, String teamName,
                            String teamType, UUID offeringId, UUID shipTypeId, UUID shipId, String trafficScope,
@@ -565,7 +566,7 @@ public class SupplierWorkforceTeamService {
     private List<TeamMemberView> readTeamMembers(UUID teamId) {
         return jdbc.query("""
                 SELECT m.member_id, m.member_code, m.full_name, m.position_code,
-                       m.credential_reference, m.credential_valid_until, m.status
+                       m.credential_type, m.credential_reference, m.credential_valid_until, m.status
                 FROM "SupplierWorkforceTeamMember" tm
                 JOIN "SupplierWorkforceMember" m ON m.member_id=tm.member_id
                 WHERE tm.team_id=?
@@ -576,8 +577,9 @@ public class SupplierWorkforceTeamService {
                 rs.getString(3),
                 rs.getString(4),
                 rs.getString(5),
-                rs.getObject(6, LocalDate.class),
-                rs.getString(7)
+                rs.getString(6),
+                rs.getObject(7, LocalDate.class),
+                rs.getString(8)
         ), teamId);
     }
 

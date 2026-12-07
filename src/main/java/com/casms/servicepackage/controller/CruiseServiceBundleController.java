@@ -49,6 +49,26 @@ public class CruiseServiceBundleController {
         return ApiResponse.success(service.update(cruiseId, packageId, input, actor));
     }
 
+    public record LifecycleRequest(@jakarta.validation.constraints.NotNull Long expectedRevision) {}
+
+    @PostMapping("/cruise-plans/{cruiseId}/service-packages/{packageId}/activate")
+    @PreAuthorize("hasAnyRole('OPERATIONS_MANAGER','ACTIVITY_SERVICE_MANAGER')")
+    public ApiResponse<CruiseServiceBundleService.BundleView> activate(
+            @PathVariable UUID cruiseId, @PathVariable UUID packageId,
+            @Valid @RequestBody LifecycleRequest input,
+            @AuthenticationPrincipal CasmsPrincipal actor) {
+        return ApiResponse.success(service.activate(cruiseId, packageId, input.expectedRevision(), actor));
+    }
+
+    @PostMapping("/cruise-plans/{cruiseId}/service-packages/{packageId}/archive")
+    @PreAuthorize("hasAnyRole('OPERATIONS_MANAGER','ACTIVITY_SERVICE_MANAGER')")
+    public ApiResponse<CruiseServiceBundleService.BundleView> archive(
+            @PathVariable UUID cruiseId, @PathVariable UUID packageId,
+            @Valid @RequestBody LifecycleRequest input,
+            @AuthenticationPrincipal CasmsPrincipal actor) {
+        return ApiResponse.success(service.archive(cruiseId, packageId, input.expectedRevision(), actor));
+    }
+
     @GetMapping("/cruise/{cruiseId}/service-packages/available")
     public ApiResponse<List<CruiseServiceBundleService.BundleView>> available(@PathVariable UUID cruiseId) {
         return ApiResponse.success(service.listAvailablePublic(cruiseId));
