@@ -516,8 +516,13 @@ public class StaffingWorkflowService {
         boolean hr = allowed(actor, Role.HR_MANAGER);
         boolean ship = allowed(actor, Role.SHIP_MANAGER);
         boolean ops = allowed(actor, Role.OPERATIONS_MANAGER);
+        boolean crm = allowed(actor, Role.CRUISE_MANAGER);
         String status = snapshot.status();
         UUID cruiseId = snapshot.cruiseId();
+        if (crm && "V3".equals(snapshot.workflowVersion())
+                && AssignedCruiseManagers.isCruiseCoordinator(jdbc, cruiseId, actor.getUserId())) {
+            return true;
+        }
         if (snapshot.v2()) {
             boolean shipStage = Set.of("PENDING_SHIP_REVIEW", "SHIP_REVIEWED", "SENT_TO_HR", "HR_SUBMITTED",
                     "SHIP_CONFIRMED", "PLANNER_CONFIRMED", "OPS_APPROVED").contains(status);

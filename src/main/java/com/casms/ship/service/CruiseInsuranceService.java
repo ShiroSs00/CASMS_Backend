@@ -27,12 +27,22 @@ public class CruiseInsuranceService {
     public record Confirmation(String expectedFingerprint, int expectedRevision, UUID supplierId, Risk riskLevel, String assessmentNote,
             BigDecimal premiumPerPersonDayVnd, BigDecimal sumInsuredVnd, OffsetDateTime validFrom,
             OffsetDateTime validTo, String policyReference, String coverageTerms, String exclusions) {}
-    public record View(String programFingerprint, UUID selectionId, boolean current, int revision) {}
+    public record View(String programFingerprint, UUID selectionId, boolean current, int revision,
+            UUID supplierId, String supplierName, String riskLevel, String assessmentNote,
+            BigDecimal premiumPerPersonDayVnd, BigDecimal sumInsuredVnd,
+            OffsetDateTime validFrom, OffsetDateTime validTo, String policyReference,
+            String coverageTerms, String exclusions, String status,
+            List<OptionalAddonView> optionalAddons) {
+        public View(String programFingerprint, UUID selectionId, boolean current, int revision) {
+            this(programFingerprint, selectionId, current, revision,
+                    null, null, null, null, null, null, null, null, null, null, null, null, List.of());
+        }
+    }
     private record Window(OffsetDateTime start, OffsetDateTime end) {}
 
     @Transactional(readOnly=true)
     public View current(UUID cruise, CasmsPrincipal actor) {
-        requireAssigned(cruise, actor);
+        requireReadAccess(cruise, actor);
         return view(cruise, fingerprint(cruise));
     }
 
@@ -121,6 +131,24 @@ public class CruiseInsuranceService {
         }
     }
 
+    private void requireReadAccess(UUID cruise, CasmsPrincipal actor) {
+        boolean finance = actor.hasRole(com.casms.identity.enums.Role.FINANCE_OFFICER)
+                && Boolean.TRUE.equals(jdbc.queryForObject("SELECT " +
+                        AssignedCruiseManagers.exists("?", "?", "FINANCE_OFFICER"),
+                        Boolean.class, cruise, actor.getUserId()));
+        boolean crm = actor.hasRole(com.casms.identity.enums.Role.CRUISE_MANAGER)
+                && AssignedCruiseManagers.isCruiseCoordinator(jdbc, cruise, actor.getUserId());
+        boolean ops = actor.hasRole(com.casms.identity.enums.Role.OPERATIONS_MANAGER)
+                && (AssignedCruiseManagers.mayReadReceivedDossier(jdbc, cruise, actor.getUserId())
+                        || Boolean.TRUE.equals(jdbc.queryForObject("SELECT " +
+                                AssignedCruiseManagers.exists("?", "?", "OPERATIONS_MANAGER"),
+                                Boolean.class, cruise, actor.getUserId())));
+        if (!finance && !crm && !ops) {
+            throw new BusinessException(HttpStatus.FORBIDDEN, "INSURANCE_READ_SCOPE_FORBIDDEN",
+                    "Chỉ Finance, CRM coordinator hoặc OPS được phân công mới được xem bảo hiểm chuyến.");
+        }
+    }
+
     private void requireAssigned(UUID cruise, CasmsPrincipal actor) {
         if (!Boolean.TRUE.equals(jdbc.queryForObject("SELECT " +
                 AssignedCruiseManagers.exists("?","?","FINANCE_OFFICER"),
@@ -131,12 +159,39 @@ public class CruiseInsuranceService {
     }
 
     private View view(UUID cruise, String hash) {
+        List<OptionalAddonView> addons = listOptionalAddons(cruise);
         return jdbc.query("""
-                SELECT selection_id,program_fingerprint,revision FROM "CruiseInsuranceSelection"
-                WHERE cruise_id=? AND coverage_kind='BASELINE' AND status='CONFIRMED'
-                ORDER BY revision DESC LIMIT 1
-                """, (rs,row) -> new View(hash,rs.getObject(1,UUID.class),hash.equals(rs.getString(2)),rs.getInt(3)),
-                cruise).stream().findFirst().orElse(new View(hash,null,false,0));
+                SELECT i.selection_id, i.program_fingerprint, i.revision,
+                       i.supplier_id, s.supplier_name, i.risk_level, i.assessment_note,
+                       i.premium_per_person_day_vnd, i.sum_insured_vnd,
+                       i.valid_from, i.valid_to, i.policy_reference,
+                       i.coverage_terms, i.exclusions, i.status
+                FROM "CruiseInsuranceSelection" i
+                LEFT JOIN "Supplier" s ON s.supplier_id = i.supplier_id
+                WHERE i.cruise_id=? AND i.coverage_kind='BASELINE' AND i.status='CONFIRMED'
+                ORDER BY i.revision DESC LIMIT 1
+                """, (rs, row) -> new View(
+                        hash,
+                        rs.getObject(1, UUID.class),
+                        hash.equals(rs.getString(2)),
+                        rs.getInt(3),
+                        rs.getObject(4, UUID.class),
+                        rs.getString(5),
+                        rs.getString(6),
+                        rs.getString(7),
+                        rs.getBigDecimal(8),
+                        rs.getBigDecimal(9),
+                        rs.getObject(10, OffsetDateTime.class),
+                        rs.getObject(11, OffsetDateTime.class),
+                        rs.getString(12),
+                        rs.getString(13),
+                        rs.getString(14),
+                        rs.getString(15),
+                        addons),
+                cruise).stream().findFirst().orElse(new View(
+                        hash, null, false, 0,
+                        null, null, null, null, null, null, null, null, null, null, null, null,
+                        addons));
     }
 
     private String fingerprint(UUID cruise) {
@@ -155,7 +210,10 @@ public class CruiseInsuranceService {
                      FROM "ShoreExcursion" e JOIN "CruiseStop" s USING(cruise_stop_id)
                      JOIN "Itinerary" i USING(itinerary_id) WHERE i.cruise_id=c.cruise_id AND e.status<>'CANCELLED'),
                     (SELECT jsonb_agg(to_jsonb(x) ORDER BY x.assignment_id)
-                     FROM "CruiseSupplyAssignment" x WHERE x.cruise_id=c.cruise_id AND x.status<>'CANCELLED'))::text
+                     FROM "CruiseSupplyAssignment" x WHERE x.cruise_id=c.cruise_id AND x.status<>'CANCELLED'),
+                    (SELECT jsonb_agg(to_jsonb(mi) ORDER BY mi.selection_id)
+                     FROM "CruiseSupplierMenuItem" mi JOIN "CruiseSupplyAssignment" xa ON xa.assignment_id=mi.supply_assignment_id
+                     WHERE xa.cruise_id=c.cruise_id AND xa.status<>'CANCELLED' AND mi.status<>'CANCELLED'))::text
                 FROM "Cruise" c WHERE c.cruise_id=?
                 """, String.class, cruise);
         return CruiseMainflowService.hash(evidence);

@@ -167,21 +167,62 @@ public final class PosDtos {
     public record TerminalChoice(
             UUID terminalId, UUID shipId, UUID areaId, UUID cruiseId, String code, String name) {}
 
+    public enum SaleKind { SERVICE, PRODUCT }
+
+    public record AvailableMenuItem(
+            UUID selectionId,
+            UUID menuId,
+            String menuCode,
+            long menuVersion,
+            UUID menuItemId,
+            UUID productId,
+            String productCode,
+            String itemCode,
+            String displayName,
+            String portionDescription,
+            String unitCode,
+            UUID supplierId,
+            String supplierName,
+            UUID serviceId,
+            UUID areaId,
+            UUID terminalId,
+            BigDecimal approvedUnitPrice,
+            String currency,
+            String taxCode,
+            boolean taxIncluded,
+            Integer stockLimit,
+            int soldQuantity,
+            Integer remainingStock,
+            boolean available,
+            long approvalRevision) {}
+
     public record SaleInput(
-            @NotNull UUID serviceId,
+            UUID serviceId,
             @NotNull UUID bookingPassengerId,
             @NotNull UUID onboardAccountId,
             UUID scheduleId,
-            @NotNull @Min(1) @Max(1) Integer quantity,
+            @NotNull @Min(1) @Max(500) Integer quantity,
             @NotBlank @Size(max = 100) String idempotencyKey,
             @DecimalMin(value = "0", inclusive = false)
             @Digits(integer = 15, fraction = 4)
             BigDecimal expectedUnitPrice,
-            @Size(max = 3) String expectedCurrency) {
+            @Size(max = 3) String expectedCurrency,
+            SaleKind saleKind,
+            UUID menuItemSelectionId,
+            @DecimalMin(value = "0", inclusive = false)
+            @Digits(integer = 15, fraction = 4)
+            BigDecimal reviewedUnitPrice,
+            Long expectedApprovalRevision) {
         public SaleInput(UUID serviceId, UUID bookingPassengerId, UUID onboardAccountId,
                          UUID scheduleId, Integer quantity, String idempotencyKey) {
             this(serviceId, bookingPassengerId, onboardAccountId, scheduleId, quantity,
-                    idempotencyKey, null, null);
+                    idempotencyKey, null, null, SaleKind.SERVICE, null, null, null);
+        }
+        public SaleInput(UUID serviceId, UUID bookingPassengerId, UUID onboardAccountId,
+                         UUID scheduleId, Integer quantity, String idempotencyKey,
+                         BigDecimal expectedUnitPrice, String expectedCurrency) {
+            this(serviceId, bookingPassengerId, onboardAccountId, scheduleId, quantity,
+                    idempotencyKey, expectedUnitPrice, expectedCurrency, SaleKind.SERVICE, null, null, null);
         }
     }
 
@@ -200,7 +241,20 @@ public final class PosDtos {
             UUID employeeId,
             UUID chargeId,
             Instant createdAt,
-            Instant reversedAt) {}
+            Instant reversedAt,
+            SaleKind saleKind,
+            UUID productId,
+            UUID menuItemSelectionId,
+            java.util.Map<String, Object> menuItemSnapshot) {
+        public Sale(UUID saleId, UUID terminalId, UUID areaId, UUID serviceId, UUID serviceRequestId,
+                    UUID onboardAccountId, UUID bookingPassengerId, int quantity, BigDecimal unitPrice,
+                    BigDecimal amount, String currency, UUID employeeId, UUID chargeId,
+                    Instant createdAt, Instant reversedAt) {
+            this(saleId, terminalId, areaId, serviceId, serviceRequestId, onboardAccountId,
+                    bookingPassengerId, quantity, unitPrice, amount, currency, employeeId,
+                    chargeId, createdAt, reversedAt, SaleKind.SERVICE, null, null, null);
+        }
+    }
 
     public record Budget(
             UUID accountId,

@@ -35,6 +35,97 @@ public class ApprovedProgramPriceService {
             BigDecimal amount,
             long approvalRevision) {}
 
+    public record ApprovedMenuPrice(
+            UUID selectionId,
+            UUID assignmentId,
+            UUID menuId,
+            String menuCode,
+            long menuVersion,
+            UUID menuItemId,
+            UUID productId,
+            String productCode,
+            String itemCode,
+            String displayName,
+            String portionDescription,
+            String unitCode,
+            UUID supplierId,
+            String supplierName,
+            UUID offeringId,
+            UUID scheduleId,
+            UUID serviceId,
+            UUID areaId,
+            UUID terminalId,
+            String currency,
+            BigDecimal unitCostVnd,
+            BigDecimal saleAmountVnd,
+            String taxCode,
+            boolean taxIncluded,
+            Integer stockLimit,
+            long selectionRevision,
+            long approvalRevision,
+            String costComponent) {}
+
+    public List<ApprovedMenuPrice> listApprovedMenuPrices(UUID cruiseId) {
+        if (cruiseId == null) return List.of();
+        return jdbc.query("""
+                SELECT
+                    NULLIF(elem->>'selection_id','')::uuid,
+                    NULLIF(elem->>'assignment_id','')::uuid,
+                    NULLIF(elem->>'menu_id','')::uuid,
+                    elem->>'menu_code',
+                    COALESCE((elem->>'menu_version')::bigint, 1),
+                    NULLIF(elem->>'menu_item_id','')::uuid,
+                    NULLIF(elem->>'product_id','')::uuid,
+                    elem->>'product_code',
+                    elem->>'item_code',
+                    elem->>'display_name',
+                    elem->>'portion_description',
+                    COALESCE(NULLIF(btrim(elem->>'unit_code'),''), 'ITEM'),
+                    NULLIF(elem->>'supplier_id','')::uuid,
+                    elem->>'supplier_name',
+                    NULLIF(elem->>'offering_id','')::uuid,
+                    NULLIF(elem->>'schedule_id','')::uuid,
+                    NULLIF(elem->>'service_id','')::uuid,
+                    NULLIF(elem->>'area_id','')::uuid,
+                    NULLIF(elem->>'terminal_id','')::uuid,
+                    upper(btrim(COALESCE(elem->>'currency','VND'))),
+                    (elem->>'unit_cost_vnd')::numeric,
+                    (elem->>'sale_amount_vnd')::numeric,
+                    NULLIF(btrim(elem->>'tax_code'),''),
+                    COALESCE((elem->>'tax_included')::boolean, false),
+                    NULLIF(elem->>'stock_limit','')::int,
+                    COALESCE((elem->>'revision')::bigint, 1),
+                    r.revision,
+                    elem->>'cost_component'
+                FROM "CruisePlanReview" r
+                CROSS JOIN LATERAL jsonb_array_elements(
+                    CASE WHEN jsonb_typeof(r.snapshot->'menuPricesV3')='array'
+                         THEN r.snapshot->'menuPricesV3' ELSE '[]'::jsonb END
+                ) AS elem
+                WHERE r.cruise_id=? AND r.status='APPROVED'
+                  AND NULLIF(elem->>'selection_id','') IS NOT NULL
+                  AND NULLIF(elem->>'sale_amount_vnd','') IS NOT NULL
+                """, (rs, i) -> new ApprovedMenuPrice(
+                rs.getObject(1, UUID.class), rs.getObject(2, UUID.class),
+                rs.getObject(3, UUID.class), rs.getString(4), rs.getLong(5),
+                rs.getObject(6, UUID.class), rs.getObject(7, UUID.class),
+                rs.getString(8), rs.getString(9), rs.getString(10),
+                rs.getString(11), rs.getString(12), rs.getObject(13, UUID.class),
+                rs.getString(14), rs.getObject(15, UUID.class), rs.getObject(16, UUID.class),
+                rs.getObject(17, UUID.class), rs.getObject(18, UUID.class), rs.getObject(19, UUID.class),
+                rs.getString(20), rs.getBigDecimal(21), rs.getBigDecimal(22),
+                rs.getString(23), rs.getBoolean(24), rs.getObject(25, Integer.class),
+                rs.getLong(26), rs.getLong(27), rs.getString(28)
+        ), cruiseId);
+    }
+
+    public Optional<ApprovedMenuPrice> findApprovedMenuPrice(UUID cruiseId, UUID selectionId) {
+        if (cruiseId == null || selectionId == null) return Optional.empty();
+        return listApprovedMenuPrices(cruiseId).stream()
+                .filter(p -> selectionId.equals(p.selectionId()))
+                .findFirst();
+    }
+
     public boolean hasApprovedV3ProgramPrices(UUID cruiseId) {
         if (cruiseId == null) return false;
         return Boolean.TRUE.equals(jdbc.queryForObject("""

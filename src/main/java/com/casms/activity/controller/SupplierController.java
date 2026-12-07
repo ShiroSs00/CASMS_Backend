@@ -185,7 +185,8 @@ public class SupplierController {
             @jakarta.validation.constraints.NotNull SupplierService.Currency currency,
             @jakarta.validation.constraints.Positive Integer maxQuantity,
             @jakarta.validation.constraints.Size(max=20000) String terms,
-            @jakarta.validation.constraints.NotNull SupplierService.CostComponent costComponent) {}
+            @jakarta.validation.constraints.NotNull SupplierService.CostComponent costComponent,
+            SupplierService.FulfillmentMode fulfillmentMode) {}
 
     @GetMapping("/{id}/contracts")
     @PreAuthorize("hasRole('OPERATIONS_MANAGER') and hasAuthority('SUPPLIER_READ')")
@@ -245,7 +246,7 @@ public class SupplierController {
                 new SupplierService.Offering(null, request.code(), request.serviceId(), request.activityId(),
                         request.excursionId(), request.workforcePosition(), request.shipId(), request.areaId(),
                         request.unit(), request.unitCost(), request.currency().name(), request.maxQuantity(),
-                        request.terms(), request.costComponent())));
+                        request.terms(), request.costComponent(), request.fulfillmentMode())));
     }
 
     public record StationRequest(@jakarta.validation.constraints.NotNull UUID areaId,

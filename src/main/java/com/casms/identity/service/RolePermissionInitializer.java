@@ -94,6 +94,7 @@ public class RolePermissionInitializer implements CommandLineRunner {
                         Permission.CRUISE_STATUS_CHANGE,
                         Permission.CRUISE_PREPARATION_READ,
                         Permission.CRUISE_PREPARATION_SUBMIT,
+                        Permission.CRUISE_STAFF_READ,
                         Permission.NOTIFICATION_READ,
                         Permission.ITINERARY_CREATE,
                         Permission.ITINERARY_READ,

@@ -368,7 +368,11 @@ public class CruiseStaffService {
                 if (!AssignedCruiseManagers.mayReadReceivedDossier(jdbc, cruiseId, actor.getUserId()))
                     throw new AccessDeniedException("Cruise dossier is outside assigned review scope");
             } else if (actor.hasRole(Role.CRUISE_MANAGER)) {
-                throw new AccessDeniedException("Cruise coordination has summary access only");
+                boolean allowed = jdbc != null
+                        && AssignedCruiseManagers.isCruiseCoordinator(jdbc, cruiseId, actor.getUserId());
+                if (!allowed) {
+                    throw new AccessDeniedException("Cruise staff list is outside assigned coordinator scope");
+                }
             }
         }
         return listStaff(cruiseId, !actor.hasRole(Role.HR_MANAGER) || actor.hasRole(Role.ADMIN));

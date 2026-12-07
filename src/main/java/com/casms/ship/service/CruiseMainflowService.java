@@ -479,6 +479,14 @@ public class CruiseMainflowService {
                     || submitted != null && submitted.has("programSalePricesV3")) {
                 out.put("programSalePricesV3", programPolicy.v3ProgramSalePrices(id));
             }
+            var menuPrices = currentV3MenuPrices(id);
+            if (!menuPrices.isEmpty() || (submitted != null && submitted.has("menuPricesV3"))) {
+                out.put("menuPricesV3", menuPrices);
+            }
+            var wfTeams = currentV3WorkforceTeams(id);
+            if (!wfTeams.isEmpty() || (submitted != null && submitted.has("workforceTeamsV3"))) {
+                out.put("workforceTeamsV3", wfTeams);
+            }
         }
         var privateRegulation = jdbc.queryForList("""
                 SELECT private_regulation_revision,private_regulation_content FROM "Cruise"
@@ -828,6 +836,7 @@ public class CruiseMainflowService {
                     && !Boolean.TRUE.equals(rate.get("stale")))) {
                 b.add("CABIN_RATE_BASIS_MISSING");
             }
+            b.addAll(menuReadinessBlockers(id));
         }
 
         Object budget = c.get("operating_budget_vnd");
@@ -1146,7 +1155,7 @@ SELECT EXISTS(SELECT 1 FROM "CruisePricingPolicy" p JOIN "Cruise" c USING(cruise
                 (UUID) r.get("reviewed_by"),
                 time(r.get("reviewed_at")),
                 (String) r.get("reason"),
-                visibleSubmittedSnapshot(r.get("snapshot")),
+                visibleSubmittedSnapshot(id, r.get("snapshot")),
                 fingerprint,
                 readyStatus,
                 (UUID) r.get("ready_by"),
@@ -1205,14 +1214,124 @@ SELECT EXISTS(SELECT 1 FROM "CruisePricingPolicy" p JOIN "Cruise" c USING(cruise
                 cruiseId);
     }
 
-    private JsonNode visibleSubmittedSnapshot(Object raw) {
+    private List<Map<String, Object>> currentV3MenuPrices(UUID cruiseId) {
+        return jdbc.queryForList("""
+                SELECT cmi.selection_id, cmi.supply_assignment_id AS assignment_id,
+                       m.menu_id, m.menu_code, cmi.menu_version_snapshot AS menu_version,
+                       cmi.menu_item_id, smi.product_id, p.product_code, smi.item_code,
+                       smi.display_name, smi.portion_description, smi.unit_code,
+                       a.supplier_id, s.supplier_name, a.offering_id,
+                       a.service_schedule_id AS schedule_id, ss.service_id,
+                       pl.area_id, pl.terminal_id,
+                       smi.currency, cmi.unit_cost_snapshot_vnd AS unit_cost_vnd,
+                       cmi.proposed_sale_amount_vnd AS sale_amount_vnd,
+                       smi.tax_code, smi.tax_included,
+                       cmi.planned_quantity, cmi.stock_limit, cmi.revision,
+                       a.cost_component_snapshot AS cost_component
+                FROM "CruiseSupplierMenuItem" cmi
+                JOIN "CruiseSupplyAssignment" a ON a.assignment_id=cmi.supply_assignment_id
+                JOIN "ServiceSchedule" ss ON ss.service_schedule_id=a.service_schedule_id
+                JOIN "Supplier" s ON s.supplier_id=a.supplier_id
+                JOIN "SupplierMenuItem" smi ON smi.menu_item_id=cmi.menu_item_id
+                JOIN "SupplierMenu" m ON m.menu_id=smi.menu_id
+                JOIN "Product" p ON p.product_id=smi.product_id
+                LEFT JOIN LATERAL (
+                    SELECT sp.area_id, aa.terminal_id
+                    FROM "StaffingRequest" sr
+                    JOIN "StaffingServicePlacement" sp ON sp.request_id=sr.request_id AND sp.service_id=ss.service_id
+                    JOIN "StaffingActiveArea" aa ON aa.request_id=sr.request_id AND aa.area_id=sp.area_id
+                    WHERE sr.cruise_id=a.cruise_id AND sr.status NOT IN ('CANCELLED','RETURNED')
+                    ORDER BY sr.requested_at DESC LIMIT 1
+                ) pl ON true
+                WHERE a.cruise_id=? AND a.status IN ('DRAFT','CONFIRMED') AND cmi.status<>'CANCELLED'
+                ORDER BY cmi.selection_id
+                """, cruiseId);
+    }
+
+    private List<Map<String, Object>> currentV3WorkforceTeams(UUID cruiseId) {
+        return jdbc.queryForList("""
+                SELECT a.assignment_id, a.workforce_team_id AS team_id, t.team_code, t.team_name,
+                       a.workforce_team_revision_snapshot AS team_revision,
+                       a.workforce_headcount_snapshot AS headcount,
+                       a.workforce_billable_days_snapshot AS billable_days,
+                       a.unit_snapshot AS pricing_unit, a.quantity, a.unit_cost_snapshot AS unit_cost,
+                       a.currency, a.cost_component_snapshot AS cost_component,
+                       a.workforce_requirement_evidence AS requirement_evidence
+                FROM "CruiseSupplyAssignment" a
+                JOIN "SupplierWorkforceTeam" t ON t.team_id=a.workforce_team_id
+                WHERE a.cruise_id=? AND a.status IN ('DRAFT','CONFIRMED')
+                ORDER BY a.assignment_id
+                """, cruiseId);
+    }
+
+    private List<String> menuReadinessBlockers(UUID cruiseId) {
+        List<String> blockers = new ArrayList<>();
+        // 1. MENU_ONLY service assignments must have at least one active selected menu item
+        long missingMenuOnly = jdbc.queryForObject("""
+                SELECT count(*)
+                FROM "CruiseSupplyAssignment" a
+                JOIN "SupplierContractOffering" o ON o.offering_id=a.offering_id
+                WHERE a.cruise_id=? AND a.status IN ('DRAFT','CONFIRMED')
+                  AND a.service_schedule_id IS NOT NULL
+                  AND o.fulfillment_mode='MENU_ONLY'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM "CruiseSupplierMenuItem" cmi
+                      WHERE cmi.supply_assignment_id=a.assignment_id AND cmi.status<>'CANCELLED'
+                  )
+                """, Long.class, cruiseId);
+        if (missingMenuOnly > 0) blockers.add("MENU_SELECTION_REQUIRED");
+
+        // 2. Active menu selections must reference ACTIVE menu, matching version, ACTIVE product, valid contract, and valid placement
+        long invalidItems = jdbc.queryForObject("""
+                SELECT count(*)
+                FROM "CruiseSupplierMenuItem" cmi
+                JOIN "CruiseSupplyAssignment" a ON a.assignment_id=cmi.supply_assignment_id
+                JOIN "Cruise" c ON c.cruise_id=a.cruise_id
+                JOIN "ServiceSchedule" ss ON ss.service_schedule_id=a.service_schedule_id
+                JOIN "SupplierMenuItem" smi ON smi.menu_item_id=cmi.menu_item_id
+                JOIN "SupplierMenu" m ON m.menu_id=smi.menu_id
+                JOIN "Product" p ON p.product_id=smi.product_id
+                JOIN "SupplierContractOffering" o ON o.offering_id=a.offering_id
+                JOIN "SupplierContract" k ON k.contract_id=o.contract_id
+                JOIN "Supplier" s ON s.supplier_id=a.supplier_id
+                WHERE a.cruise_id=? AND a.status IN ('DRAFT','CONFIRMED') AND cmi.status<>'CANCELLED'
+                  AND (
+                      m.status<>'ACTIVE'
+                      OR m.version<>cmi.menu_version_snapshot
+                      OR NOT smi.enabled
+                      OR p.status<>'ACTIVE'
+                      OR k.status<>'ACTIVE'
+                      OR s.status<>'ACTIVE' OR s.verification_status<>'VERIFIED'
+                      OR m.effective_from > (c.departure_datetime AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+                      OR (m.effective_to IS NOT NULL AND m.effective_to < ((c.return_datetime - interval '1 microsecond') AT TIME ZONE 'Asia/Ho_Chi_Minh')::date)
+                      OR NOT EXISTS (
+                          SELECT 1 FROM "StaffingRequest" sr
+                          JOIN "StaffingServicePlacement" sp ON sp.request_id=sr.request_id AND sp.service_id=ss.service_id
+                          JOIN "StaffingActiveArea" aa ON aa.request_id=sr.request_id AND aa.area_id=sp.area_id
+                          WHERE sr.cruise_id=a.cruise_id AND sr.status NOT IN ('CANCELLED','RETURNED')
+                            AND aa.terminal_id IS NOT NULL
+                      )
+                  )
+                """, Long.class, cruiseId);
+        if (invalidItems > 0) blockers.add("MENU_ITEM_INVALID_OR_UNPLACED");
+        return blockers;
+    }
+
+    private JsonNode visibleSubmittedSnapshot(UUID cruiseId, Object raw) {
         JsonNode result = json(raw);
         var auth = SecurityContextHolder.getContext().getAuthentication();
         if (auth != null && auth.getPrincipal() instanceof CasmsPrincipal principal
                 && principal.hasRole(Role.CRUISE_MANAGER) && !principal.hasRole(Role.OPERATIONS_MANAGER)
                 && result != null) {
-            result = result.deepCopy();
-            removePlacementFields(result);
+            UUID coordinatorId = jdbc.queryForList(
+                    "SELECT preparation_coordinator_id FROM \"Cruise\" WHERE cruise_id=?",
+                    UUID.class, cruiseId).stream().findFirst().orElse(null);
+            // Assigned CRM coordinator (or legacy unassigned cruise) reads full dossier including
+            // areas, decks, cabins, terminals, staff, and assignments.
+            if (coordinatorId != null && !coordinatorId.equals(principal.getUserId())) {
+                result = result.deepCopy();
+                removePlacementFields(result);
+            }
         }
         return result;
     }
@@ -1231,6 +1350,14 @@ SELECT EXISTS(SELECT 1 FROM "CruisePricingPolicy" p JOIN "Cruise" c USING(cruise
                 && !com.casms.staffing.AssignedCruiseManagers.mayReadReceivedDossier(jdbc, id, actor.getUserId())
                 && usesAssignedPlanRecipients(id)) {
             throw new org.springframework.security.access.AccessDeniedException("Cruise dossier is outside assigned review scope");
+        }
+        if (actor.hasRole(Role.CRUISE_MANAGER) && !actor.hasRole(Role.OPERATIONS_MANAGER)) {
+            UUID coordinatorId = jdbc.queryForList(
+                    "SELECT preparation_coordinator_id FROM \"Cruise\" WHERE cruise_id=?",
+                    UUID.class, id).stream().findFirst().orElse(null);
+            if (coordinatorId != null && !coordinatorId.equals(actor.getUserId())) {
+                throw new org.springframework.security.access.AccessDeniedException("Cruise dossier is outside assigned coordinator scope");
+            }
         }
         return get(id);
     }

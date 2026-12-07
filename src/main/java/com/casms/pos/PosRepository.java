@@ -377,26 +377,42 @@ public class PosRepository {
                 cruise);
     }
 
+    private static final com.fasterxml.jackson.databind.ObjectMapper JSON = new com.fasterxml.jackson.databind.ObjectMapper();
+
     private static final RowMapper<StoredSale> SALE =
-            (r, n) ->
-                    new StoredSale(
-                            new PosDtos.Sale(
-                                    uuid(r, "sale_id"),
-                                    uuid(r, "terminal_id"),
-                                    uuid(r, "area_object_id"),
-                                    uuid(r, "service_id"),
-                                    uuid(r, "service_request_id"),
-                                    uuid(r, "onboard_account_id"),
-                                    uuid(r, "booking_passenger_id"),
-                                    r.getInt("quantity"),
-                                    r.getBigDecimal("unit_price"),
-                                    r.getBigDecimal("amount"),
-                                    r.getString("currency"),
-                                    uuid(r, "created_by_user_id"),
-                                    uuid(r, "charge_id"),
-                                    instant(r, "created_at"),
-                                    instant(r, "reversed_at")),
-                            r.getString("request_fingerprint"));
+            (r, n) -> {
+                String sk = r.getString("sale_kind");
+                PosDtos.SaleKind saleKind = sk == null ? PosDtos.SaleKind.SERVICE : PosDtos.SaleKind.valueOf(sk);
+                String snapJson = r.getString("menu_item_snapshot");
+                Map<String, Object> snapMap = null;
+                if (snapJson != null && !snapJson.isBlank()) {
+                    try {
+                        snapMap = JSON.readValue(snapJson, new com.fasterxml.jackson.core.type.TypeReference<>() {});
+                    } catch (Exception ignored) {}
+                }
+                return new StoredSale(
+                        new PosDtos.Sale(
+                                uuid(r, "sale_id"),
+                                uuid(r, "terminal_id"),
+                                uuid(r, "area_object_id"),
+                                uuid(r, "service_id"),
+                                uuid(r, "service_request_id"),
+                                uuid(r, "onboard_account_id"),
+                                uuid(r, "booking_passenger_id"),
+                                r.getInt("quantity"),
+                                r.getBigDecimal("unit_price"),
+                                r.getBigDecimal("amount"),
+                                r.getString("currency"),
+                                uuid(r, "created_by_user_id"),
+                                uuid(r, "charge_id"),
+                                instant(r, "created_at"),
+                                instant(r, "reversed_at"),
+                                saleKind,
+                                uuid(r, "product_id"),
+                                uuid(r, "menu_item_selection_id"),
+                                snapMap),
+                        r.getString("request_fingerprint"));
+            };
 
     Optional<StoredSale> sale(UUID id) {
         return one(jdbc.query("SELECT * FROM \"PosSale\" WHERE sale_id=?", SALE, id));
@@ -412,10 +428,19 @@ public class PosRepository {
     }
 
     void sale(PosDtos.Sale s, String key, String fingerprint) {
+        String snapJson = null;
+        if (s.menuItemSnapshot() != null) {
+            try {
+                snapJson = JSON.writeValueAsString(s.menuItemSnapshot());
+            } catch (Exception e) {
+                throw new IllegalStateException("Failed to serialize menuItemSnapshot", e);
+            }
+        }
+        String saleKind = s.saleKind() == null ? PosDtos.SaleKind.SERVICE.name() : s.saleKind().name();
         jdbc.update(
                 "INSERT INTO \"PosSale\""
-                    + " (sale_id,terminal_id,area_object_id,service_id,service_request_id,onboard_account_id,booking_passenger_id,quantity,unit_price,amount,currency,created_by_user_id,charge_id,created_at,idempotency_key,request_fingerprint)"
-                    + " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    + " (sale_id,terminal_id,area_object_id,service_id,service_request_id,onboard_account_id,booking_passenger_id,quantity,unit_price,amount,currency,created_by_user_id,charge_id,created_at,idempotency_key,request_fingerprint,sale_kind,product_id,menu_item_selection_id,menu_item_snapshot)"
+                    + " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?::jsonb)",
                 s.saleId(),
                 s.terminalId(),
                 s.areaId(),
@@ -431,7 +456,11 @@ public class PosRepository {
                 s.chargeId(),
                 Timestamp.from(s.createdAt()),
                 key,
-                fingerprint);
+                fingerprint,
+                saleKind,
+                s.productId(),
+                s.menuItemSelectionId(),
+                snapJson);
     }
 
     static String csv(Set<PosPermission> p) {

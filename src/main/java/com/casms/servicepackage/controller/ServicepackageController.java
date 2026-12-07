@@ -610,11 +610,11 @@ public class ServicepackageController {
     @PostMapping("/products/{id}/sales")
     public ResponseEntity<ApiResponse<Void>> recordSale(@PathVariable UUID id) {
         service.product(id);
-        return ResponseEntity.status(HttpStatus.NOT_IMPLEMENTED)
+        return ResponseEntity.status(HttpStatus.GONE)
                 .body(
                         ApiResponse.error(
-                                "Product sales are not represented by a product sale/POS workflow"
-                                    + " in the current schema."));
+                                "Legacy global product sales are retired. Use POST /api/pos/sales with"
+                                    + " saleKind=PRODUCT and an OPS-approved menuItemSelectionId."));
     }
 
     @PreAuthorize("hasAuthority('PRODUCT_MANAGE')")

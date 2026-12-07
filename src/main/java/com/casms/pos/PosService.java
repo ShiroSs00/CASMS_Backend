@@ -378,13 +378,75 @@ public class PosService {
                 fulfillment == null ? null : fulfillment.unitCode()));
     }
 
+    public List<PosDtos.AvailableMenuItem> availableMenuItems(String token, CasmsPrincipal user) {
+        var a = access(token, user);
+        if (!a.terminal().permissions().contains(PosPermission.SERVICE_READ)
+                && !a.terminal().permissions().contains(PosPermission.SERVICE_SALE)) {
+            throw denied("POS terminal lacks permission to read menu items");
+        }
+        if (approvedProgramPrices == null || jdbc == null) return List.of();
+        UUID cruiseId = a.assignment().cruiseId();
+        UUID terminalId = a.terminal().terminalId();
+        UUID areaId = a.area().id();
+        var approved = approvedProgramPrices.listApprovedMenuPrices(cruiseId);
+        List<PosDtos.AvailableMenuItem> out = new ArrayList<>();
+        for (var item : approved) {
+            if (!terminalId.equals(item.terminalId()) || !areaId.equals(item.areaId())) continue;
+            // Verify live Product & SupplierMenu are still ACTIVE
+            boolean liveActive = Boolean.TRUE.equals(jdbc.queryForObject("""
+                    SELECT EXISTS (
+                        SELECT 1 FROM "CruiseSupplierMenuItem" cmi
+                        JOIN "SupplierMenuItem" smi ON smi.menu_item_id=cmi.menu_item_id
+                        JOIN "SupplierMenu" m ON m.menu_id=smi.menu_id
+                        JOIN "Product" p ON p.product_id=smi.product_id
+                        WHERE cmi.selection_id=? AND cmi.status<>'CANCELLED'
+                          AND m.status='ACTIVE' AND smi.enabled AND p.status='ACTIVE'
+                    )
+                    """, Boolean.class, item.selectionId()));
+            if (!liveActive) continue;
+            Integer soldObj = jdbc.queryForObject("""
+                    SELECT COALESCE(SUM(quantity), 0) FROM "PosSale"
+                    WHERE menu_item_selection_id=? AND reversed_at IS NULL
+                    """, Integer.class, item.selectionId());
+            int sold = soldObj == null ? 0 : soldObj;
+            Integer remaining = item.stockLimit() == null ? null : Math.max(0, item.stockLimit() - sold);
+            boolean avail = remaining == null || remaining > 0;
+            // Never expose unitCostVnd to POS!
+            out.add(new PosDtos.AvailableMenuItem(
+                    item.selectionId(), item.menuId(), item.menuCode(), item.menuVersion(),
+                    item.menuItemId(), item.productId(), item.productCode(), item.itemCode(),
+                    item.displayName(), item.portionDescription(), item.unitCode(),
+                    item.supplierId(), item.supplierName(), item.serviceId(),
+                    item.areaId(), item.terminalId(), item.saleAmountVnd(), item.currency(),
+                    item.taxCode(), item.taxIncluded(), item.stockLimit(), sold, remaining,
+                    avail, item.approvalRevision()));
+        }
+        return out;
+    }
+
     public PosDtos.Sale sellReviewed(String token, CasmsPrincipal user, PosDtos.SaleInput input) {
+        PosDtos.SaleKind kind = input.saleKind() == null ? PosDtos.SaleKind.SERVICE : input.saleKind();
+        if (kind == PosDtos.SaleKind.PRODUCT) {
+            BigDecimal reviewed = input.reviewedUnitPrice() != null ? input.reviewedUnitPrice() : input.expectedUnitPrice();
+            if (reviewed == null) {
+                throw invalid("POS_REVIEWED_PRICE_REQUIRED", "Submit the reviewed unit price");
+            }
+            return sellProduct(token, user, input);
+        }
         if (input.expectedUnitPrice() == null || input.expectedCurrency() == null)
             throw invalid("POS_REVIEWED_PRICE_REQUIRED", "Submit the reviewed unit price and currency");
         return sell(token, user, input);
     }
 
     public PosDtos.Sale sell(String token, CasmsPrincipal user, PosDtos.SaleInput input) {
+        PosDtos.SaleKind kind = input.saleKind() == null ? PosDtos.SaleKind.SERVICE : input.saleKind();
+        if (kind == PosDtos.SaleKind.PRODUCT) {
+            return sellProduct(token, user, input);
+        }
+        if (input.serviceId() == null)
+            throw invalid("POS_SERVICE_REQUIRED", "serviceId is required for SERVICE sales");
+        if (input.quantity() == null || input.quantity() != 1)
+            throw invalid("POS_SERVICE_QUANTITY_INVALID", "SERVICE sales require quantity = 1");
         var a = access(token, user);
         require(a, input.serviceId(), PosPermission.SERVICE_SALE);
         if ((input.expectedUnitPrice() == null) != (input.expectedCurrency() == null))
@@ -475,6 +537,22 @@ public class PosService {
         Long priceApprovalRevision = null;
         boolean v3Approved = approvedProgramPrices != null
                 && approvedProgramPrices.hasApprovedV3ProgramPrices(cruise.getCruiseId());
+        if (v3Approved && jdbc != null) {
+            // Block standalone SERVICE sale if this service is MENU_ONLY on this cruise
+            boolean isMenuOnly = Boolean.TRUE.equals(jdbc.queryForObject("""
+                    SELECT EXISTS (
+                        SELECT 1 FROM "CruiseSupplyAssignment" a
+                        JOIN "ServiceSchedule" ss ON ss.service_schedule_id=a.service_schedule_id
+                        JOIN "SupplierContractOffering" o ON o.offering_id=a.offering_id
+                        WHERE a.cruise_id=? AND ss.service_id=? AND a.status IN ('DRAFT','CONFIRMED')
+                          AND o.fulfillment_mode='MENU_ONLY'
+                    )
+                    """, Boolean.class, cruise.getCruiseId(), input.serviceId()));
+            if (isMenuOnly) {
+                throw conflict("SERVICE_MENU_ONLY_USE_PRODUCT_SALE",
+                        "Dịch vụ này bán theo menu (MENU_ONLY). Vui lòng dùng saleKind=PRODUCT với menuItemSelectionId.");
+            }
+        }
         if (v3Approved) {
             var approvedOpt = input.scheduleId() != null
                     ? approvedProgramPrices.resolveServiceSchedulePrice(cruise.getCruiseId(), input.scheduleId())
@@ -599,11 +677,276 @@ public class PosService {
         return sale;
     }
 
+    private PosDtos.Sale sellProduct(String token, CasmsPrincipal user, PosDtos.SaleInput input) {
+        var a = access(token, user);
+        if (!a.terminal().permissions().contains(PosPermission.SERVICE_SALE)) {
+            throw denied("POS terminal lacks SERVICE_SALE permission");
+        }
+        if (input.menuItemSelectionId() == null) {
+            throw invalid("POS_MENU_SELECTION_REQUIRED", "menuItemSelectionId is required for PRODUCT sales");
+        }
+        if (input.serviceId() != null || input.scheduleId() != null) {
+            throw invalid("POS_PRODUCT_SALE_INVALID_FIELDS", "PRODUCT sales must not specify serviceId or scheduleId");
+        }
+        if (input.quantity() == null || input.quantity() <= 0) {
+            throw invalid("POS_QUANTITY_INVALID", "Quantity must be a positive integer");
+        }
+        BigDecimal reviewedPrice = input.reviewedUnitPrice() != null ? input.reviewedUnitPrice() : input.expectedUnitPrice();
+        String reviewedCurrency = input.expectedCurrency() == null ? null
+                : NewWriteCurrency.requireSupportedCurrency(input.expectedCurrency());
+        String fingerprint = hash("PRODUCT|"
+                + input.menuItemSelectionId() + "|"
+                + input.quantity() + "|"
+                + input.bookingPassengerId() + "|"
+                + input.onboardAccountId() + "|"
+                + (input.expectedApprovalRevision() == null ? "" : input.expectedApprovalRevision()) + "|"
+                + (reviewedPrice == null ? "" : reviewedPrice.stripTrailingZeros().toPlainString()) + "|"
+                + (reviewedCurrency == null ? "" : reviewedCurrency));
+
+        var existing = repository.sale(a.terminal().terminalId(), input.idempotencyKey().trim());
+        if (existing.isPresent()) {
+            if (!user.getUserId().equals(existing.get().sale().employeeId()))
+                throw denied("Sale belongs to another employee");
+            if (!fingerprint.equals(existing.get().fingerprint()))
+                throw conflict("POS_IDEMPOTENCY_CONFLICT", "Key was used for a different sale");
+            if (!a.area().id().equals(existing.get().sale().areaId()))
+                throw denied("Sale belongs to another POS area context");
+            checkSaleCruise(a, existing.get().sale());
+            return existing.get().sale();
+        }
+
+        ledger.lockAccount(input.onboardAccountId());
+        var account = accounts.findById(input.onboardAccountId())
+                .orElseThrow(() -> new ResourceNotFoundException("Onboard account", input.onboardAccountId()));
+        var bp = passengers.findById(input.bookingPassengerId())
+                .orElseThrow(() -> new ResourceNotFoundException("Booking passenger", input.bookingPassengerId()));
+        var cruise = bp.getBooking().getCruise();
+        if (cruise.getShip() == null
+                || !a.assignment().cruiseId().equals(cruise.getCruiseId())
+                || !a.area().shipId().equals(cruise.getShip().getShipId())
+                || !cruise.getCruiseId().equals(account.getCruise().getCruiseId())) {
+            throw denied("Passenger/account is outside this POS ship or cruise");
+        }
+        requireBookingAccount(bp, account);
+        if (account.getStatus() != OnboardAccountStatus.ACTIVE
+                || cruise.getStatus() != CruiseStatus.IN_PROGRESS
+                || bp.getBooking().getBookingStatus() != BookingStatus.Confirmed
+                || bp.getParticipationStatus() != BookingPassengerParticipationStatus.Active) {
+            throw invalid("POS_PASSENGER_NOT_ELIGIBLE",
+                    "An active account and passenger on an in-progress confirmed cruise are required");
+        }
+
+        if (approvedProgramPrices == null || jdbc == null) {
+            throw conflict("MENU_PRICE_NOT_APPROVED", "OPS-approved menu pricing service unavailable");
+        }
+        var menuPrice = approvedProgramPrices.findApprovedMenuPrice(cruise.getCruiseId(), input.menuItemSelectionId())
+                .orElseThrow(() -> conflict("MENU_PRICE_NOT_APPROVED",
+                        "Mặt hàng menu chưa được OPS phê duyệt trong hồ sơ chuyến này."));
+
+        if (!a.terminal().terminalId().equals(menuPrice.terminalId())
+                || !a.area().id().equals(menuPrice.areaId())) {
+            throw conflict("POS_MENU_TERMINAL_MISMATCH",
+                    "Menu này không được phân công phục vụ tại khu vực/POS hiện tại.");
+        }
+        if (input.expectedApprovalRevision() != null
+                && !input.expectedApprovalRevision().equals(menuPrice.approvalRevision())) {
+            throw conflict("POS_PRICE_CHANGED", "Approval revision changed; reload approved menu prices");
+        }
+        String currency = NewWriteCurrency.requireSupportedCurrency(menuPrice.currency());
+        if (!currency.equals(NewWriteCurrency.requireSupportedCurrency(account.getBaseCurrency()))
+                || !currency.equals(NewWriteCurrency.requireSupportedCurrency(cruise.getBaseCurrency()))) {
+            throw conflict("POS_ACCOUNT_CURRENCY_MISMATCH", "Menu and account currency must match");
+        }
+        if (menuPrice.saleAmountVnd() == null || menuPrice.saleAmountVnd().signum() <= 0) {
+            throw invalid("POS_PRICE_REQUIRED", "A positive approved menu price is required");
+        }
+        if (reviewedPrice != null && (reviewedPrice.compareTo(menuPrice.saleAmountVnd()) != 0
+                || (reviewedCurrency != null && !reviewedCurrency.equals(currency)))) {
+            throw conflict("POS_PRICE_CHANGED", "Reviewed unit price does not match OPS-approved menu price");
+        }
+
+        // Lock selection row FOR UPDATE to serialize stock checks and verify live product/supplier status
+        var liveRows = jdbc.queryForList("""
+                SELECT cmi.selection_id, cmi.status AS sel_status,
+                       p.status::text AS product_status,
+                       m.status AS menu_status,
+                       k.status AS contract_status,
+                       s.status AS supplier_status, s.verification_status
+                FROM "CruiseSupplierMenuItem" cmi
+                JOIN "CruiseSupplyAssignment" a ON a.assignment_id=cmi.supply_assignment_id
+                JOIN "SupplierMenuItem" smi ON smi.menu_item_id=cmi.menu_item_id
+                JOIN "SupplierMenu" m ON m.menu_id=smi.menu_id
+                JOIN "Product" p ON p.product_id=smi.product_id
+                JOIN "SupplierContractOffering" o ON o.offering_id=a.offering_id
+                JOIN "SupplierContract" k ON k.contract_id=o.contract_id
+                JOIN "Supplier" s ON s.supplier_id=a.supplier_id
+                WHERE cmi.selection_id=?
+                FOR UPDATE OF cmi
+                """, input.menuItemSelectionId());
+        if (liveRows.isEmpty()) {
+            throw conflict("MENU_PRICE_NOT_APPROVED", "Không tìm thấy lựa chọn menu.");
+        }
+        var live = liveRows.getFirst();
+        if (!"ACTIVE".equals(live.get("product_status"))) {
+            throw invalid("POS_PRODUCT_INACTIVE", "Sản phẩm không còn ở trạng thái ACTIVE.");
+        }
+        if (!"ACTIVE".equals(live.get("menu_status")) || !"ACTIVE".equals(live.get("contract_status"))
+                || !"ACTIVE".equals(live.get("supplier_status")) || !"VERIFIED".equals(live.get("verification_status"))) {
+            throw conflict("POS_SUPPLIER_OR_MENU_INACTIVE", "Menu hoặc hợp đồng nhà cung cấp không còn hiệu lực.");
+        }
+        if (menuPrice.stockLimit() != null) {
+            Integer soldObj = jdbc.queryForObject("""
+                    SELECT COALESCE(SUM(quantity), 0) FROM "PosSale"
+                    WHERE menu_item_selection_id=? AND reversed_at IS NULL
+                    """, Integer.class, input.menuItemSelectionId());
+            int sold = soldObj == null ? 0 : soldObj;
+            if (sold + input.quantity() > menuPrice.stockLimit()) {
+                throw conflict("POS_STOCK_EXHAUSTED",
+                        "Số lượng vượt quá tồn kho khả dụng (còn " + Math.max(0, menuPrice.stockLimit() - sold) + ").");
+            }
+        }
+
+        // Resolve tax strictly from TaxRateCatalog (never silently default to 0)
+        java.time.LocalDate effectiveDate = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Ho_Chi_Minh"));
+        List<String> taxCodesToTry = menuPrice.taxCode() != null && !menuPrice.taxCode().isBlank()
+                ? List.of(menuPrice.taxCode().trim())
+                : List.of("VAT_REDUCED_ELIGIBLE", "VAT_STANDARD");
+        Map<String, Object> matchedTax = null;
+        for (String tc : taxCodesToTry) {
+            var taxRows = jdbc.queryForList("""
+                    SELECT tax_code, rate FROM "TaxRateCatalog"
+                    WHERE active AND country_code='VN'
+                      AND tax_code=?
+                      AND effective_from <= ?
+                      AND (effective_to IS NULL OR ? < effective_to)
+                    ORDER BY effective_from DESC LIMIT 1
+                    """, tc, java.sql.Date.valueOf(effectiveDate), java.sql.Date.valueOf(effectiveDate));
+            if (!taxRows.isEmpty()) {
+                matchedTax = taxRows.getFirst();
+                break;
+            }
+        }
+        if (matchedTax == null) {
+            throw invalid("TAX_CATALOG_POLICY_MISSING",
+                    "Thiếu chính sách thuế trong TaxRateCatalog cho mặt hàng " + menuPrice.itemCode() + " ngày " + effectiveDate + ".");
+        }
+        String taxCode = String.valueOf(matchedTax.get("tax_code"));
+        BigDecimal taxRate = (BigDecimal) matchedTax.get("rate");
+        int moneyScale = "VND".equals(currency) ? 0 : 2;
+        BigDecimal unitPrice = menuPrice.saleAmountVnd();
+        BigDecimal lineGross = unitPrice.multiply(BigDecimal.valueOf(input.quantity()));
+        BigDecimal baseTotal;
+        BigDecimal taxAmount;
+        BigDecimal payableTotal;
+        String taxBasis;
+        if (menuPrice.taxIncluded()) {
+            payableTotal = lineGross.setScale(moneyScale, java.math.RoundingMode.HALF_UP);
+            BigDecimal divisor = BigDecimal.ONE.add(taxRate);
+            baseTotal = payableTotal.divide(divisor, moneyScale, java.math.RoundingMode.HALF_UP);
+            taxAmount = payableTotal.subtract(baseTotal);
+            taxBasis = "INCLUSIVE";
+        } else {
+            baseTotal = lineGross.setScale(moneyScale, java.math.RoundingMode.HALF_UP);
+            taxAmount = baseTotal.multiply(taxRate).setScale(moneyScale, java.math.RoundingMode.HALF_UP);
+            payableTotal = baseTotal.add(taxAmount);
+            taxBasis = taxRate.signum() == 0 ? "ZERO_RATED" : "EXCLUSIVE";
+        }
+        if (payableTotal.precision() - payableTotal.scale() > 15) {
+            throw invalid("POS_AMOUNT_TOO_LARGE", "Sale exceeds supported monetary precision");
+        }
+        var passenger = bp.getPassenger();
+        ledger.assertCanSpend(account, passenger.getPassengerId(), payableTotal);
+
+        UUID saleId = UUID.randomUUID();
+        Instant now = Instant.now();
+        var transaction = transaction(
+                account, passenger, user, payableTotal, currency,
+                TransactionType.CHARGE, "POS_SALE", saleId, now);
+        var charge = new Charge();
+        charge.setTransaction(transaction);
+        charge.setPassenger(passenger);
+        charge.setSourceType("POS_SALE");
+        charge.setSourceReferenceId(saleId);
+        charge.setQuantity(BigDecimal.valueOf(input.quantity()));
+        charge.setUnitPrice(unitPrice);
+        charge.setGrossAmount(baseTotal);
+        charge.setDiscountAmount(BigDecimal.ZERO);
+        charge.setNetAmount(payableTotal);
+        charge.setTaxAmount(taxAmount);
+        charge.setTaxCode(taxCode);
+        charge.setTaxRateSnapshot(taxRate);
+        charge.setTaxIncludedSnapshot(menuPrice.taxIncluded());
+        charge.setTaxBasisSnapshot(taxBasis);
+        charge.setPriceApprovalRevision(menuPrice.approvalRevision());
+        charge.setChargedAt(now);
+        charge.setCreatedByUser(user.getUser());
+        charges.saveAndFlush(charge);
+
+        Map<String, Object> snapshot = new java.util.LinkedHashMap<>();
+        snapshot.put("selectionId", menuPrice.selectionId());
+        snapshot.put("assignmentId", menuPrice.assignmentId());
+        snapshot.put("supplierId", menuPrice.supplierId());
+        snapshot.put("supplierName", menuPrice.supplierName());
+        snapshot.put("offeringId", menuPrice.offeringId());
+        snapshot.put("menuId", menuPrice.menuId());
+        snapshot.put("menuCode", menuPrice.menuCode());
+        snapshot.put("menuVersion", menuPrice.menuVersion());
+        snapshot.put("menuItemId", menuPrice.menuItemId());
+        snapshot.put("productId", menuPrice.productId());
+        snapshot.put("productCode", menuPrice.productCode());
+        snapshot.put("itemCode", menuPrice.itemCode());
+        snapshot.put("displayName", menuPrice.displayName());
+        snapshot.put("portionDescription", menuPrice.portionDescription());
+        snapshot.put("unitCode", menuPrice.unitCode());
+        snapshot.put("unitCostVnd", menuPrice.unitCostVnd());
+        snapshot.put("costComponent", menuPrice.costComponent());
+        snapshot.put("saleUnitPriceVnd", unitPrice);
+        snapshot.put("quantity", input.quantity());
+        snapshot.put("baseAmountVnd", baseTotal);
+        snapshot.put("taxCode", taxCode);
+        snapshot.put("taxRate", taxRate);
+        snapshot.put("taxIncluded", menuPrice.taxIncluded());
+        snapshot.put("taxBasis", taxBasis);
+        snapshot.put("taxAmountVnd", taxAmount);
+        snapshot.put("payableTotalVnd", payableTotal);
+        snapshot.put("currency", currency);
+        snapshot.put("approvalRevision", menuPrice.approvalRevision());
+        snapshot.put("areaId", menuPrice.areaId());
+        snapshot.put("terminalId", menuPrice.terminalId());
+
+        var sale = new PosDtos.Sale(
+                saleId,
+                a.terminal().terminalId(),
+                a.area().id(),
+                null,
+                null,
+                account.getOnboardAccountId(),
+                bp.getBookingPassengerId(),
+                input.quantity(),
+                unitPrice,
+                payableTotal,
+                currency,
+                user.getUserId(),
+                charge.getChargeId(),
+                now,
+                null,
+                PosDtos.SaleKind.PRODUCT,
+                menuPrice.productId(),
+                menuPrice.selectionId(),
+                snapshot);
+        repository.sale(sale, input.idempotencyKey().trim(), fingerprint);
+        return sale;
+    }
+
     public PosDtos.Sale sale(String token, CasmsPrincipal user, UUID id) {
         var a = access(token, user);
         var sale = scopedSale(a, id);
-        if (!has(a, sale.serviceId(), PosPermission.SERVICE_SALE))
+        if (sale.saleKind() == PosDtos.SaleKind.PRODUCT) {
+            if (!a.terminal().permissions().contains(PosPermission.SERVICE_SALE))
+                throw denied("Sale access denied");
+        } else if (!has(a, sale.serviceId(), PosPermission.SERVICE_SALE)) {
             throw denied("Sale access denied");
+        }
         return sale;
     }
 
@@ -616,7 +959,12 @@ public class PosService {
         if (!a.area().id().equals(sale.areaId()) || !user.getUserId().equals(sale.employeeId()))
             throw denied("Sale belongs to another POS area or employee");
         checkSaleCruise(a, sale);
-        require(a, sale.serviceId(), PosPermission.SERVICE_SALE);
+        if (sale.saleKind() == PosDtos.SaleKind.PRODUCT) {
+            if (!a.terminal().permissions().contains(PosPermission.SERVICE_SALE))
+                throw denied("Sale access denied");
+        } else {
+            require(a, sale.serviceId(), PosPermission.SERVICE_SALE);
+        }
         return sale;
     }
 

@@ -30,7 +30,7 @@ public class CruiseInsuranceController {
             @NotNull @Size(max=20000) String exclusions) {}
 
     @GetMapping("/cruise-plans/{cruiseId}/insurance")
-    @PreAuthorize("hasRole('FINANCE_OFFICER')")
+    @PreAuthorize("hasAnyRole('FINANCE_OFFICER','CRUISE_MANAGER','OPERATIONS_MANAGER')")
     public ApiResponse<CruiseInsuranceService.View> current(@PathVariable UUID cruiseId,
             @AuthenticationPrincipal CasmsPrincipal actor) {
         return ApiResponse.success(service.current(cruiseId,actor));

@@ -98,15 +98,24 @@ public class SupplierService {
     public record Offering(UUID offeringId, String code, UUID serviceId, UUID activityId, UUID excursionId,
                            String workforcePosition, UUID shipId, UUID areaId, String unit,
                            java.math.BigDecimal unitCost, String currency, Integer maxQuantity, String terms,
-                           CostComponent costComponent) {}
+                           CostComponent costComponent, FulfillmentMode fulfillmentMode) {
+        public Offering(UUID offeringId, String code, UUID serviceId, UUID activityId, UUID excursionId,
+                        String workforcePosition, UUID shipId, UUID areaId, String unit,
+                        java.math.BigDecimal unitCost, String currency, Integer maxQuantity, String terms,
+                        CostComponent costComponent) {
+            this(offeringId, code, serviceId, activityId, excursionId, workforcePosition, shipId, areaId,
+                    unit, unitCost, currency, maxQuantity, terms, costComponent, FulfillmentMode.SERVICE_ONLY);
+        }
+    }
     public enum CostComponent { ALL_IN, DIRECT_NON_LABOR }
     public enum Currency { VND, USD }
+    public enum FulfillmentMode { SERVICE_ONLY, MENU_ONLY, HYBRID }
 
     private static final String CONTRACT_FIELDS =
             "contract_id,contract_code,version,status,engagement_type,valid_from,valid_to,terms,previous_contract_id,signed_on,document_ref";
     private static final String OFFERING_FIELDS = """
             offering_id,offering_code,service_id,activity_id,excursion_id,workforce_position,
-            ship_id,area_id,unit,unit_cost,currency,max_quantity,terms,cost_component
+            ship_id,area_id,unit,unit_cost,currency,max_quantity,terms,cost_component,fulfillment_mode
             """;
 
     private Contract mapContract(java.sql.ResultSet rs, int row) throws java.sql.SQLException {
@@ -119,11 +128,13 @@ public class SupplierService {
 
     private Offering mapOffering(java.sql.ResultSet rs, int row) throws java.sql.SQLException {
         String component = rs.getString(14);
+        String fm = rs.getString(15);
         return new Offering(rs.getObject(1, UUID.class), rs.getString(2), rs.getObject(3, UUID.class),
                 rs.getObject(4, UUID.class), rs.getObject(5, UUID.class), rs.getString(6),
                 rs.getObject(7, UUID.class), rs.getObject(8, UUID.class), rs.getString(9), rs.getBigDecimal(10),
                 rs.getString(11), rs.getObject(12, Integer.class), rs.getString(13),
-                component == null ? null : CostComponent.valueOf(component));
+                component == null ? null : CostComponent.valueOf(component),
+                fm == null ? FulfillmentMode.SERVICE_ONLY : FulfillmentMode.valueOf(fm));
     }
 
     public List<Contract> contracts(UUID supplierId) {
@@ -251,14 +262,19 @@ public class SupplierService {
                 input.serviceId(), input.serviceId(), input.shipId(), input.shipId(), input.areaId(), input.areaId(), input.shipId()))) {
             throw invalidSupply("SUPPLIER_OFFERING_SCOPE_INVALID", "Nguồn cung, danh mục hoặc khu vực không khớp.");
         }
+        FulfillmentMode fulfillmentMode = input.fulfillmentMode() == null ? FulfillmentMode.SERVICE_ONLY : input.fulfillmentMode();
+        if (input.serviceId() == null && fulfillmentMode != FulfillmentMode.SERVICE_ONLY) {
+            throw invalidSupply("SUPPLIER_OFFERING_FULFILLMENT_MODE_INVALID",
+                    "Chỉ offering của dịch vụ (serviceId) mới được cấu hình MENU_ONLY hoặc HYBRID.");
+        }
         return jdbc.query("""
                 INSERT INTO "SupplierContractOffering" (contract_id,offering_code,service_id,activity_id,excursion_id,
-                    workforce_position,ship_id,area_id,unit,unit_cost,currency,max_quantity,terms,cost_component)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT (contract_id,offering_code) DO NOTHING RETURNING
+                    workforce_position,ship_id,area_id,unit,unit_cost,currency,max_quantity,terms,cost_component,fulfillment_mode)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT (contract_id,offering_code) DO NOTHING RETURNING
                 """ + OFFERING_FIELDS, this::mapOffering, contractId, input.code().strip(), input.serviceId(),
                 input.activityId(), input.excursionId(), input.workforcePosition(), input.shipId(), input.areaId(),
                 input.unit().strip(), input.unitCost(), input.currency(), input.maxQuantity(), input.terms(),
-                input.costComponent().name()).stream().findFirst()
+                input.costComponent().name(), fulfillmentMode.name()).stream().findFirst()
                 .orElseThrow(() -> supplyConflict("SUPPLIER_OFFERING_CODE_EXISTS", "Mã phạm vi cung ứng đã tồn tại."));
     }
 

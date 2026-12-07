@@ -198,6 +198,17 @@ public class PosController {
     }
 
     @Operation(
+            summary = "List OPS-approved supplier menu items available at this POS terminal and area",
+            description = "Returns only approved, active menu items placed on this terminal/area for the active cruise. Never exposes unit cost.")
+    @PreAuthorize("hasAuthority('POS_ACCESS') and principal.enabled and principal.accountNonLocked")
+    @GetMapping("/pos/menu-items")
+    public ApiResponse<List<PosDtos.AvailableMenuItem>> menuItems(
+            @RequestHeader("X-POS-Session") String session,
+            @AuthenticationPrincipal CasmsPrincipal employee) {
+        return ApiResponse.success(service.availableMenuItems(session, employee));
+    }
+
+    @Operation(
             summary =
                     "List at most 200 recent service requests within this POS's services and ship")
     @PreAuthorize("hasAuthority('POS_ACCESS') and principal.enabled and principal.accountNonLocked")

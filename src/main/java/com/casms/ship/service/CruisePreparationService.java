@@ -402,7 +402,13 @@ public class CruisePreparationService {
     }
 
     public record SupplyCostTotal(String currency, String component, BigDecimal amount, long assignments) {}
-    public record SupplyCostSummary(String status, long missingPriceCount, List<SupplyCostTotal> totals) {}
+    public record CostGroupTotal(String group, BigDecimal amountVnd, long items) {}
+    public record SupplyCostSummary(String status, long missingPriceCount, List<SupplyCostTotal> totals,
+                                    List<CostGroupTotal> costGroups) {
+        public SupplyCostSummary(String status, long missingPriceCount, List<SupplyCostTotal> totals) {
+            this(status, missingPriceCount, totals, List.of());
+        }
+    }
 
     @Transactional(readOnly = true)
     public SupplyCostSummary supplyCosts(UUID cruiseId, CasmsPrincipal actor) {
@@ -421,11 +427,110 @@ public class CruisePreparationService {
         long missing = rows.stream().mapToLong(SupplyCostRow::missing).sum();
         var totals = rows.stream().filter(row -> row.count()>0)
                 .map(row -> new SupplyCostTotal(row.currency(),row.component(),row.amount(),row.count())).toList();
-        return new SupplyCostSummary(rows.isEmpty() ? "NO_SELECTIONS" : missing>0 ? "INCOMPLETE" : "AVAILABLE",
-                missing,totals);
+        var costGroups = computeCostGroupsVnd(cruiseId);
+        return new SupplyCostSummary(rows.isEmpty() && costGroups.isEmpty() ? "NO_SELECTIONS" : missing>0 ? "INCOMPLETE" : "AVAILABLE",
+                missing, totals, costGroups);
+    }
+
+    private List<CostGroupTotal> computeCostGroupsVnd(UUID cruiseId) {
+        Map<String, BigDecimal> sums = new java.util.LinkedHashMap<>();
+        Map<String, Long> counts = new java.util.LinkedHashMap<>();
+        var supplyRows = jdbc.queryForList("""
+                SELECT a.workforce_position, a.workforce_team_id, t.team_type,
+                       a.service_schedule_id, a.activity_id, a.excursion_id,
+                       a.quantity * a.unit_cost_snapshot AS amt
+                FROM "CruiseSupplyAssignment" a
+                LEFT JOIN "SupplierWorkforceTeam" t ON t.team_id=a.workforce_team_id
+                WHERE a.cruise_id=? AND a.status IN ('DRAFT','CONFIRMED')
+                  AND a.currency='VND' AND a.unit_cost_snapshot IS NOT NULL
+                """, cruiseId);
+        for (var r : supplyRows) {
+            BigDecimal amt = (BigDecimal) r.get("amt");
+            if (amt == null) continue;
+            String group;
+            String teamType = r.get("team_type") == null ? null : String.valueOf(r.get("team_type"));
+            String wfPos = r.get("workforce_position") == null ? null : String.valueOf(r.get("workforce_position")).toUpperCase();
+            if ("HOUSEKEEPING".equals(teamType) || (wfPos != null && wfPos.contains("HOUSEKEEP"))) {
+                group = "HOUSEKEEPING";
+            } else if (teamType != null || wfPos != null) {
+                group = "SHIP_CREW";
+            } else if (r.get("service_schedule_id") != null) {
+                group = "SERVICE";
+            } else if (r.get("activity_id") != null) {
+                group = "ACTIVITY";
+            } else if (r.get("excursion_id") != null) {
+                group = "SHORE_TOUR";
+            } else {
+                group = "OTHER";
+            }
+            sums.merge(group, amt, BigDecimal::add);
+            counts.merge(group, 1L, Long::sum);
+        }
+        // Menu goods forecast COGS (non-ALL_IN only to avoid double counting)
+        var menuRows = jdbc.queryForList("""
+                SELECT COALESCE(SUM(mi.planned_quantity * mi.unit_cost_snapshot_vnd), 0) AS amt,
+                       COUNT(*) AS cnt
+                FROM "CruiseSupplierMenuItem" mi
+                JOIN "CruiseSupplyAssignment" a ON a.assignment_id=mi.supply_assignment_id
+                WHERE a.cruise_id=? AND a.status IN ('DRAFT','CONFIRMED')
+                  AND COALESCE(a.cost_component_snapshot,'') <> 'ALL_IN'
+                  AND mi.status IN ('DRAFT','CONFIRMED')
+                  AND mi.planned_quantity IS NOT NULL AND mi.planned_quantity > 0
+                """, cruiseId);
+        if (!menuRows.isEmpty()) {
+            BigDecimal mAmt = (BigDecimal) menuRows.getFirst().get("amt");
+            long mCnt = ((Number) menuRows.getFirst().get("cnt")).longValue();
+            if (mCnt > 0 && mAmt != null) {
+                sums.merge("MENU_GOODS", mAmt, BigDecimal::add);
+                counts.merge("MENU_GOODS", mCnt, Long::sum);
+            }
+        }
+        // Manual cost lines grouped (excluding pass-through passenger fees)
+        var manualRows = jdbc.queryForList("""
+                WITH latest AS (
+                    SELECT DISTINCT ON (line_key) category, status, estimated_vnd
+                    FROM "CruiseCostLine" WHERE cruise_id=? ORDER BY line_key, revision DESC
+                )
+                SELECT upper(COALESCE(category,'OTHER')) AS cat, SUM(estimated_vnd) AS amt, COUNT(*) AS cnt
+                FROM latest WHERE status IN ('DRAFT','APPROVED')
+                GROUP BY upper(COALESCE(category,'OTHER'))
+                """, cruiseId);
+        for (var r : manualRows) {
+            BigDecimal amt = (BigDecimal) r.get("amt");
+            long cnt = ((Number) r.get("cnt")).longValue();
+            if (amt == null || cnt == 0) continue;
+            String cat = String.valueOf(r.get("cat"));
+            if (cat.contains("PASS_THROUGH") || cat.contains("PASSENGER_FEE")) continue;
+            String group = switch (cat) {
+                case "VESSEL" -> "VESSEL";
+                case "FUEL", "MOVEMENT" -> "FUEL_MOVEMENT";
+                case "PORT", "BERTH", "AGENCY" -> "PORT_BERTH_AGENCY";
+                case "COMPANY_STAFF", "INTERNAL_STAFF" -> "COMPANY_STAFF";
+                case "INSURANCE" -> "INSURANCE";
+                case "HOUSEKEEPING" -> "HOUSEKEEPING";
+                case "CREW", "CAPTAIN", "SHIP_CREW" -> "SHIP_CREW";
+                case "SERVICE" -> "SERVICE";
+                case "ACTIVITY" -> "ACTIVITY";
+                case "SHORE", "SHORE_TOUR" -> "SHORE_TOUR";
+                default -> "OTHER";
+            };
+            sums.merge(group, amt, BigDecimal::add);
+            counts.merge(group, cnt, Long::sum);
+        }
+        List<CostGroupTotal> out = new java.util.ArrayList<>();
+        sums.forEach((g, amt) -> out.add(new CostGroupTotal(g, amt, counts.getOrDefault(g, 0L))));
+        return out;
     }
 
     private record SupplyCostRow(String currency, String component, BigDecimal amount, long count, long missing) {}
+
+    private static java.time.OffsetDateTime toOffsetDateTime(Object value) {
+        if (value == null) return null;
+        if (value instanceof java.time.OffsetDateTime odt) return odt;
+        if (value instanceof java.sql.Timestamp ts) return ts.toInstant().atOffset(java.time.ZoneOffset.UTC);
+        if (value instanceof java.time.Instant inst) return inst.atOffset(java.time.ZoneOffset.UTC);
+        return java.time.OffsetDateTime.parse(value.toString());
+    }
 
     public record EconomicsForecast(String status, Integer passengers, Integer minimumOperationalPassengers,
                                     BigDecimal fixedVnd, BigDecimal variablePerPassengerVnd,
@@ -455,12 +560,14 @@ public class CruisePreparationService {
                     BigDecimal fixed = rs.getBigDecimal(5);
                     BigDecimal variableTotal = rs.getBigDecimal(6);
                     var supplyRows = jdbc.queryForList("""
-                            SELECT assignment_id, currency, cost_component_snapshot, unit_snapshot,
-                                   workforce_position,
-                                   quantity * unit_cost_snapshot AS amt,
-                                   (unit_cost_snapshot IS NULL OR cost_component_snapshot IS NULL) AS is_missing
-                            FROM "CruiseSupplyAssignment"
-                            WHERE cruise_id=? AND status IN ('DRAFT','CONFIRMED')
+                            SELECT a.assignment_id, a.currency, a.cost_component_snapshot, a.unit_snapshot,
+                                   a.workforce_position, a.workforce_team_id,
+                                   t.team_type, t.role_counts::text AS team_role_counts,
+                                   a.quantity * a.unit_cost_snapshot AS amt,
+                                   (a.unit_cost_snapshot IS NULL OR a.cost_component_snapshot IS NULL) AS is_missing
+                            FROM "CruiseSupplyAssignment" a
+                            LEFT JOIN "SupplierWorkforceTeam" t ON t.team_id=a.workforce_team_id
+                            WHERE a.cruise_id=? AND a.status IN ('DRAFT','CONFIRMED')
                             """, cruiseId);
                     BigDecimal supplyFixedVnd = BigDecimal.ZERO;
                     BigDecimal supplyVariableVnd = BigDecimal.ZERO;
@@ -482,15 +589,66 @@ public class CruisePreparationService {
                         String comp = String.valueOf(sRow.get("cost_component_snapshot"));
                         String unit = sRow.get("unit_snapshot") == null ? "" : String.valueOf(sRow.get("unit_snapshot")).toUpperCase();
                         String wfPos = sRow.get("workforce_position") == null ? null : String.valueOf(sRow.get("workforce_position")).trim().toUpperCase();
-                        if ("ALL_IN".equals(comp) && wfPos != null && !wfPos.isEmpty()) {
-                            allInWorkforcePositions.add(wfPos);
+                        boolean isWorkforce = wfPos != null || sRow.get("workforce_team_id") != null;
+                        if ("ALL_IN".equals(comp) && isWorkforce) {
+                            if (wfPos != null && !wfPos.isEmpty()) allInWorkforcePositions.add(wfPos);
+                            String tt = sRow.get("team_type") == null ? null : String.valueOf(sRow.get("team_type")).trim().toUpperCase();
+                            if (tt != null && !tt.isEmpty()) allInWorkforcePositions.add(tt);
+                            Object rcObj = sRow.get("team_role_counts");
+                            if (rcObj != null) {
+                                try {
+                                    Map<String, Object> rcMap = mapper.readValue(rcObj.toString(), new com.fasterxml.jackson.core.type.TypeReference<>() {});
+                                    rcMap.keySet().forEach(k -> allInWorkforcePositions.add(k.trim().toUpperCase()));
+                                } catch (Exception ignored) {}
+                            }
                         }
                         BigDecimal amt = (BigDecimal) sRow.get("amt");
                         if (amt != null) {
-                            if ("PERSON".equals(unit) || "PAX".equals(unit)) {
+                            if (!isWorkforce && ("PERSON".equals(unit) || "PAX".equals(unit) || "PERSON_TRIP".equals(unit))) {
                                 supplyVariableVnd = supplyVariableVnd.add(amt);
                             } else {
+                                // Workforce assignments (TEAM_TRIP, TEAM_DAY, PERSON_TRIP, PERSON_DAY) are FIXED trip costs
                                 supplyFixedVnd = supplyFixedVnd.add(amt);
+                            }
+                        }
+                    }
+                    // Menu goods forecast COGS (by planned_quantity, excluding ALL_IN service offerings to avoid double counting)
+                    BigDecimal menuGoodsCogsVnd = jdbc.queryForObject("""
+                            SELECT COALESCE(SUM(mi.planned_quantity * mi.unit_cost_snapshot_vnd), 0)
+                            FROM "CruiseSupplierMenuItem" mi
+                            JOIN "CruiseSupplyAssignment" a ON a.assignment_id=mi.supply_assignment_id
+                            WHERE a.cruise_id=? AND a.status IN ('DRAFT','CONFIRMED')
+                              AND COALESCE(a.cost_component_snapshot,'') <> 'ALL_IN'
+                              AND mi.status IN ('DRAFT','CONFIRMED')
+                              AND mi.planned_quantity IS NOT NULL AND mi.planned_quantity > 0
+                            """, BigDecimal.class, cruiseId);
+                    if (menuGoodsCogsVnd != null && menuGoodsCogsVnd.signum() > 0) {
+                        supplyVariableVnd = supplyVariableVnd.add(menuGoodsCogsVnd);
+                    }
+                    // Confirmed baseline insurance (if not already present as a manual INSURANCE cost line)
+                    boolean hasManualInsurance = Boolean.TRUE.equals(jdbc.queryForObject("""
+                            WITH latest AS (
+                                SELECT DISTINCT ON (line_key) category, status
+                                FROM "CruiseCostLine" WHERE cruise_id=? ORDER BY line_key, revision DESC
+                            )
+                            SELECT EXISTS (SELECT 1 FROM latest WHERE status IN ('DRAFT','APPROVED') AND upper(category)='INSURANCE')
+                            """, Boolean.class, cruiseId));
+                    if (!hasManualInsurance && passengers != null && passengers > 0) {
+                        var insRows = jdbc.queryForList("""
+                                SELECT i.premium_per_person_day_vnd, c.departure_datetime, c.return_datetime
+                                FROM "CruiseInsuranceSelection" i
+                                JOIN "Cruise" c ON c.cruise_id=i.cruise_id
+                                WHERE i.cruise_id=? AND i.coverage_kind='BASELINE' AND i.status='CONFIRMED'
+                                ORDER BY i.revision DESC LIMIT 1
+                                """, cruiseId);
+                        if (!insRows.isEmpty()) {
+                            BigDecimal prem = (BigDecimal) insRows.getFirst().get("premium_per_person_day_vnd");
+                            if (prem != null && prem.signum() > 0) {
+                                int days = CruiseSupplierWorkforceService.computeChargeableDays(
+                                        toOffsetDateTime(insRows.getFirst().get("departure_datetime")),
+                                        toOffsetDateTime(insRows.getFirst().get("return_datetime")));
+                                supplyVariableVnd = supplyVariableVnd.add(
+                                        prem.multiply(BigDecimal.valueOf(days)).multiply(BigDecimal.valueOf(passengers)));
                             }
                         }
                     }

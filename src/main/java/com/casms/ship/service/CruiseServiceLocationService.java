@@ -167,7 +167,9 @@ public class CruiseServiceLocationService {
         boolean handedOff = reviewer && handoffs.asmHandoffCompleted(id);
         boolean opsReview = actor.hasRole(Role.OPERATIONS_MANAGER)
                 && AssignedCruiseManagers.mayReadReceivedDossier(jdbc, id, actor.getUserId());
-        if (!proposer && !programReader && !reviewer && !opsReview) throw forbidden();
+        boolean crmCoordinator = actor.hasRole(Role.CRUISE_MANAGER)
+                && AssignedCruiseManagers.isCruiseCoordinator(jdbc, id, actor.getUserId());
+        if (!proposer && !programReader && !reviewer && !opsReview && !crmCoordinator) throw forbidden();
         boolean editable = cruise.getStatus() == CruiseStatus.DRAFT && cruise.getShip() != null;
         OpenStaffingRequest openStaffing = latestOpenStaffingRequest(id);
         UUID shipId = cruise.getShip() == null ? null : cruise.getShip().getShipId();

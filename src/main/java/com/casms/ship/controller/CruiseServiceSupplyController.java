@@ -3,6 +3,7 @@ package com.casms.ship.controller;
 import com.casms.common.response.ApiResponse;
 import com.casms.security.principal.CasmsPrincipal;
 import com.casms.ship.service.CruiseServiceSupply;
+import com.casms.ship.service.CruiseSupplierMenuService;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Digits;
 import jakarta.validation.constraints.NotNull;
@@ -22,6 +23,7 @@ import java.util.UUID;
 @RequestMapping("/cruise-plans/{cruiseId}/service-supply")
 public class CruiseServiceSupplyController {
     private final CruiseServiceSupply service;
+    private final CruiseSupplierMenuService menuService;
 
     public record SelectRequest(@NotNull UUID offeringId,
                                 @NotNull @Positive @Digits(integer=10,fraction=2) BigDecimal quantity) {}
@@ -92,5 +94,29 @@ public class CruiseServiceSupplyController {
             @Valid @RequestBody InternalGuidanceRequest request, @AuthenticationPrincipal CasmsPrincipal actor) {
         return ApiResponse.success(service.configureInternalGuidance(
                 cruiseId, activityId, request.responsibleUserId(), actor));
+    }
+
+    @GetMapping("/menus")
+    @PreAuthorize("hasAnyRole('ACTIVITY_SERVICE_MANAGER','CRUISE_MANAGER','OPERATIONS_MANAGER','SHIP_MANAGER','FINANCE_OFFICER')")
+    public ApiResponse<List<CruiseSupplierMenuService.SelectedMenuItemView>> listMenus(
+            @PathVariable UUID cruiseId, @AuthenticationPrincipal CasmsPrincipal actor) {
+        return ApiResponse.success(menuService.listCruiseMenus(cruiseId, actor));
+    }
+
+    @GetMapping("/{scheduleId}/menu-options")
+    @PreAuthorize("hasAnyRole('ACTIVITY_SERVICE_MANAGER','CRUISE_MANAGER','OPERATIONS_MANAGER','SHIP_MANAGER','FINANCE_OFFICER')")
+    public ApiResponse<CruiseSupplierMenuService.MenuOptionsView> menuOptions(
+            @PathVariable UUID cruiseId, @PathVariable UUID scheduleId,
+            @AuthenticationPrincipal CasmsPrincipal actor) {
+        return ApiResponse.success(menuService.menuOptions(cruiseId, scheduleId, actor));
+    }
+
+    @PutMapping("/{scheduleId}/menu")
+    @PreAuthorize("hasRole('ACTIVITY_SERVICE_MANAGER')")
+    public ApiResponse<List<CruiseSupplierMenuService.SelectedMenuItemView>> saveMenu(
+            @PathVariable UUID cruiseId, @PathVariable UUID scheduleId,
+            @Valid @RequestBody CruiseSupplierMenuService.SelectMenuInput input,
+            @AuthenticationPrincipal CasmsPrincipal actor) {
+        return ApiResponse.success(menuService.saveMenuSelection(cruiseId, scheduleId, input, actor));
     }
 }

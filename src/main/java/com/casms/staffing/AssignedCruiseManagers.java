@@ -32,4 +32,11 @@ public final class AssignedCruiseManagers {
                     AND r.status IN ('SUBMITTED','APPROVED','REJECTED','REVISION_REQUESTED') AND %s)
                 """.formatted(reviewScope("r.cruise_id", "?")), Boolean.class, cruiseId, actorId));
     }
+
+    public static boolean isCruiseCoordinator(org.springframework.jdbc.core.JdbcTemplate jdbc,
+            java.util.UUID cruiseId, java.util.UUID actorId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS (SELECT 1 FROM "Cruise" WHERE cruise_id=? AND preparation_coordinator_id=?)
+                """, Boolean.class, cruiseId, actorId));
+    }
 }

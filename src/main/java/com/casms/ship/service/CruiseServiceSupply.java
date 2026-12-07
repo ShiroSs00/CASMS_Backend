@@ -255,12 +255,18 @@ public class CruiseServiceSupply {
     @Transactional
     public void cancel(UUID cruise, UUID schedule, CasmsPrincipal actor) {
         requireEdit(cruise, actor);
-        if (jdbc.update("""
+        List<UUID> cancelledIds = jdbc.queryForList("""
                 UPDATE "CruiseSupplyAssignment" SET status='CANCELLED',revision=revision+1
                 WHERE cruise_id=? AND service_schedule_id=? AND status='DRAFT'
-                """, cruise, schedule) != 1) {
+                RETURNING assignment_id
+                """, UUID.class, cruise, schedule);
+        if (cancelledIds.size() != 1) {
             throw new ResourceNotFoundException("Draft service supply selection", schedule);
         }
+        jdbc.update("""
+                UPDATE "CruiseSupplierMenuItem" SET status='CANCELLED', revision=revision+1
+                WHERE supply_assignment_id=? AND status<>'CANCELLED'
+                """, cancelledIds.getFirst());
     }
 
     private void requireEdit(UUID cruise, CasmsPrincipal actor) {
