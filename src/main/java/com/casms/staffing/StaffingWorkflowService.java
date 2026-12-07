@@ -209,17 +209,48 @@ public class StaffingWorkflowService {
     public record AssignmentOption(UUID deckId, String deckName, UUID areaId, String areaName,
                                    UUID terminalId, String terminalName, boolean assignable,
                                    List<String> blockers, List<String> availableActions) {}
+    public record SupplyAssignmentPlacement(
+            UUID supplyAssignmentId,
+            UUID scheduleId,
+            UUID serviceId,
+            UUID supplierId,
+            String supplierName,
+            UUID offeringId,
+            String fulfillmentMode,
+            long assignmentRevision,
+            String status,
+            UUID areaId,
+            UUID terminalId,
+            UUID inheritedStationId,
+            UUID inheritedAreaId,
+            UUID inheritedTerminalId,
+            UUID effectiveAreaId,
+            UUID effectiveTerminalId,
+            boolean placementValid,
+            List<String> blockers,
+            List<AssignmentOption> eligibleOptions) {}
     public record PlannedService(UUID serviceId, String name, List<UUID> eligibleAreaIds,
                                  List<Placement> placements, ServiceProposal proposal,
                                  List<Placement> eligiblePlacements, List<Placement> configuredPlacements,
                                  String placementBlocker, int requiredStaffCount,
-                                 List<AssignmentOption> assignmentOptions) {
+                                 List<AssignmentOption> assignmentOptions,
+                                 List<SupplyAssignmentPlacement> supplyAssignments) {
+        public PlannedService(UUID serviceId, String name, List<UUID> eligibleAreaIds,
+                              List<Placement> placements, ServiceProposal proposal,
+                              List<Placement> eligiblePlacements, List<Placement> configuredPlacements,
+                              String placementBlocker, int requiredStaffCount,
+                              List<AssignmentOption> assignmentOptions) {
+            this(serviceId, name, eligibleAreaIds, placements, proposal,
+                    eligiblePlacements, configuredPlacements, placementBlocker, requiredStaffCount,
+                    assignmentOptions, List.of());
+        }
         public PlannedService(UUID serviceId, String name, List<UUID> eligibleAreaIds,
                               List<Placement> placements, ServiceProposal proposal,
                               List<Placement> eligiblePlacements, List<Placement> configuredPlacements,
                               String placementBlocker, int requiredStaffCount) {
             this(serviceId, name, eligibleAreaIds, placements, proposal,
-                    eligiblePlacements, configuredPlacements, placementBlocker, requiredStaffCount, List.of());
+                    eligiblePlacements, configuredPlacements, placementBlocker, requiredStaffCount,
+                    List.of(), List.of());
         }
     }
     public record ReviewDetails(Snapshot request, ShipReview ship, List<AreaReview> areas,
@@ -2131,9 +2162,9 @@ public class StaffingWorkflowService {
         if (supplyAssignmentId != null) {
             int updated = jdbc.update("""
                     UPDATE "CruiseSupplyAssignment" a
-                    SET area_id=?, terminal_id=COALESCE(?, a.terminal_id), revision=a.revision+1
+                    SET area_id=?, terminal_id=?, revision=a.revision+1
                     FROM "ServiceSchedule" ss
-                    WHERE a.assignment_id=? AND a.cruise_id=? AND a.status<>'CANCELLED'
+                    WHERE a.assignment_id=? AND a.cruise_id=? AND a.status IN ('DRAFT','CONFIRMED')
                       AND ss.service_schedule_id=a.service_schedule_id AND ss.service_id=?
                     """, areaId, terminalId, supplyAssignmentId, cruiseId, serviceId);
             if (updated != 1) {
@@ -2141,17 +2172,23 @@ public class StaffingWorkflowService {
             }
             return;
         }
-        // When no explicit supplyAssignmentId is passed, bind automatically only if there is a single active assignment for this service
+        // When no explicit supplyAssignmentId is passed:
+        // - 0 active assignments: historical / internal service without supply assignment (no-op)
+        // - 1 active assignment: single-assignment backward-compatible auto-binding
+        // - >1 active assignments: ambiguous service-level placement is rejected per V56 contract
         List<UUID> candidates = jdbc.queryForList("""
                 SELECT a.assignment_id
                 FROM "CruiseSupplyAssignment" a
                 JOIN "ServiceSchedule" ss ON ss.service_schedule_id=a.service_schedule_id
-                WHERE a.cruise_id=? AND ss.service_id=? AND a.status<>'CANCELLED'
+                WHERE a.cruise_id=? AND ss.service_id=? AND a.status IN ('DRAFT','CONFIRMED')
                 """, UUID.class, cruiseId, serviceId);
+        if (candidates.size() > 1) {
+            throw conflict("STAFFING_SUPPLY_ASSIGNMENT_REQUIRED");
+        }
         if (candidates.size() == 1) {
             jdbc.update("""
                     UPDATE "CruiseSupplyAssignment"
-                    SET area_id=?, terminal_id=COALESCE(?, terminal_id), revision=revision+1
+                    SET area_id=?, terminal_id=?, revision=revision+1
                     WHERE assignment_id=?
                     """, areaId, terminalId, candidates.getFirst());
         }
@@ -2490,6 +2527,40 @@ public class StaffingWorkflowService {
                                     rs.getObject(6, UUID.class), rs.getString(7),
                                     blockers.isEmpty(), List.copyOf(blockers), List.copyOf(actions)));
                 }, request.id(), cruiseId);
+        record RawSupplyAssignment(
+                UUID supplyAssignmentId, UUID scheduleId, UUID serviceId,
+                UUID supplierId, String supplierName, UUID offeringId,
+                String fulfillmentMode, long assignmentRevision, String status,
+                UUID areaId, UUID terminalId,
+                UUID inheritedStationId, UUID inheritedAreaId, UUID inheritedTerminalId) {}
+        Map<UUID, List<RawSupplyAssignment>> rawSupplyByService = new LinkedHashMap<>();
+        if (usesShipPlan) jdbc.query("""
+                SELECT a.assignment_id, a.service_schedule_id, ss.service_id,
+                       a.supplier_id, s.supplier_name, a.offering_id,
+                       COALESCE(o.fulfillment_mode, 'SERVICE_ONLY') AS fulfillment_mode,
+                       a.revision, a.status,
+                       a.area_id, a.terminal_id,
+                       a.station_id, st.area_id AS inherited_area_id, st.terminal_id AS inherited_terminal_id
+                FROM "CruiseSupplyAssignment" a
+                JOIN "ServiceSchedule" ss ON ss.service_schedule_id=a.service_schedule_id
+                JOIN "Cruise" c ON c.cruise_id=a.cruise_id
+                JOIN "Supplier" s ON s.supplier_id=a.supplier_id
+                LEFT JOIN "SupplierContractOffering" o ON o.offering_id=a.offering_id
+                LEFT JOIN "SupplierServiceStation" st
+                    ON st.station_id=a.station_id AND st.active AND st.ship_id=c.ship_id
+                WHERE a.cruise_id=? AND a.service_schedule_id IS NOT NULL AND a.status IN ('DRAFT','CONFIRMED')
+                ORDER BY ss.service_id, ss.starts_at, a.assignment_id
+                """, rs -> {
+                    UUID svcId = rs.getObject(3, UUID.class);
+                    rawSupplyByService.computeIfAbsent(svcId, ignored -> new ArrayList<>())
+                            .add(new RawSupplyAssignment(
+                                    rs.getObject(1, UUID.class), rs.getObject(2, UUID.class), svcId,
+                                    rs.getObject(4, UUID.class), rs.getString(5), rs.getObject(6, UUID.class),
+                                    rs.getString(7), rs.getLong(8), rs.getString(9),
+                                    rs.getObject(10, UUID.class), rs.getObject(11, UUID.class),
+                                    rs.getObject(12, UUID.class), rs.getObject(13, UUID.class),
+                                    rs.getObject(14, UUID.class)));
+                }, cruiseId);
         return jdbc.query("""
                 SELECT service.service_id,service.service_name,ARRAY(
                     SELECT a.area_id FROM "StaffingServingArea" a
@@ -2551,11 +2622,50 @@ public class StaffingWorkflowService {
                     String blocker = optionalPos || !usesShipPlan || !pairs.isEmpty() || hasAssignableOption ? null
                             : (!configuredPairs.isEmpty() || hasUnlockableOption) ? "ACTIVE_AREA_POS_SELECTION_REQUIRED"
                             : rs.getString(7);
+                    var servicePlacements = placements.getOrDefault(service, List.of());
+                    var rawAssignments = rawSupplyByService.getOrDefault(service, List.of());
+                    Placement singleFallback = rawAssignments.size() == 1 && servicePlacements.size() == 1
+                            ? servicePlacements.getFirst() : null;
+                    List<SupplyAssignmentPlacement> supplyAssignments = rawAssignments.stream().map(raw -> {
+                        UUID effArea = raw.areaId() != null ? raw.areaId()
+                                : raw.inheritedAreaId() != null ? raw.inheritedAreaId()
+                                : singleFallback != null ? singleFallback.areaId() : null;
+                        UUID effTerm = raw.terminalId() != null ? raw.terminalId()
+                                : raw.inheritedTerminalId() != null ? raw.inheritedTerminalId()
+                                : singleFallback != null ? singleFallback.terminalId() : null;
+                        List<String> assignmentBlockers = new ArrayList<>();
+                        boolean valid;
+                        if (effArea == null) {
+                            valid = false;
+                            assignmentBlockers.add("ASSIGNMENT_AREA_REQUIRED");
+                        } else if (!optionalPos && effTerm == null) {
+                            valid = false;
+                            assignmentBlockers.add("ASSIGNMENT_POS_REQUIRED");
+                        } else if (!optionalPos) {
+                            boolean inEligible = pairs.stream()
+                                    .anyMatch(p -> effArea.equals(p.areaId()) && effTerm.equals(p.terminalId()));
+                            boolean inAssignable = options.stream()
+                                    .anyMatch(o -> o.assignable() && effArea.equals(o.areaId())
+                                            && effTerm.equals(o.terminalId()));
+                            valid = inEligible || inAssignable;
+                            if (!valid) assignmentBlockers.add("ASSIGNMENT_PLACEMENT_NOT_ELIGIBLE");
+                        } else {
+                            valid = areas.contains(effArea);
+                            if (!valid) assignmentBlockers.add("ASSIGNMENT_PLACEMENT_NOT_ELIGIBLE");
+                        }
+                        return new SupplyAssignmentPlacement(
+                                raw.supplyAssignmentId(), raw.scheduleId(), raw.serviceId(),
+                                raw.supplierId(), raw.supplierName(), raw.offeringId(),
+                                raw.fulfillmentMode(), raw.assignmentRevision(), raw.status(),
+                                raw.areaId(), raw.terminalId(),
+                                raw.inheritedStationId(), raw.inheritedAreaId(), raw.inheritedTerminalId(),
+                                effArea, effTerm, valid, List.copyOf(assignmentBlockers), options);
+                    }).toList();
                     return new PlannedService(service, rs.getString(2), areas,
-                            placements.getOrDefault(service, List.of()),
+                            servicePlacements,
                             rs.getString(6) == null ? null
                                     : new ServiceProposal(rs.getString(4), rs.getString(5), rs.getString(6)),
-                            pairs, configuredPairs, blocker, rs.getInt(8), options);
+                            pairs, configuredPairs, blocker, rs.getInt(8), options, supplyAssignments);
                 }, cruiseId);
     }
 
