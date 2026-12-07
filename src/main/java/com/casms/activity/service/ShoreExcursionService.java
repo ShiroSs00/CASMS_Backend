@@ -46,6 +46,10 @@ import org.springframework.http.HttpStatus;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.Pageable;
+import org.springframework.jdbc.core.JdbcTemplate;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -61,6 +65,7 @@ public class ShoreExcursionService {
     private final DestinationRepository destinationRepository;
     private final BusinessCodeGenerator businessCodeGenerator;
     private final AssignedOnboardWorkScope onboardWorkScope;
+    private final JdbcTemplate jdbcTemplate;
 
     private static final List<RegistrationStatus> CAPACITY_STATUSES =
             List.of(
@@ -92,16 +97,95 @@ public class ShoreExcursionService {
         List<UUID> ids = matches.getContent().stream().map(ShoreExcursion::getShoreExcursionId).toList();
         Map<UUID, ShoreExcursion> referenced = excursionRepository.findDefinitionsWithReferences(ids).stream()
                 .collect(Collectors.toMap(ShoreExcursion::getShoreExcursionId, Function.identity()));
+        Map<UUID, DefinitionPlanningMeta> planningMeta = loadDefinitionPlanningMeta(ids);
         List<ShoreExcursionDefinitionResponse> content = ids.stream()
                 .map(referenced::get)
-                .map(ShoreExcursionDefinitionResponse::from)
+                .map(row -> toDefinitionResponse(row, planningMeta.get(row.getShoreExcursionId())))
                 .toList();
         return new PageImpl<>(content, pageable, matches.getTotalElements());
     }
 
     @Transactional(readOnly = true)
     public ShoreExcursionDefinitionResponse getDefinition(UUID id) {
-        return ShoreExcursionDefinitionResponse.from(requireDefinition(id));
+        ShoreExcursion row = requireDefinition(id);
+        Map<UUID, DefinitionPlanningMeta> planningMeta = loadDefinitionPlanningMeta(List.of(id));
+        return toDefinitionResponse(row, planningMeta.get(id));
+    }
+
+    private record DefinitionPlanningMeta(
+            boolean hasPlanEvidence, Integer returnBufferMinutes, boolean hasActivePortAccess, boolean hasActiveContract) {}
+
+    private Map<UUID, DefinitionPlanningMeta> loadDefinitionPlanningMeta(List<UUID> ids) {
+        if (ids == null || ids.isEmpty()) return Map.of();
+        String placeholders = String.join(",", Collections.nCopies(ids.size(), "?"));
+        String sql = """
+                SELECT se.shore_excursion_id,
+                       EXISTS (
+                           SELECT 1 FROM public."MasterDataSourceEvidence" e
+                           WHERE e.entity_kind = 'PLAN_SHORE'
+                             AND e.entity_code = se.excursion_code
+                             AND e.source_kind IN ('ESTIMATE', 'VERIFIED')
+                       ) AS has_plan_evidence,
+                       t.return_buffer_minutes,
+                       EXISTS (
+                           SELECT 1 FROM public."PortDestinationAccess" pda
+                           WHERE pda.destination_id = se.destination_id
+                       ) AS has_active_port_access,
+                       EXISTS (
+                           SELECT 1 FROM public."SupplierContractOffering" o
+                           JOIN public."SupplierContract" c ON c.contract_id = o.contract_id
+                           WHERE o.excursion_id = se.shore_excursion_id
+                             AND c.status = 'ACTIVE'
+                       ) AS has_active_contract
+                FROM public."ShoreExcursion" se
+                LEFT JOIN public."ShoreExcursionScheduleTemplate" t
+                    ON t.shore_excursion_id = se.shore_excursion_id
+                WHERE se.shore_excursion_id IN (%s)
+                """.formatted(placeholders);
+        Map<UUID, DefinitionPlanningMeta> out = new HashMap<>();
+        jdbcTemplate.query(sql, rs -> {
+            UUID id = rs.getObject("shore_excursion_id", UUID.class);
+            boolean hasEvidence = rs.getBoolean("has_plan_evidence");
+            Integer buffer = (Integer) rs.getObject("return_buffer_minutes");
+            boolean hasPortAccess = rs.getBoolean("has_active_port_access");
+            boolean hasActiveContract = rs.getBoolean("has_active_contract");
+            out.put(id, new DefinitionPlanningMeta(hasEvidence, buffer, hasPortAccess, hasActiveContract));
+        }, ids.toArray());
+        return out;
+    }
+
+    private ShoreExcursionDefinitionResponse toDefinitionResponse(ShoreExcursion row, DefinitionPlanningMeta meta) {
+        boolean activeDef = row.getDefinitionStatus() == ShoreExcursionDefinitionStatus.ACTIVE;
+        boolean verifiedSupplier = row.getSupplier() != null
+                && row.getSupplier().getStatus() == SupplierStatus.ACTIVE
+                && row.getSupplier().getVerificationStatus() == SupplierVerificationStatus.VERIFIED;
+        boolean hasFields = row.getDestination() != null
+                && row.getEstimatedDurationMinutes() != null && row.getEstimatedDurationMinutes() > 0
+                && row.getMaximumCapacity() != null && row.getMaximumCapacity() > 0
+                && row.getPrice() != null && row.getPrice().compareTo(BigDecimal.ZERO) > 0;
+        boolean hasActivePort = meta != null && meta.hasActivePortAccess();
+        boolean hasActiveContract = meta != null && meta.hasActiveContract();
+        boolean hasTemplate = meta != null && meta.returnBufferMinutes() != null;
+        boolean hasPlanEvidence = meta != null && meta.hasPlanEvidence();
+
+        boolean operationalReady = activeDef && verifiedSupplier && hasFields && hasActivePort && hasActiveContract;
+        boolean planningReady = operationalReady || (hasPlanEvidence && hasFields && hasActivePort && hasTemplate);
+        String dataOrigin = operationalReady ? "VERIFIED" : (planningReady ? "ESTIMATE" : "UNVERIFIED");
+
+        List<String> blockers = new ArrayList<>();
+        if (!activeDef) blockers.add("DEFINITION_NOT_ACTIVE");
+        if (!verifiedSupplier) blockers.add("SUPPLIER_NOT_VERIFIED");
+        if (!hasActivePort) blockers.add("PORT_DESTINATION_ACCESS_MISSING");
+        if (!hasActiveContract) blockers.add("ACTIVE_CONTRACT_MISSING");
+        if (!hasFields) blockers.add("DEFINITION_FIELDS_INCOMPLETE");
+
+        return ShoreExcursionDefinitionResponse.from(
+                row,
+                meta == null ? null : meta.returnBufferMinutes(),
+                planningReady,
+                operationalReady,
+                dataOrigin,
+                blockers);
     }
 
     public ShoreExcursionDefinitionResponse createDefinition(ShoreExcursionDefinitionRequest request) {

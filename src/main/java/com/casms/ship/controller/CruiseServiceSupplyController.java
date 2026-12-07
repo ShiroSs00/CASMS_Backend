@@ -26,7 +26,8 @@ public class CruiseServiceSupplyController {
     private final CruiseSupplierMenuService menuService;
 
     public record SelectRequest(@NotNull UUID offeringId,
-                                @NotNull @Positive @Digits(integer=10,fraction=2) BigDecimal quantity) {}
+                                @NotNull @Positive @Digits(integer=10,fraction=2) BigDecimal quantity,
+                                Boolean allowPlanningEstimate) {}
 
     @GetMapping
     @PreAuthorize("hasAnyRole('CRUISE_MANAGER','ACTIVITY_SERVICE_MANAGER')")
@@ -39,8 +40,9 @@ public class CruiseServiceSupplyController {
     @PreAuthorize("hasRole('ACTIVITY_SERVICE_MANAGER')")
     public ApiResponse<List<CruiseServiceSupply.OfferingOption>> options(
             @PathVariable UUID cruiseId, @PathVariable UUID scheduleId,
+            @RequestParam(defaultValue = "false") boolean includePlanning,
             @AuthenticationPrincipal CasmsPrincipal actor) {
-        return ApiResponse.success(service.options(cruiseId, scheduleId, actor));
+        return ApiResponse.success(service.options(cruiseId, scheduleId, includePlanning, actor));
     }
 
     @PostMapping("/{scheduleId}")
@@ -48,7 +50,8 @@ public class CruiseServiceSupplyController {
     @PreAuthorize("hasRole('ACTIVITY_SERVICE_MANAGER')")
     public ApiResponse<CruiseServiceSupply.Selection> select(@PathVariable UUID cruiseId, @PathVariable UUID scheduleId,
             @Valid @RequestBody SelectRequest request, @AuthenticationPrincipal CasmsPrincipal actor) {
-        return ApiResponse.success(service.select(cruiseId, scheduleId, request.offeringId(), request.quantity(), actor));
+        return ApiResponse.success(service.select(cruiseId, scheduleId, request.offeringId(), request.quantity(),
+                Boolean.TRUE.equals(request.allowPlanningEstimate()), actor));
     }
 
     @DeleteMapping("/{scheduleId}")
@@ -63,8 +66,9 @@ public class CruiseServiceSupplyController {
     @PreAuthorize("hasRole('ACTIVITY_SERVICE_MANAGER')")
     public ApiResponse<List<CruiseServiceSupply.OfferingOption>> programOptions(@PathVariable UUID cruiseId,
             @PathVariable CruiseServiceSupply.ProgramKind kind, @PathVariable UUID programId,
+            @RequestParam(defaultValue = "false") boolean includePlanning,
             @AuthenticationPrincipal CasmsPrincipal actor) {
-        return ApiResponse.success(service.programOptions(cruiseId, kind, programId, actor));
+        return ApiResponse.success(service.programOptions(cruiseId, kind, programId, includePlanning, actor));
     }
 
     @PostMapping("/programs/{kind}/{programId}")
@@ -74,7 +78,7 @@ public class CruiseServiceSupplyController {
             @PathVariable CruiseServiceSupply.ProgramKind kind, @PathVariable UUID programId,
             @Valid @RequestBody SelectRequest request, @AuthenticationPrincipal CasmsPrincipal actor) {
         return ApiResponse.success(service.selectProgram(cruiseId, kind, programId,
-                request.offeringId(), request.quantity(), actor));
+                request.offeringId(), request.quantity(), Boolean.TRUE.equals(request.allowPlanningEstimate()), actor));
     }
 
     @DeleteMapping("/programs/{kind}/{programId}")
@@ -107,8 +111,9 @@ public class CruiseServiceSupplyController {
     @PreAuthorize("hasAnyRole('ACTIVITY_SERVICE_MANAGER','CRUISE_MANAGER','OPERATIONS_MANAGER','SHIP_MANAGER','FINANCE_OFFICER')")
     public ApiResponse<CruiseSupplierMenuService.MenuOptionsView> menuOptions(
             @PathVariable UUID cruiseId, @PathVariable UUID scheduleId,
+            @RequestParam(defaultValue = "false") boolean includePlanning,
             @AuthenticationPrincipal CasmsPrincipal actor) {
-        return ApiResponse.success(menuService.menuOptions(cruiseId, scheduleId, actor));
+        return ApiResponse.success(menuService.menuOptions(cruiseId, scheduleId, includePlanning, actor));
     }
 
     @PutMapping("/{scheduleId}/menu")

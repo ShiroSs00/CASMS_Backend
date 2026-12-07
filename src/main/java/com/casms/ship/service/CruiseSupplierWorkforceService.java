@@ -70,12 +70,40 @@ public class CruiseSupplierWorkforceService {
                              int minPassengers, int maxPassengers, Integer maxCabins,
                              int minTripDays, int maxTripDays, String trafficScope,
                              int billableDays, int billableQuantity, BigDecimal estimatedTotalCostVnd,
-                             List<MemberOption> members, boolean selectable, List<String> blockers) {}
+                             List<MemberOption> members, boolean selectable, List<String> blockers,
+                             boolean planningReady, boolean operationalReady, String dataOrigin) {
+        public TeamOption(UUID teamId, String teamCode, String teamName, String teamType, long revision,
+                          UUID supplierId, String supplierName, UUID offeringId,
+                          String pricingUnit, BigDecimal unitCostVnd, String currency, String costComponent,
+                          String status, int plannedHeadcount, int actualRosterCount,
+                          Map<String, Integer> roleCounts,
+                          int minPassengers, int maxPassengers, Integer maxCabins,
+                          int minTripDays, int maxTripDays, String trafficScope,
+                          int billableDays, int billableQuantity, BigDecimal estimatedTotalCostVnd,
+                          List<MemberOption> members, boolean selectable, List<String> blockers) {
+            this(teamId, teamCode, teamName, teamType, revision, supplierId, supplierName, offeringId,
+                    pricingUnit, unitCostVnd, currency, costComponent, status, plannedHeadcount, actualRosterCount,
+                    roleCounts, minPassengers, maxPassengers, maxCabins, minTripDays, maxTripDays, trafficScope,
+                    billableDays, billableQuantity, estimatedTotalCostVnd, members, selectable, blockers,
+                    selectable, selectable, "ESTIMATE".equals(status) ? "ESTIMATE" : "OPERATIONAL");
+        }
+    }
     public record ResolvedRequirement(UUID requirementId, String requirementCode, long revision,
                                       UUID shipId, UUID shipTypeId, String trafficScope,
                                       int maxServicePassengers, int minCrew, int minHousekeeping,
                                       Map<String, Integer> minimumRoleCounts,
-                                      Map<String, Object> credentialRequirements, String evidence) {}
+                                      Map<String, Object> credentialRequirements, String evidence,
+                                      boolean planningReady, boolean operationalReady, String dataOrigin) {
+        public ResolvedRequirement(UUID requirementId, String requirementCode, long revision,
+                                   UUID shipId, UUID shipTypeId, String trafficScope,
+                                   int maxServicePassengers, int minCrew, int minHousekeeping,
+                                   Map<String, Integer> minimumRoleCounts,
+                                   Map<String, Object> credentialRequirements, String evidence) {
+            this(requirementId, requirementCode, revision, shipId, shipTypeId, trafficScope,
+                    maxServicePassengers, minCrew, minHousekeeping, minimumRoleCounts,
+                    credentialRequirements, evidence, true, true, "OPERATIONAL");
+        }
+    }
     public record Options(ManagersOptions managers, List<CompanyStaffOption> companyStaff,
                           List<OfferingOption> offerings, List<TeamOption> teams,
                           ResolvedRequirement requirement, List<String> requirementBlockers) {
@@ -135,6 +163,11 @@ public class CruiseSupplierWorkforceService {
 
     @Transactional(readOnly = true)
     public Options options(UUID cruiseId, CasmsPrincipal actor) {
+        return options(cruiseId, false, actor);
+    }
+
+    @Transactional(readOnly = true)
+    public Options options(UUID cruiseId, boolean includePlanning, CasmsPrincipal actor) {
         if (!handoffs.coordinator(cruiseId, actor)) throw forbidden();
         CruiseContext ctx = loadCruiseContext(jdbc, cruiseId);
         var managers = new ManagersOptions(
@@ -143,10 +176,44 @@ public class CruiseSupplierWorkforceService {
                 managerCandidates(cruiseId, "OPERATIONS_MANAGER"));
         var companyStaff = companyStaffCandidates(cruiseId);
         var offerings = offeringCandidates(cruiseId);
-        var teams = teamCandidates(ctx);
+        boolean allowPlanning = includePlanning && Boolean.TRUE.equals(jdbc.queryForObject(
+                "SELECT EXISTS(SELECT 1 FROM \"Cruise\" WHERE cruise_id=? AND status='DRAFT')",
+                Boolean.class, cruiseId));
+        var teams = teamCandidates(ctx, allowPlanning);
         RequirementLookup req = resolveApprovedRequirement(jdbc, ctx);
-        List<String> reqBlockers = req.errorCode() == null ? List.of() : List.of(req.errorCode());
-        return new Options(managers, companyStaff, offerings, teams, req.requirement(), reqBlockers);
+        ResolvedRequirement resolved = req.requirement();
+        List<String> reqBlockers = req.errorCode() == null ? List.of() : new ArrayList<>(List.of(req.errorCode()));
+        if (resolved == null && allowPlanning) {
+            resolved = resolvePlanningRequirementFallback(jdbc, ctx);
+        }
+        return new Options(managers, companyStaff, offerings, teams, resolved, List.copyOf(reqBlockers));
+    }
+
+    private ResolvedRequirement resolvePlanningRequirementFallback(JdbcTemplate jdbc, CruiseContext ctx) {
+        var rows = jdbc.queryForList("""
+                SELECT r.requirement_id, r.requirement_code, r.revision, r.ship_id, r.ship_type_id,
+                       r.traffic_scope, r.max_service_passengers, r.min_crew, r.min_housekeeping,
+                       r.minimum_role_counts::text AS min_roles, r.credential_requirements::text AS cred_req,
+                       r.evidence
+                FROM "ShipWorkforceRequirement" r
+                JOIN "MasterDataSourceEvidence" e
+                    ON e.entity_kind='PLAN_REQUIREMENT' AND e.source_kind='ESTIMATE' AND e.entity_code=r.requirement_code
+                WHERE r.status='ESTIMATE'
+                  AND r.max_service_passengers >= ?
+                  AND (r.traffic_scope='ALL' OR r.traffic_scope=?)
+                ORDER BY r.max_service_passengers ASC, r.requirement_code ASC
+                LIMIT 1
+                """, ctx.maxSellablePassengers(), ctx.plannedScope());
+        if (rows.isEmpty()) return null;
+        var r = rows.getFirst();
+        return new ResolvedRequirement(
+                (UUID) r.get("requirement_id"), String.valueOf(r.get("requirement_code")),
+                ((Number) r.get("revision")).longValue(), (UUID) r.get("ship_id"), (UUID) r.get("ship_type_id"),
+                String.valueOf(r.get("traffic_scope")), ((Number) r.get("max_service_passengers")).intValue(),
+                ((Number) r.get("min_crew")).intValue(), ((Number) r.get("min_housekeeping")).intValue(),
+                parseRoleCountsStatic(String.valueOf(r.get("min_roles"))),
+                parseMapStatic(r.get("cred_req") == null ? null : String.valueOf(r.get("cred_req"))),
+                String.valueOf(r.get("evidence")), true, false, "ESTIMATE");
     }
 
     @Transactional(readOnly = true)
@@ -591,7 +658,8 @@ public class CruiseSupplierWorkforceService {
         ), null);
     }
 
-    private List<TeamOption> teamCandidates(CruiseContext ctx) {
+    private List<TeamOption> teamCandidates(CruiseContext ctx, boolean includePlanning) {
+        String statusFilter = includePlanning ? "('ACTIVE','DRAFT','ESTIMATE')" : "('ACTIVE','DRAFT')";
         var rows = jdbc.queryForList("""
                 SELECT t.team_id, t.team_code, t.team_name, t.team_type, t.revision,
                        t.supplier_id, s.supplier_name, s.status AS supplier_status, s.verification_status,
@@ -612,9 +680,9 @@ public class CruiseSupplierWorkforceService {
                 JOIN "Supplier" s ON s.supplier_id=t.supplier_id
                 LEFT JOIN "SupplierContractOffering" o ON o.offering_id=t.offering_id
                 LEFT JOIN "SupplierContract" k ON k.contract_id=o.contract_id
-                WHERE t.status IN ('ACTIVE','DRAFT','ESTIMATE')
+                WHERE t.status IN %s
                 ORDER BY (t.status='ACTIVE') DESC, s.supplier_name, t.team_code
-                """);
+                """.formatted(statusFilter));
 
         List<TeamOption> out = new ArrayList<>();
         for (var r : rows) {
@@ -720,6 +788,17 @@ public class CruiseSupplierWorkforceService {
                     : String.valueOf(r.get("cost_component"));
             BigDecimal estTotal = unitCost == null ? null : unitCost.multiply(BigDecimal.valueOf(billableQty));
 
+            boolean opReady = blockers.isEmpty();
+            boolean planReady = opReady || ("ESTIMATE".equals(status) && offeringId != null
+                    && Boolean.TRUE.equals(jdbc.queryForObject("""
+                            SELECT EXISTS (
+                                SELECT 1 FROM "MasterDataSourceEvidence"
+                                WHERE entity_kind='PLAN_TEAM' AND source_kind='ESTIMATE' AND entity_code=?
+                            )
+                            """, Boolean.class, String.valueOf(r.get("team_code"))))
+                    && blockers.stream().noneMatch(b -> b.startsWith("CAPACITY_") || b.startsWith("CABIN_")
+                            || b.startsWith("TRIP_DAYS_") || b.startsWith("TRAFFIC_SCOPE_")
+                            || b.startsWith("SHIP_") || b.startsWith("OFFERING_QUOTA_")));
             out.add(new TeamOption(
                     teamId, String.valueOf(r.get("team_code")), String.valueOf(r.get("team_name")),
                     teamType, ((Number) r.get("revision")).longValue(),
@@ -727,7 +806,8 @@ public class CruiseSupplierWorkforceService {
                     offeringId, pricingUnit, unitCost, currency, comp, status,
                     plannedHeadcount, members.size(), expectedRoles,
                     minPax, maxPax, maxCabins, minDays, maxDays, scope,
-                    ctx.chargeableDays(), billableQty, estTotal, members, blockers.isEmpty(), blockers));
+                    ctx.chargeableDays(), billableQty, estTotal, members, opReady, blockers,
+                    planReady, opReady, "ESTIMATE".equals(status) ? "ESTIMATE" : "OPERATIONAL"));
         }
         return out;
     }

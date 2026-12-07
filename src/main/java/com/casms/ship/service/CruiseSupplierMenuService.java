@@ -33,7 +33,16 @@ public class CruiseSupplierMenuService {
                                  String taxCode, boolean taxIncluded, boolean enabled) {}
 
     public record MenuOption(UUID menuId, String menuCode, String menuName, long version, String status,
-                             LocalDate effectiveFrom, LocalDate effectiveTo, List<MenuOptionItem> items) {}
+                             LocalDate effectiveFrom, LocalDate effectiveTo, List<MenuOptionItem> items,
+                             boolean planningReady, boolean operationalReady, String dataOrigin,
+                             List<String> operationalBlockers) {
+        public MenuOption(UUID menuId, String menuCode, String menuName, long version, String status,
+                          LocalDate effectiveFrom, LocalDate effectiveTo, List<MenuOptionItem> items) {
+            this(menuId, menuCode, menuName, version, status, effectiveFrom, effectiveTo, items,
+                    true, "ACTIVE".equals(status), "ESTIMATE".equals(status) ? "ESTIMATE" : "OPERATIONAL",
+                    "ACTIVE".equals(status) ? List.of() : List.of("MENU_NOT_ACTIVE"));
+        }
+    }
 
     public record SelectedMenuItemView(UUID selectionId, UUID supplyAssignmentId, UUID scheduleId,
                                        UUID serviceId, UUID supplierId, String supplierName,
@@ -56,14 +65,25 @@ public class CruiseSupplierMenuService {
                                      String proposedSaleReason, Integer plannedQuantity, Integer stockLimit) {}
 
     public record SelectMenuInput(UUID assignmentId, UUID menuId, long expectedMenuVersion,
-                                  long expectedAssignmentRevision, List<SelectionItemInput> items) {}
+                                  long expectedAssignmentRevision, List<SelectionItemInput> items,
+                                  Boolean allowPlanningEstimate) {
+        public SelectMenuInput(UUID assignmentId, UUID menuId, long expectedMenuVersion,
+                               long expectedAssignmentRevision, List<SelectionItemInput> items) {
+            this(assignmentId, menuId, expectedMenuVersion, expectedAssignmentRevision, items, false);
+        }
+    }
 
     @Transactional(readOnly = true)
     public MenuOptionsView menuOptions(UUID cruiseId, UUID scheduleId, CasmsPrincipal actor) {
+        return menuOptions(cruiseId, scheduleId, false, actor);
+    }
+
+    @Transactional(readOnly = true)
+    public MenuOptionsView menuOptions(UUID cruiseId, UUID scheduleId, boolean includePlanning, CasmsPrincipal actor) {
         requireReadScope(cruiseId, actor);
         var assignRows = jdbc.queryForList("""
                 SELECT a.assignment_id, a.revision, a.supplier_id, s.supplier_name, a.offering_id,
-                       o.fulfillment_mode, ss.service_id,
+                       o.fulfillment_mode, ss.service_id, c.status::text AS cruise_status,
                        (c.departure_datetime AT TIME ZONE 'Asia/Ho_Chi_Minh')::date AS dep_date,
                        ((c.return_datetime - interval '1 microsecond') AT TIME ZONE 'Asia/Ho_Chi_Minh')::date AS ret_date
                 FROM "CruiseSupplyAssignment" a
@@ -85,6 +105,7 @@ public class CruiseSupplierMenuService {
         UUID offeringId = (UUID) a.get("offering_id");
         String fulfillmentMode = String.valueOf(a.get("fulfillment_mode"));
         UUID serviceId = (UUID) a.get("service_id");
+        boolean allowPlan = includePlanning && "DRAFT".equals(String.valueOf(a.get("cruise_status")));
         java.sql.Date depDate = (java.sql.Date) a.get("dep_date");
         java.sql.Date retDate = (java.sql.Date) a.get("ret_date");
 
@@ -92,11 +113,17 @@ public class CruiseSupplierMenuService {
                 SELECT m.menu_id, m.menu_code, m.menu_name, m.version, m.status, m.effective_from, m.effective_to
                 FROM "SupplierMenu" m
                 WHERE m.supplier_id=? AND m.offering_id=? AND m.service_id=?
-                  AND m.status='ACTIVE'
+                  AND (
+                      m.status='ACTIVE'
+                      OR (? AND m.status='ESTIMATE' AND EXISTS (
+                          SELECT 1 FROM "MasterDataSourceEvidence" e
+                          WHERE e.entity_kind='PLAN_MENU' AND e.source_kind='ESTIMATE' AND e.entity_code=m.menu_code
+                      ))
+                  )
                   AND m.effective_from <= ?
                   AND (m.effective_to IS NULL OR m.effective_to >= ?)
-                ORDER BY m.menu_code, m.version DESC
-                """, supplierId, offeringId, serviceId, depDate, retDate);
+                ORDER BY (m.status='ACTIVE') DESC, m.menu_code, m.version DESC
+                """, supplierId, offeringId, serviceId, allowPlan, depDate, retDate);
 
         List<MenuOption> menus = new ArrayList<>();
         for (var m : menuRows) {
@@ -174,16 +201,25 @@ public class CruiseSupplierMenuService {
         java.sql.Date depDate = (java.sql.Date) a.get("dep_date");
         java.sql.Date retDate = (java.sql.Date) a.get("ret_date");
 
-        // Lock and verify single ACTIVE menu version
+        // Lock and verify ACTIVE menu (or verified PLAN_MENU ESTIMATE when allowPlanningEstimate=true on DRAFT cruise)
         var menuRows = jdbc.queryForList("""
-                SELECT m.menu_id, m.supplier_id, m.offering_id, m.service_id, m.version, m.status,
+                SELECT m.menu_id, m.menu_code, m.supplier_id, m.offering_id, m.service_id, m.version, m.status,
                        m.effective_from, m.effective_to
                 FROM "SupplierMenu" m
                 WHERE m.menu_id=? FOR SHARE OF m
                 """, input.menuId());
         if (menuRows.isEmpty()) throw new ResourceNotFoundException("SupplierMenu", input.menuId());
         var m = menuRows.getFirst();
-        if (!"ACTIVE".equals(m.get("status"))) {
+        String menuStatus = String.valueOf(m.get("status"));
+        boolean planningMenuAllowed = Boolean.TRUE.equals(input.allowPlanningEstimate())
+                && "ESTIMATE".equals(menuStatus)
+                && Boolean.TRUE.equals(jdbc.queryForObject("""
+                        SELECT EXISTS (
+                            SELECT 1 FROM "MasterDataSourceEvidence" e
+                            WHERE e.entity_kind='PLAN_MENU' AND e.source_kind='ESTIMATE' AND e.entity_code=?
+                        ) AND EXISTS (SELECT 1 FROM "Cruise" WHERE cruise_id=? AND status='DRAFT')
+                        """, Boolean.class, String.valueOf(m.get("menu_code")), cruiseId));
+        if (!"ACTIVE".equals(menuStatus) && !planningMenuAllowed) {
             throw invalid("MENU_NOT_ACTIVE", "Chỉ được chọn menu ở trạng thái ACTIVE.");
         }
         long menuVer = ((Number) m.get("version")).longValue();

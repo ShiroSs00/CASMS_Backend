@@ -43,25 +43,34 @@ class V55FlywayMigrationQaTest {
         assertTrue(res54.success);
         assertEquals("54", res54.targetSchemaVersion);
 
-        // 2. Consolidated V54 -> V56 (includes V55 + V56)
-        Flyway cons56 = Flyway.configure()
+        // 2. Consolidated V54 -> V57 -> V58
+        Flyway cons57 = Flyway.configure()
+                .dataSource(url("qa_cons_upgrade"), user, pass)
+                .locations("classpath:db/migration")
+                .target("57")
+                .load();
+        var res57 = cons57.migrate();
+        assertTrue(res57.success);
+        assertEquals("57", res57.targetSchemaVersion);
+
+        Flyway cons58 = Flyway.configure()
                 .dataSource(url("qa_cons_upgrade"), user, pass)
                 .locations("classpath:db/migration")
                 .load();
-        var res56 = cons56.migrate();
-        assertTrue(res56.success);
-        assertEquals("57", res56.targetSchemaVersion);
+        var res58 = cons58.migrate();
+        assertTrue(res58.success);
+        assertEquals("58", res58.targetSchemaVersion);
 
-        // 3. Fresh Consolidated V1..V56
-        Flyway fresh56 = Flyway.configure()
+        // 3. Fresh Consolidated V1..V58
+        Flyway fresh58 = Flyway.configure()
                 .dataSource(url("qa_cons_fresh"), user, pass)
                 .locations("classpath:db/migration")
                 .load();
-        var resFresh = fresh56.migrate();
+        var resFresh = fresh58.migrate();
         assertTrue(resFresh.success);
-        assertEquals("57", resFresh.targetSchemaVersion);
+        assertEquals("58", resFresh.targetSchemaVersion);
 
-        // 4. Legacy V1..V204 -> V206 (includes V205 + V206)
+        // 4. Legacy V1..V204 -> V207 -> V208
         Flyway leg204 = Flyway.configure()
                 .dataSource(url("qa_legacy_upgrade"), user, pass)
                 .locations("classpath:db/legacy-migration")
@@ -71,13 +80,22 @@ class V55FlywayMigrationQaTest {
         assertTrue(res204.success);
         assertEquals("204", res204.targetSchemaVersion);
 
-        Flyway leg206 = Flyway.configure()
+        Flyway leg207 = Flyway.configure()
+                .dataSource(url("qa_legacy_upgrade"), user, pass)
+                .locations("classpath:db/legacy-migration")
+                .target("207")
+                .load();
+        var res207 = leg207.migrate();
+        assertTrue(res207.success);
+        assertEquals("207", res207.targetSchemaVersion);
+
+        Flyway leg208 = Flyway.configure()
                 .dataSource(url("qa_legacy_upgrade"), user, pass)
                 .locations("classpath:db/legacy-migration")
                 .load();
-        var res206 = leg206.migrate();
-        assertTrue(res206.success);
-        assertEquals("207", res206.targetSchemaVersion);
+        var res208 = leg208.migrate();
+        assertTrue(res208.success);
+        assertEquals("208", res208.targetSchemaVersion);
 
         // Verify key seeded records remain ESTIMATE / INACTIVE (never auto-activated)
         try (Connection c = DriverManager.getConnection(url("qa_cons_upgrade"), user, pass);

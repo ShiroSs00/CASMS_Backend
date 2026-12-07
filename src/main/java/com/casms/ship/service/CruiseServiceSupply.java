@@ -34,7 +34,8 @@ public class CruiseServiceSupply {
         }
     }
     private record Eligible(UUID supplier, UUID contract, UUID ship, UUID offering, String code, String supplierName, BigDecimal unitCost, String currency,
-                            String unit, String component, String engagement, Integer maximum) {}
+                            String unit, String component, String engagement, Integer maximum,
+                            boolean operationalReady, String dataOrigin, List<String> operationalBlockers) {}
 
     private static final String FIELDS = """
             assignment_id,service_schedule_id,supplier_id,offering_id,station_id,quantity,unit_cost_snapshot,
@@ -71,13 +72,19 @@ public class CruiseServiceSupply {
 
     @Transactional
     public Selection select(UUID cruise, UUID schedule, UUID offering, BigDecimal quantity, CasmsPrincipal actor) {
+        return select(cruise, schedule, offering, quantity, false, actor);
+    }
+
+    @Transactional
+    public Selection select(UUID cruise, UUID schedule, UUID offering, BigDecimal quantity,
+                            boolean allowPlanningEstimate, CasmsPrincipal actor) {
         requireEdit(cruise, actor);
-        var eligible = eligibleOfferings(cruise, schedule, offering, true).stream().findFirst()
+        var eligible = eligibleOfferings(cruise, schedule, offering, true, allowPlanningEstimate).stream().findFirst()
                 .orElseThrow(() -> invalid("CRUISE_SUPPLY_OFFERING_INVALID",
                         "Offering không đủ điều kiện áp dụng cho lịch dịch vụ."));
         requireQuantity(cruise, offering, quantity, eligible.maximum());
-        UUID station = station(eligible);
-        if ("LONG_TERM".equals(eligible.engagement()) && station == null) {
+        UUID station = eligible.operationalReady() ? station(eligible) : null;
+        if (eligible.operationalReady() && "LONG_TERM".equals(eligible.engagement()) && station == null) {
             throw invalid("CRUISE_SUPPLY_STATION_REQUIRED", "Cần station khả dụng trên đúng tàu.");
         }
         Selection created = jdbc.query("""
@@ -137,18 +144,31 @@ public class CruiseServiceSupply {
 
     @Transactional(readOnly = true)
     public List<OfferingOption> programOptions(UUID cruise, ProgramKind kind, UUID occurrence, CasmsPrincipal actor) {
+        return programOptions(cruise, kind, occurrence, false, actor);
+    }
+
+    @Transactional(readOnly = true)
+    public List<OfferingOption> programOptions(UUID cruise, ProgramKind kind, UUID occurrence,
+                                               boolean includePlanning, CasmsPrincipal actor) {
         if (!handoffs.asmAssigned(cruise, actor, true) || !handoffs.canChange(cruise)) throw forbidden();
-        return programOfferings(cruise, kind, occurrence, null, false).stream().map(ProgramOffering::data)
+        return programOfferings(cruise, kind, occurrence, null, false, includePlanning).stream().map(ProgramOffering::data)
                 .map(item -> new OfferingOption(item.offering(), item.code(), item.supplier(), item.supplierName(),
-                        null, item.unitCost(), item.currency(), item.unit(), item.component(), null, item.maximum(), true))
+                        null, item.unitCost(), item.currency(), item.unit(), item.component(), item.engagement(), item.maximum(),
+                        true, true, item.operationalReady(), item.dataOrigin(), item.operationalBlockers()))
                 .toList();
     }
 
     @Transactional
     public Selection selectProgram(UUID cruise, ProgramKind kind, UUID occurrence, UUID offering,
                                    BigDecimal quantity, CasmsPrincipal actor) {
+        return selectProgram(cruise, kind, occurrence, offering, quantity, false, actor);
+    }
+
+    @Transactional
+    public Selection selectProgram(UUID cruise, ProgramKind kind, UUID occurrence, UUID offering,
+                                   BigDecimal quantity, boolean allowPlanningEstimate, CasmsPrincipal actor) {
         requireEdit(cruise, actor);
-        var option = programOfferings(cruise, kind, occurrence, offering, true).stream().findFirst()
+        var option = programOfferings(cruise, kind, occurrence, offering, true, allowPlanningEstimate).stream().findFirst()
                 .orElseThrow(() -> invalid("CRUISE_SUPPLY_OFFERING_INVALID",
                         "Offering không đủ điều kiện cho hoạt động hoặc tour bờ này."));
         Eligible item = option.data();
@@ -178,34 +198,51 @@ public class CruiseServiceSupply {
     }
 
     private List<ProgramOffering> programOfferings(UUID cruise, ProgramKind kind, UUID occurrence, UUID offering,
-                                                   boolean lock) {
+                                                   boolean lock, boolean includePlanning) {
+        boolean allowPlan = includePlanning && isDraftCruise(cruise);
         return jdbc.query("""
                 WITH target AS (%s)
                 SELECT s.supplier_id,k.contract_id,c.ship_id,o.offering_id,o.offering_code,s.supplier_name,
-                       o.unit_cost,o.currency,o.unit,o.cost_component,o.max_quantity,t.starts_at,t.ends_at
+                       o.unit_cost,o.currency,o.unit,o.cost_component,o.max_quantity,t.starts_at,t.ends_at,
+                       k.engagement_type,
+                       (s.status='ACTIVE' AND s.verification_status='VERIFIED' AND k.status='ACTIVE') AS op_ready,
+                       s.status AS sup_status, s.verification_status AS sup_verif, k.status AS ctr_status
                 FROM target t JOIN "Cruise" c USING(cruise_id)
                 JOIN "SupplierContractOffering" o ON o.%s=t.definition_id
                 JOIN "SupplierContract" k USING(contract_id)
                 JOIN "Supplier" s ON s.supplier_id=k.supplier_id
                 WHERE (?::uuid IS NULL OR o.offering_id=?) AND (t.supplier_id IS NULL OR t.supplier_id=s.supplier_id)
                   AND t.ends_at>t.starts_at AND t.starts_at>=c.departure_datetime AND t.ends_at<=c.return_datetime
-                  AND s.status='ACTIVE' AND s.verification_status='VERIFIED'
                   AND COALESCE(s.supplier_type,'') NOT IN ('INTERNAL_FLEET','INTERNAL_SHIP','UNRESOLVED_SOURCE','CASMS_SIMULATION_ONLY')
                   AND NOT EXISTS (SELECT FROM "SupplierInternalShip" i WHERE i.supplier_id=s.supplier_id)
                   AND EXISTS (SELECT FROM "SupplierCapability" p WHERE p.supplier_id=s.supplier_id AND p.capability=?)
-                  AND k.status='ACTIVE' AND o.cost_component IS NOT NULL
+                  AND o.cost_component IS NOT NULL
                   AND k.valid_from<=(t.starts_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
                   AND k.valid_to>=((t.ends_at - interval '1 microsecond') AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
                   AND (o.ship_id IS NULL OR o.ship_id=c.ship_id)
                   AND (o.area_id IS NULL OR o.area_id=t.area_id)
-                ORDER BY s.supplier_name,o.offering_code,o.offering_id
+                  AND (
+                      (s.status='ACTIVE' AND s.verification_status='VERIFIED' AND k.status='ACTIVE')
+                      OR (? AND k.status='DRAFT' AND k.signed_on IS NULL AND k.document_ref IS NULL
+                          AND EXISTS (
+                              SELECT 1 FROM "MasterDataSourceEvidence" e
+                              WHERE e.entity_kind='PLAN_OFFER' AND e.source_kind='ESTIMATE'
+                                AND md5('CASMS-V58-PLAN-OFFER:' || e.entity_code)::uuid = o.offering_id
+                          ))
+                  )
+                ORDER BY op_ready DESC, s.supplier_name,o.offering_code,o.offering_id
                 """.formatted(kind.occurrenceSql, kind.column) + (lock ? " FOR SHARE OF o,k,s" : ""),
-                (rs, row) -> new ProgramOffering(new Eligible(rs.getObject(1, UUID.class), rs.getObject(2, UUID.class),
-                        rs.getObject(3, UUID.class), rs.getObject(4, UUID.class), rs.getString(5), rs.getString(6),
-                        rs.getBigDecimal(7), rs.getString(8), rs.getString(9), rs.getString(10), null,
-                        rs.getObject(11, Integer.class)), rs.getObject(12, java.time.OffsetDateTime.class),
-                        rs.getObject(13, java.time.OffsetDateTime.class)), occurrence, cruise, offering, offering,
-                kind.capability);
+                (rs, row) -> {
+                    boolean opReady = rs.getBoolean(15);
+                    List<String> blockers = opReady ? List.of() : buildOperationalBlockers(
+                            rs.getString(16), rs.getString(17), rs.getString(18));
+                    return new ProgramOffering(new Eligible(rs.getObject(1, UUID.class), rs.getObject(2, UUID.class),
+                            rs.getObject(3, UUID.class), rs.getObject(4, UUID.class), rs.getString(5), rs.getString(6),
+                            rs.getBigDecimal(7), rs.getString(8), rs.getString(9), rs.getString(10), rs.getString(14),
+                            rs.getObject(11, Integer.class), opReady, opReady ? "OPERATIONAL" : "ESTIMATE", blockers),
+                            rs.getObject(12, java.time.OffsetDateTime.class),
+                            rs.getObject(13, java.time.OffsetDateTime.class));
+                }, occurrence, cruise, offering, offering, kind.capability, allowPlan);
     }
 
     private void requireQuantity(UUID cruise, UUID offering, BigDecimal quantity, Integer maximum) {
@@ -223,16 +260,31 @@ public class CruiseServiceSupply {
     public record OfferingOption(UUID offeringId, String code, UUID supplierId, String supplierName,
                                  UUID stationId, BigDecimal unitCost, String currency, String unit,
                                  String costComponent, String engagementType, Integer maxQuantity,
-                                 boolean selectable) {}
+                                 boolean selectable, boolean planningReady, boolean operationalReady,
+                                 String dataOrigin, List<String> operationalBlockers) {
+        public OfferingOption(UUID offeringId, String code, UUID supplierId, String supplierName,
+                              UUID stationId, BigDecimal unitCost, String currency, String unit,
+                              String costComponent, String engagementType, Integer maxQuantity,
+                              boolean selectable) {
+            this(offeringId, code, supplierId, supplierName, stationId, unitCost, currency, unit,
+                    costComponent, engagementType, maxQuantity, selectable, true, true, "OPERATIONAL", List.of());
+        }
+    }
 
     @Transactional(readOnly = true)
     public List<OfferingOption> options(UUID cruise, UUID schedule, CasmsPrincipal actor) {
+        return options(cruise, schedule, false, actor);
+    }
+
+    @Transactional(readOnly = true)
+    public List<OfferingOption> options(UUID cruise, UUID schedule, boolean includePlanning, CasmsPrincipal actor) {
         if (!handoffs.asmAssigned(cruise, actor, true) || !handoffs.canChange(cruise)) throw forbidden();
-        return eligibleOfferings(cruise, schedule, null, false).stream().map(item -> {
-            UUID station = station(item);
+        return eligibleOfferings(cruise, schedule, null, false, includePlanning).stream().map(item -> {
+            UUID station = item.operationalReady() ? station(item) : null;
+            boolean selectable = !item.operationalReady() || !"LONG_TERM".equals(item.engagement()) || station != null;
             return new OfferingOption(item.offering(), item.code(), item.supplier(), item.supplierName(), station,
                     item.unitCost(), item.currency(), item.unit(), item.component(), item.engagement(), item.maximum(),
-                    !"LONG_TERM".equals(item.engagement()) || station != null);
+                    selectable, true, item.operationalReady(), item.dataOrigin(), item.operationalBlockers());
         }).toList();
     }
 
@@ -243,10 +295,26 @@ public class CruiseServiceSupply {
                 .map(SupplierService.ServiceStation::stationId).findFirst().orElse(null);
     }
 
-    private List<Eligible> eligibleOfferings(UUID cruise, UUID schedule, UUID offering, boolean lock) {
+    private boolean isDraftCruise(UUID cruiseId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject(
+                "SELECT EXISTS(SELECT 1 FROM \"Cruise\" WHERE cruise_id=? AND status='DRAFT')",
+                Boolean.class, cruiseId));
+    }
+
+    private List<String> buildOperationalBlockers(String supStatus, String supVerif, String ctrStatus) {
+        List<String> b = new java.util.ArrayList<>();
+        if (!"ACTIVE".equals(supStatus) || !"VERIFIED".equals(supVerif)) b.add("SUPPLIER_NOT_VERIFIED");
+        if (!"ACTIVE".equals(ctrStatus)) b.add("SUPPLIER_CONTRACT_NOT_SIGNED");
+        return List.copyOf(b);
+    }
+
+    private List<Eligible> eligibleOfferings(UUID cruise, UUID schedule, UUID offering, boolean lock, boolean includePlanning) {
+        boolean allowPlan = includePlanning && isDraftCruise(cruise);
         return jdbc.query("""
                 SELECT s.supplier_id,k.contract_id,c.ship_id,o.offering_id,o.offering_code,s.supplier_name,o.unit_cost,o.currency,o.unit,
-                    o.cost_component,k.engagement_type,o.max_quantity
+                    o.cost_component,k.engagement_type,o.max_quantity,
+                    (s.status='ACTIVE' AND s.verification_status='VERIFIED' AND k.status='ACTIVE') AS op_ready,
+                    s.status AS sup_status, s.verification_status AS sup_verif, k.status AS ctr_status
                 FROM "Cruise" c JOIN "ServiceSchedule" w USING(cruise_id)
                 JOIN "Service" item ON item.service_id=w.service_id AND item.status='ACTIVE'
                 JOIN "SupplierContractOffering" o ON o.service_id=w.service_id
@@ -256,21 +324,34 @@ public class CruiseServiceSupply {
                   AND w.cruise_stop_id IS NULL AND w.operational_window_id IS NULL AND w.status<>'CANCELLED'
                   AND w.starts_at>=c.departure_datetime AND w.ends_at<=c.return_datetime
                   AND (w.supplier_id IS NULL OR w.supplier_id=s.supplier_id)
-                  AND s.status='ACTIVE' AND s.verification_status='VERIFIED'
                   AND COALESCE(s.supplier_type,'') NOT IN ('INTERNAL_FLEET','INTERNAL_SHIP','UNRESOLVED_SOURCE','CASMS_SIMULATION_ONLY')
                   AND NOT EXISTS (SELECT FROM "SupplierInternalShip" i WHERE i.supplier_id=s.supplier_id)
                   AND EXISTS (SELECT FROM "SupplierCapability" capability WHERE capability.supplier_id=s.supplier_id
                       AND capability.capability='ONBOARD_SERVICE')
-                  AND k.status='ACTIVE' AND k.engagement_type IS NOT NULL AND o.cost_component IS NOT NULL
+                  AND k.engagement_type IS NOT NULL AND o.cost_component IS NOT NULL
                   AND k.valid_from<=(w.starts_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
                   AND k.valid_to>=((w.ends_at - interval '1 microsecond') AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
                   AND c.ship_id IS NOT NULL AND (o.ship_id IS NULL OR o.ship_id=c.ship_id)
-                ORDER BY s.supplier_name,o.offering_code,o.offering_id
-                """ + (lock ? " FOR SHARE OF w,o,k,s" : ""), (rs, row) -> new Eligible(
-                rs.getObject(1, UUID.class), rs.getObject(2, UUID.class), rs.getObject(3, UUID.class),
-                rs.getObject(4, UUID.class), rs.getString(5), rs.getString(6), rs.getBigDecimal(7),
-                rs.getString(8), rs.getString(9), rs.getString(10), rs.getString(11), rs.getObject(12, Integer.class)),
-                cruise, schedule, offering, offering);
+                  AND (
+                      (s.status='ACTIVE' AND s.verification_status='VERIFIED' AND k.status='ACTIVE')
+                      OR (? AND k.status='DRAFT' AND k.signed_on IS NULL AND k.document_ref IS NULL
+                          AND EXISTS (
+                              SELECT 1 FROM "MasterDataSourceEvidence" e
+                              WHERE e.entity_kind='PLAN_OFFER' AND e.source_kind='ESTIMATE'
+                                AND md5('CASMS-V58-PLAN-OFFER:' || e.entity_code)::uuid = o.offering_id
+                          ))
+                  )
+                ORDER BY op_ready DESC, s.supplier_name,o.offering_code,o.offering_id
+                """ + (lock ? " FOR SHARE OF w,o,k,s" : ""), (rs, row) -> {
+            boolean opReady = rs.getBoolean(13);
+            List<String> blockers = opReady ? List.of() : buildOperationalBlockers(
+                    rs.getString(14), rs.getString(15), rs.getString(16));
+            return new Eligible(
+                    rs.getObject(1, UUID.class), rs.getObject(2, UUID.class), rs.getObject(3, UUID.class),
+                    rs.getObject(4, UUID.class), rs.getString(5), rs.getString(6), rs.getBigDecimal(7),
+                    rs.getString(8), rs.getString(9), rs.getString(10), rs.getString(11), rs.getObject(12, Integer.class),
+                    opReady, opReady ? "OPERATIONAL" : "ESTIMATE", blockers);
+        }, cruise, schedule, offering, offering, allowPlan);
     }
 
     @Transactional

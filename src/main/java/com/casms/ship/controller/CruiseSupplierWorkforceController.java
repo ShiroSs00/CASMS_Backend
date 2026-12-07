@@ -34,8 +34,10 @@ public class CruiseSupplierWorkforceController {
     @GetMapping("/options")
     @PreAuthorize("hasRole('CRUISE_MANAGER') and hasAuthority('CRUISE_PREPARATION_SUBMIT')")
     public ApiResponse<CruiseSupplierWorkforceService.Options> options(
-            @PathVariable UUID cruiseId, @AuthenticationPrincipal CasmsPrincipal actor) {
-        return ApiResponse.success(service.options(cruiseId, actor));
+            @PathVariable UUID cruiseId,
+            @RequestParam(defaultValue = "false") boolean includePlanning,
+            @AuthenticationPrincipal CasmsPrincipal actor) {
+        return ApiResponse.success(service.options(cruiseId, includePlanning, actor));
     }
 
     @GetMapping

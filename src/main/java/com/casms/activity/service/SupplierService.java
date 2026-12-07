@@ -15,6 +15,7 @@ import org.springframework.stereotype.Service;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.UUID;
 
@@ -413,15 +414,15 @@ public class SupplierService {
         if (input.status() != MemberStatus.PENDING || input.expectedRevision() != 0) {
             throw invalidSupply("SUPPLIER_MEMBER_CREATE_INVALID", "Thành viên mới phải ở trạng thái PENDING với revision 0.");
         }
-        validateRosterMember(supplier, input);
-        String normCredType = normalizeOptionalCredentialType(input.credentialType());
+        String canonicalCredType = canonicalCredentialType(input.credentialType());
+        validateRosterMember(supplier, input, canonicalCredType);
         return jdbc.query("""
                 INSERT INTO "SupplierWorkforceMember" (supplier_id,member_code,full_name,position_code,
                     credential_type,credential_reference,credential_valid_until) VALUES (?,?,?,?,?,?,?)
                 ON CONFLICT (supplier_id,member_code) DO NOTHING RETURNING
                 """ + ROSTER_FIELDS, this::mapRosterMember, supplier, input.memberCode().strip(),
-                input.fullName().strip(), input.positionCode().strip(), normCredType, input.credentialReference(),
-                input.credentialValidUntil()).stream().findFirst()
+                input.fullName().strip(), input.positionCode().strip(), canonicalCredType,
+                input.credentialReference(), input.credentialValidUntil()).stream().findFirst()
                 .orElseThrow(() -> supplyConflict("SUPPLIER_MEMBER_CODE_EXISTS", "Mã thành viên đã tồn tại."));
     }
 
@@ -437,29 +438,40 @@ public class SupplierService {
         if (input.expectedRevision() != current.revision()) {
             throw supplyConflict("STALE_REVISION", "Tải lại thành viên trước khi lưu.");
         }
-        validateRosterMember(supplier, input);
-        String normCredType = normalizeOptionalCredentialType(input.credentialType());
+        // Preserve existing structured credentialType on legacy updates that omit credentialType
+        // (unless credentialReference itself is cleared).
+        String effectiveCredType = input.credentialType() != null
+                ? canonicalCredentialType(input.credentialType())
+                : (input.credentialReference() != null ? current.credentialType() : null);
+        validateRosterMember(supplier, input, effectiveCredType);
         return jdbc.queryForObject("""
-                UPDATE "SupplierWorkforceMember" SET full_name=?,position_code=?,credential_type=?,credential_reference=?,
-                    credential_valid_until=?,status=?,revision=revision+1 WHERE supplier_id=? AND member_id=? RETURNING
+                UPDATE "SupplierWorkforceMember" SET full_name=?,position_code=?,credential_type=?,
+                    credential_reference=?,credential_valid_until=?,status=?,revision=revision+1
+                WHERE supplier_id=? AND member_id=? RETURNING
                 """ + ROSTER_FIELDS, this::mapRosterMember, input.fullName().strip(), input.positionCode().strip(),
-                normCredType, input.credentialReference(), input.credentialValidUntil(), input.status().name(), supplier, memberId);
+                effectiveCredType, input.credentialReference(), input.credentialValidUntil(),
+                input.status().name(), supplier, memberId);
     }
 
-    private String normalizeOptionalCredentialType(String raw) {
+    private String canonicalCredentialType(String raw) {
         if (raw == null) return null;
-        String trimmed = raw.strip();
-        return trimmed.isEmpty() ? null : trimmed.toUpperCase(java.util.Locale.ROOT);
+        String stripped = raw.strip().toUpperCase(Locale.ROOT);
+        if (stripped.isEmpty() || stripped.length() > 80) {
+            throw invalidSupply("SUPPLIER_MEMBER_CREDENTIAL_INVALID",
+                    "Loại chứng chỉ (credentialType) không hợp lệ (tối đa 80 ký tự, không để trống).");
+        }
+        return stripped;
     }
 
-    private void validateRosterMember(UUID supplier, RosterInput input) {
+    private void validateRosterMember(UUID supplier, RosterInput input, String canonicalCredType) {
         boolean hasReference = input.credentialReference() != null && !input.credentialReference().isBlank();
         if ((input.credentialReference() != null && !hasReference)
                 || hasReference != (input.credentialValidUntil() != null)
+                || (canonicalCredType != null && !hasReference)
                 || (input.status() == MemberStatus.ACTIVE && (input.credentialValidUntil() != null
                     && input.credentialValidUntil().isBefore(java.time.LocalDate.now(java.time.ZoneId.of("Asia/Ho_Chi_Minh")))
                     || "CAPTAIN".equalsIgnoreCase(input.positionCode().strip()) && !hasReference))) {
-            throw invalidSupply("SUPPLIER_MEMBER_CREDENTIAL_INVALID", "Kiểm tra tham chiếu và thời hạn chứng chỉ.");
+            throw invalidSupply("SUPPLIER_MEMBER_CREDENTIAL_INVALID", "Kiểm tra loại, tham chiếu và thời hạn chứng chỉ.");
         }
         if (input.status() != MemberStatus.INACTIVE && !Boolean.TRUE.equals(jdbc.queryForObject("""
                 SELECT EXISTS (SELECT FROM "SupplierCapability"

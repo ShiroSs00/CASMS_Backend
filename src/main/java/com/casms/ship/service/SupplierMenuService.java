@@ -35,7 +35,9 @@ public class SupplierMenuService {
                            UUID serviceId, String serviceCode, String serviceName,
                            String menuCode, String menuName, long version, String status,
                            LocalDate effectiveFrom, LocalDate effectiveTo, String evidence,
-                           Instant createdAt, List<MenuItemView> items) {}
+                           Instant createdAt, List<MenuItemView> items,
+                           boolean planningReady, boolean operationalReady, String dataOrigin,
+                           List<String> operationalBlockers) {}
 
     public record MenuInput(UUID offeringId, UUID serviceId, String menuCode, String menuName,
                             LocalDate effectiveFrom, LocalDate effectiveTo, String evidence,
@@ -403,21 +405,31 @@ public class SupplierMenuService {
                 SELECT m.menu_id, m.supplier_id, s.supplier_name, m.offering_id,
                        m.service_id, sv.service_code, sv.service_name,
                        m.menu_code, m.menu_name, m.version, m.status,
-                       m.effective_from, m.effective_to, m.evidence, m.created_at
+                       m.effective_from, m.effective_to, m.evidence, m.created_at,
+                       EXISTS (
+                           SELECT 1 FROM "MasterDataSourceEvidence" e
+                           WHERE e.entity_kind='PLAN_MENU' AND e.source_kind='ESTIMATE' AND e.entity_code=m.menu_code
+                       ) AS has_plan_marker
                 FROM "SupplierMenu" m
                 JOIN "Supplier" s ON s.supplier_id=m.supplier_id
                 JOIN "Service" sv ON sv.service_id=m.service_id
                 WHERE m.supplier_id=? AND m.menu_id=?
-                """, (rs, idx) -> new MenuView(
-                rs.getObject(1, UUID.class), rs.getObject(2, UUID.class), rs.getString(3),
-                rs.getObject(4, UUID.class), rs.getObject(5, UUID.class),
-                rs.getString(6), rs.getString(7), rs.getString(8), rs.getString(9),
-                rs.getLong(10), rs.getString(11),
-                rs.getObject(12, LocalDate.class), rs.getObject(13, LocalDate.class),
-                rs.getString(14),
-                rs.getTimestamp(15) == null ? null : rs.getTimestamp(15).toInstant(),
-                items
-        ), supplierId, menuId).stream().findFirst()
+                """, (rs, idx) -> {
+            String st = rs.getString(11);
+            UUID offId = rs.getObject(4, UUID.class);
+            boolean opReady = "ACTIVE".equals(st);
+            boolean planReady = opReady || (rs.getBoolean(16) && offId != null && !items.isEmpty());
+            List<String> blockers = opReady ? List.of() : List.of("MENU_NOT_ACTIVE");
+            return new MenuView(
+                    rs.getObject(1, UUID.class), rs.getObject(2, UUID.class), rs.getString(3),
+                    offId, rs.getObject(5, UUID.class),
+                    rs.getString(6), rs.getString(7), rs.getString(8), rs.getString(9),
+                    rs.getLong(10), st,
+                    rs.getObject(12, LocalDate.class), rs.getObject(13, LocalDate.class),
+                    rs.getString(14),
+                    rs.getTimestamp(15) == null ? null : rs.getTimestamp(15).toInstant(),
+                    items, planReady, opReady, "ESTIMATE".equals(st) ? "ESTIMATE" : "OPERATIONAL", blockers);
+        }, supplierId, menuId).stream().findFirst()
                 .orElseThrow(() -> new ResourceNotFoundException("SupplierMenu", menuId));
     }
 
