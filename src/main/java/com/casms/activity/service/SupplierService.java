@@ -276,6 +276,9 @@ public class SupplierService {
 
     private static final java.util.Set<String> HOUSEKEEPING_POSITIONS =
             java.util.Set.of("HOUSEKEEPING", "HOUSEKEEPING_SUPERVISOR", "LAUNDRY");
+    public static final java.util.Set<String> ALLOWED_UNITS = java.util.Set.of(
+            "SESSION", "HOUR", "DAY", "TRIP", "PERSON", "PERSON_DAY", "PERSON_TRIP",
+            "TEAM_DAY", "TEAM_TRIP", "GUEST", "PORTION", "ITEM", "PACKAGE", "CABIN_NIGHT", "TOUR", "MEAL");
 
     public List<Offering> offerings(UUID supplierId, UUID contractId) {
         requireExternalSupplier(supplierId, false);
@@ -294,8 +297,22 @@ public class SupplierService {
                 .filter(Objects::nonNull).count() != 1 || input.workforcePosition() != null && input.workforcePosition().isBlank()) {
             throw invalidSupply("SUPPLIER_OFFERING_TARGET_INVALID", "Chọn đúng một đối tượng cung ứng.");
         }
-        if (input.unit() == null || input.unit().isBlank()) {
-            throw invalidSupply("SUPPLIER_OFFERING_UNIT_INVALID", "Đơn vị tính (unit) không được để trống.");
+        String normalizedUnit = input.unit() == null ? "" : input.unit().strip().toUpperCase(Locale.ROOT);
+        if (normalizedUnit.isEmpty() || !ALLOWED_UNITS.contains(normalizedUnit)) {
+            throw invalidSupply("SUPPLIER_OFFERING_UNIT_INVALID",
+                    "Đơn vị tính (unit) không hợp lệ: " + input.unit());
+        }
+        if (input.unitCost() == null || input.unitCost().signum() < 0) {
+            throw invalidSupply("SUPPLIER_OFFERING_COST_INVALID", "Đơn giá vốn (unitCost) phải >= 0 và không được để trống.");
+        }
+        if (input.currency() == null || !java.util.Set.of("VND", "USD").contains(input.currency().strip().toUpperCase(Locale.ROOT))) {
+            throw invalidSupply("SUPPLIER_OFFERING_CURRENCY_INVALID", "Đơn vị tiền tệ phải là VND hoặc USD.");
+        }
+        if (input.maxQuantity() != null && input.maxQuantity() <= 0) {
+            throw invalidSupply("SUPPLIER_OFFERING_QUANTITY_INVALID", "Hạn mức (maxQuantity) phải > 0.");
+        }
+        if (input.costComponent() == null) {
+            throw invalidSupply("SUPPLIER_OFFERING_COST_COMPONENT_INVALID", "Thiếu costComponent (ALL_IN hoặc DIRECT_NON_LABOR).");
         }
         String requiredCap;
         if (input.serviceId() != null) requiredCap = "ONBOARD_SERVICE";
@@ -803,14 +820,29 @@ public class SupplierService {
             int activeMenuCount,
             int activeTeamCount,
             int activeRosterCount,
-            int insurancePlanCount) {}
+            int insurancePlanCount,
+            int usableOfferingCount,
+            int missingMenuOfferingCount) {
+        public SupplierReadiness(
+                UUID supplierId, String supplierName, String supplierType,
+                boolean classified, boolean active, boolean verified, String engagementType,
+                java.util.Set<String> capabilities, List<String> applicableActions,
+                boolean planningReady, boolean operationalReady, List<String> blockers,
+                int activeContractCount, int activeOfferingCount, int activeMenuCount,
+                int activeTeamCount, int activeRosterCount, int insurancePlanCount) {
+            this(supplierId, supplierName, supplierType, classified, active, verified, engagementType,
+                    capabilities, applicableActions, planningReady, operationalReady, blockers,
+                    activeContractCount, activeOfferingCount, activeMenuCount, activeTeamCount,
+                    activeRosterCount, insurancePlanCount, activeOfferingCount, 0);
+        }
+    }
 
     public record ReferenceOptions(List<String> units, List<String> crewPositions, List<String> housekeepingPositions) {}
 
     public ReferenceOptions referenceOptions() {
         return new ReferenceOptions(
                 List.of("SESSION", "HOUR", "DAY", "TRIP", "PERSON", "PERSON_DAY", "PERSON_TRIP",
-                        "TEAM_DAY", "TEAM_TRIP", "GUEST", "PORTION", "ITEM", "PACKAGE", "CABIN_NIGHT", "TOUR"),
+                        "TEAM_DAY", "TEAM_TRIP", "GUEST", "PORTION", "ITEM", "PACKAGE", "CABIN_NIGHT", "TOUR", "MEAL"),
                 List.of("CAPTAIN", "CHIEF_OFFICER", "CHIEF_ENGINEER", "SECOND_OFFICER", "ENGINEER",
                         "DECK_OFFICER", "DECK_CREW", "BOSUN", "SAFETY_OFFICER", "NAVIGATION_OFFICER", "CREW"),
                 List.of("HOUSEKEEPING", "HOUSEKEEPING_SUPERVISOR", "LAUNDRY")
@@ -839,16 +871,30 @@ public class SupplierService {
                 String.class, supplierId));
         boolean classified = engagement != null && !caps.isEmpty();
 
-        int activeContracts = countInt("SELECT COUNT(*) FROM \"SupplierContract\" WHERE supplier_id=? AND status='ACTIVE'", supplierId);
+        java.time.LocalDate today = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Ho_Chi_Minh"));
+        int activeContracts = countInt("""
+                SELECT COUNT(*) FROM "SupplierContract"
+                WHERE supplier_id=? AND status='ACTIVE' AND valid_from <= ? AND valid_to >= ?
+                """, supplierId, today, today);
         int activeOfferings = countInt("""
                 SELECT COUNT(*) FROM "SupplierContractOffering" o
                 JOIN "SupplierContract" k ON k.contract_id=o.contract_id
-                WHERE k.supplier_id=? AND k.status='ACTIVE' AND o.retired_at IS NULL
-                """, supplierId);
-        int activeMenus = countInt("SELECT COUNT(*) FROM \"SupplierMenu\" WHERE supplier_id=? AND status='ACTIVE'", supplierId);
+                WHERE k.supplier_id=? AND k.status='ACTIVE' AND k.valid_from <= ? AND k.valid_to >= ?
+                  AND o.retired_at IS NULL
+                """, supplierId, today, today);
+        int activeMenus = countInt("""
+                SELECT COUNT(*) FROM "SupplierMenu"
+                WHERE supplier_id=? AND status='ACTIVE'
+                  AND effective_from <= ? AND (effective_to IS NULL OR effective_to >= ?)
+                """, supplierId, today, today);
         int activeTeams = countInt("SELECT COUNT(*) FROM \"SupplierWorkforceTeam\" WHERE supplier_id=? AND status='ACTIVE'", supplierId);
         int activeRoster = countInt("SELECT COUNT(*) FROM \"SupplierWorkforceMember\" WHERE supplier_id=? AND status='ACTIVE'", supplierId);
-        int insurancePlans = countInt("SELECT COUNT(*) FROM \"InsuranceReferencePlan\" WHERE supplier_id=? AND status='ACTIVE'", supplierId);
+        // InsuranceReferencePlan schema only supports ESTIMATE and RETIRED
+        int insurancePlans = countInt("""
+                SELECT COUNT(*) FROM "InsuranceReferencePlan"
+                WHERE supplier_id=? AND status='ESTIMATE'
+                  AND effective_from <= ? AND (effective_to IS NULL OR effective_to >= ?)
+                """, supplierId, today, today);
 
         List<String> actions = new java.util.ArrayList<>();
         actions.add("PROFILE");
@@ -881,28 +927,193 @@ public class SupplierService {
         if (needsContracts && activeOfferings == 0) blockers.add("ACTIVE_OFFERING_REQUIRED");
         if ((hasCrew || hasHk) && activeTeams == 0) blockers.add("ACTIVE_WORKFORCE_TEAM_REQUIRED");
         if ((hasCrew || hasHk) && activeRoster == 0) blockers.add("ACTIVE_WORKFORCE_ROSTER_REQUIRED");
-        if (hasInsurance && insurancePlans == 0) blockers.add("ACTIVE_INSURANCE_PLAN_REQUIRED");
+        if (hasInsurance && insurancePlans == 0) blockers.add("INSURANCE_REFERENCE_PLAN_REQUIRED");
 
-        boolean needsMenu = (hasService || hasActivity) && countInt("""
-                SELECT COUNT(*) FROM "SupplierContractOffering" o
-                JOIN "SupplierContract" k ON k.contract_id=o.contract_id
-                WHERE k.supplier_id=? AND k.status='ACTIVE' AND o.retired_at IS NULL
-                  AND o.fulfillment_mode IN ('MENU_ONLY', 'HYBRID')
-                """, supplierId) > 0;
-        if (needsMenu && activeMenus == 0) blockers.add("ACTIVE_MENU_REQUIRED");
+        // Per-offering menu check: every active MENU_ONLY/HYBRID offering must have an active, effective menu
+        int missingMenuOfferings = 0;
+        if (hasService || hasActivity) {
+            missingMenuOfferings = countInt("""
+                    SELECT COUNT(*) FROM "SupplierContractOffering" o
+                    JOIN "SupplierContract" k ON k.contract_id=o.contract_id
+                    WHERE k.supplier_id=? AND k.status='ACTIVE' AND k.valid_from <= ? AND k.valid_to >= ?
+                      AND o.retired_at IS NULL
+                      AND o.fulfillment_mode IN ('MENU_ONLY', 'HYBRID')
+                      AND NOT EXISTS (
+                          SELECT 1 FROM "SupplierMenu" m
+                          WHERE m.supplier_id=k.supplier_id AND m.status='ACTIVE'
+                            AND m.effective_from <= ? AND (m.effective_to IS NULL OR m.effective_to >= ?)
+                            AND (
+                                m.offering_id=o.offering_id
+                                OR EXISTS (SELECT 1 FROM "SupplierMenuProgramItem" pi WHERE pi.menu_id=m.menu_id AND pi.offering_id=o.offering_id)
+                            )
+                      )
+                    """, supplierId, today, today, today, today);
+        }
+        if (missingMenuOfferings > 0) {
+            blockers.add(activeMenus == 0 ? "ACTIVE_MENU_REQUIRED" : "OFFERING_MISSING_ACTIVE_MENU");
+        }
 
+        int usableOfferings = Math.max(0, activeOfferings - missingMenuOfferings);
         boolean operationalReady = blockers.isEmpty();
-        boolean planningReady = classified && active && (!needsContracts || activeOfferings > 0 || countInt("""
-                SELECT COUNT(*) FROM "SupplierContractOffering" o
-                JOIN "SupplierContract" k ON k.contract_id=o.contract_id
-                WHERE k.supplier_id=? AND o.retired_at IS NULL
-                """, supplierId) > 0);
+        boolean planningReady = classified && active
+                && (!hasInsurance || insurancePlans > 0)
+                && (!needsContracts || activeOfferings > 0 || countInt("""
+                        SELECT COUNT(*) FROM "SupplierContractOffering" o
+                        JOIN "SupplierContract" k ON k.contract_id=o.contract_id
+                        WHERE k.supplier_id=? AND o.retired_at IS NULL
+                        """, supplierId) > 0);
 
         return new SupplierReadiness(
                 supplierId, name, type, classified, active, verified, engagement,
                 java.util.Collections.unmodifiableSet(caps), List.copyOf(actions),
                 planningReady, operationalReady, List.copyOf(blockers),
-                activeContracts, activeOfferings, activeMenus, activeTeams, activeRoster, insurancePlans);
+                activeContracts, activeOfferings, activeMenus, activeTeams, activeRoster,
+                insurancePlans, usableOfferings, missingMenuOfferings);
+    }
+
+    public record SupplyCatalogProgramEntry(
+            UUID offeringId, UUID contractId, String contractCode, String contractStatus,
+            String contextType, UUID contextId, String contextCode, String contextName,
+            String offeringCode, String fulfillmentMode, java.math.BigDecimal unitCost,
+            String currency, String unit, Integer maxQuantity, String costComponent,
+            boolean menuGoodsIncludedInContract, List<UUID> menuIds, List<String> blockers) {}
+
+    public record SupplyCatalogProductEntry(
+            UUID menuItemId, UUID menuId, String menuCode, long menuVersion, String menuStatus,
+            UUID offeringId, UUID contractId, String contextType, UUID contextId,
+            UUID productId, String productCode, String itemCode, String displayName,
+            String portionDescription, String unitCode, java.math.BigDecimal unitCostVnd,
+            java.math.BigDecimal referenceSalePriceVnd, String taxCode, boolean taxIncluded,
+            boolean enabled, List<String> blockers) {}
+
+    public record SupplyCatalogView(
+            UUID supplierId, UUID contractId,
+            List<SupplyCatalogProgramEntry> services,
+            List<SupplyCatalogProgramEntry> activities,
+            List<SupplyCatalogProductEntry> products) {}
+
+    @org.springframework.transaction.annotation.Transactional(readOnly = true)
+    public SupplyCatalogView supplyCatalog(UUID supplierId, UUID contractId) {
+        requireExternalSupplier(supplierId, false);
+        java.time.LocalDate today = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Ho_Chi_Minh"));
+
+        StringBuilder progSql = new StringBuilder("""
+                SELECT o.offering_id, o.contract_id, k.contract_code, k.status AS contract_status,
+                       k.valid_from, k.valid_to,
+                       o.service_id, sv.service_code, sv.service_name,
+                       o.activity_id, act.activity_code, act.activity_name,
+                       o.offering_code, o.fulfillment_mode, o.unit_cost, o.currency, o.unit,
+                       o.max_quantity, o.cost_component, o.menu_goods_included_in_contract
+                FROM "SupplierContractOffering" o
+                JOIN "SupplierContract" k ON k.contract_id=o.contract_id
+                LEFT JOIN "Service" sv ON sv.service_id=o.service_id
+                LEFT JOIN "OnboardActivity" act ON act.onboard_activity_id=o.activity_id
+                WHERE k.supplier_id=? AND o.retired_at IS NULL
+                  AND (o.service_id IS NOT NULL OR o.activity_id IS NOT NULL)
+                """);
+        List<Object> progParams = new java.util.ArrayList<>();
+        progParams.add(supplierId);
+        if (contractId != null) {
+            progSql.append(" AND o.contract_id=?");
+            progParams.add(contractId);
+        }
+        progSql.append(" ORDER BY k.status='ACTIVE' DESC, o.offering_code");
+
+        List<SupplyCatalogProgramEntry> services = new java.util.ArrayList<>();
+        List<SupplyCatalogProgramEntry> activities = new java.util.ArrayList<>();
+        for (var r : jdbc.queryForList(progSql.toString(), progParams.toArray())) {
+            UUID offId = (UUID) r.get("offering_id");
+            UUID cId = (UUID) r.get("contract_id");
+            String cStatus = String.valueOf(r.get("contract_status"));
+            java.time.LocalDate vf = r.get("valid_from") instanceof java.sql.Date d ? d.toLocalDate() : null;
+            java.time.LocalDate vt = r.get("valid_to") instanceof java.sql.Date d ? d.toLocalDate() : null;
+            String mode = r.get("fulfillment_mode") == null ? "SERVICE_ONLY" : String.valueOf(r.get("fulfillment_mode"));
+
+            List<UUID> linkedMenus = jdbc.queryForList("""
+                    SELECT DISTINCT m.menu_id FROM "SupplierMenu" m
+                    WHERE m.supplier_id=? AND m.status<>'RETIRED'
+                      AND (m.offering_id=? OR EXISTS (
+                          SELECT 1 FROM "SupplierMenuProgramItem" pi WHERE pi.menu_id=m.menu_id AND pi.offering_id=?
+                      ))
+                    """, UUID.class, supplierId, offId, offId);
+
+            List<String> blockers = new java.util.ArrayList<>();
+            if (!"ACTIVE".equals(cStatus)) blockers.add("CONTRACT_NOT_ACTIVE");
+            if (vf == null || vt == null || vf.isAfter(today) || vt.isBefore(today)) blockers.add("CONTRACT_OUT_OF_WINDOW");
+            if (("MENU_ONLY".equals(mode) || "HYBRID".equals(mode)) && linkedMenus.isEmpty()) {
+                blockers.add("MENU_REQUIRED_FOR_FULFILLMENT_MODE");
+            }
+
+            UUID svcId = (UUID) r.get("service_id");
+            UUID actId = (UUID) r.get("activity_id");
+            boolean isSvc = svcId != null;
+            var entry = new SupplyCatalogProgramEntry(
+                    offId, cId, String.valueOf(r.get("contract_code")), cStatus,
+                    isSvc ? "SERVICE" : "ACTIVITY",
+                    isSvc ? svcId : actId,
+                    isSvc ? (r.get("service_code") == null ? null : String.valueOf(r.get("service_code")))
+                          : (r.get("activity_code") == null ? null : String.valueOf(r.get("activity_code"))),
+                    isSvc ? (r.get("service_name") == null ? null : String.valueOf(r.get("service_name")))
+                          : (r.get("activity_name") == null ? null : String.valueOf(r.get("activity_name"))),
+                    String.valueOf(r.get("offering_code")), mode,
+                    (java.math.BigDecimal) r.get("unit_cost"), String.valueOf(r.get("currency")),
+                    String.valueOf(r.get("unit")), (Integer) r.get("max_quantity"),
+                    r.get("cost_component") == null ? null : String.valueOf(r.get("cost_component")),
+                    Boolean.TRUE.equals(r.get("menu_goods_included_in_contract")),
+                    linkedMenus, List.copyOf(blockers));
+            if (isSvc) services.add(entry); else activities.add(entry);
+        }
+
+        StringBuilder prodSql = new StringBuilder("""
+                SELECT i.menu_item_id, m.menu_id, m.menu_code, m.version, m.status AS menu_status,
+                       m.effective_from, m.effective_to,
+                       m.offering_id, o.contract_id, m.service_id, m.activity_id,
+                       i.product_id, p.product_code, p.status::text AS product_status,
+                       i.item_code, i.display_name, i.portion_description, i.unit_code,
+                       i.unit_cost_vnd, i.reference_sale_price_vnd, i.tax_code, i.tax_included, i.enabled
+                FROM "SupplierMenuItem" i
+                JOIN "SupplierMenu" m ON m.menu_id=i.menu_id
+                JOIN "Product" p ON p.product_id=i.product_id
+                LEFT JOIN "SupplierContractOffering" o ON o.offering_id=m.offering_id
+                WHERE m.supplier_id=? AND m.status<>'RETIRED'
+                  AND (o.offering_id IS NULL OR o.retired_at IS NULL)
+                """);
+        List<Object> prodParams = new java.util.ArrayList<>();
+        prodParams.add(supplierId);
+        if (contractId != null) {
+            prodSql.append(" AND o.contract_id=?");
+            prodParams.add(contractId);
+        }
+        prodSql.append(" ORDER BY m.menu_code, m.version DESC, i.item_code");
+
+        List<SupplyCatalogProductEntry> products = new java.util.ArrayList<>();
+        for (var r : jdbc.queryForList(prodSql.toString(), prodParams.toArray())) {
+            String mStatus = String.valueOf(r.get("menu_status"));
+            java.time.LocalDate mf = r.get("effective_from") instanceof java.sql.Date d ? d.toLocalDate() : null;
+            java.time.LocalDate mt = r.get("effective_to") instanceof java.sql.Date d ? d.toLocalDate() : null;
+            List<String> blockers = new java.util.ArrayList<>();
+            if (!"ACTIVE".equals(mStatus)) blockers.add("MENU_NOT_ACTIVE");
+            if (mf == null || mf.isAfter(today) || (mt != null && mt.isBefore(today))) blockers.add("MENU_OUT_OF_WINDOW");
+            if (!"ACTIVE".equals(r.get("product_status"))) blockers.add("PRODUCT_NOT_ACTIVE");
+            if (!Boolean.TRUE.equals(r.get("enabled"))) blockers.add("MENU_ITEM_DISABLED");
+
+            UUID svcId = (UUID) r.get("service_id");
+            UUID actId = (UUID) r.get("activity_id");
+            products.add(new SupplyCatalogProductEntry(
+                    (UUID) r.get("menu_item_id"), (UUID) r.get("menu_id"),
+                    String.valueOf(r.get("menu_code")), ((Number) r.get("version")).longValue(), mStatus,
+                    (UUID) r.get("offering_id"), (UUID) r.get("contract_id"),
+                    svcId != null ? "SERVICE" : "ACTIVITY", svcId != null ? svcId : actId,
+                    (UUID) r.get("product_id"), String.valueOf(r.get("product_code")),
+                    String.valueOf(r.get("item_code")), String.valueOf(r.get("display_name")),
+                    String.valueOf(r.get("portion_description")), String.valueOf(r.get("unit_code")),
+                    (java.math.BigDecimal) r.get("unit_cost_vnd"),
+                    (java.math.BigDecimal) r.get("reference_sale_price_vnd"),
+                    r.get("tax_code") == null ? null : String.valueOf(r.get("tax_code")),
+                    Boolean.TRUE.equals(r.get("tax_included")),
+                    Boolean.TRUE.equals(r.get("enabled")), List.copyOf(blockers)));
+        }
+        return new SupplyCatalogView(supplierId, contractId, List.copyOf(services), List.copyOf(activities), List.copyOf(products));
     }
 
     private int countInt(String sql, Object... args) {
@@ -933,7 +1144,7 @@ public class SupplierService {
                     || countInt("SELECT COUNT(*) FROM \"SupplierWorkforceMember\" WHERE supplier_id=? AND status='ACTIVE' AND upper(position_code) NOT IN ('HOUSEKEEPING','HOUSEKEEPING_SUPERVISOR','LAUNDRY')", supplierId) > 0;
             case "HOUSEKEEPING_CREW" -> countInt("SELECT COUNT(*) FROM \"SupplierWorkforceTeam\" WHERE supplier_id=? AND team_type='HOUSEKEEPING' AND status<>'RETIRED'", supplierId) > 0
                     || countInt("SELECT COUNT(*) FROM \"SupplierWorkforceMember\" WHERE supplier_id=? AND status='ACTIVE' AND upper(position_code) IN ('HOUSEKEEPING','HOUSEKEEPING_SUPERVISOR','LAUNDRY')", supplierId) > 0;
-            case "INSURANCE" -> countInt("SELECT COUNT(*) FROM \"InsuranceReferencePlan\" WHERE supplier_id=? AND status='ACTIVE'", supplierId) > 0;
+            case "INSURANCE" -> countInt("SELECT COUNT(*) FROM \"InsuranceReferencePlan\" WHERE supplier_id=? AND status='ESTIMATE'", supplierId) > 0;
             default -> false;
         };
         if (inUse) {

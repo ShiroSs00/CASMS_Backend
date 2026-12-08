@@ -59,9 +59,24 @@ public class SupplierMenuController {
         }
     }
 
-    public record ProgramItemRequest(@NotNull UUID offeringId, Integer sortOrder) {
+    public record ProgramItemRequest(
+            UUID offeringId,
+            UUID serviceId,
+            UUID activityId,
+            String offeringCode,
+            String unit,
+            BigDecimal unitCost,
+            String currency,
+            Integer maxQuantity,
+            String costComponent,
+            String fulfillmentMode,
+            Boolean menuGoodsIncludedInContract,
+            String terms,
+            Integer sortOrder) {
         SupplierMenuService.ProgramItemInput toInput() {
-            return new SupplierMenuService.ProgramItemInput(offeringId, sortOrder);
+            return new SupplierMenuService.ProgramItemInput(
+                    offeringId, serviceId, activityId, offeringCode, unit, unitCost, currency,
+                    maxQuantity, costComponent, fulfillmentMode, menuGoodsIncludedInContract, terms, sortOrder);
         }
     }
 

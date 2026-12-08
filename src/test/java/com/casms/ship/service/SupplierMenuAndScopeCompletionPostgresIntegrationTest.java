@@ -7,8 +7,17 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.casms.identity.entity.User;
 import com.casms.identity.enums.Role;
 import com.casms.identity.enums.UserStatus;
+import com.casms.identity.repository.RolePermissionRepository;
 import com.casms.identity.repository.UserRepository;
 import com.casms.security.jwt.JwtService;
+import com.casms.security.principal.CasmsPrincipal;
+import com.casms.ship.entity.*;
+import com.casms.ship.enums.*;
+import com.casms.ship.repository.*;
+import java.math.BigDecimal;
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
@@ -57,6 +66,13 @@ class SupplierMenuAndScopeCompletionPostgresIntegrationTest {
     @Autowired private ObjectMapper mapper;
     @Autowired private JwtService jwt;
     @Autowired private UserRepository userRepository;
+    @Autowired private RolePermissionRepository rolePermissionRepository;
+    @Autowired private PortRepository portRepository;
+    @Autowired private ShipRepository shipRepository;
+    @Autowired private DeckRepository deckRepository;
+    @Autowired private CabinRepository cabinRepository;
+    @Autowired private CruiseRepository cruiseRepository;
+    @Autowired private CruiseWorkHandoffService handoffs;
     @Autowired private JdbcTemplate jdbc;
 
     private User opsUser;
@@ -395,5 +411,480 @@ class SupplierMenuAndScopeCompletionPostgresIntegrationTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"modelKey\":\"conquest\",\"assetVersion\":\"1.0\"}"))
                 .andExpect(status().isForbidden());
+    }
+
+    @Test
+    @DisplayName("SUP-R01 & SUP-R04: Insurance ESTIMATE readiness, expired contract exclusion & retired workforce offering guard")
+    void supR01_and_supR04_readinessAndRetiredWorkforce() throws Exception {
+        // 1. Insurance supplier with valid ESTIMATE plan -> insurancePlanCount >= 1, operationalReady = true
+        UUID insSup = jdbc.queryForObject("""
+                SELECT DISTINCT p.supplier_id
+                FROM "InsuranceReferencePlan" p
+                JOIN "Supplier" s ON s.supplier_id=p.supplier_id
+                WHERE p.status='ESTIMATE' AND s.status='ACTIVE' AND s.verification_status='VERIFIED'
+                LIMIT 1
+                """, UUID.class);
+        assertNotNull(insSup);
+        MvcResult insRes = mvc.perform(get("/suppliers/{id}/readiness", insSup)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + opsToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.operationalReady").value(true))
+                .andExpect(jsonPath("$.data.blockers").isEmpty())
+                .andReturn();
+        assertTrue(mapper.readTree(insRes.getResponse().getContentAsString())
+                .path("data").path("insurancePlanCount").asInt() >= 1);
+
+        // 2. Expired contract must NOT count toward activeContractCount or activeOfferingCount
+        UUID expSup = UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO "Supplier" (supplier_id, supplier_name, contact_name, supplier_type, status, verification_status, engagement_type, created_at, updated_at)
+                VALUES (?, ?, 'QA', 'TOUR_OPERATOR', 'ACTIVE', 'VERIFIED', 'SHORT_TERM', now(), now())
+                """, expSup, "ExpTour-" + expSup.toString().substring(0, 6));
+        jdbc.update("INSERT INTO \"SupplierCapability\" (supplier_id, capability) VALUES (?, 'SHORE_TOUR')", expSup);
+        UUID expCtr = UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO "SupplierContract" (contract_id, supplier_id, contract_code, engagement_type, status, valid_from, valid_to, terms, signed_on, document_ref, created_by)
+                VALUES (?, ?, ?, 'SHORT_TERM', 'ACTIVE', DATE '2020-01-01', DATE '2020-12-31', 'Expired', DATE '2020-01-01', 'DOC-EXP', ?)
+                """, expCtr, expSup, "EXP-" + expCtr.toString().substring(0, 6), opsUser.getUserId());
+        UUID anyExc = jdbc.queryForObject(
+                "SELECT shore_excursion_id FROM \"ShoreExcursion\" WHERE cruise_stop_id IS NULL AND source_excursion_id IS NULL LIMIT 1",
+                UUID.class);
+        jdbc.update("""
+                INSERT INTO "SupplierContractOffering" (offering_id, contract_id, offering_code, excursion_id, unit, unit_cost, currency, cost_component)
+                VALUES (gen_random_uuid(), ?, ?, ?, 'PERSON_TRIP', 500000, 'VND', 'DIRECT_NON_LABOR')
+                """, expCtr, "OFF-EXP-" + expCtr.toString().substring(0, 6), anyExc);
+
+        mvc.perform(get("/suppliers/{id}/readiness", expSup)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + opsToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.activeContractCount").value(0))
+                .andExpect(jsonPath("$.data.activeOfferingCount").value(0))
+                .andExpect(jsonPath("$.data.operationalReady").value(false));
+
+        // 3. Retired workforce offering cannot be linked to a new workforce team
+        UUID crewSup = jdbc.queryForObject("""
+                SELECT k.supplier_id FROM "SupplierContractOffering" o
+                JOIN "SupplierContract" k ON k.contract_id=o.contract_id
+                JOIN "SupplierCapability" c ON c.supplier_id=k.supplier_id AND c.capability='CREW_SUPPLY'
+                WHERE o.workforce_position IS NOT NULL AND o.retired_at IS NULL
+                LIMIT 1
+                """, UUID.class);
+        UUID crewCtr = jdbc.queryForObject(
+                "SELECT contract_id FROM \"SupplierContract\" WHERE supplier_id=? LIMIT 1", UUID.class, crewSup);
+        UUID retiredWfOff = UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO "SupplierContractOffering" (
+                    offering_id, contract_id, offering_code, workforce_position, unit, unit_cost, currency,
+                    cost_component, retired_at, retired_reason
+                ) VALUES (?, ?, ?, 'CAPTAIN', 'TEAM_DAY', 4000000, 'VND', 'ALL_IN', now(), 'Retired WF test')
+                """, retiredWfOff, crewCtr, "RET-WF-" + retiredWfOff.toString().substring(0, 6));
+
+        mvc.perform(post("/suppliers/{id}/workforce-teams", crewSup)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + opsToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "teamCode": "TM-RET-%s",
+                                  "teamName": "Retired Offering Team",
+                                  "teamType": "SHIP_CREW",
+                                  "offeringId": "%s",
+                                  "trafficScope": "DOMESTIC",
+                                  "minPassengers": 10,
+                                  "maxPassengers": 100,
+                                  "minTripDays": 1,
+                                  "maxTripDays": 5,
+                                  "plannedHeadcount": 1,
+                                  "roleCounts": {"CAPTAIN": 1},
+                                  "pricingUnit": "TEAM_DAY",
+                                  "referenceUnitCostVnd": 4000000,
+                                  "evidence": "Retired WF offering guard test"
+                                }
+                                """.formatted(retiredWfOff.toString().substring(0, 6), retiredWfOff)))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.code").value("WORKFORCE_OFFERING_RETIRED"));
+    }
+
+    @Test
+    @DisplayName("SUP-R03 & SUP-R08: Multi-service/product aggregate save, reuse without duplicate, invalid unit rollback, cross-contract rejection & GET supply-catalog")
+    void supR03_and_supR08_multiOfferingAggregateAndSupplyCatalog() throws Exception {
+        UUID svcSup = jdbc.queryForObject("""
+                SELECT s.supplier_id FROM "Supplier" s
+                JOIN "SupplierCapability" c ON c.supplier_id=s.supplier_id AND c.capability='ONBOARD_SERVICE'
+                WHERE s.status='ACTIVE' AND s.verification_status='VERIFIED'
+                LIMIT 1
+                """, UUID.class);
+        var svcs = jdbc.queryForList("SELECT service_id FROM \"Service\" WHERE status='ACTIVE' ORDER BY service_code LIMIT 2", UUID.class);
+        var prods = jdbc.queryForList("SELECT product_id FROM \"Product\" WHERE status='ACTIVE' ORDER BY product_code LIMIT 2", UUID.class);
+        assertEquals(2, svcs.size());
+        assertEquals(2, prods.size());
+
+        // Create 2 DRAFT contracts for svcSup
+        UUID ctr1 = createDraftContract(svcSup, "CTR-SC1-" + UUID.randomUUID().toString().substring(0, 6).toUpperCase());
+        UUID ctr2 = createDraftContract(svcSup, "CTR-SC2-" + UUID.randomUUID().toString().substring(0, 6).toUpperCase());
+
+        // 1. Invalid unit in aggregate save -> 422 SUPPLIER_OFFERING_UNIT_INVALID & full rollback
+        String badCode = "OFF-BADU-" + UUID.randomUUID().toString().substring(0, 6).toUpperCase();
+        mvc.perform(post("/suppliers/{id}/menus/aggregate", svcSup)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + opsToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "contractId": "%s",
+                                  "serviceId": "%s",
+                                  "menuName": "Bad Unit Menu",
+                                  "effectiveFrom": "2026-12-08",
+                                  "evidence": "Invalid unit test",
+                                  "createDraftOffering": {
+                                    "offeringCode": "%s",
+                                    "unit": "BOGUS_UNIT_XYZ",
+                                    "unitCost": 300000,
+                                    "currency": "VND",
+                                    "costComponent": "DIRECT_NON_LABOR",
+                                    "fulfillmentMode": "HYBRID"
+                                  }
+                                }
+                                """.formatted(ctr1, svcs.get(0), badCode)))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.code").value("SUPPLIER_OFFERING_UNIT_INVALID"));
+        assertEquals(0, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM \"SupplierContractOffering\" WHERE contract_id=? AND offering_code=?",
+                Integer.class, ctr1, badCode));
+
+        // 2. Multi-service + multi-product aggregate save in ONE call (creates 2 DRAFT offerings + menu + 2 programItems + 2 productItems)
+        String aggPayload = """
+                {
+                  "contractId": "%s",
+                  "serviceId": "%s",
+                  "menuName": "Unified Supply Catalog Test",
+                  "effectiveFrom": "2026-12-08",
+                  "effectiveTo": "2029-12-31",
+                  "evidence": "SUP-R08 multi-offering test",
+                  "programItems": [
+                    {
+                      "serviceId": "%s",
+                      "unit": "SESSION",
+                      "unitCost": 450000,
+                      "currency": "VND",
+                      "maxQuantity": 20,
+                      "costComponent": "DIRECT_NON_LABOR",
+                      "fulfillmentMode": "HYBRID",
+                      "sortOrder": 0
+                    },
+                    {
+                      "serviceId": "%s",
+                      "unit": "SESSION",
+                      "unitCost": 650000,
+                      "currency": "VND",
+                      "maxQuantity": 15,
+                      "costComponent": "DIRECT_NON_LABOR",
+                      "fulfillmentMode": "SERVICE_ONLY",
+                      "sortOrder": 1
+                    }
+                  ],
+                  "items": [
+                    {
+                      "productId": "%s",
+                      "itemCode": "SC-P1",
+                      "displayName": "Product 1",
+                      "portionDescription": "1 unit",
+                      "unitCode": "ITEM",
+                      "unitCostVnd": 40000,
+                      "referenceSalePriceVnd": 90000,
+                      "taxCode": "VAT_STANDARD",
+                      "taxIncluded": false,
+                      "evidence": "SUP-R08 test"
+                    },
+                    {
+                      "productId": "%s",
+                      "itemCode": "SC-P2",
+                      "displayName": "Product 2",
+                      "portionDescription": "1 unit",
+                      "unitCode": "ITEM",
+                      "unitCostVnd": 60000,
+                      "referenceSalePriceVnd": 130000,
+                      "taxCode": "VAT_STANDARD",
+                      "taxIncluded": false,
+                      "evidence": "SUP-R08 test"
+                    }
+                  ]
+                }
+                """.formatted(ctr1, svcs.get(0), svcs.get(0), svcs.get(1), prods.get(0), prods.get(1));
+
+        MvcResult r1 = mvc.perform(post("/suppliers/{id}/menus/aggregate", svcSup)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + opsToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(aggPayload))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.programItems.length()").value(2))
+                .andExpect(jsonPath("$.data.items.length()").value(2))
+                .andReturn();
+        UUID menuId1 = UUID.fromString(mapper.readTree(r1.getResponse().getContentAsString()).path("data").path("menuId").asText());
+        int offCountAfterFirst = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM \"SupplierContractOffering\" WHERE contract_id=? AND retired_at IS NULL",
+                Integer.class, ctr1);
+        assertEquals(2, offCountAfterFirst);
+
+        // 3. Second aggregate save with same services reuses existing offerings (ZERO duplicate offerings!)
+        mvc.perform(post("/suppliers/{id}/menus/aggregate", svcSup)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + opsToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(aggPayload))
+                .andExpect(status().isCreated());
+        assertEquals(2, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM \"SupplierContractOffering\" WHERE contract_id=? AND retired_at IS NULL",
+                Integer.class, ctr1), "Re-saving must reuse existing offerings without creating duplicates");
+
+        // 4. Unified GET /suppliers/{id}/supply-catalog?contractId=ctr1 returns both services and products
+        mvc.perform(get("/suppliers/{id}/supply-catalog", svcSup)
+                        .param("contractId", ctr1.toString())
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + opsToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.services.length()").value(2))
+                .andExpect(jsonPath("$.data.products.length()").value(4)); // 2 items x 2 menus
+
+        // 5. Linking program offering from a DIFFERENT contract (ctr2) into ctr1 menu -> 422 SUPPLIER_MENU_PROGRAM_CONTRACT_MISMATCH
+        UUID offCtr2 = UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO "SupplierContractOffering" (offering_id, contract_id, offering_code, service_id, unit, unit_cost, currency, cost_component, fulfillment_mode)
+                VALUES (?, ?, ?, ?, 'SESSION', 500000, 'VND', 'DIRECT_NON_LABOR', 'SERVICE_ONLY')
+                """, offCtr2, ctr2, "OFF-C2-" + offCtr2.toString().substring(0, 6), svcs.get(1));
+
+        UUID primaryOffCtr1 = jdbc.queryForObject(
+                "SELECT offering_id FROM \"SupplierMenu\" WHERE menu_id=?", UUID.class, menuId1);
+        mvc.perform(post("/suppliers/{id}/menus/aggregate", svcSup)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + opsToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "contractId": "%s",
+                                  "offeringId": "%s",
+                                  "menuName": "Cross Contract Invalid",
+                                  "effectiveFrom": "2026-12-08",
+                                  "evidence": "Cross contract test",
+                                  "programItems": [
+                                    {"offeringId": "%s", "sortOrder": 0},
+                                    {"offeringId": "%s", "sortOrder": 1}
+                                  ]
+                                }
+                                """.formatted(ctr1, primaryOffCtr1, primaryOffCtr1, offCtr2)))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.code").value("SUPPLIER_MENU_PROGRAM_CONTRACT_MISMATCH"));
+    }
+
+    @Test
+    @DisplayName("SUP-R02: Unified activity menu validation (expired menu, stale revision 409, null allowPlanningEstimate, price reason, negative stock)")
+    void supR02_unifiedActivityMenuValidation() throws Exception {
+        // Pick a V60 ACTIVE activity product menu + its offering/supplier/activity
+        var row = jdbc.queryForMap("""
+                SELECT m.menu_id, m.version, m.supplier_id, m.offering_id, m.activity_id,
+                       i.menu_item_id, i.reference_sale_price_vnd
+                FROM "SupplierMenu" m
+                JOIN "SupplierMenuItem" i ON i.menu_id=m.menu_id AND i.enabled
+                JOIN "SupplierContractOffering" o ON o.offering_id=m.offering_id AND o.retired_at IS NULL
+                JOIN "SupplierContract" k ON k.contract_id=o.contract_id AND k.status='ACTIVE'
+                WHERE m.activity_id IS NOT NULL AND m.status='ACTIVE'
+                LIMIT 1
+                """);
+        UUID menuId = (UUID) row.get("menu_id");
+        long menuVer = ((Number) row.get("version")).longValue();
+        UUID offeringId = (UUID) row.get("offering_id");
+        UUID catActId = (UUID) row.get("activity_id");
+        UUID menuItemId = (UUID) row.get("menu_item_id");
+        BigDecimal refPrice = (BigDecimal) row.get("reference_sale_price_vnd");
+
+        // Create a DRAFT cruise with ASM handoff and an activity occurrence for catActId
+        User crm = createUser("supr2_crm", Role.CRUISE_MANAGER);
+        User asm = createUser("supr2_asm", Role.ACTIVITY_SERVICE_MANAGER);
+        String asmTok = jwt.generateToken(asm.getUsername(), asm.getUserId());
+
+        String tag = UUID.randomUUID().toString().substring(0, 6).toUpperCase();
+        Port port = new Port();
+        port.setPortCode("S2-" + tag); port.setPortName("Port " + tag);
+        port.setCountryCode("VN"); port.setTimeZoneId("Asia/Ho_Chi_Minh"); port.setStatus(PortStatus.ACTIVE);
+        port = portRepository.saveAndFlush(port);
+
+        Ship ship = new Ship();
+        ship.setShipCode("SS2-" + tag); ship.setShipName("Ship S2 " + tag);
+        ship.setStatus(ShipStatus.READY); ship.setTotalCapacity(100); ship.setTotalDecks(1);
+        ship.setCreatedByShipManagerId(opsUser.getUserId());
+        ship = shipRepository.saveAndFlush(ship);
+
+        Deck deck = new Deck(); deck.setShip(ship); deck.setDeckNumber(1); deck.setDeckName("Main");
+        deck = deckRepository.saveAndFlush(deck);
+        Cabin cabin = new Cabin(); cabin.setShip(ship); cabin.setDeck(deck); cabin.setCabinNumber("S2-" + tag);
+        cabin.setCabinType(CabinType.INTERIOR); cabin.setCapacity(2); cabin.setStatus(CabinStatus.AVAILABLE);
+        cabinRepository.saveAndFlush(cabin);
+
+        UUID modelId = UUID.randomUUID();
+        jdbc.update("INSERT INTO \"ShipModel\" (ship_model_id, ship_id, version, file_uri, file_format, status) VALUES (?, ?, '1.0', 's3://s2/m.glb', 'GLB', 'READY')", modelId, ship.getShipId());
+        UUID areaId = UUID.randomUUID();
+        jdbc.update("INSERT INTO \"ShipModelObject\" (ship_model_object_id, ship_model_id, node_key, display_name, object_type, deck_id, area_usage) VALUES (?, ?, ?, 'Workshop Area', 'FACILITY', ?, 'ACTIVITY_SPACE')", areaId, modelId, "wk_" + tag, deck.getDeckId());
+
+        Instant dep = Instant.now().plus(20, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS);
+        Instant ret = dep.plus(2, ChronoUnit.DAYS);
+        Cruise cruise = new Cruise();
+        cruise.setShip(ship); cruise.setCruiseCode("S2-" + tag); cruise.setCruiseName("Cruise S2 " + tag);
+        cruise.setCruiseType(CruiseCruiseType.MULTI_DAYS); cruise.setDeparturePort(port); cruise.setReturnPort(port);
+        cruise.setDepartureDatetime(dep); cruise.setReturnDatetime(ret); cruise.setStatus(CruiseStatus.DRAFT);
+        cruise = cruiseRepository.saveAndFlush(cruise);
+        UUID cruiseId = cruise.getCruiseId();
+
+        UUID tripId = jdbc.queryForObject("INSERT INTO \"Trip\" (trip_code, name, duration_days, duration_nights, trip_type) VALUES (?, 'T', 2, 1, 'ROUND_TRIP') RETURNING trip_id", UUID.class, "TS2-" + tag);
+        UUID verId = jdbc.queryForObject("INSERT INTO \"TripScheduleVersion\" (trip_id, version_number, status) VALUES (?, 1, 'PUBLISHED') RETURNING version_id", UUID.class, tripId);
+        jdbc.update("UPDATE \"Cruise\" SET preparation_coordinator_id=?, operating_budget_vnd=50000000, source_trip_id=?, source_version_id=?, itinerary_mode='CUSTOM' WHERE cruise_id=?",
+                crm.getUserId(), tripId, verId, cruiseId);
+        jdbc.update("INSERT INTO \"CruiseStaff\" (cruise_staff_id, cruise_id, user_id, role_in_cruise, status, assigned_at) VALUES (gen_random_uuid(), ?, ?, 'ACTIVITY_SERVICE_MANAGER', 'ACTIVE', now())",
+                cruiseId, asm.getUserId());
+
+        CasmsPrincipal crmP = new CasmsPrincipal(crm, rolePermissionRepository);
+        CasmsPrincipal asmP = new CasmsPrincipal(asm, rolePermissionRepository);
+        handoffs.send(cruiseId, CruiseWorkHandoffService.Group.ASM, "Setup", crmP);
+        long hRev = jdbc.queryForObject("SELECT revision FROM \"CruiseWorkHandoff\" WHERE cruise_id=? AND work_group='ASM'", Long.class, cruiseId);
+        handoffs.respond(cruiseId, CruiseWorkHandoffService.Group.ASM, CruiseWorkHandoffService.Action.ACCEPT, hRev, null, asmP);
+
+        UUID actOccId = UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO "OnboardActivity" (
+                    onboard_activity_id, cruise_id, source_activity_id, activity_code, activity_name, category,
+                    description, area_object_id, start_time, end_time, price, currency_code,
+                    catalog_entry, internal_guidance_allowed, internal_guidance_source, status, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, 'Occ Workshop', 'CULTURAL', 'Desc', ?, ?, ?, 300000, 'VND', false, false, false, 'PLANNED', now(), now())
+                """, actOccId, cruiseId, catActId, "AO-" + tag, areaId,
+                Timestamp.from(dep.plus(3, ChronoUnit.HOURS)), Timestamp.from(dep.plus(5, ChronoUnit.HOURS)));
+
+        // Select external activity offering
+        MvcResult selRes = mvc.perform(post("/cruise-plans/{c}/service-supply/programs/ACTIVITY/{a}", cruiseId, actOccId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + asmTok)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"offeringId\":\"" + offeringId + "\",\"quantity\":1}"))
+                .andExpect(status().isCreated()).andReturn();
+        UUID assignId = UUID.fromString(mapper.readTree(selRes.getResponse().getContentAsString()).path("data").path("assignmentId").asText());
+
+        // GET menu-options returns the active menu
+        MvcResult optRes = mvc.perform(get("/cruise-plans/{c}/service-supply/programs/ACTIVITY/{a}/menu-options", cruiseId, actOccId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + asmTok))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.menus").isNotEmpty())
+                .andReturn();
+        long assignRev = mapper.readTree(optRes.getResponse().getContentAsString()).path("data").path("assignmentRevision").asLong();
+
+        // 1. Stale expectedAssignmentRevision -> 409 MENU_ASSIGNMENT_REVISION_STALE
+        mvc.perform(put("/cruise-plans/{c}/service-supply/programs/ACTIVITY/{a}/menu", cruiseId, actOccId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + asmTok)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "assignmentId": "%s",
+                                  "menuId": "%s",
+                                  "expectedMenuVersion": %d,
+                                  "expectedAssignmentRevision": %d,
+                                  "items": [{"menuItemId": "%s", "proposedSaleAmountVnd": %s, "plannedQuantity": 5, "stockLimit": 10}]
+                                }
+                                """.formatted(assignId, menuId, menuVer, assignRev + 99, menuItemId, refPrice.toPlainString())))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("MENU_ASSIGNMENT_REVISION_STALE"));
+
+        // 2. Changed sale price without proposedSaleReason -> 422 MENU_ITEM_PRICE_REASON_REQUIRED
+        mvc.perform(put("/cruise-plans/{c}/service-supply/programs/ACTIVITY/{a}/menu", cruiseId, actOccId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + asmTok)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "assignmentId": "%s",
+                                  "menuId": "%s",
+                                  "expectedMenuVersion": %d,
+                                  "expectedAssignmentRevision": %d,
+                                  "items": [{"menuItemId": "%s", "proposedSaleAmountVnd": %s, "plannedQuantity": 5, "stockLimit": 10}]
+                                }
+                                """.formatted(assignId, menuId, menuVer, assignRev, menuItemId, refPrice.add(new BigDecimal("10000")).toPlainString())))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.code").value("MENU_ITEM_PRICE_REASON_REQUIRED"));
+
+        // 3. Negative stockLimit -> 422 MENU_ITEM_STOCK_INVALID
+        mvc.perform(put("/cruise-plans/{c}/service-supply/programs/ACTIVITY/{a}/menu", cruiseId, actOccId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + asmTok)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "assignmentId": "%s",
+                                  "menuId": "%s",
+                                  "expectedMenuVersion": %d,
+                                  "expectedAssignmentRevision": %d,
+                                  "items": [{"menuItemId": "%s", "proposedSaleAmountVnd": %s, "plannedQuantity": 5, "stockLimit": -1}]
+                                }
+                                """.formatted(assignId, menuId, menuVer, assignRev, menuItemId, refPrice.toPlainString())))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.code").value("MENU_ITEM_STOCK_INVALID"));
+
+        // 4. Omitted allowPlanningEstimate (null) -> NO 500 NPE, succeeds cleanly!
+        mvc.perform(put("/cruise-plans/{c}/service-supply/programs/ACTIVITY/{a}/menu", cruiseId, actOccId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + asmTok)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "assignmentId": "%s",
+                                  "menuId": "%s",
+                                  "expectedMenuVersion": %d,
+                                  "expectedAssignmentRevision": %d,
+                                  "items": [{"menuItemId": "%s", "proposedSaleAmountVnd": %s, "plannedQuantity": 5, "stockLimit": 10}]
+                                }
+                                """.formatted(assignId, menuId, menuVer, assignRev, menuItemId, refPrice.toPlainString())))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(1));
+
+        // 5. Expired activity menu -> excluded from GET menu-options AND rejected on PUT menu
+        java.sql.Date origEffTo = jdbc.queryForObject("SELECT effective_to FROM \"SupplierMenu\" WHERE menu_id=?", java.sql.Date.class, menuId);
+        try {
+            jdbc.update("UPDATE \"SupplierMenu\" SET effective_to = DATE '2026-12-09' WHERE menu_id=?", menuId);
+            mvc.perform(get("/cruise-plans/{c}/service-supply/programs/ACTIVITY/{a}/menu-options", cruiseId, actOccId)
+                            .header(HttpHeaders.AUTHORIZATION, "Bearer " + asmTok))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.menus").isEmpty());
+
+            mvc.perform(put("/cruise-plans/{c}/service-supply/programs/ACTIVITY/{a}/menu", cruiseId, actOccId)
+                            .header(HttpHeaders.AUTHORIZATION, "Bearer " + asmTok)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {
+                                      "assignmentId": "%s",
+                                      "menuId": "%s",
+                                      "expectedMenuVersion": %d,
+                                      "expectedAssignmentRevision": %d,
+                                      "items": [{"menuItemId": "%s", "proposedSaleAmountVnd": %s, "plannedQuantity": 5, "stockLimit": 10}]
+                                    }
+                                    """.formatted(assignId, menuId, menuVer, assignRev + 1, menuItemId, refPrice.toPlainString())))
+                    .andExpect(status().isUnprocessableEntity())
+                    .andExpect(jsonPath("$.code").value("MENU_EFFECTIVE_DATES_INVALID"));
+        } finally {
+            jdbc.update("UPDATE \"SupplierMenu\" SET effective_to = ? WHERE menu_id=?", origEffTo, menuId);
+        }
+    }
+
+    private User createUser(String prefix, Role... roles) {
+        String uniq = prefix + "_" + UUID.randomUUID().toString().substring(0, 8);
+        User u = new User();
+        u.setUsername(uniq);
+        u.setEmail(uniq + "@casms.local");
+        u.setPasswordHash("$2a$10$dummyhashdummyhashdummyhashdummyhashdummyhashdummy");
+        u.setStatus(UserStatus.ACTIVE);
+        u.setRoles(Set.of(roles));
+        return userRepository.saveAndFlush(u);
+    }
+
+    private UUID createDraftContract(UUID supplierId, String code) throws Exception {
+        MvcResult res = mvc.perform(post("/suppliers/{id}/contracts", supplierId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + opsToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "code": "%s",
+                                  "engagementType": "SHORT_TERM",
+                                  "validFrom": "2026-12-08",
+                                  "validTo": "2029-12-31",
+                                  "terms": "Draft contract"
+                                }
+                                """.formatted(code)))
+                .andExpect(status().isCreated()).andReturn();
+        return UUID.fromString(mapper.readTree(res.getResponse().getContentAsString()).path("data").path("contractId").asText());
     }
 }

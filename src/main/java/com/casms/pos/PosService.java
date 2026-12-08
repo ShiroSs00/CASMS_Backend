@@ -464,7 +464,10 @@ public class PosService {
         }
         if (!"ACTIVE".equals(String.valueOf(r.get("menu_status")))
                 || !item.supplierId().equals(r.get("menu_supplier"))
-                || !item.offeringId().equals(r.get("menu_offering"))
+                || (!item.offeringId().equals(r.get("menu_offering"))
+                    && !Boolean.TRUE.equals(jdbc.queryForObject(
+                            "SELECT EXISTS (SELECT 1 FROM \"SupplierMenuProgramItem\" WHERE menu_id=? AND offering_id=?)",
+                            Boolean.class, item.menuId(), item.offeringId())))
                 || !"ACTIVE".equals(String.valueOf(r.get("contract_status")))
                 || !"ACTIVE".equals(String.valueOf(r.get("supplier_status")))
                 || !"VERIFIED".equals(String.valueOf(r.get("verification_status")))) {

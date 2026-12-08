@@ -193,6 +193,14 @@ public class SupplierController {
         return ApiResponse.success(supplierService.referenceOptions());
     }
 
+    @GetMapping("/{id}/supply-catalog")
+    @PreAuthorize("hasAnyRole('ADMIN','OPERATIONS_MANAGER','ACTIVITY_SERVICE_MANAGER','CRUISE_MANAGER','SHIP_MANAGER','FINANCE_OFFICER')")
+    public ApiResponse<SupplierService.SupplyCatalogView> supplyCatalog(
+            @PathVariable UUID id,
+            @RequestParam(required = false) UUID contractId) {
+        return ApiResponse.success(supplierService.supplyCatalog(id, contractId));
+    }
+
     @GetMapping("/{id}/readiness")
     @PreAuthorize("hasAnyRole('ADMIN','OPERATIONS_MANAGER','ACTIVITY_SERVICE_MANAGER','CRUISE_MANAGER','SHIP_MANAGER','FINANCE_OFFICER')")
     public ApiResponse<SupplierService.SupplierReadiness> readiness(@PathVariable UUID id) {

@@ -604,3 +604,40 @@ Phạm vi áp dụng: 3 mutation endpoint nguồn cung `ACTIVITY` và 1 endpoint
 
 - `GET /api/ship-types`: bổ sung quyền đọc cho `OPERATIONS_MANAGER` (chỉ đọc; `POST`/`PUT` vẫn khóa `ADMIN`/`SHIP_MANAGER`).
 - `GET /api/servicepackage/products` và `GET /api/servicepackage/products/{id}`: bổ sung quyền đọc cho `OPERATIONS_MANAGER` (chỉ đọc; `POST`/`PUT`/`DELETE` vẫn yêu cầu `PRODUCT_MANAGE`).
+
+
+---
+
+## SUP-R01 .. SUP-R08 — Post-Integration Final Fix & Unified Supply Catalog
+
+### 1. Supplier Readiness chính xác theo hiệu lực & từng offering (SUP-R01)
+- `GET /api/suppliers/{id}/readiness` giữ nguyên 18 trường cũ và bổ sung additive:
+  - `usableOfferingCount` (`int`): số offering đang hiệu lực đã đủ cấu hình/menu.
+  - `missingMenuOfferingCount` (`int`): số offering `MENU_ONLY`/`HYBRID` đang hiệu lực nhưng chưa có menu `ACTIVE` còn hiệu lực.
+- `insurancePlanCount` đếm `InsuranceReferencePlan` có `status = 'ESTIMATE'` còn hiệu lực theo ngày (`effective_from <= today <= effective_to`), không yêu cầu trạng thái `ACTIVE`.
+- `activeContractCount`, `activeOfferingCount`, `activeMenuCount` chỉ tính các bản ghi đang nằm trong khoảng ngày hiệu lực thực tế (`Asia/Ho_Chi_Minh`).
+- Blocker chi tiết: `INSURANCE_REFERENCE_PLAN_REQUIRED`, `ACTIVE_MENU_REQUIRED`, `OFFERING_MISSING_ACTIVE_MENU`.
+
+### 2. Thống nhất Menu Dịch vụ & Menu Hoạt động (SUP-R02)
+- `GET / PUT /api/cruise-plans/{cruiseId}/service-supply/{scheduleId}/menu*` và `GET / PUT /api/cruise-plans/{cruiseId}/service-supply/programs/ACTIVITY/{activityId}/menu*` dùng chung toàn bộ logic kiểm tra:
+  - `expectedAssignmentRevision` → **409 `MENU_ASSIGNMENT_REVISION_STALE`**.
+  - `expectedMenuVersion` → **409 `MENU_VERSION_STALE`**.
+  - Hiệu lực ngày của hợp đồng (`MENU_CONTRACT_DATES_INVALID`) và menu (`MENU_EFFECTIVE_DATES_INVALID`) trong cả `GET` lẫn `PUT`.
+  - Offering chưa retire (`MENU_OFFERING_RETIRED`), supplier đủ điều kiện (`MENU_SUPPLIER_NOT_ELIGIBLE`).
+  - `allowPlanningEstimate` dùng `Boolean.TRUE.equals(...)` (bỏ trống không gây 500), yêu cầu marker `PLAN_MENU` khi dùng `ESTIMATE`.
+  - Chặn trùng `menuItemId` (`MENU_ITEM_DUPLICATE`), bắt buộc `proposedSaleReason` khi đổi giá so với `referenceSalePriceVnd` (`MENU_ITEM_PRICE_REASON_REQUIRED`), kiểm `plannedQuantity >= 0` (`MENU_ITEM_QUANTITY_INVALID`) và `stockLimit >= 0` (`MENU_ITEM_STOCK_INVALID`).
+  - Hỗ trợ cả menu gắn trực tiếp `m.offering_id` lẫn menu liên kết qua `SupplierMenuProgramItem`.
+
+### 3. Danh mục cung ứng tổng hợp — Hợp nhất Phạm vi cung ứng & Menu (SUP-R03, SUP-R08)
+- **API đọc thống nhất cho FE:** `GET /api/suppliers/{supplierId}/supply-catalog?contractId={optional}`
+  - Trả về 1 payload duy nhất gồm `services[]`, `activities[]`, `products[]` (đã loại trùng, kèm `offeringId`, `contractId`, `menuIds`/`menuId`, `menuItemId`, `fulfillmentMode`, `unitCost`, `referenceSalePriceVnd`, `unit`, `maxQuantity`, `costComponent`, `status`, `contextType`, `contextId`, `blockers`).
+  - FE có thể hợp nhất 2 màn hình **Phạm vi cung ứng** và **Menu** thành 1 màn hình **Danh mục cung ứng** duy nhất cho NCC `ONBOARD_SERVICE` / `ONBOARD_ACTIVITY`.
+- **API lưu tổng hợp 1 transaction:** `POST /api/suppliers/{supplierId}/menus/aggregate`
+  - Hỗ trợ tạo/tái sử dụng **nhiều** offering dịch vụ/hoạt động trong mảng `programItems[]` (truyền `offeringId` để gắn offering có sẵn, hoặc truyền `serviceId`/`activityId` + `unit`/`unitCost`/`currency`/`maxQuantity`/`costComponent`/`fulfillmentMode` để BE tự tái sử dụng offering khớp hoặc tạo mới trên hợp đồng `DRAFT` trong cùng transaction, không tạo trùng).
+  - Dùng chung validation của `SupplierService.createOffering()`: không mặc định thiếu `unitCost` thành `0` (`SUPPLIER_OFFERING_COST_INVALID`), kiểm chuẩn `unit` (`SUPPLIER_OFFERING_UNIT_INVALID`), `currency`, `maxQuantity`, `costComponent`, `fulfillmentMode`.
+  - Kiểm chặt `programItems`: cùng supplier, cùng hợp đồng với menu (`SUPPLIER_MENU_PROGRAM_CONTRACT_MISMATCH`), chưa retire (`SUPPLIER_MENU_OFFERING_RETIRED`), không gắn `MENU_ONLY` làm dòng dịch vụ thu phí độc lập (`SUPPLIER_MENU_PROGRAM_ITEM_MENU_ONLY_INVALID`); tái kiểm toàn bộ khi kích hoạt menu.
+
+### 4. Nhất quán Retired Offering (SUP-R04)
+- Loại trừ `o.retired_at IS NULL` khỏi mọi lựa chọn mới trên `CruiseSupplierWorkforceService` (`CRUISE_WORKFORCE_OFFERING_RETIRED`), `SupplierWorkforceTeamService` (`WORKFORCE_OFFERING_RETIRED`), `CruiseSupplierMenuService` (`MENU_OFFERING_RETIRED`), `CruiseServiceSupply` và `SupplierMenuService`.
+- `CruiseMainflowService.menuReadinessBlockers` gắn blocker cho assignment `DRAFT` tham chiếu offering đã retire; giữ nguyên assignment `CONFIRMED` và snapshot lịch sử.
+- `PosService` hỗ trợ bán `saleKind=PRODUCT` cho cả menu liên kết qua `SupplierMenuProgramItem`.

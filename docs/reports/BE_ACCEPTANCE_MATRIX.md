@@ -162,3 +162,15 @@ Ca tích hợp PostgreSQL Phase03 kiểm preflight không có fare, mở bán `C
 | Capability guards & Readiness API | `SupplierMenuAndScopeCompletionPostgresIntegrationTest` (4/4): 365Aplus chặn menu/team/gỡ capability, CREW_SUPPLY chặn HOUSEKEEPING team/roster, aggregate save + atomic rollback, retired offering bị loại | PASS |
 | OPS Read-Only Reference Catalogs | `GET /ship-types` (200), `GET /servicepackage/products` (200), `GET /suppliers/reference-options` (200), `DELETE /servicepackage/products/{id}` (403), `POST /ship-types/from-stored` (403) | PASS |
 | Regression BE-R04, BE-R11..BE-R14, V59 | `ActivitySupplyConsistencyAndIdempotencyPostgresIntegrationTest` (5/5), `AsmProgramAuthorizationPostgresTest` (4/4), `V59PlanningCompletionPostgresTest` (2/2) trên DB V60 | PASS |
+
+
+## SUP-R01 .. SUP-R08 Post-Integration Acceptance Matrix
+
+| Hạng mục | Kiểm chứng thực tế (PostgreSQL 16) | Trạng thái |
+|---|---|---|
+| SUP-R01 Readiness (Insurance `ESTIMATE`, ngày hiệu lực, thiếu menu theo offering) | `SupplierMenuAndScopeCompletionPostgresIntegrationTest.supR01_and_supR04_readinessAndRetiredWorkforce` | PASS |
+| SUP-R02 Thống nhất Activity/Service menu (expired, stale 409, null flag, price reason, stock) | `SupplierMenuAndScopeCompletionPostgresIntegrationTest.supR02_unifiedActivityMenuValidation` | PASS |
+| SUP-R03 & SUP-R08 Aggregate multi-offering, reuse no-dup, unit rollback, cross-contract, `GET supply-catalog` | `SupplierMenuAndScopeCompletionPostgresIntegrationTest.supR03_and_supR08_multiOfferingAggregateAndSupplyCatalog` | PASS |
+| SUP-R04 Retired offering workforce/menu/supply consistency | `SupplierMenuAndScopeCompletionPostgresIntegrationTest` (7/7), `V55WorkforceMenuPosUnitTest` (6/6) | PASS |
+| Regression BE-R04, BE-R11..BE-R14, V59, Checksum lock | `MigrationChecksumLockTest` (3/3), `ActivitySupplyConsistencyAndIdempotencyPostgresIntegrationTest` (5/5), `AsmProgramAuthorizationPostgresTest` (4/4), `V59PlanningCompletionPostgresTest` (2/2) | PASS |
+| Audit V210 (`scripts/Supplier_Menu_Scope_Audit.sql` trên DB `casms` V210) | 0 dòng vi phạm trên toàn bộ bảng kiểm tra | PASS |

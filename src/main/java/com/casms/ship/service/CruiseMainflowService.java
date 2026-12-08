@@ -1322,7 +1322,8 @@ SELECT EXISTS(SELECT 1 FROM "CruisePricingPolicy" p JOIN "Cruise" c USING(cruise
                       m.status<>'ACTIVE'
                       OR m.version<>cmi.menu_version_snapshot
                       OR m.supplier_id<>a.supplier_id
-                      OR m.offering_id<>a.offering_id
+                      OR (a.status='DRAFT' AND o.retired_at IS NOT NULL)
+                      OR (m.offering_id<>a.offering_id AND NOT EXISTS (SELECT 1 FROM "SupplierMenuProgramItem" pi WHERE pi.menu_id=m.menu_id AND pi.offering_id=a.offering_id))
                       OR NOT smi.enabled
                       OR p.status<>'ACTIVE'
                       OR k.status<>'ACTIVE'

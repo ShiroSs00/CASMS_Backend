@@ -999,11 +999,14 @@ public class CruiseSupplierWorkforceService {
             throw invalid("CRUISE_WORKFORCE_OFFERING_INVALID", "Offering hoặc hợp đồng của đội ngũ không hợp lệ.");
         }
         // Lock offering FOR UPDATE to serialize concurrent quota checks across overlapping cruises
-        jdbc.queryForList("""
-                SELECT o.offering_id FROM "SupplierContractOffering" o
+        var lockedOff = jdbc.queryForList("""
+                SELECT o.offering_id, o.retired_at FROM "SupplierContractOffering" o
                 JOIN "SupplierContract" k USING (contract_id)
                 WHERE o.offering_id=? FOR UPDATE OF o
-                """, UUID.class, offeringId);
+                """, offeringId);
+        if (lockedOff.isEmpty() || lockedOff.getFirst().get("retired_at") != null) {
+            throw invalid("CRUISE_WORKFORCE_OFFERING_RETIRED", "Offering nhân lực đã ngừng áp dụng, không thể chọn mới.");
+        }
 
         boolean badSupplierType = Set.of("CASMS_SIMULATION_ONLY", "INTERNAL_SHIP", "INTERNAL_FLEET", "UNRESOLVED_SOURCE")
                 .contains(String.valueOf(t.get("supplier_type")))
@@ -1326,7 +1329,7 @@ public class CruiseSupplierWorkforceService {
                 JOIN "SupplierContract" k USING (contract_id)
                 JOIN "Supplier" s USING (supplier_id)
                 JOIN "Cruise" c ON c.cruise_id=?
-                WHERE o.workforce_position IS NOT NULL AND o.cost_component IS NOT NULL
+                WHERE o.retired_at IS NULL AND o.workforce_position IS NOT NULL AND o.cost_component IS NOT NULL
                   AND k.status='ACTIVE' AND k.engagement_type IS NOT NULL
                   AND s.status='ACTIVE' AND s.verification_status='VERIFIED'
                   AND COALESCE(s.supplier_type,'') NOT IN ('CASMS_SIMULATION_ONLY','INTERNAL_SHIP','INTERNAL_FLEET','UNRESOLVED_SOURCE')
@@ -1419,7 +1422,7 @@ public class CruiseSupplierWorkforceService {
                 SELECT k.supplier_id, o.unit, o.unit_cost, o.currency, o.max_quantity
                 FROM "SupplierContractOffering" o JOIN "SupplierContract" k USING(contract_id)
                 JOIN "Supplier" s USING(supplier_id) JOIN "Cruise" c ON c.cruise_id=?
-                WHERE o.offering_id=? AND o.workforce_position IS NOT NULL AND o.cost_component IS NOT NULL
+                WHERE o.offering_id=? AND o.retired_at IS NULL AND o.workforce_position IS NOT NULL AND o.cost_component IS NOT NULL
                   AND k.status='ACTIVE' AND k.engagement_type IS NOT NULL AND s.status='ACTIVE'
                   AND s.verification_status='VERIFIED'
                   AND COALESCE(s.supplier_type,'') NOT IN ('CASMS_SIMULATION_ONLY','INTERNAL_SHIP','INTERNAL_FLEET','UNRESOLVED_SOURCE')

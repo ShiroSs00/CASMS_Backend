@@ -1,8 +1,9 @@
 package com.casms.ship.service;
 
+import com.casms.activity.service.SupplierService;
 import com.casms.common.exception.BusinessException;
 import com.casms.common.exception.ResourceNotFoundException;
-import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -16,9 +17,19 @@ import java.time.LocalDate;
 import java.util.*;
 
 @Service
-@RequiredArgsConstructor
 public class SupplierMenuService {
     private final JdbcTemplate jdbc;
+    private final SupplierService suppliers;
+
+    @Autowired
+    public SupplierMenuService(JdbcTemplate jdbc, SupplierService suppliers) {
+        this.jdbc = jdbc;
+        this.suppliers = suppliers;
+    }
+
+    public SupplierMenuService(JdbcTemplate jdbc) {
+        this(jdbc, null);
+    }
 
     public record MenuItemView(UUID menuItemId, UUID menuId, UUID productId, String productCode,
                                String itemCode, String displayName, String portionDescription, String unitCode,
@@ -66,7 +77,15 @@ public class SupplierMenuService {
                                 BigDecimal unitCostVnd, BigDecimal referenceSalePriceVnd,
                                 String taxCode, boolean taxIncluded, Boolean enabled, String evidence) {}
 
-    public record ProgramItemInput(UUID offeringId, Integer sortOrder) {}
+    public record ProgramItemInput(
+            UUID offeringId, UUID serviceId, UUID activityId, String offeringCode,
+            String unit, BigDecimal unitCost, String currency, Integer maxQuantity,
+            String costComponent, String fulfillmentMode, Boolean menuGoodsIncludedInContract,
+            String terms, Integer sortOrder) {
+        public ProgramItemInput(UUID offeringId, Integer sortOrder) {
+            this(offeringId, null, null, null, null, null, null, null, null, null, null, null, sortOrder);
+        }
+    }
 
     public record DraftOfferingInput(UUID contractId, String offeringCode, String unit,
                                      BigDecimal unitCost, String currency, Integer maxQuantity,
@@ -81,7 +100,7 @@ public class SupplierMenuService {
                                      List<MenuItemInput> items,
                                      Boolean activate) {}
 
-    private record Context(UUID serviceId, UUID activityId, UUID offeringId, String fulfillmentMode) {}
+    private record Context(UUID serviceId, UUID activityId, UUID offeringId, UUID contractId, String fulfillmentMode) {}
 
     @Transactional(readOnly = true)
     public List<MenuView> listMenus(UUID supplierId, UUID serviceId, String menuCode, String status) {
@@ -221,57 +240,67 @@ public class SupplierMenuService {
         UUID resolvedServiceId = input.serviceId();
         UUID resolvedActivityId = input.activityId();
 
-        // Optional: create DRAFT offering inside the same transaction when offeringId is absent
+        UUID resolvedContractId = input.contractId();
+
+        // Optional: create or reuse primary DRAFT offering inside the same transaction via SupplierService.createOffering
         if (resolvedOfferingId == null && input.createDraftOffering() != null) {
             DraftOfferingInput d = input.createDraftOffering();
-            UUID contractId = d.contractId() != null ? d.contractId() : input.contractId();
-            if (contractId == null) {
+            UUID targetContractId = d.contractId() != null ? d.contractId() : resolvedContractId;
+            if (targetContractId == null) {
                 throw invalid("SUPPLIER_MENU_CONTRACT_REQUIRED", "Cần chọn hợp đồng để tạo offering mới.");
             }
+            if (resolvedContractId != null && !resolvedContractId.equals(targetContractId)) {
+                throw invalid("SUPPLIER_MENU_CONTRACT_MISMATCH", "contractId của menu và offering không khớp.");
+            }
+            resolvedContractId = targetContractId;
             if ((resolvedServiceId == null) == (resolvedActivityId == null)) {
                 throw invalid("SUPPLIER_MENU_CONTEXT_INVALID", "Chọn đúng một ngữ cảnh dịch vụ hoặc hoạt động.");
             }
-            requireMenuCapability(supplierId, resolvedServiceId, resolvedActivityId);
-            if (resolvedServiceId != null) requireServiceExists(resolvedServiceId);
-            if (resolvedActivityId != null) requireActivityCatalogExists(resolvedActivityId);
+            resolvedOfferingId = findOrCreateDraftOffering(
+                    supplierId, targetContractId, resolvedServiceId, resolvedActivityId,
+                    d.offeringCode(), d.unit(), d.unitCost(), d.currency(), d.maxQuantity(),
+                    d.costComponent(), d.fulfillmentMode(), d.menuGoodsIncludedInContract(), d.terms());
+        }
 
-            var cRows = jdbc.queryForList(
-                    "SELECT status FROM \"SupplierContract\" WHERE supplier_id=? AND contract_id=? FOR UPDATE",
-                    supplierId, contractId);
-            if (cRows.isEmpty()) throw new ResourceNotFoundException("SupplierContract", contractId);
-            String cStatus = String.valueOf(cRows.getFirst().get("status"));
-            if (!"DRAFT".equals(cStatus)) {
-                throw conflict("SUPPLIER_CONTRACT_IMMUTABLE",
-                        "Hợp đồng đã " + cStatus + ". Hãy tạo version hợp đồng mới thay vì ghi đè phạm vi.");
+        // If offeringId is still null and programItems has inline offering definitions, create/reuse first as primary
+        List<ProgramItemInput> rawProgItems = input.programItems();
+        List<ProgramItemInput> resolvedProgItems = null;
+        if (rawProgItems != null) {
+            resolvedProgItems = new ArrayList<>(rawProgItems.size());
+            int idx = 0;
+            for (ProgramItemInput pi : rawProgItems) {
+                if (pi == null) throw invalid("SUPPLIER_MENU_PROGRAM_ITEM_INVALID", "Dòng chương trình không hợp lệ.");
+                UUID itemOffId = pi.offeringId();
+                if (itemOffId == null) {
+                    UUID targetContractId = resolvedContractId;
+                    if (targetContractId == null && resolvedOfferingId != null) {
+                        targetContractId = jdbc.queryForList(
+                                "SELECT contract_id FROM \"SupplierContractOffering\" WHERE offering_id=?",
+                                UUID.class, resolvedOfferingId).stream().findFirst().orElse(null);
+                    }
+                    if (targetContractId == null) {
+                        throw invalid("SUPPLIER_MENU_CONTRACT_REQUIRED", "Cần chọn hợp đồng để tạo offering cho dòng danh mục.");
+                    }
+                    UUID itemSvc = pi.serviceId() != null ? pi.serviceId() : (pi.activityId() == null ? resolvedServiceId : null);
+                    UUID itemAct = pi.activityId() != null ? pi.activityId() : (pi.serviceId() == null ? resolvedActivityId : null);
+                    itemOffId = findOrCreateDraftOffering(
+                            supplierId, targetContractId, itemSvc, itemAct,
+                            pi.offeringCode(), pi.unit(), pi.unitCost(), pi.currency(), pi.maxQuantity(),
+                            pi.costComponent(), pi.fulfillmentMode(), pi.menuGoodsIncludedInContract(), pi.terms());
+                    if (resolvedContractId == null) resolvedContractId = targetContractId;
+                }
+                if (resolvedOfferingId == null) {
+                    resolvedOfferingId = itemOffId;
+                }
+                resolvedProgItems.add(new ProgramItemInput(itemOffId, pi.sortOrder() == null ? idx : pi.sortOrder()));
+                idx++;
             }
-            String mode = d.fulfillmentMode() == null || d.fulfillmentMode().isBlank()
-                    ? ((input.items() != null && !input.items().isEmpty()) ? "HYBRID" : "SERVICE_ONLY")
-                    : d.fulfillmentMode().trim().toUpperCase(Locale.ROOT);
-            if (!Set.of("SERVICE_ONLY", "MENU_ONLY", "HYBRID").contains(mode)) {
-                throw invalid("SUPPLIER_OFFERING_FULFILLMENT_MODE_INVALID", "fulfillmentMode không hợp lệ.");
-            }
-            String code = (d.offeringCode() == null || d.offeringCode().isBlank())
-                    ? "OFF-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase(Locale.ROOT)
-                    : d.offeringCode().trim();
-            String unit = (d.unit() == null || d.unit().isBlank()) ? "SESSION" : d.unit().trim();
-            BigDecimal cost = d.unitCost() == null ? BigDecimal.ZERO : d.unitCost();
-            if (cost.signum() < 0) throw invalid("SUPPLIER_OFFERING_COST_INVALID", "Đơn giá vốn không hợp lệ.");
-            String currency = (d.currency() == null || d.currency().isBlank()) ? "VND" : d.currency().trim().toUpperCase(Locale.ROOT);
-            String comp = (d.costComponent() == null || d.costComponent().isBlank()) ? "DIRECT_NON_LABOR" : d.costComponent().trim().toUpperCase(Locale.ROOT);
-            boolean goodsIncl = Boolean.TRUE.equals(d.menuGoodsIncludedInContract()) && !"SERVICE_ONLY".equals(mode);
-
-            resolvedOfferingId = jdbc.queryForObject("""
-                    INSERT INTO "SupplierContractOffering" (
-                        contract_id, offering_code, service_id, activity_id,
-                        unit, unit_cost, currency, max_quantity, terms, cost_component,
-                        fulfillment_mode, menu_goods_included_in_contract
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    RETURNING offering_id
-                    """, UUID.class, contractId, code, resolvedServiceId, resolvedActivityId,
-                    unit, cost, currency, d.maxQuantity(), blankToNull(d.terms()), comp, mode, goodsIncl);
         }
 
         Context ctx = resolveAndValidateContext(supplierId, resolvedOfferingId, resolvedServiceId, resolvedActivityId, false);
+        if (resolvedContractId != null && ctx.contractId() != null && !resolvedContractId.equals(ctx.contractId())) {
+            throw invalid("SUPPLIER_MENU_CONTRACT_MISMATCH", "contractId không khớp với hợp đồng của offering.");
+        }
         if ("SERVICE_ONLY".equals(ctx.fulfillmentMode()) && input.items() != null && !input.items().isEmpty()) {
             throw invalid("SUPPLIER_MENU_PRODUCT_NOT_ALLOWED_FOR_SERVICE_ONLY",
                     "Offering ở chế độ SERVICE_ONLY không cho phép gắn sản phẩm bán kèm.");
@@ -326,9 +355,8 @@ public class SupplierMenuService {
         }
 
         // Write program items (SupplierMenuProgramItem) if provided, or auto-link primary offering if SERVICE_ONLY/HYBRID
-        List<ProgramItemInput> progItems = input.programItems();
-        if (progItems != null) {
-            writeProgramItems(supplierId, menuId, ctx, progItems);
+        if (resolvedProgItems != null) {
+            writeProgramItems(supplierId, menuId, ctx, resolvedProgItems);
         } else if (ctx.offeringId() != null && !"MENU_ONLY".equals(ctx.fulfillmentMode())) {
             writeProgramItems(supplierId, menuId, ctx, List.of(new ProgramItemInput(ctx.offeringId(), 0)));
         }
@@ -434,9 +462,12 @@ public class SupplierMenuService {
                 WHERE i.menu_id=?
                 """, menuId);
         long enabledProductCount = items.stream().filter(i -> Boolean.TRUE.equals(i.get("enabled"))).count();
-        Integer programItemCountObj = jdbc.queryForObject(
-                "SELECT COUNT(*) FROM \"SupplierMenuProgramItem\" WHERE menu_id=?", Integer.class, menuId);
-        int programItemCount = programItemCountObj == null ? 0 : programItemCountObj;
+        List<UUID> programOfferingIds = jdbc.queryForList(
+                "SELECT offering_id FROM \"SupplierMenuProgramItem\" WHERE menu_id=?", UUID.class, menuId);
+        for (UUID pOffId : programOfferingIds) {
+            validateProgramItemOffering(supplierId, ctx, pOffId, true);
+        }
+        int programItemCount = programOfferingIds.size();
 
         if ("SERVICE_ONLY".equals(ctx.fulfillmentMode())) {
             if (!items.isEmpty()) {
@@ -489,11 +520,12 @@ public class SupplierMenuService {
                                               boolean requireActiveContract) {
         UUID resolvedService = serviceId;
         UUID resolvedActivity = activityId;
+        UUID resolvedContract = null;
         String fulfillmentMode = null;
 
         if (offeringId != null) {
             var rows = jdbc.queryForList("""
-                    SELECT k.supplier_id, k.status AS contract_status, o.service_id, o.activity_id,
+                    SELECT k.supplier_id, k.contract_id, k.status AS contract_status, o.service_id, o.activity_id,
                            o.fulfillment_mode, o.retired_at
                     FROM "SupplierContractOffering" o
                     JOIN "SupplierContract" k ON k.contract_id=o.contract_id
@@ -527,6 +559,7 @@ public class SupplierMenuService {
             if (requireActiveContract && !"ACTIVE".equals(o.get("contract_status"))) {
                 throw invalid("SUPPLIER_MENU_CONTRACT_NOT_ACTIVE", "Hợp đồng của offering phải ACTIVE.");
             }
+            resolvedContract = (UUID) o.get("contract_id");
             fulfillmentMode = o.get("fulfillment_mode") == null ? "SERVICE_ONLY" : String.valueOf(o.get("fulfillment_mode"));
         }
 
@@ -537,7 +570,7 @@ public class SupplierMenuService {
         requireMenuCapability(supplierId, resolvedService, resolvedActivity);
         if (resolvedService != null) requireServiceExists(resolvedService);
         if (resolvedActivity != null) requireActivityCatalogExists(resolvedActivity);
-        return new Context(resolvedService, resolvedActivity, offeringId, fulfillmentMode);
+        return new Context(resolvedService, resolvedActivity, offeringId, resolvedContract, fulfillmentMode);
     }
 
     private void requireMenuCapability(UUID supplierId, UUID serviceId, UUID activityId) {
@@ -554,6 +587,61 @@ public class SupplierMenuService {
         }
     }
 
+    private UUID findOrCreateDraftOffering(UUID supplierId, UUID contractId, UUID serviceId, UUID activityId,
+                                           String offeringCode, String unit, BigDecimal unitCost, String currency,
+                                           Integer maxQuantity, String costComponent, String fulfillmentMode,
+                                           Boolean menuGoodsIncludedInContract, String terms) {
+        if (unit == null || unit.isBlank()) {
+            throw invalid("SUPPLIER_OFFERING_UNIT_INVALID", "Đơn vị tính (unit) không được để trống.");
+        }
+        String normUnit = unit.trim().toUpperCase(Locale.ROOT);
+        if (!SupplierService.ALLOWED_UNITS.contains(normUnit)) {
+            throw invalid("SUPPLIER_OFFERING_UNIT_INVALID", "Đơn vị tính (unit) không hợp lệ: " + unit);
+        }
+        if (unitCost == null || unitCost.signum() < 0) {
+            throw invalid("SUPPLIER_OFFERING_COST_INVALID", "Đơn giá vốn (unitCost) phải >= 0 và không được để trống.");
+        }
+        String normCurrency = (currency == null || currency.isBlank()) ? "VND" : currency.trim().toUpperCase(Locale.ROOT);
+        SupplierService.CostComponent comp;
+        try {
+            comp = (costComponent == null || costComponent.isBlank())
+                    ? SupplierService.CostComponent.DIRECT_NON_LABOR
+                    : SupplierService.CostComponent.valueOf(costComponent.trim().toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException ex) {
+            throw invalid("SUPPLIER_OFFERING_COST_COMPONENT_INVALID", "costComponent phải là ALL_IN hoặc DIRECT_NON_LABOR.");
+        }
+        SupplierService.FulfillmentMode mode;
+        try {
+            mode = (fulfillmentMode == null || fulfillmentMode.isBlank())
+                    ? SupplierService.FulfillmentMode.SERVICE_ONLY
+                    : SupplierService.FulfillmentMode.valueOf(fulfillmentMode.trim().toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException ex) {
+            throw invalid("SUPPLIER_OFFERING_FULFILLMENT_MODE_INVALID", "fulfillmentMode không hợp lệ.");
+        }
+        // Reuse existing non-retired offering on this contract if identical scope already exists (no duplicate!)
+        List<UUID> existing = jdbc.queryForList("""
+                SELECT o.offering_id FROM "SupplierContractOffering" o
+                JOIN "SupplierContract" k ON k.contract_id=o.contract_id
+                WHERE k.supplier_id=? AND o.contract_id=? AND o.retired_at IS NULL
+                  AND o.service_id IS NOT DISTINCT FROM ?
+                  AND o.activity_id IS NOT DISTINCT FROM ?
+                  AND upper(o.unit)=? AND o.fulfillment_mode=?
+                ORDER BY o.offering_code LIMIT 1
+                """, UUID.class, supplierId, contractId, serviceId, activityId, normUnit, mode.name());
+        if (!existing.isEmpty()) {
+            return existing.getFirst();
+        }
+        String code = (offeringCode == null || offeringCode.isBlank())
+                ? "OFF-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase(Locale.ROOT)
+                : offeringCode.trim();
+        SupplierService.Offering created = suppliers.createOffering(supplierId, contractId,
+                new SupplierService.Offering(
+                        null, code, serviceId, activityId, null, null, null, null,
+                        normUnit, unitCost, normCurrency, maxQuantity, blankToNull(terms),
+                        comp, mode, Boolean.TRUE.equals(menuGoodsIncludedInContract)));
+        return created.offeringId();
+    }
+
     private void writeProgramItems(UUID supplierId, UUID menuId, Context ctx, List<ProgramItemInput> items) {
         jdbc.update("DELETE FROM \"SupplierMenuProgramItem\" WHERE menu_id=?", menuId);
         Set<UUID> seen = new HashSet<>();
@@ -563,30 +651,50 @@ public class SupplierMenuService {
                 throw invalid("SUPPLIER_MENU_PROGRAM_ITEM_INVALID", "Thiếu offeringId trong danh mục dịch vụ/hoạt động.");
             }
             if (!seen.add(item.offeringId())) continue;
-            var rows = jdbc.queryForList("""
-                    SELECT k.supplier_id, o.service_id, o.activity_id, o.retired_at
-                    FROM "SupplierContractOffering" o
-                    JOIN "SupplierContract" k ON k.contract_id=o.contract_id
-                    WHERE o.offering_id=?
-                    """, item.offeringId());
-            if (rows.isEmpty()) throw invalid("SUPPLIER_MENU_OFFERING_NOT_FOUND", "Offering không tồn tại.");
-            var r = rows.getFirst();
-            if (!supplierId.equals(r.get("supplier_id"))) {
-                throw invalid("SUPPLIER_MENU_OFFERING_SUPPLIER_MISMATCH", "Offering không thuộc nhà cung cấp này.");
-            }
-            if (r.get("retired_at") != null) {
-                throw invalid("SUPPLIER_MENU_OFFERING_RETIRED", "Offering đã ngừng áp dụng.");
-            }
-            if (ctx.serviceId() != null && r.get("service_id") == null) {
-                throw invalid("SUPPLIER_MENU_OFFERING_SERVICE_MISMATCH", "Menu dịch vụ chỉ liên kết offering dịch vụ.");
-            }
-            if (ctx.activityId() != null && r.get("activity_id") == null) {
-                throw invalid("SUPPLIER_MENU_OFFERING_ACTIVITY_MISMATCH", "Menu hoạt động chỉ liên kết offering hoạt động.");
-            }
+            validateProgramItemOffering(supplierId, ctx, item.offeringId(), false);
             int order = item.sortOrder() == null ? idx : Math.max(0, item.sortOrder());
             jdbc.update("INSERT INTO \"SupplierMenuProgramItem\" (menu_id, offering_id, sort_order) VALUES (?, ?, ?)",
                     menuId, item.offeringId(), order);
             idx++;
+        }
+    }
+
+    private void validateProgramItemOffering(UUID supplierId, Context ctx, UUID offeringId, boolean requireActiveContract) {
+        var rows = jdbc.queryForList("""
+                SELECT k.supplier_id, k.contract_id, k.status AS contract_status,
+                       o.service_id, o.activity_id, o.fulfillment_mode, o.retired_at
+                FROM "SupplierContractOffering" o
+                JOIN "SupplierContract" k ON k.contract_id=o.contract_id
+                WHERE o.offering_id=?
+                """, offeringId);
+        if (rows.isEmpty()) throw invalid("SUPPLIER_MENU_OFFERING_NOT_FOUND", "Offering không tồn tại.");
+        var r = rows.getFirst();
+        if (!supplierId.equals(r.get("supplier_id"))) {
+            throw invalid("SUPPLIER_MENU_OFFERING_SUPPLIER_MISMATCH", "Offering không thuộc nhà cung cấp này.");
+        }
+        if (ctx.contractId() != null && !ctx.contractId().equals(r.get("contract_id"))) {
+            throw invalid("SUPPLIER_MENU_PROGRAM_CONTRACT_MISMATCH",
+                    "Offering trong danh mục phải thuộc cùng hợp đồng với menu.");
+        }
+        if (r.get("retired_at") != null) {
+            throw invalid("SUPPLIER_MENU_OFFERING_RETIRED", "Offering đã ngừng áp dụng.");
+        }
+        String cStatus = String.valueOf(r.get("contract_status"));
+        if (requireActiveContract && !"ACTIVE".equals(cStatus)) {
+            throw invalid("SUPPLIER_MENU_CONTRACT_NOT_ACTIVE", "Hợp đồng của offering chương trình phải ACTIVE.");
+        }
+        if ("CANCELLED".equals(cStatus) || "EXPIRED".equals(cStatus)) {
+            throw invalid("SUPPLIER_MENU_CONTRACT_INVALID", "Hợp đồng của offering đã hết hiệu lực hoặc bị hủy.");
+        }
+        if (ctx.serviceId() != null && r.get("service_id") == null) {
+            throw invalid("SUPPLIER_MENU_OFFERING_SERVICE_MISMATCH", "Menu dịch vụ chỉ liên kết offering dịch vụ.");
+        }
+        if (ctx.activityId() != null && r.get("activity_id") == null) {
+            throw invalid("SUPPLIER_MENU_OFFERING_ACTIVITY_MISMATCH", "Menu hoạt động chỉ liên kết offering hoạt động.");
+        }
+        if ("MENU_ONLY".equals(String.valueOf(r.get("fulfillment_mode")))) {
+            throw invalid("SUPPLIER_MENU_PROGRAM_ITEM_MENU_ONLY_INVALID",
+                    "Không gắn offering MENU_ONLY làm dòng dịch vụ thu phí độc lập.");
         }
     }
 
