@@ -844,11 +844,39 @@ public class CruisePreparationService {
                                 revenueIncomplete = true; break;
                             }
                             BigDecimal roomRate = jdbc.queryForList("""
-                                    SELECT COALESCE(p.proposed_vnd, r.amount_vnd * GREATEST(1, EXTRACT(DAY FROM (c.return_datetime - c.departure_datetime))::int))
-                                    FROM "Cruise" c
-                                    LEFT JOIN "CruiseRoomPriceProposal" p ON p.cruise_id=c.cruise_id AND p.cabin_type::text=?
-                                    LEFT JOIN "CabinNightlyBaseRate" r ON r.cabin_type::text=?
-                                    WHERE c.cruise_id=?
+                                    WITH calc AS (
+                                        SELECT
+                                            CASE
+                                                WHEN i.start_date IS NOT NULL AND i.end_date IS NOT NULL AND i.end_date > i.start_date
+                                                    THEN (i.end_date - i.start_date)::int
+                                                WHEN c.departure_datetime IS NOT NULL AND c.return_datetime IS NOT NULL
+                                                     AND (c.return_datetime AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+                                                         > (c.departure_datetime AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+                                                    THEN ((c.return_datetime AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+                                                          - (c.departure_datetime AT TIME ZONE 'Asia/Ho_Chi_Minh')::date)::int
+                                                ELSE NULL
+                                            END AS nights,
+                                            r.amount_vnd,
+                                            p.proposed_vnd,
+                                            p.revision IS NOT NULL AS has_prop,
+                                            p.ship_id AS prop_ship_id,
+                                            c.ship_id AS cur_ship_id,
+                                            p.nights AS prop_nights,
+                                            p.nightly_reference_vnd AS prop_ref_vnd
+                                        FROM "Cruise" c
+                                        LEFT JOIN "Itinerary" i ON i.cruise_id = c.cruise_id
+                                        LEFT JOIN "CruiseRoomPriceProposal" p ON p.cruise_id = c.cruise_id AND p.cabin_type::text = ?
+                                        LEFT JOIN "CabinNightlyBaseRate" r ON r.cabin_type::text = ?
+                                        WHERE c.cruise_id = ?
+                                    )
+                                    SELECT CASE
+                                        WHEN nights IS NULL OR nights <= 0 OR amount_vnd IS NULL OR amount_vnd <= 0 THEN NULL
+                                        WHEN has_prop AND (prop_ship_id IS DISTINCT FROM cur_ship_id
+                                                           OR prop_nights IS DISTINCT FROM nights
+                                                           OR prop_ref_vnd IS DISTINCT FROM amount_vnd) THEN NULL
+                                        ELSE COALESCE(proposed_vnd, amount_vnd * nights)
+                                    END
+                                    FROM calc
                                     """, BigDecimal.class, cType, cType, cruiseId).stream().findFirst().orElse(null);
                             if (roomRate == null || roomRate.signum() <= 0) {
                                 revenueIncomplete = true; break;

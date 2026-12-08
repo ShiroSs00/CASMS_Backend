@@ -35,7 +35,8 @@ public class CabinRateProposalController {
                            BigDecimal proposedRoomAmountVnd, String sourceNote, BigDecimal enteredRoomAmountVnd,
                            String reason, long revision, boolean stale) {
         public BigDecimal getAdjustmentPercent() {
-            if (enteredRoomAmountVnd==null || proposedRoomAmountVnd==null || stale) return null;
+            if (enteredRoomAmountVnd==null || proposedRoomAmountVnd==null
+                    || proposedRoomAmountVnd.signum()<=0 || stale) return null;
             return enteredRoomAmountVnd.subtract(proposedRoomAmountVnd).movePointRight(2)
                     .divide(proposedRoomAmountVnd,2,java.math.RoundingMode.HALF_UP);
         }
@@ -49,17 +50,44 @@ public class CabinRateProposalController {
     @PreAuthorize("@cruiseWorkHandoffService.coordinator(#cruiseId, authentication.principal)")
     public ApiResponse<List<Proposal>> proposals(@PathVariable UUID cruiseId) {
         return ApiResponse.success(jdbc.query("""
-                SELECT DISTINCT b.cabin_type::text AS cabin_type, i.end_date-i.start_date AS nights,
-                    r.amount_vnd, CASE WHEN i.end_date>i.start_date
-                        THEN r.amount_vnd*(i.end_date-i.start_date) END, r.source_note, p.proposed_vnd, p.reason, COALESCE(p.revision,0),
-                    p.revision IS NOT NULL AND (p.ship_id IS DISTINCT FROM c.ship_id
-                        OR p.nights IS DISTINCT FROM i.end_date-i.start_date
-                        OR p.nightly_reference_vnd IS DISTINCT FROM r.amount_vnd)
-                FROM "Cruise" c JOIN "Cabin" b ON b.ship_id=c.ship_id
-                LEFT JOIN "Itinerary" i ON i.cruise_id=c.cruise_id
-                LEFT JOIN "CabinNightlyBaseRate" r ON r.cabin_type=b.cabin_type
-                LEFT JOIN "CruiseRoomPriceProposal" p ON p.cruise_id=c.cruise_id AND p.cabin_type=b.cabin_type
-                WHERE c.cruise_id=? ORDER BY cabin_type
+                WITH calc AS (
+                    SELECT DISTINCT
+                        b.cabin_type::text AS cabin_type,
+                        CASE
+                            WHEN i.start_date IS NOT NULL AND i.end_date IS NOT NULL AND i.end_date > i.start_date
+                                THEN (i.end_date - i.start_date)::int
+                            WHEN c.departure_datetime IS NOT NULL AND c.return_datetime IS NOT NULL
+                                 AND (c.return_datetime AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+                                     > (c.departure_datetime AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+                                THEN ((c.return_datetime AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+                                      - (c.departure_datetime AT TIME ZONE 'Asia/Ho_Chi_Minh')::date)::int
+                            ELSE NULL
+                        END AS nights,
+                        r.amount_vnd,
+                        r.source_note,
+                        p.proposed_vnd,
+                        p.reason,
+                        COALESCE(p.revision, 0) AS revision,
+                        p.revision IS NOT NULL AS has_proposal,
+                        p.ship_id AS prop_ship_id,
+                        c.ship_id AS cur_ship_id,
+                        p.nights AS prop_nights,
+                        p.nightly_reference_vnd AS prop_ref_vnd
+                    FROM "Cruise" c
+                    JOIN "Cabin" b ON b.ship_id = c.ship_id
+                    LEFT JOIN "Itinerary" i ON i.cruise_id = c.cruise_id
+                    LEFT JOIN "CabinNightlyBaseRate" r ON r.cabin_type::text = b.cabin_type::text
+                    LEFT JOIN "CruiseRoomPriceProposal" p ON p.cruise_id = c.cruise_id AND p.cabin_type::text = b.cabin_type::text
+                    WHERE c.cruise_id = ?
+                )
+                SELECT cabin_type, nights, amount_vnd,
+                    CASE WHEN nights IS NOT NULL AND nights > 0 AND amount_vnd IS NOT NULL AND amount_vnd > 0
+                         THEN amount_vnd * nights END AS proposed_room_amount_vnd,
+                    source_note, proposed_vnd, reason, revision,
+                    has_proposal AND (prop_ship_id IS DISTINCT FROM cur_ship_id
+                        OR prop_nights IS DISTINCT FROM nights
+                        OR prop_ref_vnd IS DISTINCT FROM amount_vnd) AS stale
+                FROM calc ORDER BY cabin_type
                 """, (rs,row) -> new Proposal(rs.getString(1),rs.getObject(2,Integer.class),
                         rs.getBigDecimal(3),rs.getBigDecimal(4),rs.getString(5),rs.getBigDecimal(6),
                         rs.getString(7),rs.getLong(8),rs.getBoolean(9)),cruiseId));

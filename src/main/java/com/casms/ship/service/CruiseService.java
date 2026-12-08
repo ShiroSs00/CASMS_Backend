@@ -159,6 +159,8 @@ public class CruiseService {
     private final ItineraryDayRepository itineraryDayRepository;
     private final CruiseImpactAssessmentService cruiseImpactAssessmentService;
     private final CruisePreparationService cruisePreparationService;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private RegulationDocumentService regulationDocumentService;
     private final CruisePricingPolicyRepository cruisePricingPolicyRepository;
     private final OperationalIssueRepository operationalIssueRepository;
     private final CruiseAuditService cruiseAuditService;
@@ -462,6 +464,10 @@ public class CruiseService {
             scheduleMaterializationService.materializeSchedule(cruise, sourceVersion);
         }
         cruisePreparationService.initializeSections(cruise);
+        cruiseRepository.flush();
+        if (regulationDocumentService != null) {
+            regulationDocumentService.syncCruiseGeneralDocuments(cruise.getCruiseId());
+        }
         return mapToResponse(cruise);
     }
 
@@ -851,6 +857,9 @@ public class CruiseService {
 
         cruise = cruiseRepository.save(cruise);
         cruiseRepository.flush();
+        if (regulationDocumentService != null) {
+            regulationDocumentService.syncCruiseGeneralDocuments(cruiseId);
+        }
         if (departureChanged) {
             if (portWindowEvaluator != null) {
                 portWindowEvaluator.requireCruise(cruiseId);

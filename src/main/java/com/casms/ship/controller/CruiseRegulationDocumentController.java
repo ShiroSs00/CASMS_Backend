@@ -22,8 +22,18 @@ public class CruiseRegulationDocumentController {
 
     @GetMapping
     @PreAuthorize("@cruiseWorkHandoffService.mayReadPrograms(#cruiseId, authentication.principal)")
-    public ApiResponse<RegulationDocumentService.CruiseDocuments> documents(@PathVariable UUID cruiseId) {
-        return ApiResponse.success(service.cruiseDocuments(cruiseId));
+    public ApiResponse<RegulationDocumentService.CruiseDocuments> documents(
+            @PathVariable UUID cruiseId,
+            @AuthenticationPrincipal CasmsPrincipal actor) {
+        return ApiResponse.success(service.cruiseDocuments(cruiseId, actor));
+    }
+
+    @GetMapping("/versions/{documentVersionId}")
+    @PreAuthorize("@cruiseWorkHandoffService.mayReadPrograms(#cruiseId, authentication.principal)")
+    public ApiResponse<RegulationDocumentService.Document> versionDetail(
+            @PathVariable UUID cruiseId,
+            @PathVariable UUID documentVersionId) {
+        return ApiResponse.success(service.cruiseDocumentVersion(cruiseId, documentVersionId));
     }
 
     @PutMapping
@@ -31,6 +41,6 @@ public class CruiseRegulationDocumentController {
     public ApiResponse<RegulationDocumentService.CruiseDocuments> save(@PathVariable UUID cruiseId,
             @RequestHeader("If-Match") long revision, @Valid @RequestBody PrivateRegulation input,
             @AuthenticationPrincipal CasmsPrincipal actor) {
-        return ApiResponse.success(service.saveCruiseDocuments(cruiseId,revision,input.content(),actor));
+        return ApiResponse.success(service.saveCruiseDocuments(cruiseId, revision, input.content(), actor));
     }
 }

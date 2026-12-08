@@ -852,3 +852,110 @@ Giữ chung bảng `"Supplier"` và `"SupplierCapability"`; `GET /api/suppliers/
    - Server tự đối chiếu `baselineRisk` từ `BASELINE` hiện hành, xác thực gói qua `InsuranceReferencePlanService.requireForCruise()`, lưu snapshot bất biến trên `CruiseInsuranceSelection`.
    - Không làm thay đổi bảo hiểm/báo giá/hóa đơn của booking đã xác nhận; chi phí bảo hiểm cơ sở tính đúng 1 lần trong giá chuyến, bảo hiểm bổ sung chỉ tính khi hành khách chọn mua.
 
+---
+
+## Cruise Plan API Recovery (CR-01/CR-02), Giá Cabin Thống Nhất & Quy Định Chuyến
+
+### 1. Nguyên nhân gốc 2 lỗi HTTP 500 (CR-01 & CR-02) và cách khắc phục
+- **Correlation IDs đã điều tra trên `localhost:8080`:**
+  - CR-01 (`GET /api/cruise-plans/6e48faf9-68fc-429d-bae4-3dddc553c34d/cabin-rate-proposals`, `fd9ab905-7572-4bbe-b575-3161ce10cba3`, traceId `988d1e71-d0ac-43ab-89fd-26d2e1667fd6`).
+  - CR-02 (`GET /api/cruise-plans/6e48faf9-68fc-429d-bae4-3dddc553c34d`, `8d307c05-944d-4cd4-a857-f04028ae4674`, traceId `09c32f78-1681-48ee-95f8-b64e89b21444`).
+- **Nguyên nhân gốc chung (`SQLState 42883` — `org.springframework.jdbc.BadSqlGrammarException`):**
+  - Trên track DB legacy (`V1..V212`), cột `"Cabin".cabin_type` có kiểu `character varying`, trong khi `"CabinNightlyBaseRate".cabin_type` (`V48/V198`) và `"CruiseRoomPriceProposal".cabin_type` (`V50/V200`) là enum `"Cabin_cabin_type"`.
+  - Các câu JOIN so sánh trực tiếp `r.cabin_type = b.cabin_type`, `p.cabin_type = b.cabin_type` và `b.cabin_type = p.cabin_type` trong `CabinRateProposalController.proposals()`, `CruiseMainflowService.currentV3RoomRates()` và `CruiseMainflowService.roomPriceProposals()` gây lỗi `operator does not exist: "Cabin_cabin_type" = character varying`.
+- **Khắc phục:** chuẩn hóa ép kiểu `::text` ở cả hai vế so sánh `cabin_type::text` (tương thích hoàn toàn cả track legacy `VARCHAR` lẫn track consolidated enum, không sửa migration đã chạy).
+
+### 2. Công thức giá cabin chính thức (Thống nhất toàn hệ thống)
+- **Nguồn tính số đêm (`nights`) duy nhất** áp dụng đồng bộ tại `CabinRateProposalController`, `CruiseMainflowService` và `CruisePreparationService.economicsForecast()`:
+  1. Nếu `Itinerary` có `start_date`, `end_date` và `end_date > start_date` → `nights = (end_date - start_date)`.
+  2. Ngược lại, nếu `Cruise` có `departure_datetime`, `return_datetime` và ngày trở về > ngày khởi hành theo múi giờ `Asia/Ho_Chi_Minh` → `nights = (return_date_vn - departure_date_vn)`.
+  3. Thiếu dữ liệu lịch trình hoặc chuyến trong ngày (`0` đêm) → `nights = null`, `proposedRoomAmountVnd = null` (trả blocker `CABIN_RATE_BASIS_MISSING`, **không** tự mặc định `1` đêm, **không** trả 500).
+- **Công thức giá phòng đề xuất:** `proposedRoomAmountVnd = nightlyAmountVnd × nights` (không nhân hệ số boong, không nhân số người).
+- **Bảo vệ chia 0 (`adjustmentPercent`):** cả Java (`Proposal.getAdjustmentPercent()`) và SQL (`roomPriceProposals()`) kiểm tra mẫu số `> 0` (`NULLIF(..., 0)`).
+- **Stale detection:** khi đổi tàu (`ship_id`), đổi số đêm (`nights`) hoặc đổi giá tham chiếu (`nightly_reference_vnd`), đề xuất cũ tự đánh dấu `stale = true`, bị loại khỏi dự toán và kích hoạt blocker `CABIN_RATE_PROPOSAL_STALE` cho tới khi CRM cập nhật lại bằng `PUT /cabin-rate-proposals/{cabinType}` với `expectedRevision` hiện hành.
+
+### 3. Logic tự động gán quy định chung & Quyền chỉnh sửa quy định riêng
+- **Danh mục chuẩn hiện có (đã xác minh `PUBLISHED` từ `2026-12-04`):** `POL-BOOKING` (`ALL`), `POL-GUEST` (`ALL`), `POL-DOMESTIC` (`DOMESTIC`), `POL-INTERNATIONAL` (`INTERNATIONAL`). Không hardcode số lượng — hỗ trợ bổ sung văn bản OPS sau này.
+- **Căn cứ chọn phiên bản:** trạng thái `PUBLISHED`, `scope IN ('ALL', planned_scope)` và khoảng hiệu lực `[effective_from, effective_to)` tại **ngày khởi hành chuyến theo múi giờ `Asia/Ho_Chi_Minh`** (fallback `Itinerary.start_date` nếu chưa có `departure_datetime`). Không tự mặc định `DOMESTIC` khi thiếu `planned_scope` (trả blocker `CRUISE_SCOPE_REQUIRED`).
+- **Tách đồng bộ khỏi lưu quy định riêng (không ghi DB trên `GET`):**
+  - Tự động đồng bộ `CruiseRegulationDocument` tại các bước ghi: `CruiseService.create()`, `CruiseService.updateDraft()`, `RegulationDocumentService.saveCruiseDocuments()`, và `CruiseMainflowService.submit()`.
+  - `GET /api/cruise-plans/{cruiseId}/regulation-documents` không ghi DB: khi hồ sơ còn nháp (`privateRevision = 0` hoặc chưa đồng bộ), trả trực tiếp danh sách văn bản `PUBLISHED` dự kiến áp dụng; khi hồ sơ đã khóa (`SUBMITTED`/`APPROVED`), trả đúng bản đã gắn trong hồ sơ.
+- **Quy định riêng (`PUT /api/cruise-plans/{cruiseId}/regulation-documents`):**
+  - Header bắt buộc `If-Match: <privateRevision>`, body `{"content": "Markdown văn bản hoặc chuỗi rỗng"}`.
+  - Chỉ CRM phụ trách chuyến khi hồ sơ còn chỉnh sửa (`DRAFT` / `REVISION_REQUESTED`); sai revision trả `409 STALE_REVISION`; cho phép rỗng (`""` / `null` → xóa nội dung riêng, giữ nguyên quy định chung).
+
+### 4. Contract API Quy định & Cách FE nhận biết quyền chỉnh sửa / blocker
+- **Response chính thức `GET / PUT /api/cruise-plans/{cruiseId}/regulation-documents`:**
+  ```json
+  {
+    "privateRevision": 0,
+    "privateContent": null,
+    "documents": [
+      {
+        "id": "UUID (document_version_id)",
+        "documentCode": "POL-BOOKING",
+        "version": 1,
+        "revision": 2,
+        "titleVi": "...",
+        "titleEn": "...",
+        "scope": "ALL",
+        "contentVi": "...",
+        "contentEn": "...",
+        "contentFormat": "MARKDOWN",
+        "effectiveFrom": "2026-12-04",
+        "effectiveTo": null,
+        "status": "PUBLISHED",
+        "publishedAt": "..."
+      }
+    ],
+    "plannedScope": "DOMESTIC",
+    "effectiveDate": "2026-12-18",
+    "planStatus": "DRAFT",
+    "editable": true,
+    "readOnlyReason": null,
+    "synced": false,
+    "blockers": []
+  }
+  ```
+  - `editable = false` đi kèm `readOnlyReason`: `"PLAN_LOCKED"` (hồ sơ đã gửi/duyệt/khóa) hoặc `"NOT_COORDINATOR"` (không phải CRM phụ trách).
+  - `blockers[]`: `"CRUISE_SCOPE_REQUIRED"`, `"CRUISE_DEPARTURE_DATE_REQUIRED"`, `"GENERAL_REGULATION_DOCUMENTS_MISSING"`.
+
+### 5. Snapshot xét duyệt & Đọc phiên bản văn bản lịch sử
+- Khi CRM gửi hồ sơ (`POST /api/cruise-plans/{cruiseId}/submit`), BE tự đồng bộ `CruiseRegulationDocument` và chụp đồng thời:
+  - `submittedSnapshot.regulationDocumentVersions`: mảng `document_version_id`.
+  - `submittedSnapshot.regulationDocumentsSnapshot`: mảng đầy đủ `{ documentVersionId, documentCode, version, titleVi, titleEn, scope, effectiveFrom, effectiveTo, contentVi, contentEn, contentFormat }` bất biến khi OPS phát hành/retire phiên bản mới.
+  - `submittedSnapshot.privateRegulation`: `{ private_regulation_revision, private_regulation_content }`.
+- **Đọc lại đúng phiên bản lịch sử theo ID (không cần quyền quản trị OPS):**
+  - `GET /api/cruise-plans/{cruiseId}/regulation-documents/versions/{documentVersionId}` (quyền `mayReadPrograms` — CRM/OPS/ASM phụ trách chuyến).
+  - Xác thực `documentVersionId` thuộc `CruiseRegulationDocument`, `CruisePlanReview.snapshot` hoặc `BookingContract.regulation_snapshot` của chính chuyến đó; trả đúng `Document` lịch sử hoặc `404` nếu ngoài phạm vi chuyến.
+
+### 6. Bổ sung `excursions[]` vào Danh mục cung ứng (`GET /api/suppliers/{id}/supply-catalog`)
+- `SupplyCatalogView` bổ sung mảng `excursions[]` (additive, giữ nguyên `services[]`, `activities[]`, `products[]`) JOIN trực tiếp `SupplierContractOffering.excursion_id` → `ShoreExcursion.shore_excursion_id` + `Destination`, **không** lọc theo `ShoreExcursion.supplier_id` để hỗ trợ nhiều nhà cung cấp cùng cung ứng một định nghĩa tour.
+- **Cấu trúc từng phần tử `excursions[]`:**
+  ```json
+  {
+    "offeringId": "UUID",
+    "offeringCode": "CP26-...",
+    "contractId": "UUID",
+    "contractCode": "CP26-SHORT_TERM",
+    "contractStatus": "ACTIVE",
+    "excursionId": "UUID",
+    "excursionCode": "MD-EX-001",
+    "excursionName": "Tham quan vịnh bằng tàu địa phương",
+    "definitionStatus": "ACTIVE",
+    "destinationId": "UUID",
+    "destinationName": "Vịnh Hạ Long",
+    "portId": "UUID hoặc null",
+    "unit": "TOUR",
+    "unitCost": 850000,
+    "currency": "VND",
+    "maxQuantity": 40,
+    "costComponent": "ALL_IN",
+    "planningReady": true,
+    "operationalReady": true,
+    "blockers": []
+  }
+  ```
+- **Đánh giá điều kiện (đồng nhất với `CruiseServiceSupply.programOfferings`):** kiểm tra `SUPPLIER_INACTIVE`, `SUPPLIER_NOT_VERIFIED`, `SHORE_TOUR_CAPABILITY_MISSING`, `EXCURSION_DEFINITION_INVALID`, `EXCURSION_DEFINITION_NOT_ACTIVE`, `DESTINATION_NOT_ACTIVE`, `CONTRACT_NOT_ACTIVE`, `CONTRACT_OUT_OF_WINDOW`, `OFFERING_COST_INVALID`, `OFFERING_COST_COMPONENT_MISSING`.
+- FE `SupplierCatalogPanel.tsx` đọc trực tiếp `excursions[]` từ `GET /api/suppliers/{id}/supply-catalog` thay vì gọi `GET /shore-excursions/definitions?supplierId=...`.
+

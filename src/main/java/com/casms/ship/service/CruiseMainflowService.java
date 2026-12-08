@@ -44,6 +44,8 @@ import org.springframework.security.core.context.SecurityContextHolder;
 @Transactional(readOnly = true)
 public class CruiseMainflowService {
     private final JdbcTemplate jdbc;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private RegulationDocumentService regulationDocumentService;
     private final ObjectMapper mapper;
     private final PortWindowEvaluator portWindowEvaluator;
     private final ObjectProvider<CruiseService> cruiseServices;
@@ -501,7 +503,29 @@ public class CruiseMainflowService {
                 SELECT document_version_id FROM "CruiseRegulationDocument"
                 WHERE cruise_id=? ORDER BY display_order
                 """, UUID.class, id);
-        if (!documentVersions.isEmpty()) out.put("regulationDocumentVersions", documentVersions);
+        if (documentVersions.isEmpty() && regulationDocumentService != null) {
+            var regView = regulationDocumentService.cruiseDocuments(id);
+            documentVersions = regView.documents().stream().map(RegulationDocumentService.Document::id).toList();
+        }
+        if (!documentVersions.isEmpty()) {
+            out.put("regulationDocumentVersions", documentVersions);
+            out.put("regulationDocumentsSnapshot", jdbc.queryForList("""
+                    SELECT v.document_version_id AS "documentVersionId",
+                           v.document_code AS "documentCode",
+                           v.version,
+                           v.title_vi AS "titleVi",
+                           v.title_en AS "titleEn",
+                           v.scope,
+                           v.effective_from AS "effectiveFrom",
+                           v.effective_to AS "effectiveTo",
+                           v.content_vi AS "contentVi",
+                           v.content_en AS "contentEn",
+                           v.content_format AS "contentFormat"
+                    FROM "RegulationDocumentVersion" v
+                    WHERE v.document_version_id = ANY(?::uuid[])
+                    ORDER BY v.scope <> 'ALL', v.document_code, v.version
+                    """, (Object) documentVersions.toArray(UUID[]::new)));
+        }
         out.put("cruise", cruiseContent);
         out.put("regulations", json(aggregate("""
                 SELECT to_jsonb(r)-'updated_at' FROM "OperationalRegulation" r CROSS JOIN "Cruise" c
@@ -746,22 +770,37 @@ public class CruiseMainflowService {
 
     private List<Map<String, Object>> currentV3RoomRates(UUID cruiseId) {
         return jdbc.queryForList("""
-                WITH basis AS (
-                    SELECT types.cabin_type::text AS cabin_type, i.end_date-i.start_date AS nights,
+                WITH calc AS (
+                    SELECT types.cabin_type::text AS cabin_type,
+                        CASE
+                            WHEN i.start_date IS NOT NULL AND i.end_date IS NOT NULL AND i.end_date > i.start_date
+                                THEN (i.end_date - i.start_date)::int
+                            WHEN c.departure_datetime IS NOT NULL AND c.return_datetime IS NOT NULL
+                                 AND (c.return_datetime AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+                                     > (c.departure_datetime AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+                                THEN ((c.return_datetime AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+                                      - (c.departure_datetime AT TIME ZONE 'Asia/Ho_Chi_Minh')::date)::int
+                            ELSE NULL
+                        END AS nights,
                         r.amount_vnd AS nightly_reference_vnd,
                         p.revision AS proposal_revision, p.reason, p.proposed_vnd,
-                        p.revision IS NOT NULL AND (p.ship_id IS DISTINCT FROM c.ship_id
-                            OR p.nights IS DISTINCT FROM i.end_date-i.start_date
-                            OR p.nightly_reference_vnd IS DISTINCT FROM r.amount_vnd) AS stale
+                        p.ship_id AS prop_ship_id, c.ship_id AS cur_ship_id,
+                        p.nights AS prop_nights, p.nightly_reference_vnd AS prop_ref_vnd
                     FROM "Cruise" c
-                    JOIN LATERAL (SELECT DISTINCT b.cabin_type FROM "Cabin" b WHERE b.ship_id=c.ship_id) types ON true
-                    LEFT JOIN "Itinerary" i USING (cruise_id)
-                    LEFT JOIN "CabinNightlyBaseRate" r ON r.cabin_type=types.cabin_type
-                    LEFT JOIN "CruiseRoomPriceProposal" p ON p.cruise_id=c.cruise_id AND p.cabin_type=types.cabin_type
+                    JOIN LATERAL (SELECT DISTINCT b.cabin_type::text AS cabin_type FROM "Cabin" b WHERE b.ship_id=c.ship_id) types ON true
+                    LEFT JOIN "Itinerary" i ON i.cruise_id=c.cruise_id
+                    LEFT JOIN "CabinNightlyBaseRate" r ON r.cabin_type::text=types.cabin_type
+                    LEFT JOIN "CruiseRoomPriceProposal" p ON p.cruise_id=c.cruise_id AND p.cabin_type::text=types.cabin_type
                     WHERE c.cruise_id=?
+                ), basis AS (
+                    SELECT cabin_type, nights, nightly_reference_vnd, proposal_revision, reason, proposed_vnd,
+                        proposal_revision IS NOT NULL AND (prop_ship_id IS DISTINCT FROM cur_ship_id
+                            OR prop_nights IS DISTINCT FROM nights
+                            OR prop_ref_vnd IS DISTINCT FROM nightly_reference_vnd) AS stale
+                    FROM calc
                 )
                 SELECT cabin_type,nights,nightly_reference_vnd,proposal_revision,reason,stale,
-                    CASE WHEN nights>0 AND nightly_reference_vnd>0 AND NOT stale
+                    CASE WHEN nights IS NOT NULL AND nights>0 AND nightly_reference_vnd IS NOT NULL AND nightly_reference_vnd>0 AND NOT stale
                         THEN COALESCE(proposed_vnd,nightly_reference_vnd*nights) END AS room_amount_vnd,
                     CASE WHEN proposal_revision IS NULL THEN 'REFERENCE' ELSE 'PROPOSAL' END AS rate_source
                 FROM basis ORDER BY cabin_type
@@ -812,21 +851,39 @@ public class CruiseMainflowService {
 
     private List<Map<String, Object>> roomPriceProposals(UUID id) {
         return jdbc.queryForList("""
-                SELECT p.cabin_type::text, p.ship_id, p.nights, p.nightly_reference_vnd,
-                       p.proposed_vnd, p.reason, p.revision,
-                       round(100 * (p.proposed_vnd - p.nightly_reference_vnd * p.nights)
-                             / (p.nightly_reference_vnd * p.nights), 2) AS adjustment_percent,
-                       p.ship_id IS DISTINCT FROM c.ship_id
-                         OR p.nights IS DISTINCT FROM i.end_date - i.start_date
-                         OR p.nightly_reference_vnd IS DISTINCT FROM r.amount_vnd AS stale
-                FROM "CruiseRoomPriceProposal" p
-                JOIN "Cruise" c ON c.cruise_id = p.cruise_id
-                LEFT JOIN "Itinerary" i ON i.cruise_id = c.cruise_id
-                LEFT JOIN "CabinNightlyBaseRate" r ON r.cabin_type = p.cabin_type
-                WHERE p.cruise_id = ?
-                  AND EXISTS (SELECT 1 FROM "Cabin" b
-                              WHERE b.ship_id = c.ship_id AND b.cabin_type = p.cabin_type)
-                ORDER BY p.cabin_type::text
+                WITH calc AS (
+                    SELECT p.cabin_type::text AS cabin_type, p.ship_id, p.nights, p.nightly_reference_vnd,
+                           p.proposed_vnd, p.reason, p.revision, c.ship_id AS cur_ship_id, r.amount_vnd,
+                           CASE
+                               WHEN i.start_date IS NOT NULL AND i.end_date IS NOT NULL AND i.end_date > i.start_date
+                                   THEN (i.end_date - i.start_date)::int
+                               WHEN c.departure_datetime IS NOT NULL AND c.return_datetime IS NOT NULL
+                                    AND (c.return_datetime AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+                                        > (c.departure_datetime AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+                                   THEN ((c.return_datetime AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+                                         - (c.departure_datetime AT TIME ZONE 'Asia/Ho_Chi_Minh')::date)::int
+                               ELSE NULL
+                           END AS cur_nights
+                    FROM "CruiseRoomPriceProposal" p
+                    JOIN "Cruise" c ON c.cruise_id = p.cruise_id
+                    LEFT JOIN "Itinerary" i ON i.cruise_id = c.cruise_id
+                    LEFT JOIN "CabinNightlyBaseRate" r ON r.cabin_type::text = p.cabin_type::text
+                    WHERE p.cruise_id = ?
+                      AND EXISTS (SELECT 1 FROM "Cabin" b
+                                  WHERE b.ship_id = c.ship_id AND b.cabin_type::text = p.cabin_type::text)
+                )
+                SELECT cabin_type, ship_id, nights, nightly_reference_vnd,
+                       proposed_vnd, reason, revision,
+                       CASE WHEN nightly_reference_vnd IS NOT NULL AND nightly_reference_vnd > 0
+                                 AND nights IS NOT NULL AND nights > 0
+                            THEN round(100 * (proposed_vnd - nightly_reference_vnd * nights)
+                                       / NULLIF(nightly_reference_vnd * nights, 0), 2)
+                       END AS adjustment_percent,
+                       ship_id IS DISTINCT FROM cur_ship_id
+                         OR nights IS DISTINCT FROM cur_nights
+                         OR nightly_reference_vnd IS DISTINCT FROM amount_vnd AS stale
+                FROM calc
+                ORDER BY cabin_type
                 """, id);
     }
 
@@ -1695,7 +1752,10 @@ SELECT EXISTS(SELECT 1 FROM "CruisePricingPolicy" p JOIN "Cruise" c USING(cruise
         }
         jdbc.update(
                 "INSERT INTO \"CruisePlanReview\"(cruise_id) VALUES(?) ON CONFLICT DO NOTHING", id);
-        if (action.equals("SUBMIT"))
+        if (action.equals("SUBMIT")) {
+            if (regulationDocumentService != null) {
+                regulationDocumentService.syncCruiseGeneralDocuments(id);
+            }
             jdbc.update(
                     "UPDATE \"CruisePlanReview\" SET"
                         + " status=?,submitted_revision=revision+1,revision=revision+1,snapshot=?::jsonb,fingerprint=?,submitted_by=?,submitted_at=now(),reviewed_by=NULL,reviewed_at=NULL,reason=NULL,ready_at=NULL,ready_fingerprint=NULL"
@@ -1705,7 +1765,7 @@ SELECT EXISTS(SELECT 1 FROM "CruisePricingPolicy" p JOIN "Cruise" c USING(cruise
                     hash(snapshot),
                     actor,
                     id);
-        else if (action.equals("WITHDRAW"))
+        } else if (action.equals("WITHDRAW"))
             jdbc.update(
                     "UPDATE \"CruisePlanReview\" SET"
                         + " status=?,revision=revision+1,reviewed_by=NULL,reviewed_at=NULL,reason=NULL,ready_at=NULL,ready_fingerprint=NULL"

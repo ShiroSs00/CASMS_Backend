@@ -1130,11 +1130,27 @@ public class SupplierService {
             java.math.BigDecimal referenceSalePriceVnd, String taxCode, boolean taxIncluded,
             boolean enabled, List<String> blockers) {}
 
+    public record SupplyCatalogExcursionEntry(
+            UUID offeringId, String offeringCode, UUID contractId, String contractCode, String contractStatus,
+            UUID excursionId, String excursionCode, String excursionName, String definitionStatus,
+            UUID destinationId, String destinationName, UUID portId,
+            String unit, java.math.BigDecimal unitCost, String currency, Integer maxQuantity,
+            String costComponent, boolean planningReady, boolean operationalReady, List<String> blockers) {}
+
     public record SupplyCatalogView(
             UUID supplierId, UUID contractId,
             List<SupplyCatalogProgramEntry> services,
             List<SupplyCatalogProgramEntry> activities,
-            List<SupplyCatalogProductEntry> products) {}
+            List<SupplyCatalogProductEntry> products,
+            List<SupplyCatalogExcursionEntry> excursions) {
+        public SupplyCatalogView(
+                UUID supplierId, UUID contractId,
+                List<SupplyCatalogProgramEntry> services,
+                List<SupplyCatalogProgramEntry> activities,
+                List<SupplyCatalogProductEntry> products) {
+            this(supplierId, contractId, services, activities, products, List.of());
+        }
+    }
 
     @org.springframework.transaction.annotation.Transactional(readOnly = true)
     public SupplyCatalogView supplyCatalog(UUID supplierId, UUID contractId) {
@@ -1263,7 +1279,97 @@ public class SupplierService {
                     Boolean.TRUE.equals(r.get("tax_included")),
                     Boolean.TRUE.equals(r.get("enabled")), List.copyOf(blockers)));
         }
-        return new SupplyCatalogView(supplierId, contractId, List.copyOf(services), List.copyOf(activities), List.copyOf(products));
+        // Shore excursions: JOIN SupplierContractOffering.excursion_id directly with ShoreExcursion definition (multi-supplier safe)
+        var supMeta = jdbc.queryForMap(
+                "SELECT status::text AS status, COALESCE(verification_status,'') AS verif, "
+                + "EXISTS (SELECT 1 FROM \"SupplierCapability\" c WHERE c.supplier_id=s.supplier_id AND c.capability='SHORE_TOUR') AS has_shore "
+                + "FROM \"Supplier\" s WHERE s.supplier_id=?", supplierId);
+        boolean supActive = "ACTIVE".equals(supMeta.get("status"));
+        boolean supVerified = "VERIFIED".equals(supMeta.get("verif"));
+        boolean hasShoreCap = Boolean.TRUE.equals(supMeta.get("has_shore"));
+
+        StringBuilder excSql = new StringBuilder("""
+                SELECT o.offering_id, o.offering_code, o.contract_id, k.contract_code, k.status AS contract_status,
+                       k.valid_from, k.valid_to,
+                       o.excursion_id, e.excursion_code, e.excursion_name, e.status::text AS definition_status,
+                       e.cruise_stop_id, e.source_excursion_id,
+                       e.destination_id, d.destination_name, d.status::text AS destination_status,
+                       e.port_id,
+                       o.unit, o.unit_cost, o.currency, o.max_quantity, o.cost_component
+                FROM "SupplierContractOffering" o
+                JOIN "SupplierContract" k ON k.contract_id=o.contract_id
+                LEFT JOIN "ShoreExcursion" e ON e.shore_excursion_id=o.excursion_id
+                LEFT JOIN "Destination" d ON d.destination_id=e.destination_id
+                WHERE k.supplier_id=? AND o.retired_at IS NULL AND o.excursion_id IS NOT NULL
+                """);
+        List<Object> excParams = new java.util.ArrayList<>();
+        excParams.add(supplierId);
+        if (contractId != null) {
+            excSql.append(" AND o.contract_id=?");
+            excParams.add(contractId);
+        }
+        excSql.append(" ORDER BY k.status='ACTIVE' DESC, e.excursion_code, o.offering_code");
+
+        List<SupplyCatalogExcursionEntry> excursions = new java.util.ArrayList<>();
+        for (var r : jdbc.queryForList(excSql.toString(), excParams.toArray())) {
+            String cStatus = String.valueOf(r.get("contract_status"));
+            java.time.LocalDate vf = r.get("valid_from") instanceof java.sql.Date d ? d.toLocalDate() : null;
+            java.time.LocalDate vt = r.get("valid_to") instanceof java.sql.Date d ? d.toLocalDate() : null;
+            String excCode = r.get("excursion_code") == null ? null : String.valueOf(r.get("excursion_code"));
+            String excName = r.get("excursion_name") == null ? null : String.valueOf(r.get("excursion_name"));
+            String defStatus = r.get("definition_status") == null ? null : String.valueOf(r.get("definition_status"));
+            UUID destId = (UUID) r.get("destination_id");
+            String destName = r.get("destination_name") == null ? null : String.valueOf(r.get("destination_name"));
+            String destStatus = r.get("destination_status") == null ? null : String.valueOf(r.get("destination_status"));
+            java.math.BigDecimal unitCost = (java.math.BigDecimal) r.get("unit_cost");
+            String costComp = r.get("cost_component") == null ? null : String.valueOf(r.get("cost_component"));
+
+            boolean isDefinition = excCode != null && r.get("cruise_stop_id") == null && r.get("source_excursion_id") == null;
+            boolean defActive = defStatus != null && !java.util.Set.of("CANCELLED", "INACTIVE", "RETIRED", "ARCHIVED").contains(defStatus);
+            boolean destActive = destId != null && "ACTIVE".equals(destStatus);
+            boolean costValid = unitCost != null && unitCost.signum() >= 0;
+
+            List<String> blockers = new java.util.ArrayList<>();
+            if (!supActive) blockers.add("SUPPLIER_INACTIVE");
+            if (!supVerified) blockers.add("SUPPLIER_NOT_VERIFIED");
+            if (!hasShoreCap) blockers.add("SHORE_TOUR_CAPABILITY_MISSING");
+            if (!isDefinition) blockers.add("EXCURSION_DEFINITION_INVALID");
+            else if (!defActive) blockers.add("EXCURSION_DEFINITION_NOT_ACTIVE");
+            if (!destActive) blockers.add("DESTINATION_NOT_ACTIVE");
+            if (!"ACTIVE".equals(cStatus)) blockers.add("CONTRACT_NOT_ACTIVE");
+            if (vf == null || vt == null || vf.isAfter(today) || vt.isBefore(today)) blockers.add("CONTRACT_OUT_OF_WINDOW");
+            if (!costValid) blockers.add("OFFERING_COST_INVALID");
+            if (costComp == null) blockers.add("OFFERING_COST_COMPONENT_MISSING");
+
+            boolean opReady = blockers.isEmpty();
+            boolean planReady = supActive && hasShoreCap && isDefinition && defActive && destActive
+                    && costValid && costComp != null
+                    && ("ACTIVE".equals(cStatus) || "DRAFT".equals(cStatus));
+
+            excursions.add(new SupplyCatalogExcursionEntry(
+                    (UUID) r.get("offering_id"),
+                    String.valueOf(r.get("offering_code")),
+                    (UUID) r.get("contract_id"),
+                    String.valueOf(r.get("contract_code")),
+                    cStatus,
+                    (UUID) r.get("excursion_id"),
+                    excCode,
+                    excName,
+                    defStatus,
+                    destId,
+                    destName,
+                    (UUID) r.get("port_id"),
+                    String.valueOf(r.get("unit")),
+                    unitCost,
+                    String.valueOf(r.get("currency")),
+                    (Integer) r.get("max_quantity"),
+                    costComp,
+                    planReady,
+                    opReady,
+                    List.copyOf(blockers)));
+        }
+        return new SupplyCatalogView(supplierId, contractId, List.copyOf(services), List.copyOf(activities),
+                List.copyOf(products), List.copyOf(excursions));
     }
 
     private int countInt(String sql, Object... args) {
