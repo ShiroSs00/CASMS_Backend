@@ -10,7 +10,9 @@ import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.PositiveOrZero;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
+import com.casms.security.principal.CasmsPrincipal;
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 
 import java.math.BigDecimal;
@@ -161,8 +163,12 @@ public class SupplierMenuController {
     @ResponseStatus(HttpStatus.CREATED)
     @PreAuthorize("hasRole('OPERATIONS_MANAGER') and hasAuthority('SUPPLIER_UPDATE')")
     public ApiResponse<SupplierMenuService.MenuView> saveAggregate(
-            @PathVariable UUID supplierId, @Valid @RequestBody AggregateMenuRequest request) {
-        return ApiResponse.success(service.saveAggregateMenu(supplierId, request.toInput()));
+            @PathVariable UUID supplierId,
+            @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
+            @Valid @RequestBody AggregateMenuRequest request,
+            @AuthenticationPrincipal CasmsPrincipal actor) {
+        return ApiResponse.success(service.saveAggregateMenu(
+                supplierId, request.toInput(), idempotencyKey, actor == null ? null : actor.getUserId()));
     }
 
     @PutMapping("/{menuId}")

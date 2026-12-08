@@ -1,6 +1,11 @@
 package com.casms.ship.service;
 
 import com.casms.activity.service.SupplierService;
+import com.casms.trip.entity.IdempotencyRecord;
+import com.casms.trip.repository.IdempotencyRecordRepository;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import com.casms.common.exception.BusinessException;
 import com.casms.common.exception.ResourceNotFoundException;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -18,17 +23,24 @@ import java.util.*;
 
 @Service
 public class SupplierMenuService {
+    public static final String OP_SUPPLIER_MENU_AGGREGATE = "SUPPLIER_MENU_AGGREGATE";
+
     private final JdbcTemplate jdbc;
     private final SupplierService suppliers;
+    private final IdempotencyRecordRepository idempotency;
+    private final ObjectMapper objectMapper;
 
     @Autowired
-    public SupplierMenuService(JdbcTemplate jdbc, SupplierService suppliers) {
+    public SupplierMenuService(JdbcTemplate jdbc, SupplierService suppliers,
+                               IdempotencyRecordRepository idempotency, ObjectMapper objectMapper) {
         this.jdbc = jdbc;
         this.suppliers = suppliers;
+        this.idempotency = idempotency;
+        this.objectMapper = objectMapper;
     }
 
     public SupplierMenuService(JdbcTemplate jdbc) {
-        this(jdbc, null);
+        this(jdbc, null, null, null);
     }
 
     public record MenuItemView(UUID menuItemId, UUID menuId, UUID productId, String productCode,
@@ -185,6 +197,18 @@ public class SupplierMenuService {
                 Date.valueOf(input.effectiveFrom()),
                 input.effectiveTo() == null ? null : Date.valueOf(input.effectiveTo()),
                 input.evidence().trim(), supplierId, menuId);
+        // Clean stale program items whose context or contract no longer matches the updated menu
+        jdbc.update("""
+                DELETE FROM "SupplierMenuProgramItem" pi
+                USING "SupplierContractOffering" o
+                WHERE pi.menu_id=? AND pi.offering_id=o.offering_id
+                  AND (
+                      (?::uuid IS NOT NULL AND o.service_id IS NULL)
+                      OR (?::uuid IS NOT NULL AND o.activity_id IS NULL)
+                      OR (?::uuid IS NOT NULL AND o.contract_id<>?)
+                      OR o.retired_at IS NOT NULL
+                  )
+                """, menuId, ctx.serviceId(), ctx.activityId(), ctx.contractId(), ctx.contractId());
         return readMenu(supplierId, menuId);
     }
 
@@ -221,6 +245,32 @@ public class SupplierMenuService {
 
     @Transactional
     public MenuView saveAggregateMenu(UUID supplierId, AggregateMenuInput input) {
+        return saveAggregateMenu(supplierId, input, null, null);
+    }
+
+    @Transactional
+    public MenuView saveAggregateMenu(UUID supplierId, AggregateMenuInput input, String idempotencyKey, UUID actorId) {
+        String normalizedKey = normalizeIdempotencyKey(idempotencyKey);
+        String requestHash = null;
+        if (normalizedKey != null) {
+            if (actorId == null || idempotency == null || objectMapper == null) {
+                throw invalid("IDEMPOTENCY_UNAVAILABLE", "Thiếu thông tin người dùng để xử lý Idempotency-Key.");
+            }
+            requestHash = computeAggregateHash(actorId, supplierId, input);
+            int reserved = idempotency.reserveOperation(
+                    UUID.randomUUID(), actorId, OP_SUPPLIER_MENU_AGGREGATE, normalizedKey, requestHash);
+            if (reserved == 0) {
+                return replayAggregate(actorId, normalizedKey, requestHash);
+            }
+        }
+        MenuView saved = executeSaveAggregateMenu(supplierId, input);
+        if (normalizedKey != null) {
+            persistAggregateIdempotency(actorId, normalizedKey, saved);
+        }
+        return saved;
+    }
+
+    private MenuView executeSaveAggregateMenu(UUID supplierId, AggregateMenuInput input) {
         requireSupplierExists(supplierId);
         if (input == null) throw invalid("SUPPLIER_MENU_INVALID", "Thiếu dữ liệu lưu danh mục/menu tổng hợp.");
         if (input.menuName() == null || input.menuName().isBlank()) {
@@ -229,8 +279,8 @@ public class SupplierMenuService {
         if (input.effectiveFrom() == null) {
             throw invalid("SUPPLIER_MENU_DATES_REQUIRED", "Thiếu ngày hiệu lực của menu.");
         }
-        if (input.effectiveTo() != null && input.effectiveTo().isBefore(input.effectiveFrom())) {
-            throw invalid("SUPPLIER_MENU_DATES_INVALID", "effectiveTo không được trước effectiveFrom.");
+        if (input.effectiveTo() != null && !input.effectiveTo().isAfter(input.effectiveFrom())) {
+            throw invalid("SUPPLIER_MENU_DATES_INVALID", "effectiveTo phải lớn hơn effectiveFrom.");
         }
         if (input.evidence() == null || input.evidence().isBlank()) {
             throw invalid("SUPPLIER_MENU_EVIDENCE_REQUIRED", "Thiếu căn cứ/chứng cứ menu.");
@@ -618,18 +668,42 @@ public class SupplierMenuService {
         } catch (IllegalArgumentException ex) {
             throw invalid("SUPPLIER_OFFERING_FULFILLMENT_MODE_INVALID", "fulfillmentMode không hợp lệ.");
         }
-        // Reuse existing non-retired offering on this contract if identical scope already exists (no duplicate!)
-        List<UUID> existing = jdbc.queryForList("""
-                SELECT o.offering_id FROM "SupplierContractOffering" o
+        boolean reqGoodsIncl = Boolean.TRUE.equals(menuGoodsIncludedInContract);
+        String reqTerms = blankToNull(terms);
+        // Check existing non-retired offerings on this contract with the same scope
+        var existingRows = jdbc.queryForList("""
+                SELECT o.offering_id, o.unit_cost, o.currency, o.max_quantity, o.cost_component,
+                       o.menu_goods_included_in_contract, o.terms, o.ship_id, o.area_id
+                FROM "SupplierContractOffering" o
                 JOIN "SupplierContract" k ON k.contract_id=o.contract_id
                 WHERE k.supplier_id=? AND o.contract_id=? AND o.retired_at IS NULL
                   AND o.service_id IS NOT DISTINCT FROM ?
                   AND o.activity_id IS NOT DISTINCT FROM ?
                   AND upper(o.unit)=? AND o.fulfillment_mode=?
-                ORDER BY o.offering_code LIMIT 1
-                """, UUID.class, supplierId, contractId, serviceId, activityId, normUnit, mode.name());
-        if (!existing.isEmpty()) {
-            return existing.getFirst();
+                  AND o.ship_id IS NULL AND o.area_id IS NULL
+                ORDER BY o.offering_code
+                """, supplierId, contractId, serviceId, activityId, normUnit, mode.name());
+        for (var er : existingRows) {
+            BigDecimal exCost = (BigDecimal) er.get("unit_cost");
+            String exCurr = er.get("currency") == null ? "" : String.valueOf(er.get("currency")).trim().toUpperCase(Locale.ROOT);
+            Integer exMax = (Integer) er.get("max_quantity");
+            String exComp = er.get("cost_component") == null ? "" : String.valueOf(er.get("cost_component")).trim().toUpperCase(Locale.ROOT);
+            boolean exGoods = Boolean.TRUE.equals(er.get("menu_goods_included_in_contract"));
+            String exTerms = blankToNull(er.get("terms") == null ? null : String.valueOf(er.get("terms")));
+            boolean identical = exCost != null && exCost.compareTo(unitCost) == 0
+                    && normCurrency.equals(exCurr)
+                    && Objects.equals(exMax, maxQuantity)
+                    && comp.name().equals(exComp)
+                    && exGoods == reqGoodsIncl
+                    && Objects.equals(exTerms, reqTerms);
+            if (identical) {
+                return (UUID) er.get("offering_id");
+            }
+        }
+        if (!existingRows.isEmpty()) {
+            throw conflict("SUPPLIER_OFFERING_COMMERCIAL_CONFLICT",
+                    "Offering cùng phạm vi đã tồn tại trong hợp đồng với giá vốn/điều khoản thương mại khác. "
+                    + "Hãy cập nhật offering DRAFT trực tiếp hoặc giữ nguyên điều khoản hiện tại.");
         }
         String code = (offeringCode == null || offeringCode.isBlank())
                 ? "OFF-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase(Locale.ROOT)
@@ -774,8 +848,8 @@ public class SupplierMenuService {
         if (input.effectiveFrom() == null) {
             throw invalid("SUPPLIER_MENU_DATES_REQUIRED", "Thiếu ngày hiệu lực của menu.");
         }
-        if (input.effectiveTo() != null && input.effectiveTo().isBefore(input.effectiveFrom())) {
-            throw invalid("SUPPLIER_MENU_DATES_INVALID", "effectiveTo không được trước effectiveFrom.");
+        if (input.effectiveTo() != null && !input.effectiveTo().isAfter(input.effectiveFrom())) {
+            throw invalid("SUPPLIER_MENU_DATES_INVALID", "effectiveTo phải lớn hơn effectiveFrom.");
         }
         if (input.evidence() == null || input.evidence().isBlank()) {
             throw invalid("SUPPLIER_MENU_EVIDENCE_REQUIRED", "Thiếu căn cứ/chứng cứ menu.");
@@ -890,5 +964,60 @@ public class SupplierMenuService {
 
     private static BusinessException conflict(String code, String msg) {
         return new BusinessException(HttpStatus.CONFLICT, code, msg);
+    }
+
+    private String normalizeIdempotencyKey(String raw) {
+        if (raw == null || raw.isBlank()) return null;
+        try {
+            return UUID.fromString(raw.trim()).toString();
+        } catch (IllegalArgumentException ex) {
+            throw new BusinessException(HttpStatus.BAD_REQUEST, "INVALID_IDEMPOTENCY_KEY",
+                    "Idempotency-Key phải là UUID hợp lệ.");
+        }
+    }
+
+    private String computeAggregateHash(UUID actorId, UUID supplierId, AggregateMenuInput input) {
+        try {
+            String canonical = actorId + "|" + supplierId + "|" + objectMapper.writeValueAsString(input);
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            return HexFormat.of().formatHex(md.digest(canonical.getBytes(StandardCharsets.UTF_8)));
+        } catch (Exception ex) {
+            throw new IllegalStateException("Không thể tính request hash cho aggregate menu.", ex);
+        }
+    }
+
+    private MenuView replayAggregate(UUID actorId, String normalizedKey, String expectedHash) {
+        IdempotencyRecord existing = idempotency
+                .findByActorIdAndOperationAndIdempotencyKey(actorId, OP_SUPPLIER_MENU_AGGREGATE, normalizedKey)
+                .orElseThrow(() -> conflict("IDEMPOTENCY_IN_PROGRESS", "Yêu cầu lưu danh mục đang được xử lý."));
+        if (!expectedHash.equals(existing.getRequestHash())) {
+            throw conflict("IDEMPOTENCY_CONFLICT", "Idempotency-Key đã được sử dụng với payload khác.");
+        }
+        String payload = existing.getResponsePayload();
+        if (payload == null || payload.isBlank()) {
+            throw conflict("IDEMPOTENCY_IN_PROGRESS", "Yêu cầu lưu danh mục đang được xử lý.");
+        }
+        try {
+            return objectMapper.readValue(payload, MenuView.class);
+        } catch (Exception ex) {
+            throw new IllegalStateException("Dữ liệu idempotency của aggregate menu không hợp lệ.", ex);
+        }
+    }
+
+    private void persistAggregateIdempotency(UUID actorId, String normalizedKey, MenuView saved) {
+        String json;
+        try {
+            json = objectMapper.writeValueAsString(saved);
+        } catch (Exception ex) {
+            throw new IllegalStateException("Không thể tuần tự hóa kết quả aggregate menu.", ex);
+        }
+        int updated = jdbc.update("""
+                UPDATE "IdempotencyRecord"
+                SET resulting_id=?, response_payload=?
+                WHERE actor_id=? AND operation=? AND idempotency_key=?
+                """, saved.menuId(), json, actorId, OP_SUPPLIER_MENU_AGGREGATE, normalizedKey);
+        if (updated != 1) {
+            throw new IllegalStateException("Không thể lưu kết quả idempotency.");
+        }
     }
 }

@@ -198,12 +198,18 @@ public class SupplierController {
     public ApiResponse<SupplierService.SupplyCatalogView> supplyCatalog(
             @PathVariable UUID id,
             @RequestParam(required = false) UUID contractId) {
+        if (isFinanceOnlyScope() && !supplierService.isInsuranceEligible(id)) {
+            throw new org.springframework.security.access.AccessDeniedException("Finance chỉ được xem nhà cung cấp bảo hiểm đủ điều kiện.");
+        }
         return ApiResponse.success(supplierService.supplyCatalog(id, contractId));
     }
 
     @GetMapping("/{id}/readiness")
     @PreAuthorize("hasAnyRole('ADMIN','OPERATIONS_MANAGER','ACTIVITY_SERVICE_MANAGER','CRUISE_MANAGER','SHIP_MANAGER','FINANCE_OFFICER')")
     public ApiResponse<SupplierService.SupplierReadiness> readiness(@PathVariable UUID id) {
+        if (isFinanceOnlyScope() && !supplierService.isInsuranceEligible(id)) {
+            throw new org.springframework.security.access.AccessDeniedException("Finance chỉ được xem nhà cung cấp bảo hiểm đủ điều kiện.");
+        }
         return ApiResponse.success(supplierService.readiness(id));
     }
 
@@ -306,6 +312,64 @@ public class SupplierController {
     public ApiResponse<List<SupplierService.ServiceStation>> stations(@PathVariable UUID id,
             @PathVariable UUID contractId, @PathVariable UUID offeringId) {
         return ApiResponse.success(supplierService.stations(id, contractId, offeringId));
+    }
+
+    public record RetireOfferingRequest(String reason) {}
+
+    @PutMapping("/{id}/contracts/{contractId}")
+    @PreAuthorize("hasRole('OPERATIONS_MANAGER') and hasAuthority('SUPPLIER_UPDATE')")
+    public ApiResponse<SupplierService.Contract> updateDraftContract(
+            @PathVariable UUID id, @PathVariable UUID contractId,
+            @Valid @RequestBody ContractRequest request) {
+        return ApiResponse.success(supplierService.updateDraftContract(id, contractId,
+                new SupplierService.ContractDraft(request.code(), request.engagementType(),
+                        request.validFrom(), request.validTo(), request.terms())));
+    }
+
+    @DeleteMapping("/{id}/contracts/{contractId}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    @PreAuthorize("hasRole('OPERATIONS_MANAGER') and hasAuthority('SUPPLIER_UPDATE')")
+    public void deleteDraftContract(@PathVariable UUID id, @PathVariable UUID contractId) {
+        supplierService.deleteDraftContract(id, contractId);
+    }
+
+    @PutMapping("/{id}/contracts/{contractId}/offerings/{offeringId}")
+    @PreAuthorize("hasRole('OPERATIONS_MANAGER') and hasAuthority('SUPPLIER_UPDATE')")
+    public ApiResponse<SupplierService.Offering> updateDraftOffering(
+            @PathVariable UUID id, @PathVariable UUID contractId, @PathVariable UUID offeringId,
+            @Valid @RequestBody OfferingRequest request) {
+        return ApiResponse.success(supplierService.updateDraftOffering(id, contractId, offeringId,
+                new SupplierService.Offering(offeringId, request.code(), request.serviceId(), request.activityId(),
+                        request.excursionId(), request.workforcePosition(), request.shipId(), request.areaId(),
+                        request.unit(), request.unitCost(), request.currency() == null ? "VND" : request.currency().name(), request.maxQuantity(), request.terms(),
+                        request.costComponent(), request.fulfillmentMode(),
+                        Boolean.TRUE.equals(request.menuGoodsIncludedInContract()))));
+    }
+
+    @DeleteMapping("/{id}/contracts/{contractId}/offerings/{offeringId}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    @PreAuthorize("hasRole('OPERATIONS_MANAGER') and hasAuthority('SUPPLIER_UPDATE')")
+    public void deleteDraftOffering(
+            @PathVariable UUID id, @PathVariable UUID contractId, @PathVariable UUID offeringId) {
+        supplierService.deleteDraftOffering(id, contractId, offeringId);
+    }
+
+    @PostMapping("/{id}/contracts/{contractId}/offerings/{offeringId}/retire")
+    @PreAuthorize("hasRole('OPERATIONS_MANAGER') and hasAuthority('SUPPLIER_UPDATE')")
+    public ApiResponse<SupplierService.Offering> retireOffering(
+            @PathVariable UUID id, @PathVariable UUID contractId, @PathVariable UUID offeringId,
+            @RequestBody(required = false) RetireOfferingRequest request) {
+        return ApiResponse.success(supplierService.retireOffering(id, contractId, offeringId,
+                request == null ? null : request.reason()));
+    }
+
+    @DeleteMapping("/{id}/contracts/{contractId}/offerings/{offeringId}/stations/{shipId}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    @PreAuthorize("hasRole('OPERATIONS_MANAGER') and hasAuthority('SUPPLIER_UPDATE')")
+    public void removeStation(
+            @PathVariable UUID id, @PathVariable UUID contractId, @PathVariable UUID offeringId,
+            @PathVariable UUID shipId) {
+        supplierService.removeStation(id, contractId, offeringId, shipId);
     }
 
     @PutMapping("/{id}/contracts/{contractId}/offerings/{offeringId}/stations/{shipId}")

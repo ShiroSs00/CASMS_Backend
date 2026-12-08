@@ -164,7 +164,12 @@ public class CruiseSupplierMenuService {
                     WHERE m.supplier_id=?
                       AND (
                           m.offering_id=?
-                          OR EXISTS (SELECT 1 FROM "SupplierMenuProgramItem" pi WHERE pi.menu_id=m.menu_id AND pi.offering_id=?)
+                          OR EXISTS (
+                              SELECT 1 FROM "SupplierMenuProgramItem" pi
+                              JOIN "SupplierContractOffering" po ON po.offering_id=pi.offering_id
+                              WHERE pi.menu_id=m.menu_id AND pi.offering_id=? AND po.retired_at IS NULL
+                                AND (po.service_id=m.service_id OR po.activity_id=m.activity_id)
+                          )
                       )
                       AND %s=?
                       AND (

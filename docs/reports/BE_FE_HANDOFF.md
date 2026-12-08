@@ -641,3 +641,39 @@ Phạm vi áp dụng: 3 mutation endpoint nguồn cung `ACTIVITY` và 1 endpoint
 - Loại trừ `o.retired_at IS NULL` khỏi mọi lựa chọn mới trên `CruiseSupplierWorkforceService` (`CRUISE_WORKFORCE_OFFERING_RETIRED`), `SupplierWorkforceTeamService` (`WORKFORCE_OFFERING_RETIRED`), `CruiseSupplierMenuService` (`MENU_OFFERING_RETIRED`), `CruiseServiceSupply` và `SupplierMenuService`.
 - `CruiseMainflowService.menuReadinessBlockers` gắn blocker cho assignment `DRAFT` tham chiếu offering đã retire; giữ nguyên assignment `CONFIRMED` và snapshot lịch sử.
 - `PosService` hỗ trợ bán `saleKind=PRODUCT` cho cả menu liên kết qua `SupplierMenuProgramItem`.
+
+---
+
+## Final Supplier CRUD & Supply Catalog Consistency (Post-V61/V211)
+
+### 1. Hoàn thiện CRUD Nhà cung cấp, Hợp đồng, Offering & Station
+- **Chỉnh sửa thông tin liên hệ NCC:** dùng `PUT /api/suppliers/{id}` (không tạo API trùng). Đổi chỉ thông tin liên hệ giữ nguyên `ACTIVE`/`VERIFIED`; đổi định danh làm hạ `VERIFIED -> PENDING` sẽ xóa đồng thời `verifiedAt`, `verifiedBy` và `verificationNotes` cũ.
+- **Xóa NCC chưa sử dụng (`DELETE /api/suppliers/{id}`):** kiểm tra đầy đủ toàn bộ FK (`ShoreExcursion`, `SupplierContract`, `SupplierMenu`, `SupplierWorkforceTeam`, `SupplierWorkforceMember`, `InsuranceReferencePlan`, `CruiseInsuranceSelection`, `CruiseSupplyAssignment`, `ServiceSchedule`, `SupplierServiceStation`, `SupplierInternalShip`). Nếu còn bất kỳ tham chiếu nào trả **HTTP 409 `SUPPLIER_IN_USE`** kèm danh sách blocker cụ thể.
+- **CRUD Hợp đồng DRAFT & Offering DRAFT:**
+  - `PUT /api/suppliers/{id}/contracts/{contractId}` (`SUPPLIER_UPDATE`): sửa `code`, `engagementType`, `validFrom`, `validTo`, `terms` cho hợp đồng `DRAFT` (hợp đồng `ACTIVE`/khác trả **409 `SUPPLIER_CONTRACT_IMMUTABLE`**).
+  - `DELETE /api/suppliers/{id}/contracts/{contractId}` (`SUPPLIER_UPDATE`): xóa cứng hợp đồng `DRAFT` chưa có tham chiếu (menu, team, assignment); hợp đồng `ACTIVE` hoặc còn tham chiếu trả **409**.
+  - `PUT /api/suppliers/{id}/contracts/{contractId}/offerings/{offeringId}` (`SUPPLIER_UPDATE`): sửa offering thuộc hợp đồng `DRAFT` (cùng validation giá/đơn vị/capability/fulfillmentMode).
+  - `DELETE /api/suppliers/{id}/contracts/{contractId}/offerings/{offeringId}` (`SUPPLIER_UPDATE`): xóa cứng offering thuộc hợp đồng `DRAFT` chưa có tham chiếu (`SupplierMenu`, `SupplierMenuProgramItem`, `SupplierWorkforceTeam`, `CruiseSupplyAssignment`, `SupplierServiceStation`); còn tham chiếu trả **409 `SUPPLIER_OFFERING_IN_USE`**.
+  - `POST /api/suppliers/{id}/contracts/{contractId}/offerings/{offeringId}/retire` (`SUPPLIER_UPDATE`, body `{"reason": "..."}`): đặt `retired_at` + `retired_reason` để ngừng cung ứng mà không phá lịch sử.
+  - `DELETE /api/suppliers/{id}/contracts/{contractId}/offerings/{offeringId}/stations/{shipId}` (`SUPPLIER_UPDATE`): gỡ station không còn sử dụng (nếu đang gắn trên assignment `DRAFT`/`CONFIRMED` trả **409 `SUPPLIER_STATION_IN_USE`**).
+
+### 2. Xung đột Danh mục cung ứng, Idempotency & Readiness
+- **Aggregate Idempotency (`POST /api/suppliers/{supplierId}/menus/aggregate`):**
+  - Hỗ trợ header tùy chọn `Idempotency-Key` (lưu nguyên tử trong cùng transaction trên `"IdempotencyRecord"`, operation `SUPPLIER_MENU_AGGREGATE`).
+  - Gửi lại cùng key + cùng payload trả lại `MenuView` đã lưu (không tạo trùng menu/offering/product).
+  - Gửi lại cùng key + khác payload trả **HTTP 409 `IDEMPOTENCY_CONFLICT`**.
+  - Không gửi `Idempotency-Key` vẫn cho phép tạo menu/phiên bản mới có chủ đích.
+- **Strict Offering Reuse trong Aggregate:** khi `programItems[]` truyền inline offering trùng phạm vi (`serviceId`/`activityId` + `shipId` + `areaId`) trên cùng hợp đồng `DRAFT`:
+  - Khớp toàn bộ thuộc tính thương mại (`unit`, `unitCost`, `currency`, `maxQuantity`, `costComponent`, `fulfillmentMode`, `menuGoodsIncludedInContract`, `terms`) → tái sử dụng offering hiện có.
+  - Khác bất kỳ thuộc tính thương mại nào → trả **HTTP 409 `SUPPLIER_OFFERING_COMMERCIAL_CONFLICT`** (không âm thầm ghi đè/bỏ giá mới).
+- **Ngữ cảnh Menu & Lifecycle:**
+  - `SupplierMenu` bắt buộc `effectiveTo > effectiveFrom` (khớp ràng buộc PostgreSQL `SupplierMenu_check`).
+  - `PUT /api/suppliers/{supplierId}/menus/{menuId}` tự dọn `SupplierMenuProgramItem` lạc ngữ cảnh khi đổi `offeringId`/`serviceId`/`activityId`.
+  - `CruiseSupplierMenuService` lọc chặt `SupplierMenuProgramItem` theo `po.retired_at IS NULL` và khớp đúng `service_id`/`activity_id` của ngữ cảnh hiện tại.
+- **Readiness cho Menu Header-Only:** `GET /api/suppliers/{id}/readiness` chỉ tính offering `MENU_ONLY`/`HYBRID` là đủ menu khi menu `ACTIVE` (còn hiệu lực ngày) có **ít nhất 1 `SupplierMenuItem` đang bật (`enabled = true`) gắn với `Product.status = 'ACTIVE'`**. Menu chỉ có header (0 sản phẩm hợp lệ) sẽ không được tính `operationalReady = true`.
+
+### 3. Phân quyền Finance Scope (BE-R01)
+- `GET /api/suppliers/{id}/readiness` và `GET /api/suppliers/{id}/supply-catalog` áp dụng phạm vi `FINANCE_OFFICER` chỉ bảo hiểm:
+  - NCC không có năng lực `INSURANCE` → **HTTP 403**.
+  - NCC bảo hiểm đủ điều kiện → **HTTP 200**.
+

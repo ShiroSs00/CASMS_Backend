@@ -310,6 +310,7 @@ public class RolePermissionInitializer implements CommandLineRunner {
                         Permission.SUPPLIER_CREATE,
                         Permission.SUPPLIER_READ,
                         Permission.SUPPLIER_UPDATE,
+                        Permission.SUPPLIER_DELETE,
                         Permission.SUPPLIER_STATUS_CHANGE,
                         Permission.SUPPLIER_VERIFY,
                         Permission.SUPPLIER_VALIDATE,

@@ -610,8 +610,10 @@ class SupplierMenuAndScopeCompletionPostgresIntegrationTest {
                 }
                 """.formatted(ctr1, svcs.get(0), svcs.get(0), svcs.get(1), prods.get(0), prods.get(1));
 
+        UUID aggIdemKey = UUID.randomUUID();
         MvcResult r1 = mvc.perform(post("/suppliers/{id}/menus/aggregate", svcSup)
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + opsToken)
+                        .header("Idempotency-Key", aggIdemKey.toString())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(aggPayload))
                 .andExpect(status().isCreated())
@@ -619,28 +621,46 @@ class SupplierMenuAndScopeCompletionPostgresIntegrationTest {
                 .andExpect(jsonPath("$.data.items.length()").value(2))
                 .andReturn();
         UUID menuId1 = UUID.fromString(mapper.readTree(r1.getResponse().getContentAsString()).path("data").path("menuId").asText());
-        int offCountAfterFirst = jdbc.queryForObject(
-                "SELECT COUNT(*) FROM \"SupplierContractOffering\" WHERE contract_id=? AND retired_at IS NULL",
-                Integer.class, ctr1);
-        assertEquals(2, offCountAfterFirst);
-
-        // 3. Second aggregate save with same services reuses existing offerings (ZERO duplicate offerings!)
-        mvc.perform(post("/suppliers/{id}/menus/aggregate", svcSup)
-                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + opsToken)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(aggPayload))
-                .andExpect(status().isCreated());
         assertEquals(2, jdbc.queryForObject(
                 "SELECT COUNT(*) FROM \"SupplierContractOffering\" WHERE contract_id=? AND retired_at IS NULL",
-                Integer.class, ctr1), "Re-saving must reuse existing offerings without creating duplicates");
+                Integer.class, ctr1));
 
-        // 4. Unified GET /suppliers/{id}/supply-catalog?contractId=ctr1 returns both services and products
+        // 3a. Retry aggregate with SAME Idempotency-Key + SAME payload -> replays identical menuId, 0 duplicate menus/offerings/products!
+        MvcResult r1Retry = mvc.perform(post("/suppliers/{id}/menus/aggregate", svcSup)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + opsToken)
+                        .header("Idempotency-Key", aggIdemKey.toString())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(aggPayload))
+                .andExpect(status().isCreated())
+                .andReturn();
+        assertEquals(menuId1.toString(),
+                mapper.readTree(r1Retry.getResponse().getContentAsString()).path("data").path("menuId").asText());
+
+        // 3b. Same Idempotency-Key + DIFFERENT payload -> 409 IDEMPOTENCY_CONFLICT
+        mvc.perform(post("/suppliers/{id}/menus/aggregate", svcSup)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + opsToken)
+                        .header("Idempotency-Key", aggIdemKey.toString())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(aggPayload.replace("Unified Supply Catalog Test", "Different Menu Name")))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("IDEMPOTENCY_CONFLICT"));
+
+        // 3c. Same scope offering with DIFFERENT unitCost -> 409 SUPPLIER_OFFERING_COMMERCIAL_CONFLICT (never silently reused!)
+        mvc.perform(post("/suppliers/{id}/menus/aggregate", svcSup)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + opsToken)
+                        .header("Idempotency-Key", UUID.randomUUID().toString())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(aggPayload.replace("450000", "999000")))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("SUPPLIER_OFFERING_COMMERCIAL_CONFLICT"));
+
+        // 4. Unified GET /suppliers/{id}/supply-catalog?contractId=ctr1 returns exactly 2 services and 2 products (no duplicates!)
         mvc.perform(get("/suppliers/{id}/supply-catalog", svcSup)
                         .param("contractId", ctr1.toString())
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + opsToken))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.services.length()").value(2))
-                .andExpect(jsonPath("$.data.products.length()").value(4)); // 2 items x 2 menus
+                .andExpect(jsonPath("$.data.products.length()").value(2));
 
         // 5. Linking program offering from a DIFFERENT contract (ctr2) into ctr1 menu -> 422 SUPPLIER_MENU_PROGRAM_CONTRACT_MISMATCH
         UUID offCtr2 = UUID.randomUUID();
@@ -858,6 +878,213 @@ class SupplierMenuAndScopeCompletionPostgresIntegrationTest {
         } finally {
             jdbc.update("UPDATE \"SupplierMenu\" SET effective_to = ? WHERE menu_id=?", origEffTo, menuId);
         }
+    }
+
+
+    @Test
+    @DisplayName("TASK 1, 2.4, 3: Supplier CRUD (contact edit, DRAFT contract/offering CRUD, retire, station, deleteUnused 409), header-only menu readiness & Finance scope")
+    void task1_crud_headerOnlyReadiness_and_financeScope() throws Exception {
+        // 1. Finance scope check on GET /readiness and GET /supply-catalog
+        User finUser = createUser("fin_scope", Role.FINANCE_OFFICER);
+        String finToken = jwt.generateToken(finUser.getUsername(), finUser.getUserId());
+
+        UUID nonInsSup = jdbc.queryForObject("""
+                SELECT s.supplier_id FROM "Supplier" s
+                JOIN "SupplierCapability" c ON c.supplier_id=s.supplier_id AND c.capability='SHORE_TOUR'
+                WHERE NOT EXISTS (SELECT 1 FROM "SupplierCapability" c2 WHERE c2.supplier_id=s.supplier_id AND c2.capability='INSURANCE')
+                LIMIT 1
+                """, UUID.class);
+        UUID insSup = jdbc.queryForObject("""
+                SELECT DISTINCT p.supplier_id FROM "InsuranceReferencePlan" p
+                JOIN "Supplier" s ON s.supplier_id=p.supplier_id
+                WHERE p.status='ESTIMATE' AND s.status='ACTIVE' AND s.verification_status='VERIFIED'
+                LIMIT 1
+                """, UUID.class);
+
+        // Finance CANNOT access non-insurance supplier readiness or supply-catalog (403)
+        mvc.perform(get("/suppliers/{id}/readiness", nonInsSup)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + finToken))
+                .andExpect(status().isForbidden());
+        mvc.perform(get("/suppliers/{id}/supply-catalog", nonInsSup)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + finToken))
+                .andExpect(status().isForbidden());
+        // Finance CAN access eligible insurance supplier readiness (200)
+        mvc.perform(get("/suppliers/{id}/readiness", insSup)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + finToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.operationalReady").value(true));
+
+        // 2. Delete supplier with references -> 409 SUPPLIER_IN_USE
+        mvc.perform(delete("/suppliers/{id}", nonInsSup)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + opsToken))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("SUPPLIER_IN_USE"));
+
+        // 3. Contact-only edit preserves ACTIVE/VERIFIED; identity change downgrades to PENDING & clears verificationNotes
+        UUID supId = UUID.randomUUID();
+        String supName = "CrudSup-" + supId.toString().substring(0, 6);
+        jdbc.update("""
+                INSERT INTO "Supplier" (
+                    supplier_id, supplier_name, contact_name, contact_email, contact_phone,
+                    supplier_type, status, verification_status, verification_notes, engagement_type, created_at, updated_at
+                ) VALUES (?, ?, 'Old Contact', 'old@internal.example', '0241111111',
+                    'CATERING', 'ACTIVE', 'VERIFIED', 'Old verified note', 'SHORT_TERM', now(), now())
+                """, supId, supName);
+        jdbc.update("INSERT INTO \"SupplierCapability\" (supplier_id, capability) VALUES (?, 'ONBOARD_SERVICE')", supId);
+
+        // Contact-only update -> stays ACTIVE & VERIFIED
+        mvc.perform(put("/suppliers/{id}", supId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + opsToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "supplierName": "%s",
+                                  "supplierType": "CATERING",
+                                  "contactName": "New Contact",
+                                  "contactEmail": "new@internal.example",
+                                  "contactPhone": "0242222222"
+                                }
+                                """.formatted(supName)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("ACTIVE"))
+                .andExpect(jsonPath("$.data.verificationStatus").value("VERIFIED"));
+
+        // 4. DRAFT contract CRUD (create -> update -> create DRAFT offering -> update -> retire -> delete offering -> delete contract)
+        UUID svcId = jdbc.queryForObject("SELECT service_id FROM \"Service\" WHERE status='ACTIVE' LIMIT 1", UUID.class);
+        UUID ctrId = createDraftContract(supId, "CRUD-C1-" + supId.toString().substring(0, 6));
+
+        mvc.perform(put("/suppliers/{id}/contracts/{cid}", supId, ctrId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + opsToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "code": "CRUD-C1-UPD-%s",
+                                  "engagementType": "LONG_TERM",
+                                  "validFrom": "2026-12-08",
+                                  "validTo": "2029-12-31",
+                                  "terms": "Updated draft terms"
+                                }
+                                """.formatted(supId.toString().substring(0, 6))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.engagementType").value("LONG_TERM"));
+
+        MvcResult offRes = mvc.perform(post("/suppliers/{id}/contracts/{cid}/offerings", supId, ctrId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + opsToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "code": "CRUD-O1-%s",
+                                  "serviceId": "%s",
+                                  "unit": "SESSION",
+                                  "unitCost": 250000,
+                                  "currency": "VND",
+                                  "maxQuantity": 10,
+                                  "costComponent": "DIRECT_NON_LABOR",
+                                  "fulfillmentMode": "HYBRID"
+                                }
+                                """.formatted(supId.toString().substring(0, 6), svcId)))
+                .andExpect(status().isCreated()).andReturn();
+        UUID offId = UUID.fromString(mapper.readTree(offRes.getResponse().getContentAsString()).path("data").path("offeringId").asText());
+
+        // Update DRAFT offering
+        mvc.perform(put("/suppliers/{id}/contracts/{cid}/offerings/{oid}", supId, ctrId, offId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + opsToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "code": "CRUD-O1-%s",
+                                  "serviceId": "%s",
+                                  "unit": "SESSION",
+                                  "unitCost": 350000,
+                                  "currency": "VND",
+                                  "maxQuantity": 15,
+                                  "costComponent": "DIRECT_NON_LABOR",
+                                  "fulfillmentMode": "HYBRID"
+                                }
+                                """.formatted(supId.toString().substring(0, 6), svcId)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.unitCost").value(350000));
+
+        // Station create & remove (DELETE /stations/{shipId})
+        java.util.List<java.util.Map<String, Object>> posRow = jdbc.queryForList("""
+                SELECT ship_id, area_object_id AS area_id, terminal_id
+                FROM "PosTerminal"
+                WHERE ship_id IS NOT NULL AND area_object_id IS NOT NULL
+                LIMIT 1
+                """);
+        if (!posRow.isEmpty()) {
+            UUID stShipId = (UUID) posRow.get(0).get("ship_id");
+            UUID stAreaId = (UUID) posRow.get(0).get("area_id");
+            UUID stTermId = (UUID) posRow.get(0).get("terminal_id");
+            jdbc.update("""
+                    INSERT INTO "SupplierServiceStation" (station_id, offering_id, ship_id, area_id, terminal_id, active, revision, created_at, updated_at)
+                    VALUES (gen_random_uuid(), ?, ?, ?, ?, true, 1, now(), now())
+                    """, offId, stShipId, stAreaId, stTermId);
+            mvc.perform(delete("/suppliers/{id}/contracts/{cid}/offerings/{oid}/stations/{shipId}", supId, ctrId, offId, stShipId)
+                            .header(HttpHeaders.AUTHORIZATION, "Bearer " + opsToken))
+                    .andExpect(status().isNoContent());
+            assertEquals(0, jdbc.queryForObject(
+                    "SELECT COUNT(*) FROM \"SupplierServiceStation\" WHERE offering_id=? AND ship_id=?",
+                    Integer.class, offId, stShipId));
+        }
+
+        // Retire offering
+        mvc.perform(post("/suppliers/{id}/contracts/{cid}/offerings/{oid}/retire", supId, ctrId, offId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + opsToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reason\":\"No longer offered\"}"))
+                .andExpect(status().isOk());
+        assertNotNull(jdbc.queryForObject(
+                "SELECT retired_at FROM \"SupplierContractOffering\" WHERE offering_id=?",
+                Object.class, offId));
+
+        // Delete unused DRAFT offering & DRAFT contract
+        mvc.perform(delete("/suppliers/{id}/contracts/{cid}/offerings/{oid}", supId, ctrId, offId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + opsToken))
+                .andExpect(status().isNoContent());
+        mvc.perform(delete("/suppliers/{id}/contracts/{cid}", supId, ctrId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + opsToken))
+                .andExpect(status().isNoContent());
+
+        // 5. Readiness MUST NOT mark supplier ready when active MENU_ONLY offering only has a header-only menu (0 items)
+        UUID actCtr = UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO "SupplierContract" (contract_id, supplier_id, contract_code, engagement_type, status, valid_from, valid_to, terms, signed_on, document_ref, created_by)
+                VALUES (?, ?, ?, 'SHORT_TERM', 'ACTIVE', DATE '2026-12-08', DATE '2029-12-31', 'Active', DATE '2026-12-08', 'DOC-H', ?)
+                """, actCtr, supId, "ACT-H-" + supId.toString().substring(0, 6), opsUser.getUserId());
+        UUID menuOnlyOff = UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO "SupplierContractOffering" (offering_id, contract_id, offering_code, service_id, unit, unit_cost, currency, cost_component, fulfillment_mode)
+                VALUES (?, ?, ?, ?, 'ITEM', 50000, 'VND', 'DIRECT_NON_LABOR', 'MENU_ONLY')
+                """, menuOnlyOff, actCtr, "OFF-H-" + supId.toString().substring(0, 6), svcId);
+        // Insert header-only ACTIVE menu (0 SupplierMenuItem rows!)
+        jdbc.update("""
+                INSERT INTO "SupplierMenu" (menu_id, supplier_id, offering_id, service_id, menu_code, menu_name, version, status, effective_from, effective_to, evidence)
+                VALUES (gen_random_uuid(), ?, ?, ?, ?, 'Header Only Menu', 1, 'ACTIVE', DATE '2026-12-08', DATE '2029-12-31', 'Header only test')
+                """, supId, menuOnlyOff, svcId, "HDR-" + supId.toString().substring(0, 6));
+
+        mvc.perform(get("/suppliers/{id}/readiness", supId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + opsToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.operationalReady").value(false))
+                .andExpect(jsonPath("$.data.missingMenuOfferingCount").value(1));
+
+        // 6. Identity change downgrades VERIFIED -> PENDING and clears stale verificationNotes
+        mvc.perform(put("/suppliers/{id}", supId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + opsToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "supplierName": "%s-RENAMED",
+                                  "supplierType": "CATERING",
+                                  "contactName": "New Contact",
+                                  "contactEmail": "new@internal.example",
+                                  "contactPhone": "0242222222"
+                                }
+                                """.formatted(supName)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.verificationStatus").value("PENDING"))
+                .andExpect(jsonPath("$.data.verificationNotes").isEmpty());
     }
 
     private User createUser(String prefix, Role... roles) {

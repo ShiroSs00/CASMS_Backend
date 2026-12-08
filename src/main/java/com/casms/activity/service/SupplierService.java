@@ -656,6 +656,7 @@ public class SupplierService {
             supplier.setVerificationStatus(SupplierVerificationStatus.PENDING);
             supplier.setVerifiedAt(null);
             supplier.setVerifiedBy(null);
+            supplier.setVerificationNotes(null);
             if (supplier.getStatus() == SupplierStatus.ACTIVE) {
                 supplier.setStatus(SupplierStatus.INACTIVE);
             }
@@ -664,15 +665,28 @@ public class SupplierService {
         return supplierRepository.save(supplier);
     }
 
-    // DELETE ONLY WHEN UNUSED
+    // DELETE ONLY WHEN UNUSED (checks all supplier relationships & FKs)
     public void deleteUnused(UUID supplierId) {
         Supplier supplier = findSupplier(supplierId);
-
-        if (shoreExcursionRepository.existsBySupplier_SupplierId(supplierId)) {
-            throw new IllegalStateException(
-                    "Cannot delete supplier because it is referenced " + "by a shore excursion");
+        List<String> blockers = new java.util.ArrayList<>();
+        if (shoreExcursionRepository.existsBySupplier_SupplierId(supplierId)) blockers.add("SHORE_EXCURSIONS");
+        if (countInt("SELECT COUNT(*) FROM \"SupplierContract\" WHERE supplier_id=?", supplierId) > 0) blockers.add("CONTRACTS");
+        if (countInt("SELECT COUNT(*) FROM \"SupplierMenu\" WHERE supplier_id=?", supplierId) > 0) blockers.add("MENUS");
+        if (countInt("SELECT COUNT(*) FROM \"SupplierWorkforceTeam\" WHERE supplier_id=?", supplierId) > 0) blockers.add("WORKFORCE_TEAMS");
+        if (countInt("SELECT COUNT(*) FROM \"SupplierWorkforceMember\" WHERE supplier_id=?", supplierId) > 0) blockers.add("WORKFORCE_ROSTER");
+        if (countInt("SELECT COUNT(*) FROM \"InsuranceReferencePlan\" WHERE supplier_id=?", supplierId) > 0) blockers.add("INSURANCE_PLANS");
+        if (countInt("SELECT COUNT(*) FROM \"CruiseInsuranceSelection\" WHERE supplier_id=?", supplierId) > 0) blockers.add("CRUISE_INSURANCE");
+        if (countInt("SELECT COUNT(*) FROM \"CruiseSupplyAssignment\" WHERE supplier_id=?", supplierId) > 0) blockers.add("CRUISE_ASSIGNMENTS");
+        if (countInt("SELECT COUNT(*) FROM \"ServiceSchedule\" WHERE supplier_id=?", supplierId) > 0) blockers.add("SERVICE_SCHEDULES");
+        if (countInt("SELECT COUNT(*) FROM \"SupplierServiceStation\" st JOIN \"SupplierContractOffering\" o ON o.offering_id=st.offering_id JOIN \"SupplierContract\" c ON c.contract_id=o.contract_id WHERE c.supplier_id=?", supplierId) > 0) blockers.add("SERVICE_STATIONS");
+        if (countInt("SELECT COUNT(*) FROM \"CatalogSupply\" WHERE supplier_id=?", supplierId) > 0) blockers.add("CATALOG_SUPPLY");
+        if (countInt("SELECT COUNT(*) FROM \"OperationalSeedTour\" WHERE verified_supplier_id=?", supplierId) > 0) blockers.add("OPERATIONAL_SEED_TOURS");
+        if (countInt("SELECT COUNT(*) FROM \"SupplierInternalShip\" WHERE supplier_id=?", supplierId) > 0) blockers.add("INTERNAL_SHIP");
+        if (!blockers.isEmpty()) {
+            throw supplyConflict("SUPPLIER_IN_USE",
+                    "Không thể xóa nhà cung cấp đang có dữ liệu liên kết: " + String.join(", ", blockers));
         }
-
+        jdbc.update("DELETE FROM \"SupplierCapability\" WHERE supplier_id=?", supplierId);
         supplierRepository.delete(supplier);
     }
 
@@ -942,6 +956,11 @@ public class SupplierService {
                           SELECT 1 FROM "SupplierMenu" m
                           WHERE m.supplier_id=k.supplier_id AND m.status='ACTIVE'
                             AND m.effective_from <= ? AND (m.effective_to IS NULL OR m.effective_to >= ?)
+                            AND EXISTS (
+                                SELECT 1 FROM "SupplierMenuItem" smi
+                                JOIN "Product" p ON p.product_id=smi.product_id
+                                WHERE smi.menu_id=m.menu_id AND smi.enabled AND p.status='ACTIVE'
+                            )
                             AND (
                                 m.offering_id=o.offering_id
                                 OR EXISTS (SELECT 1 FROM "SupplierMenuProgramItem" pi WHERE pi.menu_id=m.menu_id AND pi.offering_id=o.offering_id)
@@ -1150,6 +1169,211 @@ public class SupplierService {
         if (inUse) {
             throw supplyConflict("SUPPLIER_CAPABILITY_IN_USE",
                     "Không thể gỡ năng lực " + capability + " khi đang có hợp đồng, offering, menu, đội ngũ hoặc gói bảo hiểm sử dụng.");
+        }
+    }
+
+    // =========================================================================
+    // TASK 1: DRAFT Contract / Offering CRUD, Retire Offering & Remove Station
+    // =========================================================================
+    public Contract updateDraftContract(UUID supplierId, UUID contractId, ContractDraft input) {
+        requireExternalSupplier(supplierId, true);
+        if (!"DRAFT".equals(contractStatus(supplierId, contractId, true))) {
+            throw supplyConflict("SUPPLIER_CONTRACT_IMMUTABLE",
+                    "Chỉ được sửa hợp đồng ở trạng thái DRAFT; hợp đồng ACTIVE phải tạo version mới.");
+        }
+        if (input == null || input.engagementType() == null || input.validFrom() == null || input.validTo() == null
+                || input.validTo().isBefore(input.validFrom()) || input.terms() == null || input.terms().isBlank()) {
+            throw invalidSupply("SUPPLIER_CONTRACT_INVALID", "Thông tin hợp đồng nháp không hợp lệ.");
+        }
+        try {
+            return jdbc.query("""
+                    UPDATE "SupplierContract"
+                    SET contract_code=COALESCE(NULLIF(btrim(?), ''), contract_code),
+                        engagement_type=?, valid_from=?, valid_to=?, terms=?
+                    WHERE supplier_id=? AND contract_id=? AND status='DRAFT'
+                    RETURNING 
+                    """ + CONTRACT_FIELDS, this::mapContract,
+                    input.code(), input.engagementType().name(), input.validFrom(), input.validTo(),
+                    input.terms().strip(), supplierId, contractId).stream().findFirst()
+                    .orElseThrow(() -> new com.casms.common.exception.ResourceNotFoundException("SupplierContract", contractId));
+        } catch (org.springframework.dao.DataIntegrityViolationException ex) {
+            throw supplyConflict("SUPPLIER_CONTRACT_CODE_EXISTS", "Mã hợp đồng đã tồn tại cho nhà cung cấp này.");
+        }
+    }
+
+    public void deleteDraftContract(UUID supplierId, UUID contractId) {
+        requireExternalSupplier(supplierId, true);
+        if (!"DRAFT".equals(contractStatus(supplierId, contractId, true))) {
+            throw supplyConflict("SUPPLIER_CONTRACT_IMMUTABLE", "Chỉ được xóa hợp đồng ở trạng thái DRAFT.");
+        }
+        List<String> blockers = new java.util.ArrayList<>();
+        if (countInt("""
+                SELECT COUNT(*) FROM "CruiseSupplyAssignment" a
+                JOIN "SupplierContractOffering" o ON o.offering_id=a.offering_id
+                WHERE o.contract_id=?
+                """, contractId) > 0) blockers.add("CRUISE_ASSIGNMENTS");
+        if (countInt("""
+                SELECT COUNT(*) FROM "SupplierMenu" m
+                JOIN "SupplierContractOffering" o ON o.offering_id=m.offering_id
+                WHERE o.contract_id=?
+                """, contractId) > 0) blockers.add("MENUS");
+        if (countInt("""
+                SELECT COUNT(*) FROM "SupplierMenuProgramItem" pi
+                JOIN "SupplierContractOffering" o ON o.offering_id=pi.offering_id
+                WHERE o.contract_id=?
+                """, contractId) > 0) blockers.add("MENU_PROGRAM_ITEMS");
+        if (countInt("""
+                SELECT COUNT(*) FROM "SupplierWorkforceTeam" t
+                JOIN "SupplierContractOffering" o ON o.offering_id=t.offering_id
+                WHERE o.contract_id=?
+                """, contractId) > 0) blockers.add("WORKFORCE_TEAMS");
+        if (countInt("""
+                SELECT COUNT(*) FROM "SupplierServiceStation" st
+                JOIN "SupplierContractOffering" o ON o.offering_id=st.offering_id
+                WHERE o.contract_id=?
+                """, contractId) > 0) blockers.add("SERVICE_STATIONS");
+        if (countInt("SELECT COUNT(*) FROM \"SupplierContract\" WHERE previous_contract_id=?", contractId) > 0) {
+            blockers.add("RENEWED_BY_CONTRACT");
+        }
+        if (!blockers.isEmpty()) {
+            throw supplyConflict("SUPPLIER_CONTRACT_IN_USE",
+                    "Không thể xóa hợp đồng nháp đang có dữ liệu liên kết: " + String.join(", ", blockers));
+        }
+        jdbc.update("DELETE FROM \"SupplierContractOffering\" WHERE contract_id=?", contractId);
+        jdbc.update("DELETE FROM \"SupplierContract\" WHERE supplier_id=? AND contract_id=? AND status='DRAFT'", supplierId, contractId);
+    }
+
+    public Offering updateDraftOffering(UUID supplierId, UUID contractId, UUID offeringId, Offering input) {
+        requireExternalSupplier(supplierId, true);
+        if (!"DRAFT".equals(contractStatus(supplierId, contractId, true))) {
+            throw supplyConflict("SUPPLIER_CONTRACT_IMMUTABLE", "Chỉ được sửa offering thuộc hợp đồng DRAFT.");
+        }
+        var existingRows = jdbc.queryForList(
+                "SELECT offering_id, retired_at FROM \"SupplierContractOffering\" WHERE contract_id=? AND offering_id=? FOR UPDATE",
+                contractId, offeringId);
+        if (existingRows.isEmpty()) {
+            throw new com.casms.common.exception.ResourceNotFoundException("SupplierContractOffering", offeringId);
+        }
+        if (existingRows.getFirst().get("retired_at") != null) {
+            throw supplyConflict("SUPPLIER_OFFERING_RETIRED", "Offering đã ngừng áp dụng, không thể chỉnh sửa.");
+        }
+        if (java.util.stream.Stream.of(input.serviceId(), input.activityId(), input.excursionId(), input.workforcePosition())
+                .filter(Objects::nonNull).count() != 1 || input.workforcePosition() != null && input.workforcePosition().isBlank()) {
+            throw invalidSupply("SUPPLIER_OFFERING_TARGET_INVALID", "Chọn đúng một đối tượng cung ứng.");
+        }
+        String normalizedUnit = input.unit() == null ? "" : input.unit().strip().toUpperCase(Locale.ROOT);
+        if (normalizedUnit.isEmpty() || !ALLOWED_UNITS.contains(normalizedUnit)) {
+            throw invalidSupply("SUPPLIER_OFFERING_UNIT_INVALID", "Đơn vị tính (unit) không hợp lệ: " + input.unit());
+        }
+        if (input.unitCost() == null || input.unitCost().signum() < 0) {
+            throw invalidSupply("SUPPLIER_OFFERING_COST_INVALID", "Đơn giá vốn (unitCost) phải >= 0.");
+        }
+        if (input.currency() == null || !java.util.Set.of("VND", "USD").contains(input.currency().strip().toUpperCase(Locale.ROOT))) {
+            throw invalidSupply("SUPPLIER_OFFERING_CURRENCY_INVALID", "Đơn vị tiền tệ phải là VND hoặc USD.");
+        }
+        if (input.maxQuantity() != null && input.maxQuantity() <= 0) {
+            throw invalidSupply("SUPPLIER_OFFERING_QUANTITY_INVALID", "Hạn mức (maxQuantity) phải > 0.");
+        }
+        if (input.costComponent() == null) {
+            throw invalidSupply("SUPPLIER_OFFERING_COST_COMPONENT_INVALID", "Thiếu costComponent.");
+        }
+        String requiredCap = input.serviceId() != null ? "ONBOARD_SERVICE"
+                : input.activityId() != null ? "ONBOARD_ACTIVITY"
+                : input.excursionId() != null ? "SHORE_TOUR"
+                : (HOUSEKEEPING_POSITIONS.contains(input.workforcePosition().strip().toUpperCase(Locale.ROOT))
+                    ? "HOUSEKEEPING_CREW" : "CREW_SUPPLY");
+        if (!Boolean.TRUE.equals(jdbc.queryForObject(
+                "SELECT EXISTS (SELECT 1 FROM \"SupplierCapability\" WHERE supplier_id=? AND capability=?)",
+                Boolean.class, supplierId, requiredCap))) {
+            throw invalidSupply("SUPPLIER_OFFERING_CAPABILITY_MISSING",
+                    "Nhà cung cấp không có năng lực " + requiredCap + ".");
+        }
+        FulfillmentMode mode = input.fulfillmentMode() == null ? FulfillmentMode.SERVICE_ONLY : input.fulfillmentMode();
+        boolean supportsMenu = input.serviceId() != null || input.activityId() != null;
+        if (!supportsMenu && mode != FulfillmentMode.SERVICE_ONLY) {
+            throw invalidSupply("SUPPLIER_OFFERING_FULFILLMENT_MODE_INVALID",
+                    "Chỉ offering dịch vụ hoặc hoạt động mới được cấu hình MENU_ONLY hoặc HYBRID.");
+        }
+        if (input.menuGoodsIncludedInContract() && (!supportsMenu || mode == FulfillmentMode.SERVICE_ONLY)) {
+            throw invalidSupply("SUPPLIER_OFFERING_MENU_GOODS_INVALID",
+                    "Chỉ offering dịch vụ/hoạt động có menu mới được cấu hình menuGoodsIncludedInContract.");
+        }
+        try {
+            return jdbc.query("""
+                    UPDATE "SupplierContractOffering"
+                    SET offering_code=COALESCE(NULLIF(btrim(?), ''), offering_code),
+                        service_id=?, activity_id=?, excursion_id=?, workforce_position=?,
+                        ship_id=?, area_id=?, unit=?, unit_cost=?, currency=?, max_quantity=?,
+                        terms=?, cost_component=?, fulfillment_mode=?, menu_goods_included_in_contract=?
+                    WHERE contract_id=? AND offering_id=?
+                    RETURNING 
+                    """ + OFFERING_FIELDS, this::mapOffering,
+                    input.code(), input.serviceId(), input.activityId(), input.excursionId(),
+                    input.workforcePosition(), input.shipId(), input.areaId(), normalizedUnit,
+                    input.unitCost(), input.currency().strip().toUpperCase(Locale.ROOT), input.maxQuantity(),
+                    input.terms(), input.costComponent().name(), mode.name(), input.menuGoodsIncludedInContract(),
+                    contractId, offeringId).stream().findFirst()
+                    .orElseThrow(() -> new com.casms.common.exception.ResourceNotFoundException("SupplierContractOffering", offeringId));
+        } catch (org.springframework.dao.DataIntegrityViolationException ex) {
+            throw supplyConflict("SUPPLIER_OFFERING_CODE_EXISTS", "Mã offering đã tồn tại trong hợp đồng.");
+        }
+    }
+
+    public void deleteDraftOffering(UUID supplierId, UUID contractId, UUID offeringId) {
+        requireExternalSupplier(supplierId, true);
+        if (!"DRAFT".equals(contractStatus(supplierId, contractId, true))) {
+            throw supplyConflict("SUPPLIER_CONTRACT_IMMUTABLE", "Chỉ được xóa offering thuộc hợp đồng DRAFT; hợp đồng ACTIVE hãy dùng retire.");
+        }
+        if (countInt("SELECT COUNT(*) FROM \"SupplierContractOffering\" WHERE contract_id=? AND offering_id=?", contractId, offeringId) == 0) {
+            throw new com.casms.common.exception.ResourceNotFoundException("SupplierContractOffering", offeringId);
+        }
+        List<String> blockers = new java.util.ArrayList<>();
+        if (countInt("SELECT COUNT(*) FROM \"CruiseSupplyAssignment\" WHERE offering_id=?", offeringId) > 0) blockers.add("CRUISE_ASSIGNMENTS");
+        if (countInt("SELECT COUNT(*) FROM \"SupplierMenu\" WHERE offering_id=?", offeringId) > 0) blockers.add("MENUS");
+        if (countInt("SELECT COUNT(*) FROM \"SupplierMenuProgramItem\" WHERE offering_id=?", offeringId) > 0) blockers.add("MENU_PROGRAM_ITEMS");
+        if (countInt("SELECT COUNT(*) FROM \"SupplierWorkforceTeam\" WHERE offering_id=?", offeringId) > 0) blockers.add("WORKFORCE_TEAMS");
+        if (countInt("SELECT COUNT(*) FROM \"SupplierServiceStation\" WHERE offering_id=?", offeringId) > 0) blockers.add("SERVICE_STATIONS");
+        if (!blockers.isEmpty()) {
+            throw supplyConflict("SUPPLIER_OFFERING_IN_USE",
+                    "Không thể xóa offering đang được tham chiếu: " + String.join(", ", blockers));
+        }
+        jdbc.update("DELETE FROM \"SupplierContractOffering\" WHERE contract_id=? AND offering_id=?", contractId, offeringId);
+    }
+
+    public Offering retireOffering(UUID supplierId, UUID contractId, UUID offeringId, String reason) {
+        requireExternalSupplier(supplierId, true);
+        contractStatus(supplierId, contractId, true);
+        String cleanReason = (reason == null || reason.isBlank()) ? "Ngừng cung ứng theo yêu cầu quản lý." : reason.strip();
+        return jdbc.query("""
+                UPDATE "SupplierContractOffering"
+                SET retired_at=COALESCE(retired_at, now()),
+                    retired_reason=COALESCE(NULLIF(btrim(?), ''), retired_reason)
+                WHERE contract_id=? AND offering_id=?
+                RETURNING 
+                """ + OFFERING_FIELDS, this::mapOffering, cleanReason, contractId, offeringId)
+                .stream().findFirst()
+                .orElseThrow(() -> new com.casms.common.exception.ResourceNotFoundException("SupplierContractOffering", offeringId));
+    }
+
+    public void removeStation(UUID supplierId, UUID contractId, UUID offeringId, UUID shipId) {
+        requireExternalSupplier(supplierId, true);
+        contractStatus(supplierId, contractId, true);
+        var stRows = jdbc.queryForList(
+                "SELECT station_id FROM \"SupplierServiceStation\" WHERE supplier_id=? AND offering_id=? AND ship_id=? FOR UPDATE",
+                supplierId, offeringId, shipId);
+        if (stRows.isEmpty()) {
+            throw new com.casms.common.exception.ResourceNotFoundException("SupplierServiceStation", shipId);
+        }
+        UUID stationId = (UUID) stRows.getFirst().get("station_id");
+        if (countInt("SELECT COUNT(*) FROM \"CruiseSupplyAssignment\" WHERE station_id=? AND status<>'CANCELLED'", stationId) > 0) {
+            throw supplyConflict("SUPPLIER_STATION_IN_USE",
+                    "Không thể gỡ station đang được sử dụng trong phân công chuyến chưa hủy.");
+        }
+        if (countInt("SELECT COUNT(*) FROM \"CruiseSupplyAssignment\" WHERE station_id=?", stationId) > 0) {
+            // Preserve historical FK by deactivating instead of hard-deleting
+            jdbc.update("UPDATE \"SupplierServiceStation\" SET active=false, revision=revision+1 WHERE station_id=?", stationId);
+        } else {
+            jdbc.update("DELETE FROM \"SupplierServiceStation\" WHERE station_id=?", stationId);
         }
     }
 }
