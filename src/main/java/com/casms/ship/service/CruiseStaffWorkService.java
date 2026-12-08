@@ -69,8 +69,8 @@ public class CruiseStaffWorkService {
             if (actor.hasRole(Role.OPERATIONS_MANAGER)) {
                 if (!AssignedCruiseManagers.mayReadReceivedDossier(jdbc, cruiseId, actor.getUserId()))
                     throw new AccessDeniedException("Cruise dossier is outside assigned review scope");
-            } else if (actor.hasRole(Role.CRUISE_MANAGER)) {
-                throw new AccessDeniedException("Cruise coordination has summary access only");
+            } else if (actor.hasRole(Role.CRUISE_MANAGER) || actor.hasRole(Role.ACTIVITY_SERVICE_MANAGER)) {
+                throw new AccessDeniedException("Cruise coordination / ASM has no staff work-plan access");
             }
         }
         return workPlan(cruiseId);

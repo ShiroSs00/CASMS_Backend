@@ -28,6 +28,9 @@ public class CruiseStaffResponse {
     private String removalReason;
     private String status;
     private String notes;
+    private Boolean eligibleForInternalGuidance;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String internalGuidanceBlocker;
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private StaffAssignmentEmailService.Status assignmentEmailStatus;
 }

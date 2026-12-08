@@ -159,7 +159,7 @@ public class CruiseInsuranceService {
     }
 
     private View view(UUID cruise, String hash) {
-        List<OptionalAddonView> addons = listOptionalAddons(cruise);
+        List<OptionalAddonView> addons = listAllOptionalAddonsInternal(cruise);
         return jdbc.query("""
                 SELECT i.selection_id, i.program_fingerprint, i.revision,
                        i.supplier_id, s.supplier_name, i.risk_level, i.assessment_note,
@@ -227,29 +227,55 @@ public class CruiseInsuranceService {
             UUID selectionId, UUID cruiseId, UUID supplierId, String planCode,
             BigDecimal premiumPerPersonDayVnd, BigDecimal sumInsuredVnd,
             OffsetDateTime validFrom, OffsetDateTime validTo, String policyReference,
-            String coverageTerms, String exclusions, String status) {}
+            String coverageTerms, String exclusions, String status, int revision) {
+        public OptionalAddonView(
+                UUID selectionId, UUID cruiseId, UUID supplierId, String planCode,
+                BigDecimal premiumPerPersonDayVnd, BigDecimal sumInsuredVnd,
+                OffsetDateTime validFrom, OffsetDateTime validTo, String policyReference,
+                String coverageTerms, String exclusions, String status) {
+            this(selectionId, cruiseId, supplierId, planCode, premiumPerPersonDayVnd, sumInsuredVnd,
+                    validFrom, validTo, policyReference, coverageTerms, exclusions, status, 1);
+        }
+    }
 
-    @Transactional
-    public OptionalAddonView createOptionalAddon(UUID cruise, OptionalAddonInput input, CasmsPrincipal actor) {
-        requireAssigned(cruise, actor);
+    private Window lockCruiseWindow(UUID cruise) {
+        return jdbc.query("""
+                SELECT departure_datetime, return_datetime FROM "Cruise" WHERE cruise_id=? FOR UPDATE
+                """, (rs, row) -> new Window(rs.getObject(1, OffsetDateTime.class), rs.getObject(2, OffsetDateTime.class)), cruise)
+                .stream().findFirst().orElseThrow(() -> new ResourceNotFoundException("Cruise", cruise));
+    }
+
+    private void validateOptionalAddonCoverage(Window window, OptionalAddonInput input) {
         if (input == null || input.supplierId() == null || input.planCode() == null || input.planCode().isBlank()
                 || input.premiumPerPersonDayVnd() == null || input.premiumPerPersonDayVnd().signum() <= 0
                 || input.sumInsuredVnd() == null || input.sumInsuredVnd().signum() <= 0
-                || input.validFrom() == null || input.validTo() == null || !input.validTo().isAfter(input.validFrom())) {
+                || input.validFrom() == null || input.validTo() == null || !input.validTo().isAfter(input.validFrom())
+                || input.policyReference() == null || input.policyReference().isBlank()
+                || input.coverageTerms() == null || input.coverageTerms().isBlank()
+                || input.exclusions() == null) {
             throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "OPTIONAL_INSURANCE_INVALID",
-                    "Thông tin gói bảo hiểm bổ sung không hợp lệ.");
+                    "Thông tin gói bảo hiểm bổ sung không hợp lệ hoặc thiếu điều khoản.");
         }
-        boolean validSupplier = Boolean.TRUE.equals(jdbc.queryForObject("""
-                SELECT EXISTS (
-                    SELECT 1 FROM "Supplier" s
-                    JOIN "SupplierCapability" c ON c.supplier_id=s.supplier_id AND c.capability='INSURANCE'
-                    WHERE s.supplier_id=? AND s.status='ACTIVE' AND s.verification_status='VERIFIED'
-                )
-                """, Boolean.class, input.supplierId()));
-        if (!validSupplier) {
+        var eligible = jdbc.queryForList("""
+                SELECT s.supplier_id FROM "Supplier" s WHERE s.supplier_id=?
+                  AND s.status='ACTIVE' AND s.verification_status='VERIFIED'
+                  AND COALESCE(s.supplier_type,'') NOT IN ('CASMS_SIMULATION_ONLY','INTERNAL_SHIP','INTERNAL_FLEET','UNRESOLVED_SOURCE')
+                  AND EXISTS (SELECT FROM "SupplierCapability" c WHERE c.supplier_id=s.supplier_id AND c.capability='INSURANCE')
+                  AND NOT EXISTS (SELECT FROM "SupplierInternalShip" i WHERE i.supplier_id=s.supplier_id)
+                FOR SHARE OF s
+                """, UUID.class, input.supplierId());
+        if (eligible.isEmpty() || window.start() == null || window.end() == null
+                || input.validFrom().isAfter(window.start()) || input.validTo().isBefore(window.end())) {
             throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "INSURANCE_COVERAGE_INVALID",
-                    "Nhà cung cấp bảo hiểm bổ sung chưa được xác minh hoặc thiếu năng lực INSURANCE.");
+                    "Nhà bảo hiểm bổ sung và thời hạn phải phù hợp và phủ toàn bộ chuyến.");
         }
+    }
+
+    @Transactional
+    public OptionalAddonView createOptionalAddon(UUID cruise, OptionalAddonInput input, CasmsPrincipal actor) {
+        Window window = lockCruiseWindow(cruise);
+        requireAssigned(cruise, actor);
+        validateOptionalAddonCoverage(window, input);
         String normalizedPlanCode = input.planCode().trim().toUpperCase(java.util.Locale.ROOT);
         boolean refPlanExists = Boolean.TRUE.equals(jdbc.queryForObject(
                 "SELECT EXISTS(SELECT 1 FROM \"InsuranceReferencePlan\" WHERE plan_code=?)",
@@ -270,25 +296,135 @@ public class CruiseInsuranceService {
                 input.supplierId(), fingerprint(cruise), normalizedPlanCode, input.premiumPerPersonDayVnd(), input.sumInsuredVnd(),
                 java.sql.Timestamp.from(input.validFrom().toInstant()),
                 java.sql.Timestamp.from(input.validTo().toInstant()),
-                input.policyReference(), input.coverageTerms(), input.exclusions(), actor.getUserId());
-        return listOptionalAddons(cruise).stream()
+                input.policyReference().trim(), input.coverageTerms().trim(), input.exclusions(), actor.getUserId());
+        return findOptionalAddonById(cruise, selectionId);
+    }
+
+    @Transactional
+    public OptionalAddonView updateOptionalAddon(UUID cruise, UUID selectionId, int expectedRevision,
+                                                 OptionalAddonInput input, CasmsPrincipal actor) {
+        Window window = lockCruiseWindow(cruise);
+        requireAssigned(cruise, actor);
+        validateOptionalAddonCoverage(window, input);
+        var currentRows = jdbc.queryForList("""
+                SELECT selection_id, revision, status FROM "CruiseInsuranceSelection"
+                WHERE selection_id=? AND cruise_id=? AND coverage_kind='OPTIONAL_ADDON'
+                FOR UPDATE
+                """, selectionId, cruise);
+        if (currentRows.isEmpty()) {
+            throw new ResourceNotFoundException("Optional insurance selection", selectionId);
+        }
+        var cur = currentRows.getFirst();
+        if (!"CONFIRMED".equals(String.valueOf(cur.get("status")))) {
+            throw new BusinessException(HttpStatus.CONFLICT, "OPTIONAL_INSURANCE_NOT_ACTIVE",
+                    "Gói bảo hiểm bổ sung đã ngừng bán hoặc đã được thay thế.");
+        }
+        if (((Number) cur.get("revision")).intValue() != expectedRevision) {
+            throw new BusinessException(HttpStatus.CONFLICT, "STALE_REVISION",
+                    "Phiên bản gói bảo hiểm bổ sung đã thay đổi. Vui lòng tải lại.");
+        }
+        // Always supersede old selection & create a new revision so historical quotes/coverages remain immutable
+        jdbc.update("""
+                UPDATE "CruiseInsuranceSelection" SET status='SUPERSEDED'
+                WHERE selection_id=? AND cruise_id=? AND coverage_kind='OPTIONAL_ADDON' AND status='CONFIRMED'
+                """, selectionId, cruise);
+        String normalizedPlanCode = input.planCode().trim().toUpperCase(java.util.Locale.ROOT);
+        boolean refPlanExists = Boolean.TRUE.equals(jdbc.queryForObject(
+                "SELECT EXISTS(SELECT 1 FROM \"InsuranceReferencePlan\" WHERE plan_code=?)",
+                Boolean.class, normalizedPlanCode));
+        int nextRevision = jdbc.queryForObject(
+                "SELECT COALESCE(max(revision),0)+1 FROM \"CruiseInsuranceSelection\" WHERE cruise_id=?",
+                Integer.class, cruise);
+        UUID newSelectionId = UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO "CruiseInsuranceSelection" (
+                    selection_id, cruise_id, revision, plan_code, supplier_id, risk_level,
+                    program_fingerprint, assessment_note, premium_per_person_day_vnd, sum_insured_vnd,
+                    valid_from, valid_to, policy_reference, coverage_terms, exclusions,
+                    status, actor_id, created_at, coverage_kind
+                ) VALUES (?, ?, ?, ?, ?, 'LOW', ?, ?, ?, ?, ?, ?, ?, ?, ?, 'CONFIRMED', ?, now(), 'OPTIONAL_ADDON')
+                """,
+                newSelectionId, cruise, nextRevision, refPlanExists ? normalizedPlanCode : null,
+                input.supplierId(), fingerprint(cruise), normalizedPlanCode, input.premiumPerPersonDayVnd(), input.sumInsuredVnd(),
+                java.sql.Timestamp.from(input.validFrom().toInstant()),
+                java.sql.Timestamp.from(input.validTo().toInstant()),
+                input.policyReference().trim(), input.coverageTerms().trim(), input.exclusions(), actor.getUserId());
+        return findOptionalAddonById(cruise, newSelectionId);
+    }
+
+    @Transactional
+    public OptionalAddonView retireOptionalAddon(UUID cruise, UUID selectionId, int expectedRevision, CasmsPrincipal actor) {
+        lockCruiseWindow(cruise);
+        requireAssigned(cruise, actor);
+        var currentRows = jdbc.queryForList("""
+                SELECT selection_id, revision, status FROM "CruiseInsuranceSelection"
+                WHERE selection_id=? AND cruise_id=? AND coverage_kind='OPTIONAL_ADDON'
+                FOR UPDATE
+                """, selectionId, cruise);
+        if (currentRows.isEmpty()) {
+            throw new ResourceNotFoundException("Optional insurance selection", selectionId);
+        }
+        var cur = currentRows.getFirst();
+        if (!"CONFIRMED".equals(String.valueOf(cur.get("status")))) {
+            throw new BusinessException(HttpStatus.CONFLICT, "OPTIONAL_INSURANCE_ALREADY_RETIRED",
+                    "Gói bảo hiểm bổ sung đã ngừng bán.");
+        }
+        if (((Number) cur.get("revision")).intValue() != expectedRevision) {
+            throw new BusinessException(HttpStatus.CONFLICT, "STALE_REVISION",
+                    "Phiên bản gói bảo hiểm bổ sung đã thay đổi. Vui lòng tải lại.");
+        }
+        jdbc.update("""
+                UPDATE "CruiseInsuranceSelection" SET status='SUPERSEDED'
+                WHERE selection_id=? AND cruise_id=? AND coverage_kind='OPTIONAL_ADDON' AND status='CONFIRMED'
+                """, selectionId, cruise);
+        return findOptionalAddonById(cruise, selectionId);
+    }
+
+    @Transactional(readOnly = true)
+    public List<OptionalAddonView> listOptionalAddonsForManagement(UUID cruise, CasmsPrincipal actor) {
+        requireReadAccess(cruise, actor);
+        return listAllOptionalAddonsInternal(cruise);
+    }
+
+    private List<OptionalAddonView> listAllOptionalAddonsInternal(UUID cruise) {
+        return jdbc.query("""
+                SELECT selection_id, cruise_id, supplier_id, COALESCE(plan_code, assessment_note) AS plan_code,
+                       premium_per_person_day_vnd, sum_insured_vnd,
+                       valid_from, valid_to, policy_reference, coverage_terms, exclusions, status, revision
+                FROM "CruiseInsuranceSelection"
+                WHERE cruise_id=? AND coverage_kind='OPTIONAL_ADDON'
+                ORDER BY (status='CONFIRMED') DESC, revision DESC, selection_id
+                """, (rs, i) -> new OptionalAddonView(
+                rs.getObject(1, UUID.class), rs.getObject(2, UUID.class), rs.getObject(3, UUID.class),
+                rs.getString(4), rs.getBigDecimal(5), rs.getBigDecimal(6),
+                rs.getObject(7, OffsetDateTime.class), rs.getObject(8, OffsetDateTime.class),
+                rs.getString(9), rs.getString(10), rs.getString(11), rs.getString(12), rs.getInt(13)), cruise);
+    }
+
+    private OptionalAddonView findOptionalAddonById(UUID cruise, UUID selectionId) {
+        return listAllOptionalAddonsInternal(cruise).stream()
                 .filter(item -> selectionId.equals(item.selectionId()))
-                .findFirst().orElseThrow();
+                .findFirst().orElseThrow(() -> new ResourceNotFoundException("Optional insurance selection", selectionId));
     }
 
     @Transactional(readOnly = true)
     public List<OptionalAddonView> listOptionalAddons(UUID cruise) {
         return jdbc.query("""
-                SELECT selection_id, cruise_id, supplier_id, COALESCE(plan_code, assessment_note) AS plan_code,
-                       premium_per_person_day_vnd, sum_insured_vnd,
-                       valid_from, valid_to, policy_reference, coverage_terms, exclusions, status
-                FROM "CruiseInsuranceSelection"
-                WHERE cruise_id=? AND coverage_kind='OPTIONAL_ADDON' AND status IN ('ACTIVE','CONFIRMED')
-                ORDER BY created_at, selection_id
+                SELECT s.selection_id, s.cruise_id, s.supplier_id, COALESCE(s.plan_code, s.assessment_note) AS plan_code,
+                       s.premium_per_person_day_vnd, s.sum_insured_vnd,
+                       s.valid_from, s.valid_to, s.policy_reference, s.coverage_terms, s.exclusions, s.status, s.revision
+                FROM "CruiseInsuranceSelection" s
+                JOIN "Cruise" c ON c.cruise_id=s.cruise_id
+                WHERE s.cruise_id=? AND s.coverage_kind='OPTIONAL_ADDON' AND s.status='CONFIRMED'
+                  AND c.opened_for_sale_at IS NOT NULL
+                  AND c.status::text NOT IN ('DRAFT','CANCELLED','COMPLETED')
+                  AND s.valid_from <= c.departure_datetime
+                  AND s.valid_to >= c.return_datetime
+                ORDER BY s.created_at, s.selection_id
                 """, (rs, i) -> new OptionalAddonView(
                 rs.getObject(1, UUID.class), rs.getObject(2, UUID.class), rs.getObject(3, UUID.class),
                 rs.getString(4), rs.getBigDecimal(5), rs.getBigDecimal(6),
                 rs.getObject(7, OffsetDateTime.class), rs.getObject(8, OffsetDateTime.class),
-                rs.getString(9), rs.getString(10), rs.getString(11), rs.getString(12)), cruise);
+                rs.getString(9), rs.getString(10), rs.getString(11), rs.getString(12), rs.getInt(13)), cruise);
     }
 }

@@ -777,6 +777,7 @@ public class CruiseService {
         }
         if (request.getCruiseName() != null) cruise.setCruiseName(request.getCruiseName());
         if (request.getCruiseType() != null) cruise.setCruiseType(request.getCruiseType());
+        Instant oldRet = cruise.getReturnDatetime();
         cruise.setDepartureDatetime(effectiveDeparture);
         cruise.setReturnDatetime(effectiveReturn);
 
@@ -803,6 +804,11 @@ public class CruiseService {
             }
         }
         shiftScheduleAndPrograms(cruise, oldDep, effectiveDeparture);
+        if (cruise.getStatus() == CruiseStatus.DRAFT
+                && (!Objects.equals(oldDep, effectiveDeparture) || !Objects.equals(oldRet, effectiveReturn))) {
+            CruiseSupplierWorkforceService.syncDraftWorkforceForCruiseDates(
+                    jdbc, cruiseId, effectiveDeparture, effectiveReturn);
+        }
 
         Trip sourceTrip = cruise.getSourceTrip();
 

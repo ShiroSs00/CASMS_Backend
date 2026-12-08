@@ -54,6 +54,24 @@ public class CruiseInsuranceController {
             @NotBlank @Size(max=2000) String policyReference, @NotBlank @Size(max=20000) String coverageTerms,
             @NotNull @Size(max=20000) String exclusions) {}
 
+    public record UpdateOptionalAddonRequest(
+            @NotNull @Positive Integer expectedRevision,
+            @NotNull UUID supplierId, @NotBlank @Size(max=100) String planCode,
+            @NotNull @Positive @Digits(integer=15,fraction=4) BigDecimal premiumPerPersonDayVnd,
+            @NotNull @Positive @Digits(integer=15,fraction=4) BigDecimal sumInsuredVnd,
+            @NotNull OffsetDateTime validFrom, @NotNull OffsetDateTime validTo,
+            @NotBlank @Size(max=2000) String policyReference, @NotBlank @Size(max=20000) String coverageTerms,
+            @NotNull @Size(max=20000) String exclusions) {}
+
+    public record RetireOptionalAddonRequest(@NotNull @Positive Integer expectedRevision) {}
+
+    @GetMapping("/cruise-plans/{cruiseId}/insurance/optional-addons")
+    @PreAuthorize("hasAnyRole('FINANCE_OFFICER','CRUISE_MANAGER','OPERATIONS_MANAGER')")
+    public ApiResponse<java.util.List<CruiseInsuranceService.OptionalAddonView>> listOptionalAddonsForManagement(
+            @PathVariable UUID cruiseId, @AuthenticationPrincipal CasmsPrincipal actor) {
+        return ApiResponse.success(service.listOptionalAddonsForManagement(cruiseId, actor));
+    }
+
     @PostMapping("/cruise-plans/{cruiseId}/insurance/optional-addons")
     @ResponseStatus(org.springframework.http.HttpStatus.CREATED)
     @PreAuthorize("hasRole('FINANCE_OFFICER')")
@@ -65,6 +83,28 @@ public class CruiseInsuranceController {
                         input.supplierId(), input.planCode(), input.premiumPerPersonDayVnd(), input.sumInsuredVnd(),
                         input.validFrom(), input.validTo(), input.policyReference(),
                         input.coverageTerms(), input.exclusions()), actor));
+    }
+
+    @PutMapping("/cruise-plans/{cruiseId}/insurance/optional-addons/{selectionId}")
+    @PreAuthorize("hasRole('FINANCE_OFFICER')")
+    public ApiResponse<CruiseInsuranceService.OptionalAddonView> updateOptionalAddon(
+            @PathVariable UUID cruiseId, @PathVariable UUID selectionId,
+            @Valid @RequestBody UpdateOptionalAddonRequest input,
+            @AuthenticationPrincipal CasmsPrincipal actor) {
+        return ApiResponse.success(service.updateOptionalAddon(cruiseId, selectionId, input.expectedRevision(),
+                new CruiseInsuranceService.OptionalAddonInput(
+                        input.supplierId(), input.planCode(), input.premiumPerPersonDayVnd(), input.sumInsuredVnd(),
+                        input.validFrom(), input.validTo(), input.policyReference(),
+                        input.coverageTerms(), input.exclusions()), actor));
+    }
+
+    @PostMapping("/cruise-plans/{cruiseId}/insurance/optional-addons/{selectionId}/retire")
+    @PreAuthorize("hasRole('FINANCE_OFFICER')")
+    public ApiResponse<CruiseInsuranceService.OptionalAddonView> retireOptionalAddon(
+            @PathVariable UUID cruiseId, @PathVariable UUID selectionId,
+            @Valid @RequestBody RetireOptionalAddonRequest input,
+            @AuthenticationPrincipal CasmsPrincipal actor) {
+        return ApiResponse.success(service.retireOptionalAddon(cruiseId, selectionId, input.expectedRevision(), actor));
     }
 
     @GetMapping("/cruise/{cruiseId}/insurance/optional-addons")

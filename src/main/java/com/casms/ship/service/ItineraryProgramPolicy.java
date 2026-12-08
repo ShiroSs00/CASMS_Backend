@@ -99,8 +99,16 @@ public class ItineraryProgramPolicy {
                         SELECT 1 FROM "CruiseStaff" cs
                         JOIN "User" u ON u.user_id=cs.user_id AND u.status='ACTIVE'
                         WHERE cs.cruise_id=? AND cs.user_id=p.responsible_user_id AND cs.status='ACTIVE'
+                          AND upper(cs.role_in_cruise) IN ('ONBOARD_STAFF','ACTIVITY_SERVICE_MANAGER','TOUR_GUIDE','PORT_COORDINATOR')
                           AND NOT EXISTS (SELECT 1 FROM "UserRole" ur WHERE ur.user_id=u.user_id AND ur.role='ADMIN')
                     )
+                  )
+                UNION ALL
+                SELECT p.kind,p.id,'V3_INTERNAL_GUIDANCE_CONFLICT' AS code FROM program p
+                WHERE p.kind='ACTIVITY' AND p.internal_guidance_source
+                  AND EXISTS (
+                      SELECT 1 FROM "CruiseSupplyAssignment" x
+                      WHERE x.cruise_id=? AND x.activity_id=p.id AND x.status<>'CANCELLED'
                   )
                 UNION ALL
                 SELECT p.kind,p.id,'V3_PROGRAM_SUPPLY_REQUIRED' FROM program p
@@ -126,7 +134,7 @@ public class ItineraryProgramPolicy {
                         default -> "Chương trình chưa có nguồn cung và giá vốn còn hiệu lực.";
                     };
                     return new Issue(code,rs.getString(1),rs.getObject(2,UUID.class),msg);
-                }, cruiseId,cruiseId,cruiseId,cruiseId);
+                }, cruiseId,cruiseId,cruiseId,cruiseId,cruiseId);
     }
 
     /** Same lock order as staged edits: cruise, then itinerary, before reading transition state. */

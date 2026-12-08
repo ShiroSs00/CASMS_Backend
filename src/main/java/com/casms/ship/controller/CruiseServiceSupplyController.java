@@ -91,6 +91,14 @@ public class CruiseServiceSupplyController {
 
     public record InternalGuidanceRequest(@NotNull UUID responsibleUserId) {}
 
+    @GetMapping("/programs/ACTIVITY/{activityId}")
+    @PreAuthorize("hasAnyRole('ACTIVITY_SERVICE_MANAGER','CRUISE_MANAGER','OPERATIONS_MANAGER','SHIP_MANAGER','FINANCE_OFFICER')")
+    public ApiResponse<CruiseServiceSupply.ActivitySupplyReadback> readActivitySupply(
+            @PathVariable UUID cruiseId, @PathVariable UUID activityId,
+            @AuthenticationPrincipal CasmsPrincipal actor) {
+        return ApiResponse.success(service.activitySupplyReadback(cruiseId, activityId, actor));
+    }
+
     @PutMapping("/programs/ACTIVITY/{activityId}/internal-guidance")
     @PreAuthorize("hasRole('ACTIVITY_SERVICE_MANAGER')")
     public ApiResponse<CruiseServiceSupply.InternalGuidanceResult> configureInternalGuidance(

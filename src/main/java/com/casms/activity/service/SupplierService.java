@@ -48,6 +48,35 @@ public class SupplierService {
         return classifications(null, capability, engagement);
     }
 
+    public List<Classification> classificationsInsuranceEligible(Engagement engagement) {
+        return classifications(null, Capability.INSURANCE, engagement).stream()
+                .filter(c -> "ACTIVE".equals(c.status()) && "VERIFIED".equals(c.verificationStatus()))
+                .toList();
+    }
+
+    @Transactional(Transactional.TxType.SUPPORTS)
+    public List<Supplier> listInsuranceEligible() {
+        List<UUID> ids = jdbc.queryForList("""
+                SELECT s.supplier_id FROM "Supplier" s
+                WHERE s.status='ACTIVE' AND s.verification_status='VERIFIED'
+                  AND EXISTS (SELECT 1 FROM "SupplierCapability" c WHERE c.supplier_id=s.supplier_id AND c.capability='INSURANCE')
+                """ + EXTERNAL_SUPPLIER + " ORDER BY s.supplier_name, s.supplier_id", UUID.class);
+        if (ids.isEmpty()) return List.of();
+        java.util.Map<UUID, Supplier> byId = new java.util.HashMap<>();
+        supplierRepository.findAllById(ids).forEach(s -> byId.put(s.getSupplierId(), s));
+        return ids.stream().map(byId::get).filter(Objects::nonNull).toList();
+    }
+
+    @Transactional(Transactional.TxType.SUPPORTS)
+    public boolean isInsuranceEligible(UUID supplierId) {
+        return supplierId != null && Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS (
+                    SELECT 1 FROM "Supplier" s
+                    WHERE s.supplier_id=? AND s.status='ACTIVE' AND s.verification_status='VERIFIED'
+                      AND EXISTS (SELECT 1 FROM "SupplierCapability" c WHERE c.supplier_id=s.supplier_id AND c.capability='INSURANCE')
+                """ + EXTERNAL_SUPPLIER + ")", Boolean.class, supplierId));
+    }
+
     private List<Classification> classifications(UUID supplierId, Capability capability, Engagement engagement) {
         return jdbc.query("""
                 SELECT s.supplier_id,s.supplier_name,s.status,s.verification_status,s.engagement_type,

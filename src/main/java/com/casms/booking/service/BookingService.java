@@ -3598,20 +3598,34 @@ public class BookingService {
 
     private BigDecimal resolveOptionalInsurancePremium(UUID cruiseId, UUID selectionId) {
         var rows = jdbc.queryForList("""
-                SELECT s.premium_per_person_day_vnd,
-                       GREATEST(1, EXTRACT(DAY FROM (c.return_datetime - c.departure_datetime))::int) AS days
+                SELECT s.premium_per_person_day_vnd, c.departure_datetime, c.return_datetime
                 FROM "CruiseInsuranceSelection" s
                 JOIN "Cruise" c ON c.cruise_id=s.cruise_id
                 WHERE s.selection_id=? AND s.cruise_id=? AND s.coverage_kind='OPTIONAL_ADDON'
-                  AND s.status IN ('ACTIVE','CONFIRMED')
+                  AND s.status='CONFIRMED'
+                  AND c.opened_for_sale_at IS NOT NULL
+                  AND c.status::text NOT IN ('DRAFT','CANCELLED','COMPLETED')
+                  AND s.valid_from <= c.departure_datetime
+                  AND s.valid_to >= c.return_datetime
                 """, selectionId, cruiseId);
         if (rows.isEmpty()) {
             throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "OPTIONAL_INSURANCE_INVALID",
-                    "Gói bảo hiểm bổ sung không hợp lệ cho chuyến này.");
+                    "Gói bảo hiểm bổ sung không hợp lệ, đã ngừng bán hoặc ngoài hiệu lực cho chuyến này.");
         }
-        BigDecimal perDay = (BigDecimal) rows.getFirst().get("premium_per_person_day_vnd");
-        int days = ((Number) rows.getFirst().get("days")).intValue();
+        var row = rows.getFirst();
+        BigDecimal perDay = (BigDecimal) row.get("premium_per_person_day_vnd");
+        java.time.OffsetDateTime dep = toOffsetDateTime(row.get("departure_datetime"));
+        java.time.OffsetDateTime ret = toOffsetDateTime(row.get("return_datetime"));
+        int days = com.casms.ship.service.CruiseSupplierWorkforceService.computeChargeableDays(dep, ret);
         return perDay.multiply(BigDecimal.valueOf(days)).setScale(0, RoundingMode.HALF_UP);
+    }
+
+    private static java.time.OffsetDateTime toOffsetDateTime(Object value) {
+        if (value == null) return null;
+        if (value instanceof java.time.OffsetDateTime odt) return odt;
+        if (value instanceof java.sql.Timestamp ts) return ts.toInstant().atOffset(java.time.ZoneOffset.UTC);
+        if (value instanceof java.time.Instant inst) return inst.atOffset(java.time.ZoneOffset.UTC);
+        return java.time.OffsetDateTime.parse(value.toString());
     }
 
     private static final Set<String> VAT_REDUCTION_EXCLUDED_TYPES = Set.of(

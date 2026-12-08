@@ -524,4 +524,433 @@ class V59PlanningCompletionPostgresTest {
         assertEquals(7, wfAfterExtend.path("teams").get(0).path("billableDays").asInt(),
                 "Extending cruise by 2 days must recalculate billableDays from 5 to 7");
     }
+
+    @Test
+    void verifyFinalHandoffR01ToR09OnRealPostgres() throws Exception {
+        User ops = createUser("rh_ops", Role.OPERATIONS_MANAGER);
+        User crm = createUser("rh_crm", Role.CRUISE_MANAGER);
+        User asm = createUser("rh_asm", Role.ACTIVITY_SERVICE_MANAGER);
+        User otherAsm = createUser("rh_asm2", Role.ACTIVITY_SERVICE_MANAGER);
+        User fin = createUser("rh_fin", Role.FINANCE_OFFICER);
+        User sm = createUser("rh_sm", Role.SHIP_MANAGER);
+        User onboardStaff = createUser("rh_staff", Role.ONBOARD_STAFF);
+
+        String opsAuth = bearer(ops);
+        String crmAuth = bearer(crm);
+        String asmAuth = bearer(asm);
+        String otherAsmAuth = bearer(otherAsm);
+        String finAuth = bearer(fin);
+
+        // =========================================================================
+        // BE-R01: Finance insurance supplier read scope
+        // =========================================================================
+        UUID insSupId = UUID.randomUUID();
+        UUID nonInsSupId = UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO public."Supplier" (supplier_id, supplier_name, contact_name, status, verification_status, supplier_type, created_at, updated_at)
+                VALUES (?, ?, 'QA Contact', 'ACTIVE', 'VERIFIED', 'EXTERNAL_INSURER', NOW(), NOW()),
+                       (?, ?, 'QA Contact', 'ACTIVE', 'VERIFIED', 'EXTERNAL_VENDOR', NOW(), NOW())
+                """, insSupId, "QA Verified Insurer " + insSupId.toString().substring(0, 6),
+                nonInsSupId, "QA Non-Insurer " + nonInsSupId.toString().substring(0, 6));
+        jdbc.update("INSERT INTO public.\"SupplierCapability\" (supplier_id, capability) VALUES (?, 'INSURANCE'), (?, 'ONBOARD_SERVICE')",
+                insSupId, nonInsSupId);
+
+        JsonNode finClass = mapper.readTree(mvc.perform(get("/suppliers/classifications")
+                        .header("Authorization", finAuth)
+                        .param("capability", "INSURANCE"))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString()).path("data");
+        boolean foundIns = false;
+        for (JsonNode s : finClass) {
+            if (insSupId.toString().equals(s.path("supplierId").asText())) foundIns = true;
+            assertNotEquals(nonInsSupId.toString(), s.path("supplierId").asText(), "Finance must never see non-insurance suppliers");
+        }
+        assertTrue(foundIns, "Finance must see eligible INSURANCE supplier via /suppliers/classifications");
+
+        // Finance blocked from non-INSURANCE capability filter, non-insurance detail, and write endpoints
+        mvc.perform(get("/suppliers/classifications")
+                        .header("Authorization", finAuth)
+                        .param("capability", "ONBOARD_SERVICE"))
+                .andExpect(status().isForbidden());
+        mvc.perform(get("/suppliers/{id}", nonInsSupId)
+                        .header("Authorization", finAuth))
+                .andExpect(status().isForbidden());
+        mvc.perform(get("/suppliers/{id}", insSupId)
+                        .header("Authorization", finAuth))
+                .andExpect(status().isOk());
+        mvc.perform(get("/suppliers/{id}/contracts", insSupId)
+                        .header("Authorization", finAuth))
+                .andExpect(status().isForbidden());
+
+        // =========================================================================
+        // Setup DRAFT Cruise for BE-R02, R03, R04, R05, R06, R08, R09
+        // =========================================================================
+        UUID shipId = UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO public."Ship" (ship_id, ship_code, ship_name, total_capacity, total_decks, status, created_at, updated_at)
+                VALUES (?, ?, 'R01-R10 Ship', 200, 4, 'READY', NOW(), NOW())
+                """, shipId, "RH-SHP-" + shipId.toString().substring(0, 6));
+        UUID portId = jdbc.queryForObject("SELECT port_id FROM public.\"Port\" WHERE country_code='VN' AND status='ACTIVE' LIMIT 1", UUID.class);
+        UUID cruiseId = UUID.randomUUID();
+        Instant depTs = LocalDate.of(2026, 12, 15).atTime(8, 0).toInstant(ZoneOffset.UTC);
+        Instant retTs = LocalDate.of(2026, 12, 19).atTime(17, 0).toInstant(ZoneOffset.UTC);
+
+        jdbc.update("""
+                INSERT INTO public."Cruise"(
+                    cruise_id, cruise_code, cruise_name, ship_id, cruise_type,
+                    departure_datetime, return_datetime, departure_port_id, return_port_id,
+                    status, base_currency, sale_currency, planned_scope, expected_passenger_count,
+                    operating_budget_vnd, preparation_coordinator_id, revision, created_at, updated_at)
+                VALUES (?, ?, 'R01-R10 Test Voyage', ?, 'MULTI_DAYS', ?, ?, ?, ?,
+                        'DRAFT', 'VND', 'VND', 'DOMESTIC', 100, 500000000, ?, 1, NOW(), NOW())
+                """, cruiseId, "RH-CR-" + cruiseId.toString().substring(0, 6), shipId,
+                Timestamp.from(depTs), Timestamp.from(retTs), portId, portId, crm.getUserId());
+
+        mvc.perform(put("/cruise-plans/{cid}/supplier-workforce/managers", cruiseId)
+                        .header("Authorization", crmAuth)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(mapper.writeValueAsString(Map.of(
+                                "financeOfficerId", fin.getUserId(),
+                                "shipManagerId", sm.getUserId(),
+                                "operationsManagerId", ops.getUserId()))))
+                .andExpect(status().isOk());
+        mvc.perform(post("/cruise-plans/{cid}/supplier-workforce/company-staff", cruiseId)
+                        .header("Authorization", crmAuth)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(mapper.writeValueAsString(Map.of(
+                                "userId", onboardStaff.getUserId(),
+                                "roleInCruise", "ONBOARD_STAFF"))))
+                .andExpect(status().isCreated());
+        jdbc.update("""
+                INSERT INTO public."CruiseWorkHandoff"(
+                    cruise_id, work_group, requested_by, assignee_id, request_text, status, revision, updated_at)
+                VALUES (?, 'ASM', ?, ?, 'RH planning', 'IN_PROGRESS', 1, NOW())
+                """, cruiseId, crm.getUserId(), asm.getUserId());
+
+        // =========================================================================
+        // BE-R02: ASM assigned-cruise CRUISE_STAFF_READ & eligibleForInternalGuidance
+        // =========================================================================
+        JsonNode staffList = mapper.readTree(mvc.perform(get("/cruise/{cid}/staff", cruiseId)
+                        .header("Authorization", asmAuth))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString()).path("data");
+        boolean foundEligibleStaff = false;
+        boolean foundIneligibleFinance = false;
+        for (JsonNode st : staffList) {
+            if (onboardStaff.getUserId().toString().equals(st.path("userId").asText())) {
+                assertTrue(st.path("eligibleForInternalGuidance").asBoolean());
+                foundEligibleStaff = true;
+            }
+            if (fin.getUserId().toString().equals(st.path("userId").asText())) {
+                assertFalse(st.path("eligibleForInternalGuidance").asBoolean());
+                assertEquals("ROLE_NOT_ELIGIBLE_FOR_GUIDANCE", st.path("internalGuidanceBlocker").asText());
+                foundIneligibleFinance = true;
+            }
+        }
+        assertTrue(foundEligibleStaff && foundIneligibleFinance);
+
+        // Unassigned ASM -> 403; ASM cannot read /staff/work-plan -> 403
+        mvc.perform(get("/cruise/{cid}/staff", cruiseId).header("Authorization", otherAsmAuth))
+                .andExpect(status().isForbidden());
+        mvc.perform(get("/cruise/{cid}/staff/work-plan", cruiseId).header("Authorization", asmAuth))
+                .andExpect(status().isForbidden());
+
+        // =========================================================================
+        // BE-R04: Internal guidance readback & internal -> external -> internal switch
+        // =========================================================================
+        UUID igActDefId = jdbc.queryForObject("""
+                SELECT onboard_activity_id FROM public."OnboardActivity"
+                WHERE catalog_entry=true AND internal_guidance_allowed=true AND price=0
+                LIMIT 1
+                """, UUID.class);
+        UUID igActId = UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO public."OnboardActivity"(
+                    onboard_activity_id, activity_code, activity_name, start_time, end_time,
+                    location, capacity, price, currency_code, status, cruise_id, source_activity_id,
+                    required_staff_count, internal_guidance_allowed, internal_guidance_source, created_at, updated_at)
+                VALUES (?, ?, 'Guidance Lifecycle Act', ?, ?, 'Deck 2', 50, 0, 'VND', 'OPEN', ?, ?, 1, true, false, NOW(), NOW())
+                """, igActId, "RH-IG-" + igActId.toString().substring(0, 5),
+                Timestamp.from(depTs.plus(2, ChronoUnit.HOURS)), Timestamp.from(depTs.plus(4, ChronoUnit.HOURS)),
+                cruiseId, igActDefId);
+
+        // Assigning FINANCE_OFFICER to internal guidance -> 422 V3_INTERNAL_GUIDANCE_STAFF_REQUIRED
+        mvc.perform(put("/cruise-plans/{cid}/service-supply/programs/ACTIVITY/{aid}/internal-guidance", cruiseId, igActId)
+                        .header("Authorization", asmAuth)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(mapper.writeValueAsString(Map.of("responsibleUserId", fin.getUserId()))))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.code").value("V3_INTERNAL_GUIDANCE_STAFF_REQUIRED"));
+
+        // Assigning eligible ONBOARD_STAFF -> 200 & readback confirms internalGuidanceSource=true
+        mvc.perform(put("/cruise-plans/{cid}/service-supply/programs/ACTIVITY/{aid}/internal-guidance", cruiseId, igActId)
+                        .header("Authorization", asmAuth)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(mapper.writeValueAsString(Map.of("responsibleUserId", onboardStaff.getUserId()))))
+                .andExpect(status().isOk());
+        JsonNode rbInternal = mapper.readTree(mvc.perform(
+                        get("/cruise-plans/{cid}/service-supply/programs/ACTIVITY/{aid}", cruiseId, igActId)
+                                .header("Authorization", asmAuth))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString()).path("data");
+        assertTrue(rbInternal.path("internalGuidanceAllowed").asBoolean());
+        assertTrue(rbInternal.path("internalGuidanceSource").asBoolean());
+        assertEquals(onboardStaff.getUserId().toString(), rbInternal.path("responsibleUserId").asText());
+        assertTrue(rbInternal.path("eligible").asBoolean());
+
+        // Create a valid external offering for this activity & switch internal -> external atomically
+        UUID actSupId = UUID.randomUUID();
+        UUID actCtrId = UUID.randomUUID();
+        UUID actOffId = UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO public."Supplier" (supplier_id, supplier_name, contact_name, status, verification_status, supplier_type, created_at, updated_at)
+                VALUES (?, ?, 'QA Act Contact', 'ACTIVE', 'VERIFIED', 'EXTERNAL_VENDOR', NOW(), NOW())
+                """, actSupId, "QA Act Vendor " + actSupId.toString().substring(0, 6));
+        jdbc.update("INSERT INTO public.\"SupplierCapability\" (supplier_id, capability) VALUES (?, 'ONBOARD_ACTIVITY')", actSupId);
+        jdbc.update("""
+                INSERT INTO public."SupplierContract" (contract_id, supplier_id, contract_code, version, status, valid_from, valid_to, terms, engagement_type, signed_on, document_ref, created_by)
+                VALUES (?, ?, ?, 1, 'ACTIVE', DATE '2026-01-01', DATE '2027-12-31', 'QA', 'SHORT_TERM', DATE '2026-01-01', 'DOC-RH-1', ?)
+                """, actCtrId, actSupId, "RH-ACT-" + actCtrId.toString().substring(0, 6), ops.getUserId());
+        jdbc.update("""
+                INSERT INTO public."SupplierContractOffering" (offering_id, contract_id, offering_code, activity_id, unit, unit_cost, currency, cost_component, fulfillment_mode)
+                VALUES (?, ?, ?, ?, 'SESSION', 1500000, 'VND', 'ALL_IN', 'SERVICE_ONLY')
+                """, actOffId, actCtrId, "RH-OFF-" + actOffId.toString().substring(0, 6), igActDefId);
+
+        mvc.perform(post("/cruise-plans/{cid}/service-supply/programs/ACTIVITY/{aid}", cruiseId, igActId)
+                        .header("Authorization", asmAuth)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(mapper.writeValueAsString(Map.of("offeringId", actOffId, "quantity", 1))))
+                .andExpect(status().isCreated());
+        JsonNode rbExternal = mapper.readTree(mvc.perform(
+                        get("/cruise-plans/{cid}/service-supply/programs/ACTIVITY/{aid}", cruiseId, igActId)
+                                .header("Authorization", asmAuth))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString()).path("data");
+        assertFalse(rbExternal.path("internalGuidanceSource").asBoolean(), "Switching to external must clear internalGuidanceSource");
+        assertTrue(rbExternal.path("responsibleUserId").isNull(), "Switching to external must clear responsibleUserId");
+        assertEquals(actOffId.toString(), rbExternal.path("offeringId").asText());
+
+        // Switch external -> internal again -> cancels external assignment cleanly
+        mvc.perform(put("/cruise-plans/{cid}/service-supply/programs/ACTIVITY/{aid}/internal-guidance", cruiseId, igActId)
+                        .header("Authorization", asmAuth)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(mapper.writeValueAsString(Map.of("responsibleUserId", onboardStaff.getUserId()))))
+                .andExpect(status().isOk());
+        JsonNode rbInternal2 = mapper.readTree(mvc.perform(
+                        get("/cruise-plans/{cid}/service-supply/programs/ACTIVITY/{aid}", cruiseId, igActId)
+                                .header("Authorization", asmAuth))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString()).path("data");
+        assertTrue(rbInternal2.path("internalGuidanceSource").asBoolean());
+        assertTrue(rbInternal2.path("assignmentId").isNull(), "External assignment must be cancelled when switching back to internal");
+
+        // =========================================================================
+        // BE-R05 & BE-R06: Optional insurance validation, update, retire & public gate
+        // =========================================================================
+        // Negative: non-insurance supplier -> 422 INSURANCE_COVERAGE_INVALID
+        mvc.perform(post("/cruise-plans/{cid}/insurance/optional-addons", cruiseId)
+                        .header("Authorization", finAuth)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(mapper.writeValueAsString(Map.of(
+                                "supplierId", nonInsSupId, "planCode", "GOLD_PLUS",
+                                "premiumPerPersonDayVnd", 50000, "sumInsuredVnd", 500000000,
+                                "validFrom", depTs.minus(1, ChronoUnit.DAYS).toString(),
+                                "validTo", retTs.plus(1, ChronoUnit.DAYS).toString(),
+                                "policyReference", "POL-BAD", "coverageTerms", "Terms", "exclusions", "None"))))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.code").value("INSURANCE_COVERAGE_INVALID"));
+
+        // Negative: dates do NOT cover full cruise -> 422 INSURANCE_COVERAGE_INVALID
+        mvc.perform(post("/cruise-plans/{cid}/insurance/optional-addons", cruiseId)
+                        .header("Authorization", finAuth)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(mapper.writeValueAsString(Map.of(
+                                "supplierId", insSupId, "planCode", "GOLD_PLUS",
+                                "premiumPerPersonDayVnd", 50000, "sumInsuredVnd", 500000000,
+                                "validFrom", depTs.plus(1, ChronoUnit.DAYS).toString(),
+                                "validTo", retTs.plus(1, ChronoUnit.DAYS).toString(),
+                                "policyReference", "POL-SHORT", "coverageTerms", "Terms", "exclusions", "None"))))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.code").value("INSURANCE_COVERAGE_INVALID"));
+
+        // Happy: Create optional addon -> 201
+        JsonNode createdAddon = mapper.readTree(mvc.perform(post("/cruise-plans/{cid}/insurance/optional-addons", cruiseId)
+                        .header("Authorization", finAuth)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(mapper.writeValueAsString(Map.of(
+                                "supplierId", insSupId, "planCode", "GOLD_PLUS",
+                                "premiumPerPersonDayVnd", 50000, "sumInsuredVnd", 500000000,
+                                "validFrom", depTs.minus(1, ChronoUnit.DAYS).toString(),
+                                "validTo", retTs.plus(1, ChronoUnit.DAYS).toString(),
+                                "policyReference", "POL-RH-1", "coverageTerms", "Full terms", "exclusions", "None"))))
+                .andExpect(status().isCreated())
+                .andReturn().getResponse().getContentAsString()).path("data");
+        UUID addonId = UUID.fromString(createdAddon.path("selectionId").asText());
+        int addonRev = createdAddon.path("revision").asInt();
+
+        // Public list on DRAFT cruise must return [] (BE-R06)
+        JsonNode pubDraftAddons = mapper.readTree(mvc.perform(get("/cruise/{cid}/insurance/optional-addons", cruiseId))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString()).path("data");
+        assertEquals(0, pubDraftAddons.size(), "Public optional addons must NOT be exposed for DRAFT cruise");
+
+        // Update optional addon -> supersedes old, creates new revision
+        JsonNode updatedAddon = mapper.readTree(mvc.perform(
+                        put("/cruise-plans/{cid}/insurance/optional-addons/{sid}", cruiseId, addonId)
+                                .header("Authorization", finAuth)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(mapper.writeValueAsString(Map.of(
+                                        "expectedRevision", addonRev,
+                                        "supplierId", insSupId, "planCode", "GOLD_PLUS",
+                                        "premiumPerPersonDayVnd", 65000, "sumInsuredVnd", 700000000,
+                                        "validFrom", depTs.minus(1, ChronoUnit.DAYS).toString(),
+                                        "validTo", retTs.plus(1, ChronoUnit.DAYS).toString(),
+                                        "policyReference", "POL-RH-2", "coverageTerms", "Updated terms", "exclusions", "None"))))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString()).path("data");
+        UUID addonIdV2 = UUID.fromString(updatedAddon.path("selectionId").asText());
+        int addonRevV2 = updatedAddon.path("revision").asInt();
+        assertTrue(addonRevV2 > addonRev);
+
+        // Retire v2 -> SUPERSEDED; management list still shows both historical rows
+        mvc.perform(post("/cruise-plans/{cid}/insurance/optional-addons/{sid}/retire", cruiseId, addonIdV2)
+                        .header("Authorization", finAuth)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(mapper.writeValueAsString(Map.of("expectedRevision", addonRevV2))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("SUPERSEDED"));
+
+        JsonNode mgmtAddons = mapper.readTree(mvc.perform(
+                        get("/cruise-plans/{cid}/insurance/optional-addons", cruiseId)
+                                .header("Authorization", finAuth))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString()).path("data");
+        assertEquals(2, mgmtAddons.size(), "Management list must show both historical SUPERSEDED revisions");
+
+        // =========================================================================
+        // BE-R07: Calendar-day chargeableDays edge cases (Asia/Ho_Chi_Minh)
+        // =========================================================================
+        java.time.ZoneOffset vn = java.time.ZoneOffset.ofHours(7);
+        assertEquals(1, CruiseSupplierWorkforceService.computeChargeableDays(
+                java.time.OffsetDateTime.of(2026, 12, 15, 8, 0, 0, 0, vn),
+                java.time.OffsetDateTime.of(2026, 12, 15, 18, 0, 0, 0, vn)), "Same-day cruise = 1 day");
+        assertEquals(2, CruiseSupplierWorkforceService.computeChargeableDays(
+                java.time.OffsetDateTime.of(2026, 12, 15, 14, 0, 0, 0, vn),
+                java.time.OffsetDateTime.of(2026, 12, 16, 10, 0, 0, 0, vn)), "Overnight cruise = 2 calendar days");
+        assertEquals(3, CruiseSupplierWorkforceService.computeChargeableDays(
+                java.time.OffsetDateTime.of(2026, 12, 15, 16, 0, 0, 0, vn),
+                java.time.OffsetDateTime.of(2026, 12, 17, 10, 0, 0, 0, vn)), "3 calendar days < 72h = 3 days");
+        assertEquals(2, CruiseSupplierWorkforceService.computeChargeableDays(
+                java.time.OffsetDateTime.of(2026, 12, 15, 8, 0, 0, 0, vn),
+                java.time.OffsetDateTime.of(2026, 12, 17, 0, 0, 0, 0, vn)), "Return at exact 00:00 = 2 calendar days");
+
+        // =========================================================================
+        // BE-R08 & BE-R09: Workforce GET/POST date sync & DRAFT date-change snapshot recalculation
+        // =========================================================================
+        // Select a TEAM_DAY ESTIMATE team on 5-day cruise -> quantity = 5
+        JsonNode wfOpts5 = mapper.readTree(mvc.perform(get("/cruise-plans/{cid}/supplier-workforce/options", cruiseId)
+                        .header("Authorization", crmAuth)
+                        .param("includePlanning", "true"))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString()).path("data");
+        UUID dayTeamId = null;
+        long dayTeamRev = 1L;
+        for (JsonNode t : wfOpts5.path("teams")) {
+            if ("ESTIMATE".equals(t.path("dataOrigin").asText())
+                    && t.path("planningReady").asBoolean()
+                    && "TEAM_DAY".equals(t.path("pricingUnit").asText())) {
+                dayTeamId = UUID.fromString(t.path("teamId").asText());
+                dayTeamRev = t.path("revision").asLong();
+                break;
+            }
+        }
+        assertNotNull(dayTeamId, "Must find a planningReady TEAM_DAY ESTIMATE team");
+        JsonNode dayAssign = mapper.readTree(mvc.perform(post("/cruise-plans/{cid}/supplier-workforce", cruiseId)
+                        .header("Authorization", crmAuth)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(mapper.writeValueAsString(Map.of(
+                                "teamId", dayTeamId, "expectedTeamRevision", dayTeamRev, "allowPlanningEstimate", true))))
+                .andExpect(status().isCreated())
+                .andReturn().getResponse().getContentAsString()).path("data");
+        UUID dayAssignId = UUID.fromString(dayAssign.path("assignmentId").asText());
+        assertEquals(5, dayAssign.path("billableQuantity").asInt());
+
+        // Recalculate DRAFT workforce snapshot on cruise date extension (5 -> 7 days) via syncDraftWorkforceForCruiseDates
+        Instant ret7Days = retTs.plus(2, ChronoUnit.DAYS);
+        jdbc.update("UPDATE public.\"Cruise\" SET return_datetime=?, updated_at=NOW() WHERE cruise_id=?",
+                Timestamp.from(ret7Days), cruiseId);
+        CruiseSupplierWorkforceService.syncDraftWorkforceForCruiseDates(jdbc, cruiseId, depTs, ret7Days);
+        Map<String, Object> syncedRow = jdbc.queryForMap(
+                "SELECT workforce_billable_days_snapshot, quantity FROM public.\"CruiseSupplyAssignment\" WHERE assignment_id=?",
+                dayAssignId);
+        assertEquals(7, ((Number) syncedRow.get("workforce_billable_days_snapshot")).intValue(),
+                "DRAFT workforce_billable_days_snapshot must recalculate from 5 to 7");
+        assertEquals(7, ((Number) syncedRow.get("quantity")).intValue(),
+                "DRAFT TEAM_DAY billable quantity must recalculate from 5 to 7");
+
+        // BE-R08: Move cruise dates outside V58 DRAFT contract window (2028-02-01..2028-02-05)
+        // GET options MUST mark planningReady=false with CONTRACT_DATES_OUT_OF_RANGE (matching POST 422!)
+        jdbc.update("UPDATE public.\"Cruise\" SET departure_datetime=?, return_datetime=?, updated_at=NOW() WHERE cruise_id=?",
+                Timestamp.from(LocalDate.of(2028, 2, 1).atTime(8, 0).toInstant(ZoneOffset.UTC)),
+                Timestamp.from(LocalDate.of(2028, 2, 5).atTime(17, 0).toInstant(ZoneOffset.UTC)), cruiseId);
+        JsonNode wfExpired = mapper.readTree(mvc.perform(get("/cruise-plans/{cid}/supplier-workforce/options", cruiseId)
+                        .header("Authorization", crmAuth)
+                        .param("includePlanning", "true"))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString()).path("data");
+        for (JsonNode t : wfExpired.path("teams")) {
+            if ("ESTIMATE".equals(t.path("dataOrigin").asText())) {
+                assertFalse(t.path("planningReady").asBoolean(),
+                        "Expired DRAFT contract team must NOT be planningReady in GET options");
+                boolean hasDateBlocker = false;
+                for (JsonNode pb : t.path("planningBlockers")) {
+                    if ("CONTRACT_DATES_OUT_OF_RANGE".equals(pb.asText())) hasDateBlocker = true;
+                }
+                assertTrue(hasDateBlocker, "planningBlockers must report CONTRACT_DATES_OUT_OF_RANGE");
+            }
+        }
+
+        // =========================================================================
+        // BE-R03: Public /cruise/{id}/service-packages/available must NOT leak voucherCode
+        // =========================================================================
+        UUID bundleId = UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO public."TourPackage" (
+                    tour_package_id, package_code, package_name, description, price, currency_code,
+                    package_type, status, cabin_selection_policy, owner_cruise_id, commercial_model,
+                    commercial_revision, max_sale_quantity, voucher_type, voucher_value, voucher_code,
+                    created_at, updated_at)
+                VALUES (?, ?, 'VIP Secret Bundle', 'Test bundle', 1000000, 'VND',
+                        'ADD_ON', 'ACTIVE', NULL, ?, 'SERVICE_BUNDLE',
+                        1, 50, 'PERCENT', 20, 'VIP20SECRET', NOW(), NOW())
+                """, bundleId, "RH-BND-" + bundleId.toString().substring(0, 6), cruiseId);
+
+        // DRAFT cruise: public endpoint must return []
+        JsonNode pubBundlesDraft = mapper.readTree(mvc.perform(get("/cruise/{cid}/service-packages/available", cruiseId))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString()).path("data");
+        assertEquals(0, pubBundlesDraft.size(), "Public service-packages/available must NOT expose bundles on DRAFT cruise");
+
+        // Open cruise for sale (fixture for public read verification)
+        jdbc.update("UPDATE public.\"Cruise\" SET status='PUBLISHED', opened_for_sale_at=NOW(), updated_at=NOW() WHERE cruise_id=?", cruiseId);
+        JsonNode pubBundlesOpen = mapper.readTree(mvc.perform(get("/cruise/{cid}/service-packages/available", cruiseId))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString()).path("data");
+        assertEquals(1, pubBundlesOpen.size());
+        JsonNode pubBundle = pubBundlesOpen.get(0);
+        assertFalse(pubBundle.has("voucherCode"), "Public bundle view must NEVER expose voucherCode");
+        assertTrue(pubBundle.path("requiresVoucherCode").asBoolean(), "Public bundle view must set requiresVoucherCode=true");
+        assertEquals(0, pubBundle.path("discountAmount").decimalValue().compareTo(java.math.BigDecimal.ZERO),
+                "Public bundle requiring voucher code must show discountAmount=0");
+        assertEquals(0, pubBundle.path("netPrice").decimalValue().compareTo(pubBundle.path("grossPrice").decimalValue()),
+                "Public bundle requiring voucher code must show netPrice == grossPrice");
+
+        // Management endpoint MUST still expose voucherCode to authorized staff
+        JsonNode mgmtBundles = mapper.readTree(mvc.perform(get("/cruise-plans/{cid}/service-packages", cruiseId)
+                        .header("Authorization", crmAuth))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString()).path("data");
+        assertEquals(1, mgmtBundles.size());
+        assertEquals("VIP20SECRET", mgmtBundles.get(0).path("voucherCode").asText());
+    }
 }

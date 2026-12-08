@@ -173,7 +173,7 @@ public class CruiseServiceSupply {
                         "Offering không đủ điều kiện cho hoạt động hoặc tour bờ này."));
         Eligible item = option.data();
         requireQuantity(cruise, offering, quantity, item.maximum());
-        return jdbc.query("""
+        Selection created = jdbc.query("""
                 INSERT INTO "CruiseSupplyAssignment" (cruise_id,%s,source_type,offering_id,supplier_id,
                     quantity,unit_cost_snapshot,currency,unit_snapshot,cost_component_snapshot,starts_at,ends_at,created_by)
                 VALUES (?,?,'OUTSOURCED',?,?,?,?,?,?,?,?,?,?)
@@ -184,6 +184,22 @@ public class CruiseServiceSupply {
                 option.startsAt(), option.endsAt(), actor.getUserId()).stream().findFirst()
                 .orElseThrow(() -> new BusinessException(HttpStatus.CONFLICT, "CRUISE_SUPPLY_ALREADY_SELECTED",
                         "Chương trình đã có lựa chọn nguồn cung."));
+        if (kind == ProgramKind.ACTIVITY) {
+            // Atomically clear internal guidance & restore catalog sale price when switching internal -> external
+            jdbc.update("""
+                    UPDATE "OnboardActivity" a
+                    SET internal_guidance_source=false,
+                        responsible_user_id=NULL,
+                        price=CASE
+                            WHEN COALESCE(a.internal_guidance_source, false) AND COALESCE(a.price, 0)=0
+                            THEN COALESCE((SELECT cat.price FROM "OnboardActivity" cat WHERE cat.onboard_activity_id=a.source_activity_id), a.price)
+                            ELSE a.price
+                        END,
+                        updated_at=now()
+                    WHERE a.onboard_activity_id=? AND a.cruise_id=?
+                    """, occurrence, cruise);
+        }
+        return created;
     }
 
     @Transactional
@@ -409,6 +425,80 @@ public class CruiseServiceSupply {
     public record InternalGuidanceResult(UUID activityId, boolean internalGuidanceSource, UUID responsibleUserId,
                                          BigDecimal price, String currencyCode) {}
 
+    public record ActivitySupplyReadback(
+            UUID activityId,
+            boolean internalGuidanceAllowed,
+            boolean internalGuidanceSource,
+            UUID responsibleUserId,
+            String responsibleUserName,
+            UUID supplierId,
+            UUID offeringId,
+            UUID assignmentId,
+            BigDecimal salePrice,
+            String currencyCode,
+            boolean eligible,
+            String eligibilityBlocker,
+            boolean canEdit) {}
+
+    @Transactional(readOnly = true)
+    public ActivitySupplyReadback activitySupplyReadback(UUID cruise, UUID activityId, CasmsPrincipal actor) {
+        if (!handoffs.asmAssigned(cruise, actor, false) && !handoffs.coordinator(cruise, actor)) throw forbidden();
+        var rows = jdbc.queryForList("""
+                SELECT a.onboard_activity_id,
+                       COALESCE(cat.internal_guidance_allowed, a.internal_guidance_allowed, false) AS ig_allowed,
+                       COALESCE(a.internal_guidance_source, false) AS ig_source,
+                       a.responsible_user_id,
+                       COALESCE(NULLIF(btrim(e.full_name),''), u.username) AS responsible_name,
+                       a.price, a.currency_code,
+                       sa.assignment_id, sa.supplier_id, sa.offering_id,
+                       EXISTS (
+                           SELECT 1 FROM "CruiseStaff" cs
+                           JOIN "User" cu ON cu.user_id=cs.user_id AND cu.status='ACTIVE'
+                           WHERE cs.cruise_id=a.cruise_id AND cs.user_id=a.responsible_user_id AND cs.status='ACTIVE'
+                             AND upper(cs.role_in_cruise) IN ('ONBOARD_STAFF','ACTIVITY_SERVICE_MANAGER','TOUR_GUIDE','PORT_COORDINATOR')
+                             AND NOT EXISTS (SELECT 1 FROM "UserRole" ur WHERE ur.user_id=cu.user_id AND ur.role='ADMIN')
+                       ) AS staff_eligible
+                FROM "OnboardActivity" a
+                LEFT JOIN "OnboardActivity" cat ON cat.onboard_activity_id=a.source_activity_id AND cat.catalog_entry
+                LEFT JOIN "User" u ON u.user_id=a.responsible_user_id
+                LEFT JOIN "Employee" e ON e.user_id=a.responsible_user_id
+                LEFT JOIN LATERAL (
+                    SELECT x.assignment_id, x.supplier_id, x.offering_id
+                    FROM "CruiseSupplyAssignment" x
+                    WHERE x.cruise_id=a.cruise_id AND x.activity_id=a.onboard_activity_id AND x.status<>'CANCELLED'
+                    ORDER BY x.created_at DESC LIMIT 1
+                ) sa ON true
+                WHERE a.onboard_activity_id=? AND a.cruise_id=? AND NOT a.catalog_entry AND a.status<>'CANCELLED'
+                """, activityId, cruise);
+        if (rows.isEmpty()) throw new ResourceNotFoundException("Onboard activity", activityId);
+        var r = rows.getFirst();
+        boolean igAllowed = Boolean.TRUE.equals(r.get("ig_allowed"));
+        boolean igSource = Boolean.TRUE.equals(r.get("ig_source"));
+        UUID respId = (UUID) r.get("responsible_user_id");
+        String respName = r.get("responsible_name") == null ? null : String.valueOf(r.get("responsible_name"));
+        UUID assignId = (UUID) r.get("assignment_id");
+        UUID supId = (UUID) r.get("supplier_id");
+        UUID offId = (UUID) r.get("offering_id");
+        BigDecimal price = (BigDecimal) r.get("price");
+        String currency = r.get("currency_code") == null ? "VND" : String.valueOf(r.get("currency_code")).trim();
+        boolean staffOk = Boolean.TRUE.equals(r.get("staff_eligible"));
+
+        String blocker = null;
+        if (igSource) {
+            if (!igAllowed) blocker = "V3_INTERNAL_GUIDANCE_NOT_ALLOWED";
+            else if (assignId != null) blocker = "V3_INTERNAL_GUIDANCE_CONFLICT";
+            else if (respId == null || !staffOk) blocker = "V3_INTERNAL_GUIDANCE_STAFF_INVALID";
+            else if (price == null || price.signum() != 0) blocker = "V3_INTERNAL_GUIDANCE_PRICE_NOT_ZERO";
+        } else if (assignId == null) {
+            blocker = "V3_PROGRAM_SUPPLY_REQUIRED";
+        }
+        boolean canEdit = isDraftCruise(cruise) && handoffs.asmAssigned(cruise, actor, true) && handoffs.canChange(cruise);
+        return new ActivitySupplyReadback(
+                activityId, igAllowed, igSource, respId, respName,
+                supId, offId, assignId, price, currency,
+                blocker == null, blocker, canEdit);
+    }
+
     @Transactional
     public InternalGuidanceResult configureInternalGuidance(UUID cruise, UUID activityId, UUID responsibleUserId,
                                                             CasmsPrincipal actor) {
@@ -430,6 +520,7 @@ public class CruiseServiceSupply {
                     SELECT 1 FROM "CruiseStaff" cs
                     JOIN "User" u ON u.user_id=cs.user_id AND u.status='ACTIVE'
                     WHERE cs.cruise_id=? AND cs.user_id=? AND cs.status='ACTIVE'
+                      AND upper(cs.role_in_cruise) IN ('ONBOARD_STAFF','ACTIVITY_SERVICE_MANAGER','TOUR_GUIDE','PORT_COORDINATOR')
                       AND NOT EXISTS (SELECT 1 FROM "UserRole" ur WHERE ur.user_id=u.user_id AND ur.role='ADMIN')
                 )
                 """, Boolean.class, cruise, responsibleUserId));

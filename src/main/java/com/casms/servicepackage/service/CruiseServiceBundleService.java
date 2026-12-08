@@ -77,6 +77,44 @@ public class CruiseServiceBundleService {
             String currency,
             BigDecimal lineGrossAmount) {}
 
+    public record PublicBundleView(
+            UUID packageId,
+            UUID cruiseId,
+            String packageCode,
+            String packageName,
+            String description,
+            String status,
+            long commercialRevision,
+            String currency,
+            BigDecimal grossPrice,
+            VoucherType voucherType,
+            BigDecimal voucherValue,
+            boolean requiresVoucherCode,
+            BigDecimal voucherMaxDiscount,
+            Instant voucherValidFrom,
+            Instant voucherValidTo,
+            BigDecimal discountAmount,
+            BigDecimal netPrice,
+            int maxSaleQuantity,
+            int soldOrHeldCount,
+            int quotaRemaining,
+            LocalDate startDate,
+            LocalDate endDate,
+            List<BundleComponentView> components) {
+        public static PublicBundleView from(BundleView b) {
+            boolean requiresCode = b.voucherCode() != null && !b.voucherCode().isBlank();
+            BigDecimal disc = requiresCode ? BigDecimal.ZERO : b.discountAmount();
+            BigDecimal net = requiresCode ? b.grossPrice() : b.netPrice();
+            return new PublicBundleView(
+                    b.packageId(), b.cruiseId(), b.packageCode(), b.packageName(), b.description(),
+                    b.status(), b.commercialRevision(), b.currency(), b.grossPrice(),
+                    b.voucherType(), b.voucherValue(), requiresCode,
+                    b.voucherMaxDiscount(), b.voucherValidFrom(), b.voucherValidTo(),
+                    disc, net, b.maxSaleQuantity(), b.soldOrHeldCount(), b.quotaRemaining(),
+                    b.startDate(), b.endDate(), b.components());
+        }
+    }
+
     public record BundleView(
             UUID packageId,
             UUID cruiseId,
@@ -160,7 +198,17 @@ public class CruiseServiceBundleService {
     }
 
     @Transactional(readOnly = true)
-    public List<BundleView> listAvailablePublic(UUID cruiseId) {
+    public List<PublicBundleView> listAvailablePublic(UUID cruiseId) {
+        boolean cruiseOpen = Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS (
+                    SELECT 1 FROM "Cruise"
+                    WHERE cruise_id=? AND opened_for_sale_at IS NOT NULL
+                      AND status::text NOT IN ('DRAFT','CANCELLED','COMPLETED')
+                )
+                """, Boolean.class, cruiseId));
+        if (!cruiseOpen) {
+            return List.of();
+        }
         LocalDate today = LocalDate.now();
         List<UUID> ids = jdbc.queryForList("""
                 SELECT tour_package_id FROM "TourPackage"
@@ -172,6 +220,7 @@ public class CruiseServiceBundleService {
         return ids.stream()
                 .map(id -> getBundle(cruiseId, id, true))
                 .filter(b -> b.quotaRemaining() > 0)
+                .map(PublicBundleView::from)
                 .toList();
     }
 

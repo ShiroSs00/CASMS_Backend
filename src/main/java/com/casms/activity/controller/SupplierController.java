@@ -54,10 +54,13 @@ public class SupplierController {
 
     @Operation(
             summary = "Danh sách nhà cung cấp",
-            description = "Lấy danh sách tất cả các nhà cung cấp dịch vụ trong hệ thống")
+            description = "Lấy danh sách tất cả các nhà cung cấp dịch vụ trong hệ thống (Finance chỉ xem nhà cung cấp bảo hiểm đủ điều kiện)")
     @PreAuthorize("hasAuthority('SUPPLIER_READ')")
     @GetMapping
     public ResponseEntity<ApiResponse<List<Supplier>>> list() {
+        if (isFinanceOnlyScope()) {
+            return ResponseEntity.ok(ApiResponse.success(supplierService.listInsuranceEligible()));
+        }
         return ResponseEntity.ok(ApiResponse.success(supplierService.list()));
     }
 
@@ -68,6 +71,10 @@ public class SupplierController {
     @GetMapping("/{id}")
     public ResponseEntity<ApiResponse<Supplier>> detail(
             @Parameter(description = "ID nhà cung cấp", required = true) @PathVariable UUID id) {
+        if (isFinanceOnlyScope() && !supplierService.isInsuranceEligible(id)) {
+            throw new org.springframework.security.access.AccessDeniedException(
+                    "Finance chỉ được xem nhà cung cấp bảo hiểm đủ điều kiện.");
+        }
         return ResponseEntity.ok(ApiResponse.success(supplierService.detail(id)));
     }
 
@@ -158,7 +165,26 @@ public class SupplierController {
     public ApiResponse<List<SupplierService.Classification>> classifications(
             @RequestParam(required = false) SupplierService.Capability capability,
             @RequestParam(required = false) SupplierService.Engagement engagementType) {
+        if (isFinanceOnlyScope()) {
+            if (capability != null && capability != SupplierService.Capability.INSURANCE) {
+                throw new org.springframework.security.access.AccessDeniedException(
+                        "Finance chỉ được lọc nhà cung cấp bảo hiểm (capability=INSURANCE).");
+            }
+            return ApiResponse.success(supplierService.classificationsInsuranceEligible(engagementType));
+        }
         return ApiResponse.success(supplierService.classifications(capability, engagementType));
+    }
+
+    private boolean isFinanceOnlyScope() {
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        if (auth == null || !(auth.getPrincipal() instanceof CasmsPrincipal principal)) {
+            return false;
+        }
+        return principal.hasRole(com.casms.identity.enums.Role.FINANCE_OFFICER)
+                && !principal.hasAnyRole(
+                        com.casms.identity.enums.Role.ADMIN,
+                        com.casms.identity.enums.Role.OPERATIONS_MANAGER,
+                        com.casms.identity.enums.Role.ACTIVITY_SERVICE_MANAGER);
     }
 
     @PutMapping("/{id}/classification")

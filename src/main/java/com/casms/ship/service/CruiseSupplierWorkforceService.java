@@ -179,6 +179,47 @@ public class CruiseSupplierWorkforceService {
         };
     }
 
+    /**
+     * Recalculates DRAFT workforce supply assignments (billable days, billable quantity, starts_at/ends_at)
+     * when a DRAFT cruise's departure/return dates change. Never mutates CONFIRMED/historical assignments.
+     */
+    public static void syncDraftWorkforceForCruiseDates(
+            JdbcTemplate jdbc, UUID cruiseId, java.time.Instant departure, java.time.Instant returnAt) {
+        if (jdbc == null || cruiseId == null || departure == null || returnAt == null || !returnAt.isAfter(departure)) {
+            return;
+        }
+        OffsetDateTime dep = departure.atOffset(java.time.ZoneOffset.UTC);
+        OffsetDateTime ret = returnAt.atOffset(java.time.ZoneOffset.UTC);
+        int newDays = computeChargeableDays(dep, ret);
+        var rows = jdbc.queryForList("""
+                SELECT assignment_id, unit_snapshot, workforce_headcount_snapshot, quantity
+                FROM "CruiseSupplyAssignment"
+                WHERE cruise_id=? AND status='DRAFT'
+                  AND (workforce_team_id IS NOT NULL OR workforce_position IS NOT NULL)
+                """, cruiseId);
+        for (var r : rows) {
+            UUID aid = (UUID) r.get("assignment_id");
+            String unit = r.get("unit_snapshot") == null ? "" : String.valueOf(r.get("unit_snapshot"));
+            int headcount = r.get("workforce_headcount_snapshot") != null
+                    ? ((Number) r.get("workforce_headcount_snapshot")).intValue()
+                    : (r.get("quantity") != null ? ((Number) r.get("quantity")).intValue() : 1);
+            int newQty = computeBillableQuantity(unit, headcount, newDays);
+            jdbc.update("""
+                    UPDATE "CruiseSupplyAssignment"
+                    SET starts_at=?, ends_at=?,
+                        workforce_billable_days_snapshot=?,
+                        quantity=?,
+                        revision=revision+1
+                    WHERE assignment_id=? AND status='DRAFT'
+                    """, java.sql.Timestamp.from(departure), java.sql.Timestamp.from(returnAt), newDays, newQty, aid);
+            jdbc.update("""
+                    UPDATE "CruiseSupplierWorkforceMember"
+                    SET starts_at=?, ends_at=?
+                    WHERE assignment_id=? AND status='ASSIGNED'
+                    """, java.sql.Timestamp.from(departure), java.sql.Timestamp.from(returnAt), aid);
+        }
+    }
+
     @Transactional(readOnly = true)
     public Options options(UUID cruiseId, CasmsPrincipal actor) {
         return options(cruiseId, false, actor);
@@ -723,7 +764,8 @@ public class CruiseSupplierWorkforceService {
             }
             if (offeringId == null || !"ACTIVE".equals(r.get("contract_status"))) {
                 blockers.add("OFFERING_OR_CONTRACT_NOT_ACTIVE");
-            } else {
+            }
+            if (offeringId != null) {
                 LocalDate vf = toLocalDate(r.get("valid_from"));
                 LocalDate vt = toLocalDate(r.get("valid_to"));
                 if (vf == null || vt == null || vf.isAfter(ctx.depDate()) || vt.isBefore(ctx.retDate())) {

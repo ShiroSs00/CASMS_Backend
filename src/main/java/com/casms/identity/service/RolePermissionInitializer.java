@@ -383,6 +383,7 @@ public class RolePermissionInitializer implements CommandLineRunner {
                 EnumSet.of(
                         Permission.ACTIVITY_CREATE,
                         Permission.ACTIVITY_READ,
+                        Permission.CRUISE_STAFF_READ,
                         Permission.ACTIVITY_UPDATE,
                         Permission.ACTIVITY_LIFECYCLE,
                         Permission.ACTIVITY_REGISTRATION,
@@ -500,7 +501,8 @@ public class RolePermissionInitializer implements CommandLineRunner {
                         Permission.REPORT_GENERATE,
                         Permission.REPORT_EXPORT,
                         Permission.BOOKING_READ,
-                        Permission.CHECKIN_READ));
+                        Permission.CHECKIN_READ,
+                        Permission.SUPPLIER_READ));
 
         // PASSENGER: chức năng dành cho hành khách (chỉ dữ liệu của mình, không tự confirm hoặc cấp
         // boarding pass)

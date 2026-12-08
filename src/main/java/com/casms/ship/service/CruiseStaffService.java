@@ -44,6 +44,27 @@ import java.util.UUID;
 @RequiredArgsConstructor
 public class CruiseStaffService {
 
+    public static final Set<String> INTERNAL_GUIDANCE_ROLES =
+            Set.of("ONBOARD_STAFF", "ACTIVITY_SERVICE_MANAGER", "TOUR_GUIDE", "PORT_COORDINATOR");
+
+    public static String internalGuidanceBlocker(CruiseStaff staff) {
+        if (staff == null || !"ACTIVE".equalsIgnoreCase(staff.getStatus())) {
+            return "STAFF_ASSIGNMENT_INACTIVE";
+        }
+        User u = staff.getUser();
+        if (u == null || u.getStatus() != UserStatus.ACTIVE) {
+            return "USER_INACTIVE";
+        }
+        if (u.hasRole(Role.ADMIN)) {
+            return "ADMIN_NOT_ELIGIBLE";
+        }
+        String role = staff.getRoleInCruise() == null ? "" : staff.getRoleInCruise().trim().toUpperCase(Locale.ROOT);
+        if (!INTERNAL_GUIDANCE_ROLES.contains(role)) {
+            return "ROLE_NOT_ELIGIBLE_FOR_GUIDANCE";
+        }
+        return null;
+    }
+
     private static final List<String> SHIPBOARD_ROLES =
             List.of("SHIP_MANAGER", "ONBOARD_STAFF", "FINANCE_OFFICER");
 
@@ -373,9 +394,25 @@ public class CruiseStaffService {
                 if (!allowed) {
                     throw new AccessDeniedException("Cruise staff list is outside assigned coordinator scope");
                 }
+            } else if (actor.hasRole(Role.ACTIVITY_SERVICE_MANAGER)) {
+                boolean allowed = jdbc != null && Boolean.TRUE.equals(jdbc.queryForObject("""
+                        SELECT EXISTS (
+                            SELECT 1 FROM "CruiseWorkHandoff"
+                            WHERE cruise_id=? AND work_group='ASM' AND assignee_id=?
+                        ) OR EXISTS (
+                            SELECT 1 FROM "CruiseStaff"
+                            WHERE cruise_id=? AND user_id=? AND status='ACTIVE'
+                              AND upper(role_in_cruise)='ACTIVITY_SERVICE_MANAGER'
+                        )
+                        """, Boolean.class, cruiseId, actor.getUserId(), cruiseId, actor.getUserId()));
+                if (!allowed) {
+                    throw new AccessDeniedException("Cruise staff list is outside assigned ASM scope");
+                }
             }
         }
-        return listStaff(cruiseId, !actor.hasRole(Role.HR_MANAGER) || actor.hasRole(Role.ADMIN));
+        boolean includeAdmins = actor.hasRole(Role.ADMIN)
+                || (!actor.hasRole(Role.HR_MANAGER) && !actor.hasRole(Role.ACTIVITY_SERVICE_MANAGER));
+        return listStaff(cruiseId, includeAdmins);
     }
 
     @Transactional(readOnly = true)
@@ -586,6 +623,8 @@ public class CruiseStaffService {
                 .removalReason(staff.getRemovalReason())
                 .status(staff.getStatus())
                 .notes(staff.getNotes())
+                .eligibleForInternalGuidance(internalGuidanceBlocker(staff) == null)
+                .internalGuidanceBlocker(internalGuidanceBlocker(staff))
                 .assignmentEmailStatus(emailStatus)
                 .build();
     }

@@ -72,7 +72,7 @@ public class CruiseServiceBundleController {
     }
 
     @GetMapping("/cruise/{cruiseId}/service-packages/available")
-    public ApiResponse<List<CruiseServiceBundleService.BundleView>> available(@PathVariable UUID cruiseId) {
+    public ApiResponse<List<CruiseServiceBundleService.PublicBundleView>> available(@PathVariable UUID cruiseId) {
         return ApiResponse.success(service.listAvailablePublic(cruiseId));
     }
 }
