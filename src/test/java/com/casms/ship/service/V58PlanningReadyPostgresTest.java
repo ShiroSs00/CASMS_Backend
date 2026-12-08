@@ -346,17 +346,50 @@ class V58PlanningReadyPostgresTest {
         }
         assertTrue(foundPlanMenu, "includePlanning=true must expose PLAN_MENU for cafe service");
 
-        // 4d. Strict live gate: DRAFT cruise with PLAN_OFFER cannot be approved or started
-        mvc.perform(post("/cruise-plans/{cid}/approve", cruiseId)
+        // 4d. Strict live gates: DRAFT cruise with PLAN_OFFER cannot submit, approve, open-sale, or start
+        long planRev = jdbc.queryForObject("SELECT revision FROM public.\"Cruise\" WHERE cruise_id=?", Long.class, cruiseId);
+
+        // Gate 1: Submit -> 409/422 (business readiness blocked, never 400/404/200)
+        int submitStatus = mvc.perform(post("/cruise-plans/{cid}/submit", cruiseId)
+                        .header("Authorization", crmAuth)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(mapper.writeValueAsString(Map.of(
+                                "expectedRevision", planRev,
+                                "fingerprint", "v58-draft-check",
+                                "preparationEvidence", "Attempt submit with planning estimates",
+                                "preparationRevisions", Map.of()))))
+                .andReturn().getResponse().getStatus();
+        assertTrue(submitStatus == 409 || submitStatus == 422,
+                "Submit on DRAFT with PLAN_OFFER must return 409/422, got: " + submitStatus);
+
+        // Gate 2: Approve on unsubmitted DRAFT -> 403/409/422 (never 404/200)
+        int approveStatus = mvc.perform(post("/cruise-plans/{cid}/approve", cruiseId)
                         .header("Authorization", opsAuth)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{}"))
-                .andExpect(status().is4xxClientError());
-        mvc.perform(post("/cruise-plans/{cid}/start", cruiseId)
+                        .content(mapper.writeValueAsString(Map.of(
+                                "expectedRevision", planRev,
+                                "fingerprint", "v58-draft-check"))))
+                .andReturn().getResponse().getStatus();
+        assertTrue(approveStatus == 403 || approveStatus == 409 || approveStatus == 422,
+                "Approve on unsubmitted DRAFT must return 403/409/422, got: " + approveStatus);
+
+        // Gate 3: Open-sale on DRAFT -> 403/409/422 (real endpoint /cruise/{cid}/open-sale, never 404/200)
+        int openSaleStatus = mvc.perform(post("/cruise/{cid}/open-sale", cruiseId)
                         .header("Authorization", opsAuth)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{}"))
-                .andExpect(status().is4xxClientError());
+                        .content(mapper.writeValueAsString(Map.of(
+                                "saleScope", "CABIN_ONLY",
+                                "expectedRevision", planRev))))
+                .andReturn().getResponse().getStatus();
+        assertTrue(openSaleStatus == 403 || openSaleStatus == 409 || openSaleStatus == 422,
+                "Open-sale on DRAFT must return 403/409/422, got: " + openSaleStatus);
+
+        // Gate 4: Start on DRAFT -> 403/409/422 (real endpoint /cruise/{cid}/start, never 404/200!)
+        int startStatus = mvc.perform(post("/cruise/{cid}/start", cruiseId)
+                        .header("Authorization", opsAuth))
+                .andReturn().getResponse().getStatus();
+        assertTrue(startStatus == 403 || startStatus == 409 || startStatus == 422,
+                "Start on DRAFT must return 403/409/422 at real /cruise/{cid}/start, got: " + startStatus);
 
         // =========================================================================
         // 5. Supplier Roster credentialType HTTP round-trip & validation

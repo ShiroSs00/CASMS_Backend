@@ -56,19 +56,28 @@ class V55FlywayMigrationQaTest {
         Flyway cons58 = Flyway.configure()
                 .dataSource(url("qa_cons_upgrade"), user, pass)
                 .locations("classpath:db/migration")
+                .target("58")
                 .load();
         var res58 = cons58.migrate();
         assertTrue(res58.success);
         assertEquals("58", res58.targetSchemaVersion);
 
-        // 3. Fresh Consolidated V1..V58
-        Flyway fresh58 = Flyway.configure()
+        Flyway cons59 = Flyway.configure()
+                .dataSource(url("qa_cons_upgrade"), user, pass)
+                .locations("classpath:db/migration")
+                .load();
+        var res59 = cons59.migrate();
+        assertTrue(res59.success);
+        assertEquals("59", res59.targetSchemaVersion);
+
+        // 3. Fresh Consolidated V1..V59
+        Flyway fresh59 = Flyway.configure()
                 .dataSource(url("qa_cons_fresh"), user, pass)
                 .locations("classpath:db/migration")
                 .load();
-        var resFresh = fresh58.migrate();
+        var resFresh = fresh59.migrate();
         assertTrue(resFresh.success);
-        assertEquals("58", resFresh.targetSchemaVersion);
+        assertEquals("59", resFresh.targetSchemaVersion);
 
         // 4. Legacy V1..V204 -> V207 -> V208
         Flyway leg204 = Flyway.configure()
@@ -92,10 +101,19 @@ class V55FlywayMigrationQaTest {
         Flyway leg208 = Flyway.configure()
                 .dataSource(url("qa_legacy_upgrade"), user, pass)
                 .locations("classpath:db/legacy-migration")
+                .target("208")
                 .load();
         var res208 = leg208.migrate();
         assertTrue(res208.success);
         assertEquals("208", res208.targetSchemaVersion);
+
+        Flyway leg209 = Flyway.configure()
+                .dataSource(url("qa_legacy_upgrade"), user, pass)
+                .locations("classpath:db/legacy-migration")
+                .load();
+        var res209 = leg209.migrate();
+        assertTrue(res209.success);
+        assertEquals("209", res209.targetSchemaVersion);
 
         // Verify key seeded records remain ESTIMATE / INACTIVE (never auto-activated)
         try (Connection c = DriverManager.getConnection(url("qa_cons_upgrade"), user, pass);

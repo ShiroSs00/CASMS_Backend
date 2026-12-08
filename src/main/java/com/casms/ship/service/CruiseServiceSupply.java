@@ -226,8 +226,14 @@ public class CruiseServiceSupply {
                       OR (? AND k.status='DRAFT' AND k.signed_on IS NULL AND k.document_ref IS NULL
                           AND EXISTS (
                               SELECT 1 FROM "MasterDataSourceEvidence" e
-                              WHERE e.entity_kind='PLAN_OFFER' AND e.source_kind='ESTIMATE'
-                                AND md5('CASMS-V58-PLAN-OFFER:' || e.entity_code)::uuid = o.offering_id
+                              WHERE e.source_kind='ESTIMATE'
+                                AND (
+                                    (e.entity_kind='PLAN_OFFER'
+                                        AND md5('CASMS-V58-PLAN-OFFER:' || e.entity_code)::uuid = o.offering_id)
+                                    OR (e.entity_kind='PLAN59_OFFER'
+                                        AND COALESCE(c.planned_scope,'DOMESTIC')='DOMESTIC'
+                                        AND md5('CASMS-V59-PLAN-OFFER:' || e.entity_code)::uuid = o.offering_id)
+                                )
                           ))
                   )
                 ORDER BY op_ready DESC, s.supplier_name,o.offering_code,o.offering_id
@@ -337,8 +343,14 @@ public class CruiseServiceSupply {
                       OR (? AND k.status='DRAFT' AND k.signed_on IS NULL AND k.document_ref IS NULL
                           AND EXISTS (
                               SELECT 1 FROM "MasterDataSourceEvidence" e
-                              WHERE e.entity_kind='PLAN_OFFER' AND e.source_kind='ESTIMATE'
-                                AND md5('CASMS-V58-PLAN-OFFER:' || e.entity_code)::uuid = o.offering_id
+                              WHERE e.source_kind='ESTIMATE'
+                                AND (
+                                    (e.entity_kind='PLAN_OFFER'
+                                        AND md5('CASMS-V58-PLAN-OFFER:' || e.entity_code)::uuid = o.offering_id)
+                                    OR (e.entity_kind='PLAN59_OFFER'
+                                        AND COALESCE(c.planned_scope,'DOMESTIC')='DOMESTIC'
+                                        AND md5('CASMS-V59-PLAN-OFFER:' || e.entity_code)::uuid = o.offering_id)
+                                )
                           ))
                   )
                 ORDER BY op_ready DESC, s.supplier_name,o.offering_code,o.offering_id
@@ -369,6 +381,10 @@ public class CruiseServiceSupply {
                 UPDATE "CruiseSupplierMenuItem" SET status='CANCELLED', revision=revision+1
                 WHERE supply_assignment_id=? AND status<>'CANCELLED'
                 """, cancelledIds.getFirst());
+        jdbc.update("""
+                UPDATE "ServiceSchedule" SET supplier_id=NULL, updated_at=now()
+                WHERE service_schedule_id=? AND cruise_id=?
+                """, schedule, cruise);
     }
 
     private void requireEdit(UUID cruise, CasmsPrincipal actor) {

@@ -26,7 +26,8 @@ public class CruiseSupplierWorkforceController {
 
     public record Selection(UUID offeringId, CruiseSupplierWorkforceService.Duty duty,
                             @Size(max=200) Set<@NotNull UUID> memberIds,
-                            UUID teamId, Long expectedTeamRevision) {}
+                            UUID teamId, Long expectedTeamRevision,
+                            Boolean allowPlanningEstimate) {}
     public record ManagersSelection(@NotNull UUID financeOfficerId, @NotNull UUID shipManagerId,
                                     @NotNull UUID operationsManagerId) {}
     public record CompanyStaffSelection(@NotNull UUID userId, @NotBlank String roleInCruise) {}
@@ -80,7 +81,9 @@ public class CruiseSupplierWorkforceController {
     public ApiResponse<CruiseSupplierWorkforceService.Assignment> select(@PathVariable UUID cruiseId,
             @Valid @RequestBody Selection input, @AuthenticationPrincipal CasmsPrincipal actor) {
         if (input.teamId() != null) {
-            return ApiResponse.success(service.selectTeam(cruiseId, input.teamId(), input.expectedTeamRevision(), actor));
+            return ApiResponse.success(service.selectTeam(
+                    cruiseId, input.teamId(), input.expectedTeamRevision(),
+                    Boolean.TRUE.equals(input.allowPlanningEstimate()), actor));
         }
         if (input.offeringId() == null || input.duty() == null || input.memberIds() == null || input.memberIds().isEmpty()) {
             throw new com.casms.common.exception.BusinessException(

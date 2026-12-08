@@ -620,6 +620,109 @@ public class CruisePreparationService {
             }
         }
 
+        // 5. Draft-only EconomicsReferenceRate budget fallback for unassigned services & external activities
+        // (never creates fake suppliers/contracts, never double-counts assigned items or free internal guidance)
+        var cruiseMeta = jdbc.queryForList("""
+                SELECT status::text AS status, COALESCE(planned_scope, 'DOMESTIC') AS planned_scope,
+                       COALESCE(expected_passenger_count, 0) AS expected_pax,
+                       departure_datetime, return_datetime,
+                       (departure_datetime AT TIME ZONE 'Asia/Ho_Chi_Minh')::date AS dep_date,
+                       ((return_datetime - interval '1 microsecond') AT TIME ZONE 'Asia/Ho_Chi_Minh')::date AS ret_date
+                FROM "Cruise" WHERE cruise_id=?
+                """, cruiseId);
+        if (!cruiseMeta.isEmpty() && "DRAFT".equals(String.valueOf(cruiseMeta.getFirst().get("status")))) {
+            var cm = cruiseMeta.getFirst();
+            String scope = String.valueOf(cm.get("planned_scope"));
+            java.sql.Date depDate = cm.get("dep_date") instanceof java.sql.Date d ? d : java.sql.Date.valueOf(java.time.LocalDate.now());
+            java.sql.Date retDate = cm.get("ret_date") instanceof java.sql.Date d ? d : depDate;
+            int tripDays = CruiseSupplierWorkforceService.computeChargeableDays(
+                    toOffsetDateTime(cm.get("departure_datetime")),
+                    toOffsetDateTime(cm.get("return_datetime")));
+            int expectedPax = cm.get("expected_pax") == null ? 0 : ((Number) cm.get("expected_pax")).intValue();
+            int paxBasis = (passengers != null && passengers > 0) ? passengers : (expectedPax > 0 ? expectedPax : 1);
+
+            // 5a. Unassigned ServiceSchedules
+            var unassignedServices = jdbc.queryForList("""
+                    SELECT ss.service_schedule_id, ss.service_id
+                    FROM "ServiceSchedule" ss
+                    WHERE ss.cruise_id=? AND ss.cruise_stop_id IS NULL AND ss.operational_window_id IS NULL
+                      AND ss.status<>'CANCELLED'
+                      AND NOT EXISTS (
+                          SELECT 1 FROM "CruiseSupplyAssignment" a
+                          WHERE a.cruise_id=ss.cruise_id AND a.service_schedule_id=ss.service_schedule_id
+                            AND a.status IN ('DRAFT','CONFIRMED')
+                      )
+                    """, cruiseId);
+            for (var us : unassignedServices) {
+                UUID sid = (UUID) us.get("service_id");
+                var rateRows = jdbc.queryForList("""
+                        SELECT unit, unit_cost, basis FROM "EconomicsReferenceRate"
+                        WHERE service_id=? AND status IN ('APPROVED','ESTIMATE')
+                          AND scope IN (?, 'ALL')
+                          AND effective_from <= ? AND (effective_to IS NULL OR effective_to >= ?)
+                        ORDER BY (status='APPROVED') DESC, (scope=?) DESC, effective_from DESC
+                        LIMIT 1
+                        """, sid, scope, depDate, retDate, scope);
+                if (rateRows.isEmpty()) {
+                    continue;
+                }
+                var rr = rateRows.getFirst();
+                BigDecimal unitCost = (BigDecimal) rr.get("unit_cost");
+                String unit = String.valueOf(rr.get("unit"));
+                String basis = String.valueOf(rr.get("basis"));
+                if (unitCost == null) { continue; }
+                BigDecimal qty = "PERSON_DAY".equalsIgnoreCase(unit)
+                        ? BigDecimal.valueOf((long) paxBasis * tripDays)
+                        : ("VARIABLE".equalsIgnoreCase(basis) ? BigDecimal.valueOf(paxBasis) : BigDecimal.ONE);
+                BigDecimal amt = unitCost.multiply(qty);
+                if ("VARIABLE".equalsIgnoreCase(basis)) {
+                    varByGroup.merge("SERVICE", amt, BigDecimal::add);
+                } else {
+                    fixedByGroup.merge("SERVICE", amt, BigDecimal::add);
+                }
+                countByGroup.merge("SERVICE", 1L, Long::sum);
+            }
+
+            // 5b. Unassigned OnboardActivities (skip free internal_guidance_source to avoid double-counting staff)
+            var unassignedActivities = jdbc.queryForList("""
+                    SELECT a.onboard_activity_id, a.source_activity_id,
+                           COALESCE(a.internal_guidance_source, false) AS internal_guidance
+                    FROM "OnboardActivity" a
+                    WHERE a.cruise_id=? AND NOT a.catalog_entry AND a.status<>'CANCELLED'
+                      AND NOT EXISTS (
+                          SELECT 1 FROM "CruiseSupplyAssignment" sa
+                          WHERE sa.cruise_id=a.cruise_id AND sa.activity_id=a.onboard_activity_id
+                            AND sa.status IN ('DRAFT','CONFIRMED')
+                      )
+                    """, cruiseId);
+            for (var ua : unassignedActivities) {
+                if (Boolean.TRUE.equals(ua.get("internal_guidance"))) continue;
+                UUID defId = (UUID) ua.get("source_activity_id");
+                if (defId == null) continue;
+                var rateRows = jdbc.queryForList("""
+                        SELECT unit, unit_cost, basis FROM "EconomicsReferenceRate"
+                        WHERE activity_id=? AND status IN ('APPROVED','ESTIMATE')
+                          AND scope IN (?, 'ALL')
+                          AND effective_from <= ? AND (effective_to IS NULL OR effective_to >= ?)
+                        ORDER BY (status='APPROVED') DESC, (scope=?) DESC, effective_from DESC
+                        LIMIT 1
+                        """, defId, scope, depDate, retDate, scope);
+                if (rateRows.isEmpty()) {
+                    continue;
+                }
+                var rr = rateRows.getFirst();
+                BigDecimal unitCost = (BigDecimal) rr.get("unit_cost");
+                String basis = String.valueOf(rr.get("basis"));
+                if (unitCost == null) { continue; }
+                if ("VARIABLE".equalsIgnoreCase(basis)) {
+                    varByGroup.merge("ACTIVITY", unitCost.multiply(BigDecimal.valueOf(paxBasis)), BigDecimal::add);
+                } else {
+                    fixedByGroup.merge("ACTIVITY", unitCost, BigDecimal::add);
+                }
+                countByGroup.merge("ACTIVITY", 1L, Long::sum);
+            }
+        }
+
         // Build unified groups + totals
         Set<String> allGroups = new java.util.LinkedHashSet<>();
         allGroups.addAll(fixedByGroup.keySet());
