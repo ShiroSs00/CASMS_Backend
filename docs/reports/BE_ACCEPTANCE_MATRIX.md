@@ -174,3 +174,14 @@ Ca tích hợp PostgreSQL Phase03 kiểm preflight không có fare, mở bán `C
 | SUP-R04 Retired offering workforce/menu/supply consistency | `SupplierMenuAndScopeCompletionPostgresIntegrationTest` (7/7), `V55WorkforceMenuPosUnitTest` (6/6) | PASS |
 | Regression BE-R04, BE-R11..BE-R14, V59, Checksum lock | `MigrationChecksumLockTest` (3/3), `ActivitySupplyConsistencyAndIdempotencyPostgresIntegrationTest` (5/5), `AsmProgramAuthorizationPostgresTest` (4/4), `V59PlanningCompletionPostgresTest` (2/2) | PASS |
 | Audit V210 (`scripts/Supplier_Menu_Scope_Audit.sql` trên DB `casms` V210) | 0 dòng vi phạm trên toàn bộ bảng kiểm tra | PASS |
+
+## Hoàn thiện 3 Nhóm Nhà Cung Cấp & Danh Mục Bảo Hiểm (V62/V212)
+
+| Hạng mục | Kiểm chứng thực tế (PostgreSQL 16) | Trạng thái |
+|---|---|---|
+| Migration V62 fresh & V211→V212 upgrade + Checksum lock (`1255981060`) | `MigrationChecksumLockTest` (3/3), `casms_v62_qa` (V1..V62), `casms_v212_qa` (clone local `casms` V211→V212: `15 -> 42` gói, `9 -> 36` gói NCC, `Ship/ShipType/Cruise/Booking` giữ nguyên) | PASS |
+| Audit SQL (`scripts/Insurance_Catalog_Audit.sql` trên V212 QA) | 3/3 NCC bảo hiểm thuần (`Bảo Minh`, `Bảo hiểm Bảo Việt`, `Bảo hiểm PVI`) phủ đủ 12/12 slot (Nội địa/Quốc tế × Thấp/Trung bình/Cao × Cơ sở/Bổ sung); 0 liên kết sai; 0 sai lệch chủ sở hữu lịch sử | PASS |
+| OPS CRUD gói bảo hiểm, RBAC & ràng buộc 3 nhóm | `InsuranceSupplierCatalogAndCruiseIntegrationTest.insuranceCrud_rbac_contractBlock_and_readiness`: CRUD + duplicate 409 + stale revision 409 + deleteUnused 204, Finance 403 trên OPS CRUD, non-INSURANCE 422, thuần INSURANCE chặn tạo hợp đồng thường (`422 INSURANCE_SUPPLIER_CONTRACT_NOT_APPLICABLE`), readiness 3 nhóm (`supplierGroup` + `applicableActions`) | PASS |
+| Luồng Finance chuyến (`plan-options`, `BASELINE`, `OPTIONAL_ADDON`, snapshot) | `InsuranceSupplierCatalogAndCruiseIntegrationTest.cruiseInsurance_planOptions_baseline_optionalAddon_and_snapshotProtection`: RBAC Finance được phân công, chặn optional trước baseline (`409`), chặn lệch giá client (`409 INSURANCE_PLAN_TERMS_CHANGED`), xác nhận baseline + lưu `planCode`, chặn xóa gói đang tham chiếu (`409`), retire gói vẫn bảo toàn snapshot chuyến, optional create/update/retire, đọc lại lịch sử `plan_code = NULL` | PASS |
+| Hồi quy CRUD Supplier, Classification 409, Supply Catalog & Activity Supply | `SupplierMenuAndScopeCompletionPostgresIntegrationTest` (10/10), `ActivitySupplyConsistencyAndIdempotencyPostgresIntegrationTest` (5/5), `RolePermissionInitializerTest` (12/12), `V55WorkforceMenuPosUnitTest` (6/6) | PASS |
+

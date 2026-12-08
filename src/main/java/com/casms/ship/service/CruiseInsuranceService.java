@@ -1,5 +1,6 @@
 package com.casms.ship.service;
 
+import com.casms.activity.service.InsuranceReferencePlanService;
 import com.casms.common.exception.BusinessException;
 import com.casms.common.exception.ResourceNotFoundException;
 import com.casms.security.principal.CasmsPrincipal;
@@ -22,23 +23,85 @@ public class CruiseInsuranceService {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private CruiseServiceSupply serviceSupply;
     private final CruiseWorkHandoffService handoffs;
+    private final InsuranceReferencePlanService insurancePlans;
 
     public enum Risk { LOW, MEDIUM, HIGH }
-    public record Confirmation(String expectedFingerprint, int expectedRevision, UUID supplierId, Risk riskLevel, String assessmentNote,
+    public record Confirmation(
+            String expectedFingerprint, int expectedRevision, UUID supplierId,
+            String planCode, Integer expectedPlanRevision,
+            Risk riskLevel, String assessmentNote,
             BigDecimal premiumPerPersonDayVnd, BigDecimal sumInsuredVnd, OffsetDateTime validFrom,
-            OffsetDateTime validTo, String policyReference, String coverageTerms, String exclusions) {}
+            OffsetDateTime validTo, String policyReference, String coverageTerms, String exclusions) {
+        public Confirmation(String expectedFingerprint, int expectedRevision, UUID supplierId, Risk riskLevel, String assessmentNote,
+                BigDecimal premiumPerPersonDayVnd, BigDecimal sumInsuredVnd, OffsetDateTime validFrom,
+                OffsetDateTime validTo, String policyReference, String coverageTerms, String exclusions) {
+            this(expectedFingerprint, expectedRevision, supplierId, null, null, riskLevel, assessmentNote,
+                    premiumPerPersonDayVnd, sumInsuredVnd, validFrom, validTo, policyReference, coverageTerms, exclusions);
+        }
+    }
     public record View(String programFingerprint, UUID selectionId, boolean current, int revision,
-            UUID supplierId, String supplierName, String riskLevel, String assessmentNote,
+            UUID supplierId, String supplierName, String planCode, String riskLevel, String assessmentNote,
             BigDecimal premiumPerPersonDayVnd, BigDecimal sumInsuredVnd,
             OffsetDateTime validFrom, OffsetDateTime validTo, String policyReference,
             String coverageTerms, String exclusions, String status,
             List<OptionalAddonView> optionalAddons) {
         public View(String programFingerprint, UUID selectionId, boolean current, int revision) {
             this(programFingerprint, selectionId, current, revision,
-                    null, null, null, null, null, null, null, null, null, null, null, null, List.of());
+                    null, null, null, null, null, null, null, null, null, null, null, null, null, List.of());
         }
     }
     private record Window(OffsetDateTime start, OffsetDateTime end) {}
+
+    @Transactional(readOnly=true)
+    public List<InsuranceReferencePlanService.Plan> planOptions(UUID cruise, UUID supplier,
+            String kind, String risk, CasmsPrincipal actor) {
+        requireAssigned(cruise, actor);
+        if ("OPTIONAL_ADDON".equals(kind)) {
+            String baselineRisk = requireCurrentBaselineRisk(cruise);
+            if (!baselineRisk.equals(risk)) {
+                throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "INSURANCE_OPTIONAL_RISK_MISMATCH",
+                        "Mức rủi ro của gói bảo hiểm bổ sung phải khớp bảo hiểm cơ sở hiện hành (" + baselineRisk + ").");
+            }
+        }
+        return insurancePlans.optionsForCruise(cruise, supplier, kind, risk);
+    }
+
+    private String requireCurrentBaselineRisk(UUID cruise) {
+        String fp = fingerprint(cruise);
+        var rows = jdbc.queryForList("""
+                SELECT risk_level, program_fingerprint
+                FROM "CruiseInsuranceSelection"
+                WHERE cruise_id=? AND coverage_kind='BASELINE' AND status='CONFIRMED'
+                ORDER BY revision DESC LIMIT 1
+                """, cruise);
+        if (rows.isEmpty() || !fp.equals(rows.getFirst().get("program_fingerprint"))) {
+            throw new BusinessException(HttpStatus.CONFLICT, "INSURANCE_BASELINE_REQUIRED",
+                    "Cần xác nhận bảo hiểm cơ sở (BASELINE) khớp chương trình hiện hành trước khi cấu hình gói bổ sung.");
+        }
+        return String.valueOf(rows.getFirst().get("risk_level"));
+    }
+
+    private static void verifyOptionalClientTermsMatch(
+            InsuranceReferencePlanService.Plan plan,
+            BigDecimal clientPremium, BigDecimal clientSumInsured,
+            String clientTerms, String clientExclusions) {
+        if (clientPremium != null && clientPremium.compareTo(plan.premiumPerPersonDayVnd()) != 0) {
+            throw new BusinessException(HttpStatus.CONFLICT, "INSURANCE_PLAN_TERMS_CHANGED",
+                    "Phí bảo hiểm gửi lên không khớp danh mục gói bảo hiểm hiện hành. Hãy tải lại gói.");
+        }
+        if (clientSumInsured != null && clientSumInsured.compareTo(plan.targetSumInsuredVnd()) != 0) {
+            throw new BusinessException(HttpStatus.CONFLICT, "INSURANCE_PLAN_TERMS_CHANGED",
+                    "Mức bảo hiểm gửi lên không khớp danh mục gói bảo hiểm hiện hành. Hãy tải lại gói.");
+        }
+        if (clientTerms != null && !clientTerms.isBlank() && !clientTerms.strip().equals(plan.coverageNote().strip())) {
+            throw new BusinessException(HttpStatus.CONFLICT, "INSURANCE_PLAN_TERMS_CHANGED",
+                    "Quyền lợi bảo hiểm gửi lên không khớp danh mục gói bảo hiểm hiện hành. Hãy tải lại gói.");
+        }
+        if (clientExclusions != null && !clientExclusions.isBlank() && !clientExclusions.strip().equals(plan.exclusions().strip())) {
+            throw new BusinessException(HttpStatus.CONFLICT, "INSURANCE_PLAN_TERMS_CHANGED",
+                    "Điều khoản loại trừ gửi lên không khớp danh mục gói bảo hiểm hiện hành. Hãy tải lại gói.");
+        }
+    }
 
     @Transactional(readOnly=true)
     public View current(UUID cruise, CasmsPrincipal actor) {
@@ -69,20 +132,23 @@ public class CruiseInsuranceService {
             throw new BusinessException(HttpStatus.CONFLICT,"INSURANCE_PROGRAM_NOT_READY",
                     "Yêu cầu V3 phải đang chờ Finance xác nhận.");
         }
-        var eligible = jdbc.queryForList("""
-                SELECT s.supplier_id FROM "Supplier" s WHERE s.supplier_id=?
-                  AND s.status='ACTIVE' AND s.verification_status='VERIFIED'
-                  AND COALESCE(s.supplier_type,'') NOT IN ('CASMS_SIMULATION_ONLY','INTERNAL_SHIP','INTERNAL_FLEET','UNRESOLVED_SOURCE')
-                  AND EXISTS (SELECT FROM "SupplierCapability" c WHERE c.supplier_id=s.supplier_id AND c.capability='INSURANCE')
-                  AND NOT EXISTS (SELECT FROM "SupplierInternalShip" i WHERE i.supplier_id=s.supplier_id)
-                FOR SHARE OF s
-                """, UUID.class, input.supplierId());
-        if (eligible.isEmpty() || window.start()==null || window.end()==null
+        if (window.start()==null || window.end()==null
+                || input.validFrom()==null || input.validTo()==null
                 || input.validFrom().isAfter(window.start()) || input.validTo().isBefore(window.end())
                 || !input.validTo().isAfter(input.validFrom())) {
             throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY,"INSURANCE_COVERAGE_INVALID",
-                    "Nhà bảo hiểm và thời hạn phải phù hợp với toàn bộ chuyến.");
+                    "Thời hạn bảo hiểm phải bao phủ toàn bộ chuyến.");
         }
+        if (input.planCode() == null || input.planCode().isBlank() || input.expectedPlanRevision() == null) {
+            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "INSURANCE_PLAN_REQUIRED",
+                    "Cần chọn mã gói bảo hiểm (planCode) và phiên bản gói (expectedPlanRevision) từ danh mục.");
+        }
+        var plan = insurancePlans.requireForCruise(
+                cruise, input.supplierId(), input.planCode(),
+                "BASELINE", input.riskLevel().name(), input.expectedPlanRevision());
+        verifyOptionalClientTermsMatch(plan, input.premiumPerPersonDayVnd(), input.sumInsuredVnd(),
+                input.coverageTerms(), input.exclusions());
+
         int revision = jdbc.queryForObject("""
                 SELECT COALESCE(max(revision),0)+1 FROM "CruiseInsuranceSelection" WHERE cruise_id=?
                 """, Integer.class, cruise);
@@ -91,13 +157,13 @@ public class CruiseInsuranceService {
                 WHERE cruise_id=? AND coverage_kind='BASELINE' AND status='CONFIRMED'
                 """, cruise);
         jdbc.update("""
-                INSERT INTO "CruiseInsuranceSelection" (cruise_id,revision,supplier_id,risk_level,program_fingerprint,
+                INSERT INTO "CruiseInsuranceSelection" (cruise_id,revision,supplier_id,plan_code,risk_level,program_fingerprint,
                     assessment_note,premium_per_person_day_vnd,sum_insured_vnd,valid_from,valid_to,policy_reference,
                     coverage_terms,exclusions,status,actor_id,coverage_kind)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,'CONFIRMED',?,'BASELINE')
-                """, cruise, revision, input.supplierId(), input.riskLevel().name(), fingerprint, input.assessmentNote(),
-                input.premiumPerPersonDayVnd(), input.sumInsuredVnd(), input.validFrom(), input.validTo(),
-                input.policyReference(), input.coverageTerms(), input.exclusions(), actor.getUserId());
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,'CONFIRMED',?,'BASELINE')
+                """, cruise, revision, plan.supplierId(), plan.planCode(), plan.riskLevel(), fingerprint, input.assessmentNote(),
+                plan.premiumPerPersonDayVnd(), plan.targetSumInsuredVnd(), input.validFrom(), input.validTo(),
+                input.policyReference().strip(), plan.coverageNote(), plan.exclusions(), actor.getUserId());
         jdbc.update("""
                 WITH promoted AS (
                     UPDATE "StaffingRequest" SET status='PENDING_SHIP_REVIEW',revision=revision+1,updated_at=now()
@@ -162,7 +228,7 @@ public class CruiseInsuranceService {
         List<OptionalAddonView> addons = listAllOptionalAddonsInternal(cruise);
         return jdbc.query("""
                 SELECT i.selection_id, i.program_fingerprint, i.revision,
-                       i.supplier_id, s.supplier_name, i.risk_level, i.assessment_note,
+                       i.supplier_id, s.supplier_name, i.plan_code, i.risk_level, i.assessment_note,
                        i.premium_per_person_day_vnd, i.sum_insured_vnd,
                        i.valid_from, i.valid_to, i.policy_reference,
                        i.coverage_terms, i.exclusions, i.status
@@ -172,25 +238,26 @@ public class CruiseInsuranceService {
                 ORDER BY i.revision DESC LIMIT 1
                 """, (rs, row) -> new View(
                         hash,
-                        rs.getObject(1, UUID.class),
-                        hash.equals(rs.getString(2)),
-                        rs.getInt(3),
-                        rs.getObject(4, UUID.class),
-                        rs.getString(5),
-                        rs.getString(6),
-                        rs.getString(7),
-                        rs.getBigDecimal(8),
-                        rs.getBigDecimal(9),
-                        rs.getObject(10, OffsetDateTime.class),
-                        rs.getObject(11, OffsetDateTime.class),
-                        rs.getString(12),
-                        rs.getString(13),
-                        rs.getString(14),
-                        rs.getString(15),
+                        rs.getObject("selection_id", UUID.class),
+                        hash.equals(rs.getString("program_fingerprint")),
+                        rs.getInt("revision"),
+                        rs.getObject("supplier_id", UUID.class),
+                        rs.getString("supplier_name"),
+                        rs.getString("plan_code"),
+                        rs.getString("risk_level"),
+                        rs.getString("assessment_note"),
+                        rs.getBigDecimal("premium_per_person_day_vnd"),
+                        rs.getBigDecimal("sum_insured_vnd"),
+                        rs.getObject("valid_from", OffsetDateTime.class),
+                        rs.getObject("valid_to", OffsetDateTime.class),
+                        rs.getString("policy_reference"),
+                        rs.getString("coverage_terms"),
+                        rs.getString("exclusions"),
+                        rs.getString("status"),
                         addons),
                 cruise).stream().findFirst().orElse(new View(
                         hash, null, false, 0,
-                        null, null, null, null, null, null, null, null, null, null, null, null,
+                        null, null, null, null, null, null, null, null, null, null, null, null, null,
                         addons));
     }
 
@@ -220,9 +287,18 @@ public class CruiseInsuranceService {
     }
 
     public record OptionalAddonInput(
-            UUID supplierId, String planCode, BigDecimal premiumPerPersonDayVnd, BigDecimal sumInsuredVnd,
+            UUID supplierId, String planCode, Integer expectedPlanRevision,
+            BigDecimal premiumPerPersonDayVnd, BigDecimal sumInsuredVnd,
             OffsetDateTime validFrom, OffsetDateTime validTo, String policyReference,
-            String coverageTerms, String exclusions) {}
+            String coverageTerms, String exclusions) {
+        public OptionalAddonInput(
+                UUID supplierId, String planCode, BigDecimal premiumPerPersonDayVnd, BigDecimal sumInsuredVnd,
+                OffsetDateTime validFrom, OffsetDateTime validTo, String policyReference,
+                String coverageTerms, String exclusions) {
+            this(supplierId, planCode, null, premiumPerPersonDayVnd, sumInsuredVnd,
+                    validFrom, validTo, policyReference, coverageTerms, exclusions);
+        }
+    }
     public record OptionalAddonView(
             UUID selectionId, UUID cruiseId, UUID supplierId, String planCode,
             BigDecimal premiumPerPersonDayVnd, BigDecimal sumInsuredVnd,
@@ -245,41 +321,33 @@ public class CruiseInsuranceService {
                 .stream().findFirst().orElseThrow(() -> new ResourceNotFoundException("Cruise", cruise));
     }
 
-    private void validateOptionalAddonCoverage(Window window, OptionalAddonInput input) {
+    private InsuranceReferencePlanService.Plan validateAndRequireOptionalPlan(UUID cruise, Window window, OptionalAddonInput input) {
         if (input == null || input.supplierId() == null || input.planCode() == null || input.planCode().isBlank()
-                || input.premiumPerPersonDayVnd() == null || input.premiumPerPersonDayVnd().signum() <= 0
-                || input.sumInsuredVnd() == null || input.sumInsuredVnd().signum() <= 0
+                || input.expectedPlanRevision() == null
                 || input.validFrom() == null || input.validTo() == null || !input.validTo().isAfter(input.validFrom())
-                || input.policyReference() == null || input.policyReference().isBlank()
-                || input.coverageTerms() == null || input.coverageTerms().isBlank()
-                || input.exclusions() == null) {
+                || input.policyReference() == null || input.policyReference().isBlank()) {
             throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "OPTIONAL_INSURANCE_INVALID",
-                    "Thông tin gói bảo hiểm bổ sung không hợp lệ hoặc thiếu điều khoản.");
+                    "Thông tin gói bảo hiểm bổ sung không hợp lệ hoặc thiếu mã gói/phiên bản/chứng từ.");
         }
-        var eligible = jdbc.queryForList("""
-                SELECT s.supplier_id FROM "Supplier" s WHERE s.supplier_id=?
-                  AND s.status='ACTIVE' AND s.verification_status='VERIFIED'
-                  AND COALESCE(s.supplier_type,'') NOT IN ('CASMS_SIMULATION_ONLY','INTERNAL_SHIP','INTERNAL_FLEET','UNRESOLVED_SOURCE')
-                  AND EXISTS (SELECT FROM "SupplierCapability" c WHERE c.supplier_id=s.supplier_id AND c.capability='INSURANCE')
-                  AND NOT EXISTS (SELECT FROM "SupplierInternalShip" i WHERE i.supplier_id=s.supplier_id)
-                FOR SHARE OF s
-                """, UUID.class, input.supplierId());
-        if (eligible.isEmpty() || window.start() == null || window.end() == null
+        if (window.start() == null || window.end() == null
                 || input.validFrom().isAfter(window.start()) || input.validTo().isBefore(window.end())) {
             throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "INSURANCE_COVERAGE_INVALID",
-                    "Nhà bảo hiểm bổ sung và thời hạn phải phù hợp và phủ toàn bộ chuyến.");
+                    "Thời hạn bảo hiểm bổ sung phải phủ toàn bộ chuyến.");
         }
+        String baselineRisk = requireCurrentBaselineRisk(cruise);
+        var plan = insurancePlans.requireForCruise(
+                cruise, input.supplierId(), input.planCode(),
+                "OPTIONAL_ADDON", baselineRisk, input.expectedPlanRevision());
+        verifyOptionalClientTermsMatch(plan, input.premiumPerPersonDayVnd(), input.sumInsuredVnd(),
+                input.coverageTerms(), input.exclusions());
+        return plan;
     }
 
     @Transactional
     public OptionalAddonView createOptionalAddon(UUID cruise, OptionalAddonInput input, CasmsPrincipal actor) {
         Window window = lockCruiseWindow(cruise);
         requireAssigned(cruise, actor);
-        validateOptionalAddonCoverage(window, input);
-        String normalizedPlanCode = input.planCode().trim().toUpperCase(java.util.Locale.ROOT);
-        boolean refPlanExists = Boolean.TRUE.equals(jdbc.queryForObject(
-                "SELECT EXISTS(SELECT 1 FROM \"InsuranceReferencePlan\" WHERE plan_code=?)",
-                Boolean.class, normalizedPlanCode));
+        var plan = validateAndRequireOptionalPlan(cruise, window, input);
         int nextRevision = jdbc.queryForObject(
                 "SELECT COALESCE(max(revision),0)+1 FROM \"CruiseInsuranceSelection\" WHERE cruise_id=?",
                 Integer.class, cruise);
@@ -290,13 +358,13 @@ public class CruiseInsuranceService {
                     program_fingerprint, assessment_note, premium_per_person_day_vnd, sum_insured_vnd,
                     valid_from, valid_to, policy_reference, coverage_terms, exclusions,
                     status, actor_id, created_at, coverage_kind
-                ) VALUES (?, ?, ?, ?, ?, 'LOW', ?, ?, ?, ?, ?, ?, ?, ?, ?, 'CONFIRMED', ?, now(), 'OPTIONAL_ADDON')
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'CONFIRMED', ?, now(), 'OPTIONAL_ADDON')
                 """,
-                selectionId, cruise, nextRevision, refPlanExists ? normalizedPlanCode : null,
-                input.supplierId(), fingerprint(cruise), normalizedPlanCode, input.premiumPerPersonDayVnd(), input.sumInsuredVnd(),
+                selectionId, cruise, nextRevision, plan.planCode(), plan.supplierId(), plan.riskLevel(),
+                fingerprint(cruise), plan.planCode(), plan.premiumPerPersonDayVnd(), plan.targetSumInsuredVnd(),
                 java.sql.Timestamp.from(input.validFrom().toInstant()),
                 java.sql.Timestamp.from(input.validTo().toInstant()),
-                input.policyReference().trim(), input.coverageTerms().trim(), input.exclusions(), actor.getUserId());
+                input.policyReference().trim(), plan.coverageNote(), plan.exclusions(), actor.getUserId());
         return findOptionalAddonById(cruise, selectionId);
     }
 
@@ -305,7 +373,6 @@ public class CruiseInsuranceService {
                                                  OptionalAddonInput input, CasmsPrincipal actor) {
         Window window = lockCruiseWindow(cruise);
         requireAssigned(cruise, actor);
-        validateOptionalAddonCoverage(window, input);
         var currentRows = jdbc.queryForList("""
                 SELECT selection_id, revision, status FROM "CruiseInsuranceSelection"
                 WHERE selection_id=? AND cruise_id=? AND coverage_kind='OPTIONAL_ADDON'
@@ -323,15 +390,12 @@ public class CruiseInsuranceService {
             throw new BusinessException(HttpStatus.CONFLICT, "STALE_REVISION",
                     "Phiên bản gói bảo hiểm bổ sung đã thay đổi. Vui lòng tải lại.");
         }
+        var plan = validateAndRequireOptionalPlan(cruise, window, input);
         // Always supersede old selection & create a new revision so historical quotes/coverages remain immutable
         jdbc.update("""
                 UPDATE "CruiseInsuranceSelection" SET status='SUPERSEDED'
                 WHERE selection_id=? AND cruise_id=? AND coverage_kind='OPTIONAL_ADDON' AND status='CONFIRMED'
                 """, selectionId, cruise);
-        String normalizedPlanCode = input.planCode().trim().toUpperCase(java.util.Locale.ROOT);
-        boolean refPlanExists = Boolean.TRUE.equals(jdbc.queryForObject(
-                "SELECT EXISTS(SELECT 1 FROM \"InsuranceReferencePlan\" WHERE plan_code=?)",
-                Boolean.class, normalizedPlanCode));
         int nextRevision = jdbc.queryForObject(
                 "SELECT COALESCE(max(revision),0)+1 FROM \"CruiseInsuranceSelection\" WHERE cruise_id=?",
                 Integer.class, cruise);
@@ -342,13 +406,13 @@ public class CruiseInsuranceService {
                     program_fingerprint, assessment_note, premium_per_person_day_vnd, sum_insured_vnd,
                     valid_from, valid_to, policy_reference, coverage_terms, exclusions,
                     status, actor_id, created_at, coverage_kind
-                ) VALUES (?, ?, ?, ?, ?, 'LOW', ?, ?, ?, ?, ?, ?, ?, ?, ?, 'CONFIRMED', ?, now(), 'OPTIONAL_ADDON')
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'CONFIRMED', ?, now(), 'OPTIONAL_ADDON')
                 """,
-                newSelectionId, cruise, nextRevision, refPlanExists ? normalizedPlanCode : null,
-                input.supplierId(), fingerprint(cruise), normalizedPlanCode, input.premiumPerPersonDayVnd(), input.sumInsuredVnd(),
+                newSelectionId, cruise, nextRevision, plan.planCode(), plan.supplierId(), plan.riskLevel(),
+                fingerprint(cruise), plan.planCode(), plan.premiumPerPersonDayVnd(), plan.targetSumInsuredVnd(),
                 java.sql.Timestamp.from(input.validFrom().toInstant()),
                 java.sql.Timestamp.from(input.validTo().toInstant()),
-                input.policyReference().trim(), input.coverageTerms().trim(), input.exclusions(), actor.getUserId());
+                input.policyReference().trim(), plan.coverageNote(), plan.exclusions(), actor.getUserId());
         return findOptionalAddonById(cruise, newSelectionId);
     }
 

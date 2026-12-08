@@ -772,3 +772,83 @@ Phạm vi áp dụng: 3 mutation endpoint nguồn cung `ACTIVITY` và 1 endpoint
   ```
 - **Cách FE xử lý blocker:** hiển thị danh sách `details.blockers` theo từng `capability` gồm `entityType`, `code`, `status` và `recommendedAction` để OPS xử lý (xóa/retire offering nháp, retire menu/offering đang hiệu lực, hoặc hủy assignment trên chuyến) trước khi gửi lại `PUT /classification`.
 
+---
+
+## Hoàn thiện 3 Nhóm Nhà Cung Cấp & Danh Mục Bảo Hiểm (V62/V212)
+
+### 1. Kiến trúc 3 nhóm nhà cung cấp độc quyền & Quy tắc hiển thị theo `applicableActions`
+Giữ chung bảng `"Supplier"` và `"SupplierCapability"`; `GET /api/suppliers/{id}/readiness` trả về `supplierGroup` (`SERVICE_ACTIVITY` | `STAFFING` | `INSURANCE` | `UNCLASSIFIED`) và `applicableActions[]` để FE hiển thị đúng 1 trong 3 giao diện quản trị:
+
+| Nhóm (`supplierGroup`) | Capabilities | `applicableActions` FE hiển thị | Không hiển thị / BE chặn ghi | Điều kiện `operationalReady` |
+|---|---|---|---|---|
+| **SERVICE_ACTIVITY** | `ONBOARD_SERVICE`, `ONBOARD_ACTIVITY`, `SHORE_TOUR` | `PROFILE`, `CLASSIFICATION`, `CONTRACTS`, `OFFERINGS`, `MENUS` (nếu có service/activity), `STATIONS` (nếu có service), `SHORE_TOURS` (nếu có tour) | Hồ sơ nhân sự, đội nhân lực, gói bảo hiểm (`422 INSURANCE_SUPPLIER_INELIGIBLE`) | Có hợp đồng & offering hiệu lực; offering `MENU_ONLY`/`HYBRID` có menu `ACTIVE` kèm >= 1 sản phẩm `ACTIVE` |
+| **STAFFING** | `CREW_SUPPLY`, `HOUSEKEEPING_CREW` | `PROFILE`, `CLASSIFICATION`, `CONTRACTS`, `OFFERINGS`, `WORKFORCE_ROSTER`, `WORKFORCE_TEAMS` | Danh mục cung ứng/menu, sản phẩm, station, gói bảo hiểm | Có hợp đồng & offering hiệu lực + đội ngũ & roster `ACTIVE` |
+| **INSURANCE** | `INSURANCE` | `PROFILE`, `CLASSIFICATION`, `INSURANCE_PLANS` | Hợp đồng cung ứng thường (`422 INSURANCE_SUPPLIER_CONTRACT_NOT_APPLICABLE`), offering, menu, station, nhân sự/đội ngũ | Có >= 1 `InsuranceReferencePlan` `status=ESTIMATE` còn hạn, đủ `coverage_note`, `exclusions` và (`BASELINE` hoặc `premium > 0`); **không yêu cầu hợp đồng/offering/menu/roster** |
+
+### 2. API Quản trị Danh mục Gói Bảo hiểm (OPS)
+- **Prefix:** `/api/suppliers/{supplierId}/insurance-plans`
+- **Phân quyền:**
+  - `GET`, `GET /{planCode}`: `OPERATIONS_MANAGER` + `SUPPLIER_READ`
+  - `POST`, `PUT /{planCode}`, `POST /{planCode}/retire`, `DELETE /{planCode}?expectedRevision={rev}`: `OPERATIONS_MANAGER` + `SUPPLIER_UPDATE`
+  - `FINANCE_OFFICER`: **403 Forbidden** trên route quản trị này (Finance đọc qua `/api/cruise-plans/{cruiseId}/insurance/plan-options`).
+- **Payload mẫu Tạo / Sửa (`POST` / `PUT /{planCode}`):**
+  ```json
+  {
+    "planCode": "BH-PVI-VN-L-B",
+    "nameVi": "Bảo hiểm cơ sở nội địa — Rủi ro thấp",
+    "nameEn": "Domestic Baseline Insurance — Low Risk",
+    "scope": "DOMESTIC",
+    "riskLevel": "LOW",
+    "coverageKind": "BASELINE",
+    "premiumPerPersonDayVnd": 35000,
+    "targetSumInsuredVnd": 200000000,
+    "effectiveFrom": "2026-01-01",
+    "effectiveTo": "2029-12-31",
+    "sourceUrl": "https://example.internal/terms",
+    "coverageNote": "Chi trả y tế, tai nạn cá nhân và hỗ trợ khẩn cấp nội địa.",
+    "exclusions": "Không bao gồm hành vi cố ý, bệnh nền không khai báo.",
+    "expectedRevision": 1
+  }
+  ```
+  *(Khi tạo mới bỏ qua `expectedRevision`; khi sửa bắt buộc `expectedRevision` khớp revision hiện hành.)*
+- **Response mẫu (`Plan`):**
+  ```json
+  {
+    "planCode": "BH-PVI-VN-L-B",
+    "supplierId": "UUID",
+    "nameVi": "...",
+    "nameEn": "...",
+    "scope": "DOMESTIC",
+    "riskLevel": "LOW",
+    "coverageKind": "BASELINE",
+    "premiumPerPersonDayVnd": 35000.0000,
+    "targetSumInsuredVnd": 200000000.0000,
+    "effectiveFrom": "2026-01-01",
+    "effectiveTo": "2029-12-31",
+    "sourceUrl": "...",
+    "coverageNote": "...",
+    "exclusions": "...",
+    "status": "ESTIMATE",
+    "revision": 1,
+    "updatedAt": "2026-12-08T13:54:00Z"
+  }
+  ```
+- **Ngừng áp dụng (`POST /{planCode}/retire`):** body `{"expectedRevision": 1}` → chuyển `status=RETIRED` (tăng revision), **không sửa** snapshot của các chuyến/booking đã xác nhận.
+- **Xóa gói chưa dùng (`DELETE /{planCode}?expectedRevision=1`):** trả `204 No Content` nếu chưa có `CruiseInsuranceSelection` tham chiếu; nếu đã có lịch sử trả **409 `INSURANCE_PLAN_IN_USE`**.
+- **Mã lỗi CRUD bảo hiểm:** `422 INSURANCE_SUPPLIER_INELIGIBLE`, `422 INSURANCE_PLAN_INVALID`, `422 INSURANCE_PLAN_CODE_INVALID`, `422 INSURANCE_PLAN_CODE_IMMUTABLE`, `404 INSURANCE_PLAN_NOT_FOUND`, `409 INSURANCE_PLAN_CODE_EXISTS`, `409 INSURANCE_PLAN_REVISION_STALE`, `409 INSURANCE_PLAN_IMMUTABLE`, `409 INSURANCE_PLAN_IN_USE`.
+
+### 3. Luồng Finance lựa chọn gói bảo hiểm trên chuyến
+1. **Đọc danh sách gói đủ điều kiện cho chuyến:**
+   `GET /api/cruise-plans/{cruiseId}/insurance/plan-options?supplierId={uuid}&coverageKind={BASELINE|OPTIONAL_ADDON}&riskLevel={LOW|MEDIUM|HIGH}`
+   - Quyền: `FINANCE_OFFICER` được phân công chuyến + `SUPPLIER_READ`.
+   - BE tự lọc theo `planned_scope` (`DOMESTIC`/`INTERNATIONAL`) và ngày khởi hành/trở về của chuyến (múi giờ `Asia/Ho_Chi_Minh`), nhà bảo hiểm thuần `INSURANCE` đang `ACTIVE` + `VERIFIED`, gói `ESTIMATE` chưa `RETIRED`, đủ điều khoản & loại trừ.
+   - Với `coverageKind=OPTIONAL_ADDON`: bắt buộc chuyến đã có `BASELINE` `CONFIRMED` khớp chương trình hiện hành (`409 INSURANCE_BASELINE_REQUIRED`) và `riskLevel` phải khớp mức rủi ro của `BASELINE` (`422 INSURANCE_OPTIONAL_RISK_MISMATCH`).
+2. **Xác nhận bảo hiểm cơ sở (`PUT /api/cruise-plans/{cruiseId}/insurance/baseline`):**
+   - Payload bắt buộc: `expectedFingerprint`, `expectedRevision`, `supplierId`, `planCode`, `expectedPlanRevision`, `riskLevel`, `assessmentNote`, `validFrom`, `validTo`, `policyReference`.
+   - `premiumPerPersonDayVnd`, `sumInsuredVnd`, `coverageTerms`, `exclusions` là **tùy chọn** (server tự lấy giá & điều khoản chuẩn từ `InsuranceReferencePlan`; nếu FE gửi kèm để đối chiếu mà lệch giá/điều khoản master sẽ trả **409 `INSURANCE_PLAN_TERMS_CHANGED`**).
+   - `GET /api/cruise-plans/{cruiseId}/insurance` trả thêm `planCode` (nullable đối với bản ghi lịch sử cũ).
+3. **Tạo / Cập nhật / Ngừng bán bảo hiểm bổ sung (`POST /PUT /POST .../retire` trên `/api/cruise-plans/{cruiseId}/insurance/optional-addons`):**
+   - `POST` và `PUT` yêu cầu `supplierId`, `planCode`, `expectedPlanRevision`, `validFrom`, `validTo`, `policyReference` (`PUT` yêu cầu thêm `expectedRevision` của selection).
+   - Server tự đối chiếu `baselineRisk` từ `BASELINE` hiện hành, xác thực gói qua `InsuranceReferencePlanService.requireForCruise()`, lưu snapshot bất biến trên `CruiseInsuranceSelection`.
+   - Không làm thay đổi bảo hiểm/báo giá/hóa đơn của booking đã xác nhận; chi phí bảo hiểm cơ sở tính đúng 1 lần trong giá chuyến, bảo hiểm bổ sung chỉ tính khi hành khách chọn mua.
+

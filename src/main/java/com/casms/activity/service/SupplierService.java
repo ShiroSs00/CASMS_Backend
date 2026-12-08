@@ -245,8 +245,20 @@ public class SupplierService {
                 """, this::mapContract, supplierId);
     }
 
+    private void requireNotPureInsuranceForContract(UUID supplierId) {
+        boolean pureIns = Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS (SELECT 1 FROM "SupplierCapability" WHERE supplier_id=? AND capability='INSURANCE')
+                   AND NOT EXISTS (SELECT 1 FROM "SupplierCapability" WHERE supplier_id=? AND capability<>'INSURANCE')
+                """, Boolean.class, supplierId, supplierId));
+        if (pureIns) {
+            throw invalidSupply("INSURANCE_SUPPLIER_CONTRACT_NOT_APPLICABLE",
+                    "Nhà cung cấp bảo hiểm quản lý danh mục gói bảo hiểm trực tiếp, không tạo hợp đồng cung ứng thông thường.");
+        }
+    }
+
     public Contract createContract(UUID supplierId, ContractDraft input, UUID actorId) {
         requireExternalSupplier(supplierId, true);
+        requireNotPureInsuranceForContract(supplierId);
         if (input.validTo().isBefore(input.validFrom())) {
             throw invalidSupply("SUPPLIER_CONTRACT_DATES_INVALID", "Ngày kết thúc phải từ ngày bắt đầu trở đi.");
         }
@@ -260,6 +272,7 @@ public class SupplierService {
 
     public Contract activateContract(UUID supplierId, UUID contractId, java.time.LocalDate signedOn, String documentRef) {
         requireExternalSupplier(supplierId, true);
+        requireNotPureInsuranceForContract(supplierId);
         Contract contract = lockedContract(supplierId, contractId);
         if (!"DRAFT".equals(contract.status())) {
             throw supplyConflict("SUPPLIER_CONTRACT_IMMUTABLE", "Chỉ kích hoạt hợp đồng nháp.");
@@ -298,6 +311,7 @@ public class SupplierService {
 
     public Contract renewContract(UUID supplierId, UUID contractId, ContractDraft input, UUID actorId) {
         requireExternalSupplier(supplierId, true);
+        requireNotPureInsuranceForContract(supplierId);
         Contract prior = lockedContract(supplierId, contractId);
         if (!List.of("ACTIVE","EXPIRED").contains(prior.status())) {
             throw supplyConflict("SUPPLIER_CONTRACT_RENEWAL_INVALID", "Chỉ gia hạn phiên bản đã kích hoạt hoặc hết hạn.");
@@ -920,7 +934,21 @@ public class SupplierService {
             int activeRosterCount,
             int insurancePlanCount,
             int usableOfferingCount,
-            int missingMenuOfferingCount) {
+            int missingMenuOfferingCount,
+            String supplierGroup) {
+        public SupplierReadiness(
+                UUID supplierId, String supplierName, String supplierType,
+                boolean classified, boolean active, boolean verified, String engagementType,
+                java.util.Set<String> capabilities, List<String> applicableActions,
+                boolean planningReady, boolean operationalReady, List<String> blockers,
+                int activeContractCount, int activeOfferingCount, int activeMenuCount,
+                int activeTeamCount, int activeRosterCount, int insurancePlanCount,
+                int usableOfferingCount, int missingMenuOfferingCount) {
+            this(supplierId, supplierName, supplierType, classified, active, verified, engagementType,
+                    capabilities, applicableActions, planningReady, operationalReady, blockers,
+                    activeContractCount, activeOfferingCount, activeMenuCount, activeTeamCount,
+                    activeRosterCount, insurancePlanCount, usableOfferingCount, missingMenuOfferingCount, null);
+        }
         public SupplierReadiness(
                 UUID supplierId, String supplierName, String supplierType,
                 boolean classified, boolean active, boolean verified, String engagementType,
@@ -931,7 +959,7 @@ public class SupplierService {
             this(supplierId, supplierName, supplierType, classified, active, verified, engagementType,
                     capabilities, applicableActions, planningReady, operationalReady, blockers,
                     activeContractCount, activeOfferingCount, activeMenuCount, activeTeamCount,
-                    activeRosterCount, insurancePlanCount, activeOfferingCount, 0);
+                    activeRosterCount, insurancePlanCount, activeOfferingCount, 0, null);
         }
     }
 
@@ -992,6 +1020,9 @@ public class SupplierService {
                 SELECT COUNT(*) FROM "InsuranceReferencePlan"
                 WHERE supplier_id=? AND status='ESTIMATE'
                   AND effective_from <= ? AND (effective_to IS NULL OR effective_to >= ?)
+                  AND NULLIF(btrim(coverage_note), '') IS NOT NULL
+                  AND NULLIF(btrim(exclusions), '') IS NOT NULL
+                  AND (coverage_kind='BASELINE' OR premium_per_person_day_vnd > 0)
                 """, supplierId, today, today);
 
         List<String> actions = new java.util.ArrayList<>();
@@ -1069,12 +1100,19 @@ public class SupplierService {
                         WHERE k.supplier_id=? AND o.retired_at IS NULL
                         """, supplierId) > 0);
 
+        String supplierGroup = hasInsurance && !(hasService || hasActivity || hasShore || hasCrew || hasHk)
+                ? "INSURANCE"
+                : (hasCrew || hasHk) && !(hasService || hasActivity || hasShore || hasInsurance)
+                ? "STAFFING"
+                : (hasService || hasActivity || hasShore) && !(hasCrew || hasHk || hasInsurance)
+                ? "SERVICE_ACTIVITY"
+                : "UNCLASSIFIED";
         return new SupplierReadiness(
                 supplierId, name, type, classified, active, verified, engagement,
                 java.util.Collections.unmodifiableSet(caps), List.copyOf(actions),
                 planningReady, operationalReady, List.copyOf(blockers),
                 activeContracts, activeOfferings, activeMenus, activeTeams, activeRoster,
-                insurancePlans, usableOfferings, missingMenuOfferings);
+                insurancePlans, usableOfferings, missingMenuOfferings, supplierGroup);
     }
 
     public record SupplyCatalogProgramEntry(

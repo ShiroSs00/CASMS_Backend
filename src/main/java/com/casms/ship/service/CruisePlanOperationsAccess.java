@@ -182,6 +182,7 @@ public class CruisePlanOperationsAccess implements WebMvcConfigurer, HandlerInte
         }
         if (cruiseId == null) throw new AccessDeniedException("Chuyến khởi hành ngoài phạm vi công việc.");
         if (financeOnly && ("GET".equals(request.getMethod()) && (pattern.equals("/cruise-plans/{cruiseId}/insurance")
+                    || pattern.equals("/cruise-plans/{cruiseId}/insurance/plan-options")
                     || pattern.equals("/cruise-plans/{cruiseId}/insurance/optional-addons")
                     || pattern.equals("/cruise/{cruiseId}/insurance/optional-addons")
                     || pattern.equals("/cruise-plans/{cruiseId}/service-supply/programs/ACTIVITY/{activityId}")
