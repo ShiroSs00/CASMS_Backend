@@ -3,6 +3,9 @@ spring:
     url: ${DB_URL}
     username: ${DB_USERNAME}
     password: ${DB_PASSWORD}
+    hikari:
+      maximum-pool-size: 4
+      minimum-idle: 1
 
   jpa:
     show-sql: false
@@ -10,6 +13,7 @@ spring:
       ddl-auto: validate
 
   flyway:
+    clean-disabled: true
     locations: ${CASMS_PROD_FLYWAY_LOCATIONS:${CASMS_FLYWAY_LOCATIONS:classpath:db/migration}}
 
   h2:

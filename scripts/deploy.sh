@@ -13,11 +13,39 @@ if [ -f .env ]; then
   set +a
 fi
 
-# 0. Bootstrap database một lần duy nhất (nếu bật và database đích còn trống).
-# Script có cơ chế kiểm tra sentinel + anti-overwrite nên các lần deploy sau luôn tự bỏ qua,
-# chỉ chạy Flyway migration mới khi Backend khởi động.
-if [ "${CASMS_DB_BOOTSTRAP_ENABLED:-false}" = "true" ] && [ -f database/production-bootstrap/bootstrap-supabase.sh ]; then
-  echo "Kiểm tra điều kiện bootstrap database một lần..."
+# 0. Kiểm tra cấu hình trước khi dừng container hiện tại.
+docker compose config --quiet
+
+if [[ "${CASMS_DB_PROVIDER:-}" == "prisma" || "${DB_URL:-}" == *".db.prisma.io:"* || "${DB_URL:-}" == *"//db.prisma.io:"* ]]; then
+  if [[ -n "${CASMS_FLYWAY_LEGACY_UPGRADE_JDBC_URL:-}" ]]; then
+    echo "Bỏ CASMS_FLYWAY_LEGACY_UPGRADE_JDBC_URL khi deploy Prisma để giữ nguyên lịch sử Flyway." >&2
+    exit 1
+  fi
+  if [[ "${DB_URL:-}" != jdbc:postgresql://db.prisma.io:5432/?*\?* ]]; then
+    echo "Prisma yêu cầu DB_URL JDBC dùng kết nối direct db.prisma.io:5432." >&2
+    exit 1
+  fi
+  IFS='&' read -r -a jdbc_options <<< "${DB_URL#*\?}"
+  ssl_count=0
+  for option in "${jdbc_options[@]}"; do
+    case "$option" in
+      sslmode=require|sslmode=verify-ca|sslmode=verify-full) ssl_count=$((ssl_count + 1)) ;;
+      sslmode=*) echo "Prisma yêu cầu SSL trong DB_URL." >&2; exit 1 ;;
+    esac
+  done
+  if [[ "$ssl_count" -ne 1 ]]; then
+    echo "Đặt đúng một tham số sslmode yêu cầu SSL trong DB_URL." >&2
+    exit 1
+  fi
+  case "${CASMS_PROD_FLYWAY_LOCATIONS:-${CASMS_FLYWAY_LOCATIONS:-}}" in
+    classpath:db/legacy-migration|classpath:db/migration) ;;
+    *)
+      echo "Chọn một migration track khớp với flyway_schema_history của database đích." >&2
+      exit 1
+      ;;
+  esac
+elif [[ "${CASMS_DB_PROVIDER:-}" == "supabase" && "${CASMS_DB_BOOTSTRAP_ENABLED:-false}" == "true" ]]; then
+  echo "Kiểm tra điều kiện bootstrap Supabase một lần..."
   bash database/production-bootstrap/bootstrap-supabase.sh
 fi
 
@@ -37,4 +65,4 @@ docker compose up -d --build
 echo "Dọn dẹp image cũ..."
 docker image prune -f
 
-echo "=== Triển khai hoàn tất thành công! ==="
+echo "=== Đã yêu cầu Docker khởi chạy backend. Kiểm tra log Flyway, Hibernate và API trước khi xác nhận deploy. ==="

@@ -9,3 +9,8 @@ mvnw*
 .vscode/
 .DS_Store
 .env
+.env.*
+*.dump
+*.dump.*
+*.backup
+database/production-bootstrap/

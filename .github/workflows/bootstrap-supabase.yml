@@ -16,8 +16,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Verify manual confirmation
+        env:
+          DATABASE_PROVIDER: ${{ vars.CASMS_DB_PROVIDER }}
+          BOOTSTRAP_CONFIRMATION: ${{ inputs.confirm }}
         run: |
-          if [ "${{ inputs.confirm }}" != "BOOTSTRAP-SUPABASE" ]; then
+          if [ "$DATABASE_PROVIDER" != "supabase" ]; then
+            echo "::error::This legacy bootstrap requires CASMS_DB_PROVIDER=supabase in repository variables."
+            exit 1
+          fi
+          if [ "$BOOTSTRAP_CONFIRMATION" != "BOOTSTRAP-SUPABASE" ]; then
             echo "::error::Confirmation text must be BOOTSTRAP-SUPABASE."
             exit 1
           fi

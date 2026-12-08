@@ -18,6 +18,9 @@ logs/
 # Environment and secrets
 .env
 .env.*
+*.dump
+*.dump.*
+*.backup
 !.env.example
 !.env.demo.example
 

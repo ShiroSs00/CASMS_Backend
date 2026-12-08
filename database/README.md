@@ -6,12 +6,117 @@ Git contains versioned schema and approved master-data migrations. Runtime data 
 
 The repository's `docker-compose.yml` currently defines the Backend only; it does not define PostgreSQL storage. The local development PostgreSQL inspected on 2026-11-30 uses named volume `casms_backend_postgres_data`. Production persistence must be verified in the selected managed PostgreSQL service or deployment volume configuration before deployment.
 
+## Deploy Prisma Postgres Free
+
+### Cấu hình và điều kiện deploy
+
+Copy [`.env.production.example`](../.env.production.example) vào
+`/home/ubuntu/casms/.env`. Giữ `CASMS_DB_PROVIDER=prisma`,
+`SPRING_PROFILES_ACTIVE=prod` và `CASMS_DB_BOOTSTRAP_ENABLED=false`. Lấy host
+direct `db.prisma.io:5432` từ Prisma Console. Đặt `DB_URL` theo mẫu JDBC, giữ
+`sslmode=require&stringtype=unspecified`; URL cần nháy đơn vì Bash nạp `.env`.
+Cung cấp `DB_USERNAME`, mật khẩu gốc trong `DB_PASSWORD` và `JWT_SECRET` qua
+cấu hình bí mật của host. Giữ các biến nghiệp vụ hiện dùng. Workflow bootstrap
+Supabase chỉ chạy thủ công khi GitHub repository variable
+`CASMS_DB_PROVIDER=supabase`; với Prisma giữ biến này là `prisma` hoặc để trống.
+
+Một replica dùng Hikari tối đa 4 kết nối direct cho runtime và Flyway. Prisma
+có transaction pooler, nhưng chuyển runtime sang pooled cần kiểm thử thiết
+lập JDBC theo session, giao dịch Large Object và khóa; cấu hình hiện chọn
+direct cho cả hai. Role restore cần tạo đối tượng và extension trong `public`.
+Role runtime/Flyway cần quyền sở hữu phù hợp vì startup có thể đổi constraint
+và chạy migration. Xác minh quyền bảng, sequence và Large Object trên đích.
+[Kết nối Prisma](https://www.prisma.io/docs/postgres/database/connecting-to-your-database)
+
+**Chặn deploy nguồn hiện tại, kiểm tra 09-12-2026.** PostgreSQL local 16.15 có
+204 migration SQL thành công, 0 lỗi, đến V212. Track tương ứng là
+`classpath:db/legacy-migration`. So với `main`, nguồn có hai script đã áp dụng
+`V168__staffing_returns_to_planner.sql` và
+`V168_1__refund_completed_reference_uniqueness.sql` đang thiếu. Checksum
+`V175__phase02_nullable_service_location_deck_and_resource_revalidation.sql`
+khác, và mã hiện có `V168__refund_completed_reference_uniqueness.sql` dùng
+version V168 cho nội dung khác. Dừng trước cutover cho đến khi có artifact
+lịch sử khớp nguồn được phê duyệt và Flyway validate qua trên bản sao. JAR
+build sạch chạy trên bản restore local dừng ở Flyway validate, xác nhận
+checksum V175 không khớp. Để
+`CASMS_FLYWAY_LEGACY_UPGRADE_JDBC_URL` trống để startup không cập nhật checksum. Giữ
+nguyên lịch sử; không clean, reset, baseline lại, repair hay chuyển nguồn sang
+track consolidated để bỏ qua lỗi. Archive Supabase lịch sử chỉ ghi nhận V200.
+
+### Backup và restore đầy đủ
+
+1. Dừng ghi trên nguồn khi chuyển đổi để đối chiếu cùng một snapshot. Dùng
+   PostgreSQL client tương thích, ưu tiên major của server đích. Đặt
+   `PGHOST`, `PGPORT`, `PGUSER`, `PGDATABASE` theo từng bước, dùng
+   `PGPASSFILE` được bảo vệ và role nguồn có quyền đọc Large Objects.
+2. Dump toàn bộ bằng `pg_dump --format=custom --large-objects --no-owner --no-privileges --file="$archive"`.
+   Lưu archive và SHA-256 ở nơi riêng ngoài Git. Kiểm tra
+   `pg_restore --list "$archive"` có dữ liệu bảng, sequence set, Large Objects
+   và `flyway_schema_history`.
+3. Chọn database Prisma mới, trống, được phê duyệt. Kiểm tra chưa có bảng ứng
+   dụng và Large Objects. Dùng host direct và `PGSSLMODE=require`, rồi chạy
+   `pg_restore --single-transaction --exit-on-error --no-owner --no-privileges --dbname="$PGDATABASE" "$archive"`.
+   Đối tượng được tạo dưới quyền role đích. Kiểm tra grants riêng nếu có role
+   bổ sung.
+4. Đối chiếu schema, số dòng, trạng thái sequence, history version/script/checksum,
+   số Large Objects, tổng byte và OID từ `ShipModelAssetBlob`. Nguồn có
+   `btree_gist`, `pgcrypto`, `plpgsql`, đều có trong danh sách Prisma.
+   Rà migration không thấy phụ thuộc Supabase Auth, Storage hoặc role riêng.
+   Tải model qua API trên đích để kiểm chứng quyền đọc Large Object.
+5. Sau khi Flyway validate qua trên bản sao, dùng luồng GitHub → CodeCommit →
+   CodeDeploy hiện tại. Xác nhận log Flyway/Hibernate và thử login, tàu/model
+   3D, lịch trình, package, booking, POS và báo cáo. Giữ nguồn cũ trong thời
+   gian xác nhận. [Restore Prisma](https://www.prisma.io/docs/postgres/import-from-existing-database) · [Extensions](https://www.prisma.io/docs/postgres/database/postgres-extensions)
+
+Diễn tập local PostgreSQL 16 đã restore archive 205.280.096 byte trong một
+giao dịch. Bản restore chiếm 460.119.063 byte (~439 MiB). Đối chiếu khớp
+801 đối tượng schema được kiểm kê, số dòng của 219 bảng, 204 mục Flyway,
+14 sequence và 54 OID Large Object. Cả 54 tham chiếu
+asset đều có OID, với tổng dung lượng logic khai báo 1.206.148.675 byte. Cần
+chạy lại bước kiểm tra trên Prisma trước cutover.
+
+### Ngân sách 30 ngày và lưu trữ 6 tháng
+
+Prisma Free công bố 200.000 operations/tháng và 2 GB cho cả workspace. Bảng
+tính số câu SQL do một replica gửi trong 30 ngày khi không có bản ghi đến hạn.
+Prisma tính cả lệnh giao dịch. [Giới hạn Prisma Free](https://www.prisma.io/docs/full-stack-tutorial)
+
+| Tác vụ | Mặc định | Cấu hình demo production |
+| --- | ---: | ---: |
+| Cảnh báo cập/rời cảng, một câu mỗi lượt | 43.200 | 21.600 |
+| Hết hạn phân hạng tàu, ít nhất một câu mỗi lượt | 43.200 | 8.640 |
+| Thanh toán mỗi giờ, khoảng bốn lượt quét kể cả recovery sau commit | 2.880 | 2.880 |
+| Recovery giữ chỗ, một lượt quét mỗi lần | 8.640 | 4.320 |
+| Đồng bộ tỷ giá | 60 lượt nếu bật, SQL tùy dữ liệu | Như mặc định |
+| Email booking hoặc kích hoạt nhân viên | 518.400 lượt quét mỗi worker nếu bật ở 5 giây | Tắt, hoặc 8.640 mỗi worker ở 300 giây |
+| Email phân công nhân viên | 86.400 lượt quét nếu bật ở 30 giây | Tắt, hoặc 8.640 ở 300 giây |
+| SSE heartbeat, scheduler notification đã comment | 0 câu SQL định kỳ | 0 |
+
+Tổng nền danh định giảm từ khoảng 97.920 xuống 37.440 câu SQL trước FX, giao
+dịch, kiểm tra kết nối và retry. Tạm dành khoảng 100.000 operations/tháng cho
+nền nếu cộng một lượt phụ tương đương và 25.000 cho giao dịch/retry. Số câu xử
+lý dữ liệu thực tế, audit theo request, khởi động, API và email cần dự phòng riêng.
+Xem Operations trong Prisma Console sau 24–72 giờ để hiệu chỉnh. Poll interval
+dài hơn làm chậm thông báo/recovery tương ứng. Compose không có health probe
+đọc Prisma định kỳ. Readiness hiện tại của CI dùng PostgreSQL cục bộ của CI.
+
+Nguồn đo được **468.958.231 byte (~447 MiB)**, gồm khoảng **415 MiB** cho
+`pg_largeobject` và index. Nguồn có 54 Large Objects, 14 sequence public và
+2 chuyến. Nếu dùng lại model/asset version và dự phòng 10 MiB dữ liệu vận hành
+mỗi chuyến, 60 chuyến tương đương khoảng **1,02 GiB** gồm nền hiện tại và 600 MiB
+tăng thêm. Đây là dự báo. Để xác nhận, seed theo đợt trên bản sao, so
+`pg_database_size` trước/sau và kiểm tra số model asset cùng tổng byte giữ
+nguyên khi chỉ tạo chuyến. Bản restore có 3 cặp model/version và một mục có
+SHA-256 lặp; giữ nguyên các asset lịch sử. Dùng lại model đã đăng ký và tách
+tài nguyên tĩnh khỏi fixture theo chuyến. Tính cả database khác trong workspace
+vào hạn mức.
+
 ## Migration tracks
 
-- `src/main/resources/db/migration` is the consolidated fresh-install track (currently V1–V5).
-- `src/main/resources/db/legacy-migration` is the legacy upgrade track (currently through V156 in this working tree).
+- `src/main/resources/db/migration` is the consolidated fresh-install track (highest version V62 on this `main`).
+- `src/main/resources/db/legacy-migration` is the legacy upgrade track (highest version V212 on this `main`). Check the source history before deciding whether this checkout can validate it.
 - Never set both locations together: their versions overlap. Do not edit a migration that has been applied. Add a new versioned migration and test it against a clean database and an isolated copy of the supported legacy history.
-- `start-be.bat` targets the existing local `casms` database and its legacy track. Production currently defaults to the consolidated location, so verify actual production Flyway history before deployment; do not infer it from local state.
+- `start-be.bat` targets the existing local `casms` database and its legacy track. The production Compose template selects legacy by default; deploy to Prisma requires an explicit track. Verify the history of the database being restored.
 - Current V147 checksum history has a documented blocker in [IMPLEMENTATION_STATUS.md](operational-data/IMPLEMENTATION_STATUS.md). Do not run `flyway repair`, clear Flyway history, or reset a database to work around it.
 
 ## Development and QA

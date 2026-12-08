@@ -275,6 +275,13 @@ Hệ thống sử dụng các biến môi trường để bảo mật thông tin
 | `SEPAY_TOLERANCE_PERCENT` | Không | Ngưỡng dung sai chênh lệch thanh toán cho phép. |
 | `SPRING_PROFILES_ACTIVE` | Không | Profile môi trường kích hoạt (`dev`, `prod`). |
 
+### Deploy với Prisma Postgres
+
+Dùng profile `prod` và một kết nối JDBC direct qua TLS cho Hibernate và Flyway.
+Mẫu biến môi trường nằm ở [`.env.production.example`](.env.production.example).
+Kiểm tra chặn Flyway của nguồn, quy trình restore và ngân sách gói Free trong
+[hướng dẫn database](database/README.md#deploy-prisma-postgres-free).
+
 ---
 
 ## 5. Hướng dẫn Cài đặt & Chạy Local
