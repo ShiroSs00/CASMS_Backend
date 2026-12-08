@@ -27,6 +27,7 @@ public class SupplierMenuController {
     public record MenuRequest(
             UUID offeringId,
             UUID serviceId,
+            UUID activityId,
             String menuCode,
             @NotBlank String menuName,
             @NotNull LocalDate effectiveFrom,
@@ -35,7 +36,7 @@ public class SupplierMenuController {
             Long expectedVersion) {
         SupplierMenuService.MenuInput toInput() {
             return new SupplierMenuService.MenuInput(
-                    offeringId, serviceId, menuCode, menuName, effectiveFrom, effectiveTo, evidence, expectedVersion);
+                    offeringId, serviceId, activityId, menuCode, menuName, effectiveFrom, effectiveTo, evidence, expectedVersion);
         }
     }
 
@@ -58,6 +59,57 @@ public class SupplierMenuController {
         }
     }
 
+    public record ProgramItemRequest(@NotNull UUID offeringId, Integer sortOrder) {
+        SupplierMenuService.ProgramItemInput toInput() {
+            return new SupplierMenuService.ProgramItemInput(offeringId, sortOrder);
+        }
+    }
+
+    public record DraftOfferingRequest(
+            UUID contractId,
+            String offeringCode,
+            String unit,
+            BigDecimal unitCost,
+            String currency,
+            Integer maxQuantity,
+            String costComponent,
+            String fulfillmentMode,
+            Boolean menuGoodsIncludedInContract,
+            String terms) {
+        SupplierMenuService.DraftOfferingInput toInput() {
+            return new SupplierMenuService.DraftOfferingInput(
+                    contractId, offeringCode, unit, unitCost, currency, maxQuantity,
+                    costComponent, fulfillmentMode, menuGoodsIncludedInContract, terms);
+        }
+    }
+
+    public record AggregateMenuRequest(
+            UUID menuId,
+            UUID contractId,
+            UUID offeringId,
+            UUID serviceId,
+            UUID activityId,
+            String menuCode,
+            @NotBlank String menuName,
+            @NotNull LocalDate effectiveFrom,
+            LocalDate effectiveTo,
+            @NotBlank String evidence,
+            Long expectedVersion,
+            @Valid DraftOfferingRequest createDraftOffering,
+            List<@Valid ProgramItemRequest> programItems,
+            List<@Valid MenuItemRequest> items,
+            Boolean activate) {
+        SupplierMenuService.AggregateMenuInput toInput() {
+            return new SupplierMenuService.AggregateMenuInput(
+                    menuId, contractId, offeringId, serviceId, activityId,
+                    menuCode, menuName, effectiveFrom, effectiveTo, evidence, expectedVersion,
+                    createDraftOffering == null ? null : createDraftOffering.toInput(),
+                    programItems == null ? null : programItems.stream().map(ProgramItemRequest::toInput).toList(),
+                    items == null ? null : items.stream().map(MenuItemRequest::toInput).toList(),
+                    activate);
+        }
+    }
+
     public record ReplaceItemsRequest(
             @NotNull @Positive Long expectedVersion,
             @NotEmpty List<@Valid MenuItemRequest> items) {}
@@ -69,9 +121,10 @@ public class SupplierMenuController {
     public ApiResponse<List<SupplierMenuService.MenuView>> list(
             @PathVariable UUID supplierId,
             @RequestParam(required = false) UUID serviceId,
+            @RequestParam(required = false) UUID activityId,
             @RequestParam(required = false) String menuCode,
             @RequestParam(required = false) String status) {
-        return ApiResponse.success(service.listMenus(supplierId, serviceId, menuCode, status));
+        return ApiResponse.success(service.listMenus(supplierId, serviceId, activityId, menuCode, status));
     }
 
     @GetMapping("/{menuId}")
@@ -87,6 +140,14 @@ public class SupplierMenuController {
     public ApiResponse<SupplierMenuService.MenuView> create(
             @PathVariable UUID supplierId, @Valid @RequestBody MenuRequest request) {
         return ApiResponse.success(service.createMenu(supplierId, request.toInput()));
+    }
+
+    @PostMapping("/aggregate")
+    @ResponseStatus(HttpStatus.CREATED)
+    @PreAuthorize("hasRole('OPERATIONS_MANAGER') and hasAuthority('SUPPLIER_UPDATE')")
+    public ApiResponse<SupplierMenuService.MenuView> saveAggregate(
+            @PathVariable UUID supplierId, @Valid @RequestBody AggregateMenuRequest request) {
+        return ApiResponse.success(service.saveAggregateMenu(supplierId, request.toInput()));
     }
 
     @PutMapping("/{menuId}")

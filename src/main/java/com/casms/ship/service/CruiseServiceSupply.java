@@ -306,12 +306,18 @@ public class CruiseServiceSupply {
         }
         lockActivityRow(cruise, occurrence);
         verifyExpectedStateVersion(cruise, occurrence, expected);
-        if (jdbc.update("""
+        List<UUID> cancelledIds = jdbc.queryForList("""
                 UPDATE "CruiseSupplyAssignment" SET status='CANCELLED',revision=revision+1
                 WHERE cruise_id=? AND activity_id=? AND status='DRAFT' AND unit_snapshot IS NOT NULL
-                """, cruise, occurrence) != 1) {
+                RETURNING assignment_id
+                """, UUID.class, cruise, occurrence);
+        if (cancelledIds.size() != 1) {
             throw new ResourceNotFoundException("Draft program supply selection", occurrence);
         }
+        jdbc.update("""
+                UPDATE "CruiseSupplierMenuItem" SET status='CANCELLED', revision=revision+1
+                WHERE supply_assignment_id=? AND status<>'CANCELLED'
+                """, cancelledIds.getFirst());
         String newStateVersion = computeActivityStateVersion(cruise, occurrence);
         if (normalizedKey != null) {
             Map<String, Object> completion = new LinkedHashMap<>();
@@ -342,7 +348,7 @@ public class CruiseServiceSupply {
                   AND COALESCE(s.supplier_type,'') NOT IN ('INTERNAL_FLEET','INTERNAL_SHIP','UNRESOLVED_SOURCE','CASMS_SIMULATION_ONLY')
                   AND NOT EXISTS (SELECT FROM "SupplierInternalShip" i WHERE i.supplier_id=s.supplier_id)
                   AND EXISTS (SELECT FROM "SupplierCapability" p WHERE p.supplier_id=s.supplier_id AND p.capability=?)
-                  AND o.cost_component IS NOT NULL
+                  AND o.retired_at IS NULL AND o.cost_component IS NOT NULL
                   AND k.valid_from<=(t.starts_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
                   AND k.valid_to>=((t.ends_at - interval '1 microsecond') AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
                   AND (o.ship_id IS NULL OR o.ship_id=c.ship_id)
@@ -460,7 +466,7 @@ public class CruiseServiceSupply {
                   AND NOT EXISTS (SELECT FROM "SupplierInternalShip" i WHERE i.supplier_id=s.supplier_id)
                   AND EXISTS (SELECT FROM "SupplierCapability" capability WHERE capability.supplier_id=s.supplier_id
                       AND capability.capability='ONBOARD_SERVICE')
-                  AND k.engagement_type IS NOT NULL AND o.cost_component IS NOT NULL
+                  AND k.engagement_type IS NOT NULL AND o.retired_at IS NULL AND o.cost_component IS NOT NULL
                   AND k.valid_from<=(w.starts_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
                   AND k.valid_to>=((w.ends_at - interval '1 microsecond') AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
                   AND c.ship_id IS NOT NULL AND (o.ship_id IS NULL OR o.ship_id=c.ship_id)
@@ -626,7 +632,7 @@ public class CruiseServiceSupply {
                            AND a.start_time>=c.departure_datetime AND a.end_time<=c.return_datetime) AS assign_snapshot_ok,
                        (o.offering_id IS NOT NULL
                            AND o.activity_id=a.source_activity_id
-                           AND o.cost_component IS NOT NULL
+                           AND o.retired_at IS NULL AND o.cost_component IS NOT NULL
                            AND (o.ship_id IS NULL OR o.ship_id=c.ship_id)
                            AND (o.area_id IS NULL OR o.area_id=a.area_object_id)) AS offering_ok,
                        (s.supplier_id IS NOT NULL
@@ -863,10 +869,17 @@ public class CruiseServiceSupply {
                     "V3_INTERNAL_GUIDANCE_CONFIRMED_ASSIGNMENT_CONFLICT",
                     "Không thể chuyển sang hướng dẫn nội bộ khi đã có nguồn cung thuê ngoài được xác nhận.");
         }
-        jdbc.update("""
+        List<UUID> cancelledDrafts = jdbc.queryForList("""
                 UPDATE "CruiseSupplyAssignment" SET status='CANCELLED', revision=revision+1
                 WHERE cruise_id=? AND activity_id=? AND status='DRAFT'
-                """, cruise, activityId);
+                RETURNING assignment_id
+                """, UUID.class, cruise, activityId);
+        for (UUID cid : cancelledDrafts) {
+            jdbc.update("""
+                    UPDATE "CruiseSupplierMenuItem" SET status='CANCELLED', revision=revision+1
+                    WHERE supply_assignment_id=? AND status<>'CANCELLED'
+                    """, cid);
+        }
         jdbc.update("""
                 UPDATE "OnboardActivity"
                 SET internal_guidance_source=true, responsible_user_id=?, price=0, currency_code='VND', updated_at=now()

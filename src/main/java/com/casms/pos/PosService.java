@@ -417,8 +417,11 @@ public class PosService {
         String sql = """
                 SELECT cmi.selection_id, cmi.status AS sel_status,
                        a.status AS assign_status, a.starts_at AS assign_start, a.ends_at AS assign_end,
-                       a.area_id AS assign_area, a.terminal_id AS assign_term,
-                       ss.status::text AS sched_status, ss.starts_at AS sched_start, ss.ends_at AS sched_end,
+                       COALESCE(a.area_id, oa.area_object_id) AS assign_area,
+                       COALESCE(a.terminal_id, oa.pos_terminal_id) AS assign_term,
+                       COALESCE(ss.status::text, oa.status::text) AS sched_status,
+                       COALESCE(ss.starts_at, oa.start_time) AS sched_start,
+                       COALESCE(ss.ends_at, oa.end_time) AS sched_end,
                        smi.enabled AS item_enabled,
                        p.status::text AS product_status,
                        m.status AS menu_status, m.version AS menu_version,
@@ -430,7 +433,8 @@ public class PosService {
                 FROM "CruiseSupplierMenuItem" cmi
                 JOIN "CruiseSupplyAssignment" a ON a.assignment_id=cmi.supply_assignment_id
                 JOIN "Cruise" c ON c.cruise_id=a.cruise_id
-                JOIN "ServiceSchedule" ss ON ss.service_schedule_id=a.service_schedule_id
+                LEFT JOIN "ServiceSchedule" ss ON ss.service_schedule_id=a.service_schedule_id
+                LEFT JOIN "OnboardActivity" oa ON oa.onboard_activity_id=a.activity_id
                 JOIN "SupplierMenuItem" smi ON smi.menu_item_id=cmi.menu_item_id
                 JOIN "SupplierMenu" m ON m.menu_id=smi.menu_id
                 JOIN "Product" p ON p.product_id=smi.product_id
@@ -439,7 +443,7 @@ public class PosService {
                 JOIN "Supplier" s ON s.supplier_id=a.supplier_id
                 LEFT JOIN "SupplierServiceStation" st
                     ON st.offering_id=a.offering_id AND st.ship_id=c.ship_id AND st.active
-                WHERE cmi.selection_id=? AND a.cruise_id=?
+                WHERE cmi.selection_id=? AND a.cruise_id=? AND (ss.service_schedule_id IS NOT NULL OR oa.onboard_activity_id IS NOT NULL)
                 """ + (lockSelection ? " FOR UPDATE OF cmi" : "");
         var rows = jdbc.queryForList(sql, item.selectionId(), cruiseId);
         if (rows.isEmpty()) {

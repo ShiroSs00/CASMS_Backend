@@ -556,3 +556,51 @@ Phạm vi áp dụng: 3 mutation endpoint nguồn cung `ACTIVITY` và 1 endpoint
   3. Nếu `status = "IN_PROGRESS"` → đợi ngắn rồi kiểm tra lại.
   4. Nếu `status = "UNKNOWN"` → đối chiếu `currentReadback`; nếu trạng thái chưa thay đổi, retry lại request với **cùng `Idempotency-Key`** và **cùng payload** (không tự báo lỗi thất bại vĩnh viễn ngay).
 - **Quy tắc Reload:** luôn cập nhật `stateVersion` từ response `PUT`/`POST`, và gọi lại `GET .../programs/ACTIVITY/{activityId}` sau `DELETE` (`204`) hoặc sau mọi phản hồi `409`.
+
+
+---
+
+## Final Supplier, Menu & Scope Completion (V60 / V210)
+
+### 1. Migration & Dữ liệu vận hành (V60 consolidated / V210 legacy)
+
+- Tích hợp `V60__capstone_supplier_menu_and_scope_completion.sql` và `V210__capstone_supplier_menu_and_scope_completion.sql` (checksum lock `-571994593`).
+- Mở rộng schema tối thiểu:
+  - `SupplierMenu`: thêm `activity_id` (`ONBOARD_ACTIVITY`), `service_id` nullable với ràng buộc `CHECK(num_nonnulls(service_id, activity_id) = 1)`.
+  - `SupplierMenuProgramItem(menu_id, offering_id, sort_order)`: liên kết danh mục/menu với các offering dịch vụ/hoạt động.
+  - `SupplierContractOffering`: thêm `retired_at`, `retired_reason`; offering đã retire bị loại trừ khỏi mọi lựa chọn mới nhưng giữ nguyên khóa ngoại lịch sử.
+- Dọn dữ liệu sai (`365Aplus Travel` chuẩn hóa về đúng `SHORE_TOUR`, xóa hợp đồng/offering nháp sai chưa tham chiếu, retire offering lịch sử sai; bảo toàn toàn bộ booking/invoice/POS/settlement).
+- Hoàn thiện dữ liệu vận hành CAPSTONE: 52 NCC hoàn thiện (`ACTIVE`/`VERIFIED`), 51 hợp đồng `ACTIVE`, 330 offering hiện hành (phủ đủ dịch vụ/hoạt động/tour/nhân lực), 29 product menu (`MD-SVC-003` và `MD-SVC-029` có thực đơn món gọi `ACTIVE`), 25 program menu, 7 activity product menu, 18 đội ngũ `ACTIVE` và 330 nhân sự roster `ACTIVE`.
+
+### 2. Ràng buộc theo Capability & Supplier Readiness API
+
+- **Workforce (`SupplierWorkforceTeamService`, `SupplierService`):**
+  - Kiểm tra capability ngay từ `createTeam` / `updateTeam` (`DRAFT`), `replaceMembers`, `activateTeam` và `createRosterMember`/`updateRosterMember`:
+    - `SHIP_CREW` / chức danh thuyền viên → yêu cầu `CREW_SUPPLY` (thiếu trả **422 `WORKFORCE_TEAM_CAPABILITY_MISSING`** / **`SUPPLIER_WORKFORCE_CAPABILITY_REQUIRED`**).
+    - `HOUSEKEEPING` / chức danh `HOUSEKEEPING`, `HOUSEKEEPING_SUPERVISOR`, `LAUNDRY` → yêu cầu `HOUSEKEEPING_CREW`.
+    - Lệch nhóm chức danh/offering → **422 `WORKFORCE_TEAM_POSITION_GROUP_MISMATCH`** / **`WORKFORCE_MEMBER_POSITION_MISMATCH`** / **`WORKFORCE_OFFERING_GROUP_MISMATCH`**.
+    - Offering đã retire → **422 `WORKFORCE_OFFERING_RETIRED`**.
+- **Offering & Capability Protection (`SupplierService`):**
+  - Tách lỗi offering theo nguyên nhân thực tế: `SUPPLIER_OFFERING_TARGET_INVALID`, `SUPPLIER_OFFERING_UNIT_INVALID`, `SUPPLIER_OFFERING_CAPABILITY_MISSING`, `SUPPLIER_OFFERING_CATALOG_NOT_FOUND`, `SUPPLIER_OFFERING_SHIP_INVALID`, `SUPPLIER_OFFERING_AREA_INVALID`, `SUPPLIER_OFFERING_FULFILLMENT_MODE_INVALID`, `SUPPLIER_OFFERING_MENU_GOODS_INVALID`.
+  - Hỗ trợ `HYBRID` / `MENU_ONLY` cho cả `serviceId` và `activityId`.
+  - Chặn gỡ capability đang được sử dụng trong `PUT /api/suppliers/{id}/classification` → **409 `SUPPLIER_CAPABILITY_IN_USE`**.
+- **Readiness & Danh mục chuẩn:**
+  - `GET /api/suppliers/{id}/readiness` (`ADMIN`, `OPERATIONS_MANAGER`, `ACTIVITY_SERVICE_MANAGER`, `CRUISE_MANAGER`, `SHIP_MANAGER`, `FINANCE_OFFICER`): trả `classified`, `active`, `verified`, `engagementType`, `capabilities`, `applicableActions`, `planningReady`, `operationalReady`, `blockers`, `activeContractCount`, `activeOfferingCount`, `activeMenuCount`, `activeTeamCount`, `activeRosterCount`, `insurancePlanCount`.
+  - `GET /api/suppliers/reference-options`: trả danh sách chuẩn `units`, `crewPositions`, `housekeepingPositions`.
+
+### 3. Hợp nhất Phạm vi cung ứng, Menu Hoạt động & Lưu tổng hợp
+
+- **Kiểm tra capability ngay khi tạo/sửa/phiên bản mới/kích hoạt menu:** chỉ NCC có `ONBOARD_SERVICE` (cho `serviceId`) hoặc `ONBOARD_ACTIVITY` (cho `activityId`) được quản lý menu; NCC `SHORE_TOUR` / `INSURANCE` / workforce thuần trả **422 `SUPPLIER_MENU_CAPABILITY_MISSING`**.
+- **Lưu tổng hợp trong 1 transaction:** `POST /api/suppliers/{supplierId}/menus/aggregate` (`OPERATIONS_MANAGER` + `SUPPLIER_UPDATE`):
+  - Tự suy ra `serviceId`/`activityId` từ `offeringId` nếu FE không truyền lặp.
+  - Nếu chưa có `offeringId` và hợp đồng còn `DRAFT`, cho phép truyền `createDraftOffering` để tạo offering + `SupplierMenu` + `SupplierMenuProgramItem` + `SupplierMenuItem` trong cùng transaction (nếu hợp đồng đã `ACTIVE` trả **409 `SUPPLIER_CONTRACT_IMMUTABLE`**; bất kỳ dòng nào lỗi đều rollback toàn bộ).
+  - `SERVICE_ONLY` chặn gắn product (**422 `SUPPLIER_MENU_PRODUCT_NOT_ALLOWED_FOR_SERVICE_ONLY`**). Offering đã retire trả **422 `SUPPLIER_MENU_OFFERING_RETIRED`**.
+- **Menu hoạt động trên chuyến & POS:**
+  - `GET /api/cruise-plans/{cruiseId}/service-supply/programs/ACTIVITY/{activityId}/menu-options` (5 vai trò đọc theo phạm vi chuyến).
+  - `PUT /api/cruise-plans/{cruiseId}/service-supply/programs/ACTIVITY/{activityId}/menu` (`ACTIVITY_SERVICE_MANAGER`).
+  - `CruiseMainflowService` chụp snapshot duyệt và `PosService` bán `saleKind=PRODUCT` cho cả dịch vụ (`ServiceSchedule`) và hoạt động (`OnboardActivity`) qua `CruiseSupplyAssignment.activity_id`, không tạo `ServiceSchedule` giả.
+
+### 4. Danh mục tham chiếu chỉ đọc cho OPS
+
+- `GET /api/ship-types`: bổ sung quyền đọc cho `OPERATIONS_MANAGER` (chỉ đọc; `POST`/`PUT` vẫn khóa `ADMIN`/`SHIP_MANAGER`).
+- `GET /api/servicepackage/products` và `GET /api/servicepackage/products/{id}`: bổ sung quyền đọc cho `OPERATIONS_MANAGER` (chỉ đọc; `POST`/`PUT`/`DELETE` vẫn yêu cầu `PRODUCT_MANAGE`).

@@ -569,13 +569,13 @@ public class ServicepackageController {
     // PRODUCTS ENDPOINTS
     // ==========================================
 
-    @PreAuthorize("hasAuthority('PRODUCT_MANAGE')")
+    @PreAuthorize("hasAuthority('PRODUCT_MANAGE') or hasRole('OPERATIONS_MANAGER')")
     @GetMapping("/products")
     public ApiResponse<List<ProductView>> products() {
         return ApiResponse.success(service.products().stream().map(ProductView::of).toList());
     }
 
-    @PreAuthorize("hasAuthority('PRODUCT_MANAGE')")
+    @PreAuthorize("hasAuthority('PRODUCT_MANAGE') or hasRole('OPERATIONS_MANAGER')")
     @GetMapping("/products/{id}")
     public ApiResponse<ProductView> product(@PathVariable UUID id) {
         return ApiResponse.success(ProductView.of(service.product(id)));

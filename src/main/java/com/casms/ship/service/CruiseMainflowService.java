@@ -1218,8 +1218,8 @@ SELECT EXISTS(SELECT 1 FROM "CruisePricingPolicy" p JOIN "Cruise" c USING(cruise
                        smi.display_name, smi.portion_description, smi.unit_code,
                        a.supplier_id, s.supplier_name, a.offering_id,
                        a.service_schedule_id AS schedule_id, ss.service_id,
-                       COALESCE(a.area_id, st.area_id, single_pl.area_id) AS area_id,
-                       COALESCE(a.terminal_id, st.terminal_id, single_pl.terminal_id) AS terminal_id,
+                       COALESCE(a.area_id, oa.area_object_id, st.area_id, single_pl.area_id) AS area_id,
+                       COALESCE(a.terminal_id, oa.pos_terminal_id, st.terminal_id, single_pl.terminal_id) AS terminal_id,
                        smi.currency, cmi.unit_cost_snapshot_vnd AS unit_cost_vnd,
                        cmi.proposed_sale_amount_vnd AS sale_amount_vnd,
                        smi.tax_code, smi.tax_included,
@@ -1229,7 +1229,8 @@ SELECT EXISTS(SELECT 1 FROM "CruisePricingPolicy" p JOIN "Cruise" c USING(cruise
                 FROM "CruiseSupplierMenuItem" cmi
                 JOIN "CruiseSupplyAssignment" a ON a.assignment_id=cmi.supply_assignment_id
                 JOIN "Cruise" c ON c.cruise_id=a.cruise_id
-                JOIN "ServiceSchedule" ss ON ss.service_schedule_id=a.service_schedule_id
+                LEFT JOIN "ServiceSchedule" ss ON ss.service_schedule_id=a.service_schedule_id
+                LEFT JOIN "OnboardActivity" oa ON oa.onboard_activity_id=a.activity_id
                 JOIN "SupplierContractOffering" o ON o.offering_id=a.offering_id
                 JOIN "Supplier" s ON s.supplier_id=a.supplier_id
                 JOIN "SupplierMenuItem" smi ON smi.menu_item_id=cmi.menu_item_id
@@ -1248,7 +1249,7 @@ SELECT EXISTS(SELECT 1 FROM "CruisePricingPolicy" p JOIN "Cruise" c USING(cruise
                            WHERE a2.cruise_id=a.cruise_id AND ss2.service_id=ss.service_id
                              AND a2.status IN ('DRAFT','CONFIRMED')) = 1
                     ORDER BY sr.requested_at DESC LIMIT 1
-                ) single_pl ON a.area_id IS NULL AND st.area_id IS NULL
+                ) single_pl ON a.area_id IS NULL AND oa.area_object_id IS NULL AND st.area_id IS NULL AND ss.service_id IS NOT NULL
                 WHERE a.cruise_id=? AND a.status IN ('DRAFT','CONFIRMED') AND cmi.status<>'CANCELLED'
                 ORDER BY cmi.selection_id
                 """, cruiseId);
@@ -1278,7 +1279,7 @@ SELECT EXISTS(SELECT 1 FROM "CruisePricingPolicy" p JOIN "Cruise" c USING(cruise
                 FROM "CruiseSupplyAssignment" a
                 JOIN "SupplierContractOffering" o ON o.offering_id=a.offering_id
                 WHERE a.cruise_id=? AND a.status IN ('DRAFT','CONFIRMED')
-                  AND a.service_schedule_id IS NOT NULL
+                  AND (a.service_schedule_id IS NOT NULL OR a.activity_id IS NOT NULL)
                   AND o.fulfillment_mode='MENU_ONLY'
                   AND NOT EXISTS (
                       SELECT 1 FROM "CruiseSupplierMenuItem" cmi
@@ -1294,7 +1295,8 @@ SELECT EXISTS(SELECT 1 FROM "CruisePricingPolicy" p JOIN "Cruise" c USING(cruise
                 FROM "CruiseSupplierMenuItem" cmi
                 JOIN "CruiseSupplyAssignment" a ON a.assignment_id=cmi.supply_assignment_id
                 JOIN "Cruise" c ON c.cruise_id=a.cruise_id
-                JOIN "ServiceSchedule" ss ON ss.service_schedule_id=a.service_schedule_id
+                LEFT JOIN "ServiceSchedule" ss ON ss.service_schedule_id=a.service_schedule_id
+                LEFT JOIN "OnboardActivity" oa ON oa.onboard_activity_id=a.activity_id
                 JOIN "SupplierMenuItem" smi ON smi.menu_item_id=cmi.menu_item_id
                 JOIN "SupplierMenu" m ON m.menu_id=smi.menu_id
                 JOIN "Product" p ON p.product_id=smi.product_id
@@ -1314,7 +1316,7 @@ SELECT EXISTS(SELECT 1 FROM "CruisePricingPolicy" p JOIN "Cruise" c USING(cruise
                            WHERE a2.cruise_id=a.cruise_id AND ss2.service_id=ss.service_id
                              AND a2.status IN ('DRAFT','CONFIRMED')) = 1
                     ORDER BY sr.requested_at DESC LIMIT 1
-                ) single_pl ON a.area_id IS NULL AND st.area_id IS NULL
+                ) single_pl ON a.area_id IS NULL AND oa.area_object_id IS NULL AND st.area_id IS NULL AND ss.service_id IS NOT NULL
                 WHERE a.cruise_id=? AND a.status IN ('DRAFT','CONFIRMED') AND cmi.status<>'CANCELLED'
                   AND (
                       m.status<>'ACTIVE'
@@ -1329,14 +1331,14 @@ SELECT EXISTS(SELECT 1 FROM "CruisePricingPolicy" p JOIN "Cruise" c USING(cruise
                       OR (m.effective_to IS NOT NULL AND m.effective_to < ((c.return_datetime - interval '1 microsecond') AT TIME ZONE 'Asia/Ho_Chi_Minh')::date)
                       OR k.valid_from > (c.departure_datetime AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
                       OR k.valid_to < ((c.return_datetime - interval '1 microsecond') AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
-                      OR COALESCE(a.area_id, st.area_id, single_pl.area_id) IS NULL
-                      OR COALESCE(a.terminal_id, st.terminal_id, single_pl.terminal_id) IS NULL
+                      OR COALESCE(a.area_id, oa.area_object_id, st.area_id, single_pl.area_id) IS NULL
+                      OR COALESCE(a.terminal_id, oa.pos_terminal_id, st.terminal_id, single_pl.terminal_id) IS NULL
                       OR NOT EXISTS (
                           SELECT 1 FROM "ShipModel" sm
                           JOIN "ShipModelObject" mo ON mo.ship_model_id=sm.ship_model_id
-                              AND mo.ship_model_object_id=COALESCE(a.area_id, st.area_id, single_pl.area_id)
+                              AND mo.ship_model_object_id=COALESCE(a.area_id, oa.area_object_id, st.area_id, single_pl.area_id)
                               AND mo.cabin_id IS NULL
-                          JOIN "PosTerminal" pt ON pt.terminal_id=COALESCE(a.terminal_id, st.terminal_id, single_pl.terminal_id)
+                          JOIN "PosTerminal" pt ON pt.terminal_id=COALESCE(a.terminal_id, oa.pos_terminal_id, st.terminal_id, single_pl.terminal_id)
                               AND pt.ship_id=c.ship_id AND pt.enabled
                               AND (pt.area_object_id=mo.ship_model_object_id OR EXISTS (
                                   SELECT 1 FROM "PosTerminalArea" pta

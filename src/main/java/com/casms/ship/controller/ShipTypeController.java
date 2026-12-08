@@ -61,7 +61,7 @@ public class ShipTypeController {
     }
 
     @GetMapping
-    @PreAuthorize("hasAnyRole('ADMIN','SHIP_MANAGER')")
+    @PreAuthorize("hasAnyRole('ADMIN','SHIP_MANAGER','OPERATIONS_MANAGER')")
     public ApiResponse<Page<ShipTypeResponse>> list(@PageableDefault(size = 20, sort = "code") Pageable pageable,
             @RequestParam(required = false) TypeStatus status,
             @RequestParam(name = "q", required = false) String search, Authentication actor) {

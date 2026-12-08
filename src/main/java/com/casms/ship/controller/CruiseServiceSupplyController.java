@@ -152,4 +152,22 @@ public class CruiseServiceSupplyController {
             @AuthenticationPrincipal CasmsPrincipal actor) {
         return ApiResponse.success(menuService.saveMenuSelection(cruiseId, scheduleId, input, actor));
     }
+
+    @GetMapping("/programs/ACTIVITY/{activityId}/menu-options")
+    @PreAuthorize("hasAnyRole('ACTIVITY_SERVICE_MANAGER','CRUISE_MANAGER','OPERATIONS_MANAGER','SHIP_MANAGER','FINANCE_OFFICER')")
+    public ApiResponse<CruiseSupplierMenuService.MenuOptionsView> activityMenuOptions(
+            @PathVariable UUID cruiseId, @PathVariable UUID activityId,
+            @RequestParam(defaultValue = "false") boolean includePlanning,
+            @AuthenticationPrincipal CasmsPrincipal actor) {
+        return ApiResponse.success(menuService.activityMenuOptions(cruiseId, activityId, includePlanning, actor));
+    }
+
+    @PutMapping("/programs/ACTIVITY/{activityId}/menu")
+    @PreAuthorize("hasRole('ACTIVITY_SERVICE_MANAGER')")
+    public ApiResponse<List<CruiseSupplierMenuService.SelectedMenuItemView>> saveActivityMenu(
+            @PathVariable UUID cruiseId, @PathVariable UUID activityId,
+            @Valid @RequestBody CruiseSupplierMenuService.SelectMenuInput input,
+            @AuthenticationPrincipal CasmsPrincipal actor) {
+        return ApiResponse.success(menuService.saveActivityMenuSelection(cruiseId, activityId, input, actor));
+    }
 }

@@ -28,6 +28,7 @@ import java.util.UUID;
 @RequiredArgsConstructor
 public class SupplierWorkforceTeamService {
     private static final Set<String> TEAM_TYPES = Set.of("SHIP_CREW", "HOUSEKEEPING");
+    private static final Set<String> HOUSEKEEPING_POSITIONS = Set.of("HOUSEKEEPING", "HOUSEKEEPING_SUPERVISOR", "LAUNDRY");
     private static final Set<String> TRAFFIC_SCOPES = Set.of("DOMESTIC", "INTERNATIONAL", "ALL");
     private static final Set<String> PRICING_UNITS = Set.of("TEAM_TRIP", "TEAM_DAY", "PERSON_TRIP", "PERSON_DAY");
     private static final Set<String> COST_COMPONENTS = Set.of("ALL_IN", "DIRECT_NON_LABOR");
@@ -96,8 +97,10 @@ public class SupplierWorkforceTeamService {
     public TeamView createTeam(UUID supplierId, TeamInput input) {
         requireSupplierExists(supplierId);
         validateTeamInput(input, true);
+        String teamType = normalize(input.teamType());
+        requireTeamCapability(supplierId, teamType);
         if (input.offeringId() != null) {
-            validateOfferingBelongsToSupplier(supplierId, input.offeringId(), false);
+            validateOfferingBelongsToSupplier(supplierId, input.offeringId(), teamType, false);
         }
         UUID teamId = UUID.randomUUID();
         try {
@@ -137,8 +140,10 @@ public class SupplierWorkforceTeamService {
         if (input.expectedRevision() != null && input.expectedRevision() != currentRev) {
             throw conflict("WORKFORCE_TEAM_REVISION_STALE", "Phiên bản đội ngũ đã thay đổi; vui lòng tải lại.");
         }
+        String teamType = normalize(input.teamType());
+        requireTeamCapability(supplierId, teamType);
         if (input.offeringId() != null) {
-            validateOfferingBelongsToSupplier(supplierId, input.offeringId(), false);
+            validateOfferingBelongsToSupplier(supplierId, input.offeringId(), teamType, false);
         }
         try {
             jdbc.update("""
@@ -178,17 +183,22 @@ public class SupplierWorkforceTeamService {
         if (expectedRevision != currentRev) {
             throw conflict("WORKFORCE_TEAM_REVISION_STALE", "Phiên bản đội ngũ đã thay đổi; vui lòng tải lại.");
         }
+        String teamType = String.valueOf(row.get("team_type"));
+        requireTeamCapability(supplierId, teamType);
         List<UUID> distinct = memberIds == null ? List.of() : memberIds.stream().distinct().sorted().toList();
         for (UUID memberId : distinct) {
-            boolean ok = Boolean.TRUE.equals(jdbc.queryForObject("""
-                    SELECT EXISTS (
-                        SELECT 1 FROM "SupplierWorkforceMember"
-                        WHERE member_id=? AND supplier_id=?
-                    )
-                    """, Boolean.class, memberId, supplierId));
-            if (!ok) {
+            var memberRows = jdbc.queryForList("""
+                    SELECT position_code FROM "SupplierWorkforceMember"
+                    WHERE member_id=? AND supplier_id=?
+                    """, memberId, supplierId);
+            if (memberRows.isEmpty()) {
                 throw invalid("WORKFORCE_MEMBER_SUPPLIER_MISMATCH",
                         "Thành viên " + memberId + " không thuộc nhà cung cấp này.");
+            }
+            String pos = normalize(String.valueOf(memberRows.getFirst().get("position_code")));
+            if (!positionMatchesTeamType(pos, teamType)) {
+                throw invalid("WORKFORCE_MEMBER_POSITION_MISMATCH",
+                        "Chức danh " + pos + " không phù hợp với loại đội ngũ " + teamType + ".");
             }
         }
         jdbc.update("DELETE FROM \"SupplierWorkforceTeamMember\" WHERE team_id=?", teamId);
@@ -374,9 +384,8 @@ public class SupplierWorkforceTeamService {
             throw invalid("WORKFORCE_TEAM_OFFERING_REQUIRED",
                     "Đội ngũ phải gắn với offering hợp đồng ACTIVE trước khi kích hoạt.");
         }
-        validateOfferingBelongsToSupplier(supplierId, offeringId, true);
-
         String teamType = String.valueOf(row.get("team_type"));
+        validateOfferingBelongsToSupplier(supplierId, offeringId, teamType, true);
         int plannedHeadcount = ((Number) row.get("planned_headcount")).intValue();
         Map<String, Integer> expectedRoles = parseRoleCounts(String.valueOf(row.get("role_counts_json")));
         List<TeamMemberView> members = readTeamMembers(teamId);
@@ -413,9 +422,28 @@ public class SupplierWorkforceTeamService {
         }
     }
 
-    private void validateOfferingBelongsToSupplier(UUID supplierId, UUID offeringId, boolean requireActiveContract) {
+    private void requireTeamCapability(UUID supplierId, String teamType) {
+        String requiredCap = "HOUSEKEEPING".equals(teamType) ? "HOUSEKEEPING_CREW" : "CREW_SUPPLY";
+        boolean hasCap = Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS (
+                    SELECT 1 FROM "SupplierCapability"
+                    WHERE supplier_id=? AND capability=?
+                )
+                """, Boolean.class, supplierId, requiredCap));
+        if (!hasCap) {
+            throw invalid("WORKFORCE_TEAM_CAPABILITY_MISSING",
+                    "Nhà cung cấp không có năng lực " + requiredCap + " để quản lý đội ngũ " + teamType + ".");
+        }
+    }
+
+    private boolean positionMatchesTeamType(String positionCode, String teamType) {
+        boolean isHk = HOUSEKEEPING_POSITIONS.contains(positionCode);
+        return "HOUSEKEEPING".equals(teamType) ? isHk : !isHk;
+    }
+
+    private void validateOfferingBelongsToSupplier(UUID supplierId, UUID offeringId, String teamType, boolean requireActiveContract) {
         var rows = jdbc.queryForList("""
-                SELECT k.supplier_id, k.status AS contract_status, o.workforce_position, o.area_id, o.cost_component
+                SELECT k.supplier_id, k.status AS contract_status, o.workforce_position, o.area_id, o.cost_component, o.retired_at
                 FROM "SupplierContractOffering" o
                 JOIN "SupplierContract" k ON k.contract_id=o.contract_id
                 WHERE o.offering_id=?
@@ -427,8 +455,16 @@ public class SupplierWorkforceTeamService {
         if (!supplierId.equals(o.get("supplier_id"))) {
             throw invalid("WORKFORCE_OFFERING_SUPPLIER_MISMATCH", "Offering không thuộc nhà cung cấp này.");
         }
+        if (o.get("retired_at") != null) {
+            throw invalid("WORKFORCE_OFFERING_RETIRED", "Offering đã ngừng áp dụng, không thể chọn mới.");
+        }
         if (o.get("workforce_position") == null || o.get("area_id") != null || o.get("cost_component") == null) {
             throw invalid("WORKFORCE_OFFERING_INVALID", "Offering phải là offering cung ứng nhân sự hợp lệ.");
+        }
+        String wp = normalize(String.valueOf(o.get("workforce_position")));
+        if (teamType != null && !positionMatchesTeamType(wp, teamType)) {
+            throw invalid("WORKFORCE_OFFERING_GROUP_MISMATCH",
+                    "Offering vị trí " + wp + " không phù hợp với loại đội ngũ " + teamType + ".");
         }
         if (requireActiveContract && !"ACTIVE".equals(o.get("contract_status"))) {
             throw invalid("WORKFORCE_CONTRACT_NOT_ACTIVE", "Hợp đồng của offering phải ở trạng thái ACTIVE.");
@@ -472,6 +508,12 @@ public class SupplierWorkforceTeamService {
             throw invalid("WORKFORCE_EVIDENCE_REQUIRED", "Cần ghi rõ căn cứ/chứng cứ cấu hình đội ngũ.");
         }
         Map<String, Integer> roles = normalizeRoleCounts(input.roleCounts());
+        for (String pos : roles.keySet()) {
+            if (!positionMatchesTeamType(pos, teamType)) {
+                throw invalid("WORKFORCE_TEAM_POSITION_GROUP_MISMATCH",
+                        "Chức danh " + pos + " không thuộc nhóm đội ngũ " + teamType + ".");
+            }
+        }
         int sum = roles.values().stream().mapToInt(Integer::intValue).sum();
         if (roles.isEmpty() || sum != input.plannedHeadcount()) {
             throw invalid("WORKFORCE_ROLE_COUNT_MISMATCH",

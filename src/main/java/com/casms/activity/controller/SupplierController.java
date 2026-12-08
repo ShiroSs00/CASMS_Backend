@@ -187,6 +187,18 @@ public class SupplierController {
                         com.casms.identity.enums.Role.ACTIVITY_SERVICE_MANAGER);
     }
 
+    @GetMapping("/reference-options")
+    @PreAuthorize("hasAnyRole('ADMIN','OPERATIONS_MANAGER','ACTIVITY_SERVICE_MANAGER','CRUISE_MANAGER','SHIP_MANAGER','FINANCE_OFFICER')")
+    public ApiResponse<SupplierService.ReferenceOptions> referenceOptions() {
+        return ApiResponse.success(supplierService.referenceOptions());
+    }
+
+    @GetMapping("/{id}/readiness")
+    @PreAuthorize("hasAnyRole('ADMIN','OPERATIONS_MANAGER','ACTIVITY_SERVICE_MANAGER','CRUISE_MANAGER','SHIP_MANAGER','FINANCE_OFFICER')")
+    public ApiResponse<SupplierService.SupplierReadiness> readiness(@PathVariable UUID id) {
+        return ApiResponse.success(supplierService.readiness(id));
+    }
+
     @PutMapping("/{id}/classification")
     @PreAuthorize("hasRole('OPERATIONS_MANAGER') and hasAuthority('SUPPLIER_UPDATE')")
     public ApiResponse<SupplierService.Classification> classify(@PathVariable UUID id,

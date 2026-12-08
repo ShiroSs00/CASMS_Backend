@@ -109,6 +109,14 @@ public class SupplierService {
         jdbc.update("""
                 UPDATE "Supplier" SET engagement_type=?, updated_at=now() WHERE supplier_id=?
                 """, engagement.name(), supplierId);
+        var existingCaps = jdbc.queryForList(
+                "SELECT capability FROM \"SupplierCapability\" WHERE supplier_id=?", String.class, supplierId);
+        var desiredCaps = capabilities.stream().map(Enum::name).collect(java.util.stream.Collectors.toSet());
+        for (String oldCap : existingCaps) {
+            if (!desiredCaps.contains(oldCap)) {
+                requireCapabilityNotInUse(supplierId, oldCap);
+            }
+        }
         jdbc.update("""
                 DELETE FROM "SupplierCapability" WHERE supplier_id=?
                 """, supplierId);
@@ -266,11 +274,14 @@ public class SupplierService {
                 .orElseThrow(() -> new com.casms.common.exception.ResourceNotFoundException("SupplierContract", contractId));
     }
 
+    private static final java.util.Set<String> HOUSEKEEPING_POSITIONS =
+            java.util.Set.of("HOUSEKEEPING", "HOUSEKEEPING_SUPERVISOR", "LAUNDRY");
+
     public List<Offering> offerings(UUID supplierId, UUID contractId) {
         requireExternalSupplier(supplierId, false);
         contractStatus(supplierId, contractId, false);
         return jdbc.query("SELECT " + OFFERING_FIELDS + " " + """
-                FROM "SupplierContractOffering" WHERE contract_id=? ORDER BY offering_code
+                FROM "SupplierContractOffering" WHERE contract_id=? AND retired_at IS NULL ORDER BY offering_code
                 """, this::mapOffering, contractId);
     }
 
@@ -281,35 +292,58 @@ public class SupplierService {
         }
         if (java.util.stream.Stream.of(input.serviceId(), input.activityId(), input.excursionId(), input.workforcePosition())
                 .filter(Objects::nonNull).count() != 1 || input.workforcePosition() != null && input.workforcePosition().isBlank()) {
-            throw invalidSupply("SUPPLIER_OFFERING_SCOPE_INVALID", "Chọn đúng một đối tượng cung ứng.");
+            throw invalidSupply("SUPPLIER_OFFERING_TARGET_INVALID", "Chọn đúng một đối tượng cung ứng.");
         }
-        if (!Boolean.TRUE.equals(jdbc.queryForObject("""
-                SELECT EXISTS (SELECT FROM "SupplierCapability" WHERE supplier_id=? AND
-                    ((?::uuid IS NOT NULL AND capability='ONBOARD_SERVICE')
-                    OR (?::uuid IS NOT NULL AND capability='ONBOARD_ACTIVITY')
-                    OR (?::uuid IS NOT NULL AND capability='SHORE_TOUR')
-                    OR (?::text IS NOT NULL AND capability IN ('CREW_SUPPLY','HOUSEKEEPING_CREW'))))
-                AND (?::uuid IS NULL OR EXISTS (SELECT FROM "OnboardActivity"
-                     WHERE onboard_activity_id=? AND catalog_entry))
-                AND (?::uuid IS NULL OR EXISTS (SELECT FROM "ShoreExcursion"
-                     WHERE shore_excursion_id=? AND cruise_stop_id IS NULL AND source_excursion_id IS NULL))
-                AND (?::uuid IS NULL OR EXISTS (SELECT FROM "Service" WHERE service_id=?))
-                AND (?::uuid IS NULL OR EXISTS (SELECT FROM "Ship" WHERE ship_id=? AND archived_at IS NULL))
-                AND (?::uuid IS NULL OR EXISTS (SELECT FROM "ShipModelObject" a JOIN "Deck" d USING(deck_id)
-                     WHERE a.ship_model_object_id=? AND d.ship_id=?))
-                """, Boolean.class, supplierId, input.serviceId(), input.activityId(), input.excursionId(),
-                input.workforcePosition(), input.activityId(), input.activityId(), input.excursionId(), input.excursionId(),
-                input.serviceId(), input.serviceId(), input.shipId(), input.shipId(), input.areaId(), input.areaId(), input.shipId()))) {
-            throw invalidSupply("SUPPLIER_OFFERING_SCOPE_INVALID", "Nguồn cung, danh mục hoặc khu vực không khớp.");
+        if (input.unit() == null || input.unit().isBlank()) {
+            throw invalidSupply("SUPPLIER_OFFERING_UNIT_INVALID", "Đơn vị tính (unit) không được để trống.");
+        }
+        String requiredCap;
+        if (input.serviceId() != null) requiredCap = "ONBOARD_SERVICE";
+        else if (input.activityId() != null) requiredCap = "ONBOARD_ACTIVITY";
+        else if (input.excursionId() != null) requiredCap = "SHORE_TOUR";
+        else {
+            String wp = input.workforcePosition().strip().toUpperCase(Locale.ROOT);
+            requiredCap = HOUSEKEEPING_POSITIONS.contains(wp) ? "HOUSEKEEPING_CREW" : "CREW_SUPPLY";
+        }
+        if (!Boolean.TRUE.equals(jdbc.queryForObject(
+                "SELECT EXISTS (SELECT 1 FROM \"SupplierCapability\" WHERE supplier_id=? AND capability=?)",
+                Boolean.class, supplierId, requiredCap))) {
+            throw invalidSupply("SUPPLIER_OFFERING_CAPABILITY_MISSING",
+                    "Nhà cung cấp không có năng lực " + requiredCap + " cho phạm vi cung ứng này.");
+        }
+        if (input.serviceId() != null && !Boolean.TRUE.equals(jdbc.queryForObject(
+                "SELECT EXISTS (SELECT 1 FROM \"Service\" WHERE service_id=?)", Boolean.class, input.serviceId()))) {
+            throw invalidSupply("SUPPLIER_OFFERING_CATALOG_NOT_FOUND", "Dịch vụ danh mục không tồn tại.");
+        }
+        if (input.activityId() != null && !Boolean.TRUE.equals(jdbc.queryForObject(
+                "SELECT EXISTS (SELECT 1 FROM \"OnboardActivity\" WHERE onboard_activity_id=? AND catalog_entry)",
+                Boolean.class, input.activityId()))) {
+            throw invalidSupply("SUPPLIER_OFFERING_CATALOG_NOT_FOUND", "Hoạt động danh mục không tồn tại.");
+        }
+        if (input.excursionId() != null && !Boolean.TRUE.equals(jdbc.queryForObject(
+                "SELECT EXISTS (SELECT 1 FROM \"ShoreExcursion\" WHERE shore_excursion_id=? AND cruise_stop_id IS NULL AND source_excursion_id IS NULL)",
+                Boolean.class, input.excursionId()))) {
+            throw invalidSupply("SUPPLIER_OFFERING_CATALOG_NOT_FOUND", "Định nghĩa tour bờ không tồn tại.");
+        }
+        if (input.shipId() != null && !Boolean.TRUE.equals(jdbc.queryForObject(
+                "SELECT EXISTS (SELECT 1 FROM \"Ship\" WHERE ship_id=? AND archived_at IS NULL)",
+                Boolean.class, input.shipId()))) {
+            throw invalidSupply("SUPPLIER_OFFERING_SHIP_INVALID", "Tàu không tồn tại hoặc đã lưu trữ.");
+        }
+        if (input.areaId() != null && !Boolean.TRUE.equals(jdbc.queryForObject(
+                "SELECT EXISTS (SELECT 1 FROM \"ShipModelObject\" a JOIN \"Deck\" d USING(deck_id) WHERE a.ship_model_object_id=? AND d.ship_id=?)",
+                Boolean.class, input.areaId(), input.shipId()))) {
+            throw invalidSupply("SUPPLIER_OFFERING_AREA_INVALID", "Khu vực không thuộc tàu đã chọn.");
         }
         FulfillmentMode fulfillmentMode = input.fulfillmentMode() == null ? FulfillmentMode.SERVICE_ONLY : input.fulfillmentMode();
-        if (input.serviceId() == null && fulfillmentMode != FulfillmentMode.SERVICE_ONLY) {
+        boolean supportsMenu = input.serviceId() != null || input.activityId() != null;
+        if (!supportsMenu && fulfillmentMode != FulfillmentMode.SERVICE_ONLY) {
             throw invalidSupply("SUPPLIER_OFFERING_FULFILLMENT_MODE_INVALID",
-                    "Chỉ offering của dịch vụ (serviceId) mới được cấu hình MENU_ONLY hoặc HYBRID.");
+                    "Chỉ offering dịch vụ hoặc hoạt động mới được cấu hình MENU_ONLY hoặc HYBRID.");
         }
-        if (input.menuGoodsIncludedInContract() && (input.serviceId() == null || fulfillmentMode == FulfillmentMode.SERVICE_ONLY)) {
+        if (input.menuGoodsIncludedInContract() && (!supportsMenu || fulfillmentMode == FulfillmentMode.SERVICE_ONLY)) {
             throw invalidSupply("SUPPLIER_OFFERING_MENU_GOODS_INVALID",
-                    "Chỉ offering dịch vụ có menu (MENU_ONLY hoặc HYBRID) mới được cấu hình menuGoodsIncludedInContract.");
+                    "Chỉ offering dịch vụ/hoạt động có menu (MENU_ONLY hoặc HYBRID) mới được cấu hình menuGoodsIncludedInContract.");
         }
         return jdbc.query("""
                 INSERT INTO "SupplierContractOffering" (contract_id,offering_code,service_id,activity_id,excursion_id,
@@ -502,11 +536,14 @@ public class SupplierService {
                     || "CAPTAIN".equalsIgnoreCase(input.positionCode().strip()) && !hasReference))) {
             throw invalidSupply("SUPPLIER_MEMBER_CREDENTIAL_INVALID", "Kiểm tra loại, tham chiếu và thời hạn chứng chỉ.");
         }
+        String posNorm = input.positionCode() == null ? "" : input.positionCode().strip().toUpperCase(Locale.ROOT);
+        String requiredCap = HOUSEKEEPING_POSITIONS.contains(posNorm) ? "HOUSEKEEPING_CREW" : "CREW_SUPPLY";
         if (input.status() != MemberStatus.INACTIVE && !Boolean.TRUE.equals(jdbc.queryForObject("""
                 SELECT EXISTS (SELECT FROM "SupplierCapability"
-                    WHERE supplier_id=? AND capability IN ('CREW_SUPPLY','HOUSEKEEPING_CREW'))
-                """, Boolean.class, supplier))) {
-            throw invalidSupply("SUPPLIER_WORKFORCE_CAPABILITY_REQUIRED", "Nhà cung cấp chưa có năng lực cung ứng nhân sự.");
+                    WHERE supplier_id=? AND capability=?)
+                """, Boolean.class, supplier, requiredCap))) {
+            throw invalidSupply("SUPPLIER_WORKFORCE_CAPABILITY_REQUIRED",
+                    "Nhà cung cấp không có năng lực " + requiredCap + " cho chức danh " + posNorm + ".");
         }
         if (input.status() == MemberStatus.ACTIVE && !Boolean.TRUE.equals(jdbc.queryForObject("""
                 SELECT EXISTS (SELECT FROM "Supplier" WHERE supplier_id=?
@@ -746,5 +783,162 @@ public class SupplierService {
         supplier.setContactPhone(request.contactPhone());
         supplier.setContactEmail(request.contactEmail());
         supplier.setNotes(request.notes());
+    }
+
+    public record SupplierReadiness(
+            UUID supplierId,
+            String supplierName,
+            String supplierType,
+            boolean classified,
+            boolean active,
+            boolean verified,
+            String engagementType,
+            java.util.Set<String> capabilities,
+            List<String> applicableActions,
+            boolean planningReady,
+            boolean operationalReady,
+            List<String> blockers,
+            int activeContractCount,
+            int activeOfferingCount,
+            int activeMenuCount,
+            int activeTeamCount,
+            int activeRosterCount,
+            int insurancePlanCount) {}
+
+    public record ReferenceOptions(List<String> units, List<String> crewPositions, List<String> housekeepingPositions) {}
+
+    public ReferenceOptions referenceOptions() {
+        return new ReferenceOptions(
+                List.of("SESSION", "HOUR", "DAY", "TRIP", "PERSON", "PERSON_DAY", "PERSON_TRIP",
+                        "TEAM_DAY", "TEAM_TRIP", "GUEST", "PORTION", "ITEM", "PACKAGE", "CABIN_NIGHT", "TOUR"),
+                List.of("CAPTAIN", "CHIEF_OFFICER", "CHIEF_ENGINEER", "SECOND_OFFICER", "ENGINEER",
+                        "DECK_OFFICER", "DECK_CREW", "BOSUN", "SAFETY_OFFICER", "NAVIGATION_OFFICER", "CREW"),
+                List.of("HOUSEKEEPING", "HOUSEKEEPING_SUPERVISOR", "LAUNDRY")
+        );
+    }
+
+    @org.springframework.transaction.annotation.Transactional(readOnly = true)
+    public SupplierReadiness readiness(UUID supplierId) {
+        var rows = jdbc.queryForList("""
+                SELECT s.supplier_id, s.supplier_name, COALESCE(s.supplier_type, '') AS supplier_type,
+                       s.status::text AS status, COALESCE(s.verification_status, '') AS verification_status,
+                       s.engagement_type
+                FROM "Supplier" s WHERE s.supplier_id=?
+                """, supplierId);
+        if (rows.isEmpty()) {
+            throw new com.casms.common.exception.ResourceNotFoundException("Supplier", supplierId);
+        }
+        var r = rows.getFirst();
+        String name = String.valueOf(r.get("supplier_name"));
+        String type = String.valueOf(r.get("supplier_type"));
+        boolean active = "ACTIVE".equals(r.get("status"));
+        boolean verified = "VERIFIED".equals(r.get("verification_status"));
+        String engagement = r.get("engagement_type") == null ? null : String.valueOf(r.get("engagement_type"));
+        java.util.Set<String> caps = new java.util.LinkedHashSet<>(jdbc.queryForList(
+                "SELECT capability FROM \"SupplierCapability\" WHERE supplier_id=? ORDER BY capability",
+                String.class, supplierId));
+        boolean classified = engagement != null && !caps.isEmpty();
+
+        int activeContracts = countInt("SELECT COUNT(*) FROM \"SupplierContract\" WHERE supplier_id=? AND status='ACTIVE'", supplierId);
+        int activeOfferings = countInt("""
+                SELECT COUNT(*) FROM "SupplierContractOffering" o
+                JOIN "SupplierContract" k ON k.contract_id=o.contract_id
+                WHERE k.supplier_id=? AND k.status='ACTIVE' AND o.retired_at IS NULL
+                """, supplierId);
+        int activeMenus = countInt("SELECT COUNT(*) FROM \"SupplierMenu\" WHERE supplier_id=? AND status='ACTIVE'", supplierId);
+        int activeTeams = countInt("SELECT COUNT(*) FROM \"SupplierWorkforceTeam\" WHERE supplier_id=? AND status='ACTIVE'", supplierId);
+        int activeRoster = countInt("SELECT COUNT(*) FROM \"SupplierWorkforceMember\" WHERE supplier_id=? AND status='ACTIVE'", supplierId);
+        int insurancePlans = countInt("SELECT COUNT(*) FROM \"InsuranceReferencePlan\" WHERE supplier_id=? AND status='ACTIVE'", supplierId);
+
+        List<String> actions = new java.util.ArrayList<>();
+        actions.add("PROFILE");
+        actions.add("CLASSIFICATION");
+        boolean hasService = caps.contains("ONBOARD_SERVICE");
+        boolean hasActivity = caps.contains("ONBOARD_ACTIVITY");
+        boolean hasShore = caps.contains("SHORE_TOUR");
+        boolean hasCrew = caps.contains("CREW_SUPPLY");
+        boolean hasHk = caps.contains("HOUSEKEEPING_CREW");
+        boolean hasInsurance = caps.contains("INSURANCE");
+
+        if (hasService || hasActivity || hasShore || hasCrew || hasHk) actions.add("CONTRACTS");
+        if (hasService || hasActivity || hasShore || hasCrew || hasHk) actions.add("OFFERINGS");
+        if (hasService || hasActivity) actions.add("MENUS");
+        if (hasService) actions.add("STATIONS");
+        if (hasShore) actions.add("SHORE_TOURS");
+        if (hasCrew || hasHk) {
+            actions.add("WORKFORCE_ROSTER");
+            actions.add("WORKFORCE_TEAMS");
+        }
+        if (hasInsurance) actions.add("INSURANCE_PLANS");
+
+        List<String> blockers = new java.util.ArrayList<>();
+        if (!active) blockers.add("SUPPLIER_INACTIVE");
+        if (!verified) blockers.add("SUPPLIER_NOT_VERIFIED");
+        if (!classified) blockers.add("SUPPLIER_UNCLASSIFIED");
+
+        boolean needsContracts = hasService || hasActivity || hasShore || hasCrew || hasHk;
+        if (needsContracts && activeContracts == 0) blockers.add("ACTIVE_CONTRACT_REQUIRED");
+        if (needsContracts && activeOfferings == 0) blockers.add("ACTIVE_OFFERING_REQUIRED");
+        if ((hasCrew || hasHk) && activeTeams == 0) blockers.add("ACTIVE_WORKFORCE_TEAM_REQUIRED");
+        if ((hasCrew || hasHk) && activeRoster == 0) blockers.add("ACTIVE_WORKFORCE_ROSTER_REQUIRED");
+        if (hasInsurance && insurancePlans == 0) blockers.add("ACTIVE_INSURANCE_PLAN_REQUIRED");
+
+        boolean needsMenu = (hasService || hasActivity) && countInt("""
+                SELECT COUNT(*) FROM "SupplierContractOffering" o
+                JOIN "SupplierContract" k ON k.contract_id=o.contract_id
+                WHERE k.supplier_id=? AND k.status='ACTIVE' AND o.retired_at IS NULL
+                  AND o.fulfillment_mode IN ('MENU_ONLY', 'HYBRID')
+                """, supplierId) > 0;
+        if (needsMenu && activeMenus == 0) blockers.add("ACTIVE_MENU_REQUIRED");
+
+        boolean operationalReady = blockers.isEmpty();
+        boolean planningReady = classified && active && (!needsContracts || activeOfferings > 0 || countInt("""
+                SELECT COUNT(*) FROM "SupplierContractOffering" o
+                JOIN "SupplierContract" k ON k.contract_id=o.contract_id
+                WHERE k.supplier_id=? AND o.retired_at IS NULL
+                """, supplierId) > 0);
+
+        return new SupplierReadiness(
+                supplierId, name, type, classified, active, verified, engagement,
+                java.util.Collections.unmodifiableSet(caps), List.copyOf(actions),
+                planningReady, operationalReady, List.copyOf(blockers),
+                activeContracts, activeOfferings, activeMenus, activeTeams, activeRoster, insurancePlans);
+    }
+
+    private int countInt(String sql, Object... args) {
+        Integer n = jdbc.queryForObject(sql, Integer.class, args);
+        return n == null ? 0 : n;
+    }
+
+    private void requireCapabilityNotInUse(UUID supplierId, String capability) {
+        boolean inUse = switch (capability) {
+            case "ONBOARD_SERVICE" -> countInt("""
+                    SELECT COUNT(*) FROM "SupplierContractOffering" o
+                    JOIN "SupplierContract" k ON k.contract_id=o.contract_id
+                    WHERE k.supplier_id=? AND o.service_id IS NOT NULL AND o.retired_at IS NULL
+                    """, supplierId) > 0
+                    || countInt("SELECT COUNT(*) FROM \"SupplierMenu\" WHERE supplier_id=? AND service_id IS NOT NULL AND status<>'RETIRED'", supplierId) > 0;
+            case "ONBOARD_ACTIVITY" -> countInt("""
+                    SELECT COUNT(*) FROM "SupplierContractOffering" o
+                    JOIN "SupplierContract" k ON k.contract_id=o.contract_id
+                    WHERE k.supplier_id=? AND o.activity_id IS NOT NULL AND o.retired_at IS NULL
+                    """, supplierId) > 0
+                    || countInt("SELECT COUNT(*) FROM \"SupplierMenu\" WHERE supplier_id=? AND activity_id IS NOT NULL AND status<>'RETIRED'", supplierId) > 0;
+            case "SHORE_TOUR" -> countInt("""
+                    SELECT COUNT(*) FROM "SupplierContractOffering" o
+                    JOIN "SupplierContract" k ON k.contract_id=o.contract_id
+                    WHERE k.supplier_id=? AND o.excursion_id IS NOT NULL AND o.retired_at IS NULL
+                    """, supplierId) > 0;
+            case "CREW_SUPPLY" -> countInt("SELECT COUNT(*) FROM \"SupplierWorkforceTeam\" WHERE supplier_id=? AND team_type='SHIP_CREW' AND status<>'RETIRED'", supplierId) > 0
+                    || countInt("SELECT COUNT(*) FROM \"SupplierWorkforceMember\" WHERE supplier_id=? AND status='ACTIVE' AND upper(position_code) NOT IN ('HOUSEKEEPING','HOUSEKEEPING_SUPERVISOR','LAUNDRY')", supplierId) > 0;
+            case "HOUSEKEEPING_CREW" -> countInt("SELECT COUNT(*) FROM \"SupplierWorkforceTeam\" WHERE supplier_id=? AND team_type='HOUSEKEEPING' AND status<>'RETIRED'", supplierId) > 0
+                    || countInt("SELECT COUNT(*) FROM \"SupplierWorkforceMember\" WHERE supplier_id=? AND status='ACTIVE' AND upper(position_code) IN ('HOUSEKEEPING','HOUSEKEEPING_SUPERVISOR','LAUNDRY')", supplierId) > 0;
+            case "INSURANCE" -> countInt("SELECT COUNT(*) FROM \"InsuranceReferencePlan\" WHERE supplier_id=? AND status='ACTIVE'", supplierId) > 0;
+            default -> false;
+        };
+        if (inUse) {
+            throw supplyConflict("SUPPLIER_CAPABILITY_IN_USE",
+                    "Không thể gỡ năng lực " + capability + " khi đang có hợp đồng, offering, menu, đội ngũ hoặc gói bảo hiểm sử dụng.");
+        }
     }
 }

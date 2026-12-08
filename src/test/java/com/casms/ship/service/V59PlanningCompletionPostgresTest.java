@@ -152,12 +152,12 @@ class V59PlanningCompletionPostgresTest {
                 SELECT s.service_id
                 FROM public."Service" s
                 JOIN public."EconomicsReferenceRate" r ON r.service_id=s.service_id AND r.status='ESTIMATE'
-                WHERE s.status='ACTIVE'
-                  AND NOT EXISTS (
-                      SELECT 1 FROM public."SupplierContractOffering" o WHERE o.service_id=s.service_id
-                  )
+                WHERE s.status='ACTIVE' AND s.service_id NOT IN (?, ?)
+                ORDER BY (NOT EXISTS (
+                    SELECT 1 FROM public."SupplierContractOffering" o WHERE o.service_id=s.service_id
+                )) DESC, s.service_code
                 LIMIT 1
-                """, UUID.class);
+                """, UUID.class, cafeServiceId, plan59ServiceId);
         assertNotNull(refOnlyServiceId, "V59 must provide EconomicsReferenceRate fallback for services without offerings");
 
         UUID cafeSchedId = UUID.randomUUID();
@@ -184,7 +184,11 @@ class V59PlanningCompletionPostgresTest {
                                 .header("Authorization", asmAuth))
                 .andExpect(status().isOk())
                 .andReturn().getResponse().getContentAsString()).path("data");
-        assertEquals(0, p59Default.size(), "Default options must NOT expose DRAFT PLAN59_OFFER");
+        for (JsonNode opt : p59Default) {
+            assertTrue(opt.path("operationalReady").asBoolean(),
+                    "Default options must NOT expose DRAFT PLAN59_OFFER (got " + opt + ")");
+            assertNotEquals("ESTIMATE", opt.path("dataOrigin").asText());
+        }
 
         JsonNode p59Plan = mapper.readTree(mvc.perform(
                         get("/cruise-plans/{cid}/service-supply/{sid}/options", cruiseId, plan59SchedId)
@@ -192,11 +196,18 @@ class V59PlanningCompletionPostgresTest {
                                 .param("includePlanning", "true"))
                 .andExpect(status().isOk())
                 .andReturn().getResponse().getContentAsString()).path("data");
-        assertTrue(p59Plan.size() >= 1, "includePlanning=true must expose V59 PLAN59_OFFER");
-        UUID plan59OfferingId = UUID.fromString(p59Plan.get(0).path("offeringId").asText());
-        assertTrue(p59Plan.get(0).path("planningReady").asBoolean());
-        assertFalse(p59Plan.get(0).path("operationalReady").asBoolean());
-        assertEquals("ESTIMATE", p59Plan.get(0).path("dataOrigin").asText());
+        JsonNode estimateOpt = null;
+        for (JsonNode opt : p59Plan) {
+            if ("ESTIMATE".equals(opt.path("dataOrigin").asText())) {
+                estimateOpt = opt;
+                break;
+            }
+        }
+        assertNotNull(estimateOpt, "includePlanning=true must expose V59 PLAN59_OFFER");
+        UUID plan59OfferingId = UUID.fromString(estimateOpt.path("offeringId").asText());
+        assertTrue(estimateOpt.path("planningReady").asBoolean());
+        assertFalse(estimateOpt.path("operationalReady").asBoolean());
+        assertEquals("ESTIMATE", estimateOpt.path("dataOrigin").asText());
 
         // Select V59 PLAN59_OFFER with allowPlanningEstimate=true
         mvc.perform(post("/cruise-plans/{cid}/service-supply/{sid}", cruiseId, plan59SchedId)

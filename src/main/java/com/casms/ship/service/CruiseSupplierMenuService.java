@@ -331,6 +331,187 @@ public class CruiseSupplierMenuService {
     }
 
     @Transactional(readOnly = true)
+    public MenuOptionsView activityMenuOptions(UUID cruiseId, UUID activityId, boolean includePlanning, CasmsPrincipal actor) {
+        requireReadScope(cruiseId, actor);
+        var assignRows = jdbc.queryForList("""
+                SELECT a.assignment_id, a.revision AS assignment_revision, a.supplier_id, s.supplier_name, a.offering_id,
+                       oa.source_activity_id AS catalog_activity_id, o.fulfillment_mode,
+                       oa.start_time, oa.end_time, c.status AS cruise_status
+                FROM "CruiseSupplyAssignment" a
+                JOIN "Cruise" c ON c.cruise_id=a.cruise_id
+                JOIN "OnboardActivity" oa ON oa.onboard_activity_id=a.activity_id
+                JOIN "Supplier" s ON s.supplier_id=a.supplier_id
+                JOIN "SupplierContractOffering" o ON o.offering_id=a.offering_id
+                WHERE a.cruise_id=? AND a.activity_id=? AND a.status IN ('DRAFT','CONFIRMED')
+                ORDER BY a.created_at DESC LIMIT 1
+                """, cruiseId, activityId);
+        if (assignRows.isEmpty()) {
+            throw new ResourceNotFoundException("Active supply assignment for onboard activity", activityId);
+        }
+        var ar = assignRows.getFirst();
+        UUID assignmentId = (UUID) ar.get("assignment_id");
+        UUID supplierId = (UUID) ar.get("supplier_id");
+        String supplierName = String.valueOf(ar.get("supplier_name"));
+        UUID offeringId = (UUID) ar.get("offering_id");
+        UUID catalogActivityId = (UUID) ar.get("catalog_activity_id");
+        String fulfillmentMode = String.valueOf(ar.get("fulfillment_mode"));
+        boolean allowPlan = includePlanning && "DRAFT".equals(String.valueOf(ar.get("cruise_status")));
+
+        List<Map<String, Object>> menuRows = jdbc.queryForList("""
+                SELECT m.menu_id, m.menu_code, m.menu_name, m.version, m.status, m.effective_from, m.effective_to
+                FROM "SupplierMenu" m
+                WHERE m.supplier_id=? AND m.offering_id=? AND m.activity_id=?
+                  AND (m.status='ACTIVE' OR (? AND m.status='ESTIMATE'))
+                ORDER BY (m.status='ACTIVE') DESC, m.menu_code, m.version DESC
+                """, supplierId, offeringId, catalogActivityId, allowPlan);
+
+        List<MenuOption> options = new ArrayList<>();
+        for (var mr : menuRows) {
+            UUID menuId = (UUID) mr.get("menu_id");
+            String mStatus = String.valueOf(mr.get("status"));
+            boolean opReady = "ACTIVE".equals(mStatus);
+            List<MenuOptionItem> optItems = jdbc.query("""
+                    SELECT i.menu_item_id, i.product_id, p.product_code, i.item_code,
+                           i.display_name, i.portion_description, i.unit_code,
+                           i.unit_cost_vnd, i.reference_sale_price_vnd, i.currency,
+                           i.tax_code, i.tax_included, i.enabled
+                    FROM "SupplierMenuItem" i
+                    JOIN "Product" p ON p.product_id=i.product_id
+                    WHERE i.menu_id=? AND i.enabled AND p.status='ACTIVE'
+                    ORDER BY i.item_code, i.menu_item_id
+                    """, (rs, idx) -> new MenuOptionItem(
+                    rs.getObject(1, UUID.class), rs.getObject(2, UUID.class), rs.getString(3),
+                    rs.getString(4), rs.getString(5), rs.getString(6), rs.getString(7),
+                    rs.getBigDecimal(8), rs.getBigDecimal(9), rs.getString(10),
+                    rs.getString(11), rs.getBoolean(12), rs.getBoolean(13)
+            ), menuId);
+            options.add(new MenuOption(
+                    menuId, String.valueOf(mr.get("menu_code")), String.valueOf(mr.get("menu_name")),
+                    ((Number) mr.get("version")).longValue(), mStatus,
+                    toLocalDate(mr.get("effective_from")), toLocalDate(mr.get("effective_to")), optItems,
+                    true, opReady, "ESTIMATE".equals(mStatus) ? "ESTIMATE" : "OPERATIONAL",
+                    opReady ? List.of() : List.of("MENU_NOT_ACTIVE")));
+        }
+        List<SelectedMenuItemView> selected = listSelectionsForAssignment(cruiseId, assignmentId);
+        long assignmentRev = ((Number) ar.get("assignment_revision")).longValue();
+        return new MenuOptionsView(cruiseId, activityId, catalogActivityId, assignmentId, assignmentRev, supplierId, supplierName,
+                offeringId, fulfillmentMode, options, selected);
+    }
+
+    @Transactional
+    public List<SelectedMenuItemView> saveActivityMenuSelection(UUID cruiseId, UUID activityId,
+                                                                SelectMenuInput input, CasmsPrincipal actor) {
+        if (!handoffs.asmAssigned(cruiseId, actor, true) || !handoffs.canChange(cruiseId)) {
+            throw forbidden("Tài khoản không có quyền cấu hình menu hoạt động cho chuyến này.");
+        }
+        if (input == null || input.assignmentId() == null || input.menuId() == null) {
+            throw invalid("CRUISE_MENU_INPUT_INVALID", "Thiếu assignmentId hoặc menuId.");
+        }
+        var assignRows = jdbc.queryForList("""
+                SELECT a.assignment_id, a.supplier_id, a.offering_id, a.status,
+                       oa.source_activity_id AS catalog_activity_id, oa.start_time, oa.end_time,
+                       o.fulfillment_mode, k.status AS contract_status, k.valid_from, k.valid_to,
+                       s.status AS supplier_status, s.verification_status, c.status AS cruise_status
+                FROM "CruiseSupplyAssignment" a
+                JOIN "Cruise" c ON c.cruise_id=a.cruise_id
+                JOIN "OnboardActivity" oa ON oa.onboard_activity_id=a.activity_id
+                JOIN "SupplierContractOffering" o ON o.offering_id=a.offering_id
+                JOIN "SupplierContract" k ON k.contract_id=o.contract_id
+                JOIN "Supplier" s ON s.supplier_id=a.supplier_id
+                WHERE a.assignment_id=? AND a.cruise_id=? AND a.activity_id=? AND a.status IN ('DRAFT','CONFIRMED')
+                FOR UPDATE OF a
+                """, input.assignmentId(), cruiseId, activityId);
+        if (assignRows.isEmpty()) {
+            throw new ResourceNotFoundException("CruiseSupplyAssignment for activity", input.assignmentId());
+        }
+        var ar = assignRows.getFirst();
+        String mode = String.valueOf(ar.get("fulfillment_mode"));
+        if ("SERVICE_ONLY".equals(mode)) {
+            throw invalid("CRUISE_MENU_NOT_ALLOWED_FOR_SERVICE_ONLY",
+                    "Offering hoạt động ở chế độ SERVICE_ONLY không dùng menu sản phẩm.");
+        }
+        boolean allowPlan = input.allowPlanningEstimate() && "DRAFT".equals(String.valueOf(ar.get("cruise_status")));
+        var menuRows = jdbc.queryForList("""
+                SELECT m.menu_id, m.supplier_id, m.offering_id, m.activity_id, m.version, m.status,
+                       m.effective_from, m.effective_to
+                FROM "SupplierMenu" m
+                WHERE m.menu_id=?
+                """, input.menuId());
+        if (menuRows.isEmpty()) throw new ResourceNotFoundException("SupplierMenu", input.menuId());
+        var mr = menuRows.getFirst();
+        String mStatus = String.valueOf(mr.get("status"));
+        if (!"ACTIVE".equals(mStatus) && !(allowPlan && "ESTIMATE".equals(mStatus))) {
+            throw invalid("CRUISE_MENU_NOT_ACTIVE", "Menu phải ở trạng thái ACTIVE.");
+        }
+        long ver = ((Number) mr.get("version")).longValue();
+        if (input.expectedMenuVersion() != ver) {
+            throw conflict("CRUISE_MENU_VERSION_STALE", "Phiên bản menu không khớp.");
+        }
+        if (!ar.get("supplier_id").equals(mr.get("supplier_id"))
+                || !ar.get("offering_id").equals(mr.get("offering_id"))
+                || !ar.get("catalog_activity_id").equals(mr.get("activity_id"))) {
+            throw invalid("CRUISE_MENU_SCOPE_MISMATCH", "Menu không khớp với nhà cung cấp, offering hoặc hoạt động đã chọn.");
+        }
+        List<SelectionItemInput> items = input.items() == null ? List.of() : input.items();
+        if ("MENU_ONLY".equals(mode) && items.isEmpty()) {
+            throw invalid("CRUISE_MENU_ITEMS_REQUIRED", "Offering MENU_ONLY phải chọn ít nhất một mặt hàng.");
+        }
+        Set<UUID> keepMenuItemIds = new HashSet<>();
+        for (SelectionItemInput sel : items) {
+            if (sel == null || sel.menuItemId() == null || sel.proposedSaleAmountVnd() == null
+                    || sel.proposedSaleAmountVnd().signum() <= 0 || sel.plannedQuantity() <= 0) {
+                throw invalid("CRUISE_MENU_ITEM_INVALID", "Thông tin mặt hàng menu không hợp lệ.");
+            }
+            var itemRows = jdbc.queryForList("""
+                    SELECT i.menu_item_id, i.unit_cost_vnd, i.enabled, p.status::text AS product_status
+                    FROM "SupplierMenuItem" i
+                    JOIN "Product" p ON p.product_id=i.product_id
+                    WHERE i.menu_item_id=? AND i.menu_id=?
+                    """, sel.menuItemId(), input.menuId());
+            if (itemRows.isEmpty()) {
+                throw invalid("CRUISE_MENU_ITEM_NOT_IN_MENU", "Mặt hàng không thuộc menu đã chọn.");
+            }
+            var ir = itemRows.getFirst();
+            if (!Boolean.TRUE.equals(ir.get("enabled")) || !"ACTIVE".equals(ir.get("product_status"))) {
+                throw invalid("CRUISE_MENU_ITEM_DISABLED", "Mặt hàng hoặc sản phẩm không ở trạng thái ACTIVE.");
+            }
+            keepMenuItemIds.add(sel.menuItemId());
+            BigDecimal cost = (BigDecimal) ir.get("unit_cost_vnd");
+            jdbc.update("""
+                    INSERT INTO "CruiseSupplierMenuItem" (
+                        selection_id, supply_assignment_id, menu_item_id, menu_version_snapshot,
+                        unit_cost_snapshot_vnd, proposed_sale_amount_vnd, proposed_sale_reason,
+                        planned_quantity, stock_limit, status, revision
+                    ) VALUES (gen_random_uuid(), ?, ?, ?, ?, ?, ?, ?, ?, 'DRAFT', 1)
+                    ON CONFLICT (supply_assignment_id, menu_item_id) DO UPDATE SET
+                        menu_version_snapshot=EXCLUDED.menu_version_snapshot,
+                        unit_cost_snapshot_vnd=EXCLUDED.unit_cost_snapshot_vnd,
+                        proposed_sale_amount_vnd=EXCLUDED.proposed_sale_amount_vnd,
+                        proposed_sale_reason=EXCLUDED.proposed_sale_reason,
+                        planned_quantity=EXCLUDED.planned_quantity,
+                        stock_limit=EXCLUDED.stock_limit,
+                        status='DRAFT',
+                        revision="CruiseSupplierMenuItem".revision + 1
+                    """, input.assignmentId(), sel.menuItemId(), ver, cost,
+                    sel.proposedSaleAmountVnd(),
+                    sel.proposedSaleReason() == null ? null : sel.proposedSaleReason().trim(),
+                    sel.plannedQuantity(), sel.stockLimit());
+        }
+        var existing = jdbc.queryForList(
+                "SELECT menu_item_id FROM \"CruiseSupplierMenuItem\" WHERE supply_assignment_id=? AND status<>'CANCELLED'",
+                UUID.class, input.assignmentId());
+        for (UUID oldItemId : existing) {
+            if (!keepMenuItemIds.contains(oldItemId)) {
+                jdbc.update("""
+                        UPDATE "CruiseSupplierMenuItem" SET status='CANCELLED', revision=revision+1
+                        WHERE supply_assignment_id=? AND menu_item_id=?
+                        """, input.assignmentId(), oldItemId);
+            }
+        }
+        return listSelectionsForAssignment(cruiseId, input.assignmentId());
+    }
+
+    @Transactional(readOnly = true)
     public List<SelectedMenuItemView> listCruiseMenus(UUID cruiseId, CasmsPrincipal actor) {
         requireReadScope(cruiseId, actor);
         return listSelectionsForAssignment(cruiseId, null);
@@ -347,20 +528,21 @@ public class CruiseSupplierMenuService {
 
     private List<SelectedMenuItemView> listSelectionsForAssignment(UUID cruiseId, UUID assignmentId) {
         StringBuilder sql = new StringBuilder("""
-                SELECT cmi.selection_id, cmi.supply_assignment_id, a.service_schedule_id,
-                       ss.service_id, a.supplier_id, s.supplier_name, a.offering_id,
+                SELECT cmi.selection_id, cmi.supply_assignment_id, COALESCE(a.service_schedule_id, a.activity_id),
+                       COALESCE(ss.service_id, oa.source_activity_id), a.supplier_id, s.supplier_name, a.offering_id,
                        m.menu_id, m.menu_code, cmi.menu_version_snapshot,
                        cmi.menu_item_id, smi.product_id, p.product_code, smi.item_code,
                        smi.display_name, smi.portion_description, smi.unit_code,
                        cmi.unit_cost_snapshot_vnd, cmi.proposed_sale_amount_vnd,
                        cmi.proposed_sale_reason, cmi.planned_quantity, cmi.stock_limit,
                        smi.tax_code, smi.tax_included, cmi.revision, cmi.status,
-                       COALESCE(a.area_id, st.area_id, single_pl.area_id) AS area_id,
-                       COALESCE(a.terminal_id, st.terminal_id, single_pl.terminal_id) AS terminal_id
+                       COALESCE(a.area_id, oa.area_object_id, st.area_id, single_pl.area_id) AS area_id,
+                       COALESCE(a.terminal_id, oa.pos_terminal_id, st.terminal_id, single_pl.terminal_id) AS terminal_id
                 FROM "CruiseSupplierMenuItem" cmi
                 JOIN "CruiseSupplyAssignment" a ON a.assignment_id=cmi.supply_assignment_id
                 JOIN "Cruise" c ON c.cruise_id=a.cruise_id
-                JOIN "ServiceSchedule" ss ON ss.service_schedule_id=a.service_schedule_id
+                LEFT JOIN "ServiceSchedule" ss ON ss.service_schedule_id=a.service_schedule_id
+                LEFT JOIN "OnboardActivity" oa ON oa.onboard_activity_id=a.activity_id
                 JOIN "Supplier" s ON s.supplier_id=a.supplier_id
                 JOIN "SupplierMenuItem" smi ON smi.menu_item_id=cmi.menu_item_id
                 JOIN "SupplierMenu" m ON m.menu_id=smi.menu_id
@@ -373,13 +555,15 @@ public class CruiseSupplierMenuService {
                     JOIN "StaffingServicePlacement" sp ON sp.request_id=sr.request_id AND sp.service_id=ss.service_id
                     JOIN "StaffingActiveArea" aa ON aa.request_id=sr.request_id AND aa.area_id=sp.area_id
                     WHERE sr.cruise_id=a.cruise_id AND sr.status NOT IN ('CANCELLED','RETURNED')
+                      AND ss.service_id IS NOT NULL
                       AND (SELECT count(*) FROM "CruiseSupplyAssignment" a2
                            JOIN "ServiceSchedule" ss2 ON ss2.service_schedule_id=a2.service_schedule_id
                            WHERE a2.cruise_id=a.cruise_id AND ss2.service_id=ss.service_id
                              AND a2.status IN ('DRAFT','CONFIRMED')) = 1
                     ORDER BY sr.requested_at DESC LIMIT 1
-                ) single_pl ON a.area_id IS NULL AND st.area_id IS NULL
+                ) single_pl ON a.area_id IS NULL AND oa.area_object_id IS NULL AND st.area_id IS NULL AND ss.service_id IS NOT NULL
                 WHERE a.cruise_id=? AND a.status IN ('DRAFT','CONFIRMED') AND cmi.status<>'CANCELLED'
+                  AND (ss.service_schedule_id IS NOT NULL OR oa.onboard_activity_id IS NOT NULL)
                 """);
         List<Object> params = new ArrayList<>();
         params.add(cruiseId);
