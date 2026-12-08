@@ -681,8 +681,17 @@ public class ServicepackageController {
     public ApiResponse<PackageView> updatePackage(
             @PathVariable UUID id, @Valid @RequestBody PackageDto r) {
         var p = service.tourPackage(id);
-        if (p.getStatus() != TourPackageStatus.DRAFT) {
-            throw new IllegalStateException("Only draft packages can be edited");
+        if (p.getStatus() == TourPackageStatus.ACTIVE) {
+            // For active catalog packages, allow descriptive metadata updates without breaking historical snapshots.
+            if (r.price() != null && p.getPrice() != null && r.price().compareTo(p.getPrice()) != 0) {
+                throw new BusinessException(HttpStatus.CONFLICT, "PACKAGE_ACTIVE_COMMERCIAL_LOCKED",
+                        "Gói đang phát hành chỉ cho phép sửa thông tin mô tả; hãy ngừng kích hoạt hoặc tạo phiên bản mới để đổi giá.");
+            }
+            p.setPackageName(r.packageName());
+            p.setDescription(r.description());
+            p.setStartDate(r.startDate());
+            p.setEndDate(r.endDate());
+            return ApiResponse.success(PackageView.of(service.savePackage(p)));
         }
         apply(p, r);
         return ApiResponse.success(PackageView.of(service.savePackage(p)));

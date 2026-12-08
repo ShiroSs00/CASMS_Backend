@@ -959,3 +959,54 @@ Giữ chung bảng `"Supplier"` và `"SupplierCapability"`; `GET /api/suppliers/
 - **Đánh giá điều kiện (đồng nhất với `CruiseServiceSupply.programOfferings`):** kiểm tra `SUPPLIER_INACTIVE`, `SUPPLIER_NOT_VERIFIED`, `SHORE_TOUR_CAPABILITY_MISSING`, `EXCURSION_DEFINITION_INVALID`, `EXCURSION_DEFINITION_NOT_ACTIVE`, `DESTINATION_NOT_ACTIVE`, `CONTRACT_NOT_ACTIVE`, `CONTRACT_OUT_OF_WINDOW`, `OFFERING_COST_INVALID`, `OFFERING_COST_COMPONENT_MISSING`.
 - FE `SupplierCatalogPanel.tsx` đọc trực tiếp `excursions[]` từ `GET /api/suppliers/{id}/supply-catalog` thay vì gọi `GET /shore-excursions/definitions?supplierId=...`.
 
+---
+
+## Hoàn thiện Workforce, Khóa Nhóm NCC, Phân Công Quản Lý, Đổi Tàu & Gói Dịch Vụ V3 (2026-12-09)
+
+### 1. Duyệt định mức nhân sự (Task 1 — Fix 422 `WORKFORCE_REQUIREMENT_TARGET_REQUIRED`)
+- **Nguyên nhân lỗi 422 (`d7cf3c96-eb7e-4dcb-96bb-720f92207518`):** Bản ghi `PRD26-REQ-L` (`e06f8cfb-edf0-51b8-d1b2-24a12a779a81`) có `ship_id = NULL` và `ship_type_id = NULL`, vi phạm ràng buộc `APPROVED` phải gắn với tàu hoặc loại tàu; đồng thời `approveRequirement()` trước đây chặn cứng mọi `ESTIMATE`.
+- **Thay đổi BE:**
+  - `POST /api/workforce-requirements/{requirementId}/approve` cho phép OPS duyệt trực tiếp `ESTIMATE` hoặc `DRAFT` nếu đã đủ dữ liệu hợp lệ (không phải nhập lại toàn bộ).
+  - Kiểm tra trùng phạm vi hiệu lực (`409 WORKFORCE_REQUIREMENT_SCOPE_OVERLAP`), chặn duyệt lại bản đã `APPROVED` (`409 WORKFORCE_REQUIREMENT_ALREADY_APPROVED`), và trả danh sách `blockers[]` cụ thể (`WORKFORCE_REQUIREMENT_TARGET_REQUIRED`, `WORKFORCE_REQUIREMENT_EVIDENCE_REQUIRED`, `WORKFORCE_REQUIREMENT_ROLES_REQUIRED`, `WORKFORCE_REQUIREMENT_DATES_INVALID`, `WORKFORCE_REQUIREMENT_SHIP_NOT_FOUND`, `WORKFORCE_REQUIREMENT_SHIP_TYPE_NOT_FOUND`).
+  - Bổ sung `GET /api/workforce-requirements/{requirementId}` và mở rộng `RequirementView` thêm `canEdit`, `canApprove`, `blockers[]`.
+- **Hướng dẫn FE:** Dựa vào `canEdit`, `canApprove`, `blockers[]` để bật/tắt nút Duyệt và hiển thị đúng trường còn thiếu (ví dụ yêu cầu chọn tàu hoặc loại tàu trước khi duyệt).
+
+### 2. Khóa nhóm nhà cung cấp (Task 2 — `SUPPLIER_GROUP_LOCKED`)
+- Giữ 3 nhóm độc quyền (`SERVICE_ACTIVITY`, `STAFFING`, `INSURANCE`).
+- `PUT /api/suppliers/{id}/classification` khóa row `"Supplier" FOR UPDATE` (đồng bộ khóa với `createContract`, `createTeam`, `InsuranceReferencePlanService.create` tránh race condition).
+- Khi NCC đã phát sinh dữ liệu nghiệp vụ hoặc dữ liệu lịch sử thuộc nhóm hiện tại (hợp đồng kể cả hết hạn/đã đóng, offering, menu, tour, station, lịch dịch vụ, đội/hồ sơ nhân sự, gói bảo hiểm, assignment), chuyển sang nhóm khác trả `409 SUPPLIER_GROUP_LOCKED` kèm `{ currentGroup, requestedGroup, groupLocked: true, groupLockReasons }`.
+- `Classification` và `SupplierReadiness` trả thêm `supplierGroup`, `groupLocked`, `groupLockReasons[]`.
+- **Hướng dẫn FE:** Khóa radio chuyển nhóm khi `groupLocked = true` và hiển thị `groupLockReasons`; vẫn cho bổ sung/gỡ capability hợp lệ trong cùng nhóm và sửa thông tin liên hệ qua `PUT /api/suppliers/{id}`.
+
+### 3. Phân công quản lý chuyến (Task 3 — Fix 409 `CRUISE_STAFFING_ALREADY_DISPATCHED`)
+- **Nguyên nhân lỗi 409 (`8e6e3603-6167-4e98-95c2-1ae8800e3e90`):** `selectV3Manager()` kiểm tra `StaffingRequest` đã bàn giao trước khi so sánh người phụ trách hiện tại.
+- **Thay đổi BE:**
+  - `PUT /api/cruise-plans/{cruiseId}/supplier-workforce/managers` so sánh 3 quản lý hiện tại trước: nếu không thay đổi người nào → trả `200 OK` (no-op, không báo 409 kể cả sau bàn giao).
+  - Nếu có thay đổi thực tế sau khi bàn giao (`StaffingRequest` không phải `CANCELLED`/`RETURNED`) → trả `409 CRUISE_STAFFING_ALREADY_DISPATCHED`.
+  - `WorkforceSummary` trả thêm `canEditManagers` và `managerEditBlockers[]`.
+
+### 4. Chính sách đổi tàu chuyến nháp (Task 4 — `CruiseShipAssignmentPolicy`)
+- Đối với chuyến `DRAFT` chưa có booking / giữ chỗ / lịch sử đặt chỗ / snapshot đã mua:
+  - Không dùng các liên kết gói vé legacy `DRAFT`/`RETIRED`, `SERVICE_BUNDLE` độc lập cabin, hay cấu hình chung không gắn vị trí vật lý làm blocker vô điều kiện.
+  - Vẫn chặn cứng nếu còn booking, `ACTIVITY_SHIP_LOCATION`, `SERVICE_LOCATIONS`, `SHIP_MODEL_BINDING`, `STAFFING_WORKFLOW`, `CRUISE_PLAN_APPROVAL`, `PREPARATION_SUBMISSION`.
+- `ShipAssignmentSafetyResponse` bổ sung `actionableBlockers[]` (`{ code, target, count, reason, recommendedAction }`) và `postChangeReviewItems[]` (`REVIEW_NEW_SHIP_CABINS`, `REVIEW_CABIN_RATE_PROPOSALS`, `REVIEW_SHIP_AREAS_AND_POS`, `REVIEW_WORKFORCE_REQUIREMENT`).
+
+### 5. Gói dịch vụ V3, tự sinh mã, danh sách thành phần & tái sử dụng mẫu (Tasks 5–9)
+- **Tự sinh mã & Idempotency:** `POST /api/cruise-plans/{cruiseId}/service-packages` không yêu cầu `packageCode` (BE tự sinh `PK-xxxx` qua `BusinessCodeGenerator` sequence an toàn đồng thời; hỗ trợ header `Idempotency-Key`; `packageCode` bất biến khi `PUT`). **FE bỏ trường nhập mã gói khi tạo mới.**
+- **Nguồn thành phần chuẩn không cần `ServiceSchedule`:**
+  - `GET /api/cruise-plans/{cruiseId}/service-packages/component-options` trả dịch vụ từ chương trình chuẩn của chuyến (`ServiceSchedule`, `CruiseServiceLocationRequest`, `CruisePlannedService`, `CruiseAvailablePackageService`, `CruiseSupplyAssignment`) và hoạt động của chuyến (`OnboardActivity`, `NOT catalog_entry`).
+  - Mỗi mục trả: `kind`, `resourceId`, `occurrenceId`, `code`, `name`, `unitCode`, `referenceUnitPrice`, `currency`, `fulfillmentMode`, `status`, `priceStatus` (`APPROVED`/`ESTIMATED`/`MISSING`), `eligible`, `blockers[]`. `MENU_ONLY` bị loại với `SERVICE_MENU_ONLY_NOT_PACKAGABLE`.
+  - `POST/PUT .../service-packages` dùng cùng tập điều kiện, cho phép ASM tạo gói nháp `INACTIVE` khi dịch vụ đã thuộc chuyến nhưng chưa có `ServiceSchedule`.
+- **Tái sử dụng gói danh mục:**
+  - `GET /api/cruise-plans/{cruiseId}/service-packages/catalog-templates` trả danh sách gói danh mục (`owner_cruise_id IS NULL`, không có tour trên bờ) kèm `compatible`, `missingComponents[]`, `resolvedComponents[]`.
+  - `POST /api/cruise-plans/{cruiseId}/service-packages/from-template/{templatePackageId}` (hỗ trợ `Idempotency-Key`) tạo gói `SERVICE_BUNDLE` độc lập cho chuyến (không làm thay đổi mẫu gốc); trả `422 SERVICE_PACKAGE_TEMPLATE_COMPONENTS_MISSING` kèm `missingComponents[]` nếu chuyến thiếu thành phần.
+- **CRUD & giá gói:** `BundleView` trả đầy đủ `grossPrice`, `discountAmount`, `netPrice`, `currency`, `priceStatus`, `components[]` breakdown, `commercialRevision`, `soldOrHeldCount`, `quotaRemaining`. Chặn giảm hạn mức dưới số đã bán (`409 SERVICE_PACKAGE_QUOTA_BELOW_SOLD`), chặn sửa gói đã lưu trữ (`409 SERVICE_PACKAGE_ARCHIVED`). `PUT /api/servicepackage/packages/{id}` cho phép cập nhật mô tả đối với gói danh mục `ACTIVE` mà không phá snapshot giá.
+
+### 6. Bàn giao ASM V3 & Gỡ dịch vụ/hoạt động/tour nguyên tử (Tasks 10–11)
+- **Bàn giao ASM V3:** `CruiseWorkHandoffService` nhận diện chuyến Cabin-first V3, bỏ các blocker gói vé legacy không áp dụng (`PACKAGE_SHORE_TOUR_MISSING`, `PACKAGE_COVERAGE_INCOMPLETE`, `PACKAGE_PROGRAM_COMPONENT_MISSING` từ `DepartureFarePackage`), thay bằng kiểm tra tính toàn vẹn thành phần `SERVICE_BUNDLE` của chuyến. Chuyến legacy vẫn giữ nguyên validation cũ.
+- **Gỡ thành phần khỏi chương trình chuyến (nguyên tử, yêu cầu header `If-Match` revision chuyến, không xóa dữ liệu master):**
+  - **Mới:** `DELETE /api/cruise-plans/{cruiseId}/services/{serviceId}` — kiểm tra gói đang dùng (`409 CRUISE_SERVICE_IN_USE_BY_PACKAGE` kèm `affectedPackages[]`), quyền lợi đã mua/yêu cầu dịch vụ (`409 CRUISE_SERVICE_HAS_PURCHASED_ENTITLEMENTS`), nhân sự (`409 CRUISE_SERVICE_HAS_STAFFING_DEPENDENCIES`), NCC đã xác nhận (`409 CRUISE_SERVICE_SUPPLY_CONFIRMED`); nếu sạch sẽ hủy nguyên tử menu nháp, supply assignment nháp, rút location request, hủy schedule và xóa `CruisePlannedService`.
+  - **Mở rộng:** `DELETE /api/cruise-plans/{cruiseId}/activities/{id}` và `DELETE /api/cruise-plans/{cruiseId}/excursions/{id}` — bổ sung chặn khi còn gói tham chiếu (`affectedPackages[]`), quyền lợi đã mua hoặc NCC `CONFIRMED`, và tự hủy `DRAFT` `CruiseSupplyAssignment` / `CruiseSupplierMenuItem` liên kết.
+  - **Thứ tự thao tác FE:** (1) Gỡ/điều chỉnh khỏi gói dịch vụ nếu API trả `affectedPackages` → (2) Hủy phân công nhân sự/NCC `CONFIRMED` nếu có → (3) Gọi `DELETE` kèm `If-Match`.
+
+

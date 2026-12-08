@@ -2,6 +2,7 @@ package com.casms.servicepackage.service;
 
 import com.casms.common.exception.BusinessException;
 import com.casms.common.exception.ResourceNotFoundException;
+import com.casms.common.service.BusinessCodeGenerator;
 import com.casms.identity.enums.Role;
 import com.casms.security.principal.CasmsPrincipal;
 import com.casms.ship.service.ApprovedProgramPriceService;
@@ -41,6 +42,7 @@ public class CruiseServiceBundleService {
     private final ApprovedProgramPriceService approvedPrices;
     private final CruiseWorkHandoffService handoffs;
     private final ObjectMapper objectMapper;
+    private final BusinessCodeGenerator codeGenerator;
 
     public enum ComponentKind { SERVICE, ACTIVITY }
     public enum VoucherType { NONE, PERCENT, FIXED }
@@ -115,6 +117,51 @@ public class CruiseServiceBundleService {
         }
     }
 
+    public record BundleComponentOption(
+            ComponentKind kind,
+            UUID resourceId,
+            UUID occurrenceId,
+            String code,
+            String name,
+            String unitCode,
+            BigDecimal referenceUnitPrice,
+            String currency,
+            String fulfillmentMode,
+            String status,
+            String priceStatus,
+            boolean eligible,
+            List<String> blockers) {}
+
+    public record TemplateMissingComponent(
+            ComponentKind kind,
+            UUID resourceId,
+            String name,
+            String reason) {}
+
+    public record CatalogTemplateOption(
+            UUID templatePackageId,
+            String packageCode,
+            String packageName,
+            String description,
+            int componentCount,
+            int matchedCount,
+            boolean compatible,
+            List<TemplateMissingComponent> missingComponents,
+            List<ComponentInput> resolvedComponents) {}
+
+    public record ApplyTemplateInput(
+            String packageName,
+            String description,
+            Integer maxSaleQuantity,
+            LocalDate startDate,
+            LocalDate endDate,
+            VoucherType voucherType,
+            BigDecimal voucherValue,
+            String voucherCode,
+            BigDecimal voucherMaxDiscount,
+            Instant voucherValidFrom,
+            Instant voucherValidTo) {}
+
     public record BundleView(
             UUID packageId,
             UUID cruiseId,
@@ -141,7 +188,21 @@ public class CruiseServiceBundleService {
             List<BundleComponentView> components,
             boolean canEdit,
             boolean canActivate,
-            boolean canArchive) {
+            boolean canArchive,
+            String priceStatus) {
+        public BundleView(
+                UUID packageId, UUID cruiseId, String packageCode, String packageName, String description,
+                String status, long commercialRevision, String currency, BigDecimal grossPrice,
+                VoucherType voucherType, BigDecimal voucherValue, String voucherCode,
+                BigDecimal voucherMaxDiscount, Instant voucherValidFrom, Instant voucherValidTo,
+                BigDecimal discountAmount, BigDecimal netPrice, int maxSaleQuantity, int soldOrHeldCount,
+                int quotaRemaining, LocalDate startDate, LocalDate endDate, List<BundleComponentView> components,
+                boolean canEdit, boolean canActivate, boolean canArchive) {
+            this(packageId, cruiseId, packageCode, packageName, description, status, commercialRevision,
+                    currency, grossPrice, voucherType, voucherValue, voucherCode, voucherMaxDiscount,
+                    voucherValidFrom, voucherValidTo, discountAmount, netPrice, maxSaleQuantity, soldOrHeldCount,
+                    quotaRemaining, startDate, endDate, components, canEdit, canActivate, canArchive, "ESTIMATED");
+        }
         public BundleView(
                 UUID packageId, UUID cruiseId, String packageCode, String packageName, String description,
                 String status, long commercialRevision, String currency, BigDecimal grossPrice,
@@ -152,7 +213,7 @@ public class CruiseServiceBundleService {
             this(packageId, cruiseId, packageCode, packageName, description, status, commercialRevision,
                     currency, grossPrice, voucherType, voucherValue, voucherCode, voucherMaxDiscount,
                     voucherValidFrom, voucherValidTo, discountAmount, netPrice, maxSaleQuantity, soldOrHeldCount,
-                    quotaRemaining, startDate, endDate, components, false, false, false);
+                    quotaRemaining, startDate, endDate, components, false, false, false, "ESTIMATED");
         }
     }
 
@@ -169,6 +230,155 @@ public class CruiseServiceBundleService {
             VoucherType voucherType,
             BigDecimal voucherValue,
             List<BundleComponentView> components) {}
+
+    @Transactional(readOnly = true)
+    public List<BundleComponentOption> listComponentOptions(UUID cruiseId, CasmsPrincipal actor) {
+        requireCruiseReadScope(cruiseId, actor);
+        return buildComponentOptions(cruiseId);
+    }
+
+    @Transactional(readOnly = true)
+    public List<CatalogTemplateOption> listCatalogTemplates(UUID cruiseId, CasmsPrincipal actor) {
+        requireCruiseReadScope(cruiseId, actor);
+        List<BundleComponentOption> cruiseOptions = buildComponentOptions(cruiseId);
+        Map<UUID, BundleComponentOption> eligibleServiceById = new LinkedHashMap<>();
+        for (var opt : cruiseOptions) {
+            if (opt.kind() == ComponentKind.SERVICE && opt.eligible()) {
+                eligibleServiceById.putIfAbsent(opt.resourceId(), opt);
+            }
+        }
+        // Map cruise onboard activities by both onboard_activity_id and source_activity_id (template definition)
+        Map<UUID, BundleComponentOption> eligibleActivityById = new LinkedHashMap<>();
+        Map<UUID, BundleComponentOption> eligibleActivityBySourceId = new LinkedHashMap<>();
+        Map<UUID, UUID> actSourceMap = new LinkedHashMap<>();
+        jdbc.query("""
+                SELECT onboard_activity_id, source_activity_id
+                FROM "OnboardActivity"
+                WHERE cruise_id=? AND NOT catalog_entry AND status<>'CANCELLED'
+                """, rs -> {
+            UUID aid = rs.getObject(1, UUID.class);
+            UUID src = rs.getObject(2, UUID.class);
+            if (src != null) actSourceMap.put(aid, src);
+        }, cruiseId);
+        for (var opt : cruiseOptions) {
+            if (opt.kind() == ComponentKind.ACTIVITY && opt.eligible()) {
+                eligibleActivityById.put(opt.resourceId(), opt);
+                UUID src = actSourceMap.get(opt.resourceId());
+                if (src != null) eligibleActivityBySourceId.putIfAbsent(src, opt);
+            }
+        }
+
+        var templates = jdbc.queryForList("""
+                SELECT tp.tour_package_id, tp.package_code, tp.package_name, tp.description
+                FROM "TourPackage" tp
+                WHERE tp.owner_cruise_id IS NULL
+                  AND tp.status = 'ACTIVE'
+                  AND NOT EXISTS (SELECT 1 FROM "TourPackageExcursion" e WHERE e.tour_package_id = tp.tour_package_id)
+                ORDER BY tp.package_code, tp.tour_package_id
+                """);
+        List<CatalogTemplateOption> out = new ArrayList<>();
+        for (var t : templates) {
+            UUID tid = (UUID) t.get("tour_package_id");
+            List<TemplateMissingComponent> missing = new ArrayList<>();
+            List<ComponentInput> resolved = new ArrayList<>();
+
+            var svcRows = jdbc.queryForList("""
+                    SELECT tps.service_id, tps.quantity_limit, tps.unit_code, s.service_name
+                    FROM "TourPackageService" tps
+                    JOIN "Service" s USING (service_id)
+                    WHERE tps.tour_package_id=?
+                    ORDER BY s.service_name, tps.service_id
+                    """, tid);
+            for (var sr : svcRows) {
+                UUID sid = (UUID) sr.get("service_id");
+                String sname = String.valueOf(sr.get("service_name"));
+                int qty = sr.get("quantity_limit") == null ? 1 : Math.max(1, ((Number) sr.get("quantity_limit")).intValue());
+                String unit = sr.get("unit_code") == null ? null : String.valueOf(sr.get("unit_code"));
+                BundleComponentOption match = eligibleServiceById.get(sid);
+                if (match == null) {
+                    missing.add(new TemplateMissingComponent(ComponentKind.SERVICE, sid, sname,
+                            "Dịch vụ chưa có trong chương trình hợp lệ của chuyến hoặc là MENU_ONLY."));
+                } else {
+                    resolved.add(new ComponentInput(ComponentKind.SERVICE, sid, match.occurrenceId(), qty,
+                            unit != null && !unit.isBlank() ? unit : match.unitCode()));
+                }
+            }
+
+            var actRows = jdbc.queryForList("""
+                    SELECT tpa.onboard_activity_id, tpa.quantity_limit, tpa.unit_code, a.activity_name
+                    FROM "TourPackageActivity" tpa
+                    JOIN "OnboardActivity" a USING (onboard_activity_id)
+                    WHERE tpa.tour_package_id=?
+                    ORDER BY a.activity_name, tpa.onboard_activity_id
+                    """, tid);
+            for (var ar : actRows) {
+                UUID aid = (UUID) ar.get("onboard_activity_id");
+                String aname = String.valueOf(ar.get("activity_name"));
+                int qty = ar.get("quantity_limit") == null ? 1 : Math.max(1, ((Number) ar.get("quantity_limit")).intValue());
+                String unit = ar.get("unit_code") == null ? "PERSON" : String.valueOf(ar.get("unit_code"));
+                BundleComponentOption match = eligibleActivityBySourceId.getOrDefault(aid, eligibleActivityById.get(aid));
+                if (match == null) {
+                    missing.add(new TemplateMissingComponent(ComponentKind.ACTIVITY, aid, aname,
+                            "Hoạt động chưa có lịch trình thực tế trong chương trình chuyến."));
+                } else {
+                    resolved.add(new ComponentInput(ComponentKind.ACTIVITY, match.resourceId(), match.occurrenceId(), qty, unit));
+                }
+            }
+
+            int total = svcRows.size() + actRows.size();
+            if (total == 0) continue;
+            out.add(new CatalogTemplateOption(
+                    tid,
+                    (String) t.get("package_code"),
+                    (String) t.get("package_name"),
+                    (String) t.get("description"),
+                    total,
+                    resolved.size(),
+                    missing.isEmpty(),
+                    List.copyOf(missing),
+                    List.copyOf(resolved)));
+        }
+        return List.copyOf(out);
+    }
+
+    @Transactional
+    public BundleView createFromTemplate(UUID cruiseId, UUID templatePackageId, ApplyTemplateInput input, CasmsPrincipal actor) {
+        requireAsmWriteScope(cruiseId, actor);
+        CatalogTemplateOption template = listCatalogTemplates(cruiseId, actor).stream()
+                .filter(t -> t.templatePackageId().equals(templatePackageId))
+                .findFirst()
+                .orElseThrow(() -> new ResourceNotFoundException("Catalog package template", templatePackageId));
+        if (!template.compatible()) {
+            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY,
+                    "SERVICE_PACKAGE_TEMPLATE_COMPONENTS_MISSING",
+                    "Chuyến chưa có đủ dịch vụ/hoạt động tương ứng với gói mẫu " + template.packageCode() + ".",
+                    Map.of("templatePackageId", templatePackageId,
+                            "templateCode", template.packageCode(),
+                            "missingComponents", template.missingComponents()));
+        }
+        String name = input != null && input.packageName() != null && !input.packageName().isBlank()
+                ? input.packageName().trim() : template.packageName();
+        String desc = input != null && input.description() != null
+                ? input.description() : template.description();
+        Integer maxQty = input != null && input.maxSaleQuantity() != null ? input.maxSaleQuantity() : 50;
+        BundleInput bundleInput = new BundleInput(
+                null,
+                name,
+                desc,
+                maxQty,
+                input == null ? null : input.startDate(),
+                input == null ? null : input.endDate(),
+                "INACTIVE",
+                input == null ? VoucherType.NONE : input.voucherType(),
+                input == null ? null : input.voucherValue(),
+                input == null ? null : input.voucherCode(),
+                input == null ? null : input.voucherMaxDiscount(),
+                input == null ? null : input.voucherValidFrom(),
+                input == null ? null : input.voucherValidTo(),
+                null,
+                template.resolvedComponents());
+        return create(cruiseId, bundleInput, actor);
+    }
 
     @Transactional(readOnly = true)
     public List<BundleView> listForCruise(UUID cruiseId, CasmsPrincipal actor) {
@@ -274,6 +484,10 @@ public class CruiseServiceBundleService {
             }
         }
 
+        boolean allApproved = approvedPrices.hasApprovedV3ProgramPrices(cruiseId) && !components.isEmpty();
+        boolean anyMissingPrice = components.stream().anyMatch(c -> c.unitPrice() == null || c.unitPrice().signum() < 0);
+        String priceStatus = anyMissingPrice ? "MISSING" : (allApproved ? "APPROVED" : "ESTIMATED");
+
         return new BundleView(
                 packageId,
                 cruiseId,
@@ -300,7 +514,8 @@ public class CruiseServiceBundleService {
                 components,
                 canEdit,
                 canActivate,
-                canArchive);
+                canArchive,
+                priceStatus);
     }
 
     @Transactional
@@ -319,7 +534,9 @@ public class CruiseServiceBundleService {
                 .reduce(BigDecimal.ZERO, BigDecimal::add)
                 .setScale(0, RoundingMode.HALF_UP);
         UUID packageId = UUID.randomUUID();
-        String code = input.packageCode().trim().toUpperCase(Locale.ROOT);
+        String code = (input.packageCode() == null || input.packageCode().isBlank())
+                ? codeGenerator.next("PK")
+                : input.packageCode().trim().toUpperCase(Locale.ROOT);
         VoucherType vType = input.voucherType() == null ? VoucherType.NONE : input.voucherType();
         BigDecimal vVal = vType == VoucherType.NONE ? BigDecimal.ZERO : input.voucherValue();
         String vCode = input.voucherCode() == null || input.voucherCode().isBlank()
@@ -347,21 +564,37 @@ public class CruiseServiceBundleService {
 
     @Transactional
     public BundleView update(UUID cruiseId, UUID packageId, BundleInput input, CasmsPrincipal actor) {
-        requireAsmWriteScope(cruiseId, actor);
+        if (!canAsmWrite(cruiseId, actor) && !canManageLifecycle(cruiseId, actor)) {
+            throw new BusinessException(HttpStatus.FORBIDDEN, "SERVICE_PACKAGE_FORBIDDEN",
+                    "Không có quyền chỉnh sửa gói dịch vụ trên chuyến này.");
+        }
         lockActiveCruise(cruiseId);
         validateInput(cruiseId, input, true);
         var existing = jdbc.queryForList("""
-                SELECT commercial_revision, status FROM "TourPackage"
+                SELECT commercial_revision, status, max_sale_quantity, voucher_type, voucher_value,
+                       voucher_code, voucher_max_discount, voucher_valid_from, voucher_valid_to
+                FROM "TourPackage"
                 WHERE tour_package_id=? AND owner_cruise_id=? AND commercial_model='SERVICE_BUNDLE'
                 FOR UPDATE
                 """, packageId, cruiseId);
         if (existing.isEmpty()) throw new ResourceNotFoundException("Service bundle package", packageId);
-        long currentRev = ((Number) existing.getFirst().get("commercial_revision")).longValue();
+        var exRow = existing.getFirst();
+        String currentStatus = String.valueOf(exRow.get("status"));
+        if ("ARCHIVED".equals(currentStatus)) {
+            throw new BusinessException(HttpStatus.CONFLICT, "SERVICE_PACKAGE_ARCHIVED",
+                    "Không thể chỉnh sửa gói dịch vụ đã lưu trữ.");
+        }
+        long currentRev = ((Number) exRow.get("commercial_revision")).longValue();
         if (input.expectedRevision() == null || input.expectedRevision() != currentRev) {
             throw new BusinessException(HttpStatus.CONFLICT, "SERVICE_PACKAGE_STALE_REVISION",
                     "Gói dịch vụ đã thay đổi. Tải lại trước khi cập nhật.");
         }
-        String targetStatus = normalizeStatus(input.status(), String.valueOf(existing.getFirst().get("status")));
+        String targetStatus = normalizeStatus(input.status(), currentStatus);
+        int soldOrHeld = countActiveOrHeld(packageId);
+        if (input.maxSaleQuantity() < soldOrHeld) {
+            throw new BusinessException(HttpStatus.CONFLICT, "SERVICE_PACKAGE_QUOTA_BELOW_SOLD",
+                    "Hạn mức bán mới (" + input.maxSaleQuantity() + ") nhỏ hơn số lượng đã bán/giữ chỗ (" + soldOrHeld + ").");
+        }
         boolean requireApproved = "ACTIVE".equals(targetStatus);
         List<ResolvedComponent> resolved = resolveAndValidateComponents(cruiseId, input.components(), requireApproved);
         if (requireApproved) {
@@ -785,46 +1018,95 @@ public class CruiseServiceBundleService {
                           AND (?::uuid IS NULL OR w.service_schedule_id=?::uuid)
                         ORDER BY w.starts_at
                         """, cruiseId, serviceId, scheduleId, scheduleId);
-                if (progRows.isEmpty()) {
-                    throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "SERVICE_PACKAGE_PROGRAM_MISSING",
-                            "Dịch vụ không nằm trong chương trình hợp lệ của chuyến.");
-                }
-                // Filter out MENU_ONLY schedules: SERVICE_ONLY and HYBRID service portion are packagable,
-                // MENU_ONLY sells retail products via menu only and cannot be included as a service entitlement.
-                // Never block the whole Service if another supplier on the same cruise provides SERVICE_ONLY or HYBRID.
-                var eligibleRows = progRows.stream()
-                        .filter(r -> !"MENU_ONLY".equals(String.valueOf(r.get("fulfillment_mode"))))
-                        .toList();
-                if (eligibleRows.isEmpty()) {
-                    throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "SERVICE_MENU_ONLY_NOT_PACKAGABLE",
-                            "Lịch dịch vụ này chỉ bán sản phẩm theo menu (MENU_ONLY), không thể đưa vào quyền lợi gói dịch vụ.");
-                }
-                var pRow = eligibleRows.getFirst();
-                UUID resolvedScheduleId = (UUID) pRow.get("service_schedule_id");
-                String unitCode = item.unitCode() != null && !item.unitCode().isBlank()
-                        ? item.unitCode().trim() : String.valueOf(pRow.get("unit_code"));
-                BigDecimal unitPrice;
-                String currency;
-                if (requireApproved || approvedPrices.hasApprovedV3ProgramPrices(cruiseId)) {
-                    var approved = approvedPrices.resolveServiceSchedulePrice(cruiseId, resolvedScheduleId);
-                    if (approved.isEmpty()) {
-                        throw new BusinessException(HttpStatus.CONFLICT, "PROGRAM_PRICE_NOT_APPROVED",
-                                "Dịch vụ chưa có giá bán chính thức được OPS duyệt trên chuyến.");
+                if (!progRows.isEmpty()) {
+                    var eligibleRows = progRows.stream()
+                            .filter(r -> !"MENU_ONLY".equals(String.valueOf(r.get("fulfillment_mode"))))
+                            .toList();
+                    if (eligibleRows.isEmpty()) {
+                        throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "SERVICE_MENU_ONLY_NOT_PACKAGABLE",
+                                "Lịch dịch vụ này chỉ bán sản phẩm theo menu (MENU_ONLY), không thể đưa vào quyền lợi gói dịch vụ.");
                     }
-                    unitPrice = approved.get().amount();
-                    currency = approved.get().currency();
-                    unitCode = approved.get().unitCode();
+                    var pRow = eligibleRows.getFirst();
+                    UUID resolvedScheduleId = (UUID) pRow.get("service_schedule_id");
+                    String unitCode = item.unitCode() != null && !item.unitCode().isBlank()
+                            ? item.unitCode().trim() : String.valueOf(pRow.get("unit_code"));
+                    BigDecimal unitPrice;
+                    String currency;
+                    if (requireApproved || approvedPrices.hasApprovedV3ProgramPrices(cruiseId)) {
+                        var approved = approvedPrices.resolveServiceSchedulePrice(cruiseId, resolvedScheduleId);
+                        if (approved.isEmpty()) {
+                            throw new BusinessException(HttpStatus.CONFLICT, "PROGRAM_PRICE_NOT_APPROVED",
+                                    "Dịch vụ chưa có giá bán chính thức được OPS duyệt trên chuyến.");
+                        }
+                        unitPrice = approved.get().amount();
+                        currency = approved.get().currency();
+                        unitCode = approved.get().unitCode();
+                    } else {
+                        unitPrice = (BigDecimal) pRow.get("sale_price");
+                        currency = (String) pRow.get("currency");
+                    }
+                    if (unitPrice == null || unitPrice.signum() < 0 || currency == null || currency.isBlank()) {
+                        throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "V3_PROGRAM_PRICE_REQUIRED",
+                                "Dịch vụ thiếu giá bán hợp lệ.");
+                    }
+                    Integer cap = pRow.get("cap") == null ? null : ((Number) pRow.get("cap")).intValue();
+                    out.add(new ResolvedComponent(ComponentKind.SERVICE, serviceId, resolvedScheduleId,
+                            String.valueOf(pRow.get("service_name")), item.quantityLimit(), unitCode, unitPrice, currency.trim(), cap));
                 } else {
-                    unitPrice = (BigDecimal) pRow.get("sale_price");
-                    currency = (String) pRow.get("currency");
+                    // Task 7: Allow services selected in the cruise program (CruiseServiceLocationRequest,
+                    // CruisePlannedService, CruiseAvailablePackageService, or CruiseSupplyAssignment) even before
+                    // downstream ServiceSchedule slots are created by Ship Manager / OPS.
+                    if (scheduleId != null) {
+                        throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "SERVICE_PACKAGE_PROGRAM_MISSING",
+                                "Lịch phục vụ dịch vụ không nằm trong chương trình hợp lệ của chuyến.");
+                    }
+                    var plannedRows = jdbc.queryForList("""
+                            SELECT s.service_id, s.service_name, s.unit_code, s.price AS sale_price,
+                                   s.currency_code AS currency, s.capacity AS cap
+                            FROM "Service" s
+                            WHERE s.service_id=? AND s.status='ACTIVE'
+                              AND (
+                                  EXISTS (SELECT 1 FROM "CruiseServiceLocationRequest" r WHERE r.cruise_id=? AND r.service_id=s.service_id AND r.status IN ('PENDING','CONFIRMED'))
+                                  OR EXISTS (SELECT 1 FROM "CruisePlannedService" p WHERE p.cruise_id=? AND p.service_id=s.service_id)
+                                  OR EXISTS (SELECT 1 FROM "CruiseAvailablePackageService" a WHERE a.cruise_id=? AND a.service_id=s.service_id)
+                                  OR EXISTS (SELECT 1 FROM "CruiseSupplyAssignment" csa WHERE csa.cruise_id=? AND csa.service_id=s.service_id AND csa.status IN ('DRAFT','CONFIRMED'))
+                              )
+                            """, serviceId, cruiseId, cruiseId, cruiseId, cruiseId);
+                    if (plannedRows.isEmpty()) {
+                        throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "SERVICE_PACKAGE_PROGRAM_MISSING",
+                                "Dịch vụ không nằm trong chương trình hợp lệ của chuyến.");
+                    }
+                    String fulfillmentMode = resolveServiceFulfillmentMode(cruiseId, serviceId);
+                    if ("MENU_ONLY".equals(fulfillmentMode)) {
+                        throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "SERVICE_MENU_ONLY_NOT_PACKAGABLE",
+                                "Dịch vụ này chỉ bán sản phẩm theo menu (MENU_ONLY), không thể đưa vào quyền lợi gói dịch vụ.");
+                    }
+                    var pRow = plannedRows.getFirst();
+                    String unitCode = item.unitCode() != null && !item.unitCode().isBlank()
+                            ? item.unitCode().trim() : String.valueOf(pRow.get("unit_code"));
+                    BigDecimal unitPrice;
+                    String currency;
+                    if (requireApproved || approvedPrices.hasApprovedV3ProgramPrices(cruiseId)) {
+                        var approved = approvedPrices.resolveSingleServicePrice(cruiseId, serviceId);
+                        if (approved.isEmpty()) {
+                            throw new BusinessException(HttpStatus.CONFLICT, "PROGRAM_PRICE_NOT_APPROVED",
+                                    "Dịch vụ chưa có giá bán chính thức được OPS duyệt trên chuyến.");
+                        }
+                        unitPrice = approved.get().amount();
+                        currency = approved.get().currency();
+                        unitCode = approved.get().unitCode();
+                    } else {
+                        unitPrice = (BigDecimal) pRow.get("sale_price");
+                        currency = (String) pRow.get("currency");
+                    }
+                    if (unitPrice == null || unitPrice.signum() < 0 || currency == null || currency.isBlank()) {
+                        throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "V3_PROGRAM_PRICE_REQUIRED",
+                                "Dịch vụ thiếu giá bán hợp lệ.");
+                    }
+                    Integer cap = pRow.get("cap") == null ? null : ((Number) pRow.get("cap")).intValue();
+                    out.add(new ResolvedComponent(ComponentKind.SERVICE, serviceId, null,
+                            String.valueOf(pRow.get("service_name")), item.quantityLimit(), unitCode, unitPrice, currency.trim(), cap));
                 }
-                if (unitPrice == null || unitPrice.signum() < 0 || currency == null || currency.isBlank()) {
-                    throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "V3_PROGRAM_PRICE_REQUIRED",
-                            "Dịch vụ thiếu giá bán hợp lệ.");
-                }
-                Integer cap = pRow.get("cap") == null ? null : ((Number) pRow.get("cap")).intValue();
-                out.add(new ResolvedComponent(ComponentKind.SERVICE, serviceId, resolvedScheduleId,
-                        String.valueOf(pRow.get("service_name")), item.quantityLimit(), unitCode, unitPrice, currency.trim(), cap));
             } else {
                 UUID actId = item.occurrenceId() != null ? item.occurrenceId() : item.resourceId();
                 if (actId == null) {
@@ -1019,11 +1301,132 @@ public class CruiseServiceBundleService {
         return raw.max(BigDecimal.ZERO);
     }
 
+    private String resolveServiceFulfillmentMode(UUID cruiseId, UUID serviceId) {
+        List<String> modes = jdbc.queryForList("""
+                SELECT DISTINCT o.fulfillment_mode
+                FROM "CruiseSupplyAssignment" a
+                JOIN "SupplierContractOffering" o ON o.offering_id = a.offering_id
+                WHERE a.cruise_id=? AND a.status IN ('DRAFT','CONFIRMED')
+                  AND (a.service_id=? OR o.service_id=?)
+                """, String.class, cruiseId, serviceId, serviceId);
+        if (modes.isEmpty()) return "SERVICE_ONLY";
+        if (modes.stream().anyMatch(m -> "SERVICE_ONLY".equals(m))) return "SERVICE_ONLY";
+        if (modes.stream().anyMatch(m -> "HYBRID".equals(m))) return "HYBRID";
+        return modes.getFirst();
+    }
+
+    private List<BundleComponentOption> buildComponentOptions(UUID cruiseId) {
+        List<BundleComponentOption> options = new ArrayList<>();
+        boolean hasApproved = approvedPrices.hasApprovedV3ProgramPrices(cruiseId);
+
+        // 1. Canonical cruise services: union of ServiceSchedule, CruiseServiceLocationRequest,
+        // CruisePlannedService, CruiseAvailablePackageService, CruiseSupplyAssignment
+        var svcRows = jdbc.queryForList("""
+                SELECT s.service_id, s.service_code, s.service_name, s.unit_code, s.price, s.currency_code,
+                       (SELECT w.service_schedule_id FROM "ServiceSchedule" w
+                        WHERE w.cruise_id=? AND w.service_id=s.service_id AND w.status<>'CANCELLED'
+                          AND w.cruise_stop_id IS NULL AND w.operational_window_id IS NULL
+                        ORDER BY w.starts_at LIMIT 1) AS schedule_id,
+                       (SELECT w.proposed_sale_amount FROM "ServiceSchedule" w
+                        WHERE w.cruise_id=? AND w.service_id=s.service_id AND w.status<>'CANCELLED'
+                          AND w.cruise_stop_id IS NULL AND w.operational_window_id IS NULL
+                        ORDER BY w.starts_at LIMIT 1) AS proposed_price,
+                       (SELECT w.proposed_sale_currency FROM "ServiceSchedule" w
+                        WHERE w.cruise_id=? AND w.service_id=s.service_id AND w.status<>'CANCELLED'
+                          AND w.cruise_stop_id IS NULL AND w.operational_window_id IS NULL
+                        ORDER BY w.starts_at LIMIT 1) AS proposed_currency,
+                       (SELECT r.status FROM "CruiseServiceLocationRequest" r
+                        WHERE r.cruise_id=? AND r.service_id=s.service_id AND r.status IN ('PENDING','CONFIRMED')
+                        ORDER BY r.requested_at DESC LIMIT 1) AS location_status
+                FROM "Service" s
+                WHERE s.status='ACTIVE'
+                  AND (
+                      EXISTS (SELECT 1 FROM "ServiceSchedule" w WHERE w.cruise_id=? AND w.service_id=s.service_id AND w.status<>'CANCELLED' AND w.cruise_stop_id IS NULL AND w.operational_window_id IS NULL)
+                      OR EXISTS (SELECT 1 FROM "CruiseServiceLocationRequest" r WHERE r.cruise_id=? AND r.service_id=s.service_id AND r.status IN ('PENDING','CONFIRMED'))
+                      OR EXISTS (SELECT 1 FROM "CruisePlannedService" p WHERE p.cruise_id=? AND p.service_id=s.service_id)
+                      OR EXISTS (SELECT 1 FROM "CruiseAvailablePackageService" a WHERE a.cruise_id=? AND a.service_id=s.service_id)
+                      OR EXISTS (SELECT 1 FROM "CruiseSupplyAssignment" csa WHERE csa.cruise_id=? AND csa.service_id=s.service_id AND csa.status IN ('DRAFT','CONFIRMED'))
+                  )
+                ORDER BY s.service_name, s.service_id
+                """, cruiseId, cruiseId, cruiseId, cruiseId, cruiseId, cruiseId, cruiseId, cruiseId, cruiseId);
+
+        for (var r : svcRows) {
+            UUID svcId = (UUID) r.get("service_id");
+            UUID schId = (UUID) r.get("schedule_id");
+            String fulfillmentMode = resolveServiceFulfillmentMode(cruiseId, svcId);
+            String unitCode = r.get("unit_code") == null ? "UNIT" : String.valueOf(r.get("unit_code"));
+            BigDecimal refPrice = r.get("proposed_price") != null ? (BigDecimal) r.get("proposed_price") : (BigDecimal) r.get("price");
+            String currency = r.get("proposed_currency") != null ? String.valueOf(r.get("proposed_currency"))
+                    : (r.get("currency_code") == null ? "VND" : String.valueOf(r.get("currency_code")));
+            String priceStatus = "ESTIMATED";
+            var approved = schId != null
+                    ? approvedPrices.resolveServiceSchedulePrice(cruiseId, schId)
+                    : approvedPrices.resolveSingleServicePrice(cruiseId, svcId);
+            if (approved.isPresent()) {
+                refPrice = approved.get().amount();
+                currency = approved.get().currency();
+                unitCode = approved.get().unitCode();
+                priceStatus = "APPROVED";
+            } else if (refPrice == null || refPrice.signum() < 0) {
+                priceStatus = "MISSING";
+            }
+
+            List<String> blockers = new ArrayList<>();
+            if ("MENU_ONLY".equals(fulfillmentMode)) {
+                blockers.add("SERVICE_MENU_ONLY_NOT_PACKAGABLE");
+            }
+            if ("MISSING".equals(priceStatus)) {
+                blockers.add("V3_PROGRAM_PRICE_REQUIRED");
+            } else if (hasApproved && !"APPROVED".equals(priceStatus)) {
+                blockers.add("PROGRAM_PRICE_NOT_APPROVED");
+            }
+            String st = schId != null ? "SCHEDULED"
+                    : (r.get("location_status") != null ? String.valueOf(r.get("location_status")) : "PLANNED");
+            options.add(new BundleComponentOption(
+                    ComponentKind.SERVICE, svcId, schId,
+                    (String) r.get("service_code"), String.valueOf(r.get("service_name")),
+                    unitCode, refPrice, currency.trim(), fulfillmentMode, st, priceStatus,
+                    blockers.isEmpty(), List.copyOf(blockers)));
+        }
+
+        // 2. Canonical cruise onboard activities (occurrences only, never catalog definitions)
+        var actRows = jdbc.queryForList("""
+                SELECT onboard_activity_id, activity_code, activity_name, price, currency_code, status
+                FROM "OnboardActivity"
+                WHERE cruise_id=? AND NOT catalog_entry AND status<>'CANCELLED'
+                ORDER BY start_time NULLS LAST, activity_name, onboard_activity_id
+                """, cruiseId);
+        for (var a : actRows) {
+            UUID actId = (UUID) a.get("onboard_activity_id");
+            BigDecimal refPrice = (BigDecimal) a.get("price");
+            String currency = a.get("currency_code") == null ? "VND" : String.valueOf(a.get("currency_code"));
+            String priceStatus = "ESTIMATED";
+            var approved = approvedPrices.findByOccurrence(cruiseId, "ACTIVITY", actId);
+            if (approved.isPresent()) {
+                refPrice = approved.get().amount();
+                currency = approved.get().currency();
+                priceStatus = "APPROVED";
+            } else if (refPrice == null || refPrice.signum() < 0) {
+                priceStatus = "MISSING";
+            }
+            List<String> blockers = new ArrayList<>();
+            if ("MISSING".equals(priceStatus)) {
+                blockers.add("V3_PROGRAM_PRICE_REQUIRED");
+            } else if (hasApproved && !"APPROVED".equals(priceStatus)) {
+                blockers.add("PROGRAM_PRICE_NOT_APPROVED");
+            }
+            options.add(new BundleComponentOption(
+                    ComponentKind.ACTIVITY, actId, actId,
+                    (String) a.get("activity_code"), String.valueOf(a.get("activity_name")),
+                    "PERSON", refPrice, currency.trim(), "ONBOARD_ACTIVITY",
+                    String.valueOf(a.get("status")), priceStatus,
+                    blockers.isEmpty(), List.copyOf(blockers)));
+        }
+        return List.copyOf(options);
+    }
+
     private void validateInput(UUID cruiseId, BundleInput input, boolean updating) {
         if (input == null) throw new BusinessException(HttpStatus.BAD_REQUEST, "SERVICE_PACKAGE_INVALID", "Thiếu thông tin gói.");
-        if (!updating && (input.packageCode() == null || input.packageCode().isBlank())) {
-            throw new BusinessException(HttpStatus.BAD_REQUEST, "SERVICE_PACKAGE_CODE_REQUIRED", "Mã gói là bắt buộc.");
-        }
         if (input.packageName() == null || input.packageName().isBlank()) {
             throw new BusinessException(HttpStatus.BAD_REQUEST, "SERVICE_PACKAGE_NAME_REQUIRED", "Tên gói là bắt buộc.");
         }

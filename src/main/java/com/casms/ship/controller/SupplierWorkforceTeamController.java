@@ -147,6 +147,13 @@ public class SupplierWorkforceTeamController {
         return ApiResponse.success(service.listRequirements(shipId, shipTypeId, status));
     }
 
+    @GetMapping("/workforce-requirements/{requirementId}")
+    @PreAuthorize("hasAnyRole('OPERATIONS_MANAGER','CRUISE_MANAGER','SHIP_MANAGER','FINANCE_OFFICER')")
+    public ApiResponse<SupplierWorkforceTeamService.RequirementView> getRequirement(
+            @PathVariable UUID requirementId) {
+        return ApiResponse.success(service.getRequirement(requirementId));
+    }
+
     @PostMapping("/workforce-requirements")
     @ResponseStatus(HttpStatus.CREATED)
     @PreAuthorize("hasRole('OPERATIONS_MANAGER')")

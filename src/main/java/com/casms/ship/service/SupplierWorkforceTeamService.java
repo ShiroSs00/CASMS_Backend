@@ -67,7 +67,8 @@ public class SupplierWorkforceTeamService {
                                   Map<String, Integer> minimumRoleCounts, Map<String, Object> credentialRequirements,
                                   String evidence, LocalDate effectiveFrom, LocalDate effectiveTo,
                                   String status, UUID approvedBy, Instant approvedAt,
-                                  boolean planningReady, boolean operationalReady, String dataOrigin) {}
+                                  boolean planningReady, boolean operationalReady, String dataOrigin,
+                                  boolean canEdit, boolean canApprove, List<String> blockers) {}
 
     public record RequirementInput(String requirementCode, UUID shipTypeId, UUID shipId, String trafficScope,
                                    int maxServicePassengers, int minCrew, int minHousekeeping,
@@ -95,7 +96,7 @@ public class SupplierWorkforceTeamService {
 
     @Transactional
     public TeamView createTeam(UUID supplierId, TeamInput input) {
-        requireSupplierExists(supplierId);
+        requireSupplierForUpdate(supplierId);
         validateTeamInput(input, true);
         String teamType = normalize(input.teamType());
         requireTeamCapability(supplierId, teamType);
@@ -266,6 +267,11 @@ public class SupplierWorkforceTeamService {
         return jdbc.query(sql.toString(), (rs, i) -> mapRequirement(rs), params.toArray());
     }
 
+    @Transactional(readOnly = true)
+    public RequirementView getRequirement(UUID requirementId) {
+        return readRequirement(requirementId);
+    }
+
     @Transactional
     public RequirementView createRequirement(RequirementInput input) {
         validateRequirementInput(input);
@@ -331,16 +337,36 @@ public class SupplierWorkforceTeamService {
         if ("RETIRED".equals(status)) {
             throw conflict("WORKFORCE_REQUIREMENT_RETIRED", "Không thể duyệt định mức đã RETIRED.");
         }
-        if ("ESTIMATE".equals(status)) {
-            throw invalid("WORKFORCE_REQUIREMENT_ESTIMATE_NOT_APPROVABLE",
-                    "Không được tự kích hoạt bản dự toán ESTIMATE; OPS phải cấu hình đầy đủ tàu/loại tàu và căn cứ định biên.");
+        if ("APPROVED".equals(status)) {
+            throw conflict("WORKFORCE_REQUIREMENT_ALREADY_APPROVED", "Định mức đã được phê duyệt và không thể duyệt lại.");
         }
         if (expectedRevision != null && expectedRevision != currentRev) {
             throw conflict("WORKFORCE_REQUIREMENT_REVISION_STALE", "Phiên bản định mức đã thay đổi.");
         }
-        if (row.get("ship_id") == null && row.get("ship_type_id") == null) {
-            throw invalid("WORKFORCE_REQUIREMENT_TARGET_REQUIRED",
-                    "Định mức APPROVED bắt buộc gắn với tàu cụ thể (shipId) hoặc loại tàu (shipTypeId).");
+        UUID shipId = (UUID) row.get("ship_id");
+        UUID shipTypeId = (UUID) row.get("ship_type_id");
+        String trafficScope = row.get("traffic_scope") == null ? null : String.valueOf(row.get("traffic_scope"));
+        int maxPax = ((Number) row.get("max_service_passengers")).intValue();
+        int minCrew = ((Number) row.get("min_crew")).intValue();
+        int minHk = ((Number) row.get("min_housekeeping")).intValue();
+        Map<String, Integer> roleCounts = parseRoleCounts(row.get("minimum_role_counts_json") == null ? null : String.valueOf(row.get("minimum_role_counts_json")));
+        String evidence = row.get("evidence") == null ? null : String.valueOf(row.get("evidence"));
+        LocalDate effectiveFrom = toLocalDate(row.get("effective_from"));
+        LocalDate effectiveTo = toLocalDate(row.get("effective_to"));
+
+        List<String> blockers = evaluateRequirementApprovalBlockers(
+                requirementId, shipId, shipTypeId, trafficScope, maxPax, minCrew, minHk,
+                roleCounts, evidence, effectiveFrom, effectiveTo, status);
+        if (!blockers.isEmpty()) {
+            String primary = blockers.getFirst();
+            if ("WORKFORCE_REQUIREMENT_SCOPE_OVERLAP".equals(primary)) {
+                throw new BusinessException(HttpStatus.CONFLICT, primary,
+                        "Đã tồn tại định mức APPROVED trùng phạm vi tàu/loại tàu, tuyến và khoảng thời gian hiệu lực.",
+                        Map.of("blockers", blockers));
+            }
+            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, primary,
+                    requirementBlockerMessage(primary),
+                    Map.of("blockers", blockers));
         }
         jdbc.update("""
                 UPDATE "ShipWorkforceRequirement"
@@ -544,6 +570,12 @@ public class SupplierWorkforceTeamService {
         if (normalizeRoleCounts(input.minimumRoleCounts()).isEmpty()) {
             throw invalid("WORKFORCE_REQUIREMENT_ROLES_REQUIRED", "minimumRoleCounts không được rỗng.");
         }
+        if (input.shipId() != null && !shipExists(input.shipId())) {
+            throw invalid("WORKFORCE_REQUIREMENT_SHIP_NOT_FOUND", "Tàu được chọn không tồn tại.");
+        }
+        if (input.shipTypeId() != null && !shipTypeExists(input.shipTypeId())) {
+            throw invalid("WORKFORCE_REQUIREMENT_SHIP_TYPE_NOT_FOUND", "Loại tàu được chọn không tồn tại.");
+        }
     }
 
     private Map<String, Object> lockTeamRow(UUID supplierId, UUID teamId) {
@@ -557,7 +589,10 @@ public class SupplierWorkforceTeamService {
 
     private Map<String, Object> lockRequirementRow(UUID requirementId) {
         var rows = jdbc.queryForList("""
-                SELECT requirement_id, status, revision, ship_id, ship_type_id
+                SELECT requirement_id, status, revision, ship_id, ship_type_id, traffic_scope,
+                       max_service_passengers, min_crew, min_housekeeping,
+                       minimum_role_counts::text AS minimum_role_counts_json,
+                       evidence, effective_from, effective_to
                 FROM "ShipWorkforceRequirement"
                 WHERE requirement_id=? FOR UPDATE
                 """, requirementId);
@@ -675,8 +710,19 @@ public class SupplierWorkforceTeamService {
     }
 
     private RequirementView mapRequirement(java.sql.ResultSet rs) throws java.sql.SQLException {
+        UUID requirementId = rs.getObject(1, UUID.class);
         var approvedTs = rs.getTimestamp(17);
         String code = rs.getString(2);
+        UUID shipTypeId = rs.getObject(4, UUID.class);
+        UUID shipId = rs.getObject(5, UUID.class);
+        String trafficScope = rs.getString(6);
+        int maxPax = rs.getInt(7);
+        int minCrew = rs.getInt(8);
+        int minHk = rs.getInt(9);
+        Map<String, Integer> roleCounts = parseRoleCounts(rs.getString(10));
+        String evidence = rs.getString(12);
+        LocalDate effectiveFrom = rs.getObject(13, LocalDate.class);
+        LocalDate effectiveTo = rs.getObject(14, LocalDate.class);
         String st = rs.getString(15);
         boolean opReady = "APPROVED".equals(st);
         boolean planReady = opReady || ("ESTIMATE".equals(st) && Boolean.TRUE.equals(jdbc.queryForObject("""
@@ -685,29 +731,128 @@ public class SupplierWorkforceTeamService {
                     WHERE entity_kind='PLAN_REQUIREMENT' AND source_kind='ESTIMATE' AND entity_code=?
                 )
                 """, Boolean.class, code)));
+        boolean canEdit = "ESTIMATE".equals(st) || "DRAFT".equals(st);
+        List<String> blockers = canEdit
+                ? evaluateRequirementApprovalBlockers(
+                        requirementId, shipId, shipTypeId, trafficScope, maxPax, minCrew, minHk,
+                        roleCounts, evidence, effectiveFrom, effectiveTo, st)
+                : List.of();
+        boolean canApprove = canEdit && blockers.isEmpty();
         return new RequirementView(
-                rs.getObject(1, UUID.class),
+                requirementId,
                 code,
                 rs.getLong(3),
-                rs.getObject(4, UUID.class),
-                rs.getObject(5, UUID.class),
-                rs.getString(6),
-                rs.getInt(7),
-                rs.getInt(8),
-                rs.getInt(9),
-                parseRoleCounts(rs.getString(10)),
+                shipTypeId,
+                shipId,
+                trafficScope,
+                maxPax,
+                minCrew,
+                minHk,
+                roleCounts,
                 parseGenericMap(rs.getString(11)),
-                rs.getString(12),
-                rs.getObject(13, LocalDate.class),
-                rs.getObject(14, LocalDate.class),
+                evidence,
+                effectiveFrom,
+                effectiveTo,
                 st,
                 rs.getObject(16, UUID.class),
                 approvedTs == null ? null : approvedTs.toInstant(),
-                planReady, opReady, "ESTIMATE".equals(st) ? "ESTIMATE" : "OPERATIONAL");
+                planReady, opReady, "ESTIMATE".equals(st) ? "ESTIMATE" : "OPERATIONAL",
+                canEdit, canApprove, blockers);
+    }
+
+    private List<String> evaluateRequirementApprovalBlockers(
+            UUID requirementId, UUID shipId, UUID shipTypeId, String trafficScope,
+            int maxServicePassengers, int minCrew, int minHousekeeping,
+            Map<String, Integer> minimumRoleCounts, String evidence,
+            LocalDate effectiveFrom, LocalDate effectiveTo, String status) {
+        List<String> blockers = new ArrayList<>();
+        if (shipId == null && shipTypeId == null) {
+            blockers.add("WORKFORCE_REQUIREMENT_TARGET_REQUIRED");
+        } else {
+            if (shipId != null && !shipExists(shipId)) {
+                blockers.add("WORKFORCE_REQUIREMENT_SHIP_NOT_FOUND");
+            }
+            if (shipTypeId != null && !shipTypeExists(shipTypeId)) {
+                blockers.add("WORKFORCE_REQUIREMENT_SHIP_TYPE_NOT_FOUND");
+            }
+        }
+        if (!TRAFFIC_SCOPES.contains(normalize(trafficScope))) {
+            blockers.add("WORKFORCE_TRAFFIC_SCOPE_INVALID");
+        }
+        if (maxServicePassengers <= 0 || minCrew <= 0 || minHousekeeping <= 0) {
+            blockers.add("WORKFORCE_REQUIREMENT_NUMBERS_INVALID");
+        }
+        if (evidence == null || evidence.isBlank()) {
+            blockers.add("WORKFORCE_REQUIREMENT_EVIDENCE_REQUIRED");
+        }
+        if (minimumRoleCounts == null || minimumRoleCounts.isEmpty()) {
+            blockers.add("WORKFORCE_REQUIREMENT_ROLES_REQUIRED");
+        }
+        if (effectiveFrom == null || (effectiveTo != null && !effectiveTo.isAfter(effectiveFrom))) {
+            blockers.add("WORKFORCE_REQUIREMENT_DATES_INVALID");
+        }
+        if (blockers.isEmpty() && ("DRAFT".equals(status) || "ESTIMATE".equals(status))) {
+            Boolean overlaps = jdbc.queryForObject("""
+                    SELECT EXISTS (
+                        SELECT 1 FROM "ShipWorkforceRequirement" r
+                        WHERE r.status = 'APPROVED'
+                          AND r.requirement_id <> ?
+                          AND r.ship_id IS NOT DISTINCT FROM ?
+                          AND r.ship_type_id IS NOT DISTINCT FROM ?
+                          AND r.traffic_scope = ?
+                          AND r.max_service_passengers = ?
+                          AND r.effective_from < COALESCE(?::date, 'infinity'::date)
+                          AND COALESCE(r.effective_to, 'infinity'::date) > ?::date
+                    )
+                    """, Boolean.class,
+                    requirementId, shipId, shipTypeId, normalize(trafficScope), maxServicePassengers,
+                    effectiveTo == null ? null : Date.valueOf(effectiveTo),
+                    Date.valueOf(effectiveFrom));
+            if (Boolean.TRUE.equals(overlaps)) {
+                blockers.add("WORKFORCE_REQUIREMENT_SCOPE_OVERLAP");
+            }
+        }
+        return List.copyOf(blockers);
+    }
+
+    private boolean shipExists(UUID shipId) {
+        return !jdbc.queryForList("SELECT ship_id FROM \"Ship\" WHERE ship_id=?", UUID.class, shipId).isEmpty();
+    }
+
+    private boolean shipTypeExists(UUID shipTypeId) {
+        return !jdbc.queryForList("SELECT ship_type_id FROM \"ShipType\" WHERE ship_type_id=?", UUID.class, shipTypeId).isEmpty();
+    }
+
+    private static LocalDate toLocalDate(Object val) {
+        if (val == null) return null;
+        if (val instanceof LocalDate ld) return ld;
+        if (val instanceof Date d) return d.toLocalDate();
+        return LocalDate.parse(String.valueOf(val));
+    }
+
+    private static String requirementBlockerMessage(String code) {
+        return switch (code) {
+            case "WORKFORCE_REQUIREMENT_TARGET_REQUIRED" ->
+                    "Định mức APPROVED bắt buộc gắn với tàu cụ thể (shipId) hoặc loại tàu (shipTypeId).";
+            case "WORKFORCE_REQUIREMENT_SHIP_NOT_FOUND" -> "Tàu được gắn trong định mức không tồn tại.";
+            case "WORKFORCE_REQUIREMENT_SHIP_TYPE_NOT_FOUND" -> "Loại tàu được gắn trong định mức không tồn tại.";
+            case "WORKFORCE_REQUIREMENT_EVIDENCE_REQUIRED" -> "Thiếu căn cứ định biên (evidence).";
+            case "WORKFORCE_REQUIREMENT_ROLES_REQUIRED" -> "Thiếu danh sách chức danh tối thiểu (minimumRoleCounts).";
+            case "WORKFORCE_REQUIREMENT_NUMBERS_INVALID" -> "Sức chứa và định biên tối thiểu phải > 0.";
+            case "WORKFORCE_REQUIREMENT_DATES_INVALID" -> "Khoảng ngày hiệu lực định mức không hợp lệ.";
+            case "WORKFORCE_TRAFFIC_SCOPE_INVALID" -> "Phạm vi tuyến (trafficScope) không hợp lệ.";
+            default -> "Định mức chưa đủ điều kiện phê duyệt: " + code;
+        };
     }
 
     private void requireSupplierExists(UUID supplierId) {
         if (jdbc.queryForList("SELECT supplier_id FROM \"Supplier\" WHERE supplier_id=?", UUID.class, supplierId).isEmpty()) {
+            throw new ResourceNotFoundException("Supplier", supplierId);
+        }
+    }
+
+    private void requireSupplierForUpdate(UUID supplierId) {
+        if (jdbc.queryForList("SELECT supplier_id FROM \"Supplier\" WHERE supplier_id=? FOR UPDATE", UUID.class, supplierId).isEmpty()) {
             throw new ResourceNotFoundException("Supplier", supplierId);
         }
     }

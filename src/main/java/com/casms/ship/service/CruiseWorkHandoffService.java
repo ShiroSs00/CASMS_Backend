@@ -293,20 +293,71 @@ public class CruiseWorkHandoffService {
         return "COMPLETED".equals(currentRevision(cruiseId, Group.ASM).status());
     }
 
+    private boolean isV3CabinFirstCruise(UUID cruiseId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT (
+                    EXISTS (SELECT 1 FROM "StaffingRequest" sr WHERE sr.cruise_id=? AND sr.workflow_version='V3')
+                    OR EXISTS (SELECT 1 FROM "TourPackage" tp WHERE tp.owner_cruise_id=? AND tp.commercial_model='SERVICE_BUNDLE')
+                    OR EXISTS (SELECT 1 FROM "CruiseRoomPriceProposal" crp WHERE crp.cruise_id=?)
+                    OR NOT EXISTS (SELECT 1 FROM "DepartureFarePackage" dfp WHERE dfp.cruise_id=? AND dfp.status='ACTIVE')
+                )
+                AND NOT EXISTS (
+                    SELECT 1 FROM "BookingFareSnapshot" bfs
+                    JOIN "Booking" b ON b.booking_id = bfs.booking_id
+                    WHERE b.cruise_id=?
+                )
+                """, Boolean.class, cruiseId, cruiseId, cruiseId, cruiseId, cruiseId));
+    }
+
     private List<ItineraryProgramPolicy.Issue> asmIssues(UUID cruiseId) {
         var issues = new ArrayList<>(programPolicy.issues(cruiseId));
         issues.addAll(programPolicy.v3CommercialSupplyIssues(cruiseId));
-        if (packageCoverage != null) {
-            issues.addAll(packageCoverage.missingIssues(cruiseId));
+        if (!isV3CabinFirstCruise(cruiseId)) {
+            if (packageCoverage != null) {
+                issues.addAll(packageCoverage.missingIssues(cruiseId));
+            }
+            packagePrograms.missing(cruiseId, true).stream()
+                    .map(row -> new ItineraryProgramPolicy.Issue("PACKAGE_PROGRAM_COMPONENT_MISSING",
+                            row.resourceType().name(), row.resourceId(), "Bổ sung thành phần thuộc gói: " + row.resourceName()))
+                    .distinct().forEach(issues::add);
+            packagePrograms.missingRequiredShoreTours(cruiseId).stream()
+                    .map(tour -> new ItineraryProgramPolicy.Issue("PACKAGE_SHORE_TOUR_MISSING", "EXCURSION",
+                            tour.id(), "Điều chỉnh gói du thuyền có tour trên bờ không còn trong chuyến: " + tour.name()))
+                    .forEach(issues::add);
+        } else {
+            // Task 10: For Cabin-first V3 cruises, validate only V3 SERVICE_BUNDLE component integrity
+            // (never legacy DepartureFarePackage cabin-tier prices or PACKAGE_SHORE_TOUR_MISSING).
+            jdbc.query("""
+                    SELECT tp.tour_package_id, tp.package_name, a.onboard_activity_id, a.activity_name
+                    FROM "TourPackage" tp
+                    JOIN "TourPackageActivity" tpa ON tpa.tour_package_id = tp.tour_package_id
+                    JOIN "OnboardActivity" a ON a.onboard_activity_id = tpa.onboard_activity_id
+                    WHERE tp.owner_cruise_id=? AND tp.commercial_model='SERVICE_BUNDLE' AND tp.status::text NOT IN ('ARCHIVED','CANCELLED','EXPIRED')
+                      AND (a.cruise_id IS DISTINCT FROM ? OR a.catalog_entry OR a.status='CANCELLED')
+                    """, rs -> {
+                issues.add(new ItineraryProgramPolicy.Issue("SERVICE_PACKAGE_PROGRAM_MISSING", "ACTIVITY",
+                        rs.getObject(3, UUID.class),
+                        "Gói dịch vụ \"" + rs.getString(2) + "\" tham chiếu hoạt động không còn hợp lệ trên chuyến: " + rs.getString(4)));
+            }, cruiseId, cruiseId);
+            jdbc.query("""
+                    SELECT tp.tour_package_id, tp.package_name, s.service_id, s.service_name
+                    FROM "TourPackage" tp
+                    JOIN "TourPackageService" tps ON tps.tour_package_id = tp.tour_package_id
+                    JOIN "Service" s ON s.service_id = tps.service_id
+                    WHERE tp.owner_cruise_id=? AND tp.commercial_model='SERVICE_BUNDLE' AND tp.status::text NOT IN ('ARCHIVED','CANCELLED','EXPIRED')
+                      AND NOT (
+                          EXISTS (SELECT 1 FROM "ServiceSchedule" w WHERE w.cruise_id=? AND w.service_id=s.service_id AND w.status<>'CANCELLED' AND w.cruise_stop_id IS NULL AND w.operational_window_id IS NULL)
+                          OR EXISTS (SELECT 1 FROM "CruiseServiceLocationRequest" r WHERE r.cruise_id=? AND r.service_id=s.service_id AND r.status IN ('PENDING','CONFIRMED'))
+                          OR EXISTS (SELECT 1 FROM "CruisePlannedService" p WHERE p.cruise_id=? AND p.service_id=s.service_id)
+                          OR EXISTS (SELECT 1 FROM "CruiseAvailablePackageService" av WHERE av.cruise_id=? AND av.service_id=s.service_id)
+                          OR EXISTS (SELECT 1 FROM "CruiseSupplyAssignment" csa WHERE csa.cruise_id=? AND csa.service_id=s.service_id AND csa.status IN ('DRAFT','CONFIRMED'))
+                      )
+                    """, rs -> {
+                issues.add(new ItineraryProgramPolicy.Issue("SERVICE_PACKAGE_PROGRAM_MISSING", "SERVICE",
+                        rs.getObject(3, UUID.class),
+                        "Gói dịch vụ \"" + rs.getString(2) + "\" tham chiếu dịch vụ không còn trong chương trình chuyến: " + rs.getString(4)));
+            }, cruiseId, cruiseId, cruiseId, cruiseId, cruiseId, cruiseId);
         }
-        packagePrograms.missing(cruiseId, true).stream()
-                .map(row -> new ItineraryProgramPolicy.Issue("PACKAGE_PROGRAM_COMPONENT_MISSING",
-                        row.resourceType().name(), row.resourceId(), "Bổ sung thành phần thuộc gói: " + row.resourceName()))
-                .distinct().forEach(issues::add);
-        packagePrograms.missingRequiredShoreTours(cruiseId).stream()
-                .map(tour -> new ItineraryProgramPolicy.Issue("PACKAGE_SHORE_TOUR_MISSING", "EXCURSION",
-                        tour.id(), "Điều chỉnh gói du thuyền có tour trên bờ không còn trong chuyến: " + tour.name()))
-                .forEach(issues::add);
         // SPEC_108 (R013, R076, R078, R088): ASM handoff is decoupled from passenger service reservation slots
         // (ServiceSchedule), individual staff assignment, and downstream operational window setup.
         return issues;
@@ -360,12 +411,13 @@ public class CruiseWorkHandoffService {
 
     public ProgramContext programContext(UUID id, CasmsPrincipal actor) {
         boolean editable = mayConfigurePrograms(id, actor);
+        boolean v3 = isV3CabinFirstCruise(id);
         return jdbc.queryForObject("""
                 SELECT coalesce(p.status,'DRAFT'), c.revision,
                       c.source_version_id IS NOT NULL OR EXISTS (
-                        SELECT 1 FROM "DepartureFarePackage" f WHERE f.cruise_id=c.cruise_id)
+                        SELECT 1 FROM "DepartureFarePackage" f WHERE f.cruise_id=c.cruise_id AND f.status='ACTIVE')
                 FROM "Cruise" c LEFT JOIN "CruisePlanReview" p USING(cruise_id) WHERE c.cruise_id=?
-                """, (rs, i) -> new ProgramContext(rs.getString(1), rs.getBoolean(3), new Windows(rs.getLong(2)),
+                """, (rs, i) -> new ProgramContext(rs.getString(1), !v3 && rs.getBoolean(3), new Windows(rs.getLong(2)),
                         editable, asmIssues(id)), id);
     }
 

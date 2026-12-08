@@ -146,10 +146,16 @@ public class CruiseSupplierWorkforceService {
     public record AssignedCompanyStaff(UUID userId, String roleInCruise) {}
     public record WorkforceSummary(List<AssignmentDetail> assignments, AssignedManagers managers,
                                    List<AssignedCompanyStaff> companyStaff, List<String> blockers,
-                                   ResolvedRequirement requirement) {
+                                   ResolvedRequirement requirement,
+                                   boolean canEditManagers, List<String> managerEditBlockers) {
+        public WorkforceSummary(List<AssignmentDetail> assignments, AssignedManagers managers,
+                                List<AssignedCompanyStaff> companyStaff, List<String> blockers,
+                                ResolvedRequirement requirement) {
+            this(assignments, managers, companyStaff, blockers, requirement, false, List.of());
+        }
         public WorkforceSummary(List<AssignmentDetail> assignments, AssignedManagers managers,
                                 List<AssignedCompanyStaff> companyStaff, List<String> blockers) {
-            this(assignments, managers, companyStaff, blockers, null);
+            this(assignments, managers, companyStaff, blockers, null, false, List.of());
         }
     }
 
@@ -344,13 +350,29 @@ public class CruiseSupplierWorkforceService {
                 managerIds.get("FINANCE_OFFICER"),
                 managerIds.get("SHIP_MANAGER"),
                 managerIds.get("OPERATIONS_MANAGER"));
+        List<String> managerEditBlockers = new ArrayList<>();
+        if (!handoffs.coordinator(cruiseId, actor)) {
+            managerEditBlockers.add("MANAGER_EDIT_COORDINATOR_REQUIRED");
+        }
+        String cruiseStatus = jdbc.queryForObject("SELECT status FROM \"Cruise\" WHERE cruise_id=?", String.class, cruiseId);
+        if (!"DRAFT".equals(cruiseStatus)) {
+            managerEditBlockers.add("CRUISE_NOT_DRAFT");
+        }
+        if (Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS (SELECT 1 FROM "StaffingRequest" WHERE cruise_id=?
+                    AND status NOT IN ('CANCELLED','RETURNED'))
+                """, Boolean.class, cruiseId))) {
+            managerEditBlockers.add("CRUISE_STAFFING_ALREADY_DISPATCHED");
+        }
         RequirementLookup req = resolveApprovedRequirement(jdbc, ctx);
         return new WorkforceSummary(
                 new ArrayList<>(assignmentMap.values()),
                 managers,
                 staffList,
                 readinessBlockers(cruiseId),
-                req.requirement());
+                req.requirement(),
+                managerEditBlockers.isEmpty(),
+                List.copyOf(managerEditBlockers));
     }
 
     @Transactional
@@ -363,11 +385,28 @@ public class CruiseSupplierWorkforceService {
             throw invalid("STAFFING_ASSIGNED_MANAGER_REQUIRED",
                     "Cần chọn 3 người phụ trách khác nhau cho Tài chính, Quản lý tàu và Quản lý vận hành.");
         }
-        List.of(
-                Map.entry("FINANCE_OFFICER", financeOfficerId),
-                Map.entry("SHIP_MANAGER", shipManagerId),
-                Map.entry("OPERATIONS_MANAGER", operationsManagerId)
-        ).stream().sorted(Map.Entry.comparingByValue())
+        Map<String, UUID> desired = new LinkedHashMap<>();
+        desired.put("FINANCE_OFFICER", financeOfficerId);
+        desired.put("SHIP_MANAGER", shipManagerId);
+        desired.put("OPERATIONS_MANAGER", operationsManagerId);
+
+        Map<String, UUID> current = new LinkedHashMap<>();
+        jdbc.query("""
+                SELECT role_in_cruise, user_id FROM "CruiseStaff"
+                WHERE cruise_id=? AND status='ACTIVE'
+                  AND role_in_cruise IN ('FINANCE_OFFICER','SHIP_MANAGER','OPERATIONS_MANAGER')
+                """, rs -> {
+            current.put(rs.getString(1), rs.getObject(2, UUID.class));
+        }, cruiseId);
+
+        // Saving the exact same current managers is a pure no-op and must not fail even after staffing dispatch.
+        if (desired.equals(current)) {
+            return summary(cruiseId, actor);
+        }
+
+        desired.entrySet().stream()
+                .filter(entry -> !java.util.Objects.equals(current.get(entry.getKey()), entry.getValue()))
+                .sorted(Map.Entry.comparingByValue())
                 .forEach(entry -> cruiseStaff.selectV3Manager(cruiseId, entry.getKey(), entry.getValue(), actor));
         return summary(cruiseId, actor);
     }

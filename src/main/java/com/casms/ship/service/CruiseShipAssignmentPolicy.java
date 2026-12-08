@@ -79,43 +79,56 @@ public class CruiseShipAssignmentPolicy {
         boolean editable = List.of("DRAFT", "WITHDRAWN", "REVISION_REQUESTED").contains(planStatus);
         boolean changed = "UNASSIGN".equals(operation) ? currentShipId != null
                 : "ASSIGN".equals(operation) || !Objects.equals(currentShipId, requestedShipId);
+        String cruiseStatus = (String) cruise.get("status");
+        boolean isDraft = "DRAFT".equals(cruiseStatus);
+        long confirmedBookings = count("SELECT count(*) FROM \"Booking\" WHERE cruise_id=? AND booking_status='Confirmed'", id);
+        long passengerCommitments = count("SELECT count(*) FROM \"BookingPassenger\" p JOIN \"Booking\" b USING(booking_id) WHERE b.cruise_id=? AND b.booking_status='Confirmed' AND p.participation_status='Active'", id);
+        long draftHolds = count("SELECT count(*) FROM \"Booking\" WHERE cruise_id=? AND booking_status='Draft'", id);
+        long bookingHistory = count("SELECT count(*) FROM \"Booking\" WHERE cruise_id=? AND booking_status='Cancelled'", id);
+        long cabinAssignments = count("SELECT count(*) FROM \"CabinAssignment\" a JOIN \"BookingPassenger\" p USING(booking_passenger_id) JOIN \"Booking\" b USING(booking_id) WHERE b.cruise_id=?", id);
+        long purchasedFareSnapshots = count("SELECT count(*) FROM \"BookingFareSnapshot\" s JOIN \"Booking\" b USING(booking_id) WHERE b.cruise_id=?", id);
+        boolean hasAnyBookingOrHistory = confirmedBookings > 0 || passengerCommitments > 0
+                || draftHolds > 0 || bookingHistory > 0 || cabinAssignments > 0 || purchasedFareSnapshots > 0;
+        boolean draftNoBookings = isDraft && !hasAnyBookingOrHistory;
+        boolean hasActiveLegacyFarePackages = count("SELECT count(*) FROM \"DepartureFarePackage\" WHERE cruise_id=? AND status='ACTIVE'", id) > 0;
+        boolean blockLegacyFareArtifacts = !draftNoBookings || hasActiveLegacyFarePackages;
+
         List<Dependency> dependencies = new ArrayList<>();
-        dependencies.add(dependency("CONFIRMED_BOOKINGS", count("SELECT count(*) FROM \"Booking\" WHERE cruise_id=? AND booking_status='Confirmed'", id), true, false,
+        dependencies.add(dependency("CONFIRMED_BOOKINGS", confirmedBookings, true, false,
                 "Có đặt chỗ đã xác nhận; không tự chuyển hoặc hủy đặt chỗ khi đổi/gỡ tàu."));
-        dependencies.add(dependency("PASSENGER_COMMITMENTS", count("SELECT count(*) FROM \"BookingPassenger\" p JOIN \"Booking\" b USING(booking_id) WHERE b.cruise_id=? AND b.booking_status='Confirmed' AND p.participation_status='Active'", id), true, false,
+        dependencies.add(dependency("PASSENGER_COMMITMENTS", passengerCommitments, true, false,
                 "Có hành khách đã cam kết phục vụ trên tàu hiện tại."));
-        dependencies.add(dependency("DRAFT_HOLDS", count("SELECT count(*) FROM \"Booking\" WHERE cruise_id=? AND booking_status='Draft'", id), true, false,
+        dependencies.add(dependency("DRAFT_HOLDS", draftHolds, true, false,
                 "Có đặt chỗ đang giữ tạm; không tự hủy giữ chỗ để đổi/gỡ tàu."));
-        dependencies.add(dependency("BOOKING_HISTORY", count("SELECT count(*) FROM \"Booking\" WHERE cruise_id=? AND booking_status='Cancelled'", id), true, true,
-                "Có lịch sử đặt chỗ gắn chuyến; chưa có quy tắc bảo toàn tham chiếu tàu lịch sử khi thay phân công."));
-        dependencies.add(dependency("CABIN_ASSIGNMENTS", count("SELECT count(*) FROM \"CabinAssignment\" a JOIN \"BookingPassenger\" p USING(booking_passenger_id) JOIN \"Booking\" b USING(booking_id) WHERE b.cruise_id=?", id), true, false,
+        dependencies.add(dependency("BOOKING_HISTORY", bookingHistory, true, true,
+                "Có lịch sử đặt chỗ gắn chuyến; phải bảo toàn tham chiếu tàu lịch sử khi thay phân công."));
+        dependencies.add(dependency("CABIN_ASSIGNMENTS", cabinAssignments, true, false,
                 "Có phân bổ cabin, gồm lịch sử phân bổ; không tự chuyển, đóng hoặc xóa liên kết cabin."));
         dependencies.add(dependency("ACTIVITY_SHIP_LOCATION", count("SELECT count(*) FROM \"OnboardActivity\" WHERE cruise_id=? AND (deck_id IS NOT NULL OR cabin_id IS NOT NULL OR area_object_id IS NOT NULL)", id), true, false,
-                "Hoạt động gắn khu vực, boong hoặc phòng cụ thể trên tàu; chưa có quy trình chuyển địa điểm an toàn."));
-        dependencies.add(dependency("ACTIVITY_LOCATION_UNRESOLVED", currentShipId == null ? 0 : count("SELECT count(*) FROM \"OnboardActivity\" WHERE cruise_id=? AND deck_id IS NULL AND cabin_id IS NULL AND area_object_id IS NULL AND (length(trim(COALESCE(location,'')))>0 OR length(trim(COALESCE(meeting_point,'')))>0)", id), true, true,
-                "Địa điểm hoạt động đang lưu bằng mô tả; chưa xác định được có phụ thuộc tàu hiện tại hay không."));
-        dependencies.add(dependency("SERVICE_CONFIGURATION", count("SELECT count(*) FROM \"ServiceSchedule\" s LEFT JOIN \"CruiseStop\" p USING(cruise_stop_id) LEFT JOIN \"Itinerary\" i USING(itinerary_id) WHERE s.cruise_id=? OR i.cruise_id=?", id, id), true, true,
-                "Lịch dịch vụ có địa điểm dạng mô tả; chưa có dữ liệu xác nhận chuyển sang tàu khác an toàn."));
-        dependencies.add(dependency("PACKAGE_CONFIGURATION", count("SELECT count(*) FROM \"TourPackage\" p WHERE p.owner_cruise_id=? OR EXISTS(SELECT 1 FROM \"CruiseTourPackage\" c WHERE c.tour_package_id=p.tour_package_id AND c.cruise_id=?)", id, id), true, true,
-                "Có gói thuộc hoặc liên kết chuyến theo mô hình hiện tại; chưa xác định an toàn các quyền lợi/cấu hình khi đổi tàu."));
-        dependencies.add(dependency("CRUISE_PACKAGE_ADDON_OFFERS", count("SELECT count(*) FROM \"CruisePackageAddonOffer\" WHERE cruise_id=?",id), true, true,
-                "Có Add-on gắn với tàu và hoạt động/dịch vụ của chuyến; không tự remap giá, giai đoạn bán hoặc quyền lợi."));
-        dependencies.add(dependency("FARE_PACKAGE_OFFERS", count("SELECT count(*) FROM \"DepartureFarePackage\" WHERE cruise_id=?", id), true, true,
-                "Có gói vé của chuyến tham chiếu phiên bản mẫu và hạng phòng trên tàu; chưa chứng minh tương thích với tàu đích. Không tự chuyển hạng, giá, duyệt hoặc quyền lợi."));
-        dependencies.add(dependency("FARE_PACKAGE_PRICE_REVISIONS", count("SELECT count(*) FROM \"DepartureFarePackagePrice\" p JOIN \"DepartureFarePackage\" f USING(offer_id) WHERE f.cruise_id=?", id), true, true,
-                "Có lịch sử revision giá gói vé; không tự thay giá hoặc chuyển phê duyệt sang tàu khác."));
-        dependencies.add(dependency("FARE_PACKAGE_BENEFIT_BINDINGS", count("SELECT count(*) FROM \"DepartureFarePackageBenefit\" b JOIN \"DepartureFarePackage\" f USING(offer_id) WHERE f.cruise_id=?", id), true, true,
-                "Có quyền lợi đã liên kết với lần phục vụ của chuyến; chưa chứng minh sử dụng an toàn trên tàu đích. Không tự ánh xạ lại quyền lợi."));
-        dependencies.add(dependency("PURCHASED_FARE_SNAPSHOTS", count("SELECT count(*) FROM \"BookingFareSnapshot\" s JOIN \"Booking\" b USING(booking_id) WHERE b.cruise_id=?", id), true, false,
+                "Hoạt động gắn khu vực, boong hoặc phòng cụ thể trên tàu; phải gỡ liên kết vị trí vật lý trước khi đổi tàu."));
+        dependencies.add(dependency("ACTIVITY_LOCATION_UNRESOLVED", currentShipId == null ? 0 : count("SELECT count(*) FROM \"OnboardActivity\" WHERE cruise_id=? AND deck_id IS NULL AND cabin_id IS NULL AND area_object_id IS NULL AND (length(trim(COALESCE(location,'')))>0 OR length(trim(COALESCE(meeting_point,'')))>0)", id), !draftNoBookings, !draftNoBookings,
+                "Hoạt động có mô tả địa điểm dạng văn bản; cần rà soát lại khu vực trên tàu mới sau khi đổi tàu."));
+        dependencies.add(dependency("SERVICE_CONFIGURATION", count("SELECT count(*) FROM \"ServiceSchedule\" s LEFT JOIN \"CruiseStop\" p USING(cruise_stop_id) LEFT JOIN \"Itinerary\" i USING(itinerary_id) WHERE (s.cruise_id=? OR i.cruise_id=?) AND s.status<>'CANCELLED'", id, id), !draftNoBookings, !draftNoBookings,
+                "Có lịch dịch vụ thuộc chương trình chuyến; cần rà soát lại bố trí khu vực và POS trên tàu mới sau khi đổi tàu."));
+        long legacyTourPackageCount = count("SELECT count(*) FROM \"TourPackage\" p WHERE COALESCE(p.commercial_model,'LEGACY')<>'SERVICE_BUNDLE' AND (p.owner_cruise_id=? OR EXISTS(SELECT 1 FROM \"CruiseTourPackage\" c WHERE c.tour_package_id=p.tour_package_id AND c.cruise_id=?))", id, id);
+        dependencies.add(dependency("PACKAGE_CONFIGURATION", legacyTourPackageCount, blockLegacyFareArtifacts, blockLegacyFareArtifacts,
+                "Có gói legacy gắn chuyến; gói dịch vụ V3 (SERVICE_BUNDLE) độc lập cabin sẽ được giữ nguyên để rà soát."));
+        dependencies.add(dependency("CRUISE_PACKAGE_ADDON_OFFERS", count("SELECT count(*) FROM \"CruisePackageAddonOffer\" WHERE cruise_id=?", id), blockLegacyFareArtifacts, blockLegacyFareArtifacts,
+                "Có Add-on legacy gắn với tàu hiện tại; cần rà soát hoặc gỡ bỏ nếu còn áp dụng."));
+        dependencies.add(dependency("FARE_PACKAGE_OFFERS", count("SELECT count(*) FROM \"DepartureFarePackage\" WHERE cruise_id=? AND status<>'RETIRED'", id), blockLegacyFareArtifacts, blockLegacyFareArtifacts,
+                "Có gói vé legacy tham chiếu hạng phòng; không chặn chuyến nháp Cabin-first V3 chưa có booking khi gói legacy không còn hiệu lực."));
+        dependencies.add(dependency("FARE_PACKAGE_PRICE_REVISIONS", count("SELECT count(*) FROM \"DepartureFarePackagePrice\" p JOIN \"DepartureFarePackage\" f USING(offer_id) WHERE f.cruise_id=? AND f.status<>'RETIRED'", id), blockLegacyFareArtifacts, blockLegacyFareArtifacts,
+                "Có revision giá gói vé legacy; cần đối soát lại nếu chuyến vẫn dùng mô hình gói vé cũ."));
+        dependencies.add(dependency("FARE_PACKAGE_BENEFIT_BINDINGS", count("SELECT count(*) FROM \"DepartureFarePackageBenefit\" b JOIN \"DepartureFarePackage\" f USING(offer_id) WHERE f.cruise_id=? AND f.status<>'RETIRED'", id), blockLegacyFareArtifacts, blockLegacyFareArtifacts,
+                "Có quyền lợi gói vé legacy liên kết với chuyến."));
+        dependencies.add(dependency("PURCHASED_FARE_SNAPSHOTS", purchasedFareSnapshots, true, false,
                 "Có snapshot gói vé đã mua gắn hành khách và tàu; phải bảo toàn lịch sử, không tự ánh xạ lại đặt chỗ."));
-        dependencies.add(dependency("CABIN_PRICING_CONFIGURATION", count("SELECT count(*) FROM \"CruisePricingPolicy\" WHERE cruise_id=?", id), true, true,
-                "Có cấu hình giá theo hạng phòng; chưa có quy trình đối soát cấu hình trên tàu khác."));
+        dependencies.add(dependency("CABIN_PRICING_CONFIGURATION", count("SELECT count(*) FROM \"CruisePricingPolicy\" WHERE cruise_id=?", id), !draftNoBookings, !draftNoBookings,
+                "Có cấu hình giá phòng; sau khi đổi tàu cần rà soát lại hạng cabin và đề xuất giá cabin theo tàu mới."));
         dependencies.add(dependency("STAFFING_WORKFLOW", count("SELECT count(*) FROM \"StaffingRequest\" WHERE cruise_id=? AND status NOT IN ('CANCELLED','RETURNED')", id), true, true,
-                "Có yêu cầu chuẩn bị nhân sự đang xử lý gắn với tàu hiện tại; không tự xóa hoặc chuyển đổi khi đổi/gỡ tàu."));
+                "Có yêu cầu chuẩn bị nhân sự đang xử lý gắn với tàu hiện tại; cần trả về/hủy luồng nhân sự trước khi đổi tàu."));
         dependencies.add(dependency("SERVICE_LOCATIONS", count("SELECT count(*) FROM \"CruiseServiceLocationRequest\" WHERE cruise_id=? AND status IN ('PENDING','CONFIRMED')", id), true, true,
-                "Có đề nghị bố trí dịch vụ trên boong của tàu hiện tại; không tự xóa hoặc chuyển đổi."));
-        // R06-BE-01: StaffingShipModel is a derived dynamic lookup view, not a persisted cruise-to-model binding.
-        // Only count actual persisted cruise-specific references to ShipModelObject (activity areas, staffing active areas, staffing needs).
+                "Có đề nghị bố trí dịch vụ trên boong của tàu hiện tại; phải rút đề nghị vị trí trước khi đổi tàu."));
         long persistedModelBindings = count("""
                 SELECT
                   (SELECT count(*) FROM "OnboardActivity" WHERE cruise_id=? AND area_object_id IS NOT NULL)
@@ -123,32 +136,90 @@ public class CruiseShipAssignmentPolicy {
                   + (SELECT count(*) FROM "StaffingNeed" n JOIN "StaffingRequest" r USING(request_id) WHERE r.cruise_id=? AND r.status NOT IN ('CANCELLED','RETURNED'))
                 """, id, id, id);
         dependencies.add(dependency("SHIP_MODEL_BINDING", persistedModelBindings, true, true,
-                "Có khu vực/đối tượng thuộc mô hình tàu đã lưu trong hoạt động hoặc yêu cầu nhân sự của chuyến; không tự xóa liên kết khi đổi/gỡ tàu."));
+                "Có khu vực/đối tượng thuộc mô hình tàu đã lưu trong hoạt động hoặc yêu cầu nhân sự của chuyến; không tự chuyển vị trí vật lý giữa hai tàu."));
         long confirmed = count("SELECT count(*) FROM \"CruisePreparationSection\" WHERE cruise_id=? AND status='CONFIRMED'", id);
         long submitted = count("SELECT count(*) FROM \"CruisePreparationSection\" WHERE cruise_id=? AND status='SUBMITTED'", id);
         dependencies.add(dependency("CRUISE_PLAN_APPROVAL", editable ? 0 : 1, true, false,
                 "Kế hoạch đã gửi/duyệt hoặc không ở trạng thái được sửa; dùng quy trình thu hồi/yêu cầu sửa đổi hiện có."));
         dependencies.add(dependency("PREPARATION_SUBMISSION", submitted, true, true,
-                "Có hồ sơ chuẩn bị đang chờ xác nhận; chưa có cách xử lý an toàn khi đổi/gỡ tàu."));
+                "Có hồ sơ chuẩn bị đang chờ xác nhận; cần trả về hoặc thu hồi trước khi đổi tàu."));
         dependencies.add(dependency("PREPARATION_SIGNOFF", confirmed, false, false,
                 "Nếu thao tác được phép, các hồ sơ đã xác nhận sẽ được yêu cầu bổ sung theo quy trình hiện hành."));
         dependencies.add(dependency("READINESS_FINGERPRINT", ready ? 1 : 0, false, false,
                 "Xác nhận sẵn sàng hiện hữu gắn với tàu; thay đổi được phép sẽ làm xác nhận cũ hết hiệu lực."));
         List<String> blockers = new ArrayList<>();
-        if (changed) dependencies.stream().filter(Dependency::blocking).map(Dependency::reason).forEach(blockers::add);
-        else if (!editable) blockers.add("Kế hoạch hiện không cho phép sửa phân công tàu.");
-        String cruiseStatus = (String) cruise.get("status");
+        List<ShipAssignmentSafetyResponse.ActionableBlocker> actionableBlockers = new ArrayList<>();
+        if (changed) {
+            dependencies.stream().filter(Dependency::blocking).forEach(dep -> {
+                blockers.add(dep.reason());
+                actionableBlockers.add(new ShipAssignmentSafetyResponse.ActionableBlocker(
+                        dep.category(), targetForCategory(dep.category()), dep.count(), dep.reason(),
+                        recommendedActionForCategory(dep.category())));
+            });
+        } else if (!editable) {
+            String msg = "Kế hoạch hiện không cho phép sửa phân công tàu.";
+            blockers.add(msg);
+            actionableBlockers.add(new ShipAssignmentSafetyResponse.ActionableBlocker(
+                    "CRUISE_PLAN_APPROVAL", "CruisePlanReview", 1, msg,
+                    "Thu hồi kế hoạch hoặc yêu cầu chỉnh sửa về trạng thái DRAFT/REVISION_REQUESTED."));
+        }
         boolean validState = "UNASSIGN".equals(operation) ? "DRAFT".equals(cruiseStatus)
                 : List.of("DRAFT", "PUBLISHED").contains(cruiseStatus);
-        if (!validState) blockers.add("Trạng thái chuyến khởi hành không cho phép thao tác phân công này.");
+        if (!validState) {
+            String msg = "Trạng thái chuyến khởi hành không cho phép thao tác phân công này.";
+            blockers.add(msg);
+            actionableBlockers.add(new ShipAssignmentSafetyResponse.ActionableBlocker(
+                    "CRUISE_STATE", "Cruise", 1, msg,
+                    "Chỉ thay đổi phân công tàu khi chuyến ở trạng thái cho phép."));
+        }
         var categories = new ArrayList<String>();
-        if(changed)dependencies.stream().filter(Dependency::blocking).map(Dependency::category).forEach(categories::add);
-        if(!editable&&!categories.contains("CRUISE_PLAN_APPROVAL"))categories.add("CRUISE_PLAN_APPROVAL");
-        if(!validState)categories.add("CRUISE_STATE");
+        if (changed) dependencies.stream().filter(Dependency::blocking).map(Dependency::category).forEach(categories::add);
+        if (!editable && !categories.contains("CRUISE_PLAN_APPROVAL")) categories.add("CRUISE_PLAN_APPROVAL");
+        if (!validState) categories.add("CRUISE_STATE");
+        List<String> postChangeReviewItems = changed && blockers.isEmpty()
+                ? List.of(
+                        "REVIEW_NEW_SHIP_CABINS",
+                        "REVIEW_CABIN_RATE_PROPOSALS",
+                        "REVIEW_SHIP_AREAS_AND_POS",
+                        "REVIEW_WORKFORCE_REQUIREMENT")
+                : List.of();
         return new ShipAssignmentSafetyResponse(id, currentShipId, requestedShipId, operation, changed, blockers.isEmpty(),
                 List.copyOf(dependencies), List.copyOf(categories), List.copyOf(blockers),
                 new ShipAssignmentSafetyResponse.ApprovalImpact(planStatus, ready, confirmed, submitted, changed,
-                        "Chỉ khi thao tác được phép: hủy xác nhận hồ sơ hiện hữu và đánh giá lại điều kiện sẵn sàng; không tự duyệt lại kế hoạch."));
+                        "Chỉ khi thao tác được phép: giữ lịch trình và chương trình chung, hủy xác nhận cũ và yêu cầu rà soát cabin, giá cabin, khu vực, POS và định mức nhân sự của tàu mới."),
+                List.copyOf(actionableBlockers),
+                postChangeReviewItems);
+    }
+
+    private static String targetForCategory(String category) {
+        return switch (category) {
+            case "CONFIRMED_BOOKINGS", "PASSENGER_COMMITMENTS", "DRAFT_HOLDS", "BOOKING_HISTORY", "CABIN_ASSIGNMENTS", "PURCHASED_FARE_SNAPSHOTS" -> "Booking";
+            case "ACTIVITY_SHIP_LOCATION", "ACTIVITY_LOCATION_UNRESOLVED" -> "OnboardActivity";
+            case "SERVICE_CONFIGURATION" -> "ServiceSchedule";
+            case "SERVICE_LOCATIONS" -> "CruiseServiceLocationRequest";
+            case "SHIP_MODEL_BINDING" -> "ShipModelObject";
+            case "STAFFING_WORKFLOW" -> "StaffingRequest";
+            case "CRUISE_PLAN_APPROVAL" -> "CruisePlanReview";
+            case "PREPARATION_SUBMISSION" -> "CruisePreparationSection";
+            case "CABIN_PRICING_CONFIGURATION" -> "CruisePricingPolicy";
+            default -> "CruisePackage";
+        };
+    }
+
+    private static String recommendedActionForCategory(String category) {
+        return switch (category) {
+            case "CONFIRMED_BOOKINGS", "PASSENGER_COMMITMENTS", "DRAFT_HOLDS", "BOOKING_HISTORY", "CABIN_ASSIGNMENTS", "PURCHASED_FARE_SNAPSHOTS" ->
+                    "Không được đổi tàu trực tiếp khi chuyến đã có booking hoặc lịch sử đặt chỗ.";
+            case "ACTIVITY_SHIP_LOCATION", "SHIP_MODEL_BINDING" ->
+                    "Gỡ liên kết boong/cabin/khu vực vật lý khỏi các hoạt động hoặc khu vực nhân sự trước khi đổi tàu.";
+            case "SERVICE_LOCATIONS" ->
+                    "Rút các đề nghị bố trí dịch vụ trên boong (CruiseServiceLocationRequest) trước khi đổi tàu.";
+            case "STAFFING_WORKFLOW" ->
+                    "Trả về hoặc hủy yêu cầu nhân sự đang xử lý (StaffingRequest) trước khi đổi tàu.";
+            case "CRUISE_PLAN_APPROVAL", "PREPARATION_SUBMISSION" ->
+                    "Thu hồi hoặc trả về hồ sơ chuẩn bị về trạng thái nháp trước khi đổi tàu.";
+            default -> "Rà soát và gỡ các phụ thuộc gắn với tàu hiện tại trước khi đổi tàu.";
+        };
     }
 
     public boolean requiresImpact(UUID id) {

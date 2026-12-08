@@ -639,7 +639,137 @@ public class CruiseScopedProgramsController {
             @RequestHeader("If-Match") Long expected) {
         start(cruiseId, expected);
         excursionScope(cruiseId, id);
+        var affectedPackages = jdbc.queryForList("""
+                SELECT tp.tour_package_id AS "packageId", tp.package_code AS "packageCode",
+                       tp.package_name AS "packageName", tp.status
+                FROM "TourPackageExcursion" tpe
+                JOIN "TourPackage" tp ON tp.tour_package_id = tpe.tour_package_id
+                WHERE tpe.shore_excursion_id=? AND tp.owner_cruise_id=? AND tp.status::text NOT IN ('ARCHIVED','CANCELLED','EXPIRED')
+                """, id, cruiseId);
+        if (!affectedPackages.isEmpty()) {
+            throw new BusinessException(HttpStatus.CONFLICT, "CRUISE_EXCURSION_IN_USE_BY_PACKAGE",
+                    "Tour trên bờ đang được sử dụng trong gói dịch vụ của chuyến; hãy gỡ khỏi gói trước khi xóa.",
+                    Map.of("affectedPackages", affectedPackages));
+        }
+        if (Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS (
+                    SELECT 1 FROM "BookingFareBenefitSnapshot" bf
+                    JOIN "BookingPassenger" bp ON bp.booking_passenger_id = bf.booking_passenger_id
+                    JOIN "Booking" b ON b.booking_id = bp.booking_id
+                    WHERE b.cruise_id=? AND bf.shore_excursion_id=?
+                )
+                """, Boolean.class, cruiseId, id))) {
+            throw new BusinessException(HttpStatus.CONFLICT, "CRUISE_EXCURSION_HAS_PURCHASED_ENTITLEMENTS",
+                    "Không thể gỡ tour đã có quyền lợi hoặc giao dịch hành khách.");
+        }
+        if (Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS (
+                    SELECT 1 FROM "CruiseSupplyAssignment"
+                    WHERE cruise_id=? AND excursion_id=? AND status='CONFIRMED'
+                )
+                """, Boolean.class, cruiseId, id))) {
+            throw new BusinessException(HttpStatus.CONFLICT, "CRUISE_EXCURSION_SUPPLY_CONFIRMED",
+                    "Tour đã có phân công nhà cung cấp CONFIRMED; không thể gỡ trực tiếp.");
+        }
+        jdbc.update("""
+                UPDATE "CruiseSupplyAssignment"
+                SET status='CANCELLED', revision=revision+1
+                WHERE cruise_id=? AND excursion_id=? AND status='DRAFT'
+                """, cruiseId, id);
         excursions.deleteDraft(id);
+        finish(cruiseId);
+        return ApiResponse.success(null);
+    }
+
+    @DeleteMapping("/services/{serviceId}")
+    public ApiResponse<Void> removeService(
+            @PathVariable UUID cruiseId,
+            @PathVariable UUID serviceId,
+            @RequestHeader("If-Match") Long expected) {
+        start(cruiseId, expected);
+        var affectedPackages = jdbc.queryForList("""
+                SELECT tp.tour_package_id AS "packageId", tp.package_code AS "packageCode",
+                       tp.package_name AS "packageName", tp.status
+                FROM "TourPackageService" tps
+                JOIN "TourPackage" tp ON tp.tour_package_id = tps.tour_package_id
+                WHERE tps.service_id=? AND tp.owner_cruise_id=? AND tp.status::text NOT IN ('ARCHIVED','CANCELLED','EXPIRED')
+                """, serviceId, cruiseId);
+        if (!affectedPackages.isEmpty()) {
+            throw new BusinessException(HttpStatus.CONFLICT, "CRUISE_SERVICE_IN_USE_BY_PACKAGE",
+                    "Dịch vụ đang được sử dụng trong gói dịch vụ của chuyến; hãy điều chỉnh gói trước khi gỡ dịch vụ.",
+                    Map.of("affectedPackages", affectedPackages));
+        }
+        if (Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS (
+                    SELECT 1 FROM "BookingFareBenefitSnapshot" bf
+                    JOIN "BookingPassenger" bp ON bp.booking_passenger_id = bf.booking_passenger_id
+                    JOIN "Booking" b ON b.booking_id = bp.booking_id
+                    WHERE b.cruise_id=? AND bf.service_id=?
+                ) OR EXISTS (
+                    SELECT 1 FROM "ServiceRequest" sr
+                    JOIN "Booking" b ON b.booking_id = sr.booking_id
+                    WHERE b.cruise_id=? AND sr.service_id=? AND sr.status::text NOT IN ('CANCELLED','REJECTED')
+                )
+                """, Boolean.class, cruiseId, serviceId, cruiseId, serviceId))) {
+            throw new BusinessException(HttpStatus.CONFLICT, "CRUISE_SERVICE_HAS_PURCHASED_ENTITLEMENTS",
+                    "Không thể gỡ dịch vụ đã có quyền lợi hành khách hoặc yêu cầu dịch vụ đang hiệu lực.");
+        }
+        if (Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS (
+                    SELECT 1 FROM "StaffingServicePlacement" sp
+                    JOIN "StaffingRequest" sr ON sr.request_id = sp.request_id
+                    WHERE sr.cruise_id=? AND sp.service_id=? AND sr.status NOT IN ('CANCELLED','RETURNED')
+                ) OR EXISTS (
+                    SELECT 1 FROM "StaffingServiceAssignment" sa
+                    JOIN "StaffingRequest" sr ON sr.request_id = sa.request_id
+                    WHERE sr.cruise_id=? AND sa.service_id=? AND sr.status NOT IN ('CANCELLED','RETURNED')
+                )
+                """, Boolean.class, cruiseId, serviceId, cruiseId, serviceId))) {
+            throw new BusinessException(HttpStatus.CONFLICT, "CRUISE_SERVICE_HAS_STAFFING_DEPENDENCIES",
+                    "Dịch vụ đang có bố trí vị trí hoặc phân công nhân sự đang xử lý; cần gỡ nhân sự trước.");
+        }
+        if (Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS (
+                    SELECT 1 FROM "CruiseSupplyAssignment" a
+                    LEFT JOIN "ServiceSchedule" w ON w.service_schedule_id = a.service_schedule_id
+                    WHERE a.cruise_id=? AND a.status='CONFIRMED'
+                      AND (a.service_id=? OR w.service_id=?)
+                )
+                """, Boolean.class, cruiseId, serviceId, serviceId))) {
+            throw new BusinessException(HttpStatus.CONFLICT, "CRUISE_SERVICE_SUPPLY_CONFIRMED",
+                    "Dịch vụ đã có phân công nhà cung cấp CONFIRMED; không thể gỡ trực tiếp.");
+        }
+        // Atomically cancel draft supplier menu items, draft supply assignments, location requests, schedules, and planned links.
+        // Never deletes master Service definition.
+        jdbc.update("""
+                UPDATE "CruiseSupplierMenuItem" m
+                SET status='CANCELLED'
+                WHERE m.supply_assignment_id IN (
+                    SELECT a.assignment_id FROM "CruiseSupplyAssignment" a
+                    LEFT JOIN "ServiceSchedule" w ON w.service_schedule_id = a.service_schedule_id
+                    WHERE a.cruise_id=? AND a.status='DRAFT' AND (a.service_id=? OR w.service_id=?)
+                )
+                """, cruiseId, serviceId, serviceId);
+        jdbc.update("""
+                UPDATE "CruiseSupplyAssignment" a
+                SET status='CANCELLED', revision=revision+1
+                WHERE a.cruise_id=? AND a.status='DRAFT'
+                  AND (a.service_id=? OR EXISTS (
+                      SELECT 1 FROM "ServiceSchedule" w
+                      WHERE w.service_schedule_id = a.service_schedule_id AND w.service_id=?
+                  ))
+                """, cruiseId, serviceId, serviceId);
+        jdbc.update("""
+                UPDATE "CruiseServiceLocationRequest"
+                SET status='WITHDRAWN', revision=revision+1
+                WHERE cruise_id=? AND service_id=? AND status IN ('PENDING','CONFIRMED')
+                """, cruiseId, serviceId);
+        jdbc.update("""
+                UPDATE "ServiceSchedule"
+                SET status='CANCELLED', supplier_id=NULL
+                WHERE cruise_id=? AND service_id=? AND status<>'CANCELLED'
+                """, cruiseId, serviceId);
+        jdbc.update("DELETE FROM \"CruisePlannedService\" WHERE cruise_id=? AND service_id=?", cruiseId, serviceId);
         finish(cruiseId);
         return ApiResponse.success(null);
     }
@@ -860,7 +990,53 @@ public class CruiseScopedProgramsController {
             @RequestHeader("If-Match") Long expected) {
         start(cruiseId, expected);
         var occurrence = activities.activity(id);
-        scope(occurrence.getCruise() != null && cruiseId.equals(occurrence.getCruise().getCruiseId()));
+        scope(occurrence.getCruise() != null && cruiseId.equals(occurrence.getCruise().getCruiseId())
+                && !occurrence.isCatalogEntry());
+        var affectedPackages = jdbc.queryForList("""
+                SELECT tp.tour_package_id AS "packageId", tp.package_code AS "packageCode",
+                       tp.package_name AS "packageName", tp.status
+                FROM "TourPackageActivity" tpa
+                JOIN "TourPackage" tp ON tp.tour_package_id = tpa.tour_package_id
+                WHERE tpa.onboard_activity_id=? AND tp.owner_cruise_id=? AND tp.status::text NOT IN ('ARCHIVED','CANCELLED','EXPIRED')
+                """, id, cruiseId);
+        if (!affectedPackages.isEmpty()) {
+            throw new BusinessException(HttpStatus.CONFLICT, "CRUISE_ACTIVITY_IN_USE_BY_PACKAGE",
+                    "Hoạt động đang được sử dụng trong gói dịch vụ của chuyến; hãy gỡ khỏi gói trước khi xóa.",
+                    Map.of("affectedPackages", affectedPackages));
+        }
+        if (Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS (
+                    SELECT 1 FROM "BookingFareBenefitSnapshot" bf
+                    JOIN "BookingPassenger" bp ON bp.booking_passenger_id = bf.booking_passenger_id
+                    JOIN "Booking" b ON b.booking_id = bp.booking_id
+                    WHERE b.cruise_id=? AND bf.onboard_activity_id=?
+                )
+                """, Boolean.class, cruiseId, id))) {
+            throw new BusinessException(HttpStatus.CONFLICT, "CRUISE_ACTIVITY_HAS_PURCHASED_ENTITLEMENTS",
+                    "Không thể gỡ hoạt động đã có quyền lợi hoặc giao dịch hành khách.");
+        }
+        if (Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS (
+                    SELECT 1 FROM "CruiseSupplyAssignment"
+                    WHERE cruise_id=? AND activity_id=? AND status='CONFIRMED'
+                )
+                """, Boolean.class, cruiseId, id))) {
+            throw new BusinessException(HttpStatus.CONFLICT, "CRUISE_ACTIVITY_SUPPLY_CONFIRMED",
+                    "Hoạt động đã có phân công nhà cung cấp CONFIRMED; không thể gỡ trực tiếp.");
+        }
+        jdbc.update("""
+                UPDATE "CruiseSupplierMenuItem" m
+                SET status='CANCELLED'
+                WHERE m.supply_assignment_id IN (
+                    SELECT a.assignment_id FROM "CruiseSupplyAssignment" a
+                    WHERE a.cruise_id=? AND a.activity_id=? AND a.status='DRAFT'
+                )
+                """, cruiseId, id);
+        jdbc.update("""
+                UPDATE "CruiseSupplyAssignment"
+                SET status='CANCELLED', revision=revision+1
+                WHERE cruise_id=? AND activity_id=? AND status='DRAFT'
+                """, cruiseId, id);
         activities.deleteActivity(id);
         finish(cruiseId);
         return ApiResponse.success(null);

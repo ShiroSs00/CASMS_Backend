@@ -170,24 +170,27 @@ public class CruiseStaffService {
                 || !Set.of("FINANCE_OFFICER","SHIP_MANAGER","OPERATIONS_MANAGER").contains(role)) {
             throw new AccessDeniedException("Only the cruise coordinator can select V3 managers in draft");
         }
-        if (Boolean.TRUE.equals(jdbc.queryForObject("""
-                SELECT EXISTS (SELECT FROM "StaffingRequest" WHERE cruise_id=?
-                    AND status NOT IN ('CANCELLED','RETURNED'))
-                """, Boolean.class,cruiseId))) {
-            throw conflict("CRUISE_STAFFING_ALREADY_DISPATCHED","Hồ sơ đã được bàn giao.");
-        }
         var existing = jdbc.query("""
                 SELECT cruise_staff_id, user_id FROM "CruiseStaff"
                 WHERE cruise_id=? AND role_in_cruise=? AND status='ACTIVE'
                 """, (rs, i) -> java.util.Map.entry(rs.getObject(1, UUID.class), rs.getObject(2, UUID.class)), cruiseId, role);
-        if (existing.size() == 1 && userId.equals(existing.getFirst().getValue())) return;
+        // Saving the exact same current manager is a pure no-op and must not fail even after staffing dispatch.
+        if (existing.size() == 1 && userId.equals(existing.getFirst().getValue())) {
+            return;
+        }
+        if (Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS (SELECT FROM "StaffingRequest" WHERE cruise_id=?
+                    AND status NOT IN ('CANCELLED','RETURNED'))
+                """, Boolean.class, cruiseId))) {
+            throw conflict("CRUISE_STAFFING_ALREADY_DISPATCHED", "Hồ sơ đã được bàn giao; không thể thay đổi người phụ trách.");
+        }
         for (var prev : existing) {
             removeStaff(cruiseId, prev.getValue(), prev.getKey(), "CRM cập nhật người phụ trách V3", actor.getUserId());
         }
         var request = new CruiseStaffRequest();
         request.setRoleInCruise(role);
         request.setUserId(userId);
-        assignStaff(cruiseId,request,actor.getUserId());
+        assignStaff(cruiseId, request, actor.getUserId());
     }
 
     @Transactional

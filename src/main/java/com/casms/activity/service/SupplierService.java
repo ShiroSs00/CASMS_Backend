@@ -37,7 +37,15 @@ public class SupplierService {
 
     public record Classification(UUID supplierId, String supplierName, String status,
                                  String verificationStatus, Engagement engagementType,
-                                 List<String> capabilities) {}
+                                 List<String> capabilities, String supplierGroup,
+                                 boolean groupLocked, List<String> groupLockReasons) {
+        public Classification(UUID supplierId, String supplierName, String status,
+                              String verificationStatus, Engagement engagementType,
+                              List<String> capabilities) {
+            this(supplierId, supplierName, status, verificationStatus, engagementType, capabilities,
+                    deriveSupplierGroup(capabilities), false, List.of());
+        }
+    }
 
     private static final String EXTERNAL_SUPPLIER = """
              AND COALESCE(s.supplier_type, '') NOT IN ('UNRESOLVED_SOURCE', 'INTERNAL_SHIP', 'INTERNAL_FLEET', 'CASMS_SIMULATION_ONLY')
@@ -87,10 +95,14 @@ public class SupplierService {
                   AND (?::text IS NULL OR EXISTS (SELECT 1 FROM "SupplierCapability" c
                        WHERE c.supplier_id=s.supplier_id AND c.capability=?))
                 """ + EXTERNAL_SUPPLIER + " ORDER BY s.supplier_name,s.supplier_id", (rs, row) -> {
+                    UUID sid = rs.getObject(1, UUID.class);
                     String type = rs.getString(5);
-                    return new Classification(rs.getObject(1, UUID.class), rs.getString(2), rs.getString(3),
+                    List<String> caps = java.util.Arrays.asList((String[]) rs.getArray(6).getArray());
+                    String group = deriveSupplierGroup(caps);
+                    List<String> lockReasons = findSupplierGroupLockReasons(sid, group);
+                    return new Classification(sid, rs.getString(2), rs.getString(3),
                             rs.getString(4), type == null ? null : Engagement.valueOf(type),
-                            java.util.Arrays.asList((String[]) rs.getArray(6).getArray()));
+                            caps, group, !lockReasons.isEmpty(), lockReasons);
                 }, supplierId, supplierId, engagement == null ? null : engagement.name(),
                 engagement == null ? null : engagement.name(), capability == null ? null : capability.name(),
                 capability == null ? null : capability.name());
@@ -112,6 +124,116 @@ public class SupplierService {
             case INSURANCE -> "INSURANCE";
             default -> "OTHER";
         };
+    }
+
+    private static String deriveSupplierGroup(java.util.Collection<String> caps) {
+        if (caps == null || caps.isEmpty()) return "UNCLASSIFIED";
+        boolean hasIns = caps.contains("INSURANCE");
+        boolean hasStaff = caps.contains("CREW_SUPPLY") || caps.contains("HOUSEKEEPING_CREW");
+        boolean hasSvc = caps.contains("ONBOARD_SERVICE") || caps.contains("ONBOARD_ACTIVITY") || caps.contains("SHORE_TOUR");
+        if (hasIns && !hasStaff && !hasSvc) return "INSURANCE";
+        if (hasStaff && !hasIns && !hasSvc) return "STAFFING";
+        if (hasSvc && !hasIns && !hasStaff) return "SERVICE_ACTIVITY";
+        return "UNCLASSIFIED";
+    }
+
+    private long countRows(String sql, Object... args) {
+        Long val = jdbc.queryForObject(sql, Long.class, args);
+        return val == null ? 0L : val;
+    }
+
+    private List<String> findSupplierGroupLockReasons(UUID supplierId, String currentGroup) {
+        List<String> reasons = new java.util.ArrayList<>();
+        if (countRows("SELECT COUNT(*) FROM \"SupplierContract\" WHERE supplier_id=?", supplierId) > 0) {
+            reasons.add("HAS_SUPPLIER_CONTRACTS");
+        }
+        if ("SERVICE_ACTIVITY".equals(currentGroup) || "UNCLASSIFIED".equals(currentGroup)) {
+            if (countRows("""
+                    SELECT COUNT(*) FROM "SupplierContractOffering" o
+                    JOIN "SupplierContract" k ON k.contract_id = o.contract_id
+                    WHERE k.supplier_id=? AND (o.service_id IS NOT NULL OR o.activity_id IS NOT NULL OR o.excursion_id IS NOT NULL)
+                    """, supplierId) > 0) {
+                reasons.add("HAS_SERVICE_ACTIVITY_OFFERINGS");
+            }
+            if (countRows("SELECT COUNT(*) FROM \"SupplierMenu\" WHERE supplier_id=?", supplierId) > 0) {
+                reasons.add("HAS_SUPPLIER_MENUS");
+            }
+            if (countRows("""
+                    SELECT COUNT(*) FROM "SupplierMenuProgramItem" mpi
+                    JOIN "SupplierMenu" m ON m.menu_id = mpi.menu_id
+                    WHERE m.supplier_id=?
+                    """, supplierId) > 0) {
+                reasons.add("HAS_SUPPLIER_MENU_PROGRAM_ITEMS");
+            }
+            if (countRows("SELECT COUNT(*) FROM \"ShoreExcursion\" WHERE supplier_id=?", supplierId) > 0) {
+                reasons.add("HAS_SHORE_EXCURSION_LINKS");
+            }
+            if (countRows("""
+                    SELECT COUNT(*) FROM "SupplierServiceStation" st
+                    JOIN "SupplierContractOffering" o ON o.offering_id = st.offering_id
+                    JOIN "SupplierContract" k ON k.contract_id = o.contract_id
+                    WHERE k.supplier_id=?
+                    """, supplierId) > 0) {
+                reasons.add("HAS_SERVICE_STATIONS");
+            }
+            if (countRows("SELECT COUNT(*) FROM \"ServiceSchedule\" WHERE supplier_id=?", supplierId) > 0) {
+                reasons.add("HAS_SERVICE_SCHEDULES");
+            }
+        }
+        if ("STAFFING".equals(currentGroup) || "UNCLASSIFIED".equals(currentGroup)) {
+            if (countRows("""
+                    SELECT COUNT(*) FROM "SupplierContractOffering" o
+                    JOIN "SupplierContract" k ON k.contract_id = o.contract_id
+                    WHERE k.supplier_id=? AND o.workforce_position IS NOT NULL
+                    """, supplierId) > 0) {
+                reasons.add("HAS_STAFFING_OFFERINGS");
+            }
+            if (countRows("SELECT COUNT(*) FROM \"SupplierWorkforceTeam\" WHERE supplier_id=?", supplierId) > 0) {
+                reasons.add("HAS_WORKFORCE_TEAMS");
+            }
+            if (countRows("SELECT COUNT(*) FROM \"SupplierWorkforceMember\" WHERE supplier_id=?", supplierId) > 0) {
+                reasons.add("HAS_WORKFORCE_ROSTER");
+            }
+        }
+        if ("INSURANCE".equals(currentGroup) || "UNCLASSIFIED".equals(currentGroup)) {
+            if (countRows("SELECT COUNT(*) FROM \"InsuranceReferencePlan\" WHERE supplier_id=?", supplierId) > 0) {
+                reasons.add("HAS_INSURANCE_REFERENCE_PLANS");
+            }
+            if (countRows("SELECT COUNT(*) FROM \"CruiseInsuranceSelection\" WHERE supplier_id=?", supplierId) > 0) {
+                reasons.add("HAS_CRUISE_INSURANCE_SELECTIONS");
+            }
+        }
+        if (countRows("SELECT COUNT(*) FROM \"CruiseSupplyAssignment\" WHERE supplier_id=?", supplierId) > 0) {
+            reasons.add("HAS_CRUISE_SUPPLY_ASSIGNMENTS");
+        }
+        return List.copyOf(reasons);
+    }
+
+    private String detectHistoricalDataGroup(UUID supplierId) {
+        if (countRows("SELECT COUNT(*) FROM \"InsuranceReferencePlan\" WHERE supplier_id=?", supplierId) > 0
+                || countRows("SELECT COUNT(*) FROM \"CruiseInsuranceSelection\" WHERE supplier_id=?", supplierId) > 0) {
+            return "INSURANCE";
+        }
+        if (countRows("SELECT COUNT(*) FROM \"SupplierWorkforceTeam\" WHERE supplier_id=?", supplierId) > 0
+                || countRows("SELECT COUNT(*) FROM \"SupplierWorkforceMember\" WHERE supplier_id=?", supplierId) > 0
+                || countRows("""
+                        SELECT COUNT(*) FROM "SupplierContractOffering" o
+                        JOIN "SupplierContract" k ON k.contract_id = o.contract_id
+                        WHERE k.supplier_id=? AND o.workforce_position IS NOT NULL
+                        """, supplierId) > 0) {
+            return "STAFFING";
+        }
+        if (countRows("SELECT COUNT(*) FROM \"SupplierMenu\" WHERE supplier_id=?", supplierId) > 0
+                || countRows("SELECT COUNT(*) FROM \"ShoreExcursion\" WHERE supplier_id=?", supplierId) > 0
+                || countRows("SELECT COUNT(*) FROM \"ServiceSchedule\" WHERE supplier_id=?", supplierId) > 0
+                || countRows("""
+                        SELECT COUNT(*) FROM "SupplierContractOffering" o
+                        JOIN "SupplierContract" k ON k.contract_id = o.contract_id
+                        WHERE k.supplier_id=? AND (o.service_id IS NOT NULL OR o.activity_id IS NOT NULL OR o.excursion_id IS NOT NULL)
+                        """, supplierId) > 0) {
+            return "SERVICE_ACTIVITY";
+        }
+        return null;
     }
 
     public Classification classify(UUID supplierId, Engagement engagement, java.util.Set<Capability> capabilities) {
@@ -142,6 +264,40 @@ public class SupplierService {
         var existingCaps = jdbc.queryForList(
                 "SELECT capability FROM \"SupplierCapability\" WHERE supplier_id=? ORDER BY capability", String.class, supplierId);
         var desiredCaps = capabilities.stream().map(Enum::name).collect(java.util.stream.Collectors.toSet());
+        String currentGroup = deriveSupplierGroup(existingCaps);
+        String desiredGroup = groups.iterator().next();
+
+        // Enforce supplier group lock: cannot switch to a different exclusive group once business/historical data exists
+        if (!"UNCLASSIFIED".equals(currentGroup) && !currentGroup.equals(desiredGroup)) {
+            List<String> lockReasons = findSupplierGroupLockReasons(supplierId, currentGroup);
+            if (!lockReasons.isEmpty()) {
+                throw new com.casms.common.exception.BusinessException(
+                        org.springframework.http.HttpStatus.CONFLICT,
+                        "SUPPLIER_GROUP_LOCKED",
+                        "Không thể chuyển nhóm nhà cung cấp từ " + currentGroup + " sang " + desiredGroup
+                                + " vì đã phát sinh dữ liệu nghiệp vụ hoặc dữ liệu lịch sử thuộc nhóm hiện tại.",
+                        java.util.Map.of(
+                                "currentGroup", currentGroup,
+                                "requestedGroup", desiredGroup,
+                                "groupLocked", true,
+                                "groupLockReasons", lockReasons));
+            }
+        } else if ("UNCLASSIFIED".equals(currentGroup)) {
+            String historicalGroup = detectHistoricalDataGroup(supplierId);
+            if (historicalGroup != null && !historicalGroup.equals(desiredGroup)) {
+                List<String> lockReasons = findSupplierGroupLockReasons(supplierId, historicalGroup);
+                throw new com.casms.common.exception.BusinessException(
+                        org.springframework.http.HttpStatus.CONFLICT,
+                        "SUPPLIER_GROUP_LOCKED",
+                        "Nhà cung cấp đã có dữ liệu lịch sử thuộc nhóm " + historicalGroup
+                                + ", không thể phân loại sang nhóm " + desiredGroup + ".",
+                        java.util.Map.of(
+                                "currentGroup", historicalGroup,
+                                "requestedGroup", desiredGroup,
+                                "groupLocked", true,
+                                "groupLockReasons", lockReasons));
+            }
+        }
 
         // Validate all removed capabilities BEFORE mutating engagement_type or capabilities
         List<CapabilityBlocker> allBlockers = new java.util.ArrayList<>();
@@ -935,7 +1091,23 @@ public class SupplierService {
             int insurancePlanCount,
             int usableOfferingCount,
             int missingMenuOfferingCount,
-            String supplierGroup) {
+            String supplierGroup,
+            boolean groupLocked,
+            List<String> groupLockReasons) {
+        public SupplierReadiness(
+                UUID supplierId, String supplierName, String supplierType,
+                boolean classified, boolean active, boolean verified, String engagementType,
+                java.util.Set<String> capabilities, List<String> applicableActions,
+                boolean planningReady, boolean operationalReady, List<String> blockers,
+                int activeContractCount, int activeOfferingCount, int activeMenuCount,
+                int activeTeamCount, int activeRosterCount, int insurancePlanCount,
+                int usableOfferingCount, int missingMenuOfferingCount, String supplierGroup) {
+            this(supplierId, supplierName, supplierType, classified, active, verified, engagementType,
+                    capabilities, applicableActions, planningReady, operationalReady, blockers,
+                    activeContractCount, activeOfferingCount, activeMenuCount, activeTeamCount,
+                    activeRosterCount, insurancePlanCount, usableOfferingCount, missingMenuOfferingCount,
+                    supplierGroup, false, List.of());
+        }
         public SupplierReadiness(
                 UUID supplierId, String supplierName, String supplierType,
                 boolean classified, boolean active, boolean verified, String engagementType,
@@ -947,7 +1119,8 @@ public class SupplierService {
             this(supplierId, supplierName, supplierType, classified, active, verified, engagementType,
                     capabilities, applicableActions, planningReady, operationalReady, blockers,
                     activeContractCount, activeOfferingCount, activeMenuCount, activeTeamCount,
-                    activeRosterCount, insurancePlanCount, usableOfferingCount, missingMenuOfferingCount, null);
+                    activeRosterCount, insurancePlanCount, usableOfferingCount, missingMenuOfferingCount,
+                    null, false, List.of());
         }
         public SupplierReadiness(
                 UUID supplierId, String supplierName, String supplierType,
@@ -1107,12 +1280,14 @@ public class SupplierService {
                 : (hasService || hasActivity || hasShore) && !(hasCrew || hasHk || hasInsurance)
                 ? "SERVICE_ACTIVITY"
                 : "UNCLASSIFIED";
+        List<String> groupLockReasons = findSupplierGroupLockReasons(supplierId, supplierGroup);
         return new SupplierReadiness(
                 supplierId, name, type, classified, active, verified, engagement,
                 java.util.Collections.unmodifiableSet(caps), List.copyOf(actions),
                 planningReady, operationalReady, List.copyOf(blockers),
                 activeContracts, activeOfferings, activeMenus, activeTeams, activeRoster,
-                insurancePlans, usableOfferings, missingMenuOfferings, supplierGroup);
+                insurancePlans, usableOfferings, missingMenuOfferings, supplierGroup,
+                !groupLockReasons.isEmpty(), groupLockReasons);
     }
 
     public record SupplyCatalogProgramEntry(

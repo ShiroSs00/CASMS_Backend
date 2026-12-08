@@ -3,6 +3,7 @@ package com.casms.servicepackage.controller;
 import com.casms.common.response.ApiResponse;
 import com.casms.security.principal.CasmsPrincipal;
 import com.casms.servicepackage.service.CruiseServiceBundleService;
+import com.casms.trip.service.IdempotencyService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -17,12 +18,46 @@ import java.util.UUID;
 @RequiredArgsConstructor
 public class CruiseServiceBundleController {
     private final CruiseServiceBundleService service;
+    private final IdempotencyService idempotencyService;
 
     @GetMapping("/cruise-plans/{cruiseId}/service-packages")
     @PreAuthorize("hasAnyRole('ACTIVITY_SERVICE_MANAGER','CRUISE_MANAGER','OPERATIONS_MANAGER')")
     public ApiResponse<List<CruiseServiceBundleService.BundleView>> list(
             @PathVariable UUID cruiseId, @AuthenticationPrincipal CasmsPrincipal actor) {
         return ApiResponse.success(service.listForCruise(cruiseId, actor));
+    }
+
+    @GetMapping("/cruise-plans/{cruiseId}/service-packages/component-options")
+    @PreAuthorize("hasAnyRole('ACTIVITY_SERVICE_MANAGER','CRUISE_MANAGER','OPERATIONS_MANAGER')")
+    public ApiResponse<List<CruiseServiceBundleService.BundleComponentOption>> componentOptions(
+            @PathVariable UUID cruiseId, @AuthenticationPrincipal CasmsPrincipal actor) {
+        return ApiResponse.success(service.listComponentOptions(cruiseId, actor));
+    }
+
+    @GetMapping("/cruise-plans/{cruiseId}/service-packages/catalog-templates")
+    @PreAuthorize("hasAnyRole('ACTIVITY_SERVICE_MANAGER','CRUISE_MANAGER','OPERATIONS_MANAGER')")
+    public ApiResponse<List<CruiseServiceBundleService.CatalogTemplateOption>> catalogTemplates(
+            @PathVariable UUID cruiseId, @AuthenticationPrincipal CasmsPrincipal actor) {
+        return ApiResponse.success(service.listCatalogTemplates(cruiseId, actor));
+    }
+
+    @PostMapping("/cruise-plans/{cruiseId}/service-packages/from-template/{templatePackageId}")
+    @ResponseStatus(HttpStatus.CREATED)
+    @PreAuthorize("hasRole('ACTIVITY_SERVICE_MANAGER')")
+    public ApiResponse<CruiseServiceBundleService.BundleView> createFromTemplate(
+            @PathVariable UUID cruiseId,
+            @PathVariable UUID templatePackageId,
+            @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
+            @RequestBody(required = false) CruiseServiceBundleService.ApplyTemplateInput input,
+            @AuthenticationPrincipal CasmsPrincipal actor) {
+        if (idempotencyKey != null && !idempotencyKey.isBlank()) {
+            return ApiResponse.success(idempotencyService.execute(
+                    idempotencyKey, actor.getUserId(),
+                    "CREATE_SERVICE_BUNDLE_TEMPLATE:" + cruiseId + ":" + templatePackageId,
+                    input, CruiseServiceBundleService.BundleView.class,
+                    () -> service.createFromTemplate(cruiseId, templatePackageId, input, actor)));
+        }
+        return ApiResponse.success(service.createFromTemplate(cruiseId, templatePackageId, input, actor));
     }
 
     @GetMapping("/cruise-plans/{cruiseId}/service-packages/{packageId}")
@@ -37,13 +72,21 @@ public class CruiseServiceBundleController {
     @ResponseStatus(HttpStatus.CREATED)
     @PreAuthorize("hasRole('ACTIVITY_SERVICE_MANAGER')")
     public ApiResponse<CruiseServiceBundleService.BundleView> create(
-            @PathVariable UUID cruiseId, @Valid @RequestBody CruiseServiceBundleService.BundleInput input,
+            @PathVariable UUID cruiseId,
+            @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
+            @Valid @RequestBody CruiseServiceBundleService.BundleInput input,
             @AuthenticationPrincipal CasmsPrincipal actor) {
+        if (idempotencyKey != null && !idempotencyKey.isBlank()) {
+            return ApiResponse.success(idempotencyService.execute(
+                    idempotencyKey, actor.getUserId(), "CREATE_SERVICE_BUNDLE:" + cruiseId,
+                    input, CruiseServiceBundleService.BundleView.class,
+                    () -> service.create(cruiseId, input, actor)));
+        }
         return ApiResponse.success(service.create(cruiseId, input, actor));
     }
 
     @PutMapping("/cruise-plans/{cruiseId}/service-packages/{packageId}")
-    @PreAuthorize("hasRole('ACTIVITY_SERVICE_MANAGER')")
+    @PreAuthorize("hasAnyRole('ACTIVITY_SERVICE_MANAGER','OPERATIONS_MANAGER')")
     public ApiResponse<CruiseServiceBundleService.BundleView> update(
             @PathVariable UUID cruiseId, @PathVariable UUID packageId,
             @Valid @RequestBody CruiseServiceBundleService.BundleInput input,
