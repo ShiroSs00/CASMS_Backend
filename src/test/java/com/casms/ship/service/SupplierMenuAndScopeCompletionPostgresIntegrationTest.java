@@ -1087,6 +1087,282 @@ class SupplierMenuAndScopeCompletionPostgresIntegrationTest {
                 .andExpect(jsonPath("$.data.verificationNotes").isEmpty());
     }
 
+    @Test
+    @DisplayName("Final Regression: Unified offering validation, DRAFT edit impact guards, multi-context isolation & unified aggregate lifecycle")
+    void finalRegression_validation_draftImpactGuards_multiContext_and_unifiedLifecycle() throws Exception {
+        UUID supId = UUID.randomUUID();
+        String tag = supId.toString().substring(0, 6).toUpperCase();
+        jdbc.update("""
+                INSERT INTO "Supplier" (
+                    supplier_id, supplier_name, contact_name, contact_email, contact_phone,
+                    supplier_type, status, verification_status, engagement_type, created_at, updated_at
+                ) VALUES (?, ?, 'Reg Ops', 'reg@internal.example', '0243333333',
+                    'CATERING', 'ACTIVE', 'VERIFIED', 'LONG_TERM', now(), now())
+                """, supId, "RegSup-" + tag);
+        jdbc.update("INSERT INTO \"SupplierCapability\" (supplier_id, capability) VALUES (?, 'ONBOARD_SERVICE'), (?, 'CREW_SUPPLY')", supId, supId);
+
+        java.util.List<UUID> svcs = jdbc.queryForList("SELECT service_id FROM \"Service\" WHERE status='ACTIVE' ORDER BY service_code LIMIT 2", UUID.class);
+        UUID prodId = jdbc.queryForObject("SELECT product_id FROM \"Product\" WHERE status='ACTIVE' LIMIT 1", UUID.class);
+        UUID ctrId = createDraftContract(supId, "REG-C1-" + tag);
+
+        // 1. Unified validation: invalid workforcePosition -> 422 SUPPLIER_OFFERING_WORKFORCE_POSITION_INVALID
+        mvc.perform(post("/suppliers/{id}/contracts/{cid}/offerings", supId, ctrId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + opsToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "code": "REG-WP-BAD",
+                                  "workforcePosition": "BOGUS_POS",
+                                  "unit": "DAY",
+                                  "unitCost": 500000,
+                                  "currency": "VND",
+                                  "costComponent": "ALL_IN"
+                                }
+                                """))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.code").value("SUPPLIER_OFFERING_WORKFORCE_POSITION_INVALID"));
+
+        // Create valid HYBRID offering on svc[0]
+        MvcResult oRes = mvc.perform(post("/suppliers/{id}/contracts/{cid}/offerings", supId, ctrId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + opsToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "code": "REG-O1-%s",
+                                  "serviceId": "%s",
+                                  "unit": "SESSION",
+                                  "unitCost": 300000,
+                                  "currency": "VND",
+                                  "maxQuantity": 20,
+                                  "costComponent": "DIRECT_NON_LABOR",
+                                  "fulfillmentMode": "HYBRID"
+                                }
+                                """.formatted(tag, svcs.get(0))))
+                .andExpect(status().isCreated()).andReturn();
+        UUID offId = UUID.fromString(mapper.readTree(oRes.getResponse().getContentAsString()).path("data").path("offeringId").asText());
+
+        // 1b. updateDraftOffering validates catalog definition & areaId without shipId
+        mvc.perform(put("/suppliers/{id}/contracts/{cid}/offerings/{oid}", supId, ctrId, offId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + opsToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "code": "REG-O1-%s",
+                                  "serviceId": "%s",
+                                  "unit": "SESSION",
+                                  "unitCost": 300000,
+                                  "currency": "VND",
+                                  "costComponent": "DIRECT_NON_LABOR",
+                                  "fulfillmentMode": "HYBRID"
+                                }
+                                """.formatted(tag, UUID.randomUUID())))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.code").value("SUPPLIER_OFFERING_CATALOG_NOT_FOUND"));
+
+        mvc.perform(put("/suppliers/{id}/contracts/{cid}/offerings/{oid}", supId, ctrId, offId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + opsToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "code": "REG-O1-%s",
+                                  "serviceId": "%s",
+                                  "areaId": "%s",
+                                  "unit": "SESSION",
+                                  "unitCost": 300000,
+                                  "currency": "VND",
+                                  "costComponent": "DIRECT_NON_LABOR",
+                                  "fulfillmentMode": "HYBRID"
+                                }
+                                """.formatted(tag, svcs.get(0), UUID.randomUUID())))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.code").value("SUPPLIER_OFFERING_AREA_INVALID"));
+
+        // 1c. Aggregate also enforces same catalog validation
+        mvc.perform(post("/suppliers/{id}/menus/aggregate", supId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + opsToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "contractId": "%s",
+                                  "serviceId": "%s",
+                                  "menuName": "Bad Catalog Aggregate",
+                                  "effectiveFrom": "2026-12-08",
+                                  "effectiveTo": "2028-12-31",
+                                  "evidence": "Reg test",
+                                  "createDraftOffering": {
+                                    "offeringCode": "REG-BAD-AGG",
+                                    "unit": "SESSION",
+                                    "unitCost": 100000,
+                                    "currency": "VND",
+                                    "costComponent": "DIRECT_NON_LABOR",
+                                    "fulfillmentMode": "HYBRID"
+                                  }
+                                }
+                                """.formatted(ctrId, UUID.randomUUID())))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.code").value("SUPPLIER_OFFERING_CATALOG_NOT_FOUND"));
+
+        // 2. Unified aggregate CREATE -> READ -> impact guards on DRAFT contract & offering
+        MvcResult aggCreate = mvc.perform(post("/suppliers/{id}/menus/aggregate", supId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + opsToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "contractId": "%s",
+                                  "offeringId": "%s",
+                                  "menuName": "Unified Reg Menu v1",
+                                  "effectiveFrom": "2026-12-08",
+                                  "effectiveTo": "2028-12-31",
+                                  "evidence": "Unified lifecycle test",
+                                  "programItems": [{"offeringId": "%s", "sortOrder": 0}],
+                                  "items": [{
+                                    "productId": "%s",
+                                    "itemCode": "REG-P1",
+                                    "displayName": "Reg Product 1",
+                                    "portionDescription": "1 unit",
+                                    "unitCode": "ITEM",
+                                    "unitCostVnd": 30000,
+                                    "referenceSalePriceVnd": 70000,
+                                    "taxCode": "VAT_STANDARD",
+                                    "taxIncluded": false,
+                                    "evidence": "Reg test"
+                                  }]
+                                }
+                                """.formatted(ctrId, offId, offId, prodId)))
+                .andExpect(status().isCreated()).andReturn();
+        UUID menuId = UUID.fromString(mapper.readTree(aggCreate.getResponse().getContentAsString()).path("data").path("menuId").asText());
+        long menuVer = mapper.readTree(aggCreate.getResponse().getContentAsString()).path("data").path("version").asLong();
+
+        // 2a. Shrink DRAFT contract dates outside linked menu window -> 409 SUPPLIER_CONTRACT_DATES_CONFLICT_WITH_MENUS
+        mvc.perform(put("/suppliers/{id}/contracts/{cid}", supId, ctrId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + opsToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "code": "REG-C1-%s",
+                                  "engagementType": "LONG_TERM",
+                                  "validFrom": "2027-06-01",
+                                  "validTo": "2027-12-31",
+                                  "terms": "Shrunk dates"
+                                }
+                                """.formatted(tag)))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("SUPPLIER_CONTRACT_DATES_CONFLICT_WITH_MENUS"));
+
+        // 2b. Change DRAFT offering target while referenced by menu -> 409 SUPPLIER_OFFERING_TARGET_IMMUTABLE_WHEN_REFERENCED
+        mvc.perform(put("/suppliers/{id}/contracts/{cid}/offerings/{oid}", supId, ctrId, offId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + opsToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "code": "REG-O1-%s",
+                                  "serviceId": "%s",
+                                  "unit": "SESSION",
+                                  "unitCost": 300000,
+                                  "currency": "VND",
+                                  "costComponent": "DIRECT_NON_LABOR",
+                                  "fulfillmentMode": "HYBRID"
+                                }
+                                """.formatted(tag, svcs.get(1))))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("SUPPLIER_OFFERING_TARGET_IMMUTABLE_WHEN_REFERENCED"));
+
+        // 2c. Switch DRAFT offering to SERVICE_ONLY while menu has products -> 409 SUPPLIER_OFFERING_MODE_CONFLICT_WITH_MENU_ITEMS
+        mvc.perform(put("/suppliers/{id}/contracts/{cid}/offerings/{oid}", supId, ctrId, offId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + opsToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "code": "REG-O1-%s",
+                                  "serviceId": "%s",
+                                  "unit": "SESSION",
+                                  "unitCost": 300000,
+                                  "currency": "VND",
+                                  "costComponent": "DIRECT_NON_LABOR",
+                                  "fulfillmentMode": "SERVICE_ONLY"
+                                }
+                                """.formatted(tag, svcs.get(0))))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("SUPPLIER_OFFERING_MODE_CONFLICT_WITH_MENU_ITEMS"));
+
+        // 3. Multi-context isolation: cannot attach HYBRID offering of svc[1] into menu of svc[0] -> 422 SUPPLIER_MENU_PROGRAM_CONTEXT_CONFLICT
+        mvc.perform(post("/suppliers/{id}/menus/aggregate", supId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + opsToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "menuId": "%s",
+                                  "expectedVersion": %d,
+                                  "contractId": "%s",
+                                  "offeringId": "%s",
+                                  "menuName": "Cross Context Hybrid",
+                                  "effectiveFrom": "2026-12-08",
+                                  "effectiveTo": "2028-12-31",
+                                  "evidence": "Invalid context test",
+                                  "programItems": [
+                                    {"offeringId": "%s", "sortOrder": 0},
+                                    {
+                                      "serviceId": "%s",
+                                      "offeringCode": "REG-HYB-S2-%s",
+                                      "unit": "SESSION",
+                                      "unitCost": 400000,
+                                      "currency": "VND",
+                                      "costComponent": "DIRECT_NON_LABOR",
+                                      "fulfillmentMode": "HYBRID",
+                                      "sortOrder": 1
+                                    }
+                                  ]
+                                }
+                                """.formatted(menuId, menuVer, ctrId, offId, offId, svcs.get(1), tag)))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.code").value("SUPPLIER_MENU_PROGRAM_CONTEXT_CONFLICT"));
+
+        // 4. Unified aggregate UPDATE & RETIRE + supply-catalog readback
+        mvc.perform(post("/suppliers/{id}/menus/aggregate", supId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + opsToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "menuId": "%s",
+                                  "expectedVersion": %d,
+                                  "contractId": "%s",
+                                  "offeringId": "%s",
+                                  "menuName": "Unified Reg Menu Updated",
+                                  "effectiveFrom": "2026-12-08",
+                                  "effectiveTo": "2028-12-31",
+                                  "evidence": "Updated via aggregate"
+                                }
+                                """.formatted(menuId, menuVer, ctrId, offId)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.menuName").value("Unified Reg Menu Updated"));
+
+        mvc.perform(get("/suppliers/{id}/supply-catalog", supId)
+                        .param("contractId", ctrId.toString())
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + opsToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.products.length()").value(1));
+
+        // Retire via aggregate (retire: true) -> menu becomes RETIRED and disappears from supply-catalog products
+        mvc.perform(post("/suppliers/{id}/menus/aggregate", supId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + opsToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "menuId": "%s",
+                                  "expectedVersion": %d,
+                                  "retire": true
+                                }
+                                """.formatted(menuId, menuVer)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.status").value("RETIRED"));
+
+        mvc.perform(get("/suppliers/{id}/supply-catalog", supId)
+                        .param("contractId", ctrId.toString())
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + opsToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.products.length()").value(0));
+    }
+
     private User createUser(String prefix, Role... roles) {
         String uniq = prefix + "_" + UUID.randomUUID().toString().substring(0, 8);
         User u = new User();

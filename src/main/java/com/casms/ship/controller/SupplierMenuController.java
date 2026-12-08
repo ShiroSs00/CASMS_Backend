@@ -66,6 +66,8 @@ public class SupplierMenuController {
             UUID serviceId,
             UUID activityId,
             String offeringCode,
+            UUID shipId,
+            UUID areaId,
             String unit,
             BigDecimal unitCost,
             String currency,
@@ -77,7 +79,7 @@ public class SupplierMenuController {
             Integer sortOrder) {
         SupplierMenuService.ProgramItemInput toInput() {
             return new SupplierMenuService.ProgramItemInput(
-                    offeringId, serviceId, activityId, offeringCode, unit, unitCost, currency,
+                    offeringId, serviceId, activityId, offeringCode, shipId, areaId, unit, unitCost, currency,
                     maxQuantity, costComponent, fulfillmentMode, menuGoodsIncludedInContract, terms, sortOrder);
         }
     }
@@ -85,6 +87,8 @@ public class SupplierMenuController {
     public record DraftOfferingRequest(
             UUID contractId,
             String offeringCode,
+            UUID shipId,
+            UUID areaId,
             String unit,
             BigDecimal unitCost,
             String currency,
@@ -95,7 +99,7 @@ public class SupplierMenuController {
             String terms) {
         SupplierMenuService.DraftOfferingInput toInput() {
             return new SupplierMenuService.DraftOfferingInput(
-                    contractId, offeringCode, unit, unitCost, currency, maxQuantity,
+                    contractId, offeringCode, shipId, areaId, unit, unitCost, currency, maxQuantity,
                     costComponent, fulfillmentMode, menuGoodsIncludedInContract, terms);
         }
     }
@@ -107,15 +111,16 @@ public class SupplierMenuController {
             UUID serviceId,
             UUID activityId,
             String menuCode,
-            @NotBlank String menuName,
-            @NotNull LocalDate effectiveFrom,
+            String menuName,
+            LocalDate effectiveFrom,
             LocalDate effectiveTo,
-            @NotBlank String evidence,
+            String evidence,
             Long expectedVersion,
             @Valid DraftOfferingRequest createDraftOffering,
             List<@Valid ProgramItemRequest> programItems,
             List<@Valid MenuItemRequest> items,
-            Boolean activate) {
+            Boolean activate,
+            Boolean retire) {
         SupplierMenuService.AggregateMenuInput toInput() {
             return new SupplierMenuService.AggregateMenuInput(
                     menuId, contractId, offeringId, serviceId, activityId,
@@ -123,7 +128,8 @@ public class SupplierMenuController {
                     createDraftOffering == null ? null : createDraftOffering.toInput(),
                     programItems == null ? null : programItems.stream().map(ProgramItemRequest::toInput).toList(),
                     items == null ? null : items.stream().map(MenuItemRequest::toInput).toList(),
-                    activate);
+                    activate,
+                    retire);
         }
     }
 

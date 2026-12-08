@@ -677,3 +677,60 @@ Phạm vi áp dụng: 3 mutation endpoint nguồn cung `ACTIVITY` và 1 endpoint
   - NCC không có năng lực `INSURANCE` → **HTTP 403**.
   - NCC bảo hiểm đủ điều kiện → **HTTP 200**.
 
+### 4. Chuẩn hóa Validation, Impact Guard cho DRAFT & Payload chính thức FE (Supplier CRUD Final Regression)
+
+- **Thống nhất validation offering (`createOffering`, `updateDraftOffering`, `menus/aggregate`):**
+  - Toàn bộ 3 đường ghi dùng chung `validateOfferingInput`: kiểm định nghĩa catalog (`Service`, `OnboardActivity` có `catalog_entry=true`, `ShoreExcursion` chuẩn), `shipId` (`archived_at IS NULL`), `areaId` (bắt buộc kèm `shipId` và thuộc tàu đó → `422 SUPPLIER_OFFERING_AREA_INVALID`), `workforcePosition` thuộc danh mục chuẩn (`422 SUPPLIER_OFFERING_WORKFORCE_POSITION_INVALID`), `capability`, `unit`, `fulfillmentMode`, `menuGoodsIncludedInContract`.
+- **Chặn tác động khi sửa hợp đồng / offering DRAFT đã được tham chiếu:**
+  - `PUT /api/suppliers/{id}/contracts/{contractId}`:
+    - Đổi `engagementType` khỏi `LONG_TERM` khi đang có station hoạt động → **409 `SUPPLIER_CONTRACT_STATIONS_CONFLICT`**.
+    - Thu hẹp `validFrom`/`validTo` ngoài hiệu lực menu đang liên kết → **409 `SUPPLIER_CONTRACT_DATES_CONFLICT_WITH_MENUS`**.
+    - Thu hẹp `validFrom`/`validTo` ngoài lịch chuyến đang tham chiếu → **409 `SUPPLIER_CONTRACT_DATES_CONFLICT_WITH_ASSIGNMENTS`**.
+  - `PUT /api/suppliers/{id}/contracts/{contractId}/offerings/{offeringId}`:
+    - Đổi đối tượng (`serviceId`/`activityId`/`excursionId`/`workforcePosition`) khi đang có menu / workforce / station / assignment tham chiếu → **409 `SUPPLIER_OFFERING_TARGET_IMMUTABLE_WHEN_REFERENCED`** / **`SUPPLIER_OFFERING_REFERENCED_BY_WORKFORCE`** / **`SUPPLIER_OFFERING_REFERENCED_BY_STATIONS`** / **`SUPPLIER_OFFERING_REFERENCED_BY_ASSIGNMENTS`**.
+    - Chuyển sang `SERVICE_ONLY` khi menu gắn trực tiếp đã có sản phẩm hoặc chuyến đã chọn sản phẩm → **409 `SUPPLIER_OFFERING_MODE_CONFLICT_WITH_MENU_ITEMS`** / **`SUPPLIER_OFFERING_MODE_CONFLICT_WITH_ASSIGNMENTS`**.
+    - Chuyển sang `MENU_ONLY` khi offering đang nằm trong `SupplierMenuProgramItem` → **409 `SUPPLIER_OFFERING_MODE_CONFLICT_WITH_PROGRAM_MENU`**.
+- **Ngữ cảnh sản phẩm đa dịch vụ/hoạt động:**
+  - `SupplierMenuService` chặn gắn offering `HYBRID` khác dịch vụ/hoạt động vào menu sản phẩm (**422 `SUPPLIER_MENU_PROGRAM_CONTEXT_CONFLICT`**).
+  - `CruiseSupplierMenuService` dùng chung đúng một điều kiện ngữ cảnh giữa `GET .../menu-options` và `PUT .../menu` (khớp `m.service_id`/`m.activity_id` và `po.retired_at IS NULL`), không để sản phẩm rò sang ngữ cảnh khác.
+- **Payload chính thức FE cho màn hình Danh mục cung ứng thống nhất:**
+  - **Đọc danh mục:** `GET /api/suppliers/{supplierId}/supply-catalog?contractId={optional}` → `{ supplierId, contractId, services[], activities[], products[] }`.
+  - **Tạo mới / Cập nhật tổng hợp (`POST /api/suppliers/{supplierId}/menus/aggregate`, khuyến nghị gửi header `Idempotency-Key: <uuid>`):**
+    ```json
+    {
+      "menuId": null,
+      "expectedVersion": null,
+      "contractId": "UUID",
+      "offeringId": "UUID (tùy chọn nếu tạo inline qua createDraftOffering hoặc programItems)",
+      "serviceId": "UUID (hoặc activityId)",
+      "menuCode": "MENU-01 (tùy chọn)",
+      "menuName": "Danh mục đồ uống & dịch vụ",
+      "effectiveFrom": "2026-12-08",
+      "effectiveTo": "2028-12-31",
+      "evidence": "Hợp đồng HD-01",
+      "programItems": [
+        {
+          "offeringId": "UUID (hoặc để null và truyền serviceId/activityId + shipId/areaId + unit + unitCost + currency + maxQuantity + costComponent + fulfillmentMode)",
+          "sortOrder": 0
+        }
+      ],
+      "items": [
+        {
+          "productId": "UUID",
+          "itemCode": "DRK-01",
+          "displayName": "Nước ép cam",
+          "portionDescription": "330ml",
+          "unitCode": "ITEM",
+          "unitCostVnd": 30000,
+          "referenceSalePriceVnd": 70000,
+          "taxCode": "VAT_STANDARD",
+          "taxIncluded": false,
+          "enabled": true,
+          "evidence": "Bảng giá HD-01"
+        }
+      ],
+      "activate": false
+    }
+    ```
+    *(Để **sửa** menu DRAFT: truyền `menuId` và `expectedVersion`. Để **ngừng áp dụng (retire)** menu từ cùng endpoint: truyền `{"menuId": "UUID", "expectedVersion": 1, "retire": true}` hoặc gọi `POST /api/suppliers/{supplierId}/menus/{menuId}/retire`. Để ngừng áp dụng offering: gọi `POST /api/suppliers/{supplierId}/contracts/{contractId}/offerings/{offeringId}/retire` với `{"reason": "..."}`.)*
+

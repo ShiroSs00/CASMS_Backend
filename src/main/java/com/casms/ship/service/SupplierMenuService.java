@@ -91,15 +91,16 @@ public class SupplierMenuService {
 
     public record ProgramItemInput(
             UUID offeringId, UUID serviceId, UUID activityId, String offeringCode,
+            UUID shipId, UUID areaId,
             String unit, BigDecimal unitCost, String currency, Integer maxQuantity,
             String costComponent, String fulfillmentMode, Boolean menuGoodsIncludedInContract,
             String terms, Integer sortOrder) {
         public ProgramItemInput(UUID offeringId, Integer sortOrder) {
-            this(offeringId, null, null, null, null, null, null, null, null, null, null, null, sortOrder);
+            this(offeringId, null, null, null, null, null, null, null, null, null, null, null, null, null, sortOrder);
         }
     }
 
-    public record DraftOfferingInput(UUID contractId, String offeringCode, String unit,
+    public record DraftOfferingInput(UUID contractId, String offeringCode, UUID shipId, UUID areaId, String unit,
                                      BigDecimal unitCost, String currency, Integer maxQuantity,
                                      String costComponent, String fulfillmentMode,
                                      Boolean menuGoodsIncludedInContract, String terms) {}
@@ -110,7 +111,8 @@ public class SupplierMenuService {
                                      DraftOfferingInput createDraftOffering,
                                      List<ProgramItemInput> programItems,
                                      List<MenuItemInput> items,
-                                     Boolean activate) {}
+                                     Boolean activate,
+                                     Boolean retire) {}
 
     private record Context(UUID serviceId, UUID activityId, UUID offeringId, UUID contractId, String fulfillmentMode) {}
 
@@ -273,6 +275,18 @@ public class SupplierMenuService {
     private MenuView executeSaveAggregateMenu(UUID supplierId, AggregateMenuInput input) {
         requireSupplierExists(supplierId);
         if (input == null) throw invalid("SUPPLIER_MENU_INVALID", "Thiếu dữ liệu lưu danh mục/menu tổng hợp.");
+        if (Boolean.TRUE.equals(input.retire())) {
+            if (input.menuId() == null) {
+                throw invalid("SUPPLIER_MENU_ID_REQUIRED", "Cần truyền menuId để ngừng áp dụng (retire) menu.");
+            }
+            if (input.expectedVersion() != null) {
+                var r = lockMenuRow(supplierId, input.menuId());
+                if (input.expectedVersion() != ((Number) r.get("version")).longValue()) {
+                    throw conflict("SUPPLIER_MENU_VERSION_STALE", "Phiên bản menu đã thay đổi; vui lòng tải lại.");
+                }
+            }
+            return retireMenu(supplierId, input.menuId());
+        }
         if (input.menuName() == null || input.menuName().isBlank()) {
             throw invalid("SUPPLIER_MENU_NAME_REQUIRED", "Tên menu/danh mục không được để trống.");
         }
@@ -308,7 +322,7 @@ public class SupplierMenuService {
             }
             resolvedOfferingId = findOrCreateDraftOffering(
                     supplierId, targetContractId, resolvedServiceId, resolvedActivityId,
-                    d.offeringCode(), d.unit(), d.unitCost(), d.currency(), d.maxQuantity(),
+                    d.offeringCode(), d.shipId(), d.areaId(), d.unit(), d.unitCost(), d.currency(), d.maxQuantity(),
                     d.costComponent(), d.fulfillmentMode(), d.menuGoodsIncludedInContract(), d.terms());
         }
 
@@ -335,7 +349,7 @@ public class SupplierMenuService {
                     UUID itemAct = pi.activityId() != null ? pi.activityId() : (pi.serviceId() == null ? resolvedActivityId : null);
                     itemOffId = findOrCreateDraftOffering(
                             supplierId, targetContractId, itemSvc, itemAct,
-                            pi.offeringCode(), pi.unit(), pi.unitCost(), pi.currency(), pi.maxQuantity(),
+                            pi.offeringCode(), pi.shipId(), pi.areaId(), pi.unit(), pi.unitCost(), pi.currency(), pi.maxQuantity(),
                             pi.costComponent(), pi.fulfillmentMode(), pi.menuGoodsIncludedInContract(), pi.terms());
                     if (resolvedContractId == null) resolvedContractId = targetContractId;
                 }
@@ -638,19 +652,13 @@ public class SupplierMenuService {
     }
 
     private UUID findOrCreateDraftOffering(UUID supplierId, UUID contractId, UUID serviceId, UUID activityId,
-                                           String offeringCode, String unit, BigDecimal unitCost, String currency,
+                                           String offeringCode, UUID shipId, UUID areaId, String unit, BigDecimal unitCost, String currency,
                                            Integer maxQuantity, String costComponent, String fulfillmentMode,
                                            Boolean menuGoodsIncludedInContract, String terms) {
         if (unit == null || unit.isBlank()) {
             throw invalid("SUPPLIER_OFFERING_UNIT_INVALID", "Đơn vị tính (unit) không được để trống.");
         }
         String normUnit = unit.trim().toUpperCase(Locale.ROOT);
-        if (!SupplierService.ALLOWED_UNITS.contains(normUnit)) {
-            throw invalid("SUPPLIER_OFFERING_UNIT_INVALID", "Đơn vị tính (unit) không hợp lệ: " + unit);
-        }
-        if (unitCost == null || unitCost.signum() < 0) {
-            throw invalid("SUPPLIER_OFFERING_COST_INVALID", "Đơn giá vốn (unitCost) phải >= 0 và không được để trống.");
-        }
         String normCurrency = (currency == null || currency.isBlank()) ? "VND" : currency.trim().toUpperCase(Locale.ROOT);
         SupplierService.CostComponent comp;
         try {
@@ -670,6 +678,17 @@ public class SupplierMenuService {
         }
         boolean reqGoodsIncl = Boolean.TRUE.equals(menuGoodsIncludedInContract);
         String reqTerms = blankToNull(terms);
+        String code = (offeringCode == null || offeringCode.isBlank())
+                ? "OFF-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase(Locale.ROOT)
+                : offeringCode.trim();
+        SupplierService.Offering candidate = new SupplierService.Offering(
+                null, code, serviceId, activityId, null, null, shipId, areaId,
+                normUnit, unitCost, normCurrency, maxQuantity, reqTerms,
+                comp, mode, reqGoodsIncl);
+        // Unified offering validation shared with createOffering & updateDraftOffering
+        if (suppliers != null) {
+            suppliers.validateOfferingForExternal(supplierId, candidate);
+        }
         // Check existing non-retired offerings on this contract with the same scope
         var existingRows = jdbc.queryForList("""
                 SELECT o.offering_id, o.unit_cost, o.currency, o.max_quantity, o.cost_component,
@@ -680,9 +699,10 @@ public class SupplierMenuService {
                   AND o.service_id IS NOT DISTINCT FROM ?
                   AND o.activity_id IS NOT DISTINCT FROM ?
                   AND upper(o.unit)=? AND o.fulfillment_mode=?
-                  AND o.ship_id IS NULL AND o.area_id IS NULL
+                  AND o.ship_id IS NOT DISTINCT FROM ?
+                  AND o.area_id IS NOT DISTINCT FROM ?
                 ORDER BY o.offering_code
-                """, supplierId, contractId, serviceId, activityId, normUnit, mode.name());
+                """, supplierId, contractId, serviceId, activityId, normUnit, mode.name(), shipId, areaId);
         for (var er : existingRows) {
             BigDecimal exCost = (BigDecimal) er.get("unit_cost");
             String exCurr = er.get("currency") == null ? "" : String.valueOf(er.get("currency")).trim().toUpperCase(Locale.ROOT);
@@ -705,14 +725,7 @@ public class SupplierMenuService {
                     "Offering cùng phạm vi đã tồn tại trong hợp đồng với giá vốn/điều khoản thương mại khác. "
                     + "Hãy cập nhật offering DRAFT trực tiếp hoặc giữ nguyên điều khoản hiện tại.");
         }
-        String code = (offeringCode == null || offeringCode.isBlank())
-                ? "OFF-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase(Locale.ROOT)
-                : offeringCode.trim();
-        SupplierService.Offering created = suppliers.createOffering(supplierId, contractId,
-                new SupplierService.Offering(
-                        null, code, serviceId, activityId, null, null, null, null,
-                        normUnit, unitCost, normCurrency, maxQuantity, blankToNull(terms),
-                        comp, mode, Boolean.TRUE.equals(menuGoodsIncludedInContract)));
+        SupplierService.Offering created = suppliers.createOffering(supplierId, contractId, candidate);
         return created.offeringId();
     }
 
@@ -766,9 +779,18 @@ public class SupplierMenuService {
         if (ctx.activityId() != null && r.get("activity_id") == null) {
             throw invalid("SUPPLIER_MENU_OFFERING_ACTIVITY_MISMATCH", "Menu hoạt động chỉ liên kết offering hoạt động.");
         }
-        if ("MENU_ONLY".equals(String.valueOf(r.get("fulfillment_mode")))) {
+        String offMode = String.valueOf(r.get("fulfillment_mode"));
+        if ("MENU_ONLY".equals(offMode)) {
             throw invalid("SUPPLIER_MENU_PROGRAM_ITEM_MENU_ONLY_INVALID",
                     "Không gắn offering MENU_ONLY làm dòng dịch vụ thu phí độc lập.");
+        }
+        if ("HYBRID".equals(offMode)) {
+            boolean sameCtx = (ctx.serviceId() != null && ctx.serviceId().equals(r.get("service_id")))
+                    || (ctx.activityId() != null && ctx.activityId().equals(r.get("activity_id")));
+            if (!sameCtx) {
+                throw invalid("SUPPLIER_MENU_PROGRAM_CONTEXT_CONFLICT",
+                        "Offering HYBRID trong danh mục phải cùng ngữ cảnh dịch vụ/hoạt động với menu sản phẩm.");
+            }
         }
     }
 

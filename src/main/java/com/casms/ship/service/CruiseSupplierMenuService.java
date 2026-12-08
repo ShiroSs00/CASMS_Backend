@@ -158,6 +158,8 @@ public class CruiseSupplierMenuService {
 
         if (offeringActive && contractWindowOk && supplierEligible && !"SERVICE_ONLY".equals(fulfillmentMode)) {
             String ctxCol = isActivity ? "m.activity_id" : "m.service_id";
+            String otherCtxCol = isActivity ? "m.service_id" : "m.activity_id";
+            String poCtxCol = isActivity ? "po.activity_id" : "po.service_id";
             List<Map<String, Object>> menuRows = jdbc.queryForList("""
                     SELECT m.menu_id, m.menu_code, m.menu_name, m.version, m.status, m.effective_from, m.effective_to
                     FROM "SupplierMenu" m
@@ -168,10 +170,10 @@ public class CruiseSupplierMenuService {
                               SELECT 1 FROM "SupplierMenuProgramItem" pi
                               JOIN "SupplierContractOffering" po ON po.offering_id=pi.offering_id
                               WHERE pi.menu_id=m.menu_id AND pi.offering_id=? AND po.retired_at IS NULL
-                                AND (po.service_id=m.service_id OR po.activity_id=m.activity_id)
+                                AND %s=%s
                           )
                       )
-                      AND %s=?
+                      AND %s=? AND %s IS NULL
                       AND (
                           m.status='ACTIVE'
                           OR (? AND m.status='ESTIMATE' AND EXISTS (
@@ -182,7 +184,7 @@ public class CruiseSupplierMenuService {
                       AND m.effective_from <= ?
                       AND (m.effective_to IS NULL OR m.effective_to >= ?)
                     ORDER BY (m.status='ACTIVE') DESC, m.menu_code, m.version DESC
-                    """.formatted(ctxCol), supplierId, offeringId, offeringId, contextId, allowPlan, depDate, retDate);
+                    """.formatted(poCtxCol, ctxCol, ctxCol, otherCtxCol), supplierId, offeringId, offeringId, contextId, allowPlan, depDate, retDate);
 
             List<MenuOption> loaded = new ArrayList<>();
             for (var m : menuRows) {
@@ -321,11 +323,18 @@ public class CruiseSupplierMenuService {
             throw conflict("MENU_VERSION_STALE", "Phiên bản menu đã thay đổi.");
         }
         boolean offeringMatches = offeringId.equals(m.get("offering_id"))
-                || Boolean.TRUE.equals(jdbc.queryForObject(
-                        "SELECT EXISTS (SELECT 1 FROM \"SupplierMenuProgramItem\" WHERE menu_id=? AND offering_id=?)",
-                        Boolean.class, input.menuId(), offeringId));
+                || Boolean.TRUE.equals(jdbc.queryForObject("""
+                        SELECT EXISTS (
+                            SELECT 1 FROM "SupplierMenuProgramItem" pi
+                            JOIN "SupplierContractOffering" po ON po.offering_id=pi.offering_id
+                            WHERE pi.menu_id=? AND pi.offering_id=? AND po.retired_at IS NULL
+                              AND ((? AND po.activity_id=?) OR (NOT ? AND po.service_id=?))
+                        )
+                        """, Boolean.class, input.menuId(), offeringId, isActivity, contextId, isActivity, contextId));
         UUID menuCtxId = (UUID) (isActivity ? m.get("activity_id") : m.get("service_id"));
-        if (!supplierId.equals(m.get("supplier_id")) || !offeringMatches || !contextId.equals(menuCtxId)) {
+        UUID menuOtherCtxId = (UUID) (isActivity ? m.get("service_id") : m.get("activity_id"));
+        if (!supplierId.equals(m.get("supplier_id")) || !offeringMatches
+                || !contextId.equals(menuCtxId) || menuOtherCtxId != null) {
             throw invalid("MENU_ASSIGNMENT_MISMATCH",
                     "Menu không thuộc cùng nhà cung cấp, offering và " + (isActivity ? "hoạt động." : "dịch vụ."));
         }
