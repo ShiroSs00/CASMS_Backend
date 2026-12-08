@@ -1,0 +1,43 @@
+{
+  "bootstrapId": "casms-local-v200-20261208",
+  "sourceDatabase": "casms",
+  "sourcePostgresVersion": "16",
+  "sourceFlywayTrack": "classpath:db/legacy-migration",
+  "sourceFlywayVersion": "200",
+  "encryption": {
+    "cipher": "aes-256-cbc",
+    "kdf": "pbkdf2",
+    "iterations": 600000,
+    "salt": true
+  },
+  "plaintextSha256": "94c5d6e2811cebb9acd5c65bb07df5667da39abd8ab0abe6568828eb23b91109",
+  "encryptedSha256": "d066a17aafc19cd57187cbc8f23f5285833e4221f1939735aa2370bc89f31123",
+  "parts": [
+    {
+      "file": "casms-local-v200.dump.enc.part.aa",
+      "sha256": "b6304cec4b4d138e107ec2e13165705eb36186ac108ff16c3f58451f015bb120"
+    },
+    {
+      "file": "casms-local-v200.dump.enc.part.ab",
+      "sha256": "35267d54b0256c58dc6378264fe38a8043be18c3462133da103a336194918a9f"
+    },
+    {
+      "file": "casms-local-v200.dump.enc.part.ac",
+      "sha256": "e6985308e2d8519a647cf8885655c2bf9a8016504cb8ab03298c57e3b3417f3b"
+    },
+    {
+      "file": "casms-local-v200.dump.enc.part.ad",
+      "sha256": "b9baa39f6cdf953c6e9e7bc3be46674b35029277976459af91c9e2ee350818ad"
+    }
+  ],
+  "expectedCounts": {
+    "User": 139,
+    "Ship": 28,
+    "Cruise": 2,
+    "Supplier": 65,
+    "Service": 80,
+    "OnboardActivity": 43,
+    "ShoreExcursion": 37,
+    "pg_largeobject_metadata": 37
+  }
+}
