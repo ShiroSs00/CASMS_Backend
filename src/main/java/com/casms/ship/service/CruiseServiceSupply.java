@@ -4,7 +4,19 @@ import com.casms.activity.service.SupplierService;
 import com.casms.common.exception.BusinessException;
 import com.casms.common.exception.ResourceNotFoundException;
 import com.casms.security.principal.CasmsPrincipal;
+import com.casms.trip.entity.IdempotencyRecord;
+import com.casms.trip.repository.IdempotencyRecordRepository;
+import com.casms.identity.enums.Role;
+import com.casms.staffing.AssignedCruiseManagers;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -17,20 +29,41 @@ import java.util.UUID;
 @Service
 @RequiredArgsConstructor
 public class CruiseServiceSupply {
+    public static final String OP_ACTIVITY_SUPPLY_MUTATION = "ACTIVITY_SUPPLY_MUTATION";
+    public static final String OP_ACTIVITY_INTERNAL_GUIDANCE = "ACTIVITY_SUPPLY_INTERNAL_GUIDANCE";
+    public static final String OP_ACTIVITY_SELECT_EXTERNAL = "ACTIVITY_SUPPLY_SELECT_EXTERNAL";
+    public static final String OP_ACTIVITY_CANCEL_EXTERNAL = "ACTIVITY_SUPPLY_CANCEL_EXTERNAL";
+
     private final JdbcTemplate jdbc;
     private final CruiseWorkHandoffService handoffs;
     private final SupplierService suppliers;
+    private final IdempotencyRecordRepository idempotency;
+    private final ObjectMapper objectMapper;
 
     public record Selection(UUID assignmentId, UUID serviceScheduleId, UUID supplierId, UUID offeringId,
                             UUID stationId, BigDecimal quantity, BigDecimal unitCost, String currency,
                             String unit, String costComponent, String engagementType, String status,
-                            UUID activityId, UUID excursionId, String fulfillmentMode) {
+                            UUID activityId, UUID excursionId, String fulfillmentMode, String stateVersion) {
+        public Selection(UUID assignmentId, UUID serviceScheduleId, UUID supplierId, UUID offeringId,
+                         UUID stationId, BigDecimal quantity, BigDecimal unitCost, String currency,
+                         String unit, String costComponent, String engagementType, String status,
+                         UUID activityId, UUID excursionId, String fulfillmentMode) {
+            this(assignmentId, serviceScheduleId, supplierId, offeringId, stationId, quantity, unitCost, currency,
+                    unit, costComponent, engagementType, status, activityId, excursionId, fulfillmentMode, null);
+        }
+
         public Selection(UUID assignmentId, UUID serviceScheduleId, UUID supplierId, UUID offeringId,
                          UUID stationId, BigDecimal quantity, BigDecimal unitCost, String currency,
                          String unit, String costComponent, String engagementType, String status,
                          UUID activityId, UUID excursionId) {
-            this(assignmentId, serviceScheduleId, supplierId, offeringId, stationId, quantity, unitCost,
-                    currency, unit, costComponent, engagementType, status, activityId, excursionId, null);
+            this(assignmentId, serviceScheduleId, supplierId, offeringId, stationId, quantity, unitCost, currency,
+                    unit, costComponent, engagementType, status, activityId, excursionId, null, null);
+        }
+
+        public Selection withStateVersion(String newStateVersion) {
+            return new Selection(assignmentId, serviceScheduleId, supplierId, offeringId, stationId, quantity,
+                    unitCost, currency, unit, costComponent, engagementType, status, activityId, excursionId,
+                    fulfillmentMode, newStateVersion);
         }
     }
     private record Eligible(UUID supplier, UUID contract, UUID ship, UUID offering, String code, String supplierName, BigDecimal unitCost, String currency,
@@ -167,7 +200,46 @@ public class CruiseServiceSupply {
     @Transactional
     public Selection selectProgram(UUID cruise, ProgramKind kind, UUID occurrence, UUID offering,
                                    BigDecimal quantity, boolean allowPlanningEstimate, CasmsPrincipal actor) {
+        return selectProgram(cruise, kind, occurrence, offering, quantity, allowPlanningEstimate, null, null, actor);
+    }
+
+    @Transactional
+    public Selection selectProgram(UUID cruise, ProgramKind kind, UUID occurrence, UUID offering,
+                                   BigDecimal quantity, boolean allowPlanningEstimate,
+                                   String idempotencyKey, String expectedStateVersion, CasmsPrincipal actor) {
         requireEdit(cruise, actor);
+        if (kind != ProgramKind.ACTIVITY) {
+            return executeSelectProgram(cruise, kind, occurrence, offering, quantity, allowPlanningEstimate, actor);
+        }
+        String normalizedKey = normalizeIdempotencyKey(idempotencyKey);
+        String expected = normalizeOptional(expectedStateVersion);
+        String hash = computeActivityMutationHash(actor.getUserId(), cruise, occurrence, OP_ACTIVITY_SELECT_EXTERNAL,
+                Map.of(
+                        "offeringId", String.valueOf(offering),
+                        "quantity", normalizeDecimal(quantity),
+                        "allowPlanningEstimate", String.valueOf(allowPlanningEstimate),
+                        "expectedStateVersion", expected == null ? "" : expected));
+        if (normalizedKey != null) {
+            int reserved = idempotency.reserveOperation(
+                    UUID.randomUUID(), actor.getUserId(), OP_ACTIVITY_SUPPLY_MUTATION, normalizedKey, hash);
+            if (reserved == 0) {
+                return replayActivityMutation(actor.getUserId(), normalizedKey, hash, Selection.class);
+            }
+        }
+        lockActivityRow(cruise, occurrence);
+        verifyExpectedStateVersion(cruise, occurrence, expected);
+        Selection created = executeSelectProgram(cruise, kind, occurrence, offering, quantity, allowPlanningEstimate, actor);
+        String newStateVersion = computeActivityStateVersion(cruise, occurrence);
+        Selection result = created.withStateVersion(newStateVersion);
+        if (normalizedKey != null) {
+            saveActivityIdempotencyResult(actor.getUserId(), normalizedKey, cruise, occurrence,
+                    OP_ACTIVITY_SELECT_EXTERNAL, HttpStatus.CREATED.value(), newStateVersion, result);
+        }
+        return result;
+    }
+
+    private Selection executeSelectProgram(UUID cruise, ProgramKind kind, UUID occurrence, UUID offering,
+                                           BigDecimal quantity, boolean allowPlanningEstimate, CasmsPrincipal actor) {
         var option = programOfferings(cruise, kind, occurrence, offering, true, allowPlanningEstimate).stream().findFirst()
                 .orElseThrow(() -> invalid("CRUISE_SUPPLY_OFFERING_INVALID",
                         "Offering không đủ điều kiện cho hoạt động hoặc tour bờ này."));
@@ -204,12 +276,50 @@ public class CruiseServiceSupply {
 
     @Transactional
     public void cancelProgram(UUID cruise, ProgramKind kind, UUID occurrence, CasmsPrincipal actor) {
+        cancelProgram(cruise, kind, occurrence, null, null, actor);
+    }
+
+    @Transactional
+    public void cancelProgram(UUID cruise, ProgramKind kind, UUID occurrence,
+                              String idempotencyKey, String expectedStateVersion, CasmsPrincipal actor) {
         requireEdit(cruise, actor);
+        if (kind != ProgramKind.ACTIVITY) {
+            if (jdbc.update("""
+                    UPDATE "CruiseSupplyAssignment" SET status='CANCELLED',revision=revision+1
+                    WHERE cruise_id=? AND %s=? AND status='DRAFT' AND unit_snapshot IS NOT NULL
+                    """.formatted(kind.column), cruise, occurrence) != 1) {
+                throw new ResourceNotFoundException("Draft program supply selection", occurrence);
+            }
+            return;
+        }
+        String normalizedKey = normalizeIdempotencyKey(idempotencyKey);
+        String expected = normalizeOptional(expectedStateVersion);
+        String hash = computeActivityMutationHash(actor.getUserId(), cruise, occurrence, OP_ACTIVITY_CANCEL_EXTERNAL,
+                Map.of("expectedStateVersion", expected == null ? "" : expected));
+        if (normalizedKey != null) {
+            int reserved = idempotency.reserveOperation(
+                    UUID.randomUUID(), actor.getUserId(), OP_ACTIVITY_SUPPLY_MUTATION, normalizedKey, hash);
+            if (reserved == 0) {
+                replayActivityMutation(actor.getUserId(), normalizedKey, hash, Map.class);
+                return;
+            }
+        }
+        lockActivityRow(cruise, occurrence);
+        verifyExpectedStateVersion(cruise, occurrence, expected);
         if (jdbc.update("""
                 UPDATE "CruiseSupplyAssignment" SET status='CANCELLED',revision=revision+1
-                WHERE cruise_id=? AND %s=? AND status='DRAFT' AND unit_snapshot IS NOT NULL
-                """.formatted(kind.column), cruise, occurrence) != 1) {
+                WHERE cruise_id=? AND activity_id=? AND status='DRAFT' AND unit_snapshot IS NOT NULL
+                """, cruise, occurrence) != 1) {
             throw new ResourceNotFoundException("Draft program supply selection", occurrence);
+        }
+        String newStateVersion = computeActivityStateVersion(cruise, occurrence);
+        if (normalizedKey != null) {
+            Map<String, Object> completion = new LinkedHashMap<>();
+            completion.put("activityId", occurrence.toString());
+            completion.put("cancelled", true);
+            completion.put("stateVersion", newStateVersion);
+            saveActivityIdempotencyResult(actor.getUserId(), normalizedKey, cruise, occurrence,
+                    OP_ACTIVITY_CANCEL_EXTERNAL, HttpStatus.NO_CONTENT.value(), newStateVersion, completion);
         }
     }
 
@@ -423,7 +533,12 @@ public class CruiseServiceSupply {
     }
 
     public record InternalGuidanceResult(UUID activityId, boolean internalGuidanceSource, UUID responsibleUserId,
-                                         BigDecimal price, String currencyCode) {}
+                                         BigDecimal price, String currencyCode, String stateVersion) {
+        public InternalGuidanceResult(UUID activityId, boolean internalGuidanceSource, UUID responsibleUserId,
+                                      BigDecimal price, String currencyCode) {
+            this(activityId, internalGuidanceSource, responsibleUserId, price, currencyCode, null);
+        }
+    }
 
     public record ActivitySupplyReadback(
             UUID activityId,
@@ -438,14 +553,58 @@ public class CruiseServiceSupply {
             String currencyCode,
             boolean eligible,
             String eligibilityBlocker,
-            boolean canEdit) {}
+            boolean canEdit,
+            boolean planningReady,
+            boolean operationalReady,
+            List<String> operationalBlockers,
+            String stateVersion) {
+        public ActivitySupplyReadback(
+                UUID activityId, boolean internalGuidanceAllowed, boolean internalGuidanceSource,
+                UUID responsibleUserId, String responsibleUserName, UUID supplierId, UUID offeringId,
+                UUID assignmentId, BigDecimal salePrice, String currencyCode, boolean eligible,
+                String eligibilityBlocker, boolean canEdit) {
+            this(activityId, internalGuidanceAllowed, internalGuidanceSource, responsibleUserId, responsibleUserName,
+                    supplierId, offeringId, assignmentId, salePrice, currencyCode, eligible, eligibilityBlocker,
+                    canEdit, eligible, eligible,
+                    eligibilityBlocker == null ? List.of() : List.of(eligibilityBlocker), null);
+        }
+    }
+
+    public record ActivityOperationStatus(
+            UUID operationId,
+            String status,
+            String operation,
+            Integer httpStatus,
+            Object result,
+            ActivitySupplyReadback currentReadback) {}
+
+    private void requireReadScope(UUID cruiseId, CasmsPrincipal actor) {
+        if (actor == null) throw forbidden();
+        if (actor.hasRole(Role.ACTIVITY_SERVICE_MANAGER) && handoffs.mayReadPrograms(cruiseId, actor)) return;
+        if (actor.hasRole(Role.CRUISE_MANAGER) && AssignedCruiseManagers.isCruiseCoordinator(jdbc, cruiseId, actor.getUserId())) return;
+        if (actor.hasRole(Role.OPERATIONS_MANAGER)
+                && (AssignedCruiseManagers.mayReadReceivedDossier(jdbc, cruiseId, actor.getUserId())
+                    || Boolean.TRUE.equals(jdbc.queryForObject("SELECT " + AssignedCruiseManagers.exists("?", "?", "OPERATIONS_MANAGER"),
+                        Boolean.class, cruiseId, actor.getUserId())))) return;
+        if (actor.hasRole(Role.SHIP_MANAGER)
+                && Boolean.TRUE.equals(jdbc.queryForObject("SELECT " + AssignedCruiseManagers.exists("?", "?", "SHIP_MANAGER"),
+                        Boolean.class, cruiseId, actor.getUserId()))) return;
+        if (actor.hasRole(Role.FINANCE_OFFICER)
+                && Boolean.TRUE.equals(jdbc.queryForObject("SELECT " + AssignedCruiseManagers.exists("?", "?", "FINANCE_OFFICER"),
+                        Boolean.class, cruiseId, actor.getUserId()))) return;
+        throw forbidden();
+    }
 
     @Transactional(readOnly = true)
     public ActivitySupplyReadback activitySupplyReadback(UUID cruise, UUID activityId, CasmsPrincipal actor) {
-        if (!handoffs.asmAssigned(cruise, actor, false) && !handoffs.coordinator(cruise, actor)) throw forbidden();
+        requireReadScope(cruise, actor);
+        return loadActivitySupplyReadback(cruise, activityId, actor);
+    }
+
+    private ActivitySupplyReadback loadActivitySupplyReadback(UUID cruise, UUID activityId, CasmsPrincipal actor) {
         var rows = jdbc.queryForList("""
                 SELECT a.onboard_activity_id,
-                       COALESCE(cat.internal_guidance_allowed, a.internal_guidance_allowed, false) AS ig_allowed,
+                       COALESCE(cat.internal_guidance_allowed, false) AS ig_allowed,
                        COALESCE(a.internal_guidance_source, false) AS ig_source,
                        a.responsible_user_id,
                        COALESCE(NULLIF(btrim(e.full_name),''), u.username) AS responsible_name,
@@ -457,17 +616,59 @@ public class CruiseServiceSupply {
                            WHERE cs.cruise_id=a.cruise_id AND cs.user_id=a.responsible_user_id AND cs.status='ACTIVE'
                              AND upper(cs.role_in_cruise) IN ('ONBOARD_STAFF','ACTIVITY_SERVICE_MANAGER','TOUR_GUIDE','PORT_COORDINATOR')
                              AND NOT EXISTS (SELECT 1 FROM "UserRole" ur WHERE ur.user_id=cu.user_id AND ur.role='ADMIN')
-                       ) AS staff_eligible
+                       ) AS staff_eligible,
+                       (sa.assignment_id IS NOT NULL
+                           AND sa.unit_cost_snapshot IS NOT NULL
+                           AND sa.unit_snapshot IS NOT NULL
+                           AND sa.cost_component_snapshot IS NOT NULL
+                           AND sa.starts_at=a.start_time AND sa.ends_at=a.end_time
+                           AND a.start_time<a.end_time
+                           AND a.start_time>=c.departure_datetime AND a.end_time<=c.return_datetime) AS assign_snapshot_ok,
+                       (o.offering_id IS NOT NULL
+                           AND o.activity_id=a.source_activity_id
+                           AND o.cost_component IS NOT NULL
+                           AND (o.ship_id IS NULL OR o.ship_id=c.ship_id)
+                           AND (o.area_id IS NULL OR o.area_id=a.area_object_id)) AS offering_ok,
+                       (s.supplier_id IS NOT NULL
+                           AND sa.supplier_id=s.supplier_id
+                           AND COALESCE(s.supplier_type,'') NOT IN ('INTERNAL_FLEET','INTERNAL_SHIP','UNRESOLVED_SOURCE','CASMS_SIMULATION_ONLY')
+                           AND NOT EXISTS (SELECT 1 FROM "SupplierInternalShip" sis WHERE sis.supplier_id=s.supplier_id)
+                           AND EXISTS (SELECT 1 FROM "SupplierCapability" p WHERE p.supplier_id=s.supplier_id AND p.capability='ONBOARD_ACTIVITY')) AS supplier_scope_ok,
+                       (k.contract_id IS NOT NULL
+                           AND k.valid_from<=(a.start_time AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+                           AND k.valid_to>=((a.end_time - interval '1 microsecond') AT TIME ZONE 'Asia/Ho_Chi_Minh')::date) AS contract_window_ok,
+                       (s.status='ACTIVE' AND s.verification_status='VERIFIED' AND k.status='ACTIVE') AS op_ready,
+                       (c.status='DRAFT' AND k.status='DRAFT' AND k.signed_on IS NULL AND k.document_ref IS NULL
+                           AND EXISTS (
+                               SELECT 1 FROM "MasterDataSourceEvidence" ev
+                               WHERE ev.source_kind='ESTIMATE'
+                                 AND (
+                                     (ev.entity_kind='PLAN_OFFER'
+                                         AND md5('CASMS-V58-PLAN-OFFER:' || ev.entity_code)::uuid = o.offering_id)
+                                     OR (ev.entity_kind='PLAN59_OFFER'
+                                         AND COALESCE(c.planned_scope,'DOMESTIC')='DOMESTIC'
+                                         AND md5('CASMS-V59-PLAN-OFFER:' || ev.entity_code)::uuid = o.offering_id)
+                                 )
+                           )) AS plan_estimate_ready,
+                       s.status AS sup_status,
+                       s.verification_status AS sup_verif,
+                       k.status AS ctr_status
                 FROM "OnboardActivity" a
+                JOIN "Cruise" c ON c.cruise_id=a.cruise_id
                 LEFT JOIN "OnboardActivity" cat ON cat.onboard_activity_id=a.source_activity_id AND cat.catalog_entry
                 LEFT JOIN "User" u ON u.user_id=a.responsible_user_id
                 LEFT JOIN "Employee" e ON e.user_id=a.responsible_user_id
                 LEFT JOIN LATERAL (
-                    SELECT x.assignment_id, x.supplier_id, x.offering_id
+                    SELECT x.assignment_id, x.supplier_id, x.offering_id,
+                           x.unit_cost_snapshot, x.unit_snapshot, x.cost_component_snapshot,
+                           x.starts_at, x.ends_at
                     FROM "CruiseSupplyAssignment" x
                     WHERE x.cruise_id=a.cruise_id AND x.activity_id=a.onboard_activity_id AND x.status<>'CANCELLED'
                     ORDER BY x.created_at DESC LIMIT 1
                 ) sa ON true
+                LEFT JOIN "SupplierContractOffering" o ON o.offering_id=sa.offering_id
+                LEFT JOIN "SupplierContract" k ON k.contract_id=o.contract_id
+                LEFT JOIN "Supplier" s ON s.supplier_id=k.supplier_id
                 WHERE a.onboard_activity_id=? AND a.cruise_id=? AND NOT a.catalog_entry AND a.status<>'CANCELLED'
                 """, activityId, cruise);
         if (rows.isEmpty()) throw new ResourceNotFoundException("Onboard activity", activityId);
@@ -484,25 +685,148 @@ public class CruiseServiceSupply {
         boolean staffOk = Boolean.TRUE.equals(r.get("staff_eligible"));
 
         String blocker = null;
+        boolean planningReady;
+        boolean operationalReady;
+        List<String> operationalBlockers;
+
         if (igSource) {
             if (!igAllowed) blocker = "V3_INTERNAL_GUIDANCE_NOT_ALLOWED";
             else if (assignId != null) blocker = "V3_INTERNAL_GUIDANCE_CONFLICT";
             else if (respId == null || !staffOk) blocker = "V3_INTERNAL_GUIDANCE_STAFF_INVALID";
             else if (price == null || price.signum() != 0) blocker = "V3_INTERNAL_GUIDANCE_PRICE_NOT_ZERO";
+            planningReady = blocker == null;
+            operationalReady = blocker == null;
+            operationalBlockers = blocker == null ? List.of() : List.of(blocker);
         } else if (assignId == null) {
             blocker = "V3_PROGRAM_SUPPLY_REQUIRED";
+            planningReady = false;
+            operationalReady = false;
+            operationalBlockers = List.of(blocker);
+        } else {
+            boolean snapshotOk = Boolean.TRUE.equals(r.get("assign_snapshot_ok"));
+            boolean offeringOk = Boolean.TRUE.equals(r.get("offering_ok"));
+            boolean supplierScopeOk = Boolean.TRUE.equals(r.get("supplier_scope_ok"));
+            boolean contractWindowOk = Boolean.TRUE.equals(r.get("contract_window_ok"));
+            boolean opReady = Boolean.TRUE.equals(r.get("op_ready"));
+            boolean planEstReady = Boolean.TRUE.equals(r.get("plan_estimate_ready"));
+            String supStatus = r.get("sup_status") == null ? null : String.valueOf(r.get("sup_status"));
+            String supVerif = r.get("sup_verif") == null ? null : String.valueOf(r.get("sup_verif"));
+            String ctrStatus = r.get("ctr_status") == null ? null : String.valueOf(r.get("ctr_status"));
+
+            List<String> hardBlockers = new ArrayList<>();
+            if (!snapshotOk) hardBlockers.add("V3_PROGRAM_SUPPLY_SNAPSHOT_INVALID");
+            if (!offeringOk) hardBlockers.add("V3_PROGRAM_SUPPLY_OFFERING_MISMATCH");
+            if (!supplierScopeOk) hardBlockers.add("V3_PROGRAM_SUPPLY_SUPPLIER_INELIGIBLE");
+            if (!contractWindowOk) hardBlockers.add("V3_PROGRAM_SUPPLY_CONTRACT_EXPIRED");
+
+            if (!hardBlockers.isEmpty()) {
+                planningReady = false;
+                operationalReady = false;
+                List<String> allBlockers = new ArrayList<>(hardBlockers);
+                if (!opReady) {
+                    for (String b : buildOperationalBlockers(supStatus, supVerif, ctrStatus)) {
+                        if (!allBlockers.contains(b)) allBlockers.add(b);
+                    }
+                }
+                operationalBlockers = List.copyOf(allBlockers);
+                blocker = hardBlockers.getFirst();
+            } else if (opReady) {
+                planningReady = true;
+                operationalReady = true;
+                operationalBlockers = List.of();
+                blocker = null;
+            } else if (planEstReady) {
+                planningReady = true;
+                operationalReady = false;
+                operationalBlockers = buildOperationalBlockers(supStatus, supVerif, ctrStatus);
+                blocker = null;
+            } else {
+                planningReady = false;
+                operationalReady = false;
+                operationalBlockers = buildOperationalBlockers(supStatus, supVerif, ctrStatus);
+                blocker = operationalBlockers.isEmpty() ? "V3_PROGRAM_SUPPLY_REQUIRED" : operationalBlockers.getFirst();
+            }
         }
         boolean canEdit = isDraftCruise(cruise) && handoffs.asmAssigned(cruise, actor, true) && handoffs.canChange(cruise);
+        String stateVersion = computeActivityStateVersion(cruise, activityId);
         return new ActivitySupplyReadback(
                 activityId, igAllowed, igSource, respId, respName,
                 supId, offId, assignId, price, currency,
-                blocker == null, blocker, canEdit);
+                planningReady, blocker, canEdit,
+                planningReady, operationalReady, operationalBlockers, stateVersion);
+    }
+
+    @Transactional(readOnly = true)
+    public ActivityOperationStatus readActivityOperation(UUID cruise, UUID activityId, UUID operationId, CasmsPrincipal actor) {
+        requireReadScope(cruise, actor);
+        ActivitySupplyReadback readback = loadActivitySupplyReadback(cruise, activityId, actor);
+        var rows = jdbc.queryForList("""
+                SELECT actor_id, resulting_id, response_payload
+                FROM "IdempotencyRecord"
+                WHERE operation=? AND idempotency_key=?
+                """, OP_ACTIVITY_SUPPLY_MUTATION, operationId.toString());
+        if (rows.isEmpty()) {
+            return new ActivityOperationStatus(operationId, "UNKNOWN", null, null, null, readback);
+        }
+        Map<String, Object> ownRow = null;
+        for (var row : rows) {
+            if (actor.getUserId().equals(row.get("actor_id"))) {
+                ownRow = row;
+                break;
+            }
+        }
+        if (ownRow == null) {
+            throw new BusinessException(HttpStatus.FORBIDDEN, "ACTIVITY_SUPPLY_OPERATION_FORBIDDEN",
+                    "Không có quyền truy cập trạng thái thao tác của tài khoản khác.");
+        }
+        UUID resultingId = (UUID) ownRow.get("resulting_id");
+        String payload = ownRow.get("response_payload") == null ? null : String.valueOf(ownRow.get("response_payload"));
+        if (payload == null || payload.isBlank()) {
+            if (resultingId != null && !resultingId.equals(activityId)) {
+                throw new BusinessException(HttpStatus.FORBIDDEN, "ACTIVITY_SUPPLY_OPERATION_FORBIDDEN",
+                        "Thao tác không thuộc hoạt động này.");
+            }
+            return new ActivityOperationStatus(operationId, "IN_PROGRESS", null, null, null, readback);
+        }
+        Map<String, Object> envelope = parseEnvelope(payload);
+        String envCruise = envelope.get("cruiseId") == null ? null : String.valueOf(envelope.get("cruiseId"));
+        String envActivity = envelope.get("activityId") == null ? null : String.valueOf(envelope.get("activityId"));
+        if (!cruise.toString().equals(envCruise) || !activityId.toString().equals(envActivity)) {
+            throw new BusinessException(HttpStatus.FORBIDDEN, "ACTIVITY_SUPPLY_OPERATION_FORBIDDEN",
+                    "Thao tác không thuộc chuyến hoặc hoạt động này.");
+        }
+        String op = envelope.get("operation") == null ? null : String.valueOf(envelope.get("operation"));
+        Integer status = envelope.get("httpStatus") instanceof Number n ? n.intValue() : null;
+        Object result = envelope.get("result");
+        return new ActivityOperationStatus(operationId, "SUCCEEDED", op, status, result, readback);
     }
 
     @Transactional
     public InternalGuidanceResult configureInternalGuidance(UUID cruise, UUID activityId, UUID responsibleUserId,
                                                             CasmsPrincipal actor) {
+        return configureInternalGuidance(cruise, activityId, responsibleUserId, null, null, actor);
+    }
+
+    @Transactional
+    public InternalGuidanceResult configureInternalGuidance(UUID cruise, UUID activityId, UUID responsibleUserId,
+                                                            String idempotencyKey, String expectedStateVersion,
+                                                            CasmsPrincipal actor) {
         requireEdit(cruise, actor);
+        String normalizedKey = normalizeIdempotencyKey(idempotencyKey);
+        String expected = normalizeOptional(expectedStateVersion);
+        String hash = computeActivityMutationHash(actor.getUserId(), cruise, activityId, OP_ACTIVITY_INTERNAL_GUIDANCE,
+                Map.of(
+                        "responsibleUserId", String.valueOf(responsibleUserId),
+                        "expectedStateVersion", expected == null ? "" : expected));
+        if (normalizedKey != null) {
+            int reserved = idempotency.reserveOperation(
+                    UUID.randomUUID(), actor.getUserId(), OP_ACTIVITY_SUPPLY_MUTATION, normalizedKey, hash);
+            if (reserved == 0) {
+                return replayActivityMutation(actor.getUserId(), normalizedKey, hash, InternalGuidanceResult.class);
+            }
+        }
+        lockActivityRow(cruise, activityId);
+        verifyExpectedStateVersion(cruise, activityId, expected);
         var rows = jdbc.queryForList("""
                 SELECT a.onboard_activity_id, a.source_activity_id,
                        COALESCE(cat.internal_guidance_allowed, false) AS allowed
@@ -528,6 +852,17 @@ public class CruiseServiceSupply {
             throw invalid("V3_INTERNAL_GUIDANCE_STAFF_REQUIRED",
                     "Nhân viên hướng dẫn nội bộ phải là nhân viên công ty đã được CRM phân công vào chuyến.");
         }
+        boolean hasNonDraftAssignment = Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS (
+                    SELECT 1 FROM "CruiseSupplyAssignment"
+                    WHERE cruise_id=? AND activity_id=? AND status<>'CANCELLED' AND status<>'DRAFT'
+                )
+                """, Boolean.class, cruise, activityId));
+        if (hasNonDraftAssignment) {
+            throw new BusinessException(HttpStatus.CONFLICT,
+                    "V3_INTERNAL_GUIDANCE_CONFIRMED_ASSIGNMENT_CONFLICT",
+                    "Không thể chuyển sang hướng dẫn nội bộ khi đã có nguồn cung thuê ngoài được xác nhận.");
+        }
         jdbc.update("""
                 UPDATE "CruiseSupplyAssignment" SET status='CANCELLED', revision=revision+1
                 WHERE cruise_id=? AND activity_id=? AND status='DRAFT'
@@ -537,7 +872,177 @@ public class CruiseServiceSupply {
                 SET internal_guidance_source=true, responsible_user_id=?, price=0, currency_code='VND', updated_at=now()
                 WHERE onboard_activity_id=? AND cruise_id=?
                 """, responsibleUserId, activityId, cruise);
-        return new InternalGuidanceResult(activityId, true, responsibleUserId, BigDecimal.ZERO, "VND");
+        String newStateVersion = computeActivityStateVersion(cruise, activityId);
+        InternalGuidanceResult result = new InternalGuidanceResult(
+                activityId, true, responsibleUserId, BigDecimal.ZERO, "VND", newStateVersion);
+        if (normalizedKey != null) {
+            saveActivityIdempotencyResult(actor.getUserId(), normalizedKey, cruise, activityId,
+                    OP_ACTIVITY_INTERNAL_GUIDANCE, HttpStatus.OK.value(), newStateVersion, result);
+        }
+        return result;
+    }
+
+    private void lockActivityRow(UUID cruise, UUID activityId) {
+        var locked = jdbc.queryForList("""
+                SELECT onboard_activity_id FROM "OnboardActivity"
+                WHERE onboard_activity_id=? AND cruise_id=? AND NOT catalog_entry AND status<>'CANCELLED'
+                FOR UPDATE
+                """, activityId, cruise);
+        if (locked.isEmpty()) {
+            throw new ResourceNotFoundException("Onboard activity", activityId);
+        }
+    }
+
+    private void verifyExpectedStateVersion(UUID cruise, UUID activityId, String expectedStateVersion) {
+        if (expectedStateVersion == null) return;
+        String current = computeActivityStateVersion(cruise, activityId);
+        if (!expectedStateVersion.equals(current)) {
+            throw new BusinessException(HttpStatus.CONFLICT, "ACTIVITY_SUPPLY_REVISION_STALE",
+                    "Trạng thái nguồn cung hoạt động đã thay đổi. Vui lòng tải lại trước khi lưu.");
+        }
+    }
+
+    private String computeActivityStateVersion(UUID cruise, UUID activityId) {
+        var rows = jdbc.queryForList("""
+                SELECT COALESCE(a.internal_guidance_source, false) AS ig_source,
+                       a.responsible_user_id,
+                       a.price,
+                       COALESCE(a.currency_code, 'VND') AS currency_code,
+                       sa.assignment_id,
+                       sa.revision AS active_rev,
+                       sa.offering_id,
+                       sa.supplier_id,
+                       sa.quantity,
+                       sa.status AS active_status,
+                       COALESCE(agg.max_rev, 0) AS max_rev,
+                       COALESCE(agg.cancelled_cnt, 0) AS cancelled_cnt
+                FROM "OnboardActivity" a
+                LEFT JOIN LATERAL (
+                    SELECT x.assignment_id, x.revision, x.offering_id, x.supplier_id, x.quantity, x.status
+                    FROM "CruiseSupplyAssignment" x
+                    WHERE x.cruise_id=a.cruise_id AND x.activity_id=a.onboard_activity_id AND x.status<>'CANCELLED'
+                    ORDER BY x.created_at DESC LIMIT 1
+                ) sa ON true
+                LEFT JOIN LATERAL (
+                    SELECT MAX(x.revision) AS max_rev,
+                           COUNT(*) FILTER (WHERE x.status='CANCELLED') AS cancelled_cnt
+                    FROM "CruiseSupplyAssignment" x
+                    WHERE x.cruise_id=a.cruise_id AND x.activity_id=a.onboard_activity_id
+                ) agg ON true
+                WHERE a.onboard_activity_id=? AND a.cruise_id=? AND NOT a.catalog_entry AND a.status<>'CANCELLED'
+                """, activityId, cruise);
+        if (rows.isEmpty()) throw new ResourceNotFoundException("Onboard activity", activityId);
+        var r = rows.getFirst();
+        String canonical = String.join("|",
+                activityId.toString(),
+                String.valueOf(Boolean.TRUE.equals(r.get("ig_source"))),
+                r.get("responsible_user_id") == null ? "" : r.get("responsible_user_id").toString(),
+                normalizeDecimal((BigDecimal) r.get("price")),
+                String.valueOf(r.get("currency_code")).trim(),
+                r.get("assignment_id") == null ? "" : r.get("assignment_id").toString(),
+                r.get("active_rev") == null ? "0" : r.get("active_rev").toString(),
+                r.get("offering_id") == null ? "" : r.get("offering_id").toString(),
+                r.get("supplier_id") == null ? "" : r.get("supplier_id").toString(),
+                normalizeDecimal((BigDecimal) r.get("quantity")),
+                r.get("active_status") == null ? "" : r.get("active_status").toString(),
+                String.valueOf(r.get("max_rev")),
+                String.valueOf(r.get("cancelled_cnt")));
+        return "v1:" + sha256Hex(canonical).substring(0, 24);
+    }
+
+    private String normalizeIdempotencyKey(String raw) {
+        if (raw == null || raw.isBlank()) return null;
+        try {
+            return UUID.fromString(raw.trim()).toString();
+        } catch (IllegalArgumentException ex) {
+            throw new BusinessException(HttpStatus.BAD_REQUEST, "INVALID_IDEMPOTENCY_KEY",
+                    "Idempotency-Key phải là UUID hợp lệ.");
+        }
+    }
+
+    private String normalizeOptional(String raw) {
+        if (raw == null || raw.isBlank()) return null;
+        return raw.trim();
+    }
+
+    private String normalizeDecimal(BigDecimal value) {
+        if (value == null) return "";
+        BigDecimal stripped = value.stripTrailingZeros();
+        return stripped.signum() == 0 ? "0" : stripped.toPlainString();
+    }
+
+    private String computeActivityMutationHash(UUID actorId, UUID cruiseId, UUID activityId,
+                                               String logicalOperation, Map<String, String> fields) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("actor=").append(actorId)
+          .append("|cruise=").append(cruiseId)
+          .append("|activity=").append(activityId)
+          .append("|op=").append(logicalOperation);
+        fields.entrySet().stream()
+                .sorted(Map.Entry.comparingByKey())
+                .forEach(e -> sb.append('|').append(e.getKey()).append('=').append(e.getValue() == null ? "" : e.getValue()));
+        return sha256Hex(sb.toString());
+    }
+
+    private <T> T replayActivityMutation(UUID actorId, String normalizedKey, String expectedHash, Class<T> type) {
+        IdempotencyRecord existing = idempotency
+                .findByActorIdAndOperationAndIdempotencyKey(actorId, OP_ACTIVITY_SUPPLY_MUTATION, normalizedKey)
+                .orElseThrow(() -> new BusinessException(HttpStatus.CONFLICT, "IDEMPOTENCY_IN_PROGRESS",
+                        "Yêu cầu đang được xử lý."));
+        if (!expectedHash.equals(existing.getRequestHash())) {
+            throw new BusinessException(HttpStatus.CONFLICT, "IDEMPOTENCY_CONFLICT",
+                    "Idempotency-Key đã được sử dụng với tham số khác.");
+        }
+        String payload = existing.getResponsePayload();
+        if (payload == null || payload.isBlank()) {
+            throw new BusinessException(HttpStatus.CONFLICT, "IDEMPOTENCY_IN_PROGRESS",
+                    "Yêu cầu đang được xử lý.");
+        }
+        Map<String, Object> envelope = parseEnvelope(payload);
+        return objectMapper.convertValue(envelope.get("result"), type);
+    }
+
+    private void saveActivityIdempotencyResult(UUID actorId, String normalizedKey, UUID cruiseId, UUID activityId,
+                                               String logicalOperation, int httpStatus, String stateVersion,
+                                               Object result) {
+        Map<String, Object> envelope = new LinkedHashMap<>();
+        envelope.put("cruiseId", cruiseId.toString());
+        envelope.put("activityId", activityId.toString());
+        envelope.put("operation", logicalOperation);
+        envelope.put("httpStatus", httpStatus);
+        envelope.put("stateVersion", stateVersion);
+        envelope.put("result", result);
+        String json;
+        try {
+            json = objectMapper.writeValueAsString(envelope);
+        } catch (Exception ex) {
+            throw new IllegalStateException("Không thể tuần tự hóa kết quả idempotency.", ex);
+        }
+        int updated = jdbc.update("""
+                UPDATE "IdempotencyRecord"
+                SET resulting_id=?, response_payload=?
+                WHERE actor_id=? AND operation=? AND idempotency_key=?
+                """, activityId, json, actorId, OP_ACTIVITY_SUPPLY_MUTATION, normalizedKey);
+        if (updated != 1) {
+            throw new IllegalStateException("Không thể lưu kết quả idempotency.");
+        }
+    }
+
+    private Map<String, Object> parseEnvelope(String payload) {
+        try {
+            return objectMapper.readValue(payload, new TypeReference<Map<String, Object>>() {});
+        } catch (Exception ex) {
+            throw new IllegalStateException("Dữ liệu idempotency không hợp lệ.", ex);
+        }
+    }
+
+    private static String sha256Hex(String input) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            return HexFormat.of().formatHex(md.digest(input.getBytes(StandardCharsets.UTF_8)));
+        } catch (Exception ex) {
+            throw new IllegalStateException("SHA-256 unavailable", ex);
+        }
     }
 
     @Transactional

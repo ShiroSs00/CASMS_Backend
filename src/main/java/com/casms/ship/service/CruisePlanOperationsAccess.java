@@ -183,7 +183,9 @@ public class CruisePlanOperationsAccess implements WebMvcConfigurer, HandlerInte
         if (cruiseId == null) throw new AccessDeniedException("Chuyến khởi hành ngoài phạm vi công việc.");
         if (financeOnly && ("GET".equals(request.getMethod()) && (pattern.equals("/cruise-plans/{cruiseId}/insurance")
                     || pattern.equals("/cruise-plans/{cruiseId}/insurance/optional-addons")
-                    || pattern.equals("/cruise/{cruiseId}/insurance/optional-addons"))
+                    || pattern.equals("/cruise/{cruiseId}/insurance/optional-addons")
+                    || pattern.equals("/cruise-plans/{cruiseId}/service-supply/programs/ACTIVITY/{activityId}")
+                    || pattern.equals("/cruise-plans/{cruiseId}/service-supply/programs/ACTIVITY/{activityId}/operations/{operationId}"))
                 || "PUT".equals(request.getMethod()) && (pattern.equals("/cruise-plans/{cruiseId}/insurance/baseline")
                     || pattern.equals("/cruise-plans/{cruiseId}/insurance/optional-addons/{selectionId}"))
                 || "POST".equals(request.getMethod()) && (pattern.equals("/cruise-plans/{cruiseId}/insurance/optional-addons")
@@ -241,6 +243,11 @@ public class CruisePlanOperationsAccess implements WebMvcConfigurer, HandlerInte
         boolean reviewAction = !"GET".equals(request.getMethod()) && (saleTerms
                 || Set.of("approve","reject","request-revision","ready","open-sale","stop-sale","resume-sale",
                         "confirm","return","disembarkation").contains(uri.substring(uri.lastIndexOf('/') + 1)));
+        if (ops && "GET".equals(request.getMethod())
+                && (pattern.equals("/cruise-plans/{cruiseId}/service-supply/programs/ACTIVITY/{activityId}")
+                    || pattern.equals("/cruise-plans/{cruiseId}/service-supply/programs/ACTIVITY/{activityId}/operations/{operationId}"))) {
+            return true; // Service enforces AssignedCruiseManagers read scope (received dossier or assigned OPS).
+        }
         if (operationsOnly || ops && (reviewAction || saleHistory)) {
             if (auth.getPrincipal() instanceof CasmsPrincipal actor
                     && com.casms.staffing.AssignedCruiseManagers.mayReadReceivedDossier(jdbc, cruiseId, actor.getUserId())) {

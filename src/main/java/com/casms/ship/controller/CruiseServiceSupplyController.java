@@ -27,7 +27,8 @@ public class CruiseServiceSupplyController {
 
     public record SelectRequest(@NotNull UUID offeringId,
                                 @NotNull @Positive @Digits(integer=10,fraction=2) BigDecimal quantity,
-                                Boolean allowPlanningEstimate) {}
+                                Boolean allowPlanningEstimate,
+                                String expectedStateVersion) {}
 
     @GetMapping
     @PreAuthorize("hasAnyRole('CRUISE_MANAGER','ACTIVITY_SERVICE_MANAGER')")
@@ -76,20 +77,29 @@ public class CruiseServiceSupplyController {
     @PreAuthorize("hasRole('ACTIVITY_SERVICE_MANAGER')")
     public ApiResponse<CruiseServiceSupply.Selection> selectProgram(@PathVariable UUID cruiseId,
             @PathVariable CruiseServiceSupply.ProgramKind kind, @PathVariable UUID programId,
+            @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
             @Valid @RequestBody SelectRequest request, @AuthenticationPrincipal CasmsPrincipal actor) {
         return ApiResponse.success(service.selectProgram(cruiseId, kind, programId,
-                request.offeringId(), request.quantity(), Boolean.TRUE.equals(request.allowPlanningEstimate()), actor));
+                request.offeringId(), request.quantity(), Boolean.TRUE.equals(request.allowPlanningEstimate()),
+                idempotencyKey, request.expectedStateVersion(), actor));
     }
 
     @DeleteMapping("/programs/{kind}/{programId}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     @PreAuthorize("hasRole('ACTIVITY_SERVICE_MANAGER')")
     public void cancelProgram(@PathVariable UUID cruiseId, @PathVariable CruiseServiceSupply.ProgramKind kind,
-            @PathVariable UUID programId, @AuthenticationPrincipal CasmsPrincipal actor) {
-        service.cancelProgram(cruiseId, kind, programId, actor);
+            @PathVariable UUID programId,
+            @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
+            @RequestParam(value = "expectedStateVersion", required = false) String expectedStateVersion,
+            @RequestHeader(value = "If-Match", required = false) String ifMatch,
+            @AuthenticationPrincipal CasmsPrincipal actor) {
+        String expected = (expectedStateVersion != null && !expectedStateVersion.isBlank())
+                ? expectedStateVersion
+                : (ifMatch != null && !ifMatch.isBlank() ? ifMatch.trim().replaceAll("^\"|\"$", "") : null);
+        service.cancelProgram(cruiseId, kind, programId, idempotencyKey, expected, actor);
     }
 
-    public record InternalGuidanceRequest(@NotNull UUID responsibleUserId) {}
+    public record InternalGuidanceRequest(@NotNull UUID responsibleUserId, String expectedStateVersion) {}
 
     @GetMapping("/programs/ACTIVITY/{activityId}")
     @PreAuthorize("hasAnyRole('ACTIVITY_SERVICE_MANAGER','CRUISE_MANAGER','OPERATIONS_MANAGER','SHIP_MANAGER','FINANCE_OFFICER')")
@@ -99,13 +109,23 @@ public class CruiseServiceSupplyController {
         return ApiResponse.success(service.activitySupplyReadback(cruiseId, activityId, actor));
     }
 
+    @GetMapping("/programs/ACTIVITY/{activityId}/operations/{operationId}")
+    @PreAuthorize("hasAnyRole('ACTIVITY_SERVICE_MANAGER','CRUISE_MANAGER','OPERATIONS_MANAGER','SHIP_MANAGER','FINANCE_OFFICER')")
+    public ApiResponse<CruiseServiceSupply.ActivityOperationStatus> readActivityOperation(
+            @PathVariable UUID cruiseId, @PathVariable UUID activityId, @PathVariable UUID operationId,
+            @AuthenticationPrincipal CasmsPrincipal actor) {
+        return ApiResponse.success(service.readActivityOperation(cruiseId, activityId, operationId, actor));
+    }
+
     @PutMapping("/programs/ACTIVITY/{activityId}/internal-guidance")
     @PreAuthorize("hasRole('ACTIVITY_SERVICE_MANAGER')")
     public ApiResponse<CruiseServiceSupply.InternalGuidanceResult> configureInternalGuidance(
             @PathVariable UUID cruiseId, @PathVariable UUID activityId,
+            @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
             @Valid @RequestBody InternalGuidanceRequest request, @AuthenticationPrincipal CasmsPrincipal actor) {
         return ApiResponse.success(service.configureInternalGuidance(
-                cruiseId, activityId, request.responsibleUserId(), actor));
+                cruiseId, activityId, request.responsibleUserId(),
+                idempotencyKey, request.expectedStateVersion(), actor));
     }
 
     @GetMapping("/menus")

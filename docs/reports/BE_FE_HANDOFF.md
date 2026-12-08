@@ -461,3 +461,98 @@ ASM cập nhật giá qua PUT /api/cruise-plans/{cruiseId}/service-schedules/{id
   - `CruisePackageEntitlementService` hỗ trợ đồng thời `BookingFareSnapshot` (lịch sử) và `BookingServicePackageSnapshot` (V3); `CruiseServiceBundleService.captureConfirmedBundles` ghi `usage_policy = 'LIMITED'`, `usage_unit = 'SERVICE_UNIT'|'PARTICIPATION'`, `requires_reservation = true`.
   - Sử dụng quyền lợi gói đã mua qua `ServiceRequest` tiêu thụ grant `BookingFareBenefitSnapshot`, không ghi trùng `Charge`/`OnboardTransaction` lên `OnboardAccount`.
   - Giao dịch bán lẻ onboard qua `POST /pos-terminals/{id}/sessions` + `POST /pos/sales` áp dụng đơn giá V3 đã duyệt + thuế `TaxRateCatalog`, ghi `Charge` + `OnboardTransaction`, xuất `FinalStatement` giữ nguyên thuế và quyết toán về `Completed` (`outstandingBalance = 0`) qua `POST /api/v1/settlements` và `POST /api/v1/settlements/{id}/process`.
+
+
+---
+
+## Internal Guidance Consistency & Activity Supply Mutation Recovery (BE-R11 .. BE-R14)
+
+### 1. Thống nhất `internal_guidance_allowed` theo catalog nguồn (BE-R11)
+
+- `GET /api/cruise-plans/{cruiseId}/service-supply/programs/ACTIVITY/{activityId}` và `PUT /api/cruise-plans/{cruiseId}/service-supply/programs/ACTIVITY/{activityId}/internal-guidance` thống nhất nguồn sự thật theo catalog nguồn: `COALESCE(cat.internal_guidance_allowed, false)` (`cat.catalog_entry = true`). **Không** fallback về cờ trên occurrence.
+- Nếu hoạt động không có catalog nguồn (`source_activity_id IS NULL`) hoặc catalog không bật `internal_guidance_allowed = true` → readback trả `internalGuidanceAllowed = false`, `PUT .../internal-guidance` trả **HTTP 422 `V3_INTERNAL_GUIDANCE_NOT_ALLOWED`**.
+- Nhân sự hướng dẫn nội bộ phải thỏa đồng thời: thuộc `CruiseStaff` (`status = 'ACTIVE'`) của đúng chuyến, tài khoản `User.status = 'ACTIVE'`, `role_in_cruise IN ('ONBOARD_STAFF','ACTIVITY_SERVICE_MANAGER','TOUR_GUIDE','PORT_COORDINATOR')`, và **không** có vai trò `ADMIN`. Vi phạm trả **HTTP 422 `V3_INTERNAL_GUIDANCE_STAFF_REQUIRED`** (trên readback trả `eligible = false`, `eligibilityBlocker = "V3_INTERNAL_GUIDANCE_STAFF_INVALID"`).
+
+### 2. Đồng bộ eligibility nguồn cung thuê ngoài & chuyển nguồn an toàn (BE-R13)
+
+- `GET /api/cruise-plans/{cruiseId}/service-supply/programs/ACTIVITY/{activityId}` giữ nguyên toàn bộ 13 trường cũ của `ActivitySupplyReadback` và bổ sung additive:
+  - `planningReady` (`boolean`): đủ điều kiện dùng ở giai đoạn lập kế hoạch `DRAFT` (bao gồm offering dự toán V58/V59 hợp lệ).
+  - `operationalReady` (`boolean`): đủ điều kiện vận hành thật (supplier `ACTIVE` + `VERIFIED`, hợp đồng `ACTIVE` còn hiệu lực).
+  - `operationalBlockers` (`string[]`): danh sách mã chặn vận hành chi tiết (vd: `SUPPLIER_NOT_VERIFIED`, `SUPPLIER_CONTRACT_NOT_SIGNED`, `V3_PROGRAM_SUPPLY_CONTRACT_EXPIRED`, `V3_PROGRAM_SUPPLY_OFFERING_MISMATCH`, `V3_PROGRAM_SUPPLY_SUPPLIER_INELIGIBLE`, `V3_PROGRAM_SUPPLY_SNAPSHOT_INVALID`).
+  - `stateVersion` (`string`, vd `"v1:..."`): phiên bản trạng thái nguồn cung dùng cho optimistic concurrency guard.
+- Offering dự toán V58/V59 (`MasterDataSourceEvidence.source_kind = 'ESTIMATE'`) trên chuyến `DRAFT` có `eligible = true`, `planningReady = true`, `operationalReady = false` và liệt kê `operationalBlockers` — FE không đánh dấu là không dùng được khi lập kế hoạch.
+- Khi chuyển sang hướng dẫn nội bộ (`PUT .../internal-guidance`):
+  - Nếu đang có assignment `DRAFT` → hủy `DRAFT` và chuyển sang nội bộ trong cùng transaction.
+  - Nếu đang có assignment không phải `DRAFT` (vd `CONFIRMED`) → trả **HTTP 409 `V3_INTERNAL_GUIDANCE_CONFIRMED_ASSIGNMENT_CONFLICT`**; BE không tự hủy assignment đã xác nhận.
+
+### 3. Đồng bộ phân quyền đọc theo vai trò & phạm vi chuyến (BE-R14)
+
+- `GET /api/cruise-plans/{cruiseId}/service-supply/programs/ACTIVITY/{activityId}` và `GET /api/cruise-plans/{cruiseId}/service-supply/programs/ACTIVITY/{activityId}/operations/{operationId}` cho phép 5 vai trò trong phạm vi chuyến được phân công:
+  - `ACTIVITY_SERVICE_MANAGER` (có quyền đọc chương trình chuyến; `canEdit = true` chỉ khi chuyến `DRAFT` và ASM đang giữ handoff có quyền sửa).
+  - `CRUISE_MANAGER` (coordinator của chuyến; `canEdit = false`).
+  - `OPERATIONS_MANAGER` (được phân công chuyến hoặc đã nhận hồ sơ; `canEdit = false`).
+  - `SHIP_MANAGER` (được phân công chuyến; `canEdit = false`).
+  - `FINANCE_OFFICER` (được phân công chuyến; `canEdit = false`).
+- Tài khoản ngoài chuyến hoặc sai vai trò nhận **HTTP 403**. Các vai trò không phải ASM không có quyền `PUT`/`POST`/`DELETE`.
+
+### 4. Idempotency, Stale Revision Guard & Timeout Recovery cho Activity Supply (BE-R12)
+
+Phạm vi áp dụng: 3 mutation endpoint nguồn cung `ACTIVITY` và 1 endpoint recovery:
+- `PUT /api/cruise-plans/{cruiseId}/service-supply/programs/ACTIVITY/{activityId}/internal-guidance`
+- `POST /api/cruise-plans/{cruiseId}/service-supply/programs/ACTIVITY/{activityId}`
+- `DELETE /api/cruise-plans/{cruiseId}/service-supply/programs/ACTIVITY/{activityId}`
+- `GET /api/cruise-plans/{cruiseId}/service-supply/programs/ACTIVITY/{activityId}/operations/{operationId}`
+
+#### Hợp đồng Request / Response
+- **Header `Idempotency-Key`**: UUID (tùy chọn để tương thích ngược, nhưng **FE bắt buộc truyền** khi muốn retry an toàn sau lỗi mạng/timeout).
+- **`expectedStateVersion`**: lấy từ `stateVersion` của `GET .../programs/ACTIVITY/{activityId}` (hoặc response `PUT`/`POST` trước đó).
+  - `PUT .../internal-guidance`: `{"responsibleUserId": "<uuid>", "expectedStateVersion": "v1:..."}` → trả về `InternalGuidanceResult` có thêm `stateVersion`.
+  - `POST .../programs/ACTIVITY/{activityId}`: `{"offeringId": "<uuid>", "quantity": 1, "allowPlanningEstimate": false, "expectedStateVersion": "v1:..."}` → trả về `Selection` có thêm `stateVersion`.
+  - `DELETE .../programs/ACTIVITY/{activityId}?expectedStateVersion=v1:...` (hoặc header `If-Match: v1:...`) → giữ nguyên **HTTP 204 No Content**; retry cùng `Idempotency-Key` trả **204** không báo 404 giả.
+
+#### Mẫu Response `GET .../operations/{operationId}`
+```json
+{
+  "success": true,
+  "data": {
+    "operationId": "550e8400-e29b-41d4-a716-446655440000",
+    "status": "SUCCEEDED",
+    "operation": "ACTIVITY_SUPPLY_INTERNAL_GUIDANCE",
+    "httpStatus": 200,
+    "result": {
+      "activityId": "...",
+      "internalGuidanceSource": true,
+      "responsibleUserId": "...",
+      "price": 0,
+      "currencyCode": "VND",
+      "stateVersion": "v1:..."
+    },
+    "currentReadback": {
+      "activityId": "...",
+      "eligible": true,
+      "planningReady": true,
+      "operationalReady": true,
+      "operationalBlockers": [],
+      "stateVersion": "v1:..."
+    }
+  }
+}
+```
+- `status` nhận một trong 3 giá trị: `"SUCCEEDED"`, `"IN_PROGRESS"`, `"UNKNOWN"`. BE **không bao giờ** trả `"FAILED"` chỉ vì chưa tìm thấy bản ghi.
+- Chỉ chủ sở hữu (`actor_id`) của `operationId` trên đúng `cruiseId` + `activityId` mới được đọc; sai actor/chuyến/hoạt động trả **HTTP 403 `ACTIVITY_SUPPLY_OPERATION_FORBIDDEN`**.
+
+#### Mã lỗi & Quy tắc xử lý bắt buộc trên FE
+| HTTP | Code | Ý nghĩa & Hành động FE |
+|---|---|---|
+| `400` | `INVALID_IDEMPOTENCY_KEY` | Header `Idempotency-Key` không phải UUID hợp lệ. |
+| `409` | `IDEMPOTENCY_CONFLICT` | Cùng `Idempotency-Key` nhưng payload khác. Reload `GET .../ACTIVITY/{activityId}` và tạo UUID mới cho thao tác mới. |
+| `409` | `IDEMPOTENCY_IN_PROGRESS` | Yêu cầu cùng key đang xử lý song song. Đợi ngắn rồi gọi `GET .../operations/{operationId}` hoặc retry cùng key. |
+| `409` | `ACTIVITY_SUPPLY_REVISION_STALE` | `expectedStateVersion` đã cũ do thay đổi khác. **Bắt buộc reload** `GET .../ACTIVITY/{activityId}` trước khi cho người dùng lưu lại. |
+| `409` | `V3_INTERNAL_GUIDANCE_CONFIRMED_ASSIGNMENT_CONFLICT` | Không thể chuyển sang hướng dẫn nội bộ khi có assignment đã xác nhận (`CONFIRMED`). |
+
+- **Quy tắc Timeout / Mất phản hồi mạng:** FE sinh 1 UUID `Idempotency-Key` cho mỗi lần bấm lưu và giữ nguyên key đó suốt quá trình khôi phục. Khi request bị timeout/rớt mạng:
+  1. Gọi `GET .../operations/{operationId}` (với `operationId = Idempotency-Key`).
+  2. Nếu `status = "SUCCEEDED"` → đồng bộ UI bằng `currentReadback` (hoặc `result`), không gửi lại.
+  3. Nếu `status = "IN_PROGRESS"` → đợi ngắn rồi kiểm tra lại.
+  4. Nếu `status = "UNKNOWN"` → đối chiếu `currentReadback`; nếu trạng thái chưa thay đổi, retry lại request với **cùng `Idempotency-Key`** và **cùng payload** (không tự báo lỗi thất bại vĩnh viễn ngay).
+- **Quy tắc Reload:** luôn cập nhật `stateVersion` từ response `PUT`/`POST`, và gọi lại `GET .../programs/ACTIVITY/{activityId}` sau `DELETE` (`204`) hoặc sau mọi phản hồi `409`.
