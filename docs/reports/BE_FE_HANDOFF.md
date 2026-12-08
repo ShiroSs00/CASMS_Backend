@@ -734,3 +734,41 @@ Phạm vi áp dụng: 3 mutation endpoint nguồn cung `ACTIVITY` và 1 endpoint
     ```
     *(Để **sửa** menu DRAFT: truyền `menuId` và `expectedVersion`. Để **ngừng áp dụng (retire)** menu từ cùng endpoint: truyền `{"menuId": "UUID", "expectedVersion": 1, "retire": true}` hoặc gọi `POST /api/suppliers/{supplierId}/menus/{menuId}/retire`. Để ngừng áp dụng offering: gọi `POST /api/suppliers/{supplierId}/contracts/{contractId}/offerings/{offeringId}/retire` với `{"reason": "..."}`.)*
 
+### 5. Phân loại nhà cung cấp & Xử lý 409 `SUPPLIER_CAPABILITY_IN_USE` (`PUT /api/suppliers/{id}/classification`)
+
+- **Quy tắc độc quyền 3 nhóm năng lực (đồng bộ FE & BE):**
+  - `SERVICE_ACTIVITY`: `ONBOARD_SERVICE`, `ONBOARD_ACTIVITY`, `SHORE_TOUR`
+  - `STAFFING`: `CREW_SUPPLY`, `HOUSEKEEPING_CREW`
+  - `INSURANCE`: `INSURANCE`
+  - Gửi kết hợp từ 2 nhóm trở lên trả **HTTP 422 `SUPPLIER_CAPABILITY_GROUP_CONFLICT`** (`details: { groups, capabilities }`).
+  - FE chỉ gửi danh sách capability của nhóm đang chọn và **không tự ý loại bỏ** capability đang có nếu người dùng chỉ đổi `engagementType` (`SHORT_TERM` ↔ `LONG_TERM`).
+- **Đổi riêng `engagementType` giữ nguyên capability:** thành công **HTTP 200** nếu không gỡ capability đang sử dụng.
+- **Phân biệt vòng đời khi gỡ capability:**
+  - **Chặn (`409 SUPPLIER_CAPABILITY_IN_USE`):** offering thuộc hợp đồng `DRAFT` hoặc `ACTIVE` còn hạn (`valid_to >= today`, `retired_at IS NULL`); `SupplierMenu` / `SupplierMenuProgramItem` chưa `RETIRED` và còn hạn (`effective_to >= today`); định nghĩa `ShoreExcursion` (`DRAFT`/`ACTIVE`); `SupplierWorkforceTeam` (`DRAFT`/`ACTIVE`); `SupplierWorkforceMember` (`PENDING`/`ACTIVE`); `InsuranceReferencePlan` (`ESTIMATE`, còn hạn); `CruiseSupplyAssignment` (`DRAFT`/`CONFIRMED`) hoặc `CruiseInsuranceSelection` trên chuyến chưa `COMPLETED`/`CANCELLED`.
+  - **Không chặn (dữ liệu lịch sử):** hợp đồng `EXPIRED`/`TERMINATED`/`CANCELLED` hoặc `ACTIVE` đã quá hạn `valid_to < today`; offering đã `retired_at IS NOT NULL`; menu/team/plan đã `RETIRED`; nhân sự `INACTIVE`; assignment đã `CANCELLED` hoặc thuộc chuyến `COMPLETED`/`CANCELLED`.
+  - **Rollback nguyên tử:** khi trả `409`, toàn bộ thay đổi `engagementType` và `SupplierCapability` đều không được ghi.
+- **Cấu trúc Error Response chính thức cho `409 SUPPLIER_CAPABILITY_IN_USE`:**
+  ```json
+  {
+    "success": false,
+    "code": "SUPPLIER_CAPABILITY_IN_USE",
+    "message": "Không thể gỡ năng lực SHORE_TOUR vì còn 5 đối tượng đang liên kết.",
+    "details": {
+      "blockedCapabilities": ["SHORE_TOUR"],
+      "blockerCount": 5,
+      "blockers": [
+        {
+          "capability": "SHORE_TOUR",
+          "entityType": "CONTRACT_OFFERING | SUPPLIER_MENU | MENU_PROGRAM_ITEM | SHORE_EXCURSION | WORKFORCE_TEAM | WORKFORCE_ROSTER | INSURANCE_PLAN | CRUISE_ASSIGNMENT",
+          "entityId": "UUID hoặc plan_code",
+          "code": "CP26-SHORT_TERM/CP26-3f1fb26e9b7eba84d326",
+          "status": "DRAFT | ACTIVE | ESTIMATE | PENDING | CONFIRMED",
+          "category": "DRAFT_UNUSED | ACTIVE_EFFECTIVE | ACTIVE_ASSIGNMENT",
+          "recommendedAction": "Ngừng áp dụng (retire) offering hoặc kết thúc hợp đồng hiệu lực trước khi gỡ năng lực."
+        }
+      ]
+    }
+  }
+  ```
+- **Cách FE xử lý blocker:** hiển thị danh sách `details.blockers` theo từng `capability` gồm `entityType`, `code`, `status` và `recommendedAction` để OPS xử lý (xóa/retire offering nháp, retire menu/offering đang hiệu lực, hoặc hủy assignment trên chuyến) trước khi gửi lại `PUT /classification`.
+

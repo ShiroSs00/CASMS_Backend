@@ -1363,6 +1363,183 @@ class SupplierMenuAndScopeCompletionPostgresIntegrationTest {
                 .andExpect(jsonPath("$.data.products.length()").value(0));
     }
 
+    @Test
+    @DisplayName("Classification 409 Fix: keep caps, change engagement, add/remove unused, DRAFT/expired/cruise-assignment blockers, exclusivity & rollback")
+    void classification409_lifecycle_blockers_exclusivity_and_rollback() throws Exception {
+        // 1. Existing SHORE_TOUR supplier (e.g. 365Aplus Travel): keep SHORE_TOUR & change engagementType SHORT_TERM -> LONG_TERM -> 200 OK
+        UUID s365 = jdbc.queryForObject("""
+                SELECT s.supplier_id FROM "Supplier" s
+                JOIN "SupplierCapability" c ON c.supplier_id=s.supplier_id AND c.capability='SHORE_TOUR'
+                WHERE EXISTS (
+                    SELECT 1 FROM "SupplierContractOffering" o
+                    JOIN "SupplierContract" k ON k.contract_id=o.contract_id
+                    WHERE k.supplier_id=s.supplier_id AND k.status='ACTIVE' AND o.excursion_id IS NOT NULL AND o.retired_at IS NULL
+                )
+                LIMIT 1
+                """, UUID.class);
+        String origEng = jdbc.queryForObject("SELECT engagement_type FROM \"Supplier\" WHERE supplier_id=?", String.class, s365);
+        String flippedEng = "SHORT_TERM".equals(origEng) ? "LONG_TERM" : "SHORT_TERM";
+
+        // 1a. Keep capability, change engagementType -> 200 OK
+        mvc.perform(put("/suppliers/{id}/classification", s365)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + opsToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "engagementType": "%s",
+                                  "capabilities": ["SHORE_TOUR"]
+                                }
+                                """.formatted(flippedEng)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.engagementType").value(flippedEng));
+
+        // 1b. Add capability within same group (SERVICE_ACTIVITY: SHORE_TOUR + ONBOARD_SERVICE) -> 200 OK
+        mvc.perform(put("/suppliers/{id}/classification", s365)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + opsToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "engagementType": "%s",
+                                  "capabilities": ["SHORE_TOUR", "ONBOARD_SERVICE"]
+                                }
+                                """.formatted(origEng)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.capabilities.length()").value(2));
+
+        // 1c. Remove unused capability (ONBOARD_SERVICE) -> 200 OK
+        mvc.perform(put("/suppliers/{id}/classification", s365)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + opsToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "engagementType": "%s",
+                                  "capabilities": ["SHORE_TOUR"]
+                                }
+                                """.formatted(origEng)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.capabilities.length()").value(1));
+
+        // 1d. Removing active SHORE_TOUR returns structured 409 SUPPLIER_CAPABILITY_IN_USE + rollback of engagementType
+        mvc.perform(put("/suppliers/{id}/classification", s365)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + opsToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "engagementType": "%s",
+                                  "capabilities": ["ONBOARD_SERVICE"]
+                                }
+                                """.formatted(flippedEng)))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("SUPPLIER_CAPABILITY_IN_USE"))
+                .andExpect(jsonPath("$.details.blockedCapabilities[0]").value("SHORE_TOUR"))
+                .andExpect(jsonPath("$.details.blockers[0].entityType").value("CONTRACT_OFFERING"))
+                .andExpect(jsonPath("$.details.blockers[0].category").value("ACTIVE_EFFECTIVE"))
+                .andExpect(jsonPath("$.details.blockers[0].recommendedAction").isNotEmpty());
+        // Verify full rollback: engagement_type & SHORE_TOUR unchanged
+        assertEquals(origEng, jdbc.queryForObject("SELECT engagement_type FROM \"Supplier\" WHERE supplier_id=?", String.class, s365));
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM \"SupplierCapability\" WHERE supplier_id=? AND capability='SHORE_TOUR'", Integer.class, s365));
+
+        // 2. Exclusivity policy: mixing SERVICE_ACTIVITY + STAFFING -> 422 SUPPLIER_CAPABILITY_GROUP_CONFLICT
+        mvc.perform(put("/suppliers/{id}/classification", s365)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + opsToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "engagementType": "SHORT_TERM",
+                                  "capabilities": ["SHORE_TOUR", "CREW_SUPPLY"]
+                                }
+                                """))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.code").value("SUPPLIER_CAPABILITY_GROUP_CONFLICT"));
+
+        // 3. Dedicated supplier for DRAFT offering, EXPIRED contract & ACTIVE CruiseSupplyAssignment tests
+        UUID supId = UUID.randomUUID();
+        String tag = supId.toString().substring(0, 6).toUpperCase();
+        jdbc.update("""
+                INSERT INTO "Supplier" (
+                    supplier_id, supplier_name, contact_name, contact_email, contact_phone,
+                    supplier_type, status, verification_status, engagement_type, created_at, updated_at
+                ) VALUES (?, ?, 'Cls Ops', 'cls@internal.example', '0244444444',
+                    'CATERING', 'ACTIVE', 'VERIFIED', 'SHORT_TERM', now(), now())
+                """, supId, "ClsSup-" + tag);
+        jdbc.update("INSERT INTO \"SupplierCapability\" (supplier_id, capability) VALUES (?, 'ONBOARD_SERVICE'), (?, 'ONBOARD_ACTIVITY')", supId, supId);
+        UUID svcId = jdbc.queryForObject("SELECT service_id FROM \"Service\" WHERE status='ACTIVE' LIMIT 1", UUID.class);
+
+        // 3a. DRAFT offering blocks removal with category=DRAFT_UNUSED & rollback verified
+        UUID draftCtr = createDraftContract(supId, "CLS-D-" + tag);
+        UUID draftOff = UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO "SupplierContractOffering" (offering_id, contract_id, offering_code, service_id, unit, unit_cost, currency, cost_component, fulfillment_mode)
+                VALUES (?, ?, ?, ?, 'SESSION', 200000, 'VND', 'DIRECT_NON_LABOR', 'SERVICE_ONLY')
+                """, draftOff, draftCtr, "CLS-OD-" + tag, svcId);
+
+        mvc.perform(put("/suppliers/{id}/classification", supId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + opsToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "engagementType": "LONG_TERM",
+                                  "capabilities": ["ONBOARD_ACTIVITY"]
+                                }
+                                """))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("SUPPLIER_CAPABILITY_IN_USE"))
+                .andExpect(jsonPath("$.details.blockers[0].entityType").value("CONTRACT_OFFERING"))
+                .andExpect(jsonPath("$.details.blockers[0].status").value("DRAFT"))
+                .andExpect(jsonPath("$.details.blockers[0].category").value("DRAFT_UNUSED"));
+        assertEquals("SHORT_TERM", jdbc.queryForObject("SELECT engagement_type FROM \"Supplier\" WHERE supplier_id=?", String.class, supId));
+
+        // 3b. Remove DRAFT offering & add EXPIRED contract offering -> historical expired contract MUST NOT block removal!
+        jdbc.update("DELETE FROM \"SupplierContractOffering\" WHERE offering_id=?", draftOff);
+        UUID expCtr = UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO "SupplierContract" (contract_id, supplier_id, contract_code, engagement_type, status, valid_from, valid_to, terms, signed_on, document_ref, created_by)
+                VALUES (?, ?, ?, 'SHORT_TERM', 'EXPIRED', DATE '2020-01-01', DATE '2021-12-31', 'Expired', DATE '2020-01-01', 'EXP-DOC', ?)
+                """, expCtr, supId, "CLS-EXP-" + tag, opsUser.getUserId());
+        UUID expOff = UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO "SupplierContractOffering" (offering_id, contract_id, offering_code, service_id, unit, unit_cost, currency, cost_component, fulfillment_mode)
+                VALUES (?, ?, ?, ?, 'SESSION', 200000, 'VND', 'DIRECT_NON_LABOR', 'SERVICE_ONLY')
+                """, expOff, expCtr, "CLS-OEXP-" + tag, svcId);
+
+        mvc.perform(put("/suppliers/{id}/classification", supId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + opsToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "engagementType": "LONG_TERM",
+                                  "capabilities": ["ONBOARD_ACTIVITY"]
+                                }
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.engagementType").value("LONG_TERM"))
+                .andExpect(jsonPath("$.data.capabilities.length()").value(1));
+
+        // 3c. Re-add ONBOARD_SERVICE, attach active CruiseSupplyAssignment on DRAFT cruise -> blocks removal with CRUISE_ASSIGNMENT
+        jdbc.update("INSERT INTO \"SupplierCapability\" (supplier_id, capability) VALUES (?, 'ONBOARD_SERVICE')", supId);
+        UUID draftCruise = jdbc.queryForList("SELECT cruise_id FROM \"Cruise\" WHERE status='DRAFT' LIMIT 1", UUID.class)
+                .stream().findFirst().orElse(null);
+        if (draftCruise != null) {
+            jdbc.update("""
+                    INSERT INTO "CruiseSupplyAssignment" (assignment_id, cruise_id, service_id, source_type, supplier_id, offering_id, quantity, unit_cost_snapshot, currency, unit_snapshot, cost_component_snapshot, status)
+                    VALUES (gen_random_uuid(), ?, ?, 'OUTSOURCED', ?, ?, 1, 200000, 'VND', 'SESSION', 'DIRECT_NON_LABOR', 'DRAFT')
+                    """, draftCruise, svcId, supId, expOff);
+            mvc.perform(put("/suppliers/{id}/classification", supId)
+                            .header(HttpHeaders.AUTHORIZATION, "Bearer " + opsToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {
+                                      "engagementType": "LONG_TERM",
+                                      "capabilities": ["ONBOARD_ACTIVITY"]
+                                    }
+                                    """))
+                    .andExpect(status().isConflict())
+                    .andExpect(jsonPath("$.code").value("SUPPLIER_CAPABILITY_IN_USE"))
+                    .andExpect(jsonPath("$.details.blockers[0].entityType").value("CRUISE_ASSIGNMENT"))
+                    .andExpect(jsonPath("$.details.blockers[0].category").value("ACTIVE_ASSIGNMENT"));
+        }
+    }
+
     private User createUser(String prefix, Role... roles) {
         String uniq = prefix + "_" + UUID.randomUUID().toString().substring(0, 8);
         User u = new User();

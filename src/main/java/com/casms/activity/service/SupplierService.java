@@ -96,27 +96,80 @@ public class SupplierService {
                 capability == null ? null : capability.name());
     }
 
+    public record CapabilityBlocker(
+            String capability,
+            String entityType,
+            String entityId,
+            String code,
+            String status,
+            String category,
+            String recommendedAction) {}
+
+    private static String capabilityGroup(Capability cap) {
+        return switch (cap) {
+            case ONBOARD_SERVICE, ONBOARD_ACTIVITY, SHORE_TOUR -> "SERVICE_ACTIVITY";
+            case CREW_SUPPLY, HOUSEKEEPING_CREW -> "STAFFING";
+            case INSURANCE -> "INSURANCE";
+            default -> "OTHER";
+        };
+    }
+
     public Classification classify(UUID supplierId, Engagement engagement, java.util.Set<Capability> capabilities) {
-        if (capabilities.contains(Capability.INTERNAL_SHIP) || capabilities.contains(Capability.UNCLASSIFIED)) {
+        if (capabilities == null || capabilities.isEmpty()
+                || capabilities.contains(Capability.INTERNAL_SHIP)
+                || capabilities.contains(Capability.UNCLASSIFIED)) {
             throw new com.casms.common.exception.BusinessException(org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY,
                     "SUPPLIER_CAPABILITY_INVALID", "Chọn năng lực cung ứng bên ngoài đã xác định.");
+        }
+        java.util.Set<String> groups = capabilities.stream()
+                .map(SupplierService::capabilityGroup)
+                .collect(java.util.stream.Collectors.toCollection(java.util.LinkedHashSet::new));
+        if (groups.size() > 1) {
+            throw new com.casms.common.exception.BusinessException(
+                    org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY,
+                    "SUPPLIER_CAPABILITY_GROUP_CONFLICT",
+                    "Không thể kết hợp các nhóm năng lực độc quyền (SERVICE_ACTIVITY, STAFFING, INSURANCE) trên cùng một nhà cung cấp.",
+                    java.util.Map.of(
+                            "groups", List.copyOf(groups),
+                            "capabilities", capabilities.stream().map(Enum::name).sorted().toList()));
         }
         jdbc.query("""
                 SELECT s.supplier_id FROM "Supplier" s WHERE s.supplier_id=?
                 """ + EXTERNAL_SUPPLIER + " FOR UPDATE", (rs, row) -> rs.getObject(1, UUID.class), supplierId)
                 .stream().findFirst().orElseThrow(() -> new com.casms.common.exception.ResourceNotFoundException(
                         "External supplier", supplierId));
+
+        var existingCaps = jdbc.queryForList(
+                "SELECT capability FROM \"SupplierCapability\" WHERE supplier_id=? ORDER BY capability", String.class, supplierId);
+        var desiredCaps = capabilities.stream().map(Enum::name).collect(java.util.stream.Collectors.toSet());
+
+        // Validate all removed capabilities BEFORE mutating engagement_type or capabilities
+        List<CapabilityBlocker> allBlockers = new java.util.ArrayList<>();
+        java.util.Set<String> blockedCaps = new java.util.LinkedHashSet<>();
+        for (String oldCap : existingCaps) {
+            if (!desiredCaps.contains(oldCap)) {
+                List<CapabilityBlocker> capBlockers = findCapabilityBlockers(supplierId, oldCap);
+                if (!capBlockers.isEmpty()) {
+                    blockedCaps.add(oldCap);
+                    allBlockers.addAll(capBlockers);
+                }
+            }
+        }
+        if (!allBlockers.isEmpty()) {
+            throw new com.casms.common.exception.BusinessException(
+                    org.springframework.http.HttpStatus.CONFLICT,
+                    "SUPPLIER_CAPABILITY_IN_USE",
+                    "Không thể gỡ năng lực " + String.join(", ", blockedCaps)
+                            + " vì còn " + allBlockers.size() + " đối tượng đang liên kết.",
+                    java.util.Map.of(
+                            "blockedCapabilities", List.copyOf(blockedCaps),
+                            "blockerCount", allBlockers.size(),
+                            "blockers", List.copyOf(allBlockers)));
+        }
+
         jdbc.update("""
                 UPDATE "Supplier" SET engagement_type=?, updated_at=now() WHERE supplier_id=?
                 """, engagement.name(), supplierId);
-        var existingCaps = jdbc.queryForList(
-                "SELECT capability FROM \"SupplierCapability\" WHERE supplier_id=?", String.class, supplierId);
-        var desiredCaps = capabilities.stream().map(Enum::name).collect(java.util.stream.Collectors.toSet());
-        for (String oldCap : existingCaps) {
-            if (!desiredCaps.contains(oldCap)) {
-                requireCapabilityNotInUse(supplierId, oldCap);
-            }
-        }
         jdbc.update("""
                 DELETE FROM "SupplierCapability" WHERE supplier_id=?
                 """, supplierId);
@@ -1180,36 +1233,222 @@ public class SupplierService {
         return n == null ? 0 : n;
     }
 
-    private void requireCapabilityNotInUse(UUID supplierId, String capability) {
-        boolean inUse = switch (capability) {
-            case "ONBOARD_SERVICE" -> countInt("""
-                    SELECT COUNT(*) FROM "SupplierContractOffering" o
-                    JOIN "SupplierContract" k ON k.contract_id=o.contract_id
-                    WHERE k.supplier_id=? AND o.service_id IS NOT NULL AND o.retired_at IS NULL
-                    """, supplierId) > 0
-                    || countInt("SELECT COUNT(*) FROM \"SupplierMenu\" WHERE supplier_id=? AND service_id IS NOT NULL AND status<>'RETIRED'", supplierId) > 0;
-            case "ONBOARD_ACTIVITY" -> countInt("""
-                    SELECT COUNT(*) FROM "SupplierContractOffering" o
-                    JOIN "SupplierContract" k ON k.contract_id=o.contract_id
-                    WHERE k.supplier_id=? AND o.activity_id IS NOT NULL AND o.retired_at IS NULL
-                    """, supplierId) > 0
-                    || countInt("SELECT COUNT(*) FROM \"SupplierMenu\" WHERE supplier_id=? AND activity_id IS NOT NULL AND status<>'RETIRED'", supplierId) > 0;
-            case "SHORE_TOUR" -> countInt("""
-                    SELECT COUNT(*) FROM "SupplierContractOffering" o
-                    JOIN "SupplierContract" k ON k.contract_id=o.contract_id
-                    WHERE k.supplier_id=? AND o.excursion_id IS NOT NULL AND o.retired_at IS NULL
-                    """, supplierId) > 0;
-            case "CREW_SUPPLY" -> countInt("SELECT COUNT(*) FROM \"SupplierWorkforceTeam\" WHERE supplier_id=? AND team_type='SHIP_CREW' AND status<>'RETIRED'", supplierId) > 0
-                    || countInt("SELECT COUNT(*) FROM \"SupplierWorkforceMember\" WHERE supplier_id=? AND status='ACTIVE' AND upper(position_code) NOT IN ('HOUSEKEEPING','HOUSEKEEPING_SUPERVISOR','LAUNDRY')", supplierId) > 0;
-            case "HOUSEKEEPING_CREW" -> countInt("SELECT COUNT(*) FROM \"SupplierWorkforceTeam\" WHERE supplier_id=? AND team_type='HOUSEKEEPING' AND status<>'RETIRED'", supplierId) > 0
-                    || countInt("SELECT COUNT(*) FROM \"SupplierWorkforceMember\" WHERE supplier_id=? AND status='ACTIVE' AND upper(position_code) IN ('HOUSEKEEPING','HOUSEKEEPING_SUPERVISOR','LAUNDRY')", supplierId) > 0;
-            case "INSURANCE" -> countInt("SELECT COUNT(*) FROM \"InsuranceReferencePlan\" WHERE supplier_id=? AND status='ESTIMATE'", supplierId) > 0;
-            default -> false;
+    private List<CapabilityBlocker> findCapabilityBlockers(UUID supplierId, String capability) {
+        java.time.LocalDate today = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Ho_Chi_Minh"));
+        List<CapabilityBlocker> blockers = new java.util.ArrayList<>();
+
+        // 1. Contract offerings (only DRAFT or ACTIVE within valid_to >= today; ignore retired, expired, terminated, cancelled)
+        String offeringCond = switch (capability) {
+            case "ONBOARD_SERVICE" -> "o.service_id IS NOT NULL";
+            case "ONBOARD_ACTIVITY" -> "o.activity_id IS NOT NULL";
+            case "SHORE_TOUR" -> "o.excursion_id IS NOT NULL";
+            case "CREW_SUPPLY" -> "o.workforce_position IS NOT NULL AND upper(o.workforce_position) NOT IN ('HOUSEKEEPING','HOUSEKEEPING_SUPERVISOR','LAUNDRY')";
+            case "HOUSEKEEPING_CREW" -> "o.workforce_position IS NOT NULL AND upper(o.workforce_position) IN ('HOUSEKEEPING','HOUSEKEEPING_SUPERVISOR','LAUNDRY')";
+            default -> null;
         };
-        if (inUse) {
-            throw supplyConflict("SUPPLIER_CAPABILITY_IN_USE",
-                    "Không thể gỡ năng lực " + capability + " khi đang có hợp đồng, offering, menu, đội ngũ hoặc gói bảo hiểm sử dụng.");
+        if (offeringCond != null) {
+            for (var r : jdbc.queryForList("""
+                    SELECT o.offering_id, o.offering_code, k.contract_code, k.status AS contract_status
+                    FROM "SupplierContractOffering" o
+                    JOIN "SupplierContract" k ON k.contract_id=o.contract_id
+                    WHERE k.supplier_id=? AND o.retired_at IS NULL
+                      AND (
+                          k.status='DRAFT'
+                          OR (k.status='ACTIVE' AND (k.valid_to IS NULL OR k.valid_to >= ?))
+                      )
+                      AND %s
+                    ORDER BY k.status='ACTIVE' DESC, o.offering_code
+                    """.formatted(offeringCond), supplierId, today)) {
+                String cStatus = String.valueOf(r.get("contract_status"));
+                boolean isDraft = "DRAFT".equals(cStatus);
+                blockers.add(new CapabilityBlocker(
+                        capability,
+                        "CONTRACT_OFFERING",
+                        String.valueOf(r.get("offering_id")),
+                        String.valueOf(r.get("contract_code")) + "/" + String.valueOf(r.get("offering_code")),
+                        cStatus,
+                        isDraft ? "DRAFT_UNUSED" : "ACTIVE_EFFECTIVE",
+                        isDraft
+                                ? "Xóa hoặc ngừng áp dụng (retire) offering nháp trước khi gỡ năng lực."
+                                : "Ngừng áp dụng (retire) offering hoặc kết thúc hợp đồng hiệu lực trước khi gỡ năng lực."));
+            }
         }
+
+        // 2. SupplierMenu & SupplierMenuProgramItem (ignore RETIRED or expired effective_to < today)
+        if ("ONBOARD_SERVICE".equals(capability) || "ONBOARD_ACTIVITY".equals(capability)) {
+            String menuCond = "ONBOARD_SERVICE".equals(capability) ? "m.service_id IS NOT NULL" : "m.activity_id IS NOT NULL";
+            for (var r : jdbc.queryForList("""
+                    SELECT m.menu_id, m.menu_code, m.status
+                    FROM "SupplierMenu" m
+                    WHERE m.supplier_id=? AND m.status<>'RETIRED'
+                      AND (m.effective_to IS NULL OR m.effective_to >= ?)
+                      AND %s
+                    ORDER BY m.menu_code
+                    """.formatted(menuCond), supplierId, today)) {
+                String mStatus = String.valueOf(r.get("status"));
+                boolean isDraft = "DRAFT".equals(mStatus) || "ESTIMATE".equals(mStatus);
+                blockers.add(new CapabilityBlocker(
+                        capability,
+                        "SUPPLIER_MENU",
+                        String.valueOf(r.get("menu_id")),
+                        String.valueOf(r.get("menu_code")),
+                        mStatus,
+                        isDraft ? "DRAFT_UNUSED" : "ACTIVE_EFFECTIVE",
+                        isDraft
+                                ? "Xóa hoặc ngừng áp dụng (retire) menu nháp trước khi gỡ năng lực."
+                                : "Ngừng áp dụng (retire) menu đang hiệu lực trước khi gỡ năng lực."));
+            }
+
+            String piCond = "ONBOARD_SERVICE".equals(capability) ? "o.service_id IS NOT NULL" : "o.activity_id IS NOT NULL";
+            for (var r : jdbc.queryForList("""
+                    SELECT pi.menu_id, m.menu_code, m.status, o.offering_code
+                    FROM "SupplierMenuProgramItem" pi
+                    JOIN "SupplierMenu" m ON m.menu_id=pi.menu_id
+                    JOIN "SupplierContractOffering" o ON o.offering_id=pi.offering_id
+                    WHERE m.supplier_id=? AND m.status<>'RETIRED'
+                      AND (m.effective_to IS NULL OR m.effective_to >= ?)
+                      AND o.retired_at IS NULL
+                      AND %s
+                    ORDER BY m.menu_code, o.offering_code
+                    """.formatted(piCond), supplierId, today)) {
+                String mStatus = String.valueOf(r.get("status"));
+                boolean isDraft = "DRAFT".equals(mStatus) || "ESTIMATE".equals(mStatus);
+                blockers.add(new CapabilityBlocker(
+                        capability,
+                        "MENU_PROGRAM_ITEM",
+                        String.valueOf(r.get("menu_id")),
+                        String.valueOf(r.get("menu_code")) + ":" + String.valueOf(r.get("offering_code")),
+                        mStatus,
+                        isDraft ? "DRAFT_UNUSED" : "ACTIVE_EFFECTIVE",
+                        "Gỡ offering khỏi danh mục chương trình menu hoặc retire menu trước khi gỡ năng lực."));
+            }
+        }
+
+        // 3. ShoreExcursion catalog definitions (ignore INACTIVE/RETIRED/CANCELLED/ARCHIVED & cruise occurrences)
+        if ("SHORE_TOUR".equals(capability)) {
+            for (var r : jdbc.queryForList("""
+                    SELECT shore_excursion_id, excursion_code, status::text AS status
+                    FROM "ShoreExcursion"
+                    WHERE supplier_id=? AND cruise_stop_id IS NULL AND source_excursion_id IS NULL
+                      AND status::text NOT IN ('INACTIVE', 'RETIRED', 'CANCELLED', 'ARCHIVED')
+                    ORDER BY excursion_code
+                    """, supplierId)) {
+                String eStatus = String.valueOf(r.get("status"));
+                boolean isDraft = "DRAFT".equals(eStatus);
+                blockers.add(new CapabilityBlocker(
+                        capability,
+                        "SHORE_EXCURSION",
+                        String.valueOf(r.get("shore_excursion_id")),
+                        String.valueOf(r.get("excursion_code")),
+                        eStatus,
+                        isDraft ? "DRAFT_UNUSED" : "ACTIVE_EFFECTIVE",
+                        isDraft
+                                ? "Xóa hoặc ngừng kích hoạt tour bờ nháp trước khi gỡ năng lực SHORE_TOUR."
+                                : "Ngừng kích hoạt hoặc chuyển nhà cung cấp cho tour bờ trước khi gỡ năng lực SHORE_TOUR."));
+            }
+        }
+
+        // 4. Workforce teams & roster (ignore RETIRED / INACTIVE)
+        if ("CREW_SUPPLY".equals(capability) || "HOUSEKEEPING_CREW".equals(capability)) {
+            String teamType = "HOUSEKEEPING_CREW".equals(capability) ? "HOUSEKEEPING" : "SHIP_CREW";
+            for (var r : jdbc.queryForList("""
+                    SELECT team_id, team_code, status
+                    FROM "SupplierWorkforceTeam"
+                    WHERE supplier_id=? AND team_type=? AND status NOT IN ('RETIRED', 'INACTIVE')
+                    ORDER BY team_code
+                    """, supplierId, teamType)) {
+                String tStatus = String.valueOf(r.get("status"));
+                blockers.add(new CapabilityBlocker(
+                        capability,
+                        "WORKFORCE_TEAM",
+                        String.valueOf(r.get("team_id")),
+                        String.valueOf(r.get("team_code")),
+                        tStatus,
+                        "DRAFT".equals(tStatus) ? "DRAFT_UNUSED" : "ACTIVE_EFFECTIVE",
+                        "Ngừng áp dụng (retire) đội ngũ nhân lực trước khi gỡ năng lực."));
+            }
+            String posCond = "HOUSEKEEPING_CREW".equals(capability)
+                    ? "upper(position_code) IN ('HOUSEKEEPING','HOUSEKEEPING_SUPERVISOR','LAUNDRY')"
+                    : "upper(position_code) NOT IN ('HOUSEKEEPING','HOUSEKEEPING_SUPERVISOR','LAUNDRY')";
+            for (var r : jdbc.queryForList("""
+                    SELECT member_id, member_code, status
+                    FROM "SupplierWorkforceMember"
+                    WHERE supplier_id=? AND status NOT IN ('INACTIVE', 'RETIRED') AND %s
+                    ORDER BY member_code
+                    """.formatted(posCond), supplierId)) {
+                String mStatus = String.valueOf(r.get("status"));
+                blockers.add(new CapabilityBlocker(
+                        capability,
+                        "WORKFORCE_ROSTER",
+                        String.valueOf(r.get("member_id")),
+                        String.valueOf(r.get("member_code")),
+                        mStatus,
+                        "PENDING".equals(mStatus) ? "DRAFT_UNUSED" : "ACTIVE_EFFECTIVE",
+                        "Chuyển thành viên roster sang INACTIVE trước khi gỡ năng lực."));
+            }
+        }
+
+        // 5. InsuranceReferencePlan & active CruiseInsuranceSelection (ignore RETIRED / expired / completed cruises)
+        if ("INSURANCE".equals(capability)) {
+            for (var r : jdbc.queryForList("""
+                    SELECT plan_code, status
+                    FROM "InsuranceReferencePlan"
+                    WHERE supplier_id=? AND status='ESTIMATE'
+                      AND (effective_to IS NULL OR effective_to >= ?)
+                    ORDER BY plan_code
+                    """, supplierId, today)) {
+                blockers.add(new CapabilityBlocker(
+                        capability,
+                        "INSURANCE_PLAN",
+                        String.valueOf(r.get("plan_code")),
+                        String.valueOf(r.get("plan_code")),
+                        String.valueOf(r.get("status")),
+                        "ACTIVE_EFFECTIVE",
+                        "Ngừng áp dụng (retire) phương án bảo hiểm tham chiếu trước khi gỡ năng lực INSURANCE."));
+            }
+            for (var r : jdbc.queryForList("""
+                    SELECT cis.selection_id, c.cruise_code, cis.status
+                    FROM "CruiseInsuranceSelection" cis
+                    JOIN "Cruise" c ON c.cruise_id=cis.cruise_id
+                    WHERE cis.supplier_id=? AND cis.status<>'CANCELLED'
+                      AND c.status::text NOT IN ('COMPLETED', 'CANCELLED')
+                    ORDER BY c.cruise_code
+                    """, supplierId)) {
+                blockers.add(new CapabilityBlocker(
+                        capability,
+                        "CRUISE_ASSIGNMENT",
+                        String.valueOf(r.get("selection_id")),
+                        String.valueOf(r.get("cruise_code")),
+                        String.valueOf(r.get("status")),
+                        "ACTIVE_ASSIGNMENT",
+                        "Hủy hoặc thay đổi nhà cung cấp bảo hiểm trên chuyến trước khi gỡ năng lực INSURANCE."));
+            }
+        }
+
+        // 6. Active CruiseSupplyAssignment on non-completed/non-cancelled cruises (ignore historical/cancelled)
+        if (offeringCond != null) {
+            for (var r : jdbc.queryForList("""
+                    SELECT a.assignment_id, c.cruise_code, a.status, o.offering_code
+                    FROM "CruiseSupplyAssignment" a
+                    JOIN "SupplierContractOffering" o ON o.offering_id=a.offering_id
+                    JOIN "Cruise" c ON c.cruise_id=a.cruise_id
+                    WHERE a.supplier_id=? AND a.status IN ('DRAFT', 'CONFIRMED')
+                      AND c.status::text NOT IN ('COMPLETED', 'CANCELLED')
+                      AND %s
+                    ORDER BY c.cruise_code, o.offering_code
+                    """.formatted(offeringCond), supplierId)) {
+                blockers.add(new CapabilityBlocker(
+                        capability,
+                        "CRUISE_ASSIGNMENT",
+                        String.valueOf(r.get("assignment_id")),
+                        String.valueOf(r.get("cruise_code")) + "/" + String.valueOf(r.get("offering_code")),
+                        String.valueOf(r.get("status")),
+                        "ACTIVE_ASSIGNMENT",
+                        "Hủy phân công nguồn cung trên chuyến trước khi gỡ năng lực."));
+            }
+        }
+
+        return blockers;
     }
 
     // =========================================================================
