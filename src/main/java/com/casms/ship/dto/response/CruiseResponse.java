@@ -2,6 +2,7 @@ package com.casms.ship.dto.response;
 
 import com.casms.ship.enums.CruiseCruiseType;
 import com.casms.ship.enums.CruiseStatus;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 
 import io.swagger.v3.oas.annotations.media.Schema;
@@ -9,6 +10,7 @@ import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.Data;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 
 @Data
@@ -151,4 +153,23 @@ public class CruiseResponse {
     private String itineraryMode;
     private String plannedScope;
     private ShipAssignmentSafetyResponse shipAssignmentSafety;
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @Schema(description = "Tóm tắt tác động khi điều chỉnh quy mô khách dự kiến (UI-03B): định biên nhân lực, đội đã chọn, kinh tế và bằng chứng chuẩn bị cần rà soát.")
+    private PassengerScaleImpact passengerScaleImpact;
+
+    @Schema(description = "Thông tin tác động sau khi điều chỉnh quy mô khách dự kiến trên chuyến DRAFT.")
+    public record PassengerScaleImpact(
+            @Schema(description = "Quy mô khách dự kiến trước khi cập nhật.") Integer previousExpectedPassengerCount,
+            @Schema(description = "Quy mô khách dự kiến sau khi cập nhật.") Integer currentExpectedPassengerCount,
+            @Schema(description = "True nếu giá trị thực sự thay đổi; false nếu giữ nguyên (no-op).") boolean changed,
+            @Schema(description = "Trạng thái định biên nhân lực sau cập nhật (MATCHED / MISSING).") String workforceRequirementStatus,
+            @Schema(description = "Mã định biên nhân lực phù hợp nhất sau cập nhật (null nếu chưa có định biên khớp).") String workforceRequirementCode,
+            @Schema(description = "Mức khách tối đa của định biên phù hợp nhất (null nếu chưa có).") Integer workforceRequirementMaxPassengers,
+            @Schema(description = "Số đội nhân lực hiện đã chọn trên chuyến (được bảo toàn, không tự hủy).") int selectedWorkforceTeamCount,
+            @Schema(description = "Các đội nhân lực đã chọn hiện có còn đáp ứng quy mô khách mới hay không.") boolean selectedTeamsStillEligible,
+            @Schema(description = "Danh sách mã blocker nhân lực hiện tại sau khi đánh giá lại.") List<String> workforceBlockers,
+            @Schema(description = "Các mục hồ sơ chuẩn bị đã bị đánh dấu STALE có chọn lọc (ví dụ SAFETY_CREW, HOTEL_CABIN).") List<String> invalidatedPreparationSections,
+            @Schema(description = "Các khu vực dữ liệu cần rà soát lại (WORKFORCE_REQUIREMENTS, WORKFORCE_TEAMS, ECONOMICS_FORECAST, PREPARATION_SECTIONS).") List<String> reviewRequiredAreas,
+            @Schema(description = "Tổng hợp mã blocker còn tồn tại sau cập nhật.") List<String> blockers) {}
 }

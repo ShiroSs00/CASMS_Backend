@@ -313,8 +313,12 @@ public class CruiseController {
     @Operation(
             summary = "Cập nhật bản nháp chuyến khởi hành",
             description =
-                    "Cập nhật thông tin chuyến khởi hành (chỉ áp dụng khi chuyến ở trạng thái"
-                        + " DRAFT)")
+                    "Cập nhật thông tin chuyến khởi hành ở trạng thái DRAFT (chưa khóa CruisePlanReview và chưa có đặt chỗ), "
+                        + "bao gồm điều chỉnh quy mô khách dự kiến (`expectedPassengerCount`, UI-03B). "
+                        + "Khi thay đổi `expectedPassengerCount`, hệ thống tự đánh giá lại định biên & điều kiện đội nhân lực, "
+                        + "bảo toàn các đội/phân công đã chọn, đánh dấu STALE có chọn lọc các mục chuẩn bị phụ thuộc (`SAFETY_CREW`, `HOTEL_CABIN`) "
+                        + "và trả về `passengerScaleImpact`. Không truyền `expectedPassengerCount` sẽ giữ nguyên giá trị cũ; "
+                        + "truyền `null`/<=0/không nguyên sẽ bị từ chối.")
     @PreAuthorize("hasAuthority('CRUISE_UPDATE_DRAFT')")
     @PatchMapping("/{cruiseId}/draft")
     public ApiResponse<CruiseResponse> updateDraft(

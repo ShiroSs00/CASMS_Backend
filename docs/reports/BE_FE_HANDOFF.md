@@ -1148,3 +1148,78 @@ Giữ chung bảng `"Supplier"` và `"SupplierCapability"`; `GET /api/suppliers/
   1. Sau `PUT .../insurance/baseline`: cập nhật trực tiếp UI từ `response.data` (`context.workflowStatus = "PENDING_SHIP_REVIEW"`, `context.workflowRevision`, `capabilities.canConfirmBaseline = false`, `capabilities.canCreateOptionalAddon = true`) và invalidate cache `GET /api/cruise-plans/insurance/inbox`.
   2. Sau `POST` / `PUT` / `POST .../retire` trên `optional-addons`: gọi lại `GET /api/cruise-plans/{cruiseId}/insurance` (hoặc cập nhật danh sách từ response + invalidate inbox để cập nhật `activeOptionalAddonCount`).
 
+---
+
+## UI-03B — Điều Chỉnh Quy Mô Khách Dự Kiến Trên Chuyến Draft (2026-12-09)
+
+### 1. Endpoint & Request DTO chính thức
+- **Endpoint:** `PATCH /api/cruise/{cruiseId}/draft`
+- **Phân quyền:** `CRUISE_UPDATE_DRAFT` (`@PreAuthorize("hasAuthority('CRUISE_UPDATE_DRAFT')")`) + kiểm tra phạm vi CRM phụ trách chuyến (`preparationCoordinator`, trừ `ADMIN`; ngoài phạm vi trả `403 CRUISE_SCOPE_FORBIDDEN`).
+- **Request DTO (`CruiseUpdateDraftRequest` — giữ tương thích ngược hoàn toàn):**
+  ```json
+  {
+    "expectedPassengerCount": 300,
+    "expectedRevision": 12
+  }
+  ```
+  - Chấp nhận alias `expectedPassengers`.
+  - **Bỏ qua `expectedPassengerCount`** trong JSON: giữ nguyên giá trị hiện tại.
+  - **Truyền `null`, `0`, hoặc số âm:** bị từ chối `422 INVALID_EXPECTED_PASSENGER_COUNT`.
+  - **Truyền số thực (`300.5`) hoặc chuỗi (`"300"`):** bị từ chối `400` bởi `PassengerCountDeserializer`.
+  - **Truyền đúng giá trị hiện tại (no-op):** trả `200 OK`, **không** tăng `revision`, **không** invalidate hồ sơ chuẩn bị (`passengerScaleImpact.changed = false`).
+
+### 2. Lifecycle cho phép và không cho phép
+- **Cho phép:** `CruiseStatus.DRAFT` khi chưa có đặt chỗ (`bookingCount == 0`) và `CruisePlanReview.status` chưa khóa (`null` / `DRAFT` / `WITHDRAWN` / `REVISION_REQUESTED`).
+- **Không cho phép:**
+  - `PUBLISHED`, `IN_PROGRESS`, `COMPLETED`, `CANCELLED` → `409 CRUISE_NOT_DRAFT`.
+  - `CruisePlanReview.status` thuộc `SUBMITTED`, `APPROVED`, `REJECTED` → `409 CRUISE_PLAN_LOCKED`.
+  - Đã có đặt chỗ → `409 CANNOT_MODIFY_COMMITTED_CRUISE_DIRECTLY` (hoặc `409 EXPECTED_PASSENGER_COUNT_BELOW_COMMITTED` nếu thấp hơn số khách đã ghi nhận/giữ chỗ).
+
+### 3. Response DTO chính thức (`CruiseResponse` + `passengerScaleImpact`)
+Giữ nguyên toàn bộ field của `CruiseResponse` (`expectedPassengerCount`, `expectedPassengers`, `revision`, `status`, ...) và bổ sung trường additive `passengerScaleImpact` (chỉ xuất hiện khi request có truyền `expectedPassengerCount`):
+```json
+{
+  "success": true,
+  "data": {
+    "cruiseId": "6e48faf9-68fc-429d-bae4-3dddc553c34d",
+    "cruiseCode": "CR-2026-001",
+    "status": "DRAFT",
+    "expectedPassengerCount": 300,
+    "expectedPassengers": 300,
+    "revision": 13,
+    "passengerScaleImpact": {
+      "previousExpectedPassengerCount": 600,
+      "currentExpectedPassengerCount": 300,
+      "changed": true,
+      "workforceRequirementStatus": "MATCHED",
+      "workforceRequirementCode": "PRD26-REQ-M",
+      "workforceRequirementMaxPassengers": 350,
+      "selectedWorkforceTeamCount": 1,
+      "selectedTeamsStillEligible": true,
+      "workforceBlockers": [],
+      "invalidatedPreparationSections": ["SAFETY_CREW", "HOTEL_CABIN"],
+      "reviewRequiredAreas": [
+        "WORKFORCE_REQUIREMENTS",
+        "WORKFORCE_TEAMS",
+        "ECONOMICS_FORECAST",
+        "PREPARATION_SECTIONS"
+      ],
+      "blockers": []
+    }
+  }
+}
+```
+
+### 4. Tác động nghiệp vụ, Error Code & API FE cần gọi lại
+- **Định biên & Đội nhân lực (`CruiseSupplierWorkforceService`):** `loadCruiseContextOrNull()` ưu tiên `Cruise.expected_passenger_count` (khi `> 0`, fallback `Ship.total_capacity` khi null). Mọi đội/phân công đã chọn được **bảo toàn** (không tự hủy/đổi); nếu đội đã chọn không còn đáp ứng quy mô mới, `workforceBlockers` báo `WORKFORCE_TEAM_PASSENGER_CAPACITY_EXCEEDED:<code>` và `selectedTeamsStillEligible = false`. Không chặn cập nhật nếu chưa có đội phù hợp.
+- **Kinh tế & Bằng chứng chuẩn bị:**
+  - `economicsForecast` & `supplyCostSummary` tự tính lại các thành phần biến đổi phụ thuộc quy mô khách, giữ nguyên hợp đồng/giá/cam kết đã xác nhận.
+  - Chỉ invalidate có chọn lọc `SAFETY_CREW` và `HOTEL_CABIN` (nếu đang `SUBMITTED`/`CONFIRMED` → `STALE`); giữ nguyên `TECHNICAL_NAUTICAL` và `ENTERTAINMENT_SHORE`.
+  - `CruiseMainflowService.planSnapshot()` tự cập nhật fingerprint theo `expected_passenger_count` mới.
+- **Error codes:** `400` (non-integer), `403 CRUISE_SCOPE_FORBIDDEN`, `409 CRUISE_NOT_DRAFT`, `409 CRUISE_PLAN_LOCKED`, `409 CANNOT_MODIFY_COMMITTED_CRUISE_DIRECTLY`, `409 EXPECTED_PASSENGER_COUNT_BELOW_COMMITTED`, `409 SHIP_CAPACITY_INSUFFICIENT`, `409 STALE_REVISION`, `422 INVALID_EXPECTED_PASSENGER_COUNT`.
+- **API FE cần gọi lại sau khi `PATCH /api/cruise/{cruiseId}/draft` thành công (`changed = true`):**
+  1. `GET /api/cruise-plans/{cruiseId}/supplier-workforce` (đọc lại định biên mới, danh sách đội đã chọn và blocker).
+  2. `GET /api/cruise-plans/{cruiseId}/supplier-workforce/teams` (tải lại danh sách đội đủ điều kiện theo quy mô khách mới).
+  3. `GET /api/cruise-plans/{cruiseId}/economics-forecast` (tải lại dự toán theo quy mô khách mới).
+  4. `GET /api/cruise-plans/{cruiseId}` (nếu đang mở màn tổng quan/readiness để đồng bộ `revision` và `preparationSections`).
+

@@ -660,6 +660,34 @@ public class CruiseService {
                             + " trình đánh giá tác động /apply-change");
         }
 
+        // UI-03B: Validate CRM scope, CruisePlanReview lock, expectedPassengerCount input & committed passenger floor
+        if (request.isExpectedPassengerCountProvided()) {
+            requireDraftPassengerScaleScope(cruise);
+            Integer requestedPax = request.getExpectedPassengerCount();
+            if (requestedPax == null || requestedPax <= 0) {
+                throw new BusinessException(
+                        HttpStatus.UNPROCESSABLE_ENTITY,
+                        "INVALID_EXPECTED_PASSENGER_COUNT",
+                        "Số khách dự kiến phải là số nguyên dương lớn hơn 0.");
+            }
+            int committedPax = countCommittedPassengers(cruiseId);
+            if (committedPax > 0 && requestedPax < committedPax) {
+                throw new BusinessException(
+                        HttpStatus.CONFLICT,
+                        "EXPECTED_PASSENGER_COUNT_BELOW_COMMITTED",
+                        "Số khách dự kiến (" + requestedPax
+                                + ") không được thấp hơn số khách đã ghi nhận/giữ chỗ (" + committedPax + ").");
+            }
+        }
+
+        // Block direct draft edits once CruisePlanReview is submitted/approved/rejected
+        if (isCruisePlanReviewLocked(cruiseId)) {
+            throw new BusinessException(
+                    HttpStatus.CONFLICT,
+                    "CRUISE_PLAN_LOCKED",
+                    "Hồ sơ chuyến đã gửi xét duyệt hoặc đã phê duyệt, không thể chỉnh sửa bản nháp trực tiếp.");
+        }
+
         // BE-18: Khóa mọi direct writes khi đã có booking; bắt buộc đi qua impact workflow
         // /apply-change
         long bookedCount = bookingRepository.countByCruiseCruiseId(cruiseId);
@@ -683,6 +711,14 @@ public class CruiseService {
                             + ", current: "
                             + cruise.getRevision()
                             + ")");
+        }
+
+        Integer previousExpectedPassengerCount = cruise.getExpectedPassengerCount();
+        boolean passengerCountChanged =
+                request.isExpectedPassengerCountProvided()
+                        && !Objects.equals(previousExpectedPassengerCount, request.getExpectedPassengerCount());
+        if (passengerCountChanged && cruise.getShip() != null) {
+            requirePassengerCapacity(cruise.getShip(), request.getExpectedPassengerCount());
         }
 
         if (request.getPlannedScope() != null || request.getItineraryMode() != null) {
@@ -780,6 +816,32 @@ public class CruiseService {
                             "Giờ mới làm thay đổi số ngày lịch trình theo giờ Việt Nam.");
                 }
             });
+        }
+        boolean otherDraftFieldsChanged =
+                (request.getPlannedScope() != null && !Objects.equals(request.getPlannedScope(), cruise.getPlannedScope()))
+                        || (request.getItineraryMode() != null && !Objects.equals(request.getItineraryMode(), cruise.getItineraryMode()))
+                        || (request.getCruiseName() != null && !Objects.equals(request.getCruiseName(), cruise.getCruiseName()))
+                        || (request.getCruiseType() != null && request.getCruiseType() != cruise.getCruiseType())
+                        || !Objects.equals(oldDep, effectiveDeparture)
+                        || !Objects.equals(cruise.getReturnDatetime(), effectiveReturn)
+                        || (request.getDeparturePortId() != null
+                                && (cruise.getDeparturePort() == null
+                                        || !Objects.equals(request.getDeparturePortId(), cruise.getDeparturePort().getPortId())))
+                        || (request.getReturnPortId() != null
+                                && (cruise.getReturnPort() == null
+                                        || !Objects.equals(request.getReturnPortId(), cruise.getReturnPort().getPortId())));
+
+        if (!passengerCountChanged && !otherDraftFieldsChanged) {
+            CruiseResponse unchanged = mapToResponse(cruise);
+            if (request.isExpectedPassengerCountProvided()) {
+                unchanged.setPassengerScaleImpact(buildPassengerScaleImpact(
+                        cruiseId, previousExpectedPassengerCount, cruise.getExpectedPassengerCount(), false, List.of()));
+            }
+            return unchanged;
+        }
+
+        if (passengerCountChanged) {
+            cruise.setExpectedPassengerCount(request.getExpectedPassengerCount());
         }
         if (request.getCruiseName() != null) cruise.setCruiseName(request.getCruiseName());
         if (request.getCruiseType() != null) cruise.setCruiseType(request.getCruiseType());
@@ -882,7 +944,112 @@ public class CruiseService {
                         "Return=" + effectiveReturn);
             }
         }
-        return mapToResponse(cruise);
+        List<String> invalidatedPrepSections = List.of();
+        if (passengerCountChanged) {
+            String reason = "Điều chỉnh quy mô khách dự kiến từ "
+                    + previousExpectedPassengerCount + " sang " + request.getExpectedPassengerCount();
+            if (cruisePreparationService != null) {
+                invalidatedPrepSections = cruisePreparationService.invalidateSignoffsForSections(
+                        cruiseId, List.of("SAFETY_CREW", "HOTEL_CABIN"), reason);
+            }
+            if (cruiseAuditService != null) {
+                cruiseAuditService.recordEvent(
+                        cruise,
+                        "DRAFT_PASSENGER_SCALE_UPDATE",
+                        "EVT-PAX-" + cruise.getCruiseCode() + "-" + System.currentTimeMillis(),
+                        null,
+                        "CRM",
+                        "CRUISE_UPDATE_DRAFT",
+                        "WHOLE_CRUISE",
+                        "ExpectedPassengerCount=" + previousExpectedPassengerCount,
+                        "ExpectedPassengerCount=" + request.getExpectedPassengerCount(),
+                        reason,
+                        "InvalidatedSections=" + invalidatedPrepSections);
+            }
+        }
+        CruiseResponse response = mapToResponse(cruise);
+        if (request.isExpectedPassengerCountProvided()) {
+            response.setPassengerScaleImpact(buildPassengerScaleImpact(
+                    cruiseId, previousExpectedPassengerCount, cruise.getExpectedPassengerCount(),
+                    passengerCountChanged, invalidatedPrepSections));
+        }
+        return response;
+    }
+
+    private void requireDraftPassengerScaleScope(Cruise cruise) {
+        var auth = SecurityContextHolder.getContext().getAuthentication();
+        if (auth == null || !(auth.getPrincipal() instanceof CasmsPrincipal actor)) {
+            return;
+        }
+        if (actor.hasRole(Role.ADMIN)) {
+            return;
+        }
+        if (cruise.getPreparationCoordinator() != null
+                && !actor.getUserId().equals(cruise.getPreparationCoordinator().getUserId())) {
+            throw new BusinessException(
+                    HttpStatus.FORBIDDEN,
+                    "CRUISE_SCOPE_FORBIDDEN",
+                    "Chỉ CRM phụ trách chuyến mới được điều chỉnh quy mô khách dự kiến.");
+        }
+    }
+
+    private boolean isCruisePlanReviewLocked(UUID cruiseId) {
+        if (jdbc == null) {
+            return false;
+        }
+        List<String> statuses = jdbc.queryForList(
+                "SELECT status FROM \"CruisePlanReview\" WHERE cruise_id=?",
+                String.class, cruiseId);
+        return !statuses.isEmpty() && Set.of("SUBMITTED", "APPROVED", "REJECTED").contains(statuses.getFirst());
+    }
+
+    private int countCommittedPassengers(UUID cruiseId) {
+        if (jdbc == null) {
+            return 0;
+        }
+        Integer count = jdbc.queryForObject("""
+                SELECT COUNT(*)::int FROM "BookingPassenger" bp
+                JOIN "Booking" b ON b.booking_id = bp.booking_id
+                WHERE b.cruise_id = ?
+                  AND b.booking_status::text NOT IN ('CANCELLED', 'EXPIRED', 'REFUNDED')
+                """, Integer.class, cruiseId);
+        return count == null ? 0 : count;
+    }
+
+    private CruiseResponse.PassengerScaleImpact buildPassengerScaleImpact(
+            UUID cruiseId, Integer previousCount, Integer currentCount,
+            boolean changed, List<String> invalidatedSections) {
+        List<String> reviewAreas = new ArrayList<>();
+        if (changed) {
+            reviewAreas.add("WORKFORCE_REQUIREMENTS");
+            reviewAreas.add("WORKFORCE_TEAMS");
+            reviewAreas.add("ECONOMICS_FORECAST");
+            if (invalidatedSections != null && !invalidatedSections.isEmpty()) {
+                reviewAreas.add("PREPARATION_SECTIONS");
+            }
+        }
+        if (jdbc == null) {
+            return new CruiseResponse.PassengerScaleImpact(
+                    previousCount, currentCount, changed,
+                    "MISSING", null, null, 0, true, List.of(),
+                    invalidatedSections, List.copyOf(reviewAreas), List.of());
+        }
+        var requirement = CruiseSupplierWorkforceService.resolveApprovedRequirementForCruise(jdbc, cruiseId);
+        String reqStatus = requirement != null ? "MATCHED" : "MISSING";
+        String reqCode = requirement != null ? requirement.requirementCode() : null;
+        Integer reqMaxPax = requirement != null ? requirement.maxServicePassengers() : null;
+        Integer selectedTeams = jdbc.queryForObject("""
+                SELECT COUNT(*)::int FROM "CruiseSupplyAssignment"
+                WHERE cruise_id=? AND workforce_team_id IS NOT NULL AND status IN ('DRAFT','CONFIRMED')
+                """, Integer.class, cruiseId);
+        int teamCount = selectedTeams == null ? 0 : selectedTeams;
+        List<String> wfBlockers = CruiseSupplierWorkforceService.readinessBlockers(jdbc, cruiseId, false);
+        boolean teamsStillEligible = wfBlockers.stream().noneMatch(b -> b.startsWith("WORKFORCE_TEAM_"));
+        return new CruiseResponse.PassengerScaleImpact(
+                previousCount, currentCount, changed,
+                reqStatus, reqCode, reqMaxPax,
+                teamCount, teamsStillEligible, wfBlockers,
+                invalidatedSections, List.copyOf(reviewAreas), wfBlockers);
     }
 
     @Transactional

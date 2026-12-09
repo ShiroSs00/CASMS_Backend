@@ -1577,9 +1577,12 @@ public class CruiseSupplierWorkforceService {
                 SELECT c.cruise_id, c.ship_id, s.ship_type_id,
                        COALESCE(c.planned_scope, 'DOMESTIC') AS planned_scope,
                        c.departure_datetime, c.return_datetime,
-                       COALESCE(s.total_capacity,
-                           (SELECT COALESCE(SUM(b.capacity), 0) FROM "Cabin" b WHERE b.ship_id=c.ship_id),
-                           c.expected_passenger_count, 0) AS max_pax,
+                       CASE WHEN c.expected_passenger_count IS NOT NULL AND c.expected_passenger_count > 0
+                            THEN c.expected_passenger_count
+                            ELSE COALESCE(s.total_capacity,
+                                (SELECT COALESCE(SUM(b.capacity), 0) FROM "Cabin" b WHERE b.ship_id=c.ship_id),
+                                0)
+                       END AS max_pax,
                        (SELECT COUNT(*) FROM "Cabin" b WHERE b.ship_id=c.ship_id) AS ship_cabins
                 FROM "Cruise" c
                 LEFT JOIN "Ship" s ON s.ship_id=c.ship_id

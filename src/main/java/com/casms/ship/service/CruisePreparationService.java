@@ -1675,11 +1675,22 @@ public class CruisePreparationService {
 
     @Transactional
     public void invalidateSignoffs(UUID cruiseId, String targetSectionCode, String reason) {
+        invalidateSignoffsForSections(
+                cruiseId, targetSectionCode == null ? null : List.of(targetSectionCode), reason);
+    }
+
+    @Transactional
+    public List<String> invalidateSignoffsForSections(
+            UUID cruiseId, List<String> targetSectionCodes, String reason) {
+        Set<String> allowedCodes = targetSectionCodes == null
+                ? null
+                : targetSectionCodes.stream().map(c -> c.toUpperCase(Locale.ROOT)).collect(java.util.stream.Collectors.toSet());
+        List<String> invalidated = new ArrayList<>();
         List<CruisePreparationSection> sections =
                 preparationSectionRepository.findByCruiseCruiseIdOrderBySectionCodeAsc(cruiseId);
         for (CruisePreparationSection section : sections) {
-            if (targetSectionCode != null
-                    && !targetSectionCode.equalsIgnoreCase(section.getSectionCode())) {
+            if (allowedCodes != null
+                    && !allowedCodes.contains(section.getSectionCode().toUpperCase(Locale.ROOT))) {
                 continue;
             }
             if (Set.of("SUBMITTED", "CONFIRMED").contains(section.getStatus())) {
@@ -1701,12 +1712,14 @@ public class CruisePreparationService {
                         reason,
                         mapToResponse(section, computeCheckItems(section.getCruise(), section.getSectionCode())),
                         previousStatus, previousRevision);
+                invalidated.add(section.getSectionCode());
                 log.info(
                         "Invalidated confirmation for preparation section {} on cruise {}",
                         section.getSectionCode(),
                         cruiseId);
             }
         }
+        return invalidated;
     }
 
     private CruisePreparationSection newSection(Cruise cruise, SectionTemplate template) {
