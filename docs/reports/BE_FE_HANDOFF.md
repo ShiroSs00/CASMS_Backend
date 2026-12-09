@@ -1009,4 +1009,142 @@ Giữ chung bảng `"Supplier"` và `"SupplierCapability"`; `GET /api/suppliers/
   - **Mở rộng:** `DELETE /api/cruise-plans/{cruiseId}/activities/{id}` và `DELETE /api/cruise-plans/{cruiseId}/excursions/{id}` — bổ sung chặn khi còn gói tham chiếu (`affectedPackages[]`), quyền lợi đã mua hoặc NCC `CONFIRMED`, và tự hủy `DRAFT` `CruiseSupplyAssignment` / `CruiseSupplierMenuItem` liên kết.
   - **Thứ tự thao tác FE:** (1) Gỡ/điều chỉnh khỏi gói dịch vụ nếu API trả `affectedPackages` → (2) Hủy phân công nhân sự/NCC `CONFIRMED` nếu có → (3) Gọi `DELETE` kèm `If-Match`.
 
+---
+
+## D04 — Finance Insurance Inbox, Cruise Context & Workflow Readback (2026-12-09)
+
+### 1. Finance Insurance Inbox (`GET /api/cruise-plans/insurance/inbox`)
+- **Phân quyền:** Chỉ `FINANCE_OFFICER` (`@PreAuthorize("hasRole('FINANCE_OFFICER')")`), lọc chặt theo `AssignedCruiseManagers.exists("c.cruise_id", actorId, "FINANCE_OFFICER")`. Không mở quyền Finance sang `/cruise-work/inbox`, `/cruises/staffing-requests/inbox` hay `/cruise-plans/{id}`.
+- **Phạm vi danh sách:**
+  - Bao gồm toàn bộ chuyến mà Finance hiện tại đang được phân công: cả chuyến đang `PENDING_FINANCE` và chuyến đã xác nhận bảo hiểm cơ sở để tiếp tục quản lý gói bảo hiểm bổ sung (`PENDING_SHIP_REVIEW`, `SHIP_REVIEWED`, `PLANNER_CONFIRMED`, `OPS_APPROVED`, ...).
+  - Mỗi `cruiseId` chỉ xuất hiện **tối đa 1 bản ghi** (kể cả khi có nhiều `StaffingRequest` lịch sử); ưu tiên `StaffingRequest` V3 đang hoạt động (`status NOT IN ('CANCELLED','RETURNED')`), sau đó tới V3 mới nhất, sau đó tới request lịch sử mới nhất.
+  - Không trả dữ liệu hành khách, nhân sự, giá hợp đồng nguồn cung hay toàn bộ hồ sơ CRM.
+- **Response JSON mẫu (`ApiResponse<List<InboxItem>>`):**
+  ```json
+  {
+    "success": true,
+    "data": [
+      {
+        "cruiseId": "6e48faf9-68fc-429d-bae4-3dddc553c34d",
+        "cruiseCode": "CR-2026-001",
+        "cruiseName": "Hành trình Vịnh Hạ Long 3N2Đ",
+        "plannedScope": "DOMESTIC",
+        "cruiseStatus": "DRAFT",
+        "departureAt": "2026-12-20T08:00:00Z",
+        "returnAt": "2026-12-22T17:00:00Z",
+        "staffingRequestId": "9a01b2c3-...",
+        "workflowVersion": "V3",
+        "workflowStatus": "PENDING_FINANCE",
+        "workflowRevision": 0,
+        "asmHandoffStatus": "COMPLETED",
+        "baselineSelectionId": null,
+        "baselineStatus": null,
+        "baselineCurrent": false,
+        "baselineRevision": 0,
+        "baselineRiskLevel": null,
+        "baselinePlanCode": null,
+        "activeOptionalAddonCount": 0,
+        "canConfirmBaseline": true,
+        "canCreateOptionalAddon": false,
+        "readOnly": false,
+        "blockers": ["INSURANCE_BASELINE_REQUIRED"]
+      }
+    ]
+  }
+  ```
+
+### 2. Mở rộng Cruise Context & Capabilities (`GET / PUT /api/cruise-plans/{cruiseId}/insurance`)
+- Giữ nguyên toàn bộ 18 field hiện có của `CruiseInsuranceService.View` (tương thích ngược hoàn toàn cho Finance, CRM coordinator và OPS được phân công).
+- Bổ sung 2 object mới: `context` và `capabilities`, đồng thời mỗi phần tử trong `optionalAddons[]` (và `GET /POST /PUT /POST .../retire` trên `/optional-addons`) có thêm `canUpdate`, `canRetire`, `blockers[]`.
+- **Response JSON mẫu sau khi `PUT /api/cruise-plans/{cruiseId}/insurance/baseline` thành công:**
+  ```json
+  {
+    "success": true,
+    "data": {
+      "programFingerprint": "a1b2c3...64-hex",
+      "selectionId": "UUID",
+      "current": true,
+      "revision": 1,
+      "supplierId": "UUID",
+      "supplierName": "Bảo hiểm PVI",
+      "planCode": "BH-PVI-VN-L-B",
+      "riskLevel": "LOW",
+      "assessmentNote": "Đã kiểm tra chứng từ bảo hiểm cơ sở",
+      "premiumPerPersonDayVnd": 35000.0000,
+      "sumInsuredVnd": 200000000.0000,
+      "validFrom": "2026-12-19T08:00:00Z",
+      "validTo": "2026-12-23T17:00:00Z",
+      "policyReference": "POL-BASE-001",
+      "coverageTerms": "...",
+      "exclusions": "...",
+      "status": "CONFIRMED",
+      "optionalAddons": [
+        {
+          "selectionId": "UUID",
+          "cruiseId": "UUID",
+          "supplierId": "UUID",
+          "planCode": "BH-PVI-VN-L-O",
+          "premiumPerPersonDayVnd": 25000.0000,
+          "sumInsuredVnd": 150000000.0000,
+          "validFrom": "2026-12-19T08:00:00Z",
+          "validTo": "2026-12-23T17:00:00Z",
+          "policyReference": "POL-OPT-001",
+          "coverageTerms": "...",
+          "exclusions": "...",
+          "status": "CONFIRMED",
+          "revision": 2,
+          "canUpdate": true,
+          "canRetire": true,
+          "blockers": []
+        }
+      ],
+      "context": {
+        "cruiseId": "6e48faf9-68fc-429d-bae4-3dddc553c34d",
+        "cruiseCode": "CR-2026-001",
+        "cruiseName": "Hành trình Vịnh Hạ Long 3N2Đ",
+        "plannedScope": "DOMESTIC",
+        "cruiseStatus": "DRAFT",
+        "departureAt": "2026-12-20T08:00:00Z",
+        "returnAt": "2026-12-22T17:00:00Z",
+        "staffingRequestId": "9a01b2c3-...",
+        "workflowVersion": "V3",
+        "workflowStatus": "PENDING_SHIP_REVIEW",
+        "workflowRevision": 1,
+        "asmHandoffStatus": "COMPLETED"
+      },
+      "capabilities": {
+        "canConfirmBaseline": false,
+        "baselineBlockers": ["INSURANCE_PROGRAM_NOT_READY"],
+        "canCreateOptionalAddon": true,
+        "optionalAddonBlockers": []
+      }
+    }
+  }
+  ```
+
+### 3. Quy tắc phân biệt 4 loại Revision & Điều kiện Null
+- **Không dùng lẫn 4 revision sau:**
+  1. `view.revision`: revision của lựa chọn `BASELINE` (`CruiseInsuranceSelection`, bắt đầu từ `0` khi chưa có) → truyền vào `expectedRevision` của `PUT .../baseline`.
+  2. `optionalAddon.revision`: revision của từng lựa chọn `OPTIONAL_ADDON` → truyền vào `expectedRevision` của `PUT .../optional-addons/{selectionId}` và `POST .../retire`.
+  3. `plan.revision`: revision của gói tham chiếu `InsuranceReferencePlan` (từ `GET .../plan-options`) → truyền vào `expectedPlanRevision`.
+  4. `context.workflowRevision`: revision của `StaffingRequest` (tăng `+1` khi `PUT .../baseline` chuyển `PENDING_FINANCE -> PENDING_SHIP_REVIEW`).
+- **Điều kiện `null` (không sinh giá trị giả):**
+  - `staffingRequestId`, `workflowVersion`, `workflowStatus`, `workflowRevision` = `null` nếu chuyến chưa tạo `StaffingRequest`.
+  - `asmHandoffStatus` = `null` nếu CRM chưa gửi bàn giao ASM.
+  - `plannedScope`, `departureAt`, `returnAt` = `null` nếu chuyến nháp chưa khai báo; khi có giá trị, `departureAt` và `returnAt` luôn là ISO-8601 kèm offset múi giờ.
+  - `baselineSelectionId`, `baselineStatus`, `baselineRiskLevel`, `baselinePlanCode` = `null` (và `baselineRevision = 0`) khi chưa có baseline `CONFIRMED`.
+
+### 4. Quy tắc Capability, Blocker & Quy trình Refresh FE sau Mutation
+- **Các mã blocker / error code chuẩn (tái sử dụng nguyên trạng):**
+  - `INSURANCE_FINANCE_SCOPE_FORBIDDEN`: không phải `FINANCE_OFFICER` được phân công chuyến (ví dụ CRM/OPS đọc chỉ xem).
+  - `INSURANCE_READ_SCOPE_FORBIDDEN`: ngoài phạm vi đọc (Finance khác hoặc bị thu hồi phân công).
+  - `INSURANCE_PROGRAM_NOT_READY`: ASM chưa `COMPLETED`, hồ sơ đã khóa hoặc chưa có `StaffingRequest` V3 đang `PENDING_FINANCE` (hoặc workflow legacy đang hoạt động).
+  - `INSURANCE_PROGRAM_STALE`: `programFingerprint` hoặc `expectedRevision` baseline không khớp.
+  - `INSURANCE_BASELINE_REQUIRED`: chưa có `BASELINE` `CONFIRMED` khớp `programFingerprint` hiện hành.
+  - `INSURANCE_COVERAGE_INVALID`: thiếu hoặc sai khoảng thời gian `departureAt`/`returnAt`/`validFrom`/`validTo`.
+  - `INSURANCE_PLAN_TERMS_CHANGED`, `OPTIONAL_INSURANCE_NOT_ACTIVE`, `OPTIONAL_INSURANCE_ALREADY_RETIRED`, `STALE_REVISION`.
+- **Ghi nhận policy trạng thái chuyến với Optional Insurance:** Hiện tại BE cho phép Finance được phân công quản lý `OPTIONAL_ADDON` (create/update/retire) không phụ thuộc bước `PENDING_FINANCE`, miễn đáp ứng baseline hiện hành, risk khớp và thời hạn phủ chuyến; không tự áp dụng khóa mới cho trạng thái `PUBLISHED`/`IN_PROGRESS`/`COMPLETED`/`CANCELLED` và không sửa snapshot lịch sử khách đã mua.
+- **Quy trình Refresh FE sau mutation:**
+  1. Sau `PUT .../insurance/baseline`: cập nhật trực tiếp UI từ `response.data` (`context.workflowStatus = "PENDING_SHIP_REVIEW"`, `context.workflowRevision`, `capabilities.canConfirmBaseline = false`, `capabilities.canCreateOptionalAddon = true`) và invalidate cache `GET /api/cruise-plans/insurance/inbox`.
+  2. Sau `POST` / `PUT` / `POST .../retire` trên `optional-addons`: gọi lại `GET /api/cruise-plans/{cruiseId}/insurance` (hoặc cập nhật danh sách từ response + invalidate inbox để cập nhật `activeOptionalAddonCount`).
 

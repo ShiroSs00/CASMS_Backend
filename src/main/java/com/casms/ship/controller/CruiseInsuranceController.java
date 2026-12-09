@@ -4,6 +4,7 @@ import com.casms.activity.service.InsuranceReferencePlanService;
 import com.casms.common.response.ApiResponse;
 import com.casms.security.principal.CasmsPrincipal;
 import com.casms.ship.service.CruiseInsuranceService;
+import io.swagger.v3.oas.annotations.Operation;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import lombok.RequiredArgsConstructor;
@@ -37,6 +38,21 @@ public class CruiseInsuranceController {
             @Size(max=20000) String coverageTerms,
             @Size(max=20000) String exclusions) {}
 
+    @Operation(
+            summary = "Hộp thư bảo hiểm chuyến của Finance Officer",
+            description = "Liệt kê toàn bộ chuyến mà Finance Officer hiện tại đang được phân công (bao gồm chuyến đang PENDING_FINANCE "
+                    + "và chuyến đã xác nhận bảo hiểm cơ sở để tiếp tục quản lý gói bảo hiểm bổ sung). "
+                    + "Mỗi chuyến chỉ xuất hiện tối đa một lần, ưu tiên StaffingRequest V3 hiện hành, không trả dữ liệu hành khách, nhân sự hoặc hồ sơ CRM.")
+    @GetMapping("/cruise-plans/insurance/inbox")
+    @PreAuthorize("hasRole('FINANCE_OFFICER')")
+    public ApiResponse<List<CruiseInsuranceService.InboxItem>> financeInbox(
+            @AuthenticationPrincipal CasmsPrincipal actor) {
+        return ApiResponse.success(service.financeInbox(actor));
+    }
+
+    @Operation(
+            summary = "Danh sách gói bảo hiểm tham chiếu hợp lệ cho chuyến",
+            description = "Trả danh sách gói bảo hiểm (BASELINE hoặc OPTIONAL_ADDON) theo nhà cung cấp, phạm vi chuyến, thời hạn và mức rủi ro.")
     @GetMapping("/cruise-plans/{cruiseId}/insurance/plan-options")
     @PreAuthorize("hasRole('FINANCE_OFFICER') and hasAuthority('SUPPLIER_READ')")
     public ApiResponse<List<InsuranceReferencePlanService.Plan>> planOptions(
@@ -48,6 +64,11 @@ public class CruiseInsuranceController {
         return ApiResponse.success(service.planOptions(cruiseId, supplierId, coverageKind, riskLevel, actor));
     }
 
+    @Operation(
+            summary = "Xem chi tiết bảo hiểm và ngữ cảnh workflow của chuyến",
+            description = "Trả thông tin bảo hiểm cơ sở (BASELINE), danh sách gói bổ sung (OPTIONAL_ADDON), ngữ cảnh tối thiểu của chuyến "
+                    + "(context: plannedScope, departureAt, returnAt, workflowStatus, workflowRevision, asmHandoffStatus) "
+                    + "và khả năng thao tác/blocker (capabilities) cho Finance được phân công, CRM coordinator hoặc OPS được phân công.")
     @GetMapping("/cruise-plans/{cruiseId}/insurance")
     @PreAuthorize("hasAnyRole('FINANCE_OFFICER','CRUISE_MANAGER','OPERATIONS_MANAGER')")
     public ApiResponse<CruiseInsuranceService.View> current(@PathVariable UUID cruiseId,
@@ -55,6 +76,11 @@ public class CruiseInsuranceController {
         return ApiResponse.success(service.current(cruiseId, actor));
     }
 
+    @Operation(
+            summary = "Xác nhận phương án bảo hiểm cơ sở (BASELINE) của chuyến",
+            description = "Finance Officer được phân công xác nhận gói bảo hiểm cơ sở theo programFingerprint, expectedRevision và expectedPlanRevision. "
+                    + "Trong cùng transaction, StaffingRequest V3 chuyển từ PENDING_FINANCE sang PENDING_SHIP_REVIEW, ghi StaffingDecision và gửi thông báo cho Ship Manager. "
+                    + "Response trả ngay context (workflowStatus, workflowRevision) và capabilities mới nhất.")
     @PutMapping("/cruise-plans/{cruiseId}/insurance/baseline")
     @PreAuthorize("hasRole('FINANCE_OFFICER')")
     public ApiResponse<CruiseInsuranceService.View> confirm(@PathVariable UUID cruiseId,
