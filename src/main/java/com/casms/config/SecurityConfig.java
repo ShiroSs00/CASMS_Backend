@@ -99,7 +99,14 @@ public class SecurityConfig {
                                     auth.requestMatchers("/h2-console/**").permitAll();
                                 }
                                 auth.requestMatchers(
-                                                "/auth/**",
+                                                HttpMethod.POST,
+                                                "/auth/login",
+                                                "/auth/booking-account/activate",
+                                                "/auth/employee-account/activate",
+                                                "/auth/refresh",
+                                                "/auth/logout")
+                                        .permitAll()
+                                        .requestMatchers(
                                                 "/booking/available-cabins", "/cruise/*/service-packages/available", "/cruise/*/insurance/optional-addons",
                                                 "/booking/3d-available-cabins",
                                                 "/booking/lookup",

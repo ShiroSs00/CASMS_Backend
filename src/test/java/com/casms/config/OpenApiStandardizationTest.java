@@ -185,6 +185,52 @@ class OpenApiStandardizationTest {
         }
     }
 
+    @Test
+    @DisplayName("Swagger JWT security: /auth/login and account activations are public; /auth/me, /auth/refresh, /auth/logout require bearerAuth + 401/403")
+    void authEndpointsSecurityClassification() throws Exception {
+        CasmsOpenApiCustomizer customizer = new CasmsOpenApiCustomizer();
+        Class<?> authCls = Class.forName("com.casms.identity.controller.AuthController");
+
+        // POST /auth/login -> public (security=[])
+        Operation loginOp = customizeMethod(customizer, authCls, "login");
+        assertNotNull(loginOp.getSecurity());
+        assertTrue(loginOp.getSecurity().isEmpty(), "/auth/login must be public (security=[])");
+
+        // GET /auth/me, POST /auth/refresh, POST /auth/logout -> MUST inherit bearerAuth (security != []) and document 401 & 403
+        for (String name : List.of("me", "refreshToken", "logout")) {
+            Operation op = customizeMethod(customizer, authCls, name);
+            assertNull(op.getSecurity(), "/auth/" + name + " must inherit global bearerAuth security (not security=[])");
+            assertTrue(op.getResponses().containsKey("401"), "/auth/" + name + " must document 401");
+            assertTrue(op.getResponses().containsKey("403"), "/auth/" + name + " must document 403");
+        }
+
+        // POST /auth/booking-account/activate & /auth/employee-account/activate -> public (security=[])
+        for (String clsName : List.of(
+                "com.casms.identity.controller.BookingAccountController",
+                "com.casms.identity.controller.EmployeeActivationController")) {
+            Operation actOp = customizeMethod(customizer, Class.forName(clsName), "activate");
+            assertNotNull(actOp.getSecurity());
+            assertTrue(actOp.getSecurity().isEmpty(), clsName + ".activate must be public");
+        }
+    }
+
+    private Operation customizeMethod(CasmsOpenApiCustomizer customizer, Class<?> cls, String methodName) {
+        Method target = java.util.Arrays.stream(cls.getDeclaredMethods())
+                .filter(m -> m.getName().equals(methodName))
+                .findFirst()
+                .orElseThrow();
+        Operation op = new Operation();
+        op.setOperationId(methodName);
+        op.setResponses(new ApiResponses().addApiResponse("200", new ApiResponse().description("OK")));
+        HandlerMethod hm = new HandlerMethod(new Object(), target) {
+            @Override
+            public Class<?> getBeanType() {
+                return cls;
+            }
+        };
+        return customizer.customize(op, hm);
+    }
+
     private boolean hasPageable(Method m) {
         for (Class<?> pt : m.getParameterTypes()) {
             if (Pageable.class.isAssignableFrom(pt)) return true;

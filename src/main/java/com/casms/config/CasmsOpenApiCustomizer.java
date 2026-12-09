@@ -388,12 +388,22 @@ public class CasmsOpenApiCustomizer implements OperationCustomizer, OpenApiCusto
     }
 
     private boolean isPublicEndpoint(String httpMethod, String fullPath, Class<?> controller, Method method) {
+        // Any endpoint that explicitly binds @AuthenticationPrincipal or Authorization header requires JWT
+        // and must NEVER be marked public (security=[]) in Swagger UI.
+        if (hasAuthPrincipalOrAuthorizationHeader(method)) {
+            return false;
+        }
         String preAuth = resolvePreAuthorizeExpression(controller, method);
         if (preAuth != null && preAuth.toLowerCase(Locale.ROOT).contains("permitall")) {
             return true;
         }
-        if (fullPath.startsWith("/auth/") || fullPath.equals("/auth")
-                || fullPath.equals("/booking/available-cabins")
+        if ("POST".equals(httpMethod) && (
+                fullPath.equals("/auth/login")
+                        || fullPath.equals("/auth/booking-account/activate")
+                        || fullPath.equals("/auth/employee-account/activate"))) {
+            return true;
+        }
+        if (fullPath.equals("/booking/available-cabins")
                 || fullPath.equals("/booking/3d-available-cabins")
                 || fullPath.equals("/booking/lookup")
                 || fullPath.startsWith("/booking/lookup/")
@@ -430,6 +440,21 @@ public class CasmsOpenApiCustomizer implements OperationCustomizer, OpenApiCusto
                         || fullPath.equals("/booking/quotes")
                         || fullPath.equals("/booking/cabin-price-preview"))) {
             return true;
+        }
+        return false;
+    }
+
+    private boolean hasAuthPrincipalOrAuthorizationHeader(Method method) {
+        for (var param : method.getParameters()) {
+            if (param.isAnnotationPresent(org.springframework.security.core.annotation.AuthenticationPrincipal.class)
+                    || com.casms.security.principal.CasmsPrincipal.class.isAssignableFrom(param.getType())) {
+                return true;
+            }
+            RequestHeader rh = param.getAnnotation(RequestHeader.class);
+            if (rh != null) {
+                String n = !rh.value().isBlank() ? rh.value() : rh.name();
+                if ("Authorization".equalsIgnoreCase(n)) return true;
+            }
         }
         return false;
     }
