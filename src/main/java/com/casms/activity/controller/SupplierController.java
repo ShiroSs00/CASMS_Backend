@@ -52,16 +52,29 @@ public class SupplierController {
                 .body(ApiResponse.success(supplierService.create(request)));
     }
 
+    public ResponseEntity<ApiResponse<List<Supplier>>> list() {
+        return list(null, false);
+    }
+
     @Operation(
             summary = "Danh sách nhà cung cấp",
-            description = "Lấy danh sách tất cả các nhà cung cấp dịch vụ trong hệ thống (Finance chỉ xem nhà cung cấp bảo hiểm đủ điều kiện)")
+            description = "Mặc định trả danh sách nhà cung cấp thương mại bên ngoài (loại trừ INTERNAL_SHIP, INTERNAL_FLEET, "
+                    + "CASMS_SIMULATION_ONLY và UNRESOLVED_SOURCE). Quản trị/OPS có thể lọc nhóm nội bộ/chưa xác định qua "
+                    + "`supplierType` hoặc `includeInternal=true`. Finance chỉ xem nhà cung cấp bảo hiểm đủ điều kiện.")
     @PreAuthorize("hasAuthority('SUPPLIER_READ')")
     @GetMapping
-    public ResponseEntity<ApiResponse<List<Supplier>>> list() {
+    public ResponseEntity<ApiResponse<List<Supplier>>> list(
+            @Parameter(description = "Lọc theo loại nhà cung cấp (ví dụ INTERNAL_SHIP, INTERNAL_FLEET, CASMS_SIMULATION_ONLY, UNRESOLVED_SOURCE)")
+            @RequestParam(required = false) String supplierType,
+            @Parameter(description = "Bao gồm cả nhóm nội bộ/mô phỏng/chưa xác định (mặc định false)")
+            @RequestParam(defaultValue = "false") boolean includeInternal) {
         if (isFinanceOnlyScope()) {
             return ResponseEntity.ok(ApiResponse.success(supplierService.listInsuranceEligible()));
         }
-        return ResponseEntity.ok(ApiResponse.success(supplierService.list()));
+        if ((supplierType == null || supplierType.isBlank()) && !includeInternal) {
+            return ResponseEntity.ok(ApiResponse.success(supplierService.list()));
+        }
+        return ResponseEntity.ok(ApiResponse.success(supplierService.list(supplierType, includeInternal)));
     }
 
     @Operation(

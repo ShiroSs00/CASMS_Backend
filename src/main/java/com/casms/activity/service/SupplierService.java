@@ -874,10 +874,40 @@ public class SupplierService {
         return supplierRepository.save(supplier);
     }
 
-    // READ ALL
+    // READ ALL (default commercial external suppliers; optional admin/OPS filter for internal/simulation/unresolved)
     @Transactional(Transactional.TxType.SUPPORTS)
     public List<Supplier> list() {
-        return supplierRepository.findAll();
+        return list(null, false);
+    }
+
+    @Transactional(Transactional.TxType.SUPPORTS)
+    public List<Supplier> list(String supplierType, boolean includeInternal) {
+        if (supplierType != null && !supplierType.isBlank()) {
+            String normalizedType = supplierType.trim().toUpperCase(java.util.Locale.ROOT);
+            List<UUID> ids = jdbc.queryForList("""
+                    SELECT s.supplier_id FROM "Supplier" s
+                    WHERE UPPER(COALESCE(s.supplier_type, '')) = ?
+                    ORDER BY s.supplier_name, s.supplier_id
+                    """, UUID.class, normalizedType);
+            return loadOrderedByIds(ids);
+        }
+        if (includeInternal) {
+            return supplierRepository.findAll();
+        }
+        List<UUID> ids = jdbc.queryForList("""
+                SELECT s.supplier_id FROM "Supplier" s
+                WHERE 1=1
+                """ + EXTERNAL_SUPPLIER + " ORDER BY s.supplier_name, s.supplier_id", UUID.class);
+        return loadOrderedByIds(ids);
+    }
+
+    private List<Supplier> loadOrderedByIds(List<UUID> ids) {
+        if (ids == null || ids.isEmpty()) {
+            return List.of();
+        }
+        java.util.Map<UUID, Supplier> byId = new java.util.HashMap<>();
+        supplierRepository.findAllById(ids).forEach(s -> byId.put(s.getSupplierId(), s));
+        return ids.stream().map(byId::get).filter(Objects::nonNull).toList();
     }
 
     // READ DETAIL
