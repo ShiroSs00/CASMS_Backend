@@ -473,13 +473,13 @@ public class CruisePreparationService {
     private List<PackagePriceOption> loadCruiseBundleOptions(UUID cruiseId) {
         return jdbc.query("""
                 SELECT tp.tour_package_id, tp.package_code, tp.package_name, tp.status::text AS status,
-                       tp.base_price, tp.voucher_type, tp.voucher_value, tp.voucher_code, tp.voucher_max_discount
+                       tp.price, tp.voucher_type, tp.voucher_value, tp.voucher_code, tp.voucher_max_discount
                 FROM "TourPackage" tp
                 WHERE tp.owner_cruise_id = ? AND tp.commercial_model = 'SERVICE_BUNDLE'
                   AND tp.status::text IN ('ACTIVE', 'DRAFT', 'INACTIVE')
                 ORDER BY (tp.status::text = 'ACTIVE') DESC, tp.package_code ASC
                 """, (rs, i) -> {
-            BigDecimal gross = rs.getBigDecimal("base_price");
+            BigDecimal gross = rs.getBigDecimal("price");
             BigDecimal net = gross;
             String vType = rs.getString("voucher_type");
             BigDecimal vVal = rs.getBigDecimal("voucher_value");
