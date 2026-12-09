@@ -2064,6 +2064,9 @@ public class CruiseService {
     public CruiseResponse start(UUID cruiseId, UUID actorId) {
         Cruise cruise = cruiseRepository.findByIdForUpdate(cruiseId)
                 .orElseThrow(() -> new ResourceNotFoundException("Cruise", cruiseId));
+        if (edgeOwnershipService != null) {
+            edgeOwnershipService.requireWriteAllowed(cruiseId);
+        }
 
         if (cruise.getStatus() != CruiseStatus.PUBLISHED) {
             throw new BusinessException(
@@ -2159,6 +2162,20 @@ public class CruiseService {
                 "Bắt đầu khởi hành chuyến khởi hành sau khi kiểm tra Departure Gate thành công",
                 "DepartureReadiness=READY");
 
+        if (edgeSyncService != null) {
+            edgeSyncService.recordOutboxEvent(
+                    cruiseId,
+                    "CRUISE_STARTED",
+                    "CRUISE",
+                    cruiseId,
+                    1L,
+                    actorId,
+                    java.util.Map.of(
+                            "cruiseId", cruiseId.toString(),
+                            "status", CruiseStatus.IN_PROGRESS.name(),
+                            "actualDepartureDatetime", now.toString()));
+        }
+
         return mapToResponse(cruise);
     }
 
@@ -2167,10 +2184,18 @@ public class CruiseService {
         return complete(cruiseId, null, null);
     }
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.casms.edge.EdgeOwnershipService edgeOwnershipService;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.casms.edge.EdgeSyncService edgeSyncService;
+
     @Transactional
     public CruiseResponse complete(UUID cruiseId, UUID actorId, String closureNotes) {
         Cruise cruise = cruiseRepository.findByIdForUpdate(cruiseId)
                 .orElseThrow(() -> new ResourceNotFoundException("Cruise", cruiseId));
+        if (edgeOwnershipService != null) {
+            edgeOwnershipService.requireWriteAllowed(cruiseId);
+        }
 
         if (cruise.getStatus() != CruiseStatus.IN_PROGRESS) {
             throw new BusinessException(
@@ -2240,6 +2265,18 @@ public class CruiseService {
         }
 
         log.info("Completed cruise: {} by actor: {} at actual return: {}", cruiseId, actorId, now);
+
+        if (edgeSyncService != null) {
+            java.util.Map<String, Object> payload = new java.util.LinkedHashMap<>();
+            payload.put("cruiseId", cruiseId.toString());
+            payload.put("status", CruiseStatus.COMPLETED.name());
+            payload.put("actualReturnDatetime", now.toString());
+            if (closureNotes != null && !closureNotes.isBlank()) {
+                payload.put("closureNotes", closureNotes.trim());
+            }
+            edgeSyncService.recordOutboxEvent(
+                    cruiseId, "CRUISE_COMPLETED", "CRUISE", cruiseId, 1L, actorId, payload);
+        }
 
         cruiseAuditService.recordEvent(
                 cruise,

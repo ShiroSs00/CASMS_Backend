@@ -222,20 +222,28 @@ class OnboardOperationServiceTest {
     }
 
     @Test
-    void syncPendingOfflineTransactions_marksSynced() {
-        OnboardTransaction tx = new OnboardTransaction();
-        tx.setSyncStatus(TransactionSyncStatus.PENDING);
+    void syncPendingOfflineTransactions_delegatesToRealEdgeSyncWorkerWithBatchSizeAndAck() {
+        com.casms.edge.EdgeSyncWorker worker = mock(com.casms.edge.EdgeSyncWorker.class);
+        service.setEdgeDependencies(null, null, worker);
 
-        when(onboardTransactionRepository.findTop100BySyncStatusOrderByTransactionTimeAsc(TransactionSyncStatus.PENDING))
-                .thenReturn(List.of(tx));
+        when(worker.triggerSyncNow(25))
+                .thenReturn(new com.casms.edge.EdgeSyncWorker.SyncRunSummary(3, 2, 1, 0, false, Instant.now()));
 
-        var result = service.syncPendingOfflineTransactions(100);
+        var result = service.syncPendingOfflineTransactions(25);
 
-        assertEquals(1, result.totalProcessed());
-        assertEquals(1, result.totalSynced());
-        assertEquals(TransactionSyncStatus.SYNCED, tx.getSyncStatus());
-        assertNotNull(tx.getSyncedAt());
-        verify(onboardTransactionRepository, times(1)).saveAll(anyList());
+        assertEquals(3, result.totalProcessed());
+        assertEquals(2, result.totalSynced());
+        verify(worker, times(1)).triggerSyncNow(25);
+        verify(onboardTransactionRepository, never()).saveAll(anyList());
+    }
+
+    @Test
+    void syncPendingOfflineTransactions_withoutWorker_doesNotFakeMarkSynced() {
+        var result = service.syncPendingOfflineTransactions(50);
+
+        assertEquals(0, result.totalProcessed());
+        assertEquals(0, result.totalSynced());
+        verify(onboardTransactionRepository, never()).saveAll(anyList());
     }
 }
 

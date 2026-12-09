@@ -1,0 +1,48 @@
+services:
+  postgres-edge:
+    image: postgres:16-alpine
+    container_name: casms-edge-postgres
+    restart: unless-stopped
+    # Bound strictly to localhost: NEVER expose PostgreSQL on hotspot LAN
+    ports:
+      - "127.0.0.1:${EDGE_PG_LOCAL_PORT:-5433}:5432"
+    environment:
+      POSTGRES_DB: ${EDGE_DB_NAME:-casms_edge}
+      POSTGRES_USER: ${DB_USERNAME:?DB_USERNAME is required}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD is required}
+    volumes:
+      - casms_edge_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  backend-edge:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: casms-backend:edge
+    container_name: casms-edge-backend
+    restart: unless-stopped
+    depends_on:
+      postgres-edge:
+        condition: service_healthy
+    # Bind to configured hotspot interface IP (never hardcode 192.168.137.1)
+    ports:
+      - "${EDGE_BIND_IP:-0.0.0.0}:${EDGE_PORT:-8080}:8080"
+    env_file:
+      - .env.edge
+    environment:
+      SPRING_PROFILES_ACTIVE: edge
+      DB_URL: "jdbc:postgresql://postgres-edge:5432/${EDGE_DB_NAME:-casms_edge}?stringtype=unspecified"
+      CASMS_DEPLOYMENT_MODE: edge
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/api/edge/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 45s
+
+volumes:
+  casms_edge_postgres_data:

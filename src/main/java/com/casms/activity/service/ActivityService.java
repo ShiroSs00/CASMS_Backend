@@ -721,9 +721,24 @@ public class ActivityService {
         r.setRegistrationTime(Instant.now());
         r.setQuantity(effectiveQuantity);
         r.setStatus(RegistrationStatus.PENDING);
+        UUID cruiseId = bp.getBooking() != null && bp.getBooking().getCruise() != null
+                ? bp.getBooking().getCruise().getCruiseId() : null;
+        if (edgeOwnershipService != null && cruiseId != null) {
+            edgeOwnershipService.requireWriteAllowed(cruiseId);
+        }
         Registration saved = registrations.save(r);
         if (occupied(activityId) >= a.getCapacity()) {
             a.setStatus(OnboardActivityStatus.FULL);
+        }
+        if (edgeSyncService != null && cruiseId != null && saved.getRegistrationId() != null) {
+            edgeSyncService.recordOutboxEvent(
+                    cruiseId, "ACTIVITY_REGISTERED", "REGISTRATION", saved.getRegistrationId(), 1L, userId,
+                    java.util.Map.of(
+                            "registrationId", saved.getRegistrationId().toString(),
+                            "activityId", activityId.toString(),
+                            "bookingPassengerId", bookingPassengerId.toString(),
+                            "quantity", effectiveQuantity,
+                            "status", saved.getStatus().name()));
         }
         return saved;
     }
@@ -865,8 +880,27 @@ public class ActivityService {
         participations.findByRegistration_RegistrationId(id)
                 .ifPresent(p -> p.setStatus(ParticipationStatus.CANCELLED));
         reopenTargetIfCapacityBecameAvailable(r);
+        UUID cruiseId = r.getBookingPassenger() != null && r.getBookingPassenger().getBooking() != null
+                && r.getBookingPassenger().getBooking().getCruise() != null
+                ? r.getBookingPassenger().getBooking().getCruise().getCruiseId() : null;
+        if (edgeOwnershipService != null && cruiseId != null) {
+            edgeOwnershipService.requireWriteAllowed(cruiseId);
+        }
+        if (edgeSyncService != null && cruiseId != null && r.getRegistrationId() != null) {
+            edgeSyncService.recordOutboxEvent(
+                    cruiseId, "ACTIVITY_REGISTRATION_CANCELLED", "REGISTRATION", r.getRegistrationId(), 1L, userId,
+                    java.util.Map.of(
+                            "registrationId", r.getRegistrationId().toString(),
+                            "status", r.getStatus().name(),
+                            "reason", reason != null ? reason : ""));
+        }
         return r;
     }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.casms.edge.EdgeOwnershipService edgeOwnershipService;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.casms.edge.EdgeSyncService edgeSyncService;
 
     private static void validateNotStartedBeforeCancellation(Registration r) {
         Instant now = Instant.now();

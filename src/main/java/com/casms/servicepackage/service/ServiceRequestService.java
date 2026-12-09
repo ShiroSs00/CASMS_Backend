@@ -378,12 +378,22 @@ public class ServiceRequestService {
         r.setStatus(ServiceRequestStatus.REQUESTED);
         requireLegacyPrepaid(r);
         usageQuotas.requireAvailable(r, schedule == null ? now : schedule.getStartsAt());
-        if (r.getIdempotencyKey() == null) return requests.save(r);
+        requireEdgeWriteAllowed(r);
+        if (r.getIdempotencyKey() == null) {
+            var saved = requests.save(r);
+            if (!onboardSale) {
+                recordServiceRequestOutbox(saved, "SERVICE_REQUEST_CREATED", passenger != null && passenger.getUser() != null ? passenger.getUser().getUserId() : null);
+            }
+            return saved;
+        }
         // Commit the globally unique request and its original payload identity together.
         var saved = requests.saveAndFlush(r);
         requests.recordCreateHash(passenger.getUser().getUserId(), r.getIdempotencyKey(),
                 createHash(serviceId, bookingPassengerId, scheduleId, quantity, note),
                 saved.getServiceRequestId());
+        if (!onboardSale) {
+            recordServiceRequestOutbox(saved, "SERVICE_REQUEST_CREATED", passenger != null && passenger.getUser() != null ? passenger.getUser().getUserId() : null);
+        }
         return saved;
     }
 
@@ -705,6 +715,8 @@ public class ServiceRequestService {
         if (r.getStatus() == ServiceRequestStatus.REJECTED
                 || r.getStatus() == ServiceRequestStatus.CANCELLED)
             posLedger.reverseForRequest(id, userId);
+        requireEdgeWriteAllowed(r);
+        recordServiceRequestOutbox(r, "SERVICE_REQUEST_STATUS_CHANGED", userId);
         return r;
     }
 
@@ -738,7 +750,37 @@ public class ServiceRequestService {
         recordUsage(request, actorId, true);
         request.setStatus(ServiceRequestStatus.NO_SHOW);
         request.setNoShowAt(Instant.now());
+        requireEdgeWriteAllowed(request);
+        recordServiceRequestOutbox(request, "SERVICE_REQUEST_NO_SHOW", actorId);
         return request;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.casms.edge.EdgeOwnershipService edgeOwnershipService;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.casms.edge.EdgeSyncService edgeSyncService;
+
+    private void requireEdgeWriteAllowed(ServiceRequest request) {
+        UUID cruiseId = request != null && request.getBooking() != null && request.getBooking().getCruise() != null
+                ? request.getBooking().getCruise().getCruiseId() : null;
+        if (edgeOwnershipService != null && cruiseId != null) {
+            edgeOwnershipService.requireWriteAllowed(cruiseId);
+        }
+    }
+
+    private void recordServiceRequestOutbox(ServiceRequest request, String eventType, UUID actorId) {
+        UUID cruiseId = request != null && request.getBooking() != null && request.getBooking().getCruise() != null
+                ? request.getBooking().getCruise().getCruiseId() : null;
+        if (edgeSyncService != null && cruiseId != null && request.getServiceRequestId() != null) {
+            java.util.Map<String, Object> payload = new java.util.LinkedHashMap<>();
+            payload.put("serviceRequestId", request.getServiceRequestId().toString());
+            payload.put("cruiseId", cruiseId.toString());
+            if (request.getStatus() != null) payload.put("status", request.getStatus().name());
+            if (request.getService() != null) payload.put("serviceId", request.getService().getServiceId().toString());
+            if (request.getQuantity() != null) payload.put("quantity", request.getQuantity());
+            edgeSyncService.recordOutboxEvent(
+                    cruiseId, eventType, "SERVICE_REQUEST", request.getServiceRequestId(), 1L, actorId, payload);
+        }
     }
 
     private void recordUsage(ServiceRequest r, UUID userId) {

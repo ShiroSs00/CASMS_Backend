@@ -58,6 +58,11 @@ public class CruiseStopService {
     private final DestinationRepository destinationRepository;
 
     @Autowired(required = false)
+    private com.casms.edge.EdgeOwnershipService edgeOwnershipService;
+    @Autowired(required = false)
+    private com.casms.edge.EdgeSyncService edgeSyncService;
+
+    @Autowired(required = false)
     private ShoreExcursionRepository shoreExcursionRepository;
 
     @Autowired(required = false)
@@ -529,9 +534,12 @@ public class CruiseStopService {
     public CruiseStopResponse recordActualArrival(UUID cruiseStopId, Instant actualArrival) {
         CruiseStop stop = cruiseStopRepository.findByIdForUpdate(cruiseStopId)
                 .orElseThrow(() -> new ResourceNotFoundException("CruiseStop", cruiseStopId));
+        requireEdgeWriteAllowed(stop);
         validateActualTimes(actualArrival, stop.getActualDeparture());
         stop.setActualArrival(actualArrival);
         stop = cruiseStopRepository.save(stop);
+        recordStopOutbox(stop, "CRUISE_STOP_ACTUAL_ARRIVAL",
+                java.util.Map.of("actualArrival", actualArrival != null ? actualArrival.toString() : ""));
         return mapToResponse(stop);
     }
 
@@ -539,9 +547,12 @@ public class CruiseStopService {
     public CruiseStopResponse recordActualDeparture(UUID cruiseStopId, Instant actualDeparture) {
         CruiseStop stop = cruiseStopRepository.findByIdForUpdate(cruiseStopId)
                 .orElseThrow(() -> new ResourceNotFoundException("CruiseStop", cruiseStopId));
+        requireEdgeWriteAllowed(stop);
         validateActualTimes(stop.getActualArrival(), actualDeparture);
         stop.setActualDeparture(actualDeparture);
         stop = cruiseStopRepository.save(stop);
+        recordStopOutbox(stop, "CRUISE_STOP_ACTUAL_DEPARTURE",
+                java.util.Map.of("actualDeparture", actualDeparture != null ? actualDeparture.toString() : ""));
         return mapToResponse(stop);
     }
 
@@ -558,25 +569,65 @@ public class CruiseStopService {
     @Transactional
     public CruiseStopResponse omit(UUID cruiseStopId, String reason) {
         CruiseStop stop = getStopById(cruiseStopId);
+        requireEdgeWriteAllowed(stop);
         stop.setStatus(CruiseStopStatus.OMITTED);
         stop.setCancellationReason(reason);
         stop = cruiseStopRepository.save(stop);
+        recordStopOutbox(stop, "CRUISE_STOP_OMITTED",
+                java.util.Map.of("status", CruiseStopStatus.OMITTED.name(), "reason", reason != null ? reason : ""));
         return mapToResponse(stop);
     }
 
     @Transactional
     public CruiseStopResponse substitute(UUID cruiseStopId, UUID newStopId) {
+        if (Objects.equals(cruiseStopId, newStopId)) {
+            throw new BusinessException(HttpStatus.BAD_REQUEST, "INVALID_STOP_SUBSTITUTION",
+                    "Cannot substitute a cruise stop with itself");
+        }
         CruiseStop stop = getStopById(cruiseStopId);
         CruiseStop newStop =
                 cruiseStopRepository
                         .findById(newStopId)
                         .orElseThrow(
                                 () -> new ResourceNotFoundException("New CruiseStop", newStopId));
-
+        if (stop.getItinerary() == null || newStop.getItinerary() == null
+                || !Objects.equals(stop.getItinerary().getItineraryId(), newStop.getItinerary().getItineraryId())) {
+            throw new BusinessException(HttpStatus.BAD_REQUEST, "STOP_SUBSTITUTION_OUT_OF_SCOPE",
+                    "Replacement cruise stop must belong to the same itinerary and cruise");
+        }
+        requireEdgeWriteAllowed(stop);
         stop.setStatus(CruiseStopStatus.SUBSTITUTED);
         stop.setSubstitutedByStop(newStop);
         stop = cruiseStopRepository.save(stop);
+        recordStopOutbox(stop, "CRUISE_STOP_SUBSTITUTED",
+                java.util.Map.of("status", CruiseStopStatus.SUBSTITUTED.name(),
+                        "substitutedByStopId", newStop.getCruiseStopId().toString()));
         return mapToResponse(stop);
+    }
+
+    private UUID resolveCruiseId(CruiseStop stop) {
+        return stop != null && stop.getItinerary() != null && stop.getItinerary().getCruise() != null
+                ? stop.getItinerary().getCruise().getCruiseId() : null;
+    }
+
+    private void requireEdgeWriteAllowed(CruiseStop stop) {
+        UUID cruiseId = resolveCruiseId(stop);
+        if (edgeOwnershipService != null && cruiseId != null) {
+            edgeOwnershipService.requireWriteAllowed(cruiseId);
+        }
+    }
+
+    private void recordStopOutbox(CruiseStop stop, String eventType, java.util.Map<String, Object> extra) {
+        UUID cruiseId = resolveCruiseId(stop);
+        if (edgeSyncService != null && cruiseId != null && stop.getCruiseStopId() != null) {
+            java.util.Map<String, Object> payload = new java.util.LinkedHashMap<>();
+            payload.put("cruiseStopId", stop.getCruiseStopId().toString());
+            payload.put("cruiseId", cruiseId.toString());
+            if (stop.getStatus() != null) payload.put("status", stop.getStatus().name());
+            if (extra != null) payload.putAll(extra);
+            edgeSyncService.recordOutboxEvent(
+                    cruiseId, eventType, "CRUISE_STOP", stop.getCruiseStopId(), 1L, null, payload);
+        }
     }
 
     @Transactional(readOnly = true)

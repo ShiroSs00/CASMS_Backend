@@ -194,9 +194,28 @@ public class CheckinService {
         checkin.setCheckinStatus(CruiseCheckinStatus.BoardingReady);
         checkin.setCompletedAt(now);
         checkin.setBoardingReadyAt(now);
+        UUID cruiseId = booking.getCruise() != null ? booking.getCruise().getCruiseId() : null;
+        if (edgeOwnershipService != null && cruiseId != null) {
+            edgeOwnershipService.requireWriteAllowed(cruiseId);
+        }
         log.info("Completed check-in for passenger {}, boarding ready.", bookingPassengerId);
-        return checkinRepository.save(checkin);
+        CruiseCheckin saved = checkinRepository.save(checkin);
+        if (edgeSyncService != null && cruiseId != null && saved.getCruiseCheckinId() != null) {
+            edgeSyncService.recordOutboxEvent(
+                    cruiseId, "CHECKIN_COMPLETED", "CRUISE_CHECKIN", saved.getCruiseCheckinId(), 1L, userId,
+                    java.util.Map.of(
+                            "checkinId", saved.getCruiseCheckinId().toString(),
+                            "bookingPassengerId", bookingPassengerId.toString(),
+                            "status", saved.getCheckinStatus().name(),
+                            "completedAt", now.toString()));
+        }
+        return saved;
     }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.casms.edge.EdgeOwnershipService edgeOwnershipService;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.casms.edge.EdgeSyncService edgeSyncService;
 
     private void requireValidActiveCabinAssignment(BookingPassenger passenger) {
         var cruise = passenger.getBooking() != null ? passenger.getBooking().getCruise() : null;

@@ -4,6 +4,9 @@ import com.casms.booking.entity.Booking;
 import com.casms.booking.repository.BookingRepository;
 import com.casms.common.exception.BusinessException;
 import com.casms.common.exception.ResourceNotFoundException;
+import com.casms.edge.EdgeModeProperties;
+import com.casms.edge.EdgeOwnershipService;
+import com.casms.edge.EdgeSyncService;
 import com.casms.identity.entity.Passenger;
 import com.casms.identity.entity.User;
 import com.casms.identity.enums.Permission;
@@ -297,17 +300,17 @@ public class InternationalCruisePaymentService {
                 ? passengerRepository.findById(request.passengerId()).orElse(account.getPrimaryPassenger())
                 : account.getPrimaryPassenger();
 
+        Instant txNow = Instant.now();
         OnboardTransaction tx = new OnboardTransaction();
         tx.setOnboardAccount(account);
         tx.setPassenger(passenger);
         tx.setTransactionType(txType);
         tx.setAmount(amount);
         tx.setCurrencyCode(baseCurrency);
-        tx.setTransactionTime(Instant.now());
-        tx.setPostedAt(Instant.now());
+        tx.setTransactionTime(txNow);
+        tx.setPostedAt(txNow);
         tx.setStatus(TransactionStatus.POSTED);
-        tx.setSyncStatus(TransactionSyncStatus.SYNCED);
-        tx.setSyncedAt(Instant.now());
+        applyEdgeSyncStatus(tx, txNow);
         tx.setServiceReference(request.serviceReference().trim());
         tx.setSourceType(request.serviceReference().trim());
         tx.setPosTerminalId(request.posTerminalId());
@@ -319,6 +322,7 @@ public class InternationalCruisePaymentService {
         }
 
         OnboardTransaction saved = onboardTransactionRepository.save(tx);
+        recordFolioTransactionOutbox(saved, account, principal != null ? principal.getUserId() : null);
         return toTransactionResponse(saved);
     }
 
@@ -389,17 +393,17 @@ public class InternationalCruisePaymentService {
                             + original.getAmount().subtract(alreadyRefunded));
         }
 
+        Instant refundNow = Instant.now();
         OnboardTransaction refundTx = new OnboardTransaction();
         refundTx.setOnboardAccount(account);
         refundTx.setPassenger(original.getPassenger());
         refundTx.setTransactionType(TransactionType.REFUND);
         refundTx.setAmount(refundAmount);
         refundTx.setCurrencyCode(original.getCurrencyCode());
-        refundTx.setTransactionTime(Instant.now());
-        refundTx.setPostedAt(Instant.now());
+        refundTx.setTransactionTime(refundNow);
+        refundTx.setPostedAt(refundNow);
         refundTx.setStatus(TransactionStatus.POSTED);
-        refundTx.setSyncStatus(TransactionSyncStatus.SYNCED);
-        refundTx.setSyncedAt(Instant.now());
+        applyEdgeSyncStatus(refundTx, refundNow);
         refundTx.setOriginalTransaction(original);
         refundTx.setServiceReference(original.getServiceReference());
         refundTx.setSourceType(original.getSourceType());
@@ -409,7 +413,9 @@ public class InternationalCruisePaymentService {
             refundTx.setCreatedByUser(principal.getUser());
         }
 
-        return toTransactionResponse(onboardTransactionRepository.save(refundTx));
+        OnboardTransaction savedRefund = onboardTransactionRepository.save(refundTx);
+        recordFolioTransactionOutbox(savedRefund, account, principal != null ? principal.getUserId() : null);
+        return toTransactionResponse(savedRefund);
     }
 
     @Transactional
@@ -449,17 +455,17 @@ public class InternationalCruisePaymentService {
         original.setStatus(TransactionStatus.VOIDED);
         onboardTransactionRepository.save(original);
 
+        Instant voidNow = Instant.now();
         OnboardTransaction reversal = new OnboardTransaction();
         reversal.setOnboardAccount(account);
         reversal.setPassenger(original.getPassenger());
         reversal.setTransactionType(TransactionType.REVERSAL);
         reversal.setAmount(original.getAmount());
         reversal.setCurrencyCode(original.getCurrencyCode());
-        reversal.setTransactionTime(Instant.now());
-        reversal.setPostedAt(Instant.now());
+        reversal.setTransactionTime(voidNow);
+        reversal.setPostedAt(voidNow);
         reversal.setStatus(TransactionStatus.POSTED);
-        reversal.setSyncStatus(TransactionSyncStatus.SYNCED);
-        reversal.setSyncedAt(Instant.now());
+        applyEdgeSyncStatus(reversal, voidNow);
         reversal.setOriginalTransaction(original);
         reversal.setServiceReference(original.getServiceReference());
         reversal.setIdempotencyKey(idempotencyKey);
@@ -468,7 +474,9 @@ public class InternationalCruisePaymentService {
             reversal.setCreatedByUser(principal.getUser());
         }
 
-        return toTransactionResponse(onboardTransactionRepository.save(reversal));
+        OnboardTransaction savedReversal = onboardTransactionRepository.save(reversal);
+        recordFolioTransactionOutbox(savedReversal, account, principal != null ? principal.getUserId() : null);
+        return toTransactionResponse(savedReversal);
     }
 
     // =========================================================================
@@ -1172,20 +1180,7 @@ public class InternationalCruisePaymentService {
             String idemKey = item.idempotencyKey().trim();
             Instant now = Instant.now();
 
-            // 1. Prevent duplicate transaction processing
-            Optional<OnboardTransaction> existingTx = onboardTransactionRepository.findByIdempotencyKey(idemKey);
-            if (existingTx.isPresent()) {
-                OnboardTransaction dup = existingTx.get();
-                saveOfflineSyncLog(batchId, request.posTerminalId(), item.deviceReference(),
-                        dup, dup.getOnboardAccount(), idemKey, "DUPLICATE_IGNORED", null,
-                        "Idempotent replay: transaction already synchronized", item.occurrenceTime(), now);
-                duplicateCount++;
-                results.add(new OfflineSyncItemResult(
-                        dup.getTransactionId(), idemKey, "DUPLICATE_IGNORED",
-                        dup.getSyncStatus(), null, null, item.occurrenceTime(), dup.getSyncedAt()));
-                continue;
-            }
-
+            // Lock account first to serialize concurrent replay & prevent duplicate transactions
             Optional<OnboardAccount> accountOpt = onboardAccountRepository.findByIdForUpdate(item.accountId());
             if (accountOpt.isEmpty()) {
                 saveOfflineSyncLog(batchId, request.posTerminalId(), item.deviceReference(),
@@ -1198,10 +1193,95 @@ public class InternationalCruisePaymentService {
                         "Onboard account not found", item.occurrenceTime(), now));
                 continue;
             }
-
             OnboardAccount account = accountOpt.get();
+            BigDecimal amount = item.amount() != null ? item.amount().setScale(4, RoundingMode.HALF_UP) : null;
+            TransactionType txType = item.transactionType() != null ? item.transactionType() : TransactionType.CHARGE;
+
+            // 1. Idempotency check with payload fingerprint & prior-conflict protection
+            Optional<OnboardTransaction> existingTx = onboardTransactionRepository.findByIdempotencyKey(idemKey);
+            if (existingTx.isPresent()) {
+                OnboardTransaction dup = existingTx.get();
+                // NEVER return duplicate success if existing transaction is CONFLICT or FAILED!
+                if (dup.getSyncStatus() == TransactionSyncStatus.CONFLICT
+                        || dup.getSyncStatus() == TransactionSyncStatus.SYNC_FAILED
+                        || dup.getStatus() == TransactionStatus.FAILED) {
+                    saveOfflineSyncLog(batchId, request.posTerminalId(), item.deviceReference(),
+                            dup, account, idemKey, "CONFLICT", "PRIOR_TRANSACTION_CONFLICT_OR_FAILED",
+                            "Idempotency replay blocked: prior transaction is in state " + dup.getSyncStatus(),
+                            item.occurrenceTime(), now);
+                    conflictCount++;
+                    results.add(new OfflineSyncItemResult(
+                            dup.getTransactionId(), idemKey, "CONFLICT",
+                            dup.getSyncStatus(), "PRIOR_TRANSACTION_CONFLICT_OR_FAILED",
+                            "Prior transaction is in conflict or failed state", item.occurrenceTime(), dup.getSyncedAt()));
+                    continue;
+                }
+                // Compare payload fingerprint (account, passenger, type, amount, currency)
+                boolean sameAccount = dup.getOnboardAccount() != null
+                        && account.getOnboardAccountId().equals(dup.getOnboardAccount().getOnboardAccountId());
+                boolean sameAmount = amount != null && dup.getAmount() != null && amount.compareTo(dup.getAmount()) == 0;
+                boolean sameCurrency = item.currency() != null && dup.getCurrencyCode() != null
+                        && item.currency().trim().equalsIgnoreCase(dup.getCurrencyCode().trim());
+                boolean sameType = dup.getTransactionType() == txType;
+                boolean samePassenger = item.passengerId() == null
+                        || (dup.getPassenger() != null && item.passengerId().equals(dup.getPassenger().getPassengerId()));
+                if (!sameAccount || !sameAmount || !sameCurrency || !sameType || !samePassenger) {
+                    saveOfflineSyncLog(batchId, request.posTerminalId(), item.deviceReference(),
+                            dup, account, idemKey, "CONFLICT", "IDEMPOTENCY_PAYLOAD_MISMATCH",
+                            "Same idempotencyKey received with different payload", item.occurrenceTime(), now);
+                    conflictCount++;
+                    results.add(new OfflineSyncItemResult(
+                            dup.getTransactionId(), idemKey, "CONFLICT",
+                            TransactionSyncStatus.CONFLICT, "IDEMPOTENCY_PAYLOAD_MISMATCH",
+                            "Same idempotencyKey received with different payload", item.occurrenceTime(), now));
+                    continue;
+                }
+                saveOfflineSyncLog(batchId, request.posTerminalId(), item.deviceReference(),
+                        dup, dup.getOnboardAccount(), idemKey, "DUPLICATE_IGNORED", null,
+                        "Idempotent replay: transaction already synchronized", item.occurrenceTime(), now);
+                duplicateCount++;
+                results.add(new OfflineSyncItemResult(
+                        dup.getTransactionId(), idemKey, "DUPLICATE_IGNORED",
+                        dup.getSyncStatus(), null, null, item.occurrenceTime(), dup.getSyncedAt()));
+                continue;
+            }
+
+            // 2. Validate passenger scope strictly (NEVER fallback to primaryPassenger if invalid passengerId provided!)
+            Passenger passenger;
+            if (item.passengerId() != null) {
+                Optional<Passenger> paxOpt = passengerRepository.findById(item.passengerId());
+                boolean inBookingScope = paxOpt.isPresent() && isPassengerInAccountBookingScope(account, item.passengerId());
+                if (paxOpt.isEmpty() || !inBookingScope) {
+                    saveOfflineSyncLog(batchId, request.posTerminalId(), item.deviceReference(),
+                            null, account, idemKey, "SYNC_FAILED", "PASSENGER_OUT_OF_SCOPE",
+                            "Passenger " + item.passengerId() + " does not belong to account/booking scope",
+                            item.occurrenceTime(), now);
+                    failedCount++;
+                    results.add(new OfflineSyncItemResult(
+                            null, idemKey, "SYNC_FAILED",
+                            TransactionSyncStatus.SYNC_FAILED, "PASSENGER_OUT_OF_SCOPE",
+                            "Passenger does not belong to account/booking scope", item.occurrenceTime(), now));
+                    continue;
+                }
+                passenger = paxOpt.get();
+            } else {
+                passenger = account.getPrimaryPassenger();
+            }
+
+            // 3. Validate amount, source, and POS terminal cruise scope
+            if (amount == null || amount.signum() <= 0 || item.serviceReference() == null || item.serviceReference().isBlank()) {
+                saveOfflineSyncLog(batchId, request.posTerminalId(), item.deviceReference(),
+                        null, account, idemKey, "SYNC_FAILED", "INVALID_TRANSACTION_PAYLOAD",
+                        "Amount must be positive and serviceReference is required", item.occurrenceTime(), now);
+                failedCount++;
+                results.add(new OfflineSyncItemResult(
+                        null, idemKey, "SYNC_FAILED",
+                        TransactionSyncStatus.SYNC_FAILED, "INVALID_TRANSACTION_PAYLOAD",
+                        "Amount must be positive and serviceReference is required", item.occurrenceTime(), now));
+                continue;
+            }
+
             String baseCurr = account.getBaseCurrency() != null ? account.getBaseCurrency().trim() : "USD";
-            BigDecimal amount = item.amount().setScale(4, RoundingMode.HALF_UP);
             LedgerTotals totals = computeLedgerTotals(account);
 
             String conflictCode = null;
@@ -1210,32 +1290,27 @@ public class InternationalCruisePaymentService {
             if (account.getStatus() != OnboardAccountStatus.ACTIVE) {
                 conflictCode = "ACCOUNT_NOT_ACTIVE";
                 conflictDetail = "Account was in state " + account.getStatus() + " during offline sync";
-            } else if (!baseCurr.equalsIgnoreCase(item.currency().trim())) {
+            } else if (item.currency() == null || !baseCurr.equalsIgnoreCase(item.currency().trim())) {
                 conflictCode = "CURRENCY_MISMATCH";
                 conflictDetail = "Offline transaction currency " + item.currency() + " mismatches base currency " + baseCurr;
-            } else if (amount.compareTo(totals.availableLimit()) > 0) {
+            } else if (txType == TransactionType.CHARGE && amount.compareTo(totals.availableLimit()) > 0) {
                 conflictCode = "OFFLINE_SPENDING_LIMIT_EXCEEDED";
                 conflictDetail = "Offline charge " + amount + " exceeds available limit " + totals.availableLimit();
             }
 
-            Passenger passenger = item.passengerId() != null
-                    ? passengerRepository.findById(item.passengerId()).orElse(account.getPrimaryPassenger())
-                    : account.getPrimaryPassenger();
-
             OnboardTransaction tx = new OnboardTransaction();
             tx.setOnboardAccount(account);
             tx.setPassenger(passenger);
-            tx.setTransactionType(item.transactionType() != null ? item.transactionType() : TransactionType.CHARGE);
+            tx.setTransactionType(txType);
             tx.setAmount(amount);
             tx.setCurrencyCode(baseCurr);
-            tx.setTransactionTime(item.occurrenceTime()); // Preserve actual offline occurrence timestamp
-            tx.setServiceReference(item.serviceReference());
-            tx.setSourceType(item.serviceReference());
+            tx.setTransactionTime(item.occurrenceTime());
+            tx.setServiceReference(item.serviceReference().trim());
+            tx.setSourceType(item.serviceReference().trim());
             tx.setPosTerminalId(item.posTerminalId() != null ? item.posTerminalId() : request.posTerminalId());
             tx.setDeviceReference(item.deviceReference());
             tx.setIdempotencyKey(idemKey);
             tx.setDescription(item.description() != null ? item.description() : item.serviceReference());
-            tx.setSyncedAt(now);
             if (principal != null && principal.getUser() != null) {
                 tx.setCreatedByUser(principal.getUser());
             }
@@ -1243,6 +1318,7 @@ public class InternationalCruisePaymentService {
             if (conflictCode != null) {
                 tx.setStatus(TransactionStatus.FAILED);
                 tx.setSyncStatus(TransactionSyncStatus.CONFLICT);
+                tx.setSyncedAt(null);
                 OnboardTransaction savedConflict = onboardTransactionRepository.save(tx);
                 saveOfflineSyncLog(batchId, request.posTerminalId(), item.deviceReference(),
                         savedConflict, account, idemKey, "CONFLICT", conflictCode,
@@ -1255,6 +1331,7 @@ public class InternationalCruisePaymentService {
                 tx.setPostedAt(now);
                 tx.setStatus(TransactionStatus.POSTED);
                 tx.setSyncStatus(TransactionSyncStatus.SYNCED);
+                tx.setSyncedAt(now);
                 OnboardTransaction savedSynced = onboardTransactionRepository.save(tx);
                 saveOfflineSyncLog(batchId, request.posTerminalId(), item.deviceReference(),
                         savedSynced, account, idemKey, "SYNCED", null,
@@ -1281,6 +1358,24 @@ public class InternationalCruisePaymentService {
 
     @Transactional(readOnly = true)
     public Map<String, Object> getOfflineSyncStatus(UUID accountId, UUID batchId) {
+        return getOfflineSyncStatus(accountId, batchId, null);
+    }
+
+    @Transactional(readOnly = true)
+    public Map<String, Object> getOfflineSyncStatus(UUID accountId, UUID batchId, CasmsPrincipal principal) {
+        if (accountId != null && principal != null) {
+            OnboardAccount acc = onboardAccountRepository.findById(accountId)
+                    .orElseThrow(() -> new ResourceNotFoundException("OnboardAccount", accountId));
+            assertAccountReadAccess(acc, principal);
+        } else if (accountId == null && batchId == null && principal != null) {
+            boolean privileged = principal.hasRole(Role.ADMIN)
+                    || principal.hasRole(Role.FINANCE_OFFICER)
+                    || principal.hasRole(Role.OPERATIONS_MANAGER);
+            if (!privileged) {
+                throw new BusinessException(HttpStatus.FORBIDDEN, "OFFLINE_SYNC_STATUS_SCOPE_REQUIRED",
+                        "Cần cung cấp accountId hoặc batchId thuộc phạm vi của bạn.");
+            }
+        }
         List<OfflineSyncLog> logs;
         if (batchId != null) {
             logs = offlineSyncLogRepository.findByBatchIdOrderBySyncedAtAsc(batchId);
@@ -1312,6 +1407,65 @@ public class InternationalCruisePaymentService {
                         "syncedAt", l.getSyncedAt()
                 )).toList()
         );
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private EdgeModeProperties edgeModeProperties;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private EdgeSyncService edgeSyncService;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private EdgeOwnershipService edgeOwnershipService;
+
+    private void applyEdgeSyncStatus(OnboardTransaction tx, Instant now) {
+        if (edgeModeProperties != null && edgeModeProperties.isEdgeMode()) {
+            tx.setSyncStatus(TransactionSyncStatus.PENDING);
+            tx.setSyncedAt(null);
+        } else {
+            tx.setSyncStatus(TransactionSyncStatus.SYNCED);
+            tx.setSyncedAt(now);
+        }
+    }
+
+    private void recordFolioTransactionOutbox(OnboardTransaction tx, OnboardAccount account, UUID actorId) {
+        UUID cruiseId = account != null && account.getCruise() != null
+                ? account.getCruise().getCruiseId() : null;
+        if (edgeOwnershipService != null && cruiseId != null) {
+            edgeOwnershipService.requireWriteAllowed(cruiseId);
+        }
+        if (edgeModeProperties != null && edgeModeProperties.isEdgeMode()
+                && edgeSyncService != null && cruiseId != null && tx.getTransactionId() != null) {
+            Map<String, Object> payload = new java.util.LinkedHashMap<>();
+            payload.put("transactionId", tx.getTransactionId().toString());
+            payload.put("onboardAccountId", account.getOnboardAccountId().toString());
+            if (tx.getPassenger() != null) payload.put("passengerId", tx.getPassenger().getPassengerId().toString());
+            payload.put("transactionType", tx.getTransactionType().name());
+            payload.put("amount", tx.getAmount().toPlainString());
+            payload.put("currencyCode", tx.getCurrencyCode());
+            payload.put("transactionTime", tx.getTransactionTime().toString());
+            payload.put("postedAt", tx.getPostedAt() != null ? tx.getPostedAt().toString() : tx.getTransactionTime().toString());
+            payload.put("status", tx.getStatus().name());
+            if (tx.getSourceType() != null) payload.put("sourceType", tx.getSourceType());
+            if (tx.getOriginalTransaction() != null) payload.put("originalTransactionId", tx.getOriginalTransaction().getTransactionId().toString());
+            if (tx.getIdempotencyKey() != null) payload.put("idempotencyKey", tx.getIdempotencyKey());
+            if (tx.getDescription() != null) payload.put("description", tx.getDescription());
+            if (actorId != null) payload.put("createdByUserId", actorId.toString());
+            edgeSyncService.recordOutboxEvent(
+                    cruiseId, "ONBOARD_TRANSACTION_POSTED", "ONBOARD_TRANSACTION",
+                    tx.getTransactionId(), 1L, actorId, payload);
+        }
+    }
+
+    private boolean isPassengerInAccountBookingScope(OnboardAccount account, UUID passengerId) {
+        if (account == null || passengerId == null) return false;
+        if (account.getPrimaryPassenger() != null && passengerId.equals(account.getPrimaryPassenger().getPassengerId())) {
+            return true;
+        }
+        if (account.getOnboardAccountId() != null && onboardAccountMemberRepository != null) {
+            return onboardAccountMemberRepository.findByOnboardAccount_OnboardAccountId(account.getOnboardAccountId())
+                    .stream()
+                    .anyMatch(m -> m.getPassenger() != null && passengerId.equals(m.getPassenger().getPassengerId()));
+        }
+        return false;
     }
 
     // =========================================================================

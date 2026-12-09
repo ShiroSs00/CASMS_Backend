@@ -416,7 +416,8 @@ public class CasmsOpenApiCustomizer implements OperationCustomizer, OpenApiCusto
             return true;
         }
         if ("GET".equals(httpMethod) && (
-                fullPath.equals("/payment/sepay/config")
+                fullPath.equals("/edge/health")
+                        || fullPath.equals("/payment/sepay/config")
                         || fullPath.equals("/payment/sepay/config/surcharge")
                         || fullPath.equals("/api/v1/currencies")
                         || fullPath.equals("/api/v1/exchange-rates")

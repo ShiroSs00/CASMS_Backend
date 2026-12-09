@@ -10,6 +10,10 @@ import com.casms.booking.entity.BookingPassenger;
 import com.casms.booking.repository.BookingPassengerRepository;
 import com.casms.common.exception.BusinessException;
 import com.casms.common.exception.ResourceNotFoundException;
+import com.casms.edge.EdgeModeProperties;
+import com.casms.edge.EdgeOwnershipService;
+import com.casms.edge.EdgeSyncService;
+import com.casms.edge.EdgeSyncWorker;
 import com.casms.identity.entity.User;
 import com.casms.notification.entity.Notification;
 import com.casms.notification.repository.NotificationRepository;
@@ -60,6 +64,21 @@ public class OnboardOperationService {
     private final PosLedgerService posLedgerService;
     private final OnboardTransactionRepository onboardTransactionRepository;
     private final NotificationRepository notificationRepository;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private EdgeModeProperties edgeModeProperties;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private EdgeSyncService edgeSyncService;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private EdgeSyncWorker edgeSyncWorker;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private EdgeOwnershipService edgeOwnershipService;
+
+    void setEdgeDependencies(EdgeModeProperties props, EdgeSyncService syncService, EdgeSyncWorker syncWorker) {
+        this.edgeModeProperties = props;
+        this.edgeSyncService = syncService;
+        this.edgeSyncWorker = syncWorker;
+    }
     private final AssignedOnboardWorkScope onboardWorkScope;
 
     public record ActivityBookingResult(
@@ -195,24 +214,56 @@ public class OnboardOperationService {
                         "Hạn mức chi tiêu còn lại của buồng phòng (" + budget.remainingAmount() + ") không đủ chi trả (" + totalCharge + ").");
             }
 
-            // Ghi nhận giao dịch OnboardTransaction với sync_status = PENDING (Sẵn sàng chạy offline ngoài biển)
+            boolean isEdge = edgeModeProperties != null && edgeModeProperties.isEdgeMode();
+            UUID cruiseId = activity.getCruise() != null ? activity.getCruise().getCruiseId() : null;
+            if (edgeOwnershipService != null && cruiseId != null) {
+                edgeOwnershipService.requireWriteAllowed(cruiseId);
+            }
+            Instant txNow = Instant.now();
             OnboardTransaction tx = new OnboardTransaction();
             tx.setOnboardAccount(account);
             tx.setPassenger(bp.getPassenger());
             tx.setTransactionType(TransactionType.CHARGE);
             tx.setAmount(totalCharge);
             tx.setCurrencyCode(activity.getCurrencyCode() != null ? activity.getCurrencyCode() : "USD");
-            tx.setTransactionTime(Instant.now());
-            tx.setPostedAt(Instant.now());
+            tx.setTransactionTime(txNow);
+            tx.setPostedAt(txNow);
             tx.setStatus(TransactionStatus.POSTED);
             tx.setSourceType("ONBOARD_ACTIVITY");
             tx.setSourceReferenceId(activity.getOnboardActivityId());
-            tx.setSyncStatus(TransactionSyncStatus.PENDING); // Offline Edge readiness
+            if (isEdge) {
+                tx.setSyncStatus(TransactionSyncStatus.PENDING);
+                tx.setSyncedAt(null);
+            } else {
+                tx.setSyncStatus(TransactionSyncStatus.SYNCED);
+                tx.setSyncedAt(txNow);
+            }
             tx.setDescription("Phí đăng ký hoạt động: " + activity.getActivityName());
             User creator = operator != null ? operator : (bp.getBooking() != null ? bp.getBooking().getBookedByUser() : null);
             tx.setCreatedByUser(creator);
             OnboardTransaction savedTx = onboardTransactionRepository.save(tx);
             folioTxId = savedTx.getTransactionId();
+            if (isEdge && edgeSyncService != null && cruiseId != null && folioTxId != null) {
+                java.util.Map<String, Object> txPayload = new java.util.LinkedHashMap<>();
+                txPayload.put("transactionId", folioTxId.toString());
+                txPayload.put("onboardAccountId", account.getOnboardAccountId().toString());
+                txPayload.put("passengerId", bp.getPassenger().getPassengerId().toString());
+                txPayload.put("transactionType", TransactionType.CHARGE.name());
+                txPayload.put("amount", totalCharge.toPlainString());
+                txPayload.put("currencyCode", tx.getCurrencyCode());
+                txPayload.put("transactionTime", txNow.toString());
+                txPayload.put("postedAt", txNow.toString());
+                txPayload.put("status", TransactionStatus.POSTED.name());
+                txPayload.put("sourceType", "ONBOARD_ACTIVITY");
+                txPayload.put("sourceReferenceId", activity.getOnboardActivityId().toString());
+                txPayload.put("description", tx.getDescription());
+                if (creator != null && creator.getUserId() != null) {
+                    txPayload.put("createdByUserId", creator.getUserId().toString());
+                }
+                edgeSyncService.recordOutboxEvent(
+                        cruiseId, "ONBOARD_TRANSACTION_POSTED", "ONBOARD_TRANSACTION",
+                        folioTxId, 1L, creator != null ? creator.getUserId() : null, txPayload);
+            }
         }
 
         // 5. Lưu bản ghi đăng ký tham gia (Registration)
@@ -329,32 +380,18 @@ public class OnboardOperationService {
     }
 
     /**
-     * Mô hình 1: Đồng bộ lô các giao dịch phát sinh ngoại tuyến (Hybrid Edge-to-Cloud Sync).
-     * Khi tàu có kết nối Internet / cập cảng, cronjob gọi hàm này để đổi sync_status sang SYNCED.
+     * Triggers real Edge-to-Cloud sync via EdgeSyncWorker.
+     * NEVER marks transactions SYNCED without receiving a confirmed ACK from Cloud.
      */
     public SyncResult syncPendingOfflineTransactions(int batchSize) {
-        List<OnboardTransaction> pendingList = onboardTransactionRepository
-                .findTop100BySyncStatusOrderByTransactionTimeAsc(TransactionSyncStatus.PENDING);
-
-        if (pendingList.isEmpty()) {
+        int effectiveBatch = Math.max(1, Math.min(batchSize, 500));
+        if (edgeSyncWorker == null) {
             return new SyncResult(0, 0, Instant.now());
         }
-
-        int processed = 0;
-        Instant now = Instant.now();
-
-        for (OnboardTransaction tx : pendingList) {
-            // Giả lập / thực thi gửi bản ghi lên Central Cloud Endpoint qua REST API
-            // Khi Central Cloud phản hồi thành công:
-            tx.setSyncStatus(TransactionSyncStatus.SYNCED);
-            tx.setSyncedAt(now);
-            processed++;
-        }
-
-        onboardTransactionRepository.saveAll(pendingList);
-        log.info("Batch synced {} offline transactions to Central Cloud.", processed);
-
-        return new SyncResult(pendingList.size(), processed, now);
+        EdgeSyncWorker.SyncRunSummary summary = edgeSyncWorker.triggerSyncNow(effectiveBatch);
+        log.info("Triggered real Edge sync worker (batchSize={}): claimed={}, synced={}, conflicts={}, retryable={}, inProgress={}",
+                effectiveBatch, summary.claimed(), summary.synced(), summary.conflicts(), summary.retryable(), summary.inProgress());
+        return new SyncResult(summary.claimed(), summary.synced(), summary.timestamp());
     }
 }
 

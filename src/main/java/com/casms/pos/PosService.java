@@ -6,6 +6,9 @@ import com.casms.booking.enums.BookingPassengerParticipationStatus;
 import com.casms.booking.enums.BookingStatus;
 import com.casms.booking.repository.BookingPassengerRepository;
 import com.casms.common.exception.BusinessException;
+import com.casms.edge.EdgeModeProperties;
+import com.casms.edge.EdgeOwnershipService;
+import com.casms.edge.EdgeSyncService;
 import com.casms.common.exception.ResourceNotFoundException;
 import com.casms.common.util.NewWriteCurrency;
 import com.casms.identity.enums.Permission;
@@ -1184,9 +1187,10 @@ public class PosService {
         revTx.setOriginalTransaction(originalTx);
         revTx.setDescription(kind.name() + " (restock=" + restockedQty + "): " + reason);
         revTx.setCreatedByUser(user.getUser());
-        revTx.setSyncStatus(TransactionSyncStatus.SYNCED);
-        revTx.setSyncedAt(now);
+        applyEdgeSyncStatus(revTx, now);
         revTx = transactions.saveAndFlush(revTx);
+        recordPosTransactionOutbox(revTx, bp.getBooking() != null && bp.getBooking().getCruise() != null
+                ? bp.getBooking().getCruise().getCruiseId() : null, user.getUserId());
 
         int updated = jdbc.update("""
                 UPDATE "PosSale"
@@ -1326,9 +1330,55 @@ public class PosService {
         t.setSourceType(source);
         t.setSourceReferenceId(reference);
         t.setCreatedByUser(user.getUser());
-        t.setSyncStatus(TransactionSyncStatus.SYNCED);
-        t.setSyncedAt(now);
-        return transactions.saveAndFlush(t);
+        applyEdgeSyncStatus(t, now);
+        OnboardTransaction saved = transactions.saveAndFlush(t);
+        UUID cruiseId = account.getCruise() != null ? account.getCruise().getCruiseId() : null;
+        recordPosTransactionOutbox(saved, cruiseId, user.getUserId());
+        return saved;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private EdgeModeProperties edgeModeProperties;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private EdgeSyncService edgeSyncService;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private EdgeOwnershipService edgeOwnershipService;
+
+    private void applyEdgeSyncStatus(OnboardTransaction tx, Instant now) {
+        if (edgeModeProperties != null && edgeModeProperties.isEdgeMode()) {
+            tx.setSyncStatus(TransactionSyncStatus.PENDING);
+            tx.setSyncedAt(null);
+        } else {
+            tx.setSyncStatus(TransactionSyncStatus.SYNCED);
+            tx.setSyncedAt(now);
+        }
+    }
+
+    private void recordPosTransactionOutbox(OnboardTransaction tx, UUID cruiseId, UUID actorId) {
+        if (edgeOwnershipService != null && cruiseId != null) {
+            edgeOwnershipService.requireWriteAllowed(cruiseId);
+        }
+        if (edgeModeProperties != null && edgeModeProperties.isEdgeMode()
+                && edgeSyncService != null && cruiseId != null && tx.getTransactionId() != null) {
+            java.util.Map<String, Object> payload = new java.util.LinkedHashMap<>();
+            payload.put("transactionId", tx.getTransactionId().toString());
+            payload.put("onboardAccountId", tx.getOnboardAccount().getOnboardAccountId().toString());
+            if (tx.getPassenger() != null) payload.put("passengerId", tx.getPassenger().getPassengerId().toString());
+            payload.put("transactionType", tx.getTransactionType().name());
+            payload.put("amount", tx.getAmount().toPlainString());
+            payload.put("currencyCode", tx.getCurrencyCode());
+            payload.put("transactionTime", tx.getTransactionTime().toString());
+            payload.put("postedAt", tx.getPostedAt() != null ? tx.getPostedAt().toString() : tx.getTransactionTime().toString());
+            payload.put("status", tx.getStatus().name());
+            payload.put("sourceType", tx.getSourceType());
+            if (tx.getSourceReferenceId() != null) payload.put("sourceReferenceId", tx.getSourceReferenceId().toString());
+            if (tx.getOriginalTransaction() != null) payload.put("originalTransactionId", tx.getOriginalTransaction().getTransactionId().toString());
+            if (tx.getDescription() != null) payload.put("description", tx.getDescription());
+            if (actorId != null) payload.put("createdByUserId", actorId.toString());
+            edgeSyncService.recordOutboxEvent(
+                    cruiseId, "ONBOARD_TRANSACTION_POSTED", "ONBOARD_TRANSACTION",
+                    tx.getTransactionId(), 1L, actorId, payload);
+        }
     }
 
     Access access(String token, CasmsPrincipal user) {

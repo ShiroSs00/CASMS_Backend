@@ -3,6 +3,8 @@ package com.casms.pos;
 import com.casms.common.exception.BusinessException;
 import com.casms.common.exception.ResourceNotFoundException;
 import com.casms.common.util.NewWriteCurrency;
+import com.casms.edge.EdgeModeProperties;
+import com.casms.edge.EdgeSyncService;
 import com.casms.payment.entity.OnboardAccount;
 
 import lombok.RequiredArgsConstructor;
@@ -22,6 +24,11 @@ import java.util.UUID;
 @Transactional
 public class PosLedgerService {
     private final JdbcTemplate jdbc;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private EdgeModeProperties edgeModeProperties;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private EdgeSyncService edgeSyncService;
     private static final String USAGE_TYPES = "transaction_type IN ('CHARGE','VOID','ADJUSTMENT','REVERSAL','REFUND')";
 
     public void lockAccount(UUID id) {
@@ -160,32 +167,69 @@ public class PosLedgerService {
         var rows =
                 jdbc.queryForList(
                         "SELECT"
-                            + " s.sale_id,s.amount,s.onboard_account_id,c.passenger_id,c.transaction_id,t.currency_code"
+                            + " s.sale_id,s.amount,s.onboard_account_id,c.passenger_id,c.transaction_id,t.currency_code,b.cruise_id"
                             + " FROM \"PosSale\" s JOIN \"Charge\" c ON c.charge_id=s.charge_id"
                             + " JOIN \"OnboardTransaction\" t ON t.transaction_id=c.transaction_id"
+                            + " JOIN \"OnboardAccount\" oa ON oa.onboard_account_id=s.onboard_account_id"
+                            + " JOIN \"Booking\" b ON b.booking_id=oa.booking_id"
                             + " WHERE s.service_request_id=? AND s.reversed_at IS NULL FOR UPDATE"
                             + " OF s",
                         request);
         if (rows.isEmpty()) return;
         var sale = rows.getFirst();
         UUID reversal = UUID.randomUUID();
-        jdbc.update(
-                "INSERT INTO \"OnboardTransaction\""
-                    + " (transaction_id,onboard_account_id,passenger_id,transaction_type,amount,currency_code,transaction_time,posted_at,status,source_type,source_reference_id,original_transaction_id,created_by_user_id,sync_status,synced_at)"
-                    + " VALUES"
-                    + " (?,?,?,'VOID',?,?,now(),now(),'POSTED','POS_ALLOWANCE_REVERSAL',?,?,?,'SYNCED',now())",
-                reversal,
-                sale.get("onboard_account_id"),
-                sale.get("passenger_id"),
-                ((BigDecimal) sale.get("amount")).negate(),
-                sale.get("currency_code"),
-                sale.get("sale_id"),
-                sale.get("transaction_id"),
-                actor);
+        boolean isEdge = edgeModeProperties != null && edgeModeProperties.isEdgeMode();
+        BigDecimal negAmount = ((BigDecimal) sale.get("amount")).negate();
+        if (isEdge) {
+            jdbc.update(
+                    "INSERT INTO \"OnboardTransaction\""
+                        + " (transaction_id,onboard_account_id,passenger_id,transaction_type,amount,currency_code,transaction_time,posted_at,status,source_type,source_reference_id,original_transaction_id,created_by_user_id,sync_status,synced_at)"
+                        + " VALUES"
+                        + " (?,?,?,'VOID',?,?,now(),now(),'POSTED','POS_ALLOWANCE_REVERSAL',?,?,?,'PENDING',NULL)",
+                    reversal,
+                    sale.get("onboard_account_id"),
+                    sale.get("passenger_id"),
+                    negAmount,
+                    sale.get("currency_code"),
+                    sale.get("sale_id"),
+                    sale.get("transaction_id"),
+                    actor);
+        } else {
+            jdbc.update(
+                    "INSERT INTO \"OnboardTransaction\""
+                        + " (transaction_id,onboard_account_id,passenger_id,transaction_type,amount,currency_code,transaction_time,posted_at,status,source_type,source_reference_id,original_transaction_id,created_by_user_id,sync_status,synced_at)"
+                        + " VALUES"
+                        + " (?,?,?,'VOID',?,?,now(),now(),'POSTED','POS_ALLOWANCE_REVERSAL',?,?,?,'SYNCED',now())",
+                    reversal,
+                    sale.get("onboard_account_id"),
+                    sale.get("passenger_id"),
+                    negAmount,
+                    sale.get("currency_code"),
+                    sale.get("sale_id"),
+                    sale.get("transaction_id"),
+                    actor);
+        }
         jdbc.update(
                 "UPDATE \"PosSale\" SET reversed_at=now(),reversal_transaction_id=? WHERE"
                     + " sale_id=?",
                 reversal,
                 sale.get("sale_id"));
+        if (isEdge && edgeSyncService != null && sale.get("cruise_id") instanceof UUID cruiseId) {
+            java.util.Map<String, Object> payload = new java.util.LinkedHashMap<>();
+            payload.put("transactionId", reversal.toString());
+            payload.put("onboardAccountId", String.valueOf(sale.get("onboard_account_id")));
+            payload.put("passengerId", String.valueOf(sale.get("passenger_id")));
+            payload.put("transactionType", "VOID");
+            payload.put("amount", negAmount.toPlainString());
+            payload.put("currencyCode", String.valueOf(sale.get("currency_code")));
+            payload.put("status", "POSTED");
+            payload.put("sourceType", "POS_ALLOWANCE_REVERSAL");
+            payload.put("sourceReferenceId", String.valueOf(sale.get("sale_id")));
+            payload.put("originalTransactionId", String.valueOf(sale.get("transaction_id")));
+            if (actor != null) payload.put("createdByUserId", actor.toString());
+            edgeSyncService.recordOutboxEvent(
+                    cruiseId, "ONBOARD_TRANSACTION_POSTED", "ONBOARD_TRANSACTION",
+                    reversal, 1L, actor, payload);
+        }
     }
 }

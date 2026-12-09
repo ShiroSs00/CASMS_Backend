@@ -375,8 +375,9 @@ public class InternationalCruisePaymentController {
     @GetMapping("/offline-transactions/sync-status")
     public ApiResponse<Map<String, Object>> getOfflineSyncStatus(
             @RequestParam(required = false) UUID accountId,
-            @RequestParam(required = false) UUID batchId) {
-        return ApiResponse.success(paymentService.getOfflineSyncStatus(accountId, batchId));
+            @RequestParam(required = false) UUID batchId,
+            Authentication authentication) {
+        return ApiResponse.success(paymentService.getOfflineSyncStatus(accountId, batchId, extractPrincipal(authentication)));
     }
 
     private CasmsPrincipal extractPrincipal(Authentication authentication) {

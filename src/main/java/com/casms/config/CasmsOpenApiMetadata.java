@@ -147,6 +147,7 @@ public final class CasmsOpenApiMetadata {
         reg("GuidanceSessionController", GRP_10_OPERATIONS, TAG_CRUISE_OPERATIONS);
         reg("OperationalIssueController", GRP_10_OPERATIONS, "Operational Issues");
         reg("OperationalRegulationController", GRP_10_OPERATIONS, "Operational Regulations");
+        reg("EdgeSyncController", GRP_10_OPERATIONS, TAG_CRUISE_OPERATIONS);
 
         // 11. POS & Inventory
         reg("PosController", GRP_11_POS, "POS & Area Services");

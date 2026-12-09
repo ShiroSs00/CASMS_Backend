@@ -1,0 +1,64 @@
+spring:
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://postgres-edge:5432/casms_edge?stringtype=unspecified}
+    username: ${DB_USERNAME:casms_edge}
+    password: ${DB_PASSWORD}
+    driver-class-name: org.postgresql.Driver
+    hikari:
+      maximum-pool-size: ${SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE:8}
+      minimum-idle: ${SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE:2}
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    show-sql: false
+  flyway:
+    enabled: true
+    locations: ${CASMS_EDGE_FLYWAY_LOCATIONS:classpath:db/migration}
+    validate-on-migrate: true
+    baseline-on-migrate: false
+
+# Edge node uses its own dedicated JWT secret (NEVER reuse Cloud JWT_SECRET)
+jwt:
+  secret: ${EDGE_JWT_SECRET}
+
+# Disable Swagger / API docs on local hotspot interface by default
+springdoc:
+  api-docs:
+    enabled: ${SPRINGDOC_API_DOCS_ENABLED:false}
+  swagger-ui:
+    enabled: ${SPRINGDOC_SWAGGER_UI_ENABLED:false}
+
+casms:
+  edge:
+    deployment-mode: ${CASMS_DEPLOYMENT_MODE:edge}
+    node-id: ${CASMS_EDGE_NODE_ID:DEMO-SHIP-001}
+    cloud-base-url: ${CASMS_CLOUD_BASE_URL:https://fcraft.io.vn/api}
+    sync-enabled: ${CASMS_EDGE_SYNC_ENABLED:true}
+    sync-token: ${CASMS_EDGE_SYNC_TOKEN:}
+    poll-interval-ms: ${CASMS_EDGE_POLL_INTERVAL_MS:5000}
+    batch-size: ${CASMS_EDGE_BATCH_SIZE:50}
+    max-batch-bytes: ${CASMS_EDGE_MAX_BATCH_BYTES:524288}
+    connect-timeout-ms: ${CASMS_EDGE_CONNECT_TIMEOUT_MS:5000}
+    read-timeout-ms: ${CASMS_EDGE_READ_TIMEOUT_MS:20000}
+    max-retry-delay-seconds: ${CASMS_EDGE_MAX_RETRY_DELAY_SECONDS:300}
+    lease-seconds: ${CASMS_EDGE_LEASE_SECONDS:120}
+  # Disable Cloud-only external side effects on Edge node
+  payment:
+    scheduler:
+      enabled: false
+    guest-card-simulation-enabled: false
+    gateway:
+      mock:
+        enabled: false
+  booking-email:
+    enabled: false
+  employee-activation-email:
+    enabled: false
+  staff-assignment-email:
+    enabled: false
+
+logging:
+  level:
+    root: WARN
+    com.casms: INFO
+    com.casms.edge: INFO

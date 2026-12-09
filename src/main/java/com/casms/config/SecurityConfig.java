@@ -58,6 +58,7 @@ public class SecurityConfig {
                         csrf ->
                                 csrf.ignoringRequestMatchers(
                                         new AntPathRequestMatcher("/auth/**"),
+                                        new AntPathRequestMatcher("/edge/**"),
                                         new AntPathRequestMatcher("/booking/**"),
                                         new AntPathRequestMatcher("/payment/sepay/**"),
                                         new AntPathRequestMatcher("/payment/guest/**"),
@@ -99,6 +100,20 @@ public class SecurityConfig {
                                     auth.requestMatchers("/h2-console/**").permitAll();
                                 }
                                 auth.requestMatchers(
+                                                HttpMethod.GET,
+                                                "/edge/health",
+                                                "/edge/bootstrap/**",
+                                                "/edge/sync/pull",
+                                                "/edge/sync/status")
+                                        .permitAll()
+                                        .requestMatchers(
+                                                HttpMethod.POST,
+                                                "/edge/claim",
+                                                "/edge/ownership/return",
+                                                "/edge/sync/push",
+                                                "/edge/sync/ack")
+                                        .permitAll()
+                                        .requestMatchers(
                                                 HttpMethod.POST,
                                                 "/auth/login",
                                                 "/auth/booking-account/activate",
