@@ -96,32 +96,33 @@ public class OpenApiConfig {
                                                 .description("Nhập JWT Bearer token để xác thực các API bảo mật.")));
     }
 
-    private GroupedOpenApi buildGroup(String groupName) {
+    private GroupedOpenApi buildGroup(String groupSlug, String displayName) {
         var builder = GroupedOpenApi.builder()
-                .group(groupName)
+                .group(groupSlug)
+                .displayName(displayName)
                 .pathsToMatch("/**")
                 .addOperationCustomizer(casmsOpenApiCustomizer)
                 .addOpenApiCustomizer(casmsOpenApiCustomizer);
-        if (!CasmsOpenApiMetadata.GRP_00_ALL.equals(groupName)) {
+        if (!CasmsOpenApiMetadata.GRP_00_ALL.equals(displayName)) {
             builder.addOpenApiMethodFilter(method ->
-                    groupName.equals(CasmsOpenApiMetadata.resolve(method).group()));
+                    displayName.equals(CasmsOpenApiMetadata.resolve(method).group()));
         }
         return builder.build();
     }
 
-    @Bean public GroupedOpenApi group00All() { return buildGroup(CasmsOpenApiMetadata.GRP_00_ALL); }
-    @Bean public GroupedOpenApi group01Auth() { return buildGroup(CasmsOpenApiMetadata.GRP_01_AUTH); }
-    @Bean public GroupedOpenApi group02Fleet() { return buildGroup(CasmsOpenApiMetadata.GRP_02_FLEET); }
-    @Bean public GroupedOpenApi group03Ship3dBle() { return buildGroup(CasmsOpenApiMetadata.GRP_03_3D_BLE); }
-    @Bean public GroupedOpenApi group04Ports() { return buildGroup(CasmsOpenApiMetadata.GRP_04_PORTS); }
-    @Bean public GroupedOpenApi group05Suppliers() { return buildGroup(CasmsOpenApiMetadata.GRP_05_SUPPLIERS); }
-    @Bean public GroupedOpenApi group06Services() { return buildGroup(CasmsOpenApiMetadata.GRP_06_SERVICES); }
-    @Bean public GroupedOpenApi group07CruisePlanning() { return buildGroup(CasmsOpenApiMetadata.GRP_07_CRUISE_PLANNING); }
-    @Bean public GroupedOpenApi group08Booking() { return buildGroup(CasmsOpenApiMetadata.GRP_08_BOOKING); }
-    @Bean public GroupedOpenApi group09Passenger() { return buildGroup(CasmsOpenApiMetadata.GRP_09_PASSENGER); }
-    @Bean public GroupedOpenApi group10Operations() { return buildGroup(CasmsOpenApiMetadata.GRP_10_OPERATIONS); }
-    @Bean public GroupedOpenApi group11Pos() { return buildGroup(CasmsOpenApiMetadata.GRP_11_POS); }
-    @Bean public GroupedOpenApi group12Finance() { return buildGroup(CasmsOpenApiMetadata.GRP_12_FINANCE); }
-    @Bean public GroupedOpenApi group13Admin() { return buildGroup(CasmsOpenApiMetadata.GRP_13_ADMIN); }
-    @Bean public GroupedOpenApi group99Legacy() { return buildGroup(CasmsOpenApiMetadata.GRP_99_LEGACY); }
+    @Bean public GroupedOpenApi group00All() { return buildGroup("00-all", CasmsOpenApiMetadata.GRP_00_ALL); }
+    @Bean public GroupedOpenApi group01Auth() { return buildGroup("01-auth-identity", CasmsOpenApiMetadata.GRP_01_AUTH); }
+    @Bean public GroupedOpenApi group02Fleet() { return buildGroup("02-fleet", CasmsOpenApiMetadata.GRP_02_FLEET); }
+    @Bean public GroupedOpenApi group03Ship3dBle() { return buildGroup("03-ship-3d-ble", CasmsOpenApiMetadata.GRP_03_3D_BLE); }
+    @Bean public GroupedOpenApi group04Ports() { return buildGroup("04-ports-destinations", CasmsOpenApiMetadata.GRP_04_PORTS); }
+    @Bean public GroupedOpenApi group05Suppliers() { return buildGroup("05-suppliers-workforce", CasmsOpenApiMetadata.GRP_05_SUPPLIERS); }
+    @Bean public GroupedOpenApi group06Services() { return buildGroup("06-services-activities", CasmsOpenApiMetadata.GRP_06_SERVICES); }
+    @Bean public GroupedOpenApi group07CruisePlanning() { return buildGroup("07-cruise-planning", CasmsOpenApiMetadata.GRP_07_CRUISE_PLANNING); }
+    @Bean public GroupedOpenApi group08Booking() { return buildGroup("08-booking-contracts", CasmsOpenApiMetadata.GRP_08_BOOKING); }
+    @Bean public GroupedOpenApi group09Passenger() { return buildGroup("09-passenger", CasmsOpenApiMetadata.GRP_09_PASSENGER); }
+    @Bean public GroupedOpenApi group10Operations() { return buildGroup("10-cruise-operations", CasmsOpenApiMetadata.GRP_10_OPERATIONS); }
+    @Bean public GroupedOpenApi group11Pos() { return buildGroup("11-pos-inventory", CasmsOpenApiMetadata.GRP_11_POS); }
+    @Bean public GroupedOpenApi group12Finance() { return buildGroup("12-finance-settlement", CasmsOpenApiMetadata.GRP_12_FINANCE); }
+    @Bean public GroupedOpenApi group13Admin() { return buildGroup("13-system-admin", CasmsOpenApiMetadata.GRP_13_ADMIN); }
+    @Bean public GroupedOpenApi group99Legacy() { return buildGroup("99-legacy", CasmsOpenApiMetadata.GRP_99_LEGACY); }
 }

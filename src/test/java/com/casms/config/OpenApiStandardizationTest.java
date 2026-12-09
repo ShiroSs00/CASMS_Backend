@@ -148,7 +148,10 @@ class OpenApiStandardizationTest {
                 config.group10Operations(), config.group11Pos(), config.group12Finance(),
                 config.group13Admin(), config.group99Legacy());
         assertEquals(15, beans.size());
-        assertEquals(CasmsOpenApiMetadata.allGroups(), beans.stream().map(org.springdoc.core.models.GroupedOpenApi::getGroup).toList());
+        assertEquals(CasmsOpenApiMetadata.allGroups(), beans.stream().map(org.springdoc.core.models.GroupedOpenApi::getDisplayName).toList());
+        for (var b : beans) {
+            assertTrue(b.getGroup().matches("^[0-9]{2}-[a-z0-9-]+$"), "Group URL slug must be URL-safe: " + b.getGroup());
+        }
 
         System.out.printf("OPENAPI_METRICS controllers=%d operations=%d tags=%d groups=%d pageable=%d public=%d legacy410=%d%n",
                 defs.size(), totalOperations, observedTags.size(), beans.size(), pageableOperations, publicOperations, legacy410Operations);
