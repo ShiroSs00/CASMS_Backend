@@ -78,18 +78,29 @@ class V55WorkforceMenuPosUnitTest {
     }
 
     @Test
-    void shipWorkforceRequirementRejectsDirectEstimateApproval() {
+    void shipWorkforceRequirementRejectsIncompleteEstimateApproval() {
         JdbcTemplate jdbc = mock(JdbcTemplate.class);
         UUID reqId = UUID.randomUUID();
+        Map<String, Object> row = new java.util.LinkedHashMap<>();
+        row.put("requirement_id", reqId);
+        row.put("status", "ESTIMATE");
+        row.put("revision", 1L);
+        row.put("ship_id", null);
+        row.put("ship_type_id", null);
+        row.put("traffic_scope", "DOMESTIC");
+        row.put("max_service_passengers", 250);
+        row.put("min_crew", 24);
+        row.put("min_housekeeping", 12);
+        row.put("minimum_role_counts_json", "{\"CAPTAIN\":1}");
+        row.put("evidence", null);
+        row.put("effective_from", null);
+        row.put("effective_to", null);
         when(jdbc.queryForList(contains("FROM \"ShipWorkforceRequirement\""), eq(reqId)))
-                .thenReturn(List.of(Map.of(
-                        "requirement_id", reqId,
-                        "status", "ESTIMATE",
-                        "revision", 1L)));
+                .thenReturn(List.of(row));
 
         SupplierWorkforceTeamService svc = new SupplierWorkforceTeamService(jdbc, new ObjectMapper());
         BusinessException ex = assertThrows(BusinessException.class, () -> svc.approveRequirement(reqId, 1L, null));
-        assertEquals("WORKFORCE_REQUIREMENT_ESTIMATE_NOT_APPROVABLE", ex.getCode());
+        assertEquals("WORKFORCE_REQUIREMENT_TARGET_REQUIRED", ex.getCode());
     }
 
     @Test

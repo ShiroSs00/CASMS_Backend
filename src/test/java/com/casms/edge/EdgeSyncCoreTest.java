@@ -295,4 +295,60 @@ class EdgeSyncCoreTest {
                 () -> stopService.substitute(stopId, otherStopId));
         assertEquals("STOP_SUBSTITUTION_OUT_OF_SCOPE", scopeEx.getCode());
     }
+
+    @Test
+    void edgeSync_internetOutageReleasesBatchForRetryAndMarksSyncedOnlyAfterReconnectAck() {
+        UUID evId = UUID.randomUUID();
+        UUID txId = UUID.randomUUID();
+
+        // 1) Simulate Internet outage: releaseBatchForRetry schedules exponential backoff, keeps OnboardTransaction PENDING
+        when(jdbc.queryForList(contains("SELECT attempts FROM \"SyncOutbox\""), eq(Integer.class), eq(evId)))
+                .thenReturn(List.of(1));
+        edgeSyncService.releaseBatchForRetry(List.of(evId), "ConnectException: network unreachable");
+
+        verify(jdbc).update(contains("SET status = 'PENDING'"), any(), contains("network unreachable"), eq(evId));
+        verify(jdbc, never()).update(contains("UPDATE \"OnboardTransaction\""), any(), any());
+
+        // 2) Simulate reconnect + Cloud ACK (APPLIED) -> marks Outbox and OnboardTransaction SYNCED
+        when(jdbc.queryForList(contains("SELECT aggregate_type, aggregate_id, payload::text"), eq(evId)))
+                .thenReturn(List.of(Map.of("aggregate_type", "ONBOARD_TRANSACTION", "aggregate_id", txId, "payload", "{}")));
+        edgeSyncService.applyAckResults(List.of(
+                new EdgeSyncDtos.SyncAckItem(evId, 1L, EdgeSyncDtos.SyncApplyStatus.APPLIED, null, null, Map.of())));
+
+        verify(jdbc).update(contains("SET status = 'SYNCED'"), any(), eq(evId));
+        verify(jdbc).update(contains("UPDATE \"OnboardTransaction\""), any(), eq(txId));
+    }
+
+    @Test
+    void edgeSync_laptopRestartRecoversExpiredSyncingLeasesBeforeClaimingBatch() {
+        when(jdbc.queryForList(contains("FROM \"SyncOutbox\""), eq(UUID.class), eq("EDGE_TO_CLOUD"), any(), eq(10)))
+                .thenReturn(List.of());
+
+        List<EdgeSyncDtos.SyncEventEnvelope> batch = edgeSyncService.claimOutboxBatch("EDGE_TO_CLOUD", 10);
+        assertTrue(batch.isEmpty());
+        // Verify expired SYNCING leases (e.g., after laptop crash/restart) are released back to PENDING first
+        verify(jdbc).update(contains("lease_expires_at <="), eq("EDGE_TO_CLOUD"), any());
+    }
+
+    @Test
+    void edgeOwnership_returnSucceedsOncePendingEventsReachZero() {
+        UUID cruiseId = UUID.randomUUID();
+        EdgeSyncDtos.OwnershipView activeView = new EdgeSyncDtos.OwnershipView(
+                cruiseId, "edge-laptop-01", 1L, "EDGE_ACTIVE",
+                Instant.now(), "abc", Instant.now(), Instant.now(), null, Instant.now(), 5L, 0);
+        EdgeSyncDtos.OwnershipView returnedView = new EdgeSyncDtos.OwnershipView(
+                cruiseId, "edge-laptop-01", 1L, "RETURNED",
+                Instant.now(), "abc", Instant.now(), Instant.now(), Instant.now(), Instant.now(), 5L, 0);
+
+        when(jdbc.query(contains("\"CruiseEdgeOwnership\""), any(RowMapper.class), eq(cruiseId)))
+                .thenReturn(List.of(activeView))
+                .thenReturn(List.of(returnedView));
+
+        EdgeSyncDtos.OwnershipView result = cloudOwnership.returnOwnership(
+                new EdgeSyncDtos.ReturnOwnershipRequest(cruiseId, "edge-laptop-01", 1L, 0));
+
+        assertEquals("RETURNED", result.status());
+        assertNotNull(result.returnedAt());
+        verify(jdbc).update(contains("SET status = 'RETURNED'"), any(), any(), any(), eq(cruiseId));
+    }
 }

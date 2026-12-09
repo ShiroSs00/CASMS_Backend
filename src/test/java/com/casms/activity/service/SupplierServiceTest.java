@@ -9,6 +9,8 @@ import com.casms.activity.enums.SupplierStatus;
 import com.casms.activity.enums.SupplierVerificationStatus;
 import com.casms.activity.repository.ShoreExcursionRepository;
 import com.casms.activity.repository.SupplierRepository;
+import com.casms.common.exception.BusinessException;
+import org.springframework.jdbc.core.JdbcTemplate;
 
 import jakarta.persistence.EntityNotFoundException;
 
@@ -30,6 +32,8 @@ class SupplierServiceTest {
 
     @Mock private ShoreExcursionRepository shoreExcursionRepository;
 
+    @Mock private JdbcTemplate jdbc;
+
     @InjectMocks private SupplierService supplierService;
 
     private UUID supplierId;
@@ -40,6 +44,7 @@ class SupplierServiceTest {
         supplierId = UUID.randomUUID();
 
         supplier = new Supplier();
+        supplier.setSupplierId(supplierId);
         supplier.setSupplierName("Local Travel");
         supplier.setContactName("Nguyen Van A");
         supplier.setStatus(SupplierStatus.INACTIVE);
@@ -48,12 +53,13 @@ class SupplierServiceTest {
 
     @Test
     void list_returnsAllSuppliers() {
-        when(supplierRepository.findAll()).thenReturn(List.of(supplier));
+        when(jdbc.queryForList(anyString(), eq(UUID.class))).thenReturn(List.of(supplierId));
+        when(supplierRepository.findAllById(List.of(supplierId))).thenReturn(List.of(supplier));
 
         List<Supplier> result = supplierService.list();
 
         assertEquals(1, result.size());
-        verify(supplierRepository).findAll();
+        verify(supplierRepository).findAllById(List.of(supplierId));
     }
 
     @Test
@@ -79,8 +85,10 @@ class SupplierServiceTest {
     void deleteUnused_supplierInUse_throwsException() {
         when(supplierRepository.findById(supplierId)).thenReturn(Optional.of(supplier));
         when(shoreExcursionRepository.existsBySupplier_SupplierId(supplierId)).thenReturn(true);
+        lenient().when(jdbc.queryForObject(anyString(), eq(Integer.class), any())).thenReturn(0);
 
-        assertThrows(IllegalStateException.class, () -> supplierService.deleteUnused(supplierId));
+        BusinessException ex = assertThrows(BusinessException.class, () -> supplierService.deleteUnused(supplierId));
+        assertEquals("SUPPLIER_IN_USE", ex.getCode());
 
         verify(supplierRepository, never()).delete(any(Supplier.class));
     }
@@ -89,6 +97,7 @@ class SupplierServiceTest {
     void deleteUnused_supplierNotInUse_deletesSupplier() {
         when(supplierRepository.findById(supplierId)).thenReturn(Optional.of(supplier));
         when(shoreExcursionRepository.existsBySupplier_SupplierId(supplierId)).thenReturn(false);
+        lenient().when(jdbc.queryForObject(anyString(), eq(Integer.class), any())).thenReturn(0);
 
         supplierService.deleteUnused(supplierId);
 

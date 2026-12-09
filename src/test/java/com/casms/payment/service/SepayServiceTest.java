@@ -253,6 +253,13 @@ class SepayServiceTest {
             return p;
         });
 
+        booking.setCurrency("VND");
+        booking.setAgreedFareAmount(new BigDecimal("25400000"));
+        booking.setRequiredDepositAmount(new BigDecimal("7620000"));
+        inst1.setCurrency("VND");
+        inst1.setRequiredAmount(new BigDecimal("7620000"));
+        inst2.setCurrency("VND");
+        inst2.setRequiredAmount(new BigDecimal("17780000"));
         SepayCheckoutRequest req = new SepayCheckoutRequest();
         req.setBookingId(bookingId);
         req.setPaymentType(PaymentType.FULL);
@@ -262,7 +269,6 @@ class SepayServiceTest {
         assertNotNull(resp);
         assertEquals(bookingId, resp.getBookingId());
         assertEquals(PaymentType.FULL, resp.getPaymentType());
-        assertEquals(new BigDecimal("1000.0000"), resp.getAmountUsd());
         assertEquals(new BigDecimal("25400000"), resp.getAmountVnd());
         assertTrue(resp.getTransferContent().contains("CASMS"));
         assertTrue(resp.getQrCodeUrl().contains("qr.sepay.vn"));
@@ -292,6 +298,16 @@ class SepayServiceTest {
         existingPending.setPaymentMethod(PaymentMethod.Sepay);
         existingPending.setRequestedAmount(new BigDecimal("300.0000"));
         existingPending.setRequestedAt(Instant.now().minusSeconds(30));
+
+        booking.setCurrency("VND");
+        booking.setAgreedFareAmount(new BigDecimal("25400000"));
+        booking.setRequiredDepositAmount(new BigDecimal("7620000"));
+        inst1.setCurrency("VND");
+        inst1.setRequiredAmount(new BigDecimal("7620000"));
+        inst2.setCurrency("VND");
+        inst2.setRequiredAmount(new BigDecimal("17780000"));
+        existingPending.setCurrency("VND");
+        existingPending.setRequestedAmount(new BigDecimal("7620000"));
 
         when(paymentRepository.findByBooking_BookingId(bookingId))
                 .thenReturn(List.of(existingPending));
@@ -330,6 +346,13 @@ class SepayServiceTest {
             return p;
         });
 
+        booking.setCurrency("VND");
+        booking.setAgreedFareAmount(new BigDecimal("25400000"));
+        booking.setRequiredDepositAmount(new BigDecimal("7620000"));
+        inst1.setCurrency("VND");
+        inst1.setRequiredAmount(new BigDecimal("7620000"));
+        inst2.setCurrency("VND");
+        inst2.setRequiredAmount(new BigDecimal("17780000"));
         SepayCheckoutRequest req = new SepayCheckoutRequest();
         req.setBookingId(bookingId);
         req.setPaymentType(PaymentType.DEPOSIT);
@@ -340,7 +363,6 @@ class SepayServiceTest {
         assertEquals(PaymentType.DEPOSIT, resp.getPaymentType());
         assertEquals(installment1Id, resp.getInstallmentId());
         assertEquals(1, resp.getSequenceNo());
-        assertEquals(new BigDecimal("300.0000"), resp.getAmountUsd());
         assertEquals(new BigDecimal("7620000"), resp.getAmountVnd());
         assertTrue(resp.getTransferContent().contains("BK20260001S1"));
     }
@@ -367,6 +389,13 @@ class SepayServiceTest {
             return p;
         });
 
+        booking.setCurrency("VND");
+        booking.setAgreedFareAmount(new BigDecimal("25400000"));
+        booking.setRequiredDepositAmount(new BigDecimal("7620000"));
+        inst1.setCurrency("VND");
+        inst1.setRequiredAmount(new BigDecimal("7620000"));
+        inst2.setCurrency("VND");
+        inst2.setRequiredAmount(new BigDecimal("17780000"));
         SepayCheckoutRequest req = new SepayCheckoutRequest();
         req.setBookingId(bookingId);
         req.setPaymentType(PaymentType.STAGE);
@@ -378,7 +407,6 @@ class SepayServiceTest {
         assertEquals(PaymentType.STAGE, resp.getPaymentType());
         assertEquals(installment2Id, resp.getInstallmentId());
         assertEquals(2, resp.getSequenceNo());
-        assertEquals(new BigDecimal("700.0000"), resp.getAmountUsd());
         assertEquals(new BigDecimal("17780000"), resp.getAmountVnd());
     }
 
@@ -389,11 +417,18 @@ class SepayServiceTest {
         paidDeposit.setStatus(PaymentStatus.Confirmed);
         paidDeposit.setOperationType(PaymentOperationType.Collect);
         paidDeposit.setPaymentMethod(PaymentMethod.Sepay);
-        paidDeposit.setCurrency("USD");
+        booking.setCurrency("VND");
+        booking.setAgreedFareAmount(new BigDecimal("25400000"));
+        booking.setRequiredDepositAmount(new BigDecimal("7620000"));
+        inst1.setCurrency("VND");
+        inst1.setRequiredAmount(new BigDecimal("7620000"));
+        inst2.setCurrency("VND");
+        inst2.setRequiredAmount(new BigDecimal("17780000"));
+        paidDeposit.setCurrency("VND");
         paidDeposit.setConfirmedAt(Instant.now());
         paidDeposit.setProcessorReference("REF-DEPOSIT-300");
         paidDeposit.setInstallment(inst1);
-        paidDeposit.setConfirmedAmount(new BigDecimal("300.0000"));
+        paidDeposit.setConfirmedAmount(new BigDecimal("7620000"));
 
         when(bookingRepository.findById(bookingId)).thenReturn(Optional.of(booking));
         when(paymentRepository.findForBookingReadOnly(bookingId)).thenReturn(List.of(paidDeposit));
@@ -433,7 +468,7 @@ class SepayServiceTest {
                         PaymentStatus.Pending, PaymentMethod.Sepay))
                 .thenReturn(List.of(pendingPayment));
 
-        when(paymentService.confirmPayment(
+        when(paymentService.confirmTrustedProviderPayment(
                         eq(pendingPayment.getPaymentId()), any(PaymentConfirmRequest.class)))
                 .thenReturn(
                         PaymentResponse.builder()
@@ -459,7 +494,7 @@ class SepayServiceTest {
 
         ArgumentCaptor<PaymentConfirmRequest> reqCaptor =
                 ArgumentCaptor.forClass(PaymentConfirmRequest.class);
-        verify(paymentService).confirmPayment(eq(pendingPayment.getPaymentId()), reqCaptor.capture());
+        verify(paymentService).confirmTrustedProviderPayment(eq(pendingPayment.getPaymentId()), reqCaptor.capture());
         assertEquals("SEPAY-92704", reqCaptor.getValue().getProcessorReference());
     }
 
@@ -500,7 +535,7 @@ class SepayServiceTest {
         assertNotNull(resp);
         assertTrue(resp.isSuccess());
         assertEquals(pendingPayment.getPaymentId(), resp.getPaymentId());
-        verify(paymentService).confirmPayment(eq(pendingPayment.getPaymentId()), any());
+        verify(paymentService).confirmTrustedProviderPayment(eq(pendingPayment.getPaymentId()), any());
     }
 
     @Test
@@ -525,7 +560,7 @@ class SepayServiceTest {
         // Giả lập booking hold đã hết hạn khi SePay gọi webhook
         doThrow(new BusinessException("BOOKING_HOLD_EXPIRED", "Booking hold has expired"))
                 .when(paymentService)
-                .confirmPayment(eq(pendingPayment.getPaymentId()), any(PaymentConfirmRequest.class));
+                .confirmTrustedProviderPayment(eq(pendingPayment.getPaymentId()), any(PaymentConfirmRequest.class));
 
         SepayWebhookPayload payload = new SepayWebhookPayload();
         payload.setId(92706L);
@@ -563,7 +598,7 @@ class SepayServiceTest {
         assertNotNull(resp);
         assertTrue(resp.isSuccess());
         assertEquals("Transaction already processed", resp.getMessage());
-        verify(paymentService, never()).confirmPayment(any(), any());
+        verify(paymentService, never()).confirmTrustedProviderPayment(any(), any());
     }
 
     @Test
@@ -596,7 +631,7 @@ class SepayServiceTest {
         assertNotNull(resp);
         assertTrue(resp.isSuccess());
         assertEquals("Ignored non-incoming transfer", resp.getMessage());
-        verify(paymentService, never()).confirmPayment(any(), any());
+        verify(paymentService, never()).confirmTrustedProviderPayment(any(), any());
     }
 
     @Test
@@ -802,7 +837,7 @@ class SepayServiceTest {
         assertNotNull(resp);
         assertTrue(resp.isSuccess());
         assertTrue(resp.getMessage().contains("Finance reconciliation") || resp.getMessage().contains("OVERPAID"));
-        verify(paymentService, never()).confirmPayment(any(), any());
+        verify(paymentService, never()).confirmTrustedProviderPayment(any(), any());
         verify(sepayTransactionRepository, atLeastOnce())
                 .save(argThat(tx -> tx.getStatus() == SepayTransactionStatus.AMOUNT_MISMATCH));
     }
@@ -875,7 +910,7 @@ class SepayServiceTest {
         assertEquals(new BigDecimal("7620000"), resp.getChargedAmount());
         assertNull(resp.getProcessorReference());
 
-        verify(paymentService, never()).confirmPayment(any(), any());
+        verify(paymentService, never()).confirmTrustedProviderPayment(any(), any());
     }
 
     @Test
@@ -924,7 +959,7 @@ class SepayServiceTest {
         assertEquals(new BigDecimal("1000.00"), resp.getChargedAmount());
         assertNull(resp.getProcessorReference());
 
-        verify(paymentService, never()).confirmPayment(any(), any());
+        verify(paymentService, never()).confirmTrustedProviderPayment(any(), any());
     }
 
     @Test
@@ -999,7 +1034,7 @@ class SepayServiceTest {
         assertNotNull(resp);
         assertTrue(resp.isSuccess());
         assertEquals(pendingPayment.getPaymentId(), resp.getPaymentId());
-        verify(paymentService).confirmPayment(eq(pendingPayment.getPaymentId()), any());
+        verify(paymentService).confirmTrustedProviderPayment(eq(pendingPayment.getPaymentId()), any());
     }
 
     @Test

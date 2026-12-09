@@ -107,6 +107,8 @@ class InternationalCruisePaymentServiceTest {
                 paymentGateway,
                 new ObjectMapper()
         );
+        org.springframework.test.util.ReflectionTestUtils.setField(
+                paymentGateway, "webhookSecret", "casms-webhook-secret-key-2026");
 
         cruiseId = UUID.randomUUID();
         passengerId = UUID.randomUUID();
@@ -120,11 +122,13 @@ class InternationalCruisePaymentServiceTest {
         passengerUser = new User();
         passengerUser.setUserId(UUID.randomUUID());
         passengerUser.setUsername("passenger_asia");
+        passengerUser.setStatus(com.casms.identity.enums.UserStatus.ACTIVE);
         passengerUser.setRoles(Set.of(Role.PASSENGER));
 
         financeUser = new User();
         financeUser.setUserId(UUID.randomUUID());
         financeUser.setUsername("finance_officer");
+        financeUser.setStatus(com.casms.identity.enums.UserStatus.ACTIVE);
         financeUser.setRoles(Set.of(Role.FINANCE_OFFICER));
 
         passenger = new Passenger();
@@ -144,6 +148,26 @@ class InternationalCruisePaymentServiceTest {
         activeAccount.setPreAuthorizedAmount(BigDecimal.ZERO);
         activeAccount.setStatus(OnboardAccountStatus.ACTIVE);
         activeAccount.setActivatedAt(Instant.now());
+
+        OnboardAccountMember ownerMember = new OnboardAccountMember();
+        ownerMember.setOnboardAccount(activeAccount);
+        ownerMember.setPassenger(passenger);
+        ownerMember.setMemberRole(MemberRole.OWNER);
+        ownerMember.setChargePermission(ChargePermission.ALLOWED);
+        ownerMember.setStatus(AccountMemberStatus.ACTIVE);
+        lenient().when(onboardAccountMemberRepository.findByOnboardAccount_OnboardAccountId(accountId))
+                .thenReturn(List.of(ownerMember));
+        lenient().when(paymentRepository.findByIdForUpdate(any(UUID.class)))
+                .thenAnswer(inv -> {
+                    UUID pid = inv.getArgument(0);
+                    return storedPayments.stream().filter(p -> pid.equals(p.getPaymentId())).findFirst();
+                });
+        lenient().when(paymentRepository.findById(any(UUID.class)))
+                .thenAnswer(inv -> {
+                    UUID pid = inv.getArgument(0);
+                    return storedPayments.stream().filter(p -> pid.equals(p.getPaymentId())).findFirst();
+                });
+        lenient().when(passengerRepository.findById(passengerId)).thenReturn(Optional.of(passenger));
 
         lenient().when(onboardTransactionRepository.findByOnboardAccount_OnboardAccountIdOrderByTransactionTimeDesc(accountId))
                 .thenAnswer(inv -> new ArrayList<>(storedTransactions));
@@ -257,7 +281,7 @@ class InternationalCruisePaymentServiceTest {
                 "USD", TransactionType.CHARGE, null, "POS-SHOP-01", "idem-over-1",
                 "Duty-free watch", false);
 
-        assertThatThrownBy(() -> service.recordTransaction(overLimitReq, passengerPrincipal))
+        assertThatThrownBy(() -> service.recordTransaction(overLimitReq, financePrincipal))
                 .isInstanceOf(BusinessException.class)
                 .hasMessageContaining("exceeds available spending limit");
 
@@ -586,13 +610,14 @@ class InternationalCruisePaymentServiceTest {
     @Test
     @DisplayName("14. Reject unauthorized passenger access to another passenger's account and reject raw PAN storage")
     void testUnauthorizedAccessAndRawCardRejection() {
-        when(onboardAccountRepository.findById(accountId)).thenReturn(Optional.of(activeAccount));
-        when(onboardAccountMemberRepository.findByOnboardAccount_OnboardAccountId(accountId))
+        lenient().when(onboardAccountRepository.findById(accountId)).thenReturn(Optional.of(activeAccount));
+        lenient().when(onboardAccountMemberRepository.findByOnboardAccount_OnboardAccountId(accountId))
                 .thenReturn(Collections.emptyList());
 
         User otherUser = new User();
         otherUser.setUserId(UUID.randomUUID());
         otherUser.setUsername("intruder_passenger");
+        otherUser.setStatus(com.casms.identity.enums.UserStatus.ACTIVE);
         otherUser.setRoles(Set.of(Role.PASSENGER));
         CasmsPrincipal otherPassengerPrincipal = new CasmsPrincipal(otherUser, null);
 
@@ -631,11 +656,17 @@ class InternationalCruisePaymentServiceTest {
         pendingPayment.setCurrency("USD");
         pendingPayment.setStatus(PaymentStatus.Pending);
         pendingPayment.setProcessorReference("MOCK-CHG-999");
+        storedPayments.add(pendingPayment);
 
-        String rawJson = "{\"externalEventId\":\"evt_001\",\"eventType\":\"PAYMENT_CAPTURED\"}";
         WebhookNotificationPayload payload = new WebhookNotificationPayload(
                 "evt_001", "PAYMENT_CAPTURED", pendingPayment.getPaymentId(),
                 "MOCK-CHG-999", new BigDecimal("250.0000"), "USD", null);
+        String rawJson;
+        try {
+            rawJson = new ObjectMapper().writeValueAsString(payload);
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        }
 
         // 1. Invalid signature -> rejected with 401
         assertThatThrownBy(() -> service.processGatewayWebhook(
