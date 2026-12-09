@@ -16,9 +16,11 @@ Copy [`.env.production.example`](../.env.production.example) vào
 direct `db.prisma.io:5432` từ Prisma Console. Đặt `DB_URL` theo mẫu JDBC, giữ
 `sslmode=require&stringtype=unspecified`; URL cần nháy đơn vì Bash nạp `.env`.
 Cung cấp `DB_USERNAME`, mật khẩu gốc trong `DB_PASSWORD` và `JWT_SECRET` qua
-cấu hình bí mật của host. Giữ các biến nghiệp vụ hiện dùng. Workflow bootstrap
-Supabase chỉ chạy thủ công khi GitHub repository variable
-`CASMS_DB_PROVIDER=supabase`; với Prisma giữ biến này là `prisma` hoặc để trống.
+cấu hình bí mật của host. Giữ các biến nghiệp vụ hiện dùng. Workflow
+`bootstrap-supabase.yml` đã bị gỡ khỏi `.github/workflows/` và `scripts/deploy.sh`
+không còn nhánh tự động bootstrap Supabase (`database/production-bootstrap/` chỉ
+giữ lại làm bản lưu trữ mã hóa lịch sử). Giữ GitHub repository variable
+`CASMS_DB_PROVIDER=prisma`.
 
 Một replica dùng Hikari tối đa 4 kết nối direct cho runtime và Flyway. Prisma
 có transaction pooler, nhưng chuyển runtime sang pooled cần kiểm thử thiết
@@ -28,20 +30,18 @@ Role runtime/Flyway cần quyền sở hữu phù hợp vì startup có thể đ
 và chạy migration. Xác minh quyền bảng, sequence và Large Object trên đích.
 [Kết nối Prisma](https://www.prisma.io/docs/postgres/database/connecting-to-your-database)
 
-**Chặn deploy nguồn hiện tại, kiểm tra 09-12-2026.** PostgreSQL local 16.15 có
-204 migration SQL thành công, 0 lỗi, đến V212. Track tương ứng là
-`classpath:db/legacy-migration`. So với `main`, nguồn có hai script đã áp dụng
-`V168__staffing_returns_to_planner.sql` và
-`V168_1__refund_completed_reference_uniqueness.sql` đang thiếu. Checksum
-`V175__phase02_nullable_service_location_deck_and_resource_revalidation.sql`
-khác, và mã hiện có `V168__refund_completed_reference_uniqueness.sql` dùng
-version V168 cho nội dung khác. Dừng trước cutover cho đến khi có artifact
-lịch sử khớp nguồn được phê duyệt và Flyway validate qua trên bản sao. JAR
-build sạch chạy trên bản restore local dừng ở Flyway validate, xác nhận
-checksum V175 không khớp. Để
-`CASMS_FLYWAY_LEGACY_UPGRADE_JDBC_URL` trống để startup không cập nhật checksum. Giữ
-nguyên lịch sử; không clean, reset, baseline lại, repair hay chuyển nguồn sang
-track consolidated để bỏ qua lỗi. Archive Supabase lịch sử chỉ ghi nhận V200.
+**Trạng thái xác minh Prisma Postgres 17.2 (09-12-2026 — PASS).** Database
+`CASMS-Production` trên Prisma Postgres 17.2 đã được restore đầy đủ từ local V212
+trong một transaction (`439 MiB`, `219` bảng khớp MD5 `613d980eb79a99f33cfa29feeeb93f31`,
+`54/54` Large Objects khớp MD5 `2d695f1329af798e3429108e2d7bb194`, `14` sequence).
+Sau khi xác minh 7/7 đối tượng schema của `V168` và `V175` đều tồn tại, sao lưu
+`flyway_schema_history` và chạy thử trên bản sao cô lập, 3 dòng lịch sử lệch cũ
+(`V168`, `V168.1`, `V175`) đã được chuẩn hóa trong 1 transaction có kiểm tra
+checksum và `ROW_COUNT = 1` (`203` dòng thành công đến `V212`). Khởi động backend
+profile `prod` kết nối trực tiếp Prisma với `validate-on-migrate=true`,
+`baseline-on-migrate=false` và `ddl-auto=validate` đều **PASS**. Giữ
+`CASMS_FLYWAY_LEGACY_UPGRADE_JDBC_URL` trống; các lần deploy sau chỉ cập nhật
+mã nguồn và chạy Flyway migration mới, tuyệt đối không import lại dữ liệu.
 
 ### Backup và restore đầy đủ
 

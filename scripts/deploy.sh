@@ -44,9 +44,12 @@ if [[ "${CASMS_DB_PROVIDER:-}" == "prisma" || "${DB_URL:-}" == *".db.prisma.io:"
       exit 1
       ;;
   esac
-elif [[ "${CASMS_DB_PROVIDER:-}" == "supabase" && "${CASMS_DB_BOOTSTRAP_ENABLED:-false}" == "true" ]]; then
-  echo "Kiểm tra điều kiện bootstrap Supabase một lần..."
-  bash database/production-bootstrap/bootstrap-supabase.sh
+fi
+
+# Lưu ý: Không chạy bất kỳ thao tác import/bootstrap database tự động nào khi deploy.
+# database/production-bootstrap/ chỉ giữ lại như bản lưu trữ mã hóa lịch sử.
+if [ "${CASMS_DB_BOOTSTRAP_ENABLED:-false}" = "true" ]; then
+  echo "Cảnh báo: CASMS_DB_BOOTSTRAP_ENABLED=true bị bỏ qua. Production Prisma đã chứa dữ liệu V212 và chỉ chạy Flyway migration mới."
 fi
 
 # 1. Dọn dẹp build cache docker cũ để giải phóng dung lượng đĩa
