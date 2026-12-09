@@ -1223,3 +1223,35 @@ Giữ nguyên toàn bộ field của `CruiseResponse` (`expectedPassengerCount`,
   3. `GET /api/cruise-plans/{cruiseId}/economics-forecast` (tải lại dự toán theo quy mô khách mới).
   4. `GET /api/cruise-plans/{cruiseId}` (nếu đang mở màn tổng quan/readiness để đồng bộ `revision` và `preparationSections`).
 
+---
+
+## Hoàn thiện Dự báo Kinh tế, Cơ cấu Phòng & Gói Dịch vụ (2026-12-09)
+
+### 1. Tồn kho phòng theo hạng cho CRM (`GET /api/cruise/{cruiseId}/inventory-summary`)
+- **Phân quyền:** `hasAnyAuthority('CRUISE_READ', 'BOOKING_READ', 'CRUISE_PREPARATION_SUBMIT', 'CRUISE_PREPARATION_CONFIRM')` — **không yêu cầu `CABIN_READ`**.
+- **Field additive trên từng phần tử `cabinTypeInventory[]` (`CabinTypeInventoryItem`):**
+  - `availableSingleCabins`: số phòng `AVAILABLE` hợp lệ có `capacity = 1` và `minimum_occupancy = 1`.
+  - `availableDoubleCabins`: số phòng `AVAILABLE` hợp lệ có `capacity >= 2` và `minimum_occupancy BETWEEN 1 AND 2`.
+  - `maxForecastRooms`: số phòng tối đa hợp lệ để lập cơ cấu dự báo (`availableSingleCabins + availableDoubleCabins`, loại trừ `MAINTENANCE`, `OUT_OF_SERVICE`, `OCCUPIED`).
+  - `maxForecastPassengers`: sức chứa thực tế tối đa (`availableSingleCabins + 2 × availableDoubleCabins`, tối đa 2 khách/phòng, **không** nhân dư khi cùng hạng có cả phòng 1 khách và 2 khách).
+
+### 2. Giả định dự báo (`GET / PUT /api/cruises/{cruiseId}/preparation/economics-assumption`)
+- **Bỏ yêu cầu nhập tay `forecastAvgOccupancy`:** BE tự tính `derivedAvgOccupancy = expectedPassengerCount / totalPlannedRooms` (làm tròn 2 chữ số thập phân) khi cơ cấu phòng hợp lệ.
+- **Đề xuất gói dịch vụ (`SERVICE_BUNDLE`):**
+  - `suggestedPackageCount` mặc định bằng tổng số phòng dự kiến có khách (`totalPlannedRooms`) khi hợp lệ (ví dụ 350 phòng & 600 khách → `suggestedPackageCount = 350`).
+  - Cho phép CRM nhập `forecastPackageCount = 0` (không dự kiến bán gói → `packagePriceBasis = "NONE"`, `packageRevenueVnd = 0`).
+  - Cho phép điều chỉnh trong khoảng `0..expectedPassengerCount`; nếu có đúng 1 gói `SERVICE_BUNDLE` trên chuyến (tự áp dụng voucher tự động không yêu cầu mã nếu có) thì tự lấy giá thuần; nếu có nhiều gói mà chưa truyền `forecastPackageNetVnd` sẽ trả `422 FORECAST_MULTI_PACKAGE_PRICE_REQUIRED` (**không** tự lấy trung bình giá).
+  - Response bổ sung `derivedAvgOccupancy`, `suggestedPackageCount`, `packageOptions[]`, `blockers[]`.
+- **Validation chặt trước khi ghi DB (`PUT /economics-assumption` — không lưu dữ liệu sai rồi trả `INCOMPLETE`):**
+  - `403 PREPARATION_BUDGET_EDIT_FORBIDDEN`, `409 STALE_REVISION`.
+  - `422 FORECAST_CABIN_TYPE_INVALID`, `422 FORECAST_CABIN_TYPE_DUPLICATE`, `422 FORECAST_ROOM_COUNT_INVALID`, `422 FORECAST_ROOMS_EXCEED_AVAILABLE`, `422 FORECAST_ROOMS_EXCEED_PASSENGERS`, `422 FORECAST_CAPACITY_INSUFFICIENT`, `422 FORECAST_BELOW_MINIMUM_OCCUPANCY`, `422 FORECAST_EXPECTED_PASSENGERS_REQUIRED`, `422 FORECAST_PACKAGE_COUNT_INVALID`, `422 FORECAST_PACKAGE_PRICE_INVALID`, `422 FORECAST_PACKAGE_PRICE_REQUIRED`, `422 FORECAST_MULTI_PACKAGE_PRICE_REQUIRED`, `422 FORECAST_MINIMUM_PASSENGERS_INVALID`, `422 FORECAST_AMOUNT_INVALID`.
+  - Cho phép lưu nháp khi chưa nhập cơ cấu phòng (`forecastRoomsByType` rỗng/null), nhưng dự báo sẽ mang trạng thái `INCOMPLETE` kèm blocker `FORECAST_ROOM_MIX_REQUIRED`.
+
+### 3. Dự báo kinh tế chuẩn hóa (`GET /api/cruises/{cruiseId}/preparation/economics-forecast`)
+- **Giữ nguyên 11 field cũ và bổ sung canonical breakdown:**
+  - Doanh thu: `roomRevenueVnd`, `packageRevenueVnd`, `ancillaryRevenueVnd`, `projectedMenuRevenueVnd`, `totalRevenueVnd`.
+  - Chi phí & Lợi nhuận: `fixedVnd`, `variablePerPassengerVnd`, `projectedCostVnd`, `projectedProfitVnd`, `profitMarginPercent` (đã chống tính trùng dòng chi phí nhân lực thủ công với hợp đồng nhân lực `ALL_IN`).
+  - Cơ cấu & Điểm hòa vốn: `derivedAvgOccupancy`, `plannedRoomsTotal`, `plannedRoomMaxCapacity`, `suggestedPackageCount`, `packagePriceBasis`, `breakEvenPassengers`, `minimumOperationalPassengers`, `breakEvenNote`, `blockers[]`.
+- **Readiness & Final Approval (`CruiseMainflowService`):** Khi chuyến đã có `CruiseEconomicsAssumption` nhưng dữ liệu bị stale/mâu thuẫn sau khi đổi số khách hoặc giá phòng stale, `planBlockers` tự trả `ECONOMICS_FORECAST_INVALID` để chặn duyệt.
+- **UI-03B (`PATCH /api/cruise/{cruiseId}/draft`):** Khi `expectedPassengerCount` thay đổi, BE **không** tự xóa/sửa cơ cấu phòng đã lưu mà đưa các blocker kinh tế phát sinh vào `passengerScaleImpact.blockers[]` để FE yêu cầu rà soát và refresh 3 API: `inventory-summary`, `economics-assumption`, `economics-forecast`.
+

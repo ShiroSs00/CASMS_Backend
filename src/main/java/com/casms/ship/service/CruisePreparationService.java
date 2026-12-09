@@ -305,25 +305,243 @@ public class CruisePreparationService {
                 "Phiên bản dự toán đã thay đổi hoặc không còn ở trạng thái chỉnh sửa.");
     }
 
+    public record PackagePriceOption(
+            UUID packageId, String packageCode, String packageName,
+            BigDecimal netPriceVnd, String status) {}
+
     public record ForecastAssumption(long revision, Integer minimumOperationalPassengers,
                                      BigDecimal forecastNetFareVnd, BigDecimal forecastAncillaryNetVnd,
                                      String assumptionNote,
                                      Map<String, Integer> forecastRoomsByType,
                                      Integer forecastPackageCount,
                                      BigDecimal forecastPackageNetVnd,
-                                     BigDecimal forecastAvgOccupancy) {
+                                     BigDecimal forecastAvgOccupancy,
+                                     BigDecimal derivedAvgOccupancy,
+                                     Integer suggestedPackageCount,
+                                     List<PackagePriceOption> packageOptions,
+                                     List<String> blockers) {
+        public ForecastAssumption(long revision, Integer minimumOperationalPassengers,
+                                  BigDecimal forecastNetFareVnd, BigDecimal forecastAncillaryNetVnd,
+                                  String assumptionNote,
+                                  Map<String, Integer> forecastRoomsByType,
+                                  Integer forecastPackageCount,
+                                  BigDecimal forecastPackageNetVnd,
+                                  BigDecimal forecastAvgOccupancy) {
+            this(revision, minimumOperationalPassengers, forecastNetFareVnd, forecastAncillaryNetVnd,
+                    assumptionNote, forecastRoomsByType, forecastPackageCount, forecastPackageNetVnd,
+                    forecastAvgOccupancy, forecastAvgOccupancy, null, List.of(), List.of());
+        }
+
         public ForecastAssumption(long revision, Integer minimumOperationalPassengers,
                                   BigDecimal forecastNetFareVnd, BigDecimal forecastAncillaryNetVnd,
                                   String assumptionNote) {
             this(revision, minimumOperationalPassengers, forecastNetFareVnd, forecastAncillaryNetVnd,
-                    assumptionNote, null, null, null, null);
+                    assumptionNote, null, null, null, null, null, null, List.of(), List.of());
         }
+    }
+
+    record CabinTypeForecastLimit(
+            String cabinType, int physicalRooms, int availableRooms, int doubleRooms, int minOcc1Rooms) {
+        int maxCapacityFor(int plannedRooms) {
+            return plannedRooms + Math.min(plannedRooms, doubleRooms);
+        }
+
+        int minOccupancyFor(int plannedRooms) {
+            return plannedRooms + Math.max(0, plannedRooms - minOcc1Rooms);
+        }
+    }
+
+    record RoomMixEvaluation(
+            Map<String, Integer> normalizedRooms,
+            int totalPlannedRooms,
+            int totalMaxCapacity,
+            int totalMinOccupancy,
+            BigDecimal derivedAvgOccupancy,
+            Integer suggestedPackageCount,
+            List<String> blockers) {
+        boolean valid() {
+            return blockers.isEmpty();
+        }
+    }
+
+    private static final Set<String> VALID_CABIN_TYPES = Set.of("INTERIOR", "OCEAN_VIEW", "BALCONY", "SUITE");
+    private static final String BREAK_EVEN_NOTE =
+            "Điểm hòa vốn ước tính dựa trên giả định chi phí biến đổi tuyến tính theo số khách; khác với ngưỡng khách tối thiểu vận hành (minimumOperationalPassengers).";
+
+    Map<String, CabinTypeForecastLimit> loadCabinForecastLimits(UUID cruiseId) {
+        Map<String, CabinTypeForecastLimit> map = new LinkedHashMap<>();
+        jdbc.query("""
+                SELECT b.cabin_type::text AS cabin_type,
+                       COUNT(*)::int AS physical_rooms,
+                       COUNT(*) FILTER (WHERE b.status::text='AVAILABLE' AND b.capacity>=1
+                           AND b.minimum_occupancy BETWEEN 1 AND LEAST(b.capacity, 2))::int AS available_rooms,
+                       COUNT(*) FILTER (WHERE b.status::text='AVAILABLE' AND b.capacity>=2
+                           AND b.minimum_occupancy BETWEEN 1 AND 2)::int AS double_rooms,
+                       COUNT(*) FILTER (WHERE b.status::text='AVAILABLE' AND b.capacity>=1
+                           AND b.minimum_occupancy = 1)::int AS min_occ_1_rooms
+                FROM "Cabin" b
+                JOIN "Cruise" c ON c.ship_id = b.ship_id
+                WHERE c.cruise_id = ?
+                GROUP BY b.cabin_type::text
+                """, rs -> {
+            String ct = rs.getString("cabin_type");
+            if (ct != null) {
+                String norm = ct.trim().toUpperCase(Locale.ROOT);
+                map.put(norm, new CabinTypeForecastLimit(
+                        norm, rs.getInt("physical_rooms"), rs.getInt("available_rooms"),
+                        rs.getInt("double_rooms"), rs.getInt("min_occ_1_rooms")));
+            }
+        }, cruiseId);
+        return map;
+    }
+
+    RoomMixEvaluation evaluateRoomMix(
+            Map<String, Integer> rawRooms,
+            Map<String, CabinTypeForecastLimit> limits,
+            Integer expectedPassengers) {
+        List<String> blockers = new ArrayList<>();
+        if (rawRooms == null || rawRooms.isEmpty()) {
+            return new RoomMixEvaluation(null, 0, 0, 0, null, null, List.of("FORECAST_ROOM_MIX_REQUIRED"));
+        }
+        Map<String, Integer> normalized = new LinkedHashMap<>();
+        int totalRooms = 0;
+        int totalMaxCap = 0;
+        int totalMinOcc = 0;
+        for (var entry : rawRooms.entrySet()) {
+            String rawKey = entry.getKey();
+            if (rawKey == null || rawKey.isBlank()) {
+                blockers.add("FORECAST_CABIN_TYPE_INVALID");
+                continue;
+            }
+            String normKey = rawKey.trim().toUpperCase(Locale.ROOT);
+            if (!VALID_CABIN_TYPES.contains(normKey)) {
+                blockers.add("FORECAST_CABIN_TYPE_INVALID:" + normKey);
+                continue;
+            }
+            if (normalized.containsKey(normKey)) {
+                blockers.add("FORECAST_CABIN_TYPE_DUPLICATE:" + normKey);
+                continue;
+            }
+            Integer val = entry.getValue();
+            if (val == null || val < 0) {
+                blockers.add("FORECAST_ROOM_COUNT_INVALID:" + normKey);
+                continue;
+            }
+            normalized.put(normKey, val);
+            if (val == 0) {
+                continue;
+            }
+            CabinTypeForecastLimit lim = limits.get(normKey);
+            int available = lim == null ? 0 : lim.availableRooms();
+            if (val > available) {
+                blockers.add("FORECAST_ROOMS_EXCEED_AVAILABLE:" + normKey);
+                continue;
+            }
+            totalRooms += val;
+            totalMaxCap += lim.maxCapacityFor(val);
+            totalMinOcc += lim.minOccupancyFor(val);
+        }
+        if (totalRooms == 0) {
+            if (blockers.isEmpty()) {
+                blockers.add("FORECAST_ROOM_MIX_REQUIRED");
+            }
+            return new RoomMixEvaluation(normalized, 0, 0, 0, null, null, List.copyOf(blockers));
+        }
+        BigDecimal derivedOcc = null;
+        Integer suggestedPkg = null;
+        if (expectedPassengers == null || expectedPassengers <= 0) {
+            blockers.add("FORECAST_EXPECTED_PASSENGERS_REQUIRED");
+        } else {
+            if (totalRooms > expectedPassengers) {
+                blockers.add("FORECAST_ROOMS_EXCEED_PASSENGERS");
+            }
+            if (expectedPassengers > totalMaxCap) {
+                blockers.add("FORECAST_CAPACITY_INSUFFICIENT");
+            }
+            if (expectedPassengers < totalMinOcc) {
+                blockers.add("FORECAST_BELOW_MINIMUM_OCCUPANCY");
+            }
+            derivedOcc = BigDecimal.valueOf(expectedPassengers)
+                    .divide(BigDecimal.valueOf(totalRooms), 2, java.math.RoundingMode.HALF_UP);
+            if (totalRooms <= expectedPassengers) {
+                suggestedPkg = totalRooms;
+            }
+        }
+        return new RoomMixEvaluation(normalized, totalRooms, totalMaxCap, totalMinOcc, derivedOcc, suggestedPkg, List.copyOf(blockers));
+    }
+
+    private List<PackagePriceOption> loadCruiseBundleOptions(UUID cruiseId) {
+        return jdbc.query("""
+                SELECT tp.tour_package_id, tp.package_code, tp.package_name, tp.status::text AS status,
+                       tp.base_price, tp.voucher_type, tp.voucher_value, tp.voucher_code, tp.voucher_max_discount
+                FROM "TourPackage" tp
+                WHERE tp.owner_cruise_id = ? AND tp.commercial_model = 'SERVICE_BUNDLE'
+                  AND tp.status::text IN ('ACTIVE', 'DRAFT', 'INACTIVE')
+                ORDER BY (tp.status::text = 'ACTIVE') DESC, tp.package_code ASC
+                """, (rs, i) -> {
+            BigDecimal gross = rs.getBigDecimal("base_price");
+            BigDecimal net = gross;
+            String vType = rs.getString("voucher_type");
+            BigDecimal vVal = rs.getBigDecimal("voucher_value");
+            String vCode = rs.getString("voucher_code");
+            BigDecimal vMax = rs.getBigDecimal("voucher_max_discount");
+            if (gross != null && gross.signum() > 0 && vType != null && vVal != null && vVal.signum() > 0
+                    && (vCode == null || vCode.isBlank())) {
+                BigDecimal disc = "PERCENT".equalsIgnoreCase(vType)
+                        ? gross.multiply(vVal).divide(BigDecimal.valueOf(100), 0, java.math.RoundingMode.HALF_UP)
+                        : vVal;
+                if (vMax != null && vMax.signum() > 0 && disc.compareTo(vMax) > 0) {
+                    disc = vMax;
+                }
+                net = gross.subtract(disc).max(BigDecimal.ZERO);
+            }
+            return new PackagePriceOption(
+                    rs.getObject("tour_package_id", UUID.class),
+                    rs.getString("package_code"),
+                    rs.getString("package_name"),
+                    net,
+                    rs.getString("status"));
+        }, cruiseId);
     }
 
     @Transactional(readOnly = true)
     public ForecastAssumption forecastAssumption(UUID cruiseId, CasmsPrincipal actor) {
         operatingBudget(cruiseId, actor);
-        return readForecastAssumption(cruiseId);
+        return enrichForecastAssumption(cruiseId, readForecastAssumption(cruiseId));
+    }
+
+    private ForecastAssumption enrichForecastAssumption(UUID cruiseId, ForecastAssumption raw) {
+        Integer expectedPax = jdbc.queryForList(
+                "SELECT expected_passenger_count FROM \"Cruise\" WHERE cruise_id=?", Integer.class, cruiseId)
+                .stream().findFirst().orElse(null);
+        var limits = loadCabinForecastLimits(cruiseId);
+        var mixEval = evaluateRoomMix(raw.forecastRoomsByType(), limits, expectedPax);
+        var bundleOptions = loadCruiseBundleOptions(cruiseId);
+        List<String> blockers = new ArrayList<>(mixEval.blockers());
+        if (raw.forecastPackageCount() != null) {
+            if (raw.forecastPackageCount() < 0
+                    || (expectedPax != null && expectedPax > 0 && raw.forecastPackageCount() > expectedPax)) {
+                blockers.add("FORECAST_PACKAGE_COUNT_INVALID");
+            } else if (raw.forecastPackageCount() > 0
+                    && (raw.forecastPackageNetVnd() == null || raw.forecastPackageNetVnd().signum() <= 0)) {
+                var pricedBundles = bundleOptions.stream()
+                        .filter(b -> b.netPriceVnd() != null && b.netPriceVnd().signum() > 0).toList();
+                if (pricedBundles.size() > 1) {
+                    blockers.add("FORECAST_MULTI_PACKAGE_PRICE_REQUIRED");
+                } else if (pricedBundles.isEmpty()) {
+                    blockers.add("FORECAST_PACKAGE_PRICE_REQUIRED");
+                }
+            }
+        }
+        return new ForecastAssumption(
+                raw.revision(), raw.minimumOperationalPassengers(), raw.forecastNetFareVnd(),
+                raw.forecastAncillaryNetVnd(), raw.assumptionNote(),
+                raw.forecastRoomsByType(), raw.forecastPackageCount(), raw.forecastPackageNetVnd(),
+                mixEval.derivedAvgOccupancy() != null ? mixEval.derivedAvgOccupancy() : raw.forecastAvgOccupancy(),
+                mixEval.derivedAvgOccupancy(),
+                mixEval.suggestedPackageCount(),
+                bundleOptions,
+                List.copyOf(new LinkedHashSet<>(blockers)));
     }
 
     private ForecastAssumption readForecastAssumption(UUID cruiseId) {
@@ -375,6 +593,118 @@ public class CruisePreparationService {
             throw new BusinessException(HttpStatus.CONFLICT, "STALE_REVISION",
                     "Dự báo đã được thay đổi. Tải lại trước khi lưu.");
         }
+        if (input.minimumOperationalPassengers() != null && input.minimumOperationalPassengers() <= 0) {
+            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "FORECAST_MINIMUM_PASSENGERS_INVALID",
+                    "Số khách tối thiểu vận hành phải là số nguyên dương.");
+        }
+        if (input.forecastAncillaryNetVnd() != null && input.forecastAncillaryNetVnd().signum() < 0) {
+            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "FORECAST_AMOUNT_INVALID",
+                    "Doanh thu phụ trợ bình quân không được âm.");
+        }
+        if (input.forecastNetFareVnd() != null && input.forecastNetFareVnd().signum() < 0) {
+            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "FORECAST_AMOUNT_INVALID",
+                    "Giá vé thuần dự báo không được âm.");
+        }
+
+        Integer expectedPax = cruise.getExpectedPassengerCount();
+        Map<String, Integer> roomsToSave = null;
+        BigDecimal derivedOccupancy = null;
+        int totalPlannedRooms = 0;
+
+        if (input.forecastRoomsByType() != null && !input.forecastRoomsByType().isEmpty()) {
+            var limits = loadCabinForecastLimits(cruiseId);
+            var mixEval = evaluateRoomMix(input.forecastRoomsByType(), limits, expectedPax);
+            for (String b : mixEval.blockers()) {
+                if ("FORECAST_ROOM_MIX_REQUIRED".equals(b)) {
+                    continue;
+                }
+                if (b.startsWith("FORECAST_CABIN_TYPE_DUPLICATE")) {
+                    throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "FORECAST_CABIN_TYPE_DUPLICATE",
+                            "Cơ cấu phòng có hạng phòng bị trùng sau khi chuẩn hóa (" + b + ").");
+                }
+                if (b.startsWith("FORECAST_CABIN_TYPE_INVALID")) {
+                    throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "FORECAST_CABIN_TYPE_INVALID",
+                            "Hạng phòng không hợp lệ (" + b + ").");
+                }
+                if (b.startsWith("FORECAST_ROOM_COUNT_INVALID")) {
+                    throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "FORECAST_ROOM_COUNT_INVALID",
+                            "Số phòng dự kiến phải là số nguyên không âm (" + b + ").");
+                }
+                if (b.startsWith("FORECAST_ROOMS_EXCEED_AVAILABLE")) {
+                    throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "FORECAST_ROOMS_EXCEED_AVAILABLE",
+                            "Số phòng dự kiến vượt quá số phòng khả dụng của tàu (" + b + ").");
+                }
+                if ("FORECAST_ROOMS_EXCEED_PASSENGERS".equals(b)) {
+                    throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "FORECAST_ROOMS_EXCEED_PASSENGERS",
+                            "Tổng số phòng dự kiến có khách (" + mixEval.totalPlannedRooms()
+                                    + ") không được lớn hơn số khách dự kiến (" + expectedPax + ").");
+                }
+                if ("FORECAST_CAPACITY_INSUFFICIENT".equals(b)) {
+                    throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "FORECAST_CAPACITY_INSUFFICIENT",
+                            "Sức chứa thực tế của cơ cấu phòng (" + mixEval.totalMaxCapacity()
+                                    + " khách) không đáp ứng số khách dự kiến (" + expectedPax + ").");
+                }
+                if ("FORECAST_BELOW_MINIMUM_OCCUPANCY".equals(b)) {
+                    throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "FORECAST_BELOW_MINIMUM_OCCUPANCY",
+                            "Số khách dự kiến (" + expectedPax
+                                    + ") thấp hơn mức tối thiểu bắt buộc của cơ cấu phòng (" + mixEval.totalMinOccupancy() + ").");
+                }
+                if ("FORECAST_EXPECTED_PASSENGERS_REQUIRED".equals(b)) {
+                    throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "FORECAST_EXPECTED_PASSENGERS_REQUIRED",
+                            "Cần khai báo số khách dự kiến dương trước khi lưu cơ cấu phòng.");
+                }
+            }
+            roomsToSave = mixEval.normalizedRooms();
+            totalPlannedRooms = mixEval.totalPlannedRooms();
+            derivedOccupancy = mixEval.derivedAvgOccupancy();
+        }
+
+        Integer effectivePkgCount = input.forecastPackageCount();
+        BigDecimal effectivePkgNet = input.forecastPackageNetVnd();
+        var bundleOptions = loadCruiseBundleOptions(cruiseId);
+        var pricedBundles = bundleOptions.stream()
+                .filter(b -> b.netPriceVnd() != null && b.netPriceVnd().signum() > 0).toList();
+
+        if (effectivePkgCount == null && totalPlannedRooms > 0
+                && expectedPax != null && totalPlannedRooms <= expectedPax) {
+            if ((effectivePkgNet != null && effectivePkgNet.signum() > 0) || pricedBundles.size() == 1) {
+                effectivePkgCount = totalPlannedRooms;
+            }
+        }
+        if (effectivePkgCount != null) {
+            if (effectivePkgCount < 0) {
+                throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "FORECAST_PACKAGE_COUNT_INVALID",
+                        "Số gói dịch vụ dự kiến không được âm.");
+            }
+            if (expectedPax != null && expectedPax > 0 && effectivePkgCount > expectedPax) {
+                throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "FORECAST_PACKAGE_COUNT_INVALID",
+                        "Số gói dịch vụ dự kiến (" + effectivePkgCount
+                                + ") không được vượt quá số khách dự kiến (" + expectedPax + ").");
+            }
+            if (effectivePkgCount == 0) {
+                effectivePkgNet = BigDecimal.ZERO;
+            } else {
+                if (effectivePkgNet != null && effectivePkgNet.signum() < 0) {
+                    throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "FORECAST_PACKAGE_PRICE_INVALID",
+                            "Giá thuần gói dịch vụ dự kiến phải lớn hơn 0.");
+                }
+                if (effectivePkgNet == null || effectivePkgNet.signum() <= 0) {
+                    if (pricedBundles.size() == 1) {
+                        effectivePkgNet = pricedBundles.getFirst().netPriceVnd();
+                    } else if (pricedBundles.size() > 1) {
+                        throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "FORECAST_MULTI_PACKAGE_PRICE_REQUIRED",
+                                "Chuyến có nhiều gói dịch vụ; cần chọn giá gói cụ thể, không tự lấy trung bình.");
+                    } else {
+                        throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "FORECAST_PACKAGE_PRICE_REQUIRED",
+                                "Chưa có giá thuần hợp lệ cho gói dịch vụ dự kiến.");
+                    }
+                }
+            }
+        } else if (effectivePkgNet != null && effectivePkgNet.signum() < 0) {
+            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "FORECAST_PACKAGE_PRICE_INVALID",
+                    "Giá thuần gói dịch vụ dự kiến không được âm.");
+        }
+
         jdbc.update("""
                 INSERT INTO "CruiseEconomicsAssumption" (cruise_id, revision, minimum_operational_passengers,
                     forecast_net_fare_vnd, forecast_ancillary_net_vnd, assumption_note,
@@ -393,9 +723,9 @@ public class CruisePreparationService {
                     updated_by=excluded.updated_by, updated_at=now()
                 """, cruiseId, before.revision()+1, input.minimumOperationalPassengers(),
                 input.forecastNetFareVnd(), input.forecastAncillaryNetVnd(), input.assumptionNote(),
-                writeRoomsMap(input.forecastRoomsByType()), input.forecastPackageCount(),
-                input.forecastPackageNetVnd(), input.forecastAvgOccupancy(), actor.getUserId());
-        var after = readForecastAssumption(cruiseId);
+                writeRoomsMap(roomsToSave), effectivePkgCount,
+                effectivePkgNet, derivedOccupancy, actor.getUserId());
+        var after = enrichForecastAssumption(cruiseId, readForecastAssumption(cruiseId));
         event(cruise, BUDGET_SECTION, cruise.getRevision(), "ECONOMICS_ASSUMPTION_SAVE", actor.getUserId(),
                 after.assumptionNote(), Map.of("before", before, "after", after), review.status(), cruise.getRevision());
         return after;
@@ -440,6 +770,7 @@ public class CruisePreparationService {
         Map<String, BigDecimal> varByGroup = new java.util.LinkedHashMap<>();
         Map<String, Long> countByGroup = new java.util.LinkedHashMap<>();
         Set<UUID> activeSupplyIds = new java.util.HashSet<>();
+        Set<String> allInWorkforceGroups = new java.util.HashSet<>();
         long missingBasis = 0;
         BigDecimal projectedMenuNetRevenue = BigDecimal.ZERO;
 
@@ -485,6 +816,9 @@ public class CruisePreparationService {
                 group = "SHORE_TOUR";
             } else {
                 group = "OTHER";
+            }
+            if (isWorkforce && "ALL_IN".equalsIgnoreCase(comp)) {
+                allInWorkforceGroups.add(group);
             }
             boolean isVariable = !isWorkforce && ("PERSON".equals(unit) || "PAX".equals(unit) || "PERSON_TRIP".equals(unit));
             if (isVariable) {
@@ -589,6 +923,9 @@ public class CruisePreparationService {
                 default -> "OTHER";
             };
             if ("INSURANCE".equals(group)) hasManualInsurance = true;
+            if (allInWorkforceGroups.contains(group)) {
+                continue; // Avoid double-counting manual workforce line already covered by ALL_IN contract
+            }
             String basis = String.valueOf(ml.get("basis"));
             if ("VARIABLE".equalsIgnoreCase(basis)) {
                 varByGroup.merge(group, est, BigDecimal::add);
@@ -782,13 +1119,21 @@ public class CruisePreparationService {
                                     BigDecimal fixedVnd, BigDecimal variablePerPassengerVnd,
                                     BigDecimal projectedCostVnd, BigDecimal contributionVnd,
                                     BigDecimal breakEvenPassengers, BigDecimal requiredAverageNetVnd,
-                                    List<CostGroupTotal> costGroups, BigDecimal projectedMenuRevenueVnd) {
+                                    List<CostGroupTotal> costGroups, BigDecimal projectedMenuRevenueVnd,
+                                    BigDecimal roomRevenueVnd, BigDecimal packageRevenueVnd,
+                                    BigDecimal ancillaryRevenueVnd, BigDecimal totalRevenueVnd,
+                                    BigDecimal projectedProfitVnd, BigDecimal profitMarginPercent,
+                                    BigDecimal derivedAvgOccupancy, Integer plannedRoomsTotal,
+                                    Integer plannedRoomMaxCapacity, Integer suggestedPackageCount,
+                                    String packagePriceBasis, String breakEvenNote, List<String> blockers) {
         public EconomicsForecast(String status, Integer passengers, Integer minimumOperationalPassengers,
                                  BigDecimal fixedVnd, BigDecimal variablePerPassengerVnd,
                                  BigDecimal projectedCostVnd, BigDecimal contributionVnd,
                                  BigDecimal breakEvenPassengers, BigDecimal requiredAverageNetVnd) {
             this(status, passengers, minimumOperationalPassengers, fixedVnd, variablePerPassengerVnd,
-                    projectedCostVnd, contributionVnd, breakEvenPassengers, requiredAverageNetVnd, List.of(), BigDecimal.ZERO);
+                    projectedCostVnd, contributionVnd, breakEvenPassengers, requiredAverageNetVnd,
+                    List.of(), BigDecimal.ZERO, null, null, null, null, null, null, null, null, null, null, null,
+                    BREAK_EVEN_NOTE, List.of());
         }
         public EconomicsForecast(String status, Integer passengers, Integer minimumOperationalPassengers,
                                  BigDecimal fixedVnd, BigDecimal variablePerPassengerVnd,
@@ -796,13 +1141,38 @@ public class CruisePreparationService {
                                  BigDecimal breakEvenPassengers, BigDecimal requiredAverageNetVnd,
                                  List<CostGroupTotal> costGroups) {
             this(status, passengers, minimumOperationalPassengers, fixedVnd, variablePerPassengerVnd,
-                    projectedCostVnd, contributionVnd, breakEvenPassengers, requiredAverageNetVnd, costGroups, BigDecimal.ZERO);
+                    projectedCostVnd, contributionVnd, breakEvenPassengers, requiredAverageNetVnd,
+                    costGroups, BigDecimal.ZERO, null, null, null, null, null, null, null, null, null, null, null,
+                    BREAK_EVEN_NOTE, List.of());
+        }
+        public EconomicsForecast(String status, Integer passengers, Integer minimumOperationalPassengers,
+                                 BigDecimal fixedVnd, BigDecimal variablePerPassengerVnd,
+                                 BigDecimal projectedCostVnd, BigDecimal contributionVnd,
+                                 BigDecimal breakEvenPassengers, BigDecimal requiredAverageNetVnd,
+                                 List<CostGroupTotal> costGroups, BigDecimal projectedMenuRevenueVnd) {
+            this(status, passengers, minimumOperationalPassengers, fixedVnd, variablePerPassengerVnd,
+                    projectedCostVnd, contributionVnd, breakEvenPassengers, requiredAverageNetVnd,
+                    costGroups, projectedMenuRevenueVnd, null, null, null, null, null, null, null, null, null, null, null,
+                    BREAK_EVEN_NOTE, List.of());
         }
     }
 
     @Transactional(readOnly = true)
     public EconomicsForecast economicsForecast(UUID cruiseId, CasmsPrincipal actor) {
         operatingBudget(cruiseId, actor);
+        return computeEconomicsForecast(cruiseId);
+    }
+
+    @Transactional(readOnly = true)
+    public List<String> economicsConsistencyBlockers(UUID cruiseId) {
+        var raw = readForecastAssumption(cruiseId);
+        if (raw.revision() == 0 && raw.forecastRoomsByType() == null && raw.forecastPackageCount() == null) {
+            return List.of();
+        }
+        return computeEconomicsForecast(cruiseId).blockers();
+    }
+
+    private EconomicsForecast computeEconomicsForecast(UUID cruiseId) {
         return jdbc.queryForObject("""
                 SELECT c.expected_passenger_count, a.minimum_operational_passengers,
                        a.forecast_net_fare_vnd, a.forecast_ancillary_net_vnd,
@@ -812,37 +1182,36 @@ public class CruisePreparationService {
                 """, (rs, row) -> {
                     Integer passengers = rs.getObject(1, Integer.class);
                     Integer minimum = rs.getObject(2, Integer.class);
-                    BigDecimal fare = rs.getBigDecimal(3);
                     BigDecimal ancillary = rs.getBigDecimal(4);
 
                     UnifiedCostAggregation agg = aggregateCruiseCostsVnd(cruiseId, passengers);
                     boolean supplyIncomplete = agg.incomplete();
                     BigDecimal totalFixed = agg.groups().isEmpty() ? null : agg.totalFixedVnd();
                     BigDecimal totalVariable = agg.totalVariableVnd();
+                    List<String> blockers = new ArrayList<>();
+                    if (supplyIncomplete) {
+                        blockers.add("ECONOMICS_COST_BASIS_INCOMPLETE");
+                    }
 
-                    // Canonical commercial revenue: room-mix + service package + ancillary + projected menu revenue
+                    // Canonical commercial revenue: real cabin inventory capacity + room rates + package + ancillary + menu
                     ForecastAssumption assumption = readForecastAssumption(cruiseId);
+                    var limits = loadCabinForecastLimits(cruiseId);
+                    var mixEval = evaluateRoomMix(assumption.forecastRoomsByType(), limits, passengers);
+                    blockers.addAll(mixEval.blockers());
+
+                    BigDecimal roomRev = null;
+                    BigDecimal pkgRev = null;
+                    BigDecimal ancRev = null;
                     BigDecimal totalRevenue = null;
-                    boolean revenueIncomplete = false;
-                    if (assumption.forecastRoomsByType() != null && !assumption.forecastRoomsByType().isEmpty()) {
-                        BigDecimal roomRev = BigDecimal.ZERO;
-                        int totalForecastRooms = 0;
-                        int totalForecastRoomCapacity = 0;
-                        for (var entry : assumption.forecastRoomsByType().entrySet()) {
-                            String cType = entry.getKey().trim().toUpperCase();
-                            int rooms = entry.getValue() == null ? 0 : entry.getValue();
-                            if (rooms < 0) { revenueIncomplete = true; break; }
+                    String pkgBasis = "NONE";
+                    boolean revenueIncomplete = !mixEval.valid();
+
+                    if (mixEval.valid() && mixEval.normalizedRooms() != null) {
+                        roomRev = BigDecimal.ZERO;
+                        for (var entry : mixEval.normalizedRooms().entrySet()) {
+                            String cType = entry.getKey();
+                            int rooms = entry.getValue();
                             if (rooms == 0) continue;
-                            var capRows = jdbc.queryForList("""
-                                    SELECT count(*) AS cnt, COALESCE(MAX(b.capacity), 2) AS max_cap
-                                    FROM "Cabin" b JOIN "Cruise" c USING (ship_id)
-                                    WHERE c.cruise_id=? AND b.cabin_type::text=?
-                                    """, cruiseId, cType);
-                            int physicalRooms = capRows.isEmpty() ? 0 : ((Number) capRows.getFirst().get("cnt")).intValue();
-                            int maxCapPerRoom = capRows.isEmpty() ? 2 : Math.min(2, ((Number) capRows.getFirst().get("max_cap")).intValue());
-                            if (rooms > physicalRooms) {
-                                revenueIncomplete = true; break;
-                            }
                             BigDecimal roomRate = jdbc.queryForList("""
                                     WITH calc AS (
                                         SELECT
@@ -879,49 +1248,82 @@ public class CruisePreparationService {
                                     FROM calc
                                     """, BigDecimal.class, cType, cType, cruiseId).stream().findFirst().orElse(null);
                             if (roomRate == null || roomRate.signum() <= 0) {
-                                revenueIncomplete = true; break;
+                                revenueIncomplete = true;
+                                blockers.add("CABIN_RATE_MISSING_OR_STALE:" + cType);
+                                break;
                             }
-                            totalForecastRooms += rooms;
-                            totalForecastRoomCapacity += rooms * Math.max(1, maxCapPerRoom);
                             roomRev = roomRev.add(roomRate.multiply(BigDecimal.valueOf(rooms)));
                         }
-                        if (totalForecastRooms <= 0 || passengers == null || passengers <= 0 || passengers > totalForecastRoomCapacity) {
-                            revenueIncomplete = true;
-                        }
-                        BigDecimal pkgRev = BigDecimal.ZERO;
-                        if (!revenueIncomplete) {
-                            Integer pkgCount = assumption.forecastPackageCount();
-                            BigDecimal pkgNet = assumption.forecastPackageNetVnd();
-                            if (pkgCount != null) {
-                                if (pkgCount < 0 || pkgCount > passengers) {
-                                    revenueIncomplete = true;
-                                } else if (pkgCount > 0) {
-                                    if (pkgNet == null || pkgNet.signum() <= 0) {
-                                        revenueIncomplete = true;
-                                    } else {
-                                        pkgRev = pkgNet.multiply(BigDecimal.valueOf(pkgCount));
-                                    }
-                                }
-                            } else if (pkgNet != null && pkgNet.signum() > 0) {
-                                revenueIncomplete = true;
-                            }
-                        }
-                        if (!revenueIncomplete) {
-                            BigDecimal ancRev = (ancillary != null && passengers != null && passengers > 0)
-                                    ? ancillary.multiply(BigDecimal.valueOf(passengers))
-                                    : BigDecimal.ZERO;
-                            // Add projected menu net revenue separately (never double-counted into forecastAncillaryNetVnd)
-                            totalRevenue = roomRev.add(pkgRev).add(ancRev).add(agg.projectedMenuRevenueVnd());
-                        }
-                    } else {
-                        revenueIncomplete = true;
                     }
 
+                    // Package revenue (never average multiple bundles; distinguish explicit 0 vs missing price)
+                    if (!revenueIncomplete) {
+                        Integer pkgCount = assumption.forecastPackageCount();
+                        BigDecimal pkgNet = assumption.forecastPackageNetVnd();
+                        var pricedBundles = loadCruiseBundleOptions(cruiseId).stream()
+                                .filter(b -> b.netPriceVnd() != null && b.netPriceVnd().signum() > 0).toList();
+                        if (pkgCount == null) {
+                            if (pkgNet != null && pkgNet.signum() > 0) {
+                                revenueIncomplete = true;
+                                blockers.add("FORECAST_PACKAGE_COUNT_INVALID");
+                            } else {
+                                pkgRev = BigDecimal.ZERO;
+                                pkgBasis = "NONE";
+                            }
+                        } else if (pkgCount < 0 || (passengers != null && pkgCount > passengers)) {
+                            revenueIncomplete = true;
+                            blockers.add("FORECAST_PACKAGE_COUNT_INVALID");
+                        } else if (pkgCount == 0) {
+                            pkgRev = BigDecimal.ZERO;
+                            pkgBasis = "NONE";
+                        } else {
+                            if (pkgNet != null && pkgNet.signum() > 0) {
+                                pkgRev = pkgNet.multiply(BigDecimal.valueOf(pkgCount));
+                                pkgBasis = pricedBundles.stream().anyMatch(b -> b.netPriceVnd().compareTo(pkgNet) == 0)
+                                        ? "CRUISE_BUNDLE" : "MANUAL_OVERRIDE";
+                            } else if (pricedBundles.size() == 1) {
+                                pkgRev = pricedBundles.getFirst().netPriceVnd().multiply(BigDecimal.valueOf(pkgCount));
+                                pkgBasis = "CRUISE_BUNDLE";
+                            } else if (pricedBundles.size() > 1) {
+                                revenueIncomplete = true;
+                                pkgBasis = "MULTI_BUNDLE_SELECTION_REQUIRED";
+                                blockers.add("FORECAST_MULTI_PACKAGE_PRICE_REQUIRED");
+                            } else {
+                                revenueIncomplete = true;
+                                pkgBasis = "MISSING_PRICE";
+                                blockers.add("FORECAST_PACKAGE_PRICE_REQUIRED");
+                            }
+                        }
+                    }
+
+                    if (!revenueIncomplete && roomRev != null && pkgRev != null) {
+                        ancRev = (ancillary != null && passengers != null && passengers > 0)
+                                ? ancillary.multiply(BigDecimal.valueOf(passengers))
+                                : BigDecimal.ZERO;
+                        totalRevenue = roomRev.add(pkgRev).add(ancRev).add(agg.projectedMenuRevenueVnd());
+                    }
+
+                    if (!"VND".equals(rs.getString(5))) {
+                        blockers.add("ECONOMICS_CURRENCY_UNSUPPORTED");
+                    }
+                    if (!"DOMESTIC".equals(rs.getString(6))) {
+                        blockers.add("ECONOMICS_SCOPE_UNSUPPORTED");
+                    }
+                    if (totalFixed == null) {
+                        blockers.add("ECONOMICS_FIXED_COST_REQUIRED");
+                    }
+
+                    List<String> distinctBlockers = List.copyOf(new LinkedHashSet<>(blockers));
                     if (supplyIncomplete || revenueIncomplete || totalRevenue == null
                             || !"VND".equals(rs.getString(5)) || !"DOMESTIC".equals(rs.getString(6))
                             || passengers == null || passengers <= 0 || totalFixed == null) {
                         return new EconomicsForecast("INCOMPLETE", passengers, minimum,
-                                totalFixed, null, null, null, null, null, agg.groups(), agg.projectedMenuRevenueVnd());
+                                totalFixed, null, agg.groups().isEmpty() ? null : agg.totalCostVnd(),
+                                null, null, null, agg.groups(), agg.projectedMenuRevenueVnd(),
+                                roomRev, pkgRev, ancRev, totalRevenue, null, null,
+                                mixEval.derivedAvgOccupancy(), mixEval.totalPlannedRooms(),
+                                mixEval.totalMaxCapacity(), mixEval.suggestedPackageCount(),
+                                pkgBasis, BREAK_EVEN_NOTE, distinctBlockers);
                     }
                     BigDecimal count = BigDecimal.valueOf(passengers);
                     BigDecimal variable = totalVariable.divide(count, 8, java.math.RoundingMode.HALF_UP);
@@ -931,9 +1333,18 @@ public class CruisePreparationService {
                     BigDecimal breakEven = finite ? totalFixed.multiply(count)
                             .divide(contributionTotal, 0, java.math.RoundingMode.CEILING) : null;
                     BigDecimal cost = agg.totalCostVnd();
+                    BigDecimal profit = totalRevenue.subtract(cost);
+                    BigDecimal marginPct = totalRevenue.signum() > 0
+                            ? profit.multiply(BigDecimal.valueOf(100)).divide(totalRevenue, 2, java.math.RoundingMode.HALF_UP)
+                            : null;
                     return new EconomicsForecast(finite ? "COMPLETE" : "NO_FINITE_BREAK_EVEN",
                             passengers, minimum, totalFixed, variable, cost, contribution, breakEven,
-                            cost.divide(count, 8, java.math.RoundingMode.HALF_UP), agg.groups(), agg.projectedMenuRevenueVnd());
+                            cost.divide(count, 8, java.math.RoundingMode.HALF_UP), agg.groups(),
+                            agg.projectedMenuRevenueVnd(),
+                            roomRev, pkgRev, ancRev, totalRevenue, profit, marginPct,
+                            mixEval.derivedAvgOccupancy(), mixEval.totalPlannedRooms(),
+                            mixEval.totalMaxCapacity(), mixEval.suggestedPackageCount(),
+                            pkgBasis, BREAK_EVEN_NOTE, distinctBlockers);
                 }, cruiseId);
     }
 

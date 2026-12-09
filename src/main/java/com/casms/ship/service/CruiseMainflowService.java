@@ -887,10 +887,16 @@ public class CruiseMainflowService {
                 """, id);
     }
 
+    @Autowired(required = false)
+    private CruisePreparationService preparationService;
+
     private List<String> planBlockers(UUID id, Map<String, Object> c, List<ProgramIssue> issues, boolean cabinOnly) {
         List<String> b = new ArrayList<>();
         if (roomPriceProposals(id).stream().anyMatch(row -> Boolean.TRUE.equals(row.get("stale"))))
             b.add("CABIN_RATE_PROPOSAL_STALE");
+        if (preparationService != null && !preparationService.economicsConsistencyBlockers(id).isEmpty()) {
+            b.add("ECONOMICS_FORECAST_INVALID");
+        }
         if (usesV3Staffing(id)) {
             var rates = currentV3RoomRates(id);
             if (rates.isEmpty() || rates.stream().anyMatch(rate -> rate.get("room_amount_vnd")==null

@@ -781,9 +781,10 @@ public class CruiseController {
     @Operation(
             summary = "Lấy báo cáo tồn chỗ và năng lực phục vụ của chuyến khởi hành (BE-07 / C08)",
             description =
-                    "Tra cứu chi tiết tồn phòng theo từng hạng và tổng sức chứa khả dụng phục vụ mở"
-                        + " bán")
-    @PreAuthorize("hasAnyAuthority('CRUISE_READ', 'BOOKING_READ')")
+                    "Tra cứu chi tiết tồn phòng theo từng hạng, số phòng khả dụng tối đa cho dự báo"
+                        + " (`maxForecastRooms`, `maxForecastPassengers`) và tổng sức chứa phục vụ"
+                        + " mở bán. CRM không cần quyền `CABIN_READ` để đọc số liệu tổng hợp này.")
+    @PreAuthorize("hasAnyAuthority('CRUISE_READ', 'BOOKING_READ', 'CRUISE_PREPARATION_SUBMIT', 'CRUISE_PREPARATION_CONFIRM')")
     @GetMapping("/{cruiseId}/inventory-summary")
     public ApiResponse<CruiseInventorySummaryResponse> getInventorySummary(
             @PathVariable UUID cruiseId, Authentication auth) {

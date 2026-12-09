@@ -1045,11 +1045,16 @@ public class CruiseService {
         int teamCount = selectedTeams == null ? 0 : selectedTeams;
         List<String> wfBlockers = CruiseSupplierWorkforceService.readinessBlockers(jdbc, cruiseId, false);
         boolean teamsStillEligible = wfBlockers.stream().noneMatch(b -> b.startsWith("WORKFORCE_TEAM_"));
+        List<String> combinedBlockers = new ArrayList<>(wfBlockers);
+        if (cruisePreparationService != null) {
+            combinedBlockers.addAll(cruisePreparationService.economicsConsistencyBlockers(cruiseId));
+        }
         return new CruiseResponse.PassengerScaleImpact(
                 previousCount, currentCount, changed,
                 reqStatus, reqCode, reqMaxPax,
                 teamCount, teamsStillEligible, wfBlockers,
-                invalidatedSections, List.copyOf(reviewAreas), wfBlockers);
+                invalidatedSections, List.copyOf(reviewAreas),
+                List.copyOf(new java.util.LinkedHashSet<>(combinedBlockers)));
     }
 
     @Transactional
@@ -2587,6 +2592,25 @@ public class CruiseService {
         long activePackages =
                 cruiseTourPackageRepository.countByCruise_CruiseIdAndActiveTrue(cruiseId);
 
+        Map<String, long[]> forecastCabinStats = new java.util.HashMap<>();
+        if (shipId != null && jdbc != null) {
+            jdbc.query("""
+                    SELECT cabin_type::text AS ct,
+                           COUNT(*) FILTER (WHERE status::text = 'AVAILABLE' AND capacity = 1 AND minimum_occupancy = 1) AS single_cnt,
+                           COUNT(*) FILTER (WHERE status::text = 'AVAILABLE' AND capacity >= 2 AND minimum_occupancy BETWEEN 1 AND 2) AS double_cnt
+                    FROM "Cabin"
+                    WHERE ship_id = ?
+                    GROUP BY cabin_type::text
+                    """, rs -> {
+                String ct = rs.getString("ct");
+                long sCnt = rs.getLong("single_cnt");
+                long dCnt = rs.getLong("double_cnt");
+                if (ct != null) {
+                    forecastCabinStats.put(ct.trim().toUpperCase(java.util.Locale.ROOT), new long[]{sCnt, dCnt});
+                }
+            }, shipId);
+        }
+
         List<CabinTypeInventoryItem> cabinTypes = new ArrayList<>();
         if (shipId != null) {
             for (CabinType type : CabinType.values()) {
@@ -2622,6 +2646,14 @@ public class CruiseService {
                                 shipId, type);
                 BigDecimal baseFare = getBaseCabinFareForCruise(cruiseId, type);
 
+                long[] stats = forecastCabinStats.get(type.name());
+                long availSingle = stats != null ? stats[0] : 0L;
+                long availDouble = stats != null ? stats[1] : availableCabinsForType;
+                long maxForecastRooms = stats != null ? (availSingle + availDouble) : availableCabinsForType;
+                long maxForecastPassengers = stats != null
+                        ? (availSingle + 2L * availDouble)
+                        : Math.min(totalSlotsForType, 2L * availableCabinsForType);
+
                 cabinTypes.add(
                         CabinTypeInventoryItem.builder()
                                 .cabinType(type)
@@ -2639,6 +2671,10 @@ public class CruiseService {
                                 .connectingCabinsCount(connectingCount)
                                 .bedConfigurationSummary("Standard " + type.name())
                                 .baseFare(baseFare)
+                                .availableSingleCabins(availSingle)
+                                .availableDoubleCabins(availDouble)
+                                .maxForecastRooms(maxForecastRooms)
+                                .maxForecastPassengers(maxForecastPassengers)
                                 .build());
             }
         }

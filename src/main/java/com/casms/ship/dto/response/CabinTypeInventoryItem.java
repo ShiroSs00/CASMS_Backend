@@ -65,4 +65,16 @@ public class CabinTypeInventoryItem {
 
     @Schema(description = "Giá vé cơ bản cho hạng phòng này")
     private BigDecimal baseFare;
+
+    @Schema(description = "Số phòng AVAILABLE hợp lệ có sức chứa 1 khách")
+    private long availableSingleCabins;
+
+    @Schema(description = "Số phòng AVAILABLE hợp lệ có sức chứa >= 2 khách (giới hạn dự báo tối đa 2 khách/phòng)")
+    private long availableDoubleCabins;
+
+    @Schema(description = "Số phòng tối đa hợp lệ để lập cơ cấu dự báo (AVAILABLE, capacity >= 1, minimum_occupancy hợp lệ)")
+    private long maxForecastRooms;
+
+    @Schema(description = "Số khách tối đa thực tế theo tập phòng khả dụng (tối đa 2 khách/phòng, không nhân dư với phòng 1 khách)")
+    private long maxForecastPassengers;
 }

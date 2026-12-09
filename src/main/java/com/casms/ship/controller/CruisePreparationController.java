@@ -111,7 +111,8 @@ public class CruisePreparationController {
             java.util.Map<String, Integer> forecastRoomsByType,
             @jakarta.validation.constraints.PositiveOrZero Integer forecastPackageCount,
             @jakarta.validation.constraints.PositiveOrZero BigDecimal forecastPackageNetVnd,
-            @jakarta.validation.constraints.DecimalMin("0.01") @jakarta.validation.constraints.DecimalMax("2.00")
+            @io.swagger.v3.oas.annotations.media.Schema(
+                    description = "Không bắt buộc — BE tự tính từ expectedPassengerCount / tổng số phòng dự kiến có khách.")
             BigDecimal forecastAvgOccupancy) {}
 
     @GetMapping("/economics-assumption")
