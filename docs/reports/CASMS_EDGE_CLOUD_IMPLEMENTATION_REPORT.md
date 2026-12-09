@@ -65,12 +65,16 @@
 | `POST /api/edge/cruises/{cruiseId}/schedule-change-proposals` | Bearer JWT (CRM / OPS) | Tạo đề xuất thay đổi lịch trình trong chuyến (`PROPOSED` + Outbox `EDGE_TO_CLOUD`). |
 | `POST /api/edge/schedule-change-proposals/{requestId}/decision` | Bearer JWT (OPS / ADMIN) | Cloud phê duyệt/từ chối đề xuất (`APPROVED`/`REJECTED` + Outbox `CLOUD_TO_EDGE`). |
 
-### Ghi chú Phase 4 (Frontend / Mobile App — `CASMS_Frontend` / `CASMS_MobileApp`)
-- **Trạng thái:** **BLOCKED (ngoài máy cục bộ)** — trên máy hiện tại chỉ có repository `CASMS_Backend`, chưa có bản clone `CASMS_Frontend` / `CASMS_MobileApp`.
-- **Hợp đồng bàn giao cho FE/Mobile:**
-  1. APK OceVie gọi `GET http://<LOCAL_EDGE_HOST>:8080/api/edge/health` để phát hiện Local Edge Backend khi kết nối Wi-Fi Hotspot của laptop (không hardcode `192.168.137.1`, cho phép nhập/lưu host động trong SecureStore).
-  2. Giữ nguyên 1 APK duy nhất cho Passenger / Staff / POS; khi ở Edge Mode vẫn dùng các API nghiệp vụ hiện hành (`/api/auth/login`, `/api/pos/**`, `/api/servicepackage/**`, `/api/activities/**`, `/api/checkin/**`) trỏ tới Base URL của laptop.
-  3. Admin/OPS Portal dùng `GET /api/edge/sync/status`, `POST /api/edge/sync/trigger`, và `POST /api/edge/schedule-change-proposals/{requestId}/decision` để giám sát đồng bộ và duyệt đề xuất đổi lịch trình.
+### Phase 4 — Frontend / Mobile App (`CASMS_Frontend`: `CASMS_MobileApp` + `CASMS_WebAdmin`)
+- **Trạng thái:** **ĐÃ TRIỂN KHAI CODE & UNIT TEST** trên nhánh cục bộ `feat/edge-cloud-offline-operation` tại `D:\02_Projects\Coding\CASMS_Frontend` (chưa push `origin/main`, chưa build lại APK Android).
+- **`CASMS_MobileApp` (1 APK OceVie dùng chung cho Passenger / Staff / POS):**
+  - `src/lib/api/edge-connection.ts`: chuẩn hóa URL không trùng `/api/api` (không hardcode `192.168.137.1`), probe `GET /api/edge/health` timeout 3.5s, lưu cấu hình vào `SecureStore` (`ocevie.edge.server.v1`), cung cấp hook `onServerSwitch` để tách biệt phiên JWT giữa Cloud và Edge.
+  - `src/lib/api/index.ts`: `getApiUrl()` trả động URL đang kích hoạt (`cloud` hoặc `edge`).
+  - `src/features/auth/EdgeServerSwitcher.tsx` + `src/features/auth/PassengerLoginScreen.tsx` + `src/app/_layout.tsx`: cho phép chuyển đổi Cloud ↔ Tàu nội bộ (Wi-Fi Hotspot), tự động khôi phục chế độ đã lưu và tự động đăng xuất khi đổi server để không rò rỉ JWT giữa Cloud và Edge.
+  - `tests/edge-connection.test.mjs`: **4/4 PASS** (chuẩn hóa URL, probe `/api/edge/health`, lỗi HTTP/mất mạng, chuyển Cloud→Edge→Cloud + persist/restore + session isolation).
+- **`CASMS_WebAdmin` (Admin / OPS / CRM Portal):**
+  - `src/features/cruises/api/edge-sync-api.ts`: client gọi `GET /edge/sync/status`, `POST /edge/sync/trigger`, `POST /edge/schedule-change-proposals/{requestId}/decision`.
+  - `src/features/cruises/components/CruiseEdgeSyncPanel.tsx` + `src/features/cruises/pages/CruiseDetailPage.tsx`: hiển thị trạng thái ownership/epoch, đếm Outbox/Inbox/xung đột, nút kích hoạt đồng bộ thủ công và nút **Phê duyệt / Từ chối** đề xuất đổi lịch trình trong chuyến.
 
 ---
 
