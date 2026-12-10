@@ -450,7 +450,7 @@ public class HistoricalIntegrityRepairService {
                 INSERT INTO public."CruiseCostLine" (
                     cost_line_id, line_key, revision, cruise_id, rate_code, owner_role,
                     category, description, unit, basis, quantity, unit_cost,
-                    estimated_vnd, committed_vnd, actual_vnd, paid_vnd,
+                    committed_vnd, actual_vnd, paid_vnd,
                     status, estimate_basis, evidence_ref, change_reason, actor_id
                 )
                 SELECT
@@ -467,7 +467,6 @@ public class HistoricalIntegrityRepairService {
                     r.category,
                     'Synthetic retrospective ' || r.category || ' cost (' || r.rate_code || ') - ' || n.voyage_key,
                     r.unit, r.basis, n.quantity, r.unit_cost,
-                    round(n.quantity * r.unit_cost, 0),
                     round(n.quantity * r.unit_cost, 0),
                     round(n.quantity * r.unit_cost, 0),
                     NULL,
@@ -490,7 +489,7 @@ public class HistoricalIntegrityRepairService {
                 INSERT INTO public."CruiseCostLine" (
                     cost_line_id, line_key, revision, cruise_id, rate_code, owner_role,
                     category, description, unit, basis, quantity, unit_cost,
-                    estimated_vnd, committed_vnd, actual_vnd, paid_vnd,
+                    committed_vnd, actual_vnd, paid_vnd,
                     status, estimate_basis, evidence_ref, change_reason, actor_id
                 )
                 SELECT
@@ -500,7 +499,6 @@ public class HistoricalIntegrityRepairService {
                     'PERSON_DAY', 'VARIABLE',
                     (v.boarded_passengers * ceil(extract(epoch FROM v.return_at - v.departure_at)/86400.0))::numeric,
                     10000::numeric,
-                    round((v.boarded_passengers * ceil(extract(epoch FROM v.return_at - v.departure_at)/86400.0) * 10000)::numeric, 0),
                     round((v.boarded_passengers * ceil(extract(epoch FROM v.return_at - v.departure_at)/86400.0) * 10000)::numeric, 0),
                     round((v.boarded_passengers * ceil(extract(epoch FROM v.return_at - v.departure_at)/86400.0) * 10000)::numeric, 0),
                     NULL,
