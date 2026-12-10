@@ -666,22 +666,30 @@ public class StaffingWorkflowService {
         return jdbc.query("""
                 SELECT sp.service_id, s.service_name, sp.area_id, o.display_name AS area_name,
                     a.terminal_id, t.terminal_name,
-                    CASE WHEN NOT s.requires_staff THEN 0 ELSE GREATEST(COALESCE((
-                        SELECT GREATEST(
-                            COALESCE((
-                                SELECT MAX(ow.required_staff_count)
-                                FROM "CruiseServiceOperationalWindow" ow
-                                WHERE ow.cruise_id=req.cruise_id AND ow.service_id=sp.service_id
-                                  AND ow.cruise_stop_id IS NULL AND ow.status='ACTIVE'
-                            ), 0),
-                            COALESCE((
-                                SELECT MAX(w.required_staff_count)
-                                FROM "ServiceSchedule" w
-                                WHERE w.cruise_id=req.cruise_id AND w.service_id=sp.service_id
-                                  AND w.cruise_stop_id IS NULL AND w.status<>'CANCELLED'
-                            ), 0)
-                        )
-                    ), 0), COALESCE(s.default_required_staff, 1)) END AS required_count,
+                    CASE
+                        WHEN NOT s.requires_staff THEN 0
+                        WHEN EXISTS (
+                            SELECT 1 FROM "CruiseSupplyAssignment" csa
+                            WHERE csa.cruise_id = req.cruise_id AND csa.service_id = sp.service_id
+                              AND COALESCE(csa.status, '') NOT IN ('CANCELLED', 'REJECTED')
+                        ) THEN 0
+                        ELSE GREATEST(COALESCE((
+                            SELECT GREATEST(
+                                COALESCE((
+                                    SELECT MAX(ow.required_staff_count)
+                                    FROM "CruiseServiceOperationalWindow" ow
+                                    WHERE ow.cruise_id=req.cruise_id AND ow.service_id=sp.service_id
+                                      AND ow.cruise_stop_id IS NULL AND ow.status='ACTIVE'
+                                ), 0),
+                                COALESCE((
+                                    SELECT MAX(w.required_staff_count)
+                                    FROM "ServiceSchedule" w
+                                    WHERE w.cruise_id=req.cruise_id AND w.service_id=sp.service_id
+                                      AND w.cruise_stop_id IS NULL AND w.status<>'CANCELLED'
+                                ), 0)
+                            )
+                        ), 0), COALESCE(s.default_required_staff, 1))
+                    END AS required_count,
                     ARRAY(
                         SELECT cs.user_id FROM "StaffingServiceAssignment" sa
                         JOIN "CruiseStaff" cs ON cs.cruise_staff_id=sa.cruise_staff_id
@@ -707,6 +715,11 @@ public class StaffingWorkflowService {
                         FROM "CruiseServiceOperationalWindow" ow
                         WHERE ow.cruise_id=req.cruise_id AND ow.service_id=sp.service_id
                           AND ow.cruise_stop_id IS NULL AND ow.status='ACTIVE' AND s.requires_staff
+                          AND NOT EXISTS (
+                              SELECT 1 FROM "CruiseSupplyAssignment" csa
+                              WHERE csa.cruise_id = req.cruise_id AND csa.service_id = sp.service_id
+                                AND COALESCE(csa.status, '') NOT IN ('CANCELLED', 'REJECTED')
+                          )
                           AND (
                               SELECT count(DISTINCT cs.user_id)
                               FROM "CruiseStaff" cs

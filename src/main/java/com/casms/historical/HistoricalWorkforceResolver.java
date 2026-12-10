@@ -807,7 +807,9 @@ public class HistoricalWorkforceResolver {
                         SELECT u.user_id
                         FROM "User" u
                         JOIN "UserRole" ur ON ur.user_id=u.user_id
+                        JOIN "Employee" e ON e.user_id=u.user_id AND e.status='ACTIVE'
                         WHERE u.status='ACTIVE' AND ur.role=?
+                          AND NOT EXISTS (SELECT 1 FROM "UserRole" adm WHERE adm.user_id=u.user_id AND adm.role='ADMIN')
                         ORDER BY u.user_id
                         """, role);
                 for (var c : candidates) {
@@ -840,7 +842,9 @@ public class HistoricalWorkforceResolver {
                                 SELECT u.user_id
                                 FROM "User" u
                                 JOIN "UserRole" ur ON ur.user_id=u.user_id
+                                JOIN "Employee" e ON e.user_id=u.user_id AND e.status='ACTIVE'
                                 WHERE u.status='ACTIVE' AND ur.role='ONBOARD_STAFF'
+                                  AND NOT EXISTS (SELECT 1 FROM "UserRole" adm WHERE adm.user_id=u.user_id AND adm.role='ADMIN')
                                 ORDER BY u.user_id
                                 """);
                         long freeOnboard = onboardCandidates.stream()

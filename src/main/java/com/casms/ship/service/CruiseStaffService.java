@@ -111,10 +111,12 @@ public class CruiseStaffService {
     public StaffOptions staffOptions(UUID cruiseId, boolean shipboardOnly) {
         Cruise target = cruiseRepository.findById(cruiseId).orElseThrow(
                 () -> new ResourceNotFoundException("Cruise not found with id: " + cruiseId));
+        boolean hrBeforeShip = hrBeforeShipStage(cruiseId) != null;
         List<String> roles = shipboardOnly
                 ? SHIPBOARD_ROLES
-                : ALLOWED_ASSIGNMENT_ROLES.stream().sorted().toList();
-        boolean hrBeforeShip = hrBeforeShipStage(cruiseId) != null;
+                : ALLOWED_ASSIGNMENT_ROLES.stream()
+                        .filter(r -> !hrBeforeShip || (!"CAPTAIN".equals(r) && !"TOUR_GUIDE".equals(r)))
+                        .sorted().toList();
         Set<UUID> captainCandidates = !hrBeforeShip || !roles.contains("CAPTAIN") ? Set.of()
                 : new HashSet<>(jdbc.queryForList("""
                         SELECT user_id FROM "Employee" WHERE status='ACTIVE' AND captain_profile_verified

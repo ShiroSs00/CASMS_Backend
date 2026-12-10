@@ -517,7 +517,51 @@ public class HistoricalIntegrityRepairService {
                 """, REPAIR_ID, opsUserId, datasetId);
         mutated.put("r2InsuranceCostLinesInserted", r2InsCostLinesInserted);
 
-        // 4c-ii. Ensure existing 24 CREW workforce cost lines have committed_vnd and actual_vnd reconciled (paid_vnd untouched)
+        // 4c-ii. R2 OTHER synthetic operational overhead line (utilities/cleaning/waste handling, 5,000,000 VND/voyage, paid_vnd=NULL)
+        int r2OtherCostLinesInserted = jdbc.update("""
+                INSERT INTO public."CruiseCostLine" (
+                    cost_line_id, line_key, revision, cruise_id, rate_code, owner_role,
+                    category, description, unit, basis, quantity, unit_cost,
+                    committed_vnd, actual_vnd, paid_vnd,
+                    status, estimate_basis, evidence_ref, change_reason, actor_id
+                )
+                SELECT
+                    gen_random_uuid(), gen_random_uuid(), 1, j.domain_id,
+                    NULL, 'OPERATIONS_MANAGER', 'OTHER',
+                    'Synthetic retrospective utilities, cleaning & waste handling overhead - ' || v.voyage_key,
+                    'VOYAGE', 'FIXED', 1::numeric, 5000000::numeric,
+                    5000000::numeric, 5000000::numeric, NULL,
+                    'APPROVED',
+                    'RETROSPECTIVE_SIMULATION_OVERHEAD:UTILITIES_CLEANING_WASTE_5M_VND_VOYAGE',
+                    'SYNTHETIC_DEMO_R2:' || ?::text,
+                    'R2 synthetic operational overhead estimate (not real payable)',
+                    ?
+                FROM casms_history_input.voyage v
+                JOIN casms_history_input.import_journal j
+                  ON j.dataset_id = ? AND j.entity_type = 'CRUISE' AND j.source_key = v.voyage_key
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM public."CruiseCostLine" existing
+                    WHERE existing.cruise_id = j.domain_id AND existing.category = 'OTHER' AND existing.status = 'APPROVED'
+                )
+                """, REPAIR_ID, opsUserId, datasetId);
+        mutated.put("r2OtherCostLinesInserted", r2OtherCostLinesInserted);
+
+        // 4c-iii. Phase F: Repair POS CruiseSupplierMenuItem.unit_cost_snapshot_vnd from actual SupplierMenuItem.unit_cost_vnd (never sale price)
+        int posMenuCostsRepaired = jdbc.update("""
+                UPDATE public."CruiseSupplierMenuItem" cmi
+                SET unit_cost_snapshot_vnd = mi.unit_cost_vnd
+                FROM public."SupplierMenuItem" mi,
+                     public."CruiseSupplyAssignment" csa,
+                     casms_history_input.import_journal j
+                WHERE cmi.menu_item_id = mi.menu_item_id
+                  AND cmi.supply_assignment_id = csa.assignment_id
+                  AND j.dataset_id = ? AND j.entity_type = 'CRUISE' AND j.domain_id = csa.cruise_id
+                  AND mi.unit_cost_vnd IS NOT NULL AND mi.unit_cost_vnd > 0
+                  AND cmi.unit_cost_snapshot_vnd IS DISTINCT FROM mi.unit_cost_vnd
+                """, datasetId);
+        mutated.put("posMenuCostsRepaired", posMenuCostsRepaired);
+
+        // 4c-iv. Ensure existing 24 CREW workforce cost lines have committed_vnd and actual_vnd reconciled (paid_vnd untouched)
         int crewActualsReconciled = jdbc.update("""
                 UPDATE public."CruiseCostLine" cl
                 SET committed_vnd = COALESCE(cl.committed_vnd, cl.estimated_vnd),
@@ -811,7 +855,16 @@ public class HistoricalIntegrityRepairService {
                 SELECT COUNT(*) FROM casms_history_input.import_journal j
                 WHERE j.dataset_id=? AND j.entity_type='CRUISE'
                   AND (SELECT COUNT(DISTINCT cl.category) FROM public."CruiseCostLine" cl
-                       WHERE cl.cruise_id = j.domain_id AND cl.status = 'APPROVED' AND cl.actual_vnd IS NOT NULL) < 8
+                       WHERE cl.cruise_id = j.domain_id AND cl.status = 'APPROVED' AND cl.actual_vnd IS NOT NULL) < 9
+                """, datasetId));
+        m.put("PHASE_F_pos_menu_cost_mismatch", queryLong("""
+                SELECT COUNT(*) FROM public."CruiseSupplierMenuItem" cmi
+                JOIN public."SupplierMenuItem" mi ON mi.menu_item_id = cmi.menu_item_id
+                JOIN public."CruiseSupplyAssignment" csa ON csa.assignment_id = cmi.supply_assignment_id
+                JOIN casms_history_input.import_journal j
+                  ON j.dataset_id=? AND j.entity_type='CRUISE' AND j.domain_id = csa.cruise_id
+                WHERE mi.unit_cost_vnd IS NOT NULL AND mi.unit_cost_vnd > 0
+                  AND cmi.unit_cost_snapshot_vnd IS DISTINCT FROM mi.unit_cost_vnd
                 """, datasetId));
         m.put("DQ10_passenger_missing_dob_or_nat_or_doc", queryLong("""
                 SELECT COUNT(*) FROM casms_history_input.import_journal j

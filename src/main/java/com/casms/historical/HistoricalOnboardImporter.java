@@ -415,9 +415,12 @@ public class HistoricalOnboardImporter {
                 throw new IllegalStateException("R01_POS_LEDGER_TX_MISSING: pos_key=" + posKey);
             }
             UUID menuSelectionId = menuSelectionByCruiseAndProd.computeIfAbsent(cruiseId + ":" + prodCode, k -> {
-                UUID menuItemId = jdbc.queryForObject(
-                        "SELECT menu_item_id FROM \"SupplierMenuItem\" WHERE product_id=? ORDER BY menu_item_id LIMIT 1",
-                        UUID.class, prodId);
+                var miRow = jdbc.queryForMap(
+                        "SELECT menu_item_id, unit_cost_vnd FROM \"SupplierMenuItem\" WHERE product_id=? ORDER BY menu_item_id LIMIT 1",
+                        prodId);
+                UUID menuItemId = (UUID) miRow.get("menu_item_id");
+                BigDecimal supplierUnitCost = miRow.get("unit_cost_vnd") == null
+                        ? unitPrice : new BigDecimal(String.valueOf(miRow.get("unit_cost_vnd")));
                 UUID supplyAssignId = jdbc.queryForObject(
                         "SELECT assignment_id FROM \"CruiseSupplyAssignment\" WHERE cruise_id=? ORDER BY assignment_id LIMIT 1",
                         UUID.class, cruiseId);
@@ -428,7 +431,7 @@ public class HistoricalOnboardImporter {
                             status
                         ) VALUES (gen_random_uuid(), ?, ?, ?, ?, 1, 'CONFIRMED')
                         RETURNING selection_id
-                        """, UUID.class, supplyAssignId, menuItemId, unitPrice, unitPrice);
+                        """, UUID.class, supplyAssignId, menuItemId, unitPrice, supplierUnitCost);
             });
             String pHash = HistoricalImportJournal.sha256("POS|" + posKey + "|" + prodCode + "|" + qty + "|" + amount.toPlainString());
             if (journal.lookupPreloaded(prePosJournal, "POS_SALE", posKey, pHash).isEmpty()) {
