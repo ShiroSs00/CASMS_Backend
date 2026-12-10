@@ -51,10 +51,14 @@ public class HistoricalOnboardImporter {
             voyageByBookingKey.put(String.valueOf(b.get("booking_key")), String.valueOf(b.get("voyage_key")));
         }
 
-        // FIX-04: Validated PUBLISHED -> IN_PROGRESS departure gate
+        // FIX-04 / R07 / R08: Validated PUBLISHED -> IN_PROGRESS departure gate (skip cleanly if already COMPLETED on idempotent retry)
         for (var entry : cruiseByVoyageKey.entrySet()) {
             String voyageKey = entry.getKey();
             UUID cruiseId = entry.getValue();
+            String currentStatus = jdbc.queryForObject("SELECT status FROM \"Cruise\" WHERE cruise_id=?", String.class, cruiseId);
+            if ("COMPLETED".equals(currentStatus)) {
+                continue; // R08: Never reopen a completed voyage on idempotent retry
+            }
             assertDepartureGatesSatisfied(voyageKey, cruiseId);
             jdbc.update("""
                     UPDATE "Cruise" SET status='IN_PROGRESS', revision=revision+1, updated_at=now()
@@ -240,6 +244,192 @@ public class HistoricalOnboardImporter {
             chargesMaterialized++;
         }
 
+        // 5b. R01: Complete operational materialization for readUsages (6,822), readPosSales (698), readActivities (993)
+        // Without duplicating financial OnboardTransaction rows already materialized from ledger!
+        Map<String, UUID> txBySourceKey = new LinkedHashMap<>();
+        for (var l : ledgerRows) {
+            if (!"CHARGE".equalsIgnoreCase(String.valueOf(l.get("operation")))) continue;
+            String lk = String.valueOf(l.get("ledger_key"));
+            String sk = l.get("source_key") == null ? null : String.valueOf(l.get("source_key"));
+            if (sk != null) {
+                var txId = journal.findMappedDomainId(datasetId, "ONBOARD_TX", lk,
+                        HistoricalImportJournal.sha256(lk + "|" + l.get("booking_key") + "|CHARGE|"
+                                + (l.get("source_kind") == null ? "HISTORICAL_QA" : l.get("source_kind"))
+                                + "|" + new BigDecimal(String.valueOf(l.get("signed_amount_vnd"))).abs().toPlainString()));
+                txId.ifPresent(id -> txBySourceKey.put(sk, id));
+            }
+        }
+        Map<String, String> bookingByPaxKey = new LinkedHashMap<>();
+        for (var p : reader.readPassengers()) {
+            bookingByPaxKey.put(String.valueOf(p.get("passenger_key")), String.valueOf(p.get("booking_key")));
+        }
+
+        // 5b-i. Service fulfillment: readUsages() -> ServiceRequest + ServiceUsage
+        Map<String, UUID> serviceByCode = new LinkedHashMap<>();
+        for (var sv : jdbc.queryForList("SELECT service_id, service_code FROM \"Service\"")) {
+            serviceByCode.put(String.valueOf(sv.get("service_code")).trim(), (UUID) sv.get("service_id"));
+        }
+        int usagesMaterialized = 0;
+        for (var u : reader.readUsages()) {
+            String usageKey = String.valueOf(u.get("usage_key"));
+            String paxKey = String.valueOf(u.get("passenger_key"));
+            String svcCode = String.valueOf(u.get("service_code")).trim();
+            int qty = ((Number) u.get("quantity")).intValue();
+            BigDecimal unitPrice = new BigDecimal(String.valueOf(u.get("gross_unit_price_vnd")));
+            Instant evAt = toInstant(u.get("event_at"));
+            String status = "COMPLETED".equalsIgnoreCase(String.valueOf(u.get("target_status"))) ? "Completed" : "Cancelled";
+            UUID paxId = passengerByKey.get(paxKey);
+            UUID bpId = bookingPaxByKey.get(paxKey);
+            UUID bookingId = bookingByKey.get(bookingByPaxKey.get(paxKey));
+            UUID svcId = serviceByCode.get(svcCode);
+            if (svcId == null) {
+                throw new IllegalStateException("R01_SERVICE_NOT_FOUND: usage_key=" + usageKey + ", service_code=" + svcCode);
+            }
+            String uHash = HistoricalImportJournal.sha256("USAGE|" + usageKey + "|" + paxKey + "|" + svcCode + "|" + qty + "|" + status);
+            if (journal.findMappedDomainId(datasetId, "SERVICE_USAGE", usageKey, uHash).isEmpty()) {
+                UUID reqId = jdbc.queryForObject("""
+                        INSERT INTO "ServiceRequest" (
+                            service_request_id, passenger_id, service_id, booking_id, booking_passenger_id,
+                            request_time, quantity, status, completed_at, unit_price_snapshot, currency_snapshot,
+                            idempotency_key, created_at, updated_at
+                        ) VALUES (
+                            gen_random_uuid(), ?, ?, ?, ?,
+                            ?, ?, ?, ?, ?, 'VND',
+                            ?, ?, ?
+                        ) RETURNING service_request_id
+                        """, UUID.class, paxId, svcId, bookingId, bpId,
+                        Timestamp.from(evAt), qty, status, "Completed".equals(status) ? Timestamp.from(evAt) : null,
+                        unitPrice, "HIST-SR:" + usageKey, Timestamp.from(evAt), Timestamp.from(evAt));
+                UUID usageId = jdbc.queryForObject("""
+                        INSERT INTO "ServiceUsage" (
+                            service_usage_id, service_request_id, quantity, used_at, recorded_by_user_id, note, operation_identity
+                        ) VALUES (gen_random_uuid(), ?, ?, ?, ?, ?, ?)
+                        RETURNING service_usage_id
+                        """, UUID.class, reqId, qty, Timestamp.from(evAt), defaultStaffActor,
+                        "Historical QA usage " + usageKey, "HIST-SU:" + usageKey);
+                journal.recordMapping(datasetId, "SERVICE_USAGE", usageKey, usageId, uHash, "APPLIED", status);
+            }
+            usagesMaterialized++;
+        }
+
+        // 5b-ii. POS sales: readPosSales() -> Charge (linked to existing OnboardTransaction) + PosSale
+        Map<String, UUID> productByCode = new LinkedHashMap<>();
+        for (var pr : jdbc.queryForList("SELECT product_id, product_code FROM \"Product\"")) {
+            productByCode.put(String.valueOf(pr.get("product_code")).trim(), (UUID) pr.get("product_id"));
+        }
+        Map<UUID, UUID[]> terminalByShip = new LinkedHashMap<>();
+        for (var pt : jdbc.queryForList("SELECT terminal_id, ship_id, area_object_id FROM \"PosTerminal\" WHERE enabled=true ORDER BY terminal_id")) {
+            UUID sid = (UUID) pt.get("ship_id");
+            terminalByShip.putIfAbsent(sid, new UUID[]{(UUID) pt.get("terminal_id"), (UUID) pt.get("area_object_id")});
+        }
+        int posMaterialized = 0;
+        for (var ps : reader.readPosSales()) {
+            String posKey = String.valueOf(ps.get("pos_key"));
+            String paxKey = String.valueOf(ps.get("passenger_key"));
+            String prodCode = String.valueOf(ps.get("product_code")).trim();
+            int qty = ((Number) ps.get("quantity")).intValue();
+            BigDecimal unitPrice = new BigDecimal(String.valueOf(ps.get("gross_unit_price_vnd")));
+            BigDecimal amount = unitPrice.multiply(BigDecimal.valueOf(qty));
+            Instant soldAt = toInstant(ps.get("sold_at"));
+            String bkKey = bookingByPaxKey.get(paxKey);
+            String vk = voyageByBookingKey.get(bkKey);
+            UUID shipId = shipByVoyageKey.get(vk);
+            UUID accountId = accountIdByBookingKey.get(bkKey);
+            UUID paxId = passengerByKey.get(paxKey);
+            UUID bpId = bookingPaxByKey.get(paxKey);
+            UUID prodId = productByCode.get(prodCode);
+            UUID[] term = terminalByShip.get(shipId);
+            UUID txId = txBySourceKey.get(posKey);
+            if (prodId == null) {
+                throw new IllegalStateException("R01_PRODUCT_NOT_FOUND: pos_key=" + posKey + ", product_code=" + prodCode);
+            }
+            if (term == null || term[0] == null) {
+                throw new IllegalStateException("R01_POS_TERMINAL_NOT_FOUND: pos_key=" + posKey + ", shipId=" + shipId);
+            }
+            if (txId == null) {
+                throw new IllegalStateException("R01_POS_LEDGER_TX_MISSING: pos_key=" + posKey);
+            }
+            String pHash = HistoricalImportJournal.sha256("POS|" + posKey + "|" + prodCode + "|" + qty + "|" + amount.toPlainString());
+            if (journal.findMappedDomainId(datasetId, "POS_SALE", posKey, pHash).isEmpty()) {
+                UUID areaObjId = term[1] != null ? term[1] : term[0];
+                UUID chargeId = jdbc.queryForObject("""
+                        INSERT INTO "Charge" (
+                            charge_id, transaction_id, passenger_id, source_type, source_reference_id,
+                            quantity, unit_price, gross_amount, discount_amount, net_amount, tax_amount,
+                            charged_at, created_by_user_id, note
+                        ) VALUES (
+                            gen_random_uuid(), ?, ?, 'POS', ?,
+                            ?, ?, ?, 0, ?, 0,
+                            ?, ?, ?
+                        ) RETURNING charge_id
+                        """, UUID.class, txId, paxId, prodId,
+                        qty, unitPrice, amount, amount,
+                        Timestamp.from(soldAt), defaultStaffActor, "Historical POS " + posKey);
+                UUID saleId = jdbc.queryForObject("""
+                        INSERT INTO "PosSale" (
+                            sale_id, terminal_id, area_object_id, onboard_account_id, booking_passenger_id,
+                            quantity, unit_price, amount, currency, created_by_user_id, charge_id,
+                            created_at, idempotency_key, request_fingerprint, sale_kind, product_id
+                        ) VALUES (
+                            gen_random_uuid(), ?, ?, ?, ?,
+                            ?, ?, ?, 'VND', ?, ?,
+                            ?, ?, ?, 'PRODUCT', ?
+                        ) RETURNING sale_id
+                        """, UUID.class, term[0], areaObjId, accountId, bpId,
+                        qty, unitPrice, amount, defaultStaffActor, chargeId,
+                        Timestamp.from(soldAt), "HIST-POS:" + posKey, pHash, prodId);
+                journal.recordMapping(datasetId, "POS_SALE", posKey, saleId, pHash, "APPLIED", prodCode);
+            }
+            posMaterialized++;
+        }
+
+        // 5b-iii. Activities & Shore Excursions: readActivities() -> Registration + Participation
+        Map<String, UUID> activityByCode = new LinkedHashMap<>();
+        for (var act : jdbc.queryForList("SELECT onboard_activity_id, activity_code FROM \"OnboardActivity\"")) {
+            activityByCode.put(String.valueOf(act.get("activity_code")).trim(), (UUID) act.get("onboard_activity_id"));
+        }
+        Map<String, UUID> excursionByCode = new LinkedHashMap<>();
+        for (var ex : jdbc.queryForList("SELECT shore_excursion_id, excursion_code FROM \"ShoreExcursion\"")) {
+            excursionByCode.put(String.valueOf(ex.get("excursion_code")).trim(), (UUID) ex.get("shore_excursion_id"));
+        }
+        int activitiesMaterialized = 0;
+        for (var ac : reader.readActivities()) {
+            String actKey = String.valueOf(ac.get("activity_key"));
+            String paxKey = String.valueOf(ac.get("passenger_key"));
+            String actCode = String.valueOf(ac.get("activity_code")).trim();
+            Instant startAt = toInstant(ac.get("start_at"));
+            String status = "COMPLETED".equalsIgnoreCase(String.valueOf(ac.get("target_status"))) ? "Attended" : "Cancelled";
+            UUID paxId = passengerByKey.get(paxKey);
+            UUID bpId = bookingPaxByKey.get(paxKey);
+            UUID onboardActId = activityByCode.get(actCode);
+            UUID shoreExId = onboardActId == null ? excursionByCode.get(actCode) : null;
+            if (onboardActId == null && shoreExId == null) {
+                throw new IllegalStateException("R01_ACTIVITY_OR_EXCURSION_NOT_FOUND: activity_key=" + actKey + ", code=" + actCode);
+            }
+            String aHash = HistoricalImportJournal.sha256("ACT|" + actKey + "|" + paxKey + "|" + actCode + "|" + status);
+            if (journal.findMappedDomainId(datasetId, "ACTIVITY_PARTICIPATION", actKey, aHash).isEmpty()) {
+                UUID regId = jdbc.queryForObject("""
+                        INSERT INTO "Registration" (
+                            registration_id, passenger_id, onboard_activity_id, shore_excursion_id,
+                            booking_passenger_id, registration_time, quantity, status, created_at, updated_at
+                        ) VALUES (gen_random_uuid(), ?, ?, ?, ?, ?, 1, 'Confirmed', ?, ?)
+                        RETURNING registration_id
+                        """, UUID.class, paxId, onboardActId, shoreExId, bpId,
+                        Timestamp.from(startAt), Timestamp.from(startAt), Timestamp.from(startAt));
+                UUID partId = jdbc.queryForObject("""
+                        INSERT INTO "Participation" (
+                            participation_id, registration_id, passenger_id, onboard_activity_id, shore_excursion_id,
+                            check_in_time, status, notes, created_at, updated_at
+                        ) VALUES (gen_random_uuid(), ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        RETURNING participation_id
+                        """, UUID.class, regId, paxId, onboardActId, shoreExId,
+                        Timestamp.from(startAt), status, "Historical QA activity " + actKey,
+                        Timestamp.from(startAt), Timestamp.from(startAt));
+                journal.recordMapping(datasetId, "ACTIVITY_PARTICIPATION", actKey, partId, aHash, "APPLIED", actCode);
+            }
+            activitiesMaterialized++;
+        }
+
         // 6. Materialize Feedback (v3_feedback) and OperationalIssue (v3_issue) (FIX-03)
         int feedbackCount = 0;
         for (var fb : reader.readV3Feedback()) {
@@ -299,29 +489,35 @@ public class HistoricalOnboardImporter {
                 "COMPLETED", "Materialized " + boardedCount + " boarded / " + noShowCount + " no-show check-ins, "
                         + accounts.size() + " onboard accounts, " + members.size() + " members, "
                         + allowanceCount + " allowance changes, " + chargesMaterialized + " onboard charges, "
+                        + usagesMaterialized + " service usages, " + posMaterialized + " POS sales, "
+                        + activitiesMaterialized + " activity participations, "
                         + feedbackCount + " feedback, " + issueCount + " operational issues.");
-        log.info("Phase C materialized {} accounts, {} charges, {} feedback, {} issues for dataset={}",
-                accounts.size(), chargesMaterialized, feedbackCount, issueCount, datasetId);
+        log.info("Phase C materialized {} accounts, {} charges, {} usages, {} POS, {} activities for dataset={}",
+                accounts.size(), chargesMaterialized, usagesMaterialized, posMaterialized, activitiesMaterialized, datasetId);
     }
 
     /**
-     * FIX-04: Validate departure readiness, confirmed bookings, and safety handover before PUBLISHED -> IN_PROGRESS.
+     * FIX-04 / R07: Validate exact departure readiness, confirmed bookings, cabin assignments, and verified safety handover.
      */
     private void assertDepartureGatesSatisfied(String voyageKey, UUID cruiseId) {
         String status = jdbc.queryForObject("SELECT status FROM \"Cruise\" WHERE cruise_id=?", String.class, cruiseId);
         if (!"PUBLISHED".equals(status) && !"IN_PROGRESS".equals(status)) {
             throw new IllegalStateException("LIFECYCLE_GATE_FAILED[IN_PROGRESS]: Cruise " + voyageKey + " is in invalid state " + status);
         }
+        Long expectedConfirmed = jdbc.queryForObject(
+                "SELECT confirmed_bookings FROM casms_history_input.voyage WHERE voyage_key=?", Long.class, voyageKey);
         Long confirmedBookings = jdbc.queryForObject(
                 "SELECT COUNT(*) FROM \"Booking\" WHERE cruise_id=? AND booking_status='Confirmed'", Long.class, cruiseId);
-        if (confirmedBookings == null || confirmedBookings <= 0) {
-            throw new IllegalStateException("LIFECYCLE_GATE_FAILED[IN_PROGRESS]: No confirmed bookings for " + voyageKey);
+        if (expectedConfirmed == null || confirmedBookings == null || !confirmedBookings.equals(expectedConfirmed)) {
+            throw new IllegalStateException("LIFECYCLE_GATE_FAILED[IN_PROGRESS]: Confirmed bookings mismatch for " + voyageKey
+                    + " (expected=" + expectedConfirmed + ", actual=" + confirmedBookings + ")");
         }
-        Long verifiedSafety = jdbc.queryForObject(
-                "SELECT COUNT(*) FROM \"CruiseWorkforceSafetyEvidence\" WHERE cruise_id=? AND handover_status='VERIFIED'",
-                Long.class, cruiseId);
+        Long verifiedSafety = jdbc.queryForObject("""
+                SELECT COUNT(*) FROM "CruiseWorkforceSafetyEvidence"
+                WHERE cruise_id=? AND handover_status='VERIFIED' AND verified_by IS NOT NULL
+                """, Long.class, cruiseId);
         if (verifiedSafety == null || verifiedSafety < 2) {
-            throw new IllegalStateException("LIFECYCLE_GATE_FAILED[IN_PROGRESS]: Verified safety handover incomplete for " + voyageKey);
+            throw new IllegalStateException("LIFECYCLE_GATE_FAILED[IN_PROGRESS]: Verified safety handover with authorized verifier incomplete for " + voyageKey);
         }
     }
 

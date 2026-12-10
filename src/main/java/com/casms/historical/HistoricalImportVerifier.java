@@ -227,6 +227,39 @@ public class HistoricalImportVerifier {
         if (actInternalStaff != expInternalStaff) failed.add("INTERNAL_STAFF_MISMATCH:exp=" + expInternalStaff + ",act=" + actInternalStaff);
         if (actVerifiedSafety != expSafety) failed.add("SAFETY_EVIDENCE_MISMATCH:exp=" + expSafety + ",act=" + actVerifiedSafety);
 
+        long expPackages = queryLong("SELECT COUNT(*) FROM casms_history_input.package");
+        long expUsages = queryLong("SELECT COUNT(*) FROM casms_history_input.usage");
+        long expPosSales = queryLong("SELECT COUNT(*) FROM casms_history_input.pos");
+        long expActivities = queryLong("SELECT COUNT(*) FROM casms_history_input.activity");
+        long actPackages = queryLong("""
+                SELECT COUNT(*) FROM casms_history_input.import_journal j
+                WHERE j.dataset_id=? AND j.entity_type='BOOKING_PACKAGE'
+                """, datasetId);
+        long actUsages = queryLong("""
+                SELECT COUNT(*) FROM casms_history_input.import_journal j
+                JOIN "ServiceUsage" su ON su.service_usage_id = j.domain_id
+                WHERE j.dataset_id=? AND j.entity_type='SERVICE_USAGE'
+                """, datasetId);
+        long actPosSales = queryLong("""
+                SELECT COUNT(*) FROM casms_history_input.import_journal j
+                JOIN "PosSale" ps ON ps.sale_id = j.domain_id
+                WHERE j.dataset_id=? AND j.entity_type='POS_SALE'
+                """, datasetId);
+        long actActivities = queryLong("""
+                SELECT COUNT(*) FROM casms_history_input.import_journal j
+                JOIN "Participation" p ON p.participation_id = j.domain_id
+                WHERE j.dataset_id=? AND j.entity_type='ACTIVITY_PARTICIPATION'
+                """, datasetId);
+
+        counts.put("bookingPackages", actPackages);
+        counts.put("serviceUsages", actUsages);
+        counts.put("posSales", actPosSales);
+        counts.put("activityParticipations", actActivities);
+        if (actPackages != expPackages) failed.add("BOOKING_PACKAGE_MISMATCH:exp=" + expPackages + ",act=" + actPackages);
+        if (actUsages != expUsages) failed.add("SERVICE_USAGE_MISMATCH:exp=" + expUsages + ",act=" + actUsages);
+        if (actPosSales != expPosSales) failed.add("POS_SALE_MISMATCH:exp=" + expPosSales + ",act=" + actPosSales);
+        if (actActivities != expActivities) failed.add("ACTIVITY_PARTICIPATION_MISMATCH:exp=" + expActivities + ",act=" + actActivities);
+
         // Zero commercial roster fabrication
         long fabricatedRoster = queryLong("""
                 SELECT COUNT(*) FROM casms_history_input.import_journal j

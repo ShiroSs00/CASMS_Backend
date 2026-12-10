@@ -59,11 +59,15 @@ public class HistoricalWorkforceResolver {
             String evidenceRequestKey, String handoverRequestKey, String orderSetKey,
             String voyageKey, String workforceGroup,
             String evidenceSourceId, String evidenceScope, boolean captainConfirmed,
-            boolean certificatesVerified, String verifierRef) {}
+            boolean certificatesVerified, UUID verifierUserId, String verifierRef) {}
 
     public record ResolvedInternalStaffBinding(
             String staffRequestKey, String voyageKey, String functionHint,
             UUID userId, String roleCode, Instant serviceStartsAt, Instant serviceEndsAt) {}
+
+    public record ResolvedInternalDutyBinding(
+            String dutyKey, String voyageKey, String duty,
+            Instant startsAt, Instant endsAt, UUID userId, String roleCode, int workloadCount) {}
 
     public record WorkforceResolutionReport(
             int totalRequirementRows,
@@ -74,6 +78,7 @@ public class HistoricalWorkforceResolver {
             List<ResolvedSafetyEvidenceBinding> resolvedSafetyEvidence,
             int totalInternalStaffRows,
             List<ResolvedInternalStaffBinding> resolvedInternalStaff,
+            List<ResolvedInternalDutyBinding> resolvedInternalDuties,
             List<String> blockers) {
         public boolean ready() {
             return blockers.isEmpty();
@@ -543,16 +548,17 @@ public class HistoricalWorkforceResolver {
 
             if (!domainEv.isEmpty()) {
                 var ev = domainEv.getFirst();
+                UUID verifierUid = UUID.fromString(String.valueOf(ev.get("verifier_ref")));
                 resolvedSafety.add(new ResolvedSafetyEvidenceBinding(
                         evKey, hoKey, orderSetKey, voyageKey, group,
                         String.valueOf(ev.get("evidence_id")), scope,
                         Boolean.TRUE.equals(ev.get("captain_confirmed")),
                         Boolean.TRUE.equals(ev.get("safety_certificates_verified")),
-                        String.valueOf(ev.get("verifier_ref"))));
+                        verifierUid, String.valueOf(ev.get("verifier_ref"))));
                 continue;
             }
 
-            // HR-09: Structured pre-materialization safety evidence ONLY (never accept a bare non-empty source_ref)
+            // HR-09 / R06: Structured pre-materialization safety evidence with verified DB user authority
             var preEv = jdbc.queryForList("""
                     SELECT entity_code, source_ref, assumption
                     FROM "MasterDataSourceEvidence"
@@ -565,13 +571,15 @@ public class HistoricalWorkforceResolver {
                     """, evKey);
             if (!preEv.isEmpty()) {
                 var ev = preEv.getFirst();
+                Instant voyageRetAt = voyageByKey.containsKey(voyageKey)
+                        ? parseInstant(voyageByKey.get(voyageKey).get("return_at")) : null;
                 ResolvedSafetyEvidenceBinding parsed = parseStructuredSafetyEvidence(
-                        evKey, hoKey, orderSetKey, voyageKey, group, scope,
+                        evKey, hoKey, orderSetKey, voyageKey, group, scope, voyageRetAt,
                         String.valueOf(ev.get("source_ref")), String.valueOf(ev.get("assumption")));
                 if (parsed != null) {
                     resolvedSafety.add(parsed);
                 } else {
-                    blockers.add("V4_MANDATORY_SAFETY_EVIDENCE_UNSTRUCTURED_OR_INVALID:" + evKey + ":scope=" + scope);
+                    blockers.add("V4_MANDATORY_SAFETY_EVIDENCE_UNAUTHORIZED_OR_INVALID:" + evKey + ":scope=" + scope);
                 }
             } else {
                 blockers.add("V4_MANDATORY_SAFETY_EVIDENCE_PENDING:" + evKey + ":scope=" + scope);
@@ -698,11 +706,56 @@ public class HistoricalWorkforceResolver {
             }
         }
 
+        // R02: Concrete per-duty ONBOARD_STAFF allocation with strict busy-window reservation (no double counting)
+        List<ResolvedInternalDutyBinding> resolvedDuties = new ArrayList<>();
+        if (internalDutyCandidates != null && !internalDutyCandidates.isEmpty()) {
+            var onboardStaffPool = jdbc.queryForList("""
+                    SELECT u.user_id
+                    FROM "User" u
+                    JOIN "UserRole" ur ON ur.user_id=u.user_id
+                    WHERE u.status='ACTIVE' AND ur.role='ONBOARD_STAFF'
+                    ORDER BY u.user_id
+                    """);
+            List<UUID> onboardStaffIds = onboardStaffPool.stream().map(r -> (UUID) r.get("user_id")).toList();
+            int dutyIdx = 0;
+            for (var dc : internalDutyCandidates) {
+                String vk = str(dc.get("voyage_key"));
+                String duty = str(dc.get("duty"));
+                Instant ws = parseInstant(dc.get("starts_at"));
+                Instant we = parseInstant(dc.get("ends_at"));
+                Integer slots = intVal(dc.get("estimated_slots"));
+                Integer workload = intVal(dc.get("workload_count"));
+                if (vk == null || duty == null || ws == null || we == null || slots == null || slots <= 0
+                        || "ASM_COORDINATION".equalsIgnoreCase(duty)) {
+                    continue;
+                }
+                dutyIdx++;
+                int allocated = 0;
+                for (UUID uid : onboardStaffIds) {
+                    if (allocated >= slots) break;
+                    boolean overlaps = userBusyWindows.getOrDefault(uid, List.of()).stream()
+                            .anyMatch(w -> w[0].isBefore(we) && ws.isBefore(w[1]));
+                    if (!overlaps) {
+                        userBusyWindows.computeIfAbsent(uid, k -> new ArrayList<>()).add(new Instant[]{ws, we});
+                        String dutyKey = vk + ":" + duty + ":" + dutyIdx + ":" + (allocated + 1);
+                        resolvedDuties.add(new ResolvedInternalDutyBinding(
+                                dutyKey, vk, duty, ws, we, uid, "ONBOARD_STAFF", workload == null ? 0 : workload));
+                        allocated++;
+                    }
+                }
+                if (allocated < slots) {
+                    blockers.add("V4_INTERNAL_DUTY_STAFF_SHORTFALL:" + vk + ":" + duty
+                            + ":window=" + ws + ":required=" + slots + ",allocated=" + allocated);
+                }
+            }
+        }
+
         return new WorkforceResolutionReport(
                 requirements.size(), List.copyOf(resolvedReqs),
                 orders.size(), List.copyOf(resolvedAllocations),
                 safetyRows.size(), List.copyOf(resolvedSafety),
                 internalStaffRows.size(), List.copyOf(resolvedStaff),
+                List.copyOf(resolvedDuties),
                 List.copyOf(blockers));
     }
 
@@ -723,22 +776,21 @@ public class HistoricalWorkforceResolver {
     }
 
     /**
-     * HR-09: Structured safety evidence parser.
-     * Requires explicit JSON structure in MasterDataSourceEvidence.assumption with:
-     * voyageKey, workforceGroup, handoverStatus=VERIFIED, safetyCertificatesVerified=true,
-     * captainConfirmed=true (for SHIP_CREW), authorizedVerifier, approvedAt (non-future),
-     * and syntheticIsolated=true (explicitly marked simulated, never satisfying real-vessel gates).
+     * HR-09 / R06: Structured safety evidence parser with database authority verification.
+     * Requires authorizedVerifier to resolve to an ACTIVE User holding OPERATIONS_MANAGER/SHIP_MANAGER/ADMIN,
+     * validUntil >= voyage return date, non-future approvedAt, and explicit syntheticIsolated=true for QA/demo.
      */
     private ResolvedSafetyEvidenceBinding parseStructuredSafetyEvidence(
             String evKey, String hoKey, String orderSetKey, String voyageKey, String group, String scope,
-            String sourceRef, String assumptionJson) {
+            Instant voyageReturnAt, String sourceRef, String assumptionJson) {
         try {
             Map<String, Object> payload = MAPPER.readValue(assumptionJson, new TypeReference<>() {});
             String evVoyage = str(payload.get("voyageKey"));
             String evGroup = str(payload.get("workforceGroup"));
             String handoverStatus = str(payload.get("handoverStatus"));
-            String verifier = str(payload.get("authorizedVerifier"));
+            String verifierStr = str(payload.get("authorizedVerifier"));
             Instant approvedAt = parseInstant(payload.get("approvedAt"));
+            Instant validUntil = parseInstant(payload.get("validUntil"));
             boolean certsVerified = Boolean.TRUE.equals(payload.get("safetyCertificatesVerified"));
             boolean captainConfirmed = Boolean.TRUE.equals(payload.get("captainConfirmed"));
             boolean syntheticIsolated = Boolean.TRUE.equals(payload.get("syntheticIsolated"));
@@ -746,16 +798,31 @@ public class HistoricalWorkforceResolver {
             if (!voyageKey.equals(evVoyage)) return null;
             if (!group.equalsIgnoreCase(evGroup)) return null;
             if (!"VERIFIED".equalsIgnoreCase(handoverStatus)) return null;
-            if (verifier == null || verifier.isBlank()) return null;
+            if (verifierStr == null || verifierStr.isBlank()) return null;
             if (approvedAt == null || approvedAt.isAfter(Instant.now())) return null;
+            if (validUntil != null && voyageReturnAt != null && validUntil.isBefore(voyageReturnAt)) return null;
             if (!certsVerified) return null;
             if ("SHIP_CREW".equalsIgnoreCase(group) && !captainConfirmed) return null;
             if (!syntheticIsolated) return null;
 
+            // R06: Verify authorizedVerifier is a real ACTIVE User with authorized safety/operations role in DB
+            var authRows = jdbc.queryForList("""
+                    SELECT u.user_id FROM "User" u
+                    JOIN "UserRole" ur ON ur.user_id = u.user_id
+                    WHERE u.status = 'ACTIVE'
+                      AND (u.user_id::text = ? OR u.username = ?)
+                      AND ur.role IN ('OPERATIONS_MANAGER', 'SHIP_MANAGER', 'ADMIN')
+                    LIMIT 1
+                    """, verifierStr, verifierStr);
+            if (authRows.isEmpty()) {
+                return null;
+            }
+            UUID verifierUid = (UUID) authRows.getFirst().get("user_id");
+
             return new ResolvedSafetyEvidenceBinding(
                     evKey, hoKey, orderSetKey, voyageKey, group,
                     evKey + "|SYNTHETIC_ISOLATED", scope,
-                    captainConfirmed, certsVerified, verifier + " (" + sourceRef + ")");
+                    captainConfirmed, certsVerified, verifierUid, verifierStr + " (" + sourceRef + ")");
         } catch (Exception ex) {
             return null;
         }

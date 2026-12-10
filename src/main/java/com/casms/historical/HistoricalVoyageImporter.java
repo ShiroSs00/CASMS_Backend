@@ -224,11 +224,42 @@ public class HistoricalVoyageImporter {
                     staffId, contentHash, "APPLIED", st.roleCode());
         }
 
-        // 4. Materialize verified voyage-scoped safety evidence
+        // 3b. R02: Materialize concrete per-duty ONBOARD_STAFF CruiseStaff + CruiseStaffDuty rows
+        Map<String, UUID> cruiseStaffByCruiseAndUser = new LinkedHashMap<>();
+        for (var duty : plan.workforceReport().resolvedInternalDuties()) {
+            UUID cruiseId = cruiseIdByVoyageKey.get(duty.voyageKey());
+            UUID assignerId = primaryActorByVoyage.getOrDefault(duty.voyageKey(), duty.userId());
+            String csKey = cruiseId + ":" + duty.userId();
+            UUID csId = cruiseStaffByCruiseAndUser.computeIfAbsent(csKey, k -> {
+                var existingCs = jdbc.queryForList(
+                        "SELECT cruise_staff_id FROM \"CruiseStaff\" WHERE cruise_id=? AND user_id=? LIMIT 1",
+                        cruiseId, duty.userId());
+                if (!existingCs.isEmpty()) return (UUID) existingCs.getFirst().get("cruise_staff_id");
+                return jdbc.queryForObject("""
+                        INSERT INTO "CruiseStaff" (
+                            cruise_staff_id, cruise_id, user_id, role_in_cruise, assigned_at, status
+                        ) VALUES (gen_random_uuid(), ?, ?, ?, ?, 'ACTIVE')
+                        RETURNING cruise_staff_id
+                        """, UUID.class, cruiseId, duty.userId(), duty.roleCode(), Timestamp.from(duty.startsAt()));
+            });
+            String dHash = HistoricalImportJournal.sha256(
+                    duty.dutyKey() + "|" + duty.userId() + "|" + duty.startsAt() + "|" + duty.endsAt());
+            if (journal.findMappedDomainId(datasetId, "INTERNAL_DUTY", duty.dutyKey(), dHash).isEmpty()) {
+                UUID dutyId = jdbc.queryForObject("""
+                        INSERT INTO "CruiseStaffDuty" (
+                            duty_id, cruise_staff_id, assigned_by, assigned_at, ended_at
+                        ) VALUES (gen_random_uuid(), ?, ?, ?, ?)
+                        RETURNING duty_id
+                        """, UUID.class, csId, assignerId, Timestamp.from(duty.startsAt()), Timestamp.from(duty.endsAt()));
+                journal.recordMapping(datasetId, "INTERNAL_DUTY", duty.dutyKey(), dutyId, dHash, "APPLIED", duty.duty());
+            }
+        }
+
+        // 4. R06: Materialize verified voyage-scoped safety evidence with authorized verifier_by UUID
         for (var ev : plan.workforceReport().resolvedSafetyEvidence()) {
             UUID cruiseId = cruiseIdByVoyageKey.get(ev.voyageKey());
             String contentHash = HistoricalImportJournal.sha256(
-                    ev.evidenceRequestKey() + "|" + ev.evidenceSourceId() + "|" + ev.verifierRef());
+                    ev.evidenceRequestKey() + "|" + ev.evidenceSourceId() + "|" + ev.verifierUserId());
             if (journal.findMappedDomainId(datasetId, "SAFETY_EVIDENCE", ev.evidenceRequestKey(), contentHash).isPresent()) {
                 continue;
             }
@@ -236,22 +267,28 @@ public class HistoricalVoyageImporter {
                     INSERT INTO "CruiseWorkforceSafetyEvidence" (
                         cruise_id, workforce_group, handover_status,
                         captain_confirmed, safety_certificates_verified,
+                        verified_by, verified_at,
                         certificate_evidence, notes
-                    ) VALUES (?, ?, 'VERIFIED', ?, ?, ?::jsonb, ?)
+                    ) VALUES (?, ?, 'VERIFIED', ?, ?, ?, now(), ?::jsonb, ?)
                     RETURNING evidence_id
                     """, UUID.class,
                     cruiseId, ev.workforceGroup(), ev.captainConfirmed(), ev.certificatesVerified(),
+                    ev.verifierUserId(),
                     writeJson(Map.of("evidenceSourceId", ev.evidenceSourceId(), "scope", ev.evidenceScope(), "verifierRef", ev.verifierRef())),
-                    "Resolved from approved structured safety evidence " + ev.evidenceSourceId());
+                    "Resolved from authorized structured safety evidence " + ev.evidenceSourceId());
             journal.recordMapping(datasetId, "SAFETY_EVIDENCE", ev.evidenceRequestKey(),
                     evidenceId, contentHash, "APPLIED", ev.evidenceScope());
         }
 
-        // 5. FIX-04: Validated DRAFT -> PUBLISHED lifecycle gate + CruisePlanEvent dossier audit
+        // 5. FIX-04 / R07 / R08: Validated DRAFT -> PUBLISHED lifecycle gate (idempotent if already PUBLISHED/IN_PROGRESS/COMPLETED)
         for (var entry : cruiseIdByVoyageKey.entrySet()) {
             String voyageKey = entry.getKey();
             UUID cruiseId = entry.getValue();
             UUID shipId = shipIdByVoyageKey.get(voyageKey);
+            String curStatus = jdbc.queryForObject("SELECT status FROM \"Cruise\" WHERE cruise_id=?", String.class, cruiseId);
+            if ("COMPLETED".equals(curStatus) || "IN_PROGRESS".equals(curStatus) || "PUBLISHED".equals(curStatus)) {
+                continue; // R08: Never reopen or fail on already-progressed cruise during idempotent retry
+            }
             assertPublishGatesSatisfied(voyageKey, cruiseId, shipId);
 
             int updated = jdbc.update("""
@@ -300,20 +337,25 @@ public class HistoricalVoyageImporter {
         if (crewAssign == null || crewAssign <= 0 || hkAssign == null || hkAssign <= 0) {
             throw new IllegalStateException("LIFECYCLE_GATE_FAILED[PUBLISHED]: Missing confirmed SHIP_CREW or HOUSEKEEPING packages for " + voyageKey);
         }
-        Long staffCount = jdbc.queryForObject(
-                "SELECT COUNT(*) FROM \"CruiseStaff\" WHERE cruise_id=? AND status='ACTIVE'", Long.class, cruiseId);
-        if (staffCount == null || staffCount <= 0) {
-            throw new IllegalStateException("LIFECYCLE_GATE_FAILED[PUBLISHED]: Missing internal CruiseStaff assignments for " + voyageKey);
+        Long staffRolesDistinct = jdbc.queryForObject("""
+                SELECT COUNT(DISTINCT role_in_cruise) FROM "CruiseStaff"
+                WHERE cruise_id=? AND status='ACTIVE'
+                  AND role_in_cruise IN ('CRUISE_MANAGER','OPERATIONS_MANAGER','SHIP_MANAGER','FINANCE_OFFICER')
+                """, Long.class, cruiseId);
+        if (staffRolesDistinct == null || staffRolesDistinct < 4) {
+            throw new IllegalStateException("LIFECYCLE_GATE_FAILED[PUBLISHED]: Required 4 management roles incomplete for " + voyageKey + " (found=" + staffRolesDistinct + ")");
         }
         Long verifiedCrewSafety = jdbc.queryForObject("""
                 SELECT COUNT(*) FROM "CruiseWorkforceSafetyEvidence"
                 WHERE cruise_id=? AND workforce_group='SHIP_CREW'
                   AND handover_status='VERIFIED' AND captain_confirmed=true AND safety_certificates_verified=true
+                  AND verified_by IS NOT NULL
                 """, Long.class, cruiseId);
         Long verifiedHkSafety = jdbc.queryForObject("""
                 SELECT COUNT(*) FROM "CruiseWorkforceSafetyEvidence"
                 WHERE cruise_id=? AND workforce_group='HOUSEKEEPING'
                   AND handover_status='VERIFIED' AND safety_certificates_verified=true
+                  AND verified_by IS NOT NULL
                 """, Long.class, cruiseId);
         if (verifiedCrewSafety == null || verifiedCrewSafety <= 0 || verifiedHkSafety == null || verifiedHkSafety <= 0) {
             throw new IllegalStateException("LIFECYCLE_GATE_FAILED[PUBLISHED]: Mandatory verified safety evidence missing for " + voyageKey);

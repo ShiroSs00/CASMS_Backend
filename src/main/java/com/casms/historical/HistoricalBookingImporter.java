@@ -27,7 +27,8 @@ import java.util.*;
 @RequiredArgsConstructor
 public class HistoricalBookingImporter {
 
-    private static final String DISABLED_QA_PASSWORD_HASH = "{noop}!HISTORICAL-QA-SYNTHETIC-LOGIN-DISABLED";
+    private static final String LOCKED_SYNTHETIC_HASH_PREFIX = "!LOCKED-SYNTHETIC-NO-LOGIN:";
+    private static final String SYNTHETIC_EMAIL_DOMAIN = "@synthetic-qa.casms.local";
 
     private final JdbcTemplate jdbc;
     private final HistoricalStagingReader reader;
@@ -279,7 +280,42 @@ public class HistoricalBookingImporter {
             }
         }
 
-        // 5. Materialize pre-cruise fare payments & refunds using exact column event_at (zero external gateway calls)
+        // 5. R01: Materialize all 2,660 package selections into BookingPassengerPackage (no silent skips)
+        Map<String, UUID> bpByPaxKey = loadJournalMap(datasetId, "BOOKING_PASSENGER");
+        Map<String, UUID> tourPkgByCode = new LinkedHashMap<>();
+        for (var tp : jdbc.queryForList("SELECT tour_package_id, package_code FROM \"TourPackage\"")) {
+            tourPkgByCode.put(String.valueOf(tp.get("package_code")).trim(), (UUID) tp.get("tour_package_id"));
+        }
+        var sourcePackages = reader.readPackages();
+        int packagesMaterialized = 0;
+        for (var pkg : sourcePackages) {
+            String pkgKey = String.valueOf(pkg.get("package_key"));
+            String paxKey = String.valueOf(pkg.get("passenger_key"));
+            String pkgRef = String.valueOf(pkg.get("package_ref")).trim();
+            BigDecimal grossPrice = new BigDecimal(String.valueOf(pkg.get("gross_price_vnd")));
+            UUID bpId = bpByPaxKey.get(paxKey);
+            UUID tourPkgId = tourPkgByCode.get(pkgRef);
+            if (bpId == null) {
+                throw new IllegalStateException("R01_PACKAGE_MISSING_PASSENGER: package_key=" + pkgKey + ", passenger_key=" + paxKey);
+            }
+            if (tourPkgId == null) {
+                throw new IllegalStateException("R01_TOUR_PACKAGE_NOT_FOUND: package_key=" + pkgKey + ", package_ref=" + pkgRef);
+            }
+            String pHash = HistoricalImportJournal.sha256("PKG|" + pkgKey + "|" + paxKey + "|" + pkgRef + "|" + grossPrice.toPlainString());
+            if (journal.findMappedDomainId(datasetId, "BOOKING_PACKAGE", pkgKey, pHash).isEmpty()) {
+                jdbc.update("""
+                        INSERT INTO "BookingPassengerPackage" (
+                            booking_passenger_id, tour_package_id, assigned_at, agreed_price,
+                            currency, commercial_revision, gross_price, discount_amount
+                        ) VALUES (?, ?, now(), ?, 'VND', 1, ?, 0)
+                        ON CONFLICT (booking_passenger_id, tour_package_id) DO NOTHING
+                        """, bpId, tourPkgId, grossPrice, grossPrice);
+                journal.recordMapping(datasetId, "BOOKING_PACKAGE", pkgKey, tourPkgId, pHash, "APPLIED", pkgRef);
+            }
+            packagesMaterialized++;
+        }
+
+        // 6. Materialize pre-cruise fare payments & refunds using exact column event_at (zero external gateway calls)
         var payments = reader.readPayments();
         Map<String, UUID> firstCollectPaymentByBooking = new LinkedHashMap<>();
         int farePayments = 0;
@@ -342,13 +378,15 @@ public class HistoricalBookingImporter {
         journal.recordCheckpoint(datasetId, "PHASE_B_BOOKINGS", plan.planHash(),
                 "COMPLETED", "Materialized " + customerUserIdByKey.size() + " synthetic customer identities, "
                         + materializedCount + " bookings/quotes, " + passengers.size() + " passengers, "
-                        + roomToCabinId.size() + " room allocations, " + farePayments + " fare payments.");
-        log.info("Phase B materialized {} bookings with {} synthetic customer identities for dataset={}",
-                materializedCount, customerUserIdByKey.size(), datasetId);
+                        + roomToCabinId.size() + " room allocations, " + packagesMaterialized + " package entitlements, "
+                        + farePayments + " fare payments.");
+        log.info("Phase B materialized {} bookings, {} packages with {} synthetic customer identities for dataset={}",
+                materializedCount, packagesMaterialized, customerUserIdByKey.size(), datasetId);
     }
 
     /**
-     * FIX-01: Resolve existing synthetic QA user or create a new isolated PASSENGER user (never overwriting real users).
+     * R03 & R04: Resolve or create isolated synthetic PASSENGER user with unique non-BCrypt locked hash.
+     * NEVER reuses an arbitrary existing username; rejects collisions with unrelated users.
      */
     private UUID resolveOrCreateSyntheticCustomerUser(String datasetId, String customerKey, String username, String fullName) {
         String contentHash = HistoricalImportJournal.sha256(customerKey + "|" + username + "|" + fullName);
@@ -357,23 +395,41 @@ public class HistoricalBookingImporter {
             return mapped.get();
         }
         var existingByUsername = jdbc.queryForList(
-                "SELECT user_id, user_type FROM \"User\" WHERE username = ?", username);
+                "SELECT user_id, user_type, email, password_hash FROM \"User\" WHERE username = ?", username);
         if (!existingByUsername.isEmpty()) {
-            UUID existingId = (UUID) existingByUsername.getFirst().get("user_id");
-            journal.recordMapping(datasetId, "CUSTOMER_USER", customerKey, existingId, contentHash, "APPLIED", "Reused synthetic customer");
+            var row = existingByUsername.getFirst();
+            UUID existingId = (UUID) row.get("user_id");
+            String uType = row.get("user_type") == null ? "" : String.valueOf(row.get("user_type"));
+            String email = row.get("email") == null ? "" : String.valueOf(row.get("email"));
+            String pwHash = row.get("password_hash") == null ? "" : String.valueOf(row.get("password_hash"));
+            Long ownedByDataset = jdbc.queryForObject("""
+                    SELECT COUNT(*) FROM casms_history_input.import_journal
+                    WHERE dataset_id=? AND entity_type='CUSTOMER_USER' AND domain_id=?
+                    """, Long.class, datasetId, existingId);
+            boolean verifiedSyntheticOwned = "PASSENGER".equals(uType)
+                    && email.endsWith(SYNTHETIC_EMAIL_DOMAIN)
+                    && pwHash.startsWith(LOCKED_SYNTHETIC_HASH_PREFIX)
+                    && ownedByDataset != null && ownedByDataset > 0;
+            if (!verifiedSyntheticOwned) {
+                throw new IllegalStateException(
+                        "R04_CUSTOMER_IDENTITY_COLLISION: Username '" + username + "' already exists as an unrelated user (userId=" + existingId + ").");
+            }
+            journal.recordMapping(datasetId, "CUSTOMER_USER", customerKey, existingId, contentHash, "APPLIED", "Reused dataset-owned synthetic customer");
             return existingId;
         }
+        // R03: Unique per-account unmatchable non-BCrypt sentinel (BCryptPasswordEncoder.matches always returns false)
+        String uniqueLockedHash = LOCKED_SYNTHETIC_HASH_PREFIX + UUID.randomUUID();
         UUID userId = jdbc.queryForObject("""
                 INSERT INTO "User" (
                     user_id, username, password_hash, email, status, user_type, created_at, updated_at
                 ) VALUES (
                     gen_random_uuid(), ?, ?, ?, 'ACTIVE', 'PASSENGER', now(), now()
                 ) RETURNING user_id
-                """, UUID.class, username, DISABLED_QA_PASSWORD_HASH, username + "@synthetic-qa.casms.local");
+                """, UUID.class, username, uniqueLockedHash, username + SYNTHETIC_EMAIL_DOMAIN);
         jdbc.update("""
                 INSERT INTO "UserRole" (user_id, role) VALUES (?, 'PASSENGER') ON CONFLICT DO NOTHING
                 """, userId);
-        journal.recordMapping(datasetId, "CUSTOMER_USER", customerKey, userId, contentHash, "APPLIED", "Created synthetic customer");
+        journal.recordMapping(datasetId, "CUSTOMER_USER", customerKey, userId, contentHash, "APPLIED", "Created locked synthetic customer");
         return userId;
     }
 

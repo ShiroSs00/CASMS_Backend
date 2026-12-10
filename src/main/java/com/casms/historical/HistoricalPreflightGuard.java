@@ -239,14 +239,73 @@ public class HistoricalPreflightGuard {
         if (!sha.matches("^[0-9a-fA-F]{64}$")) {
             throw new IllegalStateException("BACKUP_MANIFEST_INVALID_SHA256: integritySha256 must be a 64-character hex SHA-256 digest.");
         }
-        boolean restoreVerified = Boolean.TRUE.equals(manifest.get("restoreVerified"));
-        String restoreProc = manifest.get("approvedRestoreProcedureRef") == null ? "" : manifest.get("approvedRestoreProcedureRef").toString().trim();
-        if (!restoreVerified && restoreProc.isEmpty()) {
-            throw new IllegalStateException("BACKUP_MANIFEST_RESTORE_UNVERIFIED: requires restoreVerified=true or approvedRestoreProcedureRef.");
+
+        // R05: Require an actual backup artifact file (with live SHA-256 match) OR a trusted provider snapshot reference
+        String artifactPath = manifest.get("backupArtifactPath") == null ? "" : manifest.get("backupArtifactPath").toString().trim();
+        String providerSnapId = manifest.get("providerSnapshotId") == null ? "" : manifest.get("providerSnapshotId").toString().trim();
+        String providerSnapVerifiedAt = manifest.get("providerSnapshotVerifiedAt") == null ? "" : manifest.get("providerSnapshotVerifiedAt").toString().trim();
+        String providerAccountRef = manifest.get("providerAccountRef") == null ? "" : manifest.get("providerAccountRef").toString().trim();
+
+        boolean artifactVerified = false;
+        if (!artifactPath.isEmpty()) {
+            Path ap = Path.of(artifactPath);
+            if (!Files.exists(ap) || !Files.isRegularFile(ap)) {
+                throw new IllegalStateException("BACKUP_ARTIFACT_MISSING: " + artifactPath);
+            }
+            try {
+                byte[] bytes = Files.readAllBytes(ap);
+                if (bytes.length == 0) {
+                    throw new IllegalStateException("BACKUP_ARTIFACT_EMPTY: " + artifactPath);
+                }
+                var md = java.security.MessageDigest.getInstance("SHA-256");
+                String actualSha = java.util.HexFormat.of().formatHex(md.digest(bytes));
+                if (!actualSha.equalsIgnoreCase(sha)) {
+                    throw new IllegalStateException("BACKUP_ARTIFACT_SHA256_MISMATCH: expected=" + sha + ", actual=" + actualSha);
+                }
+                artifactVerified = true;
+            } catch (IllegalStateException ise) {
+                throw ise;
+            } catch (Exception ex) {
+                throw new IllegalStateException("BACKUP_ARTIFACT_READ_ERROR: " + ex.getMessage(), ex);
+            }
+        }
+        boolean providerSnapVerified = providerSnapId.matches("^(snap-|prisma-snap-|rds-|pg-backup-)[a-zA-Z0-9._-]+$")
+                && !providerAccountRef.isEmpty()
+                && !providerSnapVerifiedAt.isEmpty();
+        if (providerSnapVerified) {
+            try {
+                OffsetDateTime.parse(providerSnapVerifiedAt);
+            } catch (Exception ex) {
+                throw new IllegalStateException("BACKUP_PROVIDER_SNAPSHOT_INVALID_TIMESTAMP: " + providerSnapVerifiedAt);
+            }
+        }
+        if (!artifactVerified && !providerSnapVerified) {
+            throw new IllegalStateException(
+                    "BACKUP_PROOF_MISSING: Requires either an existing backupArtifactPath matching integritySha256 "
+                            + "or a trusted providerSnapshotId + providerSnapshotVerifiedAt + providerAccountRef.");
+        }
+
+        // R05: Never accept self-declared restoreVerified=true as sole evidence; require restoreVerificationEvidenceRef
+        String restoreEvidenceRef = manifest.get("restoreVerificationEvidenceRef") == null
+                ? "" : manifest.get("restoreVerificationEvidenceRef").toString().trim();
+        if (restoreEvidenceRef.isEmpty()) {
+            throw new IllegalStateException(
+                    "BACKUP_RESTORE_EVIDENCE_MISSING: restoreVerificationEvidenceRef is required (self-declared restoreVerified=true alone is insufficient).");
         }
         String approver = manifest.get("authorizedApprovedBy") == null ? "" : manifest.get("authorizedApprovedBy").toString().trim();
         if (approver.isEmpty()) {
             throw new IllegalStateException("BACKUP_MANIFEST_APPROVER_MISSING: authorizedApprovedBy is required.");
+        }
+        // R05: Bind approvedPlanHash and expectedCommitSha when present
+        String manifestPlanHash = manifest.get("approvedPlanHash") == null ? "" : manifest.get("approvedPlanHash").toString().trim();
+        if (!manifestPlanHash.isEmpty() && config.getApprovedPlanHash() != null && !config.getApprovedPlanHash().isBlank()
+                && !manifestPlanHash.equalsIgnoreCase(config.getApprovedPlanHash().trim())) {
+            throw new IllegalStateException("BACKUP_MANIFEST_PLAN_HASH_MISMATCH");
+        }
+        String manifestCommit = manifest.get("commitSha") == null ? "" : manifest.get("commitSha").toString().trim();
+        if (!manifestCommit.isEmpty() && config.getExpectedCommitSha() != null && !config.getExpectedCommitSha().isBlank()
+                && !manifestCommit.equalsIgnoreCase(config.getExpectedCommitSha().trim())) {
+            throw new IllegalStateException("BACKUP_MANIFEST_COMMIT_SHA_MISMATCH");
         }
     }
 

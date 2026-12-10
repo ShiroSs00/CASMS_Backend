@@ -71,10 +71,12 @@ public class HistoricalResolutionPlanner {
             }
         }
 
-        // 4. FIX-02: Validate approved route & port references for all 12 voyages before APPLY
+        // 4. FIX-02 & R09: Validate approved route & port references and capture them into canonical planHash
         var voyages = reader.readVoyages();
+        Map<String, String> resolvedRoutes = new LinkedHashMap<>();
         for (var v : voyages) {
             String vk = String.valueOf(v.get("voyage_key"));
+            String shipIdStr = String.valueOf(v.get("ship_id"));
             Object refRaw = v.get("route_reference_cruise_id");
             if (refRaw == null || refRaw.toString().isBlank()) {
                 blockers.add("V4_VOYAGE_ROUTE_REFERENCE_MISSING:" + vk);
@@ -89,6 +91,9 @@ public class HistoricalResolutionPlanner {
                 } else if (refRows.getFirst().get("departure_port_id") == null
                         || refRows.getFirst().get("return_port_id") == null) {
                     blockers.add("V4_VOYAGE_ROUTE_PORTS_MISSING:" + vk + ":refCruiseId=" + refId);
+                } else {
+                    resolvedRoutes.put(vk, shipIdStr + "->" + refId + ":"
+                            + refRows.getFirst().get("departure_port_id") + "/" + refRows.getFirst().get("return_port_id"));
                 }
             } catch (Exception ex) {
                 blockers.add("V4_VOYAGE_ROUTE_REFERENCE_INVALID:" + vk);
@@ -109,15 +114,21 @@ public class HistoricalResolutionPlanner {
                 reader.readV4InternalStaffAssignments(),
                 reader.readWorkforceInternalDutyCandidates());
 
-        // 5. Canonical deterministic planHash over BOTH fixtures, BOTH digests, lineage, and all resolved bindings
+        // 6. R09: Canonical deterministic planHash bound to target DB, commit SHA, BOTH fixtures & digests,
+        // lineage, resolved routes/ports, requirements, allocations, safety verifiers, staff & duties
+        String currentDb = jdbc.queryForObject("SELECT current_database()", String.class);
         StringBuilder canonical = new StringBuilder();
         canonical.append("dataset=").append(datasetId)
+                .append("|targetDb=").append(currentDb)
+                .append("|targetId=").append(config.getExpectedTargetId() == null ? "" : config.getExpectedTargetId().trim())
+                .append("|commitSha=").append(config.getExpectedCommitSha() == null ? "" : config.getExpectedCommitSha().trim())
                 .append("|fixtureSha=").append(fixtureSha)
                 .append("|workforceFixtureSha=").append(workforceFixtureSha)
                 .append("|stagingDigest=").append(contentDigest)
                 .append("|workforceDigest=").append(workforceDigest)
                 .append("|lineage=").append(lineage)
-                .append("|lineageChecksums=").append(lineageChecksums);
+                .append("|lineageChecksums=").append(lineageChecksums)
+                .append("|routes=").append(resolvedRoutes);
         for (var r : wfReport.resolvedRequirements()) {
             canonical.append("|req:").append(r.requirementKey()).append('=').append(r.requirementId())
                     .append("@r").append(r.revision()).append(':').append(r.shipId());
@@ -132,11 +143,16 @@ public class HistoricalResolutionPlanner {
         }
         for (var s : wfReport.resolvedSafetyEvidence()) {
             canonical.append("|safety:").append(s.evidenceRequestKey()).append('=').append(s.evidenceSourceId())
+                    .append(':').append(s.verifierUserId())
                     .append(':').append(s.captainConfirmed()).append(':').append(s.certificatesVerified());
         }
         for (var st : wfReport.resolvedInternalStaff()) {
             canonical.append("|staff:").append(st.staffRequestKey()).append('=').append(st.userId())
                     .append(':').append(st.roleCode());
+        }
+        for (var dt : wfReport.resolvedInternalDuties()) {
+            canonical.append("|duty:").append(dt.dutyKey()).append('=').append(dt.userId())
+                    .append(':').append(dt.startsAt()).append("..").append(dt.endsAt());
         }
         canonical.append("|blockers=").append(blockers)
                 .append("|wfBlockers=").append(wfReport.blockers());
@@ -149,9 +165,15 @@ public class HistoricalResolutionPlanner {
     }
 
     private String resolveAndVerifySha256(String pathStr, List<String> allowlist, String errorPrefix, List<String> blockers) {
-        if (pathStr == null || pathStr.isBlank()) return "UNSPECIFIED";
+        if (pathStr == null || pathStr.isBlank()) {
+            blockers.add(errorPrefix + "_PATH_UNSPECIFIED");
+            return "UNSPECIFIED";
+        }
         Path p = Path.of(pathStr);
-        if (!Files.exists(p)) return "STAGED_ONLY";
+        if (!Files.exists(p)) {
+            blockers.add(errorPrefix + "_FILE_MISSING:" + pathStr);
+            return "MISSING";
+        }
         try {
             MessageDigest md = MessageDigest.getInstance("SHA-256");
             byte[] bytes = Files.readAllBytes(p);

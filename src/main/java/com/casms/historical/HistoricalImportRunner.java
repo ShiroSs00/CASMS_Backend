@@ -130,6 +130,13 @@ public class HistoricalImportRunner implements ApplicationRunner {
                         throw new IllegalStateException(
                                 "Refusing apply: approvedPlanHash does not match current planHash=" + plan.planHash());
                     }
+                    // R08: Idempotent retry short-circuit — if PHASE_D_FINANCE already completed for this planHash and domain verifies PASS, skip cleanly
+                    var existingVerify = verifier.verify(datasetId);
+                    if (existingVerify.passed()) {
+                        log.info("HISTORICAL_APPLY_IDEMPOTENT_NOOP dataset={} planHash={} counts={} totals={}",
+                                datasetId, plan.planHash(), existingVerify.domainCounts(), existingVerify.financialTotals());
+                        break;
+                    }
                     List<String> committedPhases = new ArrayList<>();
                     try {
                         voyageImporter.applyVoyagePhase(plan);

@@ -245,13 +245,17 @@ public class HistoricalFinanceImporter {
             invoicesIssued++;
         }
 
-        // 7. FIX-04: Validated IN_PROGRESS -> COMPLETED closure gate (0 open accounts + checkout complete + CruisePlanEvent)
+        // 7. FIX-04 / R07 / R08: Validated IN_PROGRESS -> COMPLETED closure gate (idempotent if already COMPLETED)
         UUID closureActor = plan.workforceReport().resolvedInternalStaff().isEmpty()
                 ? null : plan.workforceReport().resolvedInternalStaff().getFirst().userId();
         for (var entry : cruiseByVoyageKey.entrySet()) {
             String voyageKey = entry.getKey();
             UUID cruiseId = entry.getValue();
             assertCompletionGatesSatisfied(voyageKey, cruiseId);
+            String curStatus = jdbc.queryForObject("SELECT status FROM \"Cruise\" WHERE cruise_id=?", String.class, cruiseId);
+            if ("COMPLETED".equals(curStatus)) {
+                continue; // R08: Already completed; idempotent no-op
+            }
             int updated = jdbc.update("""
                     UPDATE "Cruise" SET status='COMPLETED', revision=revision+1, updated_at=now()
                     WHERE cruise_id=? AND status='IN_PROGRESS'
@@ -275,7 +279,7 @@ public class HistoricalFinanceImporter {
     }
 
     /**
-     * FIX-04: Verify 0 open onboard accounts and completed settlements before IN_PROGRESS -> COMPLETED.
+     * FIX-04 / R07: Verify 0 open onboard accounts, 0 unsettled balances, and full boarded checkout before COMPLETED.
      */
     private void assertCompletionGatesSatisfied(String voyageKey, UUID cruiseId) {
         Long openAccounts = jdbc.queryForObject(
@@ -283,6 +287,26 @@ public class HistoricalFinanceImporter {
                 Long.class, cruiseId);
         if (openAccounts != null && openAccounts > 0) {
             throw new IllegalStateException("LIFECYCLE_GATE_FAILED[COMPLETED]: " + openAccounts + " open OnboardAccounts remain on " + voyageKey);
+        }
+        Long unsettled = jdbc.queryForObject("""
+                SELECT COUNT(*) FROM "FinalSettlement" fs
+                JOIN "OnboardAccount" a ON a.onboard_account_id = fs.onboard_account_id
+                WHERE a.cruise_id=? AND (fs.status<>'Completed' OR fs.outstanding_balance_snapshot <> 0)
+                """, Long.class, cruiseId);
+        if (unsettled != null && unsettled > 0) {
+            throw new IllegalStateException("LIFECYCLE_GATE_FAILED[COMPLETED]: " + unsettled + " unsettled FinalSettlements on " + voyageKey);
+        }
+        Long expectedBoarded = jdbc.queryForObject(
+                "SELECT boarded_passengers FROM casms_history_input.voyage WHERE voyage_key=?", Long.class, voyageKey);
+        Long completedCheckouts = jdbc.queryForObject("""
+                SELECT COUNT(*) FROM "CruiseCheckout" co
+                JOIN "BookingPassenger" bp ON bp.booking_passenger_id = co.booking_passenger_id
+                JOIN "Booking" b ON b.booking_id = bp.booking_id
+                WHERE b.cruise_id=? AND co.checkout_status='Completed'
+                """, Long.class, cruiseId);
+        if (expectedBoarded != null && (completedCheckouts == null || !completedCheckouts.equals(expectedBoarded))) {
+            throw new IllegalStateException("LIFECYCLE_GATE_FAILED[COMPLETED]: Checkout mismatch for " + voyageKey
+                    + " (expected=" + expectedBoarded + ", actual=" + completedCheckouts + ")");
         }
     }
 
