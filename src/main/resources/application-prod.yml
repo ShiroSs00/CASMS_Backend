@@ -31,6 +31,7 @@ springdoc:
 
 casms:
   cors:
+    required-origins: https://ocevie.vercel.app,https://adminocevie.vercel.app,https://fcraft.io.vn
     allowed-origins: ${CASMS_CORS_ALLOWED_ORIGINS:}
   payment:
     guest-card-simulation-enabled: false
