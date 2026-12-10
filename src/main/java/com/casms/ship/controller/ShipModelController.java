@@ -44,6 +44,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import com.casms.common.exception.BusinessException;
+import com.casms.security.principal.CasmsPrincipal;
 import jakarta.validation.constraints.Pattern;
 import org.springframework.security.core.Authentication;
 
@@ -230,6 +231,18 @@ public class ShipModelController {
     public ApiResponse<String> activate(@PathVariable UUID shipId, @PathVariable UUID modelId) {
         assetService.activate(shipId, modelId);
         return ApiResponse.success("Model activated", "Model activated");
+    }
+
+    @Operation(summary = "Reopen an unreferenced READY ship model to DRAFT for area classification")
+    @PreAuthorize("hasRole('ADMIN') and hasAuthority('SHIP_MODEL_PUBLISH')")
+    @PostMapping("/ships/{shipId}/models/{modelId}/reopen-draft")
+    public ApiResponse<String> reopenDraft(
+            @PathVariable UUID shipId, @PathVariable UUID modelId, Authentication authentication) {
+        UUID actorId = authentication != null && authentication.getPrincipal() instanceof CasmsPrincipal p
+                ? p.getUserId()
+                : null;
+        assetService.reopenDraft(shipId, modelId, actorId);
+        return ApiResponse.success("Model reopened as draft", "Model reopened as draft");
     }
 
     @PreAuthorize("hasAuthority('SHIP_READ')")
