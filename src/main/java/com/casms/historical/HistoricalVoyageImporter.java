@@ -23,7 +23,7 @@ import java.util.*;
  */
 @Slf4j
 @Component
-@Profile("historical-import")
+@Profile({"historical-import", "historical-deploy"})
 @RequiredArgsConstructor
 public class HistoricalVoyageImporter {
 

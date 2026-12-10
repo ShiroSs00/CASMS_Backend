@@ -15,7 +15,7 @@ import java.util.stream.Collectors;
  * Streaming/batch reader over staging schema casms_history_input (all baseline + 9 V3 overlay + 8 V4 workforce tables).
  */
 @Component
-@Profile("historical-import")
+@Profile({"historical-import", "historical-deploy"})
 @RequiredArgsConstructor
 public class HistoricalStagingReader {
 

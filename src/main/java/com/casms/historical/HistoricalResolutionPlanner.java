@@ -17,7 +17,7 @@ import java.util.*;
  * staff mappings, safety evidence identities, and blockers.
  */
 @Component
-@Profile("historical-import")
+@Profile({"historical-import", "historical-deploy"})
 @RequiredArgsConstructor
 public class HistoricalResolutionPlanner {
 

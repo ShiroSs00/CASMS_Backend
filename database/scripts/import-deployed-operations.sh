@@ -1,0 +1,206 @@
+#!/usr/bin/env bash
+# BE-P0-11 / BE-P0-12 / BE-P0-13: Controlled Deployed-Target Historical Operations V4.1 Importer
+# Modes: preflight | backup | load | plan | apply | verify
+# NEVER runs automatically on deploy. Enforces 10-point fail-closed preflight guard before psql/JVM.
+set -euo pipefail
+
+MODE="${1:-}"
+if [[ -z "${MODE}" ]]; then
+  echo "Usage: $0 <preflight|backup|load|plan|apply|verify>" >&2
+  exit 2
+fi
+
+case "${MODE}" in
+  preflight|backup|load|plan|apply|verify) ;;
+  *)
+    echo "ERROR: Unsupported mode '${MODE}'. Allowed: preflight | backup | load | plan | apply | verify" >&2
+    exit 2
+    ;;
+esac
+
+# Required secrets & environment variables (never hardcoded or echoed)
+: "${HISTORICAL_DEPLOY_JDBC_URL:?HISTORICAL_DEPLOY_JDBC_URL is required}"
+: "${HISTORICAL_DEPLOY_DB_USER:?HISTORICAL_DEPLOY_DB_USER is required}"
+: "${HISTORICAL_DEPLOY_DB_PASSWORD:?HISTORICAL_DEPLOY_DB_PASSWORD is required}"
+: "${HISTORICAL_DEPLOY_PG_URL:?HISTORICAL_DEPLOY_PG_URL is required}"
+: "${HISTORICAL_ALLOWED_DB_HOST:?HISTORICAL_ALLOWED_DB_HOST is required}"
+: "${HISTORICAL_ALLOWED_DB_NAME:?HISTORICAL_ALLOWED_DB_NAME is required}"
+: "${HISTORICAL_EXPECTED_TARGET_ID:?HISTORICAL_EXPECTED_TARGET_ID is required}"
+: "${HISTORICAL_DATASET_ID:=CASMS-HIST-2026-06-11}"
+: "${HISTORICAL_EXPECTED_FIXTURE_SHA256:=b75f22c951efaaf346146966a81e0ffb41ce1830596f0a0fa6c231d115b9adcc}"
+: "${HISTORICAL_ENVIRONMENT_CLASSIFICATION:=QA}"
+: "${HISTORICAL_FIXTURE_PATH:=database/fixtures/historical/CASMS_Historical_Operations_2026_06_11_V4_1.sql}"
+: "${HISTORICAL_APPROVED_PLAN_HASH:=}"
+: "${HISTORICAL_CONFIRMATION:=}"
+: "${HISTORICAL_BACKUP_REFERENCE:=}"
+: "${HISTORICAL_EXPECTED_COMMIT_SHA:=}"
+: "${JAR_PATH:=target/casms-0.0.1-SNAPSHOT.jar}"
+
+echo "[PHASE 0] Preflight URL, host, database, SSL & target identity guard (mode=${MODE}, target=${HISTORICAL_EXPECTED_TARGET_ID}, envClass=${HISTORICAL_ENVIRONMENT_CLASSIFICATION})"
+
+parse_url_field() {
+  local raw="$1"
+  local field="$2"
+  python3 - "$raw" "$field" <<'PY'
+import sys
+from urllib.parse import urlparse, parse_qs
+
+raw = sys.argv[1]
+field = sys.argv[2]
+if raw.startswith("jdbc:"):
+    raw = raw[5:]
+u = urlparse(raw)
+if field == "host":
+    print((u.hostname or "").lower())
+elif field == "port":
+    print(u.port or 5432)
+elif field == "db":
+    print((u.path or "").lstrip("/"))
+elif field == "sslmode":
+    qs = parse_qs(u.query or "")
+    vals = qs.get("sslmode", [""])
+    print((vals[0] or "").lower())
+PY
+}
+
+JDBC_HOST="$(parse_url_field "${HISTORICAL_DEPLOY_JDBC_URL}" host)"
+JDBC_PORT="$(parse_url_field "${HISTORICAL_DEPLOY_JDBC_URL}" port)"
+JDBC_DB="$(parse_url_field "${HISTORICAL_DEPLOY_JDBC_URL}" db)"
+JDBC_SSL="$(parse_url_field "${HISTORICAL_DEPLOY_JDBC_URL}" sslmode)"
+
+PG_HOST="$(parse_url_field "${HISTORICAL_DEPLOY_PG_URL}" host)"
+PG_PORT="$(parse_url_field "${HISTORICAL_DEPLOY_PG_URL}" port)"
+PG_DB="$(parse_url_field "${HISTORICAL_DEPLOY_PG_URL}" db)"
+PG_SSL="$(parse_url_field "${HISTORICAL_DEPLOY_PG_URL}" sslmode)"
+
+ALLOWED_HOST_LOWER="$(printf '%s' "${HISTORICAL_ALLOWED_DB_HOST}" | tr '[:upper:]' '[:lower:]')"
+
+if [[ "${JDBC_HOST}" != "${ALLOWED_HOST_LOWER}" ]]; then
+  echo "BLOCKED: JDBC host '${JDBC_HOST}' != HISTORICAL_ALLOWED_DB_HOST '${ALLOWED_HOST_LOWER}'." >&2
+  exit 1
+fi
+if [[ "${JDBC_DB}" != "${HISTORICAL_ALLOWED_DB_NAME}" ]]; then
+  echo "BLOCKED: JDBC database '${JDBC_DB}' != HISTORICAL_ALLOWED_DB_NAME '${HISTORICAL_ALLOWED_DB_NAME}'." >&2
+  exit 1
+fi
+if [[ "${JDBC_HOST}" != "${PG_HOST}" || "${JDBC_PORT}" != "${PG_PORT}" || "${JDBC_DB}" != "${PG_DB}" ]]; then
+  echo "BLOCKED: HISTORICAL_DEPLOY_JDBC_URL and HISTORICAL_DEPLOY_PG_URL do not target the exact same host/port/database." >&2
+  exit 1
+fi
+
+case "${JDBC_SSL}" in
+  require|verify-ca|verify-full) ;;
+  *)
+    echo "BLOCKED: JDBC URL must enforce SSL (sslmode=require|verify-ca|verify-full), got '${JDBC_SSL}'." >&2
+    exit 1
+    ;;
+esac
+case "${PG_SSL}" in
+  require|verify-ca|verify-full) ;;
+  *)
+    echo "BLOCKED: PG URL must enforce SSL (sslmode=require|verify-ca|verify-full), got '${PG_SSL}'." >&2
+    exit 1
+    ;;
+esac
+
+if [[ "${HISTORICAL_ENVIRONMENT_CLASSIFICATION}" == "PRODUCTION" ]]; then
+  echo "BLOCKED: Synthetic historical import is forbidden on PRODUCTION without explicit code-level approvedProductionIsolation." >&2
+  exit 1
+fi
+
+verify_fixture_checksum() {
+  if [[ ! -f "${HISTORICAL_FIXTURE_PATH}" ]]; then
+    echo "BLOCKED: Fixture file not found at '${HISTORICAL_FIXTURE_PATH}'." >&2
+    exit 1
+  fi
+  local actual_sha
+  actual_sha="$(sha256sum "${HISTORICAL_FIXTURE_PATH}" | awk '{print $1}')"
+  if [[ "${actual_sha,,}" != "${HISTORICAL_EXPECTED_FIXTURE_SHA256,,}" ]]; then
+    echo "BLOCKED: Fixture SHA256 mismatch. expected=${HISTORICAL_EXPECTED_FIXTURE_SHA256} actual=${actual_sha}" >&2
+    exit 1
+  fi
+  echo "[OK] Fixture SHA256 verified: ${actual_sha}"
+}
+
+if [[ "${MODE}" == "load" ]]; then
+  echo "[PHASE LOAD] Verifying fixture checksum and isolated staging schema..."
+  verify_fixture_checksum
+
+  EXISTING_SCHEMA="$(psql "${HISTORICAL_DEPLOY_PG_URL}" -X -tAc \
+    "SELECT 1 FROM information_schema.schemata WHERE schema_name = 'casms_history_input';" || true)"
+  if [[ "${EXISTING_SCHEMA}" == "1" ]]; then
+    echo "BLOCKED: Staging schema 'casms_history_input' already exists. Refusing to overwrite or DROP SCHEMA CASCADE." >&2
+    exit 1
+  fi
+
+  echo "[PHASE LOAD] Loading V4.1 staging SQL into '${JDBC_HOST}:${JDBC_PORT}/${JDBC_DB}'..."
+  PGOPTIONS="-c lock_timeout=5s -c statement_timeout=120s" \
+    psql "${HISTORICAL_DEPLOY_PG_URL}" \
+    -X \
+    -v ON_ERROR_STOP=1 \
+    -v fixture=on \
+    -f "${HISTORICAL_FIXTURE_PATH}"
+
+  echo "[PHASE LOAD] Verifying loaded staging counts..."
+  psql "${HISTORICAL_DEPLOY_PG_URL}" -X -v ON_ERROR_STOP=1 -c "
+    SELECT
+      (SELECT COUNT(*) FROM casms_history_input.voyage) AS voyages,
+      (SELECT COUNT(*) FROM casms_history_input.booking) AS bookings,
+      (SELECT COUNT(*) FROM casms_history_input.passenger) AS passengers,
+      (SELECT COUNT(*) FROM casms_history_input.onboard_account) AS accounts,
+      (SELECT COUNT(*) FROM casms_history_input.payment) AS payments,
+      (SELECT COALESCE(SUM(expected_fare_gross_vnd),0) FROM casms_history_input.booking WHERE target_status='CONFIRMED') AS gross_fare_vnd,
+      (SELECT COALESCE(SUM(signed_amount_vnd),0) FROM casms_history_input.ledger) AS onboard_net_vnd;
+  "
+  echo "[PHASE LOAD] Staging load committed and verified."
+  exit 0
+fi
+
+if [[ "${MODE}" == "apply" ]]; then
+  if [[ -z "${HISTORICAL_BACKUP_REFERENCE}" ]]; then
+    echo "BLOCKED: APPLY requires a verified HISTORICAL_BACKUP_REFERENCE." >&2
+    exit 1
+  fi
+  if [[ "${HISTORICAL_CONFIRMATION}" != "APPLY-CASMS-HISTORICAL-V4_1" ]]; then
+    echo "BLOCKED: APPLY requires exact HISTORICAL_CONFIRMATION='APPLY-CASMS-HISTORICAL-V4_1'." >&2
+    exit 1
+  fi
+  if [[ -z "${HISTORICAL_APPROVED_PLAN_HASH}" ]]; then
+    echo "BLOCKED: APPLY requires HISTORICAL_APPROVED_PLAN_HASH." >&2
+    exit 1
+  fi
+fi
+
+if [[ "${MODE}" == "backup" && -z "${HISTORICAL_BACKUP_REFERENCE}" ]]; then
+  echo "BLOCKED: BACKUP verification requires HISTORICAL_BACKUP_REFERENCE." >&2
+  exit 1
+fi
+
+if [[ ! -f "${JAR_PATH}" ]]; then
+  echo "BLOCKED: Packaged JAR not found at '${JAR_PATH}'. Run 'mvn -B -DskipTests package' first." >&2
+  exit 1
+fi
+
+echo "[PHASE ${MODE^^}] Executing Spring Boot non-web CLI (profile=historical-deploy)..."
+java -jar "${JAR_PATH}" \
+  --spring.profiles.active=historical-deploy \
+  --spring.main.web-application-type=none \
+  --spring.datasource.url="${HISTORICAL_DEPLOY_JDBC_URL}" \
+  --spring.datasource.username="${HISTORICAL_DEPLOY_DB_USER}" \
+  --spring.datasource.password="${HISTORICAL_DEPLOY_DB_PASSWORD}" \
+  --spring.flyway.enabled=false \
+  --casms.historical.import.enabled=true \
+  --casms.historical.import.deployed-target-enabled=true \
+  --casms.historical.import.mode="${MODE}" \
+  --casms.historical.import.dataset-id="${HISTORICAL_DATASET_ID}" \
+  --casms.historical.import.approved-plan-hash="${HISTORICAL_APPROVED_PLAN_HASH}" \
+  --casms.historical.import.confirmation="${HISTORICAL_CONFIRMATION}" \
+  --casms.historical.import.backup-reference="${HISTORICAL_BACKUP_REFERENCE}" \
+  --casms.historical.import.expected-commit-sha="${HISTORICAL_EXPECTED_COMMIT_SHA}" \
+  --casms.historical.import.allowed-deployed-db-host="${HISTORICAL_ALLOWED_DB_HOST}" \
+  --casms.historical.import.allowed-deployed-db-name="${HISTORICAL_ALLOWED_DB_NAME}" \
+  --casms.historical.import.expected-target-id="${HISTORICAL_EXPECTED_TARGET_ID}" \
+  --casms.historical.import.deployed-pg-url="${HISTORICAL_DEPLOY_PG_URL}" \
+  --casms.historical.import.environment-classification="${HISTORICAL_ENVIRONMENT_CLASSIFICATION}" \
+  --casms.historical.import.expected-fixture-sha256="${HISTORICAL_EXPECTED_FIXTURE_SHA256}" \
+  --casms.historical.import.input-path="${HISTORICAL_FIXTURE_PATH}"

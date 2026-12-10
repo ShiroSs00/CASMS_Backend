@@ -22,7 +22,7 @@ import java.util.UUID;
  * into the HikariCP pool), uses SHA-256 64-bit lock key derivation, and rejects mismatched mapping conflicts.
  */
 @Component
-@Profile("historical-import")
+@Profile({"historical-import", "historical-deploy"})
 @RequiredArgsConstructor
 public class HistoricalImportJournal {
 

@@ -24,7 +24,7 @@ import java.util.*;
  * NEVER fabricates commercial rosters, unverified suppliers, or fake safety certificates.
  */
 @Component
-@Profile("historical-import")
+@Profile({"historical-import", "historical-deploy"})
 @RequiredArgsConstructor
 public class HistoricalWorkforceResolver {
 

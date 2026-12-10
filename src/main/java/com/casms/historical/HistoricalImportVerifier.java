@@ -17,7 +17,7 @@ import java.util.Map;
  * against ACTUAL domain tables joined via import_journal. Returns FAIL if ANY mandatory check differs.
  */
 @Component
-@Profile("historical-import")
+@Profile({"historical-import", "historical-deploy"})
 @RequiredArgsConstructor
 public class HistoricalImportVerifier {
 
