@@ -494,7 +494,7 @@ public class HistoricalIntegrityRepairService {
                 )
                 SELECT
                     gen_random_uuid(), gen_random_uuid(), 1, j.domain_id,
-                    'EC-INS-SIM-DOM-LOW', 'FINANCE_OFFICER', 'INSURANCE',
+                    NULL, 'FINANCE_OFFICER', 'INSURANCE',
                     'Synthetic retrospective domestic passenger insurance estimate - ' || v.voyage_key,
                     'PERSON_DAY', 'VARIABLE',
                     (v.boarded_passengers * ceil(extract(epoch FROM v.return_at - v.departure_at)/86400.0))::numeric,
