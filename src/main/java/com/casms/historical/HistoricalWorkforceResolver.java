@@ -571,10 +571,12 @@ public class HistoricalWorkforceResolver {
                     """, evKey);
             if (!preEv.isEmpty()) {
                 var ev = preEv.getFirst();
+                Instant voyageDepAt = voyageByKey.containsKey(voyageKey)
+                        ? parseInstant(voyageByKey.get(voyageKey).get("departure_at")) : null;
                 Instant voyageRetAt = voyageByKey.containsKey(voyageKey)
                         ? parseInstant(voyageByKey.get(voyageKey).get("return_at")) : null;
                 ResolvedSafetyEvidenceBinding parsed = parseStructuredSafetyEvidence(
-                        evKey, hoKey, orderSetKey, voyageKey, group, scope, voyageRetAt,
+                        evKey, hoKey, orderSetKey, voyageKey, group, scope, voyageDepAt, voyageRetAt,
                         String.valueOf(ev.get("source_ref")), String.valueOf(ev.get("assumption")));
                 if (parsed != null) {
                     resolvedSafety.add(parsed);
@@ -782,7 +784,7 @@ public class HistoricalWorkforceResolver {
      */
     private ResolvedSafetyEvidenceBinding parseStructuredSafetyEvidence(
             String evKey, String hoKey, String orderSetKey, String voyageKey, String group, String scope,
-            Instant voyageReturnAt, String sourceRef, String assumptionJson) {
+            Instant voyageDepAt, Instant voyageReturnAt, String sourceRef, String assumptionJson) {
         try {
             Map<String, Object> payload = MAPPER.readValue(assumptionJson, new TypeReference<>() {});
             String evVoyage = str(payload.get("voyageKey"));
@@ -790,6 +792,7 @@ public class HistoricalWorkforceResolver {
             String handoverStatus = str(payload.get("handoverStatus"));
             String verifierStr = str(payload.get("authorizedVerifier"));
             Instant approvedAt = parseInstant(payload.get("approvedAt"));
+            Instant validFrom = parseInstant(payload.get("validFrom"));
             Instant validUntil = parseInstant(payload.get("validUntil"));
             boolean certsVerified = Boolean.TRUE.equals(payload.get("safetyCertificatesVerified"));
             boolean captainConfirmed = Boolean.TRUE.equals(payload.get("captainConfirmed"));
@@ -800,7 +803,10 @@ public class HistoricalWorkforceResolver {
             if (!"VERIFIED".equalsIgnoreCase(handoverStatus)) return null;
             if (verifierStr == null || verifierStr.isBlank()) return null;
             if (approvedAt == null || approvedAt.isAfter(Instant.now())) return null;
-            if (validUntil != null && voyageReturnAt != null && validUntil.isBefore(voyageReturnAt)) return null;
+            // TASK 03: Mandatory validity interval covering the entire voyage [voyageDepAt, voyageReturnAt]
+            if (validFrom == null || validUntil == null || !validUntil.isAfter(validFrom)) return null;
+            if (voyageDepAt != null && validFrom.isAfter(voyageDepAt)) return null;
+            if (voyageReturnAt != null && validUntil.isBefore(voyageReturnAt)) return null;
             if (!certsVerified) return null;
             if ("SHIP_CREW".equalsIgnoreCase(group) && !captainConfirmed) return null;
             if (!syntheticIsolated) return null;

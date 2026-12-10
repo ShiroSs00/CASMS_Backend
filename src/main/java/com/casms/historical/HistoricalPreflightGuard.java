@@ -269,20 +269,48 @@ public class HistoricalPreflightGuard {
                 throw new IllegalStateException("BACKUP_ARTIFACT_READ_ERROR: " + ex.getMessage(), ex);
             }
         }
-        boolean providerSnapVerified = providerSnapId.matches("^(snap-|prisma-snap-|rds-|pg-backup-)[a-zA-Z0-9._-]+$")
+        boolean providerSnapVerified = false;
+        if (providerSnapId.matches("^(snap-|prisma-snap-|rds-|pg-backup-)[a-zA-Z0-9._-]+$")
                 && !providerAccountRef.isEmpty()
-                && !providerSnapVerifiedAt.isEmpty();
-        if (providerSnapVerified) {
+                && !providerSnapVerifiedAt.isEmpty()) {
             try {
                 OffsetDateTime.parse(providerSnapVerifiedAt);
             } catch (Exception ex) {
                 throw new IllegalStateException("BACKUP_PROVIDER_SNAPSHOT_INVALID_TIMESTAMP: " + providerSnapVerifiedAt);
             }
+            // TASK 03: Do not accept provider snapshot claims solely from user-supplied JSON.
+            // Require a verifiable detached provider receipt file whose live SHA-256 matches providerSnapshotReceiptSha256.
+            String receiptPath = manifest.get("providerSnapshotReceiptPath") == null ? "" : manifest.get("providerSnapshotReceiptPath").toString().trim();
+            String receiptSha = manifest.get("providerSnapshotReceiptSha256") == null ? "" : manifest.get("providerSnapshotReceiptSha256").toString().trim();
+            if (receiptPath.isEmpty() || !receiptSha.matches("^[0-9a-fA-F]{64}$")) {
+                throw new IllegalStateException(
+                        "BACKUP_PROVIDER_RECEIPT_MISSING: providerSnapshotId requires verifiable providerSnapshotReceiptPath and 64-char providerSnapshotReceiptSha256.");
+            }
+            Path rp = Path.of(receiptPath);
+            if (!Files.exists(rp) || !Files.isRegularFile(rp)) {
+                throw new IllegalStateException("BACKUP_PROVIDER_RECEIPT_FILE_MISSING: " + receiptPath);
+            }
+            try {
+                byte[] rBytes = Files.readAllBytes(rp);
+                if (rBytes.length == 0) {
+                    throw new IllegalStateException("BACKUP_PROVIDER_RECEIPT_EMPTY: " + receiptPath);
+                }
+                var md = java.security.MessageDigest.getInstance("SHA-256");
+                String actualRSha = java.util.HexFormat.of().formatHex(md.digest(rBytes));
+                if (!actualRSha.equalsIgnoreCase(receiptSha)) {
+                    throw new IllegalStateException("BACKUP_PROVIDER_RECEIPT_SHA256_MISMATCH: expected=" + receiptSha + ", actual=" + actualRSha);
+                }
+                providerSnapVerified = true;
+            } catch (IllegalStateException ise) {
+                throw ise;
+            } catch (Exception ex) {
+                throw new IllegalStateException("BACKUP_PROVIDER_RECEIPT_READ_ERROR: " + ex.getMessage(), ex);
+            }
         }
         if (!artifactVerified && !providerSnapVerified) {
             throw new IllegalStateException(
                     "BACKUP_PROOF_MISSING: Requires either an existing backupArtifactPath matching integritySha256 "
-                            + "or a trusted providerSnapshotId + providerSnapshotVerifiedAt + providerAccountRef.");
+                            + "or a providerSnapshotId backed by a verified providerSnapshotReceiptPath.");
         }
 
         // R05: Never accept self-declared restoreVerified=true as sole evidence; require restoreVerificationEvidenceRef
@@ -296,16 +324,28 @@ public class HistoricalPreflightGuard {
         if (approver.isEmpty()) {
             throw new IllegalStateException("BACKUP_MANIFEST_APPROVER_MISSING: authorizedApprovedBy is required.");
         }
-        // R05: Bind approvedPlanHash and expectedCommitSha when present
+        // TASK 03: For deployed APPLY, require exact non-blank approvedPlanHash AND trusted commitSha binding
         String manifestPlanHash = manifest.get("approvedPlanHash") == null ? "" : manifest.get("approvedPlanHash").toString().trim();
-        if (!manifestPlanHash.isEmpty() && config.getApprovedPlanHash() != null && !config.getApprovedPlanHash().isBlank()
-                && !manifestPlanHash.equalsIgnoreCase(config.getApprovedPlanHash().trim())) {
-            throw new IllegalStateException("BACKUP_MANIFEST_PLAN_HASH_MISMATCH");
-        }
         String manifestCommit = manifest.get("commitSha") == null ? "" : manifest.get("commitSha").toString().trim();
-        if (!manifestCommit.isEmpty() && config.getExpectedCommitSha() != null && !config.getExpectedCommitSha().isBlank()
-                && !manifestCommit.equalsIgnoreCase(config.getExpectedCommitSha().trim())) {
-            throw new IllegalStateException("BACKUP_MANIFEST_COMMIT_SHA_MISMATCH");
+        boolean isDeployedApply = config.isDeployedTargetEnabled() && "apply".equalsIgnoreCase(config.getMode());
+        if (isDeployedApply) {
+            if (manifestPlanHash.isEmpty() || config.getApprovedPlanHash() == null || config.getApprovedPlanHash().isBlank()
+                    || !manifestPlanHash.equalsIgnoreCase(config.getApprovedPlanHash().trim())) {
+                throw new IllegalStateException("BACKUP_MANIFEST_PLAN_HASH_REQUIRED_AND_MUST_MATCH_FOR_DEPLOYED_APPLY");
+            }
+            if (manifestCommit.isEmpty() || config.getExpectedCommitSha() == null || config.getExpectedCommitSha().isBlank()
+                    || !manifestCommit.equalsIgnoreCase(config.getExpectedCommitSha().trim())) {
+                throw new IllegalStateException("BACKUP_MANIFEST_COMMIT_SHA_REQUIRED_AND_MUST_MATCH_FOR_DEPLOYED_APPLY");
+            }
+        } else {
+            if (!manifestPlanHash.isEmpty() && config.getApprovedPlanHash() != null && !config.getApprovedPlanHash().isBlank()
+                    && !manifestPlanHash.equalsIgnoreCase(config.getApprovedPlanHash().trim())) {
+                throw new IllegalStateException("BACKUP_MANIFEST_PLAN_HASH_MISMATCH");
+            }
+            if (!manifestCommit.isEmpty() && config.getExpectedCommitSha() != null && !config.getExpectedCommitSha().isBlank()
+                    && !manifestCommit.equalsIgnoreCase(config.getExpectedCommitSha().trim())) {
+                throw new IllegalStateException("BACKUP_MANIFEST_COMMIT_SHA_MISMATCH");
+            }
         }
     }
 
