@@ -61,6 +61,8 @@ public class HistoricalImportConfig {
     private boolean requireIsolatedMarker = true;
     private boolean externalSideEffectsDisabled = true;
     private int maxBackupAgeHours = 24;
+    private String expectedStagingContentDigest = "";
+    private String expectedWorkforceContentDigest = "";
 
     public void assertSafeQaTarget(String jdbcUrl) {
         if (!enabled) {

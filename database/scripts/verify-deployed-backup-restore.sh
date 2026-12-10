@@ -75,25 +75,37 @@ if [[ "${REC_META_CHECK}" != "OK_RECOVERY" ]]; then
   exit 1
 fi
 
-echo "[RESTORE-VERIFY 2/4] Transactionally restoring into isolated recovery target '${RECOVERY_TARGET_ID}' (db=${LIVE_RECOVERY_DB})..."
-# Preserve recovery identity so restored source metadata never overwrites recovery classification
-psql "${RECOVERY_PG_URL}" -X -v ON_ERROR_STOP=1 -c "DROP TABLE IF EXISTS public.casms_target_identity;" >/dev/null
+echo "[RESTORE-VERIFY 2/4] Transactionally restoring into isolated recovery target '${RECOVERY_TARGET_ID}' (db=${LIVE_RECOVERY_DB}) using TOC filter..."
+# HOTFIX-03: NEVER drop recovery identity table; exclude source casms_target_identity via pg_restore TOC list
+TOC_LIST="$(mktemp)"
+trap 'rm -f "${TOC_LIST}"' EXIT
+pg_restore --list "${BACKUP_FILE}" | grep -vE 'casms_target_identity' > "${TOC_LIST}"
 pg_restore \
   --dbname="${RECOVERY_PG_URL}" \
+  --use-list="${TOC_LIST}" \
   --single-transaction \
   --exit-on-error \
   --no-owner \
   --no-privileges \
   "${BACKUP_FILE}"
-psql "${RECOVERY_PG_URL}" -X -v ON_ERROR_STOP=1 -v rec_target_id="${RECOVERY_TARGET_ID}" <<'SQL' >/dev/null
-CREATE TABLE IF NOT EXISTS public.casms_target_identity (
-  target_database_id text PRIMARY KEY,
-  environment_classification text NOT NULL,
-  isolated_target_marker text NOT NULL
-);
-TRUNCATE public.casms_target_identity;
-INSERT INTO public.casms_target_identity VALUES (:'rec_target_id', 'RECOVERY', 'ISOLATED-RECOVERY-TARGET');
+
+# Verify recovery identity was completely preserved untouched
+POST_REC_CHECK="$(psql "${RECOVERY_PG_URL}" -X -v ON_ERROR_STOP=1 -tA -v rec_target_id="${RECOVERY_TARGET_ID}" <<'SQL'
+SELECT CASE
+  WHEN (SELECT COUNT(*) FROM public.casms_target_identity) = 1
+   AND EXISTS (
+     SELECT 1 FROM public.casms_target_identity
+     WHERE UPPER(TRIM(environment_classification)) = 'RECOVERY'
+       AND TRIM(target_database_id) = TRIM(:'rec_target_id')
+   ) THEN 'PRESERVED'
+  ELSE 'CORRUPTED'
+END;
 SQL
+)"
+if [[ "${POST_REC_CHECK}" != "PRESERVED" ]]; then
+  echo "BLOCKED: Recovery target identity was not preserved after restore (${POST_REC_CHECK})." >&2
+  exit 1
+fi
 
 echo "[RESTORE-VERIFY 3/4] Verifying restored schema lineage, critical counts, and financial fingerprint..."
 RESTORED_LINEAGE="$(psql "${RECOVERY_PG_URL}" -X -tAc "
@@ -105,26 +117,16 @@ RESTORED_LINEAGE="$(psql "${RECOVERY_PG_URL}" -X -tAc "
   END;
 ")"
 
-RESTORED_FINGERPRINT="$(psql "${RECOVERY_PG_URL}" -X -tAc "
-  SELECT encode(digest(
-    'ships=' || (SELECT count(*) FROM \"Ship\") ||
+RESTORED_RAW="$(psql "${RECOVERY_PG_URL}" -X -v ON_ERROR_STOP=1 -tAc "
+  SELECT 'ships=' || (SELECT count(*) FROM \"Ship\") ||
     '|cabins=' || (SELECT count(*) FROM \"Cabin\") ||
     '|cruises=' || (SELECT count(*) FROM \"Cruise\") ||
     '|bookings=' || (SELECT count(*) FROM \"Booking\") ||
     '|payments=' || (SELECT count(*) FROM \"Payment\") ||
-    '|suppliers=' || (SELECT count(*) FROM \"Supplier\") ||
-    '|grossFare=' || COALESCE((SELECT SUM(agreed_fare_amount)::text FROM \"Booking\" WHERE booking_status='Confirmed'), '0'),
-    'sha256'), 'hex');
-" 2>/dev/null || psql "${RECOVERY_PG_URL}" -X -tAc "
-  SELECT md5(
-    'ships=' || (SELECT count(*) FROM \"Ship\") ||
-    '|cabins=' || (SELECT count(*) FROM \"Cabin\") ||
-    '|cruises=' || (SELECT count(*) FROM \"Cruise\") ||
-    '|bookings=' || (SELECT count(*) FROM \"Booking\") ||
-    '|payments=' || (SELECT count(*) FROM \"Payment\") ||
-    '|suppliers=' || (SELECT count(*) FROM \"Supplier\") ||
-    '|grossFare=' || COALESCE((SELECT SUM(agreed_fare_amount)::text FROM \"Booking\" WHERE booking_status='Confirmed'), '0'));
+    '|suppliers=' || (SELECT count(*) FROM \"Supplier\" WHERE COALESCE(supplier_type,'') <> 'CASMS_SIMULATION_ONLY') ||
+    '|grossFare=' || COALESCE((SELECT SUM(agreed_fare_amount)::bigint::text FROM \"Booking\" WHERE booking_status='Confirmed'), '0');
 ")"
+RESTORED_FINGERPRINT="$(printf '%s' "${RESTORED_RAW}" | sha256sum | awk '{print $1}')"
 
 if [[ "${RESTORED_LINEAGE}" != "${EXPECTED_LINEAGE}" ]]; then
   echo "BLOCKED: Restored lineage '${RESTORED_LINEAGE}' != expected '${EXPECTED_LINEAGE}'." >&2

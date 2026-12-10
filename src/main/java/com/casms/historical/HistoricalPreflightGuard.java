@@ -458,16 +458,18 @@ public class HistoricalPreflightGuard {
         } catch (Exception ex) {
             throw new IllegalStateException("BACKUP_RESTORE_EVIDENCE_INVALID_JSON: " + ex.getMessage(), ex);
         }
-        // FINAL-01: Source-state drift validation against backup manifest baselineDataFingerprint
+        // HOTFIX-01 / HOTFIX-02: Mandatory 64-char SHA-256 baselineDataFingerprint & dataset-aware drift check
         String manifestBaselineFp = manifest.get("baselineDataFingerprint") == null
                 ? "" : manifest.get("baselineDataFingerprint").toString().trim();
-        if (!manifestBaselineFp.isEmpty()) {
-            String liveFp = computeLiveBaselineFingerprint();
-            if (!manifestBaselineFp.equalsIgnoreCase(liveFp)) {
-                throw new IllegalStateException("BACKUP_SOURCE_STATE_DRIFT: Live database baselineDataFingerprint="
-                        + liveFp + " differs from backup manifest=" + manifestBaselineFp
-                        + ". Take a fresh backup before APPLY.");
-            }
+        if (!manifestBaselineFp.matches("^[0-9a-fA-F]{64}$")) {
+            throw new IllegalStateException(
+                    "BACKUP_BASELINE_FINGERPRINT_INVALID: 64-char SHA-256 baselineDataFingerprint is mandatory.");
+        }
+        String liveFp = computeLiveBaselineFingerprint(config.getDatasetId());
+        if (!manifestBaselineFp.equalsIgnoreCase(liveFp)) {
+            throw new IllegalStateException("BACKUP_SOURCE_STATE_DRIFT: Live non-dataset baselineDataFingerprint="
+                    + liveFp + " differs from backup manifest=" + manifestBaselineFp
+                    + ". Take a fresh backup before APPLY.");
         }
         String approver = manifest.get("authorizedApprovedBy") == null ? "" : manifest.get("authorizedApprovedBy").toString().trim();
         if (approver.isEmpty()) {
@@ -536,16 +538,37 @@ public class HistoricalPreflightGuard {
         return Boolean.TRUE.equals(exists);
     }
 
-    private String computeLiveBaselineFingerprint() {
-        String raw = jdbc.queryForObject("""
-                SELECT 'ships=' || (SELECT count(*) FROM "Ship")
-                    || '|cabins=' || (SELECT count(*) FROM "Cabin")
-                    || '|cruises=' || (SELECT count(*) FROM "Cruise")
-                    || '|bookings=' || (SELECT count(*) FROM "Booking")
-                    || '|payments=' || (SELECT count(*) FROM "Payment")
-                    || '|suppliers=' || (SELECT count(*) FROM "Supplier")
-                    || '|grossFare=' || COALESCE((SELECT SUM(agreed_fare_amount)::text FROM "Booking" WHERE booking_status='Confirmed'), '0')
-                """, String.class);
+    /**
+     * HOTFIX-01 / HOTFIX-02: Canonical UTF-8 SHA-256 baseline fingerprint matching backup-deployed-operations.sh.
+     * Excludes dataset-owned journal rows and CASMS_SIMULATION_ONLY suppliers so legitimate interrupted APPLY resume
+     * and completed idempotent retry preserve the original verified backup while still blocking unrelated target drift.
+     */
+    private String computeLiveBaselineFingerprint(String datasetId) {
+        boolean journalExists = tableExists("casms_history_input", "import_journal");
+        String raw = journalExists
+                ? jdbc.queryForObject("""
+                        SELECT 'ships=' || (SELECT count(*) FROM "Ship")
+                            || '|cabins=' || (SELECT count(*) FROM "Cabin")
+                            || '|cruises=' || (SELECT count(*) FROM "Cruise" WHERE cruise_id NOT IN (
+                                SELECT domain_id FROM casms_history_input.import_journal WHERE dataset_id=? AND entity_type='CRUISE'))
+                            || '|bookings=' || (SELECT count(*) FROM "Booking" WHERE booking_id NOT IN (
+                                SELECT domain_id FROM casms_history_input.import_journal WHERE dataset_id=? AND entity_type='BOOKING'))
+                            || '|payments=' || (SELECT count(*) FROM "Payment" WHERE payment_id NOT IN (
+                                SELECT domain_id FROM casms_history_input.import_journal WHERE dataset_id=? AND entity_type='PAYMENT'))
+                            || '|suppliers=' || (SELECT count(*) FROM "Supplier" WHERE COALESCE(supplier_type,'') <> 'CASMS_SIMULATION_ONLY')
+                            || '|grossFare=' || COALESCE((SELECT SUM(agreed_fare_amount)::bigint::text FROM "Booking"
+                                WHERE booking_status='Confirmed' AND booking_id NOT IN (
+                                    SELECT domain_id FROM casms_history_input.import_journal WHERE dataset_id=? AND entity_type='BOOKING')), '0')
+                        """, String.class, datasetId, datasetId, datasetId, datasetId)
+                : jdbc.queryForObject("""
+                        SELECT 'ships=' || (SELECT count(*) FROM "Ship")
+                            || '|cabins=' || (SELECT count(*) FROM "Cabin")
+                            || '|cruises=' || (SELECT count(*) FROM "Cruise")
+                            || '|bookings=' || (SELECT count(*) FROM "Booking")
+                            || '|payments=' || (SELECT count(*) FROM "Payment")
+                            || '|suppliers=' || (SELECT count(*) FROM "Supplier" WHERE COALESCE(supplier_type,'') <> 'CASMS_SIMULATION_ONLY')
+                            || '|grossFare=' || COALESCE((SELECT SUM(agreed_fare_amount)::bigint::text FROM "Booking" WHERE booking_status='Confirmed'), '0')
+                        """, String.class);
         return HistoricalImportJournal.sha256(raw == null ? "" : raw);
     }
 

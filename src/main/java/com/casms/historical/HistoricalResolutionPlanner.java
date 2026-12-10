@@ -63,6 +63,16 @@ public class HistoricalResolutionPlanner {
         Map<String, Long> counts = reader.stagingTableCounts();
         String contentDigest = reader.computeStagingContentDigest();
         String workforceDigest = reader.computeWorkforceContentDigest();
+        if (config.getExpectedStagingContentDigest() != null && !config.getExpectedStagingContentDigest().isBlank()
+                && !config.getExpectedStagingContentDigest().trim().equalsIgnoreCase(contentDigest)) {
+            blockers.add("STAGING_CONTENT_DIGEST_MISMATCH:expected=" + config.getExpectedStagingContentDigest().trim()
+                    + ",actual=" + contentDigest);
+        }
+        if (config.getExpectedWorkforceContentDigest() != null && !config.getExpectedWorkforceContentDigest().isBlank()
+                && !config.getExpectedWorkforceContentDigest().trim().equalsIgnoreCase(workforceDigest)) {
+            blockers.add("WORKFORCE_CONTENT_DIGEST_MISMATCH:expected=" + config.getExpectedWorkforceContentDigest().trim()
+                    + ",actual=" + workforceDigest);
+        }
 
         // Validate workforce manifest provenance if schema is loaded (never allow operational_authority=true)
         if (reader.isWorkforceInputSchemaPresent()) {

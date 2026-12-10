@@ -23,7 +23,28 @@ fi
 : "${HISTORICAL_ISOLATED_DEMO_MARKER:?HISTORICAL_ISOLATED_DEMO_MARKER is required}"
 : "${HISTORICAL_SIMULATION_MODE_ENABLED:=true}"
 : "${HISTORICAL_SIMULATION_APPROVAL_REF:?HISTORICAL_SIMULATION_APPROVAL_REF is required}"
-: "${HISTORICAL_EXPECTED_COMMIT_SHA:=$(git rev-parse HEAD)}"
+: "${HISTORICAL_EXPECTED_COMMIT_SHA:?HISTORICAL_EXPECTED_COMMIT_SHA (explicit approved release commit SHA) is required}"
+: "${JAR_PATH:=target/casms-0.0.1-SNAPSHOT.jar}"
+
+# HOTFIX-04: Verify checkout HEAD matches approved release commit SHA, clean tracked tree, and JAR provenance
+if command -v git >/dev/null 2>&1 && git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  CURRENT_HEAD="$(git rev-parse HEAD)"
+  if [[ "${CURRENT_HEAD}" != "${HISTORICAL_EXPECTED_COMMIT_SHA}" ]]; then
+    echo "BLOCKED: Working checkout HEAD '${CURRENT_HEAD}' != approved HISTORICAL_EXPECTED_COMMIT_SHA '${HISTORICAL_EXPECTED_COMMIT_SHA}'." >&2
+    exit 1
+  fi
+  if ! git diff --quiet || ! git diff --cached --quiet; then
+    echo "BLOCKED: Tracked working tree has uncommitted modifications. Use a clean approved release checkout." >&2
+    exit 1
+  fi
+fi
+
+if [[ "${STAGE}" == "load" || "${STAGE}" == "load-workforce" || "${STAGE}" == "apply" ]]; then
+  if [[ "${HISTORICAL_MAINTENANCE_WINDOW_CONFIRMED:-false}" != "true" ]]; then
+    echo "BLOCKED: Mutating stage '${STAGE}' requires explicit HISTORICAL_MAINTENANCE_WINDOW_CONFIRMED=true (application write-freeze active)." >&2
+    exit 1
+  fi
+fi
 
 if [[ "${HISTORICAL_ENVIRONMENT_CLASSIFICATION}" != "DEMO" && "${HISTORICAL_ENVIRONMENT_CLASSIFICATION}" != "QA" ]]; then
   echo "BLOCKED: Local online release orchestrator only permits DEMO or QA isolated targets (got '${HISTORICAL_ENVIRONMENT_CLASSIFICATION}')." >&2

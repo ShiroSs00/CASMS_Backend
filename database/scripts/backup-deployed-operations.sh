@@ -33,26 +33,16 @@ LINEAGE="$(psql "${SOURCE_PG_URL}" -X -tAc "
   END;
 ")"
 
-BASELINE_FINGERPRINT="$(psql "${SOURCE_PG_URL}" -X -tAc "
-  SELECT encode(digest(
-    'ships=' || (SELECT count(*) FROM \"Ship\") ||
+BASELINE_RAW="$(psql "${SOURCE_PG_URL}" -X -v ON_ERROR_STOP=1 -tAc "
+  SELECT 'ships=' || (SELECT count(*) FROM \"Ship\") ||
     '|cabins=' || (SELECT count(*) FROM \"Cabin\") ||
     '|cruises=' || (SELECT count(*) FROM \"Cruise\") ||
     '|bookings=' || (SELECT count(*) FROM \"Booking\") ||
     '|payments=' || (SELECT count(*) FROM \"Payment\") ||
-    '|suppliers=' || (SELECT count(*) FROM \"Supplier\") ||
-    '|grossFare=' || COALESCE((SELECT SUM(agreed_fare_amount)::text FROM \"Booking\" WHERE booking_status='Confirmed'), '0'),
-    'sha256'), 'hex');
-" 2>/dev/null || psql "${SOURCE_PG_URL}" -X -tAc "
-  SELECT md5(
-    'ships=' || (SELECT count(*) FROM \"Ship\") ||
-    '|cabins=' || (SELECT count(*) FROM \"Cabin\") ||
-    '|cruises=' || (SELECT count(*) FROM \"Cruise\") ||
-    '|bookings=' || (SELECT count(*) FROM \"Booking\") ||
-    '|payments=' || (SELECT count(*) FROM \"Payment\") ||
-    '|suppliers=' || (SELECT count(*) FROM \"Supplier\") ||
-    '|grossFare=' || COALESCE((SELECT SUM(agreed_fare_amount)::text FROM \"Booking\" WHERE booking_status='Confirmed'), '0'));
+    '|suppliers=' || (SELECT count(*) FROM \"Supplier\" WHERE COALESCE(supplier_type,'') <> 'CASMS_SIMULATION_ONLY') ||
+    '|grossFare=' || COALESCE((SELECT SUM(agreed_fare_amount)::bigint::text FROM \"Booking\" WHERE booking_status='Confirmed'), '0');
 ")"
+BASELINE_FINGERPRINT="$(printf '%s' "${BASELINE_RAW}" | sha256sum | awk '{print $1}')"
 
 echo "[BACKUP 2/4] Creating custom-format PostgreSQL dump (lineage=${LINEAGE})..."
 pg_dump "${SOURCE_PG_URL}" \
