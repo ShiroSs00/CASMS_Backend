@@ -195,4 +195,83 @@ public class HistoricalStagingReader {
     public List<Map<String, Object>> readV4InternalStaffAssignments() {
         return jdbc.queryForList("SELECT * FROM casms_history_input.v4_internal_staff_assignment ORDER BY staff_request_key");
     }
+
+    // -------------------------------------------------------------------------
+    // HR-01: Companion Workforce Planning Input Schema (casms_workforce_input)
+    // Candidate rows are NEVER counted as materialized domain records.
+    // -------------------------------------------------------------------------
+
+    public boolean isWorkforceInputSchemaPresent() {
+        Boolean exists = jdbc.queryForObject(
+                "SELECT EXISTS(SELECT 1 FROM information_schema.schemata WHERE schema_name='casms_workforce_input')",
+                Boolean.class);
+        return Boolean.TRUE.equals(exists);
+    }
+
+    public List<Map<String, Object>> readWorkforceManifest() {
+        if (!isWorkforceInputSchemaPresent()) return List.of();
+        return jdbc.queryForList("SELECT * FROM casms_workforce_input.manifest ORDER BY dataset_id");
+    }
+
+    public List<Map<String, Object>> readWorkforceRequirementCandidates() {
+        if (!isWorkforceInputSchemaPresent()) return List.of();
+        return jdbc.queryForList("SELECT * FROM casms_workforce_input.requirement_candidate ORDER BY max_passengers, tier");
+    }
+
+    public List<Map<String, Object>> readWorkforcePackageCandidates() {
+        if (!isWorkforceInputSchemaPresent()) return List.of();
+        return jdbc.queryForList("SELECT * FROM casms_workforce_input.package_candidate ORDER BY package_code");
+    }
+
+    public List<Map<String, Object>> readWorkforcePoolCandidates() {
+        if (!isWorkforceInputSchemaPresent()) return List.of();
+        return jdbc.queryForList("SELECT * FROM casms_workforce_input.pool_candidate ORDER BY pool_code");
+    }
+
+    public List<Map<String, Object>> readWorkforceVoyageWorkload() {
+        if (!isWorkforceInputSchemaPresent()) return List.of();
+        return jdbc.queryForList("SELECT * FROM casms_workforce_input.voyage_workload ORDER BY voyage_key");
+    }
+
+    public List<Map<String, Object>> readWorkforceVoyageRequirementCandidates() {
+        if (!isWorkforceInputSchemaPresent()) return List.of();
+        return jdbc.queryForList("SELECT * FROM casms_workforce_input.voyage_requirement_candidate ORDER BY requirement_key");
+    }
+
+    public List<Map<String, Object>> readWorkforceInternalDutyCandidates() {
+        if (!isWorkforceInputSchemaPresent()) return List.of();
+        return jdbc.queryForList("SELECT * FROM casms_workforce_input.internal_duty_candidate ORDER BY voyage_key, starts_at, duty");
+    }
+
+    public List<Map<String, Object>> readWorkforceApprovalRequests() {
+        if (!isWorkforceInputSchemaPresent()) return List.of();
+        return jdbc.queryForList("SELECT * FROM casms_workforce_input.approval_requests ORDER BY request_type, request_key");
+    }
+
+    public String computeWorkforceContentDigest() {
+        if (!isWorkforceInputSchemaPresent()) {
+            return "ABSENT";
+        }
+        StringBuilder sb = new StringBuilder();
+        appendCanonicalRows(sb, "manifest", readWorkforceManifest());
+        appendCanonicalRows(sb, "requirement_candidate", readWorkforceRequirementCandidates());
+        appendCanonicalRows(sb, "pool_candidate", readWorkforcePoolCandidates());
+        appendCanonicalRows(sb, "package_candidate", readWorkforcePackageCandidates());
+        appendCanonicalRows(sb, "voyage_workload", readWorkforceVoyageWorkload());
+        appendCanonicalRows(sb, "voyage_requirement_candidate", readWorkforceVoyageRequirementCandidates());
+        appendCanonicalRows(sb, "internal_duty_candidate", readWorkforceInternalDutyCandidates());
+        appendCanonicalRows(sb, "approval_requests", readWorkforceApprovalRequests());
+        return HistoricalImportJournal.sha256(sb.toString());
+    }
+
+    private static void appendCanonicalRows(StringBuilder sb, String name, List<Map<String, Object>> rows) {
+        sb.append("|wf:").append(name).append('=').append(rows.size());
+        String joined = rows.stream()
+                .map(r -> r.entrySet().stream()
+                        .sorted(Map.Entry.comparingByKey())
+                        .map(e -> e.getKey() + "=" + (e.getValue() == null ? "" : e.getValue().toString()))
+                        .collect(Collectors.joining(",")))
+                .collect(Collectors.joining(";"));
+        sb.append(':').append(HistoricalImportJournal.sha256(joined));
+    }
 }

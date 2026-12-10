@@ -21,6 +21,7 @@ casms:
       environment-classification: ${HISTORICAL_ENVIRONMENT_CLASSIFICATION:QA}
       approved-production-isolation: false
       expected-fixture-sha256: ${HISTORICAL_EXPECTED_FIXTURE_SHA256:b75f22c951efaaf346146966a81e0ffb41ce1830596f0a0fa6c231d115b9adcc}
+      expected-workforce-fixture-sha256: ${HISTORICAL_EXPECTED_WORKFORCE_FIXTURE_SHA256:d0961e11cc300af499501faa132e6d0390ff1194f2dc3cde5f1143b28d8d3872}
       require-isolated-marker: true
       external-side-effects-disabled: true
   payment:

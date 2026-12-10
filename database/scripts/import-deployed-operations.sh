@@ -6,14 +6,14 @@ set -euo pipefail
 
 MODE="${1:-}"
 if [[ -z "${MODE}" ]]; then
-  echo "Usage: $0 <preflight|backup|load|plan|apply|verify>" >&2
+  echo "Usage: $0 <preflight|backup|load|load-workforce|plan|apply|verify>" >&2
   exit 2
 fi
 
 case "${MODE}" in
-  preflight|backup|load|plan|apply|verify) ;;
+  preflight|backup|load|load-workforce|plan|apply|verify) ;;
   *)
-    echo "ERROR: Unsupported mode '${MODE}'. Allowed: preflight | backup | load | plan | apply | verify" >&2
+    echo "ERROR: Unsupported mode '${MODE}'. Allowed: preflight | backup | load | load-workforce | plan | apply | verify" >&2
     exit 2
     ;;
 esac
@@ -28,8 +28,10 @@ esac
 : "${HISTORICAL_EXPECTED_TARGET_ID:?HISTORICAL_EXPECTED_TARGET_ID is required}"
 : "${HISTORICAL_DATASET_ID:=CASMS-HIST-2026-06-11}"
 : "${HISTORICAL_EXPECTED_FIXTURE_SHA256:=b75f22c951efaaf346146966a81e0ffb41ce1830596f0a0fa6c231d115b9adcc}"
+: "${HISTORICAL_EXPECTED_WORKFORCE_FIXTURE_SHA256:=d0961e11cc300af499501faa132e6d0390ff1194f2dc3cde5f1143b28d8d3872}"
 : "${HISTORICAL_ENVIRONMENT_CLASSIFICATION:=QA}"
 : "${HISTORICAL_FIXTURE_PATH:=database/fixtures/historical/CASMS_Historical_Operations_2026_06_11_V4_1.sql}"
+: "${HISTORICAL_WORKFORCE_FIXTURE_PATH:=database/fixtures/historical/CASMS_Workforce_Master_Data_V1.sql}"
 : "${HISTORICAL_APPROVED_PLAN_HASH:=}"
 : "${HISTORICAL_CONFIRMATION:=}"
 : "${HISTORICAL_BACKUP_REFERENCE:=}"
@@ -156,6 +158,43 @@ if [[ "${MODE}" == "load" ]]; then
   exit 0
 fi
 
+if [[ "${MODE}" == "load-workforce" ]]; then
+  echo "[PHASE LOAD-WORKFORCE] Verifying Workforce Master Data V1 checksum and isolated target..."
+  if [[ ! -f "${HISTORICAL_WORKFORCE_FIXTURE_PATH}" ]]; then
+    echo "BLOCKED: Workforce fixture not found at '${HISTORICAL_WORKFORCE_FIXTURE_PATH}'." >&2
+    exit 1
+  fi
+  WF_ACTUAL_SHA="$(sha256sum "${HISTORICAL_WORKFORCE_FIXTURE_PATH}" | awk '{print $1}')"
+  if [[ "${WF_ACTUAL_SHA,,}" != "${HISTORICAL_EXPECTED_WORKFORCE_FIXTURE_SHA256,,}" ]]; then
+    echo "BLOCKED: Workforce fixture SHA256 mismatch. expected=${HISTORICAL_EXPECTED_WORKFORCE_FIXTURE_SHA256} actual=${WF_ACTUAL_SHA}" >&2
+    exit 1
+  fi
+  echo "[OK] Workforce fixture SHA256 verified: ${WF_ACTUAL_SHA}"
+
+  EXISTING_WF="$(psql "${HISTORICAL_DEPLOY_PG_URL}" -X -tAc \
+    "SELECT 1 FROM information_schema.schemata WHERE schema_name = 'casms_workforce_input';" || true)"
+  if [[ "${EXISTING_WF}" == "1" ]]; then
+    WF_CHECK="$(psql "${HISTORICAL_DEPLOY_PG_URL}" -X -tAc \
+      "SELECT CASE WHEN EXISTS(SELECT 1 FROM casms_workforce_input.manifest WHERE dataset_id='CASMS-WF-MASTER-V1' AND operational_authority=false) AND (SELECT count(*) FROM casms_workforce_input.requirement_candidate)=4 AND (SELECT count(*) FROM casms_workforce_input.package_candidate)=51 AND (SELECT count(*) FROM casms_workforce_input.pool_candidate)=6 AND (SELECT count(*) FROM casms_workforce_input.internal_duty_candidate)=180 AND (SELECT count(*) FROM casms_workforce_input.approval_requests)=156 THEN 'MATCH' ELSE 'MISMATCH' END" || true)"
+    if [[ "${WF_CHECK}" == "MATCH" ]]; then
+      echo "[PHASE LOAD-WORKFORCE] Verified existing casms_workforce_input matches manifest & counts; reusing safely."
+      exit 0
+    fi
+    echo "BLOCKED: Existing casms_workforce_input schema mismatch. Refusing to overwrite or DROP SCHEMA CASCADE." >&2
+    exit 1
+  fi
+
+  PGOPTIONS="-c lock_timeout=5s -c statement_timeout=120s" \
+    psql "${HISTORICAL_DEPLOY_PG_URL}" \
+    -X \
+    -v ON_ERROR_STOP=1 \
+    -v workforce_fixture=on \
+    -f "${HISTORICAL_WORKFORCE_FIXTURE_PATH}"
+
+  echo "[PHASE LOAD-WORKFORCE] Workforce Master Data V1 committed and verified."
+  exit 0
+fi
+
 if [[ "${MODE}" == "apply" ]]; then
   if [[ -z "${HISTORICAL_BACKUP_REFERENCE}" ]]; then
     echo "BLOCKED: APPLY requires a verified HISTORICAL_BACKUP_REFERENCE." >&2
@@ -203,4 +242,6 @@ java -jar "${JAR_PATH}" \
   --casms.historical.import.deployed-pg-url="${HISTORICAL_DEPLOY_PG_URL}" \
   --casms.historical.import.environment-classification="${HISTORICAL_ENVIRONMENT_CLASSIFICATION}" \
   --casms.historical.import.expected-fixture-sha256="${HISTORICAL_EXPECTED_FIXTURE_SHA256}" \
-  --casms.historical.import.input-path="${HISTORICAL_FIXTURE_PATH}"
+  --casms.historical.import.expected-workforce-fixture-sha256="${HISTORICAL_EXPECTED_WORKFORCE_FIXTURE_SHA256}" \
+  --casms.historical.import.input-path="${HISTORICAL_FIXTURE_PATH}" \
+  --casms.historical.import.workforce-input-path="${HISTORICAL_WORKFORCE_FIXTURE_PATH}"

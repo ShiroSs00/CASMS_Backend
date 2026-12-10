@@ -30,6 +30,10 @@ public class HistoricalWorkforceResolver {
 
     private static final ZoneId CONTRACT_ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
     private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final Set<String> SHIP_CREW_ROLES = Set.of(
+            "CAPTAIN", "DECK_OFFICER", "ENGINE_OFFICER", "DECK_RATING", "ENGINE_RATING", "SAFETY_STAFF");
+    private static final Set<String> HOUSEKEEPING_ROLES = Set.of(
+            "HOUSEKEEPING_SUPERVISOR", "HOUSEKEEPING", "LAUNDRY");
 
     private final JdbcTemplate jdbc;
 
@@ -77,6 +81,7 @@ public class HistoricalWorkforceResolver {
     }
 
     public WorkforceResolutionReport resolveAllWorkforceChains(
+            String datasetId,
             List<Map<String, Object>> voyages,
             List<Map<String, Object>> requirements,
             List<Map<String, Object>> offerings,
@@ -85,7 +90,8 @@ public class HistoricalWorkforceResolver {
             List<Map<String, Object>> costSnapshots,
             List<Map<String, Object>> handovers,
             List<Map<String, Object>> safetyRows,
-            List<Map<String, Object>> internalStaffRows) {
+            List<Map<String, Object>> internalStaffRows,
+            List<Map<String, Object>> internalDutyCandidates) {
 
         List<String> blockers = new ArrayList<>();
         Map<String, Map<String, Object>> voyageByKey = new LinkedHashMap<>();
@@ -145,16 +151,28 @@ public class HistoricalWorkforceResolver {
             UUID shipTypeId = (UUID) ship.get("ship_type_id");
             int physicalCap = ship.get("total_capacity") == null ? 0 : ((Number) ship.get("total_capacity")).intValue();
             int physicalCabins = ((Number) ship.get("physical_cabins")).intValue();
-            if (physicalCap > 0 && requestedPax > physicalCap) {
+            // HR-02: Never treat missing or zero physical capacity/cabins as unlimited
+            if (physicalCap <= 0) {
+                blockers.add("V4_VESSEL_PHYSICAL_CAPACITY_MISSING:" + voyageKey + ":shipId=" + shipId);
+            } else if (requestedPax > physicalCap) {
                 blockers.add("V4_VESSEL_PASSENGER_CAPACITY_EXCEEDED:" + voyageKey
                         + ":requested=" + requestedPax + ",vesselMax=" + physicalCap);
             }
-            if (physicalCabins > 0 && requestedCabins > physicalCabins) {
+            if (physicalCabins <= 0) {
+                blockers.add("V4_VESSEL_PHYSICAL_CABINS_MISSING:" + voyageKey + ":shipId=" + shipId);
+            } else if (requestedCabins > physicalCabins) {
                 blockers.add("V4_VESSEL_CABIN_CAPACITY_EXCEEDED:" + voyageKey
                         + ":requested=" + requestedCabins + ",vesselCabins=" + physicalCabins);
             }
 
-            String scope = "DOMESTIC";
+            // HR-02: Resolve actual route traffic scope (never hardcode DOMESTIC)
+            String scope = resolveVoyageTrafficScope(voyageByKey.get(voyageKey));
+            Instant requiredAsOfTs = parseInstant(r.get("required_as_of"));
+            java.sql.Timestamp asOfSqlTs = requiredAsOfTs != null
+                    ? java.sql.Timestamp.from(requiredAsOfTs)
+                    : java.sql.Timestamp.from(requiredAsOf.plusDays(1).atStartOfDay(CONTRACT_ZONE).toInstant());
+
+            // HR-03: Enforce historical effective_from and approval chronology (reject future approvals/V55 estimates)
             var reqCandidates = jdbc.queryForList("""
                     SELECT requirement_id, requirement_code, revision, ship_id, ship_type_id, traffic_scope,
                            max_service_passengers, min_crew, min_housekeeping,
@@ -163,12 +181,13 @@ public class HistoricalWorkforceResolver {
                     WHERE status='APPROVED'
                       AND effective_from <= ?
                       AND (effective_to IS NULL OR effective_to > ?)
+                      AND (approved_at IS NULL OR approved_at <= ?)
                       AND (traffic_scope='ALL' OR traffic_scope=?)
                       AND (ship_id=? OR (ship_id IS NULL AND ship_type_id=?))
                       AND max_service_passengers >= ?
                     ORDER BY (ship_id IS NOT NULL) DESC, (traffic_scope=?) DESC, max_service_passengers ASC, requirement_code ASC
                     """, java.sql.Date.valueOf(requiredAsOf), java.sql.Date.valueOf(requiredAsOf),
-                    scope, shipId, shipTypeId, requestedPax, scope);
+                    asOfSqlTs, scope, shipId, shipTypeId, requestedPax, scope);
             if (reqCandidates.isEmpty()) {
                 blockers.add("V4_APPROVED_REQUIREMENT_MISSING:" + reqKey
                         + ":pax=" + requestedPax + ":cabins=" + requestedCabins + ":asOf=" + requiredAsOf);
@@ -280,21 +299,102 @@ public class HistoricalWorkforceResolver {
                 continue; // Cannot allocate concrete package quantities without an approved requirement
             }
 
-            // Greedy deterministic 1-to-many allocation satisfying targetHeadcount without duplicating CAPTAIN
+            // HR-05: Deterministic role-aware 1-to-many allocation (main team + supplementary role packages)
+            Set<String> groupRoleUniverse = "HOUSEKEEPING".equalsIgnoreCase(group) ? HOUSEKEEPING_ROLES : SHIP_CREW_ROLES;
+            Map<String, Integer> requiredRoles = new LinkedHashMap<>();
+            resolvedReq.minimumRoleCounts().forEach((role, count) -> {
+                if (count != null && count > 0 && groupRoleUniverse.contains(role)) {
+                    requiredRoles.put(role, count);
+                }
+            });
+            Map<String, Integer> assignedRoles = new LinkedHashMap<>();
+            Map<String, Integer> roleDeficits = new LinkedHashMap<>(requiredRoles);
             int remainingHc = targetHeadcount;
             int assignedCaptains = 0;
+
+            // Track selected package quantities by offeringId to avoid duplicate allocation rows
+            Map<UUID, Integer> selectedQtyByOffering = new LinkedHashMap<>();
+            Map<UUID, Map<String, Object>> pkgByOffering = new LinkedHashMap<>();
+            Map<UUID, Map<String, Integer>> rolesByOffering = new LinkedHashMap<>();
             for (var pkg : eligiblePackages) {
-                if (remainingHc <= 0) break;
+                UUID oid = (UUID) pkg.get("offering_id");
+                pkgByOffering.put(oid, pkg);
+                rolesByOffering.put(oid, parseRoleCounts(pkg.get("role_counts_json") == null ? null : String.valueOf(pkg.get("role_counts_json"))));
+            }
+
+            // Phase 1 & 2: Iteratively choose deterministic package reducing role deficits (or remaining headcount) without duplicating CAPTAIN
+            int maxIterations = Math.max(10, targetHeadcount + 10);
+            for (int iter = 0; iter < maxIterations; iter++) {
+                boolean hasRoleDeficit = roleDeficits.values().stream().anyMatch(v -> v > 0);
+                if (!hasRoleDeficit && remainingHc <= 0) break;
+
+                Map<String, Object> bestPkg = null;
+                int bestRoleGain = -1;
+                int bestHcGain = -1;
+                BigDecimal bestUnitCost = null;
+
+                for (var pkg : eligiblePackages) {
+                    UUID oid = (UUID) pkg.get("offering_id");
+                    Map<String, Integer> pRoles = rolesByOffering.getOrDefault(oid, Map.of());
+                    int pkgCaptains = pRoles.getOrDefault("CAPTAIN", 0);
+                    if ("SHIP_CREW".equalsIgnoreCase(group) && pkgCaptains > 0 && assignedCaptains + pkgCaptains > 1) {
+                        continue; // Never purchase a second CAPTAIN
+                    }
+                    Integer maxQty = pkg.get("max_quantity") == null ? null : ((Number) pkg.get("max_quantity")).intValue();
+                    int alreadyQty = selectedQtyByOffering.getOrDefault(oid, 0);
+                    int hcPerPkg = ((Number) pkg.get("hc_per_pkg")).intValue();
+                    String pu = String.valueOf(pkg.get("pricing_unit")).trim().toUpperCase(Locale.ROOT);
+                    int nextQuota = CruiseSupplierWorkforceService.computeQuotaConsumption(pu, alreadyQty + 1, hcPerPkg);
+                    if (maxQty != null && nextQuota > maxQty) {
+                        continue;
+                    }
+                    int roleGain = 0;
+                    for (var e : pRoles.entrySet()) {
+                        int def = roleDeficits.getOrDefault(e.getKey(), 0);
+                        if (def > 0) roleGain += Math.min(def, e.getValue());
+                    }
+                    if (hasRoleDeficit && roleGain <= 0) {
+                        continue; // Must cover an actual role deficit first
+                    }
+                    int hcGain = Math.min(Math.max(0, remainingHc), hcPerPkg);
+                    BigDecimal uCost = (BigDecimal) pkg.get("unit_cost");
+                    if (bestPkg == null
+                            || roleGain > bestRoleGain
+                            || (roleGain == bestRoleGain && hcGain > bestHcGain)
+                            || (roleGain == bestRoleGain && hcGain == bestHcGain && uCost.compareTo(bestUnitCost) < 0)) {
+                        bestPkg = pkg;
+                        bestRoleGain = roleGain;
+                        bestHcGain = hcGain;
+                        bestUnitCost = uCost;
+                    }
+                }
+                if (bestPkg == null) break;
+
+                UUID chosenId = (UUID) bestPkg.get("offering_id");
+                Map<String, Integer> chosenRoles = rolesByOffering.getOrDefault(chosenId, Map.of());
+                int hcPerPkg = ((Number) bestPkg.get("hc_per_pkg")).intValue();
+                selectedQtyByOffering.merge(chosenId, 1, Integer::sum);
+                assignedCaptains += chosenRoles.getOrDefault("CAPTAIN", 0);
+                remainingHc -= hcPerPkg;
+                for (var e : chosenRoles.entrySet()) {
+                    assignedRoles.merge(e.getKey(), e.getValue(), Integer::sum);
+                    if (roleDeficits.containsKey(e.getKey())) {
+                        roleDeficits.put(e.getKey(), Math.max(0, roleDeficits.get(e.getKey()) - e.getValue()));
+                    }
+                }
+            }
+
+            // Emit concrete allocations and record capacity intervals
+            for (var sel : selectedQtyByOffering.entrySet()) {
+                UUID offeringId = sel.getKey();
+                int qty = sel.getValue();
+                var pkg = pkgByOffering.get(offeringId);
                 int hcPerPkg = ((Number) pkg.get("hc_per_pkg")).intValue();
-                Map<String, Integer> roles = parseRoleCounts(pkg.get("role_counts_json") == null ? null : String.valueOf(pkg.get("role_counts_json")));
-                int pkgCaptains = roles.getOrDefault("CAPTAIN", 0);
-                if (pkgCaptains > 0 && assignedCaptains >= 1) continue; // Prevent duplicate captain
-                int qty = pkgCaptains > 0 ? 1 : Math.max(1, (int) Math.ceil((double) remainingHc / hcPerPkg));
+                Map<String, Integer> roles = rolesByOffering.getOrDefault(offeringId, Map.of());
                 String pricingUnit = String.valueOf(pkg.get("pricing_unit")).trim().toUpperCase(Locale.ROOT);
                 int billableQty = CruiseSupplierWorkforceService.computeBillableQuantity(pricingUnit, qty, hcPerPkg, chargeableDays);
                 BigDecimal unitPrice = (BigDecimal) pkg.get("unit_cost");
                 BigDecimal totalCost = unitPrice.multiply(BigDecimal.valueOf(billableQty));
-                UUID offeringId = (UUID) pkg.get("offering_id");
                 UUID sharedPoolId = (UUID) pkg.get("shared_pool_id");
 
                 ResolvedPackageAllocation alloc = new ResolvedPackageAllocation(
@@ -319,8 +419,15 @@ public class HistoricalWorkforceResolver {
                     poolPersIntervals.computeIfAbsent(sharedPoolId, k -> new ArrayList<>())
                             .add(new Object[]{resStart, resEnd, qty * hcPerPkg});
                 }
-                assignedCaptains += pkgCaptains * qty;
-                remainingHc -= qty * hcPerPkg;
+            }
+
+            // Phase 3: Recheck EVERY required role, total headcount, and captain uniqueness
+            for (var reqRole : requiredRoles.entrySet()) {
+                int assigned = assignedRoles.getOrDefault(reqRole.getKey(), 0);
+                if (assigned < reqRole.getValue()) {
+                    blockers.add("V4_WORKFORCE_ROLE_DEFICIT:" + orderSetKey + ":" + reqRole.getKey()
+                            + ":required=" + reqRole.getValue() + ",assigned=" + assigned);
+                }
             }
             if (remainingHc > 0) {
                 blockers.add("V4_WORKFORCE_HEADCOUNT_UNSATISFIED:" + orderSetKey + ":shortfall=" + remainingHc);
@@ -330,7 +437,8 @@ public class HistoricalWorkforceResolver {
             }
         }
 
-        // Global Peak Concurrent Capacity Sweep across ALL 12 voyages + preexisting non-fixture assignments
+        // HR-06: Global Peak Concurrent Capacity Sweep across ALL 12 voyages + preexisting non-fixture assignments
+        // Excludes current datasetId journal rows to avoid double counting during idempotency retry
         for (var entry : offeringPeakIntervals.entrySet()) {
             UUID offeringId = entry.getKey();
             Integer maxQty = jdbc.queryForObject(
@@ -339,14 +447,18 @@ public class HistoricalWorkforceResolver {
             if (maxQty != null) {
                 List<Object[]> combined = new ArrayList<>(entry.getValue());
                 var preexisting = jdbc.queryForList("""
-                        SELECT starts_at, ends_at,
-                               CASE WHEN UPPER(COALESCE(workforce_pricing_unit_snapshot, unit_snapshot, '')) IN ('TEAM_TRIP','TEAM_DAY')
-                                    THEN COALESCE(workforce_ordered_quantity, 1)
-                                    ELSE COALESCE(workforce_capacity_consumption, workforce_headcount_snapshot, 1) END AS c
-                        FROM "CruiseSupplyAssignment"
-                        WHERE offering_id=? AND status<>'CANCELLED'
-                          AND COALESCE((workforce_requirement_evidence->>'planningEstimate')::boolean, false) = false
-                        """, offeringId);
+                        SELECT a.starts_at, a.ends_at,
+                               CASE WHEN UPPER(COALESCE(a.workforce_pricing_unit_snapshot, a.unit_snapshot, '')) IN ('TEAM_TRIP','TEAM_DAY')
+                                    THEN COALESCE(a.workforce_ordered_quantity, 1)
+                                    ELSE COALESCE(a.workforce_capacity_consumption, a.workforce_headcount_snapshot, 1) END AS c
+                        FROM "CruiseSupplyAssignment" a
+                        WHERE a.offering_id=? AND a.status<>'CANCELLED'
+                          AND COALESCE((a.workforce_requirement_evidence->>'planningEstimate')::boolean, false) = false
+                          AND a.assignment_id NOT IN (
+                              SELECT domain_id FROM casms_history_input.import_journal
+                              WHERE dataset_id=? AND entity_type='WORKFORCE_ASSIGNMENT'
+                          )
+                        """, offeringId, datasetId);
                 for (var p : preexisting) {
                     combined.add(new Object[]{parseInstant(p.get("starts_at")), parseInstant(p.get("ends_at")), ((Number) p.get("c")).intValue()});
                 }
@@ -365,14 +477,34 @@ public class HistoricalWorkforceResolver {
                 blockers.add("V4_SHARED_POOL_INACTIVE:" + poolId);
                 continue;
             }
+            List<Object[]> combinedPkg = new ArrayList<>(entry.getValue());
+            List<Object[]> combinedPers = new ArrayList<>(poolPersIntervals.getOrDefault(poolId, List.of()));
+            var preexistingPool = jdbc.queryForList("""
+                    SELECT a.starts_at, a.ends_at,
+                           COALESCE(a.workforce_ordered_quantity, 1) AS qty,
+                           COALESCE(a.workforce_capacity_consumption, a.workforce_headcount_snapshot, 1) AS pers
+                    FROM "CruiseSupplyAssignment" a
+                    WHERE a.workforce_shared_pool_id=? AND a.status<>'CANCELLED'
+                      AND COALESCE((a.workforce_requirement_evidence->>'planningEstimate')::boolean, false) = false
+                      AND a.assignment_id NOT IN (
+                          SELECT domain_id FROM casms_history_input.import_journal
+                          WHERE dataset_id=? AND entity_type='WORKFORCE_ASSIGNMENT'
+                      )
+                    """, poolId, datasetId);
+            for (var p : preexistingPool) {
+                Instant s = parseInstant(p.get("starts_at"));
+                Instant e = parseInstant(p.get("ends_at"));
+                combinedPkg.add(new Object[]{s, e, ((Number) p.get("qty")).intValue()});
+                combinedPers.add(new Object[]{s, e, ((Number) p.get("pers")).intValue()});
+            }
             Integer maxPkg = poolMeta.getFirst().get("max_concurrent_packages") == null ? null : ((Number) poolMeta.getFirst().get("max_concurrent_packages")).intValue();
             Integer maxPers = poolMeta.getFirst().get("max_concurrent_personnel") == null ? null : ((Number) poolMeta.getFirst().get("max_concurrent_personnel")).intValue();
             if (maxPkg != null) {
-                int peakPkg = CruiseSupplierWorkforceService.computePeakConcurrentUsage(null, entry.getValue());
+                int peakPkg = CruiseSupplierWorkforceService.computePeakConcurrentUsage(null, combinedPkg);
                 if (peakPkg > maxPkg) blockers.add("V4_SHARED_POOL_PACKAGES_EXCEEDED:" + poolId + ":peak=" + peakPkg + ",max=" + maxPkg);
             }
             if (maxPers != null) {
-                int peakPers = CruiseSupplierWorkforceService.computePeakConcurrentUsage(null, poolPersIntervals.getOrDefault(poolId, List.of()));
+                int peakPers = CruiseSupplierWorkforceService.computePeakConcurrentUsage(null, combinedPers);
                 if (peakPers > maxPers) blockers.add("V4_SHARED_POOL_PERSONNEL_EXCEEDED:" + poolId + ":peak=" + peakPers + ",max=" + maxPers);
             }
         }
@@ -420,7 +552,7 @@ public class HistoricalWorkforceResolver {
                 continue;
             }
 
-            // Check 2: Explicitly approved pre-materialization QA safety evidence in MasterDataSourceEvidence
+            // HR-09: Structured pre-materialization safety evidence ONLY (never accept a bare non-empty source_ref)
             var preEv = jdbc.queryForList("""
                     SELECT entity_code, source_ref, assumption
                     FROM "MasterDataSourceEvidence"
@@ -428,24 +560,72 @@ public class HistoricalWorkforceResolver {
                       AND entity_code = ?
                       AND source_kind = 'REPO_REFERENCE'
                       AND nullif(btrim(source_ref), '') IS NOT NULL
+                      AND nullif(btrim(assumption), '') IS NOT NULL
                     LIMIT 1
                     """, evKey);
             if (!preEv.isEmpty()) {
                 var ev = preEv.getFirst();
-                resolvedSafety.add(new ResolvedSafetyEvidenceBinding(
-                        evKey, hoKey, orderSetKey, voyageKey, group,
-                        String.valueOf(ev.get("entity_code")), scope,
-                        "SHIP_CREW".equalsIgnoreCase(group), true,
-                        String.valueOf(ev.get("source_ref"))));
+                ResolvedSafetyEvidenceBinding parsed = parseStructuredSafetyEvidence(
+                        evKey, hoKey, orderSetKey, voyageKey, group, scope,
+                        String.valueOf(ev.get("source_ref")), String.valueOf(ev.get("assumption")));
+                if (parsed != null) {
+                    resolvedSafety.add(parsed);
+                } else {
+                    blockers.add("V4_MANDATORY_SAFETY_EVIDENCE_UNSTRUCTURED_OR_INVALID:" + evKey + ":scope=" + scope);
+                }
             } else {
                 blockers.add("V4_MANDATORY_SAFETY_EVIDENCE_PENDING:" + evKey + ":scope=" + scope);
             }
         }
 
-        // 4. BE-P0-04: Concrete Internal Company Staff Resolution (active user, role, no overlap, separation of duties)
+        // 4. HR-07 & HR-08: Concrete Internal Company Staff Resolution + Existing CruiseStaff Commitments + Duty Windows
         List<ResolvedInternalStaffBinding> resolvedStaff = new ArrayList<>();
         Map<UUID, List<Instant[]>> userBusyWindows = new HashMap<>();
         Map<String, Set<UUID>> voyageAssignedManagers = new HashMap<>();
+
+        // HR-07: Load preexisting non-cancelled domain CruiseStaff commitments (outside current datasetId)
+        try {
+            var existingStaffCommitments = jdbc.queryForList("""
+                    SELECT cs.user_id, c.departure_time, c.return_time
+                    FROM "CruiseStaff" cs
+                    JOIN "Cruise" c ON c.cruise_id = cs.cruise_id
+                    WHERE c.status NOT IN ('CANCELLED')
+                      AND c.departure_time IS NOT NULL AND c.return_time IS NOT NULL
+                      AND c.cruise_id NOT IN (
+                          SELECT domain_id FROM casms_history_input.import_journal
+                          WHERE dataset_id=? AND entity_type='CRUISE'
+                      )
+                    """, datasetId);
+            for (var ec : existingStaffCommitments) {
+                UUID uid = (UUID) ec.get("user_id");
+                Instant s = parseInstant(ec.get("departure_time"));
+                Instant e = parseInstant(ec.get("return_time"));
+                if (uid != null && s != null && e != null) {
+                    userBusyWindows.computeIfAbsent(uid, k -> new ArrayList<>()).add(new Instant[]{s, e});
+                }
+            }
+        } catch (Exception ignored) {
+            // CruiseStaff table optional in minimal test schemas
+        }
+
+        // Group HR-08 internal_duty_candidate peak simultaneous slots per voyage
+        Map<String, Integer> peakDutySlotsByVoyage = new LinkedHashMap<>();
+        if (internalDutyCandidates != null) {
+            Map<String, Map<Instant, Integer>> windowSlotSums = new LinkedHashMap<>();
+            for (var dc : internalDutyCandidates) {
+                String vk = str(dc.get("voyage_key"));
+                Instant ws = parseInstant(dc.get("starts_at"));
+                Integer slots = intVal(dc.get("estimated_slots"));
+                String duty = str(dc.get("duty"));
+                if (vk != null && ws != null && slots != null && slots > 0 && !"ASM_COORDINATION".equalsIgnoreCase(duty)) {
+                    windowSlotSums.computeIfAbsent(vk, k -> new LinkedHashMap<>()).merge(ws, slots, Integer::sum);
+                }
+            }
+            for (var e : windowSlotSums.entrySet()) {
+                int peak = e.getValue().values().stream().mapToInt(Integer::intValue).max().orElse(0);
+                peakDutySlotsByVoyage.put(e.getKey(), peak);
+            }
+        }
 
         for (var st : internalStaffRows) {
             String key = str(st.get("staff_request_key"));
@@ -491,6 +671,30 @@ public class HistoricalWorkforceResolver {
                         .add(new Instant[]{svcStart, svcEnd});
                 resolvedStaff.add(new ResolvedInternalStaffBinding(
                         key, voyageKey, hint, chosenUserId, chosenRole, svcStart, svcEnd));
+
+                // HR-08: One ASM alone is NOT sufficient when simultaneous SERVICE/POS/ACTIVITY/SHORE duty slots require ONBOARD_STAFF
+                if ("SERVICE_POS_ACTIVITY_TOUR_INTERNAL_DUTIES".equalsIgnoreCase(hint)) {
+                    int peakDutySlots = peakDutySlotsByVoyage.getOrDefault(voyageKey, 0);
+                    if (peakDutySlots > 0) {
+                        var onboardCandidates = jdbc.queryForList("""
+                                SELECT u.user_id
+                                FROM "User" u
+                                JOIN "UserRole" ur ON ur.user_id=u.user_id
+                                WHERE u.status='ACTIVE' AND ur.role='ONBOARD_STAFF'
+                                ORDER BY u.user_id
+                                """);
+                        long freeOnboard = onboardCandidates.stream()
+                                .map(c -> (UUID) c.get("user_id"))
+                                .filter(uid -> !alreadyOnVoyage.contains(uid))
+                                .filter(uid -> userBusyWindows.getOrDefault(uid, List.of()).stream()
+                                        .noneMatch(w -> w[0].isBefore(svcEnd) && svcStart.isBefore(w[1])))
+                                .count();
+                        if (freeOnboard < peakDutySlots) {
+                            blockers.add("V4_INTERNAL_DUTY_COVERAGE_INSUFFICIENT:" + voyageKey
+                                    + ":requiredPeakOnboardSlots=" + peakDutySlots + ",availableOnboardStaff=" + freeOnboard);
+                        }
+                    }
+                }
             }
         }
 
@@ -500,6 +704,61 @@ public class HistoricalWorkforceResolver {
                 safetyRows.size(), List.copyOf(resolvedSafety),
                 internalStaffRows.size(), List.copyOf(resolvedStaff),
                 List.copyOf(blockers));
+    }
+
+    private String resolveVoyageTrafficScope(Map<String, Object> voyageRow) {
+        if (voyageRow != null && voyageRow.get("route_reference_cruise_id") != null) {
+            try {
+                UUID refCruiseId = UUID.fromString(voyageRow.get("route_reference_cruise_id").toString().trim());
+                var rows = jdbc.queryForList("SELECT planned_scope FROM \"Cruise\" WHERE cruise_id=?", refCruiseId);
+                if (!rows.isEmpty() && rows.getFirst().get("planned_scope") != null) {
+                    String s = rows.getFirst().get("planned_scope").toString().trim().toUpperCase(Locale.ROOT);
+                    if (!s.isBlank()) return s;
+                }
+            } catch (Exception ignored) {
+                // Fall through to ALL when reference cruise is not yet materialized
+            }
+        }
+        return "ALL";
+    }
+
+    /**
+     * HR-09: Structured safety evidence parser.
+     * Requires explicit JSON structure in MasterDataSourceEvidence.assumption with:
+     * voyageKey, workforceGroup, handoverStatus=VERIFIED, safetyCertificatesVerified=true,
+     * captainConfirmed=true (for SHIP_CREW), authorizedVerifier, approvedAt (non-future),
+     * and syntheticIsolated=true (explicitly marked simulated, never satisfying real-vessel gates).
+     */
+    private ResolvedSafetyEvidenceBinding parseStructuredSafetyEvidence(
+            String evKey, String hoKey, String orderSetKey, String voyageKey, String group, String scope,
+            String sourceRef, String assumptionJson) {
+        try {
+            Map<String, Object> payload = MAPPER.readValue(assumptionJson, new TypeReference<>() {});
+            String evVoyage = str(payload.get("voyageKey"));
+            String evGroup = str(payload.get("workforceGroup"));
+            String handoverStatus = str(payload.get("handoverStatus"));
+            String verifier = str(payload.get("authorizedVerifier"));
+            Instant approvedAt = parseInstant(payload.get("approvedAt"));
+            boolean certsVerified = Boolean.TRUE.equals(payload.get("safetyCertificatesVerified"));
+            boolean captainConfirmed = Boolean.TRUE.equals(payload.get("captainConfirmed"));
+            boolean syntheticIsolated = Boolean.TRUE.equals(payload.get("syntheticIsolated"));
+
+            if (!voyageKey.equals(evVoyage)) return null;
+            if (!group.equalsIgnoreCase(evGroup)) return null;
+            if (!"VERIFIED".equalsIgnoreCase(handoverStatus)) return null;
+            if (verifier == null || verifier.isBlank()) return null;
+            if (approvedAt == null || approvedAt.isAfter(Instant.now())) return null;
+            if (!certsVerified) return null;
+            if ("SHIP_CREW".equalsIgnoreCase(group) && !captainConfirmed) return null;
+            if (!syntheticIsolated) return null;
+
+            return new ResolvedSafetyEvidenceBinding(
+                    evKey, hoKey, orderSetKey, voyageKey, group,
+                    evKey + "|SYNTHETIC_ISOLATED", scope,
+                    captainConfirmed, certsVerified, verifier + " (" + sourceRef + ")");
+        } catch (Exception ex) {
+            return null;
+        }
     }
 
     private static List<String> mapFunctionHintToRoles(String hint) {

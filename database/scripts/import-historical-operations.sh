@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# BE-P0-07: Split-mode QA-only wrapper for CASMS Historical Operations V4.1 (load | plan | apply | verify).
+# BE-P0-07 / HR-01: Split-mode QA-only wrapper for CASMS Historical Operations V4.1 & Workforce V1
+# Modes: preflight | load | load-workforce | plan | apply | verify
 # NEVER runs against production, Supabase, or Prisma Cloud.
 # NEVER reloads staging during plan, apply, or verify. NEVER uses DROP SCHEMA CASCADE.
 
 MODE="${1:-plan}"
 INPUT_SQL="${2:-database/fixtures/historical/CASMS_Historical_Operations_2026_06_11_V4_1.sql}"
 APPROVED_PLAN_HASH="${3:-}"
+WORKFORCE_SQL="${WORKFORCE_SQL:-database/fixtures/historical/CASMS_Workforce_Master_Data_V1.sql}"
 PREFERRED_V4_1_PG_SHA256="b75f22c951efaaf346146966a81e0ffb41ce1830596f0a0fa6c231d115b9adcc"
+EXPECTED_WORKFORCE_V1_SHA256="d0961e11cc300af499501faa132e6d0390ff1194f2dc3cde5f1143b28d8d3872"
 
 if [[ -z "${QA_DB_URL:-}" || -z "${QA_JDBC_URL:-}" || -z "${QA_DB_USER:-}" || -z "${QA_DB_PASSWORD:-}" ]]; then
   echo "ERROR: QA_DB_URL, QA_JDBC_URL, QA_DB_USER, and QA_DB_PASSWORD must be exported." >&2
@@ -51,14 +54,46 @@ case "${MODE}" in
       psql "${QA_DB_URL}" -X -v ON_ERROR_STOP=1 -v fixture=on -f "${INPUT_SQL}"
     ;;
 
-  plan|apply|verify)
-    echo "=== [${MODE^^}] Running canonical historical importer without reloading staging ==="
+  load-workforce)
+    if [[ ! -f "${WORKFORCE_SQL}" ]]; then
+      echo "ERROR: Workforce master data SQL fixture not found: ${WORKFORCE_SQL}" >&2
+      exit 1
+    fi
+    WF_SHA256="$(sha256sum "${WORKFORCE_SQL}" | awk '{print tolower($1)}')"
+    if [[ "${WF_SHA256}" != "${EXPECTED_WORKFORCE_V1_SHA256}" ]]; then
+      echo "ERROR: Workforce fixture SHA256 mismatch. Expected=${EXPECTED_WORKFORCE_V1_SHA256}, Actual=${WF_SHA256}" >&2
+      exit 1
+    fi
+    HIST_EXISTS="$(psql "${QA_DB_URL}" -X -tAc "SELECT EXISTS(SELECT 1 FROM information_schema.schemata WHERE schema_name='casms_history_input')")"
+    if [[ "${HIST_EXISTS}" != "t" ]]; then
+      echo "BLOCKED: casms_history_input must be loaded before load-workforce." >&2
+      exit 1
+    fi
+    WF_EXISTS="$(psql "${QA_DB_URL}" -X -tAc "SELECT EXISTS(SELECT 1 FROM information_schema.schemata WHERE schema_name='casms_workforce_input')")"
+    if [[ "${WF_EXISTS}" == "t" ]]; then
+      WF_CHECK="$(psql "${QA_DB_URL}" -X -tAc "SELECT CASE WHEN EXISTS(SELECT 1 FROM casms_workforce_input.manifest WHERE dataset_id='CASMS-WF-MASTER-V1' AND operational_authority=false) AND (SELECT count(*) FROM casms_workforce_input.requirement_candidate)=4 AND (SELECT count(*) FROM casms_workforce_input.package_candidate)=51 AND (SELECT count(*) FROM casms_workforce_input.pool_candidate)=6 AND (SELECT count(*) FROM casms_workforce_input.internal_duty_candidate)=180 AND (SELECT count(*) FROM casms_workforce_input.approval_requests)=156 THEN 'MATCH' ELSE 'MISMATCH' END")"
+      if [[ "${WF_CHECK}" == "MATCH" ]]; then
+        echo "=== [LOAD-WORKFORCE] Reusing verified existing casms_workforce_input schema (SHA256=${WF_SHA256}) ==="
+        exit 0
+      fi
+      echo "BLOCKED: Existing casms_workforce_input does not match expected manifest/counts. Refusing DROP SCHEMA CASCADE." >&2
+      exit 1
+    fi
+    echo "=== [LOAD-WORKFORCE] Loading Workforce Master Data V1 fixture (SHA256=${WF_SHA256}) ==="
+    PGOPTIONS="-c lock_timeout=5s -c statement_timeout=120s" \
+      psql "${QA_DB_URL}" -X -v ON_ERROR_STOP=1 -v workforce_fixture=on -f "${WORKFORCE_SQL}"
+    ;;
+
+  preflight|plan|apply|verify)
+    echo "=== [${MODE^^}] Running canonical historical importer (non-web CLI, without reloading staging) ==="
     java -jar target/casms-0.0.1-SNAPSHOT.jar \
-      --server.port=0 \
-      --spring.profiles.active=dev,historical-import \
+      --spring.main.web-application-type=none \
+      --spring.profiles.active=historical-import \
+      --spring.flyway.enabled=false \
       --casms.historical.import.enabled=true \
       --casms.historical.import.mode="${MODE}" \
       --casms.historical.import.input-path="${INPUT_SQL}" \
+      --casms.historical.import.workforce-input-path="${WORKFORCE_SQL}" \
       --casms.historical.import.approved-plan-hash="${APPROVED_PLAN_HASH}" \
       --spring.datasource.url="${QA_JDBC_URL}" \
       --spring.datasource.username="${QA_DB_USER}" \
@@ -70,7 +105,7 @@ case "${MODE}" in
     ;;
 
   *)
-    echo "Usage: $0 <load|plan|apply|verify> [input_sql] [approved_plan_hash]" >&2
+    echo "Usage: $0 <preflight|load|load-workforce|plan|apply|verify> [input_sql] [approved_plan_hash]" >&2
     exit 1
     ;;
 esac

@@ -102,8 +102,8 @@ public class HistoricalImportRunner implements ApplicationRunner {
                         }
                     }
                     var plan = planner.buildDryRunPlan(datasetId);
-                    log.info("HISTORICAL_PLAN dataset={} fixtureSha={} lineage={} lineageChecksums={} planHash={} goForApply={} resolvedReqs={}/{} resolvedAllocs={} resolvedSafety={}/{} resolvedStaff={}/{} blockers={} wfBlockers={}",
-                            plan.datasetId(), plan.fixtureSha256(), plan.flywayLineage(), plan.lineageChecksums(),
+                    log.info("HISTORICAL_PLAN dataset={} fixtureSha={} workforceFixtureSha={} lineage={} lineageChecksums={} planHash={} goForApply={} resolvedReqs={}/{} resolvedAllocs={} resolvedSafety={}/{} resolvedStaff={}/{} blockers={} wfBlockers={}",
+                            plan.datasetId(), plan.fixtureSha256(), plan.workforceFixtureSha256(), plan.flywayLineage(), plan.lineageChecksums(),
                             plan.planHash(), plan.goForApply(),
                             plan.workforceReport().resolvedRequirements().size(), plan.workforceReport().totalRequirementRows(),
                             plan.workforceReport().resolvedAllocations().size(),

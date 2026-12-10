@@ -29,7 +29,9 @@ public class HistoricalResolutionPlanner {
     public record ResolutionPlan(
             String datasetId,
             String fixtureSha256,
+            String workforceFixtureSha256,
             String stagingContentDigest,
+            String workforceContentDigest,
             String flywayLineage,
             Map<String, String> lineageChecksums,
             String planHash,
@@ -45,19 +47,33 @@ public class HistoricalResolutionPlanner {
         reader.assertStagingSchemaPresent();
         List<String> blockers = new ArrayList<>();
 
-        // 1. Verify fixture file SHA256 if accessible on disk
-        String fixtureSha = resolveAndVerifyFixtureSha256(blockers);
+        // 1. Verify BOTH fixture file SHA256s independently if accessible on disk (HR-01)
+        String fixtureSha = resolveAndVerifySha256(
+                config.getInputPath(), config.getAllowedInputSha256(), "FIXTURE_SHA256", blockers);
+        String workforceFixtureSha = resolveAndVerifySha256(
+                config.getWorkforceInputPath(), config.getAllowedWorkforceInputSha256(), "WORKFORCE_FIXTURE_SHA256", blockers);
 
         // 2. Verify valid Flyway lineage across ALL successful migrations (no LIMIT 10)
         Map<String, String> lineageChecksums = new LinkedHashMap<>();
         String lineage = verifyFullFlywayLineage(lineageChecksums, blockers);
 
-        // 3. Staging counts + canonical content digest
+        // 3. Staging counts + canonical content digests (both historical & workforce schemas)
         Map<String, Long> counts = reader.stagingTableCounts();
         String contentDigest = reader.computeStagingContentDigest();
+        String workforceDigest = reader.computeWorkforceContentDigest();
 
-        // 4. Concrete resolution of ALL 8 V4 workforce tables
+        // Validate workforce manifest provenance if schema is loaded (never allow operational_authority=true)
+        if (reader.isWorkforceInputSchemaPresent()) {
+            var wfManifest = reader.readWorkforceManifest();
+            if (wfManifest.isEmpty()
+                    || Boolean.TRUE.equals(wfManifest.getFirst().get("operational_authority"))) {
+                blockers.add("WORKFORCE_INPUT_MANIFEST_INVALID");
+            }
+        }
+
+        // 4. Concrete resolution of ALL 8 V4 workforce tables + HR-08 internal duty candidates
         var wfReport = workforceResolver.resolveAllWorkforceChains(
+                datasetId,
                 reader.readVoyages(),
                 reader.readV4WorkforceRequirements(),
                 reader.readV4WorkforceOfferings(),
@@ -66,13 +82,16 @@ public class HistoricalResolutionPlanner {
                 reader.readV4WorkforceCostSnapshots(),
                 reader.readV4WorkforceHandovers(),
                 reader.readV4WorkforceSafetyEvidence(),
-                reader.readV4InternalStaffAssignments());
+                reader.readV4InternalStaffAssignments(),
+                reader.readWorkforceInternalDutyCandidates());
 
-        // 5. Canonical deterministic planHash over all resolved IDs, revisions, prices, quantities & blockers
+        // 5. Canonical deterministic planHash over BOTH fixtures, BOTH digests, lineage, and all resolved bindings
         StringBuilder canonical = new StringBuilder();
         canonical.append("dataset=").append(datasetId)
                 .append("|fixtureSha=").append(fixtureSha)
+                .append("|workforceFixtureSha=").append(workforceFixtureSha)
                 .append("|stagingDigest=").append(contentDigest)
+                .append("|workforceDigest=").append(workforceDigest)
                 .append("|lineage=").append(lineage)
                 .append("|lineageChecksums=").append(lineageChecksums);
         for (var r : wfReport.resolvedRequirements()) {
@@ -100,13 +119,12 @@ public class HistoricalResolutionPlanner {
 
         String planHash = HistoricalImportJournal.sha256(canonical.toString());
         return new ResolutionPlan(
-                datasetId, fixtureSha, contentDigest, lineage,
+                datasetId, fixtureSha, workforceFixtureSha, contentDigest, workforceDigest, lineage,
                 Collections.unmodifiableMap(lineageChecksums),
                 planHash, counts, wfReport, List.copyOf(blockers));
     }
 
-    private String resolveAndVerifyFixtureSha256(List<String> blockers) {
-        String pathStr = config.getInputPath();
+    private String resolveAndVerifySha256(String pathStr, List<String> allowlist, String errorPrefix, List<String> blockers) {
         if (pathStr == null || pathStr.isBlank()) return "UNSPECIFIED";
         Path p = Path.of(pathStr);
         if (!Files.exists(p)) return "STAGED_ONLY";
@@ -114,14 +132,13 @@ public class HistoricalResolutionPlanner {
             MessageDigest md = MessageDigest.getInstance("SHA-256");
             byte[] bytes = Files.readAllBytes(p);
             String sha = HexFormat.of().formatHex(md.digest(bytes));
-            boolean allowed = config.getAllowedInputSha256().stream()
-                    .anyMatch(a -> a.equalsIgnoreCase(sha));
+            boolean allowed = allowlist.stream().anyMatch(a -> a.equalsIgnoreCase(sha));
             if (!allowed) {
-                blockers.add("FIXTURE_SHA256_NOT_ALLOWLISTED:" + sha);
+                blockers.add(errorPrefix + "_NOT_ALLOWLISTED:" + sha);
             }
             return sha;
         } catch (Exception e) {
-            blockers.add("FIXTURE_SHA256_READ_ERROR");
+            blockers.add(errorPrefix + "_READ_ERROR");
             return "ERROR";
         }
     }
