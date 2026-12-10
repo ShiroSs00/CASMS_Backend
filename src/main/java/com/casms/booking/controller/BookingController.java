@@ -254,9 +254,12 @@ public class BookingController {
             @Parameter(description = "Lọc theo trạng thái (Draft, Confirmed, Cancelled)")
                     @RequestParam(required = false)
                     BookingStatus status,
+            @Parameter(description = "Lọc chính xác theo mã đặt chỗ (bookingReference)")
+                    @RequestParam(required = false)
+                    String reference,
             Pageable pageable,
             @AuthenticationPrincipal CasmsPrincipal principal) {
-        return ApiResponse.success(bookingService.list(cruiseId, status, pageable, principal));
+        return ApiResponse.success(bookingService.list(cruiseId, status, reference, pageable, principal));
     }
 
     @Operation(

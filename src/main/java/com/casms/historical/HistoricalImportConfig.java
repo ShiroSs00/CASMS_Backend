@@ -22,6 +22,7 @@ import java.util.Locale;
 public class HistoricalImportConfig {
 
     public static final String REQUIRED_APPLY_CONFIRMATION = "APPLY-CASMS-HISTORICAL-V4_1";
+    public static final String REQUIRED_REPAIR_R1_CONFIRMATION = "APPLY-CASMS-HISTORICAL-REPAIR-R1";
 
     private boolean enabled = false;
     private boolean deployedTargetEnabled = false;
@@ -63,6 +64,10 @@ public class HistoricalImportConfig {
     private int maxBackupAgeHours = 24;
     private String expectedStagingContentDigest = "";
     private String expectedWorkforceContentDigest = "";
+    private String repairOverlayPath = "database/fixtures/historical/CASMS_Historical_Integrity_Repair_R1.json";
+    private String expectedRepairOverlaySha256 = "5f1ae69ee53c450821ea40628125b8b24a94b948b43e8012376a2b7dba556ef2";
+    private String approvedRepairPlanHash = "";
+    private String repairActor = "RELEASE-OPS";
 
     public void assertSafeQaTarget(String jdbcUrl) {
         if (!enabled) {

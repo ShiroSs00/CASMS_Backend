@@ -16,6 +16,10 @@ public final class BookingSpecification {
     private BookingSpecification() {}
 
     public static Specification<Booking> filter(UUID cruiseId, BookingStatus status, UUID userId) {
+        return filter(cruiseId, status, userId, null);
+    }
+
+    public static Specification<Booking> filter(UUID cruiseId, BookingStatus status, UUID userId, String bookingReference) {
         return (root, query, cb) -> {
             List<Predicate> predicates = new ArrayList<>();
 
@@ -27,6 +31,9 @@ public final class BookingSpecification {
             }
             if (userId != null) {
                 predicates.add(cb.equal(root.get("bookedByUser").get("userId"), userId));
+            }
+            if (bookingReference != null && !bookingReference.isBlank()) {
+                predicates.add(cb.equal(cb.lower(root.get("bookingReference")), bookingReference.trim().toLowerCase(java.util.Locale.ROOT)));
             }
 
             return predicates.isEmpty()

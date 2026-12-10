@@ -1,0 +1,1562 @@
+{
+    "repair_id":  "CASMS-HIST-2026-06-11-INTEGRITY-R1",
+    "source_dataset":  "CASMS-HIST-2026-06-11",
+    "kind":  "SYNTHETIC_DEMO_RECONSTRUCTION_NOT_REAL_HISTORICAL_EVIDENCE",
+    "baseline_commit":  "926d7f3050a3a30919df93a8959ded28218b3a4d",
+    "summary":  {
+                    "voyages":  12,
+                    "days":  24,
+                    "stops":  24,
+                    "destination_visits":  12
+                },
+    "voyages":  [
+                    {
+                        "voyage_key":  "26H-01",
+                        "ship_id":  "d70766e1-1922-47d2-9705-03286e7fefb3",
+                        "reference_cruise_id":  "d42b7995-8ee8-45f1-ab10-f15e49462441",
+                        "source_trip_id":  "133be35f-b02d-4651-bdf2-fbcf39d79d14",
+                        "source_version_id":  "3f89dc64-9710-4598-9b7d-274acd60e818",
+                        "departure_at":  "2026-06-08T03:00:00+00:00",
+                        "return_at":  "2026-06-09T15:00:00+00:00",
+                        "departure_port_id":  "b1000000-0000-0000-0000-000000000021",
+                        "return_port_id":  "b1000000-0000-0000-0000-000000000021",
+                        "departure_port_facts":  {
+                                                     "portId":  "b1000000-0000-0000-0000-000000000021",
+                                                     "portCode":  "VNUIH",
+                                                     "portName":  "Quy Nhon Port Binh Dinh",
+                                                     "capturedAt":  1796182234.134753700,
+                                                     "timeZoneId":  "Asia/Ho_Chi_Minh",
+                                                     "countryCode":  "VN",
+                                                     "domesticRegion":  "TRUNG_BO"
+                                                 },
+                        "return_port_facts":  {
+                                                  "portId":  "b1000000-0000-0000-0000-000000000021",
+                                                  "portCode":  "VNUIH",
+                                                  "portName":  "Quy Nhon Port Binh Dinh",
+                                                  "capturedAt":  1796182234.134227800,
+                                                  "timeZoneId":  "Asia/Ho_Chi_Minh",
+                                                  "countryCode":  "VN",
+                                                  "domesticRegion":  "TRUNG_BO"
+                                              },
+                        "provenance":  "APPROVED_REFERENCE_TEMPLATE",
+                        "expected_confirmed_bookings":  150,
+                        "expected_cancelled_bookings":  4,
+                        "expected_fare_gross_vnd":  424500000,
+                        "days":  [
+                                     {
+                                         "day_number":  1,
+                                         "date":  "2026-06-08",
+                                         "day_type":  "PORT_DAY",
+                                         "day_role":  "DEPARTURE",
+                                         "ship_time_zone_id":  "Asia/Ho_Chi_Minh"
+                                     },
+                                     {
+                                         "day_number":  2,
+                                         "date":  "2026-06-09",
+                                         "day_type":  "PORT_DAY",
+                                         "day_role":  "ARRIVAL",
+                                         "ship_time_zone_id":  "Asia/Ho_Chi_Minh"
+                                     }
+                                 ],
+                        "stops":  [
+                                      {
+                                          "stop_order":  1,
+                                          "source_stop_id":  "58de79b3-9286-421d-a191-aacc435ec30d",
+                                          "reference_cruise_stop_id":  "242087c8-8a54-42b7-a0e4-a6010c9c778b",
+                                          "port_id":  "b1000000-0000-0000-0000-000000000011",
+                                          "destination_id":  null,
+                                          "arrival_day_number":  1,
+                                          "departure_day_number":  1,
+                                          "planned_arrival":  "2026-06-08T09:00:00+00:00",
+                                          "planned_departure":  "2026-06-08T15:00:00+00:00",
+                                          "all_aboard_time":  "2026-06-08T14:00:00+00:00",
+                                          "disembarkation_starts_at":  null,
+                                          "disembarkation_minutes":  null,
+                                          "tender_transfer_minutes":  null,
+                                          "call_type":  "NORMAL",
+                                          "arrival_method":  "BERTH",
+                                          "port_facts":  {
+                                                             "portId":  "b1000000-0000-0000-0000-000000000011",
+                                                             "portCode":  "VNSGN",
+                                                             "portName":  "Saigon Hiep Phuoc Cruise Port",
+                                                             "capturedAt":  1796182234.131400800,
+                                                             "timeZoneId":  "Asia/Ho_Chi_Minh",
+                                                             "countryCode":  "VN",
+                                                             "domesticRegion":  "NAM_BO"
+                                                         },
+                                          "port_facts_provenance":  "REFERENCE_ROUTE_SNAPSHOT_NOT_TARGET_APPROVAL",
+                                          "port_window_evidence":  {
+                                                                       "status":  "SYNTHETIC_DEMO_REVALIDATED",
+                                                                       "provenance":  "SYNTHETIC_SCENARIO_OWNER_APPROVED",
+                                                                       "reconstructedForTargetDate":  true,
+                                                                       "realMaritimeClearance":  false
+                                                                   },
+                                          "destination_visits":  [
+                                                                     {
+                                                                         "source_visit_id":  "56aec30a-91c4-4131-9346-cac5c6c2fd87",
+                                                                         "destination_id":  "d512d84f-78ae-51ff-a37e-47ad36f9dcc2",
+                                                                         "sequence":  1,
+                                                                         "destination_name_snapshot":  "Chợ Bến Thành",
+                                                                         "provenance":  "APPROVED_REFERENCE_TEMPLATE"
+                                                                     }
+                                                                 ]
+                                      },
+                                      {
+                                          "stop_order":  2,
+                                          "source_stop_id":  "65586985-2eee-4a2d-b257-e97fa170b630",
+                                          "reference_cruise_stop_id":  "5b8be93d-e748-4eda-9e57-9c2aee159d4d",
+                                          "port_id":  "b1000000-0000-0000-0000-000000000021",
+                                          "destination_id":  null,
+                                          "arrival_day_number":  2,
+                                          "departure_day_number":  2,
+                                          "planned_arrival":  "2026-06-09T14:00:00+00:00",
+                                          "planned_departure":  "2026-06-09T15:00:00+00:00",
+                                          "all_aboard_time":  "2026-06-09T15:00:00+00:00",
+                                          "disembarkation_starts_at":  "2026-06-09T14:30:00+00:00",
+                                          "disembarkation_minutes":  30,
+                                          "tender_transfer_minutes":  null,
+                                          "call_type":  "NORMAL",
+                                          "arrival_method":  "BERTH",
+                                          "port_facts":  {
+                                                             "portId":  "b1000000-0000-0000-0000-000000000021",
+                                                             "portCode":  "VNUIH",
+                                                             "portName":  "Quy Nhon Port Binh Dinh",
+                                                             "capturedAt":  1796182234.134227800,
+                                                             "timeZoneId":  "Asia/Ho_Chi_Minh",
+                                                             "countryCode":  "VN",
+                                                             "domesticRegion":  "TRUNG_BO"
+                                                         },
+                                          "port_facts_provenance":  "REFERENCE_ROUTE_SNAPSHOT_NOT_TARGET_APPROVAL",
+                                          "port_window_evidence":  {
+                                                                       "status":  "SYNTHETIC_DEMO_REVALIDATED",
+                                                                       "provenance":  "SYNTHETIC_SCENARIO_OWNER_APPROVED",
+                                                                       "reconstructedForTargetDate":  true,
+                                                                       "realMaritimeClearance":  false
+                                                                   },
+                                          "destination_visits":  [
+
+                                                                 ]
+                                      }
+                                  ]
+                    },
+                    {
+                        "voyage_key":  "26H-02",
+                        "ship_id":  "d70766e1-1922-47d2-9705-03286e7fefb3",
+                        "reference_cruise_id":  "6e48faf9-68fc-429d-bae4-3dddc553c34d",
+                        "source_trip_id":  "133be35f-b02d-4651-bdf2-fbcf39d79d14",
+                        "source_version_id":  "3f89dc64-9710-4598-9b7d-274acd60e818",
+                        "departure_at":  "2026-06-22T03:00:00+00:00",
+                        "return_at":  "2026-06-23T15:00:00+00:00",
+                        "departure_port_id":  "b1000000-0000-0000-0000-000000000021",
+                        "return_port_id":  "b1000000-0000-0000-0000-000000000021",
+                        "departure_port_facts":  {
+                                                     "portId":  "b1000000-0000-0000-0000-000000000021",
+                                                     "portCode":  "VNUIH",
+                                                     "portName":  "Quy Nhon Port Binh Dinh",
+                                                     "capturedAt":  1796182234.134753700,
+                                                     "timeZoneId":  "Asia/Ho_Chi_Minh",
+                                                     "countryCode":  "VN",
+                                                     "domesticRegion":  "TRUNG_BO"
+                                                 },
+                        "return_port_facts":  {
+                                                  "portId":  "b1000000-0000-0000-0000-000000000021",
+                                                  "portCode":  "VNUIH",
+                                                  "portName":  "Quy Nhon Port Binh Dinh",
+                                                  "capturedAt":  1796182234.134227800,
+                                                  "timeZoneId":  "Asia/Ho_Chi_Minh",
+                                                  "countryCode":  "VN",
+                                                  "domesticRegion":  "TRUNG_BO"
+                                              },
+                        "provenance":  "APPROVED_REFERENCE_TEMPLATE",
+                        "expected_confirmed_bookings":  178,
+                        "expected_cancelled_bookings":  4,
+                        "expected_fare_gross_vnd":  503000000,
+                        "days":  [
+                                     {
+                                         "day_number":  1,
+                                         "date":  "2026-06-22",
+                                         "day_type":  "PORT_DAY",
+                                         "day_role":  "DEPARTURE",
+                                         "ship_time_zone_id":  "Asia/Ho_Chi_Minh"
+                                     },
+                                     {
+                                         "day_number":  2,
+                                         "date":  "2026-06-23",
+                                         "day_type":  "PORT_DAY",
+                                         "day_role":  "ARRIVAL",
+                                         "ship_time_zone_id":  "Asia/Ho_Chi_Minh"
+                                     }
+                                 ],
+                        "stops":  [
+                                      {
+                                          "stop_order":  1,
+                                          "source_stop_id":  "58de79b3-9286-421d-a191-aacc435ec30d",
+                                          "reference_cruise_stop_id":  "4099a949-eb6d-4fa9-abfa-b25807009c1b",
+                                          "port_id":  "b1000000-0000-0000-0000-000000000011",
+                                          "destination_id":  null,
+                                          "arrival_day_number":  1,
+                                          "departure_day_number":  1,
+                                          "planned_arrival":  "2026-06-22T09:00:00+00:00",
+                                          "planned_departure":  "2026-06-22T15:00:00+00:00",
+                                          "all_aboard_time":  "2026-06-22T14:00:00+00:00",
+                                          "disembarkation_starts_at":  null,
+                                          "disembarkation_minutes":  null,
+                                          "tender_transfer_minutes":  null,
+                                          "call_type":  "NORMAL",
+                                          "arrival_method":  "BERTH",
+                                          "port_facts":  {
+                                                             "portId":  "b1000000-0000-0000-0000-000000000011",
+                                                             "portCode":  "VNSGN",
+                                                             "portName":  "Saigon Hiep Phuoc Cruise Port",
+                                                             "capturedAt":  1796182234.131400800,
+                                                             "timeZoneId":  "Asia/Ho_Chi_Minh",
+                                                             "countryCode":  "VN",
+                                                             "domesticRegion":  "NAM_BO"
+                                                         },
+                                          "port_facts_provenance":  "REFERENCE_ROUTE_SNAPSHOT_NOT_TARGET_APPROVAL",
+                                          "port_window_evidence":  {
+                                                                       "status":  "SYNTHETIC_DEMO_REVALIDATED",
+                                                                       "provenance":  "SYNTHETIC_SCENARIO_OWNER_APPROVED",
+                                                                       "reconstructedForTargetDate":  true,
+                                                                       "realMaritimeClearance":  false
+                                                                   },
+                                          "destination_visits":  [
+                                                                     {
+                                                                         "source_visit_id":  "56aec30a-91c4-4131-9346-cac5c6c2fd87",
+                                                                         "destination_id":  "d512d84f-78ae-51ff-a37e-47ad36f9dcc2",
+                                                                         "sequence":  1,
+                                                                         "destination_name_snapshot":  "Chợ Bến Thành",
+                                                                         "provenance":  "APPROVED_REFERENCE_TEMPLATE"
+                                                                     }
+                                                                 ]
+                                      },
+                                      {
+                                          "stop_order":  2,
+                                          "source_stop_id":  "65586985-2eee-4a2d-b257-e97fa170b630",
+                                          "reference_cruise_stop_id":  "70038839-7ae2-4deb-abee-09902a665c65",
+                                          "port_id":  "b1000000-0000-0000-0000-000000000021",
+                                          "destination_id":  null,
+                                          "arrival_day_number":  2,
+                                          "departure_day_number":  2,
+                                          "planned_arrival":  "2026-06-23T14:00:00+00:00",
+                                          "planned_departure":  "2026-06-23T15:00:00+00:00",
+                                          "all_aboard_time":  "2026-06-23T15:00:00+00:00",
+                                          "disembarkation_starts_at":  "2026-06-23T14:30:00+00:00",
+                                          "disembarkation_minutes":  30,
+                                          "tender_transfer_minutes":  null,
+                                          "call_type":  "NORMAL",
+                                          "arrival_method":  "BERTH",
+                                          "port_facts":  {
+                                                             "portId":  "b1000000-0000-0000-0000-000000000021",
+                                                             "portCode":  "VNUIH",
+                                                             "portName":  "Quy Nhon Port Binh Dinh",
+                                                             "capturedAt":  1796182234.134227800,
+                                                             "timeZoneId":  "Asia/Ho_Chi_Minh",
+                                                             "countryCode":  "VN",
+                                                             "domesticRegion":  "TRUNG_BO"
+                                                         },
+                                          "port_facts_provenance":  "REFERENCE_ROUTE_SNAPSHOT_NOT_TARGET_APPROVAL",
+                                          "port_window_evidence":  {
+                                                                       "status":  "SYNTHETIC_DEMO_REVALIDATED",
+                                                                       "provenance":  "SYNTHETIC_SCENARIO_OWNER_APPROVED",
+                                                                       "reconstructedForTargetDate":  true,
+                                                                       "realMaritimeClearance":  false
+                                                                   },
+                                          "destination_visits":  [
+
+                                                                 ]
+                                      }
+                                  ]
+                    },
+                    {
+                        "voyage_key":  "26H-03",
+                        "ship_id":  "d70766e1-1922-47d2-9705-03286e7fefb3",
+                        "reference_cruise_id":  "d42b7995-8ee8-45f1-ab10-f15e49462441",
+                        "source_trip_id":  "133be35f-b02d-4651-bdf2-fbcf39d79d14",
+                        "source_version_id":  "3f89dc64-9710-4598-9b7d-274acd60e818",
+                        "departure_at":  "2026-07-08T03:00:00+00:00",
+                        "return_at":  "2026-07-09T15:00:00+00:00",
+                        "departure_port_id":  "b1000000-0000-0000-0000-000000000021",
+                        "return_port_id":  "b1000000-0000-0000-0000-000000000021",
+                        "departure_port_facts":  {
+                                                     "portId":  "b1000000-0000-0000-0000-000000000021",
+                                                     "portCode":  "VNUIH",
+                                                     "portName":  "Quy Nhon Port Binh Dinh",
+                                                     "capturedAt":  1796182234.134753700,
+                                                     "timeZoneId":  "Asia/Ho_Chi_Minh",
+                                                     "countryCode":  "VN",
+                                                     "domesticRegion":  "TRUNG_BO"
+                                                 },
+                        "return_port_facts":  {
+                                                  "portId":  "b1000000-0000-0000-0000-000000000021",
+                                                  "portCode":  "VNUIH",
+                                                  "portName":  "Quy Nhon Port Binh Dinh",
+                                                  "capturedAt":  1796182234.134227800,
+                                                  "timeZoneId":  "Asia/Ho_Chi_Minh",
+                                                  "countryCode":  "VN",
+                                                  "domesticRegion":  "TRUNG_BO"
+                                              },
+                        "provenance":  "APPROVED_REFERENCE_TEMPLATE",
+                        "expected_confirmed_bookings":  207,
+                        "expected_cancelled_bookings":  4,
+                        "expected_fare_gross_vnd":  586000000,
+                        "days":  [
+                                     {
+                                         "day_number":  1,
+                                         "date":  "2026-07-08",
+                                         "day_type":  "PORT_DAY",
+                                         "day_role":  "DEPARTURE",
+                                         "ship_time_zone_id":  "Asia/Ho_Chi_Minh"
+                                     },
+                                     {
+                                         "day_number":  2,
+                                         "date":  "2026-07-09",
+                                         "day_type":  "PORT_DAY",
+                                         "day_role":  "ARRIVAL",
+                                         "ship_time_zone_id":  "Asia/Ho_Chi_Minh"
+                                     }
+                                 ],
+                        "stops":  [
+                                      {
+                                          "stop_order":  1,
+                                          "source_stop_id":  "58de79b3-9286-421d-a191-aacc435ec30d",
+                                          "reference_cruise_stop_id":  "242087c8-8a54-42b7-a0e4-a6010c9c778b",
+                                          "port_id":  "b1000000-0000-0000-0000-000000000011",
+                                          "destination_id":  null,
+                                          "arrival_day_number":  1,
+                                          "departure_day_number":  1,
+                                          "planned_arrival":  "2026-07-08T09:00:00+00:00",
+                                          "planned_departure":  "2026-07-08T15:00:00+00:00",
+                                          "all_aboard_time":  "2026-07-08T14:00:00+00:00",
+                                          "disembarkation_starts_at":  null,
+                                          "disembarkation_minutes":  null,
+                                          "tender_transfer_minutes":  null,
+                                          "call_type":  "NORMAL",
+                                          "arrival_method":  "BERTH",
+                                          "port_facts":  {
+                                                             "portId":  "b1000000-0000-0000-0000-000000000011",
+                                                             "portCode":  "VNSGN",
+                                                             "portName":  "Saigon Hiep Phuoc Cruise Port",
+                                                             "capturedAt":  1796182234.131400800,
+                                                             "timeZoneId":  "Asia/Ho_Chi_Minh",
+                                                             "countryCode":  "VN",
+                                                             "domesticRegion":  "NAM_BO"
+                                                         },
+                                          "port_facts_provenance":  "REFERENCE_ROUTE_SNAPSHOT_NOT_TARGET_APPROVAL",
+                                          "port_window_evidence":  {
+                                                                       "status":  "SYNTHETIC_DEMO_REVALIDATED",
+                                                                       "provenance":  "SYNTHETIC_SCENARIO_OWNER_APPROVED",
+                                                                       "reconstructedForTargetDate":  true,
+                                                                       "realMaritimeClearance":  false
+                                                                   },
+                                          "destination_visits":  [
+                                                                     {
+                                                                         "source_visit_id":  "56aec30a-91c4-4131-9346-cac5c6c2fd87",
+                                                                         "destination_id":  "d512d84f-78ae-51ff-a37e-47ad36f9dcc2",
+                                                                         "sequence":  1,
+                                                                         "destination_name_snapshot":  "Chợ Bến Thành",
+                                                                         "provenance":  "APPROVED_REFERENCE_TEMPLATE"
+                                                                     }
+                                                                 ]
+                                      },
+                                      {
+                                          "stop_order":  2,
+                                          "source_stop_id":  "65586985-2eee-4a2d-b257-e97fa170b630",
+                                          "reference_cruise_stop_id":  "5b8be93d-e748-4eda-9e57-9c2aee159d4d",
+                                          "port_id":  "b1000000-0000-0000-0000-000000000021",
+                                          "destination_id":  null,
+                                          "arrival_day_number":  2,
+                                          "departure_day_number":  2,
+                                          "planned_arrival":  "2026-07-09T14:00:00+00:00",
+                                          "planned_departure":  "2026-07-09T15:00:00+00:00",
+                                          "all_aboard_time":  "2026-07-09T15:00:00+00:00",
+                                          "disembarkation_starts_at":  "2026-07-09T14:30:00+00:00",
+                                          "disembarkation_minutes":  30,
+                                          "tender_transfer_minutes":  null,
+                                          "call_type":  "NORMAL",
+                                          "arrival_method":  "BERTH",
+                                          "port_facts":  {
+                                                             "portId":  "b1000000-0000-0000-0000-000000000021",
+                                                             "portCode":  "VNUIH",
+                                                             "portName":  "Quy Nhon Port Binh Dinh",
+                                                             "capturedAt":  1796182234.134227800,
+                                                             "timeZoneId":  "Asia/Ho_Chi_Minh",
+                                                             "countryCode":  "VN",
+                                                             "domesticRegion":  "TRUNG_BO"
+                                                         },
+                                          "port_facts_provenance":  "REFERENCE_ROUTE_SNAPSHOT_NOT_TARGET_APPROVAL",
+                                          "port_window_evidence":  {
+                                                                       "status":  "SYNTHETIC_DEMO_REVALIDATED",
+                                                                       "provenance":  "SYNTHETIC_SCENARIO_OWNER_APPROVED",
+                                                                       "reconstructedForTargetDate":  true,
+                                                                       "realMaritimeClearance":  false
+                                                                   },
+                                          "destination_visits":  [
+
+                                                                 ]
+                                      }
+                                  ]
+                    },
+                    {
+                        "voyage_key":  "26H-04",
+                        "ship_id":  "d70766e1-1922-47d2-9705-03286e7fefb3",
+                        "reference_cruise_id":  "6e48faf9-68fc-429d-bae4-3dddc553c34d",
+                        "source_trip_id":  "133be35f-b02d-4651-bdf2-fbcf39d79d14",
+                        "source_version_id":  "3f89dc64-9710-4598-9b7d-274acd60e818",
+                        "departure_at":  "2026-07-22T03:00:00+00:00",
+                        "return_at":  "2026-07-23T15:00:00+00:00",
+                        "departure_port_id":  "b1000000-0000-0000-0000-000000000021",
+                        "return_port_id":  "b1000000-0000-0000-0000-000000000021",
+                        "departure_port_facts":  {
+                                                     "portId":  "b1000000-0000-0000-0000-000000000021",
+                                                     "portCode":  "VNUIH",
+                                                     "portName":  "Quy Nhon Port Binh Dinh",
+                                                     "capturedAt":  1796182234.134753700,
+                                                     "timeZoneId":  "Asia/Ho_Chi_Minh",
+                                                     "countryCode":  "VN",
+                                                     "domesticRegion":  "TRUNG_BO"
+                                                 },
+                        "return_port_facts":  {
+                                                  "portId":  "b1000000-0000-0000-0000-000000000021",
+                                                  "portCode":  "VNUIH",
+                                                  "portName":  "Quy Nhon Port Binh Dinh",
+                                                  "capturedAt":  1796182234.134227800,
+                                                  "timeZoneId":  "Asia/Ho_Chi_Minh",
+                                                  "countryCode":  "VN",
+                                                  "domesticRegion":  "TRUNG_BO"
+                                              },
+                        "provenance":  "APPROVED_REFERENCE_TEMPLATE",
+                        "expected_confirmed_bookings":  235,
+                        "expected_cancelled_bookings":  4,
+                        "expected_fare_gross_vnd":  664500000,
+                        "days":  [
+                                     {
+                                         "day_number":  1,
+                                         "date":  "2026-07-22",
+                                         "day_type":  "PORT_DAY",
+                                         "day_role":  "DEPARTURE",
+                                         "ship_time_zone_id":  "Asia/Ho_Chi_Minh"
+                                     },
+                                     {
+                                         "day_number":  2,
+                                         "date":  "2026-07-23",
+                                         "day_type":  "PORT_DAY",
+                                         "day_role":  "ARRIVAL",
+                                         "ship_time_zone_id":  "Asia/Ho_Chi_Minh"
+                                     }
+                                 ],
+                        "stops":  [
+                                      {
+                                          "stop_order":  1,
+                                          "source_stop_id":  "58de79b3-9286-421d-a191-aacc435ec30d",
+                                          "reference_cruise_stop_id":  "4099a949-eb6d-4fa9-abfa-b25807009c1b",
+                                          "port_id":  "b1000000-0000-0000-0000-000000000011",
+                                          "destination_id":  null,
+                                          "arrival_day_number":  1,
+                                          "departure_day_number":  1,
+                                          "planned_arrival":  "2026-07-22T09:00:00+00:00",
+                                          "planned_departure":  "2026-07-22T15:00:00+00:00",
+                                          "all_aboard_time":  "2026-07-22T14:00:00+00:00",
+                                          "disembarkation_starts_at":  null,
+                                          "disembarkation_minutes":  null,
+                                          "tender_transfer_minutes":  null,
+                                          "call_type":  "NORMAL",
+                                          "arrival_method":  "BERTH",
+                                          "port_facts":  {
+                                                             "portId":  "b1000000-0000-0000-0000-000000000011",
+                                                             "portCode":  "VNSGN",
+                                                             "portName":  "Saigon Hiep Phuoc Cruise Port",
+                                                             "capturedAt":  1796182234.131400800,
+                                                             "timeZoneId":  "Asia/Ho_Chi_Minh",
+                                                             "countryCode":  "VN",
+                                                             "domesticRegion":  "NAM_BO"
+                                                         },
+                                          "port_facts_provenance":  "REFERENCE_ROUTE_SNAPSHOT_NOT_TARGET_APPROVAL",
+                                          "port_window_evidence":  {
+                                                                       "status":  "SYNTHETIC_DEMO_REVALIDATED",
+                                                                       "provenance":  "SYNTHETIC_SCENARIO_OWNER_APPROVED",
+                                                                       "reconstructedForTargetDate":  true,
+                                                                       "realMaritimeClearance":  false
+                                                                   },
+                                          "destination_visits":  [
+                                                                     {
+                                                                         "source_visit_id":  "56aec30a-91c4-4131-9346-cac5c6c2fd87",
+                                                                         "destination_id":  "d512d84f-78ae-51ff-a37e-47ad36f9dcc2",
+                                                                         "sequence":  1,
+                                                                         "destination_name_snapshot":  "Chợ Bến Thành",
+                                                                         "provenance":  "APPROVED_REFERENCE_TEMPLATE"
+                                                                     }
+                                                                 ]
+                                      },
+                                      {
+                                          "stop_order":  2,
+                                          "source_stop_id":  "65586985-2eee-4a2d-b257-e97fa170b630",
+                                          "reference_cruise_stop_id":  "70038839-7ae2-4deb-abee-09902a665c65",
+                                          "port_id":  "b1000000-0000-0000-0000-000000000021",
+                                          "destination_id":  null,
+                                          "arrival_day_number":  2,
+                                          "departure_day_number":  2,
+                                          "planned_arrival":  "2026-07-23T14:00:00+00:00",
+                                          "planned_departure":  "2026-07-23T15:00:00+00:00",
+                                          "all_aboard_time":  "2026-07-23T15:00:00+00:00",
+                                          "disembarkation_starts_at":  "2026-07-23T14:30:00+00:00",
+                                          "disembarkation_minutes":  30,
+                                          "tender_transfer_minutes":  null,
+                                          "call_type":  "NORMAL",
+                                          "arrival_method":  "BERTH",
+                                          "port_facts":  {
+                                                             "portId":  "b1000000-0000-0000-0000-000000000021",
+                                                             "portCode":  "VNUIH",
+                                                             "portName":  "Quy Nhon Port Binh Dinh",
+                                                             "capturedAt":  1796182234.134227800,
+                                                             "timeZoneId":  "Asia/Ho_Chi_Minh",
+                                                             "countryCode":  "VN",
+                                                             "domesticRegion":  "TRUNG_BO"
+                                                         },
+                                          "port_facts_provenance":  "REFERENCE_ROUTE_SNAPSHOT_NOT_TARGET_APPROVAL",
+                                          "port_window_evidence":  {
+                                                                       "status":  "SYNTHETIC_DEMO_REVALIDATED",
+                                                                       "provenance":  "SYNTHETIC_SCENARIO_OWNER_APPROVED",
+                                                                       "reconstructedForTargetDate":  true,
+                                                                       "realMaritimeClearance":  false
+                                                                   },
+                                          "destination_visits":  [
+
+                                                                 ]
+                                      }
+                                  ]
+                    },
+                    {
+                        "voyage_key":  "26H-05",
+                        "ship_id":  "d70766e1-1922-47d2-9705-03286e7fefb3",
+                        "reference_cruise_id":  "d42b7995-8ee8-45f1-ab10-f15e49462441",
+                        "source_trip_id":  "133be35f-b02d-4651-bdf2-fbcf39d79d14",
+                        "source_version_id":  "3f89dc64-9710-4598-9b7d-274acd60e818",
+                        "departure_at":  "2026-08-08T03:00:00+00:00",
+                        "return_at":  "2026-08-09T15:00:00+00:00",
+                        "departure_port_id":  "b1000000-0000-0000-0000-000000000021",
+                        "return_port_id":  "b1000000-0000-0000-0000-000000000021",
+                        "departure_port_facts":  {
+                                                     "portId":  "b1000000-0000-0000-0000-000000000021",
+                                                     "portCode":  "VNUIH",
+                                                     "portName":  "Quy Nhon Port Binh Dinh",
+                                                     "capturedAt":  1796182234.134753700,
+                                                     "timeZoneId":  "Asia/Ho_Chi_Minh",
+                                                     "countryCode":  "VN",
+                                                     "domesticRegion":  "TRUNG_BO"
+                                                 },
+                        "return_port_facts":  {
+                                                  "portId":  "b1000000-0000-0000-0000-000000000021",
+                                                  "portCode":  "VNUIH",
+                                                  "portName":  "Quy Nhon Port Binh Dinh",
+                                                  "capturedAt":  1796182234.134227800,
+                                                  "timeZoneId":  "Asia/Ho_Chi_Minh",
+                                                  "countryCode":  "VN",
+                                                  "domesticRegion":  "TRUNG_BO"
+                                              },
+                        "provenance":  "APPROVED_REFERENCE_TEMPLATE",
+                        "expected_confirmed_bookings":  244,
+                        "expected_cancelled_bookings":  4,
+                        "expected_fare_gross_vnd":  691500000,
+                        "days":  [
+                                     {
+                                         "day_number":  1,
+                                         "date":  "2026-08-08",
+                                         "day_type":  "PORT_DAY",
+                                         "day_role":  "DEPARTURE",
+                                         "ship_time_zone_id":  "Asia/Ho_Chi_Minh"
+                                     },
+                                     {
+                                         "day_number":  2,
+                                         "date":  "2026-08-09",
+                                         "day_type":  "PORT_DAY",
+                                         "day_role":  "ARRIVAL",
+                                         "ship_time_zone_id":  "Asia/Ho_Chi_Minh"
+                                     }
+                                 ],
+                        "stops":  [
+                                      {
+                                          "stop_order":  1,
+                                          "source_stop_id":  "58de79b3-9286-421d-a191-aacc435ec30d",
+                                          "reference_cruise_stop_id":  "242087c8-8a54-42b7-a0e4-a6010c9c778b",
+                                          "port_id":  "b1000000-0000-0000-0000-000000000011",
+                                          "destination_id":  null,
+                                          "arrival_day_number":  1,
+                                          "departure_day_number":  1,
+                                          "planned_arrival":  "2026-08-08T09:00:00+00:00",
+                                          "planned_departure":  "2026-08-08T15:00:00+00:00",
+                                          "all_aboard_time":  "2026-08-08T14:00:00+00:00",
+                                          "disembarkation_starts_at":  null,
+                                          "disembarkation_minutes":  null,
+                                          "tender_transfer_minutes":  null,
+                                          "call_type":  "NORMAL",
+                                          "arrival_method":  "BERTH",
+                                          "port_facts":  {
+                                                             "portId":  "b1000000-0000-0000-0000-000000000011",
+                                                             "portCode":  "VNSGN",
+                                                             "portName":  "Saigon Hiep Phuoc Cruise Port",
+                                                             "capturedAt":  1796182234.131400800,
+                                                             "timeZoneId":  "Asia/Ho_Chi_Minh",
+                                                             "countryCode":  "VN",
+                                                             "domesticRegion":  "NAM_BO"
+                                                         },
+                                          "port_facts_provenance":  "REFERENCE_ROUTE_SNAPSHOT_NOT_TARGET_APPROVAL",
+                                          "port_window_evidence":  {
+                                                                       "status":  "SYNTHETIC_DEMO_REVALIDATED",
+                                                                       "provenance":  "SYNTHETIC_SCENARIO_OWNER_APPROVED",
+                                                                       "reconstructedForTargetDate":  true,
+                                                                       "realMaritimeClearance":  false
+                                                                   },
+                                          "destination_visits":  [
+                                                                     {
+                                                                         "source_visit_id":  "56aec30a-91c4-4131-9346-cac5c6c2fd87",
+                                                                         "destination_id":  "d512d84f-78ae-51ff-a37e-47ad36f9dcc2",
+                                                                         "sequence":  1,
+                                                                         "destination_name_snapshot":  "Chợ Bến Thành",
+                                                                         "provenance":  "APPROVED_REFERENCE_TEMPLATE"
+                                                                     }
+                                                                 ]
+                                      },
+                                      {
+                                          "stop_order":  2,
+                                          "source_stop_id":  "65586985-2eee-4a2d-b257-e97fa170b630",
+                                          "reference_cruise_stop_id":  "5b8be93d-e748-4eda-9e57-9c2aee159d4d",
+                                          "port_id":  "b1000000-0000-0000-0000-000000000021",
+                                          "destination_id":  null,
+                                          "arrival_day_number":  2,
+                                          "departure_day_number":  2,
+                                          "planned_arrival":  "2026-08-09T14:00:00+00:00",
+                                          "planned_departure":  "2026-08-09T15:00:00+00:00",
+                                          "all_aboard_time":  "2026-08-09T15:00:00+00:00",
+                                          "disembarkation_starts_at":  "2026-08-09T14:30:00+00:00",
+                                          "disembarkation_minutes":  30,
+                                          "tender_transfer_minutes":  null,
+                                          "call_type":  "NORMAL",
+                                          "arrival_method":  "BERTH",
+                                          "port_facts":  {
+                                                             "portId":  "b1000000-0000-0000-0000-000000000021",
+                                                             "portCode":  "VNUIH",
+                                                             "portName":  "Quy Nhon Port Binh Dinh",
+                                                             "capturedAt":  1796182234.134227800,
+                                                             "timeZoneId":  "Asia/Ho_Chi_Minh",
+                                                             "countryCode":  "VN",
+                                                             "domesticRegion":  "TRUNG_BO"
+                                                         },
+                                          "port_facts_provenance":  "REFERENCE_ROUTE_SNAPSHOT_NOT_TARGET_APPROVAL",
+                                          "port_window_evidence":  {
+                                                                       "status":  "SYNTHETIC_DEMO_REVALIDATED",
+                                                                       "provenance":  "SYNTHETIC_SCENARIO_OWNER_APPROVED",
+                                                                       "reconstructedForTargetDate":  true,
+                                                                       "realMaritimeClearance":  false
+                                                                   },
+                                          "destination_visits":  [
+
+                                                                 ]
+                                      }
+                                  ]
+                    },
+                    {
+                        "voyage_key":  "26H-06",
+                        "ship_id":  "d70766e1-1922-47d2-9705-03286e7fefb3",
+                        "reference_cruise_id":  "6e48faf9-68fc-429d-bae4-3dddc553c34d",
+                        "source_trip_id":  "133be35f-b02d-4651-bdf2-fbcf39d79d14",
+                        "source_version_id":  "3f89dc64-9710-4598-9b7d-274acd60e818",
+                        "departure_at":  "2026-08-22T03:00:00+00:00",
+                        "return_at":  "2026-08-23T15:00:00+00:00",
+                        "departure_port_id":  "b1000000-0000-0000-0000-000000000021",
+                        "return_port_id":  "b1000000-0000-0000-0000-000000000021",
+                        "departure_port_facts":  {
+                                                     "portId":  "b1000000-0000-0000-0000-000000000021",
+                                                     "portCode":  "VNUIH",
+                                                     "portName":  "Quy Nhon Port Binh Dinh",
+                                                     "capturedAt":  1796182234.134753700,
+                                                     "timeZoneId":  "Asia/Ho_Chi_Minh",
+                                                     "countryCode":  "VN",
+                                                     "domesticRegion":  "TRUNG_BO"
+                                                 },
+                        "return_port_facts":  {
+                                                  "portId":  "b1000000-0000-0000-0000-000000000021",
+                                                  "portCode":  "VNUIH",
+                                                  "portName":  "Quy Nhon Port Binh Dinh",
+                                                  "capturedAt":  1796182234.134227800,
+                                                  "timeZoneId":  "Asia/Ho_Chi_Minh",
+                                                  "countryCode":  "VN",
+                                                  "domesticRegion":  "TRUNG_BO"
+                                              },
+                        "provenance":  "APPROVED_REFERENCE_TEMPLATE",
+                        "expected_confirmed_bookings":  207,
+                        "expected_cancelled_bookings":  4,
+                        "expected_fare_gross_vnd":  586000000,
+                        "days":  [
+                                     {
+                                         "day_number":  1,
+                                         "date":  "2026-08-22",
+                                         "day_type":  "PORT_DAY",
+                                         "day_role":  "DEPARTURE",
+                                         "ship_time_zone_id":  "Asia/Ho_Chi_Minh"
+                                     },
+                                     {
+                                         "day_number":  2,
+                                         "date":  "2026-08-23",
+                                         "day_type":  "PORT_DAY",
+                                         "day_role":  "ARRIVAL",
+                                         "ship_time_zone_id":  "Asia/Ho_Chi_Minh"
+                                     }
+                                 ],
+                        "stops":  [
+                                      {
+                                          "stop_order":  1,
+                                          "source_stop_id":  "58de79b3-9286-421d-a191-aacc435ec30d",
+                                          "reference_cruise_stop_id":  "4099a949-eb6d-4fa9-abfa-b25807009c1b",
+                                          "port_id":  "b1000000-0000-0000-0000-000000000011",
+                                          "destination_id":  null,
+                                          "arrival_day_number":  1,
+                                          "departure_day_number":  1,
+                                          "planned_arrival":  "2026-08-22T09:00:00+00:00",
+                                          "planned_departure":  "2026-08-22T15:00:00+00:00",
+                                          "all_aboard_time":  "2026-08-22T14:00:00+00:00",
+                                          "disembarkation_starts_at":  null,
+                                          "disembarkation_minutes":  null,
+                                          "tender_transfer_minutes":  null,
+                                          "call_type":  "NORMAL",
+                                          "arrival_method":  "BERTH",
+                                          "port_facts":  {
+                                                             "portId":  "b1000000-0000-0000-0000-000000000011",
+                                                             "portCode":  "VNSGN",
+                                                             "portName":  "Saigon Hiep Phuoc Cruise Port",
+                                                             "capturedAt":  1796182234.131400800,
+                                                             "timeZoneId":  "Asia/Ho_Chi_Minh",
+                                                             "countryCode":  "VN",
+                                                             "domesticRegion":  "NAM_BO"
+                                                         },
+                                          "port_facts_provenance":  "REFERENCE_ROUTE_SNAPSHOT_NOT_TARGET_APPROVAL",
+                                          "port_window_evidence":  {
+                                                                       "status":  "SYNTHETIC_DEMO_REVALIDATED",
+                                                                       "provenance":  "SYNTHETIC_SCENARIO_OWNER_APPROVED",
+                                                                       "reconstructedForTargetDate":  true,
+                                                                       "realMaritimeClearance":  false
+                                                                   },
+                                          "destination_visits":  [
+                                                                     {
+                                                                         "source_visit_id":  "56aec30a-91c4-4131-9346-cac5c6c2fd87",
+                                                                         "destination_id":  "d512d84f-78ae-51ff-a37e-47ad36f9dcc2",
+                                                                         "sequence":  1,
+                                                                         "destination_name_snapshot":  "Chợ Bến Thành",
+                                                                         "provenance":  "APPROVED_REFERENCE_TEMPLATE"
+                                                                     }
+                                                                 ]
+                                      },
+                                      {
+                                          "stop_order":  2,
+                                          "source_stop_id":  "65586985-2eee-4a2d-b257-e97fa170b630",
+                                          "reference_cruise_stop_id":  "70038839-7ae2-4deb-abee-09902a665c65",
+                                          "port_id":  "b1000000-0000-0000-0000-000000000021",
+                                          "destination_id":  null,
+                                          "arrival_day_number":  2,
+                                          "departure_day_number":  2,
+                                          "planned_arrival":  "2026-08-23T14:00:00+00:00",
+                                          "planned_departure":  "2026-08-23T15:00:00+00:00",
+                                          "all_aboard_time":  "2026-08-23T15:00:00+00:00",
+                                          "disembarkation_starts_at":  "2026-08-23T14:30:00+00:00",
+                                          "disembarkation_minutes":  30,
+                                          "tender_transfer_minutes":  null,
+                                          "call_type":  "NORMAL",
+                                          "arrival_method":  "BERTH",
+                                          "port_facts":  {
+                                                             "portId":  "b1000000-0000-0000-0000-000000000021",
+                                                             "portCode":  "VNUIH",
+                                                             "portName":  "Quy Nhon Port Binh Dinh",
+                                                             "capturedAt":  1796182234.134227800,
+                                                             "timeZoneId":  "Asia/Ho_Chi_Minh",
+                                                             "countryCode":  "VN",
+                                                             "domesticRegion":  "TRUNG_BO"
+                                                         },
+                                          "port_facts_provenance":  "REFERENCE_ROUTE_SNAPSHOT_NOT_TARGET_APPROVAL",
+                                          "port_window_evidence":  {
+                                                                       "status":  "SYNTHETIC_DEMO_REVALIDATED",
+                                                                       "provenance":  "SYNTHETIC_SCENARIO_OWNER_APPROVED",
+                                                                       "reconstructedForTargetDate":  true,
+                                                                       "realMaritimeClearance":  false
+                                                                   },
+                                          "destination_visits":  [
+
+                                                                 ]
+                                      }
+                                  ]
+                    },
+                    {
+                        "voyage_key":  "26H-07",
+                        "ship_id":  "d70766e1-1922-47d2-9705-03286e7fefb3",
+                        "reference_cruise_id":  "d42b7995-8ee8-45f1-ab10-f15e49462441",
+                        "source_trip_id":  "133be35f-b02d-4651-bdf2-fbcf39d79d14",
+                        "source_version_id":  "3f89dc64-9710-4598-9b7d-274acd60e818",
+                        "departure_at":  "2026-09-08T03:00:00+00:00",
+                        "return_at":  "2026-09-09T15:00:00+00:00",
+                        "departure_port_id":  "b1000000-0000-0000-0000-000000000021",
+                        "return_port_id":  "b1000000-0000-0000-0000-000000000021",
+                        "departure_port_facts":  {
+                                                     "portId":  "b1000000-0000-0000-0000-000000000021",
+                                                     "portCode":  "VNUIH",
+                                                     "portName":  "Quy Nhon Port Binh Dinh",
+                                                     "capturedAt":  1796182234.134753700,
+                                                     "timeZoneId":  "Asia/Ho_Chi_Minh",
+                                                     "countryCode":  "VN",
+                                                     "domesticRegion":  "TRUNG_BO"
+                                                 },
+                        "return_port_facts":  {
+                                                  "portId":  "b1000000-0000-0000-0000-000000000021",
+                                                  "portCode":  "VNUIH",
+                                                  "portName":  "Quy Nhon Port Binh Dinh",
+                                                  "capturedAt":  1796182234.134227800,
+                                                  "timeZoneId":  "Asia/Ho_Chi_Minh",
+                                                  "countryCode":  "VN",
+                                                  "domesticRegion":  "TRUNG_BO"
+                                              },
+                        "provenance":  "APPROVED_REFERENCE_TEMPLATE",
+                        "expected_confirmed_bookings":  178,
+                        "expected_cancelled_bookings":  4,
+                        "expected_fare_gross_vnd":  503000000,
+                        "days":  [
+                                     {
+                                         "day_number":  1,
+                                         "date":  "2026-09-08",
+                                         "day_type":  "PORT_DAY",
+                                         "day_role":  "DEPARTURE",
+                                         "ship_time_zone_id":  "Asia/Ho_Chi_Minh"
+                                     },
+                                     {
+                                         "day_number":  2,
+                                         "date":  "2026-09-09",
+                                         "day_type":  "PORT_DAY",
+                                         "day_role":  "ARRIVAL",
+                                         "ship_time_zone_id":  "Asia/Ho_Chi_Minh"
+                                     }
+                                 ],
+                        "stops":  [
+                                      {
+                                          "stop_order":  1,
+                                          "source_stop_id":  "58de79b3-9286-421d-a191-aacc435ec30d",
+                                          "reference_cruise_stop_id":  "242087c8-8a54-42b7-a0e4-a6010c9c778b",
+                                          "port_id":  "b1000000-0000-0000-0000-000000000011",
+                                          "destination_id":  null,
+                                          "arrival_day_number":  1,
+                                          "departure_day_number":  1,
+                                          "planned_arrival":  "2026-09-08T09:00:00+00:00",
+                                          "planned_departure":  "2026-09-08T15:00:00+00:00",
+                                          "all_aboard_time":  "2026-09-08T14:00:00+00:00",
+                                          "disembarkation_starts_at":  null,
+                                          "disembarkation_minutes":  null,
+                                          "tender_transfer_minutes":  null,
+                                          "call_type":  "NORMAL",
+                                          "arrival_method":  "BERTH",
+                                          "port_facts":  {
+                                                             "portId":  "b1000000-0000-0000-0000-000000000011",
+                                                             "portCode":  "VNSGN",
+                                                             "portName":  "Saigon Hiep Phuoc Cruise Port",
+                                                             "capturedAt":  1796182234.131400800,
+                                                             "timeZoneId":  "Asia/Ho_Chi_Minh",
+                                                             "countryCode":  "VN",
+                                                             "domesticRegion":  "NAM_BO"
+                                                         },
+                                          "port_facts_provenance":  "REFERENCE_ROUTE_SNAPSHOT_NOT_TARGET_APPROVAL",
+                                          "port_window_evidence":  {
+                                                                       "status":  "SYNTHETIC_DEMO_REVALIDATED",
+                                                                       "provenance":  "SYNTHETIC_SCENARIO_OWNER_APPROVED",
+                                                                       "reconstructedForTargetDate":  true,
+                                                                       "realMaritimeClearance":  false
+                                                                   },
+                                          "destination_visits":  [
+                                                                     {
+                                                                         "source_visit_id":  "56aec30a-91c4-4131-9346-cac5c6c2fd87",
+                                                                         "destination_id":  "d512d84f-78ae-51ff-a37e-47ad36f9dcc2",
+                                                                         "sequence":  1,
+                                                                         "destination_name_snapshot":  "Chợ Bến Thành",
+                                                                         "provenance":  "APPROVED_REFERENCE_TEMPLATE"
+                                                                     }
+                                                                 ]
+                                      },
+                                      {
+                                          "stop_order":  2,
+                                          "source_stop_id":  "65586985-2eee-4a2d-b257-e97fa170b630",
+                                          "reference_cruise_stop_id":  "5b8be93d-e748-4eda-9e57-9c2aee159d4d",
+                                          "port_id":  "b1000000-0000-0000-0000-000000000021",
+                                          "destination_id":  null,
+                                          "arrival_day_number":  2,
+                                          "departure_day_number":  2,
+                                          "planned_arrival":  "2026-09-09T14:00:00+00:00",
+                                          "planned_departure":  "2026-09-09T15:00:00+00:00",
+                                          "all_aboard_time":  "2026-09-09T15:00:00+00:00",
+                                          "disembarkation_starts_at":  "2026-09-09T14:30:00+00:00",
+                                          "disembarkation_minutes":  30,
+                                          "tender_transfer_minutes":  null,
+                                          "call_type":  "NORMAL",
+                                          "arrival_method":  "BERTH",
+                                          "port_facts":  {
+                                                             "portId":  "b1000000-0000-0000-0000-000000000021",
+                                                             "portCode":  "VNUIH",
+                                                             "portName":  "Quy Nhon Port Binh Dinh",
+                                                             "capturedAt":  1796182234.134227800,
+                                                             "timeZoneId":  "Asia/Ho_Chi_Minh",
+                                                             "countryCode":  "VN",
+                                                             "domesticRegion":  "TRUNG_BO"
+                                                         },
+                                          "port_facts_provenance":  "REFERENCE_ROUTE_SNAPSHOT_NOT_TARGET_APPROVAL",
+                                          "port_window_evidence":  {
+                                                                       "status":  "SYNTHETIC_DEMO_REVALIDATED",
+                                                                       "provenance":  "SYNTHETIC_SCENARIO_OWNER_APPROVED",
+                                                                       "reconstructedForTargetDate":  true,
+                                                                       "realMaritimeClearance":  false
+                                                                   },
+                                          "destination_visits":  [
+
+                                                                 ]
+                                      }
+                                  ]
+                    },
+                    {
+                        "voyage_key":  "26H-08",
+                        "ship_id":  "d70766e1-1922-47d2-9705-03286e7fefb3",
+                        "reference_cruise_id":  "6e48faf9-68fc-429d-bae4-3dddc553c34d",
+                        "source_trip_id":  "133be35f-b02d-4651-bdf2-fbcf39d79d14",
+                        "source_version_id":  "3f89dc64-9710-4598-9b7d-274acd60e818",
+                        "departure_at":  "2026-09-22T03:00:00+00:00",
+                        "return_at":  "2026-09-23T15:00:00+00:00",
+                        "departure_port_id":  "b1000000-0000-0000-0000-000000000021",
+                        "return_port_id":  "b1000000-0000-0000-0000-000000000021",
+                        "departure_port_facts":  {
+                                                     "portId":  "b1000000-0000-0000-0000-000000000021",
+                                                     "portCode":  "VNUIH",
+                                                     "portName":  "Quy Nhon Port Binh Dinh",
+                                                     "capturedAt":  1796182234.134753700,
+                                                     "timeZoneId":  "Asia/Ho_Chi_Minh",
+                                                     "countryCode":  "VN",
+                                                     "domesticRegion":  "TRUNG_BO"
+                                                 },
+                        "return_port_facts":  {
+                                                  "portId":  "b1000000-0000-0000-0000-000000000021",
+                                                  "portCode":  "VNUIH",
+                                                  "portName":  "Quy Nhon Port Binh Dinh",
+                                                  "capturedAt":  1796182234.134227800,
+                                                  "timeZoneId":  "Asia/Ho_Chi_Minh",
+                                                  "countryCode":  "VN",
+                                                  "domesticRegion":  "TRUNG_BO"
+                                              },
+                        "provenance":  "APPROVED_REFERENCE_TEMPLATE",
+                        "expected_confirmed_bookings":  235,
+                        "expected_cancelled_bookings":  4,
+                        "expected_fare_gross_vnd":  664500000,
+                        "days":  [
+                                     {
+                                         "day_number":  1,
+                                         "date":  "2026-09-22",
+                                         "day_type":  "PORT_DAY",
+                                         "day_role":  "DEPARTURE",
+                                         "ship_time_zone_id":  "Asia/Ho_Chi_Minh"
+                                     },
+                                     {
+                                         "day_number":  2,
+                                         "date":  "2026-09-23",
+                                         "day_type":  "PORT_DAY",
+                                         "day_role":  "ARRIVAL",
+                                         "ship_time_zone_id":  "Asia/Ho_Chi_Minh"
+                                     }
+                                 ],
+                        "stops":  [
+                                      {
+                                          "stop_order":  1,
+                                          "source_stop_id":  "58de79b3-9286-421d-a191-aacc435ec30d",
+                                          "reference_cruise_stop_id":  "4099a949-eb6d-4fa9-abfa-b25807009c1b",
+                                          "port_id":  "b1000000-0000-0000-0000-000000000011",
+                                          "destination_id":  null,
+                                          "arrival_day_number":  1,
+                                          "departure_day_number":  1,
+                                          "planned_arrival":  "2026-09-22T09:00:00+00:00",
+                                          "planned_departure":  "2026-09-22T15:00:00+00:00",
+                                          "all_aboard_time":  "2026-09-22T14:00:00+00:00",
+                                          "disembarkation_starts_at":  null,
+                                          "disembarkation_minutes":  null,
+                                          "tender_transfer_minutes":  null,
+                                          "call_type":  "NORMAL",
+                                          "arrival_method":  "BERTH",
+                                          "port_facts":  {
+                                                             "portId":  "b1000000-0000-0000-0000-000000000011",
+                                                             "portCode":  "VNSGN",
+                                                             "portName":  "Saigon Hiep Phuoc Cruise Port",
+                                                             "capturedAt":  1796182234.131400800,
+                                                             "timeZoneId":  "Asia/Ho_Chi_Minh",
+                                                             "countryCode":  "VN",
+                                                             "domesticRegion":  "NAM_BO"
+                                                         },
+                                          "port_facts_provenance":  "REFERENCE_ROUTE_SNAPSHOT_NOT_TARGET_APPROVAL",
+                                          "port_window_evidence":  {
+                                                                       "status":  "SYNTHETIC_DEMO_REVALIDATED",
+                                                                       "provenance":  "SYNTHETIC_SCENARIO_OWNER_APPROVED",
+                                                                       "reconstructedForTargetDate":  true,
+                                                                       "realMaritimeClearance":  false
+                                                                   },
+                                          "destination_visits":  [
+                                                                     {
+                                                                         "source_visit_id":  "56aec30a-91c4-4131-9346-cac5c6c2fd87",
+                                                                         "destination_id":  "d512d84f-78ae-51ff-a37e-47ad36f9dcc2",
+                                                                         "sequence":  1,
+                                                                         "destination_name_snapshot":  "Chợ Bến Thành",
+                                                                         "provenance":  "APPROVED_REFERENCE_TEMPLATE"
+                                                                     }
+                                                                 ]
+                                      },
+                                      {
+                                          "stop_order":  2,
+                                          "source_stop_id":  "65586985-2eee-4a2d-b257-e97fa170b630",
+                                          "reference_cruise_stop_id":  "70038839-7ae2-4deb-abee-09902a665c65",
+                                          "port_id":  "b1000000-0000-0000-0000-000000000021",
+                                          "destination_id":  null,
+                                          "arrival_day_number":  2,
+                                          "departure_day_number":  2,
+                                          "planned_arrival":  "2026-09-23T14:00:00+00:00",
+                                          "planned_departure":  "2026-09-23T15:00:00+00:00",
+                                          "all_aboard_time":  "2026-09-23T15:00:00+00:00",
+                                          "disembarkation_starts_at":  "2026-09-23T14:30:00+00:00",
+                                          "disembarkation_minutes":  30,
+                                          "tender_transfer_minutes":  null,
+                                          "call_type":  "NORMAL",
+                                          "arrival_method":  "BERTH",
+                                          "port_facts":  {
+                                                             "portId":  "b1000000-0000-0000-0000-000000000021",
+                                                             "portCode":  "VNUIH",
+                                                             "portName":  "Quy Nhon Port Binh Dinh",
+                                                             "capturedAt":  1796182234.134227800,
+                                                             "timeZoneId":  "Asia/Ho_Chi_Minh",
+                                                             "countryCode":  "VN",
+                                                             "domesticRegion":  "TRUNG_BO"
+                                                         },
+                                          "port_facts_provenance":  "REFERENCE_ROUTE_SNAPSHOT_NOT_TARGET_APPROVAL",
+                                          "port_window_evidence":  {
+                                                                       "status":  "SYNTHETIC_DEMO_REVALIDATED",
+                                                                       "provenance":  "SYNTHETIC_SCENARIO_OWNER_APPROVED",
+                                                                       "reconstructedForTargetDate":  true,
+                                                                       "realMaritimeClearance":  false
+                                                                   },
+                                          "destination_visits":  [
+
+                                                                 ]
+                                      }
+                                  ]
+                    },
+                    {
+                        "voyage_key":  "26H-09",
+                        "ship_id":  "d70766e1-1922-47d2-9705-03286e7fefb3",
+                        "reference_cruise_id":  "d42b7995-8ee8-45f1-ab10-f15e49462441",
+                        "source_trip_id":  "133be35f-b02d-4651-bdf2-fbcf39d79d14",
+                        "source_version_id":  "3f89dc64-9710-4598-9b7d-274acd60e818",
+                        "departure_at":  "2026-10-08T03:00:00+00:00",
+                        "return_at":  "2026-10-09T15:00:00+00:00",
+                        "departure_port_id":  "b1000000-0000-0000-0000-000000000021",
+                        "return_port_id":  "b1000000-0000-0000-0000-000000000021",
+                        "departure_port_facts":  {
+                                                     "portId":  "b1000000-0000-0000-0000-000000000021",
+                                                     "portCode":  "VNUIH",
+                                                     "portName":  "Quy Nhon Port Binh Dinh",
+                                                     "capturedAt":  1796182234.134753700,
+                                                     "timeZoneId":  "Asia/Ho_Chi_Minh",
+                                                     "countryCode":  "VN",
+                                                     "domesticRegion":  "TRUNG_BO"
+                                                 },
+                        "return_port_facts":  {
+                                                  "portId":  "b1000000-0000-0000-0000-000000000021",
+                                                  "portCode":  "VNUIH",
+                                                  "portName":  "Quy Nhon Port Binh Dinh",
+                                                  "capturedAt":  1796182234.134227800,
+                                                  "timeZoneId":  "Asia/Ho_Chi_Minh",
+                                                  "countryCode":  "VN",
+                                                  "domesticRegion":  "TRUNG_BO"
+                                              },
+                        "provenance":  "APPROVED_REFERENCE_TEMPLATE",
+                        "expected_confirmed_bookings":  244,
+                        "expected_cancelled_bookings":  4,
+                        "expected_fare_gross_vnd":  691500000,
+                        "days":  [
+                                     {
+                                         "day_number":  1,
+                                         "date":  "2026-10-08",
+                                         "day_type":  "PORT_DAY",
+                                         "day_role":  "DEPARTURE",
+                                         "ship_time_zone_id":  "Asia/Ho_Chi_Minh"
+                                     },
+                                     {
+                                         "day_number":  2,
+                                         "date":  "2026-10-09",
+                                         "day_type":  "PORT_DAY",
+                                         "day_role":  "ARRIVAL",
+                                         "ship_time_zone_id":  "Asia/Ho_Chi_Minh"
+                                     }
+                                 ],
+                        "stops":  [
+                                      {
+                                          "stop_order":  1,
+                                          "source_stop_id":  "58de79b3-9286-421d-a191-aacc435ec30d",
+                                          "reference_cruise_stop_id":  "242087c8-8a54-42b7-a0e4-a6010c9c778b",
+                                          "port_id":  "b1000000-0000-0000-0000-000000000011",
+                                          "destination_id":  null,
+                                          "arrival_day_number":  1,
+                                          "departure_day_number":  1,
+                                          "planned_arrival":  "2026-10-08T09:00:00+00:00",
+                                          "planned_departure":  "2026-10-08T15:00:00+00:00",
+                                          "all_aboard_time":  "2026-10-08T14:00:00+00:00",
+                                          "disembarkation_starts_at":  null,
+                                          "disembarkation_minutes":  null,
+                                          "tender_transfer_minutes":  null,
+                                          "call_type":  "NORMAL",
+                                          "arrival_method":  "BERTH",
+                                          "port_facts":  {
+                                                             "portId":  "b1000000-0000-0000-0000-000000000011",
+                                                             "portCode":  "VNSGN",
+                                                             "portName":  "Saigon Hiep Phuoc Cruise Port",
+                                                             "capturedAt":  1796182234.131400800,
+                                                             "timeZoneId":  "Asia/Ho_Chi_Minh",
+                                                             "countryCode":  "VN",
+                                                             "domesticRegion":  "NAM_BO"
+                                                         },
+                                          "port_facts_provenance":  "REFERENCE_ROUTE_SNAPSHOT_NOT_TARGET_APPROVAL",
+                                          "port_window_evidence":  {
+                                                                       "status":  "SYNTHETIC_DEMO_REVALIDATED",
+                                                                       "provenance":  "SYNTHETIC_SCENARIO_OWNER_APPROVED",
+                                                                       "reconstructedForTargetDate":  true,
+                                                                       "realMaritimeClearance":  false
+                                                                   },
+                                          "destination_visits":  [
+                                                                     {
+                                                                         "source_visit_id":  "56aec30a-91c4-4131-9346-cac5c6c2fd87",
+                                                                         "destination_id":  "d512d84f-78ae-51ff-a37e-47ad36f9dcc2",
+                                                                         "sequence":  1,
+                                                                         "destination_name_snapshot":  "Chợ Bến Thành",
+                                                                         "provenance":  "APPROVED_REFERENCE_TEMPLATE"
+                                                                     }
+                                                                 ]
+                                      },
+                                      {
+                                          "stop_order":  2,
+                                          "source_stop_id":  "65586985-2eee-4a2d-b257-e97fa170b630",
+                                          "reference_cruise_stop_id":  "5b8be93d-e748-4eda-9e57-9c2aee159d4d",
+                                          "port_id":  "b1000000-0000-0000-0000-000000000021",
+                                          "destination_id":  null,
+                                          "arrival_day_number":  2,
+                                          "departure_day_number":  2,
+                                          "planned_arrival":  "2026-10-09T14:00:00+00:00",
+                                          "planned_departure":  "2026-10-09T15:00:00+00:00",
+                                          "all_aboard_time":  "2026-10-09T15:00:00+00:00",
+                                          "disembarkation_starts_at":  "2026-10-09T14:30:00+00:00",
+                                          "disembarkation_minutes":  30,
+                                          "tender_transfer_minutes":  null,
+                                          "call_type":  "NORMAL",
+                                          "arrival_method":  "BERTH",
+                                          "port_facts":  {
+                                                             "portId":  "b1000000-0000-0000-0000-000000000021",
+                                                             "portCode":  "VNUIH",
+                                                             "portName":  "Quy Nhon Port Binh Dinh",
+                                                             "capturedAt":  1796182234.134227800,
+                                                             "timeZoneId":  "Asia/Ho_Chi_Minh",
+                                                             "countryCode":  "VN",
+                                                             "domesticRegion":  "TRUNG_BO"
+                                                         },
+                                          "port_facts_provenance":  "REFERENCE_ROUTE_SNAPSHOT_NOT_TARGET_APPROVAL",
+                                          "port_window_evidence":  {
+                                                                       "status":  "SYNTHETIC_DEMO_REVALIDATED",
+                                                                       "provenance":  "SYNTHETIC_SCENARIO_OWNER_APPROVED",
+                                                                       "reconstructedForTargetDate":  true,
+                                                                       "realMaritimeClearance":  false
+                                                                   },
+                                          "destination_visits":  [
+
+                                                                 ]
+                                      }
+                                  ]
+                    },
+                    {
+                        "voyage_key":  "26H-10",
+                        "ship_id":  "d70766e1-1922-47d2-9705-03286e7fefb3",
+                        "reference_cruise_id":  "6e48faf9-68fc-429d-bae4-3dddc553c34d",
+                        "source_trip_id":  "133be35f-b02d-4651-bdf2-fbcf39d79d14",
+                        "source_version_id":  "3f89dc64-9710-4598-9b7d-274acd60e818",
+                        "departure_at":  "2026-10-22T03:00:00+00:00",
+                        "return_at":  "2026-10-23T15:00:00+00:00",
+                        "departure_port_id":  "b1000000-0000-0000-0000-000000000021",
+                        "return_port_id":  "b1000000-0000-0000-0000-000000000021",
+                        "departure_port_facts":  {
+                                                     "portId":  "b1000000-0000-0000-0000-000000000021",
+                                                     "portCode":  "VNUIH",
+                                                     "portName":  "Quy Nhon Port Binh Dinh",
+                                                     "capturedAt":  1796182234.134753700,
+                                                     "timeZoneId":  "Asia/Ho_Chi_Minh",
+                                                     "countryCode":  "VN",
+                                                     "domesticRegion":  "TRUNG_BO"
+                                                 },
+                        "return_port_facts":  {
+                                                  "portId":  "b1000000-0000-0000-0000-000000000021",
+                                                  "portCode":  "VNUIH",
+                                                  "portName":  "Quy Nhon Port Binh Dinh",
+                                                  "capturedAt":  1796182234.134227800,
+                                                  "timeZoneId":  "Asia/Ho_Chi_Minh",
+                                                  "countryCode":  "VN",
+                                                  "domesticRegion":  "TRUNG_BO"
+                                              },
+                        "provenance":  "APPROVED_REFERENCE_TEMPLATE",
+                        "expected_confirmed_bookings":  235,
+                        "expected_cancelled_bookings":  4,
+                        "expected_fare_gross_vnd":  664500000,
+                        "days":  [
+                                     {
+                                         "day_number":  1,
+                                         "date":  "2026-10-22",
+                                         "day_type":  "PORT_DAY",
+                                         "day_role":  "DEPARTURE",
+                                         "ship_time_zone_id":  "Asia/Ho_Chi_Minh"
+                                     },
+                                     {
+                                         "day_number":  2,
+                                         "date":  "2026-10-23",
+                                         "day_type":  "PORT_DAY",
+                                         "day_role":  "ARRIVAL",
+                                         "ship_time_zone_id":  "Asia/Ho_Chi_Minh"
+                                     }
+                                 ],
+                        "stops":  [
+                                      {
+                                          "stop_order":  1,
+                                          "source_stop_id":  "58de79b3-9286-421d-a191-aacc435ec30d",
+                                          "reference_cruise_stop_id":  "4099a949-eb6d-4fa9-abfa-b25807009c1b",
+                                          "port_id":  "b1000000-0000-0000-0000-000000000011",
+                                          "destination_id":  null,
+                                          "arrival_day_number":  1,
+                                          "departure_day_number":  1,
+                                          "planned_arrival":  "2026-10-22T09:00:00+00:00",
+                                          "planned_departure":  "2026-10-22T15:00:00+00:00",
+                                          "all_aboard_time":  "2026-10-22T14:00:00+00:00",
+                                          "disembarkation_starts_at":  null,
+                                          "disembarkation_minutes":  null,
+                                          "tender_transfer_minutes":  null,
+                                          "call_type":  "NORMAL",
+                                          "arrival_method":  "BERTH",
+                                          "port_facts":  {
+                                                             "portId":  "b1000000-0000-0000-0000-000000000011",
+                                                             "portCode":  "VNSGN",
+                                                             "portName":  "Saigon Hiep Phuoc Cruise Port",
+                                                             "capturedAt":  1796182234.131400800,
+                                                             "timeZoneId":  "Asia/Ho_Chi_Minh",
+                                                             "countryCode":  "VN",
+                                                             "domesticRegion":  "NAM_BO"
+                                                         },
+                                          "port_facts_provenance":  "REFERENCE_ROUTE_SNAPSHOT_NOT_TARGET_APPROVAL",
+                                          "port_window_evidence":  {
+                                                                       "status":  "SYNTHETIC_DEMO_REVALIDATED",
+                                                                       "provenance":  "SYNTHETIC_SCENARIO_OWNER_APPROVED",
+                                                                       "reconstructedForTargetDate":  true,
+                                                                       "realMaritimeClearance":  false
+                                                                   },
+                                          "destination_visits":  [
+                                                                     {
+                                                                         "source_visit_id":  "56aec30a-91c4-4131-9346-cac5c6c2fd87",
+                                                                         "destination_id":  "d512d84f-78ae-51ff-a37e-47ad36f9dcc2",
+                                                                         "sequence":  1,
+                                                                         "destination_name_snapshot":  "Chợ Bến Thành",
+                                                                         "provenance":  "APPROVED_REFERENCE_TEMPLATE"
+                                                                     }
+                                                                 ]
+                                      },
+                                      {
+                                          "stop_order":  2,
+                                          "source_stop_id":  "65586985-2eee-4a2d-b257-e97fa170b630",
+                                          "reference_cruise_stop_id":  "70038839-7ae2-4deb-abee-09902a665c65",
+                                          "port_id":  "b1000000-0000-0000-0000-000000000021",
+                                          "destination_id":  null,
+                                          "arrival_day_number":  2,
+                                          "departure_day_number":  2,
+                                          "planned_arrival":  "2026-10-23T14:00:00+00:00",
+                                          "planned_departure":  "2026-10-23T15:00:00+00:00",
+                                          "all_aboard_time":  "2026-10-23T15:00:00+00:00",
+                                          "disembarkation_starts_at":  "2026-10-23T14:30:00+00:00",
+                                          "disembarkation_minutes":  30,
+                                          "tender_transfer_minutes":  null,
+                                          "call_type":  "NORMAL",
+                                          "arrival_method":  "BERTH",
+                                          "port_facts":  {
+                                                             "portId":  "b1000000-0000-0000-0000-000000000021",
+                                                             "portCode":  "VNUIH",
+                                                             "portName":  "Quy Nhon Port Binh Dinh",
+                                                             "capturedAt":  1796182234.134227800,
+                                                             "timeZoneId":  "Asia/Ho_Chi_Minh",
+                                                             "countryCode":  "VN",
+                                                             "domesticRegion":  "TRUNG_BO"
+                                                         },
+                                          "port_facts_provenance":  "REFERENCE_ROUTE_SNAPSHOT_NOT_TARGET_APPROVAL",
+                                          "port_window_evidence":  {
+                                                                       "status":  "SYNTHETIC_DEMO_REVALIDATED",
+                                                                       "provenance":  "SYNTHETIC_SCENARIO_OWNER_APPROVED",
+                                                                       "reconstructedForTargetDate":  true,
+                                                                       "realMaritimeClearance":  false
+                                                                   },
+                                          "destination_visits":  [
+
+                                                                 ]
+                                      }
+                                  ]
+                    },
+                    {
+                        "voyage_key":  "26H-11",
+                        "ship_id":  "d70766e1-1922-47d2-9705-03286e7fefb3",
+                        "reference_cruise_id":  "d42b7995-8ee8-45f1-ab10-f15e49462441",
+                        "source_trip_id":  "133be35f-b02d-4651-bdf2-fbcf39d79d14",
+                        "source_version_id":  "3f89dc64-9710-4598-9b7d-274acd60e818",
+                        "departure_at":  "2026-11-08T03:00:00+00:00",
+                        "return_at":  "2026-11-09T15:00:00+00:00",
+                        "departure_port_id":  "b1000000-0000-0000-0000-000000000021",
+                        "return_port_id":  "b1000000-0000-0000-0000-000000000021",
+                        "departure_port_facts":  {
+                                                     "portId":  "b1000000-0000-0000-0000-000000000021",
+                                                     "portCode":  "VNUIH",
+                                                     "portName":  "Quy Nhon Port Binh Dinh",
+                                                     "capturedAt":  1796182234.134753700,
+                                                     "timeZoneId":  "Asia/Ho_Chi_Minh",
+                                                     "countryCode":  "VN",
+                                                     "domesticRegion":  "TRUNG_BO"
+                                                 },
+                        "return_port_facts":  {
+                                                  "portId":  "b1000000-0000-0000-0000-000000000021",
+                                                  "portCode":  "VNUIH",
+                                                  "portName":  "Quy Nhon Port Binh Dinh",
+                                                  "capturedAt":  1796182234.134227800,
+                                                  "timeZoneId":  "Asia/Ho_Chi_Minh",
+                                                  "countryCode":  "VN",
+                                                  "domesticRegion":  "TRUNG_BO"
+                                              },
+                        "provenance":  "APPROVED_REFERENCE_TEMPLATE",
+                        "expected_confirmed_bookings":  207,
+                        "expected_cancelled_bookings":  4,
+                        "expected_fare_gross_vnd":  586000000,
+                        "days":  [
+                                     {
+                                         "day_number":  1,
+                                         "date":  "2026-11-08",
+                                         "day_type":  "PORT_DAY",
+                                         "day_role":  "DEPARTURE",
+                                         "ship_time_zone_id":  "Asia/Ho_Chi_Minh"
+                                     },
+                                     {
+                                         "day_number":  2,
+                                         "date":  "2026-11-09",
+                                         "day_type":  "PORT_DAY",
+                                         "day_role":  "ARRIVAL",
+                                         "ship_time_zone_id":  "Asia/Ho_Chi_Minh"
+                                     }
+                                 ],
+                        "stops":  [
+                                      {
+                                          "stop_order":  1,
+                                          "source_stop_id":  "58de79b3-9286-421d-a191-aacc435ec30d",
+                                          "reference_cruise_stop_id":  "242087c8-8a54-42b7-a0e4-a6010c9c778b",
+                                          "port_id":  "b1000000-0000-0000-0000-000000000011",
+                                          "destination_id":  null,
+                                          "arrival_day_number":  1,
+                                          "departure_day_number":  1,
+                                          "planned_arrival":  "2026-11-08T09:00:00+00:00",
+                                          "planned_departure":  "2026-11-08T15:00:00+00:00",
+                                          "all_aboard_time":  "2026-11-08T14:00:00+00:00",
+                                          "disembarkation_starts_at":  null,
+                                          "disembarkation_minutes":  null,
+                                          "tender_transfer_minutes":  null,
+                                          "call_type":  "NORMAL",
+                                          "arrival_method":  "BERTH",
+                                          "port_facts":  {
+                                                             "portId":  "b1000000-0000-0000-0000-000000000011",
+                                                             "portCode":  "VNSGN",
+                                                             "portName":  "Saigon Hiep Phuoc Cruise Port",
+                                                             "capturedAt":  1796182234.131400800,
+                                                             "timeZoneId":  "Asia/Ho_Chi_Minh",
+                                                             "countryCode":  "VN",
+                                                             "domesticRegion":  "NAM_BO"
+                                                         },
+                                          "port_facts_provenance":  "REFERENCE_ROUTE_SNAPSHOT_NOT_TARGET_APPROVAL",
+                                          "port_window_evidence":  {
+                                                                       "status":  "SYNTHETIC_DEMO_REVALIDATED",
+                                                                       "provenance":  "SYNTHETIC_SCENARIO_OWNER_APPROVED",
+                                                                       "reconstructedForTargetDate":  true,
+                                                                       "realMaritimeClearance":  false
+                                                                   },
+                                          "destination_visits":  [
+                                                                     {
+                                                                         "source_visit_id":  "56aec30a-91c4-4131-9346-cac5c6c2fd87",
+                                                                         "destination_id":  "d512d84f-78ae-51ff-a37e-47ad36f9dcc2",
+                                                                         "sequence":  1,
+                                                                         "destination_name_snapshot":  "Chợ Bến Thành",
+                                                                         "provenance":  "APPROVED_REFERENCE_TEMPLATE"
+                                                                     }
+                                                                 ]
+                                      },
+                                      {
+                                          "stop_order":  2,
+                                          "source_stop_id":  "65586985-2eee-4a2d-b257-e97fa170b630",
+                                          "reference_cruise_stop_id":  "5b8be93d-e748-4eda-9e57-9c2aee159d4d",
+                                          "port_id":  "b1000000-0000-0000-0000-000000000021",
+                                          "destination_id":  null,
+                                          "arrival_day_number":  2,
+                                          "departure_day_number":  2,
+                                          "planned_arrival":  "2026-11-09T14:00:00+00:00",
+                                          "planned_departure":  "2026-11-09T15:00:00+00:00",
+                                          "all_aboard_time":  "2026-11-09T15:00:00+00:00",
+                                          "disembarkation_starts_at":  "2026-11-09T14:30:00+00:00",
+                                          "disembarkation_minutes":  30,
+                                          "tender_transfer_minutes":  null,
+                                          "call_type":  "NORMAL",
+                                          "arrival_method":  "BERTH",
+                                          "port_facts":  {
+                                                             "portId":  "b1000000-0000-0000-0000-000000000021",
+                                                             "portCode":  "VNUIH",
+                                                             "portName":  "Quy Nhon Port Binh Dinh",
+                                                             "capturedAt":  1796182234.134227800,
+                                                             "timeZoneId":  "Asia/Ho_Chi_Minh",
+                                                             "countryCode":  "VN",
+                                                             "domesticRegion":  "TRUNG_BO"
+                                                         },
+                                          "port_facts_provenance":  "REFERENCE_ROUTE_SNAPSHOT_NOT_TARGET_APPROVAL",
+                                          "port_window_evidence":  {
+                                                                       "status":  "SYNTHETIC_DEMO_REVALIDATED",
+                                                                       "provenance":  "SYNTHETIC_SCENARIO_OWNER_APPROVED",
+                                                                       "reconstructedForTargetDate":  true,
+                                                                       "realMaritimeClearance":  false
+                                                                   },
+                                          "destination_visits":  [
+
+                                                                 ]
+                                      }
+                                  ]
+                    },
+                    {
+                        "voyage_key":  "26H-12",
+                        "ship_id":  "d70766e1-1922-47d2-9705-03286e7fefb3",
+                        "reference_cruise_id":  "6e48faf9-68fc-429d-bae4-3dddc553c34d",
+                        "source_trip_id":  "133be35f-b02d-4651-bdf2-fbcf39d79d14",
+                        "source_version_id":  "3f89dc64-9710-4598-9b7d-274acd60e818",
+                        "departure_at":  "2026-11-22T03:00:00+00:00",
+                        "return_at":  "2026-11-23T15:00:00+00:00",
+                        "departure_port_id":  "b1000000-0000-0000-0000-000000000021",
+                        "return_port_id":  "b1000000-0000-0000-0000-000000000021",
+                        "departure_port_facts":  {
+                                                     "portId":  "b1000000-0000-0000-0000-000000000021",
+                                                     "portCode":  "VNUIH",
+                                                     "portName":  "Quy Nhon Port Binh Dinh",
+                                                     "capturedAt":  1796182234.134753700,
+                                                     "timeZoneId":  "Asia/Ho_Chi_Minh",
+                                                     "countryCode":  "VN",
+                                                     "domesticRegion":  "TRUNG_BO"
+                                                 },
+                        "return_port_facts":  {
+                                                  "portId":  "b1000000-0000-0000-0000-000000000021",
+                                                  "portCode":  "VNUIH",
+                                                  "portName":  "Quy Nhon Port Binh Dinh",
+                                                  "capturedAt":  1796182234.134227800,
+                                                  "timeZoneId":  "Asia/Ho_Chi_Minh",
+                                                  "countryCode":  "VN",
+                                                  "domesticRegion":  "TRUNG_BO"
+                                              },
+                        "provenance":  "APPROVED_REFERENCE_TEMPLATE",
+                        "expected_confirmed_bookings":  178,
+                        "expected_cancelled_bookings":  4,
+                        "expected_fare_gross_vnd":  503000000,
+                        "days":  [
+                                     {
+                                         "day_number":  1,
+                                         "date":  "2026-11-22",
+                                         "day_type":  "PORT_DAY",
+                                         "day_role":  "DEPARTURE",
+                                         "ship_time_zone_id":  "Asia/Ho_Chi_Minh"
+                                     },
+                                     {
+                                         "day_number":  2,
+                                         "date":  "2026-11-23",
+                                         "day_type":  "PORT_DAY",
+                                         "day_role":  "ARRIVAL",
+                                         "ship_time_zone_id":  "Asia/Ho_Chi_Minh"
+                                     }
+                                 ],
+                        "stops":  [
+                                      {
+                                          "stop_order":  1,
+                                          "source_stop_id":  "58de79b3-9286-421d-a191-aacc435ec30d",
+                                          "reference_cruise_stop_id":  "4099a949-eb6d-4fa9-abfa-b25807009c1b",
+                                          "port_id":  "b1000000-0000-0000-0000-000000000011",
+                                          "destination_id":  null,
+                                          "arrival_day_number":  1,
+                                          "departure_day_number":  1,
+                                          "planned_arrival":  "2026-11-22T09:00:00+00:00",
+                                          "planned_departure":  "2026-11-22T15:00:00+00:00",
+                                          "all_aboard_time":  "2026-11-22T14:00:00+00:00",
+                                          "disembarkation_starts_at":  null,
+                                          "disembarkation_minutes":  null,
+                                          "tender_transfer_minutes":  null,
+                                          "call_type":  "NORMAL",
+                                          "arrival_method":  "BERTH",
+                                          "port_facts":  {
+                                                             "portId":  "b1000000-0000-0000-0000-000000000011",
+                                                             "portCode":  "VNSGN",
+                                                             "portName":  "Saigon Hiep Phuoc Cruise Port",
+                                                             "capturedAt":  1796182234.131400800,
+                                                             "timeZoneId":  "Asia/Ho_Chi_Minh",
+                                                             "countryCode":  "VN",
+                                                             "domesticRegion":  "NAM_BO"
+                                                         },
+                                          "port_facts_provenance":  "REFERENCE_ROUTE_SNAPSHOT_NOT_TARGET_APPROVAL",
+                                          "port_window_evidence":  {
+                                                                       "status":  "SYNTHETIC_DEMO_REVALIDATED",
+                                                                       "provenance":  "SYNTHETIC_SCENARIO_OWNER_APPROVED",
+                                                                       "reconstructedForTargetDate":  true,
+                                                                       "realMaritimeClearance":  false
+                                                                   },
+                                          "destination_visits":  [
+                                                                     {
+                                                                         "source_visit_id":  "56aec30a-91c4-4131-9346-cac5c6c2fd87",
+                                                                         "destination_id":  "d512d84f-78ae-51ff-a37e-47ad36f9dcc2",
+                                                                         "sequence":  1,
+                                                                         "destination_name_snapshot":  "Chợ Bến Thành",
+                                                                         "provenance":  "APPROVED_REFERENCE_TEMPLATE"
+                                                                     }
+                                                                 ]
+                                      },
+                                      {
+                                          "stop_order":  2,
+                                          "source_stop_id":  "65586985-2eee-4a2d-b257-e97fa170b630",
+                                          "reference_cruise_stop_id":  "70038839-7ae2-4deb-abee-09902a665c65",
+                                          "port_id":  "b1000000-0000-0000-0000-000000000021",
+                                          "destination_id":  null,
+                                          "arrival_day_number":  2,
+                                          "departure_day_number":  2,
+                                          "planned_arrival":  "2026-11-23T14:00:00+00:00",
+                                          "planned_departure":  "2026-11-23T15:00:00+00:00",
+                                          "all_aboard_time":  "2026-11-23T15:00:00+00:00",
+                                          "disembarkation_starts_at":  "2026-11-23T14:30:00+00:00",
+                                          "disembarkation_minutes":  30,
+                                          "tender_transfer_minutes":  null,
+                                          "call_type":  "NORMAL",
+                                          "arrival_method":  "BERTH",
+                                          "port_facts":  {
+                                                             "portId":  "b1000000-0000-0000-0000-000000000021",
+                                                             "portCode":  "VNUIH",
+                                                             "portName":  "Quy Nhon Port Binh Dinh",
+                                                             "capturedAt":  1796182234.134227800,
+                                                             "timeZoneId":  "Asia/Ho_Chi_Minh",
+                                                             "countryCode":  "VN",
+                                                             "domesticRegion":  "TRUNG_BO"
+                                                         },
+                                          "port_facts_provenance":  "REFERENCE_ROUTE_SNAPSHOT_NOT_TARGET_APPROVAL",
+                                          "port_window_evidence":  {
+                                                                       "status":  "SYNTHETIC_DEMO_REVALIDATED",
+                                                                       "provenance":  "SYNTHETIC_SCENARIO_OWNER_APPROVED",
+                                                                       "reconstructedForTargetDate":  true,
+                                                                       "realMaritimeClearance":  false
+                                                                   },
+                                          "destination_visits":  [
+
+                                                                 ]
+                                      }
+                                  ]
+                    }
+                ]
+}
