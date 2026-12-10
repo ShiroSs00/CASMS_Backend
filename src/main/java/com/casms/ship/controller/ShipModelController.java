@@ -44,7 +44,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import com.casms.common.exception.BusinessException;
-import com.casms.security.principal.CasmsPrincipal;
 import jakarta.validation.constraints.Pattern;
 import org.springframework.security.core.Authentication;
 
@@ -233,16 +232,14 @@ public class ShipModelController {
         return ApiResponse.success("Model activated", "Model activated");
     }
 
-    @Operation(summary = "Reopen an unreferenced READY ship model to DRAFT for area classification")
+    @Operation(summary = "Retired READY-to-DRAFT reopen endpoint; use dedicated area classification", deprecated = true)
     @PreAuthorize("hasRole('ADMIN') and hasAuthority('SHIP_MODEL_PUBLISH')")
     @PostMapping("/ships/{shipId}/models/{modelId}/reopen-draft")
-    public ApiResponse<String> reopenDraft(
-            @PathVariable UUID shipId, @PathVariable UUID modelId, Authentication authentication) {
-        UUID actorId = authentication != null && authentication.getPrincipal() instanceof CasmsPrincipal p
-                ? p.getUserId()
-                : null;
-        assetService.reopenDraft(shipId, modelId, actorId);
-        return ApiResponse.success("Model reopened as draft", "Model reopened as draft");
+    public ApiResponse<Void> reopenDraft(@PathVariable UUID shipId, @PathVariable UUID modelId) {
+        throw new BusinessException(
+                HttpStatus.GONE,
+                "SHIP_MODEL_REOPEN_DRAFT_RETIRED",
+                "Không hỗ trợ chuyển mô hình Sẵn sàng về Bản nháp. Hãy cập nhật trực tiếp phân loại mục đích sử dụng khu vực.");
     }
 
     @PreAuthorize("hasAuthority('SHIP_READ')")

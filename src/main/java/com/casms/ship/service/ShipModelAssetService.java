@@ -29,10 +29,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 
 import lombok.RequiredArgsConstructor;
 
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
@@ -51,8 +49,6 @@ import java.util.Set;
 import java.util.UUID;
 import com.casms.common.exception.BusinessException;
 import com.fasterxml.jackson.databind.node.ObjectNode;
-import java.sql.Timestamp;
-import java.time.Instant;
 import java.time.LocalDate;
 import java.time.format.DateTimeParseException;
 import java.util.stream.StreamSupport;
@@ -68,8 +64,6 @@ public class ShipModelAssetService {
     private final ShipModelAssetStore assets;
     private final BusinessCodeGenerator businessCodes;
     private final ShipModelPublicDisclosureService disclosure;
-    @Autowired(required = false)
-    private JdbcTemplate jdbc;
 
     @Transactional(readOnly = true)
     public JsonNode previewStoredBundle(String modelKey) {
@@ -617,43 +611,6 @@ public class ShipModelAssetService {
         }
         model.setStatus(ShipModelStatus.READY);
         models.save(model);
-    }
-
-    @Transactional
-    public void reopenDraft(UUID shipId, UUID modelId, UUID actorId) {
-        lockShip(shipId);
-        ShipModel model = model(shipId, modelId);
-        if (model.getStatus() != ShipModelStatus.READY) {
-            throw new BusinessException(
-                    HttpStatus.CONFLICT,
-                    "SHIP_MODEL_NOT_READY",
-                    "Chỉ có thể mở lại bản nháp từ mô hình đang ở trạng thái Sẵn sàng.");
-        }
-        if (models.countActiveCruiseReferences(modelId) > 0) {
-            throw new BusinessException(
-                    HttpStatus.CONFLICT,
-                    "SHIP_MODEL_REFERENCED_BY_ACTIVE_CRUISES",
-                    "Không thể mở lại bản nháp vì mô hình tàu đang được tham chiếu bởi hoạt động hoặc yêu cầu nhân sự của chuyến khởi hành đang hoạt động.");
-        }
-        boolean hasOtherDraft = models.findByShipShipIdAndModelKeyIsNotNullAndStatusOrderByCreatedAtDesc(
-                        shipId, ShipModelStatus.DRAFT).stream()
-                .anyMatch(other -> !other.getShipModelId().equals(modelId));
-        if (hasOtherDraft) {
-            throw new BusinessException(
-                    HttpStatus.CONFLICT,
-                    "SHIP_MODEL_DRAFT_EXISTS",
-                    "Tàu đang có một phiên bản mô hình nháp khác. Hãy hoàn tất hoặc xử lý bản nháp hiện có trước khi mở lại.");
-        }
-        model.setStatus(ShipModelStatus.DRAFT);
-        models.save(model);
-        if (jdbc != null) {
-            String detail = "shipId=" + shipId + "|shipModelId=" + modelId + "|before=READY|after=DRAFT";
-            jdbc.update("""
-                    INSERT INTO audit_log (audit_id, actor_user_id, action, entity_type, entity_id, result, detail, occurred_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                    """, UUID.randomUUID(), actorId, "SHIP_MODEL_REOPENED_FOR_CLASSIFICATION", "ShipModel", modelId,
-                    "SUCCESS", detail, Timestamp.from(Instant.now()));
-        }
     }
 
     public record AssetDownload(String modelKey, String assetVersion, String name,
