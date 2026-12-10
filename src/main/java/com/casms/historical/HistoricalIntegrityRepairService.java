@@ -411,7 +411,7 @@ public class HistoricalIntegrityRepairService {
                 UPDATE public."Booking" b
                 SET commercial_terms_snapshot = jsonb_build_object(
                     'provenance', 'SYNTHETIC_DEMO_RECONSTRUCTION',
-                    'repairId', ?,
+                    'repairId', ?::text,
                     'bookingReference', b.booking_reference,
                     'currency', b.currency,
                     'agreedFareAmount', b.agreed_fare_amount,
