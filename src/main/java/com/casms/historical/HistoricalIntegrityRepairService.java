@@ -196,10 +196,13 @@ public class HistoricalIntegrityRepairService {
             int cUpd = jdbc.update("""
                     UPDATE public."Cruise"
                     SET source_trip_id = ?, source_version_id = ?,
+                        departure_port_id = ?, return_port_id = ?,
                         preparation_coordinator_id = COALESCE(preparation_coordinator_id, ?)
                     WHERE cruise_id = ?
-                      AND (source_trip_id IS DISTINCT FROM ? OR source_version_id IS DISTINCT FROM ? OR preparation_coordinator_id IS NULL)
-                    """, srcTripId, srcVerId, crmUserId, cruiseId, srcTripId, srcVerId);
+                      AND (source_trip_id IS DISTINCT FROM ? OR source_version_id IS DISTINCT FROM ?
+                           OR departure_port_id IS DISTINCT FROM ? OR return_port_id IS DISTINCT FROM ?
+                           OR preparation_coordinator_id IS NULL)
+                    """, srcTripId, srcVerId, depPortId, retPortId, crmUserId, cruiseId, srcTripId, srcVerId, depPortId, retPortId);
             if (cUpd > 0) {
                 cruisesRepaired += cUpd;
                 repairJournalBatch.add(rjRow(datasetId, vk, "CRUISE", vk, cruiseId, "REPAIR_RELATION",
@@ -208,12 +211,10 @@ public class HistoricalIntegrityRepairService {
 
             int iUpd = jdbc.update("""
                     UPDATE public."Itinerary"
-                    SET departure_port_id = ?, return_port_id = ?,
-                        departure_port_facts = ?::jsonb, return_port_facts = ?::jsonb
+                    SET departure_port_facts = ?::jsonb, return_port_facts = ?::jsonb
                     WHERE itinerary_id = ?
-                      AND (departure_port_facts IS NULL OR return_port_facts IS NULL
-                           OR departure_port_id IS DISTINCT FROM ? OR return_port_id IS DISTINCT FROM ?)
-                    """, depPortId, retPortId, depFactsJson, retFactsJson, itinId, depPortId, retPortId);
+                      AND (departure_port_facts IS NULL OR return_port_facts IS NULL)
+                    """, depFactsJson, retFactsJson, itinId);
             if (iUpd > 0) {
                 itinsRepaired += iUpd;
                 repairJournalBatch.add(rjRow(datasetId, vk, "ITINERARY", vk, itinId, "REPAIR_SNAPSHOT",
@@ -235,7 +236,7 @@ public class HistoricalIntegrityRepairService {
                 if (dayId != null) {
                     int dUpd = jdbc.update("""
                             UPDATE public."ItineraryDay"
-                            SET date = ?, day_type = ?::"ItineraryDay_day_type", day_role = ?, ship_time_zone_id = ?
+                            SET date = ?, day_type = ?, day_role = ?, ship_time_zone_id = ?
                             WHERE itinerary_day_id = ?
                               AND (date IS DISTINCT FROM ? OR day_role IS DISTINCT FROM ? OR ship_time_zone_id IS DISTINCT FROM ?)
                             """, Date.valueOf(localDate), dayType, dayRole, tz, dayId, Date.valueOf(localDate), dayRole, tz);
@@ -277,7 +278,7 @@ public class HistoricalIntegrityRepairService {
                             planned_arrival = ?, planned_departure = ?,
                             all_aboard_time = ?, disembarkation_starts_at = ?,
                             disembarkation_minutes = ?, tender_transfer_minutes = ?,
-                            call_type = ?::"CruiseStop_call_type", arrival_method = ?::"CruiseStop_arrival_method",
+                            call_type = ?, arrival_method = ?,
                             port_facts = ?::jsonb, port_window_evidence = ?::jsonb
                         WHERE cruise_stop_id = ?
                           AND (source_stop_id IS DISTINCT FROM ? OR port_facts IS NULL OR planned_arrival IS DISTINCT FROM ? OR planned_departure IS DISTINCT FROM ?)
@@ -392,7 +393,7 @@ public class HistoricalIntegrityRepairService {
                 UPDATE public."Passenger" p
                 SET date_of_birth = COALESCE(p.date_of_birth, s.birth_date),
                     nationality = COALESCE(NULLIF(btrim(p.nationality), ''), s.nationality),
-                    document_type = COALESCE(p.document_type, 'Passport'::"Passenger_document_type"),
+                    document_type = COALESCE(p.document_type, 'Passport'),
                     document_number_protected = COALESCE(NULLIF(btrim(p.document_number_protected), ''), 'SYN-HIST-' || s.passenger_key)
                 FROM casms_history_input.passenger s
                 JOIN casms_history_input.import_journal j
@@ -445,7 +446,7 @@ public class HistoricalIntegrityRepairService {
 
         int onboardInvoicesRepaired = jdbc.update("""
                 UPDATE public."Invoice" i
-                SET document_type = 'FinalStatement'::"Invoice_document_type",
+                SET document_type = 'FinalStatement',
                     onboard_account_id = ja.domain_id
                 FROM casms_history_input.import_journal ji
                 JOIN casms_history_input.invoice_expectation e ON e.invoice_key = ji.source_key
