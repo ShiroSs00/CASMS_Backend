@@ -232,6 +232,16 @@ public class ShipModelController {
         return ApiResponse.success("Model activated", "Model activated");
     }
 
+    @Operation(summary = "Retired READY-to-DRAFT reopen endpoint; use dedicated area classification", deprecated = true)
+    @PreAuthorize("hasRole('ADMIN') and hasAuthority('SHIP_MODEL_PUBLISH')")
+    @PostMapping("/ships/{shipId}/models/{modelId}/reopen-draft")
+    public ApiResponse<Void> reopenDraft(@PathVariable UUID shipId, @PathVariable UUID modelId) {
+        throw new BusinessException(
+                HttpStatus.GONE,
+                "SHIP_MODEL_REOPEN_DRAFT_RETIRED",
+                "Không hỗ trợ chuyển mô hình Sẵn sàng về Bản nháp. Hãy cập nhật trực tiếp phân loại mục đích sử dụng khu vực.");
+    }
+
     @PreAuthorize("hasAuthority('SHIP_READ')")
     @GetMapping("/ships/{shipId}/models/{modelId}/assets/{*assetPath}")
     public ResponseEntity<StreamingResponseBody> asset(
