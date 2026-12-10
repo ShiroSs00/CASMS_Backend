@@ -158,8 +158,11 @@ public class CruiseStaffService {
     }
 
     private static boolean canReceiveRole(User user, String role) {
-        return !SHIPBOARD_ROLES.contains(role) && !"OPERATIONS_MANAGER".equals(role)
-                || user.hasRole(Role.valueOf(role));
+        if (SHIPBOARD_ROLES.contains(role)
+                || Set.of("OPERATIONS_MANAGER", "ACTIVITY_SERVICE_MANAGER", "BOOKING_AGENT").contains(role)) {
+            return user.hasRole(Role.valueOf(role));
+        }
+        return true;
     }
 
     @Transactional
@@ -345,6 +348,12 @@ public class CruiseStaffService {
             throw new BusinessException(
                     "INVALID_CRUISE_STAFF_ROLE",
                     "Shipboard assignment requires the matching account role: " + assignmentRole);
+        }
+        if ("ONBOARD_STAFF".equals(assignmentRole)
+                && !Boolean.TRUE.equals(jdbc.queryForObject("""
+                    SELECT EXISTS (SELECT 1 FROM "Employee" WHERE user_id=? AND status='ACTIVE')
+                    """, Boolean.class, user.getUserId()))) {
+            throw conflict("EMPLOYEE_PROFILE_REQUIRED", "Nhân viên nội bộ phải có hồ sơ nhân sự đang hoạt động (Employee ACTIVE).");
         }
 
         // Validate schedule conflict across other active cruises

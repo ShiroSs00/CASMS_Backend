@@ -454,10 +454,27 @@ public class CruiseMainflowService {
 
     /** Only CRM-owned inputs: staff, preparations and attendance do not gate plan submission. */
     public String planSnapshot(UUID id) {
-        return planSnapshot(id, cabinOnlyDossier(row(id)));
+        return planSnapshot(id, cabinOnlyDossier(row(id)), false);
+    }
+
+    /**
+     * Full canonical snapshot for controlled archival/historical reconstruction.
+     * Ensures V3 program/menu/workforce sections are always included even when updating
+     * an existing APPROVED review header.
+     */
+    public String planSnapshotForArchival(UUID id) {
+        return planSnapshot(id, cabinOnlyDossier(row(id)), true);
+    }
+
+    public String snapshotFingerprint(String snapshot) {
+        return hash(snapshot);
     }
 
     private String planSnapshot(UUID id, boolean cabinOnly) {
+        return planSnapshot(id, cabinOnly, false);
+    }
+
+    private String planSnapshot(UUID id, boolean cabinOnly, boolean includeAllV3Keys) {
         Map<String, Object> out = new TreeMap<>();
         if (cabinOnly) out.put("plannedSaleScope", "CABIN_ONLY");
         String c =
@@ -477,20 +494,21 @@ public class CruiseMainflowService {
         if (usesV3Staffing(id)) {
             var review = row(id);
             var submitted = json(review.get("snapshot"));
-            if (!Set.of("SUBMITTED", "APPROVED").contains(status(review))
+            if (includeAllV3Keys
+                    || !Set.of("SUBMITTED", "APPROVED").contains(status(review))
                     || submitted != null && submitted.has("programSalePricesV3")) {
                 out.put("programSalePricesV3", programPolicy.v3ProgramSalePrices(id));
             }
             var menuPrices = currentV3MenuPrices(id);
-            if (!menuPrices.isEmpty() || (submitted != null && submitted.has("menuPricesV3"))) {
+            if (includeAllV3Keys || !menuPrices.isEmpty() || (submitted != null && submitted.has("menuPricesV3"))) {
                 out.put("menuPricesV3", menuPrices);
             }
             var wfTeams = currentV3WorkforceTeams(id);
-            if (!wfTeams.isEmpty() || (submitted != null && submitted.has("workforceTeamsV3"))) {
+            if (includeAllV3Keys || !wfTeams.isEmpty() || (submitted != null && submitted.has("workforceTeamsV3"))) {
                 out.put("workforceTeamsV3", wfTeams);
             }
             var wfReq = CruiseSupplierWorkforceService.resolveApprovedRequirementForCruise(jdbc, id);
-            if (wfReq != null || (submitted != null && submitted.has("workforceRequirementV3"))) {
+            if (includeAllV3Keys || wfReq != null || (submitted != null && submitted.has("workforceRequirementV3"))) {
                 out.put("workforceRequirementV3", wfReq);
             }
         }

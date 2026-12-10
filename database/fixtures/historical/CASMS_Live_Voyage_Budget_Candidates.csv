@@ -1,0 +1,313 @@
+﻿voyage_key,category,cost_key,quantity,unit,unit_cost_vnd,proposed_budget_vnd,source,note
+26H-01,VESSEL,EC-VESSEL-CHARTER,2,DAY,42000000,84000000,2026-12-04 ESTIMATE,charter assumption excludes crew; confirm charter terms
+26H-01,VESSEL,PRD26-VESSEL-MAINTENANCE,2,DAY,3500000,7000000,2026-12-07 ESTIMATE,only if outside charter
+26H-01,VESSEL,PRD26-VESSEL-CLEANING,1,TRIP,8000000,8000000,2026-12-07 ESTIMATE,"technical/turnaround cleaning only, not cabin workforce"
+26H-01,FUEL,EC-FUEL,2,DAY,28000000,56000000,2026-12-04 ESTIMATE,"day based proxy, actual fuel logs unavailable"
+26H-01,PORT,EC-PORT-AGENCY,3,CALL,3500000,10500000,DECEMBER ESTIMATE,three physical calls; validate charging basis; L berth size assumption
+26H-01,PORT,PRD26-PORT-BERTH-L,3,CALL,50000000,150000000,DECEMBER ESTIMATE,three physical calls; validate charging basis; L berth size assumption
+26H-01,PORT,PRD26-PORT-PILOT,3,CALL,8000000,24000000,DECEMBER ESTIMATE,three physical calls; validate charging basis; L berth size assumption
+26H-01,PORT,PRD26-PORT-WASTE,3,CALL,3500000,10500000,DECEMBER ESTIMATE,three physical calls; validate charging basis; L berth size assumption
+26H-01,PORT,PRD26-PORT-WATER,3,CALL,5000000,15000000,DECEMBER ESTIMATE,three physical calls; validate charging basis; L berth size assumption
+26H-01,SERVICE,MD-SVC-001,156,MEAL,108000,16848000,"DECEMBER OFFER REFERENCE, NOT HISTORICAL CONTRACT","ALL_IN reference; optional offer quantity is capacity provision, not actual sales"
+26H-01,SERVICE,MD-SVC-002,156,MEAL,150000,23400000,"DECEMBER OFFER REFERENCE, NOT HISTORICAL CONTRACT","ALL_IN reference; optional offer quantity is capacity provision, not actual sales"
+26H-01,SERVICE,MD-SVC-006,58,CUP,33000,1914000,"DECEMBER OFFER REFERENCE, NOT HISTORICAL CONTRACT","ALL_IN reference; optional offer quantity is capacity provision, not actual sales"
+26H-01,SERVICE,MD-SVC-009,50,GLASS,54000,2700000,"DECEMBER OFFER REFERENCE, NOT HISTORICAL CONTRACT","ALL_IN reference; optional offer quantity is capacity provision, not actual sales"
+26H-01,SERVICE,MD-SVC-019,18,DAY,90000,1620000,"DECEMBER OFFER REFERENCE, NOT HISTORICAL CONTRACT","ALL_IN reference; optional offer quantity is capacity provision, not actual sales"
+26H-01,ACTIVITY,MD-ACT-003,2,SESSION,250000,500000,DECEMBER ESTIMATE/OFFER,quiz direct nonlabor reference not complete supplier labor; obtain simulated all-in quote
+26H-01,ACTIVITY,MD-ACT-001,1,SESSION,15000000,15000000,DECEMBER ESTIMATE/OFFER,quiz direct nonlabor reference not complete supplier labor; obtain simulated all-in quote
+26H-01,ACTIVITY,MD-ACT-007,1,SESSION,350000,350000,DECEMBER ESTIMATE/OFFER,quiz direct nonlabor reference not complete supplier labor; obtain simulated all-in quote
+26H-01,SHORE,MD-EX-004,12,PERSON_TRIP,618000,7416000,DECEMBER OFFER REFERENCE,candidate supplier must match definition or approved supplier substitution
+26H-01,CREW,EXISTING_WORKFORCE_JOURNAL,1,TRIP,85000000,85000000,LIVE JOURNAL WORKFORCE APPROVED,preserve and map WORKFORCE category to reporting CREW once; do not duplicate
+26H-01,CREW,SIM_INTERNAL_SUPPORT,8,PERSON_DAY,450000,3600000,PROPOSED INTERNAL ALLOCATION,"synthetic support allocation assumption, no payroll payable"
+26H-01,CREW,SIM_INTERNAL_MANAGEMENT,2,SHIFT,1000000,2000000,PROPOSED INTERNAL ALLOCATION,"shared management allocations, not supplier performer headcount"
+26H-01,EQUIPMENT,EC-EQUIPMENT-POS,3,DEVICE_TRIP,250000,750000,2026-12-04 ESTIMATE,"three candidate POS locations, actual device count must resolve"
+26H-01,EQUIPMENT,EC-EQUIPMENT-BLE,293,DEVICE_TRIP,80000,23440000,2026-12-04 ESTIMATE,assumes one BLE per boarded passenger; validate installed inventory
+26H-01,EQUIPMENT,EC-EQUIPMENT-SAFETY,1,TRIP,2500000,2500000,2026-12-04 ESTIMATE,not a safety certificate
+26H-01,INSURANCE,INS-VN-MED,586,PERSON_DAY,35000,20510000,2026-12-04 ESTIMATE,candidate risk; validate actual program and insurance eligibility; no policy issued
+26H-01,OTHER,PRD26-OTHER-CONTINGENCY,1,TRIP,10000000,10000000,2026-12-07 ESTIMATE,"budget only, not paid or actual expense"
+26H-02,VESSEL,EC-VESSEL-CHARTER,2,DAY,42000000,84000000,2026-12-04 ESTIMATE,charter assumption excludes crew; confirm charter terms
+26H-02,VESSEL,PRD26-VESSEL-MAINTENANCE,2,DAY,3500000,7000000,2026-12-07 ESTIMATE,only if outside charter
+26H-02,VESSEL,PRD26-VESSEL-CLEANING,1,TRIP,8000000,8000000,2026-12-07 ESTIMATE,"technical/turnaround cleaning only, not cabin workforce"
+26H-02,FUEL,EC-FUEL,2,DAY,28000000,56000000,2026-12-04 ESTIMATE,"day based proxy, actual fuel logs unavailable"
+26H-02,PORT,EC-PORT-AGENCY,3,CALL,3500000,10500000,DECEMBER ESTIMATE,three physical calls; validate charging basis; L berth size assumption
+26H-02,PORT,PRD26-PORT-BERTH-L,3,CALL,50000000,150000000,DECEMBER ESTIMATE,three physical calls; validate charging basis; L berth size assumption
+26H-02,PORT,PRD26-PORT-PILOT,3,CALL,8000000,24000000,DECEMBER ESTIMATE,three physical calls; validate charging basis; L berth size assumption
+26H-02,PORT,PRD26-PORT-WASTE,3,CALL,3500000,10500000,DECEMBER ESTIMATE,three physical calls; validate charging basis; L berth size assumption
+26H-02,PORT,PRD26-PORT-WATER,3,CALL,5000000,15000000,DECEMBER ESTIMATE,three physical calls; validate charging basis; L berth size assumption
+26H-02,SERVICE,MD-SVC-001,185,MEAL,108000,19980000,"DECEMBER OFFER REFERENCE, NOT HISTORICAL CONTRACT","ALL_IN reference; optional offer quantity is capacity provision, not actual sales"
+26H-02,SERVICE,MD-SVC-002,185,MEAL,150000,27750000,"DECEMBER OFFER REFERENCE, NOT HISTORICAL CONTRACT","ALL_IN reference; optional offer quantity is capacity provision, not actual sales"
+26H-02,SERVICE,MD-SVC-006,70,CUP,33000,2310000,"DECEMBER OFFER REFERENCE, NOT HISTORICAL CONTRACT","ALL_IN reference; optional offer quantity is capacity provision, not actual sales"
+26H-02,SERVICE,MD-SVC-009,58,GLASS,54000,3132000,"DECEMBER OFFER REFERENCE, NOT HISTORICAL CONTRACT","ALL_IN reference; optional offer quantity is capacity provision, not actual sales"
+26H-02,SERVICE,OP-SVC-003,24,SET,108000,2592000,"DECEMBER OFFER REFERENCE, NOT HISTORICAL CONTRACT","ALL_IN reference; optional offer quantity is capacity provision, not actual sales"
+26H-02,ACTIVITY,MD-ACT-003,2,SESSION,250000,500000,DECEMBER ESTIMATE/OFFER,quiz direct nonlabor reference not complete supplier labor; obtain simulated all-in quote
+26H-02,ACTIVITY,MD-ACT-002,1,SESSION,15000000,15000000,DECEMBER ESTIMATE/OFFER,quiz direct nonlabor reference not complete supplier labor; obtain simulated all-in quote
+26H-02,ACTIVITY,MD-ACT-008,1,SESSION,350000,350000,DECEMBER ESTIMATE/OFFER,quiz direct nonlabor reference not complete supplier labor; obtain simulated all-in quote
+26H-02,SHORE,MD-EX-001,20,PERSON_TRIP,553000,11060000,DECEMBER OFFER REFERENCE,candidate supplier must match definition or approved supplier substitution
+26H-02,CREW,EXISTING_WORKFORCE_JOURNAL,1,TRIP,85000000,85000000,LIVE JOURNAL WORKFORCE APPROVED,preserve and map WORKFORCE category to reporting CREW once; do not duplicate
+26H-02,CREW,SIM_INTERNAL_SUPPORT,8,PERSON_DAY,450000,3600000,PROPOSED INTERNAL ALLOCATION,"synthetic support allocation assumption, no payroll payable"
+26H-02,CREW,SIM_INTERNAL_MANAGEMENT,2,SHIFT,1000000,2000000,PROPOSED INTERNAL ALLOCATION,"shared management allocations, not supplier performer headcount"
+26H-02,EQUIPMENT,EC-EQUIPMENT-POS,3,DEVICE_TRIP,250000,750000,2026-12-04 ESTIMATE,"three candidate POS locations, actual device count must resolve"
+26H-02,EQUIPMENT,EC-EQUIPMENT-BLE,350,DEVICE_TRIP,80000,28000000,2026-12-04 ESTIMATE,assumes one BLE per boarded passenger; validate installed inventory
+26H-02,EQUIPMENT,EC-EQUIPMENT-SAFETY,1,TRIP,2500000,2500000,2026-12-04 ESTIMATE,not a safety certificate
+26H-02,INSURANCE,INS-VN-LOW,700,PERSON_DAY,17000,11900000,2026-12-04 ESTIMATE,candidate risk; validate actual program and insurance eligibility; no policy issued
+26H-02,OTHER,PRD26-OTHER-CONTINGENCY,1,TRIP,10000000,10000000,2026-12-07 ESTIMATE,"budget only, not paid or actual expense"
+26H-03,VESSEL,EC-VESSEL-CHARTER,2,DAY,42000000,84000000,2026-12-04 ESTIMATE,charter assumption excludes crew; confirm charter terms
+26H-03,VESSEL,PRD26-VESSEL-MAINTENANCE,2,DAY,3500000,7000000,2026-12-07 ESTIMATE,only if outside charter
+26H-03,VESSEL,PRD26-VESSEL-CLEANING,1,TRIP,8000000,8000000,2026-12-07 ESTIMATE,"technical/turnaround cleaning only, not cabin workforce"
+26H-03,FUEL,EC-FUEL,2,DAY,28000000,56000000,2026-12-04 ESTIMATE,"day based proxy, actual fuel logs unavailable"
+26H-03,PORT,EC-PORT-AGENCY,3,CALL,3500000,10500000,DECEMBER ESTIMATE,three physical calls; validate charging basis; L berth size assumption
+26H-03,PORT,PRD26-PORT-BERTH-L,3,CALL,50000000,150000000,DECEMBER ESTIMATE,three physical calls; validate charging basis; L berth size assumption
+26H-03,PORT,PRD26-PORT-PILOT,3,CALL,8000000,24000000,DECEMBER ESTIMATE,three physical calls; validate charging basis; L berth size assumption
+26H-03,PORT,PRD26-PORT-WASTE,3,CALL,3500000,10500000,DECEMBER ESTIMATE,three physical calls; validate charging basis; L berth size assumption
+26H-03,PORT,PRD26-PORT-WATER,3,CALL,5000000,15000000,DECEMBER ESTIMATE,three physical calls; validate charging basis; L berth size assumption
+26H-03,SERVICE,MD-SVC-001,214,MEAL,108000,23112000,"DECEMBER OFFER REFERENCE, NOT HISTORICAL CONTRACT","ALL_IN reference; optional offer quantity is capacity provision, not actual sales"
+26H-03,SERVICE,MD-SVC-002,214,MEAL,150000,32100000,"DECEMBER OFFER REFERENCE, NOT HISTORICAL CONTRACT","ALL_IN reference; optional offer quantity is capacity provision, not actual sales"
+26H-03,SERVICE,MD-SVC-006,82,CUP,33000,2706000,"DECEMBER OFFER REFERENCE, NOT HISTORICAL CONTRACT","ALL_IN reference; optional offer quantity is capacity provision, not actual sales"
+26H-03,SERVICE,MD-SVC-009,68,GLASS,54000,3672000,"DECEMBER OFFER REFERENCE, NOT HISTORICAL CONTRACT","ALL_IN reference; optional offer quantity is capacity provision, not actual sales"
+26H-03,SERVICE,MD-SVC-026,18,SESSION,108000,1944000,"DECEMBER OFFER REFERENCE, NOT HISTORICAL CONTRACT","ALL_IN reference; optional offer quantity is capacity provision, not actual sales"
+26H-03,ACTIVITY,MD-ACT-003,3,SESSION,250000,750000,DECEMBER ESTIMATE/OFFER,quiz direct nonlabor reference not complete supplier labor; obtain simulated all-in quote
+26H-03,ACTIVITY,MD-ACT-002,1,SESSION,15000000,15000000,DECEMBER ESTIMATE/OFFER,quiz direct nonlabor reference not complete supplier labor; obtain simulated all-in quote
+26H-03,ACTIVITY,OP-ACT-005,1,SESSION,350000,350000,DECEMBER ESTIMATE/OFFER,quiz direct nonlabor reference not complete supplier labor; obtain simulated all-in quote
+26H-03,SHORE,MD-EX-010,18,PERSON_TRIP,618000,11124000,DECEMBER OFFER REFERENCE,candidate supplier must match definition or approved supplier substitution
+26H-03,CREW,EXISTING_WORKFORCE_JOURNAL,1,TRIP,102600000,102600000,LIVE JOURNAL WORKFORCE APPROVED,preserve and map WORKFORCE category to reporting CREW once; do not duplicate
+26H-03,CREW,SIM_INTERNAL_SUPPORT,10,PERSON_DAY,450000,4500000,PROPOSED INTERNAL ALLOCATION,"synthetic support allocation assumption, no payroll payable"
+26H-03,CREW,SIM_INTERNAL_MANAGEMENT,2,SHIFT,1000000,2000000,PROPOSED INTERNAL ALLOCATION,"shared management allocations, not supplier performer headcount"
+26H-03,EQUIPMENT,EC-EQUIPMENT-POS,3,DEVICE_TRIP,250000,750000,2026-12-04 ESTIMATE,"three candidate POS locations, actual device count must resolve"
+26H-03,EQUIPMENT,EC-EQUIPMENT-BLE,409,DEVICE_TRIP,80000,32720000,2026-12-04 ESTIMATE,assumes one BLE per boarded passenger; validate installed inventory
+26H-03,EQUIPMENT,EC-EQUIPMENT-SAFETY,1,TRIP,2500000,2500000,2026-12-04 ESTIMATE,not a safety certificate
+26H-03,INSURANCE,INS-VN-LOW,818,PERSON_DAY,17000,13906000,2026-12-04 ESTIMATE,candidate risk; validate actual program and insurance eligibility; no policy issued
+26H-03,OTHER,PRD26-OTHER-CONTINGENCY,1,TRIP,10000000,10000000,2026-12-07 ESTIMATE,"budget only, not paid or actual expense"
+26H-04,VESSEL,EC-VESSEL-CHARTER,2,DAY,42000000,84000000,2026-12-04 ESTIMATE,charter assumption excludes crew; confirm charter terms
+26H-04,VESSEL,PRD26-VESSEL-MAINTENANCE,2,DAY,3500000,7000000,2026-12-07 ESTIMATE,only if outside charter
+26H-04,VESSEL,PRD26-VESSEL-CLEANING,1,TRIP,8000000,8000000,2026-12-07 ESTIMATE,"technical/turnaround cleaning only, not cabin workforce"
+26H-04,FUEL,EC-FUEL,2,DAY,28000000,56000000,2026-12-04 ESTIMATE,"day based proxy, actual fuel logs unavailable"
+26H-04,PORT,EC-PORT-AGENCY,3,CALL,3500000,10500000,DECEMBER ESTIMATE,three physical calls; validate charging basis; L berth size assumption
+26H-04,PORT,PRD26-PORT-BERTH-L,3,CALL,50000000,150000000,DECEMBER ESTIMATE,three physical calls; validate charging basis; L berth size assumption
+26H-04,PORT,PRD26-PORT-PILOT,3,CALL,8000000,24000000,DECEMBER ESTIMATE,three physical calls; validate charging basis; L berth size assumption
+26H-04,PORT,PRD26-PORT-WASTE,3,CALL,3500000,10500000,DECEMBER ESTIMATE,three physical calls; validate charging basis; L berth size assumption
+26H-04,PORT,PRD26-PORT-WATER,3,CALL,5000000,15000000,DECEMBER ESTIMATE,three physical calls; validate charging basis; L berth size assumption
+26H-04,SERVICE,MD-SVC-001,243,MEAL,108000,26244000,"DECEMBER OFFER REFERENCE, NOT HISTORICAL CONTRACT","ALL_IN reference; optional offer quantity is capacity provision, not actual sales"
+26H-04,SERVICE,MD-SVC-002,243,MEAL,150000,36450000,"DECEMBER OFFER REFERENCE, NOT HISTORICAL CONTRACT","ALL_IN reference; optional offer quantity is capacity provision, not actual sales"
+26H-04,SERVICE,MD-SVC-006,94,CUP,33000,3102000,"DECEMBER OFFER REFERENCE, NOT HISTORICAL CONTRACT","ALL_IN reference; optional offer quantity is capacity provision, not actual sales"
+26H-04,SERVICE,MD-SVC-009,76,GLASS,54000,4104000,"DECEMBER OFFER REFERENCE, NOT HISTORICAL CONTRACT","ALL_IN reference; optional offer quantity is capacity provision, not actual sales"
+26H-04,SERVICE,MD-SVC-025,20,SESSION,90000,1800000,"DECEMBER OFFER REFERENCE, NOT HISTORICAL CONTRACT","ALL_IN reference; optional offer quantity is capacity provision, not actual sales"
+26H-04,ACTIVITY,MD-ACT-003,3,SESSION,250000,750000,DECEMBER ESTIMATE/OFFER,quiz direct nonlabor reference not complete supplier labor; obtain simulated all-in quote
+26H-04,ACTIVITY,MD-ACT-014,1,SESSION,350000,350000,DECEMBER ESTIMATE/OFFER,quiz direct nonlabor reference not complete supplier labor; obtain simulated all-in quote
+26H-04,ACTIVITY,MD-ACT-007,1,SESSION,350000,350000,DECEMBER ESTIMATE/OFFER,quiz direct nonlabor reference not complete supplier labor; obtain simulated all-in quote
+26H-04,SHORE,MD-EX-007,22,PERSON_TRIP,423000,9306000,DECEMBER OFFER REFERENCE,candidate supplier must match definition or approved supplier substitution
+26H-04,CREW,EXISTING_WORKFORCE_JOURNAL,1,TRIP,102600000,102600000,LIVE JOURNAL WORKFORCE APPROVED,preserve and map WORKFORCE category to reporting CREW once; do not duplicate
+26H-04,CREW,SIM_INTERNAL_SUPPORT,12,PERSON_DAY,450000,5400000,PROPOSED INTERNAL ALLOCATION,"synthetic support allocation assumption, no payroll payable"
+26H-04,CREW,SIM_INTERNAL_MANAGEMENT,2,SHIFT,1000000,2000000,PROPOSED INTERNAL ALLOCATION,"shared management allocations, not supplier performer headcount"
+26H-04,EQUIPMENT,EC-EQUIPMENT-POS,3,DEVICE_TRIP,250000,750000,2026-12-04 ESTIMATE,"three candidate POS locations, actual device count must resolve"
+26H-04,EQUIPMENT,EC-EQUIPMENT-BLE,466,DEVICE_TRIP,80000,37280000,2026-12-04 ESTIMATE,assumes one BLE per boarded passenger; validate installed inventory
+26H-04,EQUIPMENT,EC-EQUIPMENT-SAFETY,1,TRIP,2500000,2500000,2026-12-04 ESTIMATE,not a safety certificate
+26H-04,INSURANCE,INS-VN-LOW,932,PERSON_DAY,17000,15844000,2026-12-04 ESTIMATE,candidate risk; validate actual program and insurance eligibility; no policy issued
+26H-04,OTHER,PRD26-OTHER-CONTINGENCY,1,TRIP,10000000,10000000,2026-12-07 ESTIMATE,"budget only, not paid or actual expense"
+26H-05,VESSEL,EC-VESSEL-CHARTER,2,DAY,42000000,84000000,2026-12-04 ESTIMATE,charter assumption excludes crew; confirm charter terms
+26H-05,VESSEL,PRD26-VESSEL-MAINTENANCE,2,DAY,3500000,7000000,2026-12-07 ESTIMATE,only if outside charter
+26H-05,VESSEL,PRD26-VESSEL-CLEANING,1,TRIP,8000000,8000000,2026-12-07 ESTIMATE,"technical/turnaround cleaning only, not cabin workforce"
+26H-05,FUEL,EC-FUEL,2,DAY,28000000,56000000,2026-12-04 ESTIMATE,"day based proxy, actual fuel logs unavailable"
+26H-05,PORT,EC-PORT-AGENCY,3,CALL,3500000,10500000,DECEMBER ESTIMATE,three physical calls; validate charging basis; L berth size assumption
+26H-05,PORT,PRD26-PORT-BERTH-L,3,CALL,50000000,150000000,DECEMBER ESTIMATE,three physical calls; validate charging basis; L berth size assumption
+26H-05,PORT,PRD26-PORT-PILOT,3,CALL,8000000,24000000,DECEMBER ESTIMATE,three physical calls; validate charging basis; L berth size assumption
+26H-05,PORT,PRD26-PORT-WASTE,3,CALL,3500000,10500000,DECEMBER ESTIMATE,three physical calls; validate charging basis; L berth size assumption
+26H-05,PORT,PRD26-PORT-WATER,3,CALL,5000000,15000000,DECEMBER ESTIMATE,three physical calls; validate charging basis; L berth size assumption
+26H-05,SERVICE,MD-SVC-001,253,MEAL,108000,27324000,"DECEMBER OFFER REFERENCE, NOT HISTORICAL CONTRACT","ALL_IN reference; optional offer quantity is capacity provision, not actual sales"
+26H-05,SERVICE,MD-SVC-002,253,MEAL,150000,37950000,"DECEMBER OFFER REFERENCE, NOT HISTORICAL CONTRACT","ALL_IN reference; optional offer quantity is capacity provision, not actual sales"
+26H-05,SERVICE,MD-SVC-006,96,CUP,33000,3168000,"DECEMBER OFFER REFERENCE, NOT HISTORICAL CONTRACT","ALL_IN reference; optional offer quantity is capacity provision, not actual sales"
+26H-05,SERVICE,MD-SVC-009,82,GLASS,54000,4428000,"DECEMBER OFFER REFERENCE, NOT HISTORICAL CONTRACT","ALL_IN reference; optional offer quantity is capacity provision, not actual sales"
+26H-05,SERVICE,MD-SVC-015,18,SESSION,390000,7020000,"DECEMBER OFFER REFERENCE, NOT HISTORICAL CONTRACT","ALL_IN reference; optional offer quantity is capacity provision, not actual sales"
+26H-05,ACTIVITY,MD-ACT-003,3,SESSION,250000,750000,DECEMBER ESTIMATE/OFFER,quiz direct nonlabor reference not complete supplier labor; obtain simulated all-in quote
+26H-05,ACTIVITY,MD-ACT-001,1,SESSION,15000000,15000000,DECEMBER ESTIMATE/OFFER,quiz direct nonlabor reference not complete supplier labor; obtain simulated all-in quote
+26H-05,ACTIVITY,MD-ACT-008,1,SESSION,350000,350000,DECEMBER ESTIMATE/OFFER,quiz direct nonlabor reference not complete supplier labor; obtain simulated all-in quote
+26H-05,SHORE,MD-EX-015,24,PERSON_TRIP,293000,7032000,DECEMBER OFFER REFERENCE,candidate supplier must match definition or approved supplier substitution
+26H-05,CREW,EXISTING_WORKFORCE_JOURNAL,1,TRIP,102600000,102600000,LIVE JOURNAL WORKFORCE APPROVED,preserve and map WORKFORCE category to reporting CREW once; do not duplicate
+26H-05,CREW,SIM_INTERNAL_SUPPORT,12,PERSON_DAY,450000,5400000,PROPOSED INTERNAL ALLOCATION,"synthetic support allocation assumption, no payroll payable"
+26H-05,CREW,SIM_INTERNAL_MANAGEMENT,2,SHIFT,1000000,2000000,PROPOSED INTERNAL ALLOCATION,"shared management allocations, not supplier performer headcount"
+26H-05,EQUIPMENT,EC-EQUIPMENT-POS,3,DEVICE_TRIP,250000,750000,2026-12-04 ESTIMATE,"three candidate POS locations, actual device count must resolve"
+26H-05,EQUIPMENT,EC-EQUIPMENT-BLE,486,DEVICE_TRIP,80000,38880000,2026-12-04 ESTIMATE,assumes one BLE per boarded passenger; validate installed inventory
+26H-05,EQUIPMENT,EC-EQUIPMENT-SAFETY,1,TRIP,2500000,2500000,2026-12-04 ESTIMATE,not a safety certificate
+26H-05,INSURANCE,INS-VN-LOW,972,PERSON_DAY,17000,16524000,2026-12-04 ESTIMATE,candidate risk; validate actual program and insurance eligibility; no policy issued
+26H-05,OTHER,PRD26-OTHER-CONTINGENCY,1,TRIP,10000000,10000000,2026-12-07 ESTIMATE,"budget only, not paid or actual expense"
+26H-06,VESSEL,EC-VESSEL-CHARTER,2,DAY,42000000,84000000,2026-12-04 ESTIMATE,charter assumption excludes crew; confirm charter terms
+26H-06,VESSEL,PRD26-VESSEL-MAINTENANCE,2,DAY,3500000,7000000,2026-12-07 ESTIMATE,only if outside charter
+26H-06,VESSEL,PRD26-VESSEL-CLEANING,1,TRIP,8000000,8000000,2026-12-07 ESTIMATE,"technical/turnaround cleaning only, not cabin workforce"
+26H-06,FUEL,EC-FUEL,2,DAY,28000000,56000000,2026-12-04 ESTIMATE,"day based proxy, actual fuel logs unavailable"
+26H-06,PORT,EC-PORT-AGENCY,3,CALL,3500000,10500000,DECEMBER ESTIMATE,three physical calls; validate charging basis; L berth size assumption
+26H-06,PORT,PRD26-PORT-BERTH-L,3,CALL,50000000,150000000,DECEMBER ESTIMATE,three physical calls; validate charging basis; L berth size assumption
+26H-06,PORT,PRD26-PORT-PILOT,3,CALL,8000000,24000000,DECEMBER ESTIMATE,three physical calls; validate charging basis; L berth size assumption
+26H-06,PORT,PRD26-PORT-WASTE,3,CALL,3500000,10500000,DECEMBER ESTIMATE,three physical calls; validate charging basis; L berth size assumption
+26H-06,PORT,PRD26-PORT-WATER,3,CALL,5000000,15000000,DECEMBER ESTIMATE,three physical calls; validate charging basis; L berth size assumption
+26H-06,SERVICE,MD-SVC-001,214,MEAL,108000,23112000,"DECEMBER OFFER REFERENCE, NOT HISTORICAL CONTRACT","ALL_IN reference; optional offer quantity is capacity provision, not actual sales"
+26H-06,SERVICE,MD-SVC-002,214,MEAL,150000,32100000,"DECEMBER OFFER REFERENCE, NOT HISTORICAL CONTRACT","ALL_IN reference; optional offer quantity is capacity provision, not actual sales"
+26H-06,SERVICE,MD-SVC-006,83,CUP,33000,2739000,"DECEMBER OFFER REFERENCE, NOT HISTORICAL CONTRACT","ALL_IN reference; optional offer quantity is capacity provision, not actual sales"
+26H-06,SERVICE,MD-SVC-009,67,GLASS,54000,3618000,"DECEMBER OFFER REFERENCE, NOT HISTORICAL CONTRACT","ALL_IN reference; optional offer quantity is capacity provision, not actual sales"
+26H-06,SERVICE,OP-SVC-001,32,MEAL,294000,9408000,"DECEMBER OFFER REFERENCE, NOT HISTORICAL CONTRACT","ALL_IN reference; optional offer quantity is capacity provision, not actual sales"
+26H-06,ACTIVITY,MD-ACT-003,3,SESSION,250000,750000,DECEMBER ESTIMATE/OFFER,quiz direct nonlabor reference not complete supplier labor; obtain simulated all-in quote
+26H-06,ACTIVITY,OP-ACT-005,1,SESSION,350000,350000,DECEMBER ESTIMATE/OFFER,quiz direct nonlabor reference not complete supplier labor; obtain simulated all-in quote
+26H-06,ACTIVITY,MD-ACT-007,1,SESSION,350000,350000,DECEMBER ESTIMATE/OFFER,quiz direct nonlabor reference not complete supplier labor; obtain simulated all-in quote
+26H-06,SHORE,MD-EX-017,16,PERSON_TRIP,338000,5408000,DECEMBER OFFER REFERENCE,candidate supplier must match definition or approved supplier substitution
+26H-06,CREW,EXISTING_WORKFORCE_JOURNAL,1,TRIP,102600000,102600000,LIVE JOURNAL WORKFORCE APPROVED,preserve and map WORKFORCE category to reporting CREW once; do not duplicate
+26H-06,CREW,SIM_INTERNAL_SUPPORT,10,PERSON_DAY,450000,4500000,PROPOSED INTERNAL ALLOCATION,"synthetic support allocation assumption, no payroll payable"
+26H-06,CREW,SIM_INTERNAL_MANAGEMENT,2,SHIFT,1000000,2000000,PROPOSED INTERNAL ALLOCATION,"shared management allocations, not supplier performer headcount"
+26H-06,EQUIPMENT,EC-EQUIPMENT-POS,3,DEVICE_TRIP,250000,750000,2026-12-04 ESTIMATE,"three candidate POS locations, actual device count must resolve"
+26H-06,EQUIPMENT,EC-EQUIPMENT-BLE,408,DEVICE_TRIP,80000,32640000,2026-12-04 ESTIMATE,assumes one BLE per boarded passenger; validate installed inventory
+26H-06,EQUIPMENT,EC-EQUIPMENT-SAFETY,1,TRIP,2500000,2500000,2026-12-04 ESTIMATE,not a safety certificate
+26H-06,INSURANCE,INS-VN-LOW,816,PERSON_DAY,17000,13872000,2026-12-04 ESTIMATE,candidate risk; validate actual program and insurance eligibility; no policy issued
+26H-06,OTHER,PRD26-OTHER-CONTINGENCY,1,TRIP,10000000,10000000,2026-12-07 ESTIMATE,"budget only, not paid or actual expense"
+26H-07,VESSEL,EC-VESSEL-CHARTER,2,DAY,42000000,84000000,2026-12-04 ESTIMATE,charter assumption excludes crew; confirm charter terms
+26H-07,VESSEL,PRD26-VESSEL-MAINTENANCE,2,DAY,3500000,7000000,2026-12-07 ESTIMATE,only if outside charter
+26H-07,VESSEL,PRD26-VESSEL-CLEANING,1,TRIP,8000000,8000000,2026-12-07 ESTIMATE,"technical/turnaround cleaning only, not cabin workforce"
+26H-07,FUEL,EC-FUEL,2,DAY,28000000,56000000,2026-12-04 ESTIMATE,"day based proxy, actual fuel logs unavailable"
+26H-07,PORT,EC-PORT-AGENCY,3,CALL,3500000,10500000,DECEMBER ESTIMATE,three physical calls; validate charging basis; L berth size assumption
+26H-07,PORT,PRD26-PORT-BERTH-L,3,CALL,50000000,150000000,DECEMBER ESTIMATE,three physical calls; validate charging basis; L berth size assumption
+26H-07,PORT,PRD26-PORT-PILOT,3,CALL,8000000,24000000,DECEMBER ESTIMATE,three physical calls; validate charging basis; L berth size assumption
+26H-07,PORT,PRD26-PORT-WASTE,3,CALL,3500000,10500000,DECEMBER ESTIMATE,three physical calls; validate charging basis; L berth size assumption
+26H-07,PORT,PRD26-PORT-WATER,3,CALL,5000000,15000000,DECEMBER ESTIMATE,three physical calls; validate charging basis; L berth size assumption
+26H-07,SERVICE,MD-SVC-001,185,MEAL,108000,19980000,"DECEMBER OFFER REFERENCE, NOT HISTORICAL CONTRACT","ALL_IN reference; optional offer quantity is capacity provision, not actual sales"
+26H-07,SERVICE,MD-SVC-002,185,MEAL,150000,27750000,"DECEMBER OFFER REFERENCE, NOT HISTORICAL CONTRACT","ALL_IN reference; optional offer quantity is capacity provision, not actual sales"
+26H-07,SERVICE,MD-SVC-006,71,CUP,33000,2343000,"DECEMBER OFFER REFERENCE, NOT HISTORICAL CONTRACT","ALL_IN reference; optional offer quantity is capacity provision, not actual sales"
+26H-07,SERVICE,MD-SVC-009,59,GLASS,54000,3186000,"DECEMBER OFFER REFERENCE, NOT HISTORICAL CONTRACT","ALL_IN reference; optional offer quantity is capacity provision, not actual sales"
+26H-07,SERVICE,OP-SVC-003,22,SET,108000,2376000,"DECEMBER OFFER REFERENCE, NOT HISTORICAL CONTRACT","ALL_IN reference; optional offer quantity is capacity provision, not actual sales"
+26H-07,ACTIVITY,MD-ACT-003,2,SESSION,250000,500000,DECEMBER ESTIMATE/OFFER,quiz direct nonlabor reference not complete supplier labor; obtain simulated all-in quote
+26H-07,ACTIVITY,OP-ACT-003,1,SESSION,350000,350000,DECEMBER ESTIMATE/OFFER,quiz direct nonlabor reference not complete supplier labor; obtain simulated all-in quote
+26H-07,ACTIVITY,MD-ACT-008,1,SESSION,350000,350000,DECEMBER ESTIMATE/OFFER,quiz direct nonlabor reference not complete supplier labor; obtain simulated all-in quote
+26H-07,SHORE,MD-EX-020,16,PERSON_TRIP,423000,6768000,DECEMBER OFFER REFERENCE,candidate supplier must match definition or approved supplier substitution
+26H-07,CREW,EXISTING_WORKFORCE_JOURNAL,1,TRIP,85000000,85000000,LIVE JOURNAL WORKFORCE APPROVED,preserve and map WORKFORCE category to reporting CREW once; do not duplicate
+26H-07,CREW,SIM_INTERNAL_SUPPORT,8,PERSON_DAY,450000,3600000,PROPOSED INTERNAL ALLOCATION,"synthetic support allocation assumption, no payroll payable"
+26H-07,CREW,SIM_INTERNAL_MANAGEMENT,2,SHIFT,1000000,2000000,PROPOSED INTERNAL ALLOCATION,"shared management allocations, not supplier performer headcount"
+26H-07,EQUIPMENT,EC-EQUIPMENT-POS,3,DEVICE_TRIP,250000,750000,2026-12-04 ESTIMATE,"three candidate POS locations, actual device count must resolve"
+26H-07,EQUIPMENT,EC-EQUIPMENT-BLE,351,DEVICE_TRIP,80000,28080000,2026-12-04 ESTIMATE,assumes one BLE per boarded passenger; validate installed inventory
+26H-07,EQUIPMENT,EC-EQUIPMENT-SAFETY,1,TRIP,2500000,2500000,2026-12-04 ESTIMATE,not a safety certificate
+26H-07,INSURANCE,INS-VN-LOW,702,PERSON_DAY,17000,11934000,2026-12-04 ESTIMATE,candidate risk; validate actual program and insurance eligibility; no policy issued
+26H-07,OTHER,PRD26-OTHER-CONTINGENCY,1,TRIP,10000000,10000000,2026-12-07 ESTIMATE,"budget only, not paid or actual expense"
+26H-08,VESSEL,EC-VESSEL-CHARTER,2,DAY,42000000,84000000,2026-12-04 ESTIMATE,charter assumption excludes crew; confirm charter terms
+26H-08,VESSEL,PRD26-VESSEL-MAINTENANCE,2,DAY,3500000,7000000,2026-12-07 ESTIMATE,only if outside charter
+26H-08,VESSEL,PRD26-VESSEL-CLEANING,1,TRIP,8000000,8000000,2026-12-07 ESTIMATE,"technical/turnaround cleaning only, not cabin workforce"
+26H-08,FUEL,EC-FUEL,2,DAY,28000000,56000000,2026-12-04 ESTIMATE,"day based proxy, actual fuel logs unavailable"
+26H-08,PORT,EC-PORT-AGENCY,3,CALL,3500000,10500000,DECEMBER ESTIMATE,three physical calls; validate charging basis; L berth size assumption
+26H-08,PORT,PRD26-PORT-BERTH-L,3,CALL,50000000,150000000,DECEMBER ESTIMATE,three physical calls; validate charging basis; L berth size assumption
+26H-08,PORT,PRD26-PORT-PILOT,3,CALL,8000000,24000000,DECEMBER ESTIMATE,three physical calls; validate charging basis; L berth size assumption
+26H-08,PORT,PRD26-PORT-WASTE,3,CALL,3500000,10500000,DECEMBER ESTIMATE,three physical calls; validate charging basis; L berth size assumption
+26H-08,PORT,PRD26-PORT-WATER,3,CALL,5000000,15000000,DECEMBER ESTIMATE,three physical calls; validate charging basis; L berth size assumption
+26H-08,SERVICE,MD-SVC-001,243,MEAL,108000,26244000,"DECEMBER OFFER REFERENCE, NOT HISTORICAL CONTRACT","ALL_IN reference; optional offer quantity is capacity provision, not actual sales"
+26H-08,SERVICE,MD-SVC-002,243,MEAL,150000,36450000,"DECEMBER OFFER REFERENCE, NOT HISTORICAL CONTRACT","ALL_IN reference; optional offer quantity is capacity provision, not actual sales"
+26H-08,SERVICE,MD-SVC-006,93,CUP,33000,3069000,"DECEMBER OFFER REFERENCE, NOT HISTORICAL CONTRACT","ALL_IN reference; optional offer quantity is capacity provision, not actual sales"
+26H-08,SERVICE,MD-SVC-009,78,GLASS,54000,4212000,"DECEMBER OFFER REFERENCE, NOT HISTORICAL CONTRACT","ALL_IN reference; optional offer quantity is capacity provision, not actual sales"
+26H-08,SERVICE,MD-SVC-026,20,SESSION,108000,2160000,"DECEMBER OFFER REFERENCE, NOT HISTORICAL CONTRACT","ALL_IN reference; optional offer quantity is capacity provision, not actual sales"
+26H-08,ACTIVITY,MD-ACT-003,3,SESSION,250000,750000,DECEMBER ESTIMATE/OFFER,quiz direct nonlabor reference not complete supplier labor; obtain simulated all-in quote
+26H-08,ACTIVITY,MD-ACT-014,1,SESSION,350000,350000,DECEMBER ESTIMATE/OFFER,quiz direct nonlabor reference not complete supplier labor; obtain simulated all-in quote
+26H-08,ACTIVITY,OP-ACT-005,1,SESSION,350000,350000,DECEMBER ESTIMATE/OFFER,quiz direct nonlabor reference not complete supplier labor; obtain simulated all-in quote
+26H-08,SHORE,MD-EX-018,22,PERSON_TRIP,423000,9306000,DECEMBER OFFER REFERENCE,candidate supplier must match definition or approved supplier substitution
+26H-08,CREW,EXISTING_WORKFORCE_JOURNAL,1,TRIP,102600000,102600000,LIVE JOURNAL WORKFORCE APPROVED,preserve and map WORKFORCE category to reporting CREW once; do not duplicate
+26H-08,CREW,SIM_INTERNAL_SUPPORT,12,PERSON_DAY,450000,5400000,PROPOSED INTERNAL ALLOCATION,"synthetic support allocation assumption, no payroll payable"
+26H-08,CREW,SIM_INTERNAL_MANAGEMENT,2,SHIFT,1000000,2000000,PROPOSED INTERNAL ALLOCATION,"shared management allocations, not supplier performer headcount"
+26H-08,EQUIPMENT,EC-EQUIPMENT-POS,3,DEVICE_TRIP,250000,750000,2026-12-04 ESTIMATE,"three candidate POS locations, actual device count must resolve"
+26H-08,EQUIPMENT,EC-EQUIPMENT-BLE,466,DEVICE_TRIP,80000,37280000,2026-12-04 ESTIMATE,assumes one BLE per boarded passenger; validate installed inventory
+26H-08,EQUIPMENT,EC-EQUIPMENT-SAFETY,1,TRIP,2500000,2500000,2026-12-04 ESTIMATE,not a safety certificate
+26H-08,INSURANCE,INS-VN-LOW,932,PERSON_DAY,17000,15844000,2026-12-04 ESTIMATE,candidate risk; validate actual program and insurance eligibility; no policy issued
+26H-08,OTHER,PRD26-OTHER-CONTINGENCY,1,TRIP,10000000,10000000,2026-12-07 ESTIMATE,"budget only, not paid or actual expense"
+26H-09,VESSEL,EC-VESSEL-CHARTER,2,DAY,42000000,84000000,2026-12-04 ESTIMATE,charter assumption excludes crew; confirm charter terms
+26H-09,VESSEL,PRD26-VESSEL-MAINTENANCE,2,DAY,3500000,7000000,2026-12-07 ESTIMATE,only if outside charter
+26H-09,VESSEL,PRD26-VESSEL-CLEANING,1,TRIP,8000000,8000000,2026-12-07 ESTIMATE,"technical/turnaround cleaning only, not cabin workforce"
+26H-09,FUEL,EC-FUEL,2,DAY,28000000,56000000,2026-12-04 ESTIMATE,"day based proxy, actual fuel logs unavailable"
+26H-09,PORT,EC-PORT-AGENCY,3,CALL,3500000,10500000,DECEMBER ESTIMATE,three physical calls; validate charging basis; L berth size assumption
+26H-09,PORT,PRD26-PORT-BERTH-L,3,CALL,50000000,150000000,DECEMBER ESTIMATE,three physical calls; validate charging basis; L berth size assumption
+26H-09,PORT,PRD26-PORT-PILOT,3,CALL,8000000,24000000,DECEMBER ESTIMATE,three physical calls; validate charging basis; L berth size assumption
+26H-09,PORT,PRD26-PORT-WASTE,3,CALL,3500000,10500000,DECEMBER ESTIMATE,three physical calls; validate charging basis; L berth size assumption
+26H-09,PORT,PRD26-PORT-WATER,3,CALL,5000000,15000000,DECEMBER ESTIMATE,three physical calls; validate charging basis; L berth size assumption
+26H-09,SERVICE,MD-SVC-001,253,MEAL,108000,27324000,"DECEMBER OFFER REFERENCE, NOT HISTORICAL CONTRACT","ALL_IN reference; optional offer quantity is capacity provision, not actual sales"
+26H-09,SERVICE,MD-SVC-002,253,MEAL,150000,37950000,"DECEMBER OFFER REFERENCE, NOT HISTORICAL CONTRACT","ALL_IN reference; optional offer quantity is capacity provision, not actual sales"
+26H-09,SERVICE,MD-SVC-006,97,CUP,33000,3201000,"DECEMBER OFFER REFERENCE, NOT HISTORICAL CONTRACT","ALL_IN reference; optional offer quantity is capacity provision, not actual sales"
+26H-09,SERVICE,MD-SVC-009,81,GLASS,54000,4374000,"DECEMBER OFFER REFERENCE, NOT HISTORICAL CONTRACT","ALL_IN reference; optional offer quantity is capacity provision, not actual sales"
+26H-09,SERVICE,MD-SVC-015,20,SESSION,390000,7800000,"DECEMBER OFFER REFERENCE, NOT HISTORICAL CONTRACT","ALL_IN reference; optional offer quantity is capacity provision, not actual sales"
+26H-09,ACTIVITY,MD-ACT-003,3,SESSION,250000,750000,DECEMBER ESTIMATE/OFFER,quiz direct nonlabor reference not complete supplier labor; obtain simulated all-in quote
+26H-09,ACTIVITY,MD-ACT-001,1,SESSION,15000000,15000000,DECEMBER ESTIMATE/OFFER,quiz direct nonlabor reference not complete supplier labor; obtain simulated all-in quote
+26H-09,ACTIVITY,MD-ACT-007,1,SESSION,350000,350000,DECEMBER ESTIMATE/OFFER,quiz direct nonlabor reference not complete supplier labor; obtain simulated all-in quote
+26H-09,SHORE,MD-EX-017,18,PERSON_TRIP,338000,6084000,DECEMBER OFFER REFERENCE,candidate supplier must match definition or approved supplier substitution
+26H-09,CREW,EXISTING_WORKFORCE_JOURNAL,1,TRIP,102600000,102600000,LIVE JOURNAL WORKFORCE APPROVED,preserve and map WORKFORCE category to reporting CREW once; do not duplicate
+26H-09,CREW,SIM_INTERNAL_SUPPORT,12,PERSON_DAY,450000,5400000,PROPOSED INTERNAL ALLOCATION,"synthetic support allocation assumption, no payroll payable"
+26H-09,CREW,SIM_INTERNAL_MANAGEMENT,2,SHIFT,1000000,2000000,PROPOSED INTERNAL ALLOCATION,"shared management allocations, not supplier performer headcount"
+26H-09,EQUIPMENT,EC-EQUIPMENT-POS,3,DEVICE_TRIP,250000,750000,2026-12-04 ESTIMATE,"three candidate POS locations, actual device count must resolve"
+26H-09,EQUIPMENT,EC-EQUIPMENT-BLE,486,DEVICE_TRIP,80000,38880000,2026-12-04 ESTIMATE,assumes one BLE per boarded passenger; validate installed inventory
+26H-09,EQUIPMENT,EC-EQUIPMENT-SAFETY,1,TRIP,2500000,2500000,2026-12-04 ESTIMATE,not a safety certificate
+26H-09,INSURANCE,INS-VN-LOW,972,PERSON_DAY,17000,16524000,2026-12-04 ESTIMATE,candidate risk; validate actual program and insurance eligibility; no policy issued
+26H-09,OTHER,PRD26-OTHER-CONTINGENCY,1,TRIP,10000000,10000000,2026-12-07 ESTIMATE,"budget only, not paid or actual expense"
+26H-10,VESSEL,EC-VESSEL-CHARTER,2,DAY,42000000,84000000,2026-12-04 ESTIMATE,charter assumption excludes crew; confirm charter terms
+26H-10,VESSEL,PRD26-VESSEL-MAINTENANCE,2,DAY,3500000,7000000,2026-12-07 ESTIMATE,only if outside charter
+26H-10,VESSEL,PRD26-VESSEL-CLEANING,1,TRIP,8000000,8000000,2026-12-07 ESTIMATE,"technical/turnaround cleaning only, not cabin workforce"
+26H-10,FUEL,EC-FUEL,2,DAY,28000000,56000000,2026-12-04 ESTIMATE,"day based proxy, actual fuel logs unavailable"
+26H-10,PORT,EC-PORT-AGENCY,3,CALL,3500000,10500000,DECEMBER ESTIMATE,three physical calls; validate charging basis; L berth size assumption
+26H-10,PORT,PRD26-PORT-BERTH-L,3,CALL,50000000,150000000,DECEMBER ESTIMATE,three physical calls; validate charging basis; L berth size assumption
+26H-10,PORT,PRD26-PORT-PILOT,3,CALL,8000000,24000000,DECEMBER ESTIMATE,three physical calls; validate charging basis; L berth size assumption
+26H-10,PORT,PRD26-PORT-WASTE,3,CALL,3500000,10500000,DECEMBER ESTIMATE,three physical calls; validate charging basis; L berth size assumption
+26H-10,PORT,PRD26-PORT-WATER,3,CALL,5000000,15000000,DECEMBER ESTIMATE,three physical calls; validate charging basis; L berth size assumption
+26H-10,SERVICE,MD-SVC-001,243,MEAL,108000,26244000,"DECEMBER OFFER REFERENCE, NOT HISTORICAL CONTRACT","ALL_IN reference; optional offer quantity is capacity provision, not actual sales"
+26H-10,SERVICE,MD-SVC-002,243,MEAL,150000,36450000,"DECEMBER OFFER REFERENCE, NOT HISTORICAL CONTRACT","ALL_IN reference; optional offer quantity is capacity provision, not actual sales"
+26H-10,SERVICE,MD-SVC-006,95,CUP,33000,3135000,"DECEMBER OFFER REFERENCE, NOT HISTORICAL CONTRACT","ALL_IN reference; optional offer quantity is capacity provision, not actual sales"
+26H-10,SERVICE,MD-SVC-009,76,GLASS,54000,4104000,"DECEMBER OFFER REFERENCE, NOT HISTORICAL CONTRACT","ALL_IN reference; optional offer quantity is capacity provision, not actual sales"
+26H-10,SERVICE,OP-SVC-001,30,MEAL,294000,8820000,"DECEMBER OFFER REFERENCE, NOT HISTORICAL CONTRACT","ALL_IN reference; optional offer quantity is capacity provision, not actual sales"
+26H-10,ACTIVITY,MD-ACT-003,3,SESSION,250000,750000,DECEMBER ESTIMATE/OFFER,quiz direct nonlabor reference not complete supplier labor; obtain simulated all-in quote
+26H-10,ACTIVITY,OP-ACT-005,1,SESSION,350000,350000,DECEMBER ESTIMATE/OFFER,quiz direct nonlabor reference not complete supplier labor; obtain simulated all-in quote
+26H-10,ACTIVITY,MD-ACT-008,1,SESSION,350000,350000,DECEMBER ESTIMATE/OFFER,quiz direct nonlabor reference not complete supplier labor; obtain simulated all-in quote
+26H-10,SHORE,MD-EX-014,20,PERSON_TRIP,293000,5860000,DECEMBER OFFER REFERENCE,candidate supplier must match definition or approved supplier substitution
+26H-10,CREW,EXISTING_WORKFORCE_JOURNAL,1,TRIP,102600000,102600000,LIVE JOURNAL WORKFORCE APPROVED,preserve and map WORKFORCE category to reporting CREW once; do not duplicate
+26H-10,CREW,SIM_INTERNAL_SUPPORT,12,PERSON_DAY,450000,5400000,PROPOSED INTERNAL ALLOCATION,"synthetic support allocation assumption, no payroll payable"
+26H-10,CREW,SIM_INTERNAL_MANAGEMENT,2,SHIFT,1000000,2000000,PROPOSED INTERNAL ALLOCATION,"shared management allocations, not supplier performer headcount"
+26H-10,EQUIPMENT,EC-EQUIPMENT-POS,3,DEVICE_TRIP,250000,750000,2026-12-04 ESTIMATE,"three candidate POS locations, actual device count must resolve"
+26H-10,EQUIPMENT,EC-EQUIPMENT-BLE,468,DEVICE_TRIP,80000,37440000,2026-12-04 ESTIMATE,assumes one BLE per boarded passenger; validate installed inventory
+26H-10,EQUIPMENT,EC-EQUIPMENT-SAFETY,1,TRIP,2500000,2500000,2026-12-04 ESTIMATE,not a safety certificate
+26H-10,INSURANCE,INS-VN-LOW,936,PERSON_DAY,17000,15912000,2026-12-04 ESTIMATE,candidate risk; validate actual program and insurance eligibility; no policy issued
+26H-10,OTHER,PRD26-OTHER-CONTINGENCY,1,TRIP,10000000,10000000,2026-12-07 ESTIMATE,"budget only, not paid or actual expense"
+26H-11,VESSEL,EC-VESSEL-CHARTER,2,DAY,42000000,84000000,2026-12-04 ESTIMATE,charter assumption excludes crew; confirm charter terms
+26H-11,VESSEL,PRD26-VESSEL-MAINTENANCE,2,DAY,3500000,7000000,2026-12-07 ESTIMATE,only if outside charter
+26H-11,VESSEL,PRD26-VESSEL-CLEANING,1,TRIP,8000000,8000000,2026-12-07 ESTIMATE,"technical/turnaround cleaning only, not cabin workforce"
+26H-11,FUEL,EC-FUEL,2,DAY,28000000,56000000,2026-12-04 ESTIMATE,"day based proxy, actual fuel logs unavailable"
+26H-11,PORT,EC-PORT-AGENCY,3,CALL,3500000,10500000,DECEMBER ESTIMATE,three physical calls; validate charging basis; L berth size assumption
+26H-11,PORT,PRD26-PORT-BERTH-L,3,CALL,50000000,150000000,DECEMBER ESTIMATE,three physical calls; validate charging basis; L berth size assumption
+26H-11,PORT,PRD26-PORT-PILOT,3,CALL,8000000,24000000,DECEMBER ESTIMATE,three physical calls; validate charging basis; L berth size assumption
+26H-11,PORT,PRD26-PORT-WASTE,3,CALL,3500000,10500000,DECEMBER ESTIMATE,three physical calls; validate charging basis; L berth size assumption
+26H-11,PORT,PRD26-PORT-WATER,3,CALL,5000000,15000000,DECEMBER ESTIMATE,three physical calls; validate charging basis; L berth size assumption
+26H-11,SERVICE,MD-SVC-001,214,MEAL,108000,23112000,"DECEMBER OFFER REFERENCE, NOT HISTORICAL CONTRACT","ALL_IN reference; optional offer quantity is capacity provision, not actual sales"
+26H-11,SERVICE,MD-SVC-002,214,MEAL,150000,32100000,"DECEMBER OFFER REFERENCE, NOT HISTORICAL CONTRACT","ALL_IN reference; optional offer quantity is capacity provision, not actual sales"
+26H-11,SERVICE,MD-SVC-006,81,CUP,33000,2673000,"DECEMBER OFFER REFERENCE, NOT HISTORICAL CONTRACT","ALL_IN reference; optional offer quantity is capacity provision, not actual sales"
+26H-11,SERVICE,MD-SVC-009,69,GLASS,54000,3726000,"DECEMBER OFFER REFERENCE, NOT HISTORICAL CONTRACT","ALL_IN reference; optional offer quantity is capacity provision, not actual sales"
+26H-11,SERVICE,MD-SVC-019,28,DAY,90000,2520000,"DECEMBER OFFER REFERENCE, NOT HISTORICAL CONTRACT","ALL_IN reference; optional offer quantity is capacity provision, not actual sales"
+26H-11,ACTIVITY,MD-ACT-003,3,SESSION,250000,750000,DECEMBER ESTIMATE/OFFER,quiz direct nonlabor reference not complete supplier labor; obtain simulated all-in quote
+26H-11,ACTIVITY,MD-ACT-002,1,SESSION,15000000,15000000,DECEMBER ESTIMATE/OFFER,quiz direct nonlabor reference not complete supplier labor; obtain simulated all-in quote
+26H-11,ACTIVITY,OP-ACT-005,1,SESSION,350000,350000,DECEMBER ESTIMATE/OFFER,quiz direct nonlabor reference not complete supplier labor; obtain simulated all-in quote
+26H-11,SHORE,MD-EX-002,24,PERSON_TRIP,450000,10800000,DECEMBER OFFER REFERENCE,candidate supplier must match definition or approved supplier substitution
+26H-11,CREW,EXISTING_WORKFORCE_JOURNAL,1,TRIP,102600000,102600000,LIVE JOURNAL WORKFORCE APPROVED,preserve and map WORKFORCE category to reporting CREW once; do not duplicate
+26H-11,CREW,SIM_INTERNAL_SUPPORT,10,PERSON_DAY,450000,4500000,PROPOSED INTERNAL ALLOCATION,"synthetic support allocation assumption, no payroll payable"
+26H-11,CREW,SIM_INTERNAL_MANAGEMENT,2,SHIFT,1000000,2000000,PROPOSED INTERNAL ALLOCATION,"shared management allocations, not supplier performer headcount"
+26H-11,EQUIPMENT,EC-EQUIPMENT-POS,3,DEVICE_TRIP,250000,750000,2026-12-04 ESTIMATE,"three candidate POS locations, actual device count must resolve"
+26H-11,EQUIPMENT,EC-EQUIPMENT-BLE,409,DEVICE_TRIP,80000,32720000,2026-12-04 ESTIMATE,assumes one BLE per boarded passenger; validate installed inventory
+26H-11,EQUIPMENT,EC-EQUIPMENT-SAFETY,1,TRIP,2500000,2500000,2026-12-04 ESTIMATE,not a safety certificate
+26H-11,INSURANCE,INS-VN-LOW,818,PERSON_DAY,17000,13906000,2026-12-04 ESTIMATE,candidate risk; validate actual program and insurance eligibility; no policy issued
+26H-11,OTHER,PRD26-OTHER-CONTINGENCY,1,TRIP,10000000,10000000,2026-12-07 ESTIMATE,"budget only, not paid or actual expense"
+26H-12,VESSEL,EC-VESSEL-CHARTER,2,DAY,42000000,84000000,2026-12-04 ESTIMATE,charter assumption excludes crew; confirm charter terms
+26H-12,VESSEL,PRD26-VESSEL-MAINTENANCE,2,DAY,3500000,7000000,2026-12-07 ESTIMATE,only if outside charter
+26H-12,VESSEL,PRD26-VESSEL-CLEANING,1,TRIP,8000000,8000000,2026-12-07 ESTIMATE,"technical/turnaround cleaning only, not cabin workforce"
+26H-12,FUEL,EC-FUEL,2,DAY,28000000,56000000,2026-12-04 ESTIMATE,"day based proxy, actual fuel logs unavailable"
+26H-12,PORT,EC-PORT-AGENCY,3,CALL,3500000,10500000,DECEMBER ESTIMATE,three physical calls; validate charging basis; L berth size assumption
+26H-12,PORT,PRD26-PORT-BERTH-L,3,CALL,50000000,150000000,DECEMBER ESTIMATE,three physical calls; validate charging basis; L berth size assumption
+26H-12,PORT,PRD26-PORT-PILOT,3,CALL,8000000,24000000,DECEMBER ESTIMATE,three physical calls; validate charging basis; L berth size assumption
+26H-12,PORT,PRD26-PORT-WASTE,3,CALL,3500000,10500000,DECEMBER ESTIMATE,three physical calls; validate charging basis; L berth size assumption
+26H-12,PORT,PRD26-PORT-WATER,3,CALL,5000000,15000000,DECEMBER ESTIMATE,three physical calls; validate charging basis; L berth size assumption
+26H-12,SERVICE,MD-SVC-001,185,MEAL,108000,19980000,"DECEMBER OFFER REFERENCE, NOT HISTORICAL CONTRACT","ALL_IN reference; optional offer quantity is capacity provision, not actual sales"
+26H-12,SERVICE,MD-SVC-002,185,MEAL,150000,27750000,"DECEMBER OFFER REFERENCE, NOT HISTORICAL CONTRACT","ALL_IN reference; optional offer quantity is capacity provision, not actual sales"
+26H-12,SERVICE,MD-SVC-006,70,CUP,33000,2310000,"DECEMBER OFFER REFERENCE, NOT HISTORICAL CONTRACT","ALL_IN reference; optional offer quantity is capacity provision, not actual sales"
+26H-12,SERVICE,MD-SVC-009,59,GLASS,54000,3186000,"DECEMBER OFFER REFERENCE, NOT HISTORICAL CONTRACT","ALL_IN reference; optional offer quantity is capacity provision, not actual sales"
+26H-12,SERVICE,OP-SVC-003,20,SET,108000,2160000,"DECEMBER OFFER REFERENCE, NOT HISTORICAL CONTRACT","ALL_IN reference; optional offer quantity is capacity provision, not actual sales"
+26H-12,ACTIVITY,MD-ACT-003,2,SESSION,250000,500000,DECEMBER ESTIMATE/OFFER,quiz direct nonlabor reference not complete supplier labor; obtain simulated all-in quote
+26H-12,ACTIVITY,OP-ACT-003,1,SESSION,350000,350000,DECEMBER ESTIMATE/OFFER,quiz direct nonlabor reference not complete supplier labor; obtain simulated all-in quote
+26H-12,ACTIVITY,MD-ACT-007,1,SESSION,350000,350000,DECEMBER ESTIMATE/OFFER,quiz direct nonlabor reference not complete supplier labor; obtain simulated all-in quote
+26H-12,SHORE,MD-EX-017,14,PERSON_TRIP,338000,4732000,DECEMBER OFFER REFERENCE,candidate supplier must match definition or approved supplier substitution
+26H-12,CREW,EXISTING_WORKFORCE_JOURNAL,1,TRIP,85000000,85000000,LIVE JOURNAL WORKFORCE APPROVED,preserve and map WORKFORCE category to reporting CREW once; do not duplicate
+26H-12,CREW,SIM_INTERNAL_SUPPORT,8,PERSON_DAY,450000,3600000,PROPOSED INTERNAL ALLOCATION,"synthetic support allocation assumption, no payroll payable"
+26H-12,CREW,SIM_INTERNAL_MANAGEMENT,2,SHIFT,1000000,2000000,PROPOSED INTERNAL ALLOCATION,"shared management allocations, not supplier performer headcount"
+26H-12,EQUIPMENT,EC-EQUIPMENT-POS,3,DEVICE_TRIP,250000,750000,2026-12-04 ESTIMATE,"three candidate POS locations, actual device count must resolve"
+26H-12,EQUIPMENT,EC-EQUIPMENT-BLE,350,DEVICE_TRIP,80000,28000000,2026-12-04 ESTIMATE,assumes one BLE per boarded passenger; validate installed inventory
+26H-12,EQUIPMENT,EC-EQUIPMENT-SAFETY,1,TRIP,2500000,2500000,2026-12-04 ESTIMATE,not a safety certificate
+26H-12,INSURANCE,INS-VN-LOW,700,PERSON_DAY,17000,11900000,2026-12-04 ESTIMATE,candidate risk; validate actual program and insurance eligibility; no policy issued
+26H-12,OTHER,PRD26-OTHER-CONTINGENCY,1,TRIP,10000000,10000000,2026-12-07 ESTIMATE,"budget only, not paid or actual expense"

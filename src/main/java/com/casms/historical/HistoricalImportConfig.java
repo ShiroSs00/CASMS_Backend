@@ -64,8 +64,12 @@ public class HistoricalImportConfig {
     private int maxBackupAgeHours = 24;
     private String expectedStagingContentDigest = "";
     private String expectedWorkforceContentDigest = "";
-    private String repairOverlayPath = "database/fixtures/historical/CASMS_Historical_Integrity_Repair_R1.json";
-    private String expectedRepairOverlaySha256 = "5f1ae69ee53c450821ea40628125b8b24a94b948b43e8012376a2b7dba556ef2";
+    private String repairOverlayPath = "database/fixtures/historical/CASMS_Live_Scenario_Manifest.json";
+    private String expectedRepairOverlaySha256 = "47dee0051aab151e84bd80cf7b8ed23eae23d193ed413053b075059c833feb55";
+    private String repairBudgetCsvPath = "database/fixtures/historical/CASMS_Live_Voyage_Budget_Candidates.csv";
+    private String expectedRepairBudgetCsvSha256 = "7528ba1642846776552f1cbe947fead15577888b11a138511b3b99166882b8ca";
+    private String repairSqlPath = "database/fixtures/historical/CASMS_Historical_Complete_Business_Repair.sql";
+    private String expectedRepairSqlSha256 = "cd37ed5d49c7a2fbfdcfa30e318cc53319f659912a88fcf70f0d4d76de6a02bf";
     private String approvedRepairPlanHash = "";
     private String repairActor = "RELEASE-OPS";
 

@@ -111,11 +111,11 @@ public class CruiseServiceOperationalWindowService {
                     "OPERATIONAL_WINDOW_INVALID_TIME",
                     "Giờ kết thúc khung vận hành phải sau giờ bắt đầu.");
         }
-        if (input.requiredStaffCount() != null && input.requiredStaffCount() < 0) {
+        if (input.requiredStaffCount() != null && input.requiredStaffCount() < 1) {
             throw new BusinessException(
                     HttpStatus.UNPROCESSABLE_ENTITY,
                     "OPERATIONAL_WINDOW_INVALID_STAFF",
-                    "Số nhân viên hỗ trợ nội bộ không được âm.");
+                    "Số nhân sự thực hiện khung vận hành phải lớn hơn hoặc bằng 1.");
         }
         var cruise = cruises.findById(cruiseId)
                 .orElseThrow(() -> new EntityNotFoundException("Cruise not found: " + cruiseId));
@@ -178,9 +178,9 @@ public class CruiseServiceOperationalWindowService {
         target.setEndsAt(endsAt);
         int effectiveStaff = input.requiredStaffCount() != null
                 ? input.requiredStaffCount()
-                : (service.getDefaultRequiredStaff() != null && service.getDefaultRequiredStaff() >= 0
+                : (service.getDefaultRequiredStaff() != null && service.getDefaultRequiredStaff() >= 1
                         ? service.getDefaultRequiredStaff()
-                        : 0);
+                        : 1);
         target.setRequiredStaffCount(effectiveStaff);
         target.setStatus("ACTIVE");
         target.setNotes(input.notes() == null || input.notes().isBlank() ? null : input.notes().trim());

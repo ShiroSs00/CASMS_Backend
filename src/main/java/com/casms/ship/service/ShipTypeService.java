@@ -232,6 +232,12 @@ public class ShipTypeService {
         }
     }
 
+    @Transactional
+    public ShipResponse provisionForHistoricalReconstruction(UUID typeId, String shipName,
+            ShipOperationalProfile profile, String actor, UUID managerId) {
+        return provision(typeId, shipName.strip(), profile, actor, managerId);
+    }
+
     private ShipResponse provision(UUID id, String shipName, ShipOperationalProfile profile,
             String actor, UUID managerId) {
         ShipType type = lockType(id);

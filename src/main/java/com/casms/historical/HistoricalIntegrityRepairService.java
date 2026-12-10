@@ -1,5 +1,10 @@
 package com.casms.historical;
 
+import com.casms.ship.dto.request.ShipOperationalProfile;
+import com.casms.ship.service.CruiseMainflowService;
+import com.casms.ship.service.DepartureChargeResolver;
+import com.casms.ship.service.DepartureSaleTermsService;
+import com.casms.ship.service.ShipTypeService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
@@ -15,17 +20,18 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.sql.Date;
+import java.sql.Time;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.LocalTime;
 import java.time.OffsetDateTime;
+import java.time.ZoneId;
 import java.util.*;
 
 /**
- * CASMS-HIST-2026-06-11-INTEGRITY-R1:
- * Audited, idempotent, journal-scoped repair & DQ01-DQ17 verification service for the already imported
- * six-month historical dataset. Preserves original domain IDs, canonical financial totals,
- * non-historical cruises, and immutable import_journal / import_checkpoint tables.
+ * CASMS — Live-Linked In-Place Historical Reconstruction Service (12 COMPLETED cruises, 13 dossier tabs).
+ * Repairs CASMS-HIST-2026-06-11 in place without creating duplicate cruises or resetting the database.
  */
 @Slf4j
 @Service
@@ -33,32 +39,41 @@ import java.util.*;
 @RequiredArgsConstructor
 public class HistoricalIntegrityRepairService {
 
-    public static final String REPAIR_ID = "CASMS-HIST-2026-06-11-INTEGRITY-R1";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    public static final String REPAIR_ID = "CASMS-HIST-2026-06-11-LIVE-RECONSTRUCTION-V1";
+    private static final String PROVENANCE_TAG = "SYNTHETIC_HISTORICAL_RECONSTRUCTION:" + REPAIR_ID;
+    private static final ZoneId VN_ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
 
     private final JdbcTemplate jdbc;
     private final HistoricalImportConfig config;
     private final HistoricalImportJournal journal;
+    private final ObjectMapper objectMapper;
+    private final ShipTypeService shipTypeService;
+    private final CruiseMainflowService cruiseMainflowService;
+    private final DepartureChargeResolver departureChargeResolver;
+    private final jakarta.persistence.EntityManager entityManager;
 
     public record RepairPlan(
             String repairId,
             String datasetId,
             String targetId,
             String commitSha,
-            String overlayPath,
-            String overlaySha256,
+            String manifestSha256,
+            String budgetCsvSha256,
+            String sqlGuardSha256,
             String beforeStateFingerprint,
+            String nonHistoricalBaselineFingerprint,
             String repairPlanHash,
-            Map<String, Long> pendingCounts,
-            boolean goForApply,
-            List<String> blockers
+            Map<String, Long> preRepairFindings,
+            List<String> blockers,
+            boolean goForApply
     ) {}
 
     public record RepairApplySummary(
             String repairId,
+            String datasetId,
             String repairPlanHash,
             boolean noop,
-            Map<String, Integer> mutatedCounts,
+            Map<String, Long> actionCounts,
             String afterStateFingerprint
     ) {}
 
@@ -66,662 +81,255 @@ public class HistoricalIntegrityRepairService {
             String repairId,
             String datasetId,
             boolean passed,
-            Map<String, Long> gateFindings,
-            Map<String, Object> totals,
-            List<String> failedGates
+            Map<String, Long> remainingFindings,
+            Map<String, Object> financialReconciliation,
+            List<String> failedChecks
     ) {}
 
+    private record BudgetRow(
+            String voyageKey, String category, String costKey, BigDecimal quantity,
+            String unit, BigDecimal unitCostVnd, BigDecimal proposedBudgetVnd,
+            String source, String note
+    ) {}
+
+    // =========================================================================
+    // 1. READ-ONLY PLAN (FIX-05 row-content fingerprints + 3-artifact SHA-256)
+    // =========================================================================
+    @Transactional(readOnly = true)
     public RepairPlan buildRepairPlan(String datasetId) {
         List<String> blockers = new ArrayList<>();
-        String overlayPathStr = config.getRepairOverlayPath();
-        Path overlayPath = Path.of(overlayPathStr);
-        String overlaySha = "";
-        JsonNode overlay = null;
-        if (!Files.isRegularFile(overlayPath)) {
-            blockers.add("REPAIR_OVERLAY_MISSING: " + overlayPathStr);
-        } else {
-            try {
-                byte[] bytes = Files.readAllBytes(overlayPath);
-                overlaySha = sha256Hex(bytes);
-                if (config.getExpectedRepairOverlaySha256() != null && !config.getExpectedRepairOverlaySha256().isBlank()
-                        && !config.getExpectedRepairOverlaySha256().trim().equalsIgnoreCase(overlaySha)) {
-                    blockers.add("REPAIR_OVERLAY_SHA_MISMATCH: expected=" + config.getExpectedRepairOverlaySha256() + ", actual=" + overlaySha);
-                }
-                overlay = MAPPER.readTree(bytes);
-            } catch (Exception ex) {
-                blockers.add("REPAIR_OVERLAY_PARSE_ERROR: " + ex.getMessage());
-            }
-        }
+        String manifestSha = hashConfiguredFile(config.getRepairOverlayPath(), config.getExpectedRepairOverlaySha256(), "manifest", blockers);
+        String budgetSha = hashConfiguredFile(config.getRepairBudgetCsvPath(), config.getExpectedRepairBudgetCsvSha256(), "budget_csv", blockers);
+        String sqlSha = hashConfiguredFile(config.getRepairSqlPath(), config.getExpectedRepairSqlSha256(), "repair_sql", blockers);
 
-        // Verify original dataset was imported and has 12 COMPLETED cruises
-        long importedCruises = queryLong("""
+        long histCruises = queryLong("""
                 SELECT COUNT(*) FROM casms_history_input.import_journal j
                 JOIN public."Cruise" c ON c.cruise_id = j.domain_id
-                WHERE j.dataset_id=? AND j.entity_type='CRUISE' AND c.status='COMPLETED'
+                WHERE j.dataset_id=? AND j.entity_type='CRUISE' AND c.status::text='COMPLETED'
                 """, datasetId);
-        if (importedCruises != 12) {
-            blockers.add("IMPORTED_COMPLETED_CRUISES_MISMATCH: expected=12, actual=" + importedCruises);
+        if (histCruises != 12) {
+            blockers.add("Expected 12 existing COMPLETED historical cruises in place, found " + histCruises);
         }
 
-        // Validate overlay voyage identities match journal-owned cruises
-        if (overlay != null && overlay.has("voyages")) {
-            Map<String, UUID> cruiseByKey = loadJournalMap(datasetId, "CRUISE");
-            for (JsonNode v : overlay.get("voyages")) {
-                String vk = v.get("voyage_key").asText();
-                if (!cruiseByKey.containsKey(vk)) {
-                    blockers.add("OVERLAY_VOYAGE_NOT_IN_JOURNAL: " + vk);
-                }
-            }
-        }
+        String targetId = jdbc.query("""
+                SELECT target_database_id FROM public.casms_target_identity LIMIT 1
+                """, rs -> rs.next() ? rs.getString(1) : "UNPROVISIONED");
+        String commitSha = config.getExpectedCommitSha() == null ? "DEV" : config.getExpectedCommitSha().trim();
 
-        // Verify passenger ancestry integrity (05_repair_passenger_profiles_qa.sql guard)
-        long paxConflicts = queryLong("""
-                SELECT COUNT(*) FROM casms_history_input.passenger s
-                JOIN casms_history_input.import_journal pj ON pj.dataset_id=? AND pj.entity_type='PASSENGER' AND pj.source_key=s.passenger_key
-                JOIN public."Passenger" p ON p.passenger_id=pj.domain_id
-                LEFT JOIN casms_history_input.import_journal bpj ON bpj.dataset_id=pj.dataset_id AND bpj.entity_type='BOOKING_PASSENGER' AND bpj.source_key=s.passenger_key
-                LEFT JOIN casms_history_input.import_journal bj ON bj.dataset_id=pj.dataset_id AND bj.entity_type='BOOKING' AND bj.source_key=s.booking_key
-                LEFT JOIN public."BookingPassenger" bp ON bp.booking_passenger_id=bpj.domain_id
-                WHERE bp.booking_passenger_id IS NULL OR bj.domain_id IS NULL
-                   OR bp.passenger_id IS DISTINCT FROM p.passenger_id
-                   OR bp.booking_id IS DISTINCT FROM bj.domain_id
-                   OR p.full_name IS DISTINCT FROM s.full_name
-                   OR s.birth_date IS NULL OR nullif(btrim(s.nationality),'') IS NULL
-                   OR (p.date_of_birth IS NOT NULL AND p.date_of_birth IS DISTINCT FROM s.birth_date)
-                   OR (nullif(btrim(p.nationality),'') IS NOT NULL AND p.nationality IS DISTINCT FROM s.nationality)
-                """, datasetId);
-        if (paxConflicts > 0) {
-            blockers.add("PASSENGER_ANCESTRY_OR_PROFILE_CONFLICT: " + paxConflicts);
-        }
+        Map<String, Long> preFindings = collectDqFindings(datasetId);
+        String beforeStateFp = computeDatasetRowFingerprint(datasetId);
+        String nonHistFp = computeNonHistoricalRowFingerprint(datasetId);
 
-        Map<String, Long> pending = collectDqFindings(datasetId);
-        String beforeFp = computeDatasetStateFingerprint(datasetId);
-        String targetId = config.getExpectedTargetId() == null ? "" : config.getExpectedTargetId().trim();
-        String commitSha = config.getExpectedCommitSha() == null ? "" : config.getExpectedCommitSha().trim();
-
-        String canonical = "repairId=" + REPAIR_ID
-                + "|datasetId=" + datasetId
-                + "|targetId=" + targetId
-                + "|commitSha=" + commitSha
-                + "|overlaySha=" + overlaySha
-                + "|nonHistoricalFp=" + computeNonHistoricalBaselineFingerprint(datasetId);
-        String repairPlanHash = HistoricalImportJournal.sha256(canonical);
+        String planHash = HistoricalImportJournal.sha256(
+                "repairId=" + REPAIR_ID
+                        + "|datasetId=" + datasetId
+                        + "|targetId=" + targetId
+                        + "|commitSha=" + commitSha
+                        + "|manifestSha=" + manifestSha
+                        + "|budgetSha=" + budgetSha
+                        + "|sqlSha=" + sqlSha
+                        + "|beforeStateFp=" + beforeStateFp
+                        + "|nonHistoricalFp=" + nonHistFp);
 
         return new RepairPlan(
-                REPAIR_ID, datasetId, targetId, commitSha, overlayPathStr, overlaySha,
-                beforeFp, repairPlanHash, pending, blockers.isEmpty(), List.copyOf(blockers)
+                REPAIR_ID, datasetId, targetId, commitSha,
+                manifestSha, budgetSha, sqlSha,
+                beforeStateFp, nonHistFp, planHash,
+                preFindings, blockers, blockers.isEmpty()
         );
     }
 
+    // =========================================================================
+    // 2. ATOMIC IN-PLACE APPLY + IN-TRANSACTION VERIFY (FIX-05)
+    // =========================================================================
     @Transactional
     public RepairApplySummary applyRepair(RepairPlan plan, String actor) {
         if (!plan.goForApply()) {
-            throw new IllegalStateException("REPAIR_R1_BLOCKED: " + plan.blockers());
+            throw new IllegalStateException("Repair plan has blockers: " + plan.blockers());
         }
+        String datasetId = plan.datasetId();
         ensureRepairJournalTable();
 
-        String datasetId = plan.datasetId();
-        JsonNode overlay;
+        // Idempotent NOOP check: if this exact repairId + manifest/budget/sql hashes already completed & verified
+        long completedRuns = queryLong("""
+                SELECT COUNT(*) FROM casms_history_input.live_reconstruction_journal
+                WHERE repair_id=? AND dataset_id=? AND step_key='COMPLETE_RECONSTRUCTION'
+                  AND status='COMPLETED'
+                  AND after_json->>'manifestSha256'=?
+                  AND after_json->>'budgetCsvSha256'=?
+                  AND after_json->>'sqlGuardSha256'=?
+                """, REPAIR_ID, datasetId, plan.manifestSha256(), plan.budgetCsvSha256(), plan.sqlGuardSha256());
+        if (completedRuns > 0) {
+            RepairVerifyReport check = verifyRepair(datasetId);
+            if (check.passed()) {
+                log.info("In-place reconstruction {} already completed and verified — genuine NOOP.", REPAIR_ID);
+                return new RepairApplySummary(REPAIR_ID, datasetId, plan.repairPlanHash(), true,
+                        Map.of("noop", 1L), computeDatasetRowFingerprint(datasetId));
+            }
+        }
+
+        // Load manifest + budget CSV once (verified against plan SHA-256)
+        byte[] manifestBytes = readAndVerifyBytes(config.getRepairOverlayPath(), plan.manifestSha256(), "manifest");
+        byte[] budgetBytes = readAndVerifyBytes(config.getRepairBudgetCsvPath(), plan.budgetCsvSha256(), "budget_csv");
+        readAndVerifyBytes(config.getRepairSqlPath(), plan.sqlGuardSha256(), "repair_sql");
+
+        JsonNode manifest;
         try {
-            overlay = MAPPER.readTree(Files.readAllBytes(Path.of(plan.overlayPath())));
-        } catch (Exception ex) {
-            throw new IllegalStateException("Failed to read repair overlay: " + ex.getMessage(), ex);
+            manifest = objectMapper.readTree(manifestBytes);
+        } catch (Exception e) {
+            throw new IllegalStateException("Failed to parse scenario manifest JSON", e);
+        }
+        Map<String, List<BudgetRow>> budgetsByVoyage = parseBudgetCsv(new String(budgetBytes, StandardCharsets.UTF_8));
+        Map<String, Long> counts = new LinkedHashMap<>();
+
+        // Resolve real active company manager user IDs
+        UUID crmUserId = resolveActiveUserByRole("CRUISE_MANAGER");
+        UUID opsUserId = resolveActiveUserByRole("OPERATIONS_MANAGER");
+        UUID shipUserId = resolveActiveUserByRole("SHIP_MANAGER");
+        UUID asmUserId = resolveActiveUserByRole("ACTIVITY_SERVICE_MANAGER");
+        UUID bookingUserId = resolveActiveUserByRole("BOOKING_AGENT");
+        UUID financeUserId = resolveActiveUserByRole("FINANCE_OFFICER");
+        UUID hrUserId = resolveActiveUserByRole("HR_MANAGER");
+
+        // STEP A: Ensure active Employee profiles for the 6 company management/support accounts
+        long empCreated = ensureCompanyManagerEmployees(
+                Map.of(
+                        "CRUISE_MANAGER", crmUserId,
+                        "OPERATIONS_MANAGER", opsUserId,
+                        "SHIP_MANAGER", shipUserId,
+                        "ACTIVITY_SERVICE_MANAGER", asmUserId,
+                        "BOOKING_AGENT", bookingUserId,
+                        "FINANCE_OFFICER", financeUserId
+                ), hrUserId, datasetId);
+        counts.put("company_manager_employees_ensured", empCreated);
+
+        // STEP B: Provision second Conquest vessel via real ShipTypeService.provisionForHistoricalReconstruction
+        UUID cenLaViShipId = UUID.fromString("d70766e1-1922-47d2-9705-03286e7fefb3");
+        UUID cenLaViModelId = UUID.fromString("b96b4105-89eb-4941-9b36-868db5634a75");
+        UUID conquestTypeId = UUID.fromString(manifest.path("new_vessel_proposal").path("ship_type_id").asText());
+        UUID ship2Id = ensureSecondVessel(datasetId, conquestTypeId, shipUserId, actor);
+        UUID ship2ModelId = jdbc.queryForObject("""
+                SELECT ship_model_id FROM public."ShipModel" WHERE ship_id=? AND status='READY' LIMIT 1
+                """, UUID.class, ship2Id);
+        counts.put("second_vessel_provisioned", 1L);
+
+        // Ensure physical areas & POS terminals on BOTH ships (CenLaVi + OceVie Heritage)
+        Map<String, UUID> ship1ActivityAreas = configureShipAreasAndPos(cenLaViShipId, cenLaViModelId, datasetId);
+        Map<String, UUID> ship2ActivityAreas = configureShipAreasAndPos(ship2Id, ship2ModelId, datasetId);
+        UUID ship1TerminalId = resolveEnabledPosTerminal(cenLaViShipId);
+        UUID ship2TerminalId = resolveEnabledPosTerminal(ship2Id);
+        Map<String, UUID> ship1ServiceAreas = resolveServiceAreasByRole(cenLaViShipId, cenLaViModelId);
+        Map<String, UUID> ship2ServiceAreas = resolveServiceAreasByRole(ship2Id, ship2ModelId);
+        ensureShipCabinMappings(cenLaViShipId, shipUserId);
+        ensureShipCabinMappings(ship2Id, shipUserId);
+
+        // STEP C: Segregated DEMO-only synthetic historical catalogs (effective 2026-06-01..2026-12-01, zero overlap with live Dec 4+)
+        ensureSyntheticHistoricalTaxAndPortFees(manifest, datasetId);
+        Map<String, UUID> simRegDocIds = ensureSyntheticHistoricalRegulations(opsUserId, datasetId);
+        Map<String, UUID> simInsuranceSuppliers = ensureSyntheticHistoricalInsurancePlans(datasetId);
+        Map<String, UUID> simSupplyOfferings = ensureSyntheticHistoricalSupplyContracts(manifest, opsUserId, datasetId);
+
+        // STEP D: Reconstruct each of the 12 existing COMPLETED cruises IN PLACE
+        long voyagesReconstructed = 0;
+        long reviewsSnapshotted = 0;
+        for (JsonNode v : manifest.path("voyages")) {
+            String voyageKey = v.path("voyage_key").asText();
+            UUID cruiseId = UUID.fromString(v.path("cruise_id").asText());
+            boolean useShip2 = v.path("new_ship_provisioning_required").asBoolean(false);
+            UUID targetShipId = useShip2 ? ship2Id : cenLaViShipId;
+            UUID targetModelId = useShip2 ? ship2ModelId : cenLaViModelId;
+            UUID targetTerminalId = useShip2 ? ship2TerminalId : ship1TerminalId;
+            Map<String, UUID> actAreas = useShip2 ? ship2ActivityAreas : ship1ActivityAreas;
+            Map<String, UUID> svcAreas = useShip2 ? ship2ServiceAreas : ship1ServiceAreas;
+
+            // D1. Create/update scenario-specific Trip + TripScheduleVersion + TripPlanDay + TripPlanStop
+            TripRouteRefs routeRefs = ensureScenarioTripVersion(v, opsUserId, datasetId);
+
+            // D2. Remap ship & cabins atomically if assigned to Ship 2 (preserving exact cabin types & booking fares!)
+            UUID currentShipId = jdbc.queryForObject("SELECT ship_id FROM public.\"Cruise\" WHERE cruise_id=?", UUID.class, cruiseId);
+            if (!targetShipId.equals(currentShipId)) {
+                remapCruiseCabinsToShip(cruiseId, targetShipId);
+            }
+
+            // D3. Update Cruise in place (name, ship, source trip/version, scope, ports, actuals, commercial/guidance windows, private reg)
+            updateCruiseInPlace(cruiseId, v, targetShipId, routeRefs, crmUserId, opsUserId);
+
+            // D4. Rebuild Itinerary, ItineraryDay, CruiseStop, CruiseDestinationVisit from routeRefs
+            Map<Integer, UUID> stopIdsByOrder = rebuildItineraryAndStops(cruiseId, v, routeRefs);
+            UUID transitStopId = stopIdsByOrder.get(2);
+
+            // D5. Pin StaffingShipModel, V3 StaffingRequest, CruiseStaff (managers + internal support), Handoffs, PreparationSections
+            UUID staffingRequestId = reconstructStaffingAndGovernance(
+                    cruiseId, v, targetShipId, targetModelId, targetTerminalId, svcAreas,
+                    crmUserId, opsUserId, shipUserId, asmUserId, bookingUserId, financeUserId);
+
+            // D6. Reconstruct Program: OperationalWindows, OnboardActivities (fix existing 32 + add 2 free), ShoreExcursion + TourGroup, SupplyAssignments, POS Menu
+            reconstructProgramSupplyAndPos(
+                    cruiseId, v, targetShipId, targetModelId, targetTerminalId,
+                    transitStopId, staffingRequestId, actAreas, svcAreas, simSupplyOfferings,
+                    crmUserId, asmUserId, datasetId);
+
+            // D7. Reconstruct Commercial Tab 10: FarePackages, Prices, Benefits, PackageSelection, RoomPriceProposals, DepartureSaleTerms
+            reconstructCommercialAndPackages(cruiseId, v, targetShipId, crmUserId, opsUserId, financeUserId);
+
+            // D8. Reconstruct Insurance Tab 5: CruiseInsuranceSelection (CONFIRMED, BASELINE)
+            reconstructInsurance(cruiseId, v, simInsuranceSuppliers, financeUserId);
+
+            // D9. Reconstruct Regulations Tab 12: CruiseRegulationDocument (3 pinned synthetic historical docs)
+            reconstructRegulations(cruiseId, simRegDocIds);
+
+            // D10. Reconstruct Guidance Tab 11: GuidanceSession (3-5 groups of 100) + GuidanceSessionParticipant
+            reconstructGuidanceSessions(cruiseId, v, bookingUserId);
+
+            // D11. Reconstruct Economics Tab 2: 10-category CruiseCostLine (preserving existing WORKFORCE lines!) + CruiseOperatingBudgetReview
+            reconstructEconomics(cruiseId, v, routeRefs.versionId(), budgetsByVoyage.getOrDefault(voyageKey, List.of()), crmUserId, opsUserId);
+
+            // D12. Reconstruct Tab 13: Canonical CruisePlanReview snapshot + fingerprint + CruisePlanEvent history
+            // MUST run LAST after all 12 tabs are reconstructed!
+            String canonicalSnapshot = cruiseMainflowService.planSnapshotForArchival(cruiseId);
+            String canonicalFingerprint = cruiseMainflowService.snapshotFingerprint(canonicalSnapshot);
+            persistCanonicalPlanReviewAndEvents(cruiseId, v, canonicalSnapshot, canonicalFingerprint, crmUserId, opsUserId);
+
+            voyagesReconstructed++;
+            reviewsSnapshotted++;
+        }
+        counts.put("voyages_reconstructed", voyagesReconstructed);
+        counts.put("canonical_reviews_snapshotted", reviewsSnapshotted);
+
+        // STEP E: Mandatory IN-TRANSACTION VERIFY before commit (FIX-05)!
+        RepairVerifyReport verifyReport = verifyRepair(datasetId);
+        if (!verifyReport.passed()) {
+            throw new IllegalStateException("IN-TRANSACTION VERIFY FAILED — ROLLING BACK: " + verifyReport.failedChecks());
         }
 
-        UUID crmUserId = jdbc.queryForObject("SELECT user_id FROM public.\"User\" WHERE username='cruise_manager' LIMIT 1", UUID.class);
-        UUID opsUserId = jdbc.queryForObject("SELECT user_id FROM public.\"User\" WHERE username='ops_manager' LIMIT 1", UUID.class);
-        if (crmUserId == null || opsUserId == null) {
-            throw new IllegalStateException("REPAIR_R1_BLOCKED: Required demo managers cruise_manager / ops_manager not found.");
-        }
+        // Record immutable completion checkpoint in repair_journal
+        String afterStateFp = computeDatasetRowFingerprint(datasetId);
+        jdbc.update("""
+                INSERT INTO casms_history_input.live_reconstruction_journal(
+                    repair_id, dataset_id, step_key, entity_type, source_key, domain_id,
+                    status, actor, before_json, after_json, applied_at
+                ) VALUES (?,?, 'COMPLETE_RECONSTRUCTION', 'DATASET', ?, NULL, 'COMPLETED', ?, ?::jsonb, ?::jsonb, NOW())
+                ON CONFLICT (repair_id, dataset_id, step_key, entity_type, source_key)
+                DO UPDATE SET status='COMPLETED', actor=EXCLUDED.actor, after_json=EXCLUDED.after_json, applied_at=NOW()
+                """,
+                REPAIR_ID, datasetId, datasetId, actor,
+                toJson(Map.of("beforeStateFingerprint", plan.beforeStateFingerprint())),
+                toJson(Map.of(
+                        "repairPlanHash", plan.repairPlanHash(),
+                        "manifestSha256", plan.manifestSha256(),
+                        "budgetCsvSha256", plan.budgetCsvSha256(),
+                        "sqlGuardSha256", plan.sqlGuardSha256(),
+                        "afterStateFingerprint", afterStateFp,
+                        "voyagesReconstructed", voyagesReconstructed
+                )));
 
-        Map<String, UUID> cruiseByKey = loadJournalMap(datasetId, "CRUISE");
-        Map<String, UUID> itineraryByKey = loadJournalMap(datasetId, "ITINERARY");
-        Map<String, Integer> mutated = new LinkedHashMap<>();
-        List<Object[]> repairJournalBatch = new ArrayList<>();
-
-        // 1. DQ01 + DQ02 + DQ03 + DQ06: Cruises, Itineraries, Days, Stops, DestinationVisits, PlanReviews
-        int cruisesRepaired = 0, itinsRepaired = 0, daysRepaired = 0, stopsRepaired = 0, visitsInserted = 0, reviewsInserted = 0;
-
-        for (JsonNode v : overlay.get("voyages")) {
-            String vk = v.get("voyage_key").asText();
-            UUID cruiseId = cruiseByKey.get(vk);
-            UUID itinId = itineraryByKey.get(vk);
-            UUID srcTripId = UUID.fromString(v.get("source_trip_id").asText());
-            UUID srcVerId = UUID.fromString(v.get("source_version_id").asText());
-            UUID depPortId = UUID.fromString(v.get("departure_port_id").asText());
-            UUID retPortId = UUID.fromString(v.get("return_port_id").asText());
-            String depFactsJson = v.get("departure_port_facts").toString();
-            String retFactsJson = v.get("return_port_facts").toString();
-
-            int cUpd = jdbc.update("""
-                    UPDATE public."Cruise"
-                    SET source_trip_id = ?, source_version_id = ?,
-                        departure_port_id = ?, return_port_id = ?,
-                        preparation_coordinator_id = COALESCE(preparation_coordinator_id, ?)
-                    WHERE cruise_id = ?
-                      AND (source_trip_id IS DISTINCT FROM ? OR source_version_id IS DISTINCT FROM ?
-                           OR departure_port_id IS DISTINCT FROM ? OR return_port_id IS DISTINCT FROM ?
-                           OR preparation_coordinator_id IS NULL)
-                    """, srcTripId, srcVerId, depPortId, retPortId, crmUserId, cruiseId, srcTripId, srcVerId, depPortId, retPortId);
-            if (cUpd > 0) {
-                cruisesRepaired += cUpd;
-                repairJournalBatch.add(rjRow(datasetId, vk, "CRUISE", vk, cruiseId, "REPAIR_RELATION",
-                        "APPROVED_REFERENCE_TEMPLATE", "src=null", srcTripId + ":" + srcVerId, actor));
-            }
-
-            int iUpd = jdbc.update("""
-                    UPDATE public."Itinerary"
-                    SET departure_port_facts = ?::jsonb, return_port_facts = ?::jsonb
-                    WHERE itinerary_id = ?
-                      AND (departure_port_facts IS NULL OR return_port_facts IS NULL)
-                    """, depFactsJson, retFactsJson, itinId);
-            if (iUpd > 0) {
-                itinsRepaired += iUpd;
-                repairJournalBatch.add(rjRow(datasetId, vk, "ITINERARY", vk, itinId, "REPAIR_SNAPSHOT",
-                        "APPROVED_REFERENCE_TEMPLATE", "facts=null", "dep=" + depPortId + "|ret=" + retPortId, actor));
-            }
-
-            // Repair ItineraryDays (map day_number -> itinerary_day_id)
-            Map<Integer, UUID> dayIdByNumber = new LinkedHashMap<>();
-            for (var dRow : jdbc.queryForList("SELECT itinerary_day_id, day_number FROM public.\"ItineraryDay\" WHERE itinerary_id=?", itinId)) {
-                dayIdByNumber.put(((Number) dRow.get("day_number")).intValue(), (UUID) dRow.get("itinerary_day_id"));
-            }
-            for (JsonNode d : v.get("days")) {
-                int dayNum = d.get("day_number").asInt();
-                LocalDate localDate = LocalDate.parse(d.get("date").asText());
-                String dayType = d.get("day_type").asText();
-                String dayRole = d.get("day_role").asText();
-                String tz = d.get("ship_time_zone_id").asText();
-                UUID dayId = dayIdByNumber.get(dayNum);
-                if (dayId != null) {
-                    int dUpd = jdbc.update("""
-                            UPDATE public."ItineraryDay"
-                            SET date = ?, day_type = ?, day_role = ?, ship_time_zone_id = ?
-                            WHERE itinerary_day_id = ?
-                              AND (date IS DISTINCT FROM ? OR day_role IS DISTINCT FROM ? OR ship_time_zone_id IS DISTINCT FROM ?)
-                            """, Date.valueOf(localDate), dayType, dayRole, tz, dayId, Date.valueOf(localDate), dayRole, tz);
-                    daysRepaired += dUpd;
-                }
-            }
-
-            // Repair CruiseStops & CruiseDestinationVisits
-            Map<Integer, UUID> stopIdByOrder = new LinkedHashMap<>();
-            for (var sRow : jdbc.queryForList("SELECT cruise_stop_id, stop_order FROM public.\"CruiseStop\" WHERE itinerary_id=?", itinId)) {
-                stopIdByOrder.put(((Number) sRow.get("stop_order")).intValue(), (UUID) sRow.get("cruise_stop_id"));
-            }
-            for (JsonNode st : v.get("stops")) {
-                int stopOrder = st.get("stop_order").asInt();
-                UUID stopId = stopIdByOrder.get(stopOrder);
-                if (stopId == null) {
-                    throw new IllegalStateException("REPAIR_R1_STOP_MISSING: voyage=" + vk + " stop_order=" + stopOrder);
-                }
-                UUID sourceStopId = UUID.fromString(st.get("source_stop_id").asText());
-                UUID portId = UUID.fromString(st.get("port_id").asText());
-                UUID destId = st.hasNonNull("destination_id") ? UUID.fromString(st.get("destination_id").asText()) : null;
-                UUID arrDayId = dayIdByNumber.get(st.get("arrival_day_number").asInt());
-                UUID depDayId = dayIdByNumber.get(st.get("departure_day_number").asInt());
-                Timestamp plannedArr = Timestamp.from(OffsetDateTime.parse(st.get("planned_arrival").asText()).toInstant());
-                Timestamp plannedDep = Timestamp.from(OffsetDateTime.parse(st.get("planned_departure").asText()).toInstant());
-                Timestamp allAboard = st.hasNonNull("all_aboard_time") ? Timestamp.from(OffsetDateTime.parse(st.get("all_aboard_time").asText()).toInstant()) : null;
-                Timestamp disembarkStart = st.hasNonNull("disembarkation_starts_at") ? Timestamp.from(OffsetDateTime.parse(st.get("disembarkation_starts_at").asText()).toInstant()) : null;
-                Integer disembarkMin = st.hasNonNull("disembarkation_minutes") ? st.get("disembarkation_minutes").asInt() : null;
-                Integer tenderMin = st.hasNonNull("tender_transfer_minutes") ? st.get("tender_transfer_minutes").asInt() : null;
-                String callType = st.get("call_type").asText();
-                String arrMethod = st.get("arrival_method").asText();
-                String portFactsJson = st.get("port_facts").toString();
-                String windowEvJson = st.get("port_window_evidence").toString();
-
-                Timestamp disembarkPlannedArr = disembarkStart != null ? plannedArr : null;
-                int sUpd = jdbc.update("""
-                        UPDATE public."CruiseStop"
-                        SET source_stop_id = ?, port_id = ?, destination_id = ?,
-                            arrival_itinerary_day_id = ?, departure_itinerary_day_id = ?,
-                            planned_arrival = ?, planned_departure = ?,
-                            all_aboard_time = ?, disembarkation_starts_at = ?,
-                            disembarkation_minutes = ?, disembarkation_planned_arrival = ?,
-                            tender_transfer_minutes = ?,
-                            call_type = ?, arrival_method = ?,
-                            port_facts = ?::jsonb, port_window_evidence = ?::jsonb
-                        WHERE cruise_stop_id = ?
-                          AND (source_stop_id IS DISTINCT FROM ? OR port_facts IS NULL OR planned_arrival IS DISTINCT FROM ? OR planned_departure IS DISTINCT FROM ?)
-                        """, sourceStopId, portId, destId, arrDayId, depDayId,
-                        plannedArr, plannedDep, allAboard, disembarkStart, disembarkMin, disembarkPlannedArr, tenderMin,
-                        callType, arrMethod, portFactsJson, windowEvJson,
-                        stopId, sourceStopId, plannedArr, plannedDep);
-                if (sUpd > 0) {
-                    stopsRepaired += sUpd;
-                    repairJournalBatch.add(rjRow(datasetId, vk, "CRUISE_STOP", vk + ":stop:" + stopOrder, stopId,
-                            "REPAIR_SNAPSHOT", "APPROVED_REFERENCE_TEMPLATE", "whole_voyage_time",
-                            plannedArr.toInstant() + "->" + plannedDep.toInstant(), actor));
-                }
-
-                // Destination visits
-                for (JsonNode vis : st.get("destination_visits")) {
-                    UUID srcVisitId = UUID.fromString(vis.get("source_visit_id").asText());
-                    UUID visDestId = UUID.fromString(vis.get("destination_id").asText());
-                    int seq = vis.get("sequence").asInt();
-                    String destName = vis.get("destination_name_snapshot").asText();
-                    Long existsVis = jdbc.queryForObject("""
-                            SELECT COUNT(*) FROM public."CruiseDestinationVisit"
-                            WHERE cruise_stop_id = ? AND source_visit_id = ?
-                            """, Long.class, stopId, srcVisitId);
-                    if (existsVis == null || existsVis == 0) {
-                        UUID visitId = UUID.randomUUID();
-                        jdbc.update("""
-                                INSERT INTO public."CruiseDestinationVisit" (
-                                    visit_id, cruise_stop_id, destination_id, source_visit_id, sequence, destination_name_snapshot
-                                ) VALUES (?, ?, ?, ?, ?, ?)
-                                """, visitId, stopId, visDestId, srcVisitId, seq, destName);
-                        visitsInserted++;
-                        repairJournalBatch.add(rjRow(datasetId, vk, "CRUISE_DESTINATION_VISIT",
-                                vk + ":stop:" + stopOrder + ":visit:" + seq, visitId,
-                                "INSERT_MISSING", "APPROVED_REFERENCE_TEMPLATE", "none", destName, actor));
-                    }
-                }
-            }
-
-            // Ensure CruisePlanReview exists for OPS visibility (DQ06 / DQ16)
-            int rIns = jdbc.update("""
-                    INSERT INTO public."CruisePlanReview" (
-                        cruise_id, revision, status, submitted_by, submitted_at, reviewed_by, reviewed_at, reason, submitted_revision
-                    )
-                    SELECT c.cruise_id, COALESCE(c.revision, 1), 'APPROVED', ?, c.departure_datetime - interval '14 days',
-                           ?, c.departure_datetime - interval '10 days',
-                           'Synthetic historical completed voyage archive review (' || ? || ')', COALESCE(c.revision, 1)
-                    FROM public."Cruise" c WHERE c.cruise_id = ?
-                    ON CONFLICT (cruise_id) DO NOTHING
-                    """, crmUserId, opsUserId, REPAIR_ID, cruiseId);
-            reviewsInserted += rIns;
-        }
-        mutated.put("cruisesRepaired", cruisesRepaired);
-        mutated.put("itinerariesRepaired", itinsRepaired);
-        mutated.put("daysRepaired", daysRepaired);
-        mutated.put("stopsRepaired", stopsRepaired);
-        mutated.put("visitsInserted", visitsInserted);
-        mutated.put("reviewsInserted", reviewsInserted);
-
-        // 2. DQ04 + DQ12: Close OPEN historical OnboardActivity sessions & rebind 96 catalog CruiseStaffDuty rows + end all historical duties
-        int sessionsClosed = jdbc.update("""
-                UPDATE public."OnboardActivity" a
-                SET status = 'COMPLETED'
-                FROM casms_history_input.import_journal j
-                WHERE j.dataset_id = ? AND j.entity_type = 'CRUISE' AND a.cruise_id = j.domain_id
-                  AND NOT a.catalog_entry AND a.status = 'OPEN'
-                """, datasetId);
-        mutated.put("activitySessionsClosed", sessionsClosed);
-
-        int dutiesRebound = jdbc.update("""
-                WITH voyage_sessions AS (
-                    SELECT a.cruise_id, a.onboard_activity_id,
-                           row_number() OVER (PARTITION BY a.cruise_id ORDER BY a.start_time, a.onboard_activity_id) AS rn,
-                           count(*) OVER (PARTITION BY a.cruise_id) AS cnt
-                    FROM public."OnboardActivity" a
-                    JOIN casms_history_input.import_journal jc ON jc.dataset_id = ? AND jc.entity_type = 'CRUISE' AND jc.domain_id = a.cruise_id
-                    WHERE NOT a.catalog_entry
-                ), bad_duties AS (
-                    SELECT d.duty_id, cs.cruise_id,
-                           row_number() OVER (PARTITION BY cs.cruise_id ORDER BY d.duty_id) AS drn
-                    FROM casms_history_input.import_journal jd
-                    JOIN public."CruiseStaffDuty" d ON d.duty_id = jd.domain_id
-                    JOIN public."CruiseStaff" cs ON cs.cruise_staff_id = d.cruise_staff_id
-                    LEFT JOIN public."OnboardActivity" a ON a.onboard_activity_id = d.onboard_activity_id
-                    WHERE jd.dataset_id = ? AND jd.entity_type = 'INTERNAL_DUTY'
-                      AND d.onboard_activity_id IS NOT NULL
-                      AND (a.cruise_id IS DISTINCT FROM cs.cruise_id OR a.catalog_entry IS DISTINCT FROM false)
-                )
-                UPDATE public."CruiseStaffDuty" d
-                SET onboard_activity_id = vs.onboard_activity_id
-                FROM bad_duties bd
-                JOIN voyage_sessions vs ON vs.cruise_id = bd.cruise_id AND vs.rn = ((bd.drn - 1) % vs.cnt) + 1
-                WHERE d.duty_id = bd.duty_id
-                """, datasetId, datasetId);
-        mutated.put("activityDutiesRebound", dutiesRebound);
-
-        int dutiesClosed = jdbc.update("""
-                UPDATE public."CruiseStaffDuty" d
-                SET ended_at = COALESCE(d.ended_at, c.return_datetime),
-                    ended_by = COALESCE(d.ended_by, ?)
-                FROM casms_history_input.import_journal jd,
-                     public."CruiseStaff" cs,
-                     public."Cruise" c
-                WHERE jd.dataset_id = ? AND jd.entity_type = 'INTERNAL_DUTY' AND jd.domain_id = d.duty_id
-                  AND cs.cruise_staff_id = d.cruise_staff_id AND c.cruise_id = cs.cruise_id
-                  AND (d.ended_at IS NULL OR d.ended_by IS NULL)
-                """, opsUserId, datasetId);
-        mutated.put("dutiesClosed", dutiesClosed);
-
-        // 3. DQ10: Repair 5,080 Passenger birth_date, nationality, and synthetic non-PII protected document
-        int paxProfilesRepaired = jdbc.update("""
-                UPDATE public."Passenger" p
-                SET date_of_birth = COALESCE(p.date_of_birth, s.birth_date),
-                    nationality = COALESCE(NULLIF(btrim(p.nationality), ''), s.nationality),
-                    document_type = COALESCE(p.document_type, 'Passport'),
-                    document_number_protected = COALESCE(NULLIF(btrim(p.document_number_protected), ''), 'SYN-HIST-' || s.passenger_key)
-                FROM casms_history_input.passenger s
-                JOIN casms_history_input.import_journal j
-                  ON j.dataset_id = ? AND j.entity_type = 'PASSENGER' AND j.source_key = s.passenger_key
-                WHERE p.passenger_id = j.domain_id
-                  AND (p.date_of_birth IS NULL OR NULLIF(btrim(p.nationality), '') IS NULL
-                       OR p.document_type IS NULL OR NULLIF(btrim(p.document_number_protected), '') IS NULL)
-                """, datasetId);
-        mutated.put("passengerProfilesRepaired", paxProfilesRepaired);
-
-        // 4. DQ10: Booking.commercial_terms_snapshot is protected by an immutable DB trigger after insert
-        // (never disable triggers). BookingQuote & BookingContract carry the canonical commercial terms.
-        mutated.put("bookingCommercialTermsSkippedImmutable", 0);
-
-        // 4b. R2 Economics: Materialize deterministic synthetic retrospective CruiseCostLine rows from master EconomicsReferenceRate
-        // for VESSEL, FUEL, PORT, SERVICE, ACTIVITY, EQUIPMENT (preserving existing 24 CREW workforce cost lines untouched, paid_vnd=NULL)
-        int r2EconCostLinesInserted = jdbc.update("""
-                WITH h AS (
-                    SELECT v.*, j.domain_id AS cruise_id
-                    FROM casms_history_input.voyage v
-                    JOIN casms_history_input.import_journal j
-                      ON j.dataset_id = ? AND j.entity_type = 'CRUISE' AND j.source_key = v.voyage_key
-                ), fixed_need AS (
-                    SELECT h.voyage_key, h.cruise_id, n.rate_code, n.quantity, n.basis_note
-                    FROM h CROSS JOIN LATERAL (VALUES
-                        ('EC-VESSEL-CHARTER', ceil(extract(epoch FROM h.return_at - h.departure_at)/86400.0), 'elapsed_24h_rounded_up; charter_allocation'),
-                        ('EC-FUEL', ceil(extract(epoch FROM h.return_at - h.departure_at)/86400.0), 'elapsed_24h_rounded_up; fuel_estimate'),
-                        ('EC-PORT-AGENCY', (SELECT count(*) FROM public."CruiseStop" s JOIN public."Itinerary" i USING(itinerary_id) WHERE i.cruise_id=h.cruise_id)::numeric, 'materialized_port_calls'),
-                        ('EC-EQUIPMENT-POS', GREATEST(1, (SELECT count(DISTINCT ps.terminal_id) FROM public."PosSale" ps JOIN public."OnboardAccount" oa USING(onboard_account_id) WHERE oa.cruise_id=h.cruise_id))::numeric, 'distinct_pos_terminals_used'),
-                        ('EC-EQUIPMENT-SAFETY', 1::numeric, 'per_voyage_safety_equipment_estimate')
-                    ) n(rate_code, quantity, basis_note)
-                ), svc_need AS (
-                    SELECT h.voyage_key, h.cruise_id, 'EC-SVC-' || u.service_code AS rate_code,
-                           sum(u.quantity)::numeric AS quantity, 'completed_service_usage_units' AS basis_note
-                    FROM h
-                    JOIN casms_history_input.booking b ON b.voyage_key = h.voyage_key
-                    JOIN casms_history_input.passenger p USING(booking_key)
-                    JOIN casms_history_input.usage u USING(passenger_key)
-                    WHERE u.target_status = 'COMPLETED'
-                    GROUP BY 1, 2, 3
-                ), act_need AS (
-                    SELECT h.voyage_key, h.cruise_id, 'EC-ACT-' || a.activity_code AS rate_code,
-                           count(DISTINCT a.session_key)::numeric AS quantity, 'materialized_activity_sessions' AS basis_note
-                    FROM h
-                    JOIN casms_history_input.booking b ON b.voyage_key = h.voyage_key
-                    JOIN casms_history_input.passenger p USING(booking_key)
-                    JOIN casms_history_input.activity a USING(passenger_key)
-                    GROUP BY 1, 2, 3
-                ), all_need AS (
-                    SELECT * FROM fixed_need UNION ALL SELECT * FROM svc_need UNION ALL SELECT * FROM act_need
-                )
-                INSERT INTO public."CruiseCostLine" (
-                    cost_line_id, line_key, revision, cruise_id, rate_code, owner_role,
-                    category, description, unit, basis, quantity, unit_cost,
-                    committed_vnd, actual_vnd, paid_vnd,
-                    status, estimate_basis, evidence_ref, change_reason, actor_id
-                )
-                SELECT
-                    gen_random_uuid(), gen_random_uuid(), 1, n.cruise_id, r.rate_code,
-                    CASE r.category
-                        WHEN 'VESSEL' THEN 'SHIP_MANAGER'
-                        WHEN 'FUEL' THEN 'SHIP_MANAGER'
-                        WHEN 'PORT' THEN 'OPERATIONS_MANAGER'
-                        WHEN 'EQUIPMENT' THEN 'OPERATIONS_MANAGER'
-                        WHEN 'SERVICE' THEN 'ACTIVITY_SERVICE_MANAGER'
-                        WHEN 'ACTIVITY' THEN 'ACTIVITY_SERVICE_MANAGER'
-                        ELSE 'CRUISE_MANAGER'
-                    END,
-                    r.category,
-                    'Synthetic retrospective ' || r.category || ' cost (' || r.rate_code || ') - ' || n.voyage_key,
-                    r.unit, r.basis, n.quantity, r.unit_cost,
-                    round(n.quantity * r.unit_cost, 0),
-                    round(n.quantity * r.unit_cost, 0),
-                    NULL,
-                    'APPROVED',
-                    'RETROSPECTIVE_SIMULATION_FROM_MASTER_RATE:' || r.rate_code || '|' || n.basis_note,
-                    'SYNTHETIC_DEMO_R2:' || ?::text,
-                    'R2 system-linked retrospective economics reconstruction (not real payable)',
-                    ?
-                FROM all_need n
-                JOIN public."EconomicsReferenceRate" r ON r.rate_code = n.rate_code
-                WHERE NOT EXISTS (
-                    SELECT 1 FROM public."CruiseCostLine" existing
-                    WHERE existing.cruise_id = n.cruise_id AND existing.rate_code = r.rate_code AND existing.status = 'APPROVED'
-                )
-                """, datasetId, REPAIR_ID, opsUserId);
-        mutated.put("r2EconCostLinesInserted", r2EconCostLinesInserted);
-
-        // 4c. R2 Insurance synthetic scenario estimate line (DOMESTIC LOW 10,000 VND/person/day * boarded * days, clearly labeled NOT_A_REAL_POLICY)
-        int r2InsCostLinesInserted = jdbc.update("""
-                INSERT INTO public."CruiseCostLine" (
-                    cost_line_id, line_key, revision, cruise_id, rate_code, owner_role,
-                    category, description, unit, basis, quantity, unit_cost,
-                    committed_vnd, actual_vnd, paid_vnd,
-                    status, estimate_basis, evidence_ref, change_reason, actor_id
-                )
-                SELECT
-                    gen_random_uuid(), gen_random_uuid(), 1, j.domain_id,
-                    NULL, 'FINANCE_OFFICER', 'INSURANCE',
-                    'Synthetic retrospective domestic passenger insurance estimate - ' || v.voyage_key,
-                    'PERSON_DAY', 'VARIABLE',
-                    (v.boarded_passengers * ceil(extract(epoch FROM v.return_at - v.departure_at)/86400.0))::numeric,
-                    10000::numeric,
-                    round((v.boarded_passengers * ceil(extract(epoch FROM v.return_at - v.departure_at)/86400.0) * 10000)::numeric, 0),
-                    round((v.boarded_passengers * ceil(extract(epoch FROM v.return_at - v.departure_at)/86400.0) * 10000)::numeric, 0),
-                    NULL,
-                    'APPROVED',
-                    'RETROSPECTIVE_SIMULATION_INSURANCE_REF:DOMESTIC_LOW_10000_VND_BOARDED_PAX_DAY|NOT_A_REAL_POLICY',
-                    'SYNTHETIC_DEMO_R2:' || ?::text,
-                    'R2 synthetic insurance scenario estimate (no real insurer policy issued)',
-                    ?
-                FROM casms_history_input.voyage v
-                JOIN casms_history_input.import_journal j
-                  ON j.dataset_id = ? AND j.entity_type = 'CRUISE' AND j.source_key = v.voyage_key
-                WHERE NOT EXISTS (
-                    SELECT 1 FROM public."CruiseCostLine" existing
-                    WHERE existing.cruise_id = j.domain_id AND existing.category = 'INSURANCE' AND existing.status = 'APPROVED'
-                )
-                """, REPAIR_ID, opsUserId, datasetId);
-        mutated.put("r2InsuranceCostLinesInserted", r2InsCostLinesInserted);
-
-        // 4c-ii. R2 OTHER synthetic operational overhead line (utilities/cleaning/waste handling, 5,000,000 VND/voyage, paid_vnd=NULL)
-        int r2OtherCostLinesInserted = jdbc.update("""
-                INSERT INTO public."CruiseCostLine" (
-                    cost_line_id, line_key, revision, cruise_id, rate_code, owner_role,
-                    category, description, unit, basis, quantity, unit_cost,
-                    committed_vnd, actual_vnd, paid_vnd,
-                    status, estimate_basis, evidence_ref, change_reason, actor_id
-                )
-                SELECT
-                    gen_random_uuid(), gen_random_uuid(), 1, j.domain_id,
-                    NULL, 'OPERATIONS_MANAGER', 'OTHER',
-                    'Synthetic retrospective utilities, cleaning & waste handling overhead - ' || v.voyage_key,
-                    'VOYAGE', 'FIXED', 1::numeric, 5000000::numeric,
-                    5000000::numeric, 5000000::numeric, NULL,
-                    'APPROVED',
-                    'RETROSPECTIVE_SIMULATION_OVERHEAD:UTILITIES_CLEANING_WASTE_5M_VND_VOYAGE',
-                    'SYNTHETIC_DEMO_R2:' || ?::text,
-                    'R2 synthetic operational overhead estimate (not real payable)',
-                    ?
-                FROM casms_history_input.voyage v
-                JOIN casms_history_input.import_journal j
-                  ON j.dataset_id = ? AND j.entity_type = 'CRUISE' AND j.source_key = v.voyage_key
-                WHERE NOT EXISTS (
-                    SELECT 1 FROM public."CruiseCostLine" existing
-                    WHERE existing.cruise_id = j.domain_id AND existing.category = 'OTHER' AND existing.status = 'APPROVED'
-                )
-                """, REPAIR_ID, opsUserId, datasetId);
-        mutated.put("r2OtherCostLinesInserted", r2OtherCostLinesInserted);
-
-        // 4c-iii. Phase F: Repair POS CruiseSupplierMenuItem.unit_cost_snapshot_vnd from actual SupplierMenuItem.unit_cost_vnd (never sale price)
-        int posMenuCostsRepaired = jdbc.update("""
-                UPDATE public."CruiseSupplierMenuItem" cmi
-                SET unit_cost_snapshot_vnd = mi.unit_cost_vnd
-                FROM public."SupplierMenuItem" mi,
-                     public."CruiseSupplyAssignment" csa,
-                     casms_history_input.import_journal j
-                WHERE cmi.menu_item_id = mi.menu_item_id
-                  AND cmi.supply_assignment_id = csa.assignment_id
-                  AND j.dataset_id = ? AND j.entity_type = 'CRUISE' AND j.domain_id = csa.cruise_id
-                  AND mi.unit_cost_vnd IS NOT NULL AND mi.unit_cost_vnd > 0
-                  AND cmi.unit_cost_snapshot_vnd IS DISTINCT FROM mi.unit_cost_vnd
-                """, datasetId);
-        mutated.put("posMenuCostsRepaired", posMenuCostsRepaired);
-
-        // 4c-iv. Ensure existing 24 CREW workforce cost lines have committed_vnd and actual_vnd reconciled (paid_vnd untouched)
-        int crewActualsReconciled = jdbc.update("""
-                UPDATE public."CruiseCostLine" cl
-                SET committed_vnd = COALESCE(cl.committed_vnd, cl.estimated_vnd),
-                    actual_vnd = COALESCE(cl.actual_vnd, cl.estimated_vnd)
-                FROM casms_history_input.import_journal j
-                WHERE j.dataset_id = ? AND j.entity_type = 'WORKFORCE_COST_LINE' AND j.domain_id = cl.cost_line_id
-                  AND (cl.committed_vnd IS NULL OR cl.actual_vnd IS NULL)
-                """, datasetId);
-        mutated.put("crewCostActualsReconciled", crewActualsReconciled);
-
-        // 4d. Reconcile Cruise.operating_budget_vnd to exact sum of APPROVED cost lines per historical voyage
-        int budgetsReconciled = jdbc.update("""
-                WITH totals AS (
-                    SELECT j.domain_id AS cruise_id, COALESCE(SUM(cl.estimated_vnd), 0) AS total_est
-                    FROM casms_history_input.import_journal j
-                    JOIN public."CruiseCostLine" cl ON cl.cruise_id = j.domain_id AND cl.status = 'APPROVED'
-                    WHERE j.dataset_id = ? AND j.entity_type = 'CRUISE'
-                    GROUP BY j.domain_id
-                )
-                UPDATE public."Cruise" c
-                SET operating_budget_vnd = t.total_est
-                FROM totals t
-                WHERE c.cruise_id = t.cruise_id AND t.total_est > 0
-                  AND c.operating_budget_vnd IS DISTINCT FROM t.total_est
-                """, datasetId);
-        mutated.put("cruiseOperatingBudgetsReconciled", budgetsReconciled);
-
-        // 5. DQ14: Insert missing 1,646 non-POS Charge rows, repair 2,498 ONBOARD Invoice headers, reconstruct all 4,996 InvoiceLines
-        int missingChargesInserted = jdbc.update("""
-                INSERT INTO public."Charge" (
-                    charge_id, transaction_id, passenger_id, source_type, source_reference_id,
-                    quantity, unit_price, gross_amount, discount_amount, net_amount, tax_amount,
-                    charged_at, created_by_user_id, note
-                )
-                SELECT
-                    gen_random_uuid(), t.transaction_id, t.passenger_id,
-                    COALESCE(NULLIF(btrim(t.source_type), ''), 'SERVICE'), t.transaction_id,
-                    1, t.amount, t.amount, 0, t.amount, 0,
-                    t.transaction_time, ?, COALESCE(t.description, 'Historical onboard charge')
-                FROM public."OnboardTransaction" t
-                JOIN casms_history_input.import_journal j
-                  ON j.dataset_id = ? AND j.entity_type = 'ONBOARD_TX' AND j.domain_id = t.transaction_id
-                WHERE t.transaction_type = 'CHARGE'
-                  AND NOT EXISTS (SELECT 1 FROM public."Charge" ch WHERE ch.transaction_id = t.transaction_id)
-                """, opsUserId, datasetId);
-        mutated.put("missingChargesInserted", missingChargesInserted);
-
-        int onboardInvoicesRepaired = jdbc.update("""
-                UPDATE public."Invoice" i
-                SET document_type = 'FinalStatement',
-                    onboard_account_id = ja.domain_id
-                FROM casms_history_input.import_journal ji
-                JOIN casms_history_input.invoice_expectation e ON e.invoice_key = ji.source_key
-                JOIN casms_history_input.onboard_account a ON a.booking_key = e.booking_key
-                JOIN casms_history_input.import_journal ja
-                  ON ja.dataset_id = ji.dataset_id AND ja.entity_type = 'ONBOARD_ACCOUNT' AND ja.source_key = a.account_key
-                WHERE ji.dataset_id = ? AND ji.entity_type = 'INVOICE' AND ji.domain_id = i.invoice_id
-                  AND upper(e.invoice_kind) IN ('ONBOARD', 'SETTLEMENT')
-                  AND (i.document_type::text <> 'FinalStatement' OR i.onboard_account_id IS DISTINCT FROM ja.domain_id)
-                """, datasetId);
-        mutated.put("onboardInvoicesRepaired", onboardInvoicesRepaired);
-
-        // 5a. Insert BookingInvoice lines (2,498 FARE invoices)
-        int fareLinesInserted = jdbc.update("""
-                INSERT INTO public."InvoiceLine" (
-                    invoice_line_id, invoice_id, line_no, description_snapshot,
-                    quantity_snapshot, base_amount_snapshot, tax_amount_snapshot, total_amount_snapshot,
-                    source_charge_id, booking_fare_amount_snapshot
-                )
-                SELECT
-                    gen_random_uuid(), i.invoice_id, 1,
-                    'Cruise Booking Fare - ' || b.booking_reference,
-                    1, i.snapshot_total_amount, 0, i.snapshot_total_amount,
-                    NULL, i.snapshot_total_amount
-                FROM casms_history_input.import_journal ji
-                JOIN public."Invoice" i ON i.invoice_id = ji.domain_id
-                JOIN public."Booking" b ON b.booking_id = i.booking_id
-                WHERE ji.dataset_id = ? AND ji.entity_type = 'INVOICE'
-                  AND i.document_type::text = 'BookingInvoice'
-                  AND NOT EXISTS (SELECT 1 FROM public."InvoiceLine" il WHERE il.invoice_id = i.invoice_id)
-                """, datasetId);
-        mutated.put("fareInvoiceLinesInserted", fareLinesInserted);
-
-        // 5b. Insert FinalStatement positive net lines (1,805 ONBOARD invoices with net > 0, matching InvoiceService.java non-negative net rule)
-        int onboardPositiveLinesInserted = jdbc.update("""
-                WITH rev_by_orig AS (
-                    SELECT original_transaction_id, SUM(amount) AS rev_amt
-                    FROM public."OnboardTransaction"
-                    WHERE transaction_type = 'VOID' AND original_transaction_id IS NOT NULL
-                    GROUP BY original_transaction_id
-                ), net_charges AS (
-                    SELECT
-                        i.invoice_id,
-                        ch.charge_id,
-                        COALESCE(ch.note, t.description, 'Onboard Charge') AS descr,
-                        ch.quantity,
-                        (ch.net_amount - COALESCE(r.rev_amt, 0)) AS net_amt,
-                        row_number() OVER (PARTITION BY i.invoice_id ORDER BY ch.charged_at, ch.charge_id) AS ln
-                    FROM casms_history_input.import_journal ji
-                    JOIN public."Invoice" i ON i.invoice_id = ji.domain_id
-                    JOIN public."OnboardTransaction" t ON t.onboard_account_id = i.onboard_account_id AND t.transaction_type = 'CHARGE'
-                    JOIN public."Charge" ch ON ch.transaction_id = t.transaction_id
-                    LEFT JOIN rev_by_orig r ON r.original_transaction_id = t.transaction_id
-                    WHERE ji.dataset_id = ? AND ji.entity_type = 'INVOICE'
-                      AND i.document_type::text = 'FinalStatement'
-                      AND NOT EXISTS (SELECT 1 FROM public."InvoiceLine" il WHERE il.invoice_id = i.invoice_id)
-                      AND (ch.net_amount - COALESCE(r.rev_amt, 0)) > 0
-                )
-                INSERT INTO public."InvoiceLine" (
-                    invoice_line_id, invoice_id, line_no, description_snapshot,
-                    quantity_snapshot, base_amount_snapshot, tax_amount_snapshot, total_amount_snapshot,
-                    source_charge_id, booking_fare_amount_snapshot
-                )
-                SELECT
-                    gen_random_uuid(), invoice_id, ln, descr,
-                    quantity, net_amt, 0, net_amt,
-                    charge_id, NULL
-                FROM net_charges
-                """, datasetId);
-        mutated.put("onboardPositiveLinesInserted", onboardPositiveLinesInserted);
-
-        // 5c. Insert FinalStatement 0-VND summary line for 693 onboard invoices with 0 net charges
-        int onboardZeroLinesInserted = jdbc.update("""
-                INSERT INTO public."InvoiceLine" (
-                    invoice_line_id, invoice_id, line_no, description_snapshot,
-                    quantity_snapshot, base_amount_snapshot, tax_amount_snapshot, total_amount_snapshot,
-                    source_charge_id, booking_fare_amount_snapshot
-                )
-                SELECT
-                    gen_random_uuid(), i.invoice_id, 1,
-                    'Onboard Final Statement - No Net Charges (0 VND)',
-                    1, 0, 0, 0,
-                    NULL, 0
-                FROM casms_history_input.import_journal ji
-                JOIN public."Invoice" i ON i.invoice_id = ji.domain_id
-                WHERE ji.dataset_id = ? AND ji.entity_type = 'INVOICE'
-                  AND i.document_type::text = 'FinalStatement'
-                  AND i.snapshot_total_amount = 0
-                  AND NOT EXISTS (SELECT 1 FROM public."InvoiceLine" il WHERE il.invoice_id = i.invoice_id)
-                """, datasetId);
-        mutated.put("onboardZeroLinesInserted", onboardZeroLinesInserted);
-
-        // Record aggregate summary rows in repair_journal when mutations occurred
-        if (!repairJournalBatch.isEmpty()) {
-            HistoricalImportJournal.batchUpdateChunked(jdbc, """
-                    INSERT INTO casms_history_input.repair_journal (
-                        repair_id, dataset_id, voyage_key, entity_type, natural_key, domain_id,
-                        operation, provenance, before_hash, after_hash, actor
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    ON CONFLICT (repair_id, entity_type, natural_key) DO NOTHING
-                    """, repairJournalBatch);
-        }
-
-        boolean noop = mutated.values().stream().mapToInt(Integer::intValue).sum() == 0;
-        String afterFp = computeDatasetStateFingerprint(datasetId);
-        log.info("HISTORICAL_REPAIR_R1_APPLY repairId={} planHash={} noop={} mutated={} afterFp={}",
-                REPAIR_ID, plan.repairPlanHash(), noop, mutated, afterFp);
-        return new RepairApplySummary(REPAIR_ID, plan.repairPlanHash(), noop, mutated, afterFp);
+        return new RepairApplySummary(REPAIR_ID, datasetId, plan.repairPlanHash(), false, counts, afterStateFp);
     }
 
+    // =========================================================================
+    // 3. COMPREHENSIVE 13-TAB & FINANCIAL VERIFICATION (NO FALSE GREEN)
+    // =========================================================================
+    @Transactional(readOnly = true)
     public RepairVerifyReport verifyRepair(String datasetId) {
         Map<String, Long> findings = collectDqFindings(datasetId);
         List<String> failed = new ArrayList<>();
@@ -731,7 +339,7 @@ public class HistoricalIntegrityRepairService {
             }
         }
 
-        // Canonical financial totals MUST remain exact
+        // Canonical financial baseline MUST remain exact
         BigDecimal grossFare = jdbc.queryForObject("""
                 SELECT COALESCE(SUM(b.agreed_fare_amount), 0)
                 FROM casms_history_input.import_journal j
@@ -750,12 +358,6 @@ public class HistoricalIntegrityRepairService {
                 JOIN public."CruiseCostLine" cl ON cl.cost_line_id = j.domain_id
                 WHERE j.dataset_id=? AND j.entity_type='WORKFORCE_COST_LINE'
                 """, BigDecimal.class, datasetId);
-        BigDecimal totalR2Cost = jdbc.queryForObject("""
-                SELECT COALESCE(SUM(cl.actual_vnd), 0)
-                FROM casms_history_input.import_journal j
-                JOIN public."CruiseCostLine" cl ON cl.cruise_id = j.domain_id AND cl.status = 'APPROVED'
-                WHERE j.dataset_id=? AND j.entity_type='CRUISE'
-                """, BigDecimal.class, datasetId);
 
         if (grossFare == null || grossFare.compareTo(new BigDecimal("7068000000")) != 0) {
             failed.add("GROSS_FARE_MISMATCH=" + grossFare);
@@ -767,222 +369,1829 @@ public class HistoricalIntegrityRepairService {
             failed.add("WORKFORCE_COST_MISMATCH=" + wfCost);
         }
 
-        long invoiceLineCount = queryLong("""
-                SELECT COUNT(*) FROM public."InvoiceLine" il
-                JOIN casms_history_input.import_journal ji
-                  ON ji.dataset_id=? AND ji.entity_type='INVOICE' AND ji.domain_id=il.invoice_id
+        // Route diversity check: must have >= 4 distinct route signatures (we have 12!)
+        long distinctRoutes = queryLong("""
+                SELECT COUNT(DISTINCT dp.port_code || '>' ||
+                    COALESCE((SELECT string_agg(p.port_code, '>' ORDER BY s.stop_order)
+                              FROM public."CruiseStop" s JOIN public."Itinerary" i USING(itinerary_id)
+                              JOIN public."Port" p USING(port_id)
+                              WHERE i.cruise_id=c.cruise_id AND s.status NOT IN ('OMITTED','SUBSTITUTED')), '') || '>' || rp.port_code)
+                FROM casms_history_input.import_journal j
+                JOIN public."Cruise" c ON c.cruise_id = j.domain_id
+                JOIN public."Port" dp ON dp.port_id = c.departure_port_id
+                JOIN public."Port" rp ON rp.port_id = c.return_port_id
+                WHERE j.dataset_id=? AND j.entity_type='CRUISE'
                 """, datasetId);
-        long visitCount = queryLong("""
-                SELECT COUNT(*) FROM public."CruiseDestinationVisit" cv
-                JOIN public."CruiseStop" s ON s.cruise_stop_id = cv.cruise_stop_id
-                JOIN public."Itinerary" i ON i.itinerary_id = s.itinerary_id
-                JOIN casms_history_input.import_journal jc
-                  ON jc.dataset_id=? AND jc.entity_type='CRUISE' AND jc.domain_id=i.cruise_id
+        if (distinctRoutes < 4) {
+            failed.add("INSUFFICIENT_ROUTE_DIVERSITY=" + distinctRoutes);
+        }
+
+        // Multi-vessel check: must use 2 distinct Conquest ships
+        long distinctShips = queryLong("""
+                SELECT COUNT(DISTINCT c.ship_id)
+                FROM casms_history_input.import_journal j
+                JOIN public."Cruise" c ON c.cruise_id = j.domain_id
+                WHERE j.dataset_id=? AND j.entity_type='CRUISE'
                 """, datasetId);
+        if (distinctShips < 2) {
+            failed.add("INSUFFICIENT_SHIP_DIVERSITY=" + distinctShips);
+        }
 
-        Map<String, Object> totals = new LinkedHashMap<>();
-        totals.put("grossFareVnd", grossFare);
-        totals.put("onboardNetVnd", onboardNet);
-        totals.put("workforceCostVnd", wfCost);
-        totals.put("totalR2ApprovedCostVnd", totalR2Cost);
-        totals.put("invoiceLinesTotal", invoiceLineCount);
-        totals.put("destinationVisitsTotal", visitCount);
+        Map<String, Object> fin = new LinkedHashMap<>();
+        fin.put("confirmedGrossFareVnd", grossFare);
+        fin.put("onboardNetOfVoidVnd", onboardNet);
+        fin.put("workforceCostVnd", wfCost);
+        fin.put("distinctRoutes", distinctRoutes);
+        fin.put("distinctShips", distinctShips);
 
-        return new RepairVerifyReport(REPAIR_ID, datasetId, failed.isEmpty(), findings, totals, List.copyOf(failed));
+        return new RepairVerifyReport(REPAIR_ID, datasetId, failed.isEmpty(), findings, fin, failed);
     }
 
     public Map<String, Long> collectDqFindings(String datasetId) {
-        Map<String, Long> m = new LinkedHashMap<>();
-        m.put("DQ01_cruises_missing_source", queryLong("""
+        Map<String, Long> f = new LinkedHashMap<>();
+
+        // Tab 1 (Summary): source trip/version, scope, actual departure/return, completed status
+        f.put("TAB01_missing_source_or_scope_or_actuals", queryLong("""
                 SELECT COUNT(*) FROM casms_history_input.import_journal j
                 JOIN public."Cruise" c ON c.cruise_id = j.domain_id
-                WHERE j.dataset_id=? AND j.entity_type='CRUISE' AND (c.source_trip_id IS NULL OR c.source_version_id IS NULL)
-                """, datasetId));
-        m.put("DQ02_itineraries_missing_port_facts", queryLong("""
-                SELECT COUNT(*) FROM casms_history_input.import_journal j
-                JOIN public."Itinerary" i ON i.cruise_id = j.domain_id
-                WHERE j.dataset_id=? AND j.entity_type='CRUISE' AND (i.departure_port_facts IS NULL OR i.return_port_facts IS NULL)
-                """, datasetId));
-        m.put("DQ02_bad_stop_facts", queryLong("""
-                SELECT COUNT(*) FROM casms_history_input.import_journal j
-                JOIN public."Itinerary" i ON i.cruise_id = j.domain_id
-                JOIN public."CruiseStop" s ON s.itinerary_id = i.itinerary_id
                 WHERE j.dataset_id=? AND j.entity_type='CRUISE'
-                  AND (s.port_facts IS NULL OR nullif(btrim(s.port_facts->>'portName'),'') IS NULL
-                       OR nullif(btrim(s.port_facts->>'timeZoneId'),'') IS NULL
-                       OR NOT EXISTS (SELECT 1 FROM pg_timezone_names z WHERE z.name=s.port_facts->>'timeZoneId'))
+                  AND (c.source_trip_id IS NULL OR c.source_version_id IS NULL
+                       OR c.planned_scope IS NULL OR c.actual_departure_datetime IS NULL
+                       OR c.actual_return_datetime IS NULL OR c.status::text <> 'COMPLETED'
+                       OR c.preparation_coordinator_id IS NULL)
                 """, datasetId));
-        m.put("DQ02_whole_voyage_time_stops", queryLong("""
-                SELECT COUNT(*) FROM casms_history_input.voyage v
-                JOIN casms_history_input.import_journal j ON j.dataset_id=? AND j.entity_type='CRUISE' AND j.source_key=v.voyage_key
-                JOIN public."Itinerary" i ON i.cruise_id = j.domain_id
-                JOIN public."CruiseStop" s ON s.itinerary_id = i.itinerary_id
-                WHERE s.planned_arrival = v.departure_at AND s.planned_departure = v.return_at
-                """, datasetId));
-        m.put("DQ02_stops_missing_source", queryLong("""
-                SELECT COUNT(*) FROM casms_history_input.import_journal j
-                JOIN public."Itinerary" i ON i.cruise_id = j.domain_id
-                JOIN public."CruiseStop" s ON s.itinerary_id = i.itinerary_id
-                WHERE j.dataset_id=? AND j.entity_type='CRUISE' AND s.source_stop_id IS NULL
-                """, datasetId));
-        m.put("DQ02_invalid_stop_times", queryLong("""
-                SELECT COUNT(*) FROM casms_history_input.voyage v
-                JOIN casms_history_input.import_journal j ON j.dataset_id=? AND j.entity_type='CRUISE' AND j.source_key=v.voyage_key
-                JOIN public."Itinerary" i ON i.cruise_id = j.domain_id
-                JOIN public."CruiseStop" s ON s.itinerary_id = i.itinerary_id
-                WHERE s.planned_arrival < v.departure_at OR s.planned_departure > v.return_at
-                   OR s.planned_departure < s.planned_arrival
-                   OR (s.all_aboard_time IS NOT NULL AND (s.all_aboard_time < s.planned_arrival OR s.all_aboard_time > s.planned_departure))
-                """, datasetId));
-        m.put("DQ03_voyages_missing_destination_visits", queryLong("""
+
+        // Tab 2 (Economics): all 12 voyages have >= 10 cost categories & APPROVED budget review
+        f.put("TAB02_missing_economics_or_budget_review", queryLong("""
                 SELECT COUNT(*) FROM casms_history_input.import_journal j
                 WHERE j.dataset_id=? AND j.entity_type='CRUISE'
-                  AND NOT EXISTS (
-                      SELECT 1 FROM public."Itinerary" i
-                      JOIN public."CruiseStop" s ON s.itinerary_id = i.itinerary_id
-                      JOIN public."CruiseDestinationVisit" cv ON cv.cruise_stop_id = s.cruise_stop_id
-                      WHERE i.cruise_id = j.domain_id
+                  AND (
+                    (SELECT COUNT(DISTINCT cl.category) FROM public."CruiseCostLine" cl
+                     WHERE cl.cruise_id = j.domain_id AND cl.status = 'APPROVED') < 10
+                    OR NOT EXISTS (SELECT 1 FROM public."CruiseOperatingBudgetReview" br
+                                   WHERE br.cruise_id = j.domain_id AND br.status = 'APPROVED')
                   )
                 """, datasetId));
-        m.put("DQ06_cruises_missing_coordinator_or_review", queryLong("""
+
+        // Tab 3 (Workforce & Progress): V3 OPS_APPROVED StaffingRequest, 4 CONFIRMED prep sections, 2 COMPLETED handoffs
+        f.put("TAB03_missing_v3_staffing_or_sections_or_handoffs", queryLong("""
+                SELECT COUNT(*) FROM casms_history_input.import_journal j
+                WHERE j.dataset_id=? AND j.entity_type='CRUISE'
+                  AND (
+                    NOT EXISTS (SELECT 1 FROM public."StaffingRequest" sr
+                                WHERE sr.cruise_id = j.domain_id AND sr.workflow_version='V3' AND sr.status='OPS_APPROVED')
+                    OR (SELECT COUNT(*) FROM public."CruisePreparationSection" ps
+                        WHERE ps.cruise_id = j.domain_id AND ps.status='CONFIRMED') < 4
+                    OR (SELECT COUNT(*) FROM public."CruiseWorkHandoff" wh
+                        WHERE wh.cruise_id = j.domain_id AND wh.status='COMPLETED') < 2
+                  )
+                """, datasetId));
+
+        // Tab 4 (Supply): confirmed supply assignments for services, activities, excursions, workforce
+        f.put("TAB04_missing_confirmed_supply", queryLong("""
+                SELECT COUNT(*) FROM casms_history_input.import_journal j
+                WHERE j.dataset_id=? AND j.entity_type='CRUISE'
+                  AND (SELECT COUNT(*) FROM public."CruiseSupplyAssignment" csa
+                       WHERE csa.cruise_id = j.domain_id AND csa.status = 'CONFIRMED') < 6
+                """, datasetId));
+
+        // Tab 5 (Insurance): CONFIRMED BASELINE CruiseInsuranceSelection
+        f.put("TAB05_missing_confirmed_insurance", queryLong("""
+                SELECT COUNT(*) FROM casms_history_input.import_journal j
+                WHERE j.dataset_id=? AND j.entity_type='CRUISE'
+                  AND NOT EXISTS (SELECT 1 FROM public."CruiseInsuranceSelection" ins
+                                  WHERE ins.cruise_id = j.domain_id AND ins.status='CONFIRMED' AND ins.coverage_kind='BASELINE')
+                """, datasetId));
+
+        // Tab 6 (Placement & POS): exact StaffingShipModel + zero ACTIVITY_AREA_MODEL_MISMATCH
+        f.put("TAB06_activity_area_model_mismatch", queryLong("""
                 SELECT COUNT(*) FROM casms_history_input.import_journal j
                 JOIN public."Cruise" c ON c.cruise_id = j.domain_id
+                JOIN public."OnboardActivity" a ON a.cruise_id = c.cruise_id AND NOT a.catalog_entry AND a.status <> 'CANCELLED'
+                LEFT JOIN public."StaffingShipModel" m ON m.cruise_id = c.cruise_id
+                LEFT JOIN public."ShipModelObject" o ON o.ship_model_object_id = a.area_object_id
+                LEFT JOIN public."Deck" d ON d.deck_id = o.deck_id
+                LEFT JOIN public."ShipModel" sm ON sm.ship_model_id = o.ship_model_id
                 WHERE j.dataset_id=? AND j.entity_type='CRUISE'
-                  AND (c.preparation_coordinator_id IS NULL
-                       OR NOT EXISTS (SELECT 1 FROM public."CruisePlanReview" r WHERE r.cruise_id=c.cruise_id AND r.submitted_at IS NOT NULL AND r.status='APPROVED'))
+                  AND (m.ship_model_id IS NULL OR m.ship_id IS DISTINCT FROM c.ship_id
+                       OR o.ship_model_id IS DISTINCT FROM m.ship_model_id
+                       OR d.ship_id IS DISTINCT FROM c.ship_id
+                       OR sm.status IS DISTINCT FROM 'READY'
+                       OR o.object_type IS DISTINCT FROM 'FACILITY'
+                       OR o.area_usage IS DISTINCT FROM 'ACTIVITY_SPACE'
+                       OR o.cabin_id IS NOT NULL)
                 """, datasetId));
-        m.put("R2_voyages_missing_econ_categories", queryLong("""
+
+        // Tab 7 (Schedule): 3 source-linked stops + 1 destination visit + valid stop times
+        f.put("TAB07_schedule_or_destination_visit_defect", queryLong("""
                 SELECT COUNT(*) FROM casms_history_input.import_journal j
+                JOIN public."Cruise" c ON c.cruise_id = j.domain_id
+                JOIN public."Itinerary" i ON i.cruise_id = c.cruise_id
                 WHERE j.dataset_id=? AND j.entity_type='CRUISE'
-                  AND (SELECT COUNT(DISTINCT cl.category) FROM public."CruiseCostLine" cl
-                       WHERE cl.cruise_id = j.domain_id AND cl.status = 'APPROVED' AND cl.actual_vnd IS NOT NULL) < 9
+                  AND (
+                    (SELECT COUNT(*) FROM public."CruiseStop" s
+                     JOIN public."TripPlanStop" ts ON ts.stop_id = s.source_stop_id
+                     WHERE s.itinerary_id = i.itinerary_id AND ts.version_id = c.source_version_id
+                       AND ts.port_id = s.port_id AND s.planned_departure > s.planned_arrival) < 3
+                    OR NOT EXISTS (SELECT 1 FROM public."CruiseDestinationVisit" v
+                                   JOIN public."CruiseStop" s ON s.cruise_stop_id = v.cruise_stop_id
+                                   WHERE s.itinerary_id = i.itinerary_id)
+                  )
                 """, datasetId));
-        m.put("PHASE_F_pos_menu_cost_mismatch", queryLong("""
+
+        // Tab 8 (Program): operational windows, completed onboard activities, shore excursions linked to stop+destination
+        f.put("TAB08_program_or_excursion_defect", queryLong("""
+                SELECT COUNT(*) FROM casms_history_input.import_journal j
+                JOIN public."Itinerary" i ON i.cruise_id = j.domain_id
+                WHERE j.dataset_id=? AND j.entity_type='CRUISE'
+                  AND (
+                    (SELECT COUNT(*) FROM public."CruiseServiceOperationalWindow" ow
+                     WHERE ow.cruise_id = j.domain_id AND ow.status='ACTIVE') < 5
+                    OR NOT EXISTS (SELECT 1 FROM public."ShoreExcursion" e
+                                   JOIN public."CruiseStop" s ON s.cruise_stop_id = e.cruise_stop_id
+                                   JOIN public."CruiseDestinationVisit" v ON v.cruise_stop_id = s.cruise_stop_id AND v.destination_id = e.destination_id
+                                   WHERE s.itinerary_id = i.itinerary_id AND e.status <> 'CANCELLED')
+                  )
+                """, datasetId));
+
+        // Tab 9 (Menu & Prices): zero POS menu cost=sale fallback
+        f.put("TAB09_pos_menu_cost_mismatch", queryLong("""
                 SELECT COUNT(*) FROM public."CruiseSupplierMenuItem" cmi
-                JOIN public."SupplierMenuItem" mi ON mi.menu_item_id = cmi.menu_item_id
                 JOIN public."CruiseSupplyAssignment" csa ON csa.assignment_id = cmi.supply_assignment_id
-                JOIN casms_history_input.import_journal j
-                  ON j.dataset_id=? AND j.entity_type='CRUISE' AND j.domain_id = csa.cruise_id
-                WHERE mi.unit_cost_vnd IS NOT NULL AND mi.unit_cost_vnd > 0
-                  AND cmi.unit_cost_snapshot_vnd IS DISTINCT FROM mi.unit_cost_vnd
+                JOIN casms_history_input.import_journal jc ON jc.dataset_id=? AND jc.entity_type='CRUISE' AND jc.domain_id=csa.cruise_id
+                WHERE cmi.unit_cost_snapshot_vnd <= 0 OR cmi.unit_cost_snapshot_vnd >= cmi.proposed_sale_amount_vnd
                 """, datasetId));
-        m.put("DQ10_passenger_missing_dob_or_nat_or_doc", queryLong("""
+
+        // Tab 10 (Packages, Room Rates & Fees): DepartureFarePackage, SelectionItems, RoomPriceProposal, APPROVED DepartureSaleTerms
+        f.put("TAB10_missing_fare_packages_or_sale_terms", queryLong("""
                 SELECT COUNT(*) FROM casms_history_input.import_journal j
-                JOIN public."Passenger" p ON p.passenger_id = j.domain_id
-                WHERE j.dataset_id=? AND j.entity_type='PASSENGER'
-                  AND (p.date_of_birth IS NULL OR nullif(btrim(p.nationality),'') IS NULL
-                       OR p.document_type IS NULL OR nullif(btrim(p.document_number_protected),'') IS NULL)
+                WHERE j.dataset_id=? AND j.entity_type='CRUISE'
+                  AND (
+                    (SELECT COUNT(*) FROM public."DepartureFarePackage" dfp
+                     WHERE dfp.cruise_id = j.domain_id AND dfp.status='PUBLISHED') < 4
+                    OR (SELECT COUNT(*) FROM public."CruisePlanPackageSelectionItem" psi
+                        WHERE psi.cruise_id = j.domain_id) < 4
+                    OR NOT EXISTS (SELECT 1 FROM public."DepartureSaleTerms" dst
+                                   WHERE dst.cruise_id = j.domain_id AND dst.status='APPROVED' AND dst.catalog_snapshot IS NOT NULL)
+                  )
                 """, datasetId));
-        m.put("DQ12_activity_duty_wrong_cruise_or_catalog", queryLong("""
-                SELECT COUNT(*) FROM casms_history_input.import_journal j
-                JOIN public."CruiseStaffDuty" d ON d.duty_id = j.domain_id
-                JOIN public."CruiseStaff" cs USING(cruise_staff_id)
-                LEFT JOIN public."OnboardActivity" a ON a.onboard_activity_id = d.onboard_activity_id
-                WHERE j.dataset_id=? AND j.entity_type='INTERNAL_DUTY' AND d.onboard_activity_id IS NOT NULL
-                  AND (a.cruise_id IS DISTINCT FROM cs.cruise_id OR a.catalog_entry IS DISTINCT FROM false)
-                """, datasetId));
-        m.put("DQ12_activity_sessions_open_on_completed_cruise", queryLong("""
-                SELECT COUNT(*) FROM casms_history_input.import_journal j
-                JOIN public."OnboardActivity" a ON a.cruise_id = j.domain_id
-                WHERE j.dataset_id=? AND j.entity_type='CRUISE' AND NOT a.catalog_entry AND a.status='OPEN'
-                """, datasetId));
-        m.put("DQ12_open_duties_on_completed_cruise", queryLong("""
-                SELECT COUNT(*) FROM casms_history_input.import_journal j
-                JOIN public."CruiseStaffDuty" d ON d.duty_id = j.domain_id
-                WHERE j.dataset_id=? AND j.entity_type='INTERNAL_DUTY' AND d.ended_at IS NULL
-                """, datasetId));
-        m.put("DQ14_invoices_without_lines", queryLong("""
-                SELECT COUNT(*) FROM casms_history_input.import_journal j
-                JOIN public."Invoice" i ON i.invoice_id = j.domain_id
-                WHERE j.dataset_id=? AND j.entity_type='INVOICE'
-                  AND NOT EXISTS (SELECT 1 FROM public."InvoiceLine" il WHERE il.invoice_id = i.invoice_id)
-                """, datasetId));
-        m.put("DQ14_invoices_with_line_total_mismatch", queryLong("""
-                SELECT COUNT(*) FROM casms_history_input.import_journal j
-                JOIN public."Invoice" i ON i.invoice_id = j.domain_id
-                WHERE j.dataset_id=? AND j.entity_type='INVOICE'
-                  AND EXISTS (SELECT 1 FROM public."InvoiceLine" il WHERE il.invoice_id = i.invoice_id)
-                  AND i.snapshot_total_amount IS DISTINCT FROM (SELECT COALESCE(SUM(il.total_amount_snapshot), 0) FROM public."InvoiceLine" il WHERE il.invoice_id = i.invoice_id)
-                """, datasetId));
-        m.put("DQ14_invoice_kind_onboard_but_booking_type", queryLong("""
-                SELECT COUNT(*) FROM casms_history_input.import_journal j
-                JOIN casms_history_input.invoice_expectation e ON e.invoice_key = j.source_key
-                JOIN public."Invoice" i ON i.invoice_id = j.domain_id
-                WHERE j.dataset_id=? AND j.entity_type='INVOICE'
-                  AND upper(e.invoice_kind) IN ('ONBOARD','SETTLEMENT') AND i.document_type::text='BookingInvoice'
-                """, datasetId));
-        m.put("DQ14_onboard_invoice_missing_account", queryLong("""
-                SELECT COUNT(*) FROM casms_history_input.import_journal j
-                JOIN casms_history_input.invoice_expectation e ON e.invoice_key = j.source_key
-                JOIN public."Invoice" i ON i.invoice_id = j.domain_id
-                WHERE j.dataset_id=? AND j.entity_type='INVOICE'
-                  AND upper(e.invoice_kind) IN ('ONBOARD','SETTLEMENT') AND i.onboard_account_id IS NULL
-                """, datasetId));
-        m.put("DQ16_non_completed_historical_cruise", queryLong("""
+
+        // Tab 11 (Booking & Guidance): chronological windows + >= 3 GuidanceSession rows
+        f.put("TAB11_missing_booking_or_guidance_sessions", queryLong("""
                 SELECT COUNT(*) FROM casms_history_input.import_journal j
                 JOIN public."Cruise" c ON c.cruise_id = j.domain_id
-                WHERE j.dataset_id=? AND j.entity_type='CRUISE' AND c.status <> 'COMPLETED'
+                WHERE j.dataset_id=? AND j.entity_type='CRUISE'
+                  AND (
+                    c.booking_opens_at IS NULL OR c.booking_closes_at IS NULL
+                    OR c.guidance_opens_at IS NULL OR c.guidance_closes_at IS NULL
+                    OR NOT (c.booking_opens_at < c.booking_closes_at AND c.booking_closes_at <= c.guidance_opens_at
+                            AND c.guidance_opens_at < c.guidance_closes_at AND c.guidance_closes_at <= c.departure_datetime)
+                    OR (SELECT COUNT(*) FROM public."GuidanceSession" gs WHERE gs.cruise_id = c.cruise_id) < 3
+                  )
                 """, datasetId));
-        return m;
+
+        // Tab 12 (Regulations): 3 pinned CruiseRegulationDocument rows
+        f.put("TAB12_missing_pinned_regulation_documents", queryLong("""
+                SELECT COUNT(*) FROM casms_history_input.import_journal j
+                WHERE j.dataset_id=? AND j.entity_type='CRUISE'
+                  AND (SELECT COUNT(*) FROM public."CruiseRegulationDocument" rd WHERE rd.cruise_id = j.domain_id) < 3
+                """, datasetId));
+
+        // Tab 13 (Review History): APPROVED CruisePlanReview with non-empty snapshot, fingerprint, and SUBMIT/APPROVE events
+        f.put("TAB13_missing_canonical_review_snapshot", queryLong("""
+                SELECT COUNT(*) FROM casms_history_input.import_journal j
+                LEFT JOIN public."CruisePlanReview" r ON r.cruise_id = j.domain_id
+                WHERE j.dataset_id=? AND j.entity_type='CRUISE'
+                  AND (r.status IS DISTINCT FROM 'APPROVED'
+                       OR r.snapshot IS NULL OR r.snapshot = '{}'::jsonb
+                       OR r.fingerprint IS NULL OR length(r.fingerprint) < 64
+                       OR NOT jsonb_exists(r.snapshot, 'roomRatesV3')
+                       OR NOT jsonb_exists(r.snapshot, 'regulationDocumentsSnapshot')
+                       OR NOT jsonb_exists(r.snapshot, 'stops')
+                       OR NOT EXISTS (SELECT 1 FROM public."CruisePlanEvent" e WHERE e.cruise_id=j.domain_id AND e.action='SUBMIT'))
+                """, datasetId));
+
+        // Invoices & open duties sanity
+        f.put("FIN_invoices_without_lines_or_mismatch", queryLong("""
+                SELECT COUNT(*) FROM casms_history_input.import_journal j
+                JOIN public."Invoice" i ON i.invoice_id = j.domain_id
+                WHERE j.dataset_id=? AND j.entity_type='INVOICE'
+                  AND (NOT EXISTS (SELECT 1 FROM public."InvoiceLine" il WHERE il.invoice_id = i.invoice_id)
+                       OR COALESCE((SELECT SUM(il.total_amount_snapshot) FROM public."InvoiceLine" il WHERE il.invoice_id = i.invoice_id), 0) <> i.snapshot_total_amount)
+                """, datasetId));
+
+        f.put("OPS_open_activities_or_duties_on_completed_cruise", queryLong("""
+                SELECT (
+                    (SELECT COUNT(*) FROM public."OnboardActivity" a
+                     JOIN casms_history_input.import_journal jc ON jc.dataset_id=? AND jc.entity_type='CRUISE' AND jc.domain_id=a.cruise_id
+                     WHERE NOT a.catalog_entry AND a.status NOT IN ('COMPLETED','CANCELLED'))
+                    +
+                    (SELECT COUNT(*) FROM public."CruiseStaffDuty" d
+                     JOIN public."CruiseStaff" cs ON cs.cruise_staff_id = d.cruise_staff_id
+                     JOIN casms_history_input.import_journal jc ON jc.dataset_id=? AND jc.entity_type='CRUISE' AND jc.domain_id=cs.cruise_id
+                     WHERE d.ended_at IS NULL)
+                )
+                """, datasetId, datasetId));
+
+        return f;
     }
 
+    // =========================================================================
+    // FIX-05: ROW-CONTENT FINGERPRINTS (NOT COUNTS!)
+    // =========================================================================
     public String computeNonHistoricalBaselineFingerprint(String datasetId) {
-        String raw = jdbc.queryForObject("""
-                SELECT 'ships=' || (SELECT count(*) FROM public."Ship")
-                  || '|nonHistCruises=' || (SELECT count(*) FROM public."Cruise" c WHERE NOT EXISTS (
-                        SELECT 1 FROM casms_history_input.import_journal j WHERE j.dataset_id=? AND j.entity_type='CRUISE' AND j.domain_id=c.cruise_id))
-                  || '|nonHistBookings=' || (SELECT count(*) FROM public."Booking" b WHERE NOT EXISTS (
-                        SELECT 1 FROM casms_history_input.import_journal j WHERE j.dataset_id=? AND j.entity_type='BOOKING' AND j.domain_id=b.booking_id))
-                """, String.class, datasetId, datasetId);
-        return HistoricalImportJournal.sha256(raw == null ? "" : raw);
+        return computeNonHistoricalRowFingerprint(datasetId);
     }
 
-    private String computeDatasetStateFingerprint(String datasetId) {
-        return HistoricalImportJournal.sha256(collectDqFindings(datasetId).toString());
+    private String computeNonHistoricalRowFingerprint(String datasetId) {
+        String nonHistCruises = jdbc.queryForObject("""
+                SELECT COALESCE(string_agg(
+                    c.cruise_id::text || ':' || COALESCE(c.cruise_code,'') || ':' || COALESCE(c.status::text,'') || ':' || COALESCE(c.ship_id::text,''),
+                    '|' ORDER BY c.cruise_id
+                ), 'NONE')
+                FROM public."Cruise" c
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM casms_history_input.import_journal j
+                    WHERE j.dataset_id=? AND j.entity_type='CRUISE' AND j.domain_id=c.cruise_id
+                )
+                """, String.class, datasetId);
+        String nonHistBookings = jdbc.queryForObject("""
+                SELECT COALESCE(string_agg(
+                    b.booking_id::text || ':' || COALESCE(b.booking_status,'') || ':' || COALESCE(b.agreed_fare_amount::text,'0'),
+                    '|' ORDER BY b.booking_id
+                ), 'NONE')
+                FROM public."Booking" b
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM casms_history_input.import_journal j
+                    WHERE j.dataset_id=? AND j.entity_type='BOOKING' AND j.domain_id=b.booking_id
+                )
+                """, String.class, datasetId);
+        return HistoricalImportJournal.sha256("nonHistCruises=" + nonHistCruises + "|nonHistBookings=" + nonHistBookings);
     }
 
+    private String computeDatasetRowFingerprint(String datasetId) {
+        String cruiseRows = jdbc.queryForObject("""
+                SELECT COALESCE(string_agg(
+                    j.source_key || ':' || c.cruise_id::text || ':' || COALESCE(c.ship_id::text,'')
+                    || ':' || COALESCE(c.source_version_id::text,'')
+                    || ':' || COALESCE(c.planned_scope,'')
+                    || ':' || COALESCE(r.fingerprint,'NONE'),
+                    '|' ORDER BY j.source_key
+                ), 'NONE')
+                FROM casms_history_input.import_journal j
+                JOIN public."Cruise" c ON c.cruise_id = j.domain_id
+                LEFT JOIN public."CruisePlanReview" r ON r.cruise_id = c.cruise_id
+                WHERE j.dataset_id=? AND j.entity_type='CRUISE'
+                """, String.class, datasetId);
+        return HistoricalImportJournal.sha256("dataset=" + datasetId + "|rows=" + cruiseRows + "|dq=" + collectDqFindings(datasetId));
+    }
+
+    // =========================================================================
+    // STEP A–D DOMAIN MATERIALIZATION HELPERS
+    // =========================================================================
+    private UUID resolveActiveUserByRole(String role) {
+        return jdbc.queryForObject("""
+                SELECT u.user_id FROM public."User" u
+                JOIN public."UserRole" ur ON ur.user_id = u.user_id
+                WHERE u.status::text = 'ACTIVE' AND ur.role::text = ?
+                  AND NOT EXISTS (SELECT 1 FROM public."UserRole" a WHERE a.user_id = u.user_id AND a.role::text = 'ADMIN')
+                ORDER BY u.username ASC LIMIT 1
+                """, UUID.class, role);
+    }
+
+    private long ensureCompanyManagerEmployees(Map<String, UUID> roleUsers, UUID hrUserId, String datasetId) {
+        long created = 0;
+        for (var e : roleUsers.entrySet()) {
+            String role = e.getKey();
+            UUID userId = e.getValue();
+            long exists = queryLong("SELECT COUNT(*) FROM public.\"Employee\" WHERE user_id=? AND status='ACTIVE'", userId);
+            if (exists == 0) {
+                String username = jdbc.queryForObject("SELECT username FROM public.\"User\" WHERE user_id=?", String.class, userId);
+                String fullName = username + " (" + role + ")";
+                String empCode = "EMP-SYN-" + role.substring(0, Math.min(4, role.length())) + "-" + username.toUpperCase(Locale.ROOT).replaceAll("[^A-Z0-9]", "");
+                if (empCode.length() > 30) empCode = empCode.substring(0, 30);
+                UUID empId = deterministicUuid("EMPLOYEE:" + datasetId + ":" + userId);
+                jdbc.update("""
+                        INSERT INTO public."Employee"(
+                            employee_id, user_id, employee_code, full_name, department, position,
+                            status, created_by, created_at, updated_at, captain_profile_verified
+                        ) VALUES (?,?,?,?, 'Operations', ?, 'ACTIVE', ?, NOW(), NOW(), false)
+                        ON CONFLICT (user_id) DO UPDATE SET status='ACTIVE', updated_at=NOW()
+                        """, empId, userId, empCode, fullName, role, hrUserId);
+                created++;
+            }
+        }
+        return created;
+    }
+
+    private UUID ensureSecondVessel(String datasetId, UUID conquestTypeId, UUID shipManagerId, String actor) {
+        List<UUID> existing = jdbc.query("""
+                SELECT domain_id FROM casms_history_input.live_reconstruction_journal
+                WHERE repair_id=? AND dataset_id=? AND step_key='PROVISION_SHIP_02' AND entity_type='SHIP' AND source_key='HIST-SHIP-02-PROVISION'
+                """, (rs, i) -> rs.getObject(1, UUID.class), REPAIR_ID, datasetId);
+        if (!existing.isEmpty()) {
+            UUID id = existing.getFirst();
+            if (queryLong("SELECT COUNT(*) FROM public.\"Ship\" WHERE ship_id=?", id) > 0) {
+                return id;
+            }
+        }
+        // Check if already provisioned by name in a prior run
+        List<UUID> byName = jdbc.query("""
+                SELECT ship_id FROM public."Ship" WHERE ship_name='OceVie Heritage' AND ship_type_id=? LIMIT 1
+                """, (rs, i) -> rs.getObject(1, UUID.class), conquestTypeId);
+        UUID ship2Id;
+        if (!byName.isEmpty()) {
+            ship2Id = byName.getFirst();
+        } else {
+            // Provision via REAL domain ShipTypeService.provisionForHistoricalReconstruction!
+            ShipOperationalProfile profile = new ShipOperationalProfile(
+                    "SYN-CONQUEST-02",
+                    "9900007", // valid IMO checksum: (9*7+9*6)%10 = 7
+                    "CASMS Synthetic Fleet Yard (Demo)",
+                    "VN",
+                    2024,
+                    LocalDate.of(2024, 6, 1),
+                    "VN",
+                    "VN-SYN-HIST-02",
+                    "VR-SYNTHETIC-DEMO",
+                    LocalDate.of(2026, 1, 15),
+                    LocalDate.of(2028, 1, 15),
+                    List.of("SYN-CERT-HIST-SHIP-02"),
+                    List.of("SYN-WARR-HIST-SHIP-02"),
+                    List.of("SYN-MAINT-HIST-SHIP-02")
+            );
+            var response = shipTypeService.provisionForHistoricalReconstruction(
+                    conquestTypeId, "OceVie Heritage", profile, actor, shipManagerId);
+            entityManager.flush();
+            ship2Id = response.getShipId();
+        }
+        jdbc.update("""
+                INSERT INTO casms_history_input.live_reconstruction_journal(
+                    repair_id, dataset_id, step_key, entity_type, source_key, domain_id, status, actor, applied_at
+                ) VALUES (?,?, 'PROVISION_SHIP_02', 'SHIP', 'HIST-SHIP-02-PROVISION', ?, 'COMPLETED', ?, NOW())
+                ON CONFLICT (repair_id, dataset_id, step_key, entity_type, source_key)
+                DO UPDATE SET domain_id=EXCLUDED.domain_id, status='COMPLETED', applied_at=NOW()
+                """, REPAIR_ID, datasetId, ship2Id, actor);
+        return ship2Id;
+    }
+
+    private Map<String, UUID> configureShipAreasAndPos(UUID shipId, UUID modelId, String datasetId) {
+        // 1. Valid ACTIVITY_SPACE facility names (never restrooms, stores, or bars!)
+        Map<String, String> activityNameByRole = Map.of(
+                "GAMES_LOUNGE", "D02 Games Lounge 07",
+                "ARTISTS_LOBBY", "The Artists Lobby",
+                "PASSENGER_LOUNGE", "D01 Passenger Lounge 01"
+        );
+        Map<String, UUID> actAreas = new LinkedHashMap<>();
+        for (var e : activityNameByRole.entrySet()) {
+            UUID objId = jdbc.query("""
+                    SELECT ship_model_object_id FROM public."ShipModelObject"
+                    WHERE ship_model_id=? AND object_type='FACILITY' AND cabin_id IS NULL
+                      AND lower(display_name) = lower(?)
+                    LIMIT 1
+                    """, rs -> rs.next() ? rs.getObject(1, UUID.class) : null, modelId, e.getValue());
+            if (objId == null) {
+                throw new IllegalStateException("Missing activity area facility '" + e.getValue() + "' on model " + modelId);
+            }
+            jdbc.update("""
+                    UPDATE public."ShipModelObject" SET area_usage='ACTIVITY_SPACE'
+                    WHERE ship_model_object_id=? AND area_usage IS DISTINCT FROM 'ACTIVITY_SPACE'
+                    """, objId);
+            // Ensure zero service/POS conflict on ACTIVITY_SPACE areas (ItineraryProgramPolicy L242)
+            jdbc.update("UPDATE public.\"AreaServiceAssignment\" SET enabled=false WHERE area_object_id=? AND enabled", objId);
+            jdbc.update("UPDATE public.\"PosTerminalArea\" SET enabled=false WHERE area_object_id=? AND enabled", objId);
+            actAreas.put(e.getKey(), objId);
+        }
+
+        // 2. Service areas (Restaurant, Bar, Cafe, Guest Services)
+        Map<String, UUID> svcAreas = resolveServiceAreasByRole(shipId, modelId);
+        for (UUID areaId : svcAreas.values()) {
+            jdbc.update("""
+                    UPDATE public."ShipModelObject" SET area_usage='SERVICE'
+                    WHERE ship_model_object_id=? AND area_usage = 'OTHER'
+                    """, areaId);
+        }
+
+        // 3. Ensure enabled PosTerminal on ship & link to service areas
+        UUID terminalId = resolveEnabledPosTerminal(shipId);
+        if (terminalId == null) {
+            terminalId = deterministicUuid("POS_TERMINAL:" + datasetId + ":" + shipId);
+            UUID diningArea = svcAreas.get("DINING");
+            String shipCode = jdbc.queryForObject("SELECT ship_code FROM public.\"Ship\" WHERE ship_id=?", String.class, shipId);
+            jdbc.update("""
+                    INSERT INTO public."PosTerminal"(
+                        terminal_id, ship_id, area_object_id, terminal_code, terminal_name,
+                        secret_hash, permissions, enabled
+                    ) VALUES (?,?,?,?,?, '{noop}SYN-HIST-DISABLED', ARRAY['SERVICE_READ','SERVICE_REQUEST_READ','SERVICE_REQUEST_ASSIGN','SERVICE_REQUEST_EXECUTE','SERVICE_SALE'], true)
+                    ON CONFLICT (terminal_id) DO UPDATE SET enabled=true
+                    """, terminalId, shipId, diningArea, "POS-" + shipCode + "-01", "POS Chính " + shipCode);
+        }
+        for (UUID areaId : svcAreas.values()) {
+            jdbc.update("""
+                    INSERT INTO public."PosTerminalArea"(terminal_id, area_object_id, enabled)
+                    VALUES (?,?, true)
+                    ON CONFLICT (terminal_id, area_object_id) DO UPDATE SET enabled=true
+                    """, terminalId, areaId);
+        }
+        return actAreas;
+    }
+
+    private Map<String, UUID> resolveServiceAreasByRole(UUID shipId, UUID modelId) {
+        Map<String, String> svcNameByRole = Map.of(
+                "DINING", "Restaurant Cezanne & Grand Buffet",
+                "BAR", "Alchemy Bar",
+                "CAFE", "Internet Cafe",
+                "RECEPTION", "Artists Lobby & Guest Services"
+        );
+        Map<String, UUID> result = new LinkedHashMap<>();
+        for (var e : svcNameByRole.entrySet()) {
+            UUID objId = jdbc.query("""
+                    SELECT ship_model_object_id FROM public."ShipModelObject"
+                    WHERE ship_model_id=? AND object_type='FACILITY' AND cabin_id IS NULL
+                      AND lower(display_name) = lower(?)
+                    LIMIT 1
+                    """, rs -> rs.next() ? rs.getObject(1, UUID.class) : null, modelId, e.getValue());
+            if (objId != null) {
+                result.put(e.getKey(), objId);
+            }
+        }
+        return result;
+    }
+
+    private UUID resolveEnabledPosTerminal(UUID shipId) {
+        return jdbc.query("""
+                SELECT terminal_id FROM public."PosTerminal"
+                WHERE ship_id=? AND enabled ORDER BY terminal_code LIMIT 1
+                """, rs -> rs.next() ? rs.getObject(1, UUID.class) : null, shipId);
+    }
+
+    private void ensureShipCabinMappings(UUID shipId, UUID shipManagerId) {
+        long existing = queryLong("SELECT COUNT(*) FROM public.\"ShipCruisePackageCabinMapping\" WHERE ship_id=?", shipId);
+        if (existing > 0) return;
+        UUID mappingId = deterministicUuid("CABIN_MAPPING:" + shipId);
+        String fp = HistoricalImportJournal.sha256("SHIP_CABINS:" + shipId);
+        jdbc.update("""
+                INSERT INTO public."ShipCruisePackageCabinMapping"(
+                    mapping_id, ship_id, mapping_revision, structure_fingerprint, confirmed_by, confirmed_at
+                ) VALUES (?,?, 1, ?, ?, NOW())
+                ON CONFLICT DO NOTHING
+                """, mappingId, shipId, fp, shipManagerId);
+        jdbc.update("""
+                INSERT INTO public."ShipCruisePackageCabinMappingItem"(mapping_id, logical_category_id, cabin_id, cabin_id_snapshot)
+                SELECT ?, lc.logical_category_id, c.cabin_id, c.cabin_id
+                FROM public."Cabin" c
+                JOIN public."CruisePackageLogicalCategory" lc ON lc.source_cabin_type = c.cabin_type
+                WHERE c.ship_id = ?
+                ON CONFLICT DO NOTHING
+                """, mappingId, shipId);
+    }
+
+    private void remapCruiseCabinsToShip(UUID cruiseId, UUID targetShipId) {
+        // 1-to-1 deterministic remap of CabinAssignment by exact cabin_type + cabin_number (zero repricing!)
+        jdbc.update("""
+                UPDATE public."CabinAssignment" ca
+                SET cabin_id = target.cabin_id
+                FROM public."BookingPassenger" bp,
+                     public."Booking" b,
+                     public."Cabin" old_c,
+                     public."Cabin" target
+                WHERE ca.booking_passenger_id = bp.booking_passenger_id
+                  AND bp.booking_id = b.booking_id
+                  AND b.cruise_id = ?
+                  AND old_c.cabin_id = ca.cabin_id
+                  AND old_c.ship_id <> ?
+                  AND target.ship_id = ?
+                  AND target.cabin_type = old_c.cabin_type
+                  AND target.cabin_number = old_c.cabin_number
+                """, cruiseId, targetShipId, targetShipId);
+    }
+
+    private void ensureSyntheticHistoricalTaxAndPortFees(JsonNode manifest, String datasetId) {
+        // 1. Segregated historical TaxRateCatalog row (2026-06-01..2026-12-01, strictly before live 2026-12-04!)
+        UUID taxId = deterministicUuid("SIM_TAX_VN_DOMESTIC:" + datasetId);
+        jdbc.update("""
+                INSERT INTO public."TaxRateCatalog"(
+                    tax_rate_id, tax_code, country_code, name_vi, name_en, rate,
+                    effective_from, effective_to, active, source_ref, source_url, applicability_note, created_at, updated_at
+                ) VALUES (
+                    ?, 'VAT_CRUISE_FARE_EXCLUSIVE', 'VN',
+                    'VAT giả lập lịch sử 6 tháng (Demo 2026-06..11)',
+                    'Synthetic Historical Demo Cruise Fare VAT (Jun-Nov 2026)',
+                    0.100000, DATE '2026-06-01', DATE '2026-12-01', true,
+                    'SIM-HIST-2026-06-11 RETROSPECTIVE SCENARIO ESTIMATE (NOT LEGAL TARIFF)',
+                    'https://fcraft.io.vn/docs/synthetic-historical-demo',
+                    'Segregated synthetic demo period 2026-06-01 to 2026-11-30; does not overlap live Dec 2026+ catalog.',
+                    NOW(), NOW()
+                )
+                ON CONFLICT (country_code, tax_code, effective_from) DO NOTHING
+                """, taxId);
+
+        // 2. Segregated historical PortPassengerFeeCatalog rows for all 10 scenario ports (ARRIVAL + DEPARTURE)
+        Set<String> portCodes = new LinkedHashSet<>();
+        Map<String, UUID> portIds = new LinkedHashMap<>();
+        for (JsonNode v : manifest.path("voyages")) {
+            for (JsonNode pc : v.path("port_calls")) {
+                String code = pc.path("port_code").asText();
+                portCodes.add(code);
+                portIds.put(code, UUID.fromString(pc.path("port_id").asText()));
+            }
+        }
+        for (String code : portCodes) {
+            UUID portId = portIds.get(code);
+            for (String event : List.of("ARRIVAL", "DEPARTURE")) {
+                UUID feeId = deterministicUuid("SIM_PORT_FEE:" + datasetId + ":" + code + ":" + event);
+                jdbc.update("""
+                        INSERT INTO public."PortPassengerFeeCatalog"(
+                            port_fee_id, port_id, fee_code, name_vi, name_en,
+                            traffic_scope, passenger_scope, charge_event, amount, currency_code,
+                            vat_included, effective_from, effective_to, active,
+                            source_ref, source_url, applicability_note, created_at, updated_at, source_kind
+                        ) VALUES (
+                            ?, ?, ?, ?, ?,
+                            'DOMESTIC', 'CRUISE_PASSENGER', ?, 0, 'VND',
+                            true, DATE '2026-06-01', DATE '2026-12-01', true,
+                            'SIM-HIST-2026-06-11 RETROSPECTIVE SCENARIO ESTIMATE (INCLUDED IN PRESERVED GROSS)',
+                            'https://fcraft.io.vn/docs/synthetic-historical-demo',
+                            'Segregated synthetic historical passenger port fee (Jun-Nov 2026); preserves 7,068,000,000 VND gross fare baseline.',
+                            NOW(), NOW(), 'INTERNAL_POLICY'
+                        )
+                        ON CONFLICT (port_id, traffic_scope, passenger_scope, charge_event, effective_from) DO NOTHING
+                        """,
+                        feeId, portId, "SIM-HIST-FEE-" + code + "-" + event.substring(0, 3),
+                        "Phí hành khách cảng (Mô phỏng lịch sử " + code + " - " + event + ")",
+                        "Synthetic Historical Port Passenger Fee (" + code + " - " + event + ")",
+                        event);
+            }
+        }
+    }
+
+    private Map<String, UUID> ensureSyntheticHistoricalRegulations(UUID opsUserId, String datasetId) {
+        Map<String, UUID> ids = new LinkedHashMap<>();
+        List<String[]> docs = List.of(
+                new String[]{"SIM-HIST-POL-BOOKING", "ALL", "Quy định đặt chỗ & hủy vé (Bản lịch sử 06–11/2026)", "Historical Booking & Cancellation Policy (Jun–Nov 2026)",
+                        "# Quy định đặt chỗ (Mô phỏng lịch sử 06–11/2026)\n\nÁp dụng cho bộ dữ liệu lịch sử tổng hợp `CASMS-HIST-2026-06-11`. Bảo toàn toàn bộ chứng từ gốc."},
+                new String[]{"SIM-HIST-POL-GUEST", "ALL", "Quy định an toàn hành khách trên tàu (Bản lịch sử 06–11/2026)", "Historical Onboard Passenger Safety Policy (Jun–Nov 2026)",
+                        "# Quy định hành khách trên tàu (Mô phỏng lịch sử 06–11/2026)\n\nHành khách tuân thủ giờ lên/xuống tàu, hướng dẫn an toàn và quy định dịch vụ trên tàu."},
+                new String[]{"SIM-HIST-POL-DOMESTIC", "DOMESTIC", "Quy định tuyến nội địa Việt Nam (Bản lịch sử 06–11/2026)", "Historical Vietnam Domestic Route Policy (Jun–Nov 2026)",
+                        "# Quy định tuyến nội địa (Mô phỏng lịch sử 06–11/2026)\n\nÁp dụng cho 12 hải trình nội địa Việt Nam giai đoạn tháng 06–11/2026."}
+        );
+        for (String[] d : docs) {
+            UUID docVerId = deterministicUuid("SIM_REG_DOC:" + datasetId + ":" + d[0]);
+            jdbc.update("""
+                    INSERT INTO public."RegulationDocumentVersion"(
+                        document_version_id, document_code, version, title_vi, title_en, scope,
+                        content_vi, content_en, content_format, effective_from, effective_to,
+                        status, created_by, published_by, published_at, revision, created_at
+                    ) VALUES (
+                        ?, ?, 1, ?, ?, ?, ?, ?, 'MARKDOWN',
+                        DATE '2026-06-01', DATE '2026-12-01', 'PUBLISHED',
+                        ?, ?, TIMESTAMPTZ '2026-05-15T09:00:00+07:00', 1, TIMESTAMPTZ '2026-05-15T09:00:00+07:00'
+                    )
+                    ON CONFLICT (document_code, version) DO NOTHING
+                    """, docVerId, d[0], d[2], d[3], d[1], d[4], d[4], opsUserId, opsUserId);
+            UUID actualId = jdbc.queryForObject("""
+                    SELECT document_version_id FROM public."RegulationDocumentVersion"
+                    WHERE document_code=? AND version=1
+                    """, UUID.class, d[0]);
+            ids.put(d[0], actualId);
+        }
+        return ids;
+    }
+
+    private Map<String, UUID> ensureSyntheticHistoricalInsurancePlans(String datasetId) {
+        UUID supplierId = jdbc.queryForObject("""
+                SELECT COALESCE(
+                    (SELECT supplier_id FROM public."InsuranceReferencePlan" WHERE supplier_id IS NOT NULL LIMIT 1),
+                    (SELECT supplier_id FROM public."Supplier" WHERE status::text='ACTIVE' ORDER BY supplier_id LIMIT 1)
+                )
+                """, UUID.class);
+        Map<String, Object[]> plans = Map.of(
+                "INS-VN-LOW", new Object[]{"SIM-HIST-INS-VN-LOW", "LOW", new BigDecimal("17000"), new BigDecimal("100000000")},
+                "INS-VN-MED", new Object[]{"SIM-HIST-INS-VN-MED", "MEDIUM", new BigDecimal("35000"), new BigDecimal("200000000")}
+        );
+        for (var e : plans.entrySet()) {
+            Object[] p = e.getValue();
+            jdbc.update("""
+                    INSERT INTO public."InsuranceReferencePlan"(
+                        plan_code, supplier_id, name_vi, name_en, scope, risk_level,
+                        premium_per_person_day_vnd, target_sum_insured_vnd,
+                        effective_from, effective_to, source_url, coverage_note,
+                        status, coverage_kind, exclusions, revision, updated_at
+                    ) VALUES (
+                        ?, ?, ?, ?, 'DOMESTIC', ?, ?, ?,
+                        DATE '2026-06-01', DATE '2026-12-01',
+                        'https://fcraft.io.vn/docs/synthetic-historical-demo',
+                        'Phương án bảo hiểm mô phỏng lịch sử 06–11/2026 (không phải hợp đồng bảo hiểm thực).',
+                        'ESTIMATE', 'BASELINE', 'Không áp dụng ngoài phạm vi dữ liệu mô phỏng lịch sử.', 1, NOW()
+                    )
+                    ON CONFLICT (plan_code) DO NOTHING
+                    """,
+                    p[0], supplierId,
+                    "Bảo hiểm hành khách nội địa lịch sử (" + p[1] + ")",
+                    "Synthetic Historical Domestic Passenger Insurance (" + p[1] + ")",
+                    p[1], p[2], p[3]);
+        }
+        return Map.of("SUPPLIER_ID", supplierId);
+    }
+
+    private Map<String, UUID> ensureSyntheticHistoricalSupplyContracts(JsonNode manifest, UUID opsUserId, String datasetId) {
+        // Resolve one active supplier per resource kind (exact catalog_supplier_id for excursions where available!)
+        UUID defaultSupplierId = jdbc.queryForObject("""
+                SELECT supplier_id FROM public."Supplier"
+                WHERE status::text='ACTIVE' AND supplier_type::text <> 'INTERNAL_SHIP'
+                ORDER BY supplier_id LIMIT 1
+                """, UUID.class);
+        Map<String, UUID> offeringByKey = new LinkedHashMap<>();
+
+        // Collect all unique SUPPLIER-owned program resources across all 12 voyages
+        Map<String, JsonNode> uniqueResources = new LinkedHashMap<>();
+        for (JsonNode v : manifest.path("voyages")) {
+            for (JsonNode p : v.path("program")) {
+                if ("SUPPLIER".equals(p.path("ownership").asText())) {
+                    String key = p.path("kind").asText() + ":" + p.path("source_id").asText();
+                    uniqueResources.putIfAbsent(key, p);
+                }
+            }
+        }
+
+        // Create segregated synthetic historical SupplierContract per supplier (effective 2026-06-01..2026-12-01)
+        Map<UUID, UUID> contractBySupplier = new HashMap<>();
+        for (var entry : uniqueResources.entrySet()) {
+            JsonNode p = entry.getValue();
+            String kind = p.path("kind").asText();
+            UUID resourceId = UUID.fromString(p.path("source_id").asText());
+            String code = p.path("code").asText();
+
+            // Resolve real supplier: for EXCURSION use exact catalog supplier_id from ShoreExcursion definition!
+            UUID supplierId = defaultSupplierId;
+            if ("EXCURSION".equals(kind)) {
+                UUID excSup = jdbc.query("SELECT supplier_id FROM public.\"ShoreExcursion\" WHERE shore_excursion_id=?",
+                        rs -> rs.next() ? rs.getObject(1, UUID.class) : null, resourceId);
+                if (excSup != null) supplierId = excSup;
+            } else if ("SERVICE".equals(kind)) {
+                UUID svcSup = jdbc.query("""
+                        SELECT k.supplier_id FROM public."SupplierContractOffering" o
+                        JOIN public."SupplierContract" k USING(contract_id)
+                        WHERE o.service_id=? AND k.status='ACTIVE' ORDER BY o.offering_id LIMIT 1
+                        """, rs -> rs.next() ? rs.getObject(1, UUID.class) : null, resourceId);
+                if (svcSup != null) supplierId = svcSup;
+            } else if ("ACTIVITY".equals(kind)) {
+                UUID actSup = jdbc.query("""
+                        SELECT k.supplier_id FROM public."SupplierContractOffering" o
+                        JOIN public."SupplierContract" k USING(contract_id)
+                        WHERE o.activity_id=? AND k.status='ACTIVE' ORDER BY o.offering_id LIMIT 1
+                        """, rs -> rs.next() ? rs.getObject(1, UUID.class) : null, resourceId);
+                if (actSup != null) supplierId = actSup;
+            }
+
+            UUID finalSupId = supplierId;
+            UUID contractId = contractBySupplier.computeIfAbsent(finalSupId, supId -> {
+                String contractCode = "SIM-HIST-CON-" + supId.toString().substring(0, 8).toUpperCase(Locale.ROOT);
+                UUID cid = deterministicUuid("SIM_CONTRACT:" + datasetId + ":" + supId);
+                jdbc.update("""
+                        INSERT INTO public."SupplierContract"(
+                            contract_id, supplier_id, contract_code, version, status,
+                            valid_from, valid_to, signed_on, document_ref, terms,
+                            created_by, created_at, engagement_type
+                        ) VALUES (
+                            ?, ?, ?, 1, 'ACTIVE',
+                            DATE '2026-06-01', DATE '2026-12-01', DATE '2026-05-15',
+                            'SIM-HIST-2026-06-11-DEMO-REF',
+                            'Hợp đồng mô phỏng lịch sử 06–11/2026 (Demo-only, không thay thế chứng từ thật).',
+                            ?, TIMESTAMPTZ '2026-05-15T09:00:00+07:00', 'SHORT_TERM'
+                        )
+                        ON CONFLICT (supplier_id, contract_code, version) DO NOTHING
+                        """, cid, supId, contractCode, opsUserId);
+                return jdbc.queryForObject("""
+                        SELECT contract_id FROM public."SupplierContract"
+                        WHERE supplier_id=? AND contract_code=? AND version=1
+                        """, UUID.class, supId, contractCode);
+            });
+
+            String offCode = "SIM-HIST-OFF-" + code;
+            UUID offId = deterministicUuid("SIM_OFFERING:" + datasetId + ":" + entry.getKey());
+            BigDecimal refCost = resolveRetrospectiveUnitCost(kind, resourceId, p.path("sale_price_vnd").asLong(0));
+            String unit = p.path("unit").asText("UNIT");
+            if (unit.length() > 20) unit = "SESSION";
+
+            jdbc.update("""
+                    INSERT INTO public."SupplierContractOffering"(
+                        offering_id, contract_id, offering_code,
+                        service_id, activity_id, excursion_id,
+                        unit, unit_cost, currency, max_quantity, terms,
+                        cost_component, fulfillment_mode, menu_goods_included_in_contract, package_revision
+                    ) VALUES (
+                        ?, ?, ?, ?, ?, ?,
+                        ?, ?, 'VND', 500, 'Synthetic historical scenario offering (Jun-Nov 2026)',
+                        'ALL_IN', 'SERVICE_ONLY', false, 1
+                    )
+                    ON CONFLICT (contract_id, offering_code) DO NOTHING
+                    """,
+                    offId, contractId, offCode,
+                    "SERVICE".equals(kind) ? resourceId : null,
+                    "ACTIVITY".equals(kind) ? resourceId : null,
+                    "EXCURSION".equals(kind) ? resourceId : null,
+                    unit, refCost);
+            UUID actualOffId = jdbc.queryForObject("""
+                    SELECT offering_id FROM public."SupplierContractOffering"
+                    WHERE contract_id=? AND offering_code=?
+                    """, UUID.class, contractId, offCode);
+            offeringByKey.put(entry.getKey(), actualOffId);
+        }
+        return offeringByKey;
+    }
+
+    private BigDecimal resolveRetrospectiveUnitCost(String kind, UUID resourceId, long salePriceVnd) {
+        BigDecimal decCost = jdbc.query("""
+                SELECT unit_cost FROM public."SupplierContractOffering"
+                WHERE (CASE ? WHEN 'SERVICE' THEN service_id WHEN 'ACTIVITY' THEN activity_id WHEN 'EXCURSION' THEN excursion_id END) = ?
+                  AND retired_at IS NULL AND unit_cost > 0
+                ORDER BY offering_id LIMIT 1
+                """, rs -> rs.next() ? rs.getBigDecimal(1) : null, kind, resourceId);
+        if (decCost != null && decCost.compareTo(BigDecimal.ZERO) > 0) return decCost;
+        if (salePriceVnd > 0) return BigDecimal.valueOf(Math.round(salePriceVnd * 0.6));
+        return new BigDecimal("250000");
+    }
+
+    private record TripRouteRefs(UUID tripId, UUID versionId, Map<Integer, UUID> tripStopIdsByOrder, Map<Integer, UUID> tripDayIdsByNumber) {}
+
+    private TripRouteRefs ensureScenarioTripVersion(JsonNode v, UUID opsUserId, String datasetId) {
+        String voyageKey = v.path("voyage_key").asText();
+        String tripCode = v.path("source_trip_key").asText();
+        String title = v.path("synthetic_name").asText();
+        UUID tripId = deterministicUuid("SIM_TRIP:" + datasetId + ":" + tripCode);
+
+        jdbc.update("""
+                INSERT INTO public."Trip"(
+                    trip_id, trip_code, name, description, duration_days, duration_nights,
+                    trip_type, planned_scope, status, structural_locked_at, revision,
+                    created_by_user_id, created_at, updated_at, duration_group, country_codes
+                ) VALUES (
+                    ?, ?, ?, ?, 2, 1, 'COASTAL', 'DOMESTIC', 'PUBLISHED',
+                    TIMESTAMPTZ '2026-03-01T08:00:00+07:00', 1, ?,
+                    TIMESTAMPTZ '2026-03-01T08:00:00+07:00', NOW(), 'SHORT_2D1N', '["VN"]'
+                )
+                ON CONFLICT (trip_code) DO UPDATE SET name=EXCLUDED.name, planned_scope='DOMESTIC', country_codes='["VN"]', updated_at=NOW()
+                """, tripId, tripCode, title, "Hải trình lịch sử tổng hợp " + voyageKey + " (" + v.path("route_signature").asText() + ")", opsUserId);
+        tripId = jdbc.queryForObject("SELECT trip_id FROM public.\"Trip\" WHERE trip_code=?", UUID.class, tripCode);
+
+        UUID versionId = deterministicUuid("SIM_TRIP_VER:" + datasetId + ":" + v.path("source_version_key").asText());
+        String contentHash = HistoricalImportJournal.sha256(tripCode + "|" + v.path("route_signature").asText());
+        jdbc.update("""
+                INSERT INTO public."TripScheduleVersion"(
+                    version_id, trip_id, version_number, status, revision,
+                    creator_id, submitter_id, submitted_revision, content_hash,
+                    published_by, published_at, time_policy_version, created_at, updated_at, submitted_at
+                ) VALUES (
+                    ?, ?, 1, 'PUBLISHED', 1,
+                    ?, ?, 1, ?, ?, TIMESTAMPTZ '2026-03-01T09:00:00+07:00',
+                    'V3_LOCAL_PORT_TZ', TIMESTAMPTZ '2026-03-01T08:30:00+07:00', NOW(), TIMESTAMPTZ '2026-03-01T08:45:00+07:00'
+                )
+                ON CONFLICT (trip_id, version_number) DO UPDATE SET status='PUBLISHED', content_hash=EXCLUDED.content_hash, updated_at=NOW()
+                """, versionId, tripId, opsUserId, opsUserId, contentHash, opsUserId);
+        versionId = jdbc.queryForObject("SELECT version_id FROM public.\"TripScheduleVersion\" WHERE trip_id=? AND version_number=1", UUID.class, tripId);
+
+        // TripPlanDay (Day 1 Embarkation, Day 2 Transit + Disembarkation)
+        Map<Integer, UUID> dayIds = new LinkedHashMap<>();
+        UUID port1 = UUID.fromString(v.path("port_calls").get(0).path("port_id").asText());
+        for (int dayNum = 1; dayNum <= 2; dayNum++) {
+            UUID dayId = deterministicUuid("SIM_TRIP_DAY:" + versionId + ":" + dayNum);
+            jdbc.update("""
+                    INSERT INTO public."TripPlanDay"(
+                        day_id, version_id, day_number, day_type, ship_time_zone_id,
+                        title, day_role, departure_port_id, planned_departure_time
+                    ) VALUES (
+                        ?, ?, ?, ?, 'Asia/Ho_Chi_Minh',
+                        ?, ?, ?, ?
+                    )
+                    ON CONFLICT (version_id, day_number) DO NOTHING
+                    """,
+                    dayId, versionId, dayNum, "PORT_DAY",
+                    dayNum == 1 ? "Ngày 1: Khởi hành " + title : "Ngày 2: Khám phá & Về cảng",
+                    dayNum == 1 ? "DEPARTURE" : "ARRIVAL",
+                    dayNum == 1 ? port1 : null,
+                    dayNum == 1 ? Time.valueOf(LocalTime.of(10, 0)) : null);
+            UUID actualDayId = jdbc.queryForObject("SELECT day_id FROM public.\"TripPlanDay\" WHERE version_id=? AND day_number=?", UUID.class, versionId, dayNum);
+            dayIds.put(dayNum, actualDayId);
+        }
+
+        // TripPlanStop (3 port calls)
+        Map<Integer, UUID> stopIds = new LinkedHashMap<>();
+        for (JsonNode pc : v.path("port_calls")) {
+            int order = pc.path("order").asInt();
+            UUID portId = UUID.fromString(pc.path("port_id").asText());
+            UUID destId = pc.hasNonNull("destination_id") && !pc.path("destination_id").asText().isBlank()
+                    ? UUID.fromString(pc.path("destination_id").asText()) : null;
+            OffsetDateTime pArr = OffsetDateTime.parse(pc.path("planned_arrival").asText());
+            OffsetDateTime pDep = OffsetDateTime.parse(pc.path("planned_departure").asText());
+            OffsetDateTime allAb = pc.hasNonNull("all_aboard") && !pc.path("all_aboard").asText().isBlank()
+                    ? OffsetDateTime.parse(pc.path("all_aboard").asText()) : null;
+            int dayNum = order == 1 ? 1 : 2;
+            boolean isEmb = order == 1;
+            boolean isDis = order == 3;
+            String clientKey = voyageKey + "-STOP-" + order;
+            UUID stopId = deterministicUuid("SIM_TRIP_STOP:" + versionId + ":" + order);
+            String portFacts = jdbc.queryForObject("""
+                    SELECT jsonb_build_object('portCode', port_code, 'portName', port_name, 'countryCode', country_code, 'timeZoneId', time_zone_id)::text
+                    FROM public."Port" WHERE port_id=?
+                    """, String.class, portId);
+
+            jdbc.update("""
+                    INSERT INTO public."TripPlanStop"(
+                        stop_id, version_id, client_key, port_id, destination_id, stop_order,
+                        arrival_day_number, planned_arrival_time, departure_day_number, planned_departure_time,
+                        call_type, arrival_method, all_aboard_day_number, all_aboard_time,
+                        is_embarkation, is_disembarkation, port_facts
+                    ) VALUES (
+                        ?, ?, ?, ?, ?, ?,
+                        ?, ?, ?, ?,
+                        'NORMAL', 'BERTH', ?, ?,
+                        ?, ?, ?::jsonb
+                    )
+                    ON CONFLICT (version_id, stop_order) DO UPDATE
+                    SET port_id=EXCLUDED.port_id, destination_id=EXCLUDED.destination_id,
+                        planned_arrival_time=EXCLUDED.planned_arrival_time,
+                        planned_departure_time=EXCLUDED.planned_departure_time,
+                        port_facts=EXCLUDED.port_facts
+                    """,
+                    stopId, versionId, clientKey, portId, destId, order,
+                    dayNum, Time.valueOf(pArr.atZoneSameInstant(VN_ZONE).toLocalTime()),
+                    dayNum, Time.valueOf(pDep.atZoneSameInstant(VN_ZONE).toLocalTime()),
+                    allAb != null ? dayNum : null,
+                    allAb != null ? Time.valueOf(allAb.atZoneSameInstant(VN_ZONE).toLocalTime()) : null,
+                    isEmb, isDis, portFacts);
+            UUID actualStopId = jdbc.queryForObject("SELECT stop_id FROM public.\"TripPlanStop\" WHERE version_id=? AND stop_order=?", UUID.class, versionId, order);
+            stopIds.put(order, actualStopId);
+        }
+        return new TripRouteRefs(tripId, versionId, stopIds, dayIds);
+    }
+
+    private void updateCruiseInPlace(UUID cruiseId, JsonNode v, UUID shipId, TripRouteRefs refs, UUID crmUserId, UUID opsUserId) {
+        UUID depPortId = UUID.fromString(v.path("port_calls").get(0).path("port_id").asText());
+        UUID retPortId = UUID.fromString(v.path("port_calls").get(2).path("port_id").asText());
+        String privReg = v.hasNonNull("private_regulation_proposal") && !v.path("private_regulation_proposal").asText().isBlank()
+                ? v.path("private_regulation_proposal").asText() : null;
+
+        jdbc.update("""
+                UPDATE public."Cruise"
+                SET cruise_name = ?,
+                    ship_id = ?,
+                    source_trip_id = ?,
+                    source_version_id = ?,
+                    source_version_revision = 1,
+                    planned_scope = 'DOMESTIC',
+                    departure_port_id = ?,
+                    return_port_id = ?,
+                    actual_departure_datetime = ?,
+                    actual_return_datetime = ?,
+                    booking_opens_at = ?,
+                    booking_closes_at = ?,
+                    guidance_opens_at = ?,
+                    guidance_closes_at = ?,
+                    opened_for_sale_at = ?,
+                    opened_for_sale_by = ?,
+                    preparation_coordinator_id = ?,
+                    departure_actor_id = ?,
+                    completion_actor_id = ?,
+                    private_regulation_content = ?,
+                    private_regulation_revision = ?,
+                    closure_notes = ?,
+                    updated_at = NOW()
+                WHERE cruise_id = ?
+                """,
+                v.path("synthetic_name").asText(),
+                shipId, refs.tripId(), refs.versionId(),
+                depPortId, retPortId,
+                ts(v.path("proposed_actual_departure").asText()),
+                ts(v.path("proposed_actual_return").asText()),
+                ts(v.path("booking_opens_at").asText()),
+                ts(v.path("booking_closes_at").asText()),
+                ts(v.path("guidance_opens_at").asText()),
+                ts(v.path("guidance_closes_at").asText()),
+                ts(v.path("proposed_open_sale_at").asText()),
+                opsUserId, crmUserId, opsUserId, opsUserId,
+                privReg, privReg != null ? 1 : 0,
+                PROVENANCE_TAG + " | route=" + v.path("route_signature").asText(),
+                cruiseId);
+    }
+
+    private Map<Integer, UUID> rebuildItineraryAndStops(UUID cruiseId, JsonNode v, TripRouteRefs refs) {
+        UUID itineraryId = jdbc.queryForObject("SELECT itinerary_id FROM public.\"Itinerary\" WHERE cruise_id=? LIMIT 1", UUID.class, cruiseId);
+        UUID depPortId = UUID.fromString(v.path("port_calls").get(0).path("port_id").asText());
+        UUID retPortId = UUID.fromString(v.path("port_calls").get(2).path("port_id").asText());
+        String depPortFacts = jdbc.queryForObject("""
+                SELECT jsonb_build_object('portCode', port_code, 'portName', port_name, 'countryCode', country_code, 'timeZoneId', time_zone_id)::text
+                FROM public."Port" WHERE port_id=?
+                """, String.class, depPortId);
+        String retPortFacts = jdbc.queryForObject("""
+                SELECT jsonb_build_object('portCode', port_code, 'portName', port_name, 'countryCode', country_code, 'timeZoneId', time_zone_id)::text
+                FROM public."Port" WHERE port_id=?
+                """, String.class, retPortId);
+
+        jdbc.update("""
+                UPDATE public."Itinerary"
+                SET itinerary_name = ?, departure_port_facts = ?::jsonb, return_port_facts = ?::jsonb, updated_at = NOW()
+                WHERE itinerary_id = ?
+                """, "Lịch trình " + v.path("synthetic_name").asText(), depPortFacts, retPortFacts, itineraryId);
+
+        // Update ItineraryDays
+        LocalDate d1 = OffsetDateTime.parse(v.path("planned_departure").asText()).atZoneSameInstant(VN_ZONE).toLocalDate();
+        LocalDate d2 = d1.plusDays(1);
+        jdbc.update("UPDATE public.\"ItineraryDay\" SET date=?, day_type='PORT_DAY', day_role='DEPARTURE', ship_time_zone_id='Asia/Ho_Chi_Minh' WHERE itinerary_id=? AND day_number=1", Date.valueOf(d1), itineraryId);
+        jdbc.update("UPDATE public.\"ItineraryDay\" SET date=?, day_type='PORT_DAY', day_role='ARRIVAL', ship_time_zone_id='Asia/Ho_Chi_Minh' WHERE itinerary_id=? AND day_number=2", Date.valueOf(d2), itineraryId);
+        UUID day1Id = jdbc.queryForObject("SELECT itinerary_day_id FROM public.\"ItineraryDay\" WHERE itinerary_id=? AND day_number=1 LIMIT 1", UUID.class, itineraryId);
+        UUID day2Id = jdbc.queryForObject("SELECT itinerary_day_id FROM public.\"ItineraryDay\" WHERE itinerary_id=? AND day_number=2 LIMIT 1", UUID.class, itineraryId);
+
+        // Upsert the 3 CruiseStops cleanly by stop_order (preserving existing stop IDs where present!)
+        Map<Integer, UUID> stopIds = new LinkedHashMap<>();
+        for (JsonNode pc : v.path("port_calls")) {
+            int order = pc.path("order").asInt();
+            UUID portId = UUID.fromString(pc.path("port_id").asText());
+            UUID destId = pc.hasNonNull("destination_id") && !pc.path("destination_id").asText().isBlank()
+                    ? UUID.fromString(pc.path("destination_id").asText()) : null;
+            UUID sourceStopId = refs.tripStopIdsByOrder().get(order);
+            Timestamp pArr = ts(pc.path("planned_arrival").asText());
+            Timestamp pDep = ts(pc.path("planned_departure").asText());
+            Timestamp aArr = pc.hasNonNull("actual_arrival") ? ts(pc.path("actual_arrival").asText()) : null;
+            Timestamp aDep = pc.hasNonNull("actual_departure") ? ts(pc.path("actual_departure").asText()) : null;
+            Timestamp allAb = pc.hasNonNull("all_aboard") ? ts(pc.path("all_aboard").asText()) : null;
+            UUID dayId = order == 1 ? day1Id : day2Id;
+            String portFacts = jdbc.queryForObject("""
+                    SELECT jsonb_build_object('portCode', port_code, 'portName', port_name, 'countryCode', country_code, 'timeZoneId', time_zone_id)::text
+                    FROM public."Port" WHERE port_id=?
+                    """, String.class, portId);
+            String evidence = toJson(List.of(Map.of(
+                    "code", "PORT_WINDOW_CONFIRMED",
+                    "source", PROVENANCE_TAG,
+                    "portCode", pc.path("port_code").asText(),
+                    "purpose", pc.path("purpose").asText()
+            )));
+
+            List<UUID> existingStops = jdbc.query("""
+                    SELECT cruise_stop_id FROM public."CruiseStop" WHERE itinerary_id=? AND stop_order=? LIMIT 1
+                    """, (rs, i) -> rs.getObject(1, UUID.class), itineraryId, order);
+            UUID stopId;
+            if (!existingStops.isEmpty()) {
+                stopId = existingStops.getFirst();
+                jdbc.update("""
+                        UPDATE public."CruiseStop"
+                        SET port_id=?, destination_id=?, source_stop_id=?,
+                            planned_arrival=?, planned_departure=?,
+                            actual_arrival=?, actual_departure=?, all_aboard_time=?,
+                            arrival_itinerary_day_id=?, departure_itinerary_day_id=?,
+                            call_type='NORMAL', status='COMPLETED', port_facts=?::jsonb, port_window_evidence=?::jsonb
+                        WHERE cruise_stop_id=?
+                        """, portId, destId, sourceStopId, pArr, pDep, aArr, aDep, allAb, dayId, dayId,
+                        portFacts, evidence, stopId);
+            } else {
+                stopId = deterministicUuid("CRUISE_STOP:" + itineraryId + ":" + order);
+                jdbc.update("""
+                        INSERT INTO public."CruiseStop"(
+                            cruise_stop_id, itinerary_id, port_id, destination_id, source_stop_id, stop_order,
+                            planned_arrival, planned_departure, actual_arrival, actual_departure, all_aboard_time,
+                            arrival_itinerary_day_id, departure_itinerary_day_id, call_type, status, port_facts, port_window_evidence
+                        ) VALUES (?,?,?,?,?,?, ?,?,?,?,?, ?,?, 'NORMAL', 'COMPLETED', ?::jsonb, ?::jsonb)
+                        """, stopId, itineraryId, portId, destId, sourceStopId, order,
+                        pArr, pDep, aArr, aDep, allAb, dayId, dayId, portFacts, evidence);
+            }
+            stopIds.put(order, stopId);
+
+            // Rebuild parent DestinationVisit (on TripPlanStop) + CruiseDestinationVisit (on CruiseStop) for TRANSIT_CALL
+            if (destId != null) {
+                String destName = jdbc.queryForObject("SELECT destination_name FROM public.\"Destination\" WHERE destination_id=?", String.class, destId);
+                UUID srcVisitId = deterministicUuid("TRIP_DEST_VISIT:" + sourceStopId + ":" + destId);
+                jdbc.update("""
+                        INSERT INTO public."DestinationVisit"(
+                            visit_id, stop_id, destination_id, client_key, sequence, destination_name_snapshot
+                        ) VALUES (?,?,?,?, 1, ?)
+                        ON CONFLICT (visit_id) DO UPDATE SET destination_name_snapshot=EXCLUDED.destination_name_snapshot
+                        """, srcVisitId, sourceStopId, destId, v.path("voyage_key").asText() + "-VISIT-1", destName);
+                jdbc.update("DELETE FROM public.\"CruiseDestinationVisit\" WHERE cruise_stop_id=? AND destination_id <> ?", stopId, destId);
+                UUID visitId = deterministicUuid("DEST_VISIT:" + stopId + ":" + destId);
+                jdbc.update("""
+                        INSERT INTO public."CruiseDestinationVisit"(
+                            visit_id, cruise_stop_id, destination_id, source_visit_id, sequence, destination_name_snapshot
+                        ) VALUES (?,?,?,?, 1, ?)
+                        ON CONFLICT (visit_id) DO UPDATE SET source_visit_id=EXCLUDED.source_visit_id, destination_name_snapshot=EXCLUDED.destination_name_snapshot
+                        """, visitId, stopId, destId, srcVisitId, destName);
+            }
+        }
+        return stopIds;
+    }
+
+    private UUID reconstructStaffingAndGovernance(
+            UUID cruiseId, JsonNode v, UUID shipId, UUID modelId, UUID terminalId,
+            Map<String, UUID> svcAreas,
+            UUID crmUserId, UUID opsUserId, UUID shipUserId, UUID asmUserId, UUID bookingUserId, UUID financeUserId) {
+
+        // 1. StaffingShipModel is a live view derived automatically from Cruise.ship_id + READY ShipModel.
+        Timestamp reqAt = ts(v.path("proposed_review_submitted_at").asText());
+        Timestamp retAt = ts(v.path("proposed_actual_return").asText());
+
+        // 2. Ensure CruiseStaff managers FIRST (status='COMPLETED' on COMPLETED cruises per trigger ensure_active_cruise_staff_has_open_cruise!)
+        Map<String, UUID> managers = new LinkedHashMap<>();
+        managers.put("OPERATIONS_MANAGER", opsUserId);
+        managers.put("SHIP_MANAGER", shipUserId);
+        managers.put("ACTIVITY_SERVICE_MANAGER", asmUserId);
+        managers.put("BOOKING_AGENT", bookingUserId);
+        managers.put("FINANCE_OFFICER", financeUserId);
+        for (var m : managers.entrySet()) {
+            long exists = queryLong("SELECT COUNT(*) FROM public.\"CruiseStaff\" WHERE cruise_id=? AND user_id=?", cruiseId, m.getValue());
+            if (exists == 0) {
+                jdbc.update("""
+                        INSERT INTO public."CruiseStaff"(
+                            cruise_staff_id, cruise_id, user_id, role_in_cruise, assigned_at,
+                            status, notes, assigned_by_user_id, ended_at, ended_by_user_id
+                        ) VALUES (?,?,?,?,?, 'COMPLETED', ?, ?, ?, ?)
+                        """, deterministicUuid("CRUISE_STAFF:" + cruiseId + ":" + m.getKey()),
+                        cruiseId, m.getValue(), m.getKey(), reqAt, PROVENANCE_TAG, crmUserId, retAt, opsUserId);
+            }
+        }
+
+        // 3. Ensure V3 StaffingRequest (OPS_APPROVED) AFTER CruiseStaff inserts so membership trigger doesn't invalidate it
+        List<UUID> reqs = jdbc.query("""
+                SELECT request_id FROM public."StaffingRequest"
+                WHERE cruise_id=? AND workflow_version='V3' AND status NOT IN ('CANCELLED','RETURNED')
+                ORDER BY updated_at DESC LIMIT 1
+                """, (rs, i) -> rs.getObject(1, UUID.class), cruiseId);
+        UUID reqId;
+        if (!reqs.isEmpty()) {
+            reqId = reqs.getFirst();
+            jdbc.update("""
+                    UPDATE public."StaffingRequest"
+                    SET status='OPS_APPROVED', requested_by=?, ship_reviewed_by=?, dispatched_by=?,
+                        planner_confirmed_by=?, ops_approved_by=?, staffing_approved_revision=revision,
+                        ship_review_workflow=true, asm_program_workflow=true, updated_at=NOW()
+                    WHERE request_id=?
+                    """, crmUserId, shipUserId, crmUserId, crmUserId, opsUserId, reqId);
+        } else {
+            reqId = deterministicUuid("STAFFING_REQ_V3:" + cruiseId);
+            jdbc.update("""
+                    INSERT INTO public."StaffingRequest"(
+                        request_id, cruise_id, schedule_revision, status, revision,
+                        requested_by, requested_at, ship_reviewed_by, dispatched_by,
+                        planner_confirmed_by, ops_approved_by, updated_at,
+                        ship_review_workflow, asm_program_workflow, workflow_version,
+                        staffing_approved_revision, hr_before_ship
+                    ) VALUES (
+                        ?, ?, 1, 'OPS_APPROVED', 1,
+                        ?, ?, ?, ?, ?, ?, NOW(),
+                        true, true, 'V3', 1, false
+                    )
+                    """, reqId, cruiseId, crmUserId, reqAt, shipUserId, crmUserId, crmUserId, opsUserId);
+        }
+
+        // 4. StaffingActiveArea for service areas
+        for (UUID areaId : svcAreas.values()) {
+            jdbc.update("""
+                    INSERT INTO public."StaffingActiveArea"(request_id, area_id, terminal_id)
+                    VALUES (?,?,?)
+                    ON CONFLICT (request_id, area_id) DO UPDATE SET terminal_id=EXCLUDED.terminal_id
+                    """, reqId, areaId, terminalId);
+        }
+
+        // 5. CruiseWorkHandoff (ASM + SHIP, COMPLETED)
+        for (var wg : Map.of("ASM", asmUserId, "SHIP", shipUserId).entrySet()) {
+            jdbc.update("""
+                    INSERT INTO public."CruiseWorkHandoff"(
+                        cruise_id, work_group, requested_by, assignee_id,
+                        request_text, response_text, status, revision, updated_at
+                    ) VALUES (?,?,?,?, ?, ?, 'COMPLETED', 1, NOW())
+                    ON CONFLICT (cruise_id, work_group) DO UPDATE
+                    SET assignee_id=EXCLUDED.assignee_id, status='COMPLETED', updated_at=NOW()
+                    """, cruiseId, wg.getKey(), crmUserId, wg.getValue(),
+                    "Bàn giao hồ sơ lịch sử " + v.path("voyage_key").asText() + " cho " + wg.getKey(),
+                    "Đã hoàn tất rà soát và xác nhận (" + PROVENANCE_TAG + ")");
+        }
+
+        // 6. CruisePreparationSection (all 4 canonical sections CONFIRMED)
+        Timestamp approvedAt = ts(v.path("proposed_review_approved_at").asText());
+        String opsUsername = jdbc.queryForObject("SELECT username FROM public.\"User\" WHERE user_id=?", String.class, opsUserId);
+        List<String[]> sections = List.of(
+                new String[]{"ENTERTAINMENT_SHORE", "Hoạt động Giải trí & Tour bờ", "CRUISE_MANAGER"},
+                new String[]{"HOTEL_CABIN", "Cabin phục vụ khách", "CRUISE_MANAGER"},
+                new String[]{"SAFETY_CREW", "Nhân sự phục vụ trên tàu", "OPERATIONS_MANAGER"},
+                new String[]{"TECHNICAL_NAUTICAL", "Kỹ thuật Hàng hải & Tàu", "SHIP_MANAGER"}
+        );
+        for (String[] sec : sections) {
+            UUID prepId = deterministicUuid("PREP_SEC:" + cruiseId + ":" + sec[0]);
+            jdbc.update("""
+                    INSERT INTO public."CruisePreparationSection"(
+                        preparation_id, cruise_id, section_code, section_name, owner_role,
+                        status, evidence, notes, submitted_by_user_id, submitted_at,
+                        confirmed_by_user_id, confirmed_by_username, confirmed_at,
+                        revision, created_at, updated_at
+                    ) VALUES (
+                        ?, ?, ?, ?, ?,
+                        'CONFIRMED', ?, ?, ?, ?, ?, ?, ?, 1, ?, NOW()
+                    )
+                    ON CONFLICT (cruise_id, section_code) DO UPDATE
+                    SET status='CONFIRMED', confirmed_by_user_id=EXCLUDED.confirmed_by_user_id,
+                        confirmed_at=EXCLUDED.confirmed_at, updated_at=NOW()
+                    """, prepId, cruiseId, sec[0], sec[1], sec[2],
+                    PROVENANCE_TAG, "Xác nhận hồ sơ lịch sử " + v.path("voyage_key").asText(),
+                    crmUserId, reqAt, opsUserId, opsUsername, approvedAt, reqAt);
+        }
+        return reqId;
+    }
+
+    private void reconstructProgramSupplyAndPos(
+            UUID cruiseId, JsonNode v, UUID shipId, UUID modelId, UUID terminalId,
+            UUID transitStopId, UUID staffingRequestId,
+            Map<String, UUID> actAreas, Map<String, UUID> svcAreas,
+            Map<String, UUID> simSupplyOfferings,
+            UUID crmUserId, UUID asmUserId, String datasetId) {
+
+        Timestamp returnTs = ts(v.path("proposed_actual_return").asText());
+
+        // Fix all existing OnboardActivity rows on this cruise: valid ACTIVITY_SPACE area + deck + COMPLETED status
+        UUID gamesLoungeId = actAreas.get("GAMES_LOUNGE");
+        UUID gamesDeckId = jdbc.queryForObject("SELECT deck_id FROM public.\"ShipModelObject\" WHERE ship_model_object_id=?", UUID.class, gamesLoungeId);
+        jdbc.update("""
+                UPDATE public."OnboardActivity"
+                SET area_object_id=?, deck_id=?, status='COMPLETED', updated_at=NOW()
+                WHERE cruise_id=? AND NOT catalog_entry
+                """, gamesLoungeId, gamesDeckId, cruiseId);
+
+        // Close any lingering open CruiseStaffDuty on completed cruise
+        jdbc.update("""
+                UPDATE public."CruiseStaffDuty" d
+                SET ended_at=?, ended_by=?
+                FROM public."CruiseStaff" cs
+                WHERE d.cruise_staff_id = cs.cruise_staff_id AND cs.cruise_id=? AND d.ended_at IS NULL
+                """, returnTs, crmUserId, cruiseId);
+
+        // Materialize program occurrences from manifest
+        for (JsonNode p : v.path("program")) {
+            String kind = p.path("kind").asText();
+            String eventKey = p.path("event_key").asText();
+            String ownership = p.path("ownership").asText();
+            UUID resourceId = UUID.fromString(p.path("source_id").asText());
+            Timestamp startTs = ts(p.path("start").asText());
+            Timestamp endTs = ts(p.path("end").asText());
+            String areaRole = p.path("area_role").asText();
+
+            if ("SERVICE".equals(kind) || "SUPPORT".equals(kind)) {
+                // OperationalWindow (required_staff_count >= 1 per chk_csow_required_staff_positive!)
+                UUID winId = deterministicUuid("OP_WIN:" + cruiseId + ":" + eventKey);
+                long existsWin = queryLong("SELECT COUNT(*) FROM public.\"CruiseServiceOperationalWindow\" WHERE operational_window_id=?", winId);
+                if (existsWin == 0) {
+                    jdbc.update("""
+                            INSERT INTO public."CruiseServiceOperationalWindow"(
+                                operational_window_id, cruise_id, service_id, starts_at, ends_at,
+                                required_staff_count, status, notes, created_by, created_at, updated_at
+                            ) VALUES (?,?,?,?,?, 1, 'ACTIVE', ?, ?, NOW(), NOW())
+                            ON CONFLICT DO NOTHING
+                            """, winId, cruiseId, resourceId, startTs, endTs,
+                            p.path("provenance").asText() + " | " + ownership, asmUserId);
+                }
+
+                // Placement + SupplyAssignment for SUPPLIER-owned services
+                UUID areaId = svcAreas.getOrDefault(areaRole, svcAreas.get("DINING"));
+                if (areaId != null) {
+                    jdbc.update("""
+                            INSERT INTO public."StaffingServicePlacement"(request_id, service_id, area_id)
+                            VALUES (?,?,?) ON CONFLICT DO NOTHING
+                            """, staffingRequestId, resourceId, areaId);
+                }
+                if ("SUPPLIER".equals(ownership)) {
+                    UUID offId = simSupplyOfferings.get("SERVICE:" + resourceId);
+                    if (offId != null) {
+                        ensureConfirmedSupplyAssignment(cruiseId, offId, resourceId, null, null, areaId, terminalId, "SVC:" + eventKey, asmUserId);
+                    }
+                }
+            } else if ("ACTIVITY".equals(kind)) {
+                UUID areaId = actAreas.getOrDefault(areaRole, gamesLoungeId);
+                UUID deckId = jdbc.queryForObject("SELECT deck_id FROM public.\"ShipModelObject\" WHERE ship_model_object_id=?", UUID.class, areaId);
+                UUID offId = simSupplyOfferings.get("ACTIVITY:" + resourceId);
+
+                if (p.hasNonNull("source_session_key") && !p.path("source_session_key").asText().isBlank()) {
+                    // Existing quiz session — bind supply assignment to the cruise's scheduled OnboardActivity instance (not shared catalog ID!)
+                    UUID scheduledActId = jdbc.query("""
+                            SELECT onboard_activity_id FROM public."OnboardActivity"
+                            WHERE cruise_id=? AND NOT catalog_entry AND source_activity_id=?
+                            ORDER BY start_time ASC, onboard_activity_id ASC LIMIT 1
+                            """, rs -> rs.next() ? rs.getObject(1, UUID.class) : null, cruiseId, resourceId);
+                    if (offId != null && scheduledActId != null) {
+                        ensureConfirmedSupplyAssignment(cruiseId, offId, null, scheduledActId, null, areaId, null, "ACT:" + scheduledActId, asmUserId);
+                    }
+                } else {
+                    // New free synthetic onboard activity (e.g. Acoustic music, Sunrise Yoga)
+                    UUID actId = deterministicUuid("SYN_ACTIVITY:" + cruiseId + ":" + eventKey);
+                    Map<String, Object> cat = jdbc.queryForMap("""
+                            SELECT activity_code, activity_name, description, category FROM public."OnboardActivity"
+                            WHERE onboard_activity_id=?
+                            """, resourceId);
+                    jdbc.update("""
+                            INSERT INTO public."OnboardActivity"(
+                                onboard_activity_id, cruise_id, activity_code, activity_name, description, category,
+                                capacity, price, currency_code, start_time, end_time, status,
+                                deck_id, area_object_id, catalog_entry, source_activity_id,
+                                responsible_user_id, required_staff_count, internal_guidance_allowed, internal_guidance_source,
+                                created_at, updated_at
+                            ) VALUES (
+                                ?, ?, ?, ?, ?, ?,
+                                ?, 0, 'VND', ?, ?, 'COMPLETED',
+                                ?, ?, false, ?,
+                                ?, 1, false, false, NOW(), NOW()
+                            )
+                            ON CONFLICT (onboard_activity_id) DO UPDATE
+                            SET area_object_id=EXCLUDED.area_object_id, deck_id=EXCLUDED.deck_id, status='COMPLETED', updated_at=NOW()
+                            """, actId, cruiseId, eventKey, cat.get("activity_name"), cat.get("description"), cat.get("category"),
+                            p.path("capacity").asInt(40), startTs, endTs, deckId, areaId, resourceId, asmUserId);
+                    if (offId != null) {
+                        ensureConfirmedSupplyAssignment(cruiseId, offId, null, actId, null, areaId, null, "ACT:" + eventKey, asmUserId);
+                    }
+                }
+            } else if ("EXCURSION".equals(kind) && transitStopId != null) {
+                UUID excId = deterministicUuid("SYN_EXCURSION:" + cruiseId + ":" + eventKey);
+                UUID destId = UUID.fromString(p.path("destination_id").asText());
+                UUID portId = UUID.fromString(p.path("port_id").asText());
+                Map<String, Object> cat = jdbc.queryForMap("""
+                        SELECT supplier_id, excursion_code, excursion_name, description, estimated_duration_minutes, meeting_point
+                        FROM public."ShoreExcursion" WHERE shore_excursion_id=?
+                        """, resourceId);
+                jdbc.update("""
+                        INSERT INTO public."ShoreExcursion"(
+                            shore_excursion_id, cruise_stop_id, supplier_id, excursion_code, excursion_name,
+                            description, estimated_duration_minutes, meeting_point,
+                            maximum_capacity, minimum_participants, price, currency_code,
+                            start_time, planned_return_time, status, port_id, destination_id,
+                            source_excursion_id, is_mandatory, required_staff_count, definition_status,
+                            notes, created_at, updated_at
+                        ) VALUES (
+                            ?, ?, ?, ?, ?,
+                            ?, ?, COALESCE(?, 'Cổng đón khách tại cảng'),
+                            ?, 1, ?, 'VND',
+                            ?, ?, 'COMPLETED', ?, ?,
+                            ?, false, 1, 'ACTIVE',
+                            ?, NOW(), NOW()
+                        )
+                        ON CONFLICT (shore_excursion_id) DO UPDATE
+                        SET cruise_stop_id=EXCLUDED.cruise_stop_id, port_id=EXCLUDED.port_id,
+                            destination_id=EXCLUDED.destination_id, status='COMPLETED', updated_at=NOW()
+                        """, excId, transitStopId, cat.get("supplier_id"), eventKey, cat.get("excursion_name"),
+                        cat.get("description"), cat.get("estimated_duration_minutes"), cat.get("meeting_point"),
+                        p.path("capacity").asInt(24), new BigDecimal(p.path("sale_price_vnd").asText("0")),
+                        startTs, endTs, portId, destId, resourceId,
+                        "Tour bờ mô phỏng lịch sử (bảo toàn baseline 7,068,000,000 VND).");
+
+                // TourGroup linked to this ShoreExcursion
+                UUID tgId = deterministicUuid("TOUR_GROUP:" + excId);
+                jdbc.update("""
+                        INSERT INTO public."TourGroup"(
+                            tour_group_id, shore_excursion_id, group_code, maximum_capacity,
+                            meeting_point, planned_departure_time, planned_return_time,
+                            actual_departure_time, actual_return_time, status, notes
+                        ) VALUES (
+                            ?, ?, ?, ?, 'Cổng đón khách tại cảng',
+                            ?, ?, ?, ?, 'RETURNED', ?
+                        )
+                        ON CONFLICT (shore_excursion_id, group_code) DO NOTHING
+                        """, tgId, excId, v.path("voyage_key").asText() + "-TG-01", p.path("capacity").asInt(24),
+                        startTs, endTs, startTs, endTs, PROVENANCE_TAG);
+
+                UUID offId = simSupplyOfferings.get("EXCURSION:" + resourceId);
+                if (offId != null) {
+                    ensureConfirmedSupplyAssignment(cruiseId, offId, null, null, excId, null, null, "EXC:" + eventKey, asmUserId);
+                }
+            }
+        }
+
+        // Remap PosSale terminal_id & area_object_id to match the cruise's ship (especially for Ship 2!)
+        UUID barArea = svcAreas.getOrDefault("BAR", svcAreas.get("DINING"));
+        if (terminalId != null && barArea != null) {
+            jdbc.update("""
+                    UPDATE public."PosSale" ps
+                    SET terminal_id = ?, area_object_id = ?
+                    FROM public."OnboardAccount" oa
+                    WHERE ps.onboard_account_id = oa.onboard_account_id
+                      AND oa.cruise_id = ?
+                      AND (ps.terminal_id <> ? OR ps.area_object_id <> ?)
+                    """, terminalId, barArea, cruiseId, terminalId, barArea);
+        }
+
+        // Ensure CruiseSupplierMenuItem has resolved unit_cost_snapshot_vnd (53,000 VND < 95,000 VND sale price)
+        jdbc.update("""
+                UPDATE public."CruiseSupplierMenuItem" cmi
+                SET unit_cost_snapshot_vnd = 53000
+                FROM public."CruiseSupplyAssignment" csa
+                WHERE cmi.supply_assignment_id = csa.assignment_id
+                  AND csa.cruise_id = ?
+                  AND (cmi.unit_cost_snapshot_vnd <= 0 OR cmi.unit_cost_snapshot_vnd >= cmi.proposed_sale_amount_vnd)
+                """, cruiseId);
+    }
+
+    private void ensureConfirmedSupplyAssignment(
+            UUID cruiseId, UUID offeringId, UUID serviceId, UUID activityId, UUID excursionId,
+            UUID areaId, UUID terminalId, String key, UUID actorId) {
+        // Respect active partial unique indexes (cruise_supply_activity_active_v3_uq, etc.)
+        Long existing = jdbc.queryForObject("""
+                SELECT COUNT(*) FROM public."CruiseSupplyAssignment"
+                WHERE cruise_id=? AND status IN ('DRAFT','CONFIRMED')
+                  AND ((?::uuid IS NOT NULL AND service_id=?::uuid)
+                    OR (?::uuid IS NOT NULL AND activity_id=?::uuid)
+                    OR (?::uuid IS NOT NULL AND excursion_id=?::uuid))
+                """, Long.class, cruiseId, serviceId, serviceId, activityId, activityId, excursionId, excursionId);
+        if (existing != null && existing > 0) {
+            jdbc.update("""
+                    UPDATE public."CruiseSupplyAssignment"
+                    SET status='CONFIRMED', supply_confirmation_status='CONFIRMED',
+                        area_id=COALESCE(?, area_id), terminal_id=COALESCE(?, terminal_id)
+                    WHERE cruise_id=? AND status IN ('DRAFT','CONFIRMED')
+                      AND ((?::uuid IS NOT NULL AND service_id=?::uuid)
+                        OR (?::uuid IS NOT NULL AND activity_id=?::uuid)
+                        OR (?::uuid IS NOT NULL AND excursion_id=?::uuid))
+                    """, areaId, terminalId, cruiseId, serviceId, serviceId, activityId, activityId, excursionId, excursionId);
+            return;
+        }
+        UUID assignId = deterministicUuid("SUPPLY_ASSIGN:" + cruiseId + ":" + key);
+        Map<String, Object> off = jdbc.queryForMap("""
+                SELECT k.supplier_id, o.unit, o.unit_cost, o.currency, o.cost_component
+                FROM public."SupplierContractOffering" o
+                JOIN public."SupplierContract" k USING(contract_id)
+                WHERE o.offering_id=?
+                """, offeringId);
+        jdbc.update("""
+                INSERT INTO public."CruiseSupplyAssignment"(
+                    assignment_id, cruise_id, supplier_id, offering_id,
+                    service_id, activity_id, excursion_id, area_id, terminal_id,
+                    source_type, quantity, unit_cost_snapshot, currency,
+                    status, supply_confirmation_status, revision,
+                    unit_snapshot, cost_component_snapshot,
+                    created_by, created_at
+                ) VALUES (
+                    ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                    'OUTSOURCED', 1, ?, ?,
+                    'CONFIRMED', 'CONFIRMED', 1, ?, ?, ?, NOW()
+                )
+                ON CONFLICT (assignment_id) DO UPDATE
+                SET status='CONFIRMED', supply_confirmation_status='CONFIRMED', area_id=EXCLUDED.area_id, terminal_id=EXCLUDED.terminal_id
+                """, assignId, cruiseId, off.get("supplier_id"), offeringId,
+                serviceId, activityId, excursionId, areaId, terminalId,
+                off.get("unit_cost"), off.get("currency"),
+                off.get("unit"), off.get("cost_component"), actorId);
+    }
+
+    private void reconstructCommercialAndPackages(
+            UUID cruiseId, JsonNode v, UUID shipId, UUID crmUserId, UUID opsUserId, UUID financeUserId) {
+
+        UUID tplNormal = UUID.fromString("52943f05-7b0e-485b-bfd1-616305d183c8");
+        UUID tplVip = UUID.fromString("b4947e95-54f3-4694-8f5d-b4b9492e3eeb");
+        Timestamp salesStart = ts(v.path("booking_opens_at").asText());
+        Timestamp salesEnd = ts(v.path("booking_closes_at").asText());
+        Timestamp approvedAt = ts(v.path("proposed_review_approved_at").asText());
+
+        // 1. CruisePackageIntent
+        for (UUID tvId : List.of(tplNormal, tplVip)) {
+            jdbc.update("""
+                    INSERT INTO public."CruisePackageIntent"(cruise_id, template_version_id, created_by, created_at)
+                    VALUES (?,?,?,?) ON CONFLICT DO NOTHING
+                    """, cruiseId, tvId, crmUserId, salesStart);
+        }
+
+        // 2. CruiseRoomPriceProposal (exact 1.5m/2m/3m/5m VND room rates!)
+        JsonNode roomPrices = v.path("room_prices_vnd");
+        for (String cat : List.of("INTERIOR", "OCEAN_VIEW", "BALCONY", "SUITE")) {
+            BigDecimal price = new BigDecimal(roomPrices.path(cat).asText("1500000"));
+            jdbc.update("""
+                    INSERT INTO public."CruiseRoomPriceProposal"(
+                        cruise_id, cabin_type, ship_id, nights, nightly_reference_vnd,
+                        proposed_vnd, reason, revision, changed_by
+                    ) VALUES (?, ?::"Cabin_cabin_type", ?, 1, ?, ?, ?, 1, ?)
+                    ON CONFLICT (cruise_id, cabin_type) DO UPDATE
+                    SET ship_id=EXCLUDED.ship_id, proposed_vnd=EXCLUDED.proposed_vnd
+                    """, cruiseId, cat, shipId, price, price, "Giá phòng gốc theo fixture lịch sử", crmUserId);
+        }
+
+        // 3. DepartureFarePackage + DepartureFarePackagePrice + CruisePlanPackageSelection + Items
+        jdbc.update("""
+                INSERT INTO public."CruisePlanPackageSelection"(cruise_id, revision, changed_by, changed_at)
+                VALUES (?, 1, ?, ?) ON CONFLICT (cruise_id) DO NOTHING
+                """, cruiseId, crmUserId, approvedAt);
+
+        Object[][] offers = {
+                {"INTERIOR", "Phòng trong", "e1d78af8-9643-4e9d-a038-58418473b54f", tplNormal, 1500000},
+                {"BALCONY", "Phòng có ban công", "5b9bf8a8-c59b-4fb2-913e-c24c3a3180b9", tplNormal, 3000000},
+                {"OCEAN_VIEW", "Phòng hướng biển", "5cabd142-ba20-40aa-91e7-e2153a0ee882", tplVip, 2000000},
+                {"SUITE", "Phòng Suite", "f863639b-6066-48cd-9b8b-83024672e301", tplVip, 5000000}
+        };
+        for (Object[] o : offers) {
+            String cabinType = (String) o[0];
+            String logicalName = (String) o[1];
+            UUID logicalCatId = UUID.fromString((String) o[2]);
+            UUID tvId = (UUID) o[3];
+            BigDecimal amount = BigDecimal.valueOf((Integer) o[4]);
+
+            UUID offerId = deterministicUuid("FARE_OFFER:" + cruiseId + ":" + cabinType);
+            jdbc.update("""
+                    INSERT INTO public."DepartureFarePackage"(
+                        offer_id, cruise_id, template_version_id, ship_id, logical_category,
+                        proposed_cabin_type, commercial_revision, sale_enabled, sale_requested,
+                        sales_start, sales_end, status, published_at, published_by,
+                        revision, created_at, created_by, logical_category_id
+                    ) VALUES (
+                        ?, ?, ?, ?, ?, ?, 1, false, true,
+                        ?, ?, 'PUBLISHED', ?, ?, 1, ?, ?, ?
+                    )
+                    ON CONFLICT (offer_id) DO UPDATE SET ship_id=EXCLUDED.ship_id, status='PUBLISHED'
+                    """, offerId, cruiseId, tvId, shipId, logicalName, cabinType,
+                    salesStart, salesEnd, approvedAt, opsUserId, salesStart, crmUserId, logicalCatId);
+
+            UUID priceRevId = deterministicUuid("FARE_PRICE:" + offerId);
+            jdbc.update("""
+                    INSERT INTO public."DepartureFarePackagePrice"(
+                        price_revision_id, offer_id, template_version_id, revision_number,
+                        offer_commercial_revision, amount, currency_code, price_unit,
+                        status, revision, created_by, created_at, submitted_by, submitted_at,
+                        reviewed_by, reviewed_at, review_reason
+                    ) VALUES (
+                        ?, ?, ?, 1, 1, ?, 'VND', 'PERSON',
+                        'APPROVED', 1, ?, ?, ?, ?, ?, ?, 'Giá bán lịch sử khớp 100% booking gross'
+                    )
+                    ON CONFLICT (offer_id, revision_number) DO UPDATE SET amount=EXCLUDED.amount, status='APPROVED'
+                    """, priceRevId, offerId, tvId, amount, crmUserId, salesStart, crmUserId, salesStart, opsUserId, approvedAt);
+
+            jdbc.update("""
+                    INSERT INTO public."CruisePlanPackageSelectionItem"(
+                        cruise_id, offer_id, price_revision_id, template_version_id, offer_revision, commercial_revision
+                    ) VALUES (?,?,?,?, 1, 1)
+                    ON CONFLICT DO NOTHING
+                    """, cruiseId, offerId, priceRevId, tvId);
+        }
+
+        // 4. DepartureSaleTerms (APPROVED with real DepartureSaleTermsService.Terms + DepartureChargeResolver.Resolution!)
+        LocalDate depDate = OffsetDateTime.parse(v.path("planned_departure").asText()).atZoneSameInstant(VN_ZONE).toLocalDate();
+        DepartureChargeResolver.Resolution resolution = departureChargeResolver.resolve(cruiseId, depDate);
+        if (!resolution.ready()) {
+            throw new IllegalStateException("DepartureChargeResolver not ready for " + v.path("voyage_key").asText() + ": " + resolution.blockers());
+        }
+        var termsObj = new DepartureSaleTermsService.Terms(
+                new DepartureSaleTermsService.Charge(
+                        DepartureSaleTermsService.Applicability.APPLICABLE,
+                        resolution.tax().data().rate(),
+                        "Thuế VAT mô phỏng lịch sử (2026-06-01..2026-11-30, bảo toàn 7,068,000,000 VND gross)",
+                        PROVENANCE_TAG),
+                new DepartureSaleTermsService.Charge(
+                        DepartureSaleTermsService.Applicability.APPLICABLE,
+                        resolution.totalFeePerPassenger(),
+                        "Phí hành khách cảng mô phỏng lịch sử (đã gộp trong giá vé gốc)",
+                        PROVENANCE_TAG)
+        );
+        String termsText = toJson(termsObj);
+        String catalogSnap = toJson(resolution);
+        String subHash = CruiseMainflowService.hash(termsText);
+        jdbc.update("""
+                INSERT INTO public."DepartureSaleTerms"(
+                    cruise_id, revision, status, terms, submitted_hash, maker_ids,
+                    submitted_by, submitted_at, reviewed_by, reviewed_at, catalog_snapshot
+                ) VALUES (
+                    ?, 1, 'APPROVED', ?, ?, ARRAY[?::uuid],
+                    ?, ?, ?, ?, ?::jsonb
+                )
+                ON CONFLICT (cruise_id) DO UPDATE
+                SET status='APPROVED', terms=EXCLUDED.terms, submitted_hash=EXCLUDED.submitted_hash,
+                    catalog_snapshot=EXCLUDED.catalog_snapshot, reviewed_at=EXCLUDED.reviewed_at
+                """, cruiseId, termsText, subHash, crmUserId.toString(),
+                crmUserId, ts(v.path("proposed_review_submitted_at").asText()),
+                opsUserId, approvedAt, catalogSnap);
+    }
+
+    private void reconstructInsurance(UUID cruiseId, JsonNode v, Map<String, UUID> simInsSuppliers, UUID financeUserId) {
+        String risk = v.path("risk_candidate").asText("LOW");
+        String planCode = "MEDIUM".equals(risk) ? "SIM-HIST-INS-VN-MED" : "SIM-HIST-INS-VN-LOW";
+        BigDecimal premium = "MEDIUM".equals(risk) ? new BigDecimal("35000") : new BigDecimal("17000");
+        BigDecimal sumInsured = "MEDIUM".equals(risk) ? new BigDecimal("200000000") : new BigDecimal("100000000");
+        UUID supplierId = simInsSuppliers.get("SUPPLIER_ID");
+        UUID selId = deterministicUuid("INS_SEL:" + cruiseId);
+        String progFp = HistoricalImportJournal.sha256(cruiseId + "|" + v.path("route_signature").asText() + "|" + risk);
+
+        jdbc.update("""
+                INSERT INTO public."CruiseInsuranceSelection"(
+                    selection_id, cruise_id, revision, plan_code, supplier_id, risk_level,
+                    program_fingerprint, assessment_note, premium_per_person_day_vnd, sum_insured_vnd,
+                    valid_from, valid_to, policy_reference, coverage_terms, exclusions,
+                    status, actor_id, created_at, coverage_kind
+                ) VALUES (
+                    ?, ?, 1, ?, ?, ?, ?,
+                    'Đánh giá rủi ro và lựa chọn bảo hiểm cơ bản mô phỏng lịch sử (không phải chứng thư thật).',
+                    ?, ?, ?, ?, ?,
+                    'Bảo hiểm tai nạn & y tế hành khách nội địa theo tuyến lịch sử.',
+                    'Không áp dụng ngoài phạm vi dữ liệu mô phỏng lịch sử.',
+                    'CONFIRMED', ?, ?, 'BASELINE'
+                )
+                ON CONFLICT (cruise_id, revision) DO UPDATE
+                SET plan_code=EXCLUDED.plan_code, risk_level=EXCLUDED.risk_level,
+                    premium_per_person_day_vnd=EXCLUDED.premium_per_person_day_vnd,
+                    status='CONFIRMED'
+                """, selId, cruiseId, planCode, supplierId, risk, progFp,
+                premium, sumInsured,
+                ts(v.path("planned_departure").asText()), ts(v.path("planned_return").asText()),
+                "SIM-POL-" + v.path("voyage_key").asText(),
+                financeUserId, ts(v.path("proposed_review_approved_at").asText()));
+    }
+
+    private void reconstructRegulations(UUID cruiseId, Map<String, UUID> simRegDocIds) {
+        int order = 1;
+        for (UUID docVerId : simRegDocIds.values()) {
+            jdbc.update("""
+                    INSERT INTO public."CruiseRegulationDocument"(cruise_id, document_version_id, display_order)
+                    VALUES (?,?,?)
+                    ON CONFLICT (cruise_id, document_version_id) DO UPDATE SET display_order=EXCLUDED.display_order
+                    """, cruiseId, docVerId, order++);
+        }
+    }
+
+    private void reconstructGuidanceSessions(UUID cruiseId, JsonNode v, UUID bookingUserId) {
+        int groups = v.path("guidance_groups").asInt(3);
+        int cap = v.path("guidance_group_capacity").asInt(100);
+        OffsetDateTime gOpen = OffsetDateTime.parse(v.path("guidance_opens_at").asText());
+        StringBuilder topics = new StringBuilder();
+        for (JsonNode t : v.path("guidance_topics")) {
+            if (!topics.isEmpty()) topics.append("\n- ");
+            else topics.append("- ");
+            topics.append(t.asText());
+        }
+        List<UUID> sessionIds = new ArrayList<>();
+        for (int g = 1; g <= groups; g++) {
+            UUID gsId = deterministicUuid("GUIDANCE:" + cruiseId + ":G" + g);
+            Timestamp sStart = Timestamp.from(gOpen.plusHours((g - 1) * 3L).toInstant());
+            Timestamp sEnd = Timestamp.from(gOpen.plusHours((g - 1) * 3L + 2L).toInstant());
+            jdbc.update("""
+                    INSERT INTO public."GuidanceSession"(
+                        guidance_session_id, cruise_id, instructor_user_id, session_name, location,
+                        start_at, end_at, status, content, published_at, published_by, revision, capacity
+                    ) VALUES (
+                        ?, ?, ?, ?, 'Hội trường trực tuyến & sảnh đón khách',
+                        ?, ?, 'Completed', ?, ?, ?, 1, ?
+                    )
+                    ON CONFLICT (guidance_session_id) DO NOTHING
+                    """, gsId, cruiseId, bookingUserId,
+                    "Hướng dẫn trước chuyến " + v.path("voyage_key").asText() + " - Nhóm " + g,
+                    sStart, sEnd, topics.toString(), sStart, bookingUserId, cap);
+            sessionIds.add(gsId);
+        }
+
+        // Assign each confirmed BookingPassenger deterministically once across the groups
+        List<UUID> bpIds = jdbc.query("""
+                SELECT bp.booking_passenger_id
+                FROM public."BookingPassenger" bp
+                JOIN public."Booking" b ON b.booking_id = bp.booking_id
+                WHERE b.cruise_id = ? AND b.booking_status = 'Confirmed'
+                ORDER BY bp.booking_passenger_id
+                """, (rs, i) -> rs.getObject(1, UUID.class), cruiseId);
+        long existingParticipants = queryLong("""
+                SELECT COUNT(*) FROM public."GuidanceSessionParticipant" gsp
+                JOIN public."GuidanceSession" gs USING(guidance_session_id)
+                WHERE gs.cruise_id = ?
+                """, cruiseId);
+        if (existingParticipants == 0 && !bpIds.isEmpty()) {
+            Timestamp attendedAt = Timestamp.from(gOpen.plusHours(1).toInstant());
+            List<Object[]> batch = new ArrayList<>(bpIds.size());
+            for (int i = 0; i < bpIds.size(); i++) {
+                UUID gsId = sessionIds.get(Math.min(i / cap, sessionIds.size() - 1));
+                UUID bpId = bpIds.get(i);
+                batch.add(new Object[]{deterministicUuid("GSP:" + gsId + ":" + bpId), gsId, bpId, attendedAt});
+            }
+            jdbc.batchUpdate("""
+                    INSERT INTO public."GuidanceSessionParticipant"(
+                        guidance_session_participant_id, guidance_session_id, booking_passenger_id,
+                        attendance_status, attended_at
+                    ) VALUES (?,?,?, 'Attended', ?)
+                    ON CONFLICT (guidance_session_id, booking_passenger_id) DO NOTHING
+                    """, batch);
+        }
+    }
+
+    private void reconstructEconomics(
+            UUID cruiseId, JsonNode v, UUID versionId, List<BudgetRow> rows, UUID crmUserId, UUID opsUserId) {
+        // Remove ONLY prior non-journal retrospective R2 cost lines (NEVER touch existing WORKFORCE journal lines!)
+        jdbc.update("""
+                DELETE FROM public."CruiseCostLine" cl
+                WHERE cl.cruise_id = ?
+                  AND cl.category <> 'WORKFORCE'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM casms_history_input.import_journal j
+                      WHERE j.domain_id = cl.cost_line_id AND j.entity_type = 'WORKFORCE_COST_LINE'
+                  )
+                """, cruiseId);
+
+        BigDecimal totalBudget = BigDecimal.ZERO;
+        // Include existing WORKFORCE cost in totalBudget
+        BigDecimal existingWf = jdbc.queryForObject("""
+                SELECT COALESCE(SUM(estimated_vnd), 0) FROM public."CruiseCostLine"
+                WHERE cruise_id=? AND category='WORKFORCE'
+                """, BigDecimal.class, cruiseId);
+        totalBudget = totalBudget.add(existingWf != null ? existingWf : BigDecimal.ZERO);
+
+        for (BudgetRow r : rows) {
+            // Preserve EXISTING_WORKFORCE_JOURNAL without duplicating!
+            if ("EXISTING_WORKFORCE_JOURNAL".equals(r.costKey())) {
+                continue;
+            }
+            UUID lineId = deterministicUuid("COST_LINE:" + cruiseId + ":" + r.category() + ":" + r.costKey());
+            String validRateCode = resolveExistingRateCodeOrNull(r.costKey());
+            jdbc.update("""
+                    INSERT INTO public."CruiseCostLine"(
+                        cost_line_id, line_key, revision, cruise_id, trip_version_id,
+                        rate_code, owner_role, category, description, unit, basis,
+                        quantity, unit_cost, committed_vnd, actual_vnd, paid_vnd,
+                        status, estimate_basis, evidence_ref, actor_id, created_at
+                    ) VALUES (
+                        ?, ?, 1, ?, NULL,
+                        ?, 'CRUISE_MANAGER', ?, ?, ?, 'VARIABLE',
+                        ?, ?, ?, ?, 0,
+                        'APPROVED', ?, ?, ?, NOW()
+                    )
+                    ON CONFLICT (cost_line_id) DO NOTHING
+                    """,
+                    lineId, lineId, cruiseId,
+                    validRateCode, r.category(),
+                    r.costKey() + " — " + r.note(), r.unit(),
+                    r.quantity(), r.unitCostVnd(), r.proposedBudgetVnd(), r.proposedBudgetVnd(),
+                    r.source() + " (budget estimate, not paid)",
+                    PROVENANCE_TAG, crmUserId);
+            totalBudget = totalBudget.add(r.proposedBudgetVnd());
+        }
+
+        // Update Cruise.operating_budget_vnd & upsert APPROVED CruiseOperatingBudgetReview
+        jdbc.update("UPDATE public.\"Cruise\" SET operating_budget_vnd=? WHERE cruise_id=?", totalBudget, cruiseId);
+        jdbc.update("""
+                INSERT INTO public."CruiseOperatingBudgetReview"(cruise_id, revision, status, submitted_by, reason)
+                VALUES (?, 1, 'APPROVED', ?, ?)
+                ON CONFLICT (cruise_id) DO UPDATE SET status='APPROVED', reason=EXCLUDED.reason
+                """, cruiseId, crmUserId, "Phê duyệt phương án kinh tế 10 hạng mục mô phỏng lịch sử (" + PROVENANCE_TAG + ")");
+    }
+
+    private String resolveExistingRateCodeOrNull(String rateCode) {
+        return jdbc.query("SELECT rate_code FROM public.\"EconomicsReferenceRate\" WHERE rate_code=? LIMIT 1",
+                rs -> rs.next() ? rs.getString(1) : null, rateCode);
+    }
+
+    private void persistCanonicalPlanReviewAndEvents(
+            UUID cruiseId, JsonNode v, String snapshot, String fingerprint, UUID crmUserId, UUID opsUserId) {
+        Timestamp subAt = ts(v.path("proposed_review_submitted_at").asText());
+        Timestamp appAt = ts(v.path("proposed_review_approved_at").asText());
+        Timestamp readyAt = ts(v.path("proposed_ready_at").asText());
+        Timestamp openAt = ts(v.path("proposed_open_sale_at").asText());
+
+        String readyEvidence = toJson(Map.of(
+                "provenance", PROVENANCE_TAG,
+                "voyageKey", v.path("voyage_key").asText(),
+                "routeSignature", v.path("route_signature").asText(),
+                "snapshotFingerprint", fingerprint
+        ));
+
+        jdbc.update("""
+                INSERT INTO public."CruisePlanReview"(
+                    cruise_id, revision, status, snapshot, fingerprint,
+                    submitted_by, submitted_at, reviewed_by, reviewed_at, reason,
+                    ready_by, ready_at, ready_fingerprint, ready_evidence, submitted_revision
+                ) VALUES (
+                    ?, 1, 'APPROVED', ?::jsonb, ?,
+                    ?, ?, ?, ?, ?,
+                    ?, ?, ?, ?::jsonb, 1
+                )
+                ON CONFLICT (cruise_id) DO UPDATE
+                SET status='APPROVED', snapshot=EXCLUDED.snapshot, fingerprint=EXCLUDED.fingerprint,
+                    submitted_by=EXCLUDED.submitted_by, submitted_at=EXCLUDED.submitted_at,
+                    reviewed_by=EXCLUDED.reviewed_by, reviewed_at=EXCLUDED.reviewed_at,
+                    ready_by=EXCLUDED.ready_by, ready_at=EXCLUDED.ready_at,
+                    ready_fingerprint=EXCLUDED.ready_fingerprint, ready_evidence=EXCLUDED.ready_evidence,
+                    submitted_revision=1
+                """, cruiseId, snapshot, fingerprint,
+                crmUserId, subAt, opsUserId, appAt, "Phê duyệt hồ sơ lịch sử hoàn chỉnh (" + PROVENANCE_TAG + ")",
+                opsUserId, readyAt, fingerprint, readyEvidence);
+
+        // Insert chronological CruisePlanEvent records (SUBMIT, APPROVE, SET_READY, OPEN_SALE) if absent
+        Object[][] events = {
+                {"SUBMIT", crmUserId, subAt, "Nộp hồ sơ kế hoạch lịch sử"},
+                {"APPROVE", opsUserId, appAt, "OPS phê duyệt hồ sơ lịch sử"},
+                {"SET_READY", opsUserId, readyAt, "Xác nhận sẵn sàng mở bán lịch sử"},
+                {"OPEN_SALE", opsUserId, openAt, "Mở bán lịch sử"}
+        };
+        for (Object[] ev : events) {
+            UUID evId = deterministicUuid("PLAN_EVENT:" + cruiseId + ":" + ev[0]);
+            jdbc.update("""
+                    INSERT INTO public."CruisePlanEvent"(
+                        event_id, cruise_id, revision, action, actor_id, occurred_at, reason, snapshot
+                    ) VALUES (?,?, 1, ?, ?, ?, ?, ?::jsonb)
+                    ON CONFLICT (event_id) DO UPDATE SET snapshot=EXCLUDED.snapshot, occurred_at=EXCLUDED.occurred_at
+                    """, evId, cruiseId, ev[0], ev[1], ev[2], ev[3], snapshot);
+        }
+    }
+
+    // =========================================================================
+    // UTILITY HELPERS
+    // =========================================================================
     private void ensureRepairJournalTable() {
         jdbc.execute("""
-                CREATE TABLE IF NOT EXISTS casms_history_input.repair_journal (
-                    repair_id varchar(80) NOT NULL,
-                    dataset_id varchar(80) NOT NULL,
-                    voyage_key varchar(40) NOT NULL,
-                    entity_type varchar(60) NOT NULL,
-                    natural_key varchar(180) NOT NULL,
-                    domain_id uuid NOT NULL,
-                    operation varchar(40) NOT NULL,
-                    provenance varchar(80) NOT NULL,
-                    before_hash text,
-                    after_hash text,
-                    actor varchar(120) NOT NULL,
-                    applied_at timestamptz NOT NULL DEFAULT now(),
-                    PRIMARY KEY (repair_id, entity_type, natural_key)
+                CREATE TABLE IF NOT EXISTS casms_history_input.live_reconstruction_journal (
+                    repair_id   text NOT NULL,
+                    dataset_id  text NOT NULL,
+                    step_key    text NOT NULL,
+                    entity_type text NOT NULL,
+                    source_key  text NOT NULL,
+                    domain_id   uuid,
+                    status      text NOT NULL,
+                    actor       text NOT NULL,
+                    before_json jsonb,
+                    after_json  jsonb,
+                    applied_at  timestamptz NOT NULL DEFAULT NOW(),
+                    PRIMARY KEY (repair_id, dataset_id, step_key, entity_type, source_key)
                 )
                 """);
     }
 
-    private Object[] rjRow(String datasetId, String vk, String entityType, String naturalKey, UUID domainId,
-                           String op, String prov, String beforeVal, String afterVal, String actor) {
-        return new Object[]{
-                REPAIR_ID, datasetId, vk, entityType, naturalKey, domainId, op, prov,
-                HistoricalImportJournal.sha256(beforeVal), HistoricalImportJournal.sha256(afterVal), actor
-        };
+    private String hashConfiguredFile(String pathStr, String expectedSha, String label, List<String> blockers) {
+        try {
+            Path p = Path.of(pathStr);
+            if (!Files.exists(p)) {
+                blockers.add("Missing " + label + " file: " + pathStr);
+                return "MISSING";
+            }
+            String actual = sha256Hex(Files.readAllBytes(p));
+            if (expectedSha != null && !expectedSha.isBlank() && !expectedSha.equalsIgnoreCase(actual)) {
+                blockers.add(label + " SHA-256 mismatch: expected=" + expectedSha + " actual=" + actual);
+            }
+            return actual;
+        } catch (Exception e) {
+            blockers.add("Failed to read " + label + ": " + e.getMessage());
+            return "ERROR";
+        }
     }
 
-    private Map<String, UUID> loadJournalMap(String datasetId, String entityType) {
-        Map<String, UUID> map = new LinkedHashMap<>();
-        for (var r : jdbc.queryForList("""
-                SELECT source_key, domain_id FROM casms_history_input.import_journal
-                WHERE dataset_id=? AND entity_type=?
-                """, datasetId, entityType)) {
-            map.put(String.valueOf(r.get("source_key")), (UUID) r.get("domain_id"));
+    private byte[] readAndVerifyBytes(String pathStr, String expectedSha, String label) {
+        try {
+            byte[] bytes = Files.readAllBytes(Path.of(pathStr));
+            String actual = sha256Hex(bytes);
+            if (!expectedSha.equalsIgnoreCase(actual)) {
+                throw new IllegalStateException("Drift detected in " + label + " at APPLY time: expected=" + expectedSha + " actual=" + actual);
+            }
+            return bytes;
+        } catch (IllegalStateException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IllegalStateException("Failed to read " + label + " at APPLY time", e);
+        }
+    }
+
+    private Map<String, List<BudgetRow>> parseBudgetCsv(String csv) {
+        Map<String, List<BudgetRow>> map = new LinkedHashMap<>();
+        String[] lines = csv.split("\\r?\\n");
+        for (int i = 1; i < lines.length; i++) {
+            String line = lines[i].trim();
+            if (line.isEmpty()) continue;
+            List<String> cols = parseCsvLine(line);
+            if (cols.size() < 9) continue;
+            BudgetRow row = new BudgetRow(
+                    cols.get(0), cols.get(1), cols.get(2),
+                    new BigDecimal(cols.get(3)), cols.get(4),
+                    new BigDecimal(cols.get(5)), new BigDecimal(cols.get(6)),
+                    cols.get(7), cols.get(8));
+            map.computeIfAbsent(row.voyageKey(), k -> new ArrayList<>()).add(row);
         }
         return map;
     }
 
+    private static List<String> parseCsvLine(String line) {
+        List<String> res = new ArrayList<>();
+        StringBuilder cur = new StringBuilder();
+        boolean inQuotes = false;
+        for (int i = 0; i < line.length(); i++) {
+            char c = line.charAt(i);
+            if (c == '"') {
+                inQuotes = !inQuotes;
+            } else if (c == ',' && !inQuotes) {
+                res.add(cur.toString().trim());
+                cur.setLength(0);
+            } else {
+                cur.append(c);
+            }
+        }
+        res.add(cur.toString().trim());
+        return res;
+    }
+
+    private static Timestamp ts(String iso) {
+        return Timestamp.from(OffsetDateTime.parse(iso).toInstant());
+    }
+
+    private static UUID deterministicUuid(String key) {
+        return UUID.nameUUIDFromBytes(("CASMS-LIVE-RECON:" + key).getBytes(StandardCharsets.UTF_8));
+    }
+
     private long queryLong(String sql, Object... args) {
-        Long v = jdbc.queryForObject(sql, Long.class, args);
-        return v == null ? 0L : v;
+        Long val = jdbc.queryForObject(sql, Long.class, args);
+        return val == null ? 0L : val;
+    }
+
+    private String toJson(Object obj) {
+        try {
+            return objectMapper.writeValueAsString(obj);
+        } catch (Exception e) {
+            throw new IllegalStateException("JSON serialization failed", e);
+        }
     }
 
     private static String sha256Hex(byte[] data) {

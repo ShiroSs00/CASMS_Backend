@@ -134,10 +134,11 @@ public class HistoricalImportRunner implements ApplicationRunner {
 
         if ("repair-r1-plan".equals(mode)) {
             var repairPlan = repairService.buildRepairPlan(datasetId);
-            log.info("HISTORICAL_REPAIR_R1_PLAN repairId={} dataset={} targetId={} commitSha={} overlaySha={} beforeFp={} repairPlanHash={} goForApply={} pending={} blockers={}",
+            log.info("HISTORICAL_REPAIR_R1_PLAN repairId={} dataset={} targetId={} commitSha={} manifestSha={} budgetSha={} sqlSha={} beforeFp={} nonHistFp={} repairPlanHash={} goForApply={} findings={} blockers={}",
                     repairPlan.repairId(), repairPlan.datasetId(), repairPlan.targetId(), repairPlan.commitSha(),
-                    repairPlan.overlaySha256(), repairPlan.beforeStateFingerprint(), repairPlan.repairPlanHash(),
-                    repairPlan.goForApply(), repairPlan.pendingCounts(), repairPlan.blockers());
+                    repairPlan.manifestSha256(), repairPlan.budgetCsvSha256(), repairPlan.sqlGuardSha256(),
+                    repairPlan.beforeStateFingerprint(), repairPlan.nonHistoricalBaselineFingerprint(),
+                    repairPlan.repairPlanHash(), repairPlan.goForApply(), repairPlan.preRepairFindings(), repairPlan.blockers());
             if (!repairPlan.goForApply()) {
                 throw new IllegalStateException("Repair R1 PLAN NO-GO: " + repairPlan.blockers());
             }
@@ -148,11 +149,11 @@ public class HistoricalImportRunner implements ApplicationRunner {
 
         if ("repair-r1-verify".equals(mode)) {
             var report = repairService.verifyRepair(datasetId);
-            log.info("HISTORICAL_REPAIR_R1_VERIFY repairId={} dataset={} passed={} findings={} totals={} failedGates={}",
-                    report.repairId(), report.datasetId(), report.passed(), report.gateFindings(),
-                    report.totals(), report.failedGates());
+            log.info("HISTORICAL_REPAIR_R1_VERIFY repairId={} dataset={} passed={} findings={} financials={} failedChecks={}",
+                    report.repairId(), report.datasetId(), report.passed(), report.remainingFindings(),
+                    report.financialReconciliation(), report.failedChecks());
             if (!report.passed()) {
-                throw new IllegalStateException("Repair R1 VERIFY NO-GO: " + report.failedGates());
+                throw new IllegalStateException("Repair R1 VERIFY NO-GO: " + report.failedChecks());
             }
             int exitCode = SpringApplication.exit(appContext, () -> 0);
             System.exit(exitCode);
@@ -175,10 +176,10 @@ public class HistoricalImportRunner implements ApplicationRunner {
                 lockHandle.assertLockStillHeld();
                 var summary = repairService.applyRepair(repairPlan, config.getRepairActor());
                 var verify = repairService.verifyRepair(datasetId);
-                log.info("HISTORICAL_REPAIR_R1_DONE repairId={} noop={} mutated={} verifyPassed={} failedGates={}",
-                        summary.repairId(), summary.noop(), summary.mutatedCounts(), verify.passed(), verify.failedGates());
+                log.info("HISTORICAL_REPAIR_R1_DONE repairId={} noop={} actions={} verifyPassed={} failedChecks={}",
+                        summary.repairId(), summary.noop(), summary.actionCounts(), verify.passed(), verify.failedChecks());
                 if (!verify.passed()) {
-                    throw new IllegalStateException("Repair R1 post-apply VERIFY failed: " + verify.failedGates());
+                    throw new IllegalStateException("Repair R1 post-apply VERIFY failed: " + verify.failedChecks());
                 }
             }
             int exitCode = SpringApplication.exit(appContext, () -> 0);

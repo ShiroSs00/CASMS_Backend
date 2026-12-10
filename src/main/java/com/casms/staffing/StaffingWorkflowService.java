@@ -670,8 +670,10 @@ public class StaffingWorkflowService {
                         WHEN NOT s.requires_staff THEN 0
                         WHEN EXISTS (
                             SELECT 1 FROM "CruiseSupplyAssignment" csa
-                            WHERE csa.cruise_id = req.cruise_id AND csa.service_id = sp.service_id
-                              AND COALESCE(csa.status, '') NOT IN ('CANCELLED', 'REJECTED')
+                            LEFT JOIN "ServiceSchedule" ss ON ss.service_schedule_id = csa.service_schedule_id
+                            WHERE csa.cruise_id = req.cruise_id
+                              AND (csa.service_id = sp.service_id OR ss.service_id = sp.service_id)
+                              AND csa.status = 'CONFIRMED'
                         ) THEN 0
                         ELSE GREATEST(COALESCE((
                             SELECT GREATEST(
@@ -698,6 +700,7 @@ public class StaffingWorkflowService {
                         JOIN "User" u ON u.user_id=cs.user_id AND u.status='ACTIVE'
                         WHERE ? AND sa.request_id=sp.request_id AND sa.service_id=sp.service_id
                           AND EXISTS (SELECT 1 FROM "UserRole" ur WHERE ur.user_id=u.user_id AND ur.role='ONBOARD_STAFF')
+                          AND EXISTS (SELECT 1 FROM "Employee" e WHERE e.user_id=u.user_id AND e.status='ACTIVE')
                           AND NOT EXISTS (SELECT 1 FROM "UserRole" ur WHERE ur.user_id=u.user_id AND ur.role='ADMIN')
                           AND EXISTS (SELECT 1 FROM "CruiseStaffDuty" duty
                               WHERE duty.cruise_staff_id=cs.cruise_staff_id
@@ -717,8 +720,10 @@ public class StaffingWorkflowService {
                           AND ow.cruise_stop_id IS NULL AND ow.status='ACTIVE' AND s.requires_staff
                           AND NOT EXISTS (
                               SELECT 1 FROM "CruiseSupplyAssignment" csa
-                              WHERE csa.cruise_id = req.cruise_id AND csa.service_id = sp.service_id
-                                AND COALESCE(csa.status, '') NOT IN ('CANCELLED', 'REJECTED')
+                              LEFT JOIN "ServiceSchedule" ss ON ss.service_schedule_id = csa.service_schedule_id
+                              WHERE csa.cruise_id = req.cruise_id
+                                AND (csa.service_id = sp.service_id OR ss.service_id = sp.service_id)
+                                AND csa.status = 'CONFIRMED'
                           )
                           AND (
                               SELECT count(DISTINCT cs.user_id)
@@ -727,6 +732,9 @@ public class StaffingWorkflowService {
                               JOIN "User" u ON u.user_id=cs.user_id
                               WHERE cs.cruise_id=ow.cruise_id AND cs.status='ACTIVE'
                                 AND cs.role_in_cruise='ONBOARD_STAFF' AND u.status='ACTIVE'
+                                AND EXISTS (SELECT 1 FROM "UserRole" ur WHERE ur.user_id=u.user_id AND ur.role='ONBOARD_STAFF')
+                                AND EXISTS (SELECT 1 FROM "Employee" e WHERE e.user_id=u.user_id AND e.status='ACTIVE')
+                                AND NOT EXISTS (SELECT 1 FROM "UserRole" ur WHERE ur.user_id=u.user_id AND ur.role='ADMIN')
                                 AND d.ended_at IS NULL AND d.service_id=ow.service_id
                                 AND (d.operational_window_id IS NULL OR d.operational_window_id=ow.operational_window_id)
                           ) < GREATEST(1, COALESCE(ow.required_staff_count, s.default_required_staff, 1))
@@ -1402,21 +1410,21 @@ public class StaffingWorkflowService {
                 UUID inheritedStationId, UUID inheritedAreaId, UUID inheritedTerminalId) {}
         Map<UUID, List<RawSupplyAssignment>> rawSupplyByService = new LinkedHashMap<>();
         jdbc.query("""
-                SELECT a.assignment_id, a.service_schedule_id, ss.service_id,
+                SELECT a.assignment_id, a.service_schedule_id, COALESCE(ss.service_id, a.service_id) AS service_id,
                        a.supplier_id, s.supplier_name, a.offering_id,
                        COALESCE(o.fulfillment_mode, 'SERVICE_ONLY') AS fulfillment_mode,
                        a.revision, a.status,
                        a.area_id, a.terminal_id,
                        a.station_id, st.area_id AS inherited_area_id, st.terminal_id AS inherited_terminal_id
                 FROM "CruiseSupplyAssignment" a
-                JOIN "ServiceSchedule" ss ON ss.service_schedule_id=a.service_schedule_id
+                LEFT JOIN "ServiceSchedule" ss ON ss.service_schedule_id=a.service_schedule_id
                 JOIN "Cruise" c ON c.cruise_id=a.cruise_id
                 JOIN "Supplier" s ON s.supplier_id=a.supplier_id
                 LEFT JOIN "SupplierContractOffering" o ON o.offering_id=a.offering_id
                 LEFT JOIN "SupplierServiceStation" st
                     ON st.station_id=a.station_id AND st.active AND st.ship_id=c.ship_id
-                WHERE a.cruise_id=? AND a.service_schedule_id IS NOT NULL AND a.status IN ('DRAFT','CONFIRMED')
-                ORDER BY ss.service_id, ss.starts_at, a.assignment_id
+                WHERE a.cruise_id=? AND COALESCE(ss.service_id, a.service_id) IS NOT NULL AND a.status IN ('DRAFT','CONFIRMED')
+                ORDER BY COALESCE(ss.service_id, a.service_id), ss.starts_at NULLS LAST, a.assignment_id
                 """, rs -> {
                     UUID svcId = rs.getObject(3, UUID.class);
                     rawSupplyByService.computeIfAbsent(svcId, ignored -> new ArrayList<>())
