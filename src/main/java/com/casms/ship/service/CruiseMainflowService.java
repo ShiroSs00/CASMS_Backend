@@ -1320,16 +1320,30 @@ SELECT EXISTS(SELECT 1 FROM "CruisePricingPolicy" p JOIN "Cruise" c USING(cruise
 
     private List<Map<String, Object>> currentV3WorkforceTeams(UUID cruiseId) {
         return jdbc.queryForList("""
-                SELECT a.assignment_id, a.workforce_team_id AS team_id, t.team_code, t.team_name,
-                       a.workforce_team_revision_snapshot AS team_revision,
-                       a.workforce_headcount_snapshot AS headcount,
+                SELECT a.assignment_id, a.offering_id, a.supplier_id,
+                       a.workforce_team_id AS team_id,
+                       COALESCE(a.workforce_package_code_snapshot, t.team_code, o.offering_code) AS team_code,
+                       COALESCE(a.workforce_package_name_snapshot, t.team_name, o.workforce_package_name, o.offering_code) AS team_name,
+                       COALESCE(a.workforce_group_snapshot, t.team_type, o.workforce_group) AS workforce_group,
+                       COALESCE(a.workforce_team_revision_snapshot, o.package_revision, 1) AS team_revision,
+                       COALESCE(a.workforce_ordered_quantity, 1) AS ordered_quantity,
+                       COALESCE(a.workforce_headcount_per_package_snapshot, t.planned_headcount, o.headcount_per_package, 1) AS headcount_per_package,
+                       COALESCE(a.workforce_headcount_snapshot, a.workforce_ordered_quantity * COALESCE(a.workforce_headcount_per_package_snapshot, 1), 1) AS headcount,
+                       COALESCE(a.workforce_role_counts_snapshot, t.role_counts, o.role_counts) AS role_counts,
                        a.workforce_billable_days_snapshot AS billable_days,
-                       a.unit_snapshot AS pricing_unit, a.quantity, a.unit_cost_snapshot AS unit_cost,
-                       a.currency, a.cost_component_snapshot AS cost_component,
-                       a.workforce_requirement_evidence AS requirement_evidence
+                       COALESCE(a.workforce_pricing_unit_snapshot, a.unit_snapshot) AS pricing_unit,
+                       a.quantity, a.unit_cost_snapshot AS unit_cost,
+                       (a.quantity * a.unit_cost_snapshot) AS total_cost,
+                       a.currency,
+                       COALESCE(a.workforce_cost_component_snapshot, a.cost_component_snapshot) AS cost_component,
+                       a.workforce_requirement_evidence AS requirement_evidence,
+                       a.supply_confirmation_status,
+                       a.safety_evidence_ref
                 FROM "CruiseSupplyAssignment" a
-                JOIN "SupplierWorkforceTeam" t ON t.team_id=a.workforce_team_id
+                LEFT JOIN "SupplierWorkforceTeam" t ON t.team_id=a.workforce_team_id
+                LEFT JOIN "SupplierContractOffering" o ON o.offering_id=a.offering_id
                 WHERE a.cruise_id=? AND a.status IN ('DRAFT','CONFIRMED')
+                  AND (a.workforce_team_id IS NOT NULL OR a.workforce_position IS NOT NULL)
                 ORDER BY a.assignment_id
                 """, cruiseId);
     }

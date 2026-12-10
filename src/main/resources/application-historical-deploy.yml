@@ -1,0 +1,47 @@
+# Opt-in Deployed-Target Historical Operations V4.1 Importer Profile (DISABLED by default).
+# Separate from QA historical-import profile. NEVER activated in standard production deployment.
+# Fail-closed: requires explicit --casms.historical.import.enabled=true,
+# --casms.historical.import.deployed-target-enabled=true, exact host/db/target identity,
+# SSL-enforced JDBC+PG URLs, environment classification, backup reference, and manual approval.
+casms:
+  historical:
+    import:
+      enabled: false
+      deployed-target-enabled: false
+      dataset-id: ${HISTORICAL_DATASET_ID:CASMS-HIST-2026-06-11}
+      mode: preflight
+      approved-plan-hash: ${HISTORICAL_APPROVED_PLAN_HASH:}
+      confirmation: ${HISTORICAL_CONFIRMATION:}
+      backup-reference: ${HISTORICAL_BACKUP_REFERENCE:}
+      expected-commit-sha: ${HISTORICAL_EXPECTED_COMMIT_SHA:}
+      allowed-deployed-db-host: ${HISTORICAL_ALLOWED_DB_HOST:}
+      allowed-deployed-db-name: ${HISTORICAL_ALLOWED_DB_NAME:}
+      expected-target-id: ${HISTORICAL_EXPECTED_TARGET_ID:}
+      deployed-pg-url: ${HISTORICAL_DEPLOY_PG_URL:}
+      environment-classification: ${HISTORICAL_ENVIRONMENT_CLASSIFICATION:}
+      approved-production-isolation: false
+      simulation-mode-enabled: ${HISTORICAL_SIMULATION_MODE_ENABLED:false}
+      simulation-approval-ref: ${HISTORICAL_SIMULATION_APPROVAL_REF:}
+      isolated-demo-target-marker: ${HISTORICAL_ISOLATED_DEMO_MARKER:}
+      max-backup-age-hours: ${HISTORICAL_MAX_BACKUP_AGE_HOURS:24}
+      expected-fixture-sha256: ${HISTORICAL_EXPECTED_FIXTURE_SHA256:b75f22c951efaaf346146966a81e0ffb41ce1830596f0a0fa6c231d115b9adcc}
+      expected-workforce-fixture-sha256: ${HISTORICAL_EXPECTED_WORKFORCE_FIXTURE_SHA256:d0961e11cc300af499501faa132e6d0390ff1194f2dc3cde5f1143b28d8d3872}
+      require-isolated-marker: true
+      external-side-effects-disabled: true
+  payment:
+    sepay:
+      enabled: false
+      card-enabled: false
+    guest-card-simulation-enabled: false
+
+spring:
+  main:
+    web-application-type: none
+  flyway:
+    enabled: false
+  jpa:
+    hibernate:
+      ddl-auto: validate
+  task:
+    scheduling:
+      enabled: false

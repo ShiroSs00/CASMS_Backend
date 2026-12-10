@@ -1244,7 +1244,6 @@ public class SupplierService {
         if (hasService) actions.add("STATIONS");
         if (hasShore) actions.add("SHORE_TOURS");
         if (hasCrew || hasHk) {
-            actions.add("WORKFORCE_ROSTER");
             actions.add("WORKFORCE_TEAMS");
         }
         if (hasInsurance) actions.add("INSURANCE_PLANS");
@@ -1258,7 +1257,6 @@ public class SupplierService {
         if (needsContracts && activeContracts == 0) blockers.add("ACTIVE_CONTRACT_REQUIRED");
         if (needsContracts && activeOfferings == 0) blockers.add("ACTIVE_OFFERING_REQUIRED");
         if ((hasCrew || hasHk) && activeTeams == 0) blockers.add("ACTIVE_WORKFORCE_TEAM_REQUIRED");
-        if ((hasCrew || hasHk) && activeRoster == 0) blockers.add("ACTIVE_WORKFORCE_ROSTER_REQUIRED");
         if (hasInsurance && insurancePlans == 0) blockers.add("INSURANCE_REFERENCE_PLAN_REQUIRED");
 
         // Per-offering menu check: every active MENU_ONLY/HYBRID offering must have an active, effective menu

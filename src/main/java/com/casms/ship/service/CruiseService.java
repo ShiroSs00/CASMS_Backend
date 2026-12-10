@@ -1040,7 +1040,9 @@ public class CruiseService {
         Integer reqMaxPax = requirement != null ? requirement.maxServicePassengers() : null;
         Integer selectedTeams = jdbc.queryForObject("""
                 SELECT COUNT(*)::int FROM "CruiseSupplyAssignment"
-                WHERE cruise_id=? AND workforce_team_id IS NOT NULL AND status IN ('DRAFT','CONFIRMED')
+                WHERE cruise_id=?
+                  AND (workforce_team_id IS NOT NULL OR workforce_position IS NOT NULL)
+                  AND status IN ('DRAFT','CONFIRMED')
                 """, Integer.class, cruiseId);
         int teamCount = selectedTeams == null ? 0 : selectedTeams;
         List<String> wfBlockers = CruiseSupplierWorkforceService.readinessBlockers(jdbc, cruiseId, false);
