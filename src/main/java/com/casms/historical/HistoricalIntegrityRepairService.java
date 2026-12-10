@@ -419,9 +419,10 @@ public class HistoricalIntegrityRepairService {
                     'paymentPlan', COALESCE(q.payment_plan, 'DEPOSIT_AND_FINAL'),
                     'policyVersion', COALESCE(q.policy_version, 1)
                 )
-                FROM casms_history_input.import_journal j
-                LEFT JOIN public."BookingQuote" q ON q.quote_id = b.quote_id
+                FROM casms_history_input.import_journal j,
+                     public."BookingQuote" q
                 WHERE j.dataset_id = ? AND j.entity_type = 'BOOKING' AND j.domain_id = b.booking_id
+                  AND q.quote_id = b.quote_id
                   AND b.booking_status = 'Confirmed' AND b.commercial_terms_snapshot IS NULL
                 """, REPAIR_ID, datasetId);
         mutated.put("bookingCommercialTermsRepaired", bookingTermsRepaired);
