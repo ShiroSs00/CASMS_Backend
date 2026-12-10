@@ -44,7 +44,8 @@ class ShipAreaUsagePostgresTest {
         // Relevant production column names/types from V1__initial_schema.sql.
         jdbc.execute("CREATE TABLE \"ShipModel\" (ship_model_id uuid PRIMARY KEY, ship_id uuid, status varchar(20))");
         jdbc.execute("CREATE TABLE \"ShipModelObject\" (ship_model_object_id uuid PRIMARY KEY, ship_model_id uuid, area_usage varchar(24), object_type varchar(20), cabin_id uuid)");
-        jdbc.execute("CREATE TABLE \"Cruise\" (cruise_id uuid PRIMARY KEY, ship_id uuid, status varchar(20), sale_state varchar(24))");
+        jdbc.execute("CREATE TABLE \"Cruise\" (cruise_id uuid PRIMARY KEY, ship_id uuid, status varchar(20))");
+        jdbc.execute("CREATE TABLE \"Itinerary\" (cruise_id uuid, status varchar(24))");
         jdbc.execute("CREATE TABLE \"Booking\" (cruise_id uuid, booking_status varchar(20), hold_expires_at timestamptz)");
         jdbc.execute("CREATE TABLE \"StaffingRequest\" (request_id uuid PRIMARY KEY, cruise_id uuid, status varchar(32))");
         jdbc.execute("CREATE TABLE \"StaffingActiveArea\" (request_id uuid, area_id uuid, terminal_id uuid)");
@@ -52,7 +53,7 @@ class ShipAreaUsagePostgresTest {
         jdbc.execute("CREATE TABLE audit_log (audit_id uuid, actor_user_id uuid, action varchar(100), entity_type varchar(100), entity_id uuid, result varchar(50), detail text, occurred_at timestamptz)");
         jdbc.update("INSERT INTO \"ShipModel\" VALUES (?,?,'READY')", model, ship);
         jdbc.update("INSERT INTO \"ShipModelObject\" VALUES (?,?,'OTHER','FACILITY',NULL)", area, model);
-        jdbc.update("INSERT INTO \"Cruise\" VALUES (?,?,'DRAFT','NOT_OPEN')", cruise, ship);
+        jdbc.update("INSERT INTO \"Cruise\" VALUES (?,?,'DRAFT')", cruise, ship);
         jdbc.update("INSERT INTO \"StaffingRequest\" VALUES (?,?,'PENDING_SHIP_REVIEW')", request, cruise);
         var models = mock(ShipModelRepository.class);
         when(models.lockShip(ship)).thenReturn(Optional.of(new Ship()));
@@ -121,5 +122,11 @@ class ShipAreaUsagePostgresTest {
     void confirmedBookingStillBlocksClassification() {
         jdbc.update("INSERT INTO \"Booking\" VALUES (?,'Confirmed',NULL)", cruise);
         assertBlocked("SHIP_HAS_ACTIVE_BOOKINGS");
+    }
+
+    @Test
+    void openSaleItineraryStillBlocksClassification() {
+        jdbc.update("INSERT INTO \"Itinerary\" VALUES (?,'OPEN_FOR_SALE')", cruise);
+        assertBlocked("SHIP_HAS_ACTIVE_CRUISES");
     }
 }
