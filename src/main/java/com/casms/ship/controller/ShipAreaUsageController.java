@@ -76,8 +76,9 @@ public class ShipAreaUsageController {
             throw new BusinessException(HttpStatus.CONFLICT, "AREA_HAS_ACTIVITY_PLACEMENTS",
                     "Khu vực đã được dùng trong lịch hoạt động. Không đổi phân loại làm mất tính hợp lệ của lịch; cần rà soát các hoạt động liên quan trước.");
         boolean leavingService = "SERVICE".equals(beforeUsage) && input.usage() != Usage.SERVICE;
-        if (input.usage() == Usage.ACTIVITY_SPACE || leavingService) {
-            if (Boolean.TRUE.equals(jdbc.queryForObject(
+        boolean leavingActivitySpace = "ACTIVITY_SPACE".equals(beforeUsage) && input.usage() != Usage.ACTIVITY_SPACE;
+        if (input.usage() == Usage.ACTIVITY_SPACE || leavingService || leavingActivitySpace) {
+            if ((input.usage() == Usage.ACTIVITY_SPACE || leavingService) && Boolean.TRUE.equals(jdbc.queryForObject(
                     "SELECT EXISTS(SELECT 1 FROM \"AreaServiceAssignment\" WHERE area_object_id=? AND enabled)",
                     Boolean.class, areaId)))
                 throw new BusinessException(HttpStatus.CONFLICT, "AREA_HAS_SERVICES",
