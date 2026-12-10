@@ -247,14 +247,26 @@ public class HistoricalFinanceImporter {
             checkoutsCompleted++;
         }
 
-        // 6. Materialize synthetic QA Invoice records using exact column gross_vnd (never real tax invoices)
+        // 6. Materialize synthetic QA Invoice records using exact source historical timestamps (never import execution time)
+        Map<String, Instant> bookingCreatedAtByKey = new LinkedHashMap<>();
+        for (var b : reader.readBookings()) {
+            bookingCreatedAtByKey.put(String.valueOf(b.get("booking_key")), toInstant(b.get("created_at")));
+        }
+        Map<String, Instant> settlementCompletedAtByBooking = new LinkedHashMap<>();
+        for (var s : reader.readSettlements()) {
+            settlementCompletedAtByBooking.put(String.valueOf(s.get("booking_key")), toInstant(s.get("completed_at")));
+        }
         int invoicesIssued = 0;
         for (var inv : reader.readInvoiceExpectations()) {
             String invKey = String.valueOf(inv.get("invoice_key"));
             String bookingKey = String.valueOf(inv.get("booking_key"));
+            String invKind = inv.get("invoice_kind") == null ? "BOOKING" : String.valueOf(inv.get("invoice_kind"));
             UUID bookingId = bookingByKey.get(bookingKey);
             BigDecimal gross = new BigDecimal(String.valueOf(inv.get("gross_vnd")));
             BigDecimal outstanding = new BigDecimal(String.valueOf(inv.get("outstanding_vnd")));
+            Instant issuedAt = "ONBOARD".equalsIgnoreCase(invKind) || "SETTLEMENT".equalsIgnoreCase(invKind)
+                    ? settlementCompletedAtByBooking.getOrDefault(bookingKey, bookingCreatedAtByKey.getOrDefault(bookingKey, Instant.now()))
+                    : bookingCreatedAtByKey.getOrDefault(bookingKey, Instant.now());
             String contentHash = HistoricalImportJournal.sha256(invKey + "|" + bookingKey + "|" + gross.toPlainString());
 
             if (journal.findMappedDomainId(datasetId, "INVOICE", invKey, contentHash).isPresent()) {
@@ -268,36 +280,43 @@ public class HistoricalFinanceImporter {
                         snapshot_net_amount_due, status
                     ) VALUES (
                         gen_random_uuid(), ?, ?, 'BookingInvoice', 1,
-                        now(), now(), 'VND', ?,
+                        ?, ?, 'VND', ?,
                         ?, 'Issued'
                     ) RETURNING invoice_id
                     """, UUID.class,
-                    bookingId, "HIST-INV-" + invKey, gross, outstanding);
+                    bookingId, "HIST-INV-" + invKey,
+                    Timestamp.from(issuedAt), Timestamp.from(issuedAt), gross, outstanding);
             journal.recordMapping(datasetId, "INVOICE", invKey, invoiceId, contentHash, "APPLIED", "Issued");
             invoicesIssued++;
         }
 
-        // 7. FIX-04 / R07 / R08: Validated IN_PROGRESS -> COMPLETED closure gate (idempotent if already COMPLETED)
+        // 7. FIX-04 / R07 / R08: Validated IN_PROGRESS -> COMPLETED closure gate using historical voyage return_at
+        Map<String, Instant> returnAtByVoyageKey = new LinkedHashMap<>();
+        for (var v : reader.readVoyages()) {
+            returnAtByVoyageKey.put(String.valueOf(v.get("voyage_key")), toInstant(v.get("return_at")));
+        }
         UUID closureActor = plan.workforceReport().resolvedInternalStaff().isEmpty()
                 ? null : plan.workforceReport().resolvedInternalStaff().getFirst().userId();
         for (var entry : cruiseByVoyageKey.entrySet()) {
             String voyageKey = entry.getKey();
             UUID cruiseId = entry.getValue();
+            Instant completedAt = returnAtByVoyageKey.getOrDefault(voyageKey, Instant.now());
             assertCompletionGatesSatisfied(voyageKey, cruiseId);
             String curStatus = jdbc.queryForObject("SELECT status FROM \"Cruise\" WHERE cruise_id=?", String.class, cruiseId);
             if ("COMPLETED".equals(curStatus)) {
                 continue; // R08: Already completed; idempotent no-op
             }
             int updated = jdbc.update("""
-                    UPDATE "Cruise" SET status='COMPLETED', revision=revision+1, updated_at=now()
+                    UPDATE "Cruise" SET status='COMPLETED', revision=revision+1, updated_at=?
                     WHERE cruise_id=? AND status='IN_PROGRESS'
-                    """, cruiseId);
+                    """, Timestamp.from(completedAt), cruiseId);
             if (updated > 0 && closureActor != null) {
                 jdbc.update("""
                         INSERT INTO "CruisePlanEvent" (
                             event_id, cruise_id, revision, action, actor_id, occurred_at, reason, snapshot
-                        ) VALUES (gen_random_uuid(), ?, 4, 'HISTORICAL_COMPLETED', ?, now(), ?, ?::jsonb)
-                        """, cruiseId, closureActor, "Validated historical completion gate for " + voyageKey,
+                        ) VALUES (gen_random_uuid(), ?, 4, 'HISTORICAL_COMPLETED', ?, ?, ?, ?::jsonb)
+                        """, cruiseId, closureActor, Timestamp.from(completedAt),
+                        "Validated historical completion gate for " + voyageKey,
                         writeJson(Map.of("datasetId", datasetId, "voyageKey", voyageKey, "planHash", plan.planHash())));
             }
         }

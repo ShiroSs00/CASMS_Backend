@@ -231,9 +231,30 @@ public class HistoricalImportVerifier {
         long expUsages = queryLong("SELECT COUNT(*) FROM casms_history_input.usage");
         long expPosSales = queryLong("SELECT COUNT(*) FROM casms_history_input.pos");
         long expActivities = queryLong("SELECT COUNT(*) FROM casms_history_input.activity");
+        // G02 / RELEASE-02: Real BookingPassengerPackage + TourPackage + entitlement join (NOT journal-only)
         long actPackages = queryLong("""
-                SELECT COUNT(*) FROM casms_history_input.import_journal j
-                WHERE j.dataset_id=? AND j.entity_type='BOOKING_PACKAGE'
+                SELECT COUNT(*)
+                FROM "BookingPassengerPackage" bpp
+                JOIN "BookingPassenger" bp ON bp.booking_passenger_id = bpp.booking_passenger_id
+                JOIN "TourPackage" tp ON tp.tour_package_id = bpp.tour_package_id
+                JOIN casms_history_input.import_journal jbp
+                     ON jbp.domain_id = bp.booking_passenger_id
+                    AND jbp.dataset_id = ?
+                    AND jbp.entity_type = 'BOOKING_PASSENGER'
+                WHERE EXISTS (
+                    SELECT 1 FROM "TourPackageService" tps WHERE tps.tour_package_id = tp.tour_package_id
+                )
+                """, datasetId);
+        // Verify package-included service usages do NOT generate duplicate onboard charges
+        long includedDuplicateCharges = queryLong("""
+                SELECT COUNT(*)
+                FROM casms_history_input.usage u
+                JOIN casms_history_input.import_journal j
+                     ON j.source_key = u.usage_key AND j.dataset_id = ? AND j.entity_type = 'SERVICE_USAGE'
+                JOIN "ServiceUsage" su ON su.service_usage_id = j.domain_id
+                JOIN "Charge" ch ON ch.source_reference_id = su.service_usage_id
+                WHERE u.usage_basis = 'PACKAGE_INCLUDED'
+                  AND ch.net_amount > 0
                 """, datasetId);
         long actUsages = queryLong("""
                 SELECT COUNT(*) FROM casms_history_input.import_journal j
@@ -275,6 +296,7 @@ public class HistoricalImportVerifier {
         long expActivitySessions = queryLong("SELECT COUNT(DISTINCT session_key) FROM casms_history_input.activity");
 
         counts.put("bookingPackages", actPackages);
+        counts.put("includedServiceDuplicateCharges", includedDuplicateCharges);
         counts.put("serviceUsages", actUsages);
         counts.put("posSales", actPosSales);
         counts.put("posSalesVoided", actVoidedPosSales);
@@ -283,6 +305,61 @@ public class HistoricalImportVerifier {
         counts.put("activityCancelled", actCancelledActivities);
         counts.put("activeSpendingLimitsOnClosedAccounts", activeSpendingLimitsOnClosed);
         if (actPackages != expPackages) failed.add("BOOKING_PACKAGE_MISMATCH:exp=" + expPackages + ",act=" + actPackages);
+        if (includedDuplicateCharges > 0L) failed.add("INCLUDED_SERVICE_DUPLICATE_CHARGE:" + includedDuplicateCharges);
+
+        // G01 / RELEASE-02: Verify dataset-owned capacity pools match exact approved pool_candidate capacities (Crew=84, HK=52)
+        long mismatchedSimPools = queryLong("""
+                SELECT COUNT(*)
+                FROM "SupplierWorkforceCapacityPool" p
+                JOIN "Supplier" s ON s.supplier_id = p.supplier_id
+                WHERE s.supplier_type = 'CASMS_SIMULATION_ONLY'
+                  AND ((p.workforce_group = 'SHIP_CREW' AND p.max_concurrent_personnel <> 84)
+                    OR (p.workforce_group = 'HOUSEKEEPING' AND p.max_concurrent_personnel <> 52))
+                """);
+        counts.put("mismatchedSimulationPools", mismatchedSimPools);
+        if (mismatchedSimPools > 0L) failed.add("SIMULATION_POOL_CAPACITY_MISMATCH:" + mismatchedSimPools);
+
+        // G03 / RELEASE-02: Explicit reconciliation of all 2,888 V3 demand records (fulfilled, cancelled/no-show, voided)
+        long expV3Demands = queryLong("SELECT COUNT(*) FROM casms_history_input.v3_demand");
+        long reconciledV3Fulfilled = queryLong("""
+                SELECT COUNT(*) FROM casms_history_input.v3_demand d
+                JOIN casms_history_input.import_journal jp
+                     ON jp.source_key = d.passenger_key AND jp.dataset_id = ? AND jp.entity_type = 'PASSENGER'
+                WHERE d.target_intent = 'FULFILL'
+                """, datasetId);
+        long reconciledV3CancelledOrNoShow = queryLong("""
+                SELECT COUNT(*) FROM casms_history_input.v3_demand d
+                JOIN casms_history_input.import_journal jp
+                     ON jp.source_key = d.passenger_key AND jp.dataset_id = ? AND jp.entity_type = 'PASSENGER'
+                WHERE d.target_intent = 'CANCEL_OR_NO_SHOW'
+                """, datasetId);
+        long reconciledV3Voided = queryLong("""
+                SELECT COUNT(*) FROM casms_history_input.v3_demand d
+                JOIN casms_history_input.import_journal jp
+                     ON jp.source_key = d.passenger_key AND jp.dataset_id = ? AND jp.entity_type = 'PASSENGER'
+                WHERE d.target_intent = 'VOID_AFTER_SALE'
+                """, datasetId);
+        long totalReconciledV3Demands = reconciledV3Fulfilled + reconciledV3CancelledOrNoShow + reconciledV3Voided;
+        counts.put("v3DemandsTotal", expV3Demands);
+        counts.put("v3DemandsReconciled", totalReconciledV3Demands);
+        counts.put("v3DemandsFulfilled", reconciledV3Fulfilled);
+        counts.put("v3DemandsCancelledOrNoShow", reconciledV3CancelledOrNoShow);
+        counts.put("v3DemandsVoided", reconciledV3Voided);
+        if (totalReconciledV3Demands != expV3Demands) {
+            failed.add("V3_DEMAND_RECONCILIATION_MISMATCH:exp=" + expV3Demands + ",act=" + totalReconciledV3Demands);
+        }
+
+        // Source staging table coverage (all 39 staging tables excl. journal/checkpoint)
+        long stagingSourceTables = queryLong("""
+                SELECT COUNT(*) FROM information_schema.tables
+                WHERE table_schema = 'casms_history_input'
+                  AND table_type = 'BASE TABLE'
+                  AND table_name NOT IN ('import_journal', 'import_checkpoint')
+                """);
+        counts.put("stagingSourceTables", stagingSourceTables);
+        if (stagingSourceTables < 35L) {
+            failed.add("STAGING_SOURCE_TABLES_INCOMPLETE:act=" + stagingSourceTables);
+        }
         if (actUsages != expUsages) failed.add("SERVICE_USAGE_MISMATCH:exp=" + expUsages + ",act=" + actUsages);
         if (actPosSales != expPosSales) failed.add("POS_SALE_MISMATCH:exp=" + expPosSales + ",act=" + actPosSales);
         if (actVoidedPosSales != expPosVoided) failed.add("POS_VOID_MISMATCH:exp=" + expPosVoided + ",act=" + actVoidedPosSales);
@@ -328,18 +405,28 @@ public class HistoricalImportVerifier {
                 JOIN "CruiseSupplyAssignment" a ON a.assignment_id = j.domain_id
                 WHERE j.dataset_id=? AND j.entity_type='WORKFORCE_PACKAGE_ORDER' AND a.status <> 'CANCELLED'
                 """, datasetId);
+        BigDecimal actWorkforceCostLines = queryDecimal("""
+                SELECT COALESCE(SUM(cl.committed_vnd), 0)
+                FROM casms_history_input.import_journal j
+                JOIN "CruiseCostLine" cl ON cl.cost_line_id = j.domain_id
+                WHERE j.dataset_id=? AND j.entity_type='WORKFORCE_COST_LINE' AND cl.status = 'APPROVED'
+                """, datasetId);
 
         totals.put("expectedGrossFareVnd", expGrossFare);
         totals.put("actualGrossFareVnd", actGrossFare);
         totals.put("expectedOnboardNetVnd", expOnboardNet);
         totals.put("actualOnboardNetVnd", actOnboardNet);
         totals.put("contractedWorkforceCostVnd", actWorkforceCost);
+        totals.put("materializedWorkforceCostLinesVnd", actWorkforceCostLines);
 
         if (actGrossFare.compareTo(expGrossFare) != 0) {
             failed.add("GROSS_FARE_MISMATCH:exp=" + expGrossFare + ",act=" + actGrossFare);
         }
         if (actOnboardNet.compareTo(expOnboardNet) != 0) {
             failed.add("ONBOARD_NET_MISMATCH:exp=" + expOnboardNet + ",act=" + actOnboardNet);
+        }
+        if (actWorkforceCostLines.compareTo(actWorkforceCost) != 0) {
+            failed.add("WORKFORCE_COST_LINE_MISMATCH:assignments=" + actWorkforceCost + ",costLines=" + actWorkforceCostLines);
         }
 
         return new VerificationReport(datasetId, counts, totals, List.copyOf(failed));

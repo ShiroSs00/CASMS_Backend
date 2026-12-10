@@ -102,8 +102,8 @@ public class HistoricalResolutionPlanner {
             }
         }
 
-        // 4b. A05: Deterministic cabin allocation per (voyage, room_key, cabin_type, occupants) — NO modulo wrap-around
-        Map<String, UUID> resolvedRoomToCabin = resolveDeterministicCabinAllocations(voyages, blockers);
+        // 4b. A05 / RELEASE-02: Deterministic cabin allocation by service interval, existing reservations, cabin_type & capacity
+        Map<String, UUID> resolvedRoomToCabin = resolveDeterministicCabinAllocations(datasetId, voyages, blockers);
 
         // 5. Concrete resolution of ALL 8 V4 workforce tables + HR-08 internal duty candidates + FINAL-03 simulation mode
         var wfReport = workforceResolver.resolveAllWorkforceChains(
@@ -127,6 +127,7 @@ public class HistoricalResolutionPlanner {
         canonical.append("dataset=").append(datasetId)
                 .append("|simulationMode=").append(config.isSimulationModeEnabled())
                 .append("|simulationApprovalRef=").append(config.getSimulationApprovalRef() == null ? "" : config.getSimulationApprovalRef().trim())
+                .append("|isolatedDemoMarker=").append(config.getIsolatedDemoTargetMarker() == null ? "" : config.getIsolatedDemoTargetMarker().trim())
                 .append("|targetDb=").append(currentDb)
                 .append("|targetId=").append(config.getExpectedTargetId() == null ? "" : config.getExpectedTargetId().trim())
                 .append("|commitSha=").append(config.getExpectedCommitSha() == null ? "" : config.getExpectedCommitSha().trim())
@@ -175,13 +176,36 @@ public class HistoricalResolutionPlanner {
     }
 
     /**
-     * A05: Deterministic allocation of all 2,660 rooms against AVAILABLE physical cabins by
-     * (voyage_key, cabin_type, occupants <= capacity). No cabin is ever reused within a voyage; no modulo wrap-around.
+     * A05 / RELEASE-02: Deterministic allocation of all 2,660 rooms against AVAILABLE physical cabins by
+     * service interval (excluding preexisting non-dataset reservations on overlapping cruises),
+     * cabin_type, and occupancy <= capacity. No cabin is ever reused within a voyage; no modulo wrap-around.
      */
-    private Map<String, UUID> resolveDeterministicCabinAllocations(List<Map<String, Object>> voyages, List<String> blockers) {
+    private Map<String, UUID> resolveDeterministicCabinAllocations(
+            String datasetId, List<Map<String, Object>> voyages, List<String> blockers) {
         Map<String, UUID> shipByVoyage = new LinkedHashMap<>();
+        Map<String, Set<UUID>> preexistingReservedByVoyage = new LinkedHashMap<>();
         for (var v : voyages) {
-            shipByVoyage.put(String.valueOf(v.get("voyage_key")), UUID.fromString(String.valueOf(v.get("ship_id"))));
+            String vk = String.valueOf(v.get("voyage_key"));
+            UUID shipId = UUID.fromString(String.valueOf(v.get("ship_id")));
+            shipByVoyage.put(vk, shipId);
+            // Exclude cabins already reserved by preexisting non-dataset cruises whose interval overlaps this voyage
+            var reservedRows = jdbc.queryForList("""
+                    SELECT DISTINCT ca.cabin_id
+                    FROM "CabinAssignment" ca
+                    JOIN "BookingPassenger" bp ON bp.booking_passenger_id = ca.booking_passenger_id
+                    JOIN "Booking" b ON b.booking_id = bp.booking_id
+                    JOIN "Cruise" c ON c.cruise_id = b.cruise_id
+                    WHERE c.ship_id = ?
+                      AND b.booking_status <> 'Cancelled'
+                      AND c.status <> 'CANCELLED'
+                      AND c.departure_datetime < ?::timestamptz
+                      AND c.return_datetime > ?::timestamptz
+                      AND c.cruise_id NOT IN (
+                          SELECT domain_id FROM casms_history_input.import_journal
+                          WHERE dataset_id = ? AND entity_type = 'CRUISE'
+                      )
+                    """, UUID.class, shipId, String.valueOf(v.get("return_at")), String.valueOf(v.get("departure_at")), datasetId);
+            preexistingReservedByVoyage.put(vk, new HashSet<>(reservedRows));
         }
         Map<String, String> voyageByBooking = new LinkedHashMap<>();
         for (var b : reader.readBookings()) {
@@ -206,7 +230,8 @@ public class HistoricalResolutionPlanner {
                     WHERE ship_id = ? AND status = 'AVAILABLE'
                     ORDER BY capacity ASC, cabin_number ASC, cabin_id ASC
                     """, sid));
-            Set<UUID> used = usedCabinsByVoyage.computeIfAbsent(vk, k -> new HashSet<>());
+            Set<UUID> used = usedCabinsByVoyage.computeIfAbsent(vk, k -> new HashSet<>(
+                    preexistingReservedByVoyage.getOrDefault(k, Set.of())));
             UUID chosen = null;
             for (var c : shipCabins) {
                 UUID cid = (UUID) c.get("cabin_id");

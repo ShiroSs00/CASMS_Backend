@@ -30,6 +30,9 @@ esac
 : "${HISTORICAL_EXPECTED_FIXTURE_SHA256:=b75f22c951efaaf346146966a81e0ffb41ce1830596f0a0fa6c231d115b9adcc}"
 : "${HISTORICAL_EXPECTED_WORKFORCE_FIXTURE_SHA256:=d0961e11cc300af499501faa132e6d0390ff1194f2dc3cde5f1143b28d8d3872}"
 : "${HISTORICAL_ENVIRONMENT_CLASSIFICATION:=QA}"
+: "${HISTORICAL_SIMULATION_MODE_ENABLED:=false}"
+: "${HISTORICAL_SIMULATION_APPROVAL_REF:=}"
+: "${HISTORICAL_ISOLATED_DEMO_MARKER:=}"
 : "${HISTORICAL_FIXTURE_PATH:=database/fixtures/historical/CASMS_Historical_Operations_2026_06_11_V4_1.sql}"
 : "${HISTORICAL_WORKFORCE_FIXTURE_PATH:=database/fixtures/historical/CASMS_Workforce_Master_Data_V1.sql}"
 : "${HISTORICAL_APPROVED_PLAN_HASH:=}"
@@ -107,6 +110,20 @@ esac
 
 if [[ "${HISTORICAL_ENVIRONMENT_CLASSIFICATION}" == "PRODUCTION" ]]; then
   echo "BLOCKED: Synthetic historical import is forbidden on PRODUCTION without explicit code-level approvedProductionIsolation." >&2
+  exit 1
+fi
+if [[ "${HISTORICAL_SIMULATION_MODE_ENABLED}" == "true" ]]; then
+  if [[ "${HISTORICAL_ENVIRONMENT_CLASSIFICATION}" != "QA" && "${HISTORICAL_ENVIRONMENT_CLASSIFICATION}" != "DEMO" ]]; then
+    echo "BLOCKED: Simulation mode is permitted ONLY on verified isolated QA or DEMO targets (got '${HISTORICAL_ENVIRONMENT_CLASSIFICATION}')." >&2
+    exit 1
+  fi
+  if [[ -z "${HISTORICAL_SIMULATION_APPROVAL_REF}" || -z "${HISTORICAL_ISOLATED_DEMO_MARKER}" ]]; then
+    echo "BLOCKED: Simulation mode requires HISTORICAL_SIMULATION_APPROVAL_REF and HISTORICAL_ISOLATED_DEMO_MARKER." >&2
+    exit 1
+  fi
+fi
+if [[ "${JDBC_DB}" == "postgres" && ( -z "${HISTORICAL_EXPECTED_TARGET_ID}" || -z "${HISTORICAL_ISOLATED_DEMO_MARKER}" ) ]]; then
+  echo "BLOCKED: Generic physical database 'postgres' requires verified HISTORICAL_EXPECTED_TARGET_ID and HISTORICAL_ISOLATED_DEMO_MARKER." >&2
   exit 1
 fi
 
@@ -258,6 +275,9 @@ java -jar "${JAR_PATH}" \
   --casms.historical.import.expected-target-id="${HISTORICAL_EXPECTED_TARGET_ID}" \
   --casms.historical.import.deployed-pg-url="${HISTORICAL_DEPLOY_PG_URL}" \
   --casms.historical.import.environment-classification="${HISTORICAL_ENVIRONMENT_CLASSIFICATION}" \
+  --casms.historical.import.simulation-mode-enabled="${HISTORICAL_SIMULATION_MODE_ENABLED}" \
+  --casms.historical.import.simulation-approval-ref="${HISTORICAL_SIMULATION_APPROVAL_REF}" \
+  --casms.historical.import.isolated-demo-target-marker="${HISTORICAL_ISOLATED_DEMO_MARKER}" \
   --casms.historical.import.expected-fixture-sha256="${HISTORICAL_EXPECTED_FIXTURE_SHA256}" \
   --casms.historical.import.expected-workforce-fixture-sha256="${HISTORICAL_EXPECTED_WORKFORCE_FIXTURE_SHA256}" \
   --casms.historical.import.input-path="${HISTORICAL_FIXTURE_PATH}" \

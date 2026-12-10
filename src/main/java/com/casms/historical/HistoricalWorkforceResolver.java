@@ -50,7 +50,8 @@ public class HistoricalWorkforceResolver {
             String packageCode, String packageName, long packageRevision,
             int orderedQuantity, int headcountPerPackage, int totalHeadcount,
             Map<String, Integer> roleCounts,
-            UUID sharedPoolId, Instant reservationStartsAt, Instant reservationEndsAt,
+            UUID sharedPoolId, Integer poolMaxConcurrentPersonnel,
+            Instant reservationStartsAt, Instant reservationEndsAt,
             int billableDays, int billableQuantity,
             String pricingUnit, BigDecimal unitPrice, String currency,
             String costComponent, BigDecimal totalCost) {}
@@ -352,6 +353,7 @@ public class HistoricalWorkforceResolver {
                     m.put("hc_per_pkg", sp.get("hc_per_pkg"));
                     m.put("role_counts_json", sp.get("role_counts_json"));
                     m.put("shared_pool_id", simPoolId);
+                    m.put("pool_max_personnel", sp.get("estimated_max_personnel"));
                     m.put("max_quantity", sp.get("estimated_max_personnel"));
                     m.put("pricing_unit", sp.get("pricing_unit"));
                     m.put("unit_cost", new BigDecimal(String.valueOf(sp.get("unit_cost"))));
@@ -472,6 +474,16 @@ public class HistoricalWorkforceResolver {
                 BigDecimal unitPrice = (BigDecimal) pkg.get("unit_cost");
                 BigDecimal totalCost = unitPrice.multiply(BigDecimal.valueOf(billableQty));
                 UUID sharedPoolId = (UUID) pkg.get("shared_pool_id");
+                Integer poolMaxPers = pkg.get("pool_max_personnel") == null
+                        ? null : ((Number) pkg.get("pool_max_personnel")).intValue();
+                if (poolMaxPers == null && sharedPoolId != null) {
+                    var poolCapRows = jdbc.queryForList(
+                            "SELECT max_concurrent_personnel FROM \"SupplierWorkforceCapacityPool\" WHERE pool_id=?",
+                            sharedPoolId);
+                    if (!poolCapRows.isEmpty() && poolCapRows.getFirst().get("max_concurrent_personnel") != null) {
+                        poolMaxPers = ((Number) poolCapRows.getFirst().get("max_concurrent_personnel")).intValue();
+                    }
+                }
 
                 ResolvedPackageAllocation alloc = new ResolvedPackageAllocation(
                         orderSetKey, voyageKey, group,
@@ -480,7 +492,7 @@ public class HistoricalWorkforceResolver {
                         offeringId, (UUID) pkg.get("team_id"),
                         String.valueOf(pkg.get("offering_code")), String.valueOf(pkg.get("pkg_name")),
                         ((Number) pkg.get("package_revision")).longValue(),
-                        qty, hcPerPkg, qty * hcPerPkg, roles, sharedPoolId,
+                        qty, hcPerPkg, qty * hcPerPkg, roles, sharedPoolId, poolMaxPers,
                         resStart, resEnd, chargeableDays, billableQty,
                         pricingUnit, unitPrice, String.valueOf(pkg.get("currency")).trim(),
                         String.valueOf(pkg.get("cost_component")), totalCost);

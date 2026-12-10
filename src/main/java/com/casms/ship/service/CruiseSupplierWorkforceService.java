@@ -738,6 +738,9 @@ public class CruiseSupplierWorkforceService {
                               AND handover_status='VERIFIED'
                               AND captain_confirmed = true
                               AND safety_certificates_verified = true
+                              AND COALESCE((certificate_evidence->>'simulationMode')::boolean, false) = false
+                              AND COALESCE(certificate_evidence->>'scope', '') NOT LIKE 'SIMULATED%'
+                              AND COALESCE(certificate_evidence->>'evidenceSourceId', '') NOT LIKE 'SIM-SAFETY:%'
                         )
                         """, Boolean.class, cruiseId));
                 if (!hasVerifiedSafetyEvidence) {

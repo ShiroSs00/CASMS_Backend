@@ -101,16 +101,20 @@ public class HistoricalPreflightGuard {
                 : 0L;
         domainCounts.put("existingDatasetJournalRows", existingJournalRows);
 
-        // BE-P0-12: Real-customer isolation check on deployed target
+        // BE-P0-12 / RELEASE-03: Real-customer & simulation isolation check on deployed target
         if (deployedTarget) {
             String envClass = config.getEnvironmentClassification() == null
                     ? "" : config.getEnvironmentClassification().trim().toUpperCase();
             if ("PRODUCTION".equals(envClass) && !config.isApprovedProductionIsolation()) {
                 blockers.add("PRODUCTION_ISOLATION_REQUIRED: Synthetic historical import blocked on PRODUCTION.");
             }
-            if ((bookings > 0 || payments > 0) && existingJournalRows == 0 && "PRODUCTION".equals(envClass)) {
+            if (config.isSimulationModeEnabled() && !List.of("QA", "DEMO").contains(envClass)) {
+                blockers.add("SIMULATION_ISOLATION_REQUIRED: Simulation mode requires verified QA or DEMO target, got=" + envClass);
+            }
+            if ((bookings > 0 || payments > 0) && existingJournalRows == 0
+                    && ("PRODUCTION".equals(envClass) || config.isSimulationModeEnabled())) {
                 blockers.add("REAL_CUSTOMER_DATA_DETECTED: Existing non-historical bookings=" + bookings
-                        + ", payments=" + payments + " on PRODUCTION target.");
+                        + ", payments=" + payments + " on target env=" + envClass + ".");
             }
         }
 

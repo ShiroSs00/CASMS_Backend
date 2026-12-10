@@ -53,6 +53,7 @@ public class HistoricalImportConfig {
     private boolean approvedProductionIsolation = false;
     private boolean simulationModeEnabled = false;
     private String simulationApprovalRef = "";
+    private String isolatedDemoTargetMarker = "";
     private boolean requireIsolatedMarker = true;
     private boolean externalSideEffectsDisabled = true;
 
@@ -151,10 +152,27 @@ public class HistoricalImportConfig {
             throw new IllegalStateException("BLOCKED: Invalid environmentClassification '" + environmentClassification + "'. Allowed: QA, DEMO, STAGING, PRODUCTION.");
         }
         if ("PRODUCTION".equals(envClass) && simulationModeEnabled) {
-            throw new IllegalStateException("BLOCKED: A04 simulationModeEnabled is strictly forbidden on PRODUCTION.");
+            throw new IllegalStateException("BLOCKED: A04/RELEASE-03 simulationModeEnabled is strictly forbidden on PRODUCTION.");
         }
-        if (simulationModeEnabled && (simulationApprovalRef == null || simulationApprovalRef.isBlank())) {
-            throw new IllegalStateException("BLOCKED: A04 simulationModeEnabled requires explicit simulationApprovalRef.");
+        if (simulationModeEnabled) {
+            if (!List.of("QA", "DEMO").contains(envClass)) {
+                throw new IllegalStateException("BLOCKED: RELEASE-03 simulationModeEnabled is permitted ONLY on verified isolated QA or DEMO targets (got '" + envClass + "').");
+            }
+            if (simulationApprovalRef == null || simulationApprovalRef.isBlank()) {
+                throw new IllegalStateException("BLOCKED: A04/RELEASE-03 simulationModeEnabled requires explicit simulationApprovalRef.");
+            }
+            if (requireIsolatedMarker && (isolatedDemoTargetMarker == null || isolatedDemoTargetMarker.isBlank())) {
+                throw new IllegalStateException("BLOCKED: RELEASE-03 deployed simulation requires explicit isolatedDemoTargetMarker.");
+            }
+            if (expectedCommitSha == null || expectedCommitSha.isBlank()) {
+                throw new IllegalStateException("BLOCKED: RELEASE-03 deployed simulation requires explicit expectedCommitSha.");
+            }
+        }
+        // RELEASE-05: Generic physical database name 'postgres' (e.g. Prisma) is allowed ONLY with explicit target ID + isolated marker
+        if ("postgres".equalsIgnoreCase(jdbcDb)
+                && (expectedTargetId == null || expectedTargetId.isBlank()
+                || isolatedDemoTargetMarker == null || isolatedDemoTargetMarker.isBlank())) {
+            throw new IllegalStateException("BLOCKED: Generic physical database 'postgres' requires verified expectedTargetId AND isolatedDemoTargetMarker.");
         }
         if ("PRODUCTION".equals(envClass) && !approvedProductionIsolation) {
             throw new IllegalStateException("BLOCKED: Synthetic historical dataset import is forbidden on PRODUCTION without approvedProductionIsolation=true.");

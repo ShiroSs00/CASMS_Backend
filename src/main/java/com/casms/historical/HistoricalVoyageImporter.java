@@ -404,7 +404,12 @@ public class HistoricalVoyageImporter {
                     """, UUID.class,
                     cruiseId, ev.workforceGroup(), ev.captainConfirmed(), ev.certificatesVerified(),
                     ev.verifierUserId(),
-                    writeJson(Map.of("evidenceSourceId", ev.evidenceSourceId(), "scope", ev.evidenceScope(), "verifierRef", ev.verifierRef())),
+                    writeJson(Map.of(
+                            "evidenceSourceId", ev.evidenceSourceId(),
+                            "scope", ev.evidenceScope(),
+                            "verifierRef", ev.verifierRef(),
+                            "simulationMode", plan.simulationMode(),
+                            "datasetId", datasetId)),
                     "Resolved from authorized structured safety evidence " + ev.evidenceSourceId());
             journal.recordMapping(datasetId, "SAFETY_EVIDENCE", ev.evidenceRequestKey(),
                     evidenceId, contentHash, "APPLIED", ev.evidenceScope());
@@ -523,15 +528,21 @@ public class HistoricalVoyageImporter {
                     """, alloc.contractId(), alloc.supplierId(), "SIM-CON-" + alloc.contractId().toString().substring(0, 8),
                     "Dataset-owned synthetic QA scenario contract for " + datasetId, actorId);
             if (alloc.sharedPoolId() != null) {
+                Integer poolCap = alloc.poolMaxConcurrentPersonnel();
+                if (poolCap == null || poolCap <= 0) {
+                    throw new IllegalStateException("SIM_POOL_CAPACITY_MISSING: poolId=" + alloc.sharedPoolId()
+                            + ", group=" + alloc.workforceGroup());
+                }
                 jdbc.update("""
                         INSERT INTO "SupplierWorkforceCapacityPool" (
                             pool_id, supplier_id, pool_code, pool_name, workforce_group,
                             max_concurrent_personnel, status, revision, created_at
-                        ) VALUES (?, ?, ?, ?, ?, 84, 'ACTIVE', 1, now())
-                        ON CONFLICT (pool_id) DO NOTHING
+                        ) VALUES (?, ?, ?, ?, ?, ?, 'ACTIVE', 1, now())
+                        ON CONFLICT (pool_id) DO UPDATE
+                        SET max_concurrent_personnel = EXCLUDED.max_concurrent_personnel
                         """, alloc.sharedPoolId(), alloc.supplierId(),
                         "SIM-POOL-" + alloc.sharedPoolId().toString().substring(0, 8),
-                        "Synthetic QA Pool " + alloc.workforceGroup(), alloc.workforceGroup());
+                        "Synthetic QA Pool " + alloc.workforceGroup(), alloc.workforceGroup(), poolCap);
             }
             jdbc.update("""
                     INSERT INTO "SupplierContractOffering" (
