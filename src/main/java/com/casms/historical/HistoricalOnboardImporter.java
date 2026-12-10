@@ -312,7 +312,7 @@ public class HistoricalOnboardImporter {
             usagesMaterialized++;
         }
 
-        // 5b-ii. POS sales: readPosSales() -> Charge (linked to existing OnboardTransaction) + PosSale
+        // 5b-ii. A07: POS sales (698 = 602 SOLD + 96 VOIDED) -> Charge (linked to existing OnboardTransaction) + PosSale
         Map<String, UUID> productByCode = new LinkedHashMap<>();
         for (var pr : jdbc.queryForList("SELECT product_id, product_code FROM \"Product\"")) {
             productByCode.put(String.valueOf(pr.get("product_code")).trim(), (UUID) pr.get("product_id"));
@@ -321,6 +321,30 @@ public class HistoricalOnboardImporter {
         for (var pt : jdbc.queryForList("SELECT terminal_id, ship_id, area_object_id FROM \"PosTerminal\" WHERE enabled=true ORDER BY terminal_id")) {
             UUID sid = (UUID) pt.get("ship_id");
             terminalByShip.putIfAbsent(sid, new UUID[]{(UUID) pt.get("terminal_id"), (UUID) pt.get("area_object_id")});
+        }
+        // A07: In authorized simulationMode, provision synthetic non-authenticating PosTerminal linked to a real ship area if 0 exist
+        if (plan.simulationMode()) {
+            for (UUID sid : new LinkedHashSet<>(shipByVoyageKey.values())) {
+                if (!terminalByShip.containsKey(sid)) {
+                    var areaRows = jdbc.queryForList("""
+                            SELECT smo.ship_model_object_id FROM "ShipModelObject" smo
+                            JOIN "Deck" d ON d.deck_id = smo.deck_id
+                            WHERE d.ship_id = ? ORDER BY smo.ship_model_object_id LIMIT 1
+                            """, sid);
+                    UUID areaObjId = areaRows.isEmpty() ? null : (UUID) areaRows.getFirst().get("ship_model_object_id");
+                    UUID termId = jdbc.queryForObject("""
+                            INSERT INTO "PosTerminal" (
+                                terminal_id, ship_id, area_object_id, terminal_code, terminal_name, secret_hash, enabled
+                            ) VALUES (
+                                gen_random_uuid(), ?, ?, 'HIST-POS-SIM-01', 'Synthetic QA POS Terminal',
+                                '!LOCKED-POS-NO-AUTH:' || gen_random_uuid()::text, true
+                            ) RETURNING terminal_id
+                            """, UUID.class, sid, areaObjId);
+                    terminalByShip.put(sid, new UUID[]{termId, areaObjId});
+                    journal.recordMapping(datasetId, "SYNTHETIC_POS_TERMINAL", sid.toString(), termId,
+                            HistoricalImportJournal.sha256("POS_TERM|" + sid + "|" + areaObjId), "APPLIED", "A07 synthetic terminal");
+                }
+            }
         }
         int posMaterialized = 0;
         for (var ps : reader.readPosSales()) {
@@ -383,7 +407,8 @@ public class HistoricalOnboardImporter {
             posMaterialized++;
         }
 
-        // 5b-iii. Activities & Shore Excursions: readActivities() -> Registration + Participation
+        // 5b-iii. A08: Activities & Shore Excursions -> register against the 32 materialized voyage-specific sessions (993 ATTENDED, 0 Cancelled)
+        Map<String, UUID> sessionActByKey = loadJournalMap(datasetId, "ACTIVITY_SESSION");
         Map<String, UUID> activityByCode = new LinkedHashMap<>();
         for (var act : jdbc.queryForList("SELECT onboard_activity_id, activity_code FROM \"OnboardActivity\"")) {
             activityByCode.put(String.valueOf(act.get("activity_code")).trim(), (UUID) act.get("onboard_activity_id"));
@@ -397,16 +422,20 @@ public class HistoricalOnboardImporter {
             String actKey = String.valueOf(ac.get("activity_key"));
             String paxKey = String.valueOf(ac.get("passenger_key"));
             String actCode = String.valueOf(ac.get("activity_code")).trim();
+            String sessionKey = ac.get("session_key") == null ? null : String.valueOf(ac.get("session_key")).trim();
             Instant startAt = toInstant(ac.get("start_at"));
-            String status = "COMPLETED".equalsIgnoreCase(String.valueOf(ac.get("target_status"))) ? "Attended" : "Cancelled";
+            String rawTarget = ac.get("target_status") == null ? "" : String.valueOf(ac.get("target_status")).trim();
+            String status = ("ATTENDED".equalsIgnoreCase(rawTarget) || "COMPLETED".equalsIgnoreCase(rawTarget))
+                    ? "Attended" : "Cancelled";
             UUID paxId = passengerByKey.get(paxKey);
             UUID bpId = bookingPaxByKey.get(paxKey);
-            UUID onboardActId = activityByCode.get(actCode);
+            UUID onboardActId = sessionKey != null && sessionActByKey.containsKey(sessionKey)
+                    ? sessionActByKey.get(sessionKey) : activityByCode.get(actCode);
             UUID shoreExId = onboardActId == null ? excursionByCode.get(actCode) : null;
             if (onboardActId == null && shoreExId == null) {
                 throw new IllegalStateException("R01_ACTIVITY_OR_EXCURSION_NOT_FOUND: activity_key=" + actKey + ", code=" + actCode);
             }
-            String aHash = HistoricalImportJournal.sha256("ACT|" + actKey + "|" + paxKey + "|" + actCode + "|" + status);
+            String aHash = HistoricalImportJournal.sha256("ACT|" + actKey + "|" + paxKey + "|" + sessionKey + "|" + status);
             if (journal.findMappedDomainId(datasetId, "ACTIVITY_PARTICIPATION", actKey, aHash).isEmpty()) {
                 UUID regId = jdbc.queryForObject("""
                         INSERT INTO "Registration" (
@@ -423,9 +452,9 @@ public class HistoricalOnboardImporter {
                         ) VALUES (gen_random_uuid(), ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         RETURNING participation_id
                         """, UUID.class, regId, paxId, onboardActId, shoreExId,
-                        Timestamp.from(startAt), status, "Historical QA activity " + actKey,
+                        Timestamp.from(startAt), status, "Historical QA session " + sessionKey,
                         Timestamp.from(startAt), Timestamp.from(startAt));
-                journal.recordMapping(datasetId, "ACTIVITY_PARTICIPATION", actKey, partId, aHash, "APPLIED", actCode);
+                journal.recordMapping(datasetId, "ACTIVITY_PARTICIPATION", actKey, partId, aHash, "APPLIED", status);
             }
             activitiesMaterialized++;
         }

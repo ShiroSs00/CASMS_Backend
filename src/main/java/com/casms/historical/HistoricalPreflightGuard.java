@@ -286,6 +286,12 @@ public class HistoricalPreflightGuard {
                 throw new IllegalStateException(
                         "BACKUP_PROVIDER_RECEIPT_MISSING: providerSnapshotId requires verifiable providerSnapshotReceiptPath and 64-char providerSnapshotReceiptSha256.");
             }
+            // A11: Reject self-generated importer receipts
+            String rpLower = receiptPath.toLowerCase();
+            if (rpLower.contains("historical-import") || rpLower.contains("casms_history_input")) {
+                throw new IllegalStateException(
+                        "BACKUP_PROVIDER_RECEIPT_UNTRUSTED: Importer-generated receipt path cannot serve as independent provider verification.");
+            }
             Path rp = Path.of(receiptPath);
             if (!Files.exists(rp) || !Files.isRegularFile(rp)) {
                 throw new IllegalStateException("BACKUP_PROVIDER_RECEIPT_FILE_MISSING: " + receiptPath);

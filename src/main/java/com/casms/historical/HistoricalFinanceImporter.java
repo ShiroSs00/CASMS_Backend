@@ -92,6 +92,15 @@ public class HistoricalFinanceImporter {
                     origTxId, "HIST-TX:" + ledgerKey, "Historical QA onboard reversal " + ledgerKey,
                     Timestamp.from(eventAt), Timestamp.from(eventAt));
             journal.recordMapping(datasetId, "ONBOARD_TX", ledgerKey, txId, contentHash, "APPLIED", "VOID");
+            // A07: Link POS VOID transaction back to PosSale (reversed_at, reversal_transaction_id, reversal_kind='VOID')
+            if (origTxId != null) {
+                jdbc.update("""
+                        UPDATE "PosSale" ps
+                        SET reversed_at = ?, reversal_transaction_id = ?, reversal_kind = 'VOID'
+                        FROM "Charge" ch
+                        WHERE ps.charge_id = ch.charge_id AND ch.transaction_id = ? AND ps.reversed_at IS NULL
+                        """, Timestamp.from(eventAt), txId, origTxId);
+            }
             voidsMaterialized++;
         }
 
@@ -170,6 +179,18 @@ public class HistoricalFinanceImporter {
                             UPDATE "OnboardAccount" SET status='CLOSED', closed_at=?, updated_at=?
                             WHERE onboard_account_id=?
                             """, Timestamp.from(completedAt), Timestamp.from(completedAt), accountId);
+                    // A09: Expire member charge permissions & spending limits upon account closure
+                    jdbc.update("""
+                            UPDATE "OnboardAccountMember"
+                            SET charge_permission='BLOCKED', status='INACTIVE', updated_at=?
+                            WHERE onboard_account_id=?
+                            """, Timestamp.from(completedAt), accountId);
+                    jdbc.update("""
+                            UPDATE "SpendingLimit" sl
+                            SET status='EXPIRED', updated_at=?
+                            FROM "OnboardAccountMember" m
+                            WHERE sl.account_member_id = m.account_member_id AND m.onboard_account_id=?
+                            """, Timestamp.from(completedAt), accountId);
                 }
                 journal.recordMapping(datasetId, "SETTLEMENT", settleKey, settlementId, contentHash, "APPLIED", "Completed");
             }
@@ -187,6 +208,17 @@ public class HistoricalFinanceImporter {
                         UPDATE "OnboardAccount" SET status='CLOSED', closed_at=?, updated_at=?
                         WHERE onboard_account_id=? AND status<>'CLOSED'
                         """, Timestamp.from(closeAt), Timestamp.from(closeAt), accountId);
+                jdbc.update("""
+                        UPDATE "OnboardAccountMember"
+                        SET charge_permission='BLOCKED', status='INACTIVE', updated_at=?
+                        WHERE onboard_account_id=?
+                        """, Timestamp.from(closeAt), accountId);
+                jdbc.update("""
+                        UPDATE "SpendingLimit" sl
+                        SET status='EXPIRED', updated_at=?
+                        FROM "OnboardAccountMember" m
+                        WHERE sl.account_member_id = m.account_member_id AND m.onboard_account_id=?
+                        """, Timestamp.from(closeAt), accountId);
             }
         }
 

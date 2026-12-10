@@ -248,17 +248,48 @@ public class HistoricalImportVerifier {
         long actActivities = queryLong("""
                 SELECT COUNT(*) FROM casms_history_input.import_journal j
                 JOIN "Participation" p ON p.participation_id = j.domain_id
-                WHERE j.dataset_id=? AND j.entity_type='ACTIVITY_PARTICIPATION'
+                WHERE j.dataset_id=? AND j.entity_type='ACTIVITY_PARTICIPATION' AND p.status='Attended'
                 """, datasetId);
+        long actCancelledActivities = queryLong("""
+                SELECT COUNT(*) FROM casms_history_input.import_journal j
+                JOIN "Participation" p ON p.participation_id = j.domain_id
+                WHERE j.dataset_id=? AND j.entity_type='ACTIVITY_PARTICIPATION' AND p.status='Cancelled'
+                """, datasetId);
+        long actActivitySessions = queryLong("""
+                SELECT COUNT(*) FROM casms_history_input.import_journal j
+                JOIN "OnboardActivity" a ON a.onboard_activity_id = j.domain_id
+                WHERE j.dataset_id=? AND j.entity_type='ACTIVITY_SESSION' AND a.catalog_entry=false
+                """, datasetId);
+        long actVoidedPosSales = queryLong("""
+                SELECT COUNT(*) FROM casms_history_input.import_journal j
+                JOIN "PosSale" ps ON ps.sale_id = j.domain_id
+                WHERE j.dataset_id=? AND j.entity_type='POS_SALE' AND ps.reversed_at IS NOT NULL
+                """, datasetId);
+        long activeSpendingLimitsOnClosed = queryLong("""
+                SELECT COUNT(*) FROM "SpendingLimit" sl
+                JOIN "OnboardAccountMember" m ON m.account_member_id = sl.account_member_id
+                JOIN casms_history_input.import_journal j ON j.domain_id = m.onboard_account_id
+                WHERE j.dataset_id=? AND j.entity_type='ONBOARD_ACCOUNT' AND sl.status='ACTIVE'
+                """, datasetId);
+        long expPosVoided = queryLong("SELECT COUNT(*) FROM casms_history_input.pos WHERE target_status='VOIDED'");
+        long expActivitySessions = queryLong("SELECT COUNT(DISTINCT session_key) FROM casms_history_input.activity");
 
         counts.put("bookingPackages", actPackages);
         counts.put("serviceUsages", actUsages);
         counts.put("posSales", actPosSales);
+        counts.put("posSalesVoided", actVoidedPosSales);
+        counts.put("activitySessions", actActivitySessions);
         counts.put("activityParticipations", actActivities);
+        counts.put("activityCancelled", actCancelledActivities);
+        counts.put("activeSpendingLimitsOnClosedAccounts", activeSpendingLimitsOnClosed);
         if (actPackages != expPackages) failed.add("BOOKING_PACKAGE_MISMATCH:exp=" + expPackages + ",act=" + actPackages);
         if (actUsages != expUsages) failed.add("SERVICE_USAGE_MISMATCH:exp=" + expUsages + ",act=" + actUsages);
         if (actPosSales != expPosSales) failed.add("POS_SALE_MISMATCH:exp=" + expPosSales + ",act=" + actPosSales);
+        if (actVoidedPosSales != expPosVoided) failed.add("POS_VOID_MISMATCH:exp=" + expPosVoided + ",act=" + actVoidedPosSales);
+        if (actActivitySessions != expActivitySessions) failed.add("ACTIVITY_SESSION_MISMATCH:exp=" + expActivitySessions + ",act=" + actActivitySessions);
         if (actActivities != expActivities) failed.add("ACTIVITY_PARTICIPATION_MISMATCH:exp=" + expActivities + ",act=" + actActivities);
+        if (actCancelledActivities > 0L) failed.add("ACTIVITY_UNEXPECTED_CANCELLED:" + actCancelledActivities);
+        if (activeSpendingLimitsOnClosed > 0L) failed.add("CLOSED_ACCOUNT_STILL_HAS_ACTIVE_SPENDING_LIMITS:" + activeSpendingLimitsOnClosed);
 
         // Zero commercial roster fabrication
         long fabricatedRoster = queryLong("""

@@ -28,6 +28,7 @@ public class HistoricalResolutionPlanner {
 
     public record ResolutionPlan(
             String datasetId,
+            boolean simulationMode,
             String fixtureSha256,
             String workforceFixtureSha256,
             String stagingContentDigest,
@@ -36,6 +37,7 @@ public class HistoricalResolutionPlanner {
             Map<String, String> lineageChecksums,
             String planHash,
             Map<String, Long> stagingCounts,
+            Map<String, UUID> resolvedRoomToCabin,
             HistoricalWorkforceResolver.WorkforceResolutionReport workforceReport,
             List<String> blockers) {
         public boolean goForApply() {
@@ -100,6 +102,9 @@ public class HistoricalResolutionPlanner {
             }
         }
 
+        // 4b. A05: Deterministic cabin allocation per (voyage, room_key, cabin_type, occupants) — NO modulo wrap-around
+        Map<String, UUID> resolvedRoomToCabin = resolveDeterministicCabinAllocations(voyages, blockers);
+
         // 5. Concrete resolution of ALL 8 V4 workforce tables + HR-08 internal duty candidates
         var wfReport = workforceResolver.resolveAllWorkforceChains(
                 datasetId,
@@ -119,6 +124,8 @@ public class HistoricalResolutionPlanner {
         String currentDb = jdbc.queryForObject("SELECT current_database()", String.class);
         StringBuilder canonical = new StringBuilder();
         canonical.append("dataset=").append(datasetId)
+                .append("|simulationMode=").append(config.isSimulationModeEnabled())
+                .append("|simulationApprovalRef=").append(config.getSimulationApprovalRef() == null ? "" : config.getSimulationApprovalRef().trim())
                 .append("|targetDb=").append(currentDb)
                 .append("|targetId=").append(config.getExpectedTargetId() == null ? "" : config.getExpectedTargetId().trim())
                 .append("|commitSha=").append(config.getExpectedCommitSha() == null ? "" : config.getExpectedCommitSha().trim())
@@ -128,7 +135,9 @@ public class HistoricalResolutionPlanner {
                 .append("|workforceDigest=").append(workforceDigest)
                 .append("|lineage=").append(lineage)
                 .append("|lineageChecksums=").append(lineageChecksums)
-                .append("|routes=").append(resolvedRoutes);
+                .append("|routes=").append(resolvedRoutes)
+                .append("|roomsMapped=").append(resolvedRoomToCabin.size())
+                .append("|roomsDigest=").append(HistoricalImportJournal.sha256(resolvedRoomToCabin.toString()));
         for (var r : wfReport.resolvedRequirements()) {
             canonical.append("|req:").append(r.requirementKey()).append('=').append(r.requirementId())
                     .append("@r").append(r.revision()).append(':').append(r.shipId());
@@ -159,9 +168,65 @@ public class HistoricalResolutionPlanner {
 
         String planHash = HistoricalImportJournal.sha256(canonical.toString());
         return new ResolutionPlan(
-                datasetId, fixtureSha, workforceFixtureSha, contentDigest, workforceDigest, lineage,
+                datasetId, config.isSimulationModeEnabled(), fixtureSha, workforceFixtureSha, contentDigest, workforceDigest, lineage,
                 Collections.unmodifiableMap(lineageChecksums),
-                planHash, counts, wfReport, List.copyOf(blockers));
+                planHash, counts, Collections.unmodifiableMap(resolvedRoomToCabin), wfReport, List.copyOf(blockers));
+    }
+
+    /**
+     * A05: Deterministic allocation of all 2,660 rooms against AVAILABLE physical cabins by
+     * (voyage_key, cabin_type, occupants <= capacity). No cabin is ever reused within a voyage; no modulo wrap-around.
+     */
+    private Map<String, UUID> resolveDeterministicCabinAllocations(List<Map<String, Object>> voyages, List<String> blockers) {
+        Map<String, UUID> shipByVoyage = new LinkedHashMap<>();
+        for (var v : voyages) {
+            shipByVoyage.put(String.valueOf(v.get("voyage_key")), UUID.fromString(String.valueOf(v.get("ship_id"))));
+        }
+        Map<String, String> voyageByBooking = new LinkedHashMap<>();
+        for (var b : reader.readBookings()) {
+            voyageByBooking.put(String.valueOf(b.get("booking_key")), String.valueOf(b.get("voyage_key")));
+        }
+        Map<UUID, List<Map<String, Object>>> cabinsByShip = new LinkedHashMap<>();
+        Map<String, Set<UUID>> usedCabinsByVoyage = new LinkedHashMap<>();
+        Map<String, UUID> mapping = new LinkedHashMap<>();
+        Map<String, Integer> shortfallByVoyageType = new LinkedHashMap<>();
+
+        for (var rm : reader.readRooms()) {
+            String roomKey = String.valueOf(rm.get("room_key"));
+            String bkKey = String.valueOf(rm.get("booking_key"));
+            String vk = voyageByBooking.get(bkKey);
+            UUID shipId = shipByVoyage.get(vk);
+            String reqType = String.valueOf(rm.get("cabin_type")).trim().toUpperCase(Locale.ROOT);
+            int occupants = ((Number) rm.get("occupants")).intValue();
+
+            var shipCabins = cabinsByShip.computeIfAbsent(shipId, sid -> jdbc.queryForList("""
+                    SELECT cabin_id, UPPER(cabin_type::text) AS cabin_type, capacity
+                    FROM "Cabin"
+                    WHERE ship_id = ? AND status = 'AVAILABLE'
+                    ORDER BY capacity ASC, cabin_number ASC, cabin_id ASC
+                    """, sid));
+            Set<UUID> used = usedCabinsByVoyage.computeIfAbsent(vk, k -> new HashSet<>());
+            UUID chosen = null;
+            for (var c : shipCabins) {
+                UUID cid = (UUID) c.get("cabin_id");
+                if (used.contains(cid)) continue;
+                String cType = String.valueOf(c.get("cabin_type"));
+                int cap = ((Number) c.get("capacity")).intValue();
+                if (reqType.equals(cType) && cap >= occupants) {
+                    chosen = cid;
+                    break;
+                }
+            }
+            if (chosen == null) {
+                shortfallByVoyageType.merge(vk + ":" + reqType, 1, Integer::sum);
+            } else {
+                used.add(chosen);
+                mapping.put(roomKey, chosen);
+            }
+        }
+        shortfallByVoyageType.forEach((k, cnt) ->
+                blockers.add("A05_CABIN_ALLOCATION_SHORTFALL:" + k + ":unmappedRooms=" + cnt));
+        return mapping;
     }
 
     private String resolveAndVerifySha256(String pathStr, List<String> allowlist, String errorPrefix, List<String> blockers) {

@@ -177,22 +177,23 @@ public class HistoricalWorkforceResolver {
                     ? java.sql.Timestamp.from(requiredAsOfTs)
                     : java.sql.Timestamp.from(requiredAsOf.plusDays(1).atStartOfDay(CONTRACT_ZONE).toInstant());
 
-            // HR-03: Enforce historical effective_from and approval chronology (reject future approvals/V55 estimates)
+            // HR-03 / A10: Enforce historical effective_from and NON-NULL approval chronology
             var reqCandidates = jdbc.queryForList("""
                     SELECT requirement_id, requirement_code, revision, ship_id, ship_type_id, traffic_scope,
                            max_service_passengers, min_crew, min_housekeeping,
                            minimum_role_counts::text AS min_roles_json
                     FROM "ShipWorkforceRequirement"
                     WHERE status='APPROVED'
+                      AND approved_at IS NOT NULL
+                      AND approved_at <= ?
                       AND effective_from <= ?
                       AND (effective_to IS NULL OR effective_to > ?)
-                      AND (approved_at IS NULL OR approved_at <= ?)
                       AND (traffic_scope='ALL' OR traffic_scope=?)
                       AND (ship_id=? OR (ship_id IS NULL AND ship_type_id=?))
                       AND max_service_passengers >= ?
                     ORDER BY (ship_id IS NOT NULL) DESC, (traffic_scope=?) DESC, max_service_passengers ASC, requirement_code ASC
-                    """, java.sql.Date.valueOf(requiredAsOf), java.sql.Date.valueOf(requiredAsOf),
-                    asOfSqlTs, scope, shipId, shipTypeId, requestedPax, scope);
+                    """, asOfSqlTs, java.sql.Date.valueOf(requiredAsOf), java.sql.Date.valueOf(requiredAsOf),
+                    scope, shipId, shipTypeId, requestedPax, scope);
             if (reqCandidates.isEmpty()) {
                 blockers.add("V4_APPROVED_REQUIREMENT_MISSING:" + reqKey
                         + ":pax=" + requestedPax + ":cabins=" + requestedCabins + ":asOf=" + requiredAsOf);

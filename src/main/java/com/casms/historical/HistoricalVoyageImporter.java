@@ -113,6 +113,91 @@ public class HistoricalVoyageImporter {
             }
             cruiseIdByVoyageKey.put(voyageKey, cruiseId);
             shipIdByVoyageKey.put(voyageKey, shipId);
+
+            // A09: Materialize voyage-specific Itinerary + CruiseStop copied from route_reference_cruise_id with historical dates
+            String itinHash = HistoricalImportJournal.sha256("ITIN|" + voyageKey + "|" + routeRefCruiseId + "|" + depAt + "|" + retAt);
+            if (journal.findMappedDomainId(datasetId, "ITINERARY", voyageKey, itinHash).isEmpty()) {
+                var refItins = jdbc.queryForList(
+                        "SELECT itinerary_id, itinerary_name, itinerary_type FROM \"Itinerary\" WHERE cruise_id=? ORDER BY created_at ASC LIMIT 1",
+                        routeRefCruiseId);
+                if (!refItins.isEmpty()) {
+                    var ri = refItins.getFirst();
+                    UUID refItinId = (UUID) ri.get("itinerary_id");
+                    UUID newItinId = jdbc.queryForObject("""
+                            INSERT INTO "Itinerary" (
+                                itinerary_id, cruise_id, itinerary_name, start_date, end_date,
+                                itinerary_type, status, created_at, updated_at
+                            ) VALUES (
+                                gen_random_uuid(), ?, ?, ?::date, ?::date,
+                                COALESCE(?, 'FIXED'), 'APPROVED', ?, ?
+                            ) RETURNING itinerary_id
+                            """, UUID.class, cruiseId,
+                            "Historical " + voyageKey + " - " + ri.get("itinerary_name"),
+                            Timestamp.from(depAt), Timestamp.from(retAt),
+                            ri.get("itinerary_type"), Timestamp.from(depAt.minusSeconds(86400L * 45)), Timestamp.from(depAt.minusSeconds(86400L * 45)));
+                    var refStops = jdbc.queryForList(
+                            "SELECT port_id, destination_id, stop_order, call_type, arrival_method FROM \"CruiseStop\" WHERE itinerary_id=? ORDER BY stop_order ASC",
+                            refItinId);
+                    for (var rs : refStops) {
+                        jdbc.update("""
+                                INSERT INTO "CruiseStop" (
+                                    cruise_stop_id, itinerary_id, port_id, destination_id, stop_order,
+                                    planned_arrival, planned_departure, call_type, arrival_method, status
+                                ) VALUES (gen_random_uuid(), ?, ?, ?, ?, ?, ?, COALESCE(?, 'PORT_CALL'), COALESCE(?, 'BERTH'), 'SCHEDULED')
+                                """, newItinId, rs.get("port_id"), rs.get("destination_id"), rs.get("stop_order"),
+                                Timestamp.from(depAt), Timestamp.from(retAt), rs.get("call_type"), rs.get("arrival_method"));
+                    }
+                    journal.recordMapping(datasetId, "ITINERARY", voyageKey, newItinId, itinHash, "APPLIED", "Copied from " + refItinId);
+                }
+            }
+        }
+
+        // A08: Materialize 32 voyage-specific OnboardActivity sessions from distinct (voyage_key, session_key, activity_code, start_at)
+        Map<String, String> voyageByPaxKey = new LinkedHashMap<>();
+        Map<String, String> bookingByPax = new LinkedHashMap<>();
+        for (var p : reader.readPassengers()) bookingByPax.put(String.valueOf(p.get("passenger_key")), String.valueOf(p.get("booking_key")));
+        Map<String, String> voyageByBooking = new LinkedHashMap<>();
+        for (var b : reader.readBookings()) voyageByBooking.put(String.valueOf(b.get("booking_key")), String.valueOf(b.get("voyage_key")));
+        bookingByPax.forEach((pk, bk) -> voyageByPaxKey.put(pk, voyageByBooking.get(bk)));
+
+        Map<String, Map<String, Object>> catalogActByCode = new LinkedHashMap<>();
+        for (var ca : jdbc.queryForList("""
+                SELECT onboard_activity_id, activity_code, activity_name, capacity, price, currency_code, category, location
+                FROM "OnboardActivity" WHERE catalog_entry = true
+                """)) {
+            catalogActByCode.put(String.valueOf(ca.get("activity_code")).trim(), ca);
+        }
+        Set<String> seenSessions = new LinkedHashSet<>();
+        for (var ac : reader.readActivities()) {
+            String sessionKey = String.valueOf(ac.get("session_key")).trim();
+            if (!seenSessions.add(sessionKey)) continue;
+            String actCode = String.valueOf(ac.get("activity_code")).trim();
+            String paxKey = String.valueOf(ac.get("passenger_key"));
+            String vk = voyageByPaxKey.get(paxKey);
+            UUID cruiseId = cruiseIdByVoyageKey.get(vk);
+            Instant startAt = toInstant(ac.get("start_at"));
+            var cat = catalogActByCode.get(actCode);
+            if (cruiseId == null || cat == null) continue;
+            String sHash = HistoricalImportJournal.sha256("ACTSESS|" + sessionKey + "|" + actCode + "|" + startAt);
+            if (journal.findMappedDomainId(datasetId, "ACTIVITY_SESSION", sessionKey, sHash).isEmpty()) {
+                UUID sessionActId = jdbc.queryForObject("""
+                        INSERT INTO "OnboardActivity" (
+                            onboard_activity_id, activity_code, activity_name, start_time, end_time,
+                            location, capacity, price, currency_code, status,
+                            cruise_id, category, catalog_entry, source_activity_id, created_at, updated_at
+                        ) VALUES (
+                            gen_random_uuid(), ?, ?, ?, ?,
+                            ?, COALESCE(?, 40), COALESCE(?, 0), COALESCE(?, 'VND'), 'ACTIVE',
+                            ?, ?, false, ?, ?, ?
+                        ) RETURNING onboard_activity_id
+                        """, UUID.class,
+                        actCode + "-" + sessionKey, String.valueOf(cat.get("activity_name")),
+                        Timestamp.from(startAt), Timestamp.from(startAt.plusSeconds(5400)),
+                        cat.get("location"), cat.get("capacity"), cat.get("price"), cat.get("currency_code"),
+                        cruiseId, cat.get("category"), cat.get("onboard_activity_id"),
+                        Timestamp.from(startAt.minusSeconds(86400L * 30)), Timestamp.from(startAt.minusSeconds(86400L * 30)));
+                journal.recordMapping(datasetId, "ACTIVITY_SESSION", sessionKey, sessionActId, sHash, "APPLIED", actCode);
+            }
         }
 
         // 2. Materialize concrete workforce package assignments + CruiseCostLine snapshots (ZERO commercial roster rows)

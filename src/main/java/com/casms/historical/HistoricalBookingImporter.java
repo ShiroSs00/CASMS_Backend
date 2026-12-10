@@ -172,22 +172,10 @@ public class HistoricalBookingImporter {
             materializedCount++;
         }
 
-        // 3. Materialize Passengers, BookingPassengers, representative link, and CabinAssignment from room table (FIX-03)
-        Map<UUID, List<UUID>> shipCabinsCache = new LinkedHashMap<>();
-        Map<String, Integer> voyageCabinCursor = new LinkedHashMap<>();
-        Map<String, UUID> roomToCabinId = new LinkedHashMap<>();
-        for (var rm : reader.readRooms()) {
-            String roomKey = String.valueOf(rm.get("room_key"));
-            String bkKey = String.valueOf(rm.get("booking_key"));
-            String vk = voyageKeyByBookingKey.get(bkKey);
-            UUID shipId = shipByVoyageKey.get(vk);
-            List<UUID> shipCabins = shipCabinsCache.computeIfAbsent(shipId, sid ->
-                    jdbc.queryForList("SELECT cabin_id FROM \"Cabin\" WHERE ship_id=? ORDER BY cabin_id", UUID.class, sid));
-            if (shipCabins.isEmpty()) {
-                throw new IllegalStateException("No physical cabins on ship " + shipId + " to allocate room_key=" + roomKey);
-            }
-            int idx = voyageCabinCursor.merge(vk, 1, Integer::sum) - 1;
-            roomToCabinId.put(roomKey, shipCabins.get(idx % shipCabins.size()));
+        // 3. A05: Use deterministic plan-approved room-to-cabin allocations (NO modulo wrap-around)
+        Map<String, UUID> roomToCabinId = plan.resolvedRoomToCabin();
+        if (roomToCabinId == null || roomToCabinId.isEmpty()) {
+            throw new IllegalStateException("A05_CABIN_ALLOCATIONS_MISSING: ResolutionPlan contains no resolved room-to-cabin mappings.");
         }
 
         Map<String, UUID> repBookingPaxByBookingKey = new LinkedHashMap<>();
@@ -280,12 +268,43 @@ public class HistoricalBookingImporter {
             }
         }
 
-        // 5. R01: Materialize all 2,660 package selections into BookingPassengerPackage (no silent skips)
+        // 5. R01 & A06: Materialize all 2,660 package selections into BookingPassengerPackage
+        // In authorized simulationMode, materialize dataset-owned synthetic HIST-DINING (450,000 VND -> MD-SVC-001, MD-SVC-002) if absent
         Map<String, UUID> bpByPaxKey = loadJournalMap(datasetId, "BOOKING_PASSENGER");
         Map<String, UUID> tourPkgByCode = new LinkedHashMap<>();
         for (var tp : jdbc.queryForList("SELECT tour_package_id, package_code FROM \"TourPackage\"")) {
             tourPkgByCode.put(String.valueOf(tp.get("package_code")).trim(), (UUID) tp.get("tour_package_id"));
         }
+        if (!tourPkgByCode.containsKey("HIST-DINING") && plan.simulationMode()) {
+            UUID svc1 = jdbc.queryForObject("SELECT service_id FROM \"Service\" WHERE service_code='MD-SVC-001' LIMIT 1", UUID.class);
+            UUID svc2 = jdbc.queryForObject("SELECT service_id FROM \"Service\" WHERE service_code='MD-SVC-002' LIMIT 1", UUID.class);
+            if (svc1 == null || svc2 == null) {
+                throw new IllegalStateException("A06_HIST_DINING_SERVICES_MISSING: MD-SVC-001 and MD-SVC-002 are required in Service catalog.");
+            }
+            UUID histDiningId = jdbc.queryForObject("""
+                    INSERT INTO "TourPackage" (
+                        tour_package_id, package_code, package_name, description, package_type,
+                        price, currency_code, status, created_at, updated_at, commercial_revision
+                    ) VALUES (
+                        gen_random_uuid(), 'HIST-DINING', 'Historical Dining Package (Synthetic QA)',
+                        'Dataset-owned synthetic package for ' || ?, 'Dining',
+                        450000, 'VND', 'ACTIVE', now(), now(), 1
+                    ) RETURNING tour_package_id
+                    """, UUID.class, datasetId);
+            jdbc.update("""
+                    INSERT INTO "TourPackageService" (tour_package_id, service_id, benefit_type, quantity_limit, unit_code, owner_scope, usage_period)
+                    VALUES (?, ?, 'INCLUDED', 1, 'MEAL', 'PASSENGER', 'PER_DAY') ON CONFLICT DO NOTHING
+                    """, histDiningId, svc1);
+            jdbc.update("""
+                    INSERT INTO "TourPackageService" (tour_package_id, service_id, benefit_type, quantity_limit, unit_code, owner_scope, usage_period)
+                    VALUES (?, ?, 'INCLUDED', 1, 'MEAL', 'PASSENGER', 'PER_DAY') ON CONFLICT DO NOTHING
+                    """, histDiningId, svc2);
+            tourPkgByCode.put("HIST-DINING", histDiningId);
+            journal.recordMapping(datasetId, "SYNTHETIC_TOUR_PACKAGE", "HIST-DINING", histDiningId,
+                    HistoricalImportJournal.sha256("HIST-DINING|450000|MD-SVC-001|MD-SVC-002"), "APPLIED", "A06 synthetic package");
+        }
+        Map<String, Instant> createdAtByBookingKey = new LinkedHashMap<>();
+        for (var b : bookings) createdAtByBookingKey.put(String.valueOf(b.get("booking_key")), toInstant(b.get("created_at")));
         var sourcePackages = reader.readPackages();
         int packagesMaterialized = 0;
         for (var pkg : sourcePackages) {
@@ -301,15 +320,16 @@ public class HistoricalBookingImporter {
             if (tourPkgId == null) {
                 throw new IllegalStateException("R01_TOUR_PACKAGE_NOT_FOUND: package_key=" + pkgKey + ", package_ref=" + pkgRef);
             }
+            Instant pkgAssignedAt = createdAtByBookingKey.getOrDefault(bookingKeyByPaxKey.get(paxKey), Instant.now());
             String pHash = HistoricalImportJournal.sha256("PKG|" + pkgKey + "|" + paxKey + "|" + pkgRef + "|" + grossPrice.toPlainString());
             if (journal.findMappedDomainId(datasetId, "BOOKING_PACKAGE", pkgKey, pHash).isEmpty()) {
                 jdbc.update("""
                         INSERT INTO "BookingPassengerPackage" (
                             booking_passenger_id, tour_package_id, assigned_at, agreed_price,
                             currency, commercial_revision, gross_price, discount_amount
-                        ) VALUES (?, ?, now(), ?, 'VND', 1, ?, 0)
+                        ) VALUES (?, ?, ?, ?, 'VND', 1, ?, 0)
                         ON CONFLICT (booking_passenger_id, tour_package_id) DO NOTHING
-                        """, bpId, tourPkgId, grossPrice, grossPrice);
+                        """, bpId, tourPkgId, Timestamp.from(pkgAssignedAt), grossPrice, grossPrice);
                 journal.recordMapping(datasetId, "BOOKING_PACKAGE", pkgKey, tourPkgId, pHash, "APPLIED", pkgRef);
             }
             packagesMaterialized++;

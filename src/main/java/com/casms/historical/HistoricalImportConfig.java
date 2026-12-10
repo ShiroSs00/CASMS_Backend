@@ -51,6 +51,8 @@ public class HistoricalImportConfig {
     private String deployedPgUrl = "";
     private String environmentClassification = "QA";
     private boolean approvedProductionIsolation = false;
+    private boolean simulationModeEnabled = false;
+    private String simulationApprovalRef = "";
     private boolean requireIsolatedMarker = true;
     private boolean externalSideEffectsDisabled = true;
 
@@ -147,6 +149,12 @@ public class HistoricalImportConfig {
         String envClass = environmentClassification == null ? "" : environmentClassification.trim().toUpperCase(Locale.ROOT);
         if (!List.of("QA", "DEMO", "STAGING", "PRODUCTION").contains(envClass)) {
             throw new IllegalStateException("BLOCKED: Invalid environmentClassification '" + environmentClassification + "'. Allowed: QA, DEMO, STAGING, PRODUCTION.");
+        }
+        if ("PRODUCTION".equals(envClass) && simulationModeEnabled) {
+            throw new IllegalStateException("BLOCKED: A04 simulationModeEnabled is strictly forbidden on PRODUCTION.");
+        }
+        if (simulationModeEnabled && (simulationApprovalRef == null || simulationApprovalRef.isBlank())) {
+            throw new IllegalStateException("BLOCKED: A04 simulationModeEnabled requires explicit simulationApprovalRef.");
         }
         if ("PRODUCTION".equals(envClass) && !approvedProductionIsolation) {
             throw new IllegalStateException("BLOCKED: Synthetic historical dataset import is forbidden on PRODUCTION without approvedProductionIsolation=true.");
