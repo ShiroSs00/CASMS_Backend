@@ -63,6 +63,16 @@ public class HistoricalResolutionPlanner {
         Map<String, Long> counts = reader.stagingTableCounts();
         String contentDigest = reader.computeStagingContentDigest();
         String workforceDigest = reader.computeWorkforceContentDigest();
+        if (config.getExpectedStagingContentDigest() != null && !config.getExpectedStagingContentDigest().isBlank()
+                && !config.getExpectedStagingContentDigest().trim().equalsIgnoreCase(contentDigest)) {
+            blockers.add("STAGING_CONTENT_DIGEST_MISMATCH:expected=" + config.getExpectedStagingContentDigest().trim()
+                    + ",actual=" + contentDigest);
+        }
+        if (config.getExpectedWorkforceContentDigest() != null && !config.getExpectedWorkforceContentDigest().isBlank()
+                && !config.getExpectedWorkforceContentDigest().trim().equalsIgnoreCase(workforceDigest)) {
+            blockers.add("WORKFORCE_CONTENT_DIGEST_MISMATCH:expected=" + config.getExpectedWorkforceContentDigest().trim()
+                    + ",actual=" + workforceDigest);
+        }
 
         // Validate workforce manifest provenance if schema is loaded (never allow operational_authority=true)
         if (reader.isWorkforceInputSchemaPresent()) {
@@ -123,10 +133,12 @@ public class HistoricalResolutionPlanner {
         // 6. R09: Canonical deterministic planHash bound to target DB, commit SHA, BOTH fixtures & digests,
         // lineage, resolved routes/ports, requirements, allocations, safety verifiers, staff & duties
         String currentDb = jdbc.queryForObject("SELECT current_database()", String.class);
+        // FINAL-02 / S04: Strengthen reference target fingerprint beyond simple row counts (stable ID digests, excl. CASMS_SIMULATION_ONLY)
         String targetStateFp = jdbc.queryForObject("""
                 SELECT 'ships=' || (SELECT COUNT(*) FROM "Ship")
+                    || ':' || COALESCE((SELECT md5(string_agg(ship_id::text, ',' ORDER BY ship_id::text)) FROM "Ship"), 'NONE')
                     || '|cabins=' || (SELECT COUNT(*) FROM "Cabin")
-                    || '|suppliers=' || (SELECT COUNT(*) FROM "Supplier")
+                    || '|realSuppliers=' || (SELECT COUNT(*) FROM "Supplier" WHERE COALESCE(supplier_type,'') <> 'CASMS_SIMULATION_ONLY')
                 """, String.class);
         StringBuilder canonical = new StringBuilder();
         canonical.append("dataset=").append(datasetId)
@@ -190,27 +202,43 @@ public class HistoricalResolutionPlanner {
             String datasetId, List<Map<String, Object>> voyages, List<String> blockers) {
         Map<String, UUID> shipByVoyage = new LinkedHashMap<>();
         Map<String, Set<UUID>> preexistingReservedByVoyage = new LinkedHashMap<>();
+        boolean journalExists = Boolean.TRUE.equals(jdbc.queryForObject(
+                "SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema='casms_history_input' AND table_name='import_journal')",
+                Boolean.class));
         for (var v : voyages) {
             String vk = String.valueOf(v.get("voyage_key"));
             UUID shipId = UUID.fromString(String.valueOf(v.get("ship_id")));
             shipByVoyage.put(vk, shipId);
             // Exclude cabins already reserved by preexisting non-dataset cruises whose interval overlaps this voyage
-            var reservedRows = jdbc.queryForList("""
-                    SELECT DISTINCT ca.cabin_id
-                    FROM "CabinAssignment" ca
-                    JOIN "BookingPassenger" bp ON bp.booking_passenger_id = ca.booking_passenger_id
-                    JOIN "Booking" b ON b.booking_id = bp.booking_id
-                    JOIN "Cruise" c ON c.cruise_id = b.cruise_id
-                    WHERE c.ship_id = ?
-                      AND b.booking_status <> 'Cancelled'
-                      AND c.status <> 'CANCELLED'
-                      AND c.departure_datetime < ?::timestamptz
-                      AND c.return_datetime > ?::timestamptz
-                      AND c.cruise_id NOT IN (
-                          SELECT domain_id FROM casms_history_input.import_journal
-                          WHERE dataset_id = ? AND entity_type = 'CRUISE'
-                      )
-                    """, UUID.class, shipId, String.valueOf(v.get("return_at")), String.valueOf(v.get("departure_at")), datasetId);
+            var reservedRows = journalExists
+                    ? jdbc.queryForList("""
+                            SELECT DISTINCT ca.cabin_id
+                            FROM "CabinAssignment" ca
+                            JOIN "BookingPassenger" bp ON bp.booking_passenger_id = ca.booking_passenger_id
+                            JOIN "Booking" b ON b.booking_id = bp.booking_id
+                            JOIN "Cruise" c ON c.cruise_id = b.cruise_id
+                            WHERE c.ship_id = ?
+                              AND b.booking_status <> 'Cancelled'
+                              AND c.status <> 'CANCELLED'
+                              AND c.departure_datetime < ?::timestamptz
+                              AND c.return_datetime > ?::timestamptz
+                              AND c.cruise_id NOT IN (
+                                  SELECT domain_id FROM casms_history_input.import_journal
+                                  WHERE dataset_id = ? AND entity_type = 'CRUISE'
+                              )
+                            """, UUID.class, shipId, String.valueOf(v.get("return_at")), String.valueOf(v.get("departure_at")), datasetId)
+                    : jdbc.queryForList("""
+                            SELECT DISTINCT ca.cabin_id
+                            FROM "CabinAssignment" ca
+                            JOIN "BookingPassenger" bp ON bp.booking_passenger_id = ca.booking_passenger_id
+                            JOIN "Booking" b ON b.booking_id = bp.booking_id
+                            JOIN "Cruise" c ON c.cruise_id = b.cruise_id
+                            WHERE c.ship_id = ?
+                              AND b.booking_status <> 'Cancelled'
+                              AND c.status <> 'CANCELLED'
+                              AND c.departure_datetime < ?::timestamptz
+                              AND c.return_datetime > ?::timestamptz
+                            """, UUID.class, shipId, String.valueOf(v.get("return_at")), String.valueOf(v.get("departure_at")));
             preexistingReservedByVoyage.put(vk, new HashSet<>(reservedRows));
         }
         Map<String, String> voyageByBooking = new LinkedHashMap<>();
@@ -297,11 +325,15 @@ public class HistoricalResolutionPlanner {
         boolean hasV214 = false;
         for (var row : applied) {
             String ver = String.valueOf(row.get("version"));
-            if ("63".equals(ver) || "64".equals(ver) || "213".equals(ver) || "214".equals(ver)) {
+            String script = String.valueOf(row.get("script"));
+            if (("63".equals(ver) && "V63__edge_cloud_offline_sync.sql".equals(script))
+                    || ("64".equals(ver) && "V64__supplier_workforce_service_packages.sql".equals(script))
+                    || ("213".equals(ver) && "V213__edge_cloud_offline_sync.sql".equals(script))
+                    || ("214".equals(ver) && "V214__supplier_workforce_service_packages.sql".equals(script))) {
                 lineageChecksums.put("V" + ver, String.valueOf(row.get("checksum")));
             }
-            if ("64".equals(ver)) hasV64 = true;
-            if ("214".equals(ver)) hasV214 = true;
+            if ("64".equals(ver) && "V64__supplier_workforce_service_packages.sql".equals(script)) hasV64 = true;
+            if ("214".equals(ver) && "V214__supplier_workforce_service_packages.sql".equals(script)) hasV214 = true;
         }
         if (hasV64 && hasV214) {
             blockers.add("FLYWAY_MIXED_LINEAGE_FORBIDDEN");

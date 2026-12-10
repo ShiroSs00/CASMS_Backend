@@ -2,6 +2,7 @@
 # RELEASE-09C: Controlled PostgreSQL Custom-Format Backup with Streaming SHA-256 & Immutable Manifest
 # Never prints credentials or full connection URLs.
 set -euo pipefail
+umask 077
 
 : "${SOURCE_PG_URL:?SOURCE_PG_URL is required}"
 : "${HISTORICAL_EXPECTED_TARGET_ID:?HISTORICAL_EXPECTED_TARGET_ID is required}"
@@ -32,26 +33,16 @@ LINEAGE="$(psql "${SOURCE_PG_URL}" -X -tAc "
   END;
 ")"
 
-BASELINE_FINGERPRINT="$(psql "${SOURCE_PG_URL}" -X -tAc "
-  SELECT encode(digest(
-    'ships=' || (SELECT count(*) FROM \"Ship\") ||
+BASELINE_RAW="$(psql "${SOURCE_PG_URL}" -X -v ON_ERROR_STOP=1 -tAc "
+  SELECT 'ships=' || (SELECT count(*) FROM \"Ship\") ||
     '|cabins=' || (SELECT count(*) FROM \"Cabin\") ||
     '|cruises=' || (SELECT count(*) FROM \"Cruise\") ||
     '|bookings=' || (SELECT count(*) FROM \"Booking\") ||
     '|payments=' || (SELECT count(*) FROM \"Payment\") ||
-    '|suppliers=' || (SELECT count(*) FROM \"Supplier\") ||
-    '|grossFare=' || COALESCE((SELECT SUM(agreed_fare_amount)::text FROM \"Booking\" WHERE booking_status='Confirmed'), '0'),
-    'sha256'), 'hex');
-" 2>/dev/null || psql "${SOURCE_PG_URL}" -X -tAc "
-  SELECT md5(
-    'ships=' || (SELECT count(*) FROM \"Ship\") ||
-    '|cabins=' || (SELECT count(*) FROM \"Cabin\") ||
-    '|cruises=' || (SELECT count(*) FROM \"Cruise\") ||
-    '|bookings=' || (SELECT count(*) FROM \"Booking\") ||
-    '|payments=' || (SELECT count(*) FROM \"Payment\") ||
-    '|suppliers=' || (SELECT count(*) FROM \"Supplier\") ||
-    '|grossFare=' || COALESCE((SELECT SUM(agreed_fare_amount)::text FROM \"Booking\" WHERE booking_status='Confirmed'), '0'));
+    '|suppliers=' || (SELECT count(*) FROM \"Supplier\" WHERE COALESCE(supplier_type,'') <> 'CASMS_SIMULATION_ONLY') ||
+    '|grossFare=' || COALESCE((SELECT SUM(agreed_fare_amount)::bigint::text FROM \"Booking\" WHERE booking_status='Confirmed'), '0');
 ")"
+BASELINE_FINGERPRINT="$(printf '%s' "${BASELINE_RAW}" | sha256sum | awk '{print $1}')"
 
 echo "[BACKUP 2/4] Creating custom-format PostgreSQL dump (lineage=${LINEAGE})..."
 pg_dump "${SOURCE_PG_URL}" \
@@ -85,4 +76,5 @@ cat > "${MANIFEST_FILE}" <<JSON
 }
 JSON
 
+chmod 600 "${BACKUP_FILE}" "${MANIFEST_FILE}"
 echo "[BACKUP OK] artifact=${BACKUP_FILE} sizeBytes=${ARTIFACT_SIZE} sha256=${ARTIFACT_SHA} lineage=${LINEAGE} manifest=${MANIFEST_FILE}"

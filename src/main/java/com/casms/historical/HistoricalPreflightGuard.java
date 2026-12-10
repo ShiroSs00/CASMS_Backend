@@ -144,8 +144,13 @@ public class HistoricalPreflightGuard {
         domainCounts.put("nonHistoricalInvoices", nonHistoricalInvoices);
         domainCounts.put("nonHistoricalAccounts", nonHistoricalAccounts);
 
-        // RELEASE-09B: Independently provisioned database-side target identity verification (when table exists)
-        if (tableExists("public", "casms_target_identity")) {
+        // RELEASE-09B / TASK 02: Independently provisioned database-side target identity verification
+        // Mandatory on ALL deployed targets (fail closed if missing)
+        if (!tableExists("public", "casms_target_identity")) {
+            if (deployedTarget) {
+                blockers.add("TARGET_IDENTITY_TABLE_MISSING: public.casms_target_identity is required on all deployed targets.");
+            }
+        } else {
             var idRows = jdbc.queryForList(
                     "SELECT target_database_id, environment_classification, isolated_target_marker FROM public.casms_target_identity LIMIT 2");
             if (idRows.size() != 1) {
@@ -425,12 +430,14 @@ public class HistoricalPreflightGuard {
         }
         String expectedRestoreSha = manifest.get("restoreEvidenceSha256") == null
                 ? "" : manifest.get("restoreEvidenceSha256").toString().trim();
+        if (!expectedRestoreSha.matches("^[0-9a-fA-F]{64}$")) {
+            throw new IllegalStateException(
+                    "BACKUP_RESTORE_EVIDENCE_SHA256_MISSING: 64-char restoreEvidenceSha256 is mandatory.");
+        }
         try {
-            if (!expectedRestoreSha.isEmpty()) {
-                String actualRestoreSha = computeStreamingSha256(restoreEvPath);
-                if (!actualRestoreSha.equalsIgnoreCase(expectedRestoreSha)) {
-                    throw new IllegalStateException("BACKUP_RESTORE_EVIDENCE_SHA256_MISMATCH: expected=" + expectedRestoreSha + ", actual=" + actualRestoreSha);
-                }
+            String actualRestoreSha = computeStreamingSha256(restoreEvPath);
+            if (!actualRestoreSha.equalsIgnoreCase(expectedRestoreSha)) {
+                throw new IllegalStateException("BACKUP_RESTORE_EVIDENCE_SHA256_MISMATCH: expected=" + expectedRestoreSha + ", actual=" + actualRestoreSha);
             }
             Map<String, Object> restoreEv = MAPPER.readValue(Files.readString(restoreEvPath), new TypeReference<>() {});
             String restoreStatus = restoreEv.get("restoreStatus") == null ? "" : restoreEv.get("restoreStatus").toString().trim();
@@ -450,6 +457,19 @@ public class HistoricalPreflightGuard {
             throw ise;
         } catch (Exception ex) {
             throw new IllegalStateException("BACKUP_RESTORE_EVIDENCE_INVALID_JSON: " + ex.getMessage(), ex);
+        }
+        // HOTFIX-01 / HOTFIX-02: Mandatory 64-char SHA-256 baselineDataFingerprint & dataset-aware drift check
+        String manifestBaselineFp = manifest.get("baselineDataFingerprint") == null
+                ? "" : manifest.get("baselineDataFingerprint").toString().trim();
+        if (!manifestBaselineFp.matches("^[0-9a-fA-F]{64}$")) {
+            throw new IllegalStateException(
+                    "BACKUP_BASELINE_FINGERPRINT_INVALID: 64-char SHA-256 baselineDataFingerprint is mandatory.");
+        }
+        String liveFp = computeLiveBaselineFingerprint(config.getDatasetId());
+        if (!manifestBaselineFp.equalsIgnoreCase(liveFp)) {
+            throw new IllegalStateException("BACKUP_SOURCE_STATE_DRIFT: Live non-dataset baselineDataFingerprint="
+                    + liveFp + " differs from backup manifest=" + manifestBaselineFp
+                    + ". Take a fresh backup before APPLY.");
         }
         String approver = manifest.get("authorizedApprovedBy") == null ? "" : manifest.get("authorizedApprovedBy").toString().trim();
         if (approver.isEmpty()) {
@@ -492,9 +512,9 @@ public class HistoricalPreflightGuard {
             blockers.add("FLYWAY_FAILED_MIGRATIONS: count=" + failedCount);
         }
         Long hasV64 = jdbc.queryForObject(
-                "SELECT COUNT(*) FROM flyway_schema_history WHERE version = '64' AND success = true", Long.class);
+                "SELECT COUNT(*) FROM flyway_schema_history WHERE version = '64' AND script = 'V64__supplier_workforce_service_packages.sql' AND success = true", Long.class);
         Long hasV214 = jdbc.queryForObject(
-                "SELECT COUNT(*) FROM flyway_schema_history WHERE version = '214' AND success = true", Long.class);
+                "SELECT COUNT(*) FROM flyway_schema_history WHERE version = '214' AND script = 'V214__supplier_workforce_service_packages.sql' AND success = true", Long.class);
         boolean nativeOk = hasV64 != null && hasV64 > 0;
         boolean legacyOk = hasV214 != null && hasV214 > 0;
         if (nativeOk && legacyOk) {
@@ -516,6 +536,40 @@ public class HistoricalPreflightGuard {
                 "SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema = ? AND table_name = ?)",
                 Boolean.class, schema, table);
         return Boolean.TRUE.equals(exists);
+    }
+
+    /**
+     * HOTFIX-01 / HOTFIX-02: Canonical UTF-8 SHA-256 baseline fingerprint matching backup-deployed-operations.sh.
+     * Excludes dataset-owned journal rows and CASMS_SIMULATION_ONLY suppliers so legitimate interrupted APPLY resume
+     * and completed idempotent retry preserve the original verified backup while still blocking unrelated target drift.
+     */
+    private String computeLiveBaselineFingerprint(String datasetId) {
+        boolean journalExists = tableExists("casms_history_input", "import_journal");
+        String raw = journalExists
+                ? jdbc.queryForObject("""
+                        SELECT 'ships=' || (SELECT count(*) FROM "Ship")
+                            || '|cabins=' || (SELECT count(*) FROM "Cabin")
+                            || '|cruises=' || (SELECT count(*) FROM "Cruise" WHERE cruise_id NOT IN (
+                                SELECT domain_id FROM casms_history_input.import_journal WHERE dataset_id=? AND entity_type='CRUISE'))
+                            || '|bookings=' || (SELECT count(*) FROM "Booking" WHERE booking_id NOT IN (
+                                SELECT domain_id FROM casms_history_input.import_journal WHERE dataset_id=? AND entity_type='BOOKING'))
+                            || '|payments=' || (SELECT count(*) FROM "Payment" WHERE payment_id NOT IN (
+                                SELECT domain_id FROM casms_history_input.import_journal WHERE dataset_id=? AND entity_type='PAYMENT'))
+                            || '|suppliers=' || (SELECT count(*) FROM "Supplier" WHERE COALESCE(supplier_type,'') <> 'CASMS_SIMULATION_ONLY')
+                            || '|grossFare=' || COALESCE((SELECT SUM(agreed_fare_amount)::bigint::text FROM "Booking"
+                                WHERE booking_status='Confirmed' AND booking_id NOT IN (
+                                    SELECT domain_id FROM casms_history_input.import_journal WHERE dataset_id=? AND entity_type='BOOKING')), '0')
+                        """, String.class, datasetId, datasetId, datasetId, datasetId)
+                : jdbc.queryForObject("""
+                        SELECT 'ships=' || (SELECT count(*) FROM "Ship")
+                            || '|cabins=' || (SELECT count(*) FROM "Cabin")
+                            || '|cruises=' || (SELECT count(*) FROM "Cruise")
+                            || '|bookings=' || (SELECT count(*) FROM "Booking")
+                            || '|payments=' || (SELECT count(*) FROM "Payment")
+                            || '|suppliers=' || (SELECT count(*) FROM "Supplier" WHERE COALESCE(supplier_type,'') <> 'CASMS_SIMULATION_ONLY')
+                            || '|grossFare=' || COALESCE((SELECT SUM(agreed_fare_amount)::bigint::text FROM "Booking" WHERE booking_status='Confirmed'), '0')
+                        """, String.class);
+        return HistoricalImportJournal.sha256(raw == null ? "" : raw);
     }
 
     private static String computeStreamingSha256(Path filePath) throws Exception {

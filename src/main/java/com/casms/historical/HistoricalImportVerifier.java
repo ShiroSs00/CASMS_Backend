@@ -284,7 +284,12 @@ public class HistoricalImportVerifier {
         long actVoidedPosSales = queryLong("""
                 SELECT COUNT(*) FROM casms_history_input.import_journal j
                 JOIN "PosSale" ps ON ps.sale_id = j.domain_id
-                WHERE j.dataset_id=? AND j.entity_type='POS_SALE' AND ps.reversed_at IS NOT NULL
+                JOIN "OnboardTransaction" rev ON rev.transaction_id = ps.reversal_transaction_id
+                WHERE j.dataset_id=? AND j.entity_type='POS_SALE'
+                  AND ps.reversed_at IS NOT NULL
+                  AND rev.transaction_type = 'VOID'
+                  AND rev.status = 'POSTED'
+                  AND rev.original_transaction_id IS NOT NULL
                 """, datasetId);
         long activeSpendingLimitsOnClosed = queryLong("""
                 SELECT COUNT(*) FROM "SpendingLimit" sl

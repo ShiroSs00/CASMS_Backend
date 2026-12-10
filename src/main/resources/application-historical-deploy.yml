@@ -24,8 +24,10 @@ casms:
       simulation-approval-ref: ${HISTORICAL_SIMULATION_APPROVAL_REF:}
       isolated-demo-target-marker: ${HISTORICAL_ISOLATED_DEMO_MARKER:}
       max-backup-age-hours: ${HISTORICAL_MAX_BACKUP_AGE_HOURS:24}
-      expected-fixture-sha256: ${HISTORICAL_EXPECTED_FIXTURE_SHA256:b75f22c951efaaf346146966a81e0ffb41ce1830596f0a0fa6c231d115b9adcc}
-      expected-workforce-fixture-sha256: ${HISTORICAL_EXPECTED_WORKFORCE_FIXTURE_SHA256:d0961e11cc300af499501faa132e6d0390ff1194f2dc3cde5f1143b28d8d3872}
+      expected-fixture-sha256: ${HISTORICAL_EXPECTED_FIXTURE_SHA256:3481df7cabc5620f684aa96d989e3f08023bbf28b5cfb39248a53d1f44fccef6}
+      expected-workforce-fixture-sha256: ${HISTORICAL_EXPECTED_WORKFORCE_FIXTURE_SHA256:5070eded7e56d6d9fcb45fcf15dad5720ec7a8c9e735cf07c18914097b37f63a}
+      expected-staging-content-digest: ${HISTORICAL_EXPECTED_STAGING_DIGEST:8d4dbcb6116931cd1e98b42495143e7baa814f410e146fc39b061106087f1334}
+      expected-workforce-content-digest: ${HISTORICAL_EXPECTED_WORKFORCE_DIGEST:3dcbee7a3cce345330cfaf3a50e410174b26977632148548a64f6791743b3c87}
       require-isolated-marker: true
       external-side-effects-disabled: true
   payment:

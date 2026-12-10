@@ -27,14 +27,17 @@ esac
 : "${HISTORICAL_ALLOWED_DB_NAME:?HISTORICAL_ALLOWED_DB_NAME is required}"
 : "${HISTORICAL_EXPECTED_TARGET_ID:?HISTORICAL_EXPECTED_TARGET_ID is required}"
 : "${HISTORICAL_DATASET_ID:=CASMS-HIST-2026-06-11}"
-: "${HISTORICAL_EXPECTED_FIXTURE_SHA256:=b75f22c951efaaf346146966a81e0ffb41ce1830596f0a0fa6c231d115b9adcc}"
-: "${HISTORICAL_EXPECTED_WORKFORCE_FIXTURE_SHA256:=d0961e11cc300af499501faa132e6d0390ff1194f2dc3cde5f1143b28d8d3872}"
-: "${HISTORICAL_ENVIRONMENT_CLASSIFICATION:=QA}"
+: "${HISTORICAL_EXPECTED_FIXTURE_SHA256:=3481df7cabc5620f684aa96d989e3f08023bbf28b5cfb39248a53d1f44fccef6}"
+: "${HISTORICAL_EXPECTED_WORKFORCE_FIXTURE_SHA256:=5070eded7e56d6d9fcb45fcf15dad5720ec7a8c9e735cf07c18914097b37f63a}"
+: "${HISTORICAL_EXPECTED_STAGING_DIGEST:=8d4dbcb6116931cd1e98b42495143e7baa814f410e146fc39b061106087f1334}"
+: "${HISTORICAL_EXPECTED_WORKFORCE_DIGEST:=3dcbee7a3cce345330cfaf3a50e410174b26977632148548a64f6791743b3c87}"
+: "${HISTORICAL_ENVIRONMENT_CLASSIFICATION:?HISTORICAL_ENVIRONMENT_CLASSIFICATION is required (QA|DEMO|STAGING|PRODUCTION)}"
 : "${HISTORICAL_SIMULATION_MODE_ENABLED:=false}"
 : "${HISTORICAL_SIMULATION_APPROVAL_REF:=}"
 : "${HISTORICAL_ISOLATED_DEMO_MARKER:=}"
-: "${HISTORICAL_FIXTURE_PATH:=database/fixtures/historical/CASMS_Historical_Operations_2026_06_11_V4_1.sql}"
-: "${HISTORICAL_WORKFORCE_FIXTURE_PATH:=database/fixtures/historical/CASMS_Workforce_Master_Data_V1.sql}"
+: "${HISTORICAL_MAX_BACKUP_AGE_HOURS:=24}"
+: "${HISTORICAL_FIXTURE_PATH:=database/fixtures/historical/CASMS_Historical_Operations_2026_06_11_V4_2.sql}"
+: "${HISTORICAL_WORKFORCE_FIXTURE_PATH:=database/fixtures/historical/CASMS_Workforce_Master_Data_V1_1.sql}"
 : "${HISTORICAL_APPROVED_PLAN_HASH:=}"
 : "${HISTORICAL_CONFIRMATION:=}"
 : "${HISTORICAL_BACKUP_REFERENCE:=}"
@@ -150,10 +153,50 @@ verify_live_db_target_and_ssl() {
   fi
   live_ssl="$(psql "${HISTORICAL_DEPLOY_PG_URL}" -X -tAc "SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid();" || true)"
   if [[ "${live_ssl}" != "t" ]]; then
-    echo "BLOCKED: Live PostgreSQL connection is not using SSL (pg_stat_ssl.ssl='${live_ssl}')." >&2
+    # TASK 01 (INFRA-02): Narrowly scoped proxy-aware TLS verification ONLY for exact approved Prisma direct endpoint
+    # (db.prisma.io:5432/postgres), where Prisma terminates client TLS at its edge proxy.
+    # All other hosts MUST satisfy pg_stat_ssl.ssl = 't'.
+    if [[ "${PG_HOST}" == "db.prisma.io" && "${PG_PORT}" == "5432" && "${PG_DB}" == "postgres" ]]; then
+      if [[ "${PG_SSL}" != "verify-full" || "${JDBC_SSL}" != "verify-full" ]]; then
+        echo "BLOCKED: Prisma proxy endpoint db.prisma.io:5432/postgres requires sslmode=verify-full on BOTH JDBC and PG URLs when backend pg_stat_ssl.ssl='f'." >&2
+        exit 1
+      fi
+      # Confirm live server certificate + hostname verification succeeds with verify-full
+      if ! psql "${HISTORICAL_DEPLOY_PG_URL}" -X -v ON_ERROR_STOP=1 -tAc "SELECT 1;" >/dev/null 2>&1; then
+        echo "BLOCKED: Prisma client TLS verify-full handshake failed." >&2
+        exit 1
+      fi
+      echo "[OK] Prisma edge TLS verified via client sslmode=verify-full (db.prisma.io:5432/postgres)."
+    else
+      echo "BLOCKED: Live PostgreSQL connection is not using SSL (pg_stat_ssl.ssl='${live_ssl}')." >&2
+      exit 1
+    fi
+  fi
+  # S01: Parameterized verification of independently provisioned public.casms_target_identity on ALL deployed targets
+  local id_check
+  id_check="$(psql "${HISTORICAL_DEPLOY_PG_URL}" -X -tA \
+    -v expected_target_id="${HISTORICAL_EXPECTED_TARGET_ID}" \
+    -v env_class="${HISTORICAL_ENVIRONMENT_CLASSIFICATION}" \
+    -v isolated_marker="${HISTORICAL_ISOLATED_DEMO_MARKER}" <<'SQL' || true
+SELECT CASE
+  WHEN to_regclass('public.casms_target_identity') IS NULL THEN 'MISSING_TABLE'
+  WHEN (SELECT COUNT(*) FROM public.casms_target_identity) <> 1 THEN 'INVALID_ROW_COUNT'
+  WHEN EXISTS (
+    SELECT 1 FROM public.casms_target_identity
+    WHERE TRIM(target_database_id) = TRIM(:'expected_target_id')
+      AND UPPER(TRIM(environment_classification)) = UPPER(TRIM(:'env_class'))
+      AND UPPER(TRIM(environment_classification)) IN ('QA', 'DEMO')
+      AND TRIM(isolated_target_marker) = TRIM(:'isolated_marker')
+  ) THEN 'OK'
+  ELSE 'MISMATCH'
+END;
+SQL
+)"
+  if [[ "${id_check}" != "OK" ]]; then
+    echo "BLOCKED: Database-side public.casms_target_identity verification failed (${id_check})." >&2
     exit 1
   fi
-  echo "[OK] Live target database identity='${live_db}' and SSL=true verified."
+  echo "[OK] Live target database identity='${live_db}', SSL=true, and public.casms_target_identity=OK verified."
 }
 
 if [[ "${MODE}" == "load" ]]; then
@@ -182,8 +225,8 @@ if [[ "${MODE}" == "load" ]]; then
     exit 1
   fi
 
-  echo "[PHASE LOAD] Loading V4.1 staging SQL into '${JDBC_HOST}:${JDBC_PORT}/${JDBC_DB}'..."
-  PGOPTIONS="-c lock_timeout=5s -c statement_timeout=120s" \
+  echo "[PHASE LOAD] Loading V4.2 staging SQL into '${JDBC_HOST}:${JDBC_PORT}/${JDBC_DB}'..."
+  PGOPTIONS="-c lock_timeout=5s -c statement_timeout=120s -c casms.expected_target_id=${HISTORICAL_EXPECTED_TARGET_ID} -c casms.isolated_target_marker=${HISTORICAL_ISOLATED_DEMO_MARKER}" \
     psql "${HISTORICAL_DEPLOY_PG_URL}" \
     -X \
     -v ON_ERROR_STOP=1 \
@@ -232,7 +275,7 @@ if [[ "${MODE}" == "load-workforce" ]]; then
     exit 1
   fi
 
-  PGOPTIONS="-c lock_timeout=5s -c statement_timeout=120s" \
+  PGOPTIONS="-c lock_timeout=5s -c statement_timeout=120s -c casms.expected_target_id=${HISTORICAL_EXPECTED_TARGET_ID} -c casms.isolated_target_marker=${HISTORICAL_ISOLATED_DEMO_MARKER}" \
     psql "${HISTORICAL_DEPLOY_PG_URL}" \
     -X \
     -v ON_ERROR_STOP=1 \
@@ -292,7 +335,10 @@ java -jar "${JAR_PATH}" \
   --casms.historical.import.simulation-mode-enabled="${HISTORICAL_SIMULATION_MODE_ENABLED}" \
   --casms.historical.import.simulation-approval-ref="${HISTORICAL_SIMULATION_APPROVAL_REF}" \
   --casms.historical.import.isolated-demo-target-marker="${HISTORICAL_ISOLATED_DEMO_MARKER}" \
+  --casms.historical.import.max-backup-age-hours="${HISTORICAL_MAX_BACKUP_AGE_HOURS}" \
   --casms.historical.import.expected-fixture-sha256="${HISTORICAL_EXPECTED_FIXTURE_SHA256}" \
   --casms.historical.import.expected-workforce-fixture-sha256="${HISTORICAL_EXPECTED_WORKFORCE_FIXTURE_SHA256}" \
+  --casms.historical.import.expected-staging-content-digest="${HISTORICAL_EXPECTED_STAGING_DIGEST}" \
+  --casms.historical.import.expected-workforce-content-digest="${HISTORICAL_EXPECTED_WORKFORCE_DIGEST}" \
   --casms.historical.import.input-path="${HISTORICAL_FIXTURE_PATH}" \
   --casms.historical.import.workforce-input-path="${HISTORICAL_WORKFORCE_FIXTURE_PATH}"

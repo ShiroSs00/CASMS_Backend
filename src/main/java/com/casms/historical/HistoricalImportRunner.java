@@ -113,6 +113,12 @@ public class HistoricalImportRunner implements ApplicationRunner {
         }
 
         if ("verify".equals(mode)) {
+            if (deployProfile) {
+                var preflight = preflightGuard.inspect(config, true);
+                if (!preflight.passed()) {
+                    throw new IllegalStateException("Refusing deployed VERIFY due to target/preflight blockers: " + preflight.blockers());
+                }
+            }
             var report = verifier.verify(datasetId);
             log.info("HISTORICAL_VERIFY dataset={} passed={} counts={} totals={} failedGates={}",
                     report.datasetId(), report.passed(), report.domainCounts(),

@@ -31,16 +31,20 @@ public class HistoricalImportConfig {
     private String confirmation = "";
     private String backupReference = "";
     private String expectedCommitSha = "";
-    private String inputPath = "database/fixtures/historical/CASMS_Historical_Operations_2026_06_11_V4_1.sql";
-    private String expectedFixtureSha256 = "b75f22c951efaaf346146966a81e0ffb41ce1830596f0a0fa6c231d115b9adcc";
+    private String inputPath = "database/fixtures/historical/CASMS_Historical_Operations_2026_06_11_V4_2.sql";
+    private String expectedFixtureSha256 = "3481df7cabc5620f684aa96d989e3f08023bbf28b5cfb39248a53d1f44fccef6";
     private List<String> allowedInputSha256 = new ArrayList<>(List.of(
+            "3481df7cabc5620f684aa96d989e3f08023bbf28b5cfb39248a53d1f44fccef6",
+            "f4f58b507a93f48dacc2a4dbbccfc058c45dbc415826adf2b86a66033c6e9e06",
             "b75f22c951efaaf346146966a81e0ffb41ce1830596f0a0fa6c231d115b9adcc",
             "ac3ccc79ffe1f2fd77e79d2e63c127aa02eaff2a6edbf6b7cd6fba56042df5c1",
             "c710f7ca7a16a578eaf09ca2341895d6236c6714d9694b7f535fcae4a5b39554"
     ));
-    private String workforceInputPath = "database/fixtures/historical/CASMS_Workforce_Master_Data_V1.sql";
-    private String expectedWorkforceFixtureSha256 = "d0961e11cc300af499501faa132e6d0390ff1194f2dc3cde5f1143b28d8d3872";
+    private String workforceInputPath = "database/fixtures/historical/CASMS_Workforce_Master_Data_V1_1.sql";
+    private String expectedWorkforceFixtureSha256 = "5070eded7e56d6d9fcb45fcf15dad5720ec7a8c9e735cf07c18914097b37f63a";
     private List<String> allowedWorkforceInputSha256 = new ArrayList<>(List.of(
+            "5070eded7e56d6d9fcb45fcf15dad5720ec7a8c9e735cf07c18914097b37f63a",
+            "5a7742c7e1ed58e411e2600173dd232e1bd0262800180cb3138eef17a5c088f0",
             "d0961e11cc300af499501faa132e6d0390ff1194f2dc3cde5f1143b28d8d3872"
     ));
     private List<String> allowedDbHosts = new ArrayList<>(List.of("localhost", "127.0.0.1"));
@@ -57,6 +61,8 @@ public class HistoricalImportConfig {
     private boolean requireIsolatedMarker = true;
     private boolean externalSideEffectsDisabled = true;
     private int maxBackupAgeHours = 24;
+    private String expectedStagingContentDigest = "";
+    private String expectedWorkforceContentDigest = "";
 
     public void assertSafeQaTarget(String jdbcUrl) {
         if (!enabled) {
@@ -178,7 +184,17 @@ public class HistoricalImportConfig {
         if ("PRODUCTION".equals(envClass) && !approvedProductionIsolation) {
             throw new IllegalStateException("BLOCKED: Synthetic historical dataset import is forbidden on PRODUCTION without approvedProductionIsolation=true.");
         }
-        // 6. Strict APPLY gates
+        // 6. Strict PLAN/APPLY digest & APPLY approval gates
+        if ("plan".equalsIgnoreCase(modeName) || "apply".equalsIgnoreCase(modeName)) {
+            if (expectedStagingContentDigest == null || !expectedStagingContentDigest.trim().matches("^[0-9a-fA-F]{64}$")) {
+                throw new IllegalStateException("BLOCKED: Deployed " + modeName.toUpperCase(Locale.ROOT)
+                        + " requires 64-char expectedStagingContentDigest.");
+            }
+            if (expectedWorkforceContentDigest == null || !expectedWorkforceContentDigest.trim().matches("^[0-9a-fA-F]{64}$")) {
+                throw new IllegalStateException("BLOCKED: Deployed " + modeName.toUpperCase(Locale.ROOT)
+                        + " requires 64-char expectedWorkforceContentDigest.");
+            }
+        }
         if ("apply".equalsIgnoreCase(modeName)) {
             if (backupReference == null || backupReference.isBlank()) {
                 throw new IllegalStateException("BLOCKED: Deployed APPLY requires a verified backupReference.");
