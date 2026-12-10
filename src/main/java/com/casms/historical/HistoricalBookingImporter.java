@@ -258,7 +258,7 @@ public class HistoricalBookingImporter {
                             INSERT INTO booking_cancellation_case (
                                 case_id, booking_id, requested_by, idempotency_key,
                                 reason, scenario, status, requested_at, departure_at, revision
-                            ) VALUES (gen_random_uuid(), ?, ?, ?, ?, 'CUSTOMER_REQUEST', 'COMPLETED', ?, ?, 1)
+                            ) VALUES (gen_random_uuid(), ?, ?, ?, ?, 'CUSTOMER', 'COMPLETED', ?, ?, 1)
                             RETURNING case_id
                             """, UUID.class, bookingId, bookerUserByBookingKey.get(bookingKey),
                             "HIST-CANC:" + bookingKey, "Historical QA cancelled booking " + bookingKey,
@@ -287,7 +287,7 @@ public class HistoricalBookingImporter {
                         price, currency_code, status, created_at, updated_at, commercial_revision
                     ) VALUES (
                         gen_random_uuid(), 'HIST-DINING', 'Historical Dining Package (Synthetic QA)',
-                        'Dataset-owned synthetic package for ' || ?, 'Dining',
+                        'Dataset-owned synthetic package for ' || ?, 'ADD_ON',
                         450000, 'VND', 'ACTIVE', now(), now(), 1
                     ) RETURNING tour_package_id
                     """, UUID.class, datasetId);
@@ -328,7 +328,6 @@ public class HistoricalBookingImporter {
                             booking_passenger_id, tour_package_id, assigned_at, agreed_price,
                             currency, commercial_revision, gross_price, discount_amount
                         ) VALUES (?, ?, ?, ?, 'VND', 1, ?, 0)
-                        ON CONFLICT (booking_passenger_id, tour_package_id) DO NOTHING
                         """, bpId, tourPkgId, Timestamp.from(pkgAssignedAt), grossPrice, grossPrice);
                 journal.recordMapping(datasetId, "BOOKING_PACKAGE", pkgKey, tourPkgId, pHash, "APPLIED", pkgRef);
             }
@@ -349,7 +348,8 @@ public class HistoricalBookingImporter {
             Instant eventAt = toInstant(pay.get("event_at"));
             String op = pay.get("operation") == null ? "COLLECT" : String.valueOf(pay.get("operation"));
             boolean isRefund = "REFUND".equalsIgnoreCase(op);
-            String domainOp = isRefund ? "Refund" : "Collect";
+            String domainOp = isRefund ? "Void" : "Collect";
+            String domainPayStatus = isRefund ? "Refunded" : "Confirmed";
             String contentHash = HistoricalImportJournal.sha256(paymentKey + "|" + bookingKey + "|" + domainOp + "|" + amount.toPlainString() + "|" + eventAt);
 
             var existingPay = journal.findMappedDomainId(datasetId, "PAYMENT", paymentKey, contentHash);
@@ -364,14 +364,14 @@ public class HistoricalBookingImporter {
                         requested_amount, confirmed_amount, captured_amount, refunded_amount,
                         currency, requested_at, status, idempotency_key, processor_reference, updated_at
                     ) VALUES (
-                        gen_random_uuid(), ?, ?, 'BankTransfer',
+                        gen_random_uuid(), ?, ?::"Payment_operation_type", 'Sepay',
                         ?, ?, ?, ?,
-                        'VND', ?, 'Confirmed', ?, ?, ?
+                        'VND', ?, ?::"Payment_status", ?, ?, ?
                     ) RETURNING payment_id
                     """, UUID.class,
                     bookingId, domainOp,
                     amount, amount, isRefund ? BigDecimal.ZERO : amount, isRefund ? amount : BigDecimal.ZERO,
-                    Timestamp.from(eventAt), "HIST-PAY:" + paymentKey, paymentKey, Timestamp.from(eventAt));
+                    Timestamp.from(eventAt), domainPayStatus, "HIST-PAY:" + paymentKey, paymentKey, Timestamp.from(eventAt));
             journal.recordMapping(datasetId, "PAYMENT", paymentKey, paymentId, contentHash, "APPLIED", purpose);
             if (!isRefund) {
                 firstCollectPaymentByBooking.putIfAbsent(bookingKey, paymentId);

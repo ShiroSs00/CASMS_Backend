@@ -129,22 +129,45 @@ public class HistoricalVoyageImporter {
                                 itinerary_type, status, created_at, updated_at
                             ) VALUES (
                                 gen_random_uuid(), ?, ?, ?::date, ?::date,
-                                COALESCE(?, 'FIXED'), 'APPROVED', ?, ?
+                                COALESCE(?, 'ROUND_TRIP')::"Itinerary_itinerary_type", 'APPROVED', ?, ?
                             ) RETURNING itinerary_id
                             """, UUID.class, cruiseId,
                             "Historical " + voyageKey + " - " + ri.get("itinerary_name"),
                             Timestamp.from(depAt), Timestamp.from(retAt),
                             ri.get("itinerary_type"), Timestamp.from(depAt.minusSeconds(86400L * 45)), Timestamp.from(depAt.minusSeconds(86400L * 45)));
+                    // Copy ItineraryDay rows first so CruiseStop has valid arrival_itinerary_day_id / departure_itinerary_day_id
+                    Map<UUID, UUID> newDayIdByOld = new LinkedHashMap<>();
+                    var refDays = jdbc.queryForList(
+                            "SELECT itinerary_day_id, day_number, day_type, ship_time_zone_id, day_role FROM \"ItineraryDay\" WHERE itinerary_id=? ORDER BY day_number ASC",
+                            refItinId);
+                    for (var rd : refDays) {
+                        UUID oldDayId = (UUID) rd.get("itinerary_day_id");
+                        int dayNum = ((Number) rd.get("day_number")).intValue();
+                        Instant dayInstant = depAt.plusSeconds(86400L * Math.max(0, dayNum - 1));
+                        UUID newDayId = jdbc.queryForObject("""
+                                INSERT INTO "ItineraryDay" (
+                                    itinerary_day_id, itinerary_id, day_number, date, day_type, ship_time_zone_id, day_role
+                                ) VALUES (gen_random_uuid(), ?, ?, ?::date, ?, ?, ?)
+                                RETURNING itinerary_day_id
+                                """, UUID.class, newItinId, dayNum, Timestamp.from(dayInstant),
+                                rd.get("day_type"), rd.get("ship_time_zone_id"), rd.get("day_role"));
+                        newDayIdByOld.put(oldDayId, newDayId);
+                    }
                     var refStops = jdbc.queryForList(
-                            "SELECT port_id, destination_id, stop_order, call_type, arrival_method FROM \"CruiseStop\" WHERE itinerary_id=? ORDER BY stop_order ASC",
+                            "SELECT arrival_itinerary_day_id, departure_itinerary_day_id, port_id, destination_id, stop_order, call_type, arrival_method FROM \"CruiseStop\" WHERE itinerary_id=? ORDER BY stop_order ASC",
                             refItinId);
                     for (var rs : refStops) {
+                        UUID arrDayId = newDayIdByOld.get((UUID) rs.get("arrival_itinerary_day_id"));
+                        UUID depDayId = newDayIdByOld.get((UUID) rs.get("departure_itinerary_day_id"));
+                        if (arrDayId == null && !newDayIdByOld.isEmpty()) arrDayId = newDayIdByOld.values().iterator().next();
+                        if (depDayId == null) depDayId = arrDayId;
                         jdbc.update("""
                                 INSERT INTO "CruiseStop" (
-                                    cruise_stop_id, itinerary_id, port_id, destination_id, stop_order,
+                                    cruise_stop_id, itinerary_id, arrival_itinerary_day_id, departure_itinerary_day_id,
+                                    port_id, destination_id, stop_order,
                                     planned_arrival, planned_departure, call_type, arrival_method, status
-                                ) VALUES (gen_random_uuid(), ?, ?, ?, ?, ?, ?, COALESCE(?, 'PORT_CALL'), COALESCE(?, 'BERTH'), 'SCHEDULED')
-                                """, newItinId, rs.get("port_id"), rs.get("destination_id"), rs.get("stop_order"),
+                                ) VALUES (gen_random_uuid(), ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, 'NORMAL')::"CruiseStop_call_type", COALESCE(?, 'BERTH')::"CruiseStop_arrival_method", 'PLANNED')
+                                """, newItinId, arrDayId, depDayId, rs.get("port_id"), rs.get("destination_id"), rs.get("stop_order"),
                                 Timestamp.from(depAt), Timestamp.from(retAt), rs.get("call_type"), rs.get("arrival_method"));
                     }
                     journal.recordMapping(datasetId, "ITINERARY", voyageKey, newItinId, itinHash, "APPLIED", "Copied from " + refItinId);
@@ -187,7 +210,7 @@ public class HistoricalVoyageImporter {
                             cruise_id, category, catalog_entry, source_activity_id, created_at, updated_at
                         ) VALUES (
                             gen_random_uuid(), ?, ?, ?, ?,
-                            ?, COALESCE(?, 40), COALESCE(?, 0), COALESCE(?, 'VND'), 'ACTIVE',
+                            ?, COALESCE(?, 40), COALESCE(?, 0), COALESCE(?, 'VND'), 'OPEN',
                             ?, ?, false, ?, ?, ?
                         ) RETURNING onboard_activity_id
                         """, UUID.class,
@@ -201,6 +224,10 @@ public class HistoricalVoyageImporter {
         }
 
         // 2. Materialize concrete workforce package assignments + CruiseCostLine snapshots (ZERO commercial roster rows)
+        // FINAL-03: In authorized simulationMode, ensure dataset-owned synthetic Supplier/Contract/Pool/Offering rows exist for FK integrity
+        if (plan.simulationMode()) {
+            ensureSimulationWorkforceCatalogRecords(datasetId, plan.workforceReport().resolvedAllocations());
+        }
         Map<String, UUID> primaryActorByVoyage = new LinkedHashMap<>();
         for (var alloc : plan.workforceReport().resolvedAllocations()) {
             UUID cruiseId = cruiseIdByVoyageKey.get(alloc.voyageKey());
@@ -264,24 +291,25 @@ public class HistoricalVoyageImporter {
             // Materialize corresponding CruiseCostLine snapshot (HR-10 BigDecimal ALL_IN treatment)
             String costKey = "COST:" + sourceKey;
             if (journal.findMappedDomainId(datasetId, "WORKFORCE_COST_LINE", costKey, contentHash).isEmpty()) {
+                UUID lineKeyUuid = UUID.nameUUIDFromBytes(costKey.getBytes(java.nio.charset.StandardCharsets.UTF_8));
                 UUID costLineId = jdbc.queryForObject("""
                         INSERT INTO "CruiseCostLine" (
                             cost_line_id, line_key, revision, cruise_id, supply_assignment_id,
                             owner_role, category, description, unit, basis,
-                            quantity, unit_cost, estimated_vnd, committed_vnd, actual_vnd, paid_vnd,
+                            quantity, unit_cost, committed_vnd, actual_vnd, paid_vnd,
                             status, estimate_basis, evidence_ref, created_at
                         ) VALUES (
                             gen_random_uuid(), ?, 1, ?, ?,
-                            'OPERATIONS_MANAGER', 'WORKFORCE', ?, ?, ?,
-                            ?, ?, ?, ?, ?, ?,
-                            'COMMITTED', 'CONTRACT_PACKAGE', ?, now()
+                            'OPERATIONS_MANAGER', 'WORKFORCE', ?, ?, 'FIXED',
+                            ?, ?, ?, ?, ?,
+                            'APPROVED', 'CONTRACT_PACKAGE', ?, now()
                         ) RETURNING cost_line_id
                         """, UUID.class,
-                        costKey, cruiseId, assignmentId,
+                        lineKeyUuid, cruiseId, assignmentId,
                         "Workforce package " + alloc.packageCode() + " (" + alloc.workforceGroup() + ")",
-                        alloc.pricingUnit(), alloc.costComponent(),
+                        alloc.pricingUnit(),
                         alloc.billableQuantity(), alloc.unitPrice(),
-                        alloc.totalCost(), alloc.totalCost(), alloc.totalCost(), alloc.totalCost(),
+                        alloc.totalCost(), alloc.totalCost(), alloc.totalCost(),
                         datasetId + ":" + alloc.orderSetKey());
                 journal.recordMapping(datasetId, "WORKFORCE_COST_LINE", costKey, costLineId, contentHash, "APPLIED", alloc.costComponent());
             }
@@ -310,6 +338,11 @@ public class HistoricalVoyageImporter {
         }
 
         // 3b. R02: Materialize concrete per-duty ONBOARD_STAFF CruiseStaff + CruiseStaffDuty rows
+        UUID refDutyServiceId = jdbc.queryForObject("SELECT service_id FROM \"Service\" ORDER BY service_code LIMIT 1", UUID.class);
+        UUID refDutyActivityId = jdbc.queryForObject("SELECT onboard_activity_id FROM \"OnboardActivity\" WHERE catalog_entry=true ORDER BY activity_code LIMIT 1", UUID.class);
+        var refExcList = jdbc.queryForList("SELECT shore_excursion_id FROM \"ShoreExcursion\" ORDER BY excursion_code LIMIT 1", UUID.class);
+        UUID refDutyExcursionId = refExcList.isEmpty() ? null : refExcList.getFirst();
+
         Map<String, UUID> cruiseStaffByCruiseAndUser = new LinkedHashMap<>();
         for (var duty : plan.workforceReport().resolvedInternalDuties()) {
             UUID cruiseId = cruiseIdByVoyageKey.get(duty.voyageKey());
@@ -330,12 +363,24 @@ public class HistoricalVoyageImporter {
             String dHash = HistoricalImportJournal.sha256(
                     duty.dutyKey() + "|" + duty.userId() + "|" + duty.startsAt() + "|" + duty.endsAt());
             if (journal.findMappedDomainId(datasetId, "INTERNAL_DUTY", duty.dutyKey(), dHash).isEmpty()) {
+                UUID svcId = null;
+                UUID actId = null;
+                UUID excId = null;
+                if ("ACTIVITY".equalsIgnoreCase(duty.duty()) && refDutyActivityId != null) {
+                    actId = refDutyActivityId;
+                } else if ("SHORE".equalsIgnoreCase(duty.duty()) && refDutyExcursionId != null) {
+                    excId = refDutyExcursionId;
+                } else {
+                    svcId = refDutyServiceId;
+                }
                 UUID dutyId = jdbc.queryForObject("""
                         INSERT INTO "CruiseStaffDuty" (
-                            duty_id, cruise_staff_id, assigned_by, assigned_at, ended_at
-                        ) VALUES (gen_random_uuid(), ?, ?, ?, ?)
+                            duty_id, cruise_staff_id, service_id, onboard_activity_id, shore_excursion_id,
+                            assigned_by, assigned_at, ended_by, ended_at
+                        ) VALUES (gen_random_uuid(), ?, ?, ?, ?, ?, ?, ?, ?)
                         RETURNING duty_id
-                        """, UUID.class, csId, assignerId, Timestamp.from(duty.startsAt()), Timestamp.from(duty.endsAt()));
+                        """, UUID.class, csId, svcId, actId, excId, assignerId,
+                        Timestamp.from(duty.startsAt()), assignerId, Timestamp.from(duty.endsAt()));
                 journal.recordMapping(datasetId, "INTERNAL_DUTY", duty.dutyKey(), dutyId, dHash, "APPLIED", duty.duty());
             }
         }
@@ -444,6 +489,66 @@ public class HistoricalVoyageImporter {
                 """, Long.class, cruiseId);
         if (verifiedCrewSafety == null || verifiedCrewSafety <= 0 || verifiedHkSafety == null || verifiedHkSafety <= 0) {
             throw new IllegalStateException("LIFECYCLE_GATE_FAILED[PUBLISHED]: Mandatory verified safety evidence missing for " + voyageKey);
+        }
+    }
+
+    /**
+     * FINAL-03: Materializes dataset-owned synthetic Supplier (CASMS_SIMULATION_ONLY), Contract, Pool, and Offering
+     * records in isolated QA so simulated CruiseSupplyAssignment rows satisfy all canonical foreign keys
+     * without promoting real supplier estimates or fabricating real commercial contracts.
+     */
+    private void ensureSimulationWorkforceCatalogRecords(
+            String datasetId, List<HistoricalWorkforceResolver.ResolvedPackageAllocation> allocations) {
+        UUID actorId = jdbc.queryForObject("SELECT user_id FROM \"User\" ORDER BY user_id LIMIT 1", UUID.class);
+        for (var alloc : allocations) {
+            jdbc.update("""
+                    INSERT INTO "Supplier" (
+                        supplier_id, supplier_name, supplier_type, contact_name, status, verification_status,
+                        notes, created_at, updated_at
+                    ) VALUES (?, ?, 'CASMS_SIMULATION_ONLY', 'SIM-QA-CONTACT', 'ACTIVE', 'VERIFIED', ?, now(), now())
+                    ON CONFLICT (supplier_id) DO NOTHING
+                    """, alloc.supplierId(), "SIM Workforce Supplier (" + alloc.packageCode() + ")",
+                    "Dataset-owned synthetic QA supplier for " + datasetId);
+            String cap = "HOUSEKEEPING".equalsIgnoreCase(alloc.workforceGroup()) ? "HOUSEKEEPING_CREW" : "CREW_SUPPLY";
+            jdbc.update("""
+                    INSERT INTO "SupplierCapability" (supplier_id, capability)
+                    VALUES (?, ?) ON CONFLICT DO NOTHING
+                    """, alloc.supplierId(), cap);
+            jdbc.update("""
+                    INSERT INTO "SupplierContract" (
+                        contract_id, supplier_id, contract_code, version, status,
+                        valid_from, valid_to, signed_on, document_ref, terms, created_by, created_at
+                    ) VALUES (?, ?, ?, 1, 'ACTIVE', DATE '2026-01-01', DATE '2026-12-31', DATE '2026-01-01', 'SIM-QA-DOC', ?, ?, now())
+                    ON CONFLICT (contract_id) DO NOTHING
+                    """, alloc.contractId(), alloc.supplierId(), "SIM-CON-" + alloc.contractId().toString().substring(0, 8),
+                    "Dataset-owned synthetic QA scenario contract for " + datasetId, actorId);
+            if (alloc.sharedPoolId() != null) {
+                jdbc.update("""
+                        INSERT INTO "SupplierWorkforceCapacityPool" (
+                            pool_id, supplier_id, pool_code, pool_name, workforce_group,
+                            max_concurrent_personnel, status, revision, created_at
+                        ) VALUES (?, ?, ?, ?, ?, 84, 'ACTIVE', 1, now())
+                        ON CONFLICT (pool_id) DO NOTHING
+                        """, alloc.sharedPoolId(), alloc.supplierId(),
+                        "SIM-POOL-" + alloc.sharedPoolId().toString().substring(0, 8),
+                        "Synthetic QA Pool " + alloc.workforceGroup(), alloc.workforceGroup());
+            }
+            jdbc.update("""
+                    INSERT INTO "SupplierContractOffering" (
+                        offering_id, contract_id, offering_code, workforce_position,
+                        unit, unit_cost, currency, cost_component,
+                        workforce_group, workforce_package_name, headcount_per_package,
+                        role_counts, shared_pool_id, package_revision, package_status
+                    ) VALUES (
+                        ?, ?, ?, ?,
+                        ?, ?, ?, ?,
+                        ?, ?, ?,
+                        ?::jsonb, ?, 1, 'ACTIVE'
+                    ) ON CONFLICT (offering_id) DO NOTHING
+                    """, alloc.offeringId(), alloc.contractId(), alloc.packageCode(), alloc.workforceGroup(),
+                    alloc.pricingUnit(), alloc.unitPrice(), alloc.currency(), alloc.costComponent(),
+                    alloc.workforceGroup(), alloc.packageName(), alloc.headcountPerPackage(),
+                    writeJson(alloc.roleCounts()), alloc.sharedPoolId());
         }
     }
 

@@ -126,12 +126,12 @@ public class HistoricalImportVerifier {
         long actBoardedCheckins = queryLong("""
                 SELECT COUNT(*) FROM casms_history_input.import_journal j
                 JOIN "CruiseCheckin" c ON c.cruise_checkin_id = j.domain_id
-                WHERE j.dataset_id=? AND j.entity_type='CRUISE_CHECKIN' AND c.checkin_status='CheckedIn'
+                WHERE j.dataset_id=? AND j.entity_type='CRUISE_CHECKIN' AND c.checkin_status='Completed'
                 """, datasetId);
         long actNoShowCheckins = queryLong("""
                 SELECT COUNT(*) FROM casms_history_input.import_journal j
                 JOIN "CruiseCheckin" c ON c.cruise_checkin_id = j.domain_id
-                WHERE j.dataset_id=? AND j.entity_type='CRUISE_CHECKIN' AND c.checkin_status='NoShow'
+                WHERE j.dataset_id=? AND j.entity_type='CRUISE_CHECKIN' AND c.checkin_status='NotStarted'
                 """, datasetId);
         long actCabinAssignments = queryLong("""
                 SELECT COUNT(DISTINCT split_part(j.source_key, ':', 2))
@@ -248,12 +248,12 @@ public class HistoricalImportVerifier {
         long actActivities = queryLong("""
                 SELECT COUNT(*) FROM casms_history_input.import_journal j
                 JOIN "Participation" p ON p.participation_id = j.domain_id
-                WHERE j.dataset_id=? AND j.entity_type='ACTIVITY_PARTICIPATION' AND p.status='Attended'
+                WHERE j.dataset_id=? AND j.entity_type='ACTIVITY_PARTICIPATION' AND p.status='COMPLETED'
                 """, datasetId);
         long actCancelledActivities = queryLong("""
                 SELECT COUNT(*) FROM casms_history_input.import_journal j
                 JOIN "Participation" p ON p.participation_id = j.domain_id
-                WHERE j.dataset_id=? AND j.entity_type='ACTIVITY_PARTICIPATION' AND p.status='Cancelled'
+                WHERE j.dataset_id=? AND j.entity_type='ACTIVITY_PARTICIPATION' AND p.status='CANCELLED'
                 """, datasetId);
         long actActivitySessions = queryLong("""
                 SELECT COUNT(*) FROM casms_history_input.import_journal j

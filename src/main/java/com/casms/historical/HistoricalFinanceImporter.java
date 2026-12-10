@@ -96,7 +96,7 @@ public class HistoricalFinanceImporter {
             if (origTxId != null) {
                 jdbc.update("""
                         UPDATE "PosSale" ps
-                        SET reversed_at = ?, reversal_transaction_id = ?, reversal_kind = 'VOID'
+                        SET reversed_at = ?, reversal_transaction_id = ?, reversal_kind = 'REFUND_ONLY'
                         FROM "Charge" ch
                         WHERE ps.charge_id = ch.charge_id AND ch.transaction_id = ? AND ps.reversed_at IS NULL
                         """, Timestamp.from(eventAt), txId, origTxId);
@@ -125,7 +125,7 @@ public class HistoricalFinanceImporter {
                         requested_amount, confirmed_amount, captured_amount, refunded_amount,
                         currency, requested_at, status, idempotency_key, processor_reference, updated_at
                     ) VALUES (
-                        gen_random_uuid(), ?, 'Collect', 'BankTransfer',
+                        gen_random_uuid(), ?, 'Collect', 'Sepay',
                         ?, ?, ?, 0,
                         'VND', ?, 'Confirmed', ?, ?, ?
                     ) RETURNING payment_id
@@ -182,7 +182,7 @@ public class HistoricalFinanceImporter {
                     // A09: Expire member charge permissions & spending limits upon account closure
                     jdbc.update("""
                             UPDATE "OnboardAccountMember"
-                            SET charge_permission='BLOCKED', status='INACTIVE', updated_at=?
+                            SET charge_permission='NOT_ALLOWED', status='REVOKED', updated_at=?
                             WHERE onboard_account_id=?
                             """, Timestamp.from(completedAt), accountId);
                     jdbc.update("""
@@ -210,7 +210,7 @@ public class HistoricalFinanceImporter {
                         """, Timestamp.from(closeAt), Timestamp.from(closeAt), accountId);
                 jdbc.update("""
                         UPDATE "OnboardAccountMember"
-                        SET charge_permission='BLOCKED', status='INACTIVE', updated_at=?
+                        SET charge_permission='NOT_ALLOWED', status='REVOKED', updated_at=?
                         WHERE onboard_account_id=?
                         """, Timestamp.from(closeAt), accountId);
                 jdbc.update("""

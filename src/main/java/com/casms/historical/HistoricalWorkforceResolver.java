@@ -87,6 +87,7 @@ public class HistoricalWorkforceResolver {
 
     public WorkforceResolutionReport resolveAllWorkforceChains(
             String datasetId,
+            boolean simulationMode,
             List<Map<String, Object>> voyages,
             List<Map<String, Object>> requirements,
             List<Map<String, Object>> offerings,
@@ -194,6 +195,32 @@ public class HistoricalWorkforceResolver {
                     ORDER BY (ship_id IS NOT NULL) DESC, (traffic_scope=?) DESC, max_service_passengers ASC, requirement_code ASC
                     """, asOfSqlTs, java.sql.Date.valueOf(requiredAsOf), java.sql.Date.valueOf(requiredAsOf),
                     scope, shipId, shipTypeId, requestedPax, scope);
+            if (reqCandidates.isEmpty() && simulationMode) {
+                // FINAL-03: Resolve simulated requirement from casms_workforce_input.voyage_requirement_candidate
+                var simReqRows = jdbc.queryForList("""
+                        SELECT tier, estimated_headcount, estimated_role_counts::text AS role_json,
+                               requested_passengers, requested_cabins
+                        FROM casms_workforce_input.voyage_requirement_candidate
+                        WHERE requirement_key = ? AND tier IS NOT NULL
+                        """, reqKey);
+                if (!simReqRows.isEmpty()) {
+                    var sr = simReqRows.getFirst();
+                    String tier = String.valueOf(sr.get("tier"));
+                    int estHc = ((Number) sr.get("estimated_headcount")).intValue();
+                    Map<String, Integer> estRoles = parseRoleCounts(String.valueOf(sr.get("role_json")));
+                    UUID simReqId = UUID.nameUUIDFromBytes(("SIM-REQ:" + datasetId + ":" + reqKey).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    ResolvedRequirementBinding binding = new ResolvedRequirementBinding(
+                            reqKey, voyageKey, group, shipId,
+                            simReqId, "SIM-TIER-" + tier, 1L,
+                            requestedPax,
+                            "SHIP_CREW".equalsIgnoreCase(group) ? estHc : 0,
+                            "HOUSEKEEPING".equalsIgnoreCase(group) ? estHc : 0,
+                            estRoles);
+                    resolvedReqs.add(binding);
+                    resolvedReqByKey.put(reqKey, binding);
+                    continue;
+                }
+            }
             if (reqCandidates.isEmpty()) {
                 blockers.add("V4_APPROVED_REQUIREMENT_MISSING:" + reqKey
                         + ":pax=" + requestedPax + ":cabins=" + requestedCabins + ":asOf=" + requiredAsOf);
@@ -295,6 +322,49 @@ public class HistoricalWorkforceResolver {
                     """, java.sql.Date.valueOf(startDate), java.sql.Date.valueOf(endDate),
                     cap, str(reqRow.get("ship_id")), reqPax, reqCabins, chargeableDays, chargeableDays);
 
+            if (eligiblePackages.isEmpty() && simulationMode) {
+                // FINAL-03: Resolve simulated packages from casms_workforce_input.package_candidate + pool_candidate
+                var simPkgs = jdbc.queryForList("""
+                        SELECT pc.package_code, pc.supplier_reference, pc.workforce_group, pc.package_kind,
+                               pc.headcount AS hc_per_pkg, pc.role_counts::text AS role_counts_json,
+                               pc.pricing_unit, pc.reference_unit_cost_vnd AS unit_cost,
+                               pc.pool_code, pl.estimated_max_personnel
+                        FROM casms_workforce_input.package_candidate pc
+                        JOIN casms_workforce_input.pool_candidate pl ON pl.pool_code = pc.pool_code
+                        WHERE pc.workforce_group = ?
+                          AND pc.max_passengers >= ? AND pc.max_cabins >= ?
+                          AND pc.min_days <= ? AND pc.max_days >= ?
+                        ORDER BY pc.headcount DESC, pc.reference_unit_cost_vnd ASC, pc.package_code ASC
+                        """, group, reqPax, reqCabins, chargeableDays, chargeableDays);
+                List<Map<String, Object>> converted = new ArrayList<>();
+                for (var sp : simPkgs) {
+                    String supRef = String.valueOf(sp.get("supplier_reference"));
+                    String pkgCode = String.valueOf(sp.get("package_code"));
+                    String poolCode = String.valueOf(sp.get("pool_code"));
+                    UUID simSupId = UUID.nameUUIDFromBytes(("SIM-SUP:" + datasetId + ":" + supRef).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    UUID simConId = UUID.nameUUIDFromBytes(("SIM-CON:" + datasetId + ":" + supRef).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    UUID simPoolId = UUID.nameUUIDFromBytes(("SIM-POOL:" + datasetId + ":" + poolCode).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    UUID simOffId = UUID.nameUUIDFromBytes(("SIM-OFF:" + datasetId + ":" + pkgCode).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    Map<String, Object> m = new LinkedHashMap<>();
+                    m.put("offering_id", simOffId);
+                    m.put("offering_code", pkgCode);
+                    m.put("pkg_name", "SIM " + pkgCode + " (" + supRef + ")");
+                    m.put("hc_per_pkg", sp.get("hc_per_pkg"));
+                    m.put("role_counts_json", sp.get("role_counts_json"));
+                    m.put("shared_pool_id", simPoolId);
+                    m.put("max_quantity", sp.get("estimated_max_personnel"));
+                    m.put("pricing_unit", sp.get("pricing_unit"));
+                    m.put("unit_cost", new BigDecimal(String.valueOf(sp.get("unit_cost"))));
+                    m.put("currency", "VND");
+                    m.put("cost_component", "ALL_IN");
+                    m.put("package_revision", 1L);
+                    m.put("team_id", null);
+                    m.put("contract_id", simConId);
+                    m.put("supplier_id", simSupId);
+                    converted.add(m);
+                }
+                eligiblePackages = converted;
+            }
             if (eligiblePackages.isEmpty()) {
                 blockers.add("V4_ACTIVE_VERIFIED_PACKAGE_MISSING:" + offReqKey
                         + ":group=" + group + ":pax=" + reqPax + ":cabins=" + reqCabins
@@ -445,11 +515,19 @@ public class HistoricalWorkforceResolver {
 
         // HR-06: Global Peak Concurrent Capacity Sweep across ALL 12 voyages + preexisting non-fixture assignments
         // Excludes current datasetId journal rows to avoid double counting during idempotency retry
+        Map<UUID, Integer> simPoolMaxPersonnel = new LinkedHashMap<>();
+        if (simulationMode) {
+            for (var pl : jdbc.queryForList("SELECT pool_code, estimated_max_personnel FROM casms_workforce_input.pool_candidate")) {
+                UUID pid = UUID.nameUUIDFromBytes(("SIM-POOL:" + datasetId + ":" + pl.get("pool_code")).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                simPoolMaxPersonnel.put(pid, ((Number) pl.get("estimated_max_personnel")).intValue());
+            }
+        }
         for (var entry : offeringPeakIntervals.entrySet()) {
             UUID offeringId = entry.getKey();
-            Integer maxQty = jdbc.queryForObject(
-                    "SELECT max_quantity FROM \"SupplierContractOffering\" WHERE offering_id=?",
-                    Integer.class, offeringId);
+            var maxRows = jdbc.queryForList(
+                    "SELECT max_quantity FROM \"SupplierContractOffering\" WHERE offering_id=?", offeringId);
+            Integer maxQty = maxRows.isEmpty() || maxRows.getFirst().get("max_quantity") == null
+                    ? null : ((Number) maxRows.getFirst().get("max_quantity")).intValue();
             if (maxQty != null) {
                 List<Object[]> combined = new ArrayList<>(entry.getValue());
                 var preexisting = jdbc.queryForList("""
@@ -476,6 +554,14 @@ public class HistoricalWorkforceResolver {
         }
         for (var entry : poolPkgIntervals.entrySet()) {
             UUID poolId = entry.getKey();
+            if (simulationMode && simPoolMaxPersonnel.containsKey(poolId)) {
+                int maxPers = simPoolMaxPersonnel.get(poolId);
+                int peakPers = CruiseSupplierWorkforceService.computePeakConcurrentUsage(null, poolPersIntervals.getOrDefault(poolId, List.of()));
+                if (peakPers > maxPers) {
+                    blockers.add("V4_SIM_POOL_PERSONNEL_EXCEEDED:" + poolId + ":peak=" + peakPers + ",max=" + maxPers);
+                }
+                continue;
+            }
             var poolMeta = jdbc.queryForList(
                     "SELECT max_concurrent_packages, max_concurrent_personnel, status FROM \"SupplierWorkforceCapacityPool\" WHERE pool_id=?",
                     poolId);
@@ -536,7 +622,8 @@ public class HistoricalWorkforceResolver {
             // Check 1: Verified CruiseWorkforceSafetyEvidence already linked to a mapped cruise in QA DB
             var domainEv = jdbc.queryForList("""
                     SELECT e.evidence_id, e.captain_confirmed, e.safety_certificates_verified,
-                           e.verified_by::text AS verifier_ref
+                           e.verified_by::text AS verifier_ref,
+                           COALESCE(e.certificate_evidence->>'evidenceSourceId', e.evidence_id::text) AS orig_source_id
                     FROM casms_history_input.import_journal j
                     JOIN "CruiseWorkforceSafetyEvidence" e ON e.cruise_id = j.domain_id
                     WHERE j.entity_type = 'CRUISE' AND j.source_key = ?
@@ -552,7 +639,7 @@ public class HistoricalWorkforceResolver {
                 UUID verifierUid = UUID.fromString(String.valueOf(ev.get("verifier_ref")));
                 resolvedSafety.add(new ResolvedSafetyEvidenceBinding(
                         evKey, hoKey, orderSetKey, voyageKey, group,
-                        String.valueOf(ev.get("evidence_id")), scope,
+                        String.valueOf(ev.get("orig_source_id")), scope,
                         Boolean.TRUE.equals(ev.get("captain_confirmed")),
                         Boolean.TRUE.equals(ev.get("safety_certificates_verified")),
                         verifierUid, String.valueOf(ev.get("verifier_ref"))));
@@ -583,6 +670,24 @@ public class HistoricalWorkforceResolver {
                     resolvedSafety.add(parsed);
                 } else {
                     blockers.add("V4_MANDATORY_SAFETY_EVIDENCE_UNAUTHORIZED_OR_INVALID:" + evKey + ":scope=" + scope);
+                }
+            } else if (simulationMode) {
+                // FINAL-03: Isolated QA simulation scenario assertion (explicitly marked SIMULATED_QA_SCENARIO, never real maritime cert)
+                var simVerifierRows = jdbc.queryForList("""
+                        SELECT u.user_id, u.username FROM "User" u
+                        JOIN "UserRole" ur ON ur.user_id = u.user_id
+                        WHERE u.status = 'ACTIVE' AND ur.role IN ('OPERATIONS_MANAGER', 'SHIP_MANAGER', 'ADMIN')
+                        ORDER BY u.user_id LIMIT 1
+                        """);
+                if (simVerifierRows.isEmpty()) {
+                    blockers.add("V4_SIM_SAFETY_VERIFIER_MISSING:" + evKey);
+                } else {
+                    UUID vUid = (UUID) simVerifierRows.getFirst().get("user_id");
+                    String vName = String.valueOf(simVerifierRows.getFirst().get("username"));
+                    resolvedSafety.add(new ResolvedSafetyEvidenceBinding(
+                            evKey, hoKey, orderSetKey, voyageKey, group,
+                            "SIMULATED_QA_SCENARIO:" + evKey, scope,
+                            "SHIP_CREW".equalsIgnoreCase(group), true, vUid, "SIM_VERIFIER:" + vName));
                 }
             } else {
                 blockers.add("V4_MANDATORY_SAFETY_EVIDENCE_PENDING:" + evKey + ":scope=" + scope);

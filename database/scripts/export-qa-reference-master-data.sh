@@ -22,20 +22,20 @@ mkdir -p "${OUT_DIR}"
 export PGOPTIONS="-c default_transaction_read_only=on -c statement_timeout=120s"
 
 # A01: Detect actual source schema lineage & optional V64/V214 table availability before export
-HAS_V64="$(psql "${SOURCE_RO_PG_URL}" -X -tAc "SELECT EXISTS(SELECT 1 FROM public.flyway_schema_history WHERE success AND version='64');")"
-HAS_V214="$(psql "${SOURCE_RO_PG_URL}" -X -tAc "SELECT EXISTS(SELECT 1 FROM public.flyway_schema_history WHERE success AND version='214');")"
+HAS_V64="$(psql "${SOURCE_RO_PG_URL}" -X -tAc "SELECT EXISTS(SELECT 1 FROM public.flyway_schema_history WHERE success AND version='64' AND script='V64__supplier_workforce_service_packages.sql');")"
+HAS_V214="$(psql "${SOURCE_RO_PG_URL}" -X -tAc "SELECT EXISTS(SELECT 1 FROM public.flyway_schema_history WHERE success AND version='214' AND script='V214__supplier_workforce_service_packages.sql');")"
 HAS_V213="$(psql "${SOURCE_RO_PG_URL}" -X -tAc "SELECT EXISTS(SELECT 1 FROM public.flyway_schema_history WHERE success AND version='213');")"
 HAS_POOL_TBL="$(psql "${SOURCE_RO_PG_URL}" -X -tAc "SELECT to_regclass('public.\"SupplierWorkforceCapacityPool\"') IS NOT NULL;")"
 HAS_SAFETY_TBL="$(psql "${SOURCE_RO_PG_URL}" -X -tAc "SELECT to_regclass('public.\"CruiseWorkforceSafetyEvidence\"') IS NOT NULL;")"
 HAS_V214_OFF_COLS="$(psql "${SOURCE_RO_PG_URL}" -X -tAc "SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='SupplierContractOffering' AND column_name='package_status');")"
 HAS_V214_TEAM_COLS="$(psql "${SOURCE_RO_PG_URL}" -X -tAc "SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='SupplierWorkforceTeam' AND column_name='shared_pool_id');")"
 
-if [[ "${HAS_V64}" == "t" ]]; then
-  SOURCE_LINEAGE="NATIVE_V64"
-elif [[ "${HAS_V214}" == "t" ]]; then
+if [[ "${HAS_V214}" == "t" ]]; then
   SOURCE_LINEAGE="LEGACY_V214"
 elif [[ "${HAS_V213}" == "t" ]]; then
   SOURCE_LINEAGE="LEGACY_V213"
+elif [[ "${HAS_V64}" == "t" ]]; then
+  SOURCE_LINEAGE="NATIVE_V64"
 else
   SOURCE_LINEAGE="NATIVE_V63_OR_EARLIER"
 fi
@@ -59,10 +59,13 @@ cat <<SQL > "${SQL_SCRIPT}"
 BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY;
 
 \copy (SELECT destination_id, destination_name, country_code, '' AS description, status, created_at, updated_at, domestic_region FROM "Destination" ORDER BY destination_id) TO '${OUT_DIR}/01_destination.csv' CSV HEADER
+\copy (SELECT asset_id, model_key, asset_version, asset_path, 0::oid AS blob_oid, byte_size, sha256, created_at FROM "ShipModelAssetBlob" WHERE (model_key, asset_version, asset_path) IN (SELECT model_key, asset_version, manifest_path FROM "ShipType" WHERE ship_type_id IN (SELECT ship_type_id FROM "Ship" WHERE ship_id = '${TARGET_SHIP_ID}')) ORDER BY asset_id) TO '${OUT_DIR}/01b_ship_model_manifest.csv' CSV HEADER
 \copy (SELECT ship_type_id, type_code, type_name, active, model_key, asset_version, manifest_path, manufacturer_name, engine_type, total_capacity, total_decks, length_meters, beam_meters FROM "ShipType" WHERE ship_type_id IN (SELECT ship_type_id FROM "Ship" WHERE ship_id = '${TARGET_SHIP_ID}') ORDER BY ship_type_id) TO '${OUT_DIR}/02_ship_type.csv' CSV HEADER
 \copy (SELECT ship_id, ship_code, ship_name, status, total_capacity, total_decks, commission_date, created_at, updated_at, length_meters, beam_meters, deck_number_limit, manufacturer_name, origin, production_year, engine_type, ship_type_id, operational_profile, design_model_key, design_asset_version, design_manifest_path FROM "Ship" WHERE ship_id = '${TARGET_SHIP_ID}' AND archived_at IS NULL) TO '${OUT_DIR}/03_ship.csv' CSV HEADER
 \copy (SELECT deck_id, ship_id, deck_number, deck_name, created_at, updated_at, price_multiplier, service_level FROM "Deck" WHERE ship_id = '${TARGET_SHIP_ID}' ORDER BY deck_number, deck_id) TO '${OUT_DIR}/04_deck.csv' CSV HEADER
 \copy (SELECT cabin_id, ship_id, deck_id, cabin_number, cabin_type, capacity, status, is_accessible, created_at, updated_at, minimum_occupancy, bed_count, bed_configuration, area_square_meters, balcony_area_square_meters, location_code, has_balcony, has_connecting_door, is_family_cabin, has_bathtub, has_separate_living_area, room_name FROM "Cabin" WHERE ship_id = '${TARGET_SHIP_ID}' ORDER BY cabin_id) TO '${OUT_DIR}/05_cabin.csv' CSV HEADER
+\copy (SELECT ship_model_id, ship_id, version, file_uri, file_format, checksum_sha256, coordinate_system, coordinate_unit, model_units_per_meter, status, created_at, updated_at, model_key, asset_revision, asset_version, ship_manufacturer_name, model_provider FROM "ShipModel" WHERE ship_id = '${TARGET_SHIP_ID}' ORDER BY ship_model_id) TO '${OUT_DIR}/05b_ship_model.csv' CSV HEADER
+\copy (SELECT o.ship_model_object_id, o.ship_model_id, o.node_key, o.display_name, o.object_type, o.deck_id, o.cabin_id, o.position_x, o.position_y, o.position_z, o.rotation_x, o.rotation_y, o.rotation_z, o.scale_x, o.scale_y, o.scale_z, o.created_at, o.area_usage, o.public_visibility, o.public_label FROM "ShipModelObject" o JOIN "ShipModel" m ON m.ship_model_id = o.ship_model_id WHERE m.ship_id = '${TARGET_SHIP_ID}' ORDER BY o.ship_model_object_id) TO '${OUT_DIR}/05c_ship_model_object.csv' CSV HEADER
 \copy (SELECT port_id, port_code, port_name, country_code, time_zone_id, latitude, longitude, status, created_at, updated_at, destination_id, '' AS description, location_type, domestic_region, coordinate_source FROM "Port" ORDER BY port_id) TO '${OUT_DIR}/06_port.csv' CSV HEADER
 \copy (SELECT cruise_id, cruise_code, cruise_name, cruise_type, ship_id, departure_datetime, return_datetime, departure_port_id, return_port_id, expected_passenger_count, status, created_at, updated_at, revision, itinerary_mode, base_currency, sale_currency, private_regulation_revision FROM "Cruise" WHERE cruise_id IN ('${ROUTE_CRUISE_1}','${ROUTE_CRUISE_2}') ORDER BY cruise_id) TO '${OUT_DIR}/07_route_cruises.csv' CSV HEADER
 \copy (SELECT itinerary_id, cruise_id, itinerary_name, start_date, end_date, itinerary_type, status, approved_at, created_at, updated_at, approval_inherited, content_modified_after_materialization, source_duration_nights, source_content_hash FROM "Itinerary" WHERE cruise_id IN ('${ROUTE_CRUISE_1}','${ROUTE_CRUISE_2}') ORDER BY itinerary_id) TO '${OUT_DIR}/08_itinerary.csv' CSV HEADER

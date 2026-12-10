@@ -77,7 +77,7 @@ public class HistoricalOnboardImporter {
             }
             String attendance = p.get("attendance") == null ? "BOARDED" : String.valueOf(p.get("attendance"));
             boolean isBoarded = "BOARDED".equalsIgnoreCase(attendance);
-            String checkinStatus = isBoarded ? "CheckedIn" : "NoShow";
+            String checkinStatus = isBoarded ? "Completed" : "NotStarted";
             Instant embarkAt = p.get("embark_at") == null ? null : toInstant(p.get("embark_at"));
             String contentHash = HistoricalImportJournal.sha256("CHECKIN|" + paxKey + "|" + checkinStatus + "|" + embarkAt);
 
@@ -88,7 +88,7 @@ public class HistoricalOnboardImporter {
                             location_tracking_allowed, location_sharing_allowed,
                             started_at, completed_at, boarding_ready_at
                         ) VALUES (
-                            gen_random_uuid(), ?, ?,
+                            gen_random_uuid(), ?, ?::"CruiseCheckin_checkin_status",
                             false, false,
                             ?, ?, ?
                         ) RETURNING cruise_checkin_id
@@ -161,14 +161,14 @@ public class HistoricalOnboardImporter {
             if (journal.findMappedDomainId(datasetId, "ONBOARD_MEMBER", memberKey, contentHash).isPresent()) {
                 continue;
             }
-            String chargePerm = "BOARDED".equalsIgnoreCase(attendance) ? "ALLOWED" : "BLOCKED";
+            String chargePerm = "BOARDED".equalsIgnoreCase(attendance) ? "ALLOWED" : "NOT_ALLOWED";
             UUID memberId = jdbc.queryForObject("""
                     INSERT INTO "OnboardAccountMember" (
                         account_member_id, onboard_account_id, passenger_id,
                         member_role, charge_permission, status, effective_from, created_at, updated_at
                     ) VALUES (
                         gen_random_uuid(), ?, ?,
-                        ?, ?, 'ACTIVE', ?, now(), now()
+                        ?::"OnboardAccountMember_member_role", ?::"OnboardAccountMember_charge_permission", 'ACTIVE', ?, now(), now()
                     ) RETURNING account_member_id
                     """, UUID.class, accountId, paxId, role, chargePerm, Timestamp.from(effFrom));
             jdbc.update("""
@@ -277,7 +277,7 @@ public class HistoricalOnboardImporter {
             int qty = ((Number) u.get("quantity")).intValue();
             BigDecimal unitPrice = new BigDecimal(String.valueOf(u.get("gross_unit_price_vnd")));
             Instant evAt = toInstant(u.get("event_at"));
-            String status = "COMPLETED".equalsIgnoreCase(String.valueOf(u.get("target_status"))) ? "Completed" : "Cancelled";
+            String status = "COMPLETED".equalsIgnoreCase(String.valueOf(u.get("target_status"))) ? "COMPLETED" : "CANCELLED";
             UUID paxId = passengerByKey.get(paxKey);
             UUID bpId = bookingPaxByKey.get(paxKey);
             UUID bookingId = bookingByKey.get(bookingByPaxKey.get(paxKey));
@@ -294,11 +294,11 @@ public class HistoricalOnboardImporter {
                             idempotency_key, created_at, updated_at
                         ) VALUES (
                             gen_random_uuid(), ?, ?, ?, ?,
-                            ?, ?, ?, ?, ?, 'VND',
+                            ?, ?, ?::"ServiceRequest_status", ?, ?, 'VND',
                             ?, ?, ?
                         ) RETURNING service_request_id
                         """, UUID.class, paxId, svcId, bookingId, bpId,
-                        Timestamp.from(evAt), qty, status, "Completed".equals(status) ? Timestamp.from(evAt) : null,
+                        Timestamp.from(evAt), qty, status, "COMPLETED".equals(status) ? Timestamp.from(evAt) : null,
                         unitPrice, "HIST-SR:" + usageKey, Timestamp.from(evAt), Timestamp.from(evAt));
                 UUID usageId = jdbc.queryForObject("""
                         INSERT INTO "ServiceUsage" (
@@ -346,6 +346,7 @@ public class HistoricalOnboardImporter {
                 }
             }
         }
+        Map<String, UUID> menuSelectionByCruiseAndProd = new LinkedHashMap<>();
         int posMaterialized = 0;
         for (var ps : reader.readPosSales()) {
             String posKey = String.valueOf(ps.get("pos_key"));
@@ -357,6 +358,7 @@ public class HistoricalOnboardImporter {
             Instant soldAt = toInstant(ps.get("sold_at"));
             String bkKey = bookingByPaxKey.get(paxKey);
             String vk = voyageByBookingKey.get(bkKey);
+            UUID cruiseId = cruiseByVoyageKey.get(vk);
             UUID shipId = shipByVoyageKey.get(vk);
             UUID accountId = accountIdByBookingKey.get(bkKey);
             UUID paxId = passengerByKey.get(paxKey);
@@ -373,6 +375,22 @@ public class HistoricalOnboardImporter {
             if (txId == null) {
                 throw new IllegalStateException("R01_POS_LEDGER_TX_MISSING: pos_key=" + posKey);
             }
+            UUID menuSelectionId = menuSelectionByCruiseAndProd.computeIfAbsent(cruiseId + ":" + prodCode, k -> {
+                UUID menuItemId = jdbc.queryForObject(
+                        "SELECT menu_item_id FROM \"SupplierMenuItem\" WHERE product_id=? ORDER BY menu_item_id LIMIT 1",
+                        UUID.class, prodId);
+                UUID supplyAssignId = jdbc.queryForObject(
+                        "SELECT assignment_id FROM \"CruiseSupplyAssignment\" WHERE cruise_id=? ORDER BY assignment_id LIMIT 1",
+                        UUID.class, cruiseId);
+                return jdbc.queryForObject("""
+                        INSERT INTO "CruiseSupplierMenuItem" (
+                            selection_id, supply_assignment_id, menu_item_id,
+                            proposed_sale_amount_vnd, unit_cost_snapshot_vnd, menu_version_snapshot,
+                            status
+                        ) VALUES (gen_random_uuid(), ?, ?, ?, ?, 1, 'CONFIRMED')
+                        RETURNING selection_id
+                        """, UUID.class, supplyAssignId, menuItemId, unitPrice, unitPrice);
+            });
             String pHash = HistoricalImportJournal.sha256("POS|" + posKey + "|" + prodCode + "|" + qty + "|" + amount.toPlainString());
             if (journal.findMappedDomainId(datasetId, "POS_SALE", posKey, pHash).isEmpty()) {
                 UUID areaObjId = term[1] != null ? term[1] : term[0];
@@ -393,15 +411,18 @@ public class HistoricalOnboardImporter {
                         INSERT INTO "PosSale" (
                             sale_id, terminal_id, area_object_id, onboard_account_id, booking_passenger_id,
                             quantity, unit_price, amount, currency, created_by_user_id, charge_id,
-                            created_at, idempotency_key, request_fingerprint, sale_kind, product_id
+                            created_at, idempotency_key, request_fingerprint, sale_kind, product_id,
+                            menu_item_selection_id, menu_item_snapshot
                         ) VALUES (
                             gen_random_uuid(), ?, ?, ?, ?,
                             ?, ?, ?, 'VND', ?, ?,
-                            ?, ?, ?, 'PRODUCT', ?
+                            ?, ?, ?, 'PRODUCT', ?,
+                            ?, ?::jsonb
                         ) RETURNING sale_id
                         """, UUID.class, term[0], areaObjId, accountId, bpId,
                         qty, unitPrice, amount, defaultStaffActor, chargeId,
-                        Timestamp.from(soldAt), "HIST-POS:" + posKey, pHash, prodId);
+                        Timestamp.from(soldAt), "HIST-POS:" + posKey, pHash, prodId,
+                        menuSelectionId, "{\"productCode\":\"" + prodCode + "\"}");
                 journal.recordMapping(datasetId, "POS_SALE", posKey, saleId, pHash, "APPLIED", prodCode);
             }
             posMaterialized++;
@@ -426,7 +447,7 @@ public class HistoricalOnboardImporter {
             Instant startAt = toInstant(ac.get("start_at"));
             String rawTarget = ac.get("target_status") == null ? "" : String.valueOf(ac.get("target_status")).trim();
             String status = ("ATTENDED".equalsIgnoreCase(rawTarget) || "COMPLETED".equalsIgnoreCase(rawTarget))
-                    ? "Attended" : "Cancelled";
+                    ? "COMPLETED" : "CANCELLED";
             UUID paxId = passengerByKey.get(paxKey);
             UUID bpId = bookingPaxByKey.get(paxKey);
             UUID onboardActId = sessionKey != null && sessionActByKey.containsKey(sessionKey)
@@ -441,7 +462,7 @@ public class HistoricalOnboardImporter {
                         INSERT INTO "Registration" (
                             registration_id, passenger_id, onboard_activity_id, shore_excursion_id,
                             booking_passenger_id, registration_time, quantity, status, created_at, updated_at
-                        ) VALUES (gen_random_uuid(), ?, ?, ?, ?, ?, 1, 'Confirmed', ?, ?)
+                        ) VALUES (gen_random_uuid(), ?, ?, ?, ?, ?, 1, 'CONFIRMED', ?, ?)
                         RETURNING registration_id
                         """, UUID.class, paxId, onboardActId, shoreExId, bpId,
                         Timestamp.from(startAt), Timestamp.from(startAt), Timestamp.from(startAt));
@@ -449,7 +470,7 @@ public class HistoricalOnboardImporter {
                         INSERT INTO "Participation" (
                             participation_id, registration_id, passenger_id, onboard_activity_id, shore_excursion_id,
                             check_in_time, status, notes, created_at, updated_at
-                        ) VALUES (gen_random_uuid(), ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ) VALUES (gen_random_uuid(), ?, ?, ?, ?, ?, ?::"Participation_status", ?, ?, ?)
                         RETURNING participation_id
                         """, UUID.class, regId, paxId, onboardActId, shoreExId,
                         Timestamp.from(startAt), status, "Historical QA session " + sessionKey,
@@ -490,10 +511,12 @@ public class HistoricalOnboardImporter {
             UUID cruiseId = cruiseByVoyageKey.get(vk);
             UUID shipId = shipByVoyageKey.get(vk);
             if (cruiseId == null || shipId == null || defaultStaffActor == null) continue;
-            String kind = iss.get("issue_kind") == null ? "OPERATIONAL" : String.valueOf(iss.get("issue_kind"));
+            String rawKind = iss.get("issue_kind") == null ? "OPERATIONAL" : String.valueOf(iss.get("issue_kind")).trim().toUpperCase();
+            String kind = List.of("WEATHER", "TECHNICAL", "SAFETY", "OPERATIONAL").contains(rawKind) ? rawKind : "OPERATIONAL";
             String summary = iss.get("summary") == null ? ("Historical issue " + issKey) : String.valueOf(iss.get("summary"));
             Instant openedAt = toInstant(iss.get("opened_at"));
             Instant resolvedAt = iss.get("resolved_at") == null ? openedAt : toInstant(iss.get("resolved_at"));
+            if (resolvedAt.isBefore(openedAt)) resolvedAt = openedAt;
             String cHash = HistoricalImportJournal.sha256("ISS|" + issKey + "|" + kind + "|" + summary);
             if (journal.findMappedDomainId(datasetId, "OPERATIONAL_ISSUE", issKey, cHash).isEmpty()) {
                 UUID issueId = jdbc.queryForObject("""
@@ -502,7 +525,7 @@ public class HistoricalOnboardImporter {
                             description, reported_at, resolved_at, status, reported_by, resolved_by,
                             created_at, updated_at
                         ) VALUES (
-                            gen_random_uuid(), ?, ?, ?, ?, 'MEDIUM',
+                            gen_random_uuid(), ?, ?, ?, ?::"OperationalIssue_issue_type", 'MEDIUM',
                             ?, ?, ?, 'RESOLVED', ?, ?,
                             ?, ?
                         ) RETURNING issue_id

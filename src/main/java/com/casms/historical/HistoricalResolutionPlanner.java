@@ -105,9 +105,10 @@ public class HistoricalResolutionPlanner {
         // 4b. A05: Deterministic cabin allocation per (voyage, room_key, cabin_type, occupants) — NO modulo wrap-around
         Map<String, UUID> resolvedRoomToCabin = resolveDeterministicCabinAllocations(voyages, blockers);
 
-        // 5. Concrete resolution of ALL 8 V4 workforce tables + HR-08 internal duty candidates
+        // 5. Concrete resolution of ALL 8 V4 workforce tables + HR-08 internal duty candidates + FINAL-03 simulation mode
         var wfReport = workforceResolver.resolveAllWorkforceChains(
                 datasetId,
+                config.isSimulationModeEnabled(),
                 voyages,
                 reader.readV4WorkforceRequirements(),
                 reader.readV4WorkforceOfferings(),
