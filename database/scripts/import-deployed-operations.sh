@@ -29,6 +29,8 @@ esac
 : "${HISTORICAL_DATASET_ID:=CASMS-HIST-2026-06-11}"
 : "${HISTORICAL_EXPECTED_FIXTURE_SHA256:=3481df7cabc5620f684aa96d989e3f08023bbf28b5cfb39248a53d1f44fccef6}"
 : "${HISTORICAL_EXPECTED_WORKFORCE_FIXTURE_SHA256:=5070eded7e56d6d9fcb45fcf15dad5720ec7a8c9e735cf07c18914097b37f63a}"
+: "${HISTORICAL_EXPECTED_STAGING_DIGEST:=8d4dbcb6116931cd1e98b42495143e7baa814f410e146fc39b061106087f1334}"
+: "${HISTORICAL_EXPECTED_WORKFORCE_DIGEST:=3dcbee7a3cce345330cfaf3a50e410174b26977632148548a64f6791743b3c87}"
 : "${HISTORICAL_ENVIRONMENT_CLASSIFICATION:?HISTORICAL_ENVIRONMENT_CLASSIFICATION is required (QA|DEMO|STAGING|PRODUCTION)}"
 : "${HISTORICAL_SIMULATION_MODE_ENABLED:=false}"
 : "${HISTORICAL_SIMULATION_APPROVAL_REF:=}"
@@ -151,8 +153,24 @@ verify_live_db_target_and_ssl() {
   fi
   live_ssl="$(psql "${HISTORICAL_DEPLOY_PG_URL}" -X -tAc "SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid();" || true)"
   if [[ "${live_ssl}" != "t" ]]; then
-    echo "BLOCKED: Live PostgreSQL connection is not using SSL (pg_stat_ssl.ssl='${live_ssl}')." >&2
-    exit 1
+    # TASK 01 (INFRA-02): Narrowly scoped proxy-aware TLS verification ONLY for exact approved Prisma direct endpoint
+    # (db.prisma.io:5432/postgres), where Prisma terminates client TLS at its edge proxy.
+    # All other hosts MUST satisfy pg_stat_ssl.ssl = 't'.
+    if [[ "${PG_HOST}" == "db.prisma.io" && "${PG_PORT}" == "5432" && "${PG_DB}" == "postgres" ]]; then
+      if [[ "${PG_SSL}" != "verify-full" || "${JDBC_SSL}" != "verify-full" ]]; then
+        echo "BLOCKED: Prisma proxy endpoint db.prisma.io:5432/postgres requires sslmode=verify-full on BOTH JDBC and PG URLs when backend pg_stat_ssl.ssl='f'." >&2
+        exit 1
+      fi
+      # Confirm live server certificate + hostname verification succeeds with verify-full
+      if ! psql "${HISTORICAL_DEPLOY_PG_URL}" -X -v ON_ERROR_STOP=1 -tAc "SELECT 1;" >/dev/null 2>&1; then
+        echo "BLOCKED: Prisma client TLS verify-full handshake failed." >&2
+        exit 1
+      fi
+      echo "[OK] Prisma edge TLS verified via client sslmode=verify-full (db.prisma.io:5432/postgres)."
+    else
+      echo "BLOCKED: Live PostgreSQL connection is not using SSL (pg_stat_ssl.ssl='${live_ssl}')." >&2
+      exit 1
+    fi
   fi
   # S01: Parameterized verification of independently provisioned public.casms_target_identity on ALL deployed targets
   local id_check
@@ -320,5 +338,7 @@ java -jar "${JAR_PATH}" \
   --casms.historical.import.max-backup-age-hours="${HISTORICAL_MAX_BACKUP_AGE_HOURS}" \
   --casms.historical.import.expected-fixture-sha256="${HISTORICAL_EXPECTED_FIXTURE_SHA256}" \
   --casms.historical.import.expected-workforce-fixture-sha256="${HISTORICAL_EXPECTED_WORKFORCE_FIXTURE_SHA256}" \
+  --casms.historical.import.expected-staging-content-digest="${HISTORICAL_EXPECTED_STAGING_DIGEST}" \
+  --casms.historical.import.expected-workforce-content-digest="${HISTORICAL_EXPECTED_WORKFORCE_DIGEST}" \
   --casms.historical.import.input-path="${HISTORICAL_FIXTURE_PATH}" \
   --casms.historical.import.workforce-input-path="${HISTORICAL_WORKFORCE_FIXTURE_PATH}"

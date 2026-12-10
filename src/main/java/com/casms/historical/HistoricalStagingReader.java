@@ -291,15 +291,19 @@ public class HistoricalStagingReader {
         if (!isWorkforceInputSchemaPresent()) {
             return "ABSENT";
         }
+        var tables = jdbc.queryForList("""
+                SELECT table_name FROM information_schema.tables
+                WHERE table_schema='casms_workforce_input' AND table_type='BASE TABLE'
+                ORDER BY table_name
+                """, String.class);
         StringBuilder sb = new StringBuilder();
-        appendCanonicalRows(sb, "manifest", readWorkforceManifest());
-        appendCanonicalRows(sb, "requirement_candidate", readWorkforceRequirementCandidates());
-        appendCanonicalRows(sb, "pool_candidate", readWorkforcePoolCandidates());
-        appendCanonicalRows(sb, "package_candidate", readWorkforcePackageCandidates());
-        appendCanonicalRows(sb, "voyage_workload", readWorkforceVoyageWorkload());
-        appendCanonicalRows(sb, "voyage_requirement_candidate", readWorkforceVoyageRequirementCandidates());
-        appendCanonicalRows(sb, "internal_duty_candidate", readWorkforceInternalDutyCandidates());
-        appendCanonicalRows(sb, "approval_requests", readWorkforceApprovalRequests());
+        for (String t : tables) {
+            Long c = jdbc.queryForObject("SELECT COUNT(*) FROM casms_workforce_input.\"" + t + "\"", Long.class);
+            String tblHash = jdbc.queryForObject(
+                    "SELECT COALESCE(md5(string_agg(r::text, E'\\n' ORDER BY r::text)), 'EMPTY') FROM casms_workforce_input.\"" + t + "\" r",
+                    String.class);
+            sb.append(t).append('=').append(c == null ? 0L : c).append(':').append(tblHash).append(';');
+        }
         return HistoricalImportJournal.sha256(sb.toString());
     }
 

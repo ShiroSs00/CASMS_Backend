@@ -184,7 +184,17 @@ public class HistoricalImportConfig {
         if ("PRODUCTION".equals(envClass) && !approvedProductionIsolation) {
             throw new IllegalStateException("BLOCKED: Synthetic historical dataset import is forbidden on PRODUCTION without approvedProductionIsolation=true.");
         }
-        // 6. Strict APPLY gates
+        // 6. Strict PLAN/APPLY digest & APPLY approval gates
+        if ("plan".equalsIgnoreCase(modeName) || "apply".equalsIgnoreCase(modeName)) {
+            if (expectedStagingContentDigest == null || !expectedStagingContentDigest.trim().matches("^[0-9a-fA-F]{64}$")) {
+                throw new IllegalStateException("BLOCKED: Deployed " + modeName.toUpperCase(Locale.ROOT)
+                        + " requires 64-char expectedStagingContentDigest.");
+            }
+            if (expectedWorkforceContentDigest == null || !expectedWorkforceContentDigest.trim().matches("^[0-9a-fA-F]{64}$")) {
+                throw new IllegalStateException("BLOCKED: Deployed " + modeName.toUpperCase(Locale.ROOT)
+                        + " requires 64-char expectedWorkforceContentDigest.");
+            }
+        }
         if ("apply".equalsIgnoreCase(modeName)) {
             if (backupReference == null || backupReference.isBlank()) {
                 throw new IllegalStateException("BLOCKED: Deployed APPLY requires a verified backupReference.");
