@@ -110,14 +110,14 @@ public class ShipAreaUsageController {
                         SELECT 1 FROM "StaffingActiveArea" saa
                         JOIN "StaffingRequest" sr ON sr.request_id = saa.request_id
                         JOIN "Cruise" c ON c.cruise_id = sr.cruise_id
-                        WHERE saa.area_object_id=?
+                        WHERE saa.area_id=?
                           AND sr.status NOT IN ('CANCELLED', 'RETURNED')
                           AND c.status NOT IN ('COMPLETED', 'CANCELLED')
                     ) OR EXISTS(
                         SELECT 1 FROM "StaffingNeed" sn
                         JOIN "StaffingRequest" sr ON sr.request_id = sn.request_id
                         JOIN "Cruise" c ON c.cruise_id = sr.cruise_id
-                        WHERE sn.area_object_id=?
+                        WHERE sn.area_id=?
                           AND sr.status NOT IN ('CANCELLED', 'RETURNED')
                           AND c.status NOT IN ('COMPLETED', 'CANCELLED')
                     )
