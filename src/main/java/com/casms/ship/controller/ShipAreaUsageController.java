@@ -56,8 +56,8 @@ public class ShipAreaUsageController {
     @Transactional
     public ApiResponse<Void> update(@PathVariable UUID shipId, @PathVariable UUID areaId,
                                     @RequestBody @Valid UsageRequest input) {
-        // UX06-DEC-07 / OPEN-02 / OPEN-10: manual classification is a DRAFT design operation with
-        // dependency checks and synchronous transactional audit.
+        // Dedicated classification operation: supports DRAFT and guarded READY classification
+        // without downgrading ShipModel status or exposing unrelated model edits.
         models.lockShip(shipId).orElseThrow(() -> new ResourceNotFoundException("Ship", shipId));
         var rows = jdbc.queryForList("""
                 SELECT o.ship_model_object_id,o.ship_model_id,o.area_usage,m.status AS model_status
@@ -65,10 +65,67 @@ public class ShipAreaUsageController {
                 WHERE o.ship_model_object_id=? AND m.ship_id=? AND o.object_type='FACILITY' AND o.cabin_id IS NULL FOR UPDATE OF m,o
                 """, areaId, shipId);
         if (rows.isEmpty()) throw new ResourceNotFoundException("Ship area", areaId);
-        if (!"DRAFT".equals(rows.get(0).get("model_status")))
-            throw new BusinessException(HttpStatus.CONFLICT, "SHIP_MODEL_NOT_DRAFT",
-                    "Chỉ được sửa phân loại thủ công trên mô hình nháp. Mô hình Sẵn sàng chỉ được xem; gắn hoạt động theo chuyến dùng luồng riêng.");
+        String modelStatus = String.valueOf(rows.get(0).get("model_status"));
+        if (!"DRAFT".equals(modelStatus) && !"READY".equals(modelStatus)) {
+            throw new BusinessException(HttpStatus.CONFLICT, "SHIP_MODEL_NOT_EDITABLE",
+                    "Không thể cập nhật phân loại trên phiên bản mô hình đã lưu trữ hoặc không còn hiệu lực.");
+        }
         String beforeUsage = String.valueOf(rows.get(0).get("area_usage"));
+        if (beforeUsage.equals(input.usage().name())) {
+            return ApiResponse.success(null);
+        }
+        var auth = SecurityContextHolder.getContext().getAuthentication();
+        CasmsPrincipal principal = auth != null && auth.getPrincipal() instanceof CasmsPrincipal p ? p : null;
+        if ("READY".equals(modelStatus)) {
+            if (principal == null || !principal.hasAuthority("SHIP_MODEL_PUBLISH")) {
+                throw new BusinessException(HttpStatus.FORBIDDEN, "SHIP_MODEL_PUBLISH_REQUIRED",
+                        "Tài khoản cần quyền phát hành mô hình tàu để điều chỉnh phân loại khu vực trên mô hình Sẵn sàng.");
+            }
+            if (Boolean.TRUE.equals(jdbc.queryForObject("""
+                    SELECT EXISTS(
+                        SELECT 1 FROM "Cruise" c
+                        WHERE c.ship_id=?
+                          AND (c.status IN ('PUBLISHED', 'IN_PROGRESS')
+                               OR (c.status NOT IN ('COMPLETED', 'CANCELLED') AND c.sale_state = 'OPEN_FOR_SALE'))
+                    )
+                    """, Boolean.class, shipId))) {
+                throw new BusinessException(HttpStatus.CONFLICT, "SHIP_HAS_ACTIVE_CRUISES",
+                        "Tàu đang phục vụ chuyến khởi hành đã công bố, đang mở bán hoặc đang vận hành; không thể thay đổi phân loại khu vực.");
+            }
+            if (Boolean.TRUE.equals(jdbc.queryForObject("""
+                    SELECT EXISTS(
+                        SELECT 1 FROM "Booking" b
+                        JOIN "Cruise" c ON c.cruise_id = b.cruise_id
+                        WHERE c.ship_id=?
+                          AND c.status NOT IN ('COMPLETED', 'CANCELLED')
+                          AND (b.booking_status = 'Confirmed'
+                               OR (b.booking_status = 'Draft' AND (b.hold_expires_at IS NULL OR b.hold_expires_at > now())))
+                    )
+                    """, Boolean.class, shipId))) {
+                throw new BusinessException(HttpStatus.CONFLICT, "SHIP_HAS_ACTIVE_BOOKINGS",
+                        "Tàu đang có đơn đặt chỗ đã xác nhận hoặc đang giữ cabin còn hiệu lực; không thể thay đổi phân loại khu vực.");
+            }
+            if (Boolean.TRUE.equals(jdbc.queryForObject("""
+                    SELECT EXISTS(
+                        SELECT 1 FROM "StaffingActiveArea" saa
+                        JOIN "StaffingRequest" sr ON sr.request_id = saa.request_id
+                        JOIN "Cruise" c ON c.cruise_id = sr.cruise_id
+                        WHERE saa.area_object_id=?
+                          AND sr.status NOT IN ('CANCELLED', 'RETURNED')
+                          AND c.status NOT IN ('COMPLETED', 'CANCELLED')
+                    ) OR EXISTS(
+                        SELECT 1 FROM "StaffingNeed" sn
+                        JOIN "StaffingRequest" sr ON sr.request_id = sn.request_id
+                        JOIN "Cruise" c ON c.cruise_id = sr.cruise_id
+                        WHERE sn.area_object_id=?
+                          AND sr.status NOT IN ('CANCELLED', 'RETURNED')
+                          AND c.status NOT IN ('COMPLETED', 'CANCELLED')
+                    )
+                    """, Boolean.class, areaId, areaId))) {
+                throw new BusinessException(HttpStatus.CONFLICT, "AREA_HAS_ACTIVE_STAFFING_REFERENCES",
+                        "Khu vực đang được sử dụng trong yêu cầu bố trí nhân sự của chuyến khởi hành; không thể thay đổi phân loại.");
+            }
+        }
         UUID shipModelId = (UUID) rows.get(0).get("ship_model_id");
         if ("ACTIVITY_SPACE".equals(beforeUsage) && input.usage() != Usage.ACTIVITY_SPACE
                 && Boolean.TRUE.equals(jdbc.queryForObject(
@@ -95,9 +152,8 @@ public class ShipAreaUsageController {
                         "Cần gỡ phân công nhân sự dịch vụ đang hiệu lực tại khu vực trước khi đổi phân loại.");
         }
         jdbc.update("UPDATE \"ShipModelObject\" SET area_usage=? WHERE ship_model_object_id=?", input.usage().name(), areaId);
-        var auth = SecurityContextHolder.getContext().getAuthentication();
-        UUID actorId = auth != null && auth.getPrincipal() instanceof CasmsPrincipal p ? p.getUserId() : null;
-        String detail = "shipId=" + shipId + "|shipModelId=" + shipModelId
+        UUID actorId = principal != null ? principal.getUserId() : null;
+        String detail = "shipId=" + shipId + "|shipModelId=" + shipModelId + "|modelStatus=" + modelStatus
                 + "|before=" + beforeUsage + "|after=" + input.usage().name();
         jdbc.update("""
                 INSERT INTO audit_log (audit_id, actor_user_id, action, entity_type, entity_id, result, detail, occurred_at)
