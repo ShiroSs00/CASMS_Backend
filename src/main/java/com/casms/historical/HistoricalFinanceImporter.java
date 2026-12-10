@@ -231,7 +231,7 @@ public class HistoricalFinanceImporter {
             String bookingKey = String.valueOf(p.get("booking_key"));
             UUID bpId = bookingPaxByKey.get(paxKey);
             if (bpId == null) continue;
-            Instant disembarkAt = p.get("disembark_at") == null ? Instant.now() : toInstant(p.get("disembark_at"));
+            Instant disembarkAt = requireSourceInstant(p.get("disembark_at"), "passenger.disembark_at:" + paxKey);
             String cHash = HistoricalImportJournal.sha256("CHECKOUT|" + paxKey + "|" + disembarkAt);
             if (journal.findMappedDomainId(datasetId, "CRUISE_CHECKOUT", paxKey, cHash).isEmpty()) {
                 UUID checkoutId = jdbc.queryForObject("""
@@ -265,8 +265,8 @@ public class HistoricalFinanceImporter {
             BigDecimal gross = new BigDecimal(String.valueOf(inv.get("gross_vnd")));
             BigDecimal outstanding = new BigDecimal(String.valueOf(inv.get("outstanding_vnd")));
             Instant issuedAt = "ONBOARD".equalsIgnoreCase(invKind) || "SETTLEMENT".equalsIgnoreCase(invKind)
-                    ? settlementCompletedAtByBooking.getOrDefault(bookingKey, bookingCreatedAtByKey.getOrDefault(bookingKey, Instant.now()))
-                    : bookingCreatedAtByKey.getOrDefault(bookingKey, Instant.now());
+                    ? requireSourceInstant(settlementCompletedAtByBooking.getOrDefault(bookingKey, bookingCreatedAtByKey.get(bookingKey)), "invoice.issued_at:" + invKey)
+                    : requireSourceInstant(bookingCreatedAtByKey.get(bookingKey), "invoice.issued_at:" + invKey);
             String contentHash = HistoricalImportJournal.sha256(invKey + "|" + bookingKey + "|" + gross.toPlainString());
 
             if (journal.findMappedDomainId(datasetId, "INVOICE", invKey, contentHash).isPresent()) {
@@ -300,7 +300,7 @@ public class HistoricalFinanceImporter {
         for (var entry : cruiseByVoyageKey.entrySet()) {
             String voyageKey = entry.getKey();
             UUID cruiseId = entry.getValue();
-            Instant completedAt = returnAtByVoyageKey.getOrDefault(voyageKey, Instant.now());
+            Instant completedAt = requireSourceInstant(returnAtByVoyageKey.get(voyageKey), "voyage.return_at:" + voyageKey);
             assertCompletionGatesSatisfied(voyageKey, cruiseId);
             String curStatus = jdbc.queryForObject("SELECT status FROM \"Cruise\" WHERE cruise_id=?", String.class, cruiseId);
             if ("COMPLETED".equals(curStatus)) {
@@ -370,6 +370,13 @@ public class HistoricalFinanceImporter {
             map.put(String.valueOf(r.get("source_key")), (UUID) r.get("domain_id"));
         }
         return map;
+    }
+
+    private static Instant requireSourceInstant(Object v, String fieldContext) {
+        if (v == null) {
+            throw new IllegalStateException("MISSING_HISTORICAL_SOURCE_TIMESTAMP: " + fieldContext);
+        }
+        return toInstant(v);
     }
 
     private static Instant toInstant(Object v) {

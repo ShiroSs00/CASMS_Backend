@@ -31,24 +31,57 @@ public class HistoricalImportJournal {
 
     public static final class DatasetLockHandle implements AutoCloseable {
         private final Connection connection;
-        private final long lockKey;
+        private final long targetLockKey;
+        private final long datasetLockKey;
         private boolean closed = false;
 
-        private DatasetLockHandle(Connection connection, long lockKey) {
+        private DatasetLockHandle(Connection connection, long targetLockKey, long datasetLockKey) {
             this.connection = connection;
-            this.lockKey = lockKey;
+            this.targetLockKey = targetLockKey;
+            this.datasetLockKey = datasetLockKey;
+        }
+
+        public void assertLockStillHeld() {
+            if (closed) {
+                throw new IllegalStateException("LOCK_SESSION_CLOSED: Historical import lock handle is already closed.");
+            }
+            try {
+                if (connection.isClosed() || !connection.isValid(2)) {
+                    throw new IllegalStateException("LOCK_SESSION_LOST: Advisory lock JDBC connection is no longer valid.");
+                }
+                try (PreparedStatement ps = connection.prepareStatement(
+                        "SELECT COUNT(*) FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid() AND granted = true")) {
+                    try (ResultSet rs = ps.executeQuery()) {
+                        if (!rs.next() || rs.getInt(1) < 2) {
+                            throw new IllegalStateException("LOCK_SESSION_LOST: Target or dataset advisory lock is no longer held by session.");
+                        }
+                    }
+                }
+            } catch (IllegalStateException ise) {
+                throw ise;
+            } catch (Exception ex) {
+                throw new IllegalStateException("LOCK_SESSION_CHECK_FAILED: " + ex.getMessage(), ex);
+            }
         }
 
         @Override
         public void close() {
             if (closed) return;
             closed = true;
-            try (PreparedStatement ps = connection.prepareStatement("SELECT pg_advisory_unlock(?)")) {
-                ps.setLong(1, lockKey);
+            boolean unlockedCleanly = false;
+            try (PreparedStatement ps = connection.prepareStatement("SELECT pg_advisory_unlock(?), pg_advisory_unlock(?)")) {
+                ps.setLong(1, datasetLockKey);
+                ps.setLong(2, targetLockKey);
                 ps.execute();
+                unlockedCleanly = true;
             } catch (Exception ignored) {
-                // Closing connection also releases session-level advisory locks
+                // Unlock failed; abort connection below so HikariCP never reuses a connection holding locks
             } finally {
+                try {
+                    if (!unlockedCleanly) {
+                        connection.abort(Runnable::run);
+                    }
+                } catch (Exception ignored) {}
                 try {
                     connection.close();
                 } catch (Exception ignored) {}
@@ -57,31 +90,48 @@ public class HistoricalImportJournal {
     }
 
     public DatasetLockHandle acquireDatasetLock(String datasetId) {
-        long lockKey = deriveStableLockKey(datasetId);
+        long targetLockKey = deriveStableLockKey("__TARGET_WIDE__");
+        long datasetLockKey = deriveStableLockKey(datasetId);
         Connection conn = null;
         try {
             conn = dataSource.getConnection();
             try (PreparedStatement ps = conn.prepareStatement("SELECT pg_try_advisory_lock(?)")) {
-                ps.setLong(1, lockKey);
+                ps.setLong(1, targetLockKey);
                 try (ResultSet rs = ps.executeQuery()) {
                     if (!rs.next() || !rs.getBoolean(1)) {
                         conn.close();
                         throw new IllegalStateException(
-                                "Another historical import process holds the advisory lock for dataset " + datasetId);
+                                "TARGET_IMPORT_LOCK_BUSY: Another historical import process is currently mutating this target database.");
                     }
                 }
             }
-            return new DatasetLockHandle(conn, lockKey);
+            try (PreparedStatement ps = conn.prepareStatement("SELECT pg_try_advisory_lock(?)")) {
+                ps.setLong(1, datasetLockKey);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (!rs.next() || !rs.getBoolean(1)) {
+                        try (PreparedStatement unlock = conn.prepareStatement("SELECT pg_advisory_unlock(?)")) {
+                            unlock.setLong(1, targetLockKey);
+                            unlock.execute();
+                        } catch (Exception ignored) {}
+                        conn.close();
+                        throw new IllegalStateException(
+                                "DATASET_IMPORT_LOCK_BUSY: Another historical import process holds the advisory lock for dataset " + datasetId);
+                    }
+                }
+            }
+            return new DatasetLockHandle(conn, targetLockKey, datasetLockKey);
         } catch (RuntimeException re) {
             if (conn != null) {
+                try { conn.abort(Runnable::run); } catch (Exception ignored) {}
                 try { conn.close(); } catch (Exception ignored) {}
             }
             throw re;
         } catch (Exception ex) {
             if (conn != null) {
+                try { conn.abort(Runnable::run); } catch (Exception ignored) {}
                 try { conn.close(); } catch (Exception ignored) {}
             }
-            throw new IllegalStateException("Failed to acquire session-bound advisory lock for " + datasetId, ex);
+            throw new IllegalStateException("Failed to acquire session-bound advisory locks for " + datasetId, ex);
         }
     }
 
@@ -161,6 +211,37 @@ public class HistoricalImportJournal {
                     (dataset_id, entity_type, source_key, domain_id, content_hash, outcome, note)
                 VALUES (?, ?, ?, ?, ?, ?, ?)
                 """, datasetId, entityType, sourceKey, domainId, contentHash, outcome, note);
+    }
+
+    public Optional<String> findCheckpointStatus(String datasetId, String phaseKey) {
+        Boolean exists = jdbc.queryForObject(
+                "SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema='casms_history_input' AND table_name='import_checkpoint')",
+                Boolean.class);
+        if (!Boolean.TRUE.equals(exists)) return Optional.empty();
+        var rows = jdbc.queryForList("""
+                SELECT status, plan_hash FROM casms_history_input.import_checkpoint
+                WHERE dataset_id=? AND phase_key=?
+                """, datasetId, phaseKey);
+        if (rows.isEmpty()) return Optional.empty();
+        return Optional.of(String.valueOf(rows.getFirst().get("status")));
+    }
+
+    public void assertPhasePlanConsistent(String datasetId, String phaseKey, String expectedPlanHash) {
+        Boolean exists = jdbc.queryForObject(
+                "SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema='casms_history_input' AND table_name='import_checkpoint')",
+                Boolean.class);
+        if (!Boolean.TRUE.equals(exists)) return;
+        var rows = jdbc.queryForList("""
+                SELECT status, plan_hash FROM casms_history_input.import_checkpoint
+                WHERE dataset_id=? AND phase_key=?
+                """, datasetId, phaseKey);
+        if (rows.isEmpty()) return;
+        String storedHash = String.valueOf(rows.getFirst().get("plan_hash")).trim();
+        String storedStatus = String.valueOf(rows.getFirst().get("status")).trim();
+        if ("COMPLETED".equals(storedStatus) && !expectedPlanHash.equalsIgnoreCase(storedHash)) {
+            throw new IllegalStateException("CHECKPOINT_PLAN_HASH_CONFLICT for phase=" + phaseKey
+                    + " (storedPlanHash=" + storedHash + ", currentPlanHash=" + expectedPlanHash + ")");
+        }
     }
 
     public void recordCheckpoint(String datasetId, String phaseKey, String planHash, String status, String detail) {

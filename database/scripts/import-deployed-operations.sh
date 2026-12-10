@@ -164,7 +164,21 @@ if [[ "${MODE}" == "load" ]]; then
   EXISTING_SCHEMA="$(psql "${HISTORICAL_DEPLOY_PG_URL}" -X -tAc \
     "SELECT 1 FROM information_schema.schemata WHERE schema_name = 'casms_history_input';" || true)"
   if [[ "${EXISTING_SCHEMA}" == "1" ]]; then
-    echo "BLOCKED: Staging schema 'casms_history_input' already exists. Refusing to overwrite or DROP SCHEMA CASCADE." >&2
+    STAGING_MATCH="$(psql "${HISTORICAL_DEPLOY_PG_URL}" -X -tAc "
+      SELECT CASE WHEN
+        (SELECT COUNT(*) FROM casms_history_input.voyage) = 12
+        AND (SELECT COUNT(*) FROM casms_history_input.booking) = 2546
+        AND (SELECT COUNT(*) FROM casms_history_input.passenger) = 5080
+        AND (SELECT COUNT(*) FROM casms_history_input.payment) = 6183
+        AND (SELECT COALESCE(SUM(expected_fare_gross_vnd),0) FROM casms_history_input.booking WHERE target_status='CONFIRMED') = 7068000000
+        AND (SELECT COALESCE(SUM(signed_amount_vnd),0) FROM casms_history_input.ledger) = 214495000
+      THEN 'MATCH' ELSE 'MISMATCH' END;
+    " || true)"
+    if [[ "${STAGING_MATCH}" == "MATCH" ]]; then
+      echo "[PHASE LOAD] Verified existing casms_history_input matches canonical V4.1 counts & financial totals; reusing safely."
+      exit 0
+    fi
+    echo "BLOCKED: Existing staging schema 'casms_history_input' is partial or mismatched (${STAGING_MATCH}). Refusing to overwrite or DROP SCHEMA CASCADE." >&2
     exit 1
   fi
 

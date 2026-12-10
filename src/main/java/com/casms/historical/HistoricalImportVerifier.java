@@ -307,36 +307,59 @@ public class HistoricalImportVerifier {
         if (actPackages != expPackages) failed.add("BOOKING_PACKAGE_MISMATCH:exp=" + expPackages + ",act=" + actPackages);
         if (includedDuplicateCharges > 0L) failed.add("INCLUDED_SERVICE_DUPLICATE_CHARGE:" + includedDuplicateCharges);
 
-        // G01 / RELEASE-02: Verify dataset-owned capacity pools match exact approved pool_candidate capacities (Crew=84, HK=52)
+        // E03 / RELEASE-09E: Derive pool capacity dynamically from casms_workforce_input.pool_candidate (NO hardcoded 84/52)
         long mismatchedSimPools = queryLong("""
                 SELECT COUNT(*)
                 FROM "SupplierWorkforceCapacityPool" p
                 JOIN "Supplier" s ON s.supplier_id = p.supplier_id
                 WHERE s.supplier_type = 'CASMS_SIMULATION_ONLY'
-                  AND ((p.workforce_group = 'SHIP_CREW' AND p.max_concurrent_personnel <> 84)
-                    OR (p.workforce_group = 'HOUSEKEEPING' AND p.max_concurrent_personnel <> 52))
+                  AND NOT EXISTS (
+                      SELECT 1 FROM casms_workforce_input.pool_candidate pc
+                      WHERE pc.workforce_group = p.workforce_group
+                        AND pc.estimated_max_personnel = p.max_concurrent_personnel
+                  )
                 """);
         counts.put("mismatchedSimulationPools", mismatchedSimPools);
         if (mismatchedSimPools > 0L) failed.add("SIMULATION_POOL_CAPACITY_MISMATCH:" + mismatchedSimPools);
 
-        // G03 / RELEASE-02: Explicit reconciliation of all 2,888 V3 demand records (fulfilled, cancelled/no-show, voided)
+        // E01 / RELEASE-09E: Real operational outcome reconciliation for all 2,888 V3 demand records (NOT passenger journal presence)
         long expV3Demands = queryLong("SELECT COUNT(*) FROM casms_history_input.v3_demand");
         long reconciledV3Fulfilled = queryLong("""
-                SELECT COUNT(*) FROM casms_history_input.v3_demand d
-                JOIN casms_history_input.import_journal jp
-                     ON jp.source_key = d.passenger_key AND jp.dataset_id = ? AND jp.entity_type = 'PASSENGER'
+                SELECT COUNT(*)
+                FROM casms_history_input.v3_demand d
+                JOIN casms_history_input.import_journal jbp
+                     ON jbp.source_key = d.passenger_key AND jbp.dataset_id = ? AND jbp.entity_type = 'BOOKING_PASSENGER'
+                JOIN "BookingPassenger" bp ON bp.booking_passenger_id = jbp.domain_id
+                JOIN "Booking" b ON b.booking_id = bp.booking_id AND b.booking_status = 'Confirmed'
+                JOIN "Cruise" c ON c.cruise_id = b.cruise_id AND c.status = 'COMPLETED'
+                JOIN "CruiseCheckin" ck ON ck.booking_passenger_id = bp.booking_passenger_id AND ck.checkin_status = 'Completed'
                 WHERE d.target_intent = 'FULFILL'
                 """, datasetId);
         long reconciledV3CancelledOrNoShow = queryLong("""
-                SELECT COUNT(*) FROM casms_history_input.v3_demand d
+                SELECT COUNT(*)
+                FROM casms_history_input.v3_demand d
                 JOIN casms_history_input.import_journal jp
                      ON jp.source_key = d.passenger_key AND jp.dataset_id = ? AND jp.entity_type = 'PASSENGER'
+                JOIN "Passenger" p ON p.passenger_id = jp.domain_id
                 WHERE d.target_intent = 'CANCEL_OR_NO_SHOW'
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM "ServiceRequest" sr
+                      JOIN "Service" sv ON sv.service_id = sr.service_id AND sv.service_code = d.catalog_hint
+                      JOIN "ServiceUsage" su ON su.service_request_id = sr.service_request_id
+                      JOIN "Charge" ch ON ch.source_reference_id = su.service_usage_id AND ch.net_amount > 0
+                      WHERE sr.passenger_id = p.passenger_id
+                  )
                 """, datasetId);
         long reconciledV3Voided = queryLong("""
-                SELECT COUNT(*) FROM casms_history_input.v3_demand d
+                SELECT COUNT(*)
+                FROM casms_history_input.v3_demand d
                 JOIN casms_history_input.import_journal jp
                      ON jp.source_key = d.passenger_key AND jp.dataset_id = ? AND jp.entity_type = 'PASSENGER'
+                JOIN "OnboardAccountMember" m ON m.passenger_id = jp.domain_id
+                JOIN "OnboardAccount" oa ON oa.onboard_account_id = m.onboard_account_id AND oa.status = 'CLOSED'
+                JOIN "FinalSettlement" fs ON fs.onboard_account_id = oa.onboard_account_id
+                     AND fs.status = 'Completed' AND fs.outstanding_balance_snapshot = 0
                 WHERE d.target_intent = 'VOID_AFTER_SALE'
                 """, datasetId);
         long totalReconciledV3Demands = reconciledV3Fulfilled + reconciledV3CancelledOrNoShow + reconciledV3Voided;
@@ -347,6 +370,31 @@ public class HistoricalImportVerifier {
         counts.put("v3DemandsVoided", reconciledV3Voided);
         if (totalReconciledV3Demands != expV3Demands) {
             failed.add("V3_DEMAND_RECONCILIATION_MISMATCH:exp=" + expV3Demands + ",act=" + totalReconciledV3Demands);
+        }
+
+        // E05 / RELEASE-09E: Per-voyage gross fare financial reconciliation across all 12 voyages
+        long voyageFareMismatches = queryLong("""
+                SELECT COUNT(*) FROM (
+                    SELECT v.voyage_key,
+                           COALESCE(SUM(sb.expected_fare_gross_vnd), 0) AS exp_fare
+                    FROM casms_history_input.voyage v
+                    LEFT JOIN casms_history_input.booking sb
+                           ON sb.voyage_key = v.voyage_key AND sb.target_status = 'CONFIRMED'
+                    GROUP BY v.voyage_key
+                ) exp_v
+                JOIN casms_history_input.import_journal jc
+                     ON jc.source_key = exp_v.voyage_key AND jc.dataset_id = ? AND jc.entity_type = 'CRUISE'
+                LEFT JOIN (
+                    SELECT b.cruise_id, COALESCE(SUM(b.agreed_fare_amount), 0) AS act_fare
+                    FROM "Booking" b
+                    WHERE b.booking_status = 'Confirmed'
+                    GROUP BY b.cruise_id
+                ) act_v ON act_v.cruise_id = jc.domain_id
+                WHERE COALESCE(act_v.act_fare, 0) <> exp_v.exp_fare
+                """, datasetId);
+        counts.put("voyageFareMismatches", voyageFareMismatches);
+        if (voyageFareMismatches > 0L) {
+            failed.add("PER_VOYAGE_GROSS_FARE_MISMATCH:" + voyageFareMismatches);
         }
 
         // Source staging table coverage (all 39 staging tables excl. journal/checkpoint)

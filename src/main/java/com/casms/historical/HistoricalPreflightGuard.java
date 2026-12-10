@@ -69,15 +69,16 @@ public class HistoricalPreflightGuard {
         // Check Flyway lineage compatibility (full history, no LIMIT 10)
         String lineage = detectFlywayLineage(blockers);
 
-        // Existing domain counts (read-only)
-        long cruises = safeCount("\"Cruise\"");
-        long bookings = safeCount("\"Booking\"");
-        long passengers = safeCount("\"Passenger\"");
-        long users = safeCount("\"User\"");
-        long payments = safeCount("\"Payment\"");
-        long suppliers = safeCount("\"Supplier\"");
-        long packages = safeCount("\"SupplierContractOffering\"");
-        long invoices = safeCount("\"Invoice\"");
+        // Existing domain counts (read-only; fail closed if mandatory tables are unreadable)
+        long cruises = safeCount("\"Cruise\"", blockers);
+        long bookings = safeCount("\"Booking\"", blockers);
+        long passengers = safeCount("\"Passenger\"", blockers);
+        long users = safeCount("\"User\"", blockers);
+        long payments = safeCount("\"Payment\"", blockers);
+        long suppliers = safeCount("\"Supplier\"", blockers);
+        long packages = safeCount("\"SupplierContractOffering\"", blockers);
+        long invoices = safeCount("\"Invoice\"", blockers);
+        long onboardAccounts = safeCount("\"OnboardAccount\"", blockers);
 
         domainCounts.put("cruises", cruises);
         domainCounts.put("bookings", bookings);
@@ -87,50 +88,124 @@ public class HistoricalPreflightGuard {
         domainCounts.put("suppliers", suppliers);
         domainCounts.put("supplierOfferings", packages);
         domainCounts.put("invoices", invoices);
+        domainCounts.put("onboardAccounts", onboardAccounts);
 
         boolean stagingExists = Boolean.TRUE.equals(jdbc.queryForObject(
                 "SELECT EXISTS(SELECT 1 FROM information_schema.schemata WHERE schema_name = 'casms_history_input')",
                 Boolean.class));
         domainCounts.put("stagingSchemaExists", stagingExists ? 1L : 0L);
 
-        boolean journalExists = Boolean.TRUE.equals(jdbc.queryForObject(
-                "SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema='casms_history_input' AND table_name='import_journal')",
-                Boolean.class));
+        boolean journalExists = stagingExists && tableExists("casms_history_input", "import_journal");
         long existingJournalRows = journalExists
                 ? queryLong("SELECT COUNT(*) FROM casms_history_input.import_journal WHERE dataset_id = ?", config.getDatasetId())
                 : 0L;
         domainCounts.put("existingDatasetJournalRows", existingJournalRows);
 
-        // BE-P0-12 / RELEASE-03: Real-customer & simulation isolation check on deployed target
-        if (deployedTarget) {
-            String envClass = config.getEnvironmentClassification() == null
-                    ? "" : config.getEnvironmentClassification().trim().toUpperCase();
-            if ("PRODUCTION".equals(envClass) && !config.isApprovedProductionIsolation()) {
-                blockers.add("PRODUCTION_ISOLATION_REQUIRED: Synthetic historical import blocked on PRODUCTION.");
-            }
-            if (config.isSimulationModeEnabled() && !List.of("QA", "DEMO").contains(envClass)) {
-                blockers.add("SIMULATION_ISOLATION_REQUIRED: Simulation mode requires verified QA or DEMO target, got=" + envClass);
-            }
-            if ((bookings > 0 || payments > 0) && existingJournalRows == 0
-                    && ("PRODUCTION".equals(envClass) || config.isSimulationModeEnabled())) {
-                blockers.add("REAL_CUSTOMER_DATA_DETECTED: Existing non-historical bookings=" + bookings
-                        + ", payments=" + payments + " on target env=" + envClass + ".");
+        // RELEASE-09B: Row-level real-data detection (NOT existingJournalRows == 0).
+        // Detect any operational record NOT owned by this datasetId in import_journal.
+        long nonHistoricalBookings = journalExists
+                ? queryLong("""
+                        SELECT COUNT(*) FROM "Booking" b
+                        WHERE b.booking_id NOT IN (
+                            SELECT domain_id FROM casms_history_input.import_journal
+                            WHERE dataset_id = ? AND entity_type = 'BOOKING'
+                        )
+                        """, config.getDatasetId())
+                : Math.max(0L, bookings);
+        long nonHistoricalPayments = journalExists
+                ? queryLong("""
+                        SELECT COUNT(*) FROM "Payment" p
+                        WHERE p.payment_id NOT IN (
+                            SELECT domain_id FROM casms_history_input.import_journal
+                            WHERE dataset_id = ? AND entity_type = 'PAYMENT'
+                        )
+                        """, config.getDatasetId())
+                : Math.max(0L, payments);
+        long nonHistoricalInvoices = journalExists
+                ? queryLong("""
+                        SELECT COUNT(*) FROM "Invoice" i
+                        WHERE i.invoice_id NOT IN (
+                            SELECT domain_id FROM casms_history_input.import_journal
+                            WHERE dataset_id = ? AND entity_type = 'INVOICE'
+                        )
+                        """, config.getDatasetId())
+                : Math.max(0L, invoices);
+        long nonHistoricalAccounts = journalExists
+                ? queryLong("""
+                        SELECT COUNT(*) FROM "OnboardAccount" a
+                        WHERE a.onboard_account_id NOT IN (
+                            SELECT domain_id FROM casms_history_input.import_journal
+                            WHERE dataset_id = ? AND entity_type = 'ONBOARD_ACCOUNT'
+                        )
+                        """, config.getDatasetId())
+                : Math.max(0L, onboardAccounts);
+        domainCounts.put("nonHistoricalBookings", nonHistoricalBookings);
+        domainCounts.put("nonHistoricalPayments", nonHistoricalPayments);
+        domainCounts.put("nonHistoricalInvoices", nonHistoricalInvoices);
+        domainCounts.put("nonHistoricalAccounts", nonHistoricalAccounts);
+
+        // RELEASE-09B: Independently provisioned database-side target identity verification (when table exists)
+        if (tableExists("public", "casms_target_identity")) {
+            var idRows = jdbc.queryForList(
+                    "SELECT target_database_id, environment_classification, isolated_target_marker FROM public.casms_target_identity LIMIT 2");
+            if (idRows.size() != 1) {
+                blockers.add("TARGET_IDENTITY_METADATA_INVALID: expected 1 row in public.casms_target_identity, found=" + idRows.size());
+            } else {
+                var row = idRows.getFirst();
+                String dbTargetId = row.get("target_database_id") == null ? "" : row.get("target_database_id").toString().trim();
+                String dbEnvClass = row.get("environment_classification") == null ? "" : row.get("environment_classification").toString().trim().toUpperCase();
+                String dbMarker = row.get("isolated_target_marker") == null ? "" : row.get("isolated_target_marker").toString().trim();
+                if ("PRODUCTION".equals(dbEnvClass) && config.isSimulationModeEnabled()) {
+                    blockers.add("TARGET_DB_IS_PRODUCTION: Simulation mode strictly forbidden regardless of caller flags.");
+                }
+                if (config.getExpectedTargetId() != null && !config.getExpectedTargetId().isBlank()
+                        && !config.getExpectedTargetId().trim().equals(dbTargetId)) {
+                    blockers.add("TARGET_DATABASE_ID_MISMATCH: expected=" + config.getExpectedTargetId().trim() + ", db=" + dbTargetId);
+                }
+                if (config.getEnvironmentClassification() != null && !config.getEnvironmentClassification().isBlank()
+                        && !config.getEnvironmentClassification().trim().equalsIgnoreCase(dbEnvClass)) {
+                    blockers.add("TARGET_ENVIRONMENT_MISMATCH: caller=" + config.getEnvironmentClassification().trim() + ", db=" + dbEnvClass);
+                }
+                if (config.getIsolatedDemoTargetMarker() != null && !config.getIsolatedDemoTargetMarker().isBlank()
+                        && !config.getIsolatedDemoTargetMarker().trim().equals(dbMarker)) {
+                    blockers.add("TARGET_ISOLATION_MARKER_MISMATCH: caller=" + config.getIsolatedDemoTargetMarker().trim() + ", db=" + dbMarker);
+                }
             }
         }
 
-        // BE-P0-12: Collision checks when staging schema is loaded
+        // BE-P0-12 / RELEASE-09B: Real-customer & simulation isolation check (row-level, never bypassed by journal existence)
+        if (deployedTarget || config.isSimulationModeEnabled()) {
+            String envClass = config.getEnvironmentClassification() == null
+                    ? "" : config.getEnvironmentClassification().trim().toUpperCase();
+            if (deployedTarget && "PRODUCTION".equals(envClass) && !config.isApprovedProductionIsolation()) {
+                blockers.add("PRODUCTION_ISOLATION_REQUIRED: Synthetic historical import blocked on PRODUCTION.");
+            }
+            if (deployedTarget && config.isSimulationModeEnabled() && !List.of("QA", "DEMO").contains(envClass)) {
+                blockers.add("SIMULATION_ISOLATION_REQUIRED: Simulation mode requires verified QA or DEMO target, got=" + envClass);
+            }
+            if (nonHistoricalBookings > 0 || nonHistoricalPayments > 0 || nonHistoricalInvoices > 0 || nonHistoricalAccounts > 0) {
+                blockers.add("REAL_CUSTOMER_DATA_DETECTED: nonHistoricalBookings=" + nonHistoricalBookings
+                        + ", nonHistoricalPayments=" + nonHistoricalPayments
+                        + ", nonHistoricalInvoices=" + nonHistoricalInvoices
+                        + ", nonHistoricalAccounts=" + nonHistoricalAccounts);
+            }
+        }
+
+        // BE-P0-12 / RELEASE-09B: Collision checks (safe when import_journal does not yet exist — branch in Java)
         if (stagingExists && tableExists("casms_history_input", "voyage")) {
-            long voyageCodeCollisions = queryLong("""
-                    SELECT COUNT(*) FROM casms_history_input.voyage v
-                    JOIN "Cruise" c ON c.cruise_code = v.voyage_key
-                    WHERE NOT EXISTS (
-                        SELECT 1 FROM information_schema.tables t
-                        WHERE t.table_schema='casms_history_input' AND t.table_name='import_journal'
-                    ) OR c.cruise_id NOT IN (
-                        SELECT domain_id FROM casms_history_input.import_journal
-                        WHERE dataset_id = ? AND entity_type = 'CRUISE'
-                    )
-                    """, config.getDatasetId());
+            long voyageCodeCollisions = journalExists
+                    ? queryLong("""
+                            SELECT COUNT(*) FROM casms_history_input.voyage v
+                            JOIN "Cruise" c ON c.cruise_code = v.voyage_key
+                            WHERE c.cruise_id NOT IN (
+                                SELECT domain_id FROM casms_history_input.import_journal
+                                WHERE dataset_id = ? AND entity_type = 'CRUISE'
+                            )
+                            """, config.getDatasetId())
+                    : queryLong("""
+                            SELECT COUNT(*) FROM casms_history_input.voyage v
+                            JOIN "Cruise" c ON c.cruise_code = v.voyage_key
+                            """);
             collisions.put("voyageCodeCollisions", voyageCodeCollisions);
             if (voyageCodeCollisions > 0) {
                 blockers.add("COLLISION_VOYAGE_CODE: count=" + voyageCodeCollisions);
@@ -138,17 +213,19 @@ public class HistoricalPreflightGuard {
         }
 
         if (stagingExists && tableExists("casms_history_input", "booking")) {
-            long bookingCodeCollisions = queryLong("""
-                    SELECT COUNT(*) FROM casms_history_input.booking sb
-                    JOIN "Booking" b ON b.booking_reference = sb.booking_key
-                    WHERE NOT EXISTS (
-                        SELECT 1 FROM information_schema.tables t
-                        WHERE t.table_schema='casms_history_input' AND t.table_name='import_journal'
-                    ) OR b.booking_id NOT IN (
-                        SELECT domain_id FROM casms_history_input.import_journal
-                        WHERE dataset_id = ? AND entity_type = 'BOOKING'
-                    )
-                    """, config.getDatasetId());
+            long bookingCodeCollisions = journalExists
+                    ? queryLong("""
+                            SELECT COUNT(*) FROM casms_history_input.booking sb
+                            JOIN "Booking" b ON b.booking_reference = sb.booking_key
+                            WHERE b.booking_id NOT IN (
+                                SELECT domain_id FROM casms_history_input.import_journal
+                                WHERE dataset_id = ? AND entity_type = 'BOOKING'
+                            )
+                            """, config.getDatasetId())
+                    : queryLong("""
+                            SELECT COUNT(*) FROM casms_history_input.booking sb
+                            JOIN "Booking" b ON b.booking_reference = sb.booking_key
+                            """);
             collisions.put("bookingCodeCollisions", bookingCodeCollisions);
             if (bookingCodeCollisions > 0) {
                 blockers.add("COLLISION_BOOKING_CODE: count=" + bookingCodeCollisions);
@@ -156,17 +233,19 @@ public class HistoricalPreflightGuard {
         }
 
         if (stagingExists && tableExists("casms_history_input", "payment")) {
-            long paymentRefCollisions = queryLong("""
-                    SELECT COUNT(*) FROM casms_history_input.payment sp
-                    JOIN "Payment" p ON p.processor_reference = sp.payment_key
-                    WHERE NOT EXISTS (
-                        SELECT 1 FROM information_schema.tables t
-                        WHERE t.table_schema='casms_history_input' AND t.table_name='import_journal'
-                    ) OR p.payment_id NOT IN (
-                        SELECT domain_id FROM casms_history_input.import_journal
-                        WHERE dataset_id = ? AND entity_type = 'PAYMENT'
-                    )
-                    """, config.getDatasetId());
+            long paymentRefCollisions = journalExists
+                    ? queryLong("""
+                            SELECT COUNT(*) FROM casms_history_input.payment sp
+                            JOIN "Payment" p ON p.processor_reference = sp.payment_key
+                            WHERE p.payment_id NOT IN (
+                                SELECT domain_id FROM casms_history_input.import_journal
+                                WHERE dataset_id = ? AND entity_type = 'PAYMENT'
+                            )
+                            """, config.getDatasetId())
+                    : queryLong("""
+                            SELECT COUNT(*) FROM casms_history_input.payment sp
+                            JOIN "Payment" p ON p.processor_reference = sp.payment_key
+                            """);
             collisions.put("paymentRefCollisions", paymentRefCollisions);
             if (paymentRefCollisions > 0) {
                 blockers.add("COLLISION_PAYMENT_REF: count=" + paymentRefCollisions);
@@ -234,6 +313,11 @@ public class HistoricalPreflightGuard {
             if (createdAt.isAfter(Instant.now().plusSeconds(60))) {
                 throw new IllegalStateException("BACKUP_MANIFEST_FUTURE_TIMESTAMP: " + createdAtStr);
             }
+            int maxAgeHours = Math.max(1, config.getMaxBackupAgeHours());
+            if (createdAt.isBefore(Instant.now().minusSeconds(maxAgeHours * 3600L))) {
+                throw new IllegalStateException("BACKUP_MANIFEST_EXPIRED: createdAt=" + createdAtStr
+                        + " exceeds maxBackupAgeHours=" + maxAgeHours);
+            }
         } catch (IllegalStateException ise) {
             throw ise;
         } catch (Exception ex) {
@@ -257,12 +341,17 @@ public class HistoricalPreflightGuard {
                 throw new IllegalStateException("BACKUP_ARTIFACT_MISSING: " + artifactPath);
             }
             try {
-                byte[] bytes = Files.readAllBytes(ap);
-                if (bytes.length == 0) {
+                long fileSize = Files.size(ap);
+                if (fileSize <= 0) {
                     throw new IllegalStateException("BACKUP_ARTIFACT_EMPTY: " + artifactPath);
                 }
-                var md = java.security.MessageDigest.getInstance("SHA-256");
-                String actualSha = java.util.HexFormat.of().formatHex(md.digest(bytes));
+                if (manifest.get("artifactSizeBytes") != null) {
+                    long expectedSize = Long.parseLong(manifest.get("artifactSizeBytes").toString().trim());
+                    if (expectedSize != fileSize) {
+                        throw new IllegalStateException("BACKUP_ARTIFACT_SIZE_MISMATCH: expected=" + expectedSize + ", actual=" + fileSize);
+                    }
+                }
+                String actualSha = computeStreamingSha256(ap);
                 if (!actualSha.equalsIgnoreCase(sha)) {
                     throw new IllegalStateException("BACKUP_ARTIFACT_SHA256_MISMATCH: expected=" + sha + ", actual=" + actualSha);
                 }
@@ -323,12 +412,44 @@ public class HistoricalPreflightGuard {
                             + "or a providerSnapshotId backed by a verified providerSnapshotReceiptPath.");
         }
 
-        // R05: Never accept self-declared restoreVerified=true as sole evidence; require restoreVerificationEvidenceRef
+        // RELEASE-09C: Verify actual restore evidence file (never accept bare non-empty string or self-declared boolean)
         String restoreEvidenceRef = manifest.get("restoreVerificationEvidenceRef") == null
                 ? "" : manifest.get("restoreVerificationEvidenceRef").toString().trim();
         if (restoreEvidenceRef.isEmpty()) {
             throw new IllegalStateException(
-                    "BACKUP_RESTORE_EVIDENCE_MISSING: restoreVerificationEvidenceRef is required (self-declared restoreVerified=true alone is insufficient).");
+                    "BACKUP_RESTORE_EVIDENCE_MISSING: restoreVerificationEvidenceRef is required.");
+        }
+        Path restoreEvPath = Path.of(restoreEvidenceRef);
+        if (!Files.exists(restoreEvPath) || !Files.isRegularFile(restoreEvPath)) {
+            throw new IllegalStateException("BACKUP_RESTORE_EVIDENCE_FILE_MISSING: " + restoreEvidenceRef);
+        }
+        String expectedRestoreSha = manifest.get("restoreEvidenceSha256") == null
+                ? "" : manifest.get("restoreEvidenceSha256").toString().trim();
+        try {
+            if (!expectedRestoreSha.isEmpty()) {
+                String actualRestoreSha = computeStreamingSha256(restoreEvPath);
+                if (!actualRestoreSha.equalsIgnoreCase(expectedRestoreSha)) {
+                    throw new IllegalStateException("BACKUP_RESTORE_EVIDENCE_SHA256_MISMATCH: expected=" + expectedRestoreSha + ", actual=" + actualRestoreSha);
+                }
+            }
+            Map<String, Object> restoreEv = MAPPER.readValue(Files.readString(restoreEvPath), new TypeReference<>() {});
+            String restoreStatus = restoreEv.get("restoreStatus") == null ? "" : restoreEv.get("restoreStatus").toString().trim();
+            if (!"PASSED".equalsIgnoreCase(restoreStatus)) {
+                throw new IllegalStateException("BACKUP_RESTORE_EVIDENCE_NOT_PASSED: status=" + restoreStatus);
+            }
+            String evBackupSha = restoreEv.get("sourceBackupSha256") == null ? "" : restoreEv.get("sourceBackupSha256").toString().trim();
+            if (!sha.equalsIgnoreCase(evBackupSha)) {
+                throw new IllegalStateException("BACKUP_RESTORE_EVIDENCE_BACKUP_SHA_MISMATCH: manifest=" + sha + ", restoreEvidence=" + evBackupSha);
+            }
+            String evSourceTarget = restoreEv.get("sourceTargetDatabaseId") == null ? "" : restoreEv.get("sourceTargetDatabaseId").toString().trim();
+            String evRestoreTarget = restoreEv.get("restoreTargetDatabaseId") == null ? "" : restoreEv.get("restoreTargetDatabaseId").toString().trim();
+            if (!targetDbId.equals(evSourceTarget) || evRestoreTarget.isEmpty() || targetDbId.equals(evRestoreTarget)) {
+                throw new IllegalStateException("BACKUP_RESTORE_EVIDENCE_TARGET_INVALID: source=" + evSourceTarget + ", restoreTarget=" + evRestoreTarget);
+            }
+        } catch (IllegalStateException ise) {
+            throw ise;
+        } catch (Exception ex) {
+            throw new IllegalStateException("BACKUP_RESTORE_EVIDENCE_INVALID_JSON: " + ex.getMessage(), ex);
         }
         String approver = manifest.get("authorizedApprovedBy") == null ? "" : manifest.get("authorizedApprovedBy").toString().trim();
         if (approver.isEmpty()) {
@@ -397,11 +518,24 @@ public class HistoricalPreflightGuard {
         return Boolean.TRUE.equals(exists);
     }
 
-    private long safeCount(String quotedTable) {
+    private static String computeStreamingSha256(Path filePath) throws Exception {
+        var md = java.security.MessageDigest.getInstance("SHA-256");
+        byte[] buf = new byte[65536];
+        try (var in = Files.newInputStream(filePath)) {
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                md.update(buf, 0, n);
+            }
+        }
+        return java.util.HexFormat.of().formatHex(md.digest());
+    }
+
+    private long safeCount(String quotedTable, List<String> blockers) {
         try {
             Long c = jdbc.queryForObject("SELECT COUNT(*) FROM " + quotedTable, Long.class);
             return c == null ? 0L : c;
         } catch (Exception ex) {
+            blockers.add("DOMAIN_TABLE_UNREADABLE:" + quotedTable + ":" + ex.getClass().getSimpleName());
             return -1L;
         }
     }

@@ -123,12 +123,18 @@ public class HistoricalResolutionPlanner {
         // 6. R09: Canonical deterministic planHash bound to target DB, commit SHA, BOTH fixtures & digests,
         // lineage, resolved routes/ports, requirements, allocations, safety verifiers, staff & duties
         String currentDb = jdbc.queryForObject("SELECT current_database()", String.class);
+        String targetStateFp = jdbc.queryForObject("""
+                SELECT 'ships=' || (SELECT COUNT(*) FROM "Ship")
+                    || '|cabins=' || (SELECT COUNT(*) FROM "Cabin")
+                    || '|suppliers=' || (SELECT COUNT(*) FROM "Supplier")
+                """, String.class);
         StringBuilder canonical = new StringBuilder();
         canonical.append("dataset=").append(datasetId)
                 .append("|simulationMode=").append(config.isSimulationModeEnabled())
                 .append("|simulationApprovalRef=").append(config.getSimulationApprovalRef() == null ? "" : config.getSimulationApprovalRef().trim())
                 .append("|isolatedDemoMarker=").append(config.getIsolatedDemoTargetMarker() == null ? "" : config.getIsolatedDemoTargetMarker().trim())
                 .append("|targetDb=").append(currentDb)
+                .append("|targetStateFp=").append(targetStateFp)
                 .append("|targetId=").append(config.getExpectedTargetId() == null ? "" : config.getExpectedTargetId().trim())
                 .append("|commitSha=").append(config.getExpectedCommitSha() == null ? "" : config.getExpectedCommitSha().trim())
                 .append("|fixtureSha=").append(fixtureSha)

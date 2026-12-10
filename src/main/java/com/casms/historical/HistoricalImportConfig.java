@@ -49,13 +49,14 @@ public class HistoricalImportConfig {
     private String allowedDeployedDbName = "";
     private String expectedTargetId = "";
     private String deployedPgUrl = "";
-    private String environmentClassification = "QA";
+    private String environmentClassification = "";
     private boolean approvedProductionIsolation = false;
     private boolean simulationModeEnabled = false;
     private String simulationApprovalRef = "";
     private String isolatedDemoTargetMarker = "";
     private boolean requireIsolatedMarker = true;
     private boolean externalSideEffectsDisabled = true;
+    private int maxBackupAgeHours = 24;
 
     public void assertSafeQaTarget(String jdbcUrl) {
         if (!enabled) {
@@ -146,10 +147,10 @@ public class HistoricalImportConfig {
         if (!hasRequiredSslMode(jdbcUri.getQuery()) || !hasRequiredSslMode(pgUri.getQuery())) {
             throw new IllegalStateException("BLOCKED: Both JDBC and PostgreSQL URLs must enforce SSL (sslmode=require|verify-ca|verify-full).");
         }
-        // 5. Environment classification guard
+        // 5. Environment classification guard (no implicit QA fallback for deployed targets)
         String envClass = environmentClassification == null ? "" : environmentClassification.trim().toUpperCase(Locale.ROOT);
-        if (!List.of("QA", "DEMO", "STAGING", "PRODUCTION").contains(envClass)) {
-            throw new IllegalStateException("BLOCKED: Invalid environmentClassification '" + environmentClassification + "'. Allowed: QA, DEMO, STAGING, PRODUCTION.");
+        if (envClass.isEmpty() || !List.of("QA", "DEMO", "STAGING", "PRODUCTION").contains(envClass)) {
+            throw new IllegalStateException("BLOCKED: Explicit environmentClassification is required for deployed target (QA, DEMO, STAGING, PRODUCTION), got '" + environmentClassification + "'.");
         }
         if ("PRODUCTION".equals(envClass) && simulationModeEnabled) {
             throw new IllegalStateException("BLOCKED: A04/RELEASE-03 simulationModeEnabled is strictly forbidden on PRODUCTION.");

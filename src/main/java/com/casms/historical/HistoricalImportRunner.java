@@ -89,87 +89,118 @@ public class HistoricalImportRunner implements ApplicationRunner {
             return;
         }
 
-        try (HistoricalImportJournal.DatasetLockHandle ignoredLock = journal.acquireDatasetLock(datasetId)) {
+        // RELEASE-09B: Read-only modes (plan, verify) NEVER create/modify control tables or mutate DB state
+        if ("plan".equals(mode)) {
+            var preflight = preflightGuard.inspect(config, deployProfile);
+            if (!preflight.passed()) {
+                throw new IllegalStateException("Refusing PLAN due to preflight blockers: " + preflight.blockers());
+            }
+            var plan = planner.buildDryRunPlan(datasetId);
+            log.info("HISTORICAL_PLAN dataset={} fixtureSha={} workforceFixtureSha={} lineage={} lineageChecksums={} planHash={} goForApply={} resolvedReqs={}/{} resolvedAllocs={} resolvedSafety={}/{} resolvedStaff={}/{} blockers={} wfBlockers={}",
+                    plan.datasetId(), plan.fixtureSha256(), plan.workforceFixtureSha256(), plan.flywayLineage(), plan.lineageChecksums(),
+                    plan.planHash(), plan.goForApply(),
+                    plan.workforceReport().resolvedRequirements().size(), plan.workforceReport().totalRequirementRows(),
+                    plan.workforceReport().resolvedAllocations().size(),
+                    plan.workforceReport().resolvedSafetyEvidence().size(), plan.workforceReport().totalSafetyRows(),
+                    plan.workforceReport().resolvedInternalStaff().size(), plan.workforceReport().totalInternalStaffRows(),
+                    plan.blockers(), plan.workforceReport().blockers());
+            if (!plan.goForApply()) {
+                throw new IllegalStateException("Dry-run plan NO-GO: unresolved blockers present.");
+            }
+            int exitCode = SpringApplication.exit(appContext, () -> 0);
+            System.exit(exitCode);
+            return;
+        }
+
+        if ("verify".equals(mode)) {
+            var report = verifier.verify(datasetId);
+            log.info("HISTORICAL_VERIFY dataset={} passed={} counts={} totals={} failedGates={}",
+                    report.datasetId(), report.passed(), report.domainCounts(),
+                    report.financialTotals(), report.failedGates());
+            if (!report.passed()) {
+                throw new IllegalStateException("Historical verification NO-GO: " + report.failedGates());
+            }
+            int exitCode = SpringApplication.exit(appContext, () -> 0);
+            System.exit(exitCode);
+            return;
+        }
+
+        if (!"apply".equals(mode)) {
+            throw new IllegalArgumentException("Unsupported historical import mode: " + mode);
+        }
+
+        try (HistoricalImportJournal.DatasetLockHandle lockHandle = journal.acquireDatasetLock(datasetId)) {
+            if (deployProfile) {
+                preflightGuard.verifyBackupManifest(config);
+            }
+            var preflight = preflightGuard.inspect(config, deployProfile);
+            if (!preflight.passed()) {
+                throw new IllegalStateException("Refusing APPLY due to preflight/collision blockers: " + preflight.blockers());
+            }
             journal.ensureControlTables();
-            switch (mode) {
-                case "plan" -> {
-                    if (deployProfile) {
-                        var preflight = preflightGuard.inspect(config, true);
-                        if (!preflight.passed()) {
-                            throw new IllegalStateException("Refusing deployed PLAN due to preflight blockers: " + preflight.blockers());
-                        }
-                    }
-                    var plan = planner.buildDryRunPlan(datasetId);
-                    log.info("HISTORICAL_PLAN dataset={} fixtureSha={} workforceFixtureSha={} lineage={} lineageChecksums={} planHash={} goForApply={} resolvedReqs={}/{} resolvedAllocs={} resolvedSafety={}/{} resolvedStaff={}/{} blockers={} wfBlockers={}",
-                            plan.datasetId(), plan.fixtureSha256(), plan.workforceFixtureSha256(), plan.flywayLineage(), plan.lineageChecksums(),
-                            plan.planHash(), plan.goForApply(),
-                            plan.workforceReport().resolvedRequirements().size(), plan.workforceReport().totalRequirementRows(),
-                            plan.workforceReport().resolvedAllocations().size(),
-                            plan.workforceReport().resolvedSafetyEvidence().size(), plan.workforceReport().totalSafetyRows(),
-                            plan.workforceReport().resolvedInternalStaff().size(), plan.workforceReport().totalInternalStaffRows(),
-                            plan.blockers(), plan.workforceReport().blockers());
-                    if (!plan.goForApply()) {
-                        throw new IllegalStateException("Dry-run plan NO-GO: unresolved blockers present.");
-                    }
-                }
-                case "apply" -> {
-                    if (deployProfile) {
-                        preflightGuard.verifyBackupManifest(config);
-                        var preflight = preflightGuard.inspect(config, true);
-                        if (!preflight.passed()) {
-                            throw new IllegalStateException("Refusing deployed APPLY due to preflight/collision blockers: " + preflight.blockers());
-                        }
-                    }
-                    // Revalidate resolved plan & hash INSIDE the session-bound advisory lock (BE-P0-05/13)
-                    var plan = planner.buildDryRunPlan(datasetId);
-                    if (!plan.goForApply()) {
-                        throw new IllegalStateException("Refusing apply: dry-run plan has unresolved blockers.");
-                    }
-                    String approved = config.getApprovedPlanHash();
-                    if (approved == null || !approved.trim().equalsIgnoreCase(plan.planHash())) {
-                        throw new IllegalStateException(
-                                "Refusing apply: approvedPlanHash does not match current planHash=" + plan.planHash());
-                    }
-                    // R08: Idempotent retry short-circuit — if PHASE_D_FINANCE already completed for this planHash and domain verifies PASS, skip cleanly
-                    var existingVerify = verifier.verify(datasetId);
-                    if (existingVerify.passed()) {
-                        log.info("HISTORICAL_APPLY_IDEMPOTENT_NOOP dataset={} planHash={} counts={} totals={}",
-                                datasetId, plan.planHash(), existingVerify.domainCounts(), existingVerify.financialTotals());
-                        break;
-                    }
-                    List<String> committedPhases = new ArrayList<>();
+            lockHandle.assertLockStillHeld();
+
+            // Revalidate resolved plan & hash INSIDE the session-bound target + dataset advisory locks (BE-P0-05/13)
+            var plan = planner.buildDryRunPlan(datasetId);
+            if (!plan.goForApply()) {
+                throw new IllegalStateException("Refusing apply: dry-run plan has unresolved blockers.");
+            }
+            String approved = config.getApprovedPlanHash();
+            if (approved == null || !approved.trim().equalsIgnoreCase(plan.planHash())) {
+                throw new IllegalStateException(
+                        "Refusing apply: approvedPlanHash does not match current planHash=" + plan.planHash());
+            }
+
+            // R08 / RELEASE-09D: Idempotent retry short-circuit — if already VERIFIED and passes full VERIFY, clean NOOP
+            var existingVerify = verifier.verify(datasetId);
+            if (existingVerify.passed()) {
+                journal.recordCheckpoint(datasetId, "STATE_VERIFIED", plan.planHash(), "COMPLETED", "Idempotent verified retry");
+                log.info("HISTORICAL_APPLY_IDEMPOTENT_NOOP dataset={} planHash={} counts={} totals={}",
+                        datasetId, plan.planHash(), existingVerify.domainCounts(), existingVerify.financialTotals());
+            } else {
+                // RELEASE-09D: Durable phase state machine with planHash conflict check & session lock verification per phase
+                List<String> committedPhases = new ArrayList<>();
+                String currentPhase = "PHASE_A_VOYAGES";
+                try {
+                    journal.assertPhasePlanConsistent(datasetId, "PHASE_A_VOYAGES", plan.planHash());
+                    lockHandle.assertLockStillHeld();
+                    voyageImporter.applyVoyagePhase(plan);
+                    committedPhases.add("VOYAGE_COMPLETE");
+
+                    currentPhase = "PHASE_B_BOOKINGS";
+                    journal.assertPhasePlanConsistent(datasetId, "PHASE_B_BOOKINGS", plan.planHash());
+                    lockHandle.assertLockStillHeld();
+                    bookingImporter.applyBookingPhase(plan);
+                    committedPhases.add("BOOKING_COMPLETE");
+
+                    currentPhase = "PHASE_C_ONBOARD";
+                    journal.assertPhasePlanConsistent(datasetId, "PHASE_C_ONBOARD", plan.planHash());
+                    lockHandle.assertLockStillHeld();
+                    onboardImporter.applyOnboardPhase(plan);
+                    committedPhases.add("ONBOARD_COMPLETE");
+
+                    currentPhase = "PHASE_D_FINANCE";
+                    journal.assertPhasePlanConsistent(datasetId, "PHASE_D_FINANCE", plan.planHash());
+                    lockHandle.assertLockStillHeld();
+                    financeImporter.applyFinancePhase(plan);
+                    committedPhases.add("FINANCE_COMPLETE");
+                } catch (RuntimeException ex) {
                     try {
-                        voyageImporter.applyVoyagePhase(plan);
-                        committedPhases.add("VOYAGE");
-                        bookingImporter.applyBookingPhase(plan);
-                        committedPhases.add("BOOKING");
-                        onboardImporter.applyOnboardPhase(plan);
-                        committedPhases.add("ONBOARD");
-                        financeImporter.applyFinancePhase(plan);
-                        committedPhases.add("FINANCE");
-                    } catch (RuntimeException ex) {
-                        log.error("HISTORICAL_APPLY_FAILED dataset={} committedPhases={} error={}",
-                                datasetId, committedPhases, ex.getMessage());
-                        throw new IllegalStateException(
-                                "Apply stopped after committedPhases=" + committedPhases
-                                        + " (previous committed checkpoints preserved; current phase rolled back): "
-                                        + ex.getMessage(), ex);
-                    }
-                    var verifyReport = verifier.verify(datasetId);
-                    if (!verifyReport.passed()) {
-                        throw new IllegalStateException("Post-apply verification failed: " + verifyReport.failedGates());
-                    }
+                        journal.recordCheckpoint(datasetId, currentPhase, plan.planHash(), "FAILED", ex.getMessage());
+                    } catch (Exception ignored) {}
+                    log.error("HISTORICAL_APPLY_FAILED dataset={} failedPhase={} committedPhases={} error={}",
+                            datasetId, currentPhase, committedPhases, ex.getMessage());
+                    throw new IllegalStateException(
+                            "Apply stopped at " + currentPhase + " after committedPhases=" + committedPhases
+                                    + " (previous committed checkpoints preserved; current phase rolled back): "
+                                    + ex.getMessage(), ex);
                 }
-                case "verify" -> {
-                    var report = verifier.verify(datasetId);
-                    log.info("HISTORICAL_VERIFY dataset={} passed={} counts={} totals={} failedGates={}",
-                            report.datasetId(), report.passed(), report.domainCounts(),
-                            report.financialTotals(), report.failedGates());
-                    if (!report.passed()) {
-                        throw new IllegalStateException("Historical verification NO-GO: " + report.failedGates());
-                    }
+                var verifyReport = verifier.verify(datasetId);
+                if (!verifyReport.passed()) {
+                    journal.recordCheckpoint(datasetId, "STATE_VERIFIED", plan.planHash(), "FAILED", String.valueOf(verifyReport.failedGates()));
+                    throw new IllegalStateException("Post-apply verification failed: " + verifyReport.failedGates());
                 }
-                default -> throw new IllegalArgumentException("Unsupported historical import mode: " + mode);
+                journal.recordCheckpoint(datasetId, "STATE_VERIFIED", plan.planHash(), "COMPLETED", "All verification gates passed");
             }
         }
         int exitCode = SpringApplication.exit(appContext, () -> 0);
