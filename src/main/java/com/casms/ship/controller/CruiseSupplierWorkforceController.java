@@ -24,7 +24,8 @@ import java.util.UUID;
 public class CruiseSupplierWorkforceController {
     private final CruiseSupplierWorkforceService service;
 
-    public record Selection(UUID offeringId, CruiseSupplierWorkforceService.Duty duty,
+    public record Selection(UUID offeringId, Integer quantity, Long expectedPackageRevision,
+                            CruiseSupplierWorkforceService.Duty duty,
                             @Size(max=200) Set<@NotNull UUID> memberIds,
                             UUID teamId, Long expectedTeamRevision,
                             Boolean allowPlanningEstimate) {}
@@ -80,17 +81,22 @@ public class CruiseSupplierWorkforceController {
     @PreAuthorize("hasRole('CRUISE_MANAGER') and hasAuthority('CRUISE_PREPARATION_SUBMIT')")
     public ApiResponse<CruiseSupplierWorkforceService.Assignment> select(@PathVariable UUID cruiseId,
             @Valid @RequestBody Selection input, @AuthenticationPrincipal CasmsPrincipal actor) {
-        if (input.teamId() != null) {
-            return ApiResponse.success(service.selectTeam(
-                    cruiseId, input.teamId(), input.expectedTeamRevision(),
+        int qty = input.quantity() == null ? 1 : input.quantity();
+        Long expectedRev = input.expectedPackageRevision() != null
+                ? input.expectedPackageRevision() : input.expectedTeamRevision();
+        if (input.offeringId() != null) {
+            return ApiResponse.success(service.selectPackage(
+                    cruiseId, input.offeringId(), qty, expectedRev,
                     Boolean.TRUE.equals(input.allowPlanningEstimate()), actor));
         }
-        if (input.offeringId() == null || input.duty() == null || input.memberIds() == null || input.memberIds().isEmpty()) {
-            throw new com.casms.common.exception.BusinessException(
-                    HttpStatus.UNPROCESSABLE_ENTITY, "CRUISE_WORKFORCE_SELECTION_INVALID",
-                    "Cần cung cấp teamId (chọn theo đội) hoặc offeringId + duty + memberIds.");
+        if (input.teamId() != null) {
+            return ApiResponse.success(service.selectTeam(
+                    cruiseId, input.teamId(), qty, expectedRev,
+                    Boolean.TRUE.equals(input.allowPlanningEstimate()), actor));
         }
-        return ApiResponse.success(service.select(cruiseId, input.offeringId(), input.duty(), input.memberIds(), actor));
+        throw new com.casms.common.exception.BusinessException(
+                HttpStatus.UNPROCESSABLE_ENTITY, "CRUISE_WORKFORCE_SELECTION_INVALID",
+                "Cần cung cấp offeringId (và quantity) hoặc teamId để đặt gói dịch vụ nhân lực.");
     }
 
     @DeleteMapping("/{assignmentId}")

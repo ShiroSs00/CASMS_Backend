@@ -47,7 +47,19 @@ public class CruiseSupplierWorkforceService {
     public record Assignment(UUID assignmentId, UUID offeringId, Duty duty, List<UUID> memberIds,
                              UUID teamId, Long teamRevision, Integer headcount, Integer billableDays,
                              String pricingUnit, Integer billableQuantity, BigDecimal unitCostVnd,
-                             BigDecimal totalCostVnd, String currency) {
+                             BigDecimal totalCostVnd, String currency,
+                             Integer orderedQuantity, Integer headcountPerPackage,
+                             Map<String, Integer> roleCounts, String workforceGroup,
+                             String supplyStatus) {
+        public Assignment(UUID assignmentId, UUID offeringId, Duty duty, List<UUID> memberIds,
+                          UUID teamId, Long teamRevision, Integer headcount, Integer billableDays,
+                          String pricingUnit, Integer billableQuantity, BigDecimal unitCostVnd,
+                          BigDecimal totalCostVnd, String currency) {
+            this(assignmentId, offeringId, duty, memberIds, teamId, teamRevision, headcount, billableDays,
+                    pricingUnit, billableQuantity, unitCostVnd, totalCostVnd, currency,
+                    1, headcount, Map.of(), duty == Duty.HOUSEKEEPING ? "HOUSEKEEPING" : "SHIP_CREW",
+                    "PENDING_HANDOVER");
+        }
         public Assignment(UUID assignmentId, UUID offeringId, Duty duty, List<UUID> memberIds) {
             this(assignmentId, offeringId, duty, memberIds, null, null, null, null, null, null, null, null, null);
         }
@@ -135,7 +147,23 @@ public class CruiseSupplierWorkforceService {
                                    UUID teamId, String teamCode, String teamName, Long teamRevisionSnapshot,
                                    Integer headcountSnapshot, Integer billableDaysSnapshot,
                                    String pricingUnit, Integer quantity, BigDecimal unitCostVnd,
-                                   BigDecimal totalCostVnd, String currency) {
+                                   BigDecimal totalCostVnd, String currency,
+                                   Integer orderedQuantity, Integer headcountPerPackage,
+                                   Map<String, Integer> roleCounts, String workforceGroup,
+                                   String supplyStatus, String supplierName) {
+        public AssignmentDetail(UUID assignmentId, UUID offeringId, UUID supplierId, Duty duty,
+                                List<UUID> memberIds, String status,
+                                UUID teamId, String teamCode, String teamName, Long teamRevisionSnapshot,
+                                Integer headcountSnapshot, Integer billableDaysSnapshot,
+                                String pricingUnit, Integer quantity, BigDecimal unitCostVnd,
+                                BigDecimal totalCostVnd, String currency) {
+            this(assignmentId, offeringId, supplierId, duty, memberIds, status,
+                    teamId, teamCode, teamName, teamRevisionSnapshot, headcountSnapshot, billableDaysSnapshot,
+                    pricingUnit, quantity, unitCostVnd, totalCostVnd, currency,
+                    1, headcountSnapshot, Map.of(),
+                    duty == Duty.HOUSEKEEPING ? "HOUSEKEEPING" : "SHIP_CREW",
+                    "PENDING_HANDOVER", null);
+        }
         public AssignmentDetail(UUID assignmentId, UUID offeringId, UUID supplierId, Duty duty,
                                 List<UUID> memberIds, String status) {
             this(assignmentId, offeringId, supplierId, duty, memberIds, status,
@@ -175,13 +203,25 @@ public class CruiseSupplierWorkforceService {
     }
 
     public static int computeBillableQuantity(String pricingUnit, int headcount, int chargeableDays) {
+        return computeBillableQuantity(pricingUnit, 1, headcount, chargeableDays);
+    }
+
+    public static int computeBillableQuantity(
+            String pricingUnit, int orderedQuantity, int headcountPerPackage, int chargeableDays) {
+        if (orderedQuantity <= 0) {
+            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "WORKFORCE_QUANTITY_INVALID",
+                    "Số lượng gói đặt mua phải là số nguyên dương.");
+        }
         String unit = pricingUnit == null ? "" : pricingUnit.trim().toUpperCase(Locale.ROOT);
+        int days = Math.max(1, chargeableDays);
+        int totalHeadcount = Math.max(1, headcountPerPackage) * orderedQuantity;
         return switch (unit) {
-            case "TEAM_TRIP", "TRIP" -> 1;
-            case "TEAM_DAY", "DAY" -> Math.max(1, chargeableDays);
-            case "PERSON_TRIP", "PERSON" -> Math.max(1, headcount);
-            case "PERSON_DAY" -> Math.max(1, headcount) * Math.max(1, chargeableDays);
-            default -> Math.max(1, headcount);
+            case "TEAM_TRIP", "TRIP" -> orderedQuantity;
+            case "TEAM_DAY", "DAY" -> orderedQuantity * days;
+            case "PERSON_TRIP", "PERSON" -> totalHeadcount;
+            case "PERSON_DAY" -> totalHeadcount * days;
+            default -> throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "WORKFORCE_PRICING_UNIT_INVALID",
+                    "Đơn vị tính phí nhân lực không được hỗ trợ: " + pricingUnit);
         };
     }
 
@@ -198,7 +238,12 @@ public class CruiseSupplierWorkforceService {
         OffsetDateTime ret = returnAt.atOffset(java.time.ZoneOffset.UTC);
         int newDays = computeChargeableDays(dep, ret);
         var rows = jdbc.queryForList("""
-                SELECT assignment_id, unit_snapshot, workforce_headcount_snapshot, quantity
+                SELECT assignment_id,
+                       COALESCE(workforce_pricing_unit_snapshot, unit_snapshot) AS unit_snapshot,
+                       workforce_ordered_quantity,
+                       workforce_headcount_per_package_snapshot,
+                       workforce_headcount_snapshot,
+                       quantity
                 FROM "CruiseSupplyAssignment"
                 WHERE cruise_id=? AND status='DRAFT'
                   AND (workforce_team_id IS NOT NULL OR workforce_position IS NOT NULL)
@@ -206,10 +251,14 @@ public class CruiseSupplierWorkforceService {
         for (var r : rows) {
             UUID aid = (UUID) r.get("assignment_id");
             String unit = r.get("unit_snapshot") == null ? "" : String.valueOf(r.get("unit_snapshot"));
-            int headcount = r.get("workforce_headcount_snapshot") != null
-                    ? ((Number) r.get("workforce_headcount_snapshot")).intValue()
-                    : (r.get("quantity") != null ? ((Number) r.get("quantity")).intValue() : 1);
-            int newQty = computeBillableQuantity(unit, headcount, newDays);
+            int orderedQty = r.get("workforce_ordered_quantity") != null
+                    ? ((Number) r.get("workforce_ordered_quantity")).intValue() : 1;
+            int hcPerPkg = r.get("workforce_headcount_per_package_snapshot") != null
+                    ? ((Number) r.get("workforce_headcount_per_package_snapshot")).intValue()
+                    : (r.get("workforce_headcount_snapshot") != null
+                            ? Math.max(1, ((Number) r.get("workforce_headcount_snapshot")).intValue() / Math.max(1, orderedQty))
+                            : 1);
+            int newQty = computeBillableQuantity(unit, orderedQty, hcPerPkg, newDays);
             jdbc.update("""
                     UPDATE "CruiseSupplyAssignment"
                     SET starts_at=?, ends_at=?,
@@ -290,11 +339,24 @@ public class CruiseSupplierWorkforceService {
         jdbc.query("""
                 SELECT a.assignment_id, a.offering_id, a.supplier_id, a.status,
                        m.member_id, m.duty_role,
-                       a.workforce_team_id, t.team_code, t.team_name, a.workforce_team_revision_snapshot,
-                       a.workforce_headcount_snapshot, a.workforce_billable_days_snapshot,
-                       a.unit_snapshot, a.quantity, a.unit_cost_snapshot, a.currency
+                       a.workforce_team_id,
+                       COALESCE(a.workforce_package_code_snapshot, t.team_code, o.offering_code) AS pkg_code,
+                       COALESCE(a.workforce_package_name_snapshot, t.team_name, o.workforce_package_name, o.offering_code) AS pkg_name,
+                       COALESCE(a.workforce_team_revision_snapshot, o.package_revision) AS pkg_rev,
+                       COALESCE(a.workforce_headcount_snapshot, t.planned_headcount, o.headcount_per_package, 1) AS total_hc,
+                       a.workforce_billable_days_snapshot,
+                       COALESCE(a.workforce_pricing_unit_snapshot, a.unit_snapshot) AS pricing_unit,
+                       a.quantity, a.unit_cost_snapshot, a.currency,
+                       COALESCE(a.workforce_ordered_quantity, 1) AS ordered_qty,
+                       COALESCE(a.workforce_headcount_per_package_snapshot, t.planned_headcount, o.headcount_per_package, 1) AS hc_per_pkg,
+                       COALESCE(a.workforce_role_counts_snapshot::text, t.role_counts::text, o.role_counts::text) AS role_counts_json,
+                       COALESCE(a.workforce_group_snapshot, t.team_type, o.workforce_group) AS wf_group,
+                       COALESCE(a.supply_confirmation_status, 'PENDING_HANDOVER') AS supply_status,
+                       s.supplier_name
                 FROM "CruiseSupplyAssignment" a
                 LEFT JOIN "SupplierWorkforceTeam" t ON t.team_id=a.workforce_team_id
+                LEFT JOIN "SupplierContractOffering" o ON o.offering_id=a.offering_id
+                LEFT JOIN "Supplier" s ON s.supplier_id=a.supplier_id
                 LEFT JOIN "CruiseSupplierWorkforceMember" m
                     ON m.assignment_id=a.assignment_id AND (a.status='CANCELLED' OR m.status='ASSIGNED')
                 WHERE a.cruise_id=? AND (a.workforce_position IS NOT NULL OR a.workforce_team_id IS NOT NULL)
@@ -306,8 +368,10 @@ public class CruiseSupplierWorkforceService {
             String status = rs.getString(4);
             UUID mid = rs.getObject(5, UUID.class);
             String dutyStr = rs.getString(6);
+            String wfGroup = rs.getString(20);
             Duty duty = dutyStr != null && Set.of("CAPTAIN", "SHIP_CREW", "HOUSEKEEPING").contains(dutyStr)
-                    ? Duty.valueOf(dutyStr) : null;
+                    ? Duty.valueOf(dutyStr)
+                    : ("HOUSEKEEPING".equalsIgnoreCase(wfGroup) ? Duty.HOUSEKEEPING : Duty.SHIP_CREW);
             membersByAssignment.computeIfAbsent(aid, k -> new ArrayList<>());
             if (mid != null) membersByAssignment.get(aid).add(mid);
             UUID teamId = rs.getObject(7, UUID.class);
@@ -321,11 +385,17 @@ public class CruiseSupplierWorkforceService {
             Integer qty = qtyBd == null ? null : qtyBd.intValue();
             BigDecimal unitCost = rs.getBigDecimal(15);
             String currency = rs.getString(16);
+            Integer orderedQty = rs.getObject(17, Integer.class);
+            Integer hcPerPkg = rs.getObject(18, Integer.class);
+            Map<String, Integer> roleCounts = parseRoleCountsStatic(rs.getString(19));
+            String supplyStatus = rs.getString(21);
+            String supplierName = rs.getString(22);
             BigDecimal totalCost = (qty != null && unitCost != null) ? unitCost.multiply(BigDecimal.valueOf(qty)) : null;
             assignmentMap.putIfAbsent(aid, new AssignmentDetail(
                     aid, oid, sid, duty, membersByAssignment.get(aid), status,
                     teamId, teamCode, teamName, teamRev, headcount, billableDays,
-                    unit, qty, unitCost, totalCost, currency));
+                    unit, qty, unitCost, totalCost, currency,
+                    orderedQty, hcPerPkg, roleCounts, wfGroup, supplyStatus, supplierName));
         }, cruiseId);
 
         Map<String, UUID> managerIds = new LinkedHashMap<>();
@@ -458,143 +528,161 @@ public class CruiseSupplierWorkforceService {
             blockers.add("CRUISE_NOT_FOUND");
             return blockers;
         }
-        // Check valid assigned members (both team-based and individual)
-        var assignedRows = jdbc.queryForList("""
-                SELECT m.member_id, m.duty_role, upper(member.position_code) AS position_code,
-                       member.credential_type,
-                       member.credential_reference,
-                       nullif(btrim(member.credential_reference),'') IS NOT NULL
-                           AND member.credential_valid_until >= ((c.return_datetime - interval '1 microsecond')
-                               AT TIME ZONE 'Asia/Ho_Chi_Minh')::date AS cred_valid,
-                       a.workforce_team_id, a.assignment_id
-                FROM "Cruise" c
-                JOIN "CruiseSupplyAssignment" a USING (cruise_id)
-                JOIN "CruiseSupplierWorkforceMember" m USING (assignment_id)
-                JOIN "SupplierWorkforceMember" member ON member.member_id=m.member_id
-                JOIN "SupplierContractOffering" offering ON offering.offering_id=a.offering_id
-                JOIN "SupplierContract" contract ON contract.contract_id=offering.contract_id
-                JOIN "Supplier" supplier ON supplier.supplier_id=contract.supplier_id
-                LEFT JOIN "SupplierWorkforceTeam" team ON team.team_id=a.workforce_team_id
-                WHERE c.cruise_id=? AND a.source_type='OUTSOURCED' AND a.status<>'CANCELLED'
-                  AND m.status='ASSIGNED' AND member.status='ACTIVE' AND contract.status='ACTIVE'
-                  AND member.supplier_id=supplier.supplier_id AND supplier.supplier_id=a.supplier_id
-                  AND supplier.status='ACTIVE' AND supplier.verification_status='VERIFIED'
-                  AND COALESCE(supplier.supplier_type,'') NOT IN
-                      ('CASMS_SIMULATION_ONLY','INTERNAL_SHIP','INTERNAL_FLEET','UNRESOLVED_SOURCE')
-                  AND NOT EXISTS (SELECT FROM "SupplierInternalShip" internal WHERE internal.supplier_id=supplier.supplier_id)
-                  AND EXISTS (SELECT FROM "SupplierCapability" capability WHERE capability.supplier_id=supplier.supplier_id
-                      AND capability.capability=CASE WHEN m.duty_role='HOUSEKEEPING' THEN 'HOUSEKEEPING_CREW' ELSE 'CREW_SUPPLY' END)
-                  AND (a.workforce_team_id IS NOT NULL OR upper(member.position_code)=upper(offering.workforce_position))
-                  AND (m.duty_role='CAPTAIN')=(upper(member.position_code)='CAPTAIN')
-                  AND (offering.ship_id IS NULL OR offering.ship_id=c.ship_id) AND offering.area_id IS NULL
-                  AND m.starts_at<=c.departure_datetime AND m.ends_at>=c.return_datetime
-                  AND contract.valid_from<=(c.departure_datetime AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
-                  AND contract.valid_to>=((c.return_datetime - interval '1 microsecond') AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
-                  AND (m.duty_role='HOUSEKEEPING' OR (nullif(btrim(member.credential_reference),'') IS NOT NULL
-                      AND member.credential_valid_until>=((c.return_datetime - interval '1 microsecond')
-                          AT TIME ZONE 'Asia/Ho_Chi_Minh')::date))
-                  AND (a.workforce_team_id IS NULL OR (
-                      team.status='ACTIVE'
-                      AND (team.ship_id IS NULL OR team.ship_id=c.ship_id)
-                      AND (team.traffic_scope='ALL' OR team.traffic_scope=COALESCE(c.planned_scope,'DOMESTIC'))
-                  ))
+        // WF-R05: Evaluate commercial readiness from active eligible workforce package assignments
+        // (no commercial roster join required; historical member credentials preserved for operational safety).
+        var packageAssignments = jdbc.queryForList("""
+                SELECT a.assignment_id, a.offering_id, a.workforce_team_id,
+                       COALESCE(a.workforce_package_code_snapshot, t.team_code, o.offering_code) AS pkg_code,
+                       COALESCE(a.workforce_group_snapshot, t.team_type, o.workforce_group,
+                           CASE WHEN upper(coalesce(a.workforce_position,'')) IN ('HOUSEKEEPING','HOUSEKEEPING_SUPERVISOR','LAUNDRY')
+                                THEN 'HOUSEKEEPING' ELSE 'SHIP_CREW' END) AS wf_group,
+                       COALESCE(a.workforce_ordered_quantity, 1) AS ordered_qty,
+                       COALESCE(a.workforce_headcount_per_package_snapshot, t.planned_headcount, o.headcount_per_package, 1) AS hc_per_pkg,
+                       COALESCE(a.workforce_headcount_snapshot,
+                           COALESCE(a.workforce_ordered_quantity, 1) * COALESCE(a.workforce_headcount_per_package_snapshot, t.planned_headcount, o.headcount_per_package, 1)) AS total_hc,
+                       COALESCE(a.workforce_role_counts_snapshot::text, t.role_counts::text, o.role_counts::text) AS role_counts_json,
+                       a.workforce_team_revision_snapshot,
+                       a.workforce_billable_days_snapshot,
+                       a.quantity,
+                       COALESCE(a.workforce_pricing_unit_snapshot, a.unit_snapshot) AS pricing_unit,
+                       a.starts_at, a.ends_at,
+                       COALESCE((a.workforce_requirement_evidence->>'planningEstimate')::boolean, false) AS is_plan_estimate,
+                       t.status AS team_status, t.revision AS live_team_rev,
+                       t.ship_id AS team_ship_id, t.ship_type_id AS team_ship_type_id, t.traffic_scope AS team_scope,
+                       t.min_passengers, t.max_passengers, t.max_cabins, t.min_trip_days, t.max_trip_days,
+                       o.retired_at, o.ship_id AS offering_ship_id, o.area_id AS offering_area_id,
+                       o.package_status, o.package_revision,
+                       k.status AS contract_status, k.valid_from, k.valid_to,
+                       s.status AS supplier_status, s.verification_status, COALESCE(s.supplier_type,'') AS supplier_type,
+                       EXISTS (SELECT 1 FROM "SupplierInternalShip" i WHERE i.supplier_id=s.supplier_id) AS is_internal_ship,
+                       EXISTS (SELECT 1 FROM "SupplierCapability" cap WHERE cap.supplier_id=s.supplier_id
+                           AND cap.capability=CASE WHEN COALESCE(a.workforce_group_snapshot, t.team_type, o.workforce_group,
+                               CASE WHEN upper(coalesce(a.workforce_position,'')) IN ('HOUSEKEEPING','HOUSEKEEPING_SUPERVISOR','LAUNDRY')
+                                    THEN 'HOUSEKEEPING' ELSE 'SHIP_CREW' END)='HOUSEKEEPING'
+                               THEN 'HOUSEKEEPING_CREW' ELSE 'CREW_SUPPLY' END) AS has_cap
+                FROM "CruiseSupplyAssignment" a
+                JOIN "SupplierContractOffering" o ON o.offering_id=a.offering_id
+                JOIN "SupplierContract" k ON k.contract_id=o.contract_id
+                JOIN "Supplier" s ON s.supplier_id=k.supplier_id
+                LEFT JOIN "SupplierWorkforceTeam" t ON t.team_id=a.workforce_team_id
+                WHERE a.cruise_id=? AND a.source_type='OUTSOURCED' AND a.status<>'CANCELLED'
+                  AND (a.workforce_team_id IS NOT NULL OR a.workforce_position IS NOT NULL)
+                ORDER BY a.assignment_id
                 """, cruiseId);
 
         long captains = 0;
         long crew = 0;
         long hk = 0;
         Map<String, Integer> roleCounts = new LinkedHashMap<>();
-        Map<String, Integer> validCredByRole = new LinkedHashMap<>();
-        Map<String, List<String>> credTypesByRole = new LinkedHashMap<>();
-        Map<String, List<String>> credRefsByRole = new LinkedHashMap<>();
-        Map<UUID, Map<String, Integer>> rolesByAssignment = new LinkedHashMap<>();
-        Set<UUID> seenMembers = new java.util.HashSet<>();
-        for (var r : assignedRows) {
-            UUID mid = (UUID) r.get("member_id");
-            if (!seenMembers.add(mid)) continue;
-            UUID aid = (UUID) r.get("assignment_id");
-            String dutyRole = String.valueOf(r.get("duty_role"));
-            String pos = String.valueOf(r.get("position_code"));
-            boolean credValid = Boolean.TRUE.equals(r.get("cred_valid"));
-            String credType = r.get("credential_type") == null ? "" : String.valueOf(r.get("credential_type")).trim().toUpperCase(Locale.ROOT);
-            String credRef = r.get("credential_reference") == null ? "" : String.valueOf(r.get("credential_reference"));
-            if ("CAPTAIN".equals(dutyRole)) {
-                captains++;
-                crew++;
-            } else if ("SHIP_CREW".equals(dutyRole)) {
-                crew++;
-            } else if ("HOUSEKEEPING".equals(dutyRole)) {
-                hk++;
+
+        for (var pa : packageAssignments) {
+            String code = String.valueOf(pa.get("pkg_code"));
+            String wfGroup = String.valueOf(pa.get("wf_group"));
+            boolean isPlanEstimate = Boolean.TRUE.equals(pa.get("is_plan_estimate"));
+            if (isPlanEstimate) {
+                blockers.add("WORKFORCE_PLANNING_ESTIMATE_NOT_APPROVED:" + code);
+                continue;
             }
-            roleCounts.merge(pos, 1, Integer::sum);
-            rolesByAssignment.computeIfAbsent(aid, k -> new LinkedHashMap<>()).merge(pos, 1, Integer::sum);
-            if (credValid) {
-                validCredByRole.merge(pos, 1, Integer::sum);
-                credTypesByRole.computeIfAbsent(pos, k -> new ArrayList<>()).add(credType);
-                credRefsByRole.computeIfAbsent(pos, k -> new ArrayList<>()).add(credRef);
+            boolean supplierValid = "ACTIVE".equals(pa.get("supplier_status"))
+                    && "VERIFIED".equals(pa.get("verification_status"))
+                    && !Set.of("CASMS_SIMULATION_ONLY", "INTERNAL_SHIP", "INTERNAL_FLEET", "UNRESOLVED_SOURCE")
+                            .contains(String.valueOf(pa.get("supplier_type")))
+                    && !Boolean.TRUE.equals(pa.get("is_internal_ship"))
+                    && Boolean.TRUE.equals(pa.get("has_cap"));
+            if (!supplierValid) {
+                blockers.add("WORKFORCE_SUPPLIER_NOT_ELIGIBLE:" + code);
+                continue;
+            }
+            LocalDate vf = toLocalDate(pa.get("valid_from"));
+            LocalDate vt = toLocalDate(pa.get("valid_to"));
+            if (!"ACTIVE".equals(pa.get("contract_status"))
+                    || vf == null || vt == null || vf.isAfter(ctx.depDate()) || vt.isBefore(ctx.retDate())) {
+                blockers.add("WORKFORCE_CONTRACT_INVALID:" + code);
+                continue;
+            }
+            if (pa.get("retired_at") != null || pa.get("offering_area_id") != null) {
+                blockers.add("WORKFORCE_PACKAGE_RETIRED:" + code);
+                continue;
+            }
+            UUID oShip = (UUID) pa.get("offering_ship_id");
+            if (oShip != null && !oShip.equals(ctx.shipId())) {
+                blockers.add("WORKFORCE_PACKAGE_SHIP_MISMATCH:" + code);
+                continue;
+            }
+
+            // Revalidate optional team/profile metadata constraints
+            if (pa.get("workforce_team_id") != null) {
+                if (!"ACTIVE".equals(pa.get("team_status"))) blockers.add("WORKFORCE_TEAM_NOT_ACTIVE:" + code);
+                Long snapRev = pa.get("workforce_team_revision_snapshot") == null ? null : ((Number) pa.get("workforce_team_revision_snapshot")).longValue();
+                Long liveRev = pa.get("live_team_rev") == null ? null : ((Number) pa.get("live_team_rev")).longValue();
+                if (snapRev != null && liveRev != null && !snapRev.equals(liveRev)) {
+                    blockers.add("WORKFORCE_TEAM_REVISION_STALE:" + code);
+                }
+                UUID tShip = (UUID) pa.get("team_ship_id");
+                UUID tShipType = (UUID) pa.get("team_ship_type_id");
+                if (tShip != null && !tShip.equals(ctx.shipId())) blockers.add("WORKFORCE_TEAM_SHIP_MISMATCH:" + code);
+                if (tShipType != null && !tShipType.equals(ctx.shipTypeId())) blockers.add("WORKFORCE_TEAM_SHIP_TYPE_MISMATCH:" + code);
+                String scope = pa.get("team_scope") == null ? "ALL" : String.valueOf(pa.get("team_scope"));
+                if (!"ALL".equals(scope) && !scope.equals(ctx.plannedScope())) blockers.add("WORKFORCE_TEAM_SCOPE_MISMATCH:" + code);
+                if (pa.get("min_passengers") != null && pa.get("max_passengers") != null) {
+                    int minPax = ((Number) pa.get("min_passengers")).intValue();
+                    int maxPax = ((Number) pa.get("max_passengers")).intValue();
+                    if (ctx.maxSellablePassengers() < minPax || ctx.maxSellablePassengers() > maxPax) {
+                        blockers.add("WORKFORCE_TEAM_PASSENGER_CAPACITY_EXCEEDED:" + code);
+                    }
+                }
+                Integer maxCabins = pa.get("max_cabins") == null ? null : ((Number) pa.get("max_cabins")).intValue();
+                if (maxCabins != null && ctx.shipCabins() > maxCabins) {
+                    blockers.add("WORKFORCE_TEAM_CABIN_CAPACITY_EXCEEDED:" + code);
+                }
+                if (pa.get("min_trip_days") != null && pa.get("max_trip_days") != null) {
+                    int minDays = ((Number) pa.get("min_trip_days")).intValue();
+                    int maxDays = ((Number) pa.get("max_trip_days")).intValue();
+                    if (ctx.chargeableDays() < minDays || ctx.chargeableDays() > maxDays) {
+                        blockers.add("WORKFORCE_TEAM_DAYS_OUT_OF_RANGE:" + code);
+                    }
+                }
+            }
+
+            int orderedQty = ((Number) pa.get("ordered_qty")).intValue();
+            int hcPerPkg = ((Number) pa.get("hc_per_pkg")).intValue();
+            int totalHc = ((Number) pa.get("total_hc")).intValue();
+            Integer snapDays = pa.get("workforce_billable_days_snapshot") == null ? null : ((Number) pa.get("workforce_billable_days_snapshot")).intValue();
+            Integer qty = pa.get("quantity") == null ? null : ((Number) pa.get("quantity")).intValue();
+            String unitSnap = pa.get("pricing_unit") == null ? "" : String.valueOf(pa.get("pricing_unit"));
+            try {
+                int expectedQty = computeBillableQuantity(unitSnap, orderedQty, hcPerPkg, ctx.chargeableDays());
+                if ((snapDays != null && snapDays != ctx.chargeableDays()) || (qty != null && qty != expectedQty)) {
+                    blockers.add("WORKFORCE_DATES_OR_COST_STALE:" + code);
+                }
+            } catch (BusinessException invalidUnit) {
+                blockers.add("WORKFORCE_PRICING_UNIT_INVALID:" + code);
+            }
+
+            Map<String, Integer> pkgRoles = parseRoleCountsStatic(
+                    pa.get("role_counts_json") == null ? null : String.valueOf(pa.get("role_counts_json")));
+            if (!pkgRoles.isEmpty()) {
+                for (var entry : pkgRoles.entrySet()) {
+                    String roleKey = entry.getKey().toUpperCase(Locale.ROOT);
+                    int scaled = (entry.getValue() == null ? 0 : entry.getValue()) * orderedQty;
+                    roleCounts.merge(roleKey, scaled, Integer::sum);
+                    if ("CAPTAIN".equals(roleKey)) {
+                        captains += scaled;
+                    }
+                }
+            }
+            if ("HOUSEKEEPING".equals(wfGroup)) {
+                hk += totalHc;
+            } else {
+                crew += totalHc;
             }
         }
+
         if (captains != 1L) blockers.add("V3_CAPTAIN_REQUIRED");
         if (crew <= 0L) blockers.add("V3_SHIP_CREW_REQUIRED");
         if (hk <= 0L) blockers.add("V3_HOUSEKEEPING_REQUIRED");
 
-        // Revalidate team constraints (revision, roster composition, passengers, cabins, days, dates/billing)
-        var teamAssignments = jdbc.queryForList("""
-                SELECT a.assignment_id, a.workforce_team_revision_snapshot, a.workforce_headcount_snapshot,
-                       a.workforce_billable_days_snapshot, a.quantity, a.unit_snapshot,
-                       a.starts_at, a.ends_at,
-                       t.team_code, t.status, t.revision AS live_revision, t.planned_headcount,
-                       t.role_counts::text AS role_counts_json,
-                       t.ship_id, t.ship_type_id, t.traffic_scope,
-                       t.min_passengers, t.max_passengers, t.max_cabins, t.min_trip_days, t.max_trip_days
-                FROM "CruiseSupplyAssignment" a
-                JOIN "SupplierWorkforceTeam" t ON t.team_id=a.workforce_team_id
-                WHERE a.cruise_id=? AND a.status<>'CANCELLED'
-                """, cruiseId);
-        for (var ta : teamAssignments) {
-            UUID aid = (UUID) ta.get("assignment_id");
-            String code = String.valueOf(ta.get("team_code"));
-            if (!"ACTIVE".equals(ta.get("status"))) blockers.add("WORKFORCE_TEAM_NOT_ACTIVE:" + code);
-            Long snapRev = ta.get("workforce_team_revision_snapshot") == null ? null : ((Number) ta.get("workforce_team_revision_snapshot")).longValue();
-            long liveRev = ((Number) ta.get("live_revision")).longValue();
-            if (snapRev != null && snapRev != liveRev) blockers.add("WORKFORCE_TEAM_REVISION_STALE:" + code);
-            int expectedHc = ((Number) ta.get("planned_headcount")).intValue();
-            Map<String, Integer> expectedRoles = parseRoleCountsStatic(String.valueOf(ta.get("role_counts_json")));
-            Map<String, Integer> actualAssignRoles = rolesByAssignment.getOrDefault(aid, Map.of());
-            int actualAssignHc = actualAssignRoles.values().stream().mapToInt(Integer::intValue).sum();
-            if (actualAssignHc != expectedHc || !actualAssignRoles.equals(expectedRoles)) {
-                blockers.add("WORKFORCE_TEAM_ROSTER_DRIFT:" + code);
-            }
-            Integer snapDays = ta.get("workforce_billable_days_snapshot") == null ? null : ((Number) ta.get("workforce_billable_days_snapshot")).intValue();
-            Integer qty = ta.get("quantity") == null ? null : ((Number) ta.get("quantity")).intValue();
-            String unitSnap = ta.get("unit_snapshot") == null ? "" : String.valueOf(ta.get("unit_snapshot"));
-            int expectedQty = computeBillableQuantity(unitSnap, expectedHc, ctx.chargeableDays());
-            if ((snapDays != null && snapDays != ctx.chargeableDays()) || (qty != null && qty != expectedQty)) {
-                blockers.add("WORKFORCE_DATES_OR_COST_STALE:" + code);
-            }
-            UUID tShip = (UUID) ta.get("ship_id");
-            UUID tShipType = (UUID) ta.get("ship_type_id");
-            if (tShip != null && !tShip.equals(ctx.shipId())) blockers.add("WORKFORCE_TEAM_SHIP_MISMATCH:" + code);
-            if (tShipType != null && !tShipType.equals(ctx.shipTypeId())) blockers.add("WORKFORCE_TEAM_SHIP_TYPE_MISMATCH:" + code);
-            String scope = String.valueOf(ta.get("traffic_scope"));
-            if (!"ALL".equals(scope) && !scope.equals(ctx.plannedScope())) blockers.add("WORKFORCE_TEAM_SCOPE_MISMATCH:" + code);
-            int minPax = ((Number) ta.get("min_passengers")).intValue();
-            int maxPax = ((Number) ta.get("max_passengers")).intValue();
-            if (ctx.maxSellablePassengers() < minPax || ctx.maxSellablePassengers() > maxPax) {
-                blockers.add("WORKFORCE_TEAM_PASSENGER_CAPACITY_EXCEEDED:" + code);
-            }
-            Integer maxCabins = ta.get("max_cabins") == null ? null : ((Number) ta.get("max_cabins")).intValue();
-            if (maxCabins != null && ctx.shipCabins() > maxCabins) {
-                blockers.add("WORKFORCE_TEAM_CABIN_CAPACITY_EXCEEDED:" + code);
-            }
-            int minDays = ((Number) ta.get("min_trip_days")).intValue();
-            int maxDays = ((Number) ta.get("max_trip_days")).intValue();
-            if (ctx.chargeableDays() < minDays || ctx.chargeableDays() > maxDays) {
-                blockers.add("WORKFORCE_TEAM_DAYS_OUT_OF_RANGE:" + code);
-            }
-        }
-
-        // Revalidate date-change staleness for individual workforce assignments too
+        // Revalidate date-change staleness for all workforce assignments
         long staleWindowCount = jdbc.queryForObject("""
                 SELECT count(*) FROM "CruiseSupplyAssignment" a
                 JOIN "Cruise" c ON c.cruise_id=a.cruise_id
@@ -605,8 +693,7 @@ public class CruiseSupplierWorkforceService {
         if (staleWindowCount > 0) blockers.add("WORKFORCE_SCHEDULE_WINDOW_STALE");
 
         // Preserve already-approved pre-V55 dossiers that are PUBLISHED/IN_PROGRESS/COMPLETED (not re-opened/edited).
-        // When a dossier is edited or re-submitted (DRAFT or latest review <> APPROVED), apply current V55 requirements.
-        boolean preV55ApprovedDossier = teamAssignments.isEmpty() && Boolean.TRUE.equals(jdbc.queryForObject("""
+        boolean preV55ApprovedDossier = packageAssignments.isEmpty() && Boolean.TRUE.equals(jdbc.queryForObject("""
                 SELECT EXISTS (
                     SELECT 1 FROM "CruisePlanReview" r
                     JOIN "Cruise" c ON c.cruise_id=r.cruise_id
@@ -640,34 +727,36 @@ public class CruiseSupplierWorkforceService {
                     blockers.add("WORKFORCE_ROLE_SHORTAGE:" + role + ":required=" + required + ",actual=" + actual);
                 }
             }
-            for (var e : req.credentialRequirements().entrySet()) {
-                String role = e.getKey().toUpperCase(Locale.ROOT);
-                int required = req.minimumRoleCounts().getOrDefault(role, 0);
-                List<String> types = credTypesByRole.getOrDefault(role, List.of());
-                List<String> refs = credRefsByRole.getOrDefault(role, List.of());
-                String requiredType = extractRequiredCredentialType(e.getValue());
-                long matchedCount;
-                if (requiredType == null) {
-                    matchedCount = validCredByRole.getOrDefault(role, 0);
-                } else {
-                    long count = 0;
-                    for (int i = 0; i < types.size(); i++) {
-                        String ct = types.get(i);
-                        String ref = i < refs.size() ? refs.get(i) : "";
-                        // Prefer structured credential_type exact match; fallback to structured prefix only for legacy null rows
-                        if (!ct.isEmpty()) {
-                            if (requiredType.equals(ct)) count++;
-                        } else if (ref.toUpperCase(Locale.ROOT).startsWith(requiredType)) {
-                            count++;
-                        }
+            // WF-R05 Mandatory Operational Safety Boundary:
+            // Commercial role counts NEVER satisfy mandatory operational safety/certificate verification.
+            // Require verified CruiseWorkforceSafetyEvidence (or legacy verified member credentials on historical trips).
+            if (!req.credentialRequirements().isEmpty()) {
+                boolean hasVerifiedSafetyEvidence = Boolean.TRUE.equals(jdbc.queryForObject("""
+                        SELECT EXISTS (
+                            SELECT 1 FROM "CruiseWorkforceSafetyEvidence"
+                            WHERE cruise_id=? AND workforce_group='SHIP_CREW'
+                              AND handover_status='VERIFIED'
+                              AND captain_confirmed = true
+                              AND safety_certificates_verified = true
+                        )
+                        """, Boolean.class, cruiseId));
+                if (!hasVerifiedSafetyEvidence) {
+                    // Check legacy historical member credentials compatibility
+                    Long legacyValidCrewCreds = jdbc.queryForObject("""
+                            SELECT COUNT(DISTINCT m.member_id)
+                            FROM "CruiseSupplyAssignment" a
+                            JOIN "CruiseSupplierWorkforceMember" cm ON cm.assignment_id=a.assignment_id AND cm.status='ASSIGNED'
+                            JOIN "SupplierWorkforceMember" m ON m.member_id=cm.member_id AND m.status='ACTIVE'
+                            JOIN "Cruise" c ON c.cruise_id=a.cruise_id
+                            WHERE a.cruise_id=? AND a.status<>'CANCELLED'
+                              AND cm.duty_role IN ('CAPTAIN','SHIP_CREW')
+                              AND nullif(btrim(m.credential_reference),'') IS NOT NULL
+                              AND m.credential_valid_until >= ((c.return_datetime - interval '1 microsecond')
+                                  AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+                            """, Long.class, cruiseId);
+                    if (legacyValidCrewCreds == null || legacyValidCrewCreds < req.minCrew()) {
+                        blockers.add("WORKFORCE_OPERATIONAL_SAFETY_EVIDENCE_REQUIRED");
                     }
-                    matchedCount = count;
-                }
-                if (required > 0 && matchedCount < required) {
-                    blockers.add(requiredType == null
-                            ? "WORKFORCE_CREDENTIAL_SHORTAGE:" + role + ":required=" + required + ",actual=" + matchedCount
-                            : "WORKFORCE_CREDENTIAL_TYPE_MISMATCH:" + role + ":requiredType=" + requiredType
-                                    + ",required=" + required + ",actual=" + matchedCount);
                 }
             }
         }
@@ -834,46 +923,13 @@ public class CruiseSupplierWorkforceService {
                 blockers.add("TRIP_DAYS_OUT_OF_RANGE:actual=" + ctx.chargeableDays() + ",allowed=" + minDays + ".." + maxDays);
             }
 
-            List<MemberOption> members = jdbc.query("""
-                    SELECT m.member_id, m.member_code, m.full_name, m.position_code,
-                           m.credential_type, m.credential_valid_until, m.status,
-                           (nullif(btrim(m.credential_reference),'') IS NOT NULL
-                               AND m.credential_valid_until >= ?) AS cred_valid,
-                           EXISTS (
-                               SELECT 1 FROM "CruiseSupplierWorkforceMember" wm
-                               WHERE wm.member_id=m.member_id AND wm.status='ASSIGNED'
-                                 AND wm.starts_at < ? AND ? < wm.ends_at
-                           ) AS has_overlap
-                    FROM "SupplierWorkforceTeamMember" tm
-                    JOIN "SupplierWorkforceMember" m ON m.member_id=tm.member_id
-                    WHERE tm.team_id=?
-                    ORDER BY m.position_code, m.member_code
-                    """, (rs, i) -> {
-                List<String> mb = new ArrayList<>();
-                if (!"ACTIVE".equals(rs.getString(7))) mb.add("MEMBER_INACTIVE");
-                if ("SHIP_CREW".equals(teamType) && !rs.getBoolean(8)) mb.add("CREDENTIAL_INVALID_OR_EXPIRED");
-                if (rs.getBoolean(9)) mb.add("SCHEDULE_OVERLAP");
-                return new MemberOption(
-                        rs.getObject(1, UUID.class), rs.getString(2), rs.getString(3),
-                        rs.getString(4), rs.getString(5), rs.getObject(6, LocalDate.class), mb.isEmpty(), mb);
-            }, java.sql.Date.valueOf(ctx.retDate()), ctx.returnAt(), ctx.departure(), teamId);
-
-            if (members.size() != plannedHeadcount) {
-                blockers.add("ROSTER_INCOMPLETE:expected=" + plannedHeadcount + ",actual=" + members.size());
-            }
-            Map<String, Integer> actualRoles = new LinkedHashMap<>();
-            for (MemberOption m : members) {
-                actualRoles.merge(m.positionCode().trim().toUpperCase(Locale.ROOT), 1, Integer::sum);
-                if (!m.selectable()) blockers.add("MEMBER_BLOCKED:" + m.memberCode() + ":" + String.join(",", m.blockers()));
-            }
-            if (!members.isEmpty() && !actualRoles.equals(expectedRoles)) {
-                blockers.add("ROSTER_ROLE_MISMATCH");
-            }
-            int billableQty = computeBillableQuantity(pricingUnit, plannedHeadcount, ctx.chargeableDays());
-            int quotaNeeded = computeQuotaConsumption(pricingUnit, plannedHeadcount);
+            // WF-R02/R03: Commercial service package options do NOT expose or require supplier employee rosters.
+            List<MemberOption> members = List.of();
+            int billableQty = computeBillableQuantity(pricingUnit, 1, plannedHeadcount, ctx.chargeableDays());
+            int quotaNeeded = computeQuotaConsumption(pricingUnit, 1, plannedHeadcount);
             Integer maxQty = r.get("offering_max_qty") == null ? null : ((Number) r.get("offering_max_qty")).intValue();
             if (offeringId != null && maxQty != null) {
-                int usedQuota = existingOfferingUsedQuota(offeringId, ctx);
+                int usedQuota = existingOfferingUsedQuota(offeringId, ctx, null);
                 if (usedQuota + quotaNeeded > maxQty) {
                     blockers.add("OFFERING_QUOTA_EXCEEDED:used=" + usedQuota + ",requested=" + quotaNeeded + ",max=" + maxQty);
                 }
@@ -956,14 +1012,201 @@ public class CruiseSupplierWorkforceService {
     }
 
     @Transactional
+    public Assignment selectPackage(UUID cruiseId, UUID offeringId, int orderedQuantity,
+                                    Long expectedPackageRevision, boolean allowPlanningEstimate,
+                                    CasmsPrincipal actor) {
+        if (!handoffs.coordinator(cruiseId, actor)) throw forbidden();
+        if (orderedQuantity <= 0) {
+            throw invalid("WORKFORCE_QUANTITY_INVALID", "Số lượng gói đặt mua phải lớn hơn 0.");
+        }
+        List<String> cruiseStatuses = jdbc.queryForList(
+                "SELECT status::text FROM \"Cruise\" WHERE cruise_id=? FOR UPDATE", String.class, cruiseId);
+        if (cruiseStatuses.isEmpty() || !handoffs.canChange(cruiseId)) {
+            throw forbidden();
+        }
+        String cruiseStatus = cruiseStatuses.getFirst();
+        CruiseContext ctx = loadCruiseContext(jdbc, cruiseId);
+
+        // Lookup optional linked SupplierWorkforceTeam metadata for this offering
+        var teamLink = jdbc.queryForList(
+                "SELECT team_id FROM \"SupplierWorkforceTeam\" WHERE offering_id=?", offeringId);
+        if (!teamLink.isEmpty()) {
+            return selectTeam(cruiseId, (UUID) teamLink.getFirst().get("team_id"),
+                    orderedQuantity, expectedPackageRevision, allowPlanningEstimate, actor);
+        }
+
+        // Standalone workforce service package (e.g., single-person package with headcount_per_package = 1)
+        var offRows = jdbc.queryForList("""
+                SELECT o.offering_id, o.offering_code, o.workforce_position, o.workforce_group,
+                       o.workforce_package_name, o.headcount_per_package, o.role_counts::text AS role_counts_json,
+                       o.shared_pool_id, o.max_quantity, o.max_concurrent_personnel,
+                       o.unit, o.unit_cost, o.currency, o.cost_component, o.ship_id AS offering_ship_id,
+                       o.area_id AS offering_area_id, o.retired_at, o.package_revision, o.package_status,
+                       k.contract_id, k.supplier_id, k.status AS contract_status, k.engagement_type,
+                       k.valid_from, k.valid_to,
+                       s.status AS supplier_status, s.verification_status, COALESCE(s.supplier_type,'') AS supplier_type,
+                       EXISTS (SELECT 1 FROM "SupplierInternalShip" i WHERE i.supplier_id=s.supplier_id) AS is_internal_ship
+                FROM "SupplierContractOffering" o
+                JOIN "SupplierContract" k ON k.contract_id=o.contract_id
+                JOIN "Supplier" s ON s.supplier_id=k.supplier_id
+                WHERE o.offering_id=? AND o.workforce_position IS NOT NULL
+                """, offeringId);
+        if (offRows.isEmpty()) {
+            throw new ResourceNotFoundException("Workforce service package offering", offeringId);
+        }
+        var o = offRows.getFirst();
+        UUID sharedPoolId = (UUID) o.get("shared_pool_id");
+        // Consistent lock ordering: shared pool (if any) -> offering
+        if (sharedPoolId != null) {
+            jdbc.queryForList("SELECT pool_id FROM \"SupplierWorkforceCapacityPool\" WHERE pool_id=? FOR UPDATE",
+                    UUID.class, sharedPoolId);
+        }
+        jdbc.queryForList("SELECT offering_id FROM \"SupplierContractOffering\" WHERE offering_id=? FOR UPDATE",
+                UUID.class, offeringId);
+
+        if (o.get("retired_at") != null || "RETIRED".equals(o.get("package_status")) || "INCOMPLETE".equals(o.get("package_status"))) {
+            throw invalid("CRUISE_WORKFORCE_OFFERING_RETIRED", "Gói dịch vụ nhân lực đã ngừng áp dụng hoặc chưa hoàn thiện.");
+        }
+        long currentRev = o.get("package_revision") == null ? 1L : ((Number) o.get("package_revision")).longValue();
+        if (expectedPackageRevision != null && expectedPackageRevision != currentRev) {
+            throw conflict("WORKFORCE_PACKAGE_REVISION_STALE");
+        }
+        String wfPos = String.valueOf(o.get("workforce_position")).trim().toUpperCase(Locale.ROOT);
+        String wfGroup = o.get("workforce_group") != null
+                ? String.valueOf(o.get("workforce_group")).trim().toUpperCase(Locale.ROOT)
+                : (Set.of("HOUSEKEEPING", "HOUSEKEEPING_SUPERVISOR", "LAUNDRY").contains(wfPos) ? "HOUSEKEEPING" : "SHIP_CREW");
+        String requiredCap = "HOUSEKEEPING".equals(wfGroup) ? "HOUSEKEEPING_CREW" : "CREW_SUPPLY";
+        UUID supplierId = (UUID) o.get("supplier_id");
+        boolean hasCap = Boolean.TRUE.equals(jdbc.queryForObject(
+                "SELECT EXISTS(SELECT 1 FROM \"SupplierCapability\" WHERE supplier_id=? AND capability=?)",
+                Boolean.class, supplierId, requiredCap));
+        if (!"ACTIVE".equals(o.get("supplier_status")) || !"VERIFIED".equals(o.get("verification_status"))
+                || Set.of("CASMS_SIMULATION_ONLY", "INTERNAL_SHIP", "INTERNAL_FLEET", "UNRESOLVED_SOURCE")
+                        .contains(String.valueOf(o.get("supplier_type")))
+                || Boolean.TRUE.equals(o.get("is_internal_ship")) || !hasCap) {
+            throw invalid("CRUISE_WORKFORCE_SUPPLIER_INVALID", "Nhà cung cấp chưa được xác minh hoặc thiếu năng lực.");
+        }
+        LocalDate vf = toLocalDate(o.get("valid_from"));
+        LocalDate vt = toLocalDate(o.get("valid_to"));
+        if (!"ACTIVE".equals(o.get("contract_status")) || o.get("offering_area_id") != null
+                || vf == null || vt == null || vf.isAfter(ctx.depDate()) || vt.isBefore(ctx.retDate())) {
+            throw invalid("CRUISE_WORKFORCE_CONTRACT_EXPIRED", "Hợp đồng cung ứng không hiệu lực cho toàn bộ thời gian chuyến.");
+        }
+        UUID oShip = (UUID) o.get("offering_ship_id");
+        if (oShip != null && !oShip.equals(ctx.shipId())) {
+            throw invalid("CRUISE_WORKFORCE_SHIP_MISMATCH", "Gói dịch vụ không áp dụng cho tàu của chuyến.");
+        }
+
+        int hcPerPkg = o.get("headcount_per_package") == null ? 1 : ((Number) o.get("headcount_per_package")).intValue();
+        int totalHc = hcPerPkg * orderedQuantity;
+        Map<String, Integer> roleCounts = parseRoleCountsStatic(
+                o.get("role_counts_json") == null ? null : String.valueOf(o.get("role_counts_json")));
+        if (roleCounts.isEmpty()) {
+            roleCounts = Map.of(wfPos, hcPerPkg);
+        }
+        String pricingUnit = String.valueOf(o.get("unit")).trim().toUpperCase(Locale.ROOT);
+        int billableQty = computeBillableQuantity(pricingUnit, orderedQuantity, hcPerPkg, ctx.chargeableDays());
+        int quotaNeeded = computeQuotaConsumption(pricingUnit, orderedQuantity, hcPerPkg);
+
+        // Existing DRAFT assignment for same offering -> update in place
+        var existingRows = jdbc.queryForList("""
+                SELECT assignment_id FROM "CruiseSupplyAssignment"
+                WHERE cruise_id=? AND offering_id=? AND status='DRAFT'
+                """, cruiseId, offeringId);
+        UUID excludeAssignmentId = existingRows.isEmpty() ? null : (UUID) existingRows.getFirst().get("assignment_id");
+
+        Integer maxQty = o.get("max_quantity") == null ? null : ((Number) o.get("max_quantity")).intValue();
+        if (maxQty != null) {
+            int peakUsed = existingOfferingUsedQuota(offeringId, ctx, excludeAssignmentId);
+            if (peakUsed + quotaNeeded > maxQty) {
+                throw conflict("WORKFORCE_OFFERING_QUOTA_EXCEEDED");
+            }
+        }
+        validateSharedPoolCapacity(sharedPoolId, ctx, orderedQuantity, totalHc, excludeAssignmentId);
+
+        BigDecimal unitCost = (BigDecimal) o.get("unit_cost");
+        if (unitCost == null || unitCost.signum() < 0) {
+            throw invalid("CRUISE_WORKFORCE_COST_INVALID", "Đơn giá gói dịch vụ nhân lực không hợp lệ.");
+        }
+        String currency = o.get("currency") == null ? "VND" : String.valueOf(o.get("currency")).trim();
+        String costComp = o.get("cost_component") == null ? "ALL_IN" : String.valueOf(o.get("cost_component"));
+        String pkgCode = String.valueOf(o.get("offering_code"));
+        String pkgName = o.get("workforce_package_name") == null ? pkgCode : String.valueOf(o.get("workforce_package_name"));
+        String roleJson = writeJsonStatic(roleCounts);
+
+        UUID assignmentId;
+        if (excludeAssignmentId != null) {
+            jdbc.update("""
+                    UPDATE "CruiseSupplyAssignment"
+                    SET workforce_ordered_quantity=?,
+                        workforce_headcount_per_package_snapshot=?,
+                        workforce_headcount_snapshot=?,
+                        workforce_role_counts_snapshot=?::jsonb,
+                        workforce_billable_days_snapshot=?,
+                        workforce_pricing_unit_snapshot=?,
+                        workforce_cost_component_snapshot=?,
+                        workforce_capacity_consumption=?,
+                        workforce_shared_pool_id=?,
+                        quantity=?,
+                        unit_cost_snapshot=?,
+                        revision=revision+1
+                    WHERE assignment_id=? AND status='DRAFT'
+                    """, orderedQuantity, hcPerPkg, totalHc, roleJson, ctx.chargeableDays(),
+                    pricingUnit, costComp, totalHc, sharedPoolId, billableQty, unitCost, excludeAssignmentId);
+            assignmentId = excludeAssignmentId;
+        } else {
+            assignmentId = jdbc.queryForObject("""
+                    INSERT INTO "CruiseSupplyAssignment" (
+                        cruise_id, workforce_position, source_type, offering_id, supplier_id,
+                        workforce_group_snapshot, workforce_package_code_snapshot, workforce_package_name_snapshot,
+                        workforce_team_revision_snapshot, workforce_ordered_quantity,
+                        workforce_headcount_per_package_snapshot, workforce_headcount_snapshot,
+                        workforce_role_counts_snapshot, workforce_billable_days_snapshot,
+                        workforce_pricing_unit_snapshot, workforce_cost_component_snapshot,
+                        workforce_capacity_consumption, workforce_shared_pool_id,
+                        supply_confirmation_status,
+                        quantity, unit_cost_snapshot, currency, unit_snapshot,
+                        cost_component_snapshot, engagement_type_snapshot,
+                        starts_at, ends_at, created_by
+                    ) VALUES (?, ?, 'OUTSOURCED', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?, 'PENDING_HANDOVER', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    RETURNING assignment_id
+                    """, UUID.class,
+                    cruiseId, wfGroup, offeringId, supplierId,
+                    wfGroup, pkgCode, pkgName,
+                    currentRev, orderedQuantity, hcPerPkg, totalHc,
+                    roleJson, ctx.chargeableDays(), pricingUnit, costComp,
+                    totalHc, sharedPoolId,
+                    billableQty, unitCost, currency, pricingUnit,
+                    costComp, String.valueOf(o.get("engagement_type")),
+                    ctx.departure(), ctx.returnAt(), actor.getUserId());
+        }
+        Duty mainDuty = "HOUSEKEEPING".equals(wfGroup) ? Duty.HOUSEKEEPING : Duty.SHIP_CREW;
+        return new Assignment(
+                assignmentId, offeringId, mainDuty, List.of(),
+                null, currentRev, totalHc, ctx.chargeableDays(),
+                pricingUnit, billableQty, unitCost,
+                unitCost.multiply(BigDecimal.valueOf(billableQty)), currency,
+                orderedQuantity, hcPerPkg, roleCounts, wfGroup, "PENDING_HANDOVER");
+    }
+
+    @Transactional
     public Assignment selectTeam(UUID cruiseId, UUID teamId, Long expectedTeamRevision, CasmsPrincipal actor) {
-        return selectTeam(cruiseId, teamId, expectedTeamRevision, false, actor);
+        return selectTeam(cruiseId, teamId, 1, expectedTeamRevision, false, actor);
     }
 
     @Transactional
     public Assignment selectTeam(UUID cruiseId, UUID teamId, Long expectedTeamRevision,
                                  boolean allowPlanningEstimate, CasmsPrincipal actor) {
+        return selectTeam(cruiseId, teamId, 1, expectedTeamRevision, allowPlanningEstimate, actor);
+    }
+
+    @Transactional
+    public Assignment selectTeam(UUID cruiseId, UUID teamId, int orderedQuantity, Long expectedTeamRevision,
+                                 boolean allowPlanningEstimate, CasmsPrincipal actor) {
         if (!handoffs.coordinator(cruiseId, actor)) throw forbidden();
+        if (orderedQuantity <= 0) {
+            throw invalid("WORKFORCE_QUANTITY_INVALID", "Số lượng gói đặt mua phải lớn hơn 0.");
+        }
         List<String> cruiseStatuses = jdbc.queryForList(
                 "SELECT status::text FROM \"Cruise\" WHERE cruise_id=? FOR UPDATE", String.class, cruiseId);
         if (cruiseStatuses.isEmpty() || !handoffs.canChange(cruiseId)) {
@@ -978,7 +1221,7 @@ public class CruiseSupplierWorkforceService {
                        t.min_trip_days, t.max_trip_days, t.planned_headcount,
                        t.role_counts::text AS role_counts_json, t.pricing_unit,
                        t.reference_unit_cost_vnd, t.cost_component AS team_cost_component,
-                       t.status, t.revision,
+                       t.status, t.revision, COALESCE(t.shared_pool_id, o.shared_pool_id) AS shared_pool_id,
                        o.unit_cost, o.currency, o.cost_component, o.max_quantity, o.ship_id AS offering_ship_id,
                        o.area_id AS offering_area_id, o.workforce_position,
                        k.status AS contract_status, k.engagement_type, k.valid_from, k.valid_to,
@@ -1000,21 +1243,20 @@ public class CruiseSupplierWorkforceService {
         String teamCode = String.valueOf(t.get("team_code"));
         boolean planningMode = allowPlanningEstimate && "DRAFT".equals(cruiseStatus) && "ESTIMATE".equals(teamStatus);
         if (!"ACTIVE".equals(teamStatus) && !planningMode) {
-            throw invalid("WORKFORCE_TEAM_NOT_ACTIVE", "Chỉ được chọn đội ngũ ở trạng thái ACTIVE.");
+            throw invalid("WORKFORCE_TEAM_NOT_ACTIVE", "Chỉ được chọn gói cung ứng ở trạng thái ACTIVE.");
         }
         long currentRev = ((Number) t.get("revision")).longValue();
         if (expectedTeamRevision != null && expectedTeamRevision != currentRev) {
             throw conflict("WORKFORCE_TEAM_REVISION_STALE");
         }
-        if (Boolean.TRUE.equals(jdbc.queryForObject("""
-                SELECT EXISTS (
-                    SELECT 1 FROM "CruiseSupplyAssignment"
-                    WHERE cruise_id=? AND workforce_team_id=? AND status<>'CANCELLED'
-                )
-                """, Boolean.class, cruiseId, teamId))) {
-            throw conflict("WORKFORCE_TEAM_ALREADY_SELECTED");
-        }
+        var existingRows = jdbc.queryForList("""
+                SELECT assignment_id FROM "CruiseSupplyAssignment"
+                WHERE cruise_id=? AND workforce_team_id=? AND status='DRAFT'
+                """, cruiseId, teamId);
+        UUID excludeAssignmentId = existingRows.isEmpty() ? null : (UUID) existingRows.getFirst().get("assignment_id");
+
         UUID offeringId = (UUID) t.get("offering_id");
+        UUID sharedPoolId = (UUID) t.get("shared_pool_id");
         if (planningMode) {
             boolean validPlanTeam = offeringId != null
                     && "DRAFT".equals(t.get("contract_status"))
@@ -1030,14 +1272,18 @@ public class CruiseSupplierWorkforceService {
                             """, Boolean.class, teamCode, offeringId));
             if (!validPlanTeam) {
                 throw invalid("CRUISE_WORKFORCE_OFFERING_INVALID",
-                        "Đội ngũ dự toán thiếu liên kết PLAN_TEAM hoặc offering dự kiến hợp lệ.");
+                        "Gói dự toán thiếu liên kết PLAN_TEAM hoặc offering dự kiến hợp lệ.");
             }
         } else if (offeringId == null || !"ACTIVE".equals(t.get("contract_status"))
                 || t.get("engagement_type") == null || t.get("cost_component") == null
                 || t.get("offering_area_id") != null) {
-            throw invalid("CRUISE_WORKFORCE_OFFERING_INVALID", "Offering hoặc hợp đồng của đội ngũ không hợp lệ.");
+            throw invalid("CRUISE_WORKFORCE_OFFERING_INVALID", "Offering hoặc hợp đồng của gói cung ứng không hợp lệ.");
         }
-        // Lock offering FOR UPDATE to serialize concurrent quota checks across overlapping cruises
+        // Consistent lock ordering: shared pool (if any) -> offering FOR UPDATE
+        if (sharedPoolId != null) {
+            jdbc.queryForList("SELECT pool_id FROM \"SupplierWorkforceCapacityPool\" WHERE pool_id=? FOR UPDATE",
+                    UUID.class, sharedPoolId);
+        }
         var lockedOff = jdbc.queryForList("""
                 SELECT o.offering_id, o.retired_at FROM "SupplierContractOffering" o
                 JOIN "SupplierContract" k USING (contract_id)
@@ -1066,22 +1312,22 @@ public class CruiseSupplierWorkforceService {
         if ((tShip != null && !tShip.equals(ctx.shipId()))
                 || (tShipType != null && !tShipType.equals(ctx.shipTypeId()))
                 || (oShip != null && !oShip.equals(ctx.shipId()))) {
-            throw invalid("CRUISE_WORKFORCE_SHIP_MISMATCH", "Đội ngũ không phù hợp với tàu của chuyến.");
+            throw invalid("CRUISE_WORKFORCE_SHIP_MISMATCH", "Gói cung ứng không phù hợp với tàu của chuyến.");
         }
         String scope = String.valueOf(t.get("traffic_scope"));
         if (!"ALL".equals(scope) && !scope.equals(ctx.plannedScope())) {
-            throw invalid("CRUISE_WORKFORCE_SCOPE_MISMATCH", "Phạm vi nội địa/quốc tế của đội ngũ không phù hợp.");
+            throw invalid("CRUISE_WORKFORCE_SCOPE_MISMATCH", "Phạm vi nội địa/quốc tế của gói cung ứng không phù hợp.");
         }
         int minPax = ((Number) t.get("min_passengers")).intValue();
         int maxPax = ((Number) t.get("max_passengers")).intValue();
         if (ctx.maxSellablePassengers() < minPax || ctx.maxSellablePassengers() > maxPax) {
             throw invalid("CRUISE_WORKFORCE_CAPACITY_MISMATCH",
-                    "Sức chứa phục vụ của đội (" + minPax + "–" + maxPax + ") không đáp ứng số khách tối đa của chuyến (" + ctx.maxSellablePassengers() + ").");
+                    "Sức chứa phục vụ của gói (" + minPax + "–" + maxPax + ") không đáp ứng số khách tối đa của chuyến (" + ctx.maxSellablePassengers() + ").");
         }
         Integer maxCabins = t.get("max_cabins") == null ? null : ((Number) t.get("max_cabins")).intValue();
         if (maxCabins != null && ctx.shipCabins() > maxCabins) {
             throw invalid("CRUISE_WORKFORCE_CABIN_MISMATCH",
-                    "Số cabin tối đa của đội (" + maxCabins + ") nhỏ hơn số cabin của tàu (" + ctx.shipCabins() + ").");
+                    "Số cabin tối đa của gói (" + maxCabins + ") nhỏ hơn số cabin của tàu (" + ctx.shipCabins() + ").");
         }
         int minDays = ((Number) t.get("min_trip_days")).intValue();
         int maxDays = ((Number) t.get("max_trip_days")).intValue();
@@ -1092,88 +1338,31 @@ public class CruiseSupplierWorkforceService {
 
         UUID supplierId = (UUID) t.get("supplier_id");
         String teamType = String.valueOf(t.get("team_type"));
-        int plannedHeadcount = ((Number) t.get("planned_headcount")).intValue();
+        int headcountPerPackage = ((Number) t.get("planned_headcount")).intValue();
+        int totalHeadcount = headcountPerPackage * orderedQuantity;
         Map<String, Integer> expectedRoles = parseRoleCountsStatic(String.valueOf(t.get("role_counts_json")));
         int roleSum = expectedRoles.values().stream().mapToInt(Integer::intValue).sum();
-        if (plannedHeadcount <= 0 || roleSum != plannedHeadcount
-                || ("SHIP_CREW".equals(teamType) && expectedRoles.getOrDefault("CAPTAIN", 0) != 1)) {
-            throw invalid("CRUISE_WORKFORCE_ROLE_MISMATCH", "Cơ cấu chức danh của đội không hợp lệ.");
+        if (headcountPerPackage <= 0 || roleSum != headcountPerPackage) {
+            throw invalid("CRUISE_WORKFORCE_ROLE_MISMATCH", "Cơ cấu chức danh của gói không hợp lệ.");
+        }
+        int captainsInOrder = expectedRoles.getOrDefault("CAPTAIN", 0) * orderedQuantity;
+        if ("SHIP_CREW".equals(teamType) && captainsInOrder > 1) {
+            throw invalid("CRUISE_WORKFORCE_CAPTAIN_COUNT", "Không được đặt nhiều hơn 1 thuyền trưởng (CAPTAIN) cho cùng chuyến.");
         }
 
-        List<UUID> orderedMembers = new ArrayList<>();
-        Map<UUID, String> dutyByMember = new LinkedHashMap<>();
-        int captainCount = 0;
-
-        if (!planningMode) {
-            // Load & lock real roster members in deterministic order
-            var roster = jdbc.queryForList("""
-                    SELECT m.member_id, m.supplier_id, m.status, upper(m.position_code) AS position_code,
-                           nullif(btrim(m.credential_reference),'') IS NOT NULL
-                               AND m.credential_valid_until >= ? AS cred_valid
-                    FROM "SupplierWorkforceTeamMember" tm
-                    JOIN "SupplierWorkforceMember" m ON m.member_id=tm.member_id
-                    WHERE tm.team_id=?
-                    ORDER BY m.member_id
-                    FOR UPDATE OF m
-                    """, java.sql.Date.valueOf(ctx.retDate()), teamId);
-            if (roster.size() != plannedHeadcount) {
-                throw invalid("CRUISE_WORKFORCE_ROSTER_INCOMPLETE",
-                        "Roster thực tế (" + roster.size() + ") không khớp định mức đội (" + plannedHeadcount + ").");
-            }
-            Map<String, Integer> actualRoles = new LinkedHashMap<>();
-            for (var m : roster) {
-                UUID mid = (UUID) m.get("member_id");
-                if (!supplierId.equals(m.get("supplier_id")) || !"ACTIVE".equals(m.get("status"))) {
-                    throw invalid("CRUISE_WORKFORCE_MEMBER_INVALID", "Thành viên đội ngũ không hợp lệ hoặc không ACTIVE.");
-                }
-                String pos = String.valueOf(m.get("position_code"));
-                if ("SHIP_CREW".equals(teamType) && !Boolean.TRUE.equals(m.get("cred_valid"))) {
-                    throw invalid("CRUISE_WORKFORCE_CREDENTIAL_INVALID", "Thành viên đội tàu thiếu chứng chỉ hợp lệ hết chuyến.");
-                }
-                actualRoles.merge(pos, 1, Integer::sum);
-                if ("CAPTAIN".equals(pos)) {
-                    captainCount++;
-                    dutyByMember.put(mid, "CAPTAIN");
-                } else {
-                    dutyByMember.put(mid, teamType);
-                }
-                orderedMembers.add(mid);
-            }
-            if ("SHIP_CREW".equals(teamType) && captainCount != 1) {
-                throw invalid("CRUISE_WORKFORCE_CAPTAIN_COUNT", "Đội tàu phải có đúng 1 thuyền trưởng (CAPTAIN).");
-            }
-            if (!actualRoles.equals(expectedRoles)) {
-                throw invalid("CRUISE_WORKFORCE_ROLE_MISMATCH", "Cơ cấu chức danh roster không khớp cấu hình đội.");
-            }
-            // Overlap check
-            for (UUID mid : orderedMembers) {
-                if (Boolean.TRUE.equals(jdbc.queryForObject("""
-                        SELECT EXISTS (SELECT 1 FROM "CruiseSupplierWorkforceMember" wm
-                            WHERE wm.member_id=? AND wm.status='ASSIGNED'
-                              AND wm.starts_at < ? AND ? < wm.ends_at)
-                        """, Boolean.class, mid, ctx.returnAt(), ctx.departure()))) {
-                    throw conflict("CRUISE_WORKFORCE_OVERLAP");
-                }
-            }
-            if (captainCount > 0 && Boolean.TRUE.equals(jdbc.queryForObject("""
-                    SELECT EXISTS (SELECT 1 FROM "CruiseSupplierWorkforceMember" m
-                        JOIN "CruiseSupplyAssignment" a USING(assignment_id)
-                        WHERE a.cruise_id=? AND a.status<>'CANCELLED' AND m.status='ASSIGNED' AND m.duty_role='CAPTAIN')
-                    """, Boolean.class, cruiseId))) {
-                throw conflict("CRUISE_WORKFORCE_CAPTAIN_COUNT");
-            }
-        }
-
-        // Cumulative concurrent offering quota check (distinct from billableDays & billableQty)
+        // Peak concurrent capacity check across offering and shared pool (never multiplied by days)
         String pricingUnit = String.valueOf(t.get("pricing_unit"));
-        int billableQty = computeBillableQuantity(pricingUnit, plannedHeadcount, ctx.chargeableDays());
-        int quotaNeeded = computeQuotaConsumption(pricingUnit, plannedHeadcount);
+        int billableQty = computeBillableQuantity(pricingUnit, orderedQuantity, headcountPerPackage, ctx.chargeableDays());
+        int quotaNeeded = computeQuotaConsumption(pricingUnit, orderedQuantity, headcountPerPackage);
         Integer maxQty = t.get("max_quantity") == null ? null : ((Number) t.get("max_quantity")).intValue();
         if (!planningMode && maxQty != null) {
-            int usedQuota = existingOfferingUsedQuota(offeringId, ctx);
+            int usedQuota = existingOfferingUsedQuota(offeringId, ctx, excludeAssignmentId);
             if (usedQuota + quotaNeeded > maxQty) {
                 throw conflict("WORKFORCE_OFFERING_QUOTA_EXCEEDED");
             }
+        }
+        if (!planningMode) {
+            validateSharedPoolCapacity(sharedPoolId, ctx, orderedQuantity, totalHeadcount, excludeAssignmentId);
         }
 
         // Resolve requirement evidence snapshot (prefer APPROVED; allow PLAN_REQUIREMENT fallback in planningMode)
@@ -1201,79 +1390,202 @@ public class CruiseSupplierWorkforceService {
                 ? (BigDecimal) t.get("unit_cost")
                 : (BigDecimal) t.get("reference_unit_cost_vnd");
         if (unitCost == null || unitCost.signum() < 0) {
-            throw invalid("CRUISE_WORKFORCE_COST_INVALID", "Đơn giá thuê đội nhân sự không hợp lệ.");
+            throw invalid("CRUISE_WORKFORCE_COST_INVALID", "Đơn giá gói cung ứng nhân sự không hợp lệ.");
         }
         String currency = t.get("currency") != null ? String.valueOf(t.get("currency")) : "VND";
         String costComp = t.get("cost_component") != null
                 ? String.valueOf(t.get("cost_component"))
                 : String.valueOf(t.get("team_cost_component"));
-        UUID assignmentId = jdbc.queryForObject("""
-                INSERT INTO "CruiseSupplyAssignment" (
-                    cruise_id, workforce_position, source_type, offering_id, supplier_id,
-                    workforce_team_id, workforce_team_revision_snapshot,
-                    workforce_headcount_snapshot, workforce_billable_days_snapshot,
-                    workforce_requirement_evidence,
-                    quantity, unit_cost_snapshot, currency, unit_snapshot,
-                    cost_component_snapshot, engagement_type_snapshot,
-                    starts_at, ends_at, created_by
-                ) VALUES (?, ?, 'OUTSOURCED', ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                RETURNING assignment_id
-                """, UUID.class,
-                cruiseId, teamType, offeringId, supplierId,
-                teamId, currentRev, plannedHeadcount, ctx.chargeableDays(), reqEvidenceJson,
-                billableQty, unitCost, currency, pricingUnit,
-                costComp, String.valueOf(t.get("engagement_type")),
-                ctx.departure(), ctx.returnAt(), actor.getUserId());
+        String roleJson = String.valueOf(t.get("role_counts_json"));
+        String teamName = String.valueOf(t.get("team_name"));
 
-        if (!planningMode) {
-            try {
-                for (UUID mid : orderedMembers) {
-                    jdbc.update("""
-                            INSERT INTO "CruiseSupplierWorkforceMember" (assignment_id, member_id, duty_role, starts_at, ends_at)
-                            SELECT assignment_id, ?, ?, starts_at, ends_at FROM "CruiseSupplyAssignment" WHERE assignment_id=?
-                            """, mid, dutyByMember.get(mid), assignmentId);
-                }
-            } catch (DataIntegrityViolationException e) {
-                if (e.getMostSpecificCause() instanceof java.sql.SQLException sql && "23P01".equals(sql.getSQLState())) {
-                    throw conflict("CRUISE_WORKFORCE_OVERLAP");
-                }
-                throw e;
-            }
+        UUID assignmentId;
+        if (excludeAssignmentId != null) {
+            jdbc.update("""
+                    UPDATE "CruiseSupplyAssignment"
+                    SET workforce_team_revision_snapshot=?,
+                        workforce_ordered_quantity=?,
+                        workforce_headcount_per_package_snapshot=?,
+                        workforce_headcount_snapshot=?,
+                        workforce_role_counts_snapshot=?::jsonb,
+                        workforce_billable_days_snapshot=?,
+                        workforce_pricing_unit_snapshot=?,
+                        workforce_cost_component_snapshot=?,
+                        workforce_capacity_consumption=?,
+                        workforce_shared_pool_id=?,
+                        workforce_requirement_evidence=?::jsonb,
+                        quantity=?,
+                        unit_cost_snapshot=?,
+                        revision=revision+1
+                    WHERE assignment_id=? AND status='DRAFT'
+                    """, currentRev, orderedQuantity, headcountPerPackage, totalHeadcount,
+                    roleJson, ctx.chargeableDays(), pricingUnit, costComp,
+                    totalHeadcount, sharedPoolId, reqEvidenceJson, billableQty, unitCost, excludeAssignmentId);
+            assignmentId = excludeAssignmentId;
+        } else {
+            assignmentId = jdbc.queryForObject("""
+                    INSERT INTO "CruiseSupplyAssignment" (
+                        cruise_id, workforce_position, source_type, offering_id, supplier_id,
+                        workforce_team_id, workforce_team_revision_snapshot,
+                        workforce_group_snapshot, workforce_package_code_snapshot, workforce_package_name_snapshot,
+                        workforce_ordered_quantity, workforce_headcount_per_package_snapshot,
+                        workforce_headcount_snapshot, workforce_role_counts_snapshot,
+                        workforce_billable_days_snapshot, workforce_pricing_unit_snapshot,
+                        workforce_cost_component_snapshot, workforce_capacity_consumption,
+                        workforce_shared_pool_id, supply_confirmation_status,
+                        workforce_requirement_evidence,
+                        quantity, unit_cost_snapshot, currency, unit_snapshot,
+                        cost_component_snapshot, engagement_type_snapshot,
+                        starts_at, ends_at, created_by
+                    ) VALUES (?, ?, 'OUTSOURCED', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?, 'PENDING_HANDOVER', ?::jsonb, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    RETURNING assignment_id
+                    """, UUID.class,
+                    cruiseId, teamType, offeringId, supplierId,
+                    teamId, currentRev, teamType, teamCode, teamName,
+                    orderedQuantity, headcountPerPackage, totalHeadcount, roleJson,
+                    ctx.chargeableDays(), pricingUnit, costComp, totalHeadcount,
+                    sharedPoolId, reqEvidenceJson,
+                    billableQty, unitCost, currency, pricingUnit,
+                    costComp, String.valueOf(t.get("engagement_type")),
+                    ctx.departure(), ctx.returnAt(), actor.getUserId());
         }
         Duty mainDuty = "HOUSEKEEPING".equals(teamType) ? Duty.HOUSEKEEPING : Duty.SHIP_CREW;
         return new Assignment(
-                assignmentId, offeringId, mainDuty, orderedMembers,
-                teamId, currentRev, plannedHeadcount, ctx.chargeableDays(),
+                assignmentId, offeringId, mainDuty, List.of(),
+                teamId, currentRev, totalHeadcount, ctx.chargeableDays(),
                 pricingUnit, billableQty, unitCost,
-                unitCost.multiply(BigDecimal.valueOf(billableQty)),
-                currency);
+                unitCost.multiply(BigDecimal.valueOf(billableQty)), currency,
+                orderedQuantity, headcountPerPackage, expectedRoles, teamType, "PENDING_HANDOVER");
     }
 
     /**
-     * Concurrent offering supply quota consumed by one assignment:
-     * TEAM_TRIP / TEAM_DAY consume 1 team unit (never multiplied by days);
-     * PERSON_* / individual units consume actual concurrent headcount (never multiplied by days).
+     * Concurrent offering supply quota consumed by one assignment (never multiplied by days).
      */
     public static int computeQuotaConsumption(String pricingUnit, int headcount) {
-        String u = pricingUnit == null ? "" : pricingUnit.trim().toUpperCase(Locale.ROOT);
-        if ("TEAM_TRIP".equals(u) || "TEAM_DAY".equals(u)) return 1;
-        return Math.max(1, headcount);
+        return computeQuotaConsumption(pricingUnit, 1, headcount);
     }
 
-    private int existingOfferingUsedQuota(UUID offeringId, CruiseContext ctx) {
-        BigDecimal used = jdbc.queryForObject("""
-                SELECT COALESCE(SUM(
-                    CASE
-                        WHEN UPPER(COALESCE(a.unit_snapshot, '')) IN ('TEAM_TRIP','TEAM_DAY') THEN 1
-                        ELSE COALESCE(a.workforce_headcount_snapshot, a.quantity::int)
-                    END
-                ), 0)
+    public static int computeQuotaConsumption(String pricingUnit, int orderedQuantity, int headcountPerPackage) {
+        String u = pricingUnit == null ? "" : pricingUnit.trim().toUpperCase(Locale.ROOT);
+        int qty = Math.max(1, orderedQuantity);
+        if ("TEAM_TRIP".equals(u) || "TEAM_DAY".equals(u)) return qty;
+        return qty * Math.max(1, headcountPerPackage);
+    }
+
+    /**
+     * Exact sweep-line peak concurrent usage over half-open intervals [startsAt, endsAt).
+     * End events (-delta) are processed strictly BEFORE start events (+delta) at identical boundaries,
+     * so adjacent back-to-back cruises never collide.
+     */
+    public static int computePeakConcurrentUsage(List<int[]> ignored, List<Object[]> intervals) {
+        record SweepEvent(java.time.Instant time, int delta) {}
+        List<SweepEvent> events = new ArrayList<>();
+        for (Object[] iv : intervals) {
+            java.time.Instant s = (java.time.Instant) iv[0];
+            java.time.Instant e = (java.time.Instant) iv[1];
+            int c = (Integer) iv[2];
+            if (s == null || e == null || !e.isAfter(s) || c <= 0) continue;
+            events.add(new SweepEvent(s, c));
+            events.add(new SweepEvent(e, -c));
+        }
+        events.sort((a, b) -> {
+            int cmp = a.time().compareTo(b.time());
+            if (cmp != 0) return cmp;
+            return Integer.compare(a.delta(), b.delta()); // negative (end) before positive (start)
+        });
+        int current = 0;
+        int peak = 0;
+        for (SweepEvent ev : events) {
+            current += ev.delta();
+            if (current > peak) peak = current;
+        }
+        return peak;
+    }
+
+    private int existingOfferingUsedQuota(UUID offeringId, CruiseContext ctx, UUID excludeAssignmentId) {
+        var rows = jdbc.queryForList("""
+                SELECT a.starts_at, a.ends_at,
+                       CASE
+                           WHEN UPPER(COALESCE(a.workforce_pricing_unit_snapshot, a.unit_snapshot, '')) IN ('TEAM_TRIP','TEAM_DAY')
+                               THEN COALESCE(a.workforce_ordered_quantity, 1)
+                           ELSE COALESCE(a.workforce_capacity_consumption, a.workforce_headcount_snapshot, a.quantity::int, 1)
+                       END AS consumption
                 FROM "CruiseSupplyAssignment" a
                 WHERE a.offering_id=? AND a.status<>'CANCELLED'
+                  AND (?::uuid IS NULL OR a.assignment_id <> ?::uuid)
                   AND COALESCE((a.workforce_requirement_evidence->>'planningEstimate')::boolean, false) = false
                   AND a.starts_at < ? AND ? < a.ends_at
-                """, BigDecimal.class, offeringId, ctx.returnAt(), ctx.departure());
-        return used == null ? 0 : used.intValue();
+                """, offeringId, excludeAssignmentId, excludeAssignmentId, ctx.returnAt(), ctx.departure());
+        List<Object[]> intervals = new ArrayList<>();
+        java.time.Instant reqStart = ctx.departure().toInstant();
+        java.time.Instant reqEnd = ctx.returnAt().toInstant();
+        for (var r : rows) {
+            java.time.Instant s = toInstant(r.get("starts_at"));
+            java.time.Instant e = toInstant(r.get("ends_at"));
+            if (s == null || e == null) continue;
+            java.time.Instant clippedStart = s.isBefore(reqStart) ? reqStart : s;
+            java.time.Instant clippedEnd = e.isAfter(reqEnd) ? reqEnd : e;
+            int c = r.get("consumption") == null ? 0 : ((Number) r.get("consumption")).intValue();
+            if (clippedEnd.isAfter(clippedStart) && c > 0) {
+                intervals.add(new Object[]{clippedStart, clippedEnd, c});
+            }
+        }
+        return computePeakConcurrentUsage(null, intervals);
+    }
+
+    private void validateSharedPoolCapacity(
+            UUID sharedPoolId, CruiseContext ctx, int requestedPackages, int requestedPersonnel, UUID excludeAssignmentId) {
+        if (sharedPoolId == null) return;
+        var pools = jdbc.queryForList("""
+                SELECT max_concurrent_packages, max_concurrent_personnel, status
+                FROM "SupplierWorkforceCapacityPool"
+                WHERE pool_id=?
+                """, sharedPoolId);
+        if (pools.isEmpty() || !"ACTIVE".equals(pools.getFirst().get("status"))) {
+            throw invalid("WORKFORCE_POOL_INACTIVE", "Nguồn cung nhân lực chung không còn hiệu lực.");
+        }
+        Integer maxPkg = pools.getFirst().get("max_concurrent_packages") == null
+                ? null : ((Number) pools.getFirst().get("max_concurrent_packages")).intValue();
+        Integer maxPers = pools.getFirst().get("max_concurrent_personnel") == null
+                ? null : ((Number) pools.getFirst().get("max_concurrent_personnel")).intValue();
+        var rows = jdbc.queryForList("""
+                SELECT a.starts_at, a.ends_at,
+                       COALESCE(a.workforce_ordered_quantity, 1) AS pkg_qty,
+                       COALESCE(a.workforce_capacity_consumption, a.workforce_headcount_snapshot, 1) AS pers_qty
+                FROM "CruiseSupplyAssignment" a
+                WHERE a.workforce_shared_pool_id=? AND a.status<>'CANCELLED'
+                  AND (?::uuid IS NULL OR a.assignment_id <> ?::uuid)
+                  AND COALESCE((a.workforce_requirement_evidence->>'planningEstimate')::boolean, false) = false
+                  AND a.starts_at < ? AND ? < a.ends_at
+                """, sharedPoolId, excludeAssignmentId, excludeAssignmentId, ctx.returnAt(), ctx.departure());
+        java.time.Instant reqStart = ctx.departure().toInstant();
+        java.time.Instant reqEnd = ctx.returnAt().toInstant();
+        List<Object[]> pkgIntervals = new ArrayList<>();
+        List<Object[]> persIntervals = new ArrayList<>();
+        for (var r : rows) {
+            java.time.Instant s = toInstant(r.get("starts_at"));
+            java.time.Instant e = toInstant(r.get("ends_at"));
+            if (s == null || e == null) continue;
+            java.time.Instant cs = s.isBefore(reqStart) ? reqStart : s;
+            java.time.Instant ce = e.isAfter(reqEnd) ? reqEnd : e;
+            if (!ce.isAfter(cs)) continue;
+            pkgIntervals.add(new Object[]{cs, ce, ((Number) r.get("pkg_qty")).intValue()});
+            persIntervals.add(new Object[]{cs, ce, ((Number) r.get("pers_qty")).intValue()});
+        }
+        if (maxPkg != null && computePeakConcurrentUsage(null, pkgIntervals) + requestedPackages > maxPkg) {
+            throw conflict("WORKFORCE_SHARED_POOL_CAPACITY_EXCEEDED");
+        }
+        if (maxPers != null && computePeakConcurrentUsage(null, persIntervals) + requestedPersonnel > maxPers) {
+            throw conflict("WORKFORCE_SHARED_POOL_CAPACITY_EXCEEDED");
+        }
+    }
+
+    private static java.time.Instant toInstant(Object v) {
+        if (v == null) return null;
+        if (v instanceof java.time.Instant i) return i;
+        if (v instanceof OffsetDateTime odt) return odt.toInstant();
+        if (v instanceof java.sql.Timestamp ts) return ts.toInstant();
+        return OffsetDateTime.parse(v.toString()).toInstant();
     }
 
     private boolean canReadSummary(UUID cruiseId, CasmsPrincipal actor) {
@@ -1482,7 +1794,7 @@ public class CruiseSupplierWorkforceService {
         int quotaNeeded = computeQuotaConsumption(unit, members.size());
         Integer maxQty = oRow.get("max_quantity") == null ? null : ((Number) oRow.get("max_quantity")).intValue();
         if (maxQty != null) {
-            int usedQuota = existingOfferingUsedQuota(offering, ctx);
+            int usedQuota = existingOfferingUsedQuota(offering, ctx, null);
             if (usedQuota + quotaNeeded > maxQty) {
                 throw conflict("WORKFORCE_OFFERING_QUOTA_EXCEEDED");
             }
