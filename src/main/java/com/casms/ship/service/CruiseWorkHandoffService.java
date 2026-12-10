@@ -39,7 +39,7 @@ public class CruiseWorkHandoffService {
     public enum Group { ASM, SHIP }
     public enum Action { ACCEPT, COMPLETE, RETURN }
     public record Task(UUID cruiseId, String cruiseName, String cruiseCode, Group group, String status,
-                       String request, String response, String assignee, String operatingBudgetVnd, long revision,
+                       String request, String response, String assignee, UUID assigneeId, String operatingBudgetVnd, long revision,
                        boolean canAccept, boolean canRespond,
                        UUID shipId, String shipName, Integer shipCapacity,
                        Instant departureAt, Instant returnAt, Integer expectedPassengerCount,
@@ -53,7 +53,7 @@ public class CruiseWorkHandoffService {
 
     private static final String SELECT_TASKS = """
             SELECT c.cruise_id,c.cruise_name,c.cruise_code,w.work_group,w.status,w.request_text,w.response_text,
-                   NULLIF(TRIM(emp.full_name), '') AS assignee_full_name,c.operating_budget_vnd::text,w.revision,w.assignee_id,w.requested_by,
+                   COALESCE(NULLIF(TRIM(emp.full_name), ''), NULLIF(TRIM(u.username), '')) AS assignee_full_name,c.operating_budget_vnd::text,w.revision,w.assignee_id,w.requested_by,
                    s.ship_id,s.ship_name,s.total_capacity,
                    c.departure_datetime,c.return_datetime,c.expected_passenger_count,
                    t.trip_code,t.name,tv.version_number,
@@ -488,7 +488,7 @@ public class CruiseWorkHandoffService {
             boolean shipSummary = group == Group.SHIP && !responder && actor.hasRole(Role.CRUISE_MANAGER);
             return new Task(rs.getObject(1, UUID.class), rs.getString(2), rs.getString(3), group, status,
                     shipSummary ? null : rs.getString(6), shipSummary ? null : rs.getString(7),
-                    shipSummary ? null : rs.getString(8), rs.getString(9), rs.getLong(10),
+                    shipSummary ? null : rs.getString(8), shipSummary ? null : assignee, rs.getString(9), rs.getLong(10),
                     allowed && group == Group.ASM && "PENDING".equals(status),
                     allowed && (group == Group.SHIP && "PENDING".equals(status)
                         || group == Group.ASM && actor.getUserId().equals(assignee) && "IN_PROGRESS".equals(status)),
