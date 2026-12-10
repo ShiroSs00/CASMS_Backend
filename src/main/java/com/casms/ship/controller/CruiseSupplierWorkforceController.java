@@ -81,15 +81,37 @@ public class CruiseSupplierWorkforceController {
     @PreAuthorize("hasRole('CRUISE_MANAGER') and hasAuthority('CRUISE_PREPARATION_SUBMIT')")
     public ApiResponse<CruiseSupplierWorkforceService.Assignment> select(@PathVariable UUID cruiseId,
             @Valid @RequestBody Selection input, @AuthenticationPrincipal CasmsPrincipal actor) {
-        int qty = input.quantity() == null ? 1 : input.quantity();
+        if (input.offeringId() != null && input.teamId() != null) {
+            throw new com.casms.common.exception.BusinessException(
+                    HttpStatus.UNPROCESSABLE_ENTITY, "CRUISE_WORKFORCE_SELECTION_AMBIGUOUS",
+                    "Không truyền đồng thời offeringId và teamId trong cùng yêu cầu.");
+        }
+        boolean hasLegacyMembers = input.memberIds() != null && !input.memberIds().isEmpty();
+        if (input.quantity() != null && input.quantity() <= 0) {
+            throw new com.casms.common.exception.BusinessException(
+                    HttpStatus.UNPROCESSABLE_ENTITY, "WORKFORCE_QUANTITY_INVALID",
+                    "Số lượng gói đặt mua phải là số nguyên dương.");
+        }
+        if (hasLegacyMembers && input.quantity() != null && input.quantity() != input.memberIds().size()) {
+            throw new com.casms.common.exception.BusinessException(
+                    HttpStatus.UNPROCESSABLE_ENTITY, "CRUISE_WORKFORCE_SELECTION_CONTRADICTORY",
+                    "Số lượng gói và danh sách memberIds không khớp nhau.");
+        }
         Long expectedRev = input.expectedPackageRevision() != null
                 ? input.expectedPackageRevision() : input.expectedTeamRevision();
         if (input.offeringId() != null) {
+            if (hasLegacyMembers && input.quantity() == null) {
+                return ApiResponse.success(service.selectLegacyIndividualAsPackage(
+                        cruiseId, input.offeringId(), input.duty(), input.memberIds(), expectedRev,
+                        Boolean.TRUE.equals(input.allowPlanningEstimate()), actor));
+            }
+            int qty = input.quantity() == null ? 1 : input.quantity();
             return ApiResponse.success(service.selectPackage(
                     cruiseId, input.offeringId(), qty, expectedRev,
                     Boolean.TRUE.equals(input.allowPlanningEstimate()), actor));
         }
         if (input.teamId() != null) {
+            int qty = input.quantity() == null ? 1 : input.quantity();
             return ApiResponse.success(service.selectTeam(
                     cruiseId, input.teamId(), qty, expectedRev,
                     Boolean.TRUE.equals(input.allowPlanningEstimate()), actor));

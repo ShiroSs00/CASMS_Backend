@@ -5,34 +5,94 @@ import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
+import javax.sql.DataSource;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.util.HexFormat;
 import java.util.Optional;
 import java.util.UUID;
 
 /**
- * Fixture-only mapping journal & checkpoint store inside staging schema casms_history_input.
- * Enforces dataset advisory locking, idempotent resume, and content-hash verification without modifying domain schema.
+ * BE-P0-08: Session-bound PostgreSQL advisory lock + strict idempotency journal & checkpoints.
+ * Guarantees acquire and release run on the exact same physical JDBC Connection (never leaking locks
+ * into the HikariCP pool), uses SHA-256 64-bit lock key derivation, and rejects mismatched mapping conflicts.
  */
 @Component
 @Profile("historical-import")
 @RequiredArgsConstructor
 public class HistoricalImportJournal {
 
+    private final DataSource dataSource;
     private final JdbcTemplate jdbc;
 
-    public void acquireDatasetLock(String datasetId) {
-        long lockKey = Math.abs((long) datasetId.hashCode());
-        Boolean acquired = jdbc.queryForObject("SELECT pg_try_advisory_lock(?)", Boolean.class, lockKey);
-        if (!Boolean.TRUE.equals(acquired)) {
-            throw new IllegalStateException("Another historical import process holds the advisory lock for dataset " + datasetId);
+    public static final class DatasetLockHandle implements AutoCloseable {
+        private final Connection connection;
+        private final long lockKey;
+        private boolean closed = false;
+
+        private DatasetLockHandle(Connection connection, long lockKey) {
+            this.connection = connection;
+            this.lockKey = lockKey;
+        }
+
+        @Override
+        public void close() {
+            if (closed) return;
+            closed = true;
+            try (PreparedStatement ps = connection.prepareStatement("SELECT pg_advisory_unlock(?)")) {
+                ps.setLong(1, lockKey);
+                ps.execute();
+            } catch (Exception ignored) {
+                // Closing connection also releases session-level advisory locks
+            } finally {
+                try {
+                    connection.close();
+                } catch (Exception ignored) {}
+            }
         }
     }
 
-    public void releaseDatasetLock(String datasetId) {
-        long lockKey = Math.abs((long) datasetId.hashCode());
-        jdbc.queryForObject("SELECT pg_advisory_unlock(?)", Boolean.class, lockKey);
+    public DatasetLockHandle acquireDatasetLock(String datasetId) {
+        long lockKey = deriveStableLockKey(datasetId);
+        Connection conn = null;
+        try {
+            conn = dataSource.getConnection();
+            try (PreparedStatement ps = conn.prepareStatement("SELECT pg_try_advisory_lock(?)")) {
+                ps.setLong(1, lockKey);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (!rs.next() || !rs.getBoolean(1)) {
+                        conn.close();
+                        throw new IllegalStateException(
+                                "Another historical import process holds the advisory lock for dataset " + datasetId);
+                    }
+                }
+            }
+            return new DatasetLockHandle(conn, lockKey);
+        } catch (RuntimeException re) {
+            if (conn != null) {
+                try { conn.close(); } catch (Exception ignored) {}
+            }
+            throw re;
+        } catch (Exception ex) {
+            if (conn != null) {
+                try { conn.close(); } catch (Exception ignored) {}
+            }
+            throw new IllegalStateException("Failed to acquire session-bound advisory lock for " + datasetId, ex);
+        }
+    }
+
+    public static long deriveStableLockKey(String datasetId) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] digest = md.digest(("CASMS_HIST_LOCK:" + datasetId).getBytes(StandardCharsets.UTF_8));
+            return ByteBuffer.wrap(digest, 0, 8).getLong();
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     public void ensureControlTables() {
@@ -71,19 +131,35 @@ public class HistoricalImportJournal {
         if (rows.isEmpty()) return Optional.empty();
         String storedHash = String.valueOf(rows.getFirst().get("content_hash")).trim();
         if (expectedHash != null && !expectedHash.equalsIgnoreCase(storedHash)) {
-            throw new IllegalStateException("Resume conflict for " + entityType + ":" + sourceKey
+            throw new IllegalStateException("IDEMPOTENCY_MAPPING_CONFLICT for " + entityType + ":" + sourceKey
                     + " (storedHash=" + storedHash + ", expectedHash=" + expectedHash + ")");
         }
         return Optional.of((UUID) rows.getFirst().get("domain_id"));
     }
 
+    /**
+     * Strict mapping persistence: never silently hides a conflicting domain_id or content_hash.
+     */
     public void recordMapping(String datasetId, String entityType, String sourceKey,
                               UUID domainId, String contentHash, String outcome, String note) {
+        var existing = jdbc.queryForList("""
+                SELECT domain_id, content_hash
+                FROM casms_history_input.import_journal
+                WHERE dataset_id=? AND entity_type=? AND source_key=?
+                """, datasetId, entityType, sourceKey);
+        if (!existing.isEmpty()) {
+            UUID storedId = (UUID) existing.getFirst().get("domain_id");
+            String storedHash = String.valueOf(existing.getFirst().get("content_hash")).trim();
+            if (!domainId.equals(storedId) || !contentHash.equalsIgnoreCase(storedHash)) {
+                throw new IllegalStateException("IDEMPOTENCY_MAPPING_CONFLICT on write for " + entityType + ":" + sourceKey
+                        + " (storedId=" + storedId + ", newId=" + domainId + ")");
+            }
+            return;
+        }
         jdbc.update("""
                 INSERT INTO casms_history_input.import_journal
                     (dataset_id, entity_type, source_key, domain_id, content_hash, outcome, note)
                 VALUES (?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT (dataset_id, entity_type, source_key) DO NOTHING
                 """, datasetId, entityType, sourceKey, domainId, contentHash, outcome, note);
     }
 

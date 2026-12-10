@@ -1011,6 +1011,37 @@ public class CruiseSupplierWorkforceService {
         return out;
     }
 
+    /**
+     * BE-P0-09: Controlled backward compatibility for legacy FE callers sending offeringId + memberIds without quantity.
+     * Validates unambiguous single-person package semantics without creating commercial roster rows.
+     */
+    @Transactional
+    public Assignment selectLegacyIndividualAsPackage(
+            UUID cruiseId, UUID offeringId, Duty duty, Set<UUID> memberIds,
+            Long expectedPackageRevision, boolean allowPlanningEstimate, CasmsPrincipal actor) {
+        if (memberIds == null || memberIds.isEmpty()) {
+            throw invalid("CRUISE_WORKFORCE_SELECTION_INVALID", "Danh sách memberIds không được rỗng.");
+        }
+        if (duty == Duty.CAPTAIN && memberIds.size() > 1) {
+            throw invalid("CRUISE_WORKFORCE_CAPTAIN_COUNT", "Không thể đặt nhiều hơn 1 thuyền trưởng.");
+        }
+        var meta = jdbc.queryForList("""
+                SELECT COALESCE(headcount_per_package, 1) AS hc_per_pkg,
+                       workforce_position
+                FROM "SupplierContractOffering"
+                WHERE offering_id=? AND workforce_position IS NOT NULL
+                """, offeringId);
+        if (meta.isEmpty()) {
+            throw new ResourceNotFoundException("Workforce service package offering", offeringId);
+        }
+        int hcPerPkg = ((Number) meta.getFirst().get("hc_per_pkg")).intValue();
+        if (hcPerPkg != 1) {
+            throw invalid("CRUISE_WORKFORCE_LEGACY_PAYLOAD_AMBIGUOUS",
+                    "Offering là gói nhiều người (" + hcPerPkg + " người/gói); vui lòng gửi quantity gói thay vì memberIds.");
+        }
+        return selectPackage(cruiseId, offeringId, memberIds.size(), expectedPackageRevision, allowPlanningEstimate, actor);
+    }
+
     @Transactional
     public Assignment selectPackage(UUID cruiseId, UUID offeringId, int orderedQuantity,
                                     Long expectedPackageRevision, boolean allowPlanningEstimate,
@@ -1035,7 +1066,22 @@ public class CruiseSupplierWorkforceService {
                     orderedQuantity, expectedPackageRevision, allowPlanningEstimate, actor);
         }
 
-        // Standalone workforce service package (e.g., single-person package with headcount_per_package = 1)
+        // BE-P0-09: Acquire locks in deterministic order FIRST (shared pool -> offering),
+        // then re-read offering, contract, supplier, status, revision, and price AFTER lock acquisition.
+        var poolLookup = jdbc.queryForList(
+                "SELECT shared_pool_id FROM \"SupplierContractOffering\" WHERE offering_id=? AND workforce_position IS NOT NULL",
+                offeringId);
+        if (poolLookup.isEmpty()) {
+            throw new ResourceNotFoundException("Workforce service package offering", offeringId);
+        }
+        UUID sharedPoolId = (UUID) poolLookup.getFirst().get("shared_pool_id");
+        if (sharedPoolId != null) {
+            jdbc.queryForList("SELECT pool_id FROM \"SupplierWorkforceCapacityPool\" WHERE pool_id=? FOR UPDATE",
+                    UUID.class, sharedPoolId);
+        }
+        jdbc.queryForList("SELECT offering_id FROM \"SupplierContractOffering\" WHERE offering_id=? FOR UPDATE",
+                UUID.class, offeringId);
+
         var offRows = jdbc.queryForList("""
                 SELECT o.offering_id, o.offering_code, o.workforce_position, o.workforce_group,
                        o.workforce_package_name, o.headcount_per_package, o.role_counts::text AS role_counts_json,
@@ -1055,17 +1101,20 @@ public class CruiseSupplierWorkforceService {
             throw new ResourceNotFoundException("Workforce service package offering", offeringId);
         }
         var o = offRows.getFirst();
-        UUID sharedPoolId = (UUID) o.get("shared_pool_id");
-        // Consistent lock ordering: shared pool (if any) -> offering
-        if (sharedPoolId != null) {
+        UUID lockedPoolId = (UUID) o.get("shared_pool_id");
+        if (lockedPoolId != null && !lockedPoolId.equals(sharedPoolId)) {
             jdbc.queryForList("SELECT pool_id FROM \"SupplierWorkforceCapacityPool\" WHERE pool_id=? FOR UPDATE",
-                    UUID.class, sharedPoolId);
+                    UUID.class, lockedPoolId);
+            sharedPoolId = lockedPoolId;
         }
-        jdbc.queryForList("SELECT offering_id FROM \"SupplierContractOffering\" WHERE offering_id=? FOR UPDATE",
-                UUID.class, offeringId);
 
-        if (o.get("retired_at") != null || "RETIRED".equals(o.get("package_status")) || "INCOMPLETE".equals(o.get("package_status"))) {
+        String pkgStatus = o.get("package_status") == null ? "DRAFT" : String.valueOf(o.get("package_status")).trim().toUpperCase(Locale.ROOT);
+        boolean planningMode = allowPlanningEstimate && "DRAFT".equals(cruiseStatus) && "ESTIMATE".equals(pkgStatus);
+        if (o.get("retired_at") != null || "RETIRED".equals(pkgStatus) || "INCOMPLETE".equals(pkgStatus)) {
             throw invalid("CRUISE_WORKFORCE_OFFERING_RETIRED", "Gói dịch vụ nhân lực đã ngừng áp dụng hoặc chưa hoàn thiện.");
+        }
+        if (!"ACTIVE".equals(pkgStatus) && !planningMode) {
+            throw invalid("WORKFORCE_PACKAGE_NOT_ACTIVE", "Chỉ được đặt gói dịch vụ nhân lực ở trạng thái ACTIVE.");
         }
         long currentRev = o.get("package_revision") == null ? 1L : ((Number) o.get("package_revision")).longValue();
         if (expectedPackageRevision != null && expectedPackageRevision != currentRev) {

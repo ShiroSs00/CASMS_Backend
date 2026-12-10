@@ -12,9 +12,9 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Machine-readable QA domain verification gates (Part B §6 & Part C HIST-WF-04).
- * Never declares GO based on staging counts alone; verifies actual domain tables,
- * financial reconciliation, workforce package coverage, and zero external side effects.
+ * BE-P0-06: Complete source-to-domain reconciliation verifier.
+ * Derives expected baseline counts and monetary totals from casms_history_input and compares
+ * against ACTUAL domain tables joined via import_journal. Returns FAIL if ANY mandatory check differs.
  */
 @Component
 @Profile("historical-import")
@@ -38,66 +38,160 @@ public class HistoricalImportVerifier {
         Map<String, BigDecimal> totals = new LinkedHashMap<>();
         List<String> failed = new ArrayList<>();
 
-        long mappedCruises = countJournal(datasetId, "CRUISE");
-        long mappedBookings = countJournal(datasetId, "BOOKING");
-        long mappedWorkforceOrders = countJournal(datasetId, "WORKFORCE_PACKAGE_ORDER");
-        long mappedInternalStaff = countJournal(datasetId, "INTERNAL_STAFF");
-        counts.put("mappedCruises", mappedCruises);
-        counts.put("mappedBookings", mappedBookings);
-        counts.put("mappedWorkforceOrders", mappedWorkforceOrders);
-        counts.put("mappedInternalStaff", mappedInternalStaff);
+        // Expected counts derived dynamically from staging
+        long expVoyages = queryLong("SELECT COUNT(*) FROM casms_history_input.voyage");
+        long expBookings = queryLong("SELECT COUNT(*) FROM casms_history_input.booking");
+        long expConfirmed = queryLong("SELECT COUNT(*) FROM casms_history_input.booking WHERE target_status='CONFIRMED'");
+        long expCancelled = queryLong("SELECT COUNT(*) FROM casms_history_input.booking WHERE target_status='CANCELLED'");
+        long expPassengers = queryLong("SELECT COUNT(*) FROM casms_history_input.passenger");
+        long expAccounts = queryLong("SELECT COUNT(*) FROM casms_history_input.onboard_account");
+        long expPayments = queryLong("SELECT COUNT(*) FROM casms_history_input.payment");
+        long expOrderSets = queryLong("SELECT COUNT(*) FROM casms_history_input.v4_workforce_order");
+        long expInternalStaff = queryLong("SELECT COUNT(*) FROM casms_history_input.v4_internal_staff_assignment");
+        long expSafety = queryLong("SELECT COUNT(*) FROM casms_history_input.v4_workforce_safety_evidence");
 
-        if (mappedCruises != 12L) {
-            failed.add("GATE_VOYAGE_COUNT_MISMATCH:expected=12,actual=" + mappedCruises);
-        }
-        if (mappedBookings == 0L) {
-            failed.add("GATE_BOOKINGS_NOT_MATERIALIZED");
-        }
-        if (mappedWorkforceOrders == 0L) {
-            failed.add("GATE_WORKFORCE_PACKAGES_NOT_MATERIALIZED");
-        }
+        BigDecimal expGrossFare = queryDecimal(
+                "SELECT COALESCE(SUM(expected_fare_gross_vnd), 0) FROM casms_history_input.booking WHERE target_status='CONFIRMED'");
+        BigDecimal expOnboardNet = queryDecimal(
+                "SELECT COALESCE(SUM(signed_amount_vnd), 0) FROM casms_history_input.ledger");
 
-        // Verify zero commercial roster fabrication in dataset assignments
-        Long fabricatedRosterRows = jdbc.queryForObject("""
-                SELECT COUNT(*)
+        // Actual domain counts joined to real domain tables
+        long actVoyages = queryLong("""
+                SELECT COUNT(*) FROM casms_history_input.import_journal j
+                JOIN "Cruise" c ON c.cruise_id = j.domain_id
+                WHERE j.dataset_id=? AND j.entity_type='CRUISE'
+                """, datasetId);
+        long actCompletedVoyages = queryLong("""
+                SELECT COUNT(*) FROM casms_history_input.import_journal j
+                JOIN "Cruise" c ON c.cruise_id = j.domain_id
+                WHERE j.dataset_id=? AND j.entity_type='CRUISE' AND c.status='COMPLETED'
+                """, datasetId);
+        long actConfirmedBookings = queryLong("""
+                SELECT COUNT(*) FROM casms_history_input.import_journal j
+                JOIN "Booking" b ON b.booking_id = j.domain_id
+                WHERE j.dataset_id=? AND j.entity_type='BOOKING' AND b.booking_status='Confirmed'
+                """, datasetId);
+        long actCancelledBookings = queryLong("""
+                SELECT COUNT(*) FROM casms_history_input.import_journal j
+                JOIN "Booking" b ON b.booking_id = j.domain_id
+                WHERE j.dataset_id=? AND j.entity_type='BOOKING' AND b.booking_status='Cancelled'
+                """, datasetId);
+        long actPassengers = queryLong("""
+                SELECT COUNT(*) FROM casms_history_input.import_journal j
+                JOIN "Passenger" p ON p.passenger_id = j.domain_id
+                WHERE j.dataset_id=? AND j.entity_type='PASSENGER'
+                """, datasetId);
+        long actAccounts = queryLong("""
+                SELECT COUNT(*) FROM casms_history_input.import_journal j
+                JOIN "OnboardAccount" a ON a.onboard_account_id = j.domain_id
+                WHERE j.dataset_id=? AND j.entity_type='ONBOARD_ACCOUNT'
+                """, datasetId);
+        long actPayments = queryLong("""
+                SELECT COUNT(*) FROM casms_history_input.import_journal j
+                JOIN "Payment" p ON p.payment_id = j.domain_id
+                WHERE j.dataset_id=? AND j.entity_type='PAYMENT'
+                """, datasetId);
+        long actDistinctOrderSets = queryLong("""
+                SELECT COUNT(DISTINCT split_part(j.source_key, ':', 1))
                 FROM casms_history_input.import_journal j
-                JOIN "CruiseSupplierWorkforceMember" m ON m.assignment_id = j.domain_id
-                WHERE j.dataset_id = ? AND j.entity_type = 'WORKFORCE_PACKAGE_ORDER'
-                """, Long.class, datasetId);
-        counts.put("fabricatedCommercialRosterRows", fabricatedRosterRows == null ? 0L : fabricatedRosterRows);
-        if (fabricatedRosterRows != null && fabricatedRosterRows > 0L) {
-            failed.add("GATE_COMMERCIAL_ROSTER_FABRICATION_DETECTED:" + fabricatedRosterRows);
-        }
+                JOIN "CruiseSupplyAssignment" a ON a.assignment_id = j.domain_id
+                WHERE j.dataset_id=? AND j.entity_type='WORKFORCE_PACKAGE_ORDER' AND a.status <> 'CANCELLED'
+                """, datasetId);
+        long actInternalStaff = queryLong("""
+                SELECT COUNT(*) FROM casms_history_input.import_journal j
+                JOIN "CruiseStaff" s ON s.cruise_staff_id = j.domain_id
+                WHERE j.dataset_id=? AND j.entity_type='INTERNAL_STAFF'
+                """, datasetId);
+        long actVerifiedSafety = queryLong("""
+                SELECT COUNT(*) FROM casms_history_input.import_journal j
+                JOIN "CruiseWorkforceSafetyEvidence" e ON e.evidence_id = j.domain_id
+                WHERE j.dataset_id=? AND j.entity_type='SAFETY_EVIDENCE' AND e.handover_status='VERIFIED'
+                """, datasetId);
 
-        // Financial reconciliation aggregates across dataset-mapped bookings
-        BigDecimal totalAgreedFare = querySum("""
+        counts.put("voyages", actVoyages);
+        counts.put("completedVoyages", actCompletedVoyages);
+        counts.put("confirmedBookings", actConfirmedBookings);
+        counts.put("cancelledBookings", actCancelledBookings);
+        counts.put("passengers", actPassengers);
+        counts.put("onboardAccounts", actAccounts);
+        counts.put("payments", actPayments);
+        counts.put("workforceOrderSets", actDistinctOrderSets);
+        counts.put("internalStaff", actInternalStaff);
+        counts.put("verifiedSafetyEvidence", actVerifiedSafety);
+
+        if (actVoyages != expVoyages) failed.add("VOYAGE_COUNT_MISMATCH:exp=" + expVoyages + ",act=" + actVoyages);
+        if (actCompletedVoyages != expVoyages) failed.add("VOYAGE_LIFECYCLE_NOT_COMPLETED:exp=" + expVoyages + ",act=" + actCompletedVoyages);
+        if (actConfirmedBookings != expConfirmed) failed.add("CONFIRMED_BOOKING_MISMATCH:exp=" + expConfirmed + ",act=" + actConfirmedBookings);
+        if (actCancelledBookings != expCancelled) failed.add("CANCELLED_BOOKING_MISMATCH:exp=" + expCancelled + ",act=" + actCancelledBookings);
+        if (actConfirmedBookings + actCancelledBookings != expBookings) failed.add("TOTAL_BOOKING_MISMATCH");
+        if (actPassengers != expPassengers) failed.add("PASSENGER_COUNT_MISMATCH:exp=" + expPassengers + ",act=" + actPassengers);
+        if (actAccounts != expAccounts) failed.add("ONBOARD_ACCOUNT_MISMATCH:exp=" + expAccounts + ",act=" + actAccounts);
+        if (actPayments != expPayments) failed.add("PAYMENT_COUNT_MISMATCH:exp=" + expPayments + ",act=" + actPayments);
+        if (actDistinctOrderSets != expOrderSets) failed.add("WORKFORCE_ORDER_SET_MISMATCH:exp=" + expOrderSets + ",act=" + actDistinctOrderSets);
+        if (actInternalStaff != expInternalStaff) failed.add("INTERNAL_STAFF_MISMATCH:exp=" + expInternalStaff + ",act=" + actInternalStaff);
+        if (actVerifiedSafety != expSafety) failed.add("SAFETY_EVIDENCE_MISMATCH:exp=" + expSafety + ",act=" + actVerifiedSafety);
+
+        // Zero commercial roster fabrication
+        long fabricatedRoster = queryLong("""
+                SELECT COUNT(*) FROM casms_history_input.import_journal j
+                JOIN "CruiseSupplierWorkforceMember" m ON m.assignment_id = j.domain_id
+                WHERE j.dataset_id=? AND j.entity_type='WORKFORCE_PACKAGE_ORDER'
+                """, datasetId);
+        counts.put("fabricatedCommercialRosterRows", fabricatedRoster);
+        if (fabricatedRoster > 0L) failed.add("COMMERCIAL_ROSTER_FABRICATION:" + fabricatedRoster);
+
+        // Zero synthetic Edge SyncOutbox rows for online Flow 4
+        long syntheticOutbox = queryLong("""
+                SELECT COUNT(*) FROM "SyncOutbox" o
+                JOIN casms_history_input.import_journal j ON j.domain_id = o.cruise_id
+                WHERE j.dataset_id=? AND j.entity_type='CRUISE'
+                """, datasetId);
+        counts.put("syntheticSyncOutboxRows", syntheticOutbox);
+        if (syntheticOutbox > 0L) failed.add("SYNTHETIC_EDGE_OUTBOX_DETECTED:" + syntheticOutbox);
+
+        // Exact BigDecimal monetary reconciliation
+        BigDecimal actGrossFare = queryDecimal("""
                 SELECT COALESCE(SUM(b.agreed_fare_amount), 0)
                 FROM casms_history_input.import_journal j
                 JOIN "Booking" b ON b.booking_id = j.domain_id
-                WHERE j.dataset_id = ? AND j.entity_type = 'BOOKING' AND b.booking_status = 'Confirmed'
+                WHERE j.dataset_id=? AND j.entity_type='BOOKING' AND b.booking_status='Confirmed'
                 """, datasetId);
-        BigDecimal totalWorkforceCost = querySum("""
+        BigDecimal actOnboardNet = queryDecimal("""
+                SELECT COALESCE(SUM(CASE WHEN t.transaction_type='CHARGE' THEN t.amount ELSE -t.amount END), 0)
+                FROM casms_history_input.import_journal j
+                JOIN "OnboardTransaction" t ON t.transaction_id = j.domain_id
+                WHERE j.dataset_id=? AND j.entity_type='ONBOARD_TX' AND t.status='POSTED'
+                """, datasetId);
+        BigDecimal actWorkforceCost = queryDecimal("""
                 SELECT COALESCE(SUM(a.quantity * a.unit_cost_snapshot), 0)
                 FROM casms_history_input.import_journal j
                 JOIN "CruiseSupplyAssignment" a ON a.assignment_id = j.domain_id
-                WHERE j.dataset_id = ? AND j.entity_type = 'WORKFORCE_PACKAGE_ORDER' AND a.status <> 'CANCELLED'
+                WHERE j.dataset_id=? AND j.entity_type='WORKFORCE_PACKAGE_ORDER' AND a.status <> 'CANCELLED'
                 """, datasetId);
-        totals.put("confirmedAgreedFareVnd", totalAgreedFare);
-        totals.put("contractedWorkforceCostVnd", totalWorkforceCost);
+
+        totals.put("expectedGrossFareVnd", expGrossFare);
+        totals.put("actualGrossFareVnd", actGrossFare);
+        totals.put("expectedOnboardNetVnd", expOnboardNet);
+        totals.put("actualOnboardNetVnd", actOnboardNet);
+        totals.put("contractedWorkforceCostVnd", actWorkforceCost);
+
+        if (actGrossFare.compareTo(expGrossFare) != 0) {
+            failed.add("GROSS_FARE_MISMATCH:exp=" + expGrossFare + ",act=" + actGrossFare);
+        }
+        if (actOnboardNet.compareTo(expOnboardNet) != 0) {
+            failed.add("ONBOARD_NET_MISMATCH:exp=" + expOnboardNet + ",act=" + actOnboardNet);
+        }
 
         return new VerificationReport(datasetId, counts, totals, List.copyOf(failed));
     }
 
-    private long countJournal(String datasetId, String entityType) {
-        Long c = jdbc.queryForObject("""
-                SELECT COUNT(*) FROM casms_history_input.import_journal
-                WHERE dataset_id=? AND entity_type=? AND outcome IN ('APPLIED','SUBSTITUTED')
-                """, Long.class, datasetId, entityType);
-        return c == null ? 0L : c;
+    private long queryLong(String sql, Object... args) {
+        Long v = jdbc.queryForObject(sql, Long.class, args);
+        return v == null ? 0L : v;
     }
 
-    private BigDecimal querySum(String sql, String datasetId) {
-        BigDecimal v = jdbc.queryForObject(sql, BigDecimal.class, datasetId);
+    private BigDecimal queryDecimal(String sql, Object... args) {
+        BigDecimal v = jdbc.queryForObject(sql, BigDecimal.class, args);
         return v == null ? BigDecimal.ZERO : v;
     }
 }

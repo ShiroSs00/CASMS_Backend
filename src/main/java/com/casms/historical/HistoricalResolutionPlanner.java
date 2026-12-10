@@ -5,12 +5,16 @@ import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.MessageDigest;
 import java.util.*;
 
 /**
- * Dry-run global chronological resolution planner (Part B §3 & Part C HIST-WF-01/02).
- * Verifies Flyway lineage (V64 or V214), staging completeness, physical cabin capacity,
- * and V4 workforce/safety evidence before emitting a deterministic plan hash.
+ * BE-P0-05: Deterministic global resolution planner with full-history Flyway lineage check
+ * (no LIMIT 10 truncation) and canonical SHA-256 planHash over dataset identity, fixture SHA256,
+ * staging content digest, migration lineage/checksums, concrete resolved domain IDs/revisions/prices/quantities,
+ * staff mappings, safety evidence identities, and blockers.
  */
 @Component
 @Profile("historical-import")
@@ -18,12 +22,16 @@ import java.util.*;
 public class HistoricalResolutionPlanner {
 
     private final JdbcTemplate jdbc;
+    private final HistoricalImportConfig config;
     private final HistoricalStagingReader reader;
     private final HistoricalWorkforceResolver workforceResolver;
 
     public record ResolutionPlan(
             String datasetId,
+            String fixtureSha256,
+            String stagingContentDigest,
             String flywayLineage,
+            Map<String, String> lineageChecksums,
             String planHash,
             Map<String, Long> stagingCounts,
             HistoricalWorkforceResolver.WorkforceResolutionReport workforceReport,
@@ -37,37 +45,104 @@ public class HistoricalResolutionPlanner {
         reader.assertStagingSchemaPresent();
         List<String> blockers = new ArrayList<>();
 
-        // 1. Verify valid Flyway lineage migrated through WF-R01 (V64 native or V214 legacy)
-        String lineage = verifyFlywayLineage(blockers);
+        // 1. Verify fixture file SHA256 if accessible on disk
+        String fixtureSha = resolveAndVerifyFixtureSha256(blockers);
 
-        // 2. Verify staging table counts
+        // 2. Verify valid Flyway lineage across ALL successful migrations (no LIMIT 10)
+        Map<String, String> lineageChecksums = new LinkedHashMap<>();
+        String lineage = verifyFullFlywayLineage(lineageChecksums, blockers);
+
+        // 3. Staging counts + canonical content digest
         Map<String, Long> counts = reader.stagingTableCounts();
+        String contentDigest = reader.computeStagingContentDigest();
 
-        // 3. Validate all 8 V4 workforce chains against real QA DB
-        var wfReport = workforceResolver.validateWorkforceChains(
+        // 4. Concrete resolution of ALL 8 V4 workforce tables
+        var wfReport = workforceResolver.resolveAllWorkforceChains(
+                reader.readVoyages(),
                 reader.readV4WorkforceRequirements(),
                 reader.readV4WorkforceOfferings(),
                 reader.readV4WorkforceCapacityPools(),
                 reader.readV4WorkforceOrders(),
+                reader.readV4WorkforceCostSnapshots(),
+                reader.readV4WorkforceHandovers(),
                 reader.readV4WorkforceSafetyEvidence(),
                 reader.readV4InternalStaffAssignments());
 
-        // 4. Deterministic plan hash over datasetId + lineage + staging counts + blockers
-        String canonical = datasetId + "|" + lineage + "|" + counts + "|" + wfReport.blockers() + "|" + blockers;
-        String planHash = HistoricalImportJournal.sha256(canonical);
+        // 5. Canonical deterministic planHash over all resolved IDs, revisions, prices, quantities & blockers
+        StringBuilder canonical = new StringBuilder();
+        canonical.append("dataset=").append(datasetId)
+                .append("|fixtureSha=").append(fixtureSha)
+                .append("|stagingDigest=").append(contentDigest)
+                .append("|lineage=").append(lineage)
+                .append("|lineageChecksums=").append(lineageChecksums);
+        for (var r : wfReport.resolvedRequirements()) {
+            canonical.append("|req:").append(r.requirementKey()).append('=').append(r.requirementId())
+                    .append("@r").append(r.revision()).append(':').append(r.shipId());
+        }
+        for (var a : wfReport.resolvedAllocations()) {
+            canonical.append("|alloc:").append(a.orderSetKey()).append('=').append(a.offeringId())
+                    .append("@r").append(a.packageRevision()).append("*").append(a.orderedQuantity())
+                    .append(':').append(a.unitPrice().toPlainString()).append(a.currency())
+                    .append(':').append(a.totalCost().toPlainString())
+                    .append(':').append(a.sharedPoolId())
+                    .append(':').append(a.reservationStartsAt()).append("..").append(a.reservationEndsAt());
+        }
+        for (var s : wfReport.resolvedSafetyEvidence()) {
+            canonical.append("|safety:").append(s.evidenceRequestKey()).append('=').append(s.evidenceSourceId())
+                    .append(':').append(s.captainConfirmed()).append(':').append(s.certificatesVerified());
+        }
+        for (var st : wfReport.resolvedInternalStaff()) {
+            canonical.append("|staff:").append(st.staffRequestKey()).append('=').append(st.userId())
+                    .append(':').append(st.roleCode());
+        }
+        canonical.append("|blockers=").append(blockers)
+                .append("|wfBlockers=").append(wfReport.blockers());
 
-        return new ResolutionPlan(datasetId, lineage, planHash, counts, wfReport, List.copyOf(blockers));
+        String planHash = HistoricalImportJournal.sha256(canonical.toString());
+        return new ResolutionPlan(
+                datasetId, fixtureSha, contentDigest, lineage,
+                Collections.unmodifiableMap(lineageChecksums),
+                planHash, counts, wfReport, List.copyOf(blockers));
     }
 
-    private String verifyFlywayLineage(List<String> blockers) {
+    private String resolveAndVerifyFixtureSha256(List<String> blockers) {
+        String pathStr = config.getInputPath();
+        if (pathStr == null || pathStr.isBlank()) return "UNSPECIFIED";
+        Path p = Path.of(pathStr);
+        if (!Files.exists(p)) return "STAGED_ONLY";
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] bytes = Files.readAllBytes(p);
+            String sha = HexFormat.of().formatHex(md.digest(bytes));
+            boolean allowed = config.getAllowedInputSha256().stream()
+                    .anyMatch(a -> a.equalsIgnoreCase(sha));
+            if (!allowed) {
+                blockers.add("FIXTURE_SHA256_NOT_ALLOWLISTED:" + sha);
+            }
+            return sha;
+        } catch (Exception e) {
+            blockers.add("FIXTURE_SHA256_READ_ERROR");
+            return "ERROR";
+        }
+    }
+
+    private String verifyFullFlywayLineage(Map<String, String> lineageChecksums, List<String> blockers) {
         var applied = jdbc.queryForList("""
-                SELECT version, script FROM "flyway_schema_history"
-                WHERE success = true
-                ORDER BY installed_rank DESC
-                LIMIT 10
+                SELECT version, script, checksum
+                FROM "flyway_schema_history"
+                WHERE success = true AND version IS NOT NULL
+                ORDER BY installed_rank ASC
                 """);
-        boolean hasV64 = applied.stream().anyMatch(r -> "64".equals(String.valueOf(r.get("version"))));
-        boolean hasV214 = applied.stream().anyMatch(r -> "214".equals(String.valueOf(r.get("version"))));
+        boolean hasV64 = false;
+        boolean hasV214 = false;
+        for (var row : applied) {
+            String ver = String.valueOf(row.get("version"));
+            if ("63".equals(ver) || "64".equals(ver) || "213".equals(ver) || "214".equals(ver)) {
+                lineageChecksums.put("V" + ver, String.valueOf(row.get("checksum")));
+            }
+            if ("64".equals(ver)) hasV64 = true;
+            if ("214".equals(ver)) hasV214 = true;
+        }
         if (hasV64 && hasV214) {
             blockers.add("FLYWAY_MIXED_LINEAGE_FORBIDDEN");
             return "MIXED";
