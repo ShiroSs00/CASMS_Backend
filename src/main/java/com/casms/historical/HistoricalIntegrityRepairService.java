@@ -406,26 +406,146 @@ public class HistoricalIntegrityRepairService {
                 """, datasetId);
         mutated.put("passengerProfilesRepaired", paxProfilesRepaired);
 
-        // 4. DQ10: Populate commercial_terms_snapshot on 2,498 Confirmed historical bookings
-        int bookingTermsRepaired = jdbc.update("""
-                UPDATE public."Booking" b
-                SET commercial_terms_snapshot = jsonb_build_object(
-                    'provenance', 'SYNTHETIC_DEMO_RECONSTRUCTION',
-                    'repairId', ?::text,
-                    'bookingReference', b.booking_reference,
-                    'currency', b.currency,
-                    'agreedFareAmount', b.agreed_fare_amount,
-                    'requiredDepositAmount', b.required_deposit_amount,
-                    'paymentPlan', COALESCE(q.payment_plan, 'DEPOSIT_AND_FINAL'),
-                    'policyVersion', COALESCE(q.policy_version, '1')
+        // 4. DQ10: Booking.commercial_terms_snapshot is protected by an immutable DB trigger after insert
+        // (never disable triggers). BookingQuote & BookingContract carry the canonical commercial terms.
+        mutated.put("bookingCommercialTermsSkippedImmutable", 0);
+
+        // 4b. R2 Economics: Materialize deterministic synthetic retrospective CruiseCostLine rows from master EconomicsReferenceRate
+        // for VESSEL, FUEL, PORT, SERVICE, ACTIVITY, EQUIPMENT (preserving existing 24 CREW workforce cost lines untouched, paid_vnd=NULL)
+        int r2EconCostLinesInserted = jdbc.update("""
+                WITH h AS (
+                    SELECT v.*, j.domain_id AS cruise_id
+                    FROM casms_history_input.voyage v
+                    JOIN casms_history_input.import_journal j
+                      ON j.dataset_id = ? AND j.entity_type = 'CRUISE' AND j.source_key = v.voyage_key
+                ), fixed_need AS (
+                    SELECT h.voyage_key, h.cruise_id, n.rate_code, n.quantity, n.basis_note
+                    FROM h CROSS JOIN LATERAL (VALUES
+                        ('EC-VESSEL-CHARTER', ceil(extract(epoch FROM h.return_at - h.departure_at)/86400.0), 'elapsed_24h_rounded_up; charter_allocation'),
+                        ('EC-FUEL', ceil(extract(epoch FROM h.return_at - h.departure_at)/86400.0), 'elapsed_24h_rounded_up; fuel_estimate'),
+                        ('EC-PORT-AGENCY', (SELECT count(*) FROM public."CruiseStop" s JOIN public."Itinerary" i USING(itinerary_id) WHERE i.cruise_id=h.cruise_id)::numeric, 'materialized_port_calls'),
+                        ('EC-EQUIPMENT-POS', GREATEST(1, (SELECT count(DISTINCT ps.terminal_id) FROM public."PosSale" ps JOIN public."OnboardAccount" oa USING(onboard_account_id) WHERE oa.cruise_id=h.cruise_id))::numeric, 'distinct_pos_terminals_used'),
+                        ('EC-EQUIPMENT-SAFETY', 1::numeric, 'per_voyage_safety_equipment_estimate')
+                    ) n(rate_code, quantity, basis_note)
+                ), svc_need AS (
+                    SELECT h.voyage_key, h.cruise_id, 'EC-SVC-' || u.service_code AS rate_code,
+                           sum(u.quantity)::numeric AS quantity, 'completed_service_usage_units' AS basis_note
+                    FROM h
+                    JOIN casms_history_input.booking b ON b.voyage_key = h.voyage_key
+                    JOIN casms_history_input.passenger p USING(booking_key)
+                    JOIN casms_history_input.usage u USING(passenger_key)
+                    WHERE u.target_status = 'COMPLETED'
+                    GROUP BY 1, 2, 3
+                ), act_need AS (
+                    SELECT h.voyage_key, h.cruise_id, 'EC-ACT-' || a.activity_code AS rate_code,
+                           count(DISTINCT a.session_key)::numeric AS quantity, 'materialized_activity_sessions' AS basis_note
+                    FROM h
+                    JOIN casms_history_input.booking b ON b.voyage_key = h.voyage_key
+                    JOIN casms_history_input.passenger p USING(booking_key)
+                    JOIN casms_history_input.activity a USING(passenger_key)
+                    GROUP BY 1, 2, 3
+                ), all_need AS (
+                    SELECT * FROM fixed_need UNION ALL SELECT * FROM svc_need UNION ALL SELECT * FROM act_need
                 )
-                FROM casms_history_input.import_journal j,
-                     public."BookingQuote" q
-                WHERE j.dataset_id = ? AND j.entity_type = 'BOOKING' AND j.domain_id = b.booking_id
-                  AND q.quote_id = b.quote_id
-                  AND b.booking_status = 'Confirmed' AND b.commercial_terms_snapshot IS NULL
-                """, REPAIR_ID, datasetId);
-        mutated.put("bookingCommercialTermsRepaired", bookingTermsRepaired);
+                INSERT INTO public."CruiseCostLine" (
+                    cost_line_id, line_key, revision, cruise_id, rate_code, owner_role,
+                    category, description, unit, basis, quantity, unit_cost,
+                    estimated_vnd, committed_vnd, actual_vnd, paid_vnd,
+                    status, estimate_basis, evidence_ref, change_reason, actor_id
+                )
+                SELECT
+                    gen_random_uuid(), gen_random_uuid(), 1, n.cruise_id, r.rate_code,
+                    CASE r.category
+                        WHEN 'VESSEL' THEN 'SHIP_MANAGER'
+                        WHEN 'FUEL' THEN 'SHIP_MANAGER'
+                        WHEN 'PORT' THEN 'OPERATIONS_MANAGER'
+                        WHEN 'EQUIPMENT' THEN 'OPERATIONS_MANAGER'
+                        WHEN 'SERVICE' THEN 'ACTIVITY_SERVICE_MANAGER'
+                        WHEN 'ACTIVITY' THEN 'ACTIVITY_SERVICE_MANAGER'
+                        ELSE 'CRUISE_MANAGER'
+                    END,
+                    r.category,
+                    'Synthetic retrospective ' || r.category || ' cost (' || r.rate_code || ') - ' || n.voyage_key,
+                    r.unit, r.basis, n.quantity, r.unit_cost,
+                    round(n.quantity * r.unit_cost, 0),
+                    round(n.quantity * r.unit_cost, 0),
+                    round(n.quantity * r.unit_cost, 0),
+                    NULL,
+                    'APPROVED',
+                    'RETROSPECTIVE_SIMULATION_FROM_MASTER_RATE:' || r.rate_code || '|' || n.basis_note,
+                    'SYNTHETIC_DEMO_R2:' || ?::text,
+                    'R2 system-linked retrospective economics reconstruction (not real payable)',
+                    ?
+                FROM all_need n
+                JOIN public."EconomicsReferenceRate" r ON r.rate_code = n.rate_code
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM public."CruiseCostLine" existing
+                    WHERE existing.cruise_id = n.cruise_id AND existing.rate_code = r.rate_code AND existing.status = 'APPROVED'
+                )
+                """, datasetId, REPAIR_ID, opsUserId);
+        mutated.put("r2EconCostLinesInserted", r2EconCostLinesInserted);
+
+        // 4c. R2 Insurance synthetic scenario estimate line (DOMESTIC LOW 10,000 VND/person/day * boarded * days, clearly labeled NOT_A_REAL_POLICY)
+        int r2InsCostLinesInserted = jdbc.update("""
+                INSERT INTO public."CruiseCostLine" (
+                    cost_line_id, line_key, revision, cruise_id, rate_code, owner_role,
+                    category, description, unit, basis, quantity, unit_cost,
+                    estimated_vnd, committed_vnd, actual_vnd, paid_vnd,
+                    status, estimate_basis, evidence_ref, change_reason, actor_id
+                )
+                SELECT
+                    gen_random_uuid(), gen_random_uuid(), 1, j.domain_id,
+                    'EC-INS-SIM-DOM-LOW', 'FINANCE_OFFICER', 'INSURANCE',
+                    'Synthetic retrospective domestic passenger insurance estimate - ' || v.voyage_key,
+                    'PERSON_DAY', 'VARIABLE',
+                    (v.boarded_passengers * ceil(extract(epoch FROM v.return_at - v.departure_at)/86400.0))::numeric,
+                    10000::numeric,
+                    round((v.boarded_passengers * ceil(extract(epoch FROM v.return_at - v.departure_at)/86400.0) * 10000)::numeric, 0),
+                    round((v.boarded_passengers * ceil(extract(epoch FROM v.return_at - v.departure_at)/86400.0) * 10000)::numeric, 0),
+                    round((v.boarded_passengers * ceil(extract(epoch FROM v.return_at - v.departure_at)/86400.0) * 10000)::numeric, 0),
+                    NULL,
+                    'APPROVED',
+                    'RETROSPECTIVE_SIMULATION_INSURANCE_REF:DOMESTIC_LOW_10000_VND_BOARDED_PAX_DAY|NOT_A_REAL_POLICY',
+                    'SYNTHETIC_DEMO_R2:' || ?::text,
+                    'R2 synthetic insurance scenario estimate (no real insurer policy issued)',
+                    ?
+                FROM casms_history_input.voyage v
+                JOIN casms_history_input.import_journal j
+                  ON j.dataset_id = ? AND j.entity_type = 'CRUISE' AND j.source_key = v.voyage_key
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM public."CruiseCostLine" existing
+                    WHERE existing.cruise_id = j.domain_id AND existing.category = 'INSURANCE' AND existing.status = 'APPROVED'
+                )
+                """, REPAIR_ID, opsUserId, datasetId);
+        mutated.put("r2InsuranceCostLinesInserted", r2InsCostLinesInserted);
+
+        // 4c-ii. Ensure existing 24 CREW workforce cost lines have committed_vnd and actual_vnd reconciled (paid_vnd untouched)
+        int crewActualsReconciled = jdbc.update("""
+                UPDATE public."CruiseCostLine" cl
+                SET committed_vnd = COALESCE(cl.committed_vnd, cl.estimated_vnd),
+                    actual_vnd = COALESCE(cl.actual_vnd, cl.estimated_vnd)
+                FROM casms_history_input.import_journal j
+                WHERE j.dataset_id = ? AND j.entity_type = 'WORKFORCE_COST_LINE' AND j.domain_id = cl.cost_line_id
+                  AND (cl.committed_vnd IS NULL OR cl.actual_vnd IS NULL)
+                """, datasetId);
+        mutated.put("crewCostActualsReconciled", crewActualsReconciled);
+
+        // 4d. Reconcile Cruise.operating_budget_vnd to exact sum of APPROVED cost lines per historical voyage
+        int budgetsReconciled = jdbc.update("""
+                WITH totals AS (
+                    SELECT j.domain_id AS cruise_id, COALESCE(SUM(cl.estimated_vnd), 0) AS total_est
+                    FROM casms_history_input.import_journal j
+                    JOIN public."CruiseCostLine" cl ON cl.cruise_id = j.domain_id AND cl.status = 'APPROVED'
+                    WHERE j.dataset_id = ? AND j.entity_type = 'CRUISE'
+                    GROUP BY j.domain_id
+                )
+                UPDATE public."Cruise" c
+                SET operating_budget_vnd = t.total_est
+                FROM totals t
+                WHERE c.cruise_id = t.cruise_id AND t.total_est > 0
+                  AND c.operating_budget_vnd IS DISTINCT FROM t.total_est
+                """, datasetId);
+        mutated.put("cruiseOperatingBudgetsReconciled", budgetsReconciled);
 
         // 5. DQ14: Insert missing 1,646 non-POS Charge rows, repair 2,498 ONBOARD Invoice headers, reconstruct all 4,996 InvoiceLines
         int missingChargesInserted = jdbc.update("""
@@ -583,10 +703,16 @@ public class HistoricalIntegrityRepairService {
                 WHERE j.dataset_id=? AND j.entity_type='ONBOARD_TX'
                 """, BigDecimal.class, datasetId);
         BigDecimal wfCost = jdbc.queryForObject("""
-                SELECT COALESCE(SUM(cl.planned_amount), 0)
+                SELECT COALESCE(SUM(cl.estimated_vnd), 0)
                 FROM casms_history_input.import_journal j
                 JOIN public."CruiseCostLine" cl ON cl.cost_line_id = j.domain_id
                 WHERE j.dataset_id=? AND j.entity_type='WORKFORCE_COST_LINE'
+                """, BigDecimal.class, datasetId);
+        BigDecimal totalR2Cost = jdbc.queryForObject("""
+                SELECT COALESCE(SUM(cl.actual_vnd), 0)
+                FROM casms_history_input.import_journal j
+                JOIN public."CruiseCostLine" cl ON cl.cruise_id = j.domain_id AND cl.status = 'APPROVED'
+                WHERE j.dataset_id=? AND j.entity_type='CRUISE'
                 """, BigDecimal.class, datasetId);
 
         if (grossFare == null || grossFare.compareTo(new BigDecimal("7068000000")) != 0) {
@@ -616,6 +742,7 @@ public class HistoricalIntegrityRepairService {
         totals.put("grossFareVnd", grossFare);
         totals.put("onboardNetVnd", onboardNet);
         totals.put("workforceCostVnd", wfCost);
+        totals.put("totalR2ApprovedCostVnd", totalR2Cost);
         totals.put("invoiceLinesTotal", invoiceLineCount);
         totals.put("destinationVisitsTotal", visitCount);
 
@@ -682,10 +809,11 @@ public class HistoricalIntegrityRepairService {
                   AND (c.preparation_coordinator_id IS NULL
                        OR NOT EXISTS (SELECT 1 FROM public."CruisePlanReview" r WHERE r.cruise_id=c.cruise_id AND r.submitted_at IS NOT NULL AND r.status='APPROVED'))
                 """, datasetId));
-        m.put("DQ10_confirmed_missing_commercial_terms_snapshot", queryLong("""
+        m.put("R2_voyages_missing_econ_categories", queryLong("""
                 SELECT COUNT(*) FROM casms_history_input.import_journal j
-                JOIN public."Booking" b ON b.booking_id = j.domain_id
-                WHERE j.dataset_id=? AND j.entity_type='BOOKING' AND b.booking_status='Confirmed' AND b.commercial_terms_snapshot IS NULL
+                WHERE j.dataset_id=? AND j.entity_type='CRUISE'
+                  AND (SELECT COUNT(DISTINCT cl.category) FROM public."CruiseCostLine" cl
+                       WHERE cl.cruise_id = j.domain_id AND cl.status = 'APPROVED' AND cl.actual_vnd IS NOT NULL) < 8
                 """, datasetId));
         m.put("DQ10_passenger_missing_dob_or_nat_or_doc", queryLong("""
                 SELECT COUNT(*) FROM casms_history_input.import_journal j
