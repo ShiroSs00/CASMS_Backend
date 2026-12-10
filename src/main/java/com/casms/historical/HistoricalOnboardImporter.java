@@ -66,7 +66,10 @@ public class HistoricalOnboardImporter {
                     """, cruiseId);
         }
 
-        // 1. Materialize CruiseCheckin for all 5,080 passengers (4,942 CheckedIn/BOARDED, 138 NoShow)
+        // 1. Materialize CruiseCheckin for all 5,080 passengers (4,942 CheckedIn/BOARDED, 138 NoShow, batched)
+        var preCheckinJournal = journal.loadJournalEntries(datasetId, "CRUISE_CHECKIN");
+        List<Object[]> checkinBatch = new ArrayList<>();
+        List<Object[]> checkinJournalBatch = new ArrayList<>();
         int boardedCount = 0;
         int noShowCount = 0;
         for (var p : reader.readPassengers()) {
@@ -81,30 +84,39 @@ public class HistoricalOnboardImporter {
             Instant embarkAt = p.get("embark_at") == null ? null : toInstant(p.get("embark_at"));
             String contentHash = HistoricalImportJournal.sha256("CHECKIN|" + paxKey + "|" + checkinStatus + "|" + embarkAt);
 
-            if (journal.findMappedDomainId(datasetId, "CRUISE_CHECKIN", paxKey, contentHash).isEmpty()) {
-                UUID checkinId = jdbc.queryForObject("""
-                        INSERT INTO "CruiseCheckin" (
-                            cruise_checkin_id, booking_passenger_id, checkin_status,
-                            location_tracking_allowed, location_sharing_allowed,
-                            started_at, completed_at, boarding_ready_at
-                        ) VALUES (
-                            gen_random_uuid(), ?, ?::"CruiseCheckin_checkin_status",
-                            false, false,
-                            ?, ?, ?
-                        ) RETURNING cruise_checkin_id
-                        """, UUID.class, bpId, checkinStatus,
+            if (journal.lookupPreloaded(preCheckinJournal, "CRUISE_CHECKIN", paxKey, contentHash).isEmpty()) {
+                UUID checkinId = UUID.randomUUID();
+                checkinBatch.add(new Object[]{
+                        checkinId, bpId, checkinStatus,
                         embarkAt == null ? null : Timestamp.from(embarkAt),
                         isBoarded && embarkAt != null ? Timestamp.from(embarkAt) : null,
-                        isBoarded && embarkAt != null ? Timestamp.from(embarkAt) : null);
-                journal.recordMapping(datasetId, "CRUISE_CHECKIN", paxKey, checkinId, contentHash, "APPLIED", checkinStatus);
+                        isBoarded && embarkAt != null ? Timestamp.from(embarkAt) : null
+                });
+                checkinJournalBatch.add(new Object[]{datasetId, "CRUISE_CHECKIN", paxKey, checkinId, contentHash, "APPLIED", checkinStatus});
             }
             if (isBoarded) boardedCount++; else noShowCount++;
         }
+        HistoricalImportJournal.batchUpdateChunked(jdbc, """
+                INSERT INTO "CruiseCheckin" (
+                    cruise_checkin_id, booking_passenger_id, checkin_status,
+                    location_tracking_allowed, location_sharing_allowed,
+                    started_at, completed_at, boarding_ready_at
+                ) VALUES (
+                    ?, ?, ?::"CruiseCheckin_checkin_status",
+                    false, false,
+                    ?, ?, ?
+                )
+                """, checkinBatch);
+        journal.recordMappingsBatch(checkinJournalBatch);
 
-        // 2. Materialize all 2,498 OnboardAccounts
+        // 2. Materialize all 2,498 OnboardAccounts (batched)
         var accounts = reader.readOnboardAccounts();
+        var preAcctJournal = journal.loadJournalEntries(datasetId, "ONBOARD_ACCOUNT");
         Map<String, UUID> accountIdByKey = new LinkedHashMap<>();
         Map<String, UUID> accountIdByBookingKey = new LinkedHashMap<>();
+        List<Object[]> acctBatch = new ArrayList<>();
+        List<Object[]> bookingAcctUpdateBatch = new ArrayList<>();
+        List<Object[]> acctJournalBatch = new ArrayList<>();
         for (var a : accounts) {
             String accKey = String.valueOf(a.get("account_key"));
             String bookingKey = String.valueOf(a.get("booking_key"));
@@ -118,34 +130,38 @@ public class HistoricalOnboardImporter {
             UUID ownerPaxId = passengerByKey.get(ownerPaxKey);
             String contentHash = HistoricalImportJournal.sha256(accKey + "|" + bookingKey + "|" + creditLimit.toPlainString() + "|" + preAuth.toPlainString());
 
-            var existing = journal.findMappedDomainId(datasetId, "ONBOARD_ACCOUNT", accKey, contentHash);
+            var existing = journal.lookupPreloaded(preAcctJournal, "ONBOARD_ACCOUNT", accKey, contentHash);
             UUID accountId;
             if (existing.isPresent()) {
                 accountId = existing.get();
             } else {
-                accountId = jdbc.queryForObject("""
-                        INSERT INTO "OnboardAccount" (
-                            onboard_account_id, cruise_id, primary_passenger_id,
-                            status, credit_limit, pre_authorized_amount, base_currency,
-                            activated_at, created_at, updated_at
-                        ) VALUES (
-                            gen_random_uuid(), ?, ?,
-                            'ACTIVE', ?, ?, 'VND',
-                            ?, ?, ?
-                        ) RETURNING onboard_account_id
-                        """, UUID.class, cruiseId, ownerPaxId, creditLimit, preAuth,
-                        Timestamp.from(actAt), Timestamp.from(actAt), Timestamp.from(actAt));
-                jdbc.update("""
-                        UPDATE "Booking" SET settlement_onboard_account_id=? WHERE booking_id=?
-                        """, accountId, bookingId);
-                journal.recordMapping(datasetId, "ONBOARD_ACCOUNT", accKey, accountId, contentHash, "APPLIED", bookingKey);
+                accountId = UUID.randomUUID();
+                Timestamp ts = Timestamp.from(actAt);
+                acctBatch.add(new Object[]{accountId, cruiseId, ownerPaxId, creditLimit, preAuth, ts, ts, ts});
+                bookingAcctUpdateBatch.add(new Object[]{accountId, bookingId});
+                acctJournalBatch.add(new Object[]{datasetId, "ONBOARD_ACCOUNT", accKey, accountId, contentHash, "APPLIED", bookingKey});
             }
             accountIdByKey.put(accKey, accountId);
             accountIdByBookingKey.put(bookingKey, accountId);
         }
+        HistoricalImportJournal.batchUpdateChunked(jdbc, """
+                INSERT INTO "OnboardAccount" (
+                    onboard_account_id, cruise_id, primary_passenger_id,
+                    status, credit_limit, pre_authorized_amount, base_currency,
+                    activated_at, created_at, updated_at
+                ) VALUES (?, ?, ?, 'ACTIVE', ?, ?, 'VND', ?, ?, ?)
+                """, acctBatch);
+        HistoricalImportJournal.batchUpdateChunked(jdbc, """
+                UPDATE "Booking" SET settlement_onboard_account_id=? WHERE booking_id=?
+                """, bookingAcctUpdateBatch);
+        journal.recordMappingsBatch(acctJournalBatch);
 
-        // 3. Materialize OnboardAccountMembers + SpendingLimits
+        // 3. Materialize OnboardAccountMembers + SpendingLimits (batched)
         var members = reader.readOnboardMembers();
+        var preMemberJournal = journal.loadJournalEntries(datasetId, "ONBOARD_MEMBER");
+        List<Object[]> memberBatch = new ArrayList<>();
+        List<Object[]> limitBatch = new ArrayList<>();
+        List<Object[]> memberJournalBatch = new ArrayList<>();
         for (var m : members) {
             String accKey = String.valueOf(m.get("account_key"));
             String paxKey = String.valueOf(m.get("passenger_key"));
@@ -158,31 +174,38 @@ public class HistoricalOnboardImporter {
             Instant effFrom = toInstant(m.get("effective_from"));
             String contentHash = HistoricalImportJournal.sha256(memberKey + "|" + role + "|" + attendance + "|" + limitVnd.toPlainString());
 
-            if (journal.findMappedDomainId(datasetId, "ONBOARD_MEMBER", memberKey, contentHash).isPresent()) {
+            if (journal.lookupPreloaded(preMemberJournal, "ONBOARD_MEMBER", memberKey, contentHash).isPresent()) {
                 continue;
             }
             String chargePerm = "BOARDED".equalsIgnoreCase(attendance) ? "ALLOWED" : "NOT_ALLOWED";
-            UUID memberId = jdbc.queryForObject("""
-                    INSERT INTO "OnboardAccountMember" (
-                        account_member_id, onboard_account_id, passenger_id,
-                        member_role, charge_permission, status, effective_from, created_at, updated_at
-                    ) VALUES (
-                        gen_random_uuid(), ?, ?,
-                        ?::"OnboardAccountMember_member_role", ?::"OnboardAccountMember_charge_permission", 'ACTIVE', ?, now(), now()
-                    ) RETURNING account_member_id
-                    """, UUID.class, accountId, paxId, role, chargePerm, Timestamp.from(effFrom));
-            jdbc.update("""
-                    INSERT INTO "SpendingLimit" (
-                        spending_limit_id, account_member_id, limit_amount, currency_code,
-                        effective_from, status, created_at, updated_at
-                    ) VALUES (gen_random_uuid(), ?, ?, 'VND', ?, 'ACTIVE', now(), now())
-                    """, memberId, limitVnd, Timestamp.from(effFrom));
-            journal.recordMapping(datasetId, "ONBOARD_MEMBER", memberKey, memberId, contentHash, "APPLIED", attendance);
+            UUID memberId = UUID.randomUUID();
+            memberBatch.add(new Object[]{memberId, accountId, paxId, role, chargePerm, Timestamp.from(effFrom)});
+            limitBatch.add(new Object[]{UUID.randomUUID(), memberId, limitVnd, Timestamp.from(effFrom)});
+            memberJournalBatch.add(new Object[]{datasetId, "ONBOARD_MEMBER", memberKey, memberId, contentHash, "APPLIED", attendance});
         }
+        HistoricalImportJournal.batchUpdateChunked(jdbc, """
+                INSERT INTO "OnboardAccountMember" (
+                    account_member_id, onboard_account_id, passenger_id,
+                    member_role, charge_permission, status, effective_from, created_at, updated_at
+                ) VALUES (
+                    ?, ?, ?,
+                    ?::"OnboardAccountMember_member_role", ?::"OnboardAccountMember_charge_permission", 'ACTIVE', ?, now(), now()
+                )
+                """, memberBatch);
+        HistoricalImportJournal.batchUpdateChunked(jdbc, """
+                INSERT INTO "SpendingLimit" (
+                    spending_limit_id, account_member_id, limit_amount, currency_code,
+                    effective_from, status, created_at, updated_at
+                ) VALUES (?, ?, ?, 'VND', ?, 'ACTIVE', now(), now())
+                """, limitBatch);
+        journal.recordMappingsBatch(memberJournalBatch);
 
-        // 4. Materialize OnboardAllowanceChange from allowance staging table (FIX-03)
+        // 4. Materialize OnboardAllowanceChange from allowance staging table (FIX-03, batched)
         UUID defaultStaffActor = plan.workforceReport().resolvedInternalStaff().isEmpty()
                 ? null : plan.workforceReport().resolvedInternalStaff().getFirst().userId();
+        var preAllowJournal = journal.loadJournalEntries(datasetId, "ONBOARD_ALLOWANCE");
+        List<Object[]> allowBatch = new ArrayList<>();
+        List<Object[]> allowJournalBatch = new ArrayList<>();
         int allowanceCount = 0;
         for (var al : reader.readAllowances()) {
             String alKey = String.valueOf(al.get("allowance_key"));
@@ -192,20 +215,26 @@ public class HistoricalOnboardImporter {
             BigDecimal totalLimit = new BigDecimal(String.valueOf(al.get("total_limit_vnd")));
             Instant allocAt = toInstant(al.get("allocated_at"));
             String cHash = HistoricalImportJournal.sha256("ALLOW|" + alKey + "|" + totalLimit.toPlainString());
-            if (journal.findMappedDomainId(datasetId, "ONBOARD_ALLOWANCE", alKey, cHash).isEmpty()) {
-                UUID changeId = jdbc.queryForObject("""
-                        INSERT INTO "OnboardAllowanceChange" (
-                            change_id, onboard_account_id, actor_user_id, allocated_amount, member_limits_json, recorded_at
-                        ) VALUES (gen_random_uuid(), ?, ?, ?, '{}'::jsonb, ?)
-                        RETURNING change_id
-                        """, UUID.class, accountId, defaultStaffActor, totalLimit, Timestamp.from(allocAt));
-                journal.recordMapping(datasetId, "ONBOARD_ALLOWANCE", alKey, changeId, cHash, "APPLIED", accKey);
+            if (journal.lookupPreloaded(preAllowJournal, "ONBOARD_ALLOWANCE", alKey, cHash).isEmpty()) {
+                UUID changeId = UUID.randomUUID();
+                allowBatch.add(new Object[]{changeId, accountId, defaultStaffActor, totalLimit, Timestamp.from(allocAt)});
+                allowJournalBatch.add(new Object[]{datasetId, "ONBOARD_ALLOWANCE", alKey, changeId, cHash, "APPLIED", accKey});
             }
             allowanceCount++;
         }
+        HistoricalImportJournal.batchUpdateChunked(jdbc, """
+                INSERT INTO "OnboardAllowanceChange" (
+                    change_id, onboard_account_id, actor_user_id, allocated_amount, member_limits_json, recorded_at
+                ) VALUES (?, ?, ?, ?, '{}'::jsonb, ?)
+                """, allowBatch);
+        journal.recordMappingsBatch(allowJournalBatch);
 
-        // 5. Materialize onboard CHARGE transactions (online Flow 4 only; sync_status='SYNCED', zero SyncOutbox)
+        // 5. Materialize onboard CHARGE transactions (online Flow 4 only; sync_status='SYNCED', zero SyncOutbox, batched)
         var ledgerRows = reader.readLedger();
+        var preTxJournal = journal.loadJournalEntries(datasetId, "ONBOARD_TX");
+        Map<String, UUID> txBySourceKey = new LinkedHashMap<>();
+        List<Object[]> txBatch = new ArrayList<>();
+        List<Object[]> txJournalBatch = new ArrayList<>();
         int chargesMaterialized = 0;
         for (var l : ledgerRows) {
             String op = String.valueOf(l.get("operation"));
@@ -221,54 +250,52 @@ public class HistoricalOnboardImporter {
             Instant eventAt = toInstant(l.get("event_at"));
             String contentHash = HistoricalImportJournal.sha256(ledgerKey + "|" + bookingKey + "|CHARGE|" + srcKind + "|" + amount.toPlainString());
 
-            if (journal.findMappedDomainId(datasetId, "ONBOARD_TX", ledgerKey, contentHash).isPresent()) {
-                chargesMaterialized++;
-                continue;
+            var existingTx = journal.lookupPreloaded(preTxJournal, "ONBOARD_TX", ledgerKey, contentHash);
+            UUID txId;
+            if (existingTx.isPresent()) {
+                txId = existingTx.get();
+            } else {
+                txId = UUID.randomUUID();
+                Timestamp ts = Timestamp.from(eventAt);
+                txBatch.add(new Object[]{
+                        txId, accountId, paxId, amount, ts, ts,
+                        srcKind, "HIST-TX:" + ledgerKey, "Historical QA " + srcKind + " " + srcKey, ts, ts
+                });
+                txJournalBatch.add(new Object[]{datasetId, "ONBOARD_TX", ledgerKey, txId, contentHash, "APPLIED", srcKind});
             }
-            UUID txId = jdbc.queryForObject("""
-                    INSERT INTO "OnboardTransaction" (
-                        transaction_id, onboard_account_id, passenger_id, transaction_type,
-                        amount, currency_code, transaction_time, posted_at, status,
-                        source_type, idempotency_key, description, sync_status, synced_at, created_at
-                    ) VALUES (
-                        gen_random_uuid(), ?, ?, 'CHARGE',
-                        ?, 'VND', ?, ?, 'POSTED',
-                        ?, ?, ?, 'SYNCED', ?, ?
-                    ) RETURNING transaction_id
-                    """, UUID.class,
-                    accountId, paxId, amount,
-                    Timestamp.from(eventAt), Timestamp.from(eventAt),
-                    srcKind, "HIST-TX:" + ledgerKey, "Historical QA " + srcKind + " " + srcKey,
-                    Timestamp.from(eventAt), Timestamp.from(eventAt));
-            journal.recordMapping(datasetId, "ONBOARD_TX", ledgerKey, txId, contentHash, "APPLIED", srcKind);
+            if (l.get("source_key") != null) {
+                txBySourceKey.put(String.valueOf(l.get("source_key")), txId);
+            }
             chargesMaterialized++;
         }
+        HistoricalImportJournal.batchUpdateChunked(jdbc, """
+                INSERT INTO "OnboardTransaction" (
+                    transaction_id, onboard_account_id, passenger_id, transaction_type,
+                    amount, currency_code, transaction_time, posted_at, status,
+                    source_type, idempotency_key, description, sync_status, synced_at, created_at
+                ) VALUES (
+                    ?, ?, ?, 'CHARGE',
+                    ?, 'VND', ?, ?, 'POSTED',
+                    ?, ?, ?, 'SYNCED', ?, ?
+                )
+                """, txBatch);
+        journal.recordMappingsBatch(txJournalBatch);
 
-        // 5b. R01: Complete operational materialization for readUsages (6,822), readPosSales (698), readActivities (993)
-        // Without duplicating financial OnboardTransaction rows already materialized from ledger!
-        Map<String, UUID> txBySourceKey = new LinkedHashMap<>();
-        for (var l : ledgerRows) {
-            if (!"CHARGE".equalsIgnoreCase(String.valueOf(l.get("operation")))) continue;
-            String lk = String.valueOf(l.get("ledger_key"));
-            String sk = l.get("source_key") == null ? null : String.valueOf(l.get("source_key"));
-            if (sk != null) {
-                var txId = journal.findMappedDomainId(datasetId, "ONBOARD_TX", lk,
-                        HistoricalImportJournal.sha256(lk + "|" + l.get("booking_key") + "|CHARGE|"
-                                + (l.get("source_kind") == null ? "HISTORICAL_QA" : l.get("source_kind"))
-                                + "|" + new BigDecimal(String.valueOf(l.get("signed_amount_vnd"))).abs().toPlainString()));
-                txId.ifPresent(id -> txBySourceKey.put(sk, id));
-            }
-        }
+        // 5b. R01: Complete operational materialization for readUsages (6,822), readPosSales (698), readActivities (993) (batched)
         Map<String, String> bookingByPaxKey = new LinkedHashMap<>();
         for (var p : reader.readPassengers()) {
             bookingByPaxKey.put(String.valueOf(p.get("passenger_key")), String.valueOf(p.get("booking_key")));
         }
 
-        // 5b-i. Service fulfillment: readUsages() -> ServiceRequest + ServiceUsage
+        // 5b-i. Service fulfillment: readUsages() -> ServiceRequest + ServiceUsage (batched)
         Map<String, UUID> serviceByCode = new LinkedHashMap<>();
         for (var sv : jdbc.queryForList("SELECT service_id, service_code FROM \"Service\"")) {
             serviceByCode.put(String.valueOf(sv.get("service_code")).trim(), (UUID) sv.get("service_id"));
         }
+        var preUsageJournal = journal.loadJournalEntries(datasetId, "SERVICE_USAGE");
+        List<Object[]> srBatch = new ArrayList<>();
+        List<Object[]> suBatch = new ArrayList<>();
+        List<Object[]> usageJournalBatch = new ArrayList<>();
         int usagesMaterialized = 0;
         for (var u : reader.readUsages()) {
             String usageKey = String.valueOf(u.get("usage_key"));
@@ -286,33 +313,42 @@ public class HistoricalOnboardImporter {
                 throw new IllegalStateException("R01_SERVICE_NOT_FOUND: usage_key=" + usageKey + ", service_code=" + svcCode);
             }
             String uHash = HistoricalImportJournal.sha256("USAGE|" + usageKey + "|" + paxKey + "|" + svcCode + "|" + qty + "|" + status);
-            if (journal.findMappedDomainId(datasetId, "SERVICE_USAGE", usageKey, uHash).isEmpty()) {
-                UUID reqId = jdbc.queryForObject("""
-                        INSERT INTO "ServiceRequest" (
-                            service_request_id, passenger_id, service_id, booking_id, booking_passenger_id,
-                            request_time, quantity, status, completed_at, unit_price_snapshot, currency_snapshot,
-                            idempotency_key, created_at, updated_at
-                        ) VALUES (
-                            gen_random_uuid(), ?, ?, ?, ?,
-                            ?, ?, ?::"ServiceRequest_status", ?, ?, 'VND',
-                            ?, ?, ?
-                        ) RETURNING service_request_id
-                        """, UUID.class, paxId, svcId, bookingId, bpId,
-                        Timestamp.from(evAt), qty, status, "COMPLETED".equals(status) ? Timestamp.from(evAt) : null,
-                        unitPrice, "HIST-SR:" + usageKey, Timestamp.from(evAt), Timestamp.from(evAt));
-                UUID usageId = jdbc.queryForObject("""
-                        INSERT INTO "ServiceUsage" (
-                            service_usage_id, service_request_id, quantity, used_at, recorded_by_user_id, note, operation_identity
-                        ) VALUES (gen_random_uuid(), ?, ?, ?, ?, ?, ?)
-                        RETURNING service_usage_id
-                        """, UUID.class, reqId, qty, Timestamp.from(evAt), defaultStaffActor,
-                        "Historical QA usage " + usageKey, "HIST-SU:" + usageKey);
-                journal.recordMapping(datasetId, "SERVICE_USAGE", usageKey, usageId, uHash, "APPLIED", status);
+            if (journal.lookupPreloaded(preUsageJournal, "SERVICE_USAGE", usageKey, uHash).isEmpty()) {
+                UUID reqId = UUID.randomUUID();
+                UUID usageId = UUID.randomUUID();
+                Timestamp ts = Timestamp.from(evAt);
+                srBatch.add(new Object[]{
+                        reqId, paxId, svcId, bookingId, bpId,
+                        ts, qty, status, "COMPLETED".equals(status) ? ts : null,
+                        unitPrice, "HIST-SR:" + usageKey, ts, ts
+                });
+                suBatch.add(new Object[]{
+                        usageId, reqId, qty, ts, defaultStaffActor,
+                        "Historical QA usage " + usageKey, "HIST-SU:" + usageKey
+                });
+                usageJournalBatch.add(new Object[]{datasetId, "SERVICE_USAGE", usageKey, usageId, uHash, "APPLIED", status});
             }
             usagesMaterialized++;
         }
+        HistoricalImportJournal.batchUpdateChunked(jdbc, """
+                INSERT INTO "ServiceRequest" (
+                    service_request_id, passenger_id, service_id, booking_id, booking_passenger_id,
+                    request_time, quantity, status, completed_at, unit_price_snapshot, currency_snapshot,
+                    idempotency_key, created_at, updated_at
+                ) VALUES (
+                    ?, ?, ?, ?, ?,
+                    ?, ?, ?::"ServiceRequest_status", ?, ?, 'VND',
+                    ?, ?, ?
+                )
+                """, srBatch);
+        HistoricalImportJournal.batchUpdateChunked(jdbc, """
+                INSERT INTO "ServiceUsage" (
+                    service_usage_id, service_request_id, quantity, used_at, recorded_by_user_id, note, operation_identity
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """, suBatch);
+        journal.recordMappingsBatch(usageJournalBatch);
 
-        // 5b-ii. A07: POS sales (698 = 602 SOLD + 96 VOIDED) -> Charge (linked to existing OnboardTransaction) + PosSale
+        // 5b-ii. A07: POS sales (698 = 602 SOLD + 96 VOIDED) -> Charge + PosSale (batched)
         Map<String, UUID> productByCode = new LinkedHashMap<>();
         for (var pr : jdbc.queryForList("SELECT product_id, product_code FROM \"Product\"")) {
             productByCode.put(String.valueOf(pr.get("product_code")).trim(), (UUID) pr.get("product_id"));
@@ -322,7 +358,6 @@ public class HistoricalOnboardImporter {
             UUID sid = (UUID) pt.get("ship_id");
             terminalByShip.putIfAbsent(sid, new UUID[]{(UUID) pt.get("terminal_id"), (UUID) pt.get("area_object_id")});
         }
-        // A07: In authorized simulationMode, provision synthetic non-authenticating PosTerminal linked to a real ship area if 0 exist
         if (plan.simulationMode()) {
             for (UUID sid : new LinkedHashSet<>(shipByVoyageKey.values())) {
                 if (!terminalByShip.containsKey(sid)) {
@@ -347,6 +382,10 @@ public class HistoricalOnboardImporter {
             }
         }
         Map<String, UUID> menuSelectionByCruiseAndProd = new LinkedHashMap<>();
+        var prePosJournal = journal.loadJournalEntries(datasetId, "POS_SALE");
+        List<Object[]> chargeBatch = new ArrayList<>();
+        List<Object[]> posBatch = new ArrayList<>();
+        List<Object[]> posJournalBatch = new ArrayList<>();
         int posMaterialized = 0;
         for (var ps : reader.readPosSales()) {
             String posKey = String.valueOf(ps.get("pos_key"));
@@ -392,43 +431,45 @@ public class HistoricalOnboardImporter {
                         """, UUID.class, supplyAssignId, menuItemId, unitPrice, unitPrice);
             });
             String pHash = HistoricalImportJournal.sha256("POS|" + posKey + "|" + prodCode + "|" + qty + "|" + amount.toPlainString());
-            if (journal.findMappedDomainId(datasetId, "POS_SALE", posKey, pHash).isEmpty()) {
+            if (journal.lookupPreloaded(prePosJournal, "POS_SALE", posKey, pHash).isEmpty()) {
                 UUID areaObjId = term[1] != null ? term[1] : term[0];
-                UUID chargeId = jdbc.queryForObject("""
-                        INSERT INTO "Charge" (
-                            charge_id, transaction_id, passenger_id, source_type, source_reference_id,
-                            quantity, unit_price, gross_amount, discount_amount, net_amount, tax_amount,
-                            charged_at, created_by_user_id, note
-                        ) VALUES (
-                            gen_random_uuid(), ?, ?, 'POS', ?,
-                            ?, ?, ?, 0, ?, 0,
-                            ?, ?, ?
-                        ) RETURNING charge_id
-                        """, UUID.class, txId, paxId, prodId,
-                        qty, unitPrice, amount, amount,
-                        Timestamp.from(soldAt), defaultStaffActor, "Historical POS " + posKey);
-                UUID saleId = jdbc.queryForObject("""
-                        INSERT INTO "PosSale" (
-                            sale_id, terminal_id, area_object_id, onboard_account_id, booking_passenger_id,
-                            quantity, unit_price, amount, currency, created_by_user_id, charge_id,
-                            created_at, idempotency_key, request_fingerprint, sale_kind, product_id,
-                            menu_item_selection_id, menu_item_snapshot
-                        ) VALUES (
-                            gen_random_uuid(), ?, ?, ?, ?,
-                            ?, ?, ?, 'VND', ?, ?,
-                            ?, ?, ?, 'PRODUCT', ?,
-                            ?, ?::jsonb
-                        ) RETURNING sale_id
-                        """, UUID.class, term[0], areaObjId, accountId, bpId,
+                UUID chargeId = UUID.randomUUID();
+                UUID saleId = UUID.randomUUID();
+                Timestamp ts = Timestamp.from(soldAt);
+                chargeBatch.add(new Object[]{chargeId, txId, paxId, prodId, qty, unitPrice, amount, amount, ts, defaultStaffActor, "Historical POS " + posKey});
+                posBatch.add(new Object[]{
+                        saleId, term[0], areaObjId, accountId, bpId,
                         qty, unitPrice, amount, defaultStaffActor, chargeId,
-                        Timestamp.from(soldAt), "HIST-POS:" + posKey, pHash, prodId,
-                        menuSelectionId, "{\"productCode\":\"" + prodCode + "\"}");
-                journal.recordMapping(datasetId, "POS_SALE", posKey, saleId, pHash, "APPLIED", prodCode);
+                        ts, "HIST-POS:" + posKey, pHash, prodId,
+                        menuSelectionId, "{\"productCode\":\"" + prodCode + "\"}"
+                });
+                posJournalBatch.add(new Object[]{datasetId, "POS_SALE", posKey, saleId, pHash, "APPLIED", prodCode});
             }
             posMaterialized++;
         }
+        HistoricalImportJournal.batchUpdateChunked(jdbc, """
+                INSERT INTO "Charge" (
+                    charge_id, transaction_id, passenger_id, source_type, source_reference_id,
+                    quantity, unit_price, gross_amount, discount_amount, net_amount, tax_amount,
+                    charged_at, created_by_user_id, note
+                ) VALUES (?, ?, ?, 'POS', ?, ?, ?, ?, 0, ?, 0, ?, ?, ?)
+                """, chargeBatch);
+        HistoricalImportJournal.batchUpdateChunked(jdbc, """
+                INSERT INTO "PosSale" (
+                    sale_id, terminal_id, area_object_id, onboard_account_id, booking_passenger_id,
+                    quantity, unit_price, amount, currency, created_by_user_id, charge_id,
+                    created_at, idempotency_key, request_fingerprint, sale_kind, product_id,
+                    menu_item_selection_id, menu_item_snapshot
+                ) VALUES (
+                    ?, ?, ?, ?, ?,
+                    ?, ?, ?, 'VND', ?, ?,
+                    ?, ?, ?, 'PRODUCT', ?,
+                    ?, ?::jsonb
+                )
+                """, posBatch);
+        journal.recordMappingsBatch(posJournalBatch);
 
-        // 5b-iii. A08: Activities & Shore Excursions -> register against the 32 materialized voyage-specific sessions (993 ATTENDED, 0 Cancelled)
+        // 5b-iii. A08: Activities & Shore Excursions (batched)
         Map<String, UUID> sessionActByKey = loadJournalMap(datasetId, "ACTIVITY_SESSION");
         Map<String, UUID> activityByCode = new LinkedHashMap<>();
         for (var act : jdbc.queryForList("SELECT onboard_activity_id, activity_code FROM \"OnboardActivity\"")) {
@@ -438,6 +479,10 @@ public class HistoricalOnboardImporter {
         for (var ex : jdbc.queryForList("SELECT shore_excursion_id, excursion_code FROM \"ShoreExcursion\"")) {
             excursionByCode.put(String.valueOf(ex.get("excursion_code")).trim(), (UUID) ex.get("shore_excursion_id"));
         }
+        var preActJournal = journal.loadJournalEntries(datasetId, "ACTIVITY_PARTICIPATION");
+        List<Object[]> regBatch = new ArrayList<>();
+        List<Object[]> partBatch = new ArrayList<>();
+        List<Object[]> actJournalBatch = new ArrayList<>();
         int activitiesMaterialized = 0;
         for (var ac : reader.readActivities()) {
             String actKey = String.valueOf(ac.get("activity_key"));
@@ -457,30 +502,34 @@ public class HistoricalOnboardImporter {
                 throw new IllegalStateException("R01_ACTIVITY_OR_EXCURSION_NOT_FOUND: activity_key=" + actKey + ", code=" + actCode);
             }
             String aHash = HistoricalImportJournal.sha256("ACT|" + actKey + "|" + paxKey + "|" + sessionKey + "|" + status);
-            if (journal.findMappedDomainId(datasetId, "ACTIVITY_PARTICIPATION", actKey, aHash).isEmpty()) {
-                UUID regId = jdbc.queryForObject("""
-                        INSERT INTO "Registration" (
-                            registration_id, passenger_id, onboard_activity_id, shore_excursion_id,
-                            booking_passenger_id, registration_time, quantity, status, created_at, updated_at
-                        ) VALUES (gen_random_uuid(), ?, ?, ?, ?, ?, 1, 'CONFIRMED', ?, ?)
-                        RETURNING registration_id
-                        """, UUID.class, paxId, onboardActId, shoreExId, bpId,
-                        Timestamp.from(startAt), Timestamp.from(startAt), Timestamp.from(startAt));
-                UUID partId = jdbc.queryForObject("""
-                        INSERT INTO "Participation" (
-                            participation_id, registration_id, passenger_id, onboard_activity_id, shore_excursion_id,
-                            check_in_time, status, notes, created_at, updated_at
-                        ) VALUES (gen_random_uuid(), ?, ?, ?, ?, ?, ?::"Participation_status", ?, ?, ?)
-                        RETURNING participation_id
-                        """, UUID.class, regId, paxId, onboardActId, shoreExId,
-                        Timestamp.from(startAt), status, "Historical QA session " + sessionKey,
-                        Timestamp.from(startAt), Timestamp.from(startAt));
-                journal.recordMapping(datasetId, "ACTIVITY_PARTICIPATION", actKey, partId, aHash, "APPLIED", status);
+            if (journal.lookupPreloaded(preActJournal, "ACTIVITY_PARTICIPATION", actKey, aHash).isEmpty()) {
+                UUID regId = UUID.randomUUID();
+                UUID partId = UUID.randomUUID();
+                Timestamp ts = Timestamp.from(startAt);
+                regBatch.add(new Object[]{regId, paxId, onboardActId, shoreExId, bpId, ts, ts, ts});
+                partBatch.add(new Object[]{partId, regId, paxId, onboardActId, shoreExId, ts, status, "Historical QA session " + sessionKey, ts, ts});
+                actJournalBatch.add(new Object[]{datasetId, "ACTIVITY_PARTICIPATION", actKey, partId, aHash, "APPLIED", status});
             }
             activitiesMaterialized++;
         }
+        HistoricalImportJournal.batchUpdateChunked(jdbc, """
+                INSERT INTO "Registration" (
+                    registration_id, passenger_id, onboard_activity_id, shore_excursion_id,
+                    booking_passenger_id, registration_time, quantity, status, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, 1, 'CONFIRMED', ?, ?)
+                """, regBatch);
+        HistoricalImportJournal.batchUpdateChunked(jdbc, """
+                INSERT INTO "Participation" (
+                    participation_id, registration_id, passenger_id, onboard_activity_id, shore_excursion_id,
+                    check_in_time, status, notes, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?::"Participation_status", ?, ?, ?)
+                """, partBatch);
+        journal.recordMappingsBatch(actJournalBatch);
 
-        // 6. Materialize Feedback (v3_feedback) and OperationalIssue (v3_issue) (FIX-03)
+        // 6. Materialize Feedback (v3_feedback) and OperationalIssue (v3_issue) (FIX-03, batched)
+        var preFbJournal = journal.loadJournalEntries(datasetId, "FEEDBACK");
+        List<Object[]> fbBatch = new ArrayList<>();
+        List<Object[]> fbJournalBatch = new ArrayList<>();
         int feedbackCount = 0;
         for (var fb : reader.readV3Feedback()) {
             String fbKey = String.valueOf(fb.get("feedback_key"));
@@ -492,18 +541,23 @@ public class HistoricalOnboardImporter {
             String comment = fb.get("comment") == null ? "" : String.valueOf(fb.get("comment"));
             Instant subAt = toInstant(fb.get("submitted_at"));
             String cHash = HistoricalImportJournal.sha256("FB|" + fbKey + "|" + rating + "|" + comment);
-            if (journal.findMappedDomainId(datasetId, "FEEDBACK", fbKey, cHash).isEmpty()) {
-                UUID fbId = jdbc.queryForObject("""
-                        INSERT INTO "Feedback" (
-                            feedback_id, passenger_id, booking_passenger_id, rating, comment, submitted_at, status
-                        ) VALUES (gen_random_uuid(), ?, ?, ?, ?, ?, 'SUBMITTED')
-                        RETURNING feedback_id
-                        """, UUID.class, paxId, bpId, rating, comment, Timestamp.from(subAt));
-                journal.recordMapping(datasetId, "FEEDBACK", fbKey, fbId, cHash, "APPLIED", "SUBMITTED");
+            if (journal.lookupPreloaded(preFbJournal, "FEEDBACK", fbKey, cHash).isEmpty()) {
+                UUID fbId = UUID.randomUUID();
+                fbBatch.add(new Object[]{fbId, paxId, bpId, rating, comment, Timestamp.from(subAt)});
+                fbJournalBatch.add(new Object[]{datasetId, "FEEDBACK", fbKey, fbId, cHash, "APPLIED", "SUBMITTED"});
             }
             feedbackCount++;
         }
+        HistoricalImportJournal.batchUpdateChunked(jdbc, """
+                INSERT INTO "Feedback" (
+                    feedback_id, passenger_id, booking_passenger_id, rating, comment, submitted_at, status
+                ) VALUES (?, ?, ?, ?, ?, ?, 'SUBMITTED')
+                """, fbBatch);
+        journal.recordMappingsBatch(fbJournalBatch);
 
+        var preIssJournal = journal.loadJournalEntries(datasetId, "OPERATIONAL_ISSUE");
+        List<Object[]> issBatch = new ArrayList<>();
+        List<Object[]> issJournalBatch = new ArrayList<>();
         int issueCount = 0;
         for (var iss : reader.readV3Issues()) {
             String issKey = String.valueOf(iss.get("issue_key"));
@@ -518,24 +572,27 @@ public class HistoricalOnboardImporter {
             Instant resolvedAt = iss.get("resolved_at") == null ? openedAt : toInstant(iss.get("resolved_at"));
             if (resolvedAt.isBefore(openedAt)) resolvedAt = openedAt;
             String cHash = HistoricalImportJournal.sha256("ISS|" + issKey + "|" + kind + "|" + summary);
-            if (journal.findMappedDomainId(datasetId, "OPERATIONAL_ISSUE", issKey, cHash).isEmpty()) {
-                UUID issueId = jdbc.queryForObject("""
-                        INSERT INTO "OperationalIssue" (
-                            issue_id, issue_code, cruise_id, ship_id, issue_type, severity,
-                            description, reported_at, resolved_at, status, reported_by, resolved_by,
-                            created_at, updated_at
-                        ) VALUES (
-                            gen_random_uuid(), ?, ?, ?, ?::"OperationalIssue_issue_type", 'MEDIUM',
-                            ?, ?, ?, 'RESOLVED', ?, ?,
-                            ?, ?
-                        ) RETURNING issue_id
-                        """, UUID.class, "HIST-ISS-" + issKey, cruiseId, shipId, kind,
-                        summary, Timestamp.from(openedAt), Timestamp.from(resolvedAt),
-                        defaultStaffActor, defaultStaffActor, Timestamp.from(openedAt), Timestamp.from(resolvedAt));
-                journal.recordMapping(datasetId, "OPERATIONAL_ISSUE", issKey, issueId, cHash, "APPLIED", "RESOLVED");
+            if (journal.lookupPreloaded(preIssJournal, "OPERATIONAL_ISSUE", issKey, cHash).isEmpty()) {
+                UUID issueId = UUID.randomUUID();
+                Timestamp tsOpen = Timestamp.from(openedAt);
+                Timestamp tsRes = Timestamp.from(resolvedAt);
+                issBatch.add(new Object[]{issueId, "HIST-ISS-" + issKey, cruiseId, shipId, kind, summary, tsOpen, tsRes, defaultStaffActor, defaultStaffActor, tsOpen, tsRes});
+                issJournalBatch.add(new Object[]{datasetId, "OPERATIONAL_ISSUE", issKey, issueId, cHash, "APPLIED", "RESOLVED"});
             }
             issueCount++;
         }
+        HistoricalImportJournal.batchUpdateChunked(jdbc, """
+                INSERT INTO "OperationalIssue" (
+                    issue_id, issue_code, cruise_id, ship_id, issue_type, severity,
+                    description, reported_at, resolved_at, status, reported_by, resolved_by,
+                    created_at, updated_at
+                ) VALUES (
+                    ?, ?, ?, ?, ?::"OperationalIssue_issue_type", 'MEDIUM',
+                    ?, ?, ?, 'RESOLVED', ?, ?,
+                    ?, ?
+                )
+                """, issBatch);
+        journal.recordMappingsBatch(issJournalBatch);
 
         journal.recordCheckpoint(datasetId, "PHASE_C_ONBOARD", plan.planHash(),
                 "COMPLETED", "Materialized " + boardedCount + " boarded / " + noShowCount + " no-show check-ins, "

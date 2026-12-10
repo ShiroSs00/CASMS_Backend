@@ -54,7 +54,11 @@ public class HistoricalFinanceImporter {
             if (accountByKey.containsKey(accKey)) accountByBookingKey.put(bkKey, accountByKey.get(accKey));
         }
 
-        // 1. Materialize onboard VOID / REVERSAL ledger rows using exact column original_ledger_key
+        // 1. Materialize onboard VOID / REVERSAL ledger rows using exact column original_ledger_key (batched)
+        var preTxJournal = journal.loadJournalEntries(datasetId, "ONBOARD_TX");
+        List<Object[]> voidTxBatch = new ArrayList<>();
+        List<Object[]> voidPosUpdateBatch = new ArrayList<>();
+        List<Object[]> voidJournalBatch = new ArrayList<>();
         int voidsMaterialized = 0;
         for (var l : reader.readLedger()) {
             String op = String.valueOf(l.get("operation"));
@@ -68,43 +72,49 @@ public class HistoricalFinanceImporter {
             Instant eventAt = toInstant(l.get("event_at"));
             String contentHash = HistoricalImportJournal.sha256(ledgerKey + "|" + bookingKey + "|VOID|" + amount.toPlainString());
 
-            if (journal.findMappedDomainId(datasetId, "ONBOARD_TX", ledgerKey, contentHash).isPresent()) {
+            if (journal.lookupPreloaded(preTxJournal, "ONBOARD_TX", ledgerKey, contentHash).isPresent()) {
                 voidsMaterialized++;
                 continue;
             }
             String refKey = l.get("original_ledger_key") == null ? null : String.valueOf(l.get("original_ledger_key"));
             UUID origTxId = refKey == null ? null : txByLedgerKey.get(refKey);
-            UUID txId = jdbc.queryForObject("""
-                    INSERT INTO "OnboardTransaction" (
-                        transaction_id, onboard_account_id, passenger_id, transaction_type,
-                        amount, currency_code, transaction_time, posted_at, status,
-                        original_transaction_id, source_type, idempotency_key, description,
-                        sync_status, synced_at, created_at
-                    ) VALUES (
-                        gen_random_uuid(), ?, ?, 'VOID',
-                        ?, 'VND', ?, ?, 'POSTED',
-                        ?, 'HISTORICAL_QA', ?, ?,
-                        'SYNCED', ?, ?
-                    ) RETURNING transaction_id
-                    """, UUID.class,
-                    accountId, paxId, amount,
-                    Timestamp.from(eventAt), Timestamp.from(eventAt),
-                    origTxId, "HIST-TX:" + ledgerKey, "Historical QA onboard reversal " + ledgerKey,
-                    Timestamp.from(eventAt), Timestamp.from(eventAt));
-            journal.recordMapping(datasetId, "ONBOARD_TX", ledgerKey, txId, contentHash, "APPLIED", "VOID");
-            // A07: Link POS VOID transaction back to PosSale (reversed_at, reversal_transaction_id, reversal_kind='VOID')
+            UUID txId = UUID.randomUUID();
+            Timestamp ts = Timestamp.from(eventAt);
+            voidTxBatch.add(new Object[]{
+                    txId, accountId, paxId, amount, ts, ts,
+                    origTxId, "HIST-TX:" + ledgerKey, "Historical QA onboard reversal " + ledgerKey, ts, ts
+            });
+            voidJournalBatch.add(new Object[]{datasetId, "ONBOARD_TX", ledgerKey, txId, contentHash, "APPLIED", "VOID"});
             if (origTxId != null) {
-                jdbc.update("""
-                        UPDATE "PosSale" ps
-                        SET reversed_at = ?, reversal_transaction_id = ?, reversal_kind = 'REFUND_ONLY'
-                        FROM "Charge" ch
-                        WHERE ps.charge_id = ch.charge_id AND ch.transaction_id = ? AND ps.reversed_at IS NULL
-                        """, Timestamp.from(eventAt), txId, origTxId);
+                voidPosUpdateBatch.add(new Object[]{ts, txId, origTxId});
             }
             voidsMaterialized++;
         }
+        HistoricalImportJournal.batchUpdateChunked(jdbc, """
+                INSERT INTO "OnboardTransaction" (
+                    transaction_id, onboard_account_id, passenger_id, transaction_type,
+                    amount, currency_code, transaction_time, posted_at, status,
+                    original_transaction_id, source_type, idempotency_key, description,
+                    sync_status, synced_at, created_at
+                ) VALUES (
+                    ?, ?, ?, 'VOID',
+                    ?, 'VND', ?, ?, 'POSTED',
+                    ?, 'HISTORICAL_QA', ?, ?,
+                    'SYNCED', ?, ?
+                )
+                """, voidTxBatch);
+        HistoricalImportJournal.batchUpdateChunked(jdbc, """
+                UPDATE "PosSale" ps
+                SET reversed_at = ?, reversal_transaction_id = ?, reversal_kind = 'REFUND_ONLY'
+                FROM "Charge" ch
+                WHERE ps.charge_id = ch.charge_id AND ch.transaction_id = ? AND ps.reversed_at IS NULL
+                """, voidPosUpdateBatch);
+        journal.recordMappingsBatch(voidJournalBatch);
 
-        // 2. Materialize ONBOARD_SETTLEMENT payments using exact column event_at
+        // 2. Materialize ONBOARD_SETTLEMENT payments using exact column event_at (batched, GatewaySandbox)
+        var prePayJournal = journal.loadJournalEntries(datasetId, "PAYMENT");
+        List<Object[]> settlePayBatch = new ArrayList<>();
+        List<Object[]> settlePayJournalBatch = new ArrayList<>();
         int settlementPayments = 0;
         for (var pay : reader.readPayments()) {
             if (!"ONBOARD_SETTLEMENT".equalsIgnoreCase(String.valueOf(pay.get("purpose")))) continue;
@@ -115,29 +125,39 @@ public class HistoricalFinanceImporter {
             Instant eventAt = toInstant(pay.get("event_at"));
             String contentHash = HistoricalImportJournal.sha256(paymentKey + "|" + bookingKey + "|SETTLE|" + amount.toPlainString());
 
-            if (journal.findMappedDomainId(datasetId, "PAYMENT", paymentKey, contentHash).isPresent()) {
+            if (journal.lookupPreloaded(prePayJournal, "PAYMENT", paymentKey, contentHash).isPresent()) {
                 settlementPayments++;
                 continue;
             }
-            UUID paymentId = jdbc.queryForObject("""
-                    INSERT INTO "Payment" (
-                        payment_id, onboard_account_id, operation_type, payment_method,
-                        requested_amount, confirmed_amount, captured_amount, refunded_amount,
-                        currency, requested_at, status, idempotency_key, processor_reference, updated_at
-                    ) VALUES (
-                        gen_random_uuid(), ?, 'Collect', 'Sepay',
-                        ?, ?, ?, 0,
-                        'VND', ?, 'Confirmed', ?, ?, ?
-                    ) RETURNING payment_id
-                    """, UUID.class,
-                    accountId, amount, amount, amount,
-                    Timestamp.from(eventAt), "HIST-PAY:" + paymentKey, paymentKey, Timestamp.from(eventAt));
-            journal.recordMapping(datasetId, "PAYMENT", paymentKey, paymentId, contentHash, "APPLIED", "ONBOARD_SETTLEMENT");
+            UUID paymentId = UUID.randomUUID();
+            Timestamp ts = Timestamp.from(eventAt);
+            settlePayBatch.add(new Object[]{
+                    paymentId, accountId, amount, amount, amount, ts, "HIST-PAY:" + paymentKey, paymentKey, ts
+            });
+            settlePayJournalBatch.add(new Object[]{datasetId, "PAYMENT", paymentKey, paymentId, contentHash, "APPLIED", "ONBOARD_SETTLEMENT"});
             settlementPayments++;
         }
+        HistoricalImportJournal.batchUpdateChunked(jdbc, """
+                INSERT INTO "Payment" (
+                    payment_id, onboard_account_id, operation_type, payment_method,
+                    requested_amount, confirmed_amount, captured_amount, refunded_amount,
+                    currency, requested_at, status, idempotency_key, processor_reference, updated_at
+                ) VALUES (
+                    ?, ?, 'Collect', 'GatewaySandbox',
+                    ?, ?, ?, 0,
+                    'VND', ?, 'Confirmed', ?, ?, ?
+                )
+                """, settlePayBatch);
+        journal.recordMappingsBatch(settlePayJournalBatch);
 
-        // 3. Materialize FinalSettlement + close reconciled accounts using exact columns (cutoff_at, completed_at, due_vnd, outstanding_vnd)
+        // 3. Materialize FinalSettlement + close reconciled accounts (batched, status='Settled')
+        var preSettleJournal = journal.loadJournalEntries(datasetId, "SETTLEMENT");
         Map<String, UUID> settlementByBookingKey = new LinkedHashMap<>();
+        List<Object[]> settleBatch = new ArrayList<>();
+        List<Object[]> closeAcctBatch = new ArrayList<>();
+        List<Object[]> revokeMemberBatch = new ArrayList<>();
+        List<Object[]> expireLimitBatch = new ArrayList<>();
+        List<Object[]> settleJournalBatch = new ArrayList<>();
         int settlementsClosed = 0;
         for (var s : reader.readSettlements()) {
             String settleKey = String.valueOf(s.get("settlement_key"));
@@ -153,76 +173,93 @@ public class HistoricalFinanceImporter {
             String contentHash = HistoricalImportJournal.sha256(
                     settleKey + "|" + bookingKey + "|" + charges + "|" + reversals + "|" + paid);
 
-            var existing = journal.findMappedDomainId(datasetId, "SETTLEMENT", settleKey, contentHash);
+            var existing = journal.lookupPreloaded(preSettleJournal, "SETTLEMENT", settleKey, contentHash);
             UUID settlementId;
             if (existing.isPresent()) {
                 settlementId = existing.get();
             } else {
-                settlementId = jdbc.queryForObject("""
-                        INSERT INTO "FinalSettlement" (
-                            final_settlement_id, onboard_account_id, source_cutoff_at,
-                            amount_due_snapshot, refund_due_snapshot, started_at, completed_at,
-                            status, base_currency, total_charges_snapshot, total_refunds_snapshot,
-                            total_payments_snapshot, paid_amount, outstanding_balance_snapshot, updated_at
-                        ) VALUES (
-                            gen_random_uuid(), ?, ?,
-                            ?, 0, ?, ?,
-                            'Completed', 'VND', ?, ?,
-                            ?, ?, ?, ?
-                        ) RETURNING final_settlement_id
-                        """, UUID.class,
-                        accountId, Timestamp.from(cutoffAt),
-                        due, Timestamp.from(cutoffAt), Timestamp.from(completedAt),
-                        charges, reversals, paid, paid, outstanding, Timestamp.from(completedAt));
+                settlementId = UUID.randomUUID();
+                Timestamp tsCut = Timestamp.from(cutoffAt);
+                Timestamp tsComp = Timestamp.from(completedAt);
+                settleBatch.add(new Object[]{
+                        settlementId, accountId, tsCut, due, tsCut, tsComp,
+                        charges, reversals, paid, paid, outstanding, tsComp
+                });
                 if (outstanding.signum() == 0) {
-                    jdbc.update("""
-                            UPDATE "OnboardAccount" SET status='CLOSED', closed_at=?, updated_at=?
-                            WHERE onboard_account_id=?
-                            """, Timestamp.from(completedAt), Timestamp.from(completedAt), accountId);
-                    // A09: Expire member charge permissions & spending limits upon account closure
-                    jdbc.update("""
-                            UPDATE "OnboardAccountMember"
-                            SET charge_permission='NOT_ALLOWED', status='REVOKED', updated_at=?
-                            WHERE onboard_account_id=?
-                            """, Timestamp.from(completedAt), accountId);
-                    jdbc.update("""
-                            UPDATE "SpendingLimit" sl
-                            SET status='EXPIRED', updated_at=?
-                            FROM "OnboardAccountMember" m
-                            WHERE sl.account_member_id = m.account_member_id AND m.onboard_account_id=?
-                            """, Timestamp.from(completedAt), accountId);
+                    closeAcctBatch.add(new Object[]{tsComp, tsComp, accountId});
+                    revokeMemberBatch.add(new Object[]{tsComp, accountId});
+                    expireLimitBatch.add(new Object[]{tsComp, accountId});
                 }
-                journal.recordMapping(datasetId, "SETTLEMENT", settleKey, settlementId, contentHash, "APPLIED", "Completed");
+                settleJournalBatch.add(new Object[]{datasetId, "SETTLEMENT", settleKey, settlementId, contentHash, "APPLIED", "Settled"});
             }
             settlementByBookingKey.put(bookingKey, settlementId);
             settlementsClosed++;
         }
+        HistoricalImportJournal.batchUpdateChunked(jdbc, """
+                INSERT INTO "FinalSettlement" (
+                    final_settlement_id, onboard_account_id, source_cutoff_at,
+                    amount_due_snapshot, refund_due_snapshot, started_at, completed_at,
+                    status, base_currency, total_charges_snapshot, total_refunds_snapshot,
+                    total_payments_snapshot, paid_amount, outstanding_balance_snapshot, updated_at
+                ) VALUES (
+                    ?, ?, ?,
+                    ?, 0, ?, ?,
+                    'Settled', 'VND', ?, ?,
+                    ?, ?, ?, ?
+                )
+                """, settleBatch);
+        HistoricalImportJournal.batchUpdateChunked(jdbc, """
+                UPDATE "OnboardAccount" SET status='CLOSED', closed_at=?, updated_at=?
+                WHERE onboard_account_id=?
+                """, closeAcctBatch);
+        HistoricalImportJournal.batchUpdateChunked(jdbc, """
+                UPDATE "OnboardAccountMember"
+                SET charge_permission='NOT_ALLOWED', status='REVOKED', updated_at=?
+                WHERE onboard_account_id=?
+                """, revokeMemberBatch);
+        HistoricalImportJournal.batchUpdateChunked(jdbc, """
+                UPDATE "SpendingLimit" sl
+                SET status='EXPIRED', updated_at=?
+                FROM "OnboardAccountMember" m
+                WHERE sl.account_member_id = m.account_member_id AND m.onboard_account_id=?
+                """, expireLimitBatch);
+        journal.recordMappingsBatch(settleJournalBatch);
 
-        // 4. Close no-show accounts from no_show_close table (FIX-03)
+        // 4. Close no-show accounts from no_show_close table (FIX-03, batched)
+        List<Object[]> nsCloseAcctBatch = new ArrayList<>();
+        List<Object[]> nsRevokeMemberBatch = new ArrayList<>();
+        List<Object[]> nsExpireLimitBatch = new ArrayList<>();
         for (var nsc : reader.readNoShowCloses()) {
             String accKey = String.valueOf(nsc.get("account_key"));
             UUID accountId = accountByKey.get(accKey);
             Instant closeAt = toInstant(nsc.get("close_at"));
             if (accountId != null) {
-                jdbc.update("""
-                        UPDATE "OnboardAccount" SET status='CLOSED', closed_at=?, updated_at=?
-                        WHERE onboard_account_id=? AND status<>'CLOSED'
-                        """, Timestamp.from(closeAt), Timestamp.from(closeAt), accountId);
-                jdbc.update("""
-                        UPDATE "OnboardAccountMember"
-                        SET charge_permission='NOT_ALLOWED', status='REVOKED', updated_at=?
-                        WHERE onboard_account_id=?
-                        """, Timestamp.from(closeAt), accountId);
-                jdbc.update("""
-                        UPDATE "SpendingLimit" sl
-                        SET status='EXPIRED', updated_at=?
-                        FROM "OnboardAccountMember" m
-                        WHERE sl.account_member_id = m.account_member_id AND m.onboard_account_id=?
-                        """, Timestamp.from(closeAt), accountId);
+                Timestamp ts = Timestamp.from(closeAt);
+                nsCloseAcctBatch.add(new Object[]{ts, ts, accountId});
+                nsRevokeMemberBatch.add(new Object[]{ts, accountId});
+                nsExpireLimitBatch.add(new Object[]{ts, accountId});
             }
         }
+        HistoricalImportJournal.batchUpdateChunked(jdbc, """
+                UPDATE "OnboardAccount" SET status='CLOSED', closed_at=?, updated_at=?
+                WHERE onboard_account_id=? AND status<>'CLOSED'
+                """, nsCloseAcctBatch);
+        HistoricalImportJournal.batchUpdateChunked(jdbc, """
+                UPDATE "OnboardAccountMember"
+                SET charge_permission='NOT_ALLOWED', status='REVOKED', updated_at=?
+                WHERE onboard_account_id=?
+                """, nsRevokeMemberBatch);
+        HistoricalImportJournal.batchUpdateChunked(jdbc, """
+                UPDATE "SpendingLimit" sl
+                SET status='EXPIRED', updated_at=?
+                FROM "OnboardAccountMember" m
+                WHERE sl.account_member_id = m.account_member_id AND m.onboard_account_id=?
+                """, nsExpireLimitBatch);
 
-        // 5. Materialize CruiseCheckout (disembarkation) for boarded passengers (FIX-03 / FIX-04)
+        // 5. Materialize CruiseCheckout (disembarkation) for boarded passengers (FIX-03 / FIX-04, batched)
+        var preCheckoutJournal = journal.loadJournalEntries(datasetId, "CRUISE_CHECKOUT");
+        List<Object[]> checkoutBatch = new ArrayList<>();
+        List<Object[]> checkoutJournalBatch = new ArrayList<>();
         int checkoutsCompleted = 0;
         for (var p : reader.readPassengers()) {
             String attendance = p.get("attendance") == null ? "BOARDED" : String.valueOf(p.get("attendance"));
@@ -233,21 +270,23 @@ public class HistoricalFinanceImporter {
             if (bpId == null) continue;
             Instant disembarkAt = requireSourceInstant(p.get("disembark_at"), "passenger.disembark_at:" + paxKey);
             String cHash = HistoricalImportJournal.sha256("CHECKOUT|" + paxKey + "|" + disembarkAt);
-            if (journal.findMappedDomainId(datasetId, "CRUISE_CHECKOUT", paxKey, cHash).isEmpty()) {
-                UUID checkoutId = jdbc.queryForObject("""
-                        INSERT INTO "CruiseCheckout" (
-                            cruise_checkout_id, booking_passenger_id, final_settlement_id,
-                            checkout_status, requested_at, cabin_released_at, completed_at
-                        ) VALUES (gen_random_uuid(), ?, ?, 'Completed', ?, ?, ?)
-                        RETURNING cruise_checkout_id
-                        """, UUID.class, bpId, settlementByBookingKey.get(bookingKey),
-                        Timestamp.from(disembarkAt), Timestamp.from(disembarkAt), Timestamp.from(disembarkAt));
-                journal.recordMapping(datasetId, "CRUISE_CHECKOUT", paxKey, checkoutId, cHash, "APPLIED", "Completed");
+            if (journal.lookupPreloaded(preCheckoutJournal, "CRUISE_CHECKOUT", paxKey, cHash).isEmpty()) {
+                UUID checkoutId = UUID.randomUUID();
+                Timestamp ts = Timestamp.from(disembarkAt);
+                checkoutBatch.add(new Object[]{checkoutId, bpId, settlementByBookingKey.get(bookingKey), ts, ts, ts});
+                checkoutJournalBatch.add(new Object[]{datasetId, "CRUISE_CHECKOUT", paxKey, checkoutId, cHash, "APPLIED", "Completed"});
             }
             checkoutsCompleted++;
         }
+        HistoricalImportJournal.batchUpdateChunked(jdbc, """
+                INSERT INTO "CruiseCheckout" (
+                    cruise_checkout_id, booking_passenger_id, final_settlement_id,
+                    checkout_status, requested_at, cabin_released_at, completed_at
+                ) VALUES (?, ?, ?, 'Completed', ?, ?, ?)
+                """, checkoutBatch);
+        journal.recordMappingsBatch(checkoutJournalBatch);
 
-        // 6. Materialize synthetic QA Invoice records using exact source historical timestamps (never import execution time)
+        // 6. Materialize synthetic QA Invoice records using exact source historical timestamps (batched)
         Map<String, Instant> bookingCreatedAtByKey = new LinkedHashMap<>();
         for (var b : reader.readBookings()) {
             bookingCreatedAtByKey.put(String.valueOf(b.get("booking_key")), toInstant(b.get("created_at")));
@@ -256,6 +295,9 @@ public class HistoricalFinanceImporter {
         for (var s : reader.readSettlements()) {
             settlementCompletedAtByBooking.put(String.valueOf(s.get("booking_key")), toInstant(s.get("completed_at")));
         }
+        var preInvJournal = journal.loadJournalEntries(datasetId, "INVOICE");
+        List<Object[]> invBatch = new ArrayList<>();
+        List<Object[]> invJournalBatch = new ArrayList<>();
         int invoicesIssued = 0;
         for (var inv : reader.readInvoiceExpectations()) {
             String invKey = String.valueOf(inv.get("invoice_key"));
@@ -269,26 +311,28 @@ public class HistoricalFinanceImporter {
                     : requireSourceInstant(bookingCreatedAtByKey.get(bookingKey), "invoice.issued_at:" + invKey);
             String contentHash = HistoricalImportJournal.sha256(invKey + "|" + bookingKey + "|" + gross.toPlainString());
 
-            if (journal.findMappedDomainId(datasetId, "INVOICE", invKey, contentHash).isPresent()) {
+            if (journal.lookupPreloaded(preInvJournal, "INVOICE", invKey, contentHash).isPresent()) {
                 invoicesIssued++;
                 continue;
             }
-            UUID invoiceId = jdbc.queryForObject("""
-                    INSERT INTO "Invoice" (
-                        invoice_id, booking_id, invoice_reference, document_type, version_no,
-                        issued_at, source_cutoff_at, currency, snapshot_total_amount,
-                        snapshot_net_amount_due, status
-                    ) VALUES (
-                        gen_random_uuid(), ?, ?, 'BookingInvoice', 1,
-                        ?, ?, 'VND', ?,
-                        ?, 'Issued'
-                    ) RETURNING invoice_id
-                    """, UUID.class,
-                    bookingId, "HIST-INV-" + invKey,
-                    Timestamp.from(issuedAt), Timestamp.from(issuedAt), gross, outstanding);
-            journal.recordMapping(datasetId, "INVOICE", invKey, invoiceId, contentHash, "APPLIED", "Issued");
+            UUID invoiceId = UUID.randomUUID();
+            Timestamp ts = Timestamp.from(issuedAt);
+            invBatch.add(new Object[]{invoiceId, bookingId, "HIST-INV-" + invKey, ts, ts, gross, outstanding});
+            invJournalBatch.add(new Object[]{datasetId, "INVOICE", invKey, invoiceId, contentHash, "APPLIED", "Issued"});
             invoicesIssued++;
         }
+        HistoricalImportJournal.batchUpdateChunked(jdbc, """
+                INSERT INTO "Invoice" (
+                    invoice_id, booking_id, invoice_reference, document_type, version_no,
+                    issued_at, source_cutoff_at, currency, snapshot_total_amount,
+                    snapshot_net_amount_due, status
+                ) VALUES (
+                    ?, ?, ?, 'BookingInvoice', 1,
+                    ?, ?, 'VND', ?,
+                    ?, 'Issued'
+                )
+                """, invBatch);
+        journal.recordMappingsBatch(invJournalBatch);
 
         // 7. FIX-04 / R07 / R08: Validated IN_PROGRESS -> COMPLETED closure gate using historical voyage return_at
         Map<String, Instant> returnAtByVoyageKey = new LinkedHashMap<>();
@@ -342,7 +386,7 @@ public class HistoricalFinanceImporter {
         Long unsettled = jdbc.queryForObject("""
                 SELECT COUNT(*) FROM "FinalSettlement" fs
                 JOIN "OnboardAccount" a ON a.onboard_account_id = fs.onboard_account_id
-                WHERE a.cruise_id=? AND (fs.status<>'Completed' OR fs.outstanding_balance_snapshot <> 0)
+                WHERE a.cruise_id=? AND (fs.status NOT IN ('Completed', 'Settled') OR fs.outstanding_balance_snapshot <> 0)
                 """, Long.class, cruiseId);
         if (unsettled != null && unsettled > 0) {
             throw new IllegalStateException("LIFECYCLE_GATE_FAILED[COMPLETED]: " + unsettled + " unsettled FinalSettlements on " + voyageKey);

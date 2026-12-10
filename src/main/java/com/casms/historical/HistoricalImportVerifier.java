@@ -157,7 +157,7 @@ public class HistoricalImportVerifier {
         long actSettlements = queryLong("""
                 SELECT COUNT(*) FROM casms_history_input.import_journal j
                 JOIN "FinalSettlement" fs ON fs.final_settlement_id = j.domain_id
-                WHERE j.dataset_id=? AND j.entity_type='SETTLEMENT' AND fs.status='Completed'
+                WHERE j.dataset_id=? AND j.entity_type='SETTLEMENT' AND fs.status IN ('Completed', 'Settled')
                 """, datasetId);
         long actCheckouts = queryLong("""
                 SELECT COUNT(*) FROM casms_history_input.import_journal j
@@ -364,7 +364,7 @@ public class HistoricalImportVerifier {
                 JOIN "OnboardAccountMember" m ON m.passenger_id = jp.domain_id
                 JOIN "OnboardAccount" oa ON oa.onboard_account_id = m.onboard_account_id AND oa.status = 'CLOSED'
                 JOIN "FinalSettlement" fs ON fs.onboard_account_id = oa.onboard_account_id
-                     AND fs.status = 'Completed' AND fs.outstanding_balance_snapshot = 0
+                     AND fs.status IN ('Completed', 'Settled') AND fs.outstanding_balance_snapshot = 0
                 WHERE d.target_intent = 'VOID_AFTER_SALE'
                 """, datasetId);
         long totalReconciledV3Demands = reconciledV3Fulfilled + reconciledV3CancelledOrNoShow + reconciledV3Voided;

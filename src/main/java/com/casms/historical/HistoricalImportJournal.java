@@ -13,6 +13,9 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -214,6 +217,51 @@ public class HistoricalImportJournal {
                     (dataset_id, entity_type, source_key, domain_id, content_hash, outcome, note)
                 VALUES (?, ?, ?, ?, ?, ?, ?)
                 """, datasetId, entityType, sourceKey, domainId, contentHash, outcome, note);
+    }
+
+    public record JournalEntry(UUID domainId, String contentHash) {}
+
+    public Map<String, JournalEntry> loadJournalEntries(String datasetId, String entityType) {
+        Map<String, JournalEntry> map = new LinkedHashMap<>();
+        for (var r : jdbc.queryForList("""
+                SELECT source_key, domain_id, content_hash
+                FROM casms_history_input.import_journal
+                WHERE dataset_id=? AND entity_type=?
+                """, datasetId, entityType)) {
+            map.put(String.valueOf(r.get("source_key")),
+                    new JournalEntry((UUID) r.get("domain_id"), String.valueOf(r.get("content_hash")).trim()));
+        }
+        return map;
+    }
+
+    public Optional<UUID> lookupPreloaded(Map<String, JournalEntry> preloaded, String entityType,
+                                          String sourceKey, String expectedHash) {
+        JournalEntry e = preloaded.get(sourceKey);
+        if (e == null) return Optional.empty();
+        if (expectedHash != null && !expectedHash.equalsIgnoreCase(e.contentHash())) {
+            throw new IllegalStateException("IDEMPOTENCY_MAPPING_CONFLICT for " + entityType + ":" + sourceKey
+                    + " (storedHash=" + e.contentHash() + ", expectedHash=" + expectedHash + ")");
+        }
+        return Optional.of(e.domainId());
+    }
+
+    public void recordMappingsBatch(List<Object[]> rows) {
+        if (rows == null || rows.isEmpty()) return;
+        String sql = """
+                INSERT INTO casms_history_input.import_journal
+                    (dataset_id, entity_type, source_key, domain_id, content_hash, outcome, note)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """;
+        for (int i = 0; i < rows.size(); i += 500) {
+            jdbc.batchUpdate(sql, rows.subList(i, Math.min(i + 500, rows.size())));
+        }
+    }
+
+    public static void batchUpdateChunked(JdbcTemplate jdbc, String sql, List<Object[]> rows) {
+        if (rows == null || rows.isEmpty()) return;
+        for (int i = 0; i < rows.size(); i += 500) {
+            jdbc.batchUpdate(sql, rows.subList(i, Math.min(i + 500, rows.size())));
+        }
     }
 
     public Optional<String> findCheckpointStatus(String datasetId, String phaseKey) {
