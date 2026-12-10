@@ -85,4 +85,5 @@ cat > "${MANIFEST_FILE}" <<JSON
 }
 JSON
 
+chmod 600 "${BACKUP_FILE}" "${MANIFEST_FILE}"
 echo "[BACKUP OK] artifact=${BACKUP_FILE} sizeBytes=${ARTIFACT_SIZE} sha256=${ARTIFACT_SHA} lineage=${LINEAGE} manifest=${MANIFEST_FILE}"

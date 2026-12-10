@@ -123,10 +123,11 @@ public class HistoricalResolutionPlanner {
         // 6. R09: Canonical deterministic planHash bound to target DB, commit SHA, BOTH fixtures & digests,
         // lineage, resolved routes/ports, requirements, allocations, safety verifiers, staff & duties
         String currentDb = jdbc.queryForObject("SELECT current_database()", String.class);
+        // S04: Exclude dataset-owned CASMS_SIMULATION_ONLY suppliers so Phase A writes never invalidate recovery planHash
         String targetStateFp = jdbc.queryForObject("""
                 SELECT 'ships=' || (SELECT COUNT(*) FROM "Ship")
                     || '|cabins=' || (SELECT COUNT(*) FROM "Cabin")
-                    || '|suppliers=' || (SELECT COUNT(*) FROM "Supplier")
+                    || '|realSuppliers=' || (SELECT COUNT(*) FROM "Supplier" WHERE COALESCE(supplier_type,'') <> 'CASMS_SIMULATION_ONLY')
                 """, String.class);
         StringBuilder canonical = new StringBuilder();
         canonical.append("dataset=").append(datasetId)
@@ -190,27 +191,43 @@ public class HistoricalResolutionPlanner {
             String datasetId, List<Map<String, Object>> voyages, List<String> blockers) {
         Map<String, UUID> shipByVoyage = new LinkedHashMap<>();
         Map<String, Set<UUID>> preexistingReservedByVoyage = new LinkedHashMap<>();
+        boolean journalExists = Boolean.TRUE.equals(jdbc.queryForObject(
+                "SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema='casms_history_input' AND table_name='import_journal')",
+                Boolean.class));
         for (var v : voyages) {
             String vk = String.valueOf(v.get("voyage_key"));
             UUID shipId = UUID.fromString(String.valueOf(v.get("ship_id")));
             shipByVoyage.put(vk, shipId);
             // Exclude cabins already reserved by preexisting non-dataset cruises whose interval overlaps this voyage
-            var reservedRows = jdbc.queryForList("""
-                    SELECT DISTINCT ca.cabin_id
-                    FROM "CabinAssignment" ca
-                    JOIN "BookingPassenger" bp ON bp.booking_passenger_id = ca.booking_passenger_id
-                    JOIN "Booking" b ON b.booking_id = bp.booking_id
-                    JOIN "Cruise" c ON c.cruise_id = b.cruise_id
-                    WHERE c.ship_id = ?
-                      AND b.booking_status <> 'Cancelled'
-                      AND c.status <> 'CANCELLED'
-                      AND c.departure_datetime < ?::timestamptz
-                      AND c.return_datetime > ?::timestamptz
-                      AND c.cruise_id NOT IN (
-                          SELECT domain_id FROM casms_history_input.import_journal
-                          WHERE dataset_id = ? AND entity_type = 'CRUISE'
-                      )
-                    """, UUID.class, shipId, String.valueOf(v.get("return_at")), String.valueOf(v.get("departure_at")), datasetId);
+            var reservedRows = journalExists
+                    ? jdbc.queryForList("""
+                            SELECT DISTINCT ca.cabin_id
+                            FROM "CabinAssignment" ca
+                            JOIN "BookingPassenger" bp ON bp.booking_passenger_id = ca.booking_passenger_id
+                            JOIN "Booking" b ON b.booking_id = bp.booking_id
+                            JOIN "Cruise" c ON c.cruise_id = b.cruise_id
+                            WHERE c.ship_id = ?
+                              AND b.booking_status <> 'Cancelled'
+                              AND c.status <> 'CANCELLED'
+                              AND c.departure_datetime < ?::timestamptz
+                              AND c.return_datetime > ?::timestamptz
+                              AND c.cruise_id NOT IN (
+                                  SELECT domain_id FROM casms_history_input.import_journal
+                                  WHERE dataset_id = ? AND entity_type = 'CRUISE'
+                              )
+                            """, UUID.class, shipId, String.valueOf(v.get("return_at")), String.valueOf(v.get("departure_at")), datasetId)
+                    : jdbc.queryForList("""
+                            SELECT DISTINCT ca.cabin_id
+                            FROM "CabinAssignment" ca
+                            JOIN "BookingPassenger" bp ON bp.booking_passenger_id = ca.booking_passenger_id
+                            JOIN "Booking" b ON b.booking_id = bp.booking_id
+                            JOIN "Cruise" c ON c.cruise_id = b.cruise_id
+                            WHERE c.ship_id = ?
+                              AND b.booking_status <> 'Cancelled'
+                              AND c.status <> 'CANCELLED'
+                              AND c.departure_datetime < ?::timestamptz
+                              AND c.return_datetime > ?::timestamptz
+                            """, UUID.class, shipId, String.valueOf(v.get("return_at")), String.valueOf(v.get("departure_at")));
             preexistingReservedByVoyage.put(vk, new HashSet<>(reservedRows));
         }
         Map<String, String> voyageByBooking = new LinkedHashMap<>();

@@ -21,20 +21,29 @@ SET LOCAL TIME ZONE 'Asia/Ho_Chi_Minh';
 DO $$
 DECLARE
   v_db text := current_database();
-  v_iso_ok boolean := false;
+  v_has_meta boolean := (to_regclass('public.casms_target_identity') IS NOT NULL);
+  v_meta_count int := 0;
+  v_meta_env text := '';
+  v_meta_id text := '';
+  v_meta_marker text := '';
+  v_req_id text := NULLIF(TRIM(COALESCE(current_setting('casms.expected_target_id', true), '')), '');
+  v_req_marker text := NULLIF(TRIM(COALESCE(current_setting('casms.isolated_target_marker', true), '')), '');
 BEGIN
-  IF v_db ~* '^casms[_-](qa|test|sandbox|uat|hist|demo)([_-][a-z0-9_-]+)?$' THEN
-    v_iso_ok := true;
-  ELSIF to_regclass('public.casms_target_identity') IS NOT NULL THEN
-    SELECT (COUNT(*) = 1) INTO v_iso_ok
-    FROM public.casms_target_identity
-    WHERE UPPER(TRIM(environment_classification)) IN ('QA', 'DEMO')
-      AND NULLIF(TRIM(target_database_id), '') IS NOT NULL
-      AND NULLIF(TRIM(isolated_target_marker), '') IS NOT NULL
-      AND (NULLIF(current_setting('casms.expected_target_id', true), '') IS NULL OR TRIM(target_database_id) = TRIM(current_setting('casms.expected_target_id', true)))
-      AND (NULLIF(current_setting('casms.isolated_target_marker', true), '') IS NULL OR TRIM(isolated_target_marker) = TRIM(current_setting('casms.isolated_target_marker', true)));
-  END IF;
-  IF NOT v_iso_ok THEN
+  IF v_has_meta THEN
+    SELECT COUNT(*) INTO v_meta_count FROM public.casms_target_identity;
+    IF v_meta_count <> 1 THEN
+      RAISE EXCEPTION 'Workforce fixture blocked: public.casms_target_identity must contain exactly 1 row (found %)', v_meta_count;
+    END IF;
+    SELECT UPPER(TRIM(environment_classification)), TRIM(target_database_id), TRIM(isolated_target_marker)
+      INTO v_meta_env, v_meta_id, v_meta_marker
+      FROM public.casms_target_identity LIMIT 1;
+    IF v_meta_env NOT IN ('QA', 'DEMO') THEN
+      RAISE EXCEPTION 'Workforce fixture blocked: database "%" has forbidden environment_classification="%"', v_db, v_meta_env;
+    END IF;
+    IF v_req_id IS NULL OR v_req_marker IS NULL OR v_meta_id <> v_req_id OR v_meta_marker <> v_req_marker THEN
+      RAISE EXCEPTION 'Workforce fixture blocked: database "%" requires exact matching casms.expected_target_id and casms.isolated_target_marker session settings', v_db;
+    END IF;
+  ELSIF v_db !~* '^casms[_-](qa|test|sandbox|uat|hist|demo)([_-][a-z0-9_-]+)?$' THEN
     RAISE EXCEPTION 'Workforce planning fixture blocked: database "%" is neither an isolated QA/demo DB nor authorized via public.casms_target_identity (QA/DEMO)', v_db;
   END IF;
   IF NOT EXISTS (SELECT 1 FROM public.flyway_schema_history WHERE success AND ((version='64' AND script='V64__supplier_workforce_service_packages.sql') OR (version='214' AND script='V214__supplier_workforce_service_packages.sql'))) THEN

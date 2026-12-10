@@ -72,8 +72,11 @@ public class HistoricalImportJournal {
             try (PreparedStatement ps = connection.prepareStatement("SELECT pg_advisory_unlock(?), pg_advisory_unlock(?)")) {
                 ps.setLong(1, datasetLockKey);
                 ps.setLong(2, targetLockKey);
-                ps.execute();
-                unlockedCleanly = true;
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (rs.next() && rs.getBoolean(1) && rs.getBoolean(2)) {
+                        unlockedCleanly = true;
+                    }
+                }
             } catch (Exception ignored) {
                 // Unlock failed; abort connection below so HikariCP never reuses a connection holding locks
             } finally {

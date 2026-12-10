@@ -430,12 +430,14 @@ public class HistoricalPreflightGuard {
         }
         String expectedRestoreSha = manifest.get("restoreEvidenceSha256") == null
                 ? "" : manifest.get("restoreEvidenceSha256").toString().trim();
+        if (!expectedRestoreSha.matches("^[0-9a-fA-F]{64}$")) {
+            throw new IllegalStateException(
+                    "BACKUP_RESTORE_EVIDENCE_SHA256_MISSING: 64-char restoreEvidenceSha256 is mandatory.");
+        }
         try {
-            if (!expectedRestoreSha.isEmpty()) {
-                String actualRestoreSha = computeStreamingSha256(restoreEvPath);
-                if (!actualRestoreSha.equalsIgnoreCase(expectedRestoreSha)) {
-                    throw new IllegalStateException("BACKUP_RESTORE_EVIDENCE_SHA256_MISMATCH: expected=" + expectedRestoreSha + ", actual=" + actualRestoreSha);
-                }
+            String actualRestoreSha = computeStreamingSha256(restoreEvPath);
+            if (!actualRestoreSha.equalsIgnoreCase(expectedRestoreSha)) {
+                throw new IllegalStateException("BACKUP_RESTORE_EVIDENCE_SHA256_MISMATCH: expected=" + expectedRestoreSha + ", actual=" + actualRestoreSha);
             }
             Map<String, Object> restoreEv = MAPPER.readValue(Files.readString(restoreEvPath), new TypeReference<>() {});
             String restoreStatus = restoreEv.get("restoreStatus") == null ? "" : restoreEv.get("restoreStatus").toString().trim();

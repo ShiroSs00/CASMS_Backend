@@ -27,12 +27,13 @@ esac
 : "${HISTORICAL_ALLOWED_DB_NAME:?HISTORICAL_ALLOWED_DB_NAME is required}"
 : "${HISTORICAL_EXPECTED_TARGET_ID:?HISTORICAL_EXPECTED_TARGET_ID is required}"
 : "${HISTORICAL_DATASET_ID:=CASMS-HIST-2026-06-11}"
-: "${HISTORICAL_EXPECTED_FIXTURE_SHA256:=f4f58b507a93f48dacc2a4dbbccfc058c45dbc415826adf2b86a66033c6e9e06}"
-: "${HISTORICAL_EXPECTED_WORKFORCE_FIXTURE_SHA256:=5a7742c7e1ed58e411e2600173dd232e1bd0262800180cb3138eef17a5c088f0}"
+: "${HISTORICAL_EXPECTED_FIXTURE_SHA256:=3481df7cabc5620f684aa96d989e3f08023bbf28b5cfb39248a53d1f44fccef6}"
+: "${HISTORICAL_EXPECTED_WORKFORCE_FIXTURE_SHA256:=5070eded7e56d6d9fcb45fcf15dad5720ec7a8c9e735cf07c18914097b37f63a}"
 : "${HISTORICAL_ENVIRONMENT_CLASSIFICATION:?HISTORICAL_ENVIRONMENT_CLASSIFICATION is required (QA|DEMO|STAGING|PRODUCTION)}"
 : "${HISTORICAL_SIMULATION_MODE_ENABLED:=false}"
 : "${HISTORICAL_SIMULATION_APPROVAL_REF:=}"
 : "${HISTORICAL_ISOLATED_DEMO_MARKER:=}"
+: "${HISTORICAL_MAX_BACKUP_AGE_HOURS:=24}"
 : "${HISTORICAL_FIXTURE_PATH:=database/fixtures/historical/CASMS_Historical_Operations_2026_06_11_V4_2.sql}"
 : "${HISTORICAL_WORKFORCE_FIXTURE_PATH:=database/fixtures/historical/CASMS_Workforce_Master_Data_V1_1.sql}"
 : "${HISTORICAL_APPROVED_PLAN_HASH:=}"
@@ -153,21 +154,26 @@ verify_live_db_target_and_ssl() {
     echo "BLOCKED: Live PostgreSQL connection is not using SSL (pg_stat_ssl.ssl='${live_ssl}')." >&2
     exit 1
   fi
-  # TASK 02: Verify independently provisioned public.casms_target_identity on ALL deployed targets
+  # S01: Parameterized verification of independently provisioned public.casms_target_identity on ALL deployed targets
   local id_check
-  id_check="$(psql "${HISTORICAL_DEPLOY_PG_URL}" -X -tAc "
-    SELECT CASE
-      WHEN to_regclass('public.casms_target_identity') IS NULL THEN 'MISSING_TABLE'
-      WHEN EXISTS (
-        SELECT 1 FROM public.casms_target_identity
-        WHERE TRIM(target_database_id) = '${HISTORICAL_EXPECTED_TARGET_ID}'
-          AND UPPER(TRIM(environment_classification)) = UPPER(TRIM('${HISTORICAL_ENVIRONMENT_CLASSIFICATION}'))
-          AND UPPER(TRIM(environment_classification)) IN ('QA', 'DEMO')
-          AND TRIM(isolated_target_marker) = '${HISTORICAL_ISOLATED_DEMO_MARKER}'
-      ) AND (SELECT COUNT(*) FROM public.casms_target_identity) = 1 THEN 'OK'
-      ELSE 'MISMATCH'
-    END;
-  " || true)"
+  id_check="$(psql "${HISTORICAL_DEPLOY_PG_URL}" -X -tA \
+    -v expected_target_id="${HISTORICAL_EXPECTED_TARGET_ID}" \
+    -v env_class="${HISTORICAL_ENVIRONMENT_CLASSIFICATION}" \
+    -v isolated_marker="${HISTORICAL_ISOLATED_DEMO_MARKER}" <<'SQL' || true
+SELECT CASE
+  WHEN to_regclass('public.casms_target_identity') IS NULL THEN 'MISSING_TABLE'
+  WHEN (SELECT COUNT(*) FROM public.casms_target_identity) <> 1 THEN 'INVALID_ROW_COUNT'
+  WHEN EXISTS (
+    SELECT 1 FROM public.casms_target_identity
+    WHERE TRIM(target_database_id) = TRIM(:'expected_target_id')
+      AND UPPER(TRIM(environment_classification)) = UPPER(TRIM(:'env_class'))
+      AND UPPER(TRIM(environment_classification)) IN ('QA', 'DEMO')
+      AND TRIM(isolated_target_marker) = TRIM(:'isolated_marker')
+  ) THEN 'OK'
+  ELSE 'MISMATCH'
+END;
+SQL
+)"
   if [[ "${id_check}" != "OK" ]]; then
     echo "BLOCKED: Database-side public.casms_target_identity verification failed (${id_check})." >&2
     exit 1
@@ -311,6 +317,7 @@ java -jar "${JAR_PATH}" \
   --casms.historical.import.simulation-mode-enabled="${HISTORICAL_SIMULATION_MODE_ENABLED}" \
   --casms.historical.import.simulation-approval-ref="${HISTORICAL_SIMULATION_APPROVAL_REF}" \
   --casms.historical.import.isolated-demo-target-marker="${HISTORICAL_ISOLATED_DEMO_MARKER}" \
+  --casms.historical.import.max-backup-age-hours="${HISTORICAL_MAX_BACKUP_AGE_HOURS}" \
   --casms.historical.import.expected-fixture-sha256="${HISTORICAL_EXPECTED_FIXTURE_SHA256}" \
   --casms.historical.import.expected-workforce-fixture-sha256="${HISTORICAL_EXPECTED_WORKFORCE_FIXTURE_SHA256}" \
   --casms.historical.import.input-path="${HISTORICAL_FIXTURE_PATH}" \

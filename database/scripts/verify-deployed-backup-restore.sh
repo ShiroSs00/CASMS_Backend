@@ -46,6 +46,25 @@ if [[ "${LIVE_RECOVERY_DB}" != "${RECOVERY_ALLOWED_DB_NAME}" ]]; then
   echo "BLOCKED: Recovery database '${LIVE_RECOVERY_DB}' != RECOVERY_ALLOWED_DB_NAME '${RECOVERY_ALLOWED_DB_NAME}'." >&2
   exit 1
 fi
+# S02: Reject recovery DB if its target_identity is PRODUCTION or matches source targetDatabaseId
+HAS_REC_META="$(psql "${RECOVERY_PG_URL}" -X -tAc "SELECT CASE WHEN to_regclass('public.casms_target_identity') IS NOT NULL THEN '1' ELSE '0' END;" || true)"
+if [[ "${HAS_REC_META}" == "1" ]]; then
+  REC_META_CHECK="$(psql "${RECOVERY_PG_URL}" -X -tA -v src_target_id="${SRC_TARGET_ID}" <<'SQL' || true
+SELECT CASE
+  WHEN EXISTS (
+    SELECT 1 FROM public.casms_target_identity
+    WHERE UPPER(TRIM(environment_classification)) = 'PRODUCTION'
+       OR TRIM(target_database_id) = TRIM(:'src_target_id')
+  ) THEN 'FORBIDDEN_RECOVERY_TARGET'
+  ELSE 'OK_ISOLATED'
+END;
+SQL
+)"
+  if [[ "${REC_META_CHECK}" == "FORBIDDEN_RECOVERY_TARGET" ]]; then
+    echo "BLOCKED: Recovery database metadata indicates PRODUCTION or same targetDatabaseId as source '${SRC_TARGET_ID}'." >&2
+    exit 1
+  fi
+fi
 
 echo "[RESTORE-VERIFY 2/4] Restoring into isolated recovery target '${RECOVERY_TARGET_ID}' (db=${LIVE_RECOVERY_DB})..."
 pg_restore \
@@ -113,13 +132,15 @@ cat > "${EVIDENCE_FILE}" <<JSON
 JSON
 
 EVIDENCE_SHA="$(sha256sum "${EVIDENCE_FILE}" | awk '{print $1}')"
-TMP_MANIFEST="${BACKUP_MANIFEST_PATH}.tmp"
-sed '$d' "${BACKUP_MANIFEST_PATH}" | sed '$ s/$/,/' > "${TMP_MANIFEST}"
-cat >> "${TMP_MANIFEST}" <<JSON
+printf '%s  %s\n' "${EVIDENCE_SHA}" "$(basename "${EVIDENCE_FILE}")" > "${EVIDENCE_FILE}.sha256"
+# S02: Keep original backup manifest 100% immutable; write separate combined verification bundle
+BUNDLE_FILE="${BACKUP_MANIFEST_PATH%.manifest.json}.verified-bundle.json"
+sed '$d' "${BACKUP_MANIFEST_PATH}" | sed '$ s/$/,/' > "${BUNDLE_FILE}"
+cat >> "${BUNDLE_FILE}" <<JSON
   "restoreVerificationEvidenceRef": "${EVIDENCE_FILE}",
   "restoreEvidenceSha256": "${EVIDENCE_SHA}"
 }
 JSON
-mv "${TMP_MANIFEST}" "${BACKUP_MANIFEST_PATH}"
+chmod 600 "${EVIDENCE_FILE}" "${EVIDENCE_FILE}.sha256" "${BUNDLE_FILE}"
 
-echo "[RESTORE-VERIFY OK] status=PASSED lineage=${RESTORED_LINEAGE} fingerprint=${RESTORED_FINGERPRINT} evidence=${EVIDENCE_FILE} evidenceSha=${EVIDENCE_SHA}"
+echo "[RESTORE-VERIFY OK] status=PASSED lineage=${RESTORED_LINEAGE} fingerprint=${RESTORED_FINGERPRINT} evidence=${EVIDENCE_FILE} evidenceSha=${EVIDENCE_SHA} bundle=${BUNDLE_FILE}"

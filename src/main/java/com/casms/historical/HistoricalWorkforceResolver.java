@@ -534,6 +534,9 @@ public class HistoricalWorkforceResolver {
                 simPoolMaxPersonnel.put(pid, ((Number) pl.get("estimated_max_personnel")).intValue());
             }
         }
+        boolean journalExists = Boolean.TRUE.equals(jdbc.queryForObject(
+                "SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema='casms_history_input' AND table_name='import_journal')",
+                Boolean.class));
         for (var entry : offeringPeakIntervals.entrySet()) {
             UUID offeringId = entry.getKey();
             var maxRows = jdbc.queryForList(
@@ -542,19 +545,29 @@ public class HistoricalWorkforceResolver {
                     ? null : ((Number) maxRows.getFirst().get("max_quantity")).intValue();
             if (maxQty != null) {
                 List<Object[]> combined = new ArrayList<>(entry.getValue());
-                var preexisting = jdbc.queryForList("""
-                        SELECT a.starts_at, a.ends_at,
-                               CASE WHEN UPPER(COALESCE(a.workforce_pricing_unit_snapshot, a.unit_snapshot, '')) IN ('TEAM_TRIP','TEAM_DAY')
-                                    THEN COALESCE(a.workforce_ordered_quantity, 1)
-                                    ELSE COALESCE(a.workforce_capacity_consumption, a.workforce_headcount_snapshot, 1) END AS c
-                        FROM "CruiseSupplyAssignment" a
-                        WHERE a.offering_id=? AND a.status<>'CANCELLED'
-                          AND COALESCE((a.workforce_requirement_evidence->>'planningEstimate')::boolean, false) = false
-                          AND a.assignment_id NOT IN (
-                              SELECT domain_id FROM casms_history_input.import_journal
-                              WHERE dataset_id=? AND entity_type='WORKFORCE_ASSIGNMENT'
-                          )
-                        """, offeringId, datasetId);
+                var preexisting = journalExists
+                        ? jdbc.queryForList("""
+                                SELECT a.starts_at, a.ends_at,
+                                       CASE WHEN UPPER(COALESCE(a.workforce_pricing_unit_snapshot, a.unit_snapshot, '')) IN ('TEAM_TRIP','TEAM_DAY')
+                                            THEN COALESCE(a.workforce_ordered_quantity, 1)
+                                            ELSE COALESCE(a.workforce_capacity_consumption, a.workforce_headcount_snapshot, 1) END AS c
+                                FROM "CruiseSupplyAssignment" a
+                                WHERE a.offering_id=? AND a.status<>'CANCELLED'
+                                  AND COALESCE((a.workforce_requirement_evidence->>'planningEstimate')::boolean, false) = false
+                                  AND a.assignment_id NOT IN (
+                                      SELECT domain_id FROM casms_history_input.import_journal
+                                      WHERE dataset_id=? AND entity_type='WORKFORCE_PACKAGE_ORDER'
+                                  )
+                                """, offeringId, datasetId)
+                        : jdbc.queryForList("""
+                                SELECT a.starts_at, a.ends_at,
+                                       CASE WHEN UPPER(COALESCE(a.workforce_pricing_unit_snapshot, a.unit_snapshot, '')) IN ('TEAM_TRIP','TEAM_DAY')
+                                            THEN COALESCE(a.workforce_ordered_quantity, 1)
+                                            ELSE COALESCE(a.workforce_capacity_consumption, a.workforce_headcount_snapshot, 1) END AS c
+                                FROM "CruiseSupplyAssignment" a
+                                WHERE a.offering_id=? AND a.status<>'CANCELLED'
+                                  AND COALESCE((a.workforce_requirement_evidence->>'planningEstimate')::boolean, false) = false
+                                """, offeringId);
                 for (var p : preexisting) {
                     combined.add(new Object[]{parseInstant(p.get("starts_at")), parseInstant(p.get("ends_at")), ((Number) p.get("c")).intValue()});
                 }
@@ -583,18 +596,27 @@ public class HistoricalWorkforceResolver {
             }
             List<Object[]> combinedPkg = new ArrayList<>(entry.getValue());
             List<Object[]> combinedPers = new ArrayList<>(poolPersIntervals.getOrDefault(poolId, List.of()));
-            var preexistingPool = jdbc.queryForList("""
-                    SELECT a.starts_at, a.ends_at,
-                           COALESCE(a.workforce_ordered_quantity, 1) AS qty,
-                           COALESCE(a.workforce_capacity_consumption, a.workforce_headcount_snapshot, 1) AS pers
-                    FROM "CruiseSupplyAssignment" a
-                    WHERE a.workforce_shared_pool_id=? AND a.status<>'CANCELLED'
-                      AND COALESCE((a.workforce_requirement_evidence->>'planningEstimate')::boolean, false) = false
-                      AND a.assignment_id NOT IN (
-                          SELECT domain_id FROM casms_history_input.import_journal
-                          WHERE dataset_id=? AND entity_type='WORKFORCE_ASSIGNMENT'
-                      )
-                    """, poolId, datasetId);
+            var preexistingPool = journalExists
+                    ? jdbc.queryForList("""
+                            SELECT a.starts_at, a.ends_at,
+                                   COALESCE(a.workforce_ordered_quantity, 1) AS qty,
+                                   COALESCE(a.workforce_capacity_consumption, a.workforce_headcount_snapshot, 1) AS pers
+                            FROM "CruiseSupplyAssignment" a
+                            WHERE a.workforce_shared_pool_id=? AND a.status<>'CANCELLED'
+                              AND COALESCE((a.workforce_requirement_evidence->>'planningEstimate')::boolean, false) = false
+                              AND a.assignment_id NOT IN (
+                                  SELECT domain_id FROM casms_history_input.import_journal
+                                  WHERE dataset_id=? AND entity_type='WORKFORCE_PACKAGE_ORDER'
+                              )
+                            """, poolId, datasetId)
+                    : jdbc.queryForList("""
+                            SELECT a.starts_at, a.ends_at,
+                                   COALESCE(a.workforce_ordered_quantity, 1) AS qty,
+                                   COALESCE(a.workforce_capacity_consumption, a.workforce_headcount_snapshot, 1) AS pers
+                            FROM "CruiseSupplyAssignment" a
+                            WHERE a.workforce_shared_pool_id=? AND a.status<>'CANCELLED'
+                              AND COALESCE((a.workforce_requirement_evidence->>'planningEstimate')::boolean, false) = false
+                            """, poolId);
             for (var p : preexistingPool) {
                 Instant s = parseInstant(p.get("starts_at"));
                 Instant e = parseInstant(p.get("ends_at"));
@@ -632,19 +654,21 @@ public class HistoricalWorkforceResolver {
             String orderSetKey = str(hoRow.get("order_set_key"));
 
             // Check 1: Verified CruiseWorkforceSafetyEvidence already linked to a mapped cruise in QA DB
-            var domainEv = jdbc.queryForList("""
-                    SELECT e.evidence_id, e.captain_confirmed, e.safety_certificates_verified,
-                           e.verified_by::text AS verifier_ref,
-                           COALESCE(e.certificate_evidence->>'evidenceSourceId', e.evidence_id::text) AS orig_source_id
-                    FROM casms_history_input.import_journal j
-                    JOIN "CruiseWorkforceSafetyEvidence" e ON e.cruise_id = j.domain_id
-                    WHERE j.entity_type = 'CRUISE' AND j.source_key = ?
-                      AND e.workforce_group = ? AND e.handover_status = 'VERIFIED'
-                      AND e.safety_certificates_verified = true
-                      AND (? <> 'SHIP_CREW' OR e.captain_confirmed = true)
-                      AND e.verified_by IS NOT NULL
-                    LIMIT 1
-                    """, voyageKey, group, group);
+            List<Map<String, Object>> domainEv = journalExists
+                    ? jdbc.queryForList("""
+                            SELECT e.evidence_id, e.captain_confirmed, e.safety_certificates_verified,
+                                   e.verified_by::text AS verifier_ref,
+                                   COALESCE(e.certificate_evidence->>'evidenceSourceId', e.evidence_id::text) AS orig_source_id
+                            FROM casms_history_input.import_journal j
+                            JOIN "CruiseWorkforceSafetyEvidence" e ON e.cruise_id = j.domain_id
+                            WHERE j.entity_type = 'CRUISE' AND j.source_key = ?
+                              AND e.workforce_group = ? AND e.handover_status = 'VERIFIED'
+                              AND e.safety_certificates_verified = true
+                              AND (? <> 'SHIP_CREW' OR e.captain_confirmed = true)
+                              AND e.verified_by IS NOT NULL
+                            LIMIT 1
+                            """, voyageKey, group, group)
+                    : List.of();
 
             if (!domainEv.isEmpty()) {
                 var ev = domainEv.getFirst();
@@ -713,21 +737,29 @@ public class HistoricalWorkforceResolver {
 
         // HR-07: Load preexisting non-cancelled domain CruiseStaff commitments (outside current datasetId)
         try {
-            var existingStaffCommitments = jdbc.queryForList("""
-                    SELECT cs.user_id, c.departure_time, c.return_time
-                    FROM "CruiseStaff" cs
-                    JOIN "Cruise" c ON c.cruise_id = cs.cruise_id
-                    WHERE c.status NOT IN ('CANCELLED')
-                      AND c.departure_time IS NOT NULL AND c.return_time IS NOT NULL
-                      AND c.cruise_id NOT IN (
-                          SELECT domain_id FROM casms_history_input.import_journal
-                          WHERE dataset_id=? AND entity_type='CRUISE'
-                      )
-                    """, datasetId);
+            var existingStaffCommitments = journalExists
+                    ? jdbc.queryForList("""
+                            SELECT cs.user_id, c.departure_datetime, c.return_datetime
+                            FROM "CruiseStaff" cs
+                            JOIN "Cruise" c ON c.cruise_id = cs.cruise_id
+                            WHERE c.status NOT IN ('CANCELLED')
+                              AND c.departure_datetime IS NOT NULL AND c.return_datetime IS NOT NULL
+                              AND c.cruise_id NOT IN (
+                                  SELECT domain_id FROM casms_history_input.import_journal
+                                  WHERE dataset_id=? AND entity_type='CRUISE'
+                              )
+                            """, datasetId)
+                    : jdbc.queryForList("""
+                            SELECT cs.user_id, c.departure_datetime, c.return_datetime
+                            FROM "CruiseStaff" cs
+                            JOIN "Cruise" c ON c.cruise_id = cs.cruise_id
+                            WHERE c.status NOT IN ('CANCELLED')
+                              AND c.departure_datetime IS NOT NULL AND c.return_datetime IS NOT NULL
+                            """);
             for (var ec : existingStaffCommitments) {
                 UUID uid = (UUID) ec.get("user_id");
-                Instant s = parseInstant(ec.get("departure_time"));
-                Instant e = parseInstant(ec.get("return_time"));
+                Instant s = parseInstant(ec.get("departure_datetime"));
+                Instant e = parseInstant(ec.get("return_datetime"));
                 if (uid != null && s != null && e != null) {
                     userBusyWindows.computeIfAbsent(uid, k -> new ArrayList<>()).add(new Instant[]{s, e});
                 }

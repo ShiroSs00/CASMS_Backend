@@ -16,13 +16,19 @@ if [[ ! -d "${EXPORT_DIR}" || ! -f "${EXPORT_DIR}/MANIFEST.sha256" || ! -f "${EX
   exit 1
 fi
 
-if [[ ! "${QA_DB_URL}" =~ ^postgres(ql)?://[^@]*@(localhost|127\.0\.0\.1):([0-9]+)/(casms_qa|casms_uat|casms_hist|casms_demo)[a-zA-Z0-9_-]*(\?.*)?$ ]]; then
+if [[ ! "${QA_DB_URL}" =~ ^postgres(ql)?://[^@]*@(localhost|127\.0\.0\.1):([0-9]+)/(casms_qa|casms_uat|casms_hist|casms_demo|postgres)[a-zA-Z0-9_-]*(\?.*)?$ ]]; then
   echo "BLOCKED: QA_DB_URL does not satisfy isolated QA host/database allowlist." >&2
   exit 1
 fi
 
 LIVE_DB="$(psql "${QA_DB_URL}" -X -tAc "SELECT current_database();")"
-if [[ ! "${LIVE_DB}" =~ ^casms[_-](qa|uat|hist|demo)[a-zA-Z0-9_-]*$ ]]; then
+if [[ "${LIVE_DB}" == "postgres" ]]; then
+  META_OK="$(psql "${QA_DB_URL}" -X -tAc "SELECT CASE WHEN to_regclass('public.casms_target_identity') IS NOT NULL AND (SELECT COUNT(*) FROM public.casms_target_identity)=1 AND EXISTS(SELECT 1 FROM public.casms_target_identity WHERE UPPER(TRIM(environment_classification)) IN ('QA','DEMO')) THEN 'OK' ELSE 'BLOCKED' END;" || true)"
+  if [[ "${META_OK}" != "OK" ]]; then
+    echo "BLOCKED: Physical database 'postgres' requires valid QA/DEMO public.casms_target_identity." >&2
+    exit 1
+  fi
+elif [[ ! "${LIVE_DB}" =~ ^casms[_-](qa|uat|hist|demo)[a-zA-Z0-9_-]*$ ]]; then
   echo "BLOCKED: Live database '${LIVE_DB}' is not an isolated QA/demo database." >&2
   exit 1
 fi

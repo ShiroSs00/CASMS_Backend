@@ -78,11 +78,18 @@ public class HistoricalStagingReader {
     }
 
     /**
-     * Canonical content digest over staging aggregates, voyage keys, monetary totals, and all 8 v4_* tables.
+     * S05: Canonical full-payload content digest over ALL staging tables (not just counts/sums).
+     * Any single tampered row in any of the 35+ staging tables changes the digest even if counts & sums match.
      */
     public String computeStagingContentDigest() {
         StringBuilder sb = new StringBuilder();
-        stagingTableCounts().forEach((k, v) -> sb.append(k).append('=').append(v).append(';'));
+        var tableCounts = stagingTableCounts();
+        tableCounts.forEach((k, v) -> {
+            String tblHash = jdbc.queryForObject(
+                    "SELECT COALESCE(md5(string_agg(t::text, E'\\n' ORDER BY t::text)), 'EMPTY') FROM casms_history_input.\"" + k + "\" t",
+                    String.class);
+            sb.append(k).append('=').append(v).append(':').append(tblHash).append(';');
+        });
         BigDecimal grossFare = jdbc.queryForObject(
                 "SELECT COALESCE(SUM(expected_fare_gross_vnd), 0) FROM casms_history_input.booking WHERE target_status='CONFIRMED'",
                 BigDecimal.class);
@@ -90,22 +97,6 @@ public class HistoricalStagingReader {
                 "SELECT COALESCE(SUM(signed_amount_vnd), 0) FROM casms_history_input.ledger",
                 BigDecimal.class);
         sb.append("|fare=").append(grossFare).append("|onboard=").append(onboardNet);
-        var voyages = jdbc.queryForList(
-                "SELECT voyage_key, ship_id, departure_at, return_at, reserved_passengers, reserved_rooms FROM casms_history_input.voyage ORDER BY voyage_key");
-        for (var v : voyages) {
-            sb.append("|v:").append(v.get("voyage_key")).append(':').append(v.get("ship_id"))
-                    .append(':').append(v.get("departure_at")).append(':').append(v.get("return_at"))
-                    .append(':').append(v.get("reserved_passengers")).append(':').append(v.get("reserved_rooms"));
-        }
-        for (String tbl : V4_WORKFORCE_TABLES) {
-            var rows = readTable(tbl);
-            sb.append("|t:").append(tbl).append('=').append(rows.size());
-            String keys = rows.stream()
-                    .map(r -> r.values().stream().map(x -> x == null ? "" : x.toString()).collect(Collectors.joining(",")))
-                    .sorted()
-                    .collect(Collectors.joining(";"));
-            sb.append(':').append(HistoricalImportJournal.sha256(keys));
-        }
         return HistoricalImportJournal.sha256(sb.toString());
     }
 
