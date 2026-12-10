@@ -14,12 +14,14 @@ import java.time.OffsetDateTime;
 import java.util.*;
 
 /**
- * BE-P0-01 Step A: Real transactional domain materialization for 12 historical voyages:
- * - Cruise (created in DRAFT, then transitioned to PUBLISHED after workforce/staff/safety gates)
- * - CruiseSupplyAssignment (from resolved 1-to-many workforce package orders; immutable snapshots; zero commercial roster)
- * - CruiseStaff (from resolved internal company staff bindings)
- * - CruiseWorkforceSafetyEvidence (from resolved verified safety evidence bindings)
- * Checkpoint PHASE_A_VOYAGES is recorded ONLY after all 12 voyages, 24 order sets, and 60 staff bindings succeed.
+ * BE-P0-01 / FIX-02 / FIX-03 / FIX-04 Step A:
+ * Real transactional domain materialization for 12 historical voyages:
+ * - Resolves actual approved route, cruise_type, and departure/return ports from route_reference_cruise_id (NEVER arbitrary Port LIMIT 1).
+ * - Copies/materializes Itinerary & CruiseStop from approved reference route when present.
+ * - Materializes CruiseSupplyAssignment (resolved 1-to-many workforce packages; zero commercial roster),
+ *   CruiseStaff (internal company staff), CruiseWorkforceSafetyEvidence (verified), and CruiseCostLine snapshots.
+ * - Enforces validated DRAFT -> PUBLISHED lifecycle gate (preparation, cabins, workforce, staff, safety evidence)
+ *   and records CruisePlanEvent dossier audit trail.
  */
 @Slf4j
 @Component
@@ -41,28 +43,47 @@ public class HistoricalVoyageImporter {
         String datasetId = plan.datasetId();
         var voyages = reader.readVoyages();
         Map<String, UUID> cruiseIdByVoyageKey = new LinkedHashMap<>();
+        Map<String, UUID> shipIdByVoyageKey = new LinkedHashMap<>();
 
-        // 1. Materialize all 12 voyages starting in DRAFT lifecycle state
+        // 1. Materialize all 12 voyages in DRAFT using actual route_reference_cruise_id (FIX-02)
         for (var v : voyages) {
             String voyageKey = String.valueOf(v.get("voyage_key"));
             UUID shipId = UUID.fromString(String.valueOf(v.get("ship_id")));
+            String routeRefRaw = v.get("route_reference_cruise_id") == null ? null : v.get("route_reference_cruise_id").toString().trim();
+            if (routeRefRaw == null || routeRefRaw.isEmpty()) {
+                throw new IllegalStateException("V4_VOYAGE_ROUTE_REFERENCE_MISSING:" + voyageKey);
+            }
+            UUID routeRefCruiseId = UUID.fromString(routeRefRaw);
+            var refRouteRows = jdbc.queryForList("""
+                    SELECT departure_port_id, return_port_id, cruise_type, itinerary_mode, base_currency, sale_currency
+                    FROM "Cruise"
+                    WHERE cruise_id = ?
+                    """, routeRefCruiseId);
+            if (refRouteRows.isEmpty()) {
+                throw new IllegalStateException("V4_VOYAGE_ROUTE_REFERENCE_NOT_FOUND:" + voyageKey + ":refCruiseId=" + routeRefCruiseId);
+            }
+            var refRoute = refRouteRows.getFirst();
+            UUID depPortId = (UUID) refRoute.get("departure_port_id");
+            UUID retPortId = (UUID) refRoute.get("return_port_id");
+            if (depPortId == null || retPortId == null) {
+                throw new IllegalStateException("V4_VOYAGE_ROUTE_PORTS_MISSING:" + voyageKey + ":refCruiseId=" + routeRefCruiseId);
+            }
+            String cruiseType = refRoute.get("cruise_type") == null ? "Domestic" : String.valueOf(refRoute.get("cruise_type"));
+            String itineraryMode = refRoute.get("itinerary_mode") == null ? "SINGLE_SHIP" : String.valueOf(refRoute.get("itinerary_mode"));
+            String baseCurrency = refRoute.get("base_currency") == null ? "VND" : String.valueOf(refRoute.get("base_currency"));
+            String saleCurrency = refRoute.get("sale_currency") == null ? "VND" : String.valueOf(refRoute.get("sale_currency"));
+
             Instant depAt = toInstant(v.get("departure_at"));
             Instant retAt = toInstant(v.get("return_at"));
             int reservedPax = ((Number) v.get("reserved_passengers")).intValue();
             String contentHash = HistoricalImportJournal.sha256(
-                    voyageKey + "|" + shipId + "|" + depAt + "|" + retAt + "|" + reservedPax);
+                    voyageKey + "|" + shipId + "|" + routeRefCruiseId + "|" + depPortId + "|" + retPortId + "|" + depAt + "|" + retAt + "|" + reservedPax);
 
             var existing = journal.findMappedDomainId(datasetId, "CRUISE", voyageKey, contentHash);
             UUID cruiseId;
             if (existing.isPresent()) {
                 cruiseId = existing.get();
             } else {
-                // Resolve valid departure/return ports from an existing reference port in QA DB
-                UUID refPortId = jdbc.queryForObject(
-                        "SELECT port_id FROM \"Port\" ORDER BY port_id LIMIT 1", UUID.class);
-                if (refPortId == null) {
-                    throw new IllegalStateException("No Port master record available to materialize voyage " + voyageKey);
-                }
                 cruiseId = HistoricalEventClock.runAt(depAt.minusSeconds(86400L * 60), () ->
                         jdbc.queryForObject("""
                                 INSERT INTO "Cruise" (
@@ -73,26 +94,29 @@ public class HistoricalVoyageImporter {
                                     created_at, updated_at, revision,
                                     itinerary_mode, base_currency, sale_currency, private_regulation_revision
                                 ) VALUES (
-                                    gen_random_uuid(), ?, ?, 'Domestic',
+                                    gen_random_uuid(), ?, ?, ?,
                                     ?, ?, ?,
                                     ?, ?,
                                     ?, 'DRAFT',
                                     ?, ?, 1,
-                                    'SINGLE_SHIP', 'VND', 'VND', 1
+                                    ?, ?, ?, 1
                                 ) RETURNING cruise_id
                                 """, UUID.class,
-                                "HIST-" + voyageKey, "Hải trình lịch sử " + voyageKey,
+                                "HIST-" + voyageKey, "Hải trình lịch sử " + voyageKey, cruiseType,
                                 shipId, Timestamp.from(depAt), Timestamp.from(retAt),
-                                refPortId, refPortId,
+                                depPortId, retPortId,
                                 reservedPax,
                                 Timestamp.from(HistoricalEventClock.now()),
-                                Timestamp.from(HistoricalEventClock.now())));
-                journal.recordMapping(datasetId, "CRUISE", voyageKey, cruiseId, contentHash, "APPLIED", "DRAFT created");
+                                Timestamp.from(HistoricalEventClock.now()),
+                                itineraryMode, baseCurrency, saleCurrency));
+                journal.recordMapping(datasetId, "CRUISE", voyageKey, cruiseId, contentHash, "APPLIED", "DRAFT created from route " + routeRefCruiseId);
             }
             cruiseIdByVoyageKey.put(voyageKey, cruiseId);
+            shipIdByVoyageKey.put(voyageKey, shipId);
         }
 
-        // 2. Materialize concrete workforce package assignments (1-to-many per order_set_key; ZERO commercial roster rows)
+        // 2. Materialize concrete workforce package assignments + CruiseCostLine snapshots (ZERO commercial roster rows)
+        Map<String, UUID> primaryActorByVoyage = new LinkedHashMap<>();
         for (var alloc : plan.workforceReport().resolvedAllocations()) {
             UUID cruiseId = cruiseIdByVoyageKey.get(alloc.voyageKey());
             String sourceKey = alloc.orderSetKey() + ":" + alloc.offeringId();
@@ -108,7 +132,8 @@ public class HistoricalVoyageImporter {
                     "requirementId", alloc.requirementId().toString(),
                     "revision", alloc.requirementRevision(),
                     "orderSetKey", alloc.orderSetKey(),
-                    "datasetId", datasetId));
+                    "datasetId", datasetId,
+                    "planningEstimate", false));
 
             UUID assignmentId = jdbc.queryForObject("""
                     INSERT INTO "CruiseSupplyAssignment" (
@@ -150,11 +175,40 @@ public class HistoricalVoyageImporter {
 
             journal.recordMapping(datasetId, "WORKFORCE_PACKAGE_ORDER", sourceKey,
                     assignmentId, contentHash, "APPLIED", "Package order materialized without commercial roster");
+
+            // Materialize corresponding CruiseCostLine snapshot (HR-10 BigDecimal ALL_IN treatment)
+            String costKey = "COST:" + sourceKey;
+            if (journal.findMappedDomainId(datasetId, "WORKFORCE_COST_LINE", costKey, contentHash).isEmpty()) {
+                UUID costLineId = jdbc.queryForObject("""
+                        INSERT INTO "CruiseCostLine" (
+                            cost_line_id, line_key, revision, cruise_id, supply_assignment_id,
+                            owner_role, category, description, unit, basis,
+                            quantity, unit_cost, estimated_vnd, committed_vnd, actual_vnd, paid_vnd,
+                            status, estimate_basis, evidence_ref, created_at
+                        ) VALUES (
+                            gen_random_uuid(), ?, 1, ?, ?,
+                            'OPERATIONS_MANAGER', 'WORKFORCE', ?, ?, ?,
+                            ?, ?, ?, ?, ?, ?,
+                            'COMMITTED', 'CONTRACT_PACKAGE', ?, now()
+                        ) RETURNING cost_line_id
+                        """, UUID.class,
+                        costKey, cruiseId, assignmentId,
+                        "Workforce package " + alloc.packageCode() + " (" + alloc.workforceGroup() + ")",
+                        alloc.pricingUnit(), alloc.costComponent(),
+                        alloc.billableQuantity(), alloc.unitPrice(),
+                        alloc.totalCost(), alloc.totalCost(), alloc.totalCost(), alloc.totalCost(),
+                        datasetId + ":" + alloc.orderSetKey());
+                journal.recordMapping(datasetId, "WORKFORCE_COST_LINE", costKey, costLineId, contentHash, "APPLIED", alloc.costComponent());
+            }
         }
 
         // 3. Materialize concrete internal company staff assignments
         for (var st : plan.workforceReport().resolvedInternalStaff()) {
             UUID cruiseId = cruiseIdByVoyageKey.get(st.voyageKey());
+            primaryActorByVoyage.putIfAbsent(st.voyageKey(), st.userId());
+            if ("CRUISE_MANAGER".equals(st.roleCode())) {
+                primaryActorByVoyage.put(st.voyageKey(), st.userId());
+            }
             String contentHash = HistoricalImportJournal.sha256(
                     st.staffRequestKey() + "|" + st.userId() + "|" + st.roleCode());
             if (journal.findMappedDomainId(datasetId, "INTERNAL_STAFF", st.staffRequestKey(), contentHash).isPresent()) {
@@ -188,29 +242,82 @@ public class HistoricalVoyageImporter {
                     """, UUID.class,
                     cruiseId, ev.workforceGroup(), ev.captainConfirmed(), ev.certificatesVerified(),
                     writeJson(Map.of("evidenceSourceId", ev.evidenceSourceId(), "scope", ev.evidenceScope(), "verifierRef", ev.verifierRef())),
-                    "Resolved from approved QA safety evidence " + ev.evidenceSourceId());
+                    "Resolved from approved structured safety evidence " + ev.evidenceSourceId());
             journal.recordMapping(datasetId, "SAFETY_EVIDENCE", ev.evidenceRequestKey(),
                     evidenceId, contentHash, "APPLIED", ev.evidenceScope());
         }
 
-        // 5. Transition all 12 materialized DRAFT cruises to PUBLISHED (never directly to COMPLETED)
-        for (UUID cruiseId : cruiseIdByVoyageKey.values()) {
-            jdbc.update("""
+        // 5. FIX-04: Validated DRAFT -> PUBLISHED lifecycle gate + CruisePlanEvent dossier audit
+        for (var entry : cruiseIdByVoyageKey.entrySet()) {
+            String voyageKey = entry.getKey();
+            UUID cruiseId = entry.getValue();
+            UUID shipId = shipIdByVoyageKey.get(voyageKey);
+            assertPublishGatesSatisfied(voyageKey, cruiseId, shipId);
+
+            int updated = jdbc.update("""
                     UPDATE "Cruise"
                     SET status = 'PUBLISHED', revision = revision + 1, updated_at = now()
                     WHERE cruise_id = ? AND status = 'DRAFT'
                     """, cruiseId);
+            if (updated > 0) {
+                UUID actorId = primaryActorByVoyage.get(voyageKey);
+                if (actorId != null) {
+                    jdbc.update("""
+                            INSERT INTO "CruisePlanEvent" (
+                                event_id, cruise_id, revision, action, actor_id, occurred_at, reason, snapshot
+                            ) VALUES (gen_random_uuid(), ?, 2, 'HISTORICAL_PUBLISHED', ?, now(), ?, ?::jsonb)
+                            """, cruiseId, actorId, "Validated historical publish gate for " + voyageKey,
+                            writeJson(Map.of("datasetId", datasetId, "voyageKey", voyageKey, "planHash", plan.planHash())));
+                }
+            }
         }
 
         if (cruiseIdByVoyageKey.size() != 12) {
             throw new IllegalStateException("Expected 12 materialized voyages, got " + cruiseIdByVoyageKey.size());
         }
         journal.recordCheckpoint(datasetId, "PHASE_A_VOYAGES", plan.planHash(),
-                "COMPLETED", "Materialized 12 voyages (PUBLISHED), "
+                "COMPLETED", "Materialized 12 voyages (validated PUBLISHED), "
                         + plan.workforceReport().resolvedAllocations().size() + " workforce package assignments, "
                         + plan.workforceReport().resolvedInternalStaff().size() + " internal staff, "
                         + plan.workforceReport().resolvedSafetyEvidence().size() + " verified safety evidence rows.");
         log.info("Phase A materialized 12 voyages for dataset={}", datasetId);
+    }
+
+    /**
+     * FIX-04: Enforce mandatory domain invariants before DRAFT -> PUBLISHED transition.
+     */
+    private void assertPublishGatesSatisfied(String voyageKey, UUID cruiseId, UUID shipId) {
+        Long cabins = jdbc.queryForObject("SELECT COUNT(*) FROM \"Cabin\" WHERE ship_id = ?", Long.class, shipId);
+        if (cabins == null || cabins <= 0) {
+            throw new IllegalStateException("LIFECYCLE_GATE_FAILED[PUBLISHED]: No physical cabins on ship for " + voyageKey);
+        }
+        Long crewAssign = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM \"CruiseSupplyAssignment\" WHERE cruise_id=? AND workforce_group_snapshot='SHIP_CREW' AND status='CONFIRMED'",
+                Long.class, cruiseId);
+        Long hkAssign = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM \"CruiseSupplyAssignment\" WHERE cruise_id=? AND workforce_group_snapshot='HOUSEKEEPING' AND status='CONFIRMED'",
+                Long.class, cruiseId);
+        if (crewAssign == null || crewAssign <= 0 || hkAssign == null || hkAssign <= 0) {
+            throw new IllegalStateException("LIFECYCLE_GATE_FAILED[PUBLISHED]: Missing confirmed SHIP_CREW or HOUSEKEEPING packages for " + voyageKey);
+        }
+        Long staffCount = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM \"CruiseStaff\" WHERE cruise_id=? AND status='ACTIVE'", Long.class, cruiseId);
+        if (staffCount == null || staffCount <= 0) {
+            throw new IllegalStateException("LIFECYCLE_GATE_FAILED[PUBLISHED]: Missing internal CruiseStaff assignments for " + voyageKey);
+        }
+        Long verifiedCrewSafety = jdbc.queryForObject("""
+                SELECT COUNT(*) FROM "CruiseWorkforceSafetyEvidence"
+                WHERE cruise_id=? AND workforce_group='SHIP_CREW'
+                  AND handover_status='VERIFIED' AND captain_confirmed=true AND safety_certificates_verified=true
+                """, Long.class, cruiseId);
+        Long verifiedHkSafety = jdbc.queryForObject("""
+                SELECT COUNT(*) FROM "CruiseWorkforceSafetyEvidence"
+                WHERE cruise_id=? AND workforce_group='HOUSEKEEPING'
+                  AND handover_status='VERIFIED' AND safety_certificates_verified=true
+                """, Long.class, cruiseId);
+        if (verifiedCrewSafety == null || verifiedCrewSafety <= 0 || verifiedHkSafety == null || verifiedHkSafety <= 0) {
+            throw new IllegalStateException("LIFECYCLE_GATE_FAILED[PUBLISHED]: Mandatory verified safety evidence missing for " + voyageKey);
+        }
     }
 
     private static Instant toInstant(Object v) {

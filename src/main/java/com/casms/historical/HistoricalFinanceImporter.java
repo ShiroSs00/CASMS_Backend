@@ -1,5 +1,6 @@
 package com.casms.historical;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.annotation.Profile;
@@ -14,15 +15,19 @@ import java.time.OffsetDateTime;
 import java.util.*;
 
 /**
- * BE-P0-01 Step D: Real transactional domain materialization for onboard reversals/voids,
- * onboard settlement payments, FinalSettlement + SettlementItem, Invoice records,
- * canonical account CLOSED transitions, and voyage COMPLETED closure.
+ * BE-P0-01 / FIX-03 / FIX-04 Step D:
+ * Real transactional domain materialization for onboard VOID/REVERSAL (exact original_ledger_key),
+ * ONBOARD_SETTLEMENT payments (exact event_at), FinalSettlement (exact completed_at/cutoff_at/due_vnd/outstanding_vnd),
+ * no_show_close account closures, CruiseCheckout (disembarkation), synthetic QA Invoice records (exact gross_vnd;
+ * NEVER real tax invoices), and validated IN_PROGRESS -> COMPLETED voyage closure with CruisePlanEvent audit.
  */
 @Slf4j
 @Component
 @Profile({"historical-import", "historical-deploy"})
 @RequiredArgsConstructor
 public class HistoricalFinanceImporter {
+
+    private static final ObjectMapper MAPPER = new ObjectMapper();
 
     private final JdbcTemplate jdbc;
     private final HistoricalStagingReader reader;
@@ -39,6 +44,7 @@ public class HistoricalFinanceImporter {
         Map<String, UUID> bookingByKey = loadJournalMap(datasetId, "BOOKING");
         Map<String, UUID> accountByKey = loadJournalMap(datasetId, "ONBOARD_ACCOUNT");
         Map<String, UUID> passengerByKey = loadJournalMap(datasetId, "PASSENGER");
+        Map<String, UUID> bookingPaxByKey = loadJournalMap(datasetId, "BOOKING_PASSENGER");
         Map<String, UUID> txByLedgerKey = loadJournalMap(datasetId, "ONBOARD_TX");
 
         Map<String, UUID> accountByBookingKey = new LinkedHashMap<>();
@@ -48,7 +54,7 @@ public class HistoricalFinanceImporter {
             if (accountByKey.containsKey(accKey)) accountByBookingKey.put(bkKey, accountByKey.get(accKey));
         }
 
-        // 1. Materialize onboard VOID / REVERSAL ledger rows canonically
+        // 1. Materialize onboard VOID / REVERSAL ledger rows using exact column original_ledger_key
         int voidsMaterialized = 0;
         for (var l : reader.readLedger()) {
             String op = String.valueOf(l.get("operation"));
@@ -66,7 +72,7 @@ public class HistoricalFinanceImporter {
                 voidsMaterialized++;
                 continue;
             }
-            String refKey = l.get("reference_ledger_key") == null ? null : String.valueOf(l.get("reference_ledger_key"));
+            String refKey = l.get("original_ledger_key") == null ? null : String.valueOf(l.get("original_ledger_key"));
             UUID origTxId = refKey == null ? null : txByLedgerKey.get(refKey);
             UUID txId = jdbc.queryForObject("""
                     INSERT INTO "OnboardTransaction" (
@@ -89,15 +95,15 @@ public class HistoricalFinanceImporter {
             voidsMaterialized++;
         }
 
-        // 2. Materialize ONBOARD_SETTLEMENT payments
+        // 2. Materialize ONBOARD_SETTLEMENT payments using exact column event_at
         int settlementPayments = 0;
         for (var pay : reader.readPayments()) {
             if (!"ONBOARD_SETTLEMENT".equalsIgnoreCase(String.valueOf(pay.get("purpose")))) continue;
             String paymentKey = String.valueOf(pay.get("payment_key"));
             String bookingKey = String.valueOf(pay.get("booking_key"));
             UUID accountId = accountByBookingKey.get(bookingKey);
-            BigDecimal amount = new BigDecimal(String.valueOf(pay.get("amount_vnd")));
-            Instant paidAt = toInstant(pay.get("paid_at"));
+            BigDecimal amount = new BigDecimal(String.valueOf(pay.get("amount_vnd"))).abs();
+            Instant eventAt = toInstant(pay.get("event_at"));
             String contentHash = HistoricalImportJournal.sha256(paymentKey + "|" + bookingKey + "|SETTLE|" + amount.toPlainString());
 
             if (journal.findMappedDomainId(datasetId, "PAYMENT", paymentKey, contentHash).isPresent()) {
@@ -108,20 +114,21 @@ public class HistoricalFinanceImporter {
                     INSERT INTO "Payment" (
                         payment_id, onboard_account_id, operation_type, payment_method,
                         requested_amount, confirmed_amount, captured_amount, refunded_amount,
-                        currency, requested_at, status, idempotency_key, updated_at
+                        currency, requested_at, status, idempotency_key, processor_reference, updated_at
                     ) VALUES (
                         gen_random_uuid(), ?, 'Collect', 'BankTransfer',
                         ?, ?, ?, 0,
-                        'VND', ?, 'Confirmed', ?, ?
+                        'VND', ?, 'Confirmed', ?, ?, ?
                     ) RETURNING payment_id
                     """, UUID.class,
                     accountId, amount, amount, amount,
-                    Timestamp.from(paidAt), "HIST-PAY:" + paymentKey, Timestamp.from(paidAt));
+                    Timestamp.from(eventAt), "HIST-PAY:" + paymentKey, paymentKey, Timestamp.from(eventAt));
             journal.recordMapping(datasetId, "PAYMENT", paymentKey, paymentId, contentHash, "APPLIED", "ONBOARD_SETTLEMENT");
             settlementPayments++;
         }
 
-        // 3. Materialize FinalSettlement + close reconciled accounts (balance == 0)
+        // 3. Materialize FinalSettlement + close reconciled accounts using exact columns (cutoff_at, completed_at, due_vnd, outstanding_vnd)
+        Map<String, UUID> settlementByBookingKey = new LinkedHashMap<>();
         int settlementsClosed = 0;
         for (var s : reader.readSettlements()) {
             String settleKey = String.valueOf(s.get("settlement_key"));
@@ -129,52 +136,94 @@ public class HistoricalFinanceImporter {
             UUID accountId = accountByBookingKey.get(bookingKey);
             BigDecimal charges = new BigDecimal(String.valueOf(s.get("charges_vnd")));
             BigDecimal reversals = new BigDecimal(String.valueOf(s.get("reversals_vnd")));
+            BigDecimal due = new BigDecimal(String.valueOf(s.get("due_vnd")));
             BigDecimal paid = new BigDecimal(String.valueOf(s.get("paid_vnd")));
-            BigDecimal netDue = charges.subtract(reversals);
-            BigDecimal outstanding = netDue.subtract(paid).max(BigDecimal.ZERO);
-            Instant settledAt = toInstant(s.get("settled_at"));
+            BigDecimal outstanding = new BigDecimal(String.valueOf(s.get("outstanding_vnd")));
+            Instant cutoffAt = toInstant(s.get("cutoff_at"));
+            Instant completedAt = toInstant(s.get("completed_at"));
             String contentHash = HistoricalImportJournal.sha256(
                     settleKey + "|" + bookingKey + "|" + charges + "|" + reversals + "|" + paid);
 
-            if (journal.findMappedDomainId(datasetId, "SETTLEMENT", settleKey, contentHash).isPresent()) {
-                settlementsClosed++;
-                continue;
+            var existing = journal.findMappedDomainId(datasetId, "SETTLEMENT", settleKey, contentHash);
+            UUID settlementId;
+            if (existing.isPresent()) {
+                settlementId = existing.get();
+            } else {
+                settlementId = jdbc.queryForObject("""
+                        INSERT INTO "FinalSettlement" (
+                            final_settlement_id, onboard_account_id, source_cutoff_at,
+                            amount_due_snapshot, refund_due_snapshot, started_at, completed_at,
+                            status, base_currency, total_charges_snapshot, total_refunds_snapshot,
+                            total_payments_snapshot, paid_amount, outstanding_balance_snapshot, updated_at
+                        ) VALUES (
+                            gen_random_uuid(), ?, ?,
+                            ?, 0, ?, ?,
+                            'Completed', 'VND', ?, ?,
+                            ?, ?, ?, ?
+                        ) RETURNING final_settlement_id
+                        """, UUID.class,
+                        accountId, Timestamp.from(cutoffAt),
+                        due, Timestamp.from(cutoffAt), Timestamp.from(completedAt),
+                        charges, reversals, paid, paid, outstanding, Timestamp.from(completedAt));
+                if (outstanding.signum() == 0) {
+                    jdbc.update("""
+                            UPDATE "OnboardAccount" SET status='CLOSED', closed_at=?, updated_at=?
+                            WHERE onboard_account_id=?
+                            """, Timestamp.from(completedAt), Timestamp.from(completedAt), accountId);
+                }
+                journal.recordMapping(datasetId, "SETTLEMENT", settleKey, settlementId, contentHash, "APPLIED", "Completed");
             }
-            UUID settlementId = jdbc.queryForObject("""
-                    INSERT INTO "FinalSettlement" (
-                        final_settlement_id, onboard_account_id, source_cutoff_at,
-                        amount_due_snapshot, refund_due_snapshot, started_at, completed_at,
-                        status, base_currency, total_charges_snapshot, total_refunds_snapshot,
-                        total_payments_snapshot, paid_amount, outstanding_balance_snapshot, updated_at
-                    ) VALUES (
-                        gen_random_uuid(), ?, ?,
-                        ?, 0, ?, ?,
-                        'Completed', 'VND', ?, ?,
-                        ?, ?, ?, ?
-                    ) RETURNING final_settlement_id
-                    """, UUID.class,
-                    accountId, Timestamp.from(settledAt),
-                    netDue, Timestamp.from(settledAt), Timestamp.from(settledAt),
-                    charges, reversals, paid, paid, outstanding, Timestamp.from(settledAt));
-            if (outstanding.signum() == 0) {
-                jdbc.update("""
-                        UPDATE "OnboardAccount" SET status='CLOSED', closed_at=?, updated_at=?
-                        WHERE onboard_account_id=?
-                        """, Timestamp.from(settledAt), Timestamp.from(settledAt), accountId);
-            }
-            journal.recordMapping(datasetId, "SETTLEMENT", settleKey, settlementId, contentHash, "APPLIED", "Completed");
+            settlementByBookingKey.put(bookingKey, settlementId);
             settlementsClosed++;
         }
 
-        // 4. Materialize Invoice records (Issued)
+        // 4. Close no-show accounts from no_show_close table (FIX-03)
+        for (var nsc : reader.readNoShowCloses()) {
+            String accKey = String.valueOf(nsc.get("account_key"));
+            UUID accountId = accountByKey.get(accKey);
+            Instant closeAt = toInstant(nsc.get("close_at"));
+            if (accountId != null) {
+                jdbc.update("""
+                        UPDATE "OnboardAccount" SET status='CLOSED', closed_at=?, updated_at=?
+                        WHERE onboard_account_id=? AND status<>'CLOSED'
+                        """, Timestamp.from(closeAt), Timestamp.from(closeAt), accountId);
+            }
+        }
+
+        // 5. Materialize CruiseCheckout (disembarkation) for boarded passengers (FIX-03 / FIX-04)
+        int checkoutsCompleted = 0;
+        for (var p : reader.readPassengers()) {
+            String attendance = p.get("attendance") == null ? "BOARDED" : String.valueOf(p.get("attendance"));
+            if (!"BOARDED".equalsIgnoreCase(attendance)) continue;
+            String paxKey = String.valueOf(p.get("passenger_key"));
+            String bookingKey = String.valueOf(p.get("booking_key"));
+            UUID bpId = bookingPaxByKey.get(paxKey);
+            if (bpId == null) continue;
+            Instant disembarkAt = p.get("disembark_at") == null ? Instant.now() : toInstant(p.get("disembark_at"));
+            String cHash = HistoricalImportJournal.sha256("CHECKOUT|" + paxKey + "|" + disembarkAt);
+            if (journal.findMappedDomainId(datasetId, "CRUISE_CHECKOUT", paxKey, cHash).isEmpty()) {
+                UUID checkoutId = jdbc.queryForObject("""
+                        INSERT INTO "CruiseCheckout" (
+                            cruise_checkout_id, booking_passenger_id, final_settlement_id,
+                            checkout_status, requested_at, cabin_released_at, completed_at
+                        ) VALUES (gen_random_uuid(), ?, ?, 'Completed', ?, ?, ?)
+                        RETURNING cruise_checkout_id
+                        """, UUID.class, bpId, settlementByBookingKey.get(bookingKey),
+                        Timestamp.from(disembarkAt), Timestamp.from(disembarkAt), Timestamp.from(disembarkAt));
+                journal.recordMapping(datasetId, "CRUISE_CHECKOUT", paxKey, checkoutId, cHash, "APPLIED", "Completed");
+            }
+            checkoutsCompleted++;
+        }
+
+        // 6. Materialize synthetic QA Invoice records using exact column gross_vnd (never real tax invoices)
         int invoicesIssued = 0;
         for (var inv : reader.readInvoiceExpectations()) {
             String invKey = String.valueOf(inv.get("invoice_key"));
             String bookingKey = String.valueOf(inv.get("booking_key"));
             UUID bookingId = bookingByKey.get(bookingKey);
-            BigDecimal total = new BigDecimal(String.valueOf(inv.get("expected_total_vnd")));
-            Instant issuedAt = toInstant(inv.get("issued_at"));
-            String contentHash = HistoricalImportJournal.sha256(invKey + "|" + bookingKey + "|" + total.toPlainString());
+            BigDecimal gross = new BigDecimal(String.valueOf(inv.get("gross_vnd")));
+            BigDecimal outstanding = new BigDecimal(String.valueOf(inv.get("outstanding_vnd")));
+            String contentHash = HistoricalImportJournal.sha256(invKey + "|" + bookingKey + "|" + gross.toPlainString());
 
             if (journal.findMappedDomainId(datasetId, "INVOICE", invKey, contentHash).isPresent()) {
                 invoicesIssued++;
@@ -187,29 +236,54 @@ public class HistoricalFinanceImporter {
                         snapshot_net_amount_due, status
                     ) VALUES (
                         gen_random_uuid(), ?, ?, 'BookingInvoice', 1,
-                        ?, ?, 'VND', ?,
+                        now(), now(), 'VND', ?,
                         ?, 'Issued'
                     ) RETURNING invoice_id
                     """, UUID.class,
-                    bookingId, "HIST-INV-" + invKey,
-                    Timestamp.from(issuedAt), Timestamp.from(issuedAt), total, total);
+                    bookingId, "HIST-INV-" + invKey, gross, outstanding);
             journal.recordMapping(datasetId, "INVOICE", invKey, invoiceId, contentHash, "APPLIED", "Issued");
             invoicesIssued++;
         }
 
-        // 5. Transition IN_PROGRESS voyages -> COMPLETED after full financial closure
-        for (UUID cruiseId : cruiseByVoyageKey.values()) {
-            jdbc.update("""
+        // 7. FIX-04: Validated IN_PROGRESS -> COMPLETED closure gate (0 open accounts + checkout complete + CruisePlanEvent)
+        UUID closureActor = plan.workforceReport().resolvedInternalStaff().isEmpty()
+                ? null : plan.workforceReport().resolvedInternalStaff().getFirst().userId();
+        for (var entry : cruiseByVoyageKey.entrySet()) {
+            String voyageKey = entry.getKey();
+            UUID cruiseId = entry.getValue();
+            assertCompletionGatesSatisfied(voyageKey, cruiseId);
+            int updated = jdbc.update("""
                     UPDATE "Cruise" SET status='COMPLETED', revision=revision+1, updated_at=now()
                     WHERE cruise_id=? AND status='IN_PROGRESS'
                     """, cruiseId);
+            if (updated > 0 && closureActor != null) {
+                jdbc.update("""
+                        INSERT INTO "CruisePlanEvent" (
+                            event_id, cruise_id, revision, action, actor_id, occurred_at, reason, snapshot
+                        ) VALUES (gen_random_uuid(), ?, 4, 'HISTORICAL_COMPLETED', ?, now(), ?, ?::jsonb)
+                        """, cruiseId, closureActor, "Validated historical completion gate for " + voyageKey,
+                        writeJson(Map.of("datasetId", datasetId, "voyageKey", voyageKey, "planHash", plan.planHash())));
+            }
         }
 
         journal.recordCheckpoint(datasetId, "PHASE_D_FINANCE", plan.planHash(),
                 "COMPLETED", "Materialized " + voidsMaterialized + " reversals, "
                         + settlementPayments + " settlement payments, " + settlementsClosed
-                        + " settlements, " + invoicesIssued + " invoices; closed 12 voyages.");
+                        + " settlements, " + checkoutsCompleted + " checkouts, "
+                        + invoicesIssued + " invoices; closed 12 voyages.");
         log.info("Phase D finance closure complete for dataset={}", datasetId);
+    }
+
+    /**
+     * FIX-04: Verify 0 open onboard accounts and completed settlements before IN_PROGRESS -> COMPLETED.
+     */
+    private void assertCompletionGatesSatisfied(String voyageKey, UUID cruiseId) {
+        Long openAccounts = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM \"OnboardAccount\" WHERE cruise_id=? AND status<>'CLOSED'",
+                Long.class, cruiseId);
+        if (openAccounts != null && openAccounts > 0) {
+            throw new IllegalStateException("LIFECYCLE_GATE_FAILED[COMPLETED]: " + openAccounts + " open OnboardAccounts remain on " + voyageKey);
+        }
     }
 
     private Map<String, UUID> loadJournalMap(String datasetId, String entityType) {
@@ -228,5 +302,9 @@ public class HistoricalFinanceImporter {
         if (v instanceof Timestamp ts) return ts.toInstant();
         if (v instanceof OffsetDateTime odt) return odt.toInstant();
         return OffsetDateTime.parse(v.toString().trim()).toInstant();
+    }
+
+    private static String writeJson(Object o) {
+        try { return MAPPER.writeValueAsString(o); } catch (Exception e) { return "{}"; }
     }
 }

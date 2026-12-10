@@ -124,9 +124,25 @@ verify_fixture_checksum() {
   echo "[OK] Fixture SHA256 verified: ${actual_sha}"
 }
 
+verify_live_db_target_and_ssl() {
+  local live_db live_ssl
+  live_db="$(psql "${HISTORICAL_DEPLOY_PG_URL}" -X -tAc "SELECT current_database();" || true)"
+  if [[ "${live_db}" != "${HISTORICAL_ALLOWED_DB_NAME}" ]]; then
+    echo "BLOCKED: Live PostgreSQL current_database() '${live_db}' != HISTORICAL_ALLOWED_DB_NAME '${HISTORICAL_ALLOWED_DB_NAME}'." >&2
+    exit 1
+  fi
+  live_ssl="$(psql "${HISTORICAL_DEPLOY_PG_URL}" -X -tAc "SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid();" || true)"
+  if [[ "${live_ssl}" != "t" ]]; then
+    echo "BLOCKED: Live PostgreSQL connection is not using SSL (pg_stat_ssl.ssl='${live_ssl}')." >&2
+    exit 1
+  fi
+  echo "[OK] Live target database identity='${live_db}' and SSL=true verified."
+}
+
 if [[ "${MODE}" == "load" ]]; then
-  echo "[PHASE LOAD] Verifying fixture checksum and isolated staging schema..."
+  echo "[PHASE LOAD] Verifying fixture checksum, live DB identity/SSL, and isolated staging schema..."
   verify_fixture_checksum
+  verify_live_db_target_and_ssl
 
   EXISTING_SCHEMA="$(psql "${HISTORICAL_DEPLOY_PG_URL}" -X -tAc \
     "SELECT 1 FROM information_schema.schemata WHERE schema_name = 'casms_history_input';" || true)"
@@ -159,7 +175,7 @@ if [[ "${MODE}" == "load" ]]; then
 fi
 
 if [[ "${MODE}" == "load-workforce" ]]; then
-  echo "[PHASE LOAD-WORKFORCE] Verifying Workforce Master Data V1 checksum and isolated target..."
+  echo "[PHASE LOAD-WORKFORCE] Verifying Workforce Master Data V1 checksum, live DB identity/SSL, and isolated target..."
   if [[ ! -f "${HISTORICAL_WORKFORCE_FIXTURE_PATH}" ]]; then
     echo "BLOCKED: Workforce fixture not found at '${HISTORICAL_WORKFORCE_FIXTURE_PATH}'." >&2
     exit 1
@@ -170,6 +186,7 @@ if [[ "${MODE}" == "load-workforce" ]]; then
     exit 1
   fi
   echo "[OK] Workforce fixture SHA256 verified: ${WF_ACTUAL_SHA}"
+  verify_live_db_target_and_ssl
 
   EXISTING_WF="$(psql "${HISTORICAL_DEPLOY_PG_URL}" -X -tAc \
     "SELECT 1 FROM information_schema.schemata WHERE schema_name = 'casms_workforce_input';" || true)"

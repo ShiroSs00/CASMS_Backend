@@ -1,23 +1,32 @@
 package com.casms.historical;
 
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Transactional;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 /**
- * BE-P0-11 & BE-P0-12: Read-only preflight inspection, target identity & permission verification,
- * existing-data collision detection, and production real-customer isolation guard.
+ * BE-P0-11 / BE-P0-12 / FIX-05: Read-only preflight inspection, target identity & permission verification,
+ * structured backup manifest validation, existing-data collision detection, and production isolation guard.
  */
 @Component
 @Profile({"historical-import", "historical-deploy"})
 @RequiredArgsConstructor
 public class HistoricalPreflightGuard {
+
+    private static final ObjectMapper MAPPER = new ObjectMapper();
 
     private final JdbcTemplate jdbc;
 
@@ -39,6 +48,7 @@ public class HistoricalPreflightGuard {
      * Pure read-only preflight inspection against target database.
      * Never writes, truncates, or modifies any schema or domain table.
      */
+    @Transactional(readOnly = true)
     public PreflightReport inspect(HistoricalImportConfig config, boolean deployedTarget) {
         List<String> blockers = new ArrayList<>();
         Map<String, Long> domainCounts = new LinkedHashMap<>();
@@ -169,6 +179,75 @@ public class HistoricalPreflightGuard {
                 collisions,
                 blockers
         );
+    }
+
+    /**
+     * FIX-05: Structured backup manifest verification.
+     * Rejects bare non-empty strings. Requires verifiable JSON manifest (file path or inline JSON) containing:
+     * targetDatabaseId, createdAt (non-future ISO-8601), integritySha256 (64-char hex),
+     * datasetId, restoreVerified=true (or approvedRestoreProcedureRef), and authorizedApprovedBy.
+     */
+    public void verifyBackupManifest(HistoricalImportConfig config) {
+        String ref = config.getBackupReference();
+        if (ref == null || ref.isBlank()) {
+            throw new IllegalStateException("BACKUP_MANIFEST_MISSING: backupReference is required.");
+        }
+        String rawJson;
+        String trimmed = ref.trim();
+        if (trimmed.startsWith("{")) {
+            rawJson = trimmed;
+        } else {
+            Path p = Path.of(trimmed);
+            if (!Files.exists(p) || !Files.isRegularFile(p)) {
+                throw new IllegalStateException(
+                        "BACKUP_MANIFEST_UNVERIFIABLE: backupReference must be an existing JSON backup manifest file or structured JSON object, got '" + trimmed + "'.");
+            }
+            try {
+                rawJson = Files.readString(p);
+            } catch (Exception ex) {
+                throw new IllegalStateException("BACKUP_MANIFEST_READ_ERROR: " + ex.getMessage(), ex);
+            }
+        }
+        Map<String, Object> manifest;
+        try {
+            manifest = MAPPER.readValue(rawJson, new TypeReference<>() {});
+        } catch (Exception ex) {
+            throw new IllegalStateException("BACKUP_MANIFEST_INVALID_JSON: " + ex.getMessage(), ex);
+        }
+
+        String targetDbId = manifest.get("targetDatabaseId") == null ? "" : manifest.get("targetDatabaseId").toString().trim();
+        String expectedTarget = config.getExpectedTargetId() == null ? "" : config.getExpectedTargetId().trim();
+        if (targetDbId.isEmpty() || (!expectedTarget.isEmpty() && !expectedTarget.equals(targetDbId))) {
+            throw new IllegalStateException("BACKUP_MANIFEST_TARGET_MISMATCH: expected=" + expectedTarget + ", actual=" + targetDbId);
+        }
+        String dsId = manifest.get("datasetId") == null ? "" : manifest.get("datasetId").toString().trim();
+        if (!config.getDatasetId().equals(dsId)) {
+            throw new IllegalStateException("BACKUP_MANIFEST_DATASET_MISMATCH: expected=" + config.getDatasetId() + ", actual=" + dsId);
+        }
+        String createdAtStr = manifest.get("createdAt") == null ? "" : manifest.get("createdAt").toString().trim();
+        try {
+            Instant createdAt = OffsetDateTime.parse(createdAtStr).toInstant();
+            if (createdAt.isAfter(Instant.now().plusSeconds(60))) {
+                throw new IllegalStateException("BACKUP_MANIFEST_FUTURE_TIMESTAMP: " + createdAtStr);
+            }
+        } catch (IllegalStateException ise) {
+            throw ise;
+        } catch (Exception ex) {
+            throw new IllegalStateException("BACKUP_MANIFEST_INVALID_CREATED_AT: " + createdAtStr);
+        }
+        String sha = manifest.get("integritySha256") == null ? "" : manifest.get("integritySha256").toString().trim();
+        if (!sha.matches("^[0-9a-fA-F]{64}$")) {
+            throw new IllegalStateException("BACKUP_MANIFEST_INVALID_SHA256: integritySha256 must be a 64-character hex SHA-256 digest.");
+        }
+        boolean restoreVerified = Boolean.TRUE.equals(manifest.get("restoreVerified"));
+        String restoreProc = manifest.get("approvedRestoreProcedureRef") == null ? "" : manifest.get("approvedRestoreProcedureRef").toString().trim();
+        if (!restoreVerified && restoreProc.isEmpty()) {
+            throw new IllegalStateException("BACKUP_MANIFEST_RESTORE_UNVERIFIED: requires restoreVerified=true or approvedRestoreProcedureRef.");
+        }
+        String approver = manifest.get("authorizedApprovedBy") == null ? "" : manifest.get("authorizedApprovedBy").toString().trim();
+        if (approver.isEmpty()) {
+            throw new IllegalStateException("BACKUP_MANIFEST_APPROVER_MISSING: authorizedApprovedBy is required.");
+        }
     }
 
     private String detectFlywayLineage(List<String> blockers) {

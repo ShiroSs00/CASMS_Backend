@@ -71,10 +71,34 @@ public class HistoricalResolutionPlanner {
             }
         }
 
-        // 4. Concrete resolution of ALL 8 V4 workforce tables + HR-08 internal duty candidates
+        // 4. FIX-02: Validate approved route & port references for all 12 voyages before APPLY
+        var voyages = reader.readVoyages();
+        for (var v : voyages) {
+            String vk = String.valueOf(v.get("voyage_key"));
+            Object refRaw = v.get("route_reference_cruise_id");
+            if (refRaw == null || refRaw.toString().isBlank()) {
+                blockers.add("V4_VOYAGE_ROUTE_REFERENCE_MISSING:" + vk);
+                continue;
+            }
+            try {
+                UUID refId = UUID.fromString(refRaw.toString().trim());
+                var refRows = jdbc.queryForList(
+                        "SELECT departure_port_id, return_port_id FROM \"Cruise\" WHERE cruise_id=?", refId);
+                if (refRows.isEmpty()) {
+                    blockers.add("V4_VOYAGE_ROUTE_REFERENCE_NOT_FOUND:" + vk + ":refCruiseId=" + refId);
+                } else if (refRows.getFirst().get("departure_port_id") == null
+                        || refRows.getFirst().get("return_port_id") == null) {
+                    blockers.add("V4_VOYAGE_ROUTE_PORTS_MISSING:" + vk + ":refCruiseId=" + refId);
+                }
+            } catch (Exception ex) {
+                blockers.add("V4_VOYAGE_ROUTE_REFERENCE_INVALID:" + vk);
+            }
+        }
+
+        // 5. Concrete resolution of ALL 8 V4 workforce tables + HR-08 internal duty candidates
         var wfReport = workforceResolver.resolveAllWorkforceChains(
                 datasetId,
-                reader.readVoyages(),
+                voyages,
                 reader.readV4WorkforceRequirements(),
                 reader.readV4WorkforceOfferings(),
                 reader.readV4WorkforceCapacityPools(),

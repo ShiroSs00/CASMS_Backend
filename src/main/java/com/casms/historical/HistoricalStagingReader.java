@@ -149,7 +149,7 @@ public class HistoricalStagingReader {
     }
 
     public List<Map<String, Object>> readPayments() {
-        return jdbc.queryForList("SELECT * FROM casms_history_input.payment ORDER BY paid_at, payment_key");
+        return jdbc.queryForList("SELECT * FROM casms_history_input.payment ORDER BY event_at, payment_key");
     }
 
     public List<Map<String, Object>> readLedger() {
@@ -162,6 +162,54 @@ public class HistoricalStagingReader {
 
     public List<Map<String, Object>> readInvoiceExpectations() {
         return readTable("invoice_expectation");
+    }
+
+    public List<Map<String, Object>> readAllowances() {
+        return jdbc.queryForList("SELECT * FROM casms_history_input.allowance ORDER BY allocated_at, allowance_key");
+    }
+
+    public List<Map<String, Object>> readNoShowCloses() {
+        return readTable("no_show_close");
+    }
+
+    public List<Map<String, Object>> readPackages() {
+        return readTable("package");
+    }
+
+    public List<Map<String, Object>> readUsages() {
+        return jdbc.queryForList("SELECT * FROM casms_history_input.usage ORDER BY event_at, usage_key");
+    }
+
+    public List<Map<String, Object>> readPosSales() {
+        return jdbc.queryForList("SELECT * FROM casms_history_input.pos ORDER BY sold_at, pos_key");
+    }
+
+    public List<Map<String, Object>> readActivities() {
+        return jdbc.queryForList("SELECT * FROM casms_history_input.activity ORDER BY start_at, activity_key");
+    }
+
+    public List<Map<String, Object>> readV3Feedback() {
+        return jdbc.queryForList("SELECT * FROM casms_history_input.v3_feedback ORDER BY submitted_at, feedback_key");
+    }
+
+    public List<Map<String, Object>> readV3Issues() {
+        return jdbc.queryForList("SELECT * FROM casms_history_input.v3_issue ORDER BY opened_at, issue_key");
+    }
+
+    public List<Map<String, Object>> readV3BookingCases() {
+        return jdbc.queryForList("SELECT * FROM casms_history_input.v3_booking_case ORDER BY opened_at, case_key");
+    }
+
+    public List<Map<String, Object>> readV3Demands() {
+        return jdbc.queryForList("SELECT * FROM casms_history_input.v3_demand ORDER BY requested_at, demand_key");
+    }
+
+    public List<Map<String, Object>> readV3PassengerOperations() {
+        return readTable("v3_passenger_operation");
+    }
+
+    public List<Map<String, Object>> readV3VoyagePhases() {
+        return jdbc.queryForList("SELECT * FROM casms_history_input.v3_voyage_phase ORDER BY requested_at, phase_key");
     }
 
     public List<Map<String, Object>> readV4WorkforceRequirements() {

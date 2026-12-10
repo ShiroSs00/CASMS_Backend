@@ -76,12 +76,10 @@ public class HistoricalImportRunner implements ApplicationRunner {
         }
 
         if ("backup".equals(mode)) {
-            if (config.getBackupReference() == null || config.getBackupReference().isBlank()) {
-                throw new IllegalStateException("Backup verification FAILED: backupReference is missing.");
-            }
+            preflightGuard.verifyBackupManifest(config);
             var report = preflightGuard.inspect(config, deployProfile);
-            log.info("HISTORICAL_BACKUP_VERIFY dataset={} backupRef={} db={} lineage={} counts={} preflightPassed={}",
-                    datasetId, config.getBackupReference(), report.dbName(), report.flywayLineage(),
+            log.info("HISTORICAL_BACKUP_VERIFY dataset={} db={} lineage={} counts={} preflightPassed={}",
+                    datasetId, report.dbName(), report.flywayLineage(),
                     report.existingDomainCounts(), report.passed());
             if (!report.passed()) {
                 throw new IllegalStateException("Backup stage blocked by preflight failures: " + report.blockers());
@@ -116,6 +114,7 @@ public class HistoricalImportRunner implements ApplicationRunner {
                 }
                 case "apply" -> {
                     if (deployProfile) {
+                        preflightGuard.verifyBackupManifest(config);
                         var preflight = preflightGuard.inspect(config, true);
                         if (!preflight.passed()) {
                             throw new IllegalStateException("Refusing deployed APPLY due to preflight/collision blockers: " + preflight.blockers());

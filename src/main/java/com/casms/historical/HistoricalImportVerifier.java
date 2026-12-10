@@ -91,6 +91,14 @@ public class HistoricalImportVerifier {
                 JOIN "Payment" p ON p.payment_id = j.domain_id
                 WHERE j.dataset_id=? AND j.entity_type='PAYMENT'
                 """, datasetId);
+        long expBoarded = queryLong("SELECT COUNT(*) FROM casms_history_input.passenger WHERE attendance='BOARDED'");
+        long expNoShow = queryLong("SELECT COUNT(*) FROM casms_history_input.passenger WHERE attendance='NO_SHOW'");
+        long expRooms = queryLong("SELECT COUNT(*) FROM casms_history_input.room");
+        long expSettlements = queryLong("SELECT COUNT(*) FROM casms_history_input.settlement");
+        long expInvoices = queryLong("SELECT COUNT(*) FROM casms_history_input.invoice_expectation");
+        long expFeedback = queryLong("SELECT COUNT(*) FROM casms_history_input.v3_feedback");
+        long expIssues = queryLong("SELECT COUNT(*) FROM casms_history_input.v3_issue");
+
         long actDistinctOrderSets = queryLong("""
                 SELECT COUNT(DISTINCT split_part(j.source_key, ':', 1))
                 FROM casms_history_input.import_journal j
@@ -108,13 +116,89 @@ public class HistoricalImportVerifier {
                 WHERE j.dataset_id=? AND j.entity_type='SAFETY_EVIDENCE' AND e.handover_status='VERIFIED'
                 """, datasetId);
 
+        // FIX-01 / FIX-07: Verify bookings are owned by PASSENGER customer identities (0 employee/admin fallback)
+        long nonPassengerBooked = queryLong("""
+                SELECT COUNT(*) FROM casms_history_input.import_journal j
+                JOIN "Booking" b ON b.booking_id = j.domain_id
+                JOIN "User" u ON u.user_id = b.booked_by_user_id
+                WHERE j.dataset_id=? AND j.entity_type='BOOKING' AND COALESCE(u.user_type, '') <> 'PASSENGER'
+                """, datasetId);
+        long actBoardedCheckins = queryLong("""
+                SELECT COUNT(*) FROM casms_history_input.import_journal j
+                JOIN "CruiseCheckin" c ON c.cruise_checkin_id = j.domain_id
+                WHERE j.dataset_id=? AND j.entity_type='CRUISE_CHECKIN' AND c.checkin_status='CheckedIn'
+                """, datasetId);
+        long actNoShowCheckins = queryLong("""
+                SELECT COUNT(*) FROM casms_history_input.import_journal j
+                JOIN "CruiseCheckin" c ON c.cruise_checkin_id = j.domain_id
+                WHERE j.dataset_id=? AND j.entity_type='CRUISE_CHECKIN' AND c.checkin_status='NoShow'
+                """, datasetId);
+        long actCabinAssignments = queryLong("""
+                SELECT COUNT(DISTINCT split_part(j.source_key, ':', 2))
+                FROM casms_history_input.import_journal j
+                JOIN "CabinAssignment" ca ON ca.cabin_assignment_id = j.domain_id
+                WHERE j.dataset_id=? AND j.entity_type='CABIN_ASSIGNMENT'
+                """, datasetId);
+        long actClosedAccounts = queryLong("""
+                SELECT COUNT(*) FROM casms_history_input.import_journal j
+                JOIN "OnboardAccount" a ON a.onboard_account_id = j.domain_id
+                WHERE j.dataset_id=? AND j.entity_type='ONBOARD_ACCOUNT' AND a.status='CLOSED'
+                """, datasetId);
+        long actQuotes = queryLong("""
+                SELECT COUNT(*) FROM casms_history_input.import_journal j
+                JOIN "BookingQuote" q ON q.quote_id = j.domain_id
+                WHERE j.dataset_id=? AND j.entity_type='BOOKING_QUOTE'
+                """, datasetId);
+        long actContracts = queryLong("""
+                SELECT COUNT(*) FROM casms_history_input.import_journal j
+                JOIN "BookingContract" bc ON bc.booking_contract_id = j.domain_id
+                WHERE j.dataset_id=? AND j.entity_type='BOOKING_CONTRACT'
+                """, datasetId);
+        long actSettlements = queryLong("""
+                SELECT COUNT(*) FROM casms_history_input.import_journal j
+                JOIN "FinalSettlement" fs ON fs.final_settlement_id = j.domain_id
+                WHERE j.dataset_id=? AND j.entity_type='SETTLEMENT' AND fs.status='Completed'
+                """, datasetId);
+        long actCheckouts = queryLong("""
+                SELECT COUNT(*) FROM casms_history_input.import_journal j
+                JOIN "CruiseCheckout" co ON co.cruise_checkout_id = j.domain_id
+                WHERE j.dataset_id=? AND j.entity_type='CRUISE_CHECKOUT' AND co.checkout_status='Completed'
+                """, datasetId);
+        long actInvoices = queryLong("""
+                SELECT COUNT(*) FROM casms_history_input.import_journal j
+                JOIN "Invoice" i ON i.invoice_id = j.domain_id
+                WHERE j.dataset_id=? AND j.entity_type='INVOICE' AND i.status='Issued'
+                """, datasetId);
+        long actFeedback = queryLong("""
+                SELECT COUNT(*) FROM casms_history_input.import_journal j
+                JOIN "Feedback" f ON f.feedback_id = j.domain_id
+                WHERE j.dataset_id=? AND j.entity_type='FEEDBACK'
+                """, datasetId);
+        long actIssues = queryLong("""
+                SELECT COUNT(*) FROM casms_history_input.import_journal j
+                JOIN "OperationalIssue" oi ON oi.issue_id = j.domain_id
+                WHERE j.dataset_id=? AND j.entity_type='OPERATIONAL_ISSUE'
+                """, datasetId);
+
         counts.put("voyages", actVoyages);
         counts.put("completedVoyages", actCompletedVoyages);
         counts.put("confirmedBookings", actConfirmedBookings);
         counts.put("cancelledBookings", actCancelledBookings);
+        counts.put("nonPassengerBooked", nonPassengerBooked);
+        counts.put("bookingQuotes", actQuotes);
+        counts.put("bookingContracts", actContracts);
         counts.put("passengers", actPassengers);
+        counts.put("boardedCheckins", actBoardedCheckins);
+        counts.put("noShowCheckins", actNoShowCheckins);
+        counts.put("roomsAllocated", actCabinAssignments);
         counts.put("onboardAccounts", actAccounts);
+        counts.put("closedOnboardAccounts", actClosedAccounts);
         counts.put("payments", actPayments);
+        counts.put("settlements", actSettlements);
+        counts.put("checkouts", actCheckouts);
+        counts.put("invoices", actInvoices);
+        counts.put("feedback", actFeedback);
+        counts.put("operationalIssues", actIssues);
         counts.put("workforceOrderSets", actDistinctOrderSets);
         counts.put("internalStaff", actInternalStaff);
         counts.put("verifiedSafetyEvidence", actVerifiedSafety);
@@ -124,9 +208,21 @@ public class HistoricalImportVerifier {
         if (actConfirmedBookings != expConfirmed) failed.add("CONFIRMED_BOOKING_MISMATCH:exp=" + expConfirmed + ",act=" + actConfirmedBookings);
         if (actCancelledBookings != expCancelled) failed.add("CANCELLED_BOOKING_MISMATCH:exp=" + expCancelled + ",act=" + actCancelledBookings);
         if (actConfirmedBookings + actCancelledBookings != expBookings) failed.add("TOTAL_BOOKING_MISMATCH");
+        if (nonPassengerBooked > 0L) failed.add("BOOKING_ATTRIBUTED_TO_NON_PASSENGER:" + nonPassengerBooked);
+        if (actQuotes != expBookings) failed.add("BOOKING_QUOTE_MISMATCH:exp=" + expBookings + ",act=" + actQuotes);
+        if (actContracts != expConfirmed) failed.add("BOOKING_CONTRACT_MISMATCH:exp=" + expConfirmed + ",act=" + actContracts);
         if (actPassengers != expPassengers) failed.add("PASSENGER_COUNT_MISMATCH:exp=" + expPassengers + ",act=" + actPassengers);
+        if (actBoardedCheckins != expBoarded) failed.add("BOARDED_CHECKIN_MISMATCH:exp=" + expBoarded + ",act=" + actBoardedCheckins);
+        if (actNoShowCheckins != expNoShow) failed.add("NOSHOW_CHECKIN_MISMATCH:exp=" + expNoShow + ",act=" + actNoShowCheckins);
+        if (actCabinAssignments != expRooms) failed.add("ROOM_ALLOCATION_MISMATCH:exp=" + expRooms + ",act=" + actCabinAssignments);
         if (actAccounts != expAccounts) failed.add("ONBOARD_ACCOUNT_MISMATCH:exp=" + expAccounts + ",act=" + actAccounts);
+        if (actClosedAccounts != expAccounts) failed.add("ONBOARD_ACCOUNT_NOT_CLOSED:exp=" + expAccounts + ",act=" + actClosedAccounts);
         if (actPayments != expPayments) failed.add("PAYMENT_COUNT_MISMATCH:exp=" + expPayments + ",act=" + actPayments);
+        if (actSettlements != expSettlements) failed.add("SETTLEMENT_COUNT_MISMATCH:exp=" + expSettlements + ",act=" + actSettlements);
+        if (actCheckouts != expBoarded) failed.add("CHECKOUT_COUNT_MISMATCH:exp=" + expBoarded + ",act=" + actCheckouts);
+        if (actInvoices != expInvoices) failed.add("INVOICE_COUNT_MISMATCH:exp=" + expInvoices + ",act=" + actInvoices);
+        if (actFeedback != expFeedback) failed.add("FEEDBACK_COUNT_MISMATCH:exp=" + expFeedback + ",act=" + actFeedback);
+        if (actIssues != expIssues) failed.add("ISSUE_COUNT_MISMATCH:exp=" + expIssues + ",act=" + actIssues);
         if (actDistinctOrderSets != expOrderSets) failed.add("WORKFORCE_ORDER_SET_MISMATCH:exp=" + expOrderSets + ",act=" + actDistinctOrderSets);
         if (actInternalStaff != expInternalStaff) failed.add("INTERNAL_STAFF_MISMATCH:exp=" + expInternalStaff + ",act=" + actInternalStaff);
         if (actVerifiedSafety != expSafety) failed.add("SAFETY_EVIDENCE_MISMATCH:exp=" + expSafety + ",act=" + actVerifiedSafety);
