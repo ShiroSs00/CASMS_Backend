@@ -271,19 +271,21 @@ public class HistoricalIntegrityRepairService {
                 String portFactsJson = st.get("port_facts").toString();
                 String windowEvJson = st.get("port_window_evidence").toString();
 
+                Timestamp disembarkPlannedArr = disembarkStart != null ? plannedArr : null;
                 int sUpd = jdbc.update("""
                         UPDATE public."CruiseStop"
                         SET source_stop_id = ?, port_id = ?, destination_id = ?,
                             arrival_itinerary_day_id = ?, departure_itinerary_day_id = ?,
                             planned_arrival = ?, planned_departure = ?,
                             all_aboard_time = ?, disembarkation_starts_at = ?,
-                            disembarkation_minutes = ?, tender_transfer_minutes = ?,
+                            disembarkation_minutes = ?, disembarkation_planned_arrival = ?,
+                            tender_transfer_minutes = ?,
                             call_type = ?, arrival_method = ?,
                             port_facts = ?::jsonb, port_window_evidence = ?::jsonb
                         WHERE cruise_stop_id = ?
                           AND (source_stop_id IS DISTINCT FROM ? OR port_facts IS NULL OR planned_arrival IS DISTINCT FROM ? OR planned_departure IS DISTINCT FROM ?)
                         """, sourceStopId, portId, destId, arrDayId, depDayId,
-                        plannedArr, plannedDep, allAboard, disembarkStart, disembarkMin, tenderMin,
+                        plannedArr, plannedDep, allAboard, disembarkStart, disembarkMin, disembarkPlannedArr, tenderMin,
                         callType, arrMethod, portFactsJson, windowEvJson,
                         stopId, sourceStopId, plannedArr, plannedDep);
                 if (sUpd > 0) {
