@@ -458,6 +458,17 @@ public class HistoricalPreflightGuard {
         } catch (Exception ex) {
             throw new IllegalStateException("BACKUP_RESTORE_EVIDENCE_INVALID_JSON: " + ex.getMessage(), ex);
         }
+        // FINAL-01: Source-state drift validation against backup manifest baselineDataFingerprint
+        String manifestBaselineFp = manifest.get("baselineDataFingerprint") == null
+                ? "" : manifest.get("baselineDataFingerprint").toString().trim();
+        if (!manifestBaselineFp.isEmpty()) {
+            String liveFp = computeLiveBaselineFingerprint();
+            if (!manifestBaselineFp.equalsIgnoreCase(liveFp)) {
+                throw new IllegalStateException("BACKUP_SOURCE_STATE_DRIFT: Live database baselineDataFingerprint="
+                        + liveFp + " differs from backup manifest=" + manifestBaselineFp
+                        + ". Take a fresh backup before APPLY.");
+            }
+        }
         String approver = manifest.get("authorizedApprovedBy") == null ? "" : manifest.get("authorizedApprovedBy").toString().trim();
         if (approver.isEmpty()) {
             throw new IllegalStateException("BACKUP_MANIFEST_APPROVER_MISSING: authorizedApprovedBy is required.");
@@ -523,6 +534,19 @@ public class HistoricalPreflightGuard {
                 "SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema = ? AND table_name = ?)",
                 Boolean.class, schema, table);
         return Boolean.TRUE.equals(exists);
+    }
+
+    private String computeLiveBaselineFingerprint() {
+        String raw = jdbc.queryForObject("""
+                SELECT 'ships=' || (SELECT count(*) FROM "Ship")
+                    || '|cabins=' || (SELECT count(*) FROM "Cabin")
+                    || '|cruises=' || (SELECT count(*) FROM "Cruise")
+                    || '|bookings=' || (SELECT count(*) FROM "Booking")
+                    || '|payments=' || (SELECT count(*) FROM "Payment")
+                    || '|suppliers=' || (SELECT count(*) FROM "Supplier")
+                    || '|grossFare=' || COALESCE((SELECT SUM(agreed_fare_amount)::text FROM "Booking" WHERE booking_status='Confirmed'), '0')
+                """, String.class);
+        return HistoricalImportJournal.sha256(raw == null ? "" : raw);
     }
 
     private static String computeStreamingSha256(Path filePath) throws Exception {

@@ -2,6 +2,7 @@
 # RELEASE-09C: Controlled PostgreSQL Custom-Format Backup with Streaming SHA-256 & Immutable Manifest
 # Never prints credentials or full connection URLs.
 set -euo pipefail
+umask 077
 
 : "${SOURCE_PG_URL:?SOURCE_PG_URL is required}"
 : "${HISTORICAL_EXPECTED_TARGET_ID:?HISTORICAL_EXPECTED_TARGET_ID is required}"

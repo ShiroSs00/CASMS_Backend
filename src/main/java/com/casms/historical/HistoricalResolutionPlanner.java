@@ -123,9 +123,10 @@ public class HistoricalResolutionPlanner {
         // 6. R09: Canonical deterministic planHash bound to target DB, commit SHA, BOTH fixtures & digests,
         // lineage, resolved routes/ports, requirements, allocations, safety verifiers, staff & duties
         String currentDb = jdbc.queryForObject("SELECT current_database()", String.class);
-        // S04: Exclude dataset-owned CASMS_SIMULATION_ONLY suppliers so Phase A writes never invalidate recovery planHash
+        // FINAL-02 / S04: Strengthen reference target fingerprint beyond simple row counts (stable ID digests, excl. CASMS_SIMULATION_ONLY)
         String targetStateFp = jdbc.queryForObject("""
                 SELECT 'ships=' || (SELECT COUNT(*) FROM "Ship")
+                    || ':' || COALESCE((SELECT md5(string_agg(ship_id::text, ',' ORDER BY ship_id::text)) FROM "Ship"), 'NONE')
                     || '|cabins=' || (SELECT COUNT(*) FROM "Cabin")
                     || '|realSuppliers=' || (SELECT COUNT(*) FROM "Supplier" WHERE COALESCE(supplier_type,'') <> 'CASMS_SIMULATION_ONLY')
                 """, String.class);
