@@ -417,7 +417,7 @@ public class HistoricalIntegrityRepairService {
                     'agreedFareAmount', b.agreed_fare_amount,
                     'requiredDepositAmount', b.required_deposit_amount,
                     'paymentPlan', COALESCE(q.payment_plan, 'DEPOSIT_AND_FINAL'),
-                    'policyVersion', COALESCE(q.policy_version, 1)
+                    'policyVersion', COALESCE(q.policy_version, '1')
                 )
                 FROM casms_history_input.import_journal j,
                      public."BookingQuote" q
