@@ -31,16 +31,18 @@ public class HistoricalImportConfig {
     private String confirmation = "";
     private String backupReference = "";
     private String expectedCommitSha = "";
-    private String inputPath = "database/fixtures/historical/CASMS_Historical_Operations_2026_06_11_V4_1.sql";
-    private String expectedFixtureSha256 = "b75f22c951efaaf346146966a81e0ffb41ce1830596f0a0fa6c231d115b9adcc";
+    private String inputPath = "database/fixtures/historical/CASMS_Historical_Operations_2026_06_11_V4_2.sql";
+    private String expectedFixtureSha256 = "f4f58b507a93f48dacc2a4dbbccfc058c45dbc415826adf2b86a66033c6e9e06";
     private List<String> allowedInputSha256 = new ArrayList<>(List.of(
+            "f4f58b507a93f48dacc2a4dbbccfc058c45dbc415826adf2b86a66033c6e9e06",
             "b75f22c951efaaf346146966a81e0ffb41ce1830596f0a0fa6c231d115b9adcc",
             "ac3ccc79ffe1f2fd77e79d2e63c127aa02eaff2a6edbf6b7cd6fba56042df5c1",
             "c710f7ca7a16a578eaf09ca2341895d6236c6714d9694b7f535fcae4a5b39554"
     ));
-    private String workforceInputPath = "database/fixtures/historical/CASMS_Workforce_Master_Data_V1.sql";
-    private String expectedWorkforceFixtureSha256 = "d0961e11cc300af499501faa132e6d0390ff1194f2dc3cde5f1143b28d8d3872";
+    private String workforceInputPath = "database/fixtures/historical/CASMS_Workforce_Master_Data_V1_1.sql";
+    private String expectedWorkforceFixtureSha256 = "5a7742c7e1ed58e411e2600173dd232e1bd0262800180cb3138eef17a5c088f0";
     private List<String> allowedWorkforceInputSha256 = new ArrayList<>(List.of(
+            "5a7742c7e1ed58e411e2600173dd232e1bd0262800180cb3138eef17a5c088f0",
             "d0961e11cc300af499501faa132e6d0390ff1194f2dc3cde5f1143b28d8d3872"
     ));
     private List<String> allowedDbHosts = new ArrayList<>(List.of("localhost", "127.0.0.1"));

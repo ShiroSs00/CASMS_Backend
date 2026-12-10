@@ -144,8 +144,13 @@ public class HistoricalPreflightGuard {
         domainCounts.put("nonHistoricalInvoices", nonHistoricalInvoices);
         domainCounts.put("nonHistoricalAccounts", nonHistoricalAccounts);
 
-        // RELEASE-09B: Independently provisioned database-side target identity verification (when table exists)
-        if (tableExists("public", "casms_target_identity")) {
+        // RELEASE-09B / TASK 02: Independently provisioned database-side target identity verification
+        // Mandatory on ALL deployed targets (fail closed if missing)
+        if (!tableExists("public", "casms_target_identity")) {
+            if (deployedTarget) {
+                blockers.add("TARGET_IDENTITY_TABLE_MISSING: public.casms_target_identity is required on all deployed targets.");
+            }
+        } else {
             var idRows = jdbc.queryForList(
                     "SELECT target_database_id, environment_classification, isolated_target_marker FROM public.casms_target_identity LIMIT 2");
             if (idRows.size() != 1) {
@@ -492,9 +497,9 @@ public class HistoricalPreflightGuard {
             blockers.add("FLYWAY_FAILED_MIGRATIONS: count=" + failedCount);
         }
         Long hasV64 = jdbc.queryForObject(
-                "SELECT COUNT(*) FROM flyway_schema_history WHERE version = '64' AND success = true", Long.class);
+                "SELECT COUNT(*) FROM flyway_schema_history WHERE version = '64' AND script = 'V64__supplier_workforce_service_packages.sql' AND success = true", Long.class);
         Long hasV214 = jdbc.queryForObject(
-                "SELECT COUNT(*) FROM flyway_schema_history WHERE version = '214' AND success = true", Long.class);
+                "SELECT COUNT(*) FROM flyway_schema_history WHERE version = '214' AND script = 'V214__supplier_workforce_service_packages.sql' AND success = true", Long.class);
         boolean nativeOk = hasV64 != null && hasV64 > 0;
         boolean legacyOk = hasV214 != null && hasV214 > 0;
         if (nativeOk && legacyOk) {

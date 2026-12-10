@@ -297,11 +297,15 @@ public class HistoricalResolutionPlanner {
         boolean hasV214 = false;
         for (var row : applied) {
             String ver = String.valueOf(row.get("version"));
-            if ("63".equals(ver) || "64".equals(ver) || "213".equals(ver) || "214".equals(ver)) {
+            String script = String.valueOf(row.get("script"));
+            if (("63".equals(ver) && "V63__edge_cloud_offline_sync.sql".equals(script))
+                    || ("64".equals(ver) && "V64__supplier_workforce_service_packages.sql".equals(script))
+                    || ("213".equals(ver) && "V213__edge_cloud_offline_sync.sql".equals(script))
+                    || ("214".equals(ver) && "V214__supplier_workforce_service_packages.sql".equals(script))) {
                 lineageChecksums.put("V" + ver, String.valueOf(row.get("checksum")));
             }
-            if ("64".equals(ver)) hasV64 = true;
-            if ("214".equals(ver)) hasV214 = true;
+            if ("64".equals(ver) && "V64__supplier_workforce_service_packages.sql".equals(script)) hasV64 = true;
+            if ("214".equals(ver) && "V214__supplier_workforce_service_packages.sql".equals(script)) hasV214 = true;
         }
         if (hasV64 && hasV214) {
             blockers.add("FLYWAY_MIXED_LINEAGE_FORBIDDEN");

@@ -93,8 +93,8 @@ jobs:
           SIM_REF: ${{ vars.HISTORICAL_SIMULATION_APPROVAL_REF }}
           ISO_MARKER: ${{ vars.HISTORICAL_ISOLATED_DEMO_MARKER }}
         run: |
-          if [ -z "$ALLOWED_HOST" ] || [ -z "$ALLOWED_DB" ] || [ -z "$TARGET_ID" ]; then
-            echo "::error::Missing required GitHub Environment variables (HISTORICAL_ALLOWED_DB_HOST, HISTORICAL_ALLOWED_DB_NAME, HISTORICAL_EXPECTED_TARGET_ID)."
+          if [ -z "$ALLOWED_HOST" ] || [ -z "$ALLOWED_DB" ] || [ -z "$TARGET_ID" ] || [ -z "$ENV_CLASS" ]; then
+            echo "::error::Missing required GitHub Environment variables (HISTORICAL_ALLOWED_DB_HOST, HISTORICAL_ALLOWED_DB_NAME, HISTORICAL_EXPECTED_TARGET_ID, HISTORICAL_ENVIRONMENT_CLASSIFICATION)."
             exit 1
           fi
           if [ "${SIM_MODE}" = "true" ]; then
@@ -111,8 +111,8 @@ jobs:
             echo "::error::Generic physical database name 'postgres' requires explicit HISTORICAL_ISOLATED_DEMO_MARKER and HISTORICAL_EXPECTED_TARGET_ID."
             exit 1
           fi
-          if [ "$TARGET_ENV" = "historical-online-approved" ] && [ "${GITHUB_REF_NAME}" != "main" ]; then
-            echo "::error::Refusing to run against historical-online-approved from non-main ref '${GITHUB_REF_NAME}'. Merge audited backend changes to main first."
+          if [ "$TARGET_ENV" != "historical-qa" ] && [ "${GITHUB_REF_NAME}" != "main" ]; then
+            echo "::error::Refusing to run against online environment '${TARGET_ENV}' from non-main ref '${GITHUB_REF_NAME}'. Merge audited backend changes to main first."
             exit 1
           fi
           if [ "$MODE" = "apply" ]; then
@@ -133,7 +133,7 @@ jobs:
             echo "::error::BACKUP stage requires backup_reference."
             exit 1
           fi
-          echo "Validated gates: env=$TARGET_ENV class=${ENV_CLASS:-QA} mode=$MODE commit=${GITHUB_SHA}"
+          echo "Validated gates: env=$TARGET_ENV class=${ENV_CLASS} mode=$MODE commit=${GITHUB_SHA}"
 
       - name: Setup Java 21
         if: inputs.mode != 'load' && inputs.mode != 'load-workforce'
@@ -163,14 +163,14 @@ jobs:
           HISTORICAL_ALLOWED_DB_NAME: ${{ vars.HISTORICAL_ALLOWED_DB_NAME }}
           HISTORICAL_EXPECTED_TARGET_ID: ${{ vars.HISTORICAL_EXPECTED_TARGET_ID }}
           HISTORICAL_DATASET_ID: ${{ inputs.dataset_id }}
-          HISTORICAL_EXPECTED_FIXTURE_SHA256: ${{ vars.HISTORICAL_EXPECTED_FIXTURE_SHA256 || 'b75f22c951efaaf346146966a81e0ffb41ce1830596f0a0fa6c231d115b9adcc' }}
-          HISTORICAL_EXPECTED_WORKFORCE_FIXTURE_SHA256: ${{ vars.HISTORICAL_EXPECTED_WORKFORCE_FIXTURE_SHA256 || 'd0961e11cc300af499501faa132e6d0390ff1194f2dc3cde5f1143b28d8d3872' }}
-          HISTORICAL_ENVIRONMENT_CLASSIFICATION: ${{ vars.HISTORICAL_ENVIRONMENT_CLASSIFICATION || 'QA' }}
+          HISTORICAL_EXPECTED_FIXTURE_SHA256: ${{ vars.HISTORICAL_EXPECTED_FIXTURE_SHA256 || 'f4f58b507a93f48dacc2a4dbbccfc058c45dbc415826adf2b86a66033c6e9e06' }}
+          HISTORICAL_EXPECTED_WORKFORCE_FIXTURE_SHA256: ${{ vars.HISTORICAL_EXPECTED_WORKFORCE_FIXTURE_SHA256 || '5a7742c7e1ed58e411e2600173dd232e1bd0262800180cb3138eef17a5c088f0' }}
+          HISTORICAL_ENVIRONMENT_CLASSIFICATION: ${{ vars.HISTORICAL_ENVIRONMENT_CLASSIFICATION }}
           HISTORICAL_SIMULATION_MODE_ENABLED: ${{ vars.HISTORICAL_SIMULATION_MODE_ENABLED || 'false' }}
           HISTORICAL_SIMULATION_APPROVAL_REF: ${{ vars.HISTORICAL_SIMULATION_APPROVAL_REF }}
           HISTORICAL_ISOLATED_DEMO_MARKER: ${{ vars.HISTORICAL_ISOLATED_DEMO_MARKER }}
-          HISTORICAL_FIXTURE_PATH: ${{ vars.HISTORICAL_FIXTURE_PATH || 'database/fixtures/historical/CASMS_Historical_Operations_2026_06_11_V4_1.sql' }}
-          HISTORICAL_WORKFORCE_FIXTURE_PATH: ${{ vars.HISTORICAL_WORKFORCE_FIXTURE_PATH || 'database/fixtures/historical/CASMS_Workforce_Master_Data_V1.sql' }}
+          HISTORICAL_FIXTURE_PATH: ${{ vars.HISTORICAL_FIXTURE_PATH || 'database/fixtures/historical/CASMS_Historical_Operations_2026_06_11_V4_2.sql' }}
+          HISTORICAL_WORKFORCE_FIXTURE_PATH: ${{ vars.HISTORICAL_WORKFORCE_FIXTURE_PATH || 'database/fixtures/historical/CASMS_Workforce_Master_Data_V1_1.sql' }}
           HISTORICAL_APPROVED_PLAN_HASH: ${{ inputs.approved_plan_hash }}
           HISTORICAL_CONFIRMATION: ${{ inputs.confirmation }}
           HISTORICAL_BACKUP_REFERENCE: ${{ inputs.backup_reference }}
