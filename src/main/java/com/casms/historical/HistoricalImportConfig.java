@@ -22,7 +22,12 @@ public class HistoricalImportConfig {
     private String datasetId = "CASMS-HIST-2026-06-11";
     private String mode = "plan";
     private String approvedPlanHash = "";
-    private String inputPath = "database/fixtures/historical/CASMS_Historical_Operations_2026_06_11_V4.sql";
+    private String inputPath = "database/fixtures/historical/CASMS_Historical_Operations_2026_06_11_V4_1.sql";
+    private List<String> allowedInputSha256 = new ArrayList<>(List.of(
+            "b75f22c951efaaf346146966a81e0ffb41ce1830596f0a0fa6c231d115b9adcc",
+            "ac3ccc79ffe1f2fd77e79d2e63c127aa02eaff2a6edbf6b7cd6fba56042df5c1",
+            "c710f7ca7a16a578eaf09ca2341895d6236c6714d9694b7f535fcae4a5b39554"
+    ));
     private List<String> allowedDbHosts = new ArrayList<>(List.of("localhost", "127.0.0.1"));
     private List<String> allowedDbNamePrefixes = new ArrayList<>(List.of("casms_qa", "casms_uat", "casms_hist"));
     private boolean requireIsolatedMarker = true;
