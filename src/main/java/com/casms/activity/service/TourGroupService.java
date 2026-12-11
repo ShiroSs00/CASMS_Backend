@@ -197,47 +197,69 @@ public class TourGroupService {
     @Transactional(readOnly=true)
     public List<GuideOption> guideOptions(UUID groupId) {
         var group=getById(groupId);
-        var rows=jdbc.query("SELECT u.user_id,u.username,string_agg(DISTINCT s.role_in_cruise,', ') AS duties FROM \"CruiseStaff\" s JOIN \"User\" u USING(user_id) WHERE s.cruise_id=? AND s.status='ACTIVE' AND s.ended_at IS NULL AND u.status='ACTIVE' GROUP BY u.user_id,u.username ORDER BY u.username",
-            (rs,n)->new GuideOption(rs.getObject("user_id",UUID.class),rs.getString("username"),rs.getString("duties")),groupCruise(group));
+        var rows=jdbc.query("""
+                SELECT u.user_id,
+                       COALESCE(NULLIF(e.full_name, ''), u.username) AS display_name,
+                       string_agg(DISTINCT s.role_in_cruise, ', ') AS duties
+                FROM "CruiseStaff" s
+                JOIN "User" u USING(user_id)
+                JOIN "Employee" e ON e.user_id = u.user_id AND e.status = 'ACTIVE'
+                WHERE s.cruise_id=? AND s.status='ACTIVE' AND s.ended_at IS NULL AND u.status='ACTIVE'
+                  AND upper(s.role_in_cruise) IN ('ONBOARD_STAFF','TOUR_COORDINATOR','PORT_COORDINATOR','ACTIVITY_SERVICE_MANAGER')
+                  AND NOT EXISTS (SELECT 1 FROM "UserRole" adm WHERE adm.user_id=u.user_id AND adm.role='ADMIN')
+                GROUP BY u.user_id, display_name
+                ORDER BY display_name
+                """,
+            (rs,n)->new GuideOption(rs.getObject("user_id",UUID.class),rs.getString("display_name"),rs.getString("duties")),groupCruise(group));
         return rows.stream().filter(option->{try{validateGuideSchedule(group,option.id());return true;}catch(IllegalStateException conflict){return false;}}).toList();
     }
-    public TourGroupResponse assignGuide(UUID groupId, UUID guideId) {
+    public TourGroupResponse assignGuide(UUID groupId, UUID coordinatorUserId) {
         TourGroup group = getById(groupId);
         requireStatus(group, TourGroupStatus.PLANNED);
 
-        if (guideId == null) {
-            throw new IllegalArgumentException("Guide ID is required.");
+        if (coordinatorUserId == null) {
+            throw new IllegalArgumentException("Internal coordinator user ID is required.");
         }
 
-        // Verify that the guide exists as an active user
-        User guide =
+        User coordinator =
                 userRepository
-                        .findById(guideId)
+                        .findById(coordinatorUserId)
                         .orElseThrow(
                                 () ->
                                         new EntityNotFoundException(
-                                                "Tour guide user not found with ID: " + guideId));
-        if (guide.getStatus() != UserStatus.ACTIVE) {
-            throw new IllegalStateException("Tour guide user is not active.");
+                                                "Internal coordinator user not found with ID: " + coordinatorUserId));
+        if (coordinator.getStatus() != UserStatus.ACTIVE) {
+            throw new IllegalStateException("Internal coordinator user is not active.");
         }
 
-        validateGuideAssignment(group, guideId);
+        validateGuideAssignment(group, coordinatorUserId);
 
-        group.setGuideId(guideId);
+        group.setInternalCoordinatorUserId(coordinatorUserId);
+        group.setGuideId(coordinatorUserId);
         return toResponse(tourGroupRepository.save(group));
     }
 
-    private void validateGuideAssignment(TourGroup group, UUID guideId) {
-        // Serialize assignments for the same staff account before checking overlaps.
-        var users = jdbc.queryForList("SELECT user_id FROM \"User\" WHERE user_id=? AND status='ACTIVE' FOR UPDATE", UUID.class, guideId);
+    private void validateGuideAssignment(TourGroup group, UUID coordinatorUserId) {
+        var users = jdbc.queryForList("""
+                SELECT u.user_id FROM "User" u
+                JOIN "Employee" e ON e.user_id = u.user_id AND e.status = 'ACTIVE'
+                WHERE u.user_id=? AND u.status='ACTIVE'
+                  AND NOT EXISTS (SELECT 1 FROM "UserRole" adm WHERE adm.user_id=u.user_id AND adm.role='ADMIN')
+                FOR UPDATE OF u
+                """, UUID.class, coordinatorUserId);
         if (users.isEmpty()) {
-            throw new BusinessException("GUIDE_NOT_AVAILABLE", "Tài khoản nhân viên không còn hoạt động.");
+            throw new BusinessException("COORDINATOR_NOT_ELIGIBLE", "Điều phối viên nội bộ phải là nhân viên CASMS đang hoạt động (Employee ACTIVE, không phải ADMIN).");
         }
-        var assignments = jdbc.queryForList("SELECT cruise_staff_id FROM \"CruiseStaff\" WHERE cruise_id=? AND user_id=? AND status='ACTIVE' AND ended_at IS NULL FOR UPDATE", UUID.class, groupCruise(group), guideId);
+        var assignments = jdbc.queryForList("""
+                SELECT cruise_staff_id FROM "CruiseStaff"
+                WHERE cruise_id=? AND user_id=? AND status='ACTIVE' AND ended_at IS NULL
+                  AND upper(role_in_cruise) IN ('ONBOARD_STAFF','TOUR_COORDINATOR','PORT_COORDINATOR','ACTIVITY_SERVICE_MANAGER')
+                FOR UPDATE
+                """, UUID.class, groupCruise(group), coordinatorUserId);
         if (assignments.isEmpty()) {
-            throw new BusinessException("GUIDE_NOT_AVAILABLE", "Nhân viên cần có phân công ACTIVE trên đúng chuyến khởi hành.");
+            throw new BusinessException("COORDINATOR_NOT_ASSIGNED_TO_CRUISE", "Điều phối viên nội bộ cần có phân công ACTIVE (ONBOARD_STAFF/TOUR_COORDINATOR/PORT_COORDINATOR) trên đúng chuyến.");
         }
-        validateGuideSchedule(group, guideId);
+        validateGuideSchedule(group, coordinatorUserId);
     }
 
     private void validateGuideSchedule(TourGroup group, UUID guideId) {
@@ -398,9 +420,12 @@ public class TourGroupService {
 
         validateGroup(group, groupId);
 
-        if (group.getGuideId() == null) {
+        // Tour Guide belongs to the shore excursion supplier; confirming a group requires an internal coordinator
+        // OR confirmed supplier excursion coverage (never forces an internal User as supplier guide).
+        if (group.getInternalCoordinatorUserId() == null && group.getGuideId() == null
+                && (group.getShoreExcursion() == null || group.getShoreExcursion().getSupplier() == null)) {
             throw new IllegalStateException(
-                    "A guide must be assigned before confirming the group.");
+                    "An internal coordinator or confirmed excursion supplier coverage is required before confirming the group.");
         }
 
         if (group.getMeetingPoint() == null
@@ -510,11 +535,14 @@ public class TourGroupService {
             TourGroup group,
             TourGroupRequest request
     ) {
-        if (!Objects.equals(group.getGuideId(), request.guideId())) {
+        UUID requestedCoordinatorId = request.internalCoordinatorUserId() != null
+                ? request.internalCoordinatorUserId()
+                : request.guideId();
+        if (!Objects.equals(group.getInternalCoordinatorUserId(), requestedCoordinatorId)) {
             var authentication = SecurityContextHolder.getContext().getAuthentication();
             if (authentication == null || authentication.getAuthorities().stream()
                     .noneMatch(authority -> "TOUR_GROUP_GUIDE_ASSIGN".equals(authority.getAuthority()))) {
-                throw new AccessDeniedException("Tour guide assignment permission is required.");
+                throw new AccessDeniedException("Tour coordinator assignment permission is required.");
             }
         }
         ShoreExcursion excursion = shoreExcursionRepository
@@ -529,7 +557,12 @@ public class TourGroupService {
                 request.maximumCapacity() == null || request.maximumCapacity() < 1
                         ? excursion.getMaximumCapacity()
                         : request.maximumCapacity());
-        group.setGuideId(request.guideId());
+        group.setInternalCoordinatorUserId(requestedCoordinatorId);
+        group.setGuideId(requestedCoordinatorId);
+        group.setSupplierGuideReference(
+                request.supplierGuideReference() == null || request.supplierGuideReference().isBlank()
+                        ? null
+                        : request.supplierGuideReference().trim());
         group.setVehicleId(request.vehicleId());
         group.setMeetingPoint(
                 (request.meetingPoint() == null || request.meetingPoint().isBlank())
@@ -556,12 +589,20 @@ public class TourGroupService {
     }
 
     private TourGroupResponse toResponse(TourGroup group) {
-        var guideNames = group.getGuideId() == null ? List.<String>of()
-                : jdbc.queryForList("SELECT username FROM \"User\" WHERE user_id=?", String.class, group.getGuideId());
+        UUID coordId = group.getInternalCoordinatorUserId() != null ? group.getInternalCoordinatorUserId() : group.getGuideId();
+        var coordNames = coordId == null ? List.<String>of()
+                : jdbc.queryForList("""
+                        SELECT COALESCE(NULLIF(e.full_name, ''), u.username)
+                        FROM "User" u
+                        LEFT JOIN "Employee" e ON e.user_id = u.user_id AND e.status = 'ACTIVE'
+                        WHERE u.user_id = ?
+                        """, String.class, coordId);
+        String resolvedName = coordNames.isEmpty() ? null : coordNames.getFirst();
         return TourGroupResponse.from(
                 group,
                 countAssigned(group.getTourGroupId()),
-                guideNames.isEmpty() ? null : guideNames.getFirst()
+                resolvedName,
+                resolvedName
         );
     }
 

@@ -614,6 +614,25 @@ public class HistoricalIntegrityRepairService {
                 )
                 """));
 
+        // Ownership & POS security gates
+        f.put("OWN_active_internal_captain_or_tour_guide", queryLong("""
+                SELECT COUNT(*) FROM public."CruiseStaff"
+                WHERE status='ACTIVE' AND upper(role_in_cruise) IN ('CAPTAIN','TOUR_GUIDE')
+                """));
+        f.put("OWN_ship_crew_captain_coverage_mismatch", queryLong("""
+                SELECT COUNT(*) FROM casms_history_input.import_journal j
+                WHERE j.dataset_id=? AND j.entity_type='CRUISE'
+                  AND COALESCE((
+                      SELECT SUM(COALESCE((csa.workforce_role_counts_snapshot->>'CAPTAIN')::int, 0) * COALESCE(csa.workforce_ordered_quantity, 1))
+                      FROM public."CruiseSupplyAssignment" csa
+                      WHERE csa.cruise_id = j.domain_id AND csa.status = 'CONFIRMED'
+                        AND csa.workforce_group_snapshot = 'SHIP_CREW'
+                  ), 0) <> 1
+                """, datasetId));
+        f.put("SEC_pos_terminal_noop_secret", queryLong("""
+                SELECT COUNT(*) FROM public."PosTerminal" WHERE secret_hash LIKE '{noop}%'
+                """));
+
         return f;
     }
 
@@ -778,9 +797,27 @@ public class HistoricalIntegrityRepairService {
                     UPDATE public."ShipModelObject" SET area_usage='ACTIVITY_SPACE'
                     WHERE ship_model_object_id=? AND area_usage IS DISTINCT FROM 'ACTIVITY_SPACE'
                     """, objId);
-            // Ensure zero service/POS conflict on ACTIVITY_SPACE areas (ItineraryProgramPolicy L242)
-            jdbc.update("UPDATE public.\"AreaServiceAssignment\" SET enabled=false WHERE area_object_id=? AND enabled", objId);
-            jdbc.update("UPDATE public.\"PosTerminalArea\" SET enabled=false WHERE area_object_id=? AND enabled", objId);
+            // Shared-ship isolation: only disable service/POS bindings on ACTIVITY_SPACE if no active non-historical cruise uses them
+            jdbc.update("""
+                    UPDATE public."AreaServiceAssignment" asa SET enabled=false
+                    WHERE asa.area_object_id=? AND asa.enabled
+                      AND NOT EXISTS (
+                          SELECT 1 FROM public."Cruise" oc
+                          WHERE oc.ship_id=? AND oc.status::text NOT IN ('COMPLETED','CANCELLED')
+                            AND NOT EXISTS (SELECT 1 FROM casms_history_input.import_journal j
+                                            WHERE j.dataset_id=? AND j.entity_type='CRUISE' AND j.domain_id=oc.cruise_id)
+                      )
+                    """, objId, shipId, datasetId);
+            jdbc.update("""
+                    UPDATE public."PosTerminalArea" pta SET enabled=false
+                    WHERE pta.area_object_id=? AND pta.enabled
+                      AND NOT EXISTS (
+                          SELECT 1 FROM public."Cruise" oc
+                          WHERE oc.ship_id=? AND oc.status::text NOT IN ('COMPLETED','CANCELLED')
+                            AND NOT EXISTS (SELECT 1 FROM casms_history_input.import_journal j
+                                            WHERE j.dataset_id=? AND j.entity_type='CRUISE' AND j.domain_id=oc.cruise_id)
+                      )
+                    """, objId, shipId, datasetId);
             actAreas.put(e.getKey(), objId);
         }
 
@@ -803,8 +840,8 @@ public class HistoricalIntegrityRepairService {
                     INSERT INTO public."PosTerminal"(
                         terminal_id, ship_id, area_object_id, terminal_code, terminal_name,
                         secret_hash, permissions, enabled
-                    ) VALUES (?,?,?,?,?, '{noop}SYN-HIST-DISABLED', ARRAY['SERVICE_READ','SERVICE_REQUEST_READ','SERVICE_REQUEST_ASSIGN','SERVICE_REQUEST_EXECUTE','SERVICE_SALE'], true)
-                    ON CONFLICT (terminal_id) DO UPDATE SET enabled=true
+                    ) VALUES (?,?,?,?,?, '!LOCKED-POS-SYN-HIST-DISABLED', ARRAY['SERVICE_READ','SERVICE_REQUEST_READ','SERVICE_REQUEST_ASSIGN','SERVICE_REQUEST_EXECUTE','SERVICE_SALE'], true)
+                    ON CONFLICT (terminal_id) DO UPDATE SET enabled=true, secret_hash=CASE WHEN "PosTerminal".secret_hash LIKE '{noop}%' THEN '!LOCKED-POS-SYN-HIST-DISABLED' ELSE "PosTerminal".secret_hash END
                     """, terminalId, shipId, diningArea, "POS-" + shipCode + "-01", "POS Chính " + shipCode);
         }
         for (UUID areaId : svcAreas.values()) {

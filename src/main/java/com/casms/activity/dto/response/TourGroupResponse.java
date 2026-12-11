@@ -24,7 +24,10 @@ public record TourGroupResponse(
         Instant actualReturnTime,
         TourGroupStatus status,
         String notes,
-        String guideName
+        String guideName,
+        UUID internalCoordinatorUserId,
+        String internalCoordinatorName,
+        String supplierGuideReference
 ) {
     public TourGroupResponse(UUID tourGroupId, UUID shoreExcursionId, String excursionName,
             String groupCode, Integer maximumCapacity, long assignedPassengers, long availableCapacity,
@@ -34,16 +37,20 @@ public record TourGroupResponse(
         this(tourGroupId, shoreExcursionId, excursionName, groupCode, maximumCapacity,
                 assignedPassengers, availableCapacity, guideId, vehicleId, meetingPoint,
                 assemblyTime, plannedDepartureTime, plannedReturnTime, actualDepartureTime,
-                actualReturnTime, status, notes, null);
+                actualReturnTime, status, notes, null, null, null, null);
     }
     public static TourGroupResponse from(
             TourGroup group,
             long assignedPassengers
     ) {
-        return from(group, assignedPassengers, null);
+        return from(group, assignedPassengers, null, null);
     }
 
     public static TourGroupResponse from(TourGroup group, long assignedPassengers, String guideName) {
+        return from(group, assignedPassengers, guideName, null);
+    }
+
+    public static TourGroupResponse from(TourGroup group, long assignedPassengers, String guideName, String coordinatorName) {
         return new TourGroupResponse(
                 group.getTourGroupId(),
                 group.getShoreExcursion().getShoreExcursionId(),
@@ -62,7 +69,10 @@ public record TourGroupResponse(
                 group.getActualReturnTime(),
                 group.getStatus(),
                 group.getNotes(),
-                guideName
+                guideName,
+                group.getInternalCoordinatorUserId(),
+                coordinatorName,
+                group.getSupplierGuideReference()
         );
     }
 }

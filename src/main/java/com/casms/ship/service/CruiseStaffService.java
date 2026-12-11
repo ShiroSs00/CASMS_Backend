@@ -45,7 +45,7 @@ import java.util.UUID;
 public class CruiseStaffService {
 
     public static final Set<String> INTERNAL_GUIDANCE_ROLES =
-            Set.of("ONBOARD_STAFF", "ACTIVITY_SERVICE_MANAGER", "TOUR_GUIDE", "PORT_COORDINATOR");
+            Set.of("ONBOARD_STAFF", "ACTIVITY_SERVICE_MANAGER", "TOUR_COORDINATOR", "PORT_COORDINATOR");
 
     public static String internalGuidanceBlocker(CruiseStaff staff) {
         if (staff == null || !"ACTIVE".equalsIgnoreCase(staff.getStatus())) {
@@ -70,13 +70,11 @@ public class CruiseStaffService {
 
     private static final Set<String> ALLOWED_ASSIGNMENT_ROLES =
             Set.of(
-                    "CAPTAIN",
-                    "DECK_OFFICER",
                     "SHIP_MANAGER",
                     "OPERATIONS_MANAGER",
                     "ONBOARD_STAFF",
                     "ACTIVITY_SERVICE_MANAGER",
-                    "TOUR_GUIDE",
+                    "TOUR_COORDINATOR",
                     "PORT_COORDINATOR",
                     "BOOKING_AGENT",
                     "FINANCE_OFFICER");
@@ -114,24 +112,20 @@ public class CruiseStaffService {
         boolean hrBeforeShip = hrBeforeShipStage(cruiseId) != null;
         List<String> roles = shipboardOnly
                 ? SHIPBOARD_ROLES
-                : ALLOWED_ASSIGNMENT_ROLES.stream()
-                        .filter(r -> !hrBeforeShip || (!"CAPTAIN".equals(r) && !"TOUR_GUIDE".equals(r)))
-                        .sorted().toList();
-        Set<UUID> captainCandidates = !hrBeforeShip || !roles.contains("CAPTAIN") ? Set.of()
+                : ALLOWED_ASSIGNMENT_ROLES.stream().sorted().toList();
+        Set<UUID> activeEmployeeUserIds = jdbc == null ? null
                 : new HashSet<>(jdbc.queryForList("""
-                        SELECT user_id FROM "Employee" WHERE status='ACTIVE' AND captain_profile_verified
+                        SELECT user_id FROM "Employee" WHERE status='ACTIVE'
                         """, UUID.class));
         var assignedUsers = new HashSet<>(cruiseStaffRepository.findUnavailableUserIds(
                 cruiseId, target.getDepartureDatetime(), target.getReturnDatetime()));
         List<StaffCandidate> candidates = userRepository.findByStatus(UserStatus.ACTIVE).stream()
                 .filter(CruiseStaffService::canReceiveAssignment)
+                .filter(user -> activeEmployeeUserIds == null || activeEmployeeUserIds.contains(user.getUserId()))
                 .filter(user -> !assignedUsers.contains(user.getUserId()))
                 .sorted(Comparator.comparing(User::getUsername, String.CASE_INSENSITIVE_ORDER))
                 .map(user -> new StaffCandidate(user.getUserId(), user.getUsername(), user.getUsername(),
-                        roles.stream().filter(role -> canReceiveRole(user, role))
-                                .filter(role -> !hrBeforeShip || !"CAPTAIN".equals(role)
-                                        || user.hasRole(Role.ONBOARD_STAFF) && captainCandidates.contains(user.getUserId()))
-                                .toList()))
+                        roles.stream().filter(role -> canReceiveRole(user, role)).toList()))
                 .filter(candidate -> !candidate.allowedRoles().isEmpty())
                 .toList();
         if (candidates.isEmpty()) return new StaffOptions(roles, candidates);
@@ -203,12 +197,20 @@ public class CruiseStaffService {
         requirePermission(actor, "CRUISE_PREPARATION_SUBMIT");
         Cruise cruise = lockCruise(cruiseId);
         String normalizedRole = roleInCruise == null ? "" : roleInCruise.trim().toUpperCase(Locale.ROOT);
-        Set<String> companyRoles = Set.of("ONBOARD_STAFF", "TOUR_GUIDE", "PORT_COORDINATOR",
+        Set<String> companyRoles = Set.of("ONBOARD_STAFF", "TOUR_COORDINATOR", "PORT_COORDINATOR",
                 "BOOKING_AGENT", "ACTIVITY_SERVICE_MANAGER", "FINANCE_OFFICER", "SHIP_MANAGER", "OPERATIONS_MANAGER");
         if (!actor.hasRole(Role.CRUISE_MANAGER) || cruise.getStatus() != CruiseStatus.DRAFT
                 || cruise.getPreparationCoordinator() == null
                 || !actor.getUserId().equals(cruise.getPreparationCoordinator().getUserId())) {
             throw new AccessDeniedException("Only the cruise coordinator can manage V3 company staff in draft");
+        }
+        if ("CAPTAIN".equals(normalizedRole) || "DECK_OFFICER".equals(normalizedRole)) {
+            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "CAPTAIN_SUPPLIER_OWNED",
+                    "Thuyền trưởng và sĩ quan boong thuộc gói SHIP_CREW của nhà cung cấp, không phân công nhân viên nội bộ.");
+        }
+        if ("TOUR_GUIDE".equals(normalizedRole)) {
+            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "TOUR_GUIDE_SUPPLIER_OWNED",
+                    "Hướng dẫn viên thuộc nhà cung cấp tour bờ; vui lòng chọn TOUR_COORDINATOR cho điều phối viên nội bộ.");
         }
         if (!companyRoles.contains(normalizedRole)) {
             throw new BusinessException("INVALID_CRUISE_STAFF_ROLE", "Vai trò nhân viên công ty không hợp lệ.");
@@ -331,6 +333,14 @@ public class CruiseStaffService {
                         """, Boolean.class, cruiseId, assignmentRole))) {
                 throw conflict("CRUISE_MANAGER_ALREADY_ASSIGNED", "Chuyến đã có nhân sự giữ vai trò này.");
             }
+        }
+        if ("CAPTAIN".equals(assignmentRole) || "DECK_OFFICER".equals(assignmentRole)) {
+            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "CAPTAIN_SUPPLIER_OWNED",
+                    "Thuyền trưởng và sĩ quan boong thuộc gói SHIP_CREW của nhà cung cấp, không phân công nhân viên nội bộ.");
+        }
+        if ("TOUR_GUIDE".equals(assignmentRole)) {
+            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "TOUR_GUIDE_SUPPLIER_OWNED",
+                    "Hướng dẫn viên thuộc nhà cung cấp tour bờ; vui lòng chọn TOUR_COORDINATOR cho điều phối viên nội bộ.");
         }
         if (!ALLOWED_ASSIGNMENT_ROLES.contains(assignmentRole)) {
             throw new BusinessException(

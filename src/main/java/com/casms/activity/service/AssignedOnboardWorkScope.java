@@ -36,9 +36,13 @@ public class AssignedOnboardWorkScope {
                 SELECT EXISTS(SELECT 1 FROM "TourGroup" task
                     JOIN "ShoreExcursion" tour USING (shore_excursion_id)
                     JOIN "CruiseStop" stop USING (cruise_stop_id)
-                    JOIN "CruiseStaff" staff ON staff.cruise_id=stop.cruise_id
-                    WHERE task.tour_group_id=? AND task.guide_id=? AND staff.user_id=?
-                        AND staff.status='ACTIVE' AND staff.role_in_cruise='ONBOARD_STAFF')
+                    JOIN "Itinerary" it USING (itinerary_id)
+                    JOIN "CruiseStaff" staff ON staff.cruise_id=it.cruise_id
+                    WHERE task.tour_group_id=?
+                        AND COALESCE(task.internal_coordinator_user_id, task.guide_id)=?
+                        AND staff.user_id=?
+                        AND staff.status='ACTIVE'
+                        AND staff.role_in_cruise IN ('ONBOARD_STAFF','TOUR_COORDINATOR','PORT_COORDINATOR'))
                 """, Boolean.class, id, principal.getUserId(), principal.getUserId()));
     }
 

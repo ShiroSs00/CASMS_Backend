@@ -1,6 +1,6 @@
--- HF-02 / HF-03 / HF-04: Forward data repair for historical Trip canonical enums
--- and CruiseStop.port_window_evidence canonical PortWindowContract.Check JSON shape.
--- Safe, idempotent, preserves all trip_id, trip_code, cruise_id and foreign keys.
+-- CASMS Forward Migration: Production Historical Integrity, Supplier Personnel Ownership & POS Security
+-- Paired native V65 / legacy V215 (identical business semantics).
+-- Safe, idempotent, preserves all trip_id, trip_code, cruise_id, bookings, passengers, payments, invoices & FKs.
 
 -- 1. Repair Trip.duration_group: SHORT_2D1N -> SHORT only when duration_days (1..2) & duration_nights (0..1) match
 UPDATE public."Trip"
@@ -67,7 +67,35 @@ WHERE p.port_id = s.port_id
       WHERE el ? 'purpose' OR el ? 'portCode' OR el ? 'source'
   );
 
--- 5. Fail-closed verification and canonical CHECK constraint on Trip.duration_group
+-- 5. Separate Internal Coordinator from Supplier Tour Guide on TourGroup
+ALTER TABLE public."TourGroup"
+    ADD COLUMN IF NOT EXISTS internal_coordinator_user_id UUID REFERENCES public."User"(user_id),
+    ADD COLUMN IF NOT EXISTS supplier_guide_reference VARCHAR(250);
+
+-- Backfill internal_coordinator_user_id from legacy guide_id ONLY when guide_id is an existing internal User
+UPDATE public."TourGroup" tg
+SET internal_coordinator_user_id = tg.guide_id
+WHERE tg.internal_coordinator_user_id IS NULL
+  AND tg.guide_id IS NOT NULL
+  AND EXISTS (SELECT 1 FROM public."User" u WHERE u.user_id = tg.guide_id);
+
+-- 6. POS Security: replace any {noop}% secret_hash on PosTerminal with locked unmatchable marker
+UPDATE public."PosTerminal"
+SET secret_hash = '!LOCKED-POS-SYN-HIST-DISABLED'
+WHERE secret_hash LIKE '{noop}%';
+
+-- 7. Retire any ACTIVE internal CAPTAIN / TOUR_GUIDE assignments on DRAFT cruises (never deletes accounts or completed history)
+UPDATE public."CruiseStaff" cs
+SET status = 'REMOVED',
+    ended_at = COALESCE(cs.ended_at, NOW()),
+    removal_reason = 'OWNERSHIP_MIGRATION_TO_SUPPLIER'
+FROM public."Cruise" c
+WHERE c.cruise_id = cs.cruise_id
+  AND c.status::text = 'DRAFT'
+  AND cs.status = 'ACTIVE'
+  AND upper(cs.role_in_cruise) IN ('CAPTAIN', 'TOUR_GUIDE');
+
+-- 8. Fail-closed verification & canonical CHECK constraint on Trip.duration_group
 DO $$
 DECLARE
     v_invalid_duration int;

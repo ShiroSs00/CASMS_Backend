@@ -1025,8 +1025,9 @@ public class CruiseSupplierWorkforceService {
         if (memberIds == null || memberIds.isEmpty()) {
             throw invalid("CRUISE_WORKFORCE_SELECTION_INVALID", "Danh sách memberIds không được rỗng.");
         }
-        if (duty == Duty.CAPTAIN && memberIds.size() > 1) {
-            throw invalid("CRUISE_WORKFORCE_CAPTAIN_COUNT", "Không thể đặt nhiều hơn 1 thuyền trưởng.");
+        if (duty == Duty.CAPTAIN) {
+            throw invalid("CAPTAIN_INCLUDED_IN_SHIP_CREW",
+                    "Thuyền trưởng thuộc gói SHIP_CREW của nhà cung cấp, không đặt như một gói nhân sự riêng.");
         }
         var meta = jdbc.queryForList("""
                 SELECT COALESCE(headcount_per_package, 1) AS hc_per_pkg,
@@ -1662,7 +1663,7 @@ public class CruiseSupplierWorkforceService {
                 SELECT u.user_id, COALESCE(NULLIF(btrim(e.full_name), ''), u.username) AS display_name
                 FROM "User" u
                 JOIN "UserRole" ur ON ur.user_id=u.user_id AND ur.role=?
-                LEFT JOIN "Employee" e ON e.user_id=u.user_id AND e.status='ACTIVE'
+                JOIN "Employee" e ON e.user_id=u.user_id AND e.status='ACTIVE'
                 JOIN "Cruise" c ON c.cruise_id=?
                 WHERE u.status='ACTIVE'
                   AND NOT EXISTS (SELECT 1 FROM "UserRole" adm WHERE adm.user_id=u.user_id AND adm.role='ADMIN')
@@ -1692,7 +1693,7 @@ public class CruiseSupplierWorkforceService {
                 JOIN "UserRole" ur ON ur.user_id=u.user_id
                     AND ur.role IN ('ONBOARD_STAFF','BOOKING_AGENT','ACTIVITY_SERVICE_MANAGER',
                                     'FINANCE_OFFICER','SHIP_MANAGER','OPERATIONS_MANAGER')
-                LEFT JOIN "Employee" e ON e.user_id=u.user_id AND e.status='ACTIVE'
+                JOIN "Employee" e ON e.user_id=u.user_id AND e.status='ACTIVE'
                 JOIN "Cruise" c ON c.cruise_id=?
                 WHERE u.status='ACTIVE'
                   AND NOT EXISTS (SELECT 1 FROM "UserRole" adm WHERE adm.user_id=u.user_id AND adm.role='ADMIN')
@@ -1713,7 +1714,7 @@ public class CruiseSupplierWorkforceService {
             var allowed = rolesByUser.computeIfAbsent(uid, k -> new ArrayList<>());
             if (!allowed.contains(accountRole)) allowed.add(accountRole);
             if ("ONBOARD_STAFF".equals(accountRole)) {
-                if (!allowed.contains("TOUR_GUIDE")) allowed.add("TOUR_GUIDE");
+                if (!allowed.contains("TOUR_COORDINATOR")) allowed.add("TOUR_COORDINATOR");
                 if (!allowed.contains("PORT_COORDINATOR")) allowed.add("PORT_COORDINATOR");
             }
         }, cruiseId);

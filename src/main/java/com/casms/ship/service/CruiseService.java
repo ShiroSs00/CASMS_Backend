@@ -1830,8 +1830,8 @@ public class CruiseService {
                 staffList.stream().filter(s -> "ACTIVE".equalsIgnoreCase(s.getStatus())).toList();
 
         boolean staffAssigned = !activeStaff.isEmpty();
-        boolean captainAssigned =
-                activeStaff.stream().anyMatch(s -> "CAPTAIN".equalsIgnoreCase(s.getRoleInCruise()));
+        boolean captainAssigned = hasSupplierShipCrewCaptain(cruiseId)
+                || activeStaff.stream().anyMatch(s -> "CAPTAIN".equalsIgnoreCase(s.getRoleInCruise()));
 
         boolean onboardStaffAssigned = cruiseStaffRepository.existsActiveOnboardStaff(cruiseId);
         if (!staffingWorkflow.ready(cruiseId)) {
@@ -4970,9 +4970,9 @@ public class CruiseService {
         long checkedInPassengers = checkinRepository.countCompletedCheckinsByCruiseId(cruiseId);
         long boardedPassengers = checkinRepository.countBoardedPassengersByCruiseId(cruiseId);
 
-        // Staff & Captain
-        boolean captainAssigned =
-                cruiseStaffRepository.existsByCruise_CruiseIdAndRoleInCruiseAndStatus(
+        // Staff & Captain (Captain belongs to supplier SHIP_CREW package; legacy CruiseStaff fallback read-only)
+        boolean captainAssigned = hasSupplierShipCrewCaptain(cruiseId)
+                || cruiseStaffRepository.existsByCruise_CruiseIdAndRoleInCruiseAndStatus(
                         cruiseId, "CAPTAIN", "ACTIVE");
         List<CruiseStaffResponse> staffList =
                 cruiseStaffRepository.findByCruise_CruiseId(cruiseId).stream()
@@ -5060,5 +5060,17 @@ public class CruiseService {
                 .passengerManifest(manifest.getPassengerList())
                 .staffAssignments(staffList)
                 .build();
+    }
+
+    private boolean hasSupplierShipCrewCaptain(UUID cruiseId) {
+        if (jdbc == null) return false;
+        Integer count = jdbc.queryForObject("""
+                SELECT COALESCE(SUM(
+                    COALESCE((workforce_role_counts_snapshot->>'CAPTAIN')::int, 0) * COALESCE(workforce_ordered_quantity, 1)
+                ), 0)
+                FROM "CruiseSupplyAssignment"
+                WHERE cruise_id = ? AND status = 'CONFIRMED' AND workforce_group_snapshot = 'SHIP_CREW'
+                """, Integer.class, cruiseId);
+        return count != null && count == 1;
     }
 }

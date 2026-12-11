@@ -33,9 +33,15 @@ public class TourGroup {
     @Column(name = "maximum_capacity", nullable = false)
     private Integer maximumCapacity;
 
-    // guide_id and vehicle_id: unresolved external references, stored as UUID only
+    // Legacy guide_id retained only for read compatibility; canonical fields are internalCoordinatorUserId & supplierGuideReference
     @Column(name = "guide_id")
     private UUID guideId;
+
+    @Column(name = "internal_coordinator_user_id")
+    private UUID internalCoordinatorUserId;
+
+    @Column(name = "supplier_guide_reference", length = 250)
+    private String supplierGuideReference;
 
     @Column(name = "vehicle_id")
     private UUID vehicleId;

@@ -620,7 +620,7 @@ public class CruiseServiceSupply {
                            SELECT 1 FROM "CruiseStaff" cs
                            JOIN "User" cu ON cu.user_id=cs.user_id AND cu.status='ACTIVE'
                            WHERE cs.cruise_id=a.cruise_id AND cs.user_id=a.responsible_user_id AND cs.status='ACTIVE'
-                             AND upper(cs.role_in_cruise) IN ('ONBOARD_STAFF','ACTIVITY_SERVICE_MANAGER','TOUR_GUIDE','PORT_COORDINATOR')
+                             AND upper(cs.role_in_cruise) IN ('ONBOARD_STAFF','ACTIVITY_SERVICE_MANAGER','TOUR_COORDINATOR','PORT_COORDINATOR')
                              AND NOT EXISTS (SELECT 1 FROM "UserRole" ur WHERE ur.user_id=cu.user_id AND ur.role='ADMIN')
                        ) AS staff_eligible,
                        (sa.assignment_id IS NOT NULL
@@ -850,7 +850,7 @@ public class CruiseServiceSupply {
                     SELECT 1 FROM "CruiseStaff" cs
                     JOIN "User" u ON u.user_id=cs.user_id AND u.status='ACTIVE'
                     WHERE cs.cruise_id=? AND cs.user_id=? AND cs.status='ACTIVE'
-                      AND upper(cs.role_in_cruise) IN ('ONBOARD_STAFF','ACTIVITY_SERVICE_MANAGER','TOUR_GUIDE','PORT_COORDINATOR')
+                      AND upper(cs.role_in_cruise) IN ('ONBOARD_STAFF','ACTIVITY_SERVICE_MANAGER','TOUR_COORDINATOR','PORT_COORDINATOR')
                       AND NOT EXISTS (SELECT 1 FROM "UserRole" ur WHERE ur.user_id=u.user_id AND ur.role='ADMIN')
                 )
                 """, Boolean.class, cruise, responsibleUserId));
