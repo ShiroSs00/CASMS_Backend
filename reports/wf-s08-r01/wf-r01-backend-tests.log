@@ -1,0 +1,35 @@
+Java HotSpot(TM) 64-Bit Server VM warning: Sharing is only supported for boot loader classes because bootstrap classpath has been appended
+WARNING: A Java agent has been loaded dynamically (C:\Users\USER\.m2\repository\net\bytebuddy\byte-buddy-agent\1.14.19\byte-buddy-agent-1.14.19.jar)
+WARNING: If a serviceability tool is in use, please run with -XX:+EnableDynamicAgentLoading to hide this warning
+WARNING: If a serviceability tool is not in use, please run with -Djdk.instrument.traceUsage for more information
+WARNING: Dynamic loading of agents will be disallowed by default in a future release
+14:32:43.517 [main] INFO com.casms.ship.service.CruiseStaffService -- Assigning staff user 1937677a-dfad-4816-9dc9-11b7a279bea5 to cruise 6333902b-68cd-4e03-98f8-f7e0bc8a8a15 with role CAPTAIN
+14:32:43.547 [main] INFO com.casms.ship.service.CruiseStaffService -- Assigning staff user baef32e8-0198-4158-85db-e5350fa20879 to cruise 656cecdc-d812-4fc3-8210-bb5a4cf38431 with role DECK_OFFICER
+14:32:43.557 [main] INFO com.casms.ship.service.CruiseStaffService -- Assigning staff user 9dd42fa3-84ee-4eff-9724-22004d38d515 to cruise 105c6551-a120-4e80-86ae-aff4c8f38108 with role TOUR_GUIDE
+14:32:43.575 [main] INFO com.casms.ship.service.CruiseStaffService -- Assigning staff user d08b7c77-fc4e-4e37-8005-565228cca60f to cruise 7cacd8c2-1195-4244-b93d-2971bfe312a8 with role ONBOARD_STAFF
+14:32:43.586 [main] INFO com.casms.ship.service.CruiseStaffService -- Assigning staff user b32c8004-13e1-473b-928c-3d6874822b3f to cruise 5c929e4f-3430-4d3e-9652-5ddf5ac52e91 with role ONBOARD_STAFF
+14:32:43.601 [main] INFO com.casms.ship.service.CruiseStaffService -- Assigning staff user 8e272cf8-bd7e-4c51-8862-3aeb9cf1a93b to cruise 49c6d300-e9a4-4cc0-b5d1-e3919a82bb7a with role ONBOARD_STAFF
+14:32:43.649 [main] INFO com.casms.ship.service.CruiseStaffService -- Assigning staff user f9536fcc-42f2-4ec9-8ae2-9f643812fe7f to cruise 42930ef0-c560-442a-baa6-04cf23a60c14 with role ONBOARD_STAFF
+14:32:43.668 [main] INFO com.casms.ship.service.CruiseStaffService -- Assigning staff user ab18bd79-f744-4356-a1a4-77c508856dc1 to cruise 7159b2c2-d06f-4728-83c7-228da836ba70 with role CAPTAIN
+14:32:43.695 [main] INFO com.casms.ship.service.CruiseStaffService -- Relieved staff user f9f51f3e-5cc4-4369-bab8-e6dc75ad2ad0 from cruise 36a49c7d-3248-4df2-9b03-e4ad33ea35e4
+14:32:43.705 [main] INFO com.casms.ship.service.CruiseStaffService -- Assigning staff user c235f167-35fb-4c1d-9b62-240b66439e5c to cruise 5af49c76-7d2e-417f-9e89-d25d9787e712 with role SHIP_MANAGER
+14:32:43.760 [main] INFO com.casms.ship.service.CruiseStaffService -- Assigning staff user 9fce74d0-bd50-480e-b5d0-a8981671c6cb to cruise d12cdada-3d69-4781-9d89-2a42143a4856 with role SHIP_MANAGER
+14:32:43.770 [main] INFO com.casms.ship.service.CruiseStaffService -- Assigning staff user 673f441d-7f84-4faf-9fea-df612fc40693 to cruise fa247eb4-570d-465a-b68a-7db06441c148 with role FINANCE_OFFICER
+14:32:43.779 [main] INFO com.casms.ship.service.CruiseStaffService -- Assigning staff user 3bdc982d-798b-4146-8196-3c17a70fa044 to cruise 4beb6ec0-d4f7-4c53-bb56-1bba2495bdfb with role OPERATIONS_MANAGER
+14:32:43.789 [main] INFO com.casms.ship.service.CruiseStaffService -- Assigning staff user 71fe4337-f329-4439-b8d2-4ef01571346e to cruise d6550102-cdea-4f77-8da8-90ec7e9b53f8 with role ACTIVITY_SERVICE_MANAGER
+14:32:43.800 [main] INFO com.casms.ship.service.CruiseStaffService -- Assigning staff user cbfa0d5f-34f0-4b30-a37b-c3b7b274e74d to cruise 1ddf0966-6d18-4865-84a9-c3d8b274b915 with role BOOKING_AGENT
+14:32:43.809 [main] INFO com.casms.ship.service.CruiseStaffService -- Assigning staff user f82070bb-d729-4a4f-9eb9-3798789d8bc5 to cruise c66613ee-59f4-4086-b02e-5071c77ff1b6 with role TOUR_COORDINATOR
+14:32:43.818 [main] INFO com.casms.ship.service.CruiseStaffService -- Assigning staff user 615a6bcd-8f13-4d92-87ec-58c1d8d18f1e to cruise 9e4fe887-00e5-4a3f-9f7a-5e6442f8c0f2 with role PORT_COORDINATOR
+14:32:44.184 [main] INFO com.casms.identity.service.RolePermissionInitializer -- Initializing role permissions...
+14:32:44.192 [main] INFO com.casms.identity.service.RolePermissionInitializer -- Configured permissions for role: ADMIN (37 permissions)
+14:32:44.193 [main] INFO com.casms.identity.service.RolePermissionInitializer -- Configured permissions for role: CRUISE_MANAGER (69 permissions)
+14:32:44.193 [main] INFO com.casms.identity.service.RolePermissionInitializer -- Configured permissions for role: SHIP_MANAGER (50 permissions)
+14:32:44.194 [main] INFO com.casms.identity.service.RolePermissionInitializer -- Configured permissions for role: OPERATIONS_MANAGER (103 permissions)
+14:32:44.194 [main] INFO com.casms.identity.service.RolePermissionInitializer -- Configured permissions for role: BOOKING_AGENT (39 permissions)
+14:32:44.194 [main] INFO com.casms.identity.service.RolePermissionInitializer -- Configured permissions for role: POS (0 permissions)
+14:32:44.194 [main] INFO com.casms.identity.service.RolePermissionInitializer -- Configured permissions for role: HR_MANAGER (7 permissions)
+14:32:44.195 [main] INFO com.casms.identity.service.RolePermissionInitializer -- Configured permissions for role: ACTIVITY_SERVICE_MANAGER (61 permissions)
+14:32:44.195 [main] INFO com.casms.identity.service.RolePermissionInitializer -- Configured permissions for role: ONBOARD_STAFF (22 permissions)
+14:32:44.196 [main] INFO com.casms.identity.service.RolePermissionInitializer -- Configured permissions for role: FINANCE_OFFICER (12 permissions)
+14:32:44.196 [main] INFO com.casms.identity.service.RolePermissionInitializer -- Configured permissions for role: PASSENGER (29 permissions)
+14:32:44.196 [main] INFO com.casms.identity.service.RolePermissionInitializer -- Role permissions initialized successfully.

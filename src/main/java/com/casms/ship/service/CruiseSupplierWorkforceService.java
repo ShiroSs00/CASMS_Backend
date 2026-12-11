@@ -185,7 +185,12 @@ public class CruiseSupplierWorkforceService {
     public record WorkforceSummary(List<AssignmentDetail> assignments, AssignedManagers managers,
                                    List<AssignedCompanyStaff> companyStaff, List<String> blockers,
                                    ResolvedRequirement requirement,
-                                   boolean canEditManagers, List<String> managerEditBlockers) {
+                                   boolean canEditManagers, List<String> managerEditBlockers, String readinessStage) {
+        public WorkforceSummary(List<AssignmentDetail> assignments, AssignedManagers managers,
+                                List<AssignedCompanyStaff> companyStaff, List<String> blockers,
+                                ResolvedRequirement requirement, boolean canEditManagers, List<String> managerEditBlockers) {
+            this(assignments,managers,companyStaff,blockers,requirement,canEditManagers,managerEditBlockers,null);
+        }
         public WorkforceSummary(List<AssignmentDetail> assignments, AssignedManagers managers,
                                 List<AssignedCompanyStaff> companyStaff, List<String> blockers,
                                 ResolvedRequirement requirement) {
@@ -304,7 +309,7 @@ public class CruiseSupplierWorkforceService {
                 "SELECT EXISTS(SELECT 1 FROM \"Cruise\" WHERE cruise_id=? AND status='DRAFT')",
                 Boolean.class, cruiseId));
         var teams = teamCandidates(ctx, allowPlanning);
-        RequirementLookup req = resolveApprovedRequirement(jdbc, ctx);
+        RequirementLookup req = resolveEffectiveRequirement(jdbc, ctx);
         ResolvedRequirement resolved = req.requirement();
         List<String> reqBlockers = req.errorCode() == null ? List.of() : new ArrayList<>(List.of(req.errorCode()));
         if (resolved == null && allowPlanning && !"WORKFORCE_REQUIREMENT_AMBIGUOUS".equals(req.errorCode())) {
@@ -438,21 +443,29 @@ public class CruiseSupplierWorkforceService {
         if (!"DRAFT".equals(cruiseStatus)) {
             managerEditBlockers.add("CRUISE_NOT_DRAFT");
         }
-        if (Boolean.TRUE.equals(jdbc.queryForObject("""
+        boolean hasDispatchedStaffing = Boolean.TRUE.equals(jdbc.queryForObject("""
                 SELECT EXISTS (SELECT 1 FROM "StaffingRequest" WHERE cruise_id=?
                     AND status NOT IN ('CANCELLED','RETURNED'))
-                """, Boolean.class, cruiseId))) {
+                """, Boolean.class, cruiseId));
+        if (hasDispatchedStaffing) {
             managerEditBlockers.add("CRUISE_STAFFING_ALREADY_DISPATCHED");
         }
-        RequirementLookup req = resolveApprovedRequirement(jdbc, ctx);
+        RequirementLookup req = resolveEffectiveRequirement(jdbc, ctx);
+        // BR-01 / BR-06: Before preparation request is dispatched on a DRAFT cruise, return preparation-stage blockers
+        // (managers + validity of any already-selected packages + ambiguous config) without blocking on missing
+        // OPS-approved requirement or incomplete operational safety handover that happens in later stages.
+        boolean preparationStage = "DRAFT".equals(cruiseStatus) && !hasDispatchedStaffing;
+        List<String> stageBlockers = preparationStage
+                ? preparationBlockers(jdbc, cruiseId, true)
+                : readinessBlockers(cruiseId);
         return new WorkforceSummary(
                 new ArrayList<>(assignmentMap.values()),
                 managers,
                 staffList,
-                readinessBlockers(cruiseId),
+                stageBlockers,
                 req.requirement(),
                 managerEditBlockers.isEmpty(),
-                List.copyOf(managerEditBlockers));
+                List.copyOf(managerEditBlockers), preparationStage ? "PREPARATION" : "OPERATIONAL");
     }
 
     @Transactional
@@ -510,6 +523,17 @@ public class CruiseSupplierWorkforceService {
         return readinessBlockers(jdbc, cruiseId, true);
     }
 
+    /**
+     * BR-01 / BR-06: Preparation-submission stage validation (before dispatching preparation tasks to departments).
+     * Does NOT require an OPS-approved ShipWorkforceRequirement, does NOT require external roster, and does NOT
+     * require full operational package coverage or departure safety evidence upfront.
+     * Still validates assigned managers (when includeManagers=true), rejects ambiguous requirement configs,
+     * and validates any outsourced workforce packages that CRM has already selected.
+     */
+    public static List<String> preparationBlockers(JdbcTemplate jdbc, UUID cruiseId, boolean includeManagers) {
+        return evaluateWorkforceBlockers(jdbc, cruiseId, includeManagers, false);
+    }
+
     @Transactional(readOnly = true)
     public boolean workforceReady(UUID cruiseId) {
         return isWorkforceReady(jdbc, cruiseId);
@@ -520,9 +544,14 @@ public class CruiseSupplierWorkforceService {
     }
 
     public static List<String> readinessBlockers(JdbcTemplate jdbc, UUID cruiseId, boolean includeManagers) {
+        return evaluateWorkforceBlockers(jdbc, cruiseId, includeManagers, true);
+    }
+
+    private static List<String> evaluateWorkforceBlockers(
+            JdbcTemplate jdbc, UUID cruiseId, boolean includeManagers, boolean enforceOperationalReadiness) {
         List<String> blockers = new ArrayList<>();
         if (includeManagers) {
-            if (InternalStaffingStage.isV3(jdbc, cruiseId) && InternalStaffingStage.hasUncoveredWork(jdbc, cruiseId))
+            if (enforceOperationalReadiness && InternalStaffingStage.isV3(jdbc, cruiseId) && InternalStaffingStage.hasUncoveredWork(jdbc, cruiseId))
                 blockers.add("STAFF_INTERNAL_ASSIGNMENT_INCOMPLETE");
             for (var entry : List.of(
                     Map.entry("FINANCE_OFFICER", "V3_FINANCE_OFFICER_REQUIRED"),
@@ -540,8 +569,8 @@ public class CruiseSupplierWorkforceService {
             blockers.add("CRUISE_NOT_FOUND");
             return blockers;
         }
-        // WF-R05: Evaluate commercial readiness from active eligible workforce package assignments
-        // (no commercial roster join required; historical member credentials preserved for operational safety).
+        // WF-R05 / BR-02: Evaluate commercial readiness from active eligible workforce service package assignments
+        // (no external personnel roster required).
         var packageAssignments = jdbc.queryForList("""
                 SELECT a.assignment_id, a.offering_id, a.workforce_team_id,
                        COALESCE(a.workforce_package_code_snapshot, t.team_code, o.offering_code) AS pkg_code,
@@ -592,7 +621,9 @@ public class CruiseSupplierWorkforceService {
             String wfGroup = String.valueOf(pa.get("wf_group"));
             boolean isPlanEstimate = Boolean.TRUE.equals(pa.get("is_plan_estimate"));
             if (isPlanEstimate) {
-                blockers.add("WORKFORCE_PLANNING_ESTIMATE_NOT_APPROVED:" + code);
+                if (enforceOperationalReadiness) {
+                    blockers.add("WORKFORCE_PLANNING_ESTIMATE_NOT_APPROVED:" + code);
+                }
                 continue;
             }
             boolean supplierValid = "ACTIVE".equals(pa.get("supplier_status"))
@@ -696,10 +727,6 @@ public class CruiseSupplierWorkforceService {
             }
         }
 
-        if (captains != 1L) blockers.add("V3_CAPTAIN_REQUIRED");
-        if (crew <= 0L) blockers.add("V3_SHIP_CREW_REQUIRED");
-        if (hk <= 0L) blockers.add("V3_HOUSEKEEPING_REQUIRED");
-
         // Revalidate date-change staleness for all workforce assignments
         long staleWindowCount = jdbc.queryForObject("""
                 SELECT count(*) FROM "CruiseSupplyAssignment" a
@@ -709,6 +736,21 @@ public class CruiseSupplierWorkforceService {
                   AND (a.starts_at > c.departure_datetime OR a.ends_at < c.return_datetime)
                 """, Long.class, cruiseId);
         if (staleWindowCount > 0) blockers.add("WORKFORCE_SCHEDULE_WINDOW_STALE");
+
+        RequirementLookup reqLookup = resolveEffectiveRequirement(jdbc, ctx);
+        if ("WORKFORCE_REQUIREMENT_AMBIGUOUS".equals(reqLookup.errorCode())) {
+            blockers.add("WORKFORCE_REQUIREMENT_AMBIGUOUS");
+        }
+
+        if (!enforceOperationalReadiness) {
+            // Preparation-submission stage: do NOT block on missing OPS-approved requirement or incomplete
+            // outsourced package coverage / safety evidence yet.
+            return blockers;
+        }
+
+        if (captains != 1L) blockers.add("V3_CAPTAIN_REQUIRED");
+        if (crew <= 0L) blockers.add("V3_SHIP_CREW_REQUIRED");
+        if (hk <= 0L) blockers.add("V3_HOUSEKEEPING_REQUIRED");
 
         // Preserve already-approved pre-V55 dossiers that are PUBLISHED/IN_PROGRESS/COMPLETED (not re-opened/edited).
         boolean preV55ApprovedDossier = packageAssignments.isEmpty() && Boolean.TRUE.equals(jdbc.queryForObject("""
@@ -724,12 +766,12 @@ public class CruiseSupplierWorkforceService {
                 )
                 """, Boolean.class, cruiseId));
 
-        RequirementLookup reqLookup = resolveApprovedRequirement(jdbc, ctx);
-        if (reqLookup.errorCode() != null) {
-            if (!preV55ApprovedDossier) {
-                blockers.add(reqLookup.errorCode());
-            }
-        } else if (reqLookup.requirement() != null) {
+        // No approved alternate safety basis exists for new voyages without an effective requirement.
+        // Preserve the permissive preparation gate, but fail closed at final operational gates.
+        if (!preV55ApprovedDossier && reqLookup.errorCode() != null && !blockers.contains(reqLookup.errorCode())) {
+            blockers.add(reqLookup.errorCode());
+        }
+        if (!preV55ApprovedDossier && reqLookup.requirement() != null) {
             ResolvedRequirement req = reqLookup.requirement();
             if (crew < req.minCrew()) {
                 blockers.add("WORKFORCE_CREW_BELOW_REQUIREMENT:required=" + req.minCrew() + ",actual=" + crew);
@@ -745,10 +787,16 @@ public class CruiseSupplierWorkforceService {
                     blockers.add("WORKFORCE_ROLE_SHORTAGE:" + role + ":required=" + required + ",actual=" + actual);
                 }
             }
-            // WF-R05 Mandatory Operational Safety Boundary:
-            // Commercial role counts NEVER satisfy mandatory operational safety/certificate verification.
-            // Require verified CruiseWorkforceSafetyEvidence (or legacy verified member credentials on historical trips).
-            if (!req.credentialRequirements().isEmpty()) {
+        }
+
+        // BR-05 Mandatory Operational Safety Boundary:
+        // Removing OPS approval of ShipWorkforceRequirement NEVER removes operational safety evidence verification
+        // at readiness/approval/departure. Require verified CruiseWorkforceSafetyEvidence (or legacy verified credentials).
+        if (!preV55ApprovedDossier) {
+            boolean currentV3 = InternalStaffingStage.isV3(jdbc, cruiseId);
+            boolean requireSafetyEvidence = currentV3 || reqLookup.requirement() == null
+                    || !reqLookup.requirement().credentialRequirements().isEmpty();
+            if (requireSafetyEvidence) {
                 boolean hasVerifiedSafetyEvidence = Boolean.TRUE.equals(jdbc.queryForObject("""
                         SELECT EXISTS (
                             SELECT 1 FROM "CruiseWorkforceSafetyEvidence"
@@ -762,8 +810,8 @@ public class CruiseSupplierWorkforceService {
                         )
                         """, Boolean.class, cruiseId));
                 if (!hasVerifiedSafetyEvidence) {
-                    // Check legacy historical member credentials compatibility
-                    Long legacyValidCrewCreds = jdbc.queryForObject("""
+                    boolean legacyCompatibility = !currentV3 && reqLookup.requirement() != null;
+                    Long legacyValidCrewCreds = legacyCompatibility ? jdbc.queryForObject("""
                             SELECT COUNT(DISTINCT m.member_id)
                             FROM "CruiseSupplyAssignment" a
                             JOIN "CruiseSupplierWorkforceMember" cm ON cm.assignment_id=a.assignment_id AND cm.status='ASSIGNED'
@@ -774,8 +822,8 @@ public class CruiseSupplierWorkforceService {
                               AND nullif(btrim(m.credential_reference),'') IS NOT NULL
                               AND m.credential_valid_until >= ((c.return_datetime - interval '1 microsecond')
                                   AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
-                            """, Long.class, cruiseId);
-                    if (legacyValidCrewCreds == null || legacyValidCrewCreds < req.minCrew()) {
+                            """, Long.class, cruiseId) : null;
+                    if (!legacyCompatibility || legacyValidCrewCreds == null || legacyValidCrewCreds < reqLookup.requirement().minCrew()) {
                         blockers.add("WORKFORCE_OPERATIONAL_SAFETY_EVIDENCE_REQUIRED");
                     }
                 }
@@ -797,13 +845,24 @@ public class CruiseSupplierWorkforceService {
         return null;
     }
 
-    public static ResolvedRequirement resolveApprovedRequirementForCruise(JdbcTemplate jdbc, UUID cruiseId) {
+    public static ResolvedRequirement resolveEffectiveRequirementForCruise(JdbcTemplate jdbc, UUID cruiseId) {
         CruiseContext ctx = loadCruiseContextOrNull(jdbc, cruiseId);
         if (ctx == null) return null;
-        return resolveApprovedRequirement(jdbc, ctx).requirement();
+        return resolveEffectiveRequirement(jdbc, ctx).requirement();
     }
 
-    private static RequirementLookup resolveApprovedRequirement(JdbcTemplate jdbc, CruiseContext ctx) {
+    /** Backward-compatible alias for resolveEffectiveRequirementForCruise. */
+    public static ResolvedRequirement resolveApprovedRequirementForCruise(JdbcTemplate jdbc, UUID cruiseId) {
+        return resolveEffectiveRequirementForCruise(jdbc, cruiseId);
+    }
+
+    /**
+     * BR-01 / BR-03: Resolves effective ShipWorkforceRequirement configuration (status IN ('ACTIVE','APPROVED')).
+     * Never auto-promotes ESTIMATE or DRAFT. Missing configuration remains diagnostic at preparation and blocks final
+     * operational gates until a verified replacement safety policy exists. Reports WORKFORCE_REQUIREMENT_AMBIGUOUS
+     * when multiple effective configs tie at the exact same specificity and capacity.
+     */
+    private static RequirementLookup resolveEffectiveRequirement(JdbcTemplate jdbc, CruiseContext ctx) {
         if (ctx.shipId() == null) return new RequirementLookup(null, "WORKFORCE_REQUIREMENT_MISSING");
         // Effective window MUST cover the entire cruise (depDate through retDate)!
         var rows = jdbc.queryForList("""
@@ -813,7 +872,8 @@ public class CruiseSupplierWorkforceService {
                        credential_requirements::text AS cred_req_json,
                        evidence, business_version, predecessor_id
                 FROM "ShipWorkforceRequirement"
-                WHERE status='APPROVED'
+                WHERE status IN ('ACTIVE', 'APPROVED')
+                  AND (status='APPROVED' OR (activated_by IS NOT NULL AND activated_at IS NOT NULL))
                   AND effective_from <= ?
                   AND (effective_to IS NULL OR effective_to > ?)
                   AND (traffic_scope='ALL' OR traffic_scope=?)
@@ -869,10 +929,13 @@ public class CruiseSupplierWorkforceService {
 
     private static String requirementUnavailableReason(JdbcTemplate jdbc, CruiseContext ctx) {
         var candidates = jdbc.queryForList("""
-                SELECT status, effective_from, effective_to, traffic_scope FROM "ShipWorkforceRequirement"
+                SELECT status, effective_from, effective_to, traffic_scope, activated_by, activated_at FROM "ShipWorkforceRequirement"
                 WHERE ship_id=? OR (ship_id IS NULL AND ship_type_id=?)
                 """, ctx.shipId(), ctx.shipTypeId());
-        var approved = candidates.stream().filter(r -> "APPROVED".equals(r.get("status"))).toList();
+        var effective = candidates.stream().filter(r -> Set.of("ACTIVE","APPROVED").contains(r.get("status"))).toList();
+        var approved = effective.stream().filter(r -> "APPROVED".equals(r.get("status"))
+                || r.get("activated_by") != null && r.get("activated_at") != null).toList();
+        if (approved.isEmpty() && !effective.isEmpty()) return "WORKFORCE_REQUIREMENT_PROVENANCE_REQUIRED";
         if (approved.isEmpty()) return candidates.stream().anyMatch(r -> "ESTIMATE".equals(r.get("status")))
                 ? "WORKFORCE_REQUIREMENT_ESTIMATE_ONLY" : "WORKFORCE_REQUIREMENT_MISSING";
         var matchingScope = approved.stream().filter(r -> "ALL".equals(r.get("traffic_scope"))
@@ -1470,8 +1533,8 @@ public class CruiseSupplierWorkforceService {
             validateSharedPoolCapacity(sharedPoolId, ctx, orderedQuantity, totalHeadcount, excludeAssignmentId);
         }
 
-        // Resolve requirement evidence snapshot (prefer APPROVED; allow PLAN_REQUIREMENT fallback in planningMode)
-        RequirementLookup req = resolveApprovedRequirement(jdbc, ctx);
+        // Resolve effective requirement evidence snapshot (ACTIVE/APPROVED; allow PLAN_REQUIREMENT fallback in planningMode)
+        RequirementLookup req = resolveEffectiveRequirement(jdbc, ctx);
         ResolvedRequirement resolvedReq = req.requirement();
         if (resolvedReq == null && planningMode && !"WORKFORCE_REQUIREMENT_AMBIGUOUS".equals(req.errorCode())) {
             resolvedReq = resolvePlanningRequirementFallback(jdbc, ctx);

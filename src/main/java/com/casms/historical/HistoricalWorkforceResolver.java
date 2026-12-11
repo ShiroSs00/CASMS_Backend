@@ -179,22 +179,22 @@ public class HistoricalWorkforceResolver {
                     ? java.sql.Timestamp.from(requiredAsOfTs)
                     : java.sql.Timestamp.from(requiredAsOf.plusDays(1).atStartOfDay(CONTRACT_ZONE).toInstant());
 
-            // HR-03 / A10: Enforce historical effective_from and NON-NULL approval chronology
+            // HR-03 / A10 / BE-WF-05: Support both effective ACTIVE configs and historical APPROVED configs
             var reqCandidates = jdbc.queryForList("""
                     SELECT requirement_id, requirement_code, revision, ship_id, ship_type_id, traffic_scope,
                            max_service_passengers, min_crew, min_housekeeping,
                            minimum_role_counts::text AS min_roles_json
                     FROM "ShipWorkforceRequirement"
-                    WHERE status='APPROVED'
-                      AND approved_at IS NOT NULL
-                      AND approved_at <= ?
+                    WHERE status IN ('ACTIVE', 'APPROVED')
+                      AND CASE WHEN status='ACTIVE' THEN activated_by IS NOT NULL AND activated_at IS NOT NULL AND activated_at <= ?
+                               ELSE approved_at IS NOT NULL AND approved_at <= ? END
                       AND effective_from <= ?
                       AND (effective_to IS NULL OR effective_to > ?)
                       AND (traffic_scope='ALL' OR traffic_scope=?)
                       AND (ship_id=? OR (ship_id IS NULL AND ship_type_id=?))
                       AND max_service_passengers >= ?
                     ORDER BY (ship_id IS NOT NULL) DESC, (traffic_scope=?) DESC, max_service_passengers ASC, requirement_code ASC
-                    """, asOfSqlTs, java.sql.Date.valueOf(requiredAsOf), java.sql.Date.valueOf(requiredAsOf),
+                    """, asOfSqlTs, asOfSqlTs, java.sql.Date.valueOf(requiredAsOf), java.sql.Date.valueOf(requiredAsOf),
                     scope, shipId, shipTypeId, requestedPax, scope);
             if (reqCandidates.isEmpty() && simulationMode) {
                 // FINAL-03: Resolve simulated requirement from casms_workforce_input.voyage_requirement_candidate

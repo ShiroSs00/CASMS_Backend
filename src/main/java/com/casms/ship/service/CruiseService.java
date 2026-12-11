@@ -1157,7 +1157,7 @@ public class CruiseService {
                     "MISSING", null, null, 0, true, List.of(),
                     invalidatedSections, List.copyOf(reviewAreas), List.of());
         }
-        var requirement = CruiseSupplierWorkforceService.resolveApprovedRequirementForCruise(jdbc, cruiseId);
+        var requirement = CruiseSupplierWorkforceService.resolveEffectiveRequirementForCruise(jdbc, cruiseId);
         String reqStatus = requirement != null ? "MATCHED" : "MISSING";
         String reqCode = requirement != null ? requirement.requirementCode() : null;
         Integer reqMaxPax = requirement != null ? requirement.maxServicePassengers() : null;
@@ -1168,8 +1168,11 @@ public class CruiseService {
                   AND status IN ('DRAFT','CONFIRMED')
                 """, Integer.class, cruiseId);
         int teamCount = selectedTeams == null ? 0 : selectedTeams;
-        List<String> wfBlockers = CruiseSupplierWorkforceService.readinessBlockers(jdbc, cruiseId, false);
-        boolean teamsStillEligible = wfBlockers.stream().noneMatch(b -> b.startsWith("WORKFORCE_TEAM_"));
+        // BR-01 / BR-06: Re-evaluate selected workforce packages on passenger scale change without deleting them
+        // and without treating missing OPS-approved requirement as a default blocker.
+        List<String> wfBlockers = CruiseSupplierWorkforceService.preparationBlockers(jdbc, cruiseId, false);
+        boolean teamsStillEligible = wfBlockers.stream().noneMatch(b -> b.startsWith("WORKFORCE_TEAM_")
+                || b.startsWith("WORKFORCE_PACKAGE_") || b.startsWith("WORKFORCE_CONTRACT_"));
         List<String> combinedBlockers = new ArrayList<>(wfBlockers);
         if (cruisePreparationService != null) {
             combinedBlockers.addAll(cruisePreparationService.economicsConsistencyBlockers(cruiseId));

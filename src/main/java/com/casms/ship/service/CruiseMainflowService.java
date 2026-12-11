@@ -507,7 +507,7 @@ public class CruiseMainflowService {
             if (includeAllV3Keys || !wfTeams.isEmpty() || (submitted != null && submitted.has("workforceTeamsV3"))) {
                 out.put("workforceTeamsV3", wfTeams);
             }
-            var wfReq = CruiseSupplierWorkforceService.resolveApprovedRequirementForCruise(jdbc, id);
+            var wfReq = CruiseSupplierWorkforceService.resolveEffectiveRequirementForCruise(jdbc, id);
             if (includeAllV3Keys || wfReq != null || (submitted != null && submitted.has("workforceRequirementV3"))) {
                 com.fasterxml.jackson.databind.JsonNode requirementNode = mapper.valueToTree(wfReq);
                 if (Set.of("SUBMITTED", "APPROVED").contains(status(review)) && submitted != null) {

@@ -70,7 +70,8 @@ public class SupplierWorkforceTeamService {
                                   String status, UUID approvedBy, Instant approvedAt,
                                   boolean planningReady, boolean operationalReady, String dataOrigin,
                                   boolean canEdit, boolean canApprove, List<String> blockers,
-                                  UUID predecessorId, int businessVersion, String effectiveStatus) {}
+                                  UUID predecessorId, int businessVersion, String effectiveStatus,
+                                  UUID activatedBy, Instant activatedAt) {}
 
     public record RequirementInput(String requirementCode, UUID shipTypeId, UUID shipId, String trafficScope,
                                    int maxServicePassengers, int minCrew, int minHousekeeping,
@@ -176,43 +177,9 @@ public class SupplierWorkforceTeamService {
 
     @Transactional
     public TeamView replaceMembers(UUID supplierId, UUID teamId, List<UUID> memberIds, long expectedRevision) {
-        requireSupplierExists(supplierId);
-        var row = lockTeamRow(supplierId, teamId);
-        long currentRev = ((Number) row.get("revision")).longValue();
-        String status = String.valueOf(row.get("status"));
-        if ("RETIRED".equals(status)) {
-            throw conflict("WORKFORCE_TEAM_RETIRED", "Không thể cập nhật roster cho đội ngũ đã ngừng sử dụng.");
-        }
-        if (expectedRevision != currentRev) {
-            throw conflict("WORKFORCE_TEAM_REVISION_STALE", "Phiên bản đội ngũ đã thay đổi; vui lòng tải lại.");
-        }
-        String teamType = String.valueOf(row.get("team_type"));
-        requireTeamCapability(supplierId, teamType);
-        List<UUID> distinct = memberIds == null ? List.of() : memberIds.stream().distinct().sorted().toList();
-        for (UUID memberId : distinct) {
-            var memberRows = jdbc.queryForList("""
-                    SELECT position_code FROM "SupplierWorkforceMember"
-                    WHERE member_id=? AND supplier_id=?
-                    """, memberId, supplierId);
-            if (memberRows.isEmpty()) {
-                throw invalid("WORKFORCE_MEMBER_SUPPLIER_MISMATCH",
-                        "Thành viên " + memberId + " không thuộc nhà cung cấp này.");
-            }
-            String pos = normalize(String.valueOf(memberRows.getFirst().get("position_code")));
-            if (!positionMatchesTeamType(pos, teamType)) {
-                throw invalid("WORKFORCE_MEMBER_POSITION_MISMATCH",
-                        "Chức danh " + pos + " không phù hợp với loại đội ngũ " + teamType + ".");
-            }
-        }
-        jdbc.update("DELETE FROM \"SupplierWorkforceTeamMember\" WHERE team_id=?", teamId);
-        for (UUID memberId : distinct) {
-            jdbc.update("INSERT INTO \"SupplierWorkforceTeamMember\" (team_id, member_id) VALUES (?, ?)", teamId, memberId);
-        }
-        jdbc.update("UPDATE \"SupplierWorkforceTeam\" SET revision=revision+1 WHERE team_id=?", teamId);
-        if ("ACTIVE".equals(status)) {
-            validateActivationRequirements(supplierId, teamId);
-        }
-        return readTeam(supplierId, teamId);
+        // BR-02: CASMS manages outsourced workforce as service packages, not supplier-employed individual rosters.
+        throw new BusinessException(HttpStatus.GONE, "WORKFORCE_EXTERNAL_ROSTER_RETIRED",
+                "CASMS quản lý nhân lực thuê ngoài theo gói dịch vụ của nhà cung cấp, không quản lý danh sách nhân viên cá nhân của nhà cung cấp.");
     }
 
     @Transactional
@@ -248,7 +215,7 @@ public class SupplierWorkforceTeamService {
                 SELECT requirement_id, requirement_code, revision, ship_type_id, ship_id, traffic_scope,
                        max_service_passengers, min_crew, min_housekeeping, minimum_role_counts::text,
                        credential_requirements::text, evidence, effective_from, effective_to,
-                       status, approved_by, approved_at, predecessor_id, business_version
+                       status, approved_by, approved_at, predecessor_id, business_version, activated_by, activated_at
                 FROM "ShipWorkforceRequirement"
                 WHERE 1=1
                 """);
@@ -284,8 +251,13 @@ public class SupplierWorkforceTeamService {
             }
         }
         RequirementView saved = requirementId == null ? createRequirement(input) : updateRequirement(requirementId, input);
-        return intent == SaveIntent.SAVE_AND_APPLY
-                ? approveRequirement(saved.requirementId(), saved.revision(), actor) : saved;
+        if (intent == SaveIntent.SAVE_AND_APPLY || intent == null && saved.canApprove()) {
+            return approveRequirement(saved.requirementId(), saved.revision(), actor);
+        }
+        if (intent == null && saved.blockers().contains("WORKFORCE_REQUIREMENT_SCOPE_OVERLAP")) {
+            throw conflict("WORKFORCE_REQUIREMENT_SCOPE_OVERLAP", "Phạm vi hiệu lực trùng với định biên đang áp dụng.");
+        }
+        return saved;
     }
 
     @Transactional
@@ -293,7 +265,7 @@ public class SupplierWorkforceTeamService {
                                             CasmsPrincipal actor) {
         jdbc.execute("LOCK TABLE \"ShipWorkforceRequirement\" IN SHARE ROW EXCLUSIVE MODE");
         var previous = lockRequirementRow(predecessorId);
-        if (!"APPROVED".equals(previous.get("status"))) {
+        if (!Set.of("ACTIVE","APPROVED").contains(previous.get("status"))) {
             throw conflict("WORKFORCE_REQUIREMENT_SUCCESSOR_SOURCE_INVALID", "Chỉ tạo phiên bản mới từ định biên đã xác nhận áp dụng.");
         }
         if (input.expectedRevision() == null || input.expectedRevision() != ((Number) previous.get("revision")).longValue()) {
@@ -347,7 +319,7 @@ public class SupplierWorkforceTeamService {
         var row = lockRequirementRow(requirementId);
         String status = String.valueOf(row.get("status"));
         long currentRev = ((Number) row.get("revision")).longValue();
-        if ("APPROVED".equals(status) || "RETIRED".equals(status)) {
+        if (Set.of("ACTIVE","APPROVED","RETIRED").contains(status)) {
             throw conflict("WORKFORCE_REQUIREMENT_IMMUTABLE", "Định mức đã duyệt hoặc ngừng sử dụng không thể sửa trực tiếp.");
         }
         if (input.expectedRevision() != null && input.expectedRevision() != currentRev) {
@@ -380,14 +352,13 @@ public class SupplierWorkforceTeamService {
         String status = String.valueOf(row.get("status"));
         long currentRev = ((Number) row.get("revision")).longValue();
         if ("RETIRED".equals(status)) {
-            throw conflict("WORKFORCE_REQUIREMENT_RETIRED", "Không thể duyệt định mức đã RETIRED.");
-        }
-        if ("APPROVED".equals(status)) {
-            throw conflict("WORKFORCE_REQUIREMENT_ALREADY_APPROVED", "Định mức đã được phê duyệt và không thể duyệt lại.");
+            throw conflict("WORKFORCE_REQUIREMENT_RETIRED", "Không thể kích hoạt định mức đã RETIRED.");
         }
         if (expectedRevision != null && expectedRevision != currentRev) {
             throw conflict("WORKFORCE_REQUIREMENT_REVISION_STALE", "Phiên bản định mức đã thay đổi.");
         }
+        if ("APPROVED".equals(status) || "ACTIVE".equals(status) && row.get("activated_by") != null && row.get("activated_at") != null)
+            return readRequirement(requirementId);
         UUID shipId = (UUID) row.get("ship_id");
         UUID shipTypeId = (UUID) row.get("ship_type_id");
         String trafficScope = row.get("traffic_scope") == null ? null : String.valueOf(row.get("traffic_scope"));
@@ -406,18 +377,25 @@ public class SupplierWorkforceTeamService {
             String primary = blockers.getFirst();
             if ("WORKFORCE_REQUIREMENT_SCOPE_OVERLAP".equals(primary)) {
                 throw new BusinessException(HttpStatus.CONFLICT, primary,
-                        "Đã tồn tại định mức APPROVED trùng phạm vi tàu/loại tàu, tuyến và khoảng thời gian hiệu lực.",
+                        "Đã tồn tại cấu hình định biên hiệu lực trùng phạm vi tàu/loại tàu, tuyến và khoảng thời gian hiệu lực.",
                         Map.of("blockers", blockers));
             }
             throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, primary,
                     requirementBlockerMessage(primary),
                     Map.of("blockers", blockers));
         }
+        if (actor == null || actor.getUserId() == null) {
+            throw new BusinessException(HttpStatus.FORBIDDEN,"AUTH_REQUIRED","Cần xác định người xác nhận áp dụng.");
+        }
         jdbc.update("""
                 UPDATE "ShipWorkforceRequirement"
-                SET status='APPROVED', approved_by=?, approved_at=now(), revision=revision+1
+                SET status='ACTIVE', activated_by=?, activated_at=now(), revision=revision+1
                 WHERE requirement_id=?
                 """, actor.getUserId(), requirementId);
+        jdbc.update("""
+                INSERT INTO audit_log (audit_id,actor_user_id,action,entity_type,entity_id,result,detail,occurred_at)
+                VALUES (?,?,'WORKFORCE_REQUIREMENT_APPLIED','ShipWorkforceRequirement',?,'SUCCESS',?,now())
+                """, UUID.randomUUID(),actor.getUserId(),requirementId, "revision=" + (currentRev+1));
         return readRequirement(requirementId);
     }
 
@@ -632,7 +610,7 @@ public class SupplierWorkforceTeamService {
                 SELECT requirement_id, status, revision, ship_id, ship_type_id, traffic_scope,
                        max_service_passengers, min_crew, min_housekeeping,
                        minimum_role_counts::text AS minimum_role_counts_json,
-                       evidence, effective_from, effective_to, business_version
+                       evidence, effective_from, effective_to, business_version, activated_by, activated_at
                 FROM "ShipWorkforceRequirement"
                 WHERE requirement_id=? FOR UPDATE
                 """, requirementId);
@@ -641,7 +619,8 @@ public class SupplierWorkforceTeamService {
     }
 
     private TeamView readTeam(UUID supplierId, UUID teamId) {
-        List<TeamMemberView> members = readTeamMembers(teamId);
+        // BR-02: Active service package workflow does not require or expose individual external personnel rosters.
+        List<TeamMemberView> members = List.of();
         return jdbc.query("""
                 SELECT t.team_id, t.supplier_id, s.supplier_name, t.team_code, t.team_name, t.team_type,
                        t.offering_id, t.ship_type_id, t.ship_id, t.traffic_scope,
@@ -668,7 +647,6 @@ public class SupplierWorkforceTeamService {
             List<String> blockers = new ArrayList<>();
             if (!opReady) {
                 blockers.add("TEAM_STATUS_" + st);
-                if (members.size() < plannedHc) blockers.add("WORKFORCE_ROSTER_MISSING");
             }
             return new TeamView(
                     rs.getObject(1, UUID.class),
@@ -742,7 +720,7 @@ public class SupplierWorkforceTeamService {
                 SELECT requirement_id, requirement_code, revision, ship_type_id, ship_id, traffic_scope,
                        max_service_passengers, min_crew, min_housekeeping, minimum_role_counts::text,
                        credential_requirements::text, evidence, effective_from, effective_to,
-                       status, approved_by, approved_at, predecessor_id, business_version
+                       status, approved_by, approved_at, predecessor_id, business_version, activated_by, activated_at
                 FROM "ShipWorkforceRequirement"
                 WHERE requirement_id=?
                 """, (rs, i) -> mapRequirement(rs), requirementId).stream().findFirst()
@@ -765,6 +743,7 @@ public class SupplierWorkforceTeamService {
         LocalDate effectiveTo = rs.getObject(14, LocalDate.class);
         String st = rs.getString(15);
         String effectiveStatus = effectiveStatus(st, effectiveFrom, effectiveTo, LocalDate.now(java.time.ZoneId.of("Asia/Ho_Chi_Minh")));
+        if ("ACTIVE".equals(st) && (rs.getObject(20) == null || rs.getTimestamp(21) == null)) effectiveStatus = "UNVERIFIED";
         boolean opReady = "EFFECTIVE".equals(effectiveStatus);
         boolean planReady = opReady || ("ESTIMATE".equals(st) && Boolean.TRUE.equals(jdbc.queryForObject("""
                 SELECT EXISTS (
@@ -773,12 +752,13 @@ public class SupplierWorkforceTeamService {
                 )
                 """, Boolean.class, code)));
         boolean canEdit = "ESTIMATE".equals(st) || "DRAFT".equals(st);
-        List<String> blockers = canEdit
+        boolean canConfirm = canEdit || "ACTIVE".equals(st) && "UNVERIFIED".equals(effectiveStatus);
+        List<String> blockers = canConfirm
                 ? evaluateRequirementApprovalBlockers(
                         requirementId, shipId, shipTypeId, trafficScope, maxPax, minCrew, minHk,
                         roleCounts, evidence, effectiveFrom, effectiveTo, st)
                 : List.of();
-        boolean canApprove = canEdit && blockers.isEmpty();
+        boolean canApprove = canConfirm && blockers.isEmpty();
         return new RequirementView(
                 requirementId,
                 code,
@@ -798,14 +778,15 @@ public class SupplierWorkforceTeamService {
                 rs.getObject(16, UUID.class),
                 approvedTs == null ? null : approvedTs.toInstant(),
                 planReady, opReady, "ESTIMATE".equals(st) ? "ESTIMATE" : "OPERATIONAL",
-                canEdit, canApprove, blockers, rs.getObject(18, UUID.class), rs.getInt(19), effectiveStatus);
+                canEdit, canApprove, blockers, rs.getObject(18, UUID.class), rs.getInt(19), effectiveStatus,
+                rs.getObject(20,UUID.class), rs.getTimestamp(21) == null ? null : rs.getTimestamp(21).toInstant());
     }
 
     static String effectiveStatus(String status, LocalDate from, LocalDate to, LocalDate today) {
         if ("ESTIMATE".equals(status)) return "ESTIMATE";
         if ("DRAFT".equals(status)) return "DRAFT";
         if ("RETIRED".equals(status)) return "RETIRED";
-        if (!"APPROVED".equals(status) || from == null) return "UNKNOWN";
+        if (!Set.of("ACTIVE","APPROVED").contains(status) || from == null) return "UNKNOWN";
         if (today.isBefore(from)) return "SCHEDULED";
         if (to != null && !today.isBefore(to)) return "EXPIRED";
         return "EFFECTIVE";
@@ -842,11 +823,11 @@ public class SupplierWorkforceTeamService {
         if (effectiveFrom == null || (effectiveTo != null && !effectiveTo.isAfter(effectiveFrom))) {
             blockers.add("WORKFORCE_REQUIREMENT_DATES_INVALID");
         }
-        if (blockers.isEmpty() && ("DRAFT".equals(status) || "ESTIMATE".equals(status))) {
+        if (blockers.isEmpty() && ("ACTIVE".equals(status) || "DRAFT".equals(status) || "ESTIMATE".equals(status))) {
             Boolean overlaps = jdbc.queryForObject("""
                     SELECT EXISTS (
                         SELECT 1 FROM "ShipWorkforceRequirement" r
-                        WHERE r.status = 'APPROVED'
+                        WHERE r.status IN ('ACTIVE', 'APPROVED')
                           AND r.requirement_id <> ?
                           AND r.ship_id IS NOT DISTINCT FROM ?
                           AND r.ship_type_id IS NOT DISTINCT FROM ?

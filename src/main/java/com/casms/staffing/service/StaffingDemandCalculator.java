@@ -15,7 +15,18 @@ import java.util.List;
 @Component
 public class StaffingDemandCalculator {
 
+    public enum WorkforceDemandCategory {
+        INTERNAL_STAFF,
+        OUTSOURCED_SERVICE_PACKAGE
+    }
+
     public record DemandInterval(Instant startsAt, Instant endsAt, int requiredStaffCount) {}
+
+    public record CategorizedDemandInterval(
+            WorkforceDemandCategory category,
+            Instant startsAt,
+            Instant endsAt,
+            int requiredCount) {}
 
     public record DemandSegment(Instant startsAt, Instant endsAt, int concurrentStaff) {}
 
@@ -24,6 +35,33 @@ public class StaffingDemandCalculator {
             Instant peakStartsAt,
             Instant peakEndsAt,
             List<DemandSegment> segments) {}
+
+    public record SeparatedDemandResult(
+            ConcurrentDemandResult internalStaffDemand,
+            ConcurrentDemandResult outsourcedServicePackageDemand) {}
+
+    /**
+     * BR-02 / BR-04: Strictly separates internal CASMS employee staffing demand from outsourced
+     * supplier workforce service package demand so outsourced headcount is never mixed into internal Employee counts.
+     */
+    public SeparatedDemandResult calculateSeparated(List<CategorizedDemandInterval> intervals) {
+        if (intervals == null || intervals.isEmpty()) {
+            var empty = new ConcurrentDemandResult(0, null, null, List.of());
+            return new SeparatedDemandResult(empty, empty);
+        }
+        List<DemandInterval> internal = new ArrayList<>();
+        List<DemandInterval> outsourced = new ArrayList<>();
+        for (var item : intervals) {
+            if (item == null || item.category() == null) continue;
+            var di = new DemandInterval(item.startsAt(), item.endsAt(), item.requiredCount());
+            if (item.category() == WorkforceDemandCategory.INTERNAL_STAFF) {
+                internal.add(di);
+            } else {
+                outsourced.add(di);
+            }
+        }
+        return new SeparatedDemandResult(calculate(internal), calculate(outsourced));
+    }
 
     private record SweepEvent(Instant timestamp, int kindOrder, int delta) {}
 
