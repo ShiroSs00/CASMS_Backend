@@ -8,9 +8,11 @@ public final class AssignedCruiseManagers {
         return """
                 EXISTS (SELECT 1 FROM "CruiseStaff" selected
                     JOIN "User" active_user ON active_user.user_id=selected.user_id AND active_user.status='ACTIVE'
+                    JOIN "Employee" active_employee ON active_employee.user_id=selected.user_id AND active_employee.status='ACTIVE'
                     JOIN "UserRole" active_user_role ON active_user_role.user_id=selected.user_id AND active_user_role.role='%s'
                     WHERE selected.cruise_id=%s AND selected.user_id=%s
-                      AND selected.status='ACTIVE' AND selected.role_in_cruise='%s')
+                      AND selected.status='ACTIVE' AND selected.role_in_cruise='%s'
+                      AND NOT EXISTS (SELECT 1 FROM "UserRole" adm WHERE adm.user_id=selected.user_id AND adm.role='ADMIN'))
                 """.formatted(role, cruiseId, userId, role);
     }
 

@@ -36,13 +36,17 @@ class CruiseStaffWorkServiceTest {
 
     @BeforeEach
     void activeEmployeeOnCruise() {
-        when(jdbc.queryForList(contains("FROM \"Cruise\""), eq(String.class), eq(cruise)))
+        lenient().when(jdbc.queryForList(contains("FROM \"Cruise\""), eq(String.class), eq(cruise)))
                 .thenReturn(List.of("PUBLISHED"));
-        when(jdbc.queryForList(contains("FROM \"User\""), eq(String.class), eq(user)))
+        lenient().when(jdbc.queryForList(contains("FROM \"User\""), eq(String.class), eq(user)))
                 .thenReturn(List.of("ACTIVE"));
-        when(jdbc.queryForObject(contains("FROM \"UserRole\""), eq(Boolean.class), eq(user)))
+        lenient().when(jdbc.queryForObject(contains("FROM \"UserRole\""), eq(Boolean.class), eq(user)))
                 .thenReturn(true);
-        when(jdbc.queryForList(contains("FROM \"CruiseStaff\""), eq(UUID.class), eq(cruise), eq(user)))
+        lenient().when(jdbc.queryForObject(contains("FROM \"Employee\""), eq(Boolean.class), eq(user)))
+                .thenReturn(true);
+        lenient().when(jdbc.queryForObject(contains("csa.source_type = 'OUTSOURCED'"), eq(Boolean.class), any(), any(), any()))
+                .thenReturn(false);
+        lenient().when(jdbc.queryForList(contains("FROM \"CruiseStaff\""), eq(UUID.class), eq(cruise), eq(user)))
                 .thenReturn(List.of(staff));
     }
 
@@ -131,5 +135,61 @@ class CruiseStaffWorkServiceTest {
         assertEquals("STAFF_WORK_TIME_CONFLICT", error.getCode());
         verify(jdbc, never()).update(contains("SET ended_at = now()"), eq(actor), eq(staff));
         verify(jdbc, never()).update(contains("INSERT"), eq(staff), eq(occurrence), eq(actor));
+    }
+
+    @Test
+    void inactiveEmployeeCannotBeAssignedToServiceOrOperationalWindow() {
+        when(jdbc.queryForObject(contains("FROM \"Employee\""), eq(Boolean.class), eq(user)))
+                .thenReturn(false);
+
+        var err1 = assertThrows(BusinessException.class,
+                () -> work.assignService(cruise, user, occurrence, actor));
+        assertEquals("EMPLOYEE_PROFILE_REQUIRED", err1.getCode());
+
+        var err2 = assertThrows(BusinessException.class,
+                () -> work.assignOperationalWindow(cruise, user, occurrence, actor));
+        assertEquals("EMPLOYEE_PROFILE_REQUIRED", err2.getCode());
+
+        verify(jdbc, never()).update(contains("INSERT"), any(), any(), any());
+    }
+
+    @Test
+    void supplierExecutedServiceRejectsInternalOperationalWindowAssignment() {
+        UUID windowId = UUID.randomUUID();
+        when(jdbc.queryForList(contains("FROM \"CruiseServiceOperationalWindow\""), eq(UUID.class),
+                eq(windowId), eq(cruise))).thenReturn(List.of(occurrence));
+        when(jdbc.queryForObject(contains("csa.source_type = 'OUTSOURCED'"), eq(Boolean.class),
+                eq(cruise), eq(occurrence), eq(occurrence))).thenReturn(true);
+
+        var error = assertThrows(BusinessException.class,
+                () -> work.assignOperationalWindow(cruise, user, windowId, actor));
+
+        assertEquals("SERVICE_SUPPLIER_EXECUTED", error.getCode());
+        verify(jdbc, never()).update(contains("INSERT"), any(), any(), any(), any());
+    }
+
+    @Test
+    void supplierExecutedOnboardActivityRejectsInternalDutyAssignment() {
+        when(jdbc.queryForList(contains("SELECT definition_id"), eq(UUID.class),
+                eq(cruise), eq("ONBOARD"), eq(occurrence))).thenReturn(List.of(definition));
+        when(jdbc.queryForObject(contains("csa.source_type = 'OUTSOURCED'"), eq(Boolean.class),
+                eq(cruise), eq(occurrence))).thenReturn(true);
+
+        var error = assertThrows(BusinessException.class,
+                () -> work.assignActivity(cruise, user, ActivityKind.ONBOARD, occurrence, actor));
+
+        assertEquals("ACTIVITY_SUPPLIER_EXECUTED", error.getCode());
+        verify(jdbc, never()).update(contains("INSERT"), any(), any(), any());
+    }
+
+    @Test
+    void candidatesReturnEmptyForSupplierExecutedService() {
+        when(jdbc.queryForObject(contains("FROM \"StaffingRequest\""), eq(Boolean.class),
+                eq(cruise), eq(occurrence))).thenReturn(false);
+        when(jdbc.queryForObject(contains("csa.source_type = 'OUTSOURCED'"), eq(Boolean.class),
+                eq(cruise), eq(occurrence), eq(occurrence))).thenReturn(true);
+
+        var result = work.candidates(cruise, CruiseStaffWorkService.AssignmentKind.SERVICE, occurrence);
+        assertEquals(List.of(), result);
     }
 }

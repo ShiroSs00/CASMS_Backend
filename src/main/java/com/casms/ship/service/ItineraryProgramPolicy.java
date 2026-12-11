@@ -20,6 +20,30 @@ public class ItineraryProgramPolicy {
     private final JdbcTemplate jdbc;
     public record Issue(String code, String kind, UUID id, String message) {}
 
+    /** Uses the same canonical contract, cost and occurrence scope as the commercial supply gate. */
+    public boolean hasConfirmedExcursionSupply(UUID excursionId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS (
+                    SELECT 1 FROM "ShoreExcursion" e
+                    JOIN "CruiseStop" st USING(cruise_stop_id)
+                    JOIN "Itinerary" i USING(itinerary_id)
+                    JOIN "CruiseSupplyAssignment" x ON x.excursion_id=e.shore_excursion_id AND x.cruise_id=i.cruise_id
+                    JOIN "SupplierContractOffering" o USING(offering_id)
+                    JOIN "SupplierContract" k USING(contract_id)
+                    JOIN "Supplier" s ON s.supplier_id=k.supplier_id
+                    WHERE e.shore_excursion_id=? AND e.status<>'CANCELLED'
+                      AND x.status='CONFIRMED' AND x.supplier_id=s.supplier_id AND e.supplier_id=s.supplier_id
+                      AND x.unit_cost_snapshot IS NOT NULL AND x.unit_snapshot IS NOT NULL
+                      AND x.cost_component_snapshot IS NOT NULL
+                      AND x.starts_at=e.start_time AND x.ends_at=e.planned_return_time
+                      AND e.start_time<e.planned_return_time
+                      AND s.status='ACTIVE' AND s.verification_status='VERIFIED' AND k.status='ACTIVE'
+                      AND k.valid_from<=(e.start_time AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+                      AND k.valid_to>=((e.planned_return_time-interval '1 microsecond') AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+                )
+                """, Boolean.class, excursionId));
+    }
+
     public List<java.util.Map<String, Object>> v3ProgramSalePrices(UUID cruiseId) {
         return jdbc.queryForList("""
                 SELECT 'SERVICE' AS kind, w.service_id AS service_id, w.service_schedule_id AS occurrence_id,
@@ -98,6 +122,7 @@ public class ItineraryProgramPolicy {
                     OR NOT EXISTS (
                         SELECT 1 FROM "CruiseStaff" cs
                         JOIN "User" u ON u.user_id=cs.user_id AND u.status='ACTIVE'
+                        JOIN "Employee" emp ON emp.user_id=cs.user_id AND emp.status='ACTIVE'
                         WHERE cs.cruise_id=? AND cs.user_id=p.responsible_user_id AND cs.status='ACTIVE'
                           AND upper(cs.role_in_cruise) IN ('ONBOARD_STAFF','ACTIVITY_SERVICE_MANAGER','TOUR_COORDINATOR','PORT_COORDINATOR')
                           AND NOT EXISTS (SELECT 1 FROM "UserRole" ur WHERE ur.user_id=u.user_id AND ur.role='ADMIN')
@@ -130,7 +155,8 @@ public class ItineraryProgramPolicy {
                     String code = rs.getString(3);
                     String msg = switch (code) {
                         case "V3_PROGRAM_PRICE_REQUIRED" -> "Chương trình chưa có giá bán hợp lệ.";
-                        case "V3_INTERNAL_GUIDANCE_INVALID" -> "Hoạt động hướng dẫn nội bộ phải miễn phí (0), thuộc danh mục được phép và có nhân viên công ty được phân công vào chuyến.";
+                        case "V3_INTERNAL_GUIDANCE_INVALID" -> "Hoạt động do nội bộ thực hiện phải miễn phí (0), thuộc danh mục được phép và có nhân sự nội bộ đang hoạt động được phân công vào chuyến.";
+                        case "V3_INTERNAL_GUIDANCE_CONFLICT" -> "Hoạt động đang đồng thời có phân công nội bộ và phân công nhà cung cấp; mỗi hoạt động chỉ được có một bên thực hiện.";
                         default -> "Chương trình chưa có nguồn cung và giá vốn còn hiệu lực.";
                     };
                     return new Issue(code,rs.getString(1),rs.getObject(2,UUID.class),msg);

@@ -109,10 +109,14 @@ public class CruiseStaffService {
     public StaffOptions staffOptions(UUID cruiseId, boolean shipboardOnly) {
         Cruise target = cruiseRepository.findById(cruiseId).orElseThrow(
                 () -> new ResourceNotFoundException("Cruise not found with id: " + cruiseId));
-        boolean hrBeforeShip = hrBeforeShipStage(cruiseId) != null;
+        String stage = hrBeforeShipStage(cruiseId);
         List<String> roles = shipboardOnly
                 ? SHIPBOARD_ROLES
                 : ALLOWED_ASSIGNMENT_ROLES.stream().sorted().toList();
+        if (target.getStatus() == CruiseStatus.COMPLETED || target.getStatus() == CruiseStatus.CANCELLED
+                || stage != null && !"SENT_TO_HR".equals(stage)) {
+            return new StaffOptions(roles, List.of());
+        }
         Set<UUID> activeEmployeeUserIds = jdbc == null ? null
                 : new HashSet<>(jdbc.queryForList("""
                         SELECT user_id FROM "Employee" WHERE status='ACTIVE'
@@ -152,6 +156,9 @@ public class CruiseStaffService {
     }
 
     private static boolean canReceiveRole(User user, String role) {
+        if (Set.of("TOUR_COORDINATOR", "PORT_COORDINATOR").contains(role)) {
+            return user.hasRole(Role.ONBOARD_STAFF);
+        }
         if (SHIPBOARD_ROLES.contains(role)
                 || Set.of("OPERATIONS_MANAGER", "ACTIVITY_SERVICE_MANAGER", "BOOKING_AGENT").contains(role)) {
             return user.hasRole(Role.valueOf(role));
@@ -168,6 +175,10 @@ public class CruiseStaffService {
                 || !actor.getUserId().equals(cruise.getPreparationCoordinator().getUserId())
                 || !Set.of("FINANCE_OFFICER","SHIP_MANAGER","OPERATIONS_MANAGER").contains(role)) {
             throw new AccessDeniedException("Only the cruise coordinator can select V3 managers in draft");
+        }
+        if (userId != null && userId.equals(cruise.getPreparationCoordinator().getUserId())) {
+            throw conflict("CRUISE_COORDINATOR_CANNOT_BE_MANAGER",
+                    "Người quản lý lịch trình chuyến không thể đồng thời giữ vai trò quản lý được phân công cho chuyến này.");
         }
         var existing = jdbc.query("""
                 SELECT cruise_staff_id, user_id FROM "CruiseStaff"
@@ -318,29 +329,23 @@ public class CruiseStaffService {
         }
 
         String assignmentRole = request.getRoleInCruise().trim().toUpperCase(Locale.ROOT);
+        if ("CAPTAIN".equals(assignmentRole) || "DECK_OFFICER".equals(assignmentRole)) {
+            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "CAPTAIN_SUPPLIER_OWNED",
+                    "Thuyền trưởng và sĩ quan boong thuộc đội vận hành tàu của nhà cung cấp, không phân công nhân sự nội bộ.");
+        }
+        if ("TOUR_GUIDE".equals(assignmentRole)) {
+            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "TOUR_GUIDE_SUPPLIER_OWNED",
+                    "Hướng dẫn viên du lịch thuộc nhà cung cấp tour tham quan trên bờ; vui lòng chọn điều phối viên tour cho nhiệm vụ điều phối nội bộ.");
+        }
         String stage = hrBeforeShipStage(cruiseId);
         if (stage != null) {
             requireHrStaffingStage(stage);
-            if ("CAPTAIN".equals(assignmentRole) && (!user.hasRole(Role.ONBOARD_STAFF)
-                    || !Boolean.TRUE.equals(jdbc.queryForObject("""
-                        SELECT EXISTS (SELECT 1 FROM "Employee" WHERE user_id=? AND status='ACTIVE' AND captain_profile_verified)
-                        """, Boolean.class, user.getUserId())))) {
-                throw conflict("CRUISE_CAPTAIN_PROFILE_REQUIRED", "Nhân viên chưa có chức vụ Thuyền trưởng trong danh mục.");
-            }
-            if (Set.of("CAPTAIN", "SHIP_MANAGER", "OPERATIONS_MANAGER").contains(assignmentRole)
+            if (Set.of("SHIP_MANAGER", "OPERATIONS_MANAGER").contains(assignmentRole)
                     && Boolean.TRUE.equals(jdbc.queryForObject("""
                         SELECT EXISTS (SELECT 1 FROM "CruiseStaff" WHERE cruise_id=? AND role_in_cruise=? AND status='ACTIVE')
                         """, Boolean.class, cruiseId, assignmentRole))) {
                 throw conflict("CRUISE_MANAGER_ALREADY_ASSIGNED", "Chuyến đã có nhân sự giữ vai trò này.");
             }
-        }
-        if ("CAPTAIN".equals(assignmentRole) || "DECK_OFFICER".equals(assignmentRole)) {
-            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "CAPTAIN_SUPPLIER_OWNED",
-                    "Thuyền trưởng và sĩ quan boong thuộc gói SHIP_CREW của nhà cung cấp, không phân công nhân viên nội bộ.");
-        }
-        if ("TOUR_GUIDE".equals(assignmentRole)) {
-            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "TOUR_GUIDE_SUPPLIER_OWNED",
-                    "Hướng dẫn viên thuộc nhà cung cấp tour bờ; vui lòng chọn TOUR_COORDINATOR cho điều phối viên nội bộ.");
         }
         if (!ALLOWED_ASSIGNMENT_ROLES.contains(assignmentRole)) {
             throw new BusinessException(
@@ -359,8 +364,7 @@ public class CruiseStaffService {
                     "INVALID_CRUISE_STAFF_ROLE",
                     "Shipboard assignment requires the matching account role: " + assignmentRole);
         }
-        if ("ONBOARD_STAFF".equals(assignmentRole)
-                && !Boolean.TRUE.equals(jdbc.queryForObject("""
+        if (!Boolean.TRUE.equals(jdbc.queryForObject("""
                     SELECT EXISTS (SELECT 1 FROM "Employee" WHERE user_id=? AND status='ACTIVE')
                     """, Boolean.class, user.getUserId()))) {
             throw conflict("EMPLOYEE_PROFILE_REQUIRED", "Nhân viên nội bộ phải có hồ sơ nhân sự đang hoạt động (Employee ACTIVE).");

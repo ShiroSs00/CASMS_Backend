@@ -50,6 +50,7 @@ class CruiseStaffServiceTest {
     @Mock private StaffAssignmentEmailService assignmentEmail;
     @Mock private NotificationRepository notifications;
     @Mock private AuditRepository audit;
+    @Mock private org.springframework.jdbc.core.JdbcTemplate jdbc;
 
     @InjectMocks private CruiseStaffService cruiseStaffService;
 
@@ -60,6 +61,7 @@ class CruiseStaffServiceTest {
 
     @BeforeEach
     void setUp() {
+        org.springframework.test.util.ReflectionTestUtils.setField(cruiseStaffService, "jdbc", jdbc);
         cruiseId = UUID.randomUUID();
         userId = UUID.randomUUID();
 
@@ -75,6 +77,7 @@ class CruiseStaffServiceTest {
         user.setUsername("captain_jack");
         user.setStatus(UserStatus.ACTIVE);
         user.setRoles(EnumSet.of(Role.ONBOARD_STAFF));
+        lenient().when(jdbc.queryForObject(contains("FROM \"Employee\""), eq(Boolean.class), eq(userId))).thenReturn(true);
     }
 
     @Test
@@ -94,6 +97,9 @@ class CruiseStaffServiceTest {
         when(cruiseRepository.findById(cruiseId)).thenReturn(Optional.of(cruise));
         when(userRepository.findByStatus(UserStatus.ACTIVE)).thenReturn(List.of(user, manager, finance, agent));
 
+        when(jdbc.queryForList(contains("FROM \"Employee\""), eq(UUID.class)))
+                .thenReturn(List.of(userId, manager.getUserId(), finance.getUserId(), agent.getUserId()));
+        when(jdbc.queryForList(contains("FROM \"StaffingRequest\""), eq(String.class), eq(cruiseId))).thenReturn(List.of());
         var options = cruiseStaffService.staffOptions(cruiseId, true);
 
         assertEquals(List.of("SHIP_MANAGER", "ONBOARD_STAFF", "FINANCE_OFFICER"), options.roles());
@@ -125,8 +131,8 @@ class CruiseStaffServiceTest {
     void assignStaff_Success() {
         CruiseStaffRequest req = new CruiseStaffRequest();
         req.setUserId(userId);
-        req.setRoleInCruise("CAPTAIN");
-        req.setNotes("Thuyền trưởng phụ trách chính");
+        req.setRoleInCruise("ONBOARD_STAFF");
+        req.setNotes("Nhân viên trên tàu");
 
         when(cruiseRepository.findByIdForUpdate(cruiseId)).thenReturn(Optional.of(cruise));
         when(userRepository.findById(userId)).thenReturn(Optional.of(user));
@@ -141,10 +147,10 @@ class CruiseStaffServiceTest {
         savedStaff.setCruiseStaffId(UUID.randomUUID());
         savedStaff.setCruise(cruise);
         savedStaff.setUser(user);
-        savedStaff.setRoleInCruise("CAPTAIN");
+        savedStaff.setRoleInCruise("ONBOARD_STAFF");
         savedStaff.setAssignedAt(Instant.now());
         savedStaff.setStatus("ACTIVE");
-        savedStaff.setNotes("Thuyền trưởng phụ trách chính");
+        savedStaff.setNotes("Nhân viên trên tàu");
 
         when(cruiseStaffRepository.saveAndFlush(any(CruiseStaff.class))).thenReturn(savedStaff);
         when(assignmentEmail.enqueue(savedStaff)).thenReturn(StaffAssignmentEmailService.Status.QUEUED);
@@ -152,7 +158,7 @@ class CruiseStaffServiceTest {
         CruiseStaffResponse resp = cruiseStaffService.assignStaff(cruiseId, req, userId);
 
         assertNotNull(resp);
-        assertEquals("CAPTAIN", resp.getRoleInCruise());
+        assertEquals("ONBOARD_STAFF", resp.getRoleInCruise());
         assertEquals("captain_jack", resp.getUsername());
         assertEquals(StaffAssignmentEmailService.Status.QUEUED, resp.getAssignmentEmailStatus());
         var order = inOrder(cruiseStaffRepository, assignmentEmail);
@@ -165,7 +171,7 @@ class CruiseStaffServiceTest {
     void assignStaff_ScheduleConflict_ThrowsException() {
         CruiseStaffRequest req = new CruiseStaffRequest();
         req.setUserId(userId);
-        req.setRoleInCruise("CAPTAIN");
+        req.setRoleInCruise("ONBOARD_STAFF");
 
         when(cruiseRepository.findByIdForUpdate(cruiseId)).thenReturn(Optional.of(cruise));
         when(userRepository.findById(userId)).thenReturn(Optional.of(user));
@@ -201,7 +207,7 @@ class CruiseStaffServiceTest {
     void assignStaff_DuplicateAssignment_ThrowsException() {
         CruiseStaffRequest req = new CruiseStaffRequest();
         req.setUserId(userId);
-        req.setRoleInCruise("CAPTAIN");
+        req.setRoleInCruise("ONBOARD_STAFF");
 
         when(cruiseRepository.findByIdForUpdate(cruiseId)).thenReturn(Optional.of(cruise));
         when(userRepository.findById(userId)).thenReturn(Optional.of(user));
@@ -295,5 +301,65 @@ class CruiseStaffServiceTest {
         when(cruiseRepository.findByIdForUpdate(cruiseId)).thenReturn(Optional.of(cruise));
         when(cruiseStaffRepository.findById(staff.getCruiseStaffId())).thenReturn(Optional.of(staff));
         return staff;
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({
+        "SHIP_MANAGER,SHIP_MANAGER", "FINANCE_OFFICER,FINANCE_OFFICER",
+        "OPERATIONS_MANAGER,OPERATIONS_MANAGER", "ACTIVITY_SERVICE_MANAGER,ACTIVITY_SERVICE_MANAGER",
+        "BOOKING_AGENT,BOOKING_AGENT", "TOUR_COORDINATOR,ONBOARD_STAFF", "PORT_COORDINATOR,ONBOARD_STAFF"
+    })
+    void allInternalRolesRejectInactiveEmployee(String duty, Role accountRole) {
+        user.setRoles(EnumSet.of(accountRole));
+        when(cruiseRepository.findByIdForUpdate(cruiseId)).thenReturn(Optional.of(cruise));
+        when(userRepository.findById(userId)).thenReturn(Optional.of(user));
+        when(jdbc.queryForObject(contains("FROM \"Employee\""), eq(Boolean.class), eq(userId))).thenReturn(false);
+        var request = new CruiseStaffRequest(); request.setUserId(userId); request.setRoleInCruise(duty);
+        var error = assertThrows(BusinessException.class, () -> cruiseStaffService.assignStaff(cruiseId, request, userId));
+        assertEquals("EMPLOYEE_PROFILE_REQUIRED", error.getCode());
+        verify(cruiseStaffRepository, never()).saveAndFlush(any());
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"CAPTAIN", "DECK_OFFICER", "TOUR_GUIDE"})
+    void supplierOwnedRolesCannotBecomeInternalAssignments(String duty) {
+        when(cruiseRepository.findByIdForUpdate(cruiseId)).thenReturn(Optional.of(cruise));
+        when(userRepository.findById(userId)).thenReturn(Optional.of(user));
+        var request = new CruiseStaffRequest(); request.setUserId(userId); request.setRoleInCruise(duty);
+        var error = assertThrows(BusinessException.class, () -> cruiseStaffService.assignStaff(cruiseId, request, userId));
+        assertEquals(duty.equals("TOUR_GUIDE") ? "TOUR_GUIDE_SUPPLIER_OWNED" : "CAPTAIN_SUPPLIER_OWNED", error.getCode());
+        verify(cruiseStaffRepository, never()).saveAndFlush(any());
+    }
+
+    @Test
+    void selectV3ManagerRejectsCruisePreparationCoordinator() {
+        User coordinator = new User();
+        coordinator.setUserId(userId);
+        cruise.setPreparationCoordinator(coordinator);
+        CasmsPrincipal actor = mock(CasmsPrincipal.class);
+        when(actor.isEnabled()).thenReturn(true);
+        when(actor.hasAuthority("CRUISE_PREPARATION_SUBMIT")).thenReturn(true);
+        when(actor.hasRole(Role.CRUISE_MANAGER)).thenReturn(true);
+        when(actor.getUserId()).thenReturn(userId);
+        when(cruiseRepository.findByIdForUpdate(cruiseId)).thenReturn(Optional.of(cruise));
+
+        var error = assertThrows(BusinessException.class,
+                () -> cruiseStaffService.selectV3Manager(cruiseId, "OPERATIONS_MANAGER", userId, actor));
+        assertEquals("CRUISE_COORDINATOR_CANNOT_BE_MANAGER", error.getCode());
+        verify(cruiseStaffRepository, never()).saveAndFlush(any());
+    }
+
+    @Test
+    void assignStaffRejectsCaptainAsSupplierOwnedEvenDuringHrStage() {
+        when(cruiseRepository.findByIdForUpdate(cruiseId)).thenReturn(Optional.of(cruise));
+        when(userRepository.findById(userId)).thenReturn(Optional.of(user));
+        var request = new CruiseStaffRequest();
+        request.setUserId(userId);
+        request.setRoleInCruise("CAPTAIN");
+
+        var error = assertThrows(BusinessException.class,
+                () -> cruiseStaffService.assignStaff(cruiseId, request, userId));
+        assertEquals("CAPTAIN_SUPPLIER_OWNED", error.getCode());
+        verify(cruiseStaffRepository, never()).saveAndFlush(any());
     }
 }
