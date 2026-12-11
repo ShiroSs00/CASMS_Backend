@@ -511,6 +511,14 @@ public class CruiseMainflowService {
             if (includeAllV3Keys || wfReq != null || (submitted != null && submitted.has("workforceRequirementV3"))) {
                 out.put("workforceRequirementV3", wfReq);
             }
+            if (preparationService != null
+                    && (!Set.of("SUBMITTED", "APPROVED").contains(status(review))
+                            || (submitted != null && submitted.has("economicsSnapshotV3")))) {
+                var econSnap = preparationService.economicsSnapshotForPlan(id);
+                if (econSnap != null) {
+                    out.put("economicsSnapshotV3", econSnap);
+                }
+            }
         }
         var privateRegulation = jdbc.queryForList("""
                 SELECT private_regulation_revision,private_regulation_content FROM "Cruise"
@@ -925,8 +933,16 @@ public class CruiseMainflowService {
         }
 
         Object budget = c.get("operating_budget_vnd");
-        if (!(budget instanceof BigDecimal amount) || amount.signum() <= 0
-                || amount.stripTrailingZeros().scale() > 0 || amount.precision() - amount.scale() > 18)
+        BigDecimal effectiveBudget = budget instanceof BigDecimal amount ? amount : null;
+        if ((effectiveBudget == null || effectiveBudget.signum() <= 0) && preparationService != null) {
+            String budgetMode = Objects.toString(c.get("operating_budget_mode"), "AUTO");
+            if (!"MANUAL".equalsIgnoreCase(budgetMode)) {
+                effectiveBudget = preparationService.effectiveOperatingBudgetVnd(id);
+            }
+        }
+        if (effectiveBudget == null || effectiveBudget.signum() <= 0
+                || effectiveBudget.stripTrailingZeros().scale() > 0
+                || effectiveBudget.precision() - effectiveBudget.scale() > 18)
             b.add("PREPARATION_BUDGET_REQUIRED");
         b.addAll(jdbc.queryForList("""
                 SELECT CASE work_group WHEN 'ASM' THEN 'ASM_HANDOFF_PENDING' ELSE 'SHIP_HANDOFF_PENDING' END

@@ -30,6 +30,12 @@ public class Cruise {
     @Column(name = "operating_budget_vnd", precision = 18, scale = 0)
     private BigDecimal operatingBudgetVnd;
 
+    @Column(name = "operating_budget_mode", nullable = false, length = 20)
+    private String operatingBudgetMode = "AUTO";
+
+    @Column(name = "operating_budget_contingency_pct", nullable = false, precision = 5, scale = 2)
+    private BigDecimal operatingBudgetContingencyPct = BigDecimal.ZERO;
+
     @Column(name = "sale_currency", nullable = false, length = 3)
     private String saleCurrency = "USD";
 
