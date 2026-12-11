@@ -122,6 +122,7 @@ public class ItineraryProgramPolicy {
                     OR NOT EXISTS (
                         SELECT 1 FROM "CruiseStaff" cs
                         JOIN "User" u ON u.user_id=cs.user_id AND u.status='ACTIVE'
+                        JOIN "Employee" emp ON emp.user_id=cs.user_id AND emp.status='ACTIVE'
                         WHERE cs.cruise_id=? AND cs.user_id=p.responsible_user_id AND cs.status='ACTIVE'
                           AND upper(cs.role_in_cruise) IN ('ONBOARD_STAFF','ACTIVITY_SERVICE_MANAGER','TOUR_COORDINATOR','PORT_COORDINATOR')
                           AND NOT EXISTS (SELECT 1 FROM "UserRole" ur WHERE ur.user_id=u.user_id AND ur.role='ADMIN')
@@ -154,7 +155,8 @@ public class ItineraryProgramPolicy {
                     String code = rs.getString(3);
                     String msg = switch (code) {
                         case "V3_PROGRAM_PRICE_REQUIRED" -> "Chương trình chưa có giá bán hợp lệ.";
-                        case "V3_INTERNAL_GUIDANCE_INVALID" -> "Hoạt động hướng dẫn nội bộ phải miễn phí (0), thuộc danh mục được phép và có nhân viên công ty được phân công vào chuyến.";
+                        case "V3_INTERNAL_GUIDANCE_INVALID" -> "Hoạt động do nội bộ thực hiện phải miễn phí (0), thuộc danh mục được phép và có nhân sự nội bộ đang hoạt động được phân công vào chuyến.";
+                        case "V3_INTERNAL_GUIDANCE_CONFLICT" -> "Hoạt động đang đồng thời có phân công nội bộ và phân công nhà cung cấp; mỗi hoạt động chỉ được có một bên thực hiện.";
                         default -> "Chương trình chưa có nguồn cung và giá vốn còn hiệu lực.";
                     };
                     return new Issue(code,rs.getString(1),rs.getObject(2,UUID.class),msg);

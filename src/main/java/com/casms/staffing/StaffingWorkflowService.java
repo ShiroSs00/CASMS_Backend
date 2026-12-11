@@ -46,6 +46,8 @@ public class StaffingWorkflowService {
     private CruiseInsuranceService insurance;
     @Autowired(required = false)
     private CruiseSupplierWorkforceService workforceService;
+    @Autowired(required = false)
+    private com.casms.ship.service.ItineraryProgramPolicy programPolicy;
 
     public StaffingWorkflowService(JdbcTemplate jdbc, CruiseWorkHandoffService handoffs, PosAccessService posAccess,
                                    PosService pos, DeckServiceAssignmentService deckServices,
@@ -1610,6 +1612,7 @@ public class StaffingWorkflowService {
         }
         requireCurrentShipPlan(requestId, row);
         insurance.requireCurrentEvidence(cruiseId);
+        requireWorkforceAndProgramReady(cruiseId);
         if ("SHIP_REVIEWED".equals(row.status())) {
             jdbc.update("""
                     UPDATE "StaffingRequest"
@@ -1695,6 +1698,7 @@ public class StaffingWorkflowService {
             throw conflict("STAFFING_SELF_APPROVAL");
         }
         requireCurrentShipPlan(requestId, row);
+        requireWorkforceAndProgramReady(cruiseId);
         jdbc.update("""
                 UPDATE "StaffingRequest"
                 SET status='OPS_APPROVED',
@@ -1707,5 +1711,25 @@ public class StaffingWorkflowService {
         decision(requestId, row.revision() + 1, "OPS_APPROVED", actorUserId, reason);
         notifyNext(requestId, cruiseId, "OPS_APPROVED");
         return requestId;
+    }
+
+    private void requireWorkforceAndProgramReady(UUID cruiseId) {
+        if (workforceService != null) {
+            List<String> workforceBlockers = workforceService.readinessBlockers(cruiseId);
+            if (!workforceBlockers.isEmpty()) {
+                throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "CRUISE_WORKFORCE_INCOMPLETE",
+                        "Điều kiện nhân lực nhà cung cấp hoặc nhân sự quản lý nội bộ chưa đầy đủ: "
+                                + String.join(", ", workforceBlockers),
+                        Map.of("blockers", workforceBlockers));
+            }
+        }
+        if (programPolicy != null) {
+            var supplyIssues = programPolicy.v3CommercialSupplyIssues(cruiseId);
+            if (!supplyIssues.isEmpty()) {
+                throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "V3_PROGRAM_SUPPLY_INCOMPLETE",
+                        "Nguồn cung hoạt động, dịch vụ hoặc điều kiện thực hiện nội bộ chưa hoàn tất.",
+                        Map.of("issues", supplyIssues));
+            }
+        }
     }
 }

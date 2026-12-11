@@ -330,4 +330,36 @@ class CruiseStaffServiceTest {
         assertEquals(duty.equals("TOUR_GUIDE") ? "TOUR_GUIDE_SUPPLIER_OWNED" : "CAPTAIN_SUPPLIER_OWNED", error.getCode());
         verify(cruiseStaffRepository, never()).saveAndFlush(any());
     }
+
+    @Test
+    void selectV3ManagerRejectsCruisePreparationCoordinator() {
+        User coordinator = new User();
+        coordinator.setUserId(userId);
+        cruise.setPreparationCoordinator(coordinator);
+        CasmsPrincipal actor = mock(CasmsPrincipal.class);
+        when(actor.isEnabled()).thenReturn(true);
+        when(actor.hasAuthority("CRUISE_PREPARATION_SUBMIT")).thenReturn(true);
+        when(actor.hasRole(Role.CRUISE_MANAGER)).thenReturn(true);
+        when(actor.getUserId()).thenReturn(userId);
+        when(cruiseRepository.findByIdForUpdate(cruiseId)).thenReturn(Optional.of(cruise));
+
+        var error = assertThrows(BusinessException.class,
+                () -> cruiseStaffService.selectV3Manager(cruiseId, "OPERATIONS_MANAGER", userId, actor));
+        assertEquals("CRUISE_COORDINATOR_CANNOT_BE_MANAGER", error.getCode());
+        verify(cruiseStaffRepository, never()).saveAndFlush(any());
+    }
+
+    @Test
+    void assignStaffRejectsCaptainAsSupplierOwnedEvenDuringHrStage() {
+        when(cruiseRepository.findByIdForUpdate(cruiseId)).thenReturn(Optional.of(cruise));
+        when(userRepository.findById(userId)).thenReturn(Optional.of(user));
+        var request = new CruiseStaffRequest();
+        request.setUserId(userId);
+        request.setRoleInCruise("CAPTAIN");
+
+        var error = assertThrows(BusinessException.class,
+                () -> cruiseStaffService.assignStaff(cruiseId, request, userId));
+        assertEquals("CAPTAIN_SUPPLIER_OWNED", error.getCode());
+        verify(cruiseStaffRepository, never()).saveAndFlush(any());
+    }
 }

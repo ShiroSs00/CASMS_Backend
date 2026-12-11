@@ -352,7 +352,18 @@ public class TourGroupService {
                           AND a.cruise_id = ?
                           AND a.supplier_id = ?
                           AND upper(coalesce(a.status::text, '')) <> 'CANCELLED'
-                          AND (a.excursion_id IS NULL OR a.excursion_id = ? OR o.excursion_id = ?)
+                          AND (
+                              a.excursion_id = ?
+                              OR (
+                                  a.excursion_id IS NULL
+                                  AND o.excursion_id IS NOT NULL
+                                  AND o.excursion_id = (
+                                      SELECT e.source_excursion_id
+                                      FROM "ShoreExcursion" e
+                                      WHERE e.shore_excursion_id = ?
+                                  )
+                              )
+                          )
                     )
                     """, Boolean.class, supplierGuideAssignmentId, cruiseId, excursionSupplierId,
                     excursion.getShoreExcursionId(), excursion.getShoreExcursionId());
@@ -577,12 +588,11 @@ public class TourGroupService {
 
         validateGroup(group, groupId);
 
-        // Tour Guide belongs to the shore excursion supplier; confirming a group requires an internal coordinator
-        // OR confirmed supplier excursion coverage (never forces an internal User as supplier guide).
-        if (group.getInternalCoordinatorUserId() == null
-                && !programPolicy.hasConfirmedExcursionSupply(group.getShoreExcursion().getShoreExcursionId())) {
+        // WF-DEC-04 / WF-DEC-05: Tour Guide belongs to the shore excursion supplier.
+        // An internal coordinator is optional passenger support and NEVER substitutes for confirmed supplier excursion coverage.
+        if (!programPolicy.hasConfirmedExcursionSupply(group.getShoreExcursion().getShoreExcursionId())) {
             throw new IllegalStateException(
-                    "An internal coordinator or confirmed excursion supplier coverage is required before confirming the group.");
+                    "Nhà cung cấp chưa hoàn tất xác nhận cung ứng cho tour tham quan trên bờ này. Không thể xác nhận nhóm tour.");
         }
 
         if (group.getMeetingPoint() == null

@@ -147,4 +147,43 @@ class TourGroupServiceTest {
         assertNull(result.internalCoordinatorUserId());
         assertTrue(result.supplierCoverageConfirmed());
     }
+
+    @Test
+    void internalCoordinatorAloneCannotConfirmWithoutConfirmedSupplierCoverage() {
+        UUID id = UUID.randomUUID(), excursionId = UUID.randomUUID(), coordId = UUID.randomUUID();
+        var excursion = new ShoreExcursion();
+        excursion.setShoreExcursionId(excursionId);
+        var stop = new com.casms.ship.entity.CruiseStop();
+        stop.setCruiseStopId(UUID.randomUUID());
+        excursion.setCruiseStop(stop);
+        excursion.setSupplier(new com.casms.activity.entity.Supplier());
+        excursion.setMaximumCapacity(20);
+        excursion.setStartTime(java.time.Instant.parse("2027-01-01T01:00:00Z"));
+        excursion.setPlannedReturnTime(java.time.Instant.parse("2027-01-01T03:00:00Z"));
+        var group = new TourGroup();
+        group.setTourGroupId(id);
+        group.setShoreExcursion(excursion);
+        group.setGroupCode("TG-COORD-ONLY");
+        group.setMaximumCapacity(10);
+        group.setStatus(TourGroupStatus.PLANNED);
+        group.setMeetingPoint("Port");
+        group.setInternalCoordinatorUserId(coordId);
+        group.setAssemblyTime(excursion.getStartTime());
+        group.setPlannedDepartureTime(excursion.getStartTime());
+        group.setPlannedReturnTime(excursion.getPlannedReturnTime());
+
+        var jdbc = mock(org.springframework.jdbc.core.JdbcTemplate.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "jdbc", jdbc);
+        UUID cruiseId = UUID.randomUUID();
+        when(tourGroupRepository.findById(id)).thenReturn(Optional.of(group));
+        when(shoreExcursionRepository.findById(excursionId)).thenReturn(Optional.of(excursion));
+        when(jdbc.queryForList(contains("FROM \"User\""), eq(UUID.class), eq(coordId))).thenReturn(List.of(coordId));
+        when(jdbc.queryForObject(contains("SELECT i.cruise_id"), eq(UUID.class), eq(stop.getCruiseStopId()))).thenReturn(cruiseId);
+        when(jdbc.queryForList(contains("FROM \"CruiseStaff\""), eq(UUID.class), eq(cruiseId), eq(coordId))).thenReturn(List.of(UUID.randomUUID()));
+        when(jdbc.queryForObject(contains("FROM \"TourGroup\""), eq(Boolean.class), any(), any(), any(), any(), any())).thenReturn(false);
+        when(programPolicy.hasConfirmedExcursionSupply(excursionId)).thenReturn(false);
+
+        assertThrows(IllegalStateException.class, () -> service.confirm(id));
+        verify(tourGroupRepository, never()).save(any());
+    }
 }
