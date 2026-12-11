@@ -63,6 +63,8 @@ class CruiseStaffServiceTest {
     void setUp() {
         org.springframework.test.util.ReflectionTestUtils.setField(cruiseStaffService, "jdbc", jdbc);
         cruiseId = UUID.randomUUID();
+        lenient().when(jdbc.queryForObject(contains("workflow_version='V3'"), eq(Boolean.class), eq(cruiseId)))
+                .thenReturn(false);
         userId = UUID.randomUUID();
 
         cruise = new Cruise();

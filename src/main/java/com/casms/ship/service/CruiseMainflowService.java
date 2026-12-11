@@ -509,7 +509,11 @@ public class CruiseMainflowService {
             }
             var wfReq = CruiseSupplierWorkforceService.resolveEffectiveRequirementForCruise(jdbc, id);
             if (includeAllV3Keys || wfReq != null || (submitted != null && submitted.has("workforceRequirementV3"))) {
-                out.put("workforceRequirementV3", wfReq);
+                com.fasterxml.jackson.databind.JsonNode requirementNode = mapper.valueToTree(wfReq);
+                if (Set.of("SUBMITTED", "APPROVED").contains(status(review)) && submitted != null) {
+                    requirementNode = preserveRequirementSnapshotShape(requirementNode, submitted.get("workforceRequirementV3"));
+                }
+                out.put("workforceRequirementV3", requirementNode);
             }
             if (preparationService != null
                     && (!Set.of("SUBMITTED", "APPROVED").contains(status(review))
@@ -1331,6 +1335,18 @@ SELECT EXISTS(SELECT 1 FROM "CruisePricingPolicy" p JOIN "Cruise" c USING(cruise
         return rows.isEmpty() ? null : rows.getFirst();
     }
 
+    static com.fasterxml.jackson.databind.JsonNode preserveRequirementSnapshotShape(
+            com.fasterxml.jackson.databind.JsonNode current, com.fasterxml.jackson.databind.JsonNode prior) {
+        if (current instanceof ObjectNode object && prior != null && prior.isObject()) {
+            ObjectNode compatible = object.deepCopy();
+            for (String additive : List.of("businessVersion", "predecessorId")) {
+                if (!prior.has(additive)) compatible.remove(additive);
+            }
+            return compatible;
+        }
+        return current;
+    }
+
     private List<DecisionEvent> recentEvents(UUID cruiseId) {
         return jdbc.query(
                 """
@@ -1734,6 +1750,7 @@ SELECT EXISTS(SELECT 1 FROM "CruisePricingPolicy" p JOIN "Cruise" c USING(cruise
                             "Plan configuration incomplete",
                             Map.of("blockers", blockers));
                 var staffing = staffingWorkflowServices == null ? null : staffingWorkflowServices.getIfAvailable();
+                if (staffing == null && unified) throw new IllegalStateException("Staffing validation service unavailable");
                 if (staffing != null) {
                     staffing.confirmForPlanSubmission(id, actor, unified);
                 }
@@ -1823,8 +1840,11 @@ SELECT EXISTS(SELECT 1 FROM "CruisePricingPolicy" p JOIN "Cruise" c USING(cruise
                     // Any failure rolls back both StaffingRequest and CruisePlanReview.
                     // Never calls setReady() or openForSale() (APPROVED != SET_READY != OPEN_FOR_SALE).
                     var staffing = staffingWorkflowServices == null ? null : staffingWorkflowServices.getIfAvailable();
+                    if (staffing == null && unified) throw new IllegalStateException("Staffing approval service unavailable");
                     if (staffing != null) {
-                        staffing.approveForPlanReview(id, actor, request.reason());
+                        UUID approvedRequest = staffing.approveForPlanReview(id, actor, request.reason());
+                        if (unified && approvedRequest == null) throw new BusinessException(HttpStatus.CONFLICT,
+                                "STAFFING_ASSIGNMENT_REQUIRED", "Thiếu hồ sơ chuẩn bị nhân lực bắt buộc.");
                     }
                 } else if (!unified) {
                     pricingServices.getObject().recallForPlan(id, actor, true);

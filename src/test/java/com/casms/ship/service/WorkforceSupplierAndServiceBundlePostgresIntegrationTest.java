@@ -67,6 +67,103 @@ class WorkforceSupplierAndServiceBundlePostgresIntegrationTest {
     @Autowired CruiseShipAssignmentPolicy shipAssignmentPolicy;
     @Autowired SupplierService supplierService;
 
+    @Test
+    void simplifyAtomicSaveApplyAndSuccessorPreserveOldEvidence() throws Exception {
+        String uniq=UUID.randomUUID().toString().substring(0,8);
+        User ops=createUser("ops_simplify",Role.OPERATIONS_MANAGER);
+        Ship ship=createShip(uniq,ops.getUserId());
+        var body=mapper.createObjectNode();
+        body.put("requirementCode","SIM-"+uniq);
+        body.put("trafficScope","DOMESTIC"); body.put("maxServicePassengers",300);
+        body.put("minCrew",20); body.put("minHousekeeping",10);
+        body.putObject("minimumRoleCounts").put("CAPTAIN",1).put("DECK_RATING",19);
+        body.put("evidence","Căn cứ định biên thử nghiệm");
+        body.put("effectiveFrom","2036-01-01"); body.put("effectiveTo","2036-06-01");
+        body.put("intent","SAVE_AND_APPLY");
+        // Missing target passes request validation, fails activation after INSERT and rolls back it.
+        mvc.perform(post("/workforce-requirements").header(HttpHeaders.AUTHORIZATION,tokenFor(ops))
+            .contentType(MediaType.APPLICATION_JSON).content(body.toString()))
+            .andExpect(status().isUnprocessableEntity());
+        assertEquals(0,jdbc.queryForObject("SELECT count(*) FROM \"ShipWorkforceRequirement\" WHERE requirement_code=?",Integer.class,"SIM-"+uniq));
+        body.put("shipId",ship.getShipId().toString());
+        String data=mvc.perform(post("/workforce-requirements").header(HttpHeaders.AUTHORIZATION,tokenFor(ops))
+            .contentType(MediaType.APPLICATION_JSON).content(body.toString()))
+            .andExpect(status().isCreated()).andExpect(jsonPath("$.data.status").value("ACTIVE"))
+            .andExpect(jsonPath("$.data.activatedBy").value(ops.getUserId().toString()))
+            .andExpect(jsonPath("$.data.effectiveStatus").value("SCHEDULED"))
+            .andReturn().getResponse().getContentAsString();
+        JsonNode original=mapper.readTree(data).path("data");
+        String id=original.path("requirementId").asText();
+        body.put("requirementCode","SIM-NEXT-"+uniq);body.put("effectiveFrom","2036-06-01");body.put("effectiveTo","2036-12-01");
+        body.put("expectedRevision",original.path("revision").asLong());
+        mvc.perform(post("/workforce-requirements/{id}/successors",id).header(HttpHeaders.AUTHORIZATION,tokenFor(ops))
+            .contentType(MediaType.APPLICATION_JSON).content(body.toString()))
+            .andExpect(status().isCreated()).andExpect(jsonPath("$.data.predecessorId").value(id))
+            .andExpect(jsonPath("$.data.businessVersion").value(2));
+        mvc.perform(get("/workforce-requirements/{id}",id).header(HttpHeaders.AUTHORIZATION,tokenFor(ops)))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.data.revision").value(original.path("revision").asLong()))
+            .andExpect(jsonPath("$.data.effectiveTo").value("2036-06-01"));
+        mvc.perform(put("/workforce-requirements/{id}",id).header(HttpHeaders.AUTHORIZATION,tokenFor(ops))
+            .contentType(MediaType.APPLICATION_JSON).content(body.toString())).andExpect(status().isConflict());
+        User hr=createUser("hr_simplify",Role.HR_MANAGER);
+        mvc.perform(post("/workforce-requirements").header(HttpHeaders.AUTHORIZATION,tokenFor(hr))
+            .contentType(MediaType.APPLICATION_JSON).content(body.toString())).andExpect(status().isForbidden());
+    }
+
+    @Test
+    void concurrentSaveAndApplySerializesScopeAndRollsBackTheLosingInsert() throws Exception {
+        String uniq=UUID.randomUUID().toString().substring(0,8);
+        User ops=createUser("ops_concurrent",Role.OPERATIONS_MANAGER);Ship ship=createShip(uniq,ops.getUserId());
+        String auth=tokenFor(ops);
+        var ready=new java.util.concurrent.CountDownLatch(2);
+        var start=new java.util.concurrent.CountDownLatch(1);
+        try(var executor=java.util.concurrent.Executors.newFixedThreadPool(2)) {
+            java.util.List<java.util.concurrent.Future<Integer>> results=new java.util.ArrayList<>();
+            for(int i=0;i<2;i++) {
+                final int index=i;
+                results.add(executor.submit(()->{
+                    var body=mapper.createObjectNode();body.put("requirementCode","R01-RACE-"+uniq+"-"+index);
+                    body.put("shipId",ship.getShipId().toString());body.put("trafficScope","DOMESTIC");
+                    body.put("maxServicePassengers",300);body.put("minCrew",20);body.put("minHousekeeping",10);
+                    body.putObject("minimumRoleCounts").put("CAPTAIN",1).put("DECK_RATING",19);
+                    body.put("evidence","Concurrency test vessel evidence");body.put("effectiveFrom","2036-01-01");
+                    body.put("intent","SAVE_AND_APPLY");ready.countDown();
+                    assertTrue(start.await(10,java.util.concurrent.TimeUnit.SECONDS));
+                    return mvc.perform(post("/workforce-requirements").header(HttpHeaders.AUTHORIZATION,auth)
+                        .contentType(MediaType.APPLICATION_JSON).content(body.toString())).andReturn().getResponse().getStatus();
+                }));
+            }
+            assertTrue(ready.await(10,java.util.concurrent.TimeUnit.SECONDS));start.countDown();
+            var codes=new java.util.ArrayList<Integer>();
+            for(var result:results)codes.add(result.get(20,java.util.concurrent.TimeUnit.SECONDS));
+            codes.sort(Integer::compareTo);assertEquals(java.util.List.of(201,409),codes);
+        }
+        assertEquals(1,jdbc.queryForObject("SELECT count(*) FROM \"ShipWorkforceRequirement\" WHERE requirement_code LIKE ?",Integer.class,"R01-RACE-"+uniq+"-%"));
+        assertEquals(1,jdbc.queryForObject("SELECT count(*) FROM audit_log WHERE action='WORKFORCE_REQUIREMENT_APPLIED' AND entity_id IN (SELECT requirement_id FROM \"ShipWorkforceRequirement\" WHERE requirement_code LIKE ?)",Integer.class,"R01-RACE-"+uniq+"-%"));
+    }
+
+    @Test
+    void activeChronologyRequiresRealActivationBeforeHistoricalAsOf() {
+        String uniq=UUID.randomUUID().toString().substring(0,8);
+        User ops=createUser("ops_history",Role.OPERATIONS_MANAGER);Ship ship=createShip(uniq,ops.getUserId());
+        UUID requirement=UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO "ShipWorkforceRequirement" (requirement_id,requirement_code,ship_id,traffic_scope,
+                    max_service_passengers,min_crew,min_housekeeping,minimum_role_counts,evidence,effective_from,status,
+                    activated_by,activated_at)
+                VALUES (?,?,?,'ALL',300,20,10,'{"CAPTAIN":1}'::jsonb,'Historical test vessel evidence','2000-01-01','ACTIVE',?,now())
+                """,requirement,"R01-HIST-"+uniq,ship.getShipId(),ops.getUserId());
+        var resolver=new com.casms.historical.HistoricalWorkforceResolver(jdbc);
+        var request=new java.util.HashMap<String,Object>();
+        request.put("requirement_key","R01-HIST");request.put("voyage_key","R01-V");request.put("ship_id",ship.getShipId().toString());
+        request.put("requested_passengers",100);request.put("requested_cabins",0);request.put("required_as_of","2020-01-01");
+        assertTrue(resolver.resolveAllWorkforceChains("r01",false,java.util.List.of(),java.util.List.of(request),java.util.List.of(),java.util.List.of(),java.util.List.of(),java.util.List.of(),java.util.List.of(),java.util.List.of(),java.util.List.of(),java.util.List.of()).resolvedRequirements().isEmpty());
+        request.put("required_as_of",java.time.LocalDate.now(java.time.ZoneId.of("Asia/Ho_Chi_Minh")).plusDays(1).toString());
+        assertEquals(requirement,resolver.resolveAllWorkforceChains("r01",false,java.util.List.of(),java.util.List.of(request),java.util.List.of(),java.util.List.of(),java.util.List.of(),java.util.List.of(),java.util.List.of(),java.util.List.of(),java.util.List.of(),java.util.List.of()).resolvedRequirements().getFirst().requirementId());
+        jdbc.update("UPDATE \"ShipWorkforceRequirement\" SET activated_by=NULL,activated_at=NULL WHERE requirement_id=?",requirement);
+        assertTrue(resolver.resolveAllWorkforceChains("r01",false,java.util.List.of(),java.util.List.of(request),java.util.List.of(),java.util.List.of(),java.util.List.of(),java.util.List.of(),java.util.List.of(),java.util.List.of(),java.util.List.of(),java.util.List.of()).resolvedRequirements().isEmpty());
+    }
+
     private String tokenFor(User user) {
         return "Bearer " + jwt.generateToken(user.getUsername(), user.getUserId());
     }
@@ -173,7 +270,7 @@ class WorkforceSupplierAndServiceBundlePostgresIntegrationTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"expectedRevision\":1}"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.status").value("APPROVED"))
+                .andExpect(jsonPath("$.data.status").value("ACTIVE"))
                 .andExpect(jsonPath("$.data.canEdit").value(false))
                 .andExpect(jsonPath("$.data.canApprove").value(false));
 

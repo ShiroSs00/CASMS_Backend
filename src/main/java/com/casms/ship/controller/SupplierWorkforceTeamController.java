@@ -75,7 +75,8 @@ public class SupplierWorkforceTeamController {
             @NotBlank String evidence,
             @NotNull LocalDate effectiveFrom,
             LocalDate effectiveTo,
-            Long expectedRevision) {
+            Long expectedRevision,
+            SupplierWorkforceTeamService.SaveIntent intent) {
         SupplierWorkforceTeamService.RequirementInput toInput() {
             return new SupplierWorkforceTeamService.RequirementInput(
                     requirementCode, shipTypeId, shipId, trafficScope, maxServicePassengers,
@@ -158,15 +159,25 @@ public class SupplierWorkforceTeamController {
     @ResponseStatus(HttpStatus.CREATED)
     @PreAuthorize("hasRole('OPERATIONS_MANAGER')")
     public ApiResponse<SupplierWorkforceTeamService.RequirementView> createRequirement(
-            @Valid @RequestBody RequirementRequest request) {
-        return ApiResponse.success(service.createRequirement(request.toInput()));
+            @Valid @RequestBody RequirementRequest request, @AuthenticationPrincipal CasmsPrincipal actor) {
+        return ApiResponse.success(service.saveRequirement(null, request.toInput(), request.intent(), actor));
     }
 
     @PutMapping("/workforce-requirements/{requirementId}")
     @PreAuthorize("hasRole('OPERATIONS_MANAGER')")
     public ApiResponse<SupplierWorkforceTeamService.RequirementView> updateRequirement(
-            @PathVariable UUID requirementId, @Valid @RequestBody RequirementRequest request) {
-        return ApiResponse.success(service.updateRequirement(requirementId, request.toInput()));
+            @PathVariable UUID requirementId, @Valid @RequestBody RequirementRequest request,
+            @AuthenticationPrincipal CasmsPrincipal actor) {
+        return ApiResponse.success(service.saveRequirement(requirementId, request.toInput(), request.intent(), actor));
+    }
+
+    @PostMapping("/workforce-requirements/{requirementId}/successors")
+    @ResponseStatus(HttpStatus.CREATED)
+    @PreAuthorize("hasRole('OPERATIONS_MANAGER')")
+    public ApiResponse<SupplierWorkforceTeamService.RequirementView> createSuccessor(
+            @PathVariable UUID requirementId, @Valid @RequestBody RequirementRequest request,
+            @AuthenticationPrincipal CasmsPrincipal actor) {
+        return ApiResponse.success(service.createSuccessor(requirementId, request.toInput(), request.intent(), actor));
     }
 
     @PostMapping("/workforce-requirements/{requirementId}/approve")
