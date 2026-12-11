@@ -179,15 +179,14 @@ public class HistoricalWorkforceResolver {
                     ? java.sql.Timestamp.from(requiredAsOfTs)
                     : java.sql.Timestamp.from(requiredAsOf.plusDays(1).atStartOfDay(CONTRACT_ZONE).toInstant());
 
-            // HR-03 / A10: Enforce historical effective_from and NON-NULL approval chronology
+            // HR-03 / A10 / BE-WF-05: Support both effective ACTIVE configs and historical APPROVED configs
             var reqCandidates = jdbc.queryForList("""
                     SELECT requirement_id, requirement_code, revision, ship_id, ship_type_id, traffic_scope,
                            max_service_passengers, min_crew, min_housekeeping,
                            minimum_role_counts::text AS min_roles_json
                     FROM "ShipWorkforceRequirement"
-                    WHERE status='APPROVED'
-                      AND approved_at IS NOT NULL
-                      AND approved_at <= ?
+                    WHERE status IN ('ACTIVE', 'APPROVED')
+                      AND (status = 'ACTIVE' OR (approved_at IS NOT NULL AND approved_at <= ?))
                       AND effective_from <= ?
                       AND (effective_to IS NULL OR effective_to > ?)
                       AND (traffic_scope='ALL' OR traffic_scope=?)
