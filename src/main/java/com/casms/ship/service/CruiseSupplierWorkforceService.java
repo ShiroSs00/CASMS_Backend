@@ -1688,6 +1688,9 @@ public class CruiseSupplierWorkforceService {
                 WHERE u.status='ACTIVE'
                   AND NOT EXISTS (SELECT 1 FROM "UserRole" adm WHERE adm.user_id=u.user_id AND adm.role='ADMIN')
                   AND (c.preparation_coordinator_id IS NULL OR u.user_id<>c.preparation_coordinator_id)
+                  AND NOT EXISTS (SELECT 1 FROM "CruiseStaff" assigned
+                      WHERE assigned.cruise_id=c.cruise_id AND assigned.user_id=u.user_id
+                        AND assigned.status='ACTIVE' AND assigned.role_in_cruise<>?)
                   AND NOT EXISTS (
                       SELECT 1 FROM "CruiseStaff" cs
                       JOIN "Cruise" oc ON oc.cruise_id=cs.cruise_id
@@ -1699,7 +1702,7 @@ public class CruiseSupplierWorkforceService {
                   )
                 ORDER BY display_name, u.user_id
                 """, (rs, i) -> new PersonOption(rs.getObject(1, UUID.class), rs.getString(2)),
-                roleName, cruiseId);
+                roleName, cruiseId, roleName);
     }
 
     private List<CompanyStaffOption> companyStaffCandidates(UUID cruiseId) {
@@ -1716,6 +1719,11 @@ public class CruiseSupplierWorkforceService {
                 JOIN "Employee" e ON e.user_id=u.user_id AND e.status='ACTIVE'
                 JOIN "Cruise" c ON c.cruise_id=?
                 WHERE u.status='ACTIVE'
+                  AND (ur.role NOT IN ('FINANCE_OFFICER','SHIP_MANAGER','OPERATIONS_MANAGER') OR (
+                      (c.preparation_coordinator_id IS NULL OR u.user_id<>c.preparation_coordinator_id)
+                      AND NOT EXISTS (SELECT 1 FROM "CruiseStaff" assigned
+                          WHERE assigned.cruise_id=c.cruise_id AND assigned.user_id=u.user_id
+                            AND assigned.status='ACTIVE' AND assigned.role_in_cruise<>ur.role)))
                   AND NOT EXISTS (SELECT 1 FROM "UserRole" adm WHERE adm.user_id=u.user_id AND adm.role='ADMIN')
                   AND NOT EXISTS (
                       SELECT 1 FROM "CruiseStaff" cs

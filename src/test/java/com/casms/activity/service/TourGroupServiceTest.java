@@ -39,6 +39,7 @@ class TourGroupServiceTest {
     @Mock private PassengerRepository passengerRepository;
 
     @Mock private UserRepository userRepository;
+    @Mock private com.casms.ship.service.ItineraryProgramPolicy programPolicy;
 
     @InjectMocks private TourGroupService service;
 
@@ -85,7 +86,7 @@ class TourGroupServiceTest {
     }
 
     @Test
-    void assignGuide_nullGuideId_throwsException() {
+    void assignCoordinator_nullCoordinatorId_throwsException() {
         UUID id = UUID.randomUUID();
 
         TourGroup group = new TourGroup();
@@ -93,7 +94,7 @@ class TourGroupServiceTest {
 
         when(tourGroupRepository.findById(id)).thenReturn(Optional.of(group));
 
-        assertThrows(IllegalArgumentException.class, () -> service.assignGuide(id, null));
+        assertThrows(IllegalArgumentException.class, () -> service.assignCoordinator(id, null));
     }
 
     @Test
@@ -118,5 +119,32 @@ class TourGroupServiceTest {
         when(tourGroupRepository.findById(id)).thenReturn(Optional.of(group));
 
         assertThrows(IllegalArgumentException.class, () -> service.cancel(id, " "));
+    }
+
+    @Test
+    void supplierIdentityAloneCannotConfirmButCanonicalCoverageCan() {
+        UUID id = UUID.randomUUID(), excursionId = UUID.randomUUID();
+        var excursion = new ShoreExcursion();
+        excursion.setShoreExcursionId(excursionId);
+        excursion.setCruiseStop(new com.casms.ship.entity.CruiseStop());
+        excursion.setSupplier(new com.casms.activity.entity.Supplier());
+        excursion.setMaximumCapacity(20);
+        excursion.setStartTime(java.time.Instant.parse("2027-01-01T01:00:00Z"));
+        excursion.setPlannedReturnTime(java.time.Instant.parse("2027-01-01T03:00:00Z"));
+        var group = new TourGroup();
+        group.setTourGroupId(id); group.setShoreExcursion(excursion); group.setGroupCode("TG-R01");
+        group.setMaximumCapacity(10); group.setStatus(TourGroupStatus.PLANNED); group.setMeetingPoint("Port");
+        group.setAssemblyTime(excursion.getStartTime()); group.setPlannedDepartureTime(excursion.getStartTime());
+        group.setPlannedReturnTime(excursion.getPlannedReturnTime());
+        when(tourGroupRepository.findById(id)).thenReturn(Optional.of(group));
+        when(shoreExcursionRepository.findById(excursionId)).thenReturn(Optional.of(excursion));
+        assertThrows(IllegalStateException.class, () -> service.confirm(id));
+        verify(tourGroupRepository, never()).save(any());
+        when(programPolicy.hasConfirmedExcursionSupply(excursionId)).thenReturn(true);
+        when(tourGroupRepository.save(group)).thenReturn(group);
+        var result = service.confirm(id);
+        assertEquals(TourGroupStatus.ASSEMBLING, result.status());
+        assertNull(result.internalCoordinatorUserId());
+        assertTrue(result.supplierCoverageConfirmed());
     }
 }

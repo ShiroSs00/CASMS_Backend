@@ -51,6 +51,7 @@ public class TourGroupService {
     private final UserRepository userRepository;
     private final BusinessCodeGenerator businessCodeGenerator;
     private final JdbcTemplate jdbc;
+    private final com.casms.ship.service.ItineraryProgramPolicy programPolicy;
 
     private static final List<TourGroupPassengerAssignmentStatus> CAPACITY_STATUSES =
             List.of(
@@ -578,8 +579,8 @@ public class TourGroupService {
 
         // Tour Guide belongs to the shore excursion supplier; confirming a group requires an internal coordinator
         // OR confirmed supplier excursion coverage (never forces an internal User as supplier guide).
-        if (group.getInternalCoordinatorUserId() == null && group.getGuideId() == null
-                && (group.getShoreExcursion() == null || group.getShoreExcursion().getSupplier() == null)) {
+        if (group.getInternalCoordinatorUserId() == null
+                && !programPolicy.hasConfirmedExcursionSupply(group.getShoreExcursion().getShoreExcursionId())) {
             throw new IllegalStateException(
                     "An internal coordinator or confirmed excursion supplier coverage is required before confirming the group.");
         }
@@ -775,7 +776,8 @@ public class TourGroupService {
                 group,
                 countAssigned(group.getTourGroupId()),
                 guideName,
-                coordinatorName
+                coordinatorName,
+                programPolicy.hasConfirmedExcursionSupply(group.getShoreExcursion().getShoreExcursionId())
         );
     }
 

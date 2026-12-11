@@ -109,10 +109,14 @@ public class CruiseStaffService {
     public StaffOptions staffOptions(UUID cruiseId, boolean shipboardOnly) {
         Cruise target = cruiseRepository.findById(cruiseId).orElseThrow(
                 () -> new ResourceNotFoundException("Cruise not found with id: " + cruiseId));
-        boolean hrBeforeShip = hrBeforeShipStage(cruiseId) != null;
+        String stage = hrBeforeShipStage(cruiseId);
         List<String> roles = shipboardOnly
                 ? SHIPBOARD_ROLES
                 : ALLOWED_ASSIGNMENT_ROLES.stream().sorted().toList();
+        if (target.getStatus() == CruiseStatus.COMPLETED || target.getStatus() == CruiseStatus.CANCELLED
+                || stage != null && !"SENT_TO_HR".equals(stage)) {
+            return new StaffOptions(roles, List.of());
+        }
         Set<UUID> activeEmployeeUserIds = jdbc == null ? null
                 : new HashSet<>(jdbc.queryForList("""
                         SELECT user_id FROM "Employee" WHERE status='ACTIVE'
@@ -152,6 +156,9 @@ public class CruiseStaffService {
     }
 
     private static boolean canReceiveRole(User user, String role) {
+        if (Set.of("TOUR_COORDINATOR", "PORT_COORDINATOR").contains(role)) {
+            return user.hasRole(Role.ONBOARD_STAFF);
+        }
         if (SHIPBOARD_ROLES.contains(role)
                 || Set.of("OPERATIONS_MANAGER", "ACTIVITY_SERVICE_MANAGER", "BOOKING_AGENT").contains(role)) {
             return user.hasRole(Role.valueOf(role));
@@ -359,8 +366,7 @@ public class CruiseStaffService {
                     "INVALID_CRUISE_STAFF_ROLE",
                     "Shipboard assignment requires the matching account role: " + assignmentRole);
         }
-        if ("ONBOARD_STAFF".equals(assignmentRole)
-                && !Boolean.TRUE.equals(jdbc.queryForObject("""
+        if (!Boolean.TRUE.equals(jdbc.queryForObject("""
                     SELECT EXISTS (SELECT 1 FROM "Employee" WHERE user_id=? AND status='ACTIVE')
                     """, Boolean.class, user.getUserId()))) {
             throw conflict("EMPLOYEE_PROFILE_REQUIRED", "Nhân viên nội bộ phải có hồ sơ nhân sự đang hoạt động (Employee ACTIVE).");

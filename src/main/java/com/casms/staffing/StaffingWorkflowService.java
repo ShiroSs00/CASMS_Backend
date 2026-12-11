@@ -832,11 +832,22 @@ public class StaffingWorkflowService {
                     ARRAY(SELECT jsonb_build_array(p.service_id,p.area_id,p.terminal_id,p.permissions_snapshot)
                         FROM "StaffingV2ServicePlacement" p WHERE p.request_id=req.request_id
                         ORDER BY p.service_id),
-                    ARRAY(SELECT jsonb_build_array(csa.assignment_id,csa.area_id,csa.terminal_id)
+                    ARRAY(SELECT jsonb_build_array(csa.assignment_id,csa.service_schedule_id,csa.service_id,
+                        csa.area_id,csa.terminal_id,csa.status,csa.revision,csa.offering_id,
+                        csa.supplier_id,csa.starts_at,csa.ends_at,o.fulfillment_mode)
                         FROM "CruiseSupplyAssignment" csa
+                        LEFT JOIN "SupplierContractOffering" o ON o.offering_id=csa.offering_id
                         WHERE csa.cruise_id=c.cruise_id AND csa.status<>'CANCELLED'
-                          AND csa.service_schedule_id IS NOT NULL
+                          AND (csa.service_schedule_id IS NOT NULL OR csa.service_id IS NOT NULL)
                         ORDER BY csa.assignment_id),
+                    ARRAY(SELECT jsonb_build_array(w.operational_window_id,w.service_id,w.cruise_stop_id,
+                        w.starts_at,w.ends_at,w.required_staff_count,w.status)
+                        FROM "CruiseServiceOperationalWindow" w
+                        WHERE w.cruise_id=c.cruise_id AND w.status='ACTIVE'
+                        ORDER BY w.operational_window_id),
+                    ARRAY(SELECT jsonb_build_array(s.service_id,s.requires_staff,s.default_required_staff)
+                        FROM "StaffingServicePlacement" p JOIN "Service" s USING(service_id)
+                        WHERE p.request_id=req.request_id ORDER BY s.service_id),
                     ARRAY(SELECT jsonb_build_array(n.area_id,n.position_code,n.required_count,n.plan_revision)
                         FROM "StaffingNeed" n WHERE n.request_id=req.request_id ORDER BY n.area_id,n.position_code)
                 )::text)

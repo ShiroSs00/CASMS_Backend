@@ -20,6 +20,30 @@ public class ItineraryProgramPolicy {
     private final JdbcTemplate jdbc;
     public record Issue(String code, String kind, UUID id, String message) {}
 
+    /** Uses the same canonical contract, cost and occurrence scope as the commercial supply gate. */
+    public boolean hasConfirmedExcursionSupply(UUID excursionId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS (
+                    SELECT 1 FROM "ShoreExcursion" e
+                    JOIN "CruiseStop" st USING(cruise_stop_id)
+                    JOIN "Itinerary" i USING(itinerary_id)
+                    JOIN "CruiseSupplyAssignment" x ON x.excursion_id=e.shore_excursion_id AND x.cruise_id=i.cruise_id
+                    JOIN "SupplierContractOffering" o USING(offering_id)
+                    JOIN "SupplierContract" k USING(contract_id)
+                    JOIN "Supplier" s ON s.supplier_id=k.supplier_id
+                    WHERE e.shore_excursion_id=? AND e.status<>'CANCELLED'
+                      AND x.status='CONFIRMED' AND x.supplier_id=s.supplier_id AND e.supplier_id=s.supplier_id
+                      AND x.unit_cost_snapshot IS NOT NULL AND x.unit_snapshot IS NOT NULL
+                      AND x.cost_component_snapshot IS NOT NULL
+                      AND x.starts_at=e.start_time AND x.ends_at=e.planned_return_time
+                      AND e.start_time<e.planned_return_time
+                      AND s.status='ACTIVE' AND s.verification_status='VERIFIED' AND k.status='ACTIVE'
+                      AND k.valid_from<=(e.start_time AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+                      AND k.valid_to>=((e.planned_return_time-interval '1 microsecond') AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+                )
+                """, Boolean.class, excursionId));
+    }
+
     public List<java.util.Map<String, Object>> v3ProgramSalePrices(UUID cruiseId) {
         return jdbc.queryForList("""
                 SELECT 'SERVICE' AS kind, w.service_id AS service_id, w.service_schedule_id AS occurrence_id,

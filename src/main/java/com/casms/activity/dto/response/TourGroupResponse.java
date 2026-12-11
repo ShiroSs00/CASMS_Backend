@@ -33,7 +33,8 @@ public record TourGroupResponse(
         UUID supplierGuideConfirmedBy,
         Instant supplierGuideConfirmedAt,
         String supplierGuideEvidenceRef,
-        boolean supplierGuideConfirmed
+        boolean supplierGuideConfirmed,
+        Boolean supplierCoverageConfirmed
 ) {
     public TourGroupResponse(UUID tourGroupId, UUID shoreExcursionId, String excursionName,
             String groupCode, Integer maximumCapacity, long assignedPassengers, long availableCapacity,
@@ -44,7 +45,7 @@ public record TourGroupResponse(
                 assignedPassengers, availableCapacity, guideId, vehicleId, meetingPoint,
                 assemblyTime, plannedDepartureTime, plannedReturnTime, actualDepartureTime,
                 actualReturnTime, status, notes, null, null, null, null,
-                null, null, null, null, null, false);
+                null, null, null, null, null, false, null);
     }
 
     public static TourGroupResponse from(TourGroup group, long assignedPassengers) {
@@ -56,6 +57,11 @@ public record TourGroupResponse(
     }
 
     public static TourGroupResponse from(TourGroup group, long assignedPassengers, String guideName, String coordinatorName) {
+        return from(group, assignedPassengers, guideName, coordinatorName, null);
+    }
+
+    public static TourGroupResponse from(TourGroup group, long assignedPassengers, String guideName,
+                                         String coordinatorName, Boolean supplierCoverageConfirmed) {
         return new TourGroupResponse(
                 group.getTourGroupId(),
                 group.getShoreExcursion().getShoreExcursionId(),
@@ -83,7 +89,8 @@ public record TourGroupResponse(
                 group.getSupplierGuideConfirmedBy(),
                 group.getSupplierGuideConfirmedAt(),
                 group.getSupplierGuideEvidenceRef(),
-                group.getSupplierGuideAssignmentId() != null && group.getSupplierGuideConfirmedAt() != null
+                group.getSupplierGuideAssignmentId() != null && group.getSupplierGuideConfirmedAt() != null,
+                supplierCoverageConfirmed
         );
     }
 }
