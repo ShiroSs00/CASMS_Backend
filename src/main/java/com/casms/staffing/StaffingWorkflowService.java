@@ -1228,9 +1228,10 @@ public class StaffingWorkflowService {
     }
 
     private boolean v3WorkforceReady(UUID cruiseId) {
-        return workforceService != null
+        return !com.casms.ship.service.InternalStaffingStage.hasUncoveredWork(jdbc, cruiseId)
+                && (workforceService != null
                 ? workforceService.workforceReady(cruiseId)
-                : CruiseSupplierWorkforceService.isWorkforceReady(jdbc, cruiseId);
+                : CruiseSupplierWorkforceService.isWorkforceReady(jdbc, cruiseId));
     }
 
     @Transactional(readOnly = true)
@@ -1726,6 +1727,10 @@ public class StaffingWorkflowService {
                     "Điều kiện nhân lực nhà cung cấp hoặc nhân sự quản lý nội bộ chưa đầy đủ: "
                             + String.join(", ", workforceBlockers),
                     Map.of("blockers", workforceBlockers));
+        }
+        if (com.casms.ship.service.InternalStaffingStage.hasUncoveredWork(jdbc, cruiseId)) {
+            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY,"STAFF_INTERNAL_ASSIGNMENT_INCOMPLETE",
+                    "Chưa phân công đủ nhân sự nội bộ theo khung vận hành.");
         }
         var supplyIssues = programPolicy.v3CommercialSupplyIssues(cruiseId);
         if (!supplyIssues.isEmpty()) {

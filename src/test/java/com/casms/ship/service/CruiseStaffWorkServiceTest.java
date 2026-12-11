@@ -36,6 +36,8 @@ class CruiseStaffWorkServiceTest {
 
     @BeforeEach
     void activeEmployeeOnCruise() {
+        lenient().when(jdbc.queryForObject(contains("workflow_version='V3'"), eq(Boolean.class), eq(cruise)))
+                .thenReturn(false);
         lenient().when(jdbc.queryForList(contains("FROM \"Cruise\""), eq(String.class), eq(cruise)))
                 .thenReturn(List.of("PUBLISHED"));
         lenient().when(jdbc.queryForList(contains("FROM \"User\""), eq(String.class), eq(user)))
@@ -48,6 +50,33 @@ class CruiseStaffWorkServiceTest {
                 .thenReturn(false);
         lenient().when(jdbc.queryForList(contains("FROM \"CruiseStaff\""), eq(UUID.class), eq(cruise), eq(user)))
                 .thenReturn(List.of(staff));
+    }
+
+    @Test
+    void v3OperationalWindowUsesActualOverlapInsteadOfVoyageServiceExclusivity() {
+        UUID window = UUID.randomUUID();
+        when(jdbc.queryForObject(contains("workflow_version='V3'"), eq(Boolean.class), eq(cruise))).thenReturn(true);
+        when(jdbc.queryForObject(contains("r.status='SHIP_REVIEWED'"), eq(Boolean.class), eq(cruise))).thenReturn(true);
+        when(jdbc.queryForObject(contains("FROM \"CruiseInternalStaffWorkWindow\""), eq(Boolean.class), eq(cruise), eq("SERVICE"), eq(occurrence), eq(window), eq(window))).thenReturn(true);
+        when(jdbc.queryForList(contains("FROM \"CruiseServiceOperationalWindow\""), eq(UUID.class), eq(window), eq(cruise))).thenReturn(List.of(occurrence));
+
+        work.assignOperationalWindow(cruise, user, window, actor);
+
+        verify(jdbc).update(contains("(cruise_staff_id, service_id, operational_window_id, assigned_by)"), eq(staff), eq(occurrence), eq(window), eq(actor));
+        verify(jdbc, never()).queryForObject(contains("service_id<>?"), eq(Boolean.class), eq(staff), eq(occurrence));
+        verify(jdbc).queryForObject(contains("target.starts_at < existing.ends_at"), eq(Boolean.class), eq(user), eq(window), eq(cruise));
+    }
+
+    @Test
+    void v3CannotAssignAWindowOutsideCanonicalInternalDemand() {
+        UUID window = UUID.randomUUID();
+        when(jdbc.queryForObject(contains("workflow_version='V3'"), eq(Boolean.class), eq(cruise))).thenReturn(true);
+        when(jdbc.queryForObject(contains("r.status='SHIP_REVIEWED'"), eq(Boolean.class), eq(cruise))).thenReturn(true);
+        when(jdbc.queryForList(contains("FROM \"CruiseServiceOperationalWindow\""), eq(UUID.class), eq(window), eq(cruise))).thenReturn(List.of(occurrence));
+
+        var error = assertThrows(BusinessException.class, () -> work.assignOperationalWindow(cruise,user,window,actor));
+        assertEquals("STAFF_INTERNAL_TASK_REQUIRED", error.getCode());
+        verify(jdbc, never()).update(anyString(), any(Object[].class));
     }
 
     @Test

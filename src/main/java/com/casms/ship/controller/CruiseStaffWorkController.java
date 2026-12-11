@@ -24,6 +24,20 @@ public class CruiseStaffWorkController {
 
     public record ServiceInput(@NotNull UUID serviceId) {}
 
+    @GetMapping("/staff/internal-work-inbox")
+    @PreAuthorize("hasRole('HR_MANAGER') and hasAuthority('CRUISE_STAFF_ASSIGN') and principal.enabled and principal.accountNonLocked")
+    public ApiResponse<List<CruiseStaffWorkService.InternalWorkCruise>> internalWorkInbox() {
+        return ApiResponse.success(service.internalWorkInbox());
+    }
+
+    @PutMapping("/cruise/{cruiseId}/staff/{userId}/operational-windows/{windowId}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    @PreAuthorize("hasRole('HR_MANAGER') and hasAuthority('CRUISE_STAFF_ASSIGN') and principal.enabled and principal.accountNonLocked")
+    public void assignOperationalWindow(@PathVariable UUID cruiseId, @PathVariable UUID userId,
+            @PathVariable UUID windowId, @AuthenticationPrincipal CasmsPrincipal actor) {
+        service.assignOperationalWindow(cruiseId, userId, windowId, actor.getUserId());
+    }
+
     @GetMapping({"/cruise/{cruiseId}/staff/work-plan", "/cruises/{cruiseId}/staff/work-plan"})
     @PreAuthorize("hasAnyAuthority('CRUISE_STAFF_ASSIGN','CRUISE_STAFF_READ')")
     public ApiResponse<CruiseStaffWorkService.WorkPlan> workPlan(@PathVariable UUID cruiseId, @AuthenticationPrincipal CasmsPrincipal actor) {
@@ -34,8 +48,8 @@ public class CruiseStaffWorkController {
     @PreAuthorize("hasAuthority('CRUISE_STAFF_ASSIGN') and hasRole('HR_MANAGER') and principal.enabled and principal.accountNonLocked")
     public ApiResponse<List<CruiseStaffWorkService.Candidate>> candidates(
             @PathVariable UUID cruiseId, @RequestParam CruiseStaffWorkService.AssignmentKind kind,
-            @RequestParam UUID resourceId) {
-        return ApiResponse.success(service.candidates(cruiseId, kind, resourceId));
+            @RequestParam UUID resourceId, @RequestParam(required = false) UUID windowId) {
+        return ApiResponse.success(service.candidates(cruiseId, kind, resourceId, windowId));
     }
 
     @GetMapping("/staff/{userId}/activity-qualifications")

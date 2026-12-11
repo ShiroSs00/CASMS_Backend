@@ -27,6 +27,7 @@ import java.util.UUID;
 @Service
 @RequiredArgsConstructor
 public class SupplierWorkforceTeamService {
+    public enum SaveIntent { SAVE_DRAFT, SAVE_AND_APPLY }
     private static final Set<String> TEAM_TYPES = Set.of("SHIP_CREW", "HOUSEKEEPING");
     private static final Set<String> HOUSEKEEPING_POSITIONS = Set.of("HOUSEKEEPING", "HOUSEKEEPING_SUPERVISOR", "LAUNDRY");
     private static final Set<String> TRAFFIC_SCOPES = Set.of("DOMESTIC", "INTERNATIONAL", "ALL");
@@ -68,7 +69,8 @@ public class SupplierWorkforceTeamService {
                                   String evidence, LocalDate effectiveFrom, LocalDate effectiveTo,
                                   String status, UUID approvedBy, Instant approvedAt,
                                   boolean planningReady, boolean operationalReady, String dataOrigin,
-                                  boolean canEdit, boolean canApprove, List<String> blockers) {}
+                                  boolean canEdit, boolean canApprove, List<String> blockers,
+                                  UUID predecessorId, int businessVersion, String effectiveStatus) {}
 
     public record RequirementInput(String requirementCode, UUID shipTypeId, UUID shipId, String trafficScope,
                                    int maxServicePassengers, int minCrew, int minHousekeeping,
@@ -246,7 +248,7 @@ public class SupplierWorkforceTeamService {
                 SELECT requirement_id, requirement_code, revision, ship_type_id, ship_id, traffic_scope,
                        max_service_passengers, min_crew, min_housekeeping, minimum_role_counts::text,
                        credential_requirements::text, evidence, effective_from, effective_to,
-                       status, approved_by, approved_at
+                       status, approved_by, approved_at, predecessor_id, business_version
                 FROM "ShipWorkforceRequirement"
                 WHERE 1=1
                 """);
@@ -273,8 +275,48 @@ public class SupplierWorkforceTeamService {
     }
 
     @Transactional
+    public RequirementView saveRequirement(UUID requirementId, RequirementInput input, SaveIntent intent,
+                                           CasmsPrincipal actor) {
+        if (intent == SaveIntent.SAVE_AND_APPLY) {
+            jdbc.execute("LOCK TABLE \"ShipWorkforceRequirement\" IN SHARE ROW EXCLUSIVE MODE");
+            if (requirementId != null && input.expectedRevision() == null) {
+                throw conflict("WORKFORCE_REQUIREMENT_REVISION_STALE", "Cần phiên bản định biên hiện hành để lưu và áp dụng.");
+            }
+        }
+        RequirementView saved = requirementId == null ? createRequirement(input) : updateRequirement(requirementId, input);
+        return intent == SaveIntent.SAVE_AND_APPLY
+                ? approveRequirement(saved.requirementId(), saved.revision(), actor) : saved;
+    }
+
+    @Transactional
+    public RequirementView createSuccessor(UUID predecessorId, RequirementInput input, SaveIntent intent,
+                                            CasmsPrincipal actor) {
+        jdbc.execute("LOCK TABLE \"ShipWorkforceRequirement\" IN SHARE ROW EXCLUSIVE MODE");
+        var previous = lockRequirementRow(predecessorId);
+        if (!"APPROVED".equals(previous.get("status"))) {
+            throw conflict("WORKFORCE_REQUIREMENT_SUCCESSOR_SOURCE_INVALID", "Chỉ tạo phiên bản mới từ định biên đã xác nhận áp dụng.");
+        }
+        if (input.expectedRevision() == null || input.expectedRevision() != ((Number) previous.get("revision")).longValue()) {
+            throw conflict("WORKFORCE_REQUIREMENT_REVISION_STALE", "Định biên nguồn đã thay đổi; vui lòng tải lại.");
+        }
+        RequirementView saved = createRequirement(input);
+        jdbc.update("""
+                UPDATE "ShipWorkforceRequirement" SET predecessor_id=?, business_version=? WHERE requirement_id=?
+                """, predecessorId, ((Number) previous.get("business_version")).intValue() + 1, saved.requirementId());
+        // The old effective interval is deliberately immutable. Activation uses the same overlap gate.
+        return intent == SaveIntent.SAVE_AND_APPLY
+                ? approveRequirement(saved.requirementId(), saved.revision(), actor) : readRequirement(saved.requirementId());
+    }
+
+    @Transactional
     public RequirementView createRequirement(RequirementInput input) {
+        jdbc.execute("LOCK TABLE \"ShipWorkforceRequirement\" IN SHARE ROW EXCLUSIVE MODE");
         validateRequirementInput(input);
+        if (Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS (SELECT 1 FROM "ShipWorkforceRequirement" WHERE requirement_code=?)
+                """, Boolean.class, input.requirementCode().trim()))) {
+            throw conflict("WORKFORCE_REQUIREMENT_DUPLICATE", "Mã định biên đã tồn tại. Chọn mã khác cho phiên bản mới.");
+        }
         UUID reqId = UUID.randomUUID();
         try {
             jdbc.update("""
@@ -300,6 +342,7 @@ public class SupplierWorkforceTeamService {
 
     @Transactional
     public RequirementView updateRequirement(UUID requirementId, RequirementInput input) {
+        jdbc.execute("LOCK TABLE \"ShipWorkforceRequirement\" IN SHARE ROW EXCLUSIVE MODE");
         validateRequirementInput(input);
         var row = lockRequirementRow(requirementId);
         String status = String.valueOf(row.get("status"));
@@ -331,6 +374,8 @@ public class SupplierWorkforceTeamService {
 
     @Transactional
     public RequirementView approveRequirement(UUID requirementId, Long expectedRevision, CasmsPrincipal actor) {
+        // Serialize catalog activation, including concurrent requests for different requirement IDs.
+        jdbc.execute("LOCK TABLE \"ShipWorkforceRequirement\" IN SHARE ROW EXCLUSIVE MODE");
         var row = lockRequirementRow(requirementId);
         String status = String.valueOf(row.get("status"));
         long currentRev = ((Number) row.get("revision")).longValue();
@@ -378,6 +423,7 @@ public class SupplierWorkforceTeamService {
 
     @Transactional
     public RequirementView retireRequirement(UUID requirementId) {
+        jdbc.execute("LOCK TABLE \"ShipWorkforceRequirement\" IN SHARE ROW EXCLUSIVE MODE");
         lockRequirementRow(requirementId);
         jdbc.update("UPDATE \"ShipWorkforceRequirement\" SET status='RETIRED', revision=revision+1 WHERE requirement_id=?",
                 requirementId);
@@ -586,7 +632,7 @@ public class SupplierWorkforceTeamService {
                 SELECT requirement_id, status, revision, ship_id, ship_type_id, traffic_scope,
                        max_service_passengers, min_crew, min_housekeeping,
                        minimum_role_counts::text AS minimum_role_counts_json,
-                       evidence, effective_from, effective_to
+                       evidence, effective_from, effective_to, business_version
                 FROM "ShipWorkforceRequirement"
                 WHERE requirement_id=? FOR UPDATE
                 """, requirementId);
@@ -696,7 +742,7 @@ public class SupplierWorkforceTeamService {
                 SELECT requirement_id, requirement_code, revision, ship_type_id, ship_id, traffic_scope,
                        max_service_passengers, min_crew, min_housekeeping, minimum_role_counts::text,
                        credential_requirements::text, evidence, effective_from, effective_to,
-                       status, approved_by, approved_at
+                       status, approved_by, approved_at, predecessor_id, business_version
                 FROM "ShipWorkforceRequirement"
                 WHERE requirement_id=?
                 """, (rs, i) -> mapRequirement(rs), requirementId).stream().findFirst()
@@ -718,7 +764,8 @@ public class SupplierWorkforceTeamService {
         LocalDate effectiveFrom = rs.getObject(13, LocalDate.class);
         LocalDate effectiveTo = rs.getObject(14, LocalDate.class);
         String st = rs.getString(15);
-        boolean opReady = "APPROVED".equals(st);
+        String effectiveStatus = effectiveStatus(st, effectiveFrom, effectiveTo, LocalDate.now(java.time.ZoneId.of("Asia/Ho_Chi_Minh")));
+        boolean opReady = "EFFECTIVE".equals(effectiveStatus);
         boolean planReady = opReady || ("ESTIMATE".equals(st) && Boolean.TRUE.equals(jdbc.queryForObject("""
                 SELECT EXISTS (
                     SELECT 1 FROM "MasterDataSourceEvidence"
@@ -751,7 +798,17 @@ public class SupplierWorkforceTeamService {
                 rs.getObject(16, UUID.class),
                 approvedTs == null ? null : approvedTs.toInstant(),
                 planReady, opReady, "ESTIMATE".equals(st) ? "ESTIMATE" : "OPERATIONAL",
-                canEdit, canApprove, blockers);
+                canEdit, canApprove, blockers, rs.getObject(18, UUID.class), rs.getInt(19), effectiveStatus);
+    }
+
+    static String effectiveStatus(String status, LocalDate from, LocalDate to, LocalDate today) {
+        if ("ESTIMATE".equals(status)) return "ESTIMATE";
+        if ("DRAFT".equals(status)) return "DRAFT";
+        if ("RETIRED".equals(status)) return "RETIRED";
+        if (!"APPROVED".equals(status) || from == null) return "UNKNOWN";
+        if (today.isBefore(from)) return "SCHEDULED";
+        if (to != null && !today.isBefore(to)) return "EXPIRED";
+        return "EFFECTIVE";
     }
 
     private List<String> evaluateRequirementApprovalBlockers(

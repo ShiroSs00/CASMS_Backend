@@ -123,7 +123,17 @@ public class CruiseSupplierWorkforceService {
                                       int maxServicePassengers, int minCrew, int minHousekeeping,
                                       Map<String, Integer> minimumRoleCounts,
                                       Map<String, Object> credentialRequirements, String evidence,
-                                      boolean planningReady, boolean operationalReady, String dataOrigin) {
+                                      boolean planningReady, boolean operationalReady, String dataOrigin,
+                                      Integer businessVersion, UUID predecessorId) {
+        public ResolvedRequirement(UUID requirementId, String requirementCode, long revision,
+                                   UUID shipId, UUID shipTypeId, String trafficScope,
+                                   int maxServicePassengers, int minCrew, int minHousekeeping,
+                                   Map<String,Integer> minimumRoleCounts, Map<String,Object> credentialRequirements,
+                                   String evidence, boolean planningReady, boolean operationalReady, String dataOrigin) {
+            this(requirementId,requirementCode,revision,shipId,shipTypeId,trafficScope,maxServicePassengers,
+                    minCrew,minHousekeeping,minimumRoleCounts,credentialRequirements,evidence,
+                    planningReady,operationalReady,dataOrigin,null,null);
+        }
         public ResolvedRequirement(UUID requirementId, String requirementCode, long revision,
                                    UUID shipId, UUID shipTypeId, String trafficScope,
                                    int maxServicePassengers, int minCrew, int minHousekeeping,
@@ -512,6 +522,8 @@ public class CruiseSupplierWorkforceService {
     public static List<String> readinessBlockers(JdbcTemplate jdbc, UUID cruiseId, boolean includeManagers) {
         List<String> blockers = new ArrayList<>();
         if (includeManagers) {
+            if (InternalStaffingStage.isV3(jdbc, cruiseId) && InternalStaffingStage.hasUncoveredWork(jdbc, cruiseId))
+                blockers.add("STAFF_INTERNAL_ASSIGNMENT_INCOMPLETE");
             for (var entry : List.of(
                     Map.entry("FINANCE_OFFICER", "V3_FINANCE_OFFICER_REQUIRED"),
                     Map.entry("SHIP_MANAGER", "V3_SHIP_MANAGER_REQUIRED"),
@@ -799,7 +811,7 @@ public class CruiseSupplierWorkforceService {
                        max_service_passengers, min_crew, min_housekeeping,
                        minimum_role_counts::text AS min_roles_json,
                        credential_requirements::text AS cred_req_json,
-                       evidence
+                       evidence, business_version, predecessor_id
                 FROM "ShipWorkforceRequirement"
                 WHERE status='APPROVED'
                   AND effective_from <= ?
@@ -809,7 +821,7 @@ public class CruiseSupplierWorkforceService {
                 """, java.sql.Date.valueOf(ctx.depDate()), java.sql.Date.valueOf(ctx.retDate()),
                 ctx.plannedScope(), ctx.shipId(), ctx.shipTypeId());
         if (rows.isEmpty()) {
-            return new RequirementLookup(null, "WORKFORCE_REQUIREMENT_MISSING");
+            return new RequirementLookup(null, requirementUnavailableReason(jdbc, ctx));
         }
         // Prefer ship-specific over ship-type
         List<Map<String, Object>> shipSpecific = rows.stream()
@@ -826,7 +838,7 @@ public class CruiseSupplierWorkforceService {
                 .filter(r -> ((Number) r.get("max_service_passengers")).intValue() >= ctx.maxSellablePassengers())
                 .toList();
         if (eligible.isEmpty()) {
-            return new RequirementLookup(null, "WORKFORCE_REQUIREMENT_MISSING");
+            return new RequirementLookup(null, "WORKFORCE_REQUIREMENT_CAPACITY_INSUFFICIENT");
         }
         int minCap = eligible.stream()
                 .mapToInt(r -> ((Number) r.get("max_service_passengers")).intValue())
@@ -850,8 +862,28 @@ public class CruiseSupplierWorkforceService {
                 ((Number) r.get("min_housekeeping")).intValue(),
                 parseRoleCountsStatic(String.valueOf(r.get("min_roles_json"))),
                 parseMapStatic(String.valueOf(r.get("cred_req_json"))),
-                String.valueOf(r.get("evidence"))
+                String.valueOf(r.get("evidence")), true, true, "OPERATIONAL",
+                ((Number) r.get("business_version")).intValue(), (UUID) r.get("predecessor_id")
         ), null);
+    }
+
+    private static String requirementUnavailableReason(JdbcTemplate jdbc, CruiseContext ctx) {
+        var candidates = jdbc.queryForList("""
+                SELECT status, effective_from, effective_to, traffic_scope FROM "ShipWorkforceRequirement"
+                WHERE ship_id=? OR (ship_id IS NULL AND ship_type_id=?)
+                """, ctx.shipId(), ctx.shipTypeId());
+        var approved = candidates.stream().filter(r -> "APPROVED".equals(r.get("status"))).toList();
+        if (approved.isEmpty()) return candidates.stream().anyMatch(r -> "ESTIMATE".equals(r.get("status")))
+                ? "WORKFORCE_REQUIREMENT_ESTIMATE_ONLY" : "WORKFORCE_REQUIREMENT_MISSING";
+        var matchingScope = approved.stream().filter(r -> "ALL".equals(r.get("traffic_scope"))
+                || ctx.plannedScope().equals(r.get("traffic_scope"))).toList();
+        if (matchingScope.isEmpty()) return "WORKFORCE_REQUIREMENT_SCOPE_MISMATCH";
+        if (matchingScope.stream().allMatch(r -> ((java.sql.Date) r.get("effective_from")).toLocalDate().isAfter(ctx.depDate())))
+            return "WORKFORCE_REQUIREMENT_NOT_YET_EFFECTIVE";
+        if (matchingScope.stream().allMatch(r -> r.get("effective_to") != null
+                && !((java.sql.Date) r.get("effective_to")).toLocalDate().isAfter(ctx.depDate())))
+            return "WORKFORCE_REQUIREMENT_EXPIRED";
+        return "WORKFORCE_REQUIREMENT_WINDOW_NOT_COVERED";
     }
 
     private List<TeamOption> teamCandidates(CruiseContext ctx, boolean includePlanning) {
@@ -1449,6 +1481,8 @@ public class CruiseSupplierWorkforceService {
             reqSnap.put("requirementId", resolvedReq.requirementId());
             reqSnap.put("requirementCode", resolvedReq.requirementCode());
             reqSnap.put("revision", resolvedReq.revision());
+            reqSnap.put("businessVersion", resolvedReq.businessVersion());
+            reqSnap.put("predecessorId", resolvedReq.predecessorId());
             reqSnap.put("evidence", resolvedReq.evidence());
             reqSnap.put("requirementDataOrigin", resolvedReq.dataOrigin());
         }

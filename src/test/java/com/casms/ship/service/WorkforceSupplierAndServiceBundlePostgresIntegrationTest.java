@@ -67,6 +67,49 @@ class WorkforceSupplierAndServiceBundlePostgresIntegrationTest {
     @Autowired CruiseShipAssignmentPolicy shipAssignmentPolicy;
     @Autowired SupplierService supplierService;
 
+    @Test
+    void simplifyAtomicSaveApplyAndSuccessorPreserveOldEvidence() throws Exception {
+        String uniq=UUID.randomUUID().toString().substring(0,8);
+        User ops=createUser("ops_simplify",Role.OPERATIONS_MANAGER);
+        Ship ship=createShip(uniq,ops.getUserId());
+        var body=mapper.createObjectNode();
+        body.put("requirementCode","SIM-"+uniq);
+        body.put("trafficScope","DOMESTIC"); body.put("maxServicePassengers",300);
+        body.put("minCrew",20); body.put("minHousekeeping",10);
+        body.putObject("minimumRoleCounts").put("CAPTAIN",1).put("DECK_RATING",19);
+        body.put("evidence","Căn cứ định biên thử nghiệm");
+        body.put("effectiveFrom","2036-01-01"); body.put("effectiveTo","2036-06-01");
+        body.put("intent","SAVE_AND_APPLY");
+        // Missing target passes request validation, fails activation after INSERT and rolls back it.
+        mvc.perform(post("/workforce-requirements").header(HttpHeaders.AUTHORIZATION,tokenFor(ops))
+            .contentType(MediaType.APPLICATION_JSON).content(body.toString()))
+            .andExpect(status().isUnprocessableEntity());
+        assertEquals(0,jdbc.queryForObject("SELECT count(*) FROM \"ShipWorkforceRequirement\" WHERE requirement_code=?",Integer.class,"SIM-"+uniq));
+        body.put("shipId",ship.getShipId().toString());
+        String data=mvc.perform(post("/workforce-requirements").header(HttpHeaders.AUTHORIZATION,tokenFor(ops))
+            .contentType(MediaType.APPLICATION_JSON).content(body.toString()))
+            .andExpect(status().isCreated()).andExpect(jsonPath("$.data.status").value("APPROVED"))
+            .andExpect(jsonPath("$.data.approvedBy").value(ops.getUserId().toString()))
+            .andExpect(jsonPath("$.data.effectiveStatus").value("SCHEDULED"))
+            .andReturn().getResponse().getContentAsString();
+        JsonNode original=mapper.readTree(data).path("data");
+        String id=original.path("requirementId").asText();
+        body.put("requirementCode","SIM-NEXT-"+uniq);body.put("effectiveFrom","2036-06-01");body.put("effectiveTo","2036-12-01");
+        body.put("expectedRevision",original.path("revision").asLong());
+        mvc.perform(post("/workforce-requirements/{id}/successors",id).header(HttpHeaders.AUTHORIZATION,tokenFor(ops))
+            .contentType(MediaType.APPLICATION_JSON).content(body.toString()))
+            .andExpect(status().isCreated()).andExpect(jsonPath("$.data.predecessorId").value(id))
+            .andExpect(jsonPath("$.data.businessVersion").value(2));
+        mvc.perform(get("/workforce-requirements/{id}",id).header(HttpHeaders.AUTHORIZATION,tokenFor(ops)))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.data.revision").value(original.path("revision").asLong()))
+            .andExpect(jsonPath("$.data.effectiveTo").value("2036-06-01"));
+        mvc.perform(put("/workforce-requirements/{id}",id).header(HttpHeaders.AUTHORIZATION,tokenFor(ops))
+            .contentType(MediaType.APPLICATION_JSON).content(body.toString())).andExpect(status().isConflict());
+        User hr=createUser("hr_simplify",Role.HR_MANAGER);
+        mvc.perform(post("/workforce-requirements").header(HttpHeaders.AUTHORIZATION,tokenFor(hr))
+            .contentType(MediaType.APPLICATION_JSON).content(body.toString())).andExpect(status().isForbidden());
+    }
+
     private String tokenFor(User user) {
         return "Bearer " + jwt.generateToken(user.getUsername(), user.getUserId());
     }

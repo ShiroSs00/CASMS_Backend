@@ -53,7 +53,7 @@ public class CruiseStaffWorkService {
     public record WorkWindow(
             UUID windowId, UUID resourceId, UUID definitionId, String kind, String name,
             Instant startsAt, Instant endsAt, List<UUID> userIds, int requiredStaffCount,
-            List<StaffDisplay> staff) {}
+            List<StaffDisplay> staff, boolean operationalWindow) {}
 
     public record ServiceDuty(UUID userId, UUID serviceId, String serviceName, String fullName, UUID operationalWindowId) {
         public ServiceDuty(UUID userId, UUID serviceId, String serviceName, String fullName) {
@@ -61,7 +61,19 @@ public class CruiseStaffWorkService {
         }
     }
 
-    public record WorkPlan(List<WorkWindow> windows, List<ServiceDuty> serviceAssignments) {}
+    public record WorkPlan(List<WorkWindow> windows, List<ServiceDuty> serviceAssignments, List<String> allowedActions) {}
+    public record InternalWorkCruise(UUID cruiseId, String cruiseCode, String cruiseName) {}
+
+    @Transactional(readOnly = true)
+    public List<InternalWorkCruise> internalWorkInbox() {
+        return jdbc.query("""
+                SELECT DISTINCT c.cruise_id,c.cruise_code,c.cruise_name FROM "Cruise" c
+                JOIN "StaffingRequest" r USING(cruise_id)
+                WHERE r.workflow_version='V3' AND r.status='SHIP_REVIEWED' AND c.status='DRAFT'
+                  AND EXISTS (SELECT 1 FROM "CruiseInternalStaffWorkWindow" w WHERE w.cruise_id=c.cruise_id)
+                ORDER BY c.cruise_code
+                """, (rs, i) -> new InternalWorkCruise(rs.getObject(1,UUID.class),rs.getString(2),rs.getString(3)));
+    }
 
     @Transactional(readOnly = true)
     public WorkPlan workPlan(UUID cruiseId, CasmsPrincipal actor) {
@@ -81,21 +93,25 @@ public class CruiseStaffWorkService {
         if (!exists("SELECT EXISTS (SELECT 1 FROM \"Cruise\" WHERE cruise_id = ?)", cruiseId)) {
             throw new ResourceNotFoundException("Cruise", cruiseId);
         }
+        boolean v3 = InternalStaffingStage.isV3(jdbc, cruiseId);
         var windows = jdbc.query("""
                 SELECT w.*, ARRAY(
                     SELECT DISTINCT d.user_id FROM "CruiseStaffDutyWindow" d
                     WHERE d.cruise_id = w.cruise_id AND d.kind = w.kind AND d.window_id = w.window_id
-                    ORDER BY d.user_id
+                      AND NOT %s
+                    UNION SELECT c.user_id FROM "CruiseInternalStaffCoverage" c
+                    WHERE %s AND c.cruise_id=w.cruise_id AND c.window_id=w.window_id
+                    ORDER BY user_id
                 ) AS staff_ids,
-                COALESCE(ow.required_staff_count, ss.required_staff_count, oa.required_staff_count, se.required_staff_count, 1) AS required_staff_count
-                FROM "CruiseStaffWorkWindow" w
+                COALESCE(ow.required_staff_count, ss.required_staff_count, oa.required_staff_count, se.required_staff_count, 1) AS required_staff_count, (ow.operational_window_id IS NOT NULL) AS operational_window
+                FROM %s w
                 LEFT JOIN "CruiseServiceOperationalWindow" ow ON w.kind = 'SERVICE' AND ow.operational_window_id = w.window_id
                 LEFT JOIN "ServiceSchedule" ss ON w.kind = 'SERVICE' AND ss.service_schedule_id = w.window_id
                 LEFT JOIN "OnboardActivity" oa ON w.kind = 'ONBOARD' AND oa.onboard_activity_id = w.window_id
                 LEFT JOIN "ShoreExcursion" se ON w.kind = 'SHORE' AND se.shore_excursion_id = w.window_id
                 WHERE w.cruise_id = ?
                 ORDER BY w.starts_at, w.ends_at, w.kind, w.window_id
-                """, (rs, row) -> new WorkWindow(
+                """.formatted(v3, v3, v3 ? "\"CruiseInternalStaffWorkWindow\"" : "\"CruiseStaffWorkWindow\""), (rs, row) -> new WorkWindow(
                 rs.getObject("window_id", UUID.class),
                 rs.getObject("resource_id", UUID.class),
                 rs.getObject("definition_id", UUID.class),
@@ -103,7 +119,7 @@ public class CruiseStaffWorkService {
                 rs.getObject("starts_at", OffsetDateTime.class).toInstant(),
                 rs.getObject("ends_at", OffsetDateTime.class).toInstant(),
                 List.of((UUID[]) rs.getArray("staff_ids").getArray()),
-                rs.getInt("required_staff_count"), List.of()), cruiseId);
+                rs.getInt("required_staff_count"), List.of(), rs.getBoolean("operational_window")), cruiseId);
         var staffNames = jdbc.query("""
                 SELECT cs.user_id, e.full_name
                 FROM "CruiseStaff" cs JOIN "User" u USING(user_id)
@@ -114,7 +130,7 @@ public class CruiseStaffWorkService {
         windows = windows.stream().map(window -> new WorkWindow(window.windowId(), window.resourceId(),
                 window.definitionId(), window.kind(), window.name(), window.startsAt(), window.endsAt(),
                 window.userIds(), window.requiredStaffCount(), window.userIds().stream()
-                        .map(id -> staffNames.getOrDefault(id, new StaffDisplay(id, null))).toList())).toList();
+                        .map(id -> staffNames.getOrDefault(id, new StaffDisplay(id, null))).toList(), window.operationalWindow())).toList();
         var services = jdbc.query("""
                 SELECT cs.user_id, d.service_id, s.service_name, e.full_name, d.operational_window_id
                 FROM "CruiseStaffDuty" d JOIN "CruiseStaff" cs USING (cruise_staff_id)
@@ -127,11 +143,20 @@ public class CruiseStaffWorkService {
                 """, (rs, row) -> new ServiceDuty(rs.getObject("user_id", UUID.class),
                 rs.getObject("service_id", UUID.class), rs.getString("service_name"), rs.getString(4),
                 rs.getObject("operational_window_id", UUID.class)), cruiseId);
-        return new WorkPlan(windows, services);
+        return new WorkPlan(windows, services, (!v3 || InternalStaffingStage.editable(jdbc, cruiseId))
+                ? List.of("ASSIGN_INTERNAL_STAFF") : List.of());
     }
 
     @Transactional(readOnly = true)
     public List<Candidate> candidates(UUID cruiseId, AssignmentKind kind, UUID resourceId) {
+        return candidates(cruiseId, kind, resourceId, null);
+    }
+
+    @Transactional(readOnly = true)
+    public List<Candidate> candidates(UUID cruiseId, AssignmentKind kind, UUID resourceId, UUID windowId) {
+        InternalStaffingStage.requireEditable(jdbc, cruiseId);
+        requireInternalResource(cruiseId, kind.name(), resourceId, windowId);
+        boolean v3 = InternalStaffingStage.isV3(jdbc, cruiseId);
         boolean plannedHrService = kind == AssignmentKind.SERVICE && exists("""
                     SELECT EXISTS (SELECT 1 FROM "StaffingRequest" r
                         JOIN "StaffingPlannedOnboardService" p USING(cruise_id)
@@ -158,11 +183,13 @@ public class CruiseStaffWorkService {
         return jdbc.query("""
                 WITH target AS (
                     SELECT * FROM "CruiseStaffWorkWindow" WHERE cruise_id=? AND kind=? AND resource_id=?
+                      AND (?::uuid IS NULL OR window_id=?)
                 )
                 SELECT u.user_id, u.username, e.full_name, CASE
                     WHEN EXISTS (
                         SELECT 1 FROM "CruiseStaffDuty" d WHERE d.cruise_staff_id=crew.cruise_staff_id
                         AND d.ended_at IS NULL AND (? AND d.service_id = ?
+                            AND (?::uuid IS NULL OR d.operational_window_id IS NULL OR d.operational_window_id=?)
                             OR NOT ? AND ? IN (d.onboard_activity_id, d.shore_excursion_id))
                     ) THEN 'ALREADY_ASSIGNED'
                     WHEN EXISTS (SELECT 1 FROM "StaffingServiceAssignment" a
@@ -176,7 +203,7 @@ public class CruiseStaffWorkService {
                           AND a.cruise_staff_id=crew.cruise_staff_id AND a.service_id<>?)
                         THEN 'SCHEDULE_CONFLICT'
                     WHEN EXISTS (SELECT 1 FROM "CruiseStaff" other JOIN "Cruise" c USING(cruise_id)
-                        WHERE other.user_id=u.user_id AND other.cruise_id<>voyage.cruise_id
+                        WHERE ? AND other.user_id=u.user_id AND other.cruise_id<>voyage.cruise_id
                           AND other.status='ACTIVE' AND c.status NOT IN ('CANCELLED','COMPLETED')
                           AND voyage.departure_datetime<c.return_datetime AND c.departure_datetime<voyage.return_datetime)
                         THEN 'SCHEDULE_CONFLICT'
@@ -187,7 +214,8 @@ public class CruiseStaffWorkService {
                         WHERE q.user_id=u.user_id AND q.ended_at IS NULL
                     ) THEN 'MISSING_QUALIFICATION'
                     WHEN EXISTS (
-                        SELECT 1 FROM target t JOIN "CruiseStaffDutyWindow" d ON d.user_id=u.user_id
+                        SELECT 1 FROM target t JOIN (SELECT user_id,cruise_id,kind,resource_id,window_id,definition_id,name,starts_at,ends_at FROM "CruiseStaffDutyWindow"
+                         UNION SELECT * FROM "CruiseInternalStaffDutyWindow") d ON d.user_id=u.user_id
                           AND t.starts_at < d.ends_at AND d.starts_at < t.ends_at
                     ) THEN 'SCHEDULE_CONFLICT'
                     ELSE 'AVAILABLE' END AS availability
@@ -202,10 +230,10 @@ public class CruiseStaffWorkService {
                     AND NOT EXISTS (SELECT 1 FROM "UserRole" r WHERE r.user_id=u.user_id AND r.role='ADMIN')
                 ORDER BY e.full_name NULLS LAST, u.user_id
                 """, (rs, row) -> new Candidate(rs.getObject(1, UUID.class), rs.getString(2),
-                rs.getString(3), CandidateStatus.valueOf(rs.getString(4))), cruiseId, kind.name(), resourceId,
-                kind == AssignmentKind.SERVICE, resourceId, kind == AssignmentKind.SERVICE, resourceId,
+                rs.getString(3), CandidateStatus.valueOf(rs.getString(4))), cruiseId, kind.name(), resourceId, windowId, windowId,
+                kind == AssignmentKind.SERVICE, resourceId, windowId, windowId, kind == AssignmentKind.SERVICE, resourceId,
                 plannedHrService, resourceId, plannedHrService, resourceId,
-                kind == AssignmentKind.SERVICE, cruiseId, plannedHrService);
+                !v3, kind == AssignmentKind.SERVICE, cruiseId, plannedHrService);
     }
 
     @Transactional(readOnly = true)
@@ -254,6 +282,7 @@ public class CruiseStaffWorkService {
     @Transactional
     public void assignService(UUID cruiseId, UUID userId, UUID serviceId, UUID actorId) {
         UUID staffId = activeStaff(cruiseId, userId, true);
+        requireInternalResource(cruiseId, "SERVICE", serviceId);
         shipServices.requireServiceForRequest(cruiseId, serviceId);
         requireServiceNotSupplierExecuted(cruiseId, serviceId);
         if (hasDuty(staffId, "service_id", serviceId)) {
@@ -275,8 +304,9 @@ public class CruiseStaffWorkService {
             throw new ResourceNotFoundException("CruiseServiceOperationalWindow", operationalWindowId);
         }
         UUID serviceId = windowRows.getFirst();
+        requireInternalResource(cruiseId, "SERVICE", serviceId, operationalWindowId);
         requireServiceNotSupplierExecuted(cruiseId, serviceId);
-        requireSameVoyageService(staffId, serviceId);
+        if (!InternalStaffingStage.isV3(jdbc, cruiseId)) requireSameVoyageService(staffId, serviceId);
         if (exists("""
                 SELECT EXISTS (SELECT 1 FROM "CruiseStaffDuty"
                     WHERE cruise_staff_id = ? AND operational_window_id = ? AND ended_at IS NULL)
@@ -286,7 +316,8 @@ public class CruiseStaffWorkService {
         if (exists("""
                 SELECT EXISTS (
                     SELECT 1 FROM "CruiseServiceOperationalWindow" target
-                    JOIN "CruiseStaffDutyWindow" existing ON existing.user_id = ?
+                    JOIN (SELECT user_id,cruise_id,kind,resource_id,window_id,definition_id,name,starts_at,ends_at FROM "CruiseStaffDutyWindow"
+                         UNION SELECT * FROM "CruiseInternalStaffDutyWindow") existing ON existing.user_id = ?
                         AND target.starts_at < existing.ends_at AND existing.starts_at < target.ends_at
                     WHERE target.operational_window_id = ? AND target.cruise_id = ? AND target.status = 'ACTIVE'
                 )
@@ -326,6 +357,7 @@ public class CruiseStaffWorkService {
     public void assignActivity(
             UUID cruiseId, UUID userId, ActivityKind kind, UUID occurrenceId, UUID actorId) {
         UUID staffId = activeStaff(cruiseId, userId, true);
+        requireInternalResource(cruiseId, kind.name(), occurrenceId);
         var definitions = jdbc.queryForList("""
                 SELECT definition_id FROM "CruiseStaffWorkWindow"
                 WHERE cruise_id = ? AND kind = ? AND resource_id = ?
@@ -370,6 +402,7 @@ public class CruiseStaffWorkService {
         if (List.of("COMPLETED", "CANCELLED").contains(cruises.getFirst())) {
             throw conflict("CRUISE_STAFF_WORK_CLOSED", "Chuyến đã kết thúc hoặc đã bị hủy.");
         }
+        InternalStaffingStage.requireEditable(jdbc, cruiseId);
         if (assigning) {
             lockEmployee(userId);
         } else {
@@ -385,6 +418,19 @@ public class CruiseStaffWorkService {
             throw conflict("ONBOARD_STAFF_ASSIGNMENT_REQUIRED", "Cần phân công nhân viên vào chuyến trước.");
         }
         return staff.getFirst();
+    }
+
+    private void requireInternalResource(UUID cruiseId, String kind, UUID resourceId) {
+        requireInternalResource(cruiseId,kind,resourceId,null);
+    }
+
+    private void requireInternalResource(UUID cruiseId, String kind, UUID resourceId, UUID windowId) {
+        if (InternalStaffingStage.isV3(jdbc, cruiseId) && !exists("""
+                SELECT EXISTS (SELECT 1 FROM "CruiseInternalStaffWorkWindow"
+                    WHERE cruise_id=? AND kind=? AND resource_id=? AND (?::uuid IS NULL OR window_id=?))
+                """, cruiseId, kind, resourceId, windowId, windowId)) {
+            throw conflict("STAFF_INTERNAL_TASK_REQUIRED", "Chỉ phân công nhân sự cho nhiệm vụ nội bộ có nhu cầu thực tế.");
+        }
     }
 
     private boolean isServiceSupplierExecuted(UUID cruiseId, UUID serviceId) {
@@ -449,7 +495,8 @@ public class CruiseStaffWorkService {
             UUID cruiseId, UUID userId, String kind, UUID resourceId, boolean replaceService) {
         if (exists("""
                 SELECT EXISTS (SELECT 1 FROM "CruiseStaffWorkWindow" target
-                    JOIN "CruiseStaffDutyWindow" existing ON existing.user_id = ?
+                    JOIN (SELECT user_id,cruise_id,kind,resource_id,window_id,definition_id,name,starts_at,ends_at FROM "CruiseStaffDutyWindow"
+                         UNION SELECT * FROM "CruiseInternalStaffDutyWindow") existing ON existing.user_id = ?
                         AND target.starts_at < existing.ends_at AND existing.starts_at < target.ends_at
                     WHERE target.cruise_id = ? AND target.kind = ? AND target.resource_id = ?
                         AND NOT (? AND existing.kind = 'SERVICE' AND existing.cruise_id = target.cruise_id))

@@ -110,7 +110,9 @@ public class CruiseStaffService {
         Cruise target = cruiseRepository.findById(cruiseId).orElseThrow(
                 () -> new ResourceNotFoundException("Cruise not found with id: " + cruiseId));
         String stage = hrBeforeShipStage(cruiseId);
-        List<String> roles = shipboardOnly
+        if (jdbc != null && InternalStaffingStage.isV3(jdbc, cruiseId) && !InternalStaffingStage.editable(jdbc, cruiseId)) return new StaffOptions(List.of(), List.of());
+        boolean windowBased = jdbc != null && InternalStaffingStage.isV3(jdbc, cruiseId);
+        List<String> roles = windowBased ? List.of("ONBOARD_STAFF", "TOUR_COORDINATOR", "PORT_COORDINATOR") : shipboardOnly
                 ? SHIPBOARD_ROLES
                 : ALLOWED_ASSIGNMENT_ROLES.stream().sorted().toList();
         if (target.getStatus() == CruiseStatus.COMPLETED || target.getStatus() == CruiseStatus.CANCELLED
@@ -126,10 +128,11 @@ public class CruiseStaffService {
         List<StaffCandidate> candidates = userRepository.findByStatus(UserStatus.ACTIVE).stream()
                 .filter(CruiseStaffService::canReceiveAssignment)
                 .filter(user -> activeEmployeeUserIds == null || activeEmployeeUserIds.contains(user.getUserId()))
-                .filter(user -> !assignedUsers.contains(user.getUserId()))
+                .filter(user -> !assignedUsers.contains(user.getUserId()) || windowBased && canReceiveRole(user,"ONBOARD_STAFF"))
                 .sorted(Comparator.comparing(User::getUsername, String.CASE_INSENSITIVE_ORDER))
                 .map(user -> new StaffCandidate(user.getUserId(), user.getUsername(), user.getUsername(),
-                        roles.stream().filter(role -> canReceiveRole(user, role)).toList()))
+                        roles.stream().filter(role -> canReceiveRole(user, role))
+                                .filter(role -> !assignedUsers.contains(user.getUserId()) || windowBased && "ONBOARD_STAFF".equals(role)).toList()))
                 .filter(candidate -> !candidate.allowedRoles().isEmpty())
                 .toList();
         if (candidates.isEmpty()) return new StaffOptions(roles, candidates);
@@ -255,6 +258,12 @@ public class CruiseStaffService {
         var request = new CruiseStaffRequest();
         request.setRoleInCruise(normalizedRole);
         request.setUserId(userId);
+        lockCruise(cruiseId);
+        InternalStaffingStage.requireEditable(jdbc, cruiseId);
+        if (InternalStaffingStage.isV3(jdbc, cruiseId)
+                && !Set.of("ONBOARD_STAFF", "TOUR_COORDINATOR", "PORT_COORDINATOR").contains(request.getRoleInCruise().trim().toUpperCase(Locale.ROOT))) {
+            throw conflict("INVALID_CRUISE_STAFF_ROLE", "Chỉ phân công nhân sự thực hiện nhiệm vụ nội bộ tại bước này.");
+        }
         return assignStaff(cruiseId, request, actor.getUserId());
     }
 
@@ -378,7 +387,8 @@ public class CruiseStaffService {
                         cruise.getReturnDatetime(),
                         cruiseId);
 
-        if (!conflicts.isEmpty()) {
+        boolean windowBasedStaff = "ONBOARD_STAFF".equals(assignmentRole) && InternalStaffingStage.isV3(jdbc, cruiseId);
+        if (!windowBasedStaff && !conflicts.isEmpty()) {
             Cruise conflictCruise = conflicts.get(0).getCruise();
             throw new BusinessException(
                     "SHIP_STAFF_SCHEDULE_CONFLICT",
@@ -471,6 +481,7 @@ public class CruiseStaffService {
             throw new AccessDeniedException("Only HR can manage cruise staffing");
         }
         lockCruise(cruiseId);
+        InternalStaffingStage.requireEditable(jdbc, cruiseId);
         String stage = hrBeforeShipStage(cruiseId);
         if (stage != null) requireHrStaffingStage(stage);
         removeStaff(cruiseId, userId, assignmentId, reason, actor.getUserId());
