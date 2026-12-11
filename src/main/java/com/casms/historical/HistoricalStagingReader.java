@@ -259,7 +259,7 @@ public class HistoricalStagingReader {
 
     public List<Map<String, Object>> readWorkforcePackageCandidates() {
         if (!isWorkforceInputSchemaPresent()) return List.of();
-        return jdbc.queryForList("SELECT * FROM casms_workforce_input.package_candidate ORDER BY package_code");
+        return jdbc.queryForList("SELECT * FROM casms_workforce_input.canonical_package_candidate ORDER BY package_code");
     }
 
     public List<Map<String, Object>> readWorkforcePoolCandidates() {

@@ -15,6 +15,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -23,6 +24,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
+import java.security.SecureRandom;
 import java.sql.Date;
 import java.sql.Time;
 import java.sql.Timestamp;
@@ -55,6 +57,7 @@ public class HistoricalIntegrityRepairService {
     private final CruiseMainflowService cruiseMainflowService;
     private final DepartureChargeResolver departureChargeResolver;
     private final jakarta.persistence.EntityManager entityManager;
+    private final PasswordEncoder passwordEncoder;
 
     public record RepairPlan(
             String repairId,
@@ -776,7 +779,8 @@ public class HistoricalIntegrityRepairService {
     }
 
     private Map<String, UUID> configureShipAreasAndPos(UUID shipId, UUID modelId, String datasetId) {
-        // R07: Never mutate shared live ship model/area/POS configuration (e.g., CenLaVi used by non-historical cruises).
+        // HF-04 / R07: Determine whether this ship is shared with any non-historical cruise (e.g., live CenLaVi).
+        // Never mutate ShipModelObject.area_usage, AreaServiceAssignment, or PosTerminalArea on shared live ships.
         boolean sharedLiveShip = Boolean.TRUE.equals(jdbc.queryForObject("""
                 SELECT EXISTS (
                     SELECT 1 FROM public."Cruise" oc
@@ -833,19 +837,24 @@ public class HistoricalIntegrityRepairService {
             }
         }
 
-        // 3. R07: Never create enabled runtime PosTerminal or weak {noop} credentials for historical reconstruction.
+        // 3. HF-03 / R07: Never create an enabled runtime PosTerminal with weak/noop credentials for historical reconstruction.
+        // If no existing PosTerminal is present on a dedicated historical ship, insert a disabled terminal with a random
+        // non-recoverable PasswordEncoder-encoded secret and never auto re-enable on conflict.
         UUID terminalId = resolveEnabledPosTerminal(shipId);
         if (terminalId == null && !sharedLiveShip) {
             terminalId = deterministicUuid("POS_TERMINAL:" + datasetId + ":" + shipId);
             UUID diningArea = svcAreas.get("DINING");
             String shipCode = jdbc.queryForObject("SELECT ship_code FROM public.\"Ship\" WHERE ship_id=?", String.class, shipId);
+            byte[] randomBytes = new byte[32];
+            new SecureRandom().nextBytes(randomBytes);
+            String encodedSecret = passwordEncoder.encode(Base64.getUrlEncoder().withoutPadding().encodeToString(randomBytes));
             jdbc.update("""
                     INSERT INTO public."PosTerminal"(
                         terminal_id, ship_id, area_object_id, terminal_code, terminal_name,
                         secret_hash, permissions, enabled
-                    ) VALUES (?,?,?,?,?, '!LOCKED-POS-SYN-HIST-DISABLED', ARRAY['SERVICE_READ','SERVICE_REQUEST_READ','SERVICE_REQUEST_ASSIGN','SERVICE_REQUEST_EXECUTE','SERVICE_SALE'], false)
+                    ) VALUES (?,?,?,?,?, ?, ARRAY['SERVICE_READ','SERVICE_REQUEST_READ','SERVICE_REQUEST_ASSIGN','SERVICE_REQUEST_EXECUTE','SERVICE_SALE'], false)
                     ON CONFLICT (terminal_id) DO NOTHING
-                    """, terminalId, shipId, diningArea, "HIST-POS-" + shipCode + "-01", "POS Lịch sử " + shipCode);
+                    """, terminalId, shipId, diningArea, "HIST-POS-" + shipCode + "-01", "POS Lịch sử " + shipCode, encodedSecret);
         }
         if (terminalId != null && !sharedLiveShip) {
             for (UUID areaId : svcAreas.values()) {
@@ -2095,6 +2104,7 @@ public class HistoricalIntegrityRepairService {
             }
             UUID lineId = deterministicUuid("COST_LINE:" + cruiseId + ":" + r.category() + ":" + r.costKey());
             String validRateCode = resolveExistingRateCodeOrNull(r.costKey());
+            // HF-06: Budget estimate rows from CSV must NOT fabricate committed_vnd or actual_vnd.
             jdbc.update("""
                     INSERT INTO public."CruiseCostLine"(
                         cost_line_id, line_key, revision, cruise_id, trip_version_id,
@@ -2104,7 +2114,7 @@ public class HistoricalIntegrityRepairService {
                     ) VALUES (
                         ?, ?, 1, ?, NULL,
                         ?, 'CRUISE_MANAGER', ?, ?, ?, 'VARIABLE',
-                        ?, ?, ?, ?, 0,
+                        ?, ?, NULL, NULL, 0,
                         'APPROVED', ?, ?, ?, NOW()
                     )
                     ON CONFLICT (cost_line_id) DO NOTHING
@@ -2112,11 +2122,23 @@ public class HistoricalIntegrityRepairService {
                     lineId, lineId, cruiseId,
                     validRateCode, r.category(),
                     r.costKey() + " — " + r.note(), r.unit(),
-                    r.quantity(), r.unitCostVnd(), r.proposedBudgetVnd(), r.proposedBudgetVnd(),
+                    r.quantity(), r.unitCostVnd(),
                     r.source() + " (budget estimate, not paid)",
                     PROVENANCE_TAG, crmUserId);
-            totalBudget = totalBudget.add(r.proposedBudgetVnd());
         }
+
+        // HF-06: Aggregate operating_budget_vnd from persisted effective rows (latest revision per line_key, excluding SUPERSEDED/CANCELLED)
+        BigDecimal persistedBudget = jdbc.queryForObject("""
+                SELECT COALESCE(SUM(latest.estimated_vnd), 0)
+                FROM (
+                    SELECT DISTINCT ON (cl.line_key) cl.estimated_vnd, cl.status
+                    FROM public."CruiseCostLine" cl
+                    WHERE cl.cruise_id = ?
+                    ORDER BY cl.line_key, cl.revision DESC
+                ) latest
+                WHERE latest.status NOT IN ('SUPERSEDED', 'CANCELLED')
+                """, BigDecimal.class, cruiseId);
+        totalBudget = persistedBudget != null ? persistedBudget : BigDecimal.ZERO;
 
         // Update Cruise.operating_budget_vnd & upsert APPROVED CruiseOperatingBudgetReview
         jdbc.update("UPDATE public.\"Cruise\" SET operating_budget_vnd=? WHERE cruise_id=?", totalBudget, cruiseId);
@@ -2139,6 +2161,7 @@ public class HistoricalIntegrityRepairService {
         Timestamp readyAt = ts(v.path("proposed_ready_at").asText());
         Timestamp openAt = ts(v.path("proposed_open_sale_at").asText());
 
+        // HF-05 / R05: Sync actual Cruise revision and compute distinct ready_fingerprint from readyEvidence (never copy snapshot fingerprint)
         Integer currentRev = jdbc.queryForObject(
                 "SELECT COALESCE(revision, 1) FROM public.\"Cruise\" WHERE cruise_id = ?",
                 Integer.class, cruiseId);

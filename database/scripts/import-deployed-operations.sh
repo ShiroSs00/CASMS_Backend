@@ -268,7 +268,9 @@ if [[ "${MODE}" == "load-workforce" ]]; then
     WF_CHECK="$(psql "${HISTORICAL_DEPLOY_PG_URL}" -X -tAc \
       "SELECT CASE WHEN EXISTS(SELECT 1 FROM casms_workforce_input.manifest WHERE dataset_id='CASMS-WF-MASTER-V1' AND operational_authority=false) AND (SELECT count(*) FROM casms_workforce_input.requirement_candidate)=4 AND (SELECT count(*) FROM casms_workforce_input.package_candidate)=51 AND (SELECT count(*) FROM casms_workforce_input.pool_candidate)=6 AND (SELECT count(*) FROM casms_workforce_input.internal_duty_candidate)=180 AND (SELECT count(*) FROM casms_workforce_input.approval_requests)=156 THEN 'MATCH' ELSE 'MISMATCH' END" || true)"
     if [[ "${WF_CHECK}" == "MATCH" ]]; then
-      echo "[PHASE LOAD-WORKFORCE] Verified existing casms_workforce_input matches manifest & counts; reusing safely."
+      echo "[PHASE LOAD-WORKFORCE] Verified existing casms_workforce_input matches manifest & counts; ensuring canonical overlay view."
+      PGOPTIONS="-c lock_timeout=5s -c statement_timeout=120s" \
+        psql "${HISTORICAL_DEPLOY_PG_URL}" -X -v ON_ERROR_STOP=1 -f "database/scripts/historical-workforce-candidate-overlay.sql"
       exit 0
     fi
     echo "BLOCKED: Existing casms_workforce_input schema mismatch. Refusing to overwrite or DROP SCHEMA CASCADE." >&2
@@ -282,7 +284,13 @@ if [[ "${MODE}" == "load-workforce" ]]; then
     -v workforce_fixture=on \
     -f "${HISTORICAL_WORKFORCE_FIXTURE_PATH}"
 
-  echo "[PHASE LOAD-WORKFORCE] Workforce Master Data V1 committed and verified."
+  PGOPTIONS="-c lock_timeout=5s -c statement_timeout=120s" \
+    psql "${HISTORICAL_DEPLOY_PG_URL}" \
+    -X \
+    -v ON_ERROR_STOP=1 \
+    -f "database/scripts/historical-workforce-candidate-overlay.sql"
+
+  echo "[PHASE LOAD-WORKFORCE] Workforce Master Data V1 + canonical candidate overlay committed and verified."
   exit 0
 fi
 

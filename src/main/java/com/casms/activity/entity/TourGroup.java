@@ -33,7 +33,7 @@ public class TourGroup {
     @Column(name = "maximum_capacity", nullable = false)
     private Integer maximumCapacity;
 
-    // Legacy guide_id retained only for read compatibility; canonical fields are internalCoordinatorUserId & supplierGuideReference
+    // Legacy guide_id retained strictly archival read-only; never written by runtime flows
     @Column(name = "guide_id")
     private UUID guideId;
 
@@ -42,6 +42,21 @@ public class TourGroup {
 
     @Column(name = "supplier_guide_reference", length = 250)
     private String supplierGuideReference;
+
+    @Column(name = "supplier_guide_member_id")
+    private UUID supplierGuideMemberId;
+
+    @Column(name = "supplier_guide_assignment_id")
+    private UUID supplierGuideAssignmentId;
+
+    @Column(name = "supplier_guide_confirmed_by")
+    private UUID supplierGuideConfirmedBy;
+
+    @Column(name = "supplier_guide_confirmed_at")
+    private Instant supplierGuideConfirmedAt;
+
+    @Column(name = "supplier_guide_evidence_ref", length = 160)
+    private String supplierGuideEvidenceRef;
 
     @Column(name = "vehicle_id")
     private UUID vehicleId;

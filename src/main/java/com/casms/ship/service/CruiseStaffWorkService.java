@@ -189,7 +189,6 @@ public class CruiseStaffWorkService {
                 LEFT JOIN "Employee" e ON e.user_id=u.user_id
                 WHERE voyage.cruise_id=? AND (crew.role_in_cruise='ONBOARD_STAFF'
                     OR (? AND crew.cruise_staff_id IS NULL))
-                    AND (NOT ? OR NOT COALESCE(e.captain_profile_verified,false))
                     AND u.status='ACTIVE'
                     AND EXISTS (SELECT 1 FROM "UserRole" r WHERE r.user_id=u.user_id AND r.role='ONBOARD_STAFF')
                     AND NOT EXISTS (SELECT 1 FROM "UserRole" r WHERE r.user_id=u.user_id AND r.role='ADMIN')
@@ -198,7 +197,7 @@ public class CruiseStaffWorkService {
                 rs.getString(3), CandidateStatus.valueOf(rs.getString(4))), cruiseId, kind.name(), resourceId,
                 kind == AssignmentKind.SERVICE, resourceId, kind == AssignmentKind.SERVICE, resourceId,
                 plannedHrService, resourceId, plannedHrService, resourceId,
-                kind == AssignmentKind.SERVICE, cruiseId, plannedHrService, kind == AssignmentKind.SERVICE);
+                kind == AssignmentKind.SERVICE, cruiseId, plannedHrService);
     }
 
     @Transactional(readOnly = true)

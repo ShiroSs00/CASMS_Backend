@@ -35,6 +35,7 @@ import com.casms.common.exception.BusinessException;
 import java.util.Objects;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.context.SecurityContextHolder;
+import com.casms.security.principal.CasmsPrincipal;
 
 @Service
 @RequiredArgsConstructor
@@ -184,20 +185,65 @@ public class TourGroupService {
         return toResponse(group);
     }
 
-    // ==================== GUIDE ====================
+    // ==================== GUIDE (EXTERNAL SUPPLIER) & INTERNAL COORDINATOR ====================
 
-    public record GuideOption(UUID id,String name,String roleInCruise) {}
+    public record GuideOption(UUID id, String name, String roleInCruise) {}
+
     private UUID groupCruise(TourGroup group) {
         if (group.getShoreExcursion() == null || group.getShoreExcursion().getCruiseStop() == null) {
             throw new BusinessException("GUIDE_NOT_AVAILABLE",
-                    "Cần chọn lần tham quan thuộc chuyến khởi hành trước khi phân công nhân viên.");
+                    "Cần chọn lần tham quan thuộc chuyến khởi hành trước khi phân công nhân sự.");
         }
-        return jdbc.queryForObject("SELECT i.cruise_id FROM \"CruiseStop\" p JOIN \"Itinerary\" i USING(itinerary_id) WHERE p.cruise_stop_id=?",UUID.class,group.getShoreExcursion().getCruiseStop().getCruiseStopId());
+        return jdbc.queryForObject(
+                "SELECT i.cruise_id FROM \"CruiseStop\" p JOIN \"Itinerary\" i USING(itinerary_id) WHERE p.cruise_stop_id=?",
+                UUID.class,
+                group.getShoreExcursion().getCruiseStop().getCruiseStopId());
     }
-    @Transactional(readOnly=true)
+
+    private UUID excursionSupplierId(ShoreExcursion excursion) {
+        if (excursion == null || excursion.getShoreExcursionId() == null) {
+            return null;
+        }
+        return jdbc.query(
+                "SELECT supplier_id FROM \"ShoreExcursion\" WHERE shore_excursion_id = ?",
+                rs -> rs.next() ? rs.getObject(1, UUID.class) : null,
+                excursion.getShoreExcursionId());
+    }
+
+    /**
+     * HF-10: External supplier guide options (SupplierWorkforceMember of the excursion's supplier only).
+     * Never returns internal CASMS User accounts. Returns empty list when supplier manages guides by contract coverage only.
+     */
+    @Transactional(readOnly = true)
     public List<GuideOption> guideOptions(UUID groupId) {
-        var group=getById(groupId);
-        var rows=jdbc.query("""
+        var group = getById(groupId);
+        UUID supplierId = excursionSupplierId(group.getShoreExcursion());
+        if (supplierId == null) {
+            return List.of();
+        }
+        return jdbc.query("""
+                SELECT m.member_id,
+                       COALESCE(NULLIF(m.full_name, ''), m.member_code) AS display_name,
+                       COALESCE(NULLIF(m.position_code, ''), 'TOUR_GUIDE') AS position_code
+                FROM "SupplierWorkforceMember" m
+                WHERE m.supplier_id = ?
+                  AND upper(coalesce(m.status::text, '')) = 'ACTIVE'
+                ORDER BY display_name
+                """,
+                (rs, n) -> new GuideOption(
+                        rs.getObject("member_id", UUID.class),
+                        rs.getString("display_name"),
+                        rs.getString("position_code")),
+                supplierId);
+    }
+
+    /**
+     * HF-11: Internal CASMS passenger coordinator options (ACTIVE Employee + ACTIVE CruiseStaff on this cruise, non-ADMIN).
+     */
+    @Transactional(readOnly = true)
+    public List<GuideOption> coordinatorOptions(UUID groupId) {
+        var group = getById(groupId);
+        var rows = jdbc.query("""
                 SELECT u.user_id,
                        COALESCE(NULLIF(e.full_name, ''), u.username) AS display_name,
                        string_agg(DISTINCT s.role_in_cruise, ', ') AS duties
@@ -210,10 +256,25 @@ public class TourGroupService {
                 GROUP BY u.user_id, display_name
                 ORDER BY display_name
                 """,
-            (rs,n)->new GuideOption(rs.getObject("user_id",UUID.class),rs.getString("display_name"),rs.getString("duties")),groupCruise(group));
-        return rows.stream().filter(option->{try{validateGuideSchedule(group,option.id());return true;}catch(IllegalStateException conflict){return false;}}).toList();
+                (rs, n) -> new GuideOption(
+                        rs.getObject("user_id", UUID.class),
+                        rs.getString("display_name"),
+                        rs.getString("duties")),
+                groupCruise(group));
+        return rows.stream().filter(option -> {
+            try {
+                validateCoordinatorSchedule(group, option.id());
+                return true;
+            } catch (IllegalStateException conflict) {
+                return false;
+            }
+        }).toList();
     }
-    public TourGroupResponse assignGuide(UUID groupId, UUID coordinatorUserId) {
+
+    /**
+     * HF-11: Assign internal CASMS passenger coordinator ONLY (never writes legacy archival guide_id).
+     */
+    public TourGroupResponse assignCoordinator(UUID groupId, UUID coordinatorUserId) {
         TourGroup group = getById(groupId);
         requireStatus(group, TourGroupStatus.PLANNED);
 
@@ -221,25 +282,121 @@ public class TourGroupService {
             throw new IllegalArgumentException("Internal coordinator user ID is required.");
         }
 
-        User coordinator =
-                userRepository
-                        .findById(coordinatorUserId)
-                        .orElseThrow(
-                                () ->
-                                        new EntityNotFoundException(
-                                                "Internal coordinator user not found with ID: " + coordinatorUserId));
+        User coordinator = userRepository.findById(coordinatorUserId)
+                .orElseThrow(() -> new EntityNotFoundException(
+                        "Internal coordinator user not found with ID: " + coordinatorUserId));
         if (coordinator.getStatus() != UserStatus.ACTIVE) {
             throw new IllegalStateException("Internal coordinator user is not active.");
         }
 
-        validateGuideAssignment(group, coordinatorUserId);
+        validateCoordinatorAssignment(group, coordinatorUserId);
 
         group.setInternalCoordinatorUserId(coordinatorUserId);
-        group.setGuideId(coordinatorUserId);
         return toResponse(tourGroupRepository.save(group));
     }
 
-    private void validateGuideAssignment(TourGroup group, UUID coordinatorUserId) {
+    /**
+     * HF-10: Assign external supplier guide member and/or confirm supplier guide contract coverage.
+     * Strictly rejects internal CASMS User IDs and never writes legacy archival guide_id.
+     */
+    public TourGroupResponse assignSupplierGuide(
+            UUID groupId,
+            UUID supplierGuideMemberId,
+            UUID supplierGuideAssignmentId,
+            String evidenceRef,
+            String supplierGuideReference) {
+        TourGroup group = getById(groupId);
+        requireStatus(group, TourGroupStatus.PLANNED);
+
+        if (supplierGuideMemberId == null && supplierGuideAssignmentId == null
+                && (supplierGuideReference == null || supplierGuideReference.isBlank())) {
+            throw new BusinessException("SUPPLIER_GUIDE_PAYLOAD_REQUIRED",
+                    "Cần cung cấp supplierGuideMemberId, supplierGuideAssignmentId hoặc supplierGuideReference của nhà cung cấp tour bờ.");
+        }
+
+        ShoreExcursion excursion = group.getShoreExcursion();
+        UUID excursionSupplierId = excursionSupplierId(excursion);
+        UUID cruiseId = groupCruise(group);
+
+        if (supplierGuideMemberId != null) {
+            if (excursionSupplierId == null) {
+                throw new BusinessException("EXCURSION_SUPPLIER_REQUIRED",
+                        "Tour tham quan chưa gắn nhà cung cấp; không thể chọn hướng dẫn viên nhà cung cấp.");
+            }
+            Boolean validMember = jdbc.queryForObject("""
+                    SELECT EXISTS (
+                        SELECT 1 FROM "SupplierWorkforceMember" m
+                        WHERE m.member_id = ?
+                          AND m.supplier_id = ?
+                          AND upper(coalesce(m.status::text, '')) = 'ACTIVE'
+                    )
+                    """, Boolean.class, supplierGuideMemberId, excursionSupplierId);
+            if (!Boolean.TRUE.equals(validMember)) {
+                throw new BusinessException("SUPPLIER_GUIDE_MEMBER_INVALID",
+                        "Hướng dẫn viên phải là SupplierWorkforceMember đang ACTIVE thuộc đúng nhà cung cấp tour bờ (không dùng tài khoản nhân viên CASMS).");
+            }
+            group.setSupplierGuideMemberId(supplierGuideMemberId);
+        }
+
+        if (supplierGuideAssignmentId != null) {
+            if (excursionSupplierId == null) {
+                throw new BusinessException("EXCURSION_SUPPLIER_REQUIRED",
+                        "Tour tham quan chưa gắn nhà cung cấp; không thể xác nhận phân công hướng dẫn viên.");
+            }
+            Boolean validAssignment = jdbc.queryForObject("""
+                    SELECT EXISTS (
+                        SELECT 1 FROM "CruiseSupplyAssignment" a
+                        LEFT JOIN "SupplierContractOffering" o ON o.offering_id = a.offering_id
+                        WHERE a.assignment_id = ?
+                          AND a.cruise_id = ?
+                          AND a.supplier_id = ?
+                          AND upper(coalesce(a.status::text, '')) <> 'CANCELLED'
+                          AND (a.excursion_id IS NULL OR a.excursion_id = ? OR o.excursion_id = ?)
+                    )
+                    """, Boolean.class, supplierGuideAssignmentId, cruiseId, excursionSupplierId,
+                    excursion.getShoreExcursionId(), excursion.getShoreExcursionId());
+            if (!Boolean.TRUE.equals(validAssignment)) {
+                throw new BusinessException("SUPPLIER_GUIDE_ASSIGNMENT_INVALID",
+                        "supplierGuideAssignmentId không khớp với phân công nhà cung cấp hợp lệ của tour trên chuyến này.");
+            }
+            UUID actorUserId = currentActorUserId();
+            if (actorUserId == null) {
+                throw new AccessDeniedException("Authenticated user required to confirm supplier guide coverage.");
+            }
+            group.setSupplierGuideAssignmentId(supplierGuideAssignmentId);
+            group.setSupplierGuideConfirmedBy(actorUserId);
+            group.setSupplierGuideConfirmedAt(Instant.now());
+            group.setSupplierGuideEvidenceRef(
+                    evidenceRef == null || evidenceRef.isBlank() ? null : evidenceRef.trim());
+        } else if (evidenceRef != null && !evidenceRef.isBlank()) {
+            group.setSupplierGuideEvidenceRef(evidenceRef.trim());
+        }
+
+        if (supplierGuideReference != null) {
+            group.setSupplierGuideReference(
+                    supplierGuideReference.isBlank() ? null : supplierGuideReference.trim());
+        }
+
+        return toResponse(tourGroupRepository.save(group));
+    }
+
+    /**
+     * Backward-compatible delegate for callers invoking assignGuide(groupId, memberId) directly:
+     * routes strictly to external supplier guide assignment (never internal User or legacy guide_id).
+     */
+    public TourGroupResponse assignGuide(UUID groupId, UUID supplierGuideMemberId) {
+        return assignSupplierGuide(groupId, supplierGuideMemberId, null, null, null);
+    }
+
+    private UUID currentActorUserId() {
+        var auth = SecurityContextHolder.getContext().getAuthentication();
+        if (auth != null && auth.getPrincipal() instanceof CasmsPrincipal principal) {
+            return principal.getUserId();
+        }
+        return null;
+    }
+
+    private void validateCoordinatorAssignment(TourGroup group, UUID coordinatorUserId) {
         var users = jdbc.queryForList("""
                 SELECT u.user_id FROM "User" u
                 JOIN "Employee" e ON e.user_id = u.user_id AND e.status = 'ACTIVE'
@@ -259,34 +416,33 @@ public class TourGroupService {
         if (assignments.isEmpty()) {
             throw new BusinessException("COORDINATOR_NOT_ASSIGNED_TO_CRUISE", "Điều phối viên nội bộ cần có phân công ACTIVE (ONBOARD_STAFF/TOUR_COORDINATOR/PORT_COORDINATOR) trên đúng chuyến.");
         }
-        validateGuideSchedule(group, coordinatorUserId);
+        validateCoordinatorSchedule(group, coordinatorUserId);
     }
 
-    private void validateGuideSchedule(TourGroup group, UUID guideId) {
+    private void validateCoordinatorSchedule(TourGroup group, UUID coordinatorUserId) {
         if (group.getPlannedDepartureTime() == null || group.getPlannedReturnTime() == null) {
             return;
         }
 
-        List<TourGroup> existingGroups = tourGroupRepository.findByGuideId(guideId);
+        Boolean conflict = jdbc.queryForObject("""
+                SELECT EXISTS (
+                    SELECT 1 FROM "TourGroup" other
+                    WHERE other.internal_coordinator_user_id = ?
+                      AND (?::uuid IS NULL OR other.tour_group_id <> ?::uuid)
+                      AND other.status NOT IN ('CANCELLED', 'RETURNED')
+                      AND other.planned_departure_time IS NOT NULL
+                      AND other.planned_return_time IS NOT NULL
+                      AND ? < other.planned_return_time
+                      AND ? > other.planned_departure_time
+                )
+                """, Boolean.class,
+                coordinatorUserId,
+                group.getTourGroupId(), group.getTourGroupId(),
+                java.sql.Timestamp.from(group.getPlannedDepartureTime()),
+                java.sql.Timestamp.from(group.getPlannedReturnTime()));
 
-        boolean conflict =
-                existingGroups.stream()
-                        .filter(other -> !other.getTourGroupId().equals(group.getTourGroupId()))
-                        .filter(
-                                other ->
-                                        other.getStatus() != TourGroupStatus.CANCELLED
-                                                && other.getStatus() != TourGroupStatus.RETURNED)
-                        .anyMatch(
-                                other ->
-                                        other.getPlannedDepartureTime() != null
-                                                && other.getPlannedReturnTime() != null
-                                                && group.getPlannedDepartureTime()
-                                                        .isBefore(other.getPlannedReturnTime())
-                                                && group.getPlannedReturnTime()
-                                                        .isAfter(other.getPlannedDepartureTime()));
-
-        if (conflict) {
-            throw new IllegalStateException("Guide has another group scheduled during this time.");
+        if (Boolean.TRUE.equals(conflict)) {
+            throw new IllegalStateException("Coordinator has another group scheduled during this time.");
         }
     }
 
@@ -347,8 +503,8 @@ public class TourGroupService {
         }
 
         validateTimes(group, excursion);
-        if (group.getGuideId() != null) {
-            validateGuideAssignment(group, group.getGuideId());
+        if (group.getInternalCoordinatorUserId() != null) {
+            validateCoordinatorAssignment(group, group.getInternalCoordinatorUserId());
         }
         checkCapacityAgainstExcursion(group);
     }
@@ -557,8 +713,8 @@ public class TourGroupService {
                 request.maximumCapacity() == null || request.maximumCapacity() < 1
                         ? excursion.getMaximumCapacity()
                         : request.maximumCapacity());
+        // HF-10/HF-11: Never write legacy archival guide_id; set canonical internalCoordinatorUserId only.
         group.setInternalCoordinatorUserId(requestedCoordinatorId);
-        group.setGuideId(requestedCoordinatorId);
         group.setSupplierGuideReference(
                 request.supplierGuideReference() == null || request.supplierGuideReference().isBlank()
                         ? null
@@ -589,20 +745,37 @@ public class TourGroupService {
     }
 
     private TourGroupResponse toResponse(TourGroup group) {
-        UUID coordId = group.getInternalCoordinatorUserId() != null ? group.getInternalCoordinatorUserId() : group.getGuideId();
-        var coordNames = coordId == null ? List.<String>of()
-                : jdbc.queryForList("""
-                        SELECT COALESCE(NULLIF(e.full_name, ''), u.username)
-                        FROM "User" u
-                        LEFT JOIN "Employee" e ON e.user_id = u.user_id AND e.status = 'ACTIVE'
-                        WHERE u.user_id = ?
-                        """, String.class, coordId);
-        String resolvedName = coordNames.isEmpty() ? null : coordNames.getFirst();
+        String coordinatorName = null;
+        if (group.getInternalCoordinatorUserId() != null) {
+            var coordNames = jdbc.queryForList("""
+                    SELECT COALESCE(NULLIF(e.full_name, ''), u.username)
+                    FROM "User" u
+                    LEFT JOIN "Employee" e ON e.user_id = u.user_id AND e.status = 'ACTIVE'
+                    WHERE u.user_id = ?
+                    """, String.class, group.getInternalCoordinatorUserId());
+            if (!coordNames.isEmpty()) {
+                coordinatorName = coordNames.getFirst();
+            }
+        }
+        String guideName = null;
+        if (group.getSupplierGuideMemberId() != null) {
+            var memberNames = jdbc.queryForList("""
+                    SELECT COALESCE(NULLIF(full_name, ''), member_code)
+                    FROM "SupplierWorkforceMember"
+                    WHERE member_id = ?
+                    """, String.class, group.getSupplierGuideMemberId());
+            if (!memberNames.isEmpty()) {
+                guideName = memberNames.getFirst();
+            }
+        }
+        if (guideName == null && group.getSupplierGuideReference() != null && !group.getSupplierGuideReference().isBlank()) {
+            guideName = group.getSupplierGuideReference();
+        }
         return TourGroupResponse.from(
                 group,
                 countAssigned(group.getTourGroupId()),
-                resolvedName,
-                resolvedName
+                guideName,
+                coordinatorName
         );
     }
 
