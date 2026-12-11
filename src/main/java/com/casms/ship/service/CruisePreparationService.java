@@ -752,7 +752,7 @@ public class CruisePreparationService {
         return map;
     }
 
-    RoomMixEvaluation evaluateRoomMix(
+    static RoomMixEvaluation evaluateRoomMix(
             Map<String, Integer> rawRooms,
             Map<String, CabinTypeForecastLimit> limits,
             Integer expectedPassengers) {
