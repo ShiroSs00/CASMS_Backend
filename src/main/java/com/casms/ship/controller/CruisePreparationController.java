@@ -102,17 +102,35 @@ public class CruisePreparationController {
 
     public record ForecastAssumptionRequest(
             @NotNull @jakarta.validation.constraints.PositiveOrZero Long expectedRevision,
-            @jakarta.validation.constraints.Positive Integer minimumOperationalPassengers,
-            @jakarta.validation.constraints.PositiveOrZero @jakarta.validation.constraints.Digits(integer = 15, fraction = 4)
-            BigDecimal forecastNetFareVnd,
-            @jakarta.validation.constraints.PositiveOrZero @jakarta.validation.constraints.Digits(integer = 15, fraction = 4)
-            BigDecimal forecastAncillaryNetVnd,
-            @NotBlank @Size(max = 2000) String assumptionNote,
-            java.util.Map<String, Integer> forecastRoomsByType,
-            @jakarta.validation.constraints.PositiveOrZero Integer forecastPackageCount,
-            @jakarta.validation.constraints.PositiveOrZero BigDecimal forecastPackageNetVnd,
             @io.swagger.v3.oas.annotations.media.Schema(
-                    description = "Không bắt buộc — BE tự tính từ expectedPassengerCount / tổng số phòng dự kiến có khách.")
+                    deprecated = true,
+                    description = "Deprecated — BE tự tính tự động từ điểm hòa vốn, giá trị client gửi lên sẽ bị bỏ qua.")
+            Integer minimumOperationalPassengers,
+            @io.swagger.v3.oas.annotations.media.Schema(
+                    deprecated = true,
+                    description = "Deprecated — BE tự tính tự động từ giá phòng và cơ cấu phòng, giá trị client gửi lên sẽ bị bỏ qua.")
+            BigDecimal forecastNetFareVnd,
+            @io.swagger.v3.oas.annotations.media.Schema(
+                    deprecated = true,
+                    description = "Deprecated — BE tự tính tự động từ menu và dịch vụ phụ trợ, giá trị client gửi lên sẽ bị bỏ qua.")
+            BigDecimal forecastAncillaryNetVnd,
+            @Size(max = 2000)
+            @io.swagger.v3.oas.annotations.media.Schema(
+                    deprecated = true,
+                    description = "Deprecated — BE tự sinh calculationEvidence và calculationFingerprint, không còn bắt buộc.")
+            String assumptionNote,
+            java.util.Map<String, Integer> forecastRoomsByType,
+            @io.swagger.v3.oas.annotations.media.Schema(
+                    deprecated = true,
+                    description = "Deprecated — BE tự tính tự động từ quy mô khách và gói dịch vụ hợp lệ, giá trị client gửi lên sẽ bị bỏ qua.")
+            Integer forecastPackageCount,
+            @io.swagger.v3.oas.annotations.media.Schema(
+                    deprecated = true,
+                    description = "Deprecated — BE tự tính tự động từ giá thuần gói dịch vụ hợp lệ, giá trị client gửi lên sẽ bị bỏ qua.")
+            BigDecimal forecastPackageNetVnd,
+            @io.swagger.v3.oas.annotations.media.Schema(
+                    deprecated = true,
+                    description = "Deprecated — BE tự tính từ expectedPassengerCount / tổng số phòng dự kiến có khách.")
             BigDecimal forecastAvgOccupancy) {}
 
     @GetMapping("/economics-assumption")
