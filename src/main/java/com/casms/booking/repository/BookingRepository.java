@@ -90,14 +90,24 @@ public interface BookingRepository
 
     default Page<Booking> searchBookings(
             UUID cruiseId, BookingStatus status, UUID userId, Pageable pageable) {
+        return searchBookings(cruiseId, status, userId, null, pageable);
+    }
+
+    default Page<Booking> searchBookings(
+            UUID cruiseId, BookingStatus status, UUID userId, String bookingReference, Pageable pageable) {
         return findAll(
-                BookingSpecification.filter(cruiseId, status, userId),
+                BookingSpecification.filter(cruiseId, status, userId, bookingReference),
                 pageable != null ? pageable : Pageable.unpaged());
     }
 
     default Page<Booking> searchAssignedBookings(
             UUID cruiseId, BookingStatus status, UUID agentId, Pageable pageable) {
-        return findAll(BookingSpecification.filter(cruiseId, status, null).and(
+        return searchAssignedBookings(cruiseId, status, agentId, null, pageable);
+    }
+
+    default Page<Booking> searchAssignedBookings(
+            UUID cruiseId, BookingStatus status, UUID agentId, String bookingReference, Pageable pageable) {
+        return findAll(BookingSpecification.filter(cruiseId, status, null, bookingReference).and(
                 (root, query, builder) -> BookingAgentCruiseScope.assigned(
                         root.get("cruise"), query, builder, agentId)), pageable);
     }

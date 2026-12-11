@@ -1,0 +1,28 @@
+# Opt-in QA Historical Operations V4 Importer Profile (NEVER active in production).
+# Fail-closed: requires explicit --casms.historical.import.enabled=true and QA DB allowlist match.
+casms:
+  historical:
+    import:
+      enabled: false
+      dataset-id: CASMS-HIST-2026-06-11
+      mode: plan
+      approved-plan-hash: ""
+      allowed-db-hosts:
+        - localhost
+        - 127.0.0.1
+      allowed-db-name-prefixes:
+        - casms_qa
+        - casms_uat
+        - casms_hist
+      require-isolated-marker: true
+      external-side-effects-disabled: true
+  payment:
+    sepay:
+      enabled: false
+      card-enabled: false
+    guest-card-simulation-enabled: false
+
+spring:
+  task:
+    scheduling:
+      enabled: false

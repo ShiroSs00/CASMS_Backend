@@ -454,10 +454,27 @@ public class CruiseMainflowService {
 
     /** Only CRM-owned inputs: staff, preparations and attendance do not gate plan submission. */
     public String planSnapshot(UUID id) {
-        return planSnapshot(id, cabinOnlyDossier(row(id)));
+        return planSnapshot(id, cabinOnlyDossier(row(id)), false);
+    }
+
+    /**
+     * Full canonical snapshot for controlled archival/historical reconstruction.
+     * Ensures V3 program/menu/workforce sections are always included even when updating
+     * an existing APPROVED review header.
+     */
+    public String planSnapshotForArchival(UUID id) {
+        return planSnapshot(id, cabinOnlyDossier(row(id)), true);
+    }
+
+    public String snapshotFingerprint(String snapshot) {
+        return hash(snapshot);
     }
 
     private String planSnapshot(UUID id, boolean cabinOnly) {
+        return planSnapshot(id, cabinOnly, false);
+    }
+
+    private String planSnapshot(UUID id, boolean cabinOnly, boolean includeAllV3Keys) {
         Map<String, Object> out = new TreeMap<>();
         if (cabinOnly) out.put("plannedSaleScope", "CABIN_ONLY");
         String c =
@@ -477,20 +494,21 @@ public class CruiseMainflowService {
         if (usesV3Staffing(id)) {
             var review = row(id);
             var submitted = json(review.get("snapshot"));
-            if (!Set.of("SUBMITTED", "APPROVED").contains(status(review))
+            if (includeAllV3Keys
+                    || !Set.of("SUBMITTED", "APPROVED").contains(status(review))
                     || submitted != null && submitted.has("programSalePricesV3")) {
                 out.put("programSalePricesV3", programPolicy.v3ProgramSalePrices(id));
             }
             var menuPrices = currentV3MenuPrices(id);
-            if (!menuPrices.isEmpty() || (submitted != null && submitted.has("menuPricesV3"))) {
+            if (includeAllV3Keys || !menuPrices.isEmpty() || (submitted != null && submitted.has("menuPricesV3"))) {
                 out.put("menuPricesV3", menuPrices);
             }
             var wfTeams = currentV3WorkforceTeams(id);
-            if (!wfTeams.isEmpty() || (submitted != null && submitted.has("workforceTeamsV3"))) {
+            if (includeAllV3Keys || !wfTeams.isEmpty() || (submitted != null && submitted.has("workforceTeamsV3"))) {
                 out.put("workforceTeamsV3", wfTeams);
             }
             var wfReq = CruiseSupplierWorkforceService.resolveApprovedRequirementForCruise(jdbc, id);
-            if (wfReq != null || (submitted != null && submitted.has("workforceRequirementV3"))) {
+            if (includeAllV3Keys || wfReq != null || (submitted != null && submitted.has("workforceRequirementV3"))) {
                 out.put("workforceRequirementV3", wfReq);
             }
             if (preparationService != null
@@ -1140,13 +1158,76 @@ SELECT EXISTS(SELECT 1 FROM "CruisePricingPolicy" p JOIN "Cruise" c USING(cruise
 
     public View get(UUID id) {
         Map<String, Object> c = cruise(id, false), r = row(id);
+        Windows resolvedWindows = resolveWindows(c);
+        Long submittedRevision = r.get("submitted_revision") instanceof Number n ? n.longValue() : null;
+        List<String> submitterNames =
+                r.get("submitted_by") == null
+                        ? List.of()
+                        : jdbc.queryForList(
+                                "SELECT COALESCE(NULLIF(e.full_name,''),u.username) FROM \"User\" u"
+                                    + " LEFT JOIN \"Employee\" e ON e.user_id=u.user_id WHERE u.user_id=?",
+                                String.class,
+                                r.get("submitted_by"));
+        UUID shipId = (UUID) c.get("ship_id");
+        String shipName =
+                shipId == null
+                        ? null
+                        : jdbc.queryForList(
+                                        "SELECT ship_name FROM \"Ship\" WHERE ship_id=?",
+                                        String.class,
+                                        shipId)
+                                .stream()
+                                .findFirst()
+                                .orElse(null);
+
+        // R05: Separate archived COMPLETED/CANCELLED read model from live readiness & action eligibility.
+        // Uses persisted review/evidence only; never evaluates live operational readiness to VIEW,
+        // never exposes live mutation actions, and never hardcodes current readiness as READY.
+        String cruiseStatus = c.get("status") == null ? "" : String.valueOf(c.get("status"));
+        if ("COMPLETED".equals(cruiseStatus) || "CANCELLED".equals(cruiseStatus)) {
+            boolean archivedReadyRecorded = r.get("ready_at") != null && r.get("ready_fingerprint") != null;
+            String archivedReadyStatus = archivedReadyRecorded ? "ARCHIVED" : "NOT_READY";
+            String persistedFingerprint = r.get("fingerprint") == null ? null : String.valueOf(r.get("fingerprint"));
+            return new View(
+                    id,
+                    revision(r),
+                    r.isEmpty() ? null : status(r),
+                    submittedRevision,
+                    (String) c.get("cruise_code"),
+                    submitterNames.isEmpty() ? null : submitterNames.getFirst(),
+                    (UUID) r.get("submitted_by"),
+                    time(r.get("submitted_at")),
+                    (UUID) r.get("reviewed_by"),
+                    time(r.get("reviewed_at")),
+                    (String) r.get("reason"),
+                    visibleSubmittedSnapshot(id, r.get("snapshot")),
+                    persistedFingerprint,
+                    archivedReadyStatus,
+                    (UUID) r.get("ready_by"),
+                    time(r.get("ready_at")),
+                    List.of(),
+                    List.of(),
+                    List.of(),
+                    resolvedWindows,
+                    List.of(),
+                    List.of(),
+                    usesUnifiedPackages(id),
+                    usesUnifiedPackages(id),
+                    false,
+                    (String) c.get("cruise_name"),
+                    shipId,
+                    shipName,
+                    time(c.get("departure_datetime")),
+                    recentEvents(id),
+                    staffingApprovalSummary(id));
+        }
+
         String fingerprint = readinessFingerprint(id, "[]");
         List<ProgramIssue> issues = programIssues(id);
         List<String> planIssues = planBlockers(id, c, issues, cabinOnlyDossier(r) || r.get("submitted_snapshot") == null);
         List<String> b = new ArrayList<>(planIssues);
         if (!approved(id, r)) b.add("PLAN_APPROVAL_REQUIRED");
         if (usesUnifiedPackages(id)) b.addAll(commercialBlockers(id));
-        Windows resolvedWindows = resolveWindows(c);
         // FN-038 checks booking consistency; no minimum bookings/check-in/attendance before sale.
         if (resolvedWindows.bookingOpensAt() == null || resolvedWindows.bookingClosesAt() == null)
             b.add("BOOKING_WINDOW_REQUIRED");
@@ -1199,30 +1280,11 @@ SELECT EXISTS(SELECT 1 FROM "CruisePricingPolicy" p JOIN "Cruise" c USING(cruise
         if ("APPROVED".equals(status(r)) && (usesUnifiedPackages(id) || !b.isEmpty() || pricingReturned(id)))
             actions.add("REQUEST_REVISION");
         if (b.isEmpty()) actions.add("SET_READY");
-        List<String> submitterNames =
-                r.get("submitted_by") == null
-                        ? List.of()
-                        : jdbc.queryForList(
-                                "SELECT COALESCE(NULLIF(e.full_name,''),u.username) FROM \"User\" u"
-                                    + " LEFT JOIN \"Employee\" e ON e.user_id=u.user_id WHERE u.user_id=?",
-                                String.class,
-                                r.get("submitted_by"));
-        UUID shipId = (UUID) c.get("ship_id");
-        String shipName =
-                shipId == null
-                        ? null
-                        : jdbc.queryForList(
-                                        "SELECT ship_name FROM \"Ship\" WHERE ship_id=?",
-                                        String.class,
-                                        shipId)
-                                .stream()
-                                .findFirst()
-                                .orElse(null);
         return new View(
                 id,
                 revision(r),
                 status(r),
-                (Long) r.get("submitted_revision"),
+                submittedRevision,
                 (String) c.get("cruise_code"),
                 submitterNames.isEmpty() ? null : submitterNames.getFirst(),
                 (UUID) r.get("submitted_by"),
@@ -1336,16 +1398,30 @@ SELECT EXISTS(SELECT 1 FROM "CruisePricingPolicy" p JOIN "Cruise" c USING(cruise
 
     private List<Map<String, Object>> currentV3WorkforceTeams(UUID cruiseId) {
         return jdbc.queryForList("""
-                SELECT a.assignment_id, a.workforce_team_id AS team_id, t.team_code, t.team_name,
-                       a.workforce_team_revision_snapshot AS team_revision,
-                       a.workforce_headcount_snapshot AS headcount,
+                SELECT a.assignment_id, a.offering_id, a.supplier_id,
+                       a.workforce_team_id AS team_id,
+                       COALESCE(a.workforce_package_code_snapshot, t.team_code, o.offering_code) AS team_code,
+                       COALESCE(a.workforce_package_name_snapshot, t.team_name, o.workforce_package_name, o.offering_code) AS team_name,
+                       COALESCE(a.workforce_group_snapshot, t.team_type, o.workforce_group) AS workforce_group,
+                       COALESCE(a.workforce_team_revision_snapshot, o.package_revision, 1) AS team_revision,
+                       COALESCE(a.workforce_ordered_quantity, 1) AS ordered_quantity,
+                       COALESCE(a.workforce_headcount_per_package_snapshot, t.planned_headcount, o.headcount_per_package, 1) AS headcount_per_package,
+                       COALESCE(a.workforce_headcount_snapshot, a.workforce_ordered_quantity * COALESCE(a.workforce_headcount_per_package_snapshot, 1), 1) AS headcount,
+                       COALESCE(a.workforce_role_counts_snapshot, t.role_counts, o.role_counts) AS role_counts,
                        a.workforce_billable_days_snapshot AS billable_days,
-                       a.unit_snapshot AS pricing_unit, a.quantity, a.unit_cost_snapshot AS unit_cost,
-                       a.currency, a.cost_component_snapshot AS cost_component,
-                       a.workforce_requirement_evidence AS requirement_evidence
+                       COALESCE(a.workforce_pricing_unit_snapshot, a.unit_snapshot) AS pricing_unit,
+                       a.quantity, a.unit_cost_snapshot AS unit_cost,
+                       (a.quantity * a.unit_cost_snapshot) AS total_cost,
+                       a.currency,
+                       COALESCE(a.workforce_cost_component_snapshot, a.cost_component_snapshot) AS cost_component,
+                       a.workforce_requirement_evidence AS requirement_evidence,
+                       a.supply_confirmation_status,
+                       a.safety_evidence_ref
                 FROM "CruiseSupplyAssignment" a
-                JOIN "SupplierWorkforceTeam" t ON t.team_id=a.workforce_team_id
+                LEFT JOIN "SupplierWorkforceTeam" t ON t.team_id=a.workforce_team_id
+                LEFT JOIN "SupplierContractOffering" o ON o.offering_id=a.offering_id
                 WHERE a.cruise_id=? AND a.status IN ('DRAFT','CONFIRMED')
+                  AND (a.workforce_team_id IS NOT NULL OR a.workforce_position IS NOT NULL)
                 ORDER BY a.assignment_id
                 """, cruiseId);
     }
@@ -1481,28 +1557,37 @@ SELECT EXISTS(SELECT 1 FROM "CruisePricingPolicy" p JOIN "Cruise" c USING(cruise
     }
 
     public List<View> reviewQueue(boolean includeReviewed, CasmsPrincipal actor) {
-        return (includeReviewed ? operationsWorkspace() : queue()).stream()
-                .filter(view -> !usesAssignedPlanRecipients(view.cruiseId())
+        List<UUID> candidateIds = includeReviewed ? operationsWorkspaceCruiseIds() : queueCruiseIds();
+        return candidateIds.stream()
+                .filter(cruiseId -> !usesAssignedPlanRecipients(cruiseId)
                         || com.casms.staffing.AssignedCruiseManagers.mayReadReceivedDossier(
-                                jdbc, view.cruiseId(), actor.getUserId()))
+                                jdbc, cruiseId, actor.getUserId()))
+                .map(this::get)
                 .toList();
     }
 
     public List<View> queue() {
-        return jdbc
-                .queryForList(
-                        "SELECT cruise_id FROM \"CruisePlanReview\" WHERE status='SUBMITTED' ORDER"
-                            + " BY submitted_at",
-                        UUID.class)
-                .stream()
+        return queueCruiseIds().stream()
                 .map(this::get)
                 .toList();
     }
 
     public List<View> operationsWorkspace() {
+        return operationsWorkspaceCruiseIds().stream()
+                .map(this::get)
+                .toList();
+    }
+
+    private List<UUID> queueCruiseIds() {
+        return jdbc.queryForList(
+                "SELECT cruise_id FROM \"CruisePlanReview\" WHERE status='SUBMITTED' ORDER BY submitted_at",
+                UUID.class);
+    }
+
+    private List<UUID> operationsWorkspaceCruiseIds() {
         return jdbc.queryForList(CruisePlanOperationsAccess.RECEIVED_PLANS + """
                 ORDER BY CASE WHEN status='SUBMITTED' THEN 0 ELSE 1 END, submitted_at DESC
-                """, UUID.class).stream().map(this::get).toList();
+                """, UUID.class);
     }
 
     private void expected(Map<String, Object> r, Long expected) {

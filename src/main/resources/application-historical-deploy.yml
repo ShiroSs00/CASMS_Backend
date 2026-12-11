@@ -1,0 +1,49 @@
+# Opt-in Deployed-Target Historical Operations V4.1 Importer Profile (DISABLED by default).
+# Separate from QA historical-import profile. NEVER activated in standard production deployment.
+# Fail-closed: requires explicit --casms.historical.import.enabled=true,
+# --casms.historical.import.deployed-target-enabled=true, exact host/db/target identity,
+# SSL-enforced JDBC+PG URLs, environment classification, backup reference, and manual approval.
+casms:
+  historical:
+    import:
+      enabled: false
+      deployed-target-enabled: false
+      dataset-id: ${HISTORICAL_DATASET_ID:CASMS-HIST-2026-06-11}
+      mode: preflight
+      approved-plan-hash: ${HISTORICAL_APPROVED_PLAN_HASH:}
+      confirmation: ${HISTORICAL_CONFIRMATION:}
+      backup-reference: ${HISTORICAL_BACKUP_REFERENCE:}
+      expected-commit-sha: ${HISTORICAL_EXPECTED_COMMIT_SHA:}
+      allowed-deployed-db-host: ${HISTORICAL_ALLOWED_DB_HOST:}
+      allowed-deployed-db-name: ${HISTORICAL_ALLOWED_DB_NAME:}
+      expected-target-id: ${HISTORICAL_EXPECTED_TARGET_ID:}
+      deployed-pg-url: ${HISTORICAL_DEPLOY_PG_URL:}
+      environment-classification: ${HISTORICAL_ENVIRONMENT_CLASSIFICATION:}
+      approved-production-isolation: false
+      simulation-mode-enabled: ${HISTORICAL_SIMULATION_MODE_ENABLED:false}
+      simulation-approval-ref: ${HISTORICAL_SIMULATION_APPROVAL_REF:}
+      isolated-demo-target-marker: ${HISTORICAL_ISOLATED_DEMO_MARKER:}
+      max-backup-age-hours: ${HISTORICAL_MAX_BACKUP_AGE_HOURS:24}
+      expected-fixture-sha256: ${HISTORICAL_EXPECTED_FIXTURE_SHA256:3481df7cabc5620f684aa96d989e3f08023bbf28b5cfb39248a53d1f44fccef6}
+      expected-workforce-fixture-sha256: ${HISTORICAL_EXPECTED_WORKFORCE_FIXTURE_SHA256:5070eded7e56d6d9fcb45fcf15dad5720ec7a8c9e735cf07c18914097b37f63a}
+      expected-staging-content-digest: ${HISTORICAL_EXPECTED_STAGING_DIGEST:8d4dbcb6116931cd1e98b42495143e7baa814f410e146fc39b061106087f1334}
+      expected-workforce-content-digest: ${HISTORICAL_EXPECTED_WORKFORCE_DIGEST:3dcbee7a3cce345330cfaf3a50e410174b26977632148548a64f6791743b3c87}
+      require-isolated-marker: true
+      external-side-effects-disabled: true
+  payment:
+    sepay:
+      enabled: false
+      card-enabled: false
+    guest-card-simulation-enabled: false
+
+spring:
+  main:
+    web-application-type: none
+  flyway:
+    enabled: false
+  jpa:
+    hibernate:
+      ddl-auto: validate
+  task:
+    scheduling:
+      enabled: false

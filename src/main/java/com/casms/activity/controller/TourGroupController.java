@@ -87,21 +87,51 @@ public class TourGroupController {
         return ResponseEntity.ok(tourGroupService.update(id, request));
     }
 
+    @Operation(
+            summary = "Danh sách điều phối viên nội bộ khả dụng",
+            description = "Trả danh sách nhân viên CASMS (ACTIVE Employee, không phải ADMIN) được phân công trên chuyến để điều phối đoàn tour. Hướng dẫn viên thuộc nhà cung cấp tour bờ.")
+    @GetMapping("/{id}/coordinator-options")
+    @PreAuthorize("hasAuthority('TOUR_GROUP_GUIDE_ASSIGN')")
+    public ResponseEntity<List<TourGroupService.GuideOption>> coordinatorOptions(@PathVariable UUID id) {
+        return ResponseEntity.ok(tourGroupService.coordinatorOptions(id));
+    }
+
+    @Operation(
+            summary = "Danh sách hướng dẫn viên nhà cung cấp khả dụng",
+            description = "Chỉ trả danh sách SupplierWorkforceMember đang ACTIVE thuộc nhà cung cấp tour bờ (trả mảng rỗng nếu nhà cung cấp chỉ quản lý theo hợp đồng). Không bao giờ trả tài khoản User nội bộ CASMS.")
     @GetMapping("/{id}/guide-options")
     @PreAuthorize("hasAuthority('TOUR_GROUP_GUIDE_ASSIGN')")
     public ResponseEntity<List<TourGroupService.GuideOption>> guideOptions(@PathVariable UUID id) {
         return ResponseEntity.ok(tourGroupService.guideOptions(id));
     }
-    // ASSIGN GUIDE
+
     @Operation(
-            summary = "Phân công hướng dẫn viên",
-            description = "Gán hoặc thay đổi hướng dẫn viên phụ trách cho nhóm tour")
+            summary = "Phân công điều phối viên nội bộ cho nhóm tour",
+            description = "Gán hoặc thay đổi điều phối viên hành khách nội bộ CASMS phụ trách điểm danh và kiểm đếm khách cho nhóm tour (chỉ ghi internal_coordinator_user_id, không ghi legacy guide_id).")
+    @PreAuthorize("hasAuthority('TOUR_GROUP_GUIDE_ASSIGN')")
+    @PatchMapping("/{id}/coordinator")
+    public ResponseEntity<TourGroupResponse> assignCoordinator(
+            @Parameter(description = "ID nhóm tour", required = true) @PathVariable UUID id,
+            @Valid @RequestBody AssignGuideRequest request) {
+        UUID coordinatorId = request.coordinatorUserId() != null ? request.coordinatorUserId() : request.guideId();
+        return ResponseEntity.ok(tourGroupService.assignCoordinator(id, coordinatorId));
+    }
+
+    @Operation(
+            summary = "Phân công/xác nhận hướng dẫn viên nhà cung cấp cho nhóm tour",
+            description = "Gán thành viên hướng dẫn viên thuộc nhà cung cấp tour bờ (supplierGuideMemberId) và/hoặc xác nhận phân công hợp đồng nhà cung cấp (supplierGuideAssignmentId + evidenceRef). Tuyệt đối không chấp nhận User nội bộ CASMS và không ghi legacy guide_id.")
     @PreAuthorize("hasAuthority('TOUR_GROUP_GUIDE_ASSIGN')")
     @PatchMapping("/{id}/guide")
     public ResponseEntity<TourGroupResponse> assignGuide(
             @Parameter(description = "ID nhóm tour", required = true) @PathVariable UUID id,
             @Valid @RequestBody AssignGuideRequest request) {
-        return ResponseEntity.ok(tourGroupService.assignGuide(id, request.guideId()));
+        UUID memberId = request.supplierGuideMemberId() != null ? request.supplierGuideMemberId() : request.guideId();
+        return ResponseEntity.ok(tourGroupService.assignSupplierGuide(
+                id,
+                memberId,
+                request.supplierGuideAssignmentId(),
+                request.evidenceRef(),
+                request.supplierGuideReference()));
     }
 
     // ASSIGN PASSENGER

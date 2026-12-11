@@ -1455,8 +1455,11 @@ public class CruisePreparationService {
 
         // 1. Supply assignments (workforce teams, individual workforce, services, activities, shore tours)
         var supplyRows = jdbc.queryForList("""
-                SELECT a.assignment_id, a.currency, a.cost_component_snapshot, a.unit_snapshot,
-                       a.workforce_position, a.workforce_team_id, t.team_type,
+                SELECT a.assignment_id, a.currency,
+                       COALESCE(a.workforce_cost_component_snapshot, a.cost_component_snapshot) AS cost_component_snapshot,
+                       COALESCE(a.workforce_pricing_unit_snapshot, a.unit_snapshot) AS unit_snapshot,
+                       a.workforce_position, a.workforce_team_id,
+                       COALESCE(a.workforce_group_snapshot, t.team_type) AS team_type,
                        a.service_schedule_id, a.activity_id, a.excursion_id,
                        a.quantity, a.unit_cost_snapshot,
                        (a.quantity * a.unit_cost_snapshot) AS amt
@@ -1483,7 +1486,8 @@ public class CruisePreparationService {
             boolean isWorkforce = teamType != null || wfPos != null || r.get("workforce_team_id") != null;
 
             String group;
-            if ("HOUSEKEEPING".equals(teamType) || (wfPos != null && wfPos.contains("HOUSEKEEP"))) {
+            if ("HOUSEKEEPING".equals(teamType)
+                    || (wfPos != null && (wfPos.contains("HOUSEKEEP") || "LAUNDRY".equals(wfPos)))) {
                 group = "HOUSEKEEPING";
             } else if (isWorkforce) {
                 group = "SHIP_CREW";

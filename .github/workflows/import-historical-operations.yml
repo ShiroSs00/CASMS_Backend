@@ -1,0 +1,181 @@
+name: Import Historical Operations
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_environment:
+        description: "Target GitHub Environment (default: historical-qa; online targets require protected reviewers)"
+        type: choice
+        required: true
+        default: historical-qa
+        options:
+          - historical-qa
+          - historical-demo
+          - historical-online-approved
+      mode:
+        description: "Execution stage (PREFLIGHT -> BACKUP -> LOAD -> LOAD-WORKFORCE -> PLAN -> APPLY -> VERIFY)"
+        type: choice
+        required: true
+        default: preflight
+        options:
+          - preflight
+          - backup
+          - load
+          - load-workforce
+          - plan
+          - apply
+          - verify
+      dataset_id:
+        description: "Canonical historical dataset identifier"
+        type: string
+        required: true
+        default: CASMS-HIST-2026-06-11
+      approved_plan_hash:
+        description: "Approved SHA-256 planHash from PLAN output (required for apply)"
+        type: string
+        required: false
+        default: ""
+      confirmation:
+        description: "Explicit apply confirmation string: APPLY-CASMS-HISTORICAL-V4_1 (required for apply)"
+        type: string
+        required: false
+        default: ""
+      backup_reference:
+        description: "Verified snapshot or encrypted backup reference ID (required for backup and apply)"
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: historical-import-${{ inputs.target_environment }}
+  cancel-in-progress: false
+
+jobs:
+  historical-import:
+    name: Historical Import (${{ inputs.target_environment }} / ${{ inputs.mode }})
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.target_environment }}
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout trusted repository commit
+        uses: actions/checkout@v4
+
+      - name: Mask sensitive inputs and secrets
+        env:
+          JDBC_URL: ${{ secrets.HISTORICAL_DEPLOY_JDBC_URL }}
+          DB_USER: ${{ secrets.HISTORICAL_DEPLOY_DB_USER }}
+          DB_PASS: ${{ secrets.HISTORICAL_DEPLOY_DB_PASSWORD }}
+          PG_URL: ${{ secrets.HISTORICAL_DEPLOY_PG_URL }}
+          BACKUP_CREDS: ${{ secrets.HISTORICAL_BACKUP_STORAGE_CREDENTIALS }}
+        run: |
+          for val in "$JDBC_URL" "$DB_USER" "$DB_PASS" "$PG_URL" "$BACKUP_CREDS"; do
+            if [ -n "$val" ]; then
+              echo "::add-mask::$val"
+            fi
+          done
+
+      - name: Validate required environment configuration and approval gates
+        env:
+          MODE: ${{ inputs.mode }}
+          TARGET_ENV: ${{ inputs.target_environment }}
+          APPROVED_PLAN_HASH: ${{ inputs.approved_plan_hash }}
+          CONFIRMATION: ${{ inputs.confirmation }}
+          BACKUP_REFERENCE: ${{ inputs.backup_reference }}
+          ALLOWED_HOST: ${{ vars.HISTORICAL_ALLOWED_DB_HOST }}
+          ALLOWED_DB: ${{ vars.HISTORICAL_ALLOWED_DB_NAME }}
+          TARGET_ID: ${{ vars.HISTORICAL_EXPECTED_TARGET_ID }}
+          ENV_CLASS: ${{ vars.HISTORICAL_ENVIRONMENT_CLASSIFICATION }}
+          SIM_MODE: ${{ vars.HISTORICAL_SIMULATION_MODE_ENABLED }}
+          SIM_REF: ${{ vars.HISTORICAL_SIMULATION_APPROVAL_REF }}
+          ISO_MARKER: ${{ vars.HISTORICAL_ISOLATED_DEMO_MARKER }}
+        run: |
+          if [ -z "$ALLOWED_HOST" ] || [ -z "$ALLOWED_DB" ] || [ -z "$TARGET_ID" ] || [ -z "$ENV_CLASS" ]; then
+            echo "::error::Missing required GitHub Environment variables (HISTORICAL_ALLOWED_DB_HOST, HISTORICAL_ALLOWED_DB_NAME, HISTORICAL_EXPECTED_TARGET_ID, HISTORICAL_ENVIRONMENT_CLASSIFICATION)."
+            exit 1
+          fi
+          if [ "${SIM_MODE}" = "true" ]; then
+            if [ "${ENV_CLASS}" != "QA" ] && [ "${ENV_CLASS}" != "DEMO" ]; then
+              echo "::error::Simulation mode is permitted ONLY on QA or DEMO environments (got '${ENV_CLASS}')."
+              exit 1
+            fi
+            if [ -z "$SIM_REF" ] || [ -z "$ISO_MARKER" ]; then
+              echo "::error::Simulation mode requires protected GitHub Environment vars HISTORICAL_SIMULATION_APPROVAL_REF and HISTORICAL_ISOLATED_DEMO_MARKER."
+              exit 1
+            fi
+          fi
+          if [ "$ALLOWED_DB" = "postgres" ] && [ -z "$ISO_MARKER" ]; then
+            echo "::error::Generic physical database name 'postgres' requires explicit HISTORICAL_ISOLATED_DEMO_MARKER and HISTORICAL_EXPECTED_TARGET_ID."
+            exit 1
+          fi
+          if [ "$TARGET_ENV" != "historical-qa" ] && [ "${GITHUB_REF_NAME}" != "main" ]; then
+            echo "::error::Refusing to run against online environment '${TARGET_ENV}' from non-main ref '${GITHUB_REF_NAME}'. Merge audited backend changes to main first."
+            exit 1
+          fi
+          if [ "$MODE" = "apply" ]; then
+            if [ "$CONFIRMATION" != "APPLY-CASMS-HISTORICAL-V4_1" ]; then
+              echo "::error::APPLY requires exact confirmation='APPLY-CASMS-HISTORICAL-V4_1'."
+              exit 1
+            fi
+            if [ -z "$APPROVED_PLAN_HASH" ]; then
+              echo "::error::APPLY requires approved_plan_hash from a GO PLAN run."
+              exit 1
+            fi
+            if [ -z "$BACKUP_REFERENCE" ]; then
+              echo "::error::APPLY requires a verified backup_reference."
+              exit 1
+            fi
+          fi
+          if [ "$MODE" = "backup" ] && [ -z "$BACKUP_REFERENCE" ]; then
+            echo "::error::BACKUP stage requires backup_reference."
+            exit 1
+          fi
+          echo "Validated gates: env=$TARGET_ENV class=${ENV_CLASS} mode=$MODE commit=${GITHUB_SHA}"
+
+      - name: Setup Java 21
+        if: inputs.mode != 'load' && inputs.mode != 'load-workforce'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+
+      - name: Package backend CLI artifact
+        if: inputs.mode != 'load' && inputs.mode != 'load-workforce'
+        run: mvn -B -DskipTests package
+
+      - name: Install PostgreSQL client for LOAD / LOAD-WORKFORCE stage
+        if: inputs.mode == 'load' || inputs.mode == 'load-workforce'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-client
+
+      - name: Run controlled historical import stage (${{ inputs.mode }})
+        env:
+          HISTORICAL_DEPLOY_JDBC_URL: ${{ secrets.HISTORICAL_DEPLOY_JDBC_URL }}
+          HISTORICAL_DEPLOY_DB_USER: ${{ secrets.HISTORICAL_DEPLOY_DB_USER }}
+          HISTORICAL_DEPLOY_DB_PASSWORD: ${{ secrets.HISTORICAL_DEPLOY_DB_PASSWORD }}
+          HISTORICAL_DEPLOY_PG_URL: ${{ secrets.HISTORICAL_DEPLOY_PG_URL }}
+          HISTORICAL_ALLOWED_DB_HOST: ${{ vars.HISTORICAL_ALLOWED_DB_HOST }}
+          HISTORICAL_ALLOWED_DB_NAME: ${{ vars.HISTORICAL_ALLOWED_DB_NAME }}
+          HISTORICAL_EXPECTED_TARGET_ID: ${{ vars.HISTORICAL_EXPECTED_TARGET_ID }}
+          HISTORICAL_DATASET_ID: ${{ inputs.dataset_id }}
+          HISTORICAL_EXPECTED_FIXTURE_SHA256: ${{ vars.HISTORICAL_EXPECTED_FIXTURE_SHA256 || '3481df7cabc5620f684aa96d989e3f08023bbf28b5cfb39248a53d1f44fccef6' }}
+          HISTORICAL_EXPECTED_WORKFORCE_FIXTURE_SHA256: ${{ vars.HISTORICAL_EXPECTED_WORKFORCE_FIXTURE_SHA256 || '5070eded7e56d6d9fcb45fcf15dad5720ec7a8c9e735cf07c18914097b37f63a' }}
+          HISTORICAL_ENVIRONMENT_CLASSIFICATION: ${{ vars.HISTORICAL_ENVIRONMENT_CLASSIFICATION }}
+          HISTORICAL_SIMULATION_MODE_ENABLED: ${{ vars.HISTORICAL_SIMULATION_MODE_ENABLED || 'false' }}
+          HISTORICAL_SIMULATION_APPROVAL_REF: ${{ vars.HISTORICAL_SIMULATION_APPROVAL_REF }}
+          HISTORICAL_ISOLATED_DEMO_MARKER: ${{ vars.HISTORICAL_ISOLATED_DEMO_MARKER }}
+          HISTORICAL_MAX_BACKUP_AGE_HOURS: ${{ vars.HISTORICAL_MAX_BACKUP_AGE_HOURS || '24' }}
+          HISTORICAL_FIXTURE_PATH: ${{ vars.HISTORICAL_FIXTURE_PATH || 'database/fixtures/historical/CASMS_Historical_Operations_2026_06_11_V4_2.sql' }}
+          HISTORICAL_WORKFORCE_FIXTURE_PATH: ${{ vars.HISTORICAL_WORKFORCE_FIXTURE_PATH || 'database/fixtures/historical/CASMS_Workforce_Master_Data_V1_1.sql' }}
+          HISTORICAL_APPROVED_PLAN_HASH: ${{ inputs.approved_plan_hash }}
+          HISTORICAL_CONFIRMATION: ${{ inputs.confirmation }}
+          HISTORICAL_BACKUP_REFERENCE: ${{ inputs.backup_reference }}
+          HISTORICAL_EXPECTED_COMMIT_SHA: ${{ github.sha }}
+        run: |
+          chmod +x database/scripts/import-deployed-operations.sh
+          bash database/scripts/import-deployed-operations.sh "${{ inputs.mode }}"

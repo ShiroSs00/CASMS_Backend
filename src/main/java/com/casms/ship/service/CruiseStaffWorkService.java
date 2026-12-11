@@ -141,11 +141,19 @@ public class CruiseStaffWorkService {
                     """, cruiseId, resourceId);
         if (kind == AssignmentKind.SERVICE) {
             if (!plannedHrService) shipServices.requireServiceForRequest(cruiseId, resourceId);
-        } else if (!exists("""
-                SELECT EXISTS (SELECT 1 FROM "CruiseStaffWorkWindow"
-                    WHERE cruise_id=? AND kind=? AND resource_id=?)
-                """, cruiseId, kind.name(), resourceId)) {
-            throw new ResourceNotFoundException("Scheduled activity on cruise", resourceId);
+            if (isServiceSupplierExecuted(cruiseId, resourceId)) {
+                return List.of();
+            }
+        } else {
+            if (!exists("""
+                    SELECT EXISTS (SELECT 1 FROM "CruiseStaffWorkWindow"
+                        WHERE cruise_id=? AND kind=? AND resource_id=?)
+                    """, cruiseId, kind.name(), resourceId)) {
+                throw new ResourceNotFoundException("Scheduled activity on cruise", resourceId);
+            }
+            if (kind == AssignmentKind.ONBOARD && isOnboardActivitySupplierExecuted(cruiseId, resourceId)) {
+                return List.of();
+            }
         }
         return jdbc.query("""
                 WITH target AS (
@@ -186,10 +194,9 @@ public class CruiseStaffWorkService {
                 FROM "Cruise" voyage CROSS JOIN "User" u
                 LEFT JOIN "CruiseStaff" crew ON crew.user_id=u.user_id AND crew.cruise_id=voyage.cruise_id
                     AND crew.status='ACTIVE'
-                LEFT JOIN "Employee" e ON e.user_id=u.user_id
+                JOIN "Employee" e ON e.user_id=u.user_id AND e.status='ACTIVE'
                 WHERE voyage.cruise_id=? AND (crew.role_in_cruise='ONBOARD_STAFF'
                     OR (? AND crew.cruise_staff_id IS NULL))
-                    AND (NOT ? OR NOT COALESCE(e.captain_profile_verified,false))
                     AND u.status='ACTIVE'
                     AND EXISTS (SELECT 1 FROM "UserRole" r WHERE r.user_id=u.user_id AND r.role='ONBOARD_STAFF')
                     AND NOT EXISTS (SELECT 1 FROM "UserRole" r WHERE r.user_id=u.user_id AND r.role='ADMIN')
@@ -198,7 +205,7 @@ public class CruiseStaffWorkService {
                 rs.getString(3), CandidateStatus.valueOf(rs.getString(4))), cruiseId, kind.name(), resourceId,
                 kind == AssignmentKind.SERVICE, resourceId, kind == AssignmentKind.SERVICE, resourceId,
                 plannedHrService, resourceId, plannedHrService, resourceId,
-                kind == AssignmentKind.SERVICE, cruiseId, plannedHrService, kind == AssignmentKind.SERVICE);
+                kind == AssignmentKind.SERVICE, cruiseId, plannedHrService);
     }
 
     @Transactional(readOnly = true)
@@ -248,6 +255,7 @@ public class CruiseStaffWorkService {
     public void assignService(UUID cruiseId, UUID userId, UUID serviceId, UUID actorId) {
         UUID staffId = activeStaff(cruiseId, userId, true);
         shipServices.requireServiceForRequest(cruiseId, serviceId);
+        requireServiceNotSupplierExecuted(cruiseId, serviceId);
         if (hasDuty(staffId, "service_id", serviceId)) {
             return;
         }
@@ -267,6 +275,7 @@ public class CruiseStaffWorkService {
             throw new ResourceNotFoundException("CruiseServiceOperationalWindow", operationalWindowId);
         }
         UUID serviceId = windowRows.getFirst();
+        requireServiceNotSupplierExecuted(cruiseId, serviceId);
         requireSameVoyageService(staffId, serviceId);
         if (exists("""
                 SELECT EXISTS (SELECT 1 FROM "CruiseStaffDuty"
@@ -324,6 +333,10 @@ public class CruiseStaffWorkService {
         if (definitions.isEmpty()) {
             throw new ResourceNotFoundException("Scheduled activity on cruise", occurrenceId);
         }
+        if (kind == ActivityKind.ONBOARD && isOnboardActivitySupplierExecuted(cruiseId, occurrenceId)) {
+            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "ACTIVITY_SUPPLIER_EXECUTED",
+                    "Hoạt động này do nhà cung cấp thực hiện; không phân công nhân sự nội bộ thực hiện trực tiếp.");
+        }
         if (hasDuty(staffId, kind.column, occurrenceId)) {
             return;
         }
@@ -374,11 +387,49 @@ public class CruiseStaffWorkService {
         return staff.getFirst();
     }
 
+    private boolean isServiceSupplierExecuted(UUID cruiseId, UUID serviceId) {
+        return exists("""
+                SELECT EXISTS (
+                    SELECT 1 FROM "CruiseSupplyAssignment" csa
+                    LEFT JOIN "ServiceSchedule" ss ON ss.service_schedule_id = csa.service_schedule_id
+                    WHERE csa.cruise_id = ?
+                      AND (csa.service_id = ? OR ss.service_id = ?)
+                      AND csa.source_type = 'OUTSOURCED'
+                      AND csa.status <> 'CANCELLED'
+                )
+                """, cruiseId, serviceId, serviceId);
+    }
+
+    private boolean isOnboardActivitySupplierExecuted(UUID cruiseId, UUID activityId) {
+        return exists("""
+                SELECT EXISTS (
+                    SELECT 1 FROM "CruiseSupplyAssignment" csa
+                    JOIN "OnboardActivity" oa ON oa.onboard_activity_id = csa.activity_id
+                    WHERE csa.cruise_id = ? AND csa.activity_id = ?
+                      AND csa.source_type = 'OUTSOURCED' AND csa.status <> 'CANCELLED'
+                      AND NOT COALESCE(oa.internal_guidance_source, false)
+                )
+                """, cruiseId, activityId);
+    }
+
+    private void requireServiceNotSupplierExecuted(UUID cruiseId, UUID serviceId) {
+        if (isServiceSupplierExecuted(cruiseId, serviceId)) {
+            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "SERVICE_SUPPLIER_EXECUTED",
+                    "Dịch vụ này thuộc phạm vi thực hiện của nhà cung cấp; không phân công nhân sự nội bộ thực hiện trực tiếp.");
+        }
+    }
+
     private void lockEmployee(UUID userId) {
         if (!"ACTIVE".equals(lockUser(userId)) || !exists("""
                 SELECT EXISTS (SELECT 1 FROM "UserRole" WHERE user_id = ? AND role = 'ONBOARD_STAFF')
                 """, userId)) {
-            throw conflict("ACTIVE_ONBOARD_STAFF_REQUIRED", "Cần tài khoản Nhân viên đang hoạt động.");
+            throw conflict("ACTIVE_ONBOARD_STAFF_REQUIRED", "Cần tài khoản nhân viên trên tàu đang hoạt động.");
+        }
+        if (!exists("""
+                SELECT EXISTS (SELECT 1 FROM "Employee" WHERE user_id = ? AND status = 'ACTIVE')
+                """, userId)) {
+            throw conflict("EMPLOYEE_PROFILE_REQUIRED",
+                    "Nhân viên này hiện không đủ điều kiện phân công. Hồ sơ nhân viên không hoạt động hoặc chưa được thiết lập.");
         }
     }
 

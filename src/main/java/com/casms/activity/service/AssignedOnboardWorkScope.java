@@ -36,9 +36,13 @@ public class AssignedOnboardWorkScope {
                 SELECT EXISTS(SELECT 1 FROM "TourGroup" task
                     JOIN "ShoreExcursion" tour USING (shore_excursion_id)
                     JOIN "CruiseStop" stop USING (cruise_stop_id)
-                    JOIN "CruiseStaff" staff ON staff.cruise_id=stop.cruise_id
-                    WHERE task.tour_group_id=? AND task.guide_id=? AND staff.user_id=?
-                        AND staff.status='ACTIVE' AND staff.role_in_cruise='ONBOARD_STAFF')
+                    JOIN "Itinerary" it USING (itinerary_id)
+                    JOIN "CruiseStaff" staff ON staff.cruise_id=it.cruise_id
+                    WHERE task.tour_group_id=?
+                        AND task.internal_coordinator_user_id=?
+                        AND staff.user_id=?
+                        AND staff.status='ACTIVE'
+                        AND staff.role_in_cruise IN ('ONBOARD_STAFF','TOUR_COORDINATOR','PORT_COORDINATOR','ACTIVITY_SERVICE_MANAGER'))
                 """, Boolean.class, id, principal.getUserId(), principal.getUserId()));
     }
 
@@ -51,7 +55,7 @@ public class AssignedOnboardWorkScope {
         String resource = onboard ? "onboard_activity_id" : "shore_excursion_id";
         String cruiseMatch = onboard
                 ? "EXISTS(SELECT 1 FROM \"OnboardActivity\" task WHERE task.onboard_activity_id=duty.onboard_activity_id AND task.cruise_id=staff.cruise_id)"
-                : "EXISTS(SELECT 1 FROM \"ShoreExcursion\" task JOIN \"CruiseStop\" stop USING(cruise_stop_id) WHERE task.shore_excursion_id=duty.shore_excursion_id AND stop.cruise_id=staff.cruise_id)";
+                : "EXISTS(SELECT 1 FROM \"ShoreExcursion\" task JOIN \"CruiseStop\" stop USING(cruise_stop_id) JOIN \"Itinerary\" it USING(itinerary_id) WHERE task.shore_excursion_id=duty.shore_excursion_id AND it.cruise_id=staff.cruise_id)";
         return Boolean.TRUE.equals(jdbc.queryForObject("""
                 SELECT EXISTS(SELECT 1 FROM "CruiseStaffDuty" duty
                     JOIN "CruiseStaff" staff USING (cruise_staff_id)

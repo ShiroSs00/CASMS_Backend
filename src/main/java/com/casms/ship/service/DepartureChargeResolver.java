@@ -49,6 +49,11 @@ public class DepartureChargeResolver {
 
     @Transactional(readOnly=true)
     public Resolution resolve(UUID cruiseId) {
+        return resolve(cruiseId, LocalDate.now(VIETNAM));
+    }
+
+    @Transactional(readOnly=true)
+    public Resolution resolve(UUID cruiseId, LocalDate asOfDate) {
         var movements = jdbc.query("""
                 WITH voyage AS (SELECT * FROM "Cruise" WHERE cruise_id=?), stops AS (
                     SELECT s.* FROM "CruiseStop" s JOIN "Itinerary" i USING(itinerary_id)
@@ -89,7 +94,7 @@ public class DepartureChargeResolver {
         var traffic=passages.stream().allMatch(p->country.equals(p.countryCode()))?Traffic.DOMESTIC:Traffic.INTERNATIONAL;
         var blockers=new ArrayList<Blocker>();
         var fees=new ArrayList<FeeLine>();
-        var date=LocalDate.now(VIETNAM);
+        var date = asOfDate != null ? asOfDate : LocalDate.now(VIETNAM);
         Tax tax=null;
         if ("VN".equals(country)) {
             String farePolicy = traffic==Traffic.DOMESTIC ? SUPPORTED_TAX : SUPPORTED_INTERNATIONAL_TAX;

@@ -115,7 +115,7 @@ public class CruiseServiceOperationalWindowService {
             throw new BusinessException(
                     HttpStatus.UNPROCESSABLE_ENTITY,
                     "OPERATIONAL_WINDOW_INVALID_STAFF",
-                    "Số nhân viên phục vụ phải từ 1 trở lên.");
+                    "Số nhân sự thực hiện khung vận hành phải lớn hơn hoặc bằng 1.");
         }
         var cruise = cruises.findById(cruiseId)
                 .orElseThrow(() -> new EntityNotFoundException("Cruise not found: " + cruiseId));

@@ -154,6 +154,27 @@ public class CruiseResponse {
     private String plannedScope;
     private ShipAssignmentSafetyResponse shipAssignmentSafety;
 
+    // R09.1: Canonical dossier review summary for authorized internal CRM/OPS readers (sanitized for public/booking)
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @Schema(description = "Trạng thái hồ sơ kế hoạch chuyến đã lưu trong CruisePlanReview (DRAFT, SUBMITTED, APPROVED, REJECTED, REVISION_REQUESTED, WITHDRAWN). Null nếu chưa có hồ sơ trên chuyến không phải DRAFT hoặc người gọi không thuộc phạm vi xem hồ sơ.")
+    private String planStatus;
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @Schema(description = "Revision hiện tại của bản ghi CruisePlanReview.")
+    private Long planRevision;
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @Schema(description = "Revision đã nộp gần nhất của hồ sơ kế hoạch (CruisePlanReview.submitted_revision).")
+    private Long planSubmittedRevision;
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @Schema(description = "Thời điểm xét duyệt hồ sơ gần nhất (CruisePlanReview.reviewed_at).")
+    private Instant planReviewedAt;
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @Schema(description = "Trạng thái sẵn sàng mở bán nếu có giá trị thẩm quyền giá rẻ; bỏ trống (null) ở endpoint tóm tắt khi cần đọc chi tiết /cruise-plans/{id}.")
+    private String readyStatus;
+
     @JsonInclude(JsonInclude.Include.NON_NULL)
     @Schema(description = "Tóm tắt tác động khi điều chỉnh quy mô khách dự kiến (UI-03B): định biên nhân lực, đội đã chọn, kinh tế và bằng chứng chuẩn bị cần rà soát.")
     private PassengerScaleImpact passengerScaleImpact;

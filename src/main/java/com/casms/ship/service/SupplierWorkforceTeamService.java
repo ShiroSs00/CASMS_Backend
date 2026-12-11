@@ -414,38 +414,32 @@ public class SupplierWorkforceTeamService {
         validateOfferingBelongsToSupplier(supplierId, offeringId, teamType, true);
         int plannedHeadcount = ((Number) row.get("planned_headcount")).intValue();
         Map<String, Integer> expectedRoles = parseRoleCounts(String.valueOf(row.get("role_counts_json")));
-        List<TeamMemberView> members = readTeamMembers(teamId);
-        if (members.size() != plannedHeadcount) {
-            throw invalid("WORKFORCE_TEAM_ROSTER_INCOMPLETE",
-                    "Roster thực tế (" + members.size() + ") chưa khớp định mức đội (" + plannedHeadcount + ").");
+        int roleSum = expectedRoles.values().stream().mapToInt(Integer::intValue).sum();
+        if (plannedHeadcount <= 0 || expectedRoles.isEmpty() || roleSum != plannedHeadcount) {
+            throw invalid("WORKFORCE_PACKAGE_COMPOSITION_INVALID",
+                    "Tổng số lượng theo cơ cấu chức danh (" + roleSum + ") phải bằng số người/gói (" + plannedHeadcount + ").");
         }
-        Map<String, Integer> actualRoles = new LinkedHashMap<>();
-        int captainCount = 0;
-        LocalDate today = LocalDate.now();
-        for (TeamMemberView m : members) {
-            if (!"ACTIVE".equals(m.status())) {
-                throw invalid("WORKFORCE_TEAM_MEMBER_INACTIVE",
-                        "Thành viên " + m.memberCode() + " không ở trạng thái ACTIVE.");
-            }
-            String pos = normalize(m.positionCode());
-            actualRoles.merge(pos, 1, Integer::sum);
-            if ("CAPTAIN".equals(pos)) captainCount++;
-            if ("SHIP_CREW".equals(teamType)) {
-                if (m.credentialReference() == null || m.credentialReference().isBlank()
-                        || m.credentialValidUntil() == null || m.credentialValidUntil().isBefore(today)) {
-                    throw invalid("WORKFORCE_TEAM_CREDENTIAL_INVALID",
-                            "Thành viên " + m.memberCode() + " thiếu chứng chỉ hàng hải hợp lệ.");
-                }
+        for (String roleKey : expectedRoles.keySet()) {
+            if (!positionMatchesTeamType(normalize(roleKey), teamType)) {
+                throw invalid("WORKFORCE_PACKAGE_ROLE_GROUP_MISMATCH",
+                        "Chức danh " + roleKey + " không thuộc nhóm cung ứng " + teamType + ".");
             }
         }
-        if ("SHIP_CREW".equals(teamType) && captainCount != 1) {
-            throw invalid("WORKFORCE_TEAM_CAPTAIN_REQUIRED",
-                    "Đội tàu (SHIP_CREW) phải có đúng 1 thuyền trưởng (CAPTAIN) trong roster.");
+        int captainCount = expectedRoles.getOrDefault("CAPTAIN", 0);
+        if ("SHIP_CREW".equals(teamType) && captainCount > 1) {
+            throw invalid("WORKFORCE_PACKAGE_CAPTAIN_LIMIT_EXCEEDED",
+                    "Mỗi gói vận hành tàu (SHIP_CREW) chỉ được cấu hình tối đa 1 thuyền trưởng (CAPTAIN).");
         }
-        if (!actualRoles.equals(expectedRoles)) {
-            throw invalid("WORKFORCE_TEAM_ROLE_MISMATCH",
-                    "Cơ cấu chức danh roster thực tế " + actualRoles + " không khớp cấu hình đội " + expectedRoles + ".");
-        }
+        // Sync canonical offering package metadata on activation (no roster required — WF-R02)
+        jdbc.update("""
+                UPDATE "SupplierContractOffering"
+                SET workforce_group = ?,
+                    headcount_per_package = ?,
+                    role_counts = CAST(? AS jsonb),
+                    package_status = 'ACTIVE',
+                    package_revision = package_revision + 1
+                WHERE offering_id = ?
+                """, teamType, plannedHeadcount, String.valueOf(row.get("role_counts_json")), offeringId);
     }
 
     private void requireTeamCapability(UUID supplierId, String teamType) {

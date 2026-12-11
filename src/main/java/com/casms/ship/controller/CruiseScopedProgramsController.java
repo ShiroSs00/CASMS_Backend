@@ -392,7 +392,29 @@ public class CruiseScopedProgramsController {
     public ApiResponse<StaffingDemandCalculator.ConcurrentDemandResult> operationalWindowDemand(
             @PathVariable UUID cruiseId) {
         plans.get(cruiseId);
+        // WF-DEC-03 / WF-DEC-06: Only internal services requiring staff generate internal staffing demand.
+        // Services assigned to an OUTSOURCED supplier (DRAFT or CONFIRMED, i.e. status <> 'CANCELLED')
+        // or with requires_staff=false never leak into internal staffing demand; unconfirmed supply is
+        // blocked separately by supplier/commercial readiness gates.
+        var excludedServiceIds = new java.util.HashSet<>(jdbc.queryForList("""
+                SELECT DISTINCT s.service_id
+                FROM "CruiseServiceOperationalWindow" ow
+                JOIN "Service" s ON s.service_id = ow.service_id
+                WHERE ow.cruise_id = ? AND ow.status = 'ACTIVE'
+                  AND (
+                      NOT COALESCE(s.requires_staff, true)
+                      OR EXISTS (
+                          SELECT 1 FROM "CruiseSupplyAssignment" csa
+                          LEFT JOIN "ServiceSchedule" ss ON ss.service_schedule_id = csa.service_schedule_id
+                          WHERE csa.cruise_id = ow.cruise_id
+                            AND (csa.service_id = ow.service_id OR ss.service_id = ow.service_id)
+                            AND csa.source_type = 'OUTSOURCED'
+                            AND csa.status <> 'CANCELLED'
+                      )
+                  )
+                """, UUID.class, cruiseId));
         var intervals = operationalWindows.listByCruise(cruiseId).stream()
+                .filter(w -> !excludedServiceIds.contains(w.serviceId()))
                 .map(w -> new StaffingDemandCalculator.DemandInterval(
                         w.startsAt(), w.endsAt(), w.requiredStaffCount()))
                 .toList();

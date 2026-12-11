@@ -86,7 +86,9 @@ public class ShipAreaUsageController {
                         SELECT 1 FROM "Cruise" c
                         WHERE c.ship_id=?
                           AND (c.status IN ('PUBLISHED', 'IN_PROGRESS')
-                               OR (c.status NOT IN ('COMPLETED', 'CANCELLED') AND c.sale_state = 'OPEN_FOR_SALE'))
+                               OR (c.status NOT IN ('COMPLETED', 'CANCELLED') AND EXISTS(
+                                   SELECT 1 FROM "Itinerary" i
+                                   WHERE i.cruise_id=c.cruise_id AND i.status='OPEN_FOR_SALE')))
                     )
                     """, Boolean.class, shipId))) {
                 throw new BusinessException(HttpStatus.CONFLICT, "SHIP_HAS_ACTIVE_CRUISES",
@@ -110,14 +112,14 @@ public class ShipAreaUsageController {
                         SELECT 1 FROM "StaffingActiveArea" saa
                         JOIN "StaffingRequest" sr ON sr.request_id = saa.request_id
                         JOIN "Cruise" c ON c.cruise_id = sr.cruise_id
-                        WHERE saa.area_object_id=?
+                        WHERE saa.area_id=?
                           AND sr.status NOT IN ('CANCELLED', 'RETURNED')
                           AND c.status NOT IN ('COMPLETED', 'CANCELLED')
                     ) OR EXISTS(
                         SELECT 1 FROM "StaffingNeed" sn
                         JOIN "StaffingRequest" sr ON sr.request_id = sn.request_id
                         JOIN "Cruise" c ON c.cruise_id = sr.cruise_id
-                        WHERE sn.area_object_id=?
+                        WHERE sn.area_id=?
                           AND sr.status NOT IN ('CANCELLED', 'RETURNED')
                           AND c.status NOT IN ('COMPLETED', 'CANCELLED')
                     )

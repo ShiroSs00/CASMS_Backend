@@ -1271,12 +1271,17 @@ public class BookingService {
     @Transactional(readOnly = true)
     public Page<BookingSummaryResponse> list(
             UUID cruiseId, BookingStatus status, Pageable pageable, CasmsPrincipal principal) {
+        return list(cruiseId, status, null, pageable, principal);
+    }
+
+    public Page<BookingSummaryResponse> list(
+            UUID cruiseId, BookingStatus status, String reference, Pageable pageable, CasmsPrincipal principal) {
         if (principal == null || principal.getUserId() == null) {
             throw new BusinessException(HttpStatus.UNAUTHORIZED, "AUTH_REQUIRED", "Authentication required");
         }
         UUID agentId = BookingAgentCruiseScope.assignee(principal);
         if (agentId != null) {
-            return bookingRepository.searchAssignedBookings(cruiseId, status, agentId, pageable)
+            return bookingRepository.searchAssignedBookings(cruiseId, status, agentId, reference, pageable)
                     .map(this::mapToSummaryResponse);
         }
         boolean isStaffOrAgent =
@@ -1306,7 +1311,7 @@ public class BookingService {
         }
 
         Page<Booking> page =
-                bookingRepository.searchBookings(cruiseId, status, filterUserId, pageable);
+                bookingRepository.searchBookings(cruiseId, status, filterUserId, reference, pageable);
         return page.map(this::mapToSummaryResponse);
     }
 

@@ -257,7 +257,7 @@ public class CruiseServiceSupply {
                 .orElseThrow(() -> new BusinessException(HttpStatus.CONFLICT, "CRUISE_SUPPLY_ALREADY_SELECTED",
                         "Chương trình đã có lựa chọn nguồn cung."));
         if (kind == ProgramKind.ACTIVITY) {
-            // Atomically clear internal guidance & restore catalog sale price when switching internal -> external
+            // Atomically clear internal guidance, end any active internal execution duties & restore catalog sale price when switching internal -> external
             jdbc.update("""
                     UPDATE "OnboardActivity" a
                     SET internal_guidance_source=false,
@@ -270,6 +270,11 @@ public class CruiseServiceSupply {
                         updated_at=now()
                     WHERE a.onboard_activity_id=? AND a.cruise_id=?
                     """, occurrence, cruise);
+            jdbc.update("""
+                    UPDATE "CruiseStaffDuty"
+                    SET ended_at=now(), ended_by=?
+                    WHERE onboard_activity_id=? AND ended_at IS NULL
+                    """, actor.getUserId(), occurrence);
         }
         return created;
     }
@@ -619,8 +624,9 @@ public class CruiseServiceSupply {
                        EXISTS (
                            SELECT 1 FROM "CruiseStaff" cs
                            JOIN "User" cu ON cu.user_id=cs.user_id AND cu.status='ACTIVE'
+                           JOIN "Employee" emp ON emp.user_id=cs.user_id AND emp.status='ACTIVE'
                            WHERE cs.cruise_id=a.cruise_id AND cs.user_id=a.responsible_user_id AND cs.status='ACTIVE'
-                             AND upper(cs.role_in_cruise) IN ('ONBOARD_STAFF','ACTIVITY_SERVICE_MANAGER','TOUR_GUIDE','PORT_COORDINATOR')
+                             AND upper(cs.role_in_cruise) IN ('ONBOARD_STAFF','ACTIVITY_SERVICE_MANAGER','TOUR_COORDINATOR','PORT_COORDINATOR')
                              AND NOT EXISTS (SELECT 1 FROM "UserRole" ur WHERE ur.user_id=cu.user_id AND ur.role='ADMIN')
                        ) AS staff_eligible,
                        (sa.assignment_id IS NOT NULL
@@ -849,14 +855,15 @@ public class CruiseServiceSupply {
                 SELECT EXISTS (
                     SELECT 1 FROM "CruiseStaff" cs
                     JOIN "User" u ON u.user_id=cs.user_id AND u.status='ACTIVE'
+                    JOIN "Employee" emp ON emp.user_id=cs.user_id AND emp.status='ACTIVE'
                     WHERE cs.cruise_id=? AND cs.user_id=? AND cs.status='ACTIVE'
-                      AND upper(cs.role_in_cruise) IN ('ONBOARD_STAFF','ACTIVITY_SERVICE_MANAGER','TOUR_GUIDE','PORT_COORDINATOR')
+                      AND upper(cs.role_in_cruise) IN ('ONBOARD_STAFF','ACTIVITY_SERVICE_MANAGER','TOUR_COORDINATOR','PORT_COORDINATOR')
                       AND NOT EXISTS (SELECT 1 FROM "UserRole" ur WHERE ur.user_id=u.user_id AND ur.role='ADMIN')
                 )
                 """, Boolean.class, cruise, responsibleUserId));
         if (!staffAssigned) {
             throw invalid("V3_INTERNAL_GUIDANCE_STAFF_REQUIRED",
-                    "Nhân viên hướng dẫn nội bộ phải là nhân viên công ty đã được CRM phân công vào chuyến.");
+                    "Nhân sự thực hiện hoạt động nội bộ phải có hồ sơ nhân viên đang hoạt động và đã được phân công vào chuyến.");
         }
         boolean hasNonDraftAssignment = Boolean.TRUE.equals(jdbc.queryForObject("""
                 SELECT EXISTS (

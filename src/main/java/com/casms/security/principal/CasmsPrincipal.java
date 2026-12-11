@@ -31,6 +31,8 @@ public class CasmsPrincipal implements UserDetails {
 
     private final transient User user;
     private final transient RolePermissionRepository rolePermissionRepository;
+    private transient Set<Permission> cachedPermissions;
+    private transient Collection<GrantedAuthority> cachedAuthorities;
 
     public UUID getUserId() {
         return user.getUserId();
@@ -38,14 +40,21 @@ public class CasmsPrincipal implements UserDetails {
 
     @Override
     public Collection<? extends GrantedAuthority> getAuthorities() {
+        if (cachedAuthorities != null) {
+            return cachedAuthorities;
+        }
         if (user.hasRole(Role.POS)) {
-            return Set.of(
+            cachedAuthorities = Set.of(
                     new SimpleGrantedAuthority("ROLE_POS"), new SimpleGrantedAuthority("POS"));
+            return cachedAuthorities;
         }
         Set<GrantedAuthority> authorities = new HashSet<>();
         addRoleAuthorities(authorities);
-        addPermissionAuthorities(authorities);
-        return authorities;
+        for (Permission p : resolvePermissions()) {
+            authorities.add(new SimpleGrantedAuthority(p.name()));
+        }
+        cachedAuthorities = Set.copyOf(authorities);
+        return cachedAuthorities;
     }
 
     private void addRoleAuthorities(Set<GrantedAuthority> authorities) {
@@ -58,16 +67,41 @@ public class CasmsPrincipal implements UserDetails {
         }
     }
 
-    private void addPermissionAuthorities(Set<GrantedAuthority> authorities) {
-        if (user.getRoles() == null || rolePermissionRepository == null) {
-            return;
+    /**
+     * A12: Resolve role permissions ONCE per principal instance using batched findAllById
+     * (with safe fallback to findByRole for single-role/unit-test mocks), eliminating repeated
+     * per-check DB queries on 4-connection Hikari pools.
+     */
+    private Set<Permission> resolvePermissions() {
+        if (cachedPermissions != null) {
+            return cachedPermissions;
         }
-        for (Role role : user.getRoles()) {
+        if (user.hasRole(Role.POS) || user.getRoles() == null || user.getRoles().isEmpty() || rolePermissionRepository == null) {
+            cachedPermissions = Set.of();
+            return cachedPermissions;
+        }
+        Set<Permission> perms = new HashSet<>();
+        var roles = user.getRoles();
+        if (roles.size() > 1) {
+            var batch = rolePermissionRepository.findAllById(roles);
+            if (batch != null && !batch.isEmpty()) {
+                for (RolePermission rp : batch) {
+                    if (rp.getPermissions() != null) {
+                        perms.addAll(rp.getPermissions());
+                    }
+                }
+                cachedPermissions = Set.copyOf(perms);
+                return cachedPermissions;
+            }
+        }
+        for (Role role : roles) {
             rolePermissionRepository
                     .findByRole(role)
                     .map(RolePermission::getPermissions)
-                    .ifPresent(perms -> perms.forEach(p -> authorities.add(new SimpleGrantedAuthority(p.name()))));
+                    .ifPresent(perms::addAll);
         }
+        cachedPermissions = Set.copyOf(perms);
+        return cachedPermissions;
     }
 
     @Override
@@ -104,16 +138,8 @@ public class CasmsPrincipal implements UserDetails {
     }
 
     public boolean hasPermission(Permission permission) {
-        if (user.hasRole(Role.POS)) return false;
-        return user.getRoles().stream()
-                .flatMap(
-                        role -> {
-                            var rpOptional = rolePermissionRepository.findByRole(role);
-                            return rpOptional
-                                    .map(rp -> rp.getPermissions().stream())
-                                    .orElseGet(Stream::empty);
-                        })
-                .anyMatch(permission::equals);
+        if (permission == null || user.hasRole(Role.POS)) return false;
+        return resolvePermissions().contains(permission);
     }
 
     public boolean hasAnyPermission(Permission... permissions) {

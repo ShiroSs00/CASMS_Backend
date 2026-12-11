@@ -44,8 +44,10 @@ public class StaffingWorkflowService {
     private NotificationService notificationService;
     @Autowired
     private CruiseInsuranceService insurance;
-    @Autowired(required = false)
+    @Autowired
     private CruiseSupplierWorkforceService workforceService;
+    @Autowired
+    private com.casms.ship.service.ItineraryProgramPolicy programPolicy;
 
     public StaffingWorkflowService(JdbcTemplate jdbc, CruiseWorkHandoffService handoffs, PosAccessService posAccess,
                                    PosService pos, DeckServiceAssignmentService deckServices,
@@ -666,22 +668,33 @@ public class StaffingWorkflowService {
         return jdbc.query("""
                 SELECT sp.service_id, s.service_name, sp.area_id, o.display_name AS area_name,
                     a.terminal_id, t.terminal_name,
-                    CASE WHEN NOT s.requires_staff THEN 0 ELSE GREATEST(COALESCE((
-                        SELECT GREATEST(
-                            COALESCE((
-                                SELECT MAX(ow.required_staff_count)
-                                FROM "CruiseServiceOperationalWindow" ow
-                                WHERE ow.cruise_id=req.cruise_id AND ow.service_id=sp.service_id
-                                  AND ow.cruise_stop_id IS NULL AND ow.status='ACTIVE'
-                            ), 0),
-                            COALESCE((
-                                SELECT MAX(w.required_staff_count)
-                                FROM "ServiceSchedule" w
-                                WHERE w.cruise_id=req.cruise_id AND w.service_id=sp.service_id
-                                  AND w.cruise_stop_id IS NULL AND w.status<>'CANCELLED'
-                            ), 0)
-                        )
-                    ), 0), COALESCE(s.default_required_staff, 1)) END AS required_count,
+                    CASE
+                        WHEN NOT s.requires_staff THEN 0
+                        WHEN EXISTS (
+                            SELECT 1 FROM "CruiseSupplyAssignment" csa
+                            LEFT JOIN "ServiceSchedule" ss ON ss.service_schedule_id = csa.service_schedule_id
+                            WHERE csa.cruise_id = req.cruise_id
+                              AND (csa.service_id = sp.service_id OR ss.service_id = sp.service_id)
+                              AND csa.source_type = 'OUTSOURCED'
+                              AND csa.status <> 'CANCELLED'
+                        ) THEN 0
+                        ELSE GREATEST(COALESCE((
+                            SELECT GREATEST(
+                                COALESCE((
+                                    SELECT MAX(ow.required_staff_count)
+                                    FROM "CruiseServiceOperationalWindow" ow
+                                    WHERE ow.cruise_id=req.cruise_id AND ow.service_id=sp.service_id
+                                      AND ow.cruise_stop_id IS NULL AND ow.status='ACTIVE'
+                                ), 0),
+                                COALESCE((
+                                    SELECT MAX(w.required_staff_count)
+                                    FROM "ServiceSchedule" w
+                                    WHERE w.cruise_id=req.cruise_id AND w.service_id=sp.service_id
+                                      AND w.cruise_stop_id IS NULL AND w.status<>'CANCELLED'
+                                ), 0)
+                            )
+                        ), 0), COALESCE(s.default_required_staff, 1))
+                    END AS required_count,
                     ARRAY(
                         SELECT cs.user_id FROM "StaffingServiceAssignment" sa
                         JOIN "CruiseStaff" cs ON cs.cruise_staff_id=sa.cruise_staff_id
@@ -690,6 +703,7 @@ public class StaffingWorkflowService {
                         JOIN "User" u ON u.user_id=cs.user_id AND u.status='ACTIVE'
                         WHERE ? AND sa.request_id=sp.request_id AND sa.service_id=sp.service_id
                           AND EXISTS (SELECT 1 FROM "UserRole" ur WHERE ur.user_id=u.user_id AND ur.role='ONBOARD_STAFF')
+                          AND EXISTS (SELECT 1 FROM "Employee" e WHERE e.user_id=u.user_id AND e.status='ACTIVE')
                           AND NOT EXISTS (SELECT 1 FROM "UserRole" ur WHERE ur.user_id=u.user_id AND ur.role='ADMIN')
                           AND EXISTS (SELECT 1 FROM "CruiseStaffDuty" duty
                               WHERE duty.cruise_staff_id=cs.cruise_staff_id
@@ -707,6 +721,14 @@ public class StaffingWorkflowService {
                         FROM "CruiseServiceOperationalWindow" ow
                         WHERE ow.cruise_id=req.cruise_id AND ow.service_id=sp.service_id
                           AND ow.cruise_stop_id IS NULL AND ow.status='ACTIVE' AND s.requires_staff
+                          AND NOT EXISTS (
+                              SELECT 1 FROM "CruiseSupplyAssignment" csa
+                              LEFT JOIN "ServiceSchedule" ss ON ss.service_schedule_id = csa.service_schedule_id
+                              WHERE csa.cruise_id = req.cruise_id
+                                AND (csa.service_id = sp.service_id OR ss.service_id = sp.service_id)
+                                AND csa.source_type = 'OUTSOURCED'
+                                AND csa.status <> 'CANCELLED'
+                          )
                           AND (
                               SELECT count(DISTINCT cs.user_id)
                               FROM "CruiseStaff" cs
@@ -714,6 +736,9 @@ public class StaffingWorkflowService {
                               JOIN "User" u ON u.user_id=cs.user_id
                               WHERE cs.cruise_id=ow.cruise_id AND cs.status='ACTIVE'
                                 AND cs.role_in_cruise='ONBOARD_STAFF' AND u.status='ACTIVE'
+                                AND EXISTS (SELECT 1 FROM "UserRole" ur WHERE ur.user_id=u.user_id AND ur.role='ONBOARD_STAFF')
+                                AND EXISTS (SELECT 1 FROM "Employee" e WHERE e.user_id=u.user_id AND e.status='ACTIVE')
+                                AND NOT EXISTS (SELECT 1 FROM "UserRole" ur WHERE ur.user_id=u.user_id AND ur.role='ADMIN')
                                 AND d.ended_at IS NULL AND d.service_id=ow.service_id
                                 AND (d.operational_window_id IS NULL OR d.operational_window_id=ow.operational_window_id)
                           ) < GREATEST(1, COALESCE(ow.required_staff_count, s.default_required_staff, 1))
@@ -811,11 +836,22 @@ public class StaffingWorkflowService {
                     ARRAY(SELECT jsonb_build_array(p.service_id,p.area_id,p.terminal_id,p.permissions_snapshot)
                         FROM "StaffingV2ServicePlacement" p WHERE p.request_id=req.request_id
                         ORDER BY p.service_id),
-                    ARRAY(SELECT jsonb_build_array(csa.assignment_id,csa.area_id,csa.terminal_id)
+                    ARRAY(SELECT jsonb_build_array(csa.assignment_id,csa.service_schedule_id,csa.service_id,
+                        csa.area_id,csa.terminal_id,csa.status,csa.revision,csa.offering_id,
+                        csa.supplier_id,csa.starts_at,csa.ends_at,o.fulfillment_mode)
                         FROM "CruiseSupplyAssignment" csa
+                        LEFT JOIN "SupplierContractOffering" o ON o.offering_id=csa.offering_id
                         WHERE csa.cruise_id=c.cruise_id AND csa.status<>'CANCELLED'
-                          AND csa.service_schedule_id IS NOT NULL
+                          AND (csa.service_schedule_id IS NOT NULL OR csa.service_id IS NOT NULL)
                         ORDER BY csa.assignment_id),
+                    ARRAY(SELECT jsonb_build_array(w.operational_window_id,w.service_id,w.cruise_stop_id,
+                        w.starts_at,w.ends_at,w.required_staff_count,w.status)
+                        FROM "CruiseServiceOperationalWindow" w
+                        WHERE w.cruise_id=c.cruise_id AND w.status='ACTIVE'
+                        ORDER BY w.operational_window_id),
+                    ARRAY(SELECT jsonb_build_array(s.service_id,s.requires_staff,s.default_required_staff)
+                        FROM "StaffingServicePlacement" p JOIN "Service" s USING(service_id)
+                        WHERE p.request_id=req.request_id ORDER BY s.service_id),
                     ARRAY(SELECT jsonb_build_array(n.area_id,n.position_code,n.required_count,n.plan_revision)
                         FROM "StaffingNeed" n WHERE n.request_id=req.request_id ORDER BY n.area_id,n.position_code)
                 )::text)
@@ -1389,21 +1425,21 @@ public class StaffingWorkflowService {
                 UUID inheritedStationId, UUID inheritedAreaId, UUID inheritedTerminalId) {}
         Map<UUID, List<RawSupplyAssignment>> rawSupplyByService = new LinkedHashMap<>();
         jdbc.query("""
-                SELECT a.assignment_id, a.service_schedule_id, ss.service_id,
+                SELECT a.assignment_id, a.service_schedule_id, COALESCE(ss.service_id, a.service_id) AS service_id,
                        a.supplier_id, s.supplier_name, a.offering_id,
                        COALESCE(o.fulfillment_mode, 'SERVICE_ONLY') AS fulfillment_mode,
                        a.revision, a.status,
                        a.area_id, a.terminal_id,
                        a.station_id, st.area_id AS inherited_area_id, st.terminal_id AS inherited_terminal_id
                 FROM "CruiseSupplyAssignment" a
-                JOIN "ServiceSchedule" ss ON ss.service_schedule_id=a.service_schedule_id
+                LEFT JOIN "ServiceSchedule" ss ON ss.service_schedule_id=a.service_schedule_id
                 JOIN "Cruise" c ON c.cruise_id=a.cruise_id
                 JOIN "Supplier" s ON s.supplier_id=a.supplier_id
                 LEFT JOIN "SupplierContractOffering" o ON o.offering_id=a.offering_id
                 LEFT JOIN "SupplierServiceStation" st
                     ON st.station_id=a.station_id AND st.active AND st.ship_id=c.ship_id
-                WHERE a.cruise_id=? AND a.service_schedule_id IS NOT NULL AND a.status IN ('DRAFT','CONFIRMED')
-                ORDER BY ss.service_id, ss.starts_at, a.assignment_id
+                WHERE a.cruise_id=? AND COALESCE(ss.service_id, a.service_id) IS NOT NULL AND a.status IN ('DRAFT','CONFIRMED')
+                ORDER BY COALESCE(ss.service_id, a.service_id), ss.starts_at NULLS LAST, a.assignment_id
                 """, rs -> {
                     UUID svcId = rs.getObject(3, UUID.class);
                     rawSupplyByService.computeIfAbsent(svcId, ignored -> new ArrayList<>())
@@ -1578,6 +1614,7 @@ public class StaffingWorkflowService {
         }
         requireCurrentShipPlan(requestId, row);
         insurance.requireCurrentEvidence(cruiseId);
+        requireWorkforceAndProgramReady(cruiseId);
         if ("SHIP_REVIEWED".equals(row.status())) {
             jdbc.update("""
                     UPDATE "StaffingRequest"
@@ -1663,6 +1700,7 @@ public class StaffingWorkflowService {
             throw conflict("STAFFING_SELF_APPROVAL");
         }
         requireCurrentShipPlan(requestId, row);
+        requireWorkforceAndProgramReady(cruiseId);
         jdbc.update("""
                 UPDATE "StaffingRequest"
                 SET status='OPS_APPROVED',
@@ -1675,5 +1713,25 @@ public class StaffingWorkflowService {
         decision(requestId, row.revision() + 1, "OPS_APPROVED", actorUserId, reason);
         notifyNext(requestId, cruiseId, "OPS_APPROVED");
         return requestId;
+    }
+
+    private void requireWorkforceAndProgramReady(UUID cruiseId) {
+        if (workforceService == null || programPolicy == null) {
+            throw new IllegalStateException(
+                    "Không thể phê duyệt hoặc xác nhận hồ sơ vì dịch vụ kiểm tra điều kiện nhân lực hoặc nguồn cung chưa sẵn sàng.");
+        }
+        List<String> workforceBlockers = workforceService.readinessBlockers(cruiseId);
+        if (!workforceBlockers.isEmpty()) {
+            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "CRUISE_WORKFORCE_INCOMPLETE",
+                    "Điều kiện nhân lực nhà cung cấp hoặc nhân sự quản lý nội bộ chưa đầy đủ: "
+                            + String.join(", ", workforceBlockers),
+                    Map.of("blockers", workforceBlockers));
+        }
+        var supplyIssues = programPolicy.v3CommercialSupplyIssues(cruiseId);
+        if (!supplyIssues.isEmpty()) {
+            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "V3_PROGRAM_SUPPLY_INCOMPLETE",
+                    "Nguồn cung hoạt động, dịch vụ hoặc điều kiện thực hiện nội bộ chưa hoàn tất.",
+                    Map.of("issues", supplyIssues));
+        }
     }
 }
