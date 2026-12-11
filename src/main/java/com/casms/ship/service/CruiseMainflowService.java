@@ -1142,13 +1142,76 @@ SELECT EXISTS(SELECT 1 FROM "CruisePricingPolicy" p JOIN "Cruise" c USING(cruise
 
     public View get(UUID id) {
         Map<String, Object> c = cruise(id, false), r = row(id);
+        Windows resolvedWindows = resolveWindows(c);
+        Long submittedRevision = r.get("submitted_revision") instanceof Number n ? n.longValue() : null;
+        List<String> submitterNames =
+                r.get("submitted_by") == null
+                        ? List.of()
+                        : jdbc.queryForList(
+                                "SELECT COALESCE(NULLIF(e.full_name,''),u.username) FROM \"User\" u"
+                                    + " LEFT JOIN \"Employee\" e ON e.user_id=u.user_id WHERE u.user_id=?",
+                                String.class,
+                                r.get("submitted_by"));
+        UUID shipId = (UUID) c.get("ship_id");
+        String shipName =
+                shipId == null
+                        ? null
+                        : jdbc.queryForList(
+                                        "SELECT ship_name FROM \"Ship\" WHERE ship_id=?",
+                                        String.class,
+                                        shipId)
+                                .stream()
+                                .findFirst()
+                                .orElse(null);
+
+        // R05: Separate archived COMPLETED/CANCELLED read model from live readiness & action eligibility.
+        // Uses persisted review/evidence only; never evaluates live operational readiness to VIEW,
+        // never exposes live mutation actions, and never hardcodes current readiness as READY.
+        String cruiseStatus = c.get("status") == null ? "" : String.valueOf(c.get("status"));
+        if ("COMPLETED".equals(cruiseStatus) || "CANCELLED".equals(cruiseStatus)) {
+            boolean archivedReadyRecorded = r.get("ready_at") != null && r.get("ready_fingerprint") != null;
+            String archivedReadyStatus = archivedReadyRecorded ? "ARCHIVED" : "NOT_READY";
+            String persistedFingerprint = r.get("fingerprint") == null ? null : String.valueOf(r.get("fingerprint"));
+            return new View(
+                    id,
+                    revision(r),
+                    r.isEmpty() ? null : status(r),
+                    submittedRevision,
+                    (String) c.get("cruise_code"),
+                    submitterNames.isEmpty() ? null : submitterNames.getFirst(),
+                    (UUID) r.get("submitted_by"),
+                    time(r.get("submitted_at")),
+                    (UUID) r.get("reviewed_by"),
+                    time(r.get("reviewed_at")),
+                    (String) r.get("reason"),
+                    visibleSubmittedSnapshot(id, r.get("snapshot")),
+                    persistedFingerprint,
+                    archivedReadyStatus,
+                    (UUID) r.get("ready_by"),
+                    time(r.get("ready_at")),
+                    List.of(),
+                    List.of(),
+                    List.of(),
+                    resolvedWindows,
+                    List.of(),
+                    List.of(),
+                    usesUnifiedPackages(id),
+                    usesUnifiedPackages(id),
+                    false,
+                    (String) c.get("cruise_name"),
+                    shipId,
+                    shipName,
+                    time(c.get("departure_datetime")),
+                    recentEvents(id),
+                    staffingApprovalSummary(id));
+        }
+
         String fingerprint = readinessFingerprint(id, "[]");
         List<ProgramIssue> issues = programIssues(id);
         List<String> planIssues = planBlockers(id, c, issues, cabinOnlyDossier(r) || r.get("submitted_snapshot") == null);
         List<String> b = new ArrayList<>(planIssues);
         if (!approved(id, r)) b.add("PLAN_APPROVAL_REQUIRED");
         if (usesUnifiedPackages(id)) b.addAll(commercialBlockers(id));
-        Windows resolvedWindows = resolveWindows(c);
         // FN-038 checks booking consistency; no minimum bookings/check-in/attendance before sale.
         if (resolvedWindows.bookingOpensAt() == null || resolvedWindows.bookingClosesAt() == null)
             b.add("BOOKING_WINDOW_REQUIRED");
@@ -1201,30 +1264,11 @@ SELECT EXISTS(SELECT 1 FROM "CruisePricingPolicy" p JOIN "Cruise" c USING(cruise
         if ("APPROVED".equals(status(r)) && (usesUnifiedPackages(id) || !b.isEmpty() || pricingReturned(id)))
             actions.add("REQUEST_REVISION");
         if (b.isEmpty()) actions.add("SET_READY");
-        List<String> submitterNames =
-                r.get("submitted_by") == null
-                        ? List.of()
-                        : jdbc.queryForList(
-                                "SELECT COALESCE(NULLIF(e.full_name,''),u.username) FROM \"User\" u"
-                                    + " LEFT JOIN \"Employee\" e ON e.user_id=u.user_id WHERE u.user_id=?",
-                                String.class,
-                                r.get("submitted_by"));
-        UUID shipId = (UUID) c.get("ship_id");
-        String shipName =
-                shipId == null
-                        ? null
-                        : jdbc.queryForList(
-                                        "SELECT ship_name FROM \"Ship\" WHERE ship_id=?",
-                                        String.class,
-                                        shipId)
-                                .stream()
-                                .findFirst()
-                                .orElse(null);
         return new View(
                 id,
                 revision(r),
                 status(r),
-                (Long) r.get("submitted_revision"),
+                submittedRevision,
                 (String) c.get("cruise_code"),
                 submitterNames.isEmpty() ? null : submitterNames.getFirst(),
                 (UUID) r.get("submitted_by"),

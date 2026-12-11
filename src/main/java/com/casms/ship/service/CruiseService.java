@@ -107,6 +107,8 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.Locale;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
@@ -537,7 +539,128 @@ public class CruiseService {
                     }
                     return cb.and(predicates.toArray(new Predicate[0]));
                 };
-        return cruiseRepository.findAll(spec, pageable).map(this::mapToResponse);
+        Page<Cruise> cruises = cruiseRepository.findAll(spec, pageable);
+        Map<UUID, String[]> portNamesByCruise = loadItineraryPortNamesBulk(
+                cruises.getContent().stream().map(Cruise::getCruiseId).toList());
+        return cruises.map(c -> mapToResponse(c, portNamesByCruise.get(c.getCruiseId())));
+    }
+
+    private Map<UUID, String[]> loadItineraryPortNamesBulk(List<UUID> cruiseIds) {
+        if (jdbc == null || cruiseIds == null || cruiseIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<UUID, String[]> result = new HashMap<>();
+        String placeholders = cruiseIds.stream().map(id -> "?").collect(Collectors.joining(","));
+        jdbc.query(
+                "SELECT cruise_id, departure_port_facts->>'portName' AS dep_name, return_port_facts->>'portName' AS ret_name "
+                        + "FROM \"Itinerary\" WHERE cruise_id IN (" + placeholders + ")",
+                rs -> {
+                    UUID cid = rs.getObject("cruise_id", UUID.class);
+                    result.putIfAbsent(cid, new String[] { rs.getString("dep_name"), rs.getString("ret_name") });
+                },
+                cruiseIds.toArray());
+        return result;
+    }
+
+    /**
+     * R09.1: Bulk-enrich canonical CruisePlanReview summary fields (planStatus, planRevision,
+     * planSubmittedRevision, planReviewedAt) for authorized internal CRM/OPS/ADMIN readers in a single query.
+     * Never derives APPROVED from PUBLISHED or READY from ready_at alone; never leaks to public/booking/unauthorized callers.
+     */
+    @Transactional(readOnly = true)
+    public void enrichDossierSummary(List<CruiseResponse> responses, org.springframework.security.core.Authentication auth) {
+        if (jdbc == null || responses == null || responses.isEmpty() || auth == null
+                || !(auth.getPrincipal() instanceof CasmsPrincipal actor)) {
+            return;
+        }
+        boolean isAdmin = actor.hasRole(Role.ADMIN);
+        boolean isCrm = actor.hasRole(Role.CRUISE_MANAGER);
+        boolean isOps = actor.hasRole(Role.OPERATIONS_MANAGER);
+        if (!isAdmin && !isCrm && !isOps) {
+            return;
+        }
+        List<UUID> ids = responses.stream()
+                .map(CruiseResponse::getCruiseId)
+                .filter(Objects::nonNull)
+                .distinct()
+                .toList();
+        if (ids.isEmpty()) {
+            return;
+        }
+
+        // Determine authorized cruise IDs in bulk (same record-level scope as GET /cruise-plans/{id})
+        Set<UUID> authorizedIds = new HashSet<>();
+        if (isAdmin) {
+            authorizedIds.addAll(ids);
+        } else {
+            String placeholders = ids.stream().map(id -> "?").collect(Collectors.joining(","));
+            if (isCrm) {
+                Object[] args = new Object[ids.size() + 1];
+                args[0] = actor.getUserId();
+                for (int i = 0; i < ids.size(); i++) args[i + 1] = ids.get(i);
+                authorizedIds.addAll(jdbc.queryForList(
+                        "SELECT c.cruise_id FROM \"Cruise\" c LEFT JOIN \"Trip\" t ON t.trip_id = c.source_trip_id "
+                                + "WHERE coalesce(c.preparation_coordinator_id, t.created_by_user_id) = ? "
+                                + "AND c.cruise_id IN (" + placeholders + ")",
+                        UUID.class, args));
+            }
+            if (isOps) {
+                Object[] args = new Object[ids.size()];
+                for (int i = 0; i < ids.size(); i++) args[i] = ids.get(i);
+                List<UUID> received = jdbc.queryForList(
+                        "SELECT cruise_id FROM \"CruisePlanReview\" "
+                                + "WHERE submitted_at IS NOT NULL "
+                                + "AND status IN ('SUBMITTED','APPROVED','REJECTED','REVISION_REQUESTED') "
+                                + "AND cruise_id IN (" + placeholders + ")",
+                        UUID.class, args);
+                for (UUID cid : received) {
+                    if (com.casms.staffing.AssignedCruiseManagers.mayReadReceivedDossier(jdbc, cid, actor.getUserId())) {
+                        authorizedIds.add(cid);
+                    }
+                }
+            }
+        }
+        if (authorizedIds.isEmpty()) {
+            return;
+        }
+
+        List<UUID> authList = new ArrayList<>(authorizedIds);
+        String placeholders = authList.stream().map(id -> "?").collect(Collectors.joining(","));
+        record ReviewSummary(String status, Long revision, Long submittedRevision, Instant reviewedAt) {}
+        Map<UUID, ReviewSummary> reviewsByCruise = new HashMap<>();
+        jdbc.query(
+                "SELECT cruise_id, status::text AS status, revision, submitted_revision, reviewed_at "
+                        + "FROM \"CruisePlanReview\" WHERE cruise_id IN (" + placeholders + ")",
+                rs -> {
+                    UUID cid = rs.getObject("cruise_id", UUID.class);
+                    Number rev = (Number) rs.getObject("revision");
+                    Number subRev = (Number) rs.getObject("submitted_revision");
+                    java.sql.Timestamp revAt = rs.getTimestamp("reviewed_at");
+                    reviewsByCruise.put(cid, new ReviewSummary(
+                            rs.getString("status"),
+                            rev == null ? null : rev.longValue(),
+                            subRev == null ? null : subRev.longValue(),
+                            revAt == null ? null : revAt.toInstant()));
+                },
+                authList.toArray());
+
+        for (CruiseResponse res : responses) {
+            UUID cid = res.getCruiseId();
+            if (cid == null || !authorizedIds.contains(cid)) {
+                continue;
+            }
+            ReviewSummary summary = reviewsByCruise.get(cid);
+            if (summary != null) {
+                res.setPlanStatus(summary.status());
+                res.setPlanRevision(summary.revision());
+                res.setPlanSubmittedRevision(summary.submittedRevision());
+                res.setPlanReviewedAt(summary.reviewedAt());
+            } else if (res.getStatus() == CruiseStatus.DRAFT) {
+                // Canonical DRAFT semantics when no CruisePlanReview row exists yet on a DRAFT cruise
+                res.setPlanStatus("DRAFT");
+            }
+            // Non-DRAFT without CruisePlanReview row intentionally leaves planStatus=null (missing dossier)
+        }
     }
 
     /** Filter before pagination so totals and later pages never include closed sale records. */
@@ -1830,8 +1953,8 @@ public class CruiseService {
                 staffList.stream().filter(s -> "ACTIVE".equalsIgnoreCase(s.getStatus())).toList();
 
         boolean staffAssigned = !activeStaff.isEmpty();
-        boolean captainAssigned = hasSupplierShipCrewCaptain(cruiseId)
-                || activeStaff.stream().anyMatch(s -> "CAPTAIN".equalsIgnoreCase(s.getRoleInCruise()));
+        // R06: Live readiness strictly requires canonical supplier SHIP_CREW Captain package coverage (never internal CruiseStaff).
+        boolean captainAssigned = hasSupplierShipCrewCaptain(cruiseId);
 
         boolean onboardStaffAssigned = cruiseStaffRepository.existsActiveOnboardStaff(cruiseId);
         if (!staffingWorkflow.ready(cruiseId)) {
@@ -2392,87 +2515,91 @@ public class CruiseService {
     }
 
     private CruiseResponse mapToResponse(Cruise cruise) {
-        CruiseResponse res = new CruiseResponse();
-        res.setCruiseId(cruise.getCruiseId());
-        res.setCruiseCode(cruise.getCruiseCode());
-        res.setCruiseName(cruise.getCruiseName());
-        res.setExpectedPassengerCount(cruise.getExpectedPassengerCount());
-        res.setSaleCurrency(cruise.getSaleCurrency());
-        if (cruise.getShip() != null) {
-            res.setShipId(cruise.getShip().getShipId());
-            res.setShipName(cruise.getShip().getShipName());
-            res.setShipCode(cruise.getShip().getShipCode());
+        String[] portNames = null;
+        if (cruise.getDeparturePort() != null || cruise.getReturnPort() != null) {
+            portNames = itineraryRepository
+                    .findByCruiseCruiseId(cruise.getCruiseId())
+                    .map(i -> new String[] {
+                            i.getDeparturePortFacts() == null ? null : i.getDeparturePortFacts().portName(),
+                            i.getReturnPortFacts() == null ? null : i.getReturnPortFacts().portName()
+                    })
+                    .orElse(null);
         }
-        res.setCruiseType(cruise.getCruiseType());
-        res.setDepartureDatetime(cruise.getDepartureDatetime());
-        res.setReturnDatetime(cruise.getReturnDatetime());
-        if (cruise.getDeparturePort() != null) {
-            res.setDeparturePortId(cruise.getDeparturePort().getPortId());
-            res.setDeparturePortName(
-                    itineraryRepository
-                            .findByCruiseCruiseId(cruise.getCruiseId())
-                            .map(
-                                    i ->
-                                            i.getDeparturePortFacts() == null
-                                                    ? null
-                                                    : i.getDeparturePortFacts().portName())
-                            .orElse(null));
+        return mapToResponse(cruise, portNames);
+    }
+
+    private CruiseResponse mapToResponse(Cruise cruise, String[] preloadedPortNames) {
+        try {
+            CruiseResponse res = new CruiseResponse();
+            res.setCruiseId(cruise.getCruiseId());
+            res.setCruiseCode(cruise.getCruiseCode());
+            res.setCruiseName(cruise.getCruiseName());
+            res.setExpectedPassengerCount(cruise.getExpectedPassengerCount());
+            res.setSaleCurrency(cruise.getSaleCurrency());
+            if (cruise.getShip() != null) {
+                res.setShipId(cruise.getShip().getShipId());
+                res.setShipName(cruise.getShip().getShipName());
+                res.setShipCode(cruise.getShip().getShipCode());
+            }
+            res.setCruiseType(cruise.getCruiseType());
+            res.setDepartureDatetime(cruise.getDepartureDatetime());
+            res.setReturnDatetime(cruise.getReturnDatetime());
+            if (cruise.getDeparturePort() != null) {
+                res.setDeparturePortId(cruise.getDeparturePort().getPortId());
+                res.setDeparturePortName(preloadedPortNames != null ? preloadedPortNames[0] : null);
+            }
+            if (cruise.getReturnPort() != null) {
+                res.setReturnPortId(cruise.getReturnPort().getPortId());
+                res.setReturnPortName(preloadedPortNames != null ? preloadedPortNames[1] : null);
+            }
+            res.setStatus(cruise.getStatus());
+            res.setItineraryMode(cruise.getItineraryMode());
+            res.setPlannedScope(cruise.getPlannedScope());
+            // D01 / C15: Source trip/version traceability
+            if (cruise.getSourceTrip() != null) {
+                res.setSourceTripId(cruise.getSourceTrip().getTripId());
+                res.setSourceTripCode(cruise.getSourceTrip().getTripCode());
+            }
+            if (cruise.getSourceVersion() != null) {
+                res.setSourceVersionId(cruise.getSourceVersion().getVersionId());
+                res.setSourceVersionNumber(cruise.getSourceVersion().getVersionNumber());
+            }
+            res.setSourceVersionRevision(cruise.getSourceVersionRevision());
+            res.setRevision(cruise.getRevision());
+            res.setStoppedAt(cruise.getStoppedAt());
+            if (cruise.getStoppedBy() != null) {
+                res.setStoppedByUsername(cruise.getStoppedBy().getUsername());
+            }
+            res.setStopReason(cruise.getStopReason());
+            res.setStopEvidence(cruise.getStopEvidence());
+            res.setStopScope(cruise.getStopScope());
+            res.setStopEventIdentity(cruise.getStopEventIdentity());
+            res.setSaleStopped(cruise.getStoppedAt() != null);
+            res.setSaleScope(cruise.getSaleScope());
+            res.setOpenedForSaleAt(cruise.getOpenedForSaleAt());
+            if (cruise.getOpenedForSaleBy() != null) {
+                res.setOpenedForSaleByUsername(cruise.getOpenedForSaleBy().getUsername());
+            }
+            res.setSaleEventIdentity(cruise.getSaleEventIdentity());
+            res.setActualDepartureDatetime(cruise.getActualDepartureDatetime());
+            res.setActualReturnDatetime(cruise.getActualReturnDatetime());
+            if (cruise.getDepartureActor() != null) {
+                res.setDepartureActorUsername(cruise.getDepartureActor().getUsername());
+            }
+            if (cruise.getCompletionActor() != null) {
+                res.setCompletionActorUsername(cruise.getCompletionActor().getUsername());
+            }
+            res.setClosureNotes(cruise.getClosureNotes());
+            res.setBookingOpensAt(cruise.getBookingOpensAt());
+            res.setBookingClosesAt(cruise.getBookingClosesAt());
+            res.setCreatedAt(cruise.getCreatedAt());
+            res.setUpdatedAt(cruise.getUpdatedAt());
+            return res;
+        } catch (RuntimeException ex) {
+            log.error("Failed to map Cruise response [cruiseId={}, cruiseCode={}, status={}]: {}",
+                    cruise.getCruiseId(), cruise.getCruiseCode(), cruise.getStatus(), ex.getMessage());
+            throw ex;
         }
-        if (cruise.getReturnPort() != null) {
-            res.setReturnPortId(cruise.getReturnPort().getPortId());
-            res.setReturnPortName(
-                    itineraryRepository
-                            .findByCruiseCruiseId(cruise.getCruiseId())
-                            .map(
-                                    i ->
-                                            i.getReturnPortFacts() == null
-                                                    ? null
-                                                    : i.getReturnPortFacts().portName())
-                            .orElse(null));
-        }
-        res.setStatus(cruise.getStatus());
-        res.setItineraryMode(cruise.getItineraryMode());
-        res.setPlannedScope(cruise.getPlannedScope());
-        // D01 / C15: Source trip/version traceability
-        if (cruise.getSourceTrip() != null) {
-            res.setSourceTripId(cruise.getSourceTrip().getTripId());
-            res.setSourceTripCode(cruise.getSourceTrip().getTripCode());
-        }
-        if (cruise.getSourceVersion() != null) {
-            res.setSourceVersionId(cruise.getSourceVersion().getVersionId());
-            res.setSourceVersionNumber(cruise.getSourceVersion().getVersionNumber());
-        }
-        res.setSourceVersionRevision(cruise.getSourceVersionRevision());
-        res.setRevision(cruise.getRevision());
-        res.setStoppedAt(cruise.getStoppedAt());
-        if (cruise.getStoppedBy() != null) {
-            res.setStoppedByUsername(cruise.getStoppedBy().getUsername());
-        }
-        res.setStopReason(cruise.getStopReason());
-        res.setStopEvidence(cruise.getStopEvidence());
-        res.setStopScope(cruise.getStopScope());
-        res.setStopEventIdentity(cruise.getStopEventIdentity());
-        res.setSaleStopped(cruise.getStoppedAt() != null);
-        res.setSaleScope(cruise.getSaleScope());
-        res.setOpenedForSaleAt(cruise.getOpenedForSaleAt());
-        if (cruise.getOpenedForSaleBy() != null) {
-            res.setOpenedForSaleByUsername(cruise.getOpenedForSaleBy().getUsername());
-        }
-        res.setSaleEventIdentity(cruise.getSaleEventIdentity());
-        res.setActualDepartureDatetime(cruise.getActualDepartureDatetime());
-        res.setActualReturnDatetime(cruise.getActualReturnDatetime());
-        if (cruise.getDepartureActor() != null) {
-            res.setDepartureActorUsername(cruise.getDepartureActor().getUsername());
-        }
-        if (cruise.getCompletionActor() != null) {
-            res.setCompletionActorUsername(cruise.getCompletionActor().getUsername());
-        }
-        res.setClosureNotes(cruise.getClosureNotes());
-        res.setBookingOpensAt(cruise.getBookingOpensAt());
-        res.setBookingClosesAt(cruise.getBookingClosesAt());
-        res.setCreatedAt(cruise.getCreatedAt());
-        res.setUpdatedAt(cruise.getUpdatedAt());
-        return res;
     }
 
     @Transactional(readOnly = true)
@@ -4970,10 +5097,12 @@ public class CruiseService {
         long checkedInPassengers = checkinRepository.countCompletedCheckinsByCruiseId(cruiseId);
         long boardedPassengers = checkinRepository.countBoardedPassengersByCruiseId(cruiseId);
 
-        // Staff & Captain (Captain belongs to supplier SHIP_CREW package; legacy CruiseStaff fallback read-only)
+        // R06: Captain belongs to supplier SHIP_CREW package; legacy CruiseStaff fallback is strictly read-only for archived COMPLETED/CANCELLED cruises only.
+        boolean archivedCruise = cruise.getStatus() == CruiseStatus.COMPLETED
+                || cruise.getStatus() == CruiseStatus.CANCELLED;
         boolean captainAssigned = hasSupplierShipCrewCaptain(cruiseId)
-                || cruiseStaffRepository.existsByCruise_CruiseIdAndRoleInCruiseAndStatus(
-                        cruiseId, "CAPTAIN", "ACTIVE");
+                || (archivedCruise && cruiseStaffRepository.existsByCruise_CruiseIdAndRoleInCruiseAndStatus(
+                        cruiseId, "CAPTAIN", "ACTIVE"));
         List<CruiseStaffResponse> staffList =
                 cruiseStaffRepository.findByCruise_CruiseId(cruiseId).stream()
                         .map(
@@ -5064,13 +5193,48 @@ public class CruiseService {
 
     private boolean hasSupplierShipCrewCaptain(UUID cruiseId) {
         if (jdbc == null) return false;
-        Integer count = jdbc.queryForObject("""
-                SELECT COALESCE(SUM(
-                    COALESCE((workforce_role_counts_snapshot->>'CAPTAIN')::int, 0) * COALESCE(workforce_ordered_quantity, 1)
-                ), 0)
-                FROM "CruiseSupplyAssignment"
-                WHERE cruise_id = ? AND status = 'CONFIRMED' AND workforce_group_snapshot = 'SHIP_CREW'
-                """, Integer.class, cruiseId);
-        return count != null && count == 1;
+        // R06: Canonical outsourced SHIP_CREW package coverage with safe numeric validation (no raw ::int cast crash on malformed JSON).
+        List<Map<String, Object>> rows = jdbc.queryForList("""
+                SELECT a.assignment_id,
+                       COALESCE(a.workforce_group_snapshot, o.workforce_group, t.team_type,
+                           CASE WHEN upper(coalesce(a.workforce_position,'')) IN ('HOUSEKEEPING','HOUSEKEEPING_SUPERVISOR','LAUNDRY')
+                                THEN 'HOUSEKEEPING' ELSE 'SHIP_CREW' END) AS wf_group,
+                       COALESCE(a.workforce_ordered_quantity, 1) AS ordered_qty,
+                       COALESCE(a.workforce_role_counts_snapshot, t.role_counts, o.role_counts)->>'CAPTAIN' AS captain_raw
+                FROM "CruiseSupplyAssignment" a
+                LEFT JOIN "SupplierContractOffering" o ON o.offering_id = a.offering_id
+                LEFT JOIN "SupplierWorkforceTeam" t ON t.team_id = a.workforce_team_id
+                WHERE a.cruise_id = ?
+                  AND a.status <> 'CANCELLED'
+                  AND (a.workforce_group_snapshot IS NOT NULL
+                       OR a.workforce_team_id IS NOT NULL
+                       OR a.workforce_position IS NOT NULL
+                       OR o.workforce_group IS NOT NULL)
+                """, cruiseId);
+        int captainCount = 0;
+        for (Map<String, Object> row : rows) {
+            String wfGroup = row.get("wf_group") == null ? "" : String.valueOf(row.get("wf_group")).trim().toUpperCase(Locale.ROOT);
+            if ("HOUSEKEEPING".equals(wfGroup)) {
+                continue;
+            }
+            Object rawObj = row.get("captain_raw");
+            if (rawObj == null) {
+                continue;
+            }
+            String raw = String.valueOf(rawObj).trim();
+            if (raw.isEmpty()) {
+                continue;
+            }
+            if (!raw.matches("^[0-9]+$")) {
+                throw new BusinessException(
+                        HttpStatus.UNPROCESSABLE_ENTITY,
+                        "WORKFORCE_ROLE_COUNTS_MALFORMED",
+                        "Dữ liệu số lượng CAPTAIN trong phân công nhân lực không hợp lệ (assignmentId=" + row.get("assignment_id") + ").");
+            }
+            int perPkg = Integer.parseInt(raw);
+            int orderedQty = row.get("ordered_qty") == null ? 1 : ((Number) row.get("ordered_qty")).intValue();
+            captainCount += perPkg * Math.max(0, orderedQty);
+        }
+        return captainCount == 1;
     }
 }

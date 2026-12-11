@@ -233,6 +233,8 @@ public class CruiseController {
                                 pageable);
         if (!hasCruiseRead || saleState != null) {
             page = page.map(this::sanitizeForPublic);
+        } else if (!bookingView && !onboardScoped && bookingAgentId == null) {
+            service.enrichDossierSummary(page.getContent(), auth);
         }
         return ApiResponse.success(page);
     }
@@ -268,6 +270,8 @@ public class CruiseController {
         }
         if (!hasCruiseRead || saleState != null) {
             response = sanitizeForPublic(response);
+        } else if (!bookingOnly(auth) && !CruisePlanOperationsAccess.onboardOnly(auth) && bookingAgentId == null) {
+            service.enrichDossierSummary(List.of(response), auth);
         }
         return ApiResponse.success(response);
     }
@@ -307,6 +311,11 @@ public class CruiseController {
         res.setSourceTripId(null);
         res.setSourceVersionId(null);
         res.setExpectedPassengerCount(null);
+        res.setPlanStatus(null);
+        res.setPlanRevision(null);
+        res.setPlanSubmittedRevision(null);
+        res.setPlanReviewedAt(null);
+        res.setReadyStatus(null);
         return res;
     }
 
