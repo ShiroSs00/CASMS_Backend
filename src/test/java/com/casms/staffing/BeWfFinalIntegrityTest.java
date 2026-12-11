@@ -139,5 +139,11 @@ class BeWfFinalIntegrityTest {
                 () -> service.approveForPlanReview(cruiseId, opsUserId, "Approve"));
         assertEquals("V3_PROGRAM_SUPPLY_INCOMPLETE", supplyErr.getCode());
         verify(jdbc, never()).update(contains("SET status='OPS_APPROVED'"), any(), any());
+
+        // Case 3: Fail-closed when required readiness validators are unavailable
+        ReflectionTestUtils.setField(service, "programPolicy", null);
+        assertThrows(IllegalStateException.class,
+                () -> service.approveForPlanReview(cruiseId, opsUserId, "Approve"));
+        verify(jdbc, never()).update(contains("SET status='OPS_APPROVED'"), any(), any());
     }
 }

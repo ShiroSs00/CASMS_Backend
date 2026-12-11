@@ -181,4 +181,15 @@ class CruiseStaffWorkServiceTest {
         assertEquals("ACTIVITY_SUPPLIER_EXECUTED", error.getCode());
         verify(jdbc, never()).update(contains("INSERT"), any(), any(), any());
     }
+
+    @Test
+    void candidatesReturnEmptyForSupplierExecutedService() {
+        when(jdbc.queryForObject(contains("FROM \"StaffingRequest\""), eq(Boolean.class),
+                eq(cruise), eq(occurrence))).thenReturn(false);
+        when(jdbc.queryForObject(contains("csa.source_type = 'OUTSOURCED'"), eq(Boolean.class),
+                eq(cruise), eq(occurrence), eq(occurrence))).thenReturn(true);
+
+        var result = work.candidates(cruise, CruiseStaffWorkService.AssignmentKind.SERVICE, occurrence);
+        assertEquals(List.of(), result);
+    }
 }

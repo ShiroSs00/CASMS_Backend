@@ -44,9 +44,9 @@ public class StaffingWorkflowService {
     private NotificationService notificationService;
     @Autowired
     private CruiseInsuranceService insurance;
-    @Autowired(required = false)
+    @Autowired
     private CruiseSupplierWorkforceService workforceService;
-    @Autowired(required = false)
+    @Autowired
     private com.casms.ship.service.ItineraryProgramPolicy programPolicy;
 
     public StaffingWorkflowService(JdbcTemplate jdbc, CruiseWorkHandoffService handoffs, PosAccessService posAccess,
@@ -675,7 +675,8 @@ public class StaffingWorkflowService {
                             LEFT JOIN "ServiceSchedule" ss ON ss.service_schedule_id = csa.service_schedule_id
                             WHERE csa.cruise_id = req.cruise_id
                               AND (csa.service_id = sp.service_id OR ss.service_id = sp.service_id)
-                              AND csa.status = 'CONFIRMED'
+                              AND csa.source_type = 'OUTSOURCED'
+                              AND csa.status <> 'CANCELLED'
                         ) THEN 0
                         ELSE GREATEST(COALESCE((
                             SELECT GREATEST(
@@ -725,7 +726,8 @@ public class StaffingWorkflowService {
                               LEFT JOIN "ServiceSchedule" ss ON ss.service_schedule_id = csa.service_schedule_id
                               WHERE csa.cruise_id = req.cruise_id
                                 AND (csa.service_id = sp.service_id OR ss.service_id = sp.service_id)
-                                AND csa.status = 'CONFIRMED'
+                                AND csa.source_type = 'OUTSOURCED'
+                                AND csa.status <> 'CANCELLED'
                           )
                           AND (
                               SELECT count(DISTINCT cs.user_id)
@@ -1714,22 +1716,22 @@ public class StaffingWorkflowService {
     }
 
     private void requireWorkforceAndProgramReady(UUID cruiseId) {
-        if (workforceService != null) {
-            List<String> workforceBlockers = workforceService.readinessBlockers(cruiseId);
-            if (!workforceBlockers.isEmpty()) {
-                throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "CRUISE_WORKFORCE_INCOMPLETE",
-                        "Điều kiện nhân lực nhà cung cấp hoặc nhân sự quản lý nội bộ chưa đầy đủ: "
-                                + String.join(", ", workforceBlockers),
-                        Map.of("blockers", workforceBlockers));
-            }
+        if (workforceService == null || programPolicy == null) {
+            throw new IllegalStateException(
+                    "Không thể phê duyệt hoặc xác nhận hồ sơ vì dịch vụ kiểm tra điều kiện nhân lực hoặc nguồn cung chưa sẵn sàng.");
         }
-        if (programPolicy != null) {
-            var supplyIssues = programPolicy.v3CommercialSupplyIssues(cruiseId);
-            if (!supplyIssues.isEmpty()) {
-                throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "V3_PROGRAM_SUPPLY_INCOMPLETE",
-                        "Nguồn cung hoạt động, dịch vụ hoặc điều kiện thực hiện nội bộ chưa hoàn tất.",
-                        Map.of("issues", supplyIssues));
-            }
+        List<String> workforceBlockers = workforceService.readinessBlockers(cruiseId);
+        if (!workforceBlockers.isEmpty()) {
+            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "CRUISE_WORKFORCE_INCOMPLETE",
+                    "Điều kiện nhân lực nhà cung cấp hoặc nhân sự quản lý nội bộ chưa đầy đủ: "
+                            + String.join(", ", workforceBlockers),
+                    Map.of("blockers", workforceBlockers));
+        }
+        var supplyIssues = programPolicy.v3CommercialSupplyIssues(cruiseId);
+        if (!supplyIssues.isEmpty()) {
+            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "V3_PROGRAM_SUPPLY_INCOMPLETE",
+                    "Nguồn cung hoạt động, dịch vụ hoặc điều kiện thực hiện nội bộ chưa hoàn tất.",
+                    Map.of("issues", supplyIssues));
         }
     }
 }

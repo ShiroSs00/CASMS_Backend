@@ -393,7 +393,9 @@ public class CruiseScopedProgramsController {
             @PathVariable UUID cruiseId) {
         plans.get(cruiseId);
         // WF-DEC-03 / WF-DEC-06: Only internal services requiring staff generate internal staffing demand.
-        // Services executed by a confirmed supplier (OUTSOURCED) or with requires_staff=false never leak into internal demand.
+        // Services assigned to an OUTSOURCED supplier (DRAFT or CONFIRMED, i.e. status <> 'CANCELLED')
+        // or with requires_staff=false never leak into internal staffing demand; unconfirmed supply is
+        // blocked separately by supplier/commercial readiness gates.
         var excludedServiceIds = new java.util.HashSet<>(jdbc.queryForList("""
                 SELECT DISTINCT s.service_id
                 FROM "CruiseServiceOperationalWindow" ow
@@ -407,7 +409,7 @@ public class CruiseScopedProgramsController {
                           WHERE csa.cruise_id = ow.cruise_id
                             AND (csa.service_id = ow.service_id OR ss.service_id = ow.service_id)
                             AND csa.source_type = 'OUTSOURCED'
-                            AND csa.status = 'CONFIRMED'
+                            AND csa.status <> 'CANCELLED'
                       )
                   )
                 """, UUID.class, cruiseId));
