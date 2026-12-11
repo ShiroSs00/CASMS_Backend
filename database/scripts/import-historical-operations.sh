@@ -73,7 +73,9 @@ case "${MODE}" in
     if [[ "${WF_EXISTS}" == "t" ]]; then
       WF_CHECK="$(psql "${QA_DB_URL}" -X -tAc "SELECT CASE WHEN EXISTS(SELECT 1 FROM casms_workforce_input.manifest WHERE dataset_id='CASMS-WF-MASTER-V1' AND operational_authority=false) AND (SELECT count(*) FROM casms_workforce_input.requirement_candidate)=4 AND (SELECT count(*) FROM casms_workforce_input.package_candidate)=51 AND (SELECT count(*) FROM casms_workforce_input.pool_candidate)=6 AND (SELECT count(*) FROM casms_workforce_input.internal_duty_candidate)=180 AND (SELECT count(*) FROM casms_workforce_input.approval_requests)=156 THEN 'MATCH' ELSE 'MISMATCH' END")"
       if [[ "${WF_CHECK}" == "MATCH" ]]; then
-        echo "=== [LOAD-WORKFORCE] Reusing verified existing casms_workforce_input schema (SHA256=${WF_SHA256}) ==="
+        echo "=== [LOAD-WORKFORCE] Reusing verified existing casms_workforce_input schema (SHA256=${WF_SHA256}) and ensuring canonical overlay view ==="
+        PGOPTIONS="-c lock_timeout=5s -c statement_timeout=120s" \
+          psql "${QA_DB_URL}" -X -v ON_ERROR_STOP=1 -f "database/scripts/historical-workforce-candidate-overlay.sql"
         exit 0
       fi
       echo "BLOCKED: Existing casms_workforce_input does not match expected manifest/counts. Refusing DROP SCHEMA CASCADE." >&2
@@ -82,6 +84,8 @@ case "${MODE}" in
     echo "=== [LOAD-WORKFORCE] Loading Workforce Master Data V1 fixture (SHA256=${WF_SHA256}) ==="
     PGOPTIONS="-c lock_timeout=5s -c statement_timeout=120s" \
       psql "${QA_DB_URL}" -X -v ON_ERROR_STOP=1 -v workforce_fixture=on -f "${WORKFORCE_SQL}"
+    PGOPTIONS="-c lock_timeout=5s -c statement_timeout=120s" \
+      psql "${QA_DB_URL}" -X -v ON_ERROR_STOP=1 -f "database/scripts/historical-workforce-candidate-overlay.sql"
     ;;
 
   preflight|plan|apply|verify)

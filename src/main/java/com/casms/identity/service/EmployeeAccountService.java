@@ -35,6 +35,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 
 @Service
@@ -131,9 +132,18 @@ public class EmployeeAccountService {
                 """, Boolean.class, code));
     }
 
+    private static final Set<String> FORBIDDEN_SUPPLIER_POSITIONS = Set.of(
+            "captain", "thuyền trưởng", "tour guide", "tour_guide",
+            "hướng dẫn viên", "hướng dẫn viên du lịch"
+    );
+
     static ProfileOption requireProfileOption(String department, String position, List<Role> roles,
             List<ProfileOption> options) {
         if ((department == null || department.isBlank()) && (position == null || position.isBlank())) return null;
+        if (position != null && FORBIDDEN_SUPPLIER_POSITIONS.contains(position.strip().toLowerCase(Locale.ROOT))) {
+            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "EMPLOYEE_POSITION_SUPPLIER_OWNED",
+                    "Chức vụ Thuyền trưởng và Hướng dẫn viên thuộc nhà cung cấp, không được cấp cho nhân viên nội bộ.");
+        }
         if (department != null && position != null) {
             for (var option : options) {
                 if (roles.contains(option.role()) && option.department().equalsIgnoreCase(department.strip())
@@ -144,11 +154,6 @@ public class EmployeeAccountService {
         }
         throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "EMPLOYEE_PROFILE_OPTION_INVALID",
                 "Phòng ban và chức vụ phải là cặp danh mục hợp lệ cho vai trò tài khoản.");
-    }
-
-    private static boolean isCaptainProfile(ProfileOption option) {
-        return option != null && option.role() == Role.ONBOARD_STAFF
-                && "Hàng hải".equals(option.department()) && "Thuyền trưởng".equals(option.position());
     }
 
     @Transactional
@@ -188,7 +193,7 @@ public class EmployeeAccountService {
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING_ACTIVATION', ?) RETURNING employee_id
                 """, UUID.class, account.getUserId(), code, input.fullName().trim(), input.phone(),
                 input.gender(), input.dateOfBirth(), input.address(), option == null ? null : option.department(),
-                option == null ? null : option.position(), isCaptainProfile(option), actor.getUserId());
+                option == null ? null : option.position(), false, actor.getUserId());
         jdbc.update("INSERT INTO \"EmployeeActivationOutbox\" (employee_id) VALUES (?)", id);
         audit(actor.getUserId(), id, "EMPLOYEE_CREATED",
                 Map.of("employeeCode", code, "role", input.role().name(), "status", "PENDING_ACTIVATION"));
@@ -239,10 +244,10 @@ public class EmployeeAccountService {
         jdbc.update("""
                 UPDATE "Employee" SET full_name = ?, phone = ?, gender = ?, date_of_birth = ?,
                     address = ?, department = ?, position = ?,
-                    captain_profile_verified = CASE WHEN ? THEN ? ELSE captain_profile_verified END,
+                    captain_profile_verified = FALSE,
                     updated_at = now() WHERE employee_id = ?
                 """, input.fullName().trim(), input.phone(), input.gender(), input.dateOfBirth(), input.address(),
-                department, position, profileChanged, isCaptainProfile(option), id);
+                department, position, id);
         var after = profile(id, actor);
         audit(actor.getUserId(), id, "EMPLOYEE_UPDATED", Map.of("before", before, "after", after));
         return after;

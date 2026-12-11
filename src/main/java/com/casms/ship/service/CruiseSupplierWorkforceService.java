@@ -667,7 +667,13 @@ public class CruiseSupplierWorkforceService {
                     int scaled = (entry.getValue() == null ? 0 : entry.getValue()) * orderedQty;
                     roleCounts.merge(roleKey, scaled, Integer::sum);
                     if ("CAPTAIN".equals(roleKey)) {
-                        captains += scaled;
+                        if ("HOUSEKEEPING".equals(wfGroup)) {
+                            if (scaled > 0) {
+                                blockers.add("HOUSEKEEPING_CAPTAIN_FORBIDDEN:" + code);
+                            }
+                        } else {
+                            captains += scaled;
+                        }
                     }
                 }
             }
@@ -1105,6 +1111,13 @@ public class CruiseSupplierWorkforceService {
             throw new ResourceNotFoundException("Workforce service package offering", offeringId);
         }
         var o = offRows.getFirst();
+        String offPos = o.get("workforce_position") == null ? "" : String.valueOf(o.get("workforce_position")).trim().toUpperCase(Locale.ROOT);
+        int offHc = o.get("headcount_per_package") == null ? 1 : ((Number) o.get("headcount_per_package")).intValue();
+        Map<String, Integer> offRolesCheck = parseRoleCountsStatic(o.get("role_counts_json") == null ? null : String.valueOf(o.get("role_counts_json")));
+        if ("CAPTAIN".equals(offPos) || (offHc == 1 && offRolesCheck.size() == 1 && offRolesCheck.getOrDefault("CAPTAIN", 0) == 1)) {
+            throw invalid("CAPTAIN_INCLUDED_IN_SHIP_CREW",
+                    "Thuyền trưởng thuộc gói nhân lực SHIP_CREW của nhà cung cấp, không được chọn gói CAPTAIN độc lập.");
+        }
         UUID lockedPoolId = (UUID) o.get("shared_pool_id");
         if (lockedPoolId != null && !lockedPoolId.equals(sharedPoolId)) {
             jdbc.queryForList("SELECT pool_id FROM \"SupplierWorkforceCapacityPool\" WHERE pool_id=? FOR UPDATE",
@@ -1294,6 +1307,13 @@ public class CruiseSupplierWorkforceService {
         var t = teamRows.getFirst();
         String teamStatus = String.valueOf(t.get("status"));
         String teamCode = String.valueOf(t.get("team_code"));
+        String teamWfPos = t.get("workforce_position") == null ? "" : String.valueOf(t.get("workforce_position")).trim().toUpperCase(Locale.ROOT);
+        int teamHcCheck = t.get("planned_headcount") == null ? 0 : ((Number) t.get("planned_headcount")).intValue();
+        Map<String, Integer> teamRolesCheck = parseRoleCountsStatic(t.get("role_counts_json") == null ? null : String.valueOf(t.get("role_counts_json")));
+        if ("CAPTAIN".equals(teamWfPos) || (teamHcCheck == 1 && teamRolesCheck.size() == 1 && teamRolesCheck.getOrDefault("CAPTAIN", 0) == 1)) {
+            throw invalid("CAPTAIN_INCLUDED_IN_SHIP_CREW",
+                    "Thuyền trưởng thuộc gói nhân lực SHIP_CREW của nhà cung cấp, không được chọn gói CAPTAIN độc lập.");
+        }
         boolean planningMode = allowPlanningEstimate && "DRAFT".equals(cruiseStatus) && "ESTIMATE".equals(teamStatus);
         if (!"ACTIVE".equals(teamStatus) && !planningMode) {
             throw invalid("WORKFORCE_TEAM_NOT_ACTIVE", "Chỉ được chọn gói cung ứng ở trạng thái ACTIVE.");
@@ -1734,6 +1754,11 @@ public class CruiseSupplierWorkforceService {
                 JOIN "Supplier" s USING (supplier_id)
                 JOIN "Cruise" c ON c.cruise_id=?
                 WHERE o.retired_at IS NULL AND o.workforce_position IS NOT NULL AND o.cost_component IS NOT NULL
+                  AND NOT (
+                      upper(coalesce(o.workforce_position, '')) = 'CAPTAIN'
+                      OR (COALESCE(o.headcount_per_package, 1) = 1
+                          AND COALESCE(o.role_counts, '{}'::jsonb) = '{"CAPTAIN":1}'::jsonb)
+                  )
                   AND k.status='ACTIVE' AND k.engagement_type IS NOT NULL
                   AND s.status='ACTIVE' AND s.verification_status='VERIFIED'
                   AND COALESCE(s.supplier_type,'') NOT IN ('CASMS_SIMULATION_ONLY','INTERNAL_SHIP','INTERNAL_FLEET','UNRESOLVED_SOURCE')
@@ -1754,8 +1779,8 @@ public class CruiseSupplierWorkforceService {
             boolean hasHk = Boolean.TRUE.equals(row.get("has_hk"));
             Duty duty;
             if ("CAPTAIN".equals(pos)) {
-                if (!hasCrew) continue;
-                duty = Duty.CAPTAIN;
+                // HF-09: Captain belongs inside SHIP_CREW supplier package; never expose standalone CAPTAIN offering.
+                continue;
             } else if (pos.contains("HOUSEKEEP")) {
                 if (!hasHk) continue;
                 duty = Duty.HOUSEKEEPING;
@@ -1818,8 +1843,9 @@ public class CruiseSupplierWorkforceService {
         if (jdbc.queryForList("""
                 SELECT cruise_id FROM "Cruise" WHERE cruise_id=? FOR UPDATE
                 """, UUID.class, cruise).isEmpty() || !handoffs.canChange(cruise)) throw forbidden();
-        if (duty == Duty.CAPTAIN && members.size() != 1) {
-            throw invalid("CRUISE_WORKFORCE_CAPTAIN_COUNT", "Một chuyến cần đúng một thuyền trưởng.");
+        if (duty == Duty.CAPTAIN) {
+            throw invalid("CAPTAIN_INCLUDED_IN_SHIP_CREW",
+                    "Thuyền trưởng thuộc gói SHIP_CREW của nhà cung cấp, không được đặt như gói CAPTAIN độc lập.");
         }
         CruiseContext ctx = loadCruiseContext(jdbc, cruise);
         var offeringRows = jdbc.queryForList("""

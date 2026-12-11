@@ -306,6 +306,11 @@ public class HistoricalWorkforceResolver {
                     JOIN "Supplier" s ON s.supplier_id=k.supplier_id
                     LEFT JOIN "SupplierWorkforceTeam" t ON t.offering_id=o.offering_id
                     WHERE o.workforce_position IS NOT NULL
+                      AND NOT (
+                          upper(coalesce(o.workforce_position, '')) = 'CAPTAIN'
+                          OR (COALESCE(o.headcount_per_package, 1) = 1
+                              AND COALESCE(o.role_counts, '{}'::jsonb) = '{"CAPTAIN":1}'::jsonb)
+                      )
                       AND o.retired_at IS NULL
                       AND COALESCE(o.package_status, 'DRAFT') = 'ACTIVE'
                       AND (t.team_id IS NULL OR t.status = 'ACTIVE')
@@ -324,13 +329,13 @@ public class HistoricalWorkforceResolver {
                     cap, str(reqRow.get("ship_id")), reqPax, reqCabins, chargeableDays, chargeableDays);
 
             if (eligiblePackages.isEmpty() && simulationMode) {
-                // FINAL-03: Resolve simulated packages from casms_workforce_input.package_candidate + pool_candidate
+                // FINAL-03 / HF-12: Resolve simulated packages from canonical_package_candidate overlay view (excludes standalone Captain PERSON rows)
                 var simPkgs = jdbc.queryForList("""
                         SELECT pc.package_code, pc.supplier_reference, pc.workforce_group, pc.package_kind,
                                pc.headcount AS hc_per_pkg, pc.role_counts::text AS role_counts_json,
                                pc.pricing_unit, pc.reference_unit_cost_vnd AS unit_cost,
                                pc.pool_code, pl.estimated_max_personnel
-                        FROM casms_workforce_input.package_candidate pc
+                        FROM casms_workforce_input.canonical_package_candidate pc
                         JOIN casms_workforce_input.pool_candidate pl ON pl.pool_code = pc.pool_code
                         WHERE pc.workforce_group = ?
                           AND pc.max_passengers >= ? AND pc.max_cabins >= ?

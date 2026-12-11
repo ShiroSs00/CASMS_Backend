@@ -27,7 +27,13 @@ public record TourGroupResponse(
         String guideName,
         UUID internalCoordinatorUserId,
         String internalCoordinatorName,
-        String supplierGuideReference
+        String supplierGuideReference,
+        UUID supplierGuideMemberId,
+        UUID supplierGuideAssignmentId,
+        UUID supplierGuideConfirmedBy,
+        Instant supplierGuideConfirmedAt,
+        String supplierGuideEvidenceRef,
+        boolean supplierGuideConfirmed
 ) {
     public TourGroupResponse(UUID tourGroupId, UUID shoreExcursionId, String excursionName,
             String groupCode, Integer maximumCapacity, long assignedPassengers, long availableCapacity,
@@ -37,12 +43,11 @@ public record TourGroupResponse(
         this(tourGroupId, shoreExcursionId, excursionName, groupCode, maximumCapacity,
                 assignedPassengers, availableCapacity, guideId, vehicleId, meetingPoint,
                 assemblyTime, plannedDepartureTime, plannedReturnTime, actualDepartureTime,
-                actualReturnTime, status, notes, null, null, null, null);
+                actualReturnTime, status, notes, null, null, null, null,
+                null, null, null, null, null, false);
     }
-    public static TourGroupResponse from(
-            TourGroup group,
-            long assignedPassengers
-    ) {
+
+    public static TourGroupResponse from(TourGroup group, long assignedPassengers) {
         return from(group, assignedPassengers, null, null);
     }
 
@@ -72,7 +77,13 @@ public record TourGroupResponse(
                 guideName,
                 group.getInternalCoordinatorUserId(),
                 coordinatorName,
-                group.getSupplierGuideReference()
+                group.getSupplierGuideReference(),
+                group.getSupplierGuideMemberId(),
+                group.getSupplierGuideAssignmentId(),
+                group.getSupplierGuideConfirmedBy(),
+                group.getSupplierGuideConfirmedAt(),
+                group.getSupplierGuideEvidenceRef(),
+                group.getSupplierGuideAssignmentId() != null && group.getSupplierGuideConfirmedAt() != null
         );
     }
 }

@@ -15,6 +15,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -23,6 +24,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
+import java.security.SecureRandom;
 import java.sql.Date;
 import java.sql.Time;
 import java.sql.Timestamp;
@@ -55,6 +57,7 @@ public class HistoricalIntegrityRepairService {
     private final CruiseMainflowService cruiseMainflowService;
     private final DepartureChargeResolver departureChargeResolver;
     private final jakarta.persistence.EntityManager entityManager;
+    private final PasswordEncoder passwordEncoder;
 
     public record RepairPlan(
             String repairId,
@@ -776,6 +779,19 @@ public class HistoricalIntegrityRepairService {
     }
 
     private Map<String, UUID> configureShipAreasAndPos(UUID shipId, UUID modelId, String datasetId) {
+        // HF-04: Determine whether this ship is shared with any non-historical cruise (e.g., live CenLaVi).
+        // Never mutate ShipModelObject.area_usage, AreaServiceAssignment, or PosTerminalArea on shared live ships.
+        boolean sharedLiveShip = Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS (
+                    SELECT 1 FROM public."Cruise" oc
+                    WHERE oc.ship_id = ?
+                      AND NOT EXISTS (
+                          SELECT 1 FROM casms_history_input.import_journal j
+                          WHERE j.dataset_id = ? AND j.entity_type = 'CRUISE' AND j.domain_id = oc.cruise_id
+                      )
+                )
+                """, Boolean.class, shipId, datasetId));
+
         // 1. Valid ACTIVITY_SPACE facility names (never restrooms, stores, or bars!)
         Map<String, String> activityNameByRole = Map.of(
                 "GAMES_LOUNGE", "D02 Games Lounge 07",
@@ -793,63 +809,61 @@ public class HistoricalIntegrityRepairService {
             if (objId == null) {
                 throw new IllegalStateException("Missing activity area facility '" + e.getValue() + "' on model " + modelId);
             }
-            jdbc.update("""
-                    UPDATE public."ShipModelObject" SET area_usage='ACTIVITY_SPACE'
-                    WHERE ship_model_object_id=? AND area_usage IS DISTINCT FROM 'ACTIVITY_SPACE'
-                    """, objId);
-            // Shared-ship isolation: only disable service/POS bindings on ACTIVITY_SPACE if no active non-historical cruise uses them
-            jdbc.update("""
-                    UPDATE public."AreaServiceAssignment" asa SET enabled=false
-                    WHERE asa.area_object_id=? AND asa.enabled
-                      AND NOT EXISTS (
-                          SELECT 1 FROM public."Cruise" oc
-                          WHERE oc.ship_id=? AND oc.status::text NOT IN ('COMPLETED','CANCELLED')
-                            AND NOT EXISTS (SELECT 1 FROM casms_history_input.import_journal j
-                                            WHERE j.dataset_id=? AND j.entity_type='CRUISE' AND j.domain_id=oc.cruise_id)
-                      )
-                    """, objId, shipId, datasetId);
-            jdbc.update("""
-                    UPDATE public."PosTerminalArea" pta SET enabled=false
-                    WHERE pta.area_object_id=? AND pta.enabled
-                      AND NOT EXISTS (
-                          SELECT 1 FROM public."Cruise" oc
-                          WHERE oc.ship_id=? AND oc.status::text NOT IN ('COMPLETED','CANCELLED')
-                            AND NOT EXISTS (SELECT 1 FROM casms_history_input.import_journal j
-                                            WHERE j.dataset_id=? AND j.entity_type='CRUISE' AND j.domain_id=oc.cruise_id)
-                      )
-                    """, objId, shipId, datasetId);
+            if (!sharedLiveShip) {
+                jdbc.update("""
+                        UPDATE public."ShipModelObject" SET area_usage='ACTIVITY_SPACE'
+                        WHERE ship_model_object_id=? AND area_usage IS DISTINCT FROM 'ACTIVITY_SPACE'
+                        """, objId);
+                jdbc.update("""
+                        UPDATE public."AreaServiceAssignment" asa SET enabled=false
+                        WHERE asa.area_object_id=? AND asa.enabled
+                        """, objId);
+                jdbc.update("""
+                        UPDATE public."PosTerminalArea" pta SET enabled=false
+                        WHERE pta.area_object_id=? AND pta.enabled
+                        """, objId);
+            }
             actAreas.put(e.getKey(), objId);
         }
 
         // 2. Service areas (Restaurant, Bar, Cafe, Guest Services)
         Map<String, UUID> svcAreas = resolveServiceAreasByRole(shipId, modelId);
-        for (UUID areaId : svcAreas.values()) {
-            jdbc.update("""
-                    UPDATE public."ShipModelObject" SET area_usage='SERVICE'
-                    WHERE ship_model_object_id=? AND area_usage = 'OTHER'
-                    """, areaId);
+        if (!sharedLiveShip) {
+            for (UUID areaId : svcAreas.values()) {
+                jdbc.update("""
+                        UPDATE public."ShipModelObject" SET area_usage='SERVICE'
+                        WHERE ship_model_object_id=? AND area_usage = 'OTHER'
+                        """, areaId);
+            }
         }
 
-        // 3. Ensure enabled PosTerminal on ship & link to service areas
+        // 3. HF-03: Never create an enabled runtime PosTerminal with weak/noop credentials for historical reconstruction.
+        // If no existing PosTerminal is present on a dedicated historical ship, insert a disabled terminal with a random
+        // non-recoverable PasswordEncoder-encoded secret and never auto re-enable on conflict.
         UUID terminalId = resolveEnabledPosTerminal(shipId);
-        if (terminalId == null) {
+        if (terminalId == null && !sharedLiveShip) {
             terminalId = deterministicUuid("POS_TERMINAL:" + datasetId + ":" + shipId);
             UUID diningArea = svcAreas.get("DINING");
             String shipCode = jdbc.queryForObject("SELECT ship_code FROM public.\"Ship\" WHERE ship_id=?", String.class, shipId);
+            byte[] randomBytes = new byte[32];
+            new SecureRandom().nextBytes(randomBytes);
+            String encodedSecret = passwordEncoder.encode(Base64.getUrlEncoder().withoutPadding().encodeToString(randomBytes));
             jdbc.update("""
                     INSERT INTO public."PosTerminal"(
                         terminal_id, ship_id, area_object_id, terminal_code, terminal_name,
                         secret_hash, permissions, enabled
-                    ) VALUES (?,?,?,?,?, '!LOCKED-POS-SYN-HIST-DISABLED', ARRAY['SERVICE_READ','SERVICE_REQUEST_READ','SERVICE_REQUEST_ASSIGN','SERVICE_REQUEST_EXECUTE','SERVICE_SALE'], true)
-                    ON CONFLICT (terminal_id) DO UPDATE SET enabled=true, secret_hash=CASE WHEN "PosTerminal".secret_hash LIKE '{noop}%' THEN '!LOCKED-POS-SYN-HIST-DISABLED' ELSE "PosTerminal".secret_hash END
-                    """, terminalId, shipId, diningArea, "POS-" + shipCode + "-01", "POS Chính " + shipCode);
+                    ) VALUES (?,?,?,?,?, ?, ARRAY['SERVICE_READ','SERVICE_REQUEST_READ','SERVICE_REQUEST_ASSIGN','SERVICE_REQUEST_EXECUTE','SERVICE_SALE'], false)
+                    ON CONFLICT (terminal_id) DO NOTHING
+                    """, terminalId, shipId, diningArea, "HIST-POS-" + shipCode + "-01", "POS Lịch sử " + shipCode, encodedSecret);
         }
-        for (UUID areaId : svcAreas.values()) {
-            jdbc.update("""
-                    INSERT INTO public."PosTerminalArea"(terminal_id, area_object_id, enabled)
-                    VALUES (?,?, true)
-                    ON CONFLICT (terminal_id, area_object_id) DO UPDATE SET enabled=true
-                    """, terminalId, areaId);
+        if (terminalId != null && !sharedLiveShip) {
+            for (UUID areaId : svcAreas.values()) {
+                jdbc.update("""
+                        INSERT INTO public."PosTerminalArea"(terminal_id, area_object_id, enabled)
+                        VALUES (?,?, false)
+                        ON CONFLICT (terminal_id, area_object_id) DO NOTHING
+                        """, terminalId, areaId);
+            }
         }
         return actAreas;
     }
@@ -2077,6 +2091,7 @@ public class HistoricalIntegrityRepairService {
             }
             UUID lineId = deterministicUuid("COST_LINE:" + cruiseId + ":" + r.category() + ":" + r.costKey());
             String validRateCode = resolveExistingRateCodeOrNull(r.costKey());
+            // HF-06: Budget estimate rows from CSV must NOT fabricate committed_vnd or actual_vnd.
             jdbc.update("""
                     INSERT INTO public."CruiseCostLine"(
                         cost_line_id, line_key, revision, cruise_id, trip_version_id,
@@ -2086,7 +2101,7 @@ public class HistoricalIntegrityRepairService {
                     ) VALUES (
                         ?, ?, 1, ?, NULL,
                         ?, 'CRUISE_MANAGER', ?, ?, ?, 'VARIABLE',
-                        ?, ?, ?, ?, 0,
+                        ?, ?, NULL, NULL, 0,
                         'APPROVED', ?, ?, ?, NOW()
                     )
                     ON CONFLICT (cost_line_id) DO NOTHING
@@ -2094,11 +2109,23 @@ public class HistoricalIntegrityRepairService {
                     lineId, lineId, cruiseId,
                     validRateCode, r.category(),
                     r.costKey() + " — " + r.note(), r.unit(),
-                    r.quantity(), r.unitCostVnd(), r.proposedBudgetVnd(), r.proposedBudgetVnd(),
+                    r.quantity(), r.unitCostVnd(),
                     r.source() + " (budget estimate, not paid)",
                     PROVENANCE_TAG, crmUserId);
-            totalBudget = totalBudget.add(r.proposedBudgetVnd());
         }
+
+        // HF-06: Aggregate operating_budget_vnd from persisted effective rows (latest revision per line_key, excluding SUPERSEDED/CANCELLED)
+        BigDecimal persistedBudget = jdbc.queryForObject("""
+                SELECT COALESCE(SUM(latest.estimated_vnd), 0)
+                FROM (
+                    SELECT DISTINCT ON (cl.line_key) cl.estimated_vnd, cl.status
+                    FROM public."CruiseCostLine" cl
+                    WHERE cl.cruise_id = ?
+                    ORDER BY cl.line_key, cl.revision DESC
+                ) latest
+                WHERE latest.status NOT IN ('SUPERSEDED', 'CANCELLED')
+                """, BigDecimal.class, cruiseId);
+        totalBudget = persistedBudget != null ? persistedBudget : BigDecimal.ZERO;
 
         // Update Cruise.operating_budget_vnd & upsert APPROVED CruiseOperatingBudgetReview
         jdbc.update("UPDATE public.\"Cruise\" SET operating_budget_vnd=? WHERE cruise_id=?", totalBudget, cruiseId);
@@ -2121,12 +2148,20 @@ public class HistoricalIntegrityRepairService {
         Timestamp readyAt = ts(v.path("proposed_ready_at").asText());
         Timestamp openAt = ts(v.path("proposed_open_sale_at").asText());
 
+        // HF-05: Sync actual Cruise revision and compute distinct ready_fingerprint from readyEvidence (never copy snapshot fingerprint)
+        Integer currentRev = jdbc.queryForObject(
+                "SELECT COALESCE(revision, 1) FROM public.\"Cruise\" WHERE cruise_id = ?",
+                Integer.class, cruiseId);
+        int effectiveRevision = (currentRev != null && currentRev > 0) ? currentRev : 1;
+
         String readyEvidence = toJson(Map.of(
                 "provenance", PROVENANCE_TAG,
                 "voyageKey", v.path("voyage_key").asText(),
                 "routeSignature", v.path("route_signature").asText(),
-                "snapshotFingerprint", fingerprint
+                "snapshotFingerprint", fingerprint,
+                "evaluatedRevision", effectiveRevision
         ));
+        String readyFingerprint = HistoricalImportJournal.sha256("READY_EVIDENCE:" + cruiseId + ":" + effectiveRevision + ":" + readyEvidence);
 
         jdbc.update("""
                 INSERT INTO public."CruisePlanReview"(
@@ -2134,20 +2169,20 @@ public class HistoricalIntegrityRepairService {
                     submitted_by, submitted_at, reviewed_by, reviewed_at, reason,
                     ready_by, ready_at, ready_fingerprint, ready_evidence, submitted_revision
                 ) VALUES (
-                    ?, 1, 'APPROVED', ?::jsonb, ?,
+                    ?, ?, 'APPROVED', ?::jsonb, ?,
                     ?, ?, ?, ?, ?,
-                    ?, ?, ?, ?::jsonb, 1
+                    ?, ?, ?, ?::jsonb, ?
                 )
                 ON CONFLICT (cruise_id) DO UPDATE
-                SET status='APPROVED', snapshot=EXCLUDED.snapshot, fingerprint=EXCLUDED.fingerprint,
+                SET revision=EXCLUDED.revision, status='APPROVED', snapshot=EXCLUDED.snapshot, fingerprint=EXCLUDED.fingerprint,
                     submitted_by=EXCLUDED.submitted_by, submitted_at=EXCLUDED.submitted_at,
                     reviewed_by=EXCLUDED.reviewed_by, reviewed_at=EXCLUDED.reviewed_at,
                     ready_by=EXCLUDED.ready_by, ready_at=EXCLUDED.ready_at,
                     ready_fingerprint=EXCLUDED.ready_fingerprint, ready_evidence=EXCLUDED.ready_evidence,
-                    submitted_revision=1
-                """, cruiseId, snapshot, fingerprint,
+                    submitted_revision=EXCLUDED.submitted_revision
+                """, cruiseId, effectiveRevision, snapshot, fingerprint,
                 crmUserId, subAt, opsUserId, appAt, "Phê duyệt hồ sơ lịch sử hoàn chỉnh (" + PROVENANCE_TAG + ")",
-                opsUserId, readyAt, fingerprint, readyEvidence);
+                opsUserId, readyAt, readyFingerprint, readyEvidence, effectiveRevision);
 
         // Insert chronological CruisePlanEvent records (SUBMIT, APPROVE, SET_READY, OPEN_SALE) if absent
         Object[][] events = {
@@ -2161,9 +2196,9 @@ public class HistoricalIntegrityRepairService {
             jdbc.update("""
                     INSERT INTO public."CruisePlanEvent"(
                         event_id, cruise_id, revision, action, actor_id, occurred_at, reason, snapshot
-                    ) VALUES (?,?, 1, ?, ?, ?, ?, ?::jsonb)
-                    ON CONFLICT (event_id) DO UPDATE SET snapshot=EXCLUDED.snapshot, occurred_at=EXCLUDED.occurred_at
-                    """, evId, cruiseId, ev[0], ev[1], ev[2], ev[3], snapshot);
+                    ) VALUES (?,?, ?, ?, ?, ?, ?, ?::jsonb)
+                    ON CONFLICT (event_id) DO UPDATE SET revision=EXCLUDED.revision, snapshot=EXCLUDED.snapshot, occurred_at=EXCLUDED.occurred_at
+                    """, evId, cruiseId, effectiveRevision, ev[0], ev[1], ev[2], ev[3], snapshot);
         }
     }
 
