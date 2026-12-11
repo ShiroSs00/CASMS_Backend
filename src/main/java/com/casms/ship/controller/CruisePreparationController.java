@@ -107,13 +107,20 @@ public class CruisePreparationController {
             BigDecimal forecastNetFareVnd,
             @jakarta.validation.constraints.PositiveOrZero @jakarta.validation.constraints.Digits(integer = 15, fraction = 4)
             BigDecimal forecastAncillaryNetVnd,
-            @NotBlank @Size(max = 2000) String assumptionNote,
+            @Size(max = 2000) String assumptionNote,
             java.util.Map<String, Integer> forecastRoomsByType,
             @jakarta.validation.constraints.PositiveOrZero Integer forecastPackageCount,
             @jakarta.validation.constraints.PositiveOrZero BigDecimal forecastPackageNetVnd,
             @io.swagger.v3.oas.annotations.media.Schema(
                     description = "Không bắt buộc — BE tự tính từ expectedPassengerCount / tổng số phòng dự kiến có khách.")
-            BigDecimal forecastAvgOccupancy) {}
+            BigDecimal forecastAvgOccupancy,
+            String roomMixMode,
+            String packageForecastMode,
+            String minPassengersMode,
+            UUID forecastPackageId) {}
+
+    public record RevisionResetRequest(
+            @NotNull @jakarta.validation.constraints.PositiveOrZero Long expectedRevision) {}
 
     @GetMapping("/economics-assumption")
     @PreAuthorize("hasAnyAuthority('CRUISE_PREPARATION_SUBMIT','CRUISE_PREPARATION_CONFIRM')")
@@ -127,12 +134,32 @@ public class CruisePreparationController {
     public ApiResponse<CruisePreparationService.ForecastAssumption> saveForecastAssumption(
             @PathVariable UUID cruiseId, @Valid @RequestBody ForecastAssumptionRequest request,
             @AuthenticationPrincipal CasmsPrincipal principal) {
+        var roomMode = request.roomMixMode() != null
+                ? CruisePreparationService.ForecastMode.parse(request.roomMixMode(), null) : null;
+        var pkgMode = request.packageForecastMode() != null
+                ? CruisePreparationService.ForecastMode.parse(request.packageForecastMode(), null) : null;
+        var minMode = request.minPassengersMode() != null
+                ? CruisePreparationService.ForecastMode.parse(request.minPassengersMode(), null) : null;
         return ApiResponse.success(preparationService.saveForecastAssumption(cruiseId,
                 new CruisePreparationService.ForecastAssumption(request.expectedRevision(),
                         request.minimumOperationalPassengers(), request.forecastNetFareVnd(),
                         request.forecastAncillaryNetVnd(), request.assumptionNote(),
                         request.forecastRoomsByType(), request.forecastPackageCount(),
-                        request.forecastPackageNetVnd(), request.forecastAvgOccupancy()), principal));
+                        request.forecastPackageNetVnd(), request.forecastAvgOccupancy(),
+                        request.forecastAvgOccupancy(), null, List.of(), List.of(),
+                        roomMode, pkgMode, minMode, request.forecastPackageId(),
+                        null, null, null, null, null, null, null, null, null,
+                        null, null, null, false, List.of()), principal));
+    }
+
+    @PostMapping("/economics-assumption/{group}/reset")
+    @PreAuthorize("hasRole('CRUISE_MANAGER') and hasAuthority('CRUISE_PREPARATION_SUBMIT')")
+    public ApiResponse<CruisePreparationService.ForecastAssumption> resetForecastAssumptionGroup(
+            @PathVariable UUID cruiseId, @PathVariable String group,
+            @Valid @RequestBody RevisionResetRequest request,
+            @AuthenticationPrincipal CasmsPrincipal principal) {
+        return ApiResponse.success(preparationService.resetForecastAssumptionGroup(
+                cruiseId, group, request.expectedRevision(), principal));
     }
 
     @GetMapping("/supply-costs")
@@ -174,6 +201,15 @@ public class CruisePreparationController {
             @AuthenticationPrincipal CasmsPrincipal principal) {
         return ApiResponse.success(preparationService.saveOperatingBudget(
                 cruiseId, request.expectedRevision(), new BigDecimal(request.amountVnd()), principal));
+    }
+
+    @PostMapping("/operating-budget/reset")
+    @PreAuthorize("hasRole('CRUISE_MANAGER') and hasAuthority('CRUISE_PREPARATION_SUBMIT')")
+    public ApiResponse<CruisePreparationService.OperatingBudget> resetOperatingBudgetToAuto(
+            @PathVariable UUID cruiseId, @Valid @RequestBody RevisionResetRequest request,
+            @AuthenticationPrincipal CasmsPrincipal principal) {
+        return ApiResponse.success(preparationService.resetOperatingBudgetToAuto(
+                cruiseId, request.expectedRevision(), principal));
     }
 
     @PutMapping("/coordinator")

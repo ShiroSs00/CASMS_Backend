@@ -224,4 +224,145 @@ class CruiseEconomicsForecastAuditTest {
         assertFalse(pa.value().contains("CABIN_READ"), "inventory-summary must NOT require CABIN_READ");
         assertTrue(pa.value().contains("CRUISE_PREPARATION_SUBMIT"), "inventory-summary must allow CRM preparation authority");
     }
+
+    @Test
+    @DisplayName("ECO-R2-BE-02: recommendRoomMix deterministically allocates minimum feasible rooms proportionally and respects real capacity")
+    void ecoR2_recommendRoomMixDeterministicAndCapacitySafe() {
+        var limits = Map.of(
+                "INTERIOR", new CruisePreparationService.CabinTypeForecastLimit("INTERIOR", 100, 80, 60, 80),
+                "OCEAN_VIEW", new CruisePreparationService.CabinTypeForecastLimit("OCEAN_VIEW", 60, 60, 60, 60),
+                "BALCONY", new CruisePreparationService.CabinTypeForecastLimit("BALCONY", 50, 40, 40, 40),
+                "SUITE", new CruisePreparationService.CabinTypeForecastLimit("SUITE", 20, 20, 20, 10)
+        );
+        // 300 guests: totalDoubles=180 >= 150 -> min feasible rooms = 150
+        var rec1 = service.recommendRoomMix(limits, 300);
+        var rec2 = service.recommendRoomMix(limits, 300);
+        assertTrue(rec1.available());
+        assertEquals(rec1.roomsByType(), rec2.roomsByType(), "Must be 100% deterministic");
+        assertEquals(150, rec1.evaluation().totalPlannedRooms());
+        assertTrue(rec1.evaluation().valid());
+        assertEquals("INVENTORY_PROPORTIONAL_MIN_ROOMS", rec1.basis());
+
+        // Insufficient ship capacity (totalMaxCap = 140 + 120 + 80 + 40 = 380 < 400) -> returns blocker, never exceeds available
+        var recOver = service.recommendRoomMix(limits, 400);
+        assertFalse(recOver.available());
+        assertNull(recOver.roomsByType());
+        assertTrue(recOver.blockers().contains("FORECAST_CAPACITY_INSUFFICIENT"));
+
+        // Missing expected passengers -> FORECAST_EXPECTED_PASSENGERS_REQUIRED
+        var recNoPax = service.recommendRoomMix(limits, null);
+        assertFalse(recNoPax.available());
+        assertTrue(recNoPax.blockers().contains("FORECAST_EXPECTED_PASSENGERS_REQUIRED"));
+    }
+
+    @Test
+    @DisplayName("ECO-R2-BE-03: recommendPackageForecast preserves single-bundle per-cabin rule and never averages multiple bundles")
+    void ecoR2_recommendPackageForecastRules() {
+        var limits = Map.of(
+                "INTERIOR", new CruisePreparationService.CabinTypeForecastLimit("INTERIOR", 200, 200, 200, 200)
+        );
+        var eval = service.evaluateRoomMix(Map.of("INTERIOR", 150), limits, 300);
+
+        // 0 bundles -> conservative 0, no fake revenue
+        var zeroRec = service.recommendPackageForecast(List.of(), eval, 300);
+        assertEquals(0, zeroRec.count());
+        assertEquals(BigDecimal.ZERO, zeroRec.netVnd());
+        assertEquals("NO_ELIGIBLE_PACKAGE", zeroRec.basis());
+
+        // 1 priced bundle -> per-cabin count = 150
+        UUID p1 = UUID.randomUUID();
+        var singleRec = service.recommendPackageForecast(
+                List.of(new CruisePreparationService.PackagePriceOption(p1, "PK-1", "Pack 1", BigDecimal.valueOf(1_200_000), "ACTIVE")),
+                eval, 300);
+        assertEquals(150, singleRec.count());
+        assertEquals(BigDecimal.valueOf(1_200_000), singleRec.netVnd());
+        assertEquals(p1, singleRec.packageId());
+        assertEquals("SINGLE_CRUISE_BUNDLE_PER_CABIN", singleRec.basis());
+
+        // >1 priced bundles -> conservative 0, never averages!
+        var multiRec = service.recommendPackageForecast(
+                List.of(
+                        new CruisePreparationService.PackagePriceOption(p1, "PK-1", "Pack 1", BigDecimal.valueOf(1_200_000), "ACTIVE"),
+                        new CruisePreparationService.PackagePriceOption(UUID.randomUUID(), "PK-2", "Pack 2", BigDecimal.valueOf(2_400_000), "ACTIVE")),
+                eval, 300);
+        assertEquals(0, multiRec.count());
+        assertNull(multiRec.netVnd());
+        assertEquals("MULTIPLE_BUNDLES_CONSERVATIVE_ZERO", multiRec.basis());
+    }
+
+    @Test
+    @DisplayName("ECO-R2-BE-04: reconcileNineCategories reconciles exactly to totalCostVnd and preserves data statuses")
+    void ecoR2_reconcileNineCategoriesExactTotal() {
+        var groups = List.of(
+                new CruisePreparationService.CostGroupTotal("VESSEL", BigDecimal.valueOf(400_000_000), 1, BigDecimal.valueOf(400_000_000), BigDecimal.ZERO),
+                new CruisePreparationService.CostGroupTotal("FUEL_MOVEMENT", BigDecimal.valueOf(250_000_000), 1, BigDecimal.valueOf(250_000_000), BigDecimal.ZERO),
+                new CruisePreparationService.CostGroupTotal("PORT_BERTH_AGENCY", BigDecimal.valueOf(120_000_000), 2, BigDecimal.valueOf(120_000_000), BigDecimal.ZERO),
+                new CruisePreparationService.CostGroupTotal("SHIP_CREW", BigDecimal.valueOf(200_000_000), 2, BigDecimal.valueOf(200_000_000), BigDecimal.ZERO),
+                new CruisePreparationService.CostGroupTotal("HOUSEKEEPING", BigDecimal.valueOf(100_000_000), 1, BigDecimal.valueOf(100_000_000), BigDecimal.ZERO),
+                new CruisePreparationService.CostGroupTotal("SERVICE", BigDecimal.valueOf(100_000_000), 1, BigDecimal.valueOf(100_000_000), BigDecimal.ZERO),
+                new CruisePreparationService.CostGroupTotal("MENU_GOODS", BigDecimal.valueOf(80_000_000), 3, BigDecimal.ZERO, BigDecimal.valueOf(80_000_000)),
+                new CruisePreparationService.CostGroupTotal("ACTIVITY", BigDecimal.valueOf(140_000_000), 2, BigDecimal.valueOf(140_000_000), BigDecimal.ZERO),
+                new CruisePreparationService.CostGroupTotal("INSURANCE", BigDecimal.valueOf(80_000_000), 1, BigDecimal.ZERO, BigDecimal.valueOf(80_000_000)),
+                new CruisePreparationService.CostGroupTotal("EQUIPMENT", BigDecimal.valueOf(50_000_000), 1, BigDecimal.valueOf(50_000_000), BigDecimal.ZERO),
+                new CruisePreparationService.CostGroupTotal("OTHER", BigDecimal.valueOf(30_000_000), 1, BigDecimal.valueOf(30_000_000), BigDecimal.ZERO)
+        );
+        var categories = service.reconcileNineCategories(groups, false);
+        assertEquals(9, categories.size());
+        BigDecimal sum = categories.stream()
+                .map(CruisePreparationService.BusinessCostCategory::amountVnd)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        assertEquals(BigDecimal.valueOf(1_550_000_000L), sum);
+        var workforce = categories.stream().filter(c -> "WORKFORCE".equals(c.code())).findFirst().orElseThrow();
+        assertEquals(BigDecimal.valueOf(300_000_000L), workforce.amountVnd());
+        assertEquals(List.of("SHIP_CREW", "HOUSEKEEPING"), workforce.detailGroups());
+        var svc = categories.stream().filter(c -> "SERVICE".equals(c.code())).findFirst().orElseThrow();
+        assertEquals(BigDecimal.valueOf(180_000_000L), svc.amountVnd());
+    }
+
+    @Test
+    @DisplayName("ECO-R2-BE-05/07: resetOperatingBudgetToAuto and resetForecastAssumptionGroup enforce revision and reset independently")
+    void ecoR2_independentResetEnforcesRevision() {
+        UUID cruiseId = UUID.randomUUID();
+        UUID coordId = UUID.randomUUID();
+        User coord = new User();
+        coord.setUserId(coordId);
+
+        Cruise cruise = new Cruise();
+        cruise.setCruiseId(cruiseId);
+        cruise.setStatus(CruiseStatus.DRAFT);
+        cruise.setRevision(4L);
+        cruise.setExpectedPassengerCount(300);
+        cruise.setOperatingBudgetVnd(BigDecimal.valueOf(1_600_000_000L));
+        cruise.setOperatingBudgetMode("MANUAL");
+        cruise.setPreparationCoordinator(coord);
+
+        CasmsPrincipal crmActor = mock(CasmsPrincipal.class);
+        when(crmActor.getUserId()).thenReturn(coordId);
+        when(crmActor.hasRole(Role.CRUISE_MANAGER)).thenReturn(true);
+        when(crmActor.hasAuthority("CRUISE_PREPARATION_SUBMIT")).thenReturn(true);
+
+        when(cruiseRepository.findByIdForUpdate(cruiseId)).thenReturn(Optional.of(cruise));
+        when(jdbc.query(contains("CruisePlanReview"), any(org.springframework.jdbc.core.RowMapper.class), eq(cruiseId)))
+                .thenReturn(List.of());
+
+        // Stale revision on budget reset -> 409 STALE_REVISION
+        BusinessException exBudgetStale = assertThrows(BusinessException.class,
+                () -> service.resetOperatingBudgetToAuto(cruiseId, 2L, crmActor));
+        assertEquals(HttpStatus.CONFLICT, exBudgetStale.getStatus());
+        assertEquals("STALE_REVISION", exBudgetStale.getCode());
+
+        // Valid budget reset -> sets mode AUTO and clears manual override
+        var resetView = service.resetOperatingBudgetToAuto(cruiseId, 4L, crmActor);
+        assertEquals(CruisePreparationService.ForecastMode.AUTO, resetView.mode());
+        assertNull(cruise.getOperatingBudgetVnd());
+        assertEquals("AUTO", cruise.getOperatingBudgetMode());
+
+        // Invalid group name on assumption reset -> 422 FORECAST_GROUP_INVALID
+        when(jdbc.query(contains("CruiseEconomicsAssumption"), any(org.springframework.jdbc.core.RowMapper.class), eq(cruiseId)))
+                .thenReturn(List.of());
+        BusinessException exBadGroup = assertThrows(BusinessException.class,
+                () -> service.resetForecastAssumptionGroup(cruiseId, "unknown-group", 0L, crmActor));
+        assertEquals(HttpStatus.UNPROCESSABLE_ENTITY, exBadGroup.getStatus());
+        assertEquals("FORECAST_GROUP_INVALID", exBadGroup.getCode());
+    }
 }
