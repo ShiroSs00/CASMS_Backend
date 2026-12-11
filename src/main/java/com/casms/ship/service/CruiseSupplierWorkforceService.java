@@ -949,6 +949,17 @@ public class CruiseSupplierWorkforceService {
         return "WORKFORCE_REQUIREMENT_WINDOW_NOT_COVERED";
     }
 
+    /** Package composition supersedes its legacy representative position after V64/V214. */
+    static boolean isStandaloneCaptainPackage(String legacyPosition, String group, int headcount,
+                                              Map<String, Integer> roles) {
+        boolean fullCrew = "SHIP_CREW".equals(group) && headcount > 1
+                && !roles.isEmpty() && roles.values().stream().allMatch(n -> n != null && n > 0)
+                && roles.values().stream().mapToLong(Integer::longValue).sum() == headcount
+                && roles.getOrDefault("CAPTAIN", 0) <= 1;
+        return !fullCrew && ("CAPTAIN".equals(legacyPosition)
+                || headcount == 1 && roles.size() == 1 && roles.getOrDefault("CAPTAIN", 0) == 1);
+    }
+
     private List<TeamOption> teamCandidates(CruiseContext ctx, boolean includePlanning) {
         String statusFilter = includePlanning ? "('ACTIVE','DRAFT','ESTIMATE')" : "('ACTIVE','DRAFT')";
         var rows = jdbc.queryForList("""
@@ -962,7 +973,7 @@ public class CruiseSupplierWorkforceService {
                        t.reference_unit_cost_vnd, t.cost_component, t.status,
                        o.unit_cost AS offering_unit_cost, o.currency AS offering_currency,
                        o.cost_component AS offering_cost_component, o.max_quantity AS offering_max_qty,
-                       o.ship_id AS offering_ship_id,
+                       o.ship_id AS offering_ship_id, o.workforce_position,
                        k.status AS contract_status, k.valid_from, k.valid_to,
                        EXISTS (SELECT 1 FROM "SupplierInternalShip" i WHERE i.supplier_id=s.supplier_id) AS is_internal_ship,
                        EXISTS (SELECT 1 FROM "SupplierCapability" p WHERE p.supplier_id=s.supplier_id
@@ -985,6 +996,9 @@ public class CruiseSupplierWorkforceService {
             int plannedHeadcount = ((Number) r.get("planned_headcount")).intValue();
             Map<String, Integer> expectedRoles = parseRoleCountsStatic(String.valueOf(r.get("role_counts_json")));
             List<String> blockers = new ArrayList<>();
+
+            if (isStandaloneCaptainPackage(String.valueOf(r.get("workforce_position")), teamType,
+                    plannedHeadcount, expectedRoles)) blockers.add("CAPTAIN_INCLUDED_IN_SHIP_CREW");
 
             if (!"ACTIVE".equals(status)) blockers.add("TEAM_STATUS_" + status);
             if (!"ACTIVE".equals(r.get("supplier_status")) || !"VERIFIED".equals(r.get("verification_status"))
@@ -1209,7 +1223,7 @@ public class CruiseSupplierWorkforceService {
         String offPos = o.get("workforce_position") == null ? "" : String.valueOf(o.get("workforce_position")).trim().toUpperCase(Locale.ROOT);
         int offHc = o.get("headcount_per_package") == null ? 1 : ((Number) o.get("headcount_per_package")).intValue();
         Map<String, Integer> offRolesCheck = parseRoleCountsStatic(o.get("role_counts_json") == null ? null : String.valueOf(o.get("role_counts_json")));
-        if ("CAPTAIN".equals(offPos) || (offHc == 1 && offRolesCheck.size() == 1 && offRolesCheck.getOrDefault("CAPTAIN", 0) == 1)) {
+        if (isStandaloneCaptainPackage(offPos, String.valueOf(o.get("workforce_group")), offHc, offRolesCheck)) {
             throw invalid("CAPTAIN_INCLUDED_IN_SHIP_CREW",
                     "Thuyền trưởng thuộc gói nhân lực SHIP_CREW của nhà cung cấp, không được chọn gói CAPTAIN độc lập.");
         }
@@ -1405,7 +1419,7 @@ public class CruiseSupplierWorkforceService {
         String teamWfPos = t.get("workforce_position") == null ? "" : String.valueOf(t.get("workforce_position")).trim().toUpperCase(Locale.ROOT);
         int teamHcCheck = t.get("planned_headcount") == null ? 0 : ((Number) t.get("planned_headcount")).intValue();
         Map<String, Integer> teamRolesCheck = parseRoleCountsStatic(t.get("role_counts_json") == null ? null : String.valueOf(t.get("role_counts_json")));
-        if ("CAPTAIN".equals(teamWfPos) || (teamHcCheck == 1 && teamRolesCheck.size() == 1 && teamRolesCheck.getOrDefault("CAPTAIN", 0) == 1)) {
+        if (isStandaloneCaptainPackage(teamWfPos, String.valueOf(t.get("team_type")), teamHcCheck, teamRolesCheck)) {
             throw invalid("CAPTAIN_INCLUDED_IN_SHIP_CREW",
                     "Thuyền trưởng thuộc gói nhân lực SHIP_CREW của nhà cung cấp, không được chọn gói CAPTAIN độc lập.");
         }

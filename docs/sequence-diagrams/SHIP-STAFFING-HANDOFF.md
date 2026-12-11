@@ -1,48 +1,5 @@
 # Bàn giao chương trình, kiểm tra tàu và bố trí nhân sự
 
-## Yêu cầu V2 mới theo thứ tự HR trước Ship
-
-`hrBeforeShip=true` xác định trình tự dưới đây. Các sơ đồ tiếp theo mô tả yêu cầu được tạo trước khi áp dụng cờ.
-
-```mermaid
-sequenceDiagram
-    actor CRM
-    actor ASM
-    actor HR
-    actor Ship as Ship Manager được chọn
-    actor OPS as OPS được chọn
-    participant API as Controllers
-    participant WF as Handoff và Staffing Services
-    participant DB as PostgreSQL
-    CRM->>API: Gửi chương trình
-    ASM->>API: Hoàn thành bàn giao nhóm ASM
-    API->>WF: Kiểm tra quyền, revision và chương trình
-    WF->>DB: Ghi SENT_TO_HR và thông báo HR cùng giao dịch
-    HR->>API: Gán CAPTAIN, SHIP_MANAGER, OPERATIONS_MANAGER và nhân sự dịch vụ
-    API->>WF: Kiểm tra hồ sơ chức vụ, vai trò hiện hành và trạng thái
-    WF->>DB: Ghi CruiseStaff và StaffingServiceAssignment theo yêu cầu
-    HR->>API: HR_SUBMITTED
-    API->>WF: Xác thực roster, độ phủ và revision
-    WF->>DB: Ghi PENDING_SHIP_REVIEW và thông báo Ship đã được chọn
-    Ship->>API: Lưu placement và SHIP_CHECKED
-    API->>WF: Xác thực người được giao, POS và sơ đồ
-    WF->>DB: Ghi SHIP_REVIEWED và thông báo CRM
-    CRM->>API: Nộp hồ sơ chuyến
-    API->>WF: Kiểm tra readiness và revision
-    WF->>DB: Gửi thông báo OPS đã được chọn
-    OPS->>API: Duyệt hoặc trả hồ sơ cho CRM
-    API->>WF: Kiểm tra người được giao và phiên bản
-    alt Đủ điều kiện
-        WF->>DB: Ghi quyết định và audit trong giao dịch
-        API-->>OPS: Kết quả
-    else Sai phạm vi hoặc revision
-        API-->>OPS: 403 hoặc 409
-    end
-```
-
-Ship có thể trả HR hoặc ASM. CRM có thể trả Ship hoặc HR. Mỗi lần sửa dùng revision hiện hành. Sơ đồ nhân sự của yêu cầu mới dựa vào lịch nguồn và placement, bỏ qua các lượt đặt khách được sinh từ khung vận hành.
-
-
 Các URL dưới đây tính từ context path của API. Dùng [xác thực Bearer](BEARER-AUTHENTICATION.md) và principal hiện hành để xác định vai trò và phạm vi chuyến. Gửi `expectedRevision` từ yêu cầu vừa đọc khi xác nhận hoặc trả lại.
 
 ```mermaid
@@ -139,26 +96,47 @@ Khi bị trả lại, đọc revision mới và thực hiện tiếp từ phần
 ## Thành phần bắt buộc của gói trong kiểm tra ASM
 
 API program context trả danh sách vấn đề về các thành phần bắt buộc chưa có trên chuyến. Action COMPLETE kiểm tra lại ở phía máy chủ khi giữ khóa chuyến và rollback nếu còn vấn đề. Khi tạo yêu cầu nhân sự, bước kiểm tra lại ASM đã hoàn tất sử dụng cùng dữ liệu. [Xem luồng gói và chương trình](ASM-PACKAGE-PROGRAM-FLOWS.md#hoàn-tất-asm)
-# Bàn giao trực tiếp trong luồng V2
 
-ASM hoàn tất chương trình và chuyển yêu cầu tới Ship Manager. Ship Manager xác nhận khu vực, POS và nhu cầu; yêu cầu chuyển thẳng tới HR. HR bàn giao danh sách đủ nhân sự cho Cruise Manager. Cruise Manager nộp hồ sơ chuyến một lần để ghi nhận xác nhận nhân sự và nộp hồ sơ trong cùng giao dịch. OPS phê duyệt qua hồ sơ chuyến hoặc trả về với lý do. Xác nhận sẵn sàng và mở bán là các hành động tiếp theo.
+## Phân tách đề xuất ASM và phân công thực tế của Quản lý tàu (Prompt 04 / Contract bàn giao Prompt 05)
 
-```mermaid
-sequenceDiagram
-    participant ASM
-    participant Ship
-    participant HR
-    participant CRM
-    participant OPS
-    ASM->>Ship: COMPLETE / PENDING_SHIP_REVIEW
-    Ship->>HR: SHIP_CHECKED / SENT_TO_HR
-    HR->>CRM: HR_SUBMITTED
-    CRM->>OPS: SUBMIT / PLANNER_CONFIRMED và SUBMITTED
-    alt Phê duyệt hồ sơ và nhân sự
-        OPS-->>CRM: APPROVE / OPS_APPROVED
-    else Trả hồ sơ
-        OPS-->>CRM: REQUEST_REVISION và staffing HR_SUBMITTED kèm lý do
-    end
+- Đề xuất vị trí dịch vụ của ASM (`CruiseServiceLocationRequest`: `deckName`, `note`, `status`) chỉ mang tính tham khảo. Quản lý tàu có toàn quyền chọn boong, khu vực phục vụ và máy POS thực tế hợp lệ trên cùng tàu (kể cả khác boong ASM gợi ý) trong giai đoạn `PENDING_SHIP_REVIEW`.
+- Trong `StaffingWorkflowService.placeV2`:
+  - `PUT /cruises/staffing-requests/{requestId}/areas/{areaId}/pos`: xác thực khu vực đang mở thuộc `StaffingV2EligibleArea` và máy POS đang bật có quyền `SERVICE_READ`, tạo liên kết `PosTerminalArea` còn thiếu (không tự bật lại liên kết đã bị tắt `POS_AREA_LINK_DISABLED`) rồi gán `terminal_id` cho `StaffingActiveArea`.
+  - `PUT /cruises/staffing-requests/{requestId}/services/{serviceId}/placement`: suy ra `deck_id` thực tế từ khu vực được chọn (không dùng `deck_id` đề xuất của ASM), tự tạo `DeckServiceAssignment` (trên boong thực tế) và `AreaServiceAssignment` còn thiếu (không tự bật lại cấu hình đã tắt `POS_AREA_SERVICE_DISABLED`), kiểm tra lại quyền qua view `StaffingPlannedServicePlacement` (`STAFFING_SERVICE_POS_PERMISSION_REQUIRED`) rồi ghi `StaffingServicePlacement`. Toàn bộ thao tác nằm trong một `@Transactional`; mọi lỗi 409/403 đều rollback toàn phần.
+  - Lưu ý phạm vi dữ liệu: `DeckServiceAssignment`, `AreaServiceAssignment` và `PosTerminalArea` là bảng cấp tàu/khu vực dùng chung giữa các chuyến trên cùng tàu.
+- Khóa endpoint xác nhận boong riêng lẻ (`PUT /cruises/{cruiseId}/service-locations/{serviceId}/review`):
+  - `confirm=true`: không còn gọi `deckServices.assign(...)` theo boong đề xuất; trả `409 SERVICE_LOCATION_ASSIGNMENT_REQUIRED` nếu dịch vụ chưa có phân công thực tế hợp lệ trong `StaffingServicePlacement` + `StaffingPlannedServicePlacement`.
+  - `confirm=false`: nếu chuyến đã có `StaffingRequest` đang mở (`asm_program_workflow=true`) vượt qua `PENDING_ASM`, trả `409 HANDOFF_MANAGED_BY_STAFFING` (kèm `assignmentRequestId`, `staffingStatus`) để Quản lý tàu dùng `POST /cruises/staffing-requests/{requestId}/SHIP_RETURN_ASM` mở lại quyền chỉnh sửa cho ASM.
+- Các trường additive bàn giao cho UI Prompt 05 (tương thích ngược với các consumer cũ):
+  - `GET /cruises/service-locations/inbox` (`InboxItem`): bổ sung `shipId`, `shipName`, `departureAt`, `returnAt`.
+  - `GET /cruises/{cruiseId}/service-locations` (`View`): bổ sung `assignmentRequestId` (nullable), `canAssign` (boolean), `assignmentBlocker` (`STAFFING_REQUEST_REQUIRED` | `ASM_COMPLETION_REQUIRED` | `STAFFING_STAGE_LOCKED` | `SHIP_MANAGER_ASSIGNMENT_REQUIRED` | `CRUISE_NOT_EDITABLE` | `null`). Endpoint `GET` là read-only tuyệt đối, không bao giờ tự tạo `StaffingRequest`.
+  - `GET /cruises/{cruiseId}/service-locations` (`Request.actualPlacement`): nullable `{ deckId, deckName, areaId, areaName, terminalId, terminalName, valid }`. Đề xuất `CONFIRMED` lịch sử không có `StaffingServicePlacement` trả `actualPlacement: null`.
+  - `GET /cruises/staffing-requests/{requestId}/review-details` (`PlannedService.assignmentOptions[]`): danh sách `{ deckId, deckName, areaId, areaName, terminalId, terminalName, assignable, blockers[], availableActions[] }` với blockers (`ACTIVITY_AREA_CONFLICT`, `SERVICE_POS_PERMISSION_REQUIRED`, `POS_AREA_LINK_DISABLED`, `AREA_SERVICE_DISABLED`, `AREA_NOT_ACTIVE`, `AREA_POS_NOT_SELECTED`) và actions (`OPEN_AREA`, `ASSIGN_AREA_POS`, `ASSIGN_SERVICE`), giữ nguyên `eligiblePlacements` và `configuredPlacements`.
+
+```json
+{
+  "assignmentRequestId": "11111111-1111-1111-1111-111111111111",
+  "canAssign": true,
+  "assignmentBlocker": null,
+  "requests": [
+    {
+      "serviceId": "22222222-2222-2222-2222-222222222222",
+      "serviceName": "Cocktail Lounge",
+      "deckName": "Main Deck",
+      "status": "CONFIRMED",
+      "note": "Gợi ý Boong A",
+      "actualPlacement": {
+        "deckId": "33333333-3333-3333-3333-333333333333",
+        "deckName": "Sun Deck B",
+        "areaId": "44444444-4444-4444-4444-444444444444",
+        "areaName": "Sky Bar B",
+        "terminalId": "55555555-5555-5555-5555-555555555555",
+        "terminalName": "POS Sky B",
+        "valid": true
+      }
+    }
+  ]
+}
 ```
 
 ## Phạm vi Quản lý tàu và chuyển giao V2
