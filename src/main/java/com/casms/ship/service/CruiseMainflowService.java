@@ -476,6 +476,8 @@ public class CruiseMainflowService {
 
     private String planSnapshot(UUID id, boolean cabinOnly, boolean includeAllV3Keys) {
         Map<String, Object> out = new TreeMap<>();
+        var review = row(id);
+        var submitted = json(review.get("snapshot"));
         if (cabinOnly) out.put("plannedSaleScope", "CABIN_ONLY");
         String c =
                 jdbc.queryForObject(
@@ -488,12 +490,13 @@ public class CruiseMainflowService {
         if (cruiseContent instanceof ObjectNode object
                 && object.hasNonNull("operating_budget_vnd"))
             object.put("operating_budget_vnd", object.get("operating_budget_vnd").decimalValue().toPlainString());
+        if (!includeAllV3Keys && Set.of("SUBMITTED", "APPROVED").contains(status(review)) && submitted != null) {
+            cruiseContent = preserveLegacyBudgetSnapshotShape(cruiseContent, submitted.get("cruise"));
+        }
         var roomPrices = roomPriceProposals(id);
         if (!roomPrices.isEmpty()) out.put("roomPriceProposals", roomPrices);
         if (usesV3Staffing(id)) out.put("roomRatesV3", currentV3RoomRates(id));
         if (usesV3Staffing(id)) {
-            var review = row(id);
-            var submitted = json(review.get("snapshot"));
             if (includeAllV3Keys
                     || !Set.of("SUBMITTED", "APPROVED").contains(status(review))
                     || submitted != null && submitted.has("programSalePricesV3")) {
@@ -1333,6 +1336,23 @@ SELECT EXISTS(SELECT 1 FROM "CruisePricingPolicy" p JOIN "Cruise" c USING(cruise
                         rs.getString("workflow_version")),
                 cruiseId);
         return rows.isEmpty() ? null : rows.getFirst();
+    }
+
+    /** V68/V218 added derived defaults; they must not invalidate unchanged pre-migration evidence. */
+    static JsonNode preserveLegacyBudgetSnapshotShape(JsonNode current, JsonNode prior) {
+        if (!(current instanceof ObjectNode object) || prior == null || !prior.isObject()) return current;
+        ObjectNode compatible = object.deepCopy();
+        String migratedMode = prior.hasNonNull("operating_budget_vnd") ? "MANUAL" : "AUTO";
+        if (!prior.has("operating_budget_mode")
+                && migratedMode.equals(compatible.path("operating_budget_mode").asText())) {
+            compatible.remove("operating_budget_mode");
+        }
+        JsonNode contingency = compatible.get("operating_budget_contingency_pct");
+        if (!prior.has("operating_budget_contingency_pct") && contingency != null && contingency.isNumber()
+                && contingency.decimalValue().signum() == 0) {
+            compatible.remove("operating_budget_contingency_pct");
+        }
+        return compatible;
     }
 
     static com.fasterxml.jackson.databind.JsonNode preserveRequirementSnapshotShape(

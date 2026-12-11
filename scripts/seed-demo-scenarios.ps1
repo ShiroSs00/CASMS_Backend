@@ -156,8 +156,59 @@ $shipCatalogId  = Invoke-DemoSql "SELECT ship_id FROM `"Ship`" WHERE ship_code =
 if (-not $shipParadiseId) { throw "Missing seeded ship SH-PARADISE-01 from Flyway V34." }
 if (-not $shipCatalogId)  { throw "Missing seeded ship DEMO-CATALOG-SHIP from DemoCatalogSeeder (casms-85-catalog.sql)." }
 
-# Ensure ship_manager manages both demo ships so cabin-category mapping confirmation runs via real API
+# Ensure ship_manager manages both demo ships and both have complete valid operational profiles (IMO checksum + future expiry)
 [void](Invoke-DemoSql "UPDATE `"Ship`" SET created_by_ship_manager_id = 'a0000000-0000-0000-0000-000000000003' WHERE ship_id IN ('$shipParadiseId', '$shipCatalogId') AND created_by_ship_manager_id IS NULL;")
+$profileParadise = '{"imoNumber":"9074729","deliveryDate":"2022-06-15","registrationCountry":"VN","registrationNumber":"VN-HL-2022-01","classificationSociety":"Vietnam Register (VR)","classificationDate":"2026-01-15","classificationExpiryDate":"2028-12-31"}'
+$profileCatalog  = '{"imoNumber":"9123453","deliveryDate":"2023-03-10","registrationCountry":"VN","registrationNumber":"VN-DN-2023-02","classificationSociety":"Vietnam Register (VR)","classificationDate":"2026-01-15","classificationExpiryDate":"2028-12-31"}'
+[void](Invoke-DemoSql "UPDATE `"Ship`" SET operational_profile = '$profileParadise'::jsonb WHERE ship_id = '$shipParadiseId' AND operational_profile IS NULL;")
+[void](Invoke-DemoSql "UPDATE `"Ship`" SET operational_profile = '$profileCatalog'::jsonb WHERE ship_id = '$shipCatalogId' AND operational_profile IS NULL;")
+
+# Assign Vietnamese VND catalog services to Ship Decks via real API (populates DeckServiceAssignment -> CruiseAvailablePackageService + /public-experiences)
+$svcIds = @{
+    buffetBreakfast = '530d944c-555d-513d-b04c-2108cb076d72' # MD-SVC-001 Buffet sáng (MEAL)
+    buffetLunch     = '25b7dc4b-8061-547d-9851-964651300c73' # MD-SVC-002 Buffet trưa (MEAL)
+    dinnerAlaCarte  = 'ac89bb80-21bf-55cf-8075-aaa102b7df9d' # MD-SVC-003 Bữa tối gọi món (MEAL)
+    roomBreakfast   = 'e34fbee4-36d6-5e7b-bceb-12d5ed692f87' # MD-SVC-005 Bữa sáng tại phòng (MEAL)
+    coffee          = 'eda1341d-b8ee-5747-9f1a-d35a8271d3cb' # MD-SVC-006 Cà phê (CUP)
+    mocktail        = '851216a7-410a-5eca-aa32-2e6ff48009b9' # MD-SVC-009 Mocktail (GLASS)
+    housekeeping    = '3616525f-9f79-5b6f-a560-804cb1b1043e' # MD-SVC-011 Dọn phòng hằng ngày (VISIT)
+    laundry         = '3ac92552-39bf-5b59-b219-18bec87c07bb' # MD-SVC-013 Giặt ủi (ITEM)
+    massage         = '41f26055-e7c8-5409-963e-b87a12f9835a' # MD-SVC-015 Massage thư giãn (SESSION)
+    facial          = 'bde15985-f4e9-5e6d-8250-ca41fd57a2ac' # MD-SVC-016 Chăm sóc da mặt (SESSION)
+    sauna           = 'd3c7f339-b2ad-570a-9102-2b4ea452ee32' # MD-SVC-017 Xông hơi (SESSION)
+    wifi            = 'f04ba571-9f38-5132-8ff5-dd739194d933' # MD-SVC-019 Wi-Fi tiêu chuẩn (DAY)
+    concierge       = 'f19ed59c-dc45-54de-8c40-d273977cbc95' # MD-SVC-023 Dịch vụ lễ tân (VISIT)
+}
+
+$paradiseDecks = @{
+    2 = '85000000-0000-4000-8000-000000000212' # Lotus Wellness & Spa Deck
+    3 = '85000000-0000-4000-8000-000000000213' # Grand Horizon Dining & Reception
+    4 = '85000000-0000-4000-8000-000000000214' # Culinary Studio & Specialty Bistro
+    8 = '85000000-0000-4000-8000-000000000218' # Moonlight Jazz & Wine Lounge
+    9 = '85000000-0000-4000-8000-000000000219' # Wellness Suites & Medical Center
+}
+foreach ($pair in @(
+    @{ d = $paradiseDecks[2]; s = $svcIds.massage },
+    @{ d = $paradiseDecks[2]; s = $svcIds.facial },
+    @{ d = $paradiseDecks[2]; s = $svcIds.sauna },
+    @{ d = $paradiseDecks[3]; s = $svcIds.buffetBreakfast },
+    @{ d = $paradiseDecks[3]; s = $svcIds.buffetLunch },
+    @{ d = $paradiseDecks[3]; s = $svcIds.wifi },
+    @{ d = $paradiseDecks[3]; s = $svcIds.concierge },
+    @{ d = $paradiseDecks[4]; s = $svcIds.dinnerAlaCarte },
+    @{ d = $paradiseDecks[4]; s = $svcIds.roomBreakfast },
+    @{ d = $paradiseDecks[8]; s = $svcIds.coffee },
+    @{ d = $paradiseDecks[8]; s = $svcIds.mocktail },
+    @{ d = $paradiseDecks[9]; s = $svcIds.housekeeping },
+    @{ d = $paradiseDecks[9]; s = $svcIds.laundry }
+)) {
+    [void](Invoke-Api -Method PUT -Path "/decks/$($pair.d)/services/$($pair.s)?shipId=$shipParadiseId" -Token $tokens.asm)
+}
+
+$catalogDeck1 = '85000000-0000-4000-8000-000000000202'
+foreach ($svcId in @($svcIds.buffetBreakfast, $svcIds.buffetLunch, $svcIds.dinnerAlaCarte, $svcIds.coffee, $svcIds.housekeeping, $svcIds.laundry, $svcIds.massage, $svcIds.wifi)) {
+    [void](Invoke-Api -Method PUT -Path "/decks/$catalogDeck1/services/$($svcId)?shipId=$shipCatalogId" -Token $tokens.asm)
+}
 
 # Resolve active Vietnamese ports seeded by Flyway V28/V33/V36
 $portsPage = Invoke-Api -Method GET -Path '/ports?size=50' -Token $tokens.crm
@@ -196,12 +247,26 @@ $firstVer = @($tripCreated.versions | Select-Object -First 1)[0]
 $versionId = [string]$firstVer.versionId
 $versionRev = [long]$firstVer.revision
 
+$actIds = @{
+    acoustic     = '49eb1bba-5b43-5954-8b3f-09fe4b078a87' # MD-ACT-001 Nhạc acoustic
+    folkMusic    = 'fb31995f-853e-5fd2-a9e4-e36195e8cfc2' # MD-ACT-002 Biểu diễn nhạc dân tộc
+    cookingClass = '2f1c8304-cc1d-526e-b9a9-dc2fd6b3f3e8' # MD-ACT-005 Workshop nấu món Việt
+    sunriseYoga  = 'c9fe2d34-f09d-5b15-8b45-dc6be36a6111' # MD-ACT-007 Yoga bình minh
+    welcomeGala  = 'd8597ef1-edcc-5e84-bebb-501ccb7b8d59' # MD-ACT-019 Gala chào mừng
+}
+$exIds = @{
+    halongBoat   = '4d3570d4-d663-5483-9a25-77ad59807ce7' # MD-EX-001 Tham quan vịnh bằng tàu địa phương
+    halongCave   = '097e9a7e-3d06-5f84-8be9-2c19fd27d41f' # MD-EX-002 Khám phá hang động
+    hoianWalk    = '6f8ae1c6-872c-524f-b30e-25eafb87f91e' # MD-EX-007 Đi bộ khám phá phố cổ
+    marbleMtn    = '0716aec6-ce7f-53d3-9e95-7d030cea0b76' # MD-EX-008 Tham quan danh thắng Ngũ Hành Sơn
+}
+
 $savedContent = Invoke-Api -Method PUT -Path "/trip-schedule-versions/$versionId/content" -Token $tokens.crm -Body @{
     expectedRevision = $versionRev
     days             = @(
-        @{ dayNumber = 1; dayType = 'PORT_DAY'; departurePortId = $depPort.portId; plannedDepartureTime = '08:00:00'; shipTimeZoneId = 'Asia/Ho_Chi_Minh'; title = "Khởi hành từ $($depPort.portName)"; description = 'Đón khách và xuất bến.' },
-        @{ dayNumber = 2; dayType = 'SEA_DAY'; shipTimeZoneId = 'Asia/Ho_Chi_Minh'; title = 'Hải trình trên biển'; description = 'Trải nghiệm ẩm thực, spa và giải trí trên tàu.' },
-        @{ dayNumber = 3; dayType = 'PORT_DAY'; shipTimeZoneId = 'Asia/Ho_Chi_Minh'; title = "Cập cảng $($retPort.portName)"; description = 'Kết thúc hải trình.' }
+        @{ dayNumber = 1; dayType = 'PORT_DAY'; departurePortId = $depPort.portId; plannedDepartureTime = '08:00:00'; shipTimeZoneId = 'Asia/Ho_Chi_Minh'; title = "Khởi hành từ $($depPort.portName)"; description = 'Đón khách, check-in lên tàu và khám phá vịnh Hạ Long.' },
+        @{ dayNumber = 2; dayType = 'SEA_DAY'; shipTimeZoneId = 'Asia/Ho_Chi_Minh'; title = 'Hải trình trên biển'; description = 'Trải nghiệm ẩm thực, spa, workshop nấu ăn và gala giải trí trên tàu.' },
+        @{ dayNumber = 3; dayType = 'PORT_DAY'; shipTimeZoneId = 'Asia/Ho_Chi_Minh'; title = "Cập cảng $($retPort.portName)"; description = 'Tham quan Hội An, Ngũ Hành Sơn và kết thúc hải trình.' }
     )
     stops            = @(
         @{
@@ -209,30 +274,153 @@ $savedContent = Invoke-Api -Method PUT -Path "/trip-schedule-versions/$versionId
             portId               = $depPort.portId
             stopOrder            = 1
             arrivalDayNumber     = 1
-            plannedArrivalTime   = '09:30:00'
+            plannedArrivalTime   = '08:30:00'
             departureDayNumber   = 1
-            plannedDepartureTime = '11:30:00'
+            plannedDepartureTime = '17:30:00'
             callType             = 'NORMAL'
             arrivalMethod        = 'BERTH'
             allAboardDayNumber   = 1
-            allAboardTime        = '11:00:00'
+            allAboardTime        = '17:00:00'
+            visits               = @(
+                @{ clientKey = 'visit-hl-bay';    destinationId = '02c4395f-f8ef-56b0-8647-dab82db88682'; sequence = 1 },
+                @{ clientKey = 'visit-hl-cave';   destinationId = '0e182ea6-0eab-57d1-a1d4-2566b7ac9b65'; sequence = 2 },
+                @{ clientKey = 'visit-hl-titop';  destinationId = '837cdb45-7aa3-5459-9886-4e858d9a3895'; sequence = 3 }
+            )
         },
         @{
-            clientKey            = 'demo-stop-2'
-            portId               = $retPort.portId
-            stopOrder            = 2
-            arrivalDayNumber     = 3
-            plannedArrivalTime   = '08:00:00'
-            departureDayNumber   = 3
-            plannedDepartureTime = '11:00:00'
-            callType             = 'NORMAL'
-            arrivalMethod        = 'BERTH'
-            allAboardDayNumber   = 3
-            allAboardTime        = '10:30:00'
-            isDisembarkation     = $true
+            clientKey                 = 'demo-stop-2'
+            portId                    = $retPort.portId
+            stopOrder                 = 2
+            arrivalDayNumber          = 3
+            plannedArrivalTime        = '07:00:00'
+            departureDayNumber        = 3
+            plannedDepartureTime      = '17:30:00'
+            callType                  = 'NORMAL'
+            arrivalMethod             = 'BERTH'
+            allAboardDayNumber        = 3
+            allAboardTime             = '17:00:00'
+            isDisembarkation          = $true
+            disembarkationDayNumber   = 3
+            disembarkationStartTime   = '15:30:00'
+            disembarkationMinutes     = 90
+            visits                    = @(
+                @{ clientKey = 'visit-dn-hoian';  destinationId = '29dd293f-ac0d-5353-8b0f-c6c7a322b28e'; sequence = 1 },
+                @{ clientKey = 'visit-dn-marble'; destinationId = '110e375c-1ddf-5d58-92eb-15911bbaad97'; sequence = 2 },
+                @{ clientKey = 'visit-dn-bana';   destinationId = 'e26a9df3-f497-5a5f-8027-f3b3d14064d0'; sequence = 3 }
+            )
         }
     )
-    entries          = @()
+    entries          = @(
+        @{
+            clientKey         = 'entry-ex-halong-boat'
+            dayNumber         = 1
+            kind              = 'SHORE_EXCURSION'
+            stopClientKey     = 'demo-stop-1'
+            sourceExcursionId = $exIds.halongBoat
+            startDayNumber    = 1
+            plannedStartTime  = '09:30:00'
+            endDayNumber      = 1
+            plannedEndTime    = '13:30:00'
+        },
+        @{
+            clientKey         = 'entry-ex-halong-cave'
+            dayNumber         = 1
+            kind              = 'SHORE_EXCURSION'
+            stopClientKey     = 'demo-stop-1'
+            sourceExcursionId = $exIds.halongCave
+            startDayNumber    = 1
+            plannedStartTime  = '13:45:00'
+            endDayNumber      = 1
+            plannedEndTime    = '16:30:00'
+        },
+        @{
+            clientKey        = 'entry-act-yoga'
+            dayNumber        = 2
+            kind             = 'ONBOARD_ACTIVITY'
+            sourceActivityId = $actIds.sunriseYoga
+            category         = 'SPORTS_WELLNESS'
+            title            = 'Yoga bình minh trên boong thượng'
+            startDayNumber   = 2
+            plannedStartTime = '06:30:00'
+            endDayNumber     = 2
+            plannedEndTime   = '07:30:00'
+            locationText     = 'Sun Deck & Panorama Pool (Tầng 10)'
+        },
+        @{
+            clientKey        = 'entry-act-cooking'
+            dayNumber        = 2
+            kind             = 'ONBOARD_ACTIVITY'
+            sourceActivityId = $actIds.cookingClass
+            category         = 'ENTERTAINMENT'
+            title            = 'Workshop nấu món Việt cùng bếp trưởng'
+            startDayNumber   = 2
+            plannedStartTime = '10:00:00'
+            endDayNumber     = 2
+            plannedEndTime   = '11:30:00'
+            locationText     = 'Culinary Studio & Specialty Bistro (Tầng 4)'
+        },
+        @{
+            clientKey        = 'entry-act-folk'
+            dayNumber        = 2
+            kind             = 'ONBOARD_ACTIVITY'
+            sourceActivityId = $actIds.folkMusic
+            category         = 'ENTERTAINMENT'
+            title            = 'Biểu diễn nhạc dân tộc truyền thống'
+            startDayNumber   = 2
+            plannedStartTime = '16:30:00'
+            endDayNumber     = 2
+            plannedEndTime   = '17:45:00'
+            locationText     = 'Starlight Grand Theater (Tầng 5)'
+        },
+        @{
+            clientKey        = 'entry-act-gala'
+            dayNumber        = 2
+            kind             = 'ONBOARD_ACTIVITY'
+            sourceActivityId = $actIds.welcomeGala
+            category         = 'SPECIAL_EVENTS'
+            title            = 'Gala chào mừng thuyền trưởng'
+            startDayNumber   = 2
+            plannedStartTime = '19:30:00'
+            endDayNumber     = 2
+            plannedEndTime   = '21:15:00'
+            locationText     = 'Grand Horizon Dining & Reception (Tầng 3)'
+        },
+        @{
+            clientKey        = 'entry-act-acoustic'
+            dayNumber        = 2
+            kind             = 'ONBOARD_ACTIVITY'
+            sourceActivityId = $actIds.acoustic
+            category         = 'ENTERTAINMENT'
+            title            = 'Đêm nhạc Acoustic bên biển'
+            startDayNumber   = 2
+            plannedStartTime = '21:30:00'
+            endDayNumber     = 2
+            plannedEndTime   = '22:45:00'
+            locationText     = 'Moonlight Jazz & Wine Lounge (Tầng 8)'
+        },
+        @{
+            clientKey         = 'entry-ex-hoian'
+            dayNumber         = 3
+            kind              = 'SHORE_EXCURSION'
+            stopClientKey     = 'demo-stop-2'
+            sourceExcursionId = $exIds.hoianWalk
+            startDayNumber    = 3
+            plannedStartTime  = '08:30:00'
+            endDayNumber      = 3
+            plannedEndTime    = '12:30:00'
+        },
+        @{
+            clientKey         = 'entry-ex-marble'
+            dayNumber         = 3
+            kind              = 'SHORE_EXCURSION'
+            stopClientKey     = 'demo-stop-2'
+            sourceExcursionId = $exIds.marbleMtn
+            startDayNumber    = 3
+            plannedStartTime  = '08:30:00'
+            endDayNumber      = 3
+            plannedEndTime    = '12:30:00'
+        }
+    )
 }
 $finalizedVer = Invoke-Api -Method POST -Path "/trip-schedule-versions/$versionId/finalize" -Token $tokens.crm -Body @{
     expectedRevision = [long]$savedContent.revision
@@ -241,20 +429,57 @@ $sourceVersionId = $finalizedVer.versionId
 $sourceVersionRev = [long]$finalizedVer.revision
 Write-Host "    Approved Trip Schedule Version: $sourceVersionId (rev $sourceVersionRev)" -ForegroundColor DarkGray
 
-# 3b. Create & publish Ship Package Templates via real API (ASM), then confirm cabin mapping (SHIP_MANAGER)
-$demoBenefits = @()
+# 3b. Create & publish Ship Package Templates via real API (ASM) with rich Services, Activities & Shore Excursions
+$standardBenefits = @(
+    @{ resourceType = 'SERVICE';   resourceId = $svcIds.buffetBreakfast; inclusion = 'INCLUDED';         quantityLimit = $null; eligibility = 'Bao gồm bữa sáng buffet mỗi ngày tại nhà hàng Grand Horizon.';       usageUnit = 'SERVICE_UNIT';  requiresReservation = $true; usagePolicy = 'UNLIMITED'; serviceUnitCode = 'MEAL' },
+    @{ resourceType = 'SERVICE';   resourceId = $svcIds.buffetLunch;     inclusion = 'INCLUDED';         quantityLimit = $null; eligibility = 'Bao gồm bữa trưa buffet phong vị Á - Âu suốt hành trình.';         usageUnit = 'SERVICE_UNIT';  requiresReservation = $true; usagePolicy = 'UNLIMITED'; serviceUnitCode = 'MEAL' },
+    @{ resourceType = 'SERVICE';   resourceId = $svcIds.housekeeping;    inclusion = 'INCLUDED';         quantityLimit = $null; eligibility = 'Dọn phòng và chuẩn bị tiện nghi phòng nghỉ hằng ngày.';             usageUnit = 'SERVICE_UNIT';  requiresReservation = $true; usagePolicy = 'UNLIMITED'; serviceUnitCode = 'VISIT' },
+    @{ resourceType = 'SERVICE';   resourceId = $svcIds.wifi;            inclusion = 'LIMITED_INCLUDED'; quantityLimit = 3;     eligibility = 'Bao gồm tối đa 3 ngày Wi-Fi tiêu chuẩn cho mỗi hành khách.';       usageUnit = 'SERVICE_UNIT';  requiresReservation = $true; usagePolicy = 'LIMITED';   serviceUnitCode = 'DAY' },
+    @{ resourceType = 'SERVICE';   resourceId = $svcIds.coffee;          inclusion = 'LIMITED_INCLUDED'; quantityLimit = 4;     eligibility = 'Tặng tối đa 4 ly cà phê pha máy tại Moonlight Lounge.';            usageUnit = 'SERVICE_UNIT';  requiresReservation = $true; usagePolicy = 'LIMITED';   serviceUnitCode = 'CUP' },
+    @{ resourceType = 'SERVICE';   resourceId = $svcIds.dinnerAlaCarte;  inclusion = 'OPTIONAL';         quantityLimit = $null; eligibility = 'Nâng cấp bữa tối gọi món theo thực đơn đặc biệt tại Bistro.';      usageUnit = 'SERVICE_UNIT';  requiresReservation = $true; usagePolicy = $null;        serviceUnitCode = 'MEAL' },
+    @{ resourceType = 'SERVICE';   resourceId = $svcIds.massage;         inclusion = 'OPTIONAL';         quantityLimit = $null; eligibility = 'Đặt lịch trị liệu massage thư giãn tại Lotus Spa (boong 2).';      usageUnit = 'SERVICE_UNIT';  requiresReservation = $true; usagePolicy = $null;        serviceUnitCode = 'SESSION' },
+    @{ resourceType = 'ACTIVITY';  resourceId = $actIds.sunriseYoga;     inclusion = 'INCLUDED';         quantityLimit = $null; eligibility = 'Tham gia lớp Yoga bình minh trên boong thượng tầng 10.';          usageUnit = 'PARTICIPATION'; requiresReservation = $true; usagePolicy = 'UNLIMITED'; serviceUnitCode = $null },
+    @{ resourceType = 'ACTIVITY';  resourceId = $actIds.folkMusic;       inclusion = 'INCLUDED';         quantityLimit = $null; eligibility = 'Vé xem biểu diễn nhạc dân tộc tại nhà hát Starlight tầng 5.';      usageUnit = 'PARTICIPATION'; requiresReservation = $true; usagePolicy = 'UNLIMITED'; serviceUnitCode = $null },
+    @{ resourceType = 'ACTIVITY';  resourceId = $actIds.welcomeGala;     inclusion = 'INCLUDED';         quantityLimit = $null; eligibility = 'Tham dự đêm tiệc Gala chào mừng thuyền trưởng.';                   usageUnit = 'PARTICIPATION'; requiresReservation = $true; usagePolicy = 'UNLIMITED'; serviceUnitCode = $null },
+    @{ resourceType = 'ACTIVITY';  resourceId = $actIds.cookingClass;    inclusion = 'OPTIONAL';         quantityLimit = $null; eligibility = 'Tùy chọn đăng ký Workshop nấu món Việt cùng bếp trưởng.';           usageUnit = 'PARTICIPATION'; requiresReservation = $true; usagePolicy = $null;        serviceUnitCode = $null },
+    @{ resourceType = 'ACTIVITY';  resourceId = $actIds.acoustic;        inclusion = 'OPTIONAL';         quantityLimit = $null; eligibility = 'Thưởng thức đêm nhạc Acoustic tại Moonlight Jazz Lounge.';          usageUnit = 'PARTICIPATION'; requiresReservation = $true; usagePolicy = $null;        serviceUnitCode = $null },
+    @{ resourceType = 'EXCURSION'; resourceId = $exIds.hoianWalk;        inclusion = 'LIMITED_INCLUDED'; quantityLimit = 1;     eligibility = 'Đã bao gồm 1 lượt tour đi bộ khám phá phố cổ Hội An (ngày 3).';    usageUnit = 'PARTICIPATION'; requiresReservation = $true; usagePolicy = 'LIMITED';   serviceUnitCode = $null },
+    @{ resourceType = 'EXCURSION'; resourceId = $exIds.marbleMtn;        inclusion = 'OPTIONAL';         quantityLimit = $null; eligibility = 'Tùy chọn tham quan danh thắng Ngũ Hành Sơn tại cảng Tiên Sa.';     usageUnit = 'PARTICIPATION'; requiresReservation = $true; usagePolicy = $null;        serviceUnitCode = $null },
+    @{ resourceType = 'EXCURSION'; resourceId = $exIds.halongBoat;       inclusion = 'OPTIONAL';         quantityLimit = $null; eligibility = 'Tùy chọn tham quan vịnh Hạ Long bằng tàu địa phương tại cảng đi.'; usageUnit = 'PARTICIPATION'; requiresReservation = $true; usagePolicy = $null;        serviceUnitCode = $null },
+    @{ resourceType = 'EXCURSION'; resourceId = $exIds.halongCave;       inclusion = 'OPTIONAL';         quantityLimit = $null; eligibility = 'Tùy chọn khám phá hang Sửng Sốt tại vịnh Hạ Long.';                usageUnit = 'PARTICIPATION'; requiresReservation = $true; usagePolicy = $null;        serviceUnitCode = $null }
+)
+
+$premiumBenefits = @(
+    @{ resourceType = 'SERVICE';   resourceId = $svcIds.buffetBreakfast; inclusion = 'INCLUDED';         quantityLimit = $null; eligibility = 'Bao gồm bữa sáng buffet mỗi ngày tại nhà hàng Grand Horizon.';       usageUnit = 'SERVICE_UNIT';  requiresReservation = $true; usagePolicy = 'UNLIMITED'; serviceUnitCode = 'MEAL' },
+    @{ resourceType = 'SERVICE';   resourceId = $svcIds.buffetLunch;     inclusion = 'INCLUDED';         quantityLimit = $null; eligibility = 'Bao gồm bữa trưa buffet phong vị Á - Âu suốt hành trình.';         usageUnit = 'SERVICE_UNIT';  requiresReservation = $true; usagePolicy = 'UNLIMITED'; serviceUnitCode = 'MEAL' },
+    @{ resourceType = 'SERVICE';   resourceId = $svcIds.dinnerAlaCarte;  inclusion = 'INCLUDED';         quantityLimit = $null; eligibility = 'Bao gồm trọn gói bữa tối gọi món thượng hạng tại Bistro.';         usageUnit = 'SERVICE_UNIT';  requiresReservation = $true; usagePolicy = 'UNLIMITED'; serviceUnitCode = 'MEAL' },
+    @{ resourceType = 'SERVICE';   resourceId = $svcIds.housekeeping;    inclusion = 'INCLUDED';         quantityLimit = $null; eligibility = 'Dọn phòng 2 lần/ngày và chuẩn bị tiện nghi hạng Suite.';           usageUnit = 'SERVICE_UNIT';  requiresReservation = $true; usagePolicy = 'UNLIMITED'; serviceUnitCode = 'VISIT' },
+    @{ resourceType = 'SERVICE';   resourceId = $svcIds.wifi;            inclusion = 'INCLUDED';         quantityLimit = $null; eligibility = 'Wi-Fi không giới hạn suốt hải trình cho thiết bị cá nhân.';        usageUnit = 'SERVICE_UNIT';  requiresReservation = $true; usagePolicy = 'UNLIMITED'; serviceUnitCode = 'DAY' },
+    @{ resourceType = 'SERVICE';   resourceId = $svcIds.coffee;          inclusion = 'INCLUDED';         quantityLimit = $null; eligibility = 'Thưởng thức cà phê & đồ uống không giới hạn tại Moonlight Lounge.'; usageUnit = 'SERVICE_UNIT';  requiresReservation = $true; usagePolicy = 'UNLIMITED'; serviceUnitCode = 'CUP' },
+    @{ resourceType = 'SERVICE';   resourceId = $svcIds.massage;         inclusion = 'LIMITED_INCLUDED'; quantityLimit = 2;     eligibility = 'Tặng tối đa 2 buổi trị liệu massage thư giãn tại Lotus Spa.';      usageUnit = 'SERVICE_UNIT';  requiresReservation = $true; usagePolicy = 'LIMITED';   serviceUnitCode = 'SESSION' },
+    @{ resourceType = 'SERVICE';   resourceId = $svcIds.laundry;         inclusion = 'LIMITED_INCLUDED'; quantityLimit = 5;     eligibility = 'Miễn phí giặt ủi tối đa 5 món trang phục trong chuyến đi.';        usageUnit = 'SERVICE_UNIT';  requiresReservation = $true; usagePolicy = 'LIMITED';   serviceUnitCode = 'ITEM' },
+    @{ resourceType = 'ACTIVITY';  resourceId = $actIds.sunriseYoga;     inclusion = 'INCLUDED';         quantityLimit = $null; eligibility = 'Tham gia lớp Yoga bình minh trên boong thượng tầng 10.';          usageUnit = 'PARTICIPATION'; requiresReservation = $true; usagePolicy = 'UNLIMITED'; serviceUnitCode = $null },
+    @{ resourceType = 'ACTIVITY';  resourceId = $actIds.folkMusic;       inclusion = 'INCLUDED';         quantityLimit = $null; eligibility = 'Ghế ưu tiên xem biểu diễn nhạc dân tộc tại nhà hát Starlight.';     usageUnit = 'PARTICIPATION'; requiresReservation = $true; usagePolicy = 'UNLIMITED'; serviceUnitCode = $null },
+    @{ resourceType = 'ACTIVITY';  resourceId = $actIds.welcomeGala;     inclusion = 'INCLUDED';         quantityLimit = $null; eligibility = 'Khu vực VIP đêm tiệc Gala chào mừng thuyền trưởng.';               usageUnit = 'PARTICIPATION'; requiresReservation = $true; usagePolicy = 'UNLIMITED'; serviceUnitCode = $null },
+    @{ resourceType = 'ACTIVITY';  resourceId = $actIds.cookingClass;    inclusion = 'INCLUDED';         quantityLimit = $null; eligibility = 'Bao gồm suất tham gia Workshop nấu món Việt cùng bếp trưởng.';     usageUnit = 'PARTICIPATION'; requiresReservation = $true; usagePolicy = 'UNLIMITED'; serviceUnitCode = $null },
+    @{ resourceType = 'ACTIVITY';  resourceId = $actIds.acoustic;        inclusion = 'INCLUDED';         quantityLimit = $null; eligibility = 'Đặt bàn ưu tiên đêm nhạc Acoustic tại Moonlight Jazz Lounge.';     usageUnit = 'PARTICIPATION'; requiresReservation = $true; usagePolicy = 'UNLIMITED'; serviceUnitCode = $null },
+    @{ resourceType = 'EXCURSION'; resourceId = $exIds.hoianWalk;        inclusion = 'INCLUDED';         quantityLimit = $null; eligibility = 'Bao gồm trọn gói tour đi bộ khám phá phố cổ Hội An (ngày 3).';    usageUnit = 'PARTICIPATION'; requiresReservation = $true; usagePolicy = 'UNLIMITED'; serviceUnitCode = $null },
+    @{ resourceType = 'EXCURSION'; resourceId = $exIds.marbleMtn;        inclusion = 'INCLUDED';         quantityLimit = $null; eligibility = 'Bao gồm tour tham quan danh thắng Ngũ Hành Sơn tại Đà Nẵng.';      usageUnit = 'PARTICIPATION'; requiresReservation = $true; usagePolicy = 'UNLIMITED'; serviceUnitCode = $null },
+    @{ resourceType = 'EXCURSION'; resourceId = $exIds.halongBoat;       inclusion = 'OPTIONAL';         quantityLimit = $null; eligibility = 'Tùy chọn tham quan vịnh Hạ Long bằng tàu địa phương tại cảng đi.'; usageUnit = 'PARTICIPATION'; requiresReservation = $true; usagePolicy = $null;        serviceUnitCode = $null },
+    @{ resourceType = 'EXCURSION'; resourceId = $exIds.halongCave;       inclusion = 'OPTIONAL';         quantityLimit = $null; eligibility = 'Tùy chọn khám phá hang Sửng Sốt tại vịnh Hạ Long.';                usageUnit = 'PARTICIPATION'; requiresReservation = $true; usagePolicy = $null;        serviceUnitCode = $null }
+)
 
 function New-PublishedPackageTemplate {
-    param([string]$Code, [string]$Name, [string]$ShipId, [string[]]$CabinTypes)
+    param([string]$Code, [string]$Name, [string]$Description, [string]$ShipId, [string[]]$CabinTypes, [array]$Benefits)
     $created = Invoke-Api -Method POST -Path '/cruise-package-templates/with-version' -Token $tokens.asm -Body @{
         code    = $Code
         version = @{
             expectedTemplateRevision = 0
             name                     = $Name
-            description              = 'Gói tiêu chuẩn dùng cho bộ dữ liệu demo CASMS.'
+            description              = $Description
             sourceShipId             = $ShipId
             cabinTypes               = $CabinTypes
-            benefits                 = $demoBenefits
+            benefits                 = $Benefits
         }
     }
     $verId = [string]$created.version.id
@@ -294,23 +519,38 @@ function Confirm-ShipCabinMapping {
     }
 }
 
-$tplParadise = New-PublishedPackageTemplate -Code 'DEMO-PKG-PARADISE' -Name 'Gói Suite Tiêu Chuẩn OceVie (Demo)' -ShipId $shipParadiseId -CabinTypes @('SUITE')
-$tplCatalog  = New-PublishedPackageTemplate -Code 'DEMO-PKG-CATALOG'  -Name 'Gói Cabin Tiêu Chuẩn Demo' -ShipId $shipCatalogId  -CabinTypes @('INTERIOR', 'OCEAN_VIEW', 'BALCONY', 'SUITE')
-Confirm-ShipCabinMapping -ShipId $shipParadiseId
-Confirm-ShipCabinMapping -ShipId $shipCatalogId
-$tplParadiseVerId = $tplParadise.versionId
-$tplCatalogVerId  = $tplCatalog.versionId
-$paradiseSuiteCat = $tplParadise.suiteCategory
-$catalogSuiteCat  = $tplCatalog.suiteCategory
-Write-Host "    Published Package Templates & Confirmed Cabin Mappings: Paradise=$tplParadiseVerId, Catalog=$tplCatalogVerId" -ForegroundColor DarkGray
+$tplParadise    = New-PublishedPackageTemplate -Code 'DEMO-PKG-PARADISE'     -Name 'Gói Suite Tiêu Chuẩn OceVie'                 -Description 'Gói tiêu chuẩn gồm ẩm thực buffet, tiện ích phòng, giải trí trên tàu và tour phố cổ Hội An.' -ShipId $shipParadiseId -CabinTypes @('SUITE') -Benefits $standardBenefits
+$tplParadiseVip = New-PublishedPackageTemplate -Code 'DEMO-PKG-PARADISE-VIP' -Name 'Gói Suite Toàn Diện OceVie (All-Inclusive)' -Description 'Trải nghiệm trọn gói cao cấp: bữa tối Bistro, Wi-Fi không giới hạn, Lotus Spa, workshop và đầy đủ tour tham quan bờ.' -ShipId $shipParadiseId -CabinTypes @('SUITE') -Benefits $premiumBenefits
+$tplCatalog     = New-PublishedPackageTemplate -Code 'DEMO-PKG-CATALOG'      -Name 'Gói Cabin Tiêu Chuẩn Demo'                   -Description 'Gói tiêu chuẩn dùng cho bộ dữ liệu demo CASMS.' -ShipId $shipCatalogId  -CabinTypes @('INTERIOR', 'OCEAN_VIEW', 'BALCONY', 'SUITE') -Benefits $standardBenefits
+$tplParadiseVerId    = $tplParadise.versionId
+$tplParadiseVipVerId = $tplParadiseVip.versionId
+$tplCatalogVerId     = $tplCatalog.versionId
+$paradiseSuiteCat    = $tplParadise.suiteCategory
+$paradiseVipSuiteCat = $tplParadiseVip.suiteCategory
+$catalogSuiteCat     = $tplCatalog.suiteCategory
+Write-Host "    Published Package Templates: ParadiseStd=$tplParadiseVerId, ParadiseVip=$tplParadiseVipVerId, Catalog=$tplCatalogVerId" -ForegroundColor DarkGray
 
 # 3c. Seed active Operational Regulations (3 GLOBAL + 2 CRUISE) BEFORE building cruises so readiness fingerprints stay 100% valid
 $regNowUtc = (Get-Date).ToUniversalTime()
 $regFrom   = Format-UtcIso ($regNowUtc.AddDays(-30))
 $regTo     = Format-UtcIso ($regNowUtc.AddDays(365))
 
+$existingRegsPage = Invoke-Api -Method GET -Path '/operational-regulations?size=100' -Token $tokens.ops
+$existingRegs = if ($null -ne $existingRegsPage -and ($existingRegsPage.PSObject.Properties.Name -contains 'content')) { @($existingRegsPage.content) } elseif ($null -ne $existingRegsPage) { @($existingRegsPage) } else { @() }
+
 function New-ActiveRegulation {
     param([string]$Name, [string]$Desc, [string]$Type, [string]$Scope, [string]$Value, [string]$Unit)
+    $existing = $existingRegs | Where-Object { $_.regulationType -eq $Type -and $_.scope -eq $Scope -and $_.status -eq 'ACTIVE' } | Select-Object -First 1
+    if ($existing) {
+        return [string]$existing.regulationId
+    }
+    $existingDraft = $existingRegs | Where-Object { $_.regulationType -eq $Type -and $_.scope -eq $Scope -and $_.status -eq 'DRAFT' } | Select-Object -First 1
+    if ($existingDraft) {
+        try {
+            [void](Invoke-Api -Method PATCH -Path "/operational-regulations/$($existingDraft.regulationId)/activate" -Token $tokens.ops)
+        } catch {}
+        return [string]$existingDraft.regulationId
+    }
     $reg = Invoke-Api -Method POST -Path '/operational-regulations' -Token $tokens.ops -Body @{
         name           = $Name
         description    = $Desc
@@ -350,7 +590,8 @@ function New-DemoCruise {
         [decimal]$PriceVnd,
         [int]$ExpectedPassengers,
         [ValidateSet('DRAFT', 'SUBMITTED', 'READY', 'OPEN_FOR_SALE')]
-        [string]$TargetStage
+        [string]$TargetStage,
+        [array]$ExtraOffers = @()
     )
 
     Write-Host "  -> Creating cruise $BusinessCode ($TargetStage)..." -ForegroundColor White
@@ -379,15 +620,7 @@ function New-DemoCruise {
         expectedRevision = [long]$budget.revision
         amountVnd        = '25000000'
     }
-    $budget = Invoke-Api -Method POST -Path "/cruise/$cruiseId/preparation/operating-budget/submit" -Token $tokens.crm -Body @{
-        expectedRevision       = [long]$budget.revision
-        expectedReviewRevision = [long]$budget.reviewRevision
-    }
-    [void](Invoke-Api -Method POST -Path "/cruise/$cruiseId/preparation/operating-budget/review" -Token $tokens.ops -Body @{
-        expectedReviewRevision = [long]$budget.reviewRevision
-        decision               = 'APPROVE'
-        reason                 = "Phê duyệt ngân sách vận hành cho chuyến demo $BusinessCode"
-    })
+    # Operating budget is now submitted and reviewed together with the cruise plan (OPERATING_BUDGET_REVIEW_RETIRED)
 
     # CRM sends work handoff to ASM -> ASM accepts so ASM has authorized scope on this cruise
     $panel = Invoke-Api -Method POST -Path "/cruise-work/$cruiseId/ASM" -Token $tokens.crm -Body @{
@@ -413,46 +646,59 @@ function New-DemoCruise {
         guidanceClosesAt = (Format-UtcIso $guidanceCloses)
     }
 
-    # Configure Cruise Package Offer + VND Price + Submit (ASM)
+    # Configure Cruise Package Offer(s) + VND Price (ASM)
     # Note: offer publish happens AFTER OPS approves plan & price (FARE_OFFER_INELIGIBLE requires approved price)
-    $offerView = Invoke-Api -Method POST -Path "/cruise/$cruiseId/cruise-package-offers" -Token $tokens.asm -Body @{
-        templateVersionId = $TemplateVersionId
-        logicalCategory   = $LogicalCategory.name
-        logicalCategoryId = $LogicalCategory.id
-        proposedCabinType = $CabinType
-        salesStart        = (Format-UtcIso $BookingOpensUtc)
-        salesEnd          = (Format-UtcIso $BookingClosesUtc)
-    }
-    $offerId = [string]$offerView.offer.id
-    $offerRev = [long]$offerView.offer.revision
+    $allOfferSpecs = @(
+        @{
+            templateVersionId = $TemplateVersionId
+            logicalCategory   = $LogicalCategory
+            cabinType         = $CabinType
+            priceVnd          = $PriceVnd
+        }
+    ) + @($ExtraOffers)
 
-    $offerView = Invoke-Api -Method POST -Path "/cruise/$cruiseId/cruise-package-offers/$offerId/prices" -Token $tokens.asm -Body @{
-        expectedOfferRevision = $offerRev
-        amount                = $PriceVnd
-    }
-    $priceRow = @($offerView.prices | Select-Object -Last 1)[0]
-    $priceId = [string]$priceRow.id
-    $priceRev = [long]$priceRow.revision
+    $createdOffers = @()
+    foreach ($spec in $allOfferSpecs) {
+        $ov = Invoke-Api -Method POST -Path "/cruise/$cruiseId/cruise-package-offers" -Token $tokens.asm -Body @{
+            templateVersionId = $spec.templateVersionId
+            logicalCategory   = $spec.logicalCategory.name
+            logicalCategoryId = $spec.logicalCategory.id
+            proposedCabinType = $spec.cabinType
+            salesStart        = (Format-UtcIso $BookingOpensUtc)
+            salesEnd          = (Format-UtcIso $BookingClosesUtc)
+        }
+        $oId = [string]$ov.offer.id
+        $oRev = [long]$ov.offer.revision
 
-    $offerView = Invoke-Api -Method POST -Path "/cruise/$cruiseId/cruise-package-offers/$offerId/prices/$priceId/submit" -Token $tokens.asm -Body @{
-        expectedRevision = $priceRev
-        reason           = 'Đề xuất mức giá demo chuẩn VND'
+        $ov = Invoke-Api -Method POST -Path "/cruise/$cruiseId/cruise-package-offers/$oId/prices" -Token $tokens.asm -Body @{
+            expectedOfferRevision = $oRev
+            amount                = $spec.priceVnd
+        }
+        $pRow = @($ov.prices | Select-Object -Last 1)[0]
+        $createdOffers += @{
+            offerId = $oId
+            priceId = [string]$pRow.id
+            priceVnd = $spec.priceVnd
+        }
     }
-    $approvedPriceId = $priceId
+    $offerId = $createdOffers[0].offerId
+    $approvedPriceId = $createdOffers[0].priceId
 
     # ASM completes handoff back to CRM
     [void](Invoke-Api -Method PUT -Path "/cruise-work/$cruiseId/ASM" -Token $tokens.asm -Body @{
         action   = 'COMPLETE'
         revision = [long]$acceptedTask.revision
-        response = "Đã phát hành gói du thuyền và đề xuất giá $PriceVnd VND cho $BusinessCode."
+        response = "Đã phát hành $($createdOffers.Count) gói du thuyền và đề xuất giá cho $BusinessCode."
     })
 
-    # CRM selects the package offer in the cruise plan
+    # CRM selects all configured package offers in the cruise plan
     $pkgSel = Invoke-Api -Method GET -Path "/cruise-plans/$cruiseId/cruise-packages" -Token $tokens.crm
     [void](Invoke-Api -Method PUT -Path "/cruise-plans/$cruiseId/cruise-packages" -Token $tokens.crm -Body @{
         expectedSelectionRevision = [long]$pkgSel.selectionRevision
         selections                = @(
-            @{ offerId = $offerId; priceRevisionId = $approvedPriceId }
+            foreach ($co in $createdOffers) {
+                @{ offerId = $co.offerId; priceRevisionId = $co.priceId }
+            }
         )
     })
 
@@ -482,6 +728,17 @@ function New-DemoCruise {
             planBlockers    = @($plan.planBlockers)
         }
     }
+
+    # DEMO-ONLY fixture (isolated casms_demo): staffing evidence is out of scope for the booking/payment/check-in demo.
+    # Record a planner-confirmed staffing request so plan submission can proceed without the multi-role HR/ship staffing workflow.
+    $staffingSql = @"
+INSERT INTO "StaffingRequest" (cruise_id, schedule_revision, status, requested_by, planner_confirmed_by, hr_submitted_by, ship_confirmed_by, workflow_version, asm_program_workflow)
+SELECT c.cruise_id, c.revision, 'PLANNER_CONFIRMED', c.preparation_coordinator_id, c.preparation_coordinator_id, 'a0000000-0000-0000-0000-000000000017', 'a0000000-0000-0000-0000-000000000003', 'LEGACY', true
+FROM "Cruise" c
+WHERE c.cruise_id = '$cruiseId'
+  AND NOT EXISTS (SELECT 1 FROM "StaffingRequest" r WHERE r.cruise_id = c.cruise_id AND r.status NOT IN ('CANCELLED','RETURNED'));
+"@
+    [void](Invoke-DemoSql $staffingSql)
 
     # CRM submits plan + coordinator dossier sections
     $prep = Invoke-Api -Method GET -Path "/cruise/$cruiseId/preparation" -Token $tokens.crm
@@ -521,17 +778,10 @@ function New-DemoCruise {
     }
 
     $offersAfter = @(Invoke-Api -Method GET -Path "/cruise/$cruiseId/cruise-package-offers" -Token $tokens.ops)
-    $myOffer = ($offersAfter | Where-Object { $_.offer.id -eq $offerId } | Select-Object -First 1)
-    if ($myOffer) {
-        $pRow = ($myOffer.prices | Where-Object { $_.id -eq $approvedPriceId } | Select-Object -First 1)
-        if ($pRow -and $pRow.status -eq 'SUBMITTED') {
-            $myOffer = Invoke-Api -Method POST -Path "/cruise/$cruiseId/cruise-package-offers/$offerId/prices/$approvedPriceId/approve" -Token $tokens.ops -Body @{
-                expectedRevision = [long]$pRow.revision
-                reason           = 'Phê duyệt giá mở bán demo'
-            }
-        }
-        if ($myOffer.offer.status -ne 'PUBLISHED') {
-            [void](Invoke-Api -Method POST -Path "/cruise/$cruiseId/cruise-package-offers/$offerId/publish" -Token $tokens.asm -Body @{
+    foreach ($co in $createdOffers) {
+        $myOffer = ($offersAfter | Where-Object { $_.offer.id -eq $co.offerId } | Select-Object -First 1)
+        if ($myOffer -and $myOffer.offer.status -ne 'PUBLISHED') {
+            [void](Invoke-Api -Method POST -Path "/cruise/$cruiseId/cruise-package-offers/$($co.offerId)/publish" -Token $tokens.asm -Body @{
                 expectedRevision = [long]$myOffer.offer.revision
             })
         }
@@ -559,15 +809,30 @@ function New-DemoCruise {
     }
 
     # OPS opens for sale (Step 3) — pass identical saleScope & selectedCruisePackageOfferIds to sale-readiness so fingerprint matches
-    $saleReady = Invoke-Api -Method GET -Path "/cruise/$cruiseId/sale-readiness?saleScope=WHOLE_CRUISE&selectedCruisePackageOfferIds=$offerId" -Token $tokens.ops
+    $selectedOfferIdsQuery = ($createdOffers | ForEach-Object { "selectedCruisePackageOfferIds=$($_.offerId)" }) -join '&'
+    $saleReady = Invoke-Api -Method GET -Path "/cruise/$cruiseId/sale-readiness?saleScope=WHOLE_CRUISE&$selectedOfferIdsQuery" -Token $tokens.ops
     [void](Invoke-Api -Method POST -Path "/cruise/$cruiseId/open-sale" -Token $tokens.ops -Body @{
         expectedRevision       = [long]$saleReady.cruiseRevision
         saleScope              = 'WHOLE_CRUISE'
         packageIds             = @()
-        cruisePackageOfferIds  = @($offerId)
+        cruisePackageOfferIds  = @($createdOffers | ForEach-Object { $_.offerId })
         fingerprint            = [string]$saleReady.fingerprint
         eventIdentity          = "demo-open-sale-$BusinessCode"
     })
+
+    # Transition materialized OnboardActivity and ShoreExcursion occurrences to OPEN so package benefits & registrations are live
+    $actRows = Invoke-DemoSql "SELECT onboard_activity_id FROM `"OnboardActivity`" WHERE cruise_id = '$cruiseId' AND catalog_entry = false AND status = 'PLANNED';"
+    if ($actRows) {
+        foreach ($actId in @($actRows -split "`r?`n" | Where-Object { $_ -match '^[0-9a-f-]+$' })) {
+            [void](Invoke-Api -Method POST -Path "/activities/$actId/actions/open" -Token $tokens.asm)
+        }
+    }
+    $exRows = Invoke-DemoSql "SELECT e.shore_excursion_id FROM `"ShoreExcursion`" e JOIN `"CruiseStop`" s USING(cruise_stop_id) JOIN `"Itinerary`" i USING(itinerary_id) WHERE i.cruise_id = '$cruiseId' AND e.status = 'PLANNED';"
+    if ($exRows) {
+        foreach ($exId in @($exRows -split "`r?`n" | Where-Object { $_ -match '^[0-9a-f-]+$' })) {
+            [void](Invoke-Api -Method PATCH -Path "/shore-excursions/$exId/confirm" -Token $tokens.asm)
+        }
+    }
 
     # Assign booking_agent and checkin_staff to OPEN_FOR_SALE cruises so both roles have operational scope in API & WebAdmin UI
     $assignStaffSql = @"
@@ -643,7 +908,7 @@ $cruiseReady = New-DemoCruise `
     -ExpectedPassengers 12 `
     -TargetStage 'READY'
 
-# Scenario B2 + C: OPEN_FOR_SALE (Publicly bookable, 14 days out, 12+ cabins free after 2 demo bookings)
+# Scenario B2 + C: OPEN_FOR_SALE (Publicly bookable, 14 days out, 2 Suite packages with rich benefits, 12+ cabins free after 2 demo bookings)
 $cruiseSale = New-DemoCruise `
     -BusinessCode 'DEMO-SALE' `
     -CruiseName 'Hải trình Hạ Long - Đà Nẵng OceVie (Đang mở bán)' `
@@ -656,7 +921,15 @@ $cruiseSale = New-DemoCruise `
     -BookingClosesUtc ($baseDayUtc.AddDays(12)) `
     -PriceVnd 11500000 `
     -ExpectedPassengers 12 `
-    -TargetStage 'OPEN_FOR_SALE'
+    -TargetStage 'OPEN_FOR_SALE' `
+    -ExtraOffers @(
+        @{
+            templateVersionId = $tplParadiseVipVerId
+            logicalCategory   = $paradiseVipSuiteCat
+            cabinType         = 'SUITE'
+            priceVnd          = 14900000
+        }
+    )
 
 Write-Host '[Demo Seed] 5/7 Building Scenario C bookings (DEMO-PAY-01 pending VietQR & DEMO-PAID-01 paid)...' -ForegroundColor Cyan
 

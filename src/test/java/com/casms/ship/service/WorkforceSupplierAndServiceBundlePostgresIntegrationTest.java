@@ -68,6 +68,61 @@ class WorkforceSupplierAndServiceBundlePostgresIntegrationTest {
     @Autowired SupplierService supplierService;
 
     @Test
+    void legacyCaptainRepresentativeDoesNotRejectWholeCrewPackageOrDuplicateCaptain() throws Exception {
+        String uniq=UUID.randomUUID().toString().substring(0,8);
+        User crm=createUser("crm_crew",Role.CRUISE_MANAGER);
+        Ship ship=createShip(uniq,crm.getUserId());
+        Cruise cruise=createDraftCruise(ship,crm,uniq);
+        UUID supplier=UUID.randomUUID(),contract=UUID.randomUUID(),offering=UUID.randomUUID(),team=UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO "Supplier" (supplier_id,supplier_name,supplier_type,status,verification_status,
+                    engagement_type,contact_name,created_at,updated_at)
+                VALUES (?,?,'CREW_SUPPLY','ACTIVE','VERIFIED','SHORT_TERM','Local test',now(),now())
+                """,supplier,"Local crew "+uniq);
+        jdbc.update("INSERT INTO \"SupplierCapability\" (supplier_id,capability) VALUES (?,'CREW_SUPPLY')",supplier);
+        jdbc.update("""
+                INSERT INTO "SupplierContract" (contract_id,supplier_id,contract_code,valid_from,valid_to,terms,
+                    status,engagement_type,signed_on,document_ref)
+                VALUES (?,?,?,current_date-1,current_date+365,'Local fixture','ACTIVE','SHORT_TERM',current_date-1,'Local fixture')
+                """,contract,supplier,"LOCAL-CON-"+uniq);
+        jdbc.update("""
+                INSERT INTO "SupplierContractOffering" (offering_id,contract_id,offering_code,workforce_position,
+                    unit,unit_cost,currency,max_quantity,cost_component,workforce_group,headcount_per_package,
+                    role_counts,package_status)
+                VALUES (?,?,?,'CAPTAIN','TEAM_DAY',10000000,'VND',1,'ALL_IN','SHIP_CREW',3,
+                    '{"CAPTAIN":1,"ENGINEER":1,"DECK_OFFICER":1}'::jsonb,'ACTIVE')
+                """,offering,contract,"LOCAL-OFF-"+uniq);
+        jdbc.update("""
+                INSERT INTO "SupplierWorkforceTeam" (team_id,supplier_id,team_code,team_name,team_type,offering_id,
+                    traffic_scope,min_passengers,max_passengers,min_trip_days,max_trip_days,planned_headcount,
+                    role_counts,pricing_unit,reference_unit_cost_vnd,evidence,status)
+                VALUES (?,?,?,'Local crew','SHIP_CREW',?,'DOMESTIC',0,400,1,30,3,
+                    '{"CAPTAIN":1,"ENGINEER":1,"DECK_OFFICER":1}'::jsonb,'TEAM_DAY',10000000,'Local fixture','ACTIVE')
+                """,team,supplier,"LOCAL-TEAM-"+uniq,offering);
+        String body="{\"teamId\":\""+team+"\",\"expectedTeamRevision\":1}";
+        mvc.perform(post("/cruise-plans/{id}/supplier-workforce",cruise.getCruiseId())
+                .header(HttpHeaders.AUTHORIZATION,tokenFor(crm)).contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.headcount").value(3));
+        assertEquals(1,jdbc.queryForObject("SELECT count(*) FROM \"CruiseSupplyAssignment\" WHERE cruise_id=? AND workforce_team_id=?",Integer.class,cruise.getCruiseId(),team));
+        // Another full crew package is still blocked by the unique-captain guard.
+        UUID second=UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO "SupplierWorkforceTeam" (team_id,supplier_id,team_code,team_name,team_type,offering_id,
+                    traffic_scope,min_passengers,max_passengers,min_trip_days,max_trip_days,planned_headcount,
+                    role_counts,pricing_unit,reference_unit_cost_vnd,evidence,status)
+                SELECT ?,supplier_id,team_code||'-2',team_name,team_type,offering_id,traffic_scope,min_passengers,
+                    max_passengers,min_trip_days,max_trip_days,planned_headcount,role_counts,pricing_unit,
+                    reference_unit_cost_vnd,evidence,status FROM "SupplierWorkforceTeam" WHERE team_id=?
+                """,second,team);
+        mvc.perform(post("/cruise-plans/{id}/supplier-workforce",cruise.getCruiseId())
+                .header(HttpHeaders.AUTHORIZATION,tokenFor(crm)).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"teamId\":\""+second+"\",\"expectedTeamRevision\":1}"))
+                .andExpect(status().isConflict());
+        assertEquals(1,jdbc.queryForObject("SELECT count(*) FROM \"CruiseSupplyAssignment\" WHERE cruise_id=?",Integer.class,cruise.getCruiseId()));
+    }
+
+    @Test
     void simplifyAtomicSaveApplyAndSuccessorPreserveOldEvidence() throws Exception {
         String uniq=UUID.randomUUID().toString().substring(0,8);
         User ops=createUser("ops_simplify",Role.OPERATIONS_MANAGER);
@@ -348,6 +403,13 @@ class WorkforceSupplierAndServiceBundlePostgresIntegrationTest {
         User shipMgr = createUser("sm_mgr", Role.SHIP_MANAGER);
         User opsMgr = createUser("ops_mgr", Role.OPERATIONS_MANAGER);
         User opsMgr2 = createUser("ops_mgr2", Role.OPERATIONS_MANAGER);
+        // Current manager eligibility requires an actual active Employee, not only an active User.
+        for (User manager : java.util.List.of(fin, shipMgr, opsMgr, opsMgr2)) {
+            jdbc.update("""
+                    INSERT INTO "Employee" (user_id,employee_code,full_name,status,created_by)
+                    VALUES (?,?,?,'ACTIVE',?)
+                    """,manager.getUserId(),"EMP-"+manager.getUsername(),manager.getUsername(),crm.getUserId());
+        }
         String crmToken = tokenFor(crm);
 
         Ship ship1 = createShip(uniq + "1", opsMgr.getUserId());
@@ -413,6 +475,49 @@ class WorkforceSupplierAndServiceBundlePostgresIntegrationTest {
         assertFalse(safetyBooked.canProceed());
         assertTrue(safetyBooked.blockingCategories().contains("CONFIRMED_BOOKINGS"));
         assertTrue(safetyBooked.actionableBlockers().stream().anyMatch(b -> "CONFIRMED_BOOKINGS".equals(b.code())));
+    }
+
+    @Test
+    void shipReviewReadsIncompleteV3PlanThroughRealPostgresAndScopedHttp() throws Exception {
+        String uniq=UUID.randomUUID().toString().substring(0,8);
+        User crm=createUser("crm_review",Role.CRUISE_MANAGER);
+        Ship ship=createShip(uniq,crm.getUserId());
+        Cruise cruise=createDraftCruise(ship,crm,uniq);
+        UUID request=UUID.randomUUID(),service=UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO "StaffingRequest" (request_id,cruise_id,schedule_revision,status,revision,requested_by,
+                    workflow_version,asm_program_workflow,ship_review_workflow)
+                VALUES (?,?,1,'PENDING_SHIP_REVIEW',0,?,'V3',true,true)
+                """,request,cruise.getCruiseId(),crm.getUserId());
+        jdbc.update("""
+                INSERT INTO "Service" (service_id,service_code,service_name,service_type,price,currency_code,
+                    unit_code,status,created_at,updated_at)
+                VALUES (?,?,'Local review service','SPA',250000,'VND','SESSION','ACTIVE',now(),now())
+                """,service,"REV-"+uniq);
+        jdbc.update("INSERT INTO \"CruisePlannedService\" (cruise_id,service_id) VALUES (?,?)",cruise.getCruiseId(),service);
+        UUID model=UUID.randomUUID(),deck=UUID.randomUUID(),area=UUID.randomUUID(),terminal=UUID.randomUUID();
+        jdbc.update("INSERT INTO \"Deck\" (deck_id,ship_id,deck_number,deck_name,created_at,updated_at) VALUES (?,?,1,'Review deck',now(),now())",deck,ship.getShipId());
+        jdbc.update("""
+                INSERT INTO "ShipModel" (ship_model_id,ship_id,version,file_uri,file_format,status)
+                VALUES (?,?,'1','https://casms.test/review.glb','GLB','READY')
+                """,model,ship.getShipId());
+        jdbc.update("""
+                INSERT INTO "ShipModelObject" (ship_model_object_id,ship_model_id,node_key,display_name,object_type,deck_id,area_usage)
+                VALUES (?,?,'REVIEW','Review area','FACILITY',?,'SERVICE')
+                """,area,model,deck);
+        jdbc.update("""
+                INSERT INTO "PosTerminal" (terminal_id,ship_id,area_object_id,terminal_code,terminal_name,secret_hash,permissions,enabled)
+                VALUES (?,?,?,?,'Review POS','local-only',ARRAY['SERVICE_READ']::text[],true)
+                """,terminal,ship.getShipId(),area,"POS-REV-"+uniq);
+        jdbc.update("INSERT INTO \"PosTerminalArea\" (terminal_id,area_object_id,enabled) VALUES (?,?,true)",terminal,area);
+        jdbc.update("INSERT INTO \"StaffingActiveArea\" (request_id,area_id,terminal_id) VALUES (?,?,?)",request,area,terminal);
+        mvc.perform(get("/cruises/staffing-requests/{id}/review-details",request)
+                .header(HttpHeaders.AUTHORIZATION,tokenFor(crm)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.request.cruiseId").value(cruise.getCruiseId().toString()))
+                .andExpect(jsonPath("$.data.plannedServices",hasSize(1)))
+                .andExpect(jsonPath("$.data.areas",hasSize(1)))
+                .andExpect(jsonPath("$.data.terminalOptions",hasSize(1)));
     }
 
     @Test
