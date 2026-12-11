@@ -418,10 +418,13 @@ public class StaffingWorkflowService {
                     Long.class, cruiseId);
             if (count != 1) throw conflict("STAFFING_ASSIGNED_MANAGER_REQUIRED");
         }
-        List<String> workforceBlockers = CruiseSupplierWorkforceService.readinessBlockers(jdbc, cruiseId, false);
+        // BR-01 / BR-06: At preparation submission, validate only preparation-stage workforce constraints
+        // (selected packages validity & non-ambiguous config); do NOT block submission on missing OPS-approved
+        // requirement or incomplete outsourced workforce handover that occurs in later stages.
+        List<String> workforceBlockers = CruiseSupplierWorkforceService.preparationBlockers(jdbc, cruiseId, false);
         if (!workforceBlockers.isEmpty()) {
             throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "CRUISE_WORKFORCE_INCOMPLETE",
-                    "Chưa đủ đội nhân lực thuê ngoài (thuyền trưởng, đội tàu, buồng phòng) trước khi bàn giao: "
+                    "Gói nhân lực thuê ngoài đã chọn hoặc cấu hình định biên có lỗi cần xử lý trước khi gửi chuẩn bị: "
                             + String.join(", ", workforceBlockers));
         }
         String initialStatus = "PENDING_ASM";
