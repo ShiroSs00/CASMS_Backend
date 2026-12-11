@@ -57,6 +57,13 @@ public class CruisePreparationService {
     private final ObjectMapper mapper;
     private final ItineraryProgramPolicy programPolicy;
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private CruiseEconomicsCalculationService economicsCalculator;
+
+    private CruiseEconomicsCalculationService economicsEngine() {
+        return economicsCalculator != null ? economicsCalculator : new CruiseEconomicsCalculationService(jdbc, mapper);
+    }
+
     private CasmsPrincipal currentActor() {
         var auth = SecurityContextHolder.getContext().getAuthentication();
         return auth != null && auth.getPrincipal() instanceof CasmsPrincipal p ? p : null;
@@ -319,7 +326,47 @@ public class CruisePreparationService {
                                      BigDecimal derivedAvgOccupancy,
                                      Integer suggestedPackageCount,
                                      List<PackagePriceOption> packageOptions,
-                                     List<String> blockers) {
+                                     List<String> blockers,
+                                     String calculationMode,
+                                     String calculationStatus,
+                                     Integer packageScenarioCount,
+                                     Integer feasiblePackageCount,
+                                     Integer eligiblePackageCount,
+                                     BigDecimal averagePackageNetRevenueVnd,
+                                     BigDecimal averagePackageFulfillmentCostVnd,
+                                     BigDecimal averagePackageContributionVnd,
+                                     BigDecimal packageRevenueVnd,
+                                     BigDecimal packageCostVnd,
+                                     BigDecimal packageContributionVnd,
+                                     List<CruiseEconomicsCalculationService.PackageEconomicsItem> packageBreakdown,
+                                     BigDecimal ancillaryRevenueVnd,
+                                     BigDecimal ancillaryRevenuePerPassengerVnd,
+                                     List<CruiseEconomicsCalculationService.AncillaryEconomicsItem> ancillaryBreakdown,
+                                     Integer breakEvenPassengers,
+                                     BigDecimal targetProfitVnd,
+                                     String targetBasis,
+                                     CruiseEconomicsCalculationService.CalculationEvidence calculationEvidence,
+                                     String calculationFingerprint) {
+        public ForecastAssumption(long revision, Integer minimumOperationalPassengers,
+                                  BigDecimal forecastNetFareVnd, BigDecimal forecastAncillaryNetVnd,
+                                  String assumptionNote,
+                                  Map<String, Integer> forecastRoomsByType,
+                                  Integer forecastPackageCount,
+                                  BigDecimal forecastPackageNetVnd,
+                                  BigDecimal forecastAvgOccupancy,
+                                  BigDecimal derivedAvgOccupancy,
+                                  Integer suggestedPackageCount,
+                                  List<PackagePriceOption> packageOptions,
+                                  List<String> blockers) {
+            this(revision, minimumOperationalPassengers, forecastNetFareVnd, forecastAncillaryNetVnd,
+                    assumptionNote, forecastRoomsByType, forecastPackageCount, forecastPackageNetVnd,
+                    forecastAvgOccupancy, derivedAvgOccupancy, suggestedPackageCount, packageOptions, blockers,
+                    CruiseEconomicsCalculationService.CALCULATION_MODE_AUTOMATIC, null,
+                    null, null, null, null, null, null, null, null, null, List.of(),
+                    null, null, List.of(), null, BigDecimal.ZERO,
+                    CruiseEconomicsCalculationService.TARGET_BASIS_BREAK_EVEN, null, null);
+        }
+
         public ForecastAssumption(long revision, Integer minimumOperationalPassengers,
                                   BigDecimal forecastNetFareVnd, BigDecimal forecastAncillaryNetVnd,
                                   String assumptionNote,
@@ -395,7 +442,7 @@ public class CruisePreparationService {
         return map;
     }
 
-    RoomMixEvaluation evaluateRoomMix(
+    static RoomMixEvaluation evaluateRoomMix(
             Map<String, Integer> rawRooms,
             Map<String, CabinTypeForecastLimit> limits,
             Integer expectedPassengers) {
@@ -470,40 +517,6 @@ public class CruisePreparationService {
         return new RoomMixEvaluation(normalized, totalRooms, totalMaxCap, totalMinOcc, derivedOcc, suggestedPkg, List.copyOf(blockers));
     }
 
-    private List<PackagePriceOption> loadCruiseBundleOptions(UUID cruiseId) {
-        return jdbc.query("""
-                SELECT tp.tour_package_id, tp.package_code, tp.package_name, tp.status::text AS status,
-                       tp.price, tp.voucher_type, tp.voucher_value, tp.voucher_code, tp.voucher_max_discount
-                FROM "TourPackage" tp
-                WHERE tp.owner_cruise_id = ? AND tp.commercial_model = 'SERVICE_BUNDLE'
-                  AND tp.status::text IN ('ACTIVE', 'DRAFT', 'INACTIVE')
-                ORDER BY (tp.status::text = 'ACTIVE') DESC, tp.package_code ASC
-                """, (rs, i) -> {
-            BigDecimal gross = rs.getBigDecimal("price");
-            BigDecimal net = gross;
-            String vType = rs.getString("voucher_type");
-            BigDecimal vVal = rs.getBigDecimal("voucher_value");
-            String vCode = rs.getString("voucher_code");
-            BigDecimal vMax = rs.getBigDecimal("voucher_max_discount");
-            if (gross != null && gross.signum() > 0 && vType != null && vVal != null && vVal.signum() > 0
-                    && (vCode == null || vCode.isBlank())) {
-                BigDecimal disc = "PERCENT".equalsIgnoreCase(vType)
-                        ? gross.multiply(vVal).divide(BigDecimal.valueOf(100), 0, java.math.RoundingMode.HALF_UP)
-                        : vVal;
-                if (vMax != null && vMax.signum() > 0 && disc.compareTo(vMax) > 0) {
-                    disc = vMax;
-                }
-                net = gross.subtract(disc).max(BigDecimal.ZERO);
-            }
-            return new PackagePriceOption(
-                    rs.getObject("tour_package_id", UUID.class),
-                    rs.getString("package_code"),
-                    rs.getString("package_name"),
-                    net,
-                    rs.getString("status"));
-        }, cruiseId);
-    }
-
     @Transactional(readOnly = true)
     public ForecastAssumption forecastAssumption(UUID cruiseId, CasmsPrincipal actor) {
         operatingBudget(cruiseId, actor);
@@ -511,37 +524,66 @@ public class CruisePreparationService {
     }
 
     private ForecastAssumption enrichForecastAssumption(UUID cruiseId, ForecastAssumption raw) {
-        Integer expectedPax = jdbc.queryForList(
-                "SELECT expected_passenger_count FROM \"Cruise\" WHERE cruise_id=?", Integer.class, cruiseId)
-                .stream().findFirst().orElse(null);
         var limits = loadCabinForecastLimits(cruiseId);
-        var mixEval = evaluateRoomMix(raw.forecastRoomsByType(), limits, expectedPax);
-        var bundleOptions = loadCruiseBundleOptions(cruiseId);
-        List<String> blockers = new ArrayList<>(mixEval.blockers());
-        if (raw.forecastPackageCount() != null) {
-            if (raw.forecastPackageCount() < 0
-                    || (expectedPax != null && expectedPax > 0 && raw.forecastPackageCount() > expectedPax)) {
-                blockers.add("FORECAST_PACKAGE_COUNT_INVALID");
-            } else if (raw.forecastPackageCount() > 0
-                    && (raw.forecastPackageNetVnd() == null || raw.forecastPackageNetVnd().signum() <= 0)) {
-                var pricedBundles = bundleOptions.stream()
-                        .filter(b -> b.netPriceVnd() != null && b.netPriceVnd().signum() > 0).toList();
-                if (pricedBundles.size() > 1) {
-                    blockers.add("FORECAST_MULTI_PACKAGE_PRICE_REQUIRED");
-                } else if (pricedBundles.isEmpty()) {
-                    blockers.add("FORECAST_PACKAGE_PRICE_REQUIRED");
-                }
-            }
-        }
+        var calc = economicsEngine().calculate(cruiseId, raw.forecastRoomsByType(), limits);
+        var pkg = calc.packages();
+        var anc = calc.ancillary();
+        var be = calc.breakEven();
+        var mixEval = calc.roomMix();
+        var bundleOptions = pkg.packageBreakdown().stream()
+                .map(p -> new PackagePriceOption(
+                        p.packageId(), p.packageCode(), p.packageName(), p.netRevenueVnd(), p.status()))
+                .toList();
+
+        boolean completedHistorical = "COMPLETED".equalsIgnoreCase(calc.cruiseStatus());
+        Integer effectiveMinPax = completedHistorical && raw.minimumOperationalPassengers() != null
+                ? raw.minimumOperationalPassengers()
+                : be.minimumOperationalPassengers();
+        BigDecimal effectiveAncPerPax = completedHistorical && raw.forecastAncillaryNetVnd() != null
+                ? raw.forecastAncillaryNetVnd()
+                : anc.ancillaryRevenuePerPassengerVnd();
+        Integer effectivePkgCount = pkg.scenarioPackageCount();
+        BigDecimal effectivePkgNet = pkg.averagePackageNetRevenueVnd();
+        BigDecimal effectiveOcc = mixEval.derivedAvgOccupancy() != null
+                ? mixEval.derivedAvgOccupancy() : raw.forecastAvgOccupancy();
+        String note = completedHistorical && raw.assumptionNote() != null && !raw.assumptionNote().isBlank()
+                ? raw.assumptionNote()
+                : "AUTO:" + calc.calculationFingerprint();
+
         return new ForecastAssumption(
-                raw.revision(), raw.minimumOperationalPassengers(), raw.forecastNetFareVnd(),
-                raw.forecastAncillaryNetVnd(), raw.assumptionNote(),
-                raw.forecastRoomsByType(), raw.forecastPackageCount(), raw.forecastPackageNetVnd(),
-                mixEval.derivedAvgOccupancy() != null ? mixEval.derivedAvgOccupancy() : raw.forecastAvgOccupancy(),
+                raw.revision(),
+                effectiveMinPax,
+                raw.forecastNetFareVnd(),
+                effectiveAncPerPax,
+                note,
+                raw.forecastRoomsByType(),
+                effectivePkgCount,
+                effectivePkgNet,
+                effectiveOcc,
                 mixEval.derivedAvgOccupancy(),
-                mixEval.suggestedPackageCount(),
+                pkg.scenarioPackageCount(),
                 bundleOptions,
-                List.copyOf(new LinkedHashSet<>(blockers)));
+                calc.blockers(),
+                calc.calculationMode(),
+                calc.calculationStatus(),
+                pkg.scenarioPackageCount(),
+                pkg.feasiblePackageCount(),
+                pkg.eligiblePackageCount(),
+                pkg.averagePackageNetRevenueVnd(),
+                pkg.averagePackageFulfillmentCostVnd(),
+                pkg.averagePackageContributionVnd(),
+                pkg.packageRevenueVnd(),
+                pkg.packageCostVnd(),
+                pkg.packageContributionVnd(),
+                pkg.packageBreakdown(),
+                anc.ancillaryRevenueVnd(),
+                anc.ancillaryRevenuePerPassengerVnd(),
+                anc.ancillaryBreakdown(),
+                be.breakEvenPassengers(),
+                be.targetProfitVnd(),
+                be.targetBasis(),
+                calc.calculationEvidence(),
+                calc.calculationFingerprint());
     }
 
     private ForecastAssumption readForecastAssumption(UUID cruiseId) {
@@ -593,26 +635,16 @@ public class CruisePreparationService {
             throw new BusinessException(HttpStatus.CONFLICT, "STALE_REVISION",
                     "Dự báo đã được thay đổi. Tải lại trước khi lưu.");
         }
-        if (input.minimumOperationalPassengers() != null && input.minimumOperationalPassengers() <= 0) {
-            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "FORECAST_MINIMUM_PASSENGERS_INVALID",
-                    "Số khách tối thiểu vận hành phải là số nguyên dương.");
-        }
-        if (input.forecastAncillaryNetVnd() != null && input.forecastAncillaryNetVnd().signum() < 0) {
-            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "FORECAST_AMOUNT_INVALID",
-                    "Doanh thu phụ trợ bình quân không được âm.");
-        }
-        if (input.forecastNetFareVnd() != null && input.forecastNetFareVnd().signum() < 0) {
-            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "FORECAST_AMOUNT_INVALID",
-                    "Giá vé thuần dự báo không được âm.");
-        }
 
+        // ECO-01..ECO-09: Only expectedRevision and forecastRoomsByType are writable upstream inputs.
+        // Manual overrides for minimumOperationalPassengers, forecastPackageCount, forecastPackageNetVnd,
+        // forecastAncillaryNetVnd, forecastAvgOccupancy, and assumptionNote are ignored (server-derived).
         Integer expectedPax = cruise.getExpectedPassengerCount();
         Map<String, Integer> roomsToSave = null;
         BigDecimal derivedOccupancy = null;
-        int totalPlannedRooms = 0;
+        var limits = loadCabinForecastLimits(cruiseId);
 
         if (input.forecastRoomsByType() != null && !input.forecastRoomsByType().isEmpty()) {
-            var limits = loadCabinForecastLimits(cruiseId);
             var mixEval = evaluateRoomMix(input.forecastRoomsByType(), limits, expectedPax);
             for (String b : mixEval.blockers()) {
                 if ("FORECAST_ROOM_MIX_REQUIRED".equals(b)) {
@@ -655,55 +687,12 @@ public class CruisePreparationService {
                 }
             }
             roomsToSave = mixEval.normalizedRooms();
-            totalPlannedRooms = mixEval.totalPlannedRooms();
             derivedOccupancy = mixEval.derivedAvgOccupancy();
         }
 
-        Integer effectivePkgCount = input.forecastPackageCount();
-        BigDecimal effectivePkgNet = input.forecastPackageNetVnd();
-        var bundleOptions = loadCruiseBundleOptions(cruiseId);
-        var pricedBundles = bundleOptions.stream()
-                .filter(b -> b.netPriceVnd() != null && b.netPriceVnd().signum() > 0).toList();
-
-        if (effectivePkgCount == null && totalPlannedRooms > 0
-                && expectedPax != null && totalPlannedRooms <= expectedPax) {
-            if ((effectivePkgNet != null && effectivePkgNet.signum() > 0) || pricedBundles.size() == 1) {
-                effectivePkgCount = totalPlannedRooms;
-            }
-        }
-        if (effectivePkgCount != null) {
-            if (effectivePkgCount < 0) {
-                throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "FORECAST_PACKAGE_COUNT_INVALID",
-                        "Số gói dịch vụ dự kiến không được âm.");
-            }
-            if (expectedPax != null && expectedPax > 0 && effectivePkgCount > expectedPax) {
-                throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "FORECAST_PACKAGE_COUNT_INVALID",
-                        "Số gói dịch vụ dự kiến (" + effectivePkgCount
-                                + ") không được vượt quá số khách dự kiến (" + expectedPax + ").");
-            }
-            if (effectivePkgCount == 0) {
-                effectivePkgNet = BigDecimal.ZERO;
-            } else {
-                if (effectivePkgNet != null && effectivePkgNet.signum() < 0) {
-                    throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "FORECAST_PACKAGE_PRICE_INVALID",
-                            "Giá thuần gói dịch vụ dự kiến phải lớn hơn 0.");
-                }
-                if (effectivePkgNet == null || effectivePkgNet.signum() <= 0) {
-                    if (pricedBundles.size() == 1) {
-                        effectivePkgNet = pricedBundles.getFirst().netPriceVnd();
-                    } else if (pricedBundles.size() > 1) {
-                        throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "FORECAST_MULTI_PACKAGE_PRICE_REQUIRED",
-                                "Chuyến có nhiều gói dịch vụ; cần chọn giá gói cụ thể, không tự lấy trung bình.");
-                    } else {
-                        throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "FORECAST_PACKAGE_PRICE_REQUIRED",
-                                "Chưa có giá thuần hợp lệ cho gói dịch vụ dự kiến.");
-                    }
-                }
-            }
-        } else if (effectivePkgNet != null && effectivePkgNet.signum() < 0) {
-            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "FORECAST_PACKAGE_PRICE_INVALID",
-                    "Giá thuần gói dịch vụ dự kiến không được âm.");
-        }
+        // Compute all financial outputs server-side via the single canonical engine
+        var calc = economicsEngine().calculate(cruiseId, roomsToSave, limits);
+        String autoNote = "AUTO:" + calc.calculationFingerprint();
 
         jdbc.update("""
                 INSERT INTO "CruiseEconomicsAssumption" (cruise_id, revision, minimum_operational_passengers,
@@ -721,13 +710,20 @@ public class CruisePreparationService {
                     forecast_package_net_vnd=excluded.forecast_package_net_vnd,
                     forecast_avg_occupancy=excluded.forecast_avg_occupancy,
                     updated_by=excluded.updated_by, updated_at=now()
-                """, cruiseId, before.revision()+1, input.minimumOperationalPassengers(),
-                input.forecastNetFareVnd(), input.forecastAncillaryNetVnd(), input.assumptionNote(),
-                writeRoomsMap(roomsToSave), effectivePkgCount,
-                effectivePkgNet, derivedOccupancy, actor.getUserId());
+                """, cruiseId, before.revision() + 1,
+                calc.breakEven().minimumOperationalPassengers(),
+                null,
+                calc.ancillary().ancillaryRevenuePerPassengerVnd(),
+                autoNote,
+                writeRoomsMap(roomsToSave),
+                calc.packages().scenarioPackageCount(),
+                calc.packages().averagePackageNetRevenueVnd(),
+                derivedOccupancy,
+                actor.getUserId());
         var after = enrichForecastAssumption(cruiseId, readForecastAssumption(cruiseId));
         event(cruise, BUDGET_SECTION, cruise.getRevision(), "ECONOMICS_ASSUMPTION_SAVE", actor.getUserId(),
-                after.assumptionNote(), Map.of("before", before, "after", after), review.status(), cruise.getRevision());
+                autoNote, Map.of("before", before, "after", after, "fingerprint", calc.calculationFingerprint()),
+                review.status(), cruise.getRevision());
         return after;
     }
 
@@ -752,337 +748,6 @@ public class CruisePreparationService {
         }
     }
 
-    private record UnifiedCostAggregation(
-            boolean incomplete,
-            long missingBasisCount,
-            BigDecimal totalFixedVnd,
-            BigDecimal totalVariableVnd,
-            BigDecimal totalCostVnd,
-            BigDecimal projectedMenuRevenueVnd,
-            List<CostGroupTotal> groups) {}
-
-    /**
-     * Single unified VND cost aggregation shared by supplyCosts() and economicsForecast().
-     * Guarantees sum(groups) == totalCostVnd == totalFixedVnd + totalVariableVnd on the same assumptions.
-     */
-    private UnifiedCostAggregation aggregateCruiseCostsVnd(UUID cruiseId, Integer passengers) {
-        Map<String, BigDecimal> fixedByGroup = new java.util.LinkedHashMap<>();
-        Map<String, BigDecimal> varByGroup = new java.util.LinkedHashMap<>();
-        Map<String, Long> countByGroup = new java.util.LinkedHashMap<>();
-        Set<UUID> activeSupplyIds = new java.util.HashSet<>();
-        Set<String> allInWorkforceGroups = new java.util.HashSet<>();
-        long missingBasis = 0;
-        BigDecimal projectedMenuNetRevenue = BigDecimal.ZERO;
-
-        // 1. Supply assignments (workforce teams, individual workforce, services, activities, shore tours)
-        var supplyRows = jdbc.queryForList("""
-                SELECT a.assignment_id, a.currency,
-                       COALESCE(a.workforce_cost_component_snapshot, a.cost_component_snapshot) AS cost_component_snapshot,
-                       COALESCE(a.workforce_pricing_unit_snapshot, a.unit_snapshot) AS unit_snapshot,
-                       a.workforce_position, a.workforce_team_id,
-                       COALESCE(a.workforce_group_snapshot, t.team_type) AS team_type,
-                       a.service_schedule_id, a.activity_id, a.excursion_id,
-                       a.quantity, a.unit_cost_snapshot,
-                       (a.quantity * a.unit_cost_snapshot) AS amt
-                FROM "CruiseSupplyAssignment" a
-                LEFT JOIN "SupplierWorkforceTeam" t ON t.team_id=a.workforce_team_id
-                WHERE a.cruise_id=? AND a.status IN ('DRAFT','CONFIRMED')
-                """, cruiseId);
-        for (var r : supplyRows) {
-            UUID aId = (UUID) r.get("assignment_id");
-            if (aId != null) activeSupplyIds.add(aId);
-            String cur = r.get("currency") == null ? "" : String.valueOf(r.get("currency")).trim();
-            if (r.get("unit_cost_snapshot") == null || r.get("cost_component_snapshot") == null
-                    || r.get("quantity") == null || !"VND".equals(cur)) {
-                missingBasis++;
-                continue;
-            }
-            BigDecimal amt = (BigDecimal) r.get("amt");
-            if (amt == null) { missingBasis++; continue; }
-
-            String comp = String.valueOf(r.get("cost_component_snapshot"));
-            String unit = r.get("unit_snapshot") == null ? "" : String.valueOf(r.get("unit_snapshot")).toUpperCase();
-            String teamType = r.get("team_type") == null ? null : String.valueOf(r.get("team_type")).toUpperCase();
-            String wfPos = r.get("workforce_position") == null ? null : String.valueOf(r.get("workforce_position")).trim().toUpperCase();
-            boolean isWorkforce = teamType != null || wfPos != null || r.get("workforce_team_id") != null;
-
-            String group;
-            if ("HOUSEKEEPING".equals(teamType)
-                    || (wfPos != null && (wfPos.contains("HOUSEKEEP") || "LAUNDRY".equals(wfPos)))) {
-                group = "HOUSEKEEPING";
-            } else if (isWorkforce) {
-                group = "SHIP_CREW";
-            } else if (r.get("service_schedule_id") != null) {
-                group = "SERVICE";
-            } else if (r.get("activity_id") != null) {
-                group = "ACTIVITY";
-            } else if (r.get("excursion_id") != null) {
-                group = "SHORE_TOUR";
-            } else {
-                group = "OTHER";
-            }
-            if (isWorkforce && "ALL_IN".equalsIgnoreCase(comp)) {
-                allInWorkforceGroups.add(group);
-            }
-            boolean isVariable = !isWorkforce && ("PERSON".equals(unit) || "PAX".equals(unit) || "PERSON_TRIP".equals(unit));
-            if (isVariable) {
-                varByGroup.merge(group, amt, BigDecimal::add);
-            } else {
-                fixedByGroup.merge(group, amt, BigDecimal::add);
-            }
-            countByGroup.merge(group, 1L, Long::sum);
-        }
-
-        // 2. Menu goods COGS & projected net menu revenue — COGS excluded ONLY when offering sets menu_goods_included_in_contract = true.
-        // Missing planned_quantity, missing unit_cost_snapshot_vnd, or planned_quantity > stock_limit (without replenishment basis) marks INCOMPLETE.
-        var menuRows = jdbc.queryForList("""
-                SELECT mi.selection_id, mi.planned_quantity, mi.stock_limit,
-                       mi.unit_cost_snapshot_vnd, mi.proposed_sale_amount_vnd,
-                       smi.tax_code, smi.tax_included,
-                       COALESCE(o.menu_goods_included_in_contract, false) AS included_in_contract,
-                       (c.departure_datetime AT TIME ZONE 'Asia/Ho_Chi_Minh')::date AS dep_date
-                FROM "CruiseSupplierMenuItem" mi
-                JOIN "CruiseSupplyAssignment" a ON a.assignment_id=mi.supply_assignment_id
-                JOIN "Cruise" c ON c.cruise_id=a.cruise_id
-                JOIN "SupplierContractOffering" o ON o.offering_id=a.offering_id
-                JOIN "SupplierMenuItem" smi ON smi.menu_item_id=mi.menu_item_id
-                WHERE a.cruise_id=? AND a.status IN ('DRAFT','CONFIRMED')
-                  AND mi.status IN ('DRAFT','CONFIRMED')
-                """, cruiseId);
-        for (var mr : menuRows) {
-            Integer plannedQty = mr.get("planned_quantity") == null ? null : ((Number) mr.get("planned_quantity")).intValue();
-            Integer stockLimit = mr.get("stock_limit") == null ? null : ((Number) mr.get("stock_limit")).intValue();
-            BigDecimal unitCost = (BigDecimal) mr.get("unit_cost_snapshot_vnd");
-            BigDecimal salePrice = (BigDecimal) mr.get("proposed_sale_amount_vnd");
-            boolean includedInContract = Boolean.TRUE.equals(mr.get("included_in_contract"));
-            if (plannedQty == null || plannedQty < 0 || (!includedInContract && unitCost == null)
-                    || salePrice == null || salePrice.signum() < 0) {
-                missingBasis++;
-                continue;
-            }
-            if (stockLimit != null && plannedQty > stockLimit) {
-                missingBasis++;
-                continue;
-            }
-            if (plannedQty > 0) {
-                if (!includedInContract) {
-                    BigDecimal lineCost = unitCost.multiply(BigDecimal.valueOf(plannedQty));
-                    varByGroup.merge("MENU_GOODS", lineCost, BigDecimal::add);
-                    countByGroup.merge("MENU_GOODS", 1L, Long::sum);
-                }
-                BigDecimal netUnitSale = salePrice;
-                if (Boolean.TRUE.equals(mr.get("tax_included"))) {
-                    String tc = mr.get("tax_code") == null || String.valueOf(mr.get("tax_code")).isBlank()
-                            ? "VAT_STANDARD" : String.valueOf(mr.get("tax_code")).trim();
-                    Object depObj = mr.get("dep_date");
-                    java.sql.Date effDate = depObj instanceof java.sql.Date d ? d : java.sql.Date.valueOf(java.time.LocalDate.now());
-                    BigDecimal rate = jdbc.queryForList("""
-                            SELECT rate FROM "TaxRateCatalog"
-                            WHERE active AND country_code='VN' AND tax_code=?
-                              AND effective_from <= ? AND (effective_to IS NULL OR ? < effective_to)
-                            ORDER BY effective_from DESC LIMIT 1
-                            """, BigDecimal.class, tc, effDate, effDate).stream().findFirst().orElse(null);
-                    if (rate == null) {
-                        missingBasis++;
-                        continue;
-                    }
-                    netUnitSale = salePrice.divide(BigDecimal.ONE.add(rate), 4, java.math.RoundingMode.HALF_UP);
-                }
-                projectedMenuNetRevenue = projectedMenuNetRevenue.add(netUnitSale.multiply(BigDecimal.valueOf(plannedQty)));
-            }
-        }
-
-        // 3. Manual CruiseCostLine rows — dedup strictly by supply_assignment_id or explicit ALL_IN workforce category
-        // (NEVER by description substring match; exclude pass-through passenger fees)
-        boolean hasManualInsurance = false;
-        var manualLines = jdbc.queryForList("""
-                WITH latest AS (
-                    SELECT DISTINCT ON (line_key) status, basis, category, supply_assignment_id, estimated_vnd
-                    FROM "CruiseCostLine" WHERE cruise_id=? ORDER BY line_key, revision DESC
-                )
-                SELECT basis, upper(COALESCE(category,'OTHER')) AS cat, supply_assignment_id, estimated_vnd
-                FROM latest WHERE status IN ('DRAFT','APPROVED')
-                """, cruiseId);
-        for (var ml : manualLines) {
-            String cat = String.valueOf(ml.get("cat"));
-            if (cat.contains("PASS_THROUGH") || cat.contains("PASSENGER_FEE")) continue;
-            BigDecimal est = (BigDecimal) ml.get("estimated_vnd");
-            if (est == null) { missingBasis++; continue; }
-            UUID linkedSupply = (UUID) ml.get("supply_assignment_id");
-            if (linkedSupply != null && activeSupplyIds.contains(linkedSupply)) {
-                continue; // Exact supply_assignment_id deduplication
-            }
-            String group = switch (cat) {
-                case "VESSEL" -> "VESSEL";
-                case "FUEL", "MOVEMENT" -> "FUEL_MOVEMENT";
-                case "PORT", "BERTH", "AGENCY" -> "PORT_BERTH_AGENCY";
-                case "COMPANY_STAFF", "INTERNAL_STAFF" -> "COMPANY_STAFF";
-                case "INSURANCE" -> "INSURANCE";
-                case "HOUSEKEEPING" -> "HOUSEKEEPING";
-                case "CREW", "CAPTAIN", "SHIP_CREW" -> "SHIP_CREW";
-                case "SERVICE" -> "SERVICE";
-                case "ACTIVITY" -> "ACTIVITY";
-                case "SHORE", "SHORE_TOUR" -> "SHORE_TOUR";
-                case "MENU_GOODS" -> "MENU_GOODS";
-                default -> "OTHER";
-            };
-            if ("INSURANCE".equals(group)) hasManualInsurance = true;
-            if (allInWorkforceGroups.contains(group)) {
-                continue; // Avoid double-counting manual workforce line already covered by ALL_IN contract
-            }
-            String basis = String.valueOf(ml.get("basis"));
-            if ("VARIABLE".equalsIgnoreCase(basis)) {
-                varByGroup.merge(group, est, BigDecimal::add);
-            } else {
-                fixedByGroup.merge(group, est, BigDecimal::add);
-            }
-            countByGroup.merge(group, 1L, Long::sum);
-        }
-
-        // 4. Confirmed baseline insurance automatically aggregated into INSURANCE group if not already entered manually
-        if (!hasManualInsurance && passengers != null && passengers > 0) {
-            var insRows = jdbc.queryForList("""
-                    SELECT i.premium_per_person_day_vnd, c.departure_datetime, c.return_datetime
-                    FROM "CruiseInsuranceSelection" i
-                    JOIN "Cruise" c ON c.cruise_id=i.cruise_id
-                    WHERE i.cruise_id=? AND i.coverage_kind='BASELINE' AND i.status='CONFIRMED'
-                    ORDER BY i.revision DESC LIMIT 1
-                    """, cruiseId);
-            if (!insRows.isEmpty()) {
-                BigDecimal prem = (BigDecimal) insRows.getFirst().get("premium_per_person_day_vnd");
-                if (prem != null && prem.signum() > 0) {
-                    int days = CruiseSupplierWorkforceService.computeChargeableDays(
-                            toOffsetDateTime(insRows.getFirst().get("departure_datetime")),
-                            toOffsetDateTime(insRows.getFirst().get("return_datetime")));
-                    BigDecimal insCost = prem.multiply(BigDecimal.valueOf(days)).multiply(BigDecimal.valueOf(passengers));
-                    varByGroup.merge("INSURANCE", insCost, BigDecimal::add);
-                    countByGroup.merge("INSURANCE", 1L, Long::sum);
-                }
-            }
-        }
-
-        // 5. Draft-only EconomicsReferenceRate budget fallback for unassigned services & external activities
-        // (never creates fake suppliers/contracts, never double-counts assigned items or free internal guidance)
-        var cruiseMeta = jdbc.queryForList("""
-                SELECT status::text AS status, COALESCE(planned_scope, 'DOMESTIC') AS planned_scope,
-                       COALESCE(expected_passenger_count, 0) AS expected_pax,
-                       departure_datetime, return_datetime,
-                       (departure_datetime AT TIME ZONE 'Asia/Ho_Chi_Minh')::date AS dep_date,
-                       ((return_datetime - interval '1 microsecond') AT TIME ZONE 'Asia/Ho_Chi_Minh')::date AS ret_date
-                FROM "Cruise" WHERE cruise_id=?
-                """, cruiseId);
-        if (!cruiseMeta.isEmpty() && "DRAFT".equals(String.valueOf(cruiseMeta.getFirst().get("status")))) {
-            var cm = cruiseMeta.getFirst();
-            String scope = String.valueOf(cm.get("planned_scope"));
-            java.sql.Date depDate = cm.get("dep_date") instanceof java.sql.Date d ? d : java.sql.Date.valueOf(java.time.LocalDate.now());
-            java.sql.Date retDate = cm.get("ret_date") instanceof java.sql.Date d ? d : depDate;
-            int tripDays = CruiseSupplierWorkforceService.computeChargeableDays(
-                    toOffsetDateTime(cm.get("departure_datetime")),
-                    toOffsetDateTime(cm.get("return_datetime")));
-            int expectedPax = cm.get("expected_pax") == null ? 0 : ((Number) cm.get("expected_pax")).intValue();
-            int paxBasis = (passengers != null && passengers > 0) ? passengers : (expectedPax > 0 ? expectedPax : 1);
-
-            // 5a. Unassigned ServiceSchedules
-            var unassignedServices = jdbc.queryForList("""
-                    SELECT ss.service_schedule_id, ss.service_id
-                    FROM "ServiceSchedule" ss
-                    WHERE ss.cruise_id=? AND ss.cruise_stop_id IS NULL AND ss.operational_window_id IS NULL
-                      AND ss.status<>'CANCELLED'
-                      AND NOT EXISTS (
-                          SELECT 1 FROM "CruiseSupplyAssignment" a
-                          WHERE a.cruise_id=ss.cruise_id AND a.service_schedule_id=ss.service_schedule_id
-                            AND a.status IN ('DRAFT','CONFIRMED')
-                      )
-                    """, cruiseId);
-            for (var us : unassignedServices) {
-                UUID sid = (UUID) us.get("service_id");
-                var rateRows = jdbc.queryForList("""
-                        SELECT unit, unit_cost, basis FROM "EconomicsReferenceRate"
-                        WHERE service_id=? AND status IN ('APPROVED','ESTIMATE')
-                          AND scope IN (?, 'ALL')
-                          AND effective_from <= ? AND (effective_to IS NULL OR effective_to >= ?)
-                        ORDER BY (status='APPROVED') DESC, (scope=?) DESC, effective_from DESC
-                        LIMIT 1
-                        """, sid, scope, depDate, retDate, scope);
-                if (rateRows.isEmpty()) {
-                    continue;
-                }
-                var rr = rateRows.getFirst();
-                BigDecimal unitCost = (BigDecimal) rr.get("unit_cost");
-                String unit = String.valueOf(rr.get("unit"));
-                String basis = String.valueOf(rr.get("basis"));
-                if (unitCost == null) { continue; }
-                BigDecimal qty = "PERSON_DAY".equalsIgnoreCase(unit)
-                        ? BigDecimal.valueOf((long) paxBasis * tripDays)
-                        : ("VARIABLE".equalsIgnoreCase(basis) ? BigDecimal.valueOf(paxBasis) : BigDecimal.ONE);
-                BigDecimal amt = unitCost.multiply(qty);
-                if ("VARIABLE".equalsIgnoreCase(basis)) {
-                    varByGroup.merge("SERVICE", amt, BigDecimal::add);
-                } else {
-                    fixedByGroup.merge("SERVICE", amt, BigDecimal::add);
-                }
-                countByGroup.merge("SERVICE", 1L, Long::sum);
-            }
-
-            // 5b. Unassigned OnboardActivities (skip free internal_guidance_source to avoid double-counting staff)
-            var unassignedActivities = jdbc.queryForList("""
-                    SELECT a.onboard_activity_id, a.source_activity_id,
-                           COALESCE(a.internal_guidance_source, false) AS internal_guidance
-                    FROM "OnboardActivity" a
-                    WHERE a.cruise_id=? AND NOT a.catalog_entry AND a.status<>'CANCELLED'
-                      AND NOT EXISTS (
-                          SELECT 1 FROM "CruiseSupplyAssignment" sa
-                          WHERE sa.cruise_id=a.cruise_id AND sa.activity_id=a.onboard_activity_id
-                            AND sa.status IN ('DRAFT','CONFIRMED')
-                      )
-                    """, cruiseId);
-            for (var ua : unassignedActivities) {
-                if (Boolean.TRUE.equals(ua.get("internal_guidance"))) continue;
-                UUID defId = (UUID) ua.get("source_activity_id");
-                if (defId == null) continue;
-                var rateRows = jdbc.queryForList("""
-                        SELECT unit, unit_cost, basis FROM "EconomicsReferenceRate"
-                        WHERE activity_id=? AND status IN ('APPROVED','ESTIMATE')
-                          AND scope IN (?, 'ALL')
-                          AND effective_from <= ? AND (effective_to IS NULL OR effective_to >= ?)
-                        ORDER BY (status='APPROVED') DESC, (scope=?) DESC, effective_from DESC
-                        LIMIT 1
-                        """, defId, scope, depDate, retDate, scope);
-                if (rateRows.isEmpty()) {
-                    continue;
-                }
-                var rr = rateRows.getFirst();
-                BigDecimal unitCost = (BigDecimal) rr.get("unit_cost");
-                String basis = String.valueOf(rr.get("basis"));
-                if (unitCost == null) { continue; }
-                if ("VARIABLE".equalsIgnoreCase(basis)) {
-                    varByGroup.merge("ACTIVITY", unitCost.multiply(BigDecimal.valueOf(paxBasis)), BigDecimal::add);
-                } else {
-                    fixedByGroup.merge("ACTIVITY", unitCost, BigDecimal::add);
-                }
-                countByGroup.merge("ACTIVITY", 1L, Long::sum);
-            }
-        }
-
-        // Build unified groups + totals
-        Set<String> allGroups = new java.util.LinkedHashSet<>();
-        allGroups.addAll(fixedByGroup.keySet());
-        allGroups.addAll(varByGroup.keySet());
-        BigDecimal totalFixed = BigDecimal.ZERO;
-        BigDecimal totalVar = BigDecimal.ZERO;
-        List<CostGroupTotal> groups = new java.util.ArrayList<>();
-        for (String g : allGroups) {
-            BigDecimal f = fixedByGroup.getOrDefault(g, BigDecimal.ZERO);
-            BigDecimal v = varByGroup.getOrDefault(g, BigDecimal.ZERO);
-            BigDecimal sum = f.add(v);
-            totalFixed = totalFixed.add(f);
-            totalVar = totalVar.add(v);
-            groups.add(new CostGroupTotal(g, sum, countByGroup.getOrDefault(g, 0L), f, v));
-        }
-        return new UnifiedCostAggregation(
-                missingBasis > 0, missingBasis, totalFixed, totalVar, totalFixed.add(totalVar), projectedMenuNetRevenue, groups);
-    }
-
     @Transactional(readOnly = true)
     public SupplyCostSummary supplyCosts(UUID cruiseId, CasmsPrincipal actor) {
         operatingBudget(cruiseId, actor);
@@ -1100,7 +765,7 @@ public class CruisePreparationService {
         Integer expectedPax = jdbc.queryForList(
                 "SELECT expected_passenger_count FROM \"Cruise\" WHERE cruise_id=?", Integer.class, cruiseId)
                 .stream().findFirst().orElse(null);
-        UnifiedCostAggregation agg = aggregateCruiseCostsVnd(cruiseId, expectedPax);
+        var agg = economicsEngine().aggregateCruiseCostsVnd(cruiseId, expectedPax);
         long missing = Math.max(rows.stream().mapToLong(SupplyCostRow::missing).sum(), agg.missingBasisCount());
         var totals = rows.stream().filter(row -> row.count()>0)
                 .map(row -> new SupplyCostTotal(row.currency(),row.component(),row.amount(),row.count())).toList();
@@ -1110,14 +775,6 @@ public class CruisePreparationService {
     }
 
     private record SupplyCostRow(String currency, String component, BigDecimal amount, long count, long missing) {}
-
-    private static java.time.OffsetDateTime toOffsetDateTime(Object value) {
-        if (value == null) return null;
-        if (value instanceof java.time.OffsetDateTime odt) return odt;
-        if (value instanceof java.sql.Timestamp ts) return ts.toInstant().atOffset(java.time.ZoneOffset.UTC);
-        if (value instanceof java.time.Instant inst) return inst.atOffset(java.time.ZoneOffset.UTC);
-        return java.time.OffsetDateTime.parse(value.toString());
-    }
 
     public record EconomicsForecast(String status, Integer passengers, Integer minimumOperationalPassengers,
                                     BigDecimal fixedVnd, BigDecimal variablePerPassengerVnd,
@@ -1129,7 +786,46 @@ public class CruisePreparationService {
                                     BigDecimal projectedProfitVnd, BigDecimal profitMarginPercent,
                                     BigDecimal derivedAvgOccupancy, Integer plannedRoomsTotal,
                                     Integer plannedRoomMaxCapacity, Integer suggestedPackageCount,
-                                    String packagePriceBasis, String breakEvenNote, List<String> blockers) {
+                                    String packagePriceBasis, String breakEvenNote, List<String> blockers,
+                                    String calculationMode, String calculationStatus,
+                                    Integer packageScenarioCount, Integer feasiblePackageCount,
+                                    Integer eligiblePackageCount,
+                                    BigDecimal averagePackageNetRevenueVnd,
+                                    BigDecimal averagePackageFulfillmentCostVnd,
+                                    BigDecimal averagePackageContributionVnd,
+                                    BigDecimal packageCostVnd, BigDecimal packageContributionVnd,
+                                    List<CruiseEconomicsCalculationService.PackageEconomicsItem> packageBreakdown,
+                                    BigDecimal ancillaryRevenuePerPassengerVnd,
+                                    List<CruiseEconomicsCalculationService.AncillaryEconomicsItem> ancillaryBreakdown,
+                                    BigDecimal targetProfitVnd, String targetBasis,
+                                    BigDecimal minimumRequiredRevenueVnd, Integer passengerGap,
+                                    BigDecimal minimumPassengerRatio, String calculationMethod,
+                                    CruiseEconomicsCalculationService.CalculationEvidence calculationEvidence,
+                                    String calculationFingerprint) {
+        public EconomicsForecast(String status, Integer passengers, Integer minimumOperationalPassengers,
+                                 BigDecimal fixedVnd, BigDecimal variablePerPassengerVnd,
+                                 BigDecimal projectedCostVnd, BigDecimal contributionVnd,
+                                 BigDecimal breakEvenPassengers, BigDecimal requiredAverageNetVnd,
+                                 List<CostGroupTotal> costGroups, BigDecimal projectedMenuRevenueVnd,
+                                 BigDecimal roomRevenueVnd, BigDecimal packageRevenueVnd,
+                                 BigDecimal ancillaryRevenueVnd, BigDecimal totalRevenueVnd,
+                                 BigDecimal projectedProfitVnd, BigDecimal profitMarginPercent,
+                                 BigDecimal derivedAvgOccupancy, Integer plannedRoomsTotal,
+                                 Integer plannedRoomMaxCapacity, Integer suggestedPackageCount,
+                                 String packagePriceBasis, String breakEvenNote, List<String> blockers) {
+            this(status, passengers, minimumOperationalPassengers, fixedVnd, variablePerPassengerVnd,
+                    projectedCostVnd, contributionVnd, breakEvenPassengers, requiredAverageNetVnd,
+                    costGroups, projectedMenuRevenueVnd, roomRevenueVnd, packageRevenueVnd,
+                    ancillaryRevenueVnd, totalRevenueVnd, projectedProfitVnd, profitMarginPercent,
+                    derivedAvgOccupancy, plannedRoomsTotal, plannedRoomMaxCapacity, suggestedPackageCount,
+                    packagePriceBasis, breakEvenNote, blockers,
+                    CruiseEconomicsCalculationService.CALCULATION_MODE_AUTOMATIC, status,
+                    null, null, null, null, null, null, null, null, List.of(),
+                    null, List.of(), BigDecimal.ZERO,
+                    CruiseEconomicsCalculationService.TARGET_BASIS_BREAK_EVEN,
+                    null, null, null, CruiseEconomicsCalculationService.CALCULATION_METHOD_LINEAR,
+                    null, null);
+        }
         public EconomicsForecast(String status, Integer passengers, Integer minimumOperationalPassengers,
                                  BigDecimal fixedVnd, BigDecimal variablePerPassengerVnd,
                                  BigDecimal projectedCostVnd, BigDecimal contributionVnd,
@@ -1169,6 +865,12 @@ public class CruisePreparationService {
 
     @Transactional(readOnly = true)
     public List<String> economicsConsistencyBlockers(UUID cruiseId) {
+        String cruiseStatus = jdbc.queryForList(
+                "SELECT status::text FROM \"Cruise\" WHERE cruise_id=?", String.class, cruiseId)
+                .stream().findFirst().orElse(null);
+        if ("COMPLETED".equalsIgnoreCase(cruiseStatus)) {
+            return List.of();
+        }
         var raw = readForecastAssumption(cruiseId);
         if (raw.revision() == 0 && raw.forecastRoomsByType() == null && raw.forecastPackageCount() == null) {
             return List.of();
@@ -1177,179 +879,66 @@ public class CruisePreparationService {
     }
 
     private EconomicsForecast computeEconomicsForecast(UUID cruiseId) {
-        return jdbc.queryForObject("""
-                SELECT c.expected_passenger_count, a.minimum_operational_passengers,
-                       a.forecast_net_fare_vnd, a.forecast_ancillary_net_vnd,
-                       c.sale_currency, c.planned_scope
-                FROM "Cruise" c LEFT JOIN "CruiseEconomicsAssumption" a USING(cruise_id)
-                WHERE c.cruise_id=?
-                """, (rs, row) -> {
-                    Integer passengers = rs.getObject(1, Integer.class);
-                    Integer minimum = rs.getObject(2, Integer.class);
-                    BigDecimal ancillary = rs.getBigDecimal(4);
+        ForecastAssumption raw = readForecastAssumption(cruiseId);
+        var limits = loadCabinForecastLimits(cruiseId);
+        var calc = economicsEngine().calculate(cruiseId, raw.forecastRoomsByType(), limits);
+        var pkg = calc.packages();
+        var anc = calc.ancillary();
+        var costs = calc.costs();
+        var be = calc.breakEven();
+        var mix = calc.roomMix();
 
-                    UnifiedCostAggregation agg = aggregateCruiseCostsVnd(cruiseId, passengers);
-                    boolean supplyIncomplete = agg.incomplete();
-                    BigDecimal totalFixed = agg.groups().isEmpty() ? null : agg.totalFixedVnd();
-                    BigDecimal totalVariable = agg.totalVariableVnd();
-                    List<String> blockers = new ArrayList<>();
-                    if (supplyIncomplete) {
-                        blockers.add("ECONOMICS_COST_BASIS_INCOMPLETE");
-                    }
+        BigDecimal totalFixed = costs.groups().isEmpty() ? null : costs.totalFixedVnd();
+        BigDecimal totalCost = costs.groups().isEmpty() ? null : costs.totalCostVnd();
+        BigDecimal beDecimal = be.breakEvenPassengers() == null
+                ? null : BigDecimal.valueOf(be.breakEvenPassengers());
 
-                    // Canonical commercial revenue: real cabin inventory capacity + room rates + package + ancillary + menu
-                    ForecastAssumption assumption = readForecastAssumption(cruiseId);
-                    var limits = loadCabinForecastLimits(cruiseId);
-                    var mixEval = evaluateRoomMix(assumption.forecastRoomsByType(), limits, passengers);
-                    blockers.addAll(mixEval.blockers());
-
-                    BigDecimal roomRev = null;
-                    BigDecimal pkgRev = null;
-                    BigDecimal ancRev = null;
-                    BigDecimal totalRevenue = null;
-                    String pkgBasis = "NONE";
-                    boolean revenueIncomplete = !mixEval.valid();
-
-                    if (mixEval.valid() && mixEval.normalizedRooms() != null) {
-                        roomRev = BigDecimal.ZERO;
-                        for (var entry : mixEval.normalizedRooms().entrySet()) {
-                            String cType = entry.getKey();
-                            int rooms = entry.getValue();
-                            if (rooms == 0) continue;
-                            BigDecimal roomRate = jdbc.queryForList("""
-                                    WITH calc AS (
-                                        SELECT
-                                            CASE
-                                                WHEN i.start_date IS NOT NULL AND i.end_date IS NOT NULL AND i.end_date > i.start_date
-                                                    THEN (i.end_date - i.start_date)::int
-                                                WHEN c.departure_datetime IS NOT NULL AND c.return_datetime IS NOT NULL
-                                                     AND (c.return_datetime AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
-                                                         > (c.departure_datetime AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
-                                                    THEN ((c.return_datetime AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
-                                                          - (c.departure_datetime AT TIME ZONE 'Asia/Ho_Chi_Minh')::date)::int
-                                                ELSE NULL
-                                            END AS nights,
-                                            r.amount_vnd,
-                                            p.proposed_vnd,
-                                            p.revision IS NOT NULL AS has_prop,
-                                            p.ship_id AS prop_ship_id,
-                                            c.ship_id AS cur_ship_id,
-                                            p.nights AS prop_nights,
-                                            p.nightly_reference_vnd AS prop_ref_vnd
-                                        FROM "Cruise" c
-                                        LEFT JOIN "Itinerary" i ON i.cruise_id = c.cruise_id
-                                        LEFT JOIN "CruiseRoomPriceProposal" p ON p.cruise_id = c.cruise_id AND p.cabin_type::text = ?
-                                        LEFT JOIN "CabinNightlyBaseRate" r ON r.cabin_type::text = ?
-                                        WHERE c.cruise_id = ?
-                                    )
-                                    SELECT CASE
-                                        WHEN nights IS NULL OR nights <= 0 OR amount_vnd IS NULL OR amount_vnd <= 0 THEN NULL
-                                        WHEN has_prop AND (prop_ship_id IS DISTINCT FROM cur_ship_id
-                                                           OR prop_nights IS DISTINCT FROM nights
-                                                           OR prop_ref_vnd IS DISTINCT FROM amount_vnd) THEN NULL
-                                        ELSE COALESCE(proposed_vnd, amount_vnd * nights)
-                                    END
-                                    FROM calc
-                                    """, BigDecimal.class, cType, cType, cruiseId).stream().findFirst().orElse(null);
-                            if (roomRate == null || roomRate.signum() <= 0) {
-                                revenueIncomplete = true;
-                                blockers.add("CABIN_RATE_MISSING_OR_STALE:" + cType);
-                                break;
-                            }
-                            roomRev = roomRev.add(roomRate.multiply(BigDecimal.valueOf(rooms)));
-                        }
-                    }
-
-                    // Package revenue (never average multiple bundles; distinguish explicit 0 vs missing price)
-                    if (!revenueIncomplete) {
-                        Integer pkgCount = assumption.forecastPackageCount();
-                        BigDecimal pkgNet = assumption.forecastPackageNetVnd();
-                        var pricedBundles = loadCruiseBundleOptions(cruiseId).stream()
-                                .filter(b -> b.netPriceVnd() != null && b.netPriceVnd().signum() > 0).toList();
-                        if (pkgCount == null) {
-                            if (pkgNet != null && pkgNet.signum() > 0) {
-                                revenueIncomplete = true;
-                                blockers.add("FORECAST_PACKAGE_COUNT_INVALID");
-                            } else {
-                                pkgRev = BigDecimal.ZERO;
-                                pkgBasis = "NONE";
-                            }
-                        } else if (pkgCount < 0 || (passengers != null && pkgCount > passengers)) {
-                            revenueIncomplete = true;
-                            blockers.add("FORECAST_PACKAGE_COUNT_INVALID");
-                        } else if (pkgCount == 0) {
-                            pkgRev = BigDecimal.ZERO;
-                            pkgBasis = "NONE";
-                        } else {
-                            if (pkgNet != null && pkgNet.signum() > 0) {
-                                pkgRev = pkgNet.multiply(BigDecimal.valueOf(pkgCount));
-                                pkgBasis = pricedBundles.stream().anyMatch(b -> b.netPriceVnd().compareTo(pkgNet) == 0)
-                                        ? "CRUISE_BUNDLE" : "MANUAL_OVERRIDE";
-                            } else if (pricedBundles.size() == 1) {
-                                pkgRev = pricedBundles.getFirst().netPriceVnd().multiply(BigDecimal.valueOf(pkgCount));
-                                pkgBasis = "CRUISE_BUNDLE";
-                            } else if (pricedBundles.size() > 1) {
-                                revenueIncomplete = true;
-                                pkgBasis = "MULTI_BUNDLE_SELECTION_REQUIRED";
-                                blockers.add("FORECAST_MULTI_PACKAGE_PRICE_REQUIRED");
-                            } else {
-                                revenueIncomplete = true;
-                                pkgBasis = "MISSING_PRICE";
-                                blockers.add("FORECAST_PACKAGE_PRICE_REQUIRED");
-                            }
-                        }
-                    }
-
-                    if (!revenueIncomplete && roomRev != null && pkgRev != null) {
-                        ancRev = (ancillary != null && passengers != null && passengers > 0)
-                                ? ancillary.multiply(BigDecimal.valueOf(passengers))
-                                : BigDecimal.ZERO;
-                        totalRevenue = roomRev.add(pkgRev).add(ancRev).add(agg.projectedMenuRevenueVnd());
-                    }
-
-                    if (!"VND".equals(rs.getString(5))) {
-                        blockers.add("ECONOMICS_CURRENCY_UNSUPPORTED");
-                    }
-                    if (!"DOMESTIC".equals(rs.getString(6))) {
-                        blockers.add("ECONOMICS_SCOPE_UNSUPPORTED");
-                    }
-                    if (totalFixed == null) {
-                        blockers.add("ECONOMICS_FIXED_COST_REQUIRED");
-                    }
-
-                    List<String> distinctBlockers = List.copyOf(new LinkedHashSet<>(blockers));
-                    if (supplyIncomplete || revenueIncomplete || totalRevenue == null
-                            || !"VND".equals(rs.getString(5)) || !"DOMESTIC".equals(rs.getString(6))
-                            || passengers == null || passengers <= 0 || totalFixed == null) {
-                        return new EconomicsForecast("INCOMPLETE", passengers, minimum,
-                                totalFixed, null, agg.groups().isEmpty() ? null : agg.totalCostVnd(),
-                                null, null, null, agg.groups(), agg.projectedMenuRevenueVnd(),
-                                roomRev, pkgRev, ancRev, totalRevenue, null, null,
-                                mixEval.derivedAvgOccupancy(), mixEval.totalPlannedRooms(),
-                                mixEval.totalMaxCapacity(), mixEval.suggestedPackageCount(),
-                                pkgBasis, BREAK_EVEN_NOTE, distinctBlockers);
-                    }
-                    BigDecimal count = BigDecimal.valueOf(passengers);
-                    BigDecimal variable = totalVariable.divide(count, 8, java.math.RoundingMode.HALF_UP);
-                    BigDecimal contributionTotal = totalRevenue.subtract(totalVariable);
-                    BigDecimal contribution = contributionTotal.divide(count, 8, java.math.RoundingMode.HALF_UP);
-                    boolean finite = contributionTotal.signum() > 0;
-                    BigDecimal breakEven = finite ? totalFixed.multiply(count)
-                            .divide(contributionTotal, 0, java.math.RoundingMode.CEILING) : null;
-                    BigDecimal cost = agg.totalCostVnd();
-                    BigDecimal profit = totalRevenue.subtract(cost);
-                    BigDecimal marginPct = totalRevenue.signum() > 0
-                            ? profit.multiply(BigDecimal.valueOf(100)).divide(totalRevenue, 2, java.math.RoundingMode.HALF_UP)
-                            : null;
-                    return new EconomicsForecast(finite ? "COMPLETE" : "NO_FINITE_BREAK_EVEN",
-                            passengers, minimum, totalFixed, variable, cost, contribution, breakEven,
-                            cost.divide(count, 8, java.math.RoundingMode.HALF_UP), agg.groups(),
-                            agg.projectedMenuRevenueVnd(),
-                            roomRev, pkgRev, ancRev, totalRevenue, profit, marginPct,
-                            mixEval.derivedAvgOccupancy(), mixEval.totalPlannedRooms(),
-                            mixEval.totalMaxCapacity(), mixEval.suggestedPackageCount(),
-                            pkgBasis, BREAK_EVEN_NOTE, distinctBlockers);
-                }, cruiseId);
+        return new EconomicsForecast(
+                calc.calculationStatus(),
+                calc.expectedPassengerCount(),
+                be.minimumOperationalPassengers(),
+                totalFixed,
+                calc.variablePerPassengerVnd(),
+                totalCost,
+                calc.contributionPerPassengerVnd(),
+                beDecimal,
+                calc.requiredAverageNetVnd(),
+                costs.groups(),
+                costs.projectedMenuRevenueVnd(),
+                calc.roomRevenueVnd(),
+                pkg.packageRevenueVnd(),
+                anc.ancillaryRevenueVnd(),
+                calc.totalRevenueVnd(),
+                calc.projectedProfitVnd(),
+                calc.profitMarginPercent(),
+                mix.derivedAvgOccupancy(),
+                mix.totalPlannedRooms(),
+                mix.totalMaxCapacity(),
+                pkg.scenarioPackageCount(),
+                pkg.packagePriceBasis(),
+                CruiseEconomicsCalculationService.BREAK_EVEN_NOTE,
+                calc.blockers(),
+                calc.calculationMode(),
+                calc.calculationStatus(),
+                pkg.scenarioPackageCount(),
+                pkg.feasiblePackageCount(),
+                pkg.eligiblePackageCount(),
+                pkg.averagePackageNetRevenueVnd(),
+                pkg.averagePackageFulfillmentCostVnd(),
+                pkg.averagePackageContributionVnd(),
+                pkg.packageCostVnd(),
+                pkg.packageContributionVnd(),
+                pkg.packageBreakdown(),
+                anc.ancillaryRevenuePerPassengerVnd(),
+                anc.ancillaryBreakdown(),
+                be.targetProfitVnd(),
+                be.targetBasis(),
+                be.minimumRequiredRevenueVnd(),
+                be.passengerGap(),
+                be.minimumPassengerRatio(),
+                be.calculationMethod(),
+                calc.calculationEvidence(),
+                calc.calculationFingerprint());
     }
 
     @Transactional
