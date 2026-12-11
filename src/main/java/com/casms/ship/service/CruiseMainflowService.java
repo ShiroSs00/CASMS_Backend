@@ -1497,28 +1497,37 @@ SELECT EXISTS(SELECT 1 FROM "CruisePricingPolicy" p JOIN "Cruise" c USING(cruise
     }
 
     public List<View> reviewQueue(boolean includeReviewed, CasmsPrincipal actor) {
-        return (includeReviewed ? operationsWorkspace() : queue()).stream()
-                .filter(view -> !usesAssignedPlanRecipients(view.cruiseId())
+        List<UUID> candidateIds = includeReviewed ? operationsWorkspaceCruiseIds() : queueCruiseIds();
+        return candidateIds.stream()
+                .filter(cruiseId -> !usesAssignedPlanRecipients(cruiseId)
                         || com.casms.staffing.AssignedCruiseManagers.mayReadReceivedDossier(
-                                jdbc, view.cruiseId(), actor.getUserId()))
+                                jdbc, cruiseId, actor.getUserId()))
+                .map(this::get)
                 .toList();
     }
 
     public List<View> queue() {
-        return jdbc
-                .queryForList(
-                        "SELECT cruise_id FROM \"CruisePlanReview\" WHERE status='SUBMITTED' ORDER"
-                            + " BY submitted_at",
-                        UUID.class)
-                .stream()
+        return queueCruiseIds().stream()
                 .map(this::get)
                 .toList();
     }
 
     public List<View> operationsWorkspace() {
+        return operationsWorkspaceCruiseIds().stream()
+                .map(this::get)
+                .toList();
+    }
+
+    private List<UUID> queueCruiseIds() {
+        return jdbc.queryForList(
+                "SELECT cruise_id FROM \"CruisePlanReview\" WHERE status='SUBMITTED' ORDER BY submitted_at",
+                UUID.class);
+    }
+
+    private List<UUID> operationsWorkspaceCruiseIds() {
         return jdbc.queryForList(CruisePlanOperationsAccess.RECEIVED_PLANS + """
                 ORDER BY CASE WHEN status='SUBMITTED' THEN 0 ELSE 1 END, submitted_at DESC
-                """, UUID.class).stream().map(this::get).toList();
+                """, UUID.class);
     }
 
     private void expected(Map<String, Object> r, Long expected) {

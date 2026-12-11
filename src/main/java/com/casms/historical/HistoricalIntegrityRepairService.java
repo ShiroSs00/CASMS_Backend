@@ -1,10 +1,14 @@
 package com.casms.historical;
 
+import com.casms.ship.dto.PortWindowContract;
 import com.casms.ship.dto.request.ShipOperationalProfile;
+import com.casms.ship.enums.ItineraryType;
 import com.casms.ship.service.CruiseMainflowService;
 import com.casms.ship.service.DepartureChargeResolver;
 import com.casms.ship.service.DepartureSaleTermsService;
 import com.casms.ship.service.ShipTypeService;
+import com.casms.trip.enums.TripDurationGroup;
+import com.casms.trip.enums.TripStatus;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
@@ -593,6 +597,23 @@ public class HistoricalIntegrityRepairService {
                 )
                 """, datasetId, datasetId));
 
+        // HF-04: Canonical Trip enums & canonical CruiseStop.port_window_evidence check
+        f.put("HF04_invalid_trip_enums_or_stop_evidence", queryLong("""
+                SELECT (
+                    (SELECT COUNT(*) FROM public."Trip"
+                     WHERE duration_group NOT IN ('SHORT','LONG')
+                        OR (trip_type IS NOT NULL AND trip_type NOT IN ('ROUND_TRIP','ONE_WAY'))
+                        OR status NOT IN ('DRAFT','READY','ARCHIVED'))
+                    +
+                    (SELECT COUNT(*) FROM public."CruiseStop" s
+                     WHERE s.port_window_evidence IS NOT NULL
+                       AND EXISTS (
+                           SELECT 1 FROM jsonb_array_elements(s.port_window_evidence) el
+                           WHERE jsonb_exists(el, 'purpose') OR jsonb_exists(el, 'portCode') OR jsonb_exists(el, 'source')
+                       ))
+                )
+                """));
+
         return f;
     }
 
@@ -1120,6 +1141,13 @@ public class HistoricalIntegrityRepairService {
         String tripCode = v.path("source_trip_key").asText();
         String title = v.path("synthetic_name").asText();
         UUID tripId = deterministicUuid("SIM_TRIP:" + datasetId + ":" + tripCode);
+        String firstPortCode = v.path("port_calls").get(0).path("port_code").asText();
+        String lastPortCode = v.path("port_calls").get(v.path("port_calls").size() - 1).path("port_code").asText();
+        String canonicalTripType = firstPortCode.equals(lastPortCode)
+                ? ItineraryType.ROUND_TRIP.name()
+                : ItineraryType.ONE_WAY.name();
+        String canonicalDurationGroup = TripDurationGroup.SHORT.name();
+        String canonicalTripStatus = TripStatus.READY.name();
 
         jdbc.update("""
                 INSERT INTO public."Trip"(
@@ -1127,12 +1155,21 @@ public class HistoricalIntegrityRepairService {
                     trip_type, planned_scope, status, structural_locked_at, revision,
                     created_by_user_id, created_at, updated_at, duration_group, country_codes
                 ) VALUES (
-                    ?, ?, ?, ?, 2, 1, 'COASTAL', 'DOMESTIC', 'PUBLISHED',
+                    ?, ?, ?, ?, 2, 1, ?, 'DOMESTIC', ?,
                     TIMESTAMPTZ '2026-03-01T08:00:00+07:00', 1, ?,
-                    TIMESTAMPTZ '2026-03-01T08:00:00+07:00', NOW(), 'SHORT_2D1N', '["VN"]'
+                    TIMESTAMPTZ '2026-03-01T08:00:00+07:00', NOW(), ?, '["VN"]'
                 )
-                ON CONFLICT (trip_code) DO UPDATE SET name=EXCLUDED.name, planned_scope='DOMESTIC', country_codes='["VN"]', updated_at=NOW()
-                """, tripId, tripCode, title, "Hải trình lịch sử tổng hợp " + voyageKey + " (" + v.path("route_signature").asText() + ")", opsUserId);
+                ON CONFLICT (trip_code) DO UPDATE
+                SET name=EXCLUDED.name,
+                    trip_type=EXCLUDED.trip_type,
+                    duration_group=EXCLUDED.duration_group,
+                    status=EXCLUDED.status,
+                    planned_scope='DOMESTIC',
+                    country_codes='["VN"]',
+                    updated_at=NOW()
+                """, tripId, tripCode, title,
+                "Hải trình lịch sử tổng hợp " + voyageKey + " (" + v.path("route_signature").asText() + ")",
+                canonicalTripType, canonicalTripStatus, opsUserId, canonicalDurationGroup);
         tripId = jdbc.queryForObject("SELECT trip_id FROM public.\"Trip\" WHERE trip_code=?", UUID.class, tripCode);
 
         UUID versionId = deterministicUuid("SIM_TRIP_VER:" + datasetId + ":" + v.path("source_version_key").asText());
@@ -1320,12 +1357,24 @@ public class HistoricalIntegrityRepairService {
                     SELECT jsonb_build_object('portCode', port_code, 'portName', port_name, 'countryCode', country_code, 'timeZoneId', time_zone_id)::text
                     FROM public."Port" WHERE port_id=?
                     """, String.class, portId);
-            String evidence = toJson(List.of(Map.of(
-                    "code", "PORT_WINDOW_CONFIRMED",
-                    "source", PROVENANCE_TAG,
-                    "portCode", pc.path("port_code").asText(),
-                    "purpose", pc.path("purpose").asText()
-            )));
+            String movementType = order == 1 ? "DEPARTURE" : "ARRIVAL";
+            var evidenceCheck = new PortWindowContract.Check(
+                    portId,
+                    movementType,
+                    "PASS",
+                    "PORT_WINDOW_CONFIRMED",
+                    "Cửa sổ cảng mô phỏng lịch sử " + pc.path("port_code").asText() + " (" + pc.path("purpose").asText() + ")",
+                    OffsetDateTime.parse(pc.path("planned_arrival").asText()).atZoneSameInstant(VN_ZONE).toLocalDateTime(),
+                    "Asia/Ho_Chi_Minh",
+                    null,
+                    null,
+                    PROVENANCE_TAG,
+                    null,
+                    null,
+                    Instant.now(),
+                    List.of()
+            );
+            String evidence = toJson(List.of(evidenceCheck));
 
             List<UUID> existingStops = jdbc.query("""
                     SELECT cruise_stop_id FROM public."CruiseStop" WHERE itinerary_id=? AND stop_order=? LIMIT 1
