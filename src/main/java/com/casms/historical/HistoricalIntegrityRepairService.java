@@ -250,7 +250,7 @@ public class HistoricalIntegrityRepairService {
             Map<String, UUID> svcAreas = useShip2 ? ship2ServiceAreas : ship1ServiceAreas;
 
             // D1. Create/update scenario-specific Trip + TripScheduleVersion + TripPlanDay + TripPlanStop
-            TripRouteRefs routeRefs = ensureScenarioTripVersion(v, opsUserId, datasetId);
+            TripRouteRefs routeRefs = ensureScenarioTripVersion(v, opsUserId, crmUserId, datasetId);
 
             // D2. Remap ship & cabins atomically if assigned to Ship 2 (preserving exact cabin types & booking fares!)
             UUID currentShipId = jdbc.queryForObject("SELECT ship_id FROM public.\"Cruise\" WHERE cruise_id=?", UUID.class, cruiseId);
@@ -1187,7 +1187,7 @@ public class HistoricalIntegrityRepairService {
 
     private record TripRouteRefs(UUID tripId, UUID versionId, Map<Integer, UUID> tripStopIdsByOrder, Map<Integer, UUID> tripDayIdsByNumber) {}
 
-    private TripRouteRefs ensureScenarioTripVersion(JsonNode v, UUID opsUserId, String datasetId) {
+    private TripRouteRefs ensureScenarioTripVersion(JsonNode v, UUID opsUserId, UUID crmUserId, String datasetId) {
         String voyageKey = v.path("voyage_key").asText();
         String tripCode = v.path("source_trip_key").asText();
         String title = v.path("synthetic_name").asText();
@@ -1200,15 +1200,29 @@ public class HistoricalIntegrityRepairService {
         String canonicalDurationGroup = TripDurationGroup.SHORT.name();
         String canonicalTripStatus = TripStatus.READY.name();
 
+        // T01: Derive domestic_regions strictly from verified Port.domestic_region of the manifest's actual ports
+        List<UUID> manifestPortIds = new ArrayList<>();
+        for (JsonNode pc : v.path("port_calls")) {
+            manifestPortIds.add(UUID.fromString(pc.path("port_id").asText()));
+        }
+        String portPlaceholders = manifestPortIds.stream().map(id -> "?").collect(java.util.stream.Collectors.joining(","));
+        String verifiedRegions = jdbc.queryForObject(
+                "SELECT jsonb_agg(DISTINCT domestic_region ORDER BY domestic_region)::text "
+                        + "FROM public.\"Port\" WHERE port_id IN (" + portPlaceholders + ") "
+                        + "AND domestic_region IS NOT NULL AND btrim(domestic_region) <> ''",
+                String.class,
+                manifestPortIds.toArray());
+
         jdbc.update("""
                 INSERT INTO public."Trip"(
                     trip_id, trip_code, name, description, duration_days, duration_nights,
                     trip_type, planned_scope, status, structural_locked_at, revision,
-                    created_by_user_id, created_at, updated_at, duration_group, country_codes
+                    created_by_user_id, planning_owner_user_id, created_at, updated_at,
+                    duration_group, country_codes, domestic_regions, earliest_departure, latest_departure
                 ) VALUES (
                     ?, ?, ?, ?, 2, 1, ?, 'DOMESTIC', ?,
-                    TIMESTAMPTZ '2026-03-01T08:00:00+07:00', 1, ?,
-                    TIMESTAMPTZ '2026-03-01T08:00:00+07:00', NOW(), ?, '["VN"]'
+                    TIMESTAMPTZ '2026-03-01T08:00:00+07:00', 1, ?, ?,
+                    TIMESTAMPTZ '2026-03-01T08:00:00+07:00', NOW(), ?, '["VN"]', ?, TIME '09:00:00', TIME '11:00:00'
                 )
                 ON CONFLICT (trip_code) DO UPDATE
                 SET name=EXCLUDED.name,
@@ -1217,14 +1231,19 @@ public class HistoricalIntegrityRepairService {
                     status=EXCLUDED.status,
                     planned_scope='DOMESTIC',
                     country_codes='["VN"]',
+                    planning_owner_user_id=COALESCE("Trip".planning_owner_user_id, EXCLUDED.planning_owner_user_id),
+                    domestic_regions=COALESCE(NULLIF(btrim("Trip".domestic_regions), ''), EXCLUDED.domestic_regions),
+                    earliest_departure=COALESCE("Trip".earliest_departure, EXCLUDED.earliest_departure),
+                    latest_departure=COALESCE("Trip".latest_departure, EXCLUDED.latest_departure),
                     updated_at=NOW()
                 """, tripId, tripCode, title,
                 "Hải trình lịch sử tổng hợp " + voyageKey + " (" + v.path("route_signature").asText() + ")",
-                canonicalTripType, canonicalTripStatus, opsUserId, canonicalDurationGroup);
+                canonicalTripType, canonicalTripStatus, opsUserId, crmUserId, canonicalDurationGroup, verifiedRegions);
         tripId = jdbc.queryForObject("SELECT trip_id FROM public.\"Trip\" WHERE trip_code=?", UUID.class, tripCode);
 
         UUID versionId = deterministicUuid("SIM_TRIP_VER:" + datasetId + ":" + v.path("source_version_key").asText());
         String contentHash = HistoricalImportJournal.sha256(tripCode + "|" + v.path("route_signature").asText());
+        // T01: Preserve frozen published V1 — never overwrite existing published version hash or revision
         jdbc.update("""
                 INSERT INTO public."TripScheduleVersion"(
                     version_id, trip_id, version_number, status, revision,
@@ -1235,7 +1254,7 @@ public class HistoricalIntegrityRepairService {
                     ?, ?, 1, ?, ?, TIMESTAMPTZ '2026-03-01T09:00:00+07:00',
                     'V3_LOCAL_PORT_TZ', TIMESTAMPTZ '2026-03-01T08:30:00+07:00', NOW(), TIMESTAMPTZ '2026-03-01T08:45:00+07:00'
                 )
-                ON CONFLICT (trip_id, version_number) DO UPDATE SET status='PUBLISHED', content_hash=EXCLUDED.content_hash, updated_at=NOW()
+                ON CONFLICT (trip_id, version_number) DO NOTHING
                 """, versionId, tripId, opsUserId, opsUserId, contentHash, opsUserId);
         versionId = jdbc.queryForObject("SELECT version_id FROM public.\"TripScheduleVersion\" WHERE trip_id=? AND version_number=1", UUID.class, tripId);
 
@@ -1280,34 +1299,40 @@ public class HistoricalIntegrityRepairService {
             String clientKey = voyageKey + "-STOP-" + order;
             UUID stopId = deterministicUuid("SIM_TRIP_STOP:" + versionId + ":" + order);
             String portFacts = jdbc.queryForObject("""
-                    SELECT jsonb_build_object('portCode', port_code, 'portName', port_name, 'countryCode', country_code, 'timeZoneId', time_zone_id)::text
+                    SELECT jsonb_build_object('portId', port_id, 'portCode', port_code, 'portName', port_name, 'countryCode', country_code, 'timeZoneId', time_zone_id)::text
                     FROM public."Port" WHERE port_id=?
                     """, String.class, portId);
 
+            // T01: Include canonical disembarkation plan (Day 2 22:00, 45m) on newly created final stops;
+            // DO NOTHING on conflict so frozen historical V1 stops are never overwritten.
             jdbc.update("""
                     INSERT INTO public."TripPlanStop"(
                         stop_id, version_id, client_key, port_id, destination_id, stop_order,
                         arrival_day_number, planned_arrival_time, departure_day_number, planned_departure_time,
                         call_type, arrival_method, all_aboard_day_number, all_aboard_time,
-                        is_embarkation, is_disembarkation, port_facts
+                        is_embarkation, is_disembarkation,
+                        disembarkation_day_number, disembarkation_start_time, disembarkation_minutes,
+                        port_facts
                     ) VALUES (
                         ?, ?, ?, ?, ?, ?,
                         ?, ?, ?, ?,
                         'NORMAL', 'BERTH', ?, ?,
-                        ?, ?, ?::jsonb
+                        ?, ?,
+                        ?, ?, ?,
+                        ?::jsonb
                     )
-                    ON CONFLICT (version_id, stop_order) DO UPDATE
-                    SET port_id=EXCLUDED.port_id, destination_id=EXCLUDED.destination_id,
-                        planned_arrival_time=EXCLUDED.planned_arrival_time,
-                        planned_departure_time=EXCLUDED.planned_departure_time,
-                        port_facts=EXCLUDED.port_facts
+                    ON CONFLICT (version_id, stop_order) DO NOTHING
                     """,
                     stopId, versionId, clientKey, portId, destId, order,
                     dayNum, Time.valueOf(pArr.atZoneSameInstant(VN_ZONE).toLocalTime()),
                     dayNum, Time.valueOf(pDep.atZoneSameInstant(VN_ZONE).toLocalTime()),
                     allAb != null ? dayNum : null,
                     allAb != null ? Time.valueOf(allAb.atZoneSameInstant(VN_ZONE).toLocalTime()) : null,
-                    isEmb, isDis, portFacts);
+                    isEmb, isDis,
+                    isDis ? dayNum : null,
+                    isDis ? Time.valueOf(LocalTime.of(22, 0)) : null,
+                    isDis ? 45 : null,
+                    portFacts);
             UUID actualStopId = jdbc.queryForObject("SELECT stop_id FROM public.\"TripPlanStop\" WHERE version_id=? AND stop_order=?", UUID.class, versionId, order);
             stopIds.put(order, actualStopId);
         }

@@ -89,6 +89,14 @@ public class Trip {
     @JoinColumn(name = "created_by_user_id")
     private User createdByUser;
 
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "planning_owner_user_id")
+    private User planningOwnerUser;
+
+    public User getEffectiveOwnerUser() {
+        return planningOwnerUser != null ? planningOwnerUser : createdByUser;
+    }
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 

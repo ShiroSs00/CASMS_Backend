@@ -1353,7 +1353,13 @@ public class TripService {
                     List<Predicate> predicates = new ArrayList<>();
                     if (actor != null) {
                         if (!actor.hasRole(Role.CRUISE_MANAGER)) return cb.disjunction();
-                        predicates.add(cb.equal(root.get("createdByUser").get("userId"), actor.getUserId()));
+                        var planningOwner = root.join("planningOwnerUser", jakarta.persistence.criteria.JoinType.LEFT);
+                        var createdBy = root.join("createdByUser", jakarta.persistence.criteria.JoinType.LEFT);
+                        predicates.add(cb.or(
+                                cb.equal(planningOwner.get("userId"), actor.getUserId()),
+                                cb.and(
+                                        cb.isNull(root.get("planningOwnerUser")),
+                                        cb.equal(createdBy.get("userId"), actor.getUserId()))));
                     }
 
                     if (status != null) {

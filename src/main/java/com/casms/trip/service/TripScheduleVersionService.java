@@ -3352,6 +3352,39 @@ public class TripScheduleVersionService {
         return page.map(this::mapToEligibleSourceResponse);
     }
 
+    /**
+     * T04: Enforce the exact same canonical disembarkation eligibility gate on GET /eligible-sources/{sourceId}
+     * as on GET /eligible-sources (without blocking historical read-only version lookup).
+     */
+    @Transactional(readOnly = true)
+    public void assertEligibleSourceVersion(UUID versionId) {
+        TripScheduleVersion v = versionRepository.findById(versionId)
+                .orElseThrow(() -> new BusinessException(HttpStatus.NOT_FOUND, "SOURCE_UNAVAILABLE", "Mẫu lịch trình chưa khả dụng."));
+        if (v.getStatus() != TripScheduleVersionStatus.PUBLISHED) {
+            throw new BusinessException(HttpStatus.NOT_FOUND, "SOURCE_UNAVAILABLE", "Mẫu lịch trình chưa khả dụng.");
+        }
+        if (v.getTrip() == null || v.getTrip().getStatus() == TripStatus.ARCHIVED) {
+            throw new BusinessException(HttpStatus.NOT_FOUND, "SOURCE_UNAVAILABLE", "Mẫu lịch trình đã lưu trữ.");
+        }
+        List<TripPlanStop> stops = v.getStops() == null ? List.of() : v.getStops().stream()
+                .sorted(Comparator.comparing(TripPlanStop::getStopOrder, Comparator.nullsLast(Comparator.naturalOrder())))
+                .toList();
+        if (stops.isEmpty()) {
+            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "DISEMBARKATION_PLAN_REQUIRED",
+                    "Mẫu lịch trình chưa có điểm dừng hợp lệ để tạo chuyến mới.");
+        }
+        TripPlanStop finalStop = stops.get(stops.size() - 1);
+        TemplateDisembarkationPolicy.validate(finalStop, true);
+        if (!Boolean.TRUE.equals(finalStop.getIsDisembarkation())
+                || finalStop.getDisembarkationDayNumber() == null
+                || finalStop.getDisembarkationStartTime() == null
+                || finalStop.getDisembarkationMinutes() == null
+                || finalStop.getDisembarkationMinutes() <= 0) {
+            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "DISEMBARKATION_PLAN_REQUIRED",
+                    "Mẫu lịch trình thiếu kế hoạch trả khách hợp lệ ở cảng cuối; không đủ điều kiện chọn làm nguồn tạo chuyến mới.");
+        }
+    }
+
     private EligibleTripSourceResponse mapToEligibleSourceResponse(TripScheduleVersion v) {
         Trip trip = v.getTrip();
         List<TripPlanStop> stops =

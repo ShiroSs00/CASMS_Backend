@@ -46,6 +46,14 @@ public interface TripScheduleVersionRepository extends JpaRepository<TripSchedul
             "SELECT v FROM TripScheduleVersion v WHERE v.status = 'PUBLISHED' AND v.trip.status !="
                 + " 'ARCHIVED' AND (:tripId IS NULL OR v.trip.tripId = :tripId) AND (:keyword = ''"
                 + " OR LOWER(v.trip.name) LIKE :keyword OR LOWER(v.trip.tripCode) LIKE :keyword)"
+                + " AND EXISTS (SELECT s.stopId FROM TripPlanStop s WHERE s.version = v"
+                + "   AND s.stopOrder = (SELECT MAX(s2.stopOrder) FROM TripPlanStop s2 WHERE s2.version = v)"
+                + "   AND s.isDisembarkation = true"
+                + "   AND s.disembarkationDayNumber IS NOT NULL AND s.disembarkationDayNumber >= 1"
+                + "   AND s.disembarkationStartTime IS NOT NULL"
+                + "   AND s.disembarkationMinutes IS NOT NULL AND s.disembarkationMinutes > 0"
+                + "   AND s.arrivalDayNumber IS NOT NULL AND s.departureDayNumber IS NOT NULL"
+                + "   AND s.plannedArrivalTime IS NOT NULL AND s.plannedDepartureTime IS NOT NULL)"
                 + " ORDER BY v.trip.tripCode ASC, v.versionNumber DESC")
     Page<TripScheduleVersion> findEligibleSourceVersions(
             @Param("tripId") UUID tripId, @Param("keyword") String keyword, Pageable pageable);

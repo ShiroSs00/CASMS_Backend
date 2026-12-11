@@ -330,6 +330,7 @@ public class TripScheduleVersionController {
     @GetMapping("/eligible-sources/{sourceId}")
     @PreAuthorize("hasRole('CRUISE_MANAGER') and hasAuthority('CRUISE_CREATE')")
     public ApiResponse<PublishedSource> getEligibleSource(@PathVariable UUID sourceId) {
+        versionService.assertEligibleSourceVersion(sourceId);
         var version = versionService.getVersionDetailById(sourceId);
         if (version.getStatus() != TripScheduleVersionStatus.PUBLISHED)
             throw new BusinessException(HttpStatus.NOT_FOUND, "SOURCE_UNAVAILABLE", "Mẫu lịch trình chưa khả dụng.");

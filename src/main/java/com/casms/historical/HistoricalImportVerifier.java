@@ -482,6 +482,36 @@ public class HistoricalImportVerifier {
             failed.add("WORKFORCE_COST_LINE_MISMATCH:assignments=" + actWorkforceCost + ",costLines=" + actWorkforceCostLines);
         }
 
+        // T05: Distinguish frozen historical source V1 templates from reusable published templates with canonical disembarkation plan
+        long histTemplatesTotal = queryLong("""
+                SELECT COUNT(*) FROM "Trip" WHERE trip_code LIKE 'SIM26-TR-26H-%'
+                """);
+        long histTemplatesWithOwner = queryLong("""
+                SELECT COUNT(*) FROM "Trip"
+                WHERE trip_code LIKE 'SIM26-TR-26H-%'
+                  AND COALESCE(planning_owner_user_id, created_by_user_id) IS NOT NULL
+                  AND EXISTS (
+                      SELECT 1 FROM "UserRole" ur
+                      WHERE ur.user_id = COALESCE("Trip".planning_owner_user_id, "Trip".created_by_user_id)
+                        AND ur.role::text = 'CRUISE_MANAGER'
+                  )
+                """);
+        long histTemplatesReusablePublished = queryLong("""
+                SELECT COUNT(DISTINCT t.trip_id)
+                FROM "Trip" t
+                JOIN "TripScheduleVersion" v ON v.trip_id = t.trip_id AND v.status = 'PUBLISHED'
+                JOIN "TripPlanStop" s ON s.version_id = v.version_id
+                     AND s.stop_order = (SELECT MAX(s2.stop_order) FROM "TripPlanStop" s2 WHERE s2.version_id = v.version_id)
+                WHERE t.trip_code LIKE 'SIM26-TR-26H-%'
+                  AND s.is_disembarkation = true
+                  AND s.disembarkation_day_number IS NOT NULL AND s.disembarkation_day_number >= 1
+                  AND s.disembarkation_start_time IS NOT NULL
+                  AND s.disembarkation_minutes IS NOT NULL AND s.disembarkation_minutes > 0
+                """);
+        counts.put("historicalTemplatesTotal", histTemplatesTotal);
+        counts.put("historicalTemplatesWithCrmOwner", histTemplatesWithOwner);
+        counts.put("historicalTemplatesReusablePublished", histTemplatesReusablePublished);
+
         return new VerificationReport(datasetId, counts, totals, List.copyOf(failed));
     }
 

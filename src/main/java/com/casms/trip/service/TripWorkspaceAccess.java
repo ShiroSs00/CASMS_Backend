@@ -45,11 +45,12 @@ public class TripWorkspaceAccess implements WebMvcConfigurer, HandlerInterceptor
             UUID tripId = vars.get("tripId") instanceof String value ? UUID.fromString(value) : null;
             UUID versionId = vars.get("versionId") instanceof String value ? UUID.fromString(value) : null;
             if (tripId != null && !Boolean.TRUE.equals(jdbc.queryForObject("""
-                    SELECT EXISTS(SELECT 1 FROM "Trip" WHERE trip_id=? AND created_by_user_id=?)
+                    SELECT EXISTS(SELECT 1 FROM "Trip"
+                        WHERE trip_id=? AND COALESCE(planning_owner_user_id, created_by_user_id)=?)
                     """, Boolean.class, tripId, actor.getUserId()))) throw denied();
             if (versionId != null && !Boolean.TRUE.equals(jdbc.queryForObject("""
                     SELECT EXISTS(SELECT 1 FROM "TripScheduleVersion" v JOIN "Trip" t USING(trip_id)
-                        WHERE v.version_id=? AND t.created_by_user_id=?)
+                        WHERE v.version_id=? AND COALESCE(t.planning_owner_user_id, t.created_by_user_id)=?)
                     """, Boolean.class, versionId, actor.getUserId()))) throw denied();
         } catch (IllegalArgumentException invalidId) {
             return true;
