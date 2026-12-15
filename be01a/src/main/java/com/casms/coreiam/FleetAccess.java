@@ -35,7 +35,15 @@ class FleetAccess {
     }
 
     void requireCapabilities(CorePrincipal actor, Capability... capabilities) {
-        store.lock(actor, OPERATIONS_MANAGER);
+        if (capabilities == null || capabilities.length == 0) {
+            throw error(HttpStatus.FORBIDDEN);
+        }
+        HumanRole requiredRole = switch (capabilities[0]) {
+            case FLEET_MODEL_PROVISION, FLEET_MODEL_VERSION -> ADMIN;
+            case SHIP_PROVISION, SHIP_MANAGER_ASSIGN -> SHIP_MANAGER;
+            case SHIP_MANAGER_REASSIGN, SHIP_DECOMMISSION -> OPERATIONS_MANAGER;
+        };
+        store.lock(actor, requiredRole);
         for (Capability capability : capabilities) {
             if (!Boolean.TRUE.equals(store.jdbc.queryForObject(
                     "SELECT casms_core.has_fleet_capability(?, ?)", Boolean.class, actor.id(), capability.name()))) {

@@ -47,6 +47,7 @@ class PostgresH04HardeningTest {
 
     @Test
     void h04CompositeForeignKeysBlockCrossShipCrossCruiseCrossSupplierAndFreezeGuardsBlockSqlBypass() throws Exception {
+        var admin = identity("ADMIN", null);
         var ops1 = ops(FLEET);
         var ops2 = ops(FLEET);
         var cm = identity("CRUISE_MANAGER");
@@ -54,16 +55,16 @@ class PostgresH04HardeningTest {
         var sm2 = identity("SHIP_MANAGER");
         var asm = identity("ACTIVITY_SERVICE_MANAGER");
 
-        var model = expect("POST", "/api/ship-models", ops1,
+        var model = expect("POST", "/api/ship-models", admin,
                 Map.of("code", code("MH4"), "name", "H04 Model", "manifest", manifest()), 201);
         String verId = model.path("version").path("id").asText();
         String s1Code = code("SH1");
         String s2Code = code("SH2");
-        UUID shipA = UUID.fromString(expect("POST", "/api/ships", ops1, Map.of(
+        UUID shipA = UUID.fromString(expect("POST", "/api/ships", sm1, Map.of(
                 "code", s1Code, "name", "Ship A", "modelVersionId", verId,
                 "registrationNumber", s1Code, "registrationCountry", "VN",
                 "operatingCapacity", 40, "managerUserId", sm1.id().toString(), "reason", "H04"), 201).path("id").asText());
-        UUID shipB = UUID.fromString(expect("POST", "/api/ships", ops1, Map.of(
+        UUID shipB = UUID.fromString(expect("POST", "/api/ships", sm2, Map.of(
                 "code", s2Code, "name", "Ship B", "modelVersionId", verId,
                 "registrationNumber", s2Code, "registrationCountry", "VN",
                 "operatingCapacity", 40, "managerUserId", sm2.id().toString(), "reason", "H04"), 201).path("id").asText());
@@ -150,7 +151,7 @@ class PostgresH04HardeningTest {
         // Complete Cruise A & approve it
         expect("PUT", "/api/cruises/" + cruiseA + "/cabin-prices", cm,
                 Map.of("cabinTypeId", ct1.toString(), "roomPriceVnd", 2000000), 200);
-        expect("PUT", "/api/cruises/" + cruiseA + "/manager", ops1, Map.of("managerUserId", asm.id().toString()), 200);
+        expect("PUT", "/api/cruises/" + cruiseA + "/manager", cm, Map.of("managerUserId", asm.id().toString()), 200);
         expect("PUT", "/api/cruises/" + cruiseA + "/teams", cm, Map.of(
                 "teamRole", "SHIP_CREW", "supplierTeamId", sup.crewTeamId().toString(), "contractId", sup.crewContractId().toString()), 200);
         expect("PUT", "/api/cruises/" + cruiseA + "/teams", cm, Map.of(
@@ -203,7 +204,7 @@ class PostgresH04HardeningTest {
                         "departureAt", ret.toString(), "shipPortFeeVnd", 100000)), 200);
         expect("PUT", "/api/cruises/" + cid + "/cabin-prices", cm,
                 Map.of("cabinTypeId", ctId.toString(), "roomPriceVnd", 2000000), 200);
-        expect("PUT", "/api/cruises/" + cid + "/manager", ops, Map.of("managerUserId", asm.id().toString()), 200);
+        expect("PUT", "/api/cruises/" + cid + "/manager", cm, Map.of("managerUserId", asm.id().toString()), 200);
         expect("PUT", "/api/cruises/" + cid + "/teams", cm, Map.of(
                 "teamRole", "SHIP_CREW", "supplierTeamId", sup.crewTeamId().toString(), "contractId", sup.crewContractId().toString()), 200);
         expect("PUT", "/api/cruises/" + cid + "/teams", cm, Map.of(
@@ -218,6 +219,7 @@ class PostgresH04HardeningTest {
     private record SupSeed(UUID crewContractId, UUID crewTeamId, UUID hkTeamId, UUID offId, UUID rateId) {}
 
     private SupSeed seedSupplier(String shipId, String verId, Actor asm, Actor opsChecker) throws Exception {
+        var finance = identity("FINANCE_OFFICER", null);
         LocalDate vf = LocalDate.of(2026, 1, 1);
         LocalDate vt = LocalDate.of(2028, 12, 31);
         LocalDate signed = LocalDate.of(2025, 12, 1);
@@ -228,15 +230,15 @@ class PostgresH04HardeningTest {
                 "signedOn", signed.toString(), "documentRef", "c.pdf", "terms", "t"), 201);
         String ccPath = "/api/suppliers/" + crewSup + "/contracts/" + cc.path("id").asText();
         var sub = expect("POST", ccPath + "/submit", asm, Map.of("revision", cc.path("revision").asLong()), 200);
-        expect("POST", ccPath + "/approve", opsChecker, Map.of("revision", sub.path("revision").asLong()), 200);
+        expect("POST", ccPath + "/approve", finance, Map.of("revision", sub.path("revision").asLong()), 200);
         var t1 = expect("POST", "/api/suppliers/" + crewSup + "/teams", asm, Map.of(
                 "contractId", cc.path("id").asText(), "code", code("T1"), "name", "Crew",
                 "teamType", "SHIP_CREW", "headcount", 10, "pricePerDayVnd", 1000000), 201);
-        expect("POST", "/api/suppliers/" + crewSup + "/teams/" + t1.path("id").asText() + "/approve", opsChecker, Map.of("revision", t1.path("revision").asLong()), 200);
+        expect("POST", "/api/suppliers/" + crewSup + "/teams/" + t1.path("id").asText() + "/approve", asm, Map.of("revision", t1.path("revision").asLong()), 200);
         var t2 = expect("POST", "/api/suppliers/" + crewSup + "/teams", asm, Map.of(
                 "contractId", cc.path("id").asText(), "code", code("T2"), "name", "HK",
                 "teamType", "HOUSEKEEPING_CREW", "headcount", 6, "pricePerDayVnd", 600000), 201);
-        expect("POST", "/api/suppliers/" + crewSup + "/teams/" + t2.path("id").asText() + "/approve", opsChecker, Map.of("revision", t2.path("revision").asLong()), 200);
+        expect("POST", "/api/suppliers/" + crewSup + "/teams/" + t2.path("id").asText() + "/approve", asm, Map.of("revision", t2.path("revision").asLong()), 200);
 
         UUID svcSup = jdbc.queryForObject("insert into casms_core.supplier(name,kind,status) values ('H04 Svc','SERVICE_ACTIVITY','ACTIVE') returning id", UUID.class);
         jdbc.update("insert into casms_core.supplier_capability(supplier_id,capability) values (?,'ONBOARD_ACTIVITY')", svcSup);
@@ -246,7 +248,7 @@ class PostgresH04HardeningTest {
                 "signedOn", signed.toString(), "documentRef", "s.pdf", "terms", "t"), 201);
         String scPath = "/api/suppliers/" + svcSup + "/contracts/" + sc.path("id").asText();
         var scSub = expect("POST", scPath + "/submit", asm, Map.of("revision", sc.path("revision").asLong()), 200);
-        expect("POST", scPath + "/approve", opsChecker, Map.of("revision", scSub.path("revision").asLong()), 200);
+        expect("POST", scPath + "/approve", finance, Map.of("revision", scSub.path("revision").asLong()), 200);
         var off = expect("POST", "/api/supplier/me/offerings", supActor, Map.of(
                 "code", code("OF"), "name", "Activity", "kind", "ACTIVITY",
                 "locationType", "ONBOARD", "capacity", 20, "durationMinutes", 60, "requiresReservation", true), 201);
@@ -254,7 +256,7 @@ class PostgresH04HardeningTest {
         var rate = expect("POST", "/api/supplier/me/contracts/" + sc.path("id").asText() + "/rates", supActor, Map.of(
                 "offeringId", offAct.path("id").asText(), "priceVnd", 300000,
                 "commissionRate", new BigDecimal("0.20"), "effectiveFrom", vf.toString(), "effectiveTo", vt.toString()), 201);
-        expect("POST", scPath + "/rates/" + rate.path("id").asText() + "/approve", asm, Map.of("revision", rate.path("revision").asLong()), 200);
+        expect("POST", scPath + "/rates/" + rate.path("id").asText() + "/approve", finance, Map.of("revision", rate.path("revision").asLong()), 200);
         return new SupSeed(UUID.fromString(cc.path("id").asText()), UUID.fromString(t1.path("id").asText()),
                 UUID.fromString(t2.path("id").asText()), UUID.fromString(offAct.path("id").asText()), UUID.fromString(rate.path("id").asText()));
     }

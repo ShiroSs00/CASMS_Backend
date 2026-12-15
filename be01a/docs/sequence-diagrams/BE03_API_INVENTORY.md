@@ -207,3 +207,4 @@
 | GET | /api/admin/users | RbacAdminApi.listUsers | ADMIN | [clean01-01-list-users.md](clean01-01-list-users.md) |
 | POST | /api/admin/users/{id}/disable | RbacAdminApi.disableUser | ADMIN | [clean01-02-disable-user.md](clean01-02-disable-user.md) |
 | POST | /api/admin/users/{id}/enable | RbacAdminApi.enableUser | ADMIN | [clean01-03-enable-user.md](clean01-03-enable-user.md) |
+| GET | /api/assignments/candidates | RbacAdminApi.assignmentCandidates | CRUISE_MANAGER (ASM), OPERATIONS_MANAGER (CM/SM/STAFF) | [rbac-r2-01-assignment-candidates.md](rbac-r2-01-assignment-candidates.md) |

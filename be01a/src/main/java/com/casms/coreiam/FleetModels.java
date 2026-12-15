@@ -21,14 +21,19 @@ import static org.springframework.http.HttpStatus.*;
 
 @Service
 class FleetModels {
-    private static final String MODEL_SCOPE = """
-            EXISTS (SELECT 1 FROM casms_core.ship s
+    private static final String PROVISIONABLE_MODEL_SCOPE = """
+            (ship_model.status = 'ACTIVE' AND EXISTS (
+                SELECT 1 FROM casms_core.ship_model_version v
+                WHERE v.model_id = ship_model.id AND v.status = 'ACTIVE'))
+            OR EXISTS (SELECT 1 FROM casms_core.ship s
                 JOIN casms_core.ship_model_version v ON v.id = s.model_version_id
                 JOIN casms_core.ship_manager_assignment a ON a.ship_id = s.id AND a.assignment_status = 'ACTIVE'
                 WHERE v.model_id = ship_model.id AND a.manager_user_id = ?)
             """;
-    private static final String VERSION_SCOPE = """
-            EXISTS (SELECT 1 FROM casms_core.ship s
+    private static final String PROVISIONABLE_VERSION_SCOPE = """
+            EXISTS (SELECT 1 FROM casms_core.ship_model m
+                WHERE m.id = ship_model_version.model_id AND m.status = 'ACTIVE')
+            OR EXISTS (SELECT 1 FROM casms_core.ship s
                 WHERE s.model_version_id = ship_model_version.id AND casms_core.manages_ship(?, s.id))
             """;
     private final CatalogStore store;
@@ -43,9 +48,9 @@ class FleetModels {
 
     @Transactional(readOnly = true)
     Page<Model> models(CorePrincipal actor, Map<String, String> filters) {
-        store.authorize(actor, OPERATIONS_MANAGER, CRUISE_MANAGER, ACTIVITY_SERVICE_MANAGER, SHIP_MANAGER, STAFF_MANAGER);
+        store.authorize(actor, ADMIN, OPERATIONS_MANAGER, CRUISE_MANAGER, ACTIVITY_SERVICE_MANAGER, SHIP_MANAGER, STAFF_MANAGER);
         var page = actor.role() == SHIP_MANAGER
-                ? store.page("*", "casms_core.ship_model", MODEL_SCOPE, "name", filters, actor.id())
+                ? store.page("*", "casms_core.ship_model", PROVISIONABLE_MODEL_SCOPE, "name", filters, actor.id())
                 : store.page("*", "casms_core.ship_model", "true", "name", filters);
         return FleetAccess.page(page, row -> model(row, null));
     }
@@ -62,7 +67,7 @@ class FleetModels {
         String table = "casms_core.ship_model_version";
         String filter = "model_id = ? AND status = 'ACTIVE'";
         var page = actor.role() == SHIP_MANAGER
-                ? store.page(VERSION_FIELDS, table, filter + " AND " + VERSION_SCOPE, "manifest_sha256", filters, model, actor.id())
+                ? store.page(VERSION_FIELDS, table, filter + " AND (" + PROVISIONABLE_VERSION_SCOPE + ")", "manifest_sha256", filters, model, actor.id())
                 : store.page(VERSION_FIELDS, table, filter, "manifest_sha256", filters, model);
         return FleetAccess.page(page, this::version);
     }
@@ -74,8 +79,8 @@ class FleetModels {
             var scoped = store.jdbc.queryForList("""
                     SELECT
                     """ + VERSION_FIELDS + """
-                    FROM casms_core.ship_model_version WHERE model_id = ? AND id = ? AND status = 'ACTIVE' AND
-                    """ + VERSION_SCOPE, model, version, actor.id());
+                    FROM casms_core.ship_model_version WHERE model_id = ? AND id = ? AND status = 'ACTIVE' AND (
+                    """ + PROVISIONABLE_VERSION_SCOPE + ")", model, version, actor.id());
             if (scoped.isEmpty()) {
                 throw error(FORBIDDEN);
             }
@@ -199,10 +204,10 @@ class FleetModels {
     }
 
     private void authorizeModel(CorePrincipal actor, UUID model) {
-        store.authorize(actor, OPERATIONS_MANAGER, ACTIVITY_SERVICE_MANAGER, SHIP_MANAGER);
+        store.authorize(actor, ADMIN, OPERATIONS_MANAGER, CRUISE_MANAGER, ACTIVITY_SERVICE_MANAGER, SHIP_MANAGER, STAFF_MANAGER);
         if (actor.role() == SHIP_MANAGER) {
             boolean scoped = Boolean.TRUE.equals(store.jdbc.queryForObject(
-                    "SELECT EXISTS (SELECT 1 FROM casms_core.ship_model WHERE id = ? AND " + MODEL_SCOPE + ")",
+                    "SELECT EXISTS (SELECT 1 FROM casms_core.ship_model WHERE id = ? AND (" + PROVISIONABLE_MODEL_SCOPE + "))",
                     Boolean.class, model, actor.id()));
             if (!scoped) {
                 throw error(FORBIDDEN);

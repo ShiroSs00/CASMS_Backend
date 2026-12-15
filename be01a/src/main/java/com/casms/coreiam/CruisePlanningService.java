@@ -383,13 +383,18 @@ class CruisePlanningService {
 
     @Transactional
     CruiseManagerView assignManager(CorePrincipal actor, UUID cruiseId, CruiseManagerInput body) {
-        store.authorize(actor, OPERATIONS_MANAGER);
         required(body);
         String type = (body.assignmentType() == null || body.assignmentType().isBlank())
                 ? "ACTIVITY_SERVICE_MANAGER"
                 : body.assignmentType().trim().toUpperCase();
         if (!List.of("CRUISE_MANAGER", "ACTIVITY_SERVICE_MANAGER", "STAFF_MANAGER").contains(type)) {
             throw error(BAD_REQUEST);
+        }
+        // R2-F05: Assigned CRUISE_MANAGER assigns ASM; OPS hands off CRUISE_MANAGER & assigns STAFF_MANAGER.
+        if ("ACTIVITY_SERVICE_MANAGER".equals(type)) {
+            authorizeCruisePlanningWrite(actor, cruiseId);
+        } else {
+            store.authorize(actor, OPERATIONS_MANAGER);
         }
         var cruise = "STAFF_MANAGER".equals(type)
                 ? lockCruiseAndShip(cruiseId)

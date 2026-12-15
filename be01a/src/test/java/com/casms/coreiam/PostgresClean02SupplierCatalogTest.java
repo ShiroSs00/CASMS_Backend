@@ -161,7 +161,9 @@ class PostgresClean02SupplierCatalogTest {
 
     @Test
     void a10ToA19DateAwareEligibilityCrewPackagesSnapshotsAndOperationalBlockers() throws Exception {
+        var admin = seedUser(HumanRole.ADMIN, null);
         var asm = seedUser(HumanRole.ACTIVITY_SERVICE_MANAGER, null);
+        var finance = seedUser(HumanRole.FINANCE_OFFICER, null);
         var ops = seedOps();
         var cm = seedUser(HumanRole.CRUISE_MANAGER, null);
         var shipMgr = seedUser(HumanRole.SHIP_MANAGER, null);
@@ -183,13 +185,13 @@ class PostgresClean02SupplierCatalogTest {
         UUID offId = UUID.fromString(off.path("id").asText());
         expect("POST", "/api/supplier/me/offerings/" + offId + "/activate", svcUser, Map.of("revision", 0), 200);
 
-        UUID kNearId = createApprovedContract(asm, ops, svcId, today.minusDays(5), today.plusDays(120));
-        UUID kFutureId = createApprovedContract(asm, ops, svcId, today.plusDays(150), today.plusDays(300));
+        UUID kNearId = createApprovedContract(asm, finance, svcId, today.minusDays(5), today.plusDays(120));
+        UUID kFutureId = createApprovedContract(asm, finance, svcId, today.plusDays(150), today.plusDays(300));
 
         // Propose & approve rate under K_NEAR and K_FUTURE
-        UUID rateNearId = createApprovedRate(svcUser, asm, svcId, kNearId, offId,
+        UUID rateNearId = createApprovedRate(svcUser, finance, svcId, kNearId, offId,
                 new BigDecimal("1000000"), new BigDecimal("0.20"), today.minusDays(5), today.plusDays(120));
-        UUID rateFutureId = createApprovedRate(svcUser, asm, svcId, kFutureId, offId,
+        UUID rateFutureId = createApprovedRate(svcUser, finance, svcId, kFutureId, offId,
                 new BigDecimal("1200000"), new BigDecimal("0.20"), today.plusDays(150), today.plusDays(300));
 
         // A13 & A14: Planning-window eligibility query distinguishes TODAY vs FUTURE cruise window!
@@ -228,18 +230,18 @@ class PostgresClean02SupplierCatalogTest {
 
         // Setup CREW supplier + contract covering today..futureEnd+30 + SHIP_CREW & HOUSEKEEPING_CREW teams
         UUID crewId = createActiveSupplier(asm, "CREW", List.of("SHIP_CREW", "HOUSEKEEPING_CREW"));
-        UUID kCrewId = createApprovedContract(asm, ops, crewId, today.minusDays(5), today.plusDays(250));
+        UUID kCrewId = createApprovedContract(asm, finance, crewId, today.minusDays(5), today.plusDays(250));
         var shipCrewV1 = expect("POST", "/api/suppliers/" + crewId + "/teams", asm, Map.of(
                 "contractId", kCrewId, "code", "SC-" + suffix().toUpperCase(), "name", "Deck Crew V1",
                 "teamType", "SHIP_CREW", "headcount", 18, "pricePerDayVnd", 5000000), 201);
         UUID shipCrewV1Id = UUID.fromString(shipCrewV1.path("id").asText());
-        expect("POST", "/api/suppliers/" + crewId + "/teams/" + shipCrewV1Id + "/approve", ops, Map.of("revision", 0), 200);
+        expect("POST", "/api/suppliers/" + crewId + "/teams/" + shipCrewV1Id + "/approve", asm, Map.of("revision", 0), 200);
 
         var hkCrew = expect("POST", "/api/suppliers/" + crewId + "/teams", asm, Map.of(
                 "contractId", kCrewId, "code", "HK-" + suffix().toUpperCase(), "name", "Housekeeping V1",
                 "teamType", "HOUSEKEEPING_CREW", "headcount", 12, "pricePerDayVnd", 3000000), 201);
         UUID hkCrewId = UUID.fromString(hkCrew.path("id").asText());
-        expect("POST", "/api/suppliers/" + crewId + "/teams/" + hkCrewId + "/approve", ops, Map.of("revision", 0), 200);
+        expect("POST", "/api/suppliers/" + crewId + "/teams/" + hkCrewId + "/approve", asm, Map.of("revision", 0), 200);
 
         // Verify crew team planning eligibility query
         var teamsPlan = expect("GET",
@@ -248,7 +250,7 @@ class PostgresClean02SupplierCatalogTest {
         assertThat(teamsPlan.path("total").asLong()).isEqualTo(2L);
 
         // Provision ship & create DRAFT cruise for futureStart..futureEnd (3 billable days)
-        UUID shipId = provisionShip(ops, shipMgr.id());
+        UUID shipId = provisionShip(admin, shipMgr);
         UUID cruiseId = createDraftCruise(cm, shipId, futureStart, futureEnd);
 
         // A12 & A14: Attaching K_NEAR rate (valid today, expired before futureStart) to future cruise MUST FAIL (409)
@@ -277,12 +279,12 @@ class PostgresClean02SupplierCatalogTest {
 
         // A19: Manual terminate/retire of committed contract, rate, offering, or crew team blocked with 409 OPERATIONAL_BLOCKER
         var termErr = expect("POST", "/api/suppliers/" + svcId + "/contracts/" + kFutureId + "/terminate",
-                ops, Map.of("revision", 2), 409);
+                finance, Map.of("revision", 2), 409);
         assertThat(termErr.path("code").asText()).isEqualTo("OPERATIONAL_BLOCKER");
         assertThat(termErr.path("blockers").get(0).path("entityId").asText()).isEqualTo(cruiseId.toString());
 
         var rateRetireErr = expect("POST", "/api/suppliers/" + svcId + "/contracts/" + kFutureId + "/rates/" + rateFutureId + "/retire",
-                asm, Map.of("revision", 1), 409);
+                finance, Map.of("revision", 1), 409);
         assertThat(rateRetireErr.path("code").asText()).isEqualTo("OPERATIONAL_BLOCKER");
 
         var offRetireErr = expect("POST", "/api/supplier/me/offerings/" + offId + "/retire",
@@ -290,7 +292,7 @@ class PostgresClean02SupplierCatalogTest {
         assertThat(offRetireErr.path("code").asText()).isEqualTo("OPERATIONAL_BLOCKER");
 
         var teamRetireErr = expect("POST", "/api/suppliers/" + crewId + "/teams/" + shipCrewV1Id + "/retire",
-                ops, Map.of("revision", 1), 409);
+                asm, Map.of("revision", 1), 409);
         assertThat(teamRetireErr.path("code").asText()).isEqualTo("OPERATIONAL_BLOCKER");
 
         // A18: Approving a NEW version (v2, price 6,500,000, headcount 20) succeeds & retires v1 in catalog
@@ -300,7 +302,7 @@ class PostgresClean02SupplierCatalogTest {
                 "teamType", "SHIP_CREW", "headcount", 20, "pricePerDayVnd", 6500000,
                 "previousTeamId", shipCrewV1Id), 201);
         UUID shipCrewV2Id = UUID.fromString(shipCrewV2.path("id").asText());
-        expect("POST", "/api/suppliers/" + crewId + "/teams/" + shipCrewV2Id + "/approve", ops, Map.of("revision", 0), 200);
+        expect("POST", "/api/suppliers/" + crewId + "/teams/" + shipCrewV2Id + "/approve", asm, Map.of("revision", 0), 200);
 
         var snapRow = jdbc.queryForMap("SELECT supplier_team_id, headcount_info, day_rate_vnd, total_cost_vnd FROM casms_core.cruise_team WHERE cruise_id = ? AND team_role = 'SHIP_CREW'", cruiseId);
         assertThat(snapRow.get("supplier_team_id")).isEqualTo(shipCrewV1Id);
@@ -311,7 +313,7 @@ class PostgresClean02SupplierCatalogTest {
         // Once cruise is COMPLETED, historical dependency does NOT block retiring offering/rate/contract
         jdbc.update("UPDATE casms_core.cruise SET status = 'COMPLETED' WHERE id = ?", cruiseId);
         expect("POST", "/api/suppliers/" + svcId + "/contracts/" + kFutureId + "/rates/" + rateFutureId + "/retire",
-                asm, Map.of("revision", 1), 200);
+                finance, Map.of("revision", 1), 200);
         expect("POST", "/api/supplier/me/offerings/" + offId + "/retire",
                 svcUser, Map.of("revision", 1), 200);
     }
@@ -320,6 +322,7 @@ class PostgresClean02SupplierCatalogTest {
     void a20ToA23AndA25IamIntegrationRollbackSessionInvalidationAndConcurrency() throws Exception {
         var admin = seedUser(HumanRole.ADMIN, null);
         var asm = seedUser(HumanRole.ACTIVITY_SERVICE_MANAGER, null);
+        var finance = seedUser(HumanRole.FINANCE_OFFICER, null);
         var ops = seedOps();
         var cm = seedUser(HumanRole.CRUISE_MANAGER, null);
         var shipMgr = seedUser(HumanRole.SHIP_MANAGER, null);
@@ -337,7 +340,7 @@ class PostgresClean02SupplierCatalogTest {
         String resetToken = resetInv.path("token").asText();
 
         LocalDate today = LocalDate.now(CatalogTime.BUSINESS_ZONE);
-        UUID activeContractId = createApprovedContract(asm, ops, supId, today.minusDays(2), today.plusDays(180));
+        UUID activeContractId = createApprovedContract(asm, finance, supId, today.minusDays(2), today.plusDays(180));
 
         // A21: Deactivate supplier while ACTIVE contract exists -> blocked (409), ENTIRE transaction rolls back!
         // Users stay ACTIVE/PENDING and tokens stay intact!
@@ -351,7 +354,7 @@ class PostgresClean02SupplierCatalogTest {
 
         // Terminate contract so supplier can now be cleanly deactivated
         expect("POST", "/api/suppliers/" + supId + "/contracts/" + activeContractId + "/terminate",
-                ops, Map.of("revision", 2), 200);
+                finance, Map.of("revision", 2), 200);
 
         // A20 & A22: Deactivate supplier -> disables ACTIVE & PENDING users, revokes tokens, invalidates old JWT immediately
         var deactivated = expect("POST", "/api/suppliers/" + supId + "/deactivate", asm, Map.of("revision", supRev), 200);
@@ -381,14 +384,14 @@ class PostgresClean02SupplierCatalogTest {
 
         // A25: Concurrent contract terminate vs attach team to DRAFT cruise (serialized by identity_write_lock)
         UUID crewId = createActiveSupplier(asm, "CREW", List.of("SHIP_CREW"));
-        UUID kRaceId = createApprovedContract(asm, ops, crewId, today.minusDays(2), today.plusDays(200));
+        UUID kRaceId = createApprovedContract(asm, finance, crewId, today.minusDays(2), today.plusDays(200));
         var team = expect("POST", "/api/suppliers/" + crewId + "/teams", asm, Map.of(
                 "contractId", kRaceId, "code", "RC-" + suffix().toUpperCase(), "name", "Race Crew",
                 "teamType", "SHIP_CREW", "headcount", 10, "pricePerDayVnd", 4000000), 201);
         UUID teamId = UUID.fromString(team.path("id").asText());
-        expect("POST", "/api/suppliers/" + crewId + "/teams/" + teamId + "/approve", ops, Map.of("revision", 0), 200);
+        expect("POST", "/api/suppliers/" + crewId + "/teams/" + teamId + "/approve", asm, Map.of("revision", 0), 200);
 
-        UUID shipId = provisionShip(ops, shipMgr.id());
+        UUID shipId = provisionShip(admin, shipMgr);
         UUID cruiseId = createDraftCruise(cm, shipId, today.plusDays(30), today.plusDays(32));
 
         var pool = Executors.newFixedThreadPool(2);
@@ -400,7 +403,7 @@ class PostgresClean02SupplierCatalogTest {
                 try {
                     start.await(5, TimeUnit.SECONDS);
                     return rawStatus("POST", "/api/suppliers/" + crewId + "/contracts/" + kRaceId + "/terminate",
-                            ops, Map.of("revision", 2));
+                            finance, Map.of("revision", 2));
                 } catch (Exception e) {
                     throw new RuntimeException(e);
                 }
@@ -465,7 +468,7 @@ class PostgresClean02SupplierCatalogTest {
         return id;
     }
 
-    private UUID provisionShip(Actor ops, UUID shipMgrId) throws Exception {
+    private UUID provisionShip(Actor admin, Actor shipMgr) throws Exception {
         Map<String, Object> manifest = Map.of(
                 "schemaVersion", 1, "lengthMeters", 80, "beamMeters", 15, "capacity", 80,
                 "coordinateSystem", "MODEL_LOCAL", "coordinateUnit", "model_unit", "modelUnitsPerMeter", 1,
@@ -473,14 +476,14 @@ class PostgresClean02SupplierCatalogTest {
                 "areas", List.of(Map.of("code", "HALL", "deckCode", "D1", "name", "Hall",
                         "areaType", "ACTIVITY_SPACE", "capacity", 50,
                         "geometry", Map.of("worldMatrix", IDENTITY))));
-        var model = expect("POST", "/api/ship-models", ops,
+        var model = expect("POST", "/api/ship-models", admin,
                 Map.of("code", "M2-" + suffix().toUpperCase(), "name", "Clean02 Model " + suffix(), "manifest", manifest), 201);
         UUID verId = UUID.fromString(model.path("version").path("id").asText());
         String shipCode = "S2-" + suffix().toUpperCase();
-        var ship = expect("POST", "/api/ships", ops, Map.of(
+        var ship = expect("POST", "/api/ships", shipMgr, Map.of(
                 "code", shipCode, "name", "Clean02 Ship " + suffix(), "modelVersionId", verId,
                 "registrationNumber", shipCode, "registrationCountry", "VN",
-                "operatingCapacity", 80, "managerUserId", shipMgrId, "reason", "CLEAN-02 QA"), 201);
+                "operatingCapacity", 80), 201);
         return UUID.fromString(ship.path("id").asText());
     }
 

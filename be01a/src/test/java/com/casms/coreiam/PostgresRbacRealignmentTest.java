@@ -81,7 +81,7 @@ class PostgresRbacRealignmentTest {
         var finance = seedUser(HumanRole.FINANCE_OFFICER, null);
         var passenger = seedUser(HumanRole.PASSENGER, null);
 
-        // Provision ship model & ship via OPS (Cruise Manager CANNOT CRUD ship master data)
+        // Provision ship model via ADMIN & self-provision ship via SHIP_MANAGER (RBAC-R2)
         Map<String, Object> manifest = Map.of(
                 "schemaVersion", 1, "lengthMeters", 80, "beamMeters", 15, "capacity", 80,
                 "coordinateSystem", "MODEL_LOCAL", "coordinateUnit", "model_unit", "modelUnitsPerMeter", 1,
@@ -89,14 +89,14 @@ class PostgresRbacRealignmentTest {
                 "areas", List.of(Map.of("code", "HALL", "deckCode", "D1", "name", "Hall",
                         "areaType", "ACTIVITY_SPACE", "capacity", 50,
                         "geometry", Map.of("worldMatrix", IDENTITY))));
-        var model = expect("POST", "/api/ship-models", ops,
+        var model = expect("POST", "/api/ship-models", admin,
                 Map.of("code", "MR-" + suffix().toUpperCase(), "name", "RBAC Model " + suffix(), "manifest", manifest), 201);
         UUID verId = UUID.fromString(model.path("version").path("id").asText());
         String shipCode = "SR-" + suffix().toUpperCase();
-        var ship = expect("POST", "/api/ships", ops, Map.of(
+        var ship = expect("POST", "/api/ships", shipMgr, Map.of(
                 "code", shipCode, "name", "RBAC Ship " + suffix(), "modelVersionId", verId,
                 "registrationNumber", shipCode, "registrationCountry", "VN",
-                "operatingCapacity", 80, "managerUserId", shipMgr.id(), "reason", "RBAC QA"), 201);
+                "operatingCapacity", 80), 201);
         UUID shipId = UUID.fromString(ship.path("id").asText());
 
         // Cruise Manager has READ projection on ships/models/cabin-types, DENIED write on ship master
@@ -143,8 +143,8 @@ class PostgresRbacRealignmentTest {
                 """, "SQL-" + suffix(), shipId, verId, ops.id(), ops.id()))
                 .isInstanceOf(DataAccessException.class);
 
-        // 12 & 13. OPS assigns ASM and STAFF_MANAGER to cruiseA; verify assignment scoping & history
-        expect("PUT", "/api/cruises/" + cruiseId + "/manager", ops,
+        // 12 & 13. CM A assigns ASM & OPS assigns STAFF_MANAGER to cruiseA; verify assignment scoping & history
+        expect("PUT", "/api/cruises/" + cruiseId + "/manager", cmA,
                 Map.of("managerUserId", asm.id(), "assignmentType", "ACTIVITY_SERVICE_MANAGER"), 200);
         expect("PUT", "/api/cruises/" + cruiseId + "/manager", ops,
                 Map.of("managerUserId", staffA.id(), "assignmentType", "STAFF_MANAGER"), 200);

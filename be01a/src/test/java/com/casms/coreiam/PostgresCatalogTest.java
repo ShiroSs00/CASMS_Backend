@@ -122,7 +122,7 @@ class PostgresCatalogTest {
             "commissionRate", new BigDecimal("0.20"), "effectiveFrom", TODAY.minusDays(1).toString(),
             "effectiveTo", TODAY.plusMonths(1).toString()), 201);
         expect("POST", "/api/suppliers/" + a + "/contracts/" + id(contract) + "/rates/" + id(rate) + "/approve",
-            token(HumanRole.ACTIVITY_SERVICE_MANAGER, null), revision(rate), 200);
+            token(HumanRole.FINANCE_OFFICER, null), revision(rate), 200);
 
         var menu = expect("POST", OWN + "/menus", owner, menuDraft(UUID.fromString(id(offering))), 201);
         String path = OWN + "/menus/" + id(menu);
@@ -200,10 +200,10 @@ class PostgresCatalogTest {
             "validTo", TODAY.plusMonths(4).toString(), "terms", "Unsigned"), 201);
         String unsignedPath = contracts + "/" + id(unsigned);
         expect("POST", unsignedPath + "/submit", asm, revision(unsigned), 409);
-        expect("POST", unsignedPath + "/approve", token(HumanRole.OPERATIONS_MANAGER, null), revision(unsigned), 409);
+        expect("POST", unsignedPath + "/approve", token(HumanRole.FINANCE_OFFICER, null), revision(unsigned), 409);
         var active = approvedContract(a);
         var terminated = expect("POST", contracts + "/" + id(active) + "/terminate",
-            token(HumanRole.OPERATIONS_MANAGER, null), revision(active), 200);
+            token(HumanRole.FINANCE_OFFICER, null), revision(active), 200);
         assertThat(terminated.path("status").asText()).isEqualTo("TERMINATED");
         var historic = expect("GET", contracts + "?q=" + active.path("code").asText(), asm, null, 200).path("items").get(0);
         assertThat(historic.path("eligible").asBoolean()).isFalse();
@@ -223,8 +223,8 @@ class PostgresCatalogTest {
             "name", "Crew rental", "teamType", "SHIP_CREW", "headcount", 1, "pricePerDayVnd", 300000), 201);
         var approve = teams + "/" + id(team) + "/approve";
         assertThat(expect("GET", teams, asm, null, 200).path("items").get(0).path("eligible").asBoolean()).isFalse();
-        expect("POST", approve, asm, revision(team), 403);
-        expect("POST", approve, token(HumanRole.OPERATIONS_MANAGER, null), revision(team), 200);
+        expect("POST", approve, token(HumanRole.OPERATIONS_MANAGER, null), revision(team), 403);
+        expect("POST", approve, asm, revision(team), 200);
         assertThat(expect("GET", teams, asm, null, 200).path("items").get(0).path("eligible").asBoolean()).isTrue();
         jdbc.update("insert into casms_core.supplier_capability(supplier_id, capability) values (?, 'HOUSEKEEPING_CREW')", crew);
         expect("POST", teams, asm, Map.of("contractId", id(contract), "code", code(), "name", "Cabin crew",
@@ -244,7 +244,7 @@ class PostgresCatalogTest {
     void be02ConcurrentApprovalsAcrossContractsOnlyAcceptOneInclusiveRange() throws Exception {
         UUID tenant = supplier("SERVICE_ACTIVITY", "ONBOARD_SERVICE");
         String owner = token(HumanRole.SUPPLIER, tenant);
-        String asm = token(HumanRole.ACTIVITY_SERVICE_MANAGER, null);
+        String finance = token(HumanRole.FINANCE_OFFICER, null);
         var offering = offering(owner);
         var a = approvedContract(tenant);
         var b = approvedContract(tenant);
@@ -252,9 +252,9 @@ class PostgresCatalogTest {
         var second = proposeRate(owner, b, offering, TODAY.plusDays(7), TODAY.plusDays(14));
         String prefix = "/api/suppliers/" + tenant + "/contracts/";
         var x = CompletableFuture.supplyAsync(() ->
-            status("POST", prefix + id(a) + "/rates/" + id(first) + "/approve", asm, revision(first)));
+            status("POST", prefix + id(a) + "/rates/" + id(first) + "/approve", finance, revision(first)));
         var y = CompletableFuture.supplyAsync(() ->
-            status("POST", prefix + id(b) + "/rates/" + id(second) + "/approve", asm, revision(second)));
+            status("POST", prefix + id(b) + "/rates/" + id(second) + "/approve", finance, revision(second)));
         assertThat(List.of(x.join(), y.join())).containsExactlyInAnyOrder(200, 409);
 
         var approvedId = x.join() == 200 ? id(first) : id(second);
@@ -265,7 +265,7 @@ class PostgresCatalogTest {
             UUID.fromString(approvedContract))).isInstanceOf(org.springframework.dao.DataAccessException.class);
         var sqlA = proposeRate(owner, a, offering, TODAY.plusDays(15), TODAY.plusDays(20));
         var sqlB = proposeRate(owner, b, offering, TODAY.plusDays(20), TODAY.plusDays(24));
-        UUID approver = UUID.fromString(id(expect("GET", "/api/auth/me", asm, null, 200)));
+        UUID approver = UUID.fromString(id(expect("GET", "/api/auth/me", finance, null, 200)));
         var sqlX = CompletableFuture.supplyAsync(() -> approveRateDirectly(sqlA, approver));
         var sqlY = CompletableFuture.supplyAsync(() -> approveRateDirectly(sqlB, approver));
         assertThat(List.of(sqlX.join(), sqlY.join())).containsExactlyInAnyOrder(true, false);
@@ -544,7 +544,7 @@ class PostgresCatalogTest {
         UUID supplier = supplier("SERVICE_ACTIVITY", "ONBOARD_SERVICE");
         String owner = token(HumanRole.SUPPLIER, supplier);
         String asm = token(HumanRole.ACTIVITY_SERVICE_MANAGER, null);
-        String ops = token(HumanRole.OPERATIONS_MANAGER, null);
+        String ops = token(HumanRole.FINANCE_OFFICER, null);
         var contract = approveContract(supplier, TODAY.minusMonths(4), TODAY, asm, ops);
         var offering = offering(owner);
         var proposed = proposeRate(owner, contract, offering, TODAY, TODAY);
@@ -565,8 +565,9 @@ class PostgresCatalogTest {
             .hasStackTraceContaining("Expired or unavailable contract cannot accept a commercial rate");
         String contractPath = "/api/suppliers/" + supplier + "/contracts/" + id(contract);
         String ratePath = contractPath + "/rates/" + id(proposed) + "/approve";
+        String finance = token(HumanRole.FINANCE_OFFICER, null);
         var unapproved = proposeRate(owner, contract, offering(owner), TODAY, TODAY);
-        expect("POST", ratePath, asm, revision(proposed), 200);
+        expect("POST", ratePath, finance, revision(proposed), 200);
         try {
             for (LocalDate date : List.of(TODAY.minusMonths(4).minusDays(1), TODAY.minusDays(1),
                     TODAY, TODAY.plusDays(1))) {
@@ -587,7 +588,7 @@ class PostgresCatalogTest {
             expect("POST", OWN + "/contracts/" + id(contract) + "/rates", owner,
                 Map.of("offeringId", id(offering), "priceVnd", 1, "commissionRate", 0,
                     "effectiveFrom", TODAY.toString(), "effectiveTo", TODAY.toString()), 409);
-            expect("POST", contractPath + "/rates/" + id(unapproved) + "/approve", asm, revision(unapproved), 409);
+            expect("POST", contractPath + "/rates/" + id(unapproved) + "/approve", finance, revision(unapproved), 409);
             assertThat(jdbc.queryForObject("select status from casms_core.contract_offering where id=?",
                 String.class, UUID.fromString(id(proposed)))).isEqualTo("APPROVED");
         } finally {
@@ -605,7 +606,7 @@ class PostgresCatalogTest {
         var contract = approvedContract(supplier);
         var proposal = proposeRate(owner, contract, offering, TODAY, TODAY.plusDays(10));
         expect("POST", "/api/suppliers/" + supplier + "/contracts/" + id(contract) + "/rates/" + id(proposal) +
-            "/approve", asm, revision(proposal), 200);
+            "/approve", token(HumanRole.FINANCE_OFFICER, null), revision(proposal), 200);
         var menu = expect("POST", OWN + "/menus", owner, menuDraft(UUID.fromString(id(offering))), 201);
         String path = OWN + "/menus/" + id(menu);
         var entry = Map.of("productId", id(product), "displayName", "Original service", "sortOrder", 0, "enabled", true);
@@ -700,15 +701,15 @@ class PostgresCatalogTest {
     void close05TeamSuccessorIsSingleVersionAndPreservesHistoricalPrice() throws Exception {
         UUID crew = supplier("CREW", "SHIP_CREW");
         String asm = token(HumanRole.ACTIVITY_SERVICE_MANAGER, null);
-        String ops = token(HumanRole.OPERATIONS_MANAGER, null);
+        String finance = token(HumanRole.FINANCE_OFFICER, null);
         String owner = token(HumanRole.SUPPLIER, crew);
         String path = "/api/suppliers/" + crew + "/teams";
-        var original = approveContract(crew, TODAY.minusDays(10), TODAY.plusMonths(4), asm, ops);
-        var next = approveContract(crew, TODAY.minusDays(1), TODAY.plusMonths(5), asm, ops);
+        var original = approveContract(crew, TODAY.minusDays(10), TODAY.plusMonths(4), asm, finance);
+        var next = approveContract(crew, TODAY.minusDays(1), TODAY.plusMonths(5), asm, finance);
         String code = code();
         var prev = expect("POST", path, asm, Map.of("contractId", id(original), "code", code,
             "name", "Team original", "teamType", "SHIP_CREW", "headcount", 2, "pricePerDayVnd", 123000), 201);
-        var approved = expect("POST", path + "/" + id(prev) + "/approve", ops, revision(prev), 200);
+        var approved = expect("POST", path + "/" + id(prev) + "/approve", asm, revision(prev), 200);
         var nextBody = Map.of("contractId", id(next), "code", code, "name", "Team successor",
             "teamType", "SHIP_CREW", "headcount", 2, "pricePerDayVnd", 234000, "previousTeamId", id(approved));
         var first = CompletableFuture.supplyAsync(() -> status("POST", OWN + "/teams", owner, nextBody));
@@ -721,12 +722,12 @@ class PostgresCatalogTest {
         String approval = path + "/" + id(successor) + "/approve";
         try {
             clock.setDate(TODAY.minusDays(2));
-            expect("POST", approval, ops, revision(successor), 409);
+            expect("POST", approval, asm, revision(successor), 409);
             assertThat(jdbc.queryForObject("select status from casms_core.supplier_team where id=?", String.class,
                 UUID.fromString(id(approved)))).isEqualTo("APPROVED");
             clock.setDate(TODAY);
-            var approveA = CompletableFuture.supplyAsync(() -> status("POST", approval, ops, revision(successor)));
-            var approveB = CompletableFuture.supplyAsync(() -> status("POST", approval, ops, revision(successor)));
+            var approveA = CompletableFuture.supplyAsync(() -> status("POST", approval, asm, revision(successor)));
+            var approveB = CompletableFuture.supplyAsync(() -> status("POST", approval, asm, revision(successor)));
             assertThat(List.of(approveA.join(), approveB.join())).containsExactlyInAnyOrder(200, 409);
             expect("POST", OWN + "/teams", owner, nextBody, 409);
             for (LocalDate date : List.of(TODAY.minusDays(1), TODAY, TODAY.plusMonths(5), TODAY.plusMonths(5).plusDays(1))) {
@@ -773,7 +774,7 @@ class PostgresCatalogTest {
         path += "/" + id(draft);
         var submitted = expect("POST", path + "/submit", asm, revision(draft), 200);
         expect("POST", path + "/approve", asm, revision(submitted), 403);
-        return expect("POST", path + "/approve", token(HumanRole.OPERATIONS_MANAGER, null), revision(submitted), 200);
+        return expect("POST", path + "/approve", token(HumanRole.FINANCE_OFFICER, null), revision(submitted), 200);
     }
 
     private JsonNode offering(String token) throws Exception {

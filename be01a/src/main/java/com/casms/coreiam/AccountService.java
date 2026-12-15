@@ -438,6 +438,53 @@ public class AccountService {
         return password != null && !password.isEmpty() && password.getBytes(StandardCharsets.UTF_8).length <= 72;
     }
 
+    @Transactional(readOnly = true)
+    public AssignmentCandidatePage listAssignmentCandidates(CorePrincipal actor, HumanRole targetRole,
+                                                            String query, int page, int size) {
+        if (actor == null) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+        }
+        if (targetRole == null || page < 0 || size < 1 || size > 100) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        }
+        boolean allowed = switch (actor.role()) {
+            case CRUISE_MANAGER -> targetRole == HumanRole.ACTIVITY_SERVICE_MANAGER;
+            case OPERATIONS_MANAGER -> targetRole == HumanRole.CRUISE_MANAGER
+                    || targetRole == HumanRole.SHIP_MANAGER
+                    || targetRole == HumanRole.STAFF_MANAGER;
+            default -> false;
+        };
+        if (!allowed) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        }
+        var where = new StringBuilder(" WHERE u.status = 'ACTIVE' AND u.role = ?");
+        var params = new ArrayList<Object>();
+        params.add(targetRole.name());
+        if (query != null && !query.isBlank()) {
+            String escaped = query.trim().toLowerCase(Locale.ROOT)
+                    .replace("\\", "\\\\")
+                    .replace("%", "\\%")
+                    .replace("_", "\\_");
+            where.append(" AND lower(u.username) LIKE ? ESCAPE '\\'");
+            params.add("%" + escaped + "%");
+        }
+        Long total = jdbc.queryForObject("SELECT count(*) FROM casms_core.app_user u" + where,
+                Long.class, params.toArray());
+        var pageParams = new ArrayList<Object>(params);
+        pageParams.add(size);
+        pageParams.add((long) page * size);
+        List<AssignmentCandidate> items = jdbc.query(
+                "SELECT u.id, u.username, u.role FROM casms_core.app_user u" + where
+                        + " ORDER BY lower(u.username) ASC, u.id ASC LIMIT ? OFFSET ?",
+                (rs, rowNum) -> new AssignmentCandidate(
+                        rs.getObject("id", UUID.class),
+                        rs.getString("username"),
+                        HumanRole.valueOf(rs.getString("role")),
+                        true),
+                pageParams.toArray());
+        return new AssignmentCandidatePage(items, total == null ? 0L : total, page, size);
+    }
+
     public record Invitation(UUID userId, String token, Instant expiresAt) {}
 
     public record AdminUserSummary(
@@ -462,5 +509,17 @@ public class AccountService {
             HumanRole role,
             String status,
             UUID supplierId) {}
+
+    public record AssignmentCandidate(
+            UUID id,
+            String username,
+            HumanRole role,
+            boolean eligible) {}
+
+    public record AssignmentCandidatePage(
+            List<AssignmentCandidate> items,
+            long total,
+            int page,
+            int size) {}
 }
 

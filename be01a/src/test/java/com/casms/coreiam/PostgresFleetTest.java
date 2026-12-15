@@ -64,38 +64,38 @@ class PostgresFleetTest {
         var create = Map.of("code", modelCode, "name", "Manifest fixture", "manifest", manifest());
         expect("POST", MODELS, null, create, 401);
         expect("POST", MODELS, ordinary, create, 403);
-        expect("POST", MODELS, admin, create, 403);
+        expect("POST", MODELS, provisioner, create, 403);
         expect("POST", MODELS, manager, create, 403);
-        var model = expect("POST", MODELS, provisioner, create, 201);
+        var model = expect("POST", MODELS, admin, create, 201);
         assertThat(model.path("version").path("manifestSha256").asText()).matches("[0-9a-fA-F]{64}");
-        expect("POST", MODELS, provisioner, create, 409);
+        expect("POST", MODELS, admin, create, 409);
         var invalid = new HashMap<>(manifest());
         invalid.put("schemaVersion", 99);
-        expect("POST", MODELS, provisioner, Map.of("code", code("BAD"), "name", "Invalid", "manifest", invalid), 400);
+        expect("POST", MODELS, admin, Map.of("code", code("BAD"), "name", "Invalid", "manifest", invalid), 400);
         invalid = new HashMap<>(manifest());
         invalid.remove("lengthMeters");
-        expect("POST", MODELS, provisioner, Map.of("code", code("BAD"), "name", "Invalid", "manifest", invalid), 400);
+        expect("POST", MODELS, admin, Map.of("code", code("BAD"), "name", "Invalid", "manifest", invalid), 400);
         invalid = new HashMap<>(manifest());
         invalid.put("areas", List.of(area("ROOM", "MISSING", IDENTITY)));
-        expect("POST", MODELS, provisioner, Map.of("code", code("BAD"), "name", "Invalid", "manifest", invalid), 400);
+        expect("POST", MODELS, admin, Map.of("code", code("BAD"), "name", "Invalid", "manifest", invalid), 400);
         invalid = new HashMap<>(manifest());
         invalid.put("areas", List.of(area("ROOM", "D1", List.of(1, 0, 0))));
-        expect("POST", MODELS, provisioner, Map.of("code", code("BAD"), "name", "Invalid", "manifest", invalid), 400);
+        expect("POST", MODELS, admin, Map.of("code", code("BAD"), "name", "Invalid", "manifest", invalid), 400);
 
         String modelId = id(model);
         String oldVersion = id(model.path("version"));
-        var ship = createShip(provisioner, manager, oldVersion);
+        var ship = createShip(manager, manager, oldVersion);
         String versions = MODELS + "/" + modelId + "/versions";
         expect("POST", versions, ordinary, Map.of("manifest", manifest()), 403);
         var revised = new HashMap<>(manifest());
         revised.put("lengthMeters", 81);
-        var next = expect("POST", versions, provisioner, Map.of("manifest", revised), 201);
+        var next = expect("POST", versions, admin, Map.of("manifest", revised), 201);
         assertThat(id(next)).isNotEqualTo(oldVersion);
         assertThat(next.path("version").asInt()).isEqualTo(2);
-        expect("GET", versions + "/" + id(next), manager, null, 403);
+        // R2-F03: Ship Manager can read ACTIVE catalog versions (2) while ship remains pinned to oldVersion
+        expect("GET", versions + "/" + id(next), manager, null, 200);
         var scopedVersions = expect("GET", versions, manager, null, 200);
-        assertThat(scopedVersions.path("total").asInt()).isOne();
-        assertThat(id(scopedVersions.path("items").get(0))).isEqualTo(oldVersion);
+        assertThat(scopedVersions.path("total").asInt()).isEqualTo(2);
         assertThat(expect("GET", SHIPS + "/" + id(ship), manager, null, 200).path("modelVersionId").asText())
             .isEqualTo(oldVersion);
         assertThat(jdbc.queryForObject("select count(*) from casms_core.ship_model_version where model_id=?",
@@ -112,19 +112,19 @@ class PostgresFleetTest {
         var manager = identity("SHIP_MANAGER");
         var unassigned = identity("SHIP_MANAGER");
         var passenger = identity("PASSENGER");
-        String model = version(provisioner);
+        String model = version(admin);
         var body = shipBody(manager, model, code("SHIP"), 75);
         expect("POST", SHIPS, provisionOnly, body, 403);
-        expect("POST", SHIPS, manager, body, 403);
+        expect("POST", SHIPS, provisioner, body, 403);
         expect("POST", SHIPS, admin, body, 403);
         String invalidCode = code("BAD");
-        expect("POST", SHIPS, provisioner, shipBody(passenger, model, invalidCode, 75), 409);
+        expect("POST", SHIPS, manager, shipBody(passenger, model, invalidCode, 75), 403);
         assertThat(jdbc.queryForObject("select count(*) from casms_core.ship where code=?", Integer.class, invalidCode))
             .isZero();
-        expect("POST", SHIPS, provisioner, shipBody(manager, UUID.randomUUID().toString(), code("BAD"), 75), 404);
-        expect("POST", SHIPS, provisioner, shipBody(manager, model, code("BAD"), 85), 409);
+        expect("POST", SHIPS, manager, shipBody(manager, UUID.randomUUID().toString(), code("BAD"), 75), 404);
+        expect("POST", SHIPS, manager, shipBody(manager, model, code("BAD"), 85), 409);
 
-        var ship = expect("POST", SHIPS, provisioner, body, 201);
+        var ship = expect("POST", SHIPS, manager, body, 201);
         String path = SHIPS + "/" + id(ship);
         var patch = Map.of("name", "New operational label", "operatingCapacity", 74, "status", "ACTIVE", "revision", 0);
         expect("PATCH", path, unassigned, patch, 403);
@@ -140,18 +140,19 @@ class PostgresFleetTest {
         assertThatThrownBy(() -> jdbc.update("insert into casms_core.fleet_capability(user_id,capability) values (?,?)",
             manager.userId(), "SHIP_PROVISION")).isInstanceOf(org.springframework.dao.DataAccessException.class);
         assertThatThrownBy(() -> jdbc.update("update casms_core.ship set model_version_id=? where id=?",
-            UUID.fromString(version(provisioner)), UUID.fromString(id(ship))))
+            UUID.fromString(version(admin)), UUID.fromString(id(ship))))
             .isInstanceOf(org.springframework.dao.DataAccessException.class);
     }
 
     @Test
     void be03ReassignmentIsAtomicAndRevokesPriorScopeImmediately() throws Exception {
+        var admin = identity("ADMIN");
         var provisioner = ops(FLEET);
         var current = identity("SHIP_MANAGER");
         var next = identity("SHIP_MANAGER");
         var other = identity("SHIP_MANAGER");
         var passenger = identity("PASSENGER");
-        var ship = createShip(provisioner, current, version(provisioner));
+        var ship = createShip(current, current, version(admin));
         String path = SHIPS + "/" + id(ship);
         String transfer = path + "/manager/reassign";
         expect("POST", transfer, current, assignment(next, 0), 403);
@@ -217,12 +218,12 @@ class PostgresFleetTest {
 
     @Test
     void be03OnboardPlacementUsesExactAreaAndShipModel() throws Exception {
-        var provisioner = ops(FLEET);
+        var admin = identity("ADMIN");
         var manager = identity("SHIP_MANAGER");
         var asm = identity("ACTIVITY_SERVICE_MANAGER");
-        String model = version(provisioner);
-        var ship = createShip(provisioner, manager, model);
-        var wrong = createShip(provisioner, manager, version(provisioner));
+        String model = version(admin);
+        var ship = createShip(manager, manager, model);
+        var wrong = createShip(manager, manager, version(admin));
         var area = areas(ship, manager).get(0);
         var foreignArea = areas(wrong, manager).get(0);
         var offering = expect("POST", "/api/internal/ship-activities", asm,
@@ -244,11 +245,11 @@ class PostgresFleetTest {
 
     @Test
     void be03PosMoveIsSerializedAndKeepsHistoricalLocation() throws Exception {
-        var provisioner = ops(FLEET);
+        var admin = identity("ADMIN");
         var manager = identity("SHIP_MANAGER");
-        String model = version(provisioner);
-        var ship = createShip(provisioner, manager, model);
-        var other = createShip(provisioner, manager, model);
+        String model = version(admin);
+        var ship = createShip(manager, manager, model);
+        var other = createShip(manager, manager, model);
         var areas = areas(ship, manager);
         String first = id(areas.get(0));
         String second = id(areas.get(1));
@@ -319,6 +320,7 @@ class PostgresFleetTest {
 
     @Test
     void be03ZipGlbBundleImportVerifiesBinarySha256AndSceneNodes() throws Exception {
+        var admin = identity("ADMIN");
         var provisioner = ops(FLEET);
         var ordinary = identity("OPERATIONS_MANAGER");
         byte[] glb = ShipManifestValidatorTest.buildGlb(List.of("D1", "ROOM", "HALL"));
@@ -332,7 +334,8 @@ class PostgresFleetTest {
         String modelCode = code("ZIPMOD");
         String importUrl = MODELS + "/import-bundle?code=" + modelCode + "&name=Zip+Vessel";
         assertThat(postMultipart(importUrl, ordinary, validZip).statusCode()).isEqualTo(403);
-        var createdResp = postMultipart(importUrl, provisioner, validZip);
+        assertThat(postMultipart(importUrl, provisioner, validZip).statusCode()).isEqualTo(403);
+        var createdResp = postMultipart(importUrl, admin, validZip);
         assertThat(createdResp.statusCode()).isEqualTo(201);
         var created = json.readTree(createdResp.body());
         assertThat(created.path("version").path("manifest").path("assetReference").asText()).isEqualTo("models/vessel.glb");
@@ -341,32 +344,28 @@ class PostgresFleetTest {
 
         // Download persisted binary GLB and verify exact byte digest, headers, and RBAC
         String v1AssetPath = MODELS + "/" + id(created) + "/versions/" + id(created.path("version")) + "/asset";
-        var dl = getBytes(v1AssetPath, provisioner);
+        var dl = getBytes(v1AssetPath, admin);
         assertThat(dl.statusCode()).isEqualTo(200);
         assertThat(dl.headers().firstValue("Content-Type").orElse("")).contains("model/gltf-binary");
         assertThat(dl.headers().firstValue("ETag").orElse("")).isEqualTo("\"" + expectedSha + "\"");
         assertThat(dl.body()).isEqualTo(glb);
         assertThat(ShipManifestValidatorTest.sha256(dl.body())).isEqualTo(expectedSha);
 
-        // Unauthorized roles & unassigned ship manager denied (403)
+        // Unauthorized roles denied; SHIP_MANAGER can read ACTIVE catalog version asset for self-provision (R2-F03)
         assertThat(getBytes(v1AssetPath, null).statusCode()).isEqualTo(401);
         assertThat(getBytes(v1AssetPath, identity("PASSENGER")).statusCode()).isEqualTo(403);
-        assertThat(getBytes(v1AssetPath, identity("ADMIN")).statusCode()).isEqualTo(403);
         var manager = identity("SHIP_MANAGER");
         var nextManager = identity("SHIP_MANAGER");
-        assertThat(getBytes(v1AssetPath, manager).statusCode()).isEqualTo(403);
-
-        // Assigned ship manager can download pinned revision; loses access immediately after reassignment
-        var ship = createShip(provisioner, manager, id(created.path("version")));
         assertThat(getBytes(v1AssetPath, manager).statusCode()).isEqualTo(200);
+
+        var ship = createShip(manager, manager, id(created.path("version")));
         expect("POST", SHIPS + "/" + id(ship) + "/manager/reassign", provisioner, assignment(nextManager, 0), 200);
-        assertThat(getBytes(v1AssetPath, manager).statusCode()).isEqualTo(403);
         assertThat(getBytes(v1AssetPath, nextManager).statusCode()).isEqualTo(200);
 
         // Metadata-only JSON revision reports binaryAssetAvailable=false and returns 404 on /asset
-        var metaModel = expect("POST", MODELS, provisioner, Map.of("code", code("META"), "name", "Meta", "manifest", manifest()), 201);
+        var metaModel = expect("POST", MODELS, admin, Map.of("code", code("META"), "name", "Meta", "manifest", manifest()), 201);
         assertThat(metaModel.path("version").path("binaryAssetAvailable").asBoolean()).isFalse();
-        assertThat(getBytes(MODELS + "/" + id(metaModel) + "/versions/" + id(metaModel.path("version")) + "/asset", provisioner).statusCode())
+        assertThat(getBytes(MODELS + "/" + id(metaModel) + "/versions/" + id(metaModel.path("version")) + "/asset", admin).statusCode())
             .isEqualTo(404);
 
         // Tampered declared SHA-256 rejected 400
@@ -375,7 +374,7 @@ class PostgresFleetTest {
         byte[] tamperedZip = ShipManifestValidatorTest.buildZip(Map.of(
             "manifest.json", json.writeValueAsBytes(tamperedManifest),
             "models/vessel.glb", glb));
-        assertThat(postMultipart(MODELS + "/import-bundle?code=" + code("BADSHA") + "&name=Bad", provisioner, tamperedZip).statusCode())
+        assertThat(postMultipart(MODELS + "/import-bundle?code=" + code("BADSHA") + "&name=Bad", admin, tamperedZip).statusCode())
             .isEqualTo(400);
 
         // Missing GLB scene node rejected 400
@@ -383,7 +382,7 @@ class PostgresFleetTest {
         byte[] missingNodeZip = ShipManifestValidatorTest.buildZip(Map.of(
             "manifest.json", json.writeValueAsBytes(manifest),
             "models/vessel.glb", partialGlb));
-        assertThat(postMultipart(MODELS + "/import-bundle?code=" + code("BADNODE") + "&name=Bad", provisioner, missingNodeZip).statusCode())
+        assertThat(postMultipart(MODELS + "/import-bundle?code=" + code("BADNODE") + "&name=Bad", admin, missingNodeZip).statusCode())
             .isEqualTo(400);
 
         // New immutable version via ZIP/GLB bundle import (same GLB bytes deduplicated in blob table!)
@@ -392,7 +391,7 @@ class PostgresFleetTest {
         byte[] v2Zip = ShipManifestValidatorTest.buildZip(Map.of(
             "manifest.json", json.writeValueAsBytes(v2Manifest),
             "models/vessel.glb", glb));
-        var v2Resp = postMultipart(MODELS + "/" + id(created) + "/versions/import-bundle", provisioner, v2Zip);
+        var v2Resp = postMultipart(MODELS + "/" + id(created) + "/versions/import-bundle", admin, v2Zip);
         assertThat(v2Resp.statusCode()).isEqualTo(201);
         var v2 = json.readTree(v2Resp.body());
         assertThat(v2.path("version").asInt()).isEqualTo(2);
@@ -402,9 +401,8 @@ class PostgresFleetTest {
             Integer.class, expectedSha)).isOne();
         assertThat(jdbc.queryForObject("select count(*) from casms_core.ship_model_version_asset where asset_sha256=?",
             Integer.class, expectedSha)).isEqualTo(2);
-        // Ship manager pinned to v1 cannot download v2 asset
         assertThat(getBytes(MODELS + "/" + id(created) + "/versions/" + id(v2) + "/asset", nextManager).statusCode())
-            .isEqualTo(403);
+            .isEqualTo(200);
     }
 
     private HttpResponse<byte[]> getBytes(String path, Actor actor) throws Exception {
@@ -437,7 +435,7 @@ class PostgresFleetTest {
     void be03FlywayValidatesAllPhasesAndKeepsMigrationHistoryProtected() {
         assertThat(jdbc.queryForObject("show server_version_num", Integer.class)).isGreaterThanOrEqualTo(170000);
         assertThat(jdbc.queryForObject("select count(*) from public.flyway_schema_history where success", Integer.class))
-            .isEqualTo(24);
+            .isEqualTo(25);
         flyway.validate();
         assertThat(flyway.migrate().migrationsExecuted).isZero();
         assertThat(jdbc.queryForObject("""
@@ -560,12 +558,13 @@ class PostgresFleetTest {
 
     @Test
     void be03CommercialActivitiesBecomeOperationalOnlyWithApprovedOwnRate() throws Exception {
-        var provisioner = ops(FLEET);
+        var admin = identity("ADMIN");
+        var finance = identity("FINANCE_OFFICER");
         var manager = identity("SHIP_MANAGER");
         var asm = identity("ACTIVITY_SERVICE_MANAGER");
         var supplier = supplier();
-        String model = version(provisioner);
-        var ship = createShip(provisioner, manager, model);
+        String model = version(admin);
+        var ship = createShip(manager, manager, model);
         var area = areas(ship, manager).get(0);
         var offering = expect("POST", "/api/supplier/me/offerings", supplier,
             Map.of("code", code("OFFER"), "name", "Supplier activity", "kind", "ACTIVITY", "locationType", "ONBOARD",
@@ -585,13 +584,13 @@ class PostgresFleetTest {
         String contractPath = supplierContracts + "/" + id(contract);
         var submitted = expect("POST", contractPath + "/submit", asm,
             Map.of("revision", contract.path("revision").asLong()), 200);
-        expect("POST", contractPath + "/approve", provisioner, Map.of("revision", submitted.path("revision").asLong()), 200);
+        expect("POST", contractPath + "/approve", finance, Map.of("revision", submitted.path("revision").asLong()), 200);
         var rate = expect("POST", "/api/supplier/me/contracts/" + id(contract) + "/rates", supplier,
             Map.of("offeringId", offeringId, "priceVnd", 123000, "commissionRate", new java.math.BigDecimal("0.2"),
                 "effectiveFrom", today, "effectiveTo", today.plusDays(10)), 201);
         assertThat(expect("GET", placement, manager, null, 200).path("items").get(0)
             .path("operationallyEligible").asBoolean()).isFalse();
-        expect("POST", contractPath + "/rates/" + id(rate) + "/approve", asm, Map.of("revision", rate.path("revision").asLong()), 200);
+        expect("POST", contractPath + "/rates/" + id(rate) + "/approve", finance, Map.of("revision", rate.path("revision").asLong()), 200);
         var eligible = expect("GET", placement, manager, null, 200).path("items").get(0);
         assertThat(eligible.path("operationallyEligible").asBoolean()).isTrue();
         expect("PATCH", SHIPS + "/" + id(ship) + "/areas/" + id(area), manager,

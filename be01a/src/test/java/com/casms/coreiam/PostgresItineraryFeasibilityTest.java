@@ -76,6 +76,8 @@ class PostgresItineraryFeasibilityTest {
     @Test
     void goldenDemoEndToEndInsertStopToursImpactWeatherChecklistFreezeAndBookingRegression() throws Exception {
         clock.setFixed(vn(2027, 1, 15, 9, 0));
+        var admin = identity("ADMIN", null);
+        var finance = identity("FINANCE_OFFICER", null);
         var ops1 = ops(FLEET);
         var ops2 = ops(FLEET);
         var cm = identity("CRUISE_MANAGER");
@@ -84,11 +86,11 @@ class PostgresItineraryFeasibilityTest {
         var passenger = identity("PASSENGER");
 
         // --- Setup Fleet & Cabin Types ---
-        var model = expect("POST", "/api/ship-models", ops1,
+        var model = expect("POST", "/api/ship-models", admin,
                 Map.of("code", code("MITX"), "name", "ITX Vessel", "manifest", manifest()), 201);
         String mvId = model.path("version").path("id").asText();
         String shipCode = code("SITX");
-        var ship = expect("POST", "/api/ships", ops1, Map.of(
+        var ship = expect("POST", "/api/ships", shipMgr, Map.of(
                 "code", shipCode, "name", "OceVie ITX", "modelVersionId", mvId,
                 "registrationNumber", shipCode, "registrationCountry", "VN",
                 "operatingCapacity", 60, "managerUserId", shipMgr.id().toString(),
@@ -327,7 +329,7 @@ class PostgresItineraryFeasibilityTest {
 
         // --- Step 9: Complete Commercial Setup, Approve (Maker != Checker), Test F07 T-3 Checklist & F08 OLD+NEW Freeze ---
         expect("PUT", "/api/cruises/" + cruiseId + "/cabin-prices", cm, Map.of("cabinTypeId", stdTypeId, "roomPriceVnd", 2000000), 200);
-        expect("PUT", "/api/cruises/" + cruiseId + "/manager", ops1, Map.of("managerUserId", asm.id().toString()), 200);
+        expect("PUT", "/api/cruises/" + cruiseId + "/manager", cm, Map.of("managerUserId", asm.id().toString()), 200);
         expect("PUT", "/api/cruises/" + cruiseId + "/teams", cm, Map.of(
                 "teamRole", "SHIP_CREW", "supplierTeamId", shoreSeed.crewTeamId().toString(),
                 "contractId", shoreSeed.crewContractId().toString()), 200);
@@ -396,6 +398,7 @@ class PostgresItineraryFeasibilityTest {
                              UUID tourXId, UUID tourXRateId, UUID tourYId, Actor supplierActor) {}
 
     private ShoreSeed seedShoreSuppliers(String portBId, String portCId, Actor asm, Actor ops2) throws Exception {
+        var finance = identity("FINANCE_OFFICER");
         LocalDate vf = LocalDate.of(2026, 1, 1);
         LocalDate vt = LocalDate.of(2028, 12, 31);
         LocalDate signed = LocalDate.of(2025, 12, 1);
@@ -407,13 +410,13 @@ class PostgresItineraryFeasibilityTest {
                 "signedOn", signed.toString(), "documentRef", "crew.pdf", "terms", "Crew"), 201);
         String ccP = "/api/suppliers/" + crewSup + "/contracts/" + cc.path("id").asText();
         var ccSub = expect("POST", ccP + "/submit", asm, Map.of("revision", cc.path("revision").asLong()), 200);
-        expect("POST", ccP + "/approve", ops2, Map.of("revision", ccSub.path("revision").asLong()), 200);
+        expect("POST", ccP + "/approve", finance, Map.of("revision", ccSub.path("revision").asLong()), 200);
         var t1 = expect("POST", "/api/suppliers/" + crewSup + "/teams", asm, Map.of(
                 "contractId", cc.path("id").asText(), "code", code("CRW"), "name", "Crew", "teamType", "SHIP_CREW", "headcount", 10, "pricePerDayVnd", 1000000), 201);
-        expect("POST", "/api/suppliers/" + crewSup + "/teams/" + t1.path("id").asText() + "/approve", ops2, Map.of("revision", t1.path("revision").asLong()), 200);
+        expect("POST", "/api/suppliers/" + crewSup + "/teams/" + t1.path("id").asText() + "/approve", asm, Map.of("revision", t1.path("revision").asLong()), 200);
         var t2 = expect("POST", "/api/suppliers/" + crewSup + "/teams", asm, Map.of(
                 "contractId", cc.path("id").asText(), "code", code("HKW"), "name", "HK", "teamType", "HOUSEKEEPING_CREW", "headcount", 6, "pricePerDayVnd", 700000), 201);
-        expect("POST", "/api/suppliers/" + crewSup + "/teams/" + t2.path("id").asText() + "/approve", ops2, Map.of("revision", t2.path("revision").asLong()), 200);
+        expect("POST", "/api/suppliers/" + crewSup + "/teams/" + t2.path("id").asText() + "/approve", asm, Map.of("revision", t2.path("revision").asLong()), 200);
 
         // Shore Activity Supplier + Destinations at Port B
         UUID destB = UUID.fromString(expect("POST", "/api/ports/" + portBId + "/destinations", ops2, Map.of(
@@ -427,7 +430,7 @@ class PostgresItineraryFeasibilityTest {
                 "signedOn", signed.toString(), "documentRef", "tours.pdf", "terms", "Shore tours"), 201);
         String scP = "/api/suppliers/" + svcSup + "/contracts/" + sc.path("id").asText();
         var scSub = expect("POST", scP + "/submit", asm, Map.of("revision", sc.path("revision").asLong()), 200);
-        expect("POST", scP + "/approve", ops2, Map.of("revision", scSub.path("revision").asLong()), 200);
+        expect("POST", scP + "/approve", finance, Map.of("revision", scSub.path("revision").asLong()), 200);
 
         // Tour X (145m)
         var offX = expect("POST", "/api/supplier/me/offerings", supActor, Map.of(
@@ -440,7 +443,7 @@ class PostgresItineraryFeasibilityTest {
         var rateX = expect("POST", "/api/supplier/me/contracts/" + sc.path("id").asText() + "/rates", supActor, Map.of(
                 "offeringId", actX.path("id").asText(), "priceVnd", 400000, "commissionRate", new BigDecimal("0.20"),
                 "effectiveFrom", vf.toString(), "effectiveTo", vt.toString()), 201);
-        expect("POST", scP + "/rates/" + rateX.path("id").asText() + "/approve", asm,
+        expect("POST", scP + "/rates/" + rateX.path("id").asText() + "/approve", finance,
                 Map.of("revision", rateX.path("revision").asLong()), 200);
 
         // Tour Y (180m)
@@ -454,7 +457,7 @@ class PostgresItineraryFeasibilityTest {
         var rateY = expect("POST", "/api/supplier/me/contracts/" + sc.path("id").asText() + "/rates", supActor, Map.of(
                 "offeringId", actY.path("id").asText(), "priceVnd", 500000, "commissionRate", new BigDecimal("0.20"),
                 "effectiveFrom", vf.toString(), "effectiveTo", vt.toString()), 201);
-        expect("POST", scP + "/rates/" + rateY.path("id").asText() + "/approve", asm,
+        expect("POST", scP + "/rates/" + rateY.path("id").asText() + "/approve", finance,
                 Map.of("revision", rateY.path("revision").asLong()), 200);
 
         return new ShoreSeed(
