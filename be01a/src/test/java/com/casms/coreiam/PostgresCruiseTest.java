@@ -128,7 +128,8 @@ class PostgresCruiseTest {
         var readinessMissingSte = expect("GET", "/api/cruises/" + cruiseId + "/readiness", opsMaker, null, 200);
         assertThat(readinessMissingSte.path("planningReady").asBoolean()).isFalse();
         assertThat(readinessMissingSte.path("blockers").toString()).contains("CABIN_TYPE_PRICE_MISSING");
-        expect("POST", "/api/cruises/" + cruiseId + "/submit", opsMaker, Map.of("revision", 0, "reason", "try"), 422);
+        long revBeforeSubmit = expect("GET", "/api/cruises/" + cruiseId, opsMaker, null, 200).path("revision").asLong();
+        expect("POST", "/api/cruises/" + cruiseId + "/submit", opsMaker, Map.of("revision", revBeforeSubmit, "reason", "try"), 422);
 
         // Now configure STE price
         expect("PUT", "/api/cruises/" + cruiseId + "/cabin-prices", opsMaker,
@@ -210,7 +211,8 @@ class PostgresCruiseTest {
         // 10. RBAC negative checks before submit
         expect("POST", "/api/cruises/" + cruiseId + "/economics", passenger, Map.of(), 403);
         expect("POST", "/api/cruises/" + cruiseId + "/economics", admin, Map.of(), 403);
-        expect("POST", "/api/cruises/" + cruiseId + "/submit", shipManager, Map.of("revision", 0, "reason", "no"), 403);
+        long revReady = expect("GET", "/api/cruises/" + cruiseId, opsMaker, null, 200).path("revision").asLong();
+        expect("POST", "/api/cruises/" + cruiseId + "/submit", shipManager, Map.of("revision", revReady, "reason", "no"), 403);
 
         // 11. Submit -> PENDING_APPROVAL, Maker != Checker enforced!
         var readiness = expect("GET", "/api/cruises/" + cruiseId + "/readiness", opsMaker, null, 200);
@@ -218,7 +220,7 @@ class PostgresCruiseTest {
         assertThat(readiness.path("approvalReady").asBoolean()).isTrue();
 
         var submitted = expect("POST", "/api/cruises/" + cruiseId + "/submit", opsMaker,
-                Map.of("revision", 0, "reason", "Ready for approval"), 200);
+                Map.of("revision", revReady, "reason", "Ready for approval"), 200);
         assertThat(submitted.path("status").asText()).isEqualTo("PENDING_APPROVAL");
         long revAfterSubmit = submitted.path("revision").asLong();
 
@@ -250,7 +252,7 @@ class PostgresCruiseTest {
                 Map.of("revision", revAfterApprove, "reason", "Open public catalogue"), 200);
         assertThat(opened.path("saleControl").asText()).isEqualTo("OPEN");
         assertThat(opened.path("publicDisplayEligible").asBoolean()).isTrue();
-        assertThat(opened.path("transactionReady").asBoolean()).isFalse();
+        assertThat(opened.path("transactionReady").asBoolean()).isTrue(); // F10: unified with public catalogue!
 
         // Anonymous public catalogue check + zero internal data leakage!
         var pubList = expect("GET", "/api/public/cruises", null, null, 200);

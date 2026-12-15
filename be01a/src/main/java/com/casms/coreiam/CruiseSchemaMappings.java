@@ -95,6 +95,7 @@ class CruiseMapping {
     @Column(name = "ship_id", nullable = false) private UUID shipId;
     @Column(name = "model_version_id", nullable = false) private UUID modelVersionId;
     @Column(name = "template_id") private UUID templateId;
+    @Column(name = "template_version_id") private UUID templateVersionId;
     @JdbcTypeCode(SqlTypes.JSON) @Column(name = "template_snapshot") private JsonNode templateSnapshot;
     @Column(name = "departure_at", nullable = false) private Instant departureAt;
     @Column(name = "return_at", nullable = false) private Instant returnAt;
@@ -126,6 +127,12 @@ class CruisePortMapping {
     @Column(name = "country_code", nullable = false, length = 2) private String countryCode;
     @Column(name = "arrival_at", nullable = false) private Instant arrivalAt;
     @Column(name = "departure_at", nullable = false) private Instant departureAt;
+    @Column(name = "earliest_disembark_at") private Instant earliestDisembarkAt;
+    @Column(name = "all_aboard_deadline_at") private Instant allAboardDeadlineAt;
+    @Column(name = "shore_access_applicable", nullable = false) private boolean shoreAccessApplicable;
+    @Column(name = "disembark_prep_minutes") private Integer disembarkPrepMinutes;
+    @Column(name = "all_aboard_buffer_minutes") private Integer allAboardBufferMinutes;
+    @Column(name = "timing_source_ref", length = 300) private String timingSourceRef;
     @Column(name = "ship_port_fee_vnd", nullable = false) private long shipPortFeeVnd;
     protected CruisePortMapping() {}
 }
@@ -303,6 +310,8 @@ class ShipInspectionMapping {
     @Column(name = "cruise_id", nullable = false) private UUID cruiseId;
     @Column(name = "ship_id", nullable = false) private UUID shipId;
     @Column(name = "status", nullable = false, length = 24) private String status;
+    @Column(name = "checklist_template_id") private UUID checklistTemplateId;
+    @Column(name = "t3_policy", nullable = false, length = 32) private String t3Policy;
     @Column(name = "updated_by", nullable = false) private UUID updatedBy;
     @Column(name = "updated_at", nullable = false) private Instant updatedAt;
     protected ShipInspectionMapping() {}
@@ -316,6 +325,7 @@ class ShipInspectionItemMapping {
     @Column(name = "item_code", nullable = false, length = 60) private String itemCode;
     @Column(name = "label", nullable = false, length = 200) private String label;
     @Column(name = "mandatory", nullable = false) private boolean mandatory;
+    @Column(name = "from_standard_template", nullable = false) private boolean fromStandardTemplate;
     @Column(name = "passed", nullable = false) private boolean passed;
     @Column(name = "evidence_note", length = 500) private String evidenceNote;
     @Column(name = "checked_by") private UUID checkedBy;

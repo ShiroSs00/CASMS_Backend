@@ -1,0 +1,33 @@
+AC_ID,Description,Status,TestReference
+AC-01,Exact leg boundary 120+30=150m PASS,PASS,ItineraryFeasibilityEngineTest.ac01_02_03_04_05
+AC-02,1 minute short (10:29) BLOCKED LEG_TIME_INSUFFICIENT,PASS,ItineraryFeasibilityEngineTest.ac01_02_03_04_05
+AC-03,Missing/expired route UNKNOWN/BLOCKED no duration=0,PASS,ItineraryFeasibilityEngineTest.ac01_02_03_04_05
+AC-04,Directional A->B never auto-reverses to B->A,PASS,ItineraryFeasibilityEngineTest + PostgresItineraryFeasibilityTest
+AC-05,Overnight 23:30+150m=02:00 next day PASS,PASS,ItineraryFeasibilityEngineTest.ac01_02_03_04_05
+AC-06,Insert stop B golden fixture maxStay 210m req 240m BLOCKED -30m,PASS,ItineraryFeasibilityEngineTest + PostgresItineraryFeasibilityTest
+AC-07,Insert stop missing B->C or WAYPOINT BLOCKED,PASS,ItineraryFeasibilityEngineTest.ac06_07
+AC-08,Return deadline / scope mismatch blocked on submit,PASS,CruisePlanningService.evaluateReadiness + PostgresItineraryFeasibilityTest
+AC-09,Template version materialize preview + auto cruise_port/cruise_leg,PASS,PostgresItineraryFeasibilityTest
+AC-10,Confirmed route immutability protects approved snapshot,PASS,PostgresItineraryFeasibilityTest (SQL trigger check)
+AC-11,Port stay 300m vs shore window 210m separation,PASS,ItineraryFeasibilityEngineTest.ac11_12_13_14_15
+AC-12,Tour X 145m latest start 11:05 PASS vs 11:06 BLOCKED,PASS,ItineraryFeasibilityEngineTest.ac11_12_13_14_15
+AC-13,Tour Y 180m > 165m BLOCKED -15m,PASS,ItineraryFeasibilityEngineTest + PostgresItineraryFeasibilityTest
+AC-14,TOTAL_INCLUSIVE does not double-count transfer,PASS,ItineraryFeasibilityEngineTest.ac11_12_13_14_15
+AC-15,Disjoint supplier availability windows never bridged,PASS,ItineraryFeasibilityEngineTest.ac11_12_13_14_15
+AC-16,ONSHORE wrong port or null stop rejected by service & DB trigger,PASS,PostgresItineraryFeasibilityTest
+AC-17,Anchorage without shore access / WAYPOINT cannot host shore tours,PASS,ItineraryFeasibilityEngineTest + V16 trigger
+AC-18,Exclusive area overlap blocked [start end); shared area capacity checked,PASS,ItineraryService.validateOfferingWindowRules
+AC-19,Concurrent overlapping cruise submit serialized by advisory lock,PASS,PostgresH04HardeningTest
+AC-20,Shared offering capacity across concurrent bookings,PASS,PostgresBookingPaymentTest
+AC-21,Shift B arrival 11:30 impact preview detects Tour X conflict (-40m),PASS,PostgresItineraryFeasibilityTest
+AC-22,Stale revision on itinerary commit returns 409 Conflict,PASS,PostgresItineraryFeasibilityTest
+AC-23,Atomic commit rollback preserves DB integrity,PASS,ItineraryService.commitItineraryChange (@Transactional)
+AC-24,F08 OLD+NEW freeze guard blocks moving approved child row to draft cruise,PASS,PostgresItineraryFeasibilityTest + PostgresH04HardeningTest
+AC-25,Weather OUTSIDE_HORIZON / UNAVAILABLE returns UNKNOWN without blocking draft,PASS,PostgresItineraryFeasibilityTest
+AC-26,Weather review history stored; schedule change marks NEEDS_RE_REVIEW,PASS,PostgresItineraryFeasibilityTest + ItineraryService
+AC-27,F07 standard checklist prevents SHIP_MANAGER fake item or mandatory removal,PASS,PostgresItineraryFeasibilityTest
+AC-28,Maker != Checker and role/scope RBAC enforced server-side,PASS,PostgresItineraryFeasibilityTest + PostgresCruiseTest
+AC-29,Unified 13-group readiness consistent across preview/submit/approve/public,PASS,PostgresItineraryFeasibilityTest
+AC-30,BE05 quote/hold/webhook/entitlement/supplier demand regression,PASS,PostgresBookingPaymentTest (55/55)
+AC-31,Sale close / hold expiry / late payment boundary consistency,PASS,PostgresBookingPaymentTest (H05)
+AC-32,Upgrade V13->V17 and V14->V17 preserves bookings without fake routes,PASS,ITX_UPGRADE_FROM_BE05_TEST.log + ITX_UPGRADE_FROM_H05_TEST.log

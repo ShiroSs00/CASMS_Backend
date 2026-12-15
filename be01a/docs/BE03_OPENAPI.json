@@ -12484,6 +12484,366 @@
           }
         ]
       }
+    },
+    "/api/ports/{id}": {
+      "get": {
+        "summary": "Get maritime port metadata and coordinates",
+        "tags": [
+          "ITX Itinerary Feasibility"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "patch": {
+        "summary": "Update maritime port coordinates, kind, status and provenance",
+        "tags": [
+          "ITX Itinerary Feasibility"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/route-legs": {
+      "get": {
+        "summary": "List directional versioned route legs",
+        "tags": [
+          "ITX Itinerary Feasibility"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "post": {
+        "summary": "Create directional versioned route leg with provenance",
+        "tags": [
+          "ITX Itinerary Feasibility"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/route-legs/{id}/retire": {
+      "post": {
+        "summary": "Retire route leg version",
+        "tags": [
+          "ITX Itinerary Feasibility"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/cruise-templates/{id}/versions": {
+      "post": {
+        "summary": "Create immutable cruise template version with stops and legs",
+        "tags": [
+          "ITX Itinerary Feasibility"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/cruise-templates/{id}/materialize-preview": {
+      "post": {
+        "summary": "Preview materialized timeline from template, ship and departure",
+        "tags": [
+          "ITX Itinerary Feasibility"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/cruises/{id}/itinerary": {
+      "get": {
+        "summary": "Get cruise stops, legs and feasibility evaluation",
+        "tags": [
+          "ITX Itinerary Feasibility"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "put": {
+        "summary": "Atomically commit itinerary changes preserving stable stop IDs",
+        "tags": [
+          "ITX Itinerary Feasibility"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/cruises/{id}/itinerary/insert-stop-preview": {
+      "post": {
+        "summary": "Preview inserting stop B between A and C with KEEP and SHIFT options",
+        "tags": [
+          "ITX Itinerary Feasibility"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/cruises/{id}/itinerary/preview": {
+      "post": {
+        "summary": "Read-only itinerary impact preview with before/after diff",
+        "tags": [
+          "ITX Itinerary Feasibility"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/supplier/me/offerings/{offeringId}/shore-terms": {
+      "put": {
+        "summary": "Upsert supplier shore tour duration basis, transfer and availability",
+        "tags": [
+          "ITX Itinerary Feasibility"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/cruises/{id}/stops/{stopId}/eligible-activities": {
+      "get": {
+        "summary": "List eligible and rejected shore tours for stop with reasons",
+        "tags": [
+          "ITX Itinerary Feasibility"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/cruises/{id}/offering-window-preview": {
+      "post": {
+        "summary": "Read-only offering window feasibility and area conflict preview",
+        "tags": [
+          "ITX Itinerary Feasibility"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/cruises/{id}/weather-references": {
+      "get": {
+        "summary": "List weather references for cruise",
+        "tags": [
+          "ITX Itinerary Feasibility"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/cruises/{id}/weather-references/refresh": {
+      "post": {
+        "summary": "Refresh weather references from provider adapter",
+        "tags": [
+          "ITX Itinerary Feasibility"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/cruises/{id}/weather-reviews": {
+      "get": {
+        "summary": "List human weather impact reviews",
+        "tags": [
+          "ITX Itinerary Feasibility"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "post": {
+        "summary": "Record human weather impact review decision",
+        "tags": [
+          "ITX Itinerary Feasibility"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/inspection-checklist-templates": {
+      "get": {
+        "summary": "List versioned T-3 inspection checklist templates",
+        "tags": [
+          "ITX Itinerary Feasibility"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "post": {
+        "summary": "Create versioned T-3 inspection checklist template",
+        "tags": [
+          "ITX Itinerary Feasibility"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {

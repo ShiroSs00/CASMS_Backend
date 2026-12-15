@@ -145,10 +145,32 @@ class PortMapping {
     private String name;
     @Column(name = "country_code", nullable = false, length = 2)
     private String countryCode;
+    @Column(name = "point_kind", nullable = false, length = 24)
+    private String pointKind;
+    @Column(name = "shore_access_confirmed", nullable = false)
+    private boolean shoreAccessConfirmed;
+    @Column(name = "latitude", precision = 9, scale = 6)
+    private BigDecimal latitude;
+    @Column(name = "longitude", precision = 9, scale = 6)
+    private BigDecimal longitude;
+    @Column(name = "status", nullable = false, length = 24)
+    private String status;
+    @Column(name = "source_reference", length = 500)
+    private String sourceReference;
+    @Column(name = "confirmed_by_external", length = 200)
+    private String confirmedByExternal;
+    @Column(name = "confirmed_at")
+    private Instant confirmedAt;
+    @Column(name = "revision", nullable = false)
+    private long revision;
     @Column(name = "created_by", nullable = false)
     private UUID createdBy;
     @Column(name = "created_at", nullable = false)
     private Instant createdAt;
+    @Column(name = "updated_by")
+    private UUID updatedBy;
+    @Column(name = "updated_at", nullable = false)
+    private Instant updatedAt;
 
     protected PortMapping() {}
 }
@@ -259,6 +281,8 @@ class ShipAreaMapping {
     private UUID modelAreaId;
     @Column(name = "operating_capacity")
     private Integer operatingCapacity;
+    @Column(name = "exclusive_occupancy", nullable = false)
+    private boolean exclusiveOccupancy;
     @Column(name = "status", nullable = false, length = 16)
     private String status;
     @Column(name = "revision", nullable = false)

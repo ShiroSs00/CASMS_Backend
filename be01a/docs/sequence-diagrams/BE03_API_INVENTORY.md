@@ -143,3 +143,23 @@
 | GET | /api/internal/cruises/{id}/finance-summary | OPERATIONS_MANAGER / ACTIVITY_SERVICE_MANAGER | [be05-10-financesummary.md](be05-10-financesummary.md) |
 | GET | /api/internal/payment-reconciliations | OPERATIONS_MANAGER | [be05-11-reconciliations.md](be05-11-reconciliations.md) |
 | GET | /api/supplier/me/cruises/{cruiseId}/service-demand | SUPPLIER (own tenant) | [be05-12-supplierdemand.md](be05-12-supplierdemand.md) |
+| GET | /api/ports/{id} | Get maritime port metadata and coordinates | [itx-01-getport.md](itx-01-getport.md) |
+| PATCH | /api/ports/{id} | Update maritime port coordinates, kind, status and provenance | [itx-02-patchport.md](itx-02-patchport.md) |
+| GET | /api/route-legs | List directional versioned route legs | [itx-03-listroutelegs.md](itx-03-listroutelegs.md) |
+| POST | /api/route-legs | Create directional versioned route leg with provenance | [itx-04-createrouteleg.md](itx-04-createrouteleg.md) |
+| POST | /api/route-legs/{id}/retire | Retire route leg version | [itx-05-retirerouteleg.md](itx-05-retirerouteleg.md) |
+| POST | /api/cruise-templates/{id}/versions | Create immutable cruise template version with stops and legs | [itx-06-createtemplateversion.md](itx-06-createtemplateversion.md) |
+| POST | /api/cruise-templates/{id}/materialize-preview | Preview materialized timeline from template, ship and departure | [itx-07-materializetemplatepreview.md](itx-07-materializetemplatepreview.md) |
+| GET | /api/cruises/{id}/itinerary | Get cruise stops, legs and feasibility evaluation | [itx-08-cruiseitinerary.md](itx-08-cruiseitinerary.md) |
+| POST | /api/cruises/{id}/itinerary/insert-stop-preview | Preview inserting stop B between A and C with KEEP and SHIFT options | [itx-09-insertstoppreview.md](itx-09-insertstoppreview.md) |
+| POST | /api/cruises/{id}/itinerary/preview | Read-only itinerary impact preview with before/after diff | [itx-10-previewitinerary.md](itx-10-previewitinerary.md) |
+| PUT | /api/cruises/{id}/itinerary | Atomically commit itinerary changes preserving stable stop IDs | [itx-11-commititinerary.md](itx-11-commititinerary.md) |
+| PUT | /api/supplier/me/offerings/{offeringId}/shore-terms | Upsert supplier shore tour duration basis, transfer and availability | [itx-12-upsertshoreterms.md](itx-12-upsertshoreterms.md) |
+| GET | /api/cruises/{id}/stops/{stopId}/eligible-activities | List eligible and rejected shore tours for stop with reasons | [itx-13-eligibleactivities.md](itx-13-eligibleactivities.md) |
+| POST | /api/cruises/{id}/offering-window-preview | Read-only offering window feasibility and area conflict preview | [itx-14-previewofferingwindow.md](itx-14-previewofferingwindow.md) |
+| GET | /api/cruises/{id}/weather-references | List weather references for cruise | [itx-15-weatherreferences.md](itx-15-weatherreferences.md) |
+| POST | /api/cruises/{id}/weather-references/refresh | Refresh weather references from provider adapter | [itx-16-refreshweatherreferences.md](itx-16-refreshweatherreferences.md) |
+| GET | /api/cruises/{id}/weather-reviews | List human weather impact reviews | [itx-17-weatherreviews.md](itx-17-weatherreviews.md) |
+| POST | /api/cruises/{id}/weather-reviews | Record human weather impact review decision | [itx-18-createweatherreview.md](itx-18-createweatherreview.md) |
+| GET | /api/inspection-checklist-templates | List versioned T-3 inspection checklist templates | [itx-19-listchecklisttemplates.md](itx-19-listchecklisttemplates.md) |
+| POST | /api/inspection-checklist-templates | Create versioned T-3 inspection checklist template | [itx-20-createchecklisttemplate.md](itx-20-createchecklisttemplate.md) |

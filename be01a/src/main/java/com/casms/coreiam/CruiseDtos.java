@@ -74,15 +74,19 @@ final class CruiseDtos {
     record InspectionItemView(UUID id, String itemCode, String label, boolean mandatory, boolean passed,
                               String evidenceNote, UUID checkedBy, Instant checkedAt) {}
     record ShipInspectionView(UUID id, UUID cruiseId, UUID shipId, String status, boolean departureReady,
+                              UUID checklistTemplateId, String t3Policy, String dueStatus,
                               List<InspectionItemView> items) {}
 
     // --- Lifecycle & Readiness ---
     record CruiseAction(Long revision, String reason) {}
     record ReadinessBlocker(UUID entityId, String code, String message) {}
+    record ReadinessGroupCheck(String group, String status, int blockerCount, int warningCount, int unknownCount) {}
     record CruiseReadiness(boolean planningReady, boolean approvalReady, boolean sellable,
                            boolean publicDisplayEligible, boolean transactionReady,
                            boolean departureReady, SaleState saleState,
-                           List<ReadinessBlocker> blockers) {}
+                           List<ReadinessBlocker> blockers,
+                           List<ReadinessGroupCheck> checks,
+                           List<ItineraryFeasibilityEngine.FeasibilityIssue> issues) {}
 
     record CruiseDetail(UUID id, String code, String title, UUID shipId, UUID modelVersionId, UUID templateId,
                         Instant departureAt, Instant returnAt, Instant saleOpenAt, Instant saleCloseAt,

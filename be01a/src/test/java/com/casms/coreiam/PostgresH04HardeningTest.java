@@ -154,7 +154,8 @@ class PostgresH04HardeningTest {
                 "teamRole", "SHIP_CREW", "supplierTeamId", sup.crewTeamId().toString(), "contractId", sup.crewContractId().toString()), 200);
         expect("PUT", "/api/cruises/" + cruiseA + "/teams", ops1, Map.of(
                 "teamRole", "HOUSEKEEPING_CREW", "supplierTeamId", sup.hkTeamId().toString(), "contractId", sup.crewContractId().toString()), 200);
-        var submitted = expect("POST", "/api/cruises/" + cruiseA + "/submit", ops1, Map.of("revision", 0, "reason", "submit"), 200);
+        long revA = expect("GET", "/api/cruises/" + cruiseA, ops1, null, 200).path("revision").asLong();
+        var submitted = expect("POST", "/api/cruises/" + cruiseA + "/submit", ops1, Map.of("revision", revA, "reason", "submit"), 200);
         expect("POST", "/api/cruises/" + cruiseA + "/approve", ops2,
                 Map.of("revision", submitted.path("revision").asLong(), "reason", "approve"), 200);
 
@@ -180,8 +181,10 @@ class PostgresH04HardeningTest {
         UUID race1 = setupReadyDraftCruise(ops1, asm, shipA, ct1, port1, sup, dep2, ret2, open, close2);
         UUID race2 = setupReadyDraftCruise(ops1, asm, shipA, ct1, port1, sup, dep2.plusSeconds(3600), ret2.plusSeconds(3600), open, close2);
 
-        var f1 = CompletableFuture.supplyAsync(() -> postStatus("/api/cruises/" + race1 + "/submit", ops1, Map.of("revision", 0, "reason", "r1")));
-        var f2 = CompletableFuture.supplyAsync(() -> postStatus("/api/cruises/" + race2 + "/submit", ops1, Map.of("revision", 0, "reason", "r2")));
+        long revR1 = expect("GET", "/api/cruises/" + race1, ops1, null, 200).path("revision").asLong();
+        long revR2 = expect("GET", "/api/cruises/" + race2, ops1, null, 200).path("revision").asLong();
+        var f1 = CompletableFuture.supplyAsync(() -> postStatus("/api/cruises/" + race1 + "/submit", ops1, Map.of("revision", revR1, "reason", "r1")));
+        var f2 = CompletableFuture.supplyAsync(() -> postStatus("/api/cruises/" + race2 + "/submit", ops1, Map.of("revision", revR2, "reason", "r2")));
         List<Integer> outcomes = List.of(f1.join(), f2.join());
         assertThat(outcomes).contains(200);
         assertThat(outcomes.stream().filter(s -> s == 200).count()).isEqualTo(1);

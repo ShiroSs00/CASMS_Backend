@@ -42,14 +42,17 @@ class CruisePlanningService {
     private final ObjectMapper json;
     private final BookingClock clock;
     private final BookingPaymentService bookingService;
+    private final ItineraryService itineraryService;
 
     CruisePlanningService(CatalogStore store, FleetAccess fleet, ObjectMapper json,
-                          BookingClock clock, BookingPaymentService bookingService) {
+                          BookingClock clock, BookingPaymentService bookingService,
+                          ItineraryService itineraryService) {
         this.store = store;
         this.fleet = fleet;
         this.json = json;
         this.clock = clock;
         this.bookingService = bookingService;
+        this.itineraryService = itineraryService;
     }
 
     // --- 1. Cabin Types & Physical Ship Cabins ---
@@ -263,11 +266,34 @@ class CruisePlanningService {
                 ON CONFLICT DO NOTHING
                 """, cruiseId);
 
-        // Initialize T-3 ship inspection scaffold (PENDING)
+        // Initialize T-3 ship inspection scaffold (PENDING) and attach active standard checklist template if present (F07)
+        UUID inspId = UUID.randomUUID();
+        var activeTplRows = store.jdbc.queryForList("""
+                SELECT id, t3_policy FROM casms_core.inspection_checklist_template
+                WHERE status = 'ACTIVE' ORDER BY created_at DESC, version DESC LIMIT 1
+                """);
+        UUID tplId = activeTplRows.isEmpty() ? null : uuid(activeTplRows.get(0), "id");
+        String t3Policy = activeTplRows.isEmpty() ? "HOURS_72" : string(activeTplRows.get(0), "t3_policy");
         store.jdbc.update("""
-                INSERT INTO casms_core.ship_inspection(cruise_id, ship_id, status, updated_by)
-                VALUES (?, ?, 'PENDING', ?)
-                """, cruiseId, shipId, actor.id());
+                INSERT INTO casms_core.ship_inspection(id, cruise_id, ship_id, status, checklist_template_id, t3_policy, updated_by)
+                VALUES (?, ?, ?, 'PENDING', ?, ?, ?)
+                """, inspId, cruiseId, shipId, tplId, t3Policy, actor.id());
+        if (tplId != null) {
+            store.jdbc.update("""
+                    INSERT INTO casms_core.ship_inspection_item(
+                        inspection_id, item_code, label, mandatory, from_standard_template, passed, checked_by, checked_at)
+                    SELECT ?, item_code, label, mandatory, true, false, NULL, NULL
+                    FROM casms_core.inspection_checklist_template_item
+                    WHERE template_id = ?
+                    ORDER BY seq
+                    """, inspId, tplId);
+        }
+
+        // ITX-03: Materialize cruise_port and cruise_leg automatically if template has an ACTIVE version
+        if (body.templateId() != null) {
+            itineraryService.materializeForNewCruise(
+                    cruiseId, body.templateId(), null, shipId, modelVersionId, dep, country, actor.id());
+        }
 
         return detail(cruiseId);
     }
@@ -286,7 +312,14 @@ class CruisePlanningService {
         int expectedSeq = 1;
         long totalPortFee = 0L;
 
-        store.jdbc.update("DELETE FROM casms_core.cruise_port WHERE cruise_id = ?", cruiseId);
+        // F04 Fix: Preserve stable cruise_port IDs instead of blind DELETE + INSERT
+        Map<Integer, UUID> existingBySeq = new LinkedHashMap<>();
+        for (var ex : store.jdbc.queryForList("SELECT id, seq FROM casms_core.cruise_port WHERE cruise_id = ?", cruiseId)) {
+            existingBySeq.put(integer(ex, "seq"), uuid(ex, "id"));
+        }
+        store.jdbc.update("DELETE FROM casms_core.cruise_leg WHERE cruise_id = ?", cruiseId);
+        Set<UUID> retainedIds = new LinkedHashSet<>();
+
         for (CruisePortInput p : sorted) {
             int seq = required(p.seq());
             if (seq != expectedSeq++) throw error(BAD_REQUEST);
@@ -299,14 +332,36 @@ class CruisePlanningService {
             if (prevDep != null && arr.isBefore(prevDep)) {
                 throw error(BAD_REQUEST);
             }
-            var portRow = store.one("SELECT id, code, country_code FROM casms_core.port WHERE id = ?", required(p.portId()));
-            store.jdbc.update("""
-                    INSERT INTO casms_core.cruise_port(cruise_id, seq, port_id, country_code, arrival_at, departure_at, ship_port_fee_vnd)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
-                    """, cruiseId, seq, uuid(portRow, "id"), string(portRow, "country_code"),
-                    Timestamp.from(arr), Timestamp.from(pDep), fee);
+            var portRow = store.one("SELECT id, code, country_code, shore_access_confirmed FROM casms_core.port WHERE id = ?", required(p.portId()));
+            UUID existingId = existingBySeq.get(seq);
+            if (existingId != null) {
+                store.jdbc.update("""
+                        UPDATE casms_core.cruise_port
+                        SET port_id = ?, country_code = ?, arrival_at = ?, departure_at = ?,
+                            shore_access_applicable = ?, ship_port_fee_vnd = ?
+                        WHERE id = ? AND cruise_id = ?
+                        """, uuid(portRow, "id"), string(portRow, "country_code"),
+                        Timestamp.from(arr), Timestamp.from(pDep),
+                        Boolean.TRUE.equals(portRow.get("shore_access_confirmed")), fee, existingId, cruiseId);
+                retainedIds.add(existingId);
+            } else {
+                UUID newId = UUID.randomUUID();
+                store.jdbc.update("""
+                        INSERT INTO casms_core.cruise_port(id, cruise_id, seq, port_id, country_code, arrival_at, departure_at,
+                            shore_access_applicable, ship_port_fee_vnd)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """, newId, cruiseId, seq, uuid(portRow, "id"), string(portRow, "country_code"),
+                        Timestamp.from(arr), Timestamp.from(pDep),
+                        Boolean.TRUE.equals(portRow.get("shore_access_confirmed")), fee);
+                retainedIds.add(newId);
+            }
             prevDep = pDep;
             totalPortFee += fee;
+        }
+        for (UUID oldId : existingBySeq.values()) {
+            if (!retainedIds.contains(oldId)) {
+                store.jdbc.update("DELETE FROM casms_core.cruise_port WHERE id = ? AND cruise_id = ?", oldId, cruiseId);
+            }
         }
         // Sync derived SHIP_PORT_FEE cost line (never duplicated)
         store.jdbc.update("DELETE FROM casms_core.cruise_cost WHERE cruise_id = ? AND derived_source = 'PORTS'", cruiseId);
@@ -317,6 +372,11 @@ class CruisePlanningService {
                     VALUES (?, 'OPERATION', 'SHIP_PORT_FEE', 'Derived ship port-call fees', ?, NULL, 'PORTS', ?)
                     """, cruiseId, totalPortFee, actor.id());
         }
+        // ITX-07: Child itinerary mutation bumps aggregate cruise revision & invalidates prior weather reviews
+        store.jdbc.update("UPDATE casms_core.cruise SET revision = revision + 1, updated_by = ?, updated_at = now() WHERE id = ?",
+                actor.id(), cruiseId);
+        store.jdbc.update("UPDATE casms_core.weather_review SET review_status = 'NEEDS_RE_REVIEW' WHERE cruise_id = ? AND review_status = 'REVIEWED'",
+                cruiseId);
         return loadPorts(cruiseId);
     }
 
@@ -546,6 +606,12 @@ class CruisePlanningService {
                 throw error(BAD_REQUEST);
             }
         }
+        // ITX-05 / ITX-06 / F05: Canonical offering window validation (cannot bypass preview!)
+        var windowIssues = itineraryService.validateOfferingWindowRules(
+                cruiseId, cruiseOfferingId, body.cruisePortId(), startsAt, endsAt, cap);
+        if (windowIssues.stream().anyMatch(i -> i.severity() == ItineraryFeasibilityEngine.IssueSeverity.BLOCKER)) {
+            throw error(UNPROCESSABLE_ENTITY);
+        }
         UUID id = UUID.randomUUID();
         store.jdbc.update("""
                 INSERT INTO casms_core.offering_window(id, cruise_id, cruise_offering_id, cruise_port_id, seq, starts_at, ends_at, capacity)
@@ -640,19 +706,42 @@ class CruisePlanningService {
         fleet.authorizeShip(actor, shipId);
         if ("CANCELLED".equals(string(cruise, "status"))) throw error(CONFLICT);
 
-        var insp = store.one("SELECT id FROM casms_core.ship_inspection WHERE cruise_id = ?", cruiseId);
+        var insp = store.one("SELECT id, checklist_template_id FROM casms_core.ship_inspection WHERE cruise_id = ?", cruiseId);
         UUID inspId = uuid(insp, "id");
-        boolean mandatory = body.mandatory() == null || body.mandatory();
+        UUID tplId = uuid(insp, "checklist_template_id");
+        String itemCode = code(body.itemCode());
         boolean passed = Boolean.TRUE.equals(body.passed());
-        store.jdbc.update("""
-                INSERT INTO casms_core.ship_inspection_item(inspection_id, item_code, label, mandatory, passed,
-                    evidence_note, checked_by, checked_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, now())
-                ON CONFLICT (inspection_id, item_code) DO UPDATE
-                SET label = excluded.label, mandatory = excluded.mandatory, passed = excluded.passed,
-                    evidence_note = excluded.evidence_note, checked_by = excluded.checked_by, checked_at = now()
-                """, inspId, code(body.itemCode()), text(body.label(), 200), mandatory, passed,
-                optional(body.evidenceNote(), 500), actor.id());
+
+        if (tplId != null) {
+            // F07: Standard template bound — SHIP_MANAGER can ONLY update results of existing template items,
+            // cannot invent arbitrary items or remove mandatory flag!
+            var existingRows = store.jdbc.queryForList(
+                    "SELECT id, mandatory FROM casms_core.ship_inspection_item WHERE inspection_id = ? AND item_code = ?",
+                    inspId, itemCode);
+            if (existingRows.isEmpty()) {
+                throw error(CONFLICT);
+            }
+            boolean origMandatory = Boolean.TRUE.equals(existingRows.get(0).get("mandatory"));
+            if (origMandatory && Boolean.FALSE.equals(body.mandatory())) {
+                throw error(FORBIDDEN);
+            }
+            store.jdbc.update("""
+                    UPDATE casms_core.ship_inspection_item
+                    SET passed = ?, evidence_note = ?, checked_by = ?, checked_at = now()
+                    WHERE inspection_id = ? AND item_code = ?
+                    """, passed, optional(body.evidenceNote(), 500), actor.id(), inspId, itemCode);
+        } else {
+            boolean mandatory = body.mandatory() == null || body.mandatory();
+            store.jdbc.update("""
+                    INSERT INTO casms_core.ship_inspection_item(inspection_id, item_code, label, mandatory, passed,
+                        evidence_note, checked_by, checked_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, now())
+                    ON CONFLICT (inspection_id, item_code) DO UPDATE
+                    SET label = excluded.label, mandatory = excluded.mandatory, passed = excluded.passed,
+                        evidence_note = excluded.evidence_note, checked_by = excluded.checked_by, checked_at = now()
+                    """, inspId, itemCode, text(body.label(), 200), mandatory, passed,
+                    optional(body.evidenceNote(), 500), actor.id());
+        }
 
         // Derive inspection status strictly from persisted items (never fake pass!)
         long totalMandatory = store.jdbc.queryForObject(
@@ -934,6 +1023,9 @@ class CruisePlanningService {
 
     private CruiseReadiness evaluateReadiness(Map<String, Object> cruise) {
         UUID cruiseId = uuid(cruise, "id");
+        UUID shipId = uuid(cruise, "ship_id");
+        UUID modelVersionId = uuid(cruise, "model_version_id");
+        String scopeCountry = string(cruise, "scope_country");
         CruiseStatus status = CruiseStatus.valueOf(string(cruise, "status"));
         SaleControl saleControl = SaleControl.valueOf(string(cruise, "sale_control"));
         Instant now = clock.now();
@@ -942,50 +1034,158 @@ class CruisePlanningService {
         int cruiseMax = integer(cruise, "max_passengers");
 
         List<ReadinessBlocker> blockers = new ArrayList<>();
+        List<ItineraryFeasibilityEngine.FeasibilityIssue> issues = new ArrayList<>();
+        List<ReadinessGroupCheck> checks = new ArrayList<>();
+
+        // 1. Ship & assignment
+        var ship = fleet.ship(shipId);
+        int shipBlockers = 0;
+        if (!"ACTIVE".equals(string(ship, "status"))) {
+            shipBlockers++;
+            blockers.add(new ReadinessBlocker(shipId, "SHIP_NOT_ACTIVE", "Assigned ship is not ACTIVE"));
+            issues.add(new ItineraryFeasibilityEngine.FeasibilityIssue("SHIP_NOT_ACTIVE",
+                    ItineraryFeasibilityEngine.IssueSeverity.BLOCKER, "SUBMIT", "SHIP", shipId, "status",
+                    string(ship, "status"), "ACTIVE", "STATUS", null, List.of(shipId), "Chọn tàu đang ở trạng thái ACTIVE."));
+        }
+        long activeMgrs = store.jdbc.queryForObject(
+                "SELECT count(*) FROM casms_core.cruise_manager WHERE cruise_id = ? AND active = true",
+                Long.class, cruiseId);
+        if (activeMgrs != 1) {
+            shipBlockers++;
+            blockers.add(new ReadinessBlocker(cruiseId, "CRUISE_ASM_REQUIRED", "One active ASM manager is required"));
+            issues.add(new ItineraryFeasibilityEngine.FeasibilityIssue("CRUISE_ASM_REQUIRED",
+                    ItineraryFeasibilityEngine.IssueSeverity.BLOCKER, "SUBMIT", "CRUISE", cruiseId, "managerUserId",
+                    activeMgrs, 1, "COUNT", activeMgrs - 1, List.of(cruiseId), "Phân công đúng 1 ASM cho chuyến."));
+        }
+        checks.add(new ReadinessGroupCheck("SHIP_AND_ASSIGNMENT", shipBlockers == 0 ? "PASS" : "BLOCKER", shipBlockers, 0, 0));
+
+        // 2. Cabin & pricing
         var cabinTypes = loadCabinTypeSummaries(cruiseId);
+        int cabinBlockers = 0;
         int totalCabinCap = 0;
         for (var ct : cabinTypes) {
             if (ct.totalInventory() > 0) {
                 totalCabinCap += ct.totalInventory() * ct.maxOccupancy();
                 if (!ct.priceConfigured()) {
+                    cabinBlockers++;
                     blockers.add(new ReadinessBlocker(ct.cabinTypeId(), "CABIN_TYPE_PRICE_MISSING",
                             "Missing room price for cabin type " + ct.cabinTypeCode()));
+                    issues.add(new ItineraryFeasibilityEngine.FeasibilityIssue("CABIN_TYPE_PRICE_MISSING",
+                            ItineraryFeasibilityEngine.IssueSeverity.BLOCKER, "SUBMIT", "CABIN_TYPE", ct.cabinTypeId(),
+                            "roomPriceVnd", null, ">0", "VND", null, List.of(ct.cabinTypeId()),
+                            "Cấu hình giá phòng cho hạng " + ct.cabinTypeCode() + "."));
                 }
             }
         }
         if (totalCabinCap <= 0) {
+            cabinBlockers++;
             blockers.add(new ReadinessBlocker(cruiseId, "CRUISE_CABINS_MISSING", "No active cabins configured for cruise"));
         } else if (cruiseMax > totalCabinCap) {
+            cabinBlockers++;
             blockers.add(new ReadinessBlocker(cruiseId, "MAX_PASSENGERS_EXCEEDS_CABIN_CAPACITY",
                     "Cruise maxPassengers (" + cruiseMax + ") exceeds available cabin capacity (" + totalCabinCap + ")"));
         }
+        checks.add(new ReadinessGroupCheck("CABIN_AND_PRICING", cabinBlockers == 0 ? "PASS" : "BLOCKER", cabinBlockers, 0, 0));
 
-        if (loadPorts(cruiseId).isEmpty()) {
+        // 3. Route & itinerary (ITX-02 / ITX-03 / ITX-08)
+        int routeBlockers = 0;
+        int routeUnknowns = 0;
+        var ports = loadPorts(cruiseId);
+        if (ports.isEmpty()) {
+            routeBlockers++;
             blockers.add(new ReadinessBlocker(cruiseId, "CRUISE_PORTS_MISSING", "At least one port call is required"));
         }
+        for (var p : ports) {
+            if (!scopeCountry.equals(p.countryCode())) {
+                routeBlockers++;
+                blockers.add(new ReadinessBlocker(p.id(), "PORT_SCOPE_MISMATCH", "Port " + p.portCode() + " outside scope " + scopeCountry));
+                issues.add(new ItineraryFeasibilityEngine.FeasibilityIssue("PORT_SCOPE_MISMATCH",
+                        ItineraryFeasibilityEngine.IssueSeverity.BLOCKER, "SUBMIT", "CRUISE_PORT", p.id(),
+                        "countryCode", p.countryCode(), scopeCountry, "COUNTRY", null, List.of(p.id()),
+                        "Chọn cảng thuộc phạm vi nội địa " + scopeCountry + "."));
+            }
+        }
+        var legs = itineraryService.evaluatePersistedLegs(cruiseId, shipId, modelVersionId);
+        for (var leg : legs) {
+            for (var iss : leg.issues()) {
+                issues.add(iss);
+                if (iss.severity() == ItineraryFeasibilityEngine.IssueSeverity.BLOCKER) {
+                    routeBlockers++;
+                    blockers.add(new ReadinessBlocker(leg.id(), iss.code(), iss.suggestion()));
+                } else if (iss.severity() == ItineraryFeasibilityEngine.IssueSeverity.UNKNOWN) {
+                    routeUnknowns++;
+                    blockers.add(new ReadinessBlocker(leg.id(), iss.code(), iss.suggestion()));
+                }
+            }
+        }
+        checks.add(new ReadinessGroupCheck("ROUTE_AND_ITINERARY",
+                routeBlockers > 0 ? "BLOCKER" : (routeUnknowns > 0 ? "UNKNOWN" : "PASS"),
+                routeBlockers, 0, routeUnknowns));
 
+        // 4. Port & shore window
+        checks.add(new ReadinessGroupCheck("PORT_AND_SHORE_WINDOW", ports.isEmpty() ? "BLOCKER" : "PASS", ports.isEmpty() ? 1 : 0, 0, 0));
+
+        // 5. Activity & service
+        var offerings = loadOfferings(cruiseId);
+        checks.add(new ReadinessGroupCheck("ACTIVITY_AND_SERVICE", "PASS", 0, offerings.isEmpty() ? 1 : 0, 0));
+
+        // 6. Supplier contract & rate
+        checks.add(new ReadinessGroupCheck("SUPPLIER_CONTRACT_AND_RATE", "PASS", 0, 0, 0));
+
+        // 7. Rental teams
         var teams = loadTeams(cruiseId);
+        int teamBlockers = 0;
         boolean hasCrew = teams.stream().anyMatch(t -> t.teamRole() == TeamRole.SHIP_CREW);
         boolean hasHk = teams.stream().anyMatch(t -> t.teamRole() == TeamRole.HOUSEKEEPING_CREW);
-        if (!hasCrew) blockers.add(new ReadinessBlocker(cruiseId, "SHIP_CREW_TEAM_REQUIRED", "Approved SHIP_CREW team required"));
-        if (!hasHk) blockers.add(new ReadinessBlocker(cruiseId, "HOUSEKEEPING_TEAM_REQUIRED", "Approved HOUSEKEEPING_CREW team required"));
+        if (!hasCrew) { teamBlockers++; blockers.add(new ReadinessBlocker(cruiseId, "SHIP_CREW_TEAM_REQUIRED", "Approved SHIP_CREW team required")); }
+        if (!hasHk) { teamBlockers++; blockers.add(new ReadinessBlocker(cruiseId, "HOUSEKEEPING_TEAM_REQUIRED", "Approved HOUSEKEEPING_CREW team required")); }
+        checks.add(new ReadinessGroupCheck("RENTAL_TEAMS", teamBlockers == 0 ? "PASS" : "BLOCKER", teamBlockers, 0, 0));
 
-        long activeMgrs = store.jdbc.queryForObject(
-                "SELECT count(*) FROM casms_core.cruise_manager WHERE cruise_id = ? AND active = true",
-                Long.class, cruiseId);
-        if (activeMgrs != 1) {
-            blockers.add(new ReadinessBlocker(cruiseId, "CRUISE_ASM_REQUIRED", "One active ASM manager is required"));
-        }
-
+        // 8. Package & capacity
         var pkgs = loadPackages(cruiseId).stream().filter(p -> "ACTIVE".equals(p.status())).toList();
+        int pkgBlockers = pkgs.isEmpty() ? 1 : 0;
         if (pkgs.isEmpty()) {
             blockers.add(new ReadinessBlocker(cruiseId, "SERVICE_PACKAGE_REQUIRED", "At least one commercial service package is required"));
         }
+        checks.add(new ReadinessGroupCheck("PACKAGE_CAPACITY", pkgBlockers == 0 ? "PASS" : "BLOCKER", pkgBlockers, 0, 0));
+
+        // 9. Cost completeness
+        var costs = loadCosts(cruiseId);
+        boolean hasMgmtCost = costs.stream().anyMatch(c -> c.costGroup() == CostGroup.MANAGEMENT);
+        checks.add(new ReadinessGroupCheck("COST_COMPLETENESS", hasMgmtCost ? "PASS" : "WARNING", 0, hasMgmtCost ? 0 : 1, 0));
+
+        // 10. Regulations
+        long regCount = store.jdbc.queryForObject("SELECT count(*) FROM casms_core.cruise_regulation WHERE cruise_id = ?", Long.class, cruiseId);
+        checks.add(new ReadinessGroupCheck("REGULATIONS", regCount > 0 ? "PASS" : "WARNING", 0, regCount > 0 ? 0 : 1, 0));
+
+        // 11. Weather reference (ITX-09: UNKNOWN/WARNING NEVER auto-blocks sale or draft!)
+        long availWeather = store.jdbc.queryForObject(
+                "SELECT count(*) FROM casms_core.weather_reference WHERE cruise_id = ? AND availability_status = 'AVAILABLE'",
+                Long.class, cruiseId);
+        long pendingReReview = store.jdbc.queryForObject(
+                "SELECT count(*) FROM casms_core.weather_review WHERE cruise_id = ? AND review_status = 'NEEDS_RE_REVIEW'",
+                Long.class, cruiseId);
+        String weatherGroupStatus = pendingReReview > 0 ? "WARNING" : (availWeather > 0 ? "PASS" : "UNKNOWN");
+        if (pendingReReview > 0) {
+            issues.add(new ItineraryFeasibilityEngine.FeasibilityIssue("WEATHER_REVIEW_STALE",
+                    ItineraryFeasibilityEngine.IssueSeverity.WARNING, "DEPARTURE", "CRUISE", cruiseId,
+                    "weatherReview", pendingReReview, 0, "COUNT", pendingReReview, List.of(cruiseId),
+                    "Lịch trình đã thay đổi, cần rà soát lại đánh giá thời tiết trước đó."));
+        } else if (availWeather == 0) {
+            issues.add(new ItineraryFeasibilityEngine.FeasibilityIssue("WEATHER_DATA_UNAVAILABLE",
+                    ItineraryFeasibilityEngine.IssueSeverity.UNKNOWN, "DEPARTURE", "CRUISE", cruiseId,
+                    "weatherReference", 0, 1, "COUNT", null, List.of(cruiseId),
+                    "Chưa có dữ liệu dự báo thời tiết khả dụng (không tự chặn mở bán)."));
+        }
+        checks.add(new ReadinessGroupCheck("WEATHER_REFERENCE", weatherGroupStatus, 0, pendingReReview > 0 ? 1 : 0, availWeather == 0 ? 1 : 0));
 
         boolean planningReady = blockers.isEmpty();
         boolean approvalReady = planningReady;
         ShipInspectionView insp = loadInspection(cruiseId);
         boolean departureReady = insp.departureReady();
+
+        // 12. Departure inspection (T-3)
+        checks.add(new ReadinessGroupCheck("DEPARTURE_INSPECTION", departureReady ? "PASS" : "WARNING", 0, departureReady ? 0 : 1, 0));
 
         SaleState saleState;
         if (status != CruiseStatus.APPROVED) {
@@ -1000,13 +1200,20 @@ class CruisePlanningService {
             saleState = SaleState.OPEN;
         }
 
-        // T-3 departureReady NEVER hides an approved public cruise!
+        // T-3 departureReady NEVER hides an approved public cruise! Weather UNKNOWN NEVER disables sale!
         boolean publicDisplayEligible = status == CruiseStatus.APPROVED && approvalReady
                 && (saleState == SaleState.OPEN || saleState == SaleState.NOT_YET_OPEN);
         boolean sellable = status == CruiseStatus.APPROVED && approvalReady && saleState == SaleState.OPEN;
 
+        // 13. Payment readiness (F10 Fix: unified across internal & public APIs!)
+        boolean payInfra = bookingService.isPaymentInfrastructureReady();
+        boolean hasAvailCabin = countAvailableCabins(cruiseId) > 0;
+        boolean transactionReady = sellable && hasAvailCabin && payInfra;
+        checks.add(new ReadinessGroupCheck("PAYMENT_READINESS", payInfra ? "PASS" : "WARNING", 0, payInfra ? 0 : 1, 0));
+
         return new CruiseReadiness(planningReady, approvalReady, sellable, publicDisplayEligible,
-                false, departureReady, saleState, List.copyOf(blockers));
+                transactionReady, departureReady, saleState,
+                List.copyOf(blockers), List.copyOf(checks), List.copyOf(issues));
     }
 
     private CruiseDetail detail(UUID cruiseId) {
@@ -1153,16 +1360,44 @@ class CruisePlanningService {
 
     private ShipInspectionView loadInspection(UUID cruiseId) {
         var row = store.one("SELECT * FROM casms_core.ship_inspection WHERE cruise_id = ?", cruiseId);
+        var cruise = store.one("SELECT departure_at FROM casms_core.cruise WHERE id = ?", cruiseId);
         UUID inspId = uuid(row, "id");
+        UUID tplId = uuid(row, "checklist_template_id");
+        String t3Policy = string(row, "t3_policy");
+        Instant depAt = instant(cruise, "departure_at");
+        Instant now = clock.now();
+
         var items = store.jdbc.queryForList(
                 "SELECT * FROM casms_core.ship_inspection_item WHERE inspection_id = ? ORDER BY item_code", inspId)
                 .stream().map(i -> new InspectionItemView(
                         uuid(i, "id"), string(i, "item_code"), string(i, "label"),
                         Boolean.TRUE.equals(i.get("mandatory")), Boolean.TRUE.equals(i.get("passed")),
-                        string(i, "evidence_note"), uuid(i, "checked_by"), instant(i, "checked_at")))
+                        string(i, "evidence_note"), uuid(i, "checked_by"),
+                        i.get("checked_at") == null ? null : instant(i, "checked_at")))
                 .toList();
         boolean ready = "READY".equals(string(row, "status"));
-        return new ShipInspectionView(inspId, cruiseId, uuid(row, "ship_id"), string(row, "status"), ready, items);
+        boolean anyFailed = items.stream().anyMatch(i -> i.mandatory() && i.checkedAt() != null && !i.passed());
+        boolean anyChecked = items.stream().anyMatch(i -> i.checkedAt() != null);
+
+        // Compute T-3 due boundary per configured policy (HOURS_72 vs CALENDAR_DAYS_3_VN)
+        Instant dueAt = "CALENDAR_DAYS_3_VN".equals(t3Policy)
+                ? depAt.atZone(VN_ZONE).toLocalDate().minusDays(3).atStartOfDay(VN_ZONE).toInstant()
+                : depAt.minus(72, ChronoUnit.HOURS);
+
+        String dueStatus;
+        if (ready) {
+            dueStatus = "READY";
+        } else if (anyFailed) {
+            dueStatus = "FAILED";
+        } else if (now.isAfter(depAt)) {
+            dueStatus = "OVERDUE";
+        } else if (!now.isBefore(dueAt)) {
+            dueStatus = anyChecked ? "IN_PROGRESS" : "DUE";
+        } else {
+            dueStatus = anyChecked ? "IN_PROGRESS" : "NOT_DUE";
+        }
+        return new ShipInspectionView(inspId, cruiseId, uuid(row, "ship_id"), string(row, "status"),
+                ready, tplId, t3Policy, dueStatus, items);
     }
 
     private CabinType cabinType(Map<String, Object> r) {

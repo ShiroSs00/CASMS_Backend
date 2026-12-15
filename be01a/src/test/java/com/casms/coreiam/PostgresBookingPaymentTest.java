@@ -506,7 +506,8 @@ class PostgresBookingPaymentTest {
         var pkg = expect("POST", "/api/cruises/" + cruiseId + "/packages", ops1, Map.of(
                 "code", "STD-PKG", "name", "Standard Package", "cruiseOfferingIds", List.of(co.path("id").asText())), 201);
 
-        var submitted = expect("POST", "/api/cruises/" + cruiseId + "/submit", ops1, Map.of("revision", 0, "reason", "ready"), 200);
+        long revSub = expect("GET", "/api/cruises/" + cruiseId, ops1, null, 200).path("revision").asLong();
+        var submitted = expect("POST", "/api/cruises/" + cruiseId + "/submit", ops1, Map.of("revision", revSub, "reason", "ready"), 200);
         var approved = expect("POST", "/api/cruises/" + cruiseId + "/approve", ops2,
                 Map.of("revision", submitted.path("revision").asLong(), "reason", "approved"), 200);
         expect("POST", "/api/cruises/" + cruiseId + "/sale/open", ops2,
