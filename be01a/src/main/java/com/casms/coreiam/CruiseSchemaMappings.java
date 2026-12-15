@@ -230,6 +230,7 @@ class CruiseOfferingMapping {
     @Column(name = "price_per_passenger_vnd", nullable = false) private long pricePerPassengerVnd;
     @Column(name = "commission_rate", nullable = false, precision = 6, scale = 5) private BigDecimal commissionRate;
     @Column(name = "offering_capacity_limit") private Integer offeringCapacityLimit;
+    @JdbcTypeCode(SqlTypes.JSON) @Column(name = "shore_terms_snapshot") private JsonNode shoreTermsSnapshot;
     @Column(name = "frozen", nullable = false) private boolean frozen;
     @Column(name = "created_by", nullable = false) private UUID createdBy;
     @Column(name = "created_at", nullable = false) private Instant createdAt;

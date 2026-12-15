@@ -244,15 +244,15 @@ class PostgresItineraryFeasibilityTest {
 
         // --- Step 5: Shore Tours X (145m FEASIBLE) & Y (180m BLOCKED -15m) + Wrong Port Rejection ---
         var shoreSeed = seedShoreSuppliers(pB, pC, asm, ops2);
-        // Tour X = 20 + 90 + 20 + 15 = 145m
+        // Tour X = 20 + 90 + 20 + 15 = 145m (explicit tripSpecificConfirmed=true per HITX-05!)
         expect("PUT", "/api/supplier/me/offerings/" + shoreSeed.tourXId() + "/shore-terms", shoreSeed.supplierActor(), Map.of(
                 "durationBasis", "COMPONENT_BASED", "outboundTransferMinutes", 20, "activityDurationMinutes", 90,
-                "returnTransferMinutes", 20, "tourBufferMinutes", 15, "confirmedCapacity", 30,
-                "sourceReference", "SYNTHETIC-TOUR-X"), 200);
+                "returnTransferMinutes", 20, "tourBufferMinutes", 15, "tripSpecificConfirmed", true,
+                "confirmedCapacity", 30, "sourceReference", "SYNTHETIC-TOUR-X"), 200);
         // Tour Y = 180m TOTAL_INCLUSIVE
         expect("PUT", "/api/supplier/me/offerings/" + shoreSeed.tourYId() + "/shore-terms", shoreSeed.supplierActor(), Map.of(
                 "durationBasis", "TOTAL_INCLUSIVE", "totalDurationMinutes", 180, "tourBufferMinutes", 0,
-                "confirmedCapacity", 30, "sourceReference", "SYNTHETIC-TOUR-Y"), 200);
+                "tripSpecificConfirmed", true, "confirmedCapacity", 30, "sourceReference", "SYNTHETIC-TOUR-Y"), 200);
 
         var eligible = expect("GET", "/api/cruises/" + cruiseId + "/stops/" + stopBId
                 + "/eligible-activities?proposedStartAt=" + vn(2027, 7, 10, 11, 0) + "&requestedHeadcount=4", ops1, null, 200);
@@ -280,6 +280,11 @@ class PostgresItineraryFeasibilityTest {
                 "cruisePortId", stopBId, "seq", 1, "startsAt", vn(2027, 7, 10, 11, 0).toString(),
                 "endsAt", vn(2027, 7, 10, 13, 25).toString(), "capacity", 10), 201);
         assertThat(winX.path("cruisePortId").asText()).isEqualTo(stopBId);
+
+        // HITX-02: Non-adjacent stops (stopA -> stopC after B is inserted!) MUST be rejected with 400!
+        expect("POST", "/api/cruises/" + cruiseId + "/itinerary/insert-stop-preview", ops1, Map.of(
+                "revision", committed.path("revision").asLong(), "afterStopId", stopAId, "beforeStopId", stopCId,
+                "candidatePortId", pB, "requestedStayMinutes", 60), 400);
 
         // --- Step 6: Shift Stop B arrival to 11:30 (shore window 11:45-13:30 = 105m) -> Impact Preview detects Tour X conflict! ---
         var shiftPreview = expect("POST", "/api/cruises/" + cruiseId + "/itinerary/preview", ops1, Map.of(
@@ -345,6 +350,13 @@ class PostgresItineraryFeasibilityTest {
         var pubDetail = expect("GET", "/api/public/cruises/" + cruiseId, null, null, 200);
         assertThat(opened.path("transactionReady").asBoolean()).isEqualTo(pubDetail.path("transactionReady").asBoolean());
         assertThat(pubDetail.path("transactionReady").asBoolean()).isTrue();
+
+        // HITX-06: Retire master route A->B AFTER approval -> approved cruise snapshot remains FEASIBLE & public!
+        expect("POST", "/api/route-legs/" + rAB.path("id").asText() + "/retire", ops1, null, 200);
+        var rdAfterRetire = expect("GET", "/api/cruises/" + cruiseId + "/readiness", ops1, null, 200);
+        assertThat(rdAfterRetire.path("approvalReady").asBoolean()).isTrue();
+        assertThat(rdAfterRetire.path("publicDisplayEligible").asBoolean()).isTrue();
+        expect("GET", "/api/public/cruises/" + cruiseId, null, null, 200);
 
         // F07: SHIP_MANAGER cannot invent arbitrary item or clear mandatory flag!
         expect("PUT", "/api/cruises/" + cruiseId + "/inspection/items", shipMgr, Map.of(

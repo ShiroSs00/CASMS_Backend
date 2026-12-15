@@ -304,11 +304,11 @@ class ItineraryService {
         var cruise = store.one("SELECT * FROM casms_core.cruise WHERE id = ?", cruiseId);
         UUID shipId = uuid(cruise, "ship_id");
         UUID modelVersionId = uuid(cruise, "model_version_id");
+        boolean useApprovedSnapshot = isApprovedSnapshotCruise(cruise);
 
         List<CruiseStopDetail> stops = loadCruiseStopDetails(cruiseId);
-        List<CruiseLegView> legs = evaluatePersistedLegs(cruiseId, shipId, modelVersionId);
-        List<FeasibilityIssue> allIssues = new ArrayList<>();
-        legs.forEach(l -> allIssues.addAll(l.issues()));
+        List<CruiseLegView> legs = evaluatePersistedLegs(cruiseId, shipId, modelVersionId, useApprovedSnapshot);
+        List<FeasibilityIssue> allIssues = evaluateCruiseItineraryGraph(cruise);
 
         FeasibilityStatus overall = allIssues.stream().anyMatch(i -> i.severity() == IssueSeverity.BLOCKER)
                 ? FeasibilityStatus.BLOCKED
@@ -334,19 +334,28 @@ class ItineraryService {
                 required(body.afterStopId()), cruiseId);
         var stopC = store.one("SELECT * FROM casms_core.cruise_port WHERE id = ? AND cruise_id = ?",
                 required(body.beforeStopId()), cruiseId);
+        // HITX-02: A and C MUST be strictly adjacent stops in the current itinerary!
+        if (integer(stopC, "seq") != integer(stopA, "seq") + 1) {
+            throw error(BAD_REQUEST);
+        }
         var portB = store.one("SELECT * FROM casms_core.port WHERE id = ?", required(body.candidatePortId()));
 
         int requestedStay = positive(body.requestedStayMinutes());
         Instant depA = instant(stopA, "departure_at");
         Instant arrC = instant(stopC, "arrival_at");
-        LocalDate depDate = depA.atZone(VN_ZONE).toLocalDate();
+        LocalDate depDateAB = depA.atZone(VN_ZONE).toLocalDate();
 
         RouteSpec routeAB = body.routeABId() != null
                 ? loadRouteSpecOrNull(body.routeABId())
-                : findBestRoute(uuid(stopA, "port_id"), uuid(portB, "id"), shipId, modelVersionId, depDate);
+                : findBestRoute(uuid(stopA, "port_id"), uuid(portB, "id"), shipId, modelVersionId, depDateAB);
+        // HITX-02: Evaluate B->C route on its ACTUAL sailing date (handles overnight crossing!)
+        LocalDate depDateBC = routeAB == null
+                ? depDateAB
+                : depA.plusSeconds((routeAB.requiredSailingMinutes() + (long) requestedStay) * 60L)
+                        .atZone(VN_ZONE).toLocalDate();
         RouteSpec routeBC = body.routeBCId() != null
                 ? loadRouteSpecOrNull(body.routeBCId())
-                : findBestRoute(uuid(portB, "id"), uuid(stopC, "port_id"), shipId, modelVersionId, depDate);
+                : findBestRoute(uuid(portB, "id"), uuid(stopC, "port_id"), shipId, modelVersionId, depDateBC);
 
         List<TimeRange> otherCruises = store.jdbc.queryForList("""
                 SELECT departure_at, return_at FROM casms_core.cruise
@@ -355,11 +364,48 @@ class ItineraryService {
                 .map(r -> new TimeRange(instant(r, "departure_at"), instant(r, "return_at")))
                 .toList();
 
+        // HITX-02: Evaluate downstream shift impacts (team contracts, offering rates, downstream legs)
+        List<FeasibilityIssue> extraShiftImpacts = new ArrayList<>();
+        if (routeAB != null && routeBC != null) {
+            Instant earliestArrB = depA.plusSeconds(routeAB.requiredSailingMinutes() * 60L);
+            Instant latestDepB = arrC.minusSeconds(routeBC.requiredSailingMinutes() * 60L);
+            long maxStay = Duration.between(earliestArrB, latestDepB).toMinutes();
+            long shiftMin = Math.max(0L, requestedStay - maxStay);
+            if (shiftMin > 0) {
+                Instant shiftedRet = cruiseReturnAt.plusSeconds(shiftMin * 60L);
+                LocalDate shiftedRetDate = shiftedRet.minusNanos(1000).atZone(VN_ZONE).toLocalDate();
+                for (var t : store.jdbc.queryForList("SELECT id, team_role, valid_to FROM casms_core.cruise_team WHERE cruise_id = ?", cruiseId)) {
+                    LocalDate vt = ((Date) t.get("valid_to")).toLocalDate();
+                    if (vt.isBefore(shiftedRetDate)) {
+                        extraShiftImpacts.add(new FeasibilityIssue("TEAM_CONTRACT_EXPIRED_AFTER_SHIFT",
+                                IssueSeverity.BLOCKER, "SUBMIT", "CRUISE_TEAM", uuid(t, "id"), "validTo",
+                                vt.toString(), shiftedRetDate.toString(), "DATE", null, List.of(uuid(t, "id")),
+                                "Dời lịch làm chuyến vượt quá ngày hết hạn hợp đồng đội " + string(t, "team_role") + "."));
+                    }
+                }
+                for (var co : store.jdbc.queryForList("""
+                        SELECT co.id, co.offering_name, r.effective_to
+                        FROM casms_core.cruise_offering co
+                        JOIN casms_core.contract_offering r ON r.id = co.rate_id
+                        WHERE co.cruise_id = ? AND co.source_kind = 'COMMERCIAL'
+                        """, cruiseId)) {
+                    LocalDate et = ((Date) co.get("effective_to")).toLocalDate();
+                    if (et.isBefore(shiftedRetDate)) {
+                        extraShiftImpacts.add(new FeasibilityIssue("RATE_EXPIRED_AFTER_SHIFT",
+                                IssueSeverity.BLOCKER, "SUBMIT", "CRUISE_OFFERING", uuid(co, "id"), "effectiveTo",
+                                et.toString(), shiftedRetDate.toString(), "DATE", null, List.of(uuid(co, "id")),
+                                "Dời lịch làm dịch vụ " + string(co, "offering_name") + " vượt hạn biểu giá đã duyệt."));
+                    }
+                }
+            }
+        }
+
         List<InsertStopOption> options = ItineraryFeasibilityEngine.evaluateInsertStop(
-                uuid(stopA, "id"), depA, uuid(stopC, "id"), arrC,
+                uuid(stopA, "id"), uuid(stopA, "port_id"), depA,
+                uuid(stopC, "id"), uuid(stopC, "port_id"), arrC,
                 uuid(portB, "id"), string(portB, "point_kind"), string(portB, "status"),
                 string(portB, "country_code"), scopeCountry, requestedStay,
-                routeAB, routeBC, shipId, modelVersionId, cruiseReturnAt, otherCruises);
+                routeAB, routeBC, shipId, modelVersionId, cruiseReturnAt, otherCruises, extraShiftImpacts);
 
         return new InsertStopPreviewResponse(cruiseId, rev, uuid(stopA, "id"), uuid(stopC, "id"),
                 uuid(portB, "id"), options);
@@ -408,8 +454,13 @@ class ItineraryService {
             }
         }
 
-        // 2. Delete old cruise_leg rows (rebuilt cleanly from committed stops)
-        store.jdbc.update("DELETE FROM casms_core.cruise_leg WHERE cruise_id = ?", cruiseId);
+        // 2. Snapshot existing cruise_leg IDs by (from_stop_id, to_stop_id) so unchanged legs keep stable IDs (HITX-03!)
+        Map<String, UUID> existingLegByPair = new LinkedHashMap<>();
+        for (var exLeg : store.jdbc.queryForList(
+                "SELECT id, from_stop_id, to_stop_id FROM casms_core.cruise_leg WHERE cruise_id = ?", cruiseId)) {
+            existingLegByPair.put(uuid(exLeg, "from_stop_id") + "->" + uuid(exLeg, "to_stop_id"), uuid(exLeg, "id"));
+        }
+        store.jdbc.update("UPDATE casms_core.cruise_leg SET seq = seq + 10000 WHERE cruise_id = ?", cruiseId);
 
         // 3. Upsert stops preserving stable IDs!
         // First temporarily shift existing seqs to high positive space (+10000) so reordering never hits CHECK(seq>0) or UNIQUE(cruise_id, seq)
@@ -458,7 +509,7 @@ class ItineraryService {
             totalPortFee += fee;
         }
 
-        // Apply explicit window remaps if provided
+        // Apply explicit window remaps if provided (DB trigger validates target stop port matches tour destination!)
         if (body.remapOfferingWindowToStopId() != null) {
             for (var entry : body.remapOfferingWindowToStopId().entrySet()) {
                 if (!keptStopIds.contains(entry.getValue())) throw error(BAD_REQUEST);
@@ -467,32 +518,73 @@ class ItineraryService {
             }
         }
 
-        // Delete removed stops (FK will also guard against any remaining unmapped offering_window!)
-        for (var oldStop : beforeSnapshot) {
-            if (!keptStopIds.contains(oldStop.id())) {
-                store.jdbc.update("DELETE FROM casms_core.cruise_port WHERE id = ? AND cruise_id = ?", oldStop.id(), cruiseId);
-            }
-        }
-
-        // 4. Persist evaluated cruise_leg rows
+        // 4. Upsert evaluated cruise_leg rows preserving stable leg IDs for unchanged stop pairs (HITX-03!)
+        Set<UUID> keptLegIds = new LinkedHashSet<>();
         for (var lg : preview.candidateLegs()) {
             UUID fromStopId = stopIdBySeq.get(lg.fromStopSeq());
             UUID toStopId = stopIdBySeq.get(lg.toStopSeq());
             String prov = null;
+            String rStatus = null;
+            LocalDate rEffFrom = null, rEffTo = null;
+            UUID rShipId = null, rMvId = null;
             if (lg.routeLegVersionId() != null) {
-                var r = store.one("SELECT source_reference, confirmed_by_external FROM casms_core.route_leg_version WHERE id = ?",
-                        lg.routeLegVersionId());
+                var r = store.one("SELECT * FROM casms_core.route_leg_version WHERE id = ?", lg.routeLegVersionId());
                 prov = string(r, "source_reference") + " [" + string(r, "confirmed_by_external") + "]";
+                rStatus = string(r, "status");
+                rEffFrom = ((Date) r.get("effective_from")).toLocalDate();
+                rEffTo = ((Date) r.get("effective_to")).toLocalDate();
+                rShipId = uuid(r, "ship_id");
+                rMvId = uuid(r, "ship_model_version_id");
             }
-            store.jdbc.update("""
-                    INSERT INTO casms_core.cruise_leg(
-                        cruise_id, seq, from_stop_id, to_stop_id, from_port_id, to_port_id,
-                        route_leg_version_id, confirmed_duration_minutes_snapshot, buffer_minutes_snapshot,
-                        provenance_snapshot, planned_departure_at, planned_arrival_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """, cruiseId, lg.seq(), fromStopId, toStopId, lg.fromPortId(), lg.toPortId(),
-                    lg.routeLegVersionId(), lg.confirmedTravelMinutes(), lg.planningBufferMinutes(),
-                    prov, Timestamp.from(lg.plannedDepartureAt()), Timestamp.from(lg.plannedArrivalAt()));
+            UUID existingLegId = existingLegByPair.get(fromStopId + "->" + toStopId);
+            if (existingLegId != null) {
+                store.jdbc.update("""
+                        UPDATE casms_core.cruise_leg
+                        SET seq = ?, from_port_id = ?, to_port_id = ?, route_leg_version_id = ?,
+                            confirmed_duration_minutes_snapshot = ?, buffer_minutes_snapshot = ?,
+                            provenance_snapshot = ?, route_status_snapshot = ?,
+                            route_effective_from_snapshot = ?, route_effective_to_snapshot = ?,
+                            route_ship_id_snapshot = ?, route_model_version_id_snapshot = ?,
+                            planned_departure_at = ?, planned_arrival_at = ?
+                        WHERE id = ? AND cruise_id = ?
+                        """, lg.seq(), lg.fromPortId(), lg.toPortId(), lg.routeLegVersionId(),
+                        lg.confirmedTravelMinutes(), lg.planningBufferMinutes(), prov, rStatus,
+                        rEffFrom == null ? null : Date.valueOf(rEffFrom),
+                        rEffTo == null ? null : Date.valueOf(rEffTo),
+                        rShipId, rMvId,
+                        Timestamp.from(lg.plannedDepartureAt()), Timestamp.from(lg.plannedArrivalAt()),
+                        existingLegId, cruiseId);
+                keptLegIds.add(existingLegId);
+            } else {
+                UUID newLegId = UUID.randomUUID();
+                store.jdbc.update("""
+                        INSERT INTO casms_core.cruise_leg(
+                            id, cruise_id, seq, from_stop_id, to_stop_id, from_port_id, to_port_id,
+                            route_leg_version_id, confirmed_duration_minutes_snapshot, buffer_minutes_snapshot,
+                            provenance_snapshot, route_status_snapshot, route_effective_from_snapshot,
+                            route_effective_to_snapshot, route_ship_id_snapshot, route_model_version_id_snapshot,
+                            planned_departure_at, planned_arrival_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """, newLegId, cruiseId, lg.seq(), fromStopId, toStopId, lg.fromPortId(), lg.toPortId(),
+                        lg.routeLegVersionId(), lg.confirmedTravelMinutes(), lg.planningBufferMinutes(), prov, rStatus,
+                        rEffFrom == null ? null : Date.valueOf(rEffFrom),
+                        rEffTo == null ? null : Date.valueOf(rEffTo),
+                        rShipId, rMvId,
+                        Timestamp.from(lg.plannedDepartureAt()), Timestamp.from(lg.plannedArrivalAt()));
+                keptLegIds.add(newLegId);
+            }
+        }
+        // Remove obsolete legs BEFORE deleting removed stops!
+        for (UUID oldLegId : existingLegByPair.values()) {
+            if (!keptLegIds.contains(oldLegId)) {
+                store.jdbc.update("DELETE FROM casms_core.cruise_leg WHERE id = ? AND cruise_id = ?", oldLegId, cruiseId);
+            }
+        }
+        // Delete removed stops (FK also guards against any remaining unmapped offering_window!)
+        for (var oldStop : beforeSnapshot) {
+            if (!keptStopIds.contains(oldStop.id())) {
+                store.jdbc.update("DELETE FROM casms_core.cruise_port WHERE id = ? AND cruise_id = ?", oldStop.id(), cruiseId);
+            }
         }
 
         // 5. Sync derived SHIP_PORT_FEE cost line
@@ -562,9 +654,9 @@ class ItineraryService {
                 INSERT INTO casms_core.shore_offering_terms(
                     offering_id, duration_basis, outbound_transfer_minutes, activity_duration_minutes,
                     return_transfer_minutes, tour_buffer_minutes, total_duration_minutes,
-                    availability_windows_json, confirmed_capacity, effective_from, effective_to,
+                    availability_windows_json, trip_specific_confirmed, confirmed_capacity, effective_from, effective_to,
                     source_reference, confirmed_by_external, confirmed_at, updated_by, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, CAST(? AS jsonb), ?, ?, ?, ?, ?, ?, ?, now())
+                VALUES (?, ?, ?, ?, ?, ?, ?, CAST(? AS jsonb), ?, ?, ?, ?, ?, ?, ?, ?, now())
                 ON CONFLICT (offering_id) DO UPDATE SET
                     duration_basis = excluded.duration_basis,
                     outbound_transfer_minutes = excluded.outbound_transfer_minutes,
@@ -573,6 +665,7 @@ class ItineraryService {
                     tour_buffer_minutes = excluded.tour_buffer_minutes,
                     total_duration_minutes = excluded.total_duration_minutes,
                     availability_windows_json = excluded.availability_windows_json,
+                    trip_specific_confirmed = excluded.trip_specific_confirmed,
                     confirmed_capacity = excluded.confirmed_capacity,
                     effective_from = excluded.effective_from,
                     effective_to = excluded.effective_to,
@@ -583,7 +676,7 @@ class ItineraryService {
                     updated_at = now()
                 """, offeringId, basis.name(), body.outboundTransferMinutes(), body.activityDurationMinutes(),
                 body.returnTransferMinutes(), buf, body.totalDurationMinutes(), encode(avail),
-                body.confirmedCapacity(),
+                Boolean.TRUE.equals(body.tripSpecificConfirmed()), body.confirmedCapacity(),
                 body.effectiveFrom() == null ? null : Date.valueOf(body.effectiveFrom()),
                 body.effectiveTo() == null ? null : Date.valueOf(body.effectiveTo()),
                 optional(body.sourceReference(), 500), optional(body.confirmedByExternal(), 200),
@@ -616,6 +709,7 @@ class ItineraryService {
                        st.duration_basis, st.outbound_transfer_minutes, st.activity_duration_minutes,
                        st.return_transfer_minutes, st.tour_buffer_minutes, st.total_duration_minutes,
                        st.availability_windows_json::text AS availability_windows_json,
+                       coalesce(st.trip_specific_confirmed, false) AS trip_specific_confirmed,
                        st.confirmed_capacity
                 FROM casms_core.offering o
                 JOIN casms_core.supplier s ON s.id = o.supplier_id AND s.status = 'ACTIVE'
@@ -656,7 +750,7 @@ class ItineraryService {
                     intOrNull(r, "return_transfer_minutes"),
                     r.get("tour_buffer_minutes") == null ? 0 : ((Number) r.get("tour_buffer_minutes")).intValue(),
                     intOrNull(r, "total_duration_minutes"),
-                    cap, avail);
+                    cap, avail, Boolean.TRUE.equals(r.get("trip_specific_confirmed")));
 
             var res = ItineraryFeasibilityEngine.evaluateTourEligibility(
                     stopPortId, sw, spec, proposedStartAt, requestedHeadcount);
@@ -779,7 +873,8 @@ class ItineraryService {
                         intOrNull(tr, "return_transfer_minutes"),
                         integer(tr, "tour_buffer_minutes"),
                         intOrNull(tr, "total_duration_minutes"),
-                        intOrNull(tr, "confirmed_capacity"), avail);
+                        intOrNull(tr, "confirmed_capacity"), avail,
+                        Boolean.TRUE.equals(tr.get("trip_specific_confirmed")));
                 var eval = ItineraryFeasibilityEngine.evaluateTourEligibility(stopPortId, sw, spec, startsAt, capacity);
                 issues.addAll(eval.issues());
             }
@@ -945,7 +1040,96 @@ class ItineraryService {
 
     // --- Shared Package-Private Helpers ---
 
-    List<CruiseLegView> evaluatePersistedLegs(UUID cruiseId, UUID shipId, UUID modelVersionId) {
+    boolean isApprovedSnapshotCruise(Map<String, Object> cruise) {
+        String st = string(cruise, "status");
+        return List.of("APPROVED", "IN_PROGRESS", "COMPLETED").contains(st)
+                || ("CANCELLED".equals(st) && cruise.get("approved_at") != null);
+    }
+
+    /** HITX-06: Freeze route applicability & shore offering terms onto approved cruise snapshots. */
+    void snapshotApprovedItinerary(UUID cruiseId) {
+        store.jdbc.update("""
+                UPDATE casms_core.cruise_leg cl
+                SET route_status_snapshot = r.status,
+                    route_effective_from_snapshot = r.effective_from,
+                    route_effective_to_snapshot = r.effective_to,
+                    route_ship_id_snapshot = r.ship_id,
+                    route_model_version_id_snapshot = r.ship_model_version_id,
+                    confirmed_duration_minutes_snapshot = coalesce(cl.confirmed_duration_minutes_snapshot, r.confirmed_travel_minutes),
+                    buffer_minutes_snapshot = coalesce(cl.buffer_minutes_snapshot, r.planning_buffer_minutes),
+                    provenance_snapshot = coalesce(cl.provenance_snapshot, r.source_reference || ' [' || r.confirmed_by_external || ']')
+                FROM casms_core.route_leg_version r
+                WHERE cl.cruise_id = ? AND cl.route_leg_version_id = r.id
+                """, cruiseId);
+        store.jdbc.update("""
+                UPDATE casms_core.cruise_offering co
+                SET shore_terms_snapshot = to_jsonb(st)
+                FROM casms_core.shore_offering_terms st
+                WHERE co.cruise_id = ? AND st.offering_id = co.offering_id
+                """, cruiseId);
+    }
+
+    /** HITX-01: Complete itinerary graph validation (order, boundary, exact adjacency, times, routes). */
+    List<FeasibilityIssue> evaluateCruiseItineraryGraph(Map<String, Object> cruise) {
+        UUID cruiseId = uuid(cruise, "id");
+        UUID shipId = uuid(cruise, "ship_id");
+        UUID modelVersionId = uuid(cruise, "model_version_id");
+        String scopeCountry = string(cruise, "scope_country");
+        Instant dep = instant(cruise, "departure_at");
+        Instant ret = instant(cruise, "return_at");
+        boolean approvedSnap = isApprovedSnapshotCruise(cruise);
+
+        List<StopNode> stops = store.jdbc.queryForList("""
+                SELECT cp.id, cp.seq, cp.port_id, p.code AS port_code, cp.country_code,
+                       p.status AS port_status, p.point_kind, cp.arrival_at, cp.departure_at
+                FROM casms_core.cruise_port cp
+                JOIN casms_core.port p ON p.id = cp.port_id
+                WHERE cp.cruise_id = ?
+                ORDER BY cp.seq
+                """, cruiseId).stream().map(r -> new StopNode(
+                uuid(r, "id"), integer(r, "seq"), uuid(r, "port_id"), string(r, "port_code"),
+                string(r, "country_code"), string(r, "port_status"), string(r, "point_kind"),
+                instant(r, "arrival_at"), instant(r, "departure_at"))).toList();
+
+        List<LegEvaluation> legs = evaluatePersistedLegs(cruiseId, shipId, modelVersionId, approvedSnap).stream()
+                .map(lv -> new LegEvaluation(
+                        lv.id(), lv.seq(), lv.fromStopId(), lv.toStopId(), lv.fromPortId(), lv.toPortId(),
+                        lv.routeLegVersionId(), lv.plannedDepartureAt(), lv.plannedArrivalAt(),
+                        lv.confirmedDurationMinutesSnapshot(), lv.bufferMinutesSnapshot(), lv.requiredSailingMinutes(),
+                        lv.planningEarliestArrivalAt(), lv.allocatedSailingMinutes(), lv.slackMinutes(),
+                        lv.status(), lv.issues())).toList();
+
+        return ItineraryFeasibilityEngine.evaluateItineraryGraph(cruiseId, stops, legs, scopeCountry, dep, ret);
+    }
+
+    /** HITX-03: Canonical delegation target for legacy PUT /api/cruises/{id}/ports. */
+    List<CruiseDtos.CruisePortView> commitPortsCanonical(
+            CorePrincipal actor, UUID cruiseId, List<CruiseDtos.CruisePortInput> ports) {
+        if (ports == null || ports.isEmpty()) throw error(BAD_REQUEST);
+        var cruise = store.one("SELECT revision FROM casms_core.cruise WHERE id = ?", cruiseId);
+        long rev = count(cruise, "revision");
+        Map<Integer, UUID> existingBySeq = new LinkedHashMap<>();
+        for (var ex : store.jdbc.queryForList("SELECT id, seq FROM casms_core.cruise_port WHERE cruise_id = ?", cruiseId)) {
+            existingBySeq.put(integer(ex, "seq"), uuid(ex, "id"));
+        }
+        var sorted = new ArrayList<>(ports);
+        sorted.sort((a, b) -> Integer.compare(required(a.seq()), required(b.seq())));
+        List<ItineraryStopMutation> mutations = new ArrayList<>();
+        for (var p : sorted) {
+            long fee = p.shipPortFeeVnd() == null ? -1L : p.shipPortFeeVnd();
+            if (fee < 0) throw error(BAD_REQUEST);
+            mutations.add(new ItineraryStopMutation(
+                    existingBySeq.get(required(p.seq())), required(p.seq()), required(p.portId()),
+                    required(p.arrivalAt()), null, null, required(p.departureAt()), fee, null));
+        }
+        commitItineraryChange(actor, cruiseId, new ItineraryMutationRequest(
+                rev, null, null, mutations, List.of(), Map.of(), List.of(), "Legacy PUT /ports canonical commit"));
+        return loadCruiseStopDetails(cruiseId).stream().map(s -> new CruiseDtos.CruisePortView(
+                s.id(), s.seq(), s.portId(), s.portCode(), s.countryCode(),
+                s.arrivalAt(), s.departureAt(), s.shipPortFeeVnd())).toList();
+    }
+
+    List<CruiseLegView> evaluatePersistedLegs(UUID cruiseId, UUID shipId, UUID modelVersionId, boolean approvedSnapshotMode) {
         var rows = store.jdbc.queryForList("""
                 SELECT cl.*, fp.code AS from_code, tp.code AS to_code
                 FROM casms_core.cruise_leg cl
@@ -964,14 +1148,20 @@ class ItineraryService {
             if (routeId != null) {
                 Integer snapDur = intOrNull(r, "confirmed_duration_minutes_snapshot");
                 Integer snapBuf = intOrNull(r, "buffer_minutes_snapshot");
-                var liveRoute = loadRouteSpecOrNull(routeId);
-                if (liveRoute != null && snapDur != null && snapBuf != null) {
-                    spec = new RouteSpec(routeId, liveRoute.originPortId(), liveRoute.destinationPortId(),
-                            liveRoute.shipModelVersionId(), liveRoute.shipId(), liveRoute.version(),
-                            snapDur, snapBuf, liveRoute.effectiveFrom(), liveRoute.effectiveTo(),
-                            liveRoute.status(), liveRoute.sourceReference(), liveRoute.confirmedByExternal());
+                String snapStatus = string(r, "route_status_snapshot");
+                LocalDate snapFrom = r.get("route_effective_from_snapshot") == null ? null
+                        : ((Date) r.get("route_effective_from_snapshot")).toLocalDate();
+                LocalDate snapTo = r.get("route_effective_to_snapshot") == null ? null
+                        : ((Date) r.get("route_effective_to_snapshot")).toLocalDate();
+                if (approvedSnapshotMode && snapDur != null && snapBuf != null
+                        && snapStatus != null && snapFrom != null && snapTo != null) {
+                    // HITX-06: Approved cruise reads strictly from its frozen route snapshot!
+                    spec = new RouteSpec(routeId, uuid(r, "from_port_id"), uuid(r, "to_port_id"),
+                            uuid(r, "route_model_version_id_snapshot"), uuid(r, "route_ship_id_snapshot"),
+                            1, snapDur, snapBuf, snapFrom, snapTo, snapStatus,
+                            string(r, "provenance_snapshot"), "SNAPSHOT");
                 } else {
-                    spec = liveRoute;
+                    spec = loadRouteSpecOrNull(routeId);
                 }
             }
             LegEvaluation ev = ItineraryFeasibilityEngine.evaluateLeg(
@@ -1121,6 +1311,75 @@ class ItineraryService {
             }
         }
 
+        // HITX-07: Complete Impact Preview — billable days, rental team cost & validity, commercial rates,
+        // saleCloseAt boundary, onboard offering windows, and weather review invalidation!
+        Instant origDep = instant(cruise, "departure_at");
+        Instant origRet = instant(cruise, "return_at");
+        Instant saleClose = instant(cruise, "sale_close_at");
+        LocalDate origDepDate = origDep.atZone(VN_ZONE).toLocalDate();
+        LocalDate origRetDate = origRet.minusNanos(1000).atZone(VN_ZONE).toLocalDate();
+        LocalDate newDepDate = dep.atZone(VN_ZONE).toLocalDate();
+        LocalDate newRetDate = ret.minusNanos(1000).atZone(VN_ZONE).toLocalDate();
+        int beforeDays = (int) Math.max(1L, java.time.temporal.ChronoUnit.DAYS.between(origDepDate, origRetDate) + 1);
+        int afterDays = (int) Math.max(1L, java.time.temporal.ChronoUnit.DAYS.between(newDepDate, newRetDate) + 1);
+        long teamCostDelta = 0L;
+
+        if (saleClose.isAfter(dep)) {
+            affected.add(new AffectedEntitySummary("CRUISE", cruiseId, "CONFLICT", "saleCloseAt sau giờ khởi hành mới."));
+            issues.add(new FeasibilityIssue("SALE_CLOSE_AFTER_DEPARTURE", IssueSeverity.BLOCKER, "SUBMIT",
+                    "CRUISE", cruiseId, "saleCloseAt", saleClose.toString(), dep.toString(), "TIMESTAMP", null,
+                    List.of(cruiseId), "Hạn đóng bán phải trước hoặc bằng giờ khởi hành mới."));
+        }
+        for (var tm : store.jdbc.queryForList("SELECT id, team_role, day_rate_vnd, valid_from, valid_to FROM casms_core.cruise_team WHERE cruise_id = ?", cruiseId)) {
+            long rate = ((Number) tm.get("day_rate_vnd")).longValue();
+            teamCostDelta += rate * (afterDays - beforeDays);
+            LocalDate vf = ((Date) tm.get("valid_from")).toLocalDate();
+            LocalDate vt = ((Date) tm.get("valid_to")).toLocalDate();
+            if (vf.isAfter(newDepDate) || vt.isBefore(newRetDate)) {
+                affected.add(new AffectedEntitySummary("CRUISE_TEAM", uuid(tm, "id"), "CONTRACT_OUT_OF_RANGE", string(tm, "team_role")));
+                issues.add(new FeasibilityIssue("TEAM_CONTRACT_EXPIRED", IssueSeverity.BLOCKER, "SUBMIT",
+                        "CRUISE_TEAM", uuid(tm, "id"), "validFrom/validTo",
+                        vf + ".." + vt, newDepDate + ".." + newRetDate, "DATE", null, List.of(uuid(tm, "id")),
+                        "Hợp đồng đội " + string(tm, "team_role") + " không bao phủ ngày lịch trình mới."));
+            }
+        }
+        for (var co : store.jdbc.queryForList("""
+                SELECT co.id, co.offering_name, r.effective_from, r.effective_to
+                FROM casms_core.cruise_offering co
+                JOIN casms_core.contract_offering r ON r.id = co.rate_id
+                WHERE co.cruise_id = ? AND co.source_kind = 'COMMERCIAL'
+                """, cruiseId)) {
+            LocalDate rf = ((Date) co.get("effective_from")).toLocalDate();
+            LocalDate rt = ((Date) co.get("effective_to")).toLocalDate();
+            if (rf.isAfter(newDepDate) || rt.isBefore(newRetDate)) {
+                affected.add(new AffectedEntitySummary("CRUISE_OFFERING", uuid(co, "id"), "RATE_OUT_OF_RANGE", string(co, "offering_name")));
+                issues.add(new FeasibilityIssue("RATE_OUT_OF_RANGE", IssueSeverity.BLOCKER, "SUBMIT",
+                        "CRUISE_OFFERING", uuid(co, "id"), "effectiveFrom/effectiveTo",
+                        rf + ".." + rt, newDepDate + ".." + newRetDate, "DATE", null, List.of(uuid(co, "id")),
+                        "Biểu giá dịch vụ " + string(co, "offering_name") + " không có hiệu lực cho ngày mới."));
+            }
+        }
+        // Also check ONBOARD offering windows against [dep, ret]
+        for (var obw : store.jdbc.queryForList("""
+                SELECT ow.id, ow.starts_at, ow.ends_at, co.offering_name
+                FROM casms_core.offering_window ow
+                JOIN casms_core.cruise_offering co ON co.id = ow.cruise_offering_id
+                WHERE ow.cruise_id = ? AND ow.cruise_port_id IS NULL
+                """, cruiseId)) {
+            Instant ws = instant(obw, "starts_at");
+            Instant we = instant(obw, "ends_at");
+            if (ws.isBefore(dep) || we.isAfter(ret)) {
+                affected.add(new AffectedEntitySummary("OFFERING_WINDOW", uuid(obw, "id"), "CONFLICT", string(obw, "offering_name")));
+                issues.add(new FeasibilityIssue("LEG_TIME_INSUFFICIENT", IssueSeverity.BLOCKER, "COMMIT",
+                        "OFFERING_WINDOW", uuid(obw, "id"), "startsAt/endsAt",
+                        ws + ".." + we, dep + ".." + ret, "TIMESTAMP", null, List.of(uuid(obw, "id")),
+                        "Hoạt động trên tàu " + string(obw, "offering_name") + " nằm ngoài khung giờ chuyến mới."));
+            }
+        }
+        int weatherToInvalidate = store.jdbc.queryForObject(
+                "SELECT count(*) FROM casms_core.weather_review WHERE cruise_id = ? AND review_status = 'REVIEWED'",
+                Integer.class, cruiseId);
+
         String fingerprint = sha256(cruiseId + ":" + currentRev + ":" + encode(candidateStops));
         FeasibilityStatus overall = issues.stream().anyMatch(i -> i.severity() == IssueSeverity.BLOCKER)
                 ? FeasibilityStatus.BLOCKED
@@ -1129,6 +1388,7 @@ class ItineraryService {
 
         return new ItineraryPreviewResponse(
                 cruiseId, currentRev, fingerprint, overall, beforeFee, afterFee,
+                beforeDays, afterDays, teamCostDelta, weatherToInvalidate,
                 List.copyOf(candidateStops), List.copyOf(candidateLegs),
                 List.copyOf(affected), List.copyOf(issues));
     }
@@ -1311,6 +1571,7 @@ class ItineraryService {
                 integer(r, "tour_buffer_minutes"),
                 intOrNull(r, "total_duration_minutes"),
                 decode(string(r, "avail_text"), new TypeReference<List<TimeRange>>() {}),
+                Boolean.TRUE.equals(r.get("trip_specific_confirmed")),
                 intOrNull(r, "confirmed_capacity"),
                 r.get("effective_from") == null ? null : ((Date) r.get("effective_from")).toLocalDate(),
                 r.get("effective_to") == null ? null : ((Date) r.get("effective_to")).toLocalDate(),

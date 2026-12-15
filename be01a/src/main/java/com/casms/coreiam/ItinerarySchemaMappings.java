@@ -70,6 +70,11 @@ class CruiseLegMapping {
     @Column(name = "confirmed_duration_minutes_snapshot") private Integer confirmedDurationMinutesSnapshot;
     @Column(name = "buffer_minutes_snapshot") private Integer bufferMinutesSnapshot;
     @Column(name = "provenance_snapshot", length = 500) private String provenanceSnapshot;
+    @Column(name = "route_status_snapshot", length = 24) private String routeStatusSnapshot;
+    @Column(name = "route_effective_from_snapshot") private LocalDate routeEffectiveFromSnapshot;
+    @Column(name = "route_effective_to_snapshot") private LocalDate routeEffectiveToSnapshot;
+    @Column(name = "route_ship_id_snapshot") private UUID routeShipIdSnapshot;
+    @Column(name = "route_model_version_id_snapshot") private UUID routeModelVersionIdSnapshot;
     @Column(name = "planned_departure_at", nullable = false) private Instant plannedDepartureAt;
     @Column(name = "planned_arrival_at", nullable = false) private Instant plannedArrivalAt;
     protected CruiseLegMapping() {}
@@ -87,6 +92,7 @@ class ShoreOfferingTermsMapping {
     @Column(name = "tour_buffer_minutes", nullable = false) private int tourBufferMinutes;
     @Column(name = "total_duration_minutes") private Integer totalDurationMinutes;
     @JdbcTypeCode(SqlTypes.JSON) @Column(name = "availability_windows_json", nullable = false) private JsonNode availabilityWindowsJson;
+    @Column(name = "trip_specific_confirmed", nullable = false) private boolean tripSpecificConfirmed;
     @Column(name = "confirmed_capacity") private Integer confirmedCapacity;
     @Column(name = "effective_from") private LocalDate effectiveFrom;
     @Column(name = "effective_to") private LocalDate effectiveTo;

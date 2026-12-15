@@ -112,9 +112,15 @@ class PostgresCruiseTest {
         assertThat(pubDraft.toString()).doesNotContain(cruiseId);
         expect("GET", "/api/public/cruises/" + cruiseId, null, null, 404);
 
-        // 5. Ports (Vietnam domestic) + derived SHIP_PORT_FEE
+        // 5. Ports (Vietnam domestic) + confirmed route leg (HITX-01) + derived SHIP_PORT_FEE
         UUID port1 = seedPort("VN", opsMaker.id());
         UUID port2 = seedPort("VN", opsMaker.id());
+        expect("POST", "/api/route-legs", opsMaker, Map.of(
+                "originPortId", port1.toString(), "destinationPortId", port2.toString(),
+                "confirmedTravelMinutes", 120, "planningBufferMinutes", 30,
+                "effectiveFrom", "2026-01-01", "effectiveTo", "2028-12-31",
+                "sourceReference", "BE04-QA-ROUTE", "confirmedByExternal", "OPS-QA",
+                "confirmedAt", "2026-12-01T00:00:00Z"), 201);
         var ports = expect("PUT", "/api/cruises/" + cruiseId + "/ports", opsMaker, List.of(
                 Map.of("seq", 1, "portId", port1.toString(), "arrivalAt", dep.toString(),
                         "departureAt", dep.plusSeconds(3600).toString(), "shipPortFeeVnd", 500000),
@@ -269,10 +275,21 @@ class PostgresCruiseTest {
         assertThat(rawPub).doesNotContain("operationCost");
         assertThat(rawPub).doesNotContain("supplierId");
 
-        // 13. T-3 Ship Inspection by assigned Ship Manager
-        var insp = expect("PUT", "/api/cruises/" + cruiseId + "/inspection/items", shipManager, Map.of(
-                "itemCode", "HULL_SAFETY", "label", "Hull & Lifeboat Check",
-                "mandatory", true, "passed", true, "evidenceNote", "Verified OK"), 200);
+        // 13. T-3 Ship Inspection by assigned Ship Manager (supports both standard template & legacy scaffold)
+        var currentInsp = expect("GET", "/api/cruises/" + cruiseId + "/inspection", shipManager, null, 200);
+        JsonNode insp;
+        if (currentInsp.path("items").isArray() && !currentInsp.path("items").isEmpty()) {
+            insp = currentInsp;
+            for (JsonNode it : currentInsp.path("items")) {
+                insp = expect("PUT", "/api/cruises/" + cruiseId + "/inspection/items", shipManager, Map.of(
+                        "itemCode", it.path("itemCode").asText(), "label", it.path("label").asText(),
+                        "mandatory", it.path("mandatory").asBoolean(), "passed", true, "evidenceNote", "Verified OK"), 200);
+            }
+        } else {
+            insp = expect("PUT", "/api/cruises/" + cruiseId + "/inspection/items", shipManager, Map.of(
+                    "itemCode", "HULL_SAFETY", "label", "Hull & Lifeboat Check",
+                    "mandatory", true, "passed", true, "evidenceNote", "Verified OK"), 200);
+        }
         assertThat(insp.path("departureReady").asBoolean()).isTrue();
 
         // 14. Ship decommission blocked while committed APPROVED cruise exists!
