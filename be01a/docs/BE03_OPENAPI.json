@@ -12866,6 +12866,373 @@
           }
         }
       }
+    },
+    "/api/cruises/{id}/departure-readiness": {
+      "get": {
+        "summary": "Evaluate cruise departure readiness",
+        "tags": [
+          "BE06 Trip Operations"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/cruises/{id}/start": {
+      "post": {
+        "summary": "Start cruise (APPROVED -> IN_PROGRESS)",
+        "tags": [
+          "BE06 Trip Operations"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/cruises/{id}/complete": {
+      "post": {
+        "summary": "Complete cruise (IN_PROGRESS -> COMPLETED)",
+        "tags": [
+          "BE06 Trip Operations"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/cruises/{id}/passengers/{passengerId}/check-in": {
+      "post": {
+        "summary": "Check in confirmed booking passenger",
+        "tags": [
+          "BE06 Trip Operations"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/bookings/{id}/passengers/{passengerId}/qr": {
+      "post": {
+        "summary": "Issue or rotate per-passenger opaque QR credential",
+        "tags": [
+          "BE06 Trip Operations"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/bookings/{id}/passengers/{passengerId}/qr/revoke": {
+      "post": {
+        "summary": "Revoke passenger QR credential",
+        "tags": [
+          "BE06 Trip Operations"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/ships/{shipId}/pos-devices/{deviceId}/credentials": {
+      "post": {
+        "summary": "Provision or rotate POS device credential",
+        "tags": [
+          "BE06 Trip Operations"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/ships/{shipId}/pos-devices/{deviceId}/credentials/revoke": {
+      "post": {
+        "summary": "Revoke POS device credential",
+        "tags": [
+          "BE06 Trip Operations"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/pos/service-usage": {
+      "post": {
+        "summary": "Record POS service usage event with historical placement ref",
+        "tags": [
+          "BE06 Trip Operations"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/pos/service-usage/{usageId}/reverse": {
+      "post": {
+        "summary": "Record append-only service usage reversal",
+        "tags": [
+          "BE06 Trip Operations"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/cruises/{id}/attendance": {
+      "post": {
+        "summary": "Record onboard or onshore activity attendance",
+        "tags": [
+          "BE06 Trip Operations"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/offline/sessions": {
+      "post": {
+        "summary": "Create scoped offline sync session",
+        "tags": [
+          "BE06 Trip Operations"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/offline/sync-batch": {
+      "post": {
+        "summary": "Synchronize offline event batch idempotently",
+        "tags": [
+          "BE06 Trip Operations"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/cruises/{id}/costs/{costId}/actual": {
+      "put": {
+        "summary": "Update operational actual cost without mutating estimate",
+        "tags": [
+          "BE06 Trip Operations"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/cruises/{id}/usage-metrics": {
+      "get": {
+        "summary": "Get service usage utilization and financial snapshot metrics",
+        "tags": [
+          "BE06 Trip Operations"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/cruises/{id}/settlement-handoff": {
+      "get": {
+        "summary": "Get BE07 settlement handoff summary",
+        "tags": [
+          "BE06 Trip Operations"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/cruises/{id}/stops/{stopId}/actual-events": {
+      "post": {
+        "summary": "Record actual stop arrival/disembark/return/departure event",
+        "tags": [
+          "BE06 Trip Operations"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/cruises/{id}/actual-itinerary": {
+      "get": {
+        "summary": "List actual stop events for cruise",
+        "tags": [
+          "BE06 Trip Operations"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/ships/{shipId}/pos-devices/{deviceId}/offering-scope": {
+      "put": {
+        "summary": "Assign authorized offering scope to POS device",
+        "tags": [
+          "BE06 Trip Operations"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {

@@ -165,3 +165,22 @@
 | POST | /api/inspection-checklist-templates | Create versioned T-3 inspection checklist template | [itx-20-createchecklisttemplate.md](itx-20-createchecklisttemplate.md) |
 | PUT | /api/admin/users/{id}/role | RbacAdminApi.changeRole | ADMIN | [rbac-01-change-role.md](rbac-01-change-role.md) |
 | GET | /api/cruises/{id}/assignments | CruiseApi.listAssignments | OPERATIONS_MANAGER, CRUISE_MANAGER, ACTIVITY_SERVICE_MANAGER, SHIP_MANAGER, STAFF_MANAGER, FINANCE_OFFICER | [rbac-02-cruise-assignments.md](rbac-02-cruise-assignments.md) |
+| GET | /api/cruises/{id}/departure-readiness | Evaluate cruise departure readiness | [be06-01-departurereadiness.md](be06-01-departurereadiness.md) |
+| POST | /api/cruises/{id}/start | Start cruise (APPROVED -> IN_PROGRESS) | [be06-02-startcruise.md](be06-02-startcruise.md) |
+| POST | /api/cruises/{id}/complete | Complete cruise (IN_PROGRESS -> COMPLETED) | [be06-03-completecruise.md](be06-03-completecruise.md) |
+| POST | /api/cruises/{id}/passengers/{passengerId}/check-in | Check in confirmed booking passenger | [be06-04-checkin.md](be06-04-checkin.md) |
+| POST | /api/bookings/{id}/passengers/{passengerId}/qr | Issue or rotate per-passenger opaque QR credential | [be06-05-issueqr.md](be06-05-issueqr.md) |
+| POST | /api/bookings/{id}/passengers/{passengerId}/qr/revoke | Revoke passenger QR credential | [be06-06-revokeqr.md](be06-06-revokeqr.md) |
+| POST | /api/ships/{shipId}/pos-devices/{deviceId}/credentials | Provision or rotate POS device credential | [be06-07-provisiondevicecredential.md](be06-07-provisiondevicecredential.md) |
+| POST | /api/ships/{shipId}/pos-devices/{deviceId}/credentials/revoke | Revoke POS device credential | [be06-08-revokedevicecredential.md](be06-08-revokedevicecredential.md) |
+| POST | /api/pos/service-usage | Record POS service usage event with historical placement ref | [be06-09-recordserviceusage.md](be06-09-recordserviceusage.md) |
+| POST | /api/pos/service-usage/{usageId}/reverse | Record append-only service usage reversal | [be06-10-reverseserviceusage.md](be06-10-reverseserviceusage.md) |
+| POST | /api/cruises/{id}/attendance | Record onboard or onshore activity attendance | [be06-11-recordattendance.md](be06-11-recordattendance.md) |
+| POST | /api/offline/sessions | Create scoped offline sync session | [be06-12-createofflinesession.md](be06-12-createofflinesession.md) |
+| POST | /api/offline/sync-batch | Synchronize offline event batch idempotently | [be06-13-syncofflinebatch.md](be06-13-syncofflinebatch.md) |
+| PUT | /api/cruises/{id}/costs/{costId}/actual | Update operational actual cost without mutating estimate | [be06-14-updateactualcost.md](be06-14-updateactualcost.md) |
+| GET | /api/cruises/{id}/usage-metrics | Get service usage utilization and financial snapshot metrics | [be06-15-usagemetrics.md](be06-15-usagemetrics.md) |
+| GET | /api/cruises/{id}/settlement-handoff | Get BE07 settlement handoff summary | [be06-16-settlementhandoff.md](be06-16-settlementhandoff.md) |
+| POST | /api/cruises/{id}/stops/{stopId}/actual-events | Record actual stop arrival/disembark/return/departure event | [be06-17-recordactualstopevent.md](be06-17-recordactualstopevent.md) |
+| GET | /api/cruises/{id}/actual-itinerary | List actual stop events for cruise | [be06-18-actualitinerary.md](be06-18-actualitinerary.md) |
+| PUT | /api/ships/{shipId}/pos-devices/{deviceId}/offering-scope | Assign authorized offering scope to POS device | [be06-19-setdeviceofferingscope.md](be06-19-setdeviceofferingscope.md) |

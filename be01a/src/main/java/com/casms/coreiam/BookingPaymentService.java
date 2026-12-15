@@ -356,7 +356,8 @@ class BookingPaymentService {
         boolean includePayment = actor.role() == PASSENGER
                 || actor.role() == OPERATIONS_MANAGER
                 || actor.role() == FINANCE_OFFICER;
-        return loadBookingDetail(bookingId, includePayment);
+        boolean includeDob = actor.role() != FINANCE_OFFICER && actor.role() != SHIP_MANAGER;
+        return loadBookingDetail(bookingId, includePayment, includeDob);
     }
 
     @Transactional
@@ -664,9 +665,10 @@ class BookingPaymentService {
             requireAssignedRole(actor.id(), cruiseId, actor.role().name());
         }
         boolean includePayment = actor.role() == OPERATIONS_MANAGER || actor.role() == FINANCE_OFFICER;
+        boolean includeDob = actor.role() != FINANCE_OFFICER && actor.role() != SHIP_MANAGER;
         return store.jdbc.queryForList(
                 "SELECT id FROM casms_core.booking WHERE cruise_id = ? ORDER BY created_at DESC",
-                cruiseId).stream().map(r -> loadBookingDetail(uuid(r, "id"), includePayment)).toList();
+                cruiseId).stream().map(r -> loadBookingDetail(uuid(r, "id"), includePayment, includeDob)).toList();
     }
 
     @Transactional(readOnly = true)
@@ -930,6 +932,10 @@ class BookingPaymentService {
     }
 
     private BookingDetail loadBookingDetail(UUID bookingId, boolean includePayment) {
+        return loadBookingDetail(bookingId, includePayment, true);
+    }
+
+    private BookingDetail loadBookingDetail(UUID bookingId, boolean includePayment, boolean includePassengerDob) {
         var b = store.one("""
                 SELECT b.*, bps.package_code_snapshot, bps.package_name_snapshot, bps.unit_price_snapshot_vnd
                 FROM casms_core.booking b
@@ -949,7 +955,8 @@ class BookingPaymentService {
                 "SELECT * FROM casms_core.booking_passenger WHERE booking_id = ? ORDER BY full_name", bookingId)
                 .stream().map(r -> new BookingPassengerView(
                         uuid(r, "id"), uuid(r, "booking_room_id"), string(r, "full_name"),
-                        ((Date) r.get("date_of_birth")).toLocalDate(), string(r, "nationality"),
+                        includePassengerDob ? ((Date) r.get("date_of_birth")).toLocalDate() : null,
+                        string(r, "nationality"),
                         string(r, "passenger_status"), string(r, "checkin_status")
                 )).toList();
         PaymentInstructionView pi = null;

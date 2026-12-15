@@ -112,6 +112,10 @@ class CruiseMapping {
     @Column(name = "submitted_at") private Instant submittedAt;
     @Column(name = "approved_by") private UUID approvedBy;
     @Column(name = "approved_at") private Instant approvedAt;
+    @Column(name = "actual_departure_at") private Instant actualDepartureAt;
+    @Column(name = "actual_return_at") private Instant actualReturnAt;
+    @Column(name = "started_by") private UUID startedBy;
+    @Column(name = "completed_by") private UUID completedBy;
     @Column(name = "updated_by", nullable = false) private UUID updatedBy;
     @Column(name = "updated_at", nullable = false) private Instant updatedAt;
     protected CruiseMapping() {}
