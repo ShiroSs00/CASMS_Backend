@@ -66,11 +66,11 @@ class PostgresReportingSettlementTest {
         var passenger = identity("PASSENGER", null);
 
         // 1. Provision Ship + 2 Cabin Types: 20 STD @ 2.5M (50M) + 10 STE @ 4.0M (40M) = 90M Room Revenue
-        var model = expect("POST", "/api/ship-models", ops1,
+        var model = expect("POST", "/api/ship-models", admin,
                 Map.of("code", code("M7"), "name", "BE07 Vessel", "manifest", manifest()), 201);
         String verId = model.path("version").path("id").asText();
         String sCode = code("S7");
-        String shipId = expect("POST", "/api/ships", ops1, Map.of(
+        String shipId = expect("POST", "/api/ships", sm, Map.of(
                 "code", sCode, "name", "Ship BE07 " + sCode, "modelVersionId", verId,
                 "registrationNumber", sCode, "registrationCountry", "VN",
                 "operatingCapacity", 80, "managerUserId", sm.id().toString(), "reason", "BE07"), 201).path("id").asText();
@@ -120,7 +120,7 @@ class PostgresReportingSettlementTest {
                 Map.of("cabinTypeId", stdType.toString(), "roomPriceVnd", 2500000L), 200);
         expect("PUT", "/api/cruises/" + cruiseId + "/cabin-prices", cm,
                 Map.of("cabinTypeId", steType.toString(), "roomPriceVnd", 4000000L), 200);
-        expect("PUT", "/api/cruises/" + cruiseId + "/manager", ops1, Map.of("managerUserId", asm.id().toString()), 200);
+        expect("PUT", "/api/cruises/" + cruiseId + "/manager", cm, Map.of("managerUserId", asm.id().toString()), 200);
 
         LocalDate vf = LocalDate.of(2026, 1, 1);
         LocalDate vt = LocalDate.of(2028, 12, 31);
@@ -134,15 +134,15 @@ class PostgresReportingSettlementTest {
                 "signedOn", signed.toString(), "documentRef", "c.pdf", "terms", "t"), 201);
         String ccPath = "/api/suppliers/" + crewSup + "/contracts/" + cc.path("id").asText();
         var ccSub = expect("POST", ccPath + "/submit", asm, Map.of("revision", cc.path("revision").asLong()), 200);
-        expect("POST", ccPath + "/approve", ops2, Map.of("revision", ccSub.path("revision").asLong()), 200);
+        expect("POST", ccPath + "/approve", finance, Map.of("revision", ccSub.path("revision").asLong()), 200);
         var t1 = expect("POST", "/api/suppliers/" + crewSup + "/teams", asm, Map.of(
                 "contractId", cc.path("id").asText(), "code", code("T1"), "name", "Crew",
                 "teamType", "SHIP_CREW", "headcount", 12, "pricePerDayVnd", 6000000L), 201);
-        expect("POST", "/api/suppliers/" + crewSup + "/teams/" + t1.path("id").asText() + "/approve", ops2, Map.of("revision", t1.path("revision").asLong()), 200);
+        expect("POST", "/api/suppliers/" + crewSup + "/teams/" + t1.path("id").asText() + "/approve", asm, Map.of("revision", t1.path("revision").asLong()), 200);
         var t2 = expect("POST", "/api/suppliers/" + crewSup + "/teams", asm, Map.of(
                 "contractId", cc.path("id").asText(), "code", code("T2"), "name", "HK",
                 "teamType", "HOUSEKEEPING_CREW", "headcount", 8, "pricePerDayVnd", 4000000L), 201);
-        expect("POST", "/api/suppliers/" + crewSup + "/teams/" + t2.path("id").asText() + "/approve", ops2, Map.of("revision", t2.path("revision").asLong()), 200);
+        expect("POST", "/api/suppliers/" + crewSup + "/teams/" + t2.path("id").asText() + "/approve", asm, Map.of("revision", t2.path("revision").asLong()), 200);
         expect("PUT", "/api/cruises/" + cruiseId + "/teams", cm, Map.of(
                 "teamRole", "SHIP_CREW", "supplierTeamId", t1.path("id").asText(), "contractId", cc.path("id").asText()), 200);
         expect("PUT", "/api/cruises/" + cruiseId + "/teams", cm, Map.of(
@@ -159,7 +159,7 @@ class PostgresReportingSettlementTest {
                 "signedOn", signed.toString(), "documentRef", "a.pdf", "terms", "t"), 201);
         String scAPath = "/api/suppliers/" + supAId + "/contracts/" + scA.path("id").asText();
         var scASub = expect("POST", scAPath + "/submit", asm, Map.of("revision", scA.path("revision").asLong()), 200);
-        expect("POST", scAPath + "/approve", ops2, Map.of("revision", scASub.path("revision").asLong()), 200);
+        expect("POST", scAPath + "/approve", finance, Map.of("revision", scASub.path("revision").asLong()), 200);
         var offA = expect("POST", "/api/supplier/me/offerings", supA, Map.of(
                 "code", code("OFA"), "name", "Dining Buffet", "kind", "ACTIVITY",
                 "locationType", "ONBOARD", "capacity", 80, "durationMinutes", 90, "requiresReservation", true), 201);
@@ -167,7 +167,7 @@ class PostgresReportingSettlementTest {
         var rateA = expect("POST", "/api/supplier/me/contracts/" + scA.path("id").asText() + "/rates", supA, Map.of(
                 "offeringId", offAAct.path("id").asText(), "priceVnd", 300000L,
                 "commissionRate", new BigDecimal("0.20"), "effectiveFrom", vf.toString(), "effectiveTo", vt.toString()), 201);
-        expect("POST", scAPath + "/rates/" + rateA.path("id").asText() + "/approve", asm, Map.of("revision", rateA.path("revision").asLong()), 200);
+        expect("POST", scAPath + "/rates/" + rateA.path("id").asText() + "/approve", finance, Map.of("revision", rateA.path("revision").asLong()), 200);
         var plcA = expect("POST", "/api/ships/" + shipId + "/offering-placements", asm, Map.of(
                 "offeringId", offAAct.path("id").asText(), "modelVersionId", verId, "shipAreaId", areaId.toString()), 201);
         UUID coAId = UUID.fromString(expect("POST", "/api/cruises/" + cruiseId + "/offerings", cm, Map.of(
@@ -185,7 +185,7 @@ class PostgresReportingSettlementTest {
                 "signedOn", signed.toString(), "documentRef", "b.pdf", "terms", "t"), 201);
         String scBPath = "/api/suppliers/" + supBId + "/contracts/" + scB.path("id").asText();
         var scBSub = expect("POST", scBPath + "/submit", asm, Map.of("revision", scB.path("revision").asLong()), 200);
-        expect("POST", scBPath + "/approve", ops2, Map.of("revision", scBSub.path("revision").asLong()), 200);
+        expect("POST", scBPath + "/approve", finance, Map.of("revision", scBSub.path("revision").asLong()), 200);
         var offB = expect("POST", "/api/supplier/me/offerings", supB, Map.of(
                 "code", code("OFB"), "name", "Gala Experience", "kind", "ACTIVITY",
                 "locationType", "ONBOARD", "capacity", 80, "durationMinutes", 90, "requiresReservation", true), 201);
@@ -193,7 +193,7 @@ class PostgresReportingSettlementTest {
         var rateB = expect("POST", "/api/supplier/me/contracts/" + scB.path("id").asText() + "/rates", supB, Map.of(
                 "offeringId", offBAct.path("id").asText(), "priceVnd", 1600000L,
                 "commissionRate", new BigDecimal("0.20"), "effectiveFrom", vf.toString(), "effectiveTo", vt.toString()), 201);
-        expect("POST", scBPath + "/rates/" + rateB.path("id").asText() + "/approve", asm, Map.of("revision", rateB.path("revision").asLong()), 200);
+        expect("POST", scBPath + "/rates/" + rateB.path("id").asText() + "/approve", finance, Map.of("revision", rateB.path("revision").asLong()), 200);
         var plcB = expect("POST", "/api/ships/" + shipId + "/offering-placements", asm, Map.of(
                 "offeringId", offBAct.path("id").asText(), "modelVersionId", verId, "shipAreaId", areaId.toString()), 201);
         UUID coBId = UUID.fromString(expect("POST", "/api/cruises/" + cruiseId + "/offerings", cm, Map.of(

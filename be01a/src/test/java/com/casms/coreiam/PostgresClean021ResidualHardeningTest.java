@@ -58,7 +58,7 @@ class PostgresClean021ResidualHardeningTest {
 
         // 1. Retire commercial rate -> readiness reports RATE_NOT_APPROVED, submit blocked (422), cruise stays DRAFT, config preserved
         expect("POST", "/api/suppliers/" + f.svcSupId + "/contracts/" + f.svcContractId + "/rates/" + f.rateId + "/retire",
-                f.asm, Map.of("revision", 1), 200);
+                f.finance, Map.of("revision", 1), 200);
         var readyAfterRateRetire = expect("GET", "/api/cruises/" + f.cruiseId + "/readiness", f.cm, null, 200);
         assertThat(readyAfterRateRetire.path("planningReady").asBoolean()).isFalse();
         assertThat(blockerCodes(readyAfterRateRetire)).contains("RATE_NOT_APPROVED");
@@ -73,8 +73,8 @@ class PostgresClean021ResidualHardeningTest {
         assertThat(blockerCodes(readyAfterOffRetire)).contains("OFFERING_RETIRED", "RATE_NOT_APPROVED");
 
         // 3. Retire SHIP_CREW team & terminate crew contract on DRAFT cruise -> readiness reports TEAM_NOT_APPROVED & TEAM_CONTRACT_NOT_ACTIVE
-        expect("POST", "/api/suppliers/" + f.crewSupId + "/teams/" + f.shipCrewId + "/retire", f.ops, Map.of("revision", 1), 200);
-        expect("POST", "/api/suppliers/" + f.crewSupId + "/contracts/" + f.crewContractId + "/terminate", f.ops, Map.of("revision", 2), 200);
+        expect("POST", "/api/suppliers/" + f.crewSupId + "/teams/" + f.shipCrewId + "/retire", f.asm, Map.of("revision", 1), 200);
+        expect("POST", "/api/suppliers/" + f.crewSupId + "/contracts/" + f.crewContractId + "/terminate", f.finance, Map.of("revision", 2), 200);
         var readyAfterTeamTerm = expect("GET", "/api/cruises/" + f.cruiseId + "/readiness", f.cm, null, 200);
         assertThat(readyAfterTeamTerm.path("planningReady").asBoolean()).isFalse();
         assertThat(blockerCodes(readyAfterTeamTerm)).contains("TEAM_NOT_APPROVED", "TEAM_CONTRACT_NOT_ACTIVE");
@@ -89,7 +89,7 @@ class PostgresClean021ResidualHardeningTest {
         assertThat(cruiseStatus(f2.cruiseId)).isEqualTo("PENDING_APPROVAL");
 
         expect("POST", "/api/suppliers/" + f2.crewSupId + "/contracts/" + f2.crewContractId + "/terminate",
-                f2.ops, Map.of("revision", 2), 200);
+                f2.finance, Map.of("revision", 2), 200);
         var pendingRd = expect("GET", "/api/cruises/" + f2.cruiseId + "/readiness", f2.ops, null, 200);
         assertThat(pendingRd.path("approvalReady").asBoolean()).isFalse();
         assertThat(blockerCodes(pendingRd)).contains("TEAM_CONTRACT_NOT_ACTIVE");
@@ -116,18 +116,18 @@ class PostgresClean021ResidualHardeningTest {
         // R02 & R04 #7: Direct SQL retirement of v1 while v2 is ONLY PROPOSED MUST FAIL at commit time!
         assertThatThrownBy(() -> new TransactionTemplate(txManager).executeWithoutResult(tx ->
                 jdbc.update("UPDATE casms_core.supplier_team SET status = 'RETIRED', updated_by = ? WHERE id = ?",
-                        f.ops.id(), f.shipCrewId)))
+                        f.asm.id(), f.shipCrewId)))
                 .isInstanceOf(DataAccessException.class);
         assertThat(jdbc.queryForObject("SELECT status FROM casms_core.supplier_team WHERE id = ?", String.class, f.shipCrewId))
                 .isEqualTo("APPROVED");
 
         // Manual HTTP retire of v1 ALSO blocked (409 OPERATIONAL_BLOCKER)
         var manualRetireErr = expect("POST", "/api/suppliers/" + f.crewSupId + "/teams/" + f.shipCrewId + "/retire",
-                f.ops, Map.of("revision", 1), 409);
+                f.asm, Map.of("revision", 1), 409);
         assertThat(manualRetireErr.path("code").asText()).isEqualTo("OPERATIONAL_BLOCKER");
 
         // R04 #8: Approving v2 successor succeeds (200), retires v1, approves v2, and preserves APPROVED cruise snapshot!
-        expect("POST", "/api/suppliers/" + f.crewSupId + "/teams/" + v2Id + "/approve", f.ops, Map.of("revision", 0), 200);
+        expect("POST", "/api/suppliers/" + f.crewSupId + "/teams/" + v2Id + "/approve", f.asm, Map.of("revision", 0), 200);
         assertThat(jdbc.queryForObject("SELECT status FROM casms_core.supplier_team WHERE id = ?", String.class, f.shipCrewId))
                 .isEqualTo("RETIRED");
         assertThat(jdbc.queryForObject("SELECT status FROM casms_core.supplier_team WHERE id = ?", String.class, v2Id))
@@ -170,7 +170,7 @@ class PostgresClean021ResidualHardeningTest {
                 try {
                     start.await(5, TimeUnit.SECONDS);
                     return rawStatus("POST", "/api/suppliers/" + f1.crewSupId + "/contracts/" + f1.crewContractId + "/terminate",
-                            f1.ops, Map.of("revision", 2));
+                            f1.finance, Map.of("revision", 2));
                 } catch (Exception e) {
                     throw new RuntimeException(e);
                 }
@@ -220,7 +220,7 @@ class PostgresClean021ResidualHardeningTest {
                 try {
                     start2.await(5, TimeUnit.SECONDS);
                     return rawStatus("POST", "/api/suppliers/" + f2.svcSupId + "/contracts/" + f2.svcContractId + "/rates/" + f2.rateId + "/retire",
-                            f2.asm, Map.of("revision", 1));
+                            f2.finance, Map.of("revision", 1));
                 } catch (Exception e) {
                     throw new RuntimeException(e);
                 }
@@ -251,13 +251,15 @@ class PostgresClean021ResidualHardeningTest {
         }
     }
 
-    private record Fixture(Actor asm, Actor ops, Actor cm, Actor svcUser,
+    private record Fixture(Actor asm, Actor finance, Actor ops, Actor cm, Actor svcUser,
                            UUID svcSupId, UUID svcContractId, UUID offeringId, UUID rateId,
                            UUID crewSupId, UUID crewContractId, UUID shipCrewId, String shipCrewCode,
                            UUID hkCrewId, UUID cruiseId) {}
 
     private Fixture setupReadyCruiseFixture() throws Exception {
+        var admin = seedUser(HumanRole.ADMIN, null);
         var asm = seedUser(HumanRole.ACTIVITY_SERVICE_MANAGER, null);
+        var finance = seedUser(HumanRole.FINANCE_OFFICER, null);
         var ops = seedOps();
         var cm = seedUser(HumanRole.CRUISE_MANAGER, null);
         var shipMgr = seedUser(HumanRole.SHIP_MANAGER, null);
@@ -274,14 +276,14 @@ class PostgresClean021ResidualHardeningTest {
                 "areas", List.of(Map.of("code", "HALL", "deckCode", "D1", "name", "Hall",
                         "areaType", "ACTIVITY_SPACE", "capacity", 50,
                         "geometry", Map.of("worldMatrix", IDENTITY))));
-        var model = expect("POST", "/api/ship-models", ops,
+        var model = expect("POST", "/api/ship-models", admin,
                 Map.of("code", "M21-" + suffix().toUpperCase(), "name", "Model " + suffix(), "manifest", manifest), 201);
         UUID verId = UUID.fromString(model.path("version").path("id").asText());
         String shipCode = "S21-" + suffix().toUpperCase();
-        var ship = expect("POST", "/api/ships", ops, Map.of(
+        var ship = expect("POST", "/api/ships", shipMgr, Map.of(
                 "code", shipCode, "name", "Ship " + suffix(), "modelVersionId", verId,
                 "registrationNumber", shipCode, "registrationCountry", "VN",
-                "operatingCapacity", 80, "managerUserId", shipMgr.id(), "reason", "CLEAN-02.1"), 201);
+                "operatingCapacity", 80), 201);
         UUID shipId = UUID.fromString(ship.path("id").asText());
 
         var ct = expect("POST", "/api/cabin-types", ops, Map.of(
@@ -307,24 +309,24 @@ class PostgresClean021ResidualHardeningTest {
                 "capacity", 50, "durationMinutes", 90, "requiresReservation", true), 201);
         UUID offId = UUID.fromString(off.path("id").asText());
         expect("POST", "/api/supplier/me/offerings/" + offId + "/activate", svcUser, Map.of("revision", 0), 200);
-        UUID svcContractId = createApprovedContract(asm, ops, svcSupId, today.minusDays(5), today.plusDays(200));
-        UUID rateId = createApprovedRate(svcUser, asm, svcSupId, svcContractId, offId,
+        UUID svcContractId = createApprovedContract(asm, finance, svcSupId, today.minusDays(5), today.plusDays(200));
+        UUID rateId = createApprovedRate(svcUser, finance, svcSupId, svcContractId, offId,
                 new BigDecimal("1000000"), new BigDecimal("0.20"), today.minusDays(5), today.plusDays(200));
 
         UUID crewSupId = createActiveSupplier(asm, "CREW", List.of("SHIP_CREW", "HOUSEKEEPING_CREW"));
-        UUID crewContractId = createApprovedContract(asm, ops, crewSupId, today.minusDays(5), today.plusDays(200));
+        UUID crewContractId = createApprovedContract(asm, finance, crewSupId, today.minusDays(5), today.plusDays(200));
         String shipCrewCode = "SC-" + suffix().toUpperCase();
         var sc = expect("POST", "/api/suppliers/" + crewSupId + "/teams", asm, Map.of(
                 "contractId", crewContractId, "code", shipCrewCode, "name", "Deck Crew V1",
                 "teamType", "SHIP_CREW", "headcount", 18, "pricePerDayVnd", 5000000), 201);
         UUID shipCrewId = UUID.fromString(sc.path("id").asText());
-        expect("POST", "/api/suppliers/" + crewSupId + "/teams/" + shipCrewId + "/approve", ops, Map.of("revision", 0), 200);
+        expect("POST", "/api/suppliers/" + crewSupId + "/teams/" + shipCrewId + "/approve", asm, Map.of("revision", 0), 200);
 
         var hk = expect("POST", "/api/suppliers/" + crewSupId + "/teams", asm, Map.of(
                 "contractId", crewContractId, "code", "HK-" + suffix().toUpperCase(), "name", "HK Crew V1",
                 "teamType", "HOUSEKEEPING_CREW", "headcount", 12, "pricePerDayVnd", 3000000), 201);
         UUID hkCrewId = UUID.fromString(hk.path("id").asText());
-        expect("POST", "/api/suppliers/" + crewSupId + "/teams/" + hkCrewId + "/approve", ops, Map.of("revision", 0), 200);
+        expect("POST", "/api/suppliers/" + crewSupId + "/teams/" + hkCrewId + "/approve", asm, Map.of("revision", 0), 200);
 
         // Create DRAFT cruise and configure all required sections so planningReady = true
         var cruise = expect("POST", "/api/cruises", cm, Map.of(
@@ -334,7 +336,7 @@ class PostgresClean021ResidualHardeningTest {
                 "scopeCountry", "VN", "maxPassengers", 20), 201);
         UUID cruiseId = UUID.fromString(cruise.path("id").asText());
 
-        expect("PUT", "/api/cruises/" + cruiseId + "/manager", ops,
+        expect("PUT", "/api/cruises/" + cruiseId + "/manager", cm,
                 Map.of("managerUserId", asm.id(), "assignmentType", "ACTIVITY_SERVICE_MANAGER"), 200);
         expect("PUT", "/api/cruises/" + cruiseId + "/cabin-prices", cm,
                 Map.of("cabinTypeId", ctId, "roomPriceVnd", 8000000), 200);
@@ -352,7 +354,7 @@ class PostgresClean021ResidualHardeningTest {
                 "code", "PKG-" + suffix().toUpperCase(), "name", "Standard Pkg",
                 "cruiseOfferingIds", List.of(coId)), 201);
 
-        return new Fixture(asm, ops, cm, svcUser, svcSupId, svcContractId, offId, rateId,
+        return new Fixture(asm, finance, ops, cm, svcUser, svcSupId, svcContractId, offId, rateId,
                 crewSupId, crewContractId, shipCrewId, shipCrewCode, hkCrewId, cruiseId);
     }
 

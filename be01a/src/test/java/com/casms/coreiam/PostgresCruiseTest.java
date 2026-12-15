@@ -54,11 +54,11 @@ class PostgresCruiseTest {
         var admin = identity("ADMIN");
 
         // 1. Provision ship model & ship
-        var model = expect("POST", "/api/ship-models", opsMaker,
+        var model = expect("POST", "/api/ship-models", admin,
                 Map.of("code", code("M4"), "name", "BE04 Vessel", "manifest", manifest()), 201);
         String versionId = model.path("version").path("id").asText();
         String shipCode = code("S4");
-        var ship = expect("POST", "/api/ships", opsMaker, Map.of(
+        var ship = expect("POST", "/api/ships", shipManager, Map.of(
                 "code", shipCode, "name", "OceVie Horizon", "modelVersionId", versionId,
                 "registrationNumber", shipCode, "registrationCountry", "VN",
                 "operatingCapacity", 60, "managerUserId", shipManager.id().toString(),
@@ -143,9 +143,9 @@ class PostgresCruiseTest {
                 Map.of("cabinTypeId", steId, "roomPriceVnd", 4200000), 200);
 
         // 7. Assign Cruise Manager (ASM) — PASSENGER must be rejected (409)
-        expect("PUT", "/api/cruises/" + cruiseId + "/manager", opsMaker,
+        expect("PUT", "/api/cruises/" + cruiseId + "/manager", cm,
                 Map.of("managerUserId", passenger.id().toString()), 409);
-        expect("PUT", "/api/cruises/" + cruiseId + "/manager", opsMaker,
+        expect("PUT", "/api/cruises/" + cruiseId + "/manager", cm,
                 Map.of("managerUserId", asm.id().toString()), 200);
 
         // 8. Create Approved Crew & Service Suppliers + Contracts + 2 Rental Teams + Commercial Offering + SHIP_INCLUDED Offering via real BE02/BE03 APIs
@@ -326,6 +326,7 @@ class PostgresCruiseTest {
         LocalDate vf = LocalDate.of(2026, 1, 1);
         LocalDate vt = LocalDate.of(2028, 12, 31);
         LocalDate signed = LocalDate.of(2025, 12, 1);
+        var finance = identity("FINANCE_OFFICER");
 
         // 1. Crew supplier + active contract + 2 approved teams
         UUID crewSupId = jdbc.queryForObject("""
@@ -339,19 +340,19 @@ class PostgresCruiseTest {
                 "signedOn", signed.toString(), "documentRef", "crew-contract.pdf", "terms", "Crew rental terms"), 201);
         String ccPath = "/api/suppliers/" + crewSupId + "/contracts/" + crewContract.path("id").asText();
         var ccSub = expect("POST", ccPath + "/submit", asm, Map.of("revision", crewContract.path("revision").asLong()), 200);
-        expect("POST", ccPath + "/approve", opsChecker, Map.of("revision", ccSub.path("revision").asLong()), 200);
+        expect("POST", ccPath + "/approve", finance, Map.of("revision", ccSub.path("revision").asLong()), 200);
 
         var crewTeam = expect("POST", "/api/suppliers/" + crewSupId + "/teams", asm, Map.of(
                 "contractId", crewContract.path("id").asText(), "code", code("CREW"),
                 "name", "Deck & Engine Crew", "teamType", "SHIP_CREW", "headcount", 12, "pricePerDayVnd", 1200000), 201);
         expect("POST", "/api/suppliers/" + crewSupId + "/teams/" + crewTeam.path("id").asText() + "/approve",
-                opsChecker, Map.of("revision", crewTeam.path("revision").asLong()), 200);
+                asm, Map.of("revision", crewTeam.path("revision").asLong()), 200);
 
         var hkTeam = expect("POST", "/api/suppliers/" + crewSupId + "/teams", asm, Map.of(
                 "contractId", crewContract.path("id").asText(), "code", code("HK"),
                 "name", "Cabin Housekeeping", "teamType", "HOUSEKEEPING_CREW", "headcount", 8, "pricePerDayVnd", 800000), 201);
         expect("POST", "/api/suppliers/" + crewSupId + "/teams/" + hkTeam.path("id").asText() + "/approve",
-                opsChecker, Map.of("revision", hkTeam.path("revision").asLong()), 200);
+                asm, Map.of("revision", hkTeam.path("revision").asLong()), 200);
 
         // 2. Service supplier + active contract + active offering + approved rate + active placement
         UUID svcSupId = jdbc.queryForObject("""
@@ -366,7 +367,7 @@ class PostgresCruiseTest {
                 "signedOn", signed.toString(), "documentRef", "svc-contract.pdf", "terms", "Dining service terms"), 201);
         String scPath = "/api/suppliers/" + svcSupId + "/contracts/" + svcContract.path("id").asText();
         var scSub = expect("POST", scPath + "/submit", asm, Map.of("revision", svcContract.path("revision").asLong()), 200);
-        expect("POST", scPath + "/approve", opsChecker, Map.of("revision", scSub.path("revision").asLong()), 200);
+        expect("POST", scPath + "/approve", finance, Map.of("revision", scSub.path("revision").asLong()), 200);
 
         var offDraft = expect("POST", "/api/supplier/me/offerings", supplierActor, Map.of(
                 "code", code("OFF"), "name", "Seafood Buffet", "kind", "ACTIVITY",
@@ -379,7 +380,7 @@ class PostgresCruiseTest {
                 "commissionRate", new BigDecimal("0.20"),
                 "effectiveFrom", vf.toString(), "effectiveTo", vt.toString()), 201);
         expect("POST", scPath + "/rates/" + rate.path("id").asText() + "/approve",
-                asm, Map.of("revision", rate.path("revision").asLong()), 200);
+                finance, Map.of("revision", rate.path("revision").asLong()), 200);
 
         UUID areaId = jdbc.queryForObject(
                 "select id from casms_core.ship_area where ship_id = ? limit 1", UUID.class, UUID.fromString(shipId));

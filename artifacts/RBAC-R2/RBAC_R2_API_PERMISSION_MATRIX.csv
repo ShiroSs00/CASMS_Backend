@@ -1,0 +1,207 @@
+route,controller,handler,rbac_r2_scope
+GET /api/admin/users,RbacAdminApi,listUsers,ADMIN
+GET /api/assignments/candidates,RbacAdminApi,assignmentCandidates,"CRUISE_MANAGER (ASM), OPERATIONS_MANAGER (CM/SM/STAFF)"
+GET /api/auth/me,CoreApi,me,AUTHENTICATED
+GET /api/bookings/me,BookingApi,myBookings,AUTHENTICATED
+GET /api/bookings/{id},BookingApi,getBooking,AUTHENTICATED
+GET /api/bookings/{id}/entitlements,BookingApi,bookingEntitlements,AUTHENTICATED
+GET /api/cabin-types,CruiseApi,cabinTypes,AUTHENTICATED
+GET /api/cruise-templates,CruiseApi,templates,AUTHENTICATED
+GET /api/cruises,CruiseApi,cruises,AUTHENTICATED
+GET /api/cruises/{id},CruiseApi,cruise,AUTHENTICATED
+GET /api/cruises/{id}/actual-itinerary,TripOperationsApi,actualItinerary,AUTHENTICATED
+GET /api/cruises/{id}/assignments,CruiseApi,listAssignments,"OPERATIONS_MANAGER, CRUISE_MANAGER, ACTIVITY_SERVICE_MANAGER, SHIP_MANAGER, STAFF_MANAGER, FINANCE_OFFICER"
+GET /api/cruises/{id}/cabins,CruiseApi,cruiseCabins,AUTHENTICATED
+GET /api/cruises/{id}/departure-readiness,TripOperationsApi,departureReadiness,AUTHENTICATED
+GET /api/cruises/{id}/inspection,CruiseApi,inspection,AUTHENTICATED
+GET /api/cruises/{id}/itinerary,ItineraryApi,cruiseItinerary,AUTHENTICATED
+GET /api/cruises/{id}/readiness,CruiseApi,readiness,AUTHENTICATED
+GET /api/cruises/{id}/settlement-handoff,TripOperationsApi,settlementHandoff,AUTHENTICATED
+GET /api/cruises/{id}/stops/{stopId}/eligible-activities,ItineraryApi,eligibleActivities,AUTHENTICATED
+GET /api/cruises/{id}/usage-metrics,TripOperationsApi,usageMetrics,AUTHENTICATED
+GET /api/cruises/{id}/weather-references,ItineraryApi,weatherReferences,AUTHENTICATED
+GET /api/cruises/{id}/weather-reviews,ItineraryApi,weatherReviews,AUTHENTICATED
+GET /api/dashboards/admin,ReportingSettlementApi,adminDashboard,ADMIN
+GET /api/dashboards/cruise-manager,ReportingSettlementApi,cruiseManagerDashboard,CRUISE_MANAGER
+GET /api/dashboards/operations,ReportingSettlementApi,operationsDashboard,OPERATIONS_MANAGER
+GET /api/dashboards/ship-manager,ReportingSettlementApi,shipManagerDashboard,SHIP_MANAGER
+GET /api/dashboards/staff-manager,ReportingSettlementApi,staffManagerDashboard,STAFF_MANAGER
+GET /api/inspection-checklist-templates,ItineraryApi,listChecklistTemplates,AUTHENTICATED
+GET /api/internal/cruises/{id}/bookings,BookingApi,cruiseBookings,AUTHENTICATED
+GET /api/internal/cruises/{id}/finance-summary,BookingApi,financeSummary,AUTHENTICATED
+GET /api/internal/finance/dashboard,ReportingSettlementApi,financeDashboard,FINANCE_OFFICER
+GET /api/internal/finance/settlements,ReportingSettlementApi,listSettlements,"FINANCE_OFFICER, OPERATIONS_MANAGER, SUPPLIER"
+GET /api/internal/finance/settlements/{id},ReportingSettlementApi,getSettlement,"FINANCE_OFFICER, OPERATIONS_MANAGER, SUPPLIER"
+GET /api/internal/finance/supplier-payables,ReportingSettlementApi,supplierPayables,FINANCE_OFFICER
+GET /api/internal/finance/suppliers/{supplierId}/statement,ReportingSettlementApi,supplierStatement,"FINANCE_OFFICER, SUPPLIER"
+GET /api/internal/payment-reconciliations,BookingApi,reconciliations,AUTHENTICATED
+GET /api/internal/ship-activities,CatalogApi,shipActivities,"ACTIVITY_SERVICE_MANAGER, OPERATIONS_MANAGER, SHIP_MANAGER"
+GET /api/internal/supplier-dashboards,FleetApi,supplierDashboards,Aggregate only
+GET /api/internal/suppliers/{supplierId}/dashboard,ReportingSettlementApi,asmSupplierDashboard,ACTIVITY_SERVICE_MANAGER
+GET /api/passenger/me/workspace,ReportingSettlementApi,passengerWorkspace,PASSENGER
+GET /api/ports,FleetApi,ports,Master geography
+GET /api/ports/{id},ItineraryApi,getPort,AUTHENTICATED
+GET /api/ports/{id}/destinations,FleetApi,destinations,Master geography
+GET /api/public/cruises,CruiseApi,publicCruises,AUTHENTICATED
+GET /api/public/cruises/{id},CruiseApi,publicCruise,AUTHENTICATED
+GET /api/regulations,CruiseApi,regulations,AUTHENTICATED
+GET /api/route-legs,ItineraryApi,listRouteLegs,AUTHENTICATED
+GET /api/ship-models,FleetApi,models,SHIP_MANAGER assigned model
+GET /api/ship-models/{id}/versions,FleetApi,modelVersions,SHIP_MANAGER assigned model
+GET /api/ship-models/{id}/versions/{versionId},FleetApi,modelVersion,SHIP_MANAGER assigned model
+GET /api/ship-models/{id}/versions/{versionId}/asset,FleetApi,modelVersionAsset,Authenticated revision-scoped binary GLB download
+GET /api/ships,FleetApi,ships,Assigned ship for SHIP_MANAGER
+GET /api/ships/{id},FleetApi,ship,Assigned ship for SHIP_MANAGER
+GET /api/ships/{id}/areas,FleetApi,areas,Assigned ship for SHIP_MANAGER
+GET /api/ships/{id}/decks,FleetApi,decks,Assigned ship for SHIP_MANAGER
+GET /api/ships/{id}/manager/history,FleetApi,managerHistory,Assignment history
+GET /api/ships/{id}/offering-placements,FleetApi,onboardPlacements,Assigned ship for SHIP_MANAGER
+GET /api/ships/{id}/pos-devices,FleetApi,devices,Assigned ship for SHIP_MANAGER
+GET /api/ships/{id}/pos-devices/{deviceId},FleetApi,device,Assigned ship for SHIP_MANAGER
+GET /api/ships/{id}/pos-devices/{deviceId}/placements,FleetApi,positionHistory,Assigned ship for SHIP_MANAGER
+GET /api/ships/{id}/pos-placements/{placementId},FleetApi,placement,Assigned ship immutable placement lookup
+GET /api/ships/{shipId}/cabins,CruiseApi,shipCabins,AUTHENTICATED
+GET /api/supplier/me/analytics,ReportingSettlementApi,ownSupplierAnalytics,SUPPLIER
+GET /api/supplier/me/contracts,CatalogApi,myContracts,SUPPLIER
+GET /api/supplier/me/contracts/{contractId}/rates,CatalogApi,myRates,SUPPLIER
+GET /api/supplier/me/cruises/{cruiseId}/service-demand,BookingApi,supplierDemand,AUTHENTICATED
+GET /api/supplier/me/dashboard,FleetApi,supplierDashboard,Current supplier binding
+GET /api/supplier/me/menus,CatalogApi,myMenus,SUPPLIER
+GET /api/supplier/me/menus/{id},CatalogApi,myMenu,SUPPLIER
+GET /api/supplier/me/offerings,CatalogApi,myOfferings,SUPPLIER
+GET /api/supplier/me/offerings/{id},CatalogApi,myOffering,SUPPLIER
+GET /api/supplier/me/offerings/{id}/shore-location,FleetApi,shoreLocation,Current supplier binding
+GET /api/supplier/me/products,CatalogApi,myProducts,SUPPLIER
+GET /api/supplier/me/products/{id},CatalogApi,myProduct,SUPPLIER
+GET /api/supplier/me/teams,CatalogApi,myTeams,SUPPLIER
+GET /api/suppliers,CatalogApi,suppliers,"ACTIVITY_SERVICE_MANAGER, OPERATIONS_MANAGER, SHIP_MANAGER"
+GET /api/suppliers/{id},CatalogApi,supplier,"ACTIVITY_SERVICE_MANAGER, OPERATIONS_MANAGER, SHIP_MANAGER, SUPPLIER"
+GET /api/suppliers/{id}/contracts,CatalogApi,internalContracts,"ACTIVITY_SERVICE_MANAGER, OPERATIONS_MANAGER"
+GET /api/suppliers/{id}/contracts/{contractId}/rates,CatalogApi,internalRates,"ACTIVITY_SERVICE_MANAGER, OPERATIONS_MANAGER"
+GET /api/suppliers/{id}/menus,CatalogApi,internalMenus,"ACTIVITY_SERVICE_MANAGER, OPERATIONS_MANAGER, SHIP_MANAGER"
+GET /api/suppliers/{id}/menus/{resourceId},CatalogApi,internalMenu,ACTIVITY_SERVICE_MANAGER
+GET /api/suppliers/{id}/offerings,CatalogApi,internalOfferings,"ACTIVITY_SERVICE_MANAGER, OPERATIONS_MANAGER, SHIP_MANAGER"
+GET /api/suppliers/{id}/offerings/{resourceId},CatalogApi,internalOffering,ACTIVITY_SERVICE_MANAGER
+GET /api/suppliers/{id}/products,CatalogApi,internalProducts,"ACTIVITY_SERVICE_MANAGER, OPERATIONS_MANAGER, SHIP_MANAGER"
+GET /api/suppliers/{id}/products/{resourceId},CatalogApi,internalProduct,ACTIVITY_SERVICE_MANAGER
+GET /api/suppliers/{id}/teams,CatalogApi,internalTeams,"ACTIVITY_SERVICE_MANAGER, OPERATIONS_MANAGER, SHIP_MANAGER"
+PATCH /api/internal/ship-activities/{id},CatalogApi,editShipActivity,ACTIVITY_SERVICE_MANAGER
+PATCH /api/ports/{id},ItineraryApi,patchPort,AUTHENTICATED
+PATCH /api/ships/{id},FleetApi,editShip,Operational allowlist on assigned ship
+PATCH /api/ships/{id}/areas/{areaId},FleetApi,editArea,Operational allowlist on assigned ship
+PATCH /api/ships/{id}/pos-devices/{deviceId},FleetApi,changeDeviceStatus,Current assigned ship
+PATCH /api/supplier/me/menus/{id},CatalogApi,editMenu,SUPPLIER
+PATCH /api/supplier/me/offerings/{id},CatalogApi,editOffering,SUPPLIER
+PATCH /api/supplier/me/products/{id},CatalogApi,editProduct,SUPPLIER
+PATCH /api/suppliers/{id},CatalogApi,editSupplier,ACTIVITY_SERVICE_MANAGER
+PATCH /api/suppliers/{id}/contracts/{contractId},CatalogApi,editContract,ACTIVITY_SERVICE_MANAGER
+POST /api/admin/users,CoreApi,invite,ADMIN
+POST /api/admin/users/{id}/disable,RbacAdminApi,disableUser,ADMIN
+POST /api/admin/users/{id}/enable,RbacAdminApi,enableUser,ADMIN
+POST /api/admin/users/{id}/reset,CoreApi,reset,ADMIN
+POST /api/auth/activate,CoreApi,activate,PUBLIC
+POST /api/auth/login,CoreApi,login,PUBLIC
+POST /api/auth/register,CoreApi,register,PUBLIC
+POST /api/bookings,BookingApi,createBooking,AUTHENTICATED
+POST /api/bookings/{id}/cancel,BookingApi,cancelBooking,AUTHENTICATED
+POST /api/bookings/{id}/passengers/{passengerId}/qr,TripOperationsApi,issueQr,AUTHENTICATED
+POST /api/bookings/{id}/passengers/{passengerId}/qr/revoke,TripOperationsApi,revokeQr,AUTHENTICATED
+POST /api/cabin-types,CruiseApi,createCabinType,AUTHENTICATED
+POST /api/cruise-templates,CruiseApi,createTemplate,AUTHENTICATED
+POST /api/cruise-templates/{id}/materialize-preview,ItineraryApi,materializeTemplatePreview,AUTHENTICATED
+POST /api/cruise-templates/{id}/versions,ItineraryApi,createTemplateVersion,AUTHENTICATED
+POST /api/cruises,CruiseApi,createCruise,AUTHENTICATED
+POST /api/cruises/{cruiseId}/costs/{costId}/return,ReportingSettlementApi,returnActualCost,FINANCE_OFFICER
+POST /api/cruises/{cruiseId}/costs/{costId}/submit-actual,ReportingSettlementApi,submitActualCost,OPERATIONS_MANAGER
+POST /api/cruises/{cruiseId}/costs/{costId}/verify,ReportingSettlementApi,verifyActualCost,FINANCE_OFFICER
+POST /api/cruises/{id}/approve,CruiseApi,approve,AUTHENTICATED
+POST /api/cruises/{id}/attendance,TripOperationsApi,recordAttendance,AUTHENTICATED
+POST /api/cruises/{id}/cancel,CruiseApi,cancel,AUTHENTICATED
+POST /api/cruises/{id}/complete,TripOperationsApi,completeCruise,AUTHENTICATED
+POST /api/cruises/{id}/costs,CruiseApi,addOperationCost,AUTHENTICATED
+POST /api/cruises/{id}/economics,CruiseApi,economics,AUTHENTICATED
+POST /api/cruises/{id}/itinerary/insert-stop-preview,ItineraryApi,insertStopPreview,AUTHENTICATED
+POST /api/cruises/{id}/itinerary/preview,ItineraryApi,previewItinerary,AUTHENTICATED
+POST /api/cruises/{id}/offering-window-preview,ItineraryApi,previewOfferingWindow,AUTHENTICATED
+POST /api/cruises/{id}/offerings,CruiseApi,addOffering,AUTHENTICATED
+POST /api/cruises/{id}/offerings/{offeringId}/windows,CruiseApi,addOfferingWindow,AUTHENTICATED
+POST /api/cruises/{id}/packages,CruiseApi,createPackage,AUTHENTICATED
+POST /api/cruises/{id}/passengers/{passengerId}/check-in,TripOperationsApi,checkIn,AUTHENTICATED
+POST /api/cruises/{id}/reject,CruiseApi,reject,AUTHENTICATED
+POST /api/cruises/{id}/sale/close,CruiseApi,closeSale,AUTHENTICATED
+POST /api/cruises/{id}/sale/open,CruiseApi,openSale,AUTHENTICATED
+POST /api/cruises/{id}/sale/suspend,CruiseApi,suspendSale,AUTHENTICATED
+POST /api/cruises/{id}/start,TripOperationsApi,startCruise,AUTHENTICATED
+POST /api/cruises/{id}/stops/{stopId}/actual-events,TripOperationsApi,recordActualStopEvent,AUTHENTICATED
+POST /api/cruises/{id}/submit,CruiseApi,submit,AUTHENTICATED
+POST /api/cruises/{id}/weather-references/refresh,ItineraryApi,refreshWeatherReferences,AUTHENTICATED
+POST /api/cruises/{id}/weather-reviews,ItineraryApi,createWeatherReview,AUTHENTICATED
+POST /api/inspection-checklist-templates,ItineraryApi,createChecklistTemplate,AUTHENTICATED
+POST /api/internal/bookings/expire-holds,BookingApi,expireHolds,AUTHENTICATED
+POST /api/internal/finance/cruises/{cruiseId}/settlements/generate,ReportingSettlementApi,generateSettlements,FINANCE_OFFICER
+POST /api/internal/finance/settlements/{id}/adjustments,ReportingSettlementApi,addSettlementAdjustment,FINANCE_OFFICER
+POST /api/internal/finance/settlements/{id}/finalize,ReportingSettlementApi,finalizeSettlement,FINANCE_OFFICER
+POST /api/internal/finance/settlements/{id}/payments,ReportingSettlementApi,recordSettlementPayment,FINANCE_OFFICER
+POST /api/internal/ship-activities,CatalogApi,createShipActivity,ACTIVITY_SERVICE_MANAGER
+POST /api/internal/ship-activities/{id}/activate,CatalogApi,activateShipActivity,ACTIVITY_SERVICE_MANAGER
+POST /api/internal/ship-activities/{id}/retire,CatalogApi,retireShipActivity,ACTIVITY_SERVICE_MANAGER
+POST /api/offline/sessions,TripOperationsApi,createOfflineSession,AUTHENTICATED
+POST /api/offline/sync-batch,TripOperationsApi,syncOfflineBatch,AUTHENTICATED
+POST /api/payments/sepay/webhook,BookingApi,sepayWebhook,AUTHENTICATED
+POST /api/ports,FleetApi,createPort,Register canonical geography
+POST /api/ports/{id}/destinations,FleetApi,createDestination,Register canonical geography
+POST /api/pos/service-usage,TripOperationsApi,recordServiceUsage,AUTHENTICATED
+POST /api/pos/service-usage/{usageId}/reverse,TripOperationsApi,reverseServiceUsage,AUTHENTICATED
+POST /api/public/cruises/{id}/quote,BookingApi,quote,AUTHENTICATED
+POST /api/regulations,CruiseApi,createRegulation,AUTHENTICATED
+POST /api/route-legs,ItineraryApi,createRouteLeg,AUTHENTICATED
+POST /api/route-legs/{id}/retire,ItineraryApi,retireRouteLeg,AUTHENTICATED
+POST /api/ship-models,FleetApi,provisionModel,ADMIN (Technical Ship Model Authority)
+POST /api/ship-models/import-bundle,FleetApi,importModelBundle,ADMIN (Technical Ship Model Authority)
+POST /api/ship-models/{id}/versions,FleetApi,newModelVersion,ADMIN (Technical Ship Model Authority)
+POST /api/ship-models/{id}/versions/import-bundle,FleetApi,importModelVersionBundle,ADMIN (Technical Ship Model Authority)
+POST /api/ships,FleetApi,provisionShip,SHIP_MANAGER (Self-Provision & Auto-Assign)
+POST /api/ships/{id}/decommission,FleetApi,decommission,SHIP_DECOMMISSION
+POST /api/ships/{id}/manager/reassign,FleetApi,reassignManager,SHIP_MANAGER_REASSIGN
+POST /api/ships/{id}/offering-placements,FleetApi,placeOnboard,"Exact offering, model, ship and area"
+POST /api/ships/{id}/pos-devices,FleetApi,registerDevice,Current assigned ship
+POST /api/ships/{id}/pos-devices/{deviceId}/placements,FleetApi,moveDevice,Current assigned ship
+POST /api/ships/{shipId}/cabins,CruiseApi,createShipCabin,AUTHENTICATED
+POST /api/ships/{shipId}/pos-devices/{deviceId}/credentials,TripOperationsApi,provisionDeviceCredential,AUTHENTICATED
+POST /api/ships/{shipId}/pos-devices/{deviceId}/credentials/revoke,TripOperationsApi,revokeDeviceCredential,AUTHENTICATED
+POST /api/supplier/me/contracts/{contractId}/rates,CatalogApi,proposeRate,SUPPLIER
+POST /api/supplier/me/menus,CatalogApi,createMenu,SUPPLIER
+POST /api/supplier/me/menus/{id}/publish,CatalogApi,publishMenu,SUPPLIER
+POST /api/supplier/me/menus/{id}/retire,CatalogApi,retireMenu,SUPPLIER
+POST /api/supplier/me/menus/{id}/versions,CatalogApi,newVersion,SUPPLIER
+POST /api/supplier/me/offerings,CatalogApi,createOffering,SUPPLIER
+POST /api/supplier/me/offerings/{id}/activate,CatalogApi,activateOffering,SUPPLIER
+POST /api/supplier/me/offerings/{id}/retire,CatalogApi,retireOffering,SUPPLIER
+POST /api/supplier/me/products,CatalogApi,createProduct,SUPPLIER
+POST /api/supplier/me/teams,CatalogApi,proposeMyTeam,SUPPLIER
+POST /api/suppliers,CatalogApi,createSupplier,ACTIVITY_SERVICE_MANAGER
+POST /api/suppliers/{id}/activate,CatalogApi,activateSupplier,ACTIVITY_SERVICE_MANAGER
+POST /api/suppliers/{id}/contracts,CatalogApi,createContract,ACTIVITY_SERVICE_MANAGER
+POST /api/suppliers/{id}/contracts/{contractId}/approve,CatalogApi,approveContract,FINANCE_OFFICER (Commercial Contract & Rate Authority)
+POST /api/suppliers/{id}/contracts/{contractId}/rates/{rateId}/approve,CatalogApi,approveRate,FINANCE_OFFICER (Commercial Contract & Rate Authority)
+POST /api/suppliers/{id}/contracts/{contractId}/rates/{rateId}/reject,CatalogApi,rejectRate,FINANCE_OFFICER (Commercial Contract & Rate Authority)
+POST /api/suppliers/{id}/contracts/{contractId}/rates/{rateId}/retire,CatalogApi,retireRate,FINANCE_OFFICER (Commercial Contract & Rate Authority)
+POST /api/suppliers/{id}/contracts/{contractId}/submit,CatalogApi,submitContract,ACTIVITY_SERVICE_MANAGER
+POST /api/suppliers/{id}/contracts/{contractId}/terminate,CatalogApi,terminateContract,FINANCE_OFFICER (Commercial Contract & Rate Authority)
+POST /api/suppliers/{id}/deactivate,CatalogApi,deactivateSupplier,ACTIVITY_SERVICE_MANAGER
+POST /api/suppliers/{id}/teams,CatalogApi,proposeTeam,ACTIVITY_SERVICE_MANAGER
+POST /api/suppliers/{id}/teams/{teamId}/approve,CatalogApi,approveTeam,ACTIVITY_SERVICE_MANAGER (Crew Package Authority)
+POST /api/suppliers/{id}/teams/{teamId}/retire,CatalogApi,retireTeam,ACTIVITY_SERVICE_MANAGER (Crew Package Authority)
+PUT /api/admin/users/{id}/role,RbacAdminApi,changeRole,ADMIN
+PUT /api/cruises/{id}/cabin-prices,CruiseApi,putCabinPrice,AUTHENTICATED
+PUT /api/cruises/{id}/costs/{costId}/actual,TripOperationsApi,updateActualCost,AUTHENTICATED
+PUT /api/cruises/{id}/inspection/items,CruiseApi,upsertInspectionItem,AUTHENTICATED
+PUT /api/cruises/{id}/itinerary,ItineraryApi,commitItinerary,AUTHENTICATED
+PUT /api/cruises/{id}/manager,CruiseApi,assignManager,"CRUISE_MANAGER owner (ASM); OPERATIONS_MANAGER (CRUISE_MANAGER handoff, STAFF_MANAGER)"
+PUT /api/cruises/{id}/ports,CruiseApi,putPorts,AUTHENTICATED
+PUT /api/cruises/{id}/teams,CruiseApi,assignTeam,AUTHENTICATED
+PUT /api/ships/{shipId}/pos-devices/{deviceId}/offering-scope,TripOperationsApi,setDeviceOfferingScope,AUTHENTICATED
+PUT /api/supplier/me/menus/{id}/items,CatalogApi,replaceItems,SUPPLIER
+PUT /api/supplier/me/offerings/{id}/shore-location,FleetApi,putShoreLocation,Current supplier binding
+PUT /api/supplier/me/offerings/{offeringId}/shore-terms,ItineraryApi,upsertShoreTerms,AUTHENTICATED
+PUT /api/suppliers/{id}/capabilities,CatalogApi,updateCapabilities,ACTIVITY_SERVICE_MANAGER

@@ -88,7 +88,7 @@ class CommercialCatalog {
 
     @Transactional
     Map<String, Object> contractTransition(CorePrincipal actor, UUID supplier, UUID id, Revision body, String action) {
-        store.lock(actor, "submit".equals(action) ? ACTIVITY_SERVICE_MANAGER : OPERATIONS_MANAGER);
+        store.lock(actor, "submit".equals(action) ? ACTIVITY_SERVICE_MANAGER : FINANCE_OFFICER);
         var existing = store.row(CONTRACT, id, supplier);
         store.revision(existing, body.revision());
         if (!"terminate".equals(action)) {
@@ -206,7 +206,7 @@ class CommercialCatalog {
     @Transactional
     Map<String, Object> rateTransition(CorePrincipal actor, UUID supplier, UUID contract, UUID id,
                                        Revision body, String action) {
-        store.lock(actor, ACTIVITY_SERVICE_MANAGER);
+        store.lock(actor, FINANCE_OFFICER);
         var record = rate(supplier, contract, id);
         store.revision(record, body.revision());
         store.state(record, "retire".equals(action) ? "APPROVED" : "PROPOSED");
@@ -333,7 +333,7 @@ class CommercialCatalog {
 
     @Transactional
     Map<String, Object> teamTransition(CorePrincipal actor, UUID supplier, UUID id, Revision body, boolean approve) {
-        store.lock(actor, OPERATIONS_MANAGER);
+        store.lock(actor, ACTIVITY_SERVICE_MANAGER);
         var row = store.row(TEAM, id, supplier);
         store.revision(row, body.revision());
         store.state(row, approve ? "PROPOSED" : "APPROVED");

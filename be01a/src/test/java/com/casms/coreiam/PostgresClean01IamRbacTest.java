@@ -192,9 +192,9 @@ class PostgresClean01IamRbacTest {
         var staff1 = seedUser(HumanRole.STAFF_MANAGER, null);
         var staff2 = seedUser(HumanRole.STAFF_MANAGER, null);
 
-        UUID shipId = provisionShip(ops, shipMgr1.id());
+        UUID shipId = provisionShip(admin, shipMgr1);
         UUID cruiseId = createDraftCruise(cm1, shipId);
-        expect("PUT", "/api/cruises/" + cruiseId + "/manager", ops,
+        expect("PUT", "/api/cruises/" + cruiseId + "/manager", cm1,
                 Map.of("managerUserId", asm1.id(), "assignmentType", "ACTIVITY_SERVICE_MANAGER"), 200);
         expect("PUT", "/api/cruises/" + cruiseId + "/manager", ops,
                 Map.of("managerUserId", staff1.id(), "assignmentType", "STAFF_MANAGER"), 200);
@@ -223,10 +223,10 @@ class PostgresClean01IamRbacTest {
         // A11: After valid handoff, disable succeeds and re-enable does NOT restore old assignments
         expect("POST", "/api/ships/" + shipId + "/manager/reassign", ops,
                 Map.of("managerUserId", shipMgr2.id(), "reason", "Handoff before disable", "revision", 0), 200);
+        expect("PUT", "/api/cruises/" + cruiseId + "/manager", cm1,
+                Map.of("managerUserId", asm2.id(), "assignmentType", "ACTIVITY_SERVICE_MANAGER"), 200);
         expect("PUT", "/api/cruises/" + cruiseId + "/manager", ops,
                 Map.of("managerUserId", cm2.id(), "assignmentType", "CRUISE_MANAGER"), 200);
-        expect("PUT", "/api/cruises/" + cruiseId + "/manager", ops,
-                Map.of("managerUserId", asm2.id(), "assignmentType", "ACTIVITY_SERVICE_MANAGER"), 200);
         expect("PUT", "/api/cruises/" + cruiseId + "/manager", ops,
                 Map.of("managerUserId", staff2.id(), "assignmentType", "STAFF_MANAGER"), 200);
 
@@ -350,7 +350,7 @@ class PostgresClean01IamRbacTest {
         var shipMgrB = seedUser(HumanRole.SHIP_MANAGER, null);
         var cmA = seedUser(HumanRole.CRUISE_MANAGER, null);
         var cmB = seedUser(HumanRole.CRUISE_MANAGER, null);
-        UUID shipId = provisionShip(ops, shipMgrA.id());
+        UUID shipId = provisionShip(admin, shipMgrA);
         UUID cruiseId = createDraftCruise(cmA, shipId);
 
         expect("GET", "/api/ships/" + shipId, shipMgrA, null, 200);
@@ -454,7 +454,7 @@ class PostgresClean01IamRbacTest {
         return ops;
     }
 
-    private UUID provisionShip(Actor ops, UUID shipMgrId) throws Exception {
+    private UUID provisionShip(Actor admin, Actor shipMgr) throws Exception {
         Map<String, Object> manifest = Map.of(
                 "schemaVersion", 1, "lengthMeters", 80, "beamMeters", 15, "capacity", 80,
                 "coordinateSystem", "MODEL_LOCAL", "coordinateUnit", "model_unit", "modelUnitsPerMeter", 1,
@@ -462,14 +462,14 @@ class PostgresClean01IamRbacTest {
                 "areas", List.of(Map.of("code", "HALL", "deckCode", "D1", "name", "Hall",
                         "areaType", "ACTIVITY_SPACE", "capacity", 50,
                         "geometry", Map.of("worldMatrix", IDENTITY))));
-        var model = expect("POST", "/api/ship-models", ops,
+        var model = expect("POST", "/api/ship-models", admin,
                 Map.of("code", "MC-" + suffix().toUpperCase(), "name", "Clean01 Model " + suffix(), "manifest", manifest), 201);
         UUID verId = UUID.fromString(model.path("version").path("id").asText());
         String shipCode = "SC-" + suffix().toUpperCase();
-        var ship = expect("POST", "/api/ships", ops, Map.of(
+        var ship = expect("POST", "/api/ships", shipMgr, Map.of(
                 "code", shipCode, "name", "Clean01 Ship " + suffix(), "modelVersionId", verId,
                 "registrationNumber", shipCode, "registrationCountry", "VN",
-                "operatingCapacity", 80, "managerUserId", shipMgrId, "reason", "CLEAN-01 QA"), 201);
+                "operatingCapacity", 80), 201);
         return UUID.fromString(ship.path("id").asText());
     }
 

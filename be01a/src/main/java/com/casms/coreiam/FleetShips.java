@@ -50,8 +50,14 @@ class FleetShips {
             throw error(CONFLICT);
         }
         UUID ship = UUID.randomUUID();
-        UUID manager = required(body.managerUserId());
-        String reason = text(body.reason(), 1000);
+        // R2-F02: SHIP_MANAGER always self-provisions; never trust an arbitrary client-supplied managerUserId.
+        if (body.managerUserId() != null && !body.managerUserId().equals(actor.id())) {
+            throw error(FORBIDDEN);
+        }
+        UUID manager = actor.id();
+        String reason = (body.reason() == null || body.reason().isBlank())
+                ? "Self-provisioned initial ship assignment"
+                : text(body.reason(), 1000);
         store.jdbc.update("""
                 INSERT INTO casms_core.ship(id, code, name, model_version_id, registration_number, registration_country,
                     operating_capacity, created_by, updated_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)

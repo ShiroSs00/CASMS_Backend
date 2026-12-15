@@ -53,5 +53,14 @@ class RbacAdminApi {
         return accounts.enableUser(actor, id);
     }
 
+    @GetMapping("/assignments/candidates")
+    AccountService.AssignmentCandidatePage assignmentCandidates(@AuthenticationPrincipal CorePrincipal actor,
+                                                                @RequestParam HumanRole role,
+                                                                @RequestParam(required = false) String q,
+                                                                @RequestParam(defaultValue = "0") int page,
+                                                                @RequestParam(defaultValue = "20") int size) {
+        return accounts.listAssignmentCandidates(actor, role, q, page, size);
+    }
+
     record ChangeRoleRequest(@NotNull HumanRole role, UUID supplierId) {}
 }

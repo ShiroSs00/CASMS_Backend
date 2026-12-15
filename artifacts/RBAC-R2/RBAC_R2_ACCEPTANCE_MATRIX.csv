@@ -1,0 +1,39 @@
+case_id,requirement,test_evidence,result
+A01,Admin creates & imports ship model,PostgresRbacR2Test + PostgresFleetTest,PASS
+A02,Admin creates ship model version,PostgresRbacR2Test + PostgresFleetTest,PASS
+A03,OPS denied creating/importing ship model (403),PostgresRbacR2Test + PostgresFleetTest,PASS
+A04,Ship Manager denied editing/creating technical model (403),PostgresRbacR2Test + PostgresFleetTest,PASS
+A05,Unassigned Ship Manager reads ACTIVE model catalog & versions,PostgresRbacR2Test.a01ToA11...,PASS
+A06,Ship Manager self-provisions ship (201),PostgresRbacR2Test.a01ToA11...,PASS
+A07,Ship Manager auto-receives ACTIVE assignment on created ship,PostgresRbacR2Test.a01ToA11...,PASS
+A08,Client cannot supply different managerUserId on ship provision (403),PostgresRbacR2Test.a01ToA11...,PASS
+A09,Ship Manager cannot read/edit another manager's ship (403),PostgresRbacR2Test.a01ToA11...,PASS
+A10,OPS reassigns ship between Ship Managers (200),PostgresRbacR2Test + PostgresFleetTest,PASS
+A11,Ship manager assignment history preserved (CLOSED + ACTIVE),PostgresRbacR2Test + PostgresFleetTest,PASS
+A12,Cruise Manager creates cruise & auto-receives CRUISE_MANAGER assignment,PostgresRbacR2Test.a12ToA17...,PASS
+A13,Assigned Cruise Manager assigns/reassigns ASM (200); OPS denied (403),PostgresRbacR2Test.a12ToA17...,PASS
+A14,Other Cruise Manager denied assigning ASM to another's cruise (403),PostgresRbacR2Test.a12ToA17...,PASS
+A15,Cruise Manager denied assigning STAFF_MANAGER (403),PostgresRbacR2Test.a12ToA17...,PASS
+A16,OPS assigns STAFF_MANAGER (200),PostgresRbacR2Test.a12ToA17...,PASS
+A17,Candidate directory scoped by caller role & leaks zero credentials,PostgresRbacR2Test.a12ToA17...,PASS
+A18,ASM creates & submits supplier contract,PostgresRbacR2Test.a18ToA26...,PASS
+A19,Finance Officer approves & terminates supplier contract (200),PostgresRbacR2Test.a18ToA26...,PASS
+A20,OPS denied approving/terminating supplier contract (403),PostgresRbacR2Test.a18ToA26...,PASS
+A21,Supplier proposes commercial rate,PostgresRbacR2Test.a18ToA26...,PASS
+A22,Finance Officer approves/rejects/retires commercial rate (200),PostgresRbacR2Test.a18ToA26...,PASS
+A23,ASM denied approving/retiring commercial rate (403),PostgresRbacR2Test.a18ToA26...,PASS
+A24,ASM approves/retires crew package (200),PostgresRbacR2Test.a18ToA26...,PASS
+A25,OPS denied approving/retiring crew package (403),PostgresRbacR2Test.a18ToA26...,PASS
+A26,"TeamType strictly 2 values (SHIP_CREW, HOUSEKEEPING_CREW)",PostgresRbacR2Test.a18ToA26...,PASS
+A27,OPS still approves/rejects cruises,PostgresCruiseTest + PostgresClean021ResidualHardeningTest,PASS
+A28,Admin cannot bypass business approval (403),PostgresRbacR2Test + PostgresClean01IamRbacTest,PASS
+A29,Operational blocker protection (V22/V23) preserved,PostgresClean01IamRbacTest + PostgresClean02SupplierCatalogTest,PASS
+A30,V24 deferred supersession guard still PASS,PostgresClean021ResidualHardeningTest,PASS
+A31,Supplier tenant isolation still PASS,PostgresClean02SupplierCatalogTest + PostgresCatalogTest,PASS
+A32,Finance Golden Case (47.8M exact profit) still PASS,PostgresReportingSettlementTest,PASS
+A33,Session invalidation & last-ADMIN safety still PASS,PostgresClean01IamRbacTest,PASS
+A34,Direct SQL mutations with wrong role rejected by V25 SQL guards,PostgresRbacR2Test + PostgresFleetTest,PASS
+A35,"Capacity, assignment, and snapshot invariants preserved",Full 75-test suite,PASS
+A36,"Zero race conditions between disable, reassign, terminate, and approve",PostgresClean01 + Clean02 + Clean021 + Fleet tests,PASS
+A37,Historical V24 data preserved untouched on V24->V25 upgrade,RBAC_R2_UPGRADE_TEST.log (75/75 PASS),PASS
+A38,100% OpenAPI (206/206) and sequence diagram parity,PostgresFleetTest.be03RecordsCoreRuntimeContractAndRetainsKnownRoutes,PASS
