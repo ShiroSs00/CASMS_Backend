@@ -1,0 +1,1128 @@
+package com.casms.coreiam;
+
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.sql.Date;
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.util.*;
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import static com.casms.coreiam.CatalogStore.error;
+import static com.casms.coreiam.HumanRole.*;
+import static com.casms.coreiam.ReportingSettlementDtos.*;
+import static org.springframework.http.HttpStatus.*;
+
+@Service
+class ReportingSettlementService {
+    private static final ZoneId VN_ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
+    private static final List<String> MANDATORY_COST_TYPES = List.of(
+            "SHIP_CREW_RENTAL", "HOUSEKEEPING_RENTAL", "FUEL", "SHIP_PORT_FEE");
+
+    private final CatalogStore store;
+    private final BookingClock clock;
+
+    ReportingSettlementService(CatalogStore store, BookingClock clock) {
+        this.store = store;
+        this.clock = clock;
+    }
+
+    // ========================================================================
+    // BE07-05: Actual Cost Verification Workflow (OPS submits -> FINANCE verifies/returns)
+    // ========================================================================
+
+    @Transactional
+    CruiseCostVerificationView submitActualCost(CorePrincipal actor, UUID cruiseId, UUID costId, ActualCostSubmitRequest req) {
+        store.authorize(actor, OPERATIONS_MANAGER);
+        if (req == null || req.actualVnd() == null || req.actualVnd() < 0
+                || req.evidenceRef() == null || req.evidenceRef().isBlank()) {
+            throw error(BAD_REQUEST);
+        }
+        var cost = store.one("SELECT * FROM casms_core.cruise_cost WHERE id = ? AND cruise_id = ? FOR UPDATE", costId, cruiseId);
+        String prevStatus = string(cost, "verification_status");
+        if ("VERIFIED".equals(prevStatus)) {
+            throw error(CONFLICT);
+        }
+        Long prevActual = longOrNull(cost, "actual_vnd");
+        Instant now = clock.now();
+        store.jdbc.update("""
+                UPDATE casms_core.cruise_cost
+                SET actual_vnd = ?, verification_status = 'SUBMITTED', evidence_ref = ?,
+                    submitted_by = ?, submitted_at = ?, return_reason = NULL, revision = revision + 1
+                WHERE id = ?
+                """, req.actualVnd(), req.evidenceRef().trim(), actor.id(), Timestamp.from(now), costId);
+        recordCostHistory(costId, cruiseId, "ACTUAL_SUBMITTED", prevActual, req.actualVnd(),
+                prevStatus, "SUBMITTED", req.evidenceRef().trim(), trimOrNull(req.note()), actor.id(), now);
+        return toCostVerificationView(store.one("SELECT * FROM casms_core.cruise_cost WHERE id = ?", costId));
+    }
+
+    @Transactional
+    CruiseCostVerificationView verifyActualCost(CorePrincipal actor, UUID cruiseId, UUID costId, ActualCostVerifyRequest req) {
+        store.authorize(actor, FINANCE_OFFICER);
+        if (req == null || req.revision() == null) throw error(BAD_REQUEST);
+        var cost = store.one("SELECT * FROM casms_core.cruise_cost WHERE id = ? AND cruise_id = ? FOR UPDATE", costId, cruiseId);
+        store.revision(cost, req.revision());
+        String prevStatus = string(cost, "verification_status");
+        if (!"SUBMITTED".equals(prevStatus)) throw error(CONFLICT);
+        Long actual = longOrNull(cost, "actual_vnd");
+        if (actual == null) throw error(CONFLICT);
+        Instant now = clock.now();
+        store.changed(store.jdbc.update("""
+                UPDATE casms_core.cruise_cost
+                SET verification_status = 'VERIFIED', verified_by = ?, verified_at = ?,
+                    return_reason = NULL, revision = revision + 1
+                WHERE id = ? AND revision = ?
+                """, actor.id(), Timestamp.from(now), costId, req.revision()));
+        recordCostHistory(costId, cruiseId, "VERIFIED", actual, actual,
+                prevStatus, "VERIFIED", string(cost, "evidence_ref"), trimOrNull(req.note()), actor.id(), now);
+        return toCostVerificationView(store.one("SELECT * FROM casms_core.cruise_cost WHERE id = ?", costId));
+    }
+
+    @Transactional
+    CruiseCostVerificationView returnActualCost(CorePrincipal actor, UUID cruiseId, UUID costId, ActualCostReturnRequest req) {
+        store.authorize(actor, FINANCE_OFFICER);
+        if (req == null || req.revision() == null || req.reason() == null || req.reason().isBlank()) {
+            throw error(BAD_REQUEST);
+        }
+        var cost = store.one("SELECT * FROM casms_core.cruise_cost WHERE id = ? AND cruise_id = ? FOR UPDATE", costId, cruiseId);
+        store.revision(cost, req.revision());
+        String prevStatus = string(cost, "verification_status");
+        if (!"SUBMITTED".equals(prevStatus)) throw error(CONFLICT);
+        Long actual = longOrNull(cost, "actual_vnd");
+        Instant now = clock.now();
+        store.changed(store.jdbc.update("""
+                UPDATE casms_core.cruise_cost
+                SET verification_status = 'RETURNED', verified_by = ?, verified_at = ?,
+                    return_reason = ?, revision = revision + 1
+                WHERE id = ? AND revision = ?
+                """, actor.id(), Timestamp.from(now), req.reason().trim(), costId, req.revision()));
+        recordCostHistory(costId, cruiseId, "RETURNED", actual, actual,
+                prevStatus, "RETURNED", string(cost, "evidence_ref"), req.reason().trim(), actor.id(), now);
+        return toCostVerificationView(store.one("SELECT * FROM casms_core.cruise_cost WHERE id = ?", costId));
+    }
+
+    // ========================================================================
+    // BE07-06: Supplier Settlement (Commercial & Crew Rental, Idempotent, Finalizable)
+    // ========================================================================
+
+    @Transactional
+    List<SupplierSettlementView> generateCruiseSettlements(CorePrincipal actor, UUID cruiseId) {
+        store.authorize(actor, FINANCE_OFFICER);
+        // Serialize concurrent Finance Officers generating settlements for the same cruise
+        store.jdbc.queryForObject(
+                "SELECT pg_advisory_xact_lock(hashtextextended('casms-settlement-cruise:' || ?, 0))",
+                Object.class, cruiseId.toString());
+
+        var cruise = store.one("SELECT id, code, status FROM casms_core.cruise WHERE id = ?", cruiseId);
+        if (!"COMPLETED".equals(string(cruise, "status"))) {
+            throw error(CONFLICT); // Settlement requires COMPLETED cruise
+        }
+        // Check open offline reviews
+        int openReviews = store.jdbc.queryForObject(
+                "SELECT count(*) FROM casms_core.offline_event_inbox WHERE cruise_id = ? AND status = 'NEEDS_REVIEW'",
+                Integer.class, cruiseId);
+        if (openReviews > 0) {
+            throw error(CONFLICT);
+        }
+        // Check all cruise costs are VERIFIED
+        var costs = store.jdbc.queryForList("SELECT * FROM casms_core.cruise_cost WHERE cruise_id = ?", cruiseId);
+        if (costs.isEmpty() || costs.stream().anyMatch(c -> !"VERIFIED".equals(string(c, "verification_status")))) {
+            throw error(CONFLICT);
+        }
+
+        String cruiseCode = string(cruise, "code");
+        Instant now = clock.now();
+
+        // 1. Commercial Supplier Settlements (from confirmed booking_offering_snapshot)
+        var commSuppliers = store.jdbc.queryForList("""
+                SELECT DISTINCT bos.supplier_id
+                FROM casms_core.booking_offering_snapshot bos
+                JOIN casms_core.booking b ON b.id = bos.booking_id
+                WHERE b.cruise_id = ? AND b.booking_status = 'CONFIRMED' AND bos.supplier_id IS NOT NULL
+                ORDER BY bos.supplier_id
+                """, cruiseId);
+        for (var row : commSuppliers) {
+            UUID supplierId = uuid(row, "supplier_id");
+            var existing = store.jdbc.queryForList("""
+                    SELECT id FROM casms_core.supplier_settlement
+                    WHERE cruise_id = ? AND supplier_id = ? AND settlement_type = 'COMMERCIAL'
+                    """, cruiseId, supplierId);
+            if (!existing.isEmpty()) continue;
+
+            var snapRows = store.jdbc.queryForList("""
+                    SELECT bos.id, bos.offering_name_snapshot, bos.gross_total_vnd,
+                           bos.commission_total_vnd, bos.supplier_payable_total_vnd
+                    FROM casms_core.booking_offering_snapshot bos
+                    JOIN casms_core.booking b ON b.id = bos.booking_id
+                    WHERE b.cruise_id = ? AND b.booking_status = 'CONFIRMED' AND bos.supplier_id = ?
+                    ORDER BY bos.id
+                    """, cruiseId, supplierId);
+            long gross = 0L, comm = 0L, payable = 0L;
+            for (var s : snapRows) {
+                gross += longVal(s, "gross_total_vnd");
+                comm += longVal(s, "commission_total_vnd");
+                payable += longVal(s, "supplier_payable_total_vnd");
+            }
+            UUID settlementId = UUID.randomUUID();
+            String code = "STL-COM-" + cruiseCode + "-" + supplierId.toString().substring(0, 6).toUpperCase(Locale.ROOT);
+            store.jdbc.update("""
+                    INSERT INTO casms_core.supplier_settlement(
+                        id, settlement_code, cruise_id, supplier_id, settlement_type, status,
+                        gross_amount_vnd, commission_amount_vnd, payable_amount_vnd,
+                        adjustment_amount_vnd, approved_amount_vnd, created_by, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, 'COMMERCIAL', 'READY_FOR_REVIEW', ?, ?, ?, 0, ?, ?, ?, ?)
+                    """, settlementId, code, cruiseId, supplierId, gross, comm, payable, payable,
+                    actor.id(), Timestamp.from(now), Timestamp.from(now));
+            for (var s : snapRows) {
+                store.jdbc.update("""
+                        INSERT INTO casms_core.supplier_settlement_line(
+                            id, settlement_id, source_type, source_ref_id, description,
+                            gross_vnd, commission_vnd, payable_vnd, created_by, created_at)
+                        VALUES (?, ?, 'BOOKING_OFFERING_SNAPSHOT', ?, ?, ?, ?, ?, ?, ?)
+                        """, UUID.randomUUID(), settlementId, uuid(s, "id"),
+                        string(s, "offering_name_snapshot"),
+                        longVal(s, "gross_total_vnd"), longVal(s, "commission_total_vnd"),
+                        longVal(s, "supplier_payable_total_vnd"), actor.id(), Timestamp.from(now));
+            }
+        }
+
+        // 2. Crew Rental Supplier Settlements (from cruise_team, ZERO commission!)
+        var crewSuppliers = store.jdbc.queryForList("""
+                SELECT DISTINCT supplier_id FROM casms_core.cruise_team WHERE cruise_id = ? ORDER BY supplier_id
+                """, cruiseId);
+        for (var row : crewSuppliers) {
+            UUID supplierId = uuid(row, "supplier_id");
+            var existing = store.jdbc.queryForList("""
+                    SELECT id FROM casms_core.supplier_settlement
+                    WHERE cruise_id = ? AND supplier_id = ? AND settlement_type = 'CREW_RENTAL'
+                    """, cruiseId, supplierId);
+            if (!existing.isEmpty()) continue;
+
+            var teamRows = store.jdbc.queryForList("""
+                    SELECT id, team_role, total_cost_vnd
+                    FROM casms_core.cruise_team
+                    WHERE cruise_id = ? AND supplier_id = ?
+                    ORDER BY id
+                    """, cruiseId, supplierId);
+            long total = 0L;
+            for (var t : teamRows) total += longVal(t, "total_cost_vnd");
+            UUID settlementId = UUID.randomUUID();
+            String code = "STL-CRW-" + cruiseCode + "-" + supplierId.toString().substring(0, 6).toUpperCase(Locale.ROOT);
+            store.jdbc.update("""
+                    INSERT INTO casms_core.supplier_settlement(
+                        id, settlement_code, cruise_id, supplier_id, settlement_type, status,
+                        gross_amount_vnd, commission_amount_vnd, payable_amount_vnd,
+                        adjustment_amount_vnd, approved_amount_vnd, created_by, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, 'CREW_RENTAL', 'READY_FOR_REVIEW', ?, 0, ?, 0, ?, ?, ?, ?)
+                    """, settlementId, code, cruiseId, supplierId, total, total, total,
+                    actor.id(), Timestamp.from(now), Timestamp.from(now));
+            for (var t : teamRows) {
+                long amt = longVal(t, "total_cost_vnd");
+                store.jdbc.update("""
+                        INSERT INTO casms_core.supplier_settlement_line(
+                            id, settlement_id, source_type, source_ref_id, description,
+                            gross_vnd, commission_vnd, payable_vnd, created_by, created_at)
+                        VALUES (?, ?, 'CRUISE_TEAM_COST', ?, ?, ?, 0, ?, ?, ?)
+                        """, UUID.randomUUID(), settlementId, uuid(t, "id"),
+                        "Crew rental: " + string(t, "team_role"), amt, amt, actor.id(), Timestamp.from(now));
+            }
+        }
+
+        return store.jdbc.queryForList(
+                "SELECT id FROM casms_core.supplier_settlement WHERE cruise_id = ? ORDER BY settlement_type, settlement_code",
+                cruiseId).stream().map(r -> loadSettlement(uuid(r, "id"))).toList();
+    }
+
+    @Transactional(readOnly = true)
+    List<SupplierSettlementView> listSettlements(CorePrincipal actor, UUID cruiseId, UUID supplierId, String status) {
+        store.authorize(actor, FINANCE_OFFICER, OPERATIONS_MANAGER, SUPPLIER);
+        UUID effectiveSupplier = actor.role() == SUPPLIER ? actor.supplierId() : supplierId;
+        if (actor.role() == SUPPLIER && effectiveSupplier == null) throw error(FORBIDDEN);
+        StringBuilder sql = new StringBuilder("SELECT id FROM casms_core.supplier_settlement WHERE true");
+        List<Object> params = new ArrayList<>();
+        if (cruiseId != null) { sql.append(" AND cruise_id = ?"); params.add(cruiseId); }
+        if (effectiveSupplier != null) { sql.append(" AND supplier_id = ?"); params.add(effectiveSupplier); }
+        if (status != null && !status.isBlank()) { sql.append(" AND status = ?"); params.add(status.trim().toUpperCase(Locale.ROOT)); }
+        sql.append(" ORDER BY created_at DESC, settlement_code");
+        return store.jdbc.queryForList(sql.toString(), params.toArray()).stream()
+                .map(r -> loadSettlement(uuid(r, "id"))).toList();
+    }
+
+    @Transactional(readOnly = true)
+    SupplierSettlementView getSettlement(CorePrincipal actor, UUID settlementId) {
+        store.authorize(actor, FINANCE_OFFICER, OPERATIONS_MANAGER, SUPPLIER);
+        var view = loadSettlement(settlementId);
+        if (actor.role() == SUPPLIER && !view.supplierId().equals(actor.supplierId())) {
+            throw error(NOT_FOUND);
+        }
+        return view;
+    }
+
+    @Transactional
+    SupplierSettlementView finalizeSettlement(CorePrincipal actor, UUID settlementId, SettlementFinalizeRequest req) {
+        store.authorize(actor, FINANCE_OFFICER);
+        if (req == null || req.revision() == null) throw error(BAD_REQUEST);
+        var s = store.one("SELECT * FROM casms_core.supplier_settlement WHERE id = ? FOR UPDATE", settlementId);
+        store.revision(s, req.revision());
+        String status = string(s, "status");
+        if (!List.of("DRAFT", "READY_FOR_REVIEW").contains(status)) throw error(CONFLICT);
+        Instant now = clock.now();
+        store.changed(store.jdbc.update("""
+                UPDATE casms_core.supplier_settlement
+                SET status = 'FINALIZED', finalized_by = ?, finalized_at = ?, updated_at = ?, revision = revision + 1
+                WHERE id = ? AND revision = ?
+                """, actor.id(), Timestamp.from(now), Timestamp.from(now), settlementId, req.revision()));
+        return loadSettlement(settlementId);
+    }
+
+    @Transactional
+    SupplierSettlementView recordSettlementPayment(CorePrincipal actor, UUID settlementId, SettlementPaymentRequest req) {
+        store.authorize(actor, FINANCE_OFFICER);
+        if (req == null || req.clientPaymentId() == null || req.amountVnd() == null || req.amountVnd() <= 0
+                || req.paymentDate() == null || req.evidenceRef() == null || req.evidenceRef().isBlank()) {
+            throw error(BAD_REQUEST);
+        }
+        // Idempotent payment check
+        var existingPay = store.jdbc.queryForList(
+                "SELECT settlement_id FROM casms_core.supplier_settlement_payment WHERE client_payment_id = ?",
+                req.clientPaymentId());
+        if (!existingPay.isEmpty()) {
+            if (!settlementId.equals(uuid(existingPay.getFirst(), "settlement_id"))) throw error(CONFLICT);
+            return loadSettlement(settlementId);
+        }
+
+        var s = store.one("SELECT * FROM casms_core.supplier_settlement WHERE id = ? FOR UPDATE", settlementId);
+        if (!"FINALIZED".equals(string(s, "status"))) throw error(CONFLICT);
+        long approved = longVal(s, "approved_amount_vnd");
+        long alreadyPaid = store.jdbc.queryForObject(
+                "SELECT coalesce(sum(amount_vnd), 0) FROM casms_core.supplier_settlement_payment WHERE settlement_id = ?",
+                Long.class, settlementId);
+        if (alreadyPaid + req.amountVnd() > approved) {
+            throw error(CONFLICT); // Overpayment strictly rejected!
+        }
+        Instant now = clock.now();
+        store.jdbc.update("""
+                INSERT INTO casms_core.supplier_settlement_payment(
+                    id, settlement_id, client_payment_id, amount_vnd, payment_date,
+                    evidence_ref, note, recorded_by, recorded_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, UUID.randomUUID(), settlementId, req.clientPaymentId(), req.amountVnd(),
+                Date.valueOf(req.paymentDate()), req.evidenceRef().trim(), trimOrNull(req.note()),
+                actor.id(), Timestamp.from(now));
+        if (alreadyPaid + req.amountVnd() == approved) {
+            store.jdbc.update("""
+                    UPDATE casms_core.supplier_settlement
+                    SET status = 'PAID', updated_at = ?, revision = revision + 1
+                    WHERE id = ?
+                    """, Timestamp.from(now), settlementId);
+        }
+        return loadSettlement(settlementId);
+    }
+
+    @Transactional
+    SupplierSettlementView addSettlementAdjustment(CorePrincipal actor, UUID settlementId, SettlementAdjustmentRequest req) {
+        store.authorize(actor, FINANCE_OFFICER);
+        if (req == null || req.revision() == null || req.amountVnd() == null || req.amountVnd() == 0
+                || req.reason() == null || req.reason().isBlank()) {
+            throw error(BAD_REQUEST);
+        }
+        var s = store.one("SELECT * FROM casms_core.supplier_settlement WHERE id = ? FOR UPDATE", settlementId);
+        store.revision(s, req.revision());
+        if ("PAID".equals(string(s, "status"))) throw error(CONFLICT);
+        long newAdj = longVal(s, "adjustment_amount_vnd") + req.amountVnd();
+        long newApproved = longVal(s, "payable_amount_vnd") + newAdj;
+        if (newApproved < 0) throw error(CONFLICT);
+        Instant now = clock.now();
+        store.jdbc.update("""
+                INSERT INTO casms_core.supplier_settlement_line(
+                    id, settlement_id, source_type, source_ref_id, description,
+                    gross_vnd, commission_vnd, payable_vnd, adjustment_reason, created_by, created_at)
+                VALUES (?, ?, 'ADJUSTMENT', NULL, ?, 0, 0, ?, ?, ?, ?)
+                """, UUID.randomUUID(), settlementId, "Adjustment: " + req.reason().trim(),
+                req.amountVnd(), req.reason().trim(), actor.id(), Timestamp.from(now));
+        store.changed(store.jdbc.update("""
+                UPDATE casms_core.supplier_settlement
+                SET adjustment_amount_vnd = ?, approved_amount_vnd = ?, updated_at = ?, revision = revision + 1
+                WHERE id = ? AND revision = ?
+                """, newAdj, newApproved, Timestamp.from(now), settlementId, req.revision()));
+        return loadSettlement(settlementId);
+    }
+
+    // ========================================================================
+    // BE07-04 & BE07-12: Canonical Supplier Dashboard (Shared by SUPPLIER & ASM!)
+    // ========================================================================
+
+    @Transactional(readOnly = true)
+    SupplierDetailedDashboard ownSupplierAnalytics(CorePrincipal actor, LocalDate from, LocalDate to, String dateBasis) {
+        UUID supplierId = store.own(actor);
+        return computeSupplierDetailedDashboard(supplierId, from, to, dateBasis);
+    }
+
+    @Transactional(readOnly = true)
+    SupplierDetailedDashboard asmSupplierDashboard(CorePrincipal actor, UUID supplierId, LocalDate from, LocalDate to, String dateBasis) {
+        store.authorize(actor, ACTIVITY_SERVICE_MANAGER);
+        return computeSupplierDetailedDashboard(supplierId, from, to, dateBasis);
+    }
+
+    private SupplierDetailedDashboard computeSupplierDetailedDashboard(UUID supplierId, LocalDate from, LocalDate to, String dateBasis) {
+        var sup = store.one("SELECT id, name, kind FROM casms_core.supplier WHERE id = ?", supplierId);
+        String basis = normalizeDateBasis(dateBasis, "PLANNED_DEPARTURE");
+        Instant fromTs = toStartInstant(from);
+        Instant toTs = toEndInstant(to);
+
+        int activeOfferings = countInt("SELECT count(*) FROM casms_core.offering WHERE supplier_id = ? AND status = 'ACTIVE'", supplierId);
+        int activeMenus = countInt("SELECT count(*) FROM casms_core.supplier_menu WHERE supplier_id = ? AND status = 'PUBLISHED'", supplierId);
+        int activeProducts = countInt("SELECT count(*) FROM casms_core.product WHERE supplier_id = ? AND status = 'ACTIVE'", supplierId);
+        int activeContracts = countInt("SELECT count(*) FROM casms_core.supplier_contract WHERE supplier_id = ? AND status = 'ACTIVE'", supplierId);
+        LocalDate soon = clock.now().atZone(VN_ZONE).toLocalDate().plusDays(30);
+        int expiringContracts = countInt(
+                "SELECT count(*) FROM casms_core.supplier_contract WHERE supplier_id = ? AND status = 'ACTIVE' AND valid_to <= ?",
+                supplierId, Date.valueOf(soon));
+
+        // Cruises supplied by this supplier (commercial offerings OR crew teams) within date range
+        var cruiseRows = store.jdbc.queryForList("""
+                SELECT DISTINCT c.id, c.code, c.status, c.departure_at
+                FROM casms_core.cruise c
+                WHERE (
+                    EXISTS (SELECT 1 FROM casms_core.cruise_offering co WHERE co.cruise_id = c.id AND co.supplier_id = ?)
+                    OR EXISTS (SELECT 1 FROM casms_core.cruise_team ct WHERE ct.cruise_id = c.id AND ct.supplier_id = ?)
+                )
+                  AND (CAST(? AS timestamptz) IS NULL OR c.departure_at >= CAST(? AS timestamptz))
+                  AND (CAST(? AS timestamptz) IS NULL OR c.departure_at < CAST(? AS timestamptz))
+                ORDER BY c.departure_at DESC
+                """, supplierId, supplierId, fromTs, fromTs, toTs, toTs);
+
+        int upcoming = 0, inProgress = 0, completed = 0;
+        List<UUID> cruiseIds = new ArrayList<>();
+        for (var c : cruiseRows) {
+            cruiseIds.add(uuid(c, "id"));
+            String st = string(c, "status");
+            if ("APPROVED".equals(st)) upcoming++;
+            else if ("IN_PROGRESS".equals(st)) inProgress++;
+            else if ("COMPLETED".equals(st)) completed++;
+        }
+
+        // Distinct passenger counts across ALL offerings of this supplier (NEVER sum per-offering distincts!)
+        int distinctEligible = countInt("""
+                SELECT count(DISTINCT pe.booking_passenger_id)
+                FROM casms_core.passenger_entitlement pe
+                JOIN casms_core.cruise_offering co ON co.id = pe.cruise_offering_id
+                JOIN casms_core.booking b ON b.id = pe.booking_id
+                JOIN casms_core.cruise c ON c.id = b.cruise_id
+                WHERE co.supplier_id = ? AND pe.status = 'ACTIVE' AND b.booking_status = 'CONFIRMED'
+                  AND (CAST(? AS timestamptz) IS NULL OR c.departure_at >= CAST(? AS timestamptz))
+                  AND (CAST(? AS timestamptz) IS NULL OR c.departure_at < CAST(? AS timestamptz))
+                """, supplierId, fromTs, fromTs, toTs, toTs);
+
+        int distinctServed = countInt("""
+                SELECT count(DISTINCT sue.booking_passenger_id)
+                FROM casms_core.service_usage_event sue
+                JOIN casms_core.cruise_offering co ON co.id = sue.cruise_offering_id
+                JOIN casms_core.cruise c ON c.id = sue.cruise_id
+                WHERE co.supplier_id = ? AND sue.reversed = false
+                  AND (CAST(? AS timestamptz) IS NULL OR c.departure_at >= CAST(? AS timestamptz))
+                  AND (CAST(? AS timestamptz) IS NULL OR c.departure_at < CAST(? AS timestamptz))
+                """, supplierId, fromTs, fromTs, toTs, toTs);
+
+        int validUsageEvents = countInt("""
+                SELECT count(*)
+                FROM casms_core.service_usage_event sue
+                JOIN casms_core.cruise_offering co ON co.id = sue.cruise_offering_id
+                JOIN casms_core.cruise c ON c.id = sue.cruise_id
+                WHERE co.supplier_id = ? AND sue.reversed = false
+                  AND (CAST(? AS timestamptz) IS NULL OR c.departure_at >= CAST(? AS timestamptz))
+                  AND (CAST(? AS timestamptz) IS NULL OR c.departure_at < CAST(? AS timestamptz))
+                """, supplierId, fromTs, fromTs, toTs, toTs);
+
+        long totalProductQty = countLong("""
+                SELECT coalesce(sum(sui.quantity), 0)
+                FROM casms_core.service_usage_item sui
+                JOIN casms_core.service_usage_event sue ON sue.id = sui.usage_event_id
+                JOIN casms_core.cruise_offering co ON co.id = sue.cruise_offering_id
+                JOIN casms_core.cruise c ON c.id = sue.cruise_id
+                WHERE co.supplier_id = ? AND sue.reversed = false
+                  AND (CAST(? AS timestamptz) IS NULL OR c.departure_at >= CAST(? AS timestamptz))
+                  AND (CAST(? AS timestamptz) IS NULL OR c.departure_at < CAST(? AS timestamptz))
+                """, supplierId, fromTs, fromTs, toTs, toTs);
+
+        int distinctAttended = countInt("""
+                SELECT count(DISTINCT aa.booking_passenger_id)
+                FROM casms_core.activity_attendance aa
+                JOIN casms_core.cruise_offering co ON co.id = aa.cruise_offering_id
+                JOIN casms_core.cruise c ON c.id = aa.cruise_id
+                WHERE co.supplier_id = ? AND aa.attendance_status = 'ATTENDED'
+                  AND (CAST(? AS timestamptz) IS NULL OR c.departure_at >= CAST(? AS timestamptz))
+                  AND (CAST(? AS timestamptz) IS NULL OR c.departure_at < CAST(? AS timestamptz))
+                """, supplierId, fromTs, fromTs, toTs, toTs);
+
+        int onboardAtt = countInt("""
+                SELECT count(*)
+                FROM casms_core.activity_attendance aa
+                JOIN casms_core.cruise_offering co ON co.id = aa.cruise_offering_id
+                JOIN casms_core.cruise c ON c.id = aa.cruise_id
+                WHERE co.supplier_id = ? AND aa.attendance_status = 'ATTENDED' AND aa.location_context = 'ONBOARD'
+                  AND (CAST(? AS timestamptz) IS NULL OR c.departure_at >= CAST(? AS timestamptz))
+                  AND (CAST(? AS timestamptz) IS NULL OR c.departure_at < CAST(? AS timestamptz))
+                """, supplierId, fromTs, fromTs, toTs, toTs);
+
+        int onshoreAtt = countInt("""
+                SELECT count(*)
+                FROM casms_core.activity_attendance aa
+                JOIN casms_core.cruise_offering co ON co.id = aa.cruise_offering_id
+                JOIN casms_core.cruise c ON c.id = aa.cruise_id
+                WHERE co.supplier_id = ? AND aa.attendance_status = 'ATTENDED' AND aa.location_context = 'ONSHORE'
+                  AND (CAST(? AS timestamptz) IS NULL OR c.departure_at >= CAST(? AS timestamptz))
+                  AND (CAST(? AS timestamptz) IS NULL OR c.departure_at < CAST(? AS timestamptz))
+                """, supplierId, fromTs, fromTs, toTs, toTs);
+
+        var commFin = store.one("""
+                SELECT coalesce(sum(bos.gross_total_vnd), 0) AS gross,
+                       coalesce(sum(bos.commission_total_vnd), 0) AS comm,
+                       coalesce(sum(bos.supplier_payable_total_vnd), 0) AS payable
+                FROM casms_core.booking_offering_snapshot bos
+                JOIN casms_core.booking b ON b.id = bos.booking_id
+                JOIN casms_core.cruise c ON c.id = b.cruise_id
+                WHERE bos.supplier_id = ? AND b.booking_status = 'CONFIRMED'
+                  AND (CAST(? AS timestamptz) IS NULL OR c.departure_at >= CAST(? AS timestamptz))
+                  AND (CAST(? AS timestamptz) IS NULL OR c.departure_at < CAST(? AS timestamptz))
+                """, supplierId, fromTs, fromTs, toTs, toTs);
+        long commGross = longVal(commFin, "gross");
+        long commCommission = longVal(commFin, "comm");
+        long commPayable = longVal(commFin, "payable");
+
+        long crewPayable = countLong("""
+                SELECT coalesce(sum(ct.total_cost_vnd), 0)
+                FROM casms_core.cruise_team ct
+                JOIN casms_core.cruise c ON c.id = ct.cruise_id
+                WHERE ct.supplier_id = ? AND c.status IN ('APPROVED','IN_PROGRESS','COMPLETED')
+                  AND (CAST(? AS timestamptz) IS NULL OR c.departure_at >= CAST(? AS timestamptz))
+                  AND (CAST(? AS timestamptz) IS NULL OR c.departure_at < CAST(? AS timestamptz))
+                """, supplierId, fromTs, fromTs, toTs, toTs);
+
+        long totalPayable = commPayable + crewPayable;
+        long paidVnd = countLong("""
+                SELECT coalesce(sum(p.amount_vnd), 0)
+                FROM casms_core.supplier_settlement_payment p
+                JOIN casms_core.supplier_settlement s ON s.id = p.settlement_id
+                JOIN casms_core.cruise c ON c.id = s.cruise_id
+                WHERE s.supplier_id = ?
+                  AND (CAST(? AS timestamptz) IS NULL OR c.departure_at >= CAST(? AS timestamptz))
+                  AND (CAST(? AS timestamptz) IS NULL OR c.departure_at < CAST(? AS timestamptz))
+                """, supplierId, fromTs, fromTs, toTs, toTs);
+
+        var productBreakdown = store.jdbc.queryForList("""
+                SELECT p.id, p.code, p.name, p.unit, coalesce(sum(sui.quantity), 0) AS qty
+                FROM casms_core.service_usage_item sui
+                JOIN casms_core.service_usage_event sue ON sue.id = sui.usage_event_id
+                JOIN casms_core.cruise_offering co ON co.id = sue.cruise_offering_id
+                JOIN casms_core.product p ON p.id = sui.product_id
+                JOIN casms_core.cruise c ON c.id = sue.cruise_id
+                WHERE co.supplier_id = ? AND sue.reversed = false
+                  AND (CAST(? AS timestamptz) IS NULL OR c.departure_at >= CAST(? AS timestamptz))
+                  AND (CAST(? AS timestamptz) IS NULL OR c.departure_at < CAST(? AS timestamptz))
+                GROUP BY p.id, p.code, p.name, p.unit
+                ORDER BY qty DESC, p.code
+                """, supplierId, fromTs, fromTs, toTs, toTs).stream()
+                .map(r -> new ProductUsageSummary(uuid(r, "id"), string(r, "code"), string(r, "name"),
+                        string(r, "unit"), longVal(r, "qty"))).toList();
+
+        List<SupplierCruiseSummary> cruiseBreakdown = new ArrayList<>();
+        for (var c : cruiseRows) {
+            UUID cid = uuid(c, "id");
+            int cElig = countInt("""
+                    SELECT count(DISTINCT pe.booking_passenger_id)
+                    FROM casms_core.passenger_entitlement pe
+                    JOIN casms_core.cruise_offering co ON co.id = pe.cruise_offering_id
+                    JOIN casms_core.booking b ON b.id = pe.booking_id
+                    WHERE co.cruise_id = ? AND co.supplier_id = ? AND pe.status = 'ACTIVE' AND b.booking_status = 'CONFIRMED'
+                    """, cid, supplierId);
+            int cServ = countInt("""
+                    SELECT count(DISTINCT sue.booking_passenger_id)
+                    FROM casms_core.service_usage_event sue
+                    JOIN casms_core.cruise_offering co ON co.id = sue.cruise_offering_id
+                    WHERE sue.cruise_id = ? AND co.supplier_id = ? AND sue.reversed = false
+                    """, cid, supplierId);
+            int cAtt = countInt("""
+                    SELECT count(DISTINCT aa.booking_passenger_id)
+                    FROM casms_core.activity_attendance aa
+                    JOIN casms_core.cruise_offering co ON co.id = aa.cruise_offering_id
+                    WHERE aa.cruise_id = ? AND co.supplier_id = ? AND aa.attendance_status = 'ATTENDED'
+                    """, cid, supplierId);
+            long cQty = countLong("""
+                    SELECT coalesce(sum(sui.quantity), 0)
+                    FROM casms_core.service_usage_item sui
+                    JOIN casms_core.service_usage_event sue ON sue.id = sui.usage_event_id
+                    JOIN casms_core.cruise_offering co ON co.id = sue.cruise_offering_id
+                    WHERE sue.cruise_id = ? AND co.supplier_id = ? AND sue.reversed = false
+                    """, cid, supplierId);
+            var cf = store.one("""
+                    SELECT coalesce(sum(bos.gross_total_vnd), 0) AS g,
+                           coalesce(sum(bos.commission_total_vnd), 0) AS cm,
+                           coalesce(sum(bos.supplier_payable_total_vnd), 0) AS p
+                    FROM casms_core.booking_offering_snapshot bos
+                    JOIN casms_core.booking b ON b.id = bos.booking_id
+                    WHERE b.cruise_id = ? AND b.booking_status = 'CONFIRMED' AND bos.supplier_id = ?
+                    """, cid, supplierId);
+            cruiseBreakdown.add(new SupplierCruiseSummary(
+                    cid, string(c, "code"), string(c, "status"),
+                    cElig, cServ, ratioPct(cServ, cElig), cAtt, cQty,
+                    longVal(cf, "g"), longVal(cf, "cm"), longVal(cf, "p")));
+        }
+
+        return new SupplierDetailedDashboard(
+                meta(basis, from, to, "COMPLETE", "DISTINCT_PASSENGER_AND_CONFIRMED_SNAPSHOT"),
+                supplierId, string(sup, "name"), string(sup, "kind"),
+                activeOfferings, activeMenus, activeProducts, activeContracts, expiringContracts,
+                upcoming, inProgress, completed,
+                distinctEligible, distinctServed, ratioPct(distinctServed, distinctEligible),
+                validUsageEvents, totalProductQty, ratioAvg(totalProductQty, distinctServed),
+                distinctAttended, onboardAtt, onshoreAtt,
+                commGross, commCommission, commPayable, crewPayable,
+                totalPayable, paidVnd, Math.max(0L, totalPayable - paidVnd),
+                productBreakdown, cruiseBreakdown);
+    }
+
+    // ========================================================================
+    // BE07-07: Finance Officer Dashboard, Supplier Statement & Payables Ledger
+    // ========================================================================
+
+    @Transactional(readOnly = true)
+    FinanceDashboardView financeDashboard(CorePrincipal actor, LocalDate from, LocalDate to, String dateBasis, UUID cruiseId) {
+        store.authorize(actor, FINANCE_OFFICER);
+        String basis = normalizeDateBasis(dateBasis, "PLANNED_DEPARTURE");
+        Instant fromTs = toStartInstant(from);
+        Instant toTs = toEndInstant(to);
+
+        var cruises = store.jdbc.queryForList("""
+                SELECT id, code, status FROM casms_core.cruise
+                WHERE status IN ('APPROVED','IN_PROGRESS','COMPLETED')
+                  AND (CAST(? AS uuid) IS NULL OR id = CAST(? AS uuid))
+                  AND (CAST(? AS timestamptz) IS NULL OR departure_at >= CAST(? AS timestamptz))
+                  AND (CAST(? AS timestamptz) IS NULL OR departure_at < CAST(? AS timestamptz))
+                ORDER BY departure_at DESC
+                """, cruiseId, cruiseId, fromTs, fromTs, toTs, toTs);
+
+        int totalBookings = 0, totalPax = 0, totalCabins = 0;
+        long totalRoomRev = 0L, totalPkgGross = 0L, totalComm = 0L, totalCommPayable = 0L, totalCrewPayable = 0L;
+        long totalEstMgmt = 0L, totalEstOps = 0L, totalVerMgmt = 0L, totalVerOps = 0L;
+        boolean allCompletedAndVerified = !cruises.isEmpty();
+
+        List<CruiseFinanceRow> cruiseRows = new ArrayList<>();
+        for (var c : cruises) {
+            UUID cid = uuid(c, "id");
+            String st = string(c, "status");
+            var bAgg = store.one("""
+                    SELECT count(*) AS cnt,
+                           coalesce(sum(passenger_count), 0) AS pax,
+                           coalesce(sum(room_total_vnd), 0) AS room_rev,
+                           coalesce(sum(package_total_vnd), 0) AS pkg_gross
+                    FROM casms_core.booking
+                    WHERE cruise_id = ? AND booking_status = 'CONFIRMED'
+                    """, cid);
+            int cabs = countInt("""
+                    SELECT count(*) FROM casms_core.booking_room br
+                    JOIN casms_core.booking b ON b.id = br.booking_id
+                    WHERE b.cruise_id = ? AND b.booking_status = 'CONFIRMED' AND br.allocation_status = 'CONFIRMED'
+                    """, cid);
+            var oAgg = store.one("""
+                    SELECT coalesce(sum(bos.commission_total_vnd), 0) AS comm,
+                           coalesce(sum(bos.supplier_payable_total_vnd), 0) AS payable
+                    FROM casms_core.booking_offering_snapshot bos
+                    JOIN casms_core.booking b ON b.id = bos.booking_id
+                    WHERE b.cruise_id = ? AND b.booking_status = 'CONFIRMED'
+                    """, cid);
+            long cCrew = countLong("SELECT coalesce(sum(total_cost_vnd), 0) FROM casms_core.cruise_team WHERE cruise_id = ?", cid);
+
+            var cCosts = store.jdbc.queryForList(
+                    "SELECT cost_group, cost_type, estimated_vnd, actual_vnd, verification_status FROM casms_core.cruise_cost WHERE cruise_id = ?",
+                    cid);
+            long estMgmt = 0L, estOps = 0L, verMgmt = 0L, verOps = 0L;
+            Set<String> verifiedTypes = new HashSet<>();
+            boolean allCostsVerified = !cCosts.isEmpty();
+            for (var cc : cCosts) {
+                boolean mgmt = "MANAGEMENT".equals(string(cc, "cost_group"));
+                long est = longVal(cc, "estimated_vnd");
+                if (mgmt) estMgmt += est; else estOps += est;
+                if ("VERIFIED".equals(string(cc, "verification_status")) && cc.get("actual_vnd") != null) {
+                    long act = longVal(cc, "actual_vnd");
+                    if (mgmt) verMgmt += act; else verOps += act;
+                    verifiedTypes.add(string(cc, "cost_type"));
+                } else {
+                    allCostsVerified = false;
+                }
+            }
+            boolean hasMandatoryCategories = verifiedTypes.containsAll(MANDATORY_COST_TYPES);
+            boolean cruiseRealizedReady = "COMPLETED".equals(st) && allCostsVerified && hasMandatoryCategories;
+            if (!cruiseRealizedReady) allCompletedAndVerified = false;
+
+            int bCnt = intVal(bAgg, "cnt");
+            int pax = intVal(bAgg, "pax");
+            long roomRev = longVal(bAgg, "room_rev");
+            long pkgGross = longVal(bAgg, "pkg_gross");
+            long comm = longVal(oAgg, "comm");
+            long payable = longVal(oAgg, "payable");
+            long compRev = roomRev + comm;
+            Long verTotal = (allCostsVerified && hasMandatoryCategories) ? (verMgmt + verOps) : null;
+            Long actProfit = cruiseRealizedReady ? (compRev - (verMgmt + verOps)) : null;
+
+            totalBookings += bCnt;
+            totalPax += pax;
+            totalCabins += cabs;
+            totalRoomRev += roomRev;
+            totalPkgGross += pkgGross;
+            totalComm += comm;
+            totalCommPayable += payable;
+            totalCrewPayable += cCrew;
+            totalEstMgmt += estMgmt;
+            totalEstOps += estOps;
+            if (cruiseRealizedReady) {
+                totalVerMgmt += verMgmt;
+                totalVerOps += verOps;
+            }
+            cruiseRows.add(new CruiseFinanceRow(cid, string(c, "code"), st, bCnt, pax,
+                    roomRev, pkgGross, comm, compRev, estMgmt + estOps, verTotal, actProfit));
+        }
+
+        long verifiedReceipts = totalRoomRev + totalPkgGross;
+        long unmatchedReceipts = countLong("""
+                SELECT coalesce(sum(received_amount_vnd), 0)
+                FROM casms_core.payment_reconciliation
+                WHERE exception_type IN ('UNMATCHED', 'OVERPAYMENT', 'LATE_PAYMENT')
+                """);
+        long companyRevenue = totalRoomRev + totalComm;
+        Long verifiedMgmtOut = allCompletedAndVerified ? totalVerMgmt : null;
+        Long verifiedOpsOut = allCompletedAndVerified ? totalVerOps : null;
+        Long realizedProfitOut = allCompletedAndVerified ? (companyRevenue - (totalVerMgmt + totalVerOps)) : null;
+
+        var byCabin = store.jdbc.queryForList("""
+                SELECT ct.id, ct.code, count(DISTINCT br.id)::int AS rooms,
+                       count(bp.id)::int AS pax,
+                       coalesce(sum(br.room_price_snapshot_vnd) / greatest(count(bp.id) / greatest(count(DISTINCT br.id), 1), 1), 0) AS rev_unused
+                FROM casms_core.booking_room br
+                JOIN casms_core.booking b ON b.id = br.booking_id
+                JOIN casms_core.cruise c ON c.id = b.cruise_id
+                JOIN casms_core.cruise_cabin cc ON cc.id = br.cruise_cabin_id
+                JOIN casms_core.cabin_type ct ON ct.id = cc.cabin_type_id
+                LEFT JOIN casms_core.booking_passenger bp ON bp.booking_room_id = br.id
+                WHERE b.booking_status = 'CONFIRMED' AND br.allocation_status = 'CONFIRMED'
+                  AND (CAST(? AS uuid) IS NULL OR c.id = CAST(? AS uuid))
+                  AND (CAST(? AS timestamptz) IS NULL OR c.departure_at >= CAST(? AS timestamptz))
+                  AND (CAST(? AS timestamptz) IS NULL OR c.departure_at < CAST(? AS timestamptz))
+                GROUP BY ct.id, ct.code
+                ORDER BY ct.code
+                """, cruiseId, cruiseId, fromTs, fromTs, toTs, toTs).stream().map(r -> {
+            UUID ctId = uuid(r, "id");
+            long exactRoomRev = countLong("""
+                    SELECT coalesce(sum(br.room_price_snapshot_vnd), 0)
+                    FROM casms_core.booking_room br
+                    JOIN casms_core.booking b ON b.id = br.booking_id
+                    JOIN casms_core.cruise c ON c.id = b.cruise_id
+                    JOIN casms_core.cruise_cabin cc ON cc.id = br.cruise_cabin_id
+                    WHERE b.booking_status = 'CONFIRMED' AND br.allocation_status = 'CONFIRMED'
+                      AND cc.cabin_type_id = ?
+                      AND (CAST(? AS uuid) IS NULL OR c.id = CAST(? AS uuid))
+                      AND (CAST(? AS timestamptz) IS NULL OR c.departure_at >= CAST(? AS timestamptz))
+                      AND (CAST(? AS timestamptz) IS NULL OR c.departure_at < CAST(? AS timestamptz))
+                    """, ctId, cruiseId, cruiseId, fromTs, fromTs, toTs, toTs);
+            return new CabinTypeRevenueRow(ctId, string(r, "code"), intVal(r, "rooms"), intVal(r, "pax"), exactRoomRev);
+        }).toList();
+
+        var bySup = store.jdbc.queryForList("""
+                SELECT s.id, s.name,
+                       coalesce(sum(bos.gross_total_vnd), 0) AS g,
+                       coalesce(sum(bos.commission_total_vnd), 0) AS cm,
+                       coalesce(sum(bos.supplier_payable_total_vnd), 0) AS p
+                FROM casms_core.booking_offering_snapshot bos
+                JOIN casms_core.booking b ON b.id = bos.booking_id
+                JOIN casms_core.cruise c ON c.id = b.cruise_id
+                JOIN casms_core.supplier s ON s.id = bos.supplier_id
+                WHERE b.booking_status = 'CONFIRMED'
+                  AND (CAST(? AS uuid) IS NULL OR c.id = CAST(? AS uuid))
+                  AND (CAST(? AS timestamptz) IS NULL OR c.departure_at >= CAST(? AS timestamptz))
+                  AND (CAST(? AS timestamptz) IS NULL OR c.departure_at < CAST(? AS timestamptz))
+                GROUP BY s.id, s.name
+                ORDER BY cm DESC, s.name
+                """, cruiseId, cruiseId, fromTs, fromTs, toTs, toTs).stream()
+                .map(r -> new SupplierCommissionRow(uuid(r, "id"), string(r, "name"),
+                        longVal(r, "g"), longVal(r, "cm"), longVal(r, "p"))).toList();
+
+        Map<String, Long> reconCounts = new LinkedHashMap<>();
+        for (var r : store.jdbc.queryForList("SELECT exception_type, count(*) AS cnt FROM casms_core.payment_reconciliation GROUP BY exception_type")) {
+            reconCounts.put(string(r, "exception_type"), longVal(r, "cnt"));
+        }
+        Map<String, Long> settleCounts = new LinkedHashMap<>();
+        for (var r : store.jdbc.queryForList("SELECT status, count(*) AS cnt FROM casms_core.supplier_settlement GROUP BY status")) {
+            settleCounts.put(string(r, "status"), longVal(r, "cnt"));
+        }
+
+        return new FinanceDashboardView(
+                meta(basis, from, to, allCompletedAndVerified ? "COMPLETE" : "INCOMPLETE",
+                        "COMPANY_REVENUE=ROOM+COMMISSION;ACTUAL_PROFIT_REQUIRES_COMPLETED_AND_VERIFIED_COSTS"),
+                totalBookings, totalPax, totalCabins,
+                verifiedReceipts, unmatchedReceipts,
+                totalRoomRev, totalPkgGross, totalComm, companyRevenue,
+                totalCommPayable, totalCrewPayable,
+                totalEstMgmt, totalEstOps, verifiedMgmtOut, verifiedOpsOut, realizedProfitOut,
+                byCabin, bySup, cruiseRows, reconCounts, settleCounts);
+    }
+
+    @Transactional(readOnly = true)
+    SupplierFinancialStatement supplierFinancialStatement(CorePrincipal actor, UUID supplierId, LocalDate from, LocalDate to) {
+        store.authorize(actor, FINANCE_OFFICER, SUPPLIER);
+        if (actor.role() == SUPPLIER && !supplierId.equals(actor.supplierId())) {
+            throw error(NOT_FOUND);
+        }
+        var d = computeSupplierDetailedDashboard(supplierId, from, to, "PLANNED_DEPARTURE");
+        var settlements = store.jdbc.queryForList(
+                "SELECT id FROM casms_core.supplier_settlement WHERE supplier_id = ? ORDER BY created_at DESC",
+                supplierId).stream().map(r -> loadSettlement(uuid(r, "id"))).toList();
+        long approvedSum = settlements.stream()
+                .filter(s -> List.of("FINALIZED", "PAID").contains(s.status()))
+                .mapToLong(SupplierSettlementView::approvedAmountVnd).sum();
+        return new SupplierFinancialStatement(
+                d.meta(), supplierId, d.supplierName(),
+                d.commercialGrossVnd(), d.commercialCommissionVnd(), d.commercialPayableVnd(),
+                d.crewRentalPayableVnd(), d.totalPayableVnd(), approvedSum,
+                d.settledPaidVnd(), d.outstandingPayableVnd(), settlements);
+    }
+
+    @Transactional(readOnly = true)
+    SupplierPayablesPage supplierPayables(CorePrincipal actor, int page, int size) {
+        store.authorize(actor, FINANCE_OFFICER);
+        if (page < 0 || size < 1 || size > 100) throw error(BAD_REQUEST);
+        var allSuppliers = store.jdbc.queryForList("SELECT id, name, kind FROM casms_core.supplier ORDER BY name");
+        List<SupplierPayableSummaryRow> allRows = new ArrayList<>();
+        long grandAccrued = 0L, grandPaid = 0L, grandOut = 0L;
+        for (var s : allSuppliers) {
+            UUID sid = uuid(s, "id");
+            long commPay = countLong("""
+                    SELECT coalesce(sum(bos.supplier_payable_total_vnd), 0)
+                    FROM casms_core.booking_offering_snapshot bos
+                    JOIN casms_core.booking b ON b.id = bos.booking_id
+                    WHERE bos.supplier_id = ? AND b.booking_status = 'CONFIRMED'
+                    """, sid);
+            long crewPay = countLong("""
+                    SELECT coalesce(sum(ct.total_cost_vnd), 0)
+                    FROM casms_core.cruise_team ct
+                    JOIN casms_core.cruise c ON c.id = ct.cruise_id
+                    WHERE ct.supplier_id = ? AND c.status IN ('APPROVED','IN_PROGRESS','COMPLETED')
+                    """, sid);
+            long accrued = commPay + crewPay;
+            long approved = countLong("""
+                    SELECT coalesce(sum(approved_amount_vnd), 0)
+                    FROM casms_core.supplier_settlement
+                    WHERE supplier_id = ? AND status IN ('FINALIZED','PAID')
+                    """, sid);
+            long paid = countLong("""
+                    SELECT coalesce(sum(p.amount_vnd), 0)
+                    FROM casms_core.supplier_settlement_payment p
+                    JOIN casms_core.supplier_settlement st ON st.id = p.settlement_id
+                    WHERE st.supplier_id = ?
+                    """, sid);
+            long out = Math.max(0L, accrued - paid);
+            grandAccrued += accrued;
+            grandPaid += paid;
+            grandOut += out;
+            allRows.add(new SupplierPayableSummaryRow(sid, string(s, "name"), string(s, "kind"),
+                    accrued, approved, paid, out));
+        }
+        int start = Math.min(page * size, allRows.size());
+        int end = Math.min(start + size, allRows.size());
+        return new SupplierPayablesPage(
+                meta("ALL_TIME", null, null, "COMPLETE", "TOTALS_INVARIANT_ACROSS_PAGINATION"),
+                grandAccrued, grandPaid, grandOut, allRows.size(), page, size, allRows.subList(start, end));
+    }
+
+    // ========================================================================
+    // BE07-08..14: Remaining 6 Role Dashboards
+    // ========================================================================
+
+    @Transactional(readOnly = true)
+    CruiseManagerDashboardView cruiseManagerDashboard(CorePrincipal actor) {
+        store.authorize(actor, CRUISE_MANAGER);
+        var rows = store.jdbc.queryForList("""
+                SELECT c.id, c.code, c.title, c.status, c.departure_at
+                FROM casms_core.cruise c
+                JOIN casms_core.cruise_manager cm ON cm.cruise_id = c.id
+                WHERE cm.manager_user_id = ? AND cm.assignment_type = 'CRUISE_MANAGER' AND cm.active = true
+                ORDER BY c.departure_at DESC
+                """, actor.id());
+        int draft = 0, pending = 0, approved = 0, inProg = 0, completed = 0;
+        List<CruiseManagerItem> items = new ArrayList<>();
+        for (var r : rows) {
+            UUID cid = uuid(r, "id");
+            String st = string(r, "status");
+            switch (st) {
+                case "DRAFT" -> draft++;
+                case "PENDING_APPROVAL" -> pending++;
+                case "APPROVED" -> approved++;
+                case "IN_PROGRESS" -> inProg++;
+                case "COMPLETED" -> completed++;
+                default -> {}
+            }
+            long estCost = countLong("SELECT coalesce(sum(estimated_vnd), 0) FROM casms_core.cruise_cost WHERE cruise_id = ?", cid);
+            long roomRev = countLong("SELECT coalesce(sum(room_total_vnd), 0) FROM casms_core.booking WHERE cruise_id = ? AND booking_status = 'CONFIRMED'", cid);
+            long commRev = countLong("""
+                    SELECT coalesce(sum(bos.commission_total_vnd), 0)
+                    FROM casms_core.booking_offering_snapshot bos
+                    JOIN casms_core.booking b ON b.id = bos.booking_id
+                    WHERE b.cruise_id = ? AND b.booking_status = 'CONFIRMED'
+                    """, cid);
+            items.add(new CruiseManagerItem(cid, string(r, "code"), string(r, "title"), st,
+                    instant(r, "departure_at"), estCost, roomRev, commRev));
+        }
+        return new CruiseManagerDashboardView(
+                meta("PLANNED_DEPARTURE", null, null, "COMPLETE", "OWN_ASSIGNED_CRUISES_ONLY"),
+                draft, pending, approved, inProg, completed, items);
+    }
+
+    @Transactional(readOnly = true)
+    OperationsDashboardView operationsDashboard(CorePrincipal actor) {
+        store.authorize(actor, OPERATIONS_MANAGER);
+        var rows = store.jdbc.queryForList("SELECT id, code, status, sale_control, departure_at FROM casms_core.cruise ORDER BY departure_at DESC");
+        int queue = 0, openSale = 0, inProg = 0, completed = 0, totalReviews = 0;
+        List<OperationsCruiseItem> items = new ArrayList<>();
+        for (var r : rows) {
+            UUID cid = uuid(r, "id");
+            String st = string(r, "status");
+            String sc = string(r, "sale_control");
+            if ("PENDING_APPROVAL".equals(st)) queue++;
+            if ("OPEN".equals(sc)) openSale++;
+            if ("IN_PROGRESS".equals(st)) inProg++;
+            if ("COMPLETED".equals(st)) completed++;
+            var insp = store.jdbc.queryForList("SELECT status FROM casms_core.ship_inspection WHERE cruise_id = ?", cid);
+            String inspStatus = insp.isEmpty() ? "NONE" : string(insp.getFirst(), "status");
+            boolean hasAsm = countInt("SELECT count(*) FROM casms_core.cruise_manager WHERE cruise_id = ? AND assignment_type = 'ACTIVITY_SERVICE_MANAGER' AND active = true", cid) == 1;
+            boolean hasStaff = countInt("SELECT count(*) FROM casms_core.cruise_manager WHERE cruise_id = ? AND assignment_type = 'STAFF_MANAGER' AND active = true", cid) == 1;
+            int reviews = countInt("SELECT count(*) FROM casms_core.offline_event_inbox WHERE cruise_id = ? AND status = 'NEEDS_REVIEW'", cid);
+            totalReviews += reviews;
+            items.add(new OperationsCruiseItem(cid, string(r, "code"), st, sc, instant(r, "departure_at"),
+                    inspStatus, hasAsm, hasStaff, reviews));
+        }
+        return new OperationsDashboardView(
+                meta("PLANNED_DEPARTURE", null, null, "COMPLETE", "OPERATIONAL_OVERSIGHT"),
+                queue, openSale, inProg, completed, totalReviews, items);
+    }
+
+    @Transactional(readOnly = true)
+    ShipManagerDashboardView shipManagerDashboard(CorePrincipal actor) {
+        store.authorize(actor, SHIP_MANAGER);
+        var ships = store.jdbc.queryForList("""
+                SELECT s.id, s.code, s.name, s.status
+                FROM casms_core.ship s
+                WHERE casms_core.manages_ship(?, s.id)
+                ORDER BY s.name
+                """, actor.id());
+        int totalCabins = 0, totalPos = 0, totalPendingInsp = 0;
+        List<ShipManagerShipItem> items = new ArrayList<>();
+        for (var s : ships) {
+            UUID sid = uuid(s, "id");
+            int cabs = countInt("SELECT count(*) FROM casms_core.ship_cabin WHERE ship_id = ? AND status = 'ACTIVE'", sid);
+            int pos = countInt("SELECT count(*) FROM casms_core.pos_device WHERE ship_id = ? AND status = 'ACTIVE'", sid);
+            int pInsp = countInt("SELECT count(*) FROM casms_core.ship_inspection WHERE ship_id = ? AND status <> 'READY'", sid);
+            totalCabins += cabs;
+            totalPos += pos;
+            totalPendingInsp += pInsp;
+            items.add(new ShipManagerShipItem(sid, string(s, "code"), string(s, "name"), string(s, "status"),
+                    cabs, pos, pInsp));
+        }
+        return new ShipManagerDashboardView(
+                meta("AS_OF", null, null, "COMPLETE", "ASSIGNED_SHIPS_ONLY"),
+                items.size(), totalCabins, totalPos, totalPendingInsp, items);
+    }
+
+    @Transactional(readOnly = true)
+    StaffManagerDashboardView staffManagerDashboard(CorePrincipal actor) {
+        store.authorize(actor, STAFF_MANAGER);
+        var cruises = store.jdbc.queryForList("""
+                SELECT c.id, c.code, c.title, c.status
+                FROM casms_core.cruise c
+                JOIN casms_core.cruise_manager cm ON cm.cruise_id = c.id
+                WHERE cm.manager_user_id = ? AND cm.assignment_type = 'STAFF_MANAGER' AND cm.active = true
+                ORDER BY c.departure_at DESC
+                """, actor.id());
+        int totConf = 0, totIn = 0, totRev = 0;
+        List<StaffManagerCruiseItem> items = new ArrayList<>();
+        for (var c : cruises) {
+            UUID cid = uuid(c, "id");
+            int conf = countInt("SELECT coalesce(sum(passenger_count), 0) FROM casms_core.booking WHERE cruise_id = ? AND booking_status = 'CONFIRMED'", cid);
+            int checkedIn = countInt("""
+                    SELECT count(*) FROM casms_core.booking_passenger bp
+                    JOIN casms_core.booking b ON b.id = bp.booking_id
+                    WHERE b.cruise_id = ? AND b.booking_status = 'CONFIRMED' AND bp.checkin_status = 'CHECKED_IN'
+                    """, cid);
+            int usage = countInt("SELECT count(*) FROM casms_core.service_usage_event WHERE cruise_id = ? AND reversed = false", cid);
+            int att = countInt("SELECT count(*) FROM casms_core.activity_attendance WHERE cruise_id = ? AND attendance_status = 'ATTENDED'", cid);
+            int rev = countInt("SELECT count(*) FROM casms_core.offline_event_inbox WHERE cruise_id = ? AND status = 'NEEDS_REVIEW'", cid);
+            totConf += conf;
+            totIn += checkedIn;
+            totRev += rev;
+            items.add(new StaffManagerCruiseItem(cid, string(c, "code"), string(c, "title"), string(c, "status"),
+                    conf, checkedIn, Math.max(0, conf - checkedIn), usage, att, rev));
+        }
+        return new StaffManagerDashboardView(
+                meta("AS_OF", null, null, "COMPLETE", "ASSIGNED_CRUISES_ONBOARD_OPS_ONLY"),
+                items.size(), totConf, totIn, totRev, items);
+    }
+
+    @Transactional(readOnly = true)
+    AdminDashboardView adminDashboard(CorePrincipal actor) {
+        store.authorize(actor, ADMIN);
+        long total = countLong("SELECT count(*) FROM casms_core.app_user");
+        Map<String, Long> byRole = new LinkedHashMap<>();
+        for (HumanRole r : HumanRole.values()) byRole.put(r.name(), 0L);
+        for (var row : store.jdbc.queryForList("SELECT role, count(*) AS cnt FROM casms_core.app_user GROUP BY role")) {
+            byRole.put(string(row, "role"), longVal(row, "cnt"));
+        }
+        Map<String, Long> byStatus = new LinkedHashMap<>();
+        for (var row : store.jdbc.queryForList("SELECT status, count(*) AS cnt FROM casms_core.app_user GROUP BY status")) {
+            byStatus.put(string(row, "status"), longVal(row, "cnt"));
+        }
+        long activeCruiseAssign = countLong("SELECT count(*) FROM casms_core.cruise_manager WHERE active = true");
+        long activeShipAssign = countLong("SELECT count(*) FROM casms_core.ship_manager_assignment WHERE assignment_status = 'ACTIVE'");
+        return new AdminDashboardView(
+                meta("AS_OF", null, null, "COMPLETE", "IAM_AND_SYSTEM_ADMIN_ONLY_NO_SECRETS"),
+                total, byRole, byStatus, activeCruiseAssign, activeShipAssign, "AUTH_VERSION_TRACKED_NO_LOGIN_HISTORY_TABLE");
+    }
+
+    @Transactional(readOnly = true)
+    PassengerWorkspaceView passengerWorkspace(CorePrincipal actor) {
+        store.authorize(actor, PASSENGER);
+        var rows = store.jdbc.queryForList("""
+                SELECT b.id, b.booking_code, b.cruise_id, c.code AS cruise_code, c.title AS cruise_title,
+                       c.status AS cruise_status, c.departure_at, c.return_at,
+                       b.booking_status, b.payment_status, b.passenger_count, b.total_amount_vnd,
+                       bps.package_name_snapshot
+                FROM casms_core.booking b
+                JOIN casms_core.cruise c ON c.id = b.cruise_id
+                JOIN casms_core.booking_package_snapshot bps ON bps.booking_id = b.id
+                WHERE b.booker_user_id = ?
+                ORDER BY c.departure_at DESC
+                """, actor.id());
+        int upcoming = 0, completed = 0;
+        List<PassengerBookingSummary> items = new ArrayList<>();
+        for (var r : rows) {
+            UUID bid = uuid(r, "id");
+            String cst = string(r, "cruise_status");
+            if ("COMPLETED".equals(cst)) completed++;
+            else if (List.of("APPROVED", "IN_PROGRESS").contains(cst)) upcoming++;
+            int ents = countInt("SELECT count(*) FROM casms_core.passenger_entitlement WHERE booking_id = ? AND status = 'ACTIVE'", bid);
+            items.add(new PassengerBookingSummary(
+                    bid, string(r, "booking_code"), uuid(r, "cruise_id"), string(r, "cruise_code"),
+                    string(r, "cruise_title"), cst, instant(r, "departure_at"), instant(r, "return_at"),
+                    string(r, "booking_status"), string(r, "payment_status"), intVal(r, "passenger_count"),
+                    longVal(r, "total_amount_vnd"), string(r, "package_name_snapshot"), ents));
+        }
+        return new PassengerWorkspaceView(
+                meta("PLANNED_DEPARTURE", null, null, "COMPLETE", "OWN_BOOKINGS_NO_INTERNAL_FINANCIALS"),
+                upcoming, completed, items);
+    }
+
+    // ========================================================================
+    // Helpers
+    // ========================================================================
+
+    private SupplierSettlementView loadSettlement(UUID id) {
+        var s = store.one("SELECT * FROM casms_core.supplier_settlement WHERE id = ?", id);
+        var lines = store.jdbc.queryForList(
+                "SELECT * FROM casms_core.supplier_settlement_line WHERE settlement_id = ? ORDER BY created_at, id", id)
+                .stream().map(r -> new SettlementLineView(
+                        uuid(r, "id"), string(r, "source_type"), uuid(r, "source_ref_id"), string(r, "description"),
+                        longVal(r, "gross_vnd"), longVal(r, "commission_vnd"), longVal(r, "payable_vnd"),
+                        string(r, "adjustment_reason"), uuid(r, "created_by"), instant(r, "created_at")
+                )).toList();
+        var payments = store.jdbc.queryForList(
+                "SELECT * FROM casms_core.supplier_settlement_payment WHERE settlement_id = ? ORDER BY payment_date, recorded_at", id)
+                .stream().map(r -> new SettlementPaymentView(
+                        uuid(r, "id"), uuid(r, "client_payment_id"), longVal(r, "amount_vnd"),
+                        ((Date) r.get("payment_date")).toLocalDate(), string(r, "evidence_ref"),
+                        string(r, "note"), uuid(r, "recorded_by"), instant(r, "recorded_at")
+                )).toList();
+        long approved = longVal(s, "approved_amount_vnd");
+        long paid = payments.stream().mapToLong(SettlementPaymentView::amountVnd).sum();
+        long out = Math.max(0L, approved - paid);
+        String progress = paid == 0 ? "UNPAID" : (paid >= approved ? "PAID" : "PARTIALLY_PAID");
+        return new SupplierSettlementView(
+                id, string(s, "settlement_code"), uuid(s, "cruise_id"), uuid(s, "supplier_id"),
+                string(s, "settlement_type"), string(s, "status"), progress,
+                longVal(s, "gross_amount_vnd"), longVal(s, "commission_amount_vnd"),
+                longVal(s, "payable_amount_vnd"), longVal(s, "adjustment_amount_vnd"), approved,
+                paid, out, longVal(s, "revision"), uuid(s, "created_by"), instant(s, "created_at"),
+                uuid(s, "finalized_by"), instant(s, "finalized_at"), lines, payments);
+    }
+
+    private void recordCostHistory(UUID costId, UUID cruiseId, String action, Long prevActual, Long newActual,
+                                   String prevStatus, String newStatus, String evidenceRef, String note,
+                                   UUID actorId, Instant occurredAt) {
+        store.jdbc.update("""
+                INSERT INTO casms_core.cruise_cost_history(
+                    id, cruise_cost_id, cruise_id, action, previous_actual_vnd, new_actual_vnd,
+                    previous_status, new_status, evidence_ref, note, actor_user_id, occurred_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, UUID.randomUUID(), costId, cruiseId, action, prevActual, newActual,
+                prevStatus, newStatus, evidenceRef, note, actorId, Timestamp.from(occurredAt));
+    }
+
+    private CruiseCostVerificationView toCostVerificationView(Map<String, Object> r) {
+        return new CruiseCostVerificationView(
+                uuid(r, "id"), uuid(r, "cruise_id"), string(r, "cost_group"), string(r, "cost_type"),
+                string(r, "description"), longVal(r, "estimated_vnd"), longOrNull(r, "actual_vnd"),
+                string(r, "verification_status"), string(r, "evidence_ref"),
+                uuid(r, "submitted_by"), instant(r, "submitted_at"),
+                uuid(r, "verified_by"), instant(r, "verified_at"),
+                string(r, "return_reason"), longVal(r, "revision"));
+    }
+
+    private ReportMetadata meta(String basis, LocalDate from, LocalDate to, String completeness, String semantics) {
+        return new ReportMetadata(basis, from == null ? null : from.toString(), to == null ? null : to.toString(),
+                "Asia/Ho_Chi_Minh", "VND", clock.now(), completeness, semantics);
+    }
+
+    private static String normalizeDateBasis(String basis, String def) {
+        if (basis == null || basis.isBlank()) return def;
+        return basis.trim().toUpperCase(Locale.ROOT);
+    }
+
+    private static Instant toStartInstant(LocalDate d) {
+        return d == null ? null : d.atStartOfDay(VN_ZONE).toInstant();
+    }
+
+    private static Instant toEndInstant(LocalDate d) {
+        return d == null ? null : d.atStartOfDay(VN_ZONE).toInstant();
+    }
+
+    private static BigDecimal ratioPct(int num, int den) {
+        if (den == 0) return null;
+        return BigDecimal.valueOf(num).multiply(BigDecimal.valueOf(100))
+                .divide(BigDecimal.valueOf(den), 2, RoundingMode.HALF_UP);
+    }
+
+    private static BigDecimal ratioAvg(long num, int den) {
+        if (den == 0) return null;
+        return BigDecimal.valueOf(num).divide(BigDecimal.valueOf(den), 2, RoundingMode.HALF_UP);
+    }
+
+    private int countInt(String sql, Object... args) {
+        Integer v = store.jdbc.queryForObject(sql, Integer.class, args);
+        return v == null ? 0 : v;
+    }
+
+    private long countLong(String sql, Object... args) {
+        Long v = store.jdbc.queryForObject(sql, Long.class, args);
+        return v == null ? 0L : v;
+    }
+
+    private static String trimOrNull(String v) { return (v == null || v.isBlank()) ? null : v.trim(); }
+    private static UUID uuid(Map<String, Object> r, String k) { return (UUID) r.get(k); }
+    private static String string(Map<String, Object> r, String k) { return r.get(k) == null ? null : r.get(k).toString(); }
+    private static int intVal(Map<String, Object> r, String k) { return ((Number) r.get(k)).intValue(); }
+    private static long longVal(Map<String, Object> r, String k) { return ((Number) r.get(k)).longValue(); }
+    private static Long longOrNull(Map<String, Object> r, String k) { return r.get(k) == null ? null : ((Number) r.get(k)).longValue(); }
+    private static Instant instant(Map<String, Object> r, String k) {
+        Object v = r.get(k);
+        return v == null ? null : ((Timestamp) v).toInstant();
+    }
+}

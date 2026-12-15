@@ -1,0 +1,133 @@
+package com.casms.coreiam;
+
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+final class ReportingSettlementDtos {
+
+    record ReportMetadata(String dateBasis, String from, String to, String timezone,
+                          String currency, Instant asOf, String dataCompleteness, String metricSemantics) {}
+
+    // --- BE07-05: Actual Cost Verification ---
+    record ActualCostSubmitRequest(Long actualVnd, String evidenceRef, String note) {}
+    record ActualCostVerifyRequest(Long revision, String note) {}
+    record ActualCostReturnRequest(Long revision, String reason) {}
+    record CruiseCostVerificationView(UUID id, UUID cruiseId, String costGroup, String costType, String description,
+                                      long estimatedVnd, Long actualVnd, String verificationStatus,
+                                      String evidenceRef, UUID submittedBy, Instant submittedAt,
+                                      UUID verifiedBy, Instant verifiedAt, String returnReason, long revision) {}
+
+    // --- BE07-06: Supplier Settlement ---
+    record SettlementFinalizeRequest(Long revision) {}
+    record SettlementPaymentRequest(UUID clientPaymentId, Long amountVnd, LocalDate paymentDate,
+                                    String evidenceRef, String note) {}
+    record SettlementAdjustmentRequest(Long revision, Long amountVnd, String reason) {}
+    record SettlementLineView(UUID id, String sourceType, UUID sourceRefId, String description,
+                              long grossVnd, long commissionVnd, long payableVnd, String adjustmentReason,
+                              UUID createdBy, Instant createdAt) {}
+    record SettlementPaymentView(UUID id, UUID clientPaymentId, long amountVnd, LocalDate paymentDate,
+                                 String evidenceRef, String note, UUID recordedBy, Instant recordedAt) {}
+    record SupplierSettlementView(UUID id, String settlementCode, UUID cruiseId, UUID supplierId,
+                                  String settlementType, String status, String paymentProgressStatus,
+                                  long grossAmountVnd, long commissionAmountVnd, long payableAmountVnd,
+                                  long adjustmentAmountVnd, long approvedAmountVnd,
+                                  long paidAmountVnd, long outstandingAmountVnd,
+                                  long revision, UUID createdBy, Instant createdAt,
+                                  UUID finalizedBy, Instant finalizedAt,
+                                  List<SettlementLineView> lines, List<SettlementPaymentView> payments) {}
+
+    // --- BE07-04 & BE07-12: Supplier & ASM Detailed Dashboard (Single Canonical Engine) ---
+    record ProductUsageSummary(UUID productId, String productCode, String productName, String unit, long totalQuantity) {}
+    record SupplierCruiseSummary(UUID cruiseId, String cruiseCode, String cruiseStatus,
+                                 int eligiblePassengers, int servedPassengers, BigDecimal utilizationPercent,
+                                 int attendedPassengers, long productQuantity,
+                                 long grossVnd, long commissionVnd, long payableVnd) {}
+    record SupplierDetailedDashboard(ReportMetadata meta, UUID supplierId, String supplierName, String supplierKind,
+                                     int activeOfferings, int activeMenus, int activeProducts,
+                                     int activeContracts, int expiringContracts,
+                                     int upcomingCruises, int inProgressCruises, int completedCruises,
+                                     int distinctEligiblePassengers, int distinctServedPassengers,
+                                     BigDecimal utilizationPercent, int validUsageEvents,
+                                     long totalProductQuantity, BigDecimal avgQuantityPerServedPassenger,
+                                     int distinctAttendedPassengers, int onboardAttendanceEvents,
+                                     int onshoreAttendanceEvents,
+                                     long commercialGrossVnd, long commercialCommissionVnd,
+                                     long commercialPayableVnd, long crewRentalPayableVnd,
+                                     long totalPayableVnd, long settledPaidVnd, long outstandingPayableVnd,
+                                     List<ProductUsageSummary> productBreakdown,
+                                     List<SupplierCruiseSummary> cruiseBreakdown) {}
+
+    // --- BE07-07: Finance Officer Dashboard & Supplier Statement ---
+    record CabinTypeRevenueRow(UUID cabinTypeId, String cabinTypeCode, int soldCabins, int passengers, long roomRevenueVnd) {}
+    record SupplierCommissionRow(UUID supplierId, String supplierName, long grossVnd, long commissionVnd, long payableVnd) {}
+    record CruiseFinanceRow(UUID cruiseId, String cruiseCode, String status, int confirmedBookings, int paidPassengers,
+                            long roomRevenueVnd, long packageGrossVnd, long companyCommissionVnd,
+                            long companyRevenueVnd, long estimatedCostVnd, Long verifiedActualCostVnd, Long actualProfitVnd) {}
+    record FinanceDashboardView(ReportMetadata meta, int confirmedBookings, int paidPassengers, int soldCabins,
+                                long verifiedReceiptsVnd, long unmatchedReceiptsVnd,
+                                long roomRevenueVnd, long packageGrossVnd, long companyCommissionVnd,
+                                long companyRevenueVnd, long commercialSupplierPayableVnd, long crewSupplierPayableVnd,
+                                long estimatedManagementCostVnd, long estimatedOperatingCostVnd,
+                                Long verifiedManagementCostVnd, Long verifiedOperatingCostVnd, Long realizedProfitVnd,
+                                List<CabinTypeRevenueRow> revenueByCabinType,
+                                List<SupplierCommissionRow> commissionBySupplier,
+                                List<CruiseFinanceRow> revenueByCruise,
+                                Map<String, Long> reconciliationCounts,
+                                Map<String, Long> settlementStatusCounts) {}
+    record SupplierFinancialStatement(ReportMetadata meta, UUID supplierId, String supplierName,
+                                      long commercialGrossVnd, long commercialCommissionVnd,
+                                      long commercialPayableVnd, long crewRentalPayableVnd,
+                                      long totalPayableVnd, long approvedSettlementVnd,
+                                      long paidVnd, long outstandingVnd,
+                                      List<SupplierSettlementView> settlements) {}
+    record SupplierPayableSummaryRow(UUID supplierId, String supplierName, String supplierKind,
+                                     long accruedPayableVnd, long approvedSettlementVnd,
+                                     long paidVnd, long outstandingVnd) {}
+    record SupplierPayablesPage(ReportMetadata meta, long totalAccruedPayableVnd, long totalPaidVnd,
+                                long totalOutstandingVnd, long totalSuppliers, int page, int size,
+                                List<SupplierPayableSummaryRow> items) {}
+
+    // --- BE07-08..14: Remaining 6 Role Dashboards ---
+    record CruiseManagerItem(UUID cruiseId, String code, String title, String status, Instant departureAt,
+                             long estimatedCostVnd, long confirmedRoomRevenueVnd, long confirmedCommissionVnd) {}
+    record CruiseManagerDashboardView(ReportMetadata meta, int draftCount, int pendingApprovalCount,
+                                      int approvedCount, int inProgressCount, int completedCount,
+                                      List<CruiseManagerItem> cruises) {}
+
+    record OperationsCruiseItem(UUID cruiseId, String code, String status, String saleControl,
+                                Instant departureAt, String inspectionStatus,
+                                boolean hasAsm, boolean hasStaffManager, int openOfflineReviews) {}
+    record OperationsDashboardView(ReportMetadata meta, int approvalQueueCount, int openSaleCount,
+                                   int inProgressCount, int completedCount, int totalOpenOfflineReviews,
+                                   List<OperationsCruiseItem> cruises) {}
+
+    record ShipManagerShipItem(UUID shipId, String code, String name, String status,
+                               int activeCabins, int posDeviceCount, int pendingInspections) {}
+    record ShipManagerDashboardView(ReportMetadata meta, int managedShipCount, int totalActiveCabins,
+                                    int totalPosDevices, int pendingInspectionsCount,
+                                    List<ShipManagerShipItem> ships) {}
+
+    record StaffManagerCruiseItem(UUID cruiseId, String code, String title, String status,
+                                  int confirmedPassengers, int checkedInPassengers, int notCheckedInPassengers,
+                                  int validUsageEvents, int attendanceEvents, int openOfflineReviews) {}
+    record StaffManagerDashboardView(ReportMetadata meta, int assignedCruiseCount,
+                                     int totalConfirmedPassengers, int totalCheckedInPassengers,
+                                     int totalOpenOfflineReviews, List<StaffManagerCruiseItem> cruises) {}
+
+    record AdminDashboardView(ReportMetadata meta, long totalAccounts, Map<String, Long> accountsByRole,
+                              Map<String, Long> accountsByStatus, long activeCruiseAssignments,
+                              long activeShipAssignments, String loginAuditStatus) {}
+
+    record PassengerBookingSummary(UUID bookingId, String bookingCode, UUID cruiseId, String cruiseCode,
+                                   String cruiseTitle, String cruiseStatus, Instant departureAt, Instant returnAt,
+                                   String bookingStatus, String paymentStatus, int passengerCount,
+                                   long totalAmountVnd, String packageName, int entitlementCount) {}
+    record PassengerWorkspaceView(ReportMetadata meta, int upcomingTripsCount, int completedTripsCount,
+                                  List<PassengerBookingSummary> bookings) {}
+
+    private ReportingSettlementDtos() {}
+}

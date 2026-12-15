@@ -1,0 +1,449 @@
+package com.casms.coreiam;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.Id;
+import jakarta.persistence.IdClass;
+import jakarta.persistence.Table;
+import java.io.Serializable;
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.util.Objects;
+import java.util.UUID;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
+
+// These mappings let Hibernate validate the schema used by the fleet JDBC services.
+
+@Entity
+@Table(schema = "casms_core", name = "destination")
+class DestinationMapping {
+    @Id
+    @Column(name = "id", nullable = false)
+    private UUID id;
+    @Column(name = "port_id", nullable = false)
+    private UUID portId;
+    @Column(name = "code", nullable = false, length = 60)
+    private String code;
+    @Column(name = "name", nullable = false, length = 200)
+    private String name;
+    @Column(name = "details", length = 2000)
+    private String details;
+    @Column(name = "created_by", nullable = false)
+    private UUID createdBy;
+    @Column(name = "created_at", nullable = false)
+    private Instant createdAt;
+
+    protected DestinationMapping() {}
+}
+
+@Entity
+@Table(schema = "casms_core", name = "ship_model_asset_blob")
+class ShipModelAssetBlobMapping {
+    @Id
+    @Column(name = "sha256", nullable = false, length = 64)
+    private String sha256;
+    @Column(name = "mime_type", nullable = false, length = 100)
+    private String mimeType;
+    @Column(name = "byte_length", nullable = false)
+    private long byteLength;
+    @Column(name = "content", nullable = false)
+    private byte[] content;
+    @Column(name = "created_by", nullable = false)
+    private UUID createdBy;
+    @Column(name = "created_at", nullable = false)
+    private Instant createdAt;
+
+    protected ShipModelAssetBlobMapping() {}
+}
+
+@Entity
+@Table(schema = "casms_core", name = "ship_model_version_asset")
+class ShipModelVersionAssetMapping {
+    @Id
+    @Column(name = "model_version_id", nullable = false)
+    private UUID modelVersionId;
+    @Column(name = "asset_reference", nullable = false, length = 200)
+    private String assetReference;
+    @Column(name = "asset_sha256", nullable = false, length = 64)
+    private String assetSha256;
+    @Column(name = "scene_node_count", nullable = false)
+    private int sceneNodeCount;
+    @Column(name = "verified_by", nullable = false)
+    private UUID verifiedBy;
+    @Column(name = "verified_at", nullable = false)
+    private Instant verifiedAt;
+
+    protected ShipModelVersionAssetMapping() {}
+}
+
+@Entity
+@Table(schema = "casms_core", name = "fleet_capability")
+@IdClass(FleetCapabilityMapping.Key.class)
+class FleetCapabilityMapping {
+    @Id
+    @Column(name = "user_id", nullable = false)
+    private UUID userId;
+    @Id
+    @Column(name = "capability", nullable = false, length = 32)
+    private String capability;
+    @Column(name = "granted_at", nullable = false)
+    private Instant grantedAt;
+    @Column(name = "granted_by")
+    private UUID grantedBy;
+
+    protected FleetCapabilityMapping() {}
+
+    public static class Key implements Serializable {
+        public UUID userId;
+        public String capability;
+
+        @Override public boolean equals(Object other) {
+            return other instanceof Key key && Objects.equals(userId, key.userId) && Objects.equals(capability, key.capability);
+        }
+
+        @Override public int hashCode() {
+            return Objects.hash(userId, capability);
+        }
+    }
+}
+
+@Entity
+@Table(schema = "casms_core", name = "offering_placement")
+class OfferingPlacementMapping {
+    @Id
+    @Column(name = "id", nullable = false)
+    private UUID id;
+    @Column(name = "offering_id", nullable = false)
+    private UUID offeringId;
+    @Column(name = "ship_id")
+    private UUID shipId;
+    @Column(name = "ship_area_id")
+    private UUID shipAreaId;
+    @Column(name = "destination_id")
+    private UUID destinationId;
+    @Column(name = "operating_conditions", length = 2000)
+    private String operatingConditions;
+    @Column(name = "created_by", nullable = false)
+    private UUID createdBy;
+    @Column(name = "created_at", nullable = false)
+    private Instant createdAt;
+
+    protected OfferingPlacementMapping() {}
+}
+
+@Entity
+@Table(schema = "casms_core", name = "port")
+class PortMapping {
+    @Id
+    @Column(name = "id", nullable = false)
+    private UUID id;
+    @Column(name = "code", nullable = false, length = 60)
+    private String code;
+    @Column(name = "name", nullable = false, length = 200)
+    private String name;
+    @Column(name = "country_code", nullable = false, length = 2)
+    private String countryCode;
+    @Column(name = "point_kind", nullable = false, length = 24)
+    private String pointKind;
+    @Column(name = "shore_access_confirmed", nullable = false)
+    private boolean shoreAccessConfirmed;
+    @Column(name = "latitude", precision = 9, scale = 6)
+    private BigDecimal latitude;
+    @Column(name = "longitude", precision = 9, scale = 6)
+    private BigDecimal longitude;
+    @Column(name = "status", nullable = false, length = 24)
+    private String status;
+    @Column(name = "source_reference", length = 500)
+    private String sourceReference;
+    @Column(name = "confirmed_by_external", length = 200)
+    private String confirmedByExternal;
+    @Column(name = "confirmed_at")
+    private Instant confirmedAt;
+    @Column(name = "revision", nullable = false)
+    private long revision;
+    @Column(name = "created_by", nullable = false)
+    private UUID createdBy;
+    @Column(name = "created_at", nullable = false)
+    private Instant createdAt;
+    @Column(name = "updated_by")
+    private UUID updatedBy;
+    @Column(name = "updated_at", nullable = false)
+    private Instant updatedAt;
+
+    protected PortMapping() {}
+}
+
+@Entity
+@Table(schema = "casms_core", name = "pos_device")
+class PosDeviceMapping {
+    @Id
+    @Column(name = "id", nullable = false)
+    private UUID id;
+    @Column(name = "ship_id", nullable = false)
+    private UUID shipId;
+    @Column(name = "code", nullable = false, length = 60)
+    private String code;
+    @Column(name = "serial_number", nullable = false, length = 60)
+    private String serialNumber;
+    @Column(name = "device_type", nullable = false, length = 60)
+    private String deviceType;
+    @Column(name = "device_model", length = 200)
+    private String deviceModel;
+    @Column(name = "status", nullable = false, length = 16)
+    private String status;
+    @Column(name = "revision", nullable = false)
+    private Long revision;
+    @Column(name = "created_by", nullable = false)
+    private UUID createdBy;
+    @Column(name = "created_at", nullable = false)
+    private Instant createdAt;
+    @Column(name = "updated_by", nullable = false)
+    private UUID updatedBy;
+    @Column(name = "updated_at", nullable = false)
+    private Instant updatedAt;
+
+    protected PosDeviceMapping() {}
+}
+
+@Entity
+@Table(schema = "casms_core", name = "pos_placement")
+class PosPlacementMapping {
+    @Id
+    @Column(name = "id", nullable = false)
+    private UUID id;
+    @Column(name = "device_id", nullable = false)
+    private UUID deviceId;
+    @Column(name = "ship_id", nullable = false)
+    private UUID shipId;
+    @Column(name = "ship_area_id", nullable = false)
+    private UUID shipAreaId;
+    @Column(name = "placed_at", nullable = false)
+    private Instant placedAt;
+    @Column(name = "placed_by", nullable = false)
+    private UUID placedBy;
+    @Column(name = "released_at")
+    private Instant releasedAt;
+    @Column(name = "released_by")
+    private UUID releasedBy;
+
+    protected PosPlacementMapping() {}
+}
+
+@Entity
+@Table(schema = "casms_core", name = "ship")
+class ShipMapping {
+    @Id
+    @Column(name = "id", nullable = false)
+    private UUID id;
+    @Column(name = "code", nullable = false, length = 60)
+    private String code;
+    @Column(name = "name", nullable = false, length = 200)
+    private String name;
+    @Column(name = "model_version_id", nullable = false)
+    private UUID modelVersionId;
+    @Column(name = "registration_number", nullable = false, length = 60)
+    private String registrationNumber;
+    @Column(name = "registration_country", nullable = false, length = 2)
+    private String registrationCountry;
+    @Column(name = "operating_capacity", nullable = false)
+    private Integer operatingCapacity;
+    @Column(name = "status", nullable = false, length = 16)
+    private String status;
+    @Column(name = "revision", nullable = false)
+    private Long revision;
+    @Column(name = "created_by", nullable = false)
+    private UUID createdBy;
+    @Column(name = "created_at", nullable = false)
+    private Instant createdAt;
+    @Column(name = "updated_by", nullable = false)
+    private UUID updatedBy;
+    @Column(name = "updated_at", nullable = false)
+    private Instant updatedAt;
+    @Column(name = "decommission_reason", length = 1000)
+    private String decommissionReason;
+
+    protected ShipMapping() {}
+}
+
+@Entity
+@Table(schema = "casms_core", name = "ship_area")
+class ShipAreaMapping {
+    @Id
+    @Column(name = "id", nullable = false)
+    private UUID id;
+    @Column(name = "ship_id", nullable = false)
+    private UUID shipId;
+    @Column(name = "model_version_id", nullable = false)
+    private UUID modelVersionId;
+    @Column(name = "model_area_id", nullable = false)
+    private UUID modelAreaId;
+    @Column(name = "operating_capacity")
+    private Integer operatingCapacity;
+    @Column(name = "exclusive_occupancy", nullable = false)
+    private boolean exclusiveOccupancy;
+    @Column(name = "status", nullable = false, length = 16)
+    private String status;
+    @Column(name = "revision", nullable = false)
+    private Long revision;
+    @Column(name = "updated_by", nullable = false)
+    private UUID updatedBy;
+    @Column(name = "updated_at", nullable = false)
+    private Instant updatedAt;
+
+    protected ShipAreaMapping() {}
+}
+
+@Entity
+@Table(schema = "casms_core", name = "ship_manager_assignment")
+class ShipManagerAssignmentMapping {
+    @Id
+    @Column(name = "id", nullable = false)
+    private UUID id;
+    @Column(name = "ship_id", nullable = false)
+    private UUID shipId;
+    @Column(name = "manager_user_id", nullable = false)
+    private UUID managerUserId;
+    @Column(name = "assigned_by", nullable = false)
+    private UUID assignedBy;
+    @Column(name = "assigned_at", nullable = false)
+    private Instant assignedAt;
+    @Column(name = "effective_from", nullable = false)
+    private Instant effectiveFrom;
+    @Column(name = "effective_to")
+    private Instant effectiveTo;
+    @Column(name = "assignment_status", nullable = false, length = 16)
+    private String assignmentStatus;
+    @Column(name = "reason", nullable = false, length = 1000)
+    private String reason;
+    @Column(name = "ended_by")
+    private UUID endedBy;
+
+    protected ShipManagerAssignmentMapping() {}
+}
+
+@Entity
+@Table(schema = "casms_core", name = "ship_model")
+class ShipModelMapping {
+    @Id
+    @Column(name = "id", nullable = false)
+    private UUID id;
+    @Column(name = "code", nullable = false, length = 60)
+    private String code;
+    @Column(name = "name", nullable = false, length = 200)
+    private String name;
+    @Column(name = "status", nullable = false, length = 16)
+    private String status;
+    @Column(name = "created_by", nullable = false)
+    private UUID createdBy;
+    @Column(name = "created_at", nullable = false)
+    private Instant createdAt;
+
+    protected ShipModelMapping() {}
+}
+
+@Entity
+@Table(schema = "casms_core", name = "ship_model_area")
+class ShipModelAreaMapping {
+    @Id
+    @Column(name = "id", nullable = false)
+    private UUID id;
+    @Column(name = "model_version_id", nullable = false)
+    private UUID modelVersionId;
+    @Column(name = "deck_code", nullable = false, length = 60)
+    private String deckCode;
+    @Column(name = "code", nullable = false, length = 60)
+    private String code;
+    @Column(name = "name", nullable = false, length = 200)
+    private String name;
+    @Column(name = "area_type", nullable = false, length = 24)
+    private String areaType;
+    @Column(name = "capacity")
+    private Integer capacity;
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "geometry", nullable = false)
+    private JsonNode geometry;
+    @Column(name = "parent_area_id")
+    private UUID parentAreaId;
+
+    protected ShipModelAreaMapping() {}
+}
+
+@Entity
+@Table(schema = "casms_core", name = "ship_model_deck")
+@IdClass(ShipModelDeckMapping.Key.class)
+class ShipModelDeckMapping {
+    @Id
+    @Column(name = "model_version_id", nullable = false)
+    private UUID modelVersionId;
+    @Id
+    @Column(name = "code", nullable = false, length = 60)
+    private String code;
+    @Column(name = "ordinal", nullable = false)
+    private Integer ordinal;
+    @Column(name = "name", nullable = false, length = 200)
+    private String name;
+
+    protected ShipModelDeckMapping() {}
+
+    public static class Key implements Serializable {
+        public UUID modelVersionId;
+        public String code;
+
+        @Override public boolean equals(Object other) {
+            return other instanceof Key key && Objects.equals(modelVersionId, key.modelVersionId) && Objects.equals(code, key.code);
+        }
+
+        @Override public int hashCode() {
+            return Objects.hash(modelVersionId, code);
+        }
+    }
+}
+
+@Entity
+@Table(schema = "casms_core", name = "ship_model_version")
+class ShipModelVersionMapping {
+    @Id
+    @Column(name = "id", nullable = false)
+    private UUID id;
+    @Column(name = "model_id", nullable = false)
+    private UUID modelId;
+    @Column(name = "version", nullable = false)
+    private Integer version;
+    @Column(name = "status", nullable = false, length = 16)
+    private String status;
+    @Column(name = "manifest_schema_version", nullable = false)
+    private Integer manifestSchemaVersion;
+    @Column(name = "manifest_sha256", nullable = false, length = 64)
+    private String manifestSha256;
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "manifest", nullable = false)
+    private JsonNode manifest;
+    @Column(name = "manufacturer", length = 200)
+    private String manufacturer;
+    @Column(name = "length_m", nullable = false, precision = 12, scale = 3)
+    private BigDecimal lengthM;
+    @Column(name = "beam_m", nullable = false, precision = 12, scale = 3)
+    private BigDecimal beamM;
+    @Column(name = "gross_tonnage", precision = 12, scale = 3)
+    private BigDecimal grossTonnage;
+    @Column(name = "capacity", nullable = false)
+    private Integer capacity;
+    @Column(name = "coordinate_system", nullable = false, length = 30)
+    private String coordinateSystem;
+    @Column(name = "coordinate_unit", nullable = false, length = 30)
+    private String coordinateUnit;
+    @Column(name = "model_units_per_meter", nullable = false, precision = 16, scale = 6)
+    private BigDecimal modelUnitsPerMeter;
+    @Column(name = "asset_reference", length = 200)
+    private String assetReference;
+    @Column(name = "asset_sha256", length = 64)
+    private String assetSha256;
+    @Column(name = "created_by", nullable = false)
+    private UUID createdBy;
+    @Column(name = "created_at", nullable = false)
+    private Instant createdAt;
+
+    protected ShipModelVersionMapping() {}
+}

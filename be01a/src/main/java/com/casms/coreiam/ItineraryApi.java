@@ -1,0 +1,163 @@
+package com.casms.coreiam;
+
+import com.casms.coreiam.ItineraryDtos.*;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.util.List;
+import java.util.UUID;
+import org.springframework.format.annotation.DateTimeFormat;
+import org.springframework.http.HttpStatus;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.web.bind.annotation.*;
+
+@RestController
+@RequestMapping("/api")
+class ItineraryApi {
+    private final ItineraryService service;
+
+    ItineraryApi(ItineraryService service) {
+        this.service = service;
+    }
+
+    // --- ITX-01: Port Metadata ---
+    @GetMapping("/ports/{id}")
+    PortDetail getPort(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id) {
+        return service.getPort(actor, id);
+    }
+
+    @PatchMapping("/ports/{id}")
+    PortDetail patchPort(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id,
+                         @RequestBody PortPatch body) {
+        return service.patchPort(actor, id, body);
+    }
+
+    // --- ITX-02: Directional Versioned Route Legs ---
+    @GetMapping("/route-legs")
+    List<RouteLegView> listRouteLegs(
+            @AuthenticationPrincipal CorePrincipal actor,
+            @RequestParam(required = false) UUID originPortId,
+            @RequestParam(required = false) UUID destinationPortId,
+            @RequestParam(required = false) UUID shipId,
+            @RequestParam(required = false) UUID modelVersionId,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate onDate,
+            @RequestParam(required = false) String status) {
+        return service.listRouteLegs(actor, originPortId, destinationPortId, shipId, modelVersionId, onDate, status);
+    }
+
+    @PostMapping("/route-legs")
+    @ResponseStatus(HttpStatus.CREATED)
+    RouteLegView createRouteLeg(@AuthenticationPrincipal CorePrincipal actor, @RequestBody RouteLegCreate body) {
+        return service.createRouteLeg(actor, body);
+    }
+
+    @PostMapping("/route-legs/{id}/retire")
+    RouteLegView retireRouteLeg(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id) {
+        return service.retireRouteLeg(actor, id);
+    }
+
+    // --- ITX-03: Cruise Template Versions & Materialization Preview ---
+    @PostMapping("/cruise-templates/{id}/versions")
+    @ResponseStatus(HttpStatus.CREATED)
+    TemplateVersionView createTemplateVersion(@AuthenticationPrincipal CorePrincipal actor,
+                                              @PathVariable UUID id,
+                                              @RequestBody TemplateVersionCreate body) {
+        return service.createTemplateVersion(actor, id, body);
+    }
+
+    @PostMapping("/cruise-templates/{id}/materialize-preview")
+    TemplateMaterializePreviewResponse materializeTemplatePreview(
+            @AuthenticationPrincipal CorePrincipal actor,
+            @PathVariable UUID id,
+            @RequestBody TemplateMaterializePreviewRequest body) {
+        return service.materializeTemplatePreview(actor, id, body);
+    }
+
+    // --- ITX-04 & ITX-07: Itinerary Read, Insert-Stop, Impact Preview & Atomic Commit ---
+    @GetMapping("/cruises/{id}/itinerary")
+    CruiseItineraryView cruiseItinerary(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id) {
+        return service.getCruiseItinerary(actor, id);
+    }
+
+    @PostMapping("/cruises/{id}/itinerary/insert-stop-preview")
+    InsertStopPreviewResponse insertStopPreview(@AuthenticationPrincipal CorePrincipal actor,
+                                                @PathVariable UUID id,
+                                                @RequestBody InsertStopPreviewRequest body) {
+        return service.previewInsertStop(actor, id, body);
+    }
+
+    @PostMapping("/cruises/{id}/itinerary/preview")
+    ItineraryPreviewResponse previewItinerary(@AuthenticationPrincipal CorePrincipal actor,
+                                              @PathVariable UUID id,
+                                              @RequestBody ItineraryMutationRequest body) {
+        return service.previewItineraryChange(actor, id, body);
+    }
+
+    @PutMapping("/cruises/{id}/itinerary")
+    CruiseItineraryView commitItinerary(@AuthenticationPrincipal CorePrincipal actor,
+                                        @PathVariable UUID id,
+                                        @RequestBody ItineraryMutationRequest body) {
+        return service.commitItineraryChange(actor, id, body);
+    }
+
+    // --- ITX-05 & ITX-06: Shore Offering Terms, Tour Eligibility & Window Preview ---
+    @PutMapping("/supplier/me/offerings/{offeringId}/shore-terms")
+    ShoreTermsView upsertShoreTerms(@AuthenticationPrincipal CorePrincipal actor,
+                                    @PathVariable UUID offeringId,
+                                    @RequestBody ShoreTermsUpsert body) {
+        return service.upsertShoreTerms(actor, offeringId, body);
+    }
+
+    @GetMapping("/cruises/{id}/stops/{stopId}/eligible-activities")
+    EligibleActivitiesResponse eligibleActivities(
+            @AuthenticationPrincipal CorePrincipal actor,
+            @PathVariable UUID id,
+            @PathVariable UUID stopId,
+            @RequestParam(required = false) Instant proposedStartAt,
+            @RequestParam(required = false) Integer requestedHeadcount) {
+        return service.eligibleActivitiesForStop(actor, id, stopId, proposedStartAt, requestedHeadcount);
+    }
+
+    @PostMapping("/cruises/{id}/offering-window-preview")
+    OfferingWindowPreviewResponse previewOfferingWindow(@AuthenticationPrincipal CorePrincipal actor,
+                                                        @PathVariable UUID id,
+                                                        @RequestBody OfferingWindowPreviewRequest body) {
+        return service.previewOfferingWindow(actor, id, body);
+    }
+
+    // --- ITX-09: Weather Reference & Decision Review ---
+    @GetMapping("/cruises/{id}/weather-references")
+    List<WeatherReferenceView> weatherReferences(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id) {
+        return service.listWeatherReferences(actor, id);
+    }
+
+    @PostMapping("/cruises/{id}/weather-references/refresh")
+    List<WeatherReferenceView> refreshWeatherReferences(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id) {
+        return service.refreshWeatherReferences(actor, id);
+    }
+
+    @GetMapping("/cruises/{id}/weather-reviews")
+    List<WeatherReviewView> weatherReviews(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id) {
+        return service.listWeatherReviews(actor, id);
+    }
+
+    @PostMapping("/cruises/{id}/weather-reviews")
+    @ResponseStatus(HttpStatus.CREATED)
+    WeatherReviewView createWeatherReview(@AuthenticationPrincipal CorePrincipal actor,
+                                          @PathVariable UUID id,
+                                          @RequestBody WeatherReviewCreate body) {
+        return service.createWeatherReview(actor, id, body);
+    }
+
+    // --- ITX-10: Versioned Inspection Checklist Templates ---
+    @GetMapping("/inspection-checklist-templates")
+    List<ChecklistTemplateView> listChecklistTemplates(@AuthenticationPrincipal CorePrincipal actor) {
+        return service.listChecklistTemplates(actor);
+    }
+
+    @PostMapping("/inspection-checklist-templates")
+    @ResponseStatus(HttpStatus.CREATED)
+    ChecklistTemplateView createChecklistTemplate(@AuthenticationPrincipal CorePrincipal actor,
+                                                  @RequestBody ChecklistTemplateCreate body) {
+        return service.createChecklistTemplate(actor, body);
+    }
+}

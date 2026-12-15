@@ -1,0 +1,13 @@
+package com.casms.coreiam;
+
+public enum HumanRole {
+    ADMIN,
+    CRUISE_MANAGER,
+    OPERATIONS_MANAGER,
+    ACTIVITY_SERVICE_MANAGER,
+    SHIP_MANAGER,
+    STAFF_MANAGER,
+    FINANCE_OFFICER,
+    SUPPLIER,
+    PASSENGER
+}
