@@ -749,6 +749,9 @@ class CruisePlanningService {
     CruiseDetail cancel(CorePrincipal actor, UUID cruiseId, CruiseAction body) {
         store.authorize(actor, OPERATIONS_MANAGER);
         required(body);
+        store.jdbc.queryForObject(
+                "SELECT pg_advisory_xact_lock(hashtextextended('casms-cruise-inventory:' || ?, 0))",
+                Object.class, cruiseId.toString());
         var cruise = lockCruiseAndShip(cruiseId);
         store.revision(cruise, body.revision());
         if ("CANCELLED".equals(string(cruise, "status")) || "COMPLETED".equals(string(cruise, "status"))) {

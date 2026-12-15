@@ -32,7 +32,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 class PostgresBookingPaymentTest {
     private static final String PASSWORD = UUID.randomUUID().toString();
-    private static final String SEPAY_KEY = "dev-sepay-test-key";
+    private static final String SEPAY_KEY = "test-sepay-fixture-key";
+    private static final String TEST_ACCT = "0000000001";
     private static final List<Integer> IDENTITY = List.of(
             1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1);
     private static final List<String> FLEET = List.of("FLEET_MODEL_PROVISION", "FLEET_MODEL_VERSION",
@@ -44,6 +45,7 @@ class PostgresBookingPaymentTest {
     @Autowired PlatformTransactionManager transactions;
     @Autowired Flyway flyway;
     @Autowired BookingClock clock;
+    @Autowired BookingPaymentService bookingService;
     @LocalServerPort int port;
 
     private final HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(7)).build();
@@ -102,7 +104,7 @@ class PostgresBookingPaymentTest {
         long sepayId = Math.abs(UUID.randomUUID().getMostSignificantBits() % 1_000_000_000L);
         var whPayload = Map.of(
                 "id", sepayId, "gateway", "MBBank", "transactionDate", "2027-05-01 12:05:00",
-                "accountNumber", "0901452366", "content", "Thanh toan " + payRef,
+                "accountNumber", TEST_ACCT, "content", "Thanh toan " + payRef,
                 "transferType", "in", "transferAmount", 15700000, "referenceCode", "FT-" + sepayId, "currency", "VND");
         var whResp = expectWithHeader("POST", "/api/payments/sepay/webhook", null,
                 Map.of("Authorization", "Apikey " + SEPAY_KEY), whPayload, 200);
@@ -244,7 +246,7 @@ class PostgresBookingPaymentTest {
         long unmId = Math.abs(UUID.randomUUID().getMostSignificantBits() % 1_000_000_000L);
         var unm = expectWithHeader("POST", "/api/payments/sepay/webhook", null,
                 Map.of("Authorization", "Apikey " + SEPAY_KEY),
-                Map.of("id", unmId, "accountNumber", "0901452366", "content", "UNKNOWN REF",
+                Map.of("id", unmId, "accountNumber", TEST_ACCT, "content", "UNKNOWN REF",
                         "transferType", "in", "transferAmount", 999000, "referenceCode", "FT-U-" + unmId, "currency", "VND"), 200);
         assertThat(unm.path("processingStatus").asText()).isEqualTo("UNMATCHED");
 
@@ -262,7 +264,7 @@ class PostgresBookingPaymentTest {
         long underId = Math.abs(UUID.randomUUID().getMostSignificantBits() % 1_000_000_000L);
         var under = expectWithHeader("POST", "/api/payments/sepay/webhook", null,
                 Map.of("Authorization", "Apikey " + SEPAY_KEY),
-                Map.of("id", underId, "accountNumber", "0901452366", "content", refA,
+                Map.of("id", underId, "accountNumber", TEST_ACCT, "content", refA,
                         "transferType", "in", "transferAmount", 2400000, "referenceCode", "FT-L-" + underId, "currency", "VND"), 200);
         assertThat(under.path("processingStatus").asText()).isEqualTo("AMOUNT_MISMATCH");
 
@@ -270,7 +272,7 @@ class PostgresBookingPaymentTest {
         long exactId = Math.abs(UUID.randomUUID().getMostSignificantBits() % 1_000_000_000L);
         expectWithHeader("POST", "/api/payments/sepay/webhook", null,
                 Map.of("Authorization", "Apikey " + SEPAY_KEY),
-                Map.of("id", exactId, "accountNumber", "0901452366", "content", refA,
+                Map.of("id", exactId, "accountNumber", TEST_ACCT, "content", refA,
                         "transferType", "in", "transferAmount", 2500000, "referenceCode", "FT-E-" + exactId, "currency", "VND"), 200);
 
         var supADemand = expect("GET", "/api/supplier/me/cruises/" + fx.cruiseId() + "/service-demand", fx.supplierA(), null, 200);
@@ -289,12 +291,105 @@ class PostgresBookingPaymentTest {
         long lateId = Math.abs(UUID.randomUUID().getMostSignificantBits() % 1_000_000_000L);
         var lateWh = expectWithHeader("POST", "/api/payments/sepay/webhook", null,
                 Map.of("Authorization", "Apikey " + SEPAY_KEY),
-                Map.of("id", lateId, "accountNumber", "0901452366", "content", bLate.path("paymentReference").asText(),
+                Map.of("id", lateId, "accountNumber", TEST_ACCT, "content", bLate.path("paymentReference").asText(),
                         "transferType", "in", "transferAmount", 4500000, "referenceCode", "FT-LT-" + lateId, "currency", "VND"), 200);
         assertThat(lateWh.path("processingStatus").asText()).isEqualTo("EXPIRED_OR_CANCELLED");
 
         var recons = expect("GET", "/api/internal/payment-reconciliations", fx.ops1(), null, 200);
         assertThat(recons.toString()).contains("UNMATCHED").contains("UNDERPAID").contains("LATE_AFTER_EXPIRY");
+    }
+
+    @Test
+    void h05HardeningIdempotencyTamperBoundaryImmutabilityScopeAndReconciliation() throws Exception {
+        clock.setFixed(Instant.parse("2027-05-01T05:00:00Z"));
+        var fx = setupOpenCruise(2000000L, 4000000L, 500000L, 5, 10);
+        var pax = identity("PASSENGER");
+        var otherAsm = identity("ACTIVITY_SERVICE_MANAGER");
+
+        // 1. H05-04: Booking Idempotency-Key with different payload -> 409 Conflict!
+        String idemKey = "h05-idem-" + UUID.randomUUID();
+        var req1 = Map.of("cruiseId", fx.cruiseId().toString(), "servicePackageId", fx.packageId().toString(),
+                "rooms", List.of(Map.of("cruiseCabinId", fx.stdCabin1().toString(), "passengers", List.of(pax("P1")))));
+        var req2 = Map.of("cruiseId", fx.cruiseId().toString(), "servicePackageId", fx.packageId().toString(),
+                "rooms", List.of(Map.of("cruiseCabinId", fx.dlxCabin1().toString(), "passengers", List.of(pax("P1")))));
+        var b1 = expectWithHeader("POST", "/api/bookings", pax, Map.of("Idempotency-Key", idemKey), req1, 201);
+        expectWithHeader("POST", "/api/bookings", pax, Map.of("Idempotency-Key", idemKey), req2, 409);
+
+        // 2. H05-02: Missing receiving account or missing referenceCode cannot confirm booking!
+        String ref1 = b1.path("paymentReference").asText();
+        long noAcctId = Math.abs(UUID.randomUUID().getMostSignificantBits() % 1_000_000_000L);
+        var noAcct = expectWithHeader("POST", "/api/payments/sepay/webhook", null,
+                Map.of("Authorization", "Apikey " + SEPAY_KEY),
+                Map.of("id", noAcctId, "content", ref1, "transferType", "in",
+                        "transferAmount", 2500000, "referenceCode", "FT-NA-" + noAcctId, "currency", "VND"), 200);
+        assertThat(noAcct.path("processingStatus").asText()).isEqualTo("UNMATCHED");
+
+        // 3. H05-04: Concurrent duplicate webhook + tampered payload with same provider_event_id -> 409!
+        long dupWhId = Math.abs(UUID.randomUUID().getMostSignificantBits() % 1_000_000_000L);
+        var validWh = Map.of("id", dupWhId, "accountNumber", TEST_ACCT, "content", ref1,
+                "transferType", "in", "transferAmount", 2500000, "referenceCode", "FT-D-" + dupWhId, "currency", "VND");
+        var w1 = CompletableFuture.supplyAsync(() -> postWebhookStatus(validWh));
+        var w2 = CompletableFuture.supplyAsync(() -> postWebhookStatus(validWh));
+        assertThat(List.of(w1.join(), w2.join())).containsOnly(200);
+
+        var tamperedWh = Map.of("id", dupWhId, "accountNumber", TEST_ACCT, "content", ref1,
+                "transferType", "in", "transferAmount", 9999999, "referenceCode", "FT-D-" + dupWhId, "currency", "VND");
+        expectWithHeader("POST", "/api/payments/sepay/webhook", null,
+                Map.of("Authorization", "Apikey " + SEPAY_KEY), tamperedWh, 409);
+
+        // 4. H05-03 & H05-05: Exact boundary [created_at, hold_expires_at) + automatic scheduler without JWT!
+        var b2 = expect("POST", "/api/bookings", pax, Map.of("cruiseId", fx.cruiseId().toString(),
+                "servicePackageId", fx.packageId().toString(),
+                "rooms", List.of(Map.of("cruiseCabinId", fx.dlxCabin1().toString(), "passengers", List.of(pax("P2"))))), 201);
+        Instant exactExpiry = Instant.parse(b2.path("holdExpiresAt").asText());
+        clock.setFixed(exactExpiry); // Exactly at hold_expires_at -> EXPIRED!
+        long bndId = Math.abs(UUID.randomUUID().getMostSignificantBits() % 1_000_000_000L);
+        var bndResp = expectWithHeader("POST", "/api/payments/sepay/webhook", null,
+                Map.of("Authorization", "Apikey " + SEPAY_KEY),
+                Map.of("id", bndId, "accountNumber", TEST_ACCT, "content", b2.path("paymentReference").asText(),
+                        "transferType", "in", "transferAmount", 4500000, "referenceCode", "FT-B-" + bndId, "currency", "VND"), 200);
+        assertThat(bndResp.path("processingStatus").asText()).isEqualTo("EXPIRED_OR_CANCELLED");
+        // Verify automatic scheduler runs cleanly without human JWT
+        bookingService.scheduledExpireHolds();
+
+        // 5. H05-06: Direct SQL immutability guards on snapshots & payment evidence!
+        UUID b1Uuid = UUID.fromString(b1.path("id").asText());
+        assertThatThrownBy(() -> jdbc.update("update casms_core.booking_package_snapshot set unit_price_snapshot_vnd = 1 where booking_id = ?", b1Uuid))
+                .isInstanceOf(DataAccessException.class);
+        assertThatThrownBy(() -> jdbc.update("update casms_core.booking_offering_snapshot set commission_unit_vnd = 1 where booking_id = ?", b1Uuid))
+                .isInstanceOf(DataAccessException.class);
+        assertThatThrownBy(() -> jdbc.update("update casms_core.verified_bank_transaction set amount_vnd = 1 where booking_id = ?", b1Uuid))
+                .isInstanceOf(DataAccessException.class);
+        assertThatThrownBy(() -> jdbc.update("delete from casms_core.booking_audit_log where booking_id = ?", b1Uuid))
+                .isInstanceOf(DataAccessException.class);
+        assertThatThrownBy(() -> jdbc.update("update casms_core.booking_room set room_price_snapshot_vnd = 1 where booking_id = ?", b1Uuid))
+                .isInstanceOf(DataAccessException.class);
+
+        // 6. H05-07 & H05-08: Unassigned ASM denied 403; global unmatched transfer NOT counted in cruise finance!
+        expect("GET", "/api/internal/cruises/" + fx.cruiseId() + "/bookings", otherAsm, null, 403);
+        expect("GET", "/api/internal/cruises/" + fx.cruiseId() + "/finance-summary", otherAsm, null, 403);
+
+        long globalUnmId = Math.abs(UUID.randomUUID().getMostSignificantBits() % 1_000_000_000L);
+        expectWithHeader("POST", "/api/payments/sepay/webhook", null,
+                Map.of("Authorization", "Apikey " + SEPAY_KEY),
+                Map.of("id", globalUnmId, "accountNumber", TEST_ACCT, "content", "TOTALLY RANDOM",
+                        "transferType", "in", "transferAmount", 7777000, "referenceCode", "FT-G-" + globalUnmId, "currency", "VND"), 200);
+        var fin = expect("GET", "/api/internal/cruises/" + fx.cruiseId() + "/finance-summary", fx.ops1(), null, 200);
+        // Must NOT include the 7,777,000 global unmatched transfer!
+        assertThat(fin.path("unmatchedOrRefundReceiptsVnd").asLong()).isLessThan(7777000L);
+    }
+
+    private int postWebhookStatus(Object body) {
+        try {
+            var req = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/api/payments/sepay/webhook"))
+                    .timeout(Duration.ofSeconds(25))
+                    .header("Authorization", "Apikey " + SEPAY_KEY)
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body))).build();
+            return client.send(req, HttpResponse.BodyHandlers.ofString()).statusCode();
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        }
     }
 
     // --- Test Fixture Setup ---

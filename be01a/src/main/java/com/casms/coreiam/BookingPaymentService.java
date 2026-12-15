@@ -27,6 +27,7 @@ import java.util.regex.Pattern;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import static com.casms.coreiam.BookingDtos.*;
@@ -55,25 +56,25 @@ class BookingPaymentService {
             FleetAccess fleet,
             BookingClock clock,
             @Value("${coreiam.booking.hold-minutes:15}") int holdMinutes,
-            @Value("${coreiam.sepay.enabled:true}") boolean sepayEnabled,
-            @Value("${coreiam.sepay.api-key:dev-sepay-test-key}") String sepayApiKey,
-            @Value("${coreiam.sepay.bank-name:MBBank}") String sepayBankName,
-            @Value("${coreiam.sepay.account-number:0901452366}") String sepayAccountNumber,
-            @Value("${coreiam.sepay.account-name:CASMS CRUISE}") String sepayAccountName) {
+            @Value("${coreiam.sepay.enabled:false}") boolean sepayEnabled,
+            @Value("${coreiam.sepay.api-key:}") String sepayApiKey,
+            @Value("${coreiam.sepay.bank-name:}") String sepayBankName,
+            @Value("${coreiam.sepay.account-number:}") String sepayAccountNumber,
+            @Value("${coreiam.sepay.account-name:}") String sepayAccountName) {
         this.store = store;
         this.fleet = fleet;
         this.clock = clock;
         this.holdMinutes = Math.max(1, holdMinutes);
         this.sepayEnabled = sepayEnabled;
         this.sepayApiKey = sepayApiKey == null ? "" : sepayApiKey.trim();
-        this.sepayBankName = sepayBankName;
-        this.sepayAccountNumber = sepayAccountNumber;
-        this.sepayAccountName = sepayAccountName;
+        this.sepayBankName = sepayBankName == null ? "" : sepayBankName.trim();
+        this.sepayAccountNumber = sepayAccountNumber == null ? "" : sepayAccountNumber.trim();
+        this.sepayAccountName = sepayAccountName == null ? "" : sepayAccountName.trim();
     }
 
     boolean isPaymentInfrastructureReady() {
         return sepayEnabled && !sepayApiKey.isBlank()
-                && sepayAccountNumber != null && !sepayAccountNumber.isBlank();
+                && !sepayBankName.isBlank() && !sepayAccountNumber.isBlank() && !sepayAccountName.isBlank();
     }
 
     // --- BE05-01: Public Quote (No Hold, Exact Snapshot Prices, Zero Internal Commission/Cost) ---
@@ -144,13 +145,18 @@ class BookingPaymentService {
             throw error(BAD_REQUEST);
         }
         String normIdem = (idempotencyKey == null || idempotencyKey.isBlank()) ? null : idempotencyKey.trim();
+        String reqFingerprint = computeBookingFingerprint(req);
         if (normIdem != null) {
             var existing = store.jdbc.queryForList("""
-                    SELECT id FROM casms_core.booking
+                    SELECT id, request_fingerprint FROM casms_core.booking
                     WHERE booker_user_id = ? AND idempotency_key = ?
                     """, actor.id(), normIdem);
             if (!existing.isEmpty()) {
-                return loadBookingDetail(uuid(existing.getFirst(), "id"));
+                String existingFp = string(existing.getFirst(), "request_fingerprint");
+                if (existingFp != null && !existingFp.equals(reqFingerprint)) {
+                    throw error(CONFLICT); // Same Idempotency-Key with different payload!
+                }
+                return loadBookingDetail(uuid(existing.getFirst(), "id"), true);
             }
         }
         if (!isPaymentInfrastructureReady()) {
@@ -237,11 +243,11 @@ class BookingPaymentService {
                         id, booking_code, cruise_id, booker_user_id, service_package_id,
                         booking_status, payment_status, passenger_count,
                         room_total_vnd, package_total_vnd, total_amount_vnd, currency,
-                        hold_expires_at, payment_reference, idempotency_key, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?, 'PENDING_PAYMENT', 'UNPAID', ?, ?, ?, ?, 'VND', ?, ?, ?, ?, ?)
+                        hold_expires_at, payment_reference, idempotency_key, request_fingerprint, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, 'PENDING_PAYMENT', 'UNPAID', ?, ?, ?, ?, 'VND', ?, ?, ?, ?, ?, ?)
                     """, bookingId, bookingCode, cruiseId, actor.id(), req.servicePackageId(),
                     totalPax, roomTotal, pkgTotal, totalAmount,
-                    Timestamp.from(holdExpiresAt), paymentRef, normIdem,
+                    Timestamp.from(holdExpiresAt), paymentRef, normIdem, reqFingerprint,
                     Timestamp.from(now), Timestamp.from(now));
 
             for (BookingRoomRequest r : req.rooms()) {
@@ -332,7 +338,7 @@ class BookingPaymentService {
             throw error(CONFLICT);
         }
 
-        return loadBookingDetail(bookingId);
+        return loadBookingDetail(bookingId, true);
     }
 
     @Transactional(readOnly = true)
@@ -340,14 +346,15 @@ class BookingPaymentService {
         store.authorize(actor, PASSENGER);
         return store.jdbc.queryForList(
                 "SELECT id FROM casms_core.booking WHERE booker_user_id = ? ORDER BY created_at DESC",
-                actor.id()).stream().map(r -> loadBookingDetail(uuid(r, "id"))).toList();
+                actor.id()).stream().map(r -> loadBookingDetail(uuid(r, "id"), true)).toList();
     }
 
     @Transactional(readOnly = true)
     BookingDetail getBooking(CorePrincipal actor, UUID bookingId) {
         var row = store.one("SELECT id, cruise_id, booker_user_id FROM casms_core.booking WHERE id = ?", bookingId);
         authorizeBookingRead(actor, uuid(row, "cruise_id"), uuid(row, "booker_user_id"));
-        return loadBookingDetail(bookingId);
+        boolean includePayment = actor.role() == PASSENGER || actor.role() == OPERATIONS_MANAGER;
+        return loadBookingDetail(bookingId, includePayment);
     }
 
     @Transactional
@@ -382,7 +389,7 @@ class BookingPaymentService {
         store.jdbc.update("UPDATE casms_core.booking_passenger SET passenger_status = 'CANCELLED' WHERE booking_id = ?", bookingId);
         store.jdbc.update("UPDATE casms_core.payment_instruction SET status = 'CANCELLED' WHERE booking_id = ?", bookingId);
         audit(bookingId, actor.id(), "BOOKING_CANCELLED", "PENDING_PAYMENT", "CANCELLED", trimOrNull(body.reason()));
-        return loadBookingDetail(bookingId);
+        return loadBookingDetail(bookingId, true);
     }
 
     @Transactional(readOnly = true)
@@ -414,16 +421,26 @@ class BookingPaymentService {
         }
         String providerEventId = "SEPAY-" + payload.id();
         String bankRef = trimOrNull(payload.referenceCode());
+        String payloadFp = computeWebhookFingerprint(payload);
 
-        // 1. Duplicate webhook detection (provider_event_id OR bank_reference_code)
+        // Atomic serialization on provider_event_id prevents concurrent duplicate webhook races (H05-04)
+        store.jdbc.queryForObject(
+                "SELECT pg_advisory_xact_lock(hashtextextended('casms-sepay-event:' || ?, 0))",
+                Object.class, providerEventId);
+
+        // 1. Duplicate webhook detection (provider_event_id OR bank_reference_code) + payload mismatch check!
         var dup = store.jdbc.queryForList("""
-                SELECT id, matched_booking_id, processing_status
+                SELECT id, matched_booking_id, processing_status, payload_fingerprint
                 FROM casms_core.payment_provider_event
                 WHERE provider_event_id = ? OR (? IS NOT NULL AND bank_reference_code = ?)
                 LIMIT 1
                 """, providerEventId, bankRef, bankRef);
         if (!dup.isEmpty()) {
             var existing = dup.getFirst();
+            String existingFp = string(existing, "payload_fingerprint");
+            if (existingFp != null && !existingFp.equals(payloadFp)) {
+                throw error(CONFLICT); // Same provider_event_id with tampered/different payload!
+            }
             return new SepayWebhookResponse(true, "DUPLICATE",
                     uuid(existing, "id"), uuid(existing, "matched_booking_id"), "Duplicate provider event ignored");
         }
@@ -449,13 +466,14 @@ class BookingPaymentService {
         if (!"in".equals(transferType)) {
             insertProviderEvent(eventId, providerEventId, bankRef, transferType, payload.accountNumber(),
                     currency, amountVnd, extractedRef, payload.content(), txAt, null,
-                    "IGNORED_OUTGOING", "Non-incoming transfer ignored", now);
+                    "IGNORED_OUTGOING", "Non-incoming transfer ignored", payloadFp, now);
             return new SepayWebhookResponse(true, "IGNORED_OUTGOING", eventId, null, "Outgoing transfer ignored");
         }
 
-        // Verify receiving account matches configured SePay receiving account (if supplied)
-        boolean accountMatches = payload.accountNumber() == null || payload.accountNumber().isBlank()
-                || sepayAccountNumber.equals(payload.accountNumber().trim());
+        // H05-02: Strict receiving account & bank reference verification (missing evidence cannot confirm!)
+        boolean hasAccount = payload.accountNumber() != null && !payload.accountNumber().isBlank();
+        boolean accountMatches = hasAccount && sepayAccountNumber.equals(payload.accountNumber().trim());
+        boolean hasBankRef = bankRef != null && !bankRef.isBlank();
 
         // Find booking by payment_reference (if extracted)
         UUID matchedBookingId = null;
@@ -471,13 +489,14 @@ class BookingPaymentService {
             }
         }
 
-        // Case A: Unmatched reference or wrong receiving account or non-VND currency
-        if (matchedBookingId == null || !accountMatches || !"VND".equals(currency)) {
-            String note = !accountMatches ? "Receiving account mismatch"
-                    : (!"VND".equals(currency) ? "Unsupported currency: " + currency : "No booking matches payment reference");
+        // Case A: Unmatched reference, missing/wrong receiving account, missing bank ref, or non-VND currency
+        if (matchedBookingId == null || !accountMatches || !hasBankRef || !"VND".equals(currency)) {
+            String note = !accountMatches ? "Receiving account missing or mismatch"
+                    : (!hasBankRef ? "Missing bank reference code"
+                    : (!"VND".equals(currency) ? "Unsupported currency: " + currency : "No booking matches payment reference"));
             insertProviderEvent(eventId, providerEventId, bankRef, transferType, payload.accountNumber(),
                     currency, amountVnd, extractedRef, payload.content(), txAt, matchedBookingId,
-                    "UNMATCHED", note, now);
+                    "UNMATCHED", note, payloadFp, now);
             insertReconciliation(eventId, matchedBookingId, "UNMATCHED", amountVnd, null, note, now);
             return new SepayWebhookResponse(true, "UNMATCHED", eventId, matchedBookingId, note);
         }
@@ -488,46 +507,64 @@ class BookingPaymentService {
         long expectedVnd = ((Number) booking.get("total_amount_vnd")).longValue();
         Instant holdExpiresAt = instant(booking, "hold_expires_at");
         UUID cruiseId = uuid(booking, "cruise_id");
+        String cruiseStatus = string(store.one("SELECT status FROM casms_core.cruise WHERE id = ?", cruiseId), "status");
 
         // Case B: Already confirmed -> duplicate payment needs refund reconciliation
         if ("CONFIRMED".equals(bookingStatus)) {
             insertProviderEvent(eventId, providerEventId, bankRef, transferType, payload.accountNumber(),
                     currency, amountVnd, extractedRef, payload.content(), txAt, matchedBookingId,
-                    "DUPLICATE", "Payment received for already confirmed booking", now);
+                    "DUPLICATE", "Payment received for already confirmed booking", payloadFp, now);
             insertReconciliation(eventId, matchedBookingId, "DUPLICATE_PAYMENT", amountVnd, expectedVnd,
                     "Duplicate payment after confirmation", now);
             return new SepayWebhookResponse(true, "DUPLICATE", eventId, matchedBookingId, "Duplicate payment recorded for reconciliation");
         }
 
-        // Case C: Cancelled booking -> record reconciliation, NEVER confirm!
-        if ("CANCELLED".equals(bookingStatus)) {
+        // Case C: Cancelled booking OR cancelled cruise -> record reconciliation, NEVER confirm!
+        if ("CANCELLED".equals(bookingStatus) || "CANCELLED".equals(cruiseStatus)) {
+            String exType = "CANCELLED".equals(cruiseStatus) ? "CRUISE_CANCELLED_PAID" : "BOOKING_CANCELLED";
             insertProviderEvent(eventId, providerEventId, bankRef, transferType, payload.accountNumber(),
                     currency, amountVnd, extractedRef, payload.content(), txAt, matchedBookingId,
-                    "EXPIRED_OR_CANCELLED", "Payment received for cancelled booking", now);
-            insertReconciliation(eventId, matchedBookingId, "BOOKING_CANCELLED", amountVnd, expectedVnd,
-                    "Funds received after booking cancellation", now);
+                    "EXPIRED_OR_CANCELLED", "Payment received for cancelled booking/cruise", payloadFp, now);
+            insertReconciliation(eventId, matchedBookingId, exType, amountVnd, expectedVnd,
+                    "Funds received after cancellation", now);
             store.jdbc.update("UPDATE casms_core.booking SET payment_status = 'REFUND_REQUIRED', updated_at = ? WHERE id = ?",
                     Timestamp.from(now), matchedBookingId);
-            audit(matchedBookingId, null, "LATE_PAYMENT_CANCELLED", "CANCELLED", "CANCELLED",
+            audit(matchedBookingId, null, "LATE_PAYMENT_CANCELLED", bookingStatus, bookingStatus,
                     "Received " + amountVnd + " VND after cancellation; refund required");
-            return new SepayWebhookResponse(true, "EXPIRED_OR_CANCELLED", eventId, matchedBookingId, "Booking cancelled; reconciliation created");
+            return new SepayWebhookResponse(true, "EXPIRED_OR_CANCELLED", eventId, matchedBookingId, "Cancelled; reconciliation created");
         }
 
-        // Case D: Hold expired (either already EXPIRED or past hold_expires_at) -> NEVER silently confirm!
-        if ("EXPIRED".equals(bookingStatus) || now.isAfter(holdExpiresAt)) {
+        // Case D: Strict half-open hold interval [created_at, hold_expires_at) — now >= hold_expires_at is EXPIRED!
+        if ("EXPIRED".equals(bookingStatus) || !now.isBefore(holdExpiresAt)) {
             if ("PENDING_PAYMENT".equals(bookingStatus)) {
                 expireSingleBooking(matchedBookingId, now);
             }
             insertProviderEvent(eventId, providerEventId, bankRef, transferType, payload.accountNumber(),
                     currency, amountVnd, extractedRef, payload.content(), txAt, matchedBookingId,
-                    "EXPIRED_OR_CANCELLED", "Payment received after hold expiration", now);
+                    "EXPIRED_OR_CANCELLED", "Payment received at or after hold expiration", payloadFp, now);
             insertReconciliation(eventId, matchedBookingId, "LATE_AFTER_EXPIRY", amountVnd, expectedVnd,
-                    "Funds received after hold expiry; manual reconciliation/refund required", now);
+                    "Funds received at or after hold expiry; manual reconciliation/refund required", now);
             store.jdbc.update("UPDATE casms_core.booking SET payment_status = 'REFUND_REQUIRED', updated_at = ? WHERE id = ?",
                     Timestamp.from(now), matchedBookingId);
             audit(matchedBookingId, null, "LATE_PAYMENT_EXPIRED", "EXPIRED", "EXPIRED",
                     "Received " + amountVnd + " VND after hold expiry; refund required");
             return new SepayWebhookResponse(true, "EXPIRED_OR_CANCELLED", eventId, matchedBookingId, "Hold expired; reconciliation created");
+        }
+
+        // H05-03: Verify all booking_room allocations are still HELD and no prior verified_bank_transaction exists
+        long nonHeldRooms = store.jdbc.queryForObject(
+                "SELECT count(*) FROM casms_core.booking_room WHERE booking_id = ? AND allocation_status <> 'HELD'",
+                Long.class, matchedBookingId);
+        long existingVerified = store.jdbc.queryForObject(
+                "SELECT count(*) FROM casms_core.verified_bank_transaction WHERE booking_id = ?",
+                Long.class, matchedBookingId);
+        if (nonHeldRooms > 0 || existingVerified > 0) {
+            insertProviderEvent(eventId, providerEventId, bankRef, transferType, payload.accountNumber(),
+                    currency, amountVnd, extractedRef, payload.content(), txAt, matchedBookingId,
+                    "EXPIRED_OR_CANCELLED", "Inventory not held or already verified", payloadFp, now);
+            insertReconciliation(eventId, matchedBookingId, "DUPLICATE_PAYMENT", amountVnd, expectedVnd,
+                    "Inventory no longer held or payment already verified", now);
+            return new SepayWebhookResponse(true, "EXPIRED_OR_CANCELLED", eventId, matchedBookingId, "Reconciliation created");
         }
 
         // Case E: Exact VND amount check — NO deposit, NO installment, NO tolerance!
@@ -536,7 +573,7 @@ class BookingPaymentService {
             String note = exType + ": received " + amountVnd + " VND, expected " + expectedVnd + " VND";
             insertProviderEvent(eventId, providerEventId, bankRef, transferType, payload.accountNumber(),
                     currency, amountVnd, extractedRef, payload.content(), txAt, matchedBookingId,
-                    "AMOUNT_MISMATCH", note, now);
+                    "AMOUNT_MISMATCH", note, payloadFp, now);
             insertReconciliation(eventId, matchedBookingId, exType, amountVnd, expectedVnd, note, now);
             store.jdbc.update("UPDATE casms_core.booking SET payment_status = 'EXCEPTION', updated_at = ? WHERE id = ?",
                     Timestamp.from(now), matchedBookingId);
@@ -548,7 +585,7 @@ class BookingPaymentService {
         // Case F: Exact match & valid hold -> Atomic confirmation + Verified bank tx + Idempotent Entitlements!
         insertProviderEvent(eventId, providerEventId, bankRef, transferType, payload.accountNumber(),
                 currency, amountVnd, extractedRef, payload.content(), txAt, matchedBookingId,
-                "MATCHED_CONFIRMED", "Exact VND payment verified", now);
+                "MATCHED_CONFIRMED", "Exact VND payment verified", payloadFp, now);
         store.jdbc.update("""
                 INSERT INTO casms_core.verified_bank_transaction(
                     id, provider_event_id, booking_id, bank_reference_code, amount_vnd, currency, verified_at)
@@ -571,16 +608,27 @@ class BookingPaymentService {
         return new SepayWebhookResponse(true, "MATCHED_CONFIRMED", eventId, matchedBookingId, "Booking confirmed and entitlements issued");
     }
 
-    // --- Hold Expiry Job (Idempotent & Concurrency-Safe) ---
+    // --- Hold Expiry Job (Automatic Scheduler + Manual OPS Trigger, Idempotent & Multi-Instance Safe) ---
+
+    @Scheduled(fixedDelayString = "${coreiam.booking.expiry-poll-ms:60000}")
+    @Transactional
+    void scheduledExpireHolds() {
+        expireOverdueHoldsInternal();
+    }
 
     @Transactional
     HoldExpiryResult expireHolds(CorePrincipal actor) {
         store.authorize(actor, OPERATIONS_MANAGER);
+        return expireOverdueHoldsInternal();
+    }
+
+    private HoldExpiryResult expireOverdueHoldsInternal() {
         Instant now = clock.now();
         var candidates = store.jdbc.queryForList("""
                 SELECT DISTINCT cruise_id FROM casms_core.booking
                 WHERE booking_status = 'PENDING_PAYMENT' AND hold_expires_at <= ?
                 ORDER BY cruise_id
+                LIMIT 50
                 """, Timestamp.from(now));
 
         int totalExpired = 0;
@@ -592,7 +640,7 @@ class BookingPaymentService {
             var expiredRows = store.jdbc.queryForList("""
                     SELECT id FROM casms_core.booking
                     WHERE cruise_id = ? AND booking_status = 'PENDING_PAYMENT' AND hold_expires_at <= ?
-                    FOR UPDATE
+                    FOR UPDATE SKIP LOCKED
                     """, cruiseId, Timestamp.from(now));
             for (var bRow : expiredRows) {
                 expireSingleBooking(uuid(bRow, "id"), now);
@@ -610,16 +658,22 @@ class BookingPaymentService {
         var cruise = store.one("SELECT ship_id FROM casms_core.cruise WHERE id = ?", cruiseId);
         if (actor.role() == SHIP_MANAGER) {
             fleet.authorizeShip(actor, uuid(cruise, "ship_id"));
+        } else if (actor.role() == ACTIVITY_SERVICE_MANAGER) {
+            requireAssignedAsm(actor.id(), cruiseId);
         }
+        boolean includePayment = actor.role() == OPERATIONS_MANAGER;
         return store.jdbc.queryForList(
                 "SELECT id FROM casms_core.booking WHERE cruise_id = ? ORDER BY created_at DESC",
-                cruiseId).stream().map(r -> loadBookingDetail(uuid(r, "id"))).toList();
+                cruiseId).stream().map(r -> loadBookingDetail(uuid(r, "id"), includePayment)).toList();
     }
 
     @Transactional(readOnly = true)
     CruiseFinanceSummary financeSummary(CorePrincipal actor, UUID cruiseId) {
         store.authorize(actor, OPERATIONS_MANAGER, ACTIVITY_SERVICE_MANAGER);
         store.one("SELECT id FROM casms_core.cruise WHERE id = ?", cruiseId);
+        if (actor.role() == ACTIVITY_SERVICE_MANAGER) {
+            requireAssignedAsm(actor.id(), cruiseId);
+        }
 
         var bAgg = store.one("""
                 SELECT count(*) AS cnt,
@@ -646,13 +700,14 @@ class BookingPaymentService {
                 WHERE cruise_id = ?
                 """, cruiseId);
 
+        // H05-08: Only cruise-linked reconciliations (NEVER include global unmatched booking_id IS NULL transfers!)
         var reconAgg = store.one("""
                 SELECT count(*) AS open_cnt,
                        coalesce(sum(pr.received_amount_vnd), 0) AS recon_vnd
                 FROM casms_core.payment_reconciliation pr
-                LEFT JOIN casms_core.booking b ON b.id = pr.booking_id
+                JOIN casms_core.booking b ON b.id = pr.booking_id
                 WHERE pr.status IN ('OPEN', 'REFUND_PENDING')
-                  AND (b.cruise_id = ? OR pr.booking_id IS NULL)
+                  AND b.cruise_id = ?
                 """, cruiseId);
 
         long roomRev = ((Number) bAgg.get("room_rev")).longValue();
@@ -849,7 +904,11 @@ class BookingPaymentService {
             if (!actor.id().equals(bookerUserId)) throw error(FORBIDDEN);
             return;
         }
-        if (actor.role() == OPERATIONS_MANAGER || actor.role() == ACTIVITY_SERVICE_MANAGER) {
+        if (actor.role() == OPERATIONS_MANAGER) {
+            return;
+        }
+        if (actor.role() == ACTIVITY_SERVICE_MANAGER) {
+            requireAssignedAsm(actor.id(), cruiseId);
             return;
         }
         if (actor.role() == SHIP_MANAGER) {
@@ -860,7 +919,14 @@ class BookingPaymentService {
         throw error(FORBIDDEN);
     }
 
-    private BookingDetail loadBookingDetail(UUID bookingId) {
+    private void requireAssignedAsm(UUID userId, UUID cruiseId) {
+        long cnt = store.jdbc.queryForObject(
+                "SELECT count(*) FROM casms_core.cruise_manager WHERE cruise_id = ? AND manager_user_id = ? AND active = true",
+                Long.class, cruiseId, userId);
+        if (cnt == 0) throw error(FORBIDDEN);
+    }
+
+    private BookingDetail loadBookingDetail(UUID bookingId, boolean includePayment) {
         var b = store.one("""
                 SELECT b.*, bps.package_code_snapshot, bps.package_name_snapshot, bps.unit_price_snapshot_vnd
                 FROM casms_core.booking b
@@ -883,13 +949,16 @@ class BookingPaymentService {
                         ((Date) r.get("date_of_birth")).toLocalDate(), string(r, "nationality"),
                         string(r, "passenger_status"), string(r, "checkin_status")
                 )).toList();
-        var piRow = store.one("SELECT * FROM casms_core.payment_instruction WHERE booking_id = ?", bookingId);
-        var pi = new PaymentInstructionView(
-                uuid(piRow, "id"), string(piRow, "provider"), string(piRow, "bank_name"),
-                string(piRow, "account_number_masked"), string(piRow, "account_name"),
-                string(piRow, "payment_reference"), ((Number) piRow.get("expected_amount_vnd")).longValue(),
-                string(piRow, "currency"), string(piRow, "qr_url"), instant(piRow, "expires_at"),
-                string(piRow, "status"));
+        PaymentInstructionView pi = null;
+        if (includePayment) {
+            var piRow = store.one("SELECT * FROM casms_core.payment_instruction WHERE booking_id = ?", bookingId);
+            pi = new PaymentInstructionView(
+                    uuid(piRow, "id"), string(piRow, "provider"), string(piRow, "bank_name"),
+                    string(piRow, "account_number_masked"), string(piRow, "account_name"),
+                    string(piRow, "payment_reference"), ((Number) piRow.get("expected_amount_vnd")).longValue(),
+                    string(piRow, "currency"), string(piRow, "qr_url"), instant(piRow, "expires_at"),
+                    string(piRow, "status"));
+        }
 
         return new BookingDetail(
                 uuid(b, "id"), string(b, "booking_code"), uuid(b, "cruise_id"), uuid(b, "booker_user_id"),
@@ -926,16 +995,45 @@ class BookingPaymentService {
     private void insertProviderEvent(UUID id, String providerEventId, String bankRef, String transferType,
                                      String account, String currency, long amountVnd, String extractedRef,
                                      String content, Instant txAt, UUID bookingId,
-                                     String status, String note, Instant now) {
+                                     String status, String note, String payloadFp, Instant now) {
         store.jdbc.update("""
                 INSERT INTO casms_core.payment_provider_event(
                     id, provider, provider_event_id, bank_reference_code, transfer_type,
                     receiving_account, currency, amount_vnd, extracted_reference, content,
-                    transaction_at, matched_booking_id, processing_status, processing_note, received_at)
-                VALUES (?, 'SEPAY', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    transaction_at, matched_booking_id, processing_status, processing_note,
+                    payload_fingerprint, received_at)
+                VALUES (?, 'SEPAY', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, id, providerEventId, bankRef, transferType, maskAccount(account),
                 currency, amountVnd, extractedRef, trimOrNull(content),
-                txAt == null ? null : Timestamp.from(txAt), bookingId, status, note, Timestamp.from(now));
+                txAt == null ? null : Timestamp.from(txAt), bookingId, status, note, payloadFp, Timestamp.from(now));
+    }
+
+    private static String computeBookingFingerprint(BookingCreateRequest req) {
+        StringBuilder sb = new StringBuilder();
+        sb.append(req.cruiseId()).append('|').append(req.servicePackageId());
+        req.rooms().stream()
+                .sorted(Comparator.comparing(r -> r.cruiseCabinId().toString()))
+                .forEach(r -> sb.append('|').append(r.cruiseCabinId()).append(':').append(r.passengers().size()));
+        return sha256Hex(sb.toString());
+    }
+
+    private static String computeWebhookFingerprint(SepayWebhookRequest p) {
+        String raw = p.id() + "|" + p.transferType() + "|" + p.transferAmount() + "|"
+                + (p.accountNumber() == null ? "" : p.accountNumber().trim()) + "|"
+                + (p.referenceCode() == null ? "" : p.referenceCode().trim()) + "|"
+                + (p.currency() == null ? "VND" : p.currency().trim().toUpperCase(Locale.ROOT));
+        return sha256Hex(raw);
+    }
+
+    private static String sha256Hex(String input) {
+        try {
+            byte[] d = MessageDigest.getInstance("SHA-256").digest(input.getBytes(StandardCharsets.UTF_8));
+            StringBuilder hex = new StringBuilder(64);
+            for (byte b : d) hex.append(String.format("%02x", b));
+            return hex.toString();
+        } catch (Exception ex) {
+            throw new IllegalStateException(ex);
+        }
     }
 
     private void insertReconciliation(UUID eventId, UUID bookingId, String exceptionType,

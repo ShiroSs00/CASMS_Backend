@@ -27,6 +27,7 @@ class BookingMapping {
     @Column(name = "hold_expires_at", nullable = false) private Instant holdExpiresAt;
     @Column(name = "payment_reference", nullable = false, length = 64) private String paymentReference;
     @Column(name = "idempotency_key", length = 120) private String idempotencyKey;
+    @Column(name = "request_fingerprint", length = 64) private String requestFingerprint;
     @Column(name = "created_at", nullable = false) private Instant createdAt;
     @Column(name = "updated_at", nullable = false) private Instant updatedAt;
     @Column(name = "confirmed_at") private Instant confirmedAt;
@@ -144,6 +145,7 @@ class PaymentProviderEventMapping {
     @Column(name = "matched_booking_id") private UUID matchedBookingId;
     @Column(name = "processing_status", nullable = false, length = 32) private String processingStatus;
     @Column(name = "processing_note", length = 400) private String processingNote;
+    @Column(name = "payload_fingerprint", length = 64) private String payloadFingerprint;
     @Column(name = "received_at", nullable = false) private Instant receivedAt;
     protected PaymentProviderEventMapping() {}
 }
