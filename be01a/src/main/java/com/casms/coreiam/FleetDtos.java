@@ -28,7 +28,9 @@ final class FleetDtos {
     record ModelCreate(String code, String name, Manifest manifest) {}
     record ModelVersionCreate(Manifest manifest) {}
     record Model(UUID id, String code, String name, String status, ModelVersion version) {}
-    record ModelVersion(UUID id, UUID modelId, int version, String manifestSha256, JsonNode manifest) {}
+    record ModelVersion(UUID id, UUID modelId, int version, String manifestSha256, JsonNode manifest,
+                        boolean binaryAssetAvailable) {}
+    record BinaryAsset(String assetReference, String sha256, String mimeType, long byteLength, byte[] content) {}
 
     record ShipCreate(String code, String name, UUID modelVersionId, String registrationNumber,
                       String registrationCountry, Integer operatingCapacity, UUID managerUserId, String reason) {}

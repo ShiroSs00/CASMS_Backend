@@ -11635,6 +11635,30 @@
           }
         }
       }
+    },
+    "/api/ship-models/{id}/versions/{versionId}/asset": {
+      "get": {
+        "summary": "Download verified binary GLB 2.0 asset for an authorized ship model version",
+        "responses": {
+          "200": {
+            "description": "Binary GLB asset",
+            "content": {
+              "model/gltf-binary": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Metadata-only version or asset unavailable"
+          }
+        }
+      }
     }
   },
   "components": {

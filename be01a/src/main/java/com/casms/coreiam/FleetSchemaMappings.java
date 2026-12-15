@@ -39,6 +39,46 @@ class DestinationMapping {
 }
 
 @Entity
+@Table(schema = "casms_core", name = "ship_model_asset_blob")
+class ShipModelAssetBlobMapping {
+    @Id
+    @Column(name = "sha256", nullable = false, length = 64)
+    private String sha256;
+    @Column(name = "mime_type", nullable = false, length = 100)
+    private String mimeType;
+    @Column(name = "byte_length", nullable = false)
+    private long byteLength;
+    @Column(name = "content", nullable = false)
+    private byte[] content;
+    @Column(name = "created_by", nullable = false)
+    private UUID createdBy;
+    @Column(name = "created_at", nullable = false)
+    private Instant createdAt;
+
+    protected ShipModelAssetBlobMapping() {}
+}
+
+@Entity
+@Table(schema = "casms_core", name = "ship_model_version_asset")
+class ShipModelVersionAssetMapping {
+    @Id
+    @Column(name = "model_version_id", nullable = false)
+    private UUID modelVersionId;
+    @Column(name = "asset_reference", nullable = false, length = 200)
+    private String assetReference;
+    @Column(name = "asset_sha256", nullable = false, length = 64)
+    private String assetSha256;
+    @Column(name = "scene_node_count", nullable = false)
+    private int sceneNodeCount;
+    @Column(name = "verified_by", nullable = false)
+    private UUID verifiedBy;
+    @Column(name = "verified_at", nullable = false)
+    private Instant verifiedAt;
+
+    protected ShipModelVersionAssetMapping() {}
+}
+
+@Entity
 @Table(schema = "casms_core", name = "fleet_capability")
 @IdClass(FleetCapabilityMapping.Key.class)
 class FleetCapabilityMapping {

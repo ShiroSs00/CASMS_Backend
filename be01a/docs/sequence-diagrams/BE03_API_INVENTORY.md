@@ -70,6 +70,7 @@
 | POST | /api/ship-models/{id}/versions | FleetApi.newModelVersion | FLEET_MODEL_VERSION | [be03-post-api-ship-models-id-versions.md](be03-post-api-ship-models-id-versions.md) |
 | POST | /api/ship-models/{id}/versions/import-bundle | FleetApi.importModelVersionBundle | FLEET_MODEL_VERSION (ZIP/GLB binary SHA-256 + scene nodes) | [be03-post-api-ship-models-id-versions-import-bundle.md](be03-post-api-ship-models-id-versions-import-bundle.md) |
 | GET | /api/ship-models/{id}/versions/{versionId} | FleetApi.modelVersion | SHIP_MANAGER assigned model | [be03-get-api-ship-models-id-versions-versionid.md](be03-get-api-ship-models-id-versions-versionid.md) |
+| GET | /api/ship-models/{id}/versions/{versionId}/asset | FleetApi.modelVersionAsset | Authenticated revision-scoped binary GLB download | [be03-get-api-ship-models-id-versions-versionid-asset.md](be03-get-api-ship-models-id-versions-versionid-asset.md) |
 | GET | /api/ships | FleetApi.ships | Assigned ship for SHIP_MANAGER | [be03-get-api-ships.md](be03-get-api-ships.md) |
 | POST | /api/ships | FleetApi.provisionShip | SHIP_PROVISION and SHIP_MANAGER_ASSIGN | [be03-post-api-ships.md](be03-post-api-ships.md) |
 | GET | /api/ships/{id} | FleetApi.ship | Assigned ship for SHIP_MANAGER | [be03-get-api-ships-id.md](be03-get-api-ships-id.md) |

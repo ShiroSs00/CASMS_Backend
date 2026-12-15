@@ -13,7 +13,8 @@
 - **New Multipart ZIP/GLB Bundle Endpoints:**
   - `POST /api/ship-models/import-bundle?code=<CODE>&name=<NAME>` (`multipart/form-data`, part `file` = `.zip`) → `201 Created` (`Model`).
   - `POST /api/ship-models/{id}/versions/import-bundle` (`multipart/form-data`, part `file` = `.zip`) → `201 Created` (`ModelVersion`).
-  - ZIP must contain `manifest.json` + referenced `.glb` binary (`assetReference` or legacy `assets.full`). Server computes real binary SHA-256 (rejects declared checksum mismatch with `400`), parses GLB 2.0 JSON chunk, and verifies all manifest deck/area/cabin codes exist in GLB `nodes[].name`.
+  - `GET /api/ship-models/{id}/versions/{versionId}/asset` → `200 OK` (`Content-Type: model/gltf-binary`, `ETag: "<sha256>"`, `Cache-Control: private, immutable, max-age=31536000`). Authenticated OPS/ASM per scope; `SHIP_MANAGER` restricted strictly to currently assigned pinned revision (`403` otherwise); metadata-only versions return `404` and expose `binaryAssetAvailable: false`.
+  - ZIP must contain `manifest.json` + referenced `.glb` binary (`assetReference` or legacy `assets.full`). Server persists binary content-addressed in PostgreSQL `BYTEA`, computes real binary SHA-256 (rejects declared checksum mismatch with `400`), validates GLB 2.0 chunk bounds/alignment, rejects external URIs, traverses reachable scene graph from `scenes[].nodes`, rejects duplicate node names, and verifies all manifest deck/area/cabin codes.
 
 ## 2. Ship Provisioning, Manager Assignment & Areas
 - `POST /api/ships` requires both `SHIP_PROVISION` and `SHIP_MANAGER_ASSIGN` capabilities on `OPERATIONS_MANAGER`.

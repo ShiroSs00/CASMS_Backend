@@ -50,15 +50,20 @@ class FleetModels {
         return FleetAccess.page(page, row -> model(row, null));
     }
 
+    private static final String VERSION_FIELDS = """
+            id, model_id, version, manifest_sha256, manifest::text AS manifest,
+            EXISTS (SELECT 1 FROM casms_core.ship_model_version_asset a
+                WHERE a.model_version_id = ship_model_version.id) AS binary_asset_available
+            """;
+
     @Transactional(readOnly = true)
     Page<ModelVersion> versions(CorePrincipal actor, UUID model, Map<String, String> filters) {
         authorizeModel(actor, model);
-        String fields = "id, model_id, version, manifest_sha256, manifest::text AS manifest";
         String table = "casms_core.ship_model_version";
         String filter = "model_id = ? AND status = 'ACTIVE'";
         var page = actor.role() == SHIP_MANAGER
-                ? store.page(fields, table, filter + " AND " + VERSION_SCOPE, "manifest_sha256", filters, model, actor.id())
-                : store.page(fields, table, filter, "manifest_sha256", filters, model);
+                ? store.page(VERSION_FIELDS, table, filter + " AND " + VERSION_SCOPE, "manifest_sha256", filters, model, actor.id())
+                : store.page(VERSION_FIELDS, table, filter, "manifest_sha256", filters, model);
         return FleetAccess.page(page, this::version);
     }
 
@@ -67,7 +72,8 @@ class FleetModels {
         authorizeModel(actor, model);
         if (actor.role() == SHIP_MANAGER) {
             var scoped = store.jdbc.queryForList("""
-                    SELECT id, model_id, version, manifest_sha256, manifest::text AS manifest
+                    SELECT
+                    """ + VERSION_FIELDS + """
                     FROM casms_core.ship_model_version WHERE model_id = ? AND id = ? AND status = 'ACTIVE' AND
                     """ + VERSION_SCOPE, model, version, actor.id());
             if (scoped.isEmpty()) {
@@ -78,53 +84,78 @@ class FleetModels {
         return version(versionRow(model, version));
     }
 
+    @Transactional(readOnly = true)
+    BinaryAsset versionAsset(CorePrincipal actor, UUID model, UUID version) {
+        // Reuse exact revision-scoped authorization (SHIP_MANAGER strictly bound to currently assigned pinned revision)
+        version(actor, model, version);
+        var rows = store.jdbc.queryForList("""
+                SELECT va.asset_reference, b.sha256, b.mime_type, b.byte_length, b.content
+                FROM casms_core.ship_model_version_asset va
+                JOIN casms_core.ship_model_asset_blob b ON b.sha256 = va.asset_sha256
+                WHERE va.model_version_id = ?
+                """, version);
+        if (rows.isEmpty()) {
+            throw error(NOT_FOUND);
+        }
+        var row = rows.getFirst();
+        return new BinaryAsset(
+                string(row, "asset_reference"),
+                string(row, "sha256"),
+                string(row, "mime_type"),
+                count(row, "byte_length"),
+                (byte[]) row.get("content"));
+    }
+
     @Transactional
     Model provision(CorePrincipal actor, ModelCreate body) {
         fleet.requireCapabilities(actor, FLEET_MODEL_PROVISION);
         Manifest manifest = ShipManifestValidator.validate(body.manifest());
-        return saveNewModel(actor, body.code(), body.name(), manifest);
+        return saveNewModel(actor, body.code(), body.name(), manifest, null);
     }
 
     @Transactional
     Model provisionFromBundle(CorePrincipal actor, String code, String name, byte[] zipBytes) {
         fleet.requireCapabilities(actor, FLEET_MODEL_PROVISION);
-        Manifest manifest = ShipModelBundleImporter.parseAndVerify(zipBytes, json);
-        return saveNewModel(actor, code, name, manifest);
+        var bundle = ShipModelBundleImporter.parseAndVerifyBundle(zipBytes, json);
+        return saveNewModel(actor, code, name, bundle.manifest(), bundle);
     }
 
-    private Model saveNewModel(CorePrincipal actor, String rawCode, String rawName, Manifest manifest) {
+    private Model saveNewModel(CorePrincipal actor, String rawCode, String rawName, Manifest manifest,
+                               ShipModelBundleImporter.VerifiedBundle bundle) {
         UUID modelId = UUID.randomUUID();
         store.jdbc.update("""
                 INSERT INTO casms_core.ship_model(id, code, name, created_by) VALUES (?, ?, ?, ?)
                 """, modelId, code(rawCode), text(rawName, 200), actor.id());
-        ModelVersion version = saveVersion(actor, modelId, 1, manifest);
+        ModelVersion version = saveVersion(actor, modelId, 1, manifest, bundle);
         return model(modelRow(modelId), version);
     }
 
     @Transactional
     ModelVersion newVersion(CorePrincipal actor, UUID model, ModelVersionCreate body) {
         fleet.requireCapabilities(actor, FLEET_MODEL_VERSION);
-        store.state(modelRow(model), "ACTIVE");
+        store.state(lockModelRow(model), "ACTIVE");
         Manifest manifest = ShipManifestValidator.validate(body.manifest());
-        return saveNextVersion(actor, model, manifest);
+        return saveNextVersion(actor, model, manifest, null);
     }
 
     @Transactional
     ModelVersion newVersionFromBundle(CorePrincipal actor, UUID model, byte[] zipBytes) {
         fleet.requireCapabilities(actor, FLEET_MODEL_VERSION);
-        store.state(modelRow(model), "ACTIVE");
-        Manifest manifest = ShipModelBundleImporter.parseAndVerify(zipBytes, json);
-        return saveNextVersion(actor, model, manifest);
+        store.state(lockModelRow(model), "ACTIVE");
+        var bundle = ShipModelBundleImporter.parseAndVerifyBundle(zipBytes, json);
+        return saveNextVersion(actor, model, bundle.manifest(), bundle);
     }
 
-    private ModelVersion saveNextVersion(CorePrincipal actor, UUID model, Manifest manifest) {
+    private ModelVersion saveNextVersion(CorePrincipal actor, UUID model, Manifest manifest,
+                                         ShipModelBundleImporter.VerifiedBundle bundle) {
         int next = store.jdbc.queryForObject("""
                 SELECT coalesce(max(version), 0) + 1 FROM casms_core.ship_model_version WHERE model_id = ?
                 """, Integer.class, model);
-        return saveVersion(actor, model, next, manifest);
+        return saveVersion(actor, model, next, manifest, bundle);
     }
 
-    private ModelVersion saveVersion(CorePrincipal actor, UUID model, int number, Manifest manifest) {
+    private ModelVersion saveVersion(CorePrincipal actor, UUID model, int number, Manifest manifest,
+                                     ShipModelBundleImporter.VerifiedBundle bundle) {
         UUID id = UUID.randomUUID();
         String snapshot = encode(manifest);
         store.jdbc.update("""
@@ -151,6 +182,18 @@ class FleetModels {
                     """, ids.get(area.code()), id, area.deckCode(), area.code(), area.name(), area.areaType().name(),
                     area.capacity(), encode(area.geometry()), ids.get(area.parentAreaCode()));
         }
+        if (bundle != null) {
+            store.jdbc.update("""
+                    INSERT INTO casms_core.ship_model_asset_blob(sha256, mime_type, byte_length, content, created_by)
+                    VALUES (?, 'model/gltf-binary', ?, ?, ?)
+                    ON CONFLICT (sha256) DO NOTHING
+                    """, bundle.assetSha256(), bundle.glbBytes().length, bundle.glbBytes(), actor.id());
+            store.jdbc.update("""
+                    INSERT INTO casms_core.ship_model_version_asset(model_version_id, asset_reference, asset_sha256,
+                        scene_node_count, verified_by)
+                    VALUES (?, ?, ?, ?, ?)
+                    """, id, bundle.assetReference(), bundle.assetSha256(), bundle.sceneNodeCount(), actor.id());
+        }
         store.changed(store.jdbc.update("UPDATE casms_core.ship_model_version SET status = 'ACTIVE' WHERE id = ?", id));
         return version(versionRow(model, id));
     }
@@ -173,11 +216,15 @@ class FleetModels {
         return store.one("SELECT * FROM casms_core.ship_model WHERE id = ?", id);
     }
 
+    private Map<String, Object> lockModelRow(UUID id) {
+        store.jdbc.queryForList("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", "ship-model-version:" + id);
+        return store.one("SELECT * FROM casms_core.ship_model WHERE id = ?", id);
+    }
+
     private Map<String, Object> versionRow(UUID model, UUID version) {
-        return store.one("""
-                SELECT id, model_id, version, manifest_sha256, manifest::text AS manifest
-                FROM casms_core.ship_model_version WHERE id = ? AND model_id = ? AND status = 'ACTIVE'
-                """, version, model);
+        return store.one("SELECT " + VERSION_FIELDS
+                + " FROM casms_core.ship_model_version WHERE id = ? AND model_id = ? AND status = 'ACTIVE'",
+                version, model);
     }
 
     private Model model(Map<String, Object> row, ModelVersion version) {
@@ -187,7 +234,8 @@ class FleetModels {
     private ModelVersion version(Map<String, Object> row) {
         try {
             return new ModelVersion(uuid(row, "id"), uuid(row, "model_id"), integer(row, "version"),
-                    string(row, "manifest_sha256"), json.readTree(string(row, "manifest")));
+                    string(row, "manifest_sha256"), json.readTree(string(row, "manifest")),
+                    Boolean.TRUE.equals(row.get("binary_asset_available")));
         } catch (JsonProcessingException ex) {
             throw new IllegalStateException("Stored manifest is invalid", ex);
         }

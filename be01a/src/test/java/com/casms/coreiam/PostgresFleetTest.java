@@ -337,6 +337,37 @@ class PostgresFleetTest {
         var created = json.readTree(createdResp.body());
         assertThat(created.path("version").path("manifest").path("assetReference").asText()).isEqualTo("models/vessel.glb");
         assertThat(created.path("version").path("manifest").path("assetSha256").asText()).isEqualTo(expectedSha);
+        assertThat(created.path("version").path("binaryAssetAvailable").asBoolean()).isTrue();
+
+        // Download persisted binary GLB and verify exact byte digest, headers, and RBAC
+        String v1AssetPath = MODELS + "/" + id(created) + "/versions/" + id(created.path("version")) + "/asset";
+        var dl = getBytes(v1AssetPath, provisioner);
+        assertThat(dl.statusCode()).isEqualTo(200);
+        assertThat(dl.headers().firstValue("Content-Type").orElse("")).contains("model/gltf-binary");
+        assertThat(dl.headers().firstValue("ETag").orElse("")).isEqualTo("\"" + expectedSha + "\"");
+        assertThat(dl.body()).isEqualTo(glb);
+        assertThat(ShipManifestValidatorTest.sha256(dl.body())).isEqualTo(expectedSha);
+
+        // Unauthorized roles & unassigned ship manager denied (403)
+        assertThat(getBytes(v1AssetPath, null).statusCode()).isEqualTo(401);
+        assertThat(getBytes(v1AssetPath, identity("PASSENGER")).statusCode()).isEqualTo(403);
+        assertThat(getBytes(v1AssetPath, identity("ADMIN")).statusCode()).isEqualTo(403);
+        var manager = identity("SHIP_MANAGER");
+        var nextManager = identity("SHIP_MANAGER");
+        assertThat(getBytes(v1AssetPath, manager).statusCode()).isEqualTo(403);
+
+        // Assigned ship manager can download pinned revision; loses access immediately after reassignment
+        var ship = createShip(provisioner, manager, id(created.path("version")));
+        assertThat(getBytes(v1AssetPath, manager).statusCode()).isEqualTo(200);
+        expect("POST", SHIPS + "/" + id(ship) + "/manager/reassign", provisioner, assignment(nextManager, 0), 200);
+        assertThat(getBytes(v1AssetPath, manager).statusCode()).isEqualTo(403);
+        assertThat(getBytes(v1AssetPath, nextManager).statusCode()).isEqualTo(200);
+
+        // Metadata-only JSON revision reports binaryAssetAvailable=false and returns 404 on /asset
+        var metaModel = expect("POST", MODELS, provisioner, Map.of("code", code("META"), "name", "Meta", "manifest", manifest()), 201);
+        assertThat(metaModel.path("version").path("binaryAssetAvailable").asBoolean()).isFalse();
+        assertThat(getBytes(MODELS + "/" + id(metaModel) + "/versions/" + id(metaModel.path("version")) + "/asset", provisioner).statusCode())
+            .isEqualTo(404);
 
         // Tampered declared SHA-256 rejected 400
         var tamperedManifest = new HashMap<>(manifest);
@@ -355,18 +386,34 @@ class PostgresFleetTest {
         assertThat(postMultipart(MODELS + "/import-bundle?code=" + code("BADNODE") + "&name=Bad", provisioner, missingNodeZip).statusCode())
             .isEqualTo(400);
 
-        // New immutable version via ZIP/GLB bundle import
+        // New immutable version via ZIP/GLB bundle import (same GLB bytes deduplicated in blob table!)
         var v2Manifest = new HashMap<>(manifest);
         v2Manifest.put("lengthMeters", 82);
-        byte[] v2Glb = ShipManifestValidatorTest.buildGlb(List.of("D1", "ROOM", "HALL"));
         byte[] v2Zip = ShipManifestValidatorTest.buildZip(Map.of(
             "manifest.json", json.writeValueAsBytes(v2Manifest),
-            "models/vessel.glb", v2Glb));
+            "models/vessel.glb", glb));
         var v2Resp = postMultipart(MODELS + "/" + id(created) + "/versions/import-bundle", provisioner, v2Zip);
         assertThat(v2Resp.statusCode()).isEqualTo(201);
         var v2 = json.readTree(v2Resp.body());
         assertThat(v2.path("version").asInt()).isEqualTo(2);
-        assertThat(v2.path("manifest").path("assetSha256").asText()).isEqualTo(ShipManifestValidatorTest.sha256(v2Glb));
+        assertThat(v2.path("binaryAssetAvailable").asBoolean()).isTrue();
+        assertThat(v2.path("manifest").path("assetSha256").asText()).isEqualTo(expectedSha);
+        assertThat(jdbc.queryForObject("select count(*) from casms_core.ship_model_asset_blob where sha256=?",
+            Integer.class, expectedSha)).isOne();
+        assertThat(jdbc.queryForObject("select count(*) from casms_core.ship_model_version_asset where asset_sha256=?",
+            Integer.class, expectedSha)).isEqualTo(2);
+        // Ship manager pinned to v1 cannot download v2 asset
+        assertThat(getBytes(MODELS + "/" + id(created) + "/versions/" + id(v2) + "/asset", nextManager).statusCode())
+            .isEqualTo(403);
+    }
+
+    private HttpResponse<byte[]> getBytes(String path, Actor actor) throws Exception {
+        var builder = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
+            .timeout(Duration.ofSeconds(25)).GET();
+        if (actor != null) {
+            builder.header("Authorization", "Bearer " + actor.jwt());
+        }
+        return client.send(builder.build(), HttpResponse.BodyHandlers.ofByteArray());
     }
 
     private HttpResponse<String> postMultipart(String path, Actor actor, byte[] zipBytes) throws Exception {
@@ -390,7 +437,7 @@ class PostgresFleetTest {
     void be03FlywayValidatesAllPhasesAndKeepsMigrationHistoryProtected() {
         assertThat(jdbc.queryForObject("show server_version_num", Integer.class)).isGreaterThanOrEqualTo(170000);
         assertThat(jdbc.queryForObject("select count(*) from public.flyway_schema_history where success", Integer.class))
-            .isEqualTo(8);
+            .isEqualTo(9);
         flyway.validate();
         assertThat(flyway.migrate().migrationsExecuted).isZero();
         assertThat(jdbc.queryForObject("""

@@ -96,12 +96,51 @@ class ShipManifestValidatorTest {
         byte[] traversalZip = buildZip(Map.of("../evil.json", "{}".getBytes(), "manifest.json", json.writeValueAsBytes(manifest), "models/ship.glb", glb));
         assertThatThrownBy(() -> ShipModelBundleImporter.parseAndVerify(traversalZip, json))
             .isInstanceOf(ResponseStatusException.class);
+
+        // Unattached node not reachable from active scene must be rejected
+        byte[] unattachedGlb = buildRawGlb(Map.of(
+            "asset", Map.of("version", "2.0"),
+            "scene", 0,
+            "scenes", List.of(Map.of("nodes", List.of(0, 1))),
+            "nodes", List.of(Map.of("name", "D1"), Map.of("name", "ROOM"), Map.of("name", "C101"))
+        ));
+        byte[] unattachedZip = buildZip(Map.of("manifest.json", json.writeValueAsBytes(manifest), "models/ship.glb", unattachedGlb));
+        assertThatThrownBy(() -> ShipModelBundleImporter.parseAndVerify(unattachedZip, json))
+            .isInstanceOf(ResponseStatusException.class);
+
+        // Duplicate scene node name must be rejected
+        byte[] dupGlb = buildGlb(List.of("D1", "ROOM", "C101", "ROOM"));
+        byte[] dupZip = buildZip(Map.of("manifest.json", json.writeValueAsBytes(manifest), "models/ship.glb", dupGlb));
+        assertThatThrownBy(() -> ShipModelBundleImporter.parseAndVerify(dupZip, json))
+            .isInstanceOf(ResponseStatusException.class);
+
+        // External buffer URI must be rejected
+        byte[] extUriGlb = buildRawGlb(Map.of(
+            "asset", Map.of("version", "2.0"),
+            "scene", 0,
+            "scenes", List.of(Map.of("nodes", List.of(0, 1, 2))),
+            "nodes", List.of(Map.of("name", "D1"), Map.of("name", "ROOM"), Map.of("name", "C101")),
+            "buffers", List.of(Map.of("uri", "https://evil.example/mesh.bin", "byteLength", 4))
+        ));
+        byte[] extUriZip = buildZip(Map.of("manifest.json", json.writeValueAsBytes(manifest), "models/ship.glb", extUriGlb));
+        assertThatThrownBy(() -> ShipModelBundleImporter.parseAndVerify(extUriZip, json))
+            .isInstanceOf(ResponseStatusException.class);
     }
 
     static byte[] buildGlb(List<String> nodeNames) throws Exception {
-        var json = new com.fasterxml.jackson.databind.ObjectMapper();
         var nodes = nodeNames.stream().map(n -> Map.of("name", n)).toList();
-        byte[] rawJson = json.writeValueAsBytes(Map.of("asset", Map.of("version", "2.0"), "nodes", nodes));
+        var rootIndices = java.util.stream.IntStream.range(0, nodeNames.size()).boxed().toList();
+        return buildRawGlb(Map.of(
+            "asset", Map.of("version", "2.0"),
+            "scene", 0,
+            "scenes", List.of(Map.of("nodes", rootIndices)),
+            "nodes", nodes
+        ));
+    }
+
+    static byte[] buildRawGlb(Map<String, Object> gltfDoc) throws Exception {
+        var json = new com.fasterxml.jackson.databind.ObjectMapper();
+        byte[] rawJson = json.writeValueAsBytes(gltfDoc);
         int pad = (4 - (rawJson.length % 4)) % 4;
         byte[] paddedJson = new byte[rawJson.length + pad];
         System.arraycopy(rawJson, 0, paddedJson, 0, rawJson.length);

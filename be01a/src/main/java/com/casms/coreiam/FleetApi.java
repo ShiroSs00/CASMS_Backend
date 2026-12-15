@@ -4,8 +4,12 @@ import java.io.IOException;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import org.springframework.http.CacheControl;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import java.util.concurrent.TimeUnit;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
@@ -72,6 +76,20 @@ class FleetApi {
     @GetMapping("/ship-models/{id}/versions/{versionId}")
     ModelVersion modelVersion(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id, @PathVariable UUID versionId) {
         return models.version(actor, id, versionId);
+    }
+
+    @GetMapping("/ship-models/{id}/versions/{versionId}/asset")
+    ResponseEntity<byte[]> modelVersionAsset(@AuthenticationPrincipal CorePrincipal actor,
+                                             @PathVariable UUID id,
+                                             @PathVariable UUID versionId) {
+        BinaryAsset asset = models.versionAsset(actor, id, versionId);
+        return ResponseEntity.ok()
+                .contentType(MediaType.parseMediaType(asset.mimeType()))
+                .contentLength(asset.byteLength())
+                .eTag("\"" + asset.sha256() + "\"")
+                .cacheControl(CacheControl.maxAge(365, TimeUnit.DAYS).cachePrivate().immutable())
+                .header(HttpHeaders.CONTENT_DISPOSITION, "inline; filename=\"" + asset.sha256() + ".glb\"")
+                .body(asset.content());
     }
 
     @GetMapping("/ships")
