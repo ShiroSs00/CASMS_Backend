@@ -30,7 +30,8 @@ final class CruiseEconomicsEngine {
     record PackageInput(UUID packageId, String code, List<OfferingRateInput> offerings) {}
 
     record PackageUnitEconomics(UUID packageId, String code, BigDecimal unitPriceVnd,
-                                BigDecimal commissionUnitVnd, BigDecimal supplierPayableUnitVnd) {}
+                                BigDecimal commissionUnitVnd, BigDecimal supplierPayableUnitVnd,
+                                List<UUID> commercialOfferingIds) {}
 
     record EconomicsInput(UUID cruiseId, int cruiseMaxPassengers, int shipOperatingCapacity,
                           List<CabinTypeInput> cabinTypes,
@@ -39,13 +40,28 @@ final class CruiseEconomicsEngine {
                           BigDecimal operationCostVnd,
                           BigDecimal targetProfitVnd,
                           Map<UUID, Integer> scenarioRoomsByCabinType,
-                          Map<UUID, Integer> scenarioPassengersByPackage) {}
+                          Map<UUID, Integer> scenarioPassengersByPackage,
+                          Map<UUID, Integer> offeringVoyageCapacity) {
+        EconomicsInput(UUID cruiseId, int cruiseMaxPassengers, int shipOperatingCapacity,
+                       List<CabinTypeInput> cabinTypes,
+                       List<PackageInput> packages,
+                       BigDecimal managementCostVnd,
+                       BigDecimal operationCostVnd,
+                       BigDecimal targetProfitVnd,
+                       Map<UUID, Integer> scenarioRoomsByCabinType,
+                       Map<UUID, Integer> scenarioPassengersByPackage) {
+            this(cruiseId, cruiseMaxPassengers, shipOperatingCapacity, cabinTypes, packages,
+                    managementCostVnd, operationCostVnd, targetProfitVnd,
+                    scenarioRoomsByCabinType, scenarioPassengersByPackage, Map.of());
+        }
+    }
 
     static PackageUnitEconomics computePackageUnit(PackageInput pkg) {
         if (pkg == null) {
             throw new IllegalArgumentException("Package is required");
         }
         Set<UUID> seen = new LinkedHashSet<>();
+        List<UUID> commIds = new ArrayList<>();
         BigDecimal unitPrice = BigDecimal.ZERO;
         BigDecimal commissionUnit = BigDecimal.ZERO;
         for (OfferingRateInput off : pkg.offerings()) {
@@ -60,9 +76,10 @@ final class CruiseEconomicsEngine {
             BigDecimal comm = price.multiply(rate).setScale(0, RoundingMode.HALF_UP);
             unitPrice = unitPrice.add(price);
             commissionUnit = commissionUnit.add(comm);
+            commIds.add(off.offeringId());
         }
         BigDecimal payable = unitPrice.subtract(commissionUnit);
-        return new PackageUnitEconomics(pkg.packageId(), pkg.code(), unitPrice, commissionUnit, payable);
+        return new PackageUnitEconomics(pkg.packageId(), pkg.code(), unitPrice, commissionUnit, payable, List.copyOf(commIds));
     }
 
     static CruiseEconomicsReport evaluate(EconomicsInput input) {
@@ -114,13 +131,15 @@ final class CruiseEconomicsEngine {
             pkgById.put(u.packageId(), u);
         }
 
+        Map<UUID, Integer> offeringCap = input.offeringVoyageCapacity() == null ? Map.of() : input.offeringVoyageCapacity();
+
         // Explicit stated scenario (if rooms or packages supplied)
         OccupancyScenario statedScenario = null;
         if (input.scenarioRoomsByCabinType() != null && !input.scenarioRoomsByCabinType().isEmpty()) {
             statedScenario = evaluateExplicitScenario(
                     "STATED_SCENARIO", validTypes, typeById, pkgUnits, pkgById,
                     effectiveMax, totalCost,
-                    input.scenarioRoomsByCabinType(), input.scenarioPassengersByPackage());
+                    input.scenarioRoomsByCabinType(), input.scenarioPassengersByPackage(), offeringCap);
         }
 
         // 40% / 60% / 80% / 100% occupancy scenarios using deterministic stated/cheapest-first room mix
@@ -136,16 +155,16 @@ final class CruiseEconomicsEngine {
                     : BigDecimal.valueOf(effectiveMax).multiply(BigDecimal.valueOf(pct))
                             .divide(BigDecimal.valueOf(100), 0, RoundingMode.HALF_UP).intValue();
             occupancyScenarios.add(evaluateOccupancyPoint(
-                    pct + "%", pct, pax, validTypes, defaultPkg, totalCost, false));
+                    pct + "%", pct, pax, validTypes, defaultPkg, totalCost, false, offeringCap));
         }
 
         // Break-even 1: Stated / conservative mix (cheapest-first room fill + default package)
         BreakEvenResult statedBe = solveBreakEven(
-                "STATED_MIX", validTypes, defaultPkg, effectiveMax, totalCost, targetProfit, false, blockers);
+                "STATED_MIX", validTypes, defaultPkg, effectiveMax, totalCost, targetProfit, false, blockers, offeringCap);
 
         // Break-even 2: Theoretical optimistic lower bound (highest-revenue feasible room allocation + highest-commission package)
         BreakEvenResult optimisticBe = solveBreakEven(
-                "OPTIMISTIC_BOUND", validTypes, bestCommPkg, effectiveMax, totalCost, targetProfit, true, blockers);
+                "OPTIMISTIC_BOUND", validTypes, bestCommPkg, effectiveMax, totalCost, targetProfit, true, blockers, offeringCap);
 
         return new CruiseEconomicsReport(
                 input.cruiseId(),
@@ -172,7 +191,8 @@ final class CruiseEconomicsEngine {
             int effectiveMax,
             BigDecimal totalCost,
             Map<UUID, Integer> roomsByType,
-            Map<UUID, Integer> paxByPkg) {
+            Map<UUID, Integer> paxByPkg,
+            Map<UUID, Integer> offeringCap) {
 
         Map<String, Integer> allocByCode = new LinkedHashMap<>();
         BigDecimal roomRev = BigDecimal.ZERO;
@@ -199,6 +219,7 @@ final class CruiseEconomicsEngine {
 
         int totalPax = 0;
         Map<String, Integer> pkgAlloc = new LinkedHashMap<>();
+        Map<UUID, Integer> sharedOfferingUsage = new LinkedHashMap<>();
         BigDecimal grossPkg = BigDecimal.ZERO;
         BigDecimal comm = BigDecimal.ZERO;
         BigDecimal payable = BigDecimal.ZERO;
@@ -213,12 +234,25 @@ final class CruiseEconomicsEngine {
                 }
                 totalPax += pCount;
                 pkgAlloc.put(u.code(), pCount);
+                for (UUID offId : u.commercialOfferingIds()) {
+                    sharedOfferingUsage.merge(offId, pCount, Integer::sum);
+                }
                 BigDecimal n = BigDecimal.valueOf(pCount);
                 grossPkg = grossPkg.add(u.unitPriceVnd().multiply(n));
                 comm = comm.add(u.commissionUnitVnd().multiply(n));
                 payable = payable.add(u.supplierPayableUnitVnd().multiply(n));
             }
+            // H04-04: Shared offering capacity across ALL packages using the same offering
+            for (var usage : sharedOfferingUsage.entrySet()) {
+                Integer limit = offeringCap.get(usage.getKey());
+                if (limit != null && usage.getValue() > limit) {
+                    return infeasibleScenario(label, 0, totalPax, totalCost, "OFFERING_CAPACITY_EXCEEDED:" + usage.getKey());
+                }
+            }
         } else {
+            if (!pkgUnits.isEmpty() && maxCap > 0) {
+                return infeasibleScenario(label, 0, 0, totalCost, "PACKAGE_ALLOCATION_REQUIRED");
+            }
             totalPax = Math.min(maxCap, effectiveMax);
         }
 
@@ -245,16 +279,27 @@ final class CruiseEconomicsEngine {
             BigDecimal totalCost,
             BigDecimal targetProfit,
             boolean optimistic,
-            List<String> globalBlockers) {
+            List<String> globalBlockers,
+            Map<UUID, Integer> offeringCap) {
 
         if (totalCost == null || validTypes.isEmpty() || effectiveMax <= 0 || !globalBlockers.isEmpty()) {
             return new BreakEvenResult(basis, targetProfit, "INCOMPLETE", null,
                     Map.of(), Map.of(), null, null, totalCost, null, "MISSING_REQUIRED_INPUTS");
         }
 
-        for (int n = 1; n <= effectiveMax; n++) {
+        int maxAllowed = effectiveMax;
+        if (pkg != null) {
+            for (UUID offId : pkg.commercialOfferingIds()) {
+                Integer limit = offeringCap.get(offId);
+                if (limit != null) {
+                    maxAllowed = Math.min(maxAllowed, limit);
+                }
+            }
+        }
+
+        for (int n = 1; n <= maxAllowed; n++) {
             OccupancyScenario candidate = evaluateOccupancyPoint(
-                    basis, 0, n, validTypes, pkg, totalCost, optimistic);
+                    basis, 0, n, validTypes, pkg, totalCost, optimistic, offeringCap);
             if (candidate.feasible() && candidate.projectedProfitVnd() != null
                     && candidate.projectedProfitVnd().compareTo(targetProfit) >= 0) {
                 return new BreakEvenResult(
@@ -283,10 +328,19 @@ final class CruiseEconomicsEngine {
             List<CabinTypeInput> validTypes,
             PackageUnitEconomics pkg,
             BigDecimal totalCost,
-            boolean optimistic) {
+            boolean optimistic,
+            Map<UUID, Integer> offeringCap) {
 
         if (passengers <= 0 || validTypes.isEmpty()) {
             return infeasibleScenario(label, pct, passengers, totalCost, "NO_FEASIBLE_ALLOCATION");
+        }
+        if (pkg != null) {
+            for (UUID offId : pkg.commercialOfferingIds()) {
+                Integer limit = offeringCap.get(offId);
+                if (limit != null && passengers > limit) {
+                    return infeasibleScenario(label, pct, passengers, totalCost, "OFFERING_CAPACITY_EXCEEDED:" + offId);
+                }
+            }
         }
 
         // Exact DP: dp[p] = best room revenue achievable for exactly p passengers using integer room counts

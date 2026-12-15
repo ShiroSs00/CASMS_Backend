@@ -205,4 +205,51 @@ class CruiseEconomicsEngineTest {
                 null, null));
         assertThat(capped.effectiveMaxPassengers()).isEqualTo(3);
     }
+
+    @Test
+    void sharedOfferingCapacityEnforcedAcrossPackagesAndMissingPackageAllocationRejected() {
+        UUID std = UUID.randomUUID();
+        UUID sharedOff = UUID.randomUUID();
+        UUID pkgA = UUID.randomUUID();
+        UUID pkgB = UUID.randomUUID();
+
+        var cabinTypes = List.of(new CabinTypeInput(std, "STD", 10, 1, 2, new BigDecimal("1000000")));
+        var packages = List.of(
+                new PackageInput(pkgA, "PKGA", List.of(
+                        new OfferingRateInput(sharedOff, "COMMERCIAL", new BigDecimal("500000"), new BigDecimal("0.20")))),
+                new PackageInput(pkgB, "PKGB", List.of(
+                        new OfferingRateInput(sharedOff, "COMMERCIAL", new BigDecimal("500000"), new BigDecimal("0.20")))));
+
+        // Shared offering limit = 10 pax total across PKGA + PKGB
+        // 6 in PKGA + 6 in PKGB = 12 > 10 -> INFEASIBLE!
+        var exceeded = CruiseEconomicsEngine.evaluate(new EconomicsInput(
+                UUID.randomUUID(), 20, 20, cabinTypes, packages,
+                new BigDecimal("2000000"), new BigDecimal("1000000"), BigDecimal.ZERO,
+                Map.of(std, 6), Map.of(pkgA, 6, pkgB, 6), Map.of(sharedOff, 10)));
+        assertThat(exceeded.statedScenario().feasible()).isFalse();
+        assertThat(exceeded.statedScenario().infeasibilityReason()).isEqualTo("OFFERING_CAPACITY_EXCEEDED:" + sharedOff);
+
+        // 5 in PKGA + 5 in PKGB = 10 <= 10 -> FEASIBLE!
+        var within = CruiseEconomicsEngine.evaluate(new EconomicsInput(
+                UUID.randomUUID(), 20, 20, cabinTypes, packages,
+                new BigDecimal("2000000"), new BigDecimal("1000000"), BigDecimal.ZERO,
+                Map.of(std, 5), Map.of(pkgA, 5, pkgB, 5), Map.of(sharedOff, 10)));
+        assertThat(within.statedScenario().feasible()).isTrue();
+
+        // Missing package allocation when packages exist -> PACKAGE_ALLOCATION_REQUIRED (never silent 0 commission!)
+        var missingPkg = CruiseEconomicsEngine.evaluate(new EconomicsInput(
+                UUID.randomUUID(), 20, 20, cabinTypes, packages,
+                new BigDecimal("2000000"), new BigDecimal("1000000"), BigDecimal.ZERO,
+                Map.of(std, 5), null, Map.of(sharedOff, 10)));
+        assertThat(missingPkg.statedScenario().feasible()).isFalse();
+        assertThat(missingPkg.statedScenario().infeasibilityReason()).isEqualTo("PACKAGE_ALLOCATION_REQUIRED");
+
+        // Break-even cannot claim FEASIBLE beyond shared offering limit (max 2 pax -> max rev 2M + 200k < 10M cost)
+        var cappedBe = CruiseEconomicsEngine.evaluate(new EconomicsInput(
+                UUID.randomUUID(), 20, 20, cabinTypes, packages,
+                new BigDecimal("8000000"), new BigDecimal("2000000"), BigDecimal.ZERO,
+                null, null, Map.of(sharedOff, 2)));
+        assertThat(cappedBe.statedMixBreakEven().feasibilityStatus()).isEqualTo("UNREACHABLE");
+        assertThat(cappedBe.optimisticBreakEven().feasibilityStatus()).isEqualTo("UNREACHABLE");
+    }
 }

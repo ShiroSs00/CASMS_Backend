@@ -163,6 +163,7 @@ class CruiseCabinPriceMapping {
 class CruiseCabinMapping {
     @Id @Column(name = "id", nullable = false) private UUID id;
     @Column(name = "cruise_id", nullable = false) private UUID cruiseId;
+    @Column(name = "ship_id", nullable = false) private UUID shipId;
     @Column(name = "ship_cabin_id", nullable = false) private UUID shipCabinId;
     @Column(name = "cabin_type_id", nullable = false) private UUID cabinTypeId;
     @Column(name = "cabin_code", nullable = false, length = 60) private String cabinCode;
@@ -221,6 +222,7 @@ class CruiseOfferingMapping {
     @Column(name = "offering_name", nullable = false, length = 200) private String offeringName;
     @Column(name = "price_per_passenger_vnd", nullable = false) private long pricePerPassengerVnd;
     @Column(name = "commission_rate", nullable = false, precision = 6, scale = 5) private BigDecimal commissionRate;
+    @Column(name = "offering_capacity_limit") private Integer offeringCapacityLimit;
     @Column(name = "frozen", nullable = false) private boolean frozen;
     @Column(name = "created_by", nullable = false) private UUID createdBy;
     @Column(name = "created_at", nullable = false) private Instant createdAt;
@@ -266,6 +268,7 @@ class ServicePackageMapping {
 class ServicePackageOfferingMapping {
     @Id @Column(name = "package_id", nullable = false) private UUID packageId;
     @Id @Column(name = "cruise_offering_id", nullable = false) private UUID cruiseOfferingId;
+    @Column(name = "cruise_id", nullable = false) private UUID cruiseId;
     protected ServicePackageOfferingMapping() {}
     public static class Key implements Serializable {
         public UUID packageId;

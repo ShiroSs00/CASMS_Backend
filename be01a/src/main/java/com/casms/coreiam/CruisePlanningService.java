@@ -238,15 +238,15 @@ class CruisePlanningService {
                 Timestamp.from(dep), Timestamp.from(ret), Timestamp.from(saleOpen), Timestamp.from(saleClose),
                 country, maxPax, actor.id(), actor.id());
 
-        // Materialize active physical ship cabins into cruise_cabin inventory
+        // Materialize active physical ship cabins into cruise_cabin inventory (with ship_id composite FK)
         store.jdbc.update("""
-                INSERT INTO casms_core.cruise_cabin(cruise_id, ship_cabin_id, cabin_type_id, cabin_code,
+                INSERT INTO casms_core.cruise_cabin(cruise_id, ship_id, ship_cabin_id, cabin_type_id, cabin_code,
                     min_occupancy, max_occupancy, status)
-                SELECT ?, sc.id, sc.cabin_type_id, sc.code, ct.min_occupancy, ct.max_occupancy, 'PLANNED'
+                SELECT ?, ?, sc.id, sc.cabin_type_id, sc.code, ct.min_occupancy, ct.max_occupancy, 'PLANNED'
                 FROM casms_core.ship_cabin sc
                 JOIN casms_core.cabin_type ct ON ct.id = sc.cabin_type_id
                 WHERE sc.ship_id = ? AND sc.model_version_id = ? AND sc.status = 'ACTIVE' AND ct.status = 'ACTIVE'
-                """, cruiseId, shipId, modelVersionId);
+                """, cruiseId, shipId, shipId, modelVersionId);
 
         // Attach all active COMMON regulations automatically as immutable snapshot copies
         store.jdbc.update("""
@@ -465,14 +465,15 @@ class CruisePlanningService {
         LocalDate depDate = instant(cruise, "departure_at").atZone(VN_ZONE).toLocalDate();
         LocalDate retDate = instant(cruise, "return_at").minusNanos(1000).atZone(VN_ZONE).toLocalDate();
 
+        Integer capLimit = off.get("capacity") == null ? null : ((Number) off.get("capacity")).intValue();
         UUID id = UUID.randomUUID();
         if ("SHIP_INCLUDED".equals(sourceType)) {
             if (body.rateId() != null) throw error(BAD_REQUEST);
             store.jdbc.update("""
                     INSERT INTO casms_core.cruise_offering(id, cruise_id, offering_id, placement_id, source_kind,
-                        offering_name, price_per_passenger_vnd, commission_rate, created_by)
-                    VALUES (?, ?, ?, ?, 'SHIP_INCLUDED', ?, 0, 0, ?)
-                    """, id, cruiseId, offeringId, body.placementId(), string(off, "name"), actor.id());
+                        offering_name, price_per_passenger_vnd, commission_rate, offering_capacity_limit, created_by)
+                    VALUES (?, ?, ?, ?, 'SHIP_INCLUDED', ?, 0, 0, ?, ?)
+                    """, id, cruiseId, offeringId, body.placementId(), string(off, "name"), capLimit, actor.id());
         } else {
             UUID rateId = required(body.rateId());
             var rate = store.one("""
@@ -509,11 +510,11 @@ class CruisePlanningService {
             store.jdbc.update("""
                     INSERT INTO casms_core.cruise_offering(id, cruise_id, offering_id, placement_id, source_kind,
                         supplier_id, contract_id, rate_id, menu_id, offering_name, price_per_passenger_vnd,
-                        commission_rate, created_by)
-                    VALUES (?, ?, ?, ?, 'COMMERCIAL', ?, ?, ?, ?, ?, ?, ?, ?)
+                        commission_rate, offering_capacity_limit, created_by)
+                    VALUES (?, ?, ?, ?, 'COMMERCIAL', ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """, id, cruiseId, offeringId, body.placementId(),
                     uuid(rate, "supplier_id"), uuid(rate, "contract_id"), rateId, body.menuId(),
-                    string(off, "name"), price, comm, actor.id());
+                    string(off, "name"), price, comm, capLimit, actor.id());
         }
         return loadOfferings(cruiseId).stream().filter(o -> o.id().equals(id)).findFirst().orElseThrow();
     }
@@ -591,8 +592,8 @@ class CruisePlanningService {
                 unit.supplierPayableUnitVnd().longValueExact(),
                 actor.id());
         for (UUID coId : uniqueIds) {
-            store.jdbc.update("INSERT INTO casms_core.service_package_offering(package_id, cruise_offering_id) VALUES (?, ?)",
-                    pkgId, coId);
+            store.jdbc.update("INSERT INTO casms_core.service_package_offering(package_id, cruise_offering_id, cruise_id) VALUES (?, ?, ?)",
+                    pkgId, coId, cruiseId);
         }
         return loadPackages(cruiseId).stream().filter(p -> p.id().equals(pkgId)).findFirst().orElseThrow();
     }
@@ -817,12 +818,20 @@ class CruisePlanningService {
                 .map(c -> BigDecimal.valueOf(c.estimatedVnd())).reduce(BigDecimal.ZERO, BigDecimal::add);
         boolean hasMgmt = costs.stream().anyMatch(c -> c.costGroup() == CostGroup.MANAGEMENT);
 
+        Map<UUID, Integer> offeringCapById = new LinkedHashMap<>();
+        for (var row : store.jdbc.queryForList(
+                "SELECT id, offering_capacity_limit FROM casms_core.cruise_offering WHERE cruise_id = ? AND offering_capacity_limit IS NOT NULL",
+                cruiseId)) {
+            offeringCapById.put(uuid(row, "id"), ((Number) row.get("offering_capacity_limit")).intValue());
+        }
+
         return CruiseEconomicsEngine.evaluate(new CruiseEconomicsEngine.EconomicsInput(
                 cruiseId, cruiseMax, shipCap, cabinInputs, pkgInputs,
                 hasMgmt ? mgmt : null, op,
                 request == null ? BigDecimal.ZERO : request.targetProfitVnd(),
                 request == null ? null : request.scenarioRoomsByCabinType(),
-                request == null ? null : request.scenarioPassengersByPackage()));
+                request == null ? null : request.scenarioPassengersByPackage(),
+                offeringCapById));
     }
 
     // --- 7. Public Catalogue (Zero Internal Commission, Cost, or Contacts!) ---
