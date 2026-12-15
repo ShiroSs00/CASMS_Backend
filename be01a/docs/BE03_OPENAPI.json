@@ -13233,6 +13233,226 @@
           }
         }
       }
+    },
+    "/api/cruises/{cruiseId}/costs/{costId}/submit-actual": {
+      "post": {
+        "operationId": "submitActualCost",
+        "summary": "ReportingSettlementApi.submitActualCost (OPERATIONS_MANAGER)",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/cruises/{cruiseId}/costs/{costId}/verify": {
+      "post": {
+        "operationId": "verifyActualCost",
+        "summary": "ReportingSettlementApi.verifyActualCost (FINANCE_OFFICER)",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/cruises/{cruiseId}/costs/{costId}/return": {
+      "post": {
+        "operationId": "returnActualCost",
+        "summary": "ReportingSettlementApi.returnActualCost (FINANCE_OFFICER)",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/internal/finance/cruises/{cruiseId}/settlements/generate": {
+      "post": {
+        "operationId": "generateSettlements",
+        "summary": "ReportingSettlementApi.generateSettlements (FINANCE_OFFICER)",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/internal/finance/settlements": {
+      "get": {
+        "operationId": "listSettlements",
+        "summary": "ReportingSettlementApi.listSettlements (FINANCE_OFFICER, OPERATIONS_MANAGER, SUPPLIER)",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/internal/finance/settlements/{id}": {
+      "get": {
+        "operationId": "getSettlement",
+        "summary": "ReportingSettlementApi.getSettlement (FINANCE_OFFICER, OPERATIONS_MANAGER, SUPPLIER)",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/internal/finance/settlements/{id}/finalize": {
+      "post": {
+        "operationId": "finalizeSettlement",
+        "summary": "ReportingSettlementApi.finalizeSettlement (FINANCE_OFFICER)",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/internal/finance/settlements/{id}/payments": {
+      "post": {
+        "operationId": "recordSettlementPayment",
+        "summary": "ReportingSettlementApi.recordSettlementPayment (FINANCE_OFFICER)",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/internal/finance/settlements/{id}/adjustments": {
+      "post": {
+        "operationId": "addSettlementAdjustment",
+        "summary": "ReportingSettlementApi.addSettlementAdjustment (FINANCE_OFFICER)",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/internal/finance/dashboard": {
+      "get": {
+        "operationId": "financeDashboard",
+        "summary": "ReportingSettlementApi.financeDashboard (FINANCE_OFFICER)",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/internal/finance/suppliers/{supplierId}/statement": {
+      "get": {
+        "operationId": "supplierStatement",
+        "summary": "ReportingSettlementApi.supplierStatement (FINANCE_OFFICER, SUPPLIER)",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/internal/finance/supplier-payables": {
+      "get": {
+        "operationId": "supplierPayables",
+        "summary": "ReportingSettlementApi.supplierPayables (FINANCE_OFFICER)",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/internal/suppliers/{supplierId}/dashboard": {
+      "get": {
+        "operationId": "asmSupplierDashboard",
+        "summary": "ReportingSettlementApi.asmSupplierDashboard (ACTIVITY_SERVICE_MANAGER)",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/supplier/me/analytics": {
+      "get": {
+        "operationId": "ownSupplierAnalytics",
+        "summary": "ReportingSettlementApi.ownSupplierAnalytics (SUPPLIER)",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/dashboards/cruise-manager": {
+      "get": {
+        "operationId": "cruiseManagerDashboard",
+        "summary": "ReportingSettlementApi.cruiseManagerDashboard (CRUISE_MANAGER)",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/dashboards/operations": {
+      "get": {
+        "operationId": "operationsDashboard",
+        "summary": "ReportingSettlementApi.operationsDashboard (OPERATIONS_MANAGER)",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/dashboards/ship-manager": {
+      "get": {
+        "operationId": "shipManagerDashboard",
+        "summary": "ReportingSettlementApi.shipManagerDashboard (SHIP_MANAGER)",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/dashboards/staff-manager": {
+      "get": {
+        "operationId": "staffManagerDashboard",
+        "summary": "ReportingSettlementApi.staffManagerDashboard (STAFF_MANAGER)",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/dashboards/admin": {
+      "get": {
+        "operationId": "adminDashboard",
+        "summary": "ReportingSettlementApi.adminDashboard (ADMIN)",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/passenger/me/workspace": {
+      "get": {
+        "operationId": "passengerWorkspace",
+        "summary": "ReportingSettlementApi.passengerWorkspace (PASSENGER)",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
     }
   },
   "components": {

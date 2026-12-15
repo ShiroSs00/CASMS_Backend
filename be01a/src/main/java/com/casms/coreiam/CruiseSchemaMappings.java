@@ -305,6 +305,14 @@ class CruiseCostMapping {
     @Column(name = "description", nullable = false, length = 300) private String description;
     @Column(name = "estimated_vnd", nullable = false) private long estimatedVnd;
     @Column(name = "actual_vnd") private Long actualVnd;
+    @Column(name = "verification_status", nullable = false, length = 24) private String verificationStatus;
+    @Column(name = "evidence_ref", length = 500) private String evidenceRef;
+    @Column(name = "submitted_by") private UUID submittedBy;
+    @Column(name = "submitted_at") private Instant submittedAt;
+    @Column(name = "verified_by") private UUID verifiedBy;
+    @Column(name = "verified_at") private Instant verifiedAt;
+    @Column(name = "return_reason", length = 500) private String returnReason;
+    @Column(name = "revision", nullable = false) private long revision;
     @Column(name = "derived_source", length = 40) private String derivedSource;
     @Column(name = "created_by", nullable = false) private UUID createdBy;
     @Column(name = "created_at", nullable = false) private Instant createdAt;

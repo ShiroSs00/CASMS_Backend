@@ -184,3 +184,23 @@
 | POST | /api/cruises/{id}/stops/{stopId}/actual-events | Record actual stop arrival/disembark/return/departure event | [be06-17-recordactualstopevent.md](be06-17-recordactualstopevent.md) |
 | GET | /api/cruises/{id}/actual-itinerary | List actual stop events for cruise | [be06-18-actualitinerary.md](be06-18-actualitinerary.md) |
 | PUT | /api/ships/{shipId}/pos-devices/{deviceId}/offering-scope | Assign authorized offering scope to POS device | [be06-19-setdeviceofferingscope.md](be06-19-setdeviceofferingscope.md) |
+| POST | /api/cruises/{cruiseId}/costs/{costId}/submit-actual | ReportingSettlementApi.submitActualCost | OPERATIONS_MANAGER | [be07-01-submit-actual-cost.md](be07-01-submit-actual-cost.md) |
+| POST | /api/cruises/{cruiseId}/costs/{costId}/verify | ReportingSettlementApi.verifyActualCost | FINANCE_OFFICER | [be07-02-verify-actual-cost.md](be07-02-verify-actual-cost.md) |
+| POST | /api/cruises/{cruiseId}/costs/{costId}/return | ReportingSettlementApi.returnActualCost | FINANCE_OFFICER | [be07-03-return-actual-cost.md](be07-03-return-actual-cost.md) |
+| POST | /api/internal/finance/cruises/{cruiseId}/settlements/generate | ReportingSettlementApi.generateSettlements | FINANCE_OFFICER | [be07-04-generate-settlements.md](be07-04-generate-settlements.md) |
+| GET | /api/internal/finance/settlements | ReportingSettlementApi.listSettlements | FINANCE_OFFICER, OPERATIONS_MANAGER, SUPPLIER | [be07-05-list-settlements.md](be07-05-list-settlements.md) |
+| GET | /api/internal/finance/settlements/{id} | ReportingSettlementApi.getSettlement | FINANCE_OFFICER, OPERATIONS_MANAGER, SUPPLIER | [be07-06-get-settlement.md](be07-06-get-settlement.md) |
+| POST | /api/internal/finance/settlements/{id}/finalize | ReportingSettlementApi.finalizeSettlement | FINANCE_OFFICER | [be07-07-finalize-settlement.md](be07-07-finalize-settlement.md) |
+| POST | /api/internal/finance/settlements/{id}/payments | ReportingSettlementApi.recordSettlementPayment | FINANCE_OFFICER | [be07-08-record-settlement-payment.md](be07-08-record-settlement-payment.md) |
+| POST | /api/internal/finance/settlements/{id}/adjustments | ReportingSettlementApi.addSettlementAdjustment | FINANCE_OFFICER | [be07-09-add-settlement-adjustment.md](be07-09-add-settlement-adjustment.md) |
+| GET | /api/internal/finance/dashboard | ReportingSettlementApi.financeDashboard | FINANCE_OFFICER | [be07-10-finance-dashboard.md](be07-10-finance-dashboard.md) |
+| GET | /api/internal/finance/suppliers/{supplierId}/statement | ReportingSettlementApi.supplierStatement | FINANCE_OFFICER, SUPPLIER | [be07-11-supplier-statement.md](be07-11-supplier-statement.md) |
+| GET | /api/internal/finance/supplier-payables | ReportingSettlementApi.supplierPayables | FINANCE_OFFICER | [be07-12-supplier-payables.md](be07-12-supplier-payables.md) |
+| GET | /api/internal/suppliers/{supplierId}/dashboard | ReportingSettlementApi.asmSupplierDashboard | ACTIVITY_SERVICE_MANAGER | [be07-13-asm-supplier-dashboard.md](be07-13-asm-supplier-dashboard.md) |
+| GET | /api/supplier/me/analytics | ReportingSettlementApi.ownSupplierAnalytics | SUPPLIER | [be07-14-supplier-me-analytics.md](be07-14-supplier-me-analytics.md) |
+| GET | /api/dashboards/cruise-manager | ReportingSettlementApi.cruiseManagerDashboard | CRUISE_MANAGER | [be07-15-cruise-manager-dashboard.md](be07-15-cruise-manager-dashboard.md) |
+| GET | /api/dashboards/operations | ReportingSettlementApi.operationsDashboard | OPERATIONS_MANAGER | [be07-16-operations-dashboard.md](be07-16-operations-dashboard.md) |
+| GET | /api/dashboards/ship-manager | ReportingSettlementApi.shipManagerDashboard | SHIP_MANAGER | [be07-17-ship-manager-dashboard.md](be07-17-ship-manager-dashboard.md) |
+| GET | /api/dashboards/staff-manager | ReportingSettlementApi.staffManagerDashboard | STAFF_MANAGER | [be07-18-staff-manager-dashboard.md](be07-18-staff-manager-dashboard.md) |
+| GET | /api/dashboards/admin | ReportingSettlementApi.adminDashboard | ADMIN | [be07-19-admin-dashboard.md](be07-19-admin-dashboard.md) |
+| GET | /api/passenger/me/workspace | ReportingSettlementApi.passengerWorkspace | PASSENGER | [be07-20-passenger-workspace.md](be07-20-passenger-workspace.md) |

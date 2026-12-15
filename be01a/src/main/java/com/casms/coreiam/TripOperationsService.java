@@ -399,6 +399,10 @@ class TripOperationsService {
                 continue;
             }
             String fp = computeOfflineFingerprint(ev);
+            // F07-09: Serialize concurrent retries of the same clientEventId
+            store.jdbc.queryForObject(
+                    "SELECT pg_advisory_xact_lock(hashtextextended('casms-offline-ev:' || ?, 0))",
+                    Object.class, ev.clientEventId().toString());
             var existing = store.jdbc.queryForList(
                     "SELECT id, payload_fingerprint, status FROM casms_core.offline_event_inbox WHERE client_event_id = ?",
                     ev.clientEventId());
@@ -423,6 +427,8 @@ class TripOperationsService {
                 continue;
             }
 
+            // F07-09: Isolate each event with a PostgreSQL SAVEPOINT so one failure never poisons valid events in mixed batch
+            store.jdbc.execute("SAVEPOINT casms_offline_ev");
             try {
                 UUID createdId;
                 if ("SERVICE_USAGE".equals(ev.eventType())) {
@@ -445,11 +451,14 @@ class TripOperationsService {
                 } else {
                     throw error(BAD_REQUEST);
                 }
+                store.jdbc.execute("RELEASE SAVEPOINT casms_offline_ev");
                 recordInbox(ev.clientEventId(), sessionId, cruiseId, ev.eventType(), fp, ev.occurredAt(), now,
                         "ACCEPTED", "Synced successfully");
                 accepted++;
                 results.add(new OfflineEventResult(ev.clientEventId(), "ACCEPTED", createdId, "Synced"));
             } catch (Exception ex) {
+                store.jdbc.execute("ROLLBACK TO SAVEPOINT casms_offline_ev");
+                store.jdbc.execute("RELEASE SAVEPOINT casms_offline_ev");
                 String msg = ex.getMessage() == null ? "Validation failed" : ex.getMessage();
                 recordInbox(ev.clientEventId(), sessionId, cruiseId, ev.eventType(), fp, ev.occurredAt(), now,
                         "REJECTED", msg.length() > 380 ? msg.substring(0, 380) : msg);
@@ -535,10 +544,11 @@ class TripOperationsService {
                     WHERE bos.cruise_offering_id = ? AND b.booking_status = 'CONFIRMED'
                     """, coId);
 
-            BigDecimal utilPct = eligible == 0 ? BigDecimal.ZERO
+            // F07-03: Zero-denominator returns null (NOT_APPLICABLE) instead of misleading 0.00%
+            BigDecimal utilPct = eligible == 0 ? null
                     : BigDecimal.valueOf(served).multiply(BigDecimal.valueOf(100))
                             .divide(BigDecimal.valueOf(eligible), 2, RoundingMode.HALF_UP);
-            BigDecimal avgQty = served == 0 ? BigDecimal.ZERO
+            BigDecimal avgQty = served == 0 ? null
                     : BigDecimal.valueOf(qty).divide(BigDecimal.valueOf(served), 2, RoundingMode.HALF_UP);
 
             out.add(new OfferingUsageMetric(
@@ -607,12 +617,26 @@ class TripOperationsService {
                 "SELECT count(*) FROM casms_core.offline_event_inbox WHERE cruise_id = ? AND status = 'NEEDS_REVIEW'",
                 Integer.class, cruiseId);
 
+        // F07-06: Derive real settlement status from supplier_settlement rows (PENDING_BE07 if none generated yet)
+        var settlements = store.jdbc.queryForList(
+                "SELECT status FROM casms_core.supplier_settlement WHERE cruise_id = ?", cruiseId);
+        String settlementStatus;
+        if (settlements.isEmpty()) {
+            settlementStatus = "PENDING_BE07";
+        } else if (settlements.stream().allMatch(s -> "PAID".equals(string(s, "status")))) {
+            settlementStatus = "PAID";
+        } else if (settlements.stream().allMatch(s -> List.of("FINALIZED", "PAID").contains(string(s, "status")))) {
+            settlementStatus = "FINALIZED";
+        } else {
+            settlementStatus = "IN_PROGRESS";
+        }
+
         return new CruiseSettlementHandoff(
                 cruiseId, status, instant(cruise, "actual_departure_at"), instant(cruise, "actual_return_at"),
                 ((Number) bAgg.get("cnt")).intValue(), ((Number) bAgg.get("pax")).intValue(), checkedIn,
                 roomRev, comm, payable, companyRev, estTotal, actualCostOut, actualProfitOut,
                 actualsComplete, List.copyOf(new LinkedHashSet<>(missingActuals)),
-                openReviews, "PENDING_BE07");
+                openReviews, settlementStatus);
     }
 
     // --- BE06-B Actual Stop Events & BE06-C POS Device Offering Scope ---
