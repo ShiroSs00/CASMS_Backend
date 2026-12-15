@@ -1,0 +1,31 @@
+case_id,requirement,test_evidence,result
+A01,"SupplierKind strictly 2 canonical values (SERVICE_ACTIVITY, CREW)",PostgresClean02SupplierCatalogTest.a01ToA09AndA24AndA29...,PASS
+A02,"TeamType strictly 2 canonical values (SHIP_CREW, HOUSEKEEPING_CREW)",PostgresClean02SupplierCatalogTest.a01ToA09AndA24AndA29...,PASS
+A03,Valid capability assignment matching SupplierKind,PostgresClean02SupplierCatalogTest.a01ToA09AndA24AndA29...,PASS
+A04,Incompatible capability rejected (409 + V3 SQL guard),PostgresClean02SupplierCatalogTest.a01ToA09AndA24AndA29...,PASS
+A05,Cannot remove capability in use by active/draft offering or team (409),PostgresClean02SupplierCatalogTest.a01ToA09AndA24AndA29...,PASS
+A06,Cannot change SupplierKind while capabilities/resources exist (409),PostgresClean02SupplierCatalogTest.a01ToA09AndA24AndA29...,PASS
+A07,Supplier lifecycle DRAFT -> ACTIVE -> INACTIVE -> ACTIVE & no hard-delete,PostgresClean02SupplierCatalogTest.a01ToA09AndA24AndA29...,PASS
+A08,Supplier A cannot read or mutate Supplier B data (404),PostgresClean02SupplierCatalogTest.a01ToA09AndA24AndA29...,PASS
+A09,Supplier cannot self-approve contracts or commercial rates (403),PostgresClean02SupplierCatalogTest.a01ToA09AndA24AndA29...,PASS
+A10,Contract validity & >3-month duration / V3-V4 date guards,PostgresCatalogTest + PostgresClean02SupplierCatalogTest,PASS
+A11,"Commercial rate scoped to Supplier, Contract, and Offering",PostgresClean02SupplierCatalogTest.a10ToA19...,PASS
+A12,Expired/out-of-range rate rejected for cruise attachment (409),PostgresClean02SupplierCatalogTest.a10ToA19...,PASS
+A13,Future approved contract & rate selectable for future cruise window (planning_eligible=true),PostgresClean02SupplierCatalogTest.a10ToA19...,PASS
+A14,"Currently valid contract expiring before cruise window rejected (planning_eligible=false, 409)",PostgresClean02SupplierCatalogTest.a10ToA19...,PASS
+A15,Wrong TeamType rejected on cruise team assignment (409),PostgresClean02SupplierCatalogTest.a10ToA19...,PASS
+A16,Headcount and daily rate sourced dynamically from supplier_team,PostgresClean02SupplierCatalogTest.a10ToA19...,PASS
+A17,Total crew rental cost computed dynamically (dayRate * billableDays),PostgresClean02SupplierCatalogTest.a10ToA19...,PASS
+A18,Approving new crew team version (v2) preserves immutable snapshot on APPROVED cruise (v1),PostgresClean02SupplierCatalogTest.a10ToA19...,PASS
+A19,Manual terminate/retire blocked (409 OPERATIONAL_BLOCKER) for APPROVED/IN_PROGRESS cruises; COMPLETED unblocked,PostgresClean02SupplierCatalogTest.a10ToA19...,PASS
+A20,Supplier deactivate disables ACTIVE+PENDING users & revokes invite/reset tokens + offline sessions,PostgresClean02SupplierCatalogTest.a20ToA23AndA25...,PASS
+A21,Blocked supplier deactivate rolls back entire transaction atomically (users/tokens intact),PostgresClean02SupplierCatalogTest.a20ToA23AndA25...,PASS
+A22,Prior JWTs immediately rejected (401) after supplier deactivate,PostgresClean02SupplierCatalogTest.a20ToA23AndA25...,PASS
+A23,Supplier reactivate does NOT auto-enable disabled users or restore old JWTs,PostgresClean02SupplierCatalogTest.a20ToA23AndA25...,PASS
+A24,Role-appropriate projections (zero contact PII for CM/SM; zero contracts for SM/PASSENGER),PostgresClean02SupplierCatalogTest.a01ToA09AndA24AndA29...,PASS
+A25,Concurrent contract terminate vs cruise team attach serialized via identity_write_lock,PostgresClean02SupplierCatalogTest.a20ToA23AndA25...,PASS
+A26,Finance Golden Case (47.8M exact profit) & BE07 commission rounding PASS,PostgresReportingSettlementTest (69/69 suite),PASS
+A27,Supplier Dashboard & ASM aggregate parity PASS,PostgresFleetTest + PostgresReportingSettlementTest,PASS
+A28,All 66 baseline regression tests + 3 CLEAN-02 tests = 69/69 PASS (Fresh + Upgrade),"CLEAN02_FRESH_TEST.log, CLEAN02_UPGRADE_TEST.log",PASS
+A29,Zero supplier employee/roster/payroll tables or HR endpoints,PostgresClean02SupplierCatalogTest.a01ToA09AndA24AndA29...,PASS
+A30,100% OpenAPI (205/205) and sequence diagram parity,PostgresFleetTest.be03RecordsCoreRuntimeContractAndRetainsKnownRoutes,PASS

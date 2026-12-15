@@ -1,6 +1,9 @@
 package com.casms.coreiam;
 
 import java.time.LocalDate;
+import java.time.format.DateTimeParseException;
+import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import org.springframework.stereotype.Service;
@@ -14,6 +17,7 @@ import static org.springframework.http.HttpStatus.*;
 @Service
 class CommercialCatalog {
     private static final String BUSINESS_DATE = " CROSS JOIN (VALUES (CAST(? AS date))) vn(today)";
+    private static final String PLANNING_WINDOW = " CROSS JOIN (VALUES (CAST(? AS date), CAST(? AS date), CAST(? AS date))) vn(today, use_from, use_to)";
     private final CatalogStore store;
     private final SupplierCatalog suppliers;
     private final CatalogTime time;
@@ -33,8 +37,22 @@ class CommercialCatalog {
             store.authorize(actor, ACTIVITY_SERVICE_MANAGER, OPERATIONS_MANAGER, CRUISE_MANAGER, FINANCE_OFFICER);
             suppliers.profile(tenant);
         }
-        return store.page("c.*, (c.status = 'ACTIVE' AND vn.today BETWEEN c.valid_from AND c.valid_to) AS eligible",
-                CONTRACT.sqlName + " c" + BUSINESS_DATE, "c.supplier_id = ?", "c.code", filters, time.today(), tenant);
+        var planning = parsePlanningWindow(filters);
+        if (planning == null) {
+            return store.page("c.*, (c.status = 'ACTIVE' AND vn.today BETWEEN c.valid_from AND c.valid_to) AS eligible",
+                    CONTRACT.sqlName + " c" + BUSINESS_DATE, "c.supplier_id = ?", "c.code", filters, time.today(), tenant);
+        }
+        String planCond = "(c.status = 'ACTIVE' AND s.status = 'ACTIVE' AND c.valid_from <= vn.use_from AND c.valid_to >= vn.use_to)";
+        String fields = "c.*, (c.status = 'ACTIVE' AND vn.today BETWEEN c.valid_from AND c.valid_to) AS eligible, "
+                + planCond + " AS planning_eligible, "
+                + "CASE WHEN s.status <> 'ACTIVE' THEN 'SUPPLIER_NOT_ACTIVE' "
+                + "WHEN c.status <> 'ACTIVE' THEN 'CONTRACT_NOT_ACTIVE' "
+                + "WHEN c.valid_from > vn.use_from OR c.valid_to < vn.use_to THEN 'CONTRACT_DATE_OUT_OF_RANGE' "
+                + "ELSE NULL END AS planning_blocker_reason";
+        String where = "c.supplier_id = ?" + (planning.onlyEligible() ? " AND " + planCond : "");
+        return store.pageOrdered(fields,
+                CONTRACT.sqlName + " c JOIN casms_core.supplier s ON s.id = c.supplier_id" + PLANNING_WINDOW,
+                where, "c.code", "c.id", planning.cleanFilters(), time.today(), planning.useFrom(), planning.useTo(), tenant);
     }
 
     @Transactional
@@ -90,6 +108,11 @@ class CommercialCatalog {
             }
             case "terminate" -> {
                 store.state(existing, "ACTIVE");
+                var blockers = committedCruiseBlockersForContract(id);
+                if (!blockers.isEmpty()) {
+                    throw new IamRuleViolationException(CONFLICT, "OPERATIONAL_BLOCKER",
+                            "Cannot terminate contract committed on APPROVED or IN_PROGRESS cruises", blockers);
+                }
                 yield "updated_by = ?, status = 'TERMINATED'";
             }
             default -> throw error(NOT_FOUND);
@@ -111,17 +134,47 @@ class CommercialCatalog {
             store.authorize(actor, ACTIVITY_SERVICE_MANAGER, OPERATIONS_MANAGER, CRUISE_MANAGER, FINANCE_OFFICER);
         }
         store.row(CONTRACT, contract, tenant);
+        var planning = parsePlanningWindow(filters);
+        if (planning == null) {
+            String fields = """
+                    r.*, (r.status = 'APPROVED' AND vn.today BETWEEN r.effective_from AND r.effective_to
+                        AND EXISTS (SELECT 1 FROM casms_core.supplier_contract c
+                            JOIN casms_core.supplier s ON s.id = c.supplier_id
+                            JOIN casms_core.offering o ON o.id = r.offering_id AND o.supplier_id = c.supplier_id
+                            WHERE c.id = r.contract_id AND c.supplier_id = r.supplier_id
+                                AND c.status = 'ACTIVE' AND s.status = 'ACTIVE' AND o.status = 'ACTIVE'
+                                AND vn.today BETWEEN c.valid_from AND c.valid_to)) AS eligible
+                    """;
+            return store.page(fields, RATE.sqlName + " r" + BUSINESS_DATE, "r.supplier_id = ? AND r.contract_id = ?",
+                    "r.status", filters, time.today(), tenant, contract);
+        }
+        String planCond = """
+                (r.status = 'APPROVED' AND c.status = 'ACTIVE' AND s.status = 'ACTIVE' AND o.status = 'ACTIVE'
+                    AND r.effective_from <= vn.use_from AND r.effective_to >= vn.use_to
+                    AND c.valid_from <= vn.use_from AND c.valid_to >= vn.use_to)
+                """;
         String fields = """
                 r.*, (r.status = 'APPROVED' AND vn.today BETWEEN r.effective_from AND r.effective_to
-                    AND EXISTS (SELECT 1 FROM casms_core.supplier_contract c
-                        JOIN casms_core.supplier s ON s.id = c.supplier_id
-                        JOIN casms_core.offering o ON o.id = r.offering_id AND o.supplier_id = c.supplier_id
-                        WHERE c.id = r.contract_id AND c.supplier_id = r.supplier_id
-                            AND c.status = 'ACTIVE' AND s.status = 'ACTIVE' AND o.status = 'ACTIVE'
-                            AND vn.today BETWEEN c.valid_from AND c.valid_to)) AS eligible
+                    AND c.status = 'ACTIVE' AND s.status = 'ACTIVE' AND o.status = 'ACTIVE'
+                    AND vn.today BETWEEN c.valid_from AND c.valid_to) AS eligible,
+                """ + planCond + """
+                 AS planning_eligible,
+                CASE WHEN s.status <> 'ACTIVE' THEN 'SUPPLIER_NOT_ACTIVE'
+                     WHEN c.status <> 'ACTIVE' THEN 'CONTRACT_NOT_ACTIVE'
+                     WHEN o.status <> 'ACTIVE' THEN 'OFFERING_NOT_ACTIVE'
+                     WHEN r.status <> 'APPROVED' THEN 'RATE_NOT_APPROVED'
+                     WHEN c.valid_from > vn.use_from OR c.valid_to < vn.use_to THEN 'CONTRACT_DATE_OUT_OF_RANGE'
+                     WHEN r.effective_from > vn.use_from OR r.effective_to < vn.use_to THEN 'RATE_DATE_OUT_OF_RANGE'
+                     ELSE NULL END AS planning_blocker_reason
                 """;
-        return store.page(fields, RATE.sqlName + " r" + BUSINESS_DATE, "r.supplier_id = ? AND r.contract_id = ?",
-                "r.status", filters, time.today(), tenant, contract);
+        String table = RATE.sqlName + " r "
+                + "JOIN casms_core.supplier_contract c ON c.id = r.contract_id AND c.supplier_id = r.supplier_id "
+                + "JOIN casms_core.supplier s ON s.id = c.supplier_id "
+                + "JOIN casms_core.offering o ON o.id = r.offering_id AND o.supplier_id = r.supplier_id"
+                + PLANNING_WINDOW;
+        String where = "r.supplier_id = ? AND r.contract_id = ?" + (planning.onlyEligible() ? " AND " + planCond : "");
+        return store.pageOrdered(fields, table, where, "r.status", "r.id", planning.cleanFilters(),
+                time.today(), planning.useFrom(), planning.useTo(), tenant, contract);
     }
 
     @Transactional
@@ -176,6 +229,13 @@ class CommercialCatalog {
                     WHERE id = ? AND supplier_id = ? AND contract_id = ? AND revision = ?
                     """, next, actor.id(), actor.id(), id, supplier, contract, body.revision()));
         } else {
+            if ("retire".equals(action)) {
+                var blockers = committedCruiseBlockersForRate(id);
+                if (!blockers.isEmpty()) {
+                    throw new IamRuleViolationException(CONFLICT, "OPERATIONAL_BLOCKER",
+                            "Cannot retire commercial rate committed on APPROVED or IN_PROGRESS cruises", blockers);
+                }
+            }
             store.changed(store.jdbc.update("""
                     UPDATE casms_core.contract_offering SET status = ?, updated_by = ?
                     WHERE id = ? AND supplier_id = ? AND contract_id = ? AND revision = ?
@@ -197,16 +257,39 @@ class CommercialCatalog {
                 fields = "t.id, t.supplier_id, t.contract_id, t.code, t.name, t.team_type, t.headcount, t.status, t.version";
             }
         }
+        var planning = parsePlanningWindow(filters);
+        if (planning == null) {
+            fields += """
+                    , (t.status = 'APPROVED' AND vn.today >= (t.approved_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+                        AND EXISTS (SELECT 1 FROM casms_core.supplier_contract c
+                        JOIN casms_core.supplier s ON s.id = c.supplier_id
+                        WHERE c.id = t.contract_id AND c.supplier_id = t.supplier_id
+                            AND c.status = 'ACTIVE' AND s.status = 'ACTIVE'
+                            AND vn.today BETWEEN c.valid_from AND c.valid_to)) AS eligible
+                    """;
+            return store.page(fields, TEAM.sqlName + " t" + BUSINESS_DATE, "t.supplier_id = ?", "t.name",
+                    filters, time.today(), tenant);
+        }
+        String planCond = "(t.status = 'APPROVED' AND c.status = 'ACTIVE' AND s.status = 'ACTIVE' AND c.valid_from <= vn.use_from AND c.valid_to >= vn.use_to)";
         fields += """
                 , (t.status = 'APPROVED' AND vn.today >= (t.approved_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
-                    AND EXISTS (SELECT 1 FROM casms_core.supplier_contract c
-                    JOIN casms_core.supplier s ON s.id = c.supplier_id
-                    WHERE c.id = t.contract_id AND c.supplier_id = t.supplier_id
-                        AND c.status = 'ACTIVE' AND s.status = 'ACTIVE'
-                        AND vn.today BETWEEN c.valid_from AND c.valid_to)) AS eligible
+                    AND c.status = 'ACTIVE' AND s.status = 'ACTIVE'
+                    AND vn.today BETWEEN c.valid_from AND c.valid_to) AS eligible,
+                """ + planCond + """
+                 AS planning_eligible,
+                CASE WHEN s.status <> 'ACTIVE' THEN 'SUPPLIER_NOT_ACTIVE'
+                     WHEN c.status <> 'ACTIVE' THEN 'CONTRACT_NOT_ACTIVE'
+                     WHEN t.status <> 'APPROVED' THEN 'TEAM_NOT_APPROVED'
+                     WHEN c.valid_from > vn.use_from OR c.valid_to < vn.use_to THEN 'CONTRACT_DATE_OUT_OF_RANGE'
+                     ELSE NULL END AS planning_blocker_reason
                 """;
-        return store.page(fields, TEAM.sqlName + " t" + BUSINESS_DATE, "t.supplier_id = ?", "t.name",
-                filters, time.today(), tenant);
+        String table = TEAM.sqlName + " t "
+                + "JOIN casms_core.supplier_contract c ON c.id = t.contract_id AND c.supplier_id = t.supplier_id "
+                + "JOIN casms_core.supplier s ON s.id = c.supplier_id"
+                + PLANNING_WINDOW;
+        String where = "t.supplier_id = ?" + (planning.onlyEligible() ? " AND " + planCond : "");
+        return store.pageOrdered(fields, table, where, "t.name", "t.id", planning.cleanFilters(),
+                time.today(), planning.useFrom(), planning.useTo(), tenant);
     }
 
     @Transactional
@@ -273,6 +356,11 @@ class CommercialCatalog {
                     WHERE id = ? AND supplier_id = ? AND revision = ?
                     """, actor.id(), actor.id(), id, supplier, body.revision()));
         } else {
+            var blockers = committedCruiseBlockersForTeam(id);
+            if (!blockers.isEmpty()) {
+                throw new IamRuleViolationException(CONFLICT, "OPERATIONAL_BLOCKER",
+                        "Cannot retire crew package committed on APPROVED or IN_PROGRESS cruises", blockers);
+            }
             store.changed(store.jdbc.update("""
                     UPDATE casms_core.supplier_team SET status = 'RETIRED', updated_by = ?
                     WHERE id = ? AND supplier_id = ? AND revision = ?
@@ -296,5 +384,91 @@ class CommercialCatalog {
     private void lockOffering(UUID offering, UUID supplier) {
         store.one("SELECT id FROM casms_core.offering WHERE id = ? AND supplier_id = ? FOR UPDATE", offering, supplier);
     }
+
+    private PlanningWindow parsePlanningWindow(Map<String, String> filters) {
+        if (filters == null) return null;
+        boolean hasFrom = filters.containsKey("useFrom");
+        boolean hasTo = filters.containsKey("useTo");
+        boolean hasOnly = filters.containsKey("planningEligibleOnly");
+        if (!hasFrom && !hasTo && !hasOnly) return null;
+        if (!hasFrom && !hasTo) {
+            throw error(BAD_REQUEST);
+        }
+        LocalDate from;
+        LocalDate to;
+        try {
+            from = LocalDate.parse(hasFrom ? filters.get("useFrom") : filters.get("useTo"));
+            to = LocalDate.parse(hasTo ? filters.get("useTo") : filters.get("useFrom"));
+        } catch (DateTimeParseException | NullPointerException ex) {
+            throw error(BAD_REQUEST);
+        }
+        dateRange(from, to);
+        boolean onlyEligible = false;
+        if (hasOnly) {
+            String raw = filters.get("planningEligibleOnly");
+            if ("true".equalsIgnoreCase(raw)) {
+                onlyEligible = true;
+            } else if (!"false".equalsIgnoreCase(raw)) {
+                throw error(BAD_REQUEST);
+            }
+        }
+        var clean = new HashMap<>(filters);
+        clean.remove("useFrom");
+        clean.remove("useTo");
+        clean.remove("planningEligibleOnly");
+        return new PlanningWindow(from, to, onlyEligible, clean);
+    }
+
+    private List<IamRuleViolationException.OperationalBlocker> committedCruiseBlockersForContract(UUID contractId) {
+        return store.jdbc.query("""
+                SELECT DISTINCT c.id AS entity_id, c.code AS entity_code, c.status AS entity_status
+                FROM casms_core.cruise c
+                WHERE c.status IN ('APPROVED', 'IN_PROGRESS')
+                  AND (EXISTS (SELECT 1 FROM casms_core.cruise_team ct WHERE ct.cruise_id = c.id AND ct.contract_id = ?)
+                    OR EXISTS (SELECT 1 FROM casms_core.cruise_offering co WHERE co.cruise_id = c.id AND co.contract_id = ?))
+                ORDER BY c.code ASC, c.id ASC
+                """, (rs, rowNum) -> {
+            String code = rs.getString("entity_code");
+            String status = rs.getString("entity_status");
+            return new IamRuleViolationException.OperationalBlocker(
+                    "CRUISE", rs.getObject("entity_id", UUID.class), code, "CONTRACT", status,
+                    "Contract is committed on " + status + " cruise " + code);
+        }, contractId, contractId);
+    }
+
+    private List<IamRuleViolationException.OperationalBlocker> committedCruiseBlockersForRate(UUID rateId) {
+        return store.jdbc.query("""
+                SELECT DISTINCT c.id AS entity_id, c.code AS entity_code, c.status AS entity_status
+                FROM casms_core.cruise_offering co
+                JOIN casms_core.cruise c ON c.id = co.cruise_id
+                WHERE co.rate_id = ? AND c.status IN ('APPROVED', 'IN_PROGRESS')
+                ORDER BY c.code ASC, c.id ASC
+                """, (rs, rowNum) -> {
+            String code = rs.getString("entity_code");
+            String status = rs.getString("entity_status");
+            return new IamRuleViolationException.OperationalBlocker(
+                    "CRUISE", rs.getObject("entity_id", UUID.class), code, "COMMERCIAL_RATE", status,
+                    "Commercial rate is committed on " + status + " cruise " + code);
+        }, rateId);
+    }
+
+    private List<IamRuleViolationException.OperationalBlocker> committedCruiseBlockersForTeam(UUID teamId) {
+        return store.jdbc.query("""
+                SELECT DISTINCT c.id AS entity_id, c.code AS entity_code, c.status AS entity_status
+                FROM casms_core.cruise_team ct
+                JOIN casms_core.cruise c ON c.id = ct.cruise_id
+                WHERE ct.supplier_team_id = ? AND c.status IN ('APPROVED', 'IN_PROGRESS')
+                ORDER BY c.code ASC, c.id ASC
+                """, (rs, rowNum) -> {
+            String code = rs.getString("entity_code");
+            String status = rs.getString("entity_status");
+            return new IamRuleViolationException.OperationalBlocker(
+                    "CRUISE", rs.getObject("entity_id", UUID.class), code, "CREW_PACKAGE", status,
+                    "Crew package is committed on " + status + " cruise " + code);
+        }, teamId);
+    }
+
+    private record PlanningWindow(LocalDate useFrom, LocalDate useTo, boolean onlyEligible,
+                                  Map<String, String> cleanFilters) {}
 }
 

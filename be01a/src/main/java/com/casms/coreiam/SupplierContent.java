@@ -32,7 +32,7 @@ class SupplierContent {
         store.authorize(actor, ACTIVITY_SERVICE_MANAGER, OPERATIONS_MANAGER, CRUISE_MANAGER, SHIP_MANAGER, FINANCE_OFFICER);
         suppliers.profile(supplier);
         String fields = switch (table) {
-            case OFFERING -> "id, supplier_id, code, name, kind, location_type, status";
+            case OFFERING -> "id, supplier_id, code, name, kind, location_type, capacity, duration_minutes, requires_reservation, status";
             case PRODUCT -> "id, supplier_id, code, name, unit, status";
             case MENU -> "id, supplier_id, offering_id, name, version, status, effective_from, effective_to";
             default -> throw new IllegalArgumentException();
@@ -101,8 +101,27 @@ class SupplierContent {
         store.revision(row, body.revision());
         if (activate) {
             store.state(row, "DRAFT");
-        } else if ("RETIRED".equals(row.get("status"))) {
-            throw error(CONFLICT);
+        } else {
+            if ("RETIRED".equals(row.get("status"))) {
+                throw error(CONFLICT);
+            }
+            var blockers = store.jdbc.query("""
+                    SELECT DISTINCT c.id AS entity_id, c.code AS entity_code, c.status AS entity_status
+                    FROM casms_core.cruise_offering co
+                    JOIN casms_core.cruise c ON c.id = co.cruise_id
+                    WHERE co.offering_id = ? AND c.status IN ('APPROVED', 'IN_PROGRESS')
+                    ORDER BY c.code ASC, c.id ASC
+                    """, (rs, rowNum) -> {
+                String code = rs.getString("entity_code");
+                String status = rs.getString("entity_status");
+                return new IamRuleViolationException.OperationalBlocker(
+                        "CRUISE", rs.getObject("entity_id", UUID.class), code, "OFFERING", status,
+                        "Offering is committed on " + status + " cruise " + code);
+            }, id);
+            if (!blockers.isEmpty()) {
+                throw new IamRuleViolationException(CONFLICT, "OPERATIONAL_BLOCKER",
+                        "Cannot retire offering committed on APPROVED or IN_PROGRESS cruises", blockers);
+            }
         }
         store.changed(store.jdbc.update("""
                 UPDATE casms_core.offering SET status = ?, updated_by = ?

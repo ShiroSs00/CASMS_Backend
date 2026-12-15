@@ -38,7 +38,11 @@ class SupplierCatalog {
             return store.one("SELECT " + BASIC + " FROM casms_core.supplier WHERE id = ? AND kind = 'CREW'", supplier);
         }
         if (actor.role() == OPERATIONS_MANAGER || actor.role() == CRUISE_MANAGER || actor.role() == FINANCE_OFFICER) {
-            return store.one("SELECT " + BASIC + " FROM casms_core.supplier WHERE id = ?", supplier);
+            var basic = store.one("SELECT " + BASIC + " FROM casms_core.supplier WHERE id = ?", supplier);
+            basic.put("capabilities", store.jdbc.queryForList(
+                    "SELECT capability FROM casms_core.supplier_capability WHERE supplier_id = ? ORDER BY capability",
+                    String.class, supplier));
+            return basic;
         }
         var result = profile(supplier);
         result.put("capabilities", store.jdbc.queryForList(
@@ -122,9 +126,19 @@ class SupplierCatalog {
         } else {
             store.state(profile, "ACTIVE");
             store.jdbc.update("""
+                    DELETE FROM casms_core.user_invite
+                    WHERE user_id IN (SELECT user_id FROM casms_core.supplier_account WHERE supplier_id = ?)
+                    """, supplier);
+            store.jdbc.update("""
+                    UPDATE casms_core.offline_session
+                    SET status = 'REVOKED'
+                    WHERE actor_user_id IN (SELECT user_id FROM casms_core.supplier_account WHERE supplier_id = ?)
+                      AND status = 'ACTIVE'
+                    """, supplier);
+            store.jdbc.update("""
                     UPDATE casms_core.app_user u SET status = 'DISABLED'
                     FROM casms_core.supplier_account b
-                    WHERE u.id = b.user_id AND b.supplier_id = ? AND u.status = 'ACTIVE'
+                    WHERE u.id = b.user_id AND b.supplier_id = ? AND u.status IN ('ACTIVE', 'PENDING')
                     """, supplier);
         }
         store.changed(store.jdbc.update("""

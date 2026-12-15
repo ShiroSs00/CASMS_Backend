@@ -1,0 +1,7 @@
+gap_id,severity,source_ref,finding,status,files,acceptance_cases
+CLEAN02-GAP-01,P1,CLEAN02-F04,CommercialCatalog.contracts/rates/teams only computed current-day eligible; lacked planning-window eligibility (useFrom/useTo/planningEligibleOnly + planning_blocker_reason),FIXED,"CommercialCatalog.java, BE03_OPENAPI.json","A12,A13,A14"
+CLEAN02-GAP-02,P0,CLEAN02-F07,"SupplierCatalog.transition(deactivate) only disabled ACTIVE users, leaving PENDING users, user_invite tokens, and ACTIVE offline_sessions unrevoked",FIXED,SupplierCatalog.java,"A20,A21,A22,A23"
+CLEAN02-GAP-03,P0,CLEAN02-F06,Terminating contract or retiring rate/offering/team did not block when referenced by APPROVED or IN_PROGRESS cruises,FIXED,"CommercialCatalog.java, SupplierContent.java, V23__clean02_catalog_dependency_and_concurrency.sql","A18,A19"
+CLEAN02-GAP-04,P1,CLEAN02-F09,CRUISE_MANAGER read projection omitted supplier capabilities and offering capacity/duration_minutes/requires_reservation,FIXED,"SupplierCatalog.java, SupplierContent.java",A24
+CLEAN02-GAP-05,P0,CLEAN02-F10,"cruise_team and cruise_offering lacked serialize_identity_writes() trigger, creating concurrency race with contract terminate/resource retire",FIXED,V23__clean02_catalog_dependency_and_concurrency.sql,A25
+CLEAN02-GAP-06,INFO,CLEAN02-F03,"Verified commissionRate (0..1, scale <= 6) and BigDecimal HALF_UP scale 0 rounding parity between CatalogInput, CruiseEconomicsEngine, and ReportingSettlementService",VERIFIED_OK,"CatalogInput.java, CruiseEconomicsEngine.java, ReportingSettlementService.java",A26
