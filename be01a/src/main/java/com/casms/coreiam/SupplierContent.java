@@ -1,0 +1,300 @@
+package com.casms.coreiam;
+
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import static com.casms.coreiam.CatalogInput.*;
+import static com.casms.coreiam.CatalogStore.Table.*;
+import static com.casms.coreiam.CatalogStore.error;
+import static com.casms.coreiam.HumanRole.*;
+import static org.springframework.http.HttpStatus.*;
+
+@Service
+class SupplierContent {
+    private final CatalogStore store;
+    private final SupplierCatalog suppliers;
+    private final CatalogTime time;
+
+    SupplierContent(CatalogStore store, SupplierCatalog suppliers, CatalogTime time) {
+        this.store = store;
+        this.suppliers = suppliers;
+        this.time = time;
+    }
+
+    @Transactional(readOnly = true)
+    CatalogStore.Page list(CorePrincipal actor, CatalogStore.Table table, UUID supplier, Map<String, String> filters) {
+        if (supplier == null) {
+            return store.list(table, store.own(actor), filters);
+        }
+        store.authorize(actor, ACTIVITY_SERVICE_MANAGER, OPERATIONS_MANAGER, SHIP_MANAGER);
+        suppliers.profile(supplier);
+        String fields = switch (table) {
+            case OFFERING -> "id, supplier_id, code, name, kind, location_type, status";
+            case PRODUCT -> "id, supplier_id, code, name, unit, status";
+            case MENU -> "id, supplier_id, offering_id, name, version, status, effective_from, effective_to";
+            default -> throw new IllegalArgumentException();
+        };
+        return store.page(actor.role() == ACTIVITY_SERVICE_MANAGER ? "*" : fields, table.sqlName,
+                "supplier_id = ?", "name", filters, supplier);
+    }
+
+    @Transactional(readOnly = true)
+    Map<String, Object> read(CorePrincipal actor, CatalogStore.Table table, UUID id) {
+        UUID supplier = store.own(actor);
+        var row = store.row(table, id, supplier);
+        return table == MENU ? withItems(row, id, supplier) : row;
+    }
+
+    @Transactional(readOnly = true)
+    Map<String, Object> readInternal(CorePrincipal actor, CatalogStore.Table table, UUID supplier, UUID id) {
+        store.authorize(actor, ACTIVITY_SERVICE_MANAGER);
+        var row = store.row(table, id, supplier);
+        return table == MENU ? withItems(row, id, supplier) : row;
+    }
+
+    @Transactional(readOnly = true)
+    CatalogStore.Page shipActivities(CorePrincipal actor, Map<String, String> filters) {
+        store.authorize(actor, ACTIVITY_SERVICE_MANAGER, OPERATIONS_MANAGER, SHIP_MANAGER);
+        return store.page("*", OFFERING.sqlName, "source_type = 'SHIP_INCLUDED'", "name", filters);
+    }
+
+    @Transactional
+    Map<String, Object> createOffering(CorePrincipal actor, Offering body, boolean ship) {
+        UUID tenant = offeringOwner(actor, ship);
+        validOffering(body.kind(), body.locationType(), ship);
+        UUID id = UUID.randomUUID();
+        store.jdbc.update("""
+                INSERT INTO casms_core.offering(id, supplier_id, source_type, kind, code, name, description,
+                    location_type, capacity, duration_minutes, requires_reservation, created_by, updated_by)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, id, tenant, ship ? "SHIP_INCLUDED" : "SUPPLIER", body.kind().name(), code(body.code()),
+                text(body.name(), 200), optional(body.description(), 10000), body.locationType().name(),
+                optionalPositive(body.capacity()), optionalPositive(body.durationMinutes()), required(body.requiresReservation()),
+                actor.id(), actor.id());
+        return offering(id, tenant);
+    }
+
+    @Transactional
+    Map<String, Object> editOffering(CorePrincipal actor, UUID id, OfferingEdit body, boolean ship) {
+        UUID tenant = offeringOwner(actor, ship);
+        var row = offering(id, tenant);
+        store.revision(row, body.revision());
+        store.state(row, "DRAFT");
+        validOffering(body.kind(), body.locationType(), ship);
+        store.changed(store.jdbc.update("""
+                UPDATE casms_core.offering SET kind = ?, name = ?, description = ?, location_type = ?,
+                    capacity = ?, duration_minutes = ?, requires_reservation = ?, updated_by = ?
+                WHERE id = ? AND supplier_id IS NOT DISTINCT FROM ? AND revision = ?
+                """, body.kind().name(), text(body.name(), 200), optional(body.description(), 10000),
+                body.locationType().name(), optionalPositive(body.capacity()), optionalPositive(body.durationMinutes()),
+                required(body.requiresReservation()), actor.id(), id, tenant, body.revision()));
+        return offering(id, tenant);
+    }
+
+    @Transactional
+    Map<String, Object> offeringTransition(CorePrincipal actor, UUID id, Revision body, boolean ship, boolean activate) {
+        UUID tenant = offeringOwner(actor, ship);
+        var row = offering(id, tenant);
+        store.revision(row, body.revision());
+        if (activate) {
+            store.state(row, "DRAFT");
+        } else if ("RETIRED".equals(row.get("status"))) {
+            throw error(CONFLICT);
+        }
+        store.changed(store.jdbc.update("""
+                UPDATE casms_core.offering SET status = ?, updated_by = ?
+                WHERE id = ? AND supplier_id IS NOT DISTINCT FROM ? AND revision = ?
+                """, activate ? "ACTIVE" : "RETIRED", actor.id(), id, tenant, body.revision()));
+        return offering(id, tenant);
+    }
+
+    @Transactional
+    Map<String, Object> createProduct(CorePrincipal actor, Product body) {
+        UUID tenant = store.lockOwn(actor);
+        UUID id = UUID.randomUUID();
+        store.jdbc.update("""
+                INSERT INTO casms_core.product(id, supplier_id, code, name, description, unit, created_by, updated_by)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """, id, tenant, code(body.code()), text(body.name(), 200), optional(body.description(), 10000),
+                text(body.unit(), 60), actor.id(), actor.id());
+        return store.row(PRODUCT, id, tenant);
+    }
+
+    @Transactional
+    Map<String, Object> editProduct(CorePrincipal actor, UUID id, ProductEdit body) {
+        UUID tenant = store.lockOwn(actor);
+        var row = store.row(PRODUCT, id, tenant);
+        store.revision(row, body.revision());
+        store.changed(store.jdbc.update("""
+                UPDATE casms_core.product SET name = ?, description = ?, unit = ?, status = coalesce(?, status), updated_by = ?
+                WHERE id = ? AND supplier_id = ? AND revision = ?
+                """, text(body.name(), 200), optional(body.description(), 10000), text(body.unit(), 60),
+                body.status() == null ? null : body.status().name(), actor.id(), id, tenant, body.revision()));
+        return store.row(PRODUCT, id, tenant);
+    }
+
+    @Transactional
+    Map<String, Object> createMenu(CorePrincipal actor, Menu body) {
+        UUID tenant = store.lockOwn(actor);
+        UUID offering = required(body.offeringId());
+        lockOffering(offering, tenant);
+        dateRange(body.effectiveFrom(), body.effectiveTo());
+        UUID id = insertMenu(actor.id(), tenant, offering, text(body.name(), 200), body.effectiveFrom(),
+                body.effectiveTo(), nextVersion(offering, tenant));
+        return withItems(store.row(MENU, id, tenant), id, tenant);
+    }
+
+    @Transactional
+    Map<String, Object> editMenu(CorePrincipal actor, UUID id, MenuEdit body) {
+        UUID tenant = store.lockOwn(actor);
+        var row = store.row(MENU, id, tenant);
+        store.revision(row, body.revision());
+        store.state(row, "DRAFT");
+        dateRange(body.effectiveFrom(), body.effectiveTo());
+        store.changed(store.jdbc.update("""
+                UPDATE casms_core.supplier_menu SET name = ?, effective_from = ?, effective_to = ?, updated_by = ?
+                WHERE id = ? AND supplier_id = ? AND revision = ?
+                """, text(body.name(), 200), body.effectiveFrom(), body.effectiveTo(), actor.id(), id, tenant, body.revision()));
+        return withItems(store.row(MENU, id, tenant), id, tenant);
+    }
+
+    @Transactional
+    Map<String, Object> items(CorePrincipal actor, UUID id, Items body) {
+        UUID tenant = store.lockOwn(actor);
+        var row = store.row(MENU, id, tenant);
+        store.revision(row, body.revision());
+        store.state(row, "DRAFT");
+        List<Item> items = required(body.items());
+        if (items.size() > 500) {
+            throw error(BAD_REQUEST);
+        }
+        var seen = new HashSet<UUID>();
+        for (Item item : items) {
+            required(item);
+            UUID product = required(item.productId());
+            store.state(store.row(PRODUCT, product, tenant), "ACTIVE");
+            if (!seen.add(product)) {
+                throw error(CONFLICT);
+            }
+            if (required(item.sortOrder()) < 0) {
+                throw error(BAD_REQUEST);
+            }
+        }
+        store.jdbc.update("DELETE FROM casms_core.supplier_menu_item WHERE menu_id = ? AND supplier_id = ?", id, tenant);
+        for (Item item : items) {
+            store.jdbc.update("""
+                    INSERT INTO casms_core.supplier_menu_item(menu_id, supplier_id, product_id, display_name,
+                        portion_description, sort_order, enabled)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """, id, tenant, item.productId(), text(item.displayName(), 200),
+                    optional(item.portionDescription(), 4000), item.sortOrder(), required(item.enabled()));
+        }
+        store.changed(store.jdbc.update("""
+                UPDATE casms_core.supplier_menu SET updated_by = ? WHERE id = ? AND supplier_id = ? AND revision = ?
+                """, actor.id(), id, tenant, body.revision()));
+        return withItems(store.row(MENU, id, tenant), id, tenant);
+    }
+
+    @Transactional
+    Map<String, Object> menuTransition(CorePrincipal actor, UUID id, Revision body, boolean publish) {
+        UUID tenant = store.lockOwn(actor);
+        var row = store.row(MENU, id, tenant);
+        store.revision(row, body.revision());
+        store.state(row, publish ? "DRAFT" : "ACTIVE");
+        UUID offering = (UUID) row.get("offering_id");
+        lockOffering(offering, tenant);
+        if (publish) {
+            time.requireCurrent(time.date(row, "effective_from"), time.date(row, "effective_to"), time.today());
+            store.jdbc.update("""
+                    UPDATE casms_core.supplier_menu
+                    SET status = 'RETIRED', updated_by = ?, retired_by = ?, retired_at = now()
+                    WHERE offering_id = ? AND supplier_id = ? AND status = 'ACTIVE'
+                    """, actor.id(), actor.id(), offering, tenant);
+            store.changed(store.jdbc.update("""
+                    UPDATE casms_core.supplier_menu
+                    SET status = 'ACTIVE', updated_by = ?, published_by = ?, published_at = now()
+                    WHERE id = ? AND supplier_id = ? AND revision = ?
+                    """, actor.id(), actor.id(), id, tenant, body.revision()));
+        } else {
+            store.changed(store.jdbc.update("""
+                    UPDATE casms_core.supplier_menu
+                    SET status = 'RETIRED', updated_by = ?, retired_by = ?, retired_at = now()
+                    WHERE id = ? AND supplier_id = ? AND revision = ?
+                    """, actor.id(), actor.id(), id, tenant, body.revision()));
+        }
+        return withItems(store.row(MENU, id, tenant), id, tenant);
+    }
+
+    @Transactional
+    Map<String, Object> version(CorePrincipal actor, UUID id, Revision body) {
+        UUID tenant = store.lockOwn(actor);
+        var row = store.row(MENU, id, tenant);
+        store.revision(row, body.revision());
+        UUID offering = (UUID) row.get("offering_id");
+        lockOffering(offering, tenant);
+        int version = nextVersion(offering, tenant);
+        if (version - 1 != ((Number) row.get("version")).intValue()) {
+            throw error(CONFLICT);
+        }
+        UUID copy = insertMenu(actor.id(), tenant, offering, (String) row.get("name"), row.get("effective_from"),
+                row.get("effective_to"), version);
+        store.jdbc.update("""
+                INSERT INTO casms_core.supplier_menu_item(menu_id, supplier_id, product_id, display_name,
+                    portion_description, sort_order, enabled)
+                SELECT ?, supplier_id, product_id, display_name, portion_description, sort_order, enabled
+                FROM casms_core.supplier_menu_item WHERE menu_id = ? AND supplier_id = ?
+                """, copy, id, tenant);
+        return withItems(store.row(MENU, copy, tenant), copy, tenant);
+    }
+
+    private UUID insertMenu(UUID actor, UUID tenant, UUID offering, String name, Object from, Object to, int version) {
+        UUID id = UUID.randomUUID();
+        store.jdbc.update("""
+                INSERT INTO casms_core.supplier_menu(id, supplier_id, offering_id, version, name, effective_from, effective_to,
+                    created_by, updated_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, id, tenant, offering, version, name, from, to, actor, actor);
+        return id;
+    }
+
+    private int nextVersion(UUID offering, UUID tenant) {
+        return store.jdbc.queryForObject("""
+                SELECT coalesce(max(version), 0) + 1 FROM casms_core.supplier_menu WHERE offering_id = ? AND supplier_id = ?
+                """, Integer.class, offering, tenant);
+    }
+
+    private Map<String, Object> withItems(Map<String, Object> menu, UUID id, UUID supplier) {
+        menu.put("items", store.jdbc.queryForList("""
+                SELECT * FROM casms_core.supplier_menu_item WHERE menu_id = ? AND supplier_id = ? ORDER BY sort_order, id
+                """, id, supplier));
+        return menu;
+    }
+
+    private UUID offeringOwner(CorePrincipal actor, boolean ship) {
+        if (ship) {
+            store.lock(actor, ACTIVITY_SERVICE_MANAGER);
+            return null;
+        }
+        return store.lockOwn(actor);
+    }
+
+    private Map<String, Object> offering(UUID id, UUID supplier) {
+        return store.one("SELECT * FROM casms_core.offering WHERE id = ? AND supplier_id IS NOT DISTINCT FROM ?", id, supplier);
+    }
+
+    private void lockOffering(UUID id, UUID tenant) {
+        store.one("SELECT id FROM casms_core.offering WHERE id = ? AND supplier_id = ? FOR UPDATE", id, tenant);
+    }
+
+    private void validOffering(OfferingKind kind, Location location, boolean ship) {
+        required(kind);
+        required(location);
+        if ((ship && (kind != OfferingKind.ACTIVITY || location != Location.ONBOARD))
+                || (location == Location.ONSHORE && kind != OfferingKind.ACTIVITY)) {
+            throw error(BAD_REQUEST);
+        }
+    }
+}
+

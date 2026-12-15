@@ -1,0 +1,3 @@
+# BE01A plan
+
+Keep the legacy Maven project intact while adding a standalone Spring Boot module. Use the same Spring Boot, JJWT and Java setup as the pinned application. Store invitation digests and BCrypt passwords in PostgreSQL. Resolve session state with single-row JDBC queries. Add JPA mappings solely for startup schema validation. Keep database-enforced deferred lifecycle constraints and serialize identity administration across related writes. Exercise the actual HTTP filter/controller and SQL commit behavior against a disposable container. Package no legacy resource paths in the module.

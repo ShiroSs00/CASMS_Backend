@@ -1,0 +1,107 @@
+package com.casms.coreiam;
+
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
+import java.util.Map;
+import java.util.UUID;
+import org.springframework.dao.CannotAcquireLockException;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.http.CacheControl;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.ResponseStatus;
+import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.web.server.ResponseStatusException;
+
+@RestController
+@RequestMapping("/api")
+class CoreApi {
+    private final AccountService accounts;
+
+
+    CoreApi(AccountService accounts) {
+        this.accounts = accounts;
+
+    }
+
+    @PostMapping("/auth/register")
+    @ResponseStatus(HttpStatus.CREATED)
+    UserId register(@Valid @RequestBody Registration body) {
+        return new UserId(accounts.register(body.username(), body.password(), body.role()));
+    }
+
+    @PostMapping("/auth/login")
+    ResponseEntity<AccessToken> login(@Valid @RequestBody Credentials body) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(new AccessToken(accounts.login(body.username(), body.password())));
+    }
+
+    @PostMapping("/auth/activate")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    void activate(@Valid @RequestBody Activation body) {
+        accounts.activate(body.token(), body.password());
+    }
+
+    @GetMapping("/auth/me")
+    Identity me(@AuthenticationPrincipal CorePrincipal actor) {
+        return new Identity(actor.id(), actor.username(), actor.role(), actor.supplierId());
+    }
+
+    @PostMapping("/admin/users")
+    ResponseEntity<AccountService.Invitation> invite(@AuthenticationPrincipal CorePrincipal actor,
+                                                    @Valid @RequestBody InviteAccount body) {
+        return ResponseEntity.status(HttpStatus.CREATED).cacheControl(CacheControl.noStore())
+                .body(accounts.invite(actor, body.username(), body.role(), body.supplierId()));
+    }
+
+    @PostMapping("/admin/users/{id}/reset")
+    ResponseEntity<AccountService.Invitation> reset(@AuthenticationPrincipal CorePrincipal actor,
+                                                   @PathVariable UUID id) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(accounts.reset(actor, id));
+    }
+
+    record Registration(@NotBlank @Size(max = 100) String username,
+                        @NotBlank @Size(max = 72) String password, @NotNull HumanRole role) {}
+    record Credentials(@NotBlank @Size(max = 100) String username, @NotBlank @Size(max = 72) String password) {}
+    record Activation(@NotBlank @Size(max = 64) String token, @NotBlank @Size(max = 72) String password) {}
+    record InviteAccount(@NotBlank @Size(max = 100) String username, @NotNull HumanRole role, UUID supplierId) {}
+    record UserId(UUID id) {}
+    record AccessToken(String accessToken) {}
+    record Identity(UUID id, String username, HumanRole role, UUID supplierId) {}
+}
+
+@RestControllerAdvice
+class CoreApiErrors {
+    @ExceptionHandler({MethodArgumentNotValidException.class, MethodArgumentTypeMismatchException.class,
+            HttpMessageNotReadableException.class})
+    ResponseEntity<Map<String, Object>> invalidRequest() {
+        return response(HttpStatus.BAD_REQUEST);
+    }
+
+    @ExceptionHandler({DataIntegrityViolationException.class, CannotAcquireLockException.class})
+    ResponseEntity<Map<String, Object>> conflict() {
+        return response(HttpStatus.CONFLICT);
+    }
+
+    @ExceptionHandler(ResponseStatusException.class)
+    ResponseEntity<Map<String, Object>> status(ResponseStatusException exception) {
+        return response(HttpStatus.valueOf(exception.getStatusCode().value()));
+    }
+
+    private ResponseEntity<Map<String, Object>> response(HttpStatus status) {
+        return ResponseEntity.status(status).body(Map.of("status", status.value(), "error", status.getReasonPhrase()));
+    }
+}
