@@ -23,21 +23,21 @@ class SupplierCatalog {
 
     @Transactional(readOnly = true)
     CatalogStore.Page list(CorePrincipal actor, Map<String, String> filters) {
-        store.authorize(actor, ACTIVITY_SERVICE_MANAGER, OPERATIONS_MANAGER, SHIP_MANAGER);
+        store.authorize(actor, ACTIVITY_SERVICE_MANAGER, OPERATIONS_MANAGER, CRUISE_MANAGER, SHIP_MANAGER, FINANCE_OFFICER);
         return store.page(actor.role() == ACTIVITY_SERVICE_MANAGER ? PROFILE : BASIC, "casms_core.supplier",
                 actor.role() == SHIP_MANAGER ? "kind = 'CREW'" : "true", "name", filters);
     }
 
     @Transactional(readOnly = true)
     Map<String, Object> read(CorePrincipal actor, UUID supplier) {
-        store.authorize(actor, ACTIVITY_SERVICE_MANAGER, OPERATIONS_MANAGER, SHIP_MANAGER, SUPPLIER);
+        store.authorize(actor, ACTIVITY_SERVICE_MANAGER, OPERATIONS_MANAGER, CRUISE_MANAGER, SHIP_MANAGER, FINANCE_OFFICER, SUPPLIER);
         if (actor.role() == SUPPLIER && !supplier.equals(actor.supplierId())) {
             throw error(NOT_FOUND);
         }
         if (actor.role() == SHIP_MANAGER) {
             return store.one("SELECT " + BASIC + " FROM casms_core.supplier WHERE id = ? AND kind = 'CREW'", supplier);
         }
-        if (actor.role() == OPERATIONS_MANAGER) {
+        if (actor.role() == OPERATIONS_MANAGER || actor.role() == CRUISE_MANAGER || actor.role() == FINANCE_OFFICER) {
             return store.one("SELECT " + BASIC + " FROM casms_core.supplier WHERE id = ?", supplier);
         }
         var result = profile(supplier);

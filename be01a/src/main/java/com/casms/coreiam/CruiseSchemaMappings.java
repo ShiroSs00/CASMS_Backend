@@ -187,9 +187,12 @@ class CruiseManagerMapping {
     @Id @Column(name = "id", nullable = false) private UUID id;
     @Column(name = "cruise_id", nullable = false) private UUID cruiseId;
     @Column(name = "manager_user_id", nullable = false) private UUID managerUserId;
+    @Column(name = "assignment_type", nullable = false, length = 32) private String assignmentType;
     @Column(name = "assigned_by", nullable = false) private UUID assignedBy;
     @Column(name = "assigned_at", nullable = false) private Instant assignedAt;
     @Column(name = "active", nullable = false) private boolean active;
+    @Column(name = "revoked_at") private Instant revokedAt;
+    @Column(name = "revoked_by") private UUID revokedBy;
     protected CruiseManagerMapping() {}
 }
 

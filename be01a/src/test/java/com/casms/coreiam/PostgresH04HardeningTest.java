@@ -49,6 +49,7 @@ class PostgresH04HardeningTest {
     void h04CompositeForeignKeysBlockCrossShipCrossCruiseCrossSupplierAndFreezeGuardsBlockSqlBypass() throws Exception {
         var ops1 = ops(FLEET);
         var ops2 = ops(FLEET);
+        var cm = identity("CRUISE_MANAGER");
         var sm1 = identity("SHIP_MANAGER");
         var sm2 = identity("SHIP_MANAGER");
         var asm = identity("ACTIVITY_SERVICE_MANAGER");
@@ -82,12 +83,12 @@ class PostgresH04HardeningTest {
         Instant open = Instant.parse("2026-01-01T00:00:00Z");
         Instant close = Instant.parse("2027-08-09T00:00:00Z");
 
-        UUID cruiseA = UUID.fromString(expect("POST", "/api/cruises", ops1, Map.of(
+        UUID cruiseA = UUID.fromString(expect("POST", "/api/cruises", cm, Map.of(
                 "code", code("CA"), "title", "Cruise A", "shipId", shipA.toString(),
                 "departureAt", dep.toString(), "returnAt", ret.toString(),
                 "saleOpenAt", open.toString(), "saleCloseAt", close.toString(),
                 "scopeCountry", "VN", "maxPassengers", 2), 201).path("id").asText());
-        UUID cruiseB = UUID.fromString(expect("POST", "/api/cruises", ops1, Map.of(
+        UUID cruiseB = UUID.fromString(expect("POST", "/api/cruises", cm, Map.of(
                 "code", code("CB"), "title", "Cruise B", "shipId", shipB.toString(),
                 "departureAt", dep.toString(), "returnAt", ret.toString(),
                 "saleOpenAt", open.toString(), "saleCloseAt", close.toString(),
@@ -113,19 +114,19 @@ class PostgresH04HardeningTest {
 
         // Setup full ready Cruise A and approve it, then test H04-02 SQL bypasses & H04-01 #4/#5/#6
         var port1 = seedPort("VN", ops1.id());
-        var portsA = expect("PUT", "/api/cruises/" + cruiseA + "/ports", ops1, List.of(
+        var portsA = expect("PUT", "/api/cruises/" + cruiseA + "/ports", cm, List.of(
                 Map.of("seq", 1, "portId", port1.toString(), "arrivalAt", dep.toString(),
                         "departureAt", ret.toString(), "shipPortFeeVnd", 200000)), 200);
-        var portsB = expect("PUT", "/api/cruises/" + cruiseB + "/ports", ops1, List.of(
+        var portsB = expect("PUT", "/api/cruises/" + cruiseB + "/ports", cm, List.of(
                 Map.of("seq", 1, "portId", port1.toString(), "arrivalAt", dep.toString(),
                         "departureAt", ret.toString(), "shipPortFeeVnd", 200000)), 200);
         UUID portCallB = UUID.fromString(portsB.get(0).path("id").asText());
 
         var sup = seedSupplier(shipA.toString(), verId, asm, ops2);
-        var offA = expect("POST", "/api/cruises/" + cruiseA + "/offerings", ops1, Map.of(
+        var offA = expect("POST", "/api/cruises/" + cruiseA + "/offerings", cm, Map.of(
                 "offeringId", sup.offId().toString(), "rateId", sup.rateId().toString()), 201);
         UUID coA = UUID.fromString(offA.path("id").asText());
-        var offB = expect("POST", "/api/cruises/" + cruiseB + "/offerings", ops1, Map.of(
+        var offB = expect("POST", "/api/cruises/" + cruiseB + "/offerings", cm, Map.of(
                 "offeringId", sup.offId().toString(), "rateId", sup.rateId().toString()), 201);
         UUID coB = UUID.fromString(offB.path("id").asText());
 
@@ -136,7 +137,7 @@ class PostgresH04HardeningTest {
             """, cruiseA, coA, portCallB, java.sql.Timestamp.from(dep), java.sql.Timestamp.from(ret)))
                 .isInstanceOf(DataAccessException.class);
 
-        var pkgA = expect("POST", "/api/cruises/" + cruiseA + "/packages", ops1, Map.of(
+        var pkgA = expect("POST", "/api/cruises/" + cruiseA + "/packages", cm, Map.of(
                 "code", "PKGA", "name", "Pkg A", "cruiseOfferingIds", List.of(coA.toString())), 201);
         UUID pkgAId = UUID.fromString(pkgA.path("id").asText());
 
@@ -147,15 +148,15 @@ class PostgresH04HardeningTest {
             """, pkgAId, coB, cruiseA)).isInstanceOf(DataAccessException.class);
 
         // Complete Cruise A & approve it
-        expect("PUT", "/api/cruises/" + cruiseA + "/cabin-prices", ops1,
+        expect("PUT", "/api/cruises/" + cruiseA + "/cabin-prices", cm,
                 Map.of("cabinTypeId", ct1.toString(), "roomPriceVnd", 2000000), 200);
         expect("PUT", "/api/cruises/" + cruiseA + "/manager", ops1, Map.of("managerUserId", asm.id().toString()), 200);
-        expect("PUT", "/api/cruises/" + cruiseA + "/teams", ops1, Map.of(
+        expect("PUT", "/api/cruises/" + cruiseA + "/teams", cm, Map.of(
                 "teamRole", "SHIP_CREW", "supplierTeamId", sup.crewTeamId().toString(), "contractId", sup.crewContractId().toString()), 200);
-        expect("PUT", "/api/cruises/" + cruiseA + "/teams", ops1, Map.of(
+        expect("PUT", "/api/cruises/" + cruiseA + "/teams", cm, Map.of(
                 "teamRole", "HOUSEKEEPING_CREW", "supplierTeamId", sup.hkTeamId().toString(), "contractId", sup.crewContractId().toString()), 200);
         long revA = expect("GET", "/api/cruises/" + cruiseA, ops1, null, 200).path("revision").asLong();
-        var submitted = expect("POST", "/api/cruises/" + cruiseA + "/submit", ops1, Map.of("revision", revA, "reason", "submit"), 200);
+        var submitted = expect("POST", "/api/cruises/" + cruiseA + "/submit", cm, Map.of("revision", revA, "reason", "submit"), 200);
         expect("POST", "/api/cruises/" + cruiseA + "/approve", ops2,
                 Map.of("revision", submitted.path("revision").asLong(), "reason", "approve"), 200);
 
@@ -178,38 +179,38 @@ class PostgresH04HardeningTest {
         Instant dep2 = Instant.parse("2027-09-10T02:00:00Z");
         Instant ret2 = Instant.parse("2027-09-11T04:00:00Z");
         Instant close2 = Instant.parse("2027-09-09T00:00:00Z");
-        UUID race1 = setupReadyDraftCruise(ops1, asm, shipA, ct1, port1, sup, dep2, ret2, open, close2);
-        UUID race2 = setupReadyDraftCruise(ops1, asm, shipA, ct1, port1, sup, dep2.plusSeconds(3600), ret2.plusSeconds(3600), open, close2);
+        UUID race1 = setupReadyDraftCruise(cm, ops1, asm, shipA, ct1, port1, sup, dep2, ret2, open, close2);
+        UUID race2 = setupReadyDraftCruise(cm, ops1, asm, shipA, ct1, port1, sup, dep2.plusSeconds(3600), ret2.plusSeconds(3600), open, close2);
 
         long revR1 = expect("GET", "/api/cruises/" + race1, ops1, null, 200).path("revision").asLong();
         long revR2 = expect("GET", "/api/cruises/" + race2, ops1, null, 200).path("revision").asLong();
-        var f1 = CompletableFuture.supplyAsync(() -> postStatus("/api/cruises/" + race1 + "/submit", ops1, Map.of("revision", revR1, "reason", "r1")));
-        var f2 = CompletableFuture.supplyAsync(() -> postStatus("/api/cruises/" + race2 + "/submit", ops1, Map.of("revision", revR2, "reason", "r2")));
+        var f1 = CompletableFuture.supplyAsync(() -> postStatus("/api/cruises/" + race1 + "/submit", cm, Map.of("revision", revR1, "reason", "r1")));
+        var f2 = CompletableFuture.supplyAsync(() -> postStatus("/api/cruises/" + race2 + "/submit", cm, Map.of("revision", revR2, "reason", "r2")));
         List<Integer> outcomes = List.of(f1.join(), f2.join());
         assertThat(outcomes).contains(200);
         assertThat(outcomes.stream().filter(s -> s == 200).count()).isEqualTo(1);
     }
 
-    private UUID setupReadyDraftCruise(Actor ops, Actor asm, UUID shipId, UUID ctId, UUID portId,
+    private UUID setupReadyDraftCruise(Actor cm, Actor ops, Actor asm, UUID shipId, UUID ctId, UUID portId,
                                        SupSeed sup, Instant dep, Instant ret, Instant open, Instant close) throws Exception {
-        UUID cid = UUID.fromString(expect("POST", "/api/cruises", ops, Map.of(
+        UUID cid = UUID.fromString(expect("POST", "/api/cruises", cm, Map.of(
                 "code", code("RC"), "title", "Race Cruise", "shipId", shipId.toString(),
                 "departureAt", dep.toString(), "returnAt", ret.toString(),
                 "saleOpenAt", open.toString(), "saleCloseAt", close.toString(),
                 "scopeCountry", "VN", "maxPassengers", 2), 201).path("id").asText());
-        expect("PUT", "/api/cruises/" + cid + "/ports", ops, List.of(
+        expect("PUT", "/api/cruises/" + cid + "/ports", cm, List.of(
                 Map.of("seq", 1, "portId", portId.toString(), "arrivalAt", dep.toString(),
                         "departureAt", ret.toString(), "shipPortFeeVnd", 100000)), 200);
-        expect("PUT", "/api/cruises/" + cid + "/cabin-prices", ops,
+        expect("PUT", "/api/cruises/" + cid + "/cabin-prices", cm,
                 Map.of("cabinTypeId", ctId.toString(), "roomPriceVnd", 2000000), 200);
         expect("PUT", "/api/cruises/" + cid + "/manager", ops, Map.of("managerUserId", asm.id().toString()), 200);
-        expect("PUT", "/api/cruises/" + cid + "/teams", ops, Map.of(
+        expect("PUT", "/api/cruises/" + cid + "/teams", cm, Map.of(
                 "teamRole", "SHIP_CREW", "supplierTeamId", sup.crewTeamId().toString(), "contractId", sup.crewContractId().toString()), 200);
-        expect("PUT", "/api/cruises/" + cid + "/teams", ops, Map.of(
+        expect("PUT", "/api/cruises/" + cid + "/teams", cm, Map.of(
                 "teamRole", "HOUSEKEEPING_CREW", "supplierTeamId", sup.hkTeamId().toString(), "contractId", sup.crewContractId().toString()), 200);
-        var co = expect("POST", "/api/cruises/" + cid + "/offerings", ops, Map.of(
+        var co = expect("POST", "/api/cruises/" + cid + "/offerings", cm, Map.of(
                 "offeringId", sup.offId().toString(), "rateId", sup.rateId().toString()), 201);
-        expect("POST", "/api/cruises/" + cid + "/packages", ops, Map.of(
+        expect("POST", "/api/cruises/" + cid + "/packages", cm, Map.of(
                 "code", "PKGR", "name", "Pkg R", "cruiseOfferingIds", List.of(co.path("id").asText())), 201);
         return cid;
     }

@@ -519,16 +519,22 @@ class PostgresCatalogTest {
         boolean asm = role.equals("ACTIVITY_SERVICE_MANAGER");
         boolean ops = role.equals("OPERATIONS_MANAGER");
         boolean ship = role.equals("SHIP_MANAGER");
+        boolean cm = role.equals("CRUISE_MANAGER");
+        boolean fin = role.equals("FINANCE_OFFICER");
+        boolean staff = role.equals("STAFF_MANAGER");
         if (row.resource().equals("profile")) {
             if (binding != null) return binding.equals(row.tenant()) ? 200 : 404;
             if (ship) return row.scope().equals("crew") ? 200 : 404;
-            return asm || ops ? 200 : 403;
+            return asm || ops || cm || fin ? 200 : 403;
         }
         if (row.scope().equals("internal-detail")) return !asm ? 403 : row.mismatch() ? 404 : 200;
         if (row.resource().equals("contracts") || row.resource().equals("rates")) {
-            return !(asm || ops) ? 403 : row.mismatch() ? 404 : 200;
+            return !(asm || ops || cm || fin) ? 403 : row.mismatch() ? 404 : 200;
         }
-        return asm || ops || ship ? 200 : 403;
+        if (row.template().equals("/api/internal/ship-activities")) {
+            return asm || ops || cm || ship || staff ? 200 : 403;
+        }
+        return asm || ops || cm || ship || fin ? 200 : 403;
     }
 
     private record ReadCase(String template, String path, String resource, String scope, UUID tenant, boolean mismatch) {}

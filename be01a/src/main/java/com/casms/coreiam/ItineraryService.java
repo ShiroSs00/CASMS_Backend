@@ -51,7 +51,7 @@ class ItineraryService {
 
     @Transactional(readOnly = true)
     PortDetail getPort(CorePrincipal actor, UUID portId) {
-        store.authorize(actor, OPERATIONS_MANAGER, ACTIVITY_SERVICE_MANAGER, SHIP_MANAGER, SUPPLIER);
+        store.authorize(actor, OPERATIONS_MANAGER, CRUISE_MANAGER, ACTIVITY_SERVICE_MANAGER, SHIP_MANAGER, STAFF_MANAGER, SUPPLIER);
         return toPortDetail(store.one("SELECT * FROM casms_core.port WHERE id = ?", portId));
     }
 
@@ -102,7 +102,7 @@ class ItineraryService {
     @Transactional(readOnly = true)
     List<RouteLegView> listRouteLegs(CorePrincipal actor, UUID originPortId, UUID destinationPortId,
                                      UUID shipId, UUID modelVersionId, LocalDate onDate, String status) {
-        store.authorize(actor, OPERATIONS_MANAGER, ACTIVITY_SERVICE_MANAGER, SHIP_MANAGER);
+        store.authorize(actor, OPERATIONS_MANAGER, CRUISE_MANAGER, ACTIVITY_SERVICE_MANAGER, SHIP_MANAGER, STAFF_MANAGER);
         StringBuilder sql = new StringBuilder("""
                 SELECT r.*, op.code AS origin_code, dp.code AS dest_code
                 FROM casms_core.route_leg_version r
@@ -182,7 +182,7 @@ class ItineraryService {
 
     @Transactional
     TemplateVersionView createTemplateVersion(CorePrincipal actor, UUID templateId, TemplateVersionCreate body) {
-        store.authorize(actor, OPERATIONS_MANAGER);
+        store.authorize(actor, CRUISE_MANAGER, OPERATIONS_MANAGER);
         required(body);
         store.one("SELECT id FROM casms_core.cruise_template WHERE id = ? FOR UPDATE", templateId);
         int days = positive(body.durationDays());
@@ -226,7 +226,7 @@ class ItineraryService {
     @Transactional(readOnly = true)
     TemplateMaterializePreviewResponse materializeTemplatePreview(
             CorePrincipal actor, UUID templateId, TemplateMaterializePreviewRequest body) {
-        store.authorize(actor, OPERATIONS_MANAGER, ACTIVITY_SERVICE_MANAGER);
+        store.authorize(actor, CRUISE_MANAGER, OPERATIONS_MANAGER, ACTIVITY_SERVICE_MANAGER);
         required(body);
         UUID shipId = required(body.shipId());
         Instant departureAt = required(body.departureAt());
@@ -319,7 +319,7 @@ class ItineraryService {
 
     @Transactional(readOnly = true)
     InsertStopPreviewResponse previewInsertStop(CorePrincipal actor, UUID cruiseId, InsertStopPreviewRequest body) {
-        store.authorize(actor, OPERATIONS_MANAGER);
+        authorizeCruisePlanningOrOpsRead(actor, cruiseId);
         required(body);
         var cruise = store.one("SELECT * FROM casms_core.cruise WHERE id = ?", cruiseId);
         long rev = count(cruise, "revision");
@@ -413,7 +413,10 @@ class ItineraryService {
 
     @Transactional(readOnly = true)
     ItineraryPreviewResponse previewItineraryChange(CorePrincipal actor, UUID cruiseId, ItineraryMutationRequest body) {
-        store.authorize(actor, OPERATIONS_MANAGER, ACTIVITY_SERVICE_MANAGER);
+        authorizeCruiseRead(actor, cruiseId);
+        if (actor.role() != CRUISE_MANAGER && actor.role() != OPERATIONS_MANAGER && actor.role() != ACTIVITY_SERVICE_MANAGER) {
+            throw error(FORBIDDEN);
+        }
         required(body);
         var cruise = store.one("SELECT * FROM casms_core.cruise WHERE id = ?", cruiseId);
         return evaluateItineraryCandidate(cruise, body);
@@ -421,7 +424,7 @@ class ItineraryService {
 
     @Transactional
     CruiseItineraryView commitItineraryChange(CorePrincipal actor, UUID cruiseId, ItineraryMutationRequest body) {
-        store.authorize(actor, OPERATIONS_MANAGER);
+        authorizeCruisePlanningWrite(actor, cruiseId);
         required(body);
         var cruiseRow = store.one("SELECT ship_id FROM casms_core.cruise WHERE id = ?", cruiseId);
         UUID shipId = uuid(cruiseRow, "ship_id");
@@ -930,7 +933,7 @@ class ItineraryService {
 
     @Transactional
     List<WeatherReferenceView> refreshWeatherReferences(CorePrincipal actor, UUID cruiseId) {
-        store.authorize(actor, OPERATIONS_MANAGER, ACTIVITY_SERVICE_MANAGER, SHIP_MANAGER);
+        store.authorize(actor, OPERATIONS_MANAGER, CRUISE_MANAGER, ACTIVITY_SERVICE_MANAGER, SHIP_MANAGER, STAFF_MANAGER);
         authorizeCruiseRead(actor, cruiseId);
         Instant now = clock.now();
         var stops = store.jdbc.queryForList("""
@@ -982,7 +985,7 @@ class ItineraryService {
 
     @Transactional
     WeatherReviewView createWeatherReview(CorePrincipal actor, UUID cruiseId, WeatherReviewCreate body) {
-        store.authorize(actor, OPERATIONS_MANAGER, ACTIVITY_SERVICE_MANAGER, SHIP_MANAGER);
+        store.authorize(actor, OPERATIONS_MANAGER, CRUISE_MANAGER, ACTIVITY_SERVICE_MANAGER, SHIP_MANAGER);
         authorizeCruiseRead(actor, cruiseId);
         required(body);
         UUID id = UUID.randomUUID();
@@ -1496,9 +1499,33 @@ class ItineraryService {
     }
 
     private void authorizeCruiseRead(CorePrincipal actor, UUID cruiseId) {
-        store.authorize(actor, OPERATIONS_MANAGER, ACTIVITY_SERVICE_MANAGER, SHIP_MANAGER);
+        store.authorize(actor, OPERATIONS_MANAGER, CRUISE_MANAGER, ACTIVITY_SERVICE_MANAGER, SHIP_MANAGER, STAFF_MANAGER, FINANCE_OFFICER);
         var c = store.one("SELECT ship_id FROM casms_core.cruise WHERE id = ?", cruiseId);
-        if (actor.role() == SHIP_MANAGER) fleet.authorizeShip(actor, uuid(c, "ship_id"));
+        if (actor.role() == SHIP_MANAGER) {
+            fleet.authorizeShip(actor, uuid(c, "ship_id"));
+        } else if (actor.role() == CRUISE_MANAGER || actor.role() == ACTIVITY_SERVICE_MANAGER || actor.role() == STAFF_MANAGER) {
+            boolean assigned = Boolean.TRUE.equals(store.jdbc.queryForObject("""
+                    SELECT EXISTS (SELECT 1 FROM casms_core.cruise_manager
+                        WHERE cruise_id = ? AND manager_user_id = ? AND assignment_type = ? AND active = true)
+                    """, Boolean.class, cruiseId, actor.id(), actor.role().name()));
+            if (!assigned) throw error(FORBIDDEN);
+        }
+    }
+
+    private void authorizeCruisePlanningOrOpsRead(CorePrincipal actor, UUID cruiseId) {
+        store.authorize(actor, CRUISE_MANAGER, OPERATIONS_MANAGER);
+        if (actor.role() == CRUISE_MANAGER) {
+            authorizeCruisePlanningWrite(actor, cruiseId);
+        }
+    }
+
+    private void authorizeCruisePlanningWrite(CorePrincipal actor, UUID cruiseId) {
+        store.authorize(actor, CRUISE_MANAGER);
+        boolean owner = Boolean.TRUE.equals(store.jdbc.queryForObject("""
+                SELECT EXISTS (SELECT 1 FROM casms_core.cruise_manager
+                    WHERE cruise_id = ? AND manager_user_id = ? AND assignment_type = 'CRUISE_MANAGER' AND active = true)
+                """, Boolean.class, cruiseId, actor.id()));
+        if (!owner) throw error(FORBIDDEN);
     }
 
     private TemplateVersionView resolveTemplateVersion(UUID templateId, UUID templateVersionId) {

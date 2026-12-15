@@ -12844,6 +12844,28 @@
           }
         }
       }
+    },
+    "/api/admin/users/{id}/role": {
+      "put": {
+        "operationId": "rbacChangeUserRole",
+        "summary": "Admin changes user HumanRole and invalidates prior JWTs",
+        "responses": {
+          "200": {
+            "description": "Updated identity"
+          }
+        }
+      }
+    },
+    "/api/cruises/{id}/assignments": {
+      "get": {
+        "operationId": "rbacListCruiseAssignments",
+        "summary": "List active and historical cruise role assignments",
+        "responses": {
+          "200": {
+            "description": "Assignments"
+          }
+        }
+      }
     }
   },
   "components": {

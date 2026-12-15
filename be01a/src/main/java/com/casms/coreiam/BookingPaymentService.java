@@ -353,7 +353,9 @@ class BookingPaymentService {
     BookingDetail getBooking(CorePrincipal actor, UUID bookingId) {
         var row = store.one("SELECT id, cruise_id, booker_user_id FROM casms_core.booking WHERE id = ?", bookingId);
         authorizeBookingRead(actor, uuid(row, "cruise_id"), uuid(row, "booker_user_id"));
-        boolean includePayment = actor.role() == PASSENGER || actor.role() == OPERATIONS_MANAGER;
+        boolean includePayment = actor.role() == PASSENGER
+                || actor.role() == OPERATIONS_MANAGER
+                || actor.role() == FINANCE_OFFICER;
         return loadBookingDetail(bookingId, includePayment);
     }
 
@@ -618,7 +620,7 @@ class BookingPaymentService {
 
     @Transactional
     HoldExpiryResult expireHolds(CorePrincipal actor) {
-        store.authorize(actor, OPERATIONS_MANAGER);
+        store.authorize(actor, OPERATIONS_MANAGER, FINANCE_OFFICER);
         return expireOverdueHoldsInternal();
     }
 
@@ -654,14 +656,14 @@ class BookingPaymentService {
 
     @Transactional(readOnly = true)
     List<BookingDetail> listCruiseBookings(CorePrincipal actor, UUID cruiseId) {
-        store.authorize(actor, OPERATIONS_MANAGER, ACTIVITY_SERVICE_MANAGER, SHIP_MANAGER);
+        store.authorize(actor, OPERATIONS_MANAGER, FINANCE_OFFICER, ACTIVITY_SERVICE_MANAGER, SHIP_MANAGER, STAFF_MANAGER);
         var cruise = store.one("SELECT ship_id FROM casms_core.cruise WHERE id = ?", cruiseId);
         if (actor.role() == SHIP_MANAGER) {
             fleet.authorizeShip(actor, uuid(cruise, "ship_id"));
-        } else if (actor.role() == ACTIVITY_SERVICE_MANAGER) {
-            requireAssignedAsm(actor.id(), cruiseId);
+        } else if (actor.role() == ACTIVITY_SERVICE_MANAGER || actor.role() == STAFF_MANAGER) {
+            requireAssignedRole(actor.id(), cruiseId, actor.role().name());
         }
-        boolean includePayment = actor.role() == OPERATIONS_MANAGER;
+        boolean includePayment = actor.role() == OPERATIONS_MANAGER || actor.role() == FINANCE_OFFICER;
         return store.jdbc.queryForList(
                 "SELECT id FROM casms_core.booking WHERE cruise_id = ? ORDER BY created_at DESC",
                 cruiseId).stream().map(r -> loadBookingDetail(uuid(r, "id"), includePayment)).toList();
@@ -669,10 +671,10 @@ class BookingPaymentService {
 
     @Transactional(readOnly = true)
     CruiseFinanceSummary financeSummary(CorePrincipal actor, UUID cruiseId) {
-        store.authorize(actor, OPERATIONS_MANAGER, ACTIVITY_SERVICE_MANAGER);
+        store.authorize(actor, FINANCE_OFFICER, OPERATIONS_MANAGER, CRUISE_MANAGER, ACTIVITY_SERVICE_MANAGER);
         store.one("SELECT id FROM casms_core.cruise WHERE id = ?", cruiseId);
-        if (actor.role() == ACTIVITY_SERVICE_MANAGER) {
-            requireAssignedAsm(actor.id(), cruiseId);
+        if (actor.role() == CRUISE_MANAGER || actor.role() == ACTIVITY_SERVICE_MANAGER) {
+            requireAssignedRole(actor.id(), cruiseId, actor.role().name());
         }
 
         var bAgg = store.one("""
@@ -735,7 +737,7 @@ class BookingPaymentService {
 
     @Transactional(readOnly = true)
     List<ReconciliationView> listReconciliations(CorePrincipal actor) {
-        store.authorize(actor, OPERATIONS_MANAGER);
+        store.authorize(actor, FINANCE_OFFICER, OPERATIONS_MANAGER);
         return store.jdbc.queryForList(
                 "SELECT * FROM casms_core.payment_reconciliation ORDER BY created_at DESC"
         ).stream().map(r -> new ReconciliationView(
@@ -899,16 +901,16 @@ class BookingPaymentService {
     }
 
     private void authorizeBookingRead(CorePrincipal actor, UUID cruiseId, UUID bookerUserId) {
-        if (actor == null) throw error(UNAUTHORIZED);
+        store.authorize(actor, PASSENGER, OPERATIONS_MANAGER, FINANCE_OFFICER, ACTIVITY_SERVICE_MANAGER, SHIP_MANAGER, STAFF_MANAGER);
         if (actor.role() == PASSENGER) {
             if (!actor.id().equals(bookerUserId)) throw error(FORBIDDEN);
             return;
         }
-        if (actor.role() == OPERATIONS_MANAGER) {
+        if (actor.role() == OPERATIONS_MANAGER || actor.role() == FINANCE_OFFICER) {
             return;
         }
-        if (actor.role() == ACTIVITY_SERVICE_MANAGER) {
-            requireAssignedAsm(actor.id(), cruiseId);
+        if (actor.role() == ACTIVITY_SERVICE_MANAGER || actor.role() == STAFF_MANAGER) {
+            requireAssignedRole(actor.id(), cruiseId, actor.role().name());
             return;
         }
         if (actor.role() == SHIP_MANAGER) {
@@ -919,10 +921,11 @@ class BookingPaymentService {
         throw error(FORBIDDEN);
     }
 
-    private void requireAssignedAsm(UUID userId, UUID cruiseId) {
-        long cnt = store.jdbc.queryForObject(
-                "SELECT count(*) FROM casms_core.cruise_manager WHERE cruise_id = ? AND manager_user_id = ? AND active = true",
-                Long.class, cruiseId, userId);
+    private void requireAssignedRole(UUID userId, UUID cruiseId, String assignmentType) {
+        long cnt = store.jdbc.queryForObject("""
+                SELECT count(*) FROM casms_core.cruise_manager
+                WHERE cruise_id = ? AND manager_user_id = ? AND assignment_type = ? AND active = true
+                """, Long.class, cruiseId, userId, assignmentType);
         if (cnt == 0) throw error(FORBIDDEN);
     }
 

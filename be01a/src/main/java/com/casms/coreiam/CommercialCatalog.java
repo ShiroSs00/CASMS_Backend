@@ -30,7 +30,7 @@ class CommercialCatalog {
         if (tenant == null) {
             tenant = store.own(actor);
         } else {
-            store.authorize(actor, ACTIVITY_SERVICE_MANAGER, OPERATIONS_MANAGER);
+            store.authorize(actor, ACTIVITY_SERVICE_MANAGER, OPERATIONS_MANAGER, CRUISE_MANAGER, FINANCE_OFFICER);
             suppliers.profile(tenant);
         }
         return store.page("c.*, (c.status = 'ACTIVE' AND vn.today BETWEEN c.valid_from AND c.valid_to) AS eligible",
@@ -108,7 +108,7 @@ class CommercialCatalog {
         if (tenant == null) {
             tenant = store.own(actor);
         } else {
-            store.authorize(actor, ACTIVITY_SERVICE_MANAGER, OPERATIONS_MANAGER);
+            store.authorize(actor, ACTIVITY_SERVICE_MANAGER, OPERATIONS_MANAGER, CRUISE_MANAGER, FINANCE_OFFICER);
         }
         store.row(CONTRACT, contract, tenant);
         String fields = """
@@ -191,7 +191,7 @@ class CommercialCatalog {
         if (tenant == null) {
             tenant = store.own(actor);
         } else {
-            store.authorize(actor, ACTIVITY_SERVICE_MANAGER, OPERATIONS_MANAGER, SHIP_MANAGER);
+            store.authorize(actor, ACTIVITY_SERVICE_MANAGER, OPERATIONS_MANAGER, CRUISE_MANAGER, SHIP_MANAGER, FINANCE_OFFICER);
             suppliers.profile(tenant);
             if (actor.role() == SHIP_MANAGER) {
                 fields = "t.id, t.supplier_id, t.contract_id, t.code, t.name, t.team_type, t.headcount, t.status, t.version";

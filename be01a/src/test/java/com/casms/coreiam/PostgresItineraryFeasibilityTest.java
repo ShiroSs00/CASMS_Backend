@@ -78,6 +78,7 @@ class PostgresItineraryFeasibilityTest {
         clock.setFixed(vn(2027, 1, 15, 9, 0));
         var ops1 = ops(FLEET);
         var ops2 = ops(FLEET);
+        var cm = identity("CRUISE_MANAGER");
         var shipMgr = identity("SHIP_MANAGER");
         var asm = identity("ACTIVITY_SERVICE_MANAGER");
         var passenger = identity("PASSENGER");
@@ -190,7 +191,7 @@ class PostgresItineraryFeasibilityTest {
         assertThat(matPreview.path("legs").get(0).path("slackMinutes").asLong()).isEqualTo(30L);
 
         // Create Cruise -> automatically materializes stops & legs!
-        var cruise = expect("POST", "/api/cruises", ops1, Map.of(
+        var cruise = expect("POST", "/api/cruises", cm, Map.of(
                 "code", code("CRITX"), "title", "ITX Golden Voyage", "shipId", shipId, "templateId", tplId,
                 "departureAt", cruiseDep.toString(), "returnAt", cruiseRet.toString(),
                 "saleOpenAt", vn(2027, 1, 1, 0, 0).toString(), "saleCloseAt", vn(2027, 7, 9, 0, 0).toString(),
@@ -233,14 +234,14 @@ class PostgresItineraryFeasibilityTest {
                         Map.of("seq", 1, "fromStopSeq", 1, "toStopSeq", 2, "routeLegVersionId", rAB.path("id").asText()),
                         Map.of("seq", 2, "fromStopSeq", 2, "toStopSeq", 3, "routeLegVersionId", rBC.path("id").asText())
                 ));
-        var committed = expect("PUT", "/api/cruises/" + cruiseId + "/itinerary", ops1, commitBody, 200);
+        var committed = expect("PUT", "/api/cruises/" + cruiseId + "/itinerary", cm, commitBody, 200);
         assertThat(committed.path("revision").asLong()).isEqualTo(itin.path("revision").asLong() + 1);
         assertThat(committed.path("stops").get(0).path("id").asText()).isEqualTo(stopAId); // Stable ID preserved!
         assertThat(committed.path("stops").get(2).path("id").asText()).isEqualTo(stopCId); // Stable ID preserved!
         String stopBId = committed.path("stops").get(1).path("id").asText();
 
         // AC-22: Stale revision rejected with 409!
-        expect("PUT", "/api/cruises/" + cruiseId + "/itinerary", ops1, commitBody, 409);
+        expect("PUT", "/api/cruises/" + cruiseId + "/itinerary", cm, commitBody, 409);
 
         // --- Step 5: Shore Tours X (145m FEASIBLE) & Y (180m BLOCKED -15m) + Wrong Port Rejection ---
         var shoreSeed = seedShoreSuppliers(pB, pC, asm, ops2);
@@ -263,20 +264,20 @@ class PostgresItineraryFeasibilityTest {
         assertThat(elStr).contains("TOUR_RETURN_DEADLINE_EXCEEDED");
 
         // Attach Tour X to cruise and add valid window 11:00 - 13:25 (145m)
-        var coTourX = expect("POST", "/api/cruises/" + cruiseId + "/offerings", ops1, Map.of(
+        var coTourX = expect("POST", "/api/cruises/" + cruiseId + "/offerings", cm, Map.of(
                 "offeringId", shoreSeed.tourXId().toString(), "rateId", shoreSeed.tourXRateId().toString()), 201);
         String coTourXId = coTourX.path("id").asText();
 
         // AC-16: Null stop or wrong stop (Port C) for Port B tour MUST be rejected!
-        expect("POST", "/api/cruises/" + cruiseId + "/offerings/" + coTourXId + "/windows", ops1, Map.of(
+        expect("POST", "/api/cruises/" + cruiseId + "/offerings/" + coTourXId + "/windows", cm, Map.of(
                 "seq", 1, "startsAt", vn(2027, 7, 10, 11, 0).toString(),
                 "endsAt", vn(2027, 7, 10, 13, 25).toString(), "capacity", 10), 422);
-        expect("POST", "/api/cruises/" + cruiseId + "/offerings/" + coTourXId + "/windows", ops1, Map.of(
+        expect("POST", "/api/cruises/" + cruiseId + "/offerings/" + coTourXId + "/windows", cm, Map.of(
                 "cruisePortId", stopCId, "seq", 1, "startsAt", vn(2027, 7, 10, 17, 0).toString(),
                 "endsAt", vn(2027, 7, 10, 17, 30).toString(), "capacity", 10), 422);
 
         // Valid window on Stop B (11:00 - 13:25)
-        var winX = expect("POST", "/api/cruises/" + cruiseId + "/offerings/" + coTourXId + "/windows", ops1, Map.of(
+        var winX = expect("POST", "/api/cruises/" + cruiseId + "/offerings/" + coTourXId + "/windows", cm, Map.of(
                 "cruisePortId", stopBId, "seq", 1, "startsAt", vn(2027, 7, 10, 11, 0).toString(),
                 "endsAt", vn(2027, 7, 10, 13, 25).toString(), "capacity", 10), 201);
         assertThat(winX.path("cruisePortId").asText()).isEqualTo(stopBId);
@@ -325,15 +326,15 @@ class PostgresItineraryFeasibilityTest {
         assertThat(wxReview.path("reviewStatus").asText()).isEqualTo("REVIEWED");
 
         // --- Step 9: Complete Commercial Setup, Approve (Maker != Checker), Test F07 T-3 Checklist & F08 OLD+NEW Freeze ---
-        expect("PUT", "/api/cruises/" + cruiseId + "/cabin-prices", ops1, Map.of("cabinTypeId", stdTypeId, "roomPriceVnd", 2000000), 200);
+        expect("PUT", "/api/cruises/" + cruiseId + "/cabin-prices", cm, Map.of("cabinTypeId", stdTypeId, "roomPriceVnd", 2000000), 200);
         expect("PUT", "/api/cruises/" + cruiseId + "/manager", ops1, Map.of("managerUserId", asm.id().toString()), 200);
-        expect("PUT", "/api/cruises/" + cruiseId + "/teams", ops1, Map.of(
+        expect("PUT", "/api/cruises/" + cruiseId + "/teams", cm, Map.of(
                 "teamRole", "SHIP_CREW", "supplierTeamId", shoreSeed.crewTeamId().toString(),
                 "contractId", shoreSeed.crewContractId().toString()), 200);
-        expect("PUT", "/api/cruises/" + cruiseId + "/teams", ops1, Map.of(
+        expect("PUT", "/api/cruises/" + cruiseId + "/teams", cm, Map.of(
                 "teamRole", "HOUSEKEEPING_CREW", "supplierTeamId", shoreSeed.hkTeamId().toString(),
                 "contractId", shoreSeed.crewContractId().toString()), 200);
-        var pkg = expect("POST", "/api/cruises/" + cruiseId + "/packages", ops1, Map.of(
+        var pkg = expect("POST", "/api/cruises/" + cruiseId + "/packages", cm, Map.of(
                 "code", "ITX-PKG", "name", "Lan Ha Excursion Package", "cruiseOfferingIds", List.of(coTourXId)), 201);
 
         var rdBefore = expect("GET", "/api/cruises/" + cruiseId + "/readiness", ops1, null, 200);
@@ -341,8 +342,8 @@ class PostgresItineraryFeasibilityTest {
         assertThat(rdBefore.path("checks").size()).isEqualTo(13);
 
         long revReady = expect("GET", "/api/cruises/" + cruiseId, ops1, null, 200).path("revision").asLong();
-        var submitted = expect("POST", "/api/cruises/" + cruiseId + "/submit", ops1, Map.of("revision", revReady, "reason", "submit"), 200);
-        expect("POST", "/api/cruises/" + cruiseId + "/approve", ops1, Map.of("revision", submitted.path("revision").asLong(), "reason", "self"), 403);
+        var submitted = expect("POST", "/api/cruises/" + cruiseId + "/submit", cm, Map.of("revision", revReady, "reason", "submit"), 200);
+        expect("POST", "/api/cruises/" + cruiseId + "/approve", cm, Map.of("revision", submitted.path("revision").asLong(), "reason", "self"), 403);
         var approved = expect("POST", "/api/cruises/" + cruiseId + "/approve", ops2, Map.of("revision", submitted.path("revision").asLong(), "reason", "ok"), 200);
         var opened = expect("POST", "/api/cruises/" + cruiseId + "/sale/open", ops2, Map.of("revision", approved.path("revision").asLong(), "reason", "open"), 200);
 
@@ -371,7 +372,7 @@ class PostgresItineraryFeasibilityTest {
         assertThat(insp2.path("departureReady").asBoolean()).isTrue();
 
         // F08: SQL Freeze Bypass Attempt — moving cruise_port from APPROVED cruise to another DRAFT cruise MUST FAIL!
-        var draft2 = expect("POST", "/api/cruises", ops1, Map.of(
+        var draft2 = expect("POST", "/api/cruises", cm, Map.of(
                 "code", code("CRDR"), "title", "Target Draft", "shipId", shipId,
                 "departureAt", vn(2027, 8, 10, 7, 0).toString(), "returnAt", vn(2027, 8, 11, 18, 0).toString(),
                 "saleOpenAt", vn(2027, 1, 1, 0, 0).toString(), "saleCloseAt", vn(2027, 8, 9, 0, 0).toString(),

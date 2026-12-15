@@ -83,6 +83,44 @@ public class AccountService {
     }
 
     @Transactional
+    public CorePrincipal changeRole(CorePrincipal actor, UUID id, HumanRole newRole, UUID supplierId) {
+        policy.requireAdministration(actor);
+        if (newRole == null || (newRole == HumanRole.SUPPLIER) != (supplierId != null)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        }
+        if (!lockIdentity(id, true)) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        }
+        var current = directory.byId(id);
+        if (current == null) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        }
+        if (current.role() == HumanRole.SHIP_MANAGER && newRole != HumanRole.SHIP_MANAGER) {
+            Long activeShips = jdbc.queryForObject(
+                    "SELECT count(*) FROM casms_core.ship_manager_assignment WHERE manager_user_id = ? AND assignment_status = 'ACTIVE'",
+                    Long.class, id);
+            if (activeShips != null && activeShips > 0) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT);
+            }
+        }
+        if (supplierId != null && !activeSupplier(supplierId)) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        }
+        jdbc.update("""
+                UPDATE casms_core.cruise_manager
+                SET active = false, revoked_at = now(), revoked_by = ?
+                WHERE manager_user_id = ? AND active = true AND assignment_type <> ?
+                """, actor.id(), id, newRole.name());
+        jdbc.update("DELETE FROM casms_core.supplier_account WHERE user_id = ?", id);
+        jdbc.update("UPDATE casms_core.app_user SET role = ?, auth_version = auth_version + 1 WHERE id = ?",
+                newRole.name(), id);
+        if (supplierId != null) {
+            jdbc.update("INSERT INTO casms_core.supplier_account(user_id, supplier_id) VALUES (?, ?)", id, supplierId);
+        }
+        return directory.byId(id).principal();
+    }
+
+    @Transactional
     public void activate(String token, String password) {
         String tokenHash = hashToken(token);
         UUID id = jdbc.query("SELECT user_id FROM casms_core.user_invite WHERE token_hash = ? AND expires_at > now()",

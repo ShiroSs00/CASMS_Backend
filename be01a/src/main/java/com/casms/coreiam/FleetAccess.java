@@ -23,7 +23,7 @@ class FleetAccess {
     }
 
     void authorizeShip(CorePrincipal actor, UUID ship) {
-        store.authorize(actor, OPERATIONS_MANAGER, ACTIVITY_SERVICE_MANAGER, SHIP_MANAGER);
+        store.authorize(actor, OPERATIONS_MANAGER, CRUISE_MANAGER, ACTIVITY_SERVICE_MANAGER, SHIP_MANAGER, STAFF_MANAGER, FINANCE_OFFICER);
         if (actor.role() == SHIP_MANAGER) {
             assigned(actor, ship);
         }

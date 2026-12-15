@@ -47,9 +47,10 @@ final class CruiseDtos {
     record CruiseCabinView(UUID id, UUID shipCabinId, UUID cabinTypeId, String cabinTypeCode, String cabinCode,
                            int minOccupancy, int maxOccupancy, Long roomPriceVnd, String status) {}
 
-    // --- Commercial Setup: Manager, Teams, Offerings, Windows, Packages, Costs ---
-    record CruiseManagerInput(UUID managerUserId) {}
-    record CruiseManagerView(UUID id, UUID cruiseId, UUID managerUserId, UUID assignedBy, Instant assignedAt, boolean active) {}
+    // --- Commercial Setup: Manager/Role Assignments, Teams, Offerings, Windows, Packages, Costs ---
+    record CruiseManagerInput(UUID managerUserId, String assignmentType) {}
+    record CruiseManagerView(UUID id, UUID cruiseId, UUID managerUserId, String assignmentType,
+                             UUID assignedBy, Instant assignedAt, boolean active) {}
     record CruiseTeamInput(TeamRole teamRole, UUID supplierTeamId, UUID contractId) {}
     record CruiseTeamView(UUID id, TeamRole teamRole, UUID supplierId, UUID supplierTeamId, UUID contractId,
                           int headcountInfo, int billableDays, long dayRateVnd, long totalCostVnd,

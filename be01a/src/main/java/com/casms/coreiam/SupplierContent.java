@@ -29,7 +29,7 @@ class SupplierContent {
         if (supplier == null) {
             return store.list(table, store.own(actor), filters);
         }
-        store.authorize(actor, ACTIVITY_SERVICE_MANAGER, OPERATIONS_MANAGER, SHIP_MANAGER);
+        store.authorize(actor, ACTIVITY_SERVICE_MANAGER, OPERATIONS_MANAGER, CRUISE_MANAGER, SHIP_MANAGER, FINANCE_OFFICER);
         suppliers.profile(supplier);
         String fields = switch (table) {
             case OFFERING -> "id, supplier_id, code, name, kind, location_type, status";
@@ -57,7 +57,7 @@ class SupplierContent {
 
     @Transactional(readOnly = true)
     CatalogStore.Page shipActivities(CorePrincipal actor, Map<String, String> filters) {
-        store.authorize(actor, ACTIVITY_SERVICE_MANAGER, OPERATIONS_MANAGER, SHIP_MANAGER);
+        store.authorize(actor, ACTIVITY_SERVICE_MANAGER, OPERATIONS_MANAGER, CRUISE_MANAGER, SHIP_MANAGER, STAFF_MANAGER);
         return store.page("*", OFFERING.sqlName, "source_type = 'SHIP_INCLUDED'", "name", filters);
     }
 

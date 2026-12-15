@@ -47,6 +47,7 @@ class PostgresCruiseTest {
     void be04EndToEndMultiCabinPricingApprovalEconomicsAndPublicCatalogue() throws Exception {
         var opsMaker = ops(FLEET);
         var opsChecker = ops(FLEET);
+        var cm = identity("CRUISE_MANAGER");
         var shipManager = identity("SHIP_MANAGER");
         var asm = identity("ACTIVITY_SERVICE_MANAGER");
         var passenger = identity("PASSENGER");
@@ -97,7 +98,7 @@ class PostgresCruiseTest {
         Instant saleOpen = Instant.parse("2026-01-01T00:00:00Z");
         Instant saleClose = Instant.parse("2027-06-09T00:00:00Z");
 
-        var cruise = expect("POST", "/api/cruises", opsMaker, Map.of(
+        var cruise = expect("POST", "/api/cruises", cm, Map.of(
                 "code", code("CR"), "title", "Summer Bay Voyage",
                 "shipId", shipId, "templateId", tmpl.path("id").asText(),
                 "departureAt", dep.toString(), "returnAt", ret.toString(),
@@ -121,7 +122,7 @@ class PostgresCruiseTest {
                 "effectiveFrom", "2026-01-01", "effectiveTo", "2028-12-31",
                 "sourceReference", "BE04-QA-ROUTE", "confirmedByExternal", "OPS-QA",
                 "confirmedAt", "2026-12-01T00:00:00Z"), 201);
-        var ports = expect("PUT", "/api/cruises/" + cruiseId + "/ports", opsMaker, List.of(
+        var ports = expect("PUT", "/api/cruises/" + cruiseId + "/ports", cm, List.of(
                 Map.of("seq", 1, "portId", port1.toString(), "arrivalAt", dep.toString(),
                         "departureAt", dep.plusSeconds(3600).toString(), "shipPortFeeVnd", 500000),
                 Map.of("seq", 2, "portId", port2.toString(), "arrivalAt", ret.minusSeconds(3600).toString(),
@@ -129,16 +130,16 @@ class PostgresCruiseTest {
         assertThat(ports.size()).isEqualTo(2);
 
         // 6. Multi-Cabin-Type Pricing: configure STD only -> readiness still blocks missing STE price!
-        expect("PUT", "/api/cruises/" + cruiseId + "/cabin-prices", opsMaker,
+        expect("PUT", "/api/cruises/" + cruiseId + "/cabin-prices", cm,
                 Map.of("cabinTypeId", stdId, "roomPriceVnd", 1900000), 200);
         var readinessMissingSte = expect("GET", "/api/cruises/" + cruiseId + "/readiness", opsMaker, null, 200);
         assertThat(readinessMissingSte.path("planningReady").asBoolean()).isFalse();
         assertThat(readinessMissingSte.path("blockers").toString()).contains("CABIN_TYPE_PRICE_MISSING");
         long revBeforeSubmit = expect("GET", "/api/cruises/" + cruiseId, opsMaker, null, 200).path("revision").asLong();
-        expect("POST", "/api/cruises/" + cruiseId + "/submit", opsMaker, Map.of("revision", revBeforeSubmit, "reason", "try"), 422);
+        expect("POST", "/api/cruises/" + cruiseId + "/submit", cm, Map.of("revision", revBeforeSubmit, "reason", "try"), 422);
 
         // Now configure STE price
-        expect("PUT", "/api/cruises/" + cruiseId + "/cabin-prices", opsMaker,
+        expect("PUT", "/api/cruises/" + cruiseId + "/cabin-prices", cm,
                 Map.of("cabinTypeId", steId, "roomPriceVnd", 4200000), 200);
 
         // 7. Assign Cruise Manager (ASM) — PASSENGER must be rejected (409)
@@ -149,41 +150,41 @@ class PostgresCruiseTest {
 
         // 8. Create Approved Crew & Service Suppliers + Contracts + 2 Rental Teams + Commercial Offering + SHIP_INCLUDED Offering via real BE02/BE03 APIs
         var supplierSeed = seedSupplierCommercials(shipId, versionId, asm, opsChecker);
-        var crewTeam = expect("PUT", "/api/cruises/" + cruiseId + "/teams", opsMaker, Map.of(
+        var crewTeam = expect("PUT", "/api/cruises/" + cruiseId + "/teams", cm, Map.of(
                 "teamRole", "SHIP_CREW",
                 "supplierTeamId", supplierSeed.crewTeamId().toString(),
                 "contractId", supplierSeed.crewContractId().toString()), 200);
         assertThat(crewTeam.path("billableDays").asInt()).isEqualTo(2);
         assertThat(crewTeam.path("totalCostVnd").asLong()).isEqualTo(2400000L); // 1,200,000 * 2 days
 
-        var hkTeam = expect("PUT", "/api/cruises/" + cruiseId + "/teams", opsMaker, Map.of(
+        var hkTeam = expect("PUT", "/api/cruises/" + cruiseId + "/teams", cm, Map.of(
                 "teamRole", "HOUSEKEEPING_CREW",
                 "supplierTeamId", supplierSeed.hkTeamId().toString(),
                 "contractId", supplierSeed.crewContractId().toString()), 200);
         assertThat(hkTeam.path("totalCostVnd").asLong()).isEqualTo(1600000L); // 800,000 * 2 days
 
-        var commOff = expect("POST", "/api/cruises/" + cruiseId + "/offerings", opsMaker, Map.of(
+        var commOff = expect("POST", "/api/cruises/" + cruiseId + "/offerings", cm, Map.of(
                 "offeringId", supplierSeed.commercialOfferingId().toString(),
                 "placementId", supplierSeed.placementId().toString(),
                 "rateId", supplierSeed.contractOfferingId().toString()), 201);
         String commCruiseOffId = commOff.path("id").asText();
 
         // Add offering window
-        expect("POST", "/api/cruises/" + cruiseId + "/offerings/" + commCruiseOffId + "/windows", opsMaker, Map.of(
+        expect("POST", "/api/cruises/" + cruiseId + "/offerings/" + commCruiseOffId + "/windows", cm, Map.of(
                 "seq", 1, "startsAt", dep.plusSeconds(7200).toString(),
                 "endsAt", dep.plusSeconds(14400).toString(), "capacity", 20), 201);
 
-        var freeOff = expect("POST", "/api/cruises/" + cruiseId + "/offerings", opsMaker, Map.of(
+        var freeOff = expect("POST", "/api/cruises/" + cruiseId + "/offerings", cm, Map.of(
                 "offeringId", supplierSeed.shipIncludedOfferingId().toString()), 201);
         String freeCruiseOffId = freeOff.path("id").asText();
 
         // SHIP_INCLUDED offering MUST be rejected from commercial packages (400)
-        expect("POST", "/api/cruises/" + cruiseId + "/packages", opsMaker, Map.of(
+        expect("POST", "/api/cruises/" + cruiseId + "/packages", cm, Map.of(
                 "code", "BAD-PKG", "name", "Includes Free Activity",
                 "cruiseOfferingIds", List.of(commCruiseOffId, freeCruiseOffId)), 400);
 
         // Commercial service package (300,000, 20% comm -> 60,000 company / 240,000 supplier payable)
-        var pkg = expect("POST", "/api/cruises/" + cruiseId + "/packages", opsMaker, Map.of(
+        var pkg = expect("POST", "/api/cruises/" + cruiseId + "/packages", cm, Map.of(
                 "code", "STD-DINING", "name", "Standard Dining",
                 "cruiseOfferingIds", List.of(commCruiseOffId)), 201);
         assertThat(pkg.path("unitPriceVnd").asLong()).isEqualTo(300000L);
@@ -191,7 +192,7 @@ class PostgresCruiseTest {
         assertThat(pkg.path("supplierPayableUnitVnd").asLong()).isEqualTo(240000L);
 
         // Manual FUEL operation cost (1,000,000) -> total op cost = 500,000 (port) + 1,000,000 (fuel) = 1,500,000
-        expect("POST", "/api/cruises/" + cruiseId + "/costs", opsMaker, Map.of(
+        expect("POST", "/api/cruises/" + cruiseId + "/costs", cm, Map.of(
                 "costGroup", "OPERATION", "costType", "FUEL", "description", "Marine diesel", "estimatedVnd", 1000000), 201);
 
         // 9. Economics evaluation (exact multi-cabin-type math, actuals null!)
@@ -225,13 +226,13 @@ class PostgresCruiseTest {
         assertThat(readiness.path("planningReady").asBoolean()).isTrue();
         assertThat(readiness.path("approvalReady").asBoolean()).isTrue();
 
-        var submitted = expect("POST", "/api/cruises/" + cruiseId + "/submit", opsMaker,
+        var submitted = expect("POST", "/api/cruises/" + cruiseId + "/submit", cm,
                 Map.of("revision", revReady, "reason", "Ready for approval"), 200);
         assertThat(submitted.path("status").asText()).isEqualTo("PENDING_APPROVAL");
         long revAfterSubmit = submitted.path("revision").asLong();
 
         // Maker CANNOT self-approve!
-        expect("POST", "/api/cruises/" + cruiseId + "/approve", opsMaker,
+        expect("POST", "/api/cruises/" + cruiseId + "/approve", cm,
                 Map.of("revision", revAfterSubmit, "reason", "Self approve attempt"), 403);
 
         // Different OPS approves -> APPROVED + frozen snapshot!
@@ -242,7 +243,7 @@ class PostgresCruiseTest {
         long revAfterApprove = approved.path("revision").asLong();
 
         // Post-approval cabin price freeze enforced by service AND DB trigger!
-        expect("PUT", "/api/cruises/" + cruiseId + "/cabin-prices", opsMaker,
+        expect("PUT", "/api/cruises/" + cruiseId + "/cabin-prices", cm,
                 Map.of("cabinTypeId", stdId, "roomPriceVnd", 2500000), 409);
         assertThatThrownBy(() -> jdbc.update(
                 "update casms_core.cruise_cabin_price set room_price_vnd = 2500000 where cruise_id = ?",
@@ -296,13 +297,13 @@ class PostgresCruiseTest {
         expect("POST", "/api/ships/" + shipId + "/decommission", opsMaker, Map.of("revision", 0, "reason", "retire"), 409);
 
         // 15. Independent pricing on second cruise for the same cabin type!
-        var secondCruise = expect("POST", "/api/cruises", opsMaker, Map.of(
+        var secondCruise = expect("POST", "/api/cruises", cm, Map.of(
                 "code", code("CR2"), "title", "Independent Price Test",
                 "shipId", shipId, "templateId", tmpl.path("id").asText(),
                 "departureAt", dep.plusSeconds(1800).toString(), "returnAt", ret.plusSeconds(3600).toString(),
                 "saleOpenAt", saleOpen.toString(), "saleCloseAt", saleClose.toString(),
                 "scopeCountry", "VN", "maxPassengers", 6), 201);
-        expect("PUT", "/api/cruises/" + secondCruise.path("id").asText() + "/cabin-prices", opsMaker,
+        expect("PUT", "/api/cruises/" + secondCruise.path("id").asText() + "/cabin-prices", cm,
                 Map.of("cabinTypeId", stdId, "roomPriceVnd", 2500000), 200);
         var origDetail = expect("GET", "/api/cruises/" + cruiseId, opsMaker, null, 200);
         assertThat(origDetail.path("cabinTypes").toString()).contains("1900000");

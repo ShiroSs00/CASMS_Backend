@@ -163,3 +163,5 @@
 | POST | /api/cruises/{id}/weather-reviews | Record human weather impact review decision | [itx-18-createweatherreview.md](itx-18-createweatherreview.md) |
 | GET | /api/inspection-checklist-templates | List versioned T-3 inspection checklist templates | [itx-19-listchecklisttemplates.md](itx-19-listchecklisttemplates.md) |
 | POST | /api/inspection-checklist-templates | Create versioned T-3 inspection checklist template | [itx-20-createchecklisttemplate.md](itx-20-createchecklisttemplate.md) |
+| PUT | /api/admin/users/{id}/role | RbacAdminApi.changeRole | ADMIN | [rbac-01-change-role.md](rbac-01-change-role.md) |
+| GET | /api/cruises/{id}/assignments | CruiseApi.listAssignments | OPERATIONS_MANAGER, CRUISE_MANAGER, ACTIVITY_SERVICE_MANAGER, SHIP_MANAGER, STAFF_MANAGER, FINANCE_OFFICER | [rbac-02-cruise-assignments.md](rbac-02-cruise-assignments.md) |

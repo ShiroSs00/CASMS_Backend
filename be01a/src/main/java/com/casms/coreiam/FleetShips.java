@@ -25,7 +25,7 @@ class FleetShips {
 
     @Transactional(readOnly = true)
     Page<Ship> list(CorePrincipal actor, Map<String, String> filters) {
-        store.authorize(actor, OPERATIONS_MANAGER, ACTIVITY_SERVICE_MANAGER, SHIP_MANAGER);
+        store.authorize(actor, OPERATIONS_MANAGER, CRUISE_MANAGER, ACTIVITY_SERVICE_MANAGER, SHIP_MANAGER, STAFF_MANAGER, FINANCE_OFFICER);
         return FleetAccess.page(actor.role() == SHIP_MANAGER
                 ? store.page("*", "casms_core.ship", "casms_core.manages_ship(?, id)", "name", filters, actor.id())
                 : store.page("*", "casms_core.ship", "true", "name", filters), this::ship);

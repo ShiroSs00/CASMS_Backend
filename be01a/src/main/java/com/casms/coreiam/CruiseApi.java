@@ -97,7 +97,12 @@ class CruiseApi {
         return service.listCruiseCabins(actor, id);
     }
 
-    // --- Commercial Setup: Manager (ASM), Rental Teams, Offerings, Windows, Packages, Costs ---
+    // --- Commercial Setup: Manager/Role Assignments, Rental Teams, Offerings, Windows, Packages, Costs ---
+    @GetMapping("/cruises/{id}/assignments")
+    List<CruiseManagerView> listAssignments(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id) {
+        return service.listAssignments(actor, id);
+    }
+
     @PutMapping("/cruises/{id}/manager")
     CruiseManagerView assignManager(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id,
                                     @RequestBody CruiseManagerInput body) {

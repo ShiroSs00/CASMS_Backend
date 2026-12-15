@@ -43,7 +43,7 @@ class FleetModels {
 
     @Transactional(readOnly = true)
     Page<Model> models(CorePrincipal actor, Map<String, String> filters) {
-        store.authorize(actor, OPERATIONS_MANAGER, ACTIVITY_SERVICE_MANAGER, SHIP_MANAGER);
+        store.authorize(actor, OPERATIONS_MANAGER, CRUISE_MANAGER, ACTIVITY_SERVICE_MANAGER, SHIP_MANAGER, STAFF_MANAGER);
         var page = actor.role() == SHIP_MANAGER
                 ? store.page("*", "casms_core.ship_model", MODEL_SCOPE, "name", filters, actor.id())
                 : store.page("*", "casms_core.ship_model", "true", "name", filters);

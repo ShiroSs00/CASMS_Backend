@@ -400,6 +400,7 @@ class PostgresBookingPaymentTest {
     private CruiseFixture setupOpenCruise(long stdPrice, long dlxPrice, long offPrice, int cruiseMax, int offeringCap) throws Exception {
         var ops1 = ops(FLEET);
         var ops2 = ops(FLEET);
+        var cm = identity("CRUISE_MANAGER");
         var sm = identity("SHIP_MANAGER");
         var asm = identity("ACTIVITY_SERVICE_MANAGER");
 
@@ -425,7 +426,7 @@ class PostgresBookingPaymentTest {
         Instant open = Instant.parse("2027-01-01T00:00:00Z");
         Instant close = Instant.parse("2027-06-15T00:00:00Z");
 
-        UUID cruiseId = UUID.fromString(expect("POST", "/api/cruises", ops1, Map.of(
+        UUID cruiseId = UUID.fromString(expect("POST", "/api/cruises", cm, Map.of(
                 "code", code("CR5"), "title", "BE05 Voyage", "shipId", shipId,
                 "departureAt", dep.toString(), "returnAt", ret.toString(),
                 "saleOpenAt", open.toString(), "saleCloseAt", close.toString(),
@@ -434,11 +435,11 @@ class PostgresBookingPaymentTest {
         UUID portId = UUID.randomUUID();
         jdbc.update("insert into casms_core.port(id,code,name,country_code,created_by) values (?,?,?,?,?)",
                 portId, code("P5"), "Ha Long", "VN", ops1.id());
-        expect("PUT", "/api/cruises/" + cruiseId + "/ports", ops1, List.of(
+        expect("PUT", "/api/cruises/" + cruiseId + "/ports", cm, List.of(
                 Map.of("seq", 1, "portId", portId.toString(), "arrivalAt", dep.toString(),
                         "departureAt", ret.toString(), "shipPortFeeVnd", 500000)), 200);
-        expect("PUT", "/api/cruises/" + cruiseId + "/cabin-prices", ops1, Map.of("cabinTypeId", stdType.toString(), "roomPriceVnd", stdPrice), 200);
-        expect("PUT", "/api/cruises/" + cruiseId + "/cabin-prices", ops1, Map.of("cabinTypeId", dlxType.toString(), "roomPriceVnd", dlxPrice), 200);
+        expect("PUT", "/api/cruises/" + cruiseId + "/cabin-prices", cm, Map.of("cabinTypeId", stdType.toString(), "roomPriceVnd", stdPrice), 200);
+        expect("PUT", "/api/cruises/" + cruiseId + "/cabin-prices", cm, Map.of("cabinTypeId", dlxType.toString(), "roomPriceVnd", dlxPrice), 200);
         expect("PUT", "/api/cruises/" + cruiseId + "/manager", ops1, Map.of("managerUserId", asm.id().toString()), 200);
 
         LocalDate vf = LocalDate.of(2026, 1, 1);
@@ -461,9 +462,9 @@ class PostgresBookingPaymentTest {
                 "teamType", "HOUSEKEEPING_CREW", "headcount", 6, "pricePerDayVnd", 600000), 201);
         expect("POST", "/api/suppliers/" + crewSup + "/teams/" + t2.path("id").asText() + "/approve", ops2, Map.of("revision", t2.path("revision").asLong()), 200);
 
-        expect("PUT", "/api/cruises/" + cruiseId + "/teams", ops1, Map.of(
+        expect("PUT", "/api/cruises/" + cruiseId + "/teams", cm, Map.of(
                 "teamRole", "SHIP_CREW", "supplierTeamId", t1.path("id").asText(), "contractId", cc.path("id").asText()), 200);
-        expect("PUT", "/api/cruises/" + cruiseId + "/teams", ops1, Map.of(
+        expect("PUT", "/api/cruises/" + cruiseId + "/teams", cm, Map.of(
                 "teamRole", "HOUSEKEEPING_CREW", "supplierTeamId", t2.path("id").asText(), "contractId", cc.path("id").asText()), 200);
 
         UUID svcSupA = jdbc.queryForObject("insert into casms_core.supplier(name,kind,status) values ('BE05 Svc A','SERVICE_ACTIVITY','ACTIVE') returning id", UUID.class);
@@ -489,7 +490,7 @@ class PostgresBookingPaymentTest {
                 "commissionRate", new BigDecimal("0.20"), "effectiveFrom", vf.toString(), "effectiveTo", vt.toString()), 201);
         expect("POST", scPath + "/rates/" + rate.path("id").asText() + "/approve", asm, Map.of("revision", rate.path("revision").asLong()), 200);
 
-        var co = expect("POST", "/api/cruises/" + cruiseId + "/offerings", ops1, Map.of(
+        var co = expect("POST", "/api/cruises/" + cruiseId + "/offerings", cm, Map.of(
                 "offeringId", offAct.path("id").asText(), "rateId", rate.path("id").asText()), 201);
 
         // SHIP_INCLUDED free activity
@@ -501,13 +502,13 @@ class PostgresBookingPaymentTest {
             values (?, null, 'SHIP_INCLUDED', 'ACTIVITY', ?, 'Morning Yoga', 'ONBOARD', 30, false, 'DRAFT', ?, ?)
             """, freeOffId, code("FR5"), asm.id(), asm.id());
         jdbc.update("update casms_core.offering set status = 'ACTIVE', updated_by = ? where id = ?", asm.id(), freeOffId);
-        expect("POST", "/api/cruises/" + cruiseId + "/offerings", ops1, Map.of("offeringId", freeOffId.toString()), 201);
+        expect("POST", "/api/cruises/" + cruiseId + "/offerings", cm, Map.of("offeringId", freeOffId.toString()), 201);
 
-        var pkg = expect("POST", "/api/cruises/" + cruiseId + "/packages", ops1, Map.of(
+        var pkg = expect("POST", "/api/cruises/" + cruiseId + "/packages", cm, Map.of(
                 "code", "STD-PKG", "name", "Standard Package", "cruiseOfferingIds", List.of(co.path("id").asText())), 201);
 
         long revSub = expect("GET", "/api/cruises/" + cruiseId, ops1, null, 200).path("revision").asLong();
-        var submitted = expect("POST", "/api/cruises/" + cruiseId + "/submit", ops1, Map.of("revision", revSub, "reason", "ready"), 200);
+        var submitted = expect("POST", "/api/cruises/" + cruiseId + "/submit", cm, Map.of("revision", revSub, "reason", "ready"), 200);
         var approved = expect("POST", "/api/cruises/" + cruiseId + "/approve", ops2,
                 Map.of("revision", submitted.path("revision").asLong(), "reason", "approved"), 200);
         expect("POST", "/api/cruises/" + cruiseId + "/sale/open", ops2,
