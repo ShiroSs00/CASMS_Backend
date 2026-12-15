@@ -7,8 +7,12 @@ import java.security.SecureRandom;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HexFormat;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -82,35 +86,108 @@ public class AccountService {
         return newInvite(id);
     }
 
+    private static final Set<String> VALID_STATUSES = Set.of("PENDING", "ACTIVE", "DISABLED");
+
+    @Transactional(readOnly = true)
+    public AdminUserPage listUsers(CorePrincipal actor, String query, HumanRole role, String status,
+                                   int page, int size, String sort) {
+        policy.requireAdministration(actor);
+        if (page < 0 || size < 1 || size > 100) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        }
+        String normalizedStatus = null;
+        if (status != null && !status.isBlank()) {
+            normalizedStatus = status.trim().toUpperCase(Locale.ROOT);
+            if (!VALID_STATUSES.contains(normalizedStatus)) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+            }
+        }
+        String orderBy = resolveUserSort(sort);
+
+        var where = new StringBuilder(" WHERE 1=1");
+        var params = new ArrayList<Object>();
+        if (query != null && !query.isBlank()) {
+            String escaped = query.trim().toLowerCase(Locale.ROOT)
+                    .replace("\\", "\\\\")
+                    .replace("%", "\\%")
+                    .replace("_", "\\_");
+            where.append(" AND lower(u.username) LIKE ? ESCAPE '\\'");
+            params.add("%" + escaped + "%");
+        }
+        if (role != null) {
+            where.append(" AND u.role = ?");
+            params.add(role.name());
+        }
+        if (normalizedStatus != null) {
+            where.append(" AND u.status = ?");
+            params.add(normalizedStatus);
+        }
+
+        Long total = jdbc.queryForObject(
+                "SELECT count(*) FROM casms_core.app_user u" + where,
+                Long.class, params.toArray());
+
+        var pageParams = new ArrayList<Object>(params);
+        pageParams.add(size);
+        pageParams.add((long) page * size);
+
+        String selectSql = """
+                SELECT u.id, u.username, u.role, u.status,
+                       b.supplier_id, s.status AS supplier_status,
+                       (SELECT count(*) FROM casms_core.ship_manager_assignment sma
+                        WHERE sma.manager_user_id = u.id AND sma.assignment_status = 'ACTIVE') AS active_ship_count,
+                       (SELECT count(*) FROM casms_core.cruise_manager cm
+                        JOIN casms_core.cruise c ON c.id = cm.cruise_id
+                        WHERE cm.manager_user_id = u.id AND cm.active = true
+                          AND c.status NOT IN ('COMPLETED', 'CANCELLED')) AS active_cruise_count
+                FROM casms_core.app_user u
+                LEFT JOIN casms_core.supplier_account b ON b.user_id = u.id
+                LEFT JOIN casms_core.supplier s ON s.id = b.supplier_id
+                """ + where + " ORDER BY " + orderBy + " LIMIT ? OFFSET ?";
+
+        List<AdminUserSummary> items = jdbc.query(selectSql, (rs, rowNum) -> new AdminUserSummary(
+                rs.getObject("id", UUID.class),
+                rs.getString("username"),
+                HumanRole.valueOf(rs.getString("role")),
+                rs.getString("status"),
+                rs.getObject("supplier_id", UUID.class),
+                rs.getString("supplier_status"),
+                rs.getInt("active_ship_count"),
+                rs.getInt("active_cruise_count")
+        ), pageParams.toArray());
+
+        return new AdminUserPage(items, total == null ? 0L : total, page, size);
+    }
+
     @Transactional
     public CorePrincipal changeRole(CorePrincipal actor, UUID id, HumanRole newRole, UUID supplierId) {
         policy.requireAdministration(actor);
         if (newRole == null || (newRole == HumanRole.SUPPLIER) != (supplierId != null)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
         }
-        if (!lockIdentity(id, true)) {
+        if (!lockAnyIdentity(id)) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND);
         }
         var current = directory.byId(id);
         if (current == null) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND);
         }
-        if (current.role() == HumanRole.SHIP_MANAGER && newRole != HumanRole.SHIP_MANAGER) {
-            Long activeShips = jdbc.queryForObject(
-                    "SELECT count(*) FROM casms_core.ship_manager_assignment WHERE manager_user_id = ? AND assignment_status = 'ACTIVE'",
-                    Long.class, id);
-            if (activeShips != null && activeShips > 0) {
-                throw new ResponseStatusException(HttpStatus.CONFLICT);
-            }
+        if ("DISABLED".equals(current.status())) {
+            throw new IamRuleViolationException(HttpStatus.CONFLICT, "ACCOUNT_DISABLED",
+                    "Cannot change role of a DISABLED account; enable account first", List.of());
+        }
+        if (current.role() == HumanRole.ADMIN && "ACTIVE".equals(current.status()) && newRole != HumanRole.ADMIN) {
+            assertAnotherActiveAdminExists(id, "Cannot demote the last active ADMIN account");
+        }
+        List<IamRuleViolationException.OperationalBlocker> blockers = collectOperationalBlockers(id, newRole, false);
+        if (!blockers.isEmpty()) {
+            throw new IamRuleViolationException(HttpStatus.CONFLICT, "OPERATIONAL_BLOCKER",
+                    "Account holds active operational assignments incompatible with target role; hand off first",
+                    blockers);
         }
         if (supplierId != null && !activeSupplier(supplierId)) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND);
         }
-        jdbc.update("""
-                UPDATE casms_core.cruise_manager
-                SET active = false, revoked_at = now(), revoked_by = ?
-                WHERE manager_user_id = ? AND active = true AND assignment_type <> ?
-                """, actor.id(), id, newRole.name());
         jdbc.update("DELETE FROM casms_core.supplier_account WHERE user_id = ?", id);
         jdbc.update("UPDATE casms_core.app_user SET role = ?, auth_version = auth_version + 1 WHERE id = ?",
                 newRole.name(), id);
@@ -118,6 +195,156 @@ public class AccountService {
             jdbc.update("INSERT INTO casms_core.supplier_account(user_id, supplier_id) VALUES (?, ?)", id, supplierId);
         }
         return directory.byId(id).principal();
+    }
+
+    @Transactional
+    public AdminUserStatusView disableUser(CorePrincipal actor, UUID id) {
+        policy.requireAdministration(actor);
+        if (!lockAnyIdentity(id)) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        }
+        var current = directory.byId(id);
+        if (current == null) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        }
+        if ("DISABLED".equals(current.status())) {
+            jdbc.update("DELETE FROM casms_core.user_invite WHERE user_id = ?", id);
+            return new AdminUserStatusView(current.id(), current.username(), current.role(),
+                    current.status(), current.supplierId());
+        }
+        if (current.role() == HumanRole.ADMIN && "ACTIVE".equals(current.status())) {
+            assertAnotherActiveAdminExists(id, "Cannot disable the last active ADMIN account");
+        }
+        List<IamRuleViolationException.OperationalBlocker> blockers = collectOperationalBlockers(id, null, true);
+        if (!blockers.isEmpty()) {
+            throw new IamRuleViolationException(HttpStatus.CONFLICT, "OPERATIONAL_BLOCKER",
+                    "Account holds active operational assignments; hand off before disabling", blockers);
+        }
+        jdbc.update("DELETE FROM casms_core.user_invite WHERE user_id = ?", id);
+        jdbc.update("UPDATE casms_core.offline_session SET status = 'REVOKED' WHERE actor_user_id = ? AND status = 'ACTIVE'", id);
+        jdbc.update("UPDATE casms_core.app_user SET status = 'DISABLED' WHERE id = ?", id);
+        var updated = directory.byId(id);
+        return new AdminUserStatusView(updated.id(), updated.username(), updated.role(),
+                updated.status(), updated.supplierId());
+    }
+
+    @Transactional
+    public AdminUserStatusView enableUser(CorePrincipal actor, UUID id) {
+        policy.requireAdministration(actor);
+        if (!lockAnyIdentity(id)) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        }
+        var current = directory.byId(id);
+        if (current == null) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        }
+        if ("ACTIVE".equals(current.status())) {
+            return new AdminUserStatusView(current.id(), current.username(), current.role(),
+                    current.status(), current.supplierId());
+        }
+        if ("PENDING".equals(current.status())) {
+            throw new IamRuleViolationException(HttpStatus.CONFLICT, "ACCOUNT_PENDING_ACTIVATION",
+                    "Pending account must complete activation with a valid invitation token", List.of());
+        }
+        if (current.passwordHash() == null || current.passwordHash().isBlank()) {
+            throw new IamRuleViolationException(HttpStatus.CONFLICT, "CREDENTIAL_REQUIRED",
+                    "Cannot enable account without a valid password credential", List.of());
+        }
+        if (current.role() == HumanRole.SUPPLIER
+                && (current.supplierId() == null || !activeSupplier(current.supplierId()))) {
+            throw new IamRuleViolationException(HttpStatus.CONFLICT, "SUPPLIER_INACTIVE",
+                    "Cannot enable SUPPLIER account without an ACTIVE supplier binding", List.of());
+        }
+        jdbc.update("UPDATE casms_core.app_user SET status = 'ACTIVE' WHERE id = ?", id);
+        var updated = directory.byId(id);
+        return new AdminUserStatusView(updated.id(), updated.username(), updated.role(),
+                updated.status(), updated.supplierId());
+    }
+
+    private void assertAnotherActiveAdminExists(UUID excludedId, String message) {
+        Long otherAdmins = jdbc.queryForObject(
+                "SELECT count(*) FROM casms_core.app_user WHERE role = 'ADMIN' AND status = 'ACTIVE' AND id <> ?",
+                Long.class, excludedId);
+        if (otherAdmins == null || otherAdmins <= 0) {
+            throw new IamRuleViolationException(HttpStatus.CONFLICT, "LAST_ACTIVE_ADMIN", message, List.of());
+        }
+    }
+
+    private List<IamRuleViolationException.OperationalBlocker> collectOperationalBlockers(
+            UUID userId, HumanRole targetRole, boolean disabling) {
+        var blockers = new ArrayList<IamRuleViolationException.OperationalBlocker>();
+        if (disabling || targetRole != HumanRole.SHIP_MANAGER) {
+            blockers.addAll(jdbc.query("""
+                    SELECT s.id AS entity_id, s.code AS entity_code, s.status AS entity_status
+                    FROM casms_core.ship_manager_assignment sma
+                    JOIN casms_core.ship s ON s.id = sma.ship_id
+                    WHERE sma.manager_user_id = ? AND sma.assignment_status = 'ACTIVE'
+                    ORDER BY s.code ASC, s.id ASC
+                    """, (rs, rowNum) -> {
+                String shipCode = rs.getString("entity_code");
+                return new IamRuleViolationException.OperationalBlocker(
+                        "SHIP",
+                        rs.getObject("entity_id", UUID.class),
+                        shipCode,
+                        "SHIP_MANAGER",
+                        rs.getString("entity_status"),
+                        "Active ship manager assignment on ship " + shipCode + "; reassign ship manager first");
+            }, userId));
+        }
+
+        String cruiseSql = disabling ? """
+                SELECT c.id AS entity_id, c.code AS entity_code, cm.assignment_type, c.status AS entity_status
+                FROM casms_core.cruise_manager cm
+                JOIN casms_core.cruise c ON c.id = cm.cruise_id
+                WHERE cm.manager_user_id = ?
+                  AND cm.active = true
+                  AND c.status NOT IN ('COMPLETED', 'CANCELLED')
+                ORDER BY c.code ASC, cm.assignment_type ASC, c.id ASC
+                """ : """
+                SELECT c.id AS entity_id, c.code AS entity_code, cm.assignment_type, c.status AS entity_status
+                FROM casms_core.cruise_manager cm
+                JOIN casms_core.cruise c ON c.id = cm.cruise_id
+                WHERE cm.manager_user_id = ?
+                  AND cm.active = true
+                  AND c.status NOT IN ('COMPLETED', 'CANCELLED')
+                  AND cm.assignment_type <> ?
+                ORDER BY c.code ASC, cm.assignment_type ASC, c.id ASC
+                """;
+        Object[] cruiseParams = disabling ? new Object[] {userId} : new Object[] {userId, targetRole.name()};
+        blockers.addAll(jdbc.query(cruiseSql, (rs, rowNum) -> {
+            String cruiseCode = rs.getString("entity_code");
+            String assignmentType = rs.getString("assignment_type");
+            String cruiseStatus = rs.getString("entity_status");
+            return new IamRuleViolationException.OperationalBlocker(
+                    "CRUISE",
+                    rs.getObject("entity_id", UUID.class),
+                    cruiseCode,
+                    assignmentType,
+                    cruiseStatus,
+                    "Active " + assignmentType + " assignment on " + cruiseStatus + " cruise " + cruiseCode
+                            + "; reassign cruise role first");
+        }, cruiseParams));
+
+        return blockers;
+    }
+
+    private String resolveUserSort(String sort) {
+        if (sort == null || sort.isBlank()) {
+            return "lower(u.username) ASC, u.id ASC";
+        }
+        return switch (sort.trim().toLowerCase(Locale.ROOT)) {
+            case "username,asc" -> "lower(u.username) ASC, u.id ASC";
+            case "username,desc" -> "lower(u.username) DESC, u.id ASC";
+            case "role,asc" -> "u.role ASC, lower(u.username) ASC, u.id ASC";
+            case "role,desc" -> "u.role DESC, lower(u.username) ASC, u.id ASC";
+            case "status,asc" -> "u.status ASC, lower(u.username) ASC, u.id ASC";
+            case "status,desc" -> "u.status DESC, lower(u.username) ASC, u.id ASC";
+            default -> throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        };
+    }
+
+    private boolean lockAnyIdentity(UUID id) {
+        return jdbc.update("UPDATE casms_core.app_user SET auth_version = auth_version WHERE id = ?", id) == 1;
     }
 
     @Transactional
@@ -212,5 +439,28 @@ public class AccountService {
     }
 
     public record Invitation(UUID userId, String token, Instant expiresAt) {}
+
+    public record AdminUserSummary(
+            UUID id,
+            String username,
+            HumanRole role,
+            String status,
+            UUID supplierId,
+            String supplierStatus,
+            int activeShipAssignmentCount,
+            int activeCruiseAssignmentCount) {}
+
+    public record AdminUserPage(
+            List<AdminUserSummary> items,
+            long total,
+            int page,
+            int size) {}
+
+    public record AdminUserStatusView(
+            UUID id,
+            String username,
+            HumanRole role,
+            String status,
+            UUID supplierId) {}
 }
 

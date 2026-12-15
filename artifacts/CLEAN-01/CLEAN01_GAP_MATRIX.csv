@@ -1,0 +1,10 @@
+gap_id,severity,source_ref,finding,status,files,acceptance_cases
+CLEAN01-GAP-01,P1,CHK-P2-03,Missing GET /api/admin/users paginated directory,FIXED,"RbacAdminApi.java, AccountService.java","A01,A02,A03,A04"
+CLEAN01-GAP-02,P1,CHK-P2-03,Missing POST /api/admin/users/{id}/disable & /enable endpoints,FIXED,"RbacAdminApi.java, AccountService.java","A05,A06,A07,A08,A09"
+CLEAN01-GAP-03,P0,CLEAN01-F04,AccountService.changeRole() auto-revoked active cruise_manager rows on non-terminal cruises without handoff,FIXED,"AccountService.java, V22__clean01_iam_lifecycle_and_admin_safety.sql","A10,A11,A12,A16"
+CLEAN01-GAP-04,P0,CLEAN01-F05,No protection against disabling or demoting the last ACTIVE ADMIN (HTTP or SQL),FIXED,"AccountService.java, V22__clean01_iam_lifecycle_and_admin_safety.sql","A13,A14,A15"
+CLEAN01-GAP-05,P0,CLEAN01-F08,"casms_core.cruise_manager lacked serialize_identity_writes() trigger, creating race window between disable() and assignManager()",FIXED,V22__clean01_iam_lifecycle_and_admin_safety.sql,A22
+CLEAN01-GAP-06,P1,CLEAN01-F03,No SQL guard preventing hard-delete of casms_core.app_user rows,FIXED,V22__clean01_iam_lifecycle_and_admin_safety.sql,A05
+CLEAN01-GAP-07,P1,CLEAN01-F04,Operational blocker 409 lacked stable business error code and ADMIN-safe blocker list,FIXED,"IamRuleViolationException.java, CoreApi.java, AccountService.java","A10,A16"
+CLEAN01-GAP-08,P2,CLEAN01-F03,Active offline_session rows for disabled human user were not explicitly revoked on disable(),FIXED,AccountService.java,"A05,A07"
+CLEAN01-GAP-09,INFO,CLEAN01-F06,"Verified activate() relies on V1 bump_account_version trigger for password_hash/status change — confirmed working, no bug",VERIFIED_OK,"V1__core_iam.sql, AccountService.java","A17,A18,A19"
