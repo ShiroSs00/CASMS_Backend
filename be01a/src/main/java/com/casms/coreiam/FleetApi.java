@@ -1,0 +1,229 @@
+package com.casms.coreiam;
+
+import java.io.IOException;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.web.bind.annotation.*;
+import org.springframework.web.multipart.MultipartFile;
+import static com.casms.coreiam.CatalogStore.error;
+import static com.casms.coreiam.FleetDtos.*;
+
+@RestController
+@RequestMapping("/api")
+class FleetApi {
+    private final FleetModels models;
+    private final FleetShips ships;
+    private final FleetLocations locations;
+    private final FleetDevices devices;
+    private final SupplierDashboardService dashboards;
+
+    FleetApi(FleetModels models, FleetShips ships, FleetLocations locations, FleetDevices devices,
+             SupplierDashboardService dashboards) {
+        this.models = models;
+        this.ships = ships;
+        this.locations = locations;
+        this.devices = devices;
+        this.dashboards = dashboards;
+    }
+
+    @GetMapping("/ship-models")
+    Page<Model> models(@AuthenticationPrincipal CorePrincipal actor, @RequestParam Map<String, String> filters) {
+        return models.models(actor, filters);
+    }
+
+    @PostMapping("/ship-models")
+    @ResponseStatus(HttpStatus.CREATED)
+    Model provisionModel(@AuthenticationPrincipal CorePrincipal actor, @RequestBody ModelCreate body) {
+        return models.provision(actor, body);
+    }
+
+    @PostMapping(value = "/ship-models/import-bundle", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    @ResponseStatus(HttpStatus.CREATED)
+    Model importModelBundle(@AuthenticationPrincipal CorePrincipal actor,
+                            @RequestParam String code,
+                            @RequestParam String name,
+                            @RequestPart("file") MultipartFile file) {
+        return models.provisionFromBundle(actor, code, name, readBytes(file));
+    }
+
+    @GetMapping("/ship-models/{id}/versions")
+    Page<ModelVersion> modelVersions(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id, @RequestParam Map<String, String> filters) {
+        return models.versions(actor, id, filters);
+    }
+
+    @PostMapping("/ship-models/{id}/versions")
+    @ResponseStatus(HttpStatus.CREATED)
+    ModelVersion newModelVersion(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id, @RequestBody ModelVersionCreate body) {
+        return models.newVersion(actor, id, body);
+    }
+
+    @PostMapping(value = "/ship-models/{id}/versions/import-bundle", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    @ResponseStatus(HttpStatus.CREATED)
+    ModelVersion importModelVersionBundle(@AuthenticationPrincipal CorePrincipal actor,
+                                          @PathVariable UUID id,
+                                          @RequestPart("file") MultipartFile file) {
+        return models.newVersionFromBundle(actor, id, readBytes(file));
+    }
+
+    @GetMapping("/ship-models/{id}/versions/{versionId}")
+    ModelVersion modelVersion(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id, @PathVariable UUID versionId) {
+        return models.version(actor, id, versionId);
+    }
+
+    @GetMapping("/ships")
+    Page<Ship> ships(@AuthenticationPrincipal CorePrincipal actor, @RequestParam Map<String, String> filters) {
+        return ships.list(actor, filters);
+    }
+
+    @PostMapping("/ships")
+    @ResponseStatus(HttpStatus.CREATED)
+    Ship provisionShip(@AuthenticationPrincipal CorePrincipal actor, @RequestBody ShipCreate body) {
+        return ships.provision(actor, body);
+    }
+
+    @GetMapping("/ships/{id}")
+    Ship ship(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id) {
+        return ships.read(actor, id);
+    }
+
+    @PatchMapping("/ships/{id}")
+    Ship editShip(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id, @RequestBody ShipPatch body) {
+        return ships.edit(actor, id, body);
+    }
+
+    @PostMapping("/ships/{id}/manager/reassign")
+    Ship reassignManager(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id, @RequestBody ManagerChange body) {
+        return ships.reassign(actor, id, body);
+    }
+
+    @PostMapping("/ships/{id}/decommission")
+    Ship decommission(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id, @RequestBody Decommission body) {
+        return ships.decommission(actor, id, body);
+    }
+
+    @GetMapping("/ships/{id}/manager/history")
+    Page<Assignment> managerHistory(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id, @RequestParam Map<String, String> filters) {
+        return ships.history(actor, id, filters);
+    }
+
+    @GetMapping("/ships/{id}/decks")
+    List<ModelDeck> decks(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id) {
+        return ships.decks(actor, id);
+    }
+
+    @GetMapping("/ships/{id}/areas")
+    Page<Area> areas(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id, @RequestParam Map<String, String> filters) {
+        return ships.areas(actor, id, filters);
+    }
+
+    @PatchMapping("/ships/{id}/areas/{areaId}")
+    Area editArea(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id, @PathVariable UUID areaId, @RequestBody AreaPatch body) {
+        return ships.editArea(actor, id, areaId, body);
+    }
+
+    @GetMapping("/ports")
+    Page<Port> ports(@AuthenticationPrincipal CorePrincipal actor, @RequestParam Map<String, String> filters) {
+        return locations.ports(actor, filters);
+    }
+
+    @PostMapping("/ports")
+    @ResponseStatus(HttpStatus.CREATED)
+    Port createPort(@AuthenticationPrincipal CorePrincipal actor, @RequestBody PortCreate body) {
+        return locations.createPort(actor, body);
+    }
+
+    @GetMapping("/ports/{id}/destinations")
+    Page<Destination> destinations(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id, @RequestParam Map<String, String> filters) {
+        return locations.destinations(actor, id, filters);
+    }
+
+    @PostMapping("/ports/{id}/destinations")
+    @ResponseStatus(HttpStatus.CREATED)
+    Destination createDestination(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id, @RequestBody DestinationCreate body) {
+        return locations.createDestination(actor, id, body);
+    }
+
+    @GetMapping("/supplier/me/offerings/{id}/shore-location")
+    Location shoreLocation(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id) {
+        return locations.shore(actor, id);
+    }
+
+    @PutMapping("/supplier/me/offerings/{id}/shore-location")
+    Location putShoreLocation(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id, @RequestBody ShoreLocation body) {
+        return locations.putShore(actor, id, body);
+    }
+
+    @GetMapping("/ships/{id}/offering-placements")
+    Page<Location> onboardPlacements(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id, @RequestParam Map<String, String> filters) {
+        return locations.onboard(actor, id, filters);
+    }
+
+    @PostMapping("/ships/{id}/offering-placements")
+    @ResponseStatus(HttpStatus.CREATED)
+    Location placeOnboard(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id, @RequestBody OnboardPlacement body) {
+        return locations.placeOnboard(actor, id, body);
+    }
+
+    @GetMapping("/ships/{id}/pos-devices")
+    Page<Device> devices(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id, @RequestParam Map<String, String> filters) {
+        return devices.list(actor, id, filters);
+    }
+
+    @PostMapping("/ships/{id}/pos-devices")
+    @ResponseStatus(HttpStatus.CREATED)
+    Device registerDevice(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id, @RequestBody DeviceCreate body) {
+        return devices.register(actor, id, body);
+    }
+
+    @GetMapping("/ships/{id}/pos-devices/{deviceId}")
+    Device device(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id, @PathVariable UUID deviceId) {
+        return devices.read(actor, id, deviceId);
+    }
+
+    @PatchMapping("/ships/{id}/pos-devices/{deviceId}")
+    Device changeDeviceStatus(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id, @PathVariable UUID deviceId, @RequestBody DevicePatch body) {
+        return devices.setStatus(actor, id, deviceId, body);
+    }
+
+    @GetMapping("/ships/{id}/pos-devices/{deviceId}/placements")
+    Page<Position> positionHistory(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id, @PathVariable UUID deviceId, @RequestParam Map<String, String> filters) {
+        return devices.history(actor, id, deviceId, filters);
+    }
+
+    @PostMapping("/ships/{id}/pos-devices/{deviceId}/placements")
+    @ResponseStatus(HttpStatus.CREATED)
+    Position moveDevice(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id, @PathVariable UUID deviceId, @RequestBody PositionChange body) {
+        return devices.move(actor, id, deviceId, body);
+    }
+
+    @GetMapping("/ships/{id}/pos-placements/{placementId}")
+    Position placement(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id, @PathVariable UUID placementId) {
+        return devices.placement(actor, id, placementId);
+    }
+
+    private static byte[] readBytes(MultipartFile file) {
+        if (file == null || file.isEmpty()) {
+            throw error(HttpStatus.BAD_REQUEST);
+        }
+        try {
+            return file.getBytes();
+        } catch (IOException ex) {
+            throw error(HttpStatus.BAD_REQUEST);
+        }
+    }
+
+    @GetMapping("/supplier/me/dashboard")
+    SupplierDashboard supplierDashboard(@AuthenticationPrincipal CorePrincipal actor) {
+        return dashboards.own(actor);
+    }
+
+    @GetMapping("/internal/supplier-dashboards")
+    DashboardAggregate supplierDashboards(@AuthenticationPrincipal CorePrincipal actor, @RequestParam Map<String, String> filters) {
+        return dashboards.aggregate(actor, filters);
+    }
+}
+

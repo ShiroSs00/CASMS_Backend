@@ -78,6 +78,11 @@ class CatalogStore {
 
     Page page(String fields, String table, String where, String searchField,
               Map<String, String> query, Object... keys) {
+        return pageOrdered(fields, table, where, searchField, "id", query, keys);
+    }
+
+    Page pageOrdered(String fields, String table, String where, String searchField, String orderBy,
+                     Map<String, String> query, Object... keys) {
         var extra = new HashSet<>(query.keySet());
         extra.removeAll(List.of("q", "page", "size"));
         if (!extra.isEmpty() || query.getOrDefault("q", "").length() > 100) {
@@ -105,7 +110,7 @@ class CatalogStore {
         parameters.add(pageSize);
         parameters.add((long) pageNumber * pageSize);
         var items = jdbc.queryForList("SELECT " + fields + " FROM " + table + " WHERE " + criteria
-                + " ORDER BY id LIMIT ? OFFSET ?", parameters.toArray());
+                + " ORDER BY " + orderBy + " LIMIT ? OFFSET ?", parameters.toArray());
         return new Page(items, count, pageNumber, pageSize);
     }
 

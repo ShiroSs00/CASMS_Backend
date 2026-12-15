@@ -1,0 +1,117 @@
+package com.casms.coreiam;
+
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.util.Locale;
+import java.util.Map;
+import java.util.UUID;
+import java.util.function.Function;
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Component;
+import org.springframework.web.server.ResponseStatusException;
+import static com.casms.coreiam.CatalogStore.error;
+import static com.casms.coreiam.FleetDtos.*;
+import static com.casms.coreiam.HumanRole.*;
+
+@Component
+class FleetAccess {
+    private final CatalogStore store;
+
+    FleetAccess(CatalogStore store) {
+        this.store = store;
+    }
+
+    void authorizeShip(CorePrincipal actor, UUID ship) {
+        store.authorize(actor, OPERATIONS_MANAGER, ACTIVITY_SERVICE_MANAGER, SHIP_MANAGER);
+        if (actor.role() == SHIP_MANAGER) {
+            assigned(actor, ship);
+        }
+    }
+
+    void lockShip(CorePrincipal actor, UUID ship) {
+        store.lock(actor, SHIP_MANAGER);
+        assigned(actor, ship);
+    }
+
+    void requireCapabilities(CorePrincipal actor, Capability... capabilities) {
+        store.lock(actor, OPERATIONS_MANAGER);
+        for (Capability capability : capabilities) {
+            if (!Boolean.TRUE.equals(store.jdbc.queryForObject(
+                    "SELECT casms_core.has_fleet_capability(?, ?)", Boolean.class, actor.id(), capability.name()))) {
+                throw error(HttpStatus.FORBIDDEN);
+            }
+        }
+    }
+
+    void assigned(CorePrincipal actor, UUID ship) {
+        if (!Boolean.TRUE.equals(store.jdbc.queryForObject(
+                "SELECT casms_core.manages_ship(?, ?)", Boolean.class, actor.id(), ship))) {
+            throw error(HttpStatus.FORBIDDEN);
+        }
+    }
+
+    Map<String, Object> ship(UUID id) {
+        return store.one("SELECT * FROM casms_core.ship WHERE id = ?", id);
+    }
+
+    Map<String, Object> sameArea(UUID ship, UUID model, UUID area) {
+        var match = store.jdbc.queryForList("""
+                SELECT a.*, m.code, m.deck_code, m.name, m.area_type, m.capacity AS model_capacity
+                FROM casms_core.ship_area a JOIN casms_core.ship_model_area m ON m.id = a.model_area_id
+                WHERE a.id = ? AND a.ship_id = ? AND a.model_version_id = ?
+                """, area, ship, model);
+        if (match.isEmpty()) {
+            throw mismatch();
+        }
+        return match.getFirst();
+    }
+
+    static String country(String value) {
+        String normalized = CatalogInput.text(value, 2).toUpperCase(Locale.ROOT);
+        if (!normalized.matches("[A-Z]{2}")) {
+            throw error(HttpStatus.BAD_REQUEST);
+        }
+        return normalized;
+    }
+
+    static FleetRuleViolation mismatch() {
+        return new FleetRuleViolation("ACTIVITY_AREA_MODEL_MISMATCH");
+    }
+
+    static UUID uuid(Map<String, Object> row, String field) {
+        return (UUID) row.get(field);
+    }
+
+    static String string(Map<String, Object> row, String field) {
+        return (String) row.get(field);
+    }
+
+    static int integer(Map<String, Object> row, String field) {
+        return ((Number) row.get(field)).intValue();
+    }
+
+    static long count(Map<String, Object> row, String field) {
+        return ((Number) row.get(field)).longValue();
+    }
+
+    static Instant instant(Map<String, Object> row, String field) {
+        return switch (row.get(field)) {
+            case Timestamp value -> value.toInstant();
+            case OffsetDateTime value -> value.toInstant();
+            case null -> null;
+            default -> throw new IllegalStateException("Unexpected time field: " + field);
+        };
+    }
+
+    static <T> Page<T> page(CatalogStore.Page page, Function<Map<String, Object>, T> row) {
+        return new Page<>(page.items().stream().map(row).toList(), page.total(), page.page(), page.size());
+    }
+}
+
+final class FleetRuleViolation extends ResponseStatusException {
+    FleetRuleViolation(String code) {
+        super(HttpStatus.UNPROCESSABLE_ENTITY, code);
+    }
+}
+

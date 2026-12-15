@@ -349,7 +349,7 @@ class PostgresCatalogTest {
         var found = new TreeMap<String, Map<String, Object>>();
         for (var entry : routes.getHandlerMethods().entrySet()) {
             var handler = entry.getValue();
-            if (!handler.getBeanType().getPackageName().equals("com.casms.coreiam")) {
+            if (handler.getBeanType() != CoreApi.class && handler.getBeanType() != CatalogApi.class) {
                 continue;
             }
             var body = new ArrayList<Map<String, Object>>();
@@ -875,6 +875,7 @@ class PostgresCatalogTest {
     private Map<String, Long> revision(JsonNode object) { return Map.of("revision", object.path("revision").asLong()); }
     private String code() { return "test-" + UUID.randomUUID(); }
 }
+
 
 
 

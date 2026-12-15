@@ -96,6 +96,12 @@ class CoreApiErrors {
         return response(HttpStatus.CONFLICT);
     }
 
+    @ExceptionHandler(FleetRuleViolation.class)
+    ResponseEntity<Map<String, Object>> fleetRule(FleetRuleViolation exception) {
+        return ResponseEntity.status(HttpStatus.UNPROCESSABLE_ENTITY).body(Map.of(
+                "status", 422, "error", HttpStatus.UNPROCESSABLE_ENTITY.getReasonPhrase(), "code", exception.getReason()));
+    }
+
     @ExceptionHandler(ResponseStatusException.class)
     ResponseEntity<Map<String, Object>> status(ResponseStatusException exception) {
         return response(HttpStatus.valueOf(exception.getStatusCode().value()));

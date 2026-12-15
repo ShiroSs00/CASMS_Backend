@@ -1,4 +1,4 @@
-param([string] $CheckpointPom, [string] $EvidenceDirectory)
+param([string] $CheckpointPom, [string] $EvidenceDirectory, [string] $SchemaVerificationSql)
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -56,7 +56,7 @@ SELECT current_database(), current_setting('server_version');
         $db = $env:COREIAM_DATABASE_NAME
         Invoke-Checked docker @('exec', $container, 'pg_dump', '-U', 'postgres', '-d', $db,
             '--schema=casms_core', '--schema-only', '--no-owner', '--no-privileges', '--no-comments') |
-            Set-Content -LiteralPath (Join-Path $evidence 'BE02_DISPOSABLE_SCHEMA.sql') -Encoding utf8NoBOM
+            Set-Content -LiteralPath (Join-Path $evidence 'BE03_DISPOSABLE_SCHEMA.sql') -Encoding utf8NoBOM
         $columns = @"
 COPY (SELECT t.table_name, c.column_name, c.data_type, c.udt_name, c.is_nullable,
  c.column_default, c.character_maximum_length, c.numeric_precision, c.numeric_scale,
@@ -68,7 +68,13 @@ COPY (SELECT t.table_name, c.column_name, c.data_type, c.udt_name, c.is_nullable
 "@
         Invoke-Checked docker @('exec', $container, 'psql', '-X', '-q', '-v', 'ON_ERROR_STOP=1',
             '-U', 'postgres', '-d', $db, '-c', $columns) |
-            Set-Content -LiteralPath (Join-Path $evidence 'BE02_DISPOSABLE_COLUMNS.csv') -Encoding utf8NoBOM
+            Set-Content -LiteralPath (Join-Path $evidence 'BE03_DISPOSABLE_COLUMNS.csv') -Encoding utf8NoBOM
+    }
+    if ($SchemaVerificationSql) {
+        $sqlPath = (Resolve-Path -LiteralPath $SchemaVerificationSql).Path
+        Get-Content -Raw -LiteralPath $sqlPath |
+            docker exec -i $container psql -X -q -v ON_ERROR_STOP=1 -U postgres -d $env:COREIAM_DATABASE_NAME
+        if ($LASTEXITCODE -ne 0) { throw 'Disposable schema verification failed.' }
     }
 } finally {
     try {
@@ -77,6 +83,7 @@ COPY (SELECT t.table_name, c.column_name, c.data_type, c.udt_name, c.is_nullable
         foreach ($name in $names) { [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process') }
     }
 }
+
 
 
 
