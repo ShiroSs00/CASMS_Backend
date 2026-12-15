@@ -11659,6 +11659,613 @@
           }
         }
       }
+    },
+    "/api/cabin-types": {
+      "get": {
+        "operationId": "listCabinTypes",
+        "summary": "List cabin types",
+        "tags": [
+          "BE04 Cruise Planning & Public Catalogue"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      },
+      "post": {
+        "operationId": "createCabinType",
+        "summary": "Create cabin type",
+        "tags": [
+          "BE04 Cruise Planning & Public Catalogue"
+        ],
+        "responses": {
+          "201": {
+            "description": "Success"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/ships/{shipId}/cabins": {
+      "get": {
+        "operationId": "listShipCabins",
+        "summary": "List physical cabins for ship",
+        "tags": [
+          "BE04 Cruise Planning & Public Catalogue"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      },
+      "post": {
+        "operationId": "createShipCabin",
+        "summary": "Create physical cabin on ship",
+        "tags": [
+          "BE04 Cruise Planning & Public Catalogue"
+        ],
+        "responses": {
+          "201": {
+            "description": "Success"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/regulations": {
+      "get": {
+        "operationId": "listRegulations",
+        "summary": "List regulations",
+        "tags": [
+          "BE04 Cruise Planning & Public Catalogue"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      },
+      "post": {
+        "operationId": "createRegulation",
+        "summary": "Create regulation",
+        "tags": [
+          "BE04 Cruise Planning & Public Catalogue"
+        ],
+        "responses": {
+          "201": {
+            "description": "Success"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/cruise-templates": {
+      "get": {
+        "operationId": "listTemplates",
+        "summary": "List cruise templates",
+        "tags": [
+          "BE04 Cruise Planning & Public Catalogue"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      },
+      "post": {
+        "operationId": "createTemplate",
+        "summary": "Create cruise template",
+        "tags": [
+          "BE04 Cruise Planning & Public Catalogue"
+        ],
+        "responses": {
+          "201": {
+            "description": "Success"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/cruises": {
+      "get": {
+        "operationId": "listCruises",
+        "summary": "List cruises",
+        "tags": [
+          "BE04 Cruise Planning & Public Catalogue"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      },
+      "post": {
+        "operationId": "createCruise",
+        "summary": "Create draft cruise",
+        "tags": [
+          "BE04 Cruise Planning & Public Catalogue"
+        ],
+        "responses": {
+          "201": {
+            "description": "Success"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/cruises/{id}": {
+      "get": {
+        "operationId": "getCruise",
+        "summary": "Get cruise planning detail",
+        "tags": [
+          "BE04 Cruise Planning & Public Catalogue"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/cruises/{id}/ports": {
+      "put": {
+        "operationId": "putPorts",
+        "summary": "Replace cruise port itinerary and fees",
+        "tags": [
+          "BE04 Cruise Planning & Public Catalogue"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/cruises/{id}/cabin-prices": {
+      "put": {
+        "operationId": "putCabinPrice",
+        "summary": "Upsert per-cabin-type price for cruise",
+        "tags": [
+          "BE04 Cruise Planning & Public Catalogue"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/cruises/{id}/cabins": {
+      "get": {
+        "operationId": "listCruiseCabins",
+        "summary": "List cruise cabin inventory snapshots",
+        "tags": [
+          "BE04 Cruise Planning & Public Catalogue"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/cruises/{id}/manager": {
+      "put": {
+        "operationId": "assignManager",
+        "summary": "Assign cruise manager (ASM)",
+        "tags": [
+          "BE04 Cruise Planning & Public Catalogue"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/cruises/{id}/teams": {
+      "put": {
+        "operationId": "assignTeam",
+        "summary": "Assign approved rental team to cruise",
+        "tags": [
+          "BE04 Cruise Planning & Public Catalogue"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/cruises/{id}/offerings": {
+      "post": {
+        "operationId": "addOffering",
+        "summary": "Attach commercial or ship-included offering to cruise",
+        "tags": [
+          "BE04 Cruise Planning & Public Catalogue"
+        ],
+        "responses": {
+          "201": {
+            "description": "Success"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/cruises/{id}/offerings/{offeringId}/windows": {
+      "post": {
+        "operationId": "addOfferingWindow",
+        "summary": "Schedule cruise offering service window",
+        "tags": [
+          "BE04 Cruise Planning & Public Catalogue"
+        ],
+        "responses": {
+          "201": {
+            "description": "Success"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/cruises/{id}/packages": {
+      "post": {
+        "operationId": "createPackage",
+        "summary": "Create service package with derived commission",
+        "tags": [
+          "BE04 Cruise Planning & Public Catalogue"
+        ],
+        "responses": {
+          "201": {
+            "description": "Success"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/cruises/{id}/costs": {
+      "post": {
+        "operationId": "addOperationCost",
+        "summary": "Add manual operation cost (FUEL/OTHER)",
+        "tags": [
+          "BE04 Cruise Planning & Public Catalogue"
+        ],
+        "responses": {
+          "201": {
+            "description": "Success"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/cruises/{id}/inspection": {
+      "get": {
+        "operationId": "getInspection",
+        "summary": "Get T-3 ship inspection scaffold",
+        "tags": [
+          "BE04 Cruise Planning & Public Catalogue"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/cruises/{id}/inspection/items": {
+      "put": {
+        "operationId": "upsertInspectionItem",
+        "summary": "Upsert T-3 ship inspection checklist item",
+        "tags": [
+          "BE04 Cruise Planning & Public Catalogue"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/cruises/{id}/readiness": {
+      "get": {
+        "operationId": "readiness",
+        "summary": "Evaluate cruise planning/approval/sale/departure readiness",
+        "tags": [
+          "BE04 Cruise Planning & Public Catalogue"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/cruises/{id}/submit": {
+      "post": {
+        "operationId": "submit",
+        "summary": "Submit cruise for second-OPS approval",
+        "tags": [
+          "BE04 Cruise Planning & Public Catalogue"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/cruises/{id}/approve": {
+      "post": {
+        "operationId": "approve",
+        "summary": "Approve cruise (maker != checker) and freeze snapshots",
+        "tags": [
+          "BE04 Cruise Planning & Public Catalogue"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/cruises/{id}/reject": {
+      "post": {
+        "operationId": "reject",
+        "summary": "Reject pending cruise back to DRAFT",
+        "tags": [
+          "BE04 Cruise Planning & Public Catalogue"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/cruises/{id}/cancel": {
+      "post": {
+        "operationId": "cancel",
+        "summary": "Cancel cruise",
+        "tags": [
+          "BE04 Cruise Planning & Public Catalogue"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/cruises/{id}/sale/open": {
+      "post": {
+        "operationId": "openSale",
+        "summary": "Open cruise sale control for public catalogue",
+        "tags": [
+          "BE04 Cruise Planning & Public Catalogue"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/cruises/{id}/sale/suspend": {
+      "post": {
+        "operationId": "suspendSale",
+        "summary": "Suspend cruise sale control",
+        "tags": [
+          "BE04 Cruise Planning & Public Catalogue"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/cruises/{id}/sale/close": {
+      "post": {
+        "operationId": "closeSale",
+        "summary": "Close cruise sale control",
+        "tags": [
+          "BE04 Cruise Planning & Public Catalogue"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/cruises/{id}/economics": {
+      "post": {
+        "operationId": "economics",
+        "summary": "Evaluate multi-cabin-type economics and break-even",
+        "tags": [
+          "BE04 Cruise Planning & Public Catalogue"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/public/cruises": {
+      "get": {
+        "operationId": "publicCruises",
+        "summary": "Public cruise catalogue summary (anonymous)",
+        "tags": [
+          "BE04 Cruise Planning & Public Catalogue"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        }
+      }
+    },
+    "/api/public/cruises/{id}": {
+      "get": {
+        "operationId": "publicCruise",
+        "summary": "Public cruise catalogue detail (anonymous)",
+        "tags": [
+          "BE04 Cruise Planning & Public Catalogue"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        }
+      }
     }
   },
   "components": {

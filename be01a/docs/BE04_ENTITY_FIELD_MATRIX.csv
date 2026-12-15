@@ -1,0 +1,19 @@
+entity,table,migration,primary_key,key_constraints,purpose
+CabinType,casms_core.cabin_type,V10,id (uuid),UNIQUE(code); min_occupancy>=1; max_occupancy>=min_occupancy,Master cabin category with occupancy bounds
+ShipCabin,casms_core.ship_cabin,V10,id (uuid),UNIQUE(ship_id,code); FK(ship_id,model_version_id,cabin_type_id),Physical cabin inventory on a ship
+Regulation,casms_core.regulation,V10,id (uuid),UNIQUE(code,version); scope_kind IN (COMMON,SPECIFIC),Versioned voyage regulations
+CruiseTemplate,casms_core.cruise_template,V10,id (uuid),UNIQUE(code); duration_days 1..30; jsonb array itinerary,Reusable voyage template snapshot source
+Cruise,casms_core.cruise,V10,id (uuid),UNIQUE(code); maker!=checker; schedule overlap trigger; post-approval freeze trigger,Core voyage aggregate (DRAFT->PENDING_APPROVAL->APPROVED/CANCELLED)
+CruisePort,casms_core.cruise_port,V10,id (uuid),UNIQUE(cruise_id,seq); FK(cruise_id,port_id); ship_port_fee_vnd>=0,Ordered port itinerary and derived port fees
+CruiseRegulation,casms_core.cruise_regulation,V10,id (uuid),UNIQUE(cruise_id,regulation_id),Immutable snapshot of regulations attached to cruise
+CruiseCabinPrice,casms_core.cruise_cabin_price,V10,id (uuid),UNIQUE(cruise_id,cabin_type_id); room_price_vnd>0; freeze trigger after approval,Per-cruise per-cabin-type room price (VND)
+CruiseCabin,casms_core.cruise_cabin,V10,id (uuid),UNIQUE(cruise_id,ship_cabin_id); UNIQUE(id,cruise_id),Frozen physical cabin snapshot with locked room_price_vnd for BE05
+CruiseManager,casms_core.cruise_manager,V11,id (uuid),UNIQUE(cruise_id) WHERE active; distinct from ship_manager,Assigned Activity Service Manager (ASM) for cruise
+CruiseTeam,casms_core.cruise_team,V11,id (uuid),UNIQUE(cruise_id,team_role); team_role IN (SHIP_CREW,HOUSEKEEPING_CREW),Approved supplier rental teams with VN inclusive billable days
+CruiseOffering,casms_core.cruise_offering,V11,id (uuid),FK(offering,placement,contract,contract_offering,supplier_menu),Commercial or SHIP_INCLUDED offerings attached to cruise
+OfferingWindow,casms_core.offering_window,V11,id (uuid),UNIQUE(cruise_offering_id,seq); ends_at>starts_at,Scheduled service/activity windows within cruise bounds
+ServicePackage,casms_core.service_package,V11,id (uuid),UNIQUE(cruise_id,code); supplier_payable=unit_price-commission; updated_at+revision trigger,Commercial passenger service package with exact VND commission split
+ServicePackageOffering,casms_core.service_package_offering,V11,(package_id,cruise_offering_id),PK(package_id,cruise_offering_id),Commercial offerings included in a service package
+CruiseCost,casms_core.cruise_cost,V11,id (uuid),cost_group IN (MANAGEMENT,OPERATION); actual_vnd nullable (NULL in BE04),Derived management/port costs and manual FUEL/OTHER operation costs
+ShipInspection,casms_core.ship_inspection,V11,id (uuid),UNIQUE(cruise_id); status IN (PENDING,IN_PROGRESS,READY,FAILED),T-3 departure readiness scaffold independent of public catalogue
+ShipInspectionItem,casms_core.ship_inspection_item,V11,id (uuid),UNIQUE(inspection_id,item_code),Checklist items verified by assigned SHIP_MANAGER

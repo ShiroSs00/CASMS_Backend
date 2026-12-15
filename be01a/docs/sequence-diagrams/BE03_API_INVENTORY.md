@@ -98,3 +98,36 @@
 | GET | /api/ships/{id}/pos-placements/{placementId} | FleetApi.placement | Assigned ship immutable placement lookup | [be03-get-api-ships-id-pos-placements-placementid.md](be03-get-api-ships-id-pos-placements-placementid.md) |
 | GET | /api/supplier/me/dashboard | FleetApi.supplierDashboard | Current supplier binding | [be03-get-api-supplier-me-dashboard.md](be03-get-api-supplier-me-dashboard.md) |
 | GET | /api/internal/supplier-dashboards | FleetApi.supplierDashboards | Aggregate only | [be03-get-api-internal-supplier-dashboards.md](be03-get-api-internal-supplier-dashboards.md) |
+| GET | /api/cabin-types | OPERATIONS_MANAGER / SHIP_MANAGER / CRUISE_MANAGER | [be04-01-listcabintypes.md](be04-01-listcabintypes.md) |
+| POST | /api/cabin-types | OPERATIONS_MANAGER | [be04-02-createcabintype.md](be04-02-createcabintype.md) |
+| GET | /api/ships/{shipId}/cabins | OPERATIONS_MANAGER / SHIP_MANAGER / CRUISE_MANAGER | [be04-03-listshipcabins.md](be04-03-listshipcabins.md) |
+| POST | /api/ships/{shipId}/cabins | OPERATIONS_MANAGER | [be04-04-createshipcabin.md](be04-04-createshipcabin.md) |
+| GET | /api/regulations | OPERATIONS_MANAGER / SHIP_MANAGER / CRUISE_MANAGER | [be04-05-listregulations.md](be04-05-listregulations.md) |
+| POST | /api/regulations | OPERATIONS_MANAGER | [be04-06-createregulation.md](be04-06-createregulation.md) |
+| GET | /api/cruise-templates | OPERATIONS_MANAGER / CRUISE_MANAGER | [be04-07-listtemplates.md](be04-07-listtemplates.md) |
+| POST | /api/cruise-templates | OPERATIONS_MANAGER | [be04-08-createtemplate.md](be04-08-createtemplate.md) |
+| GET | /api/cruises | OPERATIONS_MANAGER / SHIP_MANAGER / CRUISE_MANAGER | [be04-09-listcruises.md](be04-09-listcruises.md) |
+| POST | /api/cruises | OPERATIONS_MANAGER | [be04-10-createcruise.md](be04-10-createcruise.md) |
+| GET | /api/cruises/{id} | OPERATIONS_MANAGER / SHIP_MANAGER / CRUISE_MANAGER | [be04-11-getcruise.md](be04-11-getcruise.md) |
+| PUT | /api/cruises/{id}/ports | OPERATIONS_MANAGER | [be04-12-putports.md](be04-12-putports.md) |
+| PUT | /api/cruises/{id}/cabin-prices | OPERATIONS_MANAGER | [be04-13-putcabinprice.md](be04-13-putcabinprice.md) |
+| GET | /api/cruises/{id}/cabins | OPERATIONS_MANAGER / SHIP_MANAGER / CRUISE_MANAGER | [be04-14-listcruisecabins.md](be04-14-listcruisecabins.md) |
+| PUT | /api/cruises/{id}/manager | OPERATIONS_MANAGER | [be04-15-assignmanager.md](be04-15-assignmanager.md) |
+| PUT | /api/cruises/{id}/teams | OPERATIONS_MANAGER | [be04-16-assignteam.md](be04-16-assignteam.md) |
+| POST | /api/cruises/{id}/offerings | OPERATIONS_MANAGER | [be04-17-addoffering.md](be04-17-addoffering.md) |
+| POST | /api/cruises/{id}/offerings/{offeringId}/windows | OPERATIONS_MANAGER | [be04-18-addofferingwindow.md](be04-18-addofferingwindow.md) |
+| POST | /api/cruises/{id}/packages | OPERATIONS_MANAGER | [be04-19-createpackage.md](be04-19-createpackage.md) |
+| POST | /api/cruises/{id}/costs | OPERATIONS_MANAGER | [be04-20-addoperationcost.md](be04-20-addoperationcost.md) |
+| GET | /api/cruises/{id}/inspection | OPERATIONS_MANAGER / SHIP_MANAGER / CRUISE_MANAGER | [be04-21-getinspection.md](be04-21-getinspection.md) |
+| PUT | /api/cruises/{id}/inspection/items | SHIP_MANAGER / OPERATIONS_MANAGER | [be04-22-upsertinspectionitem.md](be04-22-upsertinspectionitem.md) |
+| GET | /api/cruises/{id}/readiness | OPERATIONS_MANAGER / SHIP_MANAGER / CRUISE_MANAGER | [be04-23-readiness.md](be04-23-readiness.md) |
+| POST | /api/cruises/{id}/submit | OPERATIONS_MANAGER | [be04-24-submit.md](be04-24-submit.md) |
+| POST | /api/cruises/{id}/approve | OPERATIONS_MANAGER (distinct checker) | [be04-25-approve.md](be04-25-approve.md) |
+| POST | /api/cruises/{id}/reject | OPERATIONS_MANAGER | [be04-26-reject.md](be04-26-reject.md) |
+| POST | /api/cruises/{id}/cancel | OPERATIONS_MANAGER | [be04-27-cancel.md](be04-27-cancel.md) |
+| POST | /api/cruises/{id}/sale/open | OPERATIONS_MANAGER | [be04-28-opensale.md](be04-28-opensale.md) |
+| POST | /api/cruises/{id}/sale/suspend | OPERATIONS_MANAGER | [be04-29-suspendsale.md](be04-29-suspendsale.md) |
+| POST | /api/cruises/{id}/sale/close | OPERATIONS_MANAGER | [be04-30-closesale.md](be04-30-closesale.md) |
+| POST | /api/cruises/{id}/economics | OPERATIONS_MANAGER / CRUISE_MANAGER | [be04-31-economics.md](be04-31-economics.md) |
+| GET | /api/public/cruises | PUBLIC (anonymous + authenticated) | [be04-32-publiccruises.md](be04-32-publiccruises.md) |
+| GET | /api/public/cruises/{id} | PUBLIC (anonymous + authenticated) | [be04-33-publiccruise.md](be04-33-publiccruise.md) |

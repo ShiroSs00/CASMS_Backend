@@ -38,6 +38,7 @@ class CoreSecurity {
                         .dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/auth/register", "/api/auth/login",
                                 "/api/auth/activate").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/api/public/cruises", "/api/public/cruises/*").permitAll()
                         .anyRequest().authenticated())
                 .exceptionHandling(config -> config.authenticationEntryPoint(
                         (request, response, ex) -> jsonError(response, HttpServletResponse.SC_UNAUTHORIZED, "Unauthorized")))
