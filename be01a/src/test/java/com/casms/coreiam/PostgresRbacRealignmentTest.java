@@ -177,7 +177,11 @@ class PostgresRbacRealignmentTest {
         expect("GET", "/api/cruises/" + cruiseId, staffA, null, 403);
         expect("GET", "/api/cruises/" + cruiseId, staffB, null, 200);
 
-        // 19. Role change invalidates old JWT immediately (401) and revokes incompatible assignments
+        // 19. Role change blocked while assigned to active cruise; after handoff, role change succeeds & invalidates old JWT (401)
+        expect("PUT", "/api/admin/users/" + staffB.id() + "/role", admin,
+                Map.of("role", "FINANCE_OFFICER"), 409);
+        expect("PUT", "/api/cruises/" + cruiseId + "/manager", ops,
+                Map.of("managerUserId", staffA.id(), "assignmentType", "STAFF_MANAGER"), 200);
         expect("PUT", "/api/admin/users/" + staffB.id() + "/role", admin,
                 Map.of("role", "FINANCE_OFFICER"), 200);
         expect("GET", "/api/cruises/" + cruiseId, staffB, null, 401); // Old JWT rejected!

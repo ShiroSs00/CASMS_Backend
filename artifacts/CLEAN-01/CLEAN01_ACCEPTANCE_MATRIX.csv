@@ -1,0 +1,25 @@
+case_id,requirement,test_evidence,result
+A01,ADMIN reads GET /api/admin/users,PostgresClean01IamRbacTest.a01ToA04AdminDirectoryRbacFilterSearchSortPaginationAndNoSecrets,PASS
+A02,8 non-ADMIN roles denied (403) & unauth denied (401),PostgresClean01IamRbacTest.a01ToA04AdminDirectoryRbacFilterSearchSortPaginationAndNoSecrets,PASS
+A03,"Pagination, search (wildcard-escaped), role/status filter, stable sort, 400 on invalid params",PostgresClean01IamRbacTest.a01ToA04AdminDirectoryRbacFilterSearchSortPaginationAndNoSecrets,PASS
+A04,"Zero password_hash, tokenHash, authVersion, or secret in response",PostgresClean01IamRbacTest.a01ToA04AdminDirectoryRbacFilterSearchSortPaginationAndNoSecrets,PASS
+A05,Disable valid account succeeds (idempotent); hard-delete blocked at SQL,PostgresClean01IamRbacTest.a05ToA09AndA17ToA19AccountLifecycleTokensAndSessionInvalidation,PASS
+A06,DISABLED account cannot login (401),PostgresClean01IamRbacTest.a05ToA09AndA17ToA19AccountLifecycleTokensAndSessionInvalidation,PASS
+A07,JWT issued before disable rejected immediately (401),PostgresClean01IamRbacTest.a05ToA09AndA17ToA19AccountLifecycleTokensAndSessionInvalidation,PASS
+A08,Enable restores login but old JWT stays invalid (401),PostgresClean01IamRbacTest.a05ToA09AndA17ToA19AccountLifecycleTokensAndSessionInvalidation,PASS
+A09,"Cannot enable PENDING, credential-less DISABLED, or inactive-supplier SUPPLIER (409)",PostgresClean01IamRbacTest.a05ToA09AndA17ToA19AccountLifecycleTokensAndSessionInvalidation,PASS
+A10,Disable blocked (409 OPERATIONAL_BLOCKER + blockers[]) for active ship/cruise owners,PostgresClean01IamRbacTest.a10ToA12AndA16OperationalBlockersHandoffHistoricalPreservationAndRoleChange,PASS
+A11,"After valid handoff, disable succeeds & re-enable does not restore revoked assignments",PostgresClean01IamRbacTest.a10ToA12AndA16OperationalBlockersHandoffHistoricalPreservationAndRoleChange,PASS
+A12,Historical assignments preserved (not deleted); COMPLETED cruise does not block disable,PostgresClean01IamRbacTest.a10ToA12AndA16OperationalBlockersHandoffHistoricalPreservationAndRoleChange,PASS
+A13,Cannot disable last ACTIVE ADMIN (409 LAST_ACTIVE_ADMIN + SQL guard),PostgresClean01IamRbacTest.a13ToA15LastActiveAdminProtectionAndConcurrency,PASS
+A14,Cannot demote last ACTIVE ADMIN (409 LAST_ACTIVE_ADMIN + SQL guard),PostgresClean01IamRbacTest.a13ToA15LastActiveAdminProtectionAndConcurrency,PASS
+A15,Concurrent disable of last two ACTIVE ADMINs serialized; >=1 ADMIN always survives,PostgresClean01IamRbacTest.a13ToA15LastActiveAdminProtectionAndConcurrency,PASS
+A16,Role change blocked (409 OPERATIONAL_BLOCKER) while assigned to active cruise/ship,PostgresClean01IamRbacTest.a10ToA12AndA16OperationalBlockersHandoffHistoricalPreservationAndRoleChange,PASS
+A17,"Reset token expiry, single-use, and replacement invalidation enforced (400)",PostgresClean01IamRbacTest.a05ToA09AndA17ToA19AccountLifecycleTokensAndSessionInvalidation,PASS
+A18,Disable revokes pending invitation/reset tokens and blocks activation (400),PostgresClean01IamRbacTest.a05ToA09AndA17ToA19AccountLifecycleTokensAndSessionInvalidation,PASS
+A19,Password reset invalidates prior JWT (401) and activates new password,PostgresClean01IamRbacTest.a05ToA09AndA17ToA19AccountLifecycleTokensAndSessionInvalidation,PASS
+A20,Supplier tenant isolation and spoofing rejection (404/400),PostgresClean01IamRbacTest.a20ToA23SupplierIsolationIdorConcurrentDisableVsAssignAndCanonicalRoles,PASS
+A21,Object-level IDOR/BOLA isolation across same-role users & ADMIN cannot bypass approval,PostgresClean01IamRbacTest.a20ToA23SupplierIsolationIdorConcurrentDisableVsAssignAndCanonicalRoles,PASS
+A22,Concurrent disable vs cruise assignment serialized via identity_write_lock; invariant preserved,PostgresClean01IamRbacTest.a20ToA23SupplierIsolationIdorConcurrentDisableVsAssignAndCanonicalRoles,PASS
+A23,Exactly 9 canonical HumanRoles; legacy roles rejected at DB & API,PostgresClean01IamRbacTest.a20ToA23SupplierIsolationIdorConcurrentDisableVsAssignAndCanonicalRoles,PASS
+A24,Full 61-test BE07 regression baseline + 5 new CLEAN-01 tests = 66/66 PASS (Fresh + Upgrade),"Full Maven Suite (CLEAN01_FRESH_TEST.log, CLEAN01_UPGRADE_TEST.log)",PASS

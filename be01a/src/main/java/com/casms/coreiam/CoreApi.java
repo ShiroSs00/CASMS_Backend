@@ -102,6 +102,19 @@ class CoreApiErrors {
                 "status", 422, "error", HttpStatus.UNPROCESSABLE_ENTITY.getReasonPhrase(), "code", exception.getReason()));
     }
 
+    @ExceptionHandler(IamRuleViolationException.class)
+    ResponseEntity<Map<String, Object>> iamRule(IamRuleViolationException exception) {
+        var body = new java.util.LinkedHashMap<String, Object>();
+        body.put("status", exception.getStatus().value());
+        body.put("error", exception.getStatus().getReasonPhrase());
+        body.put("code", exception.getCode());
+        body.put("message", exception.getMessage());
+        if (!exception.getBlockers().isEmpty()) {
+            body.put("blockers", exception.getBlockers());
+        }
+        return ResponseEntity.status(exception.getStatus()).body(body);
+    }
+
     @ExceptionHandler(ResponseStatusException.class)
     ResponseEntity<Map<String, Object>> status(ResponseStatusException exception) {
         return response(HttpStatus.valueOf(exception.getStatusCode().value()));

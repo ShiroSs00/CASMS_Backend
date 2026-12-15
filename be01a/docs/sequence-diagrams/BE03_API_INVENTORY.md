@@ -204,3 +204,6 @@
 | GET | /api/dashboards/staff-manager | ReportingSettlementApi.staffManagerDashboard | STAFF_MANAGER | [be07-18-staff-manager-dashboard.md](be07-18-staff-manager-dashboard.md) |
 | GET | /api/dashboards/admin | ReportingSettlementApi.adminDashboard | ADMIN | [be07-19-admin-dashboard.md](be07-19-admin-dashboard.md) |
 | GET | /api/passenger/me/workspace | ReportingSettlementApi.passengerWorkspace | PASSENGER | [be07-20-passenger-workspace.md](be07-20-passenger-workspace.md) |
+| GET | /api/admin/users | RbacAdminApi.listUsers | ADMIN | [clean01-01-list-users.md](clean01-01-list-users.md) |
+| POST | /api/admin/users/{id}/disable | RbacAdminApi.disableUser | ADMIN | [clean01-02-disable-user.md](clean01-02-disable-user.md) |
+| POST | /api/admin/users/{id}/enable | RbacAdminApi.enableUser | ADMIN | [clean01-03-enable-user.md](clean01-03-enable-user.md) |
