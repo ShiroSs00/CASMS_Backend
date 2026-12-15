@@ -739,6 +739,9 @@ class CruisePlanningService {
         authorizeCruisePlanningWrite(actor, cruiseId);
         required(body);
         var cruise = lockCruiseAndShip(cruiseId);
+        // Acquire identity_write_lock after cruise/ship locks so approve() serializes strictly
+        // with concurrent contract termination or offering/rate/team retirement (zero deadlock).
+        store.jdbc.update("UPDATE casms_core.app_user SET auth_version = auth_version WHERE id = ?", actor.id());
         store.revision(cruise, body.revision());
         store.state(cruise, "DRAFT");
         var r = evaluateReadiness(cruise);
@@ -758,6 +761,9 @@ class CruisePlanningService {
         store.authorize(actor, OPERATIONS_MANAGER);
         required(body);
         var cruise = lockCruiseAndShip(cruiseId);
+        // Acquire identity_write_lock after cruise/ship locks so approve() serializes strictly
+        // with concurrent contract termination or offering/rate/team retirement (zero deadlock).
+        store.jdbc.update("UPDATE casms_core.app_user SET auth_version = auth_version WHERE id = ?", actor.id());
         store.revision(cruise, body.revision());
         store.state(cruise, "PENDING_APPROVAL");
         UUID submitter = uuid(cruise, "submitted_by");
@@ -794,6 +800,9 @@ class CruisePlanningService {
         store.authorize(actor, OPERATIONS_MANAGER);
         required(body);
         var cruise = lockCruiseAndShip(cruiseId);
+        // Acquire identity_write_lock after cruise/ship locks so approve() serializes strictly
+        // with concurrent contract termination or offering/rate/team retirement (zero deadlock).
+        store.jdbc.update("UPDATE casms_core.app_user SET auth_version = auth_version WHERE id = ?", actor.id());
         store.revision(cruise, body.revision());
         store.state(cruise, "PENDING_APPROVAL");
         store.changed(store.jdbc.update("""
@@ -812,6 +821,9 @@ class CruisePlanningService {
                 "SELECT pg_advisory_xact_lock(hashtextextended('casms-cruise-inventory:' || ?, 0))",
                 Object.class, cruiseId.toString());
         var cruise = lockCruiseAndShip(cruiseId);
+        // Acquire identity_write_lock after cruise/ship locks so approve() serializes strictly
+        // with concurrent contract termination or offering/rate/team retirement (zero deadlock).
+        store.jdbc.update("UPDATE casms_core.app_user SET auth_version = auth_version WHERE id = ?", actor.id());
         store.revision(cruise, body.revision());
         if ("CANCELLED".equals(string(cruise, "status")) || "COMPLETED".equals(string(cruise, "status"))) {
             throw error(CONFLICT);
@@ -829,6 +841,9 @@ class CruisePlanningService {
         store.authorize(actor, OPERATIONS_MANAGER);
         required(body);
         var cruise = lockCruiseAndShip(cruiseId);
+        // Acquire identity_write_lock after cruise/ship locks so approve() serializes strictly
+        // with concurrent contract termination or offering/rate/team retirement (zero deadlock).
+        store.jdbc.update("UPDATE casms_core.app_user SET auth_version = auth_version WHERE id = ?", actor.id());
         store.revision(cruise, body.revision());
         store.state(cruise, "APPROVED");
         if (control == SaleControl.OPEN) {
@@ -1147,29 +1162,77 @@ class CruisePlanningService {
                 actBlockers > 0 ? "BLOCKER" : (offerings.isEmpty() ? "WARNING" : "PASS"),
                 actBlockers, offerings.isEmpty() ? 1 : 0, 0));
 
-        // 6. SUPPLIER_CONTRACT_AND_RATE (HITX-04: real check — NEVER hardcoded PASS!)
+        // 6. SUPPLIER_CONTRACT_AND_RATE (CLEAN-02.1 R01: live validation of offering, supplier, contract & rate for unapproved cruises)
         int supBlockers = 0;
         if (!approvedSnap) {
-            long invalidCommOfferings = store.jdbc.queryForObject("""
-                    SELECT count(*) FROM casms_core.cruise_offering co
+            var commRows = store.jdbc.queryForList("""
+                    SELECT co.id AS cruise_offering_id, co.offering_name,
+                           o.status AS offering_status,
+                           s.status AS supplier_status,
+                           k.status AS contract_status, k.valid_from, k.valid_to,
+                           r.status AS rate_status, r.effective_from, r.effective_to
+                    FROM casms_core.cruise_offering co
+                    JOIN casms_core.offering o ON o.id = co.offering_id
                     JOIN casms_core.contract_offering r ON r.id = co.rate_id
                     JOIN casms_core.supplier_contract k ON k.id = co.contract_id
                     JOIN casms_core.supplier s ON s.id = co.supplier_id
                     WHERE co.cruise_id = ? AND co.source_kind = 'COMMERCIAL'
-                      AND (s.status <> 'ACTIVE' OR k.status <> 'ACTIVE' OR r.status <> 'APPROVED'
-                           OR r.effective_from > ? OR r.effective_to < ?
-                           OR k.valid_from > ? OR k.valid_to < ?)
-                    """, Long.class, cruiseId, Date.valueOf(depDate), Date.valueOf(retDate),
-                    Date.valueOf(depDate), Date.valueOf(retDate));
-            if (invalidCommOfferings > 0) {
+                    ORDER BY co.id
+                    """, cruiseId);
+            for (var row : commRows) {
+                UUID coId = uuid(row, "cruise_offering_id");
+                String name = string(row, "offering_name");
+                if (!"ACTIVE".equals(string(row, "supplier_status"))) {
+                    supBlockers++;
+                    blockers.add(new ReadinessBlocker(coId, "SUPPLIER_INACTIVE",
+                            "Supplier for commercial offering '" + name + "' is not ACTIVE"));
+                }
+                if (!"ACTIVE".equals(string(row, "contract_status"))) {
+                    supBlockers++;
+                    blockers.add(new ReadinessBlocker(coId, "CONTRACT_NOT_ACTIVE",
+                            "Contract for commercial offering '" + name + "' is not ACTIVE (" + string(row, "contract_status") + ")"));
+                }
+                if (!"ACTIVE".equals(string(row, "offering_status"))) {
+                    supBlockers++;
+                    blockers.add(new ReadinessBlocker(coId, "OFFERING_RETIRED",
+                            "Commercial offering '" + name + "' is not ACTIVE (" + string(row, "offering_status") + ")"));
+                }
+                if (!"APPROVED".equals(string(row, "rate_status"))) {
+                    supBlockers++;
+                    blockers.add(new ReadinessBlocker(coId, "RATE_NOT_APPROVED",
+                            "Commercial rate for offering '" + name + "' is not APPROVED (" + string(row, "rate_status") + ")"));
+                }
+                LocalDate kFrom = ((Date) row.get("valid_from")).toLocalDate();
+                LocalDate kTo = ((Date) row.get("valid_to")).toLocalDate();
+                if (kFrom.isAfter(depDate) || kTo.isBefore(retDate)) {
+                    supBlockers++;
+                    blockers.add(new ReadinessBlocker(coId, "CONTRACT_DATE_OUT_OF_RANGE",
+                            "Contract validity for offering '" + name + "' does not cover voyage dates"));
+                }
+                LocalDate rFrom = ((Date) row.get("effective_from")).toLocalDate();
+                LocalDate rTo = ((Date) row.get("effective_to")).toLocalDate();
+                if (rFrom.isAfter(depDate) || rTo.isBefore(retDate)) {
+                    supBlockers++;
+                    blockers.add(new ReadinessBlocker(coId, "RATE_DATE_OUT_OF_RANGE",
+                            "Commercial rate dates for offering '" + name + "' do not cover voyage dates"));
+                }
+            }
+            var retiredShipOffs = store.jdbc.queryForList("""
+                    SELECT co.id AS cruise_offering_id, co.offering_name, o.status AS offering_status
+                    FROM casms_core.cruise_offering co
+                    JOIN casms_core.offering o ON o.id = co.offering_id
+                    WHERE co.cruise_id = ? AND co.source_kind = 'SHIP_INCLUDED' AND o.status <> 'ACTIVE'
+                    ORDER BY co.id
+                    """, cruiseId);
+            for (var row : retiredShipOffs) {
                 supBlockers++;
-                blockers.add(new ReadinessBlocker(cruiseId, "SUPPLIER_CONTRACT_OR_RATE_INVALID",
-                        "One or more commercial offerings have inactive supplier/contract or out-of-range approved rate"));
+                blockers.add(new ReadinessBlocker(uuid(row, "cruise_offering_id"), "OFFERING_RETIRED",
+                        "Ship-included activity '" + string(row, "offering_name") + "' is not ACTIVE (" + string(row, "offering_status") + ")"));
             }
         }
         checks.add(new ReadinessGroupCheck("SUPPLIER_CONTRACT_AND_RATE", supBlockers == 0 ? "PASS" : "BLOCKER", supBlockers, 0, 0));
 
-        // 7. RENTAL_TEAMS (real check: both roles + positive rate + valid date coverage)
+        // 7. RENTAL_TEAMS (CLEAN-02.1 R01: live validation of supplier, contract, team status & date coverage for unapproved cruises)
         var teams = loadTeams(cruiseId);
         int teamBlockers = 0;
         boolean hasCrew = teams.stream().anyMatch(t -> t.teamRole() == TeamRole.SHIP_CREW);
@@ -1177,11 +1240,43 @@ class CruisePlanningService {
         if (!hasCrew) { teamBlockers++; blockers.add(new ReadinessBlocker(cruiseId, "SHIP_CREW_TEAM_REQUIRED", "Approved SHIP_CREW team required")); }
         if (!hasHk) { teamBlockers++; blockers.add(new ReadinessBlocker(cruiseId, "HOUSEKEEPING_TEAM_REQUIRED", "Approved HOUSEKEEPING_CREW team required")); }
         if (!approvedSnap) {
-            for (var tm : teams) {
-                if (tm.dayRateVnd() <= 0 || tm.validFrom().isAfter(depDate) || tm.validTo().isBefore(retDate)) {
+            var liveTeams = store.jdbc.queryForList("""
+                    SELECT ct.id AS cruise_team_id, ct.team_role, ct.day_rate_vnd,
+                           t.status AS team_status, t.team_type,
+                           k.status AS contract_status, k.valid_from, k.valid_to,
+                           s.status AS supplier_status
+                    FROM casms_core.cruise_team ct
+                    JOIN casms_core.supplier_team t ON t.id = ct.supplier_team_id
+                    JOIN casms_core.supplier_contract k ON k.id = ct.contract_id
+                    JOIN casms_core.supplier s ON s.id = ct.supplier_id
+                    WHERE ct.cruise_id = ?
+                    ORDER BY ct.team_role
+                    """, cruiseId);
+            for (var tm : liveTeams) {
+                UUID ctId = uuid(tm, "cruise_team_id");
+                String roleName = string(tm, "team_role");
+                if (!"ACTIVE".equals(string(tm, "supplier_status"))) {
                     teamBlockers++;
-                    blockers.add(new ReadinessBlocker(tm.id(), "TEAM_CONTRACT_EXPIRED",
-                            "Rental team " + tm.teamRole() + " contract does not cover voyage dates"));
+                    blockers.add(new ReadinessBlocker(ctId, "TEAM_SUPPLIER_INACTIVE",
+                            "Supplier for rental team " + roleName + " is not ACTIVE"));
+                }
+                if (!"ACTIVE".equals(string(tm, "contract_status"))) {
+                    teamBlockers++;
+                    blockers.add(new ReadinessBlocker(ctId, "TEAM_CONTRACT_NOT_ACTIVE",
+                            "Contract for rental team " + roleName + " is not ACTIVE (" + string(tm, "contract_status") + ")"));
+                }
+                if (!"APPROVED".equals(string(tm, "team_status"))) {
+                    teamBlockers++;
+                    blockers.add(new ReadinessBlocker(ctId, "TEAM_NOT_APPROVED",
+                            "Crew package for " + roleName + " is no longer APPROVED (" + string(tm, "team_status") + ")"));
+                }
+                LocalDate kFrom = ((Date) tm.get("valid_from")).toLocalDate();
+                LocalDate kTo = ((Date) tm.get("valid_to")).toLocalDate();
+                long dayRate = ((Number) tm.get("day_rate_vnd")).longValue();
+                if (dayRate <= 0 || kFrom.isAfter(depDate) || kTo.isBefore(retDate)) {
+                    teamBlockers++;
+                    blockers.add(new ReadinessBlocker(ctId, "TEAM_CONTRACT_EXPIRED",
+                            "Rental team " + roleName + " contract does not cover voyage dates"));
                 }
             }
         }
