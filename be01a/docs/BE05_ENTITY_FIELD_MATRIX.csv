@@ -1,0 +1,12 @@
+entity,table,migration,primary_key,key_constraints,mutability,owner
+Booking,casms_core.booking,V13,id (uuid),UNIQUE(booking_code); UNIQUE(payment_reference); UNIQUE(booker_user_id,idempotency_key); FK(service_package_id,cruise_id); total=room+pkg,State transitions only,BE05
+BookingRoom,casms_core.booking_room,V13,id (uuid),PARTIAL UNIQUE(cruise_cabin_id) WHERE HELD/CONFIRMED; FK(booking_id,cruise_id); FK(cruise_cabin_id,cruise_id),allocation_status transitions only,BE05
+BookingPassenger,casms_core.booking_passenger,V13,id (uuid),FK(booking_room_id,booking_id); nationality ISO-2,passenger_status/checkin_status transitions,BE05/BE06
+BookingPackageSnapshot,casms_core.booking_package_snapshot,V13,id (uuid),UNIQUE(booking_id); FK(service_package_id,cruise_id); payable=unit-comm; total=unit*pax,IMMUTABLE,BE05
+BookingOfferingSnapshot,casms_core.booking_offering_snapshot,V13,id (uuid),UNIQUE(booking_id,cruise_offering_id); FK(booking_id,cruise_id); FK(cruise_offering_id,cruise_id); exact VND checks,IMMUTABLE,BE05
+PaymentInstruction,casms_core.payment_instruction,V13,id (uuid),UNIQUE(booking_id); UNIQUE(payment_reference); currency='VND',status transitions only,BE05
+PaymentProviderEvent,casms_core.payment_provider_event,V13,id (uuid),UNIQUE(provider_event_id); PARTIAL UNIQUE(bank_reference_code); matched_booking_id NULLABLE,APPEND_ONLY,BE05
+VerifiedBankTransaction,casms_core.verified_bank_transaction,V13,id (uuid),UNIQUE(provider_event_id); UNIQUE(booking_id); amount_vnd>0; currency='VND',IMMUTABLE,BE05
+PaymentReconciliation,casms_core.payment_reconciliation,V13,id (uuid),UNIQUE(provider_event_id); booking_id NULLABLE; exception_type CHECK,Resolution audit only,BE05
+PassengerEntitlement,casms_core.passenger_entitlement,V13,id (uuid),UNIQUE(booking_passenger_id,cruise_offering_id); FK(booking_passenger_id,booking_id); FK(cruise_offering_id,cruise_id),status transitions only,BE05/BE06
+BookingAuditLog,casms_core.booking_audit_log,V13,id (uuid),FK(booking_id),APPEND_ONLY,BE05

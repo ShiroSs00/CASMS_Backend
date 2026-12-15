@@ -131,3 +131,15 @@
 | POST | /api/cruises/{id}/economics | OPERATIONS_MANAGER / CRUISE_MANAGER | [be04-31-economics.md](be04-31-economics.md) |
 | GET | /api/public/cruises | PUBLIC (anonymous + authenticated) | [be04-32-publiccruises.md](be04-32-publiccruises.md) |
 | GET | /api/public/cruises/{id} | PUBLIC (anonymous + authenticated) | [be04-33-publiccruise.md](be04-33-publiccruise.md) |
+| POST | /api/public/cruises/{id}/quote | PUBLIC (anonymous + authenticated) | [be05-01-quote.md](be05-01-quote.md) |
+| POST | /api/bookings | PASSENGER | [be05-02-createbooking.md](be05-02-createbooking.md) |
+| GET | /api/bookings/me | PASSENGER | [be05-03-mybookings.md](be05-03-mybookings.md) |
+| GET | /api/bookings/{id} | PASSENGER (own) / OPERATIONS_MANAGER / ACTIVITY_SERVICE_MANAGER / SHIP_MANAGER (own ship) | [be05-04-getbooking.md](be05-04-getbooking.md) |
+| POST | /api/bookings/{id}/cancel | PASSENGER (own unpaid) / OPERATIONS_MANAGER (unpaid) | [be05-05-cancelbooking.md](be05-05-cancelbooking.md) |
+| GET | /api/bookings/{id}/entitlements | PASSENGER (own) / OPERATIONS_MANAGER / ACTIVITY_SERVICE_MANAGER | [be05-06-bookingentitlements.md](be05-06-bookingentitlements.md) |
+| POST | /api/payments/sepay/webhook | SEPAY_WEBHOOK (Apikey) | [be05-07-sepaywebhook.md](be05-07-sepaywebhook.md) |
+| POST | /api/internal/bookings/expire-holds | OPERATIONS_MANAGER | [be05-08-expireholds.md](be05-08-expireholds.md) |
+| GET | /api/internal/cruises/{id}/bookings | OPERATIONS_MANAGER / ACTIVITY_SERVICE_MANAGER / SHIP_MANAGER (own ship) | [be05-09-cruisebookings.md](be05-09-cruisebookings.md) |
+| GET | /api/internal/cruises/{id}/finance-summary | OPERATIONS_MANAGER / ACTIVITY_SERVICE_MANAGER | [be05-10-financesummary.md](be05-10-financesummary.md) |
+| GET | /api/internal/payment-reconciliations | OPERATIONS_MANAGER | [be05-11-reconciliations.md](be05-11-reconciliations.md) |
+| GET | /api/supplier/me/cruises/{cruiseId}/service-demand | SUPPLIER (own tenant) | [be05-12-supplierdemand.md](be05-12-supplierdemand.md) |

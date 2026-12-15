@@ -39,6 +39,7 @@ class CoreSecurity {
                         .requestMatchers(HttpMethod.POST, "/api/auth/register", "/api/auth/login",
                                 "/api/auth/activate").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/public/cruises", "/api/public/cruises/*").permitAll()
+                        .requestMatchers(HttpMethod.POST, "/api/public/cruises/*/quote", "/api/payments/sepay/webhook").permitAll()
                         .anyRequest().authenticated())
                 .exceptionHandling(config -> config.authenticationEntryPoint(
                         (request, response, ex) -> jsonError(response, HttpServletResponse.SC_UNAUTHORIZED, "Unauthorized")))
@@ -62,6 +63,10 @@ class CoreSecurity {
         @Override
         protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
                 throws ServletException, IOException {
+            if ("/api/payments/sepay/webhook".equals(request.getServletPath())) {
+                chain.doFilter(request, response);
+                return;
+            }
             String header = request.getHeader(HttpHeaders.AUTHORIZATION);
             if (header != null) {
                 CorePrincipal principal = header.regionMatches(true, 0, "Bearer ", 0, 7)

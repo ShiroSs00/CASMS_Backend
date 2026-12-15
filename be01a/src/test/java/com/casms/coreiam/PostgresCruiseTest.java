@@ -257,7 +257,7 @@ class PostgresCruiseTest {
         assertThat(pubList.toString()).contains(cruiseId);
         var pubDetail = expect("GET", "/api/public/cruises/" + cruiseId, null, null, 200);
         String rawPub = pubDetail.toString();
-        assertThat(pubDetail.path("transactionReady").asBoolean()).isFalse();
+        assertThat(pubDetail.path("transactionReady").asBoolean()).isTrue();
         assertThat(pubDetail.path("cabinTypes").size()).isEqualTo(2);
         assertThat(pubDetail.path("packages").size()).isEqualTo(1);
         assertThat(pubDetail.path("packages").get(0).path("unitPriceVnd").asLong()).isEqualTo(300000L);

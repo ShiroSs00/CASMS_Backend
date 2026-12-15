@@ -12266,6 +12266,224 @@
           }
         }
       }
+    },
+    "/api/public/cruises/{id}/quote": {
+      "post": {
+        "operationId": "quote",
+        "summary": "Calculate exact multi-room + package quote without holding inventory",
+        "tags": [
+          "BE05 Booking, Payment & Entitlement"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        }
+      }
+    },
+    "/api/bookings": {
+      "post": {
+        "operationId": "createBooking",
+        "summary": "Create multi-room booking, hold cabins & offering capacity, issue SePay instruction",
+        "tags": [
+          "BE05 Booking, Payment & Entitlement"
+        ],
+        "responses": {
+          "201": {
+            "description": "Success"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/bookings/me": {
+      "get": {
+        "operationId": "myBookings",
+        "summary": "List bookings created by authenticated passenger",
+        "tags": [
+          "BE05 Booking, Payment & Entitlement"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/bookings/{id}": {
+      "get": {
+        "operationId": "getBooking",
+        "summary": "Get booking detail (owner passenger or scoped internal staff)",
+        "tags": [
+          "BE05 Booking, Payment & Entitlement"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/bookings/{id}/cancel": {
+      "post": {
+        "operationId": "cancelBooking",
+        "summary": "Cancel unpaid booking and release cabin/capacity holds",
+        "tags": [
+          "BE05 Booking, Payment & Entitlement"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/bookings/{id}/entitlements": {
+      "get": {
+        "operationId": "bookingEntitlements",
+        "summary": "List passenger entitlements (SERVICE_PACKAGE + SHIP_INCLUDED)",
+        "tags": [
+          "BE05 Booking, Payment & Entitlement"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/payments/sepay/webhook": {
+      "post": {
+        "operationId": "sepayWebhook",
+        "summary": "Ingest SePay bank transfer webhook (Authorization: Apikey)",
+        "tags": [
+          "BE05 Booking, Payment & Entitlement"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        }
+      }
+    },
+    "/api/internal/bookings/expire-holds": {
+      "post": {
+        "operationId": "expireHolds",
+        "summary": "Idempotently expire overdue unpaid booking holds and release inventory",
+        "tags": [
+          "BE05 Booking, Payment & Entitlement"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/internal/cruises/{id}/bookings": {
+      "get": {
+        "operationId": "cruiseBookings",
+        "summary": "List all bookings for a cruise",
+        "tags": [
+          "BE05 Booking, Payment & Entitlement"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/internal/cruises/{id}/finance-summary": {
+      "get": {
+        "operationId": "financeSummary",
+        "summary": "Confirmed booking receipts, room revenue, commission, supplier payable and reconciliation summary",
+        "tags": [
+          "BE05 Booking, Payment & Entitlement"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/internal/payment-reconciliations": {
+      "get": {
+        "operationId": "reconciliations",
+        "summary": "List payment exception and refund reconciliation records",
+        "tags": [
+          "BE05 Booking, Payment & Entitlement"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/supplier/me/cruises/{cruiseId}/service-demand": {
+      "get": {
+        "operationId": "supplierDemand",
+        "summary": "Supplier-scoped confirmed offering demand without passenger PII",
+        "tags": [
+          "BE05 Booking, Payment & Entitlement"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
     }
   },
   "components": {

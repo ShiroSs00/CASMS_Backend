@@ -40,11 +40,16 @@ class CruisePlanningService {
     private final CatalogStore store;
     private final FleetAccess fleet;
     private final ObjectMapper json;
+    private final BookingClock clock;
+    private final BookingPaymentService bookingService;
 
-    CruisePlanningService(CatalogStore store, FleetAccess fleet, ObjectMapper json) {
+    CruisePlanningService(CatalogStore store, FleetAccess fleet, ObjectMapper json,
+                          BookingClock clock, BookingPaymentService bookingService) {
         this.store = store;
         this.fleet = fleet;
         this.json = json;
+        this.clock = clock;
+        this.bookingService = bookingService;
     }
 
     // --- 1. Cabin Types & Physical Ship Cabins ---
@@ -852,12 +857,15 @@ class CruisePlanningService {
                     .filter(ct -> ct.totalInventory() > 0 && ct.roomPriceVnd() != null)
                     .map(CruiseCabinTypeSummary::roomPriceVnd)
                     .min(Long::compareTo).orElse(null);
+            int availCabins = countAvailableCabins(cid);
+            boolean txReady = rd.sellable() && availCabins > 0 && bookingService.isPaymentInfrastructureReady();
             out.add(new PublicCruiseSummary(
                     cid, string(r, "code"), string(r, "title"),
                     instant(r, "departure_at"), instant(r, "return_at"),
                     instant(r, "sale_open_at"), instant(r, "sale_close_at"),
                     string(r, "scope_country"), integer(r, "max_passengers"),
-                    rd.saleState(), rd.sellable(), false, minPrice));
+                    availCabins == 0 && rd.saleState() == SaleState.OPEN ? SaleState.SOLD_OUT : rd.saleState(),
+                    rd.sellable() && availCabins > 0, txReady, minPrice));
         }
         return out;
     }
@@ -872,11 +880,16 @@ class CruisePlanningService {
         List<PublicPortCall> itinerary = loadPorts(cruiseId).stream()
                 .map(p -> new PublicPortCall(p.seq(), p.portCode(), p.countryCode(), p.arrivalAt(), p.departureAt()))
                 .toList();
+        Map<UUID, Integer> reservedByType = loadReservedCabinsByType(cruiseId);
         List<PublicCabinType> cabinTypes = loadCabinTypeSummaries(cruiseId).stream()
                 .filter(ct -> ct.totalInventory() > 0 && ct.roomPriceVnd() != null)
                 .map(ct -> new PublicCabinType(ct.cabinTypeId(), ct.cabinTypeCode(), ct.cabinTypeName(),
-                        ct.minOccupancy(), ct.maxOccupancy(), ct.totalInventory(), ct.roomPriceVnd()))
+                        ct.minOccupancy(), ct.maxOccupancy(),
+                        Math.max(0, ct.totalInventory() - reservedByType.getOrDefault(ct.cabinTypeId(), 0)),
+                        ct.roomPriceVnd()))
                 .toList();
+        int totalAvail = cabinTypes.stream().mapToInt(PublicCabinType::availableCabins).sum();
+        boolean txReady = rd.sellable() && totalAvail > 0 && bookingService.isPaymentInfrastructureReady();
         List<PublicPackage> packages = loadPackages(cruiseId).stream()
                 .filter(p -> "ACTIVE".equals(p.status()))
                 .map(p -> new PublicPackage(p.id(), p.code(), p.name(), p.unitPriceVnd()))
@@ -886,7 +899,32 @@ class CruisePlanningService {
                 instant(r, "departure_at"), instant(r, "return_at"),
                 instant(r, "sale_open_at"), instant(r, "sale_close_at"),
                 string(r, "scope_country"), integer(r, "max_passengers"),
-                rd.saleState(), rd.sellable(), false, itinerary, cabinTypes, packages);
+                totalAvail == 0 && rd.saleState() == SaleState.OPEN ? SaleState.SOLD_OUT : rd.saleState(),
+                rd.sellable() && totalAvail > 0, txReady, itinerary, cabinTypes, packages);
+    }
+
+    private int countAvailableCabins(UUID cruiseId) {
+        return store.jdbc.queryForObject("""
+                SELECT count(*) FROM casms_core.cruise_cabin cc
+                WHERE cc.cruise_id = ?
+                  AND NOT EXISTS (
+                      SELECT 1 FROM casms_core.booking_room br
+                      WHERE br.cruise_cabin_id = cc.id AND br.allocation_status IN ('HELD','CONFIRMED')
+                  )
+                """, Integer.class, cruiseId);
+    }
+
+    private Map<UUID, Integer> loadReservedCabinsByType(UUID cruiseId) {
+        Map<UUID, Integer> map = new LinkedHashMap<>();
+        for (var row : store.jdbc.queryForList("""
+                SELECT cabin_type_id, count(*) AS cnt
+                FROM casms_core.booking_room
+                WHERE cruise_id = ? AND allocation_status IN ('HELD','CONFIRMED')
+                GROUP BY cabin_type_id
+                """, cruiseId)) {
+            map.put(uuid(row, "cabin_type_id"), ((Number) row.get("cnt")).intValue());
+        }
+        return map;
     }
 
     // --- Helpers ---
@@ -895,7 +933,7 @@ class CruisePlanningService {
         UUID cruiseId = uuid(cruise, "id");
         CruiseStatus status = CruiseStatus.valueOf(string(cruise, "status"));
         SaleControl saleControl = SaleControl.valueOf(string(cruise, "sale_control"));
-        Instant now = Instant.now();
+        Instant now = clock.now();
         Instant saleOpen = instant(cruise, "sale_open_at");
         Instant saleClose = instant(cruise, "sale_close_at");
         int cruiseMax = integer(cruise, "max_passengers");
