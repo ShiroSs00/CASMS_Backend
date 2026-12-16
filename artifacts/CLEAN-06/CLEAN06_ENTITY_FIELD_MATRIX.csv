@@ -1,0 +1,8 @@
+entity,table,key_monetary_fields,immutability_guard,owner_role
+VerifiedBankTransaction,verified_bank_transaction,amount_vnd currency,Unique provider_event_id & booking_id; read-only to Finance,SYSTEM (SePay)
+PaymentReconciliation,payment_reconciliation,received_amount_vnd expected_amount_vnd,V13 CHECK on canonical exception_type enum,FINANCE_OFFICER
+CruiseCost,cruise_cost,estimated_vnd actual_vnd,V31 blocks UPDATE once verification_status=VERIFIED; Maker!=Checker,OPS (submit) / FINANCE (verify)
+CruiseCostHistory,cruise_cost_history,previous_actual_vnd new_actual_vnd,V31 append-only trigger blocks UPDATE/DELETE,SYSTEM
+SupplierSettlement,supplier_settlement,gross_amount_vnd commission_amount_vnd payable_amount_vnd adjustment_amount_vnd approved_amount_vnd,V31 freezes all monetary & approved fields once FINALIZED/PAID; no DELETE,FINANCE_OFFICER
+SupplierSettlementLine,supplier_settlement_line,gross_vnd commission_vnd payable_vnd,V21 append-only trigger + uq_settlement_line_source,FINANCE_OFFICER
+SupplierSettlementPayment,supplier_settlement_payment,amount_vnd payment_date,V21 append-only + UNIQUE client_payment_id + V31 cumulative bounds trigger,FINANCE_OFFICER

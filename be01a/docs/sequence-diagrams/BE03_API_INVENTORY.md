@@ -267,3 +267,13 @@
 | DELETE | /api/cruises/{id}/cabin-prices/{cabinTypeId} | [clean05-01](clean05-01-cruise-management-and-lifecycle.md) |
 | DELETE | /api/cruises/{id}/teams/{teamRole} | [clean05-01](clean05-01-cruise-management-and-lifecycle.md) |
 | GET | /api/cruises/{id}/regulations | [clean05-01](clean05-01-cruise-management-and-lifecycle.md) |
+
+### CLEAN-06 — Finance, Cost Queue, Bank Transactions & Settlement Readiness (6 operations, total 263)
+| Method | Path | Sequence Diagram |
+|---|---|---|
+| GET | /api/cruises/{cruiseId}/costs/{costId}/history | [clean06-01](clean06-01-finance-cost-reconciliation-settlement.md) |
+| GET | /api/internal/finance/costs | [clean06-01](clean06-01-finance-cost-reconciliation-settlement.md) |
+| GET | /api/internal/finance/cruises/{cruiseId}/settlement-readiness | [clean06-01](clean06-01-finance-cost-reconciliation-settlement.md) |
+| GET | /api/internal/finance/bank-transactions | [clean06-01](clean06-01-finance-cost-reconciliation-settlement.md) |
+| GET | /api/internal/finance/bank-transactions/{id} | [clean06-01](clean06-01-finance-cost-reconciliation-settlement.md) |
+| GET | /api/internal/finance/reconciliations/{id} | [clean06-01](clean06-01-finance-cost-reconciliation-settlement.md) |

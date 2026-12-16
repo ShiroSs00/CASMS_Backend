@@ -362,27 +362,28 @@ class PostgresReportingSettlementTest {
                 .isInstanceOf(DataAccessException.class);
 
         // Payment without evidenceRef -> 400; Overpayment -> 409; Partial -> PARTIALLY_PAID; Full -> PAID
+        String payDay = LocalDate.now(java.time.ZoneId.of("Asia/Ho_Chi_Minh")).toString();
         expect("POST", "/api/internal/finance/settlements/" + stlId + "/payments", finance,
                 Map.of("clientPaymentId", UUID.randomUUID().toString(), "amountVnd", 1000000L,
-                        "paymentDate", "2027-07-15", "evidenceRef", "  "), 400);
+                        "paymentDate", payDay, "evidenceRef", "  "), 400);
         expect("POST", "/api/internal/finance/settlements/" + stlId + "/payments", finance,
                 Map.of("clientPaymentId", UUID.randomUUID().toString(), "amountVnd", 99999999L,
-                        "paymentDate", "2027-07-15", "evidenceRef", "BANK-OVER"), 409);
+                        "paymentDate", payDay, "evidenceRef", "BANK-OVER"), 409);
         UUID pay1Id = UUID.randomUUID();
         var pay1 = expect("POST", "/api/internal/finance/settlements/" + stlId + "/payments", finance,
                 Map.of("clientPaymentId", pay1Id.toString(), "amountVnd", 10000000L,
-                        "paymentDate", "2027-07-15", "evidenceRef", "BANK-001"), 201);
+                        "paymentDate", payDay, "evidenceRef", "BANK-001"), 201);
         assertThat(pay1.path("paymentProgressStatus").asText()).isEqualTo("PARTIALLY_PAID");
         assertThat(pay1.path("outstandingAmountVnd").asLong()).isEqualTo(4400000L);
         // Idempotent retry on same clientPaymentId
         var pay1Dup = expect("POST", "/api/internal/finance/settlements/" + stlId + "/payments", finance,
                 Map.of("clientPaymentId", pay1Id.toString(), "amountVnd", 10000000L,
-                        "paymentDate", "2027-07-15", "evidenceRef", "BANK-001"), 201);
+                        "paymentDate", payDay, "evidenceRef", "BANK-001"), 201);
         assertThat(pay1Dup.path("paidAmountVnd").asLong()).isEqualTo(10000000L);
         // Remaining 4.4M -> PAID
         var pay2 = expect("POST", "/api/internal/finance/settlements/" + stlId + "/payments", finance,
                 Map.of("clientPaymentId", UUID.randomUUID().toString(), "amountVnd", 4400000L,
-                        "paymentDate", "2027-07-16", "evidenceRef", "BANK-002"), 201);
+                        "paymentDate", payDay, "evidenceRef", "BANK-002"), 201);
         assertThat(pay2.path("status").asText()).isEqualTo("PAID");
         assertThat(pay2.path("outstandingAmountVnd").asLong()).isZero();
 

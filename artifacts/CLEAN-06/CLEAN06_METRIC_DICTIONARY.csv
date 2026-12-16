@@ -1,0 +1,11 @@
+metric,unit,source_table,date_basis_scope,null_semantics
+confirmedBookingValueVnd,VND,booking,Cohort filter,0 when no confirmed bookings
+verifiedReceiptsVnd,VND,verified_bank_transaction,PAYMENT_RECEIVED or cruise departure,0 when no verified bank tx
+matchedReceiptsVnd,VND,verified_bank_transaction,Same as verifiedReceiptsVnd,0 when none
+unallocatedReceiptsVnd,VND,payment_reconciliation,created_at,0 when none
+overpaymentExcessVnd,VND,payment_reconciliation (OVERPAID),created_at,0 when none
+underpaidAmountVnd,VND,payment_reconciliation (UNDERPAID),created_at,0 when none
+companyRevenueVnd,VND,booking + booking_offering_snapshot,Cohort filter,0 when no confirmed bookings
+realizedProfitVnd,VND,cruise_cost + revenue,Full cohort,NULL when any cruise in cohort is incomplete
+completedRealizedProfitSubtotalVnd,VND,cruise_cost + revenue,Completed & verified cruises only,NULL when 0 cruises completed & verified
+discrepancyVnd,VND,supplier_settlement + payment,All-time ledger,0 when paid <= effective obligation
