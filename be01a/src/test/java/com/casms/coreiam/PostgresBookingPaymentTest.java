@@ -415,13 +415,13 @@ class PostgresBookingPaymentTest {
                 "registrationNumber", sCode, "registrationCountry", "VN",
                 "operatingCapacity", 60, "managerUserId", sm.id().toString(), "reason", "BE05"), 201).path("id").asText();
 
-        UUID stdType = UUID.fromString(expect("POST", "/api/cabin-types", ops1,
+        UUID stdType = UUID.fromString(expect("POST", "/api/cabin-types", admin,
                 Map.of("code", code("STD"), "name", "Standard", "minOccupancy", 1, "maxOccupancy", 2), 201).path("id").asText());
-        UUID dlxType = UUID.fromString(expect("POST", "/api/cabin-types", ops1,
+        UUID dlxType = UUID.fromString(expect("POST", "/api/cabin-types", admin,
                 Map.of("code", code("DLX"), "name", "Deluxe", "minOccupancy", 1, "maxOccupancy", 3), 201).path("id").asText());
 
-        expect("POST", "/api/ships/" + shipId + "/cabins", ops1, Map.of("cabinTypeId", stdType.toString(), "deckCode", "D1", "code", "C101"), 201);
-        expect("POST", "/api/ships/" + shipId + "/cabins", ops1, Map.of("cabinTypeId", dlxType.toString(), "deckCode", "D1", "code", "D201"), 201);
+        expect("POST", "/api/ships/" + shipId + "/cabins", sm, Map.of("cabinTypeId", stdType.toString(), "deckCode", "D1", "code", "C101"), 201);
+        expect("POST", "/api/ships/" + shipId + "/cabins", sm, Map.of("cabinTypeId", dlxType.toString(), "deckCode", "D1", "code", "D201"), 201);
 
         Instant dep = Instant.parse("2027-07-10T02:00:00Z");
         Instant ret = Instant.parse("2027-07-11T04:00:00Z");

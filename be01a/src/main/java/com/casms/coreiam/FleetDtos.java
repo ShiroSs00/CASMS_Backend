@@ -11,6 +11,8 @@ final class FleetDtos {
     enum AreaStatus { ACTIVE, INACTIVE }
     enum ShipOperationalStatus { ACTIVE, INACTIVE, MAINTENANCE }
     enum DeviceStatus { ACTIVE, INACTIVE, RETIRED }
+    enum MaintenanceScope { SHIP, CABIN, AREA }
+    enum MaintenanceStatus { SCHEDULED, CANCELLED }
     enum Capability {
         FLEET_MODEL_PROVISION, FLEET_MODEL_VERSION, SHIP_PROVISION, SHIP_MANAGER_ASSIGN,
         SHIP_MANAGER_REASSIGN, SHIP_DECOMMISSION
@@ -28,6 +30,11 @@ final class FleetDtos {
     record ModelCreate(String code, String name, Manifest manifest) {}
     record ModelVersionCreate(Manifest manifest) {}
     record Model(UUID id, String code, String name, String status, ModelVersion version) {}
+    record MappingCompleteness(int deckCount, int areaCount, int modelCabinCount,
+                               int boundPhysicalCabinCount, int totalPhysicalCabinCount,
+                               Integer sceneNodeCount, boolean binaryAssetAvailable) {}
+    record ModelDetail(UUID id, String code, String name, String status, ModelVersion latestVersion,
+                       long versionCount, MappingCompleteness mappingCompleteness) {}
     record ModelVersion(UUID id, UUID modelId, int version, String manifestSha256, JsonNode manifest,
                         boolean binaryAssetAvailable) {}
     record BinaryAsset(String assetReference, String sha256, String mimeType, long byteLength, byte[] content) {}
@@ -37,11 +44,39 @@ final class FleetDtos {
     record ShipPatch(String name, Integer operatingCapacity, ShipOperationalStatus status, Long revision) {}
     record ManagerChange(UUID managerUserId, String reason, Long revision) {}
     record Decommission(String reason, Long revision) {}
-    record AreaPatch(Integer operatingCapacity, AreaStatus status, Long revision) {}
+    record AreaPatch(Integer operatingCapacity, AreaStatus status, Long revision, Boolean exclusiveOccupancy) {}
     record Ship(UUID id, String code, String name, UUID modelVersionId, String registrationNumber,
                 String registrationCountry, int operatingCapacity, String status, long revision, String decommissionReason) {}
     record Area(UUID id, UUID shipId, UUID modelVersionId, UUID modelAreaId, String code, String deckCode,
                 String name, AreaType areaType, Integer operatingCapacity, AreaStatus status, long revision) {}
+    record AreaDetail(UUID id, UUID shipId, UUID modelVersionId, UUID modelAreaId, String code, String deckCode,
+                      String name, AreaType areaType, Integer modelCapacity, Integer operatingCapacity,
+                      boolean capacitySpecified, boolean exclusiveOccupancy, AreaStatus status, long revision,
+                      JsonNode geometry, long activeOfferingPlacementCount, long activePosCount) {}
+    record BoundArea(UUID shipAreaId, UUID modelAreaId, String modelAreaCode, String deckCode, String name,
+                     AreaType areaType, Integer modelCapacity, Integer operatingCapacity, boolean exclusiveOccupancy,
+                     AreaStatus status, JsonNode geometry) {}
+    record BoundCabin(UUID shipCabinId, String code, String modelCabinCode, String deckCode, UUID cabinTypeId,
+                      String cabinTypeCode, int minOccupancy, int maxOccupancy, String status, JsonNode geometry) {}
+    record ShipModelBinding(UUID shipId, String shipCode, UUID modelId, String modelCode, UUID modelVersionId,
+                            int version, boolean binaryAssetAvailable, String assetUrl, String coordinateSystem,
+                            String coordinateUnit, BigDecimal modelUnitsPerMeter, MappingCompleteness mappingCompleteness,
+                            List<ModelDeck> decks, List<BoundArea> areas, List<BoundCabin> cabins) {}
+    record MaintenanceCreate(MaintenanceScope scopeType, UUID shipCabinId, UUID shipAreaId,
+                             Instant startsAt, Instant endsAt, String reason) {}
+    record MaintenanceBlock(UUID id, UUID shipId, MaintenanceScope scopeType, UUID shipCabinId, UUID shipAreaId,
+                            Instant startsAt, Instant endsAt, String reason, MaintenanceStatus status,
+                            long revision, UUID createdBy, Instant createdAt, UUID cancelledBy, Instant cancelledAt) {}
+    record CabinTypeAvailability(UUID cabinTypeId, String cabinTypeCode, String cabinTypeName,
+                                 int minOccupancy, int maxOccupancy, int totalCabins, int availableCabins,
+                                 int unavailableCabins, int availableCapacity) {}
+    record AreaAvailabilitySummary(int totalAreas, int activeAreas, int maintenanceBlockedAreas,
+                                   int totalAreaOperatingCapacity) {}
+    record ShipAvailabilityView(UUID shipId, String shipCode, String shipName, String shipStatus,
+                                UUID modelVersionId, boolean available, List<String> unavailabilityReasons,
+                                int modelDesignCapacity, int shipOperatingCapacity, int availableCabinCapacity,
+                                int feasibleGuestUpperBound, List<CabinTypeAvailability> cabinBreakdown,
+                                AreaAvailabilitySummary areaSummary) {}
     record Assignment(UUID id, UUID shipId, UUID managerUserId, UUID assignedBy, Instant assignedAt, Instant effectiveFrom,
                       Instant effectiveTo, String assignmentStatus, String reason, UUID endedBy) {}
 

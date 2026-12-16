@@ -59,14 +59,14 @@ class CruisePlanningService {
 
     @Transactional(readOnly = true)
     List<CabinType> listCabinTypes(CorePrincipal actor) {
-        store.authorize(actor, OPERATIONS_MANAGER, CRUISE_MANAGER, ACTIVITY_SERVICE_MANAGER, SHIP_MANAGER, STAFF_MANAGER, FINANCE_OFFICER);
+        store.authorize(actor, ADMIN, OPERATIONS_MANAGER, CRUISE_MANAGER, ACTIVITY_SERVICE_MANAGER, SHIP_MANAGER, STAFF_MANAGER, FINANCE_OFFICER);
         return store.jdbc.queryForList("SELECT * FROM casms_core.cabin_type ORDER BY code")
                 .stream().map(this::cabinType).toList();
     }
 
     @Transactional
     CabinType createCabinType(CorePrincipal actor, CabinTypeCreate body) {
-        store.authorize(actor, OPERATIONS_MANAGER);
+        store.authorize(actor, ADMIN);
         required(body);
         int minOcc = positive(body.minOccupancy());
         int maxOcc = positive(body.maxOccupancy());
@@ -79,12 +79,27 @@ class CruisePlanningService {
         return cabinType(store.one("SELECT * FROM casms_core.cabin_type WHERE id = ?", id));
     }
 
+    @Transactional
+    CabinType updateCabinType(CorePrincipal actor, UUID id, CabinTypePatch body) {
+        store.authorize(actor, ADMIN);
+        required(body);
+        var current = store.one("SELECT * FROM casms_core.cabin_type WHERE id = ?", id);
+        store.revision(current, body.revision());
+        String nextName = body.name() != null ? text(body.name(), 200) : string(current, "name");
+        String nextStatus = body.status() != null ? body.status().trim().toUpperCase(Locale.ROOT) : string(current, "status");
+        if (!"ACTIVE".equals(nextStatus) && !"INACTIVE".equals(nextStatus)) {
+            throw error(BAD_REQUEST);
+        }
+        store.changed(store.jdbc.update("""
+                UPDATE casms_core.cabin_type SET name = ?, status = ?, updated_by = ?
+                WHERE id = ? AND revision = ?
+                """, nextName, nextStatus, actor.id(), id, body.revision()));
+        return cabinType(store.one("SELECT * FROM casms_core.cabin_type WHERE id = ?", id));
+    }
+
     @Transactional(readOnly = true)
     List<ShipCabin> listShipCabins(CorePrincipal actor, UUID shipId) {
-        store.authorize(actor, OPERATIONS_MANAGER, CRUISE_MANAGER, ACTIVITY_SERVICE_MANAGER, SHIP_MANAGER, STAFF_MANAGER);
-        if (actor.role() == SHIP_MANAGER) {
-            fleet.authorizeShip(actor, shipId);
-        }
+        fleet.authorizeShip(actor, shipId);
         fleet.ship(shipId);
         return store.jdbc.queryForList("""
                 SELECT sc.*, ct.code AS cabin_type_code, ct.min_occupancy, ct.max_occupancy
@@ -92,15 +107,13 @@ class CruisePlanningService {
                 JOIN casms_core.cabin_type ct ON ct.id = sc.cabin_type_id
                 WHERE sc.ship_id = ?
                 ORDER BY sc.deck_code, sc.code
-                """, shipId).stream().map(this::shipCabin).toList();
+                """, shipId).stream().map(r -> shipCabin(r, List.of())).toList();
     }
 
     @Transactional
     ShipCabin createShipCabin(CorePrincipal actor, UUID shipId, ShipCabinCreate body) {
-        store.authorize(actor, OPERATIONS_MANAGER, SHIP_MANAGER);
-        if (actor.role() == SHIP_MANAGER) {
-            fleet.authorizeShip(actor, shipId);
-        }
+        // CLEAN03-03: Only assigned SHIP_MANAGER manages physical cabins (OPS cannot create cabins)
+        fleet.lockShip(actor, shipId);
         required(body);
         var ship = fleet.ship(shipId);
         if ("DECOMMISSIONED".equals(string(ship, "status"))) throw error(CONFLICT);
@@ -110,18 +123,65 @@ class CruisePlanningService {
         store.state(ct, "ACTIVE");
         String deckCode = code(body.deckCode());
         String cabinCode = code(body.code());
+        String modelCabinCode = body.modelCabinCode() == null || body.modelCabinCode().isBlank()
+                ? null : code(body.modelCabinCode());
         UUID id = UUID.randomUUID();
         store.jdbc.update("""
                 INSERT INTO casms_core.ship_cabin(id, ship_id, model_version_id, deck_code, cabin_type_id, code,
-                    created_by, updated_by)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                """, id, shipId, modelVersionId, deckCode, cabinTypeId, cabinCode, actor.id(), actor.id());
+                    model_cabin_code, created_by, updated_by)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, id, shipId, modelVersionId, deckCode, cabinTypeId, cabinCode, modelCabinCode, actor.id(), actor.id());
         return shipCabin(store.one("""
                 SELECT sc.*, ct.code AS cabin_type_code, ct.min_occupancy, ct.max_occupancy
                 FROM casms_core.ship_cabin sc
                 JOIN casms_core.cabin_type ct ON ct.id = sc.cabin_type_id
                 WHERE sc.id = ?
-                """, id));
+                """, id), List.of());
+    }
+
+    @Transactional
+    ShipCabin updateShipCabin(CorePrincipal actor, UUID shipId, UUID cabinId, ShipCabinPatch body) {
+        fleet.lockShip(actor, shipId);
+        required(body);
+        var ship = fleet.ship(shipId);
+        if ("DECOMMISSIONED".equals(string(ship, "status"))) throw error(CONFLICT);
+        var current = store.one("SELECT * FROM casms_core.ship_cabin WHERE id = ? AND ship_id = ?", cabinId, shipId);
+        store.revision(current, body.revision());
+
+        UUID nextTypeId = body.cabinTypeId() != null ? body.cabinTypeId() : uuid(current, "cabin_type_id");
+        String nextStatus = body.status() != null
+                ? body.status().trim().toUpperCase(Locale.ROOT) : string(current, "status");
+        if (!Set.of("ACTIVE", "INACTIVE", "MAINTENANCE").contains(nextStatus)) {
+            throw error(BAD_REQUEST);
+        }
+        String nextModelCabinCode = body.modelCabinCode() != null
+                ? (body.modelCabinCode().isBlank() ? null : code(body.modelCabinCode()))
+                : string(current, "model_cabin_code");
+
+        if (!nextTypeId.equals(uuid(current, "cabin_type_id"))) {
+            var ct = store.one("SELECT * FROM casms_core.cabin_type WHERE id = ?", nextTypeId);
+            store.state(ct, "ACTIVE");
+        }
+
+        store.changed(store.jdbc.update("""
+                UPDATE casms_core.ship_cabin
+                SET cabin_type_id = ?, status = ?, model_cabin_code = ?, updated_by = ?
+                WHERE id = ? AND ship_id = ? AND revision = ?
+                """, nextTypeId, nextStatus, nextModelCabinCode, actor.id(), cabinId, shipId, body.revision()));
+
+        List<UUID> affectedDrafts = store.jdbc.queryForList("""
+                SELECT DISTINCT c.id FROM casms_core.cruise_cabin cc
+                JOIN casms_core.cruise c ON c.id = cc.cruise_id
+                WHERE cc.ship_cabin_id = ? AND c.status = 'DRAFT'
+                ORDER BY c.id
+                """, cabinId).stream().map(r -> uuid(r, "id")).toList();
+
+        return shipCabin(store.one("""
+                SELECT sc.*, ct.code AS cabin_type_code, ct.min_occupancy, ct.max_occupancy
+                FROM casms_core.ship_cabin sc
+                JOIN casms_core.cabin_type ct ON ct.id = sc.cabin_type_id
+                WHERE sc.id = ?
+                """, cabinId), affectedDrafts);
     }
 
     // --- 2. Regulations & Cruise Templates ---
@@ -258,7 +318,7 @@ class CruisePlanningService {
                 Timestamp.from(dep), Timestamp.from(ret), Timestamp.from(saleOpen), Timestamp.from(saleClose),
                 country, maxPax, actor.id(), actor.id());
 
-        // Materialize active physical ship cabins into cruise_cabin inventory (with ship_id composite FK)
+        // Materialize active physical ship cabins not blocked by overlapping CABIN maintenance into cruise_cabin inventory
         store.jdbc.update("""
                 INSERT INTO casms_core.cruise_cabin(cruise_id, ship_id, ship_cabin_id, cabin_type_id, cabin_code,
                     min_occupancy, max_occupancy, status)
@@ -266,7 +326,12 @@ class CruisePlanningService {
                 FROM casms_core.ship_cabin sc
                 JOIN casms_core.cabin_type ct ON ct.id = sc.cabin_type_id
                 WHERE sc.ship_id = ? AND sc.model_version_id = ? AND sc.status = 'ACTIVE' AND ct.status = 'ACTIVE'
-                """, cruiseId, shipId, shipId, modelVersionId);
+                  AND NOT EXISTS (
+                      SELECT 1 FROM casms_core.fleet_maintenance_block m
+                      WHERE m.ship_cabin_id = sc.id AND m.scope_type = 'CABIN' AND m.status = 'SCHEDULED'
+                        AND m.starts_at < ? AND m.ends_at > ?
+                  )
+                """, cruiseId, shipId, shipId, modelVersionId, Timestamp.from(ret), Timestamp.from(dep));
 
         // Attach all active COMMON regulations automatically as immutable snapshot copies
         store.jdbc.update("""
@@ -1072,10 +1137,21 @@ class CruisePlanningService {
                 shipBlockers++;
                 blockers.add(new ReadinessBlocker(shipId, "RESOURCE_TIME_CONFLICT", "Ship schedule overlaps another committed cruise"));
             }
+            boolean shipMaintOverlap = Boolean.TRUE.equals(store.jdbc.queryForObject("""
+                    SELECT EXISTS (
+                        SELECT 1 FROM casms_core.fleet_maintenance_block m
+                        WHERE m.ship_id = ? AND m.scope_type = 'SHIP' AND m.status = 'SCHEDULED'
+                          AND m.starts_at < ? AND m.ends_at > ?
+                    )
+                    """, Boolean.class, shipId, Timestamp.from(retAt), Timestamp.from(depAt)));
+            if (shipMaintOverlap) {
+                shipBlockers++;
+                blockers.add(new ReadinessBlocker(shipId, "SHIP_MAINTENANCE_CONFLICT", "Ship has a scheduled maintenance block overlapping cruise interval"));
+            }
         }
         checks.add(new ReadinessGroupCheck("SHIP_AND_ASSIGNMENT", shipBlockers == 0 ? "PASS" : "BLOCKER", shipBlockers, 0, 0));
 
-        // 2. CABIN_AND_PRICING
+        // 2. CABIN_AND_PRICING (for unapproved cruises, also verify live physical cabin status & maintenance blocks)
         var cabinTypes = loadCabinTypeSummaries(cruiseId);
         int cabinBlockers = 0;
         int totalCabinCap = 0;
@@ -1087,6 +1163,23 @@ class CruisePlanningService {
                     blockers.add(new ReadinessBlocker(ct.cabinTypeId(), "CABIN_TYPE_PRICE_MISSING",
                             "Missing room price for cabin type " + ct.cabinTypeCode()));
                 }
+            }
+        }
+        if (!approvedSnap) {
+            long unavailableMaterializedCabins = store.jdbc.queryForObject("""
+                    SELECT count(*) FROM casms_core.cruise_cabin cc
+                    JOIN casms_core.ship_cabin sc ON sc.id = cc.ship_cabin_id
+                    WHERE cc.cruise_id = ?
+                      AND (sc.status <> 'ACTIVE' OR EXISTS (
+                          SELECT 1 FROM casms_core.fleet_maintenance_block m
+                          WHERE m.ship_cabin_id = sc.id AND m.scope_type = 'CABIN' AND m.status = 'SCHEDULED'
+                            AND m.starts_at < ? AND m.ends_at > ?
+                      ))
+                    """, Long.class, cruiseId, Timestamp.from(retAt), Timestamp.from(depAt));
+            if (unavailableMaterializedCabins > 0) {
+                cabinBlockers++;
+                blockers.add(new ReadinessBlocker(cruiseId, "CABIN_UNAVAILABLE_OR_MAINTENANCE",
+                        unavailableMaterializedCabins + " cruise cabins are currently inactive or under overlapping maintenance"));
             }
         }
         if (totalCabinCap <= 0) {
@@ -1619,11 +1712,11 @@ class CruisePlanningService {
                 integer(r, "min_occupancy"), integer(r, "max_occupancy"), string(r, "status"), count(r, "revision"));
     }
 
-    private ShipCabin shipCabin(Map<String, Object> r) {
+    private ShipCabin shipCabin(Map<String, Object> r, List<UUID> affectedDraftCruiseIds) {
         return new ShipCabin(uuid(r, "id"), uuid(r, "ship_id"), uuid(r, "model_version_id"),
                 string(r, "deck_code"), uuid(r, "cabin_type_id"), string(r, "cabin_type_code"),
-                string(r, "code"), integer(r, "min_occupancy"), integer(r, "max_occupancy"),
-                string(r, "status"), count(r, "revision"));
+                string(r, "code"), string(r, "model_cabin_code"), integer(r, "min_occupancy"), integer(r, "max_occupancy"),
+                string(r, "status"), count(r, "revision"), affectedDraftCruiseIds == null ? List.of() : affectedDraftCruiseIds);
     }
 
     private Regulation regulation(Map<String, Object> r) {

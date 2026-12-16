@@ -286,12 +286,12 @@ class PostgresClean021ResidualHardeningTest {
                 "operatingCapacity", 80), 201);
         UUID shipId = UUID.fromString(ship.path("id").asText());
 
-        var ct = expect("POST", "/api/cabin-types", ops, Map.of(
+        var ct = expect("POST", "/api/cabin-types", admin, Map.of(
                 "code", "DLX-" + suffix().toUpperCase(), "name", "Deluxe",
                 "minOccupancy", 1, "maxOccupancy", 4), 201);
         UUID ctId = UUID.fromString(ct.path("id").asText());
         for (int i = 1; i <= 10; i++) {
-            expect("POST", "/api/ships/" + shipId + "/cabins", ops, Map.of(
+            expect("POST", "/api/ships/" + shipId + "/cabins", shipMgr, Map.of(
                     "cabinTypeId", ctId, "deckCode", "D1", "code", "C" + i + "-" + suffix().toUpperCase()), 201);
         }
 

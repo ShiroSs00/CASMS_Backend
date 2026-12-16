@@ -408,10 +408,10 @@ class PostgresTripOperationsTest {
                 "registrationNumber", sCode, "registrationCountry", "VN",
                 "operatingCapacity", 80, "managerUserId", sm.id().toString(), "reason", "BE06"), 201).path("id").asText();
 
-        UUID stdType = UUID.fromString(expect("POST", "/api/cabin-types", ops1,
+        UUID stdType = UUID.fromString(expect("POST", "/api/cabin-types", admin,
                 Map.of("code", code("STD"), "name", "Standard", "minOccupancy", 1, "maxOccupancy", 2), 201).path("id").asText());
         for (int i = 1; i <= cabinCount; i++) {
-            expect("POST", "/api/ships/" + shipId + "/cabins", ops1,
+            expect("POST", "/api/ships/" + shipId + "/cabins", sm,
                     Map.of("cabinTypeId", stdType.toString(), "deckCode", "D1", "code", String.format("C%03d", i)), 201);
         }
 

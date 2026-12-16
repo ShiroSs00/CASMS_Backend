@@ -106,7 +106,13 @@ final class ReportingSettlementDtos {
                                    List<OperationsCruiseItem> cruises) {}
 
     record ShipManagerShipItem(UUID shipId, String code, String name, String status,
-                               int activeCabins, int posDeviceCount, int pendingInspections) {}
+                               int activeCabins, int posDeviceCount, int pendingInspections,
+                               UUID modelVersionId, int operatingCapacity, boolean binaryAssetAvailable,
+                               int inactiveCabins, Map<String, Integer> cabinCountByType,
+                               int activeAreas, int inactiveAreas,
+                               int inactivePosCount, int retiredPosCount,
+                               int upcomingCruises, int scheduledMaintenanceCount,
+                               List<String> resourceBlockers) {}
     record ShipManagerDashboardView(ReportMetadata meta, int managedShipCount, int totalActiveCabins,
                                     int totalPosDevices, int pendingInspectionsCount,
                                     List<ShipManagerShipItem> ships) {}

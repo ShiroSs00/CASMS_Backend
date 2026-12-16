@@ -1,0 +1,10 @@
+migration,table_or_function,guard_name,event,enforcement,error_code
+V26,ship_model,model_update_guard (guard_model_update),BEFORE UPDATE,Immutable identity; ADMIN-only RETIRED; blocks retire if non-decommissioned ship or draft/pending/approved/in-progress cruise references model,23514
+V26,ship_model_cabin,model_cabin_guard (guard_model_structure),BEFORE INSERT/UPDATE/DELETE,Immutable once version ACTIVE; insert only during IMPORTING,23514
+V26,ship_cabin,ship_cabin_model_cabin_fk + ship_cabin_unique_model_cabin,FK + UNIQUE INDEX,Binds physical cabin to exact (model_version_id/deck_code/model_cabin_code) and unique per ship,23503/23505
+V26,fleet_capability,grant_fleet_capability / revoke_fleet_capability,SECURITY DEFINER FUNCTION,ADMIN-only; no self-grant; active OPS target only; SHIP_MANAGER_REASSIGN/SHIP_DECOMMISSION only; zero direct INSERT/DELETE privilege for runtime role,23514
+V26,ship_cabin,ship_cabin_guard (guard_ship_cabin),BEFORE INSERT/UPDATE,Assigned SHIP_MANAGER only; blocks cabin_type_id change when referenced; blocks inactivation when active HELD/CONFIRMED booking or APPROVED/IN_PROGRESS cruise_cabin exists,23514
+V26,fleet_maintenance_block,fleet_maintenance_block_guard (guard_fleet_maintenance_block),BEFORE INSERT/UPDATE,Assigned SHIP_MANAGER only; acquires ship schedule advisory lock; blocks overlap with committed cruise/cabin/area window; immutable schedule; SCHEDULED->CANCELLED only,23514
+V26,ship,ship_committed_dependencies_guard (guard_ship_committed_dependencies),BEFORE UPDATE,Blocks DECOMMISSIONED if draft/pending/approved/in-progress cruise or SCHEDULED maintenance exists; blocks operating_capacity reduction below APPROVED/IN_PROGRESS cruise max_passengers,23514
+V26,ship_area,area_committed_dependencies_guard (guard_area_committed_dependencies),BEFORE UPDATE,Blocks INACTIVE or operating_capacity reduction below APPROVED/IN_PROGRESS cruise offering_window capacity,23514
+V26,cruise,cruise_schedule_guard (guard_cruise_schedule_and_freeze),BEFORE INSERT/UPDATE,Extends V12 lock-serialized check to also block PENDING_APPROVAL/APPROVED/IN_PROGRESS cruise overlapping SCHEDULED SHIP maintenance block,23514

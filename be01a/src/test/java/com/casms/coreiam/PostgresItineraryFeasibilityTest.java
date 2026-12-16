@@ -97,12 +97,12 @@ class PostgresItineraryFeasibilityTest {
                 "reason", "ITX Golden Demo"), 201);
         String shipId = ship.path("id").asText();
 
-        var stdType = expect("POST", "/api/cabin-types", ops1,
+        var stdType = expect("POST", "/api/cabin-types", admin,
                 Map.of("code", code("STD"), "name", "Standard", "minOccupancy", 1, "maxOccupancy", 2), 201);
         String stdTypeId = stdType.path("id").asText();
-        expect("POST", "/api/ships/" + shipId + "/cabins", ops1,
+        expect("POST", "/api/ships/" + shipId + "/cabins", shipMgr,
                 Map.of("cabinTypeId", stdTypeId, "deckCode", "D1", "code", "ITX101"), 201);
-        expect("POST", "/api/ships/" + shipId + "/cabins", ops1,
+        expect("POST", "/api/ships/" + shipId + "/cabins", shipMgr,
                 Map.of("cabinTypeId", stdTypeId, "deckCode", "D1", "code", "ITX102"), 201);
 
         // --- Step 1: Ports A, B, C + coordinates + (0,0) & WAYPOINT negative checks + Directional Routes ---

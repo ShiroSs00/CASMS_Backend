@@ -208,3 +208,16 @@
 | POST | /api/admin/users/{id}/disable | RbacAdminApi.disableUser | ADMIN | [clean01-02-disable-user.md](clean01-02-disable-user.md) |
 | POST | /api/admin/users/{id}/enable | RbacAdminApi.enableUser | ADMIN | [clean01-03-enable-user.md](clean01-03-enable-user.md) |
 | GET | /api/assignments/candidates | RbacAdminApi.assignmentCandidates | CRUISE_MANAGER (ASM), OPERATIONS_MANAGER (CM/SM/STAFF) | [rbac-r2-01-assignment-candidates.md](rbac-r2-01-assignment-candidates.md) |
+| GET | /api/ship-models/{id} | FleetApi.modelDetail | ADMIN, OPERATIONS_MANAGER, CRUISE_MANAGER, ACTIVITY_SERVICE_MANAGER, SHIP_MANAGER (scoped), STAFF_MANAGER | [clean03-01-fleet-dynamic-capacity.md](clean03-01-fleet-dynamic-capacity.md) |
+| POST | /api/ship-models/{id}/retire | FleetApi.retireModel | ADMIN | [clean03-01-fleet-dynamic-capacity.md](clean03-01-fleet-dynamic-capacity.md) |
+| GET | /api/ships/availability | FleetApi.shipsAvailability | CRUISE_MANAGER, OPERATIONS_MANAGER, SHIP_MANAGER (own) | [clean03-01-fleet-dynamic-capacity.md](clean03-01-fleet-dynamic-capacity.md) |
+| GET | /api/ships/{id}/availability | FleetApi.shipAvailability | OPERATIONS_MANAGER, CRUISE_MANAGER, ACTIVITY_SERVICE_MANAGER, SHIP_MANAGER (own), STAFF_MANAGER (assigned), FINANCE_OFFICER | [clean03-01-fleet-dynamic-capacity.md](clean03-01-fleet-dynamic-capacity.md) |
+| GET | /api/ships/{id}/model-binding | FleetApi.shipModelBinding | OPERATIONS_MANAGER, CRUISE_MANAGER, ACTIVITY_SERVICE_MANAGER, SHIP_MANAGER (own), STAFF_MANAGER (assigned), FINANCE_OFFICER | [clean03-01-fleet-dynamic-capacity.md](clean03-01-fleet-dynamic-capacity.md) |
+| GET | /api/ships/{id}/maintenance-blocks | FleetApi.maintenanceBlocks | OPERATIONS_MANAGER, CRUISE_MANAGER, ACTIVITY_SERVICE_MANAGER, SHIP_MANAGER (own), STAFF_MANAGER (assigned), FINANCE_OFFICER | [clean03-01-fleet-dynamic-capacity.md](clean03-01-fleet-dynamic-capacity.md) |
+| POST | /api/ships/{id}/maintenance-blocks | FleetApi.createMaintenanceBlock | SHIP_MANAGER (assigned) | [clean03-01-fleet-dynamic-capacity.md](clean03-01-fleet-dynamic-capacity.md) |
+| POST | /api/ships/{id}/maintenance-blocks/{blockId}/cancel | FleetApi.cancelMaintenanceBlock | SHIP_MANAGER (assigned) | [clean03-01-fleet-dynamic-capacity.md](clean03-01-fleet-dynamic-capacity.md) |
+| GET | /api/ships/{id}/areas/{areaId} | FleetApi.areaDetail | OPERATIONS_MANAGER, CRUISE_MANAGER, ACTIVITY_SERVICE_MANAGER, SHIP_MANAGER (own), STAFF_MANAGER (assigned), FINANCE_OFFICER | [clean03-01-fleet-dynamic-capacity.md](clean03-01-fleet-dynamic-capacity.md) |
+| PATCH | /api/cabin-types/{id} | CruiseApi.updateCabinType | ADMIN | [clean03-01-fleet-dynamic-capacity.md](clean03-01-fleet-dynamic-capacity.md) |
+| PATCH | /api/ships/{shipId}/cabins/{cabinId} | CruiseApi.updateShipCabin | SHIP_MANAGER (assigned) | [clean03-01-fleet-dynamic-capacity.md](clean03-01-fleet-dynamic-capacity.md) |
+| POST | /api/fleet-capabilities/{userId} | FleetApi.grantFleetCapability | ADMIN | [clean03-01-fleet-dynamic-capacity.md](clean03-01-fleet-dynamic-capacity.md) |
+| DELETE | /api/fleet-capabilities/{userId}/{capability} | FleetApi.revokeFleetCapability | ADMIN | [clean03-01-fleet-dynamic-capacity.md](clean03-01-fleet-dynamic-capacity.md) |

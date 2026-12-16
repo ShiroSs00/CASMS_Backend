@@ -1,6 +1,11 @@
 package com.casms.coreiam;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.math.BigDecimal;
 import java.time.OffsetDateTime;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import org.springframework.stereotype.Service;
@@ -15,20 +20,36 @@ import static org.springframework.http.HttpStatus.*;
 
 @Service
 class FleetShips {
+    private static final String STAFF_ASSIGNED_SHIP_FILTER = """
+            EXISTS (
+                SELECT 1 FROM casms_core.cruise c
+                JOIN casms_core.cruise_manager cm ON cm.cruise_id = c.id
+                WHERE c.ship_id = ship.id AND cm.manager_user_id = ?
+                  AND cm.assignment_type = 'STAFF_MANAGER' AND cm.active = true
+            )
+            """;
     private final CatalogStore store;
     private final FleetAccess fleet;
+    private final FleetModels models;
+    private final ObjectMapper json;
 
-    FleetShips(CatalogStore store, FleetAccess fleet) {
+    FleetShips(CatalogStore store, FleetAccess fleet, FleetModels models, ObjectMapper json) {
         this.store = store;
         this.fleet = fleet;
+        this.models = models;
+        this.json = json;
     }
 
     @Transactional(readOnly = true)
     Page<Ship> list(CorePrincipal actor, Map<String, String> filters) {
         store.authorize(actor, OPERATIONS_MANAGER, CRUISE_MANAGER, ACTIVITY_SERVICE_MANAGER, SHIP_MANAGER, STAFF_MANAGER, FINANCE_OFFICER);
-        return FleetAccess.page(actor.role() == SHIP_MANAGER
-                ? store.page("*", "casms_core.ship", "casms_core.manages_ship(?, id)", "name", filters, actor.id())
-                : store.page("*", "casms_core.ship", "true", "name", filters), this::ship);
+        if (actor.role() == SHIP_MANAGER) {
+            return FleetAccess.page(store.page("*", "casms_core.ship", "casms_core.manages_ship(?, id)", "name", filters, actor.id()), this::ship);
+        }
+        if (actor.role() == STAFF_MANAGER) {
+            return FleetAccess.page(store.page("*", "casms_core.ship", STAFF_ASSIGNED_SHIP_FILTER, "name", filters, actor.id()), this::ship);
+        }
+        return FleetAccess.page(store.page("*", "casms_core.ship", "true", "name", filters), this::ship);
     }
 
     @Transactional(readOnly = true)
@@ -124,7 +145,10 @@ class FleetShips {
 
     @Transactional(readOnly = true)
     Page<Assignment> history(CorePrincipal actor, UUID ship, Map<String, String> filters) {
-        store.authorize(actor, OPERATIONS_MANAGER);
+        store.authorize(actor, OPERATIONS_MANAGER, SHIP_MANAGER);
+        if (actor.role() == SHIP_MANAGER) {
+            fleet.assigned(actor, ship);
+        }
         fleet.ship(ship);
         return FleetAccess.page(store.pageOrdered("*", "casms_core.ship_manager_assignment", "ship_id = ?", "reason",
                 "effective_from, id", filters, ship), row -> new Assignment(uuid(row, "id"), uuid(row, "ship_id"), uuid(row, "manager_user_id"),
@@ -151,18 +175,112 @@ class FleetShips {
                 "a.ship_id = ?", "m.name", filters, ship), this::area);
     }
 
+    @Transactional(readOnly = true)
+    AreaDetail readArea(CorePrincipal actor, UUID ship, UUID areaId) {
+        fleet.authorizeShip(actor, ship);
+        UUID version = uuid(fleet.ship(ship), "model_version_id");
+        var row = store.one("""
+                SELECT a.*, m.code, m.deck_code, m.name, m.area_type, m.capacity AS model_capacity,
+                       m.geometry::text AS geometry
+                FROM casms_core.ship_area a
+                JOIN casms_core.ship_model_area m ON m.id = a.model_area_id
+                WHERE a.id = ? AND a.ship_id = ? AND a.model_version_id = ?
+                """, areaId, ship, version);
+        long placements = store.jdbc.queryForObject(
+                "SELECT count(*) FROM casms_core.offering_placement WHERE ship_area_id = ? AND ship_id = ?",
+                Long.class, areaId, ship);
+        long activePos = store.jdbc.queryForObject(
+                "SELECT count(*) FROM casms_core.pos_placement WHERE ship_area_id = ? AND ship_id = ? AND released_at IS NULL",
+                Long.class, areaId, ship);
+        Integer opCap = (Integer) row.get("operating_capacity");
+        return new AreaDetail(uuid(row, "id"), uuid(row, "ship_id"), uuid(row, "model_version_id"),
+                uuid(row, "model_area_id"), string(row, "code"), string(row, "deck_code"), string(row, "name"),
+                AreaType.valueOf(string(row, "area_type")), (Integer) row.get("model_capacity"), opCap,
+                opCap != null, Boolean.TRUE.equals(row.get("exclusive_occupancy")),
+                AreaStatus.valueOf(string(row, "status")), count(row, "revision"),
+                parseJson(string(row, "geometry")), placements, activePos);
+    }
+
     @Transactional
     Area editArea(CorePrincipal actor, UUID ship, UUID area, AreaPatch body) {
         fleet.lockShip(actor, ship);
         UUID version = uuid(fleet.ship(ship), "model_version_id");
         var row = fleet.sameArea(ship, version, area);
         store.revision(row, body.revision());
+        boolean exclusive = body.exclusiveOccupancy() != null
+                ? body.exclusiveOccupancy()
+                : Boolean.TRUE.equals(row.get("exclusive_occupancy"));
         store.changed(store.jdbc.update("""
-                UPDATE casms_core.ship_area SET operating_capacity = ?, status = ?, updated_by = ?
+                UPDATE casms_core.ship_area SET operating_capacity = ?, exclusive_occupancy = ?, status = ?, updated_by = ?
                 WHERE id = ? AND ship_id = ? AND revision = ?
-                """, optionalPositive(body.operatingCapacity()), required(body.status()).name(),
+                """, optionalPositive(body.operatingCapacity()), exclusive, required(body.status()).name(),
                 actor.id(), area, ship, body.revision()));
         return area(fleet.sameArea(ship, version, area));
+    }
+
+    @Transactional(readOnly = true)
+    ShipModelBinding modelBinding(CorePrincipal actor, UUID ship) {
+        fleet.authorizeShip(actor, ship);
+        var s = fleet.ship(ship);
+        UUID versionId = uuid(s, "model_version_id");
+        var mv = store.one("""
+                SELECT v.id, v.model_id, v.version, v.coordinate_system, v.coordinate_unit, v.model_units_per_meter,
+                       m.code AS model_code,
+                       EXISTS (SELECT 1 FROM casms_core.ship_model_version_asset va
+                               WHERE va.model_version_id = v.id) AS binary_asset_available
+                FROM casms_core.ship_model_version v
+                JOIN casms_core.ship_model m ON m.id = v.model_id
+                WHERE v.id = ?
+                """, versionId);
+        UUID modelId = uuid(mv, "model_id");
+        boolean binaryAvailable = Boolean.TRUE.equals(mv.get("binary_asset_available"));
+        String assetUrl = binaryAvailable ? "/api/ship-models/" + modelId + "/versions/" + versionId + "/asset" : null;
+        var deckList = decks(actor, ship);
+        List<BoundArea> boundAreas = store.jdbc.queryForList("""
+                SELECT a.id, a.model_area_id, m.code, m.deck_code, m.name, m.area_type,
+                       m.capacity AS model_capacity, a.operating_capacity, a.exclusive_occupancy, a.status,
+                       m.geometry::text AS geometry
+                FROM casms_core.ship_area a
+                JOIN casms_core.ship_model_area m ON m.id = a.model_area_id
+                WHERE a.ship_id = ?
+                ORDER BY m.deck_code, m.code
+                """, ship).stream().map(r -> new BoundArea(
+                uuid(r, "id"), uuid(r, "model_area_id"), string(r, "code"), string(r, "deck_code"),
+                string(r, "name"), AreaType.valueOf(string(r, "area_type")), (Integer) r.get("model_capacity"),
+                (Integer) r.get("operating_capacity"), Boolean.TRUE.equals(r.get("exclusive_occupancy")),
+                AreaStatus.valueOf(string(r, "status")), parseJson(string(r, "geometry")))).toList();
+        List<BoundCabin> boundCabins = store.jdbc.queryForList("""
+                SELECT sc.id, sc.code, sc.model_cabin_code, sc.deck_code, sc.cabin_type_id,
+                       ct.code AS cabin_type_code, ct.min_occupancy, ct.max_occupancy, sc.status,
+                       mc.geometry::text AS geometry
+                FROM casms_core.ship_cabin sc
+                JOIN casms_core.cabin_type ct ON ct.id = sc.cabin_type_id
+                LEFT JOIN casms_core.ship_model_cabin mc
+                  ON mc.model_version_id = sc.model_version_id
+                 AND mc.deck_code = sc.deck_code
+                 AND mc.code = sc.model_cabin_code
+                WHERE sc.ship_id = ?
+                ORDER BY sc.deck_code, sc.code
+                """, ship).stream().map(r -> new BoundCabin(
+                uuid(r, "id"), string(r, "code"), string(r, "model_cabin_code"), string(r, "deck_code"),
+                uuid(r, "cabin_type_id"), string(r, "cabin_type_code"), integer(r, "min_occupancy"),
+                integer(r, "max_occupancy"), string(r, "status"),
+                r.get("geometry") == null ? null : parseJson(string(r, "geometry")))).toList();
+        return new ShipModelBinding(ship, string(s, "code"), modelId, string(mv, "model_code"),
+                versionId, integer(mv, "version"), binaryAvailable, assetUrl,
+                string(mv, "coordinate_system"), string(mv, "coordinate_unit"),
+                (BigDecimal) mv.get("model_units_per_meter"),
+                models.versionCompleteness(versionId, ship),
+                deckList, boundAreas, boundCabins);
+    }
+
+    private JsonNode parseJson(String raw) {
+        if (raw == null) return null;
+        try {
+            return json.readTree(raw);
+        } catch (JsonProcessingException ex) {
+            throw new IllegalStateException("Stored geometry JSON is invalid", ex);
+        }
     }
 
     private void verifyManager(UUID id) {

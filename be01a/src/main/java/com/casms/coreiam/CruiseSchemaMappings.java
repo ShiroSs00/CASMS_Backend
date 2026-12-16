@@ -43,6 +43,7 @@ class ShipCabinMapping {
     @Column(name = "deck_code", nullable = false, length = 60) private String deckCode;
     @Column(name = "cabin_type_id", nullable = false) private UUID cabinTypeId;
     @Column(name = "code", nullable = false, length = 60) private String code;
+    @Column(name = "model_cabin_code", length = 60) private String modelCabinCode;
     @Column(name = "status", nullable = false, length = 16) private String status;
     @Column(name = "revision", nullable = false) private long revision;
     @Column(name = "created_by", nullable = false) private UUID createdBy;

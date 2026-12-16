@@ -1,0 +1,13 @@
+scope,path,disposition,reason
+Clean Core,be01a/src/main/java/com/casms/coreiam/FleetModels.java,REFACTOR,Added ship_model_cabin persistence + detail + retire + versionCompleteness
+Clean Core,be01a/src/main/java/com/casms/coreiam/FleetShips.java,REFACTOR,Scoped STAFF_MANAGER; enabled own history for SHIP_MANAGER; added readArea + modelBinding
+Clean Core,be01a/src/main/java/com/casms/coreiam/FleetDevices.java,REFACTOR,Pruned stale offering scopes on move; revoked credentials & offline sessions on non-ACTIVE; expanded read scope
+Clean Core,be01a/src/main/java/com/casms/coreiam/FleetAccess.java,REFACTOR,Added assignedStaffShip scope check for STAFF_MANAGER
+Clean Core,be01a/src/main/java/com/casms/coreiam/FleetCapacityAndMaintenanceService.java,KEEP,New canonical dynamic capacity engine & maintenance block service
+Clean Core,be01a/src/main/java/com/casms/coreiam/ShipModelBundleImporter.java,KEEP,H03-ASSET verified binary GLB/ZIP validator retained intact
+Clean Core,be01a/src/main/java/com/casms/coreiam/ShipManifestValidator.java,KEEP,Strict structural & geometry validator retained intact
+Clean Core,be01a/src/main/java/com/casms/coreiam/CruisePlanningService.java,REFACTOR,Reconciled cabin_type->ADMIN & ship_cabin->SHIP_MANAGER; added update endpoints & maintenance readiness checks
+Clean Core,be01a/src/main/java/com/casms/coreiam/ReportingSettlementService.java,REFACTOR,Enriched ShipManagerDashboardView additively consistent with fleet availability
+Root Legacy,src/main/java/com/casms/ship/** (356 files),HOLD,Active legacy production runtime until full Clean Core cutover; zero references from be01a
+Root Legacy,src/main/java/com/casms/booking/service/BookingCabin*.java,HOLD,Active legacy booking runtime until full Clean Core cutover; zero references from be01a
+Root Legacy,src/main/java/com/casms/cruisepackage/*CabinMapping*.java,HOLD,Active legacy runtime until cutover; replaced in Clean Core by cruise_cabin + ship_model_cabin

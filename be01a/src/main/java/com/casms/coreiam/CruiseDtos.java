@@ -20,10 +20,13 @@ final class CruiseDtos {
 
     // --- Cabin Type & Physical Ship Cabins ---
     record CabinTypeCreate(String code, String name, Integer minOccupancy, Integer maxOccupancy) {}
+    record CabinTypePatch(String name, String status, Long revision) {}
     record CabinType(UUID id, String code, String name, int minOccupancy, int maxOccupancy, String status, long revision) {}
-    record ShipCabinCreate(UUID cabinTypeId, String deckCode, String code) {}
+    record ShipCabinCreate(UUID cabinTypeId, String deckCode, String code, String modelCabinCode) {}
+    record ShipCabinPatch(UUID cabinTypeId, String status, String modelCabinCode, Long revision) {}
     record ShipCabin(UUID id, UUID shipId, UUID modelVersionId, String deckCode, UUID cabinTypeId,
-                     String cabinTypeCode, String code, int minOccupancy, int maxOccupancy, String status, long revision) {}
+                     String cabinTypeCode, String code, String modelCabinCode, int minOccupancy, int maxOccupancy,
+                     String status, long revision, List<UUID> affectedDraftCruiseIds) {}
 
     // --- Regulations & Templates ---
     record RegulationCreate(String code, ScopeKind scopeKind, String title, String body) {}

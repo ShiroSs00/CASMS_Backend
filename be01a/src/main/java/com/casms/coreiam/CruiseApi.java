@@ -28,6 +28,12 @@ class CruiseApi {
         return service.createCabinType(actor, body);
     }
 
+    @PatchMapping("/cabin-types/{id}")
+    CabinType updateCabinType(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id,
+                              @RequestBody CabinTypePatch body) {
+        return service.updateCabinType(actor, id, body);
+    }
+
     @GetMapping("/ships/{shipId}/cabins")
     List<ShipCabin> shipCabins(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID shipId) {
         return service.listShipCabins(actor, shipId);
@@ -38,6 +44,12 @@ class CruiseApi {
     ShipCabin createShipCabin(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID shipId,
                               @RequestBody ShipCabinCreate body) {
         return service.createShipCabin(actor, shipId, body);
+    }
+
+    @PatchMapping("/ships/{shipId}/cabins/{cabinId}")
+    ShipCabin updateShipCabin(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID shipId,
+                              @PathVariable UUID cabinId, @RequestBody ShipCabinPatch body) {
+        return service.updateShipCabin(actor, shipId, cabinId, body);
     }
 
     // --- Regulations & Cruise Templates ---
