@@ -1,0 +1,14 @@
+gap_id,area,finding,resolution,status
+F01,Precondition,If-Match optional in lockEditableCruise,Made mandatory (428/400/409) on all DRAFT sub-resource mutations,CLOSED
+F02,Revision Headers,Advice ran on read-only POSTs and errors and skipped 204; CORS missing Expose-Headers,2xx-only + read-only exclusion + 204 interceptor + tx-bound rev + CORS config,CLOSED
+F03,Shore Availability,validateOfferingWindowRules OR'd legacy trip_specific_confirmed boolean,Removed global boolean bypass; require general avail OR exact shore_trip_confirmation,CLOSED
+F04,Shore Discovery,eligibleActivitiesForStop ignored shore_trip_confirmation,Unified discovery + preview + window + readiness availability semantics,CLOSED
+F05,Confirmation Lifecycle,createShoreConfirmation lacked DRAFT lock / stop window / port / rate / ASM provenance / revoke,Hardened createShoreConfirmation + added revoke endpoint + V30 revision trigger,CLOSED
+C05-01,CM Dashboard,Missing returned/open/upcoming counts and unpriced draft revenue guard,Enriched CruiseManagerDashboardView (null estimatedRoomRevenueVnd if unpriced),CLOSED
+C05-02,Template Lifecycle,Missing metadata edit and template/version retire + cruise.template_version_id guard,Added PATCH/retire/version-retire + list filters + V30 immutability trigger,CLOSED
+C05-03,Draft Management,Missing controlled DRAFT metadata PATCH and CM draft cancel + booking cancel guard,Added PATCH /api/cruises/{id} + CM DRAFT cancel + active booking block,CLOSED
+C05-04,Ship & Inventory,Missing ship replacement preview/commit and DRAFT cabin reconciliation,Added ship-replacement/preview + ship-replacement + cabins/reconcile + V30 FK cascade,CLOSED
+C05-05,Pricing & Teams,putCabinPrice allowed unmaterialized cabin types; missing delete price/team; itinerary team recalc,Enforced inventory check + DELETE price/team + atomic team recalc on itinerary commit,CLOSED
+C05-06,Regulations,No dedicated cruise regulation snapshot read endpoint,Added GET /api/cruises/{id}/regulations,CLOSED
+C05-09,OPS Dashboard,No query filters or blocker categories on OPS dashboard,Added from/to/status/saleControl/planningOwnerId/shipId/blockerCategory filters,CLOSED
+P04-DEP-01,Public Package Benefits,Public package benefit projection belongs to P04,Preserved boundary without premature implementation,DEFERRED_TO_P04

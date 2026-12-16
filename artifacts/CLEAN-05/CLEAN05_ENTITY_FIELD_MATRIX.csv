@@ -1,0 +1,14 @@
+entity,field,db_column,type,constraint,mutability,owner_role
+cruise,title,title,varchar(200),NOT NULL,DRAFT via PATCH /api/cruises/{id} (If-Match),CRUISE_MANAGER
+cruise,scopeCountry,scope_country,char(2),NOT NULL,DRAFT via PATCH /api/cruises/{id} (If-Match),CRUISE_MANAGER
+cruise,maxPassengers,max_passengers,integer,> 0 <= MIN(ship_cap usable_cabin_cap),DRAFT via PATCH /api/cruises/{id} (If-Match),CRUISE_MANAGER
+cruise,saleOpenAt,sale_open_at,timestamptz,< sale_close_at,DRAFT via PATCH /api/cruises/{id} (If-Match),CRUISE_MANAGER
+cruise,saleCloseAt,sale_close_at,timestamptz,> sale_open_at <= departure_at,DRAFT via PATCH /api/cruises/{id} (If-Match),CRUISE_MANAGER
+cruise,shipId,ship_id,uuid,FK ship(id); cascades to ship_inspection,DRAFT via POST /ship-replacement (If-Match),CRUISE_MANAGER
+cruise,templateVersionId,template_version_id,uuid,FK (id template_id); V30 immutability trigger,IMMUTABLE after initial bind,SYSTEM
+cruise_template,name,name,varchar(200),NOT NULL,ACTIVE via PATCH /cruise-templates/{id},CRUISE_MANAGER / OPS
+cruise_template,status,status,varchar(16),ACTIVE|RETIRED,ACTIVE -> RETIRED via POST /retire,CRUISE_MANAGER / OPS
+cruise_template_version,status,status,varchar(16),ACTIVE|RETIRED,ACTIVE -> RETIRED via POST /versions/{vid}/retire,CRUISE_MANAGER / OPS
+cruise_cabin_price,roomPriceVnd,room_price_vnd,bigint,> 0; cabinTypeId must exist in cruise_cabin,DRAFT via PUT/DELETE (If-Match),CRUISE_MANAGER
+cruise_team,teamRole,team_role,varchar(32),SHIP_CREW|HOUSEKEEPING_CREW,DRAFT via PUT/DELETE (If-Match); auto-recalc on itinerary date change,CRUISE_MANAGER
+shore_trip_confirmation,status,status,varchar(16),CONFIRMED|REVOKED; V30 bumps cruise.revision,DRAFT via POST create / revoke,SUPPLIER / ASM

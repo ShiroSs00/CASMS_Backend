@@ -12136,6 +12136,14 @@
             "bearerAuth": []
           }
         ]
+      },
+      "patch": {
+        "summary": "Update DRAFT cruise metadata (If-Match required)",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
       }
     },
     "/api/cruises/{id}/ports": {
@@ -14084,6 +14092,14 @@
             "description": "OK"
           }
         }
+      },
+      "patch": {
+        "summary": "Update active cruise template metadata (revision protected)",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
       }
     },
     "/api/cruise-templates/{id}/versions/{versionId}": {
@@ -14334,6 +14350,96 @@
         "summary": "Create trip-specific shore supplier confirmation",
         "responses": {
           "201": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/cruises/{id}/shore-confirmations/{confirmationId}/revoke": {
+      "post": {
+        "summary": "Revoke trip-specific shore confirmation (DRAFT only)",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/cruise-templates/{id}/retire": {
+      "post": {
+        "summary": "Retire cruise template (preserves historical cruises)",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/cruise-templates/{id}/versions/{versionId}/retire": {
+      "post": {
+        "summary": "Retire cruise template version (preserves historical cruises)",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/cruises/{id}/ship-replacement/preview": {
+      "post": {
+        "summary": "Preview ship replacement impact analysis on DRAFT cruise",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/cruises/{id}/ship-replacement": {
+      "post": {
+        "summary": "Replace ship on DRAFT cruise with explicit resource impact confirmation (If-Match required)",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/cruises/{id}/cabins/reconcile": {
+      "post": {
+        "summary": "Reconcile DRAFT cruise cabin inventory with active non-maintenance ship cabins (If-Match required)",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/cruises/{id}/cabin-prices/{cabinTypeId}": {
+      "delete": {
+        "summary": "Remove/reset cabin type price in DRAFT cruise (If-Match required)",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/cruises/{id}/teams/{teamRole}": {
+      "delete": {
+        "summary": "Remove/reset rental team and derived management cost in DRAFT cruise (If-Match required)",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/cruises/{id}/regulations": {
+      "get": {
+        "summary": "List attached regulation snapshots on a cruise",
+        "responses": {
+          "200": {
             "description": "OK"
           }
         }

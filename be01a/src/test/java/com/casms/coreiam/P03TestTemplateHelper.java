@@ -1,10 +1,40 @@
 package com.casms.coreiam;
 
+import java.net.http.HttpRequest;
 import java.util.UUID;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 final class P03TestTemplateHelper {
+    private static final Pattern DRAFT_MUTATION_PATH = Pattern.compile(
+            "^/api/cruises/([0-9a-fA-F-]{36})(?:/(ports|cabin-prices|manager|teams|offerings|windows|packages|costs|ship-replacement|cabins/reconcile)(?:/.*)?)?$");
+
     record TemplateRef(UUID templateId, UUID templateVersionId, UUID portId) {}
+
+    /**
+     * CLEAN05-00 (F01): Attaches the actual current cruise revision as If-Match on DRAFT cruise
+     * sub-resource mutations for legacy test helpers that do not explicitly pass an If-Match header.
+     */
+    static void attachCruiseIfMatch(HttpRequest.Builder builder, JdbcTemplate jdbc, String method, String path) {
+        if (builder == null || jdbc == null || method == null || path == null) return;
+        String m = method.toUpperCase();
+        if (!("POST".equals(m) || "PUT".equals(m) || "PATCH".equals(m) || "DELETE".equals(m))) return;
+        if ("POST".equals(m) && (path.endsWith("/preview") || path.endsWith("/economics"))) return;
+        Matcher matcher = DRAFT_MUTATION_PATH.matcher(path);
+        if (!matcher.matches()) return;
+        // Skip POST /api/cruises/{id} (none) and only apply PATCH on /api/cruises/{id} root
+        if (matcher.group(2) == null && !"PATCH".equals(m)) return;
+        try {
+            UUID cruiseId = UUID.fromString(matcher.group(1));
+            var rows = jdbc.queryForList("SELECT revision FROM casms_core.cruise WHERE id = ?", Long.class, cruiseId);
+            if (!rows.isEmpty() && rows.getFirst() != null) {
+                builder.header("If-Match", "\"" + rows.getFirst() + "\"");
+            }
+        } catch (Exception ignored) {
+            // Leave header unset if cruise doesn't exist yet (test expects 404/403)
+        }
+    }
 
     static TemplateRef seedSingleStopTemplate(JdbcTemplate jdbc) {
         var opsList = jdbc.queryForList(

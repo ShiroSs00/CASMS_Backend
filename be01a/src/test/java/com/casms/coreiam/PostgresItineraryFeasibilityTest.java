@@ -249,15 +249,16 @@ class PostgresItineraryFeasibilityTest {
 
         // --- Step 5: Shore Tours X (145m FEASIBLE) & Y (180m BLOCKED -15m) + Wrong Port Rejection ---
         var shoreSeed = seedShoreSuppliers(pB, pC, asm, ops2);
-        // Tour X = 20 + 90 + 20 + 15 = 145m (explicit tripSpecificConfirmed=true per HITX-05!)
+        // Tour X = 20 + 90 + 20 + 15 = 145m (explicit general availability window per CLEAN05 F03!)
+        var stopBAvail = List.of(Map.of("start", vn(2027, 7, 10, 10, 45).toString(), "end", vn(2027, 7, 10, 13, 30).toString()));
         expect("PUT", "/api/supplier/me/offerings/" + shoreSeed.tourXId() + "/shore-terms", shoreSeed.supplierActor(), Map.of(
                 "durationBasis", "COMPONENT_BASED", "outboundTransferMinutes", 20, "activityDurationMinutes", 90,
-                "returnTransferMinutes", 20, "tourBufferMinutes", 15, "tripSpecificConfirmed", true,
+                "returnTransferMinutes", 20, "tourBufferMinutes", 15, "availabilityWindows", stopBAvail,
                 "confirmedCapacity", 30, "sourceReference", "SYNTHETIC-TOUR-X"), 200);
         // Tour Y = 180m TOTAL_INCLUSIVE
         expect("PUT", "/api/supplier/me/offerings/" + shoreSeed.tourYId() + "/shore-terms", shoreSeed.supplierActor(), Map.of(
                 "durationBasis", "TOTAL_INCLUSIVE", "totalDurationMinutes", 180, "tourBufferMinutes", 0,
-                "tripSpecificConfirmed", true, "confirmedCapacity", 30, "sourceReference", "SYNTHETIC-TOUR-Y"), 200);
+                "availabilityWindows", stopBAvail, "confirmedCapacity", 30, "sourceReference", "SYNTHETIC-TOUR-Y"), 200);
 
         var eligible = expect("GET", "/api/cruises/" + cruiseId + "/stops/" + stopBId
                 + "/eligible-activities?proposedStartAt=" + vn(2027, 7, 10, 11, 0) + "&requestedHeadcount=4", ops1, null, 200);
@@ -502,9 +503,11 @@ class PostgresItineraryFeasibilityTest {
         if (actor != null) builder.header("Authorization", "Bearer " + actor.jwt());
         if (body != null) {
             builder.header("Content-Type", "application/json");
-            builder.method(method, HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body)));
+            P03TestTemplateHelper.attachCruiseIfMatch(builder, jdbc, method, path);
+        builder.method(method, HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body)));
         } else {
-            builder.method(method, HttpRequest.BodyPublishers.noBody());
+            P03TestTemplateHelper.attachCruiseIfMatch(builder, jdbc, method, path);
+        builder.method(method, HttpRequest.BodyPublishers.noBody());
         }
         HttpResponse<String> resp = client.send(builder.build(), HttpResponse.BodyHandlers.ofString());
         assertThat(resp.statusCode())

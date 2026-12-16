@@ -844,17 +844,23 @@ class ReportingSettlementService {
     CruiseManagerDashboardView cruiseManagerDashboard(CorePrincipal actor) {
         store.authorize(actor, CRUISE_MANAGER);
         var rows = store.jdbc.queryForList("""
-                SELECT c.id, c.code, c.title, c.status, c.departure_at
+                SELECT c.id, c.code, c.title, c.status, c.sale_control, c.departure_at, c.return_at,
+                       c.sale_open_at, c.sale_close_at, c.ship_id, s.code AS ship_code, c.max_passengers
                 FROM casms_core.cruise c
+                JOIN casms_core.ship s ON s.id = c.ship_id
                 JOIN casms_core.cruise_manager cm ON cm.cruise_id = c.id
                 WHERE cm.manager_user_id = ? AND cm.assignment_type = 'CRUISE_MANAGER' AND cm.active = true
                 ORDER BY c.departure_at DESC
                 """, actor.id());
+        Instant now = clock.now();
         int draft = 0, pending = 0, approved = 0, inProg = 0, completed = 0;
+        int returned = 0, openSale = 0, upcoming = 0;
         List<CruiseManagerItem> items = new ArrayList<>();
         for (var r : rows) {
             UUID cid = uuid(r, "id");
             String st = string(r, "status");
+            String sc = string(r, "sale_control");
+            Instant dep = instant(r, "departure_at");
             switch (st) {
                 case "DRAFT" -> draft++;
                 case "PENDING_APPROVAL" -> pending++;
@@ -863,6 +869,38 @@ class ReportingSettlementService {
                 case "COMPLETED" -> completed++;
                 default -> {}
             }
+            if ("OPEN".equals(sc) && "APPROVED".equals(st)) openSale++;
+            if (dep.isAfter(now) && List.of("DRAFT", "PENDING_APPROVAL", "APPROVED").contains(st)) upcoming++;
+
+            var revRows = store.jdbc.queryForList("""
+                    SELECT decision, reason FROM casms_core.cruise_review_event
+                    WHERE cruise_id = ? ORDER BY created_at DESC, id DESC LIMIT 1
+                    """, cid);
+            String latestDec = revRows.isEmpty() ? null : string(revRows.getFirst(), "decision");
+            String latestReason = revRows.isEmpty() ? null : string(revRows.getFirst(), "reason");
+            if ("DRAFT".equals(st) && "RETURNED".equals(latestDec)) returned++;
+
+            int cabinTypesTotal = countInt("SELECT count(DISTINCT cabin_type_id) FROM casms_core.cruise_cabin WHERE cruise_id = ?", cid);
+            int cabinTypesPriced = countInt("""
+                    SELECT count(DISTINCT cc.cabin_type_id)
+                    FROM casms_core.cruise_cabin cc
+                    JOIN casms_core.cruise_cabin_price cp ON cp.cruise_id = cc.cruise_id AND cp.cabin_type_id = cc.cabin_type_id
+                    WHERE cc.cruise_id = ? AND cp.room_price_vnd > 0
+                    """, cid);
+            boolean missingPricing = cabinTypesTotal == 0 || cabinTypesPriced < cabinTypesTotal;
+            int teamCount = countInt("SELECT count(DISTINCT team_role) FROM casms_core.cruise_team WHERE cruise_id = ?", cid);
+            boolean missingTeams = teamCount < 2;
+            int portCount = countInt("SELECT count(*) FROM casms_core.cruise_port WHERE cruise_id = ?", cid);
+            boolean missingItinerary = portCount == 0;
+            int blockers = (missingPricing ? 1 : 0) + (missingTeams ? 1 : 0) + (missingItinerary ? 1 : 0);
+
+            // Never fabricate estimated revenue when pricing is incomplete!
+            Long estRoomRev = missingPricing ? null : countLong("""
+                    SELECT coalesce(sum(cp.room_price_vnd), 0)
+                    FROM casms_core.cruise_cabin cc
+                    JOIN casms_core.cruise_cabin_price cp ON cp.cruise_id = cc.cruise_id AND cp.cabin_type_id = cc.cabin_type_id
+                    WHERE cc.cruise_id = ?
+                    """, cid);
             long estCost = countLong("SELECT coalesce(sum(estimated_vnd), 0) FROM casms_core.cruise_cost WHERE cruise_id = ?", cid);
             long roomRev = countLong("SELECT coalesce(sum(room_total_vnd), 0) FROM casms_core.booking WHERE cruise_id = ? AND booking_status = 'CONFIRMED'", cid);
             long commRev = countLong("""
@@ -871,39 +909,108 @@ class ReportingSettlementService {
                     JOIN casms_core.booking b ON b.id = bos.booking_id
                     WHERE b.cruise_id = ? AND b.booking_status = 'CONFIRMED'
                     """, cid);
-            items.add(new CruiseManagerItem(cid, string(r, "code"), string(r, "title"), st,
-                    instant(r, "departure_at"), estCost, roomRev, commRev));
+            int confPax = countInt("SELECT coalesce(sum(passenger_count), 0) FROM casms_core.booking WHERE cruise_id = ? AND booking_status = 'CONFIRMED'", cid);
+            items.add(new CruiseManagerItem(cid, string(r, "code"), string(r, "title"), st, dep,
+                    estCost, roomRev, commRev, sc, instant(r, "return_at"),
+                    instant(r, "sale_open_at"), instant(r, "sale_close_at"),
+                    uuid(r, "ship_id"), string(r, "ship_code"), ((Number) r.get("max_passengers")).intValue(),
+                    confPax, missingPricing, missingTeams, missingItinerary, blockers,
+                    latestDec, latestReason, estRoomRev));
         }
         return new CruiseManagerDashboardView(
                 meta("PLANNED_DEPARTURE", null, null, "COMPLETE", "OWN_ASSIGNED_CRUISES_ONLY"),
-                draft, pending, approved, inProg, completed, items);
+                draft, pending, approved, inProg, completed, returned, openSale, upcoming, items);
     }
 
     @Transactional(readOnly = true)
-    OperationsDashboardView operationsDashboard(CorePrincipal actor) {
+    OperationsDashboardView operationsDashboard(CorePrincipal actor, LocalDate from, LocalDate to,
+                                                String status, String saleControl, UUID planningOwnerId,
+                                                UUID shipId, String blockerCategory) {
         store.authorize(actor, OPERATIONS_MANAGER);
-        var rows = store.jdbc.queryForList("SELECT id, code, status, sale_control, departure_at FROM casms_core.cruise ORDER BY departure_at DESC");
+        StringBuilder sql = new StringBuilder("""
+                SELECT c.id, c.code, c.title, c.status, c.sale_control, c.departure_at, c.return_at,
+                       c.ship_id, s.code AS ship_code,
+                       (SELECT cm.manager_user_id FROM casms_core.cruise_manager cm
+                        WHERE cm.cruise_id = c.id AND cm.assignment_type = 'CRUISE_MANAGER' AND cm.active = true
+                        LIMIT 1) AS planning_owner_id
+                FROM casms_core.cruise c
+                JOIN casms_core.ship s ON s.id = c.ship_id
+                WHERE 1=1
+                """);
+        List<Object> params = new ArrayList<>();
+        if (from != null) {
+            sql.append(" AND c.departure_at >= ?");
+            params.add(Timestamp.from(from.atStartOfDay(VN_ZONE).toInstant()));
+        }
+        if (to != null) {
+            sql.append(" AND c.departure_at < ?");
+            params.add(Timestamp.from(to.plusDays(1).atStartOfDay(VN_ZONE).toInstant()));
+        }
+        if (status != null && !status.isBlank()) {
+            sql.append(" AND c.status = ?");
+            params.add(status.trim().toUpperCase(Locale.ROOT));
+        }
+        if (saleControl != null && !saleControl.isBlank()) {
+            sql.append(" AND c.sale_control = ?");
+            params.add(saleControl.trim().toUpperCase(Locale.ROOT));
+        }
+        if (shipId != null) {
+            sql.append(" AND c.ship_id = ?");
+            params.add(shipId);
+        }
+        sql.append(" ORDER BY c.departure_at DESC");
+        var rows = store.jdbc.queryForList(sql.toString(), params.toArray());
+        String wantedBlocker = blockerCategory == null || blockerCategory.isBlank()
+                ? null : blockerCategory.trim().toUpperCase(Locale.ROOT);
         int queue = 0, openSale = 0, inProg = 0, completed = 0, totalReviews = 0;
         List<OperationsCruiseItem> items = new ArrayList<>();
         for (var r : rows) {
             UUID cid = uuid(r, "id");
+            UUID ownerId = uuid(r, "planning_owner_id");
+            if (planningOwnerId != null && !planningOwnerId.equals(ownerId)) continue;
+
             String st = string(r, "status");
             String sc = string(r, "sale_control");
-            if ("PENDING_APPROVAL".equals(st)) queue++;
-            if ("OPEN".equals(sc)) openSale++;
-            if ("IN_PROGRESS".equals(st)) inProg++;
-            if ("COMPLETED".equals(st)) completed++;
             var insp = store.jdbc.queryForList("SELECT status FROM casms_core.ship_inspection WHERE cruise_id = ?", cid);
             String inspStatus = insp.isEmpty() ? "NONE" : string(insp.getFirst(), "status");
             boolean hasAsm = countInt("SELECT count(*) FROM casms_core.cruise_manager WHERE cruise_id = ? AND assignment_type = 'ACTIVITY_SERVICE_MANAGER' AND active = true", cid) == 1;
             boolean hasStaff = countInt("SELECT count(*) FROM casms_core.cruise_manager WHERE cruise_id = ? AND assignment_type = 'STAFF_MANAGER' AND active = true", cid) == 1;
             int reviews = countInt("SELECT count(*) FROM casms_core.offline_event_inbox WHERE cruise_id = ? AND status = 'NEEDS_REVIEW'", cid);
+
+            List<String> bCats = new ArrayList<>();
+            if (!hasAsm) bCats.add("ASSIGNMENT");
+            int cabinTypesTotal = countInt("SELECT count(DISTINCT cabin_type_id) FROM casms_core.cruise_cabin WHERE cruise_id = ?", cid);
+            int cabinTypesPriced = countInt("""
+                    SELECT count(DISTINCT cc.cabin_type_id)
+                    FROM casms_core.cruise_cabin cc
+                    JOIN casms_core.cruise_cabin_price cp ON cp.cruise_id = cc.cruise_id AND cp.cabin_type_id = cc.cabin_type_id
+                    WHERE cc.cruise_id = ? AND cp.room_price_vnd > 0
+                    """, cid);
+            if (cabinTypesTotal == 0 || cabinTypesPriced < cabinTypesTotal) bCats.add("PRICING");
+            if (countInt("SELECT count(DISTINCT team_role) FROM casms_core.cruise_team WHERE cruise_id = ?", cid) < 2) bCats.add("TEAMS");
+            if (countInt("SELECT count(*) FROM casms_core.cruise_port WHERE cruise_id = ?", cid) == 0) bCats.add("ITINERARY");
+            if (!"READY".equals(inspStatus)) bCats.add("INSPECTION");
+            if (wantedBlocker != null && !bCats.contains(wantedBlocker)) continue;
+
+            var revRows = store.jdbc.queryForList("""
+                    SELECT decision, created_at FROM casms_core.cruise_review_event
+                    WHERE cruise_id = ? ORDER BY created_at DESC, id DESC LIMIT 1
+                    """, cid);
+            String latestDec = revRows.isEmpty() ? null : string(revRows.getFirst(), "decision");
+            Instant latestAt = revRows.isEmpty() ? null : instant(revRows.getFirst(), "created_at");
+
+            if ("PENDING_APPROVAL".equals(st)) queue++;
+            if ("OPEN".equals(sc)) openSale++;
+            if ("IN_PROGRESS".equals(st)) inProg++;
+            if ("COMPLETED".equals(st)) completed++;
             totalReviews += reviews;
             items.add(new OperationsCruiseItem(cid, string(r, "code"), st, sc, instant(r, "departure_at"),
-                    inspStatus, hasAsm, hasStaff, reviews));
+                    inspStatus, hasAsm, hasStaff, reviews, string(r, "title"),
+                    uuid(r, "ship_id"), string(r, "ship_code"), ownerId, instant(r, "return_at"),
+                    bCats.size(), List.copyOf(bCats), latestDec, latestAt));
         }
         return new OperationsDashboardView(
-                meta("PLANNED_DEPARTURE", null, null, "COMPLETE", "OPERATIONAL_OVERSIGHT"),
+                meta("PLANNED_DEPARTURE", from, to, "COMPLETE", "OPERATIONAL_OVERSIGHT"),
                 queue, openSale, inProg, completed, totalReviews, items);
     }
 

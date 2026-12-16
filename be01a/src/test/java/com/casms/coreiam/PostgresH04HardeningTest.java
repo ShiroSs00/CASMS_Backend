@@ -318,9 +318,11 @@ class PostgresH04HardeningTest {
         if (actor != null) b.header("Authorization", "Bearer " + actor.jwt());
         if (body != null) {
             b.header("Content-Type", "application/json");
-            b.method(method, HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body)));
+            P03TestTemplateHelper.attachCruiseIfMatch(b, jdbc, method, path);
+        b.method(method, HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body)));
         } else {
-            b.method(method, HttpRequest.BodyPublishers.noBody());
+            P03TestTemplateHelper.attachCruiseIfMatch(b, jdbc, method, path);
+        b.method(method, HttpRequest.BodyPublishers.noBody());
         }
         var resp = client.send(b.build(), HttpResponse.BodyHandlers.ofString());
         assertThat(resp.statusCode()).withFailMessage("%s %s expected %d got %d: %s", method, path, expected, resp.statusCode(), resp.body()).isEqualTo(expected);

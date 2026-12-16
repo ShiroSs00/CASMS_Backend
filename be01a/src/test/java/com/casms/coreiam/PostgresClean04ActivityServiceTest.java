@@ -442,6 +442,7 @@ class PostgresClean04ActivityServiceTest {
                     .header("Content-Type", "application/json");
             if (actor != null) req.header("Authorization", "Bearer " + actor.token());
             headers.forEach(req::header);
+        if (headers.keySet().stream().noneMatch(k -> "If-Match".equalsIgnoreCase(k))) P03TestTemplateHelper.attachCruiseIfMatch(req, jdbc, method, path);
             HttpRequest.BodyPublisher pub = body == null
                     ? HttpRequest.BodyPublishers.noBody()
                     : HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body));
