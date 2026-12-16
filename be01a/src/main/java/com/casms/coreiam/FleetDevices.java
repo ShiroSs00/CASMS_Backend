@@ -62,7 +62,22 @@ class FleetDevices {
             throw error(CONFLICT);
         }
         if (next != DeviceStatus.ACTIVE) {
-            closeCurrent(id, ship, actor.id(), databaseTime());
+            OffsetDateTime at = databaseTime();
+            closeCurrent(id, ship, actor.id(), at);
+            // CLEAN03-07: revoke active credentials and offline sessions when device becomes INACTIVE or RETIRED
+            store.jdbc.update("""
+                    UPDATE casms_core.pos_device_credential
+                    SET status = 'REVOKED', revoked_at = ?
+                    WHERE device_id = ? AND ship_id = ? AND status = 'ACTIVE'
+                    """, at, id, ship);
+            store.jdbc.update("""
+                    UPDATE casms_core.offline_session
+                    SET status = 'REVOKED'
+                    WHERE device_id = ? AND status = 'ACTIVE'
+                    """, id);
+            if (next == DeviceStatus.RETIRED) {
+                store.jdbc.update("DELETE FROM casms_core.pos_device_offering_scope WHERE device_id = ?", id);
+            }
         }
         store.changed(store.jdbc.update("""
                 UPDATE casms_core.pos_device SET status = ?, updated_by = ?
@@ -125,6 +140,14 @@ class FleetDevices {
                 INSERT INTO casms_core.pos_placement(id, device_id, ship_id, ship_area_id, placed_at, placed_by)
                 VALUES (?, ?, ?, ?, ?, ?)
                 """, placement, id, ship, area, at, actor.id());
+        // CLEAN03-07: prune any offering scopes not placed in the new ship_area_id so moved POS cannot serve old area
+        store.jdbc.update("""
+                DELETE FROM casms_core.pos_device_offering_scope s
+                WHERE s.device_id = ? AND NOT EXISTS (
+                    SELECT 1 FROM casms_core.offering_placement op
+                    WHERE op.offering_id = s.offering_id AND op.ship_id = ? AND op.ship_area_id = ?
+                )
+                """, id, ship, area);
         store.changed(store.jdbc.update("""
                 UPDATE casms_core.pos_device SET updated_by = ? WHERE id = ? AND ship_id = ? AND revision = ?
                 """, actor.id(), id, ship, body.revision()));
@@ -132,7 +155,7 @@ class FleetDevices {
     }
 
     private void readScope(CorePrincipal actor, UUID ship) {
-        store.authorize(actor, OPERATIONS_MANAGER, SHIP_MANAGER);
+        store.authorize(actor, OPERATIONS_MANAGER, SHIP_MANAGER, STAFF_MANAGER, ACTIVITY_SERVICE_MANAGER);
         fleet.authorizeShip(actor, ship);
         fleet.ship(ship);
     }

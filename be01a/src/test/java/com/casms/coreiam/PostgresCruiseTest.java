@@ -66,18 +66,18 @@ class PostgresCruiseTest {
         String shipId = ship.path("id").asText();
 
         // 2. Cabin Types & Physical Ship Cabins
-        var stdType = expect("POST", "/api/cabin-types", opsMaker,
+        var stdType = expect("POST", "/api/cabin-types", admin,
                 Map.of("code", code("STD"), "name", "Standard Ocean", "minOccupancy", 1, "maxOccupancy", 2), 201);
-        var steType = expect("POST", "/api/cabin-types", opsMaker,
+        var steType = expect("POST", "/api/cabin-types", admin,
                 Map.of("code", code("STE"), "name", "Royal Suite", "minOccupancy", 1, "maxOccupancy", 2), 201);
         String stdId = stdType.path("id").asText();
         String steId = steType.path("id").asText();
 
-        expect("POST", "/api/ships/" + shipId + "/cabins", opsMaker,
+        expect("POST", "/api/ships/" + shipId + "/cabins", shipManager,
                 Map.of("cabinTypeId", stdId, "deckCode", "D1", "code", "C101"), 201);
-        expect("POST", "/api/ships/" + shipId + "/cabins", opsMaker,
+        expect("POST", "/api/ships/" + shipId + "/cabins", shipManager,
                 Map.of("cabinTypeId", stdId, "deckCode", "D1", "code", "C102"), 201);
-        expect("POST", "/api/ships/" + shipId + "/cabins", opsMaker,
+        expect("POST", "/api/ships/" + shipId + "/cabins", shipManager,
                 Map.of("cabinTypeId", steId, "deckCode", "D1", "code", "S201"), 201);
         assertThat(expect("GET", "/api/ships/" + shipId + "/cabins", opsMaker, null, 200).size()).isEqualTo(3);
 

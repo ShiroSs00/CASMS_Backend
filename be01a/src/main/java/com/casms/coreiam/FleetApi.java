@@ -1,6 +1,7 @@
 package com.casms.coreiam;
 
 import java.io.IOException;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -23,14 +24,18 @@ class FleetApi {
     private final FleetShips ships;
     private final FleetLocations locations;
     private final FleetDevices devices;
+    private final FleetCapacityAndMaintenanceService capacity;
+    private final AccountService accounts;
     private final SupplierDashboardService dashboards;
 
     FleetApi(FleetModels models, FleetShips ships, FleetLocations locations, FleetDevices devices,
-             SupplierDashboardService dashboards) {
+             FleetCapacityAndMaintenanceService capacity, AccountService accounts, SupplierDashboardService dashboards) {
         this.models = models;
         this.ships = ships;
         this.locations = locations;
         this.devices = devices;
+        this.capacity = capacity;
+        this.accounts = accounts;
         this.dashboards = dashboards;
     }
 
@@ -52,6 +57,16 @@ class FleetApi {
                             @RequestParam String name,
                             @RequestPart("file") MultipartFile file) {
         return models.provisionFromBundle(actor, code, name, readBytes(file));
+    }
+
+    @GetMapping("/ship-models/{id}")
+    ModelDetail modelDetail(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id) {
+        return models.detail(actor, id);
+    }
+
+    @PostMapping("/ship-models/{id}/retire")
+    Model retireModel(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id) {
+        return models.retire(actor, id);
     }
 
     @GetMapping("/ship-models/{id}/versions")
@@ -103,9 +118,51 @@ class FleetApi {
         return ships.provision(actor, body);
     }
 
+    @GetMapping("/ships/availability")
+    List<ShipAvailabilityView> shipsAvailability(@AuthenticationPrincipal CorePrincipal actor,
+                                                 @RequestParam Instant departureAt,
+                                                 @RequestParam Instant returnAt) {
+        return capacity.listShipsAvailability(actor, departureAt, returnAt);
+    }
+
     @GetMapping("/ships/{id}")
     Ship ship(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id) {
         return ships.read(actor, id);
+    }
+
+    @GetMapping("/ships/{id}/availability")
+    ShipAvailabilityView shipAvailability(@AuthenticationPrincipal CorePrincipal actor,
+                                          @PathVariable UUID id,
+                                          @RequestParam Instant departureAt,
+                                          @RequestParam Instant returnAt) {
+        return capacity.getShipAvailability(actor, id, departureAt, returnAt);
+    }
+
+    @GetMapping("/ships/{id}/model-binding")
+    ShipModelBinding shipModelBinding(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id) {
+        return ships.modelBinding(actor, id);
+    }
+
+    @GetMapping("/ships/{id}/maintenance-blocks")
+    List<MaintenanceBlock> maintenanceBlocks(@AuthenticationPrincipal CorePrincipal actor,
+                                             @PathVariable UUID id,
+                                             @RequestParam(required = false) String status) {
+        return capacity.listMaintenanceBlocks(actor, id, status);
+    }
+
+    @PostMapping("/ships/{id}/maintenance-blocks")
+    @ResponseStatus(HttpStatus.CREATED)
+    MaintenanceBlock createMaintenanceBlock(@AuthenticationPrincipal CorePrincipal actor,
+                                            @PathVariable UUID id,
+                                            @RequestBody MaintenanceCreate body) {
+        return capacity.createMaintenanceBlock(actor, id, body);
+    }
+
+    @PostMapping("/ships/{id}/maintenance-blocks/{blockId}/cancel")
+    MaintenanceBlock cancelMaintenanceBlock(@AuthenticationPrincipal CorePrincipal actor,
+                                            @PathVariable UUID id,
+                                            @PathVariable UUID blockId) {
+        return capacity.cancelMaintenanceBlock(actor, id, blockId);
     }
 
     @PatchMapping("/ships/{id}")
@@ -136,6 +193,11 @@ class FleetApi {
     @GetMapping("/ships/{id}/areas")
     Page<Area> areas(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id, @RequestParam Map<String, String> filters) {
         return ships.areas(actor, id, filters);
+    }
+
+    @GetMapping("/ships/{id}/areas/{areaId}")
+    AreaDetail areaDetail(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id, @PathVariable UUID areaId) {
+        return ships.readArea(actor, id, areaId);
     }
 
     @PatchMapping("/ships/{id}/areas/{areaId}")
@@ -232,6 +294,20 @@ class FleetApi {
         } catch (IOException ex) {
             throw error(HttpStatus.BAD_REQUEST);
         }
+    }
+
+    @PostMapping("/fleet-capabilities/{userId}")
+    AccountService.FleetCapabilityGrantView grantFleetCapability(@AuthenticationPrincipal CorePrincipal actor,
+                                                                 @PathVariable UUID userId,
+                                                                 @RequestBody Map<String, String> body) {
+        return accounts.grantFleetCapability(actor, userId, body == null ? null : body.get("capability"));
+    }
+
+    @DeleteMapping("/fleet-capabilities/{userId}/{capability}")
+    AccountService.FleetCapabilityGrantView revokeFleetCapability(@AuthenticationPrincipal CorePrincipal actor,
+                                                                  @PathVariable UUID userId,
+                                                                  @PathVariable String capability) {
+        return accounts.revokeFleetCapability(actor, userId, capability);
     }
 
     @GetMapping("/supplier/me/dashboard")

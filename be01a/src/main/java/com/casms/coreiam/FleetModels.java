@@ -62,6 +62,85 @@ class FleetModels {
             """;
 
     @Transactional(readOnly = true)
+    ModelDetail detail(CorePrincipal actor, UUID model) {
+        authorizeModel(actor, model);
+        var m = modelRow(model);
+        long versionCount = store.jdbc.queryForObject(
+                "SELECT count(*) FROM casms_core.ship_model_version WHERE model_id = ? AND status = 'ACTIVE'",
+                Long.class, model);
+        var latestRows = store.jdbc.queryForList("""
+                SELECT
+                """ + VERSION_FIELDS + """
+                FROM casms_core.ship_model_version
+                WHERE model_id = ? AND status = 'ACTIVE'
+                ORDER BY version DESC LIMIT 1
+                """, model);
+        ModelVersion latest = latestRows.isEmpty() ? null : version(latestRows.getFirst());
+        MappingCompleteness completeness = latest == null
+                ? new MappingCompleteness(0, 0, 0, 0, 0, null, false)
+                : versionCompleteness(latest.id(), null);
+        return new ModelDetail(uuid(m, "id"), string(m, "code"), string(m, "name"), string(m, "status"),
+                latest, versionCount, completeness);
+    }
+
+    @Transactional
+    Model retire(CorePrincipal actor, UUID model) {
+        fleet.requireCapabilities(actor, FLEET_MODEL_VERSION);
+        var row = lockModelRow(model);
+        if ("RETIRED".equals(string(row, "status"))) {
+            throw error(CONFLICT);
+        }
+        long activeShips = store.jdbc.queryForObject("""
+                SELECT count(*) FROM casms_core.ship s
+                JOIN casms_core.ship_model_version v ON v.id = s.model_version_id
+                WHERE v.model_id = ? AND s.status <> 'DECOMMISSIONED'
+                """, Long.class, model);
+        if (activeShips > 0) {
+            throw error(CONFLICT);
+        }
+        long activeCruises = store.jdbc.queryForObject("""
+                SELECT count(*) FROM casms_core.cruise c
+                JOIN casms_core.ship_model_version v ON v.id = c.model_version_id
+                WHERE v.model_id = ? AND c.status IN ('DRAFT','PENDING_APPROVAL','APPROVED','IN_PROGRESS')
+                """, Long.class, model);
+        if (activeCruises > 0) {
+            throw error(CONFLICT);
+        }
+        store.changed(store.jdbc.update(
+                "UPDATE casms_core.ship_model SET status = 'RETIRED', updated_by = ? WHERE id = ? AND status = 'ACTIVE'",
+                actor.id(), model));
+        return model(modelRow(model), null);
+    }
+
+    MappingCompleteness versionCompleteness(UUID modelVersionId, UUID shipId) {
+        int deckCount = store.jdbc.queryForObject(
+                "SELECT count(*) FROM casms_core.ship_model_deck WHERE model_version_id = ?",
+                Integer.class, modelVersionId);
+        int areaCount = store.jdbc.queryForObject(
+                "SELECT count(*) FROM casms_core.ship_model_area WHERE model_version_id = ?",
+                Integer.class, modelVersionId);
+        int modelCabinCount = store.jdbc.queryForObject(
+                "SELECT count(*) FROM casms_core.ship_model_cabin WHERE model_version_id = ?",
+                Integer.class, modelVersionId);
+        var assetRows = store.jdbc.queryForList(
+                "SELECT scene_node_count FROM casms_core.ship_model_version_asset WHERE model_version_id = ?",
+                modelVersionId);
+        boolean binaryAvailable = !assetRows.isEmpty();
+        Integer sceneNodeCount = binaryAvailable ? integer(assetRows.getFirst(), "scene_node_count") : null;
+        int boundPhysical = 0;
+        int totalPhysical = 0;
+        if (shipId != null) {
+            totalPhysical = store.jdbc.queryForObject(
+                    "SELECT count(*) FROM casms_core.ship_cabin WHERE ship_id = ?", Integer.class, shipId);
+            boundPhysical = store.jdbc.queryForObject(
+                    "SELECT count(*) FROM casms_core.ship_cabin WHERE ship_id = ? AND model_cabin_code IS NOT NULL",
+                    Integer.class, shipId);
+        }
+        return new MappingCompleteness(deckCount, areaCount, modelCabinCount, boundPhysical, totalPhysical,
+                sceneNodeCount, binaryAvailable);
+    }
+
+    @Transactional(readOnly = true)
     Page<ModelVersion> versions(CorePrincipal actor, UUID model, Map<String, String> filters) {
         authorizeModel(actor, model);
         String table = "casms_core.ship_model_version";
@@ -186,6 +265,12 @@ class FleetModels {
                     VALUES (?, ?, ?, ?, ?, ?, ?, CAST(? AS jsonb), ?)
                     """, ids.get(area.code()), id, area.deckCode(), area.code(), area.name(), area.areaType().name(),
                     area.capacity(), encode(area.geometry()), ids.get(area.parentAreaCode()));
+        }
+        for (ModelCabin cabin : manifest.cabins()) {
+            store.jdbc.update("""
+                    INSERT INTO casms_core.ship_model_cabin(id, model_version_id, deck_code, code, name, geometry)
+                    VALUES (?, ?, ?, ?, ?, CAST(? AS jsonb))
+                    """, UUID.randomUUID(), id, cabin.deckCode(), cabin.code(), cabin.name(), encode(cabin.geometry()));
         }
         if (bundle != null) {
             store.jdbc.update("""

@@ -26,6 +26,21 @@ class FleetAccess {
         store.authorize(actor, OPERATIONS_MANAGER, CRUISE_MANAGER, ACTIVITY_SERVICE_MANAGER, SHIP_MANAGER, STAFF_MANAGER, FINANCE_OFFICER);
         if (actor.role() == SHIP_MANAGER) {
             assigned(actor, ship);
+        } else if (actor.role() == STAFF_MANAGER) {
+            assignedStaffShip(actor, ship);
+        }
+    }
+
+    void assignedStaffShip(CorePrincipal actor, UUID ship) {
+        if (!Boolean.TRUE.equals(store.jdbc.queryForObject("""
+                SELECT EXISTS (
+                    SELECT 1 FROM casms_core.cruise c
+                    JOIN casms_core.cruise_manager cm ON cm.cruise_id = c.id
+                    WHERE c.ship_id = ? AND cm.manager_user_id = ?
+                      AND cm.assignment_type = 'STAFF_MANAGER' AND cm.active = true
+                )
+                """, Boolean.class, ship, actor.id()))) {
+            throw error(HttpStatus.FORBIDDEN);
         }
     }
 

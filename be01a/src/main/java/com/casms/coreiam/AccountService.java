@@ -485,6 +485,57 @@ public class AccountService {
         return new AssignmentCandidatePage(items, total == null ? 0L : total, page, size);
     }
 
+    @Transactional
+    public FleetCapabilityGrantView grantFleetCapability(CorePrincipal actor, UUID targetUserId, String rawCapability) {
+        if (actor.role() != HumanRole.ADMIN) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        }
+        if (targetUserId == null || rawCapability == null || rawCapability.isBlank()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        }
+        String capability = rawCapability.trim().toUpperCase(Locale.ROOT);
+        if (!"SHIP_MANAGER_REASSIGN".equals(capability) && !"SHIP_DECOMMISSION".equals(capability)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        }
+        if (actor.id().equals(targetUserId)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        }
+        if (!lockIdentity(actor.id(), false)) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+        }
+        var target = directory.byId(targetUserId);
+        if (!"ACTIVE".equals(target.status()) || target.role() != HumanRole.OPERATIONS_MANAGER) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT);
+        }
+        jdbc.query("SELECT casms_core.grant_fleet_capability(?, ?, ?)", rs -> {}, actor.id(), targetUserId, capability);
+        var caps = jdbc.queryForList(
+                "SELECT capability FROM casms_core.fleet_capability WHERE user_id = ? ORDER BY capability",
+                String.class, targetUserId);
+        return new FleetCapabilityGrantView(targetUserId, caps);
+    }
+
+    @Transactional
+    public FleetCapabilityGrantView revokeFleetCapability(CorePrincipal actor, UUID targetUserId, String rawCapability) {
+        if (actor.role() != HumanRole.ADMIN) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        }
+        if (targetUserId == null || rawCapability == null || rawCapability.isBlank()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        }
+        String capability = rawCapability.trim().toUpperCase(Locale.ROOT);
+        if (!lockIdentity(actor.id(), false)) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+        }
+        directory.byId(targetUserId);
+        jdbc.query("SELECT casms_core.revoke_fleet_capability(?, ?, ?)", rs -> {}, actor.id(), targetUserId, capability);
+        var caps = jdbc.queryForList(
+                "SELECT capability FROM casms_core.fleet_capability WHERE user_id = ? ORDER BY capability",
+                String.class, targetUserId);
+        return new FleetCapabilityGrantView(targetUserId, caps);
+    }
+
+    public record FleetCapabilityGrantView(UUID userId, List<String> capabilities) {}
+
     public record Invitation(UUID userId, String token, Instant expiresAt) {}
 
     public record AdminUserSummary(

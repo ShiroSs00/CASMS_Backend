@@ -8997,6 +8997,17 @@
             }
           }
         ]
+      },
+      "get": {
+        "tags": [
+          "Fleet"
+        ],
+        "summary": "Get ship area detail with geometry and placement counts",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
       }
     },
     "/api/ports": {
@@ -13849,6 +13860,160 @@
           },
           "403": {
             "description": "Forbidden (role outside caller authority)"
+          }
+        }
+      }
+    },
+    "/api/ship-models/{id}": {
+      "get": {
+        "tags": [
+          "Fleet"
+        ],
+        "summary": "Get ship model detail and mapping completeness",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/ship-models/{id}/retire": {
+      "post": {
+        "tags": [
+          "Fleet"
+        ],
+        "summary": "Retire unused ship model (ADMIN)",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/ships/availability": {
+      "get": {
+        "tags": [
+          "Fleet"
+        ],
+        "summary": "Query dynamic ship availability and capacity over interval",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/ships/{id}/availability": {
+      "get": {
+        "tags": [
+          "Fleet"
+        ],
+        "summary": "Get dynamic capacity breakdown for a ship over interval",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/ships/{id}/model-binding": {
+      "get": {
+        "tags": [
+          "Fleet"
+        ],
+        "summary": "Get 3D model binding for ship decks, areas, and cabins",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/ships/{id}/maintenance-blocks": {
+      "get": {
+        "tags": [
+          "Fleet"
+        ],
+        "summary": "List time-based maintenance blocks for a ship",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Fleet"
+        ],
+        "summary": "Schedule time-based maintenance block for ship/cabin/area",
+        "responses": {
+          "201": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/ships/{id}/maintenance-blocks/{blockId}/cancel": {
+      "post": {
+        "tags": [
+          "Fleet"
+        ],
+        "summary": "Cancel scheduled maintenance block",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/cabin-types/{id}": {
+      "patch": {
+        "tags": [
+          "Fleet"
+        ],
+        "summary": "Update cabin type name or status (ADMIN)",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/ships/{shipId}/cabins/{cabinId}": {
+      "patch": {
+        "tags": [
+          "Fleet"
+        ],
+        "summary": "Update physical ship cabin type, status, or 3D binding (SHIP_MANAGER)",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/fleet-capabilities/{userId}": {
+      "post": {
+        "tags": [
+          "Fleet"
+        ],
+        "summary": "Grant OPS fleet governance capability (ADMIN)",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/fleet-capabilities/{userId}/{capability}": {
+      "delete": {
+        "tags": [
+          "Fleet"
+        ],
+        "summary": "Revoke OPS fleet governance capability (ADMIN)",
+        "responses": {
+          "200": {
+            "description": "OK"
           }
         }
       }

@@ -687,10 +687,29 @@ class TripOperationsService {
         }
         if (body == null) throw error(BAD_REQUEST);
         store.one("SELECT id FROM casms_core.pos_device WHERE id = ? AND ship_id = ?", deviceId, shipId);
-        store.jdbc.update("DELETE FROM casms_core.pos_device_offering_scope WHERE device_id = ?", deviceId);
+        var activePlacement = store.jdbc.queryForList("""
+                SELECT ship_area_id FROM casms_core.pos_placement
+                WHERE device_id = ? AND ship_id = ? AND released_at IS NULL
+                """, deviceId, shipId);
+        UUID currentAreaId = activePlacement.isEmpty() ? null : uuid(activePlacement.getFirst(), "ship_area_id");
         List<UUID> ids = body.offeringIds() == null ? List.of() : body.offeringIds().stream().distinct().toList();
         for (UUID offId : ids) {
-            store.one("SELECT id FROM casms_core.offering WHERE id = ?", offId);
+            var off = store.one("SELECT id, location_type FROM casms_core.offering WHERE id = ?", offId);
+            if (!"ONBOARD".equals(string(off, "location_type"))) {
+                throw error(UNPROCESSABLE_ENTITY);
+            }
+            if (currentAreaId != null) {
+                long placedInArea = store.jdbc.queryForObject("""
+                        SELECT count(*) FROM casms_core.offering_placement
+                        WHERE offering_id = ? AND ship_id = ? AND ship_area_id = ?
+                        """, Long.class, offId, shipId, currentAreaId);
+                if (placedInArea == 0) {
+                    throw error(UNPROCESSABLE_ENTITY);
+                }
+            }
+        }
+        store.jdbc.update("DELETE FROM casms_core.pos_device_offering_scope WHERE device_id = ?", deviceId);
+        for (UUID offId : ids) {
             store.jdbc.update("""
                     INSERT INTO casms_core.pos_device_offering_scope(device_id, ship_id, offering_id, assigned_by)
                     VALUES (?, ?, ?, ?)

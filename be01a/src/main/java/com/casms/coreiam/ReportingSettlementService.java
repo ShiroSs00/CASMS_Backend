@@ -911,7 +911,9 @@ class ReportingSettlementService {
     ShipManagerDashboardView shipManagerDashboard(CorePrincipal actor) {
         store.authorize(actor, SHIP_MANAGER);
         var ships = store.jdbc.queryForList("""
-                SELECT s.id, s.code, s.name, s.status
+                SELECT s.id, s.code, s.name, s.status, s.model_version_id, s.operating_capacity,
+                       EXISTS (SELECT 1 FROM casms_core.ship_model_version_asset va
+                               WHERE va.model_version_id = s.model_version_id) AS binary_asset_available
                 FROM casms_core.ship s
                 WHERE casms_core.manages_ship(?, s.id)
                 ORDER BY s.name
@@ -920,14 +922,48 @@ class ReportingSettlementService {
         List<ShipManagerShipItem> items = new ArrayList<>();
         for (var s : ships) {
             UUID sid = uuid(s, "id");
+            String shipStatus = string(s, "status");
+            boolean binaryAsset = Boolean.TRUE.equals(s.get("binary_asset_available"));
             int cabs = countInt("SELECT count(*) FROM casms_core.ship_cabin WHERE ship_id = ? AND status = 'ACTIVE'", sid);
+            int inactiveCabs = countInt("SELECT count(*) FROM casms_core.ship_cabin WHERE ship_id = ? AND status <> 'ACTIVE'", sid);
+            Map<String, Integer> cabinByType = new LinkedHashMap<>();
+            for (var r : store.jdbc.queryForList("""
+                    SELECT ct.code, count(*) AS cnt
+                    FROM casms_core.ship_cabin sc
+                    JOIN casms_core.cabin_type ct ON ct.id = sc.cabin_type_id
+                    WHERE sc.ship_id = ?
+                    GROUP BY ct.code ORDER BY ct.code
+                    """, sid)) {
+                cabinByType.put(string(r, "code"), ((Number) r.get("cnt")).intValue());
+            }
+            int activeAreas = countInt("SELECT count(*) FROM casms_core.ship_area WHERE ship_id = ? AND status = 'ACTIVE'", sid);
+            int inactiveAreas = countInt("SELECT count(*) FROM casms_core.ship_area WHERE ship_id = ? AND status <> 'ACTIVE'", sid);
             int pos = countInt("SELECT count(*) FROM casms_core.pos_device WHERE ship_id = ? AND status = 'ACTIVE'", sid);
+            int inactivePos = countInt("SELECT count(*) FROM casms_core.pos_device WHERE ship_id = ? AND status = 'INACTIVE'", sid);
+            int retiredPos = countInt("SELECT count(*) FROM casms_core.pos_device WHERE ship_id = ? AND status = 'RETIRED'", sid);
             int pInsp = countInt("SELECT count(*) FROM casms_core.ship_inspection WHERE ship_id = ? AND status <> 'READY'", sid);
+            int upcomingCruises = countInt("""
+                    SELECT count(*) FROM casms_core.cruise
+                    WHERE ship_id = ? AND status IN ('DRAFT','PENDING_APPROVAL','APPROVED','IN_PROGRESS')
+                    """, sid);
+            int schedMaint = countInt("""
+                    SELECT count(*) FROM casms_core.fleet_maintenance_block
+                    WHERE ship_id = ? AND status = 'SCHEDULED'
+                    """, sid);
+            List<String> resourceBlockers = new ArrayList<>();
+            if (!"ACTIVE".equals(shipStatus)) resourceBlockers.add("SHIP_NOT_ACTIVE:" + shipStatus);
+            if (!binaryAsset) resourceBlockers.add("BINARY_3D_ASSET_MISSING");
+            if (cabs == 0) resourceBlockers.add("NO_ACTIVE_CABINS");
+            if (pInsp > 0) resourceBlockers.add("PENDING_INSPECTIONS:" + pInsp);
+            if (schedMaint > 0) resourceBlockers.add("SCHEDULED_MAINTENANCE:" + schedMaint);
+
             totalCabins += cabs;
             totalPos += pos;
             totalPendingInsp += pInsp;
-            items.add(new ShipManagerShipItem(sid, string(s, "code"), string(s, "name"), string(s, "status"),
-                    cabs, pos, pInsp));
+            items.add(new ShipManagerShipItem(sid, string(s, "code"), string(s, "name"), shipStatus,
+                    cabs, pos, pInsp, uuid(s, "model_version_id"), ((Number) s.get("operating_capacity")).intValue(), binaryAsset,
+                    inactiveCabs, cabinByType, activeAreas, inactiveAreas, inactivePos, retiredPos,
+                    upcomingCruises, schedMaint, List.copyOf(resourceBlockers)));
         }
         return new ShipManagerDashboardView(
                 meta("AS_OF", null, null, "COMPLETE", "ASSIGNED_SHIPS_ONLY"),

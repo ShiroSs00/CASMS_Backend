@@ -339,8 +339,73 @@ class ShipModelMapping {
     private UUID createdBy;
     @Column(name = "created_at", nullable = false)
     private Instant createdAt;
+    @Column(name = "updated_by")
+    private UUID updatedBy;
+    @Column(name = "updated_at", nullable = false)
+    private Instant updatedAt;
 
     protected ShipModelMapping() {}
+}
+
+@Entity
+@Table(schema = "casms_core", name = "ship_model_cabin")
+class ShipModelCabinMapping {
+    @Id
+    @Column(name = "id", nullable = false)
+    private UUID id;
+    @Column(name = "model_version_id", nullable = false)
+    private UUID modelVersionId;
+    @Column(name = "deck_code", nullable = false, length = 60)
+    private String deckCode;
+    @Column(name = "code", nullable = false, length = 60)
+    private String code;
+    @Column(name = "name", nullable = false, length = 200)
+    private String name;
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "geometry", nullable = false)
+    private JsonNode geometry;
+
+    protected ShipModelCabinMapping() {}
+}
+
+@Entity
+@Table(schema = "casms_core", name = "fleet_maintenance_block")
+class FleetMaintenanceBlockMapping {
+    @Id
+    @Column(name = "id", nullable = false)
+    private UUID id;
+    @Column(name = "ship_id", nullable = false)
+    private UUID shipId;
+    @Column(name = "scope_type", nullable = false, length = 16)
+    private String scopeType;
+    @Column(name = "ship_cabin_id")
+    private UUID shipCabinId;
+    @Column(name = "ship_area_id")
+    private UUID shipAreaId;
+    @Column(name = "starts_at", nullable = false)
+    private Instant startsAt;
+    @Column(name = "ends_at", nullable = false)
+    private Instant endsAt;
+    @Column(name = "reason", nullable = false, length = 1000)
+    private String reason;
+    @Column(name = "status", nullable = false, length = 16)
+    private String status;
+    @Column(name = "revision", nullable = false)
+    private Long revision;
+    @Column(name = "created_by", nullable = false)
+    private UUID createdBy;
+    @Column(name = "created_at", nullable = false)
+    private Instant createdAt;
+    @Column(name = "updated_by", nullable = false)
+    private UUID updatedBy;
+    @Column(name = "updated_at", nullable = false)
+    private Instant updatedAt;
+    @Column(name = "cancelled_by")
+    private UUID cancelledBy;
+    @Column(name = "cancelled_at")
+    private Instant cancelledAt;
+
+    protected FleetMaintenanceBlockMapping() {}
 }
 
 @Entity

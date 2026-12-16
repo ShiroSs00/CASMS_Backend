@@ -69,14 +69,14 @@ class PostgresH04HardeningTest {
                 "registrationNumber", s2Code, "registrationCountry", "VN",
                 "operatingCapacity", 40, "managerUserId", sm2.id().toString(), "reason", "H04"), 201).path("id").asText());
 
-        UUID ct1 = UUID.fromString(expect("POST", "/api/cabin-types", ops1,
+        UUID ct1 = UUID.fromString(expect("POST", "/api/cabin-types", admin,
                 Map.of("code", code("STD"), "name", "Std", "minOccupancy", 1, "maxOccupancy", 2), 201).path("id").asText());
-        UUID ct2 = UUID.fromString(expect("POST", "/api/cabin-types", ops1,
+        UUID ct2 = UUID.fromString(expect("POST", "/api/cabin-types", admin,
                 Map.of("code", code("DLX"), "name", "Dlx", "minOccupancy", 1, "maxOccupancy", 2), 201).path("id").asText());
 
-        UUID cabA = UUID.fromString(expect("POST", "/api/ships/" + shipA + "/cabins", ops1,
+        UUID cabA = UUID.fromString(expect("POST", "/api/ships/" + shipA + "/cabins", sm1,
                 Map.of("cabinTypeId", ct1.toString(), "deckCode", "D1", "code", "A101"), 201).path("id").asText());
-        UUID cabB = UUID.fromString(expect("POST", "/api/ships/" + shipB + "/cabins", ops1,
+        UUID cabB = UUID.fromString(expect("POST", "/api/ships/" + shipB + "/cabins", sm2,
                 Map.of("cabinTypeId", ct1.toString(), "deckCode", "D1", "code", "B101"), 201).path("id").asText());
 
         Instant dep = Instant.parse("2027-08-10T02:00:00Z");

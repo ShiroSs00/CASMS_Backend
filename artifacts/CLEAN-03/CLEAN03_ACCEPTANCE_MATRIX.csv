@@ -1,0 +1,13 @@
+gate,status,evidence
+CLEAN03_MODEL_ASSET_PASS,PASS,PostgresClean03FleetDynamicCapacityTest.modelAssetLifecycleAnd3DBinding + PostgresFleetTest (ZIP/GLB/SHA-256/ship_model_cabin/retire/model-binding)
+CLEAN03_SHIP_LIFECYCLE_PASS,PASS,PostgresClean03FleetDynamicCapacityTest.shipLifecycleCapabilitiesReassignmentAndDecommission (self-provision/spoof-block/capacity-guard/decommission-guard)
+CLEAN03_ASSIGNMENT_PASS,PASS,SECURITY DEFINER grant/revoke fleet capabilities + OPS reassignment + history scoping + zero direct INSERT DB privilege
+CLEAN03_CABIN_PASS,PASS,ADMIN cabin_type + SHIP_MANAGER-only ship_cabin + PATCH + 3D model_cabin_code FK + committed cruise/booking block + draft impact list
+CLEAN03_AREA_PASS,PASS,GET area detail + geometry + exclusiveOccupancy + committed cruise window guard
+CLEAN03_MAINTENANCE_PASS,PASS,fleet_maintenance_block [starts_at/ends_at) + shared advisory lock + 409 affected cruise blockers + cancel
+CLEAN03_DYNAMIC_CAPACITY_PASS,PASS,QA example (100/80/72->68->65->0) + GET /api/ships/availability & /api/ships/{id}/availability + readiness integration
+CLEAN03_POS_PASS,PASS,Move prunes stale offering scope + area placement validation + INACTIVE/RETIRED revokes credentials & offline sessions + zero retail charges
+CLEAN03_UI_API_COVERAGE_PASS,PASS,219/219 runtime OpenAPI & sequence parity + CLEAN03_UI_API_COVERAGE.csv & page-level CLEAN03_FE_HANDOFF.md
+CLEAN03_RBAC_PASS,PASS,All 9 roles verified (2 Ship Managers / 2 ships / Staff Manager cruise scoping / ADMIN no ship provision / OPS no cabin create / Passenger 403)
+CLEAN03_REGRESSION_PASS,PASS,Fresh V1-V26 79/79 PASS + Upgrade V25 (9d2cbd76) -> V26 79/79 PASS + JAR build PASS (SHA256 2D325F242E87ECDFC99CC695409DE32C15596534A464C8893A07004E27E91277)
+CLEAN03_CORE_PASS,PASS,All CLEAN-03 gates verified with 0 failures / 0 errors / 0 skips

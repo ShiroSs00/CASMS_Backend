@@ -1,0 +1,12 @@
+entity,from_state,to_state,command_endpoint,actor_role,preconditions,side_effects,terminal
+ship_model,ACTIVE,RETIRED,POST /api/ship-models/{id}/retire,ADMIN,No non-decommissioned ships and no draft/pending/approved/in-progress cruises,Sets status=RETIRED and updated_by,YES
+ship_model_version,IMPORTING,ACTIVE,POST /api/ship-models(/versions),ADMIN,Valid manifest + decks + areas (+ verified GLB if bundle),Freezes structure/decks/areas/cabins/assets immutably,YES
+ship,NONE,ACTIVE,POST /api/ships,SHIP_MANAGER,ACTIVE model/version; capacity<=model; self-assignment,Atomic ship + manager assignment + ship_area init,NO
+ship,ACTIVE/INACTIVE/MAINTENANCE,ACTIVE/INACTIVE/MAINTENANCE,PATCH /api/ships/{id},SHIP_MANAGER (assigned),capacity<=model & >=committed cruise max_passengers & >=area caps,Updates operational status/capacity,NO
+ship,ACTIVE/INACTIVE/MAINTENANCE,DECOMMISSIONED,POST /api/ships/{id}/decommission,OPERATIONS_MANAGER (SHIP_DECOMMISSION),No draft/pending/approved/in-progress cruises; all POS RETIRED; no SCHEDULED maintenance,Closes active manager assignment,YES
+ship_cabin,ACTIVE,INACTIVE/MAINTENANCE,PATCH /api/ships/{shipId}/cabins/{cabinId},SHIP_MANAGER (assigned),No APPROVED/IN_PROGRESS cruise_cabin and no active HELD/CONFIRMED booking_room,Returns affectedDraftCruiseIds,NO
+ship_area,ACTIVE,INACTIVE,PATCH /api/ships/{id}/areas/{areaId},SHIP_MANAGER (assigned),No active POS placement and no APPROVED/IN_PROGRESS offering_window,Disables area without deleting ASM placements,NO
+fleet_maintenance_block,NONE,SCHEDULED,POST /api/ships/{id}/maintenance-blocks,SHIP_MANAGER (assigned),endsAt>startsAt; no overlap with committed cruise/cabin/area window,Blocks future ship/cabin/area availability,NO
+fleet_maintenance_block,SCHEDULED,CANCELLED,POST /api/ships/{id}/maintenance-blocks/{blockId}/cancel,SHIP_MANAGER (assigned),Status is SCHEDULED,Sets cancelled_by/cancelled_at; restores availability,YES
+pos_device,ACTIVE,INACTIVE/RETIRED,PATCH /api/ships/{id}/pos-devices/{deviceId},SHIP_MANAGER (assigned),Not already RETIRED,Closes placement; revokes active credentials & offline sessions; clears scope on RETIRED,YES(RETIRED)
+pos_placement,ACTIVE,CLOSED,POST /api/ships/{id}/pos-devices/{deviceId}/placements,SHIP_MANAGER (assigned),Device/ship/area ACTIVE on same ship; new area != current,Closes old placement; opens new placement; prunes invalid offering scopes,YES(CLOSED)
