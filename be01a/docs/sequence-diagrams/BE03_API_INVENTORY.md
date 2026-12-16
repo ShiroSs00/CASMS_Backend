@@ -298,3 +298,12 @@
 | POST | /api/passenger/me/claims/verify | [p04_1-01](p04_1-01-passenger-identity-provisioning-recovery.md) |
 | GET | /api/bookings/{id}/provisioning-status | [p04_1-01](p04_1-01-passenger-identity-provisioning-recovery.md) |
 | POST | /api/internal/bookings/{id}/provisioning/retry | [p04_1-01](p04_1-01-passenger-identity-provisioning-recovery.md) |
+
+### P04.2 — Passenger Home, Scoped Trip Detail, Ship Map, 3D Asset & Activation Resend (5 operations, total 281)
+| Method | Path | Sequence Diagram |
+|---|---|---|
+| POST | /api/auth/activate-passenger/resend | [p04_2-01](p04_2-01-passenger-workspace-ship-map-usage.md) |
+| GET | /api/passenger/me/home | [p04_2-01](p04_2-01-passenger-workspace-ship-map-usage.md) |
+| GET | /api/passenger/me/trips/{bookingId} | [p04_2-01](p04_2-01-passenger-workspace-ship-map-usage.md) |
+| GET | /api/passenger/me/trips/{bookingId}/ship-map | [p04_2-01](p04_2-01-passenger-workspace-ship-map-usage.md) |
+| GET | /api/passenger/me/trips/{bookingId}/ship-map/asset | [p04_2-01](p04_2-01-passenger-workspace-ship-map-usage.md) |

@@ -1,6 +1,7 @@
 package com.casms.coreiam;
 
 import jakarta.validation.Valid;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
@@ -31,6 +32,11 @@ class PassengerIdentityApi {
     @ResponseStatus(HttpStatus.NO_CONTENT)
     void activatePassenger(@Valid @RequestBody PassengerActivationRequest body) {
         identityService.activatePassengerAccount(body);
+    }
+
+    @PostMapping("/auth/activate-passenger/resend")
+    GenericRecoveryResponse resendPassengerActivation(@Valid @RequestBody ForgotPasswordRequest body) {
+        return identityService.resendPassengerActivation(body);
     }
 
     @PostMapping("/auth/forgot-password")
@@ -67,8 +73,15 @@ class PassengerIdentityApi {
     // --- Personal Scoped Trips & Booking/Historical Claim Verification ---
 
     @GetMapping("/passenger/me/trips")
-    List<PersonalTripView> myPersonalTrips(@AuthenticationPrincipal CorePrincipal actor) {
-        return identityService.listMyPersonalTrips(actor);
+    List<PersonalTripView> myPersonalTrips(
+            @AuthenticationPrincipal CorePrincipal actor,
+            @RequestParam(required = false) String phase,
+            @RequestParam(required = false) LocalDate from,
+            @RequestParam(required = false) LocalDate to,
+            @RequestParam(required = false) String q,
+            @RequestParam(required = false) Integer page,
+            @RequestParam(required = false) Integer size) {
+        return identityService.listMyPersonalTrips(actor, phase, from, to, q, page, size);
     }
 
     @PostMapping("/passenger/me/claims/request")

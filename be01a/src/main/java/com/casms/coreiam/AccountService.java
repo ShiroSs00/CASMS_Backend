@@ -375,8 +375,19 @@ public class AccountService {
     @Transactional
     public void activate(String token, String password) {
         String tokenHash = hashToken(token);
-        UUID id = jdbc.query("SELECT user_id FROM casms_core.user_invite WHERE token_hash = ? AND expires_at > now()",
-                (rs, row) -> rs.getObject(1, UUID.class), tokenHash).stream().findFirst().orElse(null);
+        var inviteRows = jdbc.queryForList(
+                "SELECT user_id, invite_purpose FROM casms_core.user_invite WHERE token_hash = ? AND expires_at > now()",
+                tokenHash);
+        if (inviteRows.isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        }
+        String purpose = inviteRows.getFirst().get("invite_purpose") == null
+                ? "ADMIN_INVITE" : inviteRows.getFirst().get("invite_purpose").toString();
+        if ("PASSENGER_AUTO_PROVISION".equals(purpose)) {
+            // P041-R03: Auto-provisioned passengers MUST complete phone OTP activation, NEVER bypass via generic invite!
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        }
+        UUID id = (UUID) inviteRows.getFirst().get("user_id");
         if (id == null || !lockIdentity(id, true)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
         }

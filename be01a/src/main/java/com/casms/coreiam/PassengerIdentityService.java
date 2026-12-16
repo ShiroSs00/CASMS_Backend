@@ -9,14 +9,20 @@ import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.Period;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -52,6 +58,7 @@ class PassengerIdentityService {
     private final SecureRandom random = new SecureRandom();
     private final boolean demoSharedPasswordEnabled;
     private final String mobileAppDownloadUrl;
+    private final byte[] otpHmacKey;
 
     PassengerIdentityService(
             CatalogStore store,
@@ -62,6 +69,7 @@ class PassengerIdentityService {
             PassengerNotificationTransport transport,
             ObjectMapper json,
             PlatformTransactionManager txManager,
+            @Value("${coreiam.token-secret}") String tokenSecret,
             @Value("${coreiam.demo.allow-shared-passenger-password:false}") boolean demoSharedPasswordEnabled,
             @Value("${coreiam.mobile.download-url:}") String mobileAppDownloadUrl) {
         this.store = store;
@@ -73,6 +81,7 @@ class PassengerIdentityService {
         this.json = json;
         this.requiresNewTx = new TransactionTemplate(txManager);
         this.requiresNewTx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        this.otpHmacKey = (tokenSecret == null ? "fallback-otp-hmac" : tokenSecret).getBytes(StandardCharsets.UTF_8);
         this.demoSharedPasswordEnabled = demoSharedPasswordEnabled;
         this.mobileAppDownloadUrl = mobileAppDownloadUrl == null ? "" : mobileAppDownloadUrl.trim();
     }
@@ -206,6 +215,23 @@ class PassengerIdentityService {
                 """, Timestamp.from(now), Timestamp.from(now), acct.id());
     }
 
+    // P041-R02: Resend activation OTP for PENDING auto-provisioned passenger accounts (generic response, throttled!)
+    @Transactional
+    GenericRecoveryResponse resendPassengerActivation(ForgotPasswordRequest req) {
+        if (req == null) throw error(BAD_REQUEST);
+        String phone = PhoneNormalizer.normalizeRequired(req.phone());
+        var acct = directory.byNormalizedPhone(phone);
+        if (acct != null && acct.role() == PASSENGER && "PENDING".equals(acct.status())) {
+            try {
+                issueOtpChallenge(acct.id(), "ACTIVATION_VERIFY", null, "PHONE_OTP", phone);
+            } catch (PassengerNotificationTransport.ProviderNotConfiguredException ex) {
+                log.warn("Activation resend OTP skipped (provider not configured) for userId={}", acct.id());
+            }
+        }
+        return new GenericRecoveryResponse(true,
+                "If a pending passenger account matches this phone number, a fresh activation code has been dispatched.");
+    }
+
     // --- 4. Forgot Password & Reset Password (Generic Response, Zero Enumeration, Auth Version Bump) ---
 
     @Transactional
@@ -276,11 +302,22 @@ class PassengerIdentityService {
             }
             if (targetPassengerId == null) throw error(NOT_FOUND);
         } else {
-            var pax = store.one("SELECT id, contact_phone FROM casms_core.booking_passenger WHERE id = ? AND booking_id = ?",
+            var pax = store.one("SELECT id, contact_phone, date_of_birth FROM casms_core.booking_passenger WHERE id = ? AND booking_id = ?",
                     targetPassengerId, bookingId);
             var norm = PhoneNormalizer.tryNormalize(string(pax, "contact_phone"));
             if (norm.isEmpty() || !norm.get().equals(acct.normalizedPhone())) {
                 throw error(FORBIDDEN);
+            }
+        }
+
+        // P041-R04: Verify identity consistency (DOB match against profile when present) before permitting historical claim!
+        var targetPaxRow = store.one("SELECT date_of_birth FROM casms_core.booking_passenger WHERE id = ?", targetPassengerId);
+        var profRows = jdbc.queryForList("SELECT date_of_birth FROM casms_core.passenger_profile WHERE user_id = ?", actor.id());
+        if (!profRows.isEmpty() && profRows.getFirst().get("date_of_birth") != null && targetPaxRow.get("date_of_birth") != null) {
+            LocalDate profDob = ((Date) profRows.getFirst().get("date_of_birth")).toLocalDate();
+            LocalDate paxDob = ((Date) targetPaxRow.get("date_of_birth")).toLocalDate();
+            if (!profDob.equals(paxDob)) {
+                throw error(CONFLICT); // Historical identity mismatch -> requires manual review
             }
         }
 
@@ -374,26 +411,29 @@ class PassengerIdentityService {
 
     void processProvisioningTaskSafe(UUID bookingId) {
         try {
-            processProvisioningForBooking(bookingId);
+            // P041-R08: Explicit TransactionTemplate(REQUIRES_NEW) avoids Spring self-invocation proxy bypass!
+            requiresNewTx.execute(st -> processProvisioningForBookingInternal(bookingId));
         } catch (Exception ex) {
             log.warn("Post-payment provisioning deferred for retry on bookingId={}: {}", bookingId, ex.getMessage());
             markTaskRetryable(bookingId, ex.getMessage());
         }
     }
 
-    @Transactional(propagation = Propagation.REQUIRES_NEW)
     void markTaskRetryable(UUID bookingId, String reason) {
         String sanitized = reason == null ? "Provisioning error" : reason.substring(0, Math.min(390, reason.length()));
-        jdbc.update("""
+        requiresNewTx.executeWithoutResult(st -> jdbc.update("""
                 UPDATE casms_core.passenger_provisioning_task
                 SET status = 'FAILED_RETRYABLE', attempt_count = attempt_count + 1,
                     last_error = ?, last_attempt_at = ?
                 WHERE booking_id = ? AND status <> 'COMPLETED'
-                """, sanitized, Timestamp.from(clock.now()), bookingId);
+                """, sanitized, Timestamp.from(clock.now()), bookingId));
     }
 
-    @Transactional(propagation = Propagation.REQUIRES_NEW)
     BookingProvisioningStatusView processProvisioningForBooking(UUID bookingId) {
+        return requiresNewTx.execute(st -> processProvisioningForBookingInternal(bookingId));
+    }
+
+    private BookingProvisioningStatusView processProvisioningForBookingInternal(UUID bookingId) {
         jdbc.queryForObject("SELECT pg_advisory_xact_lock(hashtextextended('casms-prov:' || ?, 0))",
                 Object.class, bookingId.toString());
 
@@ -429,6 +469,9 @@ class PassengerIdentityService {
                 """, bookingId);
 
         List<Map<String, Object>> emailSummaryPassengers = new ArrayList<>();
+        Set<UUID> claimedUsersInBooking = new HashSet<>();
+        LocalDate departureDate = ((Timestamp) b.get("departure_at")).toInstant()
+                .atZone(ZoneId.of("Asia/Ho_Chi_Minh")).toLocalDate();
 
         for (var p : passengers) {
             UUID paxId = uuid(p, "id");
@@ -436,33 +479,52 @@ class PassengerIdentityService {
             LocalDate dob = ((Date) p.get("date_of_birth")).toLocalDate();
             String nat = string(p, "nationality");
             String rawPhone = string(p, "contact_phone");
+            boolean hasRawPhone = rawPhone != null && !rawPhone.isBlank();
             String normPhone = PhoneNormalizer.tryNormalize(rawPhone).orElse(null);
 
             // Idempotency: check if an effective link already exists for this booking_passenger
             var existingLink = jdbc.queryForList("""
-                    SELECT link_kind, link_status, provisioning_status, normalized_phone_snapshot
+                    SELECT linked_user_id, link_kind, link_status, provisioning_status, normalized_phone_snapshot
                     FROM casms_core.booking_passenger_account_link
                     WHERE booking_passenger_id = ? AND link_status IN ('PENDING_VERIFICATION','ACTIVE','IDENTITY_CONFLICT')
                     """, paxId);
             if (!existingLink.isEmpty()) {
                 var el = existingLink.getFirst();
+                UUID existingUid = uuid(el, "linked_user_id");
+                if (existingUid != null) claimedUsersInBooking.add(existingUid);
                 emailSummaryPassengers.add(sanitizedEmailPassenger(fullName, string(el, "normalized_phone_snapshot"),
                         string(el, "provisioning_status")));
                 continue;
             }
 
             if (normPhone == null) {
-                // Case 1: Child / Managed Companion (no personal phone -> NO fake app_user!)
-                jdbc.update("""
-                        INSERT INTO casms_core.booking_passenger_account_link(
-                            id, booking_id, booking_passenger_id, cruise_id, linked_user_id,
-                            managed_by_booker_id, normalized_phone_snapshot, link_kind, link_status,
-                            provisioning_status, provenance, verified_at, created_at, updated_at)
-                        VALUES (?, ?, ?, ?, NULL, ?, NULL, 'MANAGED_COMPANION', 'ACTIVE',
-                                'MANAGED_COMPANION', 'PAYMENT_CONFIRMATION', ?, ?, ?)
-                        """, UUID.randomUUID(), bookingId, paxId, cruiseId, bookerId,
-                        Timestamp.from(now), Timestamp.from(now), Timestamp.from(now));
-                emailSummaryPassengers.add(sanitizedEmailPassenger(fullName, null, "MANAGED_COMPANION"));
+                int ageAtDeparture = Period.between(dob, departureDate).getYears();
+                if (!hasRawPhone && ageAtDeparture < 18) {
+                    // P041-R05: Child (< 18) without personal phone -> MANAGED_COMPANION (zero fake app_user!)
+                    jdbc.update("""
+                            INSERT INTO casms_core.booking_passenger_account_link(
+                                id, booking_id, booking_passenger_id, cruise_id, linked_user_id,
+                                managed_by_booker_id, normalized_phone_snapshot, link_kind, link_status,
+                                provisioning_status, provenance, verified_at, created_at, updated_at)
+                            VALUES (?, ?, ?, ?, NULL, ?, NULL, 'MANAGED_COMPANION', 'ACTIVE',
+                                    'MANAGED_COMPANION', 'PAYMENT_CONFIRMATION', ?, ?, ?)
+                            """, UUID.randomUUID(), bookingId, paxId, cruiseId, bookerId,
+                            Timestamp.from(now), Timestamp.from(now), Timestamp.from(now));
+                    emailSummaryPassengers.add(sanitizedEmailPassenger(fullName, null, "MANAGED_COMPANION"));
+                } else {
+                    // P041-R05: Adult without phone OR invalid phone -> UNLINKED_ADULT (NEVER auto-managed child, zero fake account!)
+                    String note = hasRawPhone ? "Invalid contact phone format" : "Adult passenger without personal phone";
+                    jdbc.update("""
+                            INSERT INTO casms_core.booking_passenger_account_link(
+                                id, booking_id, booking_passenger_id, cruise_id, linked_user_id,
+                                managed_by_booker_id, normalized_phone_snapshot, link_kind, link_status,
+                                provisioning_status, provenance, conflict_reason, created_at, updated_at)
+                            VALUES (?, ?, ?, ?, NULL, NULL, NULL, 'UNLINKED_ADULT', 'PENDING_VERIFICATION',
+                                    'VERIFICATION_REQUIRED', 'PAYMENT_CONFIRMATION', ?, ?, ?)
+                            """, UUID.randomUUID(), bookingId, paxId, cruiseId, note,
+                            Timestamp.from(now), Timestamp.from(now));
+                    emailSummaryPassengers.add(sanitizedEmailPassenger(fullName, null, "VERIFICATION_REQUIRED"));
+                }
                 continue;
             }
 
@@ -471,7 +533,18 @@ class PassengerIdentityService {
                     Object.class, normPhone);
 
             if (bookerPhone != null && bookerPhone.equals(normPhone)) {
-                // Case 2: Booker Self
+                // P041-R06 & R09: Verify booker DOB consistency & prevent linking booker to multiple passengers in same booking!
+                var bookerProf = jdbc.queryForList(
+                        "SELECT date_of_birth FROM casms_core.passenger_profile WHERE user_id = ?", bookerId);
+                boolean dobMismatch = !bookerProf.isEmpty() && bookerProf.getFirst().get("date_of_birth") != null
+                        && !((Date) bookerProf.getFirst().get("date_of_birth")).toLocalDate().equals(dob);
+                if (dobMismatch || !claimedUsersInBooking.add(bookerId)) {
+                    insertConflictLink(bookingId, paxId, cruiseId, normPhone,
+                            dobMismatch ? "Booker phone entered on passenger with different date of birth"
+                                    : "Duplicate passenger sharing booker phone in same booking", now);
+                    emailSummaryPassengers.add(sanitizedEmailPassenger(fullName, normPhone, "IDENTITY_CONFLICT"));
+                    continue;
+                }
                 jdbc.update("""
                         INSERT INTO casms_core.booking_passenger_account_link(
                             id, booking_id, booking_passenger_id, cruise_id, linked_user_id,
@@ -487,6 +560,12 @@ class PassengerIdentityService {
 
             var existingUser = directory.byNormalizedPhone(normPhone);
             if (existingUser != null) {
+                if (!claimedUsersInBooking.add(existingUser.id())) {
+                    insertConflictLink(bookingId, paxId, cruiseId, normPhone,
+                            "Duplicate passenger sharing the same phone in one booking", now);
+                    emailSummaryPassengers.add(sanitizedEmailPassenger(fullName, normPhone, "IDENTITY_CONFLICT"));
+                    continue;
+                }
                 // Case 3: Existing Account Reuse or Conflict (NEVER reset password, NEVER auto-enable DISABLED, NEVER touch non-PASSENGER!)
                 if (existingUser.role() != PASSENGER) {
                     insertConflictLink(bookingId, paxId, cruiseId, normPhone,
@@ -549,10 +628,11 @@ class PassengerIdentityService {
                         VALUES (?, ?, ?, ?)
                         """, newUserId, fullName, Date.valueOf(dob), nat);
 
-                // Reuse existing user_invite table with cryptographically secure one-time hashed token
+                // Reuse existing user_invite table with PASSENGER_AUTO_PROVISION purpose (blocks generic /api/auth/activate bypass!)
                 String inviteSecret = randomUrlToken();
-                jdbc.update("INSERT INTO casms_core.user_invite(token_hash, user_id, expires_at) VALUES (?, ?, ?)",
+                jdbc.update("INSERT INTO casms_core.user_invite(token_hash, user_id, expires_at, invite_purpose) VALUES (?, ?, ?, 'PASSENGER_AUTO_PROVISION')",
                         sha256Hex(inviteSecret), newUserId, Timestamp.from(now.plus(Duration.ofHours(24))));
+                claimedUsersInBooking.add(newUserId);
 
                 jdbc.update("""
                         INSERT INTO casms_core.booking_passenger_account_link(
@@ -675,9 +755,22 @@ class PassengerIdentityService {
 
     @Transactional(readOnly = true)
     List<PersonalTripView> listMyPersonalTrips(CorePrincipal actor) {
+        return listMyPersonalTrips(actor, null, null, null, null, null, null);
+    }
+
+    @Transactional(readOnly = true)
+    List<PersonalTripView> listMyPersonalTrips(CorePrincipal actor, String phase, LocalDate from, LocalDate to,
+                                               String q, Integer page, Integer size) {
         store.authorize(actor, PASSENGER);
-        // Fetch all bookings where actor is either booker OR has an ACTIVE personal passenger link!
-        var rows = jdbc.queryForList("""
+        if (from != null && to != null && from.isAfter(to)) throw error(BAD_REQUEST);
+        if (page != null && page < 0) throw error(BAD_REQUEST);
+        if (size != null && (size <= 0 || size > 100)) throw error(BAD_REQUEST);
+        String normPhase = (phase == null || phase.isBlank()) ? null : phase.trim().toUpperCase(Locale.ROOT);
+        if (normPhase != null && !Set.of("UPCOMING", "IN_PROGRESS", "COMPLETED", "CANCELLED").contains(normPhase)) {
+            throw error(BAD_REQUEST);
+        }
+
+        StringBuilder sql = new StringBuilder("""
                 SELECT DISTINCT b.id AS booking_id, b.booking_code, b.booker_user_id,
                        c.id AS cruise_id, c.code AS cruise_code, c.title AS cruise_title, c.status AS cruise_status,
                        c.departure_at, c.return_at, c.ship_id, c.model_version_id, s.name AS ship_name
@@ -688,8 +781,40 @@ class PassengerIdentityService {
                   ON l.booking_id = b.id AND l.linked_user_id = ? AND l.link_status = 'ACTIVE'
                 WHERE b.booking_status = 'CONFIRMED'
                   AND (b.booker_user_id = ? OR l.id IS NOT NULL)
-                ORDER BY c.departure_at DESC, b.booking_code ASC
-                """, actor.id(), actor.id());
+                """);
+        List<Object> params = new ArrayList<>();
+        params.add(actor.id());
+        params.add(actor.id());
+        if ("UPCOMING".equals(normPhase)) {
+            sql.append(" AND c.status = 'APPROVED'");
+        } else if (normPhase != null) {
+            sql.append(" AND c.status = ?");
+            params.add(normPhase);
+        }
+        if (from != null) {
+            sql.append(" AND c.departure_at >= ?");
+            params.add(Timestamp.from(from.atStartOfDay(ZoneId.of("Asia/Ho_Chi_Minh")).toInstant()));
+        }
+        if (to != null) {
+            sql.append(" AND c.departure_at < ?");
+            params.add(Timestamp.from(to.plusDays(1).atStartOfDay(ZoneId.of("Asia/Ho_Chi_Minh")).toInstant()));
+        }
+        if (q != null && !q.isBlank()) {
+            String pat = "%" + q.trim().toLowerCase(Locale.ROOT) + "%";
+            sql.append(" AND (lower(c.title) LIKE ? OR lower(c.code) LIKE ? OR lower(b.booking_code) LIKE ?)");
+            params.add(pat);
+            params.add(pat);
+            params.add(pat);
+        }
+        sql.append(" ORDER BY c.departure_at DESC, b.booking_code ASC");
+        if (page != null || size != null) {
+            int p = page == null ? 0 : page;
+            int s = size == null ? 20 : size;
+            sql.append(" LIMIT ? OFFSET ?");
+            params.add(s);
+            params.add(p * s);
+        }
+        var rows = jdbc.queryForList(sql.toString(), params.toArray());
 
         List<PersonalTripView> out = new ArrayList<>();
         for (var r : rows) {
@@ -801,6 +926,23 @@ class PassengerIdentityService {
     private IssuedChallenge issueOtpChallenge(UUID userId, String purpose, UUID targetRefId,
                                               String channel, String destination) {
         Instant now = clock.now();
+        Instant windowStart = now.minus(Duration.ofMinutes(15));
+        // P041-R07: Enforce resend throttling (max 3 challenges/15m) & never let resend reset a recent LOCKED challenge!
+        Long lockedRecent = jdbc.queryForObject("""
+                SELECT count(*) FROM casms_core.identity_verification_challenge
+                WHERE user_id = ? AND purpose = ? AND status = 'LOCKED' AND created_at >= ?
+                """, Long.class, userId, purpose, Timestamp.from(windowStart));
+        if (lockedRecent != null && lockedRecent > 0) {
+            throw error(TOO_MANY_REQUESTS);
+        }
+        Long issuedRecent = jdbc.queryForObject("""
+                SELECT count(*) FROM casms_core.identity_verification_challenge
+                WHERE user_id = ? AND purpose = ? AND created_at >= ?
+                """, Long.class, userId, purpose, Timestamp.from(windowStart));
+        if (issuedRecent != null && issuedRecent >= 3) {
+            throw error(TOO_MANY_REQUESTS);
+        }
+
         Instant expiresAt = now.plus(Duration.ofMinutes(10));
         // Expire any previous ACTIVE challenge for same (user, purpose, targetRefId)
         if (targetRefId == null) {
@@ -826,7 +968,7 @@ class PassengerIdentityService {
                     id, user_id, purpose, target_ref_id, channel, destination_masked,
                     code_hash, attempt_count, max_attempts, status, expires_at, created_at)
                 VALUES (?, ?, ?, ?, ?, ?, ?, 0, 5, 'ACTIVE', ?, ?)
-                """, chId, userId, purpose, targetRefId, channel, masked, sha256Hex(otp),
+                """, chId, userId, purpose, targetRefId, channel, masked, hmacOtp(chId, otp),
                 Timestamp.from(expiresAt), Timestamp.from(now));
 
         transport.sendOtp(chId, channel, destination, purpose, otp);
@@ -869,7 +1011,7 @@ class PassengerIdentityService {
                 jdbc.update("UPDATE casms_core.identity_verification_challenge SET status = 'LOCKED' WHERE id = ?", chId);
                 return TOO_MANY_REQUESTS;
             }
-            String providedHash = sha256Hex(plainCode.trim());
+            String providedHash = hmacOtp(chId, plainCode.trim());
             String expectedHash = string(ch, "code_hash");
             if (!MessageDigest.isEqual(providedHash.getBytes(StandardCharsets.UTF_8), expectedHash.getBytes(StandardCharsets.UTF_8))) {
                 int nextAttempts = attempts + 1;
@@ -985,6 +1127,17 @@ class PassengerIdentityService {
         byte[] bytes = new byte[32];
         random.nextBytes(bytes);
         return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+    }
+
+    private String hmacOtp(UUID challengeId, String otp) {
+        try {
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(otpHmacKey, "HmacSHA256"));
+            byte[] out = mac.doFinal((challengeId + ":" + otp).getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(out);
+        } catch (Exception ex) {
+            throw new IllegalStateException(ex);
+        }
     }
 
     private static String sha256Hex(String input) {

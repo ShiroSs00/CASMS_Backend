@@ -55,6 +55,7 @@ class CoreSecurity {
                         .dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/auth/register", "/api/auth/register-phone",
                                 "/api/auth/login", "/api/auth/activate", "/api/auth/activate-passenger",
+                                "/api/auth/activate-passenger/resend",
                                 "/api/auth/forgot-password", "/api/auth/reset-password").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/public/cruises", "/api/public/cruises/*",
                                 "/api/public/cruises/*/available-cabins").permitAll()

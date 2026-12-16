@@ -1,0 +1,26 @@
+flag,status,evidence
+P04_2_RESIDUALS_PASS,PASS,P041-R01..R09 & P04-R01..R03 closed and verified in PostgresP042PassengerWorkspaceTest
+SMTP_IMPLEMENTATION_PASS,PASS,JavaMailSenderImpl SMTP mode with STARTTLS/UTF-8/10s timeouts in PassengerNotificationTransport.java
+SMTP_TEST_DELIVERY_PASS,PASS,Real JavaMail wire delivery verified against loopback ServerSocket SMTP stub
+P04_2_PROVIDER_CONFIGURATION_REQUIRED,REQUIRED_FOR_PROD,Production SMTP credentials and SMS/OTP gateway credentials externalized; default FAIL_CLOSED; TEST_MEMORY blocked in prod
+PASSENGER_ACTIVATION_ISOLATION_PASS,PASS,V34 user_invite.invite_purpose + 403 rejection on /api/auth/activate for PASSENGER_AUTO_PROVISION
+PASSENGER_ACTIVATION_RESEND_PASS,PASS,POST /api/auth/activate-passenger/resend returns 200 anti-enumeration + 429 after 3/15m
+PASSENGER_HOME_PASS,PASS,GET /api/passenger/me/home separates IN_PROGRESS currentTrip from APPROVED nearestUpcomingTrip
+PASSENGER_TRIP_HISTORY_PASS,PASS,GET /api/passenger/me/trips supports phase/from/to/q/page/size with historical snapshot isolation
+PASSENGER_TRIP_DETAIL_PASS,PASS,GET /api/passenger/me/trips/{bookingId} enforces participant/booker isolation with zero cost/PII/payment leakage
+PASSENGER_ITINERARY_ACTUALS_PASS,PASS,Reads cruise_port planned schedule + actual_stop_event (actual_at ACTUAL_ARRIVAL/ACTUAL_DEPARTURE)
+PASSENGER_ENTITLEMENT_PROVENANCE_PASS,PASS,V34 benefit_snapshot_provenance (APPROVAL_FREEZE/V32_BACKFILL) + frozen deck/area IDs
+PASSENGER_MENU_INFORMATIONAL_PASS,PASS,Menus labeled CURRENT_INFORMATIONAL; unit_cost_vnd and internal pricing strictly omitted
+PASSENGER_COMPANION_PRIVACY_PASS,PASS,travelCompanions strips phone/email/ID/QR; managedCompanions visible to booker only
+PASSENGER_ADULT_UNLINKED_PASS,PASS,V34 UNLINKED_ADULT + VERIFICATION_REQUIRED for adults >=18 without phone (never MANAGED_COMPANION)
+PASSENGER_DUPLICATE_USER_GUARD_PASS,PASS,V34 uq_bpal_one_active_user_per_booking + IDENTITY_CONFLICT on duplicate phone in same booking
+PASSENGER_SHIP_MAP_PASS,PASS,GET /api/passenger/me/trips/{bookingId}/ship-map pinned to cruise.model_version_id; shore separated from decks
+PASSENGER_3D_ASSET_FAIL_CLOSED_PASS,PASS,V34 passenger_safe DEFAULT false -> 409 CONFLICT when false; 200 model/gltf-binary + ETag + X-Asset-Sha256 when true
+PASSENGER_USAGE_ATTENDANCE_PASS,PASS,Excludes reversed=true service_usage_event; includes activity_attendance and honest syncCompleteness
+PASSENGER_QR_METADATA_PASS,PASS,Workspace exposes qrMetadata only; raw QR token never leaked in home/trip detail
+PASSENGER_OUTSIDER_FORBIDDEN_PASS,PASS,Unrelated passenger receives 403 on /trips/{id}, /ship-map, and /ship-map/asset
+PUBLIC_MIN_OCCUPANCY_PRICE_PASS,PASS,P04-R01 minimumEstimatedBookingPriceVnd uses MIN(roomPriceVnd + minOccupancy * minPackagePrice)
+FLYWAY_FRESH_V1_V34_PASS,PASS,106/106 tests PASS on fresh PG17; V34 checksum -778497501; 92 base tables
+FLYWAY_UPGRADE_V33_V34_PASS,PASS,106/106 tests PASS upgrading V33 (5e849125) -> V34 HEAD
+OPENAPI_SEQUENCE_PARITY_PASS,PASS,281/281 runtime HTTP operations match BE03_OPENAPI.json and BE03_API_INVENTORY.md
+EXECUTABLE_JAR_PASS,PASS,mvn -B -DskipTests package BUILD SUCCESS (casms-be01a-0.0.1-SNAPSHOT.jar)

@@ -1,0 +1,7 @@
+endpoint,PASSENGER_PARTICIPANT,PASSENGER_BOOKER,PASSENGER_OUTSIDER,INTERNAL_ROLES,ANONYMOUS
+POST /api/auth/activate-passenger/resend,ALLOW,ALLOW,ALLOW,ALLOW,ALLOW
+GET /api/passenger/me/home,ALLOW (own),ALLOW (own),ALLOW (own),DENY 403,DENY 401
+GET /api/passenger/me/trips,ALLOW (own),ALLOW (own),ALLOW (own),DENY 403,DENY 401
+GET /api/passenger/me/trips/{bookingId},ALLOW (no payment/managed children),ALLOW (includes managed children),DENY 403,DENY 403,DENY 401
+GET /api/passenger/me/trips/{bookingId}/ship-map,ALLOW (own cabin only),ALLOW (own + managed children cabins),DENY 403,DENY 403,DENY 401
+GET /api/passenger/me/trips/{bookingId}/ship-map/asset,ALLOW 200 if passenger_safe else 409,ALLOW 200 if passenger_safe else 409,DENY 403,DENY 403,DENY 401

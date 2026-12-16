@@ -1565,6 +1565,23 @@ class CruisePlanningService {
                         FROM casms_core.offering_placement op
                         WHERE op.id = co.placement_id
                     ),
+                    benefit_snapshot_provenance = 'APPROVAL_FREEZE',
+                    ship_area_id_snapshot = (
+                        SELECT op.ship_area_id FROM casms_core.offering_placement op WHERE op.id = co.placement_id
+                    ),
+                    model_area_id_snapshot = (
+                        SELECT sa.model_area_id
+                        FROM casms_core.offering_placement op
+                        JOIN casms_core.ship_area sa ON sa.id = op.ship_area_id
+                        WHERE op.id = co.placement_id
+                    ),
+                    deck_code_snapshot = (
+                        SELECT sma.deck_code
+                        FROM casms_core.offering_placement op
+                        JOIN casms_core.ship_area sa ON sa.id = op.ship_area_id
+                        JOIN casms_core.ship_model_area sma ON sma.id = sa.model_area_id
+                        WHERE op.id = co.placement_id
+                    ),
                     frozen = true
                 FROM casms_core.offering o
                 WHERE co.cruise_id = ? AND o.id = co.offering_id
@@ -1830,8 +1847,12 @@ class CruisePlanningService {
                     .filter(p -> "ACTIVE".equals(p.status()))
                     .map(ServicePackageView::unitPriceVnd)
                     .min(Long::compareTo).orElse(null);
-            Long minEstimatedBookingPrice = (minAvailableRoomPrice != null && minPackagePrice != null)
-                    ? Math.addExact(minAvailableRoomPrice, minPackagePrice) : null;
+            // P04-R01: Account for each available cabin type's minOccupancy when estimating minimum booking total!
+            Long minEstimatedBookingPrice = minPackagePrice == null ? null
+                    : cabinTypes.stream()
+                            .filter(ct -> ct.availableCabins() > 0)
+                            .map(ct -> Math.addExact(ct.roomPriceVnd(), Math.multiplyExact((long) ct.minOccupancy(), minPackagePrice)))
+                            .min(Long::compareTo).orElse(null);
 
             SaleState effectiveSaleState = (availCabins == 0 || remainingPax == 0) && rd.saleState() == SaleState.OPEN
                     ? SaleState.SOLD_OUT : rd.saleState();

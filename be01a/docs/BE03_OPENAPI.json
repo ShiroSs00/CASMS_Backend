@@ -14710,6 +14710,71 @@
           }
         }
       }
+    },
+    "/api/auth/activate-passenger/resend": {
+      "post": {
+        "tags": [
+          "Passenger Workspace"
+        ],
+        "summary": "Resend activation OTP for pending auto-provisioned passenger (generic, throttled)",
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        }
+      }
+    },
+    "/api/passenger/me/home": {
+      "get": {
+        "tags": [
+          "Passenger Workspace"
+        ],
+        "summary": "Passenger Mobile Home summary with current IN_PROGRESS trip and nearest upcoming trip",
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        }
+      }
+    },
+    "/api/passenger/me/trips/{bookingId}": {
+      "get": {
+        "tags": [
+          "Passenger Workspace"
+        ],
+        "summary": "Scoped personal trip detail: cabin, itinerary, entitlements, menus, companions, usage/attendance",
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        }
+      }
+    },
+    "/api/passenger/me/trips/{bookingId}/ship-map": {
+      "get": {
+        "tags": [
+          "Passenger Workspace"
+        ],
+        "summary": "Scoped ship deck/area map and frozen service location markers pinned to cruise model version",
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        }
+      }
+    },
+    "/api/passenger/me/trips/{bookingId}/ship-map/asset": {
+      "get": {
+        "tags": [
+          "Passenger Workspace"
+        ],
+        "summary": "Download verified passenger-safe GLB 3D ship model asset with ETag and SHA-256",
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        }
+      }
     }
   },
   "components": {
