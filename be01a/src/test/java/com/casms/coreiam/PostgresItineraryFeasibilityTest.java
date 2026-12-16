@@ -287,13 +287,14 @@ class PostgresItineraryFeasibilityTest {
         assertThat(winX.path("cruisePortId").asText()).isEqualTo(stopBId);
 
         // HITX-02: Non-adjacent stops (stopA -> stopC after B is inserted!) MUST be rejected with 400!
+        long revAfterTour = expect("GET", "/api/cruises/" + cruiseId, ops1, null, 200).path("revision").asLong();
         expect("POST", "/api/cruises/" + cruiseId + "/itinerary/insert-stop-preview", ops1, Map.of(
-                "revision", committed.path("revision").asLong(), "afterStopId", stopAId, "beforeStopId", stopCId,
+                "revision", revAfterTour, "afterStopId", stopAId, "beforeStopId", stopCId,
                 "candidatePortId", pB, "requestedStayMinutes", 60), 400);
 
         // --- Step 6: Shift Stop B arrival to 11:30 (shore window 11:45-13:30 = 105m) -> Impact Preview detects Tour X conflict! ---
         var shiftPreview = expect("POST", "/api/cruises/" + cruiseId + "/itinerary/preview", ops1, Map.of(
-                "revision", committed.path("revision").asLong(),
+                "revision", revAfterTour,
                 "stops", List.of(
                         Map.of("stopId", stopAId, "seq", 1, "portId", pA,
                                 "arrivalAt", vn(2027, 7, 10, 7, 0).toString(),
@@ -379,7 +380,7 @@ class PostgresItineraryFeasibilityTest {
         var draft2 = expect("POST", "/api/cruises", cm, Map.ofEntries(
                 Map.entry("code", code("CRDR")), Map.entry("title", "Target Draft"), Map.entry("shipId", shipId),
                 Map.entry("templateId", tplId), Map.entry("templateVersionId", tplVer.path("id").asText()),
-                Map.entry("departureAt", vn(2027, 8, 10, 7, 0).toString()), Map.entry("returnAt", vn(2027, 8, 11, 18, 0).toString()),
+                Map.entry("departureAt", vn(2027, 8, 10, 7, 0).toString()), Map.entry("returnAt", vn(2027, 8, 10, 18, 0).toString()),
                 Map.entry("saleOpenAt", vn(2027, 1, 1, 0, 0).toString()), Map.entry("saleCloseAt", vn(2027, 8, 9, 0, 0).toString()),
                 Map.entry("scopeCountry", "VN"), Map.entry("maxPassengers", 4)), 201);
         assertThatThrownBy(() -> jdbc.update(

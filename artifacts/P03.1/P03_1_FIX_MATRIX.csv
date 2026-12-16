@@ -1,0 +1,11 @@
+id,fe_mapping,area,files_changed,migration,test_method,status
+R01,FE-F01,CF-09 Tour Eligibility,ItineraryService.java;ItineraryDtos.java,None,PostgresP031ResidualHardeningTest.r01AndR02Cf09TourEligibilityAndItineraryImpact,PASS
+R02,FE-F02,CF-09 Itinerary Impact & Window Semantics,ItineraryService.java,None,PostgresP031ResidualHardeningTest.r01AndR02Cf09TourEligibilityAndItineraryImpact,PASS
+R03,-,Offering Update Integrity & Multi-Package Reprice,CruisePlanningService.java,None,PostgresP031ResidualHardeningTest.r03OfferingUpdateIntegrityAndMultiPackageReprice,PASS
+R04,FE-F03,Template Version Ownership & Materialization Rollback,ItineraryService.java;CruisePlanningService.java,V28 composite FK,PostgresP031ResidualHardeningTest.r04TemplateVersionIntegrityAndMaterializationRollback,PASS
+R05,-,Shore Terms Full Duration & Expiry,ItineraryService.java,None,PostgresP031ResidualHardeningTest.r05ShoreTermsFullDurationAndExpiry,PASS
+R06,-,Aggregate Revision Triggers & If-Match Concurrency,CruisePlanningService.java;ItineraryService.java,V28 bump triggers,PostgresP031ResidualHardeningTest.r06AggregateRevisionAndR08GoldenE2EWithSepayWebhook,PASS
+R07,-,Existing coverage_mode Semantics,P03_1_CF09_CONTRACT.md;P03_1_FE_HANDOFF.md,V27 preserved,P03_1_UPGRADE_TEST.log,PASS
+R08,-,Original AC01-AC30 Traceability & Webhook Golden E2E,PostgresP031ResidualHardeningTest.java;P03_ORIGINAL_ACCEPTANCE_TRACEABILITY.csv,None,PostgresP031ResidualHardeningTest.r06AggregateRevisionAndR08GoldenE2EWithSepayWebhook,PASS
+R09,FE-F04,Contract Documentation & Role Reconciliation,P03_UI_API_COVERAGE.csv;P03_FE_HANDOFF.md;P03_1_CONTRACT_RECONCILIATION.md;P03_1_FE_HANDOFF.md,None,PostgresP031ResidualHardeningTest.r01AndR02Cf09TourEligibilityAndItineraryImpact;PostgresFleetTest,PASS
+P04-DEP-01,FE-F05,Public Package Benefit Projection,P04_WEBBOOKING_DEPENDENCIES.md,None,N/A (Deferred to P04),DEFERRED_TO_P04

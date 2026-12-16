@@ -320,9 +320,12 @@ class PostgresP03CruisePlanningCompletionTest {
         assertThat(history.get(0).path("decision").asText()).isEqualTo("RETURNED");
         assertThat(history.get(0).path("reason").asText()).isEqualTo(returnMsg);
 
-        // CM fixes fuel cost, resubmits, OPS approves & opens sale
+        // CM fixes fuel cost (bumps cruise aggregate revision via V28!), stale rev rejected 409, fresh rev resubmits!
         expect("PATCH", "/api/cruises/" + cruiseId + "/costs/" + fuelCostId, cm, Map.of("estimatedVnd", 3_800_000L), 200);
-        rev = returned.path("revision").asLong();
+        long staleRev = returned.path("revision").asLong();
+        expect("POST", "/api/cruises/" + cruiseId + "/submit", cm, Map.of("revision", staleRev), 409);
+        rev = expect("GET", "/api/cruises/" + cruiseId, cm, null, 200).path("revision").asLong();
+        assertThat(rev).isGreaterThan(staleRev);
         JsonNode resub = expect("POST", "/api/cruises/" + cruiseId + "/submit", cm, Map.of("revision", rev), 200);
         JsonNode approved = expect("POST", "/api/cruises/" + cruiseId + "/approve", ops,
                 Map.of("revision", resub.path("revision").asLong(), "reason", "Approved"), 200);

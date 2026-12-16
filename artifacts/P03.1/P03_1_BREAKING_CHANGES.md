@@ -1,0 +1,11 @@
+# P03.1 — Breaking & Behavioral Changes From V27 (`de6b905e`)
+
+| Area | Before (V27) | After (P03.1 / V28) | FE Action Required |
+|---|---|---|---|
+| `POST /api/cruises` (`returnAt`) | Accepted any `returnAt > departureAt` even if it disagreed with 2-stop template | Multi-stop template (`stops >= 2`) requires `returnAt == computedReturnAt` (`422` otherwise); `SHIP` maintenance overlap returns `409` | Use `computedReturnAt` returned by `POST /api/cruise-templates/{id}/materialize-preview` |
+| `POST /api/cruise-templates/{id}/materialize-preview` & `POST /api/cruises` | Did not validate `templateVersionId` belonged to `templateId` | Returns `422` if version belongs to another template; `409` if version is `RETIRED` | Ensure selected version comes from `GET /api/cruise-templates/{id}/versions` |
+| `PATCH /api/cruises/{id}/offerings/{offeringId}` | Updated offering without re-validating persisted windows | Re-validates every persisted window; returns `409 OFFERING_UPDATE_WINDOW_CONFLICT` with conflicting window IDs on failure | Prompt user to adjust/remove listed conflicting windows before changing rate/placement |
+| `POST /api/cruises/{id}/offerings/{offeringId}/windows` (`ONSHORE`) | Did not check full window duration `>= requiredTourMinutes` or `shore_offering_terms` expiry | Rejects short windows (`422 TOUR_DURATION_INSUFFICIENT`) and expired terms (`422 SHORE_TERMS_EXPIRED`) | Ensure end time >= start time + `requiredTourMinutes` |
+| `cruise.revision` on DRAFT edits | Child mutations (`offerings`, `windows`, `packages`, `costs`, `teams`, `cabin-prices`) did NOT bump `cruise.revision` | `V28` triggers bump `cruise.revision` on EVERY DRAFT child mutation; optional `If-Match: "<rev>"` enforced (`409` on stale) | Reload `GET /api/cruises/{id}` before `submit` or on `409 Conflict` |
+| `GET /api/cruises/{id}/stops/{stopId}/eligible-activities` | Filtered by whole-voyage dates (hiding Day-only tours) | Additive fields: `placementId`, `candidateRateId`, `feasibleIntervalStart`, `feasibleIntervalEnd`; filters by continuous supply interval | Pass returned `placementId` & `candidateRateId` directly to `POST /offerings` |
+| `GET /api/cruises/{id}/windows/{windowId}` | Phantom entry in P03 docs only (never existed in runtime) | Removed from docs (`405` at runtime) | Read list from `GET /api/cruises/{id}/windows` and select by `id` |

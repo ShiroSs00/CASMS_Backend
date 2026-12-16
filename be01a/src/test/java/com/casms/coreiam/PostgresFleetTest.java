@@ -435,7 +435,7 @@ class PostgresFleetTest {
     void be03FlywayValidatesAllPhasesAndKeepsMigrationHistoryProtected() {
         assertThat(jdbc.queryForObject("show server_version_num", Integer.class)).isGreaterThanOrEqualTo(170000);
         assertThat(jdbc.queryForObject("select count(*) from public.flyway_schema_history where success", Integer.class))
-            .isEqualTo(27);
+            .isEqualTo(28);
         flyway.validate();
         assertThat(flyway.migrate().migrationsExecuted).isZero();
         assertThat(jdbc.queryForObject("""

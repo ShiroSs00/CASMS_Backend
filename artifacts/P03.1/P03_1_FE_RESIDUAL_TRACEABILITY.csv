@@ -1,0 +1,6 @@
+fe_id,p03_1_mapping,title,runtime_evidence,status
+FE-F01,P03.1-R01,CF-09 Scheduled Shore Activity Discovery via GET /eligible-activities,PostgresP031ResidualHardeningTest.r01AndR02Cf09TourEligibilityAndItineraryImpact,PASS
+FE-F02,P03.1-R02,Itinerary Candidate Window Semantics (KEEP / REMAP / REMOVE + CF-09),PostgresP031ResidualHardeningTest.r01AndR02Cf09TourEligibilityAndItineraryImpact,PASS
+FE-F03,P03.1-R04,Template Version Mismatch Negative HTTP Tests & Atomic Rollback,PostgresP031ResidualHardeningTest.r04TemplateVersionIntegrityAndMaterializationRollback,PASS
+FE-F04,P03.1-R09,Contract Documentation, Phantom Endpoint Removal & Commercial Role Parity,PostgresP031ResidualHardeningTest.r01AndR02Cf09TourEligibilityAndItineraryImpact;PostgresFleetTest,PASS
+FE-F05,P04-DEP-01,Public Package Benefit Projection for WebBooking,artifacts/P03.1/P04_WEBBOOKING_DEPENDENCIES.md,DEFERRED_TO_P04
