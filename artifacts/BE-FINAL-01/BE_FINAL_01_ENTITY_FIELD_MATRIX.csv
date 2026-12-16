@@ -1,0 +1,1127 @@
+table_name,column_name,data_type,is_nullable,column_default
+activity_attendance,id,uuid,NO,gen_random_uuid()
+activity_attendance,client_event_id,uuid,NO,
+activity_attendance,cruise_id,uuid,NO,
+activity_attendance,booking_id,uuid,NO,
+activity_attendance,booking_passenger_id,uuid,NO,
+activity_attendance,entitlement_id,uuid,NO,
+activity_attendance,cruise_offering_id,uuid,NO,
+activity_attendance,offering_window_id,uuid,NO,
+activity_attendance,location_context,character varying,NO,
+activity_attendance,cruise_port_id,uuid,YES,
+activity_attendance,attendance_status,character varying,NO,'ATTENDED'::character varying
+activity_attendance,actor_user_id,uuid,NO,
+activity_attendance,occurred_at,timestamp with time zone,NO,
+activity_attendance,received_at,timestamp with time zone,NO,now()
+activity_attendance,snapshot_id,uuid,YES,
+activity_attendance,payload_fingerprint,character varying,YES,
+actual_stop_event,id,uuid,NO,gen_random_uuid()
+actual_stop_event,cruise_id,uuid,NO,
+actual_stop_event,cruise_port_id,uuid,NO,
+actual_stop_event,event_type,character varying,NO,
+actual_stop_event,actual_at,timestamp with time zone,NO,
+actual_stop_event,deviates_from_plan,boolean,NO,false
+actual_stop_event,operational_note,character varying,YES,
+actual_stop_event,recorded_by,uuid,NO,
+actual_stop_event,recorded_at,timestamp with time zone,NO,now()
+app_user,id,uuid,NO,gen_random_uuid()
+app_user,username,character varying,NO,
+app_user,password_hash,character varying,YES,
+app_user,role,character varying,NO,
+app_user,status,character varying,NO,
+app_user,auth_version,bigint,NO,0
+app_user,normalized_phone,character varying,YES,
+app_user,phone_verified,boolean,NO,false
+app_user,phone_verified_at,timestamp with time zone,YES,
+booking,id,uuid,NO,gen_random_uuid()
+booking,booking_code,character varying,NO,
+booking,cruise_id,uuid,NO,
+booking,booker_user_id,uuid,NO,
+booking,service_package_id,uuid,NO,
+booking,booking_status,character varying,NO,'PENDING_PAYMENT'::character varying
+booking,payment_status,character varying,NO,'UNPAID'::character varying
+booking,passenger_count,integer,NO,
+booking,room_total_vnd,bigint,NO,
+booking,package_total_vnd,bigint,NO,
+booking,total_amount_vnd,bigint,NO,
+booking,currency,character varying,NO,'VND'::character varying
+booking,hold_expires_at,timestamp with time zone,NO,
+booking,payment_reference,character varying,NO,
+booking,idempotency_key,character varying,YES,
+booking,created_at,timestamp with time zone,NO,now()
+booking,updated_at,timestamp with time zone,NO,now()
+booking,confirmed_at,timestamp with time zone,YES,
+booking,cancelled_at,timestamp with time zone,YES,
+booking,revision,bigint,NO,0
+booking,request_fingerprint,character varying,YES,
+booking,booker_contact_email,character varying,YES,
+booking_audit_log,id,uuid,NO,gen_random_uuid()
+booking_audit_log,booking_id,uuid,NO,
+booking_audit_log,actor_user_id,uuid,YES,
+booking_audit_log,event_type,character varying,NO,
+booking_audit_log,from_status,character varying,YES,
+booking_audit_log,to_status,character varying,YES,
+booking_audit_log,detail,character varying,YES,
+booking_audit_log,created_at,timestamp with time zone,NO,now()
+booking_offering_snapshot,id,uuid,NO,gen_random_uuid()
+booking_offering_snapshot,booking_id,uuid,NO,
+booking_offering_snapshot,cruise_id,uuid,NO,
+booking_offering_snapshot,cruise_offering_id,uuid,NO,
+booking_offering_snapshot,supplier_id,uuid,NO,
+booking_offering_snapshot,contract_id,uuid,NO,
+booking_offering_snapshot,rate_id,uuid,NO,
+booking_offering_snapshot,offering_name_snapshot,character varying,NO,
+booking_offering_snapshot,unit_price_vnd,bigint,NO,
+booking_offering_snapshot,commission_rate,numeric,NO,
+booking_offering_snapshot,commission_unit_vnd,bigint,NO,
+booking_offering_snapshot,supplier_payable_unit_vnd,bigint,NO,
+booking_offering_snapshot,allocated_passengers,integer,NO,
+booking_offering_snapshot,gross_total_vnd,bigint,NO,
+booking_offering_snapshot,commission_total_vnd,bigint,NO,
+booking_offering_snapshot,supplier_payable_total_vnd,bigint,NO,
+booking_package_snapshot,id,uuid,NO,gen_random_uuid()
+booking_package_snapshot,booking_id,uuid,NO,
+booking_package_snapshot,cruise_id,uuid,NO,
+booking_package_snapshot,service_package_id,uuid,NO,
+booking_package_snapshot,package_code_snapshot,character varying,NO,
+booking_package_snapshot,package_name_snapshot,character varying,NO,
+booking_package_snapshot,unit_price_snapshot_vnd,bigint,NO,
+booking_package_snapshot,commission_unit_snapshot_vnd,bigint,NO,
+booking_package_snapshot,supplier_payable_unit_snapshot_vnd,bigint,NO,
+booking_package_snapshot,passenger_count,integer,NO,
+booking_package_snapshot,package_total_vnd,bigint,NO,
+booking_passenger,id,uuid,NO,gen_random_uuid()
+booking_passenger,booking_id,uuid,NO,
+booking_passenger,booking_room_id,uuid,NO,
+booking_passenger,full_name,character varying,NO,
+booking_passenger,date_of_birth,date,NO,
+booking_passenger,nationality,character varying,NO,
+booking_passenger,identity_document_type,character varying,YES,
+booking_passenger,identity_document_number,character varying,YES,
+booking_passenger,contact_phone,character varying,YES,
+booking_passenger,passenger_status,character varying,NO,'RESERVED'::character varying
+booking_passenger,checkin_status,character varying,NO,'NOT_CHECKED_IN'::character varying
+booking_passenger_account_link,id,uuid,NO,gen_random_uuid()
+booking_passenger_account_link,booking_id,uuid,NO,
+booking_passenger_account_link,booking_passenger_id,uuid,NO,
+booking_passenger_account_link,cruise_id,uuid,NO,
+booking_passenger_account_link,linked_user_id,uuid,YES,
+booking_passenger_account_link,managed_by_booker_id,uuid,YES,
+booking_passenger_account_link,normalized_phone_snapshot,character varying,YES,
+booking_passenger_account_link,link_kind,character varying,NO,
+booking_passenger_account_link,link_status,character varying,NO,
+booking_passenger_account_link,provisioning_status,character varying,NO,
+booking_passenger_account_link,provenance,character varying,NO,
+booking_passenger_account_link,conflict_reason,character varying,YES,
+booking_passenger_account_link,verified_at,timestamp with time zone,YES,
+booking_passenger_account_link,created_at,timestamp with time zone,NO,now()
+booking_passenger_account_link,updated_at,timestamp with time zone,NO,now()
+booking_room,id,uuid,NO,gen_random_uuid()
+booking_room,booking_id,uuid,NO,
+booking_room,cruise_id,uuid,NO,
+booking_room,cruise_cabin_id,uuid,NO,
+booking_room,cabin_type_id,uuid,NO,
+booking_room,cabin_code_snapshot,character varying,NO,
+booking_room,cabin_type_name_snapshot,character varying,NO,
+booking_room,min_occupancy_snapshot,integer,NO,
+booking_room,max_occupancy_snapshot,integer,NO,
+booking_room,room_price_snapshot_vnd,bigint,NO,
+booking_room,allocation_status,character varying,NO,'HELD'::character varying
+cabin_type,id,uuid,NO,gen_random_uuid()
+cabin_type,code,character varying,NO,
+cabin_type,name,character varying,NO,
+cabin_type,min_occupancy,integer,NO,
+cabin_type,max_occupancy,integer,NO,
+cabin_type,status,character varying,NO,'ACTIVE'::character varying
+cabin_type,revision,bigint,NO,0
+cabin_type,created_by,uuid,NO,
+cabin_type,created_at,timestamp with time zone,NO,now()
+cabin_type,updated_by,uuid,NO,
+cabin_type,updated_at,timestamp with time zone,NO,now()
+catalog_event,id,uuid,NO,gen_random_uuid()
+catalog_event,resource_type,text,NO,
+catalog_event,resource_id,uuid,NO,
+catalog_event,actor_id,uuid,YES,
+catalog_event,old_status,text,YES,
+catalog_event,new_status,text,NO,
+catalog_event,revision,bigint,NO,
+catalog_event,occurred_at,timestamp with time zone,NO,now()
+contract_offering,id,uuid,NO,gen_random_uuid()
+contract_offering,contract_id,uuid,NO,
+contract_offering,supplier_id,uuid,NO,
+contract_offering,offering_id,uuid,NO,
+contract_offering,price_vnd,numeric,NO,
+contract_offering,commission_rate,numeric,NO,
+contract_offering,effective_from,date,NO,
+contract_offering,effective_to,date,NO,
+contract_offering,revision,bigint,NO,0
+contract_offering,status,character varying,NO,'PROPOSED'::character varying
+contract_offering,proposed_by,uuid,NO,
+contract_offering,proposed_at,timestamp with time zone,NO,now()
+contract_offering,approved_by,uuid,YES,
+contract_offering,approved_at,timestamp with time zone,YES,
+contract_offering,updated_by,uuid,NO,
+contract_offering,updated_at,timestamp with time zone,NO,now()
+cruise,id,uuid,NO,gen_random_uuid()
+cruise,code,character varying,NO,
+cruise,title,character varying,NO,
+cruise,ship_id,uuid,NO,
+cruise,model_version_id,uuid,NO,
+cruise,template_id,uuid,YES,
+cruise,template_snapshot,jsonb,YES,
+cruise,departure_at,timestamp with time zone,NO,
+cruise,return_at,timestamp with time zone,NO,
+cruise,sale_open_at,timestamp with time zone,NO,
+cruise,sale_close_at,timestamp with time zone,NO,
+cruise,scope_country,character varying,NO,
+cruise,max_passengers,integer,NO,
+cruise,status,character varying,NO,'DRAFT'::character varying
+cruise,sale_control,character varying,NO,'NOT_OPEN'::character varying
+cruise,revision,bigint,NO,0
+cruise,created_by,uuid,NO,
+cruise,created_at,timestamp with time zone,NO,now()
+cruise,submitted_by,uuid,YES,
+cruise,submitted_at,timestamp with time zone,YES,
+cruise,approved_by,uuid,YES,
+cruise,approved_at,timestamp with time zone,YES,
+cruise,updated_by,uuid,NO,
+cruise,updated_at,timestamp with time zone,NO,now()
+cruise,template_version_id,uuid,YES,
+cruise,actual_departure_at,timestamp with time zone,YES,
+cruise,actual_return_at,timestamp with time zone,YES,
+cruise,started_by,uuid,YES,
+cruise,completed_by,uuid,YES,
+cruise_cabin,id,uuid,NO,gen_random_uuid()
+cruise_cabin,cruise_id,uuid,NO,
+cruise_cabin,ship_cabin_id,uuid,NO,
+cruise_cabin,cabin_type_id,uuid,NO,
+cruise_cabin,cabin_code,character varying,NO,
+cruise_cabin,min_occupancy,integer,NO,
+cruise_cabin,max_occupancy,integer,NO,
+cruise_cabin,room_price_vnd,bigint,YES,
+cruise_cabin,status,character varying,NO,'PLANNED'::character varying
+cruise_cabin,ship_id,uuid,NO,
+cruise_cabin_price,id,uuid,NO,gen_random_uuid()
+cruise_cabin_price,cruise_id,uuid,NO,
+cruise_cabin_price,cabin_type_id,uuid,NO,
+cruise_cabin_price,room_price_vnd,bigint,NO,
+cruise_cabin_price,frozen,boolean,NO,false
+cruise_cabin_price,revision,bigint,NO,0
+cruise_cabin_price,updated_by,uuid,NO,
+cruise_cabin_price,updated_at,timestamp with time zone,NO,now()
+cruise_cost,id,uuid,NO,gen_random_uuid()
+cruise_cost,cruise_id,uuid,NO,
+cruise_cost,cost_group,character varying,NO,
+cruise_cost,cost_type,character varying,NO,
+cruise_cost,description,character varying,NO,
+cruise_cost,estimated_vnd,bigint,NO,
+cruise_cost,actual_vnd,bigint,YES,
+cruise_cost,derived_source,character varying,YES,
+cruise_cost,created_by,uuid,NO,
+cruise_cost,created_at,timestamp with time zone,NO,now()
+cruise_cost,verification_status,character varying,NO,'MISSING'::character varying
+cruise_cost,evidence_ref,character varying,YES,
+cruise_cost,submitted_by,uuid,YES,
+cruise_cost,submitted_at,timestamp with time zone,YES,
+cruise_cost,verified_by,uuid,YES,
+cruise_cost,verified_at,timestamp with time zone,YES,
+cruise_cost,return_reason,character varying,YES,
+cruise_cost,revision,bigint,NO,0
+cruise_cost_history,id,uuid,NO,gen_random_uuid()
+cruise_cost_history,cruise_cost_id,uuid,NO,
+cruise_cost_history,cruise_id,uuid,NO,
+cruise_cost_history,action,character varying,NO,
+cruise_cost_history,previous_actual_vnd,bigint,YES,
+cruise_cost_history,new_actual_vnd,bigint,YES,
+cruise_cost_history,previous_status,character varying,YES,
+cruise_cost_history,new_status,character varying,NO,
+cruise_cost_history,evidence_ref,character varying,YES,
+cruise_cost_history,note,character varying,YES,
+cruise_cost_history,actor_user_id,uuid,NO,
+cruise_cost_history,occurred_at,timestamp with time zone,NO,now()
+cruise_leg,id,uuid,NO,gen_random_uuid()
+cruise_leg,cruise_id,uuid,NO,
+cruise_leg,seq,integer,NO,
+cruise_leg,from_stop_id,uuid,NO,
+cruise_leg,to_stop_id,uuid,NO,
+cruise_leg,from_port_id,uuid,NO,
+cruise_leg,to_port_id,uuid,NO,
+cruise_leg,route_leg_version_id,uuid,YES,
+cruise_leg,confirmed_duration_minutes_snapshot,integer,YES,
+cruise_leg,buffer_minutes_snapshot,integer,YES,
+cruise_leg,provenance_snapshot,character varying,YES,
+cruise_leg,planned_departure_at,timestamp with time zone,NO,
+cruise_leg,planned_arrival_at,timestamp with time zone,NO,
+cruise_leg,route_status_snapshot,character varying,YES,
+cruise_leg,route_effective_from_snapshot,date,YES,
+cruise_leg,route_effective_to_snapshot,date,YES,
+cruise_leg,route_ship_id_snapshot,uuid,YES,
+cruise_leg,route_model_version_id_snapshot,uuid,YES,
+cruise_lifecycle_event,id,uuid,NO,gen_random_uuid()
+cruise_lifecycle_event,cruise_id,uuid,NO,
+cruise_lifecycle_event,event_type,character varying,NO,
+cruise_lifecycle_event,from_status,character varying,NO,
+cruise_lifecycle_event,to_status,character varying,NO,
+cruise_lifecycle_event,actor_user_id,uuid,NO,
+cruise_lifecycle_event,occurred_at,timestamp with time zone,NO,
+cruise_lifecycle_event,note,character varying,YES,
+cruise_lifecycle_event,created_at,timestamp with time zone,NO,now()
+cruise_manager,id,uuid,NO,gen_random_uuid()
+cruise_manager,cruise_id,uuid,NO,
+cruise_manager,manager_user_id,uuid,NO,
+cruise_manager,assigned_by,uuid,NO,
+cruise_manager,assigned_at,timestamp with time zone,NO,now()
+cruise_manager,active,boolean,NO,true
+cruise_manager,assignment_type,character varying,NO,'ACTIVITY_SERVICE_MANAGER'::character varying
+cruise_manager,revoked_at,timestamp with time zone,YES,
+cruise_manager,revoked_by,uuid,YES,
+cruise_offering,id,uuid,NO,gen_random_uuid()
+cruise_offering,cruise_id,uuid,NO,
+cruise_offering,offering_id,uuid,NO,
+cruise_offering,placement_id,uuid,YES,
+cruise_offering,source_kind,character varying,NO,
+cruise_offering,supplier_id,uuid,YES,
+cruise_offering,contract_id,uuid,YES,
+cruise_offering,rate_id,uuid,YES,
+cruise_offering,menu_id,uuid,YES,
+cruise_offering,offering_name,character varying,NO,
+cruise_offering,price_per_passenger_vnd,bigint,NO,
+cruise_offering,commission_rate,numeric,NO,
+cruise_offering,frozen,boolean,NO,false
+cruise_offering,created_by,uuid,NO,
+cruise_offering,created_at,timestamp with time zone,NO,now()
+cruise_offering,offering_capacity_limit,integer,YES,
+cruise_offering,shore_terms_snapshot,jsonb,YES,
+cruise_offering,coverage_mode,character varying,NO,'FULL_VOYAGE'::character varying
+cruise_offering,benefit_category_snapshot,character varying,YES,
+cruise_offering,description_snapshot,text,YES,
+cruise_offering,location_summary_snapshot,character varying,YES,
+cruise_offering,usage_conditions_snapshot,character varying,YES,
+cruise_offering,benefit_snapshot_provenance,character varying,YES,
+cruise_offering,ship_area_id_snapshot,uuid,YES,
+cruise_offering,model_area_id_snapshot,uuid,YES,
+cruise_offering,deck_code_snapshot,character varying,YES,
+cruise_port,id,uuid,NO,gen_random_uuid()
+cruise_port,cruise_id,uuid,NO,
+cruise_port,seq,integer,NO,
+cruise_port,port_id,uuid,NO,
+cruise_port,country_code,character varying,NO,
+cruise_port,arrival_at,timestamp with time zone,NO,
+cruise_port,departure_at,timestamp with time zone,NO,
+cruise_port,ship_port_fee_vnd,bigint,NO,
+cruise_port,earliest_disembark_at,timestamp with time zone,YES,
+cruise_port,all_aboard_deadline_at,timestamp with time zone,YES,
+cruise_port,shore_access_applicable,boolean,NO,true
+cruise_port,disembark_prep_minutes,integer,YES,
+cruise_port,all_aboard_buffer_minutes,integer,YES,
+cruise_port,timing_source_ref,character varying,YES,
+cruise_regulation,id,uuid,NO,gen_random_uuid()
+cruise_regulation,cruise_id,uuid,NO,
+cruise_regulation,regulation_id,uuid,NO,
+cruise_regulation,regulation_code,character varying,NO,
+cruise_regulation,regulation_version,integer,NO,
+cruise_regulation,scope_kind,character varying,NO,
+cruise_regulation,title,character varying,NO,
+cruise_regulation,body,text,NO,
+cruise_review_event,id,uuid,NO,gen_random_uuid()
+cruise_review_event,cruise_id,uuid,NO,
+cruise_review_event,decision,character varying,NO,
+cruise_review_event,actor_user_id,uuid,NO,
+cruise_review_event,reviewed_revision,bigint,NO,
+cruise_review_event,reason,character varying,YES,
+cruise_review_event,created_at,timestamp with time zone,NO,now()
+cruise_sync_audit_event,id,uuid,NO,gen_random_uuid()
+cruise_sync_audit_event,cruise_id,uuid,NO,
+cruise_sync_audit_event,event_type,character varying,NO,
+cruise_sync_audit_event,actor_type,character varying,NO,
+cruise_sync_audit_event,actor_user_id,uuid,YES,
+cruise_sync_audit_event,device_id,uuid,YES,
+cruise_sync_audit_event,source_id,uuid,YES,
+cruise_sync_audit_event,review_id,uuid,YES,
+cruise_sync_audit_event,detail_json,jsonb,YES,
+cruise_sync_audit_event,note,character varying,YES,
+cruise_sync_audit_event,occurred_at,timestamp with time zone,NO,now()
+cruise_sync_source,id,uuid,NO,gen_random_uuid()
+cruise_sync_source,cruise_id,uuid,NO,
+cruise_sync_source,source_type,character varying,NO,
+cruise_sync_source,device_id,uuid,YES,
+cruise_sync_source,actor_user_id,uuid,YES,
+cruise_sync_source,latest_session_id,uuid,YES,
+cruise_sync_source,latest_snapshot_id,uuid,YES,
+cruise_sync_source,source_status,character varying,NO,'EXPECTED'::character varying
+cruise_sync_source,declared_event_count,integer,YES,
+cruise_sync_source,declared_event_ids,jsonb,YES,
+cruise_sync_source,manifest_checksum,character varying,YES,
+cruise_sync_source,acknowledged_at,timestamp with time zone,YES,
+cruise_sync_source,diagnostic_note,character varying,YES,
+cruise_sync_source,created_at,timestamp with time zone,NO,now()
+cruise_sync_source,updated_at,timestamp with time zone,NO,now()
+cruise_sync_source,origin_kind,character varying,NO,'SESSION_REGISTERED'::character varying
+cruise_sync_source,preparation_placement_id,uuid,YES,
+cruise_sync_state,cruise_id,uuid,NO,
+cruise_sync_state,sync_status,character varying,NO,'NOT_STARTED'::character varying
+cruise_sync_state,closed_at,timestamp with time zone,YES,
+cruise_sync_state,closed_by,uuid,YES,
+cruise_sync_state,closure_note,character varying,YES,
+cruise_sync_state,reopened_at,timestamp with time zone,YES,
+cruise_sync_state,reopened_by,uuid,YES,
+cruise_sync_state,reopen_reason,character varying,YES,
+cruise_sync_state,updated_at,timestamp with time zone,NO,now()
+cruise_sync_state,source_inventory_status,character varying,NO,'FROZEN'::character varying
+cruise_sync_state,inventory_frozen_at,timestamp with time zone,YES,
+cruise_sync_state,inventory_frozen_by,uuid,YES,
+cruise_sync_state,inventory_note,character varying,YES,
+cruise_team,id,uuid,NO,gen_random_uuid()
+cruise_team,cruise_id,uuid,NO,
+cruise_team,team_role,character varying,NO,
+cruise_team,supplier_id,uuid,NO,
+cruise_team,supplier_team_id,uuid,NO,
+cruise_team,contract_id,uuid,NO,
+cruise_team,headcount_info,integer,NO,
+cruise_team,billable_days,integer,NO,
+cruise_team,day_rate_vnd,bigint,NO,
+cruise_team,total_cost_vnd,bigint,NO,
+cruise_team,valid_from,date,NO,
+cruise_team,valid_to,date,NO,
+cruise_team,frozen,boolean,NO,false
+cruise_team,assigned_by,uuid,NO,
+cruise_team,assigned_at,timestamp with time zone,NO,now()
+cruise_template,id,uuid,NO,gen_random_uuid()
+cruise_template,code,character varying,NO,
+cruise_template,name,character varying,NO,
+cruise_template,duration_days,integer,NO,
+cruise_template,itinerary_snapshot,jsonb,NO,'[]'::jsonb
+cruise_template,standard_regulation_ids,jsonb,NO,'[]'::jsonb
+cruise_template,status,character varying,NO,'ACTIVE'::character varying
+cruise_template,revision,bigint,NO,0
+cruise_template,created_by,uuid,NO,
+cruise_template,created_at,timestamp with time zone,NO,now()
+cruise_template,updated_by,uuid,NO,
+cruise_template,updated_at,timestamp with time zone,NO,now()
+cruise_template_version,id,uuid,NO,gen_random_uuid()
+cruise_template_version,template_id,uuid,NO,
+cruise_template_version,version,integer,NO,
+cruise_template_version,duration_days,integer,NO,
+cruise_template_version,duration_nights,integer,NO,
+cruise_template_version,stops_json,jsonb,NO,
+cruise_template_version,legs_json,jsonb,NO,'[]'::jsonb
+cruise_template_version,standard_regulation_ids,jsonb,NO,'[]'::jsonb
+cruise_template_version,status,character varying,NO,'ACTIVE'::character varying
+cruise_template_version,source_reference,character varying,YES,
+cruise_template_version,created_by,uuid,NO,
+cruise_template_version,created_at,timestamp with time zone,NO,now()
+destination,id,uuid,NO,gen_random_uuid()
+destination,port_id,uuid,NO,
+destination,code,character varying,NO,
+destination,name,character varying,NO,
+destination,details,character varying,YES,
+destination,created_by,uuid,NO,
+destination,created_at,timestamp with time zone,NO,now()
+email_notification_outbox,id,uuid,NO,gen_random_uuid()
+email_notification_outbox,dedupe_key,character varying,NO,
+email_notification_outbox,booking_id,uuid,YES,
+email_notification_outbox,recipient_email,character varying,NO,
+email_notification_outbox,template_type,character varying,NO,
+email_notification_outbox,subject,character varying,NO,
+email_notification_outbox,sanitized_payload,jsonb,NO,'{}'::jsonb
+email_notification_outbox,status,character varying,NO,'PENDING'::character varying
+email_notification_outbox,retry_count,integer,NO,0
+email_notification_outbox,next_attempt_at,timestamp with time zone,NO,now()
+email_notification_outbox,last_attempt_at,timestamp with time zone,YES,
+email_notification_outbox,sent_at,timestamp with time zone,YES,
+email_notification_outbox,last_error,character varying,YES,
+email_notification_outbox,created_at,timestamp with time zone,NO,now()
+fleet_capability,user_id,uuid,NO,
+fleet_capability,capability,character varying,NO,
+fleet_capability,granted_at,timestamp with time zone,NO,now()
+fleet_capability,granted_by,uuid,YES,
+fleet_maintenance_block,id,uuid,NO,gen_random_uuid()
+fleet_maintenance_block,ship_id,uuid,NO,
+fleet_maintenance_block,scope_type,character varying,NO,
+fleet_maintenance_block,ship_cabin_id,uuid,YES,
+fleet_maintenance_block,ship_area_id,uuid,YES,
+fleet_maintenance_block,starts_at,timestamp with time zone,NO,
+fleet_maintenance_block,ends_at,timestamp with time zone,NO,
+fleet_maintenance_block,reason,character varying,NO,
+fleet_maintenance_block,status,character varying,NO,'SCHEDULED'::character varying
+fleet_maintenance_block,revision,bigint,NO,0
+fleet_maintenance_block,created_by,uuid,NO,
+fleet_maintenance_block,created_at,timestamp with time zone,NO,now()
+fleet_maintenance_block,updated_by,uuid,NO,
+fleet_maintenance_block,updated_at,timestamp with time zone,NO,now()
+fleet_maintenance_block,cancelled_by,uuid,YES,
+fleet_maintenance_block,cancelled_at,timestamp with time zone,YES,
+identity_verification_challenge,id,uuid,NO,gen_random_uuid()
+identity_verification_challenge,user_id,uuid,NO,
+identity_verification_challenge,purpose,character varying,NO,
+identity_verification_challenge,target_ref_id,uuid,YES,
+identity_verification_challenge,channel,character varying,NO,
+identity_verification_challenge,destination_masked,character varying,NO,
+identity_verification_challenge,code_hash,character varying,NO,
+identity_verification_challenge,attempt_count,integer,NO,0
+identity_verification_challenge,max_attempts,integer,NO,5
+identity_verification_challenge,status,character varying,NO,'ACTIVE'::character varying
+identity_verification_challenge,expires_at,timestamp with time zone,NO,
+identity_verification_challenge,verified_at,timestamp with time zone,YES,
+identity_verification_challenge,consumed_at,timestamp with time zone,YES,
+identity_verification_challenge,created_at,timestamp with time zone,NO,now()
+identity_write_lock,id,integer,NO,
+identity_write_lock,revision,bigint,NO,
+inspection_checklist_template,id,uuid,NO,gen_random_uuid()
+inspection_checklist_template,code,character varying,NO,
+inspection_checklist_template,version,integer,NO,
+inspection_checklist_template,name,character varying,NO,
+inspection_checklist_template,t3_policy,character varying,NO,'HOURS_72'::character varying
+inspection_checklist_template,t3_policy_confirmed,boolean,NO,false
+inspection_checklist_template,status,character varying,NO,'ACTIVE'::character varying
+inspection_checklist_template,source_reference,character varying,YES,
+inspection_checklist_template,created_by,uuid,NO,
+inspection_checklist_template,created_at,timestamp with time zone,NO,now()
+inspection_checklist_template_item,id,uuid,NO,gen_random_uuid()
+inspection_checklist_template_item,template_id,uuid,NO,
+inspection_checklist_template_item,item_code,character varying,NO,
+inspection_checklist_template_item,label,character varying,NO,
+inspection_checklist_template_item,mandatory,boolean,NO,true
+inspection_checklist_template_item,seq,integer,NO,
+itinerary_change_audit,id,uuid,NO,gen_random_uuid()
+itinerary_change_audit,cruise_id,uuid,NO,
+itinerary_change_audit,actor_id,uuid,NO,
+itinerary_change_audit,action_type,character varying,NO,
+itinerary_change_audit,before_revision,bigint,NO,
+itinerary_change_audit,after_revision,bigint,NO,
+itinerary_change_audit,before_snapshot,jsonb,NO,
+itinerary_change_audit,after_snapshot,jsonb,NO,
+itinerary_change_audit,reason,character varying,YES,
+itinerary_change_audit,created_at,timestamp with time zone,NO,now()
+offering,id,uuid,NO,gen_random_uuid()
+offering,supplier_id,uuid,YES,
+offering,source_type,character varying,NO,
+offering,kind,character varying,NO,
+offering,code,character varying,NO,
+offering,name,character varying,NO,
+offering,description,text,YES,
+offering,location_type,character varying,NO,
+offering,capacity,integer,YES,
+offering,duration_minutes,integer,YES,
+offering,requires_reservation,boolean,NO,
+offering,status,character varying,NO,'DRAFT'::character varying
+offering,created_by,uuid,NO,
+offering,updated_by,uuid,NO,
+offering,created_at,timestamp with time zone,NO,now()
+offering,updated_at,timestamp with time zone,NO,now()
+offering,revision,bigint,NO,0
+offering_placement,id,uuid,NO,gen_random_uuid()
+offering_placement,offering_id,uuid,NO,
+offering_placement,ship_id,uuid,YES,
+offering_placement,ship_area_id,uuid,YES,
+offering_placement,destination_id,uuid,YES,
+offering_placement,operating_conditions,character varying,YES,
+offering_placement,created_by,uuid,NO,
+offering_placement,created_at,timestamp with time zone,NO,now()
+offering_placement,updated_by,uuid,NO,
+offering_placement,updated_at,timestamp with time zone,NO,now()
+offering_placement,status,character varying,NO,'ACTIVE'::character varying
+offering_placement,revision,bigint,NO,0
+offering_window,id,uuid,NO,gen_random_uuid()
+offering_window,cruise_id,uuid,NO,
+offering_window,cruise_offering_id,uuid,NO,
+offering_window,cruise_port_id,uuid,YES,
+offering_window,seq,integer,NO,
+offering_window,starts_at,timestamp with time zone,NO,
+offering_window,ends_at,timestamp with time zone,NO,
+offering_window,capacity,integer,NO,
+offline_event_inbox,id,uuid,NO,gen_random_uuid()
+offline_event_inbox,client_event_id,uuid,NO,
+offline_event_inbox,session_id,uuid,YES,
+offline_event_inbox,cruise_id,uuid,NO,
+offline_event_inbox,event_type,character varying,NO,
+offline_event_inbox,payload_fingerprint,character varying,NO,
+offline_event_inbox,occurred_at,timestamp with time zone,NO,
+offline_event_inbox,received_at,timestamp with time zone,NO,now()
+offline_event_inbox,status,character varying,NO,
+offline_event_inbox,note,character varying,YES,
+offline_event_inbox,snapshot_id,uuid,YES,
+offline_event_inbox,actor_type,character varying,YES,
+offline_event_inbox,device_id,uuid,YES,
+offline_event_inbox,actor_user_id,uuid,YES,
+offline_event_inbox,reason_code,character varying,YES,
+offline_event_inbox,domain_entity_id,uuid,YES,
+offline_event_inbox,normalized_payload,jsonb,YES,
+offline_event_inbox,is_legacy_v34,boolean,NO,false
+offline_event_inbox,resolution_status,character varying,YES,
+offline_event_inbox,resolved_by,uuid,YES,
+offline_event_inbox,resolved_at,timestamp with time zone,YES,
+offline_event_inbox,resolution_note,character varying,YES,
+offline_operational_snapshot,id,uuid,NO,gen_random_uuid()
+offline_operational_snapshot,cruise_id,uuid,NO,
+offline_operational_snapshot,ship_id,uuid,NO,
+offline_operational_snapshot,actor_type,character varying,NO,
+offline_operational_snapshot,device_id,uuid,YES,
+offline_operational_snapshot,actor_user_id,uuid,YES,
+offline_operational_snapshot,pos_placement_id,uuid,YES,
+offline_operational_snapshot,snapshot_version,bigint,NO,
+offline_operational_snapshot,payload_json,jsonb,NO,
+offline_operational_snapshot,payload_checksum,character varying,NO,
+offline_operational_snapshot,server_signature,character varying,NO,
+offline_operational_snapshot,capture_valid_from,timestamp with time zone,NO,
+offline_operational_snapshot,capture_valid_until,timestamp with time zone,NO,
+offline_operational_snapshot,issued_at,timestamp with time zone,NO,now()
+offline_operational_snapshot,canonical_payload,text,YES,
+offline_operational_snapshot,signature_algorithm,character varying,NO,'HMAC-SHA256'::character varying
+offline_operational_snapshot,signing_key_id,character varying,NO,'legacy-v35-hmac'::character varying
+offline_session,id,uuid,NO,gen_random_uuid()
+offline_session,actor_type,character varying,NO,
+offline_session,actor_user_id,uuid,YES,
+offline_session,device_id,uuid,YES,
+offline_session,cruise_id,uuid,NO,
+offline_session,session_token_hash,character varying,NO,
+offline_session,snapshot_version,bigint,NO,1
+offline_session,status,character varying,NO,'ACTIVE'::character varying
+offline_session,issued_at,timestamp with time zone,NO,now()
+offline_session,expires_at,timestamp with time zone,NO,
+offline_session,last_sync_at,timestamp with time zone,YES,
+offline_session,snapshot_id,uuid,YES,
+offline_session,capture_valid_from,timestamp with time zone,YES,
+offline_session,capture_valid_until,timestamp with time zone,YES,
+offline_session,upload_valid_until,timestamp with time zone,YES,
+offline_session,revoked_at,timestamp with time zone,YES,
+offline_session,revoked_reason,character varying,YES,
+passenger_checkin_event,id,uuid,NO,gen_random_uuid()
+passenger_checkin_event,cruise_id,uuid,NO,
+passenger_checkin_event,booking_id,uuid,NO,
+passenger_checkin_event,booking_passenger_id,uuid,NO,
+passenger_checkin_event,action,character varying,NO,
+passenger_checkin_event,source,character varying,NO,'ONLINE'::character varying
+passenger_checkin_event,actor_user_id,uuid,NO,
+passenger_checkin_event,occurred_at,timestamp with time zone,NO,
+passenger_checkin_event,note,character varying,YES,
+passenger_checkin_event,created_at,timestamp with time zone,NO,now()
+passenger_entitlement,id,uuid,NO,gen_random_uuid()
+passenger_entitlement,booking_id,uuid,NO,
+passenger_entitlement,booking_passenger_id,uuid,NO,
+passenger_entitlement,cruise_id,uuid,NO,
+passenger_entitlement,cruise_offering_id,uuid,NO,
+passenger_entitlement,entitlement_source,character varying,NO,
+passenger_entitlement,status,character varying,NO,'ACTIVE'::character varying
+passenger_entitlement,valid_from,timestamp with time zone,NO,
+passenger_entitlement,valid_to,timestamp with time zone,NO,
+passenger_entitlement,created_at,timestamp with time zone,NO,now()
+passenger_profile,user_id,uuid,NO,
+passenger_profile,full_name,character varying,YES,
+passenger_profile,date_of_birth,date,YES,
+passenger_profile,nationality,character varying,YES,
+passenger_profile,personal_email,character varying,YES,
+passenger_profile,email_verified,boolean,NO,false
+passenger_profile,email_verified_at,timestamp with time zone,YES,
+passenger_profile,revision,bigint,NO,0
+passenger_profile,created_at,timestamp with time zone,NO,now()
+passenger_profile,updated_at,timestamp with time zone,NO,now()
+passenger_provisioning_task,id,uuid,NO,gen_random_uuid()
+passenger_provisioning_task,booking_id,uuid,NO,
+passenger_provisioning_task,status,character varying,NO,'PENDING'::character varying
+passenger_provisioning_task,attempt_count,integer,NO,0
+passenger_provisioning_task,last_error,character varying,YES,
+passenger_provisioning_task,last_attempt_at,timestamp with time zone,YES,
+passenger_provisioning_task,completed_at,timestamp with time zone,YES,
+passenger_provisioning_task,created_at,timestamp with time zone,NO,now()
+passenger_qr_credential,id,uuid,NO,gen_random_uuid()
+passenger_qr_credential,cruise_id,uuid,NO,
+passenger_qr_credential,booking_id,uuid,NO,
+passenger_qr_credential,booking_passenger_id,uuid,NO,
+passenger_qr_credential,token_hash,character varying,NO,
+passenger_qr_credential,status,character varying,NO,'ACTIVE'::character varying
+passenger_qr_credential,issued_by,uuid,NO,
+passenger_qr_credential,issued_at,timestamp with time zone,NO,now()
+passenger_qr_credential,expires_at,timestamp with time zone,NO,
+passenger_qr_credential,revoked_at,timestamp with time zone,YES,
+payment_instruction,id,uuid,NO,gen_random_uuid()
+payment_instruction,booking_id,uuid,NO,
+payment_instruction,provider,character varying,NO,'SEPAY'::character varying
+payment_instruction,bank_name,character varying,NO,
+payment_instruction,account_number_masked,character varying,NO,
+payment_instruction,account_name,character varying,NO,
+payment_instruction,payment_reference,character varying,NO,
+payment_instruction,expected_amount_vnd,bigint,NO,
+payment_instruction,currency,character varying,NO,'VND'::character varying
+payment_instruction,qr_url,text,NO,
+payment_instruction,expires_at,timestamp with time zone,NO,
+payment_instruction,status,character varying,NO,'PENDING'::character varying
+payment_instruction,created_at,timestamp with time zone,NO,now()
+payment_provider_event,id,uuid,NO,gen_random_uuid()
+payment_provider_event,provider,character varying,NO,'SEPAY'::character varying
+payment_provider_event,provider_event_id,character varying,NO,
+payment_provider_event,bank_reference_code,character varying,YES,
+payment_provider_event,transfer_type,character varying,NO,
+payment_provider_event,receiving_account,character varying,YES,
+payment_provider_event,currency,character varying,NO,'VND'::character varying
+payment_provider_event,amount_vnd,bigint,NO,
+payment_provider_event,extracted_reference,character varying,YES,
+payment_provider_event,content,text,YES,
+payment_provider_event,transaction_at,timestamp with time zone,YES,
+payment_provider_event,matched_booking_id,uuid,YES,
+payment_provider_event,processing_status,character varying,NO,
+payment_provider_event,processing_note,character varying,YES,
+payment_provider_event,received_at,timestamp with time zone,NO,now()
+payment_provider_event,payload_fingerprint,character varying,YES,
+payment_reconciliation,id,uuid,NO,gen_random_uuid()
+payment_reconciliation,provider_event_id,uuid,NO,
+payment_reconciliation,booking_id,uuid,YES,
+payment_reconciliation,exception_type,character varying,NO,
+payment_reconciliation,received_amount_vnd,bigint,NO,
+payment_reconciliation,expected_amount_vnd,bigint,YES,
+payment_reconciliation,refund_required,boolean,NO,true
+payment_reconciliation,status,character varying,NO,'OPEN'::character varying
+payment_reconciliation,resolution_note,character varying,YES,
+payment_reconciliation,resolved_by,uuid,YES,
+payment_reconciliation,resolved_at,timestamp with time zone,YES,
+payment_reconciliation,created_at,timestamp with time zone,NO,now()
+port,id,uuid,NO,gen_random_uuid()
+port,code,character varying,NO,
+port,name,character varying,NO,
+port,country_code,character varying,NO,
+port,created_by,uuid,NO,
+port,created_at,timestamp with time zone,NO,now()
+port,point_kind,character varying,NO,'PORT'::character varying
+port,shore_access_confirmed,boolean,NO,true
+port,latitude,numeric,YES,
+port,longitude,numeric,YES,
+port,status,character varying,NO,'ACTIVE'::character varying
+port,source_reference,character varying,YES,
+port,confirmed_by_external,character varying,YES,
+port,confirmed_at,timestamp with time zone,YES,
+port,revision,bigint,NO,1
+port,updated_by,uuid,YES,
+port,updated_at,timestamp with time zone,NO,now()
+pos_device,id,uuid,NO,gen_random_uuid()
+pos_device,ship_id,uuid,NO,
+pos_device,code,character varying,NO,
+pos_device,serial_number,character varying,NO,
+pos_device,device_type,character varying,NO,
+pos_device,device_model,character varying,YES,
+pos_device,status,character varying,NO,'ACTIVE'::character varying
+pos_device,revision,bigint,NO,0
+pos_device,created_by,uuid,NO,
+pos_device,created_at,timestamp with time zone,NO,now()
+pos_device,updated_by,uuid,NO,
+pos_device,updated_at,timestamp with time zone,NO,now()
+pos_device_credential,id,uuid,NO,gen_random_uuid()
+pos_device_credential,device_id,uuid,NO,
+pos_device_credential,ship_id,uuid,NO,
+pos_device_credential,secret_hash,character varying,NO,
+pos_device_credential,status,character varying,NO,'ACTIVE'::character varying
+pos_device_credential,issued_by,uuid,NO,
+pos_device_credential,issued_at,timestamp with time zone,NO,now()
+pos_device_credential,expires_at,timestamp with time zone,NO,
+pos_device_credential,revoked_at,timestamp with time zone,YES,
+pos_device_offering_scope,device_id,uuid,NO,
+pos_device_offering_scope,ship_id,uuid,NO,
+pos_device_offering_scope,offering_id,uuid,NO,
+pos_device_offering_scope,assigned_by,uuid,NO,
+pos_device_offering_scope,assigned_at,timestamp with time zone,NO,now()
+pos_placement,id,uuid,NO,gen_random_uuid()
+pos_placement,device_id,uuid,NO,
+pos_placement,ship_id,uuid,NO,
+pos_placement,ship_area_id,uuid,NO,
+pos_placement,placed_at,timestamp with time zone,NO,
+pos_placement,placed_by,uuid,NO,
+pos_placement,released_at,timestamp with time zone,YES,
+pos_placement,released_by,uuid,YES,
+product,id,uuid,NO,gen_random_uuid()
+product,supplier_id,uuid,NO,
+product,code,character varying,NO,
+product,name,character varying,NO,
+product,description,text,YES,
+product,unit,character varying,NO,
+product,status,character varying,NO,'ACTIVE'::character varying
+product,created_by,uuid,NO,
+product,updated_by,uuid,NO,
+product,created_at,timestamp with time zone,NO,now()
+product,updated_at,timestamp with time zone,NO,now()
+product,revision,bigint,NO,0
+regulation,id,uuid,NO,gen_random_uuid()
+regulation,code,character varying,NO,
+regulation,version,integer,NO,1
+regulation,scope_kind,character varying,NO,
+regulation,title,character varying,NO,
+regulation,body,text,NO,
+regulation,status,character varying,NO,'ACTIVE'::character varying
+regulation,revision,bigint,NO,0
+regulation,created_by,uuid,NO,
+regulation,created_at,timestamp with time zone,NO,now()
+route_leg_version,id,uuid,NO,gen_random_uuid()
+route_leg_version,origin_port_id,uuid,NO,
+route_leg_version,destination_port_id,uuid,NO,
+route_leg_version,ship_model_version_id,uuid,YES,
+route_leg_version,ship_id,uuid,YES,
+route_leg_version,version,integer,NO,
+route_leg_version,confirmed_travel_minutes,integer,NO,
+route_leg_version,planning_buffer_minutes,integer,NO,0
+route_leg_version,distance_nautical_miles,numeric,YES,
+route_leg_version,effective_from,date,NO,
+route_leg_version,effective_to,date,NO,
+route_leg_version,status,character varying,NO,'CONFIRMED'::character varying
+route_leg_version,source_reference,character varying,NO,
+route_leg_version,confirmed_by_external,character varying,NO,
+route_leg_version,confirmed_at,timestamp with time zone,NO,
+route_leg_version,created_by,uuid,NO,
+route_leg_version,created_at,timestamp with time zone,NO,now()
+route_leg_version,revision,bigint,NO,1
+service_package,id,uuid,NO,gen_random_uuid()
+service_package,cruise_id,uuid,NO,
+service_package,code,character varying,NO,
+service_package,name,character varying,NO,
+service_package,unit_price_vnd,bigint,NO,
+service_package,commission_unit_vnd,bigint,NO,
+service_package,supplier_payable_unit_vnd,bigint,NO,
+service_package,status,character varying,NO,'ACTIVE'::character varying
+service_package,frozen,boolean,NO,false
+service_package,revision,bigint,NO,0
+service_package,created_by,uuid,NO,
+service_package,created_at,timestamp with time zone,NO,now()
+service_package,updated_at,timestamp with time zone,NO,now()
+service_package_offering,package_id,uuid,NO,
+service_package_offering,cruise_offering_id,uuid,NO,
+service_package_offering,cruise_id,uuid,NO,
+service_usage_event,id,uuid,NO,gen_random_uuid()
+service_usage_event,client_event_id,uuid,NO,
+service_usage_event,cruise_id,uuid,NO,
+service_usage_event,booking_id,uuid,NO,
+service_usage_event,booking_passenger_id,uuid,NO,
+service_usage_event,entitlement_id,uuid,NO,
+service_usage_event,cruise_offering_id,uuid,NO,
+service_usage_event,supplier_id,uuid,YES,
+service_usage_event,menu_id,uuid,YES,
+service_usage_event,device_id,uuid,NO,
+service_usage_event,pos_placement_id,uuid,NO,
+service_usage_event,ship_id,uuid,NO,
+service_usage_event,occurred_at,timestamp with time zone,NO,
+service_usage_event,received_at,timestamp with time zone,NO,now()
+service_usage_event,sync_status,character varying,NO,'ONLINE'::character varying
+service_usage_event,reversed,boolean,NO,false
+service_usage_event,snapshot_id,uuid,YES,
+service_usage_event,payload_fingerprint,character varying,YES,
+service_usage_item,id,uuid,NO,gen_random_uuid()
+service_usage_item,usage_event_id,uuid,NO,
+service_usage_item,product_id,uuid,NO,
+service_usage_item,quantity,integer,NO,
+service_usage_reversal,id,uuid,NO,gen_random_uuid()
+service_usage_reversal,usage_event_id,uuid,NO,
+service_usage_reversal,client_reversal_id,uuid,NO,
+service_usage_reversal,reason,character varying,NO,
+service_usage_reversal,actor_user_id,uuid,YES,
+service_usage_reversal,device_id,uuid,YES,
+service_usage_reversal,reversed_at,timestamp with time zone,NO,now()
+service_usage_reversal,payload_fingerprint,character varying,YES,
+ship,id,uuid,NO,gen_random_uuid()
+ship,code,character varying,NO,
+ship,name,character varying,NO,
+ship,model_version_id,uuid,NO,
+ship,registration_number,character varying,NO,
+ship,registration_country,character varying,NO,
+ship,operating_capacity,integer,NO,
+ship,status,character varying,NO,'ACTIVE'::character varying
+ship,revision,bigint,NO,0
+ship,created_by,uuid,NO,
+ship,created_at,timestamp with time zone,NO,now()
+ship,updated_by,uuid,NO,
+ship,updated_at,timestamp with time zone,NO,now()
+ship,decommission_reason,character varying,YES,
+ship_area,id,uuid,NO,gen_random_uuid()
+ship_area,ship_id,uuid,NO,
+ship_area,model_version_id,uuid,NO,
+ship_area,model_area_id,uuid,NO,
+ship_area,operating_capacity,integer,YES,
+ship_area,status,character varying,NO,'ACTIVE'::character varying
+ship_area,revision,bigint,NO,0
+ship_area,updated_by,uuid,NO,
+ship_area,updated_at,timestamp with time zone,NO,now()
+ship_area,exclusive_occupancy,boolean,NO,true
+ship_cabin,id,uuid,NO,gen_random_uuid()
+ship_cabin,ship_id,uuid,NO,
+ship_cabin,model_version_id,uuid,NO,
+ship_cabin,deck_code,character varying,NO,
+ship_cabin,cabin_type_id,uuid,NO,
+ship_cabin,code,character varying,NO,
+ship_cabin,status,character varying,NO,'ACTIVE'::character varying
+ship_cabin,revision,bigint,NO,0
+ship_cabin,created_by,uuid,NO,
+ship_cabin,created_at,timestamp with time zone,NO,now()
+ship_cabin,updated_by,uuid,NO,
+ship_cabin,updated_at,timestamp with time zone,NO,now()
+ship_cabin,model_cabin_code,character varying,YES,
+ship_inspection,id,uuid,NO,gen_random_uuid()
+ship_inspection,cruise_id,uuid,NO,
+ship_inspection,ship_id,uuid,NO,
+ship_inspection,status,character varying,NO,'PENDING'::character varying
+ship_inspection,updated_by,uuid,NO,
+ship_inspection,updated_at,timestamp with time zone,NO,now()
+ship_inspection,checklist_template_id,uuid,YES,
+ship_inspection,t3_policy,character varying,NO,'HOURS_72'::character varying
+ship_inspection_item,id,uuid,NO,gen_random_uuid()
+ship_inspection_item,inspection_id,uuid,NO,
+ship_inspection_item,item_code,character varying,NO,
+ship_inspection_item,label,character varying,NO,
+ship_inspection_item,mandatory,boolean,NO,true
+ship_inspection_item,passed,boolean,NO,false
+ship_inspection_item,evidence_note,character varying,YES,
+ship_inspection_item,checked_by,uuid,YES,
+ship_inspection_item,checked_at,timestamp with time zone,YES,
+ship_inspection_item,from_standard_template,boolean,NO,false
+ship_manager_assignment,id,uuid,NO,gen_random_uuid()
+ship_manager_assignment,ship_id,uuid,NO,
+ship_manager_assignment,manager_user_id,uuid,NO,
+ship_manager_assignment,assigned_by,uuid,NO,
+ship_manager_assignment,assigned_at,timestamp with time zone,NO,now()
+ship_manager_assignment,effective_from,timestamp with time zone,NO,
+ship_manager_assignment,effective_to,timestamp with time zone,YES,
+ship_manager_assignment,assignment_status,character varying,NO,'ACTIVE'::character varying
+ship_manager_assignment,reason,character varying,NO,
+ship_manager_assignment,ended_by,uuid,YES,
+ship_model,id,uuid,NO,gen_random_uuid()
+ship_model,code,character varying,NO,
+ship_model,name,character varying,NO,
+ship_model,status,character varying,NO,'ACTIVE'::character varying
+ship_model,created_by,uuid,NO,
+ship_model,created_at,timestamp with time zone,NO,now()
+ship_model,updated_by,uuid,YES,
+ship_model,updated_at,timestamp with time zone,NO,now()
+ship_model_area,id,uuid,NO,gen_random_uuid()
+ship_model_area,model_version_id,uuid,NO,
+ship_model_area,deck_code,character varying,NO,
+ship_model_area,code,character varying,NO,
+ship_model_area,name,character varying,NO,
+ship_model_area,area_type,character varying,NO,
+ship_model_area,capacity,integer,YES,
+ship_model_area,geometry,jsonb,NO,
+ship_model_area,parent_area_id,uuid,YES,
+ship_model_asset_blob,sha256,character varying,NO,
+ship_model_asset_blob,mime_type,character varying,NO,
+ship_model_asset_blob,byte_length,bigint,NO,
+ship_model_asset_blob,content,bytea,NO,
+ship_model_asset_blob,created_by,uuid,NO,
+ship_model_asset_blob,created_at,timestamp with time zone,NO,now()
+ship_model_cabin,id,uuid,NO,gen_random_uuid()
+ship_model_cabin,model_version_id,uuid,NO,
+ship_model_cabin,deck_code,character varying,NO,
+ship_model_cabin,code,character varying,NO,
+ship_model_cabin,name,character varying,NO,
+ship_model_cabin,geometry,jsonb,NO,
+ship_model_deck,model_version_id,uuid,NO,
+ship_model_deck,code,character varying,NO,
+ship_model_deck,ordinal,integer,NO,
+ship_model_deck,name,character varying,NO,
+ship_model_version,id,uuid,NO,gen_random_uuid()
+ship_model_version,model_id,uuid,NO,
+ship_model_version,version,integer,NO,
+ship_model_version,status,character varying,NO,'IMPORTING'::character varying
+ship_model_version,manifest_schema_version,integer,NO,
+ship_model_version,manifest_sha256,character varying,NO,
+ship_model_version,manifest,jsonb,NO,
+ship_model_version,manufacturer,character varying,YES,
+ship_model_version,length_m,numeric,NO,
+ship_model_version,beam_m,numeric,NO,
+ship_model_version,gross_tonnage,numeric,YES,
+ship_model_version,capacity,integer,NO,
+ship_model_version,coordinate_system,character varying,NO,
+ship_model_version,coordinate_unit,character varying,NO,
+ship_model_version,model_units_per_meter,numeric,NO,
+ship_model_version,asset_reference,character varying,YES,
+ship_model_version,asset_sha256,character varying,YES,
+ship_model_version,created_by,uuid,NO,
+ship_model_version,created_at,timestamp with time zone,NO,now()
+ship_model_version_asset,model_version_id,uuid,NO,
+ship_model_version_asset,asset_reference,character varying,NO,
+ship_model_version_asset,asset_sha256,character varying,NO,
+ship_model_version_asset,scene_node_count,integer,NO,
+ship_model_version_asset,verified_by,uuid,NO,
+ship_model_version_asset,verified_at,timestamp with time zone,NO,now()
+ship_model_version_asset,passenger_safe,boolean,NO,false
+shore_offering_terms,id,uuid,NO,gen_random_uuid()
+shore_offering_terms,offering_id,uuid,NO,
+shore_offering_terms,duration_basis,character varying,NO,
+shore_offering_terms,outbound_transfer_minutes,integer,YES,
+shore_offering_terms,activity_duration_minutes,integer,YES,
+shore_offering_terms,return_transfer_minutes,integer,YES,
+shore_offering_terms,tour_buffer_minutes,integer,NO,0
+shore_offering_terms,total_duration_minutes,integer,YES,
+shore_offering_terms,availability_windows_json,jsonb,NO,'[]'::jsonb
+shore_offering_terms,confirmed_capacity,integer,YES,
+shore_offering_terms,effective_from,date,YES,
+shore_offering_terms,effective_to,date,YES,
+shore_offering_terms,source_reference,character varying,YES,
+shore_offering_terms,confirmed_by_external,character varying,YES,
+shore_offering_terms,confirmed_at,timestamp with time zone,YES,
+shore_offering_terms,updated_by,uuid,NO,
+shore_offering_terms,updated_at,timestamp with time zone,NO,now()
+shore_offering_terms,trip_specific_confirmed,boolean,NO,false
+shore_trip_confirmation,id,uuid,NO,gen_random_uuid()
+shore_trip_confirmation,cruise_id,uuid,NO,
+shore_trip_confirmation,cruise_port_id,uuid,NO,
+shore_trip_confirmation,offering_id,uuid,NO,
+shore_trip_confirmation,supplier_id,uuid,NO,
+shore_trip_confirmation,confirmed_starts_at,timestamp with time zone,NO,
+shore_trip_confirmation,confirmed_ends_at,timestamp with time zone,NO,
+shore_trip_confirmation,confirmed_capacity,integer,NO,
+shore_trip_confirmation,status,character varying,NO,'CONFIRMED'::character varying
+shore_trip_confirmation,source_reference,character varying,YES,
+shore_trip_confirmation,confirmed_by,uuid,NO,
+shore_trip_confirmation,confirmed_at,timestamp with time zone,NO,now()
+supplier,id,uuid,NO,gen_random_uuid()
+supplier,name,character varying,NO,
+supplier,status,character varying,NO,
+supplier,code,character varying,NO,
+supplier,kind,character varying,NO,'SERVICE_ACTIVITY'::character varying
+supplier,contact_name,character varying,YES,
+supplier,contact_email,character varying,YES,
+supplier,contact_phone,character varying,YES,
+supplier,created_at,timestamp with time zone,NO,now()
+supplier,updated_at,timestamp with time zone,NO,now()
+supplier,created_by,uuid,YES,
+supplier,updated_by,uuid,YES,
+supplier,revision,bigint,NO,0
+supplier_account,user_id,uuid,NO,
+supplier_account,supplier_id,uuid,NO,
+supplier_account,created_at,timestamp with time zone,NO,now()
+supplier_account,updated_at,timestamp with time zone,NO,now()
+supplier_account,revision,bigint,NO,0
+supplier_capability,supplier_id,uuid,NO,
+supplier_capability,capability,character varying,NO,
+supplier_contract,id,uuid,NO,gen_random_uuid()
+supplier_contract,supplier_id,uuid,NO,
+supplier_contract,code,character varying,NO,
+supplier_contract,valid_from,date,NO,
+supplier_contract,valid_to,date,NO,
+supplier_contract,signed_on,date,YES,
+supplier_contract,document_ref,text,YES,
+supplier_contract,terms,text,YES,
+supplier_contract,status,character varying,NO,'DRAFT'::character varying
+supplier_contract,created_by,uuid,NO,
+supplier_contract,created_at,timestamp with time zone,NO,now()
+supplier_contract,submitted_by,uuid,YES,
+supplier_contract,submitted_at,timestamp with time zone,YES,
+supplier_contract,approved_by,uuid,YES,
+supplier_contract,approved_at,timestamp with time zone,YES,
+supplier_contract,updated_by,uuid,NO,
+supplier_contract,updated_at,timestamp with time zone,NO,now()
+supplier_contract,revision,bigint,NO,0
+supplier_menu,id,uuid,NO,gen_random_uuid()
+supplier_menu,supplier_id,uuid,NO,
+supplier_menu,offering_id,uuid,NO,
+supplier_menu,version,integer,NO,
+supplier_menu,status,character varying,NO,'DRAFT'::character varying
+supplier_menu,effective_from,date,NO,
+supplier_menu,effective_to,date,NO,
+supplier_menu,name,character varying,NO,
+supplier_menu,created_by,uuid,NO,
+supplier_menu,created_at,timestamp with time zone,NO,now()
+supplier_menu,updated_by,uuid,NO,
+supplier_menu,updated_at,timestamp with time zone,NO,now()
+supplier_menu,published_by,uuid,YES,
+supplier_menu,published_at,timestamp with time zone,YES,
+supplier_menu,retired_by,uuid,YES,
+supplier_menu,retired_at,timestamp with time zone,YES,
+supplier_menu,revision,bigint,NO,0
+supplier_menu_item,id,uuid,NO,gen_random_uuid()
+supplier_menu_item,menu_id,uuid,NO,
+supplier_menu_item,supplier_id,uuid,NO,
+supplier_menu_item,product_id,uuid,NO,
+supplier_menu_item,display_name,character varying,NO,
+supplier_menu_item,portion_description,text,YES,
+supplier_menu_item,sort_order,integer,NO,
+supplier_menu_item,enabled,boolean,NO,
+supplier_settlement,id,uuid,NO,gen_random_uuid()
+supplier_settlement,settlement_code,character varying,NO,
+supplier_settlement,cruise_id,uuid,NO,
+supplier_settlement,supplier_id,uuid,NO,
+supplier_settlement,settlement_type,character varying,NO,
+supplier_settlement,status,character varying,NO,'DRAFT'::character varying
+supplier_settlement,gross_amount_vnd,bigint,NO,
+supplier_settlement,commission_amount_vnd,bigint,NO,
+supplier_settlement,payable_amount_vnd,bigint,NO,
+supplier_settlement,adjustment_amount_vnd,bigint,NO,0
+supplier_settlement,approved_amount_vnd,bigint,NO,
+supplier_settlement,revision,bigint,NO,0
+supplier_settlement,created_by,uuid,NO,
+supplier_settlement,created_at,timestamp with time zone,NO,now()
+supplier_settlement,finalized_by,uuid,YES,
+supplier_settlement,finalized_at,timestamp with time zone,YES,
+supplier_settlement,updated_at,timestamp with time zone,NO,now()
+supplier_settlement_line,id,uuid,NO,gen_random_uuid()
+supplier_settlement_line,settlement_id,uuid,NO,
+supplier_settlement_line,source_type,character varying,NO,
+supplier_settlement_line,source_ref_id,uuid,YES,
+supplier_settlement_line,description,character varying,NO,
+supplier_settlement_line,gross_vnd,bigint,NO,0
+supplier_settlement_line,commission_vnd,bigint,NO,0
+supplier_settlement_line,payable_vnd,bigint,NO,
+supplier_settlement_line,adjustment_reason,character varying,YES,
+supplier_settlement_line,created_by,uuid,NO,
+supplier_settlement_line,created_at,timestamp with time zone,NO,now()
+supplier_settlement_payment,id,uuid,NO,gen_random_uuid()
+supplier_settlement_payment,settlement_id,uuid,NO,
+supplier_settlement_payment,client_payment_id,uuid,NO,
+supplier_settlement_payment,amount_vnd,bigint,NO,
+supplier_settlement_payment,payment_date,date,NO,
+supplier_settlement_payment,evidence_ref,character varying,NO,
+supplier_settlement_payment,note,character varying,YES,
+supplier_settlement_payment,recorded_by,uuid,NO,
+supplier_settlement_payment,recorded_at,timestamp with time zone,NO,now()
+supplier_team,id,uuid,NO,gen_random_uuid()
+supplier_team,supplier_id,uuid,NO,
+supplier_team,contract_id,uuid,NO,
+supplier_team,previous_team_id,uuid,YES,
+supplier_team,code,character varying,NO,
+supplier_team,name,character varying,NO,
+supplier_team,team_type,character varying,NO,
+supplier_team,headcount,integer,NO,
+supplier_team,contact_name,character varying,YES,
+supplier_team,price_per_day_vnd,numeric,NO,
+supplier_team,status,character varying,NO,'PROPOSED'::character varying
+supplier_team,version,integer,NO,
+supplier_team,revision,bigint,NO,0
+supplier_team,proposed_by,uuid,NO,
+supplier_team,proposed_at,timestamp with time zone,NO,now()
+supplier_team,approved_by,uuid,YES,
+supplier_team,approved_at,timestamp with time zone,YES,
+supplier_team,updated_by,uuid,NO,
+supplier_team,updated_at,timestamp with time zone,NO,now()
+user_invite,token_hash,character varying,NO,
+user_invite,user_id,uuid,NO,
+user_invite,expires_at,timestamp with time zone,NO,
+user_invite,invite_purpose,character varying,NO,'ADMIN_INVITE'::character varying
+verified_bank_transaction,id,uuid,NO,gen_random_uuid()
+verified_bank_transaction,provider_event_id,uuid,NO,
+verified_bank_transaction,booking_id,uuid,NO,
+verified_bank_transaction,bank_reference_code,character varying,YES,
+verified_bank_transaction,amount_vnd,bigint,NO,
+verified_bank_transaction,currency,character varying,NO,'VND'::character varying
+verified_bank_transaction,verified_at,timestamp with time zone,NO,now()
+weather_reference,id,uuid,NO,gen_random_uuid()
+weather_reference,cruise_id,uuid,NO,
+weather_reference,cruise_port_id,uuid,YES,
+weather_reference,cruise_leg_id,uuid,YES,
+weather_reference,provider_source,character varying,NO,
+weather_reference,location_label,character varying,NO,
+weather_reference,latitude,numeric,YES,
+weather_reference,longitude,numeric,YES,
+weather_reference,forecast_valid_at,timestamp with time zone,NO,
+weather_reference,forecast_issued_at,timestamp with time zone,YES,
+weather_reference,fetched_at,timestamp with time zone,NO,now()
+weather_reference,values_json,jsonb,NO,'{}'::jsonb
+weather_reference,units_json,jsonb,NO,'{}'::jsonb
+weather_reference,availability_status,character varying,NO,
+weather_reference,source_warning,character varying,YES,
+weather_reference,created_by,uuid,NO,
+weather_review,id,uuid,NO,gen_random_uuid()
+weather_review,cruise_id,uuid,NO,
+weather_review,cruise_port_id,uuid,YES,
+weather_review,cruise_leg_id,uuid,YES,
+weather_review,offering_window_id,uuid,YES,
+weather_review,weather_reference_id,uuid,YES,
+weather_review,observed_impact,character varying,NO,
+weather_review,review_status,character varying,NO,'REVIEWED'::character varying
+weather_review,decision,character varying,NO,
+weather_review,reason,character varying,NO,
+weather_review,actor_id,uuid,NO,
+weather_review,actor_role,character varying,NO,
+weather_review,reviewed_at,timestamp with time zone,NO,now()

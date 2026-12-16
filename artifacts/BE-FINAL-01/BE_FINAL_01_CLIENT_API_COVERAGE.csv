@@ -1,0 +1,293 @@
+client_consumer,business_flow,http_method,route,read_write,status
+ADMIN_FE,IAM & Internal Administration,GET,/api/admin/users,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,IAM & Internal Administration,POST,/api/admin/users,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,IAM & Internal Administration,POST,/api/admin/users/{id}/disable,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,IAM & Internal Administration,POST,/api/admin/users/{id}/enable,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,IAM & Internal Administration,POST,/api/admin/users/{id}/reset,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,IAM & Internal Administration,PUT,/api/admin/users/{id}/role,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,IAM & Internal Administration,GET,/api/assignments/candidates,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE|PUBLIC_FE|PASSENGER_MOBILE,IAM & Authentication,POST,/api/auth/activate,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE|PUBLIC_FE|PASSENGER_MOBILE,IAM & Authentication,POST,/api/auth/activate-passenger,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE|PUBLIC_FE|PASSENGER_MOBILE,IAM & Authentication,POST,/api/auth/activate-passenger/resend,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE|PUBLIC_FE|PASSENGER_MOBILE,IAM & Authentication,POST,/api/auth/change-password,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE|PUBLIC_FE|PASSENGER_MOBILE,IAM & Authentication,POST,/api/auth/forgot-password,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE|PUBLIC_FE|PASSENGER_MOBILE,IAM & Authentication,POST,/api/auth/login,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE|PUBLIC_FE|PASSENGER_MOBILE,IAM & Authentication,GET,/api/auth/me,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE|PUBLIC_FE|PASSENGER_MOBILE,IAM & Authentication,POST,/api/auth/register,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE|PUBLIC_FE|PASSENGER_MOBILE,IAM & Authentication,POST,/api/auth/register-phone,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE|PUBLIC_FE|PASSENGER_MOBILE,IAM & Authentication,POST,/api/auth/reset-password,WRITE,CONTRACT_FROZEN_ELIGIBLE
+PUBLIC_FE|PASSENGER_MOBILE|ADMIN_FE,Booking & Payment,POST,/api/bookings,WRITE,CONTRACT_FROZEN_ELIGIBLE
+PUBLIC_FE|PASSENGER_MOBILE|ADMIN_FE,Booking & Payment,GET,/api/bookings/me,READ,CONTRACT_FROZEN_ELIGIBLE
+PUBLIC_FE|PASSENGER_MOBILE|ADMIN_FE,Booking & Payment,GET,/api/bookings/{id},READ,CONTRACT_FROZEN_ELIGIBLE
+PUBLIC_FE|PASSENGER_MOBILE|ADMIN_FE,Booking & Payment,POST,/api/bookings/{id}/cancel,WRITE,CONTRACT_FROZEN_ELIGIBLE
+PUBLIC_FE|PASSENGER_MOBILE|ADMIN_FE,Booking & Payment,GET,/api/bookings/{id}/entitlements,READ,CONTRACT_FROZEN_ELIGIBLE
+PUBLIC_FE|PASSENGER_MOBILE|ADMIN_FE,Booking & Payment,POST,/api/bookings/{id}/passengers/{passengerId}/qr,WRITE,CONTRACT_FROZEN_ELIGIBLE
+PUBLIC_FE|PASSENGER_MOBILE|ADMIN_FE,Booking & Payment,POST,/api/bookings/{id}/passengers/{passengerId}/qr/revoke,WRITE,CONTRACT_FROZEN_ELIGIBLE
+PUBLIC_FE|PASSENGER_MOBILE|ADMIN_FE,Booking & Payment,GET,/api/bookings/{id}/provisioning-status,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,"Fleet, Ship Models, Areas & POS",GET,/api/cabin-types,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,"Fleet, Ship Models, Areas & POS",POST,/api/cabin-types,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,"Fleet, Ship Models, Areas & POS",PATCH,/api/cabin-types/{id},WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,IAM & Internal Administration,GET,/api/cruise-templates,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,IAM & Internal Administration,POST,/api/cruise-templates,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,IAM & Internal Administration,GET,/api/cruise-templates/{id},READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,IAM & Internal Administration,PATCH,/api/cruise-templates/{id},WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,IAM & Internal Administration,POST,/api/cruise-templates/{id}/materialize-preview,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,IAM & Internal Administration,POST,/api/cruise-templates/{id}/retire,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,IAM & Internal Administration,GET,/api/cruise-templates/{id}/versions,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,IAM & Internal Administration,POST,/api/cruise-templates/{id}/versions,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,IAM & Internal Administration,GET,/api/cruise-templates/{id}/versions/{versionId},READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,IAM & Internal Administration,POST,/api/cruise-templates/{id}/versions/{versionId}/retire,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Cruise Planning & Operations,GET,/api/cruises,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Cruise Planning & Operations,POST,/api/cruises,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Finance & Settlement,GET,/api/cruises/{cruiseId}/costs/{costId}/history,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Finance & Settlement,POST,/api/cruises/{cruiseId}/costs/{costId}/return,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Finance & Settlement,POST,/api/cruises/{cruiseId}/costs/{costId}/submit-actual,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Finance & Settlement,POST,/api/cruises/{cruiseId}/costs/{costId}/verify,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Cruise Planning & Operations,GET,/api/cruises/{id},READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Cruise Planning & Operations,PATCH,/api/cruises/{id},WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Cruise Planning & Operations,GET,/api/cruises/{id}/actual-itinerary,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Cruise Planning & Operations,POST,/api/cruises/{id}/approve,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Cruise Planning & Operations,GET,/api/cruises/{id}/assignments,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Cruise Planning & Operations,POST,/api/cruises/{id}/attendance,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Cruise Planning & Operations,PUT,/api/cruises/{id}/cabin-prices,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Cruise Planning & Operations,DELETE,/api/cruises/{id}/cabin-prices/{cabinTypeId},WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Cruise Planning & Operations,GET,/api/cruises/{id}/cabins,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Cruise Planning & Operations,POST,/api/cruises/{id}/cabins/reconcile,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Cruise Planning & Operations,POST,/api/cruises/{id}/cancel,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Cruise Planning & Operations,POST,/api/cruises/{id}/complete,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Finance & Settlement,GET,/api/cruises/{id}/costs,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Finance & Settlement,POST,/api/cruises/{id}/costs,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Finance & Settlement,DELETE,/api/cruises/{id}/costs/{costId},WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Finance & Settlement,GET,/api/cruises/{id}/costs/{costId},READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Finance & Settlement,PATCH,/api/cruises/{id}/costs/{costId},WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Finance & Settlement,PUT,/api/cruises/{id}/costs/{costId}/actual,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Cruise Planning & Operations,GET,/api/cruises/{id}/departure-readiness,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Cruise Planning & Operations,POST,/api/cruises/{id}/economics,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Cruise Planning & Operations,GET,/api/cruises/{id}/inspection,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Cruise Planning & Operations,PUT,/api/cruises/{id}/inspection/items,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Cruise Planning & Operations,GET,/api/cruises/{id}/itinerary,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Cruise Planning & Operations,PUT,/api/cruises/{id}/itinerary,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Cruise Planning & Operations,POST,/api/cruises/{id}/itinerary/insert-stop-preview,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Cruise Planning & Operations,POST,/api/cruises/{id}/itinerary/preview,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Cruise Planning & Operations,PUT,/api/cruises/{id}/manager,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Cruise Planning & Operations,POST,/api/cruises/{id}/offering-window-preview,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Cruise Planning & Operations,GET,/api/cruises/{id}/offerings,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Cruise Planning & Operations,POST,/api/cruises/{id}/offerings,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Cruise Planning & Operations,DELETE,/api/cruises/{id}/offerings/{offeringId},WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Cruise Planning & Operations,GET,/api/cruises/{id}/offerings/{offeringId},READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Cruise Planning & Operations,PATCH,/api/cruises/{id}/offerings/{offeringId},WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Cruise Planning & Operations,POST,/api/cruises/{id}/offerings/{offeringId}/windows,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Cruise Planning & Operations,GET,/api/cruises/{id}/offline-reviews,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Cruise Planning & Operations,GET,/api/cruises/{id}/offline-reviews/{reviewId},READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Cruise Planning & Operations,POST,/api/cruises/{id}/offline-reviews/{reviewId}/resolve,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Cruise Planning & Operations,GET,/api/cruises/{id}/packages,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Cruise Planning & Operations,POST,/api/cruises/{id}/packages,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Cruise Planning & Operations,DELETE,/api/cruises/{id}/packages/{packageId},WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Cruise Planning & Operations,GET,/api/cruises/{id}/packages/{packageId},READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Cruise Planning & Operations,PATCH,/api/cruises/{id}/packages/{packageId},WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Cruise Planning & Operations,POST,/api/cruises/{id}/passengers/{passengerId}/check-in,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Cruise Planning & Operations,PUT,/api/cruises/{id}/ports,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Cruise Planning & Operations,GET,/api/cruises/{id}/readiness,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Cruise Planning & Operations,GET,/api/cruises/{id}/regulations,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Cruise Planning & Operations,POST,/api/cruises/{id}/reject,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Cruise Planning & Operations,GET,/api/cruises/{id}/review-history,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Cruise Planning & Operations,POST,/api/cruises/{id}/sale/close,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Cruise Planning & Operations,POST,/api/cruises/{id}/sale/open,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Cruise Planning & Operations,POST,/api/cruises/{id}/sale/suspend,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Finance & Settlement,GET,/api/cruises/{id}/settlement-handoff,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Cruise Planning & Operations,POST,/api/cruises/{id}/ship-replacement,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Cruise Planning & Operations,POST,/api/cruises/{id}/ship-replacement/preview,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Cruise Planning & Operations,GET,/api/cruises/{id}/shore-confirmations,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Cruise Planning & Operations,POST,/api/cruises/{id}/shore-confirmations,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Cruise Planning & Operations,POST,/api/cruises/{id}/shore-confirmations/{confirmationId}/revoke,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Cruise Planning & Operations,POST,/api/cruises/{id}/start,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Cruise Planning & Operations,POST,/api/cruises/{id}/stops/{stopId}/actual-events,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Cruise Planning & Operations,GET,/api/cruises/{id}/stops/{stopId}/eligible-activities,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Cruise Planning & Operations,POST,/api/cruises/{id}/submit,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Cruise Planning & Operations,GET,/api/cruises/{id}/sync-status,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Cruise Planning & Operations,POST,/api/cruises/{id}/sync/close,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Cruise Planning & Operations,POST,/api/cruises/{id}/sync/confirm-zero-sources,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Cruise Planning & Operations,POST,/api/cruises/{id}/sync/reopen,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Cruise Planning & Operations,POST,/api/cruises/{id}/sync/sources/{sourceId}/diagnostic,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Cruise Planning & Operations,PUT,/api/cruises/{id}/teams,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Cruise Planning & Operations,DELETE,/api/cruises/{id}/teams/{teamRole},WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Cruise Planning & Operations,GET,/api/cruises/{id}/usage-metrics,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Cruise Planning & Operations,GET,/api/cruises/{id}/weather-references,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Cruise Planning & Operations,POST,/api/cruises/{id}/weather-references/refresh,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Cruise Planning & Operations,GET,/api/cruises/{id}/weather-reviews,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Cruise Planning & Operations,POST,/api/cruises/{id}/weather-reviews,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Cruise Planning & Operations,GET,/api/cruises/{id}/windows,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Cruise Planning & Operations,DELETE,/api/cruises/{id}/windows/{windowId},WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Cruise Planning & Operations,PATCH,/api/cruises/{id}/windows/{windowId},WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,IAM & Internal Administration,GET,/api/dashboards/admin,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,IAM & Internal Administration,GET,/api/dashboards/cruise-manager,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,IAM & Internal Administration,GET,/api/dashboards/operations,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,IAM & Internal Administration,GET,/api/dashboards/ship-manager,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,IAM & Internal Administration,GET,/api/dashboards/staff-manager,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,IAM & Internal Administration,POST,/api/fleet-capabilities/{userId},WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,IAM & Internal Administration,DELETE,/api/fleet-capabilities/{userId}/{capability},WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,IAM & Internal Administration,GET,/api/inspection-checklist-templates,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,IAM & Internal Administration,POST,/api/inspection-checklist-templates,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,IAM & Internal Administration,POST,/api/internal/bookings/expire-holds,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,IAM & Internal Administration,POST,/api/internal/bookings/{id}/provisioning/retry,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,IAM & Internal Administration,GET,/api/internal/cruises/{id}/bookings,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,IAM & Internal Administration,GET,/api/internal/cruises/{id}/finance-summary,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Finance & Settlement,GET,/api/internal/finance/bank-transactions,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Finance & Settlement,GET,/api/internal/finance/bank-transactions/{id},READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Finance & Settlement,GET,/api/internal/finance/costs,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Finance & Settlement,GET,/api/internal/finance/cruises/{cruiseId}/settlement-readiness,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Finance & Settlement,POST,/api/internal/finance/cruises/{cruiseId}/settlements/generate,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Finance & Settlement,GET,/api/internal/finance/dashboard,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Finance & Settlement,GET,/api/internal/finance/reconciliations/{id},READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Finance & Settlement,GET,/api/internal/finance/settlements,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Finance & Settlement,GET,/api/internal/finance/settlements/{id},READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Finance & Settlement,POST,/api/internal/finance/settlements/{id}/adjustments,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Finance & Settlement,POST,/api/internal/finance/settlements/{id}/finalize,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Finance & Settlement,POST,/api/internal/finance/settlements/{id}/payments,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Finance & Settlement,GET,/api/internal/finance/supplier-payables,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Finance & Settlement,GET,/api/internal/finance/suppliers/{supplierId}/statement,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,IAM & Internal Administration,GET,/api/internal/payment-reconciliations,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,IAM & Internal Administration,GET,/api/internal/ship-activities,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,IAM & Internal Administration,POST,/api/internal/ship-activities,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,IAM & Internal Administration,GET,/api/internal/ship-activities/{id},READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,IAM & Internal Administration,PATCH,/api/internal/ship-activities/{id},WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,IAM & Internal Administration,POST,/api/internal/ship-activities/{id}/activate,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,IAM & Internal Administration,POST,/api/internal/ship-activities/{id}/retire,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,IAM & Internal Administration,GET,/api/internal/supplier-dashboards,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,IAM & Internal Administration,GET,/api/internal/suppliers/{supplierId}/dashboard,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,IAM & Internal Administration,GET,/api/offerings/{offeringId}/shore-terms,READ,CONTRACT_FROZEN_ELIGIBLE
+POS_CLIENT,Trip Operations & Offline Sync,POST,/api/offline/sessions,WRITE,CONTRACT_FROZEN_ELIGIBLE
+POS_CLIENT,Trip Operations & Offline Sync,GET,/api/offline/snapshots/current,READ,CONTRACT_FROZEN_ELIGIBLE
+POS_CLIENT,Trip Operations & Offline Sync,GET,/api/offline/snapshots/public-key,READ,CONTRACT_FROZEN_ELIGIBLE
+POS_CLIENT,Trip Operations & Offline Sync,POST,/api/offline/sources/acknowledge,WRITE,CONTRACT_FROZEN_ELIGIBLE
+POS_CLIENT,Trip Operations & Offline Sync,POST,/api/offline/sync-batch,WRITE,CONTRACT_FROZEN_ELIGIBLE
+PASSENGER_MOBILE,Passenger Mobile Workspace,POST,/api/passenger/me/claims/request,WRITE,CONTRACT_FROZEN_ELIGIBLE
+PASSENGER_MOBILE,Passenger Mobile Workspace,POST,/api/passenger/me/claims/verify,WRITE,CONTRACT_FROZEN_ELIGIBLE
+PASSENGER_MOBILE,Passenger Mobile Workspace,GET,/api/passenger/me/home,READ,CONTRACT_FROZEN_ELIGIBLE
+PASSENGER_MOBILE,Passenger Mobile Workspace,GET,/api/passenger/me/profile,READ,CONTRACT_FROZEN_ELIGIBLE
+PASSENGER_MOBILE,Passenger Mobile Workspace,PATCH,/api/passenger/me/profile,WRITE,CONTRACT_FROZEN_ELIGIBLE
+PASSENGER_MOBILE,Passenger Mobile Workspace,GET,/api/passenger/me/trips,READ,CONTRACT_FROZEN_ELIGIBLE
+PASSENGER_MOBILE,Passenger Mobile Workspace,GET,/api/passenger/me/trips/{bookingId},READ,CONTRACT_FROZEN_ELIGIBLE
+PASSENGER_MOBILE,Passenger Mobile Workspace,GET,/api/passenger/me/trips/{bookingId}/ship-map,READ,CONTRACT_FROZEN_ELIGIBLE
+PASSENGER_MOBILE,Passenger Mobile Workspace,GET,/api/passenger/me/trips/{bookingId}/ship-map/asset,READ,CONTRACT_FROZEN_ELIGIBLE
+PASSENGER_MOBILE,Passenger Mobile Workspace,GET,/api/passenger/me/workspace,READ,CONTRACT_FROZEN_ELIGIBLE
+SERVER_INTEGRATION,Payment Webhook,POST,/api/payments/sepay/webhook,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,IAM & Internal Administration,GET,/api/ports,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,IAM & Internal Administration,POST,/api/ports,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,IAM & Internal Administration,GET,/api/ports/{id},READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,IAM & Internal Administration,PATCH,/api/ports/{id},WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,IAM & Internal Administration,GET,/api/ports/{id}/destinations,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,IAM & Internal Administration,POST,/api/ports/{id}/destinations,WRITE,CONTRACT_FROZEN_ELIGIBLE
+POS_CLIENT,Trip Operations & Offline Sync,POST,/api/pos/service-usage,WRITE,CONTRACT_FROZEN_ELIGIBLE
+POS_CLIENT,Trip Operations & Offline Sync,POST,/api/pos/service-usage/{usageId}/reverse,WRITE,CONTRACT_FROZEN_ELIGIBLE
+PUBLIC_FE,Booking & Public Catalog,GET,/api/public/cruises,READ,CONTRACT_FROZEN_ELIGIBLE
+PUBLIC_FE,Booking & Public Catalog,GET,/api/public/cruises/{id},READ,CONTRACT_FROZEN_ELIGIBLE
+PUBLIC_FE,Booking & Public Catalog,GET,/api/public/cruises/{id}/available-cabins,READ,CONTRACT_FROZEN_ELIGIBLE
+PUBLIC_FE,Booking & Public Catalog,POST,/api/public/cruises/{id}/quote,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,IAM & Internal Administration,GET,/api/regulations,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,IAM & Internal Administration,POST,/api/regulations,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,IAM & Internal Administration,GET,/api/route-legs,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,IAM & Internal Administration,POST,/api/route-legs,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,IAM & Internal Administration,POST,/api/route-legs/{id}/retire,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,"Fleet, Ship Models, Areas & POS",GET,/api/ship-models,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,"Fleet, Ship Models, Areas & POS",POST,/api/ship-models,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,"Fleet, Ship Models, Areas & POS",POST,/api/ship-models/import-bundle,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,"Fleet, Ship Models, Areas & POS",GET,/api/ship-models/{id},READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,"Fleet, Ship Models, Areas & POS",POST,/api/ship-models/{id}/retire,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,"Fleet, Ship Models, Areas & POS",GET,/api/ship-models/{id}/versions,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,"Fleet, Ship Models, Areas & POS",POST,/api/ship-models/{id}/versions,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,"Fleet, Ship Models, Areas & POS",POST,/api/ship-models/{id}/versions/import-bundle,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,"Fleet, Ship Models, Areas & POS",GET,/api/ship-models/{id}/versions/{versionId},READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,"Fleet, Ship Models, Areas & POS",GET,/api/ship-models/{id}/versions/{versionId}/asset,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,"Fleet, Ship Models, Areas & POS",GET,/api/ships,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,"Fleet, Ship Models, Areas & POS",POST,/api/ships,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,"Fleet, Ship Models, Areas & POS",GET,/api/ships/availability,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,"Fleet, Ship Models, Areas & POS",GET,/api/ships/{id},READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,"Fleet, Ship Models, Areas & POS",PATCH,/api/ships/{id},WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,"Fleet, Ship Models, Areas & POS",GET,/api/ships/{id}/areas,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,"Fleet, Ship Models, Areas & POS",GET,/api/ships/{id}/areas/{areaId},READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,"Fleet, Ship Models, Areas & POS",PATCH,/api/ships/{id}/areas/{areaId},WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,"Fleet, Ship Models, Areas & POS",GET,/api/ships/{id}/availability,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,"Fleet, Ship Models, Areas & POS",GET,/api/ships/{id}/decks,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,"Fleet, Ship Models, Areas & POS",POST,/api/ships/{id}/decommission,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,"Fleet, Ship Models, Areas & POS",GET,/api/ships/{id}/maintenance-blocks,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,"Fleet, Ship Models, Areas & POS",POST,/api/ships/{id}/maintenance-blocks,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,"Fleet, Ship Models, Areas & POS",POST,/api/ships/{id}/maintenance-blocks/{blockId}/cancel,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,"Fleet, Ship Models, Areas & POS",GET,/api/ships/{id}/manager/history,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,"Fleet, Ship Models, Areas & POS",POST,/api/ships/{id}/manager/reassign,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,"Fleet, Ship Models, Areas & POS",GET,/api/ships/{id}/model-binding,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,"Fleet, Ship Models, Areas & POS",GET,/api/ships/{id}/offering-placements,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,"Fleet, Ship Models, Areas & POS",POST,/api/ships/{id}/offering-placements,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,"Fleet, Ship Models, Areas & POS",DELETE,/api/ships/{id}/offering-placements/{placementId},WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,"Fleet, Ship Models, Areas & POS",GET,/api/ships/{id}/offering-placements/{placementId},READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,"Fleet, Ship Models, Areas & POS",PATCH,/api/ships/{id}/offering-placements/{placementId},WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,"Fleet, Ship Models, Areas & POS",POST,/api/ships/{id}/offering-placements/{placementId}/retire,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,"Fleet, Ship Models, Areas & POS",GET,/api/ships/{id}/pos-devices,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,"Fleet, Ship Models, Areas & POS",POST,/api/ships/{id}/pos-devices,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,"Fleet, Ship Models, Areas & POS",GET,/api/ships/{id}/pos-devices/{deviceId},READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,"Fleet, Ship Models, Areas & POS",PATCH,/api/ships/{id}/pos-devices/{deviceId},WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,"Fleet, Ship Models, Areas & POS",GET,/api/ships/{id}/pos-devices/{deviceId}/placements,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,"Fleet, Ship Models, Areas & POS",POST,/api/ships/{id}/pos-devices/{deviceId}/placements,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,"Fleet, Ship Models, Areas & POS",GET,/api/ships/{id}/pos-placements/{placementId},READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,"Fleet, Ship Models, Areas & POS",GET,/api/ships/{shipId}/cabins,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,"Fleet, Ship Models, Areas & POS",POST,/api/ships/{shipId}/cabins,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,"Fleet, Ship Models, Areas & POS",PATCH,/api/ships/{shipId}/cabins/{cabinId},WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,"Fleet, Ship Models, Areas & POS",POST,/api/ships/{shipId}/pos-devices/{deviceId}/credentials,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,"Fleet, Ship Models, Areas & POS",POST,/api/ships/{shipId}/pos-devices/{deviceId}/credentials/revoke,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,"Fleet, Ship Models, Areas & POS",PUT,/api/ships/{shipId}/pos-devices/{deviceId}/offering-scope,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Supplier Portal & Catalog,GET,/api/supplier/me/analytics,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Supplier Portal & Catalog,GET,/api/supplier/me/contracts,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Supplier Portal & Catalog,GET,/api/supplier/me/contracts/{contractId}/rates,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Supplier Portal & Catalog,POST,/api/supplier/me/contracts/{contractId}/rates,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Supplier Portal & Catalog,GET,/api/supplier/me/cruises/{cruiseId}/service-demand,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Supplier Portal & Catalog,GET,/api/supplier/me/dashboard,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Supplier Portal & Catalog,GET,/api/supplier/me/menus,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Supplier Portal & Catalog,POST,/api/supplier/me/menus,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Supplier Portal & Catalog,GET,/api/supplier/me/menus/{id},READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Supplier Portal & Catalog,PATCH,/api/supplier/me/menus/{id},WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Supplier Portal & Catalog,PUT,/api/supplier/me/menus/{id}/items,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Supplier Portal & Catalog,POST,/api/supplier/me/menus/{id}/publish,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Supplier Portal & Catalog,POST,/api/supplier/me/menus/{id}/retire,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Supplier Portal & Catalog,POST,/api/supplier/me/menus/{id}/versions,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Supplier Portal & Catalog,GET,/api/supplier/me/offerings,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Supplier Portal & Catalog,POST,/api/supplier/me/offerings,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Supplier Portal & Catalog,GET,/api/supplier/me/offerings/{id},READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Supplier Portal & Catalog,PATCH,/api/supplier/me/offerings/{id},WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Supplier Portal & Catalog,POST,/api/supplier/me/offerings/{id}/activate,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Supplier Portal & Catalog,POST,/api/supplier/me/offerings/{id}/retire,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Supplier Portal & Catalog,GET,/api/supplier/me/offerings/{id}/shore-location,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Supplier Portal & Catalog,PUT,/api/supplier/me/offerings/{id}/shore-location,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Supplier Portal & Catalog,PUT,/api/supplier/me/offerings/{offeringId}/shore-terms,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Supplier Portal & Catalog,GET,/api/supplier/me/products,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Supplier Portal & Catalog,POST,/api/supplier/me/products,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Supplier Portal & Catalog,GET,/api/supplier/me/products/{id},READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Supplier Portal & Catalog,PATCH,/api/supplier/me/products/{id},WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Supplier Portal & Catalog,GET,/api/supplier/me/teams,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,Supplier Portal & Catalog,POST,/api/supplier/me/teams,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,IAM & Internal Administration,GET,/api/suppliers,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,IAM & Internal Administration,POST,/api/suppliers,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,IAM & Internal Administration,GET,/api/suppliers/{id},READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,IAM & Internal Administration,PATCH,/api/suppliers/{id},WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,IAM & Internal Administration,POST,/api/suppliers/{id}/activate,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,IAM & Internal Administration,PUT,/api/suppliers/{id}/capabilities,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,IAM & Internal Administration,GET,/api/suppliers/{id}/contracts,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,IAM & Internal Administration,POST,/api/suppliers/{id}/contracts,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,IAM & Internal Administration,PATCH,/api/suppliers/{id}/contracts/{contractId},WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,IAM & Internal Administration,POST,/api/suppliers/{id}/contracts/{contractId}/approve,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,IAM & Internal Administration,GET,/api/suppliers/{id}/contracts/{contractId}/rates,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,IAM & Internal Administration,POST,/api/suppliers/{id}/contracts/{contractId}/rates/{rateId}/approve,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,IAM & Internal Administration,POST,/api/suppliers/{id}/contracts/{contractId}/rates/{rateId}/reject,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,IAM & Internal Administration,POST,/api/suppliers/{id}/contracts/{contractId}/rates/{rateId}/retire,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,IAM & Internal Administration,POST,/api/suppliers/{id}/contracts/{contractId}/submit,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,IAM & Internal Administration,POST,/api/suppliers/{id}/contracts/{contractId}/terminate,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,IAM & Internal Administration,POST,/api/suppliers/{id}/deactivate,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,IAM & Internal Administration,GET,/api/suppliers/{id}/menus,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,IAM & Internal Administration,GET,/api/suppliers/{id}/menus/{resourceId},READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,IAM & Internal Administration,GET,/api/suppliers/{id}/offerings,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,IAM & Internal Administration,GET,/api/suppliers/{id}/offerings/{resourceId},READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,IAM & Internal Administration,GET,/api/suppliers/{id}/products,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,IAM & Internal Administration,GET,/api/suppliers/{id}/products/{resourceId},READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,IAM & Internal Administration,GET,/api/suppliers/{id}/teams,READ,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,IAM & Internal Administration,POST,/api/suppliers/{id}/teams,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,IAM & Internal Administration,POST,/api/suppliers/{id}/teams/{teamId}/approve,WRITE,CONTRACT_FROZEN_ELIGIBLE
+ADMIN_FE,IAM & Internal Administration,POST,/api/suppliers/{id}/teams/{teamId}/retire,WRITE,CONTRACT_FROZEN_ELIGIBLE
