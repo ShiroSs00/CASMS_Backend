@@ -160,8 +160,8 @@ class PassengerWorkspaceService {
 
         // Synced personal usage & activity attendance (reversed = false only; honest syncCompleteness!)
         PersonalUsageHistorySummary usageHistory = ctx.myBookingPassengerId() == null
-                ? new PersonalUsageHistorySummary(0, 0, "NO_RECORDED_EVENTS_SYNC_UNKNOWN", null, List.of(), List.of())
-                : loadUsageHistory(ctx.myBookingPassengerId(), ctx.cruiseStatus());
+                ? new PersonalUsageHistorySummary(0, 0, resolveSyncCompleteness(ctx.cruiseId(), ctx.cruiseStatus(), false), null, List.of(), List.of())
+                : loadUsageHistory(ctx.cruiseId(), ctx.myBookingPassengerId(), ctx.cruiseStatus());
 
         // Ship map & asset availability metadata (pinned to cruise.model_version_id!)
         var assetInfo = loadAssetInfo(ctx.modelVersionId());
@@ -552,7 +552,7 @@ class PassengerWorkspaceService {
         return new QrWorkspaceMetadata(eligible, activeStatus, activeExp, actions);
     }
 
-    private PersonalUsageHistorySummary loadUsageHistory(UUID paxId, String cruiseStatus) {
+    private PersonalUsageHistorySummary loadUsageHistory(UUID cruiseId, UUID paxId, String cruiseStatus) {
         // Strictly exclude reversed usage events!
         var usages = jdbc.queryForList("""
                 SELECT u.id, u.cruise_offering_id, co.offering_name, u.occurred_at, u.received_at,
@@ -566,28 +566,51 @@ class PassengerWorkspaceService {
                 instant(r, "occurred_at"), instant(r, "received_at"),
                 string(r, "sync_status"), string(r, "location_summary_snapshot"))).toList();
 
-        var attendances = jdbc.queryForList("""
+        var attRows = jdbc.queryForList("""
                 SELECT a.id, a.cruise_offering_id, co.offering_name, a.offering_window_id,
                        a.location_context, a.attendance_status, a.occurred_at, a.received_at
                 FROM casms_core.activity_attendance a
                 JOIN casms_core.cruise_offering co ON co.id = a.cruise_offering_id
                 WHERE a.booking_passenger_id = ? AND a.attendance_status = 'ATTENDED'
                 ORDER BY a.occurred_at DESC
-                """, paxId).stream().map(r -> new PersonalAttendanceView(
+                """, paxId);
+        var attendances = attRows.stream().map(r -> new PersonalAttendanceView(
                 uuid(r, "id"), uuid(r, "cruise_offering_id"), string(r, "offering_name"),
                 uuid(r, "offering_window_id"), string(r, "location_context"),
                 string(r, "attendance_status"), instant(r, "occurred_at"))).toList();
 
-        Instant lastSyncedAt = usages.stream().map(PersonalUsageEventView::receivedAt)
+        Instant lastUsageSync = usages.stream().map(PersonalUsageEventView::receivedAt)
                 .filter(i -> i != null).max(Instant::compareTo).orElse(null);
+        Instant lastAttSync = attRows.stream().map(r -> instant(r, "received_at"))
+                .filter(i -> i != null).max(Instant::compareTo).orElse(null);
+        Instant lastSyncedAt = (lastUsageSync == null) ? lastAttSync
+                : (lastAttSync == null || lastUsageSync.isAfter(lastAttSync) ? lastUsageSync : lastAttSync);
 
-        String completeness;
-        if (!usages.isEmpty() || !attendances.isEmpty()) {
-            completeness = "COMPLETED".equals(cruiseStatus) ? "COMPLETED_VOYAGE" : "SYNCED_EVENTS_PRESENT";
-        } else {
-            completeness = "COMPLETED".equals(cruiseStatus) ? "COMPLETED_NO_RECORDED_EVENTS" : "NO_RECORDED_EVENTS_SYNC_UNKNOWN";
-        }
+        String completeness = resolveSyncCompleteness(cruiseId, cruiseStatus, !usages.isEmpty() || !attendances.isEmpty());
         return new PersonalUsageHistorySummary(usages.size(), attendances.size(), completeness, lastSyncedAt, usages, attendances);
+    }
+
+    private String resolveSyncCompleteness(UUID cruiseId, String cruiseStatus, boolean hasEvents) {
+        if ("APPROVED".equals(cruiseStatus)) {
+            return "NOT_STARTED";
+        }
+        if ("IN_PROGRESS".equals(cruiseStatus)) {
+            return "IN_PROGRESS_SYNC_INCOMPLETE";
+        }
+        if ("COMPLETED".equals(cruiseStatus)) {
+            var states = jdbc.queryForList(
+                    "SELECT sync_status FROM casms_core.cruise_sync_state WHERE cruise_id = ?", cruiseId);
+            if (!states.isEmpty()) {
+                String st = string(states.getFirst(), "sync_status");
+                return switch (st) {
+                    case "CLOSED" -> "SYNCHRONIZED_AND_CLOSED";
+                    case "REVIEW_REQUIRED" -> "UNDER_RECONCILIATION";
+                    default -> "COMPLETED_AWAITING_POS_SYNC";
+                };
+            }
+            return hasEvents ? "COMPLETED_VOYAGE" : "COMPLETED_NO_RECORDED_EVENTS";
+        }
+        return "NO_RECORDED_EVENTS_SYNC_UNKNOWN";
     }
 
     private record AssetInfo(UUID shipModelId, String manifestSha256, int deckCount,

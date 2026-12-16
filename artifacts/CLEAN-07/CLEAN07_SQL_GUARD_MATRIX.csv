@@ -1,0 +1,11 @@
+guard_name,table_or_scope,enforcement_layer,behavior
+guard_be05_append_only,offline_operational_snapshot,PostgreSQL BEFORE UPDATE/DELETE trigger,Snapshots are strictly immutable once issued; updates/deletes raise exception
+chk_offline_snapshot_actor,offline_operational_snapshot,PostgreSQL CHECK constraint,Enforces exact XOR between POS_DEVICE (device_id) and HUMAN_USER (actor_user_id)
+chk_offline_session_windows,offline_session,PostgreSQL CHECK constraint,Enforces capture_valid_from < capture_valid_until <= upload_valid_until
+chk_cruise_sync_status,cruise_sync_state,PostgreSQL CHECK constraint,Restricts sync_status to 6 canonical states
+chk_cruise_sync_source_status,cruise_sync_source,PostgreSQL CHECK constraint,Restricts source_status to EXPECTED/UPLOADING/RECONCILED/MISSING_DIAGNOSTIC
+uq_cruise_sync_source_device,cruise_sync_source,PostgreSQL partial UNIQUE index,One expected source row per (cruise_id, device_id)
+uq_cruise_sync_source_user,cruise_sync_source,PostgreSQL partial UNIQUE index,One expected source row per (cruise_id, user_id)
+for_update_cruise_lock,cruise (finalizeSettlement / closeCruiseSync / reopenCruiseSync / resolveOfflineReview),PostgreSQL row lock,Serializes settlement finalization against concurrent offline sync closure/reopen/review mutations
+savepoint_per_event,syncOfflineBatch,PostgreSQL SAVEPOINT,Isolates per-event DB/domain failures so valid events in the same batch persist cleanly
+legacy_v34_reprocess_guard,offline_event_inbox.is_legacy_v34,Service guard + V35 backfill,Blocks APPROVE_REPROCESS on pre-V35 rows lacking normalized_payload (HTTP 409)

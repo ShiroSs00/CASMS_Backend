@@ -186,6 +186,23 @@ class ReportingSettlementService {
             blockers.add("CRUISE_NOT_COMPLETED:" + status);
             actions.add("Complete cruise operations before generating or finalizing supplier settlements");
         }
+        // CLEAN-07 (C07-F12): Enforce voyage data synchronization closure & expected source reconciliation
+        var syncStates = store.jdbc.queryForList(
+                "SELECT sync_status FROM casms_core.cruise_sync_state WHERE cruise_id = ?", cruiseId);
+        int missingSources = countInt(
+                "SELECT count(*) FROM casms_core.cruise_sync_source WHERE cruise_id = ? AND source_status <> 'RECONCILED'",
+                cruiseId);
+        if (missingSources > 0) {
+            blockers.add("MISSING_EXPECTED_OFFLINE_SOURCES:" + missingSources);
+            actions.add("Reconcile final manifests for all expected offline POS/capture sources");
+        }
+        if (!syncStates.isEmpty()) {
+            String syncStatus = string(syncStates.getFirst(), "sync_status");
+            if (!"CLOSED".equals(syncStatus)) {
+                blockers.add("VOYAGE_SYNC_NOT_CLOSED:" + syncStatus);
+                actions.add("Close voyage offline data synchronization before generating or finalizing settlements");
+            }
+        }
         int openReviews = countInt(
                 "SELECT count(*) FROM casms_core.offline_event_inbox WHERE cruise_id = ? AND status = 'NEEDS_REVIEW'",
                 cruiseId);
@@ -393,6 +410,8 @@ class ReportingSettlementService {
         store.authorize(actor, FINANCE_OFFICER);
         if (req == null || req.revision() == null) throw error(BAD_REQUEST);
         var s = store.one("SELECT * FROM casms_core.supplier_settlement WHERE id = ? FOR UPDATE", settlementId);
+        // Lock parent cruise row to serialize against concurrent offline sync / close / reopen
+        store.one("SELECT id FROM casms_core.cruise WHERE id = ? FOR UPDATE", uuid(s, "cruise_id"));
         store.revision(s, req.revision());
         String status = string(s, "status");
         if (!List.of("DRAFT", "READY_FOR_REVIEW").contains(status)) throw error(CONFLICT);
@@ -481,6 +500,8 @@ class ReportingSettlementService {
             throw error(BAD_REQUEST);
         }
         var s = store.one("SELECT * FROM casms_core.supplier_settlement WHERE id = ? FOR UPDATE", settlementId);
+        // Lock parent cruise row to serialize against concurrent offline sync / close / reopen
+        store.one("SELECT id FROM casms_core.cruise WHERE id = ? FOR UPDATE", uuid(s, "cruise_id"));
         store.revision(s, req.revision());
         // C06-F07: Direct adjustments permitted ONLY before FINALIZED (immutable once FINALIZED or PAID!)
         if (!List.of("DRAFT", "READY_FOR_REVIEW").contains(string(s, "status"))) {

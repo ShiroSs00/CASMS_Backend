@@ -50,15 +50,28 @@ final class TripOpsDtos {
                           String locationContext, UUID cruisePortId, String attendanceStatus,
                           Instant occurredAt, Instant receivedAt) {}
 
-    // --- BE06-F: Offline Session & Batch Sync ---
+    // --- BE06-F / CLEAN-07: Offline Session & Batch Sync ---
     record OfflineSessionRequest(UUID cruiseId, Integer ttlHours) {}
     record OfflineSessionView(UUID sessionId, String actorType, UUID cruiseId,
-                              String sessionToken, long snapshotVersion, Instant expiresAt, String status) {}
+                              String sessionToken, long snapshotVersion, Instant expiresAt, String status,
+                              UUID snapshotId, Instant captureValidFrom, Instant captureValidUntil,
+                              Instant uploadValidUntil) {
+        OfflineSessionView(UUID sessionId, String actorType, UUID cruiseId,
+                           String sessionToken, long snapshotVersion, Instant expiresAt, String status) {
+            this(sessionId, actorType, cruiseId, sessionToken, snapshotVersion, expiresAt, status,
+                    null, null, expiresAt, expiresAt);
+        }
+    }
     record OfflineEventEnvelope(UUID clientEventId, String eventType, Instant occurredAt,
                                 UUID cruiseOfferingId, UUID offeringWindowId, UUID bookingPassengerId,
                                 String qrToken, List<UsageItemInput> items, String note) {}
     record OfflineSyncBatchRequest(String sessionToken, List<OfflineEventEnvelope> events) {}
-    record OfflineEventResult(UUID clientEventId, String status, UUID createdId, String note) {}
+    record OfflineEventResult(UUID clientEventId, String status, UUID createdId, String note,
+                              String originalOutcome, String reasonCode) {
+        OfflineEventResult(UUID clientEventId, String status, UUID createdId, String note) {
+            this(clientEventId, status, createdId, note, null, null);
+        }
+    }
     record OfflineSyncBatchResponse(UUID sessionId, int total, int accepted, int duplicate,
                                     int rejected, int needsReview, List<OfflineEventResult> results) {}
 

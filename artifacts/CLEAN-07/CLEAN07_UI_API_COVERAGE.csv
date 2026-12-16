@@ -1,0 +1,14 @@
+client_app,screen_or_flow,ui_action,http_method,endpoint,status
+POS App,Pre-departure Sync,Open Offline Session,POST,/api/cruises/{cruiseId}/offline-sessions,COVERED
+POS App,Pre-departure Sync,Download Signed Snapshot,GET,/api/offline/snapshots/current,COVERED
+POS App,Post-voyage Upload,Upload Offline Batch,POST,/api/offline/sync-batches,COVERED
+POS App,Post-voyage Upload,Acknowledge Source Manifest (incl. 0 events),POST,/api/offline/sources/acknowledge,COVERED
+Admin FE,Operations Sync Monitor,View Cruise Sync & Source Status,GET,/api/cruises/{cruiseId}/sync-status,COVERED
+Admin FE,Operations Sync Monitor,Mark Missing Source Diagnostic,POST,/api/cruises/{cruiseId}/sync/sources/{sourceId}/diagnostic,COVERED
+Admin FE,Operations Sync Monitor,Close Voyage Operational Sync,POST,/api/cruises/{cruiseId}/sync/close,COVERED
+Admin FE,Operations Sync Monitor,Reopen Voyage Operational Sync,POST,/api/cruises/{cruiseId}/sync/reopen,COVERED
+Admin FE,Offline Review Queue,List Reviews,GET,/api/cruises/{cruiseId}/offline-reviews,COVERED
+Admin FE,Offline Review Queue,View Review Detail,GET,/api/cruises/{cruiseId}/offline-reviews/{reviewId},COVERED
+Admin FE,Offline Review Queue,Resolve Review (REJECT_CLOSE / APPROVE_REPROCESS),POST,/api/cruises/{cruiseId}/offline-reviews/{reviewId}/resolve,COVERED
+Admin FE,Finance Settlement,Check Settlement Readiness Blockers,GET,/api/internal/finance/cruises/{cruiseId}/settlement-readiness,COVERED
+Passenger Mobile,Trip Detail,View Usage History & Sync Completeness,GET,/api/passenger/me/trips/{bookingId},COVERED

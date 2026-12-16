@@ -33,11 +33,13 @@ class TripOperationsService {
     private final CatalogStore store;
     private final FleetAccess fleet;
     private final BookingClock clock;
+    private final OfflineSyncService offlineSync;
 
-    TripOperationsService(CatalogStore store, FleetAccess fleet, BookingClock clock) {
+    TripOperationsService(CatalogStore store, FleetAccess fleet, BookingClock clock, OfflineSyncService offlineSync) {
         this.store = store;
         this.fleet = fleet;
         this.clock = clock;
+        this.offlineSync = offlineSync;
     }
 
     // --- BE06-A: Departure Readiness & Cruise Lifecycle (Start / Complete) ---
@@ -108,6 +110,7 @@ class TripOperationsService {
                     id, cruise_id, event_type, from_status, to_status, actor_user_id, occurred_at, note, created_at)
                 VALUES (?, ?, 'COMPLETE', 'IN_PROGRESS', 'COMPLETED', ?, ?, ?, ?)
                 """, UUID.randomUUID(), cruiseId, actor.id(), Timestamp.from(actualRet), trimOrNull(cmd.note()), Timestamp.from(now));
+        offlineSync.onCruiseCompleted(cruiseId, actualRet);
 
         var updated = store.one("SELECT * FROM casms_core.cruise WHERE id = ?", cruiseId);
         return lifecycleView(updated);
@@ -314,173 +317,16 @@ class TripOperationsService {
         return executeAttendance(actor.id(), cruiseId, req);
     }
 
-    // --- BE06-F: Offline Session & Batch Synchronization ---
+    // --- BE06-F / CLEAN-07: Offline Session & Batch Synchronization (delegated to OfflineSyncService) ---
 
     @Transactional
     OfflineSessionView createOfflineSession(CorePrincipal actor, String deviceToken, OfflineSessionRequest req) {
-        if (req == null || req.cruiseId() == null) throw error(BAD_REQUEST);
-        UUID cruiseId = req.cruiseId();
-        var cruise = store.one("SELECT id, ship_id, status FROM casms_core.cruise WHERE id = ?", cruiseId);
-        if (!List.of("APPROVED", "IN_PROGRESS").contains(string(cruise, "status"))) {
-            throw error(CONFLICT);
-        }
-
-        String actorType;
-        UUID actorUserId = null;
-        UUID deviceId = null;
-        if (deviceToken != null && !deviceToken.isBlank()) {
-            var dev = authenticateDevice(deviceToken);
-            if (!dev.shipId().equals(uuid(cruise, "ship_id"))) throw error(FORBIDDEN);
-            actorType = "DEVICE";
-            deviceId = dev.deviceId();
-        } else if (actor != null) {
-            store.authorize(actor, OPERATIONS_MANAGER, STAFF_MANAGER, ACTIVITY_SERVICE_MANAGER);
-            if (actor.role() == STAFF_MANAGER || actor.role() == ACTIVITY_SERVICE_MANAGER) {
-                requireAssignedRole(actor.id(), cruiseId, actor.role().name());
-            }
-            actorType = "HUMAN";
-            actorUserId = actor.id();
-        } else {
-            throw error(UNAUTHORIZED);
-        }
-
-        int ttlHours = (req.ttlHours() == null) ? 24 : req.ttlHours();
-        if (ttlHours < 1 || ttlHours > 72) throw error(BAD_REQUEST);
-
-        Instant now = clock.now();
-        Instant expiresAt = now.plus(Duration.ofHours(ttlHours));
-        String plain = "OFF-" + randomOpaqueToken();
-        UUID sessionId = UUID.randomUUID();
-        store.jdbc.update("""
-                INSERT INTO casms_core.offline_session(
-                    id, actor_type, actor_user_id, device_id, cruise_id, session_token_hash,
-                    snapshot_version, status, issued_at, expires_at)
-                VALUES (?, ?, ?, ?, ?, ?, 1, 'ACTIVE', ?, ?)
-                """, sessionId, actorType, actorUserId, deviceId, cruiseId, sha256Hex(plain),
-                Timestamp.from(now), Timestamp.from(expiresAt));
-        return new OfflineSessionView(sessionId, actorType, cruiseId, plain, 1L, expiresAt, "ACTIVE");
+        return offlineSync.createOfflineSession(actor, deviceToken, req);
     }
 
     @Transactional
     OfflineSyncBatchResponse syncOfflineBatch(CorePrincipal actor, String deviceToken, OfflineSyncBatchRequest req) {
-        if (req == null || req.sessionToken() == null || req.sessionToken().isBlank() || req.events() == null) {
-            throw error(BAD_REQUEST);
-        }
-        if (req.events().size() > MAX_OFFLINE_BATCH) {
-            throw error(BAD_REQUEST);
-        }
-        var sessions = store.jdbc.queryForList(
-                "SELECT * FROM casms_core.offline_session WHERE session_token_hash = ?",
-                sha256Hex(req.sessionToken().trim()));
-        if (sessions.isEmpty()) throw error(UNAUTHORIZED);
-        var session = sessions.getFirst();
-        Instant now = clock.now();
-        if (!"ACTIVE".equals(string(session, "status")) || !now.isBefore(instant(session, "expires_at"))) {
-            throw error(UNAUTHORIZED);
-        }
-
-        UUID sessionId = uuid(session, "id");
-        UUID cruiseId = uuid(session, "cruise_id");
-        String actorType = string(session, "actor_type");
-        DevicePrincipal devPrincipal = null;
-        UUID humanActorId = null;
-
-        if ("DEVICE".equals(actorType)) {
-            devPrincipal = authenticateDevice(deviceToken);
-            if (!devPrincipal.deviceId().equals(uuid(session, "device_id"))) throw error(FORBIDDEN);
-        } else {
-            if (actor == null || !actor.id().equals(uuid(session, "actor_user_id"))) throw error(FORBIDDEN);
-            // R02/R06: Re-verify live user role/status & active cruise assignment on offline replay
-            store.authorize(actor, OPERATIONS_MANAGER, STAFF_MANAGER, ACTIVITY_SERVICE_MANAGER);
-            if (actor.role() == STAFF_MANAGER || actor.role() == ACTIVITY_SERVICE_MANAGER) {
-                requireAssignedRole(actor.id(), cruiseId, actor.role().name());
-            }
-            humanActorId = actor.id();
-        }
-
-        var cruise = store.one("SELECT status FROM casms_core.cruise WHERE id = ?", cruiseId);
-        String cruiseStatus = string(cruise, "status");
-
-        int accepted = 0, duplicate = 0, rejected = 0, needsReview = 0;
-        List<OfflineEventResult> results = new ArrayList<>();
-
-        for (OfflineEventEnvelope ev : req.events()) {
-            if (ev == null || ev.clientEventId() == null || ev.eventType() == null || ev.occurredAt() == null) {
-                rejected++;
-                results.add(new OfflineEventResult(ev == null ? null : ev.clientEventId(), "REJECTED", null, "Missing required envelope fields"));
-                continue;
-            }
-            String fp = computeOfflineFingerprint(ev);
-            // F07-09: Serialize concurrent retries of the same clientEventId
-            store.jdbc.queryForObject(
-                    "SELECT pg_advisory_xact_lock(hashtextextended('casms-offline-ev:' || ?, 0))",
-                    Object.class, ev.clientEventId().toString());
-            var existing = store.jdbc.queryForList(
-                    "SELECT id, payload_fingerprint, status FROM casms_core.offline_event_inbox WHERE client_event_id = ?",
-                    ev.clientEventId());
-            if (!existing.isEmpty()) {
-                String oldFp = string(existing.getFirst(), "payload_fingerprint");
-                if (oldFp.equals(fp)) {
-                    duplicate++;
-                    results.add(new OfflineEventResult(ev.clientEventId(), "DUPLICATE", uuid(existing.getFirst(), "id"), "Duplicate offline event ignored"));
-                } else {
-                    rejected++;
-                    results.add(new OfflineEventResult(ev.clientEventId(), "REJECTED", uuid(existing.getFirst(), "id"), "Conflict: same clientEventId with different payload"));
-                }
-                continue;
-            }
-
-            // Late sync after cruise COMPLETED -> route to NEEDS_REVIEW (never silently drop!)
-            if ("COMPLETED".equals(cruiseStatus)) {
-                recordInbox(ev.clientEventId(), sessionId, cruiseId, ev.eventType(), fp, ev.occurredAt(), now,
-                        "NEEDS_REVIEW", "Late event arrived after cruise completion");
-                needsReview++;
-                results.add(new OfflineEventResult(ev.clientEventId(), "NEEDS_REVIEW", null, "Late event after cruise completion queued for OPS review"));
-                continue;
-            }
-
-            // F07-09: Isolate each event with a PostgreSQL SAVEPOINT so one failure never poisons valid events in mixed batch
-            store.jdbc.execute("SAVEPOINT casms_offline_ev");
-            try {
-                UUID createdId;
-                if ("SERVICE_USAGE".equals(ev.eventType())) {
-                    if (devPrincipal == null) throw error(FORBIDDEN);
-                    var u = executeServiceUsage(devPrincipal,
-                            new ServiceUsageRequest(ev.clientEventId(), cruiseId, ev.cruiseOfferingId(),
-                                    ev.qrToken(), ev.occurredAt(), ev.items()), "OFFLINE_SYNCED");
-                    createdId = u.id();
-                } else if ("ACTIVITY_ATTENDANCE".equals(ev.eventType())) {
-                    if (humanActorId == null) throw error(FORBIDDEN);
-                    var a = executeAttendance(humanActorId, cruiseId,
-                            new AttendanceRequest(ev.clientEventId(), ev.cruiseOfferingId(),
-                                    ev.offeringWindowId(), ev.qrToken(), ev.occurredAt()));
-                    createdId = a.id();
-                } else if ("CHECK_IN".equals(ev.eventType())) {
-                    if (humanActorId == null || ev.bookingPassengerId() == null) throw error(BAD_REQUEST);
-                    var c = performCheckIn(humanActorId, cruiseId, ev.bookingPassengerId(), "OFFLINE_SYNC",
-                            ev.occurredAt(), ev.note());
-                    createdId = c.eventId();
-                } else {
-                    throw error(BAD_REQUEST);
-                }
-                store.jdbc.execute("RELEASE SAVEPOINT casms_offline_ev");
-                recordInbox(ev.clientEventId(), sessionId, cruiseId, ev.eventType(), fp, ev.occurredAt(), now,
-                        "ACCEPTED", "Synced successfully");
-                accepted++;
-                results.add(new OfflineEventResult(ev.clientEventId(), "ACCEPTED", createdId, "Synced"));
-            } catch (Exception ex) {
-                store.jdbc.execute("ROLLBACK TO SAVEPOINT casms_offline_ev");
-                store.jdbc.execute("RELEASE SAVEPOINT casms_offline_ev");
-                String msg = ex.getMessage() == null ? "Validation failed" : ex.getMessage();
-                recordInbox(ev.clientEventId(), sessionId, cruiseId, ev.eventType(), fp, ev.occurredAt(), now,
-                        "REJECTED", msg.length() > 380 ? msg.substring(0, 380) : msg);
-                rejected++;
-                results.add(new OfflineEventResult(ev.clientEventId(), "REJECTED", null, msg));
-            }
-        }
-
-        store.jdbc.update("UPDATE casms_core.offline_session SET last_sync_at = ? WHERE id = ?", Timestamp.from(now), sessionId);
-        return new OfflineSyncBatchResponse(sessionId, req.events().size(), accepted, duplicate, rejected, needsReview, results);
+        return offlineSync.syncOfflineBatch(actor, deviceToken, req);
     }
 
     // --- BE06-G: Operational Actual Costs, Usage Metrics & BE07 Settlement Handoff ---
@@ -828,15 +674,21 @@ class TripOperationsService {
 
     private ServiceUsageView executeServiceUsage(DevicePrincipal device, ServiceUsageRequest req, String syncStatus) {
         if (req == null || req.clientEventId() == null || req.cruiseId() == null
-                || req.cruiseOfferingId() == null || req.qrToken() == null || req.qrToken().isBlank()
-                || req.items() == null || req.items().isEmpty()) {
+                || req.cruiseOfferingId() == null || req.qrToken() == null || req.qrToken().isBlank()) {
             throw error(BAD_REQUEST);
         }
-        // Idempotent on client_event_id
+        // CLEAN-07 (C07-F05): Serialize & isolate client_event_id across devices and voyages (zero cross-device disclosure!)
+        store.jdbc.queryForObject(
+                "SELECT pg_advisory_xact_lock(hashtextextended('casms-offline-ev:' || ?, 0))",
+                Object.class, req.clientEventId().toString());
         var existing = store.jdbc.queryForList(
-                "SELECT id FROM casms_core.service_usage_event WHERE client_event_id = ?", req.clientEventId());
+                "SELECT id, cruise_id, device_id FROM casms_core.service_usage_event WHERE client_event_id = ?", req.clientEventId());
         if (!existing.isEmpty()) {
-            return loadUsageView(uuid(existing.getFirst(), "id"));
+            var ex = existing.getFirst();
+            if (!req.cruiseId().equals(uuid(ex, "cruise_id")) || !device.deviceId().equals(uuid(ex, "device_id"))) {
+                throw error(FORBIDDEN);
+            }
+            return loadUsageView(uuid(ex, "id"));
         }
 
         UUID cruiseId = req.cruiseId();
@@ -916,10 +768,14 @@ class TripOperationsService {
             if (allowed == 0) throw error(FORBIDDEN);
         }
 
-        // Validate items: quantity > 0, no duplicate products, product belongs to menu/supplier!
+        // Validate items: optional when menu_id IS NULL; required when menu_id IS NOT NULL!
+        List<UsageItemInput> items = req.items() == null ? List.of() : req.items();
+        if (menuId != null && items.isEmpty()) {
+            throw error(BAD_REQUEST);
+        }
         Set<UUID> seenProd = new LinkedHashSet<>();
-        for (UsageItemInput item : req.items()) {
-            if (item == null || item.productId() == null || item.quantity() == null || item.quantity() <= 0
+        for (UsageItemInput item : items) {
+            if (item == null || item.productId() == null || item.quantity() == null || item.quantity() <= 0 || item.quantity() > 100
                     || !seenProd.add(item.productId())) {
                 throw error(BAD_REQUEST);
             }
@@ -948,7 +804,7 @@ class TripOperationsService {
                 req.cruiseOfferingId(), supplierId, menuId, device.deviceId(), posPlacementId, shipId,
                 Timestamp.from(occurredAt), Timestamp.from(now), syncStatus);
 
-        for (UsageItemInput item : req.items()) {
+        for (UsageItemInput item : items) {
             store.jdbc.update("""
                     INSERT INTO casms_core.service_usage_item(id, usage_event_id, product_id, quantity)
                     VALUES (?, ?, ?, ?)
