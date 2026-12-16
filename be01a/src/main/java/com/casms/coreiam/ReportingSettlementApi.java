@@ -208,7 +208,10 @@ class ReportingSettlementApi {
     }
 
     @GetMapping("/passenger/me/workspace")
-    PassengerWorkspaceView passengerWorkspace(@AuthenticationPrincipal CorePrincipal actor) {
-        return service.passengerWorkspace(actor);
+    PassengerWorkspaceView passengerWorkspace(
+            @AuthenticationPrincipal CorePrincipal actor,
+            @RequestParam(required = false) String bookingStatus,
+            @RequestParam(required = false) String cruisePhase) {
+        return service.passengerWorkspace(actor, bookingStatus, cruisePhase);
     }
 }

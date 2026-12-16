@@ -33,8 +33,15 @@ class BookingApi {
     }
 
     @GetMapping("/bookings/me")
-    List<BookingDetail> myBookings(@AuthenticationPrincipal CorePrincipal actor) {
-        return service.listMyBookings(actor);
+    List<BookingDetail> myBookings(
+            @AuthenticationPrincipal CorePrincipal actor,
+            @RequestParam(required = false) BookingStatus bookingStatus,
+            @RequestParam(required = false) PaymentStatus paymentStatus,
+            @RequestParam(required = false) String cruisePhase,
+            @RequestParam(required = false) String q,
+            @RequestParam(required = false) Integer page,
+            @RequestParam(required = false) Integer size) {
+        return service.listMyBookings(actor, bookingStatus, paymentStatus, cruisePhase, q, page, size);
     }
 
     @GetMapping("/bookings/{id}")

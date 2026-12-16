@@ -277,3 +277,8 @@
 | GET | /api/internal/finance/bank-transactions | [clean06-01](clean06-01-finance-cost-reconciliation-settlement.md) |
 | GET | /api/internal/finance/bank-transactions/{id} | [clean06-01](clean06-01-finance-cost-reconciliation-settlement.md) |
 | GET | /api/internal/finance/reconciliations/{id} | [clean06-01](clean06-01-finance-cost-reconciliation-settlement.md) |
+
+### P04 — WebBooking Public Catalog & Available Cabins (1 operation, total 264)
+| Method | Path | Sequence Diagram |
+|---|---|---|
+| GET | /api/public/cruises/{id}/available-cabins | [p04-01](p04-01-webbooking-public-catalog-checkout-qr.md) |

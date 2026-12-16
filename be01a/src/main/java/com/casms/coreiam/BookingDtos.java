@@ -47,7 +47,11 @@ final class BookingDtos {
                          Instant createdAt, Instant confirmedAt, Instant cancelledAt, long revision,
                          List<BookingRoomView> rooms,
                          List<BookingPassengerView> passengers,
-                         PaymentInstructionView paymentInstruction) {}
+                         PaymentInstructionView paymentInstruction,
+                         String cruiseCode, String cruiseTitle, String cruiseStatus,
+                         Instant departureAt, Instant returnAt, String shipName,
+                         long paidAmountVnd, int activeEntitlementCount,
+                         boolean qrIssuanceAvailable, List<String> allowedActions) {}
 
     // --- Entitlements ---
     record EntitlementView(UUID id, UUID bookingId, UUID bookingPassengerId, UUID cruiseId,

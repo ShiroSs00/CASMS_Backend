@@ -162,7 +162,9 @@ final class ReportingSettlementDtos {
     record PassengerBookingSummary(UUID bookingId, String bookingCode, UUID cruiseId, String cruiseCode,
                                    String cruiseTitle, String cruiseStatus, Instant departureAt, Instant returnAt,
                                    String bookingStatus, String paymentStatus, int passengerCount,
-                                   long totalAmountVnd, String packageName, int entitlementCount) {}
+                                   long totalAmountVnd, String packageName, int entitlementCount,
+                                   Instant holdExpiresAt, boolean qrIssuanceAvailable,
+                                   List<String> allowedActions) {}
     record PassengerWorkspaceView(ReportMetadata meta, int upcomingTripsCount, int completedTripsCount,
                                   List<PassengerBookingSummary> bookings) {}
 

@@ -38,7 +38,7 @@ class CoreSecurity {
         CorsConfiguration cfg = new CorsConfiguration();
         cfg.setAllowedOriginPatterns(List.of("*"));
         cfg.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
-        cfg.setAllowedHeaders(List.of("Authorization", "Content-Type", "If-Match", "Accept", "X-Requested-With"));
+        cfg.setAllowedHeaders(List.of("Authorization", "Content-Type", "If-Match", "Idempotency-Key", "Accept", "X-Requested-With"));
         cfg.setExposedHeaders(List.of("X-Cruise-Revision", "ETag"));
         UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
         source.registerCorsConfiguration("/api/**", cfg);
@@ -55,7 +55,8 @@ class CoreSecurity {
                         .dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/auth/register", "/api/auth/login",
                                 "/api/auth/activate").permitAll()
-                        .requestMatchers(HttpMethod.GET, "/api/public/cruises", "/api/public/cruises/*").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/api/public/cruises", "/api/public/cruises/*",
+                                "/api/public/cruises/*/available-cabins").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/public/cruises/*/quote", "/api/payments/sepay/webhook",
                                 "/api/pos/service-usage", "/api/pos/service-usage/*/reverse",
                                 "/api/offline/sessions", "/api/offline/sync-batch").permitAll()

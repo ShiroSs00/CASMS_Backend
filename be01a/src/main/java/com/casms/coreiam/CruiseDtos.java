@@ -167,20 +167,43 @@ final class CruiseDtos {
                                  List<String> blockers) {}
 
     // --- Public Catalogue (Zero internal commission/cost/contacts!) ---
+    record PublicShipSummary(UUID shipId, String code, String name, int operatingCapacity) {}
+    record PublicProgramWindow(UUID windowId, int seq, UUID cruisePortId, Instant startsAt, Instant endsAt, int capacity) {}
+    record PublicBenefitItem(UUID cruiseOfferingId, String benefitCategory, String name, String description,
+                             String locationSummary, String coverageMode, String usageConditions,
+                             List<PublicProgramWindow> scheduledWindows) {}
+    record PublicRegulationView(String code, int version, String scopeKind, String title, String body) {}
     record PublicCabinType(UUID cabinTypeId, String code, String name, int minOccupancy, int maxOccupancy,
                            int availableCabins, long roomPriceVnd) {}
-    record PublicPackage(UUID packageId, String code, String name, long unitPriceVnd) {}
-    record PublicPortCall(int seq, String portCode, String countryCode, Instant arrivalAt, Instant departureAt) {}
+    record PublicAvailableCabin(UUID cruiseCabinId, UUID cabinTypeId, String cabinTypeCode, String cabinTypeName,
+                                String cabinCode, int minOccupancy, int maxOccupancy,
+                                long approvedRoomPriceVnd, boolean available) {}
+    record PublicAvailableCabinsResponse(UUID cruiseId, SaleState saleState, boolean sellable,
+                                         boolean transactionReady, int remainingPassengerCapacity,
+                                         String eligibilityNote, List<PublicAvailableCabin> cabins) {}
+    record PublicPackage(UUID packageId, String code, String name, long unitPriceVnd,
+                         List<PublicBenefitItem> benefits) {}
+    record PublicPortCall(int seq, String portCode, String portName, String countryCode,
+                          Instant arrivalAt, Instant departureAt,
+                          Instant earliestDisembarkAt, Instant allAboardDeadlineAt) {}
     record PublicCruiseSummary(UUID id, String code, String title, Instant departureAt, Instant returnAt,
                                Instant saleOpenAt, Instant saleCloseAt, String scopeCountry,
                                int maxPassengers, SaleState saleState, boolean sellable, boolean transactionReady,
-                               Long startingRoomPriceVnd) {}
+                               Long startingRoomPriceVnd,
+                               int durationDays, String originPortCode, String originPortName, String shipName,
+                               int availableCabins, int remainingPassengerCapacity,
+                               Long startingPackagePriceVnd, Long minimumEstimatedBookingPriceVnd,
+                               boolean publicDisplayEligible) {}
     record PublicCruiseDetail(UUID id, String code, String title, Instant departureAt, Instant returnAt,
                               Instant saleOpenAt, Instant saleCloseAt, String scopeCountry,
                               int maxPassengers, SaleState saleState, boolean sellable, boolean transactionReady,
                               List<PublicPortCall> itinerary,
                               List<PublicCabinType> cabinTypes,
-                              List<PublicPackage> packages) {}
+                              List<PublicPackage> packages,
+                              int durationDays, PublicShipSummary shipSummary, int remainingPassengerCapacity,
+                              List<PublicBenefitItem> shipIncludedBenefits,
+                              List<PublicRegulationView> regulations,
+                              boolean publicDisplayEligible) {}
 
     private CruiseDtos() {}
 }

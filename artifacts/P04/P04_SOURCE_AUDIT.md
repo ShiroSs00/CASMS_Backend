@@ -1,0 +1,16 @@
+# CASMS P04 — Source & Read-Only FE Audit
+
+## 1. Backend Clean Core (`be01a/`) Confirmed Findings
+| ID | Classification | Confirmed Finding | Resolution in P04 |
+|---|---|---|---|
+| `P04-F01` (`P04-DEP-01`) | MISSING | `PublicPackage` only exposed `(packageId, code, name, unitPriceVnd)` with no customer-facing benefit breakdown or frozen master-catalog snapshot. | Added `V32` snapshot columns on `cruise_offering` (`benefit_category_snapshot`, `description_snapshot`, `location_summary_snapshot`, `usage_conditions_snapshot`), populated atomically in `approve()`, and projected `packages[].benefits` + `shipIncludedBenefits` + `regulations` + `shipSummary` in `PublicCruiseDetail`. |
+| `P04-F02` | MISSING | `POST /api/public/cruises/{id}/quote` and `POST /api/bookings` require `cruiseCabinId`, but `PublicCruiseDetail` only returned cabin-type summaries. | Added anonymous read-only `GET /api/public/cruises/{id}/available-cabins` with `cabinTypeId` & `requestedOccupancy` filters and permitted it in `CoreSecurity.java`. |
+| `P04-F03` | PARTIAL | `GET /api/bookings/me` and `GET /api/passenger/me/workspace` lacked status/phase/keyword filters, pagination, `allowedActions`, `paidAmountVnd`, and `qrIssuanceAvailable`. | Added backward-compatible query filters (`bookingStatus`, `paymentStatus`, `cruisePhase`, `q`, `page`, `size`) and enriched `BookingDetail` / `PassengerBookingSummary`. |
+| `P04-F04` | PARTIAL | `publicCruises()` computed `startingRoomPriceVnd` across all cabin types including sold-out types, and did not check `remainingPassengerCapacity > 0` for `sellable`/`SOLD_OUT`. | Computed `startingRoomPriceVnd` strictly from currently available cabins, added `startingPackagePriceVnd` + `minimumEstimatedBookingPriceVnd`, and aligned `sellable`/`SOLD_OUT` with `remainingPassengerCapacity`. |
+| `P04-F05` | COMPLETE (Verified) | Passenger QR (`POST /api/bookings/{id}/passengers/{passengerId}/qr` & `/revoke`) is already channel-agnostic, SHA-256 hashed, ownership-checked, never leaked on read, and preserves all Mobile/POS/offline consumers. | Verified via `PostgresP04WebBookingTest`; zero breaking changes to Mobile/POS/offline protocols. |
+| `P04-F06` | PARTIAL | `CoreSecurity.corsConfigurationSource()` omitted `Idempotency-Key` from `allowedHeaders`, blocking browser preflight for WebBooking checkout. | Added `Idempotency-Key` to CORS `allowedHeaders`. |
+| `P04-F07` | PARTIAL | Concurrent same-`Idempotency-Key` retries in `createBooking()` could race past the pre-insert SELECT and fail with `409` on unique constraint despite identical payload; fingerprint omitted passenger details. | Added per-`(actor, idempotencyKey)` `pg_advisory_xact_lock` before cruise lock (zero deadlock) and included passenger details in `request_fingerprint`. |
+
+## 2. Read-Only Frontend (`CASMS_WebBooking`) Audit
+- Inspected `CASMS_Frontend/CASMS_WebBooking/src/features/booking/api/public-sale-contract.ts` and `real-booking-api.ts` (strictly read-only; zero FE modifications).
+- Current `CASMS_WebBooking` still targets legacy v3 endpoints (`deposit`, `installments`, `saleScope`); Clean Core P04 provides canonical full-payment VND contracts and complete `P04_FE_HANDOFF.md` with sample payloads for FE migration.

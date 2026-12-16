@@ -1,0 +1,14 @@
+ac_id,area,requirement,verification_test,status
+AC-P04-01,Public Catalog,Search/filter/sort/pagination + available-only startingRoomPriceVnd + package & min-booking prices,PostgresP04WebBookingTest#goldenWebBookingFlowBenefitsSnapshotIsolationAndSharedQr,PASS
+AC-P04-02,Public Detail,Ship summary + itinerary port names + regulations + zero internal financial/contract leakage,PostgresP04WebBookingTest#goldenWebBookingFlowBenefitsSnapshotIsolationAndSharedQr,PASS
+AC-P04-03,P04-DEP-01 Benefits,Package benefits & SHIP_INCLUDED projected from frozen V32 snapshots isolated from master catalog edits,PostgresP04WebBookingTest#goldenWebBookingFlowBenefitsSnapshotIsolationAndSharedQr,PASS
+AC-P04-04,Cabin Availability,GET /api/public/cruises/{id}/available-cabins read-only + filters + excludes HELD/CONFIRMED + 404 on DRAFT,PostgresP04WebBookingTest#goldenWebBookingFlowBenefitsSnapshotIsolationAndSharedQr,PASS
+AC-P04-05,Golden Quote,1 STD (2M) + 1 DLX (4.2M) + 5 pax * 1.9M pkg = 15.7M VND with zero inventory hold,PostgresP04WebBookingTest#goldenWebBookingFlowBenefitsSnapshotIsolationAndSharedQr,PASS
+AC-P04-06,Concurrent Idempotency,4 concurrent threads with same Idempotency-Key return identical booking ID; different payload returns 409,PostgresP04WebBookingTest#concurrentSameKeyIdempotencyReplayConflictingPayloadAndUnpaidCancellation,PASS
+AC-P04-07,SePay Payment,Authenticated webhook confirms booking atomically; duplicate returns DUPLICATE; Finance reflects 15.7M VND,PostgresBookingPaymentTest; PostgresP04WebBookingTest,PASS
+AC-P04-08,Passenger Workspace,/api/bookings/me & /api/passenger/me/workspace filters + pagination + allowedActions + paidAmountVnd,PostgresP04WebBookingTest,PASS
+AC-P04-09,Unpaid Cancellation,Unpaid cancel releases cabins back to /available-cabins; paid cancel rejected 409,PostgresP04WebBookingTest,PASS
+AC-P04-10,Entitlement & Shared QR,SERVICE_PACKAGE + SHIP_INCLUDED entitlements; opaque QR issued with ownership check & zero raw token leakage,PostgresP04WebBookingTest; PostgresTripOperationsTest,PASS
+AC-P04-11,RBAC & CORS,Anonymous public access; cross-passenger 403; CORS allows Idempotency-Key,PostgresP04WebBookingTest; PostgresClean01IamRbacTest,PASS
+AC-P04-12,OpenAPI & Regression,264/264 OpenAPI & sequence parity; 102/102 Fresh & 102/102 Upgrade V31->V32; Mobile/POS/offline preserved,PostgresFleetTest; Full Fresh & Upgrade CI,PASS
+AC-P04-13,Scope Freeze,CF-10..CF-13 UNDECIDED & C06-F12 DECISION_REQUIRED preserved without destructive changes,P04_DECISION_REGISTER.md,DECISION_REQUIRED

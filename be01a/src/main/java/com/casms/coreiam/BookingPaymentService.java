@@ -147,6 +147,10 @@ class BookingPaymentService {
         String normIdem = (idempotencyKey == null || idempotencyKey.isBlank()) ? null : idempotencyKey.trim();
         String reqFingerprint = computeBookingFingerprint(req);
         if (normIdem != null) {
+            // P04-06: Serialize concurrent retries for the same (booker, idempotency_key) BEFORE cruise lock (zero deadlock!)
+            store.jdbc.queryForObject(
+                    "SELECT pg_advisory_xact_lock(hashtextextended('casms-booking-idem:' || ? || ':' || ?, 0))",
+                    Object.class, actor.id().toString(), normIdem);
             var existing = store.jdbc.queryForList("""
                     SELECT id, request_fingerprint FROM casms_core.booking
                     WHERE booker_user_id = ? AND idempotency_key = ?
@@ -343,10 +347,57 @@ class BookingPaymentService {
 
     @Transactional(readOnly = true)
     List<BookingDetail> listMyBookings(CorePrincipal actor) {
+        return listMyBookings(actor, null, null, null, null, null, null);
+    }
+
+    @Transactional(readOnly = true)
+    List<BookingDetail> listMyBookings(CorePrincipal actor, BookingStatus bookingStatus, PaymentStatus paymentStatus,
+                                       String cruisePhase, String q, Integer page, Integer size) {
         store.authorize(actor, PASSENGER);
-        return store.jdbc.queryForList(
-                "SELECT id FROM casms_core.booking WHERE booker_user_id = ? ORDER BY created_at DESC",
-                actor.id()).stream().map(r -> loadBookingDetail(uuid(r, "id"), true)).toList();
+        if (page != null && page < 0) throw error(BAD_REQUEST);
+        if (size != null && (size <= 0 || size > 100)) throw error(BAD_REQUEST);
+        String normPhase = (cruisePhase == null || cruisePhase.isBlank()) ? null : cruisePhase.trim().toUpperCase(Locale.ROOT);
+        if (normPhase != null && !Set.of("UPCOMING", "COMPLETED").contains(normPhase)) {
+            throw error(BAD_REQUEST);
+        }
+        StringBuilder sql = new StringBuilder("""
+                SELECT b.id
+                FROM casms_core.booking b
+                JOIN casms_core.cruise c ON c.id = b.cruise_id
+                WHERE b.booker_user_id = ?
+                """);
+        List<Object> params = new ArrayList<>();
+        params.add(actor.id());
+        if (bookingStatus != null) {
+            sql.append(" AND b.booking_status = ?");
+            params.add(bookingStatus.name());
+        }
+        if (paymentStatus != null) {
+            sql.append(" AND b.payment_status = ?");
+            params.add(paymentStatus.name());
+        }
+        if ("UPCOMING".equals(normPhase)) {
+            sql.append(" AND c.status IN ('APPROVED','IN_PROGRESS')");
+        } else if ("COMPLETED".equals(normPhase)) {
+            sql.append(" AND c.status = 'COMPLETED'");
+        }
+        if (q != null && !q.isBlank()) {
+            String pat = "%" + q.trim().toLowerCase(Locale.ROOT) + "%";
+            sql.append(" AND (lower(b.booking_code) LIKE ? OR lower(c.code) LIKE ? OR lower(c.title) LIKE ?)");
+            params.add(pat);
+            params.add(pat);
+            params.add(pat);
+        }
+        sql.append(" ORDER BY b.created_at DESC, b.id DESC");
+        if (page != null || size != null) {
+            int p = page == null ? 0 : page;
+            int s = size == null ? 20 : size;
+            sql.append(" LIMIT ? OFFSET ?");
+            params.add(s);
+            params.add(p * s);
+        }
+        return store.jdbc.queryForList(sql.toString(), params.toArray()).stream()
+                .map(r -> loadBookingDetail(uuid(r, "id"), true)).toList();
     }
 
     @Transactional(readOnly = true)
@@ -937,9 +988,13 @@ class BookingPaymentService {
 
     private BookingDetail loadBookingDetail(UUID bookingId, boolean includePayment, boolean includePassengerDob) {
         var b = store.one("""
-                SELECT b.*, bps.package_code_snapshot, bps.package_name_snapshot, bps.unit_price_snapshot_vnd
+                SELECT b.*, bps.package_code_snapshot, bps.package_name_snapshot, bps.unit_price_snapshot_vnd,
+                       c.code AS cruise_code, c.title AS cruise_title, c.status AS cruise_status,
+                       c.departure_at, c.return_at, s.name AS ship_name
                 FROM casms_core.booking b
                 JOIN casms_core.booking_package_snapshot bps ON bps.booking_id = b.id
+                JOIN casms_core.cruise c ON c.id = b.cruise_id
+                JOIN casms_core.ship s ON s.id = c.ship_id
                 WHERE b.id = ?
                 """, bookingId);
         var rooms = store.jdbc.queryForList(
@@ -970,11 +1025,28 @@ class BookingPaymentService {
                     string(piRow, "status"));
         }
 
+        BookingStatus bStatus = BookingStatus.valueOf(string(b, "booking_status"));
+        PaymentStatus pStatus = PaymentStatus.valueOf(string(b, "payment_status"));
+        long paidAmountVnd = store.jdbc.queryForObject(
+                "SELECT coalesce(sum(amount_vnd), 0) FROM casms_core.verified_bank_transaction WHERE booking_id = ?",
+                Long.class, bookingId);
+        int activeEnts = store.jdbc.queryForObject(
+                "SELECT count(*) FROM casms_core.passenger_entitlement WHERE booking_id = ? AND status = 'ACTIVE'",
+                Integer.class, bookingId);
+        boolean qrAvailable = bStatus == BookingStatus.CONFIRMED && pStatus == PaymentStatus.PAID;
+        List<String> allowedActions;
+        if (bStatus == BookingStatus.PENDING_PAYMENT) {
+            allowedActions = List.of("PAY", "CANCEL");
+        } else if (qrAvailable) {
+            allowedActions = List.of("VIEW_ENTITLEMENTS", "ISSUE_QR");
+        } else {
+            allowedActions = List.of();
+        }
+
         return new BookingDetail(
                 uuid(b, "id"), string(b, "booking_code"), uuid(b, "cruise_id"), uuid(b, "booker_user_id"),
                 uuid(b, "service_package_id"), string(b, "package_code_snapshot"), string(b, "package_name_snapshot"),
-                BookingStatus.valueOf(string(b, "booking_status")),
-                PaymentStatus.valueOf(string(b, "payment_status")),
+                bStatus, pStatus,
                 integer(b, "passenger_count"),
                 ((Number) b.get("room_total_vnd")).longValue(),
                 ((Number) b.get("unit_price_snapshot_vnd")).longValue(),
@@ -983,7 +1055,10 @@ class BookingPaymentService {
                 string(b, "currency"), instant(b, "hold_expires_at"), string(b, "payment_reference"),
                 instant(b, "created_at"), instant(b, "confirmed_at"), instant(b, "cancelled_at"),
                 ((Number) b.get("revision")).longValue(),
-                rooms, passengers, pi);
+                rooms, passengers, pi,
+                string(b, "cruise_code"), string(b, "cruise_title"), string(b, "cruise_status"),
+                instant(b, "departure_at"), instant(b, "return_at"), string(b, "ship_name"),
+                paidAmountVnd, activeEnts, qrAvailable, allowedActions);
     }
 
     private void verifySepayApiKey(String authHeader) {
@@ -1022,8 +1097,23 @@ class BookingPaymentService {
         StringBuilder sb = new StringBuilder();
         sb.append(req.cruiseId()).append('|').append(req.servicePackageId());
         req.rooms().stream()
+                .filter(r -> r != null && r.cruiseCabinId() != null)
                 .sorted(Comparator.comparing(r -> r.cruiseCabinId().toString()))
-                .forEach(r -> sb.append('|').append(r.cruiseCabinId()).append(':').append(r.passengers().size()));
+                .forEach(r -> {
+                    sb.append('|').append(r.cruiseCabinId()).append(':');
+                    if (r.passengers() != null) {
+                        sb.append(r.passengers().size());
+                        for (PassengerInput p : r.passengers()) {
+                            sb.append('[');
+                            if (p != null) {
+                                sb.append(p.fullName() == null ? "" : p.fullName().trim()).append(',')
+                                        .append(p.dateOfBirth() == null ? "" : p.dateOfBirth()).append(',')
+                                        .append(p.nationality() == null ? "" : p.nationality().trim().toUpperCase(Locale.ROOT));
+                            }
+                            sb.append(']');
+                        }
+                    }
+                });
         return sha256Hex(sb.toString());
     }
 

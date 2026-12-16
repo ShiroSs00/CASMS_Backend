@@ -1,5 +1,6 @@
 package com.casms.coreiam;
 
+import java.time.LocalDate;
 import java.util.List;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
@@ -380,12 +381,37 @@ class CruiseApi {
 
     // --- Public Catalogue (Anonymous + Authenticated, Zero Internal Cost/Commission) ---
     @GetMapping("/public/cruises")
-    List<PublicCruiseSummary> publicCruises() {
-        return service.publicCruises();
+    List<PublicCruiseSummary> publicCruises(
+            @RequestParam(required = false) String q,
+            @RequestParam(required = false) LocalDate departureFrom,
+            @RequestParam(required = false) LocalDate departureTo,
+            @RequestParam(required = false) Integer minDays,
+            @RequestParam(required = false) Integer maxDays,
+            @RequestParam(required = false) String originPortCode,
+            @RequestParam(required = false) String destinationPortCode,
+            @RequestParam(required = false) String country,
+            @RequestParam(required = false) Long minPriceVnd,
+            @RequestParam(required = false) Long maxPriceVnd,
+            @RequestParam(required = false) SaleState saleState,
+            @RequestParam(required = false) Integer passengers,
+            @RequestParam(required = false) String sort,
+            @RequestParam(required = false) Integer page,
+            @RequestParam(required = false) Integer size) {
+        return service.publicCruises(q, departureFrom, departureTo, minDays, maxDays,
+                originPortCode, destinationPortCode, country, minPriceVnd, maxPriceVnd,
+                saleState, passengers, sort, page, size);
     }
 
     @GetMapping("/public/cruises/{id}")
     PublicCruiseDetail publicCruise(@PathVariable UUID id) {
         return service.publicCruiseDetail(id);
+    }
+
+    @GetMapping("/public/cruises/{id}/available-cabins")
+    PublicAvailableCabinsResponse publicAvailableCabins(
+            @PathVariable UUID id,
+            @RequestParam(required = false) UUID cabinTypeId,
+            @RequestParam(required = false) Integer requestedOccupancy) {
+        return service.publicAvailableCabins(id, cabinTypeId, requestedOccupancy);
     }
 }
