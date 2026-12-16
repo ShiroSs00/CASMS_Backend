@@ -35,10 +35,8 @@ jobs:
           sudo apt-get install -y -o Acquire::Retries=3 postgresql-common ca-certificates curl gnupg
           sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
           sudo apt-get install -y -o Acquire::Retries=3 postgresql-17
-          # Ensure PG 17 listens on port 5432 with SCRAM/MD5 local auth
-          sudo pg_dropcluster --stop 16 main 2>/dev/null || true
-          sudo sed -i "s/^port = .*/port = 5432/" /etc/postgresql/17/main/postgresql.conf
-          sudo pg_ctlcluster 17 main restart
+          sudo pg_dropcluster --stop 17 main 2>/dev/null || true
+          sudo pg_createcluster --port=5432 17 main --start
           for i in $(seq 1 15); do
             if pg_isready -h 127.0.0.1 -p 5432; then break; fi
             sleep 1
