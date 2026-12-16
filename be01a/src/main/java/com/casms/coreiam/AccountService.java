@@ -54,11 +54,36 @@ public class AccountService {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
         }
         var account = directory.byName(username);
+        if (account == null) {
+            var e164 = PhoneNormalizer.tryNormalize(username);
+            if (e164.isPresent()) {
+                account = directory.byNormalizedPhone(e164.get());
+            }
+        }
         String hash = account == null || account.passwordHash() == null ? dummyHash : account.passwordHash();
         if (!encoder.matches(password, hash) || account == null || !account.permitsLogin()) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
         }
         return tokens.issue(account.principal());
+    }
+
+    @Transactional
+    public void changePassword(CorePrincipal actor, String currentPassword, String newPassword) {
+        if (actor == null) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+        }
+        if (!validPasswordLength(currentPassword)) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+        }
+        if (!lockIdentity(actor.id(), false)) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+        }
+        var account = directory.byId(actor.id());
+        if (account == null || account.passwordHash() == null || !encoder.matches(currentPassword, account.passwordHash())) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+        }
+        jdbc.update("UPDATE casms_core.app_user SET password_hash = ? WHERE id = ?",
+                passwordHash(newPassword), actor.id());
     }
 
     @Transactional
@@ -378,14 +403,17 @@ public class AccountService {
     }
 
     private UUID insertUser(String username, String passwordHash, String status, HumanRole role) {
-        if (username == null || !username.matches("[A-Za-z0-9][A-Za-z0-9_.@-]{2,99}")) {
+        boolean validPhoneUsername = role == HumanRole.PASSENGER && PhoneNormalizer.tryNormalize(username).isPresent();
+        if (username == null || (!validPhoneUsername && !username.matches("[A-Za-z0-9][A-Za-z0-9_.@-]{2,99}"))) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
         }
+        String normalizedPhone = validPhoneUsername ? PhoneNormalizer.tryNormalize(username).orElse(null) : null;
+        String storedUsername = normalizedPhone != null ? normalizedPhone : username;
         UUID id = UUID.randomUUID();
         jdbc.update("""
-                INSERT INTO casms_core.app_user(id, username, password_hash, status, role)
-                VALUES (?, ?, ?, ?, ?)
-                """, id, username, passwordHash, status, role.name());
+                INSERT INTO casms_core.app_user(id, username, password_hash, status, role, normalized_phone)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """, id, storedUsername, passwordHash, status, role.name(), normalizedPhone);
         return id;
     }
 

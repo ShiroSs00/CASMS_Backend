@@ -1,0 +1,13 @@
+table_name,column_name,data_type,nullable,constraint_or_guard,notes
+casms_core.app_user,normalized_phone,varchar(24),YES,UNIQUE WHERE NOT NULL + E.164 CHECK,Max 1 account per canonical phone
+casms_core.app_user,phone_verified,boolean,NO,DEFAULT false,True only after OTP verification
+casms_core.app_user,phone_verified_at,timestamptz,YES,Timestamp of OTP verification,Null until verified
+casms_core.booking,booker_contact_email,varchar(254),YES,Validated email snapshot at booking creation,Used for booker summary email
+casms_core.passenger_profile,user_id,uuid,NO,PK FK app_user(id),1:1 mutable personal profile
+casms_core.passenger_profile,revision,bigint,NO,catalog_revision() trigger,Optimistic concurrency for PATCH /profile
+casms_core.booking_passenger_account_link,booking_passenger_id,uuid,NO,FK(booking_passenger_id/booking_id) + UNIQUE effective link,At most 1 effective link per booking passenger
+casms_core.booking_passenger_account_link,linked_user_id,uuid,YES,FK app_user(id) + passenger_account_link_role_guard trigger,Must be PASSENGER role
+casms_core.booking_passenger_account_link,managed_by_booker_id,uuid,YES,FK app_user(id) + CHECK for MANAGED_COMPANION,Booking-scoped child/companion authority
+casms_core.passenger_provisioning_task,booking_id,uuid,NO,UNIQUE FK booking(id),Durable idempotent post-payment task
+casms_core.email_notification_outbox,dedupe_key,varchar(120),NO,UNIQUE,Prevents duplicate logical email notifications
+casms_core.identity_verification_challenge,code_hash,varchar(64),NO,SHA-256 hash + attempt_count/max_attempts,Never stores plaintext OTP

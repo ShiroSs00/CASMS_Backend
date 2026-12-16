@@ -1,0 +1,13 @@
+channel,screen,ui_action,http_method,endpoint,allowed_roles,verification_test
+WebBooking / Mobile,Register,Register passenger by phone,POST,/api/auth/register-phone,ANONYMOUS,PostgresP041PassengerIdentityTest
+WebBooking / Mobile,Login,Login by phone (09xx or +84xx) or legacy username,POST,/api/auth/login,ANONYMOUS,PostgresP041PassengerIdentityTest
+WebBooking / Mobile,Activate Account,Activate auto-provisioned account with phone OTP + password,POST,/api/auth/activate-passenger,ANONYMOUS,PostgresP041PassengerIdentityTest
+WebBooking / Mobile,Forgot Password,Request password recovery OTP (generic response),POST,/api/auth/forgot-password,ANONYMOUS,PostgresP041PassengerIdentityTest
+WebBooking / Mobile,Reset Password,Verify OTP and set new password (invalidates old JWTs),POST,/api/auth/reset-password,ANONYMOUS,PostgresP041PassengerIdentityTest
+WebBooking / Mobile,Account Security,Change password with current password check,POST,/api/auth/change-password,AUTHENTICATED,PostgresP041PassengerIdentityTest
+WebBooking / Mobile,My Profile,Read & update mutable personal profile,GET;PATCH,/api/passenger/me/profile,PASSENGER,PostgresP041PassengerIdentityTest
+WebBooking / Mobile,My Trips,View own linked trips + cabin + entitlements + managed companions,GET,/api/passenger/me/trips,PASSENGER,PostgresP041PassengerIdentityTest
+WebBooking / Mobile,Claim Trip,Request & verify OTP to link pending or historical trip,POST,/api/passenger/me/claims/request; /verify,PASSENGER,PostgresP041PassengerIdentityTest
+WebBooking,Booking Confirmation,Inspect sanitized per-passenger account provisioning & email status,GET,/api/bookings/{id}/provisioning-status,PASSENGER(booker);OPS;ADMIN,PostgresP041PassengerIdentityTest
+WebAdmin,Ops Recovery,Retry failed post-payment provisioning or email outbox,POST,/api/internal/bookings/{id}/provisioning/retry,OPS;ADMIN,PostgresP041PassengerIdentityTest
+Mobile / WebBooking,Passenger QR,Issue/revoke own QR (linked passenger) or companion QR (booker),POST,/api/bookings/{id}/passengers/{passengerId}/qr,PASSENGER(booker_or_self);OPS;STAFF,PostgresP041PassengerIdentityTest

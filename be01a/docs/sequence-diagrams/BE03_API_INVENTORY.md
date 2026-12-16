@@ -282,3 +282,19 @@
 | Method | Path | Sequence Diagram |
 |---|---|---|
 | GET | /api/public/cruises/{id}/available-cabins | [p04-01](p04-01-webbooking-public-catalog-checkout-qr.md) |
+
+### P04.1 — Passenger Phone Identity, Provisioning, Linking & Recovery (12 operations, total 276)
+| Method | Path | Sequence Diagram |
+|---|---|---|
+| POST | /api/auth/register-phone | [p04_1-01](p04_1-01-passenger-identity-provisioning-recovery.md) |
+| POST | /api/auth/activate-passenger | [p04_1-01](p04_1-01-passenger-identity-provisioning-recovery.md) |
+| POST | /api/auth/forgot-password | [p04_1-01](p04_1-01-passenger-identity-provisioning-recovery.md) |
+| POST | /api/auth/reset-password | [p04_1-01](p04_1-01-passenger-identity-provisioning-recovery.md) |
+| POST | /api/auth/change-password | [p04_1-01](p04_1-01-passenger-identity-provisioning-recovery.md) |
+| GET | /api/passenger/me/profile | [p04_1-01](p04_1-01-passenger-identity-provisioning-recovery.md) |
+| PATCH | /api/passenger/me/profile | [p04_1-01](p04_1-01-passenger-identity-provisioning-recovery.md) |
+| GET | /api/passenger/me/trips | [p04_1-01](p04_1-01-passenger-identity-provisioning-recovery.md) |
+| POST | /api/passenger/me/claims/request | [p04_1-01](p04_1-01-passenger-identity-provisioning-recovery.md) |
+| POST | /api/passenger/me/claims/verify | [p04_1-01](p04_1-01-passenger-identity-provisioning-recovery.md) |
+| GET | /api/bookings/{id}/provisioning-status | [p04_1-01](p04_1-01-passenger-identity-provisioning-recovery.md) |
+| POST | /api/internal/bookings/{id}/provisioning/retry | [p04_1-01](p04_1-01-passenger-identity-provisioning-recovery.md) |

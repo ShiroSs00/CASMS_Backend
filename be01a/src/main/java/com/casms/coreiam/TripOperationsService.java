@@ -132,7 +132,9 @@ class TripOperationsService {
         if (actor == null) throw error(UNAUTHORIZED);
         if (actor.role() == PASSENGER) {
             store.authorize(actor, PASSENGER);
-            if (!actor.id().equals(uuid(booking, "booker_user_id"))) throw error(FORBIDDEN);
+            if (!actor.id().equals(uuid(booking, "booker_user_id")) && !isActiveLinkedPassenger(actor.id(), passengerId)) {
+                throw error(FORBIDDEN);
+            }
         } else {
             authorizeCheckIn(actor, cruiseId);
         }
@@ -170,7 +172,9 @@ class TripOperationsService {
         if (actor == null) throw error(UNAUTHORIZED);
         if (actor.role() == PASSENGER) {
             store.authorize(actor, PASSENGER);
-            if (!actor.id().equals(uuid(booking, "booker_user_id"))) throw error(FORBIDDEN);
+            if (!actor.id().equals(uuid(booking, "booker_user_id")) && !isActiveLinkedPassenger(actor.id(), passengerId)) {
+                throw error(FORBIDDEN);
+            }
         } else {
             authorizeCheckIn(actor, uuid(booking, "cruise_id"));
         }
@@ -179,6 +183,14 @@ class TripOperationsService {
                 SET status = 'REVOKED', revoked_at = ?
                 WHERE booking_id = ? AND booking_passenger_id = ? AND status = 'ACTIVE'
                 """, Timestamp.from(clock.now()), bookingId, passengerId);
+    }
+
+    private boolean isActiveLinkedPassenger(UUID userId, UUID bookingPassengerId) {
+        Long cnt = store.jdbc.queryForObject("""
+                SELECT count(*) FROM casms_core.booking_passenger_account_link
+                WHERE booking_passenger_id = ? AND linked_user_id = ? AND link_status = 'ACTIVE'
+                """, Long.class, bookingPassengerId, userId);
+        return cnt != null && cnt > 0;
     }
 
     // --- BE06-C: POS Device Credential Provisioning & Revocation ---

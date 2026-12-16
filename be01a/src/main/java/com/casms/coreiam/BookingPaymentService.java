@@ -30,6 +30,8 @@ import org.springframework.http.HttpStatus;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import static com.casms.coreiam.BookingDtos.*;
 import static com.casms.coreiam.CatalogStore.error;
 import static com.casms.coreiam.HumanRole.*;
@@ -44,6 +46,7 @@ class BookingPaymentService {
     private final CatalogStore store;
     private final FleetAccess fleet;
     private final BookingClock clock;
+    private final PassengerIdentityService passengerIdentity;
     private final int holdMinutes;
     private final boolean sepayEnabled;
     private final String sepayApiKey;
@@ -55,6 +58,7 @@ class BookingPaymentService {
             CatalogStore store,
             FleetAccess fleet,
             BookingClock clock,
+            PassengerIdentityService passengerIdentity,
             @Value("${coreiam.booking.hold-minutes:15}") int holdMinutes,
             @Value("${coreiam.sepay.enabled:false}") boolean sepayEnabled,
             @Value("${coreiam.sepay.api-key:}") String sepayApiKey,
@@ -64,6 +68,7 @@ class BookingPaymentService {
         this.store = store;
         this.fleet = fleet;
         this.clock = clock;
+        this.passengerIdentity = passengerIdentity;
         this.holdMinutes = Math.max(1, holdMinutes);
         this.sepayEnabled = sepayEnabled;
         this.sepayApiKey = sepayApiKey == null ? "" : sepayApiKey.trim();
@@ -241,18 +246,20 @@ class BookingPaymentService {
         String bookingCode = "BK-" + shortHex;
         String paymentRef = "CASMS" + shortHex;
 
+        String bookerEmail = PhoneNormalizer.normalizeEmailOptional(req.bookerContactEmail());
         try {
             store.jdbc.update("""
                     INSERT INTO casms_core.booking(
                         id, booking_code, cruise_id, booker_user_id, service_package_id,
                         booking_status, payment_status, passenger_count,
                         room_total_vnd, package_total_vnd, total_amount_vnd, currency,
-                        hold_expires_at, payment_reference, idempotency_key, request_fingerprint, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?, 'PENDING_PAYMENT', 'UNPAID', ?, ?, ?, ?, 'VND', ?, ?, ?, ?, ?, ?)
+                        hold_expires_at, payment_reference, idempotency_key, request_fingerprint,
+                        booker_contact_email, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, 'PENDING_PAYMENT', 'UNPAID', ?, ?, ?, ?, 'VND', ?, ?, ?, ?, ?, ?, ?)
                     """, bookingId, bookingCode, cruiseId, actor.id(), req.servicePackageId(),
                     totalPax, roomTotal, pkgTotal, totalAmount,
                     Timestamp.from(holdExpiresAt), paymentRef, normIdem, reqFingerprint,
-                    Timestamp.from(now), Timestamp.from(now));
+                    bookerEmail, Timestamp.from(now), Timestamp.from(now));
 
             for (BookingRoomRequest r : req.rooms()) {
                 var cab = lockedCabins.get(r.cruiseCabinId());
@@ -656,6 +663,23 @@ class BookingPaymentService {
         store.jdbc.update("UPDATE casms_core.payment_instruction SET status = 'PAID' WHERE booking_id = ?", matchedBookingId);
 
         issueEntitlementsIdempotently(matchedBookingId, cruiseId, now);
+
+        // P04.1-05: Record durable provisioning task inside payment tx; execute after commit so email/provisioning errors NEVER roll back payment!
+        store.jdbc.update("""
+                INSERT INTO casms_core.passenger_provisioning_task(id, booking_id, status, attempt_count, created_at)
+                VALUES (?, ?, 'PENDING', 0, ?)
+                ON CONFLICT (booking_id) DO NOTHING
+                """, UUID.randomUUID(), matchedBookingId, Timestamp.from(now));
+        final UUID confirmedBookingId = matchedBookingId;
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    passengerIdentity.processProvisioningTaskSafe(confirmedBookingId);
+                }
+            });
+        }
+
         audit(matchedBookingId, null, "BOOKING_CONFIRMED", "PENDING_PAYMENT", "CONFIRMED",
                 "Verified bank transfer " + amountVnd + " VND; entitlements issued");
 

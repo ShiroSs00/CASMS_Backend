@@ -215,7 +215,10 @@ class PostgresIamTest {
                 || route.equals("POST /api/suppliers") || route.equals("GET /api/suppliers/{id}"))
             .toList();
         assertThat(coreRoutes).containsExactlyInAnyOrder(
-            "POST /api/auth/register", "POST /api/auth/login", "POST /api/auth/activate",
+            "POST /api/auth/register", "POST /api/auth/register-phone", "POST /api/auth/login",
+            "POST /api/auth/activate", "POST /api/auth/activate-passenger",
+            "POST /api/auth/forgot-password", "POST /api/auth/reset-password",
+            "POST /api/auth/change-password",
             "GET /api/auth/me", "GET /api/admin/users", "POST /api/admin/users",
             "POST /api/admin/users/{id}/reset", "PUT /api/admin/users/{id}/role",
             "POST /api/admin/users/{id}/disable", "POST /api/admin/users/{id}/enable",

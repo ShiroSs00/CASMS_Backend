@@ -27,7 +27,12 @@ final class BookingDtos {
     record PassengerInput(String fullName, LocalDate dateOfBirth, String nationality,
                           String identityDocumentType, String identityDocumentNumber, String contactPhone) {}
     record BookingRoomRequest(UUID cruiseCabinId, List<PassengerInput> passengers) {}
-    record BookingCreateRequest(UUID cruiseId, UUID servicePackageId, List<BookingRoomRequest> rooms) {}
+    record BookingCreateRequest(UUID cruiseId, UUID servicePackageId, List<BookingRoomRequest> rooms,
+                                String bookerContactEmail) {
+        BookingCreateRequest(UUID cruiseId, UUID servicePackageId, List<BookingRoomRequest> rooms) {
+            this(cruiseId, servicePackageId, rooms, null);
+        }
+    }
     record BookingCancelRequest(Long revision, String reason) {}
 
     record BookingRoomView(UUID id, UUID cruiseCabinId, UUID cabinTypeId, String cabinCode, String cabinTypeName,

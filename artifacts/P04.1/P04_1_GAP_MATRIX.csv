@@ -1,0 +1,14 @@
+finding_id,area,before_status,p04_1_resolution,after_status
+F01,Phone Login,PARTIAL,AccountDirectory.byNormalizedPhone() fallback in AccountService.login(),COMPLETE
+F02,E.164 Phone Identity,PARTIAL,PhoneNormalizer + V33 app_user.normalized_phone UNIQUE index,COMPLETE
+F03,Booking-Passenger Link,MISSING,V33 booking_passenger_account_link + role guard trigger,COMPLETE
+F04,Booker Email Snapshot,MISSING,V33 booking.booker_contact_email + BookingCreateRequest.bookerContactEmail,COMPLETE
+F05,Post-Payment Provisioning,MISSING,V33 passenger_provisioning_task + afterCommit durable execution,COMPLETE
+F06,Personal Trip Scope,PARTIAL,GET /api/passenger/me/trips scoped projection (zero payment/other PII),COMPLETE
+F07,Personal QR Ownership,PARTIAL,TripOperationsService allows ACTIVE linked passenger own QR only,COMPLETE
+F08,Activation Reuse,COMPLETE,Reused user_invite + independent phone OTP activation,COMPLETE
+F09,Password Recovery & Change,MISSING,forgot-password / reset-password / change-password + auth_version bump,COMPLETE
+F10,Personal Profile Isolation,MISSING,V33 passenger_profile + GET/PATCH /api/passenger/me/profile,COMPLETE
+PROV-01,Production SMTP/SMS Provider,MISSING,Pluggable PassengerNotificationTransport defaults to FAIL_CLOSED; env config required for prod,PROVIDER_CONFIGURATION_REQUIRED
+CF-12,POS Offline Batch Sync,DEFERRED,Preserved existing POS & offline_session/sync-batch untouched for CLEAN-07,DEFERRED_TO_CLEAN07
+C06-F12,Refund & Paid Cancellation,DECISION_REQUIRED,Preserved manual reconciliation; paid cancel blocked 409,DECISION_REQUIRED
