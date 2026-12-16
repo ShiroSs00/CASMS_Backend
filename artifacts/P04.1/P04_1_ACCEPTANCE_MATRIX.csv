@@ -1,0 +1,13 @@
+ac_id,area,requirement,verification_test,status
+AC-P041-01,Phone Identity,E.164 normalization (09xx == +84xx) + DB unique index + concurrent registration race (1x201 / 3x409),PostgresP041PassengerIdentityTest,PASS
+AC-P041-02,Provisioning Timing,Zero auto-provisioned accounts while PENDING_PAYMENT; durable task created only on CONFIRMED+PAID,PostgresP041PassengerIdentityTest,PASS
+AC-P041-03,New Account Provisioning,Guest B provisioned once as PENDING + user_invite + phone OTP; activates and logs in by phone,PostgresP041PassengerIdentityTest,PASS
+AC-P041-04,Existing Account Reuse,Guest C keeps exact UUID & password_hash; link starts PENDING_VERIFICATION until OTP claim verified,PostgresP041PassengerIdentityTest,PASS
+AC-P041-05,Managed Companion,Child D has no fake app_user; linked as MANAGED_COMPANION under booker A with own entitlement & QR,PostgresP041PassengerIdentityTest,PASS
+AC-P041-06,Conflict Guards,DISABLED account not auto-enabled; DOB mismatch & non-PASSENGER phone recorded as IDENTITY_CONFLICT,PostgresP041PassengerIdentityTest,PASS
+AC-P041-07,Email Outbox & Resilience,Deduplicated booker summary email with zero secrets; SMTP failure never rolls back payment and retries cleanly,PostgresP041PassengerIdentityTest,PASS
+AC-P041-08,Profile vs Snapshot,Updating passenger_profile never mutates historical booking_passenger snapshots,PostgresP041PassengerIdentityTest,PASS
+AC-P041-09,Password Recovery & Change,Generic forgot-password + REQUIRES_NEW 5-attempt 429 lockout + one-time OTP + auth_version JWT invalidation,PostgresP041PassengerIdentityTest,PASS
+AC-P041-10,Scoped Authorization & QR,B sees own trip & issues own QR; B gets 403 on A's booking detail and C's QR,PostgresP041PassengerIdentityTest,PASS
+AC-P041-11,OpenAPI & Full Regression,276/276 OpenAPI & sequence parity; 104/104 Fresh & 104/104 Upgrade V32->V33; Finance & Mobile/POS/offline preserved,PostgresFleetTest; Full Fresh & Upgrade,PASS
+AC-P041-12,Production Provider Gate,Production SMTP/SMS transport defaults FAIL_CLOSED until env credentials configured,PassengerNotificationTransport.java,PROVIDER_CONFIGURATION_REQUIRED

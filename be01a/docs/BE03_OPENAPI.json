@@ -14553,6 +14553,163 @@
           }
         }
       }
+    },
+    "/api/auth/register-phone": {
+      "post": {
+        "tags": [
+          "Passenger Identity"
+        ],
+        "summary": "Register PASSENGER account with canonical E.164 phone",
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        }
+      }
+    },
+    "/api/auth/activate-passenger": {
+      "post": {
+        "tags": [
+          "Passenger Identity"
+        ],
+        "summary": "Activate auto-provisioned PASSENGER via phone OTP and password setup",
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        }
+      }
+    },
+    "/api/auth/forgot-password": {
+      "post": {
+        "tags": [
+          "Passenger Identity"
+        ],
+        "summary": "Request passenger password recovery OTP (generic response)",
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        }
+      }
+    },
+    "/api/auth/reset-password": {
+      "post": {
+        "tags": [
+          "Passenger Identity"
+        ],
+        "summary": "Reset passenger password using verified recovery OTP and bump auth_version",
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        }
+      }
+    },
+    "/api/auth/change-password": {
+      "post": {
+        "tags": [
+          "Passenger Identity"
+        ],
+        "summary": "Change password for authenticated user and bump auth_version",
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        }
+      }
+    },
+    "/api/passenger/me/profile": {
+      "get": {
+        "tags": [
+          "Passenger Identity"
+        ],
+        "summary": "Get authenticated passenger personal profile",
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "Passenger Identity"
+        ],
+        "summary": "Update mutable passenger personal profile (optimistic revision)",
+        "responses": {
+          "200": {
+            "description": "Updated profile"
+          },
+          "409": {
+            "description": "Revision conflict"
+          }
+        }
+      }
+    },
+    "/api/passenger/me/trips": {
+      "get": {
+        "tags": [
+          "Passenger Identity"
+        ],
+        "summary": "List scoped personal trips, entitlements, and booker-managed companions",
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        }
+      }
+    },
+    "/api/passenger/me/claims/request": {
+      "post": {
+        "tags": [
+          "Passenger Identity"
+        ],
+        "summary": "Request OTP to claim a pending or historical booking passenger link",
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        }
+      }
+    },
+    "/api/passenger/me/claims/verify": {
+      "post": {
+        "tags": [
+          "Passenger Identity"
+        ],
+        "summary": "Verify OTP and activate booking passenger account link",
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        }
+      }
+    },
+    "/api/bookings/{id}/provisioning-status": {
+      "get": {
+        "tags": [
+          "Passenger Identity"
+        ],
+        "summary": "Get sanitized post-payment account provisioning and email outbox status",
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        }
+      }
+    },
+    "/api/internal/bookings/{id}/provisioning/retry": {
+      "post": {
+        "tags": [
+          "Passenger Identity"
+        ],
+        "summary": "Retry post-payment provisioning and pending email delivery",
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        }
+      }
     }
   },
   "components": {
