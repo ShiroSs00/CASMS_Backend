@@ -6,10 +6,14 @@ import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.env.Environment;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
@@ -33,16 +37,64 @@ class CoreSecurity {
         return new BCryptPasswordEncoder();
     }
 
+    static final List<String> DEFAULT_DEV_ALLOWED_ORIGINS = List.of(
+            "https://adminocevie.vercel.app",
+            "https://ocevie.vercel.app",
+            "http://localhost:3000",
+            "http://localhost:5173",
+            "http://127.0.0.1:3000",
+            "http://127.0.0.1:5173");
+
     @Bean
-    CorsConfigurationSource corsConfigurationSource() {
+    CorsConfigurationSource corsConfigurationSource(
+            Environment env,
+            @Value("${coreiam.cors.allowed-origins:}") String allowedOriginsRaw) {
+        boolean isProd = Arrays.stream(env.getActiveProfiles())
+                .map(p -> p.toLowerCase(Locale.ROOT))
+                .anyMatch(p -> p.equals("prod") || p.equals("production"));
+        List<String> origins = resolveAllowedOrigins(allowedOriginsRaw, isProd);
         CorsConfiguration cfg = new CorsConfiguration();
-        cfg.setAllowedOriginPatterns(List.of("*"));
+        cfg.setAllowedOrigins(origins);
         cfg.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
-        cfg.setAllowedHeaders(List.of("Authorization", "Content-Type", "If-Match", "Idempotency-Key", "Accept", "X-Requested-With"));
-        cfg.setExposedHeaders(List.of("X-Cruise-Revision", "ETag"));
+        cfg.setAllowedHeaders(List.of(
+                "Authorization", "Content-Type", "If-Match", "Idempotency-Key",
+                "Accept", "X-Requested-With", "X-Pos-Device-Token", "X-Offline-Session-Token"));
+        cfg.setExposedHeaders(List.of("X-Cruise-Revision", "ETag", "Content-Disposition"));
         UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
         source.registerCorsConfiguration("/api/**", cfg);
         return source;
+    }
+
+    static List<String> resolveAllowedOrigins(String raw, boolean isProd) {
+        List<String> parsed = raw == null || raw.isBlank()
+                ? List.of()
+                : Arrays.stream(raw.split("[,;]"))
+                        .map(String::trim)
+                        .filter(s -> !s.isEmpty())
+                        .distinct()
+                        .toList();
+        if (parsed.isEmpty()) {
+            if (isProd) {
+                throw new IllegalStateException(
+                        "Fail-closed: coreiam.cors.allowed-origins must be explicitly configured in production");
+            }
+            return DEFAULT_DEV_ALLOWED_ORIGINS;
+        }
+        for (String origin : parsed) {
+            if (origin.contains("*")) {
+                throw new IllegalStateException(
+                        "Fail-closed: wildcard CORS origins are prohibited (found: " + origin + ")");
+            }
+            if (!origin.startsWith("https://") && !origin.startsWith("http://")) {
+                throw new IllegalStateException(
+                        "Invalid CORS origin format (must start with http:// or https://): " + origin);
+            }
+            if (isProd && origin.startsWith("http://")) {
+                throw new IllegalStateException(
+                        "Fail-closed: non-HTTPS CORS origin prohibited in production: " + origin);
+            }
+        }
+        return parsed;
     }
 
     @Bean

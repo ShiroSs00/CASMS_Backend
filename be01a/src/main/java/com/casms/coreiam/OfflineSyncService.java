@@ -83,8 +83,12 @@ class OfflineSyncService {
         } else {
             throw error(UNAUTHORIZED);
         }
+        List<TrustedSnapshotPublicKey> trusted = keyProvider.trustedKeys().stream()
+                .map(k -> new TrustedSnapshotPublicKey(k.keyId(), k.algorithm(), k.format(), k.publicKeyBase64(), k.active()))
+                .toList();
         return new SnapshotPublicKeyView(
-                keyProvider.keyId(), keyProvider.algorithm(), "X.509-SPKI-DER-BASE64", keyProvider.publicKeyBase64());
+                keyProvider.keyId(), keyProvider.algorithm(), SnapshotSigningKeyProvider.PUBLIC_KEY_FORMAT,
+                keyProvider.publicKeyBase64(), trusted);
     }
 
     // =========================================================================
@@ -171,11 +175,29 @@ class OfflineSyncService {
     CruiseSyncStatusView confirmZeroSources(CorePrincipal actor, UUID cruiseId, ZeroSourceConfirmRequest req) {
         store.authorize(actor, OPERATIONS_MANAGER);
         if (req == null || req.note() == null || req.note().isBlank()) throw error(BAD_REQUEST);
+        // Canonical lock order: cruise row FIRST
         var cruise = store.one("SELECT id, status FROM casms_core.cruise WHERE id = ? FOR UPDATE", cruiseId);
+        long finalizedStl = store.jdbc.queryForObject(
+                "SELECT count(*) FROM casms_core.supplier_settlement WHERE cruise_id = ? AND status IN ('FINALIZED','PAID')",
+                Long.class, cruiseId);
+        if (finalizedStl > 0) {
+            throw new ResponseStatusException(CONFLICT, "FINALIZED_SETTLEMENT_EXISTS");
+        }
+        var existingStates = store.jdbc.queryForList(
+                "SELECT sync_status, source_inventory_status FROM casms_core.cruise_sync_state WHERE cruise_id = ? FOR UPDATE",
+                cruiseId);
+        if (!existingStates.isEmpty() && "CLOSED".equals(string(existingStates.getFirst(), "sync_status"))) {
+            throw new ResponseStatusException(CONFLICT, "SYNC_ALREADY_CLOSED");
+        }
         int srcCount = store.jdbc.queryForObject(
                 "SELECT count(*) FROM casms_core.cruise_sync_source WHERE cruise_id = ?", Integer.class, cruiseId);
         if (srcCount > 0) {
             throw new ResponseStatusException(CONFLICT, "EXPECTED_SOURCES_EXIST");
+        }
+        // Safe idempotent retry when already VERIFIED_ZERO_SOURCES and not CLOSED: preserve original evidence
+        if (!existingStates.isEmpty()
+                && "VERIFIED_ZERO_SOURCES".equals(string(existingStates.getFirst(), "source_inventory_status"))) {
+            return getCruiseSyncStatus(actor, cruiseId);
         }
         Instant now = clock.now();
         String note = req.note().trim();
@@ -1155,9 +1177,14 @@ class OfflineSyncService {
                 throw error(BAD_REQUEST);
             }
             if (menuId != null) {
-                // R04: Valid if enabled in issued snapshot menu OR currently enabled in live menu
-                boolean allowedBySnapshot = snapshotMenuProducts.contains(item.productId());
-                if (!allowedBySnapshot) {
+                // BE-FINAL-02 (BEF01-P2-03): When a valid operational snapshot exists, strictly enforce
+                // the authorized snapshot menu; never fall back to post-snapshot live menu additions.
+                if (snapshotNode != null) {
+                    if (!snapshotMenuProducts.contains(item.productId())) {
+                        throw new OfflineReviewException("PRODUCT_NOT_IN_SNAPSHOT",
+                                "Product was not enabled in the issued operational snapshot menu");
+                    }
+                } else {
                     long inMenu = store.jdbc.queryForObject(
                             "SELECT count(*) FROM casms_core.supplier_menu_item WHERE menu_id = ? AND product_id = ? AND enabled = true",
                             Long.class, menuId, item.productId());
@@ -1530,14 +1557,15 @@ class OfflineSyncService {
             }
         }
         if ("Ed25519".equals(alg)) {
+            String signingKeyId = string(snap, "signing_key_id");
             String envelope = snapshotSigningEnvelope(
                     uuid(snap, "id"), uuid(snap, "cruise_id"), uuid(snap, "ship_id"),
                     string(snap, "actor_type"), uuid(snap, "device_id"), uuid(snap, "actor_user_id"),
                     uuid(snap, "pos_placement_id"), ((Number) snap.get("snapshot_version")).longValue(),
                     instant(snap, "issued_at"), instant(snap, "capture_valid_from"), instant(snap, "capture_valid_until"),
-                    storedChecksum, string(snap, "signing_key_id"));
-            if (!keyProvider.verify(envelope, storedSig)) {
-                throw error(CONFLICT); // Metadata or signature tampered!
+                    storedChecksum, signingKeyId);
+            if (!keyProvider.verify(signingKeyId, envelope, storedSig)) {
+                throw error(CONFLICT); // Metadata, key ID, or signature tampered/untrusted!
             }
         } else {
             // Legacy V35 HMAC-SHA256 verification compatibility

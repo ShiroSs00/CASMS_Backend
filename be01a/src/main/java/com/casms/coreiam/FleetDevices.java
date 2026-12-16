@@ -1,6 +1,8 @@
 package com.casms.coreiam;
 
+import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.Map;
 import java.util.UUID;
 import org.springframework.stereotype.Service;
@@ -20,10 +22,12 @@ class FleetDevices {
             """;
     private final CatalogStore store;
     private final FleetAccess fleet;
+    private final BookingClock clock;
 
-    FleetDevices(CatalogStore store, FleetAccess fleet) {
+    FleetDevices(CatalogStore store, FleetAccess fleet, BookingClock clock) {
         this.store = store;
         this.fleet = fleet;
+        this.clock = clock;
     }
 
     @Transactional(readOnly = true)
@@ -62,7 +66,7 @@ class FleetDevices {
             throw error(CONFLICT);
         }
         if (next != DeviceStatus.ACTIVE) {
-            OffsetDateTime at = databaseTime();
+            OffsetDateTime at = effectivePlacementTime(id, ship);
             closeCurrent(id, ship, actor.id(), at);
             // CLEAN03-07: revoke active credentials and offline sessions when device becomes INACTIVE or RETIRED
             store.jdbc.update("""
@@ -133,7 +137,7 @@ class FleetDevices {
         if (!current.isEmpty() && area.equals(uuid(current.getFirst(), "ship_area_id"))) {
             throw error(CONFLICT);
         }
-        OffsetDateTime at = databaseTime();
+        OffsetDateTime at = effectivePlacementTime(id, ship);
         closeCurrent(id, ship, actor.id(), at);
         UUID placement = UUID.randomUUID();
         store.jdbc.update("""
@@ -171,8 +175,18 @@ class FleetDevices {
         return store.one("SELECT " + DEVICE_FIELDS + " FROM casms_core.pos_device d WHERE d.id = ? AND d.ship_id = ?", id, ship);
     }
 
-    private OffsetDateTime databaseTime() {
-        return store.jdbc.queryForObject("SELECT clock_timestamp()", OffsetDateTime.class);
+    private OffsetDateTime effectivePlacementTime(UUID deviceId, UUID shipId) {
+        Instant now = clock.now();
+        var latest = store.jdbc.queryForList(
+                "SELECT MAX(placed_at) AS max_placed FROM casms_core.pos_placement WHERE device_id = ? AND ship_id = ?",
+                deviceId, shipId);
+        if (!latest.isEmpty() && latest.getFirst().get("max_placed") != null) {
+            Instant lastPlaced = instant(latest.getFirst(), "max_placed");
+            if (!now.isAfter(lastPlaced)) {
+                now = lastPlaced.plusNanos(1_000_000L);
+            }
+        }
+        return OffsetDateTime.ofInstant(now, ZoneOffset.UTC);
     }
 
     private Device device(Map<String, Object> row) {
