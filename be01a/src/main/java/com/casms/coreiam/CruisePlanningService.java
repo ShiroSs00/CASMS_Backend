@@ -213,13 +213,26 @@ class CruisePlanningService {
     }
 
     @Transactional(readOnly = true)
-    List<Template> listTemplates(CorePrincipal actor) {
+    List<Template> listTemplates(CorePrincipal actor, String status, String q) {
         store.authorize(actor, OPERATIONS_MANAGER, CRUISE_MANAGER, ACTIVITY_SERVICE_MANAGER);
-        return store.jdbc.queryForList("""
+        StringBuilder sql = new StringBuilder("""
                 SELECT id, code, name, duration_days, itinerary_snapshot::text AS itinerary_snapshot,
                        standard_regulation_ids::text AS standard_regulation_ids, status, revision
-                FROM casms_core.cruise_template ORDER BY code
-                """).stream().map(this::template).toList();
+                FROM casms_core.cruise_template WHERE 1=1
+                """);
+        List<Object> params = new ArrayList<>();
+        if (status != null && !status.isBlank()) {
+            sql.append(" AND status = ?");
+            params.add(status.trim().toUpperCase(Locale.ROOT));
+        }
+        if (q != null && !q.isBlank()) {
+            sql.append(" AND (lower(code) LIKE ? OR lower(name) LIKE ?)");
+            String like = "%" + q.trim().toLowerCase(Locale.ROOT) + "%";
+            params.add(like);
+            params.add(like);
+        }
+        sql.append(" ORDER BY code");
+        return store.jdbc.queryForList(sql.toString(), params.toArray()).stream().map(this::template).toList();
     }
 
     @Transactional
@@ -242,6 +255,63 @@ class CruisePlanningService {
                        standard_regulation_ids::text AS standard_regulation_ids, status, revision
                 FROM casms_core.cruise_template WHERE id = ?
                 """, id));
+    }
+
+    @Transactional
+    Template updateTemplate(CorePrincipal actor, UUID id, TemplatePatch body) {
+        store.authorize(actor, CRUISE_MANAGER, OPERATIONS_MANAGER);
+        required(body);
+        var current = store.one("SELECT * FROM casms_core.cruise_template WHERE id = ? FOR UPDATE", id);
+        store.state(current, "ACTIVE");
+        store.revision(current, body.revision());
+        String nextName = body.name() != null ? text(body.name(), 200) : string(current, "name");
+        int nextDays = body.durationDays() != null ? positive(body.durationDays()) : integer(current, "duration_days");
+        if (nextDays > 30) throw error(BAD_REQUEST);
+        String nextRegsJson = body.standardRegulationIds() != null
+                ? encode(body.standardRegulationIds())
+                : store.jdbc.queryForObject("SELECT standard_regulation_ids::text FROM casms_core.cruise_template WHERE id = ?", String.class, id);
+        store.changed(store.jdbc.update("""
+                UPDATE casms_core.cruise_template
+                SET name = ?, duration_days = ?, standard_regulation_ids = CAST(? AS jsonb), updated_by = ?, updated_at = now()
+                WHERE id = ? AND revision = ?
+                """, nextName, nextDays, nextRegsJson, actor.id(), id, body.revision()));
+        return template(store.one("""
+                SELECT id, code, name, duration_days, itinerary_snapshot::text AS itinerary_snapshot,
+                       standard_regulation_ids::text AS standard_regulation_ids, status, revision
+                FROM casms_core.cruise_template WHERE id = ?
+                """, id));
+    }
+
+    @Transactional
+    Template retireTemplate(CorePrincipal actor, UUID id) {
+        store.authorize(actor, CRUISE_MANAGER, OPERATIONS_MANAGER);
+        var current = store.one("SELECT * FROM casms_core.cruise_template WHERE id = ? FOR UPDATE", id);
+        if ("RETIRED".equals(string(current, "status"))) throw error(CONFLICT);
+        store.changed(store.jdbc.update("""
+                UPDATE casms_core.cruise_template
+                SET status = 'RETIRED', updated_by = ?, updated_at = now()
+                WHERE id = ?
+                """, actor.id(), id));
+        return template(store.one("""
+                SELECT id, code, name, duration_days, itinerary_snapshot::text AS itinerary_snapshot,
+                       standard_regulation_ids::text AS standard_regulation_ids, status, revision
+                FROM casms_core.cruise_template WHERE id = ?
+                """, id));
+    }
+
+    @Transactional
+    ItineraryDtos.TemplateVersionView retireTemplateVersion(CorePrincipal actor, UUID templateId, UUID versionId) {
+        store.authorize(actor, CRUISE_MANAGER, OPERATIONS_MANAGER);
+        var ver = store.one("""
+                SELECT id, status FROM casms_core.cruise_template_version
+                WHERE id = ? AND template_id = ? FOR UPDATE
+                """, versionId, templateId);
+        if ("RETIRED".equals(string(ver, "status"))) throw error(CONFLICT);
+        store.changed(store.jdbc.update("""
+                UPDATE casms_core.cruise_template_version SET status = 'RETIRED'
+                WHERE id = ? AND template_id = ?
+                """, versionId, templateId));
+        return itineraryService.getTemplateVersion(actor, templateId, versionId);
     }
 
     // --- 3. Cruise Creation, Inventory Snapshot & Multi-Cabin-Type Pricing ---
@@ -402,7 +472,198 @@ class CruisePlanningService {
     }
 
     @Transactional
+    CruiseDetail patchCruiseDraft(CorePrincipal actor, UUID cruiseId, CruiseDraftPatch body) {
+        authorizeCruisePlanningWrite(actor, cruiseId);
+        required(body);
+        var cruise = lockEditableCruise(cruiseId);
+        authorizeCruisePlanningWrite(actor, cruiseId);
+
+        String nextTitle = body.title() != null ? text(body.title(), 200) : string(cruise, "title");
+        String nextCountry = body.scopeCountry() != null ? country(body.scopeCountry()) : string(cruise, "scope_country");
+        Instant dep = instant(cruise, "departure_at");
+        Instant nextSaleOpen = body.saleOpenAt() != null ? body.saleOpenAt() : instant(cruise, "sale_open_at");
+        Instant nextSaleClose = body.saleCloseAt() != null ? body.saleCloseAt() : instant(cruise, "sale_close_at");
+        if (!nextSaleClose.isAfter(nextSaleOpen) || nextSaleClose.isAfter(dep)) {
+            throw error(BAD_REQUEST);
+        }
+        int nextMaxPax = body.maxPassengers() != null ? positive(body.maxPassengers()) : integer(cruise, "max_passengers");
+        var ship = fleet.ship(uuid(cruise, "ship_id"));
+        int shipCap = integer(ship, "operating_capacity");
+        int usableCabinCap = loadCabinTypeSummaries(cruiseId).stream()
+                .mapToInt(ct -> ct.totalInventory() * ct.maxOccupancy()).sum();
+        int capUpper = usableCabinCap > 0 ? Math.min(shipCap, usableCabinCap) : shipCap;
+        if (nextMaxPax > capUpper) {
+            throw error(CONFLICT);
+        }
+
+        store.changed(store.jdbc.update("""
+                UPDATE casms_core.cruise
+                SET title = ?, scope_country = ?, max_passengers = ?, sale_open_at = ?, sale_close_at = ?,
+                    updated_by = ?, updated_at = now()
+                WHERE id = ? AND status = 'DRAFT'
+                """, nextTitle, nextCountry, nextMaxPax,
+                Timestamp.from(nextSaleOpen), Timestamp.from(nextSaleClose),
+                actor.id(), cruiseId));
+        recordCruiseRevision(cruiseId);
+        return detail(cruiseId);
+    }
+
+    @Transactional(readOnly = true)
+    ShipReplacementPreview previewShipReplacement(CorePrincipal actor, UUID cruiseId, ShipReplacementRequest body) {
+        authorizeCruiseRead(actor, cruiseId);
+        required(body);
+        return computeShipReplacementPreview(cruiseId, required(body.candidateShipId()));
+    }
+
+    @Transactional
+    CruiseDetail replaceShip(CorePrincipal actor, UUID cruiseId, ShipReplacementRequest body) {
+        authorizeCruisePlanningWrite(actor, cruiseId);
+        required(body);
+        UUID candidateShipId = required(body.candidateShipId());
+        var cruise = lockEditableCruise(cruiseId);
+        authorizeCruisePlanningWrite(actor, cruiseId);
+
+        ShipReplacementPreview preview = computeShipReplacementPreview(cruiseId, candidateShipId);
+        if (!preview.shipAvailable() || preview.availableCabinCount() == 0 || !preview.incompatibleLegIds().isEmpty()) {
+            throw error(CONFLICT);
+        }
+        int currentMaxPax = integer(cruise, "max_passengers");
+        if (currentMaxPax > preview.capacityUpperBound()) {
+            throw error(CONFLICT);
+        }
+        if ((!preview.invalidatedOfferingIds().isEmpty() || !preview.invalidatedWindowIds().isEmpty())
+                && !Boolean.TRUE.equals(body.confirmInvalidateResources())) {
+            throw error(CONFLICT);
+        }
+
+        // Lock candidate ship to serialize against concurrent ship scheduling
+        store.jdbc.queryForList("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", "cruise-ship:" + candidateShipId);
+        Instant dep = instant(cruise, "departure_at");
+        Instant ret = instant(cruise, "return_at");
+
+        if (!preview.invalidatedWindowIds().isEmpty()) {
+            for (UUID winId : preview.invalidatedWindowIds()) {
+                store.jdbc.update("DELETE FROM casms_core.offering_window WHERE id = ? AND cruise_id = ?", winId, cruiseId);
+            }
+        }
+        if (!preview.invalidatedOfferingIds().isEmpty()) {
+            for (UUID coId : preview.invalidatedOfferingIds()) {
+                store.jdbc.update("UPDATE casms_core.cruise_offering SET placement_id = NULL WHERE id = ? AND cruise_id = ?", coId, cruiseId);
+            }
+        }
+
+        // Rebuild cruise_cabin inventory for candidate ship
+        store.jdbc.update("DELETE FROM casms_core.cruise_cabin WHERE cruise_id = ?", cruiseId);
+        store.changed(store.jdbc.update("""
+                UPDATE casms_core.cruise
+                SET ship_id = ?, model_version_id = ?, updated_by = ?, updated_at = now()
+                WHERE id = ? AND status = 'DRAFT'
+                """, candidateShipId, preview.candidateModelVersionId(), actor.id(), cruiseId));
+        store.jdbc.update("""
+                INSERT INTO casms_core.cruise_cabin(cruise_id, ship_id, ship_cabin_id, cabin_type_id, cabin_code,
+                    min_occupancy, max_occupancy, status)
+                SELECT ?, ?, sc.id, sc.cabin_type_id, sc.code, ct.min_occupancy, ct.max_occupancy, 'PLANNED'
+                FROM casms_core.ship_cabin sc
+                JOIN casms_core.cabin_type ct ON ct.id = sc.cabin_type_id
+                WHERE sc.ship_id = ? AND sc.model_version_id = ? AND sc.status = 'ACTIVE' AND ct.status = 'ACTIVE'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM casms_core.fleet_maintenance_block m
+                      WHERE m.ship_cabin_id = sc.id AND m.scope_type = 'CABIN' AND m.status = 'SCHEDULED'
+                        AND m.starts_at < ? AND m.ends_at > ?
+                  )
+                """, cruiseId, candidateShipId, candidateShipId, preview.candidateModelVersionId(),
+                Timestamp.from(ret), Timestamp.from(dep));
+        // Remove orphaned cabin prices for cabin types absent on candidate ship
+        store.jdbc.update("""
+                DELETE FROM casms_core.cruise_cabin_price cp
+                WHERE cp.cruise_id = ?
+                  AND NOT EXISTS (
+                      SELECT 1 FROM casms_core.cruise_cabin cc
+                      WHERE cc.cruise_id = cp.cruise_id AND cc.cabin_type_id = cp.cabin_type_id
+                  )
+                """, cruiseId);
+        // Sync ship_inspection.ship_id for DRAFT cruise
+        store.jdbc.update("UPDATE casms_core.ship_inspection SET ship_id = ?, updated_by = ?, updated_at = now() WHERE cruise_id = ?",
+                candidateShipId, actor.id(), cruiseId);
+
+        recordCruiseRevision(cruiseId);
+        return detail(cruiseId);
+    }
+
+    @Transactional
+    CabinReconcileResult reconcileCabins(CorePrincipal actor, UUID cruiseId) {
+        authorizeCruisePlanningWrite(actor, cruiseId);
+        var cruise = lockEditableCruise(cruiseId);
+        authorizeCruisePlanningWrite(actor, cruiseId);
+
+        UUID shipId = uuid(cruise, "ship_id");
+        UUID modelVersionId = uuid(cruise, "model_version_id");
+        Instant dep = instant(cruise, "departure_at");
+        Instant ret = instant(cruise, "return_at");
+        int beforeCount = store.jdbc.queryForObject(
+                "SELECT count(*) FROM casms_core.cruise_cabin WHERE cruise_id = ?", Integer.class, cruiseId);
+
+        int removed = store.jdbc.update("""
+                DELETE FROM casms_core.cruise_cabin cc
+                WHERE cc.cruise_id = ?
+                  AND NOT EXISTS (
+                      SELECT 1 FROM casms_core.ship_cabin sc
+                      JOIN casms_core.cabin_type ct ON ct.id = sc.cabin_type_id
+                      WHERE sc.id = cc.ship_cabin_id AND sc.ship_id = ? AND sc.model_version_id = ?
+                        AND sc.status = 'ACTIVE' AND ct.status = 'ACTIVE'
+                        AND NOT EXISTS (
+                            SELECT 1 FROM casms_core.fleet_maintenance_block m
+                            WHERE m.ship_cabin_id = sc.id AND m.scope_type = 'CABIN' AND m.status = 'SCHEDULED'
+                              AND m.starts_at < ? AND m.ends_at > ?
+                        )
+                  )
+                """, cruiseId, shipId, modelVersionId, Timestamp.from(ret), Timestamp.from(dep));
+
+        int added = store.jdbc.update("""
+                INSERT INTO casms_core.cruise_cabin(cruise_id, ship_id, ship_cabin_id, cabin_type_id, cabin_code,
+                    min_occupancy, max_occupancy, status)
+                SELECT ?, ?, sc.id, sc.cabin_type_id, sc.code, ct.min_occupancy, ct.max_occupancy, 'PLANNED'
+                FROM casms_core.ship_cabin sc
+                JOIN casms_core.cabin_type ct ON ct.id = sc.cabin_type_id
+                WHERE sc.ship_id = ? AND sc.model_version_id = ? AND sc.status = 'ACTIVE' AND ct.status = 'ACTIVE'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM casms_core.fleet_maintenance_block m
+                      WHERE m.ship_cabin_id = sc.id AND m.scope_type = 'CABIN' AND m.status = 'SCHEDULED'
+                        AND m.starts_at < ? AND m.ends_at > ?
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1 FROM casms_core.cruise_cabin cc
+                      WHERE cc.cruise_id = ? AND cc.ship_cabin_id = sc.id
+                  )
+                """, cruiseId, shipId, shipId, modelVersionId, Timestamp.from(ret), Timestamp.from(dep), cruiseId);
+
+        int afterCount = store.jdbc.queryForObject(
+                "SELECT count(*) FROM casms_core.cruise_cabin WHERE cruise_id = ?", Integer.class, cruiseId);
+        int usableCap = loadCabinTypeSummaries(cruiseId).stream()
+                .mapToInt(ct -> ct.totalInventory() * ct.maxOccupancy()).sum();
+        var ship = fleet.ship(shipId);
+        int effectiveMax = Math.min(integer(cruise, "max_passengers"), Math.min(integer(ship, "operating_capacity"), usableCap));
+        recordCruiseRevision(cruiseId);
+        return new CabinReconcileResult(cruiseId, beforeCount, afterCount, added, removed, usableCap, effectiveMax);
+    }
+
+    @Transactional(readOnly = true)
+    List<CruiseRegulationView> listCruiseRegulations(CorePrincipal actor, UUID cruiseId) {
+        authorizeCruiseRead(actor, cruiseId);
+        return store.jdbc.queryForList("""
+                SELECT regulation_id, regulation_code, regulation_version, scope_kind, title, body
+                FROM casms_core.cruise_regulation
+                WHERE cruise_id = ?
+                ORDER BY regulation_code, regulation_version
+                """, cruiseId).stream().map(r -> new CruiseRegulationView(
+                uuid(r, "regulation_id"), string(r, "regulation_code"), integer(r, "regulation_version"),
+                ScopeKind.valueOf(string(r, "scope_kind")), string(r, "title"), string(r, "body"))).toList();
+    }
+
+    @Transactional
     List<CruisePortView> putPorts(CorePrincipal actor, UUID cruiseId, List<CruisePortInput> ports) {
+        authorizeCruisePlanningWrite(actor, cruiseId);
+        lockEditableCruise(cruiseId);
         // HITX-03: Delegate legacy PUT /ports to single canonical itinerary mutation engine!
         return itineraryService.commitPortsCanonical(actor, cruiseId, ports);
     }
@@ -412,10 +673,20 @@ class CruisePlanningService {
         authorizeCruisePlanningWrite(actor, cruiseId);
         required(body);
         lockEditableCruise(cruiseId);
+        authorizeCruisePlanningWrite(actor, cruiseId);
         UUID cabinTypeId = required(body.cabinTypeId());
         long price = body.roomPriceVnd() == null ? 0L : body.roomPriceVnd();
         if (price <= 0) throw error(BAD_REQUEST);
         store.one("SELECT id FROM casms_core.cabin_type WHERE id = ?", cabinTypeId);
+        // CLEAN05-05: Cabin type MUST exist in this cruise's materialized cabin inventory!
+        boolean inInventory = Boolean.TRUE.equals(store.jdbc.queryForObject("""
+                SELECT EXISTS (
+                    SELECT 1 FROM casms_core.cruise_cabin WHERE cruise_id = ? AND cabin_type_id = ?
+                )
+                """, Boolean.class, cruiseId, cabinTypeId));
+        if (!inInventory) {
+            throw error(UNPROCESSABLE_ENTITY);
+        }
         // Upsert by UNIQUE (cruise_id, cabin_type_id) — per room per voyage, no physical cabin override
         store.jdbc.update("""
                 INSERT INTO casms_core.cruise_cabin_price(cruise_id, cabin_type_id, room_price_vnd, updated_by)
@@ -423,14 +694,22 @@ class CruisePlanningService {
                 ON CONFLICT (cruise_id, cabin_type_id) DO UPDATE
                 SET room_price_vnd = excluded.room_price_vnd, updated_by = excluded.updated_by, updated_at = now()
                 """, cruiseId, cabinTypeId, price, actor.id());
+        recordCruiseRevision(cruiseId);
         return loadCabinTypeSummaries(cruiseId).stream()
                 .filter(ct -> ct.cabinTypeId().equals(cabinTypeId))
-                .findFirst()
-                .orElseGet(() -> {
-                    var ct = store.one("SELECT * FROM casms_core.cabin_type WHERE id = ?", cabinTypeId);
-                    return new CruiseCabinTypeSummary(cabinTypeId, string(ct, "code"), string(ct, "name"),
-                            integer(ct, "min_occupancy"), integer(ct, "max_occupancy"), 0, price, true, false);
-                });
+                .findFirst().orElseThrow();
+    }
+
+    @Transactional
+    void deleteCabinPrice(CorePrincipal actor, UUID cruiseId, UUID cabinTypeId) {
+        authorizeCruisePlanningWrite(actor, cruiseId);
+        lockEditableCruise(cruiseId);
+        authorizeCruisePlanningWrite(actor, cruiseId);
+        store.changed(store.jdbc.update("""
+                DELETE FROM casms_core.cruise_cabin_price
+                WHERE cruise_id = ? AND cabin_type_id = ? AND frozen = false
+                """, cruiseId, cabinTypeId));
+        recordCruiseRevision(cruiseId);
     }
 
     @Transactional(readOnly = true)
@@ -507,6 +786,7 @@ class CruisePlanningService {
                 INSERT INTO casms_core.cruise_manager(id, cruise_id, manager_user_id, assignment_type, assigned_by, active)
                 VALUES (?, ?, ?, ?, ?, true)
                 """, id, cruiseId, managerId, type, actor.id());
+        recordCruiseRevision(cruiseId);
         var row = store.one("SELECT * FROM casms_core.cruise_manager WHERE id = ?", id);
         return new CruiseManagerView(uuid(row, "id"), cruiseId, uuid(row, "manager_user_id"),
                 string(row, "assignment_type"), uuid(row, "assigned_by"), instant(row, "assigned_at"),
@@ -572,7 +852,25 @@ class CruisePlanningService {
                 """, cruiseId, costType, "Derived " + role.name() + " rental (" + billableDays + " days)",
                 totalCost, derivedKey, actor.id());
 
+        recordCruiseRevision(cruiseId);
         return loadTeams(cruiseId).stream().filter(t -> t.id().equals(id)).findFirst().orElseThrow();
+    }
+
+    @Transactional
+    void deleteTeam(CorePrincipal actor, UUID cruiseId, TeamRole teamRole) {
+        authorizeCruisePlanningWrite(actor, cruiseId);
+        required(teamRole);
+        lockEditableCruise(cruiseId);
+        authorizeCruisePlanningWrite(actor, cruiseId);
+        store.changed(store.jdbc.update("""
+                DELETE FROM casms_core.cruise_team
+                WHERE cruise_id = ? AND team_role = ? AND frozen = false
+                """, cruiseId, teamRole.name()));
+        store.jdbc.update("""
+                DELETE FROM casms_core.cruise_cost
+                WHERE cruise_id = ? AND derived_source = ?
+                """, cruiseId, "TEAM:" + teamRole.name());
+        recordCruiseRevision(cruiseId);
     }
 
     @Transactional(readOnly = true)
@@ -635,6 +933,7 @@ class CruisePlanningService {
                     uuid(rate, "supplier_id"), uuid(rate, "contract_id"), rateId, body.menuId(),
                     string(off, "name"), price, comm, capLimit, coverageMode.name(), actor.id());
         }
+        recordCruiseRevision(cruiseId);
         return loadOfferings(cruiseId).stream().filter(o -> o.id().equals(id)).findFirst().orElseThrow();
     }
 
@@ -728,6 +1027,7 @@ class CruisePlanningService {
                     winBlockers);
         }
 
+        recordCruiseRevision(cruiseId);
         return loadOfferings(cruiseId).stream().filter(o -> o.id().equals(cruiseOfferingId)).findFirst().orElseThrow();
     }
 
@@ -747,6 +1047,7 @@ class CruisePlanningService {
         }
         store.changed(store.jdbc.update("DELETE FROM casms_core.cruise_offering WHERE id = ? AND cruise_id = ?",
                 cruiseOfferingId, cruiseId));
+        recordCruiseRevision(cruiseId);
     }
 
     @Transactional(readOnly = true)
@@ -793,6 +1094,7 @@ class CruisePlanningService {
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """, id, cruiseId, cruiseOfferingId, body.cruisePortId(), seq,
                 Timestamp.from(startsAt), Timestamp.from(endsAt), cap);
+        recordCruiseRevision(cruiseId);
         var row = store.one("SELECT * FROM casms_core.offering_window WHERE id = ?", id);
         return new OfferingWindowView(uuid(row, "id"), cruiseOfferingId, uuid(row, "cruise_port_id"),
                 integer(row, "seq"), instant(row, "starts_at"), instant(row, "ends_at"), integer(row, "capacity"));
@@ -833,6 +1135,7 @@ class CruisePlanningService {
                 SET cruise_port_id = ?, seq = ?, starts_at = ?, ends_at = ?, capacity = ?
                 WHERE id = ? AND cruise_id = ?
                 """, portId, seq, Timestamp.from(startsAt), Timestamp.from(endsAt), cap, windowId, cruiseId));
+        recordCruiseRevision(cruiseId);
         var row = store.one("SELECT * FROM casms_core.offering_window WHERE id = ?", windowId);
         return new OfferingWindowView(uuid(row, "id"), cruiseOfferingId, uuid(row, "cruise_port_id"),
                 integer(row, "seq"), instant(row, "starts_at"), instant(row, "ends_at"), integer(row, "capacity"));
@@ -844,6 +1147,7 @@ class CruisePlanningService {
         lockEditableCruise(cruiseId);
         store.changed(store.jdbc.update("DELETE FROM casms_core.offering_window WHERE id = ? AND cruise_id = ?",
                 windowId, cruiseId));
+        recordCruiseRevision(cruiseId);
     }
 
     @Transactional(readOnly = true)
@@ -892,6 +1196,7 @@ class CruisePlanningService {
             store.jdbc.update("INSERT INTO casms_core.service_package_offering(package_id, cruise_offering_id, cruise_id) VALUES (?, ?, ?)",
                     pkgId, coId, cruiseId);
         }
+        recordCruiseRevision(cruiseId);
         return loadPackages(cruiseId).stream().filter(p -> p.id().equals(pkgId)).findFirst().orElseThrow();
     }
 
@@ -939,6 +1244,7 @@ class CruisePlanningService {
                         packageId, coId, cruiseId);
             }
         }
+        recordCruiseRevision(cruiseId);
         return loadPackages(cruiseId).stream().filter(p -> p.id().equals(packageId)).findFirst().orElseThrow();
     }
 
@@ -951,6 +1257,7 @@ class CruisePlanningService {
         store.jdbc.update("DELETE FROM casms_core.service_package_offering WHERE package_id = ?", packageId);
         store.changed(store.jdbc.update("DELETE FROM casms_core.service_package WHERE id = ? AND cruise_id = ?",
                 packageId, cruiseId));
+        recordCruiseRevision(cruiseId);
     }
 
     @Transactional(readOnly = true)
@@ -984,6 +1291,7 @@ class CruisePlanningService {
                     estimated_vnd, actual_vnd, derived_source, created_by)
                 VALUES (?, ?, 'OPERATION', ?, ?, ?, NULL, 'MANUAL', ?)
                 """, id, cruiseId, body.costType().name(), text(body.description(), 300), est, actor.id());
+        recordCruiseRevision(cruiseId);
         return loadCosts(cruiseId).stream().filter(c -> c.id().equals(id)).findFirst().orElseThrow();
     }
 
@@ -1003,6 +1311,7 @@ class CruisePlanningService {
                 UPDATE casms_core.cruise_cost SET description = ?, estimated_vnd = ?
                 WHERE id = ? AND cruise_id = ? AND derived_source = 'MANUAL'
                 """, nextDesc, nextEst, costId, cruiseId));
+        recordCruiseRevision(cruiseId);
         return loadCosts(cruiseId).stream().filter(c -> c.id().equals(costId)).findFirst().orElseThrow();
     }
 
@@ -1016,6 +1325,7 @@ class CruisePlanningService {
         }
         store.changed(store.jdbc.update("DELETE FROM casms_core.cruise_cost WHERE id = ? AND cruise_id = ? AND derived_source = 'MANUAL'",
                 costId, cruiseId));
+        recordCruiseRevision(cruiseId);
     }
 
     @Transactional(readOnly = true)
@@ -1266,17 +1576,34 @@ class CruisePlanningService {
 
     @Transactional
     CruiseDetail cancel(CorePrincipal actor, UUID cruiseId, CruiseAction body) {
-        store.authorize(actor, OPERATIONS_MANAGER);
+        store.authorize(actor, OPERATIONS_MANAGER, CRUISE_MANAGER);
         required(body);
         store.jdbc.queryForObject(
                 "SELECT pg_advisory_xact_lock(hashtextextended('casms-cruise-inventory:' || ?, 0))",
                 Object.class, cruiseId.toString());
         var cruise = lockCruiseAndShip(cruiseId);
-        // Acquire identity_write_lock after cruise/ship locks so approve() serializes strictly
+        String status = string(cruise, "status");
+        if (actor.role() == CRUISE_MANAGER) {
+            authorizeCruisePlanningWrite(actor, cruiseId);
+            if (!"DRAFT".equals(status)) {
+                throw error(FORBIDDEN);
+            }
+        }
+        // Acquire identity_write_lock after cruise/ship locks so cancel() serializes strictly
         // with concurrent contract termination or offering/rate/team retirement (zero deadlock).
         store.jdbc.update("UPDATE casms_core.app_user SET auth_version = auth_version WHERE id = ?", actor.id());
         store.revision(cruise, body.revision());
-        if ("CANCELLED".equals(string(cruise, "status")) || "COMPLETED".equals(string(cruise, "status"))) {
+        if ("CANCELLED".equals(status) || "COMPLETED".equals(status)) {
+            throw error(CONFLICT);
+        }
+        // CLEAN05-03: Never silently cancel bookings or fabricate refunds!
+        boolean hasActiveBookings = Boolean.TRUE.equals(store.jdbc.queryForObject("""
+                SELECT EXISTS (
+                    SELECT 1 FROM casms_core.booking
+                    WHERE cruise_id = ? AND booking_status IN ('PENDING_PAYMENT', 'CONFIRMED')
+                )
+                """, Boolean.class, cruiseId));
+        if (hasActiveBookings) {
             throw error(CONFLICT);
         }
         store.changed(store.jdbc.update("""
@@ -1939,26 +2266,157 @@ class CruisePlanningService {
                 cabinTypes, loadPorts(cruiseId), loadTeams(cruiseId), loadPackages(cruiseId), rd.blockers());
     }
 
+    private ShipReplacementPreview computeShipReplacementPreview(UUID cruiseId, UUID candidateShipId) {
+        var cruise = store.one("SELECT * FROM casms_core.cruise WHERE id = ?", cruiseId);
+        UUID prevShipId = uuid(cruise, "ship_id");
+        var prevShip = fleet.ship(prevShipId);
+        var candShip = fleet.ship(candidateShipId);
+        UUID candMvId = uuid(candShip, "model_version_id");
+        int candShipCap = integer(candShip, "operating_capacity");
+        Instant dep = instant(cruise, "departure_at");
+        Instant ret = instant(cruise, "return_at");
+
+        List<String> blockers = new ArrayList<>();
+        List<String> actions = new ArrayList<>();
+        boolean shipAvail = true;
+        if (!"ACTIVE".equals(string(candShip, "status"))) {
+            shipAvail = false;
+            blockers.add("CANDIDATE_SHIP_NOT_ACTIVE");
+        }
+        boolean overlaps = Boolean.TRUE.equals(store.jdbc.queryForObject("""
+                SELECT EXISTS (
+                    SELECT 1 FROM casms_core.cruise c
+                    WHERE c.ship_id = ? AND c.id <> ?
+                      AND c.status IN ('PENDING_APPROVAL','APPROVED','IN_PROGRESS')
+                      AND c.departure_at < ? AND c.return_at > ?
+                )
+                """, Boolean.class, candidateShipId, cruiseId, Timestamp.from(ret), Timestamp.from(dep)));
+        if (overlaps) {
+            shipAvail = false;
+            blockers.add("CANDIDATE_SHIP_SCHEDULE_CONFLICT");
+        }
+        boolean maintOverlap = Boolean.TRUE.equals(store.jdbc.queryForObject("""
+                SELECT EXISTS (
+                    SELECT 1 FROM casms_core.fleet_maintenance_block m
+                    WHERE m.ship_id = ? AND m.scope_type = 'SHIP' AND m.status = 'SCHEDULED'
+                      AND m.starts_at < ? AND m.ends_at > ?
+                )
+                """, Boolean.class, candidateShipId, Timestamp.from(ret), Timestamp.from(dep)));
+        if (maintOverlap) {
+            shipAvail = false;
+            blockers.add("CANDIDATE_SHIP_MAINTENANCE_CONFLICT");
+        }
+
+        var candCabinRows = store.jdbc.queryForList("""
+                SELECT sc.cabin_type_id, ct.max_occupancy
+                FROM casms_core.ship_cabin sc
+                JOIN casms_core.cabin_type ct ON ct.id = sc.cabin_type_id
+                WHERE sc.ship_id = ? AND sc.model_version_id = ? AND sc.status = 'ACTIVE' AND ct.status = 'ACTIVE'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM casms_core.fleet_maintenance_block m
+                      WHERE m.ship_cabin_id = sc.id AND m.scope_type = 'CABIN' AND m.status = 'SCHEDULED'
+                        AND m.starts_at < ? AND m.ends_at > ?
+                  )
+                """, candidateShipId, candMvId, Timestamp.from(ret), Timestamp.from(dep));
+        int availCabins = candCabinRows.size();
+        int usableCap = candCabinRows.stream().mapToInt(r -> integer(r, "max_occupancy")).sum();
+        int capUpper = Math.min(candShipCap, usableCap);
+        Set<UUID> candCabinTypes = new LinkedHashSet<>();
+        candCabinRows.forEach(r -> candCabinTypes.add(uuid(r, "cabin_type_id")));
+        if (availCabins == 0) {
+            blockers.add("CANDIDATE_SHIP_NO_AVAILABLE_CABINS");
+        }
+        if (integer(cruise, "max_passengers") > capUpper) {
+            blockers.add("MAX_PASSENGERS_EXCEEDS_CANDIDATE_CAPACITY");
+            actions.add("Reduce cruise maxPassengers to <= " + capUpper + " via PATCH /api/cruises/" + cruiseId);
+        }
+
+        // Affected cabin prices whose cabin_type_id is not on candidate ship
+        List<UUID> affectedCabinTypes = store.jdbc.queryForList(
+                        "SELECT cabin_type_id FROM casms_core.cruise_cabin_price WHERE cruise_id = ?", UUID.class, cruiseId)
+                .stream().filter(ctId -> !candCabinTypes.contains(ctId)).toList();
+        if (!affectedCabinTypes.isEmpty()) {
+            actions.add("Reconfigure cabin prices for candidate ship cabin types");
+        }
+
+        // Invalidated onboard offerings & their windows (tied to previous ship's areas/placements)
+        List<UUID> invalidatedOfferings = prevShipId.equals(candidateShipId) ? List.of() : store.jdbc.queryForList("""
+                SELECT co.id FROM casms_core.cruise_offering co
+                JOIN casms_core.offering_placement op ON op.id = co.placement_id
+                WHERE co.cruise_id = ? AND op.ship_id IS NOT NULL AND op.ship_id <> ?
+                ORDER BY co.id
+                """, UUID.class, cruiseId, candidateShipId);
+        List<UUID> invalidatedWindows = invalidatedOfferings.isEmpty() ? List.of() : store.jdbc.queryForList("""
+                SELECT ow.id FROM casms_core.offering_window ow
+                JOIN casms_core.cruise_offering co ON co.id = ow.cruise_offering_id
+                JOIN casms_core.offering_placement op ON op.id = co.placement_id
+                WHERE ow.cruise_id = ? AND op.ship_id IS NOT NULL AND op.ship_id <> ?
+                ORDER BY ow.id
+                """, UUID.class, cruiseId, candidateShipId);
+        if (!invalidatedOfferings.isEmpty()) {
+            actions.add("Confirm resource invalidation (confirmInvalidateResources=true) and reassign onboard placements on candidate ship");
+        }
+
+        // Route leg applicability against candidate ship & model version
+        List<UUID> incompatibleLegs = new ArrayList<>();
+        for (var lg : store.jdbc.queryForList("""
+                SELECT cl.id, r.ship_id, r.ship_model_version_id
+                FROM casms_core.cruise_leg cl
+                LEFT JOIN casms_core.route_leg_version r ON r.id = cl.route_leg_version_id
+                WHERE cl.cruise_id = ?
+                """, cruiseId)) {
+            UUID rShip = uuid(lg, "ship_id");
+            UUID rMv = uuid(lg, "ship_model_version_id");
+            if ((rShip != null && !rShip.equals(candidateShipId))
+                    || (rMv != null && !rMv.equals(candMvId))) {
+                incompatibleLegs.add(uuid(lg, "id"));
+            }
+        }
+        if (!incompatibleLegs.isEmpty()) {
+            blockers.add("ROUTE_LEG_INCOMPATIBLE_WITH_CANDIDATE_SHIP");
+            actions.add("Update route legs via PUT /api/cruises/" + cruiseId + "/itinerary");
+        }
+
+        return new ShipReplacementPreview(
+                cruiseId, prevShipId, string(prevShip, "code"),
+                candidateShipId, string(candShip, "code"), candMvId,
+                shipAvail, availCabins, usableCap, capUpper,
+                invalidatedOfferings, invalidatedWindows, affectedCabinTypes, incompatibleLegs,
+                List.copyOf(blockers), List.copyOf(actions));
+    }
+
+    private void recordCruiseRevision(UUID cruiseId) {
+        Long rev = store.jdbc.queryForObject("SELECT revision FROM casms_core.cruise WHERE id = ?", Long.class, cruiseId);
+        if (rev != null) {
+            CruiseRevisionResponseAdvice.recordCommittedRevision(rev);
+        }
+    }
+
     private Map<String, Object> lockEditableCruise(UUID cruiseId) {
         var cruise = lockCruiseAndShip(cruiseId);
         if (!"DRAFT".equals(string(cruise, "status"))) {
             throw error(CONFLICT);
         }
-        // R06: Enforce optimistic concurrency via If-Match header whenever supplied on any planning mutation
+        // CLEAN05-00 (F01): Mandatory optimistic concurrency precondition via If-Match on all DRAFT sub-resource mutations!
         var attrs = RequestContextHolder.getRequestAttributes();
         if (attrs instanceof ServletRequestAttributes sra) {
             String ifMatch = sra.getRequest().getHeader("If-Match");
-            if (ifMatch != null && !ifMatch.isBlank()) {
-                String cleaned = ifMatch.trim().replace("\"", "");
-                long expectedRev;
-                try {
-                    expectedRev = Long.parseLong(cleaned);
-                } catch (NumberFormatException ex) {
-                    throw error(BAD_REQUEST);
-                }
-                if (count(cruise, "revision") != expectedRev) {
-                    throw error(CONFLICT);
-                }
+            if (ifMatch == null || ifMatch.isBlank()) {
+                throw error(PRECONDITION_REQUIRED);
+            }
+            String cleaned = ifMatch.trim();
+            if (cleaned.startsWith("W/") || cleaned.startsWith("w/")) {
+                cleaned = cleaned.substring(2).trim();
+            }
+            cleaned = cleaned.replace("\"", "").trim();
+            long expectedRev;
+            try {
+                expectedRev = Long.parseLong(cleaned);
+            } catch (NumberFormatException ex) {
+                throw error(BAD_REQUEST);
+            }
+            if (count(cruise, "revision") != expectedRev) {
+                throw error(CONFLICT);
             }
         }
         return cruise;

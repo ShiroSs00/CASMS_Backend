@@ -279,27 +279,105 @@ class ItineraryService {
     @Transactional
     ShoreTripConfirmationView createShoreConfirmation(CorePrincipal actor, UUID cruiseId, ShoreTripConfirmationCreate body) {
         required(body);
-        store.one("SELECT id FROM casms_core.cruise WHERE id = ?", cruiseId);
+        // F05: Lock cruise FOR UPDATE to serialize against itinerary commit and approval
+        var cruise = store.one("SELECT id, status FROM casms_core.cruise WHERE id = ? FOR UPDATE", cruiseId);
+        if (!"DRAFT".equals(string(cruise, "status"))) {
+            throw error(CONFLICT);
+        }
         UUID stopId = required(body.cruisePortId());
-        store.one("SELECT id FROM casms_core.cruise_port WHERE id = ? AND cruise_id = ?", stopId, cruiseId);
+        var stop = store.one("""
+                SELECT id, port_id, arrival_at, earliest_disembark_at, all_aboard_deadline_at,
+                       departure_at, shore_access_applicable
+                FROM casms_core.cruise_port WHERE id = ? AND cruise_id = ?
+                """, stopId, cruiseId);
+        UUID stopPortId = uuid(stop, "port_id");
+        if (!Boolean.TRUE.equals(stop.get("shore_access_applicable"))) {
+            throw error(UNPROCESSABLE_ENTITY);
+        }
+        Instant earliestDisembark = instantOrNull(stop, "earliest_disembark_at");
+        Instant allAboard = instantOrNull(stop, "all_aboard_deadline_at");
+        if (earliestDisembark == null || allAboard == null) {
+            throw error(UNPROCESSABLE_ENTITY);
+        }
+
         UUID offeringId = required(body.offeringId());
         Instant startsAt = required(body.confirmedStartsAt());
         Instant endsAt = required(body.confirmedEndsAt());
         if (!endsAt.isAfter(startsAt)) throw error(BAD_REQUEST);
+        if (startsAt.isBefore(earliestDisembark) || endsAt.isAfter(allAboard)) {
+            throw error(UNPROCESSABLE_ENTITY);
+        }
         int cap = positive(body.confirmedCapacity());
 
-        var off = store.one("SELECT supplier_id, location_type, status FROM casms_core.offering WHERE id = ?", offeringId);
-        if (!"ONSHORE".equals(string(off, "location_type")) || !"ACTIVE".equals(string(off, "status"))) {
+        var off = store.one("""
+                SELECT o.supplier_id, o.location_type, o.kind, o.status, o.capacity,
+                       s.status AS supplier_status,
+                       EXISTS (
+                           SELECT 1 FROM casms_core.supplier_capability sc
+                           WHERE sc.supplier_id = s.id AND sc.capability = 'SHORE_ACTIVITY'
+                       ) AS has_shore_cap
+                FROM casms_core.offering o
+                JOIN casms_core.supplier s ON s.id = o.supplier_id
+                WHERE o.id = ?
+                """, offeringId);
+        if (!"ONSHORE".equals(string(off, "location_type"))
+                || !"ACTIVITY".equals(string(off, "kind"))
+                || !"ACTIVE".equals(string(off, "status"))
+                || !"ACTIVE".equals(string(off, "supplier_status"))
+                || !Boolean.TRUE.equals(off.get("has_shore_cap"))) {
             throw error(CONFLICT);
+        }
+        Integer offCap = intOrNull(off, "capacity");
+        if (offCap != null && cap > offCap) {
+            throw error(UNPROCESSABLE_ENTITY);
         }
         UUID supplierId = uuid(off, "supplier_id");
         if (supplierId == null) throw error(CONFLICT);
 
+        // Verify offering has an ACTIVE placement whose destination belongs to the stop's port
+        boolean portMatches = Boolean.TRUE.equals(store.jdbc.queryForObject("""
+                SELECT EXISTS (
+                    SELECT 1 FROM casms_core.offering_placement op
+                    JOIN casms_core.destination d ON d.id = op.destination_id
+                    WHERE op.offering_id = ? AND op.status = 'ACTIVE' AND d.port_id = ?
+                )
+                """, Boolean.class, offeringId, stopPortId));
+        if (!portMatches) {
+            throw error(UNPROCESSABLE_ENTITY);
+        }
+
+        // Verify at least one APPROVED rate on an ACTIVE contract covers the confirmed interval dates
+        LocalDate winFrom = startsAt.atZone(VN_ZONE).toLocalDate();
+        LocalDate winTo = endsAt.minusNanos(1000).atZone(VN_ZONE).toLocalDate();
+        boolean hasCoveringRate = Boolean.TRUE.equals(store.jdbc.queryForObject("""
+                SELECT EXISTS (
+                    SELECT 1 FROM casms_core.contract_offering co
+                    JOIN casms_core.supplier_contract k ON k.id = co.contract_id
+                    WHERE co.offering_id = ? AND co.supplier_id = ?
+                      AND co.status = 'APPROVED' AND k.status = 'ACTIVE'
+                      AND k.valid_from <= ? AND k.valid_to >= ?
+                      AND co.effective_from <= ? AND co.effective_to >= ?
+                )
+                """, Boolean.class, offeringId, supplierId,
+                Date.valueOf(winFrom), Date.valueOf(winTo), Date.valueOf(winFrom), Date.valueOf(winTo)));
+        if (!hasCoveringRate) {
+            throw error(CONFLICT);
+        }
+
+        String sourceRef;
         if (actor.role() == SUPPLIER) {
             UUID own = store.lockOwn(actor);
             if (!own.equals(supplierId)) throw error(FORBIDDEN);
+            sourceRef = optional(body.sourceReference(), 500);
         } else if (actor.role() == ACTIVITY_SERVICE_MANAGER) {
-            authorizeCruiseRead(actor, cruiseId);
+            boolean assigned = Boolean.TRUE.equals(store.jdbc.queryForObject("""
+                    SELECT EXISTS (SELECT 1 FROM casms_core.cruise_manager
+                        WHERE cruise_id = ? AND manager_user_id = ?
+                          AND assignment_type = 'ACTIVITY_SERVICE_MANAGER' AND active = true)
+                    """, Boolean.class, cruiseId, actor.id()));
+            if (!assigned) throw error(FORBIDDEN);
+            // F05: ASM confirming on supplier's behalf MUST provide source provenance evidence
+            sourceRef = text(body.sourceReference(), 500);
         } else {
             throw error(FORBIDDEN);
         }
@@ -313,8 +391,66 @@ class ItineraryService {
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'CONFIRMED', ?, ?)
                 """, id, cruiseId, stopId, offeringId, supplierId,
                 Timestamp.from(startsAt), Timestamp.from(endsAt), cap,
-                optional(body.sourceReference(), 500), actor.id());
+                sourceRef, actor.id());
+        Long rev = store.jdbc.queryForObject("SELECT revision FROM casms_core.cruise WHERE id = ?", Long.class, cruiseId);
+        if (rev != null) CruiseRevisionResponseAdvice.recordCommittedRevision(rev);
         return toShoreConfirmation(store.one("SELECT * FROM casms_core.shore_trip_confirmation WHERE id = ?", id));
+    }
+
+    @Transactional
+    ShoreTripConfirmationView revokeShoreConfirmation(CorePrincipal actor, UUID cruiseId, UUID confirmationId) {
+        var cruise = store.one("SELECT id, status FROM casms_core.cruise WHERE id = ? FOR UPDATE", cruiseId);
+        if (!"DRAFT".equals(string(cruise, "status"))) {
+            throw error(CONFLICT);
+        }
+        var conf = store.one("""
+                SELECT * FROM casms_core.shore_trip_confirmation
+                WHERE id = ? AND cruise_id = ?
+                """, confirmationId, cruiseId);
+        if (!"CONFIRMED".equals(string(conf, "status"))) {
+            throw error(CONFLICT);
+        }
+        UUID supplierId = uuid(conf, "supplier_id");
+        UUID offeringId = uuid(conf, "offering_id");
+        UUID stopId = uuid(conf, "cruise_port_id");
+        if (actor.role() == SUPPLIER) {
+            UUID own = store.lockOwn(actor);
+            if (!own.equals(supplierId)) throw error(FORBIDDEN);
+        } else if (actor.role() == ACTIVITY_SERVICE_MANAGER) {
+            boolean assigned = Boolean.TRUE.equals(store.jdbc.queryForObject("""
+                    SELECT EXISTS (SELECT 1 FROM casms_core.cruise_manager
+                        WHERE cruise_id = ? AND manager_user_id = ?
+                          AND assignment_type = 'ACTIVITY_SERVICE_MANAGER' AND active = true)
+                    """, Boolean.class, cruiseId, actor.id()));
+            if (!assigned) throw error(FORBIDDEN);
+        } else {
+            throw error(FORBIDDEN);
+        }
+
+        store.changed(store.jdbc.update("""
+                UPDATE casms_core.shore_trip_confirmation
+                SET status = 'REVOKED'
+                WHERE id = ? AND cruise_id = ? AND status = 'CONFIRMED'
+                """, confirmationId, cruiseId));
+
+        // Ensure revoking does not invalidate any persisted offering_window without alternative availability
+        var windows = store.jdbc.queryForList("""
+                SELECT ow.id, ow.cruise_offering_id, ow.cruise_port_id, ow.starts_at, ow.ends_at, ow.capacity
+                FROM casms_core.offering_window ow
+                JOIN casms_core.cruise_offering co ON co.id = ow.cruise_offering_id
+                WHERE ow.cruise_id = ? AND ow.cruise_port_id = ? AND co.offering_id = ?
+                """, cruiseId, stopId, offeringId);
+        for (var w : windows) {
+            var issues = validateOfferingWindowRules(
+                    cruiseId, uuid(w, "cruise_offering_id"), uuid(w, "cruise_port_id"),
+                    instant(w, "starts_at"), instant(w, "ends_at"), integer(w, "capacity"), uuid(w, "id"));
+            if (issues.stream().anyMatch(i -> i.severity() == IssueSeverity.BLOCKER)) {
+                throw error(CONFLICT);
+            }
+        }
+        Long rev = store.jdbc.queryForObject("SELECT revision FROM casms_core.cruise WHERE id = ?", Long.class, cruiseId);
+        if (rev != null) CruiseRevisionResponseAdvice.recordCommittedRevision(rev);
+        return toShoreConfirmation(store.one("SELECT * FROM casms_core.shore_trip_confirmation WHERE id = ?", confirmationId));
     }
 
     private ShoreTripConfirmationView toShoreConfirmation(Map<String, Object> r) {
@@ -773,6 +909,34 @@ class ItineraryService {
                     """, cruiseId, totalPortFee, actor.id());
         }
 
+        // 5b. CLEAN05-05: Atomically recalculate billable_days & derived MANAGEMENT costs for cruise_team when dates change
+        LocalDate depDateVn = dep.atZone(VN_ZONE).toLocalDate();
+        LocalDate retDateVn = ret.minusNanos(1000).atZone(VN_ZONE).toLocalDate();
+        int newBillableDays = (int) Math.max(1L, java.time.temporal.ChronoUnit.DAYS.between(depDateVn, retDateVn) + 1);
+        var existingTeams = store.jdbc.queryForList("""
+                SELECT id, team_role, day_rate_vnd FROM casms_core.cruise_team
+                WHERE cruise_id = ? AND frozen = false
+                """, cruiseId);
+        for (var tm : existingTeams) {
+            long dayRate = ((Number) tm.get("day_rate_vnd")).longValue();
+            long newTotal = Math.multiplyExact(dayRate, (long) newBillableDays);
+            String roleName = string(tm, "team_role");
+            store.jdbc.update("""
+                    UPDATE casms_core.cruise_team
+                    SET billable_days = ?, total_cost_vnd = ?
+                    WHERE id = ?
+                    """, newBillableDays, newTotal, uuid(tm, "id"));
+            String derivedKey = "TEAM:" + roleName;
+            String costType = "SHIP_CREW".equals(roleName) ? "SHIP_CREW_RENTAL" : "HOUSEKEEPING_RENTAL";
+            store.jdbc.update("DELETE FROM casms_core.cruise_cost WHERE cruise_id = ? AND derived_source = ?", cruiseId, derivedKey);
+            store.jdbc.update("""
+                    INSERT INTO casms_core.cruise_cost(cruise_id, cost_group, cost_type, description,
+                        estimated_vnd, actual_vnd, derived_source, created_by)
+                    VALUES (?, 'MANAGEMENT', ?, ?, ?, NULL, ?, ?)
+                    """, cruiseId, costType, "Derived " + roleName + " rental (" + newBillableDays + " days)",
+                    newTotal, derivedKey, actor.id());
+        }
+
         // 6. Update cruise schedule & bump aggregate revision atomically (row already locked FOR UPDATE & checked against currentRev)
         store.changed(store.jdbc.update("""
                 UPDATE casms_core.cruise
@@ -781,6 +945,7 @@ class ItineraryService {
                 """, Timestamp.from(dep), Timestamp.from(ret), actor.id(), cruiseId));
         long afterRev = store.jdbc.queryForObject(
                 "SELECT revision FROM casms_core.cruise WHERE id = ?", Long.class, cruiseId);
+        CruiseRevisionResponseAdvice.recordCommittedRevision(afterRev);
 
         // 7. Invalidate previous weather reviews (ITX-09: schedule change marks reviews NEEDS_RE_REVIEW)
         store.jdbc.update("""
@@ -914,12 +1079,38 @@ class ItineraryService {
             DurationBasis basis = r.get("duration_basis") == null
                     ? DurationBasis.COMPONENT_BASED
                     : DurationBasis.valueOf(string(r, "duration_basis"));
-            List<TimeRange> avail = r.get("availability_windows_json") == null
+            List<TimeRange> generalAvail = r.get("availability_windows_json") == null
                     ? List.of()
                     : decode(string(r, "availability_windows_json"), new TypeReference<List<TimeRange>>() {});
-            Integer cap = r.get("confirmed_capacity") != null
+            Integer generalCap = r.get("confirmed_capacity") != null
                     ? ((Number) r.get("confirmed_capacity")).intValue()
                     : (r.get("offering_capacity") == null ? null : ((Number) r.get("offering_capacity")).intValue());
+
+            // F03 + F04: Unified availability = general availability windows UNION exact CONFIRMED shore_trip_confirmation rows
+            // NEVER use legacy master shore_offering_terms.trip_specific_confirmed boolean as a global bypass!
+            var tripConfRows = store.jdbc.queryForList("""
+                    SELECT confirmed_starts_at, confirmed_ends_at, confirmed_capacity
+                    FROM casms_core.shore_trip_confirmation
+                    WHERE cruise_id = ? AND cruise_port_id = ? AND offering_id = ? AND status = 'CONFIRMED'
+                    ORDER BY confirmed_starts_at ASC
+                    """, cruiseId, stopId, offId);
+            List<TimeRange> avail = new ArrayList<>();
+            boolean generalCapOk = requestedHeadcount == null || generalCap == null || generalCap >= requestedHeadcount;
+            if (generalAvail != null && generalCapOk) {
+                avail.addAll(generalAvail);
+            }
+            Integer bestTripCap = null;
+            for (var tc : tripConfRows) {
+                int tcCap = integer(tc, "confirmed_capacity");
+                if (bestTripCap == null || tcCap > bestTripCap) bestTripCap = tcCap;
+                if (requestedHeadcount == null || tcCap >= requestedHeadcount) {
+                    avail.add(new TimeRange(instant(tc, "confirmed_starts_at"), instant(tc, "confirmed_ends_at")));
+                }
+            }
+            Integer cap = generalCap != null ? generalCap : bestTripCap;
+            if (bestTripCap != null && (generalAvail == null || generalAvail.isEmpty())) {
+                cap = bestTripCap;
+            }
             LocalDate termsFrom = r.get("terms_from") == null ? null : ((Date) r.get("terms_from")).toLocalDate();
             LocalDate termsTo = r.get("terms_to") == null ? null : ((Date) r.get("terms_to")).toLocalDate();
 
@@ -930,7 +1121,7 @@ class ItineraryService {
                     intOrNull(r, "return_transfer_minutes"),
                     r.get("tour_buffer_minutes") == null ? 0 : ((Number) r.get("tour_buffer_minutes")).intValue(),
                     intOrNull(r, "total_duration_minutes"),
-                    cap, avail, Boolean.TRUE.equals(r.get("trip_specific_confirmed")));
+                    cap, avail, false);
 
             var baseRes = ItineraryFeasibilityEngine.evaluateTourEligibility(
                     stopPortId, sw, spec, proposedStartAt, requestedHeadcount);
@@ -1218,23 +1409,43 @@ class ItineraryService {
                             winFrom + ".." + winTo, tFrom + ".." + tTo, "DATE", null,
                             List.of(cruiseOfferingId), "Điều khoản dịch vụ trên bờ (shore_offering_terms) hết hiệu lực vào ngày tổ chức."));
                 }
-                List<TimeRange> avail = decode(string(tr, "avail_text"), new TypeReference<List<TimeRange>>() {});
-                // CLEAN04-06 (D04): Check trip-specific shore_trip_confirmation for exact (cruise, stop, offering, interval, capacity)!
-                boolean hasTripConfirmation = Boolean.TRUE.equals(store.jdbc.queryForObject("""
-                        SELECT EXISTS (
-                            SELECT 1 FROM casms_core.shore_trip_confirmation
-                            WHERE cruise_id = ? AND cruise_port_id = ? AND offering_id = ?
-                              AND status = 'CONFIRMED'
-                              AND confirmed_starts_at <= ? AND confirmed_ends_at >= ?
-                              AND confirmed_capacity >= ?
-                        )
-                        """, Boolean.class, cruiseId, cruisePortId, uuid(co, "offering_id"),
-                        Timestamp.from(startsAt), Timestamp.from(endsAt), capacity));
-                boolean effectiveTripConfirmed = Boolean.TRUE.equals(tr.get("trip_specific_confirmed")) || hasTripConfirmation;
-                if ((avail == null || avail.isEmpty()) && !effectiveTripConfirmed) {
+                List<TimeRange> generalAvail = decode(string(tr, "avail_text"), new TypeReference<List<TimeRange>>() {});
+                Integer termsCap = intOrNull(tr, "confirmed_capacity");
+                boolean generalCovers = generalAvail != null
+                        && (termsCap == null || capacity <= termsCap)
+                        && generalAvail.stream().anyMatch(w -> !startsAt.isBefore(w.start()) && !endsAt.isAfter(w.end()));
+
+                // F03 + F04: Remove global master trip_specific_confirmed boolean bypass!
+                // Require EITHER general availability covering [startsAt, endsAt] & capacity
+                // OR an exact CONFIRMED shore_trip_confirmation row for (cruise, stop, offering, interval, capacity).
+                var tripConfRows = store.jdbc.queryForList("""
+                        SELECT confirmed_starts_at, confirmed_ends_at, confirmed_capacity
+                        FROM casms_core.shore_trip_confirmation
+                        WHERE cruise_id = ? AND cruise_port_id = ? AND offering_id = ?
+                          AND status = 'CONFIRMED'
+                        ORDER BY confirmed_starts_at ASC
+                        """, cruiseId, cruisePortId, uuid(co, "offering_id"));
+                boolean hasTripConfirmation = tripConfRows.stream().anyMatch(tc ->
+                        !startsAt.isBefore(instant(tc, "confirmed_starts_at"))
+                                && !endsAt.isAfter(instant(tc, "confirmed_ends_at"))
+                                && integer(tc, "confirmed_capacity") >= capacity);
+
+                List<TimeRange> effectiveAvail = new ArrayList<>();
+                if (generalAvail != null && (termsCap == null || capacity <= termsCap)) {
+                    effectiveAvail.addAll(generalAvail);
+                }
+                Integer effectiveCap = termsCap;
+                for (var tc : tripConfRows) {
+                    int tcCap = integer(tc, "confirmed_capacity");
+                    if (tcCap >= capacity) {
+                        effectiveAvail.add(new TimeRange(instant(tc, "confirmed_starts_at"), instant(tc, "confirmed_ends_at")));
+                        if (effectiveCap == null || tcCap > effectiveCap) effectiveCap = tcCap;
+                    }
+                }
+                if (!generalCovers && !hasTripConfirmation) {
                     issues.add(new FeasibilityIssue("SUPPLIER_AVAILABILITY_UNCONFIRMED", IssueSeverity.BLOCKER, "SUBMIT",
-                            "OFFERING_WINDOW", cruiseOfferingId, "availabilityWindows", 0, "NON_EMPTY_OR_TRIP_CONFIRMED", "WINDOW", null,
-                            List.of(cruiseOfferingId), "Nhà cung cấp chưa xác nhận khung giờ hoạt động cho tour."));
+                            "OFFERING_WINDOW", cruiseOfferingId, "availabilityWindows", 0, "GENERAL_AVAILABILITY_OR_TRIP_CONFIRMATION", "WINDOW", null,
+                            List.of(cruiseOfferingId), "Nhà cung cấp chưa có khung giờ khả dụng hoặc xác nhận theo chuyến (shore_trip_confirmation) bao phủ khung giờ và sức chứa này."));
                 }
                 DurationBasis basis = DurationBasis.valueOf(string(tr, "duration_basis"));
                 int buf = integer(tr, "tour_buffer_minutes");
@@ -1260,8 +1471,7 @@ class ItineraryService {
                             intOrNull(tr, "activity_duration_minutes"),
                             intOrNull(tr, "return_transfer_minutes"),
                             buf, intOrNull(tr, "total_duration_minutes"),
-                            intOrNull(tr, "confirmed_capacity"), avail,
-                            effectiveTripConfirmed);
+                            effectiveCap, effectiveAvail, false);
                     var eval = ItineraryFeasibilityEngine.evaluateTourEligibility(stopPortId, sw, spec, startsAt, capacity);
                     issues.addAll(eval.issues());
                 }

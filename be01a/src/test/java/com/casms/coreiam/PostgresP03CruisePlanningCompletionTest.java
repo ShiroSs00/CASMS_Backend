@@ -466,7 +466,8 @@ class PostgresP03CruisePlanningCompletionTest {
             HttpRequest.BodyPublisher pub = body == null
                     ? HttpRequest.BodyPublishers.noBody()
                     : HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body));
-            req.method(method, pub);
+            P03TestTemplateHelper.attachCruiseIfMatch(req, jdbc, method, path);
+        req.method(method, pub);
             HttpResponse<String> res = client.send(req.build(), HttpResponse.BodyHandlers.ofString());
             assertThat(res.statusCode())
                     .as("%s %s -> %s", method, path, res.body())

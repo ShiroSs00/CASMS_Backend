@@ -135,8 +135,15 @@ class ReportingSettlementApi {
     }
 
     @GetMapping("/dashboards/operations")
-    OperationsDashboardView operationsDashboard(@AuthenticationPrincipal CorePrincipal actor) {
-        return service.operationsDashboard(actor);
+    OperationsDashboardView operationsDashboard(@AuthenticationPrincipal CorePrincipal actor,
+                                                @RequestParam(required = false) LocalDate from,
+                                                @RequestParam(required = false) LocalDate to,
+                                                @RequestParam(required = false) String status,
+                                                @RequestParam(required = false) String saleControl,
+                                                @RequestParam(required = false) UUID planningOwnerId,
+                                                @RequestParam(required = false) UUID shipId,
+                                                @RequestParam(required = false) String blockerCategory) {
+        return service.operationsDashboard(actor, from, to, status, saleControl, planningOwnerId, shipId, blockerCategory);
     }
 
     @GetMapping("/dashboards/ship-manager")

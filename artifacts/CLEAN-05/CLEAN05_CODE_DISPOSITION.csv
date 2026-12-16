@@ -1,0 +1,8 @@
+component,path,disposition,reason
+CruiseRevisionResponseAdvice,be01a/src/main/java/com/casms/coreiam/CruiseRevisionResponseAdvice.java,REFACTOR,Hardened to 2xx-only + 204 interceptor + read-only POST exclusion + tx-bound revision
+CoreSecurity,be01a/src/main/java/com/casms/coreiam/CoreSecurity.java,REFACTOR,Added CORS exposing X-Cruise-Revision and ETag and allowing If-Match
+CruisePlanningService,be01a/src/main/java/com/casms/coreiam/CruisePlanningService.java,REFACTOR,Enforced mandatory If-Match + draft/template/ship-replacement/cabin-reconcile/pricing/team lifecycle
+ItineraryService,be01a/src/main/java/com/casms/coreiam/ItineraryService.java,REFACTOR,Closed F03/F04/F05 + revoke endpoint + atomic team cost recalculation on itinerary commit
+ReportingSettlementService,be01a/src/main/java/com/casms/coreiam/ReportingSettlementService.java,REFACTOR,Enriched Cruise Manager and OPS dashboards with filters and real planning signals
+CruiseEconomicsEngine,be01a/src/main/java/com/casms/coreiam/CruiseEconomicsEngine.java,KEEP,Canonical BigDecimal economics engine verified intact
+Root Legacy Backend,src/main/java/com/casms/,HOLD,Retained untouched until production cutover approval

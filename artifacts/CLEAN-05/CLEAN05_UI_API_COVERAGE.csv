@@ -1,0 +1,14 @@
+role,page,ui_action,api,precondition,state_constraint,test_ref
+CRUISE_MANAGER,Dashboard,View assigned cruises and planning blockers,GET /api/dashboards/cruise-manager,None,Assigned CM only,PostgresClean05CruiseLifecycleTest.clean05CruiseManagerAndOpsDashboards
+CRUISE_MANAGER,Template List,Search and filter templates,GET /api/cruise-templates?status=&q=,None,Any,PostgresClean05CruiseLifecycleTest.clean05TemplateLifecycleAndImmutability
+CRUISE_MANAGER,Template Editor,Edit template metadata,PATCH /api/cruise-templates/{id},Body revision,ACTIVE,PostgresClean05CruiseLifecycleTest.clean05TemplateLifecycleAndImmutability
+CRUISE_MANAGER,Template Manager,Retire template or version,POST /api/cruise-templates/{id}/retire & /versions/{vid}/retire,None,ACTIVE,PostgresClean05CruiseLifecycleTest.clean05TemplateLifecycleAndImmutability
+CRUISE_MANAGER,Cruise Detail,Update DRAFT metadata,PATCH /api/cruises/{id},If-Match mandatory (428/400/409),DRAFT,PostgresClean05CruiseLifecycleTest.f01AndF02MandatoryPreconditionAndRevisionIntegrity
+CRUISE_MANAGER,Ship Picker,Preview and commit ship replacement,POST /api/cruises/{id}/ship-replacement/preview & /ship-replacement,If-Match on commit,DRAFT,PostgresClean05CruiseLifecycleTest.clean05ShipReplacementAndCabinReconcile
+CRUISE_MANAGER,Cabin Inventory,Reconcile DRAFT cabins with ship cabins,POST /api/cruises/{id}/cabins/reconcile,If-Match mandatory,DRAFT,PostgresClean05CruiseLifecycleTest.clean05ShipReplacementAndCabinReconcile
+CRUISE_MANAGER,Cabin Pricing,Set or remove cabin type price,PUT /api/cruises/{id}/cabin-prices & DELETE /cabin-prices/{ctId},If-Match mandatory,DRAFT + cabin type in inventory,PostgresClean05CruiseLifecycleTest.clean05PricingTeamRegulationsAndDraftCancel
+CRUISE_MANAGER,Crew Selection,Assign or remove rental team,PUT /api/cruises/{id}/teams & DELETE /teams/{teamRole},If-Match mandatory,DRAFT,PostgresClean05CruiseLifecycleTest.clean05PricingTeamRegulationsAndDraftCancel
+CRUISE_MANAGER,Regulations,Read cruise regulation snapshots,GET /api/cruises/{id}/regulations,None,Any assigned,PostgresClean05CruiseLifecycleTest.clean05PricingTeamRegulationsAndDraftCancel
+CRUISE_MANAGER,Draft Cancel,Cancel own DRAFT cruise,POST /api/cruises/{id}/cancel,Body revision,DRAFT + no active bookings,PostgresClean05CruiseLifecycleTest.clean05PricingTeamRegulationsAndDraftCancel
+ASM / SUPPLIER,Shore Confirmation,Confirm or revoke trip-specific shore window,POST /api/cruises/{id}/shore-confirmations & /{cid}/revoke,Cruise FOR UPDATE lock,DRAFT + valid stop/port/rate/capacity,PostgresClean05CruiseLifecycleTest.f03F04F05UnifiedShoreEligibilityAndConfirmationLifecycle
+OPERATIONS_MANAGER,OPS Dashboard,Filter queue and operational status,GET /api/dashboards/operations?from=&to=&status=&saleControl=&planningOwnerId=&shipId=&blockerCategory=,None,OPS global oversight,PostgresClean05CruiseLifecycleTest.clean05CruiseManagerAndOpsDashboards

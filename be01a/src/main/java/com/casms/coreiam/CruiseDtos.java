@@ -34,13 +34,29 @@ final class CruiseDtos {
     record Regulation(UUID id, String code, int version, ScopeKind scopeKind, String title, String body, String status) {}
     record TemplateCreate(String code, String name, Integer durationDays, JsonNode itinerarySnapshot,
                           List<UUID> standardRegulationIds) {}
+    record TemplatePatch(String name, Integer durationDays, List<UUID> standardRegulationIds, Long revision) {}
     record Template(UUID id, String code, String name, int durationDays, JsonNode itinerarySnapshot,
                     List<UUID> standardRegulationIds, String status, long revision) {}
+    record CruiseRegulationView(UUID regulationId, String code, int version, ScopeKind scopeKind,
+                                String title, String body) {}
 
     // --- Cruise Core & Schedule ---
     record CruiseCreate(String code, String title, UUID shipId, UUID templateId, UUID templateVersionId,
                         Instant departureAt, Instant returnAt, Instant saleOpenAt, Instant saleCloseAt,
                         String scopeCountry, Integer maxPassengers) {}
+    record CruiseDraftPatch(String title, String scopeCountry, Integer maxPassengers,
+                            Instant saleOpenAt, Instant saleCloseAt) {}
+    record ShipReplacementRequest(UUID candidateShipId, Boolean confirmInvalidateResources) {}
+    record ShipReplacementPreview(UUID cruiseId, UUID previousShipId, String previousShipCode,
+                                  UUID candidateShipId, String candidateShipCode, UUID candidateModelVersionId,
+                                  boolean shipAvailable, int availableCabinCount, int usableCabinCapacity,
+                                  int capacityUpperBound, List<UUID> invalidatedOfferingIds,
+                                  List<UUID> invalidatedWindowIds, List<UUID> affectedCabinTypeIds,
+                                  List<UUID> incompatibleLegIds, List<String> blockers,
+                                  List<String> requiredActions) {}
+    record CabinReconcileResult(UUID cruiseId, int beforeCabinCount, int afterCabinCount,
+                                int addedCount, int removedCount, int usableCabinCapacity,
+                                int effectiveMaxPassengers) {}
     record CruisePortInput(Integer seq, UUID portId, Instant arrivalAt, Instant departureAt, Long shipPortFeeVnd) {}
     record CruisePortView(UUID id, int seq, UUID portId, String portCode, String countryCode,
                           Instant arrivalAt, Instant departureAt, long shipPortFeeVnd) {}

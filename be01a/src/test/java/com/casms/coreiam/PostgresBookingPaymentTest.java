@@ -582,6 +582,7 @@ class PostgresBookingPaymentTest {
         var b = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path)).timeout(Duration.ofSeconds(25));
         if (actor != null) b.header("Authorization", "Bearer " + actor.jwt());
         headers.forEach(b::header);
+        if (headers.keySet().stream().noneMatch(k -> "If-Match".equalsIgnoreCase(k))) P03TestTemplateHelper.attachCruiseIfMatch(b, jdbc, method, path);
         if (body != null) {
             b.header("Content-Type", "application/json");
             b.method(method, HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body)));

@@ -65,14 +65,34 @@ class CruiseApi {
     }
 
     @GetMapping("/cruise-templates")
-    List<Template> templates(@AuthenticationPrincipal CorePrincipal actor) {
-        return service.listTemplates(actor);
+    List<Template> templates(@AuthenticationPrincipal CorePrincipal actor,
+                             @RequestParam(required = false) String status,
+                             @RequestParam(required = false) String q) {
+        return service.listTemplates(actor, status, q);
     }
 
     @PostMapping("/cruise-templates")
     @ResponseStatus(HttpStatus.CREATED)
     Template createTemplate(@AuthenticationPrincipal CorePrincipal actor, @RequestBody TemplateCreate body) {
         return service.createTemplate(actor, body);
+    }
+
+    @PatchMapping("/cruise-templates/{id}")
+    Template updateTemplate(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id,
+                            @RequestBody TemplatePatch body) {
+        return service.updateTemplate(actor, id, body);
+    }
+
+    @PostMapping("/cruise-templates/{id}/retire")
+    Template retireTemplate(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id) {
+        return service.retireTemplate(actor, id);
+    }
+
+    @PostMapping("/cruise-templates/{id}/versions/{versionId}/retire")
+    ItineraryDtos.TemplateVersionView retireTemplateVersion(@AuthenticationPrincipal CorePrincipal actor,
+                                                            @PathVariable UUID id,
+                                                            @PathVariable UUID versionId) {
+        return service.retireTemplateVersion(actor, id, versionId);
     }
 
     // --- Cruises, Port Calls, Multi-Cabin-Type Pricing & Inventory ---
@@ -92,6 +112,34 @@ class CruiseApi {
         return service.getCruise(actor, id);
     }
 
+    @PatchMapping("/cruises/{id}")
+    CruiseDetail patchCruiseDraft(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id,
+                                  @RequestBody CruiseDraftPatch body) {
+        return service.patchCruiseDraft(actor, id, body);
+    }
+
+    @PostMapping("/cruises/{id}/ship-replacement/preview")
+    ShipReplacementPreview previewShipReplacement(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id,
+                                                  @RequestBody ShipReplacementRequest body) {
+        return service.previewShipReplacement(actor, id, body);
+    }
+
+    @PostMapping("/cruises/{id}/ship-replacement")
+    CruiseDetail replaceShip(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id,
+                             @RequestBody ShipReplacementRequest body) {
+        return service.replaceShip(actor, id, body);
+    }
+
+    @PostMapping("/cruises/{id}/cabins/reconcile")
+    CabinReconcileResult reconcileCabins(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id) {
+        return service.reconcileCabins(actor, id);
+    }
+
+    @GetMapping("/cruises/{id}/regulations")
+    List<CruiseRegulationView> cruiseRegulations(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id) {
+        return service.listCruiseRegulations(actor, id);
+    }
+
     @PutMapping("/cruises/{id}/ports")
     List<CruisePortView> putPorts(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id,
                                   @RequestBody List<CruisePortInput> body) {
@@ -102,6 +150,13 @@ class CruiseApi {
     CruiseCabinTypeSummary putCabinPrice(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id,
                                          @RequestBody CruiseCabinPriceInput body) {
         return service.putCabinPrice(actor, id, body);
+    }
+
+    @DeleteMapping("/cruises/{id}/cabin-prices/{cabinTypeId}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    void deleteCabinPrice(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id,
+                          @PathVariable UUID cabinTypeId) {
+        service.deleteCabinPrice(actor, id, cabinTypeId);
     }
 
     @GetMapping("/cruises/{id}/cabins")
@@ -125,6 +180,13 @@ class CruiseApi {
     CruiseTeamView assignTeam(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id,
                               @RequestBody CruiseTeamInput body) {
         return service.assignTeam(actor, id, body);
+    }
+
+    @DeleteMapping("/cruises/{id}/teams/{teamRole}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    void deleteTeam(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id,
+                    @PathVariable TeamRole teamRole) {
+        service.deleteTeam(actor, id, teamRole);
     }
 
     @GetMapping("/cruises/{id}/offerings")

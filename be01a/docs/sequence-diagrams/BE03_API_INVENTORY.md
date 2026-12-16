@@ -252,3 +252,18 @@
 | DELETE | /api/ships/{id}/offering-placements/{placementId} | [clean04-01](clean04-01-placement-and-shore-confirmation.md) |
 | GET | /api/cruises/{id}/shore-confirmations | [clean04-01](clean04-01-placement-and-shore-confirmation.md) |
 | POST | /api/cruises/{id}/shore-confirmations | [clean04-01](clean04-01-placement-and-shore-confirmation.md) |
+
+### CLEAN-05 — Cruise Management, Precondition Integrity & Lifecycle (11 operations, total 257)
+| Method | Path | Sequence Diagram |
+|---|---|---|
+| POST | /api/cruises/{id}/shore-confirmations/{confirmationId}/revoke | [clean05-01](clean05-01-cruise-management-and-lifecycle.md) |
+| PATCH | /api/cruise-templates/{id} | [clean05-01](clean05-01-cruise-management-and-lifecycle.md) |
+| POST | /api/cruise-templates/{id}/retire | [clean05-01](clean05-01-cruise-management-and-lifecycle.md) |
+| POST | /api/cruise-templates/{id}/versions/{versionId}/retire | [clean05-01](clean05-01-cruise-management-and-lifecycle.md) |
+| PATCH | /api/cruises/{id} | [clean05-01](clean05-01-cruise-management-and-lifecycle.md) |
+| POST | /api/cruises/{id}/ship-replacement/preview | [clean05-01](clean05-01-cruise-management-and-lifecycle.md) |
+| POST | /api/cruises/{id}/ship-replacement | [clean05-01](clean05-01-cruise-management-and-lifecycle.md) |
+| POST | /api/cruises/{id}/cabins/reconcile | [clean05-01](clean05-01-cruise-management-and-lifecycle.md) |
+| DELETE | /api/cruises/{id}/cabin-prices/{cabinTypeId} | [clean05-01](clean05-01-cruise-management-and-lifecycle.md) |
+| DELETE | /api/cruises/{id}/teams/{teamRole} | [clean05-01](clean05-01-cruise-management-and-lifecycle.md) |
+| GET | /api/cruises/{id}/regulations | [clean05-01](clean05-01-cruise-management-and-lifecycle.md) |

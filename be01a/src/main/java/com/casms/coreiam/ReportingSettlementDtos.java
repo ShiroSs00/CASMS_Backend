@@ -91,16 +91,25 @@ final class ReportingSettlementDtos {
                                 long totalOutstandingVnd, long totalSuppliers, int page, int size,
                                 List<SupplierPayableSummaryRow> items) {}
 
-    // --- BE07-08..14: Remaining 6 Role Dashboards ---
+    // --- BE07-08..14 & CLEAN05-01/09: Remaining 6 Role Dashboards ---
     record CruiseManagerItem(UUID cruiseId, String code, String title, String status, Instant departureAt,
-                             long estimatedCostVnd, long confirmedRoomRevenueVnd, long confirmedCommissionVnd) {}
+                             long estimatedCostVnd, long confirmedRoomRevenueVnd, long confirmedCommissionVnd,
+                             String saleControl, Instant returnAt, Instant saleOpenAt, Instant saleCloseAt,
+                             UUID shipId, String shipCode, int maxPassengers, int confirmedPassengers,
+                             boolean missingPricing, boolean missingTeams, boolean missingItinerary,
+                             int blockerCount, String latestReviewDecision, String latestReviewReason,
+                             Long estimatedRoomRevenueVnd) {}
     record CruiseManagerDashboardView(ReportMetadata meta, int draftCount, int pendingApprovalCount,
                                       int approvedCount, int inProgressCount, int completedCount,
+                                      int returnedCount, int openSaleCount, int upcomingDepartureCount,
                                       List<CruiseManagerItem> cruises) {}
 
     record OperationsCruiseItem(UUID cruiseId, String code, String status, String saleControl,
                                 Instant departureAt, String inspectionStatus,
-                                boolean hasAsm, boolean hasStaffManager, int openOfflineReviews) {}
+                                boolean hasAsm, boolean hasStaffManager, int openOfflineReviews,
+                                String title, UUID shipId, String shipCode, UUID planningOwnerId,
+                                Instant returnAt, int blockerCount, List<String> blockerCategories,
+                                String latestReviewDecision, Instant latestReviewAt) {}
     record OperationsDashboardView(ReportMetadata meta, int approvalQueueCount, int openSaleCount,
                                    int inProgressCount, int completedCount, int totalOpenOfflineReviews,
                                    List<OperationsCruiseItem> cruises) {}

@@ -456,9 +456,11 @@ class PostgresCruiseTest {
         }
         if (body != null) {
             builder.header("Content-Type", "application/json");
-            builder.method(method, HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body)));
+            P03TestTemplateHelper.attachCruiseIfMatch(builder, jdbc, method, path);
+        builder.method(method, HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body)));
         } else {
-            builder.method(method, HttpRequest.BodyPublishers.noBody());
+            P03TestTemplateHelper.attachCruiseIfMatch(builder, jdbc, method, path);
+        builder.method(method, HttpRequest.BodyPublishers.noBody());
         }
         HttpResponse<String> resp = client.send(builder.build(), HttpResponse.BodyHandlers.ofString());
         assertThat(resp.statusCode())

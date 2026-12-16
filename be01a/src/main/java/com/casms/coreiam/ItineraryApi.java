@@ -160,6 +160,13 @@ class ItineraryApi {
         return service.createShoreConfirmation(actor, id, body);
     }
 
+    @PostMapping("/cruises/{id}/shore-confirmations/{confirmationId}/revoke")
+    ShoreTripConfirmationView revokeShoreConfirmation(@AuthenticationPrincipal CorePrincipal actor,
+                                                      @PathVariable UUID id,
+                                                      @PathVariable UUID confirmationId) {
+        return service.revokeShoreConfirmation(actor, id, confirmationId);
+    }
+
     // --- ITX-09: Weather Reference & Decision Review ---
     @GetMapping("/cruises/{id}/weather-references")
     List<WeatherReferenceView> weatherReferences(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id) {

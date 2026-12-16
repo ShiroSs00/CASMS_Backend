@@ -460,6 +460,7 @@ class PostgresReportingSettlementTest {
                 .header("Content-Type", "application/json");
         if (actor != null) b.header("Authorization", "Bearer " + actor.token());
         headers.forEach(b::header);
+        if (headers.keySet().stream().noneMatch(k -> "If-Match".equalsIgnoreCase(k))) P03TestTemplateHelper.attachCruiseIfMatch(b, jdbc, method, path);
         b.method(method, body == null ? HttpRequest.BodyPublishers.noBody()
                 : HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body)));
         HttpResponse<String> r = client.send(b.build(), HttpResponse.BodyHandlers.ofString());

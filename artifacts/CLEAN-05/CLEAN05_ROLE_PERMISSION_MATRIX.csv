@@ -1,0 +1,10 @@
+role,read_cruises,draft_metadata_ship_cabin_price_team,draft_cancel,itinerary_edit,commercial_offerings_windows,shore_confirmation,submit,review_approve_reject_sale,dashboards
+ADMIN,DENY,DENY,DENY,DENY,DENY,DENY,DENY,DENY,GET /dashboards/admin
+CRUISE_MANAGER,Assigned only,Assigned CM owner only (If-Match),Own DRAFT only,Assigned CM owner,Assigned CM owner,Read only,Assigned CM owner,DENY,GET /dashboards/cruise-manager (assigned only)
+ACTIVITY_SERVICE_MANAGER,Assigned only,DENY,DENY,Read only,Assigned ASM,Assigned ASM (sourceReference required),DENY,DENY,GET /internal/suppliers/{id}/dashboard
+OPERATIONS_MANAGER,All cruises,DENY (review only),Non-terminal w/o active bookings,Read only,Read only,Read only,DENY,APPROVE/REJECT/SALE (Maker!=Checker),GET /dashboards/operations (filtered)
+SHIP_MANAGER,Managed ships only,Physical ship_cabin only,DENY,Read only,DENY,DENY,DENY,T-3 inspection only,GET /dashboards/ship-manager
+STAFF_MANAGER,Assigned only,DENY,DENY,Read only,DENY,DENY,DENY,DENY,GET /dashboards/staff-manager
+FINANCE_OFFICER,All cruises (read),DENY,DENY,Read only,DENY,DENY,DENY,Actual cost verify / settlements,GET /internal/finance/dashboard
+SUPPLIER,DENY,DENY,DENY,DENY,DENY,Own offering only,DENY,DENY,GET /supplier/me/analytics
+PASSENGER,Public catalog only,DENY,DENY,DENY,DENY,DENY,DENY,DENY,GET /passenger/me/workspace

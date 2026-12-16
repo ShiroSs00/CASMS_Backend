@@ -381,6 +381,7 @@ class PostgresRbacR2Test {
         HttpRequest.BodyPublisher pub = body == null
                 ? HttpRequest.BodyPublishers.noBody()
                 : HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body));
+        P03TestTemplateHelper.attachCruiseIfMatch(req, jdbc, method, path);
         req.method(method, pub);
         HttpResponse<String> res = http.send(req.build(), HttpResponse.BodyHandlers.ofString());
         assertThat(res.statusCode())
