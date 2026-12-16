@@ -474,11 +474,13 @@ class PostgresClean01IamRbacTest {
     }
 
     private UUID createDraftCruise(Actor cm, UUID shipId) throws Exception {
-        var cruise = expect("POST", "/api/cruises", cm, Map.of(
-                "code", "CC-" + suffix().toUpperCase(), "title", "Clean01 Cruise " + suffix(), "shipId", shipId,
-                "departureAt", "2027-08-10T08:00:00Z", "returnAt", "2027-08-12T08:00:00Z",
-                "saleOpenAt", "2027-07-01T00:00:00Z", "saleCloseAt", "2027-07-31T00:00:00Z",
-                "scopeCountry", "VN", "maxPassengers", 20), 201);
+        var tplRef = P03TestTemplateHelper.seedSingleStopTemplate(jdbc);
+        var cruise = expect("POST", "/api/cruises", cm, Map.ofEntries(
+                Map.entry("code", "CC-" + suffix().toUpperCase()), Map.entry("title", "Clean01 Cruise " + suffix()), Map.entry("shipId", shipId),
+                Map.entry("templateId", tplRef.templateId().toString()), Map.entry("templateVersionId", tplRef.templateVersionId().toString()),
+                Map.entry("departureAt", "2027-08-10T08:00:00Z"), Map.entry("returnAt", "2027-08-12T08:00:00Z"),
+                Map.entry("saleOpenAt", "2027-07-01T00:00:00Z"), Map.entry("saleCloseAt", "2027-07-31T00:00:00Z"),
+                Map.entry("scopeCountry", "VN"), Map.entry("maxPassengers", 20)), 201);
         return UUID.fromString(cruise.path("id").asText());
     }
 

@@ -84,16 +84,19 @@ class PostgresH04HardeningTest {
         Instant open = Instant.parse("2026-01-01T00:00:00Z");
         Instant close = Instant.parse("2027-08-09T00:00:00Z");
 
-        UUID cruiseA = UUID.fromString(expect("POST", "/api/cruises", cm, Map.of(
-                "code", code("CA"), "title", "Cruise A", "shipId", shipA.toString(),
-                "departureAt", dep.toString(), "returnAt", ret.toString(),
-                "saleOpenAt", open.toString(), "saleCloseAt", close.toString(),
-                "scopeCountry", "VN", "maxPassengers", 2), 201).path("id").asText());
-        UUID cruiseB = UUID.fromString(expect("POST", "/api/cruises", cm, Map.of(
-                "code", code("CB"), "title", "Cruise B", "shipId", shipB.toString(),
-                "departureAt", dep.toString(), "returnAt", ret.toString(),
-                "saleOpenAt", open.toString(), "saleCloseAt", close.toString(),
-                "scopeCountry", "VN", "maxPassengers", 2), 201).path("id").asText());
+        var tplRef = P03TestTemplateHelper.seedSingleStopTemplate(jdbc, ops1.id());
+        UUID cruiseA = UUID.fromString(expect("POST", "/api/cruises", cm, Map.ofEntries(
+                Map.entry("code", code("CA")), Map.entry("title", "Cruise A"), Map.entry("shipId", shipA.toString()),
+                Map.entry("templateId", tplRef.templateId().toString()), Map.entry("templateVersionId", tplRef.templateVersionId().toString()),
+                Map.entry("departureAt", dep.toString()), Map.entry("returnAt", ret.toString()),
+                Map.entry("saleOpenAt", open.toString()), Map.entry("saleCloseAt", close.toString()),
+                Map.entry("scopeCountry", "VN"), Map.entry("maxPassengers", 2)), 201).path("id").asText());
+        UUID cruiseB = UUID.fromString(expect("POST", "/api/cruises", cm, Map.ofEntries(
+                Map.entry("code", code("CB")), Map.entry("title", "Cruise B"), Map.entry("shipId", shipB.toString()),
+                Map.entry("templateId", tplRef.templateId().toString()), Map.entry("templateVersionId", tplRef.templateVersionId().toString()),
+                Map.entry("departureAt", dep.toString()), Map.entry("returnAt", ret.toString()),
+                Map.entry("saleOpenAt", open.toString()), Map.entry("saleCloseAt", close.toString()),
+                Map.entry("scopeCountry", "VN"), Map.entry("maxPassengers", 2)), 201).path("id").asText());
 
         // --- H04-01 Negative SQL checks ---
         // #1 & #3: cruise_cabin referencing Ship B's cabin on Cruise A (Ship A) -> REJECTED!
@@ -194,11 +197,13 @@ class PostgresH04HardeningTest {
 
     private UUID setupReadyDraftCruise(Actor cm, Actor ops, Actor asm, UUID shipId, UUID ctId, UUID portId,
                                        SupSeed sup, Instant dep, Instant ret, Instant open, Instant close) throws Exception {
-        UUID cid = UUID.fromString(expect("POST", "/api/cruises", cm, Map.of(
-                "code", code("RC"), "title", "Race Cruise", "shipId", shipId.toString(),
-                "departureAt", dep.toString(), "returnAt", ret.toString(),
-                "saleOpenAt", open.toString(), "saleCloseAt", close.toString(),
-                "scopeCountry", "VN", "maxPassengers", 2), 201).path("id").asText());
+        var tplRace = P03TestTemplateHelper.seedSingleStopTemplate(jdbc, ops.id());
+        UUID cid = UUID.fromString(expect("POST", "/api/cruises", cm, Map.ofEntries(
+                Map.entry("code", code("RC")), Map.entry("title", "Race Cruise"), Map.entry("shipId", shipId.toString()),
+                Map.entry("templateId", tplRace.templateId().toString()), Map.entry("templateVersionId", tplRace.templateVersionId().toString()),
+                Map.entry("departureAt", dep.toString()), Map.entry("returnAt", ret.toString()),
+                Map.entry("saleOpenAt", open.toString()), Map.entry("saleCloseAt", close.toString()),
+                Map.entry("scopeCountry", "VN"), Map.entry("maxPassengers", 2)), 201).path("id").asText());
         expect("PUT", "/api/cruises/" + cid + "/ports", cm, List.of(
                 Map.of("seq", 1, "portId", portId.toString(), "arrivalAt", dep.toString(),
                         "departureAt", ret.toString(), "shipPortFeeVnd", 100000)), 200);

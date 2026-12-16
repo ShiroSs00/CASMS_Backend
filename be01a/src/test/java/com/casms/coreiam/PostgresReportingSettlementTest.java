@@ -101,11 +101,13 @@ class PostgresReportingSettlementTest {
         Instant ret = Instant.parse("2027-07-11T04:00:00Z");
         Instant open = Instant.parse("2027-01-01T00:00:00Z");
         Instant close = Instant.parse("2027-06-15T00:00:00Z");
-        UUID cruiseId = UUID.fromString(expect("POST", "/api/cruises", cm, Map.of(
-                "code", code("CR7"), "title", "BE07 Golden Voyage", "shipId", shipId,
-                "departureAt", dep.toString(), "returnAt", ret.toString(),
-                "saleOpenAt", open.toString(), "saleCloseAt", close.toString(),
-                "scopeCountry", "VN", "maxPassengers", 60), 201).path("id").asText());
+        var tplRef = P03TestTemplateHelper.seedSingleStopTemplate(jdbc, ops1.id());
+        UUID cruiseId = UUID.fromString(expect("POST", "/api/cruises", cm, Map.ofEntries(
+                Map.entry("code", code("CR7")), Map.entry("title", "BE07 Golden Voyage"), Map.entry("shipId", shipId),
+                Map.entry("templateId", tplRef.templateId().toString()), Map.entry("templateVersionId", tplRef.templateVersionId().toString()),
+                Map.entry("departureAt", dep.toString()), Map.entry("returnAt", ret.toString()),
+                Map.entry("saleOpenAt", open.toString()), Map.entry("saleCloseAt", close.toString()),
+                Map.entry("scopeCountry", "VN"), Map.entry("maxPassengers", 60)), 201).path("id").asText());
 
         // Port fee = 15,000,000 + Fuel = 30,000,000 -> Operating Cost = 45,000,000!
         UUID portId = UUID.randomUUID();

@@ -492,11 +492,13 @@ class PostgresClean02SupplierCatalogTest {
         String ret = retDate + "T10:00:00Z";
         String saleOpen = depDate.minusDays(20) + "T00:00:00Z";
         String saleClose = depDate.minusDays(1) + "T00:00:00Z";
-        var cruise = expect("POST", "/api/cruises", cm, Map.of(
-                "code", "C2-" + suffix().toUpperCase(), "title", "Clean02 Cruise " + suffix(), "shipId", shipId,
-                "departureAt", dep, "returnAt", ret,
-                "saleOpenAt", saleOpen, "saleCloseAt", saleClose,
-                "scopeCountry", "VN", "maxPassengers", 30), 201);
+        var tplRef = P03TestTemplateHelper.seedSingleStopTemplate(jdbc);
+        var cruise = expect("POST", "/api/cruises", cm, Map.ofEntries(
+                Map.entry("code", "C2-" + suffix().toUpperCase()), Map.entry("title", "Clean02 Cruise " + suffix()), Map.entry("shipId", shipId),
+                Map.entry("templateId", tplRef.templateId().toString()), Map.entry("templateVersionId", tplRef.templateVersionId().toString()),
+                Map.entry("departureAt", dep), Map.entry("returnAt", ret),
+                Map.entry("saleOpenAt", saleOpen), Map.entry("saleCloseAt", saleClose),
+                Map.entry("scopeCountry", "VN"), Map.entry("maxPassengers", 30)), 201);
         return UUID.fromString(cruise.path("id").asText());
     }
 

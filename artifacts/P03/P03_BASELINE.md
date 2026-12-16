@@ -1,0 +1,24 @@
+# CASMS P03 — Baseline & Scope Lock
+
+- **Repository:** `ShiroSs00/CASMS_Backend`
+- **Base branch:** `main`
+- **Base `main` SHA:** `3df513b4c7f284ca2c3fe801629adcaccf72ec14` (CLEAN-03 merged PR #101)
+- **Working branch:** `feature/p03-cruise-planning-completion`
+- **Module:** `be01a/` (`com.casms:casms-be01a`, Java 21, Spring Boot 3.3.4, PostgreSQL 17.12)
+- **Prior Baseline (CLEAN-03):**
+  - Migrations: `V1–V26` (all checksums preserved unmodified)
+  - Base tables: `85`
+  - Runtime HTTP operations: `219`
+  - Regression tests: `79/79 PASS`
+  - HumanRoles: `9` (`ADMIN`, `CRUISE_MANAGER`, `ACTIVITY_SERVICE_MANAGER`, `SHIP_MANAGER`, `OPERATIONS_MANAGER`, `FINANCE_OFFICER`, `STAFF_MANAGER`, `SUPPLIER`, `PASSENGER`)
+- **P03 Target Delta:**
+  - Migration added: `V27__p03_cruise_planning_completion.sql` (checksum `1706821667`)
+  - Base tables: `86` (+1 `casms_core.cruise_review_event`, plus `coverage_mode` column on `casms_core.cruise_offering`)
+  - Runtime HTTP operations: `239` (+20 P03 endpoints; `239/239` OpenAPI & Sequence Diagram parity)
+  - Regression & Acceptance tests: `80/80 PASS` (Fresh `V1–V27` + Upgrade `V26 → V27`)
+- **Scope Lock:**
+  - `FRONTEND_CHANGED=FALSE`
+  - `MOBILE_CHANGED=FALSE`
+  - `AWS_AUTO_DEPLOY_TRIGGERED=FALSE` (`sync-codecommit.yml` remains manual `workflow_dispatch`)
+  - `PRODUCTION_DATABASE_MUTATED=FALSE`
+  - `CLEAN-04` paused; execution stops after P03 merge and post-merge `main` CI verification.

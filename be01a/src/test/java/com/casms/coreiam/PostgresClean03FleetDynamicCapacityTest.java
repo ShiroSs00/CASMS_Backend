@@ -333,11 +333,13 @@ class PostgresClean03FleetDynamicCapacityTest {
                 .path("exclusiveOccupancy").asBoolean()).isTrue();
 
         // Create DRAFT cruise on [May 10, May 13) with 40 pax, then mark it APPROVED directly via SQL fixture to verify committed guards
-        JsonNode cruise = expect("POST", "/api/cruises", cm, Map.of(
-                "code", "C3CR-" + suf(), "title", "May Voyage", "shipId", shipId.toString(),
-                "departureAt", "2028-05-10T00:00:00Z", "returnAt", "2028-05-13T00:00:00Z",
-                "saleOpenAt", "2028-04-01T00:00:00Z", "saleCloseAt", "2028-05-09T00:00:00Z",
-                "scopeCountry", "VN", "maxPassengers", 40), 201);
+        var tplMay = P03TestTemplateHelper.seedSingleStopTemplate(jdbc, ops.id());
+        JsonNode cruise = expect("POST", "/api/cruises", cm, Map.ofEntries(
+                Map.entry("code", "C3CR-" + suf()), Map.entry("title", "May Voyage"), Map.entry("shipId", shipId.toString()),
+                Map.entry("templateId", tplMay.templateId().toString()), Map.entry("templateVersionId", tplMay.templateVersionId().toString()),
+                Map.entry("departureAt", "2028-05-10T00:00:00Z"), Map.entry("returnAt", "2028-05-13T00:00:00Z"),
+                Map.entry("saleOpenAt", "2028-04-01T00:00:00Z"), Map.entry("saleCloseAt", "2028-05-09T00:00:00Z"),
+                Map.entry("scopeCountry", "VN"), Map.entry("maxPassengers", 40)), 201);
         UUID cruiseId = UUID.fromString(cruise.path("id").asText());
 
         // While cruise is DRAFT, updating cabin status returns affectedDraftCruiseIds
@@ -403,11 +405,13 @@ class PostgresClean03FleetDynamicCapacityTest {
                 passenger, null, 403);
 
         // Assign STAFF_MANAGER to a cruise on ship1 -> can read ship1 and its POS devices, still forbidden on ship2!
-        UUID cruise1 = UUID.fromString(expect("POST", "/api/cruises", cm, Map.of(
-                "code", "C3ST-" + suf(), "title", "Staff Scope Voyage", "shipId", ship1.toString(),
-                "departureAt", "2028-06-10T00:00:00Z", "returnAt", "2028-06-12T00:00:00Z",
-                "saleOpenAt", "2028-05-01T00:00:00Z", "saleCloseAt", "2028-06-09T00:00:00Z",
-                "scopeCountry", "VN", "maxPassengers", 20), 201).path("id").asText());
+        var tplStaff = P03TestTemplateHelper.seedSingleStopTemplate(jdbc, ops.id());
+        UUID cruise1 = UUID.fromString(expect("POST", "/api/cruises", cm, Map.ofEntries(
+                Map.entry("code", "C3ST-" + suf()), Map.entry("title", "Staff Scope Voyage"), Map.entry("shipId", ship1.toString()),
+                Map.entry("templateId", tplStaff.templateId().toString()), Map.entry("templateVersionId", tplStaff.templateVersionId().toString()),
+                Map.entry("departureAt", "2028-06-10T00:00:00Z"), Map.entry("returnAt", "2028-06-12T00:00:00Z"),
+                Map.entry("saleOpenAt", "2028-05-01T00:00:00Z"), Map.entry("saleCloseAt", "2028-06-09T00:00:00Z"),
+                Map.entry("scopeCountry", "VN"), Map.entry("maxPassengers", 20)), 201).path("id").asText());
         expect("PUT", "/api/cruises/" + cruise1 + "/manager", ops, Map.of(
                 "managerUserId", staff.id().toString(), "assignmentType", "STAFF_MANAGER"), 200);
         expect("GET", "/api/ships/" + ship1, staff, null, 200);

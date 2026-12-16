@@ -238,11 +238,25 @@ class CruiseOfferingMapping {
     @Column(name = "price_per_passenger_vnd", nullable = false) private long pricePerPassengerVnd;
     @Column(name = "commission_rate", nullable = false, precision = 6, scale = 5) private BigDecimal commissionRate;
     @Column(name = "offering_capacity_limit") private Integer offeringCapacityLimit;
+    @Column(name = "coverage_mode", nullable = false, length = 24) private String coverageMode;
     @JdbcTypeCode(SqlTypes.JSON) @Column(name = "shore_terms_snapshot") private JsonNode shoreTermsSnapshot;
     @Column(name = "frozen", nullable = false) private boolean frozen;
     @Column(name = "created_by", nullable = false) private UUID createdBy;
     @Column(name = "created_at", nullable = false) private Instant createdAt;
     protected CruiseOfferingMapping() {}
+}
+
+@Entity
+@Table(schema = "casms_core", name = "cruise_review_event")
+class CruiseReviewEventMapping {
+    @Id @Column(name = "id", nullable = false) private UUID id;
+    @Column(name = "cruise_id", nullable = false) private UUID cruiseId;
+    @Column(name = "decision", nullable = false, length = 16) private String decision;
+    @Column(name = "actor_user_id", nullable = false) private UUID actorUserId;
+    @Column(name = "reviewed_revision", nullable = false) private long reviewedRevision;
+    @Column(name = "reason", length = 1000) private String reason;
+    @Column(name = "created_at", nullable = false) private Instant createdAt;
+    protected CruiseReviewEventMapping() {}
 }
 
 @Entity

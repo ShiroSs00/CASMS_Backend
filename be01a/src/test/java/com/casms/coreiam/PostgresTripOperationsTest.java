@@ -432,11 +432,13 @@ class PostgresTripOperationsTest {
         Instant open = Instant.parse("2027-01-01T00:00:00Z");
         Instant close = Instant.parse("2027-06-15T00:00:00Z");
 
-        UUID cruiseId = UUID.fromString(expect("POST", "/api/cruises", cm, Map.of(
-                "code", code("CR6"), "title", "BE06 Voyage", "shipId", shipId,
-                "departureAt", dep.toString(), "returnAt", ret.toString(),
-                "saleOpenAt", open.toString(), "saleCloseAt", close.toString(),
-                "scopeCountry", "VN", "maxPassengers", maxPax), 201).path("id").asText());
+        var tplRef = P03TestTemplateHelper.seedSingleStopTemplate(jdbc, ops1.id());
+        UUID cruiseId = UUID.fromString(expect("POST", "/api/cruises", cm, Map.ofEntries(
+                Map.entry("code", code("CR6")), Map.entry("title", "BE06 Voyage"), Map.entry("shipId", shipId),
+                Map.entry("templateId", tplRef.templateId().toString()), Map.entry("templateVersionId", tplRef.templateVersionId().toString()),
+                Map.entry("departureAt", dep.toString()), Map.entry("returnAt", ret.toString()),
+                Map.entry("saleOpenAt", open.toString()), Map.entry("saleCloseAt", close.toString()),
+                Map.entry("scopeCountry", "VN"), Map.entry("maxPassengers", maxPax)), 201).path("id").asText());
 
         UUID portId = UUID.randomUUID();
         jdbc.update("insert into casms_core.port(id,code,name,country_code,created_by) values (?,?,?,?,?)",

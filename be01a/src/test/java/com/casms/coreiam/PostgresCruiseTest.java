@@ -98,12 +98,14 @@ class PostgresCruiseTest {
         Instant saleOpen = Instant.parse("2026-01-01T00:00:00Z");
         Instant saleClose = Instant.parse("2027-06-09T00:00:00Z");
 
-        var cruise = expect("POST", "/api/cruises", cm, Map.of(
-                "code", code("CR"), "title", "Summer Bay Voyage",
-                "shipId", shipId, "templateId", tmpl.path("id").asText(),
-                "departureAt", dep.toString(), "returnAt", ret.toString(),
-                "saleOpenAt", saleOpen.toString(), "saleCloseAt", saleClose.toString(),
-                "scopeCountry", "VN", "maxPassengers", 6), 201);
+        var tplVer = P03TestTemplateHelper.seedSingleStopTemplate(jdbc, opsMaker.id());
+        var cruise = expect("POST", "/api/cruises", cm, Map.ofEntries(
+                Map.entry("code", code("CR")), Map.entry("title", "Summer Bay Voyage"),
+                Map.entry("shipId", shipId),
+                Map.entry("templateId", tplVer.templateId().toString()), Map.entry("templateVersionId", tplVer.templateVersionId().toString()),
+                Map.entry("departureAt", dep.toString()), Map.entry("returnAt", ret.toString()),
+                Map.entry("saleOpenAt", saleOpen.toString()), Map.entry("saleCloseAt", saleClose.toString()),
+                Map.entry("scopeCountry", "VN"), Map.entry("maxPassengers", 6)), 201);
         String cruiseId = cruise.path("id").asText();
         assertThat(cruise.path("status").asText()).isEqualTo("DRAFT");
         assertThat(cruise.path("transactionReady").asBoolean()).isFalse();
@@ -297,12 +299,13 @@ class PostgresCruiseTest {
         expect("POST", "/api/ships/" + shipId + "/decommission", opsMaker, Map.of("revision", 0, "reason", "retire"), 409);
 
         // 15. Independent pricing on second cruise for the same cabin type!
-        var secondCruise = expect("POST", "/api/cruises", cm, Map.of(
-                "code", code("CR2"), "title", "Independent Price Test",
-                "shipId", shipId, "templateId", tmpl.path("id").asText(),
-                "departureAt", dep.plusSeconds(1800).toString(), "returnAt", ret.plusSeconds(3600).toString(),
-                "saleOpenAt", saleOpen.toString(), "saleCloseAt", saleClose.toString(),
-                "scopeCountry", "VN", "maxPassengers", 6), 201);
+        var secondCruise = expect("POST", "/api/cruises", cm, Map.ofEntries(
+                Map.entry("code", code("CR2")), Map.entry("title", "Independent Price Test"),
+                Map.entry("shipId", shipId),
+                Map.entry("templateId", tplVer.templateId().toString()), Map.entry("templateVersionId", tplVer.templateVersionId().toString()),
+                Map.entry("departureAt", dep.plusSeconds(1800).toString()), Map.entry("returnAt", ret.plusSeconds(3600).toString()),
+                Map.entry("saleOpenAt", saleOpen.toString()), Map.entry("saleCloseAt", saleClose.toString()),
+                Map.entry("scopeCountry", "VN"), Map.entry("maxPassengers", 6)), 201);
         expect("PUT", "/api/cruises/" + secondCruise.path("id").asText() + "/cabin-prices", cm,
                 Map.of("cabinTypeId", stdId, "roomPriceVnd", 2500000), 200);
         var origDetail = expect("GET", "/api/cruises/" + cruiseId, opsMaker, null, 200);

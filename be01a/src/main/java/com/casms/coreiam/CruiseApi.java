@@ -127,11 +127,40 @@ class CruiseApi {
         return service.assignTeam(actor, id, body);
     }
 
+    @GetMapping("/cruises/{id}/offerings")
+    List<CruiseOfferingView> listOfferings(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id) {
+        return service.listOfferingsApi(actor, id);
+    }
+
+    @GetMapping("/cruises/{id}/offerings/{offeringId}")
+    CruiseOfferingView getOffering(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id,
+                                   @PathVariable UUID offeringId) {
+        return service.getOfferingApi(actor, id, offeringId);
+    }
+
     @PostMapping("/cruises/{id}/offerings")
     @ResponseStatus(HttpStatus.CREATED)
     CruiseOfferingView addOffering(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id,
                                    @RequestBody CruiseOfferingInput body) {
         return service.addOffering(actor, id, body);
+    }
+
+    @PatchMapping("/cruises/{id}/offerings/{offeringId}")
+    CruiseOfferingView updateOffering(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id,
+                                      @PathVariable UUID offeringId, @RequestBody CruiseOfferingPatch body) {
+        return service.updateOffering(actor, id, offeringId, body);
+    }
+
+    @DeleteMapping("/cruises/{id}/offerings/{offeringId}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    void deleteOffering(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id,
+                        @PathVariable UUID offeringId) {
+        service.deleteOffering(actor, id, offeringId);
+    }
+
+    @GetMapping("/cruises/{id}/windows")
+    List<OfferingWindowView> listWindows(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id) {
+        return service.listWindowsApi(actor, id);
     }
 
     @PostMapping("/cruises/{id}/offerings/{offeringId}/windows")
@@ -141,6 +170,30 @@ class CruiseApi {
         return service.addOfferingWindow(actor, id, offeringId, body);
     }
 
+    @PatchMapping("/cruises/{id}/windows/{windowId}")
+    OfferingWindowView updateOfferingWindow(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id,
+                                            @PathVariable UUID windowId, @RequestBody OfferingWindowPatch body) {
+        return service.updateOfferingWindow(actor, id, windowId, body);
+    }
+
+    @DeleteMapping("/cruises/{id}/windows/{windowId}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    void deleteOfferingWindow(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id,
+                              @PathVariable UUID windowId) {
+        service.deleteOfferingWindow(actor, id, windowId);
+    }
+
+    @GetMapping("/cruises/{id}/packages")
+    List<ServicePackageView> listPackages(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id) {
+        return service.listPackagesApi(actor, id);
+    }
+
+    @GetMapping("/cruises/{id}/packages/{packageId}")
+    ServicePackageView getPackage(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id,
+                                  @PathVariable UUID packageId) {
+        return service.getPackageApi(actor, id, packageId);
+    }
+
     @PostMapping("/cruises/{id}/packages")
     @ResponseStatus(HttpStatus.CREATED)
     ServicePackageView createPackage(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id,
@@ -148,11 +201,53 @@ class CruiseApi {
         return service.createPackage(actor, id, body);
     }
 
+    @PatchMapping("/cruises/{id}/packages/{packageId}")
+    ServicePackageView updatePackage(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id,
+                                     @PathVariable UUID packageId, @RequestBody ServicePackagePatch body) {
+        return service.updatePackage(actor, id, packageId, body);
+    }
+
+    @DeleteMapping("/cruises/{id}/packages/{packageId}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    void deletePackage(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id,
+                       @PathVariable UUID packageId) {
+        service.deletePackage(actor, id, packageId);
+    }
+
+    @GetMapping("/cruises/{id}/costs")
+    List<CruiseCostView> listCosts(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id) {
+        return service.listCostsApi(actor, id);
+    }
+
+    @GetMapping("/cruises/{id}/costs/{costId}")
+    CruiseCostView getCost(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id,
+                           @PathVariable UUID costId) {
+        return service.getCostApi(actor, id, costId);
+    }
+
     @PostMapping("/cruises/{id}/costs")
     @ResponseStatus(HttpStatus.CREATED)
     CruiseCostView addOperationCost(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id,
                                     @RequestBody CruiseCostInput body) {
         return service.addOperationCost(actor, id, body);
+    }
+
+    @PatchMapping("/cruises/{id}/costs/{costId}")
+    CruiseCostView updateOperationCost(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id,
+                                       @PathVariable UUID costId, @RequestBody CruiseCostPatch body) {
+        return service.updateOperationCost(actor, id, costId, body);
+    }
+
+    @DeleteMapping("/cruises/{id}/costs/{costId}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    void deleteOperationCost(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id,
+                             @PathVariable UUID costId) {
+        service.deleteOperationCost(actor, id, costId);
+    }
+
+    @GetMapping("/cruises/{id}/review-history")
+    List<CruiseReviewEventView> reviewHistory(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id) {
+        return service.listReviewHistory(actor, id);
     }
 
     // --- T-3 Ship Inspection Scaffold ---

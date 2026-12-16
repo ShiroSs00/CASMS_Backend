@@ -55,7 +55,24 @@ class ItineraryApi {
         return service.retireRouteLeg(actor, id);
     }
 
-    // --- ITX-03: Cruise Template Versions & Materialization Preview ---
+    // --- ITX-03 & P03-02: Cruise Template Detail, Versions & Materialization Preview ---
+    @GetMapping("/cruise-templates/{id}")
+    CruiseDtos.Template getTemplate(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id) {
+        return service.getTemplate(actor, id);
+    }
+
+    @GetMapping("/cruise-templates/{id}/versions")
+    List<TemplateVersionView> listTemplateVersions(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id) {
+        return service.listTemplateVersions(actor, id);
+    }
+
+    @GetMapping("/cruise-templates/{id}/versions/{versionId}")
+    TemplateVersionView getTemplateVersion(@AuthenticationPrincipal CorePrincipal actor,
+                                           @PathVariable UUID id,
+                                           @PathVariable UUID versionId) {
+        return service.getTemplateVersion(actor, id, versionId);
+    }
+
     @PostMapping("/cruise-templates/{id}/versions")
     @ResponseStatus(HttpStatus.CREATED)
     TemplateVersionView createTemplateVersion(@AuthenticationPrincipal CorePrincipal actor,
@@ -100,6 +117,11 @@ class ItineraryApi {
     }
 
     // --- ITX-05 & ITX-06: Shore Offering Terms, Tour Eligibility & Window Preview ---
+    @GetMapping("/offerings/{offeringId}/shore-terms")
+    ShoreTermsView getShoreTerms(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID offeringId) {
+        return service.getShoreTerms(actor, offeringId);
+    }
+
     @PutMapping("/supplier/me/offerings/{offeringId}/shore-terms")
     ShoreTermsView upsertShoreTerms(@AuthenticationPrincipal CorePrincipal actor,
                                     @PathVariable UUID offeringId,

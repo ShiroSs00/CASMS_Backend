@@ -152,11 +152,13 @@ class PostgresRbacR2Test {
 
         UUID shipId = provisionShip(admin, sm);
         LocalDate today = LocalDate.now(CatalogTime.BUSINESS_ZONE);
-        var cruise = expect("POST", "/api/cruises", cm1, Map.of(
-                "code", "R2C-" + suffix().toUpperCase(), "title", "RBAC-R2 Cruise", "shipId", shipId,
-                "departureAt", today.plusDays(40) + "T01:00:00Z", "returnAt", today.plusDays(42) + "T10:00:00Z",
-                "saleOpenAt", today.plusDays(10) + "T00:00:00Z", "saleCloseAt", today.plusDays(39) + "T00:00:00Z",
-                "scopeCountry", "VN", "maxPassengers", 30), 201);
+        var tplRef = P03TestTemplateHelper.seedSingleStopTemplate(jdbc, ops.id());
+        var cruise = expect("POST", "/api/cruises", cm1, Map.ofEntries(
+                Map.entry("code", "R2C-" + suffix().toUpperCase()), Map.entry("title", "RBAC-R2 Cruise"), Map.entry("shipId", shipId),
+                Map.entry("templateId", tplRef.templateId().toString()), Map.entry("templateVersionId", tplRef.templateVersionId().toString()),
+                Map.entry("departureAt", today.plusDays(40) + "T01:00:00Z"), Map.entry("returnAt", today.plusDays(42) + "T10:00:00Z"),
+                Map.entry("saleOpenAt", today.plusDays(10) + "T00:00:00Z"), Map.entry("saleCloseAt", today.plusDays(39) + "T00:00:00Z"),
+                Map.entry("scopeCountry", "VN"), Map.entry("maxPassengers", 30)), 201);
         UUID cruiseId = UUID.fromString(cruise.path("id").asText());
 
         // A12: CM1 automatically receives active CRUISE_MANAGER assignment

@@ -224,6 +224,51 @@ class ItineraryService {
     }
 
     @Transactional(readOnly = true)
+    CruiseDtos.Template getTemplate(CorePrincipal actor, UUID templateId) {
+        store.authorize(actor, OPERATIONS_MANAGER, CRUISE_MANAGER, ACTIVITY_SERVICE_MANAGER, SHIP_MANAGER, STAFF_MANAGER);
+        var r = store.one("""
+                SELECT id, code, name, duration_days, itinerary_snapshot::text AS itinerary_snapshot,
+                       standard_regulation_ids::text AS standard_regulation_ids, status, revision
+                FROM casms_core.cruise_template WHERE id = ?
+                """, templateId);
+        try {
+            return new CruiseDtos.Template(uuid(r, "id"), string(r, "code"), string(r, "name"),
+                    integer(r, "duration_days"), json.readTree(string(r, "itinerary_snapshot")),
+                    decode(string(r, "standard_regulation_ids"), new TypeReference<List<UUID>>() {}),
+                    string(r, "status"), count(r, "revision"));
+        } catch (Exception ex) {
+            throw new IllegalStateException("Invalid template JSON", ex);
+        }
+    }
+
+    @Transactional(readOnly = true)
+    List<TemplateVersionView> listTemplateVersions(CorePrincipal actor, UUID templateId) {
+        store.authorize(actor, OPERATIONS_MANAGER, CRUISE_MANAGER, ACTIVITY_SERVICE_MANAGER, SHIP_MANAGER, STAFF_MANAGER);
+        store.one("SELECT id FROM casms_core.cruise_template WHERE id = ?", templateId);
+        return store.jdbc.queryForList("""
+                SELECT id FROM casms_core.cruise_template_version
+                WHERE template_id = ? ORDER BY version DESC
+                """, templateId).stream().map(r -> loadTemplateVersion(uuid(r, "id"))).toList();
+    }
+
+    @Transactional(readOnly = true)
+    TemplateVersionView getTemplateVersion(CorePrincipal actor, UUID templateId, UUID versionId) {
+        store.authorize(actor, OPERATIONS_MANAGER, CRUISE_MANAGER, ACTIVITY_SERVICE_MANAGER, SHIP_MANAGER, STAFF_MANAGER);
+        store.one("SELECT id FROM casms_core.cruise_template_version WHERE id = ? AND template_id = ?", versionId, templateId);
+        return loadTemplateVersion(versionId);
+    }
+
+    @Transactional(readOnly = true)
+    ShoreTermsView getShoreTerms(CorePrincipal actor, UUID offeringId) {
+        store.authorize(actor, OPERATIONS_MANAGER, CRUISE_MANAGER, ACTIVITY_SERVICE_MANAGER, SHIP_MANAGER, STAFF_MANAGER, SUPPLIER);
+        if (actor.role() == SUPPLIER) {
+            UUID supId = store.own(actor);
+            store.one("SELECT id FROM casms_core.offering WHERE id = ? AND supplier_id = ?", offeringId, supId);
+        }
+        return loadShoreTerms(offeringId);
+    }
+
+    @Transactional(readOnly = true)
     TemplateMaterializePreviewResponse materializeTemplatePreview(
             CorePrincipal actor, UUID templateId, TemplateMaterializePreviewRequest body) {
         store.authorize(actor, CRUISE_MANAGER, OPERATIONS_MANAGER, ACTIVITY_SERVICE_MANAGER);
@@ -240,11 +285,19 @@ class ItineraryService {
     void materializeForNewCruise(UUID cruiseId, UUID templateId, UUID templateVersionId,
                                  UUID shipId, UUID modelVersionId, Instant departureAt,
                                  String scopeCountry, UUID actorId) {
-        TemplateVersionView tv = findTemplateVersionOrNull(templateId, templateVersionId);
-        if (tv == null || tv.stops().isEmpty()) return;
+        if (templateId == null || templateVersionId == null) {
+            throw error(BAD_REQUEST);
+        }
+        TemplateVersionView tv = resolveTemplateVersion(templateId, templateVersionId);
+        if (!"ACTIVE".equals(tv.status()) || tv.stops() == null || tv.stops().isEmpty()) {
+            throw error(UNPROCESSABLE_ENTITY);
+        }
 
         store.jdbc.update("UPDATE casms_core.cruise SET template_version_id = ? WHERE id = ?", tv.id(), cruiseId);
         var preview = computeMaterialization(tv, shipId, modelVersionId, departureAt, scopeCountry);
+        if (preview.stops() == null || preview.stops().isEmpty()) {
+            throw error(UNPROCESSABLE_ENTITY);
+        }
         Map<Integer, UUID> stopIdBySeq = new LinkedHashMap<>();
         long totalPortFee = 0L;
 
@@ -782,10 +835,16 @@ class ItineraryService {
         return new OfferingWindowPreviewResponse(cruiseId, body.cruiseOfferingId(), status, List.copyOf(issues));
     }
 
-    /** Shared canonical validation used by BOTH previewOfferingWindow() and CruisePlanningService.addOfferingWindow(). */
+    /** Shared canonical validation used by previewOfferingWindow(), addOfferingWindow(), updateOfferingWindow() and readiness. */
     List<FeasibilityIssue> validateOfferingWindowRules(
             UUID cruiseId, UUID cruiseOfferingId, UUID cruisePortId,
             Instant startsAt, Instant endsAt, int capacity) {
+        return validateOfferingWindowRules(cruiseId, cruiseOfferingId, cruisePortId, startsAt, endsAt, capacity, null);
+    }
+
+    List<FeasibilityIssue> validateOfferingWindowRules(
+            UUID cruiseId, UUID cruiseOfferingId, UUID cruisePortId,
+            Instant startsAt, Instant endsAt, int capacity, UUID excludeWindowId) {
         List<FeasibilityIssue> issues = new ArrayList<>();
         var cruise = store.one("SELECT departure_at, return_at, ship_id FROM casms_core.cruise WHERE id = ?", cruiseId);
         Instant dep = instant(cruise, "departure_at");
@@ -800,12 +859,42 @@ class ItineraryService {
 
         var co = store.one("""
                 SELECT co.id, co.offering_id, co.placement_id, co.offering_capacity_limit,
+                       co.source_kind, co.contract_id, co.rate_id, co.coverage_mode,
                        o.location_type, op.ship_area_id, op.destination_id
                 FROM casms_core.cruise_offering co
                 JOIN casms_core.offering o ON o.id = co.offering_id
                 LEFT JOIN casms_core.offering_placement op ON op.id = co.placement_id
                 WHERE co.id = ? AND co.cruise_id = ?
                 """, cruiseOfferingId, cruiseId);
+
+        // P03-01 (CF-09): For COMMERCIAL offerings, contract & rate must cover supply window dates in Asia/Ho_Chi_Minh
+        if ("COMMERCIAL".equals(string(co, "source_kind")) && co.get("rate_id") != null && co.get("contract_id") != null) {
+            var rateRow = store.one("""
+                    SELECT r.effective_from, r.effective_to, r.status AS rate_status,
+                           k.valid_from, k.valid_to, k.status AS contract_status
+                    FROM casms_core.contract_offering r
+                    JOIN casms_core.supplier_contract k ON k.id = r.contract_id
+                    WHERE r.id = ? AND k.id = ?
+                    """, uuid(co, "rate_id"), uuid(co, "contract_id"));
+            LocalDate winFrom = startsAt.atZone(VN_ZONE).toLocalDate();
+            LocalDate winTo = endsAt.minusNanos(1000).atZone(VN_ZONE).toLocalDate();
+            LocalDate rFrom = ((Date) rateRow.get("effective_from")).toLocalDate();
+            LocalDate rTo = ((Date) rateRow.get("effective_to")).toLocalDate();
+            LocalDate kFrom = ((Date) rateRow.get("valid_from")).toLocalDate();
+            LocalDate kTo = ((Date) rateRow.get("valid_to")).toLocalDate();
+            if (kFrom.isAfter(winFrom) || kTo.isBefore(winTo)) {
+                issues.add(new FeasibilityIssue("CONTRACT_DATE_OUT_OF_RANGE", IssueSeverity.BLOCKER, "SUBMIT",
+                        "OFFERING_WINDOW", cruiseOfferingId, "startsAt/endsAt",
+                        winFrom + ".." + winTo, kFrom + ".." + kTo, "DATE", null,
+                        List.of(cruiseOfferingId), "Hợp đồng nhà cung cấp không bao phủ ngày cung ứng của khung hoạt động."));
+            }
+            if (rFrom.isAfter(winFrom) || rTo.isBefore(winTo)) {
+                issues.add(new FeasibilityIssue("RATE_DATE_OUT_OF_RANGE", IssueSeverity.BLOCKER, "SUBMIT",
+                        "OFFERING_WINDOW", cruiseOfferingId, "startsAt/endsAt",
+                        winFrom + ".." + winTo, rFrom + ".." + rTo, "DATE", null,
+                        List.of(cruiseOfferingId), "Biểu giá dịch vụ không bao phủ ngày cung ứng của khung hoạt động."));
+            }
+        }
 
         Integer offCap = intOrNull(co, "offering_capacity_limit");
         if (offCap != null && capacity > offCap) {
@@ -836,13 +925,21 @@ class ItineraryService {
                         "CRUISE_PORT", cruisePortId, "shoreAccessApplicable", false, true, "BOOLEAN", null,
                         List.of(cruisePortId), "Điểm dừng không cho phép khách xuống bờ."));
             }
-            // Verify destination belongs to stop's port
-            var destRows = store.jdbc.queryForList("""
-                    SELECT d.port_id FROM casms_core.offering_placement op
-                    JOIN casms_core.destination d ON d.id = op.destination_id
-                    WHERE op.offering_id = ? AND op.destination_id IS NOT NULL LIMIT 1
-                    """, uuid(co, "offering_id"));
-            UUID destPortId = destRows.isEmpty() ? null : uuid(destRows.get(0), "port_id");
+            // P03-04: Prefer destination from co.placement_id if explicitly linked; fallback to canonical shore placement
+            UUID destPortId = null;
+            if (co.get("destination_id") != null) {
+                var pRows = store.jdbc.queryForList(
+                        "SELECT port_id FROM casms_core.destination WHERE id = ?", uuid(co, "destination_id"));
+                if (!pRows.isEmpty()) destPortId = uuid(pRows.get(0), "port_id");
+            }
+            if (destPortId == null) {
+                var destRows = store.jdbc.queryForList("""
+                        SELECT d.port_id FROM casms_core.offering_placement op
+                        JOIN casms_core.destination d ON d.id = op.destination_id
+                        WHERE op.offering_id = ? AND op.destination_id IS NOT NULL LIMIT 1
+                        """, uuid(co, "offering_id"));
+                destPortId = destRows.isEmpty() ? null : uuid(destRows.get(0), "port_id");
+            }
             if (destPortId == null || !destPortId.equals(stopPortId)) {
                 issues.add(new FeasibilityIssue("TOUR_LOCATION_MISMATCH", IssueSeverity.BLOCKER, "SUBMIT",
                         "OFFERING_WINDOW", cruiseOfferingId, "destinationPortId", destPortId, stopPortId, "UUID", null,
@@ -860,12 +957,16 @@ class ItineraryService {
                         sw.allAboardDeadlineAt().toString(), "TIMESTAMP", null,
                         List.of(cruisePortId), "Giờ kết thúc tour vượt quá hạn quay lại tàu (all-aboard)."));
             }
-            // If shore_offering_terms exist, validate full tour duration & disjoint supplier windows
+            // P03-04: ONSHORE offerings require shore_offering_terms (missing terms must NOT bypass validation!)
             var termRows = store.jdbc.queryForList("""
                     SELECT *, availability_windows_json::text AS avail_text
                     FROM casms_core.shore_offering_terms WHERE offering_id = ?
                     """, uuid(co, "offering_id"));
-            if (!termRows.isEmpty() && sw.earliestDisembarkAt() != null && sw.allAboardDeadlineAt() != null) {
+            if (termRows.isEmpty()) {
+                issues.add(new FeasibilityIssue("SHORE_TERMS_MISSING", IssueSeverity.BLOCKER, "SUBMIT",
+                        "OFFERING_WINDOW", cruiseOfferingId, "shoreTerms", null, "REQUIRED", "RECORD", null,
+                        List.of(cruiseOfferingId), "Hoạt động trên bờ bắt buộc có cấu hình shore_offering_terms hợp lệ."));
+            } else if (sw.earliestDisembarkAt() != null && sw.allAboardDeadlineAt() != null) {
                 var tr = termRows.get(0);
                 List<TimeRange> avail = decode(string(tr, "avail_text"), new TypeReference<List<TimeRange>>() {});
                 TourTermsSpec spec = new TourTermsSpec(
@@ -882,19 +983,45 @@ class ItineraryService {
                 issues.addAll(eval.issues());
             }
         } else if ("ONBOARD".equals(locType) && co.get("ship_area_id") != null) {
-            // ITX-06: Check exclusive vs shared area overlap on [startsAt, endsAt)
             UUID areaId = uuid(co, "ship_area_id");
-            var area = store.one("SELECT exclusive_occupancy, operating_capacity FROM casms_core.ship_area WHERE id = ?", areaId);
+            var area = store.one("SELECT exclusive_occupancy, operating_capacity, status FROM casms_core.ship_area WHERE id = ?", areaId);
+            if (!"ACTIVE".equals(string(area, "status"))) {
+                issues.add(new FeasibilityIssue("AREA_NOT_ACTIVE", IssueSeverity.BLOCKER, "SUBMIT",
+                        "SHIP_AREA", areaId, "status", string(area, "status"), "ACTIVE", "STATUS", null,
+                        List.of(areaId), "Khu vực trên tàu hiện không ở trạng thái ACTIVE."));
+            }
+            // P03-04: Check AREA-level maintenance block overlapping [startsAt, endsAt)
+            var areaMaint = store.jdbc.queryForList("""
+                    SELECT id FROM casms_core.fleet_maintenance_block
+                    WHERE ship_area_id = ? AND scope_type = 'AREA' AND status = 'SCHEDULED'
+                      AND starts_at < ? AND ends_at > ?
+                    """, areaId, Timestamp.from(endsAt), Timestamp.from(startsAt));
+            if (!areaMaint.isEmpty()) {
+                issues.add(new FeasibilityIssue("AREA_MAINTENANCE_CONFLICT", IssueSeverity.BLOCKER, "SUBMIT",
+                        "SHIP_AREA", areaId, "startsAt/endsAt",
+                        startsAt + ".." + endsAt, "NO_MAINTENANCE_OVERLAP", "TIMESTAMP", null,
+                        areaMaint.stream().map(r -> uuid(r, "id")).toList(),
+                        "Khu vực trên tàu có lịch bảo trì trùng khung giờ hoạt động."));
+            }
             boolean exclusive = Boolean.TRUE.equals(area.get("exclusive_occupancy"));
             Integer areaCap = intOrNull(area, "operating_capacity");
-            var overlapping = store.jdbc.queryForList("""
-                    SELECT ow.id, ow.capacity
-                    FROM casms_core.offering_window ow
-                    JOIN casms_core.cruise_offering co2 ON co2.id = ow.cruise_offering_id
-                    JOIN casms_core.offering_placement op2 ON op2.id = co2.placement_id
-                    WHERE ow.cruise_id = ? AND op2.ship_area_id = ?
-                      AND ow.starts_at < ? AND ow.ends_at > ?
-                    """, cruiseId, areaId, Timestamp.from(endsAt), Timestamp.from(startsAt));
+            List<Map<String, Object>> overlapping = excludeWindowId == null
+                    ? store.jdbc.queryForList("""
+                            SELECT ow.id, ow.starts_at, ow.ends_at, ow.capacity
+                            FROM casms_core.offering_window ow
+                            JOIN casms_core.cruise_offering co2 ON co2.id = ow.cruise_offering_id
+                            JOIN casms_core.offering_placement op2 ON op2.id = co2.placement_id
+                            WHERE ow.cruise_id = ? AND op2.ship_area_id = ?
+                              AND ow.starts_at < ? AND ow.ends_at > ?
+                            """, cruiseId, areaId, Timestamp.from(endsAt), Timestamp.from(startsAt))
+                    : store.jdbc.queryForList("""
+                            SELECT ow.id, ow.starts_at, ow.ends_at, ow.capacity
+                            FROM casms_core.offering_window ow
+                            JOIN casms_core.cruise_offering co2 ON co2.id = ow.cruise_offering_id
+                            JOIN casms_core.offering_placement op2 ON op2.id = co2.placement_id
+                            WHERE ow.cruise_id = ? AND op2.ship_area_id = ? AND ow.id <> ?
+                              AND ow.starts_at < ? AND ow.ends_at > ?
+                            """, cruiseId, areaId, excludeWindowId, Timestamp.from(endsAt), Timestamp.from(startsAt));
             if (exclusive && !overlapping.isEmpty()) {
                 issues.add(new FeasibilityIssue("RESOURCE_TIME_CONFLICT", IssueSeverity.BLOCKER, "SUBMIT",
                         "SHIP_AREA", areaId, "startsAt/endsAt",
@@ -902,17 +1029,49 @@ class ItineraryService {
                         overlapping.stream().map(r -> uuid(r, "id")).toList(),
                         "Khu vực độc quyền trên tàu đã có hoạt động khác trong khung giờ trùng lặp."));
             } else if (!exclusive && areaCap != null) {
-                int concurrentCap = capacity + overlapping.stream().mapToInt(r -> integer(r, "capacity")).sum();
-                if (concurrentCap > areaCap) {
+                // P03-04: Exact sweep-line peak concurrent capacity on [startsAt, endsAt) (not naive sum!)
+                int peakCap = computePeakConcurrentCapacity(startsAt, endsAt, capacity, overlapping);
+                if (peakCap > areaCap) {
                     issues.add(new FeasibilityIssue("CAPACITY_EXCEEDED", IssueSeverity.BLOCKER, "SUBMIT",
-                            "SHIP_AREA", areaId, "capacity", concurrentCap, areaCap, "PASSENGER",
-                            (long) areaCap - concurrentCap,
+                            "SHIP_AREA", areaId, "capacity", peakCap, areaCap, "PASSENGER",
+                            (long) areaCap - peakCap,
                             overlapping.stream().map(r -> uuid(r, "id")).toList(),
-                            "Tổng sức chứa đồng thời vượt giới hạn khu vực chia sẻ trên tàu."));
+                            "Tổng sức chứa đồng thời đỉnh điểm vượt giới hạn khu vực chia sẻ trên tàu."));
                 }
             }
         }
         return issues;
+    }
+
+    private static int computePeakConcurrentCapacity(Instant candStart, Instant candEnd, int candCap,
+                                                     List<Map<String, Object>> overlapping) {
+        record Event(Instant time, int delta) {}
+        List<Event> events = new ArrayList<>();
+        events.add(new Event(candStart, candCap));
+        events.add(new Event(candEnd, -candCap));
+        for (var r : overlapping) {
+            Instant s = instant(r, "starts_at");
+            Instant e = instant(r, "ends_at");
+            int c = integer(r, "capacity");
+            Instant cs = s.isBefore(candStart) ? candStart : s;
+            Instant ce = e.isAfter(candEnd) ? candEnd : e;
+            if (ce.isAfter(cs)) {
+                events.add(new Event(cs, c));
+                events.add(new Event(ce, -c));
+            }
+        }
+        // Sort by time ASC; for equal timestamps process END (-delta) BEFORE START (+delta) for half-open [start, end)
+        events.sort((a, b) -> {
+            int cmp = a.time().compareTo(b.time());
+            return cmp != 0 ? cmp : Integer.compare(a.delta(), b.delta());
+        });
+        int current = 0;
+        int peak = 0;
+        for (var ev : events) {
+            current += ev.delta();
+            if (current > peak) peak = current;
+        }
+        return peak;
     }
 
     // --- 6. Weather Reference & Human Review (ITX-09) ---
@@ -1198,6 +1357,19 @@ class ItineraryService {
         List<MaterializedLegPreview> candidateLegs = new ArrayList<>();
         List<AffectedEntitySummary> affected = new ArrayList<>();
         List<FeasibilityIssue> issues = new ArrayList<>();
+
+        // P03-05: Check overlapping SHIP maintenance block on candidate [dep, ret)
+        var shipMaint = store.jdbc.queryForList("""
+                SELECT id FROM casms_core.fleet_maintenance_block
+                WHERE ship_id = ? AND scope_type = 'SHIP' AND status = 'SCHEDULED'
+                  AND starts_at < ? AND ends_at > ?
+                """, shipId, Timestamp.from(ret), Timestamp.from(dep));
+        if (!shipMaint.isEmpty()) {
+            issues.add(new FeasibilityIssue("SHIP_MAINTENANCE_CONFLICT", IssueSeverity.BLOCKER, "SUBMIT",
+                    "SHIP", shipId, "departureAt/returnAt", dep + ".." + ret, "NO_MAINTENANCE_OVERLAP",
+                    "TIMESTAMP", null, shipMaint.stream().map(r -> uuid(r, "id")).toList(),
+                    "Tàu có lịch bảo trì trùng với khung thời gian dự kiến của chuyến đi."));
+        }
 
         Map<UUID, CruiseStopDetail> candidateById = new LinkedHashMap<>();
         var sorted = new ArrayList<>(body.stops());
