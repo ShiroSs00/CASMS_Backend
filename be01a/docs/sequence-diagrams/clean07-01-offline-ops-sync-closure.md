@@ -15,10 +15,14 @@ sequenceDiagram
     SVC->>DB: INSERT offline_session (captureValidUntil + 7d uploadValidUntil)
     SVC->>DB: UPSERT cruise_sync_state (COLLECTING) & cruise_sync_source (EXPECTED)
     SVC-->>POS: 201 OfflineSessionView (sessionToken, snapshotId, capture/upload windows)
+    POS->>API: GET /api/offline/snapshots/public-key (X-Pos-Device-Token)
+    API->>SVC: getSnapshotPublicKey()
+    SVC-->>POS: 200 SnapshotPublicKeyView (Ed25519 X.509 SPKI public key)
     POS->>API: GET /api/offline/snapshots/current (X-Pos-Device-Token, X-Offline-Session-Token)
     API->>SVC: getOperationalSnapshot()
-    SVC->>DB: Verify HMAC-SHA256 server signature
+    SVC->>DB: Recompute SHA-256(canonical_payload) & verify Ed25519 signature
     SVC-->>POS: 200 OperationalSnapshotView
+    Note over API,SVC: For zero-POS voyages: POST /api/cruises/{id}/sync/confirm-zero-sources (OPS)
 ```
 
 ## 2. Service Usage Capture Without Internet & 3. Offline QR Validation

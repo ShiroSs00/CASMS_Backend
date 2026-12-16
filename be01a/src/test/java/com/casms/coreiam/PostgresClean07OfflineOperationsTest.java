@@ -127,7 +127,7 @@ class PostgresClean07OfflineOperationsTest {
         assertThat(snapResp.body()).doesNotContain(PASSWORD);
         JsonNode snapJson = json.readTree(snapResp.body());
         assertThat(snapJson.path("snapshotId").asText()).isEqualTo(snap1Id.toString());
-        assertThat(snapJson.path("serverSignature").asText()).hasSize(64);
+        assertThat(snapJson.path("serverSignature").asText()).hasSize(88);
         assertThat(snapJson.path("payloadJson").path("passengers").size()).isEqualTo(1);
         // Verify immutability trigger on offline_operational_snapshot
         assertThatThrownBy(() -> jdbc.update("UPDATE casms_core.offline_operational_snapshot SET snapshot_version = 99 WHERE id = ?", snap1Id))
@@ -312,6 +312,7 @@ class PostgresClean07OfflineOperationsTest {
         assertThat(replayOnline.path("results").get(0).path("createdId").asText()).isEqualTo(onlineUse.path("id").asText());
 
         // 2. Concurrent identical offline uploads -> exactly 1 committed service_usage_event!
+        clock.setFixed(Instant.parse("2027-07-11T11:05:00Z"));
         UUID concEvId = UUID.randomUUID();
         Map<String, Object> concBody = Map.of("sessionToken", sess1Tok, "events", List.of(Map.of(
                 "clientEventId", concEvId.toString(), "eventType", "SERVICE_USAGE",

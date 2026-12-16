@@ -246,14 +246,20 @@ class PostgresReportingSettlementTest {
                 sm, Map.of("ttlHours", 72), 201).path("deviceToken").asText();
         long revStart = expect("GET", "/api/cruises/" + cruiseId, ops1, null, 200).path("revision").asLong();
         var started = expect("POST", "/api/cruises/" + cruiseId + "/start", ops1, Map.of("revision", revStart, "note", "go"), 200);
+        String devSessTok = expectWithHeader("POST", "/api/offline/sessions", null, Map.of("X-Pos-Device-Token", devTok),
+                Map.of("cruiseId", cruiseId.toString()), 201).path("sessionToken").asText();
+        clock.setFixed(Instant.parse("2027-07-10T07:35:00Z"));
 
+        List<String> usageEventIds = new ArrayList<>();
         var paxList = expect("GET", "/api/bookings/" + bookingId, passenger, null, 200).path("passengers");
         for (int i = 0; i < 54; i++) {
             String pid = paxList.get(i).path("id").asText();
             expect("POST", "/api/cruises/" + cruiseId + "/passengers/" + pid + "/check-in", staff, Map.of(), 201);
             String qr = expect("POST", "/api/bookings/" + bookingId + "/passengers/" + pid + "/qr", passenger, null, 201).path("qrToken").asText();
+            String usageEvId = UUID.randomUUID().toString();
+            usageEventIds.add(usageEvId);
             expectWithHeader("POST", "/api/pos/service-usage", null, Map.of("X-Pos-Device-Token", devTok),
-                    Map.of("clientEventId", UUID.randomUUID().toString(), "cruiseId", cruiseId.toString(),
+                    Map.of("clientEventId", usageEvId, "cruiseId", cruiseId.toString(),
                             "cruiseOfferingId", coAId.toString(), "qrToken", qr,
                             "occurredAt", "2027-07-10T03:00:00Z",
                             "items", List.of(Map.of("productId", prodA.toString(), "quantity", 9))), 201);
@@ -333,6 +339,11 @@ class PostgresReportingSettlementTest {
         assertThat(finGolden.path("verifiedManagementCostVnd").asLong()).isEqualTo(20000000L);
         assertThat(finGolden.path("verifiedOperatingCostVnd").asLong()).isEqualTo(45000000L);
         assertThat(finGolden.path("realizedProfitVnd").asLong()).isEqualTo(47800000L);
+
+        // R01/R02: Reconcile exact 54-event POS manifest and close voyage operational sync before settlement
+        expectWithHeader("POST", "/api/offline/sources/acknowledge", null, Map.of("X-Pos-Device-Token", devTok),
+                Map.of("sessionToken", devSessTok, "declaredEventCount", usageEventIds.size(), "declaredEventIds", usageEventIds), 200);
+        expect("POST", "/api/cruises/" + cruiseId + "/sync/close", ops1, Map.of("note", "All POS sources reconciled"), 200);
 
         // 8. Supplier Settlement Lifecycle (Commercial + Crew separated, idempotent, finalize, SQL immutability, payment evidence)
         var settlements = expect("POST", "/api/internal/finance/cruises/" + cruiseId + "/settlements/generate", finance, null, 201);

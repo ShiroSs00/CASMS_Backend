@@ -58,7 +58,8 @@ class CoreSecurity {
                                 "/api/auth/activate-passenger/resend",
                                 "/api/auth/forgot-password", "/api/auth/reset-password").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/public/cruises", "/api/public/cruises/*",
-                                "/api/public/cruises/*/available-cabins", "/api/offline/snapshots/current").permitAll()
+                                "/api/public/cruises/*/available-cabins", "/api/offline/snapshots/current",
+                                "/api/offline/snapshots/public-key").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/public/cruises/*/quote", "/api/payments/sepay/webhook",
                                 "/api/pos/service-usage", "/api/pos/service-usage/*/reverse",
                                 "/api/offline/sessions", "/api/offline/sync-batch",

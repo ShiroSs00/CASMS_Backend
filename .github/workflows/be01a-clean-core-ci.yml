@@ -13,21 +13,9 @@ permissions:
 jobs:
   be01a-verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
-    services:
-      postgres:
-        image: postgres:17-alpine
-        env:
-          POSTGRES_PASSWORD: postgres_ci_${{ github.run_id }}
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd pg_isready
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
+    timeout-minutes: 30
     steps:
-      - name: Checkout repository (full history for V20->V21 upgrade check)
+      - name: Checkout repository (full history for V35/V34 upgrade checks)
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -39,6 +27,23 @@ jobs:
           java-version: "21"
           cache: maven
 
+      - name: Install and start official PostgreSQL 17 (PGDG APT, zero Docker Hub dependency)
+        run: |
+          set -euo pipefail
+          sudo systemctl stop postgresql || true
+          sudo apt-get update -o Acquire::Retries=3
+          sudo apt-get install -y -o Acquire::Retries=3 postgresql-common ca-certificates curl gnupg
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y -o Acquire::Retries=3 postgresql-17
+          sudo pg_dropcluster --stop 17 main 2>/dev/null || true
+          sudo pg_createcluster --port=5432 17 main --start
+          for i in $(seq 1 15); do
+            if pg_isready -h 127.0.0.1 -p 5432; then break; fi
+            sleep 1
+          done
+          sudo -u postgres psql -c "ALTER USER postgres WITH PASSWORD 'postgres_ci_${{ github.run_id }}';"
+          sudo -u postgres psql -tAc "SELECT version();" | grep -q "PostgreSQL 17"
+
       - name: Provision isolated disposable PostgreSQL 17 databases & roles
         env:
           PGPASSWORD: postgres_ci_${{ github.run_id }}
@@ -46,9 +51,10 @@ jobs:
           psql -h 127.0.0.1 -U postgres -c "CREATE ROLE casms_be01a_ddl LOGIN PASSWORD 'ddl_ci_${{ github.run_id }}';"
           psql -h 127.0.0.1 -U postgres -c "CREATE ROLE casms_be01a_runtime LOGIN PASSWORD 'rt_ci_${{ github.run_id }}';"
           psql -h 127.0.0.1 -U postgres -c "CREATE DATABASE casms_be01a_ci_fresh OWNER casms_be01a_ddl;"
-          psql -h 127.0.0.1 -U postgres -c "CREATE DATABASE casms_be01a_ci_upgrade OWNER casms_be01a_ddl;"
+          psql -h 127.0.0.1 -U postgres -c "CREATE DATABASE casms_be01a_ci_upgrade_v35 OWNER casms_be01a_ddl;"
+          psql -h 127.0.0.1 -U postgres -c "CREATE DATABASE casms_be01a_ci_upgrade_v34 OWNER casms_be01a_ddl;"
 
-      - name: Fresh V1-V21 Flyway, Hibernate validate, OpenAPI/Sequence parity & 61-test regression
+      - name: Fresh V1-V36 Flyway, Hibernate validate, OpenAPI/Sequence parity & full regression
         working-directory: be01a
         env:
           COREIAM_DATABASE_NAME: casms_be01a_ci_fresh
@@ -63,10 +69,33 @@ jobs:
           COREIAM_SEPAY_ACCOUNT_NUMBER: "0000000001"
         run: mvn -B clean test
 
-      - name: Upgrade V34 (72c20648) -> HEAD verification
+      - name: Upgrade V35 (c426f944) -> HEAD verification
         env:
-          COREIAM_DATABASE_NAME: casms_be01a_ci_upgrade
-          COREIAM_JDBC_URL: jdbc:postgresql://127.0.0.1:5432/casms_be01a_ci_upgrade
+          COREIAM_DATABASE_NAME: casms_be01a_ci_upgrade_v35
+          COREIAM_JDBC_URL: jdbc:postgresql://127.0.0.1:5432/casms_be01a_ci_upgrade_v35
+          COREIAM_DDL_USER: casms_be01a_ddl
+          COREIAM_DDL_PASSWORD: ddl_ci_${{ github.run_id }}
+          COREIAM_RUNTIME_USER: casms_be01a_runtime
+          COREIAM_RUNTIME_PASSWORD: rt_ci_${{ github.run_id }}
+          COREIAM_TOKEN_SECRET: MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=
+          COREIAM_SEPAY_ENABLED: "true"
+          COREIAM_SEPAY_API_KEY: test-sepay-fixture-key
+          COREIAM_SEPAY_ACCOUNT_NUMBER: "0000000001"
+        run: |
+          if git cat-file -e c426f944a66493b4e8b531ce566b100442a196d2^{commit} 2>/dev/null; then
+            git worktree add --detach /tmp/v35-seed c426f944a66493b4e8b531ce566b100442a196d2
+            (cd /tmp/v35-seed/be01a && mvn -B test -Dtest=PostgresClean07OfflineOperationsTest)
+            git worktree remove --force /tmp/v35-seed
+            (cd be01a && mvn -B test)
+          else
+            echo "V35 seed commit not present in history"
+            exit 1
+          fi
+
+      - name: Upgrade V34 (72c20648) -> HEAD historical compatibility verification
+        env:
+          COREIAM_DATABASE_NAME: casms_be01a_ci_upgrade_v34
+          COREIAM_JDBC_URL: jdbc:postgresql://127.0.0.1:5432/casms_be01a_ci_upgrade_v34
           COREIAM_DDL_USER: casms_be01a_ddl
           COREIAM_DDL_PASSWORD: ddl_ci_${{ github.run_id }}
           COREIAM_RUNTIME_USER: casms_be01a_runtime
@@ -80,12 +109,20 @@ jobs:
             git worktree add --detach /tmp/v34-seed 72c206486162804a5af5fcd964225da99b187f1f
             (cd /tmp/v34-seed/be01a && mvn -B test -Dtest=PostgresP042PassengerWorkspaceTest)
             git worktree remove --force /tmp/v34-seed
-            (cd be01a && mvn -B test)
+            (cd be01a && mvn -B test -Dtest=PostgresClean07OfflineOperationsTest,PostgresClean071OfflineIntegrityHardeningTest,PostgresP042PassengerWorkspaceTest,PostgresFleetTest)
           else
-            echo "V34 seed commit not present in shallow history; skipping upgrade seed"
+            echo "V34 seed commit not present in history"
             exit 1
           fi
 
       - name: Build BE01A executable JAR (no production secrets)
         working-directory: be01a
         run: mvn -B package -DskipTests
+
+      - name: Upload sanitized Surefire test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: be01a-surefire-reports
+          path: be01a/target/surefire-reports/*.txt
+          retention-days: 14

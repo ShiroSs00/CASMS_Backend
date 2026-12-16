@@ -1,0 +1,6 @@
+# CLEAN-07.1 Legacy Compatibility Policy (Pre-V36 & Pre-V35)
+
+1. **Pre-V36 Completed Cruises (`LEGACY_PRE_V36`):** During `V36` migration, any already-`COMPLETED` cruise lacking a `cruise_sync_state` row receives an explicit `cruise_sync_state` row with `sync_status = 'NOT_STARTED'` and `source_inventory_status = 'LEGACY_PRE_V36'`. No historical closure timestamp or fake reconciliation evidence is fabricated. `ReportingSettlementService` permits settlement readiness for `LEGACY_PRE_V36` cruises (unless open `NEEDS_REVIEW` rows exist), preserving all existing finalized/paid settlements.
+2. **Legacy V35 HMAC-SHA256 Snapshots:** `verifySnapshotIntegrity()` continues verifying pre-V36 snapshots with `signature_algorithm = 'HMAC-SHA256'` while all new snapshots use `Ed25519`.
+3. **Legacy V34 Unrecoverable Reviews (`is_legacy_v34 = true`):** `resolveOfflineReview(APPROVE_REPROCESS)` remains hard-blocked (`409 LEGACY_V34_UNRECOVERABLE_PAYLOAD`); reviewers must use `REJECT_CLOSE`.
+4. **Legacy Pre-V36 Online Usage/Attendance/Reversal Records (`payload_fingerprint IS NULL`):** Idempotent retries fall back to validating `(cruiseId, deviceId/actorUserId, cruiseOfferingId, offeringWindowId, occurredAt/reason)` and return `409 Conflict` on mismatch.

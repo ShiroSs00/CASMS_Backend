@@ -79,6 +79,8 @@ class TripOperationsService {
                     id, cruise_id, event_type, from_status, to_status, actor_user_id, occurred_at, note, created_at)
                 VALUES (?, ?, 'START', 'APPROVED', 'IN_PROGRESS', ?, ?, ?, ?)
                 """, UUID.randomUUID(), cruiseId, actor.id(), Timestamp.from(now), trimOrNull(cmd.note()), Timestamp.from(now));
+        // R01: Freeze expected POS capture source inventory at voyage start
+        offlineSync.freezeExpectedSourcesOnDeparture(cruiseId, uuid(cruise, "ship_id"), actor.id(), now);
 
         var updated = store.one("SELECT * FROM casms_core.cruise WHERE id = ?", cruiseId);
         return lifecycleView(updated);
@@ -273,22 +275,48 @@ class TripOperationsService {
             throw error(UNAUTHORIZED);
         }
 
-        // Idempotent reversal check
+        // R05 & R06: Serialize reversal idempotency & lock cruise FIRST!
+        store.jdbc.queryForObject(
+                "SELECT pg_advisory_xact_lock(hashtextextended('casms-reversal-ev:' || ?, 0))",
+                Object.class, req.clientReversalId().toString());
+
+        var usageLookup = store.one("SELECT id, cruise_id, device_id FROM casms_core.service_usage_event WHERE id = ?", usageId);
+        UUID cruiseId = uuid(usageLookup, "cruise_id");
+        // R06: Lock parent cruise row FIRST to serialize against sync closure & finance settlement
+        store.one("SELECT id FROM casms_core.cruise WHERE id = ? FOR UPDATE", cruiseId);
+        var usage = store.one("SELECT * FROM casms_core.service_usage_event WHERE id = ? FOR UPDATE", usageId);
+
+        if (actor != null && (actor.role() == STAFF_MANAGER || actor.role() == ACTIVITY_SERVICE_MANAGER)) {
+            requireAssignedRole(actor.id(), cruiseId, actor.role().name());
+        }
+        if (deviceId != null && !deviceId.equals(uuid(usage, "device_id"))) {
+            throw error(FORBIDDEN);
+        }
+
+        String revFp = OfflineEventFingerprint.reversal(
+                req.clientReversalId(), usageId, cruiseId, deviceId, actorUserId, req.reason());
         var existingRev = store.jdbc.queryForList(
                 "SELECT * FROM casms_core.service_usage_reversal WHERE client_reversal_id = ?",
                 req.clientReversalId());
         if (!existingRev.isEmpty()) {
             var r = existingRev.getFirst();
+            // R05: Zero cross-device/cross-actor disclosure & payload verification before returning existing reversal!
+            if ((deviceId != null && !deviceId.equals(uuid(r, "device_id")))
+                    || (actorUserId != null && !actorUserId.equals(uuid(r, "actor_user_id")))) {
+                throw error(FORBIDDEN);
+            }
+            String storedFp = string(r, "payload_fingerprint");
+            if (!usageId.equals(uuid(r, "usage_event_id"))
+                    || (storedFp != null ? !storedFp.equals(revFp) : !req.reason().trim().equals(string(r, "reason")))) {
+                throw error(CONFLICT);
+            }
             return new UsageReversalView(uuid(r, "id"), uuid(r, "usage_event_id"),
                     uuid(r, "client_reversal_id"), string(r, "reason"), instant(r, "reversed_at"));
         }
 
-        var usage = store.one("SELECT * FROM casms_core.service_usage_event WHERE id = ? FOR UPDATE", usageId);
-        if (actor != null && (actor.role() == STAFF_MANAGER || actor.role() == ACTIVITY_SERVICE_MANAGER)) {
-            requireAssignedRole(actor.id(), uuid(usage, "cruise_id"), actor.role().name());
-        }
-        if (deviceId != null && !deviceId.equals(uuid(usage, "device_id"))) {
-            throw error(FORBIDDEN);
+        // R06: Prohibit new domain mutations after voyage synchronization is CLOSED!
+        if (offlineSync.isCruiseSyncClosed(cruiseId)) {
+            throw error(CONFLICT);
         }
         if (Boolean.TRUE.equals(usage.get("reversed"))) {
             throw error(CONFLICT);
@@ -298,10 +326,10 @@ class TripOperationsService {
         store.jdbc.update("UPDATE casms_core.service_usage_event SET reversed = true WHERE id = ?", usageId);
         store.jdbc.update("""
                 INSERT INTO casms_core.service_usage_reversal(
-                    id, usage_event_id, client_reversal_id, reason, actor_user_id, device_id, reversed_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                    id, usage_event_id, client_reversal_id, reason, actor_user_id, device_id, payload_fingerprint, reversed_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """, revId, usageId, req.clientReversalId(), req.reason().trim(),
-                actorUserId, deviceId, Timestamp.from(now));
+                actorUserId, deviceId, revFp, Timestamp.from(now));
         return new UsageReversalView(revId, usageId, req.clientReversalId(), req.reason().trim(), now);
     }
 
@@ -677,27 +705,71 @@ class TripOperationsService {
                 || req.cruiseOfferingId() == null || req.qrToken() == null || req.qrToken().isBlank()) {
             throw error(BAD_REQUEST);
         }
-        // CLEAN-07 (C07-F05): Serialize & isolate client_event_id across devices and voyages (zero cross-device disclosure!)
+        UUID cruiseId = req.cruiseId();
+        // R06: Consistent locking order — lock cruise row FIRST!
+        var cruise = store.one("SELECT ship_id, status, actual_departure_at FROM casms_core.cruise WHERE id = ? FOR UPDATE", cruiseId);
+        UUID shipId = uuid(cruise, "ship_id");
+        if (!shipId.equals(device.shipId())) throw error(FORBIDDEN);
+
+        Instant now = clock.now();
+        Instant occurredAt = req.occurredAt() == null ? now : req.occurredAt();
+        String qrHash = sha256Hex(req.qrToken().trim());
+        String fp = OfflineEventFingerprint.serviceUsage(
+                req.clientEventId(), cruiseId, device.deviceId(), occurredAt,
+                req.cruiseOfferingId(), qrHash, req.items(), null);
+
+        // R05: Unified cross-source, cross-type & payload-verified idempotency under advisory lock
         store.jdbc.queryForObject(
                 "SELECT pg_advisory_xact_lock(hashtextextended('casms-offline-ev:' || ?, 0))",
                 Object.class, req.clientEventId().toString());
-        var existing = store.jdbc.queryForList(
-                "SELECT id, cruise_id, device_id FROM casms_core.service_usage_event WHERE client_event_id = ?", req.clientEventId());
+
+        var existingInbox = store.jdbc.queryForList("""
+                SELECT cruise_id, event_type, device_id, payload_fingerprint, status, domain_entity_id
+                FROM casms_core.offline_event_inbox WHERE client_event_id = ?
+                """, req.clientEventId());
+        if (!existingInbox.isEmpty()) {
+            var ix = existingInbox.getFirst();
+            if (!cruiseId.equals(uuid(ix, "cruise_id")) || !device.deviceId().equals(uuid(ix, "device_id"))) {
+                throw error(FORBIDDEN);
+            }
+            if (!"SERVICE_USAGE".equals(string(ix, "event_type")) || !"ACCEPTED".equals(string(ix, "status"))
+                    || !fp.equals(string(ix, "payload_fingerprint")) || uuid(ix, "domain_entity_id") == null) {
+                throw error(CONFLICT); // Never re-accept a previously rejected/review/altered offline event via online endpoint!
+            }
+            return loadUsageView(uuid(ix, "domain_entity_id"));
+        }
+        var existingAtt = store.jdbc.queryForList(
+                "SELECT cruise_id FROM casms_core.activity_attendance WHERE client_event_id = ?", req.clientEventId());
+        if (!existingAtt.isEmpty()) {
+            throw error(CONFLICT); // Cross-type event ID collision!
+        }
+
+        var existing = store.jdbc.queryForList("""
+                SELECT id, cruise_id, device_id, cruise_offering_id, occurred_at, payload_fingerprint
+                FROM casms_core.service_usage_event WHERE client_event_id = ?
+                """, req.clientEventId());
         if (!existing.isEmpty()) {
             var ex = existing.getFirst();
-            if (!req.cruiseId().equals(uuid(ex, "cruise_id")) || !device.deviceId().equals(uuid(ex, "device_id"))) {
+            if (!cruiseId.equals(uuid(ex, "cruise_id")) || !device.deviceId().equals(uuid(ex, "device_id"))) {
                 throw error(FORBIDDEN);
+            }
+            String storedFp = string(ex, "payload_fingerprint");
+            if (storedFp != null) {
+                if (!storedFp.equals(fp)) throw error(CONFLICT);
+            } else if (!req.cruiseOfferingId().equals(uuid(ex, "cruise_offering_id"))
+                    || (req.occurredAt() != null && !req.occurredAt().equals(instant(ex, "occurred_at")))) {
+                throw error(CONFLICT);
             }
             return loadUsageView(uuid(ex, "id"));
         }
 
-        UUID cruiseId = req.cruiseId();
-        var cruise = store.one("SELECT ship_id, status FROM casms_core.cruise WHERE id = ?", cruiseId);
-        if (!"IN_PROGRESS".equals(string(cruise, "status"))) throw error(CONFLICT);
-        UUID shipId = uuid(cruise, "ship_id");
-        if (!shipId.equals(device.shipId())) throw error(FORBIDDEN);
-
-        Instant occurredAt = req.occurredAt() == null ? clock.now() : req.occurredAt();
+        if (!"IN_PROGRESS".equals(string(cruise, "status")) || offlineSync.isCruiseSyncClosed(cruiseId)) {
+            throw error(CONFLICT);
+        }
+        // R07: Reject future-dated occurrences
+        if (occurredAt.isAfter(now.plusSeconds(30))) {
+            throw error(UNPROCESSABLE_ENTITY);
+        }
 
         // Resolve historical POS placement at occurredAt (NEVER rely solely on current placement!)
         var placements = store.jdbc.queryForList("""
@@ -712,20 +784,26 @@ class TripOperationsService {
 
         // Validate offering belongs to cruise, is ONBOARD, and is placed in the device's ship_area_id!
         var co = store.one("""
-                SELECT co.id, co.offering_id, co.placement_id, co.supplier_id, co.menu_id, o.location_type
+                SELECT co.id, co.offering_id, co.placement_id, co.ship_area_id_snapshot, co.supplier_id, co.menu_id, o.location_type
                 FROM casms_core.cruise_offering co
                 JOIN casms_core.offering o ON o.id = co.offering_id
                 WHERE co.id = ? AND co.cruise_id = ?
                 """, req.cruiseOfferingId(), cruiseId);
         if (!"ONBOARD".equals(string(co, "location_type"))) {
-            throw error(UNPROCESSABLE_ENTITY); // Onboard POS cannot record onshore tour attendance!
+            throw error(UNPROCESSABLE_ENTITY);
         }
+        UUID targetAreaId = uuid(co, "ship_area_id_snapshot");
         UUID offeringPlacementId = uuid(co, "placement_id");
-        if (offeringPlacementId != null) {
+        if (targetAreaId == null && offeringPlacementId != null) {
             var op = store.one("SELECT ship_area_id FROM casms_core.offering_placement WHERE id = ?", offeringPlacementId);
-            if (!deviceAreaId.equals(uuid(op, "ship_area_id"))) {
-                throw error(FORBIDDEN); // Device not assigned to offering's area!
-            }
+            targetAreaId = uuid(op, "ship_area_id");
+        }
+        // R04: Fail closed for unresolvable onboard offering area mapping!
+        if (targetAreaId == null) {
+            throw error(UNPROCESSABLE_ENTITY);
+        }
+        if (!deviceAreaId.equals(targetAreaId)) {
+            throw error(FORBIDDEN);
         }
 
         // Resolve passenger via opaque QR credential
@@ -757,7 +835,6 @@ class TripOperationsService {
         UUID menuId = uuid(co, "menu_id");
         UUID masterOfferingId = uuid(co, "offering_id");
 
-        // BE06-C: Enforce device-to-offering scope if configured for this POS device!
         long scopeCount = store.jdbc.queryForObject(
                 "SELECT count(*) FROM casms_core.pos_device_offering_scope WHERE device_id = ?",
                 Long.class, device.deviceId());
@@ -768,7 +845,6 @@ class TripOperationsService {
             if (allowed == 0) throw error(FORBIDDEN);
         }
 
-        // Validate items: optional when menu_id IS NULL; required when menu_id IS NOT NULL!
         List<UsageItemInput> items = req.items() == null ? List.of() : req.items();
         if (menuId != null && items.isEmpty()) {
             throw error(BAD_REQUEST);
@@ -793,16 +869,15 @@ class TripOperationsService {
         }
 
         UUID usageId = UUID.randomUUID();
-        Instant now = clock.now();
         store.jdbc.update("""
                 INSERT INTO casms_core.service_usage_event(
                     id, client_event_id, cruise_id, booking_id, booking_passenger_id, entitlement_id,
                     cruise_offering_id, supplier_id, menu_id, device_id, pos_placement_id, ship_id,
-                    occurred_at, received_at, sync_status, reversed)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, false)
+                    payload_fingerprint, occurred_at, received_at, sync_status, reversed)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, false)
                 """, usageId, req.clientEventId(), cruiseId, bookingId, passengerId, entitlementId,
                 req.cruiseOfferingId(), supplierId, menuId, device.deviceId(), posPlacementId, shipId,
-                Timestamp.from(occurredAt), Timestamp.from(now), syncStatus);
+                fp, Timestamp.from(occurredAt), Timestamp.from(now), syncStatus);
 
         for (UsageItemInput item : items) {
             store.jdbc.update("""
@@ -810,6 +885,7 @@ class TripOperationsService {
                     VALUES (?, ?, ?, ?)
                     """, UUID.randomUUID(), usageId, item.productId(), item.quantity());
         }
+        offlineSync.onOnlineOperationalEventRecorded(cruiseId, "DEVICE", device.deviceId(), null, now);
         return loadUsageView(usageId);
     }
 
@@ -818,12 +894,63 @@ class TripOperationsService {
                 || req.offeringWindowId() == null || req.qrToken() == null || req.qrToken().isBlank()) {
             throw error(BAD_REQUEST);
         }
+        Instant now = clock.now();
+        Instant occurredAt = req.occurredAt() == null ? now : req.occurredAt();
+        String qrHash = sha256Hex(req.qrToken().trim());
+        String fp = OfflineEventFingerprint.attendance(
+                req.clientEventId(), cruiseId, actorUserId, occurredAt,
+                req.cruiseOfferingId(), req.offeringWindowId(), qrHash, null);
+
+        // R05: Unified cross-source, cross-type & payload-verified idempotency under advisory lock
+        store.jdbc.queryForObject(
+                "SELECT pg_advisory_xact_lock(hashtextextended('casms-offline-ev:' || ?, 0))",
+                Object.class, req.clientEventId().toString());
+
+        var existingInbox = store.jdbc.queryForList("""
+                SELECT cruise_id, event_type, actor_user_id, payload_fingerprint, status, domain_entity_id
+                FROM casms_core.offline_event_inbox WHERE client_event_id = ?
+                """, req.clientEventId());
+        if (!existingInbox.isEmpty()) {
+            var ix = existingInbox.getFirst();
+            if (!cruiseId.equals(uuid(ix, "cruise_id")) || !actorUserId.equals(uuid(ix, "actor_user_id"))) {
+                throw error(FORBIDDEN);
+            }
+            if (!"ACTIVITY_ATTENDANCE".equals(string(ix, "event_type")) || !"ACCEPTED".equals(string(ix, "status"))
+                    || !fp.equals(string(ix, "payload_fingerprint")) || uuid(ix, "domain_entity_id") == null) {
+                throw error(CONFLICT);
+            }
+            return attendanceView(store.one("SELECT * FROM casms_core.activity_attendance WHERE id = ?", uuid(ix, "domain_entity_id")));
+        }
+        var existingUsage = store.jdbc.queryForList(
+                "SELECT cruise_id FROM casms_core.service_usage_event WHERE client_event_id = ?", req.clientEventId());
+        if (!existingUsage.isEmpty()) {
+            throw error(CONFLICT); // Cross-type event ID collision!
+        }
+
         var existing = store.jdbc.queryForList(
                 "SELECT * FROM casms_core.activity_attendance WHERE client_event_id = ?", req.clientEventId());
-        if (!existing.isEmpty()) return attendanceView(existing.getFirst());
+        if (!existing.isEmpty()) {
+            var ex = existing.getFirst();
+            if (!cruiseId.equals(uuid(ex, "cruise_id")) || !actorUserId.equals(uuid(ex, "actor_user_id"))) {
+                throw error(FORBIDDEN);
+            }
+            String storedFp = string(ex, "payload_fingerprint");
+            if (storedFp != null) {
+                if (!storedFp.equals(fp)) throw error(CONFLICT);
+            } else if (!req.cruiseOfferingId().equals(uuid(ex, "cruise_offering_id"))
+                    || !req.offeringWindowId().equals(uuid(ex, "offering_window_id"))) {
+                throw error(CONFLICT);
+            }
+            return attendanceView(ex);
+        }
 
         var cruise = store.one("SELECT status FROM casms_core.cruise WHERE id = ?", cruiseId);
-        if (!"IN_PROGRESS".equals(string(cruise, "status"))) throw error(CONFLICT);
+        if (!"IN_PROGRESS".equals(string(cruise, "status")) || offlineSync.isCruiseSyncClosed(cruiseId)) {
+            throw error(CONFLICT);
+        }
+        if (occurredAt.isAfter(now.plusSeconds(30))) {
+            throw error(UNPROCESSABLE_ENTITY);
+        }
 
         var qr = resolveActiveQr(req.qrToken(), cruiseId);
         UUID bookingId = uuid(qr, "booking_id");
@@ -855,11 +982,10 @@ class TripOperationsService {
                 WHERE ow.id = ? AND ow.cruise_offering_id = ? AND ow.cruise_id = ?
                 """, req.offeringWindowId(), req.cruiseOfferingId(), cruiseId);
 
-        Instant occurredAt = req.occurredAt() == null ? clock.now() : req.occurredAt();
         Instant startsAt = instant(win, "starts_at");
         Instant endsAt = instant(win, "ends_at");
         if (occurredAt.isBefore(startsAt) || occurredAt.isAfter(endsAt)) {
-            throw error(UNPROCESSABLE_ENTITY); // Outside offering window!
+            throw error(UNPROCESSABLE_ENTITY);
         }
 
         String locCtx = string(win, "location_type");
@@ -869,20 +995,20 @@ class TripOperationsService {
         }
 
         UUID id = UUID.randomUUID();
-        Instant now = clock.now();
         try {
             store.jdbc.update("""
                     INSERT INTO casms_core.activity_attendance(
                         id, client_event_id, cruise_id, booking_id, booking_passenger_id, entitlement_id,
                         cruise_offering_id, offering_window_id, location_context, cruise_port_id,
-                        attendance_status, actor_user_id, occurred_at, received_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ATTENDED', ?, ?, ?)
+                        attendance_status, actor_user_id, payload_fingerprint, occurred_at, received_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ATTENDED', ?, ?, ?, ?)
                     """, id, req.clientEventId(), cruiseId, bookingId, passengerId, entitlementId,
                     req.cruiseOfferingId(), req.offeringWindowId(), locCtx, portId,
-                    actorUserId, Timestamp.from(occurredAt), Timestamp.from(now));
+                    actorUserId, fp, Timestamp.from(occurredAt), Timestamp.from(now));
         } catch (DataIntegrityViolationException ex) {
-            throw error(CONFLICT); // Duplicate attendance in same window
+            throw error(CONFLICT);
         }
+        offlineSync.onOnlineOperationalEventRecorded(cruiseId, "HUMAN", null, actorUserId, now);
         return attendanceView(store.one("SELECT * FROM casms_core.activity_attendance WHERE id = ?", id));
     }
 

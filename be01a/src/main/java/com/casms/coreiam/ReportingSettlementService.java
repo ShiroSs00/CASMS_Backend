@@ -187,8 +187,10 @@ class ReportingSettlementService {
             actions.add("Complete cruise operations before generating or finalizing supplier settlements");
         }
         // CLEAN-07 (C07-F12): Enforce voyage data synchronization closure & expected source reconciliation
+        // R01: Missing synchronization state MUST NOT be silently interpreted as completed synchronization!
         var syncStates = store.jdbc.queryForList(
-                "SELECT sync_status FROM casms_core.cruise_sync_state WHERE cruise_id = ?", cruiseId);
+                "SELECT sync_status, source_inventory_status FROM casms_core.cruise_sync_state WHERE cruise_id = ?", cruiseId);
+        int totalSources = countInt("SELECT count(*) FROM casms_core.cruise_sync_source WHERE cruise_id = ?", cruiseId);
         int missingSources = countInt(
                 "SELECT count(*) FROM casms_core.cruise_sync_source WHERE cruise_id = ? AND source_status <> 'RECONCILED'",
                 cruiseId);
@@ -196,11 +198,21 @@ class ReportingSettlementService {
             blockers.add("MISSING_EXPECTED_OFFLINE_SOURCES:" + missingSources);
             actions.add("Reconcile final manifests for all expected offline POS/capture sources");
         }
-        if (!syncStates.isEmpty()) {
+        if (syncStates.isEmpty()) {
+            blockers.add("MISSING_SYNC_STATE");
+            actions.add("Confirm expected capture source inventory and complete voyage synchronization before settlement");
+        } else {
             String syncStatus = string(syncStates.getFirst(), "sync_status");
-            if (!"CLOSED".equals(syncStatus)) {
-                blockers.add("VOYAGE_SYNC_NOT_CLOSED:" + syncStatus);
-                actions.add("Close voyage offline data synchronization before generating or finalizing settlements");
+            String invStatus = string(syncStates.getFirst(), "source_inventory_status");
+            if (!"LEGACY_PRE_V36".equals(invStatus)) {
+                if (totalSources == 0 && !"VERIFIED_ZERO_SOURCES".equals(invStatus)) {
+                    blockers.add("ZERO_SOURCES_NOT_CONFIRMED");
+                    actions.add("Explicitly confirm zero-source voyage preparation before closing synchronization");
+                }
+                if (!"CLOSED".equals(syncStatus)) {
+                    blockers.add("VOYAGE_SYNC_NOT_CLOSED:" + syncStatus);
+                    actions.add("Close voyage offline data synchronization before generating or finalizing settlements");
+                }
             }
         }
         int openReviews = countInt(
@@ -268,7 +280,8 @@ class ReportingSettlementService {
     @Transactional
     List<SupplierSettlementView> generateCruiseSettlements(CorePrincipal actor, UUID cruiseId) {
         store.authorize(actor, FINANCE_OFFICER);
-        // Serialize concurrent Finance Officers generating settlements for the same cruise
+        // R06: Consistent cruise-level concurrency lock (same order as finalizeSettlement, closeCruiseSync, reopenCruiseSync!)
+        store.one("SELECT id FROM casms_core.cruise WHERE id = ? FOR UPDATE", cruiseId);
         store.jdbc.queryForObject(
                 "SELECT pg_advisory_xact_lock(hashtextextended('casms-settlement-cruise:' || ?, 0))",
                 Object.class, cruiseId.toString());
