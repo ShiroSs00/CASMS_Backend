@@ -1,0 +1,8 @@
+guard_name,table_or_scope,enforcement_layer,purpose
+cruise_sync_audit_event_immutable,cruise_sync_audit_event,PostgreSQL BEFORE UPDATE/DELETE trigger (guard_be05_append_only),Append-only audit trail for sync inventory, reconciliation, review, closure & reopen
+chk_source_inventory_status,cruise_sync_state.source_inventory_status,PostgreSQL CHECK constraint,Restricts inventory provenance to FROZEN / VERIFIED_ZERO_SOURCES / LEGACY_PRE_V36
+chk_sync_source_origin_kind,cruise_sync_source.origin_kind,PostgreSQL CHECK constraint,Distinguishes PREPARATION_FROZEN from SESSION_REGISTERED sources
+canonical_payload_text,offline_operational_snapshot.canonical_payload,PostgreSQL TEXT column + immutable trigger,Preserves exact canonical JSON byte sequence immune to JSONB key reordering
+payload_fingerprint_columns,service_usage_event / activity_attendance / service_usage_reversal,PostgreSQL varchar(64) + advisory lock,Enforces unified canonical SHA-256 fingerprint across online/offline/reversal
+cruise_row_lock_order,cruise (all sync/ops/settlement mutations),PostgreSQL SELECT ... FOR UPDATE,Eliminates race conditions between settlement generation/finalization and sync reopen/upload
+savepoint_atomic_inbox,syncOfflineBatch,PostgreSQL SAVEPOINT (canonical + inbox inside savepoint),Ensures atomic canonical+inbox persistence and guarded rollback-before-release

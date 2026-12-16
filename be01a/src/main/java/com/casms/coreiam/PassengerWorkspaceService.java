@@ -599,16 +599,20 @@ class PassengerWorkspaceService {
         }
         if ("COMPLETED".equals(cruiseStatus)) {
             var states = jdbc.queryForList(
-                    "SELECT sync_status FROM casms_core.cruise_sync_state WHERE cruise_id = ?", cruiseId);
+                    "SELECT sync_status, source_inventory_status FROM casms_core.cruise_sync_state WHERE cruise_id = ?", cruiseId);
             if (!states.isEmpty()) {
                 String st = string(states.getFirst(), "sync_status");
+                String inv = string(states.getFirst(), "source_inventory_status");
+                if ("LEGACY_PRE_V36".equals(inv)) {
+                    return hasEvents ? "COMPLETED_VOYAGE" : "COMPLETED_NO_RECORDED_EVENTS";
+                }
                 return switch (st) {
                     case "CLOSED" -> "SYNCHRONIZED_AND_CLOSED";
                     case "REVIEW_REQUIRED" -> "UNDER_RECONCILIATION";
                     default -> "COMPLETED_AWAITING_POS_SYNC";
                 };
             }
-            return hasEvents ? "COMPLETED_VOYAGE" : "COMPLETED_NO_RECORDED_EVENTS";
+            return "COMPLETED_SYNC_STATUS_UNKNOWN";
         }
         return "NO_RECORDED_EVENTS_SYNC_UNKNOWN";
     }

@@ -8,7 +8,10 @@ import java.util.UUID;
 final class OfflineSyncDtos {
     private OfflineSyncDtos() {}
 
-    // --- CLEAN-07A: Operational Snapshot ---
+    // --- CLEAN-07A & R08: Operational Snapshot & Public Key Verification ---
+    record SnapshotPublicKeyView(
+            String keyId, String algorithm, String format, String publicKeyBase64) {}
+
     record SnapshotMenuItem(UUID productId, String displayName, String portionDescription, boolean enabled) {}
 
     record SnapshotWindow(UUID windowId, int seq, UUID cruisePortId, Instant startsAt, Instant endsAt, int capacity) {}
@@ -18,8 +21,9 @@ final class OfflineSyncDtos {
             String locationType, UUID shipAreaId, UUID menuId,
             List<SnapshotMenuItem> menuItems, List<SnapshotWindow> windows) {}
 
+    // R08 PII audit: retains ONLY operational identifiers + initials (no raw fullName, no bookingId, no email/phone/DOB)
     record SnapshotPassengerEntry(
-            UUID bookingPassengerId, UUID bookingId, String fullName,
+            UUID bookingPassengerId, String displayInitials,
             String checkinStatus, String qrTokenHash, Instant qrIssuedAt, Instant qrExpiresAt,
             List<UUID> eligibleCruiseOfferingIds) {}
 
@@ -36,10 +40,11 @@ final class OfflineSyncDtos {
             UUID cruiseId, UUID shipId, String actorType, UUID deviceId, UUID actorUserId,
             UUID posPlacementId, Instant issuedAt,
             Instant captureValidFrom, Instant captureValidUntil, Instant uploadValidUntil,
-            String payloadChecksum, String serverSignature,
+            String payloadChecksum, String signatureAlgorithm, String signingKeyId,
+            String serverSignature,
             @JsonRawValue String payloadJson) {}
 
-    // --- CLEAN-07B: Final Source Manifest Reconciliation ---
+    // --- CLEAN-07B & R02: Final Source Manifest Reconciliation ---
     record SourceCompletionRequest(
             String sessionToken,
             Integer declaredEventCount,
@@ -50,15 +55,16 @@ final class OfflineSyncDtos {
             String sourceStatus, int declaredEventCount, int reconciledEventCount,
             String manifestChecksum, Instant acknowledgedAt, String cruiseSyncStatus) {}
 
-    // --- CLEAN-07B: Voyage Sync Status & Data Closure ---
+    // --- CLEAN-07B & R01: Voyage Sync Status, Zero-Source Confirmation & Data Closure ---
     record SyncSourceSummary(
-            UUID sourceId, String sourceType, UUID deviceId, UUID actorUserId,
+            UUID sourceId, String sourceType, String originKind, UUID deviceId, UUID actorUserId,
             UUID latestSessionId, UUID latestSnapshotId, String sourceStatus,
             Integer declaredEventCount, String manifestChecksum,
             Instant acknowledgedAt, String diagnosticNote) {}
 
     record CruiseSyncStatusView(
             UUID cruiseId, String cruiseCode, String cruiseStatus, String syncStatus,
+            String sourceInventoryStatus,
             int expectedSourceCount, int reconciledSourceCount, int missingSourceCount,
             int openReviewCount, int acceptedOfflineCount, int rejectedOfflineCount,
             boolean eligibleToClose, List<String> closureBlockers,
@@ -68,6 +74,7 @@ final class OfflineSyncDtos {
 
     record CruiseSyncCloseRequest(String note) {}
     record CruiseSyncReopenRequest(String reason) {}
+    record ZeroSourceConfirmRequest(String note) {}
     record SourceDiagnosticRequest(String note) {}
 
     // --- CLEAN-07B: Offline Review Workspace ---

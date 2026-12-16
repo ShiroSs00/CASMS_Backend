@@ -311,9 +311,11 @@
 ### CLEAN-07 — Offline Operational Snapshot, Post-Voyage Sync, Review & Data Closure (9 operations, total 290)
 | Method | Path | Sequence Diagram |
 |---|---|---|
+| GET | /api/offline/snapshots/public-key | [clean07-01](clean07-01-offline-ops-sync-closure.md) |
 | GET | /api/offline/snapshots/current | [clean07-01](clean07-01-offline-ops-sync-closure.md) |
 | POST | /api/offline/sources/acknowledge | [clean07-01](clean07-01-offline-ops-sync-closure.md) |
 | GET | /api/cruises/{id}/sync-status | [clean07-01](clean07-01-offline-ops-sync-closure.md) |
+| POST | /api/cruises/{id}/sync/confirm-zero-sources | [clean07-01](clean07-01-offline-ops-sync-closure.md) |
 | POST | /api/cruises/{id}/sync/sources/{sourceId}/diagnostic | [clean07-01](clean07-01-offline-ops-sync-closure.md) |
 | GET | /api/cruises/{id}/offline-reviews | [clean07-01](clean07-01-offline-ops-sync-closure.md) |
 | GET | /api/cruises/{id}/offline-reviews/{reviewId} | [clean07-01](clean07-01-offline-ops-sync-closure.md) |

@@ -14874,6 +14874,32 @@
           }
         }
       }
+    },
+    "/api/offline/snapshots/public-key": {
+      "get": {
+        "tags": [
+          "Offline Operations & Sync"
+        ],
+        "summary": "Get Ed25519 public key for offline POS snapshot signature verification (CLEAN-07.1 R08)",
+        "responses": {
+          "200": {
+            "description": "Ed25519 SPKI public key"
+          }
+        }
+      }
+    },
+    "/api/cruises/{id}/sync/confirm-zero-sources": {
+      "post": {
+        "tags": [
+          "Offline Operations & Sync"
+        ],
+        "summary": "Explicitly confirm zero expected offline sources for a voyage (CLEAN-07.1 R01)",
+        "responses": {
+          "200": {
+            "description": "Zero-source inventory confirmed"
+          }
+        }
+      }
     }
   },
   "components": {

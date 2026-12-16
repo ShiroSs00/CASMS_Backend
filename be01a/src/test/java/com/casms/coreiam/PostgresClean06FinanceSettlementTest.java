@@ -328,6 +328,11 @@ class PostgresClean06FinanceSettlementTest {
             expect("POST", "/api/cruises/" + g.cruiseId() + "/costs/" + costId + "/verify",
                     g.fin1(), Map.of("revision", sub.path("revision").asLong(), "note", "Verified"), 200);
         }
+        // R01: Explicitly confirm zero-source voyage & close voyage synchronization before finance settlement
+        expect("POST", "/api/cruises/" + g.cruiseId() + "/sync/confirm-zero-sources",
+                g.ops(), Map.of("note", "No onboard POS devices assigned to golden finance cruise"), 200);
+        expect("POST", "/api/cruises/" + g.cruiseId() + "/sync/close",
+                g.ops(), Map.of("note", "Golden finance cruise sync closed"), 200);
     }
 
     @Test

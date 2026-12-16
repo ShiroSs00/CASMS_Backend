@@ -10,20 +10,6 @@ jobs:
   fresh-postgres:
     runs-on: ubuntu-latest
     timeout-minutes: 25
-    services:
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_DB: casms_ci
-          POSTGRES_USER: casms_ci
-          POSTGRES_PASSWORD: ci-casms-${{ github.run_id }}-${{ github.run_attempt }}
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd pg_isready
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 12
     env:
       DB_URL: jdbc:postgresql://127.0.0.1:5432/casms_ci?stringtype=unspecified
       DB_USERNAME: casms_ci
@@ -42,6 +28,19 @@ jobs:
           distribution: temurin
           java-version: '21'
           cache: maven
+      - name: Install and start official PostgreSQL 16 (Ubuntu APT, zero Docker Hub dependency)
+        run: |
+          set -euo pipefail
+          sudo apt-get update -o Acquire::Retries=3
+          sudo apt-get install -y -o Acquire::Retries=3 postgresql-16 postgresql-client-16
+          sudo pg_ctlcluster 16 main start || sudo pg_ctlcluster 16 main restart
+          for i in $(seq 1 15); do
+            if pg_isready -h 127.0.0.1 -p 5432; then break; fi
+            sleep 1
+          done
+          sudo -u postgres psql -tAc "SELECT version();" | grep -q "PostgreSQL 16"
+          sudo -u postgres psql -c "CREATE ROLE casms_ci LOGIN PASSWORD '${DB_PASSWORD}';"
+          sudo -u postgres psql -c "CREATE DATABASE casms_ci OWNER casms_ci;"
       - name: Focused database and HR regression tests
         run: mvn -B '-Dtest=MigrationChecksumLockTest,EmployeeRosterServiceTest,EmployeeHttpContractTest,PosInventoryServiceTest,PosInventoryHttpContractTest,PortHttpContractTest' test
       - name: Build packaged Backend

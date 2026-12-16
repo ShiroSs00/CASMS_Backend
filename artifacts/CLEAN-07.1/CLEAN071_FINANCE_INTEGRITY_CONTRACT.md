@@ -1,0 +1,7 @@
+# CLEAN-07.1 Finance & Operational Immutability Contract (R01 & R06)
+
+- **Consistent Lock Ordering:** Every operational mutation (`executeServiceUsage`, `executeAttendance`, `reverseServiceUsage`, `syncOfflineBatch`, `acknowledgeSourceCompletion`, `resolveOfflineReview`, `closeCruiseSync`, `reopenCruiseSync`, `markSourceDiagnostic`, `confirmZeroSources`) and Finance settlement lifecycle command (`generateCruiseSettlements`, `finalizeSettlement`) acquires `SELECT ... FROM casms_core.cruise WHERE id = ? FOR UPDATE` FIRST.
+- **Unified Readiness Gate:** Both `generateCruiseSettlements()` and `finalizeSettlement()` evaluate `evaluateSettlementReadinessInternal()`, blocking on `MISSING_SYNC_STATE`, `ZERO_SOURCES_NOT_CONFIRMED`, `VOYAGE_SYNC_NOT_CLOSED`, `MISSING_EXPECTED_OFFLINE_SOURCES`, and `OPEN_OFFLINE_REVIEWS`.
+- **Post-Closure Immutability:** Once `sync_status = 'CLOSED'`, new online usages, attendances, reversals, offline events, and review resolutions return `409 Conflict`. Re-closing an already `CLOSED` voyage is idempotent without overwriting original `closed_at`/`closed_by`/`closure_note`.
+- **Post-Finalization Immutability:** Once any `supplier_settlement` for the cruise is `FINALIZED` or `PAID`, `reopenCruiseSync` and `resolveOfflineReview` are hard-blocked (`409 Conflict`).
+- **Append-Only Audit:** All inventory freezes, zero-source confirmations, source acknowledgments/invalidations, diagnostics, review resolutions, closures, and reopens are recorded in `casms_core.cruise_sync_audit_event` (protected by `guard_be05_append_only()`).

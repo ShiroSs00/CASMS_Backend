@@ -128,6 +128,7 @@ class PostgresTripOperationsTest {
         JsonNode paxList = confirmedBooking.path("passengers");
         assertThat(paxList.size()).isEqualTo(60);
 
+        clock.setFixed(Instant.parse("2027-07-10T03:05:00Z"));
         String lastUsageId = null;
         for (int i = 0; i < 54; i++) {
             String pid = paxList.get(i).path("id").asText();
@@ -272,6 +273,7 @@ class PostgresTripOperationsTest {
         expect("POST", "/api/cruises/" + fx.cruiseId() + "/passengers/" + p1 + "/check-in", fx.staff(), Map.of(), 409);
 
         // 3. Activity attendance inside window (201), duplicate in same window (409), outside window (422)
+        clock.setFixed(Instant.parse("2027-07-10T04:35:00Z"));
         expect("POST", "/api/cruises/" + fx.cruiseId() + "/attendance", fx.asm(), Map.of(
                 "clientEventId", UUID.randomUUID().toString(),
                 "cruiseOfferingId", fx.commCruiseOfferingId().toString(),
@@ -297,18 +299,19 @@ class PostgresTripOperationsTest {
                 Map.of("cruiseId", fx.cruiseId().toString(), "ttlHours", 48), 201);
         String sessToken = offSess.path("sessionToken").asText();
 
+        clock.setFixed(Instant.parse("2027-07-10T04:40:00Z"));
         UUID evOk = UUID.randomUUID();
         UUID evBad = UUID.randomUUID();
         var batch1 = expectWithHeader("POST", "/api/offline/sync-batch", null,
                 Map.of("X-Pos-Device-Token", activeToken),
                 Map.of("sessionToken", sessToken, "events", List.of(
                         Map.of("clientEventId", evOk.toString(), "eventType", "SERVICE_USAGE",
-                                "occurredAt", "2027-07-10T03:30:00Z",
+                                "occurredAt", "2027-07-10T04:36:00Z",
                                 "cruiseOfferingId", fx.commCruiseOfferingId().toString(),
                                 "qrToken", qr1.path("qrToken").asText(),
                                 "items", List.of(Map.of("productId", fx.productId().toString(), "quantity", 2))),
                         Map.of("clientEventId", evBad.toString(), "eventType", "SERVICE_USAGE",
-                                "occurredAt", "2027-07-10T03:31:00Z",
+                                "occurredAt", "2027-07-10T04:37:00Z",
                                 "cruiseOfferingId", fx.commCruiseOfferingId().toString(),
                                 "qrToken", qr2.path("qrToken").asText(), // p2 NOT checked in -> REJECTED!
                                 "items", List.of(Map.of("productId", fx.productId().toString(), "quantity", 1))))), 200);
@@ -320,7 +323,7 @@ class PostgresTripOperationsTest {
                 Map.of("X-Pos-Device-Token", activeToken),
                 Map.of("sessionToken", sessToken, "events", List.of(
                         Map.of("clientEventId", evOk.toString(), "eventType", "SERVICE_USAGE",
-                                "occurredAt", "2027-07-10T03:30:00Z",
+                                "occurredAt", "2027-07-10T04:36:00Z",
                                 "cruiseOfferingId", fx.commCruiseOfferingId().toString(),
                                 "qrToken", qr1.path("qrToken").asText(),
                                 "items", List.of(Map.of("productId", fx.productId().toString(), "quantity", 2))))), 200);
@@ -374,12 +377,12 @@ class PostgresTripOperationsTest {
                 Map.of("X-Pos-Device-Token", activeToken),
                 Map.of("sessionToken", sessToken, "events", List.of(
                         Map.of("clientEventId", UUID.randomUUID().toString(), "eventType", "SERVICE_USAGE",
-                                "occurredAt", "2027-07-10T03:45:00Z",
+                                "occurredAt", "2027-07-10T04:45:00Z",
                                 "cruiseOfferingId", fx.commCruiseOfferingId().toString(),
                                 "qrToken", qr1Fresh.path("qrToken").asText(),
                                 "items", List.of(Map.of("productId", fx.productId().toString(), "quantity", 1))),
                         Map.of("clientEventId", UUID.randomUUID().toString(), "eventType", "SERVICE_USAGE",
-                                "occurredAt", "2027-07-10T03:46:00Z",
+                                "occurredAt", "2027-07-10T04:46:00Z",
                                 "cruiseOfferingId", fx.commCruiseOfferingId().toString(),
                                 "qrToken", qr1.path("qrToken").asText(),
                                 "items", List.of(Map.of("productId", fx.productId().toString(), "quantity", 1))))), 200);
