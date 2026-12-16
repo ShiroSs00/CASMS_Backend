@@ -1,0 +1,293 @@
+http_method,route,allowed_principals,scope_note,read_write
+GET,/api/admin/users,ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,READ
+POST,/api/admin/users,ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,WRITE
+POST,/api/admin/users/{id}/disable,ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,WRITE
+POST,/api/admin/users/{id}/enable,ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,WRITE
+POST,/api/admin/users/{id}/reset,ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,WRITE
+PUT,/api/admin/users/{id}/role,ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,WRITE
+GET,/api/assignments/candidates,ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,READ
+POST,/api/auth/activate,PUBLIC|AUTHENTICATED,IAM & Authentication,WRITE
+POST,/api/auth/activate-passenger,PUBLIC|AUTHENTICATED,IAM & Authentication,WRITE
+POST,/api/auth/activate-passenger/resend,PUBLIC|AUTHENTICATED,IAM & Authentication,WRITE
+POST,/api/auth/change-password,PUBLIC|AUTHENTICATED,IAM & Authentication,WRITE
+POST,/api/auth/forgot-password,PUBLIC|AUTHENTICATED,IAM & Authentication,WRITE
+POST,/api/auth/login,PUBLIC|AUTHENTICATED,IAM & Authentication,WRITE
+GET,/api/auth/me,PUBLIC|AUTHENTICATED,IAM & Authentication,READ
+POST,/api/auth/register,PUBLIC|AUTHENTICATED,IAM & Authentication,WRITE
+POST,/api/auth/register-phone,PUBLIC|AUTHENTICATED,IAM & Authentication,WRITE
+POST,/api/auth/reset-password,PUBLIC|AUTHENTICATED,IAM & Authentication,WRITE
+POST,/api/bookings,PASSENGER|OPERATIONS_MANAGER|STAFF_MANAGER|FINANCE_OFFICER,Booking & Payment,WRITE
+GET,/api/bookings/me,PASSENGER|OPERATIONS_MANAGER|STAFF_MANAGER|FINANCE_OFFICER,Booking & Payment,READ
+GET,/api/bookings/{id},PASSENGER|OPERATIONS_MANAGER|STAFF_MANAGER|FINANCE_OFFICER,Booking & Payment,READ
+POST,/api/bookings/{id}/cancel,PASSENGER|OPERATIONS_MANAGER|STAFF_MANAGER|FINANCE_OFFICER,Booking & Payment,WRITE
+GET,/api/bookings/{id}/entitlements,PASSENGER|OPERATIONS_MANAGER|STAFF_MANAGER|FINANCE_OFFICER,Booking & Payment,READ
+POST,/api/bookings/{id}/passengers/{passengerId}/qr,PASSENGER|OPERATIONS_MANAGER|STAFF_MANAGER|FINANCE_OFFICER,Booking & Payment,WRITE
+POST,/api/bookings/{id}/passengers/{passengerId}/qr/revoke,PASSENGER|OPERATIONS_MANAGER|STAFF_MANAGER|FINANCE_OFFICER,Booking & Payment,WRITE
+GET,/api/bookings/{id}/provisioning-status,PASSENGER|OPERATIONS_MANAGER|STAFF_MANAGER|FINANCE_OFFICER,Booking & Payment,READ
+GET,/api/cabin-types,ADMIN|SHIP_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER,"Fleet, Ship Models, Areas & POS",READ
+POST,/api/cabin-types,ADMIN|SHIP_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER,"Fleet, Ship Models, Areas & POS",WRITE
+PATCH,/api/cabin-types/{id},ADMIN|SHIP_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER,"Fleet, Ship Models, Areas & POS",WRITE
+GET,/api/cruise-templates,ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,READ
+POST,/api/cruise-templates,ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,WRITE
+GET,/api/cruise-templates/{id},ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,READ
+PATCH,/api/cruise-templates/{id},ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,WRITE
+POST,/api/cruise-templates/{id}/materialize-preview,ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,WRITE
+POST,/api/cruise-templates/{id}/retire,ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,WRITE
+GET,/api/cruise-templates/{id}/versions,ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,READ
+POST,/api/cruise-templates/{id}/versions,ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,WRITE
+GET,/api/cruise-templates/{id}/versions/{versionId},ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,READ
+POST,/api/cruise-templates/{id}/versions/{versionId}/retire,ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,WRITE
+GET,/api/cruises,CRUISE_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER|STAFF_MANAGER|SHIP_MANAGER|FINANCE_OFFICER,Cruise Planning & Operations,READ
+POST,/api/cruises,CRUISE_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER|STAFF_MANAGER|SHIP_MANAGER|FINANCE_OFFICER,Cruise Planning & Operations,WRITE
+GET,/api/cruises/{cruiseId}/costs/{costId}/history,FINANCE_OFFICER|OPERATIONS_MANAGER,Finance & Settlement,READ
+POST,/api/cruises/{cruiseId}/costs/{costId}/return,FINANCE_OFFICER|OPERATIONS_MANAGER,Finance & Settlement,WRITE
+POST,/api/cruises/{cruiseId}/costs/{costId}/submit-actual,FINANCE_OFFICER|OPERATIONS_MANAGER,Finance & Settlement,WRITE
+POST,/api/cruises/{cruiseId}/costs/{costId}/verify,FINANCE_OFFICER|OPERATIONS_MANAGER,Finance & Settlement,WRITE
+GET,/api/cruises/{id},CRUISE_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER|STAFF_MANAGER|SHIP_MANAGER|FINANCE_OFFICER,Cruise Planning & Operations,READ
+PATCH,/api/cruises/{id},CRUISE_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER|STAFF_MANAGER|SHIP_MANAGER|FINANCE_OFFICER,Cruise Planning & Operations,WRITE
+GET,/api/cruises/{id}/actual-itinerary,CRUISE_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER|STAFF_MANAGER|SHIP_MANAGER|FINANCE_OFFICER,Cruise Planning & Operations,READ
+POST,/api/cruises/{id}/approve,CRUISE_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER|STAFF_MANAGER|SHIP_MANAGER|FINANCE_OFFICER,Cruise Planning & Operations,WRITE
+GET,/api/cruises/{id}/assignments,CRUISE_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER|STAFF_MANAGER|SHIP_MANAGER|FINANCE_OFFICER,Cruise Planning & Operations,READ
+POST,/api/cruises/{id}/attendance,CRUISE_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER|STAFF_MANAGER|SHIP_MANAGER|FINANCE_OFFICER,Cruise Planning & Operations,WRITE
+PUT,/api/cruises/{id}/cabin-prices,CRUISE_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER|STAFF_MANAGER|SHIP_MANAGER|FINANCE_OFFICER,Cruise Planning & Operations,WRITE
+DELETE,/api/cruises/{id}/cabin-prices/{cabinTypeId},CRUISE_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER|STAFF_MANAGER|SHIP_MANAGER|FINANCE_OFFICER,Cruise Planning & Operations,WRITE
+GET,/api/cruises/{id}/cabins,CRUISE_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER|STAFF_MANAGER|SHIP_MANAGER|FINANCE_OFFICER,Cruise Planning & Operations,READ
+POST,/api/cruises/{id}/cabins/reconcile,CRUISE_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER|STAFF_MANAGER|SHIP_MANAGER|FINANCE_OFFICER,Cruise Planning & Operations,WRITE
+POST,/api/cruises/{id}/cancel,CRUISE_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER|STAFF_MANAGER|SHIP_MANAGER|FINANCE_OFFICER,Cruise Planning & Operations,WRITE
+POST,/api/cruises/{id}/complete,CRUISE_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER|STAFF_MANAGER|SHIP_MANAGER|FINANCE_OFFICER,Cruise Planning & Operations,WRITE
+GET,/api/cruises/{id}/costs,FINANCE_OFFICER|OPERATIONS_MANAGER,Finance & Settlement,READ
+POST,/api/cruises/{id}/costs,FINANCE_OFFICER|OPERATIONS_MANAGER,Finance & Settlement,WRITE
+DELETE,/api/cruises/{id}/costs/{costId},FINANCE_OFFICER|OPERATIONS_MANAGER,Finance & Settlement,WRITE
+GET,/api/cruises/{id}/costs/{costId},FINANCE_OFFICER|OPERATIONS_MANAGER,Finance & Settlement,READ
+PATCH,/api/cruises/{id}/costs/{costId},FINANCE_OFFICER|OPERATIONS_MANAGER,Finance & Settlement,WRITE
+PUT,/api/cruises/{id}/costs/{costId}/actual,FINANCE_OFFICER|OPERATIONS_MANAGER,Finance & Settlement,WRITE
+GET,/api/cruises/{id}/departure-readiness,CRUISE_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER|STAFF_MANAGER|SHIP_MANAGER|FINANCE_OFFICER,Cruise Planning & Operations,READ
+POST,/api/cruises/{id}/economics,CRUISE_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER|STAFF_MANAGER|SHIP_MANAGER|FINANCE_OFFICER,Cruise Planning & Operations,WRITE
+GET,/api/cruises/{id}/inspection,CRUISE_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER|STAFF_MANAGER|SHIP_MANAGER|FINANCE_OFFICER,Cruise Planning & Operations,READ
+PUT,/api/cruises/{id}/inspection/items,CRUISE_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER|STAFF_MANAGER|SHIP_MANAGER|FINANCE_OFFICER,Cruise Planning & Operations,WRITE
+GET,/api/cruises/{id}/itinerary,CRUISE_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER|STAFF_MANAGER|SHIP_MANAGER|FINANCE_OFFICER,Cruise Planning & Operations,READ
+PUT,/api/cruises/{id}/itinerary,CRUISE_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER|STAFF_MANAGER|SHIP_MANAGER|FINANCE_OFFICER,Cruise Planning & Operations,WRITE
+POST,/api/cruises/{id}/itinerary/insert-stop-preview,CRUISE_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER|STAFF_MANAGER|SHIP_MANAGER|FINANCE_OFFICER,Cruise Planning & Operations,WRITE
+POST,/api/cruises/{id}/itinerary/preview,CRUISE_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER|STAFF_MANAGER|SHIP_MANAGER|FINANCE_OFFICER,Cruise Planning & Operations,WRITE
+PUT,/api/cruises/{id}/manager,CRUISE_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER|STAFF_MANAGER|SHIP_MANAGER|FINANCE_OFFICER,Cruise Planning & Operations,WRITE
+POST,/api/cruises/{id}/offering-window-preview,CRUISE_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER|STAFF_MANAGER|SHIP_MANAGER|FINANCE_OFFICER,Cruise Planning & Operations,WRITE
+GET,/api/cruises/{id}/offerings,CRUISE_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER|STAFF_MANAGER|SHIP_MANAGER|FINANCE_OFFICER,Cruise Planning & Operations,READ
+POST,/api/cruises/{id}/offerings,CRUISE_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER|STAFF_MANAGER|SHIP_MANAGER|FINANCE_OFFICER,Cruise Planning & Operations,WRITE
+DELETE,/api/cruises/{id}/offerings/{offeringId},CRUISE_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER|STAFF_MANAGER|SHIP_MANAGER|FINANCE_OFFICER,Cruise Planning & Operations,WRITE
+GET,/api/cruises/{id}/offerings/{offeringId},CRUISE_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER|STAFF_MANAGER|SHIP_MANAGER|FINANCE_OFFICER,Cruise Planning & Operations,READ
+PATCH,/api/cruises/{id}/offerings/{offeringId},CRUISE_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER|STAFF_MANAGER|SHIP_MANAGER|FINANCE_OFFICER,Cruise Planning & Operations,WRITE
+POST,/api/cruises/{id}/offerings/{offeringId}/windows,CRUISE_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER|STAFF_MANAGER|SHIP_MANAGER|FINANCE_OFFICER,Cruise Planning & Operations,WRITE
+GET,/api/cruises/{id}/offline-reviews,CRUISE_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER|STAFF_MANAGER|SHIP_MANAGER|FINANCE_OFFICER,Cruise Planning & Operations,READ
+GET,/api/cruises/{id}/offline-reviews/{reviewId},CRUISE_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER|STAFF_MANAGER|SHIP_MANAGER|FINANCE_OFFICER,Cruise Planning & Operations,READ
+POST,/api/cruises/{id}/offline-reviews/{reviewId}/resolve,CRUISE_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER|STAFF_MANAGER|SHIP_MANAGER|FINANCE_OFFICER,Cruise Planning & Operations,WRITE
+GET,/api/cruises/{id}/packages,CRUISE_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER|STAFF_MANAGER|SHIP_MANAGER|FINANCE_OFFICER,Cruise Planning & Operations,READ
+POST,/api/cruises/{id}/packages,CRUISE_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER|STAFF_MANAGER|SHIP_MANAGER|FINANCE_OFFICER,Cruise Planning & Operations,WRITE
+DELETE,/api/cruises/{id}/packages/{packageId},CRUISE_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER|STAFF_MANAGER|SHIP_MANAGER|FINANCE_OFFICER,Cruise Planning & Operations,WRITE
+GET,/api/cruises/{id}/packages/{packageId},CRUISE_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER|STAFF_MANAGER|SHIP_MANAGER|FINANCE_OFFICER,Cruise Planning & Operations,READ
+PATCH,/api/cruises/{id}/packages/{packageId},CRUISE_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER|STAFF_MANAGER|SHIP_MANAGER|FINANCE_OFFICER,Cruise Planning & Operations,WRITE
+POST,/api/cruises/{id}/passengers/{passengerId}/check-in,CRUISE_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER|STAFF_MANAGER|SHIP_MANAGER|FINANCE_OFFICER,Cruise Planning & Operations,WRITE
+PUT,/api/cruises/{id}/ports,CRUISE_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER|STAFF_MANAGER|SHIP_MANAGER|FINANCE_OFFICER,Cruise Planning & Operations,WRITE
+GET,/api/cruises/{id}/readiness,CRUISE_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER|STAFF_MANAGER|SHIP_MANAGER|FINANCE_OFFICER,Cruise Planning & Operations,READ
+GET,/api/cruises/{id}/regulations,CRUISE_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER|STAFF_MANAGER|SHIP_MANAGER|FINANCE_OFFICER,Cruise Planning & Operations,READ
+POST,/api/cruises/{id}/reject,CRUISE_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER|STAFF_MANAGER|SHIP_MANAGER|FINANCE_OFFICER,Cruise Planning & Operations,WRITE
+GET,/api/cruises/{id}/review-history,CRUISE_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER|STAFF_MANAGER|SHIP_MANAGER|FINANCE_OFFICER,Cruise Planning & Operations,READ
+POST,/api/cruises/{id}/sale/close,CRUISE_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER|STAFF_MANAGER|SHIP_MANAGER|FINANCE_OFFICER,Cruise Planning & Operations,WRITE
+POST,/api/cruises/{id}/sale/open,CRUISE_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER|STAFF_MANAGER|SHIP_MANAGER|FINANCE_OFFICER,Cruise Planning & Operations,WRITE
+POST,/api/cruises/{id}/sale/suspend,CRUISE_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER|STAFF_MANAGER|SHIP_MANAGER|FINANCE_OFFICER,Cruise Planning & Operations,WRITE
+GET,/api/cruises/{id}/settlement-handoff,FINANCE_OFFICER|OPERATIONS_MANAGER,Finance & Settlement,READ
+POST,/api/cruises/{id}/ship-replacement,CRUISE_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER|STAFF_MANAGER|SHIP_MANAGER|FINANCE_OFFICER,Cruise Planning & Operations,WRITE
+POST,/api/cruises/{id}/ship-replacement/preview,CRUISE_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER|STAFF_MANAGER|SHIP_MANAGER|FINANCE_OFFICER,Cruise Planning & Operations,WRITE
+GET,/api/cruises/{id}/shore-confirmations,CRUISE_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER|STAFF_MANAGER|SHIP_MANAGER|FINANCE_OFFICER,Cruise Planning & Operations,READ
+POST,/api/cruises/{id}/shore-confirmations,CRUISE_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER|STAFF_MANAGER|SHIP_MANAGER|FINANCE_OFFICER,Cruise Planning & Operations,WRITE
+POST,/api/cruises/{id}/shore-confirmations/{confirmationId}/revoke,CRUISE_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER|STAFF_MANAGER|SHIP_MANAGER|FINANCE_OFFICER,Cruise Planning & Operations,WRITE
+POST,/api/cruises/{id}/start,CRUISE_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER|STAFF_MANAGER|SHIP_MANAGER|FINANCE_OFFICER,Cruise Planning & Operations,WRITE
+POST,/api/cruises/{id}/stops/{stopId}/actual-events,CRUISE_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER|STAFF_MANAGER|SHIP_MANAGER|FINANCE_OFFICER,Cruise Planning & Operations,WRITE
+GET,/api/cruises/{id}/stops/{stopId}/eligible-activities,CRUISE_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER|STAFF_MANAGER|SHIP_MANAGER|FINANCE_OFFICER,Cruise Planning & Operations,READ
+POST,/api/cruises/{id}/submit,CRUISE_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER|STAFF_MANAGER|SHIP_MANAGER|FINANCE_OFFICER,Cruise Planning & Operations,WRITE
+GET,/api/cruises/{id}/sync-status,CRUISE_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER|STAFF_MANAGER|SHIP_MANAGER|FINANCE_OFFICER,Cruise Planning & Operations,READ
+POST,/api/cruises/{id}/sync/close,CRUISE_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER|STAFF_MANAGER|SHIP_MANAGER|FINANCE_OFFICER,Cruise Planning & Operations,WRITE
+POST,/api/cruises/{id}/sync/confirm-zero-sources,CRUISE_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER|STAFF_MANAGER|SHIP_MANAGER|FINANCE_OFFICER,Cruise Planning & Operations,WRITE
+POST,/api/cruises/{id}/sync/reopen,CRUISE_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER|STAFF_MANAGER|SHIP_MANAGER|FINANCE_OFFICER,Cruise Planning & Operations,WRITE
+POST,/api/cruises/{id}/sync/sources/{sourceId}/diagnostic,CRUISE_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER|STAFF_MANAGER|SHIP_MANAGER|FINANCE_OFFICER,Cruise Planning & Operations,WRITE
+PUT,/api/cruises/{id}/teams,CRUISE_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER|STAFF_MANAGER|SHIP_MANAGER|FINANCE_OFFICER,Cruise Planning & Operations,WRITE
+DELETE,/api/cruises/{id}/teams/{teamRole},CRUISE_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER|STAFF_MANAGER|SHIP_MANAGER|FINANCE_OFFICER,Cruise Planning & Operations,WRITE
+GET,/api/cruises/{id}/usage-metrics,CRUISE_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER|STAFF_MANAGER|SHIP_MANAGER|FINANCE_OFFICER,Cruise Planning & Operations,READ
+GET,/api/cruises/{id}/weather-references,CRUISE_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER|STAFF_MANAGER|SHIP_MANAGER|FINANCE_OFFICER,Cruise Planning & Operations,READ
+POST,/api/cruises/{id}/weather-references/refresh,CRUISE_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER|STAFF_MANAGER|SHIP_MANAGER|FINANCE_OFFICER,Cruise Planning & Operations,WRITE
+GET,/api/cruises/{id}/weather-reviews,CRUISE_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER|STAFF_MANAGER|SHIP_MANAGER|FINANCE_OFFICER,Cruise Planning & Operations,READ
+POST,/api/cruises/{id}/weather-reviews,CRUISE_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER|STAFF_MANAGER|SHIP_MANAGER|FINANCE_OFFICER,Cruise Planning & Operations,WRITE
+GET,/api/cruises/{id}/windows,CRUISE_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER|STAFF_MANAGER|SHIP_MANAGER|FINANCE_OFFICER,Cruise Planning & Operations,READ
+DELETE,/api/cruises/{id}/windows/{windowId},CRUISE_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER|STAFF_MANAGER|SHIP_MANAGER|FINANCE_OFFICER,Cruise Planning & Operations,WRITE
+PATCH,/api/cruises/{id}/windows/{windowId},CRUISE_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER|STAFF_MANAGER|SHIP_MANAGER|FINANCE_OFFICER,Cruise Planning & Operations,WRITE
+GET,/api/dashboards/admin,ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,READ
+GET,/api/dashboards/cruise-manager,ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,READ
+GET,/api/dashboards/operations,ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,READ
+GET,/api/dashboards/ship-manager,ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,READ
+GET,/api/dashboards/staff-manager,ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,READ
+POST,/api/fleet-capabilities/{userId},ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,WRITE
+DELETE,/api/fleet-capabilities/{userId}/{capability},ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,WRITE
+GET,/api/inspection-checklist-templates,ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,READ
+POST,/api/inspection-checklist-templates,ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,WRITE
+POST,/api/internal/bookings/expire-holds,ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,WRITE
+POST,/api/internal/bookings/{id}/provisioning/retry,ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,WRITE
+GET,/api/internal/cruises/{id}/bookings,ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,READ
+GET,/api/internal/cruises/{id}/finance-summary,ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,READ
+GET,/api/internal/finance/bank-transactions,FINANCE_OFFICER|OPERATIONS_MANAGER,Finance & Settlement,READ
+GET,/api/internal/finance/bank-transactions/{id},FINANCE_OFFICER|OPERATIONS_MANAGER,Finance & Settlement,READ
+GET,/api/internal/finance/costs,FINANCE_OFFICER|OPERATIONS_MANAGER,Finance & Settlement,READ
+GET,/api/internal/finance/cruises/{cruiseId}/settlement-readiness,FINANCE_OFFICER|OPERATIONS_MANAGER,Finance & Settlement,READ
+POST,/api/internal/finance/cruises/{cruiseId}/settlements/generate,FINANCE_OFFICER|OPERATIONS_MANAGER,Finance & Settlement,WRITE
+GET,/api/internal/finance/dashboard,FINANCE_OFFICER|OPERATIONS_MANAGER,Finance & Settlement,READ
+GET,/api/internal/finance/reconciliations/{id},FINANCE_OFFICER|OPERATIONS_MANAGER,Finance & Settlement,READ
+GET,/api/internal/finance/settlements,FINANCE_OFFICER|OPERATIONS_MANAGER,Finance & Settlement,READ
+GET,/api/internal/finance/settlements/{id},FINANCE_OFFICER|OPERATIONS_MANAGER,Finance & Settlement,READ
+POST,/api/internal/finance/settlements/{id}/adjustments,FINANCE_OFFICER|OPERATIONS_MANAGER,Finance & Settlement,WRITE
+POST,/api/internal/finance/settlements/{id}/finalize,FINANCE_OFFICER|OPERATIONS_MANAGER,Finance & Settlement,WRITE
+POST,/api/internal/finance/settlements/{id}/payments,FINANCE_OFFICER|OPERATIONS_MANAGER,Finance & Settlement,WRITE
+GET,/api/internal/finance/supplier-payables,FINANCE_OFFICER|OPERATIONS_MANAGER,Finance & Settlement,READ
+GET,/api/internal/finance/suppliers/{supplierId}/statement,FINANCE_OFFICER|OPERATIONS_MANAGER,Finance & Settlement,READ
+GET,/api/internal/payment-reconciliations,ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,READ
+GET,/api/internal/ship-activities,ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,READ
+POST,/api/internal/ship-activities,ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,WRITE
+GET,/api/internal/ship-activities/{id},ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,READ
+PATCH,/api/internal/ship-activities/{id},ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,WRITE
+POST,/api/internal/ship-activities/{id}/activate,ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,WRITE
+POST,/api/internal/ship-activities/{id}/retire,ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,WRITE
+GET,/api/internal/supplier-dashboards,ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,READ
+GET,/api/internal/suppliers/{supplierId}/dashboard,ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,READ
+GET,/api/offerings/{offeringId}/shore-terms,ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,READ
+POST,/api/offline/sessions,POS_DEVICE|OPERATIONS_MANAGER|STAFF_MANAGER|ACTIVITY_SERVICE_MANAGER,Trip Operations & Offline Sync,WRITE
+GET,/api/offline/snapshots/current,POS_DEVICE|OPERATIONS_MANAGER|STAFF_MANAGER|ACTIVITY_SERVICE_MANAGER,Trip Operations & Offline Sync,READ
+GET,/api/offline/snapshots/public-key,POS_DEVICE|OPERATIONS_MANAGER|STAFF_MANAGER|ACTIVITY_SERVICE_MANAGER,Trip Operations & Offline Sync,READ
+POST,/api/offline/sources/acknowledge,POS_DEVICE|OPERATIONS_MANAGER|STAFF_MANAGER|ACTIVITY_SERVICE_MANAGER,Trip Operations & Offline Sync,WRITE
+POST,/api/offline/sync-batch,POS_DEVICE|OPERATIONS_MANAGER|STAFF_MANAGER|ACTIVITY_SERVICE_MANAGER,Trip Operations & Offline Sync,WRITE
+POST,/api/passenger/me/claims/request,PASSENGER,Passenger Mobile Workspace,WRITE
+POST,/api/passenger/me/claims/verify,PASSENGER,Passenger Mobile Workspace,WRITE
+GET,/api/passenger/me/home,PASSENGER,Passenger Mobile Workspace,READ
+GET,/api/passenger/me/profile,PASSENGER,Passenger Mobile Workspace,READ
+PATCH,/api/passenger/me/profile,PASSENGER,Passenger Mobile Workspace,WRITE
+GET,/api/passenger/me/trips,PASSENGER,Passenger Mobile Workspace,READ
+GET,/api/passenger/me/trips/{bookingId},PASSENGER,Passenger Mobile Workspace,READ
+GET,/api/passenger/me/trips/{bookingId}/ship-map,PASSENGER,Passenger Mobile Workspace,READ
+GET,/api/passenger/me/trips/{bookingId}/ship-map/asset,PASSENGER,Passenger Mobile Workspace,READ
+GET,/api/passenger/me/workspace,PASSENGER,Passenger Mobile Workspace,READ
+POST,/api/payments/sepay/webhook,SEPAY_PROVIDER,Payment Webhook,WRITE
+GET,/api/ports,ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,READ
+POST,/api/ports,ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,WRITE
+GET,/api/ports/{id},ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,READ
+PATCH,/api/ports/{id},ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,WRITE
+GET,/api/ports/{id}/destinations,ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,READ
+POST,/api/ports/{id}/destinations,ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,WRITE
+POST,/api/pos/service-usage,POS_DEVICE|OPERATIONS_MANAGER|STAFF_MANAGER|ACTIVITY_SERVICE_MANAGER,Trip Operations & Offline Sync,WRITE
+POST,/api/pos/service-usage/{usageId}/reverse,POS_DEVICE|OPERATIONS_MANAGER|STAFF_MANAGER|ACTIVITY_SERVICE_MANAGER,Trip Operations & Offline Sync,WRITE
+GET,/api/public/cruises,PUBLIC,Booking & Public Catalog,READ
+GET,/api/public/cruises/{id},PUBLIC,Booking & Public Catalog,READ
+GET,/api/public/cruises/{id}/available-cabins,PUBLIC,Booking & Public Catalog,READ
+POST,/api/public/cruises/{id}/quote,PUBLIC,Booking & Public Catalog,WRITE
+GET,/api/regulations,ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,READ
+POST,/api/regulations,ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,WRITE
+GET,/api/route-legs,ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,READ
+POST,/api/route-legs,ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,WRITE
+POST,/api/route-legs/{id}/retire,ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,WRITE
+GET,/api/ship-models,ADMIN|SHIP_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER,"Fleet, Ship Models, Areas & POS",READ
+POST,/api/ship-models,ADMIN|SHIP_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER,"Fleet, Ship Models, Areas & POS",WRITE
+POST,/api/ship-models/import-bundle,ADMIN|SHIP_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER,"Fleet, Ship Models, Areas & POS",WRITE
+GET,/api/ship-models/{id},ADMIN|SHIP_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER,"Fleet, Ship Models, Areas & POS",READ
+POST,/api/ship-models/{id}/retire,ADMIN|SHIP_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER,"Fleet, Ship Models, Areas & POS",WRITE
+GET,/api/ship-models/{id}/versions,ADMIN|SHIP_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER,"Fleet, Ship Models, Areas & POS",READ
+POST,/api/ship-models/{id}/versions,ADMIN|SHIP_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER,"Fleet, Ship Models, Areas & POS",WRITE
+POST,/api/ship-models/{id}/versions/import-bundle,ADMIN|SHIP_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER,"Fleet, Ship Models, Areas & POS",WRITE
+GET,/api/ship-models/{id}/versions/{versionId},ADMIN|SHIP_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER,"Fleet, Ship Models, Areas & POS",READ
+GET,/api/ship-models/{id}/versions/{versionId}/asset,ADMIN|SHIP_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER,"Fleet, Ship Models, Areas & POS",READ
+GET,/api/ships,ADMIN|SHIP_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER,"Fleet, Ship Models, Areas & POS",READ
+POST,/api/ships,ADMIN|SHIP_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER,"Fleet, Ship Models, Areas & POS",WRITE
+GET,/api/ships/availability,ADMIN|SHIP_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER,"Fleet, Ship Models, Areas & POS",READ
+GET,/api/ships/{id},ADMIN|SHIP_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER,"Fleet, Ship Models, Areas & POS",READ
+PATCH,/api/ships/{id},ADMIN|SHIP_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER,"Fleet, Ship Models, Areas & POS",WRITE
+GET,/api/ships/{id}/areas,ADMIN|SHIP_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER,"Fleet, Ship Models, Areas & POS",READ
+GET,/api/ships/{id}/areas/{areaId},ADMIN|SHIP_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER,"Fleet, Ship Models, Areas & POS",READ
+PATCH,/api/ships/{id}/areas/{areaId},ADMIN|SHIP_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER,"Fleet, Ship Models, Areas & POS",WRITE
+GET,/api/ships/{id}/availability,ADMIN|SHIP_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER,"Fleet, Ship Models, Areas & POS",READ
+GET,/api/ships/{id}/decks,ADMIN|SHIP_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER,"Fleet, Ship Models, Areas & POS",READ
+POST,/api/ships/{id}/decommission,ADMIN|SHIP_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER,"Fleet, Ship Models, Areas & POS",WRITE
+GET,/api/ships/{id}/maintenance-blocks,ADMIN|SHIP_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER,"Fleet, Ship Models, Areas & POS",READ
+POST,/api/ships/{id}/maintenance-blocks,ADMIN|SHIP_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER,"Fleet, Ship Models, Areas & POS",WRITE
+POST,/api/ships/{id}/maintenance-blocks/{blockId}/cancel,ADMIN|SHIP_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER,"Fleet, Ship Models, Areas & POS",WRITE
+GET,/api/ships/{id}/manager/history,ADMIN|SHIP_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER,"Fleet, Ship Models, Areas & POS",READ
+POST,/api/ships/{id}/manager/reassign,ADMIN|SHIP_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER,"Fleet, Ship Models, Areas & POS",WRITE
+GET,/api/ships/{id}/model-binding,ADMIN|SHIP_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER,"Fleet, Ship Models, Areas & POS",READ
+GET,/api/ships/{id}/offering-placements,ADMIN|SHIP_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER,"Fleet, Ship Models, Areas & POS",READ
+POST,/api/ships/{id}/offering-placements,ADMIN|SHIP_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER,"Fleet, Ship Models, Areas & POS",WRITE
+DELETE,/api/ships/{id}/offering-placements/{placementId},ADMIN|SHIP_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER,"Fleet, Ship Models, Areas & POS",WRITE
+GET,/api/ships/{id}/offering-placements/{placementId},ADMIN|SHIP_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER,"Fleet, Ship Models, Areas & POS",READ
+PATCH,/api/ships/{id}/offering-placements/{placementId},ADMIN|SHIP_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER,"Fleet, Ship Models, Areas & POS",WRITE
+POST,/api/ships/{id}/offering-placements/{placementId}/retire,ADMIN|SHIP_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER,"Fleet, Ship Models, Areas & POS",WRITE
+GET,/api/ships/{id}/pos-devices,ADMIN|SHIP_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER,"Fleet, Ship Models, Areas & POS",READ
+POST,/api/ships/{id}/pos-devices,ADMIN|SHIP_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER,"Fleet, Ship Models, Areas & POS",WRITE
+GET,/api/ships/{id}/pos-devices/{deviceId},ADMIN|SHIP_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER,"Fleet, Ship Models, Areas & POS",READ
+PATCH,/api/ships/{id}/pos-devices/{deviceId},ADMIN|SHIP_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER,"Fleet, Ship Models, Areas & POS",WRITE
+GET,/api/ships/{id}/pos-devices/{deviceId}/placements,ADMIN|SHIP_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER,"Fleet, Ship Models, Areas & POS",READ
+POST,/api/ships/{id}/pos-devices/{deviceId}/placements,ADMIN|SHIP_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER,"Fleet, Ship Models, Areas & POS",WRITE
+GET,/api/ships/{id}/pos-placements/{placementId},ADMIN|SHIP_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER,"Fleet, Ship Models, Areas & POS",READ
+GET,/api/ships/{shipId}/cabins,ADMIN|SHIP_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER,"Fleet, Ship Models, Areas & POS",READ
+POST,/api/ships/{shipId}/cabins,ADMIN|SHIP_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER,"Fleet, Ship Models, Areas & POS",WRITE
+PATCH,/api/ships/{shipId}/cabins/{cabinId},ADMIN|SHIP_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER,"Fleet, Ship Models, Areas & POS",WRITE
+POST,/api/ships/{shipId}/pos-devices/{deviceId}/credentials,ADMIN|SHIP_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER,"Fleet, Ship Models, Areas & POS",WRITE
+POST,/api/ships/{shipId}/pos-devices/{deviceId}/credentials/revoke,ADMIN|SHIP_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER,"Fleet, Ship Models, Areas & POS",WRITE
+PUT,/api/ships/{shipId}/pos-devices/{deviceId}/offering-scope,ADMIN|SHIP_MANAGER|OPERATIONS_MANAGER|ACTIVITY_SERVICE_MANAGER,"Fleet, Ship Models, Areas & POS",WRITE
+GET,/api/supplier/me/analytics,SUPPLIER,Supplier Portal & Catalog,READ
+GET,/api/supplier/me/contracts,SUPPLIER,Supplier Portal & Catalog,READ
+GET,/api/supplier/me/contracts/{contractId}/rates,SUPPLIER,Supplier Portal & Catalog,READ
+POST,/api/supplier/me/contracts/{contractId}/rates,SUPPLIER,Supplier Portal & Catalog,WRITE
+GET,/api/supplier/me/cruises/{cruiseId}/service-demand,SUPPLIER,Supplier Portal & Catalog,READ
+GET,/api/supplier/me/dashboard,SUPPLIER,Supplier Portal & Catalog,READ
+GET,/api/supplier/me/menus,SUPPLIER,Supplier Portal & Catalog,READ
+POST,/api/supplier/me/menus,SUPPLIER,Supplier Portal & Catalog,WRITE
+GET,/api/supplier/me/menus/{id},SUPPLIER,Supplier Portal & Catalog,READ
+PATCH,/api/supplier/me/menus/{id},SUPPLIER,Supplier Portal & Catalog,WRITE
+PUT,/api/supplier/me/menus/{id}/items,SUPPLIER,Supplier Portal & Catalog,WRITE
+POST,/api/supplier/me/menus/{id}/publish,SUPPLIER,Supplier Portal & Catalog,WRITE
+POST,/api/supplier/me/menus/{id}/retire,SUPPLIER,Supplier Portal & Catalog,WRITE
+POST,/api/supplier/me/menus/{id}/versions,SUPPLIER,Supplier Portal & Catalog,WRITE
+GET,/api/supplier/me/offerings,SUPPLIER,Supplier Portal & Catalog,READ
+POST,/api/supplier/me/offerings,SUPPLIER,Supplier Portal & Catalog,WRITE
+GET,/api/supplier/me/offerings/{id},SUPPLIER,Supplier Portal & Catalog,READ
+PATCH,/api/supplier/me/offerings/{id},SUPPLIER,Supplier Portal & Catalog,WRITE
+POST,/api/supplier/me/offerings/{id}/activate,SUPPLIER,Supplier Portal & Catalog,WRITE
+POST,/api/supplier/me/offerings/{id}/retire,SUPPLIER,Supplier Portal & Catalog,WRITE
+GET,/api/supplier/me/offerings/{id}/shore-location,SUPPLIER,Supplier Portal & Catalog,READ
+PUT,/api/supplier/me/offerings/{id}/shore-location,SUPPLIER,Supplier Portal & Catalog,WRITE
+PUT,/api/supplier/me/offerings/{offeringId}/shore-terms,SUPPLIER,Supplier Portal & Catalog,WRITE
+GET,/api/supplier/me/products,SUPPLIER,Supplier Portal & Catalog,READ
+POST,/api/supplier/me/products,SUPPLIER,Supplier Portal & Catalog,WRITE
+GET,/api/supplier/me/products/{id},SUPPLIER,Supplier Portal & Catalog,READ
+PATCH,/api/supplier/me/products/{id},SUPPLIER,Supplier Portal & Catalog,WRITE
+GET,/api/supplier/me/teams,SUPPLIER,Supplier Portal & Catalog,READ
+POST,/api/supplier/me/teams,SUPPLIER,Supplier Portal & Catalog,WRITE
+GET,/api/suppliers,ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,READ
+POST,/api/suppliers,ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,WRITE
+GET,/api/suppliers/{id},ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,READ
+PATCH,/api/suppliers/{id},ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,WRITE
+POST,/api/suppliers/{id}/activate,ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,WRITE
+PUT,/api/suppliers/{id}/capabilities,ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,WRITE
+GET,/api/suppliers/{id}/contracts,ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,READ
+POST,/api/suppliers/{id}/contracts,ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,WRITE
+PATCH,/api/suppliers/{id}/contracts/{contractId},ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,WRITE
+POST,/api/suppliers/{id}/contracts/{contractId}/approve,ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,WRITE
+GET,/api/suppliers/{id}/contracts/{contractId}/rates,ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,READ
+POST,/api/suppliers/{id}/contracts/{contractId}/rates/{rateId}/approve,ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,WRITE
+POST,/api/suppliers/{id}/contracts/{contractId}/rates/{rateId}/reject,ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,WRITE
+POST,/api/suppliers/{id}/contracts/{contractId}/rates/{rateId}/retire,ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,WRITE
+POST,/api/suppliers/{id}/contracts/{contractId}/submit,ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,WRITE
+POST,/api/suppliers/{id}/contracts/{contractId}/terminate,ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,WRITE
+POST,/api/suppliers/{id}/deactivate,ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,WRITE
+GET,/api/suppliers/{id}/menus,ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,READ
+GET,/api/suppliers/{id}/menus/{resourceId},ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,READ
+GET,/api/suppliers/{id}/offerings,ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,READ
+GET,/api/suppliers/{id}/offerings/{resourceId},ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,READ
+GET,/api/suppliers/{id}/products,ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,READ
+GET,/api/suppliers/{id}/products/{resourceId},ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,READ
+GET,/api/suppliers/{id}/teams,ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,READ
+POST,/api/suppliers/{id}/teams,ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,WRITE
+POST,/api/suppliers/{id}/teams/{teamId}/approve,ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,WRITE
+POST,/api/suppliers/{id}/teams/{teamId}/retire,ADMIN|OPERATIONS_MANAGER,IAM & Internal Administration,WRITE

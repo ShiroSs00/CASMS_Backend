@@ -1,0 +1,17 @@
+track,requirement_group,source_phases,classification,verification_evidence
+Track A,Account Lifecycle & 9 Canonical HumanRoles,BE01A;RBAC-R1;RBAC-R2;CLEAN-01,IMPLEMENTED_AND_VERIFIED,PostgresRbacRealignmentTest;PostgresClean01IamRbacTest
+Track A,Passenger Identity & Phone Provisioning (P04.1/P04.2),P04.1;P04.2,IMPLEMENTED_AND_VERIFIED,PostgresP041PassengerIdentityTest;PostgresP042PassengerWorkspaceTest
+Track A,Production Security Config (CORS; Rate Limiting; SMTP/SMS Secrets),CLEAN-01;P04.2;CLEAN-07.1,PARTIALLY_IMPLEMENTED,BEF01-P1-02;BEF01-P2-05;BEF01-P2-06;P04_2_PROVIDER_CONFIGURATION_REQUIRED
+Track B,Supplier Catalog; Contracts; Rates; Menus; Products; 2 Workforce Teams,BE02;CLEAN-02;CLEAN-02.1;RBAC-R2,IMPLEMENTED_AND_VERIFIED,PostgresCatalogTest;PostgresClean02SupplierCatalogTest
+Track C,Fleet; Ship Models; 3D Assets; Areas; Cabins; POS; Dynamic Capacity,BE03;CLEAN-03;RBAC-R2,IMPLEMENTED_AND_VERIFIED,PostgresFleetTest;PostgresClean03FleetDynamicCapacityTest
+Track D,Cruise Planning Studio; Itinerary Feasibility; Automatic Economics; Approval,BE04;ITX;HITX;P03;P03.1;CLEAN-04;CLEAN-05,IMPLEMENTED_AND_VERIFIED,PostgresCruisePlanningTest;PostgresItineraryFeasibilityTest;PostgresP03CruisePlanningCompletionTest;PostgresClean05CruiseLifecycleTest
+Track E,Public Catalog; Booking; SePay Webhook; Entitlements; Over/Underpayment,BE05;H05;P04,IMPLEMENTED_AND_VERIFIED,PostgresBookingPaymentTest;PostgresP04WebBookingTest;C06-F12_DECISION_REQUIRED
+Track F,Passenger Mobile Workspace; Companion Privacy; 3D Safe Asset; Sync Status,P04.2;CLEAN-07;CLEAN-07.1,IMPLEMENTED_AND_VERIFIED,PostgresP042PassengerWorkspaceTest;PostgresClean07OfflineOperationsTest
+Track G,Trip Operations; Check-in; QR; Service Usage; Attendance; Offline Sync & Closure,BE06;CLEAN-07;CLEAN-07.1,IMPLEMENTED_NOT_FULLY_VERIFIED,BEF01-P2-01;BEF01-P2-02;BEF01-P2-03;BEF01-P2-04;C07_DATA_LOSS_OVERRIDE_DECISION_REQUIRED
+Track H,Finance Reporting; Cost Verification; Supplier Settlement & Immutability,BE07;CLEAN-06;CLEAN-07.1,IMPLEMENTED_AND_VERIFIED,PostgresReportingSettlementTest;PostgresClean06FinanceSettlementTest;PostgresClean071OfflineIntegrityHardeningTest
+Track I,PostgreSQL 17 Schema Integrity (V1-V36; 96 Tables; 170 Triggers; 309 FKs),BE01A-CLEAN-07.1,IMPLEMENTED_AND_VERIFIED,Measured on disposable PG 17.12 + Flyway + Hibernate validate
+Track J,API & OpenAPI Freeze (292 Operations Parity),BE03-CLEAN-07.1,IMPLEMENTED_AND_VERIFIED,PostgresFleetTest 292/292 runtime-OpenAPI-sequence parity
+Track K,Deployment Cutover (Dockerfile; docker-compose; deploy.sh; IsolatedFlywayConfiguration),Track K Audit,DEFECT,BEF01-P0-01;BEF01-P0-02;BEF01-P0-03 (Deployment blockers separate from BE code readiness)
+Track L,Demo Dataset Blueprint & Import Order,Track L Audit,IMPLEMENTED_AND_VERIFIED,BE_FINAL_01_DEMO_DATASET_BLUEPRINT.md;BE_FINAL_01_DATA_IMPORT_ORDER.md
+Scope Lock,Legacy HR Roster; Retail POS; Onboard Service Booking; Refund Disbursement,All Phases,REMOVED_BY_SCOPE,Verified absent in be01a/
+Scope Lock,Outbound Refund Policy; Lost-POS Data-Loss Override; SMTP/SMS Provider; Client Integration,CLEAN-06;P04.2;CLEAN-07,DEFERRED_BY_PRODUCT_OWNER,C06-F12;C07_DATA_LOSS_OVERRIDE;P04_2_PROVIDER_CONFIG;CLEAN07_CLIENT_INTEGRATION_PENDING

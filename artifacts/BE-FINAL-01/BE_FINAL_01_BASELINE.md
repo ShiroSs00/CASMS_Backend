@@ -1,0 +1,26 @@
+# BE-FINAL-01 Verified Baseline
+
+- **Repository:** `ShiroSs00/CASMS_Backend`
+- **Canonical Module:** `be01a/` (Java 21, Spring Boot 3.3.4, PostgreSQL 17.12)
+- **Verified `origin/main` SHA:** `f586319106011ab23a053463a1dae83b89884501` (CLEAN-07.1 PR #111)
+- **Audit Branch:** `audit/be-final-01-integration-readiness` (AUDIT-FIRST; zero production code mutations)
+- **Measured Database Metrics (Disposable PG 17.12, Fresh V1–V36):**
+  - Flyway migrations: `36` (`V1–V36`; `V34=-778497501`, `V35=813499695`, `V36=85799347`)
+  - Base tables in `casms_core`: `96`
+  - Total columns: `1,126`
+  - Foreign key constraints: `309` (`595` column mappings)
+  - Non-NOT-NULL CHECK constraints: `391`
+  - Active SQL triggers: `170`
+  - Runtime vs DDL role separation: Verified (`casms_be01a_runtime` vs `casms_be01a_ddl`; runtime has zero DDL/schema-modify privileges)
+- **Measured API Metrics:**
+  - Runtime HTTP operations: `292` across `12` `@RestController` classes
+  - OpenAPI (`be01a/docs/BE03_OPENAPI.json`): `292` operations (`100%` runtime parity verified by `PostgresFleetTest`)
+  - Sequence Inventory (`be01a/docs/sequence-diagrams/BE03_API_INVENTORY.md`): `292` operations (`100%` parity)
+- **Measured Verification & CI Evidence on `f5863191`:**
+  - `PostgresFleetTest` (fresh audit run): `11/11 PASS`
+  - Local Full Fresh (`V1–V36`): `110/110 PASS`
+  - Local Upgrade (`V35 c426f944 -> V36`): `110/110 PASS`
+  - Local Upgrade (`V34 72c20648 -> V36`): `17/17 PASS`
+  - Main PG17 CI (`49908321677`): `SUCCESS` (`9m22s`)
+  - Main PG16 CI (`49908321593`): `SUCCESS`
+  - `sync-codecommit.yml`: manual `workflow_dispatch` only (`0` automatic triggers)
