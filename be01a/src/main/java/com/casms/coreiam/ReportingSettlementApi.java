@@ -42,7 +42,28 @@ class ReportingSettlementApi {
         return service.returnActualCost(actor, cruiseId, costId, body);
     }
 
-    // --- BE07-06: Supplier Settlement ---
+    @GetMapping("/cruises/{cruiseId}/costs/{costId}/history")
+    List<CruiseCostHistoryView> costHistory(@AuthenticationPrincipal CorePrincipal actor,
+                                            @PathVariable UUID cruiseId,
+                                            @PathVariable UUID costId) {
+        return service.listCostHistory(actor, cruiseId, costId);
+    }
+
+    @GetMapping("/internal/finance/costs")
+    List<CruiseCostVerificationView> financeCostQueue(@AuthenticationPrincipal CorePrincipal actor,
+                                                      @RequestParam(required = false) UUID cruiseId,
+                                                      @RequestParam(required = false) String verificationStatus,
+                                                      @RequestParam(required = false) String costGroup,
+                                                      @RequestParam(required = false) String costType) {
+        return service.listFinanceCosts(actor, cruiseId, verificationStatus, costGroup, costType);
+    }
+
+    // --- BE07-06 & CLEAN06-07: Supplier Settlement ---
+    @GetMapping("/internal/finance/cruises/{cruiseId}/settlement-readiness")
+    SettlementReadinessView settlementReadiness(@AuthenticationPrincipal CorePrincipal actor,
+                                                @PathVariable UUID cruiseId) {
+        return service.evaluateSettlementReadiness(actor, cruiseId);
+    }
     @PostMapping("/internal/finance/cruises/{cruiseId}/settlements/generate")
     @ResponseStatus(HttpStatus.CREATED)
     List<SupplierSettlementView> generateSettlements(@AuthenticationPrincipal CorePrincipal actor,
@@ -86,29 +107,54 @@ class ReportingSettlementApi {
         return service.addSettlementAdjustment(actor, id, body);
     }
 
-    // --- BE07-04, BE07-07, BE07-12: Finance & Supplier Detailed Dashboards ---
+    // --- BE07-04, BE07-07, BE07-12 & CLEAN06: Finance, Bank Transactions & Supplier Statements ---
+    @GetMapping("/internal/finance/bank-transactions")
+    List<BankTransactionView> bankTransactions(@AuthenticationPrincipal CorePrincipal actor,
+                                               @RequestParam(required = false) LocalDate from,
+                                               @RequestParam(required = false) LocalDate to,
+                                               @RequestParam(required = false) UUID cruiseId,
+                                               @RequestParam(required = false) String q) {
+        return service.listBankTransactions(actor, from, to, cruiseId, q);
+    }
+
+    @GetMapping("/internal/finance/bank-transactions/{id}")
+    BankTransactionView bankTransactionDetail(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id) {
+        return service.getBankTransaction(actor, id);
+    }
+
+    @GetMapping("/internal/finance/reconciliations/{id}")
+    ReconciliationDetailView reconciliationDetail(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id) {
+        return service.getReconciliationDetail(actor, id);
+    }
+
     @GetMapping("/internal/finance/dashboard")
     FinanceDashboardView financeDashboard(@AuthenticationPrincipal CorePrincipal actor,
                                           @RequestParam(required = false) LocalDate from,
                                           @RequestParam(required = false) LocalDate to,
                                           @RequestParam(required = false) String dateBasis,
-                                          @RequestParam(required = false) UUID cruiseId) {
-        return service.financeDashboard(actor, from, to, dateBasis, cruiseId);
+                                          @RequestParam(required = false) UUID cruiseId,
+                                          @RequestParam(required = false) UUID shipId,
+                                          @RequestParam(required = false) String status) {
+        return service.financeDashboard(actor, from, to, dateBasis, cruiseId, shipId, status);
     }
 
     @GetMapping("/internal/finance/suppliers/{supplierId}/statement")
     SupplierFinancialStatement supplierStatement(@AuthenticationPrincipal CorePrincipal actor,
                                                  @PathVariable UUID supplierId,
                                                  @RequestParam(required = false) LocalDate from,
-                                                 @RequestParam(required = false) LocalDate to) {
-        return service.supplierFinancialStatement(actor, supplierId, from, to);
+                                                 @RequestParam(required = false) LocalDate to,
+                                                 @RequestParam(required = false) String dateBasis) {
+        return service.supplierFinancialStatement(actor, supplierId, from, to, dateBasis);
     }
 
     @GetMapping("/internal/finance/supplier-payables")
     SupplierPayablesPage supplierPayables(@AuthenticationPrincipal CorePrincipal actor,
                                           @RequestParam(defaultValue = "0") int page,
-                                          @RequestParam(defaultValue = "20") int size) {
-        return service.supplierPayables(actor, page, size);
+                                          @RequestParam(defaultValue = "20") int size,
+                                          @RequestParam(required = false) String supplierKind,
+                                          @RequestParam(required = false) String settlementStatus,
+                                          @RequestParam(required = false) String q) {
+        return service.supplierPayables(actor, page, size, supplierKind, settlementStatus, q);
     }
 
     @GetMapping("/internal/suppliers/{supplierId}/dashboard")

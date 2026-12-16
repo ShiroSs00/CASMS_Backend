@@ -14444,6 +14444,66 @@
           }
         }
       }
+    },
+    "/api/cruises/{cruiseId}/costs/{costId}/history": {
+      "get": {
+        "summary": "List append-only verification history for a cruise cost",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/internal/finance/costs": {
+      "get": {
+        "summary": "Finance Officer actual cost verification queue with filters",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/internal/finance/cruises/{cruiseId}/settlement-readiness": {
+      "get": {
+        "summary": "Evaluate canonical financial settlement readiness for a cruise",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/internal/finance/bank-transactions": {
+      "get": {
+        "summary": "List verified incoming bank transactions (masked account, zero secrets)",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/internal/finance/bank-transactions/{id}": {
+      "get": {
+        "summary": "Get verified bank transaction detail",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/internal/finance/reconciliations/{id}": {
+      "get": {
+        "summary": "Get payment reconciliation exception detail",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
     }
   },
   "components": {

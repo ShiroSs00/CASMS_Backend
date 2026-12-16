@@ -1,0 +1,10 @@
+role,finance_dashboard,bank_tx_and_recons,cost_submit,cost_verify_return,settlement_readiness_gen_finalize_pay_adj,supplier_statement,payables_ledger
+FINANCE_OFFICER,READ,READ (masked),DENY,ALLOW (Maker!=Checker),ALLOW,ALL suppliers,ALLOW (filtered)
+OPERATIONS_MANAGER,DENY,Recon READ only,ALLOW (IN_PROGRESS/COMPLETED),DENY,Readiness/Read only,DENY,DENY
+SUPPLIER,DENY,DENY,DENY,DENY,Own settlements READ only,Own tenant only,DENY
+CRUISE_MANAGER,DENY (own planning economics),DENY,DENY,DENY,DENY,DENY,DENY
+ACTIVITY_SERVICE_MANAGER,DENY (operational supplier dashboard),DENY,DENY,DENY,DENY,DENY,DENY
+SHIP_MANAGER,DENY,DENY,DENY,DENY,DENY,DENY,DENY
+STAFF_MANAGER,DENY,DENY,DENY,DENY,DENY,DENY,DENY
+ADMIN,DENY,DENY,DENY,DENY,DENY,DENY,DENY
+PASSENGER,DENY,DENY,DENY,DENY,DENY,DENY,DENY

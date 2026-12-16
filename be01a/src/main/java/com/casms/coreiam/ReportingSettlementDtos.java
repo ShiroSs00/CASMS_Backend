@@ -12,14 +12,31 @@ final class ReportingSettlementDtos {
     record ReportMetadata(String dateBasis, String from, String to, String timezone,
                           String currency, Instant asOf, String dataCompleteness, String metricSemantics) {}
 
-    // --- BE07-05: Actual Cost Verification ---
-    record ActualCostSubmitRequest(Long actualVnd, String evidenceRef, String note) {}
+    // --- BE07-05 & CLEAN06-05: Actual Cost Verification ---
+    record ActualCostSubmitRequest(Long actualVnd, String evidenceRef, String note, Long revision) {}
     record ActualCostVerifyRequest(Long revision, String note) {}
     record ActualCostReturnRequest(Long revision, String reason) {}
     record CruiseCostVerificationView(UUID id, UUID cruiseId, String costGroup, String costType, String description,
                                       long estimatedVnd, Long actualVnd, String verificationStatus,
                                       String evidenceRef, UUID submittedBy, Instant submittedAt,
                                       UUID verifiedBy, Instant verifiedAt, String returnReason, long revision) {}
+    record CruiseCostHistoryView(UUID id, UUID cruiseCostId, UUID cruiseId, String action,
+                                 Long previousActualVnd, Long newActualVnd,
+                                 String previousStatus, String newStatus,
+                                 String evidenceRef, String note, UUID actorUserId, Instant occurredAt) {}
+    record SettlementReadinessView(UUID cruiseId, String cruiseCode, String cruiseStatus, boolean ready,
+                                   List<String> blockingIssues, List<String> warningIssues,
+                                   int commercialSourceCount, int crewSourceCount,
+                                   List<UUID> affectedSupplierIds, List<String> requiredActions) {}
+    record BankTransactionView(UUID id, UUID providerEventId, UUID bookingId, String bookingCode,
+                               UUID cruiseId, String cruiseCode, String bankReferenceCode,
+                               String maskedAccount, long amountVnd, String currency,
+                               Instant verifiedAt, Instant transactionAt) {}
+    record ReconciliationDetailView(UUID id, UUID providerEventId, String providerEventExternalId,
+                                    UUID bookingId, String bookingCode, UUID cruiseId,
+                                    String exceptionType, long receivedAmountVnd, Long expectedAmountVnd,
+                                    long unallocatedAmountVnd, boolean refundRequired, String status,
+                                    String resolutionNote, UUID resolvedBy, Instant resolvedAt, Instant createdAt) {}
 
     // --- BE07-06: Supplier Settlement ---
     record SettlementFinalizeRequest(Long revision) {}
@@ -77,7 +94,11 @@ final class ReportingSettlementDtos {
                                 List<SupplierCommissionRow> commissionBySupplier,
                                 List<CruiseFinanceRow> revenueByCruise,
                                 Map<String, Long> reconciliationCounts,
-                                Map<String, Long> settlementStatusCounts) {}
+                                Map<String, Long> settlementStatusCounts,
+                                long confirmedBookingValueVnd, long matchedReceiptsVnd, long unallocatedReceiptsVnd,
+                                long underpaidAmountVnd, long overpaymentExcessVnd,
+                                int completeCruiseCount, int incompleteCruiseCount,
+                                Long completedRealizedProfitSubtotalVnd) {}
     record SupplierFinancialStatement(ReportMetadata meta, UUID supplierId, String supplierName,
                                       long commercialGrossVnd, long commercialCommissionVnd,
                                       long commercialPayableVnd, long crewRentalPayableVnd,
@@ -86,7 +107,8 @@ final class ReportingSettlementDtos {
                                       List<SupplierSettlementView> settlements) {}
     record SupplierPayableSummaryRow(UUID supplierId, String supplierName, String supplierKind,
                                      long accruedPayableVnd, long approvedSettlementVnd,
-                                     long paidVnd, long outstandingVnd) {}
+                                     long paidVnd, long outstandingVnd,
+                                     long unsettledAccruedVnd, long discrepancyVnd) {}
     record SupplierPayablesPage(ReportMetadata meta, long totalAccruedPayableVnd, long totalPaidVnd,
                                 long totalOutstandingVnd, long totalSuppliers, int page, int size,
                                 List<SupplierPayableSummaryRow> items) {}

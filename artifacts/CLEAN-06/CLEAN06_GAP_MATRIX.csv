@@ -1,0 +1,14 @@
+finding_id,area,observed_behavior,resolution,status
+C06-F01,Date Basis,normalizeDateBasis accepted arbitrary values while SQL hardcoded departure_at,Strict allowlist validation (400 on unsupported) + real SQL basis filtering,CLOSED
+C06-F02,Receipts & Recon,verifiedReceipts=room+pkg and wrong enum names OVERPAYMENT/LATE_PAYMENT,Read verified_bank_transaction + canonical V13 OVERPAID/LATE_AFTER_EXPIRY + bank-tx/recon detail APIs,CLOSED
+C06-F03,Date Boundaries,toEndInstant missed plusDays(1) and lacked from<=to check,Inclusive [fromStart toNextDayStart) in Asia/Ho_Chi_Minh + from<=to validation (400),CLOSED
+C06-F04,Settlement Generation,Did not check 4 mandatory cost types or open cruise reconciliations,Added canonical SettlementReadinessView enforced on generate,CLOSED
+C06-F05,Settlement Finalize,Did not re-evaluate readiness at finalize; zero obligation stayed FINALIZED,Re-evaluates readiness inside lock; 0 VND obligation transitions cleanly to PAID,CLOSED
+C06-F06,Payment Idempotency,Only checked settlementId on clientPaymentId replay; allowed future paymentDate,Check settlement+amount+date+evidenceRef (409 mismatch) + reject future date (400) + V31 bounds trigger,CLOSED
+C06-F07,Post-Finalize Adjustment,Allowed adjustment on FINALIZED settlement,Blocked on FINALIZED/PAID in Java + V31 SQL immutability trigger,CLOSED
+C06-F08,Payables Discrepancy,Math.max(0 accrued-paid) hid overpayments and ignored finalized adjustments,Exposed unsettledAccruedVnd and discrepancyVnd with finalized adjustments included,CLOSED
+C06-F09,Partial Profit Visibility,1 incomplete cruise nulled all realized profit with no completed subtotal,Preserved realizedProfitVnd=null for full cohort + added completedRealizedProfitSubtotalVnd and counts,CLOSED
+C06-F10,Supplier Statement Cohort,Period metrics mixed with all-time settlements,Filtered settlements to exact cruise period cohort + dateBasis support,CLOSED
+C06-F11,Actual Cost Lifecycle,Allowed submit on DRAFT and overwrite without revision; no Finance cost queue,Restricted to IN_PROGRESS/COMPLETED + revision guard + Maker!=Checker + cost queue & history APIs + V31 guards,CLOSED
+C06-F12,Refund / Recovery Policy,Automated refund disbursement or post-finalized supplier recovery policy not yet approved,Documented explicitly as DECISION_REQUIRED without fabricating behavior,DECISION_REQUIRED
+P04-DEP-01,Public Package Benefits,Out of scope for CLEAN-06,Preserved boundary,DEFERRED_TO_P04

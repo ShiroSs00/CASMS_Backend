@@ -1,0 +1,14 @@
+file_path,disposition,reason,scope_bucket
+be01a/src/main/resources/db/core-migration/V31__clean06_finance_settlement_guards.sql,ADDED,V31 SQL immutability + payment bounds + cost verification + append-only history guards,Database Migration
+be01a/src/main/java/com/casms/coreiam/ReportingSettlementDtos.java,MODIFIED,Added CLEAN-06 Finance workspace DTOs + cohort completeness fields + payables variance fields,Finance Domain
+be01a/src/main/java/com/casms/coreiam/ReportingSettlementApi.java,MODIFIED,Added 6 Finance workspace endpoints (257 -> 263 ops) and supplierPayables query params,Finance API
+be01a/src/main/java/com/casms/coreiam/ReportingSettlementService.java,MODIFIED,Closed C06-F01 through C06-F11 (date basis + inclusive bounds + verified receipts + V13 enum + readiness + 4-field idempotency + cost guards),Finance Service
+be01a/docs/BE03_OPENAPI.json,MODIFIED,Updated OpenAPI specification to 263 runtime HTTP operations,Contract Docs
+be01a/docs/sequence-diagrams/BE03_API_INVENTORY.md,MODIFIED,Updated API inventory parity to 263 operations,Contract Docs
+be01a/docs/sequence-diagrams/clean06-01-finance-cost-reconciliation-settlement.md,ADDED,Added CLEAN-06 Finance cost/reconciliation/settlement sequence diagram,Contract Docs
+be01a/src/test/java/com/casms/coreiam/PostgresFleetTest.java,MODIFIED,Updated expected Flyway migration count from 30 to 31,Regression Test
+be01a/src/test/java/com/casms/coreiam/PostgresReportingSettlementTest.java,MODIFIED,Replaced hardcoded future paymentDate 2027-07-15 with LocalDate.now(VN),Regression Test
+be01a/src/test/java/com/casms/coreiam/PostgresClean06FinanceSettlementTest.java,ADDED,Added 4 CLEAN-06 tests (Golden 47.8M VND + date basis + cost guards + multi-threaded concurrency),Regression Test
+.github/workflows/be01a-clean-core-ci.yml,MODIFIED,Updated upgrade test seed commit to 57025643d57d9807e5052938c3c6328cf590b332 (V30 -> HEAD),CI Workflow
+be01a/src/main/resources/db/core-migration/V1..V30,UNCHANGED,Preserved all previously released migration bytes and Flyway checksums,Integrity Lock
+.github/workflows/sync-codecommit.yml,UNCHANGED,Preserved manual workflow_dispatch-only AWS CodeCommit sync,Deployment Safety
