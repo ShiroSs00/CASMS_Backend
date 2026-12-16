@@ -1,0 +1,19 @@
+gap_id,area,description,status,resolution
+P041-R01,Email Transport,No real SMTP sender adapter,CLOSED,Added JavaMailSenderImpl SMTP mode with STARTTLS/timeouts; prod credentials remain provider config
+P041-R02,Passenger Activation,No dedicated activation OTP resend endpoint,CLOSED,Added POST /api/auth/activate-passenger/resend with anti-enumeration and throttling
+P041-R03,Invite Isolation,Generic /api/auth/activate could accept auto-provisioned passenger invite,CLOSED,V34 user_invite.invite_purpose + 403 rejection in AccountService.activate()
+P041-R04,Booking Claim,No DOB validation against passenger_profile on claim,CLOSED,Added 409 DOB mismatch validation in requestBookingClaim()
+P041-R05,Minor vs Adult,Adults without phone misclassified as MANAGED_COMPANION,CLOSED,V34 UNLINKED_ADULT kind + age<18 check at departure
+P041-R06,Duplicate User Link,Same user could be linked twice in one booking,CLOSED,V34 partial unique index uq_bpal_one_active_user_per_booking + IDENTITY_CONFLICT guard
+P041-R07,OTP Security,Plain SHA-256 OTP hash and missing resend rate limit,CLOSED,HMAC-SHA256 keyed by coreiam.token-secret + max 3/15m throttle (429)
+P041-R08,Transaction Boundary,Spring self-invocation on REQUIRES_NEW,CLOSED,Replaced with explicit TransactionTemplate(PROPAGATION_REQUIRES_NEW)
+P041-R09,Booker Self Match,Duplicate phone reusing booker phone lacked DOB/conflict guard,CLOSED,Verified booker DOB + claimedUsersInBooking -> IDENTITY_CONFLICT
+P04-R01,Public Pricing,minimumEstimatedBookingPriceVnd ignored minOccupancy,CLOSED,Updated formula to MIN(roomPriceVnd + minOccupancy * minPackagePrice)
+P04-R03,Snapshot Provenance,cruise_offering lacked provenance and frozen deck/area IDs,CLOSED,V34 benefit_snapshot_provenance + ship_area_id/model_area_id/deck_code snapshots
+P04.2-02,Mobile Home,No passenger home summary endpoint,CLOSED,GET /api/passenger/me/home
+P04.2-03,Trip History,No phase/date/search/pagination filters on /me/trips,CLOSED,Added optional phase/from/to/q/page/size filters to GET /api/passenger/me/trips
+P04.2-04,Trip Detail,No unified personal trip detail endpoint,CLOSED,GET /api/passenger/me/trips/{bookingId}
+P04.2-08,Ship Map,No passenger-safe ship deck/area/service map endpoint,CLOSED,GET /api/passenger/me/trips/{bookingId}/ship-map
+P04.2-09,3D GLB Asset,No fail-closed passenger 3D GLB asset endpoint,CLOSED,GET /api/passenger/me/trips/{bookingId}/ship-map/asset + V34 passenger_safe flag
+CF-12,Offline Sync,Mobile offline sync scope deferred,DEFERRED_CLEAN07,Read-only cacheMetadata provided; full offline write/sync deferred to CLEAN-07
+C06-F12,Finance Decision,Pending Product Owner decision,DECISION_REQUIRED,Preserved as DECISION_REQUIRED per scope lock

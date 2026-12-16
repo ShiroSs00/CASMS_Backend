@@ -1,0 +1,10 @@
+mobile_screen,user_action,http_method,endpoint_path,status,notes
+Activation Resend,Resend activation OTP by phone,POST,/api/auth/activate-passenger/resend,COVERED,Public anti-enumeration + 3/15m throttle (429)
+Passenger Home,Load current/upcoming trip & summary counts,GET,/api/passenger/me/home,COVERED,IN_PROGRESS currentTrip + nearestUpcomingTrip + counts
+Trip History,Filter upcoming/current/completed trips with pagination,GET,/api/passenger/me/trips,COVERED,Supports phase/from/to/q/page/size
+Personal Trip Detail,View cabin/itinerary/entitlements/menus/companions/usage/QR metadata,GET,/api/passenger/me/trips/{bookingId},COVERED,Strict participant/booker isolation; zero cost/PII leakage
+Ship Deck & Area Map,View pinned ship model decks/areas/own cabins/onboard services/shore activities,GET,/api/passenger/me/trips/{bookingId}/ship-map,COVERED,Pinned to cruise.model_version_id; frozen V34 service locations
+3D Ship Model Viewer,Download passenger-safe binary GLB model,GET,/api/passenger/me/trips/{bookingId}/ship-map/asset,COVERED,Fail-closed 409 unless passenger_safe=true; ETag + X-Asset-Sha256
+Passenger QR Wallet,Issue/rotate/revoke personal QR credential,POST,/api/bookings/{id}/passengers/{passengerId}/qr,EXISTING_P04,Reused from BE06/P04; workspace detail returns metadata only
+Passenger Profile,View/update personal profile,GET,/api/passenger/me/profile,EXISTING_P04_1,Reused from P04.1
+Booking Claim,Request/confirm unlinked passenger claim,POST,/api/passenger/me/booking-claims,EXISTING_P04_1,Hardened with DOB consistency check (P041-R04)

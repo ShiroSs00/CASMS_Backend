@@ -217,6 +217,7 @@ class PostgresIamTest {
         assertThat(coreRoutes).containsExactlyInAnyOrder(
             "POST /api/auth/register", "POST /api/auth/register-phone", "POST /api/auth/login",
             "POST /api/auth/activate", "POST /api/auth/activate-passenger",
+            "POST /api/auth/activate-passenger/resend",
             "POST /api/auth/forgot-password", "POST /api/auth/reset-password",
             "POST /api/auth/change-password",
             "GET /api/auth/me", "GET /api/admin/users", "POST /api/admin/users",
