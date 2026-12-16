@@ -364,19 +364,27 @@ class PostgresTripOperationsTest {
                         "eventType", "CHECK_IN", "occurredAt", "2027-07-10T03:50:00Z",
                         "bookingPassengerId", p2))), 403);
 
-        // 6. Complete cruise -> late offline sync goes to NEEDS_REVIEW!
+        // 6. CLEAN-07: Re-issue valid QR for p1 before completion -> valid in-voyage event uploaded after COMPLETED is ACCEPTED;
+        //    event using revoked qr1 (revoked before occurrence) enters NEEDS_REVIEW!
+        var qr1Fresh = expect("POST", "/api/bookings/" + bId + "/passengers/" + p1 + "/qr", booker, null, 201);
         clock.setFixed(Instant.parse("2027-07-11T04:10:00Z"));
         expect("POST", "/api/cruises/" + fx.cruiseId() + "/complete", fx.ops1(),
                 Map.of("revision", started.path("revision").asLong(), "note", "Done"), 200);
-        var lateSync = expectWithHeader("POST", "/api/offline/sync-batch", null,
+        var postVoyageSync = expectWithHeader("POST", "/api/offline/sync-batch", null,
                 Map.of("X-Pos-Device-Token", activeToken),
                 Map.of("sessionToken", sessToken, "events", List.of(
                         Map.of("clientEventId", UUID.randomUUID().toString(), "eventType", "SERVICE_USAGE",
                                 "occurredAt", "2027-07-10T03:45:00Z",
                                 "cruiseOfferingId", fx.commCruiseOfferingId().toString(),
+                                "qrToken", qr1Fresh.path("qrToken").asText(),
+                                "items", List.of(Map.of("productId", fx.productId().toString(), "quantity", 1))),
+                        Map.of("clientEventId", UUID.randomUUID().toString(), "eventType", "SERVICE_USAGE",
+                                "occurredAt", "2027-07-10T03:46:00Z",
+                                "cruiseOfferingId", fx.commCruiseOfferingId().toString(),
                                 "qrToken", qr1.path("qrToken").asText(),
                                 "items", List.of(Map.of("productId", fx.productId().toString(), "quantity", 1))))), 200);
-        assertThat(lateSync.path("needsReview").asInt()).isEqualTo(1);
+        assertThat(postVoyageSync.path("accepted").asInt()).isEqualTo(1);
+        assertThat(postVoyageSync.path("needsReview").asInt()).isEqualTo(1);
         var handoff = expect("GET", "/api/cruises/" + fx.cruiseId() + "/settlement-handoff", fx.ops1(), null, 200);
         assertThat(handoff.path("openOfflineReviewCount").asInt()).isEqualTo(1);
     }

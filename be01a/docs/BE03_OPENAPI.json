@@ -14775,6 +14775,105 @@
           }
         }
       }
+    },
+    "/api/offline/snapshots/current": {
+      "get": {
+        "operationId": "getCurrentOperationalSnapshot",
+        "summary": "Retrieve signed immutable operational snapshot for active offline session",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/offline/sources/acknowledge": {
+      "post": {
+        "operationId": "acknowledgeOfflineSourceCompletion",
+        "summary": "Submit final source manifest acknowledgment for voyage reconciliation",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/cruises/{id}/sync-status": {
+      "get": {
+        "operationId": "getCruiseSyncStatus",
+        "summary": "Get voyage offline synchronization status and expected sources",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/cruises/{id}/sync/sources/{sourceId}/diagnostic": {
+      "post": {
+        "operationId": "markOfflineSourceDiagnostic",
+        "summary": "Record missing or damaged POS diagnostic note",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/cruises/{id}/offline-reviews": {
+      "get": {
+        "operationId": "listCruiseOfflineReviews",
+        "summary": "List scoped offline review exceptions for a cruise",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/cruises/{id}/offline-reviews/{reviewId}": {
+      "get": {
+        "operationId": "getCruiseOfflineReview",
+        "summary": "Get sanitized offline review exception detail",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/cruises/{id}/offline-reviews/{reviewId}/resolve": {
+      "post": {
+        "operationId": "resolveCruiseOfflineReview",
+        "summary": "Resolve offline review exception via reject or canonical reprocess",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/cruises/{id}/sync/close": {
+      "post": {
+        "operationId": "closeCruiseSync",
+        "summary": "Close voyage offline data synchronization after full reconciliation",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/cruises/{id}/sync/reopen": {
+      "post": {
+        "operationId": "reopenCruiseSync",
+        "summary": "Reopen closed voyage synchronization prior to finance finalization",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
     }
   },
   "components": {

@@ -1,0 +1,16 @@
+file_path,action,summary
+be01a/src/main/resources/db/core-migration/V35__clean07_offline_operations_sync_and_closure.sql,CREATE,Add offline_operational_snapshot, cruise_sync_state, cruise_sync_source; extend offline_session, service_usage_event, activity_attendance, offline_event_inbox; grant runtime privileges
+be01a/src/main/java/com/casms/coreiam/OfflineSyncDtos.java,CREATE,All CLEAN-07 DTO records for snapshots, source ack, sync status, diagnostics, review resolution, closure/reopen
+be01a/src/main/java/com/casms/coreiam/OfflineSyncService.java,CREATE,Core CLEAN-07A & CLEAN-07B service: signed snapshots, multi-day offline sessions, SAVEPOINT batch sync, post-voyage QR-at-occurrence validation, review resolution, source ack/diagnostics, closure/reopen
+be01a/src/main/java/com/casms/coreiam/OfflineSyncApi.java,CREATE,9 new REST endpoints under /api/offline/* and /api/cruises/{id}/sync* and /api/cruises/{id}/offline-reviews*
+be01a/src/main/java/com/casms/coreiam/TripOperationsService.java,MODIFY,Delegate createOfflineSession & syncOfflineBatch to OfflineSyncService; hook onCruiseCompleted; harden online executeServiceUsage against cross-source replay & menu-less services
+be01a/src/main/java/com/casms/coreiam/CoreSecurity.java,MODIFY,Allow X-Pos-Device-Token principal on GET /api/offline/snapshots/current and POST /api/offline/sources/acknowledge
+be01a/src/main/java/com/casms/coreiam/PassengerWorkspaceService.java,MODIFY,Incorporate cruise_sync_state into syncCompleteness and activity_attendance.received_at into lastSyncedAt
+be01a/src/main/java/com/casms/coreiam/ReportingSettlementService.java,MODIFY,Add VOYAGE_SYNC_NOT_CLOSED & MISSING_EXPECTED_OFFLINE_SOURCES blockers when offline sync state exists; lock cruise FOR UPDATE in finalizeSettlement
+be01a/docs/BE03_OPENAPI.json,MODIFY,Add 9 CLEAN-07 endpoints (281 -> 290 HTTP operations)
+be01a/docs/sequence-diagrams/clean07-01-offline-ops-sync-closure.md,CREATE,8 Mermaid sequence diagrams covering all CLEAN-07A & CLEAN-07B flows
+be01a/docs/sequence-diagrams/BE03_API_INVENTORY.md,MODIFY,Register all 9 new CLEAN-07 routes for 290/290 parity
+.github/workflows/be01a-clean-core-ci.yml,MODIFY,Update upgrade seed commit to 72c206486162804a5af5fcd964225da99b187f1f (V34 -> HEAD) using PostgresP042PassengerWorkspaceTest
+be01a/src/test/java/com/casms/coreiam/PostgresFleetTest.java,MODIFY,Update expected Flyway migration count 34 -> 35
+be01a/src/test/java/com/casms/coreiam/PostgresTripOperationsTest.java,MODIFY,Align post-voyage COMPLETED offline sync test with CLEAN-07 (valid in-voyage ACCEPTED + revoked QR NEEDS_REVIEW)
+be01a/src/test/java/com/casms/coreiam/PostgresClean07OfflineOperationsTest.java,CREATE,Comprehensive PG17 integration tests covering all 8 acceptance groups A-H

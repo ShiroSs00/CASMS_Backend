@@ -1,0 +1,54 @@
+table_name,column_name,data_type,nullable,constraint_or_default,purpose
+offline_operational_snapshot,id,uuid,NO,PRIMARY KEY,Immutable snapshot identifier
+offline_operational_snapshot,cruise_id,uuid,NO,FK -> cruise(id),Voyage scope
+offline_operational_snapshot,snapshot_version,integer,NO,UNIQUE(cruise_id,actor_type,device_id,actor_user_id,snapshot_version),Monotonic version per source
+offline_operational_snapshot,actor_type,text,NO,CHECK IN ('POS_DEVICE','HUMAN_USER'),Snapshot principal kind
+offline_operational_snapshot,device_id,uuid,YES,FK -> pos_device(id),POS device scope (when POS_DEVICE)
+offline_operational_snapshot,actor_user_id,uuid,YES,FK -> app_user(id),Human actor scope (when HUMAN_USER)
+offline_operational_snapshot,issued_at,timestamptz,NO,NOT NULL,Snapshot issuance timestamp
+offline_operational_snapshot,capture_valid_from,timestamptz,NO,NOT NULL,Earliest valid offline capture timestamp
+offline_operational_snapshot,capture_valid_until,timestamptz,NO,NOT NULL,Latest valid offline capture timestamp
+offline_operational_snapshot,payload_json,jsonb,NO,NOT NULL,Minimized operational manifest (SHA-256 QR hashes only)
+offline_operational_snapshot,payload_checksum,text,NO,NOT NULL,SHA-256 hex digest of canonical payload_json
+offline_operational_snapshot,server_signature,text,NO,NOT NULL,HMAC-SHA256 server signature over snapshot envelope
+offline_session,snapshot_id,uuid,YES,FK -> offline_operational_snapshot(id),Bound operational snapshot
+offline_session,capture_valid_from,timestamptz,NO,Backfilled for V34 rows,Offline capture window start
+offline_session,capture_valid_until,timestamptz,NO,Backfilled for V34 rows,Offline capture window end (up to 30d)
+offline_session,upload_valid_until,timestamptz,NO,Backfilled for V34 rows,Post-voyage upload grace deadline (+7d)
+offline_session,revoked_at,timestamptz,YES,NULL,Explicit session revocation timestamp
+offline_session,revoked_reason,text,YES,NULL,Session revocation reason
+service_usage_event,snapshot_id,uuid,YES,FK -> offline_operational_snapshot(id),Lineage to operational snapshot
+activity_attendance,snapshot_id,uuid,YES,FK -> offline_operational_snapshot(id),Lineage to operational snapshot
+offline_event_inbox,snapshot_id,uuid,YES,FK -> offline_operational_snapshot(id),Lineage to operational snapshot
+offline_event_inbox,actor_type,text,YES,CHECK IN ('POS_DEVICE','HUMAN_USER'),Originating principal kind
+offline_event_inbox,device_id,uuid,YES,FK -> pos_device(id),Originating POS device
+offline_event_inbox,actor_user_id,uuid,YES,FK -> app_user(id),Originating human actor
+offline_event_inbox,reason_code,text,YES,NULL,Canonical rejection or review reason code
+offline_event_inbox,domain_entity_id,uuid,YES,NULL,Materialized service_usage_event/activity_attendance/check_in_record ID
+offline_event_inbox,normalized_payload,jsonb,YES,NULL,Canonical sanitized payload (zero plaintext QR token) for review & reprocess
+offline_event_inbox,is_legacy_v34,boolean,NO,DEFAULT false (backfilled true for pre-V35 rows),Blocks unsafe APPROVE_REPROCESS on legacy rows lacking payload
+offline_event_inbox,resolution_status,text,YES,CHECK IN ('OPEN','REJECTED_CLOSED','APPROVED_REPROCESSED'),Review disposition status
+offline_event_inbox,resolved_by,uuid,YES,FK -> app_user(id),Reviewer user ID
+offline_event_inbox,resolved_at,timestamptz,YES,NULL,Review resolution timestamp
+offline_event_inbox,resolution_note,text,YES,NULL,Mandatory audit note on resolution
+cruise_sync_state,cruise_id,uuid,NO,PRIMARY KEY / FK -> cruise(id),One sync state per cruise
+cruise_sync_state,sync_status,text,NO,CHECK IN ('NOT_STARTED','COLLECTING','AWAITING_SYNC','REVIEW_REQUIRED','READY_TO_CLOSE','CLOSED'),Operational sync lifecycle
+cruise_sync_state,upload_grace_until,timestamptz,YES,NULL,Post-return grace period deadline
+cruise_sync_state,closed_by,uuid,YES,FK -> app_user(id),OPS/ADMIN who closed operational sync
+cruise_sync_state,closed_at,timestamptz,YES,NULL,Operational closure timestamp
+cruise_sync_state,closure_note,text,YES,NULL,Closure audit note
+cruise_sync_state,reopened_by,uuid,YES,FK -> app_user(id),OPS/ADMIN who reopened operational sync
+cruise_sync_state,reopened_at,timestamptz,YES,NULL,Reopen timestamp
+cruise_sync_state,reopen_reason,text,YES,NULL,Mandatory reopen reason
+cruise_sync_state,revision,bigint,NO,DEFAULT 0,Optimistic concurrency counter
+cruise_sync_source,id,uuid,NO,PRIMARY KEY,Expected offline source identifier
+cruise_sync_source,cruise_id,uuid,NO,FK -> cruise(id),Voyage scope
+cruise_sync_source,source_type,text,NO,CHECK IN ('POS_DEVICE','STAFF_USER'),Expected source kind
+cruise_sync_source,device_id,uuid,YES,FK -> pos_device(id),POS device ID
+cruise_sync_source,user_id,uuid,YES,FK -> app_user(id),Staff user ID
+cruise_sync_source,source_status,text,NO,CHECK IN ('EXPECTED','UPLOADING','RECONCILED','MISSING_DIAGNOSTIC'),Reconciliation state
+cruise_sync_source,declared_event_count,integer,YES,CHECK >= 0,Manifest event count (0 allowed for zero-event ack)
+cruise_sync_source,declared_manifest_checksum,text,YES,NULL,SHA-256 of sorted declared clientEventIds
+cruise_sync_source,acknowledged_at,timestamptz,YES,NULL,Timestamp of manifest acknowledgment
+cruise_sync_source,diagnostic_note,text,YES,NULL,Diagnostic note when source marked MISSING_DIAGNOSTIC
+cruise_sync_source,diagnostic_by,uuid,YES,FK -> app_user(id),Actor marking MISSING_DIAGNOSTIC

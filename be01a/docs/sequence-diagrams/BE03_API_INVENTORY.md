@@ -307,3 +307,16 @@
 | GET | /api/passenger/me/trips/{bookingId} | [p04_2-01](p04_2-01-passenger-workspace-ship-map-usage.md) |
 | GET | /api/passenger/me/trips/{bookingId}/ship-map | [p04_2-01](p04_2-01-passenger-workspace-ship-map-usage.md) |
 | GET | /api/passenger/me/trips/{bookingId}/ship-map/asset | [p04_2-01](p04_2-01-passenger-workspace-ship-map-usage.md) |
+
+### CLEAN-07 — Offline Operational Snapshot, Post-Voyage Sync, Review & Data Closure (9 operations, total 290)
+| Method | Path | Sequence Diagram |
+|---|---|---|
+| GET | /api/offline/snapshots/current | [clean07-01](clean07-01-offline-ops-sync-closure.md) |
+| POST | /api/offline/sources/acknowledge | [clean07-01](clean07-01-offline-ops-sync-closure.md) |
+| GET | /api/cruises/{id}/sync-status | [clean07-01](clean07-01-offline-ops-sync-closure.md) |
+| POST | /api/cruises/{id}/sync/sources/{sourceId}/diagnostic | [clean07-01](clean07-01-offline-ops-sync-closure.md) |
+| GET | /api/cruises/{id}/offline-reviews | [clean07-01](clean07-01-offline-ops-sync-closure.md) |
+| GET | /api/cruises/{id}/offline-reviews/{reviewId} | [clean07-01](clean07-01-offline-ops-sync-closure.md) |
+| POST | /api/cruises/{id}/offline-reviews/{reviewId}/resolve | [clean07-01](clean07-01-offline-ops-sync-closure.md) |
+| POST | /api/cruises/{id}/sync/close | [clean07-01](clean07-01-offline-ops-sync-closure.md) |
+| POST | /api/cruises/{id}/sync/reopen | [clean07-01](clean07-01-offline-ops-sync-closure.md) |
