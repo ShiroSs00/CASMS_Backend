@@ -61,6 +61,12 @@ class SupplierContent {
         return store.page("*", OFFERING.sqlName, "source_type = 'SHIP_INCLUDED'", "name", filters);
     }
 
+    @Transactional(readOnly = true)
+    Map<String, Object> readShipActivity(CorePrincipal actor, UUID id) {
+        store.authorize(actor, ACTIVITY_SERVICE_MANAGER, OPERATIONS_MANAGER, CRUISE_MANAGER, SHIP_MANAGER, STAFF_MANAGER);
+        return store.one("SELECT * FROM casms_core.offering WHERE id = ? AND source_type = 'SHIP_INCLUDED'", id);
+    }
+
     @Transactional
     Map<String, Object> createOffering(CorePrincipal actor, Offering body, boolean ship) {
         UUID tenant = offeringOwner(actor, ship);

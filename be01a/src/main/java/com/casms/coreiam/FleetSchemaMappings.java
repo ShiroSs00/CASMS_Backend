@@ -125,6 +125,10 @@ class OfferingPlacementMapping {
     private UUID destinationId;
     @Column(name = "operating_conditions", length = 2000)
     private String operatingConditions;
+    @Column(name = "status", nullable = false, length = 16)
+    private String status;
+    @Column(name = "revision", nullable = false)
+    private long revision;
     @Column(name = "created_by", nullable = false)
     private UUID createdBy;
     @Column(name = "created_at", nullable = false)

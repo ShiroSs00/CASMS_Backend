@@ -1,0 +1,12 @@
+entity,table,field,type_or_constraint,clean04_change,owner_roles
+OfferingPlacement,casms_core.offering_placement,status,"varchar(16) NOT NULL DEFAULT 'ACTIVE' CHECK (IN ('ACTIVE','RETIRED'))",ADDED_V29,ACTIVITY_SERVICE_MANAGER
+OfferingPlacement,casms_core.offering_placement,revision,"bigint NOT NULL DEFAULT 0 CHECK (revision >= 0) + catalog_revision trigger",ADDED_V29,ACTIVITY_SERVICE_MANAGER
+OfferingPlacement,casms_core.offering_placement,one_onboard_placement_per_area,"UNIQUE (ship_id, offering_id, ship_area_id) WHERE ship_id IS NOT NULL AND status = 'ACTIVE'",UPDATED_V29,SYSTEM
+ShoreTripConfirmation,casms_core.shore_trip_confirmation,id,uuid PRIMARY KEY,ADDED_V29,SYSTEM
+ShoreTripConfirmation,casms_core.shore_trip_confirmation,cruise_id,"uuid NOT NULL REFERENCES casms_core.cruise(id)",ADDED_V29,SUPPLIER;ACTIVITY_SERVICE_MANAGER
+ShoreTripConfirmation,casms_core.shore_trip_confirmation,cruise_port_id,"uuid NOT NULL FK (cruise_port_id, cruise_id) -> cruise_port",ADDED_V29,SUPPLIER;ACTIVITY_SERVICE_MANAGER
+ShoreTripConfirmation,casms_core.shore_trip_confirmation,offering_id,"uuid NOT NULL REFERENCES casms_core.offering(id)",ADDED_V29,SUPPLIER;ACTIVITY_SERVICE_MANAGER
+ShoreTripConfirmation,casms_core.shore_trip_confirmation,supplier_id,"uuid NOT NULL REFERENCES casms_core.supplier(id)",ADDED_V29,SYSTEM
+ShoreTripConfirmation,casms_core.shore_trip_confirmation,confirmed_starts_at/ends_at,"timestamptz NOT NULL CHECK (ends > starts)",ADDED_V29,SUPPLIER;ACTIVITY_SERVICE_MANAGER
+ShoreTripConfirmation,casms_core.shore_trip_confirmation,confirmed_capacity,"integer NOT NULL CHECK (> 0)",ADDED_V29,SUPPLIER;ACTIVITY_SERVICE_MANAGER
+ShoreTripConfirmation,casms_core.shore_trip_confirmation,status,"varchar(16) NOT NULL DEFAULT 'CONFIRMED' CHECK (IN ('CONFIRMED','REVOKED'))",ADDED_V29,SUPPLIER;ACTIVITY_SERVICE_MANAGER

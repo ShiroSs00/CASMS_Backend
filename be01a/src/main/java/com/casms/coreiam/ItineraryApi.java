@@ -146,6 +146,20 @@ class ItineraryApi {
         return service.previewOfferingWindow(actor, id, body);
     }
 
+    @GetMapping("/cruises/{id}/shore-confirmations")
+    List<ShoreTripConfirmationView> listShoreConfirmations(@AuthenticationPrincipal CorePrincipal actor,
+                                                           @PathVariable UUID id) {
+        return service.listShoreConfirmations(actor, id);
+    }
+
+    @PostMapping("/cruises/{id}/shore-confirmations")
+    @ResponseStatus(HttpStatus.CREATED)
+    ShoreTripConfirmationView createShoreConfirmation(@AuthenticationPrincipal CorePrincipal actor,
+                                                      @PathVariable UUID id,
+                                                      @RequestBody ShoreTripConfirmationCreate body) {
+        return service.createShoreConfirmation(actor, id, body);
+    }
+
     // --- ITX-09: Weather Reference & Decision Review ---
     @GetMapping("/cruises/{id}/weather-references")
     List<WeatherReferenceView> weatherReferences(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id) {

@@ -162,6 +162,24 @@ class WeatherReviewMapping {
 }
 
 @Entity
+@Table(schema = "casms_core", name = "shore_trip_confirmation")
+class ShoreTripConfirmationMapping {
+    @Id @Column(name = "id", nullable = false) private UUID id;
+    @Column(name = "cruise_id", nullable = false) private UUID cruiseId;
+    @Column(name = "cruise_port_id", nullable = false) private UUID cruisePortId;
+    @Column(name = "offering_id", nullable = false) private UUID offeringId;
+    @Column(name = "supplier_id", nullable = false) private UUID supplierId;
+    @Column(name = "confirmed_starts_at", nullable = false) private Instant confirmedStartsAt;
+    @Column(name = "confirmed_ends_at", nullable = false) private Instant confirmedEndsAt;
+    @Column(name = "confirmed_capacity", nullable = false) private int confirmedCapacity;
+    @Column(name = "status", nullable = false, length = 16) private String status;
+    @Column(name = "source_reference", length = 500) private String sourceReference;
+    @Column(name = "confirmed_by", nullable = false) private UUID confirmedBy;
+    @Column(name = "confirmed_at", nullable = false) private Instant confirmedAt;
+    protected ShoreTripConfirmationMapping() {}
+}
+
+@Entity
 @Table(schema = "casms_core", name = "inspection_checklist_template")
 class InspectionChecklistTemplateMapping {
     @Id @Column(name = "id", nullable = false) private UUID id;

@@ -1,0 +1,11 @@
+area,item,classification,action_taken,evidence
+CLEAN04-00,D01 Precondition & Revision Header,PARTIAL,Added CruiseRevisionResponseAdvice (X-Cruise-Revision + ETag) + If-Match tests,PostgresClean04ActivityServiceTest
+CLEAN04-00,D02 Itinerary Commit Route Docs,PARTIAL,Corrected /itinerary/commit -> PUT /api/cruises/{id}/itinerary in P03.1 docs,P03_1_REVISION_CONTRACT.md
+CLEAN04-00,D06 True Concurrency Tests,MISSING,Added CompletableFuture+CountDownLatch race tests,PostgresClean04ActivityServiceTest
+CLEAN04-03,Commercial Offering Lifecycle & Tenant Isolation,COMPLETE,Verified existing CLEAN-02 + added isolation/retirement tests,PostgresClean04ActivityServiceTest
+CLEAN04-04,SHIP_INCLUDED Activity Detail Endpoint,MISSING,Added GET /api/internal/ship-activities/{id},CatalogApi;SupplierContent;PostgresClean04ActivityServiceTest
+CLEAN04-05,Offering Placement Lifecycle (status/revision/detail/patch/retire/delete),MISSING,Added V29 columns/trigger + 4 endpoints in FleetApi/FleetLocations,PostgresClean04ActivityServiceTest
+CLEAN04-06,D04 Trip-Specific Shore Confirmation,MISSING,Added V29 shore_trip_confirmation + GET/POST /shore-confirmations + validator integration,PostgresClean04ActivityServiceTest
+CLEAN04-07,Supplier Own Dashboard & Analytics,COMPLETE,Audited & verified zero-denominator null + parity with ASM,PostgresClean04ActivityServiceTest
+CLEAN04-08,ASM Aggregate & Drill-Down Dashboards,COMPLETE,Audited & verified RBAC (ASM only; SUPPLIER/ADMIN 403),PostgresClean04ActivityServiceTest
+P04-DEP-01,Public Package Benefit Projection,DECISION_REQUIRED,Maintained DEFERRED_TO_P04 (non-blocking),artifacts/P03.1/P04_WEBBOOKING_DEPENDENCIES.md

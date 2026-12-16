@@ -336,6 +336,30 @@ final class ItineraryDtos {
             Instant confirmedAt
     ) {}
 
+    record ShoreTripConfirmationCreate(
+            UUID cruisePortId,
+            UUID offeringId,
+            Instant confirmedStartsAt,
+            Instant confirmedEndsAt,
+            Integer confirmedCapacity,
+            String sourceReference
+    ) {}
+
+    record ShoreTripConfirmationView(
+            UUID id,
+            UUID cruiseId,
+            UUID cruisePortId,
+            UUID offeringId,
+            UUID supplierId,
+            Instant confirmedStartsAt,
+            Instant confirmedEndsAt,
+            int confirmedCapacity,
+            String status,
+            String sourceReference,
+            UUID confirmedBy,
+            Instant confirmedAt
+    ) {}
+
     record EligibleActivityItem(
             UUID offeringId,
             String offeringCode,

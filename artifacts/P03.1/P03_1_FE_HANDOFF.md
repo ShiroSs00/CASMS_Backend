@@ -13,7 +13,7 @@ Supersedes `artifacts/P03/P03_FE_HANDOFF.md` for all breaking/residual updates l
 - Pass `placementId` and `candidateRateId` directly to `POST /api/cruises/{id}/offerings` with `"coverageMode": "SCHEDULED_WINDOWS"` when the rate only covers scheduled supply days. Never compute tour eligibility locally on FE.
 
 ## 2. Itinerary Preview & Commit (`FE-F02` / `R02`)
-- `POST /api/cruises/{id}/itinerary/preview` and `/commit` share identical semantics:
+- `POST /api/cruises/{id}/itinerary/preview` and `PUT /api/cruises/{id}/itinerary` share identical semantics:
   - `KEEP`: existing window validated against new stop times & CF-09 contract/rate.
   - `REMAP` (`remapOfferingWindowToStopId`): validates target stop `shoreAccessApplicable`, `TOUR_LOCATION_MISMATCH` (port match), and shore window boundaries without shifting `startsAt`/`endsAt`.
   - `REMOVE` (`removeOfferingWindowIds`): skips removed window from orphan/coverage blockers; emits `REMOVED_BY_REQUEST`.

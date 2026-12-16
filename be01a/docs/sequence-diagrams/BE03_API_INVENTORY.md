@@ -241,3 +241,14 @@
 | PATCH | /api/cruises/{id}/costs/{costId} | CruiseApi.updateOperationCost | CRUISE_MANAGER | [p03-01-cruise-planning-completion.md](p03-01-cruise-planning-completion.md) |
 | DELETE | /api/cruises/{id}/costs/{costId} | CruiseApi.deleteOperationCost | CRUISE_MANAGER | [p03-01-cruise-planning-completion.md](p03-01-cruise-planning-completion.md) |
 | GET | /api/cruises/{id}/review-history | CruiseApi.reviewHistory | OPERATIONS_MANAGER, CRUISE_MANAGER, ACTIVITY_SERVICE_MANAGER, SHIP_MANAGER, STAFF_MANAGER, FINANCE_OFFICER | [p03-01-cruise-planning-completion.md](p03-01-cruise-planning-completion.md) |
+
+### CLEAN-04 — Activity, Placement & Trip-Specific Shore Confirmation (7 operations, total 246)
+| Method | Path | Sequence Diagram |
+|---|---|---|
+| GET | /api/internal/ship-activities/{id} | [clean04-01](clean04-01-placement-and-shore-confirmation.md) |
+| GET | /api/ships/{id}/offering-placements/{placementId} | [clean04-01](clean04-01-placement-and-shore-confirmation.md) |
+| PATCH | /api/ships/{id}/offering-placements/{placementId} | [clean04-01](clean04-01-placement-and-shore-confirmation.md) |
+| POST | /api/ships/{id}/offering-placements/{placementId}/retire | [clean04-01](clean04-01-placement-and-shore-confirmation.md) |
+| DELETE | /api/ships/{id}/offering-placements/{placementId} | [clean04-01](clean04-01-placement-and-shore-confirmation.md) |
+| GET | /api/cruises/{id}/shore-confirmations | [clean04-01](clean04-01-placement-and-shore-confirmation.md) |
+| POST | /api/cruises/{id}/shore-confirmations | [clean04-01](clean04-01-placement-and-shore-confirmation.md) |

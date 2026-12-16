@@ -1,0 +1,12 @@
+criterion_id,category,description,evidence,status
+C04-AC01,D01 Precondition,X-Cruise-Revision & ETag returned on cruise mutations; malformed If-Match 400; stale If-Match 409,PostgresClean04ActivityServiceTest.d01AndD06ConcurrentPlanningMutationsAndPreconditionHeaders,PASS
+C04-AC02,D02 Docs,All /itinerary/commit typos replaced with PUT /api/cruises/{id}/itinerary,P03_1_REVISION_CONTRACT.md;P03_1_API_CHANGELOG.md;P03_1_FE_HANDOFF.md,PASS
+C04-AC03,D06 Concurrency,Two simultaneous HTTP writers with same If-Match -> exactly (201, 409); concurrent ASM edit vs CM submit serialized,PostgresClean04ActivityServiceTest.d01AndD06ConcurrentPlanningMutationsAndPreconditionHeaders,PASS
+C04-AC04,CLEAN04-03 Commercial,Supplier tenant isolation enforced (404 cross-tenant read/retire),PostgresClean04ActivityServiceTest.clean0403And04CommercialIsolationAndShipIncludedLifecycle,PASS
+C04-AC05,CLEAN04-04 SHIP_INCLUDED,GET /internal/ship-activities/{id} detail + full lifecycle + 0 VND & null supplierId on cruise,PostgresClean04ActivityServiceTest.clean0403And04CommercialIsolationAndShipIncludedLifecycle,PASS
+C04-AC06,CLEAN04-05 Placement,Duplicate active placement 409; detail/PATCH/retire/replacement/safe DELETE; SM write 403,PostgresClean04ActivityServiceTest.clean0405OfferingPlacementLifecycleAndDependencies,PASS
+C04-AC07,CLEAN04-06 Availability,Trip-specific shore_trip_confirmation required when avail empty; inside 201; outside 422; cross-supplier 403,PostgresClean04ActivityServiceTest.clean0406TripSpecificShoreConfirmationD04,PASS
+C04-AC08,CLEAN04-07/08 Dashboards,Supplier own analytics matches ASM drill-down; zero denominator null; SUPPLIER/ADMIN 403 on aggregate,PostgresClean04ActivityServiceTest.clean0407And08SupplierAndAsmDashboardsParity,PASS
+C04-AC09,CLEAN04-09 Regression,All 85 baseline tests + 5 new CLEAN-04 tests = 90/90 PASS on Fresh V1-V29 and Upgrade V28->V29,CLEAN04_FRESH_TEST.log;CLEAN04_UPGRADE_TEST.log,PASS
+C04-AC10,Parity & Build,246/246 OpenAPI & Sequence Diagram parity; V1-V28 checksums preserved; JAR built cleanly,PostgresFleetTest;mvn package,PASS
+C04-AC11,P04 Dependency,P04-DEP-01 Public Package Benefit Projection tracked without blocking CLEAN-04,artifacts/P03.1/P04_WEBBOOKING_DEPENDENCIES.md,DEFERRED_TO_P04
