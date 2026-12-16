@@ -1,0 +1,12 @@
+table_name,column_name,data_type,nullable,snapshot_or_mutable,exposed_to_public,notes
+casms_core.cruise_offering,benefit_category_snapshot,varchar(24),YES,FROZEN_ON_APPROVAL,YES,V32 additive CHECK IN (ONBOARD_SERVICE/ONBOARD_ACTIVITY/SHORE_ACTIVITY/SHIP_INCLUDED)
+casms_core.cruise_offering,description_snapshot,text,YES,FROZEN_ON_APPROVAL,YES,V32 customer-facing description frozen from offering.description at approval
+casms_core.cruise_offering,location_summary_snapshot,varchar(300),YES,FROZEN_ON_APPROVAL,YES,V32 area or destination(port) label frozen from offering_placement at approval
+casms_core.cruise_offering,usage_conditions_snapshot,varchar(2000),YES,FROZEN_ON_APPROVAL,YES,V32 operating conditions frozen from offering_placement at approval
+casms_core.cruise_offering,commission_rate,numeric(6_5),NO,FROZEN_ON_APPROVAL,NO,Strictly hidden from all public & passenger DTOs
+casms_core.cruise_offering,supplier_id,uuid,YES,FROZEN_ON_APPROVAL,NO,Strictly hidden from all public & passenger DTOs
+casms_core.cruise_offering,contract_id,uuid,YES,FROZEN_ON_APPROVAL,NO,Strictly hidden from all public & passenger DTOs
+casms_core.cruise_offering,rate_id,uuid,YES,FROZEN_ON_APPROVAL,NO,Strictly hidden from all public & passenger DTOs
+casms_core.cruise_cabin,room_price_vnd,bigint,YES,FROZEN_ON_APPROVAL,YES,Approved room price exposed in available-cabins and quote
+casms_core.booking,request_fingerprint,varchar(64),YES,IMMUTABLE,NO,Includes cruiseId + servicePackageId + sorted cabins + passenger identity tuples
+casms_core.passenger_qr_credential,token_hash,varchar(64),NO,IMMUTABLE,NO,Only opaque token returned once on POST /qr; never leaked in GET /bookings

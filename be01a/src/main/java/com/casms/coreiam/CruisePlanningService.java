@@ -13,6 +13,7 @@ import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -1537,7 +1538,37 @@ class CruisePlanningService {
                 """, cruiseId);
         store.jdbc.update("UPDATE casms_core.cruise_cabin_price SET frozen = true WHERE cruise_id = ?", cruiseId);
         store.jdbc.update("UPDATE casms_core.cruise_team SET frozen = true WHERE cruise_id = ?", cruiseId);
-        store.jdbc.update("UPDATE casms_core.cruise_offering SET frozen = true WHERE cruise_id = ?", cruiseId);
+        // P04-DEP-01: Freeze customer-facing benefit metadata onto cruise_offering before locking frozen = true!
+        store.jdbc.update("""
+                UPDATE casms_core.cruise_offering co
+                SET benefit_category_snapshot = CASE
+                        WHEN co.source_kind = 'SHIP_INCLUDED' THEN 'SHIP_INCLUDED'
+                        WHEN o.location_type = 'ONSHORE' THEN 'SHORE_ACTIVITY'
+                        WHEN o.kind = 'SERVICE' THEN 'ONBOARD_SERVICE'
+                        ELSE 'ONBOARD_ACTIVITY'
+                    END,
+                    description_snapshot = o.description,
+                    location_summary_snapshot = COALESCE(
+                        (SELECT sma.name
+                         FROM casms_core.offering_placement op
+                         JOIN casms_core.ship_area sa ON sa.id = op.ship_area_id
+                         JOIN casms_core.ship_model_area sma ON sma.id = sa.model_area_id
+                         WHERE op.id = co.placement_id),
+                        (SELECT d.name || ' (' || p.name || ')'
+                         FROM casms_core.offering_placement op
+                         JOIN casms_core.destination d ON d.id = op.destination_id
+                         JOIN casms_core.port p ON p.id = d.port_id
+                         WHERE op.id = co.placement_id)
+                    ),
+                    usage_conditions_snapshot = (
+                        SELECT op.operating_conditions
+                        FROM casms_core.offering_placement op
+                        WHERE op.id = co.placement_id
+                    ),
+                    frozen = true
+                FROM casms_core.offering o
+                WHERE co.cruise_id = ? AND o.id = co.offering_id
+                """, cruiseId);
         store.jdbc.update("UPDATE casms_core.service_package SET frozen = true WHERE cruise_id = ?", cruiseId);
         store.changed(store.jdbc.update("""
                 UPDATE casms_core.cruise
@@ -1698,31 +1729,156 @@ class CruisePlanningService {
 
     @Transactional(readOnly = true)
     List<PublicCruiseSummary> publicCruises() {
+        return publicCruises(null, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
+    }
+
+    @Transactional(readOnly = true)
+    List<PublicCruiseSummary> publicCruises(
+            String q, LocalDate departureFrom, LocalDate departureTo,
+            Integer minDays, Integer maxDays, String originPortCode, String destinationPortCode,
+            String country, Long minPriceVnd, Long maxPriceVnd, SaleState saleStateFilter,
+            Integer requestedPassengers, String sort, Integer page, Integer size) {
+        if (departureFrom != null && departureTo != null && departureFrom.isAfter(departureTo)) {
+            throw error(BAD_REQUEST);
+        }
+        if (minDays != null && maxDays != null && minDays > maxDays) {
+            throw error(BAD_REQUEST);
+        }
+        if (minPriceVnd != null && maxPriceVnd != null && minPriceVnd > maxPriceVnd) {
+            throw error(BAD_REQUEST);
+        }
+        if (requestedPassengers != null && requestedPassengers <= 0) {
+            throw error(BAD_REQUEST);
+        }
+        if (page != null && page < 0) {
+            throw error(BAD_REQUEST);
+        }
+        if (size != null && (size <= 0 || size > 100)) {
+            throw error(BAD_REQUEST);
+        }
+        String normSort = (sort == null || sort.isBlank()) ? "DEPARTURE_ASC" : sort.trim().toUpperCase(Locale.ROOT);
+        if (!Set.of("DEPARTURE_ASC", "DEPARTURE_DESC", "PRICE_ASC", "PRICE_DESC", "DURATION_ASC").contains(normSort)) {
+            throw error(BAD_REQUEST);
+        }
+
+        String normQ = (q == null || q.isBlank()) ? null : q.trim().toLowerCase(Locale.ROOT);
+        String normOrigin = (originPortCode == null || originPortCode.isBlank()) ? null : originPortCode.trim().toUpperCase(Locale.ROOT);
+        String normDest = (destinationPortCode == null || destinationPortCode.isBlank()) ? null : destinationPortCode.trim().toUpperCase(Locale.ROOT);
+        String normCountry = (country == null || country.isBlank()) ? null : country.trim().toUpperCase(Locale.ROOT);
+
         var rows = store.jdbc.queryForList("""
-                SELECT * FROM casms_core.cruise
-                WHERE status = 'APPROVED' AND sale_control IN ('OPEN','NOT_OPEN','SUSPENDED','CLOSED')
-                ORDER BY departure_at ASC, code ASC
+                SELECT c.*, s.name AS ship_name
+                FROM casms_core.cruise c
+                JOIN casms_core.ship s ON s.id = c.ship_id
+                WHERE c.status = 'APPROVED' AND c.sale_control IN ('OPEN','NOT_OPEN','SUSPENDED','CLOSED')
+                ORDER BY c.departure_at ASC, c.code ASC
                 """);
         List<PublicCruiseSummary> out = new ArrayList<>();
         for (var r : rows) {
             var rd = evaluateReadiness(r);
             if (!rd.publicDisplayEligible()) continue;
             UUID cid = uuid(r, "id");
-            Long minPrice = loadCabinTypeSummaries(cid).stream()
+            Instant depAt = instant(r, "departure_at");
+            Instant retAt = instant(r, "return_at");
+            LocalDate depLocal = depAt.atZone(VN_ZONE).toLocalDate();
+            LocalDate retLocal = retAt.minusNanos(1000).atZone(VN_ZONE).toLocalDate();
+            int durationDays = (int) Math.max(1L, ChronoUnit.DAYS.between(depLocal, retLocal) + 1L);
+
+            if (departureFrom != null && depLocal.isBefore(departureFrom)) continue;
+            if (departureTo != null && depLocal.isAfter(departureTo)) continue;
+            if (minDays != null && durationDays < minDays) continue;
+            if (maxDays != null && durationDays > maxDays) continue;
+            String scopeCountry = string(r, "scope_country");
+            if (normCountry != null && !normCountry.equalsIgnoreCase(scopeCountry)) continue;
+
+            List<PublicPortCall> ports = loadPublicPorts(cid);
+            String firstPortCode = ports.isEmpty() ? null : ports.getFirst().portCode();
+            String firstPortName = ports.isEmpty() ? null : ports.getFirst().portName();
+            if (normOrigin != null && !normOrigin.equalsIgnoreCase(firstPortCode)) continue;
+            if (normDest != null && ports.stream().noneMatch(p -> normDest.equalsIgnoreCase(p.portCode()))) continue;
+
+            String code = string(r, "code");
+            String title = string(r, "title");
+            String shipName = string(r, "ship_name");
+            if (normQ != null) {
+                boolean matchText = code.toLowerCase(Locale.ROOT).contains(normQ)
+                        || title.toLowerCase(Locale.ROOT).contains(normQ)
+                        || (shipName != null && shipName.toLowerCase(Locale.ROOT).contains(normQ))
+                        || ports.stream().anyMatch(p -> p.portCode().toLowerCase(Locale.ROOT).contains(normQ)
+                        || (p.portName() != null && p.portName().toLowerCase(Locale.ROOT).contains(normQ)));
+                if (!matchText) continue;
+            }
+
+            Map<UUID, Integer> reservedByType = loadReservedCabinsByType(cid);
+            List<PublicCabinType> cabinTypes = loadCabinTypeSummaries(cid).stream()
                     .filter(ct -> ct.totalInventory() > 0 && ct.roomPriceVnd() != null)
-                    .map(CruiseCabinTypeSummary::roomPriceVnd)
+                    .map(ct -> new PublicCabinType(ct.cabinTypeId(), ct.cabinTypeCode(), ct.cabinTypeName(),
+                            ct.minOccupancy(), ct.maxOccupancy(),
+                            Math.max(0, ct.totalInventory() - reservedByType.getOrDefault(ct.cabinTypeId(), 0)),
+                            ct.roomPriceVnd()))
+                    .toList();
+            int availCabins = cabinTypes.stream().mapToInt(PublicCabinType::availableCabins).sum();
+            int remainingPax = remainingPassengerCapacity(cid, integer(r, "max_passengers"));
+
+            // P04-01: Starting room price is strictly from CURRENTLY AVAILABLE cabins (never sold-out types)
+            Long minAvailableRoomPrice = cabinTypes.stream()
+                    .filter(ct -> ct.availableCabins() > 0)
+                    .map(PublicCabinType::roomPriceVnd)
                     .min(Long::compareTo).orElse(null);
-            int availCabins = countAvailableCabins(cid);
+
+            Long minPackagePrice = loadPackages(cid).stream()
+                    .filter(p -> "ACTIVE".equals(p.status()))
+                    .map(ServicePackageView::unitPriceVnd)
+                    .min(Long::compareTo).orElse(null);
+            Long minEstimatedBookingPrice = (minAvailableRoomPrice != null && minPackagePrice != null)
+                    ? Math.addExact(minAvailableRoomPrice, minPackagePrice) : null;
+
+            SaleState effectiveSaleState = (availCabins == 0 || remainingPax == 0) && rd.saleState() == SaleState.OPEN
+                    ? SaleState.SOLD_OUT : rd.saleState();
+            boolean sellable = rd.sellable() && availCabins > 0 && remainingPax > 0;
             boolean txReady = rd.transactionReady();
+
+            if (saleStateFilter != null && effectiveSaleState != saleStateFilter) continue;
+            if (minPriceVnd != null && (minAvailableRoomPrice == null || minAvailableRoomPrice < minPriceVnd)) continue;
+            if (maxPriceVnd != null && (minAvailableRoomPrice == null || minAvailableRoomPrice > maxPriceVnd)) continue;
+            if (requestedPassengers != null) {
+                int maxAvailableSeats = cabinTypes.stream()
+                        .mapToInt(ct -> ct.availableCabins() * ct.maxOccupancy()).sum();
+                if (remainingPax < requestedPassengers || maxAvailableSeats < requestedPassengers) continue;
+            }
+
             out.add(new PublicCruiseSummary(
-                    cid, string(r, "code"), string(r, "title"),
-                    instant(r, "departure_at"), instant(r, "return_at"),
+                    cid, code, title, depAt, retAt,
                     instant(r, "sale_open_at"), instant(r, "sale_close_at"),
-                    string(r, "scope_country"), integer(r, "max_passengers"),
-                    availCabins == 0 && rd.saleState() == SaleState.OPEN ? SaleState.SOLD_OUT : rd.saleState(),
-                    rd.sellable() && availCabins > 0, txReady, minPrice));
+                    scopeCountry, integer(r, "max_passengers"),
+                    effectiveSaleState, sellable, txReady, minAvailableRoomPrice,
+                    durationDays, firstPortCode, firstPortName, shipName,
+                    availCabins, remainingPax, minPackagePrice, minEstimatedBookingPrice, true));
         }
-        return out;
+
+        Comparator<PublicCruiseSummary> cmp = switch (normSort) {
+            case "DEPARTURE_DESC" -> Comparator.comparing(PublicCruiseSummary::departureAt).reversed()
+                    .thenComparing(PublicCruiseSummary::code);
+            case "PRICE_ASC" -> Comparator.comparing(PublicCruiseSummary::startingRoomPriceVnd,
+                    Comparator.nullsLast(Long::compareTo)).thenComparing(PublicCruiseSummary::departureAt);
+            case "PRICE_DESC" -> Comparator.comparing(PublicCruiseSummary::startingRoomPriceVnd,
+                    Comparator.nullsLast(Comparator.reverseOrder())).thenComparing(PublicCruiseSummary::departureAt);
+            case "DURATION_ASC" -> Comparator.comparingInt(PublicCruiseSummary::durationDays)
+                    .thenComparing(PublicCruiseSummary::departureAt);
+            default -> Comparator.comparing(PublicCruiseSummary::departureAt)
+                    .thenComparing(PublicCruiseSummary::code);
+        };
+        out.sort(cmp);
+
+        if (page != null || size != null) {
+            int p = page == null ? 0 : page;
+            int s = size == null ? 20 : size;
+            int fromIdx = p * s;
+            if (fromIdx >= out.size()) return List.of();
+            int toIdx = Math.min(out.size(), fromIdx + s);
+            return List.copyOf(out.subList(fromIdx, toIdx));
+        }
+        return List.copyOf(out);
     }
 
     @Transactional(readOnly = true)
@@ -1732,9 +1888,17 @@ class CruisePlanningService {
         if (!rd.publicDisplayEligible()) {
             throw error(NOT_FOUND);
         }
-        List<PublicPortCall> itinerary = loadPorts(cruiseId).stream()
-                .map(p -> new PublicPortCall(p.seq(), p.portCode(), p.countryCode(), p.arrivalAt(), p.departureAt()))
-                .toList();
+        Instant depAt = instant(r, "departure_at");
+        Instant retAt = instant(r, "return_at");
+        LocalDate depLocal = depAt.atZone(VN_ZONE).toLocalDate();
+        LocalDate retLocal = retAt.minusNanos(1000).atZone(VN_ZONE).toLocalDate();
+        int durationDays = (int) Math.max(1L, ChronoUnit.DAYS.between(depLocal, retLocal) + 1L);
+
+        var shipRow = store.one("SELECT id, code, name, operating_capacity FROM casms_core.ship WHERE id = ?", uuid(r, "ship_id"));
+        PublicShipSummary shipSummary = new PublicShipSummary(
+                uuid(shipRow, "id"), string(shipRow, "code"), string(shipRow, "name"), integer(shipRow, "operating_capacity"));
+
+        List<PublicPortCall> itinerary = loadPublicPorts(cruiseId);
         Map<UUID, Integer> reservedByType = loadReservedCabinsByType(cruiseId);
         List<PublicCabinType> cabinTypes = loadCabinTypeSummaries(cruiseId).stream()
                 .filter(ct -> ct.totalInventory() > 0 && ct.roomPriceVnd() != null)
@@ -1744,18 +1908,173 @@ class CruisePlanningService {
                         ct.roomPriceVnd()))
                 .toList();
         int totalAvail = cabinTypes.stream().mapToInt(PublicCabinType::availableCabins).sum();
+        int remainingPax = remainingPassengerCapacity(cruiseId, integer(r, "max_passengers"));
         boolean txReady = rd.transactionReady();
+
+        // P04-DEP-01: Read package benefits & ship-included benefits STRICTLY from frozen cruise_offering snapshots!
+        Map<UUID, List<PublicProgramWindow>> windowsByOffering = loadPublicWindowsByOffering(cruiseId);
+        Map<UUID, PublicBenefitItem> commercialBenefitsByOffering = new LinkedHashMap<>();
+        List<PublicBenefitItem> shipIncludedBenefits = new ArrayList<>();
+        for (var co : store.jdbc.queryForList("""
+                SELECT id, source_kind, offering_name, coverage_mode,
+                       benefit_category_snapshot, description_snapshot,
+                       location_summary_snapshot, usage_conditions_snapshot
+                FROM casms_core.cruise_offering
+                WHERE cruise_id = ?
+                ORDER BY source_kind, offering_name, id
+                """, cruiseId)) {
+            UUID coId = uuid(co, "id");
+            String sourceKind = string(co, "source_kind");
+            String category = string(co, "benefit_category_snapshot");
+            if (category == null) {
+                category = "SHIP_INCLUDED".equals(sourceKind) ? "SHIP_INCLUDED" : "ONBOARD_SERVICE";
+            }
+            PublicBenefitItem item = new PublicBenefitItem(
+                    coId, category, string(co, "offering_name"),
+                    string(co, "description_snapshot"),
+                    string(co, "location_summary_snapshot"),
+                    string(co, "coverage_mode"),
+                    string(co, "usage_conditions_snapshot"),
+                    windowsByOffering.getOrDefault(coId, List.of()));
+            if ("SHIP_INCLUDED".equals(sourceKind)) {
+                shipIncludedBenefits.add(item);
+            } else {
+                commercialBenefitsByOffering.put(coId, item);
+            }
+        }
+
         List<PublicPackage> packages = loadPackages(cruiseId).stream()
                 .filter(p -> "ACTIVE".equals(p.status()))
-                .map(p -> new PublicPackage(p.id(), p.code(), p.name(), p.unitPriceVnd()))
+                .map(p -> {
+                    List<PublicBenefitItem> pkgBenefits = p.cruiseOfferingIds().stream()
+                            .map(commercialBenefitsByOffering::get)
+                            .filter(b -> b != null)
+                            .toList();
+                    return new PublicPackage(p.id(), p.code(), p.name(), p.unitPriceVnd(), pkgBenefits);
+                })
                 .toList();
+
+        List<PublicRegulationView> regulations = store.jdbc.queryForList("""
+                SELECT regulation_code, regulation_version, scope_kind, title, body
+                FROM casms_core.cruise_regulation
+                WHERE cruise_id = ?
+                ORDER BY scope_kind, regulation_code, regulation_version
+                """, cruiseId).stream()
+                .map(reg -> new PublicRegulationView(
+                        string(reg, "regulation_code"), integer(reg, "regulation_version"),
+                        string(reg, "scope_kind"), string(reg, "title"), string(reg, "body")))
+                .toList();
+
+        SaleState effectiveSaleState = (totalAvail == 0 || remainingPax == 0) && rd.saleState() == SaleState.OPEN
+                ? SaleState.SOLD_OUT : rd.saleState();
         return new PublicCruiseDetail(
                 cruiseId, string(r, "code"), string(r, "title"),
-                instant(r, "departure_at"), instant(r, "return_at"),
+                depAt, retAt,
                 instant(r, "sale_open_at"), instant(r, "sale_close_at"),
                 string(r, "scope_country"), integer(r, "max_passengers"),
-                totalAvail == 0 && rd.saleState() == SaleState.OPEN ? SaleState.SOLD_OUT : rd.saleState(),
-                rd.sellable() && totalAvail > 0, txReady, itinerary, cabinTypes, packages);
+                effectiveSaleState,
+                rd.sellable() && totalAvail > 0 && remainingPax > 0, txReady,
+                itinerary, cabinTypes, packages,
+                durationDays, shipSummary, remainingPax,
+                List.copyOf(shipIncludedBenefits), regulations, true);
+    }
+
+    @Transactional(readOnly = true)
+    PublicAvailableCabinsResponse publicAvailableCabins(UUID cruiseId, UUID cabinTypeId, Integer requestedOccupancy) {
+        if (requestedOccupancy != null && requestedOccupancy <= 0) {
+            throw error(BAD_REQUEST);
+        }
+        var r = store.one("SELECT * FROM casms_core.cruise WHERE id = ?", cruiseId);
+        var rd = evaluateReadiness(r);
+        if (!rd.publicDisplayEligible()) {
+            throw error(NOT_FOUND);
+        }
+        int remainingPax = remainingPassengerCapacity(cruiseId, integer(r, "max_passengers"));
+        List<Object> params = new ArrayList<>();
+        StringBuilder sql = new StringBuilder("""
+                SELECT cc.id AS cruise_cabin_id, cc.cabin_type_id, ct.code AS cabin_type_code,
+                       ct.name AS cabin_type_name, cc.cabin_code, cc.min_occupancy, cc.max_occupancy,
+                       COALESCE(cc.room_price_vnd, cp.room_price_vnd) AS approved_room_price_vnd
+                FROM casms_core.cruise_cabin cc
+                JOIN casms_core.cabin_type ct ON ct.id = cc.cabin_type_id
+                LEFT JOIN casms_core.cruise_cabin_price cp
+                  ON cp.cruise_id = cc.cruise_id AND cp.cabin_type_id = cc.cabin_type_id
+                WHERE cc.cruise_id = ?
+                  AND COALESCE(cc.room_price_vnd, cp.room_price_vnd) IS NOT NULL
+                  AND NOT EXISTS (
+                      SELECT 1 FROM casms_core.booking_room br
+                      WHERE br.cruise_cabin_id = cc.id AND br.allocation_status IN ('HELD','CONFIRMED')
+                  )
+                """);
+        params.add(cruiseId);
+        if (cabinTypeId != null) {
+            sql.append(" AND cc.cabin_type_id = ?");
+            params.add(cabinTypeId);
+        }
+        if (requestedOccupancy != null) {
+            sql.append(" AND cc.min_occupancy <= ? AND cc.max_occupancy >= ?");
+            params.add(requestedOccupancy);
+            params.add(requestedOccupancy);
+        }
+        sql.append(" ORDER BY ct.code, cc.cabin_code");
+
+        List<PublicAvailableCabin> cabins = store.jdbc.queryForList(sql.toString(), params.toArray()).stream()
+                .map(c -> new PublicAvailableCabin(
+                        uuid(c, "cruise_cabin_id"), uuid(c, "cabin_type_id"),
+                        string(c, "cabin_type_code"), string(c, "cabin_type_name"),
+                        string(c, "cabin_code"), integer(c, "min_occupancy"), integer(c, "max_occupancy"),
+                        ((Number) c.get("approved_room_price_vnd")).longValue(), true))
+                .toList();
+        int totalAvail = countAvailableCabins(cruiseId);
+        SaleState effectiveSaleState = (totalAvail == 0 || remainingPax == 0) && rd.saleState() == SaleState.OPEN
+                ? SaleState.SOLD_OUT : rd.saleState();
+        return new PublicAvailableCabinsResponse(
+                cruiseId, effectiveSaleState,
+                rd.sellable() && totalAvail > 0 && remainingPax > 0,
+                rd.transactionReady(), remainingPax,
+                "Final eligibility including shared package and offering capacity is validated at quote and booking creation.",
+                cabins);
+    }
+
+    private List<PublicPortCall> loadPublicPorts(UUID cruiseId) {
+        return store.jdbc.queryForList("""
+                SELECT cp.seq, p.code AS port_code, p.name AS port_name, cp.country_code,
+                       cp.arrival_at, cp.departure_at, cp.earliest_disembark_at, cp.all_aboard_deadline_at
+                FROM casms_core.cruise_port cp
+                JOIN casms_core.port p ON p.id = cp.port_id
+                WHERE cp.cruise_id = ?
+                ORDER BY cp.seq
+                """, cruiseId).stream()
+                .map(p -> new PublicPortCall(
+                        integer(p, "seq"), string(p, "port_code"), string(p, "port_name"),
+                        string(p, "country_code"), instant(p, "arrival_at"), instant(p, "departure_at"),
+                        instant(p, "earliest_disembark_at"), instant(p, "all_aboard_deadline_at")))
+                .toList();
+    }
+
+    private Map<UUID, List<PublicProgramWindow>> loadPublicWindowsByOffering(UUID cruiseId) {
+        Map<UUID, List<PublicProgramWindow>> map = new LinkedHashMap<>();
+        for (var w : store.jdbc.queryForList("""
+                SELECT id, cruise_offering_id, cruise_port_id, seq, starts_at, ends_at, capacity
+                FROM casms_core.offering_window
+                WHERE cruise_id = ?
+                ORDER BY starts_at ASC, seq ASC, id ASC
+                """, cruiseId)) {
+            UUID coId = uuid(w, "cruise_offering_id");
+            map.computeIfAbsent(coId, k -> new ArrayList<>()).add(new PublicProgramWindow(
+                    uuid(w, "id"), integer(w, "seq"), uuid(w, "cruise_port_id"),
+                    instant(w, "starts_at"), instant(w, "ends_at"), integer(w, "capacity")));
+        }
+        return map;
+    }
+
+    private int remainingPassengerCapacity(UUID cruiseId, int maxPassengers) {
+        long reservedPax = store.jdbc.queryForObject("""
+                SELECT coalesce(sum(passenger_count), 0)
+                FROM casms_core.booking
+                WHERE cruise_id = ? AND booking_status IN ('PENDING_PAYMENT','CONFIRMED')
+                """, Long.class, cruiseId);
+        return (int) Math.max(0L, maxPassengers - reservedPax);
     }
 
     private int countAvailableCabins(UUID cruiseId) {

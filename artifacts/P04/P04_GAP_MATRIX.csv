@@ -1,0 +1,13 @@
+gap_id,area,before_status,description,p04_action,after_status
+P04-F01,Public Package Benefits (P04-DEP-01),MISSING,PublicPackage lacked customer-facing benefits and frozen catalog snapshot,Added V32 snapshot columns + approve() freeze + PublicBenefitItem projection,COMPLETE
+P04-F02,Public Cabin Availability,MISSING,No public endpoint returned cruiseCabinId list for quote/checkout,Added GET /api/public/cruises/{id}/available-cabins + CoreSecurity permitAll,COMPLETE
+P04-F03,Passenger Booking History,PARTIAL,GET /api/bookings/me lacked filters/pagination/allowedActions/paidAmountVnd,Added backward-compatible filters/pagination + enriched BookingDetail & workspace,COMPLETE
+P04-F04,Catalog Availability & Pricing Parity,PARTIAL,startingRoomPriceVnd included sold-out cabin types and ignored remainingPassengerCapacity,Filtered startingRoomPriceVnd to available cabins + aligned sellable/SOLD_OUT + added package/min-booking prices,COMPLETE
+P04-F05,Shared QR & Entitlement Independence,COMPLETE,Verify QR/entitlement works independently without breaking Mobile/POS/offline,Verified channel-agnostic QR + non-leakage + preserved all existing consumers,COMPLETE
+P04-F06,WebBooking CORS Preflight,PARTIAL,Idempotency-Key missing from CORS allowedHeaders,Added Idempotency-Key to CoreSecurity.corsConfigurationSource(),COMPLETE
+P04-F07,Concurrent Same-Key Booking Replay,PARTIAL,Simultaneous same-key retries could hit unique constraint 409; fingerprint lacked passenger details,Added per-(actor,key) advisory lock + full passenger fingerprint,COMPLETE
+CF-10,Mobile App Retention Decision,DECISION_REQUIRED,Keep or remove Mobile App undecided by PO,Preserved all Mobile APIs/tables untouched,DECISION_REQUIRED
+CF-11,In-Cruise Service Booking,DECISION_REQUIRED,Scope of in-cruise service booking undecided by PO,Not implemented; preserved existing usage/entitlement model,DECISION_REQUIRED
+CF-12,Offline Support Scope,DECISION_REQUIRED,Scope of offline support undecided by PO,Preserved offline_session & offline sync untouched,DECISION_REQUIRED
+CF-13,Service Timeslot Reservation,DECISION_REQUIRED,Customer timeslot reservation undecided by PO,Not implemented; public program windows shown read-only,DECISION_REQUIRED
+C06-F12,Overpayment/Late-Payment Refund & Paid Cancel,DECISION_REQUIRED,Outbound refund/recovery and paid-booking cancellation policy undecided by PO,Preserved reconciliation workflow; paid cancellation blocked 409,DECISION_REQUIRED

@@ -1,0 +1,14 @@
+page,ui_action,http_method,endpoint,allowed_roles,state_precondition,validation_and_errors,verification_test
+Home / Cruise Catalog,Browse & search/filter/sort/paginate cruises,GET,/api/public/cruises,ANONYMOUS;ALL,APPROVED & publicDisplayEligible,from>to -> 400; invalid sort/page/size -> 400,PostgresP04WebBookingTest
+Cruise Detail,Inspect ship summary + itinerary + packages + benefits + regulations,GET,/api/public/cruises/{id},ANONYMOUS;ALL,APPROVED & publicDisplayEligible,DRAFT/ineligible -> 404,PostgresP04WebBookingTest
+Cabin Selection,List currently available approved cabins by type/occupancy,GET,/api/public/cruises/{id}/available-cabins,ANONYMOUS;ALL,APPROVED & publicDisplayEligible,requestedOccupancy<=0 -> 400; DRAFT -> 404,PostgresP04WebBookingTest
+Checkout Review,Calculate server-side quote (no hold),POST,/api/public/cruises/{id}/quote,ANONYMOUS;ALL,sellable=true,bad occupancy -> 422; held/cap exceeded -> 409,PostgresP04WebBookingTest
+Checkout Submit,Create multi-room booking with Idempotency-Key,POST,/api/bookings,PASSENGER,sellable & transactionReady,same-key diff payload -> 409; payment down -> 503,PostgresP04WebBookingTest
+Payment Waiting / Success / Expired,Poll canonical booking & payment instruction state,GET,/api/bookings/{id},PASSENGER(owner);OPS;FINANCE;assigned,Booking exists,other passenger -> 403,PostgresP04WebBookingTest
+Payment Confirmation (Provider),Receive SePay bank transfer notification,POST,/api/payments/sepay/webhook,SEPAY_APIKEY,Valid Apikey & exact VND,bad key -> 401; dup -> 200 DUPLICATE; mismatch -> AMOUNT_MISMATCH,PostgresBookingPaymentTest; PostgresP04WebBookingTest
+My Bookings,List own bookings with status/phase/keyword filters & pagination,GET,/api/bookings/me,PASSENGER,Authenticated,invalid cruisePhase/page/size -> 400,PostgresP04WebBookingTest
+Passenger Workspace,View upcoming/completed summary & own bookings,GET,/api/passenger/me/workspace,PASSENGER,Authenticated,invalid bookingStatus/cruisePhase -> 400,PostgresP04WebBookingTest
+Cancel Unpaid Booking,Cancel PENDING_PAYMENT booking & release cabins,POST,/api/bookings/{id}/cancel,PASSENGER(owner);OPS,bookingStatus=PENDING_PAYMENT + exact revision,CONFIRMED -> 409; stale revision -> 409,PostgresP04WebBookingTest
+Passenger Entitlements,View commercial package + SHIP_INCLUDED entitlements,GET,/api/bookings/{id}/entitlements,PASSENGER(owner);OPS;FINANCE;assigned,CONFIRMED & PAID,other passenger -> 403,PostgresP04WebBookingTest
+Passenger QR,Issue/rotate channel-agnostic opaque QR token,POST,/api/bookings/{id}/passengers/{passengerId}/qr,PASSENGER(owner);OPS;assigned,CONFIRMED & PAID,unpaid -> 409; other passenger -> 403,PostgresP04WebBookingTest
+Passenger QR Revoke,Revoke active passenger QR token,POST,/api/bookings/{id}/passengers/{passengerId}/qr/revoke,PASSENGER(owner);OPS;assigned,Booking owner/staff,other passenger -> 403,PostgresTripOperationsTest

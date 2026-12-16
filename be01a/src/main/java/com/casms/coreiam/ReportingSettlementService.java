@@ -1505,18 +1505,44 @@ class ReportingSettlementService {
 
     @Transactional(readOnly = true)
     PassengerWorkspaceView passengerWorkspace(CorePrincipal actor) {
+        return passengerWorkspace(actor, null, null);
+    }
+
+    @Transactional(readOnly = true)
+    PassengerWorkspaceView passengerWorkspace(CorePrincipal actor, String bookingStatus, String cruisePhase) {
         store.authorize(actor, PASSENGER);
-        var rows = store.jdbc.queryForList("""
+        String normBStatus = (bookingStatus == null || bookingStatus.isBlank()) ? null : bookingStatus.trim().toUpperCase(Locale.ROOT);
+        if (normBStatus != null && !Set.of("PENDING_PAYMENT", "CONFIRMED", "CANCELLED", "EXPIRED").contains(normBStatus)) {
+            throw error(BAD_REQUEST);
+        }
+        String normPhase = (cruisePhase == null || cruisePhase.isBlank()) ? null : cruisePhase.trim().toUpperCase(Locale.ROOT);
+        if (normPhase != null && !Set.of("UPCOMING", "COMPLETED").contains(normPhase)) {
+            throw error(BAD_REQUEST);
+        }
+        StringBuilder sql = new StringBuilder("""
                 SELECT b.id, b.booking_code, b.cruise_id, c.code AS cruise_code, c.title AS cruise_title,
                        c.status AS cruise_status, c.departure_at, c.return_at,
                        b.booking_status, b.payment_status, b.passenger_count, b.total_amount_vnd,
-                       bps.package_name_snapshot
+                       b.hold_expires_at, bps.package_name_snapshot
                 FROM casms_core.booking b
                 JOIN casms_core.cruise c ON c.id = b.cruise_id
                 JOIN casms_core.booking_package_snapshot bps ON bps.booking_id = b.id
                 WHERE b.booker_user_id = ?
-                ORDER BY c.departure_at DESC
-                """, actor.id());
+                """);
+        List<Object> params = new ArrayList<>();
+        params.add(actor.id());
+        if (normBStatus != null) {
+            sql.append(" AND b.booking_status = ?");
+            params.add(normBStatus);
+        }
+        if ("UPCOMING".equals(normPhase)) {
+            sql.append(" AND c.status IN ('APPROVED','IN_PROGRESS')");
+        } else if ("COMPLETED".equals(normPhase)) {
+            sql.append(" AND c.status = 'COMPLETED'");
+        }
+        sql.append(" ORDER BY c.departure_at DESC, b.created_at DESC");
+
+        var rows = store.jdbc.queryForList(sql.toString(), params.toArray());
         int upcoming = 0, completed = 0;
         List<PassengerBookingSummary> items = new ArrayList<>();
         for (var r : rows) {
@@ -1525,11 +1551,18 @@ class ReportingSettlementService {
             if ("COMPLETED".equals(cst)) completed++;
             else if (List.of("APPROVED", "IN_PROGRESS").contains(cst)) upcoming++;
             int ents = countInt("SELECT count(*) FROM casms_core.passenger_entitlement WHERE booking_id = ? AND status = 'ACTIVE'", bid);
+            String bst = string(r, "booking_status");
+            String pst = string(r, "payment_status");
+            boolean qrAvail = "CONFIRMED".equals(bst) && "PAID".equals(pst);
+            List<String> actions = "PENDING_PAYMENT".equals(bst)
+                    ? List.of("PAY", "CANCEL")
+                    : (qrAvail ? List.of("VIEW_ENTITLEMENTS", "ISSUE_QR") : List.of());
             items.add(new PassengerBookingSummary(
                     bid, string(r, "booking_code"), uuid(r, "cruise_id"), string(r, "cruise_code"),
                     string(r, "cruise_title"), cst, instant(r, "departure_at"), instant(r, "return_at"),
-                    string(r, "booking_status"), string(r, "payment_status"), intVal(r, "passenger_count"),
-                    longVal(r, "total_amount_vnd"), string(r, "package_name_snapshot"), ents));
+                    bst, pst, intVal(r, "passenger_count"),
+                    longVal(r, "total_amount_vnd"), string(r, "package_name_snapshot"), ents,
+                    instant(r, "hold_expires_at"), qrAvail, actions));
         }
         return new PassengerWorkspaceView(
                 meta("PLANNED_DEPARTURE", null, null, "COMPLETE", "OWN_BOOKINGS_NO_INTERNAL_FINANCIALS"),

@@ -14504,6 +14504,55 @@
           }
         }
       }
+    },
+    "/api/public/cruises/{id}/available-cabins": {
+      "get": {
+        "tags": [
+          "Public Catalogue"
+        ],
+        "summary": "List currently available approved cabins for a public cruise (read-only, no hold)",
+        "operationId": "publicAvailableCabins",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "cabinTypeId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "requestedOccupancy",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Available approved cabins and remaining capacity"
+          },
+          "400": {
+            "description": "Invalid filter parameters"
+          },
+          "404": {
+            "description": "Cruise not found or not publicly eligible"
+          }
+        }
+      }
     }
   },
   "components": {
