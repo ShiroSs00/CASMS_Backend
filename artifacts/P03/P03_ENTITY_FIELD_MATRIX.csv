@@ -1,0 +1,14 @@
+entity,table,field,type_or_constraint,p03_change,owner_roles
+CruiseOffering,casms_core.cruise_offering,coverage_mode,"varchar(24) NOT NULL DEFAULT 'FULL_VOYAGE' CHECK (IN ('FULL_VOYAGE','SCHEDULED_WINDOWS'))",ADDED_V27,ACTIVITY_SERVICE_MANAGER
+CruiseReviewEvent,casms_core.cruise_review_event,id,uuid PRIMARY KEY,ADDED_V27,SYSTEM
+CruiseReviewEvent,casms_core.cruise_review_event,cruise_id,"uuid NOT NULL REFERENCES casms_core.cruise(id)",ADDED_V27,SYSTEM
+CruiseReviewEvent,casms_core.cruise_review_event,decision,"varchar(24) NOT NULL CHECK (IN ('SUBMITTED','APPROVED','RETURNED'))",ADDED_V27,CRUISE_MANAGER;OPERATIONS_MANAGER
+CruiseReviewEvent,casms_core.cruise_review_event,actor_user_id,"uuid NOT NULL REFERENCES casms_core.app_user(id)",ADDED_V27,SYSTEM
+CruiseReviewEvent,casms_core.cruise_review_event,reviewed_revision,bigint NOT NULL,ADDED_V27,SYSTEM
+CruiseReviewEvent,casms_core.cruise_review_event,reason,"text CHECK (decision <> 'RETURNED' OR nullif(btrim(reason),'') IS NOT NULL)",ADDED_V27,OPERATIONS_MANAGER
+CruiseReviewEvent,casms_core.cruise_review_event,created_at,timestamptz NOT NULL DEFAULT now(),ADDED_V27,SYSTEM
+Cruise,casms_core.cruise,template_id,"uuid REFERENCES casms_core.cruise_template(id) (mandatory on new POST /api/cruises)",ENFORCED_P03,CRUISE_MANAGER
+Cruise,casms_core.cruise,template_version_id,"uuid REFERENCES casms_core.cruise_template_version(id) (mandatory on new POST /api/cruises)",ENFORCED_P03,CRUISE_MANAGER
+OfferingWindow,casms_core.offering_window,starts_at/ends_at/capacity,"PATCH/DELETE CRUD + excludeWindowId + sweep-line shared area + AREA maintenance + CF-09 dates",ENHANCED_P03,ACTIVITY_SERVICE_MANAGER
+ServicePackage,casms_core.service_package,unit_price_vnd/commission_unit_vnd/supplier_payable_unit_vnd,"GET/PATCH/DELETE CRUD + auto-reprice on offering rate update",ENHANCED_P03,ACTIVITY_SERVICE_MANAGER
+CruiseCost,casms_core.cruise_cost,derived_source,"MANUAL editable/deletable; TEAM:*/ITINERARY:* 409 immutable",ENHANCED_P03,CRUISE_MANAGER

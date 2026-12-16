@@ -52,7 +52,7 @@ class FleetLocations {
 
     @Transactional(readOnly = true)
     Page<Port> ports(CorePrincipal actor, Map<String, String> filters) {
-        store.authorize(actor, OPERATIONS_MANAGER, ACTIVITY_SERVICE_MANAGER, SUPPLIER);
+        store.authorize(actor, OPERATIONS_MANAGER, CRUISE_MANAGER, ACTIVITY_SERVICE_MANAGER, SHIP_MANAGER, STAFF_MANAGER, SUPPLIER);
         return FleetAccess.page(store.page("*", "casms_core.port", "true", "name", filters), this::port);
     }
 
@@ -68,7 +68,7 @@ class FleetLocations {
 
     @Transactional(readOnly = true)
     Page<Destination> destinations(CorePrincipal actor, UUID port, Map<String, String> filters) {
-        store.authorize(actor, OPERATIONS_MANAGER, ACTIVITY_SERVICE_MANAGER, SUPPLIER);
+        store.authorize(actor, OPERATIONS_MANAGER, CRUISE_MANAGER, ACTIVITY_SERVICE_MANAGER, SHIP_MANAGER, STAFF_MANAGER, SUPPLIER);
         store.one("SELECT id FROM casms_core.port WHERE id = ?", port);
         return FleetAccess.page(store.page("*", "casms_core.destination", "port_id = ?", "name", filters, port),
                 this::destination);

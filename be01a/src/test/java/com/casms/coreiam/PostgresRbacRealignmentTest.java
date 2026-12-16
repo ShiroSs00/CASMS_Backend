@@ -117,11 +117,13 @@ class PostgresRbacRealignmentTest {
                 "saleOpenAt", "2027-07-01T00:00:00Z", "saleCloseAt", "2027-07-31T00:00:00Z",
                 "scopeCountry", "VN", "maxPassengers", 20), 403);
 
-        var cruiseA = expect("POST", "/api/cruises", cmA, Map.of(
-                "code", "CMA-" + suffix().toUpperCase(), "title", "CM A Cruise", "shipId", shipId,
-                "departureAt", "2027-08-01T08:00:00Z", "returnAt", "2027-08-03T08:00:00Z",
-                "saleOpenAt", "2027-07-01T00:00:00Z", "saleCloseAt", "2027-07-31T00:00:00Z",
-                "scopeCountry", "VN", "maxPassengers", 20), 201);
+        var tplRef = P03TestTemplateHelper.seedSingleStopTemplate(jdbc, ops.id());
+        var cruiseA = expect("POST", "/api/cruises", cmA, Map.ofEntries(
+                Map.entry("code", "CMA-" + suffix().toUpperCase()), Map.entry("title", "CM A Cruise"), Map.entry("shipId", shipId),
+                Map.entry("templateId", tplRef.templateId().toString()), Map.entry("templateVersionId", tplRef.templateVersionId().toString()),
+                Map.entry("departureAt", "2027-08-01T08:00:00Z"), Map.entry("returnAt", "2027-08-03T08:00:00Z"),
+                Map.entry("saleOpenAt", "2027-07-01T00:00:00Z"), Map.entry("saleCloseAt", "2027-07-31T00:00:00Z"),
+                Map.entry("scopeCountry", "VN"), Map.entry("maxPassengers", 20)), 201);
         UUID cruiseId = UUID.fromString(cruiseA.path("id").asText());
 
         // 8. Cruise Manager B CANNOT read or edit Cruise Manager A's cruise (403)

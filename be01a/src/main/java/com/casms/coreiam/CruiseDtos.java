@@ -17,6 +17,7 @@ final class CruiseDtos {
     enum TeamRole { SHIP_CREW, HOUSEKEEPING_CREW }
     enum CostGroup { MANAGEMENT, OPERATION }
     enum CostType { SHIP_CREW_RENTAL, HOUSEKEEPING_RENTAL, FUEL, SHIP_PORT_FEE, OTHER }
+    enum CoverageMode { FULL_VOYAGE, SCHEDULED_WINDOWS }
 
     // --- Cabin Type & Physical Ship Cabins ---
     record CabinTypeCreate(String code, String name, Integer minOccupancy, Integer maxOccupancy) {}
@@ -37,7 +38,7 @@ final class CruiseDtos {
                     List<UUID> standardRegulationIds, String status, long revision) {}
 
     // --- Cruise Core & Schedule ---
-    record CruiseCreate(String code, String title, UUID shipId, UUID templateId,
+    record CruiseCreate(String code, String title, UUID shipId, UUID templateId, UUID templateVersionId,
                         Instant departureAt, Instant returnAt, Instant saleOpenAt, Instant saleCloseAt,
                         String scopeCountry, Integer maxPassengers) {}
     record CruisePortInput(Integer seq, UUID portId, Instant arrivalAt, Instant departureAt, Long shipPortFeeVnd) {}
@@ -58,20 +59,27 @@ final class CruiseDtos {
     record CruiseTeamView(UUID id, TeamRole teamRole, UUID supplierId, UUID supplierTeamId, UUID contractId,
                           int headcountInfo, int billableDays, long dayRateVnd, long totalCostVnd,
                           LocalDate validFrom, LocalDate validTo, boolean frozen) {}
-    record CruiseOfferingInput(UUID offeringId, UUID placementId, UUID rateId, UUID menuId) {}
+    record CruiseOfferingInput(UUID offeringId, UUID placementId, UUID rateId, UUID menuId, CoverageMode coverageMode) {}
+    record CruiseOfferingPatch(UUID placementId, UUID rateId, UUID menuId, CoverageMode coverageMode) {}
     record CruiseOfferingView(UUID id, UUID offeringId, UUID placementId, String sourceKind,
                               UUID supplierId, UUID contractId, UUID rateId, UUID menuId,
-                              String offeringName, long pricePerPassengerVnd, BigDecimal commissionRate, boolean frozen) {}
+                              String offeringName, long pricePerPassengerVnd, BigDecimal commissionRate,
+                              CoverageMode coverageMode, boolean frozen) {}
     record OfferingWindowInput(UUID cruisePortId, Integer seq, Instant startsAt, Instant endsAt, Integer capacity) {}
+    record OfferingWindowPatch(UUID cruisePortId, Integer seq, Instant startsAt, Instant endsAt, Integer capacity) {}
     record OfferingWindowView(UUID id, UUID cruiseOfferingId, UUID cruisePortId, int seq,
                               Instant startsAt, Instant endsAt, int capacity) {}
     record ServicePackageCreate(String code, String name, List<UUID> cruiseOfferingIds) {}
+    record ServicePackagePatch(String name, String status, List<UUID> cruiseOfferingIds, Long revision) {}
     record ServicePackageView(UUID id, String code, String name, long unitPriceVnd, long commissionUnitVnd,
                               long supplierPayableUnitVnd, String status, boolean frozen, long revision,
                               List<UUID> cruiseOfferingIds) {}
     record CruiseCostInput(CostGroup costGroup, CostType costType, String description, Long estimatedVnd) {}
+    record CruiseCostPatch(String description, Long estimatedVnd) {}
     record CruiseCostView(UUID id, CostGroup costGroup, CostType costType, String description,
                           long estimatedVnd, Long actualVnd, String derivedSource) {}
+    record CruiseReviewEventView(UUID id, UUID cruiseId, String decision, UUID actorUserId,
+                                 long reviewedRevision, String reason, Instant createdAt) {}
 
     // --- Ship Inspection (T-3 Readiness Scaffold) ---
     record InspectionItemInput(String itemCode, String label, Boolean mandatory, Boolean passed, String evidenceNote) {}
@@ -93,12 +101,14 @@ final class CruiseDtos {
                            List<ItineraryFeasibilityEngine.FeasibilityIssue> issues) {}
 
     record CruiseDetail(UUID id, String code, String title, UUID shipId, UUID modelVersionId, UUID templateId,
+                        UUID templateVersionId,
                         Instant departureAt, Instant returnAt, Instant saleOpenAt, Instant saleCloseAt,
                         String scopeCountry, int maxPassengers, int effectiveMaxPassengers,
                         CruiseStatus status, SaleControl saleControl, SaleState saleState,
                         boolean publicDisplayEligible, boolean sellable, boolean transactionReady,
                         boolean departureReady, long revision,
                         UUID createdBy, UUID submittedBy, UUID approvedBy, Instant approvedAt,
+                        CruiseReviewEventView latestReviewEvent,
                         List<CruiseCabinTypeSummary> cabinTypes,
                         List<CruisePortView> ports,
                         List<CruiseTeamView> teams,

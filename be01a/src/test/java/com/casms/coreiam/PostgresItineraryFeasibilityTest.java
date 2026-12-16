@@ -193,11 +193,13 @@ class PostgresItineraryFeasibilityTest {
         assertThat(matPreview.path("legs").get(0).path("slackMinutes").asLong()).isEqualTo(30L);
 
         // Create Cruise -> automatically materializes stops & legs!
-        var cruise = expect("POST", "/api/cruises", cm, Map.of(
-                "code", code("CRITX"), "title", "ITX Golden Voyage", "shipId", shipId, "templateId", tplId,
-                "departureAt", cruiseDep.toString(), "returnAt", cruiseRet.toString(),
-                "saleOpenAt", vn(2027, 1, 1, 0, 0).toString(), "saleCloseAt", vn(2027, 7, 9, 0, 0).toString(),
-                "scopeCountry", "VN", "maxPassengers", 4), 201);
+        var cruise = expect("POST", "/api/cruises", cm, Map.ofEntries(
+                Map.entry("code", code("CRITX")), Map.entry("title", "ITX Golden Voyage"),
+                Map.entry("shipId", shipId), Map.entry("templateId", tplId),
+                Map.entry("templateVersionId", tplVer.path("id").asText()),
+                Map.entry("departureAt", cruiseDep.toString()), Map.entry("returnAt", cruiseRet.toString()),
+                Map.entry("saleOpenAt", vn(2027, 1, 1, 0, 0).toString()), Map.entry("saleCloseAt", vn(2027, 7, 9, 0, 0).toString()),
+                Map.entry("scopeCountry", "VN"), Map.entry("maxPassengers", 4)), 201);
         String cruiseId = cruise.path("id").asText();
 
         var itin = expect("GET", "/api/cruises/" + cruiseId + "/itinerary", ops1, null, 200);
@@ -374,11 +376,12 @@ class PostgresItineraryFeasibilityTest {
         assertThat(insp2.path("departureReady").asBoolean()).isTrue();
 
         // F08: SQL Freeze Bypass Attempt — moving cruise_port from APPROVED cruise to another DRAFT cruise MUST FAIL!
-        var draft2 = expect("POST", "/api/cruises", cm, Map.of(
-                "code", code("CRDR"), "title", "Target Draft", "shipId", shipId,
-                "departureAt", vn(2027, 8, 10, 7, 0).toString(), "returnAt", vn(2027, 8, 11, 18, 0).toString(),
-                "saleOpenAt", vn(2027, 1, 1, 0, 0).toString(), "saleCloseAt", vn(2027, 8, 9, 0, 0).toString(),
-                "scopeCountry", "VN", "maxPassengers", 4), 201);
+        var draft2 = expect("POST", "/api/cruises", cm, Map.ofEntries(
+                Map.entry("code", code("CRDR")), Map.entry("title", "Target Draft"), Map.entry("shipId", shipId),
+                Map.entry("templateId", tplId), Map.entry("templateVersionId", tplVer.path("id").asText()),
+                Map.entry("departureAt", vn(2027, 8, 10, 7, 0).toString()), Map.entry("returnAt", vn(2027, 8, 11, 18, 0).toString()),
+                Map.entry("saleOpenAt", vn(2027, 1, 1, 0, 0).toString()), Map.entry("saleCloseAt", vn(2027, 8, 9, 0, 0).toString()),
+                Map.entry("scopeCountry", "VN"), Map.entry("maxPassengers", 4)), 201);
         assertThatThrownBy(() -> jdbc.update(
                 "update casms_core.cruise_port set cruise_id = ? where id = ?",
                 UUID.fromString(draft2.path("id").asText()), UUID.fromString(stopBId)))

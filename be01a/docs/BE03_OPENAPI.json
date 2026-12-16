@@ -12239,6 +12239,17 @@
             "bearerAuth": []
           }
         ]
+      },
+      "get": {
+        "tags": [
+          "Cruise"
+        ],
+        "summary": "List cruise offerings",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
       }
     },
     "/api/cruises/{id}/offerings/{offeringId}/windows": {
@@ -12277,6 +12288,17 @@
             "bearerAuth": []
           }
         ]
+      },
+      "get": {
+        "tags": [
+          "Cruise"
+        ],
+        "summary": "List cruise service packages",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
       }
     },
     "/api/cruises/{id}/costs": {
@@ -12296,6 +12318,17 @@
             "bearerAuth": []
           }
         ]
+      },
+      "get": {
+        "tags": [
+          "Cruise"
+        ],
+        "summary": "List cruise costs (derived and manual)",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
       }
     },
     "/api/cruises/{id}/inspection": {
@@ -12853,6 +12886,17 @@
                 "type": "object"
               }
             }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "Itinerary"
+        ],
+        "summary": "List cruise template versions",
+        "responses": {
+          "200": {
+            "description": "OK"
           }
         }
       }
@@ -14011,6 +14055,200 @@
           "Fleet"
         ],
         "summary": "Revoke OPS fleet governance capability (ADMIN)",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/cruise-templates/{id}": {
+      "get": {
+        "tags": [
+          "Itinerary"
+        ],
+        "summary": "Get cruise template detail",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/cruise-templates/{id}/versions/{versionId}": {
+      "get": {
+        "tags": [
+          "Itinerary"
+        ],
+        "summary": "Get cruise template version detail",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/offerings/{offeringId}/shore-terms": {
+      "get": {
+        "tags": [
+          "Itinerary"
+        ],
+        "summary": "Get shore offering terms",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/cruises/{id}/offerings/{offeringId}": {
+      "get": {
+        "tags": [
+          "Cruise"
+        ],
+        "summary": "Get cruise offering detail",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "Cruise"
+        ],
+        "summary": "Update cruise offering in DRAFT and reprice packages",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Cruise"
+        ],
+        "summary": "Remove unused cruise offering in DRAFT",
+        "responses": {
+          "204": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/cruises/{id}/windows": {
+      "get": {
+        "tags": [
+          "Cruise"
+        ],
+        "summary": "List offering windows of a cruise",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/cruises/{id}/windows/{windowId}": {
+      "patch": {
+        "tags": [
+          "Cruise"
+        ],
+        "summary": "Update offering window in DRAFT",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Cruise"
+        ],
+        "summary": "Remove offering window in DRAFT",
+        "responses": {
+          "204": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/cruises/{id}/packages/{packageId}": {
+      "get": {
+        "tags": [
+          "Cruise"
+        ],
+        "summary": "Get cruise service package detail",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "Cruise"
+        ],
+        "summary": "Update cruise service package in DRAFT",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Cruise"
+        ],
+        "summary": "Remove cruise service package in DRAFT",
+        "responses": {
+          "204": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/cruises/{id}/costs/{costId}": {
+      "get": {
+        "tags": [
+          "Cruise"
+        ],
+        "summary": "Get cruise cost detail",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "Cruise"
+        ],
+        "summary": "Update manual operation cost in DRAFT",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Cruise"
+        ],
+        "summary": "Delete manual operation cost in DRAFT",
+        "responses": {
+          "204": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/cruises/{id}/review-history": {
+      "get": {
+        "tags": [
+          "Cruise"
+        ],
+        "summary": "List cruise submission/approval/return review history",
         "responses": {
           "200": {
             "description": "OK"

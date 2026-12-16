@@ -329,11 +329,13 @@ class PostgresClean021ResidualHardeningTest {
         expect("POST", "/api/suppliers/" + crewSupId + "/teams/" + hkCrewId + "/approve", asm, Map.of("revision", 0), 200);
 
         // Create DRAFT cruise and configure all required sections so planningReady = true
-        var cruise = expect("POST", "/api/cruises", cm, Map.of(
-                "code", "CR21-" + suffix().toUpperCase(), "title", "Clean021 Cruise", "shipId", shipId,
-                "departureAt", depDate + "T01:00:00Z", "returnAt", retDate + "T10:00:00Z",
-                "saleOpenAt", depDate.minusDays(20) + "T00:00:00Z", "saleCloseAt", depDate.minusDays(1) + "T00:00:00Z",
-                "scopeCountry", "VN", "maxPassengers", 20), 201);
+        var tplRef = P03TestTemplateHelper.seedSingleStopTemplate(jdbc, ops.id());
+        var cruise = expect("POST", "/api/cruises", cm, Map.ofEntries(
+                Map.entry("code", "CR21-" + suffix().toUpperCase()), Map.entry("title", "Clean021 Cruise"), Map.entry("shipId", shipId),
+                Map.entry("templateId", tplRef.templateId().toString()), Map.entry("templateVersionId", tplRef.templateVersionId().toString()),
+                Map.entry("departureAt", depDate + "T01:00:00Z"), Map.entry("returnAt", retDate + "T10:00:00Z"),
+                Map.entry("saleOpenAt", depDate.minusDays(20) + "T00:00:00Z"), Map.entry("saleCloseAt", depDate.minusDays(1) + "T00:00:00Z"),
+                Map.entry("scopeCountry", "VN"), Map.entry("maxPassengers", 20)), 201);
         UUID cruiseId = UUID.fromString(cruise.path("id").asText());
 
         expect("PUT", "/api/cruises/" + cruiseId + "/manager", cm,

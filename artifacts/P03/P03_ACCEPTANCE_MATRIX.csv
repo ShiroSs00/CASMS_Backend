@@ -1,0 +1,28 @@
+criterion_id,category,description,evidence,status
+AC01,P03-01 CF-09,FULL_VOYAGE rejects partial-voyage contract/rate with 409,PostgresP03CruisePlanningCompletionTest,PASS
+AC02,P03-01 CF-09,SCHEDULED_WINDOWS allowed in DRAFT with partial-voyage contract/rate,PostgresP03CruisePlanningCompletionTest,PASS
+AC03,P03-01 CF-09,SCHEDULED_WINDOWS with 0 windows emits OFFERING_WINDOWS_REQUIRED blocker,PostgresP03CruisePlanningCompletionTest,PASS
+AC04,P03-01 CF-09,Window outside contract/rate dates in Asia/Ho_Chi_Minh rejected with 422,PostgresP03CruisePlanningCompletionTest,PASS
+AC05,P03-01 CF-09,Window inside contract/rate dates in Asia/Ho_Chi_Minh accepted with 201,PostgresP03CruisePlanningCompletionTest,PASS
+AC06,P03-02 Template,POST /api/cruises without templateId/templateVersionId rejected with 400,PostgresP03CruisePlanningCompletionTest,PASS
+AC07,P03-02 Template,POST /api/cruises with explicit templateId+templateVersionId atomically materializes stops & legs,PostgresP03CruisePlanningCompletionTest,PASS
+AC08,P03-02 Template,GET /api/cruise-templates/{id} + /versions + /versions/{versionId} return exact metadata,PostgresP03CruisePlanningCompletionTest,PASS
+AC09,P03-03 Resource,CRUISE_MANAGER can read /api/ports and /api/ports/{id}/destinations,PostgresP03CruisePlanningCompletionTest,PASS
+AC10,P03-04 Program,Sweep-line shared area capacity rejects peak > areaCap (422) and accepts peak <= areaCap (201),PostgresP03CruisePlanningCompletionTest,PASS
+AC11,P03-04 Program,PATCH offering window succeeds without self-overlap (excludeWindowId),PostgresP03CruisePlanningCompletionTest,PASS
+AC12,P03-04 Program,DELETE offering window cleans up window without affecting siblings,PostgresP03CruisePlanningCompletionTest,PASS
+AC13,P03-04 Program,AREA maintenance block rejects overlapping window (422) and permits after cancel,PostgresP03CruisePlanningCompletionTest,PASS
+AC14,P03-04 Program,ONSHORE without shore_offering_terms emits SHORE_TERMS_MISSING (422); succeeds after terms upsert,PostgresP03CruisePlanningCompletionTest,PASS
+AC15,P03-04 Program,GET /api/offerings/{id}/shore-terms returns persisted shore terms,PostgresP03CruisePlanningCompletionTest,PASS
+AC16,P03-04 Program,DELETE offering referenced by package/window rejected with 409 (no silent cascade),PostgresP03CruisePlanningCompletionTest,PASS
+AC17,P03-05 Itinerary,Candidate preview checks SHIP_MAINTENANCE_CONFLICT and remains read-only,ItineraryService + PostgresItineraryPlanningTest,PASS
+AC18,P03-06 Package,GET/PATCH/DELETE service packages recalculate unitPriceVnd accurately,PostgresP03CruisePlanningCompletionTest,PASS
+AC19,P03-06 Cost,Manual operation cost CRUD succeeds while derived TEAM:*/ITINERARY:* costs return 409,PostgresP03CruisePlanningCompletionTest,PASS
+AC20,P03-07 Review,OPS reject with blank reason rejected with 400,PostgresP03CruisePlanningCompletionTest,PASS
+AC21,P03-07 Review,OPS reject with reason persists RETURNED in cruise_review_event & readable by CM,PostgresP03CruisePlanningCompletionTest,PASS
+AC22,P03-07 Review,Resubmit -> OPS Approve -> Sale Open transitions cleanly & records 4 append-only events,PostgresP03CruisePlanningCompletionTest,PASS
+AC23,P03-08 Booking,Public catalogue & passenger self-booking reflect updated package & cabin pricing,PostgresP03CruisePlanningCompletionTest,PASS
+AC24,P03-08 Parity,OpenAPI & sequence diagram parity 239/239 operations,PostgresFleetTest,PASS
+AC25,P03-08 Fresh,Fresh PostgreSQL 17 migration V1-V27 + Hibernate validate + 80/80 tests PASS,P03_FRESH_TEST.log,PASS
+AC26,P03-08 Upgrade,Upgrade PostgreSQL 17 V26 (3df513b4) -> V27 (HEAD) + 80/80 tests PASS,P03_UPGRADE_TEST.log,PASS
+AC27,P03-08 Safety,V1-V26 checksums unmodified; sync-codecommit.yml manual-only; zero FE/Mobile/Prod changes,git diff & Flyway history,PASS
