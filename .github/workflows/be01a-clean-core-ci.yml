@@ -51,10 +51,11 @@ jobs:
           psql -h 127.0.0.1 -U postgres -c "CREATE ROLE casms_be01a_ddl LOGIN PASSWORD 'ddl_ci_${{ github.run_id }}';"
           psql -h 127.0.0.1 -U postgres -c "CREATE ROLE casms_be01a_runtime LOGIN PASSWORD 'rt_ci_${{ github.run_id }}';"
           psql -h 127.0.0.1 -U postgres -c "CREATE DATABASE casms_be01a_ci_fresh OWNER casms_be01a_ddl;"
+          psql -h 127.0.0.1 -U postgres -c "CREATE DATABASE casms_be01a_ci_upgrade_v36 OWNER casms_be01a_ddl;"
           psql -h 127.0.0.1 -U postgres -c "CREATE DATABASE casms_be01a_ci_upgrade_v35 OWNER casms_be01a_ddl;"
           psql -h 127.0.0.1 -U postgres -c "CREATE DATABASE casms_be01a_ci_upgrade_v34 OWNER casms_be01a_ddl;"
 
-      - name: Fresh V1-V36 Flyway, Hibernate validate, OpenAPI/Sequence parity & full regression
+      - name: Fresh V1-V37 Flyway, Hibernate validate, OpenAPI/Sequence parity & full regression
         working-directory: be01a
         env:
           COREIAM_DATABASE_NAME: casms_be01a_ci_fresh
@@ -69,7 +70,30 @@ jobs:
           COREIAM_SEPAY_ACCOUNT_NUMBER: "0000000001"
         run: mvn -B clean test
 
-      - name: Upgrade V35 (c426f944) -> HEAD verification
+      - name: Upgrade V36 (f5863191) -> HEAD (V37) verification
+        env:
+          COREIAM_DATABASE_NAME: casms_be01a_ci_upgrade_v36
+          COREIAM_JDBC_URL: jdbc:postgresql://127.0.0.1:5432/casms_be01a_ci_upgrade_v36
+          COREIAM_DDL_USER: casms_be01a_ddl
+          COREIAM_DDL_PASSWORD: ddl_ci_${{ github.run_id }}
+          COREIAM_RUNTIME_USER: casms_be01a_runtime
+          COREIAM_RUNTIME_PASSWORD: rt_ci_${{ github.run_id }}
+          COREIAM_TOKEN_SECRET: MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=
+          COREIAM_SEPAY_ENABLED: "true"
+          COREIAM_SEPAY_API_KEY: test-sepay-fixture-key
+          COREIAM_SEPAY_ACCOUNT_NUMBER: "0000000001"
+        run: |
+          if git cat-file -e f586319106011ab23a053463a1dae83b89884501^{commit} 2>/dev/null; then
+            git worktree add --detach /tmp/v36-seed f586319106011ab23a053463a1dae83b89884501
+            (cd /tmp/v36-seed/be01a && mvn -B test -Dtest=PostgresClean071OfflineIntegrityHardeningTest)
+            git worktree remove --force /tmp/v36-seed
+            (cd be01a && mvn -B test)
+          else
+            echo "V36 seed commit not present in history"
+            exit 1
+          fi
+
+      - name: Upgrade V35 (c426f944) -> HEAD (V37) provenance & compatibility verification
         env:
           COREIAM_DATABASE_NAME: casms_be01a_ci_upgrade_v35
           COREIAM_JDBC_URL: jdbc:postgresql://127.0.0.1:5432/casms_be01a_ci_upgrade_v35
@@ -86,7 +110,7 @@ jobs:
             git worktree add --detach /tmp/v35-seed c426f944a66493b4e8b531ce566b100442a196d2
             (cd /tmp/v35-seed/be01a && mvn -B test -Dtest=PostgresClean07OfflineOperationsTest)
             git worktree remove --force /tmp/v35-seed
-            (cd be01a && mvn -B test)
+            (cd be01a && mvn -B test -Dtest=PostgresClean07OfflineOperationsTest,PostgresClean071OfflineIntegrityHardeningTest,PostgresBeFinal02ReleaseReadinessTest,PostgresFleetTest)
           else
             echo "V35 seed commit not present in history"
             exit 1

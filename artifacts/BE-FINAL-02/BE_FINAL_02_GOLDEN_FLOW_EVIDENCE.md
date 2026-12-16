@@ -1,0 +1,14 @@
+# CASMS BE-FINAL-02 — Connected Golden Voyage End-to-End Evidence
+
+- **Test Class**: `be01a/src/test/java/com/casms/coreiam/PostgresBeFinal02ReleaseReadinessTest.java`
+- **Method**: `goldenVoyageEndToEndConnectedLifecycle()`
+- **Execution Result**: `PASS` on Fresh PG17 (`V1–V37`), `V36 -> V37` Upgrade, and `V35 -> V37` Upgrade.
+- **Note on POS Simulation**: POS capture, delayed upload, and manifest acknowledgment were verified via Backend HTTP endpoints using controlled `BookingClock` and disposable test credentials (distinct from physical hardware POS device testing; `CLEAN07_CLIENT_INTEGRATION_PENDING`).
+
+## Connected 6-Step Trace (Single Voyage, Booking, Passenger, Offering & POS Identity)
+1. **Step 1 — Master Data**: Created role-scoped accounts (ADMIN, OPS, CM, ASM, SM, STAFF, FINANCE, SUPPLIER), crew & service suppliers with approved contracts/teams/offerings/rates/menus, ship model + version + ship + cabin + service areas (`LOUNGE`, `YOGA`), and registered/placed POS device.
+2. **Step 2 — Cruise Preparation**: Configured ports, cabin prices, managers, onboard offerings/windows, package, and estimated cost; submitted, approved, opened sale, and verified live presence in `GET /api/public/cruises`.
+3. **Step 3 — Booking & Passengers**: Obtained real Backend quote (`POST /api/public/cruises/{id}/quote`), created booking with 1 adult + 1 child companion (`POST /api/bookings`), confirmed payment via safe SePay fixture webhook, verified `CONFIRMED` + `PAID` + entitlements + adult account link + child `linked_user_id = NULL` & `managed_by_booker_id = adult`, verified authorized Passenger Workspace (`GET /api/passenger/me/home`, `GET /api/passenger/me/trips/{bookingId}`) and unauthorized passenger denial (`403/404`).
+4. **Step 4 — Departure & Service Usage**: Checked in adult & child, issued passenger QR, provisioned POS credential, started voyage (`PREPARATION_FROZEN` expected POS source verified), created offline POS session + signed Ed25519 snapshot, recorded online activity attendance (`POST /api/cruises/{id}/attendance`).
+5. **Step 5 — Completion & Reconciliation**: Completed voyage, verified missing-source blocker (`409` on premature `sync/close`), uploaded delayed offline batch (1 accepted + 1 duplicate retry `DUPLICATE`), uploaded post-grace delayed event (`NEEDS_REVIEW`) and resolved via `APPROVE_REPROCESS`, acknowledged exact POS manifest (`2` events), closed sync (`CLOSED`), and verified Passenger Workspace `usageHistory` (`validUsageCount=2`, `attendanceCount=1`).
+6. **Step 6 — Finance**: Submitted & verified actual cruise costs, verified `settlement-readiness` (`ready=true`), generated commercial (`payableAmountVnd=3,200,000`) & crew (`payableAmountVnd=4,800,000`) settlements, finalized settlement, recorded disposable payment evidence (`status=PAID`), and verified Finance Dashboard & Supplier Analytics endpoints.

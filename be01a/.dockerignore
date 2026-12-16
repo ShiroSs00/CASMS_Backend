@@ -1,0 +1,15 @@
+target/
+.env
+.env.*
+!.env.example
+*.log
+*.pem
+*.key
+*.p12
+*.jks
+.git/
+.idea/
+.vscode/
+deploy/
+docker-compose.yml
+DEPLOYMENT_README.md

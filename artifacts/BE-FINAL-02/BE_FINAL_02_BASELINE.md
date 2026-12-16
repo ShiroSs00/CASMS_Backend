@@ -1,0 +1,21 @@
+# CASMS BE-FINAL-02 — Baseline & Release Lineage
+
+- **Repository**: `ShiroSs00/CASMS_Backend`
+- **Canonical Runtime Module**: `be01a/` (`com.casms:casms-be01a:0.0.1-SNAPSHOT`)
+- **Base `main` SHA**: `f586319106011ab23a053463a1dae83b89884501` (CLEAN-07.1 PR #111)
+- **Integrated BE-FINAL-01 Audit Commit**: `2d9536693853e390c5e209c11500f95892e6efd3` (27 artifacts preserved in `artifacts/BE-FINAL-01/`, inaccurate test name `PostgresCruisePlanningTest` corrected to `PostgresCruiseTest`)
+- **Feature Branch**: `fix/be-final-02-release-readiness`
+- **Runtime Stack**: Java 21, Spring Boot 3.3.4, PostgreSQL 17.12, Flyway `classpath:db/core-migration`
+- **Flyway Lineage**: `V1–V37` (`V1–V36` bytes and checksums 100% preserved)
+  - `V34` checksum: `-778497501`
+  - `V35` checksum: `813499695`
+  - `V36` checksum: `85799347`
+  - `V37` checksum: `1915952179` (`V37__be_final_02_release_integrity.sql`)
+- **Schema Freeze**: `96` base tables in `casms_core` (0 tables added/removed)
+- **API Freeze**: `292` runtime HTTP operations (100% OpenAPI & sequence diagram parity)
+- **Human Roles**: `9` canonical roles (`ADMIN`, `CRUISE_MANAGER`, `OPERATIONS_MANAGER`, `ACTIVITY_SERVICE_MANAGER`, `SHIP_MANAGER`, `STAFF_MANAGER`, `FINANCE_OFFICER`, `SUPPLIER`, `PASSENGER`) + device/provider principals (`POS`, `SePay`, `System`)
+- **Regression Verification**:
+  - Local Fresh PG17 (`V1–V37`): `113/113 PASS` (0 failures, 0 errors, 0 skips)
+  - Local Upgrade `V36 (f5863191) -> V37`: `16/16 PASS` (targeted + full suite in CI)
+  - Local Upgrade `V35 (c426f944) -> V37`: `PASS` (verified `LEGACY_V35_SESSION_ONLY` honest provenance)
+  - Isolated Container Smoke Test (Phase F): `PASS` (positive, restart, and 6 negative boot scenarios)

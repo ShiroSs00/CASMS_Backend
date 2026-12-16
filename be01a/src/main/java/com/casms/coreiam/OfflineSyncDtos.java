@@ -8,9 +8,13 @@ import java.util.UUID;
 final class OfflineSyncDtos {
     private OfflineSyncDtos() {}
 
-    // --- CLEAN-07A & R08: Operational Snapshot & Public Key Verification ---
+    // --- CLEAN-07A & R08 + BE-FINAL-02: Operational Snapshot & Public Key Verification ---
+    record TrustedSnapshotPublicKey(
+            String keyId, String algorithm, String format, String publicKeyBase64, boolean active) {}
+
     record SnapshotPublicKeyView(
-            String keyId, String algorithm, String format, String publicKeyBase64) {}
+            String keyId, String algorithm, String format, String publicKeyBase64,
+            List<TrustedSnapshotPublicKey> trustedKeys) {}
 
     record SnapshotMenuItem(UUID productId, String displayName, String portionDescription, boolean enabled) {}
 

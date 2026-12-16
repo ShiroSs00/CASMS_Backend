@@ -1,0 +1,13 @@
+ac_id,area,requirement,status,evidence
+BF02-AC01,Deployment,Dedicated Clean Core Dockerfile/compose builds only be01a (Java 21, non-root, no legacy),PASS,Phase F build & provenance check
+BF02-AC02,Networking,SERVER_ADDRESS parameterized (127.0.0.1 local, 0.0.0.0 container, loopback host port 8081),PASS,Phase F HTTP 200 container & host
+BF02-AC03,DB Bootstrap,Profile-aware PG17 guard enforcing TLS in prod + casms_be01a_* + ddl/runtime separation + legacy rejection,PASS,PostgresBeFinal02ReleaseReadinessTest + Phase F N1/N4/N5/N6
+BF02-AC04,Signing Keys,Ed25519 active keypair match validation + retired public keyring + fail-closed staging/prod,PASS,PostgresBeFinal02ReleaseReadinessTest + Phase F N2/N3
+BF02-AC05,V35 Provenance,V37 honestly classifies pre-V36 session-only sync states as LEGACY_V35_SESSION_ONLY without mutating CLOSED/settlements,PASS,V35->V37 upgrade audit
+BF02-AC06,POS Clock,FleetDevices uses BookingClock for placement/release timestamps with deterministic relocation test,PASS,PostgresBeFinal02ReleaseReadinessTest
+BF02-AC07,Snapshot Menu,Strict snapshot menu enforcement on sync-batch and APPROVE_REPROCESS (no live menu fallback),PASS,PostgresBeFinal02ReleaseReadinessTest
+BF02-AC08,Zero-Source Guard,confirmZeroSources blocks CLOSED sync & finalized settlements with safe idempotent retry pre-close,PASS,PostgresBeFinal02ReleaseReadinessTest
+BF02-AC09,CORS,Externalized explicit origin allow-list (no wildcard/HTTP in prod); preflight allow/deny verified,PASS,PostgresBeFinal02ReleaseReadinessTest + Phase F
+BF02-AC10,Rate Limit,Minimal nginx reverse-proxy rate-limiting config separating auth vs SePay webhook zones,PASS,be01a/deploy/nginx-rate-limit.conf (PRODUCTION_PROXY_CONFIGURATION_REQUIRED)
+BF02-AC11,Golden Voyage,Single connected 6-step E2E voyage lifecycle across Master/Planning/Booking/Ops/Sync/Finance,PASS,PostgresBeFinal02ReleaseReadinessTest.goldenVoyageEndToEndConnectedLifecycle
+BF02-AC12,Regression,Full Fresh V1-V37 (113/113) + V36->V37 + V35->V37 + OpenAPI/Sequence parity + V1-V36 checksum preservation,PASS,Local PG17 runs + GitHub Actions CI
