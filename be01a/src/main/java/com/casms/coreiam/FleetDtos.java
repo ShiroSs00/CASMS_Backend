@@ -86,8 +86,13 @@ final class FleetDtos {
     record Destination(UUID id, UUID portId, String code, String name, String details) {}
     record ShoreLocation(UUID portId, UUID destinationId, String operatingConditions) {}
     record OnboardPlacement(UUID offeringId, UUID modelVersionId, UUID shipAreaId, String operatingConditions) {}
+    record PlacementPatch(String operatingConditions, Long revision) {}
+    record PlacementRetire(Long revision) {}
     record Location(UUID id, UUID offeringId, UUID shipId, UUID shipAreaId, UUID portId, UUID destinationId,
                     String operatingConditions, boolean operationallyEligible) {}
+    record PlacementDetail(UUID id, UUID offeringId, UUID shipId, UUID shipAreaId, UUID portId, UUID destinationId,
+                           String operatingConditions, String status, long revision, boolean operationallyEligible,
+                           List<UUID> affectedCruiseIds, long affectedWindowCount, long affectedPosCount) {}
 
     record DeviceCreate(String code, String serialNumber, String deviceType, String deviceModel) {}
     record DevicePatch(DeviceStatus status, Long revision) {}

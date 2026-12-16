@@ -1,0 +1,15 @@
+role,page,action,method,path,service,status
+SUPPLIER,Supplier Dashboard,Own summary counts,GET,/api/supplier/me/dashboard,SupplierDashboardService.own,COMPLETE
+SUPPLIER,Supplier Dashboard,Detailed operational & financial analytics,GET,/api/supplier/me/analytics,ReportingSettlementService.ownSupplierAnalytics,COMPLETE
+SUPPLIER,Supplier Offerings,List/Detail/Create/Edit/Activate/Retire,GET/POST/PATCH/POST,/api/supplier/me/offerings(/{id}),SupplierContent,COMPLETE
+SUPPLIER,Supplier Products,List/Detail/Create/Edit,GET/POST/PATCH,/api/supplier/me/products(/{id}),SupplierContent,COMPLETE
+SUPPLIER,Supplier Menus,List/Detail/Create/Edit/Items/Publish/Retire/Versions,GET/POST/PATCH/PUT,/api/supplier/me/menus(/{id}),SupplierContent,COMPLETE
+SUPPLIER,Supplier Contracts & Rates,Read contracts & propose rates,GET/POST,/api/supplier/me/contracts(/{id}/rates),CommercialCatalog,COMPLETE
+SUPPLIER,Shore Terms & Location,Configure shore location & terms,PUT,/api/supplier/me/offerings/{id}/shore-location;shore-terms,FleetLocations;ItineraryService,COMPLETE
+SUPPLIER,Trip Confirmation,Confirm shore availability for specific cruise/stop/interval,GET/POST,/api/cruises/{id}/shore-confirmations,ItineraryService,ADDED_CLEAN04
+ASM,ASM Dashboard,Aggregate supplier portfolio dashboard,GET,/api/internal/supplier-dashboards,SupplierDashboardService.aggregate,COMPLETE
+ASM,ASM Supplier Detail,Supplier-specific detailed analytics drill-down,GET,/api/internal/suppliers/{supplierId}/dashboard,ReportingSettlementService.asmSupplierDashboard,COMPLETE
+ASM,SHIP_INCLUDED Catalog,List/Detail/Create/Edit/Activate/Retire,GET/POST/PATCH,/api/internal/ship-activities(/{id}),SupplierContent,ADDED_CLEAN04_DETAIL
+ASM,Onboard Placement,List/Create/Detail/Update/Retire/Delete placement,GET/POST/PATCH/DELETE,/api/ships/{id}/offering-placements(/{placementId}),FleetLocations,ADDED_CLEAN04
+ASM,Shore Coordination,Read & record trip-specific shore confirmations,GET/POST,/api/cruises/{id}/shore-confirmations,ItineraryService,ADDED_CLEAN04
+FINANCE_OFFICER,Supplier Finance,Statements & payables & contract/rate approval,GET/POST,/api/internal/finance/suppliers/{id}/statement;/supplier-payables,ReportingSettlementService;CommercialCatalog,COMPLETE

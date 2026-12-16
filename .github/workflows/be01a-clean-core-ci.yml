@@ -63,7 +63,7 @@ jobs:
           COREIAM_SEPAY_ACCOUNT_NUMBER: "0000000001"
         run: mvn -B clean test
 
-      - name: Upgrade V27 (de6b905e) -> HEAD verification
+      - name: Upgrade V28 (256a230a) -> HEAD verification
         env:
           COREIAM_DATABASE_NAME: casms_be01a_ci_upgrade
           COREIAM_JDBC_URL: jdbc:postgresql://127.0.0.1:5432/casms_be01a_ci_upgrade
@@ -76,13 +76,13 @@ jobs:
           COREIAM_SEPAY_API_KEY: test-sepay-fixture-key
           COREIAM_SEPAY_ACCOUNT_NUMBER: "0000000001"
         run: |
-          if git cat-file -e de6b905e1f6e5dec43cffb001292a1ddfc4b5082^{commit} 2>/dev/null; then
-            git worktree add --detach /tmp/v27-seed de6b905e1f6e5dec43cffb001292a1ddfc4b5082
-            (cd /tmp/v27-seed/be01a && mvn -B test -Dtest=PostgresP03CruisePlanningCompletionTest)
-            git worktree remove --force /tmp/v27-seed
+          if git cat-file -e 256a230ae868dd1d86438cf1ba80a67532923623^{commit} 2>/dev/null; then
+            git worktree add --detach /tmp/v28-seed 256a230ae868dd1d86438cf1ba80a67532923623
+            (cd /tmp/v28-seed/be01a && mvn -B test -Dtest=PostgresP031ResidualHardeningTest)
+            git worktree remove --force /tmp/v28-seed
             (cd be01a && mvn -B test)
           else
-            echo "V27 seed commit not present in shallow history; skipping upgrade seed"
+            echo "V28 seed commit not present in shallow history; skipping upgrade seed"
             exit 1
           fi
 

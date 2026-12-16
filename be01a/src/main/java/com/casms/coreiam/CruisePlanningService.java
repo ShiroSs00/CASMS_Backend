@@ -657,8 +657,8 @@ class CruisePlanningService {
         var offRow = store.one("SELECT location_type FROM casms_core.offering WHERE id = ?", offeringId);
         String locType = string(offRow, "location_type");
         if (nextPlacement != null) {
-            var pl = store.one("SELECT offering_id, ship_id, ship_area_id, destination_id FROM casms_core.offering_placement WHERE id = ?", nextPlacement);
-            if (!offeringId.equals(uuid(pl, "offering_id"))) throw error(CONFLICT);
+            var pl = store.one("SELECT offering_id, ship_id, ship_area_id, destination_id, status FROM casms_core.offering_placement WHERE id = ?", nextPlacement);
+            if (!offeringId.equals(uuid(pl, "offering_id")) || !"ACTIVE".equals(string(pl, "status"))) throw error(CONFLICT);
             if ("ONBOARD".equals(locType)) {
                 UUID plShip = uuid(pl, "ship_id");
                 if (plShip == null || !plShip.equals(shipId)) throw error(UNPROCESSABLE_ENTITY);

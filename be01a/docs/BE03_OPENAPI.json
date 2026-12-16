@@ -889,6 +889,17 @@
             }
           }
         }
+      },
+      "get": {
+        "tags": [
+          "Catalog"
+        ],
+        "summary": "Get SHIP_INCLUDED activity detail",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
       }
     },
     "/api/internal/ship-activities/{id}/activate": {
@@ -14251,6 +14262,78 @@
         "summary": "List cruise submission/approval/return review history",
         "responses": {
           "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/ships/{id}/offering-placements/{placementId}": {
+      "get": {
+        "tags": [
+          "Fleet"
+        ],
+        "summary": "Get offering placement detail with affected dependencies",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "Fleet"
+        ],
+        "summary": "Update offering placement operating conditions",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Fleet"
+        ],
+        "summary": "Delete unreferenced offering placement",
+        "responses": {
+          "204": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/ships/{id}/offering-placements/{placementId}/retire": {
+      "post": {
+        "tags": [
+          "Fleet"
+        ],
+        "summary": "Retire offering placement preserving historical snapshots",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/cruises/{id}/shore-confirmations": {
+      "get": {
+        "tags": [
+          "Itinerary"
+        ],
+        "summary": "List trip-specific shore supplier confirmations",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Itinerary"
+        ],
+        "summary": "Create trip-specific shore supplier confirmation",
+        "responses": {
+          "201": {
             "description": "OK"
           }
         }

@@ -1,0 +1,7 @@
+scope,component,disposition,rationale
+Clean Core (be01a),CatalogApi / SupplierContent / CommercialCatalog,KEEP,Canonical supplier catalog & SHIP_INCLUDED lifecycle (+GET detail)
+Clean Core (be01a),FleetLocations / FleetApi (offering_placement),REFACTOR,Extended with V29 status/revision lifecycle & safe dependency guards
+Clean Core (be01a),ItineraryService / ItineraryApi (shore_trip_confirmation),REFACTOR,Extended with V29 trip-specific confirmation table & validator integration
+Clean Core (be01a),CruiseRevisionResponseAdvice,KEEP,D01 response header advice for X-Cruise-Revision & ETag
+Clean Core (be01a),SupplierDashboardService & ReportingSettlementService,KEEP,Single canonical BE07 analytics engine verified for parity & RBAC
+Root Legacy (src/),Activity / OnboardActivity / Service / ShoreExcursion / TourGroup / Supplier / Product / ActivityPlacement,HOLD,Production has not cut over to Clean Core yet; do not delete live legacy runtime

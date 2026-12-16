@@ -27,9 +27,11 @@ class FleetApi {
     private final FleetCapacityAndMaintenanceService capacity;
     private final AccountService accounts;
     private final SupplierDashboardService dashboards;
+    private final SupplierContent content;
 
     FleetApi(FleetModels models, FleetShips ships, FleetLocations locations, FleetDevices devices,
-             FleetCapacityAndMaintenanceService capacity, AccountService accounts, SupplierDashboardService dashboards) {
+             FleetCapacityAndMaintenanceService capacity, AccountService accounts, SupplierDashboardService dashboards,
+             SupplierContent content) {
         this.models = models;
         this.ships = ships;
         this.locations = locations;
@@ -37,6 +39,7 @@ class FleetApi {
         this.capacity = capacity;
         this.accounts = accounts;
         this.dashboards = dashboards;
+        this.content = content;
     }
 
     @GetMapping("/ship-models")
@@ -248,6 +251,31 @@ class FleetApi {
         return locations.placeOnboard(actor, id, body);
     }
 
+    @GetMapping("/ships/{id}/offering-placements/{placementId}")
+    PlacementDetail offeringPlacementDetail(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id,
+                                            @PathVariable UUID placementId) {
+        return locations.placementDetail(actor, id, placementId);
+    }
+
+    @PatchMapping("/ships/{id}/offering-placements/{placementId}")
+    PlacementDetail updateOfferingPlacement(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id,
+                                            @PathVariable UUID placementId, @RequestBody PlacementPatch body) {
+        return locations.updateOnboardPlacement(actor, id, placementId, body);
+    }
+
+    @PostMapping("/ships/{id}/offering-placements/{placementId}/retire")
+    PlacementDetail retireOfferingPlacement(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id,
+                                            @PathVariable UUID placementId, @RequestBody PlacementRetire body) {
+        return locations.retireOnboardPlacement(actor, id, placementId, body);
+    }
+
+    @DeleteMapping("/ships/{id}/offering-placements/{placementId}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    void deleteOfferingPlacement(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id,
+                                 @PathVariable UUID placementId) {
+        locations.deleteOnboardPlacement(actor, id, placementId);
+    }
+
     @GetMapping("/ships/{id}/pos-devices")
     Page<Device> devices(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id, @RequestParam Map<String, String> filters) {
         return devices.list(actor, id, filters);
@@ -318,6 +346,11 @@ class FleetApi {
     @GetMapping("/internal/supplier-dashboards")
     DashboardAggregate supplierDashboards(@AuthenticationPrincipal CorePrincipal actor, @RequestParam Map<String, String> filters) {
         return dashboards.aggregate(actor, filters);
+    }
+
+    @GetMapping("/internal/ship-activities/{id}")
+    Map<String, Object> shipActivity(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id) {
+        return content.readShipActivity(actor, id);
     }
 }
 

@@ -1,5 +1,6 @@
 package com.casms.coreiam;
 
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import org.springframework.stereotype.Service;
@@ -122,8 +123,126 @@ class FleetLocations {
     Page<Location> onboard(CorePrincipal actor, UUID ship, Map<String, String> filters) {
         fleet.authorizeShip(actor, ship);
         fleet.ship(ship);
-        return FleetAccess.page(store.page(LOCATION_FIELDS, LOCATION_FROM, "p.ship_id = ?", "o.name", filters,
+        String status = filters == null ? null : filters.get("status");
+        String where = "ALL".equalsIgnoreCase(status) ? "p.ship_id = ?"
+                : ("RETIRED".equalsIgnoreCase(status) ? "p.ship_id = ? AND p.status = 'RETIRED'"
+                        : "p.ship_id = ? AND p.status = 'ACTIVE'");
+        Map<String, String> clean = filters == null ? Map.of() : new java.util.HashMap<>(filters);
+        if (clean instanceof java.util.HashMap<String, String> hm) hm.remove("status");
+        return FleetAccess.page(store.page(LOCATION_FIELDS, LOCATION_FROM, where, "o.name", clean,
                 time.today(), ship), this::location);
+    }
+
+    @Transactional(readOnly = true)
+    PlacementDetail placementDetail(CorePrincipal actor, UUID ship, UUID placementId) {
+        fleet.authorizeShip(actor, ship);
+        fleet.ship(ship);
+        var row = findLocationRow("p.id = ? AND p.ship_id = ?", placementId, ship);
+        return toPlacementDetail(row);
+    }
+
+    @Transactional
+    PlacementDetail updateOnboardPlacement(CorePrincipal actor, UUID ship, UUID placementId, PlacementPatch body) {
+        store.lock(actor, ACTIVITY_SERVICE_MANAGER);
+        fleet.ship(ship);
+        required(body);
+        var row = store.one("SELECT * FROM casms_core.offering_placement WHERE id = ? AND ship_id = ? FOR UPDATE",
+                placementId, ship);
+        store.revision(row, body.revision());
+        if (!"ACTIVE".equals(string(row, "status"))) throw error(CONFLICT);
+        var committed = committedCruiseBlockersForPlacement(placementId);
+        if (!committed.isEmpty()) {
+            throw new IamRuleViolationException(CONFLICT, "OPERATIONAL_BLOCKER",
+                    "Cannot modify placement referenced by APPROVED or IN_PROGRESS cruises", committed);
+        }
+        store.changed(store.jdbc.update("""
+                UPDATE casms_core.offering_placement
+                SET operating_conditions = ?, updated_by = ?, updated_at = now()
+                WHERE id = ? AND ship_id = ? AND revision = ?
+                """, optional(body.operatingConditions(), 2000), actor.id(), placementId, ship, body.revision()));
+        return toPlacementDetail(findLocationRow("p.id = ? AND p.ship_id = ?", placementId, ship));
+    }
+
+    @Transactional
+    PlacementDetail retireOnboardPlacement(CorePrincipal actor, UUID ship, UUID placementId, PlacementRetire body) {
+        store.lock(actor, ACTIVITY_SERVICE_MANAGER);
+        fleet.ship(ship);
+        required(body);
+        var row = store.one("SELECT * FROM casms_core.offering_placement WHERE id = ? AND ship_id = ? FOR UPDATE",
+                placementId, ship);
+        store.revision(row, body.revision());
+        if (!"ACTIVE".equals(string(row, "status"))) throw error(CONFLICT);
+        var committed = committedCruiseBlockersForPlacement(placementId);
+        if (!committed.isEmpty()) {
+            throw new IamRuleViolationException(CONFLICT, "OPERATIONAL_BLOCKER",
+                    "Cannot retire placement committed on APPROVED or IN_PROGRESS cruises", committed);
+        }
+        store.changed(store.jdbc.update("""
+                UPDATE casms_core.offering_placement
+                SET status = 'RETIRED', updated_by = ?, updated_at = now()
+                WHERE id = ? AND ship_id = ? AND revision = ?
+                """, actor.id(), placementId, ship, body.revision()));
+        return toPlacementDetail(findLocationRow("p.id = ? AND p.ship_id = ?", placementId, ship));
+    }
+
+    @Transactional
+    void deleteOnboardPlacement(CorePrincipal actor, UUID ship, UUID placementId) {
+        store.lock(actor, ACTIVITY_SERVICE_MANAGER);
+        fleet.ship(ship);
+        var row = store.one("SELECT id, ship_area_id FROM casms_core.offering_placement WHERE id = ? AND ship_id = ? FOR UPDATE",
+                placementId, ship);
+        long cruiseRefs = store.jdbc.queryForObject(
+                "SELECT count(*) FROM casms_core.cruise_offering WHERE placement_id = ?", Long.class, placementId);
+        long posRefs = row.get("ship_area_id") == null ? 0L : store.jdbc.queryForObject(
+                "SELECT count(*) FROM casms_core.pos_placement WHERE ship_id = ? AND ship_area_id = ? AND released_at IS NULL",
+                Long.class, ship, uuid(row, "ship_area_id"));
+        if (cruiseRefs > 0 || posRefs > 0) {
+            throw error(CONFLICT);
+        }
+        store.changed(store.jdbc.update("DELETE FROM casms_core.offering_placement WHERE id = ? AND ship_id = ?",
+                placementId, ship));
+    }
+
+    private List<IamRuleViolationException.OperationalBlocker> committedCruiseBlockersForPlacement(UUID placementId) {
+        return store.jdbc.query("""
+                SELECT DISTINCT c.id AS entity_id, c.code AS entity_code, c.status AS entity_status
+                FROM casms_core.cruise_offering co
+                JOIN casms_core.cruise c ON c.id = co.cruise_id
+                WHERE co.placement_id = ? AND c.status IN ('APPROVED', 'IN_PROGRESS')
+                ORDER BY c.code ASC, c.id ASC
+                """, (rs, n) -> new IamRuleViolationException.OperationalBlocker(
+                "CRUISE", rs.getObject("entity_id", UUID.class), rs.getString("entity_code"),
+                "OFFERING_PLACEMENT", rs.getString("entity_status"),
+                "Placement is committed on " + rs.getString("entity_status") + " cruise " + rs.getString("entity_code")),
+                placementId);
+    }
+
+    private PlacementDetail toPlacementDetail(Map<String, Object> row) {
+        UUID placementId = uuid(row, "id");
+        UUID shipId = uuid(row, "ship_id");
+        UUID areaId = uuid(row, "ship_area_id");
+        List<UUID> cruiseIds = store.jdbc.queryForList(
+                "SELECT DISTINCT cruise_id FROM casms_core.cruise_offering WHERE placement_id = ? ORDER BY cruise_id",
+                UUID.class, placementId);
+        long winCount = store.jdbc.queryForObject("""
+                SELECT count(*) FROM casms_core.offering_window ow
+                JOIN casms_core.cruise_offering co ON co.id = ow.cruise_offering_id
+                WHERE co.placement_id = ?
+                """, Long.class, placementId);
+        long posCount = (shipId == null || areaId == null) ? 0L : store.jdbc.queryForObject(
+                "SELECT count(*) FROM casms_core.pos_placement WHERE ship_id = ? AND ship_area_id = ? AND released_at IS NULL",
+                Long.class, shipId, areaId);
+        return new PlacementDetail(placementId, uuid(row, "offering_id"), shipId, areaId,
+                uuid(row, "port_id"), uuid(row, "destination_id"), string(row, "operating_conditions"),
+                string(row, "status"), count(row, "revision"), Boolean.TRUE.equals(row.get("operationally_eligible")),
+                cruiseIds, winCount, posCount);
+    }
+
+    private Map<String, Object> findLocationRow(String criteria, Object... keys) {
+        Object[] args = new Object[keys.length + 1];
+        args[0] = time.today();
+        System.arraycopy(keys, 0, args, 1, keys.length);
+        return store.one("SELECT " + LOCATION_FIELDS + " FROM " + LOCATION_FROM + " WHERE " + criteria, args);
     }
 
     @Transactional
