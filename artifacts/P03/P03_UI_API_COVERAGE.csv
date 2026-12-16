@@ -7,17 +7,16 @@ Cruise Planning Studio - Resource Lookup,List ports for planning,GET,/api/ports,
 Cruise Planning Studio - Resource Lookup,List port destinations for planning,GET,/api/ports/{portId}/destinations,"OPERATIONS_MANAGER;ACTIVITY_SERVICE_MANAGER;CRUISE_MANAGER;SHIP_MANAGER;STAFF_MANAGER;SUPPLIER",ENHANCED_P03
 Cruise Planning Studio - Program Offerings,List cruise offerings,GET,/api/cruises/{id}/offerings,"OPERATIONS_MANAGER;CRUISE_MANAGER;ACTIVITY_SERVICE_MANAGER;SHIP_MANAGER;FINANCE_OFFICER",ADDED_P03
 Cruise Planning Studio - Program Offerings,Get cruise offering detail,GET,/api/cruises/{id}/offerings/{offeringId},"OPERATIONS_MANAGER;CRUISE_MANAGER;ACTIVITY_SERVICE_MANAGER;SHIP_MANAGER;FINANCE_OFFICER",ADDED_P03
-Cruise Planning Studio - Program Offerings,Update cruise offering (coverageMode/rate/placement/menu),PATCH,/api/cruises/{id}/offerings/{offeringId},ACTIVITY_SERVICE_MANAGER,ADDED_P03
-Cruise Planning Studio - Program Offerings,Delete unreferenced cruise offering,DELETE,/api/cruises/{id}/offerings/{offeringId},ACTIVITY_SERVICE_MANAGER,ADDED_P03
-Cruise Planning Studio - Offering Windows,List cruise offering windows,GET,/api/cruises/{id}/windows,"OPERATIONS_MANAGER;CRUISE_MANAGER;ACTIVITY_SERVICE_MANAGER;SHIP_MANAGER;FINANCE_OFFICER",ADDED_P03
-Cruise Planning Studio - Offering Windows,Get offering window detail,GET,/api/cruises/{id}/windows/{windowId},"OPERATIONS_MANAGER;CRUISE_MANAGER;ACTIVITY_SERVICE_MANAGER;SHIP_MANAGER;FINANCE_OFFICER",ADDED_P03
-Cruise Planning Studio - Offering Windows,Update offering window (no self-overlap),PATCH,/api/cruises/{id}/windows/{windowId},ACTIVITY_SERVICE_MANAGER,ADDED_P03
-Cruise Planning Studio - Offering Windows,Delete offering window,DELETE,/api/cruises/{id}/windows/{windowId},ACTIVITY_SERVICE_MANAGER,ADDED_P03
+Cruise Planning Studio - Program Offerings,Update cruise offering (coverageMode/rate/placement/menu),PATCH,/api/cruises/{id}/offerings/{offeringId},"CRUISE_MANAGER (assigned);ACTIVITY_SERVICE_MANAGER (assigned)",ADDED_P03
+Cruise Planning Studio - Program Offerings,Delete unreferenced cruise offering,DELETE,/api/cruises/{id}/offerings/{offeringId},"CRUISE_MANAGER (assigned);ACTIVITY_SERVICE_MANAGER (assigned)",ADDED_P03
+Cruise Planning Studio - Offering Windows,List cruise offering windows (select detail by id),GET,/api/cruises/{id}/windows,"OPERATIONS_MANAGER;CRUISE_MANAGER;ACTIVITY_SERVICE_MANAGER;SHIP_MANAGER;FINANCE_OFFICER",ADDED_P03
+Cruise Planning Studio - Offering Windows,Update offering window (no self-overlap),PATCH,/api/cruises/{id}/windows/{windowId},"CRUISE_MANAGER (assigned);ACTIVITY_SERVICE_MANAGER (assigned)",ADDED_P03
+Cruise Planning Studio - Offering Windows,Delete offering window,DELETE,/api/cruises/{id}/windows/{windowId},"CRUISE_MANAGER (assigned);ACTIVITY_SERVICE_MANAGER (assigned)",ADDED_P03
 Cruise Planning Studio - Shore Terms,Read shore offering terms,GET,/api/offerings/{offeringId}/shore-terms,"OPERATIONS_MANAGER;CRUISE_MANAGER;ACTIVITY_SERVICE_MANAGER;SUPPLIER",ADDED_P03
 Cruise Planning Studio - Service Packages,List service packages,GET,/api/cruises/{id}/packages,"OPERATIONS_MANAGER;CRUISE_MANAGER;ACTIVITY_SERVICE_MANAGER;FINANCE_OFFICER",ADDED_P03
 Cruise Planning Studio - Service Packages,Get service package detail,GET,/api/cruises/{id}/packages/{packageId},"OPERATIONS_MANAGER;CRUISE_MANAGER;ACTIVITY_SERVICE_MANAGER;FINANCE_OFFICER",ADDED_P03
-Cruise Planning Studio - Service Packages,Update service package & recalculate pricing,PATCH,/api/cruises/{id}/packages/{packageId},ACTIVITY_SERVICE_MANAGER,ADDED_P03
-Cruise Planning Studio - Service Packages,Delete service package,DELETE,/api/cruises/{id}/packages/{packageId},ACTIVITY_SERVICE_MANAGER,ADDED_P03
+Cruise Planning Studio - Service Packages,Update service package & recalculate pricing,PATCH,/api/cruises/{id}/packages/{packageId},"CRUISE_MANAGER (assigned);ACTIVITY_SERVICE_MANAGER (assigned)",ADDED_P03
+Cruise Planning Studio - Service Packages,Delete service package,DELETE,/api/cruises/{id}/packages/{packageId},"CRUISE_MANAGER (assigned);ACTIVITY_SERVICE_MANAGER (assigned)",ADDED_P03
 Cruise Planning Studio - Financial Costs,List operation costs (manual + derived),GET,/api/cruises/{id}/costs,"OPERATIONS_MANAGER;CRUISE_MANAGER;FINANCE_OFFICER",ADDED_P03
 Cruise Planning Studio - Financial Costs,Get operation cost detail,GET,/api/cruises/{id}/costs/{costId},"OPERATIONS_MANAGER;CRUISE_MANAGER;FINANCE_OFFICER",ADDED_P03
 Cruise Planning Studio - Financial Costs,Update MANUAL cost (409 on derived),PATCH,/api/cruises/{id}/costs/{costId},CRUISE_MANAGER,ADDED_P03

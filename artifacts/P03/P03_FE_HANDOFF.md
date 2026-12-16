@@ -9,9 +9,10 @@
    - `POST /api/cruises/{id}/offerings` and `PATCH /api/cruises/{id}/offerings/{offeringId}` accept `coverageMode`: `"FULL_VOYAGE"` (default) or `"SCHEDULED_WINDOWS"`.
    - `SCHEDULED_WINDOWS` allows attaching a commercial offering whose contract/rate covers only specific supply days in `Asia/Ho_Chi_Minh`, but requires >= 1 valid `offering_window` before submit/approve (`OFFERING_WINDOWS_REQUIRED` readiness blocker).
 3. **Full Backend Reloadability (remove any FE `localStorage` draft workarounds):**
-   - Offerings: `GET/PATCH/DELETE /api/cruises/{id}/offerings(/{offeringId})`
-   - Windows: `GET/PATCH/DELETE /api/cruises/{id}/windows(/{windowId})`
+   - Offerings: `GET/PATCH/DELETE /api/cruises/{id}/offerings(/{offeringId})` (writes allowed for assigned `CRUISE_MANAGER` or assigned `ACTIVITY_SERVICE_MANAGER`)
+   - Windows: `GET /api/cruises/{id}/windows` (select detail by `id` from list; no `GET /{windowId}` route), `PATCH/DELETE /api/cruises/{id}/windows/{windowId}`
    - Packages: `GET/PATCH/DELETE /api/cruises/{id}/packages(/{packageId})`
+   - Note: See `artifacts/P03.1/P03_1_FE_HANDOFF.md` and `artifacts/P03.1/P03_1_BREAKING_CHANGES.md` for P03.1 (`V28`) updates (`returnAt` consistency, `If-Match` / aggregate revision bumps, and `eligible-activities` CF-09 fields).
    - Costs: `GET/PATCH/DELETE /api/cruises/{id}/costs(/{costId})` (`409` on derived `TEAM:*`/`ITINERARY:*` rows)
    - Shore Terms: `GET /api/offerings/{offeringId}/shore-terms`
    - Ports & Destinations: `GET /api/ports`, `GET /api/ports/{portId}/destinations` (now readable by `CRUISE_MANAGER`, `SHIP_MANAGER`, `STAFF_MANAGER`)

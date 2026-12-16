@@ -283,7 +283,7 @@ class ItineraryService {
     }
 
     void materializeForNewCruise(UUID cruiseId, UUID templateId, UUID templateVersionId,
-                                 UUID shipId, UUID modelVersionId, Instant departureAt,
+                                 UUID shipId, UUID modelVersionId, Instant departureAt, Instant returnAt,
                                  String scopeCountry, UUID actorId) {
         if (templateId == null || templateVersionId == null) {
             throw error(BAD_REQUEST);
@@ -297,6 +297,22 @@ class ItineraryService {
         var preview = computeMaterialization(tv, shipId, modelVersionId, departureAt, scopeCountry);
         if (preview.stops() == null || preview.stops().isEmpty()) {
             throw error(UNPROCESSABLE_ENTITY);
+        }
+        // R04: Structural blockers from computeMaterialization() abort cruise creation atomically
+        // (RESOURCE_TIME_CONFLICT with another cruise is evaluated at submit/approval gate, not DRAFT creation)
+        boolean hasStructuralBlocker = preview.issues().stream()
+                .anyMatch(i -> i.severity() == IssueSeverity.BLOCKER && !"RESOURCE_TIME_CONFLICT".equals(i.code()));
+        if (hasStructuralBlocker) {
+            throw error(UNPROCESSABLE_ENTITY);
+        }
+        // R04: returnAt consistency with materialized itinerary
+        if (returnAt != null) {
+            if (preview.computedReturnAt().isAfter(returnAt)) {
+                throw error(UNPROCESSABLE_ENTITY);
+            }
+            if (tv.stops().size() >= 2 && !returnAt.equals(preview.computedReturnAt())) {
+                throw error(UNPROCESSABLE_ENTITY);
+            }
         }
         Map<Integer, UUID> stopIdBySeq = new LinkedHashMap<>();
         long totalPortFee = 0L;
@@ -437,17 +453,50 @@ class ItineraryService {
                     }
                 }
                 for (var co : store.jdbc.queryForList("""
-                        SELECT co.id, co.offering_name, r.effective_to
+                        SELECT co.id, co.offering_name, co.coverage_mode,
+                               r.effective_from, r.effective_to, k.valid_from, k.valid_to
                         FROM casms_core.cruise_offering co
                         JOIN casms_core.contract_offering r ON r.id = co.rate_id
+                        JOIN casms_core.supplier_contract k ON k.id = co.contract_id
                         WHERE co.cruise_id = ? AND co.source_kind = 'COMMERCIAL'
                         """, cruiseId)) {
-                    LocalDate et = ((Date) co.get("effective_to")).toLocalDate();
-                    if (et.isBefore(shiftedRetDate)) {
-                        extraShiftImpacts.add(new FeasibilityIssue("RATE_EXPIRED_AFTER_SHIFT",
-                                IssueSeverity.BLOCKER, "SUBMIT", "CRUISE_OFFERING", uuid(co, "id"), "effectiveTo",
-                                et.toString(), shiftedRetDate.toString(), "DATE", null, List.of(uuid(co, "id")),
-                                "Dời lịch làm dịch vụ " + string(co, "offering_name") + " vượt hạn biểu giá đã duyệt."));
+                    UUID coId = uuid(co, "id");
+                    String mode = string(co, "coverage_mode");
+                    LocalDate rFrom = ((Date) co.get("effective_from")).toLocalDate();
+                    LocalDate rTo = ((Date) co.get("effective_to")).toLocalDate();
+                    LocalDate kFrom = ((Date) co.get("valid_from")).toLocalDate();
+                    LocalDate kTo = ((Date) co.get("valid_to")).toLocalDate();
+                    if (!"SCHEDULED_WINDOWS".equals(mode)) {
+                        if (kTo.isBefore(shiftedRetDate)) {
+                            extraShiftImpacts.add(new FeasibilityIssue("CONTRACT_EXPIRED_AFTER_SHIFT",
+                                    IssueSeverity.BLOCKER, "SUBMIT", "CRUISE_OFFERING", coId, "validTo",
+                                    kTo.toString(), shiftedRetDate.toString(), "DATE", null, List.of(coId),
+                                    "Dời lịch làm dịch vụ " + string(co, "offering_name") + " vượt hạn hợp đồng."));
+                        }
+                        if (rTo.isBefore(shiftedRetDate)) {
+                            extraShiftImpacts.add(new FeasibilityIssue("RATE_EXPIRED_AFTER_SHIFT",
+                                    IssueSeverity.BLOCKER, "SUBMIT", "CRUISE_OFFERING", coId, "effectiveTo",
+                                    rTo.toString(), shiftedRetDate.toString(), "DATE", null, List.of(coId),
+                                    "Dời lịch làm dịch vụ " + string(co, "offering_name") + " vượt hạn biểu giá đã duyệt."));
+                        }
+                    } else {
+                        for (var w : store.jdbc.queryForList(
+                                "SELECT id, starts_at, ends_at FROM casms_core.offering_window WHERE cruise_offering_id = ?", coId)) {
+                            LocalDate wf = instant(w, "starts_at").atZone(VN_ZONE).toLocalDate();
+                            LocalDate wt = instant(w, "ends_at").minusNanos(1000).atZone(VN_ZONE).toLocalDate();
+                            if (kFrom.isAfter(wf) || kTo.isBefore(wt)) {
+                                extraShiftImpacts.add(new FeasibilityIssue("CONTRACT_DATE_OUT_OF_RANGE",
+                                        IssueSeverity.BLOCKER, "SUBMIT", "OFFERING_WINDOW", uuid(w, "id"), "startsAt/endsAt",
+                                        wf + ".." + wt, kFrom + ".." + kTo, "DATE", null, List.of(coId, uuid(w, "id")),
+                                        "Khung cung ứng không nằm trong hiệu lực hợp đồng."));
+                            }
+                            if (rFrom.isAfter(wf) || rTo.isBefore(wt)) {
+                                extraShiftImpacts.add(new FeasibilityIssue("RATE_DATE_OUT_OF_RANGE",
+                                        IssueSeverity.BLOCKER, "SUBMIT", "OFFERING_WINDOW", uuid(w, "id"), "startsAt/endsAt",
+                                        wf + ".." + wt, rFrom + ".." + rTo, "DATE", null, List.of(coId, uuid(w, "id")),
+                                        "Khung cung ứng không nằm trong hiệu lực biểu giá."));
+                            }
+                        }
                     }
                 }
             }
@@ -487,6 +536,9 @@ class ItineraryService {
         if (!"DRAFT".equals(string(cruise, "status"))) throw error(CONFLICT);
         long currentRev = count(cruise, "revision");
         if (body.revision() == null || body.revision() != currentRev) throw error(CONFLICT);
+        // Mark transaction-local flag so child row triggers don't double-bump before the final cruise UPDATE (+1 exact)
+        store.jdbc.queryForObject("SELECT set_config(?, '1', true)", String.class,
+                "casms.rev_bumped_" + cruiseId.toString().replace("-", ""));
 
         var beforeSnapshot = loadCruiseStopDetails(cruiseId);
         var preview = evaluateItineraryCandidate(cruise, body);
@@ -653,12 +705,14 @@ class ItineraryService {
                     """, cruiseId, totalPortFee, actor.id());
         }
 
-        // 6. Update cruise schedule & bump aggregate revision atomically
+        // 6. Update cruise schedule & bump aggregate revision atomically (row already locked FOR UPDATE & checked against currentRev)
         store.changed(store.jdbc.update("""
                 UPDATE casms_core.cruise
-                SET departure_at = ?, return_at = ?, revision = revision + 1, updated_by = ?, updated_at = now()
-                WHERE id = ? AND revision = ?
-                """, Timestamp.from(dep), Timestamp.from(ret), actor.id(), cruiseId, currentRev));
+                SET departure_at = ?, return_at = ?, updated_by = ?, updated_at = now()
+                WHERE id = ?
+                """, Timestamp.from(dep), Timestamp.from(ret), actor.id(), cruiseId));
+        long afterRev = store.jdbc.queryForObject(
+                "SELECT revision FROM casms_core.cruise WHERE id = ?", Long.class, cruiseId);
 
         // 7. Invalidate previous weather reviews (ITX-09: schedule change marks reviews NEEDS_RE_REVIEW)
         store.jdbc.update("""
@@ -674,7 +728,7 @@ class ItineraryService {
                     cruise_id, actor_id, action_type, before_revision, after_revision,
                     before_snapshot, after_snapshot, reason)
                 VALUES (?, ?, 'COMMIT_ITINERARY', ?, ?, CAST(? AS jsonb), CAST(? AS jsonb), ?)
-                """, cruiseId, actor.id(), currentRev, currentRev + 1,
+                """, cruiseId, actor.id(), currentRev, afterRev,
                 encode(beforeSnapshot), encode(afterSnapshot), optional(body.reason(), 1000));
 
         return getCruiseItinerary(actor, cruiseId);
@@ -744,11 +798,9 @@ class ItineraryService {
     EligibleActivitiesResponse eligibleActivitiesForStop(
             CorePrincipal actor, UUID cruiseId, UUID stopId, Instant proposedStartAt, Integer requestedHeadcount) {
         authorizeCruiseRead(actor, cruiseId);
-        var cruise = store.one("SELECT * FROM casms_core.cruise WHERE id = ?", cruiseId);
+        store.one("SELECT id FROM casms_core.cruise WHERE id = ?", cruiseId);
         var stop = store.one("SELECT * FROM casms_core.cruise_port WHERE id = ? AND cruise_id = ?", stopId, cruiseId);
         UUID stopPortId = uuid(stop, "port_id");
-        LocalDate depDate = instant(cruise, "departure_at").atZone(VN_ZONE).toLocalDate();
-        LocalDate retDate = instant(cruise, "return_at").minusNanos(1000).atZone(VN_ZONE).toLocalDate();
 
         var sw = ItineraryFeasibilityEngine.evaluateShoreWindow(
                 stopId, instant(stop, "arrival_at"),
@@ -757,16 +809,18 @@ class ItineraryService {
                 instant(stop, "departure_at"),
                 Boolean.TRUE.equals(stop.get("shore_access_applicable")));
 
-        // Query ALL active ONSHORE offerings with approved supplier contract & rate covering the cruise dates
+        // R01 (CF-09): Query ACTIVE ONSHORE ACTIVITY offerings without whole-voyage date filtering!
+        // Supply-interval contract/rate coverage is evaluated per-stop / per-supply-interval below.
         var rows = store.jdbc.queryForList("""
                 SELECT o.id AS offering_id, o.code AS offering_code, o.name AS offering_name,
                        o.supplier_id, o.capacity AS offering_capacity,
-                       op.destination_id, d.port_id AS dest_port_id,
+                       op.id AS placement_id, op.destination_id, d.port_id AS dest_port_id,
+                       st.id AS shore_terms_id,
                        st.duration_basis, st.outbound_transfer_minutes, st.activity_duration_minutes,
                        st.return_transfer_minutes, st.tour_buffer_minutes, st.total_duration_minutes,
                        st.availability_windows_json::text AS availability_windows_json,
                        coalesce(st.trip_specific_confirmed, false) AS trip_specific_confirmed,
-                       st.confirmed_capacity
+                       st.confirmed_capacity, st.effective_from AS terms_from, st.effective_to AS terms_to
                 FROM casms_core.offering o
                 JOIN casms_core.supplier s ON s.id = o.supplier_id AND s.status = 'ACTIVE'
                 JOIN casms_core.supplier_capability sc ON sc.supplier_id = s.id AND sc.capability = 'SHORE_ACTIVITY'
@@ -779,16 +833,16 @@ class ItineraryService {
                       JOIN casms_core.supplier_contract k ON k.id = co.contract_id
                       WHERE co.offering_id = o.id AND co.supplier_id = o.supplier_id
                         AND co.status = 'APPROVED' AND k.status = 'ACTIVE'
-                        AND co.effective_from <= ? AND co.effective_to >= ?
-                        AND k.valid_from <= ? AND k.valid_to >= ?
                   )
-                ORDER BY o.code
-                """, Date.valueOf(depDate), Date.valueOf(retDate), Date.valueOf(depDate), Date.valueOf(retDate));
+                ORDER BY o.code, op.id
+                """);
 
         List<EligibleActivityItem> items = new ArrayList<>();
         for (var r : rows) {
             UUID offId = uuid(r, "offering_id");
+            UUID placementId = uuid(r, "placement_id");
             UUID destPortId = uuid(r, "dest_port_id");
+            boolean hasTerms = r.get("shore_terms_id") != null;
             DurationBasis basis = r.get("duration_basis") == null
                     ? DurationBasis.COMPONENT_BASED
                     : DurationBasis.valueOf(string(r, "duration_basis"));
@@ -798,6 +852,8 @@ class ItineraryService {
             Integer cap = r.get("confirmed_capacity") != null
                     ? ((Number) r.get("confirmed_capacity")).intValue()
                     : (r.get("offering_capacity") == null ? null : ((Number) r.get("offering_capacity")).intValue());
+            LocalDate termsFrom = r.get("terms_from") == null ? null : ((Date) r.get("terms_from")).toLocalDate();
+            LocalDate termsTo = r.get("terms_to") == null ? null : ((Date) r.get("terms_to")).toLocalDate();
 
             TourTermsSpec spec = new TourTermsSpec(
                     offId, destPortId, basis,
@@ -808,19 +864,125 @@ class ItineraryService {
                     intOrNull(r, "total_duration_minutes"),
                     cap, avail, Boolean.TRUE.equals(r.get("trip_specific_confirmed")));
 
-            var res = ItineraryFeasibilityEngine.evaluateTourEligibility(
+            var baseRes = ItineraryFeasibilityEngine.evaluateTourEligibility(
                     stopPortId, sw, spec, proposedStartAt, requestedHeadcount);
+            List<FeasibilityIssue> issues = new ArrayList<>(baseRes.issues());
+            if (!hasTerms) {
+                issues.add(new FeasibilityIssue("SHORE_TERMS_MISSING", IssueSeverity.BLOCKER, "SUBMIT",
+                        "OFFERING", offId, "shoreTerms", null, "REQUIRED", "RECORD", null,
+                        List.of(offId), "Thiếu cấu hình shore_offering_terms bắt buộc cho hoạt động trên bờ."));
+            }
+
+            // Load all APPROVED rates + ACTIVE contracts for this offering
+            var rates = store.jdbc.queryForList("""
+                    SELECT co.id AS rate_id, co.effective_from, co.effective_to,
+                           k.valid_from, k.valid_to
+                    FROM casms_core.contract_offering co
+                    JOIN casms_core.supplier_contract k ON k.id = co.contract_id
+                    WHERE co.offering_id = ? AND co.supplier_id = ?
+                      AND co.status = 'APPROVED' AND k.status = 'ACTIVE'
+                    ORDER BY co.effective_from ASC, co.id ASC
+                    """, offId, uuid(r, "supplier_id"));
+
+            UUID matchedRateId = null;
+            Instant feasibleStart = null;
+            Instant feasibleEnd = null;
+            Instant bestEarliest = baseRes.earliestStartAt();
+            Instant bestLatest = baseRes.latestStartAt();
+            Long bestSlack = baseRes.slackMinutes();
+
+            Integer reqMin = baseRes.requiredTourMinutes();
+            boolean baseBlocked = issues.stream().anyMatch(i -> i.severity() == IssueSeverity.BLOCKER);
+
+            if (!baseBlocked && reqMin != null && reqMin > 0 && sw.earliestDisembarkAt() != null && sw.allAboardDeadlineAt() != null) {
+                if (proposedStartAt != null) {
+                    Instant proposedEnd = proposedStartAt.plusSeconds(reqMin * 60L);
+                    LocalDate winFrom = proposedStartAt.atZone(VN_ZONE).toLocalDate();
+                    LocalDate winTo = proposedEnd.minusNanos(1000).atZone(VN_ZONE).toLocalDate();
+                    if ((termsFrom != null && termsFrom.isAfter(winFrom)) || (termsTo != null && termsTo.isBefore(winTo))) {
+                        issues.add(new FeasibilityIssue("SHORE_TERMS_EXPIRED", IssueSeverity.BLOCKER, "SUBMIT",
+                                "OFFERING", offId, "effectiveFrom/effectiveTo", winFrom + ".." + winTo,
+                                termsFrom + ".." + termsTo, "DATE", null, List.of(offId),
+                                "Điều khoản tour trên bờ không còn hiệu lực vào ngày dự kiến."));
+                    }
+                    for (var rt : rates) {
+                        LocalDate rf = ((Date) rt.get("effective_from")).toLocalDate();
+                        LocalDate rtTo = ((Date) rt.get("effective_to")).toLocalDate();
+                        LocalDate kf = ((Date) rt.get("valid_from")).toLocalDate();
+                        LocalDate kt = ((Date) rt.get("valid_to")).toLocalDate();
+                        if (!kf.isAfter(winFrom) && !kt.isBefore(winTo) && !rf.isAfter(winFrom) && !rtTo.isBefore(winTo)) {
+                            matchedRateId = uuid(rt, "rate_id");
+                            feasibleStart = proposedStartAt;
+                            feasibleEnd = proposedEnd;
+                            break;
+                        }
+                    }
+                    if (matchedRateId == null) {
+                        issues.add(new FeasibilityIssue("RATE_DATE_OUT_OF_RANGE", IssueSeverity.BLOCKER, "SUBMIT",
+                                "OFFERING", offId, "proposedStartAt", winFrom + ".." + winTo,
+                                "APPROVED_RATE_AND_CONTRACT", "DATE", null, List.of(offId),
+                                "Không có hợp đồng/biểu giá đã duyệt nào bao phủ trọn khung giờ cung ứng tour."));
+                    }
+                } else {
+                    // Find a single continuous interval in: shoreWindow ∩ singleSupplierAvail ∩ contract ∩ rate ∩ shoreTerms
+                    Instant termsStartInst = termsFrom == null ? Instant.MIN : termsFrom.atStartOfDay(VN_ZONE).toInstant();
+                    Instant termsEndInst = termsTo == null ? Instant.MAX : termsTo.plusDays(1).atStartOfDay(VN_ZONE).toInstant();
+                    for (var rt : rates) {
+                        LocalDate rf = ((Date) rt.get("effective_from")).toLocalDate();
+                        LocalDate rtTo = ((Date) rt.get("effective_to")).toLocalDate();
+                        LocalDate kf = ((Date) rt.get("valid_from")).toLocalDate();
+                        LocalDate kt = ((Date) rt.get("valid_to")).toLocalDate();
+                        Instant covStart = maxInstant(
+                                sw.earliestDisembarkAt(),
+                                maxInstant(termsStartInst, maxInstant(kf.atStartOfDay(VN_ZONE).toInstant(), rf.atStartOfDay(VN_ZONE).toInstant())));
+                        Instant covEnd = minInstant(
+                                sw.allAboardDeadlineAt(),
+                                minInstant(termsEndInst, minInstant(kt.plusDays(1).atStartOfDay(VN_ZONE).toInstant(), rtTo.plusDays(1).atStartOfDay(VN_ZONE).toInstant())));
+                        if (!covEnd.isAfter(covStart)) continue;
+                        for (TimeRange supWin : avail) {
+                            Instant intStart = maxInstant(covStart, supWin.start());
+                            Instant intEnd = minInstant(covEnd, supWin.end());
+                            long mins = Duration.between(intStart, intEnd).toMinutes();
+                            if (mins >= reqMin) {
+                                matchedRateId = uuid(rt, "rate_id");
+                                feasibleStart = intStart;
+                                feasibleEnd = intEnd;
+                                bestEarliest = intStart;
+                                bestLatest = intEnd.minusSeconds(reqMin * 60L);
+                                bestSlack = mins - reqMin;
+                                break;
+                            }
+                        }
+                        if (matchedRateId != null) break;
+                    }
+                    if (matchedRateId == null && !avail.isEmpty()) {
+                        issues.add(new FeasibilityIssue("RATE_DATE_OUT_OF_RANGE", IssueSeverity.BLOCKER, "SUBMIT",
+                                "OFFERING", offId, "shoreWindow", sw.earliestDisembarkAt() + ".." + sw.allAboardDeadlineAt(),
+                                "CONTINUOUS_COVERED_INTERVAL_" + reqMin + "M", "MINUTE", null, List.of(offId),
+                                "Không có khoảng liên tục nào đủ " + reqMin + " phút nằm trong giao của khung bờ, lịch NCC, hợp đồng, biểu giá và shore terms."));
+                    }
+                }
+            }
+
+            FeasibilityStatus finalStatus = issues.stream().anyMatch(i -> i.severity() == IssueSeverity.BLOCKER)
+                    ? FeasibilityStatus.BLOCKED
+                    : (issues.stream().anyMatch(i -> i.severity() == IssueSeverity.UNKNOWN) || matchedRateId == null
+                            ? FeasibilityStatus.UNKNOWN : FeasibilityStatus.FEASIBLE);
+
             items.add(new EligibleActivityItem(
                     offId, string(r, "offering_code"), string(r, "offering_name"),
-                    uuid(r, "supplier_id"), uuid(r, "destination_id"), destPortId,
-                    res.status(), res.requiredTourMinutes(), res.earliestStartAt(),
-                    res.latestStartAt(), res.slackMinutes(), cap, res.issues()));
+                    uuid(r, "supplier_id"), placementId, uuid(r, "destination_id"), destPortId,
+                    matchedRateId, finalStatus, reqMin, bestEarliest, bestLatest,
+                    feasibleStart, feasibleEnd, bestSlack, cap, List.copyOf(issues)));
         }
 
         return new EligibleActivitiesResponse(
                 cruiseId, stopId, stopPortId, sw.portStayMinutes(), sw.shoreAvailableMinutes(),
                 sw.earliestDisembarkAt(), sw.allAboardDeadlineAt(), List.copyOf(items));
     }
+
+    private static Instant maxInstant(Instant a, Instant b) { return a.isAfter(b) ? a : b; }
+    private static Instant minInstant(Instant a, Instant b) { return a.isBefore(b) ? a : b; }
 
     @Transactional(readOnly = true)
     OfferingWindowPreviewResponse previewOfferingWindow(
@@ -925,14 +1087,15 @@ class ItineraryService {
                         "CRUISE_PORT", cruisePortId, "shoreAccessApplicable", false, true, "BOOLEAN", null,
                         List.of(cruisePortId), "Điểm dừng không cho phép khách xuống bờ."));
             }
-            // P03-04: Prefer destination from co.placement_id if explicitly linked; fallback to canonical shore placement
+            // R05: If placement_id is explicitly selected on cruise_offering, strictly use that placement (NO silent fallback!)
             UUID destPortId = null;
-            if (co.get("destination_id") != null) {
-                var pRows = store.jdbc.queryForList(
-                        "SELECT port_id FROM casms_core.destination WHERE id = ?", uuid(co, "destination_id"));
-                if (!pRows.isEmpty()) destPortId = uuid(pRows.get(0), "port_id");
-            }
-            if (destPortId == null) {
+            if (co.get("placement_id") != null) {
+                if (co.get("destination_id") != null) {
+                    var pRows = store.jdbc.queryForList(
+                            "SELECT port_id FROM casms_core.destination WHERE id = ?", uuid(co, "destination_id"));
+                    if (!pRows.isEmpty()) destPortId = uuid(pRows.get(0), "port_id");
+                }
+            } else {
                 var destRows = store.jdbc.queryForList("""
                         SELECT d.port_id FROM casms_core.offering_placement op
                         JOIN casms_core.destination d ON d.id = op.destination_id
@@ -945,19 +1108,27 @@ class ItineraryService {
                         "OFFERING_WINDOW", cruiseOfferingId, "destinationPortId", destPortId, stopPortId, "UUID", null,
                         List.of(cruisePortId), "Địa điểm tour không thuộc cảng của điểm dừng đã chọn."));
             }
-            if (sw.earliestDisembarkAt() != null && startsAt.isBefore(sw.earliestDisembarkAt())) {
-                issues.add(new FeasibilityIssue("TOUR_RETURN_DEADLINE_EXCEEDED", IssueSeverity.BLOCKER, "SUBMIT",
-                        "OFFERING_WINDOW", cruiseOfferingId, "startsAt", startsAt.toString(),
-                        sw.earliestDisembarkAt().toString(), "TIMESTAMP", null,
-                        List.of(cruisePortId), "Giờ bắt đầu tour sớm hơn mốc khách được xuống bờ."));
+            // R05: Missing mandatory shore time boundaries MUST NOT bypass validation!
+            if (sw.earliestDisembarkAt() == null || sw.allAboardDeadlineAt() == null) {
+                issues.add(new FeasibilityIssue("SHORE_WINDOW_INCOMPLETE", IssueSeverity.BLOCKER, "SUBMIT",
+                        "CRUISE_PORT", cruisePortId, "earliestDisembarkAt/allAboardDeadlineAt",
+                        null, "REQUIRED", "TIMESTAMP", null, List.of(cruisePortId),
+                        "Điểm dừng thiếu mốc giờ xuống bờ hoặc giờ quay lại tàu bắt buộc."));
+            } else {
+                if (startsAt.isBefore(sw.earliestDisembarkAt())) {
+                    issues.add(new FeasibilityIssue("TOUR_RETURN_DEADLINE_EXCEEDED", IssueSeverity.BLOCKER, "SUBMIT",
+                            "OFFERING_WINDOW", cruiseOfferingId, "startsAt", startsAt.toString(),
+                            sw.earliestDisembarkAt().toString(), "TIMESTAMP", null,
+                            List.of(cruisePortId), "Giờ bắt đầu tour sớm hơn mốc khách được xuống bờ."));
+                }
+                if (endsAt.isAfter(sw.allAboardDeadlineAt())) {
+                    issues.add(new FeasibilityIssue("TOUR_RETURN_DEADLINE_EXCEEDED", IssueSeverity.BLOCKER, "SUBMIT",
+                            "OFFERING_WINDOW", cruiseOfferingId, "endsAt", endsAt.toString(),
+                            sw.allAboardDeadlineAt().toString(), "TIMESTAMP", null,
+                            List.of(cruisePortId), "Giờ kết thúc tour vượt quá hạn quay lại tàu (all-aboard)."));
+                }
             }
-            if (sw.allAboardDeadlineAt() != null && endsAt.isAfter(sw.allAboardDeadlineAt())) {
-                issues.add(new FeasibilityIssue("TOUR_RETURN_DEADLINE_EXCEEDED", IssueSeverity.BLOCKER, "SUBMIT",
-                        "OFFERING_WINDOW", cruiseOfferingId, "endsAt", endsAt.toString(),
-                        sw.allAboardDeadlineAt().toString(), "TIMESTAMP", null,
-                        List.of(cruisePortId), "Giờ kết thúc tour vượt quá hạn quay lại tàu (all-aboard)."));
-            }
-            // P03-04: ONSHORE offerings require shore_offering_terms (missing terms must NOT bypass validation!)
+            // P03-04 + R05: ONSHORE offerings require valid shore_offering_terms & full interval duration
             var termRows = store.jdbc.queryForList("""
                     SELECT *, availability_windows_json::text AS avail_text
                     FROM casms_core.shore_offering_terms WHERE offering_id = ?
@@ -966,21 +1137,54 @@ class ItineraryService {
                 issues.add(new FeasibilityIssue("SHORE_TERMS_MISSING", IssueSeverity.BLOCKER, "SUBMIT",
                         "OFFERING_WINDOW", cruiseOfferingId, "shoreTerms", null, "REQUIRED", "RECORD", null,
                         List.of(cruiseOfferingId), "Hoạt động trên bờ bắt buộc có cấu hình shore_offering_terms hợp lệ."));
-            } else if (sw.earliestDisembarkAt() != null && sw.allAboardDeadlineAt() != null) {
+            } else {
                 var tr = termRows.get(0);
+                // R05: Check shore_offering_terms effective_from / effective_to
+                LocalDate winFrom = startsAt.atZone(VN_ZONE).toLocalDate();
+                LocalDate winTo = endsAt.minusNanos(1000).atZone(VN_ZONE).toLocalDate();
+                LocalDate tFrom = tr.get("effective_from") == null ? null : ((Date) tr.get("effective_from")).toLocalDate();
+                LocalDate tTo = tr.get("effective_to") == null ? null : ((Date) tr.get("effective_to")).toLocalDate();
+                if ((tFrom != null && tFrom.isAfter(winFrom)) || (tTo != null && tTo.isBefore(winTo))) {
+                    issues.add(new FeasibilityIssue("SHORE_TERMS_EXPIRED", IssueSeverity.BLOCKER, "SUBMIT",
+                            "OFFERING_WINDOW", cruiseOfferingId, "startsAt/endsAt",
+                            winFrom + ".." + winTo, tFrom + ".." + tTo, "DATE", null,
+                            List.of(cruiseOfferingId), "Điều khoản dịch vụ trên bờ (shore_offering_terms) hết hiệu lực vào ngày tổ chức."));
+                }
                 List<TimeRange> avail = decode(string(tr, "avail_text"), new TypeReference<List<TimeRange>>() {});
-                TourTermsSpec spec = new TourTermsSpec(
-                        uuid(co, "offering_id"), destPortId,
-                        DurationBasis.valueOf(string(tr, "duration_basis")),
-                        intOrNull(tr, "outbound_transfer_minutes"),
-                        intOrNull(tr, "activity_duration_minutes"),
-                        intOrNull(tr, "return_transfer_minutes"),
-                        integer(tr, "tour_buffer_minutes"),
-                        intOrNull(tr, "total_duration_minutes"),
-                        intOrNull(tr, "confirmed_capacity"), avail,
-                        Boolean.TRUE.equals(tr.get("trip_specific_confirmed")));
-                var eval = ItineraryFeasibilityEngine.evaluateTourEligibility(stopPortId, sw, spec, startsAt, capacity);
-                issues.addAll(eval.issues());
+                if ((avail == null || avail.isEmpty()) && !Boolean.TRUE.equals(tr.get("trip_specific_confirmed"))) {
+                    issues.add(new FeasibilityIssue("SUPPLIER_AVAILABILITY_UNCONFIRMED", IssueSeverity.BLOCKER, "SUBMIT",
+                            "OFFERING_WINDOW", cruiseOfferingId, "availabilityWindows", 0, "NON_EMPTY_OR_TRIP_CONFIRMED", "WINDOW", null,
+                            List.of(cruiseOfferingId), "Nhà cung cấp chưa xác nhận khung giờ hoạt động cho tour."));
+                }
+                DurationBasis basis = DurationBasis.valueOf(string(tr, "duration_basis"));
+                int buf = integer(tr, "tour_buffer_minutes");
+                Integer reqDur = basis == DurationBasis.TOTAL_INCLUSIVE
+                        ? intOrNull(tr, "total_duration_minutes")
+                        : (intOrNull(tr, "outbound_transfer_minutes") != null
+                                && intOrNull(tr, "activity_duration_minutes") != null
+                                && intOrNull(tr, "return_transfer_minutes") != null
+                                ? intOrNull(tr, "outbound_transfer_minutes") + intOrNull(tr, "activity_duration_minutes")
+                                        + intOrNull(tr, "return_transfer_minutes") + buf
+                                : null);
+                long windowMinutes = Duration.between(startsAt, endsAt).toMinutes();
+                if (reqDur != null && windowMinutes < reqDur) {
+                    issues.add(new FeasibilityIssue("TOUR_DURATION_INSUFFICIENT", IssueSeverity.BLOCKER, "SUBMIT",
+                            "OFFERING_WINDOW", cruiseOfferingId, "startsAt/endsAt",
+                            windowMinutes, reqDur, "MINUTE", windowMinutes - reqDur,
+                            List.of(cruiseOfferingId), "Thời lượng khung giờ (" + windowMinutes + "p) nhỏ hơn thời lượng tour yêu cầu (" + reqDur + "p)."));
+                }
+                if (sw.earliestDisembarkAt() != null && sw.allAboardDeadlineAt() != null) {
+                    TourTermsSpec spec = new TourTermsSpec(
+                            uuid(co, "offering_id"), destPortId, basis,
+                            intOrNull(tr, "outbound_transfer_minutes"),
+                            intOrNull(tr, "activity_duration_minutes"),
+                            intOrNull(tr, "return_transfer_minutes"),
+                            buf, intOrNull(tr, "total_duration_minutes"),
+                            intOrNull(tr, "confirmed_capacity"), avail,
+                            Boolean.TRUE.equals(tr.get("trip_specific_confirmed")));
+                    var eval = ItineraryFeasibilityEngine.evaluateTourEligibility(stopPortId, sw, spec, startsAt, capacity);
+                    issues.addAll(eval.issues());
+                }
             }
         } else if ("ONBOARD".equals(locType) && co.get("ship_area_id") != null) {
             UUID areaId = uuid(co, "ship_area_id");
@@ -1443,13 +1647,17 @@ class ItineraryService {
                     ev.allocatedSailingMinutes(), ev.slackMinutes(), ev.status(), ev.issues()));
         }
 
-        // Impact analysis on existing offering_windows linked to stops!
+        // Impact analysis on existing offering_windows linked to stops (KEEP / REMAP / REMOVE)!
         Set<UUID> removeWinIds = body.removeOfferingWindowIds() == null ? Set.of() : Set.copyOf(body.removeOfferingWindowIds());
         Map<UUID, UUID> remapWin = body.remapOfferingWindowToStopId() == null ? Map.of() : body.remapOfferingWindowToStopId();
         var windows = store.jdbc.queryForList("""
-                SELECT ow.id, ow.cruise_port_id, ow.starts_at, ow.ends_at, co.offering_name
+                SELECT ow.id, ow.cruise_offering_id, ow.cruise_port_id, ow.starts_at, ow.ends_at,
+                       co.offering_id, co.offering_name, co.placement_id,
+                       d.port_id AS placement_port_id
                 FROM casms_core.offering_window ow
                 JOIN casms_core.cruise_offering co ON co.id = ow.cruise_offering_id
+                LEFT JOIN casms_core.offering_placement op ON op.id = co.placement_id
+                LEFT JOIN casms_core.destination d ON d.id = op.destination_id
                 WHERE ow.cruise_id = ? AND ow.cruise_port_id IS NOT NULL
                 """, cruiseId);
         for (var w : windows) {
@@ -1467,6 +1675,29 @@ class ItineraryService {
                         "OFFERING_WINDOW", winId, "cruisePortId", targetStopId, "EXISTING_STOP", "UUID", null,
                         List.of(winId), "Phải remap hoặc gỡ hoạt động liên kết trước khi xóa điểm dừng."));
                 continue;
+            }
+            // FE-F02: Verify target stop shore access & port location match (especially on REMAP!)
+            if (!targetStop.shoreAccessApplicable()) {
+                affected.add(new AffectedEntitySummary("OFFERING_WINDOW", winId, "STOP_NOT_ELIGIBLE", string(w, "offering_name")));
+                issues.add(new FeasibilityIssue("STOP_NOT_ELIGIBLE", IssueSeverity.BLOCKER, "COMMIT",
+                        "OFFERING_WINDOW", winId, "cruisePortId", targetStopId, "SHORE_ACCESS_STOP", "UUID", null,
+                        List.of(winId, targetStopId), "Điểm dừng đích không hỗ trợ khách xuống bờ cho tour."));
+            }
+            UUID destPortId = uuid(w, "placement_port_id");
+            if (destPortId == null && w.get("placement_id") == null) {
+                var fallback = store.jdbc.queryForList("""
+                        SELECT d2.port_id FROM casms_core.offering_placement op2
+                        JOIN casms_core.destination d2 ON d2.id = op2.destination_id
+                        WHERE op2.offering_id = ? AND op2.destination_id IS NOT NULL LIMIT 1
+                        """, uuid(w, "offering_id"));
+                if (!fallback.isEmpty()) destPortId = uuid(fallback.get(0), "port_id");
+            }
+            if (destPortId != null && !destPortId.equals(targetStop.portId())) {
+                affected.add(new AffectedEntitySummary("OFFERING_WINDOW", winId, "LOCATION_MISMATCH",
+                        "Tour " + string(w, "offering_name") + " không thuộc cảng của điểm dừng đích."));
+                issues.add(new FeasibilityIssue("TOUR_LOCATION_MISMATCH", IssueSeverity.BLOCKER, "COMMIT",
+                        "OFFERING_WINDOW", winId, "cruisePortId", targetStop.portId(), destPortId, "UUID", null,
+                        List.of(winId, targetStopId), "Không thể remap tour sang điểm dừng thuộc cảng khác."));
             }
             Instant wStart = instant(w, "starts_at");
             Instant wEnd = instant(w, "ends_at");
@@ -1518,20 +1749,59 @@ class ItineraryService {
                         "Hợp đồng đội " + string(tm, "team_role") + " không bao phủ ngày lịch trình mới."));
             }
         }
+        // R02 (CF-09): Validate commercial offerings according to coverage_mode (FULL_VOYAGE vs SCHEDULED_WINDOWS)
         for (var co : store.jdbc.queryForList("""
-                SELECT co.id, co.offering_name, r.effective_from, r.effective_to
+                SELECT co.id, co.offering_name, co.coverage_mode,
+                       r.effective_from, r.effective_to, k.valid_from, k.valid_to
                 FROM casms_core.cruise_offering co
                 JOIN casms_core.contract_offering r ON r.id = co.rate_id
+                JOIN casms_core.supplier_contract k ON k.id = co.contract_id
                 WHERE co.cruise_id = ? AND co.source_kind = 'COMMERCIAL'
                 """, cruiseId)) {
+            UUID coId = uuid(co, "id");
+            String mode = string(co, "coverage_mode");
             LocalDate rf = ((Date) co.get("effective_from")).toLocalDate();
             LocalDate rt = ((Date) co.get("effective_to")).toLocalDate();
-            if (rf.isAfter(newDepDate) || rt.isBefore(newRetDate)) {
-                affected.add(new AffectedEntitySummary("CRUISE_OFFERING", uuid(co, "id"), "RATE_OUT_OF_RANGE", string(co, "offering_name")));
-                issues.add(new FeasibilityIssue("RATE_OUT_OF_RANGE", IssueSeverity.BLOCKER, "SUBMIT",
-                        "CRUISE_OFFERING", uuid(co, "id"), "effectiveFrom/effectiveTo",
-                        rf + ".." + rt, newDepDate + ".." + newRetDate, "DATE", null, List.of(uuid(co, "id")),
-                        "Biểu giá dịch vụ " + string(co, "offering_name") + " không có hiệu lực cho ngày mới."));
+            LocalDate kf = ((Date) co.get("valid_from")).toLocalDate();
+            LocalDate kt = ((Date) co.get("valid_to")).toLocalDate();
+            if (!"SCHEDULED_WINDOWS".equals(mode)) {
+                if (kf.isAfter(newDepDate) || kt.isBefore(newRetDate)) {
+                    affected.add(new AffectedEntitySummary("CRUISE_OFFERING", coId, "CONTRACT_OUT_OF_RANGE", string(co, "offering_name")));
+                    issues.add(new FeasibilityIssue("CONTRACT_OUT_OF_RANGE", IssueSeverity.BLOCKER, "SUBMIT",
+                            "CRUISE_OFFERING", coId, "validFrom/validTo",
+                            kf + ".." + kt, newDepDate + ".." + newRetDate, "DATE", null, List.of(coId),
+                            "Hợp đồng dịch vụ " + string(co, "offering_name") + " không có hiệu lực cho toàn chuyến mới."));
+                }
+                if (rf.isAfter(newDepDate) || rt.isBefore(newRetDate)) {
+                    affected.add(new AffectedEntitySummary("CRUISE_OFFERING", coId, "RATE_OUT_OF_RANGE", string(co, "offering_name")));
+                    issues.add(new FeasibilityIssue("RATE_OUT_OF_RANGE", IssueSeverity.BLOCKER, "SUBMIT",
+                            "CRUISE_OFFERING", coId, "effectiveFrom/effectiveTo",
+                            rf + ".." + rt, newDepDate + ".." + newRetDate, "DATE", null, List.of(coId),
+                            "Biểu giá dịch vụ " + string(co, "offering_name") + " không có hiệu lực cho ngày mới."));
+                }
+            } else {
+                // SCHEDULED_WINDOWS: check each remaining offering_window against contract & rate (do NOT fail on voyage returnAt change!)
+                for (var ow : store.jdbc.queryForList(
+                        "SELECT id, starts_at, ends_at FROM casms_core.offering_window WHERE cruise_offering_id = ?", coId)) {
+                    UUID owId = uuid(ow, "id");
+                    if (removeWinIds.contains(owId)) continue;
+                    LocalDate wf = instant(ow, "starts_at").atZone(VN_ZONE).toLocalDate();
+                    LocalDate wt = instant(ow, "ends_at").minusNanos(1000).atZone(VN_ZONE).toLocalDate();
+                    if (kf.isAfter(wf) || kt.isBefore(wt)) {
+                        affected.add(new AffectedEntitySummary("OFFERING_WINDOW", owId, "CONTRACT_OUT_OF_RANGE", string(co, "offering_name")));
+                        issues.add(new FeasibilityIssue("CONTRACT_DATE_OUT_OF_RANGE", IssueSeverity.BLOCKER, "SUBMIT",
+                                "OFFERING_WINDOW", owId, "startsAt/endsAt",
+                                wf + ".." + wt, kf + ".." + kt, "DATE", null, List.of(coId, owId),
+                                "Hợp đồng dịch vụ " + string(co, "offering_name") + " không bao phủ khung cung ứng."));
+                    }
+                    if (rf.isAfter(wf) || rt.isBefore(wt)) {
+                        affected.add(new AffectedEntitySummary("OFFERING_WINDOW", owId, "RATE_OUT_OF_RANGE", string(co, "offering_name")));
+                        issues.add(new FeasibilityIssue("RATE_DATE_OUT_OF_RANGE", IssueSeverity.BLOCKER, "SUBMIT",
+                                "OFFERING_WINDOW", owId, "startsAt/endsAt",
+                                wf + ".." + wt, rf + ".." + rt, "DATE", null, List.of(coId, owId),
+                                "Biểu giá dịch vụ " + string(co, "offering_name") + " không bao phủ khung cung ứng."));
+                    }
+                }
             }
         }
         // Also check ONBOARD offering windows against [dep, ret]
@@ -1555,7 +1825,9 @@ class ItineraryService {
                 "SELECT count(*) FROM casms_core.weather_review WHERE cruise_id = ? AND review_status = 'REVIEWED'",
                 Integer.class, cruiseId);
 
-        String fingerprint = sha256(cruiseId + ":" + currentRev + ":" + encode(candidateStops));
+        String fingerprint = sha256(cruiseId + ":" + currentRev + ":" + dep + ":" + ret
+                + ":" + encode(candidateStops) + ":" + encode(candidateLegs)
+                + ":" + encode(removeWinIds) + ":" + encode(remapWin));
         FeasibilityStatus overall = issues.stream().anyMatch(i -> i.severity() == IssueSeverity.BLOCKER)
                 ? FeasibilityStatus.BLOCKED
                 : (issues.stream().anyMatch(i -> i.severity() == IssueSeverity.UNKNOWN)
@@ -1659,6 +1931,16 @@ class ItineraryService {
                     "SHIP", shipId, "departureAt", departureAt.toString(), "NO_OVERLAP", "TIMESTAMP", null,
                     List.of(shipId), "Lịch tàu trùng với chuyến đã cam kết khác."));
         }
+        var shipMaint = store.jdbc.queryForList("""
+                SELECT id FROM casms_core.fleet_maintenance_block
+                WHERE ship_id = ? AND scope_type = 'SHIP' AND status = 'SCHEDULED'
+                  AND starts_at < ? AND ends_at > ?
+                """, shipId, Timestamp.from(maxRet), Timestamp.from(departureAt));
+        if (!shipMaint.isEmpty()) {
+            issues.add(new FeasibilityIssue("SHIP_MAINTENANCE_CONFLICT", IssueSeverity.BLOCKER, "SUBMIT",
+                    "SHIP", shipId, "departureAt", departureAt + ".." + maxRet, "NO_MAINTENANCE_OVERLAP", "TIMESTAMP", null,
+                    shipMaint.stream().map(r -> uuid(r, "id")).toList(), "Tàu đang có lịch bảo trì trùng khung thời gian."));
+        }
 
         FeasibilityStatus overall = issues.stream().anyMatch(i -> i.severity() == IssueSeverity.BLOCKER)
                 ? FeasibilityStatus.BLOCKED
@@ -1707,8 +1989,16 @@ class ItineraryService {
     }
 
     private TemplateVersionView findTemplateVersionOrNull(UUID templateId, UUID templateVersionId) {
-        if (templateVersionId != null) return loadTemplateVersion(templateVersionId);
         if (templateId == null) return null;
+        var tpl = store.one("SELECT status FROM casms_core.cruise_template WHERE id = ?", templateId);
+        if (!"ACTIVE".equals(string(tpl, "status"))) throw error(CONFLICT);
+        if (templateVersionId != null) {
+            TemplateVersionView tv = loadTemplateVersion(templateVersionId);
+            // R04: Explicit templateVersionId MUST belong to templateId and be ACTIVE!
+            if (!templateId.equals(tv.templateId())) throw error(UNPROCESSABLE_ENTITY);
+            if (!"ACTIVE".equals(tv.status())) throw error(CONFLICT);
+            return tv;
+        }
         var rows = store.jdbc.queryForList("""
                 SELECT id FROM casms_core.cruise_template_version
                 WHERE template_id = ? AND status = 'ACTIVE'

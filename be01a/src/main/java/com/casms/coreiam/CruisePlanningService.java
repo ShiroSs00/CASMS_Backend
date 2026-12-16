@@ -22,6 +22,8 @@ import java.util.Set;
 import java.util.UUID;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.context.request.RequestContextHolder;
+import org.springframework.web.context.request.ServletRequestAttributes;
 import static com.casms.coreiam.CatalogInput.*;
 import static com.casms.coreiam.CatalogStore.error;
 import static com.casms.coreiam.CruiseDtos.*;
@@ -318,8 +320,25 @@ class CruisePlanningService {
                 Timestamp.from(dep), Timestamp.from(ret), Timestamp.from(saleOpen), Timestamp.from(saleClose),
                 country, maxPax, actor.id(), actor.id());
 
+        // R04: Reject cruise creation if ship has overlapping SHIP-level maintenance block
+        boolean shipMaintOverlap = Boolean.TRUE.equals(store.jdbc.queryForObject("""
+                SELECT EXISTS (
+                    SELECT 1 FROM casms_core.fleet_maintenance_block
+                    WHERE ship_id = ? AND scope_type = 'SHIP' AND status = 'SCHEDULED'
+                      AND starts_at < ? AND ends_at > ?
+                )
+                """, Boolean.class, shipId, Timestamp.from(ret), Timestamp.from(dep)));
+        if (shipMaintOverlap) {
+            throw error(CONFLICT);
+        }
+
         // Materialize active physical ship cabins not blocked by overlapping CABIN maintenance into cruise_cabin inventory
-        store.jdbc.update("""
+        int totalActiveCabins = store.jdbc.queryForObject("""
+                SELECT count(*) FROM casms_core.ship_cabin sc
+                JOIN casms_core.cabin_type ct ON ct.id = sc.cabin_type_id
+                WHERE sc.ship_id = ? AND sc.model_version_id = ? AND sc.status = 'ACTIVE' AND ct.status = 'ACTIVE'
+                """, Integer.class, shipId, modelVersionId);
+        int materializedCabins = store.jdbc.update("""
                 INSERT INTO casms_core.cruise_cabin(cruise_id, ship_id, ship_cabin_id, cabin_type_id, cabin_code,
                     min_occupancy, max_occupancy, status)
                 SELECT ?, ?, sc.id, sc.cabin_type_id, sc.code, ct.min_occupancy, ct.max_occupancy, 'PLANNED'
@@ -332,6 +351,9 @@ class CruisePlanningService {
                         AND m.starts_at < ? AND m.ends_at > ?
                   )
                 """, cruiseId, shipId, shipId, modelVersionId, Timestamp.from(ret), Timestamp.from(dep));
+        if (totalActiveCabins > 0 && materializedCabins == 0) {
+            throw error(CONFLICT);
+        }
 
         // Attach all active COMMON regulations automatically as immutable snapshot copies
         store.jdbc.update("""
@@ -372,9 +394,9 @@ class CruisePlanningService {
                 VALUES (?, ?, ?, 'CRUISE_MANAGER', ?, true)
                 """, UUID.randomUUID(), cruiseId, actor.id(), actor.id());
 
-        // P03-02: Materialize exact templateVersionId atomically (never auto-pick latest; fail-closed if empty/invalid)
+        // P03-02 + R04: Materialize exact templateVersionId atomically (never auto-pick latest; validate returnAt & blockers)
         itineraryService.materializeForNewCruise(
-                cruiseId, templateId, templateVersionId, shipId, modelVersionId, dep, country, actor.id());
+                cruiseId, templateId, templateVersionId, shipId, modelVersionId, dep, ret, country, actor.id());
 
         return detail(cruiseId);
     }
@@ -632,11 +654,17 @@ class CruisePlanningService {
         UUID nextPlacement = body.placementId() != null ? body.placementId() : uuid(existing, "placement_id");
         UUID nextMenu = body.menuId() != null ? body.menuId() : uuid(existing, "menu_id");
 
+        var offRow = store.one("SELECT location_type FROM casms_core.offering WHERE id = ?", offeringId);
+        String locType = string(offRow, "location_type");
         if (nextPlacement != null) {
-            var pl = store.one("SELECT offering_id, ship_id FROM casms_core.offering_placement WHERE id = ?", nextPlacement);
+            var pl = store.one("SELECT offering_id, ship_id, ship_area_id, destination_id FROM casms_core.offering_placement WHERE id = ?", nextPlacement);
             if (!offeringId.equals(uuid(pl, "offering_id"))) throw error(CONFLICT);
-            UUID plShip = uuid(pl, "ship_id");
-            if (plShip != null && !plShip.equals(shipId)) throw error(UNPROCESSABLE_ENTITY);
+            if ("ONBOARD".equals(locType)) {
+                UUID plShip = uuid(pl, "ship_id");
+                if (plShip == null || !plShip.equals(shipId)) throw error(UNPROCESSABLE_ENTITY);
+            } else if ("ONSHORE".equals(locType) && pl.get("destination_id") == null) {
+                throw error(UNPROCESSABLE_ENTITY);
+            }
         }
 
         if ("COMMERCIAL".equals(sourceKind)) {
@@ -644,6 +672,15 @@ class CruisePlanningService {
             LocalDate depDate = instant(cruise, "departure_at").atZone(VN_ZONE).toLocalDate();
             LocalDate retDate = instant(cruise, "return_at").minusNanos(1000).atZone(VN_ZONE).toLocalDate();
             var rate = validateCommercialRateForCruise(offeringId, nextRateId, depDate, retDate, nextMode);
+            UUID supplierId = uuid(rate, "supplier_id");
+            // R03: Validate menu ownership & status if provided
+            if (nextMenu != null) {
+                var menu = store.one("SELECT supplier_id, offering_id, status FROM casms_core.menu WHERE id = ?", nextMenu);
+                if (!supplierId.equals(uuid(menu, "supplier_id")) || !offeringId.equals(uuid(menu, "offering_id"))
+                        || !"ACTIVE".equals(string(menu, "status"))) {
+                    throw error(CONFLICT);
+                }
+            }
             long price = ((Number) rate.get("price_vnd")).longValue();
             BigDecimal comm = (BigDecimal) rate.get("commission_rate");
             store.jdbc.update("""
@@ -651,18 +688,46 @@ class CruisePlanningService {
                     SET placement_id = ?, supplier_id = ?, contract_id = ?, rate_id = ?, menu_id = ?,
                         price_per_passenger_vnd = ?, commission_rate = ?, coverage_mode = ?
                     WHERE id = ? AND cruise_id = ?
-                    """, nextPlacement, uuid(rate, "supplier_id"), uuid(rate, "contract_id"), nextRateId, nextMenu,
+                    """, nextPlacement, supplierId, uuid(rate, "contract_id"), nextRateId, nextMenu,
                     price, comm, nextMode.name(), cruiseOfferingId, cruiseId);
-            // P03-06: Reprice all affected service packages when offering rate changes!
+            // P03-06 + R03: Reprice all affected service packages atomically
             repriceAffectedPackages(cruiseId, cruiseOfferingId);
         } else {
-            if (body.rateId() != null) throw error(BAD_REQUEST);
+            if (body.rateId() != null || body.menuId() != null) throw error(BAD_REQUEST);
             store.jdbc.update("""
                     UPDATE casms_core.cruise_offering
                     SET placement_id = ?, coverage_mode = ?
                     WHERE id = ? AND cruise_id = ?
                     """, nextPlacement, nextMode.name(), cruiseOfferingId, cruiseId);
         }
+
+        // R03: Re-validate EVERY persisted offering_window against updated rate/coverageMode/placement!
+        // Any structural conflict rolls back the entire transaction and returns structured window dependencies.
+        var persistedWindows = store.jdbc.queryForList("""
+                SELECT id, cruise_port_id, starts_at, ends_at, capacity
+                FROM casms_core.offering_window
+                WHERE cruise_offering_id = ? AND cruise_id = ?
+                ORDER BY starts_at ASC, id ASC
+                """, cruiseOfferingId, cruiseId);
+        List<IamRuleViolationException.OperationalBlocker> winBlockers = new ArrayList<>();
+        for (var pw : persistedWindows) {
+            UUID winId = uuid(pw, "id");
+            var issues = itineraryService.validateOfferingWindowRules(
+                    cruiseId, cruiseOfferingId, uuid(pw, "cruise_port_id"),
+                    instant(pw, "starts_at"), instant(pw, "ends_at"), integer(pw, "capacity"), winId);
+            for (var iss : issues) {
+                if (iss.severity() == ItineraryFeasibilityEngine.IssueSeverity.BLOCKER) {
+                    winBlockers.add(new IamRuleViolationException.OperationalBlocker(
+                            "OFFERING_WINDOW", winId, iss.code(), "OFFERING_UPDATE", "BLOCKED", iss.suggestion()));
+                }
+            }
+        }
+        if (!winBlockers.isEmpty()) {
+            throw new IamRuleViolationException(CONFLICT, "OFFERING_UPDATE_WINDOW_CONFLICT",
+                    "Cannot update offering because one or more scheduled windows conflict with the new rate, coverage mode, or placement",
+                    winBlockers);
+        }
+
         return loadOfferings(cruiseId).stream().filter(o -> o.id().equals(cruiseOfferingId)).findFirst().orElseThrow();
     }
 
@@ -1878,6 +1943,23 @@ class CruisePlanningService {
         var cruise = lockCruiseAndShip(cruiseId);
         if (!"DRAFT".equals(string(cruise, "status"))) {
             throw error(CONFLICT);
+        }
+        // R06: Enforce optimistic concurrency via If-Match header whenever supplied on any planning mutation
+        var attrs = RequestContextHolder.getRequestAttributes();
+        if (attrs instanceof ServletRequestAttributes sra) {
+            String ifMatch = sra.getRequest().getHeader("If-Match");
+            if (ifMatch != null && !ifMatch.isBlank()) {
+                String cleaned = ifMatch.trim().replace("\"", "");
+                long expectedRev;
+                try {
+                    expectedRev = Long.parseLong(cleaned);
+                } catch (NumberFormatException ex) {
+                    throw error(BAD_REQUEST);
+                }
+                if (count(cruise, "revision") != expectedRev) {
+                    throw error(CONFLICT);
+                }
+            }
         }
         return cruise;
     }
