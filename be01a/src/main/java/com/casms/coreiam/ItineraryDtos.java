@@ -57,7 +57,9 @@ final class ItineraryDtos {
             String status,
             String sourceReference,
             String confirmedByExternal,
-            Instant confirmedAt
+            Instant confirmedAt,
+            String bufferClassification,
+            Integer optionalReserveMinutes
     ) {}
 
     record RouteLegView(
@@ -71,6 +73,8 @@ final class ItineraryDtos {
             int version,
             int confirmedTravelMinutes,
             int planningBufferMinutes,
+            String bufferClassification,
+            int optionalReserveMinutes,
             int requiredSailingMinutes,
             BigDecimal distanceNauticalMiles,
             LocalDate effectiveFrom,
@@ -155,11 +159,57 @@ final class ItineraryDtos {
             Instant plannedArrivalAt,
             Integer confirmedTravelMinutes,
             Integer planningBufferMinutes,
+            Integer mandatoryBufferMinutes,
+            Integer optionalReserveMinutes,
             Integer requiredSailingMinutes,
+            Integer minimumTravelMinutes,
+            Integer recommendedTravelMinutes,
             Instant planningEarliestArrivalAt,
+            Instant earliestArrivalAt,
+            Instant recommendedArrivalAt,
             long allocatedSailingMinutes,
             Long slackMinutes,
+            BigDecimal confirmedDistanceNauticalMiles,
+            BigDecimal vesselMaxSpeedKnots,
+            BigDecimal vesselCruisingSpeedKnots,
+            String cruisingSpeedSource,
+            BigDecimal requiredAverageSpeedKnots,
             FeasibilityStatus status,
+            List<FeasibilityIssue> issues
+    ) {}
+
+    // --- SC01-F: Pre-Save / Draft Read-Only Itinerary Leg Preview (CRUISE_MANAGER) ---
+    record DraftStopInput(
+            int seq,
+            UUID portId,
+            Instant arrivalAt,
+            Instant departureAt
+    ) {}
+
+    record DraftLegPinInput(
+            int seq,
+            int fromStopSeq,
+            int toStopSeq,
+            UUID routeLegVersionId
+    ) {}
+
+    record DraftLegsPreviewRequest(
+            UUID cruiseId,
+            UUID shipId,
+            List<DraftStopInput> stops,
+            List<DraftLegPinInput> legs
+    ) {}
+
+    record DraftLegsPreviewResponse(
+            UUID cruiseId,
+            UUID shipId,
+            UUID modelVersionId,
+            BigDecimal shipMaxSpeedKnots,
+            String shipMaxSpeedSource,
+            BigDecimal shipCruisingSpeedKnots,
+            String shipCruisingSpeedSource,
+            FeasibilityStatus overallStatus,
+            List<MaterializedLegPreview> legs,
             List<FeasibilityIssue> issues
     ) {}
 
@@ -206,12 +256,23 @@ final class ItineraryDtos {
             UUID routeLegVersionId,
             Integer confirmedDurationMinutesSnapshot,
             Integer bufferMinutesSnapshot,
+            Integer mandatoryBufferMinutes,
+            Integer optionalReserveMinutes,
             Integer requiredSailingMinutes,
+            Integer minimumTravelMinutes,
+            Integer recommendedTravelMinutes,
             Instant plannedDepartureAt,
             Instant plannedArrivalAt,
             Instant planningEarliestArrivalAt,
+            Instant earliestArrivalAt,
+            Instant recommendedArrivalAt,
             long allocatedSailingMinutes,
             Long slackMinutes,
+            BigDecimal confirmedDistanceNauticalMiles,
+            BigDecimal vesselMaxSpeedKnots,
+            BigDecimal vesselCruisingSpeedKnots,
+            String cruisingSpeedSource,
+            BigDecimal requiredAverageSpeedKnots,
             String provenanceSnapshot,
             FeasibilityStatus status,
             List<FeasibilityIssue> issues
@@ -532,40 +593,6 @@ final class ItineraryDtos {
             boolean hasGeneralAvailabilityForStop,
             boolean confirmationRequired,
             List<ShoreTripConfirmationView> existingConfirmations
-    ) {}
-
-    // --- SC-BE07: Maritime Route Distance & Travel-Time Estimation (Read-Only Planning Preview) ---
-    record RouteLegEstimateRequest(
-            UUID originPortId,
-            UUID destinationPortId,
-            UUID shipId,
-            UUID modelVersionId,
-            LocalDate intendedDate,
-            Instant departureAt,
-            BigDecimal operatorDistanceNauticalMiles,
-            String operatorDistanceSource,
-            Integer planningBufferMinutes,
-            BigDecimal hypotheticalSpeedKnots
-    ) {}
-
-    record RouteLegEstimateResponse(
-            UUID originPortId,
-            String originPortCode,
-            UUID destinationPortId,
-            String destinationPortCode,
-            UUID applicableConfirmedRouteLegId,
-            Integer confirmedTravelMinutes,
-            Integer confirmedPlanningBufferMinutes,
-            String authorityStatus,
-            String coverageStatus,
-            BigDecimal distanceNauticalMiles,
-            String distanceSource,
-            BigDecimal cruisingSpeedKnots,
-            String speedSource,
-            Integer estimatedSailingMinutes,
-            int planningBufferMinutes,
-            Instant earliestPlanningArrivalAt,
-            List<String> caveats
     ) {}
 
     private ItineraryDtos() {}

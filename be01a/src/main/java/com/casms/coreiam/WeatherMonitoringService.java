@@ -4,6 +4,8 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.sql.Date;
 import java.sql.Timestamp;
 import java.time.Duration;
@@ -13,12 +15,12 @@ import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicBoolean;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
@@ -30,20 +32,24 @@ import static com.casms.coreiam.HumanRole.*;
 import static org.springframework.http.HttpStatus.*;
 
 /**
- * SC-BE08: Weather Forecast Monitoring, Official Bulletin Ingestion,
- * Durable OPS In-App Alert Inbox & Controlled Rescheduling Decision Support.
+ * SC01-B + SC01-C + SC01-D:
+ * Weather Forecast Monitoring (Full Port-Stay Coverage), Official Bulletin Ingestion
+ * (Explicit Scoped Port/Time Matching — No Unmapped Broadcast), Durable OPS In-App Alert Inbox
+ * with Deterministic Material-Hash Revision Dedupe, Append-Only History, and Controlled
+ * Read-Only Rescheduling Decision Support.
  *
  * Non-negotiable invariants:
  * - Never auto-cancels, auto-reschedules, auto-navigates, or declares SAFE/UNSAFE.
- * - Never conflates model weather codes with official authority storm warnings.
+ * - Never conflates model weather codes (explicit WMO 95/96/99) with official storm warnings.
  * - Missing/stale/outside-horizon data is surfaced as an information gap, never clear weather.
- * - Scheduled refreshes use SYSTEM_JOB provenance (created_by = null), never a fake human principal.
+ * - Scheduled refreshes use SYSTEM_JOB provenance (created_by = null) + advisory DB lock.
  * - Approved/open-for-sale/sold/in-progress cruises are strictly read-only for reschedule review.
  */
 @Service
 class WeatherMonitoringService {
     private static final ZoneId VN_ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
-    private static final List<String> PRIORITY_ORDER = List.of("INFO", "LOW", "MEDIUM", "HIGH", "CRITICAL");
+    private static final Set<Integer> THUNDERSTORM_WMO_CODES = Set.of(95, 96, 99);
+    private static final int CRUISE_BATCH_SIZE = 100;
 
     record WeatherBulletinCreate(
             String externalEventId,
@@ -100,6 +106,9 @@ class WeatherMonitoringService {
             UUID weatherBulletinId,
             String dedupKey,
             long cruiseScheduleRevision,
+            int alertRevision,
+            String materialHash,
+            Instant lastMaterialChangeAt,
             String sourceClassification,
             String providerSource,
             String hazardType,
@@ -114,6 +123,7 @@ class WeatherMonitoringService {
             Instant fetchedAt,
             Map<String, Object> values,
             Map<String, String> units,
+            List<Map<String, Object>> contributingObservations,
             String reason,
             String alertStatus,
             int materialUpdateCount,
@@ -121,21 +131,50 @@ class WeatherMonitoringService {
             Instant acknowledgedAt,
             String acknowledgementNote,
             UUID linkedReviewId,
+            String reviewDecision,
+            String reviewRationale,
+            UUID reviewedBy,
+            Instant reviewedAt,
+            Integer reviewedAlertRevision,
             String emailDeliveryStatus,
             String actionableLink
     ) {}
 
     record WeatherAlertPage(List<WeatherAlertView> items, long total, int page, int size) {}
 
-    record WeatherAlertAcknowledge(String note, UUID linkedReviewId) {}
+    record WeatherAlertHistoryItem(
+            UUID id,
+            UUID alertId,
+            UUID cruiseId,
+            int alertRevision,
+            String eventType,
+            String alertStatus,
+            String reviewPriority,
+            String materialHash,
+            Instant affectedStartsAt,
+            Instant affectedEndsAt,
+            UUID actorId,
+            String note,
+            Instant recordedAt
+    ) {}
+
+    record WeatherAlertAcknowledge(Integer expectedAlertRevision, String note, UUID linkedReviewId) {
+        WeatherAlertAcknowledge(String note, UUID linkedReviewId) {
+            this(null, note, linkedReviewId);
+        }
+    }
+
+    record WeatherAlertReviewRequest(Integer expectedAlertRevision, String decision, String rationale) {}
 
     record WeatherMonitoringRunResult(
             Instant executedAt,
             String sourceOrigin,
+            UUID triggeredByActorId,
             int cruisesEvaluated,
             int referencesRecorded,
             int alertsCreated,
             int alertsUpdatedOrReopened,
+            int alertsResolved,
             int alertsDeduplicatedNoop,
             String coverageNote
     ) {}
@@ -176,7 +215,6 @@ class WeatherMonitoringService {
     private final double waveCriticalMeters;
     private final double windGustHighKmh;
     private final double precipHighMm;
-    private final AtomicBoolean sweepInFlight = new AtomicBoolean(false);
 
     WeatherMonitoringService(
             CatalogStore store,
@@ -210,104 +248,191 @@ class WeatherMonitoringService {
         runMonitoringSweepInternal("SYSTEM_JOB", null);
     }
 
-    @Transactional
     WeatherMonitoringRunResult runMonitoringSweep(CorePrincipal actor) {
         store.authorize(actor, OPERATIONS_MANAGER);
         return runMonitoringSweepInternal("SYSTEM_JOB", actor.id());
     }
 
     /**
-     * Executes bounded horizon monitoring sweep across upcoming non-cancelled/non-completed cruises.
-     * Deduplicates port/hour fetches and alerts; uses SYSTEM_JOB provenance on weather_reference.
+     * SC01-B + SC01-C Monitoring Sweep:
+     * - DB advisory lock across instances (no long DB transaction during upstream HTTP fetches).
+     * - Paginates ALL eligible cruises (>100 fairness, no LIMIT 100 truncation).
+     * - Evaluates ENTIRE port stay [arrival_at, departure_at) hourly slots intersecting forecast horizon.
+     * - Coalesces adjacent hazardous hours into episodes with deterministic material_hash.
      */
-    WeatherMonitoringRunResult runMonitoringSweepInternal(String origin, UUID triggeredByIgnoredForSystemJob) {
-        if (!sweepInFlight.compareAndSet(false, true)) {
-            return new WeatherMonitoringRunResult(clock.now(), origin, 0, 0, 0, 0, 0,
-                    "Bỏ qua lượt quét vì đang có lượt giám sát thời tiết khác đang chạy (single-job guard).");
+    WeatherMonitoringRunResult runMonitoringSweepInternal(String origin, UUID triggeredByActorId) {
+        Boolean locked = store.jdbc.queryForObject(
+                "SELECT pg_try_advisory_lock(hashtext('casms_weather_monitor_sweep'))", Boolean.class);
+        if (!Boolean.TRUE.equals(locked)) {
+            return new WeatherMonitoringRunResult(clock.now(), origin, triggeredByActorId, 0, 0, 0, 0, 0, 0,
+                    "Bỏ qua lượt quét vì instance/worker khác đang giữ DB advisory lock giám sát thời tiết.");
         }
         try {
             Instant now = clock.now();
             Instant horizonStart = now.minus(6, ChronoUnit.HOURS);
             Instant horizonEnd = now.plus(WeatherProviderAdapter.FORECAST_HORIZON_DAYS, ChronoUnit.DAYS);
 
-            var cruises = store.jdbc.queryForList("""
-                    SELECT id, code, title, status, revision, departure_at, return_at
-                    FROM casms_core.cruise
-                    WHERE status IN ('DRAFT', 'PENDING_APPROVAL', 'APPROVED', 'IN_PROGRESS')
-                      AND departure_at <= ? AND return_at >= ?
-                    ORDER BY departure_at ASC
-                    LIMIT 100
-                    """, Timestamp.from(horizonEnd), Timestamp.from(horizonStart));
-
             Map<String, WeatherProviderAdapter.ForecastResult> fetchCache = new HashMap<>();
+            int totalCruises = 0;
             int refsRecorded = 0;
             int alertsCreated = 0;
             int alertsUpdated = 0;
+            int alertsResolved = 0;
             int alertsDeduped = 0;
+            int offset = 0;
 
-            for (var c : cruises) {
-                UUID cruiseId = uuid(c, "id");
-                long revBefore = count(c, "revision");
-                var stops = store.jdbc.queryForList("""
-                        SELECT cp.id AS stop_id, cp.arrival_at, cp.departure_at, p.code, p.name, p.latitude, p.longitude
-                        FROM casms_core.cruise_port cp
-                        JOIN casms_core.port p ON p.id = cp.port_id
-                        WHERE cp.cruise_id = ?
-                        ORDER BY cp.seq ASC
-                        """, cruiseId);
-                for (var s : stops) {
-                    Instant arrAt = instant(s, "arrival_at");
-                    Instant depAt = instant(s, "departure_at");
-                    if (arrAt.isAfter(horizonEnd) || depAt.isBefore(horizonStart)) continue;
+            while (true) {
+                var cruises = store.jdbc.queryForList("""
+                        SELECT id, code, title, status, revision, departure_at, return_at
+                        FROM casms_core.cruise
+                        WHERE status IN ('DRAFT', 'PENDING_APPROVAL', 'APPROVED', 'IN_PROGRESS')
+                          AND departure_at <= ? AND return_at >= ?
+                        ORDER BY departure_at ASC, id ASC
+                        LIMIT ? OFFSET ?
+                        """, Timestamp.from(horizonEnd), Timestamp.from(horizonStart), CRUISE_BATCH_SIZE, offset);
+                if (cruises.isEmpty()) break;
+                totalCruises += cruises.size();
+                offset += cruises.size();
 
-                    BigDecimal lat = (BigDecimal) s.get("latitude");
-                    BigDecimal lon = (BigDecimal) s.get("longitude");
-                    Instant targetHour = arrAt.atZone(VN_ZONE).truncatedTo(ChronoUnit.HOURS).toInstant();
-                    String cacheKey = lat + "," + lon + "@" + targetHour;
-                    var res = fetchCache.computeIfAbsent(cacheKey, k -> weatherAdapter.fetchForecast(lat, lon, arrAt, now));
+                for (var c : cruises) {
+                    UUID cruiseId = uuid(c, "id");
+                    long revBefore = count(c, "revision");
+                    var stops = store.jdbc.queryForList("""
+                            SELECT cp.id AS stop_id,
+                                   COALESCE(
+                                       (SELECT a.actual_at FROM casms_core.actual_stop_event a
+                                        WHERE a.cruise_port_id = cp.id AND a.event_type = 'ACTUAL_ARRIVAL' AND a.is_canonical = true LIMIT 1),
+                                       (SELECT e.estimated_arrival_at FROM casms_core.operational_stop_estimate e
+                                        WHERE e.cruise_port_id = cp.id AND e.is_current = true LIMIT 1),
+                                       cp.arrival_at
+                                   ) AS arrival_at,
+                                   COALESCE(
+                                       (SELECT a.actual_at FROM casms_core.actual_stop_event a
+                                        WHERE a.cruise_port_id = cp.id AND a.event_type = 'ACTUAL_DEPARTURE' AND a.is_canonical = true LIMIT 1),
+                                       (SELECT e.estimated_departure_at FROM casms_core.operational_stop_estimate e
+                                        WHERE e.cruise_port_id = cp.id AND e.is_current = true LIMIT 1),
+                                       cp.departure_at
+                                   ) AS departure_at,
+                                   p.code, p.name, p.latitude, p.longitude
+                            FROM casms_core.cruise_port cp
+                            JOIN casms_core.port p ON p.id = cp.port_id
+                            WHERE cp.cruise_id = ?
+                            ORDER BY cp.seq ASC
+                            """, cruiseId);
 
-                    // Verify schedule revision did not mutate mid-evaluation before persisting
-                    Long currentRev = store.jdbc.queryForObject(
-                            "SELECT revision FROM casms_core.cruise WHERE id = ?", Long.class, cruiseId);
-                    if (currentRev == null || currentRev != revBefore) break;
+                    for (var s : stops) {
+                        UUID stopId = uuid(s, "stop_id");
+                        Instant arrAt = instant(s, "arrival_at");
+                        Instant depAt = instant(s, "departure_at");
+                        if (arrAt.isAfter(horizonEnd) || depAt.isBefore(horizonStart)) continue;
 
-                    UUID refId = UUID.randomUUID();
-                    store.jdbc.update("""
-                            INSERT INTO casms_core.weather_reference(
-                                id, cruise_id, cruise_port_id, provider_source, location_label,
-                                latitude, longitude, forecast_valid_at, forecast_issued_at, fetched_at,
-                                values_json, units_json, availability_status, source_warning, created_by,
-                                source_origin, source_classification, coverage_scope, cruise_schedule_revision)
-                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS jsonb), CAST(? AS jsonb), ?, ?, NULL,
-                                'SYSTEM_JOB', 'MODEL_FORECAST', 'PORT_ONLY', ?)
-                            """, refId, cruiseId, uuid(s, "stop_id"), res.providerSource(),
-                            string(s, "code") + " - " + string(s, "name"),
-                            lat, lon, Timestamp.from(res.forecastValidAt()),
-                            res.forecastIssuedAt() == null ? null : Timestamp.from(res.forecastIssuedAt()),
-                            Timestamp.from(res.fetchedAt()), encode(res.values()), encode(res.units()),
-                            res.availabilityStatus(), res.sourceWarning(), revBefore);
-                    refsRecorded++;
+                        BigDecimal lat = (BigDecimal) s.get("latitude");
+                        BigDecimal lon = (BigDecimal) s.get("longitude");
+                        Instant effStart = arrAt.isBefore(horizonStart) ? horizonStart : arrAt;
+                        Instant effEnd = depAt.isAfter(horizonEnd) ? horizonEnd : depAt;
 
-                    ScreeningOutcome screen = screenModelForecast(res);
-                    if (screen != null) {
-                        String dedupKey = "MODEL:" + screen.hazardType() + ":STOP:" + uuid(s, "stop_id") + ":" + targetHour;
-                        int outcome = upsertAlert(
-                                cruiseId, uuid(s, "stop_id"), null, refId, null, dedupKey, revBefore,
-                                "MODEL_FORECAST", res.providerSource(), screen.hazardType(), screen.priority(),
-                                null, "PORT_ONLY", res.availabilityStatus(),
-                                arrAt, depAt, res.forecastValidAt(), res.forecastIssuedAt(), res.fetchedAt(),
-                                res.values(), res.units(), screen.reason());
-                        if (outcome == 1) alertsCreated++;
-                        else if (outcome == 2) alertsUpdated++;
-                        else alertsDeduped++;
+                        // Sample every hourly slot covering the ENTIRE port stay [effStart, effEnd)
+                        List<Instant> sampleHours = buildStayHourlySlots(effStart, effEnd);
+                        List<WeatherProviderAdapter.ForecastResult> slotResults = new ArrayList<>();
+                        for (Instant slot : sampleHours) {
+                            String cacheKey = lat + "," + lon + "@" + slot;
+                            var res = fetchCache.computeIfAbsent(cacheKey,
+                                    k -> weatherAdapter.fetchForecast(lat, lon, slot, now));
+                            slotResults.add(res);
+                        }
+
+                        // Verify cruise schedule revision did not change during network fetch
+                        Long currentRev = store.jdbc.queryForObject(
+                                "SELECT revision FROM casms_core.cruise WHERE id = ?", Long.class, cruiseId);
+                        if (currentRev == null || currentRev != revBefore) break;
+
+                        // Summarize port-stay observation into weather_reference (one consolidated record per stop sweep)
+                        int availCount = (int) slotResults.stream().filter(r -> "AVAILABLE".equals(r.availabilityStatus())).count();
+                        String aggAvail = availCount == slotResults.size() ? "AVAILABLE"
+                                : (availCount > 0 ? "AVAILABLE" : slotResults.get(0).availabilityStatus());
+                        String covNote = availCount == slotResults.size()
+                                ? "PORT_ONLY: phủ đủ " + sampleHours.size() + " mốc giờ trong khoảng lưu cảng."
+                                : (availCount > 0
+                                    ? "PORT_ONLY_PARTIAL: phủ " + availCount + "/" + sampleHours.size() + " mốc giờ."
+                                    : "PORT_ONLY_UNAVAILABLE: không có dữ liệu dự báo khả dụng.");
+
+                        // Coalesce hazardous samples across the entire stay by hazardType
+                        Map<String, CoalescedEpisode> episodes = coalesceHazardEpisodes(slotResults);
+                        Map<String, Object> peakSummaryValues = buildPeakSummary(slotResults);
+                        Map<String, String> mergedUnits = new LinkedHashMap<>();
+                        slotResults.forEach(r -> mergedUnits.putAll(r.units()));
+
+                        UUID refId = UUID.randomUUID();
+                        store.jdbc.update("""
+                                INSERT INTO casms_core.weather_reference(
+                                    id, cruise_id, cruise_port_id, provider_source, location_label,
+                                    latitude, longitude, forecast_valid_at, forecast_issued_at, fetched_at,
+                                    values_json, units_json, availability_status, source_warning, created_by,
+                                    source_origin, source_classification, coverage_scope, cruise_schedule_revision,
+                                    valid_from, valid_until, coverage_note, triggered_by_actor_id)
+                                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS jsonb), CAST(? AS jsonb), ?, ?, NULL,
+                                    'SYSTEM_JOB', 'MODEL_FORECAST', 'PORT_ONLY', ?, ?, ?, ?, ?)
+                                """, refId, cruiseId, stopId, slotResults.get(0).providerSource(),
+                                string(s, "code") + " - " + string(s, "name"),
+                                lat, lon, Timestamp.from(arrAt),
+                                slotResults.get(0).forecastIssuedAt() == null ? null : Timestamp.from(slotResults.get(0).forecastIssuedAt()),
+                                Timestamp.from(now), encode(peakSummaryValues), encode(mergedUnits),
+                                aggAvail, slotResults.get(0).sourceWarning(), revBefore,
+                                Timestamp.from(effStart), Timestamp.from(effEnd), covNote, triggeredByActorId);
+                        refsRecorded++;
+
+                        // Upsert detected hazard episodes
+                        Set<String> activeDedupKeysForStop = new java.util.HashSet<>();
+                        for (CoalescedEpisode ep : episodes.values()) {
+                            String dedupKey = "MODEL:" + ep.hazardType() + ":STOP:" + stopId + ":REV:" + revBefore;
+                            activeDedupKeysForStop.add(dedupKey);
+                            int outcome = upsertAlertEpisode(
+                                    cruiseId, stopId, null, refId, null, dedupKey, revBefore,
+                                    "MODEL_FORECAST", ep.providerSource(), ep.hazardType(), ep.maxPriority(),
+                                    null, "PORT_ONLY", ep.availabilityStatus(),
+                                    ep.validFrom(), ep.validUntil(), ep.validFrom(), ep.issuedAt(), now,
+                                    ep.peakValues(), mergedUnits, ep.observations(), ep.reason(), triggeredByActorId);
+                            if (outcome == 1) alertsCreated++;
+                            else if (outcome == 2) alertsUpdated++;
+                            else alertsDeduped++;
+                        }
+
+                        // If entire stay is AVAILABLE (full coverage, not unavailable/partial), resolve previously open model hazards that disappeared!
+                        if (availCount == slotResults.size()) {
+                            var openForStop = store.jdbc.queryForList("""
+                                    SELECT id, dedup_key, alert_revision, review_priority, material_hash, affected_starts_at, affected_ends_at
+                                    FROM casms_core.weather_alert
+                                    WHERE cruise_id = ? AND cruise_port_id = ? AND cruise_schedule_revision = ?
+                                      AND source_classification = 'MODEL_FORECAST'
+                                      AND alert_status IN ('OPEN', 'ACKNOWLEDGED', 'REVIEW_REQUIRED')
+                                    """, cruiseId, stopId, revBefore);
+                            for (var oa : openForStop) {
+                                if (!activeDedupKeysForStop.contains(string(oa, "dedup_key"))) {
+                                    UUID aid = uuid(oa, "id");
+                                    int nextRev = integer(oa, "alert_revision") + 1;
+                                    store.jdbc.update("""
+                                            UPDATE casms_core.weather_alert
+                                            SET alert_status = 'RESOLVED', resolved_at = ?, alert_revision = ?, updated_at = ?
+                                            WHERE id = ?
+                                            """, Timestamp.from(now), nextRev, Timestamp.from(now), aid);
+                                    appendHistory(aid, cruiseId, nextRev, "RESOLVED", "RESOLVED",
+                                            string(oa, "review_priority"), string(oa, "material_hash"),
+                                            instant(oa, "affected_starts_at"), instant(oa, "affected_ends_at"),
+                                            triggeredByActorId, "Ngưỡng sàng lọc không còn vượt mức trong toàn bộ khoảng lưu cảng có dữ liệu khả dụng.", now);
+                                    alertsResolved++;
+                                }
+                            }
+                        }
                     }
                 }
+                if (cruises.size() < CRUISE_BATCH_SIZE) break;
             }
-            return new WeatherMonitoringRunResult(now, origin, cruises.size(), refsRecorded,
-                    alertsCreated, alertsUpdated, alertsDeduped,
-                    "Phạm vi kiểm tra: PORT_ONLY (chưa có hình học hải trình chính thức để khẳng định phủ toàn tuyến biển).");
+            return new WeatherMonitoringRunResult(now, origin, triggeredByActorId, totalCruises, refsRecorded,
+                    alertsCreated, alertsUpdated, alertsResolved, alertsDeduped,
+                    "Phạm vi kiểm tra: PORT_ONLY toàn khoảng lưu cảng [arrival, departure) trong chân trời 7 ngày.");
         } finally {
-            sweepInFlight.set(false);
+            store.jdbc.queryForObject(
+                    "SELECT pg_advisory_unlock(hashtext('casms_weather_monitor_sweep'))", Boolean.class);
         }
     }
 
@@ -330,14 +455,17 @@ class WeatherMonitoringService {
         if (!expAt.isAfter(effFrom)) throw error(BAD_REQUEST);
         List<UUID> affectedPorts = body.affectedPortIds() == null ? List.of() : body.affectedPortIds();
 
-        // Supersede previous active version of same external_event_id
+        // SC01-B: Unmapped region (empty affectedPortIds) MUST NOT broadcast to all voyages!
+        boolean unmappedRegion = affectedPorts.isEmpty();
+        String initialStatus = unmappedRegion ? "UNMAPPED_REGION_REQUIRES_OPS_MAPPING" : "ACTIVE";
+
         Integer nextVer = store.jdbc.queryForObject(
                 "SELECT coalesce(max(bulletin_version), 0) + 1 FROM casms_core.weather_bulletin WHERE external_event_id = ?",
                 Integer.class, extId);
         store.jdbc.update("""
                 UPDATE casms_core.weather_bulletin
                 SET status = 'SUPERSEDED'
-                WHERE external_event_id = ? AND status = 'ACTIVE'
+                WHERE external_event_id = ? AND status IN ('ACTIVE', 'UNMAPPED_REGION_REQUIRES_OPS_MAPPING')
                 """, extId);
 
         UUID id = UUID.randomUUID();
@@ -347,53 +475,51 @@ class WeatherMonitoringService {
                     id, external_event_id, bulletin_version, issuer, source_url, source_reference,
                     ingestion_mode, hazard_type, official_severity, region_code, affected_port_ids,
                     title, summary, issued_at, effective_from, expires_at, received_at, status, created_by)
-                VALUES (?, ?, ?, ?, ?, ?, 'MANUAL_INGESTION', ?, ?, ?, CAST(? AS jsonb), ?, ?, ?, ?, ?, ?, 'ACTIVE', ?)
+                VALUES (?, ?, ?, ?, ?, ?, 'MANUAL_INGESTION', ?, ?, ?, CAST(? AS jsonb), ?, ?, ?, ?, ?, ?, ?, ?)
                 """, id, extId, nextVer, issuer, optional(body.sourceUrl(), 500), srcRef,
                 hazard, severity, region, encode(affectedPorts), title, summary,
                 body.issuedAt() == null ? null : Timestamp.from(body.issuedAt()),
-                Timestamp.from(effFrom), Timestamp.from(expAt), Timestamp.from(now), actor.id());
-
-        // Evaluate spatial + temporal overlap against upcoming non-cancelled/non-completed cruises
-        var candidateCruises = store.jdbc.queryForList("""
-                SELECT id, revision, departure_at, return_at
-                FROM casms_core.cruise
-                WHERE status IN ('DRAFT', 'PENDING_APPROVAL', 'APPROVED', 'IN_PROGRESS')
-                  AND departure_at <= ? AND return_at >= ?
-                """, Timestamp.from(expAt), Timestamp.from(effFrom));
+                Timestamp.from(effFrom), Timestamp.from(expAt), Timestamp.from(now), initialStatus, actor.id());
 
         int impacted = 0;
-        String prio = mapOfficialSeverityToPriority(severity);
-        for (var c : candidateCruises) {
-            UUID cruiseId = uuid(c, "id");
-            boolean portMatched = affectedPorts.isEmpty();
-            UUID matchedStopId = null;
-            if (!portMatched) {
-                var stops = store.jdbc.queryForList(
-                        "SELECT id, port_id FROM casms_core.cruise_port WHERE cruise_id = ? ORDER BY seq", cruiseId);
-                for (var st : stops) {
-                    if (affectedPorts.contains(uuid(st, "port_id"))) {
-                        portMatched = true;
-                        matchedStopId = uuid(st, "id");
-                        break;
-                    }
-                }
-            }
-            if (!portMatched) continue;
+        if (!unmappedRegion) {
+            // SC01-B: Match exact port AND stop time intersection [stop.arrival_at, stop.departure_at) ∩ [effFrom, expAt)
+            var candidateStops = store.jdbc.queryForList("""
+                    SELECT cp.id AS stop_id, cp.cruise_id, cp.port_id, cp.arrival_at, cp.departure_at,
+                           c.revision AS schedule_revision
+                    FROM casms_core.cruise_port cp
+                    JOIN casms_core.cruise c ON c.id = cp.cruise_id
+                    WHERE c.status IN ('DRAFT', 'PENDING_APPROVAL', 'APPROVED', 'IN_PROGRESS')
+                      AND cp.arrival_at < ? AND cp.departure_at > ?
+                    ORDER BY cp.cruise_id, cp.seq
+                    """, Timestamp.from(expAt), Timestamp.from(effFrom));
 
-            String dedupKey = "BULLETIN:" + extId;
-            String reason = "[BẢN TIN CHÍNH THỨC - " + issuer + " v" + nextVer + "] " + title
-                    + " (Nguồn: " + srcRef + "; ghi nhận thủ công MANUAL_INGESTION).";
-            Map<String, Object> vals = Map.of(
-                    "externalEventId", extId,
-                    "bulletinVersion", nextVer,
-                    "issuer", issuer,
-                    "regionCode", region,
-                    "ingestionMode", "MANUAL_INGESTION");
-            upsertAlert(
-                    cruiseId, matchedStopId, null, null, id, dedupKey, count(c, "revision"),
-                    "OFFICIAL_BULLETIN", issuer, hazard, prio, severity, "REGION_BULLETIN", "AVAILABLE",
-                    effFrom, expAt, effFrom, body.issuedAt(), now, vals, Map.of(), reason);
-            impacted++;
+            String prio = mapOfficialSeverityToPriority(severity);
+            Set<UUID> alertedCruises = new java.util.HashSet<>();
+            for (var st : candidateStops) {
+                UUID portId = uuid(st, "port_id");
+                if (!affectedPorts.contains(portId)) continue;
+                UUID cruiseId = uuid(st, "cruise_id");
+                if (!alertedCruises.add(cruiseId)) continue;
+                long schedRev = count(st, "schedule_revision");
+                String dedupKey = "BULLETIN:" + extId + ":REV:" + schedRev;
+                String reason = "[BẢN TIN CHÍNH THỨC - " + issuer + " v" + nextVer + "] " + title
+                        + " (Nguồn: " + srcRef + "; ghi nhận thủ công MANUAL_INGESTION).";
+                Map<String, Object> vals = new LinkedHashMap<>();
+                vals.put("externalEventId", extId);
+                vals.put("issuer", issuer);
+                vals.put("regionCode", region);
+                vals.put("officialSeverity", severity);
+                vals.put("title", title);
+                vals.put("ingestionMode", "MANUAL_INGESTION");
+                upsertAlertEpisode(
+                        cruiseId, uuid(st, "stop_id"), null, null, id, dedupKey, schedRev,
+                        "OFFICIAL_BULLETIN", issuer, hazard, prio, severity, "REGION_BULLETIN", "AVAILABLE",
+                        effFrom, expAt, effFrom, body.issuedAt(), now, vals, Map.of(),
+                        List.of(Map.of("bulletinVersion", nextVer, "effectiveFrom", effFrom.toString(), "expiresAt", expAt.toString())),
+                        reason, actor.id());
+                impacted++;
+            }
         }
 
         return toBulletinView(store.one("""
@@ -433,18 +559,32 @@ class WeatherMonitoringService {
         int updated = store.jdbc.update("""
                 UPDATE casms_core.weather_bulletin
                 SET status = 'RETRACTED', retracted_at = ?, retraction_reason = ?
-                WHERE id = ? AND status = 'ACTIVE'
+                WHERE id = ? AND status IN ('ACTIVE', 'UNMAPPED_REGION_REQUIRES_OPS_MAPPING')
                 """, Timestamp.from(now), reason, bulletinId);
         if (updated == 0) throw error(CONFLICT);
 
-        int affectedAlerts = store.jdbc.update("""
-                UPDATE casms_core.weather_alert
-                SET alert_status = 'RETRACTED',
-                    reason = left(reason || ' [RETRACTED: ' || ? || ']', 1000),
-                    material_update_count = material_update_count + 1,
-                    updated_at = ?
-                WHERE weather_bulletin_id = ?
-                """, reason, Timestamp.from(now), bulletinId);
+        var linked = store.jdbc.queryForList("""
+                SELECT id, cruise_id, alert_revision, review_priority, material_hash, affected_starts_at, affected_ends_at
+                FROM casms_core.weather_alert WHERE weather_bulletin_id = ?
+                """, bulletinId);
+        for (var a : linked) {
+            UUID aid = uuid(a, "id");
+            int nextRev = integer(a, "alert_revision") + 1;
+            store.jdbc.update("""
+                    UPDATE casms_core.weather_alert
+                    SET alert_status = 'RETRACTED',
+                        alert_revision = ?,
+                        reason = left(reason || ' [RETRACTED: ' || ? || ']', 1000),
+                        material_update_count = material_update_count + 1,
+                        last_material_change_at = ?,
+                        updated_at = ?
+                    WHERE id = ?
+                    """, nextRev, reason, Timestamp.from(now), Timestamp.from(now), aid);
+            appendHistory(aid, uuid(a, "cruise_id"), nextRev, "RETRACTED", "RETRACTED",
+                    string(a, "review_priority"), string(a, "material_hash"),
+                    instant(a, "affected_starts_at"), instant(a, "affected_ends_at"),
+                    actor.id(), reason, now);
+        }
 
         return toBulletinView(store.one("""
                 SELECT id, external_event_id, bulletin_version, issuer, source_url, source_reference,
@@ -453,10 +593,10 @@ class WeatherMonitoringService {
                        issued_at, effective_from, expires_at, received_at, status,
                        retracted_at, retraction_reason, created_by
                 FROM casms_core.weather_bulletin WHERE id = ?
-                """, bulletinId), affectedAlerts);
+                """, bulletinId), linked.size());
     }
 
-    // --- OPS Weather Alert Inbox & Acknowledge ---
+    // --- OPS Weather Alert Inbox, Acknowledge, Substantive Review & History ---
 
     @Transactional(readOnly = true)
     WeatherAlertPage listOpsAlerts(
@@ -498,12 +638,30 @@ class WeatherMonitoringService {
         pageParams.add(safePage * safeSize);
         var rows = store.jdbc.queryForList("""
                 SELECT a.*, a.values_json::text AS values_text, a.units_json::text AS units_text,
+                       a.contributing_observations_json::text AS obs_text,
                        c.code AS cruise_code, c.title AS cruise_title, c.status AS cruise_status
                 FROM casms_core.weather_alert a
                 JOIN casms_core.cruise c ON c.id = a.cruise_id
-                """ + where + " ORDER BY a.updated_at DESC, a.affected_starts_at ASC LIMIT ? OFFSET ?",
+                """ + where + " ORDER BY a.last_material_change_at DESC, a.affected_starts_at ASC LIMIT ? OFFSET ?",
                 pageParams.toArray());
         return new WeatherAlertPage(rows.stream().map(this::toAlertView).toList(), total, safePage, safeSize);
+    }
+
+    @Transactional(readOnly = true)
+    List<WeatherAlertHistoryItem> listAlertHistory(CorePrincipal actor, UUID alertId) {
+        store.authorize(actor, OPERATIONS_MANAGER);
+        store.one("SELECT id FROM casms_core.weather_alert WHERE id = ?", alertId);
+        return store.jdbc.queryForList("""
+                SELECT * FROM casms_core.weather_alert_history
+                WHERE alert_id = ?
+                ORDER BY alert_revision DESC, recorded_at DESC
+                """, alertId).stream().map(r -> new WeatherAlertHistoryItem(
+                uuid(r, "id"), uuid(r, "alert_id"), uuid(r, "cruise_id"),
+                integer(r, "alert_revision"), string(r, "event_type"),
+                string(r, "alert_status"), string(r, "review_priority"),
+                string(r, "material_hash"), instant(r, "affected_starts_at"),
+                instant(r, "affected_ends_at"), uuid(r, "actor_id"),
+                string(r, "note"), instant(r, "recorded_at"))).toList();
     }
 
     @Transactional
@@ -511,7 +669,21 @@ class WeatherMonitoringService {
         store.authorize(actor, OPERATIONS_MANAGER);
         String note = body == null || body.note() == null ? null : optional(body.note(), 1000);
         UUID reviewId = body == null ? null : body.linkedReviewId();
-        var existing = store.one("SELECT cruise_id, alert_status FROM casms_core.weather_alert WHERE id = ?", alertId);
+        Integer expectedRev = body == null ? null : body.expectedAlertRevision();
+
+        var existing = store.one("""
+                SELECT id, cruise_id, alert_status, alert_revision, review_priority, material_hash,
+                       affected_starts_at, affected_ends_at
+                FROM casms_core.weather_alert WHERE id = ? FOR UPDATE
+                """, alertId);
+        int curRev = integer(existing, "alert_revision");
+        if (expectedRev != null && expectedRev != curRev) {
+            throw error(CONFLICT);
+        }
+        String curStatus = string(existing, "alert_status");
+        if (List.of("SUPERSEDED", "RETRACTED", "EXPIRED").contains(curStatus)) {
+            throw error(CONFLICT);
+        }
         if (reviewId != null) {
             var rev = store.one("SELECT cruise_id FROM casms_core.weather_review WHERE id = ?", reviewId);
             if (!uuid(existing, "cruise_id").equals(uuid(rev, "cruise_id"))) throw error(CONFLICT);
@@ -527,16 +699,54 @@ class WeatherMonitoringService {
                     updated_at = ?
                 WHERE id = ?
                 """, actor.id(), Timestamp.from(now), note, reviewId, Timestamp.from(now), alertId);
-        return toAlertView(store.one("""
-                SELECT a.*, a.values_json::text AS values_text, a.units_json::text AS units_text,
-                       c.code AS cruise_code, c.title AS cruise_title, c.status AS cruise_status
-                FROM casms_core.weather_alert a
-                JOIN casms_core.cruise c ON c.id = a.cruise_id
-                WHERE a.id = ?
-                """, alertId));
+        appendHistory(alertId, uuid(existing, "cruise_id"), curRev, "ACKNOWLEDGED", "ACKNOWLEDGED",
+                string(existing, "review_priority"), string(existing, "material_hash"),
+                instant(existing, "affected_starts_at"), instant(existing, "affected_ends_at"),
+                actor.id(), note, now);
+        return loadAlertView(alertId);
     }
 
-    // --- SC-BE08.4 OPS Rescheduling Decision Support (Read-Only, Lifecycle-Protected) ---
+    @Transactional
+    WeatherAlertView reviewAlert(CorePrincipal actor, UUID alertId, WeatherAlertReviewRequest body) {
+        store.authorize(actor, OPERATIONS_MANAGER);
+        required(body);
+        String decision = text(body.decision(), 120);
+        String rationale = text(body.rationale(), 1000);
+
+        var existing = store.one("""
+                SELECT id, cruise_id, alert_status, alert_revision, review_priority, material_hash,
+                       affected_starts_at, affected_ends_at
+                FROM casms_core.weather_alert WHERE id = ? FOR UPDATE
+                """, alertId);
+        int curRev = integer(existing, "alert_revision");
+        if (body.expectedAlertRevision() != null && body.expectedAlertRevision() != curRev) {
+            throw error(CONFLICT);
+        }
+        Instant now = clock.now();
+        String nextStatus = "OPEN".equals(string(existing, "alert_status")) || "REVIEW_REQUIRED".equals(string(existing, "alert_status"))
+                ? "ACKNOWLEDGED" : string(existing, "alert_status");
+        store.jdbc.update("""
+                UPDATE casms_core.weather_alert
+                SET alert_status = ?,
+                    review_decision = ?,
+                    review_rationale = ?,
+                    reviewed_by = ?,
+                    reviewed_at = ?,
+                    reviewed_alert_revision = ?,
+                    acknowledged_by = coalesce(acknowledged_by, ?),
+                    acknowledged_at = coalesce(acknowledged_at, ?),
+                    updated_at = ?
+                WHERE id = ?
+                """, nextStatus, decision, rationale, actor.id(), Timestamp.from(now), curRev,
+                actor.id(), Timestamp.from(now), Timestamp.from(now), alertId);
+        appendHistory(alertId, uuid(existing, "cruise_id"), curRev, "REVIEWED", nextStatus,
+                string(existing, "review_priority"), string(existing, "material_hash"),
+                instant(existing, "affected_starts_at"), instant(existing, "affected_ends_at"),
+                actor.id(), decision + ": " + rationale, now);
+        return loadAlertView(alertId);
+    }
+
+    // --- SC01-D OPS Rescheduling Decision Support (Read-Only, Lifecycle-Protected) ---
 
     @Transactional(readOnly = true)
     WeatherReschedulePreviewResponse previewWeatherReschedule(
@@ -580,7 +790,6 @@ class WeatherMonitoringService {
         List<String> conflicts = new ArrayList<>();
         List<String> advisories = new ArrayList<>();
 
-        // Check forecast coverage at proposed departure
         Instant now = clock.now();
         String proposedForecastCov;
         if (proposedDep.isAfter(now.plus(WeatherProviderAdapter.FORECAST_HORIZON_DAYS, ChronoUnit.DAYS))) {
@@ -590,7 +799,6 @@ class WeatherMonitoringService {
             proposedForecastCov = "WITHIN_FORECAST_HORIZON";
         }
 
-        // Check ship maintenance overlap on proposed window
         int maintConflicts = store.jdbc.queryForObject("""
                 SELECT count(*) FROM casms_core.fleet_maintenance_block
                 WHERE ship_id = ? AND scope_type = 'SHIP' AND status = 'SCHEDULED'
@@ -600,7 +808,15 @@ class WeatherMonitoringService {
             conflicts.add("SHIP_MAINTENANCE_CONFLICT: Tàu có " + maintConflicts + " lịch bảo trì trùng khung giờ đề xuất.");
         }
 
-        // Check team & commercial rate validity on proposed dates
+        int shipOverlap = store.jdbc.queryForObject("""
+                SELECT count(*) FROM casms_core.cruise
+                WHERE ship_id = ? AND id <> ? AND status IN ('PENDING_APPROVAL', 'APPROVED', 'IN_PROGRESS')
+                  AND departure_at < ? AND return_at > ?
+                """, Integer.class, shipId, cruiseId, Timestamp.from(proposedRet), Timestamp.from(proposedDep));
+        if (shipOverlap > 0) {
+            conflicts.add("SHIP_SCHEDULE_COLLISION: Tàu trùng lịch với " + shipOverlap + " chuyến đã cam kết khác.");
+        }
+
         LocalDate propDepDate = proposedDep.atZone(VN_ZONE).toLocalDate();
         LocalDate propRetDate = proposedRet.minusNanos(1000).atZone(VN_ZONE).toLocalDate();
         int expiredTeams = store.jdbc.queryForObject("""
@@ -646,18 +862,46 @@ class WeatherMonitoringService {
                 proposedForecastCov, List.copyOf(conflicts), List.copyOf(advisories));
     }
 
-    // --- Internal Helpers ---
+    // --- Internal Episode Coalescing & Material-Hash Helpers ---
 
-    private record ScreeningOutcome(String hazardType, String priority, String reason) {}
+    private record ScreeningHit(String hazardType, String priority, String reason) {}
 
-    private ScreeningOutcome screenModelForecast(WeatherProviderAdapter.ForecastResult res) {
+    private record CoalescedEpisode(
+            String hazardType,
+            String maxPriority,
+            String providerSource,
+            String availabilityStatus,
+            Instant validFrom,
+            Instant validUntil,
+            Instant issuedAt,
+            Map<String, Object> peakValues,
+            List<Map<String, Object>> observations,
+            String reason
+    ) {}
+
+    private static List<Instant> buildStayHourlySlots(Instant start, Instant end) {
+        Instant hStart = start.atZone(VN_ZONE).truncatedTo(ChronoUnit.HOURS).toInstant();
+        Instant hEnd = end.minusSeconds(1).atZone(VN_ZONE).truncatedTo(ChronoUnit.HOURS).toInstant();
+        if (hEnd.isBefore(hStart)) hEnd = hStart;
+        List<Instant> slots = new ArrayList<>();
+        Instant cur = hStart;
+        // Bound to max 168 hourly slots (7-day horizon)
+        for (int i = 0; i < 168 && !cur.isAfter(hEnd); i++) {
+            slots.add(cur);
+            cur = cur.plus(1, ChronoUnit.HOURS);
+        }
+        return slots;
+    }
+
+    private List<ScreeningHit> screenSlot(WeatherProviderAdapter.ForecastResult res) {
+        List<ScreeningHit> hits = new ArrayList<>();
         if (!"AVAILABLE".equals(res.availabilityStatus())) {
             if ("UNAVAILABLE".equals(res.availabilityStatus()) || "STALE".equals(res.availabilityStatus())) {
-                return new ScreeningOutcome("FORECAST_DATA_GAP", "INFO",
+                hits.add(new ScreeningHit("FORECAST_DATA_GAP", "INFO",
                         "Thiếu hoặc cũ dữ liệu dự báo (" + res.availabilityStatus() + "): "
-                                + (res.sourceWarning() == null ? "cần kiểm tra nguồn chính thức." : res.sourceWarning()));
+                                + (res.sourceWarning() == null ? "cần kiểm tra nguồn chính thức." : res.sourceWarning())));
             }
-            return null;
+            return hits;
         }
         Map<String, Object> v = res.values();
         Double wave = numOrNull(v.get("wave_height"));
@@ -665,86 +909,197 @@ class WeatherMonitoringService {
         Double precip = numOrNull(v.get("precipitation"));
         Double code = numOrNull(v.get("weather_code"));
 
-        if (code != null && code >= 95) {
-            return new ScreeningOutcome("MODEL_THUNDERSTORM_INDICATED", "CRITICAL",
-                    "Mô hình dự báo có dông/sét (weather_code=" + code.intValue()
-                            + "). Cần OPS đối chiếu bản tin chính thức (không tự kết luận SAFE/UNSAFE).");
+        // Different hazardous conditions may coexist — evaluate independently!
+        if (code != null && THUNDERSTORM_WMO_CODES.contains(code.intValue())) {
+            hits.add(new ScreeningHit("MODEL_THUNDERSTORM_INDICATED", "CRITICAL",
+                    "Mô hình dự báo có dông/sét theo mã WMO chính thức (" + code.intValue()
+                            + "). Cần OPS đối chiếu bản tin chính thức (không tự kết luận SAFE/UNSAFE)."));
         }
         if (wave != null && wave >= waveCriticalMeters) {
-            return new ScreeningOutcome("MODEL_HIGH_WAVE_INDICATED", "CRITICAL",
-                    "Mô hình dự báo sóng lớn (" + wave + " m >= ngưỡng sàng lọc " + waveCriticalMeters + " m). Cần OPS xem xét.");
-        }
-        if (wave != null && wave >= waveHighMeters) {
-            return new ScreeningOutcome("MODEL_HIGH_WAVE_INDICATED", "HIGH",
-                    "Mô hình dự báo sóng cao (" + wave + " m >= ngưỡng sàng lọc " + waveHighMeters + " m). Cần OPS xem xét.");
+            hits.add(new ScreeningHit("MODEL_HIGH_WAVE_INDICATED", "CRITICAL",
+                    "Mô hình dự báo sóng lớn (" + wave + " m >= ngưỡng sàng lọc " + waveCriticalMeters + " m). Cần OPS xem xét."));
+        } else if (wave != null && wave >= waveHighMeters) {
+            hits.add(new ScreeningHit("MODEL_HIGH_WAVE_INDICATED", "HIGH",
+                    "Mô hình dự báo sóng cao (" + wave + " m >= ngưỡng sàng lọc " + waveHighMeters + " m). Cần OPS xem xét."));
         }
         if (gust != null && gust >= windGustHighKmh) {
-            return new ScreeningOutcome("MODEL_STRONG_WIND_INDICATED", "HIGH",
-                    "Mô hình dự báo gió giật mạnh (" + gust + " km/h >= ngưỡng sàng lọc " + windGustHighKmh + " km/h). Cần OPS xem xét.");
+            hits.add(new ScreeningHit("MODEL_STRONG_WIND_INDICATED", "HIGH",
+                    "Mô hình dự báo gió giật mạnh (" + gust + " km/h >= ngưỡng sàng lọc " + windGustHighKmh + " km/h). Cần OPS xem xét."));
         }
         if (precip != null && precip >= precipHighMm) {
-            return new ScreeningOutcome("MODEL_HEAVY_PRECIPITATION_INDICATED", "HIGH",
-                    "Mô hình dự báo mưa lớn (" + precip + " mm/h >= ngưỡng sàng lọc " + precipHighMm + " mm/h). Cần OPS xem xét.");
+            hits.add(new ScreeningHit("MODEL_HEAVY_PRECIPITATION_INDICATED", "HIGH",
+                    "Mô hình dự báo mưa lớn (" + precip + " mm/h >= ngưỡng sàng lọc " + precipHighMm + " mm/h). Cần OPS xem xét."));
         }
-        return null;
+        return hits;
     }
 
-    private int upsertAlert(
+    private Map<String, CoalescedEpisode> coalesceHazardEpisodes(List<WeatherProviderAdapter.ForecastResult> slots) {
+        Map<String, CoalescedEpisode> map = new LinkedHashMap<>();
+        List<String> prioOrder = List.of("INFO", "LOW", "MEDIUM", "HIGH", "CRITICAL");
+        for (var r : slots) {
+            Instant slotStart = r.forecastValidAt();
+            Instant slotEnd = slotStart.plus(1, ChronoUnit.HOURS);
+            for (var hit : screenSlot(r)) {
+                Map<String, Object> obs = new LinkedHashMap<>();
+                obs.put("validAt", slotStart.toString());
+                obs.put("priority", hit.priority());
+                obs.put("values", r.values());
+
+                CoalescedEpisode prev = map.get(hit.hazardType());
+                if (prev == null) {
+                    map.put(hit.hazardType(), new CoalescedEpisode(
+                            hit.hazardType(), hit.priority(), r.providerSource(), r.availabilityStatus(),
+                            slotStart, slotEnd, r.forecastIssuedAt(),
+                            new LinkedHashMap<>(r.values()), new ArrayList<>(List.of(obs)), hit.reason()));
+                } else {
+                    String nextPrio = prioOrder.indexOf(hit.priority()) > prioOrder.indexOf(prev.maxPriority())
+                            ? hit.priority() : prev.maxPriority();
+                    String nextReason = prioOrder.indexOf(hit.priority()) > prioOrder.indexOf(prev.maxPriority())
+                            ? hit.reason() : prev.reason();
+                    Map<String, Object> mergedPeaks = mergePeakValues(prev.peakValues(), r.values());
+                    List<Map<String, Object>> nextObs = new ArrayList<>(prev.observations());
+                    nextObs.add(obs);
+                    map.put(hit.hazardType(), new CoalescedEpisode(
+                            prev.hazardType(), nextPrio, prev.providerSource(), prev.availabilityStatus(),
+                            prev.validFrom().isBefore(slotStart) ? prev.validFrom() : slotStart,
+                            prev.validUntil().isAfter(slotEnd) ? prev.validUntil() : slotEnd,
+                            prev.issuedAt() != null ? prev.issuedAt() : r.forecastIssuedAt(),
+                            mergedPeaks, nextObs, nextReason));
+                }
+            }
+        }
+        return map;
+    }
+
+    private static Map<String, Object> mergePeakValues(Map<String, Object> a, Map<String, Object> b) {
+        Map<String, Object> out = new LinkedHashMap<>(a);
+        for (var e : b.entrySet()) {
+            Double bv = numOrNull(e.getValue());
+            Double av = numOrNull(out.get(e.getKey()));
+            if (bv != null && (av == null || bv > av)) {
+                out.put(e.getKey(), e.getValue());
+            } else if (!out.containsKey(e.getKey())) {
+                out.put(e.getKey(), e.getValue());
+            }
+        }
+        return out;
+    }
+
+    private static Map<String, Object> buildPeakSummary(List<WeatherProviderAdapter.ForecastResult> slots) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        for (var r : slots) {
+            out = mergePeakValues(out, r.values());
+        }
+        out.put("sampledHours", slots.size());
+        return out;
+    }
+
+    /**
+     * SC01-C Deterministic Material Hash:
+     * EXCLUDES fetchedAt, updatedAt, and transient weather_reference_id.
+     * Uses material value buckets (wave 0.5m, wind gust 10 km/h, precip 5 mm/h) so insignificant
+     * forecast jitter does NOT create new alert revisions or reset OPS acknowledgements.
+     */
+    static String computeMaterialHash(
+            String sourceClassification, String hazardType, String priority, String officialSeverity,
+            Instant affStart, Instant affEnd, Map<String, Object> values) {
+        StringBuilder sb = new StringBuilder();
+        sb.append(sourceClassification).append('|')
+          .append(hazardType).append('|')
+          .append(priority).append('|')
+          .append(officialSeverity == null ? "" : officialSeverity).append('|')
+          .append(affStart.truncatedTo(ChronoUnit.HOURS)).append('|')
+          .append(affEnd.truncatedTo(ChronoUnit.HOURS)).append('|');
+        Double wave = numOrNull(values.get("wave_height"));
+        Double gust = numOrNull(values.get("wind_gusts_10m"));
+        Double precip = numOrNull(values.get("precipitation"));
+        Double code = numOrNull(values.get("weather_code"));
+        if (wave != null) sb.append("w=").append(Math.floor(wave * 2.0) / 2.0).append(';');
+        if (gust != null) sb.append("g=").append(Math.floor(gust / 10.0) * 10.0).append(';');
+        if (precip != null) sb.append("p=").append(Math.floor(precip / 5.0) * 5.0).append(';');
+        if (code != null) sb.append("c=").append(code.intValue()).append(';');
+        if (values.containsKey("title")) sb.append("t=").append(values.get("title")).append(';');
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            return HexFormat.of().formatHex(md.digest(sb.toString().getBytes(StandardCharsets.UTF_8)));
+        } catch (Exception ex) {
+            throw new IllegalStateException("SHA-256 unavailable", ex);
+        }
+    }
+
+    private int upsertAlertEpisode(
             UUID cruiseId, UUID stopId, UUID legId, UUID refId, UUID bulletinId,
             String dedupKey, long scheduleRev, String sourceClassification, String providerSource,
             String hazardType, String priority, String officialSeverity, String coverageScope,
             String availabilityStatus, Instant affStart, Instant affEnd,
             Instant validAt, Instant issuedAt, Instant fetchedAt,
-            Map<String, Object> values, Map<String, String> units, String reason) {
-        var existingRows = store.jdbc.queryForList(
-                "SELECT id, review_priority, alert_status, cruise_schedule_revision FROM casms_core.weather_alert WHERE cruise_id = ? AND dedup_key = ?",
-                cruiseId, dedupKey);
+            Map<String, Object> values, Map<String, String> units,
+            List<Map<String, Object>> observations, String reason, UUID actorId) {
+        String materialHash = computeMaterialHash(sourceClassification, hazardType, priority, officialSeverity, affStart, affEnd, values);
+        var existingRows = store.jdbc.queryForList("""
+                SELECT id, alert_revision, material_hash, review_priority, alert_status, cruise_schedule_revision
+                FROM casms_core.weather_alert
+                WHERE cruise_id = ? AND dedup_key = ?
+                """, cruiseId, dedupKey);
         Instant now = clock.now();
         String emailStatus = (alertEmailEnabled && !alertEmailRecipients.isBlank()) ? "SKIPPED" : "NOT_CONFIGURED";
 
         if (existingRows.isEmpty()) {
+            UUID aid = UUID.randomUUID();
             store.jdbc.update("""
                     INSERT INTO casms_core.weather_alert(
                         id, cruise_id, cruise_port_id, cruise_leg_id, weather_reference_id, weather_bulletin_id,
-                        dedup_key, cruise_schedule_revision, source_classification, provider_source,
-                        hazard_type, review_priority, official_severity, coverage_scope, availability_status,
-                        affected_starts_at, affected_ends_at, forecast_valid_at, forecast_issued_at, fetched_at,
-                        values_json, units_json, reason, alert_status, email_delivery_status, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                        CAST(? AS jsonb), CAST(? AS jsonb), ?, 'OPEN', ?, ?, ?)
-                    """, UUID.randomUUID(), cruiseId, stopId, legId, refId, bulletinId,
-                    dedupKey, scheduleRev, sourceClassification, providerSource,
-                    hazardType, priority, officialSeverity, coverageScope, availabilityStatus,
-                    Timestamp.from(affStart), Timestamp.from(affEnd),
+                        dedup_key, cruise_schedule_revision, alert_revision, material_hash, last_material_change_at,
+                        source_classification, provider_source, hazard_type, review_priority, official_severity,
+                        coverage_scope, availability_status, affected_starts_at, affected_ends_at,
+                        forecast_valid_at, forecast_issued_at, fetched_at,
+                        values_json, units_json, contributing_observations_json,
+                        reason, alert_status, email_delivery_status, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                        CAST(? AS jsonb), CAST(? AS jsonb), CAST(? AS jsonb), ?, 'OPEN', ?, ?, ?)
+                    """, aid, cruiseId, stopId, legId, refId, bulletinId,
+                    dedupKey, scheduleRev, materialHash, Timestamp.from(now),
+                    sourceClassification, providerSource, hazardType, priority, officialSeverity,
+                    coverageScope, availabilityStatus, Timestamp.from(affStart), Timestamp.from(affEnd),
                     validAt == null ? null : Timestamp.from(validAt),
                     issuedAt == null ? null : Timestamp.from(issuedAt),
-                    Timestamp.from(fetchedAt), encode(values), encode(units),
+                    Timestamp.from(fetchedAt), encode(values), encode(units), encode(observations),
                     reason, emailStatus, Timestamp.from(now), Timestamp.from(now));
+            appendHistory(aid, cruiseId, 1, "CREATED", "OPEN", priority, materialHash, affStart, affEnd, actorId, reason, now);
             return 1;
         }
 
         var ex = existingRows.get(0);
         UUID alertId = uuid(ex, "id");
-        String oldPrio = string(ex, "review_priority");
+        String oldHash = string(ex, "material_hash");
         String oldStatus = string(ex, "alert_status");
-        long oldRev = count(ex, "cruise_schedule_revision");
-        boolean escalated = PRIORITY_ORDER.indexOf(priority) > PRIORITY_ORDER.indexOf(oldPrio);
-        boolean revChanged = scheduleRev != oldRev;
-        boolean bulletinUpdated = bulletinId != null;
+        int oldRev = integer(ex, "alert_revision");
 
-        if (!escalated && !revChanged && !bulletinUpdated) {
-            // Exact duplicate re-poll -> update fetched_at only, do NOT reopen or duplicate unread alert
-            store.jdbc.update("UPDATE casms_core.weather_alert SET fetched_at = ?, updated_at = ? WHERE id = ?",
-                    Timestamp.from(fetchedAt), Timestamp.from(now), alertId);
+        // Exact same material hash & not previously resolved/retracted -> NO revision bump, NO ACK reset!
+        if (materialHash.equals(oldHash) && !List.of("RESOLVED", "RETRACTED").contains(oldStatus)) {
+            store.jdbc.update("""
+                    UPDATE casms_core.weather_alert
+                    SET weather_reference_id = coalesce(?, weather_reference_id),
+                        fetched_at = ?,
+                        values_json = CAST(? AS jsonb),
+                        contributing_observations_json = CAST(? AS jsonb),
+                        updated_at = ?
+                    WHERE id = ?
+                    """, refId, Timestamp.from(fetchedAt), encode(values), encode(observations), Timestamp.from(now), alertId);
             return 0;
         }
 
+        // Material change or reappearance after RESOLVED -> alert_revision++, reopen ACKNOWLEDGED -> REVIEW_REQUIRED
+        int nextRev = oldRev + 1;
         String nextStatus = "ACKNOWLEDGED".equals(oldStatus) ? "REVIEW_REQUIRED" : "OPEN";
         store.jdbc.update("""
                 UPDATE casms_core.weather_alert
                 SET weather_reference_id = coalesce(?, weather_reference_id),
                     weather_bulletin_id = coalesce(?, weather_bulletin_id),
                     cruise_schedule_revision = ?,
+                    alert_revision = ?,
+                    material_hash = ?,
+                    last_material_change_at = ?,
                     review_priority = ?,
                     official_severity = coalesce(?, official_severity),
                     availability_status = ?,
@@ -755,18 +1110,49 @@ class WeatherMonitoringService {
                     fetched_at = ?,
                     values_json = CAST(? AS jsonb),
                     units_json = CAST(? AS jsonb),
+                    contributing_observations_json = CAST(? AS jsonb),
                     reason = ?,
                     alert_status = ?,
+                    resolved_at = NULL,
                     material_update_count = material_update_count + 1,
                     updated_at = ?
                 WHERE id = ?
-                """, refId, bulletinId, scheduleRev, priority, officialSeverity, availabilityStatus,
+                """, refId, bulletinId, scheduleRev, nextRev, materialHash, Timestamp.from(now),
+                priority, officialSeverity, availabilityStatus,
                 Timestamp.from(affStart), Timestamp.from(affEnd),
                 validAt == null ? null : Timestamp.from(validAt),
                 issuedAt == null ? null : Timestamp.from(issuedAt),
-                Timestamp.from(fetchedAt), encode(values), encode(units),
+                Timestamp.from(fetchedAt), encode(values), encode(units), encode(observations),
                 reason, nextStatus, Timestamp.from(now), alertId);
+        appendHistory(alertId, cruiseId, nextRev, "MATERIAL_UPDATE", nextStatus, priority, materialHash,
+                affStart, affEnd, actorId, reason, now);
         return 2;
+    }
+
+    private void appendHistory(
+            UUID alertId, UUID cruiseId, int alertRev, String eventType, String status,
+            String priority, String materialHash, Instant affStart, Instant affEnd,
+            UUID actorId, String note, Instant recordedAt) {
+        store.jdbc.update("""
+                INSERT INTO casms_core.weather_alert_history(
+                    alert_id, cruise_id, alert_revision, event_type, alert_status, review_priority,
+                    material_hash, affected_starts_at, affected_ends_at, actor_id, note, recorded_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, alertId, cruiseId, alertRev, eventType, status, priority, materialHash,
+                Timestamp.from(affStart), Timestamp.from(affEnd), actorId,
+                note == null ? null : (note.length() > 1000 ? note.substring(0, 1000) : note),
+                Timestamp.from(recordedAt));
+    }
+
+    private WeatherAlertView loadAlertView(UUID alertId) {
+        return toAlertView(store.one("""
+                SELECT a.*, a.values_json::text AS values_text, a.units_json::text AS units_text,
+                       a.contributing_observations_json::text AS obs_text,
+                       c.code AS cruise_code, c.title AS cruise_title, c.status AS cruise_status
+                FROM casms_core.weather_alert a
+                JOIN casms_core.cruise c ON c.id = a.cruise_id
+                WHERE a.id = ?
+                """, alertId));
     }
 
     private static String mapOfficialSeverityToPriority(String severity) {
@@ -804,19 +1190,25 @@ class WeatherMonitoringService {
                 ? Map.of() : decode(string(r, "values_text"), new TypeReference<Map<String, Object>>() {});
         Map<String, String> units = r.get("units_text") == null
                 ? Map.of() : decode(string(r, "units_text"), new TypeReference<Map<String, String>>() {});
+        List<Map<String, Object>> obs = r.get("obs_text") == null
+                ? List.of() : decode(string(r, "obs_text"), new TypeReference<List<Map<String, Object>>>() {});
         return new WeatherAlertView(
                 uuid(r, "id"), cid, string(r, "cruise_code"), string(r, "cruise_title"), string(r, "cruise_status"),
                 uuid(r, "cruise_port_id"), uuid(r, "cruise_leg_id"),
                 uuid(r, "weather_reference_id"), uuid(r, "weather_bulletin_id"),
                 string(r, "dedup_key"), count(r, "cruise_schedule_revision"),
+                integer(r, "alert_revision"), string(r, "material_hash"), instant(r, "last_material_change_at"),
                 string(r, "source_classification"), string(r, "provider_source"),
                 string(r, "hazard_type"), string(r, "review_priority"), string(r, "official_severity"),
                 string(r, "coverage_scope"), string(r, "availability_status"),
                 instant(r, "affected_starts_at"), instant(r, "affected_ends_at"),
                 instant(r, "forecast_valid_at"), instant(r, "forecast_issued_at"), instant(r, "fetched_at"),
-                vals, units, string(r, "reason"), string(r, "alert_status"),
+                vals, units, obs, string(r, "reason"), string(r, "alert_status"),
                 integer(r, "material_update_count"), uuid(r, "acknowledged_by"), instant(r, "acknowledged_at"),
                 string(r, "acknowledgement_note"), uuid(r, "linked_review_id"),
+                string(r, "review_decision"), string(r, "review_rationale"),
+                uuid(r, "reviewed_by"), instant(r, "reviewed_at"),
+                r.get("reviewed_alert_revision") == null ? null : integer(r, "reviewed_alert_revision"),
                 string(r, "email_delivery_status"), "/api/cruises/" + cid + "/weather-reviews");
     }
 

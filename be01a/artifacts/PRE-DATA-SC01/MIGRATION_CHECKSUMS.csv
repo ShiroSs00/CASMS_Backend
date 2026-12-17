@@ -1,0 +1,46 @@
+﻿lineage,version,description,type,script,checksum,success
+V1_V42,1,core iam,SQL,V1__core_iam.sql,1595675436,t
+V1_V42,2,supplier catalog,SQL,V2__supplier_catalog.sql,-1468183617,t
+V1_V42,3,supplier catalog guards,SQL,V3__supplier_catalog_guards.sql,-2014908578,t
+V1_V42,4,catalog commercial dates,SQL,V4__catalog_commercial_dates.sql,-1228903960,t
+V1_V42,5,fleet models and assignment,SQL,V5__fleet_models_and_assignment.sql,-1905059898,t
+V1_V42,6,canonical activity locations,SQL,V6__canonical_activity_locations.sql,-6140696,t
+V1_V42,7,pos devices and placement,SQL,V7__pos_devices_and_placement.sql,-906378904,t
+V1_V42,8,pos placement reference integrity,SQL,V8__pos_placement_reference_integrity.sql,52121634,t
+V1_V42,9,ship model binary assets,SQL,V9__ship_model_binary_assets.sql,1225230029,t
+V1_V42,10,be04 cabins templates cruises,SQL,V10__be04_cabins_templates_cruises.sql,851378980,t
+V1_V42,11,be04 cruise commercial packages costs,SQL,V11__be04_cruise_commercial_packages_costs.sql,100836853,t
+V1_V42,12,be04 hardening integrity and freeze,SQL,V12__be04_hardening_integrity_and_freeze.sql,1455923010,t
+V1_V42,13,be05 booking payment entitlement,SQL,V13__be05_booking_payment_entitlement.sql,-1519531406,t
+V1_V42,14,h05 booking payment hardening,SQL,V14__h05_booking_payment_hardening.sql,-1348477029,t
+V1_V42,15,itx a ports routes templates legs,SQL,V15__itx_a_ports_routes_templates_legs.sql,1964367852,t
+V1_V42,16,itx b shore terms capacity windows,SQL,V16__itx_b_shore_terms_capacity_windows.sql,-1840398954,t
+V1_V42,17,itx c weather inspection audit,SQL,V17__itx_c_weather_inspection_audit.sql,4956035,t
+V1_V42,18,hitx route snapshot shore terms hardening,SQL,V18__hitx_route_snapshot_shore_terms_hardening.sql,1680871907,t
+V1_V42,19,rbac r1 nine roles and assignments,SQL,V19__rbac_r1_nine_roles_and_assignments.sql,-1975500162,t
+V1_V42,20,be06 trip ops qr pos usage offline actual itinerary,SQL,V20__be06_trip_ops_qr_pos_usage_offline_actual_itinerary.sql,-189562109,t
+V1_V42,21,be07 cost verification settlement reporting,SQL,V21__be07_cost_verification_settlement_reporting.sql,1709067111,t
+V1_V42,22,clean01 iam lifecycle and admin safety,SQL,V22__clean01_iam_lifecycle_and_admin_safety.sql,1455505145,t
+V1_V42,23,clean02 catalog dependency and concurrency,SQL,V23__clean02_catalog_dependency_and_concurrency.sql,-261290031,t
+V1_V42,24,clean02 1 team supersession guard,SQL,V24__clean02_1_team_supersession_guard.sql,314243432,t
+V1_V42,25,rbac r2 responsibility redistribution,SQL,V25__rbac_r2_responsibility_redistribution.sql,1264025346,t
+V1_V42,26,clean03 fleet 3d maintenance and capacity,SQL,V26__clean03_fleet_3d_maintenance_and_capacity.sql,-277000203,t
+V1_V42,27,p03 cruise planning completion,SQL,V27__p03_cruise_planning_completion.sql,1706821667,t
+V1_V42,28,p03 1 residual hardening,SQL,V28__p03_1_residual_hardening.sql,30138144,t
+V1_V42,29,clean04 placement lifecycle and shore confirmation,SQL,V29__clean04_placement_lifecycle_and_shore_confirmation.sql,-911092722,t
+V1_V42,30,clean05 lifecycle revision and guards,SQL,V30__clean05_lifecycle_revision_and_guards.sql,207159248,t
+V1_V42,31,clean06 finance settlement guards,SQL,V31__clean06_finance_settlement_guards.sql,1254601291,t
+V1_V42,32,p04 public benefit snapshots,SQL,V32__p04_public_benefit_snapshots.sql,1432703572,t
+V1_V42,33,p04 1 passenger identity provisioning and recovery,SQL,V33__p04_1_passenger_identity_provisioning_and_recovery.sql,-1599020085,t
+V1_V42,34,p04 2 passenger workspace and identity hardening,SQL,V34__p04_2_passenger_workspace_and_identity_hardening.sql,-778497501,t
+V1_V42,35,clean07 offline operations sync and closure,SQL,V35__clean07_offline_operations_sync_and_closure.sql,813499695,t
+V1_V42,36,clean07 1 offline integrity hardening,SQL,V36__clean07_1_offline_integrity_hardening.sql,85799347,t
+V1_V42,37,be final 02 release integrity,SQL,V37__be_final_02_release_integrity.sql,1915952179,t
+V1_V42,38,sc01 structured availability and discovery,SQL,V38__sc01_structured_availability_and_discovery.sql,1114963463,t
+V1_V42,39,sc01 route estimation and weather monitoring,SQL,V39__sc01_route_estimation_and_weather_monitoring.sql,-970262478,t
+V1_V42,40,db final normalization,SQL,V40__db_final_normalization.sql,1599030047,t
+V1_V42,41,pre data sc01 hardening,SQL,V41__pre_data_sc01_hardening.sql,220170717,t
+V1_V42,42,sc01f planning eta and port operations,SQL,V42__sc01f_planning_eta_and_port_operations.sql,1569692058,t
+B40_V42,40,casms core baseline,SQL_BASELINE,B40__casms_core_baseline.sql,-79344254,t
+B40_V42,41,pre data sc01 hardening,SQL,V41__pre_data_sc01_hardening.sql,220170717,t
+B40_V42,42,sc01f planning eta and port operations,SQL,V42__sc01f_planning_eta_and_port_operations.sql,1569692058,t

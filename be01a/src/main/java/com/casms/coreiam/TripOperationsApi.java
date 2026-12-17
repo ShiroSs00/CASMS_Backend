@@ -14,9 +14,11 @@ class TripOperationsApi {
     private static final String POS_HEADER = "X-Pos-Device-Token";
 
     private final TripOperationsService service;
+    private final VoyagePortOperationsService portOps;
 
-    TripOperationsApi(TripOperationsService service) {
+    TripOperationsApi(TripOperationsService service, VoyagePortOperationsService portOps) {
         this.service = service;
+        this.portOps = portOps;
     }
 
     // --- BE06-A: Departure Readiness & Cruise Lifecycle ---
@@ -134,18 +136,51 @@ class TripOperationsApi {
         return service.settlementHandoff(actor, id);
     }
 
-    // --- BE06-B: Actual Stop Events & BE06-C: POS Device Offering Scope ---
+    // --- BE06-B / SC01-F: Actual Stop Events, 3-Layer Operational Timeline & Narrow Timing Incidents ---
     @PostMapping("/cruises/{id}/stops/{stopId}/actual-events")
     @ResponseStatus(HttpStatus.CREATED)
     ActualStopEventView recordActualStopEvent(@AuthenticationPrincipal CorePrincipal actor,
                                               @PathVariable UUID id, @PathVariable UUID stopId,
                                               @RequestBody ActualStopEventInput body) {
-        return service.recordActualStopEvent(actor, id, stopId, body);
+        return portOps.recordActualStopEvent(actor, id, stopId, body);
     }
 
     @GetMapping("/cruises/{id}/actual-itinerary")
     List<ActualStopEventView> actualItinerary(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id) {
         return service.listActualStopEvents(actor, id);
+    }
+
+    @GetMapping("/cruises/{id}/operational-timeline")
+    OperationalTimelineResponse operationalTimeline(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id) {
+        return portOps.getOperationalTimeline(actor, id);
+    }
+
+    @PostMapping("/cruises/{id}/timing-incidents")
+    @ResponseStatus(HttpStatus.CREATED)
+    TimingIncidentView createTimingIncident(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id,
+                                            @RequestBody TimingIncidentCreateRequest body) {
+        return portOps.createTimingIncident(actor, id, body);
+    }
+
+    @PatchMapping("/cruises/{id}/timing-incidents/{incidentId}")
+    TimingIncidentView updateTimingIncident(@AuthenticationPrincipal CorePrincipal actor,
+                                            @PathVariable UUID id, @PathVariable UUID incidentId,
+                                            @RequestBody TimingIncidentPatchRequest body) {
+        return portOps.updateTimingIncident(actor, id, incidentId, body);
+    }
+
+    @PostMapping("/cruises/{id}/operational-estimates/preview")
+    OperationalEstimatePreviewResponse previewOperationalEstimate(@AuthenticationPrincipal CorePrincipal actor,
+                                                                  @PathVariable UUID id,
+                                                                  @RequestBody OperationalEstimatePreviewRequest body) {
+        return portOps.previewOperationalEstimate(actor, id, body);
+    }
+
+    @PostMapping("/cruises/{id}/operational-estimates")
+    OperationalTimelineResponse commitOperationalEstimate(@AuthenticationPrincipal CorePrincipal actor,
+                                                          @PathVariable UUID id,
+                                                          @RequestBody OperationalEstimateCommitRequest body) {
+        return portOps.commitOperationalEstimate(actor, id, body);
     }
 
     @PutMapping("/ships/{shipId}/pos-devices/{deviceId}/offering-scope")

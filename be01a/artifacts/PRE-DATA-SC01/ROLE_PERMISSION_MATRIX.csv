@@ -1,0 +1,10 @@
+context,endpoint,method,ADMIN,OPERATIONS_MANAGER,CRUISE_MANAGER,SHIP_MANAGER,ACTIVITY_SERVICE_MANAGER,STAFF_MANAGER,FINANCE_OFFICER,SUPPLIER,PASSENGER,notes
+Ship Reference Speed,/api/ships/{id}/planning-speed,PATCH,DENY,ALLOW,DENY,DENY,DENY,DENY,DENY,DENY,DENY,Narrow OPS field governance with source/revision/audit
+Draft Leg Preview,/api/itinerary/legs/preview,POST,DENY,ALLOW_READ,ALLOW_SCOPED,DENY,DENY,DENY,DENY,DENY,DENY,Works before cruise ID exists; verifies draft assignment if cruiseId given
+Operational Timeline Read,/api/cruises/{id}/operational-timeline,GET,DENY,ALLOW,ALLOW_ASSIGNED,DENY,ALLOW_ASSIGNED,ALLOW_ASSIGNED,DENY,DENY,DENY,3-layer timeline + fixed-time activity impact warnings
+Timing Incident Create,/api/cruises/{id}/timing-incidents,POST,DENY,ALLOW_IN_PROGRESS,DENY,DENY,DENY,ALLOW_ASSIGNED_IN_PROGRESS,DENY,DENY,DENY,Blocked outside IN_PROGRESS or after sync closure
+Timing Incident Update,/api/cruises/{id}/timing-incidents/{incidentId},PATCH,DENY,ALLOW_IN_PROGRESS,DENY,DENY,DENY,ALLOW_ASSIGNED_IN_PROGRESS,DENY,DENY,DENY,Optimistic revision required
+Operational Estimate Preview,/api/cruises/{id}/operational-estimates/preview,POST,DENY,ALLOW_IN_PROGRESS,DENY,DENY,DENY,ALLOW_ASSIGNED_IN_PROGRESS,DENY,DENY,DENY,Read-only; rejects forged activity fields
+Operational Estimate Commit,/api/cruises/{id}/operational-estimates,POST,DENY,ALLOW_IN_PROGRESS,DENY,DENY,DENY,ALLOW_ASSIGNED_IN_PROGRESS,DENY,DENY,DENY,Absolute OR delta+baseRevision (never both); zero activity mutation
+Actual Stop Event Record,/api/cruises/{id}/stops/{stopId}/actual-events,POST,DENY,ALLOW_IN_PROGRESS,DENY,DENY,DENY,ALLOW_ASSIGNED_IN_PROGRESS,DENY,DENY,DENY,Append-only with clientEventId + correction workflow
+Passenger Online Trip Detail,/api/passenger/me/trips/{bookingId},GET,DENY,DENY,DENY,DENY,DENY,DENY,DENY,DENY,ALLOW_OWN_BOOKING,Public-safe timeline only; internalNote and actor IDs stripped

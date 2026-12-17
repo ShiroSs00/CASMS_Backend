@@ -57,7 +57,8 @@ class PostgresP03CruisePlanningCompletionTest {
         String shipCode = "P03SH-" + suf();
         UUID shipId = UUID.fromString(expect("POST", "/api/ships", sm, Map.of(
                 "code", shipCode, "name", "P03 Studio Vessel", "modelVersionId", modelVerId.toString(),
-                "registrationNumber", shipCode, "registrationCountry", "VN", "operatingCapacity", 60), 201)
+                "registrationNumber", shipCode, "registrationCountry", "VN", "operatingCapacity", 60,
+                "maxSpeedKnots", 20.0, "maxSpeedSource", "MANUFACTURER_SPEC"), 201)
                 .path("id").asText());
 
         UUID stdType = UUID.fromString(expect("POST", "/api/cabin-types", admin, Map.of(

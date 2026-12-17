@@ -50,15 +50,16 @@ class ItineraryApi {
         return service.createRouteLeg(actor, body);
     }
 
-    @PostMapping("/route-legs/estimate")
-    RouteLegEstimateResponse estimateRouteLeg(@AuthenticationPrincipal CorePrincipal actor,
-                                              @RequestBody RouteLegEstimateRequest body) {
-        return service.estimateRouteLeg(actor, body);
-    }
-
     @PostMapping("/route-legs/{id}/retire")
     RouteLegView retireRouteLeg(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id) {
         return service.retireRouteLeg(actor, id);
+    }
+
+    // --- SC01-F: Pre-Save / Draft Read-Only Leg Preview (CRUISE_MANAGER) ---
+    @PostMapping("/itinerary/legs/preview")
+    DraftLegsPreviewResponse previewDraftLegs(@AuthenticationPrincipal CorePrincipal actor,
+                                              @RequestBody DraftLegsPreviewRequest body) {
+        return service.previewDraftLegs(actor, body);
     }
 
     // --- ITX-03 & P03-02: Cruise Template Detail, Versions & Materialization Preview ---

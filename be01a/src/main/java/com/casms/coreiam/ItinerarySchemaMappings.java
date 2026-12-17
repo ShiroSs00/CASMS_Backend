@@ -25,6 +25,8 @@ class RouteLegVersionMapping {
     @Column(name = "version", nullable = false) private int version;
     @Column(name = "confirmed_travel_minutes", nullable = false) private int confirmedTravelMinutes;
     @Column(name = "planning_buffer_minutes", nullable = false) private int planningBufferMinutes;
+    @Column(name = "buffer_classification", nullable = false, length = 24) private String bufferClassification;
+    @Column(name = "optional_reserve_minutes", nullable = false) private int optionalReserveMinutes;
     @Column(name = "distance_nautical_miles", precision = 8, scale = 2) private BigDecimal distanceNauticalMiles;
     @Column(name = "effective_from", nullable = false) private LocalDate effectiveFrom;
     @Column(name = "effective_to", nullable = false) private LocalDate effectiveTo;
@@ -77,6 +79,9 @@ class CruiseLegMapping {
     @Column(name = "route_model_version_id_snapshot") private UUID routeModelVersionIdSnapshot;
     @Column(name = "planned_departure_at", nullable = false) private Instant plannedDepartureAt;
     @Column(name = "planned_arrival_at", nullable = false) private Instant plannedArrivalAt;
+    @Column(name = "distance_nautical_miles_snapshot", precision = 8, scale = 2) private BigDecimal distanceNauticalMilesSnapshot;
+    @Column(name = "ship_max_speed_knots_snapshot", precision = 6, scale = 2) private BigDecimal shipMaxSpeedKnotsSnapshot;
+    @Column(name = "ship_max_speed_source_snapshot", length = 200) private String shipMaxSpeedSourceSnapshot;
     protected CruiseLegMapping() {}
 }
 
@@ -143,6 +148,10 @@ class WeatherReferenceMapping {
     @Column(name = "source_classification", nullable = false, length = 24) private String sourceClassification;
     @Column(name = "coverage_scope", nullable = false, length = 24) private String coverageScope;
     @Column(name = "cruise_schedule_revision") private Long cruiseScheduleRevision;
+    @Column(name = "valid_from") private Instant validFrom;
+    @Column(name = "valid_until") private Instant validUntil;
+    @Column(name = "coverage_note", length = 500) private String coverageNote;
+    @Column(name = "triggered_by_actor_id") private UUID triggeredByActorId;
     protected WeatherReferenceMapping() {}
 }
 
@@ -166,7 +175,7 @@ class WeatherBulletinMapping {
     @Column(name = "effective_from", nullable = false) private Instant effectiveFrom;
     @Column(name = "expires_at", nullable = false) private Instant expiresAt;
     @Column(name = "received_at", nullable = false) private Instant receivedAt;
-    @Column(name = "status", nullable = false, length = 24) private String status;
+    @Column(name = "status", nullable = false, length = 48) private String status;
     @Column(name = "retracted_at") private Instant retractedAt;
     @Column(name = "retraction_reason", length = 500) private String retractionReason;
     @Column(name = "created_by", nullable = false) private UUID createdBy;
@@ -209,7 +218,37 @@ class WeatherAlertMapping {
     @Column(name = "email_delivery_status", nullable = false, length = 32) private String emailDeliveryStatus;
     @Column(name = "created_at", nullable = false) private Instant createdAt;
     @Column(name = "updated_at", nullable = false) private Instant updatedAt;
+    @Column(name = "alert_revision", nullable = false) private int alertRevision;
+    @Column(name = "material_hash", nullable = false, length = 64) private String materialHash;
+    @Column(name = "last_material_change_at", nullable = false) private Instant lastMaterialChangeAt;
+    @JdbcTypeCode(SqlTypes.JSON) @Column(name = "contributing_observations_json", nullable = false) private JsonNode contributingObservationsJson;
+    @Column(name = "resolved_at") private Instant resolvedAt;
+    @Column(name = "superseded_at") private Instant supersededAt;
+    @Column(name = "review_decision", length = 120) private String reviewDecision;
+    @Column(name = "review_rationale", length = 1000) private String reviewRationale;
+    @Column(name = "reviewed_by") private UUID reviewedBy;
+    @Column(name = "reviewed_at") private Instant reviewedAt;
+    @Column(name = "reviewed_alert_revision") private Integer reviewedAlertRevision;
     protected WeatherAlertMapping() {}
+}
+
+@Entity
+@Table(schema = "casms_core", name = "weather_alert_history")
+class WeatherAlertHistoryMapping {
+    @Id @Column(name = "id", nullable = false) private UUID id;
+    @Column(name = "alert_id", nullable = false) private UUID alertId;
+    @Column(name = "cruise_id", nullable = false) private UUID cruiseId;
+    @Column(name = "alert_revision", nullable = false) private int alertRevision;
+    @Column(name = "event_type", nullable = false, length = 32) private String eventType;
+    @Column(name = "alert_status", nullable = false, length = 24) private String alertStatus;
+    @Column(name = "review_priority", nullable = false, length = 24) private String reviewPriority;
+    @Column(name = "material_hash", nullable = false, length = 64) private String materialHash;
+    @Column(name = "affected_starts_at", nullable = false) private Instant affectedStartsAt;
+    @Column(name = "affected_ends_at", nullable = false) private Instant affectedEndsAt;
+    @Column(name = "actor_id") private UUID actorId;
+    @Column(name = "note", length = 1000) private String note;
+    @Column(name = "recorded_at", nullable = false) private Instant recordedAt;
+    protected WeatherAlertHistoryMapping() {}
 }
 
 @Entity

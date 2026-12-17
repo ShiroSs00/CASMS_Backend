@@ -14966,16 +14966,6 @@
         }
       }
     },
-    "/api/route-legs/estimate": {
-      "post": {
-        "summary": "SC-BE07 read-only maritime route distance & travel-time planning estimate",
-        "responses": {
-          "200": {
-            "description": "OK"
-          }
-        }
-      }
-    },
     "/api/ops/weather-monitoring/run": {
       "post": {
         "summary": "SC-BE08 OPS manual trigger for bounded horizon weather monitoring sweep",
@@ -15037,6 +15027,103 @@
     "/api/cruises/{id}/weather-reschedule-preview": {
       "post": {
         "summary": "SC-BE08 read-only OPS weather rescheduling decision support preview",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/ops/weather-alerts/{id}/history": {
+      "get": {
+        "summary": "SC01-C append-only weather alert lifecycle history (OPS)",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/ops/weather-alerts/{id}/review": {
+      "post": {
+        "summary": "SC01-C record substantive OPS review decision with revision guard",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/ships/{id}/planning-speed": {
+      "patch": {
+        "operationId": "updateShipPlanningSpeed",
+        "summary": "SC01-F: OPS updates vessel reference planning cruising speed with source & audit",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/itinerary/legs/preview": {
+      "post": {
+        "operationId": "previewDraftLegs",
+        "summary": "SC01-F: CRUISE_MANAGER read-only pre-save & draft leg earliest/recommended arrival preview",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/cruises/{id}/operational-timeline": {
+      "get": {
+        "operationId": "operationalTimeline",
+        "summary": "SC01-F: 3-layer operational port timeline (approved plan, estimated, actual) & activity impact warnings",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/cruises/{id}/timing-incidents": {
+      "post": {
+        "operationId": "createTimingIncident",
+        "summary": "SC01-F: Assigned STAFF_MANAGER reports narrow timing-affecting incident on IN_PROGRESS voyage",
+        "responses": {
+          "201": {
+            "description": "Created"
+          }
+        }
+      }
+    },
+    "/api/cruises/{id}/timing-incidents/{incidentId}": {
+      "patch": {
+        "operationId": "updateTimingIncident",
+        "summary": "SC01-F: Update or resolve voyage timing incident with optimistic revision",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/cruises/{id}/operational-estimates/preview": {
+      "post": {
+        "operationId": "previewOperationalEstimate",
+        "summary": "SC01-F: Read-only preview of operational ETD/ETA update, downstream port impacts & fixed-time activity warnings",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/cruises/{id}/operational-estimates": {
+      "post": {
+        "operationId": "commitOperationalEstimate",
+        "summary": "SC01-F: Persist staff-confirmed operational ETD/ETA update without mutating approved plan or activity windows",
         "responses": {
           "200": {
             "description": "OK"

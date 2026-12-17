@@ -42,24 +42,30 @@ final class FleetDtos {
 
     record ShipCreate(String code, String name, UUID modelVersionId, String registrationNumber,
                       String registrationCountry, Integer operatingCapacity, UUID managerUserId, String reason,
-                      BigDecimal cruisingSpeedKnots, String cruisingSpeedSource) {
+                      BigDecimal cruisingSpeedKnots, String cruisingSpeedSource,
+                      BigDecimal maxSpeedKnots, String maxSpeedSource) {
         ShipCreate(String code, String name, UUID modelVersionId, String registrationNumber,
                    String registrationCountry, Integer operatingCapacity, UUID managerUserId, String reason) {
-            this(code, name, modelVersionId, registrationNumber, registrationCountry, operatingCapacity, managerUserId, reason, null, null);
+            this(code, name, modelVersionId, registrationNumber, registrationCountry, operatingCapacity, managerUserId, reason, null, null, null, null);
         }
     }
     record ShipPatch(String name, Integer operatingCapacity, ShipOperationalStatus status, Long revision,
-                     BigDecimal cruisingSpeedKnots, String cruisingSpeedSource) {
+                     BigDecimal cruisingSpeedKnots, String cruisingSpeedSource,
+                     BigDecimal maxSpeedKnots, String maxSpeedSource) {
         ShipPatch(String name, Integer operatingCapacity, ShipOperationalStatus status, Long revision) {
-            this(name, operatingCapacity, status, revision, null, null);
+            this(name, operatingCapacity, status, revision, null, null, null, null);
         }
     }
+    record ShipPlanningSpeedPatch(BigDecimal cruisingSpeedKnots, String cruisingSpeedSource,
+                                  String reason, Long revision) {}
     record ManagerChange(UUID managerUserId, String reason, Long revision) {}
     record Decommission(String reason, Long revision) {}
     record AreaPatch(Integer operatingCapacity, AreaStatus status, Long revision, Boolean exclusiveOccupancy) {}
     record Ship(UUID id, String code, String name, UUID modelVersionId, String registrationNumber,
                 String registrationCountry, int operatingCapacity, String status, long revision, String decommissionReason,
-                BigDecimal cruisingSpeedKnots, String cruisingSpeedSource) {}
+                BigDecimal cruisingSpeedKnots, String cruisingSpeedSource, Instant cruisingSpeedVerifiedAt,
+                UUID cruisingSpeedUpdatedBy, String cruisingSpeedUpdateReason,
+                BigDecimal maxSpeedKnots, String maxSpeedSource, Instant maxSpeedVerifiedAt) {}
     record Area(UUID id, UUID shipId, UUID modelVersionId, UUID modelAreaId, String code, String deckCode,
                 String name, AreaType areaType, Integer operatingCapacity, AreaStatus status, long revision) {}
     record AreaDetail(UUID id, UUID shipId, UUID modelVersionId, UUID modelAreaId, String code, String deckCode,

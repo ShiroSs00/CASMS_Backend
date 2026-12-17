@@ -61,7 +61,8 @@ class PostgresCruiseTest {
         var ship = expect("POST", "/api/ships", shipManager, Map.of(
                 "code", shipCode, "name", "OceVie Horizon", "modelVersionId", versionId,
                 "registrationNumber", shipCode, "registrationCountry", "VN",
-                "operatingCapacity", 60, "managerUserId", shipManager.id().toString(),
+                "operatingCapacity", 60, "maxSpeedKnots", 20.0, "maxSpeedSource", "MANUFACTURER_SPEC",
+                "managerUserId", shipManager.id().toString(),
                 "reason", "BE04 QA ship"), 201);
         String shipId = ship.path("id").asText();
 
@@ -118,12 +119,13 @@ class PostgresCruiseTest {
         // 5. Ports (Vietnam domestic) + confirmed route leg (HITX-01) + derived SHIP_PORT_FEE
         UUID port1 = seedPort("VN", opsMaker.id());
         UUID port2 = seedPort("VN", opsMaker.id());
-        expect("POST", "/api/route-legs", opsMaker, Map.of(
-                "originPortId", port1.toString(), "destinationPortId", port2.toString(),
-                "confirmedTravelMinutes", 120, "planningBufferMinutes", 30,
-                "effectiveFrom", "2026-01-01", "effectiveTo", "2028-12-31",
-                "sourceReference", "BE04-QA-ROUTE", "confirmedByExternal", "OPS-QA",
-                "confirmedAt", "2026-12-01T00:00:00Z"), 201);
+        expect("POST", "/api/route-legs", opsMaker, Map.ofEntries(
+                Map.entry("originPortId", port1.toString()), Map.entry("destinationPortId", port2.toString()),
+                Map.entry("confirmedTravelMinutes", 120), Map.entry("planningBufferMinutes", 30),
+                Map.entry("distanceNauticalMiles", 25.0),
+                Map.entry("effectiveFrom", "2026-01-01"), Map.entry("effectiveTo", "2028-12-31"),
+                Map.entry("sourceReference", "BE04-QA-ROUTE"), Map.entry("confirmedByExternal", "OPS-QA"),
+                Map.entry("confirmedAt", "2026-12-01T00:00:00Z")), 201);
         var ports = expect("PUT", "/api/cruises/" + cruiseId + "/ports", cm, List.of(
                 Map.of("seq", 1, "portId", port1.toString(), "arrivalAt", dep.toString(),
                         "departureAt", dep.plusSeconds(3600).toString(), "shipPortFeeVnd", 500000),
