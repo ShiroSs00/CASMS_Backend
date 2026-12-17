@@ -1,0 +1,38 @@
+﻿=== B40 BASELINE FRESH FULL REGRESSION ===
+com.casms.coreiam.CruiseEconomicsEngineTest: Tests run: 6, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.420 s -- in com.casms.coreiam.CruiseEconomicsEngineTest
+com.casms.coreiam.ItineraryFeasibilityEngineTest: Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.131 s -- in com.casms.coreiam.ItineraryFeasibilityEngineTest
+com.casms.coreiam.PostgresBeFinal02ReleaseReadinessTest: Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 39.58 s -- in com.casms.coreiam.PostgresBeFinal02ReleaseReadinessTest
+com.casms.coreiam.PostgresBookingPaymentTest: Tests run: 5, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 22.57 s -- in com.casms.coreiam.PostgresBookingPaymentTest
+com.casms.coreiam.PostgresCatalogTest: Tests run: 14, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 26.14 s -- in com.casms.coreiam.PostgresCatalogTest
+com.casms.coreiam.PostgresClean01IamRbacTest: Tests run: 5, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 9.124 s -- in com.casms.coreiam.PostgresClean01IamRbacTest
+com.casms.coreiam.PostgresClean021ResidualHardeningTest: Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 12.88 s -- in com.casms.coreiam.PostgresClean021ResidualHardeningTest
+com.casms.coreiam.PostgresClean02SupplierCatalogTest: Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 6.263 s -- in com.casms.coreiam.PostgresClean02SupplierCatalogTest
+com.casms.coreiam.PostgresClean03FleetDynamicCapacityTest: Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 5.922 s -- in com.casms.coreiam.PostgresClean03FleetDynamicCapacityTest
+com.casms.coreiam.PostgresClean04ActivityServiceTest: Tests run: 5, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 9.511 s -- in com.casms.coreiam.PostgresClean04ActivityServiceTest
+com.casms.coreiam.PostgresClean05CruiseLifecycleTest: Tests run: 6, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 9.499 s -- in com.casms.coreiam.PostgresClean05CruiseLifecycleTest
+com.casms.coreiam.PostgresClean06FinanceSettlementTest: Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 15.75 s -- in com.casms.coreiam.PostgresClean06FinanceSettlementTest
+com.casms.coreiam.PostgresClean071OfflineIntegrityHardeningTest: Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 12.30 s -- in com.casms.coreiam.PostgresClean071OfflineIntegrityHardeningTest
+com.casms.coreiam.PostgresClean07OfflineOperationsTest: Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 8.692 s -- in com.casms.coreiam.PostgresClean07OfflineOperationsTest
+com.casms.coreiam.PostgresCruiseTest: Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 4.521 s -- in com.casms.coreiam.PostgresCruiseTest
+com.casms.coreiam.PostgresFleetTest: Tests run: 11, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 11.07 s -- in com.casms.coreiam.PostgresFleetTest
+com.casms.coreiam.PostgresH04HardeningTest: Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 3.921 s -- in com.casms.coreiam.PostgresH04HardeningTest
+com.casms.coreiam.PostgresIamTest: Tests run: 8, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 3.292 s -- in com.casms.coreiam.PostgresIamTest
+com.casms.coreiam.PostgresItineraryFeasibilityTest: Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 4.392 s -- in com.casms.coreiam.PostgresItineraryFeasibilityTest
+com.casms.coreiam.PostgresP031ResidualHardeningTest: Tests run: 5, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 16.23 s -- in com.casms.coreiam.PostgresP031ResidualHardeningTest
+com.casms.coreiam.PostgresP03CruisePlanningCompletionTest: Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 3.868 s -- in com.casms.coreiam.PostgresP03CruisePlanningCompletionTest
+com.casms.coreiam.PostgresP041PassengerIdentityTest: Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 7.994 s -- in com.casms.coreiam.PostgresP041PassengerIdentityTest
+com.casms.coreiam.PostgresP042PassengerWorkspaceTest: Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 9.449 s -- in com.casms.coreiam.PostgresP042PassengerWorkspaceTest
+com.casms.coreiam.PostgresP04WebBookingTest: Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 7.926 s -- in com.casms.coreiam.PostgresP04WebBookingTest
+com.casms.coreiam.PostgresRbacR2Test: Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 4.549 s -- in com.casms.coreiam.PostgresRbacR2Test
+com.casms.coreiam.PostgresRbacRealignmentTest: Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 4.237 s -- in com.casms.coreiam.PostgresRbacRealignmentTest
+com.casms.coreiam.PostgresReportingSettlementTest: Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 11.47 s -- in com.casms.coreiam.PostgresReportingSettlementTest
+com.casms.coreiam.PostgresSc01AndDbFinalTest: Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 8.525 s -- in com.casms.coreiam.PostgresSc01AndDbFinalTest
+com.casms.coreiam.PostgresTripOperationsTest: Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 12.94 s -- in com.casms.coreiam.PostgresTripOperationsTest
+com.casms.coreiam.ShipManifestValidatorTest: Tests run: 5, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.029 s -- in com.casms.coreiam.ShipManifestValidatorTest
+TOTAL: 30 classes, 117 tests, 0 failures, 0 errors, 0 skipped (BUILD SUCCESS)
+=== FLYWAY SCHEMA HISTORY (casms_be01a_dbfinal_fresh_b40) ===
+ installed_rank | version |     description     |     type     | checksum  | success 
+----------------+---------+---------------------+--------------+-----------+---------
+              1 | 40      | casms core baseline | SQL_BASELINE | -79344254 | t
+(1 row)
+
