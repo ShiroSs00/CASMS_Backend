@@ -327,7 +327,6 @@
 | GET | /api/admin/suppliers/lookup | SC-BE04: Minimal ADMIN supplier lookup | [SC01](SC01_STRUCTURED_CONDITIONS_AND_DISCOVERY.md) |
 | GET | /api/ships/{id}/model-cabin-candidates | SC-BE05: Model cabin candidates | [SC01](SC01_STRUCTURED_CONDITIONS_AND_DISCOVERY.md) |
 | GET | /api/pos-device-types | SC-BE06: POS device type reference vocabulary | [SC01](SC01_STRUCTURED_CONDITIONS_AND_DISCOVERY.md) |
-| POST | /api/route-legs/estimate | SC-BE07: Read-only maritime route distance & travel-time planning estimate | [SC01](SC01_STRUCTURED_CONDITIONS_AND_DISCOVERY.md) |
 | POST | /api/ops/weather-monitoring/run | SC-BE08: OPS bounded horizon weather monitoring sweep | [SC01](SC01_STRUCTURED_CONDITIONS_AND_DISCOVERY.md) |
 | GET | /api/ops/weather-bulletins | SC-BE08: List official weather bulletins (OPS) | [SC01](SC01_STRUCTURED_CONDITIONS_AND_DISCOVERY.md) |
 | POST | /api/ops/weather-bulletins | SC-BE08: Record official weather bulletin manual ingestion (OPS) | [SC01](SC01_STRUCTURED_CONDITIONS_AND_DISCOVERY.md) |
@@ -335,3 +334,13 @@
 | GET | /api/ops/weather-alerts | SC-BE08: Paginated OPS weather alert inbox | [SC01](SC01_STRUCTURED_CONDITIONS_AND_DISCOVERY.md) |
 | POST | /api/ops/weather-alerts/{id}/acknowledge | SC-BE08: Acknowledge OPS weather alert | [SC01](SC01_STRUCTURED_CONDITIONS_AND_DISCOVERY.md) |
 | POST | /api/cruises/{id}/weather-reschedule-preview | SC-BE08: Read-only OPS weather rescheduling preview | [SC01](SC01_STRUCTURED_CONDITIONS_AND_DISCOVERY.md) |
+| GET | /api/ops/weather-alerts/{id}/history | SC01-C: Append-only weather alert lifecycle history (OPS) | [SC01](SC01_STRUCTURED_CONDITIONS_AND_DISCOVERY.md) |
+| POST | /api/ops/weather-alerts/{id}/review | SC01-C: Record substantive OPS review decision on weather alert | [SC01](SC01_STRUCTURED_CONDITIONS_AND_DISCOVERY.md) |
+
+| PATCH | /api/ships/{id}/planning-speed | SC01-F: OPS sourced nominal cruising speed governance | [SC01](SC01_STRUCTURED_CONDITIONS_AND_DISCOVERY.md) |
+| POST | /api/itinerary/legs/preview | SC01-F: Read-only pre-save & draft earliest/recommended arrival preview | [SC01](SC01_STRUCTURED_CONDITIONS_AND_DISCOVERY.md) |
+| GET | /api/cruises/{id}/operational-timeline | SC01-F: 3-layer approved/estimated/actual port timeline & activity warnings | [SC01](SC01_STRUCTURED_CONDITIONS_AND_DISCOVERY.md) |
+| POST | /api/cruises/{id}/timing-incidents | SC01-F: Record voyage timing incident (assigned STAFF_MANAGER / OPS) | [SC01](SC01_STRUCTURED_CONDITIONS_AND_DISCOVERY.md) |
+| PATCH | /api/cruises/{id}/timing-incidents/{incidentId} | SC01-F: Update or resolve voyage timing incident | [SC01](SC01_STRUCTURED_CONDITIONS_AND_DISCOVERY.md) |
+| POST | /api/cruises/{id}/operational-estimates/preview | SC01-F: Read-only ETD/ETA projection & activity impact preview | [SC01](SC01_STRUCTURED_CONDITIONS_AND_DISCOVERY.md) |
+| POST | /api/cruises/{id}/operational-estimates | SC01-F: Staff-confirmed ETD/ETA commit (strict activity immutability) | [SC01](SC01_STRUCTURED_CONDITIONS_AND_DISCOVERY.md) |

@@ -415,9 +415,11 @@ class PassengerWorkspaceService {
         List<TripStopSchedule> out = new ArrayList<>();
         for (var s : stops) {
             UUID stopId = uuid(s, "id");
+            Instant plannedArr = instant(s, "arrival_at");
+            Instant plannedDep = instant(s, "departure_at");
             var actuals = jdbc.queryForList("""
                     SELECT event_type, actual_at FROM casms_core.actual_stop_event
-                    WHERE cruise_port_id = ?
+                    WHERE cruise_port_id = ? AND is_canonical = true
                     ORDER BY actual_at ASC
                     """, stopId);
             Instant actArr = null, actDep = null;
@@ -426,12 +428,40 @@ class PassengerWorkspaceService {
                 if ("ACTUAL_ARRIVAL".equals(et)) actArr = instant(a, "actual_at");
                 if ("ACTUAL_DEPARTURE".equals(et)) actDep = instant(a, "actual_at");
             }
+            var estRows = jdbc.queryForList("""
+                    SELECT estimated_arrival_at, estimated_departure_at, public_safe_reason, recorded_at
+                    FROM casms_core.operational_stop_estimate
+                    WHERE cruise_port_id = ? AND is_current = true
+                    LIMIT 1
+                    """, stopId);
+            Instant estArr = null, estDep = null, estUpdatedAt = null;
+            String publicSafeMsg = null;
+            if (!estRows.isEmpty()) {
+                var e = estRows.getFirst();
+                estArr = instant(e, "estimated_arrival_at");
+                estDep = instant(e, "estimated_departure_at");
+                publicSafeMsg = string(e, "public_safe_reason");
+                estUpdatedAt = instant(e, "recorded_at");
+            }
+            Instant effArr = actArr != null ? actArr : (estArr != null ? estArr : plannedArr);
+            Instant effDep = actDep != null ? actDep : (estDep != null ? estDep : plannedDep);
+            int delayMin = (int) java.time.Duration.between(plannedArr, effArr).toMinutes();
             String actualStatus = (actArr != null || actDep != null) ? "RECORDED" : "NOT_RECORDED";
+            String timingStatus;
+            if (actArr != null || actDep != null) {
+                timingStatus = delayMin > 0 ? "ACTUAL_DELAYED" : "ACTUAL_RECORDED";
+            } else if (!estRows.isEmpty() && delayMin > 0) {
+                timingStatus = "DELAYED_ESTIMATE";
+            } else {
+                timingStatus = "ON_SCHEDULE";
+            }
             out.add(new TripStopSchedule(
                     integer(s, "seq"), string(s, "port_code"), string(s, "port_name"),
-                    string(s, "country_code"), instant(s, "arrival_at"), instant(s, "departure_at"),
+                    string(s, "country_code"), plannedArr, plannedDep,
                     instant(s, "earliest_disembark_at"), instant(s, "all_aboard_deadline_at"),
-                    actualStatus, actArr, actDep));
+                    actualStatus, actArr, actDep,
+                    estArr, estDep, effArr, effDep,
+                    timingStatus, delayMin, publicSafeMsg, estUpdatedAt));
         }
         return out;
     }

@@ -135,6 +135,11 @@ class ItineraryService {
         int travel = positive(body.confirmedTravelMinutes());
         int buffer = body.planningBufferMinutes() == null ? 0 : body.planningBufferMinutes();
         if (buffer < 0) throw error(BAD_REQUEST);
+        String bufClass = body.bufferClassification() == null || body.bufferClassification().isBlank()
+                ? "MANDATORY" : body.bufferClassification().trim().toUpperCase();
+        if (!List.of("MANDATORY", "OPTIONAL").contains(bufClass)) throw error(BAD_REQUEST);
+        int optReserve = body.optionalReserveMinutes() == null ? 0 : body.optionalReserveMinutes();
+        if (optReserve < 0) throw error(BAD_REQUEST);
         if (body.distanceNauticalMiles() != null && body.distanceNauticalMiles().compareTo(BigDecimal.ZERO) <= 0) {
             throw error(BAD_REQUEST);
         }
@@ -160,15 +165,120 @@ class ItineraryService {
         store.jdbc.update("""
                 INSERT INTO casms_core.route_leg_version(
                     id, origin_port_id, destination_port_id, ship_model_version_id, ship_id,
-                    version, confirmed_travel_minutes, planning_buffer_minutes, distance_nautical_miles,
+                    version, confirmed_travel_minutes, planning_buffer_minutes, buffer_classification,
+                    optional_reserve_minutes, distance_nautical_miles,
                     effective_from, effective_to, status, source_reference, confirmed_by_external,
                     confirmed_at, created_by)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, id, originId, destId, body.shipModelVersionId(), body.shipId(),
-                nextVersion, travel, buffer, body.distanceNauticalMiles(),
+                nextVersion, travel, buffer, bufClass, optReserve, body.distanceNauticalMiles(),
                 Date.valueOf(effFrom), Date.valueOf(effTo), status, sourceRef, confirmedByExt,
                 Timestamp.from(confirmedAt), actor.id());
         return loadRouteLegView(id);
+    }
+
+    /**
+     * SC01-F: Read-only pre-save & draft leg planning preview for CRUISE_MANAGER (and OPS read-only).
+     * Works BEFORE a cruise ID exists (creation wizard) and reuses the single canonical
+     * ItineraryFeasibilityEngine.evaluateLeg() calculator — zero duplicate math, zero temporary voyage.
+     */
+    @Transactional(readOnly = true)
+    DraftLegsPreviewResponse previewDraftLegs(CorePrincipal actor, DraftLegsPreviewRequest body) {
+        store.authorize(actor, CRUISE_MANAGER, OPERATIONS_MANAGER);
+        required(body);
+        UUID shipId = required(body.shipId());
+        if (body.stops() == null || body.stops().size() < 2) {
+            throw error(BAD_REQUEST);
+        }
+        if (body.cruiseId() != null) {
+            var cruise = store.one("SELECT id, created_by, status FROM casms_core.cruise WHERE id = ?", body.cruiseId());
+            if (actor.role() == CRUISE_MANAGER) {
+                boolean assigned = Boolean.TRUE.equals(store.jdbc.queryForObject("""
+                        SELECT EXISTS (
+                            SELECT 1 FROM casms_core.cruise_manager
+                            WHERE cruise_id = ? AND user_id = ? AND effective_to IS NULL
+                        )
+                        """, Boolean.class, body.cruiseId(), actor.id()));
+                if (!assigned && !actor.id().equals(uuid(cruise, "created_by"))) {
+                    throw error(FORBIDDEN);
+                }
+            }
+        }
+        var shipRow = store.one("""
+                SELECT id, model_version_id, status, max_speed_knots, max_speed_source,
+                       cruising_speed_knots, cruising_speed_source
+                FROM casms_core.ship WHERE id = ?
+                """, shipId);
+        if ("DECOMMISSIONED".equals(string(shipRow, "status"))) {
+            throw error(CONFLICT);
+        }
+        UUID modelVersionId = uuid(shipRow, "model_version_id");
+        BigDecimal maxSpeed = (BigDecimal) shipRow.get("max_speed_knots");
+        String maxSource = string(shipRow, "max_speed_source");
+        BigDecimal cruisingSpeed = (BigDecimal) shipRow.get("cruising_speed_knots");
+        String cruisingSource = string(shipRow, "cruising_speed_source");
+
+        var sortedStops = new ArrayList<>(body.stops());
+        sortedStops.sort(Comparator.comparingInt(DraftStopInput::seq));
+        for (int idx = 0; idx < sortedStops.size(); idx++) {
+            DraftStopInput s = sortedStops.get(idx);
+            if (s.seq() != idx + 1 || s.portId() == null || s.departureAt() == null) {
+                throw error(BAD_REQUEST);
+            }
+            store.one("SELECT id FROM casms_core.port WHERE id = ?", s.portId());
+        }
+
+        Map<String, UUID> explicitPin = new LinkedHashMap<>();
+        if (body.legs() != null) {
+            for (var pin : body.legs()) {
+                if (pin.routeLegVersionId() != null) {
+                    explicitPin.put(pin.fromStopSeq() + "->" + pin.toStopSeq(), pin.routeLegVersionId());
+                }
+            }
+        }
+
+        List<MaterializedLegPreview> legPreviews = new ArrayList<>();
+        List<FeasibilityIssue> allIssues = new ArrayList<>();
+        for (int i = 0; i < sortedStops.size() - 1; i++) {
+            DraftStopInput from = sortedStops.get(i);
+            DraftStopInput to = sortedStops.get(i + 1);
+            UUID pinId = explicitPin.get(from.seq() + "->" + to.seq());
+            LocalDate depDate = from.departureAt().atZone(VN_ZONE).toLocalDate();
+            RouteSpec route = pinId != null
+                    ? loadRouteSpecOrNull(pinId)
+                    : findBestRoute(from.portId(), to.portId(), shipId, modelVersionId, depDate);
+            // If manager has not yet picked planned arrival for stop B, evaluate using departure+1s sentinel?
+            // No: if arrivalAt is null, still compute earliestArrivalAt & recommendedArrivalAt cleanly without fake selection!
+            Instant plannedArr = to.arrivalAt() != null ? to.arrivalAt() : from.departureAt().plusSeconds(86400L * 365L);
+            var ev = ItineraryFeasibilityEngine.evaluateLeg(
+                    null, i + 1, from.portId(), to.portId(), from.portId(), to.portId(),
+                    from.departureAt(), plannedArr, route, shipId, modelVersionId,
+                    maxSpeed, maxSource, cruisingSpeed, cruisingSource, true);
+            List<FeasibilityIssue> legIssues = to.arrivalAt() == null
+                    ? ev.issues().stream().filter(iss -> !"ARRIVAL_EARLIER_THAN_RECOMMENDED".equals(iss.code())).toList()
+                    : ev.issues();
+            allIssues.addAll(legIssues);
+            legPreviews.add(new MaterializedLegPreview(
+                    i + 1, from.seq(), to.seq(), from.portId(), to.portId(),
+                    ev.routeLegVersionId(), ev.plannedDepartureAt(),
+                    to.arrivalAt(),
+                    ev.confirmedTravelMinutes(), ev.planningBufferMinutes(),
+                    ev.mandatoryBufferMinutes(), ev.optionalReserveMinutes(),
+                    ev.requiredSailingMinutes(), ev.minimumTravelMinutes(), ev.recommendedTravelMinutes(),
+                    ev.planningEarliestArrivalAt(), ev.earliestArrivalAt(), ev.recommendedArrivalAt(),
+                    to.arrivalAt() == null ? 0L : ev.allocatedSailingMinutes(),
+                    to.arrivalAt() == null ? null : ev.slackMinutes(),
+                    ev.confirmedDistanceNauticalMiles(), ev.vesselMaxSpeedKnots(),
+                    ev.vesselCruisingSpeedKnots(), ev.cruisingSpeedSource(),
+                    ev.requiredAverageSpeedKnots(), ev.status(), legIssues));
+        }
+        FeasibilityStatus overall = allIssues.stream().anyMatch(i -> i.severity() == IssueSeverity.BLOCKER)
+                ? FeasibilityStatus.BLOCKED
+                : (allIssues.stream().anyMatch(i -> i.severity() == IssueSeverity.UNKNOWN)
+                        ? FeasibilityStatus.UNKNOWN : FeasibilityStatus.FEASIBLE);
+        return new DraftLegsPreviewResponse(
+                body.cruiseId(), shipId, modelVersionId, maxSpeed, maxSource,
+                cruisingSpeed, cruisingSource, overall, legPreviews, allIssues);
     }
 
     @Transactional
@@ -1135,12 +1245,37 @@ class ItineraryService {
                 "SELECT revision FROM casms_core.cruise WHERE id = ?", Long.class, cruiseId);
         CruiseRevisionResponseAdvice.recordCommittedRevision(afterRev);
 
-        // 7. Invalidate previous weather reviews (ITX-09: schedule change marks reviews NEEDS_RE_REVIEW)
+        // 7. Invalidate previous weather reviews & supersede old-revision weather alerts (ITX-09 + SC01-C)
         store.jdbc.update("""
                 UPDATE casms_core.weather_review
                 SET review_status = 'NEEDS_RE_REVIEW'
                 WHERE cruise_id = ? AND review_status = 'REVIEWED'
                 """, cruiseId);
+        var oldAlerts = store.jdbc.queryForList("""
+                SELECT id, alert_revision, review_priority, material_hash, affected_starts_at, affected_ends_at
+                FROM casms_core.weather_alert
+                WHERE cruise_id = ? AND cruise_schedule_revision < ?
+                  AND alert_status IN ('OPEN', 'ACKNOWLEDGED', 'REVIEW_REQUIRED')
+                """, cruiseId, afterRev);
+        Instant supersededNow = clock.now();
+        for (var oa : oldAlerts) {
+            UUID aId = uuid(oa, "id");
+            int nextAlertRev = integer(oa, "alert_revision") + 1;
+            store.jdbc.update("""
+                    UPDATE casms_core.weather_alert
+                    SET alert_status = 'SUPERSEDED', superseded_at = ?, alert_revision = ?, updated_at = ?
+                    WHERE id = ?
+                    """, Timestamp.from(supersededNow), nextAlertRev, Timestamp.from(supersededNow), aId);
+            store.jdbc.update("""
+                    INSERT INTO casms_core.weather_alert_history(
+                        alert_id, cruise_id, alert_revision, event_type, alert_status, review_priority,
+                        material_hash, affected_starts_at, affected_ends_at, actor_id, note, recorded_at)
+                    VALUES (?, ?, ?, 'SUPERSEDED', 'SUPERSEDED', ?, ?, ?, ?, ?, ?, ?)
+                    """, aId, cruiseId, nextAlertRev, string(oa, "review_priority"),
+                    string(oa, "material_hash"), oa.get("affected_starts_at"), oa.get("affected_ends_at"),
+                    actor.id(), "Lịch trình chuyển sang revision " + afterRev + "; cảnh báo cũ được đánh dấu SUPERSEDED.",
+                    Timestamp.from(supersededNow));
+        }
 
         // 8. Record itinerary_change_audit
         var afterSnapshot = loadCruiseStopDetails(cruiseId);
@@ -1769,134 +1904,6 @@ class ItineraryService {
         return peak;
     }
 
-    // --- 5B. SC-BE07 Maritime Route Distance & Travel-Time Estimation (Read-Only Planning Preview) ---
-
-    @Transactional(readOnly = true)
-    RouteLegEstimateResponse estimateRouteLeg(CorePrincipal actor, RouteLegEstimateRequest body) {
-        store.authorize(actor, OPERATIONS_MANAGER, CRUISE_MANAGER, ACTIVITY_SERVICE_MANAGER, SHIP_MANAGER);
-        required(body);
-        UUID originId = required(body.originPortId());
-        UUID destId = required(body.destinationPortId());
-        if (originId.equals(destId)) throw error(BAD_REQUEST);
-        var orig = store.one("SELECT id, code, latitude, longitude, status FROM casms_core.port WHERE id = ?", originId);
-        var dest = store.one("SELECT id, code, latitude, longitude, status FROM casms_core.port WHERE id = ?", destId);
-
-        int bufferMinutes = body.planningBufferMinutes() == null ? 0 : body.planningBufferMinutes();
-        if (bufferMinutes < 0 || bufferMinutes > 1440) throw error(BAD_REQUEST);
-
-        UUID shipId = body.shipId();
-        UUID modelVersionId = body.modelVersionId();
-        BigDecimal speedKnots = null;
-        String speedSource = "UNAVAILABLE";
-        List<String> caveats = new ArrayList<>();
-
-        if (shipId != null) {
-            var ship = store.one("SELECT id, model_version_id, cruising_speed_knots, cruising_speed_source FROM casms_core.ship WHERE id = ?", shipId);
-            if (modelVersionId == null) modelVersionId = uuid(ship, "model_version_id");
-            if (ship.get("cruising_speed_knots") != null) {
-                speedKnots = (BigDecimal) ship.get("cruising_speed_knots");
-                speedSource = string(ship, "cruising_speed_source") != null
-                        ? "SHIP_PLANNING_SPEED:" + string(ship, "cruising_speed_source")
-                        : "SHIP_PLANNING_SPEED";
-            }
-        }
-        if (speedKnots == null && body.hypotheticalSpeedKnots() != null) {
-            if (body.hypotheticalSpeedKnots().compareTo(BigDecimal.ZERO) <= 0
-                    || body.hypotheticalSpeedKnots().compareTo(BigDecimal.valueOf(60)) > 0) {
-                throw error(BAD_REQUEST);
-            }
-            speedKnots = body.hypotheticalSpeedKnots();
-            speedSource = "REQUEST_HYPOTHETICAL_SPEED";
-            caveats.add("Tốc độ hành trình lấy từ giả định tạm thời của người dùng, không phải hồ sơ tàu đã xác nhận.");
-        }
-        if (speedKnots == null) {
-            caveats.add("Chưa có tốc độ hành trình lập kế hoạch (cruisingSpeedKnots) trên tàu; không tự bịa hiệu năng tàu.");
-        }
-
-        LocalDate onDate = body.intendedDate() != null
-                ? body.intendedDate()
-                : (body.departureAt() != null ? body.departureAt().atZone(VN_ZONE).toLocalDate() : clock.now().atZone(VN_ZONE).toLocalDate());
-        RouteSpec confirmed = findBestRoute(originId, destId, shipId, modelVersionId, onDate);
-
-        BigDecimal distanceNm = null;
-        String distanceSource = "UNAVAILABLE";
-        String coverageStatus = "UNAVAILABLE";
-
-        // Priority 1: Applicable OPS-confirmed directional route_leg_version distance
-        if (confirmed != null) {
-            var rRow = store.one("SELECT distance_nautical_miles FROM casms_core.route_leg_version WHERE id = ?", confirmed.routeLegVersionId());
-            if (rRow.get("distance_nautical_miles") != null) {
-                distanceNm = (BigDecimal) rRow.get("distance_nautical_miles");
-                distanceSource = "CONFIRMED_ROUTE_LEG:" + confirmed.routeLegVersionId();
-                coverageStatus = "VERIFIED_MARITIME_DISTANCE";
-            }
-        }
-        // Priority 2: Operator-supplied sourced maritime distance
-        if (distanceNm == null && body.operatorDistanceNauticalMiles() != null) {
-            if (body.operatorDistanceNauticalMiles().compareTo(BigDecimal.ZERO) <= 0
-                    || body.operatorDistanceNauticalMiles().compareTo(BigDecimal.valueOf(20000)) > 0) {
-                throw error(BAD_REQUEST);
-            }
-            distanceNm = body.operatorDistanceNauticalMiles();
-            String src = optional(body.operatorDistanceSource(), 200);
-            distanceSource = src != null ? "OPERATOR_SUPPLIED_DISTANCE:" + src : "OPERATOR_SUPPLIED_DISTANCE";
-            coverageStatus = "OPERATOR_SUPPLIED_DISTANCE";
-            caveats.add("Khoảng cách do điều hành cung cấp theo nguồn bên ngoài; vẫn cần xác nhận route_leg_version trước khi duyệt chuyến.");
-        }
-        // Priority 3: Geographic Haversine lower-bound reference ONLY (never confirmed sailing distance)
-        if (distanceNm == null && orig.get("latitude") != null && orig.get("longitude") != null
-                && dest.get("latitude") != null && dest.get("longitude") != null) {
-            distanceNm = haversineNauticalMiles(
-                    (BigDecimal) orig.get("latitude"), (BigDecimal) orig.get("longitude"),
-                    (BigDecimal) dest.get("latitude"), (BigDecimal) dest.get("longitude"));
-            if (distanceNm.compareTo(BigDecimal.ZERO) > 0) {
-                distanceSource = "GEOGRAPHIC_LOWER_BOUND_REFERENCE_ONLY";
-                coverageStatus = "GEOGRAPHIC_LOWER_BOUND_ONLY";
-                caveats.add("Khoảng cách đường chim bay địa lý (Haversine) chỉ dùng tham khảo cận dưới, KHÔNG phải hải trình khả thủy và KHÔNG đủ điều kiện phê duyệt tuyến.");
-            } else {
-                distanceNm = null;
-            }
-        }
-        if (distanceNm == null) {
-            caveats.add("Chưa có hải trình được xác nhận, khoảng cách do điều hành cung cấp hoặc tọa độ cảng.");
-        }
-
-        Integer estimatedSailingMinutes = null;
-        Instant earliestArrival = null;
-        if (distanceNm != null && speedKnots != null) {
-            BigDecimal exactMinutes = distanceNm
-                    .divide(speedKnots, 10, java.math.RoundingMode.HALF_UP)
-                    .multiply(BigDecimal.valueOf(60));
-            estimatedSailingMinutes = exactMinutes.setScale(0, java.math.RoundingMode.CEILING).intValueExact();
-            if (body.departureAt() != null) {
-                earliestArrival = body.departureAt().plusSeconds((estimatedSailingMinutes.longValue() + bufferMinutes) * 60L);
-            }
-        }
-
-        String authorityStatus = confirmed != null ? "CONFIRMED_AVAILABLE_ESTIMATE_SUPPLEMENTAL" : "ESTIMATED_NOT_CONFIRMED";
-        caveats.add("Kết quả ước lượng chỉ hỗ trợ lập kế hoạch (ESTIMATED), không tự động tạo/xác nhận route_leg_version và không thay thế quyết định hàng hải.");
-
-        return new RouteLegEstimateResponse(
-                originId, string(orig, "code"), destId, string(dest, "code"),
-                confirmed != null ? confirmed.routeLegVersionId() : null,
-                confirmed != null ? confirmed.confirmedTravelMinutes() : null,
-                confirmed != null ? confirmed.planningBufferMinutes() : null,
-                authorityStatus, coverageStatus,
-                distanceNm, distanceSource, speedKnots, speedSource,
-                estimatedSailingMinutes, bufferMinutes, earliestArrival, List.copyOf(caveats));
-    }
-
-    private static BigDecimal haversineNauticalMiles(BigDecimal lat1, BigDecimal lon1, BigDecimal lat2, BigDecimal lon2) {
-        double rNm = 3440.065;
-        double dLat = Math.toRadians(lat2.doubleValue() - lat1.doubleValue());
-        double dLon = Math.toRadians(lon2.doubleValue() - lon1.doubleValue());
-        double a = Math.sin(dLat / 2) * Math.sin(dLat / 2)
-                + Math.cos(Math.toRadians(lat1.doubleValue())) * Math.cos(Math.toRadians(lat2.doubleValue()))
-                * Math.sin(dLon / 2) * Math.sin(dLon / 2);
-        double c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-        return BigDecimal.valueOf(rNm * c).setScale(2, java.math.RoundingMode.HALF_UP);
-    }
-
     // --- 6. Weather Reference & Human Review (ITX-09) ---
 
     @Transactional(readOnly = true)
@@ -2035,7 +2042,7 @@ class ItineraryService {
                 || ("CANCELLED".equals(st) && cruise.get("approved_at") != null);
     }
 
-    /** HITX-06: Freeze route applicability & shore offering terms onto approved cruise snapshots. */
+    /** HITX-06 + SC01-A: Freeze route applicability, distance, verified max speed & shore terms onto approved cruise snapshots. */
     void snapshotApprovedItinerary(UUID cruiseId) {
         store.jdbc.update("""
                 UPDATE casms_core.cruise_leg cl
@@ -2046,9 +2053,13 @@ class ItineraryService {
                     route_model_version_id_snapshot = r.ship_model_version_id,
                     confirmed_duration_minutes_snapshot = coalesce(cl.confirmed_duration_minutes_snapshot, r.confirmed_travel_minutes),
                     buffer_minutes_snapshot = coalesce(cl.buffer_minutes_snapshot, r.planning_buffer_minutes),
-                    provenance_snapshot = coalesce(cl.provenance_snapshot, r.source_reference || ' [' || r.confirmed_by_external || ']')
-                FROM casms_core.route_leg_version r
-                WHERE cl.cruise_id = ? AND cl.route_leg_version_id = r.id
+                    provenance_snapshot = coalesce(cl.provenance_snapshot, r.source_reference || ' [' || r.confirmed_by_external || ']'),
+                    distance_nautical_miles_snapshot = coalesce(cl.distance_nautical_miles_snapshot, r.distance_nautical_miles),
+                    ship_max_speed_knots_snapshot = coalesce(cl.ship_max_speed_knots_snapshot, s.max_speed_knots),
+                    ship_max_speed_source_snapshot = coalesce(cl.ship_max_speed_source_snapshot, s.max_speed_source)
+                FROM casms_core.route_leg_version r, casms_core.cruise c
+                JOIN casms_core.ship s ON s.id = c.ship_id
+                WHERE cl.cruise_id = ? AND c.id = cl.cruise_id AND cl.route_leg_version_id = r.id
                 """, cruiseId);
         store.jdbc.update("""
                 UPDATE casms_core.cruise_offering co
@@ -2084,8 +2095,13 @@ class ItineraryService {
                 .map(lv -> new LegEvaluation(
                         lv.id(), lv.seq(), lv.fromStopId(), lv.toStopId(), lv.fromPortId(), lv.toPortId(),
                         lv.routeLegVersionId(), lv.plannedDepartureAt(), lv.plannedArrivalAt(),
-                        lv.confirmedDurationMinutesSnapshot(), lv.bufferMinutesSnapshot(), lv.requiredSailingMinutes(),
-                        lv.planningEarliestArrivalAt(), lv.allocatedSailingMinutes(), lv.slackMinutes(),
+                        lv.confirmedDurationMinutesSnapshot(), lv.bufferMinutesSnapshot(),
+                        lv.mandatoryBufferMinutes(), lv.optionalReserveMinutes(),
+                        lv.requiredSailingMinutes(), lv.minimumTravelMinutes(), lv.recommendedTravelMinutes(),
+                        lv.planningEarliestArrivalAt(), lv.earliestArrivalAt(), lv.recommendedArrivalAt(),
+                        lv.allocatedSailingMinutes(), lv.slackMinutes(),
+                        lv.confirmedDistanceNauticalMiles(), lv.vesselMaxSpeedKnots(),
+                        lv.vesselCruisingSpeedKnots(), lv.cruisingSpeedSource(), lv.requiredAverageSpeedKnots(),
                         lv.status(), lv.issues())).toList();
 
         return ItineraryFeasibilityEngine.evaluateItineraryGraph(cruiseId, stops, legs, scopeCountry, dep, ret);
@@ -2119,6 +2135,11 @@ class ItineraryService {
     }
 
     List<CruiseLegView> evaluatePersistedLegs(UUID cruiseId, UUID shipId, UUID modelVersionId, boolean approvedSnapshotMode) {
+        var shipRow = store.one("SELECT max_speed_knots, max_speed_source, cruising_speed_knots, cruising_speed_source FROM casms_core.ship WHERE id = ?", shipId);
+        BigDecimal liveMaxSpeed = (BigDecimal) shipRow.get("max_speed_knots");
+        String liveMaxSource = string(shipRow, "max_speed_source");
+        BigDecimal liveCruisingSpeed = (BigDecimal) shipRow.get("cruising_speed_knots");
+        String liveCruisingSource = string(shipRow, "cruising_speed_source");
         var rows = store.jdbc.queryForList("""
                 SELECT cl.*, fp.code AS from_code, tp.code AS to_code
                 FROM casms_core.cruise_leg cl
@@ -2134,6 +2155,8 @@ class ItineraryService {
             Instant pDep = instant(r, "planned_departure_at");
             Instant pArr = instant(r, "planned_arrival_at");
             RouteSpec spec = null;
+            BigDecimal evalMaxSpeed = liveMaxSpeed;
+            String evalMaxSource = liveMaxSource;
             if (routeId != null) {
                 Integer snapDur = intOrNull(r, "confirmed_duration_minutes_snapshot");
                 Integer snapBuf = intOrNull(r, "buffer_minutes_snapshot");
@@ -2144,24 +2167,36 @@ class ItineraryService {
                         : ((Date) r.get("route_effective_to_snapshot")).toLocalDate();
                 if (approvedSnapshotMode && snapDur != null && snapBuf != null
                         && snapStatus != null && snapFrom != null && snapTo != null) {
-                    // HITX-06: Approved cruise reads strictly from its frozen route snapshot!
+                    // HITX-06 + SC01-A: Approved cruise reads strictly from its frozen route & max-speed snapshot!
                     spec = new RouteSpec(routeId, uuid(r, "from_port_id"), uuid(r, "to_port_id"),
                             uuid(r, "route_model_version_id_snapshot"), uuid(r, "route_ship_id_snapshot"),
                             1, snapDur, snapBuf, snapFrom, snapTo, snapStatus,
-                            string(r, "provenance_snapshot"), "SNAPSHOT");
+                            string(r, "provenance_snapshot"), "SNAPSHOT",
+                            (BigDecimal) r.get("distance_nautical_miles_snapshot"));
+                    evalMaxSpeed = (BigDecimal) r.get("ship_max_speed_knots_snapshot");
+                    evalMaxSource = string(r, "ship_max_speed_source_snapshot");
                 } else {
                     spec = loadRouteSpecOrNull(routeId);
                 }
             }
             LegEvaluation ev = ItineraryFeasibilityEngine.evaluateLeg(
                     legId, integer(r, "seq"), uuid(r, "from_stop_id"), uuid(r, "to_stop_id"),
-                    uuid(r, "from_port_id"), uuid(r, "to_port_id"), pDep, pArr, spec, shipId, modelVersionId);
+                    uuid(r, "from_port_id"), uuid(r, "to_port_id"), pDep, pArr, spec, shipId, modelVersionId,
+                    evalMaxSpeed, evalMaxSource,
+                    approvedSnapshotMode ? null : liveCruisingSpeed,
+                    approvedSnapshotMode ? null : liveCruisingSource,
+                    !approvedSnapshotMode);
             out.add(new CruiseLegView(
                     legId, ev.seq(), ev.fromStopId(), ev.toStopId(),
                     ev.fromPortId(), string(r, "from_code"), ev.toPortId(), string(r, "to_code"),
                     ev.routeLegVersionId(), ev.confirmedTravelMinutes(), ev.planningBufferMinutes(),
-                    ev.requiredSailingMinutes(), ev.plannedDepartureAt(), ev.plannedArrivalAt(),
-                    ev.planningEarliestArrivalAt(), ev.allocatedSailingMinutes(), ev.slackMinutes(),
+                    ev.mandatoryBufferMinutes(), ev.optionalReserveMinutes(),
+                    ev.requiredSailingMinutes(), ev.minimumTravelMinutes(), ev.recommendedTravelMinutes(),
+                    ev.plannedDepartureAt(), ev.plannedArrivalAt(),
+                    ev.planningEarliestArrivalAt(), ev.earliestArrivalAt(), ev.recommendedArrivalAt(),
+                    ev.allocatedSailingMinutes(), ev.slackMinutes(),
+                    ev.confirmedDistanceNauticalMiles(), ev.vesselMaxSpeedKnots(),
+                    ev.vesselCruisingSpeedKnots(), ev.cruisingSpeedSource(), ev.requiredAverageSpeedKnots(),
                     string(r, "provenance_snapshot"), ev.status(), ev.issues()));
         }
         return out;
@@ -2250,6 +2285,11 @@ class ItineraryService {
                 }
             }
         }
+        var candShipRow = store.one("SELECT max_speed_knots, max_speed_source, cruising_speed_knots, cruising_speed_source FROM casms_core.ship WHERE id = ?", shipId);
+        BigDecimal candMaxSpeed = (BigDecimal) candShipRow.get("max_speed_knots");
+        String candMaxSource = string(candShipRow, "max_speed_source");
+        BigDecimal candCruisingSpeed = (BigDecimal) candShipRow.get("cruising_speed_knots");
+        String candCruisingSource = string(candShipRow, "cruising_speed_source");
         for (int i = 0; i < candidateStops.size() - 1; i++) {
             var from = candidateStops.get(i);
             var to = candidateStops.get(i + 1);
@@ -2261,13 +2301,19 @@ class ItineraryService {
             var ev = ItineraryFeasibilityEngine.evaluateLeg(
                     null, i + 1, from.id() != null ? from.id() : from.portId(),
                     to.id() != null ? to.id() : to.portId(), from.portId(), to.portId(),
-                    from.departureAt(), to.arrivalAt(), route, shipId, modelVersionId);
+                    from.departureAt(), to.arrivalAt(), route, shipId, modelVersionId,
+                    candMaxSpeed, candMaxSource, candCruisingSpeed, candCruisingSource, true);
             issues.addAll(ev.issues());
             candidateLegs.add(new MaterializedLegPreview(
                     i + 1, from.seq(), to.seq(), from.portId(), to.portId(), ev.routeLegVersionId(),
                     ev.plannedDepartureAt(), ev.plannedArrivalAt(), ev.confirmedTravelMinutes(),
-                    ev.planningBufferMinutes(), ev.requiredSailingMinutes(), ev.planningEarliestArrivalAt(),
-                    ev.allocatedSailingMinutes(), ev.slackMinutes(), ev.status(), ev.issues()));
+                    ev.planningBufferMinutes(), ev.mandatoryBufferMinutes(), ev.optionalReserveMinutes(),
+                    ev.requiredSailingMinutes(), ev.minimumTravelMinutes(), ev.recommendedTravelMinutes(),
+                    ev.planningEarliestArrivalAt(), ev.earliestArrivalAt(), ev.recommendedArrivalAt(),
+                    ev.allocatedSailingMinutes(), ev.slackMinutes(),
+                    ev.confirmedDistanceNauticalMiles(), ev.vesselMaxSpeedKnots(),
+                    ev.vesselCruisingSpeedKnots(), ev.cruisingSpeedSource(), ev.requiredAverageSpeedKnots(),
+                    ev.status(), ev.issues()));
         }
 
         // Impact analysis on existing offering_windows linked to stops (KEEP / REMAP / REMOVE)!
@@ -2522,6 +2568,11 @@ class ItineraryService {
                 explicitRouteByPair.put(lg.fromStopSeq() + "->" + lg.toStopSeq(), lg.routeLegVersionId());
             }
         }
+        var shipSpeedRow = store.one("SELECT max_speed_knots, max_speed_source, cruising_speed_knots, cruising_speed_source FROM casms_core.ship WHERE id = ?", shipId);
+        BigDecimal shipMaxSpeed = (BigDecimal) shipSpeedRow.get("max_speed_knots");
+        String shipMaxSource = string(shipSpeedRow, "max_speed_source");
+        BigDecimal shipCruisingSpeed = (BigDecimal) shipSpeedRow.get("cruising_speed_knots");
+        String shipCruisingSource = string(shipSpeedRow, "cruising_speed_source");
         for (int i = 0; i < stopPreviews.size() - 1; i++) {
             var from = stopPreviews.get(i);
             var to = stopPreviews.get(i + 1);
@@ -2532,13 +2583,19 @@ class ItineraryService {
                     : findBestRoute(from.portId(), to.portId(), shipId, modelVersionId, depDate);
             var ev = ItineraryFeasibilityEngine.evaluateLeg(
                     null, i + 1, from.portId(), to.portId(), from.portId(), to.portId(),
-                    from.plannedDepartureAt(), to.plannedArrivalAt(), route, shipId, modelVersionId);
+                    from.plannedDepartureAt(), to.plannedArrivalAt(), route, shipId, modelVersionId,
+                    shipMaxSpeed, shipMaxSource, shipCruisingSpeed, shipCruisingSource, true);
             issues.addAll(ev.issues());
             legPreviews.add(new MaterializedLegPreview(
                     i + 1, from.seq(), to.seq(), from.portId(), to.portId(),
                     ev.routeLegVersionId(), ev.plannedDepartureAt(), ev.plannedArrivalAt(),
-                    ev.confirmedTravelMinutes(), ev.planningBufferMinutes(), ev.requiredSailingMinutes(),
-                    ev.planningEarliestArrivalAt(), ev.allocatedSailingMinutes(), ev.slackMinutes(),
+                    ev.confirmedTravelMinutes(), ev.planningBufferMinutes(),
+                    ev.mandatoryBufferMinutes(), ev.optionalReserveMinutes(),
+                    ev.requiredSailingMinutes(), ev.minimumTravelMinutes(), ev.recommendedTravelMinutes(),
+                    ev.planningEarliestArrivalAt(), ev.earliestArrivalAt(), ev.recommendedArrivalAt(),
+                    ev.allocatedSailingMinutes(), ev.slackMinutes(),
+                    ev.confirmedDistanceNauticalMiles(), ev.vesselMaxSpeedKnots(),
+                    ev.vesselCruisingSpeedKnots(), ev.cruisingSpeedSource(), ev.requiredAverageSpeedKnots(),
                     ev.status(), ev.issues()));
         }
 
@@ -2703,11 +2760,15 @@ class ItineraryService {
     private RouteLegView toRouteLegView(Map<String, Object> r) {
         int travel = integer(r, "confirmed_travel_minutes");
         int buf = integer(r, "planning_buffer_minutes");
+        String bufClass = string(r, "buffer_classification");
+        if (bufClass == null || bufClass.isBlank()) bufClass = "MANDATORY";
+        int optRes = r.get("optional_reserve_minutes") == null ? 0 : integer(r, "optional_reserve_minutes");
+        int mandBuf = "OPTIONAL".equalsIgnoreCase(bufClass) ? 0 : buf;
         return new RouteLegView(
                 uuid(r, "id"), uuid(r, "origin_port_id"), string(r, "origin_code"),
                 uuid(r, "destination_port_id"), string(r, "dest_code"),
                 uuid(r, "ship_model_version_id"), uuid(r, "ship_id"),
-                integer(r, "version"), travel, buf, travel + buf,
+                integer(r, "version"), travel, buf, bufClass, optRes, travel + mandBuf,
                 (BigDecimal) r.get("distance_nautical_miles"),
                 ((Date) r.get("effective_from")).toLocalDate(),
                 ((Date) r.get("effective_to")).toLocalDate(),
@@ -2716,6 +2777,9 @@ class ItineraryService {
     }
 
     private RouteSpec toRouteSpec(Map<String, Object> r) {
+        String bufClass = string(r, "buffer_classification");
+        if (bufClass == null || bufClass.isBlank()) bufClass = "MANDATORY";
+        int optRes = r.get("optional_reserve_minutes") == null ? 0 : integer(r, "optional_reserve_minutes");
         return new RouteSpec(
                 uuid(r, "id"), uuid(r, "origin_port_id"), uuid(r, "destination_port_id"),
                 uuid(r, "ship_model_version_id"), uuid(r, "ship_id"),
@@ -2723,7 +2787,8 @@ class ItineraryService {
                 integer(r, "planning_buffer_minutes"),
                 ((Date) r.get("effective_from")).toLocalDate(),
                 ((Date) r.get("effective_to")).toLocalDate(),
-                string(r, "status"), string(r, "source_reference"), string(r, "confirmed_by_external"));
+                string(r, "status"), string(r, "source_reference"), string(r, "confirmed_by_external"),
+                (BigDecimal) r.get("distance_nautical_miles"), bufClass, optRes);
     }
 
     private PortDetail toPortDetail(Map<String, Object> r) {

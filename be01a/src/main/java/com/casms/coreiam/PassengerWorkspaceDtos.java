@@ -37,7 +37,11 @@ final class PassengerWorkspaceDtos {
             int seq, String portCode, String portName, String countryCode,
             Instant plannedArrivalAt, Instant plannedDepartureAt,
             Instant earliestDisembarkAt, Instant allAboardDeadlineAt,
-            String actualStatus, Instant actualArrivedAt, Instant actualDepartedAt) {}
+            String actualStatus, Instant actualArrivedAt, Instant actualDepartedAt,
+            Instant estimatedArrivalAt, Instant estimatedDepartureAt,
+            Instant effectiveArrivalAt, Instant effectiveDepartureAt,
+            String timingStatus, Integer delayMinutes,
+            String publicSafeMessage, Instant estimateUpdatedAt) {}
 
     record TripOfferingWindowView(
             UUID windowId, int seq, UUID cruisePortId, Instant startsAt, Instant endsAt, int capacity) {}

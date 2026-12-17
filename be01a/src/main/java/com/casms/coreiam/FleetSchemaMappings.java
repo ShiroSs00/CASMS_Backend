@@ -280,6 +280,18 @@ class ShipMapping {
     private BigDecimal cruisingSpeedKnots;
     @Column(name = "cruising_speed_source", length = 200)
     private String cruisingSpeedSource;
+    @Column(name = "cruising_speed_verified_at")
+    private Instant cruisingSpeedVerifiedAt;
+    @Column(name = "cruising_speed_updated_by")
+    private UUID cruisingSpeedUpdatedBy;
+    @Column(name = "cruising_speed_update_reason", length = 500)
+    private String cruisingSpeedUpdateReason;
+    @Column(name = "max_speed_knots", precision = 6, scale = 2)
+    private BigDecimal maxSpeedKnots;
+    @Column(name = "max_speed_source", length = 200)
+    private String maxSpeedSource;
+    @Column(name = "max_speed_verified_at")
+    private Instant maxSpeedVerifiedAt;
 
     protected ShipMapping() {}
 }

@@ -58,12 +58,27 @@ class WeatherMonitoringApi {
         return service.listOpsAlerts(actor, status, priority, cruiseId, from, to, page, size);
     }
 
+    @GetMapping("/ops/weather-alerts/{id}/history")
+    List<WeatherAlertHistoryItem> alertHistory(
+            @AuthenticationPrincipal CorePrincipal actor,
+            @PathVariable UUID id) {
+        return service.listAlertHistory(actor, id);
+    }
+
     @PostMapping("/ops/weather-alerts/{id}/acknowledge")
     WeatherAlertView acknowledgeAlert(
             @AuthenticationPrincipal CorePrincipal actor,
             @PathVariable UUID id,
             @RequestBody(required = false) WeatherAlertAcknowledge body) {
         return service.acknowledgeAlert(actor, id, body);
+    }
+
+    @PostMapping("/ops/weather-alerts/{id}/review")
+    WeatherAlertView reviewAlert(
+            @AuthenticationPrincipal CorePrincipal actor,
+            @PathVariable UUID id,
+            @RequestBody WeatherAlertReviewRequest body) {
+        return service.reviewAlert(actor, id, body);
     }
 
     @PostMapping("/cruises/{id}/weather-reschedule-preview")

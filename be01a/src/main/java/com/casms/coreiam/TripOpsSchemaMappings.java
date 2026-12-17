@@ -179,7 +179,83 @@ class ActualStopEventMapping {
     @Column(name = "operational_note", length = 1000) private String operationalNote;
     @Column(name = "recorded_by", nullable = false) private UUID recordedBy;
     @Column(name = "recorded_at", nullable = false) private Instant recordedAt;
+    @Column(name = "client_event_id") private UUID clientEventId;
+    @Column(name = "supersedes_event_id") private UUID supersedesEventId;
+    @Column(name = "correction_reason", length = 500) private String correctionReason;
+    @Column(name = "event_version", nullable = false) private int eventVersion;
+    @Column(name = "is_canonical", nullable = false) private boolean isCanonical;
+    @Column(name = "exceeds_max_speed_flag", nullable = false) private boolean exceedsMaxSpeedFlag;
+    @Column(name = "discrepancy_note", length = 500) private String discrepancyNote;
     protected ActualStopEventMapping() {}
+}
+
+@Entity
+@Table(schema = "casms_core", name = "voyage_timing_incident")
+class VoyageTimingIncidentMapping {
+    @Id @Column(name = "id", nullable = false) private UUID id;
+    @Column(name = "cruise_id", nullable = false) private UUID cruiseId;
+    @Column(name = "cruise_port_id") private UUID cruisePortId;
+    @Column(name = "cruise_leg_id") private UUID cruiseLegId;
+    @Column(name = "category", nullable = false, length = 32) private String category;
+    @Column(name = "status", nullable = false, length = 24) private String status;
+    @Column(name = "delay_known", nullable = false) private boolean delayKnown;
+    @Column(name = "reported_delay_minutes") private Integer reportedDelayMinutes;
+    @Column(name = "public_safe_summary", length = 500) private String publicSafeSummary;
+    @Column(name = "internal_note", length = 1000) private String internalNote;
+    @Column(name = "occurred_at", nullable = false) private Instant occurredAt;
+    @Column(name = "reported_at", nullable = false) private Instant reportedAt;
+    @Column(name = "resolved_at") private Instant resolvedAt;
+    @Column(name = "reported_by", nullable = false) private UUID reportedBy;
+    @Column(name = "resolved_by") private UUID resolvedBy;
+    @Column(name = "client_request_id") private UUID clientRequestId;
+    @Column(name = "revision", nullable = false) private int revision;
+    @Column(name = "updated_at", nullable = false) private Instant updatedAt;
+    protected VoyageTimingIncidentMapping() {}
+}
+
+@Entity
+@Table(schema = "casms_core", name = "operational_stop_estimate")
+class OperationalStopEstimateMapping {
+    @Id @Column(name = "id", nullable = false) private UUID id;
+    @Column(name = "cruise_id", nullable = false) private UUID cruiseId;
+    @Column(name = "cruise_port_id", nullable = false) private UUID cruisePortId;
+    @Column(name = "incident_id") private UUID incidentId;
+    @Column(name = "estimate_revision", nullable = false) private int estimateRevision;
+    @Column(name = "is_current", nullable = false) private boolean isCurrent;
+    @Column(name = "estimated_arrival_at") private Instant estimatedArrivalAt;
+    @Column(name = "estimated_departure_at") private Instant estimatedDepartureAt;
+    @Column(name = "source_kind", nullable = false, length = 32) private String sourceKind;
+    @Column(name = "applied_delta_minutes") private Integer appliedDeltaMinutes;
+    @Column(name = "base_revision") private Integer baseRevision;
+    @Column(name = "public_safe_reason", length = 500) private String publicSafeReason;
+    @Column(name = "internal_note", length = 1000) private String internalNote;
+    @Column(name = "client_request_id") private UUID clientRequestId;
+    @Column(name = "recorded_by", nullable = false) private UUID recordedBy;
+    @Column(name = "recorded_at", nullable = false) private Instant recordedAt;
+    protected OperationalStopEstimateMapping() {}
+}
+
+@Entity
+@Table(schema = "casms_core", name = "operational_activity_impact_warning")
+class OperationalActivityImpactWarningMapping {
+    @Id @Column(name = "id", nullable = false) private UUID id;
+    @Column(name = "cruise_id", nullable = false) private UUID cruiseId;
+    @Column(name = "cruise_port_id", nullable = false) private UUID cruisePortId;
+    @Column(name = "offering_window_id", nullable = false) private UUID offeringWindowId;
+    @Column(name = "cruise_offering_id", nullable = false) private UUID cruiseOfferingId;
+    @Column(name = "conflict_code", nullable = false, length = 48) private String conflictCode;
+    @Column(name = "severity", nullable = false, length = 24) private String severity;
+    @Column(name = "material_hash", nullable = false, length = 64) private String materialHash;
+    @Column(name = "status", nullable = false, length = 24) private String status;
+    @Column(name = "effective_stop_arrival_at") private Instant effectiveStopArrivalAt;
+    @Column(name = "effective_stop_departure_at") private Instant effectiveStopDepartureAt;
+    @Column(name = "fixed_activity_starts_at", nullable = false) private Instant fixedActivityStartsAt;
+    @Column(name = "fixed_activity_ends_at", nullable = false) private Instant fixedActivityEndsAt;
+    @Column(name = "summary", nullable = false, length = 1000) private String summary;
+    @Column(name = "created_at", nullable = false) private Instant createdAt;
+    @Column(name = "updated_at", nullable = false) private Instant updatedAt;
+    @Column(name = "cleared_at") private Instant clearedAt;
+    protected OperationalActivityImpactWarningMapping() {}
 }
 
 @Entity

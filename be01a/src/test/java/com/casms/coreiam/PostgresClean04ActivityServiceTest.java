@@ -340,7 +340,8 @@ class PostgresClean04ActivityServiceTest {
         String shipCode = "C04SH-" + suf();
         UUID shipId = UUID.fromString(expect("POST", "/api/ships", sm, Map.of(
                 "code", shipCode, "name", "C04 Vessel", "modelVersionId", modelVerId.toString(),
-                "registrationNumber", shipCode, "registrationCountry", "VN", "operatingCapacity", 60), 201).path("id").asText());
+                "registrationNumber", shipCode, "registrationCountry", "VN", "operatingCapacity", 60,
+                "maxSpeedKnots", 20.0, "maxSpeedSource", "MANUFACTURER_SPEC"), 201).path("id").asText());
 
         UUID svcAreaId = null, actAreaId = null;
         for (JsonNode a : expect("GET", "/api/ships/" + shipId + "/areas", asm, null, 200).path("items")) {

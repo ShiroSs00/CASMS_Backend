@@ -79,14 +79,20 @@ class FleetShips {
         String reason = (body.reason() == null || body.reason().isBlank())
                 ? "Self-provisioned initial ship assignment"
                 : text(body.reason(), 1000);
-        BigDecimal speedKnots = validateCruisingSpeed(body.cruisingSpeedKnots());
+        BigDecimal speedKnots = validateSpeed(body.cruisingSpeedKnots());
         String speedSource = optional(body.cruisingSpeedSource(), 200);
+        BigDecimal maxSpeedKnots = validateSpeed(body.maxSpeedKnots());
+        String maxSpeedSource = optional(body.maxSpeedSource(), 200);
+        validateSpeedCoherence(speedKnots, maxSpeedKnots, maxSpeedSource);
+        OffsetDateTime maxSpeedVerifiedAt = maxSpeedKnots != null ? databaseTime() : null;
         store.jdbc.update("""
                 INSERT INTO casms_core.ship(id, code, name, model_version_id, registration_number, registration_country,
-                    operating_capacity, cruising_speed_knots, cruising_speed_source, created_by, updated_by)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    operating_capacity, cruising_speed_knots, cruising_speed_source,
+                    max_speed_knots, max_speed_source, max_speed_verified_at, created_by, updated_by)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, ship, code(body.code()), text(body.name(), 200), version, code(body.registrationNumber()),
-                country(body.registrationCountry()), capacity, speedKnots, speedSource, actor.id(), actor.id());
+                country(body.registrationCountry()), capacity, speedKnots, speedSource,
+                maxSpeedKnots, maxSpeedSource, maxSpeedVerifiedAt, actor.id(), actor.id());
         verifyManager(manager);
         assign(ship, manager, actor.id(), reason, databaseTime());
         store.jdbc.update("""
@@ -102,19 +108,70 @@ class FleetShips {
         fleet.lockShip(actor, id);
         var row = fleet.ship(id);
         store.revision(row, body.revision());
-        // V37 backward compatibility: preserve existing cruising speed when omitted from patch
+        // Preserve existing cruising & verified max speed when omitted from patch (never backfill max from cruising!)
         BigDecimal nextSpeed = body.cruisingSpeedKnots() != null
-                ? validateCruisingSpeed(body.cruisingSpeedKnots())
+                ? validateSpeed(body.cruisingSpeedKnots())
                 : (BigDecimal) row.get("cruising_speed_knots");
         String nextSpeedSource = body.cruisingSpeedSource() != null
                 ? optional(body.cruisingSpeedSource(), 200)
                 : string(row, "cruising_speed_source");
+        BigDecimal nextMaxSpeed = body.maxSpeedKnots() != null
+                ? validateSpeed(body.maxSpeedKnots())
+                : (BigDecimal) row.get("max_speed_knots");
+        String nextMaxSpeedSource = body.maxSpeedSource() != null
+                ? optional(body.maxSpeedSource(), 200)
+                : string(row, "max_speed_source");
+        validateSpeedCoherence(nextSpeed, nextMaxSpeed, nextMaxSpeedSource);
+        Object nextMaxVerifiedAt = body.maxSpeedKnots() != null
+                ? databaseTime()
+                : row.get("max_speed_verified_at");
         store.changed(store.jdbc.update("""
                 UPDATE casms_core.ship SET name = ?, operating_capacity = ?, status = ?,
-                    cruising_speed_knots = ?, cruising_speed_source = ?, updated_by = ?
+                    cruising_speed_knots = ?, cruising_speed_source = ?,
+                    max_speed_knots = ?, max_speed_source = ?, max_speed_verified_at = ?, updated_by = ?
                 WHERE id = ? AND revision = ?
                 """, text(body.name(), 200), positive(body.operatingCapacity()), required(body.status()).name(),
-                nextSpeed, nextSpeedSource, actor.id(), id, body.revision()));
+                nextSpeed, nextSpeedSource, nextMaxSpeed, nextMaxSpeedSource, nextMaxVerifiedAt,
+                actor.id(), id, body.revision()));
+        return ship(fleet.ship(id));
+    }
+
+    /**
+     * SC01-F: Narrow OPS reference planning-speed governance (cruising_speed_knots + source + audit).
+     * Never grants broad OPS fleet write; STAFF_MANAGER and non-OPS roles are strictly denied (403).
+     * Never infers max_speed_knots or mutates already-approved cruise snapshots / actual events.
+     */
+    @Transactional
+    Ship updatePlanningSpeed(CorePrincipal actor, UUID id, ShipPlanningSpeedPatch body) {
+        store.authorize(actor, OPERATIONS_MANAGER);
+        if (body == null || body.revision() == null) {
+            throw error(BAD_REQUEST);
+        }
+        var row = store.one("SELECT * FROM casms_core.ship WHERE id = ? FOR UPDATE", id);
+        if ("DECOMMISSIONED".equals(string(row, "status"))) {
+            throw error(CONFLICT);
+        }
+        store.revision(row, body.revision());
+        BigDecimal nextSpeed = validateSpeed(body.cruisingSpeedKnots());
+        if (nextSpeed == null) {
+            throw error(BAD_REQUEST);
+        }
+        String nextSource = text(body.cruisingSpeedSource(), 200);
+        String reason = optional(body.reason(), 500);
+        BigDecimal existingMax = (BigDecimal) row.get("max_speed_knots");
+        String existingMaxSource = string(row, "max_speed_source");
+        validateSpeedCoherence(nextSpeed, existingMax, existingMaxSource);
+        OffsetDateTime now = databaseTime();
+        store.changed(store.jdbc.update("""
+                UPDATE casms_core.ship
+                SET cruising_speed_knots = ?,
+                    cruising_speed_source = ?,
+                    cruising_speed_verified_at = ?,
+                    cruising_speed_updated_by = ?,
+                    cruising_speed_update_reason = ?,
+                    updated_by = ?
+                WHERE id = ? AND revision = ?
+                """, nextSpeed, nextSource, now, actor.id(), reason, actor.id(), id, body.revision()));
         return ship(fleet.ship(id));
     }
 
@@ -353,7 +410,7 @@ class FleetShips {
         return store.jdbc.queryForObject("SELECT clock_timestamp()", OffsetDateTime.class);
     }
 
-    private static BigDecimal validateCruisingSpeed(BigDecimal knots) {
+    private static BigDecimal validateSpeed(BigDecimal knots) {
         if (knots == null) return null;
         if (knots.compareTo(BigDecimal.ZERO) <= 0 || knots.compareTo(BigDecimal.valueOf(60)) > 0) {
             throw error(BAD_REQUEST);
@@ -361,11 +418,24 @@ class FleetShips {
         return knots;
     }
 
+    private static void validateSpeedCoherence(BigDecimal cruising, BigDecimal max, String maxSource) {
+        if (max != null && (maxSource == null || maxSource.isBlank())) {
+            throw error(BAD_REQUEST);
+        }
+        if (cruising != null && max != null && cruising.compareTo(max) > 0) {
+            throw error(BAD_REQUEST);
+        }
+    }
+
     private Ship ship(Map<String, Object> row) {
         return new Ship(uuid(row, "id"), string(row, "code"), string(row, "name"), uuid(row, "model_version_id"),
                 string(row, "registration_number"), string(row, "registration_country"), integer(row, "operating_capacity"),
                 string(row, "status"), count(row, "revision"), string(row, "decommission_reason"),
-                (BigDecimal) row.get("cruising_speed_knots"), string(row, "cruising_speed_source"));
+                (BigDecimal) row.get("cruising_speed_knots"), string(row, "cruising_speed_source"),
+                instant(row, "cruising_speed_verified_at"), uuid(row, "cruising_speed_updated_by"),
+                string(row, "cruising_speed_update_reason"),
+                (BigDecimal) row.get("max_speed_knots"), string(row, "max_speed_source"),
+                instant(row, "max_speed_verified_at"));
     }
 
     private Area area(Map<String, Object> row) {

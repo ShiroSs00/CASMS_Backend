@@ -78,3 +78,13 @@ sequenceDiagram
 - GET /api/ops/weather-alerts
 - POST /api/ops/weather-alerts/{id}/acknowledge
 - POST /api/cruises/{id}/weather-reschedule-preview
+- \GET /api/ops/weather-alerts/{id}/history\n- \POST /api/ops/weather-alerts/{id}/review\n
+
+## SC01-F — Cruise Manager Planning ETA & Staff Manager Port Operations (V42)
+- `PATCH /api/ships/{id}/planning-speed`
+- `POST /api/itinerary/legs/preview`
+- `GET /api/cruises/{id}/operational-timeline`
+- `POST /api/cruises/{id}/timing-incidents`
+- `PATCH /api/cruises/{id}/timing-incidents/{incidentId}`
+- `POST /api/cruises/{id}/operational-estimates/preview`
+- `POST /api/cruises/{id}/operational-estimates`

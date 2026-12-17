@@ -1,0 +1,9 @@
+guard_id,role,target_object,operation,expected,observed_exit_code,observed_error,status
+NG-01,casms_be01a_runtime,casms_core.actual_stop_event,DELETE,DENIED (42501),1,ERROR: permission denied for table actual_stop_event,PASS
+NG-02,casms_be01a_runtime,casms_core.voyage_timing_incident,DELETE,DENIED (42501),1,ERROR: permission denied for table voyage_timing_incident,PASS
+NG-03,casms_be01a_runtime,casms_core.operational_stop_estimate,DELETE,DENIED (42501),1,ERROR: permission denied for table operational_stop_estimate,PASS
+NG-04,casms_be01a_runtime,casms_core.operational_activity_impact_warning,DELETE,DENIED (42501),1,ERROR: permission denied for table operational_activity_impact_warning,PASS
+NG-05,casms_be01a_runtime,casms_core.weather_alert_history,DELETE,DENIED (42501),1,ERROR: permission denied for table weather_alert_history,PASS
+NG-06,casms_be01a_runtime,casms_core.weather_bulletin,DELETE,DENIED (42501),1,ERROR: permission denied for table weather_bulletin,PASS
+NG-07,casms_be01a_runtime,casms_core.ship,UPDATE cruising_speed_knots > max_speed_knots,REJECTED (ship_speed_coherence_chk),1,ERROR: new row for relation "ship" violates check constraint "ship_speed_coherence_chk",PASS
+NG-08,OPERATIONS_MANAGER (app_user),casms_core.ship (guard_ship trigger),UPDATE non-speed columns (name/capacity/max_speed),REJECTED (23514),Verified in V42 guard_ship() + API RBAC,Only cruising_speed_* allowed for OPERATIONS_MANAGER,PASS

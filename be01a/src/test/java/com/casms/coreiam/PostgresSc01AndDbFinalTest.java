@@ -407,10 +407,10 @@ class PostgresSc01AndDbFinalTest {
     }
 
     // =========================================================================
-    // 3. SC-BE07: Maritime Route Distance & Travel-Time Estimation
+    // 3. SC01-A: Mandatory Itinerary Max-Speed Constraint & No Travel-Time Estimator
     // =========================================================================
     @Test
-    void sc01_be07_routeEstimationFormulaProvenanceAndIsolation() throws Exception {
+    void sc01_a_mandatoryMaxSpeedLegConstraintAndNoEstimator() throws Exception {
         clock.setFixed(Instant.parse("2027-07-01T00:00:00Z"));
         Actor admin = identity("ADMIN", null);
         Actor ops1 = ops(FLEET);
@@ -421,66 +421,111 @@ class PostgresSc01AndDbFinalTest {
                 Map.of("code", code("SC07M"), "name", "SC07 Vessel Model", "manifest", shipManifestWithCabins()), 201);
         String verId = model.path("version").path("id").asText();
 
-        var shipCreated = expect("POST", "/api/ships", sm, Map.of(
-                "code", code("SC07S"), "name", "SC07 Ship", "modelVersionId", verId,
-                "registrationNumber", code("REG07"), "registrationCountry", "VN",
-                "operatingCapacity", 60, "cruisingSpeedKnots", 14.0,
-                "cruisingSpeedSource", "Vessel dossier planning speed"), 201);
+        // 1) Removed V40 estimator endpoint must NOT be exposed (NO_TRAVEL_TIME_ESTIMATOR_PASS)
+        assertThat(sendRaw("POST", "/api/route-legs/estimate", cm, Map.of(), Map.of()).statusCode())
+                .isIn(404, 405);
+
+        // 2) Ship without verified maxSpeedSource rejected 400; cruising > max rejected 400
+        assertThat(sendRaw("POST", "/api/ships", sm, Map.of(), Map.of(
+                "code", code("BAD1"), "name", "Bad Max", "modelVersionId", verId,
+                "registrationNumber", code("RB1"), "registrationCountry", "VN",
+                "operatingCapacity", 60, "maxSpeedKnots", 15.0)).statusCode()).isEqualTo(400);
+        assertThat(sendRaw("POST", "/api/ships", sm, Map.of(), Map.of(
+                "code", code("BAD2"), "name", "Bad Coherence", "modelVersionId", verId,
+                "registrationNumber", code("RB2"), "registrationCountry", "VN",
+                "operatingCapacity", 60, "cruisingSpeedKnots", 18.0,
+                "maxSpeedKnots", 15.0, "maxSpeedSource", "Registry Cert")).statusCode()).isEqualTo(400);
+
+        // 3) Provision ship with verified maxSpeedKnots=15.0 (TEST fixture D=60 NM, Vmax=15 kn)
+        var shipCreated = expect("POST", "/api/ships", sm, Map.ofEntries(
+                Map.entry("code", code("SC07S")), Map.entry("name", "SC07 Ship 15kn"),
+                Map.entry("modelVersionId", verId), Map.entry("registrationNumber", code("REG07")),
+                Map.entry("registrationCountry", "VN"), Map.entry("operatingCapacity", 60),
+                Map.entry("cruisingSpeedKnots", 12.0), Map.entry("cruisingSpeedSource", "Nominal plan"),
+                Map.entry("maxSpeedKnots", 15.0), Map.entry("maxSpeedSource", "VR Vessel Registry Cert #TEST-01")), 201);
         UUID shipId = UUID.fromString(shipCreated.path("id").asText());
-        assertThat(shipCreated.path("cruisingSpeedKnots").asDouble()).isEqualTo(14.0);
+        assertThat(shipCreated.path("maxSpeedKnots").asDouble()).isEqualTo(15.0);
+        assertThat(shipCreated.path("maxSpeedVerifiedAt").asText()).isNotBlank();
 
-        var shipPatched = expect("PATCH", "/api/ships/" + shipId, sm, Map.of(
-                "name", "SC07 Ship Updated", "operatingCapacity", 60, "status", "ACTIVE",
-                "revision", shipCreated.path("revision").asLong()), 200);
-        assertThat(shipPatched.path("cruisingSpeedKnots").asDouble()).isEqualTo(14.0);
+        // Provision ship WITHOUT maxSpeedKnots (must NOT backfill from cruisingSpeedKnots!)
+        var shipNoMax = expect("POST", "/api/ships", sm, Map.of(
+                "code", code("SC07N"), "name", "SC07 Ship NoMax", "modelVersionId", verId,
+                "registrationNumber", code("REG07N"), "registrationCountry", "VN",
+                "operatingCapacity", 60, "cruisingSpeedKnots", 12.0), 201);
+        assertThat(shipNoMax.path("maxSpeedKnots").isNull()).isTrue();
+        UUID shipNoMaxId = UUID.fromString(shipNoMax.path("id").asText());
 
-        UUID pA = UUID.fromString(expect("POST", "/api/ports", ops1, Map.of("code", code("PA7"), "name", "Ha Long", "countryCode", "VN"), 201).path("id").asText());
-        UUID pB = UUID.fromString(expect("POST", "/api/ports", ops1, Map.of("code", code("PB7"), "name", "Da Nang", "countryCode", "VN"), 201).path("id").asText());
+        UUID pA = UUID.fromString(expect("POST", "/api/ports", ops1, Map.of("code", code("PA7"), "name", "Port A", "countryCode", "VN"), 201).path("id").asText());
+        UUID pB = UUID.fromString(expect("POST", "/api/ports", ops1, Map.of("code", code("PB7"), "name", "Port B", "countryCode", "VN"), 201).path("id").asText());
         expect("PATCH", "/api/ports/" + pA, ops1, Map.of("latitude", 20.950000, "longitude", 107.070000, "shoreAccessConfirmed", true, "pointKind", "PORT"), 200);
-        expect("PATCH", "/api/ports/" + pB, ops1, Map.of("latitude", 16.067780, "longitude", 108.220830, "shoreAccessConfirmed", true, "pointKind", "PORT"), 200);
+        expect("PATCH", "/api/ports/" + pB, ops1, Map.of("latitude", 19.950000, "longitude", 107.070000, "shoreAccessConfirmed", true, "pointKind", "PORT"), 200);
 
-        Instant dep = Instant.parse("2027-08-01T00:00:00Z");
-        var estOp = expect("POST", "/api/route-legs/estimate", cm, Map.of(
-                "originPortId", pA.toString(), "destinationPortId", pB.toString(),
-                "shipId", shipId.toString(), "intendedDate", "2027-08-01",
-                "departureAt", dep.toString(),
-                "operatorDistanceNauticalMiles", 125.0,
-                "operatorDistanceSource", "Coastal Admiralty Chart #VN-01",
-                "planningBufferMinutes", 30), 200);
-        assertThat(estOp.path("estimatedSailingMinutes").asInt()).isEqualTo(536);
-        assertThat(estOp.path("planningBufferMinutes").asInt()).isEqualTo(30);
-        assertThat(estOp.path("earliestPlanningArrivalAt").asText()).isEqualTo(dep.plusSeconds((536 + 30) * 60L).toString());
-        assertThat(estOp.path("authorityStatus").asText()).isEqualTo("ESTIMATED_NOT_CONFIRMED");
-        assertThat(estOp.path("distanceSource").asText()).startsWith("OPERATOR_SUPPLIED_DISTANCE");
-
-        int legCount = jdbc.queryForObject(
-                "SELECT count(*) FROM casms_core.route_leg_version WHERE origin_port_id = ? AND destination_port_id = ?",
-                Integer.class, pA, pB);
-        assertThat(legCount).isZero();
-
-        var estGeo = expect("POST", "/api/route-legs/estimate", cm, Map.of(
-                "originPortId", pA.toString(), "destinationPortId", pB.toString(),
-                "shipId", shipId.toString(), "intendedDate", "2027-08-01"), 200);
-        assertThat(estGeo.path("distanceSource").asText()).isEqualTo("GEOGRAPHIC_LOWER_BOUND_REFERENCE_ONLY");
-        assertThat(estGeo.path("coverageStatus").asText()).isEqualTo("GEOGRAPHIC_LOWER_BOUND_ONLY");
-        assertThat(estGeo.path("estimatedSailingMinutes").asInt()).isGreaterThan(0);
-
-        assertThat(sendRaw("POST", "/api/route-legs/estimate", cm, Map.of(), Map.of(
-                "originPortId", pA.toString(), "destinationPortId", pA.toString())).statusCode()).isEqualTo(400);
-
-        var confirmedLeg = expect("POST", "/api/route-legs", ops1, Map.ofEntries(
+        // Confirmed directional route A->B: D=60 NM, confirmed min=180m, buffer=0m (pure fixture for 08:00->11:00 vs 12:00 vs 13:00)
+        expect("POST", "/api/route-legs", ops1, Map.ofEntries(
                 Map.entry("originPortId", pA.toString()), Map.entry("destinationPortId", pB.toString()),
-                Map.entry("confirmedTravelMinutes", 600), Map.entry("distanceNauticalMiles", 140.0),
-                Map.entry("planningBufferMinutes", 45), Map.entry("effectiveFrom", "2027-07-01"),
+                Map.entry("confirmedTravelMinutes", 180), Map.entry("distanceNauticalMiles", 60.0),
+                Map.entry("planningBufferMinutes", 0), Map.entry("effectiveFrom", "2027-07-01"),
                 Map.entry("effectiveTo", "2027-12-31"), Map.entry("status", "CONFIRMED"),
-                Map.entry("sourceReference", "VN Maritime Pilot"), Map.entry("confirmedByExternal", "Captain A"),
+                Map.entry("sourceReference", "VN Maritime Pilot #TEST"), Map.entry("confirmedByExternal", "Master A"),
                 Map.entry("confirmedAt", "2027-07-01T00:00:00Z")), 201);
-        var estWithConfirmed = expect("POST", "/api/route-legs/estimate", cm, Map.of(
-                "originPortId", pA.toString(), "destinationPortId", pB.toString(),
-                "shipId", shipId.toString(), "intendedDate", "2027-08-01"), 200);
-        assertThat(estWithConfirmed.path("applicableConfirmedRouteLegId").asText()).isEqualTo(confirmedLeg.path("id").asText());
-        assertThat(estWithConfirmed.path("confirmedTravelMinutes").asInt()).isEqualTo(600);
-        assertThat(estWithConfirmed.path("authorityStatus").asText()).isEqualTo("CONFIRMED_AVAILABLE_ESTIMATE_SUPPLEMENTAL");
+
+        var tplRef = P03TestTemplateHelper.seedSingleStopTemplate(jdbc, ops1.id());
+        Instant dep = Instant.parse("2027-08-01T01:00:00Z"); // 08:00 VN
+        Instant ret = Instant.parse("2027-08-02T01:00:00Z");
+        UUID cruiseId = UUID.fromString(expect("POST", "/api/cruises", cm, Map.ofEntries(
+                Map.entry("code", code("CR07")), Map.entry("title", "SC01-A Max Speed Test"),
+                Map.entry("shipId", shipId.toString()), Map.entry("templateId", tplRef.templateId().toString()),
+                Map.entry("templateVersionId", tplRef.templateVersionId().toString()),
+                Map.entry("departureAt", dep.toString()), Map.entry("returnAt", ret.toString()),
+                Map.entry("saleOpenAt", "2027-07-01T00:00:00Z"), Map.entry("saleCloseAt", "2027-07-31T00:00:00Z"),
+                Map.entry("scopeCountry", "VN"), Map.entry("maxPassengers", 20)), 201).path("id").asText());
+        long rev = expect("GET", "/api/cruises/" + cruiseId, cm, null, 200).path("revision").asLong();
+
+        // Case A: 08:00->11:00 (3h, 60 NM -> 20 kn > 15 kn) -> BLOCKED (LEG_MAX_SPEED_EXCEEDED) on preview & direct API commit!
+        var previewTooFast = expect("POST", "/api/cruises/" + cruiseId + "/itinerary/preview", cm, Map.of(
+                "revision", rev,
+                "stops", List.of(
+                        Map.of("seq", 1, "portId", pA.toString(), "arrivalAt", dep.toString(), "departureAt", dep.toString(), "shipPortFeeVnd", 0L),
+                        Map.of("seq", 2, "portId", pB.toString(), "arrivalAt", dep.plusSeconds(3 * 3600L).toString(), "departureAt", ret.toString(), "shipPortFeeVnd", 0L))), 200);
+        assertThat(previewTooFast.path("overallStatus").asText()).isEqualTo("BLOCKED");
+        assertThat(previewTooFast.toString()).contains("LEG_MAX_SPEED_EXCEEDED");
+        assertThat(previewTooFast.path("candidateLegs").get(0).path("requiredAverageSpeedKnots").asDouble()).isEqualTo(20.0);
+
+        // Case B: 08:00->12:00 (4h, 60 NM -> exact 15.0 kn == 15.0 kn) -> FEASIBLE!
+        var previewExact = expect("POST", "/api/cruises/" + cruiseId + "/itinerary/preview", cm, Map.of(
+                "revision", rev,
+                "stops", List.of(
+                        Map.of("seq", 1, "portId", pA.toString(), "arrivalAt", dep.toString(), "departureAt", dep.toString(), "shipPortFeeVnd", 0L),
+                        Map.of("seq", 2, "portId", pB.toString(), "arrivalAt", dep.plusSeconds(4 * 3600L).toString(), "departureAt", ret.toString(), "shipPortFeeVnd", 0L))), 200);
+        assertThat(previewExact.path("overallStatus").asText()).isEqualTo("FEASIBLE");
+        assertThat(previewExact.path("candidateLegs").get(0).path("requiredAverageSpeedKnots").asDouble()).isEqualTo(15.0);
+
+        // Case C: 08:00->13:00 (5h, 60 NM -> 12.0 kn <= 15.0 kn) -> FEASIBLE & commit preserves exact entered timestamps!
+        var committed = expect("PUT", "/api/cruises/" + cruiseId + "/itinerary", cm, Map.of(
+                "revision", rev,
+                "stops", List.of(
+                        Map.of("seq", 1, "portId", pA.toString(), "arrivalAt", dep.toString(), "departureAt", dep.toString(), "shipPortFeeVnd", 0L),
+                        Map.of("seq", 2, "portId", pB.toString(), "arrivalAt", dep.plusSeconds(5 * 3600L).toString(), "departureAt", ret.toString(), "shipPortFeeVnd", 0L)),
+                "reason", "SC01-A valid 5h leg"), 200);
+        assertThat(committed.path("overallStatus").asText()).isEqualTo("FEASIBLE");
+        assertThat(committed.path("stops").get(1).path("arrivalAt").asText()).isEqualTo(dep.plusSeconds(5 * 3600L).toString());
+
+        // Case D: Ship without verified maxSpeedKnots -> BLOCKED (SHIP_MAX_SPEED_UNVERIFIED)
+        UUID cruiseNoMax = UUID.fromString(expect("POST", "/api/cruises", cm, Map.ofEntries(
+                Map.entry("code", code("CR07N")), Map.entry("title", "SC01-A Missing Max Speed"),
+                Map.entry("shipId", shipNoMaxId.toString()), Map.entry("templateId", tplRef.templateId().toString()),
+                Map.entry("templateVersionId", tplRef.templateVersionId().toString()),
+                Map.entry("departureAt", dep.toString()), Map.entry("returnAt", ret.toString()),
+                Map.entry("saleOpenAt", "2027-07-01T00:00:00Z"), Map.entry("saleCloseAt", "2027-07-31T00:00:00Z"),
+                Map.entry("scopeCountry", "VN"), Map.entry("maxPassengers", 20)), 201).path("id").asText());
+        long revN = expect("GET", "/api/cruises/" + cruiseNoMax, cm, null, 200).path("revision").asLong();
+        var prevNoMax = expect("POST", "/api/cruises/" + cruiseNoMax + "/itinerary/preview", cm, Map.of(
+                "revision", revN,
+                "stops", List.of(
+                        Map.of("seq", 1, "portId", pA.toString(), "arrivalAt", dep.toString(), "departureAt", dep.toString(), "shipPortFeeVnd", 0L),
+                        Map.of("seq", 2, "portId", pB.toString(), "arrivalAt", dep.plusSeconds(5 * 3600L).toString(), "departureAt", ret.toString(), "shipPortFeeVnd", 0L))), 200);
+        assertThat(prevNoMax.path("overallStatus").asText()).isEqualTo("BLOCKED");
+        assertThat(prevNoMax.toString()).contains("SHIP_MAX_SPEED_UNVERIFIED");
     }
 
     // =========================================================================
@@ -574,43 +619,106 @@ class PostgresSc01AndDbFinalTest {
                 "shipPortFeeVnd", 500000L)), 200);
 
         try {
-            weatherAdapter.setOverrideFetcher((lat, lon, validAt, now) -> new WeatherProviderAdapter.ForecastResult(
-                    "TEST_FIXTURE_OPEN_METEO", "AVAILABLE", validAt, null, now,
-                    Map.of("wave_height", 2.8), Map.of("wave_height", "m"), "Deterministic test fixture"));
+            // SC01-B: Clear on arrival hour (07:00Z), hazardous mid-stay (12:00Z-14:00Z) -> must detect entire port stay!
+            weatherAdapter.setOverrideFetcher((lat, lon, validAt, now) -> {
+                boolean midStayHazard = !validAt.isBefore(Instant.parse("2027-07-11T12:00:00Z"))
+                        && validAt.isBefore(Instant.parse("2027-07-11T15:00:00Z"));
+                return new WeatherProviderAdapter.ForecastResult(
+                        "TEST_FIXTURE_OPEN_METEO", "AVAILABLE", validAt, null, now,
+                        Map.of("wave_height", midStayHazard ? 2.7 : 0.6), Map.of("wave_height", "m"), "Deterministic full-stay fixture");
+            });
 
             var run1 = expect("POST", "/api/ops/weather-monitoring/run", ops1, null, 200);
             assertThat(run1.path("alertsCreated").asInt()).isGreaterThanOrEqualTo(1);
+            assertThat(run1.path("triggeredByActorId").asText()).isEqualTo(ops1.id().toString());
             int sysRefCount = jdbc.queryForObject(
                     "SELECT count(*) FROM casms_core.weather_reference WHERE cruise_id = ? AND source_origin = 'SYSTEM_JOB' AND created_by IS NULL",
                     Integer.class, cruiseNear);
             assertThat(sysRefCount).isGreaterThanOrEqualTo(1);
 
-            var run2 = expect("POST", "/api/ops/weather-monitoring/run", ops1, null, 200);
-            assertThat(run2.path("alertsCreated").asInt()).isZero();
-            assertThat(run2.path("alertsDeduplicatedNoop").asInt()).isGreaterThanOrEqualTo(1);
-
-            assertThat(sendRaw("GET", "/api/ops/weather-alerts", passenger, Map.of(), null).statusCode()).isEqualTo(403);
-            assertThat(sendRaw("GET", "/api/ops/weather-alerts", cm, Map.of(), null).statusCode()).isEqualTo(403);
-
+            // SC01-C: Insignificant fluctuation (2.7m -> 2.8m, same 0.5m bucket) -> NO new alert revision, NO ACK reset!
             var inbox = expect("GET", "/api/ops/weather-alerts?cruiseId=" + cruiseNear, ops1, null, 200);
             assertThat(inbox.path("total").asLong()).isEqualTo(1);
             UUID alertId = UUID.fromString(inbox.path("items").get(0).path("id").asText());
             assertThat(inbox.path("items").get(0).path("reviewPriority").asText()).isEqualTo("HIGH");
+            assertThat(inbox.path("items").get(0).path("alertRevision").asInt()).isEqualTo(1);
+            assertThat(inbox.path("items").get(0).path("contributingObservations").size()).isEqualTo(3);
 
             var acked = expect("POST", "/api/ops/weather-alerts/" + alertId + "/acknowledge", ops1, Map.of(
-                    "note", "OPS đã xem và theo dõi bản tin tiếp theo."), 200);
+                    "expectedAlertRevision", 1, "note", "OPS đã xem và theo dõi bản tin tiếp theo."), 200);
             assertThat(acked.path("alertStatus").asText()).isEqualTo("ACKNOWLEDGED");
 
-            weatherAdapter.setOverrideFetcher((lat, lon, validAt, now) -> new WeatherProviderAdapter.ForecastResult(
-                    "TEST_FIXTURE_OPEN_METEO", "AVAILABLE", validAt, null, now,
-                    Map.of("wave_height", 3.9), Map.of("wave_height", "m"), "Deterministic escalation fixture"));
+            weatherAdapter.setOverrideFetcher((lat, lon, validAt, now) -> {
+                boolean midStayHazard = !validAt.isBefore(Instant.parse("2027-07-11T12:00:00Z"))
+                        && validAt.isBefore(Instant.parse("2027-07-11T15:00:00Z"));
+                return new WeatherProviderAdapter.ForecastResult(
+                        "TEST_FIXTURE_OPEN_METEO", "AVAILABLE", validAt, null, now,
+                        Map.of("wave_height", midStayHazard ? 2.8 : 0.6), Map.of("wave_height", "m"), "Insignificant jitter");
+            });
+            var run2 = expect("POST", "/api/ops/weather-monitoring/run", ops1, null, 200);
+            assertThat(run2.path("alertsCreated").asInt()).isZero();
+            assertThat(run2.path("alertsUpdatedOrReopened").asInt()).isZero();
+            assertThat(run2.path("alertsDeduplicatedNoop").asInt()).isGreaterThanOrEqualTo(1);
+            // ACK preserved!
+            assertThat(expect("GET", "/api/ops/weather-alerts?cruiseId=" + cruiseNear, ops1, null, 200)
+                    .path("items").get(0).path("alertStatus").asText()).isEqualTo("ACKNOWLEDGED");
+
+            assertThat(sendRaw("GET", "/api/ops/weather-alerts", passenger, Map.of(), null).statusCode()).isEqualTo(403);
+            assertThat(sendRaw("GET", "/api/ops/weather-alerts", cm, Map.of(), null).statusCode()).isEqualTo(403);
+
+            // Material escalation (wave 3.9m CRITICAL) -> alertRevision=2, reopens ACKNOWLEDGED -> REVIEW_REQUIRED!
+            weatherAdapter.setOverrideFetcher((lat, lon, validAt, now) -> {
+                boolean midStayHazard = !validAt.isBefore(Instant.parse("2027-07-11T12:00:00Z"))
+                        && validAt.isBefore(Instant.parse("2027-07-11T15:00:00Z"));
+                return new WeatherProviderAdapter.ForecastResult(
+                        "TEST_FIXTURE_OPEN_METEO", "AVAILABLE", validAt, null, now,
+                        Map.of("wave_height", midStayHazard ? 3.9 : 0.6), Map.of("wave_height", "m"), "Escalation fixture");
+            });
             var run3 = expect("POST", "/api/ops/weather-monitoring/run", ops1, null, 200);
             assertThat(run3.path("alertsUpdatedOrReopened").asInt()).isGreaterThanOrEqualTo(1);
             var inboxAfterEsc = expect("GET", "/api/ops/weather-alerts?cruiseId=" + cruiseNear, ops1, null, 200);
             assertThat(inboxAfterEsc.path("items").get(0).path("alertStatus").asText()).isEqualTo("REVIEW_REQUIRED");
             assertThat(inboxAfterEsc.path("items").get(0).path("reviewPriority").asText()).isEqualTo("CRITICAL");
-            assertThat(inboxAfterEsc.path("items").get(0).path("materialUpdateCount").asInt()).isGreaterThanOrEqualTo(1);
+            assertThat(inboxAfterEsc.path("items").get(0).path("alertRevision").asInt()).isEqualTo(2);
 
+            // Stale revision ACK / Review -> 409 Conflict!
+            assertThat(sendRaw("POST", "/api/ops/weather-alerts/" + alertId + "/acknowledge", ops1, Map.of(),
+                    Map.of("expectedAlertRevision", 1, "note", "stale")).statusCode()).isEqualTo(409);
+            assertThat(sendRaw("POST", "/api/ops/weather-alerts/" + alertId + "/review", ops1, Map.of(),
+                    Map.of("expectedAlertRevision", 1, "decision", "MONITOR", "rationale", "stale")).statusCode()).isEqualTo(409);
+
+            // Substantive OPS review at current revision 2 -> succeeds & recorded in append-only history!
+            var reviewed = expect("POST", "/api/ops/weather-alerts/" + alertId + "/review", ops1, Map.of(
+                    "expectedAlertRevision", 2, "decision", "MONITOR_AND_PREPARE_SHIFT",
+                    "rationale", "Sóng dự báo 3.9m khung 19:00-22:00 VN, theo dõi bản tin tiếp theo."), 200);
+            assertThat(reviewed.path("reviewedAlertRevision").asInt()).isEqualTo(2);
+            var history = expect("GET", "/api/ops/weather-alerts/" + alertId + "/history", ops1, null, 200);
+            assertThat(history.size()).isGreaterThanOrEqualTo(4);
+
+            // Clear weather on full covered stay -> RESOLVED!
+            weatherAdapter.setOverrideFetcher((lat, lon, validAt, now) -> new WeatherProviderAdapter.ForecastResult(
+                    "TEST_FIXTURE_OPEN_METEO", "AVAILABLE", validAt, null, now,
+                    Map.of("wave_height", 0.5), Map.of("wave_height", "m"), "Cleared fixture"));
+            var runClear = expect("POST", "/api/ops/weather-monitoring/run", ops1, null, 200);
+            assertThat(runClear.path("alertsResolved").asInt()).isGreaterThanOrEqualTo(1);
+
+            // SC01-B: Unmapped bulletin region (empty affectedPortIds) -> UNMAPPED_REGION_REQUIRES_OPS_MAPPING, ZERO broadcast!
+            var unmappedBul = expect("POST", "/api/ops/weather-bulletins", ops1, Map.ofEntries(
+                    Map.entry("externalEventId", "NCHMF-2027-UNMAPPED-01"),
+                    Map.entry("issuer", "NCHMF"),
+                    Map.entry("sourceReference", "NCHMF Tin Chung"),
+                    Map.entry("hazardType", "TROPICAL_CYCLONE"),
+                    Map.entry("officialSeverity", "WARNING"),
+                    Map.entry("regionCode", "VN_UNMAPPED_ZONE"),
+                    Map.entry("affectedPortIds", List.of()),
+                    Map.entry("title", "Cảnh báo khu vực chưa ánh xạ cảng"),
+                    Map.entry("summary", "Cần OPS ánh xạ cảng ảnh hưởng."),
+                    Map.entry("effectiveFrom", "2027-07-11T00:00:00Z"),
+                    Map.entry("expiresAt", "2027-07-12T23:59:00Z")), 201);
+            assertThat(unmappedBul.path("status").asText()).isEqualTo("UNMAPPED_REGION_REQUIRES_OPS_MAPPING");
+            assertThat(unmappedBul.path("impactedCruiseAlertCount").asInt()).isZero();
+
+            // Mapped official bulletin -> impacts cruiseNear ONLY, not cruiseFar!
             var bul = expect("POST", "/api/ops/weather-bulletins", ops1, Map.ofEntries(
                     Map.entry("externalEventId", "NCHMF-2027-TYPHOON-01"),
                     Map.entry("issuer", "NCHMF"),
@@ -628,6 +736,12 @@ class PostgresSc01AndDbFinalTest {
             assertThat(bul.path("ingestionMode").asText()).isEqualTo("MANUAL_INGESTION");
             assertThat(bul.path("impactedCruiseAlertCount").asInt()).isGreaterThanOrEqualTo(1);
             assertThat(expect("GET", "/api/ops/weather-alerts?cruiseId=" + cruiseFar, ops1, null, 200).path("total").asLong()).isZero();
+
+            // SC01-D: Departure readiness exposes weatherAdvisory (strictly advisory, no unapproved hard weather gate)
+            var depReady = expect("GET", "/api/cruises/" + cruiseNear + "/departure-readiness", ops1, null, 200);
+            assertThat(depReady.path("weatherAdvisory").path("policyNote").asText())
+                    .isEqualTo("ADVISORY_ONLY_NO_UNAPPROVED_HARD_WEATHER_GATE");
+            assertThat(depReady.path("weatherAdvisory").path("activeAlertCount").asInt()).isGreaterThanOrEqualTo(1);
 
             var retracted = expect("POST", "/api/ops/weather-bulletins/" + bulletinId + "/retract", ops1, Map.of(
                     "reason", "Bão suy yếu thành áp thấp nhiệt đới."), 200);

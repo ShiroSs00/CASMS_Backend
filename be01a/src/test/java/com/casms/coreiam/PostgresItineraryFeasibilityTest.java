@@ -93,7 +93,8 @@ class PostgresItineraryFeasibilityTest {
         var ship = expect("POST", "/api/ships", shipMgr, Map.of(
                 "code", shipCode, "name", "OceVie ITX", "modelVersionId", mvId,
                 "registrationNumber", shipCode, "registrationCountry", "VN",
-                "operatingCapacity", 60, "managerUserId", shipMgr.id().toString(),
+                "operatingCapacity", 60, "maxSpeedKnots", 20.0, "maxSpeedSource", "MANUFACTURER_SPEC",
+                "managerUserId", shipMgr.id().toString(),
                 "reason", "ITX Golden Demo"), 201);
         String shipId = ship.path("id").asText();
 
@@ -127,24 +128,27 @@ class PostgresItineraryFeasibilityTest {
         expect("PATCH", "/api/ports/" + pC, ops1, Map.of("latitude", 20.7270, "longitude", 107.0480, "sourceReference", "SYNTHETIC-QA"), 200);
 
         // Directional routes: A->C (480m + 30m), A->B (120m + 30m = 150m), B->C (150m + 30m = 180m)
-        var rAC = expect("POST", "/api/route-legs", ops1, Map.of(
-                "originPortId", pA, "destinationPortId", pC,
-                "confirmedTravelMinutes", 480, "planningBufferMinutes", 30,
-                "effectiveFrom", "2026-01-01", "effectiveTo", "2028-12-31",
-                "sourceReference", "SYNTHETIC-QA-AC", "confirmedByExternal", "OPS-QA",
-                "confirmedAt", "2026-12-01T00:00:00Z"), 201);
-        var rAB = expect("POST", "/api/route-legs", ops1, Map.of(
-                "originPortId", pA, "destinationPortId", pB,
-                "confirmedTravelMinutes", 120, "planningBufferMinutes", 30,
-                "effectiveFrom", "2026-01-01", "effectiveTo", "2028-12-31",
-                "sourceReference", "SYNTHETIC-QA-AB", "confirmedByExternal", "OPS-QA",
-                "confirmedAt", "2026-12-01T00:00:00Z"), 201);
-        var rBC = expect("POST", "/api/route-legs", ops1, Map.of(
-                "originPortId", pB, "destinationPortId", pC,
-                "confirmedTravelMinutes", 150, "planningBufferMinutes", 30,
-                "effectiveFrom", "2026-01-01", "effectiveTo", "2028-12-31",
-                "sourceReference", "SYNTHETIC-QA-BC", "confirmedByExternal", "OPS-QA",
-                "confirmedAt", "2026-12-01T00:00:00Z"), 201);
+        var rAC = expect("POST", "/api/route-legs", ops1, Map.ofEntries(
+                Map.entry("originPortId", pA), Map.entry("destinationPortId", pC),
+                Map.entry("confirmedTravelMinutes", 480), Map.entry("planningBufferMinutes", 30),
+                Map.entry("distanceNauticalMiles", 80.0),
+                Map.entry("effectiveFrom", "2026-01-01"), Map.entry("effectiveTo", "2028-12-31"),
+                Map.entry("sourceReference", "SYNTHETIC-QA-AC"), Map.entry("confirmedByExternal", "OPS-QA"),
+                Map.entry("confirmedAt", "2026-12-01T00:00:00Z")), 201);
+        var rAB = expect("POST", "/api/route-legs", ops1, Map.ofEntries(
+                Map.entry("originPortId", pA), Map.entry("destinationPortId", pB),
+                Map.entry("confirmedTravelMinutes", 120), Map.entry("planningBufferMinutes", 30),
+                Map.entry("distanceNauticalMiles", 20.0),
+                Map.entry("effectiveFrom", "2026-01-01"), Map.entry("effectiveTo", "2028-12-31"),
+                Map.entry("sourceReference", "SYNTHETIC-QA-AB"), Map.entry("confirmedByExternal", "OPS-QA"),
+                Map.entry("confirmedAt", "2026-12-01T00:00:00Z")), 201);
+        var rBC = expect("POST", "/api/route-legs", ops1, Map.ofEntries(
+                Map.entry("originPortId", pB), Map.entry("destinationPortId", pC),
+                Map.entry("confirmedTravelMinutes", 150), Map.entry("planningBufferMinutes", 30),
+                Map.entry("distanceNauticalMiles", 25.0),
+                Map.entry("effectiveFrom", "2026-01-01"), Map.entry("effectiveTo", "2028-12-31"),
+                Map.entry("sourceReference", "SYNTHETIC-QA-BC"), Map.entry("confirmedByExternal", "OPS-QA"),
+                Map.entry("confirmedAt", "2026-12-01T00:00:00Z")), 201);
 
         // AC-04: Lookup reverse B->A returns empty (never auto-reverses!)
         var revLookup = expect("GET", "/api/route-legs?originPortId=" + pB + "&destinationPortId=" + pA, ops1, null, 200);

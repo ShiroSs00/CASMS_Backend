@@ -608,7 +608,12 @@ class TripOperationsService {
         return new ActualStopEventView(
                 uuid(r, "id"), uuid(r, "cruise_id"), uuid(r, "cruise_port_id"), string(r, "event_type"),
                 instant(r, "actual_at"), Boolean.TRUE.equals(r.get("deviates_from_plan")),
-                string(r, "operational_note"), uuid(r, "recorded_by"), instant(r, "recorded_at"));
+                string(r, "operational_note"), uuid(r, "recorded_by"), instant(r, "recorded_at"),
+                uuid(r, "client_event_id"), uuid(r, "supersedes_event_id"), string(r, "correction_reason"),
+                r.get("event_version") == null ? 1 : ((Number) r.get("event_version")).intValue(),
+                r.get("is_canonical") == null || Boolean.TRUE.equals(r.get("is_canonical")),
+                Boolean.TRUE.equals(r.get("exceeds_max_speed_flag")),
+                string(r, "discrepancy_note"));
     }
 
     // --- Core Execution Helpers ---
@@ -658,8 +663,44 @@ class TripOperationsService {
                 WHERE b.cruise_id = ? AND b.booking_status = 'CONFIRMED' AND bp.checkin_status = 'CHECKED_IN'
                 """, Integer.class, cruiseId);
 
+        // SC01-D: Pre-departure weather advisory (strictly advisory; NO unapproved hard weather departure gate!)
+        long currentRev = ((Number) cruise.get("revision")).longValue();
+        var refRows = store.jdbc.queryForList("""
+                SELECT coverage_scope, availability_status, fetched_at
+                FROM casms_core.weather_reference
+                WHERE cruise_id = ? AND (cruise_schedule_revision IS NULL OR cruise_schedule_revision = ?)
+                ORDER BY fetched_at DESC LIMIT 1
+                """, cruiseId, currentRev);
+        String coverageScope = refRows.isEmpty() ? "NO_FORECAST_RECORDED" : string(refRows.getFirst(), "coverage_scope");
+        Instant lastFetchedAt = refRows.isEmpty() ? null : instant(refRows.getFirst(), "fetched_at");
+        boolean staleOrMissing = refRows.isEmpty()
+                || !"AVAILABLE".equals(string(refRows.getFirst(), "availability_status"))
+                || (lastFetchedAt != null && lastFetchedAt.isBefore(clock.now().minusSeconds(12 * 3600L)));
+        int activeAlerts = store.jdbc.queryForObject("""
+                SELECT count(*) FROM casms_core.weather_alert
+                WHERE cruise_id = ? AND cruise_schedule_revision = ?
+                  AND alert_status IN ('OPEN', 'ACKNOWLEDGED', 'REVIEW_REQUIRED')
+                """, Integer.class, cruiseId, currentRev);
+        int unreviewedAlerts = store.jdbc.queryForObject("""
+                SELECT count(*) FROM casms_core.weather_alert
+                WHERE cruise_id = ? AND cruise_schedule_revision = ?
+                  AND alert_status IN ('OPEN', 'ACKNOWLEDGED', 'REVIEW_REQUIRED')
+                  AND (reviewed_alert_revision IS NULL OR reviewed_alert_revision < alert_revision)
+                """, Integer.class, cruiseId, currentRev);
+        int staleReviews = store.jdbc.queryForObject(
+                "SELECT count(*) FROM casms_core.weather_review WHERE cruise_id = ? AND review_status = 'NEEDS_RE_REVIEW'",
+                Integer.class, cruiseId);
+        int validReviews = store.jdbc.queryForObject(
+                "SELECT count(*) FROM casms_core.weather_review WHERE cruise_id = ? AND review_status = 'REVIEWED'",
+                Integer.class, cruiseId);
+        boolean currentItineraryReviewed = unreviewedAlerts == 0 && staleReviews == 0 && (validReviews > 0 || activeAlerts == 0);
+        var weatherAdvisory = new DepartureWeatherAdvisory(
+                coverageScope, lastFetchedAt, activeAlerts, unreviewedAlerts,
+                staleOrMissing, currentItineraryReviewed,
+                "ADVISORY_ONLY_NO_UNAPPROVED_HARD_WEATHER_GATE");
+
         return new DepartureReadiness(cruiseId, status, blockers.isEmpty(), inspReady,
-                confirmedPax, checkedInPax, pendingHolds, List.copyOf(blockers));
+                confirmedPax, checkedInPax, pendingHolds, List.copyOf(blockers), weatherAdvisory);
     }
 
     private CheckinView performCheckIn(UUID actorUserId, UUID cruiseId, UUID passengerId,

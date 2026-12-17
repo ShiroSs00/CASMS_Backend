@@ -2552,26 +2552,42 @@ class CruisePlanningService {
                 """, Long.class, cruiseId);
         checks.add(new ReadinessGroupCheck("REGULATIONS", missingCommonRegs == 0 ? "PASS" : "WARNING", 0, missingCommonRegs > 0 ? 1 : 0, 0));
 
-        // 11. WEATHER_REFERENCE (never auto-blocks draft or sale!)
-        long availWeather = store.jdbc.queryForObject(
-                "SELECT count(*) FROM casms_core.weather_reference WHERE cruise_id = ? AND availability_status = 'AVAILABLE'",
-                Long.class, cruiseId);
+        // 11. WEATHER_REFERENCE (SC01-D: scoped to CURRENT schedule revision; never auto-blocks draft or sale!)
+        long currentCruiseRev = count(cruise, "revision");
+        long availWeather = store.jdbc.queryForObject("""
+                SELECT count(*) FROM casms_core.weather_reference
+                WHERE cruise_id = ? AND availability_status = 'AVAILABLE'
+                  AND (cruise_schedule_revision IS NULL OR cruise_schedule_revision = ?)
+                """, Long.class, cruiseId, currentCruiseRev);
         long pendingReReview = store.jdbc.queryForObject(
                 "SELECT count(*) FROM casms_core.weather_review WHERE cruise_id = ? AND review_status = 'NEEDS_RE_REVIEW'",
                 Long.class, cruiseId);
-        String weatherGroupStatus = pendingReReview > 0 ? "WARNING" : (availWeather > 0 ? "PASS" : "UNKNOWN");
+        long unreviewedActiveAlerts = store.jdbc.queryForObject("""
+                SELECT count(*) FROM casms_core.weather_alert
+                WHERE cruise_id = ? AND cruise_schedule_revision = ?
+                  AND alert_status IN ('OPEN', 'ACKNOWLEDGED', 'REVIEW_REQUIRED')
+                  AND (reviewed_alert_revision IS NULL OR reviewed_alert_revision < alert_revision)
+                """, Long.class, cruiseId, currentCruiseRev);
+        String weatherGroupStatus = (pendingReReview > 0 || unreviewedActiveAlerts > 0)
+                ? "WARNING" : (availWeather > 0 ? "PASS" : "UNKNOWN");
         if (pendingReReview > 0) {
             issues.add(new ItineraryFeasibilityEngine.FeasibilityIssue("WEATHER_REVIEW_STALE",
                     ItineraryFeasibilityEngine.IssueSeverity.WARNING, "DEPARTURE", "CRUISE", cruiseId,
                     "weatherReview", pendingReReview, 0, "COUNT", pendingReReview, List.of(cruiseId),
                     "Lịch trình đã thay đổi, cần rà soát lại đánh giá thời tiết trước đó."));
+        } else if (unreviewedActiveAlerts > 0) {
+            issues.add(new ItineraryFeasibilityEngine.FeasibilityIssue("WEATHER_ALERTS_UNREVIEWED",
+                    ItineraryFeasibilityEngine.IssueSeverity.WARNING, "DEPARTURE", "CRUISE", cruiseId,
+                    "weatherAlert", unreviewedActiveAlerts, 0, "COUNT", unreviewedActiveAlerts, List.of(cruiseId),
+                    "Có " + unreviewedActiveAlerts + " cảnh báo thời tiết hiện hành chưa được OPS rà soát (advisory, không tự khẳng định an toàn)."));
         } else if (availWeather == 0) {
             issues.add(new ItineraryFeasibilityEngine.FeasibilityIssue("WEATHER_DATA_UNAVAILABLE",
                     ItineraryFeasibilityEngine.IssueSeverity.UNKNOWN, "DEPARTURE", "CRUISE", cruiseId,
                     "weatherReference", 0, 1, "COUNT", null, List.of(cruiseId),
-                    "Chưa có dữ liệu dự báo thời tiết khả dụng (không tự chặn mở bán)."));
+                    "Chưa có dữ liệu dự báo thời tiết khả dụng cho phiên bản lịch trình hiện tại (không tự chặn mở bán)."));
         }
-        checks.add(new ReadinessGroupCheck("WEATHER_REFERENCE", weatherGroupStatus, 0, pendingReReview > 0 ? 1 : 0, availWeather == 0 ? 1 : 0));
+        checks.add(new ReadinessGroupCheck("WEATHER_REFERENCE", weatherGroupStatus, 0,
+                (pendingReReview > 0 || unreviewedActiveAlerts > 0) ? 1 : 0, availWeather == 0 ? 1 : 0));
 
         boolean planningReady = blockers.isEmpty();
         boolean approvalReady = planningReady;

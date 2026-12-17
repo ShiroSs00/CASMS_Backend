@@ -133,6 +133,13 @@ class FleetApi {
         return ships.read(actor, id);
     }
 
+    @PatchMapping("/ships/{id}/planning-speed")
+    Ship updateShipPlanningSpeed(@AuthenticationPrincipal CorePrincipal actor,
+                                 @PathVariable UUID id,
+                                 @RequestBody ShipPlanningSpeedPatch body) {
+        return ships.updatePlanningSpeed(actor, id, body);
+    }
+
     @GetMapping("/ships/{id}/availability")
     ShipAvailabilityView shipAvailability(@AuthenticationPrincipal CorePrincipal actor,
                                           @PathVariable UUID id,
