@@ -9,23 +9,40 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
+import java.time.ZoneId;
+import java.time.ZonedDateTime;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 /**
- * ITX-09 Weather Reference Provider Adapter (SR-DEC-09).
+ * ITX-09 + SC-BE08 Weather Reference Provider Adapter.
  *
- * Reference provider: Open-Meteo Marine & Forecast API (CC BY 4.0, non-commercial free tier,
- * 7-day marine forecast horizon). Never classifies SAFE/UNSAFE, never auto-cancels cruises,
- * never turns missing/timeout forecasts into clear weather.
+ * Reference providers:
+ * - Open-Meteo Marine API (wave_height, wave_direction, wave_period; 7-day horizon)
+ * - Open-Meteo Forecast API (precipitation, rain, showers, weather_code, wind_speed_10m, wind_gusts_10m, visibility)
+ *
+ * Invariants:
+ * - Selects the exact hourly timestamp matching forecastValidAt in Asia/Ho_Chi_Minh (NEVER index 0).
+ * - Never substitutes 0.0 for missing/null values and never marks empty/missing arrays AVAILABLE.
+ * - forecastIssuedAt reflects actual provider-reported model run/issue time, or null when unreported (NEVER fetchedAt).
+ * - Never classifies SAFE/UNSAFE, never auto-cancels cruises, and never conflates model codes with official warnings.
  */
 @Component
 class WeatherProviderAdapter {
-    static final String PROVIDER_NAME = "OPEN_METEO_MARINE";
-    static final long MARINE_HORIZON_DAYS = 7L;
+    static final String PROVIDER_NAME = "OPEN_METEO_MARINE_FORECAST";
+    static final long FORECAST_HORIZON_DAYS = 7L;
+    static final ZoneId VN_ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
+
+    private static final List<String> MARINE_FIELDS = List.of("wave_height", "wave_direction", "wave_period");
+    private static final List<String> FORECAST_FIELDS = List.of(
+            "precipitation", "rain", "showers", "weather_code", "wind_speed_10m", "wind_gusts_10m", "visibility");
 
     record ForecastResult(
             String providerSource,
@@ -77,10 +94,10 @@ class WeatherProviderAdapter {
             return new ForecastResult(PROVIDER_NAME, "UNAVAILABLE", validAt, null, now,
                     Map.of(), Map.of(), "Thiếu tọa độ được xác nhận của điểm dừng.");
         }
-        if (validAt.isAfter(now.plus(MARINE_HORIZON_DAYS, ChronoUnit.DAYS))) {
+        if (validAt.isAfter(now.plus(FORECAST_HORIZON_DAYS, ChronoUnit.DAYS))) {
             return new ForecastResult(PROVIDER_NAME, "OUTSIDE_HORIZON", validAt, null, now,
                     Map.of(), Map.of(),
-                    "Thời điểm dự kiến vượt quá chân trời dự báo 7 ngày của Open-Meteo Marine.");
+                    "Thời điểm dự kiến vượt quá chân trời dự báo 7 ngày của Open-Meteo.");
         }
         if (validAt.isBefore(now.minus(6, ChronoUnit.HOURS))) {
             return new ForecastResult(PROVIDER_NAME, "STALE", validAt, null, now,
@@ -90,35 +107,204 @@ class WeatherProviderAdapter {
             return new ForecastResult(PROVIDER_NAME, "UNAVAILABLE", validAt, null, now,
                     Map.of(), Map.of(), "Kết nối live Open-Meteo đang tắt (fail-closed mặc định).");
         }
+        String marineBody = null;
+        String forecastBody = null;
+        List<String> fetchWarnings = new ArrayList<>();
         try {
-            String url = "https://marine-api.open-meteo.com/v1/marine?latitude=" + latitude
+            String marineUrl = "https://marine-api.open-meteo.com/v1/marine?latitude=" + latitude
                     + "&longitude=" + longitude
                     + "&hourly=wave_height,wave_direction,wave_period&timezone=Asia%2FHo_Chi_Minh&forecast_days=7";
-            HttpRequest req = HttpRequest.newBuilder(URI.create(url))
-                    .timeout(Duration.ofMillis(Math.max(500, timeoutMs)))
-                    .GET().build();
-            HttpResponse<String> resp = http.send(req, HttpResponse.BodyHandlers.ofString());
-            if (resp.statusCode() != 200) {
-                return new ForecastResult(PROVIDER_NAME, "UNAVAILABLE", validAt, null, now,
-                        Map.of(), Map.of(), "Open-Meteo HTTP " + resp.statusCode());
+            HttpResponse<String> mResp = http.send(
+                    HttpRequest.newBuilder(URI.create(marineUrl))
+                            .timeout(Duration.ofMillis(Math.max(500, timeoutMs))).GET().build(),
+                    HttpResponse.BodyHandlers.ofString());
+            if (mResp.statusCode() == 200) {
+                marineBody = mResp.body();
+            } else {
+                fetchWarnings.add("Open-Meteo Marine HTTP " + mResp.statusCode());
             }
-            JsonNode root = json.readTree(resp.body());
-            Map<String, Object> vals = new LinkedHashMap<>();
-            Map<String, String> units = new LinkedHashMap<>();
-            JsonNode hourlyUnits = root.path("hourly_units");
-            if (hourlyUnits.isObject()) {
-                hourlyUnits.fields().forEachRemaining(e -> units.put(e.getKey(), e.getValue().asText()));
-            }
-            JsonNode hourly = root.path("hourly");
-            if (hourly.path("wave_height").isArray() && !hourly.path("wave_height").isEmpty()) {
-                vals.put("wave_height", hourly.path("wave_height").get(0).asDouble());
-                vals.put("wave_period", hourly.path("wave_period").path(0).asDouble());
-                vals.put("wave_direction", hourly.path("wave_direction").path(0).asDouble());
-            }
-            return new ForecastResult(PROVIDER_NAME, "AVAILABLE", validAt, now, now, vals, units, null);
         } catch (Exception ex) {
-            return new ForecastResult(PROVIDER_NAME, "UNAVAILABLE", validAt, null, now,
-                    Map.of(), Map.of(), "Không truy xuất được nguồn thời tiết: " + ex.getClass().getSimpleName());
+            fetchWarnings.add("Open-Meteo Marine lỗi: " + ex.getClass().getSimpleName());
         }
+        try {
+            String forecastUrl = "https://api.open-meteo.com/v1/forecast?latitude=" + latitude
+                    + "&longitude=" + longitude
+                    + "&hourly=precipitation,rain,showers,weather_code,wind_speed_10m,wind_gusts_10m,visibility"
+                    + "&timezone=Asia%2FHo_Chi_Minh&forecast_days=7";
+            HttpResponse<String> fResp = http.send(
+                    HttpRequest.newBuilder(URI.create(forecastUrl))
+                            .timeout(Duration.ofMillis(Math.max(500, timeoutMs))).GET().build(),
+                    HttpResponse.BodyHandlers.ofString());
+            if (fResp.statusCode() == 200) {
+                forecastBody = fResp.body();
+            } else {
+                fetchWarnings.add("Open-Meteo Forecast HTTP " + fResp.statusCode());
+            }
+        } catch (Exception ex) {
+            fetchWarnings.add("Open-Meteo Forecast lỗi: " + ex.getClass().getSimpleName());
+        }
+        return parseOpenMeteoPayloads(marineBody, forecastBody, validAt, now, fetchWarnings);
+    }
+
+    /**
+     * Pure deterministic parser for Open-Meteo Marine + Forecast JSON payloads.
+     * Selects the exact hourly slot matching validAt (truncated to hour in Asia/Ho_Chi_Minh).
+     */
+    ForecastResult parseOpenMeteoPayloads(
+            String marineBody, String forecastBody, Instant validAt, Instant now, List<String> upstreamWarnings) {
+        Map<String, Object> vals = new LinkedHashMap<>();
+        Map<String, String> units = new LinkedHashMap<>();
+        List<String> warnings = new ArrayList<>();
+        if (upstreamWarnings != null) warnings.addAll(upstreamWarnings);
+
+        Instant targetHour = truncateToVnHour(validAt);
+        Instant reportedIssuedAt = null;
+        int marineExtracted = 0;
+        int forecastExtracted = 0;
+
+        if (marineBody != null && !marineBody.isBlank()) {
+            try {
+                JsonNode root = json.readTree(marineBody);
+                Instant iss = parseOptionalIssuedAt(root);
+                if (iss != null) reportedIssuedAt = iss;
+                int idx = findHourlyIndex(root, targetHour);
+                if (idx < 0) {
+                    warnings.add("Marine response thiếu mốc giờ khớp " + targetHour.atZone(VN_ZONE) + ".");
+                } else {
+                    marineExtracted = extractFields(root, idx, MARINE_FIELDS, vals, units, warnings, "Marine");
+                }
+            } catch (Exception ex) {
+                warnings.add("Marine JSON không hợp lệ: " + ex.getClass().getSimpleName());
+            }
+        }
+
+        if (forecastBody != null && !forecastBody.isBlank()) {
+            try {
+                JsonNode root = json.readTree(forecastBody);
+                Instant iss = parseOptionalIssuedAt(root);
+                if (iss != null && reportedIssuedAt == null) reportedIssuedAt = iss;
+                int idx = findHourlyIndex(root, targetHour);
+                if (idx < 0) {
+                    warnings.add("Forecast response thiếu mốc giờ khớp " + targetHour.atZone(VN_ZONE) + ".");
+                } else {
+                    forecastExtracted = extractFields(root, idx, FORECAST_FIELDS, vals, units, warnings, "Forecast");
+                    if (vals.containsKey("precipitation") || vals.containsKey("rain") || vals.containsKey("showers")) {
+                        vals.put("precipitation_semantics", "PRECEDING_HOUR_SUM");
+                    }
+                }
+            } catch (Exception ex) {
+                warnings.add("Forecast JSON không hợp lệ: " + ex.getClass().getSimpleName());
+            }
+        }
+
+        if (marineExtracted == 0 && forecastExtracted == 0) {
+            String warn = warnings.isEmpty()
+                    ? "Không có dữ liệu dự báo hợp lệ cho mốc thời gian yêu cầu."
+                    : String.join(" | ", warnings);
+            return new ForecastResult(PROVIDER_NAME, "UNAVAILABLE", validAt, reportedIssuedAt, now,
+                    Map.of(), Map.of(), warn);
+        }
+
+        if (marineExtracted == 0 || forecastExtracted == 0) {
+            warnings.add("Dữ liệu một phần (partial coverage): "
+                    + (marineExtracted > 0 ? "có Marine" : "thiếu Marine") + ", "
+                    + (forecastExtracted > 0 ? "có Forecast" : "thiếu Forecast") + ".");
+        }
+        if (reportedIssuedAt == null) {
+            warnings.add("Nguồn không trả thời điểm phát hành mô hình (forecastIssuedAt=null; fetchedAt ghi nhận riêng).");
+        }
+        String combinedWarn = warnings.isEmpty() ? null : String.join(" | ", warnings);
+        return new ForecastResult(PROVIDER_NAME, "AVAILABLE", validAt, reportedIssuedAt, now,
+                Map.copyOf(vals), Map.copyOf(units), combinedWarn);
+    }
+
+    private static Instant truncateToVnHour(Instant instant) {
+        ZonedDateTime zdt = instant.atZone(VN_ZONE).truncatedTo(ChronoUnit.HOURS);
+        return zdt.toInstant();
+    }
+
+    private static Instant parseOptionalIssuedAt(JsonNode root) {
+        for (String key : List.of("issued_at", "model_run_time", "generation_issued_at")) {
+            JsonNode n = root.path(key);
+            if (n.isTextual() && !n.asText().isBlank()) {
+                Instant parsed = parseProviderTimestamp(n.asText(), VN_ZONE);
+                if (parsed != null) return parsed;
+            }
+        }
+        return null;
+    }
+
+    private static int findHourlyIndex(JsonNode root, Instant targetHour) {
+        JsonNode timeArr = root.path("hourly").path("time");
+        if (!timeArr.isArray() || timeArr.isEmpty()) return -1;
+        ZoneId tz = VN_ZONE;
+        JsonNode tzNode = root.path("timezone");
+        if (tzNode.isTextual() && !tzNode.asText().isBlank()) {
+            try {
+                tz = ZoneId.of(tzNode.asText());
+            } catch (Exception ignored) {
+                tz = VN_ZONE;
+            }
+        }
+        for (int i = 0; i < timeArr.size(); i++) {
+            JsonNode item = timeArr.get(i);
+            if (!item.isTextual()) continue;
+            Instant parsed = parseProviderTimestamp(item.asText(), tz);
+            if (parsed != null && truncateToVnHour(parsed).equals(targetHour)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private static Instant parseProviderTimestamp(String raw, ZoneId fallbackZone) {
+        if (raw == null || raw.isBlank()) return null;
+        String s = raw.trim();
+        try {
+            return Instant.parse(s);
+        } catch (Exception ignored) {}
+        try {
+            return OffsetDateTime.parse(s).toInstant();
+        } catch (Exception ignored) {}
+        try {
+            return LocalDateTime.parse(s).atZone(fallbackZone).toInstant();
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private static int extractFields(
+            JsonNode root, int idx, List<String> fields,
+            Map<String, Object> vals, Map<String, String> units,
+            List<String> warnings, String label) {
+        JsonNode hourly = root.path("hourly");
+        JsonNode hourlyUnits = root.path("hourly_units");
+        int extracted = 0;
+        List<String> missing = new ArrayList<>();
+        for (String f : fields) {
+            JsonNode arr = hourly.path(f);
+            if (!arr.isArray() || idx >= arr.size()) {
+                missing.add(f);
+                continue;
+            }
+            JsonNode v = arr.get(idx);
+            if (v == null || v.isNull() || !v.isNumber()) {
+                missing.add(f);
+                continue;
+            }
+            if (f.equals("weather_code")) {
+                vals.put(f, v.asInt());
+            } else {
+                vals.put(f, v.asDouble());
+            }
+            if (hourlyUnits.isObject() && hourlyUnits.path(f).isTextual()) {
+                units.put(f, hourlyUnits.path(f).asText());
+            }
+            extracted++;
+        }
+        if (!missing.isEmpty() && extracted > 0) {
+            warnings.add(label + " thiếu trường tại mốc giờ: " + String.join(", ", missing) + ".");
+        }
+        return extracted;
     }
 }

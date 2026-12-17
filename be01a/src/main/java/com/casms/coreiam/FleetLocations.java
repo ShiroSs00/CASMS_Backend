@@ -27,7 +27,7 @@ class FleetLocations {
             CROSS JOIN (VALUES (CAST(? AS date))) vn(today)
             """;
     private static final String LOCATION_FIELDS = """
-            p.*, d.port_id, (o.status = 'ACTIVE' AND (p.ship_id IS NULL OR s.status = 'ACTIVE' AND a.status = 'ACTIVE'
+            p.*, p.availability_windows_json::text AS availability_windows_text, d.port_id, (o.status = 'ACTIVE' AND (p.ship_id IS NULL OR s.status = 'ACTIVE' AND a.status = 'ACTIVE'
                 AND (o.capacity IS NULL OR o.capacity <= s.operating_capacity
                     AND (a.operating_capacity IS NULL OR o.capacity <= a.operating_capacity)
                     AND (ma.capacity IS NULL OR o.capacity <= ma.capacity)))
@@ -146,7 +146,13 @@ class FleetLocations {
         store.lock(actor, ACTIVITY_SERVICE_MANAGER);
         fleet.ship(ship);
         required(body);
-        var row = store.one("SELECT * FROM casms_core.offering_placement WHERE id = ? AND ship_id = ? FOR UPDATE",
+        // SC-BE02 canonical lock order: lock referencing cruises ORDER BY id ASC FIRST to serialize with approveCruise()!
+        store.jdbc.queryForList("""
+                SELECT id FROM casms_core.cruise
+                WHERE id IN (SELECT DISTINCT cruise_id FROM casms_core.cruise_offering WHERE placement_id = ?)
+                ORDER BY id ASC FOR UPDATE
+                """, UUID.class, placementId);
+        var row = store.one("SELECT *, availability_windows_json::text AS availability_windows_text FROM casms_core.offering_placement WHERE id = ? AND ship_id = ? FOR UPDATE",
                 placementId, ship);
         store.revision(row, body.revision());
         if (!"ACTIVE".equals(string(row, "status"))) throw error(CONFLICT);
@@ -155,11 +161,56 @@ class FleetLocations {
             throw new IamRuleViolationException(CONFLICT, "OPERATIONAL_BLOCKER",
                     "Cannot modify placement referenced by APPROVED or IN_PROGRESS cruises", committed);
         }
+
+        // Omitted availabilityMode preserves existing structured availability (V37 backward compatibility!)
+        AvailabilityMode nextMode;
+        String nextTz;
+        String nextWinJson;
+        String nextNotes;
+        List<DailyAvailabilityWindow> nextWindows;
+        if (body.availabilityMode() == null) {
+            nextMode = parseAvailabilityMode(string(row, "availability_mode"));
+            nextTz = string(row, "availability_timezone") != null ? string(row, "availability_timezone") : PlacementAvailabilityValidator.DEFAULT_TIMEZONE;
+            nextWinJson = string(row, "availability_windows_text");
+            nextWindows = PlacementAvailabilityValidator.parseStoredWindows(nextWinJson);
+            nextNotes = body.availabilityNotes() != null ? optional(body.availabilityNotes(), 2000) : string(row, "availability_notes");
+        } else {
+            var validated = PlacementAvailabilityValidator.validateAndNormalize(
+                    body.availabilityMode(), body.availabilityTimezone(), body.availabilityWindows());
+            nextMode = validated.mode();
+            nextTz = validated.timezone();
+            nextWinJson = validated.windowsJson();
+            nextWindows = validated.windows();
+            nextNotes = body.availabilityNotes() != null ? optional(body.availabilityNotes(), 2000)
+                    : (nextMode == AvailabilityMode.UNCONFIGURED ? null : string(row, "availability_notes"));
+        }
+
+        // SC-BE02: Never allow a placement update to silently invalidate a PENDING_APPROVAL cruise!
+        List<ImpactedDraftWindow> pendingImpacts = findImpactedWindows(placementId, nextMode, nextTz, nextWindows, "PENDING_APPROVAL");
+        if (!pendingImpacts.isEmpty()) {
+            var blockers = pendingImpacts.stream().map(w -> new IamRuleViolationException.OperationalBlocker(
+                    "CRUISE", w.cruiseId(), w.cruiseCode(), "OFFERING_WINDOW", w.cruiseStatus(),
+                    "Proposed availability invalidates window " + w.windowId() + " on PENDING_APPROVAL cruise " + w.cruiseCode() + ": " + w.explanation()))
+                    .toList();
+            throw new IamRuleViolationException(CONFLICT, "OPERATIONAL_BLOCKER",
+                    "Cannot modify placement availability because it invalidates windows on PENDING_APPROVAL cruises", blockers);
+        }
+
+        String nextOpCond = body.operatingConditions() != null
+                ? optional(body.operatingConditions(), 2000)
+                : string(row, "operating_conditions");
         store.changed(store.jdbc.update("""
                 UPDATE casms_core.offering_placement
-                SET operating_conditions = ?, updated_by = ?, updated_at = now()
+                SET operating_conditions = ?,
+                    availability_mode = ?,
+                    availability_timezone = ?,
+                    availability_windows_json = CAST(? AS jsonb),
+                    availability_notes = ?,
+                    updated_by = ?,
+                    updated_at = now()
                 WHERE id = ? AND ship_id = ? AND revision = ?
-                """, optional(body.operatingConditions(), 2000), actor.id(), placementId, ship, body.revision()));
+                """, nextOpCond, nextMode.name(), nextTz, nextWinJson, nextNotes,
+                actor.id(), placementId, ship, body.revision()));
         return toPlacementDetail(findLocationRow("p.id = ? AND p.ship_id = ?", placementId, ship));
     }
 
@@ -232,10 +283,43 @@ class FleetLocations {
         long posCount = (shipId == null || areaId == null) ? 0L : store.jdbc.queryForObject(
                 "SELECT count(*) FROM casms_core.pos_placement WHERE ship_id = ? AND ship_area_id = ? AND released_at IS NULL",
                 Long.class, shipId, areaId);
+        AvailabilityMode mode = parseAvailabilityMode(string(row, "availability_mode"));
+        String tz = string(row, "availability_timezone") != null ? string(row, "availability_timezone") : PlacementAvailabilityValidator.DEFAULT_TIMEZONE;
+        List<DailyAvailabilityWindow> windows = PlacementAvailabilityValidator.parseStoredWindows(string(row, "availability_windows_text"));
+        String summary = PlacementAvailabilityValidator.summarize(mode, tz, windows);
+        List<ImpactedDraftWindow> impacted = findImpactedWindows(placementId, mode, tz, windows, "DRAFT");
         return new PlacementDetail(placementId, uuid(row, "offering_id"), shipId, areaId,
                 uuid(row, "port_id"), uuid(row, "destination_id"), string(row, "operating_conditions"),
                 string(row, "status"), count(row, "revision"), Boolean.TRUE.equals(row.get("operationally_eligible")),
-                cruiseIds, winCount, posCount);
+                cruiseIds, winCount, posCount, mode, tz, windows, string(row, "availability_notes"),
+                summary, impacted);
+    }
+
+    private List<ImpactedDraftWindow> findImpactedWindows(
+            UUID placementId, AvailabilityMode mode, String tz, List<DailyAvailabilityWindow> windows, String targetCruiseStatus) {
+        if (mode != AvailabilityMode.FIXED_DAILY_WINDOWS) return List.of();
+        var rows = store.jdbc.queryForList("""
+                SELECT c.id AS cruise_id, c.code AS cruise_code, c.title AS cruise_title, c.status AS cruise_status,
+                       co.id AS cruise_offering_id, ow.id AS window_id, ow.starts_at, ow.ends_at
+                FROM casms_core.offering_window ow
+                JOIN casms_core.cruise_offering co ON co.id = ow.cruise_offering_id
+                JOIN casms_core.cruise c ON c.id = ow.cruise_id
+                WHERE co.placement_id = ? AND c.status = ?
+                ORDER BY c.code ASC, ow.starts_at ASC
+                """, placementId, targetCruiseStatus);
+        List<ImpactedDraftWindow> out = new java.util.ArrayList<>();
+        for (var r : rows) {
+            var issue = PlacementAvailabilityValidator.validateWindowAgainstAvailability(
+                    uuid(r, "cruise_offering_id"), mode, tz, windows,
+                    instant(r, "starts_at"), instant(r, "ends_at"));
+            if (issue != null) {
+                out.add(new ImpactedDraftWindow(
+                        uuid(r, "cruise_id"), string(r, "cruise_code"), string(r, "cruise_title"),
+                        string(r, "cruise_status"), uuid(r, "cruise_offering_id"), uuid(r, "window_id"),
+                        instant(r, "starts_at"), instant(r, "ends_at"), issue.code(), issue.suggestion()));
+            }
+        }
+        return List.copyOf(out);
     }
 
     private Map<String, Object> findLocationRow(String criteria, Object... keys) {
@@ -271,11 +355,20 @@ class FleetLocations {
                 || exceeds(offerCapacity, (Integer) area.get("model_capacity")))) {
             throw error(CONFLICT);
         }
+        var validated = body.availabilityMode() == null
+                ? new PlacementAvailabilityValidator.ValidatedAvailability(
+                        AvailabilityMode.UNCONFIGURED, PlacementAvailabilityValidator.DEFAULT_TIMEZONE,
+                        List.of(), null, PlacementAvailabilityValidator.summarize(AvailabilityMode.UNCONFIGURED, PlacementAvailabilityValidator.DEFAULT_TIMEZONE, List.of()))
+                : PlacementAvailabilityValidator.validateAndNormalize(
+                        body.availabilityMode(), body.availabilityTimezone(), body.availabilityWindows());
         UUID id = UUID.randomUUID();
         store.jdbc.update("""
                 INSERT INTO casms_core.offering_placement(id, offering_id, ship_id, ship_area_id, operating_conditions,
-                    created_by, updated_by) VALUES (?, ?, ?, ?, ?, ?, ?)
-                """, id, offering, ship, areaId, optional(body.operatingConditions(), 2000), actor.id(), actor.id());
+                    availability_mode, availability_timezone, availability_windows_json, availability_notes,
+                    created_by, updated_by) VALUES (?, ?, ?, ?, ?, ?, ?, CAST(? AS jsonb), ?, ?, ?)
+                """, id, offering, ship, areaId, optional(body.operatingConditions(), 2000),
+                validated.mode().name(), validated.timezone(), validated.windowsJson(),
+                optional(body.availabilityNotes(), 2000), actor.id(), actor.id());
         return findLocation("p.id = ? AND p.ship_id = ?", id, ship);
     }
 
@@ -300,9 +393,19 @@ class FleetLocations {
     }
 
     private Location location(Map<String, Object> row) {
+        AvailabilityMode mode = parseAvailabilityMode(string(row, "availability_mode"));
+        String tz = string(row, "availability_timezone") != null ? string(row, "availability_timezone") : PlacementAvailabilityValidator.DEFAULT_TIMEZONE;
+        List<DailyAvailabilityWindow> windows = PlacementAvailabilityValidator.parseStoredWindows(string(row, "availability_windows_text"));
+        String summary = PlacementAvailabilityValidator.summarize(mode, tz, windows);
         return new Location(uuid(row, "id"), uuid(row, "offering_id"), uuid(row, "ship_id"), uuid(row, "ship_area_id"),
                 uuid(row, "port_id"), uuid(row, "destination_id"), string(row, "operating_conditions"),
-                Boolean.TRUE.equals(row.get("operationally_eligible")));
+                Boolean.TRUE.equals(row.get("operationally_eligible")),
+                mode, tz, windows, string(row, "availability_notes"), summary);
+    }
+
+    private static AvailabilityMode parseAvailabilityMode(String raw) {
+        if (raw == null || raw.isBlank()) return AvailabilityMode.UNCONFIGURED;
+        return AvailabilityMode.valueOf(raw);
     }
 }
 

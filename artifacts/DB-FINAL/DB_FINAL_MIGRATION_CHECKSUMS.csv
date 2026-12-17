@@ -1,0 +1,42 @@
+﻿lineage,installed_rank,version,description,type,script,checksum,success
+VERSIONED,1,1,core iam,SQL,V1__core_iam.sql,1595675436,True
+VERSIONED,2,2,supplier catalog,SQL,V2__supplier_catalog.sql,-1468183617,True
+VERSIONED,3,3,supplier catalog guards,SQL,V3__supplier_catalog_guards.sql,-2014908578,True
+VERSIONED,4,4,catalog commercial dates,SQL,V4__catalog_commercial_dates.sql,-1228903960,True
+VERSIONED,5,5,fleet models and assignment,SQL,V5__fleet_models_and_assignment.sql,-1905059898,True
+VERSIONED,6,6,canonical activity locations,SQL,V6__canonical_activity_locations.sql,-6140696,True
+VERSIONED,7,7,pos devices and placement,SQL,V7__pos_devices_and_placement.sql,-906378904,True
+VERSIONED,8,8,pos placement reference integrity,SQL,V8__pos_placement_reference_integrity.sql,52121634,True
+VERSIONED,9,9,ship model binary assets,SQL,V9__ship_model_binary_assets.sql,1225230029,True
+VERSIONED,10,10,be04 cabins templates cruises,SQL,V10__be04_cabins_templates_cruises.sql,851378980,True
+VERSIONED,11,11,be04 cruise commercial packages costs,SQL,V11__be04_cruise_commercial_packages_costs.sql,100836853,True
+VERSIONED,12,12,be04 hardening integrity and freeze,SQL,V12__be04_hardening_integrity_and_freeze.sql,1455923010,True
+VERSIONED,13,13,be05 booking payment entitlement,SQL,V13__be05_booking_payment_entitlement.sql,-1519531406,True
+VERSIONED,14,14,h05 booking payment hardening,SQL,V14__h05_booking_payment_hardening.sql,-1348477029,True
+VERSIONED,15,15,itx a ports routes templates legs,SQL,V15__itx_a_ports_routes_templates_legs.sql,1964367852,True
+VERSIONED,16,16,itx b shore terms capacity windows,SQL,V16__itx_b_shore_terms_capacity_windows.sql,-1840398954,True
+VERSIONED,17,17,itx c weather inspection audit,SQL,V17__itx_c_weather_inspection_audit.sql,4956035,True
+VERSIONED,18,18,hitx route snapshot shore terms hardening,SQL,V18__hitx_route_snapshot_shore_terms_hardening.sql,1680871907,True
+VERSIONED,19,19,rbac r1 nine roles and assignments,SQL,V19__rbac_r1_nine_roles_and_assignments.sql,-1975500162,True
+VERSIONED,20,20,be06 trip ops qr pos usage offline actual itinerary,SQL,V20__be06_trip_ops_qr_pos_usage_offline_actual_itinerary.sql,-189562109,True
+VERSIONED,21,21,be07 cost verification settlement reporting,SQL,V21__be07_cost_verification_settlement_reporting.sql,1709067111,True
+VERSIONED,22,22,clean01 iam lifecycle and admin safety,SQL,V22__clean01_iam_lifecycle_and_admin_safety.sql,1455505145,True
+VERSIONED,23,23,clean02 catalog dependency and concurrency,SQL,V23__clean02_catalog_dependency_and_concurrency.sql,-261290031,True
+VERSIONED,24,24,clean02 1 team supersession guard,SQL,V24__clean02_1_team_supersession_guard.sql,314243432,True
+VERSIONED,25,25,rbac r2 responsibility redistribution,SQL,V25__rbac_r2_responsibility_redistribution.sql,1264025346,True
+VERSIONED,26,26,clean03 fleet 3d maintenance and capacity,SQL,V26__clean03_fleet_3d_maintenance_and_capacity.sql,-277000203,True
+VERSIONED,27,27,p03 cruise planning completion,SQL,V27__p03_cruise_planning_completion.sql,1706821667,True
+VERSIONED,28,28,p03 1 residual hardening,SQL,V28__p03_1_residual_hardening.sql,30138144,True
+VERSIONED,29,29,clean04 placement lifecycle and shore confirmation,SQL,V29__clean04_placement_lifecycle_and_shore_confirmation.sql,-911092722,True
+VERSIONED,30,30,clean05 lifecycle revision and guards,SQL,V30__clean05_lifecycle_revision_and_guards.sql,207159248,True
+VERSIONED,31,31,clean06 finance settlement guards,SQL,V31__clean06_finance_settlement_guards.sql,1254601291,True
+VERSIONED,32,32,p04 public benefit snapshots,SQL,V32__p04_public_benefit_snapshots.sql,1432703572,True
+VERSIONED,33,33,p04 1 passenger identity provisioning and recovery,SQL,V33__p04_1_passenger_identity_provisioning_and_recovery.sql,-1599020085,True
+VERSIONED,34,34,p04 2 passenger workspace and identity hardening,SQL,V34__p04_2_passenger_workspace_and_identity_hardening.sql,-778497501,True
+VERSIONED,35,35,clean07 offline operations sync and closure,SQL,V35__clean07_offline_operations_sync_and_closure.sql,813499695,True
+VERSIONED,36,36,clean07 1 offline integrity hardening,SQL,V36__clean07_1_offline_integrity_hardening.sql,85799347,True
+VERSIONED,37,37,be final 02 release integrity,SQL,V37__be_final_02_release_integrity.sql,1915952179,True
+VERSIONED,38,38,sc01 structured availability and discovery,SQL,V38__sc01_structured_availability_and_discovery.sql,1114963463,True
+VERSIONED,39,39,sc01 route estimation and weather monitoring,SQL,V39__sc01_route_estimation_and_weather_monitoring.sql,-970262478,True
+VERSIONED,40,40,db final normalization,SQL,V40__db_final_normalization.sql,1599030047,True
+BASELINE,1,40,casms core baseline,SQL_BASELINE,B40__casms_core_baseline.sql,-79344254,True

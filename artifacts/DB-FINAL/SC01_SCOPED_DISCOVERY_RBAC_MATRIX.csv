@@ -1,0 +1,10 @@
+endpoint,allowed_roles,denied_roles_verified,scope_rule,data_minimization
+GET /api/supplier/me/shore-confirmation-cruises,SUPPLIER,"ADMIN, PASSENGER, unrelated SUPPLIER",Only cruises with verified supply context (cruise_offering / shore_trip_confirmation / cruise_team),"Own offerings & confirmations only; zero other supplier terms, profit, or passenger PII"
+GET /api/cruises/{id}/stops/{stopId}/shore-confirmation-candidates,"OPERATIONS_MANAGER, CRUISE_MANAGER, assigned ACTIVITY_SERVICE_MANAGER","Unassigned ASM (403), SUPPLIER, PASSENGER",Non-circular discovery of shore offerings requiring confirmation,Authorized stop & offering candidate fields only
+GET /api/admin/suppliers/lookup,ADMIN,"CRUISE_MANAGER (403), SUPPLIER, PASSENGER",IAM account assignment reference lookup,"supplierId, code, displayName, kind, status, eligibleForAccountAssignment ONLY (zero rates/contracts)"
+GET /api/ships/{id}/model-cabin-candidates,"SHIP_MANAGER (assigned), OPERATIONS_MANAGER","Unassigned SHIP_MANAGER, PASSENGER",Ship model manifest cabins joined with ship_cabin bindings,Model cabin code/name/deck & binding status only
+GET /api/pos-device-types,"SHIP_MANAGER, OPERATIONS_MANAGER, ADMIN",PASSENGER,Canonical POS device reference vocabulary,Static reference codes & descriptions
+POST /api/route-legs/estimate,"OPERATIONS_MANAGER, CRUISE_MANAGER, ACTIVITY_SERVICE_MANAGER, SHIP_MANAGER","PASSENGER, SUPPLIER",Read-only planning preview,Distance/speed/time estimate + caveats; zero DB mutation
+"GET/POST /api/ops/weather-bulletins, retract",OPERATIONS_MANAGER,"PASSENGER (403), CRUISE_MANAGER (403), SUPPLIER",OPS official bulletin manual ingestion,OPS-only
+"GET/POST /api/ops/weather-alerts, acknowledge, run",OPERATIONS_MANAGER,"PASSENGER (403), CRUISE_MANAGER (403), SUPPLIER",OPS durable in-app alert inbox,OPS-only; zero passenger/supplier exposure
+POST /api/cruises/{id}/weather-reschedule-preview,OPERATIONS_MANAGER,"PASSENGER, SUPPLIER, CRUISE_MANAGER",Read-only rescheduling preview,Never mutates approved/sold cruises or entitlements

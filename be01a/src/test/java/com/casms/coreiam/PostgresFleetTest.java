@@ -210,8 +210,14 @@ class PostgresFleetTest {
             expect("GET", all, identity(role), null, 403);
         }
         var asm = identity("ACTIVITY_SERVICE_MANAGER");
-        var aggregate = expect("GET", all + "?size=100", asm, null, 200);
-        assertThat(aggregate.findValuesAsText("supplierId")).contains(a.supplierId().toString(), b.supplierId().toString());
+        var seenSupplierIds = new java.util.ArrayList<String>();
+        for (int p = 0; p < 10; p++) {
+            var aggregate = expect("GET", all + "?size=100&page=" + p, asm, null, 200);
+            var ids = aggregate.findValuesAsText("supplierId");
+            if (ids.isEmpty()) break;
+            seenSupplierIds.addAll(ids);
+        }
+        assertThat(seenSupplierIds).contains(a.supplierId().toString(), b.supplierId().toString());
         assertThat(jdbc.queryForObject("select count(*) from casms_core.product where supplier_id=?",
             Integer.class, b.supplierId())).isZero();
     }
@@ -434,8 +440,22 @@ class PostgresFleetTest {
     @Test
     void be03FlywayValidatesAllPhasesAndKeepsMigrationHistoryProtected() {
         assertThat(jdbc.queryForObject("show server_version_num", Integer.class)).isGreaterThanOrEqualTo(170000);
-        assertThat(jdbc.queryForObject("select count(*) from public.flyway_schema_history where success", Integer.class))
-            .isEqualTo(37);
+        // DB-FINAL lineage-aware Flyway verification: accepts either full historical V1-V40 OR baseline B40 (+ any later versions)
+        int failedCount = jdbc.queryForObject("select count(*) from public.flyway_schema_history where not success", Integer.class);
+        assertThat(failedCount).isEqualTo(0);
+        int latestVersion = jdbc.queryForObject(
+                "select max(CAST(version AS integer)) from public.flyway_schema_history where success and version ~ '^[0-9]+$'",
+                Integer.class);
+        assertThat(latestVersion).isEqualTo(40);
+        int successCount = jdbc.queryForObject("select count(*) from public.flyway_schema_history where success", Integer.class);
+        boolean isBaselineLineage = Boolean.TRUE.equals(jdbc.queryForObject(
+                "select exists (select 1 from public.flyway_schema_history where success and type = 'SQL_BASELINE' and version = '40')",
+                Boolean.class));
+        if (isBaselineLineage) {
+            assertThat(successCount).isGreaterThanOrEqualTo(1);
+        } else {
+            assertThat(successCount).isEqualTo(40);
+        }
         flyway.validate();
         assertThat(flyway.migrate().migrationsExecuted).isZero();
         assertThat(jdbc.queryForObject("""

@@ -1,0 +1,32 @@
+flag,status,evidence
+DB_FINAL_FULL_SCHEMA_AUDIT_PASS,PASS,"Live PG17 catalog introspected: 98 tables, 1194 cols, 948 constraints, 286 indexes, 170 triggers, 80 functions, 991 grants"
+DB_FINAL_DOMAIN_NORMALIZATION_PASS,PASS,V40 dropped 2 proven redundant indexes + added SC-BE03 discovery index; zero cosmetic renames
+DB_FINAL_SINGLE_PRIMARY_DATABASE_ARCHITECTURE_PASS,PASS,Single PG17 DB casms_core per env; no Edge DB or secondary backup DB
+DB_FINAL_LEGACY_DISPOSITION_COMPLETE,PASS,DB_FINAL_LEGACY_DISPOSITION.csv classifies all legacy/Edge/CI assets; zero destructive legacy edits
+DB_FINAL_FLYWAY_CHECKSUM_PRESERVATION_PASS,PASS,"V1-V37 bytes & checksums 100% preserved (V34=-778497501, V35=813499695, V36=85799347, V37=1915952179)"
+DB_FINAL_BASELINE_MIGRATION_PASS,PASS,B40__casms_core_baseline.sql (checksum -79344254) boots fresh DB + Hibernate validate + 117/117 tests PASS
+DB_FINAL_HISTORICAL_MIGRATION_PASS,PASS,"V1-V40 sequential lineage (V38=1114963463, V39=-970262478, V40=1599030047) + 117/117 tests PASS"
+DB_FINAL_SCHEMA_EQUIVALENCE_PASS,PASS,EQUIVALENT: true across all 9 catalog dimensions; SHA-256=070df046af211afb008159a3f002a06c31a02d5454aa328f1be2bcc94df2c6fc
+DB_FINAL_UPGRADE_COMPATIBILITY_PASS,PASS,"Verified V37->V40 (117/117), V36->V40, V35->V40 (and V34->V40 in CI)"
+DB_FINAL_BACKUP_CONTRACT_PASS,PASS,Portable be01a/database/ toolkit (sh + ps1 + manifest schema + archive policy)
+DB_FINAL_RESTORE_DRILL_PASS,PASS,"Drill A (B40, 705KB, 1102ms/2514ms) & Drill B (V1-V40, 792KB, 1020ms/2651ms) + 4/4 negative guards"
+DB_FINAL_RESTORED_DATA_INTEGRITY_PASS,PASS,Exact row & monetary match 2|3|6|3|2|8000000|1 + Spring Boot & PostgresIamTest PASS on restored DB
+DB_FINAL_ROLE_SECURITY_PASS,PASS,casms_be01a_ddl vs casms_be01a_runtime least-privilege verified across V1-V40 and B40
+DB_FINAL_FULL_REGRESSION_PASS,PASS,117/117 tests PASS on B40 Fresh AND 117/117 PASS on V37->V40 Versioned
+DB_FINAL_GOLDEN_VOYAGE_PASS,PASS,PostgresBeFinal02ReleaseReadinessTest PASS on both lineages & post-restore
+DB_FINAL_OPENAPI_SEQUENCE_PARITY_PASS,PASS,305/305 runtime HTTP operations matched in BE03_OPENAPI.json & BE03_API_INVENTORY.md
+DB_FINAL_EXECUTABLE_JAR_PASS,PASS,mvn -B package -DskipTests built casms-be01a-0.0.1-SNAPSHOT.jar cleanly
+DB_FINAL_SCHEMA_FREEZE_READY,PASS,Schema frozen at V40 / B40 with equivalence proof and zero open schema blockers
+DB_FINAL_DATASET_GENERATION_READY,PASS,Ready for local/disposable DATA-01 generation per DB_FINAL_DATA_IMPORT_DEPENDENCY_ORDER.md
+C06-F12_DECISION_REQUIRED,PENDING,Preserved unresolved prior PO decision
+C07_DATA_LOSS_OVERRIDE_DECISION_REQUIRED,PENDING,Preserved unresolved prior PO decision
+P04_2_PROVIDER_CONFIGURATION_REQUIRED,PENDING,Preserved unresolved email provider setup
+CLEAN07_CLIENT_INTEGRATION_PENDING,PENDING,POS/Mobile client integration outside BE scope
+MANAGED_DB_PROVIDER_COMPATIBILITY_NOT_VERIFIED,PENDING,No live managed DB mutated or verified in DB-FINAL
+PRODUCTION_SECRET_PROVISIONING_REQUIRED,PENDING,No production secrets provisioned
+PRODUCTION_PROXY_CONFIGURATION_REQUIRED,PENDING,No production proxy configured
+PRODUCTION_CUTOVER_NOT_AUTHORIZED,PENDING,Production cutover not authorized
+OFFICIAL_WEATHER_WARNING_FEED_CONFIGURATION_REQUIRED,PENDING,No verified live official Vietnam NCHMF API configured; manual OPS bulletin supported
+MARITIME_ROUTE_PROVIDER_CONFIGURATION_REQUIRED,PENDING,No licensed external maritime routing API configured
+OPS_EMAIL_CONFIGURATION_PENDING,PENDING,OPS weather alert email SMTP recipients not configured; in-app inbox active
+POST_APPROVAL_RESCHEDULE_DECISION_REQUIRED,PENDING,Approved/sold voyage rescheduling & refund policy requires PO decision

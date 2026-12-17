@@ -1,0 +1,15 @@
+flag,status,evidence
+SC01_BE01_STRUCTURED_AVAILABILITY_PASS,PASS,V38 + PlacementAvailabilityValidator + PostgresSc01AndDbFinalTest
+SC01_BE02_FEASIBILITY_IMPACT_SNAPSHOT_PASS,PASS,validateOfferingWindowRules + impactedDraftWindows + approveCruise snapshot freeze
+SC01_BE03_SUPPLIER_SCOPED_DISCOVERY_PASS,PASS,GET /api/supplier/me/shore-confirmation-cruises + non-circular ASM candidates + 403 isolation
+SC01_BE04_ADMIN_SUPPLIER_LOOKUP_PASS,PASS,"GET /api/admin/suppliers/lookup (ADMIN only, zero commercial fields)"
+SC01_BE05_CABIN_CANDIDATE_DISPOSITION,IMPLEMENTED_MINIMAL_BATCH_DEFERRED,GET /api/ships/{id}/model-cabin-candidates; batch deferred for MVP
+SC01_BE06_DEVICE_REFERENCE_DISPOSITION,IMPLEMENTED_REFERENCE_VOCAB,GET /api/pos-device-types preserving extensible varchar(60)
+SC01_BE07_ROUTE_ESTIMATION_PASS,PASS,V39 cruising_speed_knots + POST /api/route-legs/estimate + PostgresSc01AndDbFinalTest#sc01_be07_*
+SC01_BE08_FORECAST_CORRECTNESS_PASS,PASS,WeatherProviderAdapter exact hourly index + dual Marine/Forecast + null issuedAt + no 0.0 fabrication
+SC01_BE08_SCHEDULED_MONITORING_PASS,PASS,Bounded horizon sweep + SYSTEM_JOB created_by=NULL + dedup NOOP + revision check
+SC01_BE08_OPS_ALERT_AND_REVIEW_PASS,PASS,Durable OPS inbox + acknowledge + escalation reopen + NCHMF manual bulletin & retraction + 403 RBAC
+SC01_BE08_RESCHEDULE_GUARD_PASS,PASS,DRAFT preview + APPROVED immutable POST_APPROVAL_RESCHEDULE_DECISION_REQUIRED
+SC01_V37_COMPATIBILITY_PASS,PASS,113/113 original V37 tests + V37->V40 upgrade PASS with omitted-field preservation
+SC01_BACKEND_CONTRACT_READY,PASS,305 HTTP operations OpenAPI & Sequence parity verified by PostgresFleetTest
+SC01_FE_INTEGRATION_PENDING,PENDING,FE not modified in BE-only release

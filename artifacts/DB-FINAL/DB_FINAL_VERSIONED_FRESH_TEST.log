@@ -1,0 +1,77 @@
+﻿=== V1-V40 VERSIONED LINEAGE (V37->V40 UPGRADE) FULL REGRESSION ===
+com.casms.coreiam.CruiseEconomicsEngineTest: Tests run: 6, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.374 s -- in com.casms.coreiam.CruiseEconomicsEngineTest
+com.casms.coreiam.ItineraryFeasibilityEngineTest: Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.167 s -- in com.casms.coreiam.ItineraryFeasibilityEngineTest
+com.casms.coreiam.PostgresBeFinal02ReleaseReadinessTest: Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 34.52 s -- in com.casms.coreiam.PostgresBeFinal02ReleaseReadinessTest
+com.casms.coreiam.PostgresBookingPaymentTest: Tests run: 5, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 22.73 s -- in com.casms.coreiam.PostgresBookingPaymentTest
+com.casms.coreiam.PostgresCatalogTest: Tests run: 14, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 26.32 s -- in com.casms.coreiam.PostgresCatalogTest
+com.casms.coreiam.PostgresClean01IamRbacTest: Tests run: 5, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 9.174 s -- in com.casms.coreiam.PostgresClean01IamRbacTest
+com.casms.coreiam.PostgresClean021ResidualHardeningTest: Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 13.07 s -- in com.casms.coreiam.PostgresClean021ResidualHardeningTest
+com.casms.coreiam.PostgresClean02SupplierCatalogTest: Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 6.156 s -- in com.casms.coreiam.PostgresClean02SupplierCatalogTest
+com.casms.coreiam.PostgresClean03FleetDynamicCapacityTest: Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 5.929 s -- in com.casms.coreiam.PostgresClean03FleetDynamicCapacityTest
+com.casms.coreiam.PostgresClean04ActivityServiceTest: Tests run: 5, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 9.313 s -- in com.casms.coreiam.PostgresClean04ActivityServiceTest
+com.casms.coreiam.PostgresClean05CruiseLifecycleTest: Tests run: 6, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 8.548 s -- in com.casms.coreiam.PostgresClean05CruiseLifecycleTest
+com.casms.coreiam.PostgresClean06FinanceSettlementTest: Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 15.53 s -- in com.casms.coreiam.PostgresClean06FinanceSettlementTest
+com.casms.coreiam.PostgresClean071OfflineIntegrityHardeningTest: Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 12.79 s -- in com.casms.coreiam.PostgresClean071OfflineIntegrityHardeningTest
+com.casms.coreiam.PostgresClean07OfflineOperationsTest: Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 8.784 s -- in com.casms.coreiam.PostgresClean07OfflineOperationsTest
+com.casms.coreiam.PostgresCruiseTest: Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 4.614 s -- in com.casms.coreiam.PostgresCruiseTest
+com.casms.coreiam.PostgresFleetTest: Tests run: 11, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 11.61 s -- in com.casms.coreiam.PostgresFleetTest
+com.casms.coreiam.PostgresH04HardeningTest: Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 3.825 s -- in com.casms.coreiam.PostgresH04HardeningTest
+com.casms.coreiam.PostgresIamTest: Tests run: 8, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 3.432 s -- in com.casms.coreiam.PostgresIamTest
+com.casms.coreiam.PostgresItineraryFeasibilityTest: Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 4.373 s -- in com.casms.coreiam.PostgresItineraryFeasibilityTest
+com.casms.coreiam.PostgresP031ResidualHardeningTest: Tests run: 5, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 16.25 s -- in com.casms.coreiam.PostgresP031ResidualHardeningTest
+com.casms.coreiam.PostgresP03CruisePlanningCompletionTest: Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 3.808 s -- in com.casms.coreiam.PostgresP03CruisePlanningCompletionTest
+com.casms.coreiam.PostgresP041PassengerIdentityTest: Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 7.928 s -- in com.casms.coreiam.PostgresP041PassengerIdentityTest
+com.casms.coreiam.PostgresP042PassengerWorkspaceTest: Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 9.380 s -- in com.casms.coreiam.PostgresP042PassengerWorkspaceTest
+com.casms.coreiam.PostgresP04WebBookingTest: Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 8.149 s -- in com.casms.coreiam.PostgresP04WebBookingTest
+com.casms.coreiam.PostgresRbacR2Test: Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 4.521 s -- in com.casms.coreiam.PostgresRbacR2Test
+com.casms.coreiam.PostgresRbacRealignmentTest: Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 4.128 s -- in com.casms.coreiam.PostgresRbacRealignmentTest
+com.casms.coreiam.PostgresReportingSettlementTest: Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 11.22 s -- in com.casms.coreiam.PostgresReportingSettlementTest
+com.casms.coreiam.PostgresSc01AndDbFinalTest: Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 8.847 s -- in com.casms.coreiam.PostgresSc01AndDbFinalTest
+com.casms.coreiam.PostgresTripOperationsTest: Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 12.73 s -- in com.casms.coreiam.PostgresTripOperationsTest
+com.casms.coreiam.ShipManifestValidatorTest: Tests run: 5, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.029 s -- in com.casms.coreiam.ShipManifestValidatorTest
+TOTAL: 30 classes, 117 tests, 0 failures, 0 errors, 0 skipped (BUILD SUCCESS)
+=== FLYWAY SCHEMA HISTORY (casms_be01a_dbfinal_upg_v37) ===
+ installed_rank | version |                     description                     | type |  checksum   | success 
+----------------+---------+-----------------------------------------------------+------+-------------+---------
+              1 | 1       | core iam                                            | SQL  |  1595675436 | t
+              2 | 2       | supplier catalog                                    | SQL  | -1468183617 | t
+              3 | 3       | supplier catalog guards                             | SQL  | -2014908578 | t
+              4 | 4       | catalog commercial dates                            | SQL  | -1228903960 | t
+              5 | 5       | fleet models and assignment                         | SQL  | -1905059898 | t
+              6 | 6       | canonical activity locations                        | SQL  |    -6140696 | t
+              7 | 7       | pos devices and placement                           | SQL  |  -906378904 | t
+              8 | 8       | pos placement reference integrity                   | SQL  |    52121634 | t
+              9 | 9       | ship model binary assets                            | SQL  |  1225230029 | t
+             10 | 10      | be04 cabins templates cruises                       | SQL  |   851378980 | t
+             11 | 11      | be04 cruise commercial packages costs               | SQL  |   100836853 | t
+             12 | 12      | be04 hardening integrity and freeze                 | SQL  |  1455923010 | t
+             13 | 13      | be05 booking payment entitlement                    | SQL  | -1519531406 | t
+             14 | 14      | h05 booking payment hardening                       | SQL  | -1348477029 | t
+             15 | 15      | itx a ports routes templates legs                   | SQL  |  1964367852 | t
+             16 | 16      | itx b shore terms capacity windows                  | SQL  | -1840398954 | t
+             17 | 17      | itx c weather inspection audit                      | SQL  |     4956035 | t
+             18 | 18      | hitx route snapshot shore terms hardening           | SQL  |  1680871907 | t
+             19 | 19      | rbac r1 nine roles and assignments                  | SQL  | -1975500162 | t
+             20 | 20      | be06 trip ops qr pos usage offline actual itinerary | SQL  |  -189562109 | t
+             21 | 21      | be07 cost verification settlement reporting         | SQL  |  1709067111 | t
+             22 | 22      | clean01 iam lifecycle and admin safety              | SQL  |  1455505145 | t
+             23 | 23      | clean02 catalog dependency and concurrency          | SQL  |  -261290031 | t
+             24 | 24      | clean02 1 team supersession guard                   | SQL  |   314243432 | t
+             25 | 25      | rbac r2 responsibility redistribution               | SQL  |  1264025346 | t
+             26 | 26      | clean03 fleet 3d maintenance and capacity           | SQL  |  -277000203 | t
+             27 | 27      | p03 cruise planning completion                      | SQL  |  1706821667 | t
+             28 | 28      | p03 1 residual hardening                            | SQL  |    30138144 | t
+             29 | 29      | clean04 placement lifecycle and shore confirmation  | SQL  |  -911092722 | t
+             30 | 30      | clean05 lifecycle revision and guards               | SQL  |   207159248 | t
+             31 | 31      | clean06 finance settlement guards                   | SQL  |  1254601291 | t
+             32 | 32      | p04 public benefit snapshots                        | SQL  |  1432703572 | t
+             33 | 33      | p04 1 passenger identity provisioning and recovery  | SQL  | -1599020085 | t
+             34 | 34      | p04 2 passenger workspace and identity hardening    | SQL  |  -778497501 | t
+             35 | 35      | clean07 offline operations sync and closure         | SQL  |   813499695 | t
+             36 | 36      | clean07 1 offline integrity hardening               | SQL  |    85799347 | t
+             37 | 37      | be final 02 release integrity                       | SQL  |  1915952179 | t
+             38 | 38      | sc01 structured availability and discovery          | SQL  |  1114963463 | t
+             39 | 39      | sc01 route estimation and weather monitoring        | SQL  |  -970262478 | t
+             40 | 40      | db final normalization                              | SQL  |  1599030047 | t
+(40 rows)
+

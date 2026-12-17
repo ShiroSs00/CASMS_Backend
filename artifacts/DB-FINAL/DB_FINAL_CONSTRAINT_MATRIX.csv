@@ -1,0 +1,949 @@
+table_name,constraint_name,constraint_type,deferrable,deferred,definition
+activity_attendance,activity_attendance_actor_user_id_fkey,f,False,False,FOREIGN KEY (actor_user_id) REFERENCES casms_core.app_user(id)
+activity_attendance,activity_attendance_attendance_status_check,c,False,False,"CHECK (attendance_status::text = ANY (ARRAY['ATTENDED'::character varying, 'REVOKED'::character varying]))"
+activity_attendance,activity_attendance_booking_id_cruise_id_fkey,f,False,False,"FOREIGN KEY (booking_id, cruise_id) REFERENCES casms_core.booking(id, cruise_id)"
+activity_attendance,activity_attendance_booking_passenger_id_booking_id_fkey,f,False,False,"FOREIGN KEY (booking_passenger_id, booking_id) REFERENCES casms_core.booking_passenger(id, booking_id)"
+activity_attendance,activity_attendance_booking_passenger_id_offering_window_id_key,u,False,False,"UNIQUE (booking_passenger_id, offering_window_id)"
+activity_attendance,activity_attendance_client_event_id_key,u,False,False,UNIQUE (client_event_id)
+activity_attendance,activity_attendance_cruise_offering_id_cruise_id_fkey,f,False,False,"FOREIGN KEY (cruise_offering_id, cruise_id) REFERENCES casms_core.cruise_offering(id, cruise_id)"
+activity_attendance,activity_attendance_cruise_port_id_fkey,f,False,False,FOREIGN KEY (cruise_port_id) REFERENCES casms_core.cruise_port(id)
+activity_attendance,activity_attendance_entitlement_id_fkey,f,False,False,FOREIGN KEY (entitlement_id) REFERENCES casms_core.passenger_entitlement(id)
+activity_attendance,activity_attendance_location_context_check,c,False,False,"CHECK (location_context::text = ANY (ARRAY['ONBOARD'::character varying, 'ONSHORE'::character varying]))"
+activity_attendance,activity_attendance_offering_window_id_fkey,f,False,False,FOREIGN KEY (offering_window_id) REFERENCES casms_core.offering_window(id)
+activity_attendance,activity_attendance_pkey,p,False,False,PRIMARY KEY (id)
+activity_attendance,activity_attendance_snapshot_id_fkey,f,False,False,FOREIGN KEY (snapshot_id) REFERENCES casms_core.offline_operational_snapshot(id)
+actual_stop_event,actual_stop_event_cruise_id_fkey,f,False,False,FOREIGN KEY (cruise_id) REFERENCES casms_core.cruise(id)
+actual_stop_event,actual_stop_event_event_type_check,c,False,False,"CHECK (event_type::text = ANY (ARRAY['ACTUAL_ARRIVAL'::character varying, 'ACTUAL_DISEMBARK'::character varying, 'ACTUAL_RETURN_TO_SHIP'::character varying, 'ACTUAL_DEPARTURE'::character varying]))"
+actual_stop_event,actual_stop_event_pkey,p,False,False,PRIMARY KEY (id)
+actual_stop_event,actual_stop_event_port_cruise_fk,f,False,False,"FOREIGN KEY (cruise_port_id, cruise_id) REFERENCES casms_core.cruise_port(id, cruise_id)"
+actual_stop_event,actual_stop_event_recorded_by_fkey,f,False,False,FOREIGN KEY (recorded_by) REFERENCES casms_core.app_user(id)
+app_user,app_user_auth_version_check,c,False,False,CHECK (auth_version >= 0)
+app_user,app_user_check,c,False,False,CHECK (status::text <> 'ACTIVE'::text OR password_hash IS NOT NULL)
+app_user,app_user_normalized_phone_check,c,False,False,"CHECK (normalized_phone IS NULL OR normalized_phone::text ~ '^\+[1-9][0-9]{7,14}$'::text)"
+app_user,app_user_pkey,p,False,False,PRIMARY KEY (id)
+app_user,app_user_role_check,c,False,False,"CHECK (role::text = ANY (ARRAY['ADMIN'::character varying, 'CRUISE_MANAGER'::character varying, 'OPERATIONS_MANAGER'::character varying, 'ACTIVITY_SERVICE_MANAGER'::character varying, 'SHIP_MANAGER'::character varying, 'STAFF_MANAGER'::character varying, 'FINANCE_OFFICER'::character varying, 'SUPPLIER'::character varying, 'PASSENGER'::character varying]))"
+app_user,app_user_status_check,c,False,False,"CHECK (status::text = ANY (ARRAY['PENDING'::character varying, 'ACTIVE'::character varying, 'DISABLED'::character varying]))"
+app_user,app_user_username_check,c,False,False,CHECK (username::text = btrim(username::text) AND username::text <> ''::text)
+ship_manager_assignment,assignment_manager_required,t,True,True,TRIGGER DEFERRABLE INITIALLY DEFERRED
+booking_audit_log,booking_audit_log_actor_user_id_fkey,f,False,False,FOREIGN KEY (actor_user_id) REFERENCES casms_core.app_user(id)
+booking_audit_log,booking_audit_log_booking_id_fkey,f,False,False,FOREIGN KEY (booking_id) REFERENCES casms_core.booking(id)
+booking_audit_log,booking_audit_log_pkey,p,False,False,PRIMARY KEY (id)
+booking,booking_booker_user_id_fkey,f,False,False,FOREIGN KEY (booker_user_id) REFERENCES casms_core.app_user(id)
+booking,booking_booking_code_check,c,False,False,"CHECK (booking_code::text ~ '^[A-Z0-9][A-Z0-9_-]{3,39}$'::text)"
+booking,booking_booking_code_key,u,False,False,UNIQUE (booking_code)
+booking,booking_booking_status_check,c,False,False,"CHECK (booking_status::text = ANY (ARRAY['PENDING_PAYMENT'::character varying, 'CONFIRMED'::character varying, 'EXPIRED'::character varying, 'CANCELLED'::character varying]))"
+booking,booking_check,c,False,False,CHECK (total_amount_vnd = (room_total_vnd + package_total_vnd))
+booking,booking_cruise_id_fkey,f,False,False,FOREIGN KEY (cruise_id) REFERENCES casms_core.cruise(id)
+booking,booking_cruise_pkg_ref,u,False,False,"UNIQUE (id, cruise_id, service_package_id)"
+booking,booking_currency_check,c,False,False,CHECK (currency::text = 'VND'::text)
+booking,booking_id_cruise_id_key,u,False,False,"UNIQUE (id, cruise_id)"
+booking_offering_snapshot,booking_off_snap_commercial_fk,f,False,False,"FOREIGN KEY (cruise_offering_id, cruise_id, supplier_id, contract_id, rate_id) REFERENCES casms_core.cruise_offering(id, cruise_id, supplier_id, contract_id, rate_id)"
+booking_offering_snapshot,booking_offering_snapshot_allocated_passengers_check,c,False,False,CHECK (allocated_passengers > 0)
+booking_offering_snapshot,booking_offering_snapshot_booking_id_cruise_id_fkey,f,False,False,"FOREIGN KEY (booking_id, cruise_id) REFERENCES casms_core.booking(id, cruise_id)"
+booking_offering_snapshot,booking_offering_snapshot_booking_id_cruise_offering_id_key,u,False,False,"UNIQUE (booking_id, cruise_offering_id)"
+booking_offering_snapshot,booking_offering_snapshot_check,c,False,False,CHECK (supplier_payable_unit_vnd = (unit_price_vnd - commission_unit_vnd))
+booking_offering_snapshot,booking_offering_snapshot_check1,c,False,False,CHECK (gross_total_vnd = (unit_price_vnd * allocated_passengers))
+booking_offering_snapshot,booking_offering_snapshot_check2,c,False,False,CHECK (commission_total_vnd = (commission_unit_vnd * allocated_passengers))
+booking_offering_snapshot,booking_offering_snapshot_check3,c,False,False,CHECK (supplier_payable_total_vnd = (supplier_payable_unit_vnd * allocated_passengers))
+booking_offering_snapshot,booking_offering_snapshot_commission_rate_check,c,False,False,CHECK (commission_rate >= 0::numeric AND commission_rate <= 1::numeric)
+booking_offering_snapshot,booking_offering_snapshot_commission_unit_vnd_check,c,False,False,CHECK (commission_unit_vnd >= 0)
+booking_offering_snapshot,booking_offering_snapshot_contract_id_fkey,f,False,False,FOREIGN KEY (contract_id) REFERENCES casms_core.supplier_contract(id)
+booking_offering_snapshot,booking_offering_snapshot_cruise_offering_id_cruise_id_fkey,f,False,False,"FOREIGN KEY (cruise_offering_id, cruise_id) REFERENCES casms_core.cruise_offering(id, cruise_id)"
+booking_offering_snapshot,booking_offering_snapshot_pkey,p,False,False,PRIMARY KEY (id)
+booking_offering_snapshot,booking_offering_snapshot_rate_id_fkey,f,False,False,FOREIGN KEY (rate_id) REFERENCES casms_core.contract_offering(id)
+booking_offering_snapshot,booking_offering_snapshot_supplier_id_fkey,f,False,False,FOREIGN KEY (supplier_id) REFERENCES casms_core.supplier(id)
+booking_offering_snapshot,booking_offering_snapshot_unit_price_vnd_check,c,False,False,CHECK (unit_price_vnd >= 0)
+booking_package_snapshot,booking_package_snapshot_booking_id_fkey,f,False,False,FOREIGN KEY (booking_id) REFERENCES casms_core.booking(id)
+booking_package_snapshot,booking_package_snapshot_booking_id_key,u,False,False,UNIQUE (booking_id)
+booking_package_snapshot,booking_package_snapshot_check,c,False,False,CHECK (supplier_payable_unit_snapshot_vnd = (unit_price_snapshot_vnd - commission_unit_snapshot_vnd))
+booking_package_snapshot,booking_package_snapshot_check1,c,False,False,CHECK (package_total_vnd = (unit_price_snapshot_vnd * passenger_count))
+booking_package_snapshot,booking_package_snapshot_commission_unit_snapshot_vnd_check,c,False,False,CHECK (commission_unit_snapshot_vnd >= 0)
+booking_package_snapshot,booking_package_snapshot_passenger_count_check,c,False,False,CHECK (passenger_count > 0)
+booking_package_snapshot,booking_package_snapshot_pkey,p,False,False,PRIMARY KEY (id)
+booking_package_snapshot,booking_package_snapshot_service_package_id_cruise_id_fkey,f,False,False,"FOREIGN KEY (service_package_id, cruise_id) REFERENCES casms_core.service_package(id, cruise_id)"
+booking_package_snapshot,booking_package_snapshot_unit_price_snapshot_vnd_check,c,False,False,CHECK (unit_price_snapshot_vnd >= 0)
+booking,booking_package_total_vnd_check,c,False,False,CHECK (package_total_vnd >= 0)
+booking_passenger_account_link,booking_passenger_account_lin_booking_passenger_id_booking_fkey,f,False,False,"FOREIGN KEY (booking_passenger_id, booking_id) REFERENCES casms_core.booking_passenger(id, booking_id)"
+booking_passenger_account_link,booking_passenger_account_link_check,c,False,False,CHECK (link_kind::text <> 'MANAGED_COMPANION'::text OR linked_user_id IS NULL AND managed_by_booker_id IS NOT NULL)
+booking_passenger_account_link,booking_passenger_account_link_cruise_id_fkey,f,False,False,FOREIGN KEY (cruise_id) REFERENCES casms_core.cruise(id)
+booking_passenger_account_link,booking_passenger_account_link_link_kind_check,c,False,False,"CHECK (link_kind::text = ANY (ARRAY['BOOKER_SELF'::character varying, 'AUTO_PROVISIONED'::character varying, 'EXISTING_ACCOUNT'::character varying, 'MANAGED_COMPANION'::character varying, 'UNLINKED_ADULT'::character varying, 'CLAIMED_HISTORICAL'::character varying]))"
+booking_passenger_account_link,booking_passenger_account_link_link_status_check,c,False,False,"CHECK (link_status::text = ANY (ARRAY['PENDING_VERIFICATION'::character varying, 'ACTIVE'::character varying, 'IDENTITY_CONFLICT'::character varying, 'REVOKED'::character varying]))"
+booking_passenger_account_link,booking_passenger_account_link_linked_user_id_fkey,f,False,False,FOREIGN KEY (linked_user_id) REFERENCES casms_core.app_user(id)
+booking_passenger_account_link,booking_passenger_account_link_managed_by_booker_id_fkey,f,False,False,FOREIGN KEY (managed_by_booker_id) REFERENCES casms_core.app_user(id)
+booking_passenger_account_link,booking_passenger_account_link_pkey,p,False,False,PRIMARY KEY (id)
+booking_passenger_account_link,booking_passenger_account_link_provisioning_status_check,c,False,False,"CHECK (provisioning_status::text = ANY (ARRAY['PENDING'::character varying, 'PROVISIONED'::character varying, 'ALREADY_EXISTS'::character varying, 'MANAGED_COMPANION'::character varying, 'VERIFICATION_REQUIRED'::character varying, 'IDENTITY_CONFLICT'::character varying, 'FAILED_RETRYABLE'::character varying]))"
+booking_passenger_account_link,booking_passenger_account_link_user_check,c,False,False,"CHECK ((link_kind::text = ANY (ARRAY['MANAGED_COMPANION'::character varying, 'UNLINKED_ADULT'::character varying])) OR link_status::text = 'IDENTITY_CONFLICT'::text OR linked_user_id IS NOT NULL)"
+booking_passenger,booking_passenger_booking_room_id_booking_id_fkey,f,False,False,"FOREIGN KEY (booking_room_id, booking_id) REFERENCES casms_core.booking_room(id, booking_id)"
+booking_passenger,booking_passenger_checkin_status_check,c,False,False,"CHECK (checkin_status::text = ANY (ARRAY['NOT_CHECKED_IN'::character varying, 'CHECKED_IN'::character varying]))"
+booking,booking_passenger_count_check,c,False,False,CHECK (passenger_count > 0)
+booking_passenger,booking_passenger_full_name_check,c,False,False,CHECK (btrim(full_name::text) <> ''::text)
+booking_passenger,booking_passenger_id_booking_id_key,u,False,False,"UNIQUE (id, booking_id)"
+booking_passenger,booking_passenger_nationality_check,c,False,False,CHECK (nationality::text ~ '^[A-Z]{2}$'::text)
+booking_passenger,booking_passenger_passenger_status_check,c,False,False,"CHECK (passenger_status::text = ANY (ARRAY['RESERVED'::character varying, 'CONFIRMED'::character varying, 'CANCELLED'::character varying]))"
+booking_passenger,booking_passenger_pkey,p,False,False,PRIMARY KEY (id)
+booking,booking_payment_reference_key,u,False,False,UNIQUE (payment_reference)
+booking,booking_payment_status_check,c,False,False,"CHECK (payment_status::text = ANY (ARRAY['UNPAID'::character varying, 'PAID'::character varying, 'EXCEPTION'::character varying, 'REFUND_REQUIRED'::character varying]))"
+booking,booking_pkey,p,False,False,PRIMARY KEY (id)
+booking_package_snapshot,booking_pkg_snap_booking_fk,f,False,False,"FOREIGN KEY (booking_id, cruise_id, service_package_id) REFERENCES casms_core.booking(id, cruise_id, service_package_id)"
+booking,booking_revision_check,c,False,False,CHECK (revision >= 0)
+booking_room,booking_room_allocation_status_check,c,False,False,"CHECK (allocation_status::text = ANY (ARRAY['HELD'::character varying, 'CONFIRMED'::character varying, 'RELEASED'::character varying]))"
+booking_room,booking_room_booking_id_cruise_cabin_id_key,u,False,False,"UNIQUE (booking_id, cruise_cabin_id)"
+booking_room,booking_room_booking_id_cruise_id_fkey,f,False,False,"FOREIGN KEY (booking_id, cruise_id) REFERENCES casms_core.booking(id, cruise_id)"
+booking_room,booking_room_cabin_type_fk,f,False,False,"FOREIGN KEY (cruise_cabin_id, cruise_id, cabin_type_id) REFERENCES casms_core.cruise_cabin(id, cruise_id, cabin_type_id)"
+booking_room,booking_room_cabin_type_id_fkey,f,False,False,FOREIGN KEY (cabin_type_id) REFERENCES casms_core.cabin_type(id)
+booking_room,booking_room_check,c,False,False,CHECK (max_occupancy_snapshot >= min_occupancy_snapshot)
+booking_room,booking_room_cruise_cabin_id_cruise_id_fkey,f,False,False,"FOREIGN KEY (cruise_cabin_id, cruise_id) REFERENCES casms_core.cruise_cabin(id, cruise_id)"
+booking_room,booking_room_id_booking_id_key,u,False,False,"UNIQUE (id, booking_id)"
+booking_room,booking_room_min_occupancy_snapshot_check,c,False,False,CHECK (min_occupancy_snapshot >= 1)
+booking_room,booking_room_pkey,p,False,False,PRIMARY KEY (id)
+booking_room,booking_room_room_price_snapshot_vnd_check,c,False,False,CHECK (room_price_snapshot_vnd > 0)
+booking,booking_room_total_vnd_check,c,False,False,CHECK (room_total_vnd > 0)
+booking,booking_service_package_id_cruise_id_fkey,f,False,False,"FOREIGN KEY (service_package_id, cruise_id) REFERENCES casms_core.service_package(id, cruise_id)"
+cabin_type,cabin_type_check,c,False,False,CHECK (max_occupancy >= min_occupancy)
+cabin_type,cabin_type_code_check,c,False,False,"CHECK (code::text ~ '^[A-Z0-9][A-Z0-9_.-]{0,59}$'::text)"
+cabin_type,cabin_type_code_key,u,False,False,UNIQUE (code)
+cabin_type,cabin_type_created_by_fkey,f,False,False,FOREIGN KEY (created_by) REFERENCES casms_core.app_user(id)
+cabin_type,cabin_type_min_occupancy_check,c,False,False,CHECK (min_occupancy >= 1)
+cabin_type,cabin_type_name_check,c,False,False,CHECK (btrim(name::text) <> ''::text)
+cabin_type,cabin_type_pkey,p,False,False,PRIMARY KEY (id)
+cabin_type,cabin_type_revision_check,c,False,False,CHECK (revision >= 0)
+cabin_type,cabin_type_status_check,c,False,False,"CHECK (status::text = ANY (ARRAY['ACTIVE'::character varying, 'INACTIVE'::character varying]))"
+cabin_type,cabin_type_updated_by_fkey,f,False,False,FOREIGN KEY (updated_by) REFERENCES casms_core.app_user(id)
+catalog_event,catalog_event_actor_id_fkey,f,False,False,FOREIGN KEY (actor_id) REFERENCES casms_core.app_user(id)
+catalog_event,catalog_event_pkey,p,False,False,PRIMARY KEY (id)
+app_user,check_account_lifecycle,t,True,True,TRIGGER DEFERRABLE INITIALLY DEFERRED
+supplier_account,check_binding_lifecycle,t,True,True,TRIGGER DEFERRABLE INITIALLY DEFERRED
+ship_model,check_model_complete_at_commit,t,True,True,TRIGGER DEFERRABLE INITIALLY DEFERRED
+supplier,check_supplier_lifecycle,t,True,True,TRIGGER DEFERRABLE INITIALLY DEFERRED
+contract_offering,contract_offering_approved_by_fkey,f,False,False,FOREIGN KEY (approved_by) REFERENCES casms_core.app_user(id)
+contract_offering,contract_offering_check,c,False,False,CHECK (effective_from <= effective_to)
+contract_offering,contract_offering_check1,c,False,False,CHECK ((approved_by IS NULL) = (approved_at IS NULL))
+contract_offering,contract_offering_check2,c,False,False,"CHECK ((status::text <> ALL (ARRAY['APPROVED'::character varying, 'RETIRED'::character varying])) OR approved_at IS NOT NULL AND approved_by <> proposed_by)"
+contract_offering,contract_offering_commission_rate_check,c,False,False,CHECK (commission_rate >= 0::numeric AND commission_rate <= 1::numeric)
+contract_offering,contract_offering_contract_id_supplier_id_fkey,f,False,False,"FOREIGN KEY (contract_id, supplier_id) REFERENCES casms_core.supplier_contract(id, supplier_id)"
+contract_offering,contract_offering_full_ref,u,False,False,"UNIQUE (id, contract_id, supplier_id, offering_id)"
+contract_offering,contract_offering_offering_id_supplier_id_fkey,f,False,False,"FOREIGN KEY (offering_id, supplier_id) REFERENCES casms_core.offering(id, supplier_id)"
+contract_offering,contract_offering_pkey,p,False,False,PRIMARY KEY (id)
+contract_offering,contract_offering_price_vnd_check,c,False,False,CHECK (price_vnd >= 0::numeric AND price_vnd <> 'NaN'::numeric)
+contract_offering,contract_offering_proposed_by_fkey,f,False,False,FOREIGN KEY (proposed_by) REFERENCES casms_core.app_user(id)
+contract_offering,contract_offering_revision_check,c,False,False,CHECK (revision >= 0)
+contract_offering,contract_offering_status_check,c,False,False,"CHECK (status::text = ANY (ARRAY['PROPOSED'::character varying, 'APPROVED'::character varying, 'REJECTED'::character varying, 'RETIRED'::character varying]))"
+contract_offering,contract_offering_updated_by_fkey,f,False,False,FOREIGN KEY (updated_by) REFERENCES casms_core.app_user(id)
+cruise,cruise_actual_times_check,c,False,False,CHECK (actual_return_at IS NULL OR actual_departure_at IS NOT NULL AND actual_return_at >= actual_departure_at)
+cruise,cruise_approved_by_fkey,f,False,False,FOREIGN KEY (approved_by) REFERENCES casms_core.app_user(id)
+cruise_cabin,cruise_cabin_cabin_type_id_fkey,f,False,False,FOREIGN KEY (cabin_type_id) REFERENCES casms_core.cabin_type(id)
+cruise_cabin,cruise_cabin_check,c,False,False,CHECK (max_occupancy >= min_occupancy)
+cruise_cabin,cruise_cabin_cruise_id_fkey,f,False,False,FOREIGN KEY (cruise_id) REFERENCES casms_core.cruise(id)
+cruise_cabin,cruise_cabin_cruise_id_ship_cabin_id_key,u,False,False,"UNIQUE (cruise_id, ship_cabin_id)"
+cruise_cabin,cruise_cabin_cruise_ship_fk,f,False,False,"FOREIGN KEY (cruise_id, ship_id) REFERENCES casms_core.cruise(id, ship_id)"
+cruise_cabin,cruise_cabin_id_cruise_id_key,u,False,False,"UNIQUE (id, cruise_id)"
+cruise_cabin,cruise_cabin_min_occupancy_check,c,False,False,CHECK (min_occupancy >= 1)
+cruise_cabin,cruise_cabin_pkey,p,False,False,PRIMARY KEY (id)
+cruise_cabin_price,cruise_cabin_price_cabin_type_id_fkey,f,False,False,FOREIGN KEY (cabin_type_id) REFERENCES casms_core.cabin_type(id)
+cruise_cabin_price,cruise_cabin_price_cruise_id_cabin_type_id_key,u,False,False,"UNIQUE (cruise_id, cabin_type_id)"
+cruise_cabin_price,cruise_cabin_price_cruise_id_fkey,f,False,False,FOREIGN KEY (cruise_id) REFERENCES casms_core.cruise(id)
+cruise_cabin_price,cruise_cabin_price_pkey,p,False,False,PRIMARY KEY (id)
+cruise_cabin_price,cruise_cabin_price_revision_check,c,False,False,CHECK (revision >= 0)
+cruise_cabin_price,cruise_cabin_price_room_price_vnd_check,c,False,False,CHECK (room_price_vnd > 0)
+cruise_cabin_price,cruise_cabin_price_updated_by_fkey,f,False,False,FOREIGN KEY (updated_by) REFERENCES casms_core.app_user(id)
+cruise_cabin,cruise_cabin_room_price_vnd_check,c,False,False,CHECK (room_price_vnd IS NULL OR room_price_vnd > 0)
+cruise_cabin,cruise_cabin_ship_cabin_id_fkey,f,False,False,FOREIGN KEY (ship_cabin_id) REFERENCES casms_core.ship_cabin(id)
+cruise_cabin,cruise_cabin_ship_cabin_type_fk,f,False,False,"FOREIGN KEY (ship_cabin_id, ship_id, cabin_type_id) REFERENCES casms_core.ship_cabin(id, ship_id, cabin_type_id)"
+cruise_cabin,cruise_cabin_status_check,c,False,False,"CHECK (status::text = ANY (ARRAY['PLANNED'::character varying, 'FROZEN'::character varying, 'RELEASED'::character varying]))"
+cruise_cabin,cruise_cabin_type_ref,u,False,False,"UNIQUE (id, cruise_id, cabin_type_id)"
+cruise,cruise_check,c,False,False,CHECK (return_at > departure_at)
+cruise,cruise_check1,c,False,False,CHECK (sale_close_at > sale_open_at AND sale_close_at <= departure_at)
+cruise,cruise_check2,c,False,False,CHECK (approved_by IS NULL OR submitted_by IS NULL OR approved_by <> submitted_by)
+cruise,cruise_code_check,c,False,False,"CHECK (code::text ~ '^[A-Z0-9][A-Z0-9_.-]{0,59}$'::text)"
+cruise,cruise_code_key,u,False,False,UNIQUE (code)
+cruise,cruise_completed_by_fkey,f,False,False,FOREIGN KEY (completed_by) REFERENCES casms_core.app_user(id)
+cruise_cost,cruise_cost_actual_vnd_check,c,False,False,CHECK (actual_vnd IS NULL OR actual_vnd >= 0)
+cruise_cost,cruise_cost_check,c,False,False,"CHECK (cost_group::text = 'MANAGEMENT'::text AND (cost_type::text = ANY (ARRAY['SHIP_CREW_RENTAL'::character varying, 'HOUSEKEEPING_RENTAL'::character varying])) OR cost_group::text = 'OPERATION'::text AND (cost_type::text = ANY (ARRAY['FUEL'::character varying, 'SHIP_PORT_FEE'::character varying, 'OTHER'::character varying])))"
+cruise_cost,cruise_cost_cost_group_check,c,False,False,"CHECK (cost_group::text = ANY (ARRAY['MANAGEMENT'::character varying, 'OPERATION'::character varying]))"
+cruise_cost,cruise_cost_cost_type_check,c,False,False,"CHECK (cost_type::text = ANY (ARRAY['SHIP_CREW_RENTAL'::character varying, 'HOUSEKEEPING_RENTAL'::character varying, 'FUEL'::character varying, 'SHIP_PORT_FEE'::character varying, 'OTHER'::character varying]))"
+cruise_cost,cruise_cost_created_by_fkey,f,False,False,FOREIGN KEY (created_by) REFERENCES casms_core.app_user(id)
+cruise_cost,cruise_cost_cruise_id_fkey,f,False,False,FOREIGN KEY (cruise_id) REFERENCES casms_core.cruise(id)
+cruise_cost,cruise_cost_description_check,c,False,False,CHECK (btrim(description::text) <> ''::text)
+cruise_cost,cruise_cost_estimated_vnd_check,c,False,False,CHECK (estimated_vnd >= 0)
+cruise_cost_history,cruise_cost_history_action_check,c,False,False,"CHECK (action::text = ANY (ARRAY['ACTUAL_SUBMITTED'::character varying, 'VERIFIED'::character varying, 'RETURNED'::character varying, 'ADJUSTED'::character varying]))"
+cruise_cost_history,cruise_cost_history_actor_user_id_fkey,f,False,False,FOREIGN KEY (actor_user_id) REFERENCES casms_core.app_user(id)
+cruise_cost_history,cruise_cost_history_cruise_cost_id_fkey,f,False,False,FOREIGN KEY (cruise_cost_id) REFERENCES casms_core.cruise_cost(id)
+cruise_cost_history,cruise_cost_history_cruise_id_fkey,f,False,False,FOREIGN KEY (cruise_id) REFERENCES casms_core.cruise(id)
+cruise_cost_history,cruise_cost_history_pkey,p,False,False,PRIMARY KEY (id)
+cruise_cost,cruise_cost_pkey,p,False,False,PRIMARY KEY (id)
+cruise_cost,cruise_cost_revision_check,c,False,False,CHECK (revision >= 0)
+cruise_cost,cruise_cost_submitted_by_fkey,f,False,False,FOREIGN KEY (submitted_by) REFERENCES casms_core.app_user(id)
+cruise_cost,cruise_cost_verification_status_check,c,False,False,"CHECK (verification_status::text = ANY (ARRAY['MISSING'::character varying, 'SUBMITTED'::character varying, 'VERIFIED'::character varying, 'RETURNED'::character varying]))"
+cruise_cost,cruise_cost_verified_by_fkey,f,False,False,FOREIGN KEY (verified_by) REFERENCES casms_core.app_user(id)
+cruise,cruise_created_by_fkey,f,False,False,FOREIGN KEY (created_by) REFERENCES casms_core.app_user(id)
+cruise_leg,cruise_leg_buffer_minutes_snapshot_check,c,False,False,CHECK (buffer_minutes_snapshot IS NULL OR buffer_minutes_snapshot >= 0)
+cruise_leg,cruise_leg_check,c,False,False,CHECK (planned_arrival_at > planned_departure_at)
+cruise_leg,cruise_leg_check1,c,False,False,CHECK (from_stop_id <> to_stop_id)
+cruise_leg,cruise_leg_confirmed_duration_minutes_snapshot_check,c,False,False,CHECK (confirmed_duration_minutes_snapshot IS NULL OR confirmed_duration_minutes_snapshot > 0)
+cruise_leg,cruise_leg_cruise_id_fkey,f,False,False,FOREIGN KEY (cruise_id) REFERENCES casms_core.cruise(id)
+cruise_leg,cruise_leg_cruise_id_seq_key,u,False,False,"UNIQUE (cruise_id, seq)"
+cruise_leg,cruise_leg_from_stop_fk,f,False,False,"FOREIGN KEY (from_stop_id, cruise_id, from_port_id) REFERENCES casms_core.cruise_port(id, cruise_id, port_id)"
+cruise_leg,cruise_leg_pkey,p,False,False,PRIMARY KEY (id)
+cruise_leg,cruise_leg_route_leg_version_id_fkey,f,False,False,FOREIGN KEY (route_leg_version_id) REFERENCES casms_core.route_leg_version(id)
+cruise_leg,cruise_leg_seq_check,c,False,False,CHECK (seq > 0)
+cruise_leg,cruise_leg_to_stop_fk,f,False,False,"FOREIGN KEY (to_stop_id, cruise_id, to_port_id) REFERENCES casms_core.cruise_port(id, cruise_id, port_id)"
+cruise_lifecycle_event,cruise_lifecycle_event_actor_user_id_fkey,f,False,False,FOREIGN KEY (actor_user_id) REFERENCES casms_core.app_user(id)
+cruise_lifecycle_event,cruise_lifecycle_event_cruise_id_fkey,f,False,False,FOREIGN KEY (cruise_id) REFERENCES casms_core.cruise(id)
+cruise_lifecycle_event,cruise_lifecycle_event_event_type_check,c,False,False,"CHECK (event_type::text = ANY (ARRAY['START'::character varying, 'COMPLETE'::character varying]))"
+cruise_lifecycle_event,cruise_lifecycle_event_pkey,p,False,False,PRIMARY KEY (id)
+cruise_manager,cruise_manager_assigned_by_fkey,f,False,False,FOREIGN KEY (assigned_by) REFERENCES casms_core.app_user(id)
+cruise_manager,cruise_manager_assignment_type_check,c,False,False,"CHECK (assignment_type::text = ANY (ARRAY['CRUISE_MANAGER'::character varying, 'ACTIVITY_SERVICE_MANAGER'::character varying, 'STAFF_MANAGER'::character varying]))"
+cruise_manager,cruise_manager_cruise_id_fkey,f,False,False,FOREIGN KEY (cruise_id) REFERENCES casms_core.cruise(id)
+cruise_manager,cruise_manager_manager_user_id_fkey,f,False,False,FOREIGN KEY (manager_user_id) REFERENCES casms_core.app_user(id)
+cruise_manager,cruise_manager_pkey,p,False,False,PRIMARY KEY (id)
+cruise_manager,cruise_manager_revoked_by_fkey,f,False,False,FOREIGN KEY (revoked_by) REFERENCES casms_core.app_user(id)
+cruise,cruise_max_passengers_check,c,False,False,CHECK (max_passengers > 0)
+cruise_offering,cruise_offering_availability_mode_snapshot_check,c,False,False,"CHECK (availability_mode_snapshot IS NULL OR (availability_mode_snapshot::text = ANY (ARRAY['UNCONFIGURED'::character varying, 'FIXED_DAILY_WINDOWS'::character varying, 'UNRESTRICTED_DAILY'::character varying, 'PROGRAM_DETERMINED'::character varying])))"
+cruise_offering,cruise_offering_benefit_category_snapshot_check,c,False,False,"CHECK (benefit_category_snapshot IS NULL OR (benefit_category_snapshot::text = ANY (ARRAY['ONBOARD_SERVICE'::character varying, 'ONBOARD_ACTIVITY'::character varying, 'SHORE_ACTIVITY'::character varying, 'SHIP_INCLUDED'::character varying])))"
+cruise_offering,cruise_offering_benefit_snapshot_provenance_check,c,False,False,"CHECK (benefit_snapshot_provenance IS NULL OR (benefit_snapshot_provenance::text = ANY (ARRAY['APPROVAL_FREEZE'::character varying, 'V32_BACKFILL'::character varying])))"
+cruise_offering,cruise_offering_check,c,False,False,CHECK (source_kind::text <> 'SHIP_INCLUDED'::text OR supplier_id IS NULL AND contract_id IS NULL AND rate_id IS NULL AND price_per_passenger_vnd = 0 AND commission_rate = 0::numeric)
+cruise_offering,cruise_offering_commercial_ref,u,False,False,"UNIQUE (id, cruise_id, supplier_id, contract_id, rate_id)"
+cruise_offering,cruise_offering_commission_rate_check,c,False,False,CHECK (commission_rate >= 0::numeric AND commission_rate <= 1::numeric)
+cruise_offering,cruise_offering_contract_id_fkey,f,False,False,FOREIGN KEY (contract_id) REFERENCES casms_core.supplier_contract(id)
+cruise_offering,cruise_offering_coverage_mode_check,c,False,False,"CHECK (coverage_mode::text = ANY (ARRAY['FULL_VOYAGE'::character varying, 'SCHEDULED_WINDOWS'::character varying]))"
+cruise_offering,cruise_offering_created_by_fkey,f,False,False,FOREIGN KEY (created_by) REFERENCES casms_core.app_user(id)
+cruise_offering,cruise_offering_cruise_id_fkey,f,False,False,FOREIGN KEY (cruise_id) REFERENCES casms_core.cruise(id)
+cruise_offering,cruise_offering_cruise_id_offering_id_key,u,False,False,"UNIQUE (cruise_id, offering_id)"
+cruise_offering,cruise_offering_cruise_ref,u,False,False,"UNIQUE (id, cruise_id)"
+cruise_offering,cruise_offering_menu_id_fkey,f,False,False,FOREIGN KEY (menu_id) REFERENCES casms_core.supplier_menu(id)
+cruise_offering,cruise_offering_menu_supplier_fk,f,False,False,"FOREIGN KEY (menu_id, supplier_id) REFERENCES casms_core.supplier_menu(id, supplier_id)"
+cruise_offering,cruise_offering_offering_capacity_limit_check,c,False,False,CHECK (offering_capacity_limit IS NULL OR offering_capacity_limit > 0)
+cruise_offering,cruise_offering_offering_id_fkey,f,False,False,FOREIGN KEY (offering_id) REFERENCES casms_core.offering(id)
+cruise_offering,cruise_offering_offering_name_check,c,False,False,CHECK (btrim(offering_name::text) <> ''::text)
+cruise_offering,cruise_offering_pkey,p,False,False,PRIMARY KEY (id)
+cruise_offering,cruise_offering_placement_id_fkey,f,False,False,FOREIGN KEY (placement_id) REFERENCES casms_core.offering_placement(id)
+cruise_offering,cruise_offering_price_per_passenger_vnd_check,c,False,False,CHECK (price_per_passenger_vnd >= 0)
+cruise_offering,cruise_offering_rate_full_fk,f,False,False,"FOREIGN KEY (rate_id, contract_id, supplier_id, offering_id) REFERENCES casms_core.contract_offering(id, contract_id, supplier_id, offering_id)"
+cruise_offering,cruise_offering_rate_id_fkey,f,False,False,FOREIGN KEY (rate_id) REFERENCES casms_core.contract_offering(id)
+cruise_offering,cruise_offering_source_kind_check,c,False,False,"CHECK (source_kind::text = ANY (ARRAY['COMMERCIAL'::character varying, 'SHIP_INCLUDED'::character varying]))"
+cruise_offering,cruise_offering_supplier_id_fkey,f,False,False,FOREIGN KEY (supplier_id) REFERENCES casms_core.supplier(id)
+cruise,cruise_pkey,p,False,False,PRIMARY KEY (id)
+cruise_port,cruise_port_all_aboard_before_dep_chk,c,False,False,CHECK (all_aboard_deadline_at IS NULL OR all_aboard_deadline_at <= departure_at)
+cruise_port,cruise_port_all_aboard_buffer_minutes_check,c,False,False,CHECK (all_aboard_buffer_minutes IS NULL OR all_aboard_buffer_minutes >= 0)
+cruise_port,cruise_port_check,c,False,False,CHECK (departure_at >= arrival_at)
+cruise_port,cruise_port_country_code_check,c,False,False,CHECK (country_code::text ~ '^[A-Z]{2}$'::text)
+cruise_port,cruise_port_cruise_id_fkey,f,False,False,FOREIGN KEY (cruise_id) REFERENCES casms_core.cruise(id)
+cruise_port,cruise_port_cruise_id_seq_key,u,False,False,"UNIQUE (cruise_id, seq)"
+cruise_port,cruise_port_cruise_port_ref,u,False,False,"UNIQUE (id, cruise_id, port_id)"
+cruise_port,cruise_port_cruise_ref,u,False,False,"UNIQUE (id, cruise_id)"
+cruise_port,cruise_port_disembark_after_arrival_chk,c,False,False,CHECK (earliest_disembark_at IS NULL OR earliest_disembark_at >= arrival_at)
+cruise_port,cruise_port_disembark_prep_minutes_check,c,False,False,CHECK (disembark_prep_minutes IS NULL OR disembark_prep_minutes >= 0)
+cruise_port,cruise_port_pkey,p,False,False,PRIMARY KEY (id)
+cruise_port,cruise_port_port_id_fkey,f,False,False,FOREIGN KEY (port_id) REFERENCES casms_core.port(id)
+cruise_port,cruise_port_seq_check,c,False,False,CHECK (seq >= 1)
+cruise_port,cruise_port_ship_port_fee_vnd_check,c,False,False,CHECK (ship_port_fee_vnd >= 0)
+cruise_port,cruise_port_shore_window_order_chk,c,False,False,CHECK (earliest_disembark_at IS NULL OR all_aboard_deadline_at IS NULL OR earliest_disembark_at <= all_aboard_deadline_at)
+cruise_regulation,cruise_regulation_cruise_id_fkey,f,False,False,FOREIGN KEY (cruise_id) REFERENCES casms_core.cruise(id)
+cruise_regulation,cruise_regulation_cruise_id_regulation_id_key,u,False,False,"UNIQUE (cruise_id, regulation_id)"
+cruise_regulation,cruise_regulation_pkey,p,False,False,PRIMARY KEY (id)
+cruise_regulation,cruise_regulation_regulation_id_fkey,f,False,False,FOREIGN KEY (regulation_id) REFERENCES casms_core.regulation(id)
+cruise_regulation,cruise_regulation_regulation_version_check,c,False,False,CHECK (regulation_version >= 1)
+cruise_regulation,cruise_regulation_scope_kind_check,c,False,False,"CHECK (scope_kind::text = ANY (ARRAY['COMMON'::character varying, 'SPECIFIC'::character varying]))"
+cruise_review_event,cruise_review_event_actor_user_id_fkey,f,False,False,FOREIGN KEY (actor_user_id) REFERENCES casms_core.app_user(id)
+cruise_review_event,cruise_review_event_check,c,False,False,"CHECK (decision::text <> 'RETURNED'::text OR NULLIF(btrim(reason::text), ''::text) IS NOT NULL)"
+cruise_review_event,cruise_review_event_cruise_id_fkey,f,False,False,FOREIGN KEY (cruise_id) REFERENCES casms_core.cruise(id)
+cruise_review_event,cruise_review_event_decision_check,c,False,False,"CHECK (decision::text = ANY (ARRAY['SUBMITTED'::character varying, 'APPROVED'::character varying, 'RETURNED'::character varying]))"
+cruise_review_event,cruise_review_event_pkey,p,False,False,PRIMARY KEY (id)
+cruise_review_event,cruise_review_event_reviewed_revision_check,c,False,False,CHECK (reviewed_revision >= 0)
+cruise,cruise_revision_check,c,False,False,CHECK (revision >= 0)
+cruise,cruise_sale_control_check,c,False,False,"CHECK (sale_control::text = ANY (ARRAY['NOT_OPEN'::character varying, 'OPEN'::character varying, 'SUSPENDED'::character varying, 'CLOSED'::character varying]))"
+cruise,cruise_scope_country_check,c,False,False,CHECK (scope_country::text ~ '^[A-Z]{2}$'::text)
+cruise,cruise_ship_id_model_version_id_fkey,f,False,False,"FOREIGN KEY (ship_id, model_version_id) REFERENCES casms_core.ship(id, model_version_id)"
+cruise,cruise_ship_ref,u,False,False,"UNIQUE (id, ship_id)"
+cruise,cruise_started_by_fkey,f,False,False,FOREIGN KEY (started_by) REFERENCES casms_core.app_user(id)
+cruise,cruise_status_check,c,False,False,"CHECK (status::text = ANY (ARRAY['DRAFT'::character varying, 'PENDING_APPROVAL'::character varying, 'APPROVED'::character varying, 'IN_PROGRESS'::character varying, 'COMPLETED'::character varying, 'CANCELLED'::character varying]))"
+cruise,cruise_submitted_by_fkey,f,False,False,FOREIGN KEY (submitted_by) REFERENCES casms_core.app_user(id)
+cruise_sync_audit_event,cruise_sync_audit_event_actor_type_check,c,False,False,"CHECK (actor_type::text = ANY (ARRAY['DEVICE'::character varying, 'HUMAN'::character varying, 'SYSTEM'::character varying]))"
+cruise_sync_audit_event,cruise_sync_audit_event_actor_user_id_fkey,f,False,False,FOREIGN KEY (actor_user_id) REFERENCES casms_core.app_user(id)
+cruise_sync_audit_event,cruise_sync_audit_event_cruise_id_fkey,f,False,False,FOREIGN KEY (cruise_id) REFERENCES casms_core.cruise(id)
+cruise_sync_audit_event,cruise_sync_audit_event_device_id_fkey,f,False,False,FOREIGN KEY (device_id) REFERENCES casms_core.pos_device(id)
+cruise_sync_audit_event,cruise_sync_audit_event_event_type_check,c,False,False,"CHECK (event_type::text = ANY (ARRAY['INVENTORY_FROZEN'::character varying, 'ZERO_SOURCES_VERIFIED'::character varying, 'SOURCE_ACKNOWLEDGED'::character varying, 'SOURCE_INVALIDATED'::character varying, 'SOURCE_DIAGNOSTIC'::character varying, 'REVIEW_RESOLVED'::character varying, 'SYNC_CLOSED'::character varying, 'SYNC_REOPENED'::character varying]))"
+cruise_sync_audit_event,cruise_sync_audit_event_pkey,p,False,False,PRIMARY KEY (id)
+cruise_sync_audit_event,cruise_sync_audit_event_review_id_fkey,f,False,False,FOREIGN KEY (review_id) REFERENCES casms_core.offline_event_inbox(id)
+cruise_sync_audit_event,cruise_sync_audit_event_source_id_fkey,f,False,False,FOREIGN KEY (source_id) REFERENCES casms_core.cruise_sync_source(id)
+cruise_sync_source,cruise_sync_source_actor_user_id_fkey,f,False,False,FOREIGN KEY (actor_user_id) REFERENCES casms_core.app_user(id)
+cruise_sync_source,cruise_sync_source_check,c,False,False,CHECK (source_type::text = 'DEVICE'::text AND device_id IS NOT NULL AND actor_user_id IS NULL OR source_type::text = 'HUMAN'::text AND actor_user_id IS NOT NULL AND device_id IS NULL)
+cruise_sync_source,cruise_sync_source_cruise_id_fkey,f,False,False,FOREIGN KEY (cruise_id) REFERENCES casms_core.cruise(id)
+cruise_sync_source,cruise_sync_source_declared_event_count_check,c,False,False,CHECK (declared_event_count IS NULL OR declared_event_count >= 0)
+cruise_sync_source,cruise_sync_source_device_id_fkey,f,False,False,FOREIGN KEY (device_id) REFERENCES casms_core.pos_device(id)
+cruise_sync_source,cruise_sync_source_latest_session_id_fkey,f,False,False,FOREIGN KEY (latest_session_id) REFERENCES casms_core.offline_session(id)
+cruise_sync_source,cruise_sync_source_latest_snapshot_id_fkey,f,False,False,FOREIGN KEY (latest_snapshot_id) REFERENCES casms_core.offline_operational_snapshot(id)
+cruise_sync_source,cruise_sync_source_origin_kind_check,c,False,False,"CHECK (origin_kind::text = ANY (ARRAY['PREPARATION_FROZEN'::character varying, 'SESSION_REGISTERED'::character varying]))"
+cruise_sync_source,cruise_sync_source_pkey,p,False,False,PRIMARY KEY (id)
+cruise_sync_source,cruise_sync_source_preparation_placement_id_fkey,f,False,False,FOREIGN KEY (preparation_placement_id) REFERENCES casms_core.pos_placement(id)
+cruise_sync_source,cruise_sync_source_source_status_check,c,False,False,"CHECK (source_status::text = ANY (ARRAY['EXPECTED'::character varying, 'UPLOADING'::character varying, 'RECONCILED'::character varying, 'MISSING_DIAGNOSTIC'::character varying]))"
+cruise_sync_source,cruise_sync_source_source_type_check,c,False,False,"CHECK (source_type::text = ANY (ARRAY['DEVICE'::character varying, 'HUMAN'::character varying]))"
+cruise_sync_state,cruise_sync_state_closed_by_fkey,f,False,False,FOREIGN KEY (closed_by) REFERENCES casms_core.app_user(id)
+cruise_sync_state,cruise_sync_state_cruise_id_fkey,f,False,False,FOREIGN KEY (cruise_id) REFERENCES casms_core.cruise(id)
+cruise_sync_state,cruise_sync_state_inventory_frozen_by_fkey,f,False,False,FOREIGN KEY (inventory_frozen_by) REFERENCES casms_core.app_user(id)
+cruise_sync_state,cruise_sync_state_pkey,p,False,False,PRIMARY KEY (cruise_id)
+cruise_sync_state,cruise_sync_state_reopened_by_fkey,f,False,False,FOREIGN KEY (reopened_by) REFERENCES casms_core.app_user(id)
+cruise_sync_state,cruise_sync_state_source_inventory_status_check,c,False,False,"CHECK (source_inventory_status::text = ANY (ARRAY['FROZEN'::character varying, 'VERIFIED_ZERO_SOURCES'::character varying, 'LEGACY_PRE_V36'::character varying, 'LEGACY_V35_SESSION_ONLY'::character varying]))"
+cruise_sync_state,cruise_sync_state_sync_status_check,c,False,False,"CHECK (sync_status::text = ANY (ARRAY['NOT_STARTED'::character varying, 'COLLECTING'::character varying, 'AWAITING_SYNC'::character varying, 'REVIEW_REQUIRED'::character varying, 'READY_TO_CLOSE'::character varying, 'CLOSED'::character varying]))"
+cruise_team,cruise_team_assigned_by_fkey,f,False,False,FOREIGN KEY (assigned_by) REFERENCES casms_core.app_user(id)
+cruise_team,cruise_team_billable_days_check,c,False,False,CHECK (billable_days > 0)
+cruise_team,cruise_team_check,c,False,False,CHECK (total_cost_vnd = (billable_days * day_rate_vnd))
+cruise_team,cruise_team_check1,c,False,False,CHECK (valid_to >= valid_from)
+cruise_team,cruise_team_contract_id_fkey,f,False,False,FOREIGN KEY (contract_id) REFERENCES casms_core.supplier_contract(id)
+cruise_team,cruise_team_cruise_id_fkey,f,False,False,FOREIGN KEY (cruise_id) REFERENCES casms_core.cruise(id)
+cruise_team,cruise_team_cruise_id_team_role_key,u,False,False,"UNIQUE (cruise_id, team_role)"
+cruise_team,cruise_team_day_rate_vnd_check,c,False,False,CHECK (day_rate_vnd > 0)
+cruise_team,cruise_team_headcount_info_check,c,False,False,CHECK (headcount_info > 0)
+cruise_team,cruise_team_pkey,p,False,False,PRIMARY KEY (id)
+cruise_team,cruise_team_supplier_full_fk,f,False,False,"FOREIGN KEY (supplier_team_id, supplier_id, contract_id, team_role) REFERENCES casms_core.supplier_team(id, supplier_id, contract_id, team_type)"
+cruise_team,cruise_team_supplier_id_fkey,f,False,False,FOREIGN KEY (supplier_id) REFERENCES casms_core.supplier(id)
+cruise_team,cruise_team_supplier_team_id_fkey,f,False,False,FOREIGN KEY (supplier_team_id) REFERENCES casms_core.supplier_team(id)
+cruise_team,cruise_team_team_role_check,c,False,False,"CHECK (team_role::text = ANY (ARRAY['SHIP_CREW'::character varying, 'HOUSEKEEPING_CREW'::character varying]))"
+cruise_template,cruise_template_code_check,c,False,False,"CHECK (code::text ~ '^[A-Z0-9][A-Z0-9_.-]{0,59}$'::text)"
+cruise_template,cruise_template_code_key,u,False,False,UNIQUE (code)
+cruise_template,cruise_template_created_by_fkey,f,False,False,FOREIGN KEY (created_by) REFERENCES casms_core.app_user(id)
+cruise_template,cruise_template_duration_days_check,c,False,False,CHECK (duration_days >= 1 AND duration_days <= 30)
+cruise,cruise_template_id_fkey,f,False,False,FOREIGN KEY (template_id) REFERENCES casms_core.cruise_template(id)
+cruise_template,cruise_template_itinerary_snapshot_check,c,False,False,CHECK (jsonb_typeof(itinerary_snapshot) = 'array'::text)
+cruise_template,cruise_template_name_check,c,False,False,CHECK (btrim(name::text) <> ''::text)
+cruise_template,cruise_template_pkey,p,False,False,PRIMARY KEY (id)
+cruise_template,cruise_template_revision_check,c,False,False,CHECK (revision >= 0)
+cruise_template,cruise_template_standard_regulation_ids_check,c,False,False,CHECK (jsonb_typeof(standard_regulation_ids) = 'array'::text)
+cruise_template,cruise_template_status_check,c,False,False,"CHECK (status::text = ANY (ARRAY['ACTIVE'::character varying, 'RETIRED'::character varying]))"
+cruise_template,cruise_template_updated_by_fkey,f,False,False,FOREIGN KEY (updated_by) REFERENCES casms_core.app_user(id)
+cruise_template_version,cruise_template_version_check,c,False,False,CHECK (duration_nights >= 0 AND duration_nights <= duration_days)
+cruise_template_version,cruise_template_version_created_by_fkey,f,False,False,FOREIGN KEY (created_by) REFERENCES casms_core.app_user(id)
+cruise_template_version,cruise_template_version_duration_days_check,c,False,False,CHECK (duration_days >= 1 AND duration_days <= 30)
+cruise,cruise_template_version_id_fkey,f,False,False,FOREIGN KEY (template_version_id) REFERENCES casms_core.cruise_template_version(id)
+cruise_template_version,cruise_template_version_pkey,p,False,False,PRIMARY KEY (id)
+cruise,cruise_template_version_same_template_fk,f,False,False,"FOREIGN KEY (template_version_id, template_id) REFERENCES casms_core.cruise_template_version(id, template_id)"
+cruise_template_version,cruise_template_version_status_check,c,False,False,"CHECK (status::text = ANY (ARRAY['DRAFT'::character varying, 'ACTIVE'::character varying, 'RETIRED'::character varying]))"
+cruise_template_version,cruise_template_version_template_id_fkey,f,False,False,FOREIGN KEY (template_id) REFERENCES casms_core.cruise_template(id)
+cruise_template_version,cruise_template_version_template_id_version_key,u,False,False,"UNIQUE (template_id, version)"
+cruise_template_version,cruise_template_version_template_ref,u,False,False,"UNIQUE (id, template_id)"
+cruise_template_version,cruise_template_version_version_check,c,False,False,CHECK (version > 0)
+cruise,cruise_title_check,c,False,False,CHECK (btrim(title::text) <> ''::text)
+cruise,cruise_updated_by_fkey,f,False,False,FOREIGN KEY (updated_by) REFERENCES casms_core.app_user(id)
+destination,destination_code_check,c,False,False,"CHECK (code::text ~ '^[A-Z0-9][A-Z0-9_.-]{0,59}$'::text)"
+destination,destination_created_by_fkey,f,False,False,FOREIGN KEY (created_by) REFERENCES casms_core.app_user(id)
+destination,destination_name_check,c,False,False,CHECK (btrim(name::text) <> ''::text)
+destination,destination_pkey,p,False,False,PRIMARY KEY (id)
+destination,destination_port_id_code_key,u,False,False,"UNIQUE (port_id, code)"
+destination,destination_port_id_fkey,f,False,False,FOREIGN KEY (port_id) REFERENCES casms_core.port(id)
+pos_device,device_placement_status,t,True,True,TRIGGER DEFERRABLE INITIALLY DEFERRED
+email_notification_outbox,email_notification_outbox_booking_id_fkey,f,False,False,FOREIGN KEY (booking_id) REFERENCES casms_core.booking(id)
+email_notification_outbox,email_notification_outbox_dedupe_key_key,u,False,False,UNIQUE (dedupe_key)
+email_notification_outbox,email_notification_outbox_pkey,p,False,False,PRIMARY KEY (id)
+email_notification_outbox,email_notification_outbox_retry_count_check,c,False,False,CHECK (retry_count >= 0)
+email_notification_outbox,email_notification_outbox_status_check,c,False,False,"CHECK (status::text = ANY (ARRAY['PENDING'::character varying, 'SENT'::character varying, 'FAILED_RETRYABLE'::character varying, 'FAILED_PERMANENT'::character varying]))"
+passenger_entitlement,entitlement_booking_cruise_fk,f,False,False,"FOREIGN KEY (booking_id, cruise_id) REFERENCES casms_core.booking(id, cruise_id)"
+passenger_entitlement,entitlement_valid_window_check,c,False,False,CHECK (valid_to > valid_from)
+fleet_capability,fleet_capability_capability_check,c,False,False,"CHECK (capability::text = ANY (ARRAY['FLEET_MODEL_PROVISION'::character varying, 'FLEET_MODEL_VERSION'::character varying, 'SHIP_PROVISION'::character varying, 'SHIP_MANAGER_ASSIGN'::character varying, 'SHIP_MANAGER_REASSIGN'::character varying, 'SHIP_DECOMMISSION'::character varying]))"
+fleet_capability,fleet_capability_granted_by_fkey,f,False,False,FOREIGN KEY (granted_by) REFERENCES casms_core.app_user(id)
+fleet_capability,fleet_capability_pkey,p,False,False,"PRIMARY KEY (user_id, capability)"
+fleet_capability,fleet_capability_user_id_fkey,f,False,False,FOREIGN KEY (user_id) REFERENCES casms_core.app_user(id)
+fleet_maintenance_block,fleet_maintenance_block_cancelled_by_fkey,f,False,False,FOREIGN KEY (cancelled_by) REFERENCES casms_core.app_user(id)
+fleet_maintenance_block,fleet_maintenance_block_check,c,False,False,CHECK (ends_at > starts_at)
+fleet_maintenance_block,fleet_maintenance_block_check1,c,False,False,CHECK (scope_type::text = 'SHIP'::text AND ship_cabin_id IS NULL AND ship_area_id IS NULL OR scope_type::text = 'CABIN'::text AND ship_cabin_id IS NOT NULL AND ship_area_id IS NULL OR scope_type::text = 'AREA'::text AND ship_cabin_id IS NULL AND ship_area_id IS NOT NULL)
+fleet_maintenance_block,fleet_maintenance_block_check2,c,False,False,CHECK ((status::text = 'CANCELLED'::text) = (cancelled_at IS NOT NULL AND cancelled_by IS NOT NULL))
+fleet_maintenance_block,fleet_maintenance_block_created_by_fkey,f,False,False,FOREIGN KEY (created_by) REFERENCES casms_core.app_user(id)
+fleet_maintenance_block,fleet_maintenance_block_pkey,p,False,False,PRIMARY KEY (id)
+fleet_maintenance_block,fleet_maintenance_block_reason_check,c,False,False,CHECK (btrim(reason::text) <> ''::text)
+fleet_maintenance_block,fleet_maintenance_block_revision_check,c,False,False,CHECK (revision >= 0)
+fleet_maintenance_block,fleet_maintenance_block_scope_type_check,c,False,False,"CHECK (scope_type::text = ANY (ARRAY['SHIP'::character varying, 'CABIN'::character varying, 'AREA'::character varying]))"
+fleet_maintenance_block,fleet_maintenance_block_ship_area_id_ship_id_fkey,f,False,False,"FOREIGN KEY (ship_area_id, ship_id) REFERENCES casms_core.ship_area(id, ship_id)"
+fleet_maintenance_block,fleet_maintenance_block_ship_cabin_id_ship_id_fkey,f,False,False,"FOREIGN KEY (ship_cabin_id, ship_id) REFERENCES casms_core.ship_cabin(id, ship_id)"
+fleet_maintenance_block,fleet_maintenance_block_ship_id_fkey,f,False,False,FOREIGN KEY (ship_id) REFERENCES casms_core.ship(id)
+fleet_maintenance_block,fleet_maintenance_block_status_check,c,False,False,"CHECK (status::text = ANY (ARRAY['SCHEDULED'::character varying, 'CANCELLED'::character varying]))"
+fleet_maintenance_block,fleet_maintenance_block_updated_by_fkey,f,False,False,FOREIGN KEY (updated_by) REFERENCES casms_core.app_user(id)
+identity_verification_challenge,identity_verification_challenge_attempt_count_check,c,False,False,CHECK (attempt_count >= 0)
+identity_verification_challenge,identity_verification_challenge_channel_check,c,False,False,"CHECK (channel::text = ANY (ARRAY['PHONE_OTP'::character varying, 'EMAIL_OTP'::character varying]))"
+identity_verification_challenge,identity_verification_challenge_max_attempts_check,c,False,False,CHECK (max_attempts >= 1)
+identity_verification_challenge,identity_verification_challenge_pkey,p,False,False,PRIMARY KEY (id)
+identity_verification_challenge,identity_verification_challenge_purpose_check,c,False,False,"CHECK (purpose::text = ANY (ARRAY['ACTIVATION_VERIFY'::character varying, 'BOOKING_CLAIM'::character varying, 'PASSWORD_RECOVERY'::character varying, 'EMAIL_VERIFY'::character varying]))"
+identity_verification_challenge,identity_verification_challenge_status_check,c,False,False,"CHECK (status::text = ANY (ARRAY['ACTIVE'::character varying, 'VERIFIED'::character varying, 'CONSUMED'::character varying, 'EXPIRED'::character varying, 'LOCKED'::character varying]))"
+identity_verification_challenge,identity_verification_challenge_user_id_fkey,f,False,False,FOREIGN KEY (user_id) REFERENCES casms_core.app_user(id)
+identity_write_lock,identity_write_lock_id_check,c,False,False,CHECK (id = 1)
+identity_write_lock,identity_write_lock_pkey,p,False,False,PRIMARY KEY (id)
+inspection_checklist_template,inspection_checklist_template_code_check,c,False,False,"CHECK (code::text ~ '^[A-Z0-9][A-Z0-9_.-]{0,59}$'::text)"
+inspection_checklist_template,inspection_checklist_template_code_version_key,u,False,False,"UNIQUE (code, version)"
+inspection_checklist_template,inspection_checklist_template_created_by_fkey,f,False,False,FOREIGN KEY (created_by) REFERENCES casms_core.app_user(id)
+inspection_checklist_template_item,inspection_checklist_template_item_item_code_check,c,False,False,"CHECK (item_code::text ~ '^[A-Z0-9][A-Z0-9_.-]{0,59}$'::text)"
+inspection_checklist_template_item,inspection_checklist_template_item_label_check,c,False,False,CHECK (btrim(label::text) <> ''::text)
+inspection_checklist_template_item,inspection_checklist_template_item_pkey,p,False,False,PRIMARY KEY (id)
+inspection_checklist_template_item,inspection_checklist_template_item_seq_check,c,False,False,CHECK (seq > 0)
+inspection_checklist_template_item,inspection_checklist_template_item_template_id_fkey,f,False,False,FOREIGN KEY (template_id) REFERENCES casms_core.inspection_checklist_template(id)
+inspection_checklist_template_item,inspection_checklist_template_item_template_id_item_code_key,u,False,False,"UNIQUE (template_id, item_code)"
+inspection_checklist_template,inspection_checklist_template_name_check,c,False,False,CHECK (btrim(name::text) <> ''::text)
+inspection_checklist_template,inspection_checklist_template_pkey,p,False,False,PRIMARY KEY (id)
+inspection_checklist_template,inspection_checklist_template_status_check,c,False,False,"CHECK (status::text = ANY (ARRAY['DRAFT'::character varying, 'ACTIVE'::character varying, 'RETIRED'::character varying]))"
+inspection_checklist_template,inspection_checklist_template_t3_policy_check,c,False,False,"CHECK (t3_policy::text = ANY (ARRAY['CALENDAR_DAYS_3_VN'::character varying, 'HOURS_72'::character varying]))"
+inspection_checklist_template,inspection_checklist_template_version_check,c,False,False,CHECK (version > 0)
+itinerary_change_audit,itinerary_change_audit_actor_id_fkey,f,False,False,FOREIGN KEY (actor_id) REFERENCES casms_core.app_user(id)
+itinerary_change_audit,itinerary_change_audit_cruise_id_fkey,f,False,False,FOREIGN KEY (cruise_id) REFERENCES casms_core.cruise(id)
+itinerary_change_audit,itinerary_change_audit_pkey,p,False,False,PRIMARY KEY (id)
+offering,offering_capacity_check,c,False,False,CHECK (capacity > 0)
+offering,offering_check,c,False,False,CHECK (source_type::text = 'SUPPLIER'::text AND supplier_id IS NOT NULL OR source_type::text = 'SHIP_INCLUDED'::text AND supplier_id IS NULL AND kind::text = 'ACTIVITY'::text AND location_type::text = 'ONBOARD'::text)
+offering,offering_code_check,c,False,False,"CHECK (code::text ~ '^[A-Z0-9][A-Z0-9_.-]{0,59}$'::text)"
+offering,offering_created_by_fkey,f,False,False,FOREIGN KEY (created_by) REFERENCES casms_core.app_user(id)
+offering,offering_duration_minutes_check,c,False,False,CHECK (duration_minutes > 0)
+offering,offering_id_supplier_id_key,u,False,False,"UNIQUE (id, supplier_id)"
+offering,offering_kind_check,c,False,False,"CHECK (kind::text = ANY (ARRAY['SERVICE'::character varying, 'ACTIVITY'::character varying]))"
+offering,offering_location_type_check,c,False,False,"CHECK (location_type::text = ANY (ARRAY['ONBOARD'::character varying, 'ONSHORE'::character varying]))"
+offering,offering_name_check,c,False,False,CHECK (btrim(name::text) <> ''::text)
+offering,offering_pkey,p,False,False,PRIMARY KEY (id)
+offering_placement,offering_placement_availability_mode_check,c,False,False,"CHECK (availability_mode::text = ANY (ARRAY['UNCONFIGURED'::character varying, 'FIXED_DAILY_WINDOWS'::character varying, 'UNRESTRICTED_DAILY'::character varying, 'PROGRAM_DETERMINED'::character varying]))"
+offering_placement,offering_placement_availability_windows_check,c,False,False,CHECK (availability_mode::text = 'FIXED_DAILY_WINDOWS'::text AND availability_windows_json IS NOT NULL AND jsonb_typeof(availability_windows_json) = 'array'::text AND jsonb_array_length(availability_windows_json) > 0 OR availability_mode::text <> 'FIXED_DAILY_WINDOWS'::text AND availability_windows_json IS NULL)
+offering_placement,offering_placement_check,c,False,False,CHECK (ship_id IS NOT NULL AND ship_area_id IS NOT NULL AND destination_id IS NULL OR ship_id IS NULL AND ship_area_id IS NULL AND destination_id IS NOT NULL)
+offering_placement,offering_placement_created_by_fkey,f,False,False,FOREIGN KEY (created_by) REFERENCES casms_core.app_user(id)
+offering_placement,offering_placement_destination_id_fkey,f,False,False,FOREIGN KEY (destination_id) REFERENCES casms_core.destination(id)
+offering_placement,offering_placement_offering_id_fkey,f,False,False,FOREIGN KEY (offering_id) REFERENCES casms_core.offering(id)
+offering_placement,offering_placement_pkey,p,False,False,PRIMARY KEY (id)
+offering_placement,offering_placement_revision_check,c,False,False,CHECK (revision >= 0)
+offering_placement,offering_placement_ship_area_id_ship_id_fkey,f,False,False,"FOREIGN KEY (ship_area_id, ship_id) REFERENCES casms_core.ship_area(id, ship_id)"
+offering_placement,offering_placement_ship_id_fkey,f,False,False,FOREIGN KEY (ship_id) REFERENCES casms_core.ship(id)
+offering_placement,offering_placement_status_check,c,False,False,"CHECK (status::text = ANY (ARRAY['ACTIVE'::character varying, 'RETIRED'::character varying]))"
+offering_placement,offering_placement_updated_by_fkey,f,False,False,FOREIGN KEY (updated_by) REFERENCES casms_core.app_user(id)
+offering,offering_revision_check,c,False,False,CHECK (revision >= 0)
+offering,offering_source_type_check,c,False,False,"CHECK (source_type::text = ANY (ARRAY['SUPPLIER'::character varying, 'SHIP_INCLUDED'::character varying]))"
+offering,offering_status_check,c,False,False,"CHECK (status::text = ANY (ARRAY['DRAFT'::character varying, 'ACTIVE'::character varying, 'RETIRED'::character varying]))"
+offering,offering_supplier_id_code_key,u,False,False,"UNIQUE NULLS NOT DISTINCT (supplier_id, code)"
+offering,offering_supplier_id_fkey,f,False,False,FOREIGN KEY (supplier_id) REFERENCES casms_core.supplier(id)
+offering,offering_updated_by_fkey,f,False,False,FOREIGN KEY (updated_by) REFERENCES casms_core.app_user(id)
+offering_window,offering_window_capacity_check,c,False,False,CHECK (capacity > 0)
+offering_window,offering_window_check,c,False,False,CHECK (ends_at > starts_at)
+offering_window,offering_window_cruise_id_fkey,f,False,False,FOREIGN KEY (cruise_id) REFERENCES casms_core.cruise(id)
+offering_window,offering_window_cruise_offering_id_fkey,f,False,False,FOREIGN KEY (cruise_offering_id) REFERENCES casms_core.cruise_offering(id)
+offering_window,offering_window_cruise_offering_id_seq_key,u,False,False,"UNIQUE (cruise_offering_id, seq)"
+offering_window,offering_window_cruise_port_id_fkey,f,False,False,FOREIGN KEY (cruise_port_id) REFERENCES casms_core.cruise_port(id)
+offering_window,offering_window_offering_cruise_fk,f,False,False,"FOREIGN KEY (cruise_offering_id, cruise_id) REFERENCES casms_core.cruise_offering(id, cruise_id)"
+offering_window,offering_window_pkey,p,False,False,PRIMARY KEY (id)
+offering_window,offering_window_port_cruise_fk,f,False,False,"FOREIGN KEY (cruise_port_id, cruise_id) REFERENCES casms_core.cruise_port(id, cruise_id)"
+offering_window,offering_window_seq_check,c,False,False,CHECK (seq >= 1)
+offline_event_inbox,offline_event_inbox_actor_user_id_fkey,f,False,False,FOREIGN KEY (actor_user_id) REFERENCES casms_core.app_user(id)
+offline_event_inbox,offline_event_inbox_client_event_id_key,u,False,False,UNIQUE (client_event_id)
+offline_event_inbox,offline_event_inbox_cruise_id_fkey,f,False,False,FOREIGN KEY (cruise_id) REFERENCES casms_core.cruise(id)
+offline_event_inbox,offline_event_inbox_device_id_fkey,f,False,False,FOREIGN KEY (device_id) REFERENCES casms_core.pos_device(id)
+offline_event_inbox,offline_event_inbox_event_type_check,c,False,False,"CHECK (event_type::text = ANY (ARRAY['SERVICE_USAGE'::character varying, 'ACTIVITY_ATTENDANCE'::character varying, 'CHECK_IN'::character varying]))"
+offline_event_inbox,offline_event_inbox_pkey,p,False,False,PRIMARY KEY (id)
+offline_event_inbox,offline_event_inbox_resolution_status_check,c,False,False,"CHECK (resolution_status::text = ANY (ARRAY['PENDING'::character varying, 'APPROVED_REPROCESSED'::character varying, 'REJECTED_CLOSED'::character varying]))"
+offline_event_inbox,offline_event_inbox_resolved_by_fkey,f,False,False,FOREIGN KEY (resolved_by) REFERENCES casms_core.app_user(id)
+offline_event_inbox,offline_event_inbox_session_id_fkey,f,False,False,FOREIGN KEY (session_id) REFERENCES casms_core.offline_session(id)
+offline_event_inbox,offline_event_inbox_snapshot_id_fkey,f,False,False,FOREIGN KEY (snapshot_id) REFERENCES casms_core.offline_operational_snapshot(id)
+offline_event_inbox,offline_event_inbox_status_check,c,False,False,"CHECK (status::text = ANY (ARRAY['ACCEPTED'::character varying, 'DUPLICATE'::character varying, 'REJECTED'::character varying, 'NEEDS_REVIEW'::character varying]))"
+offline_operational_snapshot,offline_operational_snapshot_actor_type_check,c,False,False,"CHECK (actor_type::text = ANY (ARRAY['DEVICE'::character varying, 'HUMAN'::character varying]))"
+offline_operational_snapshot,offline_operational_snapshot_actor_user_id_fkey,f,False,False,FOREIGN KEY (actor_user_id) REFERENCES casms_core.app_user(id)
+offline_operational_snapshot,offline_operational_snapshot_check,c,False,False,CHECK (capture_valid_until > capture_valid_from)
+offline_operational_snapshot,offline_operational_snapshot_check1,c,False,False,CHECK (actor_type::text = 'DEVICE'::text AND device_id IS NOT NULL AND actor_user_id IS NULL OR actor_type::text = 'HUMAN'::text AND actor_user_id IS NOT NULL AND device_id IS NULL)
+offline_operational_snapshot,offline_operational_snapshot_cruise_id_fkey,f,False,False,FOREIGN KEY (cruise_id) REFERENCES casms_core.cruise(id)
+offline_operational_snapshot,offline_operational_snapshot_device_id_fkey,f,False,False,FOREIGN KEY (device_id) REFERENCES casms_core.pos_device(id)
+offline_operational_snapshot,offline_operational_snapshot_pkey,p,False,False,PRIMARY KEY (id)
+offline_operational_snapshot,offline_operational_snapshot_pos_placement_id_fkey,f,False,False,FOREIGN KEY (pos_placement_id) REFERENCES casms_core.pos_placement(id)
+offline_operational_snapshot,offline_operational_snapshot_ship_id_fkey,f,False,False,FOREIGN KEY (ship_id) REFERENCES casms_core.ship(id)
+offline_operational_snapshot,offline_operational_snapshot_snapshot_version_check,c,False,False,CHECK (snapshot_version >= 1)
+offline_session,offline_session_actor_type_check,c,False,False,"CHECK (actor_type::text = ANY (ARRAY['HUMAN'::character varying, 'DEVICE'::character varying]))"
+offline_session,offline_session_actor_user_id_fkey,f,False,False,FOREIGN KEY (actor_user_id) REFERENCES casms_core.app_user(id)
+offline_session,offline_session_check,c,False,False,CHECK (expires_at > issued_at)
+offline_session,offline_session_check1,c,False,False,CHECK (actor_type::text = 'HUMAN'::text AND actor_user_id IS NOT NULL AND device_id IS NULL OR actor_type::text = 'DEVICE'::text AND device_id IS NOT NULL AND actor_user_id IS NULL)
+offline_session,offline_session_cruise_id_fkey,f,False,False,FOREIGN KEY (cruise_id) REFERENCES casms_core.cruise(id)
+offline_session,offline_session_device_id_fkey,f,False,False,FOREIGN KEY (device_id) REFERENCES casms_core.pos_device(id)
+offline_session,offline_session_pkey,p,False,False,PRIMARY KEY (id)
+offline_session,offline_session_session_token_hash_key,u,False,False,UNIQUE (session_token_hash)
+offline_session,offline_session_snapshot_id_fkey,f,False,False,FOREIGN KEY (snapshot_id) REFERENCES casms_core.offline_operational_snapshot(id)
+offline_session,offline_session_snapshot_version_check,c,False,False,CHECK (snapshot_version >= 1)
+offline_session,offline_session_status_check,c,False,False,"CHECK (status::text = ANY (ARRAY['ACTIVE'::character varying, 'REVOKED'::character varying, 'EXPIRED'::character varying]))"
+passenger_checkin_event,passenger_checkin_event_action_check,c,False,False,"CHECK (action::text = ANY (ARRAY['CHECK_IN'::character varying, 'REVERSAL'::character varying]))"
+passenger_checkin_event,passenger_checkin_event_actor_user_id_fkey,f,False,False,FOREIGN KEY (actor_user_id) REFERENCES casms_core.app_user(id)
+passenger_checkin_event,passenger_checkin_event_booking_id_cruise_id_fkey,f,False,False,"FOREIGN KEY (booking_id, cruise_id) REFERENCES casms_core.booking(id, cruise_id)"
+passenger_checkin_event,passenger_checkin_event_booking_passenger_id_booking_id_fkey,f,False,False,"FOREIGN KEY (booking_passenger_id, booking_id) REFERENCES casms_core.booking_passenger(id, booking_id)"
+passenger_checkin_event,passenger_checkin_event_pkey,p,False,False,PRIMARY KEY (id)
+passenger_checkin_event,passenger_checkin_event_source_check,c,False,False,"CHECK (source::text = ANY (ARRAY['ONLINE'::character varying, 'OFFLINE_SYNC'::character varying]))"
+passenger_entitlement,passenger_entitlement_booking_passenger_id_booking_id_fkey,f,False,False,"FOREIGN KEY (booking_passenger_id, booking_id) REFERENCES casms_core.booking_passenger(id, booking_id)"
+passenger_entitlement,passenger_entitlement_booking_passenger_id_cruise_offering__key,u,False,False,"UNIQUE (booking_passenger_id, cruise_offering_id)"
+passenger_entitlement,passenger_entitlement_cruise_offering_id_cruise_id_fkey,f,False,False,"FOREIGN KEY (cruise_offering_id, cruise_id) REFERENCES casms_core.cruise_offering(id, cruise_id)"
+passenger_entitlement,passenger_entitlement_entitlement_source_check,c,False,False,"CHECK (entitlement_source::text = ANY (ARRAY['SERVICE_PACKAGE'::character varying, 'SHIP_INCLUDED'::character varying]))"
+passenger_entitlement,passenger_entitlement_pkey,p,False,False,PRIMARY KEY (id)
+passenger_entitlement,passenger_entitlement_status_check,c,False,False,"CHECK (status::text = ANY (ARRAY['ACTIVE'::character varying, 'REVOKED'::character varying]))"
+passenger_profile,passenger_profile_nationality_check,c,False,False,CHECK (nationality IS NULL OR nationality::text ~ '^[A-Z]{2}$'::text)
+passenger_profile,passenger_profile_pkey,p,False,False,PRIMARY KEY (user_id)
+passenger_profile,passenger_profile_revision_check,c,False,False,CHECK (revision >= 0)
+passenger_profile,passenger_profile_user_id_fkey,f,False,False,FOREIGN KEY (user_id) REFERENCES casms_core.app_user(id)
+passenger_provisioning_task,passenger_provisioning_task_attempt_count_check,c,False,False,CHECK (attempt_count >= 0)
+passenger_provisioning_task,passenger_provisioning_task_booking_id_fkey,f,False,False,FOREIGN KEY (booking_id) REFERENCES casms_core.booking(id)
+passenger_provisioning_task,passenger_provisioning_task_booking_id_key,u,False,False,UNIQUE (booking_id)
+passenger_provisioning_task,passenger_provisioning_task_pkey,p,False,False,PRIMARY KEY (id)
+passenger_provisioning_task,passenger_provisioning_task_status_check,c,False,False,"CHECK (status::text = ANY (ARRAY['PENDING'::character varying, 'COMPLETED'::character varying, 'FAILED_RETRYABLE'::character varying]))"
+passenger_qr_credential,passenger_qr_credential_booking_id_cruise_id_fkey,f,False,False,"FOREIGN KEY (booking_id, cruise_id) REFERENCES casms_core.booking(id, cruise_id)"
+passenger_qr_credential,passenger_qr_credential_booking_passenger_id_booking_id_fkey,f,False,False,"FOREIGN KEY (booking_passenger_id, booking_id) REFERENCES casms_core.booking_passenger(id, booking_id)"
+passenger_qr_credential,passenger_qr_credential_check,c,False,False,CHECK (expires_at > issued_at)
+passenger_qr_credential,passenger_qr_credential_issued_by_fkey,f,False,False,FOREIGN KEY (issued_by) REFERENCES casms_core.app_user(id)
+passenger_qr_credential,passenger_qr_credential_pkey,p,False,False,PRIMARY KEY (id)
+passenger_qr_credential,passenger_qr_credential_status_check,c,False,False,"CHECK (status::text = ANY (ARRAY['ACTIVE'::character varying, 'REVOKED'::character varying, 'ROTATED'::character varying]))"
+passenger_qr_credential,passenger_qr_credential_token_hash_key,u,False,False,UNIQUE (token_hash)
+payment_instruction,payment_instruction_booking_id_fkey,f,False,False,FOREIGN KEY (booking_id) REFERENCES casms_core.booking(id)
+payment_instruction,payment_instruction_booking_id_key,u,False,False,UNIQUE (booking_id)
+payment_instruction,payment_instruction_currency_check,c,False,False,CHECK (currency::text = 'VND'::text)
+payment_instruction,payment_instruction_expected_amount_vnd_check,c,False,False,CHECK (expected_amount_vnd > 0)
+payment_instruction,payment_instruction_payment_reference_key,u,False,False,UNIQUE (payment_reference)
+payment_instruction,payment_instruction_pkey,p,False,False,PRIMARY KEY (id)
+payment_instruction,payment_instruction_status_check,c,False,False,"CHECK (status::text = ANY (ARRAY['PENDING'::character varying, 'PAID'::character varying, 'EXPIRED'::character varying, 'CANCELLED'::character varying, 'EXCEPTION'::character varying]))"
+payment_provider_event,payment_provider_event_matched_booking_id_fkey,f,False,False,FOREIGN KEY (matched_booking_id) REFERENCES casms_core.booking(id)
+payment_provider_event,payment_provider_event_pkey,p,False,False,PRIMARY KEY (id)
+payment_provider_event,payment_provider_event_processing_status_check,c,False,False,"CHECK (processing_status::text = ANY (ARRAY['RECEIVED'::character varying, 'MATCHED_CONFIRMED'::character varying, 'DUPLICATE'::character varying, 'UNMATCHED'::character varying, 'AMOUNT_MISMATCH'::character varying, 'EXPIRED_OR_CANCELLED'::character varying, 'IGNORED_OUTGOING'::character varying]))"
+payment_provider_event,payment_provider_event_provider_event_id_key,u,False,False,UNIQUE (provider_event_id)
+payment_reconciliation,payment_reconciliation_booking_id_fkey,f,False,False,FOREIGN KEY (booking_id) REFERENCES casms_core.booking(id)
+payment_reconciliation,payment_reconciliation_exception_type_check,c,False,False,"CHECK (exception_type::text = ANY (ARRAY['UNMATCHED'::character varying, 'UNDERPAID'::character varying, 'OVERPAID'::character varying, 'LATE_AFTER_EXPIRY'::character varying, 'BOOKING_CANCELLED'::character varying, 'DUPLICATE_PAYMENT'::character varying, 'CRUISE_CANCELLED_PAID'::character varying]))"
+payment_reconciliation,payment_reconciliation_pkey,p,False,False,PRIMARY KEY (id)
+payment_reconciliation,payment_reconciliation_provider_event_id_fkey,f,False,False,FOREIGN KEY (provider_event_id) REFERENCES casms_core.payment_provider_event(id)
+payment_reconciliation,payment_reconciliation_provider_event_id_key,u,False,False,UNIQUE (provider_event_id)
+payment_reconciliation,payment_reconciliation_received_amount_vnd_check,c,False,False,CHECK (received_amount_vnd >= 0)
+payment_reconciliation,payment_reconciliation_resolved_by_fkey,f,False,False,FOREIGN KEY (resolved_by) REFERENCES casms_core.app_user(id)
+payment_reconciliation,payment_reconciliation_status_check,c,False,False,"CHECK (status::text = ANY (ARRAY['OPEN'::character varying, 'RESOLVED'::character varying, 'REFUND_PENDING'::character varying]))"
+pos_placement,placement_device_status,t,True,True,TRIGGER DEFERRABLE INITIALLY DEFERRED
+port,port_code_check,c,False,False,"CHECK (code::text ~ '^[A-Z0-9][A-Z0-9_.-]{0,59}$'::text)"
+port,port_code_key,u,False,False,UNIQUE (code)
+port,port_coordinates_pair_and_nonzero_chk,c,False,False,CHECK (latitude IS NULL AND longitude IS NULL OR latitude IS NOT NULL AND longitude IS NOT NULL AND NOT (latitude = 0::numeric AND longitude = 0::numeric))
+port,port_country_code_check,c,False,False,CHECK (country_code::text ~ '^[A-Z]{2}$'::text)
+port,port_created_by_fkey,f,False,False,FOREIGN KEY (created_by) REFERENCES casms_core.app_user(id)
+port,port_latitude_check,c,False,False,CHECK (latitude IS NULL OR latitude >= '-90'::integer::numeric AND latitude <= 90::numeric)
+port,port_longitude_check,c,False,False,CHECK (longitude IS NULL OR longitude >= '-180'::integer::numeric AND longitude <= 180::numeric)
+port,port_name_check,c,False,False,CHECK (btrim(name::text) <> ''::text)
+port,port_pkey,p,False,False,PRIMARY KEY (id)
+port,port_point_kind_check,c,False,False,"CHECK (point_kind::text = ANY (ARRAY['PORT'::character varying, 'ANCHORAGE'::character varying, 'WAYPOINT'::character varying]))"
+port,port_status_check,c,False,False,"CHECK (status::text = ANY (ARRAY['ACTIVE'::character varying, 'RETIRED'::character varying]))"
+port,port_updated_by_fkey,f,False,False,FOREIGN KEY (updated_by) REFERENCES casms_core.app_user(id)
+port,port_waypoint_no_shore_access_chk,c,False,False,CHECK (point_kind::text <> 'WAYPOINT'::text OR shore_access_confirmed = false)
+pos_device,pos_device_code_check,c,False,False,"CHECK (code::text ~ '^[A-Z0-9][A-Z0-9_.-]{0,59}$'::text)"
+pos_device,pos_device_code_key,u,False,False,UNIQUE (code)
+pos_device,pos_device_created_by_fkey,f,False,False,FOREIGN KEY (created_by) REFERENCES casms_core.app_user(id)
+pos_device_credential,pos_device_credential_check,c,False,False,CHECK (expires_at > issued_at)
+pos_device_credential,pos_device_credential_device_id_ship_id_fkey,f,False,False,"FOREIGN KEY (device_id, ship_id) REFERENCES casms_core.pos_device(id, ship_id)"
+pos_device_credential,pos_device_credential_issued_by_fkey,f,False,False,FOREIGN KEY (issued_by) REFERENCES casms_core.app_user(id)
+pos_device_credential,pos_device_credential_pkey,p,False,False,PRIMARY KEY (id)
+pos_device_credential,pos_device_credential_secret_hash_key,u,False,False,UNIQUE (secret_hash)
+pos_device_credential,pos_device_credential_status_check,c,False,False,"CHECK (status::text = ANY (ARRAY['ACTIVE'::character varying, 'REVOKED'::character varying, 'ROTATED'::character varying]))"
+pos_device,pos_device_device_type_check,c,False,False,"CHECK (device_type::text ~ '^[A-Z0-9][A-Z0-9_.-]{0,59}$'::text)"
+pos_device,pos_device_id_ship_id_key,u,False,False,"UNIQUE (id, ship_id)"
+pos_device_offering_scope,pos_device_offering_scope_assigned_by_fkey,f,False,False,FOREIGN KEY (assigned_by) REFERENCES casms_core.app_user(id)
+pos_device_offering_scope,pos_device_offering_scope_device_ship_fk,f,False,False,"FOREIGN KEY (device_id, ship_id) REFERENCES casms_core.pos_device(id, ship_id)"
+pos_device_offering_scope,pos_device_offering_scope_offering_id_fkey,f,False,False,FOREIGN KEY (offering_id) REFERENCES casms_core.offering(id)
+pos_device_offering_scope,pos_device_offering_scope_pkey,p,False,False,"PRIMARY KEY (device_id, offering_id)"
+pos_device,pos_device_pkey,p,False,False,PRIMARY KEY (id)
+pos_device,pos_device_revision_check,c,False,False,CHECK (revision >= 0)
+pos_device,pos_device_serial_number_check,c,False,False,"CHECK (serial_number::text ~ '^[A-Z0-9][A-Z0-9_.-]{0,59}$'::text)"
+pos_device,pos_device_serial_number_key,u,False,False,UNIQUE (serial_number)
+pos_device,pos_device_ship_id_fkey,f,False,False,FOREIGN KEY (ship_id) REFERENCES casms_core.ship(id)
+pos_device,pos_device_ship_ref,u,False,False,"UNIQUE (id, ship_id)"
+pos_device,pos_device_status_check,c,False,False,"CHECK (status::text = ANY (ARRAY['ACTIVE'::character varying, 'INACTIVE'::character varying, 'RETIRED'::character varying]))"
+pos_device,pos_device_updated_by_fkey,f,False,False,FOREIGN KEY (updated_by) REFERENCES casms_core.app_user(id)
+pos_placement,pos_placement_check,c,False,False,CHECK ((released_at IS NULL) = (released_by IS NULL))
+pos_placement,pos_placement_check1,c,False,False,CHECK (released_at IS NULL OR released_at > placed_at)
+pos_placement,pos_placement_device_id_ship_id_fkey,f,False,False,"FOREIGN KEY (device_id, ship_id) REFERENCES casms_core.pos_device(id, ship_id)"
+pos_placement,pos_placement_pkey,p,False,False,PRIMARY KEY (id)
+pos_placement,pos_placement_placed_by_fkey,f,False,False,FOREIGN KEY (placed_by) REFERENCES casms_core.app_user(id)
+pos_placement,pos_placement_ref_key,u,False,False,"UNIQUE (id, device_id, ship_id)"
+pos_placement,pos_placement_released_by_fkey,f,False,False,FOREIGN KEY (released_by) REFERENCES casms_core.app_user(id)
+pos_placement,pos_placement_ship_area_id_ship_id_fkey,f,False,False,"FOREIGN KEY (ship_area_id, ship_id) REFERENCES casms_core.ship_area(id, ship_id)"
+product,product_code_check,c,False,False,"CHECK (code::text ~ '^[A-Z0-9][A-Z0-9_.-]{0,59}$'::text)"
+product,product_created_by_fkey,f,False,False,FOREIGN KEY (created_by) REFERENCES casms_core.app_user(id)
+product,product_id_supplier_id_key,u,False,False,"UNIQUE (id, supplier_id)"
+product,product_name_check,c,False,False,CHECK (btrim(name::text) <> ''::text)
+product,product_pkey,p,False,False,PRIMARY KEY (id)
+product,product_revision_check,c,False,False,CHECK (revision >= 0)
+product,product_status_check,c,False,False,"CHECK (status::text = ANY (ARRAY['ACTIVE'::character varying, 'INACTIVE'::character varying]))"
+product,product_supplier_id_code_key,u,False,False,"UNIQUE (supplier_id, code)"
+product,product_supplier_id_fkey,f,False,False,FOREIGN KEY (supplier_id) REFERENCES casms_core.supplier(id)
+product,product_unit_check,c,False,False,CHECK (btrim(unit::text) <> ''::text)
+product,product_updated_by_fkey,f,False,False,FOREIGN KEY (updated_by) REFERENCES casms_core.app_user(id)
+regulation,regulation_body_check,c,False,False,CHECK (btrim(body) <> ''::text)
+regulation,regulation_code_check,c,False,False,"CHECK (code::text ~ '^[A-Z0-9][A-Z0-9_.-]{0,59}$'::text)"
+regulation,regulation_code_version_key,u,False,False,"UNIQUE (code, version)"
+regulation,regulation_created_by_fkey,f,False,False,FOREIGN KEY (created_by) REFERENCES casms_core.app_user(id)
+regulation,regulation_pkey,p,False,False,PRIMARY KEY (id)
+regulation,regulation_revision_check,c,False,False,CHECK (revision >= 0)
+regulation,regulation_scope_kind_check,c,False,False,"CHECK (scope_kind::text = ANY (ARRAY['COMMON'::character varying, 'SPECIFIC'::character varying]))"
+regulation,regulation_status_check,c,False,False,"CHECK (status::text = ANY (ARRAY['ACTIVE'::character varying, 'RETIRED'::character varying]))"
+regulation,regulation_title_check,c,False,False,CHECK (btrim(title::text) <> ''::text)
+regulation,regulation_version_check,c,False,False,CHECK (version >= 1)
+route_leg_version,route_leg_version_check,c,False,False,CHECK (effective_to >= effective_from)
+route_leg_version,route_leg_version_check1,c,False,False,CHECK (origin_port_id <> destination_port_id)
+route_leg_version,route_leg_version_confirmed_by_external_check,c,False,False,CHECK (btrim(confirmed_by_external::text) <> ''::text)
+route_leg_version,route_leg_version_confirmed_travel_minutes_check,c,False,False,CHECK (confirmed_travel_minutes > 0)
+route_leg_version,route_leg_version_created_by_fkey,f,False,False,FOREIGN KEY (created_by) REFERENCES casms_core.app_user(id)
+route_leg_version,route_leg_version_destination_port_id_fkey,f,False,False,FOREIGN KEY (destination_port_id) REFERENCES casms_core.port(id)
+route_leg_version,route_leg_version_distance_nautical_miles_check,c,False,False,CHECK (distance_nautical_miles IS NULL OR distance_nautical_miles > 0::numeric)
+route_leg_version,route_leg_version_origin_port_id_fkey,f,False,False,FOREIGN KEY (origin_port_id) REFERENCES casms_core.port(id)
+route_leg_version,route_leg_version_pkey,p,False,False,PRIMARY KEY (id)
+route_leg_version,route_leg_version_planning_buffer_minutes_check,c,False,False,CHECK (planning_buffer_minutes >= 0)
+route_leg_version,route_leg_version_ship_id_fkey,f,False,False,FOREIGN KEY (ship_id) REFERENCES casms_core.ship(id)
+route_leg_version,route_leg_version_ship_model_version_id_fkey,f,False,False,FOREIGN KEY (ship_model_version_id) REFERENCES casms_core.ship_model_version(id)
+route_leg_version,route_leg_version_source_reference_check,c,False,False,CHECK (btrim(source_reference::text) <> ''::text)
+route_leg_version,route_leg_version_status_check,c,False,False,"CHECK (status::text = ANY (ARRAY['DRAFT'::character varying, 'CONFIRMED'::character varying, 'RETIRED'::character varying]))"
+route_leg_version,route_leg_version_version_check,c,False,False,CHECK (version > 0)
+service_package,service_package_check,c,False,False,CHECK (supplier_payable_unit_vnd = (unit_price_vnd - commission_unit_vnd))
+service_package,service_package_code_check,c,False,False,"CHECK (code::text ~ '^[A-Z0-9][A-Z0-9_.-]{0,59}$'::text)"
+service_package,service_package_commission_unit_vnd_check,c,False,False,CHECK (commission_unit_vnd >= 0)
+service_package,service_package_created_by_fkey,f,False,False,FOREIGN KEY (created_by) REFERENCES casms_core.app_user(id)
+service_package,service_package_cruise_id_code_key,u,False,False,"UNIQUE (cruise_id, code)"
+service_package,service_package_cruise_id_fkey,f,False,False,FOREIGN KEY (cruise_id) REFERENCES casms_core.cruise(id)
+service_package,service_package_cruise_ref,u,False,False,"UNIQUE (id, cruise_id)"
+service_package,service_package_name_check,c,False,False,CHECK (btrim(name::text) <> ''::text)
+service_package_offering,service_package_offering_cruise_offering_id_fkey,f,False,False,FOREIGN KEY (cruise_offering_id) REFERENCES casms_core.cruise_offering(id)
+service_package_offering,service_package_offering_package_id_fkey,f,False,False,FOREIGN KEY (package_id) REFERENCES casms_core.service_package(id)
+service_package_offering,service_package_offering_pkey,p,False,False,"PRIMARY KEY (package_id, cruise_offering_id)"
+service_package,service_package_pkey,p,False,False,PRIMARY KEY (id)
+service_package,service_package_revision_check,c,False,False,CHECK (revision >= 0)
+service_package,service_package_status_check,c,False,False,"CHECK (status::text = ANY (ARRAY['ACTIVE'::character varying, 'RETIRED'::character varying]))"
+service_package,service_package_unit_price_vnd_check,c,False,False,CHECK (unit_price_vnd >= 0)
+service_usage_event,service_usage_event_booking_id_cruise_id_fkey,f,False,False,"FOREIGN KEY (booking_id, cruise_id) REFERENCES casms_core.booking(id, cruise_id)"
+service_usage_event,service_usage_event_booking_passenger_id_booking_id_fkey,f,False,False,"FOREIGN KEY (booking_passenger_id, booking_id) REFERENCES casms_core.booking_passenger(id, booking_id)"
+service_usage_event,service_usage_event_client_event_id_key,u,False,False,UNIQUE (client_event_id)
+service_usage_event,service_usage_event_cruise_id_fkey,f,False,False,FOREIGN KEY (cruise_id) REFERENCES casms_core.cruise(id)
+service_usage_event,service_usage_event_cruise_offering_id_cruise_id_fkey,f,False,False,"FOREIGN KEY (cruise_offering_id, cruise_id) REFERENCES casms_core.cruise_offering(id, cruise_id)"
+service_usage_event,service_usage_event_entitlement_id_fkey,f,False,False,FOREIGN KEY (entitlement_id) REFERENCES casms_core.passenger_entitlement(id)
+service_usage_event,service_usage_event_menu_id_fkey,f,False,False,FOREIGN KEY (menu_id) REFERENCES casms_core.supplier_menu(id)
+service_usage_event,service_usage_event_pkey,p,False,False,PRIMARY KEY (id)
+service_usage_event,service_usage_event_pos_placement_id_device_id_ship_id_fkey,f,False,False,"FOREIGN KEY (pos_placement_id, device_id, ship_id) REFERENCES casms_core.pos_placement(id, device_id, ship_id)"
+service_usage_event,service_usage_event_snapshot_id_fkey,f,False,False,FOREIGN KEY (snapshot_id) REFERENCES casms_core.offline_operational_snapshot(id)
+service_usage_event,service_usage_event_supplier_id_fkey,f,False,False,FOREIGN KEY (supplier_id) REFERENCES casms_core.supplier(id)
+service_usage_event,service_usage_event_sync_status_check,c,False,False,"CHECK (sync_status::text = ANY (ARRAY['ONLINE'::character varying, 'OFFLINE_SYNCED'::character varying, 'NEEDS_REVIEW'::character varying]))"
+service_usage_item,service_usage_item_pkey,p,False,False,PRIMARY KEY (id)
+service_usage_item,service_usage_item_product_id_fkey,f,False,False,FOREIGN KEY (product_id) REFERENCES casms_core.product(id)
+service_usage_item,service_usage_item_quantity_check,c,False,False,CHECK (quantity > 0)
+service_usage_item,service_usage_item_usage_event_id_fkey,f,False,False,FOREIGN KEY (usage_event_id) REFERENCES casms_core.service_usage_event(id)
+service_usage_item,service_usage_item_usage_event_id_product_id_key,u,False,False,"UNIQUE (usage_event_id, product_id)"
+service_usage_reversal,service_usage_reversal_actor_user_id_fkey,f,False,False,FOREIGN KEY (actor_user_id) REFERENCES casms_core.app_user(id)
+service_usage_reversal,service_usage_reversal_check,c,False,False,CHECK (actor_user_id IS NOT NULL OR device_id IS NOT NULL)
+service_usage_reversal,service_usage_reversal_client_reversal_id_key,u,False,False,UNIQUE (client_reversal_id)
+service_usage_reversal,service_usage_reversal_device_id_fkey,f,False,False,FOREIGN KEY (device_id) REFERENCES casms_core.pos_device(id)
+service_usage_reversal,service_usage_reversal_pkey,p,False,False,PRIMARY KEY (id)
+service_usage_reversal,service_usage_reversal_reason_check,c,False,False,CHECK (btrim(reason::text) <> ''::text)
+service_usage_reversal,service_usage_reversal_usage_event_id_fkey,f,False,False,FOREIGN KEY (usage_event_id) REFERENCES casms_core.service_usage_event(id)
+service_usage_reversal,service_usage_reversal_usage_event_id_key,u,False,False,UNIQUE (usage_event_id)
+ship_area,ship_area_id_ship_id_key,u,False,False,"UNIQUE (id, ship_id)"
+ship_area,ship_area_model_area_id_model_version_id_fkey,f,False,False,"FOREIGN KEY (model_area_id, model_version_id) REFERENCES casms_core.ship_model_area(id, model_version_id)"
+ship_area,ship_area_operating_capacity_check,c,False,False,CHECK (operating_capacity > 0)
+ship_area,ship_area_pkey,p,False,False,PRIMARY KEY (id)
+ship_area,ship_area_revision_check,c,False,False,CHECK (revision >= 0)
+ship_area,ship_area_ship_id_model_area_id_key,u,False,False,"UNIQUE (ship_id, model_area_id)"
+ship_area,ship_area_ship_id_model_version_id_fkey,f,False,False,"FOREIGN KEY (ship_id, model_version_id) REFERENCES casms_core.ship(id, model_version_id)"
+ship_area,ship_area_status_check,c,False,False,"CHECK (status::text = ANY (ARRAY['ACTIVE'::character varying, 'INACTIVE'::character varying]))"
+ship_area,ship_area_updated_by_fkey,f,False,False,FOREIGN KEY (updated_by) REFERENCES casms_core.app_user(id)
+ship_cabin,ship_cabin_cabin_type_id_fkey,f,False,False,FOREIGN KEY (cabin_type_id) REFERENCES casms_core.cabin_type(id)
+ship_cabin,ship_cabin_code_check,c,False,False,"CHECK (code::text ~ '^[A-Z0-9][A-Z0-9_.-]{0,59}$'::text)"
+ship_cabin,ship_cabin_created_by_fkey,f,False,False,FOREIGN KEY (created_by) REFERENCES casms_core.app_user(id)
+ship_cabin,ship_cabin_id_ship_id_key,u,False,False,"UNIQUE (id, ship_id)"
+ship_cabin,ship_cabin_model_cabin_fk,f,False,False,"FOREIGN KEY (model_version_id, deck_code, model_cabin_code) REFERENCES casms_core.ship_model_cabin(model_version_id, deck_code, code)"
+ship_cabin,ship_cabin_model_version_id_deck_code_fkey,f,False,False,"FOREIGN KEY (model_version_id, deck_code) REFERENCES casms_core.ship_model_deck(model_version_id, code)"
+ship_cabin,ship_cabin_pkey,p,False,False,PRIMARY KEY (id)
+ship_cabin,ship_cabin_revision_check,c,False,False,CHECK (revision >= 0)
+ship_cabin,ship_cabin_ship_id_code_key,u,False,False,"UNIQUE (ship_id, code)"
+ship_cabin,ship_cabin_ship_id_model_version_id_fkey,f,False,False,"FOREIGN KEY (ship_id, model_version_id) REFERENCES casms_core.ship(id, model_version_id)"
+ship_cabin,ship_cabin_ship_type_ref,u,False,False,"UNIQUE (id, ship_id, cabin_type_id)"
+ship_cabin,ship_cabin_status_check,c,False,False,"CHECK (status::text = ANY (ARRAY['ACTIVE'::character varying, 'INACTIVE'::character varying, 'MAINTENANCE'::character varying]))"
+ship_cabin,ship_cabin_updated_by_fkey,f,False,False,FOREIGN KEY (updated_by) REFERENCES casms_core.app_user(id)
+ship,ship_check,c,False,False,CHECK ((status::text = 'DECOMMISSIONED'::text) = (decommission_reason IS NOT NULL))
+ship,ship_code_check,c,False,False,"CHECK (code::text ~ '^[A-Z0-9][A-Z0-9_.-]{0,59}$'::text)"
+ship,ship_code_key,u,False,False,UNIQUE (code)
+ship,ship_created_by_fkey,f,False,False,FOREIGN KEY (created_by) REFERENCES casms_core.app_user(id)
+ship,ship_cruising_speed_knots_check,c,False,False,CHECK (cruising_speed_knots IS NULL OR cruising_speed_knots > 0::numeric AND cruising_speed_knots <= 60::numeric)
+ship,ship_id_model_version_id_key,u,False,False,"UNIQUE (id, model_version_id)"
+ship_inspection,ship_inspection_checklist_template_id_fkey,f,False,False,FOREIGN KEY (checklist_template_id) REFERENCES casms_core.inspection_checklist_template(id)
+ship_inspection,ship_inspection_cruise_id_fkey,f,False,False,FOREIGN KEY (cruise_id) REFERENCES casms_core.cruise(id)
+ship_inspection,ship_inspection_cruise_id_key,u,False,False,UNIQUE (cruise_id)
+ship_inspection,ship_inspection_cruise_ship_fk,f,False,False,"FOREIGN KEY (cruise_id, ship_id) REFERENCES casms_core.cruise(id, ship_id) ON UPDATE CASCADE"
+ship_inspection_item,ship_inspection_item_checked_by_fkey,f,False,False,FOREIGN KEY (checked_by) REFERENCES casms_core.app_user(id)
+ship_inspection_item,ship_inspection_item_inspection_id_fkey,f,False,False,FOREIGN KEY (inspection_id) REFERENCES casms_core.ship_inspection(id)
+ship_inspection_item,ship_inspection_item_inspection_id_item_code_key,u,False,False,"UNIQUE (inspection_id, item_code)"
+ship_inspection_item,ship_inspection_item_item_code_check,c,False,False,"CHECK (item_code::text ~ '^[A-Z0-9][A-Z0-9_.-]{0,59}$'::text)"
+ship_inspection_item,ship_inspection_item_label_check,c,False,False,CHECK (btrim(label::text) <> ''::text)
+ship_inspection_item,ship_inspection_item_pkey,p,False,False,PRIMARY KEY (id)
+ship_inspection,ship_inspection_pkey,p,False,False,PRIMARY KEY (id)
+ship_inspection,ship_inspection_ship_id_fkey,f,False,False,FOREIGN KEY (ship_id) REFERENCES casms_core.ship(id)
+ship_inspection,ship_inspection_status_check,c,False,False,"CHECK (status::text = ANY (ARRAY['PENDING'::character varying, 'IN_PROGRESS'::character varying, 'READY'::character varying, 'FAILED'::character varying]))"
+ship_inspection,ship_inspection_t3_policy_check,c,False,False,"CHECK (t3_policy::text = ANY (ARRAY['CALENDAR_DAYS_3_VN'::character varying, 'HOURS_72'::character varying]))"
+ship_inspection,ship_inspection_updated_by_fkey,f,False,False,FOREIGN KEY (updated_by) REFERENCES casms_core.app_user(id)
+ship_manager_assignment,ship_manager_assignment_assigned_by_fkey,f,False,False,FOREIGN KEY (assigned_by) REFERENCES casms_core.app_user(id)
+ship_manager_assignment,ship_manager_assignment_assignment_status_check,c,False,False,"CHECK (assignment_status::text = ANY (ARRAY['ACTIVE'::character varying, 'CLOSED'::character varying]))"
+ship_manager_assignment,ship_manager_assignment_check,c,False,False,CHECK ((effective_to IS NULL) = (assignment_status::text = 'ACTIVE'::text))
+ship_manager_assignment,ship_manager_assignment_check1,c,False,False,CHECK ((effective_to IS NULL) = (ended_by IS NULL))
+ship_manager_assignment,ship_manager_assignment_check2,c,False,False,CHECK (effective_to IS NULL OR effective_to > effective_from)
+ship_manager_assignment,ship_manager_assignment_ended_by_fkey,f,False,False,FOREIGN KEY (ended_by) REFERENCES casms_core.app_user(id)
+ship_manager_assignment,ship_manager_assignment_manager_user_id_fkey,f,False,False,FOREIGN KEY (manager_user_id) REFERENCES casms_core.app_user(id)
+ship_manager_assignment,ship_manager_assignment_pkey,p,False,False,PRIMARY KEY (id)
+ship_manager_assignment,ship_manager_assignment_reason_check,c,False,False,CHECK (btrim(reason::text) <> ''::text)
+ship_manager_assignment,ship_manager_assignment_ship_id_fkey,f,False,False,FOREIGN KEY (ship_id) REFERENCES casms_core.ship(id)
+ship,ship_manager_required,t,True,True,TRIGGER DEFERRABLE INITIALLY DEFERRED
+ship_model_area,ship_model_area_area_type_check,c,False,False,"CHECK (area_type::text = ANY (ARRAY['SERVICE'::character varying, 'ACTIVITY_SPACE'::character varying, 'OTHER'::character varying]))"
+ship_model_area,ship_model_area_capacity_check,c,False,False,CHECK (capacity > 0)
+ship_model_area,ship_model_area_check,c,False,False,CHECK (parent_area_id IS DISTINCT FROM id)
+ship_model_area,ship_model_area_code_check,c,False,False,"CHECK (code::text ~ '^[A-Z0-9][A-Z0-9_.-]{0,59}$'::text)"
+ship_model_area,ship_model_area_geometry_check,c,False,False,CHECK (jsonb_typeof(geometry) = 'object'::text AND NOT jsonb_typeof(geometry -> 'worldMatrix'::text) IS DISTINCT FROM 'array'::text AND jsonb_array_length(geometry -> 'worldMatrix'::text) = 16)
+ship_model_area,ship_model_area_id_model_version_id_deck_code_key,u,False,False,"UNIQUE (id, model_version_id, deck_code)"
+ship_model_area,ship_model_area_id_model_version_id_key,u,False,False,"UNIQUE (id, model_version_id)"
+ship_model_area,ship_model_area_model_version_id_code_key,u,False,False,"UNIQUE (model_version_id, code)"
+ship_model_area,ship_model_area_model_version_id_deck_code_fkey,f,False,False,"FOREIGN KEY (model_version_id, deck_code) REFERENCES casms_core.ship_model_deck(model_version_id, code)"
+ship_model_area,ship_model_area_model_version_id_fkey,f,False,False,FOREIGN KEY (model_version_id) REFERENCES casms_core.ship_model_version(id)
+ship_model_area,ship_model_area_name_check,c,False,False,CHECK (btrim(name::text) <> ''::text)
+ship_model_area,ship_model_area_parent_area_id_model_version_id_deck_code_fkey,f,True,True,"FOREIGN KEY (parent_area_id, model_version_id, deck_code) REFERENCES casms_core.ship_model_area(id, model_version_id, deck_code) DEFERRABLE INITIALLY DEFERRED"
+ship_model_area,ship_model_area_pkey,p,False,False,PRIMARY KEY (id)
+ship_model_asset_blob,ship_model_asset_blob_check,c,False,False,CHECK (byte_length > 0 AND byte_length = octet_length(content))
+ship_model_asset_blob,ship_model_asset_blob_created_by_fkey,f,False,False,FOREIGN KEY (created_by) REFERENCES casms_core.app_user(id)
+ship_model_asset_blob,ship_model_asset_blob_mime_type_check,c,False,False,CHECK (mime_type::text = 'model/gltf-binary'::text)
+ship_model_asset_blob,ship_model_asset_blob_pkey,p,False,False,PRIMARY KEY (sha256)
+ship_model_asset_blob,ship_model_asset_blob_sha256_check,c,False,False,CHECK (sha256::text ~ '^[0-9a-f]{64}$'::text)
+ship_model_cabin,ship_model_cabin_code_check,c,False,False,"CHECK (code::text ~ '^[A-Z0-9][A-Z0-9_.-]{0,59}$'::text)"
+ship_model_cabin,ship_model_cabin_geometry_check,c,False,False,CHECK (jsonb_typeof(geometry) = 'object'::text AND NOT jsonb_typeof(geometry -> 'worldMatrix'::text) IS DISTINCT FROM 'array'::text AND jsonb_array_length(geometry -> 'worldMatrix'::text) = 16)
+ship_model_cabin,ship_model_cabin_model_version_id_code_key,u,False,False,"UNIQUE (model_version_id, code)"
+ship_model_cabin,ship_model_cabin_model_version_id_deck_code_code_key,u,False,False,"UNIQUE (model_version_id, deck_code, code)"
+ship_model_cabin,ship_model_cabin_model_version_id_deck_code_fkey,f,False,False,"FOREIGN KEY (model_version_id, deck_code) REFERENCES casms_core.ship_model_deck(model_version_id, code)"
+ship_model_cabin,ship_model_cabin_model_version_id_fkey,f,False,False,FOREIGN KEY (model_version_id) REFERENCES casms_core.ship_model_version(id)
+ship_model_cabin,ship_model_cabin_name_check,c,False,False,CHECK (btrim(name::text) <> ''::text)
+ship_model_cabin,ship_model_cabin_pkey,p,False,False,PRIMARY KEY (id)
+ship_model,ship_model_code_check,c,False,False,"CHECK (code::text ~ '^[A-Z0-9][A-Z0-9_.-]{0,59}$'::text)"
+ship_model,ship_model_code_key,u,False,False,UNIQUE (code)
+ship_model,ship_model_created_by_fkey,f,False,False,FOREIGN KEY (created_by) REFERENCES casms_core.app_user(id)
+ship_model_deck,ship_model_deck_code_check,c,False,False,"CHECK (code::text ~ '^[A-Z0-9][A-Z0-9_.-]{0,59}$'::text)"
+ship_model_deck,ship_model_deck_model_version_id_fkey,f,False,False,FOREIGN KEY (model_version_id) REFERENCES casms_core.ship_model_version(id)
+ship_model_deck,ship_model_deck_model_version_id_ordinal_key,u,False,False,"UNIQUE (model_version_id, ordinal)"
+ship_model_deck,ship_model_deck_name_check,c,False,False,CHECK (btrim(name::text) <> ''::text)
+ship_model_deck,ship_model_deck_ordinal_check,c,False,False,CHECK (ordinal >= 0)
+ship_model_deck,ship_model_deck_pkey,p,False,False,"PRIMARY KEY (model_version_id, code)"
+ship_model,ship_model_name_check,c,False,False,CHECK (btrim(name::text) <> ''::text)
+ship_model,ship_model_pkey,p,False,False,PRIMARY KEY (id)
+ship_model,ship_model_status_check,c,False,False,"CHECK (status::text = ANY (ARRAY['ACTIVE'::character varying, 'RETIRED'::character varying]))"
+ship_model,ship_model_updated_by_fkey,f,False,False,FOREIGN KEY (updated_by) REFERENCES casms_core.app_user(id)
+ship_model_version_asset,ship_model_version_asset_asset_reference_check,c,False,False,CHECK (btrim(asset_reference::text) <> ''::text)
+ship_model_version_asset,ship_model_version_asset_asset_sha256_fkey,f,False,False,FOREIGN KEY (asset_sha256) REFERENCES casms_core.ship_model_asset_blob(sha256)
+ship_model_version_asset,ship_model_version_asset_model_version_id_fkey,f,False,False,FOREIGN KEY (model_version_id) REFERENCES casms_core.ship_model_version(id)
+ship_model_version_asset,ship_model_version_asset_pkey,p,False,False,PRIMARY KEY (model_version_id)
+ship_model_version_asset,ship_model_version_asset_scene_node_count_check,c,False,False,CHECK (scene_node_count > 0)
+ship_model_version,ship_model_version_asset_sha256_check,c,False,False,CHECK (asset_sha256::text ~ '^[a-f0-9]{64}$'::text)
+ship_model_version_asset,ship_model_version_asset_verified_by_fkey,f,False,False,FOREIGN KEY (verified_by) REFERENCES casms_core.app_user(id)
+ship_model_version,ship_model_version_capacity_check,c,False,False,CHECK (capacity > 0)
+ship_model_version,ship_model_version_check,c,False,False,CHECK (beam_m >= 0.001 AND beam_m <= length_m)
+ship_model_version,ship_model_version_check1,c,False,False,CHECK ((asset_reference IS NULL) = (asset_sha256 IS NULL))
+ship_model_version,ship_model_version_coordinate_system_check,c,False,False,CHECK (coordinate_system::text = 'MODEL_LOCAL'::text)
+ship_model_version,ship_model_version_coordinate_unit_check,c,False,False,CHECK (btrim(coordinate_unit::text) <> ''::text)
+ship_model_version,ship_model_version_created_by_fkey,f,False,False,FOREIGN KEY (created_by) REFERENCES casms_core.app_user(id)
+ship_model_version,ship_model_version_gross_tonnage_check,c,False,False,CHECK (gross_tonnage >= 0.001 AND gross_tonnage <= 999999999.999)
+ship,ship_model_version_id_fkey,f,False,False,FOREIGN KEY (model_version_id) REFERENCES casms_core.ship_model_version(id)
+ship_model_version,ship_model_version_length_m_check,c,False,False,CHECK (length_m >= 0.001 AND length_m <= 999999999.999)
+ship_model_version,ship_model_version_manifest_check,c,False,False,CHECK (jsonb_typeof(manifest) = 'object'::text)
+ship_model_version,ship_model_version_manifest_schema_version_check,c,False,False,CHECK (manifest_schema_version = 1)
+ship_model_version,ship_model_version_manifest_sha256_check,c,False,False,CHECK (manifest_sha256::text ~ '^[a-f0-9]{64}$'::text)
+ship_model_version,ship_model_version_model_id_fkey,f,False,False,FOREIGN KEY (model_id) REFERENCES casms_core.ship_model(id)
+ship_model_version,ship_model_version_model_id_manifest_sha256_key,u,False,False,"UNIQUE (model_id, manifest_sha256)"
+ship_model_version,ship_model_version_model_id_version_key,u,False,False,"UNIQUE (model_id, version)"
+ship_model_version,ship_model_version_model_units_per_meter_check,c,False,False,CHECK (model_units_per_meter >= 0.000001 AND model_units_per_meter <= 9999999999.999999)
+ship_model_version,ship_model_version_pkey,p,False,False,PRIMARY KEY (id)
+ship_model_version,ship_model_version_status_check,c,False,False,"CHECK (status::text = ANY (ARRAY['IMPORTING'::character varying, 'ACTIVE'::character varying]))"
+ship_model_version,ship_model_version_version_check,c,False,False,CHECK (version > 0)
+ship,ship_name_check,c,False,False,CHECK (btrim(name::text) <> ''::text)
+ship,ship_operating_capacity_check,c,False,False,CHECK (operating_capacity > 0)
+ship,ship_pkey,p,False,False,PRIMARY KEY (id)
+ship,ship_registration_country_check,c,False,False,CHECK (registration_country::text ~ '^[A-Z]{2}$'::text)
+ship,ship_registration_country_registration_number_key,u,False,False,"UNIQUE (registration_country, registration_number)"
+ship,ship_registration_number_check,c,False,False,"CHECK (registration_number::text ~ '^[A-Z0-9][A-Z0-9_.-]{0,59}$'::text)"
+ship,ship_revision_check,c,False,False,CHECK (revision >= 0)
+ship,ship_status_check,c,False,False,"CHECK (status::text = ANY (ARRAY['ACTIVE'::character varying, 'INACTIVE'::character varying, 'MAINTENANCE'::character varying, 'DECOMMISSIONED'::character varying]))"
+ship,ship_updated_by_fkey,f,False,False,FOREIGN KEY (updated_by) REFERENCES casms_core.app_user(id)
+offering,shore_offering_requires_activity,c,False,False,CHECK (location_type::text <> 'ONSHORE'::text OR kind::text = 'ACTIVITY'::text)
+shore_offering_terms,shore_offering_terms_activity_duration_minutes_check,c,False,False,CHECK (activity_duration_minutes IS NULL OR activity_duration_minutes > 0)
+shore_offering_terms,shore_offering_terms_check,c,False,False,CHECK (effective_from IS NULL OR effective_to IS NULL OR effective_to >= effective_from)
+shore_offering_terms,shore_offering_terms_check1,c,False,False,CHECK (duration_basis::text = 'TOTAL_INCLUSIVE'::text AND total_duration_minutes IS NOT NULL OR duration_basis::text = 'COMPONENT_BASED'::text AND outbound_transfer_minutes IS NOT NULL AND activity_duration_minutes IS NOT NULL AND return_transfer_minutes IS NOT NULL)
+shore_offering_terms,shore_offering_terms_confirmed_capacity_check,c,False,False,CHECK (confirmed_capacity IS NULL OR confirmed_capacity > 0)
+shore_offering_terms,shore_offering_terms_duration_basis_check,c,False,False,"CHECK (duration_basis::text = ANY (ARRAY['TOTAL_INCLUSIVE'::character varying, 'COMPONENT_BASED'::character varying]))"
+shore_offering_terms,shore_offering_terms_offering_id_fkey,f,False,False,FOREIGN KEY (offering_id) REFERENCES casms_core.offering(id)
+shore_offering_terms,shore_offering_terms_offering_id_key,u,False,False,UNIQUE (offering_id)
+shore_offering_terms,shore_offering_terms_outbound_transfer_minutes_check,c,False,False,CHECK (outbound_transfer_minutes IS NULL OR outbound_transfer_minutes >= 0)
+shore_offering_terms,shore_offering_terms_pkey,p,False,False,PRIMARY KEY (id)
+shore_offering_terms,shore_offering_terms_return_transfer_minutes_check,c,False,False,CHECK (return_transfer_minutes IS NULL OR return_transfer_minutes >= 0)
+shore_offering_terms,shore_offering_terms_total_duration_minutes_check,c,False,False,CHECK (total_duration_minutes IS NULL OR total_duration_minutes > 0)
+shore_offering_terms,shore_offering_terms_tour_buffer_minutes_check,c,False,False,CHECK (tour_buffer_minutes >= 0)
+shore_offering_terms,shore_offering_terms_updated_by_fkey,f,False,False,FOREIGN KEY (updated_by) REFERENCES casms_core.app_user(id)
+shore_trip_confirmation,shore_trip_confirmation_check,c,False,False,CHECK (confirmed_ends_at > confirmed_starts_at)
+shore_trip_confirmation,shore_trip_confirmation_confirmed_by_fkey,f,False,False,FOREIGN KEY (confirmed_by) REFERENCES casms_core.app_user(id)
+shore_trip_confirmation,shore_trip_confirmation_confirmed_capacity_check,c,False,False,CHECK (confirmed_capacity > 0)
+shore_trip_confirmation,shore_trip_confirmation_cruise_id_cruise_port_id_offering_i_key,u,False,False,"UNIQUE (cruise_id, cruise_port_id, offering_id, confirmed_starts_at, confirmed_ends_at)"
+shore_trip_confirmation,shore_trip_confirmation_cruise_id_fkey,f,False,False,FOREIGN KEY (cruise_id) REFERENCES casms_core.cruise(id)
+shore_trip_confirmation,shore_trip_confirmation_cruise_port_id_cruise_id_fkey,f,False,False,"FOREIGN KEY (cruise_port_id, cruise_id) REFERENCES casms_core.cruise_port(id, cruise_id)"
+shore_trip_confirmation,shore_trip_confirmation_offering_id_fkey,f,False,False,FOREIGN KEY (offering_id) REFERENCES casms_core.offering(id)
+shore_trip_confirmation,shore_trip_confirmation_pkey,p,False,False,PRIMARY KEY (id)
+shore_trip_confirmation,shore_trip_confirmation_status_check,c,False,False,"CHECK (status::text = ANY (ARRAY['CONFIRMED'::character varying, 'REVOKED'::character varying]))"
+shore_trip_confirmation,shore_trip_confirmation_supplier_id_fkey,f,False,False,FOREIGN KEY (supplier_id) REFERENCES casms_core.supplier(id)
+service_package_offering,spo_offering_cruise_fk,f,False,False,"FOREIGN KEY (cruise_offering_id, cruise_id) REFERENCES casms_core.cruise_offering(id, cruise_id)"
+service_package_offering,spo_package_cruise_fk,f,False,False,"FOREIGN KEY (package_id, cruise_id) REFERENCES casms_core.service_package(id, cruise_id)"
+supplier_account,supplier_account_pkey,p,False,False,PRIMARY KEY (user_id)
+supplier_account,supplier_account_revision_check,c,False,False,CHECK (revision >= 0)
+supplier_account,supplier_account_supplier_id_fkey,f,False,False,FOREIGN KEY (supplier_id) REFERENCES casms_core.supplier(id)
+supplier_account,supplier_account_user_id_fkey,f,False,False,FOREIGN KEY (user_id) REFERENCES casms_core.app_user(id)
+supplier_capability,supplier_capability_capability_check,c,False,False,"CHECK (capability::text = ANY (ARRAY['ONBOARD_SERVICE'::character varying, 'ONBOARD_ACTIVITY'::character varying, 'SHORE_ACTIVITY'::character varying, 'SHIP_CREW'::character varying, 'HOUSEKEEPING_CREW'::character varying]))"
+supplier_capability,supplier_capability_pkey,p,False,False,"PRIMARY KEY (supplier_id, capability)"
+supplier_capability,supplier_capability_supplier_id_fkey,f,False,False,FOREIGN KEY (supplier_id) REFERENCES casms_core.supplier(id)
+supplier,supplier_code_format,c,False,False,"CHECK (code::text ~ '^[A-Z0-9][A-Z0-9_.-]{0,59}$'::text)"
+supplier,supplier_code_unique,u,False,False,UNIQUE (code)
+supplier_contract,supplier_contract_approved_by_fkey,f,False,False,FOREIGN KEY (approved_by) REFERENCES casms_core.app_user(id)
+supplier_contract,supplier_contract_check,c,False,False,CHECK (valid_to > (valid_from + '3 mons'::interval)::date)
+supplier_contract,supplier_contract_check1,c,False,False,CHECK ((submitted_by IS NULL) = (submitted_at IS NULL))
+supplier_contract,supplier_contract_check2,c,False,False,CHECK ((approved_by IS NULL) = (approved_at IS NULL))
+supplier_contract,supplier_contract_check3,c,False,False,"CHECK (status::text = 'DRAFT'::text OR submitted_by IS NOT NULL AND approved_by IS NOT NULL AND created_by <> approved_by AND submitted_by <> approved_by AND signed_on IS NOT NULL AND NULLIF(btrim(document_ref), ''::text) IS NOT NULL AND NULLIF(btrim(terms), ''::text) IS NOT NULL)"
+supplier_contract,supplier_contract_code_check,c,False,False,"CHECK (code::text ~ '^[A-Z0-9][A-Z0-9_.-]{0,59}$'::text)"
+supplier_contract,supplier_contract_created_by_fkey,f,False,False,FOREIGN KEY (created_by) REFERENCES casms_core.app_user(id)
+supplier_contract,supplier_contract_id_supplier_id_key,u,False,False,"UNIQUE (id, supplier_id)"
+supplier_contract,supplier_contract_pkey,p,False,False,PRIMARY KEY (id)
+supplier_contract,supplier_contract_revision_check,c,False,False,CHECK (revision >= 0)
+supplier_contract,supplier_contract_status_check,c,False,False,"CHECK (status::text = ANY (ARRAY['DRAFT'::character varying, 'ACTIVE'::character varying, 'EXPIRED'::character varying, 'TERMINATED'::character varying]))"
+supplier_contract,supplier_contract_submitted_by_fkey,f,False,False,FOREIGN KEY (submitted_by) REFERENCES casms_core.app_user(id)
+supplier_contract,supplier_contract_supplier_id_code_key,u,False,False,"UNIQUE (supplier_id, code)"
+supplier_contract,supplier_contract_supplier_id_fkey,f,False,False,FOREIGN KEY (supplier_id) REFERENCES casms_core.supplier(id)
+supplier_contract,supplier_contract_updated_by_fkey,f,False,False,FOREIGN KEY (updated_by) REFERENCES casms_core.app_user(id)
+supplier,supplier_created_by_fkey,f,False,False,FOREIGN KEY (created_by) REFERENCES casms_core.app_user(id)
+supplier,supplier_kind_check,c,False,False,"CHECK (kind::text = ANY (ARRAY['SERVICE_ACTIVITY'::character varying, 'CREW'::character varying]))"
+supplier_menu,supplier_menu_check,c,False,False,CHECK (effective_from <= effective_to)
+supplier_menu,supplier_menu_check1,c,False,False,CHECK ((published_by IS NULL) = (published_at IS NULL))
+supplier_menu,supplier_menu_check2,c,False,False,CHECK ((retired_by IS NULL) = (retired_at IS NULL))
+supplier_menu,supplier_menu_check3,c,False,False,CHECK (status::text = 'DRAFT'::text OR published_by IS NOT NULL)
+supplier_menu,supplier_menu_check4,c,False,False,CHECK ((status::text = 'RETIRED'::text) = (retired_by IS NOT NULL))
+supplier_menu,supplier_menu_created_by_fkey,f,False,False,FOREIGN KEY (created_by) REFERENCES casms_core.app_user(id)
+supplier_menu,supplier_menu_id_supplier_id_key,u,False,False,"UNIQUE (id, supplier_id)"
+supplier_menu_item,supplier_menu_item_display_name_check,c,False,False,CHECK (btrim(display_name::text) <> ''::text)
+supplier_menu_item,supplier_menu_item_menu_id_product_id_key,u,False,False,"UNIQUE (menu_id, product_id)"
+supplier_menu_item,supplier_menu_item_menu_id_supplier_id_fkey,f,False,False,"FOREIGN KEY (menu_id, supplier_id) REFERENCES casms_core.supplier_menu(id, supplier_id)"
+supplier_menu_item,supplier_menu_item_pkey,p,False,False,PRIMARY KEY (id)
+supplier_menu_item,supplier_menu_item_product_id_supplier_id_fkey,f,False,False,"FOREIGN KEY (product_id, supplier_id) REFERENCES casms_core.product(id, supplier_id)"
+supplier_menu_item,supplier_menu_item_sort_order_check,c,False,False,CHECK (sort_order >= 0)
+supplier_menu,supplier_menu_name_check,c,False,False,CHECK (btrim(name::text) <> ''::text)
+supplier_menu,supplier_menu_offering_id_supplier_id_fkey,f,False,False,"FOREIGN KEY (offering_id, supplier_id) REFERENCES casms_core.offering(id, supplier_id)"
+supplier_menu,supplier_menu_offering_id_version_key,u,False,False,"UNIQUE (offering_id, version)"
+supplier_menu,supplier_menu_pkey,p,False,False,PRIMARY KEY (id)
+supplier_menu,supplier_menu_published_by_fkey,f,False,False,FOREIGN KEY (published_by) REFERENCES casms_core.app_user(id)
+supplier_menu,supplier_menu_retired_by_fkey,f,False,False,FOREIGN KEY (retired_by) REFERENCES casms_core.app_user(id)
+supplier_menu,supplier_menu_revision_check,c,False,False,CHECK (revision >= 0)
+supplier_menu,supplier_menu_status_check,c,False,False,"CHECK (status::text = ANY (ARRAY['DRAFT'::character varying, 'ACTIVE'::character varying, 'RETIRED'::character varying]))"
+supplier_menu,supplier_menu_updated_by_fkey,f,False,False,FOREIGN KEY (updated_by) REFERENCES casms_core.app_user(id)
+supplier_menu,supplier_menu_version_check,c,False,False,CHECK (version > 0)
+supplier,supplier_name_check,c,False,False,CHECK (btrim(name::text) <> ''::text)
+supplier,supplier_pkey,p,False,False,PRIMARY KEY (id)
+supplier,supplier_revision_check,c,False,False,CHECK (revision >= 0)
+supplier_settlement,supplier_settlement_approved_amount_vnd_check,c,False,False,CHECK (approved_amount_vnd >= 0)
+supplier_settlement,supplier_settlement_check,c,False,False,CHECK (settlement_type::text <> 'COMMERCIAL'::text OR gross_amount_vnd = (commission_amount_vnd + payable_amount_vnd))
+supplier_settlement,supplier_settlement_check1,c,False,False,CHECK (settlement_type::text <> 'CREW_RENTAL'::text OR commission_amount_vnd = 0)
+supplier_settlement,supplier_settlement_check2,c,False,False,CHECK (approved_amount_vnd = (payable_amount_vnd + adjustment_amount_vnd))
+supplier_settlement,supplier_settlement_commission_amount_vnd_check,c,False,False,CHECK (commission_amount_vnd >= 0)
+supplier_settlement,supplier_settlement_created_by_fkey,f,False,False,FOREIGN KEY (created_by) REFERENCES casms_core.app_user(id)
+supplier_settlement,supplier_settlement_cruise_id_fkey,f,False,False,FOREIGN KEY (cruise_id) REFERENCES casms_core.cruise(id)
+supplier_settlement,supplier_settlement_cruise_id_supplier_id_settlement_type_key,u,False,False,"UNIQUE (cruise_id, supplier_id, settlement_type)"
+supplier_settlement,supplier_settlement_finalized_by_fkey,f,False,False,FOREIGN KEY (finalized_by) REFERENCES casms_core.app_user(id)
+supplier_settlement,supplier_settlement_gross_amount_vnd_check,c,False,False,CHECK (gross_amount_vnd >= 0)
+supplier_settlement_line,supplier_settlement_line_check,c,False,False,CHECK (source_type::text <> 'ADJUSTMENT'::text OR adjustment_reason IS NOT NULL AND btrim(adjustment_reason::text) <> ''::text)
+supplier_settlement_line,supplier_settlement_line_created_by_fkey,f,False,False,FOREIGN KEY (created_by) REFERENCES casms_core.app_user(id)
+supplier_settlement_line,supplier_settlement_line_description_check,c,False,False,CHECK (btrim(description::text) <> ''::text)
+supplier_settlement_line,supplier_settlement_line_pkey,p,False,False,PRIMARY KEY (id)
+supplier_settlement_line,supplier_settlement_line_settlement_id_fkey,f,False,False,FOREIGN KEY (settlement_id) REFERENCES casms_core.supplier_settlement(id)
+supplier_settlement_line,supplier_settlement_line_source_type_check,c,False,False,"CHECK (source_type::text = ANY (ARRAY['BOOKING_OFFERING_SNAPSHOT'::character varying, 'CRUISE_TEAM_COST'::character varying, 'ADJUSTMENT'::character varying]))"
+supplier_settlement,supplier_settlement_payable_amount_vnd_check,c,False,False,CHECK (payable_amount_vnd >= 0)
+supplier_settlement_payment,supplier_settlement_payment_amount_vnd_check,c,False,False,CHECK (amount_vnd > 0)
+supplier_settlement_payment,supplier_settlement_payment_client_payment_id_key,u,False,False,UNIQUE (client_payment_id)
+supplier_settlement_payment,supplier_settlement_payment_evidence_ref_check,c,False,False,CHECK (btrim(evidence_ref::text) <> ''::text)
+supplier_settlement_payment,supplier_settlement_payment_pkey,p,False,False,PRIMARY KEY (id)
+supplier_settlement_payment,supplier_settlement_payment_recorded_by_fkey,f,False,False,FOREIGN KEY (recorded_by) REFERENCES casms_core.app_user(id)
+supplier_settlement_payment,supplier_settlement_payment_settlement_id_fkey,f,False,False,FOREIGN KEY (settlement_id) REFERENCES casms_core.supplier_settlement(id)
+supplier_settlement,supplier_settlement_pkey,p,False,False,PRIMARY KEY (id)
+supplier_settlement,supplier_settlement_revision_check,c,False,False,CHECK (revision >= 0)
+supplier_settlement,supplier_settlement_settlement_code_check,c,False,False,CHECK (btrim(settlement_code::text) <> ''::text)
+supplier_settlement,supplier_settlement_settlement_code_key,u,False,False,UNIQUE (settlement_code)
+supplier_settlement,supplier_settlement_settlement_type_check,c,False,False,"CHECK (settlement_type::text = ANY (ARRAY['COMMERCIAL'::character varying, 'CREW_RENTAL'::character varying]))"
+supplier_settlement,supplier_settlement_status_check,c,False,False,"CHECK (status::text = ANY (ARRAY['DRAFT'::character varying, 'READY_FOR_REVIEW'::character varying, 'FINALIZED'::character varying, 'PAID'::character varying]))"
+supplier_settlement,supplier_settlement_supplier_id_fkey,f,False,False,FOREIGN KEY (supplier_id) REFERENCES casms_core.supplier(id)
+supplier,supplier_status_check,c,False,False,"CHECK (status::text = ANY (ARRAY['DRAFT'::character varying, 'ACTIVE'::character varying, 'INACTIVE'::character varying]))"
+supplier_team,supplier_team_approval_actor_check,c,False,False,CHECK (status::text = 'PROPOSED'::text OR approved_by IS NOT NULL)
+supplier_team,supplier_team_approved_by_fkey,f,False,False,FOREIGN KEY (approved_by) REFERENCES casms_core.app_user(id)
+supplier_team,supplier_team_check,c,False,False,CHECK ((previous_team_id IS NULL) = (version = 1))
+supplier_team,supplier_team_check1,c,False,False,CHECK ((approved_by IS NULL) = (approved_at IS NULL))
+supplier_team,supplier_team_code_check,c,False,False,"CHECK (code::text ~ '^[A-Z0-9][A-Z0-9_.-]{0,59}$'::text)"
+supplier_team,supplier_team_contract_id_supplier_id_fkey,f,False,False,"FOREIGN KEY (contract_id, supplier_id) REFERENCES casms_core.supplier_contract(id, supplier_id)"
+supplier_team,supplier_team_full_ref,u,False,False,"UNIQUE (id, supplier_id, contract_id, team_type)"
+supplier_team,supplier_team_headcount_check,c,False,False,CHECK (headcount > 0)
+supplier_team,supplier_team_id_supplier_id_code_team_type_key,u,False,False,"UNIQUE (id, supplier_id, code, team_type)"
+supplier_team,supplier_team_name_check,c,False,False,CHECK (btrim(name::text) <> ''::text)
+supplier_team,supplier_team_pkey,p,False,False,PRIMARY KEY (id)
+supplier_team,supplier_team_previous_team_id_supplier_id_code_team_type_fkey,f,False,False,"FOREIGN KEY (previous_team_id, supplier_id, code, team_type) REFERENCES casms_core.supplier_team(id, supplier_id, code, team_type)"
+supplier_team,supplier_team_price_per_day_vnd_check,c,False,False,CHECK (price_per_day_vnd >= 0::numeric AND price_per_day_vnd <> 'NaN'::numeric)
+supplier_team,supplier_team_proposed_by_fkey,f,False,False,FOREIGN KEY (proposed_by) REFERENCES casms_core.app_user(id)
+supplier_team,supplier_team_revision_check,c,False,False,CHECK (revision >= 0)
+supplier_team,supplier_team_status_check,c,False,False,"CHECK (status::text = ANY (ARRAY['PROPOSED'::character varying, 'APPROVED'::character varying, 'RETIRED'::character varying]))"
+supplier_team,supplier_team_supplier_id_code_version_key,u,False,False,"UNIQUE (supplier_id, code, version)"
+supplier_team,supplier_team_team_type_check,c,False,False,"CHECK (team_type::text = ANY (ARRAY['SHIP_CREW'::character varying, 'HOUSEKEEPING_CREW'::character varying]))"
+supplier_team,supplier_team_updated_by_fkey,f,False,False,FOREIGN KEY (updated_by) REFERENCES casms_core.app_user(id)
+supplier_team,supplier_team_version_check,c,False,False,CHECK (version > 0)
+supplier,supplier_updated_by_fkey,f,False,False,FOREIGN KEY (updated_by) REFERENCES casms_core.app_user(id)
+supplier_team,team_committed_cruise_supersession_guard,t,True,True,TRIGGER DEFERRABLE INITIALLY DEFERRED
+user_invite,user_invite_invite_purpose_check,c,False,False,"CHECK (invite_purpose::text = ANY (ARRAY['ADMIN_INVITE'::character varying, 'PASSENGER_AUTO_PROVISION'::character varying]))"
+user_invite,user_invite_pkey,p,False,False,PRIMARY KEY (token_hash)
+user_invite,user_invite_user_id_fkey,f,False,False,FOREIGN KEY (user_id) REFERENCES casms_core.app_user(id)
+verified_bank_transaction,verified_bank_transaction_amount_vnd_check,c,False,False,CHECK (amount_vnd > 0)
+verified_bank_transaction,verified_bank_transaction_booking_id_fkey,f,False,False,FOREIGN KEY (booking_id) REFERENCES casms_core.booking(id)
+verified_bank_transaction,verified_bank_transaction_booking_id_key,u,False,False,UNIQUE (booking_id)
+verified_bank_transaction,verified_bank_transaction_currency_check,c,False,False,CHECK (currency::text = 'VND'::text)
+verified_bank_transaction,verified_bank_transaction_pkey,p,False,False,PRIMARY KEY (id)
+verified_bank_transaction,verified_bank_transaction_provider_event_id_fkey,f,False,False,FOREIGN KEY (provider_event_id) REFERENCES casms_core.payment_provider_event(id)
+verified_bank_transaction,verified_bank_transaction_provider_event_id_key,u,False,False,UNIQUE (provider_event_id)
+weather_alert,weather_alert_acknowledged_by_fkey,f,False,False,FOREIGN KEY (acknowledged_by) REFERENCES casms_core.app_user(id)
+weather_alert,weather_alert_alert_status_check,c,False,False,"CHECK (alert_status::text = ANY (ARRAY['OPEN'::character varying, 'ACKNOWLEDGED'::character varying, 'REVIEW_REQUIRED'::character varying, 'SUPERSEDED'::character varying, 'RETRACTED'::character varying]))"
+weather_alert,weather_alert_availability_status_check,c,False,False,"CHECK (availability_status::text = ANY (ARRAY['AVAILABLE'::character varying, 'STALE'::character varying, 'UNAVAILABLE'::character varying, 'OUTSIDE_HORIZON'::character varying]))"
+weather_alert,weather_alert_check,c,False,False,CHECK (affected_ends_at >= affected_starts_at)
+weather_alert,weather_alert_coverage_scope_check,c,False,False,"CHECK (coverage_scope::text = ANY (ARRAY['PORT_ONLY'::character varying, 'PORT_AND_VERIFIED_LEG'::character varying, 'REGION_BULLETIN'::character varying]))"
+weather_alert,weather_alert_cruise_id_dedup_key_key,u,False,False,"UNIQUE (cruise_id, dedup_key)"
+weather_alert,weather_alert_cruise_id_fkey,f,False,False,FOREIGN KEY (cruise_id) REFERENCES casms_core.cruise(id)
+weather_alert,weather_alert_cruise_leg_id_fkey,f,False,False,FOREIGN KEY (cruise_leg_id) REFERENCES casms_core.cruise_leg(id)
+weather_alert,weather_alert_cruise_port_id_fkey,f,False,False,FOREIGN KEY (cruise_port_id) REFERENCES casms_core.cruise_port(id)
+weather_alert,weather_alert_cruise_schedule_revision_check,c,False,False,CHECK (cruise_schedule_revision > 0)
+weather_alert,weather_alert_dedup_key_check,c,False,False,CHECK (btrim(dedup_key::text) <> ''::text)
+weather_alert,weather_alert_email_delivery_status_check,c,False,False,"CHECK (email_delivery_status::text = ANY (ARRAY['NOT_CONFIGURED'::character varying, 'SENT'::character varying, 'FAILED'::character varying, 'SKIPPED'::character varying]))"
+weather_alert,weather_alert_hazard_type_check,c,False,False,CHECK (btrim(hazard_type::text) <> ''::text)
+weather_alert,weather_alert_linked_review_id_fkey,f,False,False,FOREIGN KEY (linked_review_id) REFERENCES casms_core.weather_review(id)
+weather_alert,weather_alert_material_update_count_check,c,False,False,CHECK (material_update_count >= 0)
+weather_alert,weather_alert_pkey,p,False,False,PRIMARY KEY (id)
+weather_alert,weather_alert_provider_source_check,c,False,False,CHECK (btrim(provider_source::text) <> ''::text)
+weather_alert,weather_alert_reason_check,c,False,False,CHECK (btrim(reason::text) <> ''::text)
+weather_alert,weather_alert_review_priority_check,c,False,False,"CHECK (review_priority::text = ANY (ARRAY['INFO'::character varying, 'LOW'::character varying, 'MEDIUM'::character varying, 'HIGH'::character varying, 'CRITICAL'::character varying]))"
+weather_alert,weather_alert_source_classification_check,c,False,False,"CHECK (source_classification::text = ANY (ARRAY['MODEL_FORECAST'::character varying, 'OFFICIAL_BULLETIN'::character varying]))"
+weather_alert,weather_alert_weather_bulletin_id_fkey,f,False,False,FOREIGN KEY (weather_bulletin_id) REFERENCES casms_core.weather_bulletin(id)
+weather_alert,weather_alert_weather_reference_id_fkey,f,False,False,FOREIGN KEY (weather_reference_id) REFERENCES casms_core.weather_reference(id)
+weather_bulletin,weather_bulletin_bulletin_version_check,c,False,False,CHECK (bulletin_version > 0)
+weather_bulletin,weather_bulletin_check,c,False,False,CHECK (expires_at > effective_from)
+weather_bulletin,weather_bulletin_created_by_fkey,f,False,False,FOREIGN KEY (created_by) REFERENCES casms_core.app_user(id)
+weather_bulletin,weather_bulletin_external_event_id_bulletin_version_key,u,False,False,"UNIQUE (external_event_id, bulletin_version)"
+weather_bulletin,weather_bulletin_external_event_id_check,c,False,False,CHECK (btrim(external_event_id::text) <> ''::text)
+weather_bulletin,weather_bulletin_hazard_type_check,c,False,False,CHECK (btrim(hazard_type::text) <> ''::text)
+weather_bulletin,weather_bulletin_ingestion_mode_check,c,False,False,"CHECK (ingestion_mode::text = ANY (ARRAY['MANUAL_INGESTION'::character varying, 'VERIFIED_FEED'::character varying]))"
+weather_bulletin,weather_bulletin_issuer_check,c,False,False,CHECK (btrim(issuer::text) <> ''::text)
+weather_bulletin,weather_bulletin_official_severity_check,c,False,False,CHECK (btrim(official_severity::text) <> ''::text)
+weather_bulletin,weather_bulletin_pkey,p,False,False,PRIMARY KEY (id)
+weather_bulletin,weather_bulletin_region_code_check,c,False,False,CHECK (btrim(region_code::text) <> ''::text)
+weather_bulletin,weather_bulletin_source_reference_check,c,False,False,CHECK (btrim(source_reference::text) <> ''::text)
+weather_bulletin,weather_bulletin_status_check,c,False,False,"CHECK (status::text = ANY (ARRAY['ACTIVE'::character varying, 'SUPERSEDED'::character varying, 'RETRACTED'::character varying, 'EXPIRED'::character varying]))"
+weather_bulletin,weather_bulletin_summary_check,c,False,False,CHECK (btrim(summary::text) <> ''::text)
+weather_bulletin,weather_bulletin_title_check,c,False,False,CHECK (btrim(title::text) <> ''::text)
+weather_reference,weather_ref_actor_origin_chk,c,False,False,CHECK (source_origin::text = 'SYSTEM_JOB'::text AND created_by IS NULL OR source_origin::text <> 'SYSTEM_JOB'::text AND created_by IS NOT NULL)
+weather_reference,weather_reference_availability_status_check,c,False,False,"CHECK (availability_status::text = ANY (ARRAY['AVAILABLE'::character varying, 'STALE'::character varying, 'UNAVAILABLE'::character varying, 'OUTSIDE_HORIZON'::character varying]))"
+weather_reference,weather_reference_coverage_scope_check,c,False,False,"CHECK (coverage_scope::text = ANY (ARRAY['PORT_ONLY'::character varying, 'PORT_AND_VERIFIED_LEG'::character varying, 'REGION_BULLETIN'::character varying]))"
+weather_reference,weather_reference_created_by_fkey,f,False,False,FOREIGN KEY (created_by) REFERENCES casms_core.app_user(id)
+weather_reference,weather_reference_cruise_id_fkey,f,False,False,FOREIGN KEY (cruise_id) REFERENCES casms_core.cruise(id)
+weather_reference,weather_reference_cruise_leg_id_fkey,f,False,False,FOREIGN KEY (cruise_leg_id) REFERENCES casms_core.cruise_leg(id)
+weather_reference,weather_reference_cruise_port_id_fkey,f,False,False,FOREIGN KEY (cruise_port_id) REFERENCES casms_core.cruise_port(id)
+weather_reference,weather_reference_pkey,p,False,False,PRIMARY KEY (id)
+weather_reference,weather_reference_source_classification_check,c,False,False,"CHECK (source_classification::text = ANY (ARRAY['MODEL_FORECAST'::character varying, 'OFFICIAL_BULLETIN'::character varying]))"
+weather_reference,weather_reference_source_origin_check,c,False,False,"CHECK (source_origin::text = ANY (ARRAY['MANUAL_USER'::character varying, 'SYSTEM_JOB'::character varying, 'OFFICIAL_MANUAL_INGEST'::character varying]))"
+weather_review,weather_review_actor_id_fkey,f,False,False,FOREIGN KEY (actor_id) REFERENCES casms_core.app_user(id)
+weather_review,weather_review_cruise_id_fkey,f,False,False,FOREIGN KEY (cruise_id) REFERENCES casms_core.cruise(id)
+weather_review,weather_review_cruise_leg_id_fkey,f,False,False,FOREIGN KEY (cruise_leg_id) REFERENCES casms_core.cruise_leg(id)
+weather_review,weather_review_cruise_port_id_fkey,f,False,False,FOREIGN KEY (cruise_port_id) REFERENCES casms_core.cruise_port(id)
+weather_review,weather_review_decision_check,c,False,False,CHECK (btrim(decision::text) <> ''::text)
+weather_review,weather_review_observed_impact_check,c,False,False,CHECK (btrim(observed_impact::text) <> ''::text)
+weather_review,weather_review_offering_window_id_fkey,f,False,False,FOREIGN KEY (offering_window_id) REFERENCES casms_core.offering_window(id)
+weather_review,weather_review_pkey,p,False,False,PRIMARY KEY (id)
+weather_review,weather_review_reason_check,c,False,False,CHECK (btrim(reason::text) <> ''::text)
+weather_review,weather_review_review_status_check,c,False,False,"CHECK (review_status::text = ANY (ARRAY['PENDING_REVIEW'::character varying, 'REVIEWED'::character varying, 'NEEDS_RE_REVIEW'::character varying]))"
+weather_review,weather_review_weather_reference_id_fkey,f,False,False,FOREIGN KEY (weather_reference_id) REFERENCES casms_core.weather_reference(id)

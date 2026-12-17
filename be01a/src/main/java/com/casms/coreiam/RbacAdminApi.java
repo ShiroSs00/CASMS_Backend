@@ -53,6 +53,16 @@ class RbacAdminApi {
         return accounts.enableUser(actor, id);
     }
 
+    @GetMapping("/admin/suppliers/lookup")
+    AccountService.SupplierLookupPage supplierLookup(@AuthenticationPrincipal CorePrincipal actor,
+                                                     @RequestParam(required = false) String q,
+                                                     @RequestParam(required = false) String status,
+                                                     @RequestParam(required = false) String kind,
+                                                     @RequestParam(defaultValue = "0") int page,
+                                                     @RequestParam(defaultValue = "20") int size) {
+        return accounts.lookupSuppliersForAdmin(actor, q, status, kind, page, size);
+    }
+
     @GetMapping("/assignments/candidates")
     AccountService.AssignmentCandidatePage assignmentCandidates(@AuthenticationPrincipal CorePrincipal actor,
                                                                 @RequestParam HumanRole role,

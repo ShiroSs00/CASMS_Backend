@@ -473,5 +473,100 @@ final class ItineraryDtos {
             List<ChecklistTemplateItemInput> items
     ) {}
 
+    // --- SC-BE03: Supplier-Scoped Cruise Discovery & ASM Shore Confirmation Candidates ---
+    record SupplierScopedStopView(
+            UUID cruisePortId,
+            int seq,
+            UUID portId,
+            String portCode,
+            String portName,
+            Instant arrivalAt,
+            Instant earliestDisembarkAt,
+            Instant allAboardDeadlineAt,
+            Instant departureAt,
+            boolean shoreAccessApplicable
+    ) {}
+
+    record SupplierScopedOfferingRef(
+            UUID offeringId,
+            String offeringCode,
+            String offeringName,
+            UUID placementId,
+            UUID destinationId,
+            UUID portId,
+            Integer capacity,
+            Integer durationMinutes
+    ) {}
+
+    record SupplierScopedCruiseDiscoveryItem(
+            UUID cruiseId,
+            String cruiseCode,
+            String cruiseTitle,
+            String cruiseStatus,
+            Instant departureAt,
+            Instant returnAt,
+            List<SupplierScopedStopView> stops,
+            List<SupplierScopedOfferingRef> ownOfferings,
+            List<ShoreTripConfirmationView> existingConfirmations,
+            List<String> allowedActions
+    ) {}
+
+    record SupplierScopedCruiseDiscoveryPage(
+            List<SupplierScopedCruiseDiscoveryItem> items,
+            long total,
+            int page,
+            int size
+    ) {}
+
+    record ShoreConfirmationCandidateView(
+            UUID offeringId,
+            String offeringCode,
+            String offeringName,
+            UUID supplierId,
+            String supplierName,
+            UUID placementId,
+            UUID destinationId,
+            UUID portId,
+            Integer capacity,
+            Integer durationMinutes,
+            boolean hasGeneralAvailabilityForStop,
+            boolean confirmationRequired,
+            List<ShoreTripConfirmationView> existingConfirmations
+    ) {}
+
+    // --- SC-BE07: Maritime Route Distance & Travel-Time Estimation (Read-Only Planning Preview) ---
+    record RouteLegEstimateRequest(
+            UUID originPortId,
+            UUID destinationPortId,
+            UUID shipId,
+            UUID modelVersionId,
+            LocalDate intendedDate,
+            Instant departureAt,
+            BigDecimal operatorDistanceNauticalMiles,
+            String operatorDistanceSource,
+            Integer planningBufferMinutes,
+            BigDecimal hypotheticalSpeedKnots
+    ) {}
+
+    record RouteLegEstimateResponse(
+            UUID originPortId,
+            String originPortCode,
+            UUID destinationPortId,
+            String destinationPortCode,
+            UUID applicableConfirmedRouteLegId,
+            Integer confirmedTravelMinutes,
+            Integer confirmedPlanningBufferMinutes,
+            String authorityStatus,
+            String coverageStatus,
+            BigDecimal distanceNauticalMiles,
+            String distanceSource,
+            BigDecimal cruisingSpeedKnots,
+            String speedSource,
+            Integer estimatedSailingMinutes,
+            int planningBufferMinutes,
+            Instant earliestPlanningArrivalAt,
+            List<String> caveats
+    ) {}
+
     private ItineraryDtos() {}
 }

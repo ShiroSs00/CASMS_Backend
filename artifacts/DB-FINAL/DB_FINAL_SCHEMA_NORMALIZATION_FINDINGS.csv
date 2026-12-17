@@ -1,0 +1,11 @@
+finding_id,object_type,object_name,classification,evidence,disposition
+NORM-01,INDEX,casms_core.cruise_port_by_cruise,REMOVE_CANDIDATE,"Exact redundant non-unique prefix duplicate of cruise_port_cruise_id_seq_key(cruise_id, seq)",DROPPED in V40__db_final_normalization.sql
+NORM-02,INDEX,casms_core.idx_cruise_leg_cruise,REMOVE_CANDIDATE,"Exact redundant non-unique prefix duplicate of cruise_leg_cruise_id_seq_key(cruise_id, seq)",DROPPED in V40__db_final_normalization.sql
+NORM-03,INDEX,casms_core.idx_cruise_offering_supplier_cruise,ADD_INDEX,Supports SC-BE03 supplier-scoped cruise discovery without full table scan,CREATED in V40__db_final_normalization.sql
+NORM-04,COLUMNS,casms_core.offering_placement(availability_*),REFACTOR,SC-BE01 structured recurring availability replacing free-text-only operating_conditions,ADDED in V38; legacy operating_conditions preserved
+NORM-05,COLUMNS,casms_core.cruise_offering(availability_*_snapshot),REFACTOR,SC-BE02 approval freeze snapshot of structured availability,ADDED in V38; frozen at approveCruise()
+NORM-06,COLUMNS,"casms_core.ship(cruising_speed_knots, cruising_speed_source)",REFACTOR,SC-BE07 optional positive planning cruising speed (knots) with provenance,ADDED in V39; V37 omission preserved
+NORM-07,TABLE,"casms_core.weather_reference(source_origin, source_classification, coverage_scope, cruise_schedule_revision)",REFACTOR,SC-BE08 SYSTEM_JOB nullable created_by provenance + PORT_ONLY vs REGION_BULLETIN scope,ADDED in V39 with actor/origin CHECK constraint
+NORM-08,TABLE,casms_core.weather_bulletin,KEEP_NEW,SC-BE08 official bulletin manual ingestion with versioning & retraction,CREATED in V39 with least-privilege runtime grants
+NORM-09,TABLE,casms_core.weather_alert,KEEP_NEW,"SC-BE08 durable OPS in-app alert inbox with stable (cruise_id, dedup_key) uniqueness",CREATED in V39 with least-privilege runtime grants
+NORM-10,TABLES,All 96 existing V1-V37 base tables,KEEP,"100% live consumers across JPA mappings, JdbcTemplate services, triggers, and regression tests",KEPT with zero destructive removals

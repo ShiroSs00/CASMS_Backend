@@ -79,11 +79,14 @@ class FleetShips {
         String reason = (body.reason() == null || body.reason().isBlank())
                 ? "Self-provisioned initial ship assignment"
                 : text(body.reason(), 1000);
+        BigDecimal speedKnots = validateCruisingSpeed(body.cruisingSpeedKnots());
+        String speedSource = optional(body.cruisingSpeedSource(), 200);
         store.jdbc.update("""
                 INSERT INTO casms_core.ship(id, code, name, model_version_id, registration_number, registration_country,
-                    operating_capacity, created_by, updated_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    operating_capacity, cruising_speed_knots, cruising_speed_source, created_by, updated_by)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, ship, code(body.code()), text(body.name(), 200), version, code(body.registrationNumber()),
-                country(body.registrationCountry()), capacity, actor.id(), actor.id());
+                country(body.registrationCountry()), capacity, speedKnots, speedSource, actor.id(), actor.id());
         verifyManager(manager);
         assign(ship, manager, actor.id(), reason, databaseTime());
         store.jdbc.update("""
@@ -99,11 +102,19 @@ class FleetShips {
         fleet.lockShip(actor, id);
         var row = fleet.ship(id);
         store.revision(row, body.revision());
+        // V37 backward compatibility: preserve existing cruising speed when omitted from patch
+        BigDecimal nextSpeed = body.cruisingSpeedKnots() != null
+                ? validateCruisingSpeed(body.cruisingSpeedKnots())
+                : (BigDecimal) row.get("cruising_speed_knots");
+        String nextSpeedSource = body.cruisingSpeedSource() != null
+                ? optional(body.cruisingSpeedSource(), 200)
+                : string(row, "cruising_speed_source");
         store.changed(store.jdbc.update("""
-                UPDATE casms_core.ship SET name = ?, operating_capacity = ?, status = ?, updated_by = ?
+                UPDATE casms_core.ship SET name = ?, operating_capacity = ?, status = ?,
+                    cruising_speed_knots = ?, cruising_speed_source = ?, updated_by = ?
                 WHERE id = ? AND revision = ?
                 """, text(body.name(), 200), positive(body.operatingCapacity()), required(body.status()).name(),
-                actor.id(), id, body.revision()));
+                nextSpeed, nextSpeedSource, actor.id(), id, body.revision()));
         return ship(fleet.ship(id));
     }
 
@@ -274,6 +285,36 @@ class FleetShips {
                 deckList, boundAreas, boundCabins);
     }
 
+    /**
+     * SC-BE05: Minimal authorized read projection of model cabins on a ship's model version
+     * joined with existing physical ship_cabin bindings (no duplicate cabin master).
+     */
+    @Transactional(readOnly = true)
+    List<ModelCabinCandidate> modelCabinCandidates(CorePrincipal actor, UUID ship) {
+        fleet.authorizeShip(actor, ship);
+        var s = fleet.ship(ship);
+        UUID versionId = uuid(s, "model_version_id");
+        return store.jdbc.queryForList("""
+                SELECT mc.code AS model_cabin_code, mc.name, mc.deck_code,
+                       sc.id AS bound_ship_cabin_id, sc.code AS bound_physical_code,
+                       sc.cabin_type_id AS bound_cabin_type_id, sc.status AS bound_status
+                FROM casms_core.ship_model_cabin mc
+                LEFT JOIN casms_core.ship_cabin sc
+                  ON sc.ship_id = ?
+                 AND sc.model_version_id = mc.model_version_id
+                 AND sc.deck_code = mc.deck_code
+                 AND sc.model_cabin_code = mc.code
+                WHERE mc.model_version_id = ?
+                ORDER BY mc.deck_code ASC, mc.code ASC
+                """, ship, versionId).stream().map(r -> {
+            UUID boundId = uuid(r, "bound_ship_cabin_id");
+            return new ModelCabinCandidate(
+                    string(r, "model_cabin_code"), string(r, "name"), string(r, "deck_code"),
+                    boundId != null, boundId, string(r, "bound_physical_code"),
+                    uuid(r, "bound_cabin_type_id"), string(r, "bound_status"));
+        }).toList();
+    }
+
     private JsonNode parseJson(String raw) {
         if (raw == null) return null;
         try {
@@ -312,10 +353,19 @@ class FleetShips {
         return store.jdbc.queryForObject("SELECT clock_timestamp()", OffsetDateTime.class);
     }
 
+    private static BigDecimal validateCruisingSpeed(BigDecimal knots) {
+        if (knots == null) return null;
+        if (knots.compareTo(BigDecimal.ZERO) <= 0 || knots.compareTo(BigDecimal.valueOf(60)) > 0) {
+            throw error(BAD_REQUEST);
+        }
+        return knots;
+    }
+
     private Ship ship(Map<String, Object> row) {
         return new Ship(uuid(row, "id"), string(row, "code"), string(row, "name"), uuid(row, "model_version_id"),
                 string(row, "registration_number"), string(row, "registration_country"), integer(row, "operating_capacity"),
-                string(row, "status"), count(row, "revision"), string(row, "decommission_reason"));
+                string(row, "status"), count(row, "revision"), string(row, "decommission_reason"),
+                (BigDecimal) row.get("cruising_speed_knots"), string(row, "cruising_speed_source"));
     }
 
     private Area area(Map<String, Object> row) {

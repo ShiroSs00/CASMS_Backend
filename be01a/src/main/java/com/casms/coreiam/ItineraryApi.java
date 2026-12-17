@@ -50,6 +50,12 @@ class ItineraryApi {
         return service.createRouteLeg(actor, body);
     }
 
+    @PostMapping("/route-legs/estimate")
+    RouteLegEstimateResponse estimateRouteLeg(@AuthenticationPrincipal CorePrincipal actor,
+                                              @RequestBody RouteLegEstimateRequest body) {
+        return service.estimateRouteLeg(actor, body);
+    }
+
     @PostMapping("/route-legs/{id}/retire")
     RouteLegView retireRouteLeg(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id) {
         return service.retireRouteLeg(actor, id);
@@ -165,6 +171,24 @@ class ItineraryApi {
                                                       @PathVariable UUID id,
                                                       @PathVariable UUID confirmationId) {
         return service.revokeShoreConfirmation(actor, id, confirmationId);
+    }
+
+    @GetMapping("/supplier/me/shore-confirmation-cruises")
+    SupplierScopedCruiseDiscoveryPage supplierShoreConfirmationCruises(
+            @AuthenticationPrincipal CorePrincipal actor,
+            @RequestParam(required = false) String status,
+            @RequestParam(required = false) String q,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size) {
+        return service.listSupplierScopedCruises(actor, status, q, page, size);
+    }
+
+    @GetMapping("/cruises/{id}/stops/{stopId}/shore-confirmation-candidates")
+    List<ShoreConfirmationCandidateView> shoreConfirmationCandidates(
+            @AuthenticationPrincipal CorePrincipal actor,
+            @PathVariable UUID id,
+            @PathVariable UUID stopId) {
+        return service.listShoreConfirmationCandidates(actor, id, stopId);
     }
 
     // --- ITX-09: Weather Reference & Decision Review ---

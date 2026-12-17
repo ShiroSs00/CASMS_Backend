@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CASMS Clean Core PostgreSQL 17 Backup Manifest",
+  "type": "object",
+  "required": [
+    "manifestVersion",
+    "format",
+    "sourceDatabase",
+    "environment",
+    "postgresVersion",
+    "pgDumpVersion",
+    "createdAtUtc",
+    "flywayLineage",
+    "latestFlywayVersion",
+    "flywayChecksumHash",
+    "archiveFileName",
+    "archiveBytes",
+    "archiveSha256",
+    "schemaFingerprintSha256",
+    "baseTableCount",
+    "extensions",
+    "nonSecretRecoveryRefs"
+  ],
+  "properties": {
+    "manifestVersion": { "type": "string", "const": "1.0" },
+    "format": { "type": "string", "const": "pg_dump-custom" },
+    "sourceDatabase": { "type": "string", "pattern": "^casms_be01a_[a-z0-9_]{1,48}$" },
+    "environment": { "type": "string", "enum": ["local", "ci", "staging", "prod"] },
+    "postgresVersion": { "type": "string" },
+    "pgDumpVersion": { "type": "string" },
+    "createdAtUtc": { "type": "string", "format": "date-time" },
+    "flywayLineage": { "type": "string", "enum": ["BASELINE", "VERSIONED"] },
+    "latestFlywayVersion": { "type": "string" },
+    "flywayChecksumHash": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "archiveFileName": { "type": "string", "pattern": "^CASMS_CORE_[0-9]{8}_[0-9]{6}\\.dump$" },
+    "archiveBytes": { "type": "integer", "minimum": 1 },
+    "archiveSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "schemaFingerprintSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "baseTableCount": { "type": "integer", "minimum": 1 },
+    "extensions": { "type": "array", "items": { "type": "string" } },
+    "nonSecretRecoveryRefs": {
+      "type": "object",
+      "required": ["ddlRole", "runtimeRole", "ed25519KeyringNote", "secretStoreNote"],
+      "properties": {
+        "ddlRole": { "type": "string", "const": "casms_be01a_ddl" },
+        "runtimeRole": { "type": "string", "const": "casms_be01a_runtime" },
+        "ed25519KeyringNote": { "type": "string" },
+        "secretStoreNote": { "type": "string" }
+      }
+    }
+  },
+  "additionalProperties": false
+}

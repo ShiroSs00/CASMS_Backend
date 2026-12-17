@@ -3,6 +3,7 @@ package com.casms.coreiam;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import org.springframework.stereotype.Service;
@@ -28,6 +29,21 @@ class FleetDevices {
         this.store = store;
         this.fleet = fleet;
         this.clock = clock;
+    }
+
+    private static final List<DeviceTypeReference> DEVICE_TYPE_REFERENCES = List.of(
+            new DeviceTypeReference("TABLET_POS", "Tablet POS", "Fixed or portable tablet POS terminal for bar/restaurant/spa counters"),
+            new DeviceTypeReference("HANDHELD_POS", "Handheld POS", "Compact handheld QR scanner & usage terminal"),
+            new DeviceTypeReference("COUNTER_POS", "Counter POS", "Stationary service-counter POS workstation"),
+            new DeviceTypeReference("KIOSK_POS", "Self-Service / Check-in Kiosk", "Stationary passenger check-in or area verification kiosk"));
+
+    /**
+     * SC-BE06: Reference vocabulary for recognized POS device types (extensible; legacy values preserved).
+     */
+    @Transactional(readOnly = true)
+    List<DeviceTypeReference> deviceTypeReferences(CorePrincipal actor) {
+        store.authorize(actor, ADMIN, OPERATIONS_MANAGER, SHIP_MANAGER, STAFF_MANAGER, ACTIVITY_SERVICE_MANAGER);
+        return DEVICE_TYPE_REFERENCES;
     }
 
     @Transactional(readOnly = true)
