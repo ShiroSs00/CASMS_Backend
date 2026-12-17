@@ -138,8 +138,78 @@ class WeatherReferenceMapping {
     @JdbcTypeCode(SqlTypes.JSON) @Column(name = "units_json", nullable = false) private JsonNode unitsJson;
     @Column(name = "availability_status", nullable = false, length = 24) private String availabilityStatus;
     @Column(name = "source_warning", length = 1000) private String sourceWarning;
-    @Column(name = "created_by", nullable = false) private UUID createdBy;
+    @Column(name = "created_by") private UUID createdBy;
+    @Column(name = "source_origin", nullable = false, length = 24) private String sourceOrigin;
+    @Column(name = "source_classification", nullable = false, length = 24) private String sourceClassification;
+    @Column(name = "coverage_scope", nullable = false, length = 24) private String coverageScope;
+    @Column(name = "cruise_schedule_revision") private Long cruiseScheduleRevision;
     protected WeatherReferenceMapping() {}
+}
+
+@Entity
+@Table(schema = "casms_core", name = "weather_bulletin")
+class WeatherBulletinMapping {
+    @Id @Column(name = "id", nullable = false) private UUID id;
+    @Column(name = "external_event_id", nullable = false, length = 120) private String externalEventId;
+    @Column(name = "bulletin_version", nullable = false) private int bulletinVersion;
+    @Column(name = "issuer", nullable = false, length = 200) private String issuer;
+    @Column(name = "source_url", length = 500) private String sourceUrl;
+    @Column(name = "source_reference", nullable = false, length = 500) private String sourceReference;
+    @Column(name = "ingestion_mode", nullable = false, length = 32) private String ingestionMode;
+    @Column(name = "hazard_type", nullable = false, length = 48) private String hazardType;
+    @Column(name = "official_severity", nullable = false, length = 32) private String officialSeverity;
+    @Column(name = "region_code", nullable = false, length = 64) private String regionCode;
+    @JdbcTypeCode(SqlTypes.JSON) @Column(name = "affected_port_ids", nullable = false) private JsonNode affectedPortIds;
+    @Column(name = "title", nullable = false, length = 300) private String title;
+    @Column(name = "summary", nullable = false, length = 2000) private String summary;
+    @Column(name = "issued_at") private Instant issuedAt;
+    @Column(name = "effective_from", nullable = false) private Instant effectiveFrom;
+    @Column(name = "expires_at", nullable = false) private Instant expiresAt;
+    @Column(name = "received_at", nullable = false) private Instant receivedAt;
+    @Column(name = "status", nullable = false, length = 24) private String status;
+    @Column(name = "retracted_at") private Instant retractedAt;
+    @Column(name = "retraction_reason", length = 500) private String retractionReason;
+    @Column(name = "created_by", nullable = false) private UUID createdBy;
+    @Column(name = "created_at", nullable = false) private Instant createdAt;
+    protected WeatherBulletinMapping() {}
+}
+
+@Entity
+@Table(schema = "casms_core", name = "weather_alert")
+class WeatherAlertMapping {
+    @Id @Column(name = "id", nullable = false) private UUID id;
+    @Column(name = "cruise_id", nullable = false) private UUID cruiseId;
+    @Column(name = "cruise_port_id") private UUID cruisePortId;
+    @Column(name = "cruise_leg_id") private UUID cruiseLegId;
+    @Column(name = "weather_reference_id") private UUID weatherReferenceId;
+    @Column(name = "weather_bulletin_id") private UUID weatherBulletinId;
+    @Column(name = "dedup_key", nullable = false, length = 200) private String dedupKey;
+    @Column(name = "cruise_schedule_revision", nullable = false) private long cruiseScheduleRevision;
+    @Column(name = "source_classification", nullable = false, length = 24) private String sourceClassification;
+    @Column(name = "provider_source", nullable = false, length = 120) private String providerSource;
+    @Column(name = "hazard_type", nullable = false, length = 48) private String hazardType;
+    @Column(name = "review_priority", nullable = false, length = 24) private String reviewPriority;
+    @Column(name = "official_severity", length = 32) private String officialSeverity;
+    @Column(name = "coverage_scope", nullable = false, length = 24) private String coverageScope;
+    @Column(name = "availability_status", nullable = false, length = 24) private String availabilityStatus;
+    @Column(name = "affected_starts_at", nullable = false) private Instant affectedStartsAt;
+    @Column(name = "affected_ends_at", nullable = false) private Instant affectedEndsAt;
+    @Column(name = "forecast_valid_at") private Instant forecastValidAt;
+    @Column(name = "forecast_issued_at") private Instant forecastIssuedAt;
+    @Column(name = "fetched_at", nullable = false) private Instant fetchedAt;
+    @JdbcTypeCode(SqlTypes.JSON) @Column(name = "values_json", nullable = false) private JsonNode valuesJson;
+    @JdbcTypeCode(SqlTypes.JSON) @Column(name = "units_json", nullable = false) private JsonNode unitsJson;
+    @Column(name = "reason", nullable = false, length = 1000) private String reason;
+    @Column(name = "alert_status", nullable = false, length = 24) private String alertStatus;
+    @Column(name = "material_update_count", nullable = false) private int materialUpdateCount;
+    @Column(name = "acknowledged_by") private UUID acknowledgedBy;
+    @Column(name = "acknowledged_at") private Instant acknowledgedAt;
+    @Column(name = "acknowledgement_note", length = 1000) private String acknowledgementNote;
+    @Column(name = "linked_review_id") private UUID linkedReviewId;
+    @Column(name = "email_delivery_status", nullable = false, length = 32) private String emailDeliveryStatus;
+    @Column(name = "created_at", nullable = false) private Instant createdAt;
+    @Column(name = "updated_at", nullable = false) private Instant updatedAt;
+    protected WeatherAlertMapping() {}
 }
 
 @Entity

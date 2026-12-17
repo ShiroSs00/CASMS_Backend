@@ -14900,6 +14900,149 @@
           }
         }
       }
+    },
+    "/api/supplier/me/shore-confirmation-cruises": {
+      "get": {
+        "summary": "SC-BE03: Supplier-scoped cruise discovery for shore confirmations",
+        "tags": [
+          "SC-01 Discovery"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/cruises/{id}/stops/{stopId}/shore-confirmation-candidates": {
+      "get": {
+        "summary": "SC-BE03: Non-circular shore confirmation candidates for OPS/CM/assigned ASM",
+        "tags": [
+          "SC-01 Discovery"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/admin/suppliers/lookup": {
+      "get": {
+        "summary": "SC-BE04: Minimal ADMIN supplier lookup for IAM invitation/role assignment",
+        "tags": [
+          "SC-01 Discovery"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/ships/{id}/model-cabin-candidates": {
+      "get": {
+        "summary": "SC-BE05: Model cabin candidates with physical binding status",
+        "tags": [
+          "SC-01 Discovery"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/pos-device-types": {
+      "get": {
+        "summary": "SC-BE06: Canonical POS device type reference vocabulary",
+        "tags": [
+          "SC-01 Discovery"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/route-legs/estimate": {
+      "post": {
+        "summary": "SC-BE07 read-only maritime route distance & travel-time planning estimate",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/ops/weather-monitoring/run": {
+      "post": {
+        "summary": "SC-BE08 OPS manual trigger for bounded horizon weather monitoring sweep",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/ops/weather-bulletins": {
+      "get": {
+        "summary": "SC-BE08 list official weather bulletins (OPS)",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "post": {
+        "summary": "SC-BE08 record official weather bulletin manual ingestion (OPS)",
+        "responses": {
+          "201": {
+            "description": "Created"
+          }
+        }
+      }
+    },
+    "/api/ops/weather-bulletins/{id}/retract": {
+      "post": {
+        "summary": "SC-BE08 retract official weather bulletin and linked alerts (OPS)",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/ops/weather-alerts": {
+      "get": {
+        "summary": "SC-BE08 paginated OPS weather alert inbox",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/ops/weather-alerts/{id}/acknowledge": {
+      "post": {
+        "summary": "SC-BE08 acknowledge OPS weather alert with optional review link",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/cruises/{id}/weather-reschedule-preview": {
+      "post": {
+        "summary": "SC-BE08 read-only OPS weather rescheduling decision support preview",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
     }
   },
   "components": {

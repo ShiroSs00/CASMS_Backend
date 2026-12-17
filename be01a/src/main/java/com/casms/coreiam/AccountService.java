@@ -606,6 +606,66 @@ public class AccountService {
             HumanRole role,
             boolean eligible) {}
 
+    /**
+     * SC-BE04: Minimal IAM supplier reference lookup for ADMIN account invitation & role assignment.
+     * Exposes only identity/status/kind/eligibility — NEVER contract terms, rates, or commercial catalogue.
+     */
+    @Transactional(readOnly = true)
+    public SupplierLookupPage lookupSuppliersForAdmin(
+            CorePrincipal actor, String q, String status, String kind, int page, int size) {
+        if (actor == null || actor.role() != HumanRole.ADMIN) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        }
+        int safePage = Math.max(0, page);
+        int safeSize = Math.min(100, Math.max(1, size));
+        StringBuilder where = new StringBuilder("WHERE true");
+        List<Object> params = new ArrayList<>();
+        if (q != null && !q.isBlank()) {
+            where.append(" AND lower(s.name) LIKE ?");
+            params.add("%" + q.trim().toLowerCase(Locale.ROOT) + "%");
+        }
+        if (status != null && !status.isBlank()) {
+            where.append(" AND s.status = ?");
+            params.add(status.trim().toUpperCase(Locale.ROOT));
+        }
+        if (kind != null && !kind.isBlank()) {
+            where.append(" AND s.kind = ?");
+            params.add(kind.trim().toUpperCase(Locale.ROOT));
+        }
+        long total = jdbc.queryForObject(
+                "SELECT count(*) FROM casms_core.supplier s " + where, Long.class, params.toArray());
+        List<Object> pageParams = new ArrayList<>(params);
+        pageParams.add(safeSize);
+        pageParams.add((long) safePage * safeSize);
+        List<SupplierLookupItem> items = jdbc.query("""
+                SELECT s.id, s.name, s.kind, s.status
+                FROM casms_core.supplier s
+                """ + where + " ORDER BY lower(s.name) ASC, s.id ASC LIMIT ? OFFSET ?",
+                (rs, n) -> {
+                    String st = rs.getString("status");
+                    return new SupplierLookupItem(
+                            rs.getObject("id", UUID.class),
+                            rs.getString("name"),
+                            rs.getString("kind"),
+                            st,
+                            "ACTIVE".equals(st));
+                }, pageParams.toArray());
+        return new SupplierLookupPage(items, total, safePage, safeSize);
+    }
+
+    public record SupplierLookupItem(
+            UUID supplierId,
+            String displayName,
+            String kind,
+            String status,
+            boolean eligibleForAccountAssignment) {}
+
+    public record SupplierLookupPage(
+            List<SupplierLookupItem> items,
+            long total,
+            int page,
+            int size) {}
+
     public record AssignmentCandidatePage(
             List<AssignmentCandidate> items,
             long total,

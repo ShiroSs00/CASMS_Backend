@@ -1488,6 +1488,16 @@ class CruisePlanningService {
         authorizeCruisePlanningWrite(actor, cruiseId);
         required(body);
         var cruise = lockCruiseAndShip(cruiseId);
+        // SC-BE02: Lock referenced offering_placements AFTER cruise/ship lock (matches FleetLocations.updateOnboardPlacement lock order!)
+        // so concurrent placement availability edits serialize cleanly with approve() with zero deadlock.
+        store.jdbc.queryForList("""
+                SELECT id FROM casms_core.offering_placement
+                WHERE id IN (
+                    SELECT DISTINCT placement_id FROM casms_core.cruise_offering
+                    WHERE cruise_id = ? AND placement_id IS NOT NULL
+                )
+                ORDER BY id ASC FOR UPDATE
+                """, UUID.class, cruiseId);
         // Acquire identity_write_lock after cruise/ship locks so approve() serializes strictly
         // with concurrent contract termination or offering/rate/team retirement (zero deadlock).
         store.jdbc.update("UPDATE casms_core.app_user SET auth_version = auth_version WHERE id = ?", actor.id());
@@ -1514,6 +1524,16 @@ class CruisePlanningService {
         store.authorize(actor, OPERATIONS_MANAGER);
         required(body);
         var cruise = lockCruiseAndShip(cruiseId);
+        // SC-BE02: Lock referenced offering_placements AFTER cruise/ship lock (matches FleetLocations.updateOnboardPlacement lock order!)
+        // so concurrent placement availability edits serialize cleanly with approve() with zero deadlock.
+        store.jdbc.queryForList("""
+                SELECT id FROM casms_core.offering_placement
+                WHERE id IN (
+                    SELECT DISTINCT placement_id FROM casms_core.cruise_offering
+                    WHERE cruise_id = ? AND placement_id IS NOT NULL
+                )
+                ORDER BY id ASC FOR UPDATE
+                """, UUID.class, cruiseId);
         // Acquire identity_write_lock after cruise/ship locks so approve() serializes strictly
         // with concurrent contract termination or offering/rate/team retirement (zero deadlock).
         store.jdbc.update("UPDATE casms_core.app_user SET auth_version = auth_version WHERE id = ?", actor.id());
@@ -1565,6 +1585,21 @@ class CruisePlanningService {
                         FROM casms_core.offering_placement op
                         WHERE op.id = co.placement_id
                     ),
+                    availability_mode_snapshot = (
+                        SELECT op.availability_mode
+                        FROM casms_core.offering_placement op
+                        WHERE op.id = co.placement_id
+                    ),
+                    availability_timezone_snapshot = (
+                        SELECT op.availability_timezone
+                        FROM casms_core.offering_placement op
+                        WHERE op.id = co.placement_id
+                    ),
+                    availability_windows_snapshot = (
+                        SELECT op.availability_windows_json
+                        FROM casms_core.offering_placement op
+                        WHERE op.id = co.placement_id
+                    ),
                     benefit_snapshot_provenance = 'APPROVAL_FREEZE',
                     ship_area_id_snapshot = (
                         SELECT op.ship_area_id FROM casms_core.offering_placement op WHERE op.id = co.placement_id
@@ -1581,11 +1616,30 @@ class CruisePlanningService {
                         JOIN casms_core.ship_area sa ON sa.id = op.ship_area_id
                         JOIN casms_core.ship_model_area sma ON sma.id = sa.model_area_id
                         WHERE op.id = co.placement_id
-                    ),
-                    frozen = true
+                    )
                 FROM casms_core.offering o
                 WHERE co.cruise_id = ? AND o.id = co.offering_id
                 """, cruiseId);
+        // SC-BE02: Compute deterministic human-readable availability_summary_snapshot BEFORE locking frozen = true!
+        var frozenOfferings = store.jdbc.queryForList("""
+                SELECT id, availability_mode_snapshot, availability_timezone_snapshot,
+                       availability_windows_snapshot::text AS win_text
+                FROM casms_core.cruise_offering
+                WHERE cruise_id = ? AND availability_mode_snapshot IS NOT NULL
+                """, cruiseId);
+        for (var fo : frozenOfferings) {
+            var mode = FleetDtos.AvailabilityMode.valueOf(string(fo, "availability_mode_snapshot"));
+            String tz = string(fo, "availability_timezone_snapshot");
+            var wins = PlacementAvailabilityValidator.parseStoredWindows(string(fo, "win_text"));
+            String sum = PlacementAvailabilityValidator.summarize(mode, tz, wins);
+            store.jdbc.update("""
+                    UPDATE casms_core.cruise_offering
+                    SET availability_summary_snapshot = ?,
+                        usage_conditions_snapshot = COALESCE(NULLIF(trim(usage_conditions_snapshot), ''), ?)
+                    WHERE id = ?
+                    """, sum, sum, uuid(fo, "id"));
+        }
+        store.jdbc.update("UPDATE casms_core.cruise_offering SET frozen = true WHERE cruise_id = ?", cruiseId);
         store.jdbc.update("UPDATE casms_core.service_package SET frozen = true WHERE cruise_id = ?", cruiseId);
         store.changed(store.jdbc.update("""
                 UPDATE casms_core.cruise
@@ -1605,6 +1659,16 @@ class CruisePlanningService {
         required(body);
         String returnReason = text(body.reason(), 1000);
         var cruise = lockCruiseAndShip(cruiseId);
+        // SC-BE02: Lock referenced offering_placements AFTER cruise/ship lock (matches FleetLocations.updateOnboardPlacement lock order!)
+        // so concurrent placement availability edits serialize cleanly with approve() with zero deadlock.
+        store.jdbc.queryForList("""
+                SELECT id FROM casms_core.offering_placement
+                WHERE id IN (
+                    SELECT DISTINCT placement_id FROM casms_core.cruise_offering
+                    WHERE cruise_id = ? AND placement_id IS NOT NULL
+                )
+                ORDER BY id ASC FOR UPDATE
+                """, UUID.class, cruiseId);
         // Acquire identity_write_lock after cruise/ship locks so approve() serializes strictly
         // with concurrent contract termination or offering/rate/team retirement (zero deadlock).
         store.jdbc.update("UPDATE casms_core.app_user SET auth_version = auth_version WHERE id = ?", actor.id());
@@ -1667,6 +1731,16 @@ class CruisePlanningService {
         store.authorize(actor, OPERATIONS_MANAGER);
         required(body);
         var cruise = lockCruiseAndShip(cruiseId);
+        // SC-BE02: Lock referenced offering_placements AFTER cruise/ship lock (matches FleetLocations.updateOnboardPlacement lock order!)
+        // so concurrent placement availability edits serialize cleanly with approve() with zero deadlock.
+        store.jdbc.queryForList("""
+                SELECT id FROM casms_core.offering_placement
+                WHERE id IN (
+                    SELECT DISTINCT placement_id FROM casms_core.cruise_offering
+                    WHERE cruise_id = ? AND placement_id IS NOT NULL
+                )
+                ORDER BY id ASC FOR UPDATE
+                """, UUID.class, cruiseId);
         // Acquire identity_write_lock after cruise/ship locks so approve() serializes strictly
         // with concurrent contract termination or offering/rate/team retirement (zero deadlock).
         store.jdbc.update("UPDATE casms_core.app_user SET auth_version = auth_version WHERE id = ?", actor.id());

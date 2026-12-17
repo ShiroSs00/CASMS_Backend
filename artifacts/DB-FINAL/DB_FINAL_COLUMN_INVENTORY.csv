@@ -1,0 +1,1195 @@
+table_name,ordinal_position,column_name,data_type,udt_name,character_maximum_length,is_nullable,column_default
+ship_model_asset_blob,2,mime_type,character varying,varchar,100,NO,
+app_user,2,username,character varying,varchar,100,NO,
+weather_alert,28,acknowledgement_note,character varying,varchar,1000,YES,
+cruise_offering,30,availability_summary_snapshot,character varying,varchar,1000,YES,
+ship,14,decommission_reason,character varying,varchar,1000,YES,
+weather_review,7,observed_impact,character varying,varchar,1000,NO,
+actual_stop_event,7,operational_note,character varying,varchar,1000,YES,
+weather_review,10,reason,character varying,varchar,1000,NO,
+weather_alert,23,reason,character varying,varchar,1000,NO,
+fleet_maintenance_block,8,reason,character varying,varchar,1000,NO,
+ship_manager_assignment,9,reason,character varying,varchar,1000,NO,
+cruise_review_event,6,reason,character varying,varchar,1000,YES,
+itinerary_change_audit,9,reason,character varying,varchar,1000,YES,
+weather_reference,15,source_warning,character varying,varchar,1000,YES,
+payment_instruction,6,account_name,character varying,varchar,120,NO,
+payment_provider_event,4,bank_reference_code,character varying,varchar,120,YES,
+verified_bank_transaction,4,bank_reference_code,character varying,varchar,120,YES,
+weather_review,9,decision,character varying,varchar,120,NO,
+email_notification_outbox,2,dedupe_key,character varying,varchar,120,NO,
+identity_verification_challenge,6,destination_masked,character varying,varchar,120,NO,
+weather_bulletin,2,external_event_id,character varying,varchar,120,NO,
+booking,15,idempotency_key,character varying,varchar,120,YES,
+payment_provider_event,3,provider_event_id,character varying,varchar,120,NO,
+weather_alert,10,provider_source,character varying,varchar,120,NO,
+weather_reference,5,provider_source,character varying,varchar,120,NO,
+ship_manager_assignment,8,assignment_status,character varying,varchar,16,NO,'ACTIVE'::character varying
+identity_verification_challenge,10,status,character varying,varchar,16,NO,'ACTIVE'::character varying
+offering_placement,11,status,character varying,varchar,16,NO,'ACTIVE'::character varying
+ship_model,4,status,character varying,varchar,16,NO,'ACTIVE'::character varying
+pos_device_credential,5,status,character varying,varchar,16,NO,'ACTIVE'::character varying
+cabin_type,6,status,character varying,varchar,16,NO,'ACTIVE'::character varying
+passenger_qr_credential,6,status,character varying,varchar,16,NO,'ACTIVE'::character varying
+ship_area,6,status,character varying,varchar,16,NO,'ACTIVE'::character varying
+cruise_template,7,status,character varying,varchar,16,NO,'ACTIVE'::character varying
+pos_device,7,status,character varying,varchar,16,NO,'ACTIVE'::character varying
+product,7,status,character varying,varchar,16,NO,'ACTIVE'::character varying
+regulation,7,status,character varying,varchar,16,NO,'ACTIVE'::character varying
+ship_cabin,7,status,character varying,varchar,16,NO,'ACTIVE'::character varying
+offline_session,8,status,character varying,varchar,16,NO,'ACTIVE'::character varying
+service_package,8,status,character varying,varchar,16,NO,'ACTIVE'::character varying
+ship,8,status,character varying,varchar,16,NO,'ACTIVE'::character varying
+shore_trip_confirmation,9,status,character varying,varchar,16,NO,'CONFIRMED'::character varying
+offering,12,status,character varying,varchar,16,NO,'DRAFT'::character varying
+supplier_menu,5,status,character varying,varchar,16,NO,'DRAFT'::character varying
+supplier_contract,9,status,character varying,varchar,16,NO,'DRAFT'::character varying
+booking_room,11,allocation_status,character varying,varchar,16,NO,'HELD'::character varying
+ship_model_version,4,status,character varying,varchar,16,NO,'IMPORTING'::character varying
+cruise,15,sale_control,character varying,varchar,16,NO,'NOT_OPEN'::character varying
+cruise_cabin,9,status,character varying,varchar,16,NO,'PLANNED'::character varying
+contract_offering,10,status,character varying,varchar,16,NO,'PROPOSED'::character varying
+supplier_team,11,status,character varying,varchar,16,NO,'PROPOSED'::character varying
+fleet_maintenance_block,9,status,character varying,varchar,16,NO,'SCHEDULED'::character varying
+passenger_checkin_event,5,action,character varying,varchar,16,NO,
+offline_session,2,actor_type,character varying,varchar,16,NO,
+cruise_sync_audit_event,4,actor_type,character varying,varchar,16,NO,
+offline_operational_snapshot,4,actor_type,character varying,varchar,16,NO,
+offline_event_inbox,12,actor_type,character varying,varchar,16,YES,
+identity_verification_challenge,5,channel,character varying,varchar,16,NO,
+cruise_review_event,3,decision,character varying,varchar,16,NO,
+offering,4,kind,character varying,varchar,16,NO,
+activity_attendance,9,location_context,character varying,varchar,16,NO,
+offering,8,location_type,character varying,varchar,16,NO,
+regulation,4,scope_kind,character varying,varchar,16,NO,
+cruise_regulation,6,scope_kind,character varying,varchar,16,NO,
+fleet_maintenance_block,3,scope_type,character varying,varchar,16,NO,
+cruise_sync_source,3,source_type,character varying,varchar,16,NO,
+supplier,3,status,character varying,varchar,16,NO,
+app_user,5,status,character varying,varchar,16,NO,
+payment_provider_event,5,transfer_type,character varying,varchar,16,NO,
+port,4,country_code,character varying,varchar,2,NO,
+cruise_port,5,country_code,character varying,varchar,2,NO,
+booking_passenger,6,nationality,character varying,varchar,2,NO,
+passenger_profile,4,nationality,character varying,varchar,2,YES,
+ship,6,registration_country,character varying,varchar,2,NO,
+cruise,12,scope_country,character varying,varchar,2,NO,
+offering,3,source_type,character varying,varchar,20,NO,
+ship_model_version_asset,2,asset_reference,character varying,varchar,200,NO,
+ship_model_version,16,asset_reference,character varying,varchar,200,YES,
+booking_room,7,cabin_type_name_snapshot,character varying,varchar,200,NO,
+route_leg_version,14,confirmed_by_external,character varying,varchar,200,NO,
+port,13,confirmed_by_external,character varying,varchar,200,YES,
+shore_offering_terms,14,confirmed_by_external,character varying,varchar,200,YES,
+supplier,6,contact_name,character varying,varchar,200,YES,
+supplier_team,9,contact_name,character varying,varchar,200,YES,
+ship,16,cruising_speed_source,character varying,varchar,200,YES,
+weather_alert,7,dedup_key,character varying,varchar,200,NO,
+pos_device,6,device_model,character varying,varchar,200,YES,
+supplier_menu_item,5,display_name,character varying,varchar,200,NO,
+booking_passenger,4,full_name,character varying,varchar,200,NO,
+passenger_profile,2,full_name,character varying,varchar,200,YES,
+weather_bulletin,4,issuer,character varying,varchar,200,NO,
+inspection_checklist_template_item,4,label,character varying,varchar,200,NO,
+ship_inspection_item,4,label,character varying,varchar,200,NO,
+weather_reference,6,location_label,character varying,varchar,200,NO,
+ship_model_version,8,manufacturer,character varying,varchar,200,YES,
+supplier,2,name,character varying,varchar,200,NO,
+cabin_type,3,name,character varying,varchar,200,NO,
+cruise_template,3,name,character varying,varchar,200,NO,
+port,3,name,character varying,varchar,200,NO,
+ship,3,name,character varying,varchar,200,NO,
+ship_model,3,name,character varying,varchar,200,NO,
+destination,4,name,character varying,varchar,200,NO,
+inspection_checklist_template,4,name,character varying,varchar,200,NO,
+product,4,name,character varying,varchar,200,NO,
+service_package,4,name,character varying,varchar,200,NO,
+ship_model_deck,4,name,character varying,varchar,200,NO,
+ship_model_area,5,name,character varying,varchar,200,NO,
+ship_model_cabin,5,name,character varying,varchar,200,NO,
+offering,6,name,character varying,varchar,200,NO,
+supplier_team,6,name,character varying,varchar,200,NO,
+supplier_menu,8,name,character varying,varchar,200,NO,
+cruise_offering,10,offering_name,character varying,varchar,200,NO,
+booking_offering_snapshot,8,offering_name_snapshot,character varying,varchar,200,NO,
+booking_package_snapshot,6,package_name_snapshot,character varying,varchar,200,NO,
+offline_session,17,revoked_reason,character varying,varchar,200,YES,
+email_notification_outbox,6,subject,character varying,varchar,200,NO,
+cruise,3,title,character varying,varchar,200,NO,
+regulation,5,title,character varying,varchar,200,NO,
+cruise_regulation,7,title,character varying,varchar,200,NO,
+offering_placement,16,availability_notes,character varying,varchar,2000,YES,
+destination,5,details,character varying,varchar,2000,YES,
+offering_placement,6,operating_conditions,character varying,varchar,2000,YES,
+weather_bulletin,13,summary,character varying,varchar,2000,NO,
+cruise_offering,22,usage_conditions_snapshot,character varying,varchar,2000,YES,
+port,11,status,character varying,varchar,24,NO,'ACTIVE'::character varying
+weather_bulletin,18,status,character varying,varchar,24,NO,'ACTIVE'::character varying
+inspection_checklist_template,7,status,character varying,varchar,24,NO,'ACTIVE'::character varying
+passenger_entitlement,7,status,character varying,varchar,24,NO,'ACTIVE'::character varying
+cruise_template_version,9,status,character varying,varchar,24,NO,'ACTIVE'::character varying
+activity_attendance,11,attendance_status,character varying,varchar,24,NO,'ATTENDED'::character varying
+route_leg_version,12,status,character varying,varchar,24,NO,'CONFIRMED'::character varying
+cruise,14,status,character varying,varchar,24,NO,'DRAFT'::character varying
+supplier_settlement,6,status,character varying,varchar,24,NO,'DRAFT'::character varying
+cruise_sync_source,8,source_status,character varying,varchar,24,NO,'EXPECTED'::character varying
+cruise_offering,18,coverage_mode,character varying,varchar,24,NO,'FULL_VOYAGE'::character varying
+weather_reference,17,source_origin,character varying,varchar,24,NO,'MANUAL_USER'::character varying
+cruise_cost,11,verification_status,character varying,varchar,24,NO,'MISSING'::character varying
+weather_reference,18,source_classification,character varying,varchar,24,NO,'MODEL_FORECAST'::character varying
+booking_passenger,11,checkin_status,character varying,varchar,24,NO,'NOT_CHECKED_IN'::character varying
+cruise_sync_state,2,sync_status,character varying,varchar,24,NO,'NOT_STARTED'::character varying
+passenger_checkin_event,6,source,character varying,varchar,24,NO,'ONLINE'::character varying
+service_usage_event,15,sync_status,character varying,varchar,24,NO,'ONLINE'::character varying
+weather_alert,24,alert_status,character varying,varchar,24,NO,'OPEN'::character varying
+payment_reconciliation,8,status,character varying,varchar,24,NO,'OPEN'::character varying
+payment_instruction,12,status,character varying,varchar,24,NO,'PENDING'::character varying
+passenger_provisioning_task,3,status,character varying,varchar,24,NO,'PENDING'::character varying
+ship_inspection,4,status,character varying,varchar,24,NO,'PENDING'::character varying
+email_notification_outbox,8,status,character varying,varchar,24,NO,'PENDING'::character varying
+booking,6,booking_status,character varying,varchar,24,NO,'PENDING_PAYMENT'::character varying
+port,7,point_kind,character varying,varchar,24,NO,'PORT'::character varying
+weather_reference,19,coverage_scope,character varying,varchar,24,NO,'PORT_ONLY'::character varying
+booking_passenger,10,passenger_status,character varying,varchar,24,NO,'RESERVED'::character varying
+weather_review,8,review_status,character varying,varchar,24,NO,'REVIEWED'::character varying
+payment_provider_event,2,provider,character varying,varchar,24,NO,'SEPAY'::character varying
+payment_instruction,3,provider,character varying,varchar,24,NO,'SEPAY'::character varying
+supplier,5,kind,character varying,varchar,24,NO,'SERVICE_ACTIVITY'::character varying
+cruise_sync_source,16,origin_kind,character varying,varchar,24,NO,'SESSION_REGISTERED'::character varying
+booking,7,payment_status,character varying,varchar,24,NO,'UNPAID'::character varying
+ship_model_area,6,area_type,character varying,varchar,24,NO,
+weather_reference,14,availability_status,character varying,varchar,24,NO,
+weather_alert,15,availability_status,character varying,varchar,24,NO,
+cruise_offering,19,benefit_category_snapshot,character varying,varchar,24,YES,
+cruise_offering,23,benefit_snapshot_provenance,character varying,varchar,24,YES,
+cruise_cost,3,cost_group,character varying,varchar,24,NO,
+weather_alert,14,coverage_scope,character varying,varchar,24,NO,
+shore_offering_terms,3,duration_basis,character varying,varchar,24,NO,
+passenger_entitlement,6,entitlement_source,character varying,varchar,24,NO,
+cruise_lifecycle_event,3,event_type,character varying,varchar,24,NO,
+cruise_lifecycle_event,4,from_status,character varying,varchar,24,NO,
+booking_audit_log,5,from_status,character varying,varchar,24,YES,
+booking_passenger_account_link,8,link_kind,character varying,varchar,24,NO,
+booking_passenger_account_link,9,link_status,character varying,varchar,24,NO,
+cruise_cost_history,8,new_status,character varying,varchar,24,NO,
+app_user,7,normalized_phone,character varying,varchar,24,YES,
+booking_passenger_account_link,7,normalized_phone_snapshot,character varying,varchar,24,YES,
+cruise_cost_history,7,previous_status,character varying,varchar,24,YES,
+booking_passenger_account_link,10,provisioning_status,character varying,varchar,24,NO,
+offline_event_inbox,19,resolution_status,character varying,varchar,24,YES,
+weather_alert,12,review_priority,character varying,varchar,24,NO,
+cruise_leg,14,route_status_snapshot,character varying,varchar,24,YES,
+supplier_settlement,5,settlement_type,character varying,varchar,24,NO,
+weather_alert,9,source_classification,character varying,varchar,24,NO,
+cruise_offering,5,source_kind,character varying,varchar,24,NO,
+offline_event_inbox,9,status,character varying,varchar,24,NO,
+cruise_lifecycle_event,5,to_status,character varying,varchar,24,NO,
+booking_audit_log,6,to_status,character varying,varchar,24,YES,
+booking,22,booker_contact_email,character varying,varchar,254,YES,
+supplier,7,contact_email,character varying,varchar,254,YES,
+passenger_profile,5,personal_email,character varying,varchar,254,YES,
+email_notification_outbox,4,recipient_email,character varying,varchar,254,NO,
+app_user,3,password_hash,character varying,varchar,255,YES,
+booking,12,currency,character varying,varchar,3,NO,'VND'::character varying
+verified_bank_transaction,6,currency,character varying,varchar,3,NO,'VND'::character varying
+payment_instruction,9,currency,character varying,varchar,3,NO,'VND'::character varying
+supplier_capability,2,capability,character varying,varchar,30,NO,
+ship_model_version,13,coordinate_system,character varying,varchar,30,NO,
+ship_model_version,14,coordinate_unit,character varying,varchar,30,NO,
+supplier_team,7,team_type,character varying,varchar,30,NO,
+cruise_cost,5,description,character varying,varchar,300,NO,
+supplier_settlement_line,5,description,character varying,varchar,300,NO,
+cruise_offering,21,location_summary_snapshot,character varying,varchar,300,YES,
+cruise_port,14,timing_source_ref,character varying,varchar,300,YES,
+weather_bulletin,12,title,character varying,varchar,300,NO,
+cruise_manager,7,assignment_type,character varying,varchar,32,NO,'ACTIVITY_SERVICE_MANAGER'::character varying
+user_invite,4,invite_purpose,character varying,varchar,32,NO,'ADMIN_INVITE'::character varying
+cruise_sync_state,10,source_inventory_status,character varying,varchar,32,NO,'FROZEN'::character varying
+offline_operational_snapshot,16,signature_algorithm,character varying,varchar,32,NO,'HMAC-SHA256'::character varying
+inspection_checklist_template,5,t3_policy,character varying,varchar,32,NO,'HOURS_72'::character varying
+ship_inspection,8,t3_policy,character varying,varchar,32,NO,'HOURS_72'::character varying
+weather_bulletin,7,ingestion_mode,character varying,varchar,32,NO,'MANUAL_INGESTION'::character varying
+weather_alert,30,email_delivery_status,character varying,varchar,32,NO,'NOT_CONFIGURED'::character varying
+offering_placement,13,availability_mode,character varying,varchar,32,NO,'UNCONFIGURED'::character varying
+cruise_cost_history,4,action,character varying,varchar,32,NO,
+weather_review,12,actor_role,character varying,varchar,32,NO,
+cruise_offering,27,availability_mode_snapshot,character varying,varchar,32,YES,
+fleet_capability,2,capability,character varying,varchar,32,NO,
+cruise_cost,4,cost_type,character varying,varchar,32,NO,
+cruise_sync_audit_event,3,event_type,character varying,varchar,32,NO,
+actual_stop_event,4,event_type,character varying,varchar,32,NO,
+offline_event_inbox,5,event_type,character varying,varchar,32,NO,
+payment_reconciliation,4,exception_type,character varying,varchar,32,NO,
+booking_passenger,7,identity_document_type,character varying,varchar,32,YES,
+weather_bulletin,9,official_severity,character varying,varchar,32,NO,
+weather_alert,13,official_severity,character varying,varchar,32,YES,
+payment_provider_event,13,processing_status,character varying,varchar,32,NO,
+identity_verification_challenge,3,purpose,character varying,varchar,32,NO,
+app_user,4,role,character varying,varchar,32,NO,
+supplier_settlement_line,3,source_type,character varying,varchar,32,NO,
+cruise_team,3,team_role,character varying,varchar,32,NO,
+payment_instruction,5,account_number_masked,character varying,varchar,40,NO,
+booking,2,booking_code,character varying,varchar,40,NO,
+booking_passenger,9,contact_phone,character varying,varchar,40,YES,
+cruise_cost,8,derived_source,character varying,varchar,40,YES,
+booking_passenger_account_link,11,provenance,character varying,varchar,40,NO,
+payment_provider_event,6,receiving_account,character varying,varchar,40,YES,
+booking_passenger_account_link,12,conflict_reason,character varying,varchar,400,YES,
+email_notification_outbox,13,last_error,character varying,varchar,400,YES,
+passenger_provisioning_task,5,last_error,character varying,varchar,400,YES,
+offline_event_inbox,10,note,character varying,varchar,400,YES,
+cruise_lifecycle_event,8,note,character varying,varchar,400,YES,
+passenger_checkin_event,9,note,character varying,varchar,400,YES,
+payment_provider_event,14,processing_note,character varying,varchar,400,YES,
+service_usage_reversal,4,reason,character varying,varchar,400,NO,
+itinerary_change_audit,4,action_type,character varying,varchar,48,NO,
+booking_audit_log,4,event_type,character varying,varchar,48,NO,
+weather_alert,11,hazard_type,character varying,varchar,48,NO,
+weather_bulletin,8,hazard_type,character varying,varchar,48,NO,
+email_notification_outbox,5,template_type,character varying,varchar,48,NO,
+supplier,8,contact_phone,character varying,varchar,50,YES,
+supplier_settlement_line,9,adjustment_reason,character varying,varchar,500,YES,
+cruise_sync_state,5,closure_note,character varying,varchar,500,YES,
+booking_audit_log,7,detail,character varying,varchar,500,YES,
+cruise_sync_source,13,diagnostic_note,character varying,varchar,500,YES,
+ship_inspection_item,7,evidence_note,character varying,varchar,500,YES,
+supplier_settlement_payment,6,evidence_ref,character varying,varchar,500,NO,
+cruise_cost,12,evidence_ref,character varying,varchar,500,YES,
+cruise_cost_history,9,evidence_ref,character varying,varchar,500,YES,
+cruise_sync_state,13,inventory_note,character varying,varchar,500,YES,
+cruise_cost_history,10,note,character varying,varchar,500,YES,
+cruise_sync_audit_event,10,note,character varying,varchar,500,YES,
+supplier_settlement_payment,7,note,character varying,varchar,500,YES,
+cruise_leg,11,provenance_snapshot,character varying,varchar,500,YES,
+cruise_sync_state,8,reopen_reason,character varying,varchar,500,YES,
+offline_event_inbox,22,resolution_note,character varying,varchar,500,YES,
+payment_reconciliation,9,resolution_note,character varying,varchar,500,YES,
+weather_bulletin,20,retraction_reason,character varying,varchar,500,YES,
+cruise_cost,17,return_reason,character varying,varchar,500,YES,
+route_leg_version,13,source_reference,character varying,varchar,500,NO,
+weather_bulletin,6,source_reference,character varying,varchar,500,NO,
+cruise_template_version,10,source_reference,character varying,varchar,500,YES,
+shore_trip_confirmation,10,source_reference,character varying,varchar,500,YES,
+port,12,source_reference,character varying,varchar,500,YES,
+shore_offering_terms,13,source_reference,character varying,varchar,500,YES,
+inspection_checklist_template,8,source_reference,character varying,varchar,500,YES,
+weather_bulletin,5,source_url,character varying,varchar,500,YES,
+offline_operational_snapshot,11,server_signature,character varying,varchar,512,NO,
+payment_instruction,4,bank_name,character varying,varchar,60,NO,
+cruise_cabin,5,cabin_code,character varying,varchar,60,NO,
+booking_room,6,cabin_code_snapshot,character varying,varchar,60,NO,
+cabin_type,2,code,character varying,varchar,60,NO,
+cruise,2,code,character varying,varchar,60,NO,
+cruise_template,2,code,character varying,varchar,60,NO,
+inspection_checklist_template,2,code,character varying,varchar,60,NO,
+port,2,code,character varying,varchar,60,NO,
+regulation,2,code,character varying,varchar,60,NO,
+ship,2,code,character varying,varchar,60,NO,
+ship_model,2,code,character varying,varchar,60,NO,
+ship_model_deck,2,code,character varying,varchar,60,NO,
+destination,3,code,character varying,varchar,60,NO,
+pos_device,3,code,character varying,varchar,60,NO,
+product,3,code,character varying,varchar,60,NO,
+service_package,3,code,character varying,varchar,60,NO,
+supplier_contract,3,code,character varying,varchar,60,NO,
+ship_model_area,4,code,character varying,varchar,60,NO,
+ship_model_cabin,4,code,character varying,varchar,60,NO,
+supplier,4,code,character varying,varchar,60,NO,
+offering,5,code,character varying,varchar,60,NO,
+supplier_team,5,code,character varying,varchar,60,NO,
+ship_cabin,6,code,character varying,varchar,60,NO,
+ship_model_area,3,deck_code,character varying,varchar,60,NO,
+ship_model_cabin,3,deck_code,character varying,varchar,60,NO,
+ship_cabin,4,deck_code,character varying,varchar,60,NO,
+cruise_offering,26,deck_code_snapshot,character varying,varchar,60,YES,
+pos_device,5,device_type,character varying,varchar,60,NO,
+inspection_checklist_template_item,3,item_code,character varying,varchar,60,NO,
+ship_inspection_item,3,item_code,character varying,varchar,60,NO,
+ship_cabin,13,model_cabin_code,character varying,varchar,60,YES,
+booking_package_snapshot,5,package_code_snapshot,character varying,varchar,60,NO,
+ship,5,registration_number,character varying,varchar,60,NO,
+cruise_regulation,4,regulation_code,character varying,varchar,60,NO,
+pos_device,4,serial_number,character varying,varchar,60,NO,
+product,6,unit,character varying,varchar,60,NO,
+offering_placement,14,availability_timezone,character varying,varchar,64,NO,'Asia/Ho_Chi_Minh'::character varying
+offline_operational_snapshot,17,signing_key_id,character varying,varchar,64,NO,'legacy-v35-hmac'::character varying
+ship_model_version_asset,3,asset_sha256,character varying,varchar,64,NO,
+ship_model_version,17,asset_sha256,character varying,varchar,64,YES,
+cruise_offering,28,availability_timezone_snapshot,character varying,varchar,64,YES,
+identity_verification_challenge,7,code_hash,character varying,varchar,64,NO,
+payment_provider_event,9,extracted_reference,character varying,varchar,64,YES,
+cruise_sync_source,11,manifest_checksum,character varying,varchar,64,YES,
+ship_model_version,6,manifest_sha256,character varying,varchar,64,NO,
+offline_operational_snapshot,10,payload_checksum,character varying,varchar,64,NO,
+offline_event_inbox,6,payload_fingerprint,character varying,varchar,64,NO,
+activity_attendance,16,payload_fingerprint,character varying,varchar,64,YES,
+payment_provider_event,16,payload_fingerprint,character varying,varchar,64,YES,
+service_usage_event,18,payload_fingerprint,character varying,varchar,64,YES,
+service_usage_reversal,8,payload_fingerprint,character varying,varchar,64,YES,
+booking,14,payment_reference,character varying,varchar,64,NO,
+payment_instruction,7,payment_reference,character varying,varchar,64,NO,
+offline_event_inbox,15,reason_code,character varying,varchar,64,YES,
+weather_bulletin,10,region_code,character varying,varchar,64,NO,
+booking,21,request_fingerprint,character varying,varchar,64,YES,
+pos_device_credential,4,secret_hash,character varying,varchar,64,NO,
+offline_session,6,session_token_hash,character varying,varchar,64,NO,
+supplier_settlement,2,settlement_code,character varying,varchar,64,NO,
+ship_model_asset_blob,1,sha256,character varying,varchar,64,NO,
+user_invite,1,token_hash,character varying,varchar,64,NO,
+passenger_qr_credential,5,token_hash,character varying,varchar,64,NO,
+payment_provider_event,7,currency,character varying,varchar,8,NO,'VND'::character varying
+booking_passenger,8,identity_document_number,character varying,varchar,80,YES,
+weather_bulletin,11,affected_port_ids,jsonb,jsonb,,NO,'[]'::jsonb
+shore_offering_terms,9,availability_windows_json,jsonb,jsonb,,NO,'[]'::jsonb
+cruise_template,5,itinerary_snapshot,jsonb,jsonb,,NO,'[]'::jsonb
+cruise_template_version,7,legs_json,jsonb,jsonb,,NO,'[]'::jsonb
+cruise_template,6,standard_regulation_ids,jsonb,jsonb,,NO,'[]'::jsonb
+cruise_template_version,8,standard_regulation_ids,jsonb,jsonb,,NO,'[]'::jsonb
+email_notification_outbox,7,sanitized_payload,jsonb,jsonb,,NO,'{}'::jsonb
+weather_reference,13,units_json,jsonb,jsonb,,NO,'{}'::jsonb
+weather_alert,22,units_json,jsonb,jsonb,,NO,'{}'::jsonb
+weather_reference,12,values_json,jsonb,jsonb,,NO,'{}'::jsonb
+weather_alert,21,values_json,jsonb,jsonb,,NO,'{}'::jsonb
+supplier_settlement,10,adjustment_amount_vnd,bigint,int8,,NO,0
+passenger_provisioning_task,4,attempt_count,integer,int4,,NO,0
+identity_verification_challenge,8,attempt_count,integer,int4,,NO,0
+app_user,6,auth_version,bigint,int8,,NO,0
+supplier_settlement_line,7,commission_vnd,bigint,int8,,NO,0
+supplier_settlement_line,6,gross_vnd,bigint,int8,,NO,0
+weather_alert,25,material_update_count,integer,int4,,NO,0
+route_leg_version,8,planning_buffer_minutes,integer,int4,,NO,0
+email_notification_outbox,9,retry_count,integer,int4,,NO,0
+fleet_maintenance_block,10,revision,bigint,int8,,NO,0
+service_package,10,revision,bigint,int8,,NO,0
+offering_placement,12,revision,bigint,int8,,NO,0
+product,12,revision,bigint,int8,,NO,0
+supplier_settlement,12,revision,bigint,int8,,NO,0
+supplier,13,revision,bigint,int8,,NO,0
+supplier_team,13,revision,bigint,int8,,NO,0
+cruise,16,revision,bigint,int8,,NO,0
+offering,17,revision,bigint,int8,,NO,0
+supplier_menu,17,revision,bigint,int8,,NO,0
+cruise_cost,18,revision,bigint,int8,,NO,0
+supplier_contract,18,revision,bigint,int8,,NO,0
+booking,20,revision,bigint,int8,,NO,0
+supplier_account,5,revision,bigint,int8,,NO,0
+cruise_cabin_price,6,revision,bigint,int8,,NO,0
+cabin_type,7,revision,bigint,int8,,NO,0
+ship_area,7,revision,bigint,int8,,NO,0
+cruise_template,8,revision,bigint,int8,,NO,0
+passenger_profile,8,revision,bigint,int8,,NO,0
+pos_device,8,revision,bigint,int8,,NO,0
+regulation,8,revision,bigint,int8,,NO,0
+ship_cabin,8,revision,bigint,int8,,NO,0
+contract_offering,9,revision,bigint,int8,,NO,0
+ship,9,revision,bigint,int8,,NO,0
+shore_offering_terms,7,tour_buffer_minutes,integer,int4,,NO,0
+weather_bulletin,3,bulletin_version,integer,int4,,NO,1
+port,15,revision,bigint,int8,,NO,1
+route_leg_version,18,revision,bigint,int8,,NO,1
+offline_session,7,snapshot_version,bigint,int8,,NO,1
+regulation,3,version,integer,int4,,NO,1
+identity_verification_challenge,9,max_attempts,integer,int4,,NO,5
+actual_stop_event,6,deviates_from_plan,boolean,bool,,NO,false
+passenger_profile,6,email_verified,boolean,bool,,NO,false
+ship_inspection_item,10,from_standard_template,boolean,bool,,NO,false
+cruise_offering,13,frozen,boolean,bool,,NO,false
+cruise_team,13,frozen,boolean,bool,,NO,false
+cruise_cabin_price,5,frozen,boolean,bool,,NO,false
+service_package,9,frozen,boolean,bool,,NO,false
+offline_event_inbox,18,is_legacy_v34,boolean,bool,,NO,false
+ship_inspection_item,6,passed,boolean,bool,,NO,false
+ship_model_version_asset,7,passenger_safe,boolean,bool,,NO,false
+app_user,8,phone_verified,boolean,bool,,NO,false
+service_usage_event,16,reversed,boolean,bool,,NO,false
+inspection_checklist_template,6,t3_policy_confirmed,boolean,bool,,NO,false
+shore_offering_terms,18,trip_specific_confirmed,boolean,bool,,NO,false
+activity_attendance,1,id,uuid,uuid,,NO,gen_random_uuid()
+actual_stop_event,1,id,uuid,uuid,,NO,gen_random_uuid()
+app_user,1,id,uuid,uuid,,NO,gen_random_uuid()
+booking,1,id,uuid,uuid,,NO,gen_random_uuid()
+booking_audit_log,1,id,uuid,uuid,,NO,gen_random_uuid()
+booking_offering_snapshot,1,id,uuid,uuid,,NO,gen_random_uuid()
+booking_package_snapshot,1,id,uuid,uuid,,NO,gen_random_uuid()
+booking_passenger,1,id,uuid,uuid,,NO,gen_random_uuid()
+booking_passenger_account_link,1,id,uuid,uuid,,NO,gen_random_uuid()
+booking_room,1,id,uuid,uuid,,NO,gen_random_uuid()
+cabin_type,1,id,uuid,uuid,,NO,gen_random_uuid()
+catalog_event,1,id,uuid,uuid,,NO,gen_random_uuid()
+contract_offering,1,id,uuid,uuid,,NO,gen_random_uuid()
+cruise,1,id,uuid,uuid,,NO,gen_random_uuid()
+cruise_cabin,1,id,uuid,uuid,,NO,gen_random_uuid()
+cruise_cabin_price,1,id,uuid,uuid,,NO,gen_random_uuid()
+cruise_cost,1,id,uuid,uuid,,NO,gen_random_uuid()
+cruise_cost_history,1,id,uuid,uuid,,NO,gen_random_uuid()
+cruise_leg,1,id,uuid,uuid,,NO,gen_random_uuid()
+cruise_lifecycle_event,1,id,uuid,uuid,,NO,gen_random_uuid()
+cruise_manager,1,id,uuid,uuid,,NO,gen_random_uuid()
+cruise_offering,1,id,uuid,uuid,,NO,gen_random_uuid()
+cruise_port,1,id,uuid,uuid,,NO,gen_random_uuid()
+cruise_regulation,1,id,uuid,uuid,,NO,gen_random_uuid()
+cruise_review_event,1,id,uuid,uuid,,NO,gen_random_uuid()
+cruise_sync_audit_event,1,id,uuid,uuid,,NO,gen_random_uuid()
+cruise_sync_source,1,id,uuid,uuid,,NO,gen_random_uuid()
+cruise_team,1,id,uuid,uuid,,NO,gen_random_uuid()
+cruise_template,1,id,uuid,uuid,,NO,gen_random_uuid()
+cruise_template_version,1,id,uuid,uuid,,NO,gen_random_uuid()
+destination,1,id,uuid,uuid,,NO,gen_random_uuid()
+email_notification_outbox,1,id,uuid,uuid,,NO,gen_random_uuid()
+fleet_maintenance_block,1,id,uuid,uuid,,NO,gen_random_uuid()
+identity_verification_challenge,1,id,uuid,uuid,,NO,gen_random_uuid()
+inspection_checklist_template,1,id,uuid,uuid,,NO,gen_random_uuid()
+inspection_checklist_template_item,1,id,uuid,uuid,,NO,gen_random_uuid()
+itinerary_change_audit,1,id,uuid,uuid,,NO,gen_random_uuid()
+offering,1,id,uuid,uuid,,NO,gen_random_uuid()
+offering_placement,1,id,uuid,uuid,,NO,gen_random_uuid()
+offering_window,1,id,uuid,uuid,,NO,gen_random_uuid()
+offline_event_inbox,1,id,uuid,uuid,,NO,gen_random_uuid()
+offline_operational_snapshot,1,id,uuid,uuid,,NO,gen_random_uuid()
+offline_session,1,id,uuid,uuid,,NO,gen_random_uuid()
+passenger_checkin_event,1,id,uuid,uuid,,NO,gen_random_uuid()
+passenger_entitlement,1,id,uuid,uuid,,NO,gen_random_uuid()
+passenger_provisioning_task,1,id,uuid,uuid,,NO,gen_random_uuid()
+passenger_qr_credential,1,id,uuid,uuid,,NO,gen_random_uuid()
+payment_instruction,1,id,uuid,uuid,,NO,gen_random_uuid()
+payment_provider_event,1,id,uuid,uuid,,NO,gen_random_uuid()
+payment_reconciliation,1,id,uuid,uuid,,NO,gen_random_uuid()
+port,1,id,uuid,uuid,,NO,gen_random_uuid()
+pos_device,1,id,uuid,uuid,,NO,gen_random_uuid()
+pos_device_credential,1,id,uuid,uuid,,NO,gen_random_uuid()
+pos_placement,1,id,uuid,uuid,,NO,gen_random_uuid()
+product,1,id,uuid,uuid,,NO,gen_random_uuid()
+regulation,1,id,uuid,uuid,,NO,gen_random_uuid()
+route_leg_version,1,id,uuid,uuid,,NO,gen_random_uuid()
+service_package,1,id,uuid,uuid,,NO,gen_random_uuid()
+service_usage_event,1,id,uuid,uuid,,NO,gen_random_uuid()
+service_usage_item,1,id,uuid,uuid,,NO,gen_random_uuid()
+service_usage_reversal,1,id,uuid,uuid,,NO,gen_random_uuid()
+ship,1,id,uuid,uuid,,NO,gen_random_uuid()
+ship_area,1,id,uuid,uuid,,NO,gen_random_uuid()
+ship_cabin,1,id,uuid,uuid,,NO,gen_random_uuid()
+ship_inspection,1,id,uuid,uuid,,NO,gen_random_uuid()
+ship_inspection_item,1,id,uuid,uuid,,NO,gen_random_uuid()
+ship_manager_assignment,1,id,uuid,uuid,,NO,gen_random_uuid()
+ship_model,1,id,uuid,uuid,,NO,gen_random_uuid()
+ship_model_area,1,id,uuid,uuid,,NO,gen_random_uuid()
+ship_model_cabin,1,id,uuid,uuid,,NO,gen_random_uuid()
+ship_model_version,1,id,uuid,uuid,,NO,gen_random_uuid()
+shore_offering_terms,1,id,uuid,uuid,,NO,gen_random_uuid()
+shore_trip_confirmation,1,id,uuid,uuid,,NO,gen_random_uuid()
+supplier,1,id,uuid,uuid,,NO,gen_random_uuid()
+supplier_contract,1,id,uuid,uuid,,NO,gen_random_uuid()
+supplier_menu,1,id,uuid,uuid,,NO,gen_random_uuid()
+supplier_menu_item,1,id,uuid,uuid,,NO,gen_random_uuid()
+supplier_settlement,1,id,uuid,uuid,,NO,gen_random_uuid()
+supplier_settlement_line,1,id,uuid,uuid,,NO,gen_random_uuid()
+supplier_settlement_payment,1,id,uuid,uuid,,NO,gen_random_uuid()
+supplier_team,1,id,uuid,uuid,,NO,gen_random_uuid()
+verified_bank_transaction,1,id,uuid,uuid,,NO,gen_random_uuid()
+weather_alert,1,id,uuid,uuid,,NO,gen_random_uuid()
+weather_bulletin,1,id,uuid,uuid,,NO,gen_random_uuid()
+weather_reference,1,id,uuid,uuid,,NO,gen_random_uuid()
+weather_review,1,id,uuid,uuid,,NO,gen_random_uuid()
+cruise_team,15,assigned_at,timestamp with time zone,timestamptz,,NO,now()
+cruise_manager,5,assigned_at,timestamp with time zone,timestamptz,,NO,now()
+pos_device_offering_scope,5,assigned_at,timestamp with time zone,timestamptz,,NO,now()
+ship_manager_assignment,5,assigned_at,timestamp with time zone,timestamptz,,NO,now()
+shore_trip_confirmation,12,confirmed_at,timestamp with time zone,timestamptz,,NO,now()
+cruise_cost,10,created_at,timestamp with time zone,timestamptz,,NO,now()
+cruise_template,10,created_at,timestamp with time zone,timestamptz,,NO,now()
+inspection_checklist_template,10,created_at,timestamp with time zone,timestamptz,,NO,now()
+itinerary_change_audit,10,created_at,timestamp with time zone,timestamptz,,NO,now()
+passenger_checkin_event,10,created_at,timestamp with time zone,timestamptz,,NO,now()
+passenger_entitlement,10,created_at,timestamp with time zone,timestamptz,,NO,now()
+pos_device,10,created_at,timestamp with time zone,timestamptz,,NO,now()
+product,10,created_at,timestamp with time zone,timestamptz,,NO,now()
+regulation,10,created_at,timestamp with time zone,timestamptz,,NO,now()
+ship_cabin,10,created_at,timestamp with time zone,timestamptz,,NO,now()
+supplier_menu,10,created_at,timestamp with time zone,timestamptz,,NO,now()
+ship,11,created_at,timestamp with time zone,timestamptz,,NO,now()
+supplier_contract,11,created_at,timestamp with time zone,timestamptz,,NO,now()
+supplier_settlement_line,11,created_at,timestamp with time zone,timestamptz,,NO,now()
+cruise_template_version,12,created_at,timestamp with time zone,timestamptz,,NO,now()
+fleet_maintenance_block,12,created_at,timestamp with time zone,timestamptz,,NO,now()
+payment_reconciliation,12,created_at,timestamp with time zone,timestamptz,,NO,now()
+service_package,12,created_at,timestamp with time zone,timestamptz,,NO,now()
+payment_instruction,13,created_at,timestamp with time zone,timestamptz,,NO,now()
+booking_passenger_account_link,14,created_at,timestamp with time zone,timestamptz,,NO,now()
+cruise_sync_source,14,created_at,timestamp with time zone,timestamptz,,NO,now()
+email_notification_outbox,14,created_at,timestamp with time zone,timestamptz,,NO,now()
+identity_verification_challenge,14,created_at,timestamp with time zone,timestamptz,,NO,now()
+supplier_settlement,14,created_at,timestamp with time zone,timestamptz,,NO,now()
+cruise_offering,15,created_at,timestamp with time zone,timestamptz,,NO,now()
+offering,15,created_at,timestamp with time zone,timestamptz,,NO,now()
+booking,16,created_at,timestamp with time zone,timestamptz,,NO,now()
+route_leg_version,17,created_at,timestamp with time zone,timestamptz,,NO,now()
+cruise,18,created_at,timestamp with time zone,timestamptz,,NO,now()
+ship_model_version,19,created_at,timestamp with time zone,timestamptz,,NO,now()
+weather_bulletin,22,created_at,timestamp with time zone,timestamptz,,NO,now()
+supplier_account,3,created_at,timestamp with time zone,timestamptz,,NO,now()
+weather_alert,31,created_at,timestamp with time zone,timestamptz,,NO,now()
+port,6,created_at,timestamp with time zone,timestamptz,,NO,now()
+ship_model,6,created_at,timestamp with time zone,timestamptz,,NO,now()
+ship_model_asset_blob,6,created_at,timestamp with time zone,timestamptz,,NO,now()
+cruise_review_event,7,created_at,timestamp with time zone,timestamptz,,NO,now()
+destination,7,created_at,timestamp with time zone,timestamptz,,NO,now()
+booking_audit_log,8,created_at,timestamp with time zone,timestamptz,,NO,now()
+offering_placement,8,created_at,timestamp with time zone,timestamptz,,NO,now()
+passenger_provisioning_task,8,created_at,timestamp with time zone,timestamptz,,NO,now()
+cabin_type,9,created_at,timestamp with time zone,timestamptz,,NO,now()
+cruise_lifecycle_event,9,created_at,timestamp with time zone,timestamptz,,NO,now()
+passenger_profile,9,created_at,timestamp with time zone,timestamptz,,NO,now()
+supplier,9,created_at,timestamp with time zone,timestamptz,,NO,now()
+weather_reference,11,fetched_at,timestamp with time zone,timestamptz,,NO,now()
+weather_alert,20,fetched_at,timestamp with time zone,timestamptz,,NO,now()
+fleet_capability,3,granted_at,timestamp with time zone,timestamptz,,NO,now()
+offline_operational_snapshot,14,issued_at,timestamp with time zone,timestamptz,,NO,now()
+pos_device_credential,7,issued_at,timestamp with time zone,timestamptz,,NO,now()
+passenger_qr_credential,8,issued_at,timestamp with time zone,timestamptz,,NO,now()
+offline_session,9,issued_at,timestamp with time zone,timestamptz,,NO,now()
+email_notification_outbox,10,next_attempt_at,timestamp with time zone,timestamptz,,NO,now()
+cruise_sync_audit_event,11,occurred_at,timestamp with time zone,timestamptz,,NO,now()
+cruise_cost_history,12,occurred_at,timestamp with time zone,timestamptz,,NO,now()
+catalog_event,8,occurred_at,timestamp with time zone,timestamptz,,NO,now()
+contract_offering,12,proposed_at,timestamp with time zone,timestamptz,,NO,now()
+supplier_team,15,proposed_at,timestamp with time zone,timestamptz,,NO,now()
+activity_attendance,14,received_at,timestamp with time zone,timestamptz,,NO,now()
+service_usage_event,14,received_at,timestamp with time zone,timestamptz,,NO,now()
+payment_provider_event,15,received_at,timestamp with time zone,timestamptz,,NO,now()
+weather_bulletin,17,received_at,timestamp with time zone,timestamptz,,NO,now()
+offline_event_inbox,8,received_at,timestamp with time zone,timestamptz,,NO,now()
+actual_stop_event,9,recorded_at,timestamp with time zone,timestamptz,,NO,now()
+supplier_settlement_payment,9,recorded_at,timestamp with time zone,timestamptz,,NO,now()
+service_usage_reversal,7,reversed_at,timestamp with time zone,timestamptz,,NO,now()
+weather_review,13,reviewed_at,timestamp with time zone,timestamptz,,NO,now()
+offering_placement,10,updated_at,timestamp with time zone,timestamptz,,NO,now()
+passenger_profile,10,updated_at,timestamp with time zone,timestamptz,,NO,now()
+supplier,10,updated_at,timestamp with time zone,timestamptz,,NO,now()
+cabin_type,11,updated_at,timestamp with time zone,timestamptz,,NO,now()
+product,11,updated_at,timestamp with time zone,timestamptz,,NO,now()
+cruise_template,12,updated_at,timestamp with time zone,timestamptz,,NO,now()
+pos_device,12,updated_at,timestamp with time zone,timestamptz,,NO,now()
+ship_cabin,12,updated_at,timestamp with time zone,timestamptz,,NO,now()
+supplier_menu,12,updated_at,timestamp with time zone,timestamptz,,NO,now()
+service_package,13,updated_at,timestamp with time zone,timestamptz,,NO,now()
+ship,13,updated_at,timestamp with time zone,timestamptz,,NO,now()
+fleet_maintenance_block,14,updated_at,timestamp with time zone,timestamptz,,NO,now()
+booking_passenger_account_link,15,updated_at,timestamp with time zone,timestamptz,,NO,now()
+cruise_sync_source,15,updated_at,timestamp with time zone,timestamptz,,NO,now()
+contract_offering,16,updated_at,timestamp with time zone,timestamptz,,NO,now()
+offering,16,updated_at,timestamp with time zone,timestamptz,,NO,now()
+booking,17,updated_at,timestamp with time zone,timestamptz,,NO,now()
+port,17,updated_at,timestamp with time zone,timestamptz,,NO,now()
+shore_offering_terms,17,updated_at,timestamp with time zone,timestamptz,,NO,now()
+supplier_contract,17,updated_at,timestamp with time zone,timestamptz,,NO,now()
+supplier_settlement,17,updated_at,timestamp with time zone,timestamptz,,NO,now()
+supplier_team,19,updated_at,timestamp with time zone,timestamptz,,NO,now()
+cruise,24,updated_at,timestamp with time zone,timestamptz,,NO,now()
+weather_alert,32,updated_at,timestamp with time zone,timestamptz,,NO,now()
+supplier_account,4,updated_at,timestamp with time zone,timestamptz,,NO,now()
+ship_inspection,6,updated_at,timestamp with time zone,timestamptz,,NO,now()
+cruise_cabin_price,8,updated_at,timestamp with time zone,timestamptz,,NO,now()
+ship_model,8,updated_at,timestamp with time zone,timestamptz,,NO,now()
+cruise_sync_state,9,updated_at,timestamp with time zone,timestamptz,,NO,now()
+ship_area,9,updated_at,timestamp with time zone,timestamptz,,NO,now()
+ship_model_version_asset,6,verified_at,timestamp with time zone,timestamptz,,NO,now()
+verified_bank_transaction,7,verified_at,timestamp with time zone,timestamptz,,NO,now()
+cruise_manager,6,active,boolean,bool,,NO,true
+ship_area,10,exclusive_occupancy,boolean,bool,,NO,true
+inspection_checklist_template_item,5,mandatory,boolean,bool,,NO,true
+ship_inspection_item,5,mandatory,boolean,bool,,NO,true
+payment_reconciliation,7,refund_required,boolean,bool,,NO,true
+cruise_port,11,shore_access_applicable,boolean,bool,,NO,true
+port,8,shore_access_confirmed,boolean,bool,,NO,true
+cruise_sync_source,12,acknowledged_at,timestamp with time zone,timestamptz,,YES,
+weather_alert,27,acknowledged_at,timestamp with time zone,timestamptz,,YES,
+weather_alert,26,acknowledged_by,uuid,uuid,,YES,
+shore_offering_terms,5,activity_duration_minutes,integer,int4,,YES,
+weather_review,11,actor_id,uuid,uuid,,NO,
+itinerary_change_audit,3,actor_id,uuid,uuid,,NO,
+catalog_event,4,actor_id,uuid,uuid,,YES,
+cruise_cost_history,11,actor_user_id,uuid,uuid,,NO,
+activity_attendance,12,actor_user_id,uuid,uuid,,NO,
+cruise_review_event,4,actor_user_id,uuid,uuid,,NO,
+cruise_lifecycle_event,6,actor_user_id,uuid,uuid,,NO,
+passenger_checkin_event,7,actor_user_id,uuid,uuid,,NO,
+offline_event_inbox,14,actor_user_id,uuid,uuid,,YES,
+booking_audit_log,3,actor_user_id,uuid,uuid,,YES,
+offline_session,3,actor_user_id,uuid,uuid,,YES,
+cruise_sync_audit_event,5,actor_user_id,uuid,uuid,,YES,
+cruise_sync_source,5,actor_user_id,uuid,uuid,,YES,
+service_usage_reversal,5,actor_user_id,uuid,uuid,,YES,
+offline_operational_snapshot,6,actor_user_id,uuid,uuid,,YES,
+actual_stop_event,5,actual_at,timestamp with time zone,timestamptz,,NO,
+cruise,26,actual_departure_at,timestamp with time zone,timestamptz,,YES,
+cruise,27,actual_return_at,timestamp with time zone,timestamptz,,YES,
+cruise_cost,7,actual_vnd,bigint,int8,,YES,
+weather_alert,17,affected_ends_at,timestamp with time zone,timestamptz,,NO,
+weather_alert,16,affected_starts_at,timestamp with time zone,timestamptz,,NO,
+itinerary_change_audit,6,after_revision,bigint,int8,,NO,
+itinerary_change_audit,8,after_snapshot,jsonb,jsonb,,NO,
+cruise_port,13,all_aboard_buffer_minutes,integer,int4,,YES,
+cruise_port,10,all_aboard_deadline_at,timestamp with time zone,timestamptz,,YES,
+booking_offering_snapshot,13,allocated_passengers,integer,int4,,NO,
+supplier_settlement_payment,4,amount_vnd,bigint,int8,,NO,
+verified_bank_transaction,5,amount_vnd,bigint,int8,,NO,
+payment_provider_event,8,amount_vnd,bigint,int8,,NO,
+supplier_settlement,11,approved_amount_vnd,bigint,int8,,NO,
+contract_offering,14,approved_at,timestamp with time zone,timestamptz,,YES,
+supplier_contract,15,approved_at,timestamp with time zone,timestamptz,,YES,
+supplier_team,17,approved_at,timestamp with time zone,timestamptz,,YES,
+cruise,22,approved_at,timestamp with time zone,timestamptz,,YES,
+contract_offering,13,approved_by,uuid,uuid,,YES,
+supplier_contract,14,approved_by,uuid,uuid,,YES,
+supplier_team,16,approved_by,uuid,uuid,,YES,
+cruise,21,approved_by,uuid,uuid,,YES,
+cruise_port,6,arrival_at,timestamp with time zone,timestamptz,,NO,
+cruise_team,14,assigned_by,uuid,uuid,,NO,
+cruise_manager,4,assigned_by,uuid,uuid,,NO,
+pos_device_offering_scope,4,assigned_by,uuid,uuid,,NO,
+ship_manager_assignment,4,assigned_by,uuid,uuid,,NO,
+offering_placement,15,availability_windows_json,jsonb,jsonb,,YES,
+cruise_offering,29,availability_windows_snapshot,jsonb,jsonb,,YES,
+ship_model_version,10,beam_m,numeric,numeric,,NO,
+itinerary_change_audit,5,before_revision,bigint,int8,,NO,
+itinerary_change_audit,7,before_snapshot,jsonb,jsonb,,NO,
+cruise_team,8,billable_days,integer,int4,,NO,
+regulation,6,body,text,text,,NO,
+cruise_regulation,8,body,text,text,,NO,
+booking,4,booker_user_id,uuid,uuid,,NO,
+booking_audit_log,2,booking_id,uuid,uuid,,NO,
+booking_offering_snapshot,2,booking_id,uuid,uuid,,NO,
+booking_package_snapshot,2,booking_id,uuid,uuid,,NO,
+booking_passenger,2,booking_id,uuid,uuid,,NO,
+booking_passenger_account_link,2,booking_id,uuid,uuid,,NO,
+booking_room,2,booking_id,uuid,uuid,,NO,
+passenger_entitlement,2,booking_id,uuid,uuid,,NO,
+passenger_provisioning_task,2,booking_id,uuid,uuid,,NO,
+payment_instruction,2,booking_id,uuid,uuid,,NO,
+passenger_checkin_event,3,booking_id,uuid,uuid,,NO,
+passenger_qr_credential,3,booking_id,uuid,uuid,,NO,
+verified_bank_transaction,3,booking_id,uuid,uuid,,NO,
+activity_attendance,4,booking_id,uuid,uuid,,NO,
+service_usage_event,4,booking_id,uuid,uuid,,NO,
+email_notification_outbox,3,booking_id,uuid,uuid,,YES,
+payment_reconciliation,3,booking_id,uuid,uuid,,YES,
+booking_passenger_account_link,3,booking_passenger_id,uuid,uuid,,NO,
+passenger_entitlement,3,booking_passenger_id,uuid,uuid,,NO,
+passenger_checkin_event,4,booking_passenger_id,uuid,uuid,,NO,
+passenger_qr_credential,4,booking_passenger_id,uuid,uuid,,NO,
+activity_attendance,5,booking_passenger_id,uuid,uuid,,NO,
+service_usage_event,5,booking_passenger_id,uuid,uuid,,NO,
+booking_passenger,3,booking_room_id,uuid,uuid,,NO,
+cruise_leg,10,buffer_minutes_snapshot,integer,int4,,YES,
+ship_model_asset_blob,3,byte_length,bigint,int8,,NO,
+cruise_cabin_price,3,cabin_type_id,uuid,uuid,,NO,
+cruise_cabin,4,cabin_type_id,uuid,uuid,,NO,
+booking_room,5,cabin_type_id,uuid,uuid,,NO,
+ship_cabin,5,cabin_type_id,uuid,uuid,,NO,
+fleet_maintenance_block,16,cancelled_at,timestamp with time zone,timestamptz,,YES,
+booking,19,cancelled_at,timestamp with time zone,timestamptz,,YES,
+fleet_maintenance_block,15,cancelled_by,uuid,uuid,,YES,
+offline_operational_snapshot,15,canonical_payload,text,text,,YES,
+ship_model_version,12,capacity,integer,int4,,NO,
+offering_window,8,capacity,integer,int4,,NO,
+ship_model_area,7,capacity,integer,int4,,YES,
+offering,9,capacity,integer,int4,,YES,
+offline_operational_snapshot,12,capture_valid_from,timestamp with time zone,timestamptz,,NO,
+offline_session,13,capture_valid_from,timestamp with time zone,timestamptz,,YES,
+offline_operational_snapshot,13,capture_valid_until,timestamp with time zone,timestamptz,,NO,
+offline_session,14,capture_valid_until,timestamp with time zone,timestamptz,,YES,
+ship_inspection_item,9,checked_at,timestamp with time zone,timestamptz,,YES,
+ship_inspection_item,8,checked_by,uuid,uuid,,YES,
+ship_inspection,7,checklist_template_id,uuid,uuid,,YES,
+activity_attendance,2,client_event_id,uuid,uuid,,NO,
+offline_event_inbox,2,client_event_id,uuid,uuid,,NO,
+service_usage_event,2,client_event_id,uuid,uuid,,NO,
+supplier_settlement_payment,3,client_payment_id,uuid,uuid,,NO,
+service_usage_reversal,3,client_reversal_id,uuid,uuid,,NO,
+cruise_sync_state,3,closed_at,timestamp with time zone,timestamptz,,YES,
+cruise_sync_state,4,closed_by,uuid,uuid,,YES,
+supplier_settlement,8,commission_amount_vnd,bigint,int8,,NO,
+booking_offering_snapshot,10,commission_rate,numeric,numeric,,NO,
+cruise_offering,12,commission_rate,numeric,numeric,,NO,
+contract_offering,6,commission_rate,numeric,numeric,,NO,
+booking_offering_snapshot,15,commission_total_vnd,bigint,int8,,NO,
+booking_package_snapshot,8,commission_unit_snapshot_vnd,bigint,int8,,NO,
+booking_offering_snapshot,11,commission_unit_vnd,bigint,int8,,NO,
+service_package,6,commission_unit_vnd,bigint,int8,,NO,
+passenger_provisioning_task,7,completed_at,timestamp with time zone,timestamptz,,YES,
+cruise,29,completed_by,uuid,uuid,,YES,
+route_leg_version,15,confirmed_at,timestamp with time zone,timestamptz,,NO,
+port,14,confirmed_at,timestamp with time zone,timestamptz,,YES,
+shore_offering_terms,15,confirmed_at,timestamp with time zone,timestamptz,,YES,
+booking,18,confirmed_at,timestamp with time zone,timestamptz,,YES,
+shore_trip_confirmation,11,confirmed_by,uuid,uuid,,NO,
+shore_trip_confirmation,8,confirmed_capacity,integer,int4,,NO,
+shore_offering_terms,10,confirmed_capacity,integer,int4,,YES,
+cruise_leg,9,confirmed_duration_minutes_snapshot,integer,int4,,YES,
+shore_trip_confirmation,7,confirmed_ends_at,timestamp with time zone,timestamptz,,NO,
+shore_trip_confirmation,6,confirmed_starts_at,timestamp with time zone,timestamptz,,NO,
+route_leg_version,7,confirmed_travel_minutes,integer,int4,,NO,
+identity_verification_challenge,13,consumed_at,timestamp with time zone,timestamptz,,YES,
+ship_model_asset_blob,4,content,bytea,bytea,,NO,
+payment_provider_event,10,content,text,text,,YES,
+contract_offering,2,contract_id,uuid,uuid,,NO,
+supplier_team,3,contract_id,uuid,uuid,,NO,
+booking_offering_snapshot,6,contract_id,uuid,uuid,,NO,
+cruise_team,6,contract_id,uuid,uuid,,NO,
+cruise_offering,7,contract_id,uuid,uuid,,YES,
+ship,10,created_by,uuid,uuid,,NO,
+supplier_contract,10,created_by,uuid,uuid,,NO,
+supplier_settlement_line,10,created_by,uuid,uuid,,NO,
+cruise_template_version,11,created_by,uuid,uuid,,NO,
+fleet_maintenance_block,11,created_by,uuid,uuid,,NO,
+service_package,11,created_by,uuid,uuid,,NO,
+offering,13,created_by,uuid,uuid,,NO,
+supplier_settlement,13,created_by,uuid,uuid,,NO,
+cruise_offering,14,created_by,uuid,uuid,,NO,
+route_leg_version,16,created_by,uuid,uuid,,NO,
+cruise,17,created_by,uuid,uuid,,NO,
+ship_model_version,18,created_by,uuid,uuid,,NO,
+weather_bulletin,21,created_by,uuid,uuid,,NO,
+port,5,created_by,uuid,uuid,,NO,
+ship_model,5,created_by,uuid,uuid,,NO,
+ship_model_asset_blob,5,created_by,uuid,uuid,,NO,
+destination,6,created_by,uuid,uuid,,NO,
+offering_placement,7,created_by,uuid,uuid,,NO,
+cabin_type,8,created_by,uuid,uuid,,NO,
+product,8,created_by,uuid,uuid,,NO,
+cruise_cost,9,created_by,uuid,uuid,,NO,
+cruise_template,9,created_by,uuid,uuid,,NO,
+inspection_checklist_template,9,created_by,uuid,uuid,,NO,
+pos_device,9,created_by,uuid,uuid,,NO,
+regulation,9,created_by,uuid,uuid,,NO,
+ship_cabin,9,created_by,uuid,uuid,,NO,
+supplier_menu,9,created_by,uuid,uuid,,NO,
+supplier,11,created_by,uuid,uuid,,YES,
+weather_reference,16,created_by,uuid,uuid,,YES,
+booking_room,4,cruise_cabin_id,uuid,uuid,,NO,
+cruise_cost_history,2,cruise_cost_id,uuid,uuid,,NO,
+cruise_sync_state,1,cruise_id,uuid,uuid,,NO,
+actual_stop_event,2,cruise_id,uuid,uuid,,NO,
+cruise_cabin,2,cruise_id,uuid,uuid,,NO,
+cruise_cabin_price,2,cruise_id,uuid,uuid,,NO,
+cruise_cost,2,cruise_id,uuid,uuid,,NO,
+cruise_leg,2,cruise_id,uuid,uuid,,NO,
+cruise_lifecycle_event,2,cruise_id,uuid,uuid,,NO,
+cruise_manager,2,cruise_id,uuid,uuid,,NO,
+cruise_offering,2,cruise_id,uuid,uuid,,NO,
+cruise_port,2,cruise_id,uuid,uuid,,NO,
+cruise_regulation,2,cruise_id,uuid,uuid,,NO,
+cruise_review_event,2,cruise_id,uuid,uuid,,NO,
+cruise_sync_audit_event,2,cruise_id,uuid,uuid,,NO,
+cruise_sync_source,2,cruise_id,uuid,uuid,,NO,
+cruise_team,2,cruise_id,uuid,uuid,,NO,
+itinerary_change_audit,2,cruise_id,uuid,uuid,,NO,
+offering_window,2,cruise_id,uuid,uuid,,NO,
+offline_operational_snapshot,2,cruise_id,uuid,uuid,,NO,
+passenger_checkin_event,2,cruise_id,uuid,uuid,,NO,
+passenger_qr_credential,2,cruise_id,uuid,uuid,,NO,
+service_package,2,cruise_id,uuid,uuid,,NO,
+ship_inspection,2,cruise_id,uuid,uuid,,NO,
+shore_trip_confirmation,2,cruise_id,uuid,uuid,,NO,
+weather_alert,2,cruise_id,uuid,uuid,,NO,
+weather_reference,2,cruise_id,uuid,uuid,,NO,
+weather_review,2,cruise_id,uuid,uuid,,NO,
+activity_attendance,3,cruise_id,uuid,uuid,,NO,
+booking,3,cruise_id,uuid,uuid,,NO,
+booking_offering_snapshot,3,cruise_id,uuid,uuid,,NO,
+booking_package_snapshot,3,cruise_id,uuid,uuid,,NO,
+booking_room,3,cruise_id,uuid,uuid,,NO,
+cruise_cost_history,3,cruise_id,uuid,uuid,,NO,
+service_package_offering,3,cruise_id,uuid,uuid,,NO,
+service_usage_event,3,cruise_id,uuid,uuid,,NO,
+supplier_settlement,3,cruise_id,uuid,uuid,,NO,
+booking_passenger_account_link,4,cruise_id,uuid,uuid,,NO,
+offline_event_inbox,4,cruise_id,uuid,uuid,,NO,
+passenger_entitlement,4,cruise_id,uuid,uuid,,NO,
+offline_session,5,cruise_id,uuid,uuid,,NO,
+weather_alert,4,cruise_leg_id,uuid,uuid,,YES,
+weather_reference,4,cruise_leg_id,uuid,uuid,,YES,
+weather_review,4,cruise_leg_id,uuid,uuid,,YES,
+service_package_offering,2,cruise_offering_id,uuid,uuid,,NO,
+offering_window,3,cruise_offering_id,uuid,uuid,,NO,
+booking_offering_snapshot,4,cruise_offering_id,uuid,uuid,,NO,
+passenger_entitlement,5,cruise_offering_id,uuid,uuid,,NO,
+activity_attendance,7,cruise_offering_id,uuid,uuid,,NO,
+service_usage_event,7,cruise_offering_id,uuid,uuid,,NO,
+actual_stop_event,3,cruise_port_id,uuid,uuid,,NO,
+shore_trip_confirmation,3,cruise_port_id,uuid,uuid,,NO,
+activity_attendance,10,cruise_port_id,uuid,uuid,,YES,
+weather_alert,3,cruise_port_id,uuid,uuid,,YES,
+weather_reference,3,cruise_port_id,uuid,uuid,,YES,
+weather_review,3,cruise_port_id,uuid,uuid,,YES,
+offering_window,4,cruise_port_id,uuid,uuid,,YES,
+weather_alert,8,cruise_schedule_revision,bigint,int8,,NO,
+weather_reference,20,cruise_schedule_revision,bigint,int8,,YES,
+ship,15,cruising_speed_knots,numeric,numeric,,YES,
+booking_passenger,5,date_of_birth,date,date,,NO,
+passenger_profile,3,date_of_birth,date,date,,YES,
+cruise_team,9,day_rate_vnd,bigint,int8,,NO,
+cruise_sync_source,9,declared_event_count,integer,int4,,YES,
+cruise_sync_source,10,declared_event_ids,jsonb,jsonb,,YES,
+cruise_port,7,departure_at,timestamp with time zone,timestamptz,,NO,
+cruise,8,departure_at,timestamp with time zone,timestamptz,,NO,
+product,5,description,text,text,,YES,
+offering,7,description,text,text,,YES,
+cruise_offering,20,description_snapshot,text,text,,YES,
+offering_placement,5,destination_id,uuid,uuid,,YES,
+route_leg_version,3,destination_port_id,uuid,uuid,,NO,
+cruise_sync_audit_event,9,detail_json,jsonb,jsonb,,YES,
+pos_device_offering_scope,1,device_id,uuid,uuid,,NO,
+service_usage_event,10,device_id,uuid,uuid,,NO,
+pos_device_credential,2,device_id,uuid,uuid,,NO,
+pos_placement,2,device_id,uuid,uuid,,NO,
+offline_event_inbox,13,device_id,uuid,uuid,,YES,
+cruise_sync_source,4,device_id,uuid,uuid,,YES,
+offline_session,4,device_id,uuid,uuid,,YES,
+offline_operational_snapshot,5,device_id,uuid,uuid,,YES,
+cruise_sync_audit_event,6,device_id,uuid,uuid,,YES,
+service_usage_reversal,6,device_id,uuid,uuid,,YES,
+cruise_port,12,disembark_prep_minutes,integer,int4,,YES,
+route_leg_version,9,distance_nautical_miles,numeric,numeric,,YES,
+supplier_contract,7,document_ref,text,text,,YES,
+offline_event_inbox,16,domain_entity_id,uuid,uuid,,YES,
+cruise_template,4,duration_days,integer,int4,,NO,
+cruise_template_version,4,duration_days,integer,int4,,NO,
+offering,10,duration_minutes,integer,int4,,YES,
+cruise_template_version,5,duration_nights,integer,int4,,NO,
+cruise_port,9,earliest_disembark_at,timestamp with time zone,timestamptz,,YES,
+route_leg_version,10,effective_from,date,date,,NO,
+supplier_menu,6,effective_from,date,date,,NO,
+contract_offering,7,effective_from,date,date,,NO,
+shore_offering_terms,11,effective_from,date,date,,YES,
+weather_bulletin,15,effective_from,timestamp with time zone,timestamptz,,NO,
+ship_manager_assignment,6,effective_from,timestamp with time zone,timestamptz,,NO,
+route_leg_version,11,effective_to,date,date,,NO,
+supplier_menu,7,effective_to,date,date,,NO,
+contract_offering,8,effective_to,date,date,,NO,
+shore_offering_terms,12,effective_to,date,date,,YES,
+ship_manager_assignment,7,effective_to,timestamp with time zone,timestamptz,,YES,
+passenger_profile,7,email_verified_at,timestamp with time zone,timestamptz,,YES,
+supplier_menu_item,8,enabled,boolean,bool,,NO,
+ship_manager_assignment,10,ended_by,uuid,uuid,,YES,
+fleet_maintenance_block,7,ends_at,timestamp with time zone,timestamptz,,NO,
+offering_window,7,ends_at,timestamp with time zone,timestamptz,,NO,
+activity_attendance,6,entitlement_id,uuid,uuid,,NO,
+service_usage_event,6,entitlement_id,uuid,uuid,,NO,
+cruise_cost,6,estimated_vnd,bigint,int8,,NO,
+payment_instruction,8,expected_amount_vnd,bigint,int8,,NO,
+payment_reconciliation,6,expected_amount_vnd,bigint,int8,,YES,
+offline_session,10,expires_at,timestamp with time zone,timestamptz,,NO,
+identity_verification_challenge,11,expires_at,timestamp with time zone,timestamptz,,NO,
+payment_instruction,11,expires_at,timestamp with time zone,timestamptz,,NO,
+weather_bulletin,16,expires_at,timestamp with time zone,timestamptz,,NO,
+user_invite,3,expires_at,timestamp with time zone,timestamptz,,NO,
+pos_device_credential,8,expires_at,timestamp with time zone,timestamptz,,NO,
+passenger_qr_credential,9,expires_at,timestamp with time zone,timestamptz,,NO,
+supplier_settlement,16,finalized_at,timestamp with time zone,timestamptz,,YES,
+supplier_settlement,15,finalized_by,uuid,uuid,,YES,
+weather_reference,10,forecast_issued_at,timestamp with time zone,timestamptz,,YES,
+weather_alert,19,forecast_issued_at,timestamp with time zone,timestamptz,,YES,
+weather_reference,9,forecast_valid_at,timestamp with time zone,timestamptz,,NO,
+weather_alert,18,forecast_valid_at,timestamp with time zone,timestamptz,,YES,
+cruise_leg,6,from_port_id,uuid,uuid,,NO,
+cruise_leg,4,from_stop_id,uuid,uuid,,NO,
+ship_model_cabin,6,geometry,jsonb,jsonb,,NO,
+ship_model_area,8,geometry,jsonb,jsonb,,NO,
+fleet_capability,4,granted_by,uuid,uuid,,YES,
+supplier_settlement,7,gross_amount_vnd,bigint,int8,,NO,
+ship_model_version,11,gross_tonnage,numeric,numeric,,YES,
+booking_offering_snapshot,14,gross_total_vnd,bigint,int8,,NO,
+supplier_team,8,headcount,integer,int4,,NO,
+cruise_team,7,headcount_info,integer,int4,,NO,
+booking,13,hold_expires_at,timestamp with time zone,timestamptz,,NO,
+identity_write_lock,1,id,integer,int4,,NO,
+ship_inspection_item,2,inspection_id,uuid,uuid,,NO,
+cruise_sync_state,11,inventory_frozen_at,timestamp with time zone,timestamptz,,YES,
+cruise_sync_state,12,inventory_frozen_by,uuid,uuid,,YES,
+weather_bulletin,14,issued_at,timestamp with time zone,timestamptz,,YES,
+pos_device_credential,6,issued_by,uuid,uuid,,NO,
+passenger_qr_credential,7,issued_by,uuid,uuid,,NO,
+email_notification_outbox,11,last_attempt_at,timestamp with time zone,timestamptz,,YES,
+passenger_provisioning_task,6,last_attempt_at,timestamp with time zone,timestamptz,,YES,
+offline_session,11,last_sync_at,timestamp with time zone,timestamptz,,YES,
+cruise_sync_source,6,latest_session_id,uuid,uuid,,YES,
+cruise_sync_source,7,latest_snapshot_id,uuid,uuid,,YES,
+weather_reference,7,latitude,numeric,numeric,,YES,
+port,9,latitude,numeric,numeric,,YES,
+ship_model_version,9,length_m,numeric,numeric,,NO,
+weather_alert,29,linked_review_id,uuid,uuid,,YES,
+booking_passenger_account_link,5,linked_user_id,uuid,uuid,,YES,
+port,10,longitude,numeric,numeric,,YES,
+weather_reference,8,longitude,numeric,numeric,,YES,
+booking_passenger_account_link,6,managed_by_booker_id,uuid,uuid,,YES,
+cruise_manager,3,manager_user_id,uuid,uuid,,NO,
+ship_manager_assignment,3,manager_user_id,uuid,uuid,,NO,
+ship_model_version,7,manifest,jsonb,jsonb,,NO,
+ship_model_version,5,manifest_schema_version,integer,int4,,NO,
+payment_provider_event,12,matched_booking_id,uuid,uuid,,YES,
+cabin_type,5,max_occupancy,integer,int4,,NO,
+cruise_cabin,7,max_occupancy,integer,int4,,NO,
+booking_room,9,max_occupancy_snapshot,integer,int4,,NO,
+cruise,13,max_passengers,integer,int4,,NO,
+supplier_menu_item,2,menu_id,uuid,uuid,,NO,
+cruise_offering,9,menu_id,uuid,uuid,,YES,
+service_usage_event,9,menu_id,uuid,uuid,,YES,
+cabin_type,4,min_occupancy,integer,int4,,NO,
+cruise_cabin,6,min_occupancy,integer,int4,,NO,
+booking_room,8,min_occupancy_snapshot,integer,int4,,NO,
+ship_area,4,model_area_id,uuid,uuid,,NO,
+cruise_offering,25,model_area_id_snapshot,uuid,uuid,,YES,
+ship_model_version,2,model_id,uuid,uuid,,NO,
+ship_model_version,15,model_units_per_meter,numeric,numeric,,NO,
+ship_model_deck,1,model_version_id,uuid,uuid,,NO,
+ship_model_version_asset,1,model_version_id,uuid,uuid,,NO,
+ship_model_area,2,model_version_id,uuid,uuid,,NO,
+ship_model_cabin,2,model_version_id,uuid,uuid,,NO,
+ship_area,3,model_version_id,uuid,uuid,,NO,
+ship_cabin,3,model_version_id,uuid,uuid,,NO,
+ship,4,model_version_id,uuid,uuid,,NO,
+cruise,5,model_version_id,uuid,uuid,,NO,
+cruise_cost_history,6,new_actual_vnd,bigint,int8,,YES,
+catalog_event,6,new_status,text,text,,NO,
+offline_event_inbox,17,normalized_payload,jsonb,jsonb,,YES,
+activity_attendance,13,occurred_at,timestamp with time zone,timestamptz,,NO,
+service_usage_event,13,occurred_at,timestamp with time zone,timestamptz,,NO,
+cruise_lifecycle_event,7,occurred_at,timestamp with time zone,timestamptz,,NO,
+offline_event_inbox,7,occurred_at,timestamp with time zone,timestamptz,,NO,
+passenger_checkin_event,8,occurred_at,timestamp with time zone,timestamptz,,NO,
+cruise_offering,16,offering_capacity_limit,integer,int4,,YES,
+offering_placement,2,offering_id,uuid,uuid,,NO,
+shore_offering_terms,2,offering_id,uuid,uuid,,NO,
+cruise_offering,3,offering_id,uuid,uuid,,NO,
+pos_device_offering_scope,3,offering_id,uuid,uuid,,NO,
+supplier_menu,3,offering_id,uuid,uuid,,NO,
+contract_offering,4,offering_id,uuid,uuid,,NO,
+shore_trip_confirmation,4,offering_id,uuid,uuid,,NO,
+activity_attendance,8,offering_window_id,uuid,uuid,,NO,
+weather_review,5,offering_window_id,uuid,uuid,,YES,
+catalog_event,5,old_status,text,text,,YES,
+ship,7,operating_capacity,integer,int4,,NO,
+ship_area,5,operating_capacity,integer,int4,,YES,
+ship_model_deck,3,ordinal,integer,int4,,NO,
+route_leg_version,2,origin_port_id,uuid,uuid,,NO,
+shore_offering_terms,4,outbound_transfer_minutes,integer,int4,,YES,
+service_package_offering,1,package_id,uuid,uuid,,NO,
+booking,10,package_total_vnd,bigint,int8,,NO,
+booking_package_snapshot,11,package_total_vnd,bigint,int8,,NO,
+ship_model_area,9,parent_area_id,uuid,uuid,,YES,
+booking_package_snapshot,10,passenger_count,integer,int4,,NO,
+booking,8,passenger_count,integer,int4,,NO,
+supplier_settlement,9,payable_amount_vnd,bigint,int8,,NO,
+supplier_settlement_line,8,payable_vnd,bigint,int8,,NO,
+offline_operational_snapshot,9,payload_json,jsonb,jsonb,,NO,
+supplier_settlement_payment,5,payment_date,date,date,,NO,
+app_user,9,phone_verified_at,timestamp with time zone,timestamptz,,YES,
+pos_placement,5,placed_at,timestamp with time zone,timestamptz,,NO,
+pos_placement,6,placed_by,uuid,uuid,,NO,
+cruise_offering,4,placement_id,uuid,uuid,,YES,
+cruise_leg,13,planned_arrival_at,timestamp with time zone,timestamptz,,NO,
+cruise_leg,12,planned_departure_at,timestamp with time zone,timestamptz,,NO,
+destination,2,port_id,uuid,uuid,,NO,
+cruise_port,4,port_id,uuid,uuid,,NO,
+supplier_menu_item,6,portion_description,text,text,,YES,
+service_usage_event,11,pos_placement_id,uuid,uuid,,NO,
+offline_operational_snapshot,7,pos_placement_id,uuid,uuid,,YES,
+cruise_sync_source,17,preparation_placement_id,uuid,uuid,,YES,
+cruise_cost_history,5,previous_actual_vnd,bigint,int8,,YES,
+supplier_team,4,previous_team_id,uuid,uuid,,YES,
+supplier_team,10,price_per_day_vnd,numeric,numeric,,NO,
+cruise_offering,11,price_per_passenger_vnd,bigint,int8,,NO,
+contract_offering,5,price_vnd,numeric,numeric,,NO,
+service_usage_item,3,product_id,uuid,uuid,,NO,
+supplier_menu_item,4,product_id,uuid,uuid,,NO,
+contract_offering,11,proposed_by,uuid,uuid,,NO,
+supplier_team,14,proposed_by,uuid,uuid,,NO,
+payment_reconciliation,2,provider_event_id,uuid,uuid,,NO,
+verified_bank_transaction,2,provider_event_id,uuid,uuid,,NO,
+supplier_menu,14,published_at,timestamp with time zone,timestamptz,,YES,
+supplier_menu,13,published_by,uuid,uuid,,YES,
+payment_instruction,10,qr_url,text,text,,NO,
+service_usage_item,4,quantity,integer,int4,,NO,
+booking_offering_snapshot,7,rate_id,uuid,uuid,,NO,
+cruise_offering,8,rate_id,uuid,uuid,,YES,
+payment_reconciliation,5,received_amount_vnd,bigint,int8,,NO,
+actual_stop_event,8,recorded_by,uuid,uuid,,NO,
+supplier_settlement_payment,8,recorded_by,uuid,uuid,,NO,
+cruise_regulation,3,regulation_id,uuid,uuid,,NO,
+cruise_regulation,5,regulation_version,integer,int4,,NO,
+pos_placement,7,released_at,timestamp with time zone,timestamptz,,YES,
+pos_placement,8,released_by,uuid,uuid,,YES,
+cruise_sync_state,6,reopened_at,timestamp with time zone,timestamptz,,YES,
+cruise_sync_state,7,reopened_by,uuid,uuid,,YES,
+offering,11,requires_reservation,boolean,bool,,NO,
+payment_reconciliation,11,resolved_at,timestamp with time zone,timestamptz,,YES,
+offline_event_inbox,21,resolved_at,timestamp with time zone,timestamptz,,YES,
+payment_reconciliation,10,resolved_by,uuid,uuid,,YES,
+offline_event_inbox,20,resolved_by,uuid,uuid,,YES,
+catalog_event,3,resource_id,uuid,uuid,,NO,
+catalog_event,2,resource_type,text,text,,NO,
+supplier_menu,16,retired_at,timestamp with time zone,timestamptz,,YES,
+supplier_menu,15,retired_by,uuid,uuid,,YES,
+weather_bulletin,19,retracted_at,timestamp with time zone,timestamptz,,YES,
+cruise,9,return_at,timestamp with time zone,timestamptz,,NO,
+shore_offering_terms,6,return_transfer_minutes,integer,int4,,YES,
+cruise_sync_audit_event,8,review_id,uuid,uuid,,YES,
+cruise_review_event,5,reviewed_revision,bigint,int8,,NO,
+identity_write_lock,2,revision,bigint,int8,,NO,
+catalog_event,7,revision,bigint,int8,,NO,
+passenger_qr_credential,10,revoked_at,timestamp with time zone,timestamptz,,YES,
+offline_session,16,revoked_at,timestamp with time zone,timestamptz,,YES,
+cruise_manager,8,revoked_at,timestamp with time zone,timestamptz,,YES,
+pos_device_credential,9,revoked_at,timestamp with time zone,timestamptz,,YES,
+cruise_manager,9,revoked_by,uuid,uuid,,YES,
+booking_room,10,room_price_snapshot_vnd,bigint,int8,,NO,
+cruise_cabin_price,4,room_price_vnd,bigint,int8,,NO,
+cruise_cabin,8,room_price_vnd,bigint,int8,,YES,
+booking,9,room_total_vnd,bigint,int8,,NO,
+cruise_leg,15,route_effective_from_snapshot,date,date,,YES,
+cruise_leg,16,route_effective_to_snapshot,date,date,,YES,
+cruise_leg,8,route_leg_version_id,uuid,uuid,,YES,
+cruise_leg,18,route_model_version_id_snapshot,uuid,uuid,,YES,
+cruise_leg,17,route_ship_id_snapshot,uuid,uuid,,YES,
+cruise,11,sale_close_at,timestamp with time zone,timestamptz,,NO,
+cruise,10,sale_open_at,timestamp with time zone,timestamptz,,NO,
+ship_model_version_asset,4,scene_node_count,integer,int4,,NO,
+email_notification_outbox,12,sent_at,timestamp with time zone,timestamptz,,YES,
+cruise_leg,3,seq,integer,int4,,NO,
+cruise_port,3,seq,integer,int4,,NO,
+offering_window,5,seq,integer,int4,,NO,
+inspection_checklist_template_item,6,seq,integer,int4,,NO,
+booking_package_snapshot,4,service_package_id,uuid,uuid,,NO,
+booking,5,service_package_id,uuid,uuid,,NO,
+offline_event_inbox,3,session_id,uuid,uuid,,YES,
+supplier_settlement_line,2,settlement_id,uuid,uuid,,NO,
+supplier_settlement_payment,2,settlement_id,uuid,uuid,,NO,
+pos_placement,4,ship_area_id,uuid,uuid,,NO,
+offering_placement,4,ship_area_id,uuid,uuid,,YES,
+fleet_maintenance_block,5,ship_area_id,uuid,uuid,,YES,
+cruise_offering,24,ship_area_id_snapshot,uuid,uuid,,YES,
+cruise_cabin,3,ship_cabin_id,uuid,uuid,,NO,
+fleet_maintenance_block,4,ship_cabin_id,uuid,uuid,,YES,
+cruise_cabin,10,ship_id,uuid,uuid,,NO,
+service_usage_event,12,ship_id,uuid,uuid,,NO,
+fleet_maintenance_block,2,ship_id,uuid,uuid,,NO,
+pos_device,2,ship_id,uuid,uuid,,NO,
+pos_device_offering_scope,2,ship_id,uuid,uuid,,NO,
+ship_area,2,ship_id,uuid,uuid,,NO,
+ship_cabin,2,ship_id,uuid,uuid,,NO,
+ship_manager_assignment,2,ship_id,uuid,uuid,,NO,
+offline_operational_snapshot,3,ship_id,uuid,uuid,,NO,
+pos_device_credential,3,ship_id,uuid,uuid,,NO,
+pos_placement,3,ship_id,uuid,uuid,,NO,
+ship_inspection,3,ship_id,uuid,uuid,,NO,
+cruise,4,ship_id,uuid,uuid,,NO,
+offering_placement,3,ship_id,uuid,uuid,,YES,
+route_leg_version,5,ship_id,uuid,uuid,,YES,
+route_leg_version,4,ship_model_version_id,uuid,uuid,,YES,
+cruise_port,8,ship_port_fee_vnd,bigint,int8,,NO,
+cruise_offering,17,shore_terms_snapshot,jsonb,jsonb,,YES,
+supplier_contract,6,signed_on,date,date,,YES,
+offline_event_inbox,11,snapshot_id,uuid,uuid,,YES,
+offline_session,12,snapshot_id,uuid,uuid,,YES,
+activity_attendance,15,snapshot_id,uuid,uuid,,YES,
+service_usage_event,17,snapshot_id,uuid,uuid,,YES,
+offline_operational_snapshot,8,snapshot_version,bigint,int8,,NO,
+supplier_menu_item,7,sort_order,integer,int4,,NO,
+cruise_sync_audit_event,7,source_id,uuid,uuid,,YES,
+supplier_settlement_line,4,source_ref_id,uuid,uuid,,YES,
+cruise,28,started_by,uuid,uuid,,YES,
+fleet_maintenance_block,6,starts_at,timestamp with time zone,timestamptz,,NO,
+offering_window,6,starts_at,timestamp with time zone,timestamptz,,NO,
+cruise_template_version,6,stops_json,jsonb,jsonb,,NO,
+supplier_contract,13,submitted_at,timestamp with time zone,timestamptz,,YES,
+cruise_cost,14,submitted_at,timestamp with time zone,timestamptz,,YES,
+cruise,20,submitted_at,timestamp with time zone,timestamptz,,YES,
+supplier_contract,12,submitted_by,uuid,uuid,,YES,
+cruise_cost,13,submitted_by,uuid,uuid,,YES,
+cruise,19,submitted_by,uuid,uuid,,YES,
+supplier_capability,1,supplier_id,uuid,uuid,,NO,
+product,2,supplier_id,uuid,uuid,,NO,
+supplier_account,2,supplier_id,uuid,uuid,,NO,
+supplier_contract,2,supplier_id,uuid,uuid,,NO,
+supplier_menu,2,supplier_id,uuid,uuid,,NO,
+supplier_team,2,supplier_id,uuid,uuid,,NO,
+contract_offering,3,supplier_id,uuid,uuid,,NO,
+supplier_menu_item,3,supplier_id,uuid,uuid,,NO,
+cruise_team,4,supplier_id,uuid,uuid,,NO,
+supplier_settlement,4,supplier_id,uuid,uuid,,NO,
+booking_offering_snapshot,5,supplier_id,uuid,uuid,,NO,
+shore_trip_confirmation,5,supplier_id,uuid,uuid,,NO,
+offering,2,supplier_id,uuid,uuid,,YES,
+cruise_offering,6,supplier_id,uuid,uuid,,YES,
+service_usage_event,8,supplier_id,uuid,uuid,,YES,
+booking_offering_snapshot,16,supplier_payable_total_vnd,bigint,int8,,NO,
+booking_package_snapshot,9,supplier_payable_unit_snapshot_vnd,bigint,int8,,NO,
+booking_offering_snapshot,12,supplier_payable_unit_vnd,bigint,int8,,NO,
+service_package,7,supplier_payable_unit_vnd,bigint,int8,,NO,
+cruise_team,5,supplier_team_id,uuid,uuid,,NO,
+identity_verification_challenge,4,target_ref_id,uuid,uuid,,YES,
+cruise_template_version,2,template_id,uuid,uuid,,NO,
+inspection_checklist_template_item,2,template_id,uuid,uuid,,NO,
+cruise,6,template_id,uuid,uuid,,YES,
+cruise,7,template_snapshot,jsonb,jsonb,,YES,
+cruise,25,template_version_id,uuid,uuid,,YES,
+supplier_contract,8,terms,text,text,,YES,
+cruise_leg,7,to_port_id,uuid,uuid,,NO,
+cruise_leg,5,to_stop_id,uuid,uuid,,NO,
+booking,11,total_amount_vnd,bigint,int8,,NO,
+cruise_team,10,total_cost_vnd,bigint,int8,,NO,
+shore_offering_terms,8,total_duration_minutes,integer,int4,,YES,
+payment_provider_event,11,transaction_at,timestamp with time zone,timestamptz,,YES,
+booking_package_snapshot,7,unit_price_snapshot_vnd,bigint,int8,,NO,
+service_package,5,unit_price_vnd,bigint,int8,,NO,
+booking_offering_snapshot,9,unit_price_vnd,bigint,int8,,NO,
+cabin_type,10,updated_by,uuid,uuid,,NO,
+cruise_template,11,updated_by,uuid,uuid,,NO,
+pos_device,11,updated_by,uuid,uuid,,NO,
+ship_cabin,11,updated_by,uuid,uuid,,NO,
+supplier_menu,11,updated_by,uuid,uuid,,NO,
+ship,12,updated_by,uuid,uuid,,NO,
+fleet_maintenance_block,13,updated_by,uuid,uuid,,NO,
+offering,14,updated_by,uuid,uuid,,NO,
+contract_offering,15,updated_by,uuid,uuid,,NO,
+shore_offering_terms,16,updated_by,uuid,uuid,,NO,
+supplier_contract,16,updated_by,uuid,uuid,,NO,
+supplier_team,18,updated_by,uuid,uuid,,NO,
+cruise,23,updated_by,uuid,uuid,,NO,
+ship_inspection,5,updated_by,uuid,uuid,,NO,
+cruise_cabin_price,7,updated_by,uuid,uuid,,NO,
+ship_area,8,updated_by,uuid,uuid,,NO,
+offering_placement,9,updated_by,uuid,uuid,,NO,
+product,9,updated_by,uuid,uuid,,NO,
+supplier,12,updated_by,uuid,uuid,,YES,
+port,16,updated_by,uuid,uuid,,YES,
+ship_model,7,updated_by,uuid,uuid,,YES,
+offline_session,15,upload_valid_until,timestamp with time zone,timestamptz,,YES,
+service_usage_item,2,usage_event_id,uuid,uuid,,NO,
+service_usage_reversal,2,usage_event_id,uuid,uuid,,NO,
+fleet_capability,1,user_id,uuid,uuid,,NO,
+passenger_profile,1,user_id,uuid,uuid,,NO,
+supplier_account,1,user_id,uuid,uuid,,NO,
+identity_verification_challenge,2,user_id,uuid,uuid,,NO,
+user_invite,2,user_id,uuid,uuid,,NO,
+cruise_team,11,valid_from,date,date,,NO,
+supplier_contract,4,valid_from,date,date,,NO,
+passenger_entitlement,8,valid_from,timestamp with time zone,timestamptz,,NO,
+cruise_team,12,valid_to,date,date,,NO,
+supplier_contract,5,valid_to,date,date,,NO,
+passenger_entitlement,9,valid_to,timestamp with time zone,timestamptz,,NO,
+identity_verification_challenge,12,verified_at,timestamp with time zone,timestamptz,,YES,
+booking_passenger_account_link,13,verified_at,timestamp with time zone,timestamptz,,YES,
+cruise_cost,16,verified_at,timestamp with time zone,timestamptz,,YES,
+ship_model_version_asset,5,verified_by,uuid,uuid,,NO,
+cruise_cost,15,verified_by,uuid,uuid,,YES,
+supplier_team,12,version,integer,int4,,NO,
+cruise_template_version,3,version,integer,int4,,NO,
+inspection_checklist_template,3,version,integer,int4,,NO,
+ship_model_version,3,version,integer,int4,,NO,
+supplier_menu,4,version,integer,int4,,NO,
+route_leg_version,6,version,integer,int4,,NO,
+weather_alert,6,weather_bulletin_id,uuid,uuid,,YES,
+weather_alert,5,weather_reference_id,uuid,uuid,,YES,
+weather_review,6,weather_reference_id,uuid,uuid,,YES,

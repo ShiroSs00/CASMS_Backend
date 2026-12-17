@@ -240,6 +240,10 @@ class CruiseOfferingMapping {
     @Column(name = "offering_capacity_limit") private Integer offeringCapacityLimit;
     @Column(name = "coverage_mode", nullable = false, length = 24) private String coverageMode;
     @JdbcTypeCode(SqlTypes.JSON) @Column(name = "shore_terms_snapshot") private JsonNode shoreTermsSnapshot;
+    @Column(name = "availability_mode_snapshot", length = 32) private String availabilityModeSnapshot;
+    @Column(name = "availability_timezone_snapshot", length = 64) private String availabilityTimezoneSnapshot;
+    @JdbcTypeCode(SqlTypes.JSON) @Column(name = "availability_windows_snapshot") private JsonNode availabilityWindowsSnapshot;
+    @Column(name = "availability_summary_snapshot", length = 1000) private String availabilitySummarySnapshot;
     @Column(name = "frozen", nullable = false) private boolean frozen;
     @Column(name = "created_by", nullable = false) private UUID createdBy;
     @Column(name = "created_at", nullable = false) private Instant createdAt;

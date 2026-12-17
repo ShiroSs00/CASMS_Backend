@@ -1,0 +1,82 @@
+{
+  "reference_v1_v39": {
+    "tables": {
+      "count": 98,
+      "sha256": "89aae219f452e790b33cff10634ca7255f00b6e2c4fc79233005ec8bf48b16b4"
+    },
+    "columns": {
+      "count": 1194,
+      "sha256": "c8fc6922fba6dc135eb672d5a71d723a6d8b94a519f651665f46a39724028bc4"
+    },
+    "constraints": {
+      "count": 948,
+      "sha256": "cb390d64c986650acf4c7a23c6df8f0e5f6e85919e751c9d0641efc7ec0a076f"
+    },
+    "indexes": {
+      "count": 286,
+      "sha256": "e6d65fa9c0d3ca00999c0f21b4ab130ac17b1161454b7691ec2ef5dde0a193a7"
+    },
+    "triggers": {
+      "count": 170,
+      "sha256": "b8b849ebf227e8fb7a110b28ac37d5e978d0965b803034894cb45f17975a38b5"
+    },
+    "functions": {
+      "count": 80,
+      "sha256": "4603ba033f2ab62730db51499b3aaa7808eb7f7cfb8ff4459f17272328cca868"
+    },
+    "views": {
+      "count": 0,
+      "sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+    },
+    "sequences": {
+      "count": 0,
+      "sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+    },
+    "privileges": {
+      "count": 991,
+      "sha256": "c86f88684d8dba039086195a8b0476cca705e4ae13c8035960e0a665337b6d38"
+    }
+  },
+  "baseline_b39": {
+    "tables": {
+      "count": 98,
+      "sha256": "89aae219f452e790b33cff10634ca7255f00b6e2c4fc79233005ec8bf48b16b4"
+    },
+    "columns": {
+      "count": 1194,
+      "sha256": "c8fc6922fba6dc135eb672d5a71d723a6d8b94a519f651665f46a39724028bc4"
+    },
+    "constraints": {
+      "count": 948,
+      "sha256": "cb390d64c986650acf4c7a23c6df8f0e5f6e85919e751c9d0641efc7ec0a076f"
+    },
+    "indexes": {
+      "count": 286,
+      "sha256": "e6d65fa9c0d3ca00999c0f21b4ab130ac17b1161454b7691ec2ef5dde0a193a7"
+    },
+    "triggers": {
+      "count": 170,
+      "sha256": "b8b849ebf227e8fb7a110b28ac37d5e978d0965b803034894cb45f17975a38b5"
+    },
+    "functions": {
+      "count": 80,
+      "sha256": "4603ba033f2ab62730db51499b3aaa7808eb7f7cfb8ff4459f17272328cca868"
+    },
+    "views": {
+      "count": 0,
+      "sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+    },
+    "sequences": {
+      "count": 0,
+      "sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+    },
+    "privileges": {
+      "count": 991,
+      "sha256": "c86f88684d8dba039086195a8b0476cca705e4ae13c8035960e0a665337b6d38"
+    }
+  },
+  "equivalent": true,
+  "overall_reference_sha256": "070df046af211afb008159a3f002a06c31a02d5454aa328f1be2bcc94df2c6fc",
+  "overall_baseline_sha256": "070df046af211afb008159a3f002a06c31a02d5454aa328f1be2bcc94df2c6fc",
+  "diffs": {}
+}

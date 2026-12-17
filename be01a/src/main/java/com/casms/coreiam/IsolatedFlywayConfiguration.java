@@ -254,9 +254,11 @@ class IsolatedFlywayConfiguration {
         try (var ps = connection.prepareStatement("""
                 SELECT count(*) FROM public.flyway_schema_history
                 WHERE success = false
-                   OR version IS NULL
-                   OR version !~ '^[0-9]+$'
-                   OR CAST(version AS integer) > 100
+                   OR (type <> 'SCHEMA' AND (
+                        version IS NULL
+                        OR version !~ '^[0-9]+$'
+                        OR CAST(version AS integer) > 100
+                   ))
                 """);
                 var rs = ps.executeQuery()) {
             if (rs.next() && rs.getLong(1) > 0) {

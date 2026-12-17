@@ -42,9 +42,14 @@ class PostgresIamTest {
     void validatesMigrationOnSecondRunAndUsesPostgres17() {
         assertThat(jdbc.queryForObject("show server_version_num", Integer.class) / 10000).isEqualTo(17);
         assertThat(jdbc.queryForObject("select current_user", String.class)).isEqualTo("casms_be01a_runtime");
-        assertThat(jdbc.queryForObject("""
-            select count(*) from public.flyway_schema_history where success and version in ('1', '2', '3', '4')
-            """, Integer.class)).isEqualTo(4);
+        boolean isBaselineLineage = Boolean.TRUE.equals(jdbc.queryForObject("""
+            select exists (select 1 from public.flyway_schema_history where success and type = 'SQL_BASELINE' and version ~ '^[0-9]+$' and CAST(version AS integer) >= 39)
+            """, Boolean.class));
+        if (!isBaselineLineage) {
+            assertThat(jdbc.queryForObject("""
+                select count(*) from public.flyway_schema_history where success and version in ('1', '2', '3', '4')
+                """, Integer.class)).isEqualTo(4);
+        }
         flyway.validate();
         assertThat(flyway.migrate().migrationsExecuted).isZero();
         assertThat(jdbc.queryForObject("""

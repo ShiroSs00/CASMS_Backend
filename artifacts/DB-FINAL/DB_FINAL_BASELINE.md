@@ -1,0 +1,21 @@
+# DB-FINAL + SC-01 Authoritative Baseline Record
+
+- **Repository**: `ShiroSs00/CASMS_Backend`
+- **Canonical Module**: `be01a/` (`com.casms:casms-be01a`, Java 21, Spring Boot 3.3.4, PostgreSQL 17.12, Flyway 10.10.0)
+- **Starting `origin/main` SHA**: `a6f32909b6bac41b871ee5eeba02f92242176367` (BE-FINAL-02, PR #112)
+- **Feature Branch**: `refactor/db-final-sc01-normalization`
+- **Starting Schema**: `V1–V37`, 96 base tables, 292 HTTP operations, 113 regression tests
+- **Final Frozen Schema**: `V1–V40` (Historical) / `B40` (Consolidated Baseline), **98 base tables**, **1194 columns**, **948 constraints**, **286 indexes**, **170 triggers**, **80 functions**, **991 grants**
+- **Final Runtime API Operations**: **305 HTTP operations** (292 V37 baseline + 13 approved SC-01 extensions, 100% OpenAPI & Sequence parity)
+- **Final Regression Suite**: **117 tests** across 30 test classes (113 original + 4 comprehensive SC-BE01..08 & DB-FINAL tests)
+- **Preserved Historical Checksums (`V1–V37` untouched)**:
+  - `V34`: `-778497501`
+  - `V35`: `813499695`
+  - `V36`: `85799347`
+  - `V37`: `1915952179`
+- **New Additive Migrations & Baseline**:
+  - `V38__sc01_structured_availability_and_discovery.sql`: `1114963463`
+  - `V39__sc01_route_estimation_and_weather_monitoring.sql`: `-970262478`
+  - `V40__db_final_normalization.sql`: `1599030047`
+  - `B40__casms_core_baseline.sql` (`SQL_BASELINE`): `-79344254`
+- **Catalog Semantic Equivalence SHA-256**: `070df046af211afb008159a3f002a06c31a02d5454aa328f1be2bcc94df2c6fc` (`EQUIVALENT: true`)

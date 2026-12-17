@@ -146,6 +146,11 @@ class FleetApi {
         return ships.modelBinding(actor, id);
     }
 
+    @GetMapping("/ships/{id}/model-cabin-candidates")
+    java.util.List<ModelCabinCandidate> modelCabinCandidates(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id) {
+        return ships.modelCabinCandidates(actor, id);
+    }
+
     @GetMapping("/ships/{id}/maintenance-blocks")
     List<MaintenanceBlock> maintenanceBlocks(@AuthenticationPrincipal CorePrincipal actor,
                                              @PathVariable UUID id,
@@ -274,6 +279,11 @@ class FleetApi {
     void deleteOfferingPlacement(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id,
                                  @PathVariable UUID placementId) {
         locations.deleteOnboardPlacement(actor, id, placementId);
+    }
+
+    @GetMapping("/pos-device-types")
+    java.util.List<DeviceTypeReference> posDeviceTypes(@AuthenticationPrincipal CorePrincipal actor) {
+        return devices.deviceTypeReferences(actor);
     }
 
     @GetMapping("/ships/{id}/pos-devices")

@@ -13,6 +13,7 @@ final class FleetDtos {
     enum DeviceStatus { ACTIVE, INACTIVE, RETIRED }
     enum MaintenanceScope { SHIP, CABIN, AREA }
     enum MaintenanceStatus { SCHEDULED, CANCELLED }
+    enum AvailabilityMode { UNCONFIGURED, FIXED_DAILY_WINDOWS, UNRESTRICTED_DAILY, PROGRAM_DETERMINED }
     enum Capability {
         FLEET_MODEL_PROVISION, FLEET_MODEL_VERSION, SHIP_PROVISION, SHIP_MANAGER_ASSIGN,
         SHIP_MANAGER_REASSIGN, SHIP_DECOMMISSION
@@ -40,13 +41,25 @@ final class FleetDtos {
     record BinaryAsset(String assetReference, String sha256, String mimeType, long byteLength, byte[] content) {}
 
     record ShipCreate(String code, String name, UUID modelVersionId, String registrationNumber,
-                      String registrationCountry, Integer operatingCapacity, UUID managerUserId, String reason) {}
-    record ShipPatch(String name, Integer operatingCapacity, ShipOperationalStatus status, Long revision) {}
+                      String registrationCountry, Integer operatingCapacity, UUID managerUserId, String reason,
+                      BigDecimal cruisingSpeedKnots, String cruisingSpeedSource) {
+        ShipCreate(String code, String name, UUID modelVersionId, String registrationNumber,
+                   String registrationCountry, Integer operatingCapacity, UUID managerUserId, String reason) {
+            this(code, name, modelVersionId, registrationNumber, registrationCountry, operatingCapacity, managerUserId, reason, null, null);
+        }
+    }
+    record ShipPatch(String name, Integer operatingCapacity, ShipOperationalStatus status, Long revision,
+                     BigDecimal cruisingSpeedKnots, String cruisingSpeedSource) {
+        ShipPatch(String name, Integer operatingCapacity, ShipOperationalStatus status, Long revision) {
+            this(name, operatingCapacity, status, revision, null, null);
+        }
+    }
     record ManagerChange(UUID managerUserId, String reason, Long revision) {}
     record Decommission(String reason, Long revision) {}
     record AreaPatch(Integer operatingCapacity, AreaStatus status, Long revision, Boolean exclusiveOccupancy) {}
     record Ship(UUID id, String code, String name, UUID modelVersionId, String registrationNumber,
-                String registrationCountry, int operatingCapacity, String status, long revision, String decommissionReason) {}
+                String registrationCountry, int operatingCapacity, String status, long revision, String decommissionReason,
+                BigDecimal cruisingSpeedKnots, String cruisingSpeedSource) {}
     record Area(UUID id, UUID shipId, UUID modelVersionId, UUID modelAreaId, String code, String deckCode,
                 String name, AreaType areaType, Integer operatingCapacity, AreaStatus status, long revision) {}
     record AreaDetail(UUID id, UUID shipId, UUID modelVersionId, UUID modelAreaId, String code, String deckCode,
@@ -80,19 +93,46 @@ final class FleetDtos {
     record Assignment(UUID id, UUID shipId, UUID managerUserId, UUID assignedBy, Instant assignedAt, Instant effectiveFrom,
                       Instant effectiveTo, String assignmentStatus, String reason, UUID endedBy) {}
 
+    record DailyAvailabilityWindow(String startTime, String endTime, Boolean overnight, List<String> daysOfWeek) {}
+    record ImpactedDraftWindow(UUID cruiseId, String cruiseCode, String cruiseTitle, String cruiseStatus,
+                               UUID cruiseOfferingId, UUID windowId, Instant startsAt, Instant endsAt,
+                               String issueCode, String explanation) {}
+    record ModelCabinCandidate(String modelCabinCode, String name, String deckCode,
+                               boolean bound, UUID boundShipCabinId, String boundPhysicalCode,
+                               UUID boundCabinTypeId, String boundStatus) {}
+    record DeviceTypeReference(String code, String displayName, String description) {}
+
     record PortCreate(String code, String name, String countryCode) {}
     record DestinationCreate(String code, String name, String details) {}
     record Port(UUID id, String code, String name, String countryCode) {}
     record Destination(UUID id, UUID portId, String code, String name, String details) {}
     record ShoreLocation(UUID portId, UUID destinationId, String operatingConditions) {}
-    record OnboardPlacement(UUID offeringId, UUID modelVersionId, UUID shipAreaId, String operatingConditions) {}
-    record PlacementPatch(String operatingConditions, Long revision) {}
+    record OnboardPlacement(UUID offeringId, UUID modelVersionId, UUID shipAreaId, String operatingConditions,
+                            AvailabilityMode availabilityMode, String availabilityTimezone,
+                            List<DailyAvailabilityWindow> availabilityWindows, String availabilityNotes) {
+        OnboardPlacement(UUID offeringId, UUID modelVersionId, UUID shipAreaId, String operatingConditions) {
+            this(offeringId, modelVersionId, shipAreaId, operatingConditions, null, null, null, null);
+        }
+    }
+    record PlacementPatch(String operatingConditions, Long revision,
+                          AvailabilityMode availabilityMode, String availabilityTimezone,
+                          List<DailyAvailabilityWindow> availabilityWindows, String availabilityNotes) {
+        PlacementPatch(String operatingConditions, Long revision) {
+            this(operatingConditions, revision, null, null, null, null);
+        }
+    }
     record PlacementRetire(Long revision) {}
     record Location(UUID id, UUID offeringId, UUID shipId, UUID shipAreaId, UUID portId, UUID destinationId,
-                    String operatingConditions, boolean operationallyEligible) {}
+                    String operatingConditions, boolean operationallyEligible,
+                    AvailabilityMode availabilityMode, String availabilityTimezone,
+                    List<DailyAvailabilityWindow> availabilityWindows, String availabilityNotes,
+                    String availabilitySummary) {}
     record PlacementDetail(UUID id, UUID offeringId, UUID shipId, UUID shipAreaId, UUID portId, UUID destinationId,
                            String operatingConditions, String status, long revision, boolean operationallyEligible,
-                           List<UUID> affectedCruiseIds, long affectedWindowCount, long affectedPosCount) {}
+                           List<UUID> affectedCruiseIds, long affectedWindowCount, long affectedPosCount,
+                           AvailabilityMode availabilityMode, String availabilityTimezone,
+                           List<DailyAvailabilityWindow> availabilityWindows, String availabilityNotes,
+                           String availabilitySummary, List<ImpactedDraftWindow> impactedDraftWindows) {}
 
     record DeviceCreate(String code, String serialNumber, String deviceType, String deviceModel) {}
     record DevicePatch(DeviceStatus status, Long revision) {}

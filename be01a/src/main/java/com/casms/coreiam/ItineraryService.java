@@ -18,6 +18,7 @@ import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -263,6 +264,9 @@ class ItineraryService {
         if (actor.role() == SUPPLIER) {
             UUID supId = store.own(actor);
             store.one("SELECT id FROM casms_core.cruise WHERE id = ?", cruiseId);
+            if (!supplierHasLegitimateCruiseContext(supId, cruiseId)) {
+                throw error(FORBIDDEN);
+            }
             return store.jdbc.queryForList("""
                     SELECT * FROM casms_core.shore_trip_confirmation
                     WHERE cruise_id = ? AND supplier_id = ?
@@ -274,6 +278,190 @@ class ItineraryService {
                 SELECT * FROM casms_core.shore_trip_confirmation
                 WHERE cruise_id = ? ORDER BY confirmed_starts_at ASC, id ASC
                 """, cruiseId).stream().map(this::toShoreConfirmation).toList();
+    }
+
+    private boolean supplierHasLegitimateCruiseContext(UUID supplierId, UUID cruiseId) {
+        return Boolean.TRUE.equals(store.jdbc.queryForObject("""
+                SELECT EXISTS (
+                    SELECT 1 FROM casms_core.cruise_offering co WHERE co.cruise_id = ? AND co.supplier_id = ?
+                ) OR EXISTS (
+                    SELECT 1 FROM casms_core.shore_trip_confirmation stc WHERE stc.cruise_id = ? AND stc.supplier_id = ?
+                ) OR EXISTS (
+                    SELECT 1 FROM casms_core.cruise_team ct WHERE ct.cruise_id = ? AND ct.supplier_id = ?
+                )
+                """, Boolean.class, cruiseId, supplierId, cruiseId, supplierId, cruiseId, supplierId));
+    }
+
+    /**
+     * SC-BE03: Closes SUPPLIER_CRUISE_DISCOVERY_CONTRACT_GAP.
+     * Exposes ONLY cruises where the authenticated supplier has an existing verified supply context
+     * (cruise_offering, shore_trip_confirmation, or cruise_team). Never exposes unrelated draft cruises,
+     * internal cost/profit, other suppliers' commercial terms, or passenger PII.
+     */
+    @Transactional(readOnly = true)
+    SupplierScopedCruiseDiscoveryPage listSupplierScopedCruises(
+            CorePrincipal actor, String statusFilter, String q, int page, int size) {
+        UUID supId = store.own(actor);
+        int safePage = Math.max(0, page);
+        int safeSize = Math.min(100, Math.max(1, size));
+
+        StringBuilder where = new StringBuilder("""
+                WHERE (
+                    EXISTS (SELECT 1 FROM casms_core.cruise_offering co WHERE co.cruise_id = c.id AND co.supplier_id = ?)
+                    OR EXISTS (SELECT 1 FROM casms_core.shore_trip_confirmation stc WHERE stc.cruise_id = c.id AND stc.supplier_id = ?)
+                    OR EXISTS (SELECT 1 FROM casms_core.cruise_team ct WHERE ct.cruise_id = c.id AND ct.supplier_id = ?)
+                )
+                """);
+        List<Object> params = new ArrayList<>(List.of(supId, supId, supId));
+        if (statusFilter != null && !statusFilter.isBlank()) {
+            where.append(" AND c.status = ?");
+            params.add(statusFilter.trim().toUpperCase(Locale.ROOT));
+        }
+        if (q != null && !q.isBlank()) {
+            where.append(" AND (lower(c.code) LIKE ? OR lower(c.title) LIKE ?)");
+            String like = "%" + q.trim().toLowerCase(Locale.ROOT) + "%";
+            params.add(like);
+            params.add(like);
+        }
+
+        long total = store.jdbc.queryForObject(
+                "SELECT count(*) FROM casms_core.cruise c " + where, Long.class, params.toArray());
+
+        List<Object> pageParams = new ArrayList<>(params);
+        pageParams.add(safeSize);
+        pageParams.add((long) safePage * safeSize);
+        var cruises = store.jdbc.queryForList("""
+                SELECT c.id, c.code, c.title, c.status, c.departure_at, c.return_at
+                FROM casms_core.cruise c
+                """ + where + " ORDER BY c.departure_at ASC, c.id ASC LIMIT ? OFFSET ?", pageParams.toArray());
+
+        List<SupplierScopedCruiseDiscoveryItem> items = new ArrayList<>();
+        for (var c : cruises) {
+            UUID cid = uuid(c, "id");
+            String cStatus = string(c, "status");
+            var stops = store.jdbc.queryForList("""
+                    SELECT cp.id AS cruise_port_id, cp.seq, cp.port_id, p.code AS port_code, p.name AS port_name,
+                           cp.arrival_at, cp.earliest_disembark_at, cp.all_aboard_deadline_at,
+                           cp.departure_at, cp.shore_access_applicable
+                    FROM casms_core.cruise_port cp
+                    JOIN casms_core.port p ON p.id = cp.port_id
+                    WHERE cp.cruise_id = ?
+                    ORDER BY cp.seq ASC
+                    """, cid).stream().map(s -> new SupplierScopedStopView(
+                    uuid(s, "cruise_port_id"), integer(s, "seq"), uuid(s, "port_id"),
+                    string(s, "port_code"), string(s, "port_name"),
+                    instant(s, "arrival_at"), instantOrNull(s, "earliest_disembark_at"),
+                    instantOrNull(s, "all_aboard_deadline_at"), instant(s, "departure_at"),
+                    Boolean.TRUE.equals(s.get("shore_access_applicable")))).toList();
+
+            var stopPortIds = stops.stream().map(SupplierScopedStopView::portId).distinct().toList();
+            List<SupplierScopedOfferingRef> ownOfferings = stopPortIds.isEmpty() ? List.of()
+                    : store.jdbc.queryForList("""
+                            SELECT DISTINCT o.id AS offering_id, o.code AS offering_code, o.name AS offering_name,
+                                   op.id AS placement_id, op.destination_id, d.port_id,
+                                   o.capacity, o.duration_minutes
+                            FROM casms_core.offering o
+                            JOIN casms_core.offering_placement op ON op.offering_id = o.id
+                                AND op.destination_id IS NOT NULL AND op.status = 'ACTIVE'
+                            JOIN casms_core.destination d ON d.id = op.destination_id
+                            WHERE o.supplier_id = ? AND o.status = 'ACTIVE'
+                              AND o.location_type = 'ONSHORE' AND o.kind = 'ACTIVITY'
+                              AND d.port_id IN (SELECT cp.port_id FROM casms_core.cruise_port cp WHERE cp.cruise_id = ?)
+                            ORDER BY o.code ASC
+                            """, supId, cid).stream().map(o -> new SupplierScopedOfferingRef(
+                            uuid(o, "offering_id"), string(o, "offering_code"), string(o, "offering_name"),
+                            uuid(o, "placement_id"), uuid(o, "destination_id"), uuid(o, "port_id"),
+                            intOrNull(o, "capacity"), intOrNull(o, "duration_minutes"))).toList();
+
+            var confs = store.jdbc.queryForList("""
+                    SELECT * FROM casms_core.shore_trip_confirmation
+                    WHERE cruise_id = ? AND supplier_id = ?
+                    ORDER BY confirmed_starts_at ASC, id ASC
+                    """, cid, supId).stream().map(this::toShoreConfirmation).toList();
+
+            List<String> actions = new ArrayList<>();
+            if ("DRAFT".equals(cStatus) && !ownOfferings.isEmpty()) {
+                actions.add("CAN_CONFIRM");
+            }
+            if ("DRAFT".equals(cStatus) && confs.stream().anyMatch(x -> "CONFIRMED".equals(x.status()))) {
+                actions.add("CAN_REVOKE");
+            }
+            items.add(new SupplierScopedCruiseDiscoveryItem(
+                    cid, string(c, "code"), string(c, "title"), cStatus,
+                    instant(c, "departure_at"), instant(c, "return_at"),
+                    stops, ownOfferings, confs, List.copyOf(actions)));
+        }
+        return new SupplierScopedCruiseDiscoveryPage(List.copyOf(items), total, safePage, safeSize);
+    }
+
+    /**
+     * SC-BE03: Non-circular shore confirmation candidate discovery for OPS, CM, and assigned ASM.
+     * Surfaces eligible shore offerings at a stop even BEFORE a shore_trip_confirmation exists,
+     * explicitly flagging confirmationRequired=true when general availability does not cover the stop.
+     */
+    @Transactional(readOnly = true)
+    List<ShoreConfirmationCandidateView> listShoreConfirmationCandidates(
+            CorePrincipal actor, UUID cruiseId, UUID stopId) {
+        store.authorize(actor, OPERATIONS_MANAGER, CRUISE_MANAGER, ACTIVITY_SERVICE_MANAGER);
+        authorizeCruiseRead(actor, cruiseId);
+        if (actor.role() == ACTIVITY_SERVICE_MANAGER) {
+            boolean assigned = Boolean.TRUE.equals(store.jdbc.queryForObject("""
+                    SELECT EXISTS (
+                        SELECT 1 FROM casms_core.cruise_manager
+                        WHERE cruise_id = ? AND manager_user_id = ?
+                          AND assignment_type = 'ACTIVITY_SERVICE_MANAGER' AND active = true
+                    )
+                    """, Boolean.class, cruiseId, actor.id()));
+            if (!assigned) throw error(FORBIDDEN);
+        }
+        var stop = store.one("SELECT * FROM casms_core.cruise_port WHERE id = ? AND cruise_id = ?", stopId, cruiseId);
+        UUID stopPortId = uuid(stop, "port_id");
+        Instant earliestDisembark = instantOrNull(stop, "earliest_disembark_at");
+        Instant allAboard = instantOrNull(stop, "all_aboard_deadline_at");
+
+        var rows = store.jdbc.queryForList("""
+                SELECT DISTINCT o.id AS offering_id, o.code AS offering_code, o.name AS offering_name,
+                       o.supplier_id, s.name AS supplier_name,
+                       op.id AS placement_id, op.destination_id, d.port_id,
+                       o.capacity, o.duration_minutes,
+                       st.availability_windows_json::text AS avail_text
+                FROM casms_core.offering o
+                JOIN casms_core.supplier s ON s.id = o.supplier_id AND s.status = 'ACTIVE'
+                JOIN casms_core.supplier_capability sc ON sc.supplier_id = s.id AND sc.capability = 'SHORE_ACTIVITY'
+                JOIN casms_core.offering_placement op ON op.offering_id = o.id
+                    AND op.destination_id IS NOT NULL AND op.status = 'ACTIVE'
+                JOIN casms_core.destination d ON d.id = op.destination_id AND d.port_id = ?
+                LEFT JOIN casms_core.shore_offering_terms st ON st.offering_id = o.id
+                WHERE o.status = 'ACTIVE' AND o.location_type = 'ONSHORE' AND o.kind = 'ACTIVITY'
+                  AND EXISTS (
+                      SELECT 1 FROM casms_core.contract_offering co
+                      JOIN casms_core.supplier_contract k ON k.id = co.contract_id
+                      WHERE co.offering_id = o.id AND co.supplier_id = o.supplier_id
+                        AND co.status = 'APPROVED' AND k.status = 'ACTIVE'
+                  )
+                ORDER BY o.code ASC, op.id ASC
+                """, stopPortId);
+
+        List<ShoreConfirmationCandidateView> out = new ArrayList<>();
+        for (var r : rows) {
+            UUID offId = uuid(r, "offering_id");
+            List<TimeRange> generalAvail = r.get("avail_text") == null ? List.of()
+                    : decode(string(r, "avail_text"), new TypeReference<List<TimeRange>>() {});
+            boolean generalCoversStop = earliestDisembark != null && allAboard != null && generalAvail != null
+                    && generalAvail.stream().anyMatch(w -> !w.end().isBefore(earliestDisembark) && !w.start().isAfter(allAboard));
+            var confs = store.jdbc.queryForList("""
+                    SELECT * FROM casms_core.shore_trip_confirmation
+                    WHERE cruise_id = ? AND cruise_port_id = ? AND offering_id = ?
+                    ORDER BY confirmed_starts_at ASC, id ASC
+                    """, cruiseId, stopId, offId).stream().map(this::toShoreConfirmation).toList();
+            out.add(new ShoreConfirmationCandidateView(
+                    offId, string(r, "offering_code"), string(r, "offering_name"),
+                    uuid(r, "supplier_id"), string(r, "supplier_name"),
+                    uuid(r, "placement_id"), uuid(r, "destination_id"), uuid(r, "port_id"),
+                    intOrNull(r, "capacity"), intOrNull(r, "duration_minutes"),
+                    generalCoversStop, !generalCoversStop, confs));
+        }
+        return List.copyOf(out);
     }
 
     @Transactional
@@ -1281,7 +1469,9 @@ class ItineraryService {
         var co = store.one("""
                 SELECT co.id, co.offering_id, co.placement_id, co.offering_capacity_limit,
                        co.source_kind, co.contract_id, co.rate_id, co.coverage_mode,
-                       o.location_type, op.ship_area_id, op.destination_id
+                       o.location_type, op.ship_area_id, op.destination_id,
+                       op.availability_mode, op.availability_timezone,
+                       op.availability_windows_json::text AS availability_windows_text
                 FROM casms_core.cruise_offering co
                 JOIN casms_core.offering o ON o.id = co.offering_id
                 LEFT JOIN casms_core.offering_placement op ON op.id = co.placement_id
@@ -1477,6 +1667,17 @@ class ItineraryService {
                 }
             }
         } else if ("ONBOARD".equals(locType) && co.get("ship_area_id") != null) {
+            // SC-BE02: Validate actual window interval against structured onboard placement availability
+            String availModeRaw = string(co, "availability_mode");
+            if (availModeRaw != null && !availModeRaw.isBlank()) {
+                var availMode = FleetDtos.AvailabilityMode.valueOf(availModeRaw);
+                var availWin = PlacementAvailabilityValidator.parseStoredWindows(string(co, "availability_windows_text"));
+                var availIssue = PlacementAvailabilityValidator.validateWindowAgainstAvailability(
+                        cruiseOfferingId, availMode, string(co, "availability_timezone"), availWin, startsAt, endsAt);
+                if (availIssue != null) {
+                    issues.add(availIssue);
+                }
+            }
             UUID areaId = uuid(co, "ship_area_id");
             var area = store.one("SELECT exclusive_occupancy, operating_capacity, status FROM casms_core.ship_area WHERE id = ?", areaId);
             if (!"ACTIVE".equals(string(area, "status"))) {
@@ -1568,6 +1769,134 @@ class ItineraryService {
         return peak;
     }
 
+    // --- 5B. SC-BE07 Maritime Route Distance & Travel-Time Estimation (Read-Only Planning Preview) ---
+
+    @Transactional(readOnly = true)
+    RouteLegEstimateResponse estimateRouteLeg(CorePrincipal actor, RouteLegEstimateRequest body) {
+        store.authorize(actor, OPERATIONS_MANAGER, CRUISE_MANAGER, ACTIVITY_SERVICE_MANAGER, SHIP_MANAGER);
+        required(body);
+        UUID originId = required(body.originPortId());
+        UUID destId = required(body.destinationPortId());
+        if (originId.equals(destId)) throw error(BAD_REQUEST);
+        var orig = store.one("SELECT id, code, latitude, longitude, status FROM casms_core.port WHERE id = ?", originId);
+        var dest = store.one("SELECT id, code, latitude, longitude, status FROM casms_core.port WHERE id = ?", destId);
+
+        int bufferMinutes = body.planningBufferMinutes() == null ? 0 : body.planningBufferMinutes();
+        if (bufferMinutes < 0 || bufferMinutes > 1440) throw error(BAD_REQUEST);
+
+        UUID shipId = body.shipId();
+        UUID modelVersionId = body.modelVersionId();
+        BigDecimal speedKnots = null;
+        String speedSource = "UNAVAILABLE";
+        List<String> caveats = new ArrayList<>();
+
+        if (shipId != null) {
+            var ship = store.one("SELECT id, model_version_id, cruising_speed_knots, cruising_speed_source FROM casms_core.ship WHERE id = ?", shipId);
+            if (modelVersionId == null) modelVersionId = uuid(ship, "model_version_id");
+            if (ship.get("cruising_speed_knots") != null) {
+                speedKnots = (BigDecimal) ship.get("cruising_speed_knots");
+                speedSource = string(ship, "cruising_speed_source") != null
+                        ? "SHIP_PLANNING_SPEED:" + string(ship, "cruising_speed_source")
+                        : "SHIP_PLANNING_SPEED";
+            }
+        }
+        if (speedKnots == null && body.hypotheticalSpeedKnots() != null) {
+            if (body.hypotheticalSpeedKnots().compareTo(BigDecimal.ZERO) <= 0
+                    || body.hypotheticalSpeedKnots().compareTo(BigDecimal.valueOf(60)) > 0) {
+                throw error(BAD_REQUEST);
+            }
+            speedKnots = body.hypotheticalSpeedKnots();
+            speedSource = "REQUEST_HYPOTHETICAL_SPEED";
+            caveats.add("Tốc độ hành trình lấy từ giả định tạm thời của người dùng, không phải hồ sơ tàu đã xác nhận.");
+        }
+        if (speedKnots == null) {
+            caveats.add("Chưa có tốc độ hành trình lập kế hoạch (cruisingSpeedKnots) trên tàu; không tự bịa hiệu năng tàu.");
+        }
+
+        LocalDate onDate = body.intendedDate() != null
+                ? body.intendedDate()
+                : (body.departureAt() != null ? body.departureAt().atZone(VN_ZONE).toLocalDate() : clock.now().atZone(VN_ZONE).toLocalDate());
+        RouteSpec confirmed = findBestRoute(originId, destId, shipId, modelVersionId, onDate);
+
+        BigDecimal distanceNm = null;
+        String distanceSource = "UNAVAILABLE";
+        String coverageStatus = "UNAVAILABLE";
+
+        // Priority 1: Applicable OPS-confirmed directional route_leg_version distance
+        if (confirmed != null) {
+            var rRow = store.one("SELECT distance_nautical_miles FROM casms_core.route_leg_version WHERE id = ?", confirmed.routeLegVersionId());
+            if (rRow.get("distance_nautical_miles") != null) {
+                distanceNm = (BigDecimal) rRow.get("distance_nautical_miles");
+                distanceSource = "CONFIRMED_ROUTE_LEG:" + confirmed.routeLegVersionId();
+                coverageStatus = "VERIFIED_MARITIME_DISTANCE";
+            }
+        }
+        // Priority 2: Operator-supplied sourced maritime distance
+        if (distanceNm == null && body.operatorDistanceNauticalMiles() != null) {
+            if (body.operatorDistanceNauticalMiles().compareTo(BigDecimal.ZERO) <= 0
+                    || body.operatorDistanceNauticalMiles().compareTo(BigDecimal.valueOf(20000)) > 0) {
+                throw error(BAD_REQUEST);
+            }
+            distanceNm = body.operatorDistanceNauticalMiles();
+            String src = optional(body.operatorDistanceSource(), 200);
+            distanceSource = src != null ? "OPERATOR_SUPPLIED_DISTANCE:" + src : "OPERATOR_SUPPLIED_DISTANCE";
+            coverageStatus = "OPERATOR_SUPPLIED_DISTANCE";
+            caveats.add("Khoảng cách do điều hành cung cấp theo nguồn bên ngoài; vẫn cần xác nhận route_leg_version trước khi duyệt chuyến.");
+        }
+        // Priority 3: Geographic Haversine lower-bound reference ONLY (never confirmed sailing distance)
+        if (distanceNm == null && orig.get("latitude") != null && orig.get("longitude") != null
+                && dest.get("latitude") != null && dest.get("longitude") != null) {
+            distanceNm = haversineNauticalMiles(
+                    (BigDecimal) orig.get("latitude"), (BigDecimal) orig.get("longitude"),
+                    (BigDecimal) dest.get("latitude"), (BigDecimal) dest.get("longitude"));
+            if (distanceNm.compareTo(BigDecimal.ZERO) > 0) {
+                distanceSource = "GEOGRAPHIC_LOWER_BOUND_REFERENCE_ONLY";
+                coverageStatus = "GEOGRAPHIC_LOWER_BOUND_ONLY";
+                caveats.add("Khoảng cách đường chim bay địa lý (Haversine) chỉ dùng tham khảo cận dưới, KHÔNG phải hải trình khả thủy và KHÔNG đủ điều kiện phê duyệt tuyến.");
+            } else {
+                distanceNm = null;
+            }
+        }
+        if (distanceNm == null) {
+            caveats.add("Chưa có hải trình được xác nhận, khoảng cách do điều hành cung cấp hoặc tọa độ cảng.");
+        }
+
+        Integer estimatedSailingMinutes = null;
+        Instant earliestArrival = null;
+        if (distanceNm != null && speedKnots != null) {
+            BigDecimal exactMinutes = distanceNm
+                    .divide(speedKnots, 10, java.math.RoundingMode.HALF_UP)
+                    .multiply(BigDecimal.valueOf(60));
+            estimatedSailingMinutes = exactMinutes.setScale(0, java.math.RoundingMode.CEILING).intValueExact();
+            if (body.departureAt() != null) {
+                earliestArrival = body.departureAt().plusSeconds((estimatedSailingMinutes.longValue() + bufferMinutes) * 60L);
+            }
+        }
+
+        String authorityStatus = confirmed != null ? "CONFIRMED_AVAILABLE_ESTIMATE_SUPPLEMENTAL" : "ESTIMATED_NOT_CONFIRMED";
+        caveats.add("Kết quả ước lượng chỉ hỗ trợ lập kế hoạch (ESTIMATED), không tự động tạo/xác nhận route_leg_version và không thay thế quyết định hàng hải.");
+
+        return new RouteLegEstimateResponse(
+                originId, string(orig, "code"), destId, string(dest, "code"),
+                confirmed != null ? confirmed.routeLegVersionId() : null,
+                confirmed != null ? confirmed.confirmedTravelMinutes() : null,
+                confirmed != null ? confirmed.planningBufferMinutes() : null,
+                authorityStatus, coverageStatus,
+                distanceNm, distanceSource, speedKnots, speedSource,
+                estimatedSailingMinutes, bufferMinutes, earliestArrival, List.copyOf(caveats));
+    }
+
+    private static BigDecimal haversineNauticalMiles(BigDecimal lat1, BigDecimal lon1, BigDecimal lat2, BigDecimal lon2) {
+        double rNm = 3440.065;
+        double dLat = Math.toRadians(lat2.doubleValue() - lat1.doubleValue());
+        double dLon = Math.toRadians(lon2.doubleValue() - lon1.doubleValue());
+        double a = Math.sin(dLat / 2) * Math.sin(dLat / 2)
+                + Math.cos(Math.toRadians(lat1.doubleValue())) * Math.cos(Math.toRadians(lat2.doubleValue()))
+                * Math.sin(dLon / 2) * Math.sin(dLon / 2);
+        double c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+        return BigDecimal.valueOf(rNm * c).setScale(2, java.math.RoundingMode.HALF_UP);
+    }
+
     // --- 6. Weather Reference & Human Review (ITX-09) ---
 
     @Transactional(readOnly = true)
@@ -1589,6 +1918,8 @@ class ItineraryService {
         store.authorize(actor, OPERATIONS_MANAGER, CRUISE_MANAGER, ACTIVITY_SERVICE_MANAGER, SHIP_MANAGER, STAFF_MANAGER);
         authorizeCruiseRead(actor, cruiseId);
         Instant now = clock.now();
+        var cruise = store.one("SELECT revision FROM casms_core.cruise WHERE id = ?", cruiseId);
+        long scheduleRev = count(cruise, "revision");
         var stops = store.jdbc.queryForList("""
                 SELECT cp.id AS stop_id, cp.arrival_at, p.code, p.name, p.latitude, p.longitude
                 FROM casms_core.cruise_port cp
@@ -1607,14 +1938,16 @@ class ItineraryService {
                     INSERT INTO casms_core.weather_reference(
                         id, cruise_id, cruise_port_id, provider_source, location_label,
                         latitude, longitude, forecast_valid_at, forecast_issued_at, fetched_at,
-                        values_json, units_json, availability_status, source_warning, created_by)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS jsonb), CAST(? AS jsonb), ?, ?, ?)
+                        values_json, units_json, availability_status, source_warning, created_by,
+                        source_origin, source_classification, coverage_scope, cruise_schedule_revision)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS jsonb), CAST(? AS jsonb), ?, ?, ?,
+                        'MANUAL_USER', 'MODEL_FORECAST', 'PORT_ONLY', ?)
                     """, id, cruiseId, uuid(s, "stop_id"), res.providerSource(),
                     string(s, "code") + " - " + string(s, "name"),
                     lat, lon, Timestamp.from(res.forecastValidAt()),
                     res.forecastIssuedAt() == null ? null : Timestamp.from(res.forecastIssuedAt()),
                     Timestamp.from(res.fetchedAt()), encode(res.values()), encode(res.units()),
-                    res.availabilityStatus(), res.sourceWarning(), actor.id());
+                    res.availabilityStatus(), res.sourceWarning(), actor.id(), scheduleRev);
             created.add(toWeatherRefView(store.one("""
                     SELECT id, cruise_id, cruise_port_id, cruise_leg_id, provider_source, location_label,
                            latitude, longitude, forecast_valid_at, forecast_issued_at, fetched_at,

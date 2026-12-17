@@ -125,6 +125,15 @@ class OfferingPlacementMapping {
     private UUID destinationId;
     @Column(name = "operating_conditions", length = 2000)
     private String operatingConditions;
+    @Column(name = "availability_mode", nullable = false, length = 32)
+    private String availabilityMode;
+    @Column(name = "availability_timezone", nullable = false, length = 64)
+    private String availabilityTimezone;
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "availability_windows_json")
+    private JsonNode availabilityWindowsJson;
+    @Column(name = "availability_notes", length = 2000)
+    private String availabilityNotes;
     @Column(name = "status", nullable = false, length = 16)
     private String status;
     @Column(name = "revision", nullable = false)
@@ -267,6 +276,10 @@ class ShipMapping {
     private Instant updatedAt;
     @Column(name = "decommission_reason", length = 1000)
     private String decommissionReason;
+    @Column(name = "cruising_speed_knots", precision = 6, scale = 2)
+    private BigDecimal cruisingSpeedKnots;
+    @Column(name = "cruising_speed_source", length = 200)
+    private String cruisingSpeedSource;
 
     protected ShipMapping() {}
 }

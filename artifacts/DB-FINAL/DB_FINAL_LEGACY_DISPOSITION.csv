@@ -1,0 +1,10 @@
+component_path,category,classification,rationale,action_taken
+be01a/,Clean Core Runtime & Migrations,ACTIVE_CLEAN_CORE,Authoritative Java 21 / Spring Boot 3.3.4 / PG17 module,"Enhanced with SC-BE01..08, V38-V40, B40"
+be01a/database/,Backup & Recovery Toolkit,ACTIVE_CLEAN_CORE,Portable pg_dump/pg_restore + manifest + SHA-256 drill toolkit,Created and verified via real PG17 drills
+be01a/deploy/,Clean Core Deployment,ACTIVE_CLEAN_CORE,Dedicated container & DB provisioning scripts,Retained intact
+src/ (root legacy),Legacy Spring Boot Backend,ACTIVE_LEGACY_CUTOVER_REQUIRED,Currently serves legacy production until authorized cutover,Untouched (zero edits)
+database/production-bootstrap/,Legacy V200-V214 Bootstrap,ACTIVE_LEGACY_CUTOVER_REQUIRED,Legacy production bootstrap & encrypted parts,Untouched; never merged into Clean Core
+database/scripts/,Legacy Backup/Restore Scripts,DEPRECATED,Superseded for Clean Core by be01a/database/,Untouched for legacy safety; documented deprecated
+docker-compose.edge.yml,Legacy Onboard Edge DB,ARCHIVE,Clean Core has no onboard Edge PostgreSQL,Untouched; marked ARCHIVE
+scripts/edge/backup-edge-db.ps1,Legacy Edge Backup,ARCHIVE,Clean Core uses POS local persistence + central sync,Untouched; marked ARCHIVE
+.github/workflows/sync-codecommit.yml,AWS CodeCommit Sync,ACTIVE_LEGACY_CUTOVER_REQUIRED,Must remain manual workflow_dispatch only,Verified untouched; 0 automated triggers

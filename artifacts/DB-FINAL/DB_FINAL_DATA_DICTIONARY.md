@@ -1,0 +1,12 @@
+# DB-FINAL Data Dictionary Summary (`casms_core` — 98 Base Tables)
+
+Complete column-level specification is exported in `DB_FINAL_COLUMN_INVENTORY.csv` (1,194 columns) and `DB_FINAL_CONSTRAINT_MATRIX.csv` (948 constraints).
+
+## Domain Grouping
+- **IAM & RBAC (P01)**: `app_user`, `user_invite`, `auth_token`, `user_session`, `iam_serialization_state`, `fleet_capability`, `supplier_account`, `passenger_account_link`, `passenger_claim_request`, `passenger_recovery_token`, `account_provisioning_outbox`.
+- **Supplier & Commercial Catalog (P02)**: `supplier`, `supplier_capability`, `supplier_contract`, `supplier_product`, `supplier_offering`, `contract_offering`, `supplier_menu`, `supplier_menu_item`, `supplier_team`.
+- **Fleet, 3D Model, Cabin, Area, POS & Maintenance (P02 / CLEAN-03)**: `ship_model`, `ship_model_version`, `ship_model_version_asset`, `ship_model_deck`, `ship_model_area`, `ship_model_cabin`, `ship`, `ship_manager_assignment`, `ship_area`, `cabin_type`, `ship_cabin`, `fleet_maintenance_block`, `port`, `destination`, `offering_placement`, `pos_device`, `pos_device_placement`, `pos_device_credential`, `pos_device_offering_scope`.
+- **Cruise Planning, Itinerary, Feasibility & Weather (P03 / ITX / SC-01)**: `cruise_template`, `cruise_template_version`, `route_leg_version`, `cruise`, `cruise_manager`, `cruise_port`, `cruise_leg`, `cruise_cabin_price`, `cruise_cabin`, `cruise_offering`, `offering_window`, `cruise_team`, `service_package`, `service_package_offering`, `cruise_cost`, `cruise_cost_history`, `regulation`, `cruise_regulation`, `shore_offering_terms`, `shore_trip_confirmation`, `itinerary_change_audit`, `weather_reference`, `weather_review`, `weather_bulletin`, `weather_alert`, `inspection_checklist_template`, `inspection_checklist_template_item`, `ship_inspection`, `ship_inspection_item`.
+- **Booking, Payment & Entitlements (P04)**: `booking`, `booking_room`, `booking_passenger`, `booking_payment`, `sepay_webhook_event`, `passenger_entitlement`, `passenger_qr_token`.
+- **Trip Operations & Offline Sync (P05 / CLEAN-07)**: `offline_snapshot`, `offline_session`, `offline_event_inbox`, `service_usage_event`, `activity_attendance`, `cruise_sync_state`, `cruise_sync_source`, `offline_review_item`, `cruise_actual_itinerary`.
+- **Finance & Supplier Settlement (P06 / CLEAN-06)**: `supplier_settlement`, `supplier_settlement_line`, `settlement_payment_record`.

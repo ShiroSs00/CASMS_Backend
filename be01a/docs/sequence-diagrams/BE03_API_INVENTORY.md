@@ -322,3 +322,16 @@
 | POST | /api/cruises/{id}/offline-reviews/{reviewId}/resolve | [clean07-01](clean07-01-offline-ops-sync-closure.md) |
 | POST | /api/cruises/{id}/sync/close | [clean07-01](clean07-01-offline-ops-sync-closure.md) |
 | POST | /api/cruises/{id}/sync/reopen | [clean07-01](clean07-01-offline-ops-sync-closure.md) |
+| GET | /api/supplier/me/shore-confirmation-cruises | SC-BE03: Supplier-scoped cruise discovery | [SC01](SC01_STRUCTURED_CONDITIONS_AND_DISCOVERY.md) |
+| GET | /api/cruises/{id}/stops/{stopId}/shore-confirmation-candidates | SC-BE03: Non-circular shore confirmation candidates | [SC01](SC01_STRUCTURED_CONDITIONS_AND_DISCOVERY.md) |
+| GET | /api/admin/suppliers/lookup | SC-BE04: Minimal ADMIN supplier lookup | [SC01](SC01_STRUCTURED_CONDITIONS_AND_DISCOVERY.md) |
+| GET | /api/ships/{id}/model-cabin-candidates | SC-BE05: Model cabin candidates | [SC01](SC01_STRUCTURED_CONDITIONS_AND_DISCOVERY.md) |
+| GET | /api/pos-device-types | SC-BE06: POS device type reference vocabulary | [SC01](SC01_STRUCTURED_CONDITIONS_AND_DISCOVERY.md) |
+| POST | /api/route-legs/estimate | SC-BE07: Read-only maritime route distance & travel-time planning estimate | [SC01](SC01_STRUCTURED_CONDITIONS_AND_DISCOVERY.md) |
+| POST | /api/ops/weather-monitoring/run | SC-BE08: OPS bounded horizon weather monitoring sweep | [SC01](SC01_STRUCTURED_CONDITIONS_AND_DISCOVERY.md) |
+| GET | /api/ops/weather-bulletins | SC-BE08: List official weather bulletins (OPS) | [SC01](SC01_STRUCTURED_CONDITIONS_AND_DISCOVERY.md) |
+| POST | /api/ops/weather-bulletins | SC-BE08: Record official weather bulletin manual ingestion (OPS) | [SC01](SC01_STRUCTURED_CONDITIONS_AND_DISCOVERY.md) |
+| POST | /api/ops/weather-bulletins/{id}/retract | SC-BE08: Retract official weather bulletin (OPS) | [SC01](SC01_STRUCTURED_CONDITIONS_AND_DISCOVERY.md) |
+| GET | /api/ops/weather-alerts | SC-BE08: Paginated OPS weather alert inbox | [SC01](SC01_STRUCTURED_CONDITIONS_AND_DISCOVERY.md) |
+| POST | /api/ops/weather-alerts/{id}/acknowledge | SC-BE08: Acknowledge OPS weather alert | [SC01](SC01_STRUCTURED_CONDITIONS_AND_DISCOVERY.md) |
+| POST | /api/cruises/{id}/weather-reschedule-preview | SC-BE08: Read-only OPS weather rescheduling preview | [SC01](SC01_STRUCTURED_CONDITIONS_AND_DISCOVERY.md) |
