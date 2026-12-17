@@ -210,8 +210,14 @@ class PostgresFleetTest {
             expect("GET", all, identity(role), null, 403);
         }
         var asm = identity("ACTIVITY_SERVICE_MANAGER");
-        var aggregate = expect("GET", all + "?size=100", asm, null, 200);
-        assertThat(aggregate.findValuesAsText("supplierId")).contains(a.supplierId().toString(), b.supplierId().toString());
+        var seenSupplierIds = new java.util.ArrayList<String>();
+        for (int p = 0; p < 10; p++) {
+            var aggregate = expect("GET", all + "?size=100&page=" + p, asm, null, 200);
+            var ids = aggregate.findValuesAsText("supplierId");
+            if (ids.isEmpty()) break;
+            seenSupplierIds.addAll(ids);
+        }
+        assertThat(seenSupplierIds).contains(a.supplierId().toString(), b.supplierId().toString());
         assertThat(jdbc.queryForObject("select count(*) from casms_core.product where supplier_id=?",
             Integer.class, b.supplierId())).isZero();
     }
