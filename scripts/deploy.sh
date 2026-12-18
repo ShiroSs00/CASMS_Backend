@@ -41,6 +41,18 @@ else
 fi
 REQUESTED_MODE="${CASMS_DEPLOY_MODE:-auto}"
 
+# Shared exclusive operation lock (blocks concurrent deployment or demo reset)
+mkdir -p "$CHECKPOINT_DIR"
+chmod 700 "$CHECKPOINT_DIR"
+OPS_LOCK_DIR="${CASMS_OPS_LOCK_DIR:-${CHECKPOINT_DIR}/casms-ops.lock}"
+if ! mkdir "$OPS_LOCK_DIR" 2>/dev/null; then
+  LOCK_HOLDER="$(cat "${OPS_LOCK_DIR}/owner" 2>/dev/null || echo unknown)"
+  echo "ERROR: Concurrent CASMS operation in progress (lock '${OPS_LOCK_DIR}' held by: ${LOCK_HOLDER}). Aborting deployment." >&2
+  exit 1
+fi
+printf 'deploy pid=%s started=%s\n' "$$" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "${OPS_LOCK_DIR}/owner"
+trap 'rm -rf "$OPS_LOCK_DIR"' EXIT
+
 if [ ! -f "$ENV_FILE" ]; then
   echo "ERROR: Missing ${ENV_FILE} in ${APP_DIR}. Provision Clean Core secrets before deployment." >&2
   exit 1
