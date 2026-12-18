@@ -22,9 +22,8 @@ logs/
 *.dump.*
 *.backup
 !.env.example
-!.env.demo.example
-!.env.edge.example
 backups/
+.casms-checkpoints/
 
 # OS
 .DS_Store

@@ -187,9 +187,18 @@ jobs:
             exit 1
           fi
 
-      - name: Build BE01A executable JAR (no production secrets)
-        working-directory: be01a
-        run: mvn -B package -DskipTests
+      - name: Verify single-backend root build & legacy absence (no production secrets)
+        run: |
+          set -euo pipefail
+          test ! -d src
+          mvn -B package -DskipTests
+          JAR_PATH="$(ls be01a/target/casms-be01a-*.jar | grep -v '\.original$' | head -n 1)"
+          test -f "$JAR_PATH"
+          jar tf "$JAR_PATH" | grep -q "^BOOT-INF/classes/db/core-migration/B40__casms_core_baseline.sql$"
+          jar tf "$JAR_PATH" | grep -q "^BOOT-INF/classes/db/core-migration/V43__sc01f_r1_approved_snapshot_and_integrity.sql$"
+          ! jar tf "$JAR_PATH" | grep -q "^BOOT-INF/classes/db/migration/"
+          ! jar tf "$JAR_PATH" | grep -q "^BOOT-INF/classes/db/legacy-migration/"
+          echo "Verified single Clean Core executable JAR: $JAR_PATH"
 
       - name: Upload sanitized Surefire test reports
         if: always()

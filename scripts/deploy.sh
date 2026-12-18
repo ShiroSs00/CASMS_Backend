@@ -1,71 +1,388 @@
 #!/bin/bash
 set -euo pipefail
 
-echo "=== Bắt đầu quá trình tự động cập nhật Backend CASMS ==="
+# ==============================================================================
+# CASMS Clean Core Backend — Official Hardened Deployment Script (LEG-R1)
+# - Explicitly separates:
+#     (1) initial_cutover   : First-time replacement of Legacy Backend
+#     (2) clean_core_update : Subsequent Clean Core application update
+# - Inspects live Compose project, service, container name, port 8080 & immutable
+#   Image ID (never relies solely on :latest tag or assumes Legacy belongs to this
+#   Compose project).
+# - Preserves previous immutable Image ID, Compose config & env checkpoint BEFORE
+#   stopping any running container.
+# - Enforces Database Deployment Gate (PostgreSQL 17, 102 tables, Flyway B40+V41-43
+#   checksums, ownership/ACL, DDL/runtime role separation, DATA-02 baseline on
+#   initial cutover) BEFORE switching traffic.
+# - Enforces image provenance & multi-signal readiness (Hibernate validation,
+#   Spring Boot boot, provenance, public catalog, auth fail-closed 401).
+# - NEVER auto-restores or seeds databases during application deployment.
+# ==============================================================================
 
-cd /home/ubuntu/casms
+export MSYS_NO_PATHCONV=1
 
-# Nạp cấu hình môi trường production (.env) nếu tồn tại (không in giá trị secret)
-if [ -f .env ]; then
-  set -a
-  # shellcheck disable=SC1091
-  source .env
-  set +a
+echo "=== CASMS Clean Core Backend Deployment ==="
+
+APP_DIR="${CASMS_APP_DIR:-/home/ubuntu/casms}"
+cd "$APP_DIR"
+
+COMPOSE_FILE="${CASMS_COMPOSE_FILE:-docker-compose.yml}"
+ENV_FILE="${CASMS_ENV_FILE:-.env}"
+BACKEND_CONTAINER="${CASMS_BACKEND_CONTAINER:-casms-backend}"
+DB_CONTAINER="${CASMS_DB_CONTAINER:-casms-db}"
+EXPECTED_COMPOSE_PROJECT="${CASMS_COMPOSE_PROJECT:-casms-backend}"
+EXPECTED_COMPOSE_SERVICE="${CASMS_COMPOSE_SERVICE:-casms-backend}"
+if [ -n "${CASMS_CHECKPOINT_DIR:-}" ]; then
+  CHECKPOINT_DIR="$CASMS_CHECKPOINT_DIR"
+elif mkdir -p /var/backups/casms/cutover-checkpoint >/dev/null 2>&1 && [ -w /var/backups/casms/cutover-checkpoint ]; then
+  CHECKPOINT_DIR="/var/backups/casms/cutover-checkpoint"
+else
+  CHECKPOINT_DIR="${HOME}/.casms-checkpoints"
+fi
+REQUESTED_MODE="${CASMS_DEPLOY_MODE:-auto}"
+
+if [ ! -f "$ENV_FILE" ]; then
+  echo "ERROR: Missing ${ENV_FILE} in ${APP_DIR}. Provision Clean Core secrets before deployment." >&2
+  exit 1
 fi
 
-# 0. Kiểm tra cấu hình trước khi dừng container hiện tại.
-docker compose config --quiet
-
-if [[ "${CASMS_DB_PROVIDER:-}" == "prisma" || "${DB_URL:-}" == *".db.prisma.io:"* || "${DB_URL:-}" == *"//db.prisma.io:"* ]]; then
-  if [[ -n "${CASMS_FLYWAY_LEGACY_UPGRADE_JDBC_URL:-}" ]]; then
-    echo "Bỏ CASMS_FLYWAY_LEGACY_UPGRADE_JDBC_URL khi deploy Prisma để giữ nguyên lịch sử Flyway." >&2
-    exit 1
-  fi
-  if [[ "${DB_URL:-}" != jdbc:postgresql://db.prisma.io:5432/?*\?* ]]; then
-    echo "Prisma yêu cầu DB_URL JDBC dùng kết nối direct db.prisma.io:5432." >&2
-    exit 1
-  fi
-  IFS='&' read -r -a jdbc_options <<< "${DB_URL#*\?}"
-  ssl_count=0
-  for option in "${jdbc_options[@]}"; do
-    case "$option" in
-      sslmode=require|sslmode=verify-ca|sslmode=verify-full) ssl_count=$((ssl_count + 1)) ;;
-      sslmode=*) echo "Prisma yêu cầu SSL trong DB_URL." >&2; exit 1 ;;
+load_env_file() {
+  local file="$1"
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%$'\r'}"
+    case "$line" in
+      ""|\#*) continue ;;
     esac
-  done
-  if [[ "$ssl_count" -ne 1 ]]; then
-    echo "Đặt đúng một tham số sslmode yêu cầu SSL trong DB_URL." >&2
+    if [[ "$line" =~ ^([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]]; then
+      local k="${BASH_REMATCH[1]}"
+      local v="${BASH_REMATCH[2]}"
+      if [[ "$v" == \"*\" && "$v" == *\" && ${#v} -ge 2 ]]; then
+        v="${v:1:${#v}-2}"
+      elif [[ "$v" == \'*\' && "$v" == *\' && ${#v} -ge 2 ]]; then
+        v="${v:1:${#v}-2}"
+      fi
+      export "${k}=${v}"
+    fi
+  done < "$file"
+}
+
+load_env_file "$ENV_FILE"
+
+HOST_PORT="${CASMS_HOST_PORT:-8080}"
+READY_TIMEOUT_SECONDS="${CASMS_READY_TIMEOUT_SECONDS:-90}"
+
+# 1. Fail-closed validation of required Clean Core env vars (never print secret values)
+for var in COREIAM_DATABASE_NAME COREIAM_JDBC_URL COREIAM_DDL_USER COREIAM_DDL_PASSWORD \
+           COREIAM_RUNTIME_USER COREIAM_RUNTIME_PASSWORD COREIAM_TOKEN_SECRET \
+           COREIAM_OFFLINE_SNAPSHOT_SIGNING_KEY_ID COREIAM_OFFLINE_SNAPSHOT_SIGNING_PRIVATE_KEY \
+           COREIAM_OFFLINE_SNAPSHOT_SIGNING_PUBLIC_KEY; do
+  if [ -z "${!var:-}" ]; then
+    echo "ERROR: Required Clean Core variable ${var} is unset." >&2
     exit 1
   fi
-  case "${CASMS_PROD_FLYWAY_LOCATIONS:-${CASMS_FLYWAY_LOCATIONS:-}}" in
-    classpath:db/legacy-migration|classpath:db/migration) ;;
-    *)
-      echo "Chọn một migration track khớp với flyway_schema_history của database đích." >&2
+done
+
+if ! printf '%s' "${COREIAM_DATABASE_NAME}" | grep -Eq '^casms_be01a_[a-z0-9_]{1,48}$'; then
+  echo "ERROR: COREIAM_DATABASE_NAME must match ^casms_be01a_[a-z0-9_]{1,48}$ (got: ${COREIAM_DATABASE_NAME})." >&2
+  exit 1
+fi
+
+if [ "${COREIAM_SEPAY_ENABLED:-false}" != "true" ] && [ "${COREIAM_SEPAY_ENABLED:-false}" != "false" ]; then
+  echo "ERROR: COREIAM_SEPAY_ENABLED must be true or false." >&2
+  exit 1
+fi
+
+# 2. Validate Docker Compose configuration before any mutation
+docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" config --quiet
+
+# 3. Inspect actual live container, Compose project, port 8080 & immutable Image ID
+EXISTING_CID="$(docker ps -a --filter "name=^/${BACKEND_CONTAINER}$" --format '{{.ID}}' | head -n1 | tr -d '\r')"
+EXISTING_STATE=""
+EXISTING_IMAGE_ID=""
+EXISTING_IMAGE_REF=""
+EXISTING_PROJECT=""
+EXISTING_SERVICE=""
+EXISTING_CONFIG_FILES=""
+EXISTING_WORKDIR=""
+EXISTING_IS_CLEAN_CORE="false"
+
+if [ -n "$EXISTING_CID" ]; then
+  EXISTING_STATE="$(docker inspect -f '{{.State.Status}}' "$EXISTING_CID" | tr -d '\r')"
+  EXISTING_IMAGE_ID="$(docker inspect -f '{{.Image}}' "$EXISTING_CID" | tr -d '\r')"
+  EXISTING_IMAGE_REF="$(docker inspect -f '{{.Config.Image}}' "$EXISTING_CID" | tr -d '\r')"
+  EXISTING_PROJECT="$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$EXISTING_CID" | tr -d '\r')"
+  EXISTING_SERVICE="$(docker inspect -f '{{index .Config.Labels "com.docker.compose.service"}}' "$EXISTING_CID" | tr -d '\r')"
+  EXISTING_CONFIG_FILES="$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project.config_files"}}' "$EXISTING_CID" | tr -d '\r')"
+  EXISTING_WORKDIR="$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$EXISTING_CID" | tr -d '\r')"
+  if [ "$EXISTING_STATE" = "running" ]; then
+    if docker exec "$EXISTING_CID" grep -q '^module=be01a$' /app/BUILD_PROVENANCE.txt >/dev/null 2>&1; then
+      EXISTING_IS_CLEAN_CORE="true"
+    fi
+  elif [ -n "$EXISTING_IMAGE_ID" ]; then
+    if docker run --rm --entrypoint cat "$EXISTING_IMAGE_ID" /app/BUILD_PROVENANCE.txt 2>/dev/null | grep -q '^module=be01a$'; then
+      EXISTING_IS_CLEAN_CORE="true"
+    fi
+  fi
+  echo "Detected existing container '${BACKEND_CONTAINER}' (id=${EXISTING_CID}, state=${EXISTING_STATE}, project=${EXISTING_PROJECT:-none}, service=${EXISTING_SERVICE:-none}, image_id=${EXISTING_IMAGE_ID}, clean_core=${EXISTING_IS_CLEAN_CORE})"
+fi
+
+# Check port conflict with any OTHER running container publishing HOST_PORT
+PORT_HOLDER="$(docker ps --filter "publish=${HOST_PORT}" --format '{{.ID}} {{.Names}}' | tr -d '\r' | head -n1)"
+if [ -n "$PORT_HOLDER" ]; then
+  PORT_HOLDER_NAME="$(printf '%s' "$PORT_HOLDER" | awk '{print $2}')"
+  if [ "$PORT_HOLDER_NAME" != "$BACKEND_CONTAINER" ]; then
+    echo "ERROR: Host port ${HOST_PORT} is already bound by unrelated container '${PORT_HOLDER_NAME}' (${PORT_HOLDER}). Resolve conflict before deployment." >&2
+    exit 1
+  fi
+fi
+
+# 4. Determine deployment mode: initial_cutover vs clean_core_update
+DEPLOY_MODE="$REQUESTED_MODE"
+if [ "$DEPLOY_MODE" = "auto" ]; then
+  if [ -n "$EXISTING_CID" ] && [ "$EXISTING_IS_CLEAN_CORE" = "true" ]; then
+    DEPLOY_MODE="clean_core_update"
+  elif [ -n "$EXISTING_CID" ] && [ "$EXISTING_IS_CLEAN_CORE" = "false" ]; then
+    DEPLOY_MODE="initial_cutover"
+  elif [ -f "${CHECKPOINT_DIR}/clean-core-active.marker" ]; then
+    DEPLOY_MODE="clean_core_update"
+  else
+    DEPLOY_MODE="initial_cutover"
+  fi
+fi
+
+if [ "$DEPLOY_MODE" != "initial_cutover" ] && [ "$DEPLOY_MODE" != "clean_core_update" ]; then
+  echo "ERROR: Invalid CASMS_DEPLOY_MODE '${DEPLOY_MODE}' (expected auto, initial_cutover, or clean_core_update)." >&2
+  exit 1
+fi
+echo "Resolved deployment mode: ${DEPLOY_MODE}"
+
+# Guard container-name conflict in clean_core_update mode (unrelated Compose project / non-Clean-Core)
+if [ "$DEPLOY_MODE" = "clean_core_update" ] && [ -n "$EXISTING_CID" ]; then
+  if [ "$EXISTING_IS_CLEAN_CORE" != "true" ]; then
+    echo "ERROR: Container '${BACKEND_CONTAINER}' is NOT Clean Core (image_id=${EXISTING_IMAGE_ID}). Use CASMS_DEPLOY_MODE=initial_cutover to replace Legacy." >&2
+    exit 1
+  fi
+  if [ -n "$EXISTING_PROJECT" ] && [ "$EXISTING_PROJECT" != "$EXPECTED_COMPOSE_PROJECT" ]; then
+    echo "ERROR: Container '${BACKEND_CONTAINER}' belongs to different Compose project '${EXISTING_PROJECT}' (expected '${EXPECTED_COMPOSE_PROJECT}'). Refusing blind takeover." >&2
+    exit 1
+  fi
+fi
+
+# 5. Build new Clean Core image BEFORE stopping running container (or verify prebuilt image)
+export GIT_COMMIT_SHA="${GIT_COMMIT_SHA:-$(git rev-parse HEAD 2>/dev/null || echo unknown)}"
+export BUILD_TIMESTAMP="${BUILD_TIMESTAMP:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
+export APP_VERSION="${APP_VERSION:-latest}"
+TARGET_IMAGE="casms-backend:${APP_VERSION}"
+
+if [ "${CASMS_SKIP_BUILD:-NO}" != "YES" ]; then
+  echo "Building Clean Core (be01a) Docker image (${TARGET_IMAGE})..."
+  docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" build "$EXPECTED_COMPOSE_SERVICE"
+fi
+
+NEW_IMAGE_ID="$(docker image inspect -f '{{.Id}}' "$TARGET_IMAGE" 2>/dev/null | tr -d '\r' || true)"
+if [ -z "$NEW_IMAGE_ID" ]; then
+  echo "ERROR: Target image '${TARGET_IMAGE}' not found after build." >&2
+  exit 1
+fi
+
+# 6. Pre-switch Image Provenance Gate (verify BEFORE touching running container)
+echo "Verifying Clean Core image provenance (${NEW_IMAGE_ID})..."
+IMG_PROVENANCE="$(docker run --rm --entrypoint cat "$NEW_IMAGE_ID" /app/BUILD_PROVENANCE.txt 2>/dev/null || true)"
+if ! printf '%s\n' "$IMG_PROVENANCE" | grep -q '^module=be01a$' || \
+   ! printf '%s\n' "$IMG_PROVENANCE" | grep -q '^migration_location=classpath:db/core-migration$'; then
+  echo "ERROR: Image ${TARGET_IMAGE} (${NEW_IMAGE_ID}) failed Clean Core provenance check! Aborting before container switch." >&2
+  exit 1
+fi
+echo "OK: Image provenance verified (module=be01a, image_id=${NEW_IMAGE_ID})"
+
+# 7. Database Deployment Gate (R2) BEFORE stopping running container
+if [[ "${COREIAM_JDBC_URL}" == *"//casms-db:"* ]]; then
+  docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" up -d casms-db
+  echo "Waiting for ${DB_CONTAINER} PostgreSQL readiness..."
+  for _ in $(seq 1 20); do
+    if docker exec "$DB_CONTAINER" pg_isready -U postgres -d "${COREIAM_DATABASE_NAME}" >/dev/null 2>&1; then
+      break
+    fi
+    sleep 1
+  done
+fi
+
+DB_VERIFY_MODE="update"
+if [ "$DEPLOY_MODE" = "initial_cutover" ]; then
+  DB_VERIFY_MODE="initial"
+fi
+
+if [ -x "${APP_DIR}/scripts/verify-clean-core-db.sh" ] || [ -f "${APP_DIR}/scripts/verify-clean-core-db.sh" ]; then
+  bash "${APP_DIR}/scripts/verify-clean-core-db.sh" --mode="$DB_VERIFY_MODE" "$DB_CONTAINER"
+else
+  echo "ERROR: Missing scripts/verify-clean-core-db.sh — cannot verify database deployment gate." >&2
+  exit 1
+fi
+
+# 8. Preserve rollback checkpoint BEFORE stopping/replacing current container
+mkdir -p "$CHECKPOINT_DIR"
+chmod 700 "$CHECKPOINT_DIR"
+
+if [ "$DEPLOY_MODE" = "initial_cutover" ] && [ -n "$EXISTING_CID" ] && [ "$EXISTING_IS_CLEAN_CORE" = "false" ]; then
+  LEGACY_CP_DIR="${CHECKPOINT_DIR}/legacy-cutover"
+  NEW_COMPOSE_SHA="$(sha256sum "$COMPOSE_FILE" | awk '{print $1}')"
+  NEW_ENV_SHA="$(sha256sum "$ENV_FILE" | awk '{print $1}')"
+
+  validate_legacy_checkpoint() {
+    local dir="$1"
+    [ -f "${dir}/metadata.env" ] || return 1
+    [ -f "${dir}/legacy-docker-compose.yml" ] || return 1
+    [ -f "${dir}/legacy.env" ] || return 1
+    local cp_img cp_compose_sha cp_env_sha
+    cp_img="$(awk -F= '$1=="LEGACY_IMAGE_ID"{print $2; exit}' "${dir}/metadata.env" | tr -d '\r')"
+    [ "$cp_img" = "$EXISTING_IMAGE_ID" ] || return 1
+    cp_compose_sha="$(sha256sum "${dir}/legacy-docker-compose.yml" | awk '{print $1}')"
+    cp_env_sha="$(sha256sum "${dir}/legacy.env" | awk '{print $1}')"
+    # NEVER allow new Clean Core Compose or new Clean Core .env as Legacy rollback checkpoint
+    if [ "$cp_compose_sha" = "$NEW_COMPOSE_SHA" ] || grep -Eq 'COREIAM_DATABASE_NAME|casms_be01a_' "${dir}/legacy-docker-compose.yml"; then
+      return 1
+    fi
+    if [ "$cp_env_sha" = "$NEW_ENV_SHA" ] || grep -Eq '^COREIAM_DATABASE_NAME=casms_be01a_' "${dir}/legacy.env"; then
+      return 1
+    fi
+    return 0
+  }
+
+  if validate_legacy_checkpoint "$LEGACY_CP_DIR"; then
+    echo "Verified pre-existing Legacy cutover checkpoint at ${LEGACY_CP_DIR} (captured prior to bundle overwrite; image_id=${EXISTING_IMAGE_ID})"
+  else
+    # Fallback capture ONLY if authentic un-overwritten Legacy Compose & Legacy .env are explicitly available
+    LEGACY_SRC_COMPOSE="${CASMS_LEGACY_COMPOSE_FILE:-}"
+    if [ -z "$LEGACY_SRC_COMPOSE" ] && [ -n "$EXISTING_CONFIG_FILES" ]; then
+      LEGACY_SRC_COMPOSE="$(printf '%s' "$EXISTING_CONFIG_FILES" | cut -d',' -f1)"
+    fi
+    LEGACY_SRC_ENV="${CASMS_LEGACY_ENV_FILE:-}"
+    if [ -z "$LEGACY_SRC_ENV" ] && [ -n "$EXISTING_WORKDIR" ] && [ -f "${EXISTING_WORKDIR}/.env" ]; then
+      LEGACY_SRC_ENV="${EXISTING_WORKDIR}/.env"
+    fi
+
+    if [ -z "$LEGACY_SRC_COMPOSE" ] || [ ! -f "$LEGACY_SRC_COMPOSE" ] || \
+       [ "$(sha256sum "$LEGACY_SRC_COMPOSE" | awk '{print $1}')" = "$NEW_COMPOSE_SHA" ] || \
+       grep -Eq 'COREIAM_DATABASE_NAME|casms_be01a_' "$LEGACY_SRC_COMPOSE"; then
+      echo "ERROR: Missing authentic Legacy Compose checkpoint (deployment bundle already overwrote old docker-compose.yml or BeforeInstall did not run). Refusing to stop/remove Legacy container '${BACKEND_CONTAINER}'!" >&2
       exit 1
-      ;;
-  esac
+    fi
+    if [ -z "$LEGACY_SRC_ENV" ] || [ ! -f "$LEGACY_SRC_ENV" ] || \
+       [ "$(sha256sum "$LEGACY_SRC_ENV" | awk '{print $1}')" = "$NEW_ENV_SHA" ] || \
+       grep -Eq '^COREIAM_DATABASE_NAME=casms_be01a_' "$LEGACY_SRC_ENV"; then
+      echo "ERROR: Missing authentic Legacy .env checkpoint (Clean Core .env cannot be used for Legacy rollback). Refusing to stop/remove Legacy container '${BACKEND_CONTAINER}'!" >&2
+      exit 1
+    fi
+
+    mkdir -p "$LEGACY_CP_DIR"
+    chmod 700 "$LEGACY_CP_DIR"
+    docker inspect "$EXISTING_CID" > "${LEGACY_CP_DIR}/container-inspect.json"
+    chmod 600 "${LEGACY_CP_DIR}/container-inspect.json"
+    docker tag "$EXISTING_IMAGE_ID" casms-backend:legacy-cutover-checkpoint
+    cp "$LEGACY_SRC_COMPOSE" "${LEGACY_CP_DIR}/legacy-docker-compose.yml"
+    chmod 600 "${LEGACY_CP_DIR}/legacy-docker-compose.yml"
+    cp "$LEGACY_SRC_ENV" "${LEGACY_CP_DIR}/legacy.env"
+    chmod 600 "${LEGACY_CP_DIR}/legacy.env"
+
+    cat > "${LEGACY_CP_DIR}/metadata.env" <<EOF
+CHECKPOINT_STAGE=AfterInstallFallback
+LEGACY_CONTAINER_NAME=${BACKEND_CONTAINER}
+LEGACY_IMAGE_ID=${EXISTING_IMAGE_ID}
+LEGACY_IMAGE_REF=${EXISTING_IMAGE_REF}
+LEGACY_COMPOSE_PROJECT=${EXISTING_PROJECT}
+LEGACY_COMPOSE_SERVICE=${EXISTING_SERVICE}
+LEGACY_HOST_PORT=${HOST_PORT}
+LEGACY_COMPOSE_SHA256=$(sha256sum "${LEGACY_CP_DIR}/legacy-docker-compose.yml" | awk '{print $1}')
+LEGACY_ENV_SHA256=$(sha256sum "${LEGACY_CP_DIR}/legacy.env" | awk '{print $1}')
+LEGACY_CAPTURED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+EOF
+    chmod 600 "${LEGACY_CP_DIR}/metadata.env"
+
+    if ! validate_legacy_checkpoint "$LEGACY_CP_DIR"; then
+      echo "ERROR: Captured Legacy checkpoint failed validation. Refusing to stop/remove Legacy container!" >&2
+      exit 1
+    fi
+    echo "Preserved Legacy cutover rollback checkpoint at ${LEGACY_CP_DIR} (image_id=${EXISTING_IMAGE_ID})"
+  fi
+
+  echo "Stopping and removing Legacy container '${BACKEND_CONTAINER}' (${EXISTING_CID}) to clear container/port conflict..."
+  docker stop "$EXISTING_CID" >/dev/null 2>&1 || true
+  docker rm "$EXISTING_CID" >/dev/null
+elif [ "$DEPLOY_MODE" = "clean_core_update" ] && [ -n "$EXISTING_IMAGE_ID" ]; then
+  if [ "$EXISTING_STATE" = "running" ] && [ "$EXISTING_IMAGE_ID" != "$NEW_IMAGE_ID" ]; then
+    printf '%s\n' "$EXISTING_IMAGE_ID" > "${CHECKPOINT_DIR}/last-clean-core-image-id.txt"
+    chmod 600 "${CHECKPOINT_DIR}/last-clean-core-image-id.txt"
+    docker tag "$EXISTING_IMAGE_ID" casms-backend:rollback
+    echo "Preserved previous running Clean Core immutable image ID (${EXISTING_IMAGE_ID}) as casms-backend:rollback"
+  else
+    echo "Retaining existing Clean Core rollback checkpoint (current state=${EXISTING_STATE}, same_image=$([ "$EXISTING_IMAGE_ID" = "$NEW_IMAGE_ID" ] && echo yes || echo no))"
+  fi
 fi
 
-# Lưu ý: Không chạy bất kỳ thao tác import/bootstrap database tự động nào khi deploy.
-# database/production-bootstrap/ chỉ giữ lại như bản lưu trữ mã hóa lịch sử.
-if [ "${CASMS_DB_BOOTSTRAP_ENABLED:-false}" = "true" ]; then
-  echo "Cảnh báo: CASMS_DB_BOOTSTRAP_ENABLED=true bị bỏ qua. Production Prisma đã chứa dữ liệu V212 và chỉ chạy Flyway migration mới."
+# 9. Start updated Clean Core backend container (never -v, never auto-restore/seed DB)
+echo "Starting Clean Core container '${BACKEND_CONTAINER}' (${NEW_IMAGE_ID})..."
+docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" up -d --no-deps --no-build --force-recreate "$EXPECTED_COMPOSE_SERVICE"
+
+# 10. Multi-signal Readiness & Hibernate Validation Gate (R2)
+CATALOG_URL="http://127.0.0.1:${HOST_PORT}/api/public/cruises"
+AUTH_ME_URL="http://127.0.0.1:${HOST_PORT}/api/auth/me"
+echo "Verifying Clean Core boot, Hibernate validation, provenance, catalog & auth gate (timeout=${READY_TIMEOUT_SECONDS}s)..."
+
+DEADLINE=$(( $(date +%s) + READY_TIMEOUT_SECONDS ))
+READY_OK="false"
+
+while [ "$(date +%s)" -lt "$DEADLINE" ]; do
+  CSTATE="$(docker inspect -f '{{.State.Status}}' "$BACKEND_CONTAINER" 2>/dev/null | tr -d '\r' || echo missing)"
+  LOGS="$(docker logs "$BACKEND_CONTAINER" 2>&1 || true)"
+
+  if [ "$CSTATE" = "exited" ] || [ "$CSTATE" = "dead" ] || [ "$CSTATE" = "missing" ]; then
+    echo "ERROR: Container '${BACKEND_CONTAINER}' terminated unexpectedly (state=${CSTATE})." >&2
+    printf '%s\n' "$LOGS" | tail -n 40 >&2
+    break
+  fi
+
+  if printf '%s\n' "$LOGS" | grep -Eq 'Schema-validation:|FlywayValidateException|Application run failed'; then
+    echo "ERROR: Detected fatal Hibernate/Flyway/Spring startup error in '${BACKEND_CONTAINER}' logs." >&2
+    printf '%s\n' "$LOGS" | tail -n 40 >&2
+    break
+  fi
+
+  if printf '%s\n' "$LOGS" | grep -q 'Started CoreIamApplication'; then
+    CATALOG_BODY="$(curl -fsS "$CATALOG_URL" 2>/dev/null || true)"
+    AUTH_STATUS="$(curl -s -w '\n%{http_code}' "$AUTH_ME_URL" 2>/dev/null | tail -n1 | tr -d '\r' || echo 000)"
+    RUN_PROV="$(docker exec "$BACKEND_CONTAINER" cat /app/BUILD_PROVENANCE.txt 2>/dev/null || true)"
+
+    if [ -n "$CATALOG_BODY" ] && [ "$AUTH_STATUS" = "401" ] && \
+       printf '%s\n' "$RUN_PROV" | grep -q '^module=be01a$'; then
+      if [ "$DEPLOY_MODE" = "initial_cutover" ] && [ "$CATALOG_BODY" = "[]" ]; then
+        echo "ERROR: Initial cutover catalog returned empty array [] — DATA-02 baseline missing!" >&2
+        break
+      fi
+      READY_OK="true"
+      break
+    fi
+  fi
+  sleep 2
+done
+
+if [ "$READY_OK" != "true" ]; then
+  echo "ERROR: Clean Core readiness verification failed (state=${CSTATE:-unknown}, auth_status=${AUTH_STATUS:-none}, catalog_len=${#CATALOG_BODY})." >&2
+  docker logs "$BACKEND_CONTAINER" 2>&1 | tail -n 30 >&2 || true
+  if [ "$DEPLOY_MODE" = "initial_cutover" ]; then
+    echo "To rollback initial cutover: bash scripts/rollback-clean-core.sh --mode=initial-cutover" >&2
+  else
+    echo "To rollback Clean Core update: bash scripts/rollback-clean-core.sh --mode=app-update" >&2
+  fi
+  exit 1
 fi
 
-# 1. Dọn dẹp build cache docker cũ để giải phóng dung lượng đĩa
-echo "Dọn dẹp build cache cũ để đảm bảo đủ dung lượng..."
-docker builder prune -f || true
+cat > "${CHECKPOINT_DIR}/clean-core-active.marker" <<EOF
+ACTIVE_IMAGE_ID=${NEW_IMAGE_ID}
+DEPLOY_MODE=${DEPLOY_MODE}
+DEPLOYED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+EOF
+chmod 600 "${CHECKPOINT_DIR}/clean-core-active.marker"
 
-# 2. Dừng container cũ nếu đang chạy (TUYỆT ĐỐI KHÔNG dùng -v)
-echo "Dừng các container hiện tại..."
-docker compose down || true
-
-# 3. Build lại image mới từ code vừa nhận và khởi chạy
-echo "Build lại Docker image và khởi chạy..."
-docker compose up -d --build
-
-# 4. Dọn dẹp image cũ không dùng để tiết kiệm dung lượng ổ cứng
-echo "Dọn dẹp image cũ..."
-docker image prune -f
-
-echo "=== Đã yêu cầu Docker khởi chạy backend. Kiểm tra log Flyway, Hibernate và API trước khi xác nhận deploy. ==="
+echo "OK: Clean Core backend healthy (Hibernate validated, provenance=be01a, catalog=200, auth-gate=401)"
+docker exec "$BACKEND_CONTAINER" cat /app/BUILD_PROVENANCE.txt
+echo "=== Deployment complete (mode=${DEPLOY_MODE}, image_id=${NEW_IMAGE_ID}) ==="

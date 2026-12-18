@@ -4,8 +4,11 @@ files:
   - source: /
     destination: /home/ubuntu/casms
 hooks:
+  BeforeInstall:
+    - location: scripts/preserve-legacy-checkpoint.sh
+      timeout: 300
+      runas: ubuntu
   AfterInstall:
     - location: scripts/deploy.sh
       timeout: 900
       runas: ubuntu
-
