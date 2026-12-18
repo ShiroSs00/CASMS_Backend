@@ -82,6 +82,10 @@ class CruiseLegMapping {
     @Column(name = "distance_nautical_miles_snapshot", precision = 8, scale = 2) private BigDecimal distanceNauticalMilesSnapshot;
     @Column(name = "ship_max_speed_knots_snapshot", precision = 6, scale = 2) private BigDecimal shipMaxSpeedKnotsSnapshot;
     @Column(name = "ship_max_speed_source_snapshot", length = 200) private String shipMaxSpeedSourceSnapshot;
+    @Column(name = "buffer_classification_snapshot", length = 24) private String bufferClassificationSnapshot;
+    @Column(name = "optional_reserve_minutes_snapshot") private Integer optionalReserveMinutesSnapshot;
+    @Column(name = "ship_cruising_speed_knots_snapshot", precision = 6, scale = 2) private BigDecimal shipCruisingSpeedKnotsSnapshot;
+    @Column(name = "ship_cruising_speed_source_snapshot", length = 200) private String shipCruisingSpeedSourceSnapshot;
     protected CruiseLegMapping() {}
 }
 

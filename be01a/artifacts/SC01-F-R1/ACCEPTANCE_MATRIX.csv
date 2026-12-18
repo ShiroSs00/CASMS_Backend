@@ -1,0 +1,31 @@
+ac_id,task,priority,status,test_class_and_method,evidence_log
+R1-AC01,R1-01,P0,PASS,PostgresSc01FR1HardeningTest.r1_01_approvedSnapshotParityPostApprovalIsolationAndLegacyCompatibility,FRESH_PG17_TEST.log
+R1-AC02,R1-01,P0,PASS,PostgresSc01FR1HardeningTest.r1_01_approvedSnapshotParityPostApprovalIsolationAndLegacyCompatibility,FRESH_PG17_TEST.log
+R1-AC03,R1-01,P0,PASS,PostgresSc01FPlanningAndPortOpsTest.sc01f_planningEtaFixturesAndOpsReferenceSpeedRbac,FRESH_PG17_TEST.log
+R1-AC04,R1-01,P0,PASS,PostgresSc01FR1HardeningTest.r1_01_approvedSnapshotParityPostApprovalIsolationAndLegacyCompatibility,FRESH_PG17_TEST.log
+R1-AC05,R1-01,P0,PASS,PostgresSc01FR1HardeningTest.r1_01_approvedSnapshotParityPostApprovalIsolationAndLegacyCompatibility,FRESH_PG17_TEST.log
+R1-AC06,R1-01,P0,PASS,ItineraryService.evaluatePersistedLegs + V42->V43 upgrade (UPGRADE_TEST.log 21/21 PASS),UPGRADE_TEST.log
+R1-AC07,R1-02,P1,PASS,PostgresSc01FR1HardeningTest.r1_02_insertStopCanonicalPhysicalMinimumAndOvernightShiftParity,FRESH_PG17_TEST.log
+R1-AC08,R1-02,P1,PASS,PostgresSc01FR1HardeningTest.r1_02_insertStopCanonicalPhysicalMinimumAndOvernightShiftParity,FRESH_PG17_TEST.log
+R1-AC09,R1-02,P1,PASS,ItineraryFeasibilityEngine.evaluateInsertStop + PostgresItineraryFeasibilityTest,FRESH_PG17_TEST.log
+R1-AC10,R1-02,P1,PASS,PostgresItineraryFeasibilityTest + PostgresP031ResidualHardeningTest,FRESH_PG17_TEST.log
+R1-AC11,R1-02,P1,PASS,PostgresP031ResidualHardeningTest + PostgresP03CruisePlanningCompletionTest,FRESH_PG17_TEST.log
+R1-AC12,R1-03,P1,PASS,PostgresSc01FR1HardeningTest.r1_03_draftPreviewIncompleteInputPortEligibilityDuplicatePinsAndRbac,FRESH_PG17_TEST.log
+R1-AC13,R1-03,P1,PASS,PostgresSc01FPlanningAndPortOpsTest.sc01f_planningEtaFixturesAndOpsReferenceSpeedRbac,FRESH_PG17_TEST.log
+R1-AC14,R1-03,P1,PASS,PostgresSc01FR1HardeningTest.r1_03_draftPreviewIncompleteInputPortEligibilityDuplicatePinsAndRbac,FRESH_PG17_TEST.log
+R1-AC15,R1-03,P1,PASS,PostgresSc01FR1HardeningTest.r1_03_draftPreviewIncompleteInputPortEligibilityDuplicatePinsAndRbac,FRESH_PG17_TEST.log
+R1-AC16,R1-03,P1,PASS,PostgresSc01FR1HardeningTest.r1_03_draftPreviewIncompleteInputPortEligibilityDuplicatePinsAndRbac,FRESH_PG17_TEST.log
+R1-AC17,R1-04,P1,PASS,PostgresSc01FR1HardeningTest.r1_04_and_r1_05_provenanceNumericBoundsConcurrencyAndRouteImmutability,FRESH_PG17_TEST.log
+R1-AC18,R1-04,P1,PASS,PostgresSc01FR1HardeningTest.r1_04_and_r1_05_provenanceNumericBoundsConcurrencyAndRouteImmutability,FRESH_PG17_TEST.log
+R1-AC19,R1-04,P1,PASS,PostgresSc01FR1HardeningTest.r1_04_and_r1_05_provenanceNumericBoundsConcurrencyAndRouteImmutability,FRESH_PG17_TEST.log
+R1-AC20,R1-05,P2,PASS,PostgresSc01FR1HardeningTest.r1_04_and_r1_05_provenanceNumericBoundsConcurrencyAndRouteImmutability,FRESH_PG17_TEST.log
+R1-AC21,R1-05,P2,PASS,PostgresSc01FR1HardeningTest.r1_04_and_r1_05_provenanceNumericBoundsConcurrencyAndRouteImmutability,FRESH_PG17_TEST.log
+R1-AC22,R1-05,P2,PASS,ItineraryService.findBestRoute (priority 0..3 + LIMIT 2 tie fail-closed),FRESH_PG17_TEST.log
+R1-AC23,R1-06,P0,PASS,Full Fresh 123/123 + V42->V43 21/21 + V37->V43 12/12 + JAR build SUCCESS,FRESH_PG17_TEST.log;UPGRADE_TEST.log;REGRESSION_TEST.log;JAR_BUILD.log
+R1-AC24,R1-06,P0,PASS,PostgresSc01FPlanningAndPortOpsTest (2/2 PASS - zero activity mutation & zero internal_note leak),FRESH_PG17_TEST.log
+R1-AC25,R1-06,P0,PASS,PostgresFleetTest.be03RecordsCoreRuntimeContractAndRetainsKnownRoutes (313/313 parity) + API_CONTRACT_DELTA.md,FRESH_PG17_TEST.log;API_CONTRACT_DELTA.md
+R1-AC26,R1-06,P0,PASS,BE-only git diff on fix/sc01f-r1-planning-hardening (zero FE/Mobile/prod/legacy/V1-V42 edits),FINAL_REPORT.md
+R1-AC27,R1-07,P0,PASS,Populated V42->V43 upgrade (UPGRADE_TEST.log 21/21 PASS; zero ID/timestamp/booking changes),UPGRADE_TEST.log;RESTORE_COMPARISON.md
+R1-AC28,R1-07,P0,PASS,Catalog parity 3050/3050 (SHA DBB3FCB6...) + Populated restore both lineages + 7/7 NEGATIVE_GUARDS.csv,MIGRATION_CHECKSUMS.csv;NEGATIVE_GUARDS.csv;RESTORE_COMPARISON.md
+R1-AC29,R1-07,P0,PASS,DATA01_SCHEMA_DELTA.md + DATA01_COMPATIBILITY_MATRIX.csv (verdict READY_FOR_DATA01_REVALIDATION),DATA01_SCHEMA_DELTA.md;DATA01_COMPATIBILITY_MATRIX.csv
+R1-AC30,R1-07,P0,PASS,F4 boundary regression (PostgresSc01FPlanningAndPortOpsTest + PostgresClean06FinanceSettlementTest + PostgresClean07OfflineOperationsTest PASS),FRESH_PG17_TEST.log

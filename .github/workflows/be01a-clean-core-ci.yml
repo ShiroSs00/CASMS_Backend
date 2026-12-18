@@ -57,7 +57,7 @@ jobs:
           psql -h 127.0.0.1 -U postgres -c "CREATE DATABASE casms_be01a_ci_upgrade_v35 OWNER casms_be01a_ddl;"
           psql -h 127.0.0.1 -U postgres -c "CREATE DATABASE casms_be01a_ci_upgrade_v34 OWNER casms_be01a_ddl;"
 
-      - name: Fresh Baseline (B40 + V41 + V42) Flyway, Hibernate validate, OpenAPI/Sequence parity & full regression
+      - name: Fresh Baseline (B40 + V41..V43) Flyway, Hibernate validate, OpenAPI/Sequence parity & full regression
         working-directory: be01a
         env:
           COREIAM_DATABASE_NAME: casms_be01a_ci_fresh

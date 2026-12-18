@@ -83,15 +83,20 @@ class FleetShips {
         String speedSource = optional(body.cruisingSpeedSource(), 200);
         BigDecimal maxSpeedKnots = validateSpeed(body.maxSpeedKnots());
         String maxSpeedSource = optional(body.maxSpeedSource(), 200);
-        validateSpeedCoherence(speedKnots, maxSpeedKnots, maxSpeedSource);
-        OffsetDateTime maxSpeedVerifiedAt = maxSpeedKnots != null ? databaseTime() : null;
+        validateSpeedCoherence(speedKnots, speedSource, maxSpeedKnots, maxSpeedSource);
+        OffsetDateTime nowTs = databaseTime();
+        OffsetDateTime cruisingVerifiedAt = speedKnots != null ? nowTs : null;
+        UUID cruisingUpdatedBy = speedKnots != null ? actor.id() : null;
+        OffsetDateTime maxSpeedVerifiedAt = maxSpeedKnots != null ? nowTs : null;
         store.jdbc.update("""
                 INSERT INTO casms_core.ship(id, code, name, model_version_id, registration_number, registration_country,
                     operating_capacity, cruising_speed_knots, cruising_speed_source,
+                    cruising_speed_verified_at, cruising_speed_updated_by,
                     max_speed_knots, max_speed_source, max_speed_verified_at, created_by, updated_by)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, ship, code(body.code()), text(body.name(), 200), version, code(body.registrationNumber()),
                 country(body.registrationCountry()), capacity, speedKnots, speedSource,
+                cruisingVerifiedAt, cruisingUpdatedBy,
                 maxSpeedKnots, maxSpeedSource, maxSpeedVerifiedAt, actor.id(), actor.id());
         verifyManager(manager);
         assign(ship, manager, actor.id(), reason, databaseTime());
@@ -109,29 +114,54 @@ class FleetShips {
         var row = fleet.ship(id);
         store.revision(row, body.revision());
         // Preserve existing cruising & verified max speed when omitted from patch (never backfill max from cruising!)
+        BigDecimal existingSpeed = (BigDecimal) row.get("cruising_speed_knots");
+        String existingSpeedSource = string(row, "cruising_speed_source");
         BigDecimal nextSpeed = body.cruisingSpeedKnots() != null
                 ? validateSpeed(body.cruisingSpeedKnots())
-                : (BigDecimal) row.get("cruising_speed_knots");
-        String nextSpeedSource = body.cruisingSpeedSource() != null
-                ? optional(body.cruisingSpeedSource(), 200)
-                : string(row, "cruising_speed_source");
+                : existingSpeed;
+        boolean cruisingSpeedValueChanged = body.cruisingSpeedKnots() != null
+                && (existingSpeed == null || existingSpeed.compareTo(nextSpeed) != 0);
+        String nextSpeedSource;
+        if (body.cruisingSpeedSource() != null) {
+            nextSpeedSource = optional(body.cruisingSpeedSource(), 200);
+        } else if (cruisingSpeedValueChanged) {
+            // Changing cruisingSpeedKnots requires fresh explicit provenance source (R1-04)
+            throw error(BAD_REQUEST);
+        } else {
+            nextSpeedSource = existingSpeedSource;
+        }
         BigDecimal nextMaxSpeed = body.maxSpeedKnots() != null
                 ? validateSpeed(body.maxSpeedKnots())
                 : (BigDecimal) row.get("max_speed_knots");
         String nextMaxSpeedSource = body.maxSpeedSource() != null
                 ? optional(body.maxSpeedSource(), 200)
                 : string(row, "max_speed_source");
-        validateSpeedCoherence(nextSpeed, nextMaxSpeed, nextMaxSpeedSource);
+        if (body.cruisingSpeedKnots() != null || body.cruisingSpeedSource() != null) {
+            validateSpeedCoherence(nextSpeed, nextSpeedSource, nextMaxSpeed, nextMaxSpeedSource);
+        } else {
+            // Preserve omitted legacy cruising speed even if unsourced when unrelated fields are edited
+            if (nextMaxSpeed != null && (nextMaxSpeedSource == null || nextMaxSpeedSource.isBlank())) {
+                throw error(BAD_REQUEST);
+            }
+            if (nextSpeed != null && nextMaxSpeed != null && nextSpeed.compareTo(nextMaxSpeed) > 0) {
+                throw error(BAD_REQUEST);
+            }
+        }
+        boolean cruisingUpdated = body.cruisingSpeedKnots() != null || body.cruisingSpeedSource() != null;
+        Object nextCruisingVerifiedAt = cruisingUpdated ? databaseTime() : row.get("cruising_speed_verified_at");
+        Object nextCruisingUpdatedBy = cruisingUpdated ? actor.id() : row.get("cruising_speed_updated_by");
         Object nextMaxVerifiedAt = body.maxSpeedKnots() != null
                 ? databaseTime()
                 : row.get("max_speed_verified_at");
         store.changed(store.jdbc.update("""
                 UPDATE casms_core.ship SET name = ?, operating_capacity = ?, status = ?,
                     cruising_speed_knots = ?, cruising_speed_source = ?,
+                    cruising_speed_verified_at = ?, cruising_speed_updated_by = ?,
                     max_speed_knots = ?, max_speed_source = ?, max_speed_verified_at = ?, updated_by = ?
                 WHERE id = ? AND revision = ?
                 """, text(body.name(), 200), positive(body.operatingCapacity()), required(body.status()).name(),
-                nextSpeed, nextSpeedSource, nextMaxSpeed, nextMaxSpeedSource, nextMaxVerifiedAt,
+                nextSpeed, nextSpeedSource, nextCruisingVerifiedAt, nextCruisingUpdatedBy,
+                nextMaxSpeed, nextMaxSpeedSource, nextMaxVerifiedAt,
                 actor.id(), id, body.revision()));
         return ship(fleet.ship(id));
     }
@@ -160,7 +190,7 @@ class FleetShips {
         String reason = optional(body.reason(), 500);
         BigDecimal existingMax = (BigDecimal) row.get("max_speed_knots");
         String existingMaxSource = string(row, "max_speed_source");
-        validateSpeedCoherence(nextSpeed, existingMax, existingMaxSource);
+        validateSpeedCoherence(nextSpeed, nextSource, existingMax, existingMaxSource);
         OffsetDateTime now = databaseTime();
         store.changed(store.jdbc.update("""
                 UPDATE casms_core.ship
@@ -415,11 +445,18 @@ class FleetShips {
         if (knots.compareTo(BigDecimal.ZERO) <= 0 || knots.compareTo(BigDecimal.valueOf(60)) > 0) {
             throw error(BAD_REQUEST);
         }
+        // Reject fractional precision finer than numeric(6,2) so tiny values like 0.001 never silently round to 0.00
+        if (knots.stripTrailingZeros().scale() > 2) {
+            throw error(BAD_REQUEST);
+        }
         return knots;
     }
 
-    private static void validateSpeedCoherence(BigDecimal cruising, BigDecimal max, String maxSource) {
+    private static void validateSpeedCoherence(BigDecimal cruising, String cruisingSource, BigDecimal max, String maxSource) {
         if (max != null && (maxSource == null || maxSource.isBlank())) {
+            throw error(BAD_REQUEST);
+        }
+        if (cruising != null && (cruisingSource == null || cruisingSource.isBlank())) {
             throw error(BAD_REQUEST);
         }
         if (cruising != null && max != null && cruising.compareTo(max) > 0) {
