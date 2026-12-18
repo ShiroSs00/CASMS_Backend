@@ -1,0 +1,47 @@
+flow,role,method,endpoint,expected,actual_http,status,detail
+AUTH,ADMIN,POST,/api/auth/login,200 + Bearer token,200,PASS,user=demo.f1.admin
+AUTH,OPERATIONS_MANAGER,POST,/api/auth/login,200 + Bearer token,200,PASS,user=demo.f1.operations_manager
+AUTH,CRUISE_MANAGER,POST,/api/auth/login,200 + Bearer token,200,PASS,user=demo.f1.cruise.north
+AUTH,ACTIVITY_SERVICE_MANAGER,POST,/api/auth/login,200 + Bearer token,200,PASS,user=demo.f1.activity.north
+AUTH,SHIP_MANAGER,POST,/api/auth/login,200 + Bearer token,200,PASS,user=demo.f1.ship.ocv-01
+AUTH,STAFF_MANAGER_NORTH,POST,/api/auth/login,200 + Bearer token,200,PASS,user=demo.f1.staff.north
+AUTH,STAFF_MANAGER_SOUTH,POST,/api/auth/login,200 + Bearer token,200,PASS,user=demo.f1.staff.south
+AUTH,FINANCE_OFFICER,POST,/api/auth/login,200 + Bearer token,200,PASS,user=demo.f1.finance_officer
+AUTH,SUPPLIER,POST,/api/auth/login,200 + Bearer token,200,PASS,user=demo.f1.s01
+AUTH,PASSENGER,POST,/api/auth/login,200 + Bearer token,200,PASS,passenger_sample_1
+AUTH,PASSENGER_OUTSIDER,POST,/api/auth/login,200 + Bearer token,200,PASS,passenger_sample_2
+F1,ADMIN,GET,/api/ship-models,200 + 8 models,200,PASS,count=8
+F1,ADMIN,GET,/api/admin/users?size=50,200 + users>0,200,PASS,total=50
+F1,ADMIN,GET,/api/dashboards/admin,200,200,PASS,totalAccounts=4904
+F1,OPERATIONS_MANAGER,GET,/api/ships,200 + 8 ships,200,PASS,count=8
+F1,OPERATIONS_MANAGER,GET,/api/ports?size=50,200 + 30 ports,200,PASS,total=30
+F1,OPERATIONS_MANAGER,GET,/api/route-legs,200 + 48 route-legs,200,PASS,count=48
+F1,ACTIVITY_SERVICE_MANAGER,GET,/api/suppliers?size=50,200 + 26 suppliers,200,PASS,total=26
+F1,ACTIVITY_SERVICE_MANAGER,GET,/api/internal/ship-activities,200 + items>0,200,PASS,count=2
+F1,SHIP_MANAGER,GET,/api/dashboards/ship-manager,200,200,PASS,managedShipCount=1
+F2,CRUISE_MANAGER,GET,/api/dashboards/cruise-manager,200,200,PASS,approved=5
+F2,CRUISE_MANAGER,GET,/api/cruises,200 + scoped cruises>0,200,PASS,count=120
+F2,CRUISE_MANAGER,GET,/api/cruises/{completedId}/itinerary,200 + V43 leg snapshot intact,200,PASS,legs=3 v43_ok=True
+F2,CRUISE_MANAGER,GET,/api/cruises/{completedId}/readiness,200,200,PASS,planningReady=True
+F2,CRUISE_MANAGER,POST,/api/itinerary/legs/preview (unselected arrival),200 + recommendedArrivalAt & earliestArrivalAt,200,PASS,status=UNKNOWN
+F2,CRUISE_MANAGER,POST,/api/itinerary/legs/preview (too-fast),200 + BLOCKED,200,PASS,status=BLOCKED
+F3,ANONYMOUS,GET,/api/public/cruises,200 + 9 APPROVED (6 OPEN sellable + 3 NOT_OPEN),200,PASS,total=9 sellable=6 not_open=3
+F3,ANONYMOUS,GET,/api/public/cruises/{F2-CR-0220},200 + open detail,200,PASS,code=F2-CR-0220
+F3,ANONYMOUS,GET,/api/public/cruises/{F2-CR-0220}/available-cabins,200 + sellable=true,200,PASS,sellable=True
+F3,ANONYMOUS,GET,/api/public/cruises/{F2-CR-0221},200 + patched open detail,200,PASS,code=F2-CR-0221
+F3,PASSENGER,GET,/api/passenger/me/home,200,200,PASS,upcoming=0
+F3,PASSENGER,GET,/api/passenger/me/trips,200 + trips>0,200,PASS,count=4
+F3,PASSENGER,GET,/api/passenger/me/trips/{bookingId},200 + no internalNote leak,200,PASS,no_internalNote=True
+F3,PASSENGER_OUTSIDER,GET,/api/passenger/me/trips/{otherBookingId},403 denied,403,PASS,denied_http=403
+F3,FINANCE_OFFICER,GET,/api/internal/payment-reconciliations?status=OPEN,200 + 40 OPEN,200,PASS,count=40
+F4,STAFF_MANAGER,GET,/api/dashboards/staff-manager,200,200,PASS,assigned=30
+F4,STAFF_MANAGER_ASSIGNED,GET,/api/cruises/{northId}/operational-timeline,200,200,PASS,stops=4
+F4,STAFF_MANAGER_UNASSIGNED,GET,/api/cruises/{northId}/operational-timeline,403 denied,403,PASS,denied_http=403
+F4,ACTIVITY_SERVICE_MANAGER,GET,/api/cruises/{northId}/operational-timeline,200,200,PASS,stops=4
+F4,OPERATIONS_MANAGER,GET,/api/cruises/{northId}/sync-status,200 + CLOSED,200,PASS,syncStatus=CLOSED
+F4,OPERATIONS_MANAGER,GET,/api/ops/weather-alerts,200,200,PASS,total=20
+F4,OPERATIONS_MANAGER,GET,/api/dashboards/operations,200,200,PASS,completed=216
+F4,FINANCE_OFFICER,GET,/api/internal/finance/dashboard,200 + exact VND totals,200,PASS,gross=26685493000 room=21949543000 pkg=4735950000 comm=989116000
+F4,FINANCE_OFFICER,GET,/api/internal/finance/settlements,200 + 965 settlements,200,PASS,count=965
+F4,ACTIVITY_SERVICE_MANAGER,GET,/api/internal/supplier-dashboards?size=50,200 + 26 suppliers,200,PASS,count=26
+F4,SUPPLIER,GET,/api/supplier/me/dashboard,200 scoped,200,PASS,supplierId=8c70a8f0-0764-5c3f-b562-a3b4d9ac351d

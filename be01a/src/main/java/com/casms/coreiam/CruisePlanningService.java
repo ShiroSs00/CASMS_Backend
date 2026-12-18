@@ -19,6 +19,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import org.springframework.stereotype.Service;
@@ -1412,7 +1413,7 @@ class CruisePlanningService {
     @Transactional(readOnly = true)
     ShipInspectionView getInspection(CorePrincipal actor, UUID cruiseId) {
         authorizeCruiseRead(actor, cruiseId);
-        return loadInspection(cruiseId);
+        return requireInspection(cruiseId);
     }
 
     @Transactional
@@ -1424,7 +1425,9 @@ class CruisePlanningService {
         fleet.authorizeShip(actor, shipId);
         if ("CANCELLED".equals(string(cruise, "status"))) throw error(CONFLICT);
 
-        var insp = store.one("SELECT id, checklist_template_id FROM casms_core.ship_inspection WHERE cruise_id = ?", cruiseId);
+        var inspRows = store.jdbc.queryForList("SELECT id, checklist_template_id FROM casms_core.ship_inspection WHERE cruise_id = ?", cruiseId);
+        if (inspRows.isEmpty()) throw error(CONFLICT);
+        var insp = inspRows.getFirst();
         UUID inspId = uuid(insp, "id");
         UUID tplId = uuid(insp, "checklist_template_id");
         String itemCode = code(body.itemCode());
@@ -1471,7 +1474,7 @@ class CruisePlanningService {
         String nextStatus = totalMandatory > 0 && passedMandatory == totalMandatory ? "READY" : "IN_PROGRESS";
         store.jdbc.update("UPDATE casms_core.ship_inspection SET status = ?, updated_by = ?, updated_at = now() WHERE id = ?",
                 nextStatus, actor.id(), inspId);
-        return loadInspection(cruiseId);
+        return requireInspection(cruiseId);
     }
 
     // --- 6. Readiness, Lifecycle (Maker != Checker), Sale Control & Economics ---
@@ -2589,13 +2592,21 @@ class CruisePlanningService {
         checks.add(new ReadinessGroupCheck("WEATHER_REFERENCE", weatherGroupStatus, 0,
                 (pendingReReview > 0 || unreviewedActiveAlerts > 0) ? 1 : 0, availWeather == 0 ? 1 : 0));
 
+        // 12. DEPARTURE_INSPECTION (missing scaffold is an integrity blocker evaluated before planning/approval flags)
+        Optional<ShipInspectionView> inspOpt = findInspection(cruiseId);
+        boolean departureReady;
+        if (inspOpt.isEmpty()) {
+            departureReady = false;
+            blockers.add(new ReadinessBlocker(cruiseId, "SHIP_INSPECTION_MISSING",
+                    "Cruise is missing its mandatory T-3 ship inspection scaffold"));
+            checks.add(new ReadinessGroupCheck("DEPARTURE_INSPECTION", "BLOCKER", 1, 0, 0));
+        } else {
+            departureReady = inspOpt.get().departureReady();
+            checks.add(new ReadinessGroupCheck("DEPARTURE_INSPECTION", departureReady ? "PASS" : "WARNING", 0, departureReady ? 0 : 1, 0));
+        }
+
         boolean planningReady = blockers.isEmpty();
         boolean approvalReady = planningReady;
-        ShipInspectionView insp = loadInspection(cruiseId);
-        boolean departureReady = insp.departureReady();
-
-        // 12. DEPARTURE_INSPECTION
-        checks.add(new ReadinessGroupCheck("DEPARTURE_INSPECTION", departureReady ? "PASS" : "WARNING", 0, departureReady ? 0 : 1, 0));
 
         SaleState saleState;
         if (status != CruiseStatus.APPROVED) {
@@ -2989,8 +3000,17 @@ class CruisePlanningService {
                         string(r, "derived_source"))).toList();
     }
 
-    private ShipInspectionView loadInspection(UUID cruiseId) {
-        var row = store.one("SELECT * FROM casms_core.ship_inspection WHERE cruise_id = ?", cruiseId);
+    private ShipInspectionView requireInspection(UUID cruiseId) {
+        store.one("SELECT id FROM casms_core.cruise WHERE id = ?", cruiseId);
+        return findInspection(cruiseId).orElseThrow(() -> error(CONFLICT));
+    }
+
+    private Optional<ShipInspectionView> findInspection(UUID cruiseId) {
+        var rows = store.jdbc.queryForList("SELECT * FROM casms_core.ship_inspection WHERE cruise_id = ?", cruiseId);
+        if (rows.isEmpty()) {
+            return Optional.empty();
+        }
+        var row = rows.getFirst();
         var cruise = store.one("SELECT departure_at FROM casms_core.cruise WHERE id = ?", cruiseId);
         UUID inspId = uuid(row, "id");
         UUID tplId = uuid(row, "checklist_template_id");
@@ -3027,8 +3047,8 @@ class CruisePlanningService {
         } else {
             dueStatus = anyChecked ? "IN_PROGRESS" : "NOT_DUE";
         }
-        return new ShipInspectionView(inspId, cruiseId, uuid(row, "ship_id"), string(row, "status"),
-                ready, tplId, t3Policy, dueStatus, items);
+        return Optional.of(new ShipInspectionView(inspId, cruiseId, uuid(row, "ship_id"), string(row, "status"),
+                ready, tplId, t3Policy, dueStatus, items));
     }
 
     private CabinType cabinType(Map<String, Object> r) {

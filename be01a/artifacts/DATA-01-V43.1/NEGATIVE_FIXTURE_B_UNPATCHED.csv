@@ -1,0 +1,11 @@
+case_id,role,method,endpoint,expected,actual_http,status,detail
+B01_OPS_CRUISES_LIST,OPERATIONS_MANAGER,GET,/api/cruises,200 + 240 rows + 20 SHIP_INSPECTION_MISSING,200,PASS,count=240 missing_blocker_count=20
+B02_CORRUPT_READINESS,OPERATIONS_MANAGER,GET,/api/cruises/{F2-CR-0221}/readiness,200 + SHIP_INSPECTION_MISSING + all flags false,200,PASS,blk=True grp=True closed=True
+B03_PUBLIC_LIST_SKIPS_CORRUPT,ANONYMOUS,GET,/api/public/cruises,200 + [F2-CR-0220] only + no blocker leak,200,PASS,codes=['F2-CR-0220'] no_leak=True
+B04_CORRUPT_PUBLIC_DETAIL_404,ANONYMOUS,GET,/api/public/cruises/{F2-CR-0221},404,404,PASS,http=404
+B05_CORRUPT_PUBLIC_CABINS_404,ANONYMOUS,GET,/api/public/cruises/{F2-CR-0221}/available-cabins,404,404,PASS,http=404
+B06_CORRUPT_INSPECTION_READ_409,OPERATIONS_MANAGER,GET,/api/cruises/{F2-CR-0221}/inspection,409 Conflict,409,PASS,http=409
+B07_NONEXISTENT_CRUISE_404,OPERATIONS_MANAGER,GET,/api/cruises/{nonexistent}/inspection,404 Not Found,404,PASS,http=404
+B08_CORRUPT_QUOTE_DENIED_409,ANONYMOUS,POST,/api/public/cruises/{F2-CR-0221}/quote,409 Conflict,400,FAIL,http=400
+B09_CORRUPT_DEPARTURE_READINESS,OPERATIONS_MANAGER,GET,/api/cruises/{F2-CR-0221}/departure-readiness,200 + ready=false + SHIP_INSPECTION_MISSING,200,PASS,blockers=['SHIP_INSPECTION_MISSING']
+B10_ZERO_AUTOCREATE_ON_GET,DB_CHECK,SQL,count(ship_inspection),exact 220 unchanged,200,PASS,ship_inspection_count=220

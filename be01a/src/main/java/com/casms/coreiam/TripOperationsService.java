@@ -630,7 +630,11 @@ class TripOperationsService {
 
         var inspRows = store.jdbc.queryForList("SELECT status FROM casms_core.ship_inspection WHERE cruise_id = ?", cruiseId);
         boolean inspReady = !inspRows.isEmpty() && "READY".equals(string(inspRows.getFirst(), "status"));
-        if (!inspReady) blockers.add("T3_INSPECTION_NOT_READY");
+        if (inspRows.isEmpty()) {
+            blockers.add("SHIP_INSPECTION_MISSING");
+        } else if (!inspReady) {
+            blockers.add("T3_INSPECTION_NOT_READY");
+        }
 
         long activeAsm = store.jdbc.queryForObject(
                 "SELECT count(*) FROM casms_core.cruise_manager WHERE cruise_id = ? AND assignment_type = 'ACTIVITY_SERVICE_MANAGER' AND active = true",

@@ -911,7 +911,11 @@ class BookingPaymentService {
         if (!"OPEN".equals(string(cruise, "sale_control"))) return false;
         Instant open = instant(cruise, "sale_open_at");
         Instant close = instant(cruise, "sale_close_at");
-        return !now.isBefore(open) && !now.isAfter(close);
+        if (now.isBefore(open) || now.isAfter(close)) return false;
+        Boolean hasInspection = store.jdbc.queryForObject(
+                "SELECT EXISTS (SELECT 1 FROM casms_core.ship_inspection WHERE cruise_id = ?)",
+                Boolean.class, uuid(cruise, "id"));
+        return Boolean.TRUE.equals(hasInspection);
     }
 
     private Map<String, Object> loadActivePackageForCruise(UUID cruiseId, UUID packageId) {
