@@ -1,0 +1,128 @@
+name: Reset Demo Data
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirmation:
+        description: "Type exact string RESET_DEMO_DATA to confirm resetting the demo database"
+        required: true
+        type: string
+      reason:
+        description: "Optional audit note (e.g. FE test cycle #3 complete)"
+        required: false
+        default: "manual-fe-test-cycle-reset"
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: casms-demo-ops
+  cancel-in-progress: false
+
+jobs:
+  reset-demo-database:
+    name: Reset Demo Database (DATA-02 V43.2.1)
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: demo
+    steps:
+      - name: Validate branch and explicit confirmation
+        env:
+          CONFIRMATION_INPUT: ${{ inputs.confirmation }}
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_REF}" != "refs/heads/main" ]; then
+            echo "::error::Reset Demo Data is restricted strictly to branch main."
+            exit 1
+          fi
+          if [ "${CONFIRMATION_INPUT}" != "RESET_DEMO_DATA" ]; then
+            echo "::error::Invalid confirmation. Expected exact string RESET_DEMO_DATA."
+            exit 1
+          fi
+          echo "OK: Confirmed manual demo reset on main by actor ${GITHUB_ACTOR}."
+
+      - name: Verify approved demo environment configuration (fail-closed)
+        env:
+          AWS_ROLE_ARN: ${{ secrets.AWS_DEMO_RESET_ROLE_ARN }}
+          AWS_REGION: ${{ vars.AWS_REGION }}
+          DEMO_EC2_INSTANCE_ID: ${{ vars.DEMO_EC2_INSTANCE_ID }}
+        run: |
+          set -euo pipefail
+          MISSING=""
+          [ -z "${AWS_ROLE_ARN}" ] && MISSING="${MISSING} secrets.AWS_DEMO_RESET_ROLE_ARN"
+          [ -z "${AWS_REGION}" ] && MISSING="${MISSING} vars.AWS_REGION"
+          [ -z "${DEMO_EC2_INSTANCE_ID}" ] && MISSING="${MISSING} vars.DEMO_EC2_INSTANCE_ID"
+          if [ -n "${MISSING}" ]; then
+            echo "::error::ACCESS_REQUIRED: Missing GitHub Environment 'demo' configuration:${MISSING}"
+            echo "Configure least-privilege AWS OIDC role (ssm:SendCommand + ssm:GetCommandInvocation on demo EC2 only) in GitHub Environment 'demo'."
+            exit 1
+          fi
+          if ! printf '%s' "${DEMO_EC2_INSTANCE_ID}" | grep -Eq '^i-[0-9a-f]{8,17}$'; then
+            echo "::error::Invalid DEMO_EC2_INSTANCE_ID format."
+            exit 1
+          fi
+          echo "OK: Approved demo environment variables verified."
+
+      - name: Configure AWS credentials via GitHub OIDC (least privilege)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEMO_RESET_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: casms-demo-reset-${{ github.run_id }}
+
+      - name: Execute approved reset-demo-data.sh via AWS Systems Manager (SSM)
+        env:
+          DEMO_EC2_INSTANCE_ID: ${{ vars.DEMO_EC2_INSTANCE_ID }}
+          DEMO_BASELINE_DUMP_PATH: ${{ vars.DEMO_BASELINE_DUMP_PATH }}
+        run: |
+          set -euo pipefail
+          DUMP_PATH="${DEMO_BASELINE_DUMP_PATH:-/var/lib/casms/baselines/CASMS_DATA02_V43_2_1_FINAL.dump}"
+          if ! printf '%s' "${DUMP_PATH}" | grep -Eq '^/[A-Za-z0-9_./-]+\.dump$'; then
+            echo "::error::Invalid DEMO_BASELINE_DUMP_PATH."
+            exit 1
+          fi
+
+          # Fixed command only — never accepts arbitrary shell commands, hostnames, or DB names from workflow inputs
+          CMD_ID="$(aws ssm send-command \
+            --instance-ids "${DEMO_EC2_INSTANCE_ID}" \
+            --document-name "AWS-RunShellScript" \
+            --comment "CASMS manual demo reset run ${GITHUB_RUN_ID} by ${GITHUB_ACTOR}" \
+            --parameters "{\"commands\":[\"sudo -u ubuntu env CASMS_RESET_TARGET_ENV=demo CASMS_RESET_CONFIRMATION=RESET_DEMO_DATA CASMS_BASELINE_DUMP_PATH=${DUMP_PATH} bash /home/ubuntu/casms/scripts/reset-demo-data.sh\"]}" \
+            --query 'Command.CommandId' \
+            --output text)"
+
+          echo "Submitted SSM CommandId=${CMD_ID}. Waiting for completion..."
+          for _ in $(seq 1 60); do
+            STATUS="$(aws ssm get-command-invocation \
+              --command-id "${CMD_ID}" \
+              --instance-id "${DEMO_EC2_INSTANCE_ID}" \
+              --query 'Status' \
+              --output text 2>/dev/null || echo Pending)"
+            case "${STATUS}" in
+              Success)
+                echo "=== SSM Reset Output ==="
+                aws ssm get-command-invocation \
+                  --command-id "${CMD_ID}" \
+                  --instance-id "${DEMO_EC2_INSTANCE_ID}" \
+                  --query 'StandardOutputContent' \
+                  --output text
+                exit 0
+                ;;
+              Failed|Cancelled|TimedOut|Cancelling)
+                echo "::error::Demo reset failed on EC2 (SSM status=${STATUS})."
+                aws ssm get-command-invocation \
+                  --command-id "${CMD_ID}" \
+                  --instance-id "${DEMO_EC2_INSTANCE_ID}" \
+                  --query 'StandardErrorContent' \
+                  --output text >&2 || true
+                exit 1
+                ;;
+              *)
+                sleep 10
+                ;;
+            esac
+          done
+          echo "::error::Timed out waiting for SSM command ${CMD_ID}."
+          exit 1
