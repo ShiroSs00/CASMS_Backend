@@ -32,7 +32,13 @@ BACKEND_CONTAINER="${CASMS_BACKEND_CONTAINER:-casms-backend}"
 DB_CONTAINER="${CASMS_DB_CONTAINER:-casms-db}"
 EXPECTED_COMPOSE_PROJECT="${CASMS_COMPOSE_PROJECT:-casms-backend}"
 EXPECTED_COMPOSE_SERVICE="${CASMS_COMPOSE_SERVICE:-casms-backend}"
-CHECKPOINT_DIR="${CASMS_CHECKPOINT_DIR:-${APP_DIR}/.casms-checkpoints}"
+if [ -n "${CASMS_CHECKPOINT_DIR:-}" ]; then
+  CHECKPOINT_DIR="$CASMS_CHECKPOINT_DIR"
+elif mkdir -p /var/backups/casms/cutover-checkpoint >/dev/null 2>&1 && [ -w /var/backups/casms/cutover-checkpoint ]; then
+  CHECKPOINT_DIR="/var/backups/casms/cutover-checkpoint"
+else
+  CHECKPOINT_DIR="${HOME}/.casms-checkpoints"
+fi
 REQUESTED_MODE="${CASMS_DEPLOY_MODE:-auto}"
 
 if [ ! -f "$ENV_FILE" ]; then
@@ -219,41 +225,85 @@ chmod 700 "$CHECKPOINT_DIR"
 
 if [ "$DEPLOY_MODE" = "initial_cutover" ] && [ -n "$EXISTING_CID" ] && [ "$EXISTING_IS_CLEAN_CORE" = "false" ]; then
   LEGACY_CP_DIR="${CHECKPOINT_DIR}/legacy-cutover"
-  mkdir -p "$LEGACY_CP_DIR"
-  chmod 700 "$LEGACY_CP_DIR"
-  docker inspect "$EXISTING_CID" > "${LEGACY_CP_DIR}/container-inspect.json"
-  chmod 600 "${LEGACY_CP_DIR}/container-inspect.json"
-  docker tag "$EXISTING_IMAGE_ID" casms-backend:legacy-cutover-checkpoint
+  NEW_COMPOSE_SHA="$(sha256sum "$COMPOSE_FILE" | awk '{print $1}')"
+  NEW_ENV_SHA="$(sha256sum "$ENV_FILE" | awk '{print $1}')"
 
-  LEGACY_SRC_COMPOSE="${CASMS_LEGACY_COMPOSE_FILE:-}"
-  if [ -z "$LEGACY_SRC_COMPOSE" ] && [ -n "$EXISTING_CONFIG_FILES" ]; then
-    LEGACY_SRC_COMPOSE="$(printf '%s' "$EXISTING_CONFIG_FILES" | cut -d',' -f1)"
-  fi
-  if [ -n "$LEGACY_SRC_COMPOSE" ] && [ -f "$LEGACY_SRC_COMPOSE" ]; then
+  validate_legacy_checkpoint() {
+    local dir="$1"
+    [ -f "${dir}/metadata.env" ] || return 1
+    [ -f "${dir}/legacy-docker-compose.yml" ] || return 1
+    [ -f "${dir}/legacy.env" ] || return 1
+    local cp_img cp_compose_sha cp_env_sha
+    cp_img="$(awk -F= '$1=="LEGACY_IMAGE_ID"{print $2; exit}' "${dir}/metadata.env" | tr -d '\r')"
+    [ "$cp_img" = "$EXISTING_IMAGE_ID" ] || return 1
+    cp_compose_sha="$(sha256sum "${dir}/legacy-docker-compose.yml" | awk '{print $1}')"
+    cp_env_sha="$(sha256sum "${dir}/legacy.env" | awk '{print $1}')"
+    # NEVER allow new Clean Core Compose or new Clean Core .env as Legacy rollback checkpoint
+    if [ "$cp_compose_sha" = "$NEW_COMPOSE_SHA" ] || grep -Eq 'COREIAM_DATABASE_NAME|casms_be01a_' "${dir}/legacy-docker-compose.yml"; then
+      return 1
+    fi
+    if [ "$cp_env_sha" = "$NEW_ENV_SHA" ] || grep -Eq '^COREIAM_DATABASE_NAME=casms_be01a_' "${dir}/legacy.env"; then
+      return 1
+    fi
+    return 0
+  }
+
+  if validate_legacy_checkpoint "$LEGACY_CP_DIR"; then
+    echo "Verified pre-existing Legacy cutover checkpoint at ${LEGACY_CP_DIR} (captured prior to bundle overwrite; image_id=${EXISTING_IMAGE_ID})"
+  else
+    # Fallback capture ONLY if authentic un-overwritten Legacy Compose & Legacy .env are explicitly available
+    LEGACY_SRC_COMPOSE="${CASMS_LEGACY_COMPOSE_FILE:-}"
+    if [ -z "$LEGACY_SRC_COMPOSE" ] && [ -n "$EXISTING_CONFIG_FILES" ]; then
+      LEGACY_SRC_COMPOSE="$(printf '%s' "$EXISTING_CONFIG_FILES" | cut -d',' -f1)"
+    fi
+    LEGACY_SRC_ENV="${CASMS_LEGACY_ENV_FILE:-}"
+    if [ -z "$LEGACY_SRC_ENV" ] && [ -n "$EXISTING_WORKDIR" ] && [ -f "${EXISTING_WORKDIR}/.env" ]; then
+      LEGACY_SRC_ENV="${EXISTING_WORKDIR}/.env"
+    fi
+
+    if [ -z "$LEGACY_SRC_COMPOSE" ] || [ ! -f "$LEGACY_SRC_COMPOSE" ] || \
+       [ "$(sha256sum "$LEGACY_SRC_COMPOSE" | awk '{print $1}')" = "$NEW_COMPOSE_SHA" ] || \
+       grep -Eq 'COREIAM_DATABASE_NAME|casms_be01a_' "$LEGACY_SRC_COMPOSE"; then
+      echo "ERROR: Missing authentic Legacy Compose checkpoint (deployment bundle already overwrote old docker-compose.yml or BeforeInstall did not run). Refusing to stop/remove Legacy container '${BACKEND_CONTAINER}'!" >&2
+      exit 1
+    fi
+    if [ -z "$LEGACY_SRC_ENV" ] || [ ! -f "$LEGACY_SRC_ENV" ] || \
+       [ "$(sha256sum "$LEGACY_SRC_ENV" | awk '{print $1}')" = "$NEW_ENV_SHA" ] || \
+       grep -Eq '^COREIAM_DATABASE_NAME=casms_be01a_' "$LEGACY_SRC_ENV"; then
+      echo "ERROR: Missing authentic Legacy .env checkpoint (Clean Core .env cannot be used for Legacy rollback). Refusing to stop/remove Legacy container '${BACKEND_CONTAINER}'!" >&2
+      exit 1
+    fi
+
+    mkdir -p "$LEGACY_CP_DIR"
+    chmod 700 "$LEGACY_CP_DIR"
+    docker inspect "$EXISTING_CID" > "${LEGACY_CP_DIR}/container-inspect.json"
+    chmod 600 "${LEGACY_CP_DIR}/container-inspect.json"
+    docker tag "$EXISTING_IMAGE_ID" casms-backend:legacy-cutover-checkpoint
     cp "$LEGACY_SRC_COMPOSE" "${LEGACY_CP_DIR}/legacy-docker-compose.yml"
     chmod 600 "${LEGACY_CP_DIR}/legacy-docker-compose.yml"
-  fi
-
-  LEGACY_SRC_ENV="${CASMS_LEGACY_ENV_FILE:-}"
-  if [ -z "$LEGACY_SRC_ENV" ] && [ -n "$EXISTING_WORKDIR" ] && [ -f "${EXISTING_WORKDIR}/.env" ]; then
-    LEGACY_SRC_ENV="${EXISTING_WORKDIR}/.env"
-  fi
-  if [ -n "$LEGACY_SRC_ENV" ] && [ -f "$LEGACY_SRC_ENV" ]; then
     cp "$LEGACY_SRC_ENV" "${LEGACY_CP_DIR}/legacy.env"
     chmod 600 "${LEGACY_CP_DIR}/legacy.env"
-  fi
 
-  cat > "${LEGACY_CP_DIR}/metadata.env" <<EOF
+    cat > "${LEGACY_CP_DIR}/metadata.env" <<EOF
+CHECKPOINT_STAGE=AfterInstallFallback
 LEGACY_CONTAINER_NAME=${BACKEND_CONTAINER}
 LEGACY_IMAGE_ID=${EXISTING_IMAGE_ID}
 LEGACY_IMAGE_REF=${EXISTING_IMAGE_REF}
 LEGACY_COMPOSE_PROJECT=${EXISTING_PROJECT}
 LEGACY_COMPOSE_SERVICE=${EXISTING_SERVICE}
 LEGACY_HOST_PORT=${HOST_PORT}
+LEGACY_COMPOSE_SHA256=$(sha256sum "${LEGACY_CP_DIR}/legacy-docker-compose.yml" | awk '{print $1}')
+LEGACY_ENV_SHA256=$(sha256sum "${LEGACY_CP_DIR}/legacy.env" | awk '{print $1}')
 LEGACY_CAPTURED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 EOF
-  chmod 600 "${LEGACY_CP_DIR}/metadata.env"
-  echo "Preserved Legacy cutover rollback checkpoint at ${LEGACY_CP_DIR} (image_id=${EXISTING_IMAGE_ID})"
+    chmod 600 "${LEGACY_CP_DIR}/metadata.env"
+
+    if ! validate_legacy_checkpoint "$LEGACY_CP_DIR"; then
+      echo "ERROR: Captured Legacy checkpoint failed validation. Refusing to stop/remove Legacy container!" >&2
+      exit 1
+    fi
+    echo "Preserved Legacy cutover rollback checkpoint at ${LEGACY_CP_DIR} (image_id=${EXISTING_IMAGE_ID})"
+  fi
 
   echo "Stopping and removing Legacy container '${BACKEND_CONTAINER}' (${EXISTING_CID}) to clear container/port conflict..."
   docker stop "$EXISTING_CID" >/dev/null 2>&1 || true

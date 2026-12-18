@@ -6,7 +6,7 @@ Three strictly separated rollback procedures enforced by [rollback-clean-core.sh
 
 **When to use:** First-time cutover from Legacy Backend (`V214`) to Clean Core (`be01a`) fails readiness or acceptance before live Clean Core traffic is opened.
 
-- **Pre-cutover checkpoint automatically captured by `scripts/deploy.sh`:**
+- **Pre-cutover checkpoint automatically captured by AWS CodeDeploy `BeforeInstall` (`scripts/preserve-legacy-checkpoint.sh`) BEFORE `/home/ubuntu/casms` is overwritten (stored outside `/home/ubuntu/casms` at `/var/backups/casms/cutover-checkpoint/legacy-cutover/`):**
   - `${CASMS_CHECKPOINT_DIR}/legacy-cutover/metadata.env` (immutable `LEGACY_IMAGE_ID`, Compose project/service, host port)
   - `${CASMS_CHECKPOINT_DIR}/legacy-cutover/legacy-docker-compose.yml`
   - `${CASMS_CHECKPOINT_DIR}/legacy-cutover/legacy.env` (chmod `600`, pointing to Legacy DB)

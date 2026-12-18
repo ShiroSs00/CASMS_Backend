@@ -133,32 +133,67 @@ if [ "$FLYWAY_CONTRACT_OK" != "4" ]; then
 fi
 echo "OK: Flyway B40+V41..V43 history & checksums verified (4/4)"
 
-echo "[7/8] Verifying ownership and ACL across casms_core..."
-SCHEMA_OWNER="$(run_psql "SELECT pg_get_userbyid(nspowner) FROM pg_namespace WHERE nspname = 'casms_core';")"
-if [ "$SCHEMA_OWNER" != "casms_be01a_ddl" ]; then
-  echo "FAIL: casms_core schema owner must be casms_be01a_ddl (got: ${SCHEMA_OWNER})" >&2
+echo "[7/8] Verifying exact object-by-object ownership, SECURITY DEFINER & ACL parity against Flyway B40+V41..V43 baseline..."
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ACL_BASELINE="${CASMS_ACL_BASELINE:-${SCRIPT_DIR}/CLEAN_CORE_V43_ACL_BASELINE.tsv}"
+if [ ! -f "$ACL_BASELINE" ]; then
+  echo "FAIL: Missing canonical ACL baseline manifest: ${ACL_BASELINE}" >&2
   exit 1
 fi
-NON_DDL_TABLES="$(run_psql "SELECT count(*) FROM pg_tables WHERE schemaname = 'casms_core' AND tableowner <> 'casms_be01a_ddl';")"
-if [ "$NON_DDL_TABLES" != "0" ]; then
-  echo "FAIL: Found ${NON_DDL_TABLES} casms_core tables not owned by casms_be01a_ddl" >&2
-  exit 1
-fi
-MISSING_RUNTIME_ACL="$(run_psql "
-SELECT count(*) FROM pg_tables
-WHERE schemaname = 'casms_core'
-  AND NOT (
-    has_table_privilege('casms_be01a_runtime', format('%I.%I', schemaname, tablename), 'SELECT')
-    AND has_table_privilege('casms_be01a_runtime', format('%I.%I', schemaname, tablename), 'INSERT')
-    AND has_table_privilege('casms_be01a_runtime', format('%I.%I', schemaname, tablename), 'UPDATE')
-    AND has_table_privilege('casms_be01a_runtime', format('%I.%I', schemaname, tablename), 'DELETE')
-  );
+
+SUPER_SECDEF="$(run_psql "
+SELECT count(*) FROM pg_proc p
+JOIN pg_namespace n ON n.oid = p.pronamespace
+JOIN pg_roles r ON r.oid = p.proowner
+WHERE n.nspname = 'casms_core' AND p.prosecdef = true AND r.rolsuper = true;
 ")"
-if [ "$MISSING_RUNTIME_ACL" != "0" ]; then
-  echo "FAIL: casms_be01a_runtime missing DML privileges on ${MISSING_RUNTIME_ACL} casms_core tables" >&2
+if [ "$SUPER_SECDEF" != "0" ]; then
+  echo "FAIL: Found ${SUPER_SECDEF} SECURITY DEFINER functions in casms_core owned by superuser!" >&2
   exit 1
 fi
-echo "OK: Ownership (casms_be01a_ddl) & runtime least-privilege ACL verified across all 102 tables"
+
+TMP_ACTUAL_ACL="$(mktemp)"
+trap 'rm -f "$TMP_ACTUAL_ACL"' EXIT
+{
+  docker exec "$CONTAINER_NAME" psql -v ON_ERROR_STOP=1 -U postgres -d "$DB_NAME" -tAF '|' -c "
+    SELECT 'SCHEMA', nspname, pg_get_userbyid(nspowner), coalesce(nspacl::text,'NULL')
+    FROM pg_namespace WHERE nspname IN ('public','casms_core') ORDER BY 2;
+  "
+  docker exec "$CONTAINER_NAME" psql -v ON_ERROR_STOP=1 -U postgres -d "$DB_NAME" -tAF '|' -c "
+    SELECT 'REL', n.nspname||'.'||c.relname, c.relkind, pg_get_userbyid(c.relowner), coalesce(c.relacl::text,'NULL')
+    FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+    WHERE (n.nspname='casms_core' OR (n.nspname='public' AND c.relname='flyway_schema_history'))
+      AND c.relkind IN ('r','p','v','m','S')
+    ORDER BY 2;
+  "
+  docker exec "$CONTAINER_NAME" psql -v ON_ERROR_STOP=1 -U postgres -d "$DB_NAME" -tAF '|' -c "
+    SELECT 'COL', n.nspname||'.'||c.relname||'.'||a.attname, coalesce(a.attacl::text,'NULL')
+    FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid JOIN pg_namespace n ON n.oid=c.relnamespace
+    WHERE n.nspname='casms_core' AND a.attacl IS NOT NULL
+    ORDER BY 2;
+  "
+  docker exec "$CONTAINER_NAME" psql -v ON_ERROR_STOP=1 -U postgres -d "$DB_NAME" -tAF '|' -c "
+    SELECT 'FN', p.oid::regprocedure::text, pg_get_userbyid(p.proowner), p.prosecdef::text, coalesce(p.proacl::text,'NULL')
+    FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+    WHERE n.nspname='casms_core'
+    ORDER BY 2;
+  "
+  docker exec "$CONTAINER_NAME" psql -v ON_ERROR_STOP=1 -U postgres -d "$DB_NAME" -tAF '|' -c "
+    SELECT 'DEFACL', pg_get_userbyid(d.defaclrole), coalesce(n.nspname,'GLOBAL'), d.defaclobjtype, coalesce(d.defaclacl::text,'NULL')
+    FROM pg_default_acl d LEFT JOIN pg_namespace n ON n.oid=d.defaclnamespace
+    ORDER BY 2,3,4;
+  "
+} | tr -d '\r' | sed '/^$/d' > "$TMP_ACTUAL_ACL"
+
+if ! diff -u "$ACL_BASELINE" "$TMP_ACTUAL_ACL" > /tmp/casms_acl_diff.$$ 2>&1; then
+  echo "FAIL: Object-by-object ACL / ownership drift detected against canonical Flyway B40+V41..V43 baseline!" >&2
+  head -n 40 /tmp/casms_acl_diff.$$ >&2
+  rm -f /tmp/casms_acl_diff.$$
+  exit 1
+fi
+rm -f /tmp/casms_acl_diff.$$
+ACL_COUNT="$(wc -l < "$TMP_ACTUAL_ACL" | tr -d ' ')"
+echo "OK: Exact ACL, ownership, SECURITY DEFINER & default-privileges parity verified (${ACL_COUNT}/${ACL_COUNT} objects, 0 superuser SECURITY DEFINER)"
 
 echo "[8/8] Verifying operational data baseline (mode=${VERIFY_MODE})..."
 USER_COUNT="$(run_psql "SELECT count(*) FROM casms_core.app_user;")"

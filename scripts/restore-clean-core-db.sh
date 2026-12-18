@@ -120,8 +120,9 @@ if ! docker exec "$CONTAINER_NAME" pg_restore \
   exit 1
 fi
 
-# 5. Enforce canonical ownership & least-privilege ACL post-restore
-echo "Reconciling canonical ownership (casms_be01a_ddl) and least-privilege runtime ACL..."
+# 5. Enforce canonical ownership ONLY (casms_be01a_ddl) — preserve exact dump ACLs
+#    (NEVER blanket-grant DML on all tables or add default privileges not in B40+V41..V43)
+echo "Reconciling canonical ownership (casms_be01a_ddl) while preserving exact Flyway B40+V41..V43 ACLs..."
 docker exec -i "$CONTAINER_NAME" psql -v ON_ERROR_STOP=1 -U postgres -d "$DB_NAME" -v db_name="$DB_NAME" <<'SQL'
 ALTER DATABASE :"db_name" OWNER TO casms_be01a_ddl;
 ALTER SCHEMA casms_core OWNER TO casms_be01a_ddl;
@@ -139,6 +140,18 @@ BEGIN
   FOR r IN SELECT viewname FROM pg_views WHERE schemaname = 'casms_core' LOOP
     EXECUTE format('ALTER VIEW casms_core.%I OWNER TO casms_be01a_ddl', r.viewname);
   END LOOP;
+  FOR r IN
+    SELECT p.oid::regprocedure AS sig, p.prokind
+    FROM pg_proc p
+    JOIN pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = 'casms_core'
+  LOOP
+    IF r.prokind = 'p' THEN
+      EXECUTE format('ALTER PROCEDURE %s OWNER TO casms_be01a_ddl', r.sig);
+    ELSE
+      EXECUTE format('ALTER FUNCTION %s OWNER TO casms_be01a_ddl', r.sig);
+    END IF;
+  END LOOP;
   IF to_regclass('public.flyway_schema_history') IS NOT NULL THEN
     ALTER TABLE public.flyway_schema_history OWNER TO casms_be01a_ddl;
   END IF;
@@ -150,18 +163,6 @@ GRANT CONNECT ON DATABASE :"db_name" TO casms_be01a_ddl, casms_be01a_runtime;
 REVOKE CREATE ON SCHEMA public FROM PUBLIC, casms_be01a_runtime;
 GRANT USAGE, CREATE ON SCHEMA public TO casms_be01a_ddl;
 GRANT USAGE ON SCHEMA public TO casms_be01a_runtime;
-
-REVOKE ALL ON SCHEMA casms_core FROM PUBLIC;
-REVOKE CREATE ON SCHEMA casms_core FROM casms_be01a_runtime;
-GRANT ALL ON SCHEMA casms_core TO casms_be01a_ddl;
-GRANT USAGE ON SCHEMA casms_core TO casms_be01a_runtime;
-
-GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA casms_core TO casms_be01a_runtime;
-GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA casms_core TO casms_be01a_runtime;
-ALTER DEFAULT PRIVILEGES FOR ROLE casms_be01a_ddl IN SCHEMA casms_core
-  GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO casms_be01a_runtime;
-ALTER DEFAULT PRIVILEGES FOR ROLE casms_be01a_ddl IN SCHEMA casms_core
-  GRANT USAGE, SELECT ON SEQUENCES TO casms_be01a_runtime;
 SQL
 
 # 6. Run full initial DB verification gate

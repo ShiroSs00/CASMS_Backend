@@ -29,3 +29,16 @@
    - Original 73 routes refined: `33` `LEGACY_TEST_FIXTURE`, `1` `ACTIVE_TEST`, `8` Clean Core compatible `DYNAMIC_API_CLIENT_ROUTE`, `31` `VERIFIED_RUNTIME_COMPATIBILITY_BLOCKER`.
    - Additional active dynamic client routes discovered across `CASMS_WebAdmin`, `CASMS_WebBooking`, and `CASMS_MobileApp`: `220` (`16` compatible `DYNAMIC_API_CLIENT_ROUTE` + `204` `VERIFIED_RUNTIME_COMPATIBILITY_BLOCKER`).
    - Total verified runtime blockers across all 3 client apps: **`235`** (must be aligned in FE/Mobile prior to online cutover; zero legacy Backend aliases added).
+
+## 3. LEG-R1 Final ACL Preservation & AWS CodeDeploy Checkpoint Hotfix
+1. **Exact Database ACL & `SECURITY DEFINER` Ownership Preservation:**
+   - Removed blanket `GRANT SELECT,INSERT,UPDATE,DELETE ON ALL TABLES` and `ALTER DEFAULT PRIVILEGES` from `scripts/restore-clean-core-db.sh`; added full `pg_proc` ownership transfer to `casms_be01a_ddl` while preserving exact dump ACLs.
+   - Upgraded `scripts/verify-clean-core-db.sh` to enforce exact object-by-object parity against canonical Flyway `B40 + V41..V43` baseline (`scripts/CLEAN_CORE_V43_ACL_BASELINE.tsv`): **`186/186` objects MATCH** ([ACL_PARITY_MATRIX.csv](ACL_PARITY_MATRIX.csv) `106/106`, [FUNCTION_OWNERSHIP_MATRIX.csv](FUNCTION_OWNERSHIP_MATRIX.csv) `80/80`, `5/5` `SECURITY DEFINER` owned by `casms_be01a_ddl`, `0` superuser-owned, `0` unexpected `pg_default_acl`).
+   - Verified **`6/6` DATA-02 FINAL negative DB guards + `3/3` ACL preservation & drift-detection guards (`9/9 PASS`)** on the officially restored database.
+2. **First-time AWS CodeDeploy Cutover Checkpoint (`appspec.yml`, `scripts/preserve-legacy-checkpoint.sh`, `scripts/deploy.sh`):**
+   - Added `BeforeInstall` hook (`scripts/preserve-legacy-checkpoint.sh`) to capture authentic Legacy `docker-compose.yml`, Legacy `.env`, `docker inspect`, and immutable Legacy Image ID outside `/home/ubuntu/casms` (`/var/backups/casms/cutover-checkpoint/legacy-cutover/`) BEFORE CodeDeploy overwrites `/home/ubuntu/casms`.
+   - Hardened `scripts/deploy.sh` (`AfterInstall`) to reject Clean Core Compose/env as Legacy checkpoint and fail closed BEFORE stopping or removing the Legacy container if no valid pre-captured checkpoint exists.
+   - Verified end-to-end on disposable Docker: bundle overwrite without `BeforeInstall` -> FAIL CLOSED (Legacy untouched); `BeforeInstall` -> bundle overwrite -> `AfterInstall` -> `rollback-clean-core.sh --mode=initial-cutover` -> authentic Legacy image/Compose/env restored (`0` Clean Core env vars).
+
+## 4. Release Status
+- **Status:** **`LEGACY_RETIREMENT_READY_FOR_MERGE`** (PR `#117`, CI GREEN; awaiting owner merge approval).

@@ -23,7 +23,13 @@ COMPOSE_FILE="${CASMS_COMPOSE_FILE:-docker-compose.yml}"
 ENV_FILE="${CASMS_ENV_FILE:-.env}"
 BACKEND_CONTAINER="${CASMS_BACKEND_CONTAINER:-casms-backend}"
 EXPECTED_COMPOSE_SERVICE="${CASMS_COMPOSE_SERVICE:-casms-backend}"
-CHECKPOINT_DIR="${CASMS_CHECKPOINT_DIR:-${APP_DIR}/.casms-checkpoints}"
+if [ -n "${CASMS_CHECKPOINT_DIR:-}" ]; then
+  CHECKPOINT_DIR="$CASMS_CHECKPOINT_DIR"
+elif [ -d /var/backups/casms/cutover-checkpoint ]; then
+  CHECKPOINT_DIR="/var/backups/casms/cutover-checkpoint"
+else
+  CHECKPOINT_DIR="${HOME}/.casms-checkpoints"
+fi
 ROLLBACK_MODE=""
 BACKUP_FILE=""
 MANIFEST_FILE=""
