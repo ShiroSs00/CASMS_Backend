@@ -1,0 +1,35 @@
+path_or_group,file_count,disposition,reason
+be01a/src/main/java/com/casms/coreiam/**,80,KEEP_CLEAN_CORE,Canonical Clean Core Backend Java 21 / Spring Boot 3.3.4 source (zero legacy references)
+be01a/src/main/resources/db/core-migration/**,44,KEEP_CLEAN_CORE,Canonical Flyway migrations B40 and V1..V43 (checksums untouched; zero V44 added)
+be01a/src/main/resources/application.yml,1,KEEP_CLEAN_CORE,Canonical Clean Core Spring Boot configuration
+be01a/src/test/java/com/casms/coreiam/**,33,KEEP_CLEAN_CORE,123 Clean Core PG17 integration and unit regression tests
+be01a/pom.xml,1,KEEP_CLEAN_CORE,Canonical Clean Core Maven module descriptor
+be01a/docs/**,7,KEEP_CLEAN_CORE,Clean Core OpenAPI and technical documentation
+be01a/artifacts/**,268,KEEP_CLEAN_CORE,Clean Core audit/verification/release artifacts
+be01a/scripts/test-disposable-postgres.ps1,1,KEEP_CLEAN_CORE,Clean Core local PG17 disposable test helper
+be01a/DEPLOYMENT_README.md,1,REWRITE_FOR_CLEAN_CORE,Updated to reference single root Dockerfile/docker-compose/scripts
+.github/workflows/be01a-clean-core-ci.yml,1,REWRITE_FOR_CLEAN_CORE,Single official CI workflow (adds root Maven + legacy absence verification)
+.github/workflows/sync-codecommit.yml,1,KEEP_DEPLOYMENT_ENTRYPOINT,Manual-only workflow_dispatch sync of main to AWS CodeCommit
+pom.xml,1,REWRITE_FOR_CLEAN_CORE,Rewritten as root aggregator POM with sole module <module>be01a</module>
+Dockerfile,1,REWRITE_FOR_CLEAN_CORE,Single official multi-stage Dockerfile building ONLY be01a/pom.xml + be01a/src/
+docker-compose.yml,1,REWRITE_FOR_CLEAN_CORE,Single official Clean Core compose stack (casms-backend:8080 + casms-db PG17 private)
+.env.example,1,REWRITE_FOR_CLEAN_CORE,Single authoritative Clean Core environment contract synced with Java @Value bindings
+.dockerignore,1,REWRITE_FOR_CLEAN_CORE,Scoped to include only be01a/ build context
+appspec.yml,1,KEEP_DEPLOYMENT_ENTRYPOINT,AWS CodeDeploy entrypoint invoking Clean Core scripts/deploy.sh
+scripts/deploy.sh,1,REWRITE_FOR_CLEAN_CORE,Zero-downtime-safe Clean Core deploy (pre-builds image; rollback tag; no auto-seed; no global prune)
+scripts/init-clean-core-db.sh,1,REWRITE_FOR_CLEAN_CORE,Moved from be01a/deploy/ to single canonical scripts/ location (adds pgcrypto)
+scripts/verify-clean-core-db.sh,1,REWRITE_FOR_CLEAN_CORE,Moved from be01a/deploy/ to single canonical scripts/ location
+scripts/restore-clean-core-db.sh,1,REWRITE_FOR_CLEAN_CORE,Standalone confirmed DB restore script (never invoked automatically by deploy.sh)
+scripts/nginx-rate-limit.conf,1,REWRITE_FOR_CLEAN_CORE,Moved from be01a/deploy/ and aligned to upstream 127.0.0.1:8080
+src/**,1464,DELETE_LEGACY,Legacy V214 controllers/services/entities/repositories/migrations/tests retired
+.github/workflows/operational-master-data.yml,1,DELETE_LEGACY,Legacy root CI workflow testing retired V214 backend
+.github/workflows/import-historical-operations.yml,1,DELETE_LEGACY,Legacy historical import workflow targeting retired schema
+.env.demo.example,1,DELETE_LEGACY,Legacy root demo env template
+.env.edge.example,1,DELETE_LEGACY,Legacy edge env template
+.env.production.example,1,DELETE_LEGACY,Legacy root production env template
+docker-compose.edge.yml,1,DELETE_LEGACY,Legacy edge docker-compose configuration
+demo.ps1;start-be.bat;start-be-qa.bat;start-be-qa.ps1;start-local.ps1,5,DELETE_LEGACY,Legacy root startup batch/PowerShell scripts
+scripts/* (21 legacy SQL/Python/edge scripts),21,DELETE_LEGACY,Legacy V214 audit/seed/edge scripts retired
+be01a/Dockerfile;be01a/docker-compose.yml;be01a/.env.example;be01a/.dockerignore;be01a/deploy/**,8,DELETE_LEGACY,Eliminated duplicate packaging files to prevent dual-config drift (consolidated to repo root)
+database/**,30,ARCHIVE_HISTORICAL_EVIDENCE,Historical production bootstrap archive (never executed by Clean Core runtime or deploy)
+artifacts/**;docs/**;reports/**;specs/**;*.md;*.docx,100+,ARCHIVE_HISTORICAL_EVIDENCE,Historical academic/audit documentation preserved read-only

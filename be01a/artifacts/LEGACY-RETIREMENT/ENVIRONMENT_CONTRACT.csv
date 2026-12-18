@@ -1,0 +1,31 @@
+env_var,spring_property,required_in,default_value,safe_default_behavior
+SPRING_PROFILES_ACTIVE,spring.profiles.active,staging;prod,prod,Activates fail-closed DB/CORS/Ed25519 guards
+CASMS_HOST_PORT,host_port_mapping,compose,8080,Bound strictly to 127.0.0.1 loopback behind Nginx
+COREIAM_DATABASE_NAME,coreiam.database-name,all,casms_be01a_prod,Must match ^casms_be01a_[a-z0-9_]{1-48}$
+COREIAM_JDBC_URL,spring.datasource.url;spring.flyway.url,all,jdbc:postgresql://casms-db:5432/casms_be01a_prod,Remote prod requires sslmode=verify-full or verify-ca
+COREIAM_DATABASE_ALLOW_LOCAL_DOCKER_NETWORK,coreiam.database.allow-local-docker-network,docker,false,Set true ONLY for local docker network; false for remote DB
+COREIAM_DDL_USER,spring.flyway.user,all,casms_be01a_ddl,Canonical migration/owner role (non-superuser)
+COREIAM_DDL_PASSWORD,spring.flyway.password,all,required,Injected via secret manager
+COREIAM_RUNTIME_USER,spring.datasource.username,all,casms_be01a_runtime,Canonical DML-only runtime role (non-superuser)
+COREIAM_RUNTIME_PASSWORD,spring.datasource.password,all,required,Injected via secret manager
+COREIAM_TOKEN_SECRET,coreiam.token-secret,all,required,Base64 HS256 secret >= 32 bytes
+COREIAM_CORS_ALLOWED_ORIGINS,coreiam.cors.allowed-origins,staging;prod,explicit_list,Wildcard * rejected in prod
+COREIAM_OFFLINE_SNAPSHOT_SIGNING_KEY_ID,coreiam.offline.snapshot-signing-key-id,staging;prod,casms-ed25519-v1,Active Ed25519 signing key ID
+COREIAM_OFFLINE_SNAPSHOT_SIGNING_PRIVATE_KEY,coreiam.offline.snapshot-signing-private-key,staging;prod,required,PKCS#8 DER base64 Ed25519 private key (fail-closed)
+COREIAM_OFFLINE_SNAPSHOT_SIGNING_PUBLIC_KEY,coreiam.offline.snapshot-signing-public-key,staging;prod,required,X.509 SPKI DER base64 Ed25519 public key
+COREIAM_OFFLINE_SNAPSHOT_TRUSTED_PUBLIC_KEYS,coreiam.offline.snapshot-trusted-public-keys,optional,empty,Retired public keys for rotation
+COREIAM_SEPAY_ENABLED,coreiam.sepay.enabled,all,false,Fail-closed disabled; no real payment processing when false
+COREIAM_SEPAY_API_KEY,coreiam.sepay.api-key,when_sepay_enabled,empty,Required only when sepay.enabled=true
+COREIAM_SEPAY_BANK_NAME,coreiam.sepay.bank-name,when_sepay_enabled,empty,Required only when sepay.enabled=true
+COREIAM_SEPAY_ACCOUNT_NUMBER,coreiam.sepay.account-number,when_sepay_enabled,empty,Required only when sepay.enabled=true
+COREIAM_SEPAY_ACCOUNT_NAME,coreiam.sepay.account-name,when_sepay_enabled,empty,Required only when sepay.enabled=true
+COREIAM_NOTIFICATIONS_MODE,coreiam.notifications.mode,all,FAIL_CLOSED,Prevents accidental outbound email/SMS
+COREIAM_SMTP_HOST,coreiam.smtp.host,when_smtp_enabled,empty,Keep empty unless real SMTP authorized
+COREIAM_SMTP_PORT,coreiam.smtp.port,when_smtp_enabled,587,SMTP port
+COREIAM_SMTP_USERNAME,coreiam.smtp.username,when_smtp_enabled,empty,Keep empty unless real SMTP authorized
+COREIAM_SMTP_PASSWORD,coreiam.smtp.password,when_smtp_enabled,empty,Keep empty unless real SMTP authorized
+COREIAM_SMTP_FROM,coreiam.smtp.from,when_smtp_enabled,no-reply@casms.local,Sender address
+CASMS_WEATHER_MONITOR_ENABLED,casms.weather.monitor.enabled,all,false,Disabled by default
+CASMS_WEATHER_OPEN_METEO_ENABLED,casms.weather.open-meteo.enabled,all,false,Disabled by default (no outbound weather HTTP)
+CASMS_WEATHER_ALERT_EMAIL_ENABLED,casms.weather.alert-email.enabled,all,false,Disabled by default
+COREIAM_DEMO_ALLOW_SHARED_PASSENGER_PASSWORD,coreiam.demo.allow-shared-passenger-password,all,false,Always false online

@@ -1,71 +1,90 @@
 #!/bin/bash
 set -euo pipefail
 
-echo "=== Bắt đầu quá trình tự động cập nhật Backend CASMS ==="
+# ==============================================================================
+# CASMS Clean Core Backend — Official AWS CodeDeploy / EC2 Deployment Script
+# - Validates environment and docker-compose configuration BEFORE stopping anything.
+# - Builds the new Clean Core (be01a) image BEFORE stopping the running container.
+# - Preserves previous image as casms-backend:rollback (never global-prunes before acceptance).
+# - NEVER auto-restores or seeds databases during application deployment.
+# ==============================================================================
 
-cd /home/ubuntu/casms
+echo "=== CASMS Clean Core Backend Deployment ==="
 
-# Nạp cấu hình môi trường production (.env) nếu tồn tại (không in giá trị secret)
-if [ -f .env ]; then
-  set -a
-  # shellcheck disable=SC1091
-  source .env
-  set +a
+APP_DIR="${CASMS_APP_DIR:-/home/ubuntu/casms}"
+cd "$APP_DIR"
+
+if [ ! -f .env ]; then
+  echo "ERROR: Missing ${APP_DIR}/.env. Provision Clean Core secrets before deployment." >&2
+  exit 1
 fi
 
-# 0. Kiểm tra cấu hình trước khi dừng container hiện tại.
+set -a
+# shellcheck disable=SC1091
+source .env
+set +a
+
+# 1. Fail-closed validation of required Clean Core env vars (never print secret values)
+for var in COREIAM_DATABASE_NAME COREIAM_JDBC_URL COREIAM_DDL_USER COREIAM_DDL_PASSWORD \
+           COREIAM_RUNTIME_USER COREIAM_RUNTIME_PASSWORD COREIAM_TOKEN_SECRET \
+           COREIAM_OFFLINE_SNAPSHOT_SIGNING_KEY_ID COREIAM_OFFLINE_SNAPSHOT_SIGNING_PRIVATE_KEY \
+           COREIAM_OFFLINE_SNAPSHOT_SIGNING_PUBLIC_KEY; do
+  if [ -z "${!var:-}" ]; then
+    echo "ERROR: Required Clean Core variable ${var} is unset." >&2
+    exit 1
+  fi
+done
+
+case "${COREIAM_DATABASE_NAME}" in
+  casms_be01a_*) ;;
+  *) echo "ERROR: COREIAM_DATABASE_NAME must start with casms_be01a_." >&2; exit 1 ;;
+esac
+
+if [ "${COREIAM_SEPAY_ENABLED:-false}" != "true" ] && [ "${COREIAM_SEPAY_ENABLED:-false}" != "false" ]; then
+  echo "ERROR: COREIAM_SEPAY_ENABLED must be true or false." >&2
+  exit 1
+fi
+
+# 2. Validate Docker Compose configuration before any mutation
 docker compose config --quiet
 
-if [[ "${CASMS_DB_PROVIDER:-}" == "prisma" || "${DB_URL:-}" == *".db.prisma.io:"* || "${DB_URL:-}" == *"//db.prisma.io:"* ]]; then
-  if [[ -n "${CASMS_FLYWAY_LEGACY_UPGRADE_JDBC_URL:-}" ]]; then
-    echo "Bỏ CASMS_FLYWAY_LEGACY_UPGRADE_JDBC_URL khi deploy Prisma để giữ nguyên lịch sử Flyway." >&2
-    exit 1
-  fi
-  if [[ "${DB_URL:-}" != jdbc:postgresql://db.prisma.io:5432/?*\?* ]]; then
-    echo "Prisma yêu cầu DB_URL JDBC dùng kết nối direct db.prisma.io:5432." >&2
-    exit 1
-  fi
-  IFS='&' read -r -a jdbc_options <<< "${DB_URL#*\?}"
-  ssl_count=0
-  for option in "${jdbc_options[@]}"; do
-    case "$option" in
-      sslmode=require|sslmode=verify-ca|sslmode=verify-full) ssl_count=$((ssl_count + 1)) ;;
-      sslmode=*) echo "Prisma yêu cầu SSL trong DB_URL." >&2; exit 1 ;;
-    esac
-  done
-  if [[ "$ssl_count" -ne 1 ]]; then
-    echo "Đặt đúng một tham số sslmode yêu cầu SSL trong DB_URL." >&2
-    exit 1
-  fi
-  case "${CASMS_PROD_FLYWAY_LOCATIONS:-${CASMS_FLYWAY_LOCATIONS:-}}" in
-    classpath:db/legacy-migration|classpath:db/migration) ;;
-    *)
-      echo "Chọn một migration track khớp với flyway_schema_history của database đích." >&2
-      exit 1
-      ;;
-  esac
+# 3. Preserve currently running image as rollback tag (if present)
+if docker image inspect casms-backend:latest >/dev/null 2>&1; then
+  docker tag casms-backend:latest casms-backend:rollback
+  echo "Tagged previous image as casms-backend:rollback"
 fi
 
-# Lưu ý: Không chạy bất kỳ thao tác import/bootstrap database tự động nào khi deploy.
-# database/production-bootstrap/ chỉ giữ lại như bản lưu trữ mã hóa lịch sử.
-if [ "${CASMS_DB_BOOTSTRAP_ENABLED:-false}" = "true" ]; then
-  echo "Cảnh báo: CASMS_DB_BOOTSTRAP_ENABLED=true bị bỏ qua. Production Prisma đã chứa dữ liệu V212 và chỉ chạy Flyway migration mới."
+# 4. Build new Clean Core image BEFORE stopping running backend
+export GIT_COMMIT_SHA="$(git rev-parse HEAD 2>/dev/null || echo unknown)"
+export BUILD_TIMESTAMP="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+export APP_VERSION="${APP_VERSION:-latest}"
+
+echo "Building Clean Core (be01a) Docker image..."
+docker compose build casms-backend
+
+# 5. Ensure PostgreSQL 17 service is up (if local docker compose DB is used) without touching volumes
+if [[ "${COREIAM_JDBC_URL}" == *"//casms-db:"* ]]; then
+  docker compose up -d casms-db
 fi
 
-# 1. Dọn dẹp build cache docker cũ để giải phóng dung lượng đĩa
-echo "Dọn dẹp build cache cũ để đảm bảo đủ dung lượng..."
-docker builder prune -f || true
+# 6. Recreate ONLY the backend service (never -v, never auto-restore/seed DB)
+echo "Starting updated casms-backend..."
+docker compose up -d --no-deps --force-recreate casms-backend
 
-# 2. Dừng container cũ nếu đang chạy (TUYỆT ĐỐI KHÔNG dùng -v)
-echo "Dừng các container hiện tại..."
-docker compose down || true
+# 7. Verify loopback readiness before declaring deployment healthy
+HOST_PORT="${CASMS_HOST_PORT:-8080}"
+HEALTH_URL="http://127.0.0.1:${HOST_PORT}/api/public/cruises"
+echo "Waiting for Clean Core readiness at ${HEALTH_URL}..."
+for i in $(seq 1 30); do
+  if curl -fsS "$HEALTH_URL" >/dev/null 2>&1; then
+    echo "OK: Clean Core backend healthy at ${HEALTH_URL}"
+    docker exec casms-backend cat /app/BUILD_PROVENANCE.txt || true
+    echo "=== Deployment complete (rollback image retained at casms-backend:rollback) ==="
+    exit 0
+  fi
+  sleep 2
+done
 
-# 3. Build lại image mới từ code vừa nhận và khởi chạy
-echo "Build lại Docker image và khởi chạy..."
-docker compose up -d --build
-
-# 4. Dọn dẹp image cũ không dùng để tiết kiệm dung lượng ổ cứng
-echo "Dọn dẹp image cũ..."
-docker image prune -f
-
-echo "=== Đã yêu cầu Docker khởi chạy backend. Kiểm tra log Flyway, Hibernate và API trước khi xác nhận deploy. ==="
+echo "ERROR: Clean Core backend failed health check at ${HEALTH_URL}." >&2
+echo "To rollback: docker tag casms-backend:rollback casms-backend:latest && docker compose up -d --no-deps --no-build --force-recreate casms-backend" >&2
+exit 1

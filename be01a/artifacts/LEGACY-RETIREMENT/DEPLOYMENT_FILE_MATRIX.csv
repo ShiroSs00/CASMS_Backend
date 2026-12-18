@@ -1,0 +1,15 @@
+file_path,role,status,notes
+pom.xml,Root Maven aggregator,REWRITTEN,Sole module be01a; builds only Clean Core JAR
+be01a/pom.xml,Clean Core module POM,KEPT,Java 21 / Spring Boot 3.3.4 / Flyway / PG17
+Dockerfile,Single official Docker build,REWRITTEN,Multi-stage Java 21 non-root building ONLY be01a/
+.dockerignore,Docker build context filter,REWRITTEN,Excludes docs/artifacts/dumps/.env
+docker-compose.yml,Single official compose stack,REWRITTEN,casms-backend (127.0.0.1:8080) + private casms-db PG17
+.env.example,Authoritative env contract,REWRITTEN,Synced 100% with Clean Core Java @Value bindings
+appspec.yml,AWS CodeDeploy spec,KEPT,Copies repo to /home/ubuntu/casms and runs scripts/deploy.sh
+scripts/deploy.sh,EC2 deployment script,REWRITTEN,Pre-builds image; casms-backend:rollback tag; no auto-seed; no global prune
+scripts/init-clean-core-db.sh,PG17 role/DB initializer,REWRITTEN,Creates casms_be01a_ddl + casms_be01a_runtime + pgcrypto
+scripts/verify-clean-core-db.sh,PG17 verification script,REWRITTEN,Checks PG17, casms_be01a_*, role separation, zero legacy public tables
+scripts/restore-clean-core-db.sh,Standalone DB restore script,ADDED,Requires CASMS_DB_RESTORE_CONFIRMED=YES and empty target DB
+scripts/nginx-rate-limit.conf,Reverse proxy config,REWRITTEN,Routes to single upstream 127.0.0.1:8080 with isolated auth/webhook/public zones
+.github/workflows/be01a-clean-core-ci.yml,Single official CI workflow,UPDATED,Full PG17 Fresh + Upgrade V40/V37/V36/V35/V34 + root single-backend guard
+.github/workflows/sync-codecommit.yml,AWS CodeCommit sync,KEPT,Manual-only workflow_dispatch on refs/heads/main

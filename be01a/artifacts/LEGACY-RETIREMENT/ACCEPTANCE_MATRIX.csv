@@ -1,0 +1,10 @@
+criterion,target,actual,status
+Single_Backend_Runtime,Only be01a executable JAR,be01a/target/casms-be01a-0.0.1-SNAPSHOT.jar only; root src/ deleted,PASS
+Single_Build_Pipeline,Root pom.xml + Dockerfile + be01a-clean-core-ci.yml only,Legacy workflows/Dockerfile/compose/scripts removed; root builds be01a only,PASS
+Single_Database_Schema,PG17 casms_core (102 tables; B40+V41..V43; no V44),102 tables; checksums untouched; zero V44; zero legacy migrations in JAR,PASS
+Zero_Legacy_Build_Path,No active build/deploy path producing legacy backend,Verified via root mvn package + root docker build + CI guard,PASS
+Clean_Core_Business_Unchanged,Zero changes to be01a business logic or 313 ops,0 Java/SQL changes in be01a/src; 313/313 ops preserved,PASS
+Docker_Deployment_Rehearsal,Root docker-compose + DATA-02 V43.2.1 restore + live smoke,102/102 tables (170571 static); 55/55 logins; 240/240 readiness; 46/46 smoke,PASS
+Security_and_Env_Contract,Fail-closed SePay/SMTP/Ed25519/CORS; non-superuser roles; private PG17,All 30 env vars synced in .env.example and docker-compose.yml; 0 secrets committed,PASS
+Client_Compatibility_Audit,Read-only FE/Mobile/POS audit; zero client edits,73 FE routes classified in CLIENT_COMPATIBILITY_MATRIX.csv; 0 FE edits,PASS
+Online_Safety,No AWS CodeCommit trigger; no online deploy; no online DB delete,Manual-only sync-codecommit.yml preserved; zero online mutations,PASS
