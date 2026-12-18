@@ -1,0 +1,8 @@
+﻿guard_id,role,target_object,operation,expected,exit_code,observed_error,status
+R1-NG-01,casms_be01a_runtime,runtime_delete_actual_stop_event,SQL_DML,REJECTED,1,"ERROR:  permission denied for table actual_stop_event",PASS
+R1-NG-02,casms_be01a_runtime,runtime_delete_voyage_timing_incident,SQL_DML,REJECTED,1,"ERROR:  permission denied for table voyage_timing_incident",PASS
+R1-NG-03,casms_be01a_runtime,runtime_delete_operational_stop_estimate,SQL_DML,REJECTED,1,"ERROR:  permission denied for table operational_stop_estimate",PASS
+R1-NG-04,casms_be01a_runtime,runtime_delete_weather_alert_history,SQL_DML,REJECTED,1,"ERROR:  permission denied for table weather_alert_history",PASS
+R1-NG-05,casms_be01a_runtime,runtime_update_confirmed_route_buffer_class,SQL_DML,REJECTED,1,"ERROR:  Confirmed route leg version is immutable; create a new version instead",PASS
+R1-NG-06,casms_be01a_runtime,runtime_update_approved_cruise_leg_snapshot,SQL_DML,REJECTED,1,"ERROR:  Approved cruise snapshot table cruise_leg is frozen",PASS
+R1-NG-07,casms_be01a_runtime,ship_speed_coherence_chk,SQL_DML,REJECTED,1,"ERROR:  new row for relation "ship" violates check constraint "ship_speed_coherence_chk"",PASS

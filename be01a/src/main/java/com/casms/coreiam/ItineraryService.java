@@ -133,15 +133,21 @@ class ItineraryService {
         store.one("SELECT id FROM casms_core.port WHERE id = ?", destId);
 
         int travel = positive(body.confirmedTravelMinutes());
+        if (travel > 525_600) throw error(BAD_REQUEST);
         int buffer = body.planningBufferMinutes() == null ? 0 : body.planningBufferMinutes();
-        if (buffer < 0) throw error(BAD_REQUEST);
+        if (buffer < 0 || buffer > 100_000) throw error(BAD_REQUEST);
         String bufClass = body.bufferClassification() == null || body.bufferClassification().isBlank()
                 ? "MANDATORY" : body.bufferClassification().trim().toUpperCase();
         if (!List.of("MANDATORY", "OPTIONAL").contains(bufClass)) throw error(BAD_REQUEST);
         int optReserve = body.optionalReserveMinutes() == null ? 0 : body.optionalReserveMinutes();
-        if (optReserve < 0) throw error(BAD_REQUEST);
-        if (body.distanceNauticalMiles() != null && body.distanceNauticalMiles().compareTo(BigDecimal.ZERO) <= 0) {
-            throw error(BAD_REQUEST);
+        if (optReserve < 0 || optReserve > 100_000) throw error(BAD_REQUEST);
+        if (body.distanceNauticalMiles() != null) {
+            BigDecimal dist = body.distanceNauticalMiles();
+            if (dist.compareTo(BigDecimal.ZERO) <= 0
+                    || dist.compareTo(new BigDecimal("999999.99")) > 0
+                    || dist.stripTrailingZeros().scale() > 2) {
+                throw error(BAD_REQUEST);
+            }
         }
         LocalDate effFrom = required(body.effectiveFrom());
         LocalDate effTo = required(body.effectiveTo());
@@ -152,6 +158,12 @@ class ItineraryService {
         String sourceRef = text(body.sourceReference(), 500);
         String confirmedByExt = text(body.confirmedByExternal(), 200);
         Instant confirmedAt = required(body.confirmedAt());
+
+        // R1-05: Serialize concurrent route version allocation per directional scope to avoid version collisions
+        String lockKey = "casms-route-leg-scope:" + originId + ":" + destId + ":"
+                + (body.shipModelVersionId() == null ? "ANY" : body.shipModelVersionId()) + ":"
+                + (body.shipId() == null ? "ANY" : body.shipId());
+        store.jdbc.queryForObject("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", Object.class, lockKey);
 
         int nextVersion = store.jdbc.queryForObject("""
                 SELECT coalesce(max(version), 0) + 1
@@ -191,17 +203,20 @@ class ItineraryService {
             throw error(BAD_REQUEST);
         }
         if (body.cruiseId() != null) {
-            var cruise = store.one("SELECT id, created_by, status FROM casms_core.cruise WHERE id = ?", body.cruiseId());
+            var cruise = store.one("SELECT id, ship_id, created_by, status FROM casms_core.cruise WHERE id = ?", body.cruiseId());
             if (actor.role() == CRUISE_MANAGER) {
                 boolean assigned = Boolean.TRUE.equals(store.jdbc.queryForObject("""
                         SELECT EXISTS (
                             SELECT 1 FROM casms_core.cruise_manager
-                            WHERE cruise_id = ? AND user_id = ? AND effective_to IS NULL
+                            WHERE cruise_id = ? AND manager_user_id = ? AND assignment_type = 'CRUISE_MANAGER' AND active = true
                         )
                         """, Boolean.class, body.cruiseId(), actor.id()));
                 if (!assigned && !actor.id().equals(uuid(cruise, "created_by"))) {
                     throw error(FORBIDDEN);
                 }
+            }
+            if (!"DRAFT".equals(string(cruise, "status")) && !shipId.equals(uuid(cruise, "ship_id"))) {
+                throw error(CONFLICT);
             }
         }
         var shipRow = store.one("""
@@ -220,25 +235,60 @@ class ItineraryService {
 
         var sortedStops = new ArrayList<>(body.stops());
         sortedStops.sort(Comparator.comparingInt(DraftStopInput::seq));
+        List<FeasibilityIssue> stopEligibilityIssues = new ArrayList<>();
         for (int idx = 0; idx < sortedStops.size(); idx++) {
             DraftStopInput s = sortedStops.get(idx);
-            if (s.seq() != idx + 1 || s.portId() == null || s.departureAt() == null) {
+            if (s.seq() != idx + 1 || s.portId() == null) {
                 throw error(BAD_REQUEST);
             }
-            store.one("SELECT id FROM casms_core.port WHERE id = ?", s.portId());
+            if (idx < sortedStops.size() - 1 && s.departureAt() == null) {
+                throw error(BAD_REQUEST);
+            }
+            if (s.arrivalAt() != null && s.departureAt() != null && s.departureAt().isBefore(s.arrivalAt())) {
+                stopEligibilityIssues.add(new FeasibilityIssue(
+                        "STOP_TIME_INVALID", IssueSeverity.BLOCKER, "SUBMIT",
+                        "DRAFT_STOP", s.portId(), "departureAt",
+                        s.departureAt(), s.arrivalAt(), "TIMESTAMP", null, List.of(s.portId()),
+                        "Giờ rời cảng tại chặng dừng #" + s.seq() + " phải sau hoặc bằng giờ đến."
+                ));
+            }
+            var portRow = store.one("SELECT id, status, point_kind FROM casms_core.port WHERE id = ?", s.portId());
+            if (!"ACTIVE".equals(string(portRow, "status"))) {
+                stopEligibilityIssues.add(new FeasibilityIssue(
+                        "STOP_NOT_ELIGIBLE", IssueSeverity.BLOCKER, "SUBMIT",
+                        "DRAFT_STOP", s.portId(), "status",
+                        string(portRow, "status"), "ACTIVE", "STATUS", null, List.of(s.portId()),
+                        "Cảng tại điểm dừng #" + s.seq() + " không ở trạng thái ACTIVE."
+                ));
+            }
+            if ("WAYPOINT".equals(string(portRow, "point_kind"))) {
+                stopEligibilityIssues.add(new FeasibilityIssue(
+                        "STOP_NOT_ELIGIBLE", IssueSeverity.BLOCKER, "SUBMIT",
+                        "DRAFT_STOP", s.portId(), "pointKind",
+                        string(portRow, "point_kind"), "PORT|ANCHORAGE", "KIND", null, List.of(s.portId()),
+                        "Điểm dừng #" + s.seq() + " là WAYPOINT, không phải cảng/điểm neo đậu hợp lệ."
+                ));
+            }
         }
 
         Map<String, UUID> explicitPin = new LinkedHashMap<>();
         if (body.legs() != null) {
             for (var pin : body.legs()) {
+                if (pin.fromStopSeq() < 1 || pin.toStopSeq() != pin.fromStopSeq() + 1 || pin.toStopSeq() > sortedStops.size()) {
+                    throw error(BAD_REQUEST);
+                }
                 if (pin.routeLegVersionId() != null) {
-                    explicitPin.put(pin.fromStopSeq() + "->" + pin.toStopSeq(), pin.routeLegVersionId());
+                    String key = pin.fromStopSeq() + "->" + pin.toStopSeq();
+                    UUID prev = explicitPin.putIfAbsent(key, pin.routeLegVersionId());
+                    if (prev != null) {
+                        throw error(BAD_REQUEST);
+                    }
                 }
             }
         }
 
         List<MaterializedLegPreview> legPreviews = new ArrayList<>();
-        List<FeasibilityIssue> allIssues = new ArrayList<>();
+        List<FeasibilityIssue> allIssues = new ArrayList<>(stopEligibilityIssues);
         for (int i = 0; i < sortedStops.size() - 1; i++) {
             DraftStopInput from = sortedStops.get(i);
             DraftStopInput to = sortedStops.get(i + 1);
@@ -247,30 +297,25 @@ class ItineraryService {
             RouteSpec route = pinId != null
                     ? loadRouteSpecOrNull(pinId)
                     : findBestRoute(from.portId(), to.portId(), shipId, modelVersionId, depDate);
-            // If manager has not yet picked planned arrival for stop B, evaluate using departure+1s sentinel?
-            // No: if arrivalAt is null, still compute earliestArrivalAt & recommendedArrivalAt cleanly without fake selection!
-            Instant plannedArr = to.arrivalAt() != null ? to.arrivalAt() : from.departureAt().plusSeconds(86400L * 365L);
+            // R1-03: Pass actual nullable to.arrivalAt() directly (zero +365d sentinel!)
             var ev = ItineraryFeasibilityEngine.evaluateLeg(
                     null, i + 1, from.portId(), to.portId(), from.portId(), to.portId(),
-                    from.departureAt(), plannedArr, route, shipId, modelVersionId,
+                    from.departureAt(), to.arrivalAt(), route, shipId, modelVersionId,
                     maxSpeed, maxSource, cruisingSpeed, cruisingSource, true);
-            List<FeasibilityIssue> legIssues = to.arrivalAt() == null
-                    ? ev.issues().stream().filter(iss -> !"ARRIVAL_EARLIER_THAN_RECOMMENDED".equals(iss.code())).toList()
-                    : ev.issues();
-            allIssues.addAll(legIssues);
+            allIssues.addAll(ev.issues());
             legPreviews.add(new MaterializedLegPreview(
                     i + 1, from.seq(), to.seq(), from.portId(), to.portId(),
                     ev.routeLegVersionId(), ev.plannedDepartureAt(),
-                    to.arrivalAt(),
+                    ev.plannedArrivalAt(),
                     ev.confirmedTravelMinutes(), ev.planningBufferMinutes(),
                     ev.mandatoryBufferMinutes(), ev.optionalReserveMinutes(),
                     ev.requiredSailingMinutes(), ev.minimumTravelMinutes(), ev.recommendedTravelMinutes(),
                     ev.planningEarliestArrivalAt(), ev.earliestArrivalAt(), ev.recommendedArrivalAt(),
-                    to.arrivalAt() == null ? 0L : ev.allocatedSailingMinutes(),
-                    to.arrivalAt() == null ? null : ev.slackMinutes(),
+                    ev.allocatedSailingMinutes(),
+                    ev.slackMinutes(),
                     ev.confirmedDistanceNauticalMiles(), ev.vesselMaxSpeedKnots(),
                     ev.vesselCruisingSpeedKnots(), ev.cruisingSpeedSource(),
-                    ev.requiredAverageSpeedKnots(), ev.status(), legIssues));
+                    ev.requiredAverageSpeedKnots(), ev.status(), ev.issues()));
         }
         FeasibilityStatus overall = allIssues.stream().anyMatch(i -> i.severity() == IssueSeverity.BLOCKER)
                 ? FeasibilityStatus.BLOCKED
@@ -916,13 +961,23 @@ class ItineraryService {
         Instant arrC = instant(stopC, "arrival_at");
         LocalDate depDateAB = depA.atZone(VN_ZONE).toLocalDate();
 
+        var shipSpeedRow = store.one("""
+                SELECT max_speed_knots, max_speed_source, cruising_speed_knots, cruising_speed_source
+                FROM casms_core.ship WHERE id = ?
+                """, shipId);
+        BigDecimal shipMaxSpeed = (BigDecimal) shipSpeedRow.get("max_speed_knots");
+        String shipMaxSource = string(shipSpeedRow, "max_speed_source");
+        BigDecimal shipCruisingSpeed = (BigDecimal) shipSpeedRow.get("cruising_speed_knots");
+        String shipCruisingSource = string(shipSpeedRow, "cruising_speed_source");
+
         RouteSpec routeAB = body.routeABId() != null
                 ? loadRouteSpecOrNull(body.routeABId())
                 : findBestRoute(uuid(stopA, "port_id"), uuid(portB, "id"), shipId, modelVersionId, depDateAB);
-        // HITX-02: Evaluate B->C route on its ACTUAL sailing date (handles overnight crossing!)
+        // SC01-F-R1 (BE-F02): Compute B->C departure date from canonicalMinimumMinutes(routeAB, shipMaxSpeed, shipMaxSource)!
+        int minAB = routeAB == null ? 0 : ItineraryFeasibilityEngine.canonicalMinimumMinutes(routeAB, shipMaxSpeed, shipMaxSource);
         LocalDate depDateBC = routeAB == null
                 ? depDateAB
-                : depA.plusSeconds((routeAB.requiredSailingMinutes() + (long) requestedStay) * 60L)
+                : depA.plusSeconds(((long) minAB + requestedStay) * 60L)
                         .atZone(VN_ZONE).toLocalDate();
         RouteSpec routeBC = body.routeBCId() != null
                 ? loadRouteSpecOrNull(body.routeBCId())
@@ -935,14 +990,42 @@ class ItineraryService {
                 .map(r -> new TimeRange(instant(r, "departure_at"), instant(r, "return_at")))
                 .toList();
 
-        // HITX-02: Evaluate downstream shift impacts (team contracts, offering rates, downstream legs)
+        // HITX-02 + SC01-F-R1: Evaluate downstream shift impacts (team contracts, offering rates, downstream legs)
         List<FeasibilityIssue> extraShiftImpacts = new ArrayList<>();
         if (routeAB != null && routeBC != null) {
-            Instant earliestArrB = depA.plusSeconds(routeAB.requiredSailingMinutes() * 60L);
-            Instant latestDepB = arrC.minusSeconds(routeBC.requiredSailingMinutes() * 60L);
+            int minBC = ItineraryFeasibilityEngine.canonicalMinimumMinutes(routeBC, shipMaxSpeed, shipMaxSource);
+            Instant earliestArrB = depA.plusSeconds((long) minAB * 60L);
+            Instant latestDepB = arrC.minusSeconds((long) minBC * 60L);
             long maxStay = Duration.between(earliestArrB, latestDepB).toMinutes();
             long shiftMin = Math.max(0L, requestedStay - maxStay);
             if (shiftMin > 0) {
+                // Re-validate downstream legs on their shifted local ICT departure date!
+                int stopCSeq = integer(stopC, "seq");
+                for (var dl : store.jdbc.queryForList("""
+                        SELECT id, from_port_id, to_port_id, route_leg_version_id, planned_departure_at
+                        FROM casms_core.cruise_leg
+                        WHERE cruise_id = ? AND seq >= ?
+                        ORDER BY seq
+                        """, cruiseId, stopCSeq)) {
+                    Instant shiftedLegDep = instant(dl, "planned_departure_at").plusSeconds(shiftMin * 60L);
+                    LocalDate shiftedLegDate = shiftedLegDep.atZone(VN_ZONE).toLocalDate();
+                    UUID dlRouteId = uuid(dl, "route_leg_version_id");
+                    RouteSpec dsRoute = dlRouteId != null
+                            ? loadRouteSpecOrNull(dlRouteId)
+                            : findBestRoute(uuid(dl, "from_port_id"), uuid(dl, "to_port_id"), shipId, modelVersionId, shiftedLegDate);
+                    if (dsRoute == null || !"CONFIRMED".equals(dsRoute.status())
+                            || shiftedLegDate.isBefore(dsRoute.effectiveFrom()) || shiftedLegDate.isAfter(dsRoute.effectiveTo())) {
+                        // Also check if another confirmed route exists for the shifted date when unpinned
+                        RouteSpec fallback = dlRouteId == null ? null
+                                : findBestRoute(uuid(dl, "from_port_id"), uuid(dl, "to_port_id"), shipId, modelVersionId, shiftedLegDate);
+                        if (fallback == null) {
+                            extraShiftImpacts.add(new FeasibilityIssue("ROUTE_EXPIRED_AFTER_SHIFT",
+                                    IssueSeverity.BLOCKER, "SUBMIT", "CRUISE_LEG", uuid(dl, "id"), "plannedDepartureAt",
+                                    shiftedLegDate.toString(), "CONFIRMED_ROUTE", "DATE", null, List.of(uuid(dl, "id")),
+                                    "Dời lịch làm chặng phía sau rời cảng vào ngày " + shiftedLegDate + " không có tuyến CONFIRMED còn hiệu lực."));
+                        }
+                    }
+                }
                 Instant shiftedRet = cruiseReturnAt.plusSeconds(shiftMin * 60L);
                 LocalDate shiftedRetDate = shiftedRet.minusNanos(1000).atZone(VN_ZONE).toLocalDate();
                 for (var t : store.jdbc.queryForList("SELECT id, team_role, valid_to FROM casms_core.cruise_team WHERE cruise_id = ?", cruiseId)) {
@@ -1009,7 +1092,9 @@ class ItineraryService {
                 uuid(stopC, "id"), uuid(stopC, "port_id"), arrC,
                 uuid(portB, "id"), string(portB, "point_kind"), string(portB, "status"),
                 string(portB, "country_code"), scopeCountry, requestedStay,
-                routeAB, routeBC, shipId, modelVersionId, cruiseReturnAt, otherCruises, extraShiftImpacts);
+                routeAB, routeBC, shipId, modelVersionId,
+                shipMaxSpeed, shipMaxSource, shipCruisingSpeed, shipCruisingSource, true,
+                cruiseReturnAt, otherCruises, extraShiftImpacts);
 
         return new InsertStopPreviewResponse(cruiseId, rev, uuid(stopA, "id"), uuid(stopC, "id"),
                 uuid(portB, "id"), options);
@@ -2042,7 +2127,7 @@ class ItineraryService {
                 || ("CANCELLED".equals(st) && cruise.get("approved_at") != null);
     }
 
-    /** HITX-06 + SC01-A: Freeze route applicability, distance, verified max speed & shore terms onto approved cruise snapshots. */
+    /** HITX-06 + SC01-A + SC01-F-R1: Freeze route applicability, buffer classification/reserve, distance, verified max speed & sourced cruising speed onto approved cruise snapshots. */
     void snapshotApprovedItinerary(UUID cruiseId) {
         store.jdbc.update("""
                 UPDATE casms_core.cruise_leg cl
@@ -2053,10 +2138,20 @@ class ItineraryService {
                     route_model_version_id_snapshot = r.ship_model_version_id,
                     confirmed_duration_minutes_snapshot = coalesce(cl.confirmed_duration_minutes_snapshot, r.confirmed_travel_minutes),
                     buffer_minutes_snapshot = coalesce(cl.buffer_minutes_snapshot, r.planning_buffer_minutes),
+                    buffer_classification_snapshot = coalesce(cl.buffer_classification_snapshot, r.buffer_classification),
+                    optional_reserve_minutes_snapshot = coalesce(cl.optional_reserve_minutes_snapshot, r.optional_reserve_minutes),
                     provenance_snapshot = coalesce(cl.provenance_snapshot, r.source_reference || ' [' || r.confirmed_by_external || ']'),
                     distance_nautical_miles_snapshot = coalesce(cl.distance_nautical_miles_snapshot, r.distance_nautical_miles),
                     ship_max_speed_knots_snapshot = coalesce(cl.ship_max_speed_knots_snapshot, s.max_speed_knots),
-                    ship_max_speed_source_snapshot = coalesce(cl.ship_max_speed_source_snapshot, s.max_speed_source)
+                    ship_max_speed_source_snapshot = coalesce(cl.ship_max_speed_source_snapshot, s.max_speed_source),
+                    ship_cruising_speed_knots_snapshot = coalesce(
+                        cl.ship_cruising_speed_knots_snapshot,
+                        CASE WHEN s.cruising_speed_knots IS NOT NULL AND nullif(btrim(s.cruising_speed_source), '') IS NOT NULL
+                             THEN s.cruising_speed_knots ELSE NULL END),
+                    ship_cruising_speed_source_snapshot = coalesce(
+                        cl.ship_cruising_speed_source_snapshot,
+                        CASE WHEN s.cruising_speed_knots IS NOT NULL AND nullif(btrim(s.cruising_speed_source), '') IS NOT NULL
+                             THEN s.cruising_speed_source ELSE NULL END)
                 FROM casms_core.route_leg_version r, casms_core.cruise c
                 JOIN casms_core.ship s ON s.id = c.ship_id
                 WHERE cl.cruise_id = ? AND c.id = cl.cruise_id AND cl.route_leg_version_id = r.id
@@ -2157,6 +2252,8 @@ class ItineraryService {
             RouteSpec spec = null;
             BigDecimal evalMaxSpeed = liveMaxSpeed;
             String evalMaxSource = liveMaxSource;
+            BigDecimal evalCruisingSpeed = liveCruisingSpeed;
+            String evalCruisingSource = liveCruisingSource;
             if (routeId != null) {
                 Integer snapDur = intOrNull(r, "confirmed_duration_minutes_snapshot");
                 Integer snapBuf = intOrNull(r, "buffer_minutes_snapshot");
@@ -2167,14 +2264,33 @@ class ItineraryService {
                         : ((Date) r.get("route_effective_to_snapshot")).toLocalDate();
                 if (approvedSnapshotMode && snapDur != null && snapBuf != null
                         && snapStatus != null && snapFrom != null && snapTo != null) {
-                    // HITX-06 + SC01-A: Approved cruise reads strictly from its frozen route & max-speed snapshot!
+                    // HITX-06 + SC01-A + SC01-F-R1: Approved cruise reads strictly from its frozen snapshot!
+                    // For legacy pre-V43 approved rows missing buffer_classification_snapshot, recover ONLY
+                    // from the immutable route_leg_version if endpoints match; never read live ship speeds!
+                    String snapBufClass = string(r, "buffer_classification_snapshot");
+                    Integer snapOptRes = intOrNull(r, "optional_reserve_minutes_snapshot");
+                    if (snapBufClass == null) {
+                        RouteSpec immutableRef = loadRouteSpecOrNull(routeId);
+                        if (immutableRef != null
+                                && immutableRef.originPortId().equals(uuid(r, "from_port_id"))
+                                && immutableRef.destinationPortId().equals(uuid(r, "to_port_id"))) {
+                            snapBufClass = immutableRef.bufferClassification();
+                            snapOptRes = immutableRef.optionalReserveMinutes();
+                        } else {
+                            snapBufClass = "MANDATORY";
+                            snapOptRes = 0;
+                        }
+                    }
                     spec = new RouteSpec(routeId, uuid(r, "from_port_id"), uuid(r, "to_port_id"),
                             uuid(r, "route_model_version_id_snapshot"), uuid(r, "route_ship_id_snapshot"),
                             1, snapDur, snapBuf, snapFrom, snapTo, snapStatus,
                             string(r, "provenance_snapshot"), "SNAPSHOT",
-                            (BigDecimal) r.get("distance_nautical_miles_snapshot"));
+                            (BigDecimal) r.get("distance_nautical_miles_snapshot"),
+                            snapBufClass, snapOptRes == null ? 0 : snapOptRes);
                     evalMaxSpeed = (BigDecimal) r.get("ship_max_speed_knots_snapshot");
                     evalMaxSource = string(r, "ship_max_speed_source_snapshot");
+                    evalCruisingSpeed = (BigDecimal) r.get("ship_cruising_speed_knots_snapshot");
+                    evalCruisingSource = string(r, "ship_cruising_speed_source_snapshot");
                 } else {
                     spec = loadRouteSpecOrNull(routeId);
                 }
@@ -2183,8 +2299,8 @@ class ItineraryService {
                     legId, integer(r, "seq"), uuid(r, "from_stop_id"), uuid(r, "to_stop_id"),
                     uuid(r, "from_port_id"), uuid(r, "to_port_id"), pDep, pArr, spec, shipId, modelVersionId,
                     evalMaxSpeed, evalMaxSource,
-                    approvedSnapshotMode ? null : liveCruisingSpeed,
-                    approvedSnapshotMode ? null : liveCruisingSource,
+                    approvedSnapshotMode ? evalCruisingSpeed : liveCruisingSpeed,
+                    approvedSnapshotMode ? evalCruisingSource : liveCruisingSource,
                     !approvedSnapshotMode);
             out.add(new CruiseLegView(
                     legId, ev.seq(), ev.fromStopId(), ev.toStopId(),
@@ -2511,17 +2627,33 @@ class ItineraryService {
 
     RouteSpec findBestRoute(UUID originPortId, UUID destinationPortId, UUID shipId, UUID modelVersionId, LocalDate onDate) {
         var rows = store.jdbc.queryForList("""
-                SELECT * FROM casms_core.route_leg_version
+                SELECT *,
+                  CASE
+                    WHEN ship_id IS NOT NULL AND ship_model_version_id IS NOT NULL THEN 0
+                    WHEN ship_id IS NOT NULL THEN 1
+                    WHEN ship_model_version_id IS NOT NULL THEN 2
+                    ELSE 3
+                  END AS scope_priority
+                FROM casms_core.route_leg_version
                 WHERE origin_port_id = ? AND destination_port_id = ? AND status = 'CONFIRMED'
                   AND ? BETWEEN effective_from AND effective_to
                   AND (ship_id IS NULL OR ship_id = ?)
                   AND (ship_model_version_id IS NULL OR ship_model_version_id = ?)
-                ORDER BY
-                  CASE WHEN ship_id IS NOT NULL THEN 0 WHEN ship_model_version_id IS NOT NULL THEN 1 ELSE 2 END,
-                  version DESC
-                LIMIT 1
+                ORDER BY scope_priority ASC, version DESC, id ASC
+                LIMIT 2
                 """, originPortId, destinationPortId, Date.valueOf(onDate), shipId, modelVersionId);
-        return rows.isEmpty() ? null : toRouteSpec(rows.get(0));
+        if (rows.isEmpty()) return null;
+        if (rows.size() > 1) {
+            int p0 = ((Number) rows.get(0).get("scope_priority")).intValue();
+            int p1 = ((Number) rows.get(1).get("scope_priority")).intValue();
+            int v0 = ((Number) rows.get(0).get("version")).intValue();
+            int v1 = ((Number) rows.get(1).get("version")).intValue();
+            if (p0 == p1 && v0 == v1) {
+                // Fail-closed on ambiguous equal-priority, equal-version route tie (require explicit pin)
+                return null;
+            }
+        }
+        return toRouteSpec(rows.get(0));
     }
 
     RouteSpec loadRouteSpecOrNull(UUID routeLegVersionId) {

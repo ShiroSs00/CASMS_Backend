@@ -451,7 +451,8 @@ class PostgresSc01AndDbFinalTest {
         var shipNoMax = expect("POST", "/api/ships", sm, Map.of(
                 "code", code("SC07N"), "name", "SC07 Ship NoMax", "modelVersionId", verId,
                 "registrationNumber", code("REG07N"), "registrationCountry", "VN",
-                "operatingCapacity", 60, "cruisingSpeedKnots", 12.0), 201);
+                "operatingCapacity", 60, "cruisingSpeedKnots", 12.0,
+                "cruisingSpeedSource", "SYNTHETIC_TEST_SPEC"), 201);
         assertThat(shipNoMax.path("maxSpeedKnots").isNull()).isTrue();
         UUID shipNoMaxId = UUID.fromString(shipNoMax.path("id").asText());
 

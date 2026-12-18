@@ -127,7 +127,7 @@ final class ItineraryFeasibilityEngine {
             Instant planningEarliestArrivalAt,
             Instant earliestArrivalAt,
             Instant recommendedArrivalAt,
-            long allocatedSailingMinutes,
+            Long allocatedSailingMinutes,
             Long slackMinutes,
             BigDecimal confirmedDistanceNauticalMiles,
             BigDecimal vesselMaxSpeedKnots,
@@ -353,6 +353,35 @@ final class ItineraryFeasibilityEngine {
                 shipMaxSpeedKnots, shipMaxSpeedSource, null, null, enforceMaxSpeedConstraint);
     }
 
+    private static final BigDecimal MAX_SAFE_MINUTES = BigDecimal.valueOf(5_256_000L); // 10 years upper bound against int overflow
+
+    static int ceilMinutes(BigDecimal distanceNm, BigDecimal speedKnots) {
+        BigDecimal raw = distanceNm.multiply(BigDecimal.valueOf(60L))
+                .divide(speedKnots, 0, RoundingMode.CEILING);
+        if (raw.compareTo(BigDecimal.ONE) < 0 || raw.compareTo(MAX_SAFE_MINUTES) > 0) {
+            throw new IllegalArgumentException("Computed sailing duration out of supported range");
+        }
+        return raw.intValueExact();
+    }
+
+    /**
+     * SC01-F-R1 single canonical minimum travel minutes helper shared across leg evaluation,
+     * draft preview, approved snapshot readback, and insert-stop preview/commit.
+     */
+    static int canonicalMinimumMinutes(RouteSpec route, BigDecimal shipMaxSpeedKnots, String shipMaxSpeedSource) {
+        int mandBuf = route.mandatoryBufferMinutes();
+        boolean hasDist = route.distanceNauticalMiles() != null
+                && route.distanceNauticalMiles().compareTo(BigDecimal.ZERO) > 0;
+        boolean hasVmax = shipMaxSpeedKnots != null
+                && shipMaxSpeedKnots.compareTo(BigDecimal.ZERO) > 0
+                && shipMaxSpeedSource != null && !shipMaxSpeedSource.isBlank();
+        Integer phys = (hasDist && hasVmax)
+                ? ceilMinutes(route.distanceNauticalMiles(), shipMaxSpeedKnots)
+                : null;
+        int base = phys == null ? route.confirmedTravelMinutes() : Math.max(phys, route.confirmedTravelMinutes());
+        return Math.addExact(base, mandBuf);
+    }
+
     static LegEvaluation evaluateLeg(
             UUID legId,
             int seq,
@@ -372,14 +401,25 @@ final class ItineraryFeasibilityEngine {
             boolean enforceMaxSpeedConstraint
     ) {
         List<FeasibilityIssue> issues = new ArrayList<>();
-        long elapsedSeconds = Duration.between(plannedDepartureAt, plannedArrivalAt).toSeconds();
-        long allocated = elapsedSeconds / 60L;
+        boolean arrivalProvided = plannedArrivalAt != null;
+        Long elapsedSeconds = arrivalProvided ? Duration.between(plannedDepartureAt, plannedArrivalAt).toSeconds() : null;
+        Long allocated = arrivalProvided ? elapsedSeconds / 60L : null;
         BigDecimal confirmedDistance = route == null ? null : route.distanceNauticalMiles();
         Integer mandBuf = route == null ? null : route.mandatoryBufferMinutes();
         Integer optRes = route == null ? null : route.effectiveOptionalReserveMinutes();
 
+        if (!arrivalProvided) {
+            issues.add(new FeasibilityIssue(
+                    "ARRIVAL_TIME_NOT_SELECTED", IssueSeverity.UNKNOWN, "SUBMIT",
+                    "CRUISE_LEG", legId, "plannedArrivalAt",
+                    null, "SELECTED_ARRIVAL_TIMESTAMP", "TIMESTAMP", null,
+                    List.of(fromStopId, toStopId),
+                    "Chưa chọn giờ đến dự kiến cho chặng này; hiển thị mốc đến sớm nhất và mốc gợi ý tham khảo."
+            ));
+        }
+
         if (route == null) {
-            if (elapsedSeconds <= 0) {
+            if (arrivalProvided && elapsedSeconds <= 0) {
                 issues.add(new FeasibilityIssue(
                         "LEG_TIME_INSUFFICIENT", IssueSeverity.BLOCKER, "SUBMIT",
                         "CRUISE_LEG", legId, "plannedArrivalAt",
@@ -395,11 +435,12 @@ final class ItineraryFeasibilityEngine {
                     List.of(fromStopId, toStopId),
                     "Chưa có dữ liệu tuyến đã xác nhận theo chiều đi từ cảng xuất phát đến cảng đích."
             ));
+            boolean hasBlocker = issues.stream().anyMatch(i -> i.severity() == IssueSeverity.BLOCKER);
             return new LegEvaluation(legId, seq, fromStopId, toStopId, fromPortId, toPortId,
                     null, plannedDepartureAt, plannedArrivalAt,
                     null, null, null, null, null, null, null, null, null, null,
                     allocated, null, null, shipMaxSpeedKnots, shipCruisingSpeedKnots, shipCruisingSpeedSource, null,
-                    elapsedSeconds <= 0 ? FeasibilityStatus.BLOCKED : FeasibilityStatus.UNKNOWN, List.copyOf(issues));
+                    hasBlocker ? FeasibilityStatus.BLOCKED : FeasibilityStatus.UNKNOWN, List.copyOf(issues));
         }
 
         boolean directionMatch = route.originPortId().equals(fromPortId) && route.destinationPortId().equals(toPortId);
@@ -422,54 +463,50 @@ final class ItineraryFeasibilityEngine {
             ));
         }
 
-        // SC01-A / SC01-F: Exact decimal physical minimum & reference recommendation (count each allowance ONCE)
+        // SC01-A / SC01-F / R1: Exact decimal physical minimum & sourced reference recommendation (count each allowance ONCE)
         boolean hasDistance = confirmedDistance != null && confirmedDistance.compareTo(BigDecimal.ZERO) > 0;
         boolean hasVerifiedMaxSpeed = shipMaxSpeedKnots != null
                 && shipMaxSpeedKnots.compareTo(BigDecimal.ZERO) > 0
                 && shipMaxSpeedSource != null && !shipMaxSpeedSource.isBlank();
         boolean hasNominalSpeed = shipCruisingSpeedKnots != null
-                && shipCruisingSpeedKnots.compareTo(BigDecimal.ZERO) > 0;
+                && shipCruisingSpeedKnots.compareTo(BigDecimal.ZERO) > 0
+                && shipCruisingSpeedSource != null && !shipCruisingSpeedSource.isBlank();
 
-        Integer physicalMinutes = (hasDistance && hasVerifiedMaxSpeed)
-                ? confirmedDistance.multiply(BigDecimal.valueOf(60L))
-                        .divide(shipMaxSpeedKnots, 0, RoundingMode.CEILING).intValueExact()
-                : null;
-        int minSailingBase = physicalMinutes == null
-                ? route.confirmedTravelMinutes()
-                : Math.max(physicalMinutes, route.confirmedTravelMinutes());
-        int minTravelMinutes = minSailingBase + mandBuf;
-        Instant earliestArr = plannedDepartureAt.plusSeconds(minTravelMinutes * 60L);
+        int minTravelMinutes = canonicalMinimumMinutes(route, shipMaxSpeedKnots, shipMaxSpeedSource);
+        Instant earliestArr = plannedDepartureAt.plusSeconds((long) minTravelMinutes * 60L);
 
         Integer recTravelMinutes = null;
         Instant recArr = null;
         if (hasDistance && hasNominalSpeed) {
-            int normalMinutes = confirmedDistance.multiply(BigDecimal.valueOf(60L))
-                    .divide(shipCruisingSpeedKnots, 0, RoundingMode.CEILING).intValueExact();
-            recTravelMinutes = Math.max(minTravelMinutes, normalMinutes + mandBuf + optRes);
-            recArr = plannedDepartureAt.plusSeconds(recTravelMinutes * 60L);
+            int normalMinutes = ceilMinutes(confirmedDistance, shipCruisingSpeedKnots);
+            int normalWithBuffers = Math.addExact(Math.addExact(normalMinutes, mandBuf), optRes);
+            recTravelMinutes = Math.max(minTravelMinutes, normalWithBuffers);
+            recArr = plannedDepartureAt.plusSeconds((long) recTravelMinutes * 60L);
         } else if (hasDistance) {
+            String msg = (shipCruisingSpeedKnots != null && shipCruisingSpeedKnots.compareTo(BigDecimal.ZERO) > 0)
+                    ? "Vận tốc hành trình tham khảo (cruisingSpeedKnots) thiếu nguồn xác minh (cruisingSpeedSource); không xuất mốc gợi ý cho đến khi cập nhật nguồn."
+                    : "Tàu chưa cấu hình vận tốc hành trình tham khảo (cruisingSpeedKnots); chỉ hiển thị giờ đến sớm nhất.";
             issues.add(new FeasibilityIssue(
                     "SHIP_CRUISING_SPEED_UNCONFIGURED", IssueSeverity.WARNING, "INFO",
                     "SHIP", cruiseShipId, "cruisingSpeedKnots",
                     shipCruisingSpeedKnots, ">0 KNOTS (SOURCED)", "KNOTS", null,
-                    List.of(fromStopId, toStopId),
-                    "Tàu chưa cấu hình vận tốc hành trình tham khảo (cruisingSpeedKnots); chỉ hiển thị giờ đến sớm nhất."
+                    List.of(fromStopId, toStopId), msg
             ));
         }
 
-        if (elapsedSeconds <= 0) {
+        int req = route.requiredSailingMinutes();
+        Long slack = arrivalProvided ? (allocated - minTravelMinutes) : null;
+        if (arrivalProvided && elapsedSeconds <= 0) {
             issues.add(new FeasibilityIssue(
                     "LEG_TIME_INSUFFICIENT", IssueSeverity.BLOCKER, "SUBMIT",
                     "CRUISE_LEG", legId, "plannedArrivalAt",
-                    allocated, minTravelMinutes, "MINUTE", allocated - minTravelMinutes,
+                    allocated, minTravelMinutes, "MINUTE", slack,
                     List.of(fromStopId, toStopId),
                     "Giờ đến phải sau giờ khởi hành của chặng trước."
             ));
         }
 
-        int req = route.requiredSailingMinutes();
-        long slack = allocated - minTravelMinutes;
-        if (elapsedSeconds > 0 && (allocated < req || plannedArrivalAt.isBefore(earliestArr))) {
+        if (arrivalProvided && elapsedSeconds > 0 && (allocated < req || plannedArrivalAt.isBefore(earliestArr))) {
             issues.add(new FeasibilityIssue(
                     "LEG_TIME_INSUFFICIENT", IssueSeverity.BLOCKER, "SUBMIT",
                     "CRUISE_LEG", legId, "plannedArrivalAt",
@@ -502,8 +539,8 @@ final class ItineraryFeasibilityEngine {
             }
         }
 
-        if (elapsedSeconds > 0 && hasDistance && hasVerifiedMaxSpeed) {
-            long mandBufferSeconds = mandBuf * 60L;
+        if (arrivalProvided && elapsedSeconds > 0 && hasDistance && hasVerifiedMaxSpeed) {
+            long mandBufferSeconds = (long) mandBuf * 60L;
             long availableTravelSeconds = elapsedSeconds - mandBufferSeconds;
             BigDecimal dTimes3600 = confirmedDistance.multiply(BigDecimal.valueOf(3600L));
             if (availableTravelSeconds > 0) {
@@ -526,7 +563,8 @@ final class ItineraryFeasibilityEngine {
 
         // SC01-F: Non-blocking hint when plannedArrivalAt is valid (>= earliestArr) but earlier than recommendedArrivalAt
         boolean hasBlocker = issues.stream().anyMatch(i -> i.severity() == IssueSeverity.BLOCKER);
-        if (!hasBlocker && recArr != null && plannedArrivalAt.isBefore(recArr)) {
+        boolean hasUnknown = issues.stream().anyMatch(i -> i.severity() == IssueSeverity.UNKNOWN);
+        if (arrivalProvided && !hasBlocker && recArr != null && plannedArrivalAt.isBefore(recArr)) {
             long recDelta = Duration.between(plannedArrivalAt, recArr).toMinutes();
             issues.add(new FeasibilityIssue(
                     "ARRIVAL_EARLIER_THAN_RECOMMENDED", IssueSeverity.WARNING, "INFO",
@@ -537,13 +575,17 @@ final class ItineraryFeasibilityEngine {
             ));
         }
 
-        FeasibilityStatus status = hasBlocker ? FeasibilityStatus.BLOCKED : FeasibilityStatus.FEASIBLE;
+        FeasibilityStatus status = hasBlocker
+                ? FeasibilityStatus.BLOCKED
+                : (hasUnknown ? FeasibilityStatus.UNKNOWN : FeasibilityStatus.FEASIBLE);
         return new LegEvaluation(legId, seq, fromStopId, toStopId, fromPortId, toPortId,
                 route.routeLegVersionId(), plannedDepartureAt, plannedArrivalAt,
                 route.confirmedTravelMinutes(), route.planningBufferMinutes(),
                 mandBuf, optRes, req, minTravelMinutes, recTravelMinutes,
                 earliestArr, earliestArr, recArr, allocated, slack,
-                confirmedDistance, shipMaxSpeedKnots, shipCruisingSpeedKnots, shipCruisingSpeedSource,
+                confirmedDistance, shipMaxSpeedKnots,
+                hasNominalSpeed ? shipCruisingSpeedKnots : null,
+                hasNominalSpeed ? shipCruisingSpeedSource : null,
                 requiredAvgSpeedKnots, status, List.copyOf(issues));
     }
 
@@ -569,6 +611,38 @@ final class ItineraryFeasibilityEngine {
             RouteSpec routeBC,
             UUID cruiseShipId,
             UUID cruiseModelVersionId,
+            Instant cruiseReturnAt,
+            List<TimeRange> otherCommittedShipCruises,
+            List<FeasibilityIssue> extraShiftImpacts
+    ) {
+        return evaluateInsertStop(fromStopId, fromPortId, fromDepartureAt, toStopId, toPortId, toArrivalAt,
+                candidatePortId, candidatePointKind, candidatePortStatus, candidatePortCountry, cruiseScopeCountry,
+                requestedStayMinutes, routeAB, routeBC, cruiseShipId, cruiseModelVersionId,
+                null, null, null, null, false, cruiseReturnAt, otherCommittedShipCruises, extraShiftImpacts);
+    }
+
+    static List<InsertStopOption> evaluateInsertStop(
+            UUID fromStopId,
+            UUID fromPortId,
+            Instant fromDepartureAt,
+            UUID toStopId,
+            UUID toPortId,
+            Instant toArrivalAt,
+            UUID candidatePortId,
+            String candidatePointKind,
+            String candidatePortStatus,
+            String candidatePortCountry,
+            String cruiseScopeCountry,
+            int requestedStayMinutes,
+            RouteSpec routeAB,
+            RouteSpec routeBC,
+            UUID cruiseShipId,
+            UUID cruiseModelVersionId,
+            BigDecimal shipMaxSpeedKnots,
+            String shipMaxSpeedSource,
+            BigDecimal shipCruisingSpeedKnots,
+            String shipCruisingSpeedSource,
+            boolean enforceMaxSpeedConstraint,
             Instant cruiseReturnAt,
             List<TimeRange> otherCommittedShipCruises,
             List<FeasibilityIssue> extraShiftImpacts
@@ -606,17 +680,24 @@ final class ItineraryFeasibilityEngine {
             ));
         }
 
-        // HITX-02 Fix: Pass ACTUAL endpoints (fromPortId -> candidatePortId and candidatePortId -> toPortId)!
-        Instant earliestArrB = fromDepartureAt.plusSeconds(routeAB.requiredSailingMinutes() * 60L);
-        Instant latestDepB = toArrivalAt.minusSeconds(routeBC.requiredSailingMinutes() * 60L);
+        // SC01-F-R1 (BE-F02): Use canonicalMinimumMinutes (physical Vmax + confirmed + mandatory buffer)
+        int minAB = canonicalMinimumMinutes(routeAB, shipMaxSpeedKnots, shipMaxSpeedSource);
+        int minBC = canonicalMinimumMinutes(routeBC, shipMaxSpeedKnots, shipMaxSpeedSource);
+        Instant earliestArrB = fromDepartureAt.plusSeconds((long) minAB * 60L);
+        Instant latestDepB = toArrivalAt.minusSeconds((long) minBC * 60L);
+
         LegEvaluation evalAB = evaluateLeg(null, 1, fromStopId, candidatePortId,
                 fromPortId, candidatePortId,
-                fromDepartureAt, earliestArrB, routeAB, cruiseShipId, cruiseModelVersionId);
-        Instant depBForBC = earliestArrB.plusSeconds(requestedStayMinutes * 60L);
+                fromDepartureAt, earliestArrB, routeAB, cruiseShipId, cruiseModelVersionId,
+                shipMaxSpeedKnots, shipMaxSpeedSource, shipCruisingSpeedKnots, shipCruisingSpeedSource,
+                enforceMaxSpeedConstraint);
+        Instant depBForBC = earliestArrB.plusSeconds((long) requestedStayMinutes * 60L);
         LegEvaluation evalBC = evaluateLeg(null, 2, candidatePortId, toStopId,
                 candidatePortId, toPortId,
-                depBForBC, depBForBC.plusSeconds(routeBC.requiredSailingMinutes() * 60L),
-                routeBC, cruiseShipId, cruiseModelVersionId);
+                depBForBC, depBForBC.plusSeconds((long) minBC * 60L),
+                routeBC, cruiseShipId, cruiseModelVersionId,
+                shipMaxSpeedKnots, shipMaxSpeedSource, shipCruisingSpeedKnots, shipCruisingSpeedSource,
+                enforceMaxSpeedConstraint);
 
         List<FeasibilityIssue> routeIssues = new ArrayList<>();
         evalAB.issues().stream().filter(i -> !"LEG_TIME_INSUFFICIENT".equals(i.code())).forEach(routeIssues::add);
@@ -637,9 +718,12 @@ final class ItineraryFeasibilityEngine {
                             + " phút hoặc xem trước phương án dời lịch các điểm phía sau."
             ));
         }
+        FeasibilityStatus keepStatus = keepIssues.stream().anyMatch(i -> i.severity() == IssueSeverity.BLOCKER)
+                ? FeasibilityStatus.BLOCKED
+                : (keepIssues.stream().anyMatch(i -> i.severity() == IssueSeverity.UNKNOWN)
+                        ? FeasibilityStatus.UNKNOWN : FeasibilityStatus.FEASIBLE);
         InsertStopOption keepOpt = new InsertStopOption(
-                InsertMode.KEEP_DOWNSTREAM_SCHEDULE,
-                keepIssues.isEmpty() ? FeasibilityStatus.FEASIBLE : FeasibilityStatus.BLOCKED,
+                InsertMode.KEEP_DOWNSTREAM_SCHEDULE, keepStatus,
                 earliestArrB, latestDepB, maxStay, requestedStayMinutes, remainingSlack,
                 0L, cruiseReturnAt, List.copyOf(keepIssues)
         );
