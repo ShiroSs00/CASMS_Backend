@@ -1,17 +1,54 @@
-# CASMS — Single Backend Rollback Runbook
+# CASMS Clean Core — Rollback Runbook (LEG-R1 Hardened)
 
-## 1. Application Rollback (EC2 / Docker)
-`scripts/deploy.sh` tags the previous working image as `casms-backend:rollback` before building and never runs global `docker image prune` before acceptance.
-```bash
-cd /home/ubuntu/casms
-docker tag casms-backend:rollback casms-backend:latest
-docker compose up -d --no-deps --no-build --force-recreate casms-backend
-curl -fsS http://127.0.0.1:${CASMS_HOST_PORT:-8080}/api/public/cruises >/dev/null
-```
+Three strictly separated rollback procedures enforced by [rollback-clean-core.sh](../../../scripts/rollback-clean-core.sh).
 
-## 2. Git / Repository Rollback
-Pre-retirement checkpoint tag created at `4fbeaf939e64c7925c4d7478e00f7bdb5cee5dd0` (`pre-legacy-retirement-checkpoint`). Standard `git revert` of the retirement merge commit restores legacy files if ever required.
+## 1. Initial Cutover Rollback (`--mode=initial-cutover`)
 
-## 3. Database Rollback
-- Legacy database remains untouched until explicit owner backup and cutover approval.
-- For Clean Core PG17 re-restore: stop `casms-backend`, recreate ONLY the dedicated `casms_be01a_*` target DB, and run `CASMS_DB_RESTORE_CONFIRMED=YES scripts/restore-clean-core-db.sh CASMS_DATA02_V43_2_1_FINAL.dump`.
+**When to use:** First-time cutover from Legacy Backend (`V214`) to Clean Core (`be01a`) fails readiness or acceptance before live Clean Core traffic is opened.
+
+- **Pre-cutover checkpoint automatically captured by `scripts/deploy.sh`:**
+  - `${CASMS_CHECKPOINT_DIR}/legacy-cutover/metadata.env` (immutable `LEGACY_IMAGE_ID`, Compose project/service, host port)
+  - `${CASMS_CHECKPOINT_DIR}/legacy-cutover/legacy-docker-compose.yml`
+  - `${CASMS_CHECKPOINT_DIR}/legacy-cutover/legacy.env` (chmod `600`, pointing to Legacy DB)
+  - Immutable Docker tag `casms-backend:legacy-cutover-checkpoint`
+- **Command:**
+  ```bash
+  bash scripts/rollback-clean-core.sh --mode=initial-cutover
+  ```
+- **Guardrails:**
+  - Stops and removes the Clean Core `casms-backend` container.
+  - Restores the exact preserved Legacy immutable Image ID using the preserved Legacy Compose file and Legacy `.env`.
+  - **NEVER** boots a Legacy image with Clean Core `.env` (fails closed if `legacy.env` or `legacy-docker-compose.yml` is missing).
+  - Legacy exists ONLY as a rollback checkpoint, never as a second official runtime.
+
+## 2. Clean Core Application Update Rollback (`--mode=app-update`)
+
+**When to use:** A subsequent Clean Core (`be01a`) release fails after successful initial cutover.
+
+- **Checkpoint:** `${CASMS_CHECKPOINT_DIR}/last-clean-core-image-id.txt` (immutable `sha256:...` Image ID captured only when the previous container was `running` and distinct from the new image) + tag `casms-backend:rollback`.
+- **Command:**
+  ```bash
+  bash scripts/rollback-clean-core.sh --mode=app-update
+  ```
+- **Guardrails:**
+  - Verifies previous immutable Image ID exists and carries Clean Core provenance (`module=be01a`).
+  - Recreates ONLY `casms-backend` (`--no-deps --no-build --force-recreate`) with Clean Core `.env`.
+  - Does **NOT** touch, reset, or overwrite the PostgreSQL 17 Clean Core database.
+  - Verifies Spring Boot boot (`Started CoreIamApplication`) and `/api/public/cruises` readiness.
+
+## 3. Guarded Database Backup / Restore Recovery (`--mode=db-recovery`)
+
+**When to use:** Catastrophic database corruption requiring offline dump recovery.
+
+- **Guardrails:**
+  - `scripts/rollback-clean-core.sh --mode=db-recovery` **refuses** to run automatically or overwrite a live database that has accumulated new operational transactions.
+  - Operator MUST first take a fresh `pg_dump` safety backup of the live DB, provision a **new** empty `casms_be01a_*` database, and explicitly confirm:
+    ```bash
+    CASMS_DB_RECOVERY_CONFIRMED=YES \
+    CASMS_DB_ALLOW_DATA_LOSS=YES \
+    COREIAM_DATABASE_NAME=casms_be01a_<new_target> \
+    bash scripts/rollback-clean-core.sh --mode=db-recovery \
+      --backup-file /path/to/verified.dump \
+      --manifest /path/to/manifest.sha256
+    ```
+- **Git Source Checkpoint:** `pre-legacy-retirement-checkpoint` (`4fbeaf939e64c7925c4d7478e00f7bdb5cee5dd0`).

@@ -1,25 +1,31 @@
-# CASMS — LEGACY-RETIREMENT & SINGLE BACKEND DEPLOYMENT FINAL REPORT
+# CASMS — Legacy Retirement & LEG-R1 Final Deployment Hardening Report
 
-## 1. Verdict: **PASS (Ready for PR Review & Merge — Awaiting Post-Push CI Green)**
+## 1. Executive Summary
+- **Repository:** `ShiroSs00/CASMS_Backend` (`refactor/retire-legacy-single-backend`, PR `#117`)
+- **Pre-retirement Checkpoint Tag:** `pre-legacy-retirement-checkpoint` (`4fbeaf939e64c7925c4d7478e00f7bdb5cee5dd0`)
+- **Single Official Runtime:** Clean Core `be01a/` (Java 21, Spring Boot 3.3.4, PostgreSQL 17, `102` tables, `313` HTTP operations, Flyway `B40 + V41..V43` untouched, zero `V44`, `0` edits to `be01a/src/`).
+- **Guardrails Preserved:** Zero FE/Mobile/POS edits, zero legacy Backend endpoint aliases, zero AWS CodeCommit trigger, zero online deployment or online database mutation, `CREDENTIAL_LEAKS=0`.
 
-Legacy root runtime (`V214`, `1,464` files in `src/`), legacy CI/import workflows, legacy startup/seed scripts, and duplicate `be01a/` packaging files have been retired. Clean Core (`be01a/`) is now the **sole official Backend runtime, build target, Docker image, and AWS deployment target**.
-
-## 2. Key Outcomes (LEG-01 → LEG-08)
-- **LEG-01 (Audit & Checkpoint):** Created Git checkpoint `pre-legacy-retirement-checkpoint` at `4fbeaf939e64c7925c4d7478e00f7bdb5cee5dd0`; confirmed `0` references from `be01a/` to legacy packages; produced `LEGACY_DISPOSITION_MATRIX.csv`.
-- **LEG-02 (Remove Legacy Runtime):** Removed root `src/` (`1,464` files), `.github/workflows/operational-master-data.yml`, `.github/workflows/import-historical-operations.yml`, legacy root env/compose/batch scripts, legacy `scripts/`, and duplicate `be01a/` Docker/deploy files. Preserved all Clean Core code, tests, docs, and `B40 + V1..V43` migrations untouched (`0` V44 migrations).
-- **LEG-03 / LEG-04 / LEG-06 (Single Build, AWS Alignment & Security):**
-  - Root `pom.xml` aggregator pointing solely to `be01a`.
-  - Single root `Dockerfile` (Java 21 non-root `casms:10001`, embeds `BUILD_PROVENANCE.txt`, verifies `B40` + `V43` present and zero legacy migrations).
-  - Single root `docker-compose.yml` (`casms-backend` on `127.0.0.1:8080` + private `casms-db` PG17 with `casms_be01a_ddl` & `casms_be01a_runtime` non-superuser roles, no public PG port).
-  - Single root `.env.example` synced 100% with Clean Core Java `@Value` bindings (`COREIAM_NOTIFICATIONS_MODE=FAIL_CLOSED`, `COREIAM_SMTP_*`, `COREIAM_SEPAY_ENABLED=false`, `COREIAM_OFFLINE_SNAPSHOT_SIGNING_*`, `COREIAM_CORS_ALLOWED_ORIGINS`, `CASMS_WEATHER_*`).
-  - Rewrote `scripts/deploy.sh` (validates config & pre-builds image BEFORE stopping running backend; retains `casms-backend:rollback`; never auto-seeds DB; never global-prunes before acceptance) and added explicit confirmed `scripts/restore-clean-core-db.sh`.
-  - Preserved `.github/workflows/sync-codecommit.yml` as manual-only (`workflow_dispatch`).
-- **LEG-05 / LEG-07 (Full Verification & Docker Rehearsal):**
-  - Root `mvn clean package -DskipTests` -> **PASS** (`be01a/target/casms-be01a-0.0.1-SNAPSHOT.jar` only).
-  - Root `docker compose build casms-backend` -> **PASS**.
-  - Full Docker Compose Rehearsal with `CASMS_DATA02_V43_2_1_FINAL.dump` -> **`102/102`** tables (`170,571` static rows), `casms-backend:8080` healthy (`HTTP 200`, `9` public cruises), **`55/55`** logins, **`240/240`** readiness, **`8/8`** departure gate, **`46/46`** HTTP smoke, Finance Dashboard exact VND match, repeat `expire-holds` idempotent (`expiredCount=0`).
-- **LEG-08 (Read-Only FE/Mobile/POS Compatibility Audit):**
-  - Audited `CASMS_Frontend` read-only (`CLIENT_COMPATIBILITY_MATRIX.csv`, `73` routes): `CASMS_WebAdmin` (`6` compatible, `15` pending, `34` cutover blockers on legacy singular paths like `/api/cruise`, `/api/ship`, `/api/cabin`), `CASMS_WebBooking` (`1` compatible, `1` pending, `16` cutover blockers). Zero FE/Mobile/POS edits performed; zero legacy API shims added.
-
-## 3. Deliverables (`be01a/artifacts/LEGACY-RETIREMENT/`, 11/11 files)
-`FINAL_REPORT.md`, `LEGACY_DISPOSITION_MATRIX.csv`, `SINGLE_BACKEND_BUILD_REPORT.md`, `DEPLOYMENT_FILE_MATRIX.csv`, `DATABASE_RESTORE_REPORT.md`, `ENVIRONMENT_CONTRACT.csv`, `CLIENT_COMPATIBILITY_MATRIX.csv`, `LOCAL_DEPLOYMENT_REHEARSAL.md`, `REGRESSION_REPORT.md`, `ROLLBACK_RUNBOOK.md`, `ACCEPTANCE_MATRIX.csv`.
+## 2. LEG-R1 Deployment Hardening (R1–R7)
+1. **R1 — First-Time Cutover vs Clean Core Update (`scripts/deploy.sh`):**
+   - Explicitly distinguishes `initial_cutover` (replacing Legacy Backend across different Compose projects/container names/port 8080) from `clean_core_update` (subsequent Clean Core updates).
+   - Inspects live `docker inspect` immutable `Image ID` (`sha256:...`), Compose project/service labels, host port bindings, and `/app/BUILD_PROVENANCE.txt` — never relies solely on `:latest` tag.
+   - Preserves Legacy immutable image, Legacy Compose file, and Legacy `.env` (`chmod 600`) in checkpoint storage before removing the conflicting Legacy container.
+   - Only updates `last-clean-core-image-id.txt` when the previous Clean Core container was `running` and has a distinct Image ID (prevents failed re-deploys from corrupting rollback pointers).
+2. **R2 — Database Deployment Gate & Multi-Signal Readiness (`scripts/verify-clean-core-db.sh`, `scripts/deploy.sh`):**
+   - Enforces PostgreSQL 17, strict DB regex (`^casms_be01a_[a-z0-9_]{1,48}$`), DB ownership (`casms_be01a_ddl`), `102` `casms_core` tables, `0` legacy `public.*` objects, Flyway `B40 + V41..V43` exact checksums (`4/4`), full table ownership & `casms_be01a_runtime` least-privilege ACL, and DDL/runtime role separation.
+   - `--mode=initial` requires restored DATA-02 baseline (blocks empty DB); `--mode=update` preserves live operational data without locking row count to `170,571`.
+   - Readiness gate checks container state, Hibernate/Flyway startup logs (`Started CoreIamApplication`, zero schema/Flyway errors), runtime provenance (`module=be01a`), `GET /api/public/cruises` (`HTTP 200`, non-empty on initial cutover), AND `GET /api/auth/me` (`HTTP 401`).
+3. **R3 — Restore & DB Init Hardening (`scripts/restore-clean-core-db.sh`, `scripts/init-clean-core-db.sh`):**
+   - `restore-clean-core-db.sh` verifies SHA-256 against tracked manifest `scripts/DATA02_V43_2_1_RELEASE_MANIFEST.sha256`, requires `CASMS_DB_RESTORE_CONFIRMED=YES` + `CASMS_DB_RESTORE_TARGET_DB` match, refuses non-empty/contaminated DBs, runs atomic `pg_restore --single-transaction --exit-on-error --no-owner`, guarantees `/tmp/casms_restore.*.dump` cleanup via `EXIT` trap on success or failure, reconciles ownership/ACL, and runs `verify-clean-core-db.sh --mode=initial`.
+   - `init-clean-core-db.sh` uses strict DB regex and `psql -v` stdin variables (`set_config` + `format('%L')` + `:"db_name"`) so special-character passwords (`'`, `!`, `@`, `#`, `$`, etc.) work safely without SQL injection.
+4. **R4 — Separated Rollback Procedures (`scripts/rollback-clean-core.sh`, `ROLLBACK_RUNBOOK.md`):**
+   - `--mode=initial-cutover`: restores preserved Legacy image + Legacy Compose + Legacy `.env` (refuses to boot Legacy with Clean Core `.env`).
+   - `--mode=app-update`: restores previous Clean Core immutable Image ID without touching the database.
+   - `--mode=db-recovery`: fail-closed guard refusing automatic live DB overwrite without explicit confirmation.
+5. **R5 — Real Disposable Script Verification (`LEG_R1_R5_VERIFICATION_MATRIX.csv`):**
+   - **14/14 scenarios PASS** (`R5-01`..`R5-12C`) executed directly against the real scripts on disposable PostgreSQL 17 + Docker containers. Real bugs discovered and fixed during execution: `psql -c` variable expansion in `init-clean-core-db.sh`, unquoted `'` password parsing in `.env`, `pg_restore --role` vs `COMMENT ON EXTENSION pgcrypto`, cross-platform `curl` status check, and rollback pointer preservation on failed re-deploy.
+6. **R6 — Refined Read-Only Client Compatibility Audit (`CLIENT_COMPATIBILITY_MATRIX.csv`):**
+   - Original 73 routes refined: `33` `LEGACY_TEST_FIXTURE`, `1` `ACTIVE_TEST`, `8` Clean Core compatible `DYNAMIC_API_CLIENT_ROUTE`, `31` `VERIFIED_RUNTIME_COMPATIBILITY_BLOCKER`.
+   - Additional active dynamic client routes discovered across `CASMS_WebAdmin`, `CASMS_WebBooking`, and `CASMS_MobileApp`: `220` (`16` compatible `DYNAMIC_API_CLIENT_ROUTE` + `204` `VERIFIED_RUNTIME_COMPATIBILITY_BLOCKER`).
+   - Total verified runtime blockers across all 3 client apps: **`235`** (must be aligned in FE/Mobile prior to online cutover; zero legacy Backend aliases added).

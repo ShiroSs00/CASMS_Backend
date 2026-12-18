@@ -6,10 +6,6 @@
 
 FROM maven:3.9.9-eclipse-temurin-21 AS builder
 
-ARG GIT_COMMIT_SHA=unknown
-ARG BUILD_TIMESTAMP=unknown
-ARG APP_VERSION=0.0.1-SNAPSHOT
-
 WORKDIR /build
 
 # Copy only the root aggregator and Clean Core module
@@ -18,22 +14,28 @@ COPY be01a/pom.xml ./be01a/pom.xml
 COPY be01a/src ./be01a/src
 
 # Build executable Clean Core Spring Boot JAR (Java 21) and verify zero legacy migration leakage
-RUN mvn -B -f be01a/pom.xml -DskipTests package \
+RUN --mount=type=cache,target=/root/.m2 \
+    mvn -B -f be01a/pom.xml -DskipTests package \
     && JAR_PATH="$(ls be01a/target/casms-be01a-*.jar | grep -v '\.original$' | head -n 1)" \
     && test -f "$JAR_PATH" \
     && jar tf "$JAR_PATH" | grep -q "^BOOT-INF/classes/db/core-migration/B40__casms_core_baseline.sql$" \
     && jar tf "$JAR_PATH" | grep -q "^BOOT-INF/classes/db/core-migration/V43__sc01f_r1_approved_snapshot_and_integrity.sql$" \
     && ! jar tf "$JAR_PATH" | grep -q "^BOOT-INF/classes/db/migration/" \
     && ! jar tf "$JAR_PATH" | grep -q "^BOOT-INF/classes/db/legacy-migration/" \
-    && cp "$JAR_PATH" /build/casms-backend.jar \
-    && { \
+    && cp "$JAR_PATH" /build/casms-backend.jar
+
+ARG GIT_COMMIT_SHA=unknown
+ARG BUILD_TIMESTAMP=unknown
+ARG APP_VERSION=0.0.1-SNAPSHOT
+
+RUN { \
         echo "module=be01a"; \
         echo "artifact=com.casms:casms-be01a:${APP_VERSION}"; \
         echo "git_commit_sha=${GIT_COMMIT_SHA}"; \
         echo "build_timestamp=${BUILD_TIMESTAMP}"; \
         echo "java_version=21"; \
         echo "migration_location=classpath:db/core-migration"; \
-       } > /build/BUILD_PROVENANCE.txt
+    } > /build/BUILD_PROVENANCE.txt
 
 FROM eclipse-temurin:21-jre-jammy AS runtime
 
