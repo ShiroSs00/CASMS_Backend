@@ -1,0 +1,9 @@
+# CASMS — DEPLOY-01C Changelog
+
+- **Added `scripts/provision-clean-core.sh`:** Dedicated provisioning entrypoint supporting `--mode=preflight`, `--mode=init`, `--mode=resume`, and `--mode=verify`; generates protected `.env` (`chmod 600`, in-memory `openssl` CSPRNG + Ed25519 keygen), enforces Docker-local PostgreSQL 17 topology, reuses `init/restore/verify-clean-core-db.sh`, preserves existing valid DBs, fails closed on partial DBs.
+- **Hardened `scripts/init-clean-core-db.sh` (R06):** Eliminated password leakage in `SELECT set_config(...)` stdout (`psql -q`, boolean wrapper, `/dev/null` redirect).
+- **Hardened `scripts/preserve-legacy-checkpoint.sh` (R04):** Safely reuses intact pre-existing Legacy checkpoints on retry after Compose overwrite; rejects tampered checkpoints on SHA-256 mismatch.
+- **Hardened `scripts/deploy.sh` (R03, R04, R05, R07, R08):** Enforces Docker-local PostgreSQL 17 topology before mutation, validates Legacy checkpoint SHA-256 tamper protection, supports truthful `.git`-less CodeDeploy bundle provenance (`bundle-no-git`, `revision_trusted=false`, `source_digest`), adds bounded `curl` timeouts, initializes `CATALOG_BODY`/`AUTH_STATUS` safely under `set -u`, adds dead-PID stale lock recovery guard, and automatically recovers previous healthy Clean Core image on `clean_core_update` readiness failure while reporting exit code `1`.
+- **Updated `Dockerfile` & `docker-compose.yml` (R07, R08):** Added `SOURCE_DIGEST` and `REVISION_TRUSTED` build args/labels and bounded `curl` healthcheck timeouts.
+- **Updated `.github/workflows/be01a-clean-core-ci.yml`:** Added zero-secret deployment script syntax, executable bit, Compose contract, and provisioning preflight CI verification step.
+- **Zero changes to `be01a/src/`, Flyway `B40`–`V43`, FE/Mobile/POS, or `sync-codecommit.yml`.**

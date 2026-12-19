@@ -47,8 +47,15 @@ chmod 700 "$CHECKPOINT_DIR"
 OPS_LOCK_DIR="${CASMS_OPS_LOCK_DIR:-${CHECKPOINT_DIR}/casms-ops.lock}"
 if ! mkdir "$OPS_LOCK_DIR" 2>/dev/null; then
   LOCK_HOLDER="$(cat "${OPS_LOCK_DIR}/owner" 2>/dev/null || echo unknown)"
-  echo "ERROR: Concurrent CASMS operation in progress (lock '${OPS_LOCK_DIR}' held by: ${LOCK_HOLDER}). Aborting deployment." >&2
-  exit 1
+  LOCK_PID="$(printf '%s' "$LOCK_HOLDER" | sed -n 's/.*pid=\([0-9][0-9]*\).*/\1/p')"
+  if [ "${CASMS_RECOVER_STALE_LOCK:-NO}" = "YES" ] && [ -n "$LOCK_PID" ] && ! kill -0 "$LOCK_PID" 2>/dev/null; then
+    echo "WARN: Reclaiming confirmed stale lock (dead pid=${LOCK_PID}): ${LOCK_HOLDER}" >&2
+    rm -rf "$OPS_LOCK_DIR"
+    mkdir "$OPS_LOCK_DIR"
+  else
+    echo "ERROR: Concurrent CASMS operation in progress (lock '${OPS_LOCK_DIR}' held by: ${LOCK_HOLDER}). Aborting deployment." >&2
+    exit 1
+  fi
 fi
 printf 'deploy pid=%s started=%s\n' "$$" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "${OPS_LOCK_DIR}/owner"
 trap 'rm -rf "$OPS_LOCK_DIR"' EXIT
@@ -96,6 +103,12 @@ done
 
 if ! printf '%s' "${COREIAM_DATABASE_NAME}" | grep -Eq '^casms_be01a_[a-z0-9_]{1,48}$'; then
   echo "ERROR: COREIAM_DATABASE_NAME must match ^casms_be01a_[a-z0-9_]{1,48}$ (got: ${COREIAM_DATABASE_NAME})." >&2
+  exit 1
+fi
+
+# Authoritative EC2 Docker-local PostgreSQL 17 topology enforcement (R03)
+if ! printf '%s' "${COREIAM_JDBC_URL}" | grep -Eq "^jdbc:postgresql://casms-db:5432/${COREIAM_DATABASE_NAME}(\?.*)?$"; then
+  echo "ERROR: Unsupported database topology in COREIAM_JDBC_URL. Operational scripts support ONLY dedicated Docker-local PostgreSQL 17 (jdbc:postgresql://casms-db:5432/${COREIAM_DATABASE_NAME}). Refusing deployment before any mutation." >&2
   exit 1
 fi
 
@@ -180,8 +193,20 @@ if [ "$DEPLOY_MODE" = "clean_core_update" ] && [ -n "$EXISTING_CID" ]; then
   fi
 fi
 
-# 5. Build new Clean Core image BEFORE stopping running container (or verify prebuilt image)
-export GIT_COMMIT_SHA="${GIT_COMMIT_SHA:-$(git rev-parse HEAD 2>/dev/null || echo unknown)}"
+# 5. Build new Clean Core image BEFORE stopping running container (truthful provenance even without .git)
+if [ -z "${GIT_COMMIT_SHA:-}" ]; then
+  if [ -d "${APP_DIR}/.git" ] && git rev-parse HEAD >/dev/null 2>&1; then
+    GIT_COMMIT_SHA="$(git rev-parse HEAD)"
+    REVISION_TRUSTED="true"
+  else
+    GIT_COMMIT_SHA="bundle-no-git"
+    REVISION_TRUSTED="false"
+  fi
+else
+  REVISION_TRUSTED="${REVISION_TRUSTED:-false}"
+fi
+SOURCE_DIGEST="$( ( [ -f be01a/pom.xml ] && sha256sum be01a/pom.xml; find be01a/src -type f 2>/dev/null | LC_ALL=C sort | xargs -r sha256sum ) | sha256sum | awk '{print $1}' )"
+export GIT_COMMIT_SHA SOURCE_DIGEST REVISION_TRUSTED
 export BUILD_TIMESTAMP="${BUILD_TIMESTAMP:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
 export APP_VERSION="${APP_VERSION:-latest}"
 TARGET_IMAGE="casms-backend:${APP_VERSION}"
@@ -207,7 +232,7 @@ if ! printf '%s\n' "$IMG_PROVENANCE" | grep -q '^module=be01a$' || \
 fi
 echo "OK: Image provenance verified (module=be01a, image_id=${NEW_IMAGE_ID})"
 
-# 7. Database Deployment Gate (R2) BEFORE stopping running container
+# 7. Database Deployment Gate (R2) BEFORE stopping running containe
 if [[ "${COREIAM_JDBC_URL}" == *"//casms-db:"* ]]; then
   docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" up -d casms-db
   echo "Waiting for ${DB_CONTAINER} PostgreSQL readiness..."
@@ -231,7 +256,7 @@ else
   exit 1
 fi
 
-# 8. Preserve rollback checkpoint BEFORE stopping/replacing current container
+# 8. Preserve rollback checkpoint BEFORE stopping/replacing current containe
 mkdir -p "$CHECKPOINT_DIR"
 chmod 700 "$CHECKPOINT_DIR"
 
@@ -245,11 +270,19 @@ if [ "$DEPLOY_MODE" = "initial_cutover" ] && [ -n "$EXISTING_CID" ] && [ "$EXIST
     [ -f "${dir}/metadata.env" ] || return 1
     [ -f "${dir}/legacy-docker-compose.yml" ] || return 1
     [ -f "${dir}/legacy.env" ] || return 1
-    local cp_img cp_compose_sha cp_env_sha
+    local cp_img recorded_compose_sha recorded_env_sha cp_compose_sha cp_env_sha
     cp_img="$(awk -F= '$1=="LEGACY_IMAGE_ID"{print $2; exit}' "${dir}/metadata.env" | tr -d '\r')"
+    recorded_compose_sha="$(awk -F= '$1=="LEGACY_COMPOSE_SHA256"{print $2; exit}' "${dir}/metadata.env" | tr -d '\r')"
+    recorded_env_sha="$(awk -F= '$1=="LEGACY_ENV_SHA256"{print $2; exit}' "${dir}/metadata.env" | tr -d '\r')"
     [ "$cp_img" = "$EXISTING_IMAGE_ID" ] || return 1
+    [ -n "$recorded_compose_sha" ] && [ -n "$recorded_env_sha" ] || return 1
     cp_compose_sha="$(sha256sum "${dir}/legacy-docker-compose.yml" | awk '{print $1}')"
     cp_env_sha="$(sha256sum "${dir}/legacy.env" | awk '{print $1}')"
+    # Reject tampered checkpoint files whose SHA-256 no longer matches metadata.env
+    if [ "$cp_compose_sha" != "$recorded_compose_sha" ] || [ "$cp_env_sha" != "$recorded_env_sha" ]; then
+      echo "ERROR: Legacy checkpoint tamper detected in ${dir} (SHA-256 mismatch against metadata.env)!" >&2
+      return 2
+    fi
     # NEVER allow new Clean Core Compose or new Clean Core .env as Legacy rollback checkpoint
     if [ "$cp_compose_sha" = "$NEW_COMPOSE_SHA" ] || grep -Eq 'COREIAM_DATABASE_NAME|casms_be01a_' "${dir}/legacy-docker-compose.yml"; then
       return 1
@@ -260,7 +293,14 @@ if [ "$DEPLOY_MODE" = "initial_cutover" ] && [ -n "$EXISTING_CID" ] && [ "$EXIST
     return 0
   }
 
-  if validate_legacy_checkpoint "$LEGACY_CP_DIR"; then
+  set +e
+  validate_legacy_checkpoint "$LEGACY_CP_DIR"
+  CP_RC=$?
+  set -e
+  if [ "$CP_RC" -eq 2 ]; then
+    echo "ERROR: Refusing cutover because pre-existing Legacy checkpoint is tampered!" >&2
+    exit 1
+  elif [ "$CP_RC" -eq 0 ]; then
     echo "Verified pre-existing Legacy cutover checkpoint at ${LEGACY_CP_DIR} (captured prior to bundle overwrite; image_id=${EXISTING_IMAGE_ID})"
   else
     # Fallback capture ONLY if authentic un-overwritten Legacy Compose & Legacy .env are explicitly available
@@ -342,6 +382,8 @@ echo "Verifying Clean Core boot, Hibernate validation, provenance, catalog & aut
 
 DEADLINE=$(( $(date +%s) + READY_TIMEOUT_SECONDS ))
 READY_OK="false"
+CATALOG_BODY=""
+AUTH_STATUS="none"
 
 while [ "$(date +%s)" -lt "$DEADLINE" ]; do
   CSTATE="$(docker inspect -f '{{.State.Status}}' "$BACKEND_CONTAINER" 2>/dev/null | tr -d '\r' || echo missing)"
@@ -360,8 +402,8 @@ while [ "$(date +%s)" -lt "$DEADLINE" ]; do
   fi
 
   if printf '%s\n' "$LOGS" | grep -q 'Started CoreIamApplication'; then
-    CATALOG_BODY="$(curl -fsS "$CATALOG_URL" 2>/dev/null || true)"
-    AUTH_STATUS="$(curl -s -w '\n%{http_code}' "$AUTH_ME_URL" 2>/dev/null | tail -n1 | tr -d '\r' || echo 000)"
+    CATALOG_BODY="$(curl --connect-timeout 3 --max-time 5 -fsS "$CATALOG_URL" 2>/dev/null || true)"
+    AUTH_STATUS="$(curl --connect-timeout 3 --max-time 5 -s -w '\n%{http_code}' "$AUTH_ME_URL" 2>/dev/null | tail -n1 | tr -d '\r' || echo 000)"
     RUN_PROV="$(docker exec "$BACKEND_CONTAINER" cat /app/BUILD_PROVENANCE.txt 2>/dev/null || true)"
 
     if [ -n "$CATALOG_BODY" ] && [ "$AUTH_STATUS" = "401" ] && \
@@ -379,11 +421,24 @@ done
 
 if [ "$READY_OK" != "true" ]; then
   echo "ERROR: Clean Core readiness verification failed (state=${CSTATE:-unknown}, auth_status=${AUTH_STATUS:-none}, catalog_len=${#CATALOG_BODY})." >&2
-  docker logs "$BACKEND_CONTAINER" 2>&1 | tail -n 30 >&2 || true
-  if [ "$DEPLOY_MODE" = "initial_cutover" ]; then
-    echo "To rollback initial cutover: bash scripts/rollback-clean-core.sh --mode=initial-cutover" >&2
-  else
-    echo "To rollback Clean Core update: bash scripts/rollback-clean-core.sh --mode=app-update" >&2
+  docker logs "$BACKEND_CONTAINER" 2>&1 | tail -n 40 > "${CHECKPOINT_DIR}/last-failed-deploy.log" || true
+  chmod 600 "${CHECKPOINT_DIR}/last-failed-deploy.log" || true
+  cat "${CHECKPOINT_DIR}/last-failed-deploy.log" >&2 || true
+
+  if [ "$DEPLOY_MODE" = "clean_core_update" ] && [ "${CASMS_AUTO_ROLLBACK_ON_FAILURE:-YES}" = "YES" ] && \
+     [ -f "${CHECKPOINT_DIR}/last-clean-core-image-id.txt" ]; then
+    echo "WARN: Attempting automatic recovery to previous healthy Clean Core image (database untouched)..." >&2
+    if CASMS_APP_DIR="$APP_DIR" CASMS_ENV_FILE="$ENV_FILE" CASMS_CHECKPOINT_DIR="$CHECKPOINT_DIR" \
+       CASMS_COMPOSE_FILE="$COMPOSE_FILE" CASMS_BACKEND_CONTAINER="$BACKEND_CONTAINER" \
+       APP_VERSION="$APP_VERSION" \
+       bash "${APP_DIR}/scripts/rollback-clean-core.sh" --mode=app-update; then
+      echo "OK: Automatic recovery restored previous healthy Clean Core release. Reporting original deployment as FAILED." >&2
+    else
+      echo "ERROR: Automatic recovery also failed! Inspect ${CHECKPOINT_DIR}/last-failed-deploy.log." >&2
+    fi
+  elif [ "$DEPLOY_MODE" = "initial_cutover" ]; then
+    echo "Initial cutover failed. Legacy rollback checkpoint preserved; NEVER re-enabling Legacy automatically." >&2
+    echo "For authorized emergency rollback: bash scripts/rollback-clean-core.sh --mode=initial-cutover" >&2
   fi
   exit 1
 fi

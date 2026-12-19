@@ -1,0 +1,9 @@
+finding_id,finding,classification,requires_code_change,remediation_file,verification_test
+R01,Legacy environment incompatibility,CONFIGURATION_REQUIRED,YES (provisioning entrypoint),scripts/provision-clean-core.sh,T01;T02;T03
+R02,Initial DB provisioning separate from app deploy,BY_DESIGN,YES (provisioning entrypoint),scripts/provision-clean-core.sh,T04;T06;T07;T28
+R03,Remote DB config inconsistent with local DB verification,CONFIRMED_DEFECT,YES,scripts/deploy.sh;scripts/provision-clean-core.sh,T09
+R04,Retry of interrupted initial cutover fails after Compose overwrite,CONFIRMED_DEFECT,YES,scripts/preserve-legacy-checkpoint.sh;scripts/deploy.sh,T11;T12;T13
+R05,Readiness failure lacks automatic Clean Core recovery,CONFIRMED_DEFECT,YES,scripts/deploy.sh,T15;T16;T17
+R06,init-clean-core-db.sh exposes passwords via SELECT set_config,CONFIRMED_DEFECT,YES,scripts/init-clean-core-db.sh,T26
+R07,Build provenance becomes unknown without .git in CodeDeploy bundle,CONFIRMED_DEFECT,YES,Dockerfile;docker-compose.yml;scripts/deploy.sh,T14
+R08,Healthcheck curl availability, timeouts & stale lock handling,CONFIRMED_DEFECT,YES,Dockerfile;scripts/deploy.sh,T18;T24

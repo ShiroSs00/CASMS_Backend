@@ -2,10 +2,12 @@
 set -eu
 
 # ==============================================================================
-# CASMS Clean Core — Safe PostgreSQL 17 Database & Role Initializer
+# CASMS Clean Core — Safe PostgreSQL 17 Database & Role Initializer (DEPLOY-01C)
 # - Validates COREIAM_DATABASE_NAME strictly against ^casms_be01a_[a-z0-9_]{1,48}$
 # - Passes identifiers and special-character passwords safely via psql variables
 #   over stdin (never raw SQL string interpolation).
+# - NEVER prints or echoes password values (set_config wrapped in boolean check
+#   and psql quiet mode; zero secret exposure in docker logs).
 # ==============================================================================
 
 DB_NAME="${COREIAM_DATABASE_NAME:-casms_be01a_prod}"
@@ -17,13 +19,13 @@ if ! printf '%s' "$DB_NAME" | grep -Eq '^casms_be01a_[a-z0-9_]{1,48}$'; then
   exit 1
 fi
 
-psql -v ON_ERROR_STOP=1 \
+psql -q -v ON_ERROR_STOP=1 \
   --username "$POSTGRES_USER" \
   --dbname postgres \
   -v ddl_pass="$DDL_PASS" \
-  -v runtime_pass="$RUNTIME_PASS" <<'SQL'
-SELECT set_config('casms.ddl_pass', :'ddl_pass', false);
-SELECT set_config('casms.runtime_pass', :'runtime_pass', false);
+  -v runtime_pass="$RUNTIME_PASS" >/dev/null <<'SQL'
+SELECT (set_config('casms.ddl_pass', :'ddl_pass', false) IS NOT NULL) AS ddl_configured;
+SELECT (set_config('casms.runtime_pass', :'runtime_pass', false) IS NOT NULL) AS runtime_configured;
 
 DO $$
 DECLARE
@@ -44,18 +46,18 @@ BEGIN
 END $$;
 SQL
 
-EXISTS="$(psql -v ON_ERROR_STOP=1 -tA --username "$POSTGRES_USER" --dbname postgres -v db_name="$DB_NAME" <<'SQL'
+EXISTS="$(psql -q -v ON_ERROR_STOP=1 -tA --username "$POSTGRES_USER" --dbname postgres -v db_name="$DB_NAME" <<'SQL'
 SELECT 1 FROM pg_database WHERE datname = :'db_name';
 SQL
 )"
 
 if [ "$EXISTS" != "1" ]; then
-  psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname postgres -v db_name="$DB_NAME" <<'SQL'
+  psql -q -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname postgres -v db_name="$DB_NAME" >/dev/null <<'SQL'
 CREATE DATABASE :"db_name" OWNER casms_be01a_ddl;
 SQL
 fi
 
-psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$DB_NAME" -v db_name="$DB_NAME" <<'SQL'
+psql -q -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$DB_NAME" -v db_name="$DB_NAME" >/dev/null <<'SQL'
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 ALTER DATABASE :"db_name" OWNER TO casms_be01a_ddl;
 REVOKE ALL ON DATABASE :"db_name" FROM PUBLIC;
