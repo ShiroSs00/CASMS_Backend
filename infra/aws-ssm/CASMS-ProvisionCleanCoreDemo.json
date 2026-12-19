@@ -1,0 +1,38 @@
+{
+  "schemaVersion": "2.2",
+  "description": "CASMS Clean Core — Restricted demo provisioning command document (replaces generic AWS-RunShellScript).",
+  "parameters": {
+    "Mode": {
+      "type": "String",
+      "description": "Allowed provisioning mode",
+      "default": "preflight",
+      "allowedValues": ["preflight", "init", "resume", "verify"]
+    }
+  },
+  "mainSteps": [
+    {
+      "action": "aws:runShellScript",
+      "name": "provisionCleanCoreDemo",
+      "inputs": {
+        "timeoutSeconds": "1200",
+        "runCommand": [
+          "set -euo pipefail",
+          "MODE='{{ Mode }}'",
+          "case \"$MODE\" in",
+          "  preflight|verify)",
+          "    sudo -u ubuntu bash /home/ubuntu/casms/scripts/provision-clean-core.sh --mode=\"$MODE\"",
+          "    ;;",
+          "  init|resume)",
+          "    sudo -u ubuntu bash /home/ubuntu/casms/scripts/preserve-legacy-checkpoint.sh",
+          "    sudo -u ubuntu env CASMS_PROVISION_TARGET_ENV=demo CASMS_PROVISION_CONFIRMATION=PROVISION_CLEAN_CORE_DEMO bash /home/ubuntu/casms/scripts/provision-clean-core.sh --mode=\"$MODE\" --db-name=casms_be01a_demo --dump-file=/var/lib/casms/baselines/CASMS_DATA02_V43_2_1_FINAL.dump",
+          "    sudo -u ubuntu bash /home/ubuntu/casms/scripts/deploy.sh",
+          "    ;;",
+          "  *)",
+          "    echo 'Unsupported Mode' >&2; exit 1",
+          "    ;;",
+          "esac"
+        ]
+      }
+    }
+  ]
+}

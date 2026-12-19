@@ -1,0 +1,25 @@
+{
+  "schemaVersion": "2.2",
+  "description": "CASMS Clean Core — Strictly read-only EC2 container, provenance, loopback API & DB verification document.",
+  "parameters": {},
+  "mainSteps": [
+    {
+      "action": "aws:runShellScript",
+      "name": "verifyCleanCoreOnline",
+      "inputs": {
+        "timeoutSeconds": "300",
+        "runCommand": [
+          "set -euo pipefail",
+          "cd /home/ubuntu/casms",
+          "sudo -u ubuntu docker ps --filter name=casms- --format 'table {{.Names}}\\t{{.Status}}'",
+          "sudo -u ubuntu docker exec casms-backend cat /app/BUILD_PROVENANCE.txt",
+          "curl --connect-timeout 3 --max-time 5 -fsS http://127.0.0.1:8080/api/public/cruises >/dev/null && echo 'LOCAL_PUBLIC_CRUISES=200'",
+          "CODE=\"$(curl --connect-timeout 3 --max-time 5 -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/api/auth/me)\"",
+          "echo \"LOCAL_AUTH_ME=${CODE}\"",
+          "test \"$CODE\" = '401'",
+          "sudo -u ubuntu bash /home/ubuntu/casms/scripts/provision-clean-core.sh --mode=verify"
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,144 @@
+name: Verify Clean Core Online
+
+on:
+  workflow_dispatch:
+    inputs:
+      include_ssm_check:
+        description: "Also run read-only EC2/DB verification via custom SSM Document CASMS-VerifyCleanCoreOnline (requires demo OIDC env)"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  verify-public-https:
+    name: Verify Online HTTPS & Clean Core API Contract
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify https://fcraft.io.vn Clean Core contract (public catalogue, auth/me 401, zero 502/503)
+        run: |
+          python3 - <<'PY'
+          import json, os, sys, urllib.error, urllib.request
+
+          def probe(url, method="GET"):
+              req = urllib.request.Request(url, method=method, headers={"Accept": "application/json"})
+              try:
+                  with urllib.request.urlopen(req, timeout=15) as r:
+                      return r.status, r.headers.get("Content-Type", ""), r.headers.get("Server", ""), r.read().decode("utf-8", "replace")
+              except urllib.error.HTTPError as e:
+                  return e.code, e.headers.get("Content-Type", ""), e.headers.get("Server", ""), e.read().decode("utf-8", "replace")
+              except Exception as e:
+                  return -1, "", "", str(e)
+
+          results = []
+          failed = False
+
+          # 1. Backend public catalogue
+          st, ct, srv, body = probe("https://fcraft.io.vn/api/public/cruises")
+          ok_cat = False
+          detail = f"HTTP {st} ({ct})"
+          if st == 200 and "json" in ct.lower():
+              try:
+                  data = json.loads(body)
+                  if isinstance(data, list) and len(data) > 0 and isinstance(data[0], dict):
+                      ok_cat = True
+                      detail = f"HTTP 200 JSON list ({len(data)} cruises)"
+                  else:
+                      detail = f"HTTP 200 JSON but unexpected/empty payload"
+              except Exception as ex:
+                  detail = f"HTTP 200 invalid JSON: {ex}"
+          if not ok_cat:
+              failed = True
+          results.append(("BE Public Catalogue", "GET https://fcraft.io.vn/api/public/cruises", "PASS" if ok_cat else "FAIL", detail))
+
+          # 2. Backend unauthenticated /api/auth/me -> 401
+          st2, ct2, _, _ = probe("https://fcraft.io.vn/api/auth/me")
+          ok_auth = (st2 == 401 and "json" in ct2.lower())
+          if not ok_auth:
+              failed = True
+          results.append(("BE Auth Gate", "GET https://fcraft.io.vn/api/auth/me", "PASS" if ok_auth else "FAIL", f"HTTP {st2} ({ct2})"))
+
+          # 3. WebBooking rewrite check (informational)
+          st3, ct3, _, _ = probe("https://ocevie.vercel.app/api/public/cruises")
+          results.append(("WebBooking API Proxy", "GET https://ocevie.vercel.app/api/public/cruises", "PASS" if (st3 == 200 and "json" in ct3.lower()) else "WARN", f"HTTP {st3} ({ct3})"))
+
+          # 4. WebAdmin rewrite check (informational)
+          st4, ct4, _, _ = probe("https://adminocevie.vercel.app/api/auth/me")
+          results.append(("WebAdmin API Proxy", "GET https://adminocevie.vercel.app/api/auth/me", "PASS" if (st4 == 401 and "json" in ct4.lower()) else "WARN", f"HTTP {st4} ({ct4})"))
+
+          summary_lines = ["## Clean Core Online Verification Report", "", "| Check | Endpoint | Status | Details |", "|---|---|---|---|"]
+          for name, ep, st_lbl, det in results:
+              print(f"[{st_lbl}] {name} ({ep}): {det}")
+              summary_lines.append(f"| {name} | `{ep}` | **{st_lbl}** | {det} |")
+          summary_lines.append("")
+          summary_lines.append(f"**Backend Online Gate:** `{'BACKEND_ONLINE_GO' if not failed else 'NO-GO'}`")
+
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary_path:
+              with open(summary_path, "a", encoding="utf-8") as f:
+                  f.write("\n".join(summary_lines) + "\n")
+
+          if failed:
+              sys.exit(1)
+          PY
+
+  verify-ec2-ssm:
+    name: Verify EC2 Container, Provenance & DB Gate (SSM Read-Only)
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.include_ssm_check == true
+    runs-on: ubuntu-latest
+    environment: demo
+    steps:
+      - name: Verify demo environment OIDC/SSM configuration
+        env:
+          AWS_ROLE_ARN: ${{ secrets.AWS_DEMO_PROVISION_ROLE_ARN }}
+          AWS_REGION: ${{ vars.AWS_REGION }}
+          DEMO_EC2_INSTANCE_ID: ${{ vars.DEMO_EC2_INSTANCE_ID }}
+        run: |
+          set -euo pipefail
+          if [ -z "${AWS_ROLE_ARN}" ] || [ -z "${AWS_REGION}" ] || [ -z "${DEMO_EC2_INSTANCE_ID}" ]; then
+            echo "::error::ACCESS_REQUIRED: Configure secrets.AWS_DEMO_PROVISION_ROLE_ARN, vars.AWS_REGION, and vars.DEMO_EC2_INSTANCE_ID in GitHub Environment 'demo'."
+            exit 1
+          fi
+
+      - name: Configure AWS credentials via GitHub OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEMO_PROVISION_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: casms-demo-verify-${{ github.run_id }}
+
+      - name: Execute read-only custom SSM Document (CASMS-VerifyCleanCoreOnline)
+        env:
+          DEMO_EC2_INSTANCE_ID: ${{ vars.DEMO_EC2_INSTANCE_ID }}
+          SSM_DOCUMENT_NAME: ${{ vars.CASMS_VERIFY_SSM_DOCUMENT }}
+        run: |
+          set -euo pipefail
+          DOC_NAME="${SSM_DOCUMENT_NAME:-CASMS-VerifyCleanCoreOnline}"
+          if [ "${DOC_NAME}" = "AWS-RunShellScript" ]; then
+            echo "::error::Refusing generic AWS-RunShellScript. Must use dedicated custom SSM document CASMS-VerifyCleanCoreOnline."
+            exit 1
+          fi
+          CMD_ID="$(aws ssm send-command \
+            --instance-ids "${DEMO_EC2_INSTANCE_ID}" \
+            --document-name "${DOC_NAME}" \
+            --comment "CASMS read-only online verify run ${GITHUB_RUN_ID}" \
+            --query 'Command.CommandId' \
+            --output text)"
+          for _ in $(seq 1 30); do
+            STATUS="$(aws ssm get-command-invocation --command-id "${CMD_ID}" --instance-id "${DEMO_EC2_INSTANCE_ID}" --query 'Status' --output text 2>/dev/null || echo Pending)"
+            case "${STATUS}" in
+              Success)
+                aws ssm get-command-invocation --command-id "${CMD_ID}" --instance-id "${DEMO_EC2_INSTANCE_ID}" --query 'StandardOutputContent' --output text
+                exit 0
+                ;;
+              Failed|Cancelled|TimedOut|Cancelling)
+                aws ssm get-command-invocation --command-id "${CMD_ID}" --instance-id "${DEMO_EC2_INSTANCE_ID}" --query 'StandardErrorContent' --output text >&2 || true
+                exit 1
+                ;;
+              *) sleep 5 ;;
+            esac
+          done
+          exit 1

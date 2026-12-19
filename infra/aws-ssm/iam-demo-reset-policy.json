@@ -1,0 +1,23 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "AllowSendCommandOnlyCasmsResetDemoDataOnDemoEc2",
+      "Effect": "Allow",
+      "Action": "ssm:SendCommand",
+      "Resource": [
+        "arn:aws:ec2:ap-southeast-1:<AWS_ACCOUNT_ID>:instance/<DEMO_EC2_INSTANCE_ID>",
+        "arn:aws:ssm:ap-southeast-1:<AWS_ACCOUNT_ID>:document/CASMS-ResetDemoData"
+      ]
+    },
+    {
+      "Sid": "AllowReadResetCommandInvocationResult",
+      "Effect": "Allow",
+      "Action": [
+        "ssm:GetCommandInvocation",
+        "ssm:ListCommandInvocations"
+      ],
+      "Resource": "*"
+    }
+  ]
+}

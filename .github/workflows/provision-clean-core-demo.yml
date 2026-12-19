@@ -1,0 +1,152 @@
+name: Provision Clean Core Demo
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Provisioning mode (preflight & verify are read-only; init & resume require exact confirmation)"
+        required: true
+        type: choice
+        default: preflight
+        options:
+          - preflight
+          - init
+          - resume
+          - verify
+      confirmation:
+        description: "For init/resume ONLY: type exact string PROVISION_CLEAN_CORE_DEMO (leave blank for preflight/verify)"
+        required: false
+        default: ""
+        type: string
+      reason:
+        description: "Optional audit note (never interpolated into shell commands)"
+        required: false
+        default: "manual-clean-core-demo-provisioning"
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: casms-demo-ops
+  cancel-in-progress: false
+
+jobs:
+  provision-clean-core-demo:
+    name: Provision Clean Core Demo (${{ inputs.mode }})
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: demo
+    steps:
+      - name: Validate branch, mode and explicit confirmation
+        env:
+          PROVISION_MODE: ${{ inputs.mode }}
+          CONFIRMATION_INPUT: ${{ inputs.confirmation }}
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_REF}" != "refs/heads/main" ]; then
+            echo "::error::Provision Clean Core Demo is restricted strictly to branch main."
+            exit 1
+          fi
+          case "${PROVISION_MODE}" in
+            preflight|verify)
+              echo "OK: Read-only mode '${PROVISION_MODE}' authorized on main by ${GITHUB_ACTOR}."
+              ;;
+            init|resume)
+              if [ "${CONFIRMATION_INPUT}" != "PROVISION_CLEAN_CORE_DEMO" ]; then
+                echo "::error::Mode '${PROVISION_MODE}' requires exact confirmation PROVISION_CLEAN_CORE_DEMO."
+                exit 1
+              fi
+              echo "OK: Confirmed mutating mode '${PROVISION_MODE}' on main by ${GITHUB_ACTOR}."
+              ;;
+            *)
+              echo "::error::Unsupported provisioning mode '${PROVISION_MODE}'."
+              exit 1
+              ;;
+          esac
+
+      - name: Verify approved GitHub Environment 'demo' OIDC/SSM configuration (fail-closed)
+        env:
+          AWS_ROLE_ARN: ${{ secrets.AWS_DEMO_PROVISION_ROLE_ARN }}
+          AWS_REGION: ${{ vars.AWS_REGION }}
+          DEMO_EC2_INSTANCE_ID: ${{ vars.DEMO_EC2_INSTANCE_ID }}
+        run: |
+          set -euo pipefail
+          MISSING=""
+          [ -z "${AWS_ROLE_ARN}" ] && MISSING="${MISSING} secrets.AWS_DEMO_PROVISION_ROLE_ARN"
+          [ -z "${AWS_REGION}" ] && MISSING="${MISSING} vars.AWS_REGION"
+          [ -z "${DEMO_EC2_INSTANCE_ID}" ] && MISSING="${MISSING} vars.DEMO_EC2_INSTANCE_ID"
+          if [ -n "${MISSING}" ]; then
+            echo "::error::ACCESS_REQUIRED: Missing GitHub Environment 'demo' OIDC/SSM configuration:${MISSING}"
+            echo "Apply one-time setup in be01a/artifacts/DEPLOY-01E/AWS_OWNER_ONE_TIME_SETUP.md (custom SSM document CASMS-ProvisionCleanCoreDemo; zero .pem, zero AWS-RunShellScript)."
+            exit 1
+          fi
+          if ! printf '%s' "${DEMO_EC2_INSTANCE_ID}" | grep -Eq '^i-[0-9a-f]{8,17}$'; then
+            echo "::error::Invalid DEMO_EC2_INSTANCE_ID format."
+            exit 1
+          fi
+          echo "OK: Approved demo environment OIDC/SSM configuration present."
+
+      - name: Configure short-lived AWS credentials via GitHub OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEMO_PROVISION_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: casms-demo-provision-${{ github.run_id }}
+
+      - name: Execute approved custom SSM Document (CASMS-ProvisionCleanCoreDemo)
+        env:
+          DEMO_EC2_INSTANCE_ID: ${{ vars.DEMO_EC2_INSTANCE_ID }}
+          PROVISION_MODE: ${{ inputs.mode }}
+          SSM_DOCUMENT_NAME: ${{ vars.CASMS_PROVISION_SSM_DOCUMENT }}
+        run: |
+          set -euo pipefail
+          DOC_NAME="${SSM_DOCUMENT_NAME:-CASMS-ProvisionCleanCoreDemo}"
+          if [ "${DOC_NAME}" = "AWS-RunShellScript" ]; then
+            echo "::error::Refusing generic AWS-RunShellScript. Must use dedicated custom SSM document CASMS-ProvisionCleanCoreDemo."
+            exit 1
+          fi
+
+          # Fixed custom SSM document — accepts ONLY validated Mode enum (zero arbitrary shell/host/DB inputs)
+          CMD_ID="$(aws ssm send-command \
+            --instance-ids "${DEMO_EC2_INSTANCE_ID}" \
+            --document-name "${DOC_NAME}" \
+            --comment "CASMS Clean Core provision (${PROVISION_MODE}) run ${GITHUB_RUN_ID} by ${GITHUB_ACTOR}" \
+            --parameters "{\"Mode\":[\"${PROVISION_MODE}\"]}" \
+            --query 'Command.CommandId' \
+            --output text)"
+
+          echo "Submitted SSM CommandId=${CMD_ID} using document=${DOC_NAME} (mode=${PROVISION_MODE}). Waiting..."
+          for _ in $(seq 1 60); do
+            STATUS="$(aws ssm get-command-invocation \
+              --command-id "${CMD_ID}" \
+              --instance-id "${DEMO_EC2_INSTANCE_ID}" \
+              --query 'Status' \
+              --output text 2>/dev/null || echo Pending)"
+            case "${STATUS}" in
+              Success)
+                echo "=== Sanitized SSM Provisioning Output ==="
+                aws ssm get-command-invocation \
+                  --command-id "${CMD_ID}" \
+                  --instance-id "${DEMO_EC2_INSTANCE_ID}" \
+                  --query 'StandardOutputContent' \
+                  --output text
+                exit 0
+                ;;
+              Failed|Cancelled|TimedOut|Cancelling)
+                echo "::error::Provisioning failed on EC2 (SSM status=${STATUS})."
+                aws ssm get-command-invocation \
+                  --command-id "${CMD_ID}" \
+                  --instance-id "${DEMO_EC2_INSTANCE_ID}" \
+                  --query 'StandardErrorContent' \
+                  --output text >&2 || true
+                exit 1
+                ;;
+              *)
+                sleep 10
+                ;;
+            esac
+          done
+          echo "::error::Timed out waiting for SSM command ${CMD_ID}."
+          exit 1

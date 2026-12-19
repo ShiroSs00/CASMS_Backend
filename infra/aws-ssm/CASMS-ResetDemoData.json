@@ -1,0 +1,18 @@
+{
+  "schemaVersion": "2.2",
+  "description": "CASMS Clean Core — Restricted manual demo database reset document (replaces generic AWS-RunShellScript).",
+  "parameters": {},
+  "mainSteps": [
+    {
+      "action": "aws:runShellScript",
+      "name": "resetDemoData",
+      "inputs": {
+        "timeoutSeconds": "1200",
+        "runCommand": [
+          "set -euo pipefail",
+          "sudo -u ubuntu env CASMS_RESET_TARGET_ENV=demo CASMS_RESET_CONFIRMATION=RESET_DEMO_DATA CASMS_BASELINE_DUMP_PATH=/var/lib/casms/baselines/CASMS_DATA02_V43_2_1_FINAL.dump bash /home/ubuntu/casms/scripts/reset-demo-data.sh"
+        ]
+      }
+    }
+  ]
+}

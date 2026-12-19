@@ -1,0 +1,15 @@
+check_id,category,requirement,status,evidence
+DEPLOY01E-01,Access Audit,Audit GitHub secrets/variables/environments metadata without reading secret values,PASS,be01a/artifacts/DEPLOY-01E/EXISTING_ACCESS_AUDIT.md
+DEPLOY01E-02,Pipeline Evaluation,Evaluate CodeCommit/CodeDeploy reuse vs provisioning needs,PASS,EXISTING_PIPELINE_REUSABLE=PARTIAL_APP_DEPLOY_ONLY
+DEPLOY01E-03,Workflow Provisioning,Create manual-only Provision Clean Core Demo workflow on main + demo env,PASS,.github/workflows/provision-clean-core-demo.yml (YAML_OK)
+DEPLOY01E-04,Confirmation Guard,Require exact PROVISION_CLEAN_CORE_DEMO confirmation for init/resume modes,PASS,.github/workflows/provision-clean-core-demo.yml + CASMS-ProvisionCleanCoreDemo.json
+DEPLOY01E-05,Concurrency Lock,Shared single-flight concurrency group casms-demo-ops across provision and reset,PASS,provision-clean-core-demo.yml + reset-demo-data.yml
+DEPLOY01E-06,No Arbitrary Shell,Eliminate AWS-RunShellScript execution across all workflows via Custom SSM Documents,PASS,Python static check: 0 --document-name AWS-RunShellScript
+DEPLOY01E-07,Custom SSM Documents,Define 3 schema-2.2 Custom SSM Documents with strict parameter patterns,PASS,infra/aws-ssm/CASMS-{ProvisionCleanCoreDemo,VerifyCleanCoreOnline,ResetDemoData}.json (JSON_OK)
+DEPLOY01E-08,IAM Separation,Separate OIDC trust policy, DemoOps policy, and DemoReset policy (least-privilege),PASS,infra/aws-ssm/iam-{oidc-trust,demo-ops,demo-reset}-policy.json (JSON_OK)
+DEPLOY01E-09,Online Verification,Create Verify Clean Core Online workflow with zero-secret public HTTPS job + optional SSM job,PASS,.github/workflows/verify-clean-core-online.yml (YAML_OK)
+DEPLOY01E-10,Safe Dump Staging,Document private staging and SHA-256 verification without committing dump to Git,PASS,be01a/artifacts/DEPLOY-01E/SAFE_DUMP_STAGING.md
+DEPLOY01E-11,Scope Lock,Zero changes to be01a/src business logic, Flyway B40-V43, scripts, or sync-codecommit.yml,PASS,git status / git diff -- be01a/src clean
+DEPLOY01E-12,Secret Hygiene,Zero hardcoded AWS keys, private keys, or tokens in repository files,PASS,CREDENTIAL_LEAKS=0
+DEPLOY01E-13,AWS OIDC Setup,AWS Owner registers OIDC provider, IAM roles, SSM docs, and stages dump on EC2,ACCESS_REQUIRED,be01a/artifacts/DEPLOY-01E/AWS_OWNER_ONE_TIME_SETUP.md
+DEPLOY01E-14,Live AWS Runtime,Verify https://fcraft.io.vn HTTP 200 public cruises and HTTP 401 auth/me on live EC2,PENDING,Blocked on DEPLOY01E-13 (AWS_ACCESS_REQUIRED)

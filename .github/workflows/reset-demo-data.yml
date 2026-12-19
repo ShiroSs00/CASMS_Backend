@@ -72,24 +72,23 @@ jobs:
           aws-region: ${{ vars.AWS_REGION }}
           role-session-name: casms-demo-reset-${{ github.run_id }}
 
-      - name: Execute approved reset-demo-data.sh via AWS Systems Manager (SSM)
+      - name: Execute approved custom SSM Document (CASMS-ResetDemoData)
         env:
           DEMO_EC2_INSTANCE_ID: ${{ vars.DEMO_EC2_INSTANCE_ID }}
-          DEMO_BASELINE_DUMP_PATH: ${{ vars.DEMO_BASELINE_DUMP_PATH }}
+          SSM_DOCUMENT_NAME: ${{ vars.CASMS_RESET_SSM_DOCUMENT }}
         run: |
           set -euo pipefail
-          DUMP_PATH="${DEMO_BASELINE_DUMP_PATH:-/var/lib/casms/baselines/CASMS_DATA02_V43_2_1_FINAL.dump}"
-          if ! printf '%s' "${DUMP_PATH}" | grep -Eq '^/[A-Za-z0-9_./-]+\.dump$'; then
-            echo "::error::Invalid DEMO_BASELINE_DUMP_PATH."
+          DOC_NAME="${SSM_DOCUMENT_NAME:-CASMS-ResetDemoData}"
+          if [ "${DOC_NAME}" = "AWS-RunShellScript" ]; then
+            echo "::error::Refusing generic AWS-RunShellScript. Must use dedicated custom SSM document CASMS-ResetDemoData."
             exit 1
           fi
 
-          # Fixed command only — never accepts arbitrary shell commands, hostnames, or DB names from workflow inputs
+          # Fixed custom SSM document — zero arbitrary shell commands, hostnames, or DB names from workflow inputs
           CMD_ID="$(aws ssm send-command \
             --instance-ids "${DEMO_EC2_INSTANCE_ID}" \
-            --document-name "AWS-RunShellScript" \
+            --document-name "${DOC_NAME}" \
             --comment "CASMS manual demo reset run ${GITHUB_RUN_ID} by ${GITHUB_ACTOR}" \
-            --parameters "{\"commands\":[\"sudo -u ubuntu env CASMS_RESET_TARGET_ENV=demo CASMS_RESET_CONFIRMATION=RESET_DEMO_DATA CASMS_BASELINE_DUMP_PATH=${DUMP_PATH} bash /home/ubuntu/casms/scripts/reset-demo-data.sh\"]}" \
             --query 'Command.CommandId' \
             --output text)"
 
