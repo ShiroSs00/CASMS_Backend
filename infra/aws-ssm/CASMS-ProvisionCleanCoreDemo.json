@@ -29,7 +29,7 @@
           "CHECKPOINT_DIR='/var/backups/casms/cutover-checkpoint'",
           "DUMP_DIR='/var/lib/casms/baselines'",
           "DUMP_FILE='/var/lib/casms/baselines/CASMS_DATA02_V43_2_1_FINAL.dump'",
-          "MANIFEST_FILE=\"${APP_DIR}/be01a/artifacts/DATA-02-FINAL/CASMS_DATA02_V43_2_1_FINAL.dump.sha256\"",
+          "MANIFEST_FILE=\"${APP_DIR}/scripts/DATA02_V43_2_1_RELEASE_MANIFEST.sha256\"",
           "if [ ! -f \"${APP_DIR}/scripts/provision-clean-core.sh\" ] || [ ! -d \"${APP_DIR}/be01a\" ]; then",
           "  echo 'ERROR: Approved Clean Core bundle missing under /home/ubuntu/casms/. Sync approved main revision first.' >&2",
           "  exit 1",
