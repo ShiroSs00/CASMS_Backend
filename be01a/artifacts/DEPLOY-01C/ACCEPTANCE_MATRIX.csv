@@ -27,3 +27,12 @@ T25,repeated_deployment_succeeds,PASS,PASS,PASS,Repeated clean_core_update switc
 T26,no_secret_leakage_in_logs,PASS,PASS,PASS,Zero occurrences of sentinel/DDL/JWT secrets in init-clean-core-db.sh output and docker logs casms-db
 T27,no_legacy_runtime_required,PASS,PASS,PASS,Zero Legacy root src/ or Legacy container required
 T28,full_provisioning_and_deploy_empty_demo,PASS,PASS,PASS,Clean-slate provision-clean-core.sh --mode=init + deploy.sh succeeded end-to-end (HTTP 200)
+R09-01,existing_env_production_target_rejected,FAIL_CLOSED,FAIL_CLOSED,PASS,"Existing .env pointing to casms_be01a_prod rejected before mutation"
+R09-02,explicit_db_name_mismatch_rejected,FAIL_CLOSED,FAIL_CLOSED,PASS,"Explicit --db-name mismatch against existing .env rejected without switching target"
+R09-03,missing_confirmation_existing_env_rejected,FAIL_CLOSED,FAIL_CLOSED,PASS,"Missing confirmation rejected even when Clean Core .env already exists"
+R09-04,revoked_data02_ed25519_key_rejected,FAIL_CLOSED,FAIL_CLOSED,PASS,"Exact historical DATA-02 revoked key ID (DEMO-F4-HISTORICAL-ED25519) rejected"
+R09-05,preflight_strictly_read_only,PASS,PASS,PASS,"Preflight performed zero filesystem/container mutations (non-existent checkpoint dir not created)"
+R10-01,existing_pg_volume_missing_env_blocked,FAIL_CLOSED,FAIL_CLOSED,PASS,"Refused generating random credentials when existing PG17 container/volume is present"
+R10-02,mismatched_role_password_blocked_no_alter,FAIL_CLOSED,FAIL_CLOSED,PASS,"Live scram-sha-256 auth via -h casms-db failed closed without altering existing PostgreSQL role"
+R10-03,valid_existing_demo_env_and_db_preserved,PASS,PASS,PASS,"Repeated provisioning preserved .env (identical SHA-256) and existing DB intact"
+R11-01,docker_compose_up_failure_auto_recovered,PASS,PASS,PASS,"docker compose up failure automatically recovered healthy Clean Core image (HTTP 200), DB untouched, exited non-zero"

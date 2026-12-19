@@ -361,31 +361,45 @@ EOF
   docker stop "$EXISTING_CID" >/dev/null 2>&1 || true
   docker rm "$EXISTING_CID" >/dev/null
 elif [ "$DEPLOY_MODE" = "clean_core_update" ] && [ -n "$EXISTING_IMAGE_ID" ]; then
-  if [ "$EXISTING_STATE" = "running" ] && [ "$EXISTING_IMAGE_ID" != "$NEW_IMAGE_ID" ]; then
+  EXISTING_IS_HEALTHY="false"
+  if [ "$EXISTING_STATE" = "running" ] && [ "$EXISTING_IS_CLEAN_CORE" = "true" ]; then
+    if curl --connect-timeout 3 --max-time 5 -fsS "http://127.0.0.1:${HOST_PORT}/api/public/cruises" >/dev/null 2>&1; then
+      EXISTING_IS_HEALTHY="true"
+    fi
+  fi
+  if [ "$EXISTING_IS_HEALTHY" = "true" ] && [ "$EXISTING_IMAGE_ID" != "$NEW_IMAGE_ID" ]; then
     printf '%s\n' "$EXISTING_IMAGE_ID" > "${CHECKPOINT_DIR}/last-clean-core-image-id.txt"
     chmod 600 "${CHECKPOINT_DIR}/last-clean-core-image-id.txt"
     docker tag "$EXISTING_IMAGE_ID" casms-backend:rollback
-    echo "Preserved previous running Clean Core immutable image ID (${EXISTING_IMAGE_ID}) as casms-backend:rollback"
+    echo "Preserved previous verified-healthy Clean Core immutable image ID (${EXISTING_IMAGE_ID}) as casms-backend:rollback"
   else
-    echo "Retaining existing Clean Core rollback checkpoint (current state=${EXISTING_STATE}, same_image=$([ "$EXISTING_IMAGE_ID" = "$NEW_IMAGE_ID" ] && echo yes || echo no))"
+    echo "Retaining existing Clean Core rollback checkpoint (current state=${EXISTING_STATE}, healthy=${EXISTING_IS_HEALTHY}, same_image=$([ "$EXISTING_IMAGE_ID" = "$NEW_IMAGE_ID" ] && echo yes || echo no))"
   fi
 fi
 
-# 9. Start updated Clean Core backend container (never -v, never auto-restore/seed DB)
+# 9. Start updated Clean Core backend container (capture docker compose up failure for unified recovery)
 echo "Starting Clean Core container '${BACKEND_CONTAINER}' (${NEW_IMAGE_ID})..."
-docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" up -d --no-deps --no-build --force-recreate "$EXPECTED_COMPOSE_SERVICE"
+set +e
+COMPOSE_UP_OUT="$(docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" up -d --no-deps --no-build --force-recreate "$EXPECTED_COMPOSE_SERVICE" 2>&1)"
+COMPOSE_UP_RC=$?
+set -e
+if [ -n "$COMPOSE_UP_OUT" ]; then
+  printf '%s\n' "$COMPOSE_UP_OUT"
+fi
 
-# 10. Multi-signal Readiness & Hibernate Validation Gate (R2)
+# 10. Multi-signal Readiness & Hibernate Validation Gate (R2 + R11 unified failure recovery)
 CATALOG_URL="http://127.0.0.1:${HOST_PORT}/api/public/cruises"
 AUTH_ME_URL="http://127.0.0.1:${HOST_PORT}/api/auth/me"
-echo "Verifying Clean Core boot, Hibernate validation, provenance, catalog & auth gate (timeout=${READY_TIMEOUT_SECONDS}s)..."
-
 DEADLINE=$(( $(date +%s) + READY_TIMEOUT_SECONDS ))
 READY_OK="false"
 CATALOG_BODY=""
 AUTH_STATUS="none"
 
-while [ "$(date +%s)" -lt "$DEADLINE" ]; do
+if [ "$COMPOSE_UP_RC" -ne 0 ]; then
+  echo "ERROR: 'docker compose up' failed with exit code ${COMPOSE_UP_RC} — entering recovery lifecycle." >&2
+else
+  echo "Verifying Clean Core boot, Hibernate validation, provenance, catalog & auth gate (timeout=${READY_TIMEOUT_SECONDS}s)..."
+  while [ "$(date +%s)" -lt "$DEADLINE" ]; do
   CSTATE="$(docker inspect -f '{{.State.Status}}' "$BACKEND_CONTAINER" 2>/dev/null | tr -d '\r' || echo missing)"
   LOGS="$(docker logs "$BACKEND_CONTAINER" 2>&1 || true)"
 
@@ -418,10 +432,16 @@ while [ "$(date +%s)" -lt "$DEADLINE" ]; do
   fi
   sleep 2
 done
+fi
 
 if [ "$READY_OK" != "true" ]; then
-  echo "ERROR: Clean Core readiness verification failed (state=${CSTATE:-unknown}, auth_status=${AUTH_STATUS:-none}, catalog_len=${#CATALOG_BODY})." >&2
-  docker logs "$BACKEND_CONTAINER" 2>&1 | tail -n 40 > "${CHECKPOINT_DIR}/last-failed-deploy.log" || true
+  echo "ERROR: Clean Core deployment/readiness failed (compose_up_rc=${COMPOSE_UP_RC}, state=${CSTATE:-unknown}, auth_status=${AUTH_STATUS:-none}, catalog_len=${#CATALOG_BODY})." >&2
+  {
+    echo "=== compose up rc=${COMPOSE_UP_RC} ==="
+    printf '%s\n' "${COMPOSE_UP_OUT:-}"
+    echo "=== container tail logs ==="
+    docker logs "$BACKEND_CONTAINER" 2>&1 | tail -n 40 || true
+  } > "${CHECKPOINT_DIR}/last-failed-deploy.log"
   chmod 600 "${CHECKPOINT_DIR}/last-failed-deploy.log" || true
   cat "${CHECKPOINT_DIR}/last-failed-deploy.log" >&2 || true
 

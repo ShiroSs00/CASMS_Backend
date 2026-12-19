@@ -3,14 +3,12 @@ set -euo pipefail
 
 # ==============================================================================
 # CASMS Clean Core — Dedicated First-Time Provisioning & Recovery Entrypoint
-# Modes:
-#   --mode=preflight : Read-only host, Docker, env, DB & checkpoint readiness check
+# Hardened for DEPLOY-01C (R01–R10):
+#   --mode=preflight : Strictly READ-ONLY host, Docker, env, DB & checkpoint check
 #   --mode=init      : Explicit first-time demo env & DATA-02 V43.2.1 provisioning
-#                      (requires CASMS_PROVISION_TARGET_ENV=demo and
-#                       CASMS_PROVISION_CONFIRMATION=PROVISION_CLEAN_CORE_DEMO)
 #   --mode=resume    : Safely resumes interrupted provisioning without regenerating
 #                      valid secrets or overwriting an already-valid Clean Core DB
-#   --mode=verify    : Read-only verification of env, topology, DB & checkpoints
+#   --mode=verify    : Strictly READ-ONLY verification of env, topology & DB
 # ==============================================================================
 
 export MSYS_NO_PATHCONV=1
@@ -27,6 +25,9 @@ DB_CONTAINER="${CASMS_DB_CONTAINER:-casms-db}"
 BACKEND_CONTAINER="${CASMS_BACKEND_CONTAINER:-casms-backend}"
 MIN_FREE_MB="${CASMS_MIN_FREE_MB:-1024}"
 
+# Exact historical revoked Ed25519 key ID verified from DATA-02 (CASMS_FLOW4_OPERATIONS_SETTLEMENT_V43_2.sql)
+REVOKED_HISTORICAL_KEY_ID="DEMO-F4-HISTORICAL-ED25519"
+
 usage() {
   cat <<'EOF'
 Usage: scripts/provision-clean-core.sh --mode=<preflight|init|resume|verify> [options]
@@ -37,10 +38,10 @@ Options:
   --compose-file <p>   Path to docker-compose.yml (default: <APP_DIR>/docker-compose.yml)
   --dump-file <path>   Path to CASMS_DATA02_V43_2_1_FINAL.dump
   --manifest <path>    Path to SHA-256 manifest
-  --db-name <name>     Target Clean Core DB name (must match ^casms_be01a_demo[a-z0-9_]*$ for init)
+  --db-name <name>     Target Clean Core demo DB name (must match ^casms_be01a_demo[a-z0-9_]*$)
   -h, --help           Show this help
 
-Required env vars for --mode=init (and --mode=resume if DB not yet restored):
+Required env vars for --mode=init and --mode=resume:
   CASMS_PROVISION_TARGET_ENV=demo
   CASMS_PROVISION_CONFIRMATION=PROVISION_CLEAN_CORE_DEMO
 EOF
@@ -74,16 +75,16 @@ cd "$APP_DIR"
 ENV_FILE="${ENV_FILE:-${CASMS_ENV_FILE:-${APP_DIR}/.env}}"
 COMPOSE_FILE="${COMPOSE_FILE:-${CASMS_COMPOSE_FILE:-${APP_DIR}/docker-compose.yml}}"
 
-if [ -n "${CASMS_CHECKPOINT_DIR:-}" ]; then
-  CHECKPOINT_DIR="$CASMS_CHECKPOINT_DIR"
-elif mkdir -p /var/backups/casms/cutover-checkpoint >/dev/null 2>&1 && [ -w /var/backups/casms/cutover-checkpoint ]; then
-  CHECKPOINT_DIR="/var/backups/casms/cutover-checkpoint"
-else
-  CHECKPOINT_DIR="${HOME}/.casms-checkpoints"
-fi
-
-# Known revoked historical demo Ed25519 public key marker (must NEVER be reused as active key)
-REVOKED_HISTORICAL_KEY_ID="casms-demo-revoked-legacy-v0"
+# Read-only checkpoint dir resolution (NEVER creates directories in preflight/verify!)
+resolve_checkpoint_dir_ro() {
+  if [ -n "${CASMS_CHECKPOINT_DIR:-}" ]; then
+    printf '%s' "$CASMS_CHECKPOINT_DIR"
+  elif [ -d /var/backups/casms/cutover-checkpoint ]; then
+    printf '%s' "/var/backups/casms/cutover-checkpoint"
+  else
+    printf '%s' "${HOME}/.casms-checkpoints"
+  fi
+}
 
 load_env_file() {
   local file="$1"
@@ -142,6 +143,7 @@ check_host_prereqs() {
 
 validate_clean_core_env() {
   local file="$1"
+  local require_demo="${2:-NO}"
   if [ ! -f "$file" ]; then
     echo "FAIL: Environment file '${file}' does not exist." >&2
     return 1
@@ -164,12 +166,22 @@ validate_clean_core_env() {
     echo "FAIL: Invalid COREIAM_DATABASE_NAME '${COREIAM_DATABASE_NAME}'" >&2
     return 1
   fi
+  if [ "$require_demo" = "YES" ]; then
+    if ! printf '%s' "${COREIAM_DATABASE_NAME}" | grep -Eq '^casms_be01a_demo[a-z0-9_]*$'; then
+      echo "FAIL: Target database '${COREIAM_DATABASE_NAME}' is NOT an approved demo database (^casms_be01a_demo[a-z0-9_]*$). Refusing provisioning against non-demo/production target!" >&2
+      return 1
+    fi
+    if [ "${SPRING_PROFILES_ACTIVE:-}" = "prod" ] || [ "${SPRING_PROFILES_ACTIVE:-}" = "production" ]; then
+      echo "FAIL: SPRING_PROFILES_ACTIVE='${SPRING_PROFILES_ACTIVE}' is production. Refusing demo provisioning!" >&2
+      return 1
+    fi
+  fi
   if ! printf '%s' "${COREIAM_JDBC_URL}" | grep -Eq "^jdbc:postgresql://casms-db:5432/${COREIAM_DATABASE_NAME}(\?.*)?$"; then
     echo "FAIL: Unsupported database topology in COREIAM_JDBC_URL (expected jdbc:postgresql://casms-db:5432/${COREIAM_DATABASE_NAME}). External/remote PostgreSQL is not supported by EC2 operational scripts." >&2
     return 1
   fi
   if [ "${COREIAM_OFFLINE_SNAPSHOT_SIGNING_KEY_ID}" = "$REVOKED_HISTORICAL_KEY_ID" ]; then
-    echo "FAIL: Refusing revoked historical Ed25519 key id '${REVOKED_HISTORICAL_KEY_ID}'." >&2
+    echo "FAIL: Refusing revoked historical DATA-02 Ed25519 key id '${REVOKED_HISTORICAL_KEY_ID}' as active signing key." >&2
     return 1
   fi
   if [ "${COREIAM_SEPAY_ENABLED:-false}" != "false" ]; then
@@ -182,6 +194,28 @@ validate_clean_core_env() {
   fi
   docker compose -f "$COMPOSE_FILE" --env-file "$file" config --quiet
   echo "OK: Clean Core environment contract & Docker-local topology validated (db=${COREIAM_DATABASE_NAME})"
+}
+
+verify_dump_precheck() {
+  local dump="$1"
+  local manifest="$2"
+  if [ ! -f "$dump" ]; then
+    echo "FAIL: Official dump file not found: ${dump}" >&2
+    return 1
+  fi
+  if [ ! -f "$manifest" ]; then
+    echo "FAIL: Official SHA-256 manifest not found: ${manifest}" >&2
+    return 1
+  fi
+  local base expected actual
+  base="$(basename "$dump")"
+  expected="$(awk -v f="$base" '$2 == f { print tolower($1); exit }' "$manifest" | tr -d '\r')"
+  actual="$(sha256sum "$dump" | awk '{ print tolower($1) }')"
+  if [ -z "$expected" ] || [ "$actual" != "$expected" ]; then
+    echo "FAIL: Dump SHA-256 mismatch for ${base} before mutation! Expected=${expected:-missing}, Actual=${actual}" >&2
+    return 1
+  fi
+  echo "OK: Pre-checked official dump SHA-256 (${actual})"
 }
 
 generate_secret_bundle() {
@@ -232,15 +266,16 @@ print(f"{pw()}|{pw()}|{pw()}|{tok}|{priv_b64}|{pub_b64}")
 }
 
 # ==============================================================================
-# MODE: preflight (strictly read-only)
+# MODE: preflight (strictly READ-ONLY — zero filesystem/container mutations)
 # ==============================================================================
 if [ "$MODE" = "preflight" ]; then
+  CHECKPOINT_DIR="$(resolve_checkpoint_dir_ro)"
   echo "=== CASMS Clean Core Provisioning Preflight (READ-ONLY) ==="
   check_host_prereqs
   ENV_KIND="$(detect_env_kind "$ENV_FILE")"
   echo "[Env] File='${ENV_FILE}' status=${ENV_KIND}"
   if [ "$ENV_KIND" = "CLEAN_CORE" ]; then
-    validate_clean_core_env "$ENV_FILE"
+    validate_clean_core_env "$ENV_FILE" "NO"
   elif [ "$ENV_KIND" = "LEGACY_OR_INCOMPLETE" ]; then
     echo "INFO: Detected Legacy or incomplete environment file at '${ENV_FILE}' (requires --mode=init with explicit confirmation)."
   else
@@ -267,22 +302,67 @@ if [ "$MODE" = "preflight" ]; then
 fi
 
 # ==============================================================================
-# MODE: verify (strictly read-only strict gate)
+# MODE: verify (strictly READ-ONLY gate)
 # ==============================================================================
 if [ "$MODE" = "verify" ]; then
   echo "=== CASMS Clean Core Provisioning Verification (READ-ONLY) ==="
   check_host_prereqs
-  validate_clean_core_env "$ENV_FILE"
+  validate_clean_core_env "$ENV_FILE" "NO"
   bash "${SCRIPT_DIR}/verify-clean-core-db.sh" --mode=update "$DB_CONTAINER"
   echo "=== PROVISIONING VERIFICATION PASSED ==="
   exit 0
 fi
 
 # ==============================================================================
-# MODES: init | resume (mutating — lock protected & confirmation gated)
+# MODES: init | resume (R09: explicit demo target + confirmation BEFORE any mutation!)
 # ==============================================================================
 echo "=== CASMS Clean Core Provisioning (mode=${MODE}) ==="
+
+if [ "${CASMS_PROVISION_TARGET_ENV:-}" != "demo" ]; then
+  echo "ERROR: Refusing provisioning — CASMS_PROVISION_TARGET_ENV must be 'demo' (got: '${CASMS_PROVISION_TARGET_ENV:-unset}')." >&2
+  exit 1
+fi
+if [ "${CASMS_PROVISION_CONFIRMATION:-}" != "PROVISION_CLEAN_CORE_DEMO" ]; then
+  echo "ERROR: Refusing provisioning — CASMS_PROVISION_CONFIRMATION must equal exact 'PROVISION_CLEAN_CORE_DEMO'." >&2
+  exit 1
+fi
+
 check_host_prereqs
+
+# R09: Validate existing .env & explicit --db-name match BEFORE acquiring locks or mutating anything
+ENV_KIND="$(detect_env_kind "$ENV_FILE")"
+if [ "$ENV_KIND" = "CLEAN_CORE" ]; then
+  validate_clean_core_env "$ENV_FILE" "YES"
+  if [ -n "$TARGET_DB_ARG" ] && [ "$TARGET_DB_ARG" != "${COREIAM_DATABASE_NAME}" ]; then
+    echo "ERROR: Explicit --db-name '${TARGET_DB_ARG}' does not match existing COREIAM_DATABASE_NAME '${COREIAM_DATABASE_NAME}' in '${ENV_FILE}'. Refusing automatic target switch!" >&2
+    exit 1
+  fi
+else
+  TARGET_DB="${TARGET_DB_ARG:-${COREIAM_DATABASE_NAME:-casms_be01a_demo}}"
+  if ! printf '%s' "$TARGET_DB" | grep -Eq '^casms_be01a_demo[a-z0-9_]*$'; then
+    echo "ERROR: Demo provisioning target DB must match ^casms_be01a_demo[a-z0-9_]*$ (got: ${TARGET_DB})." >&2
+    exit 1
+  fi
+  # R10: If PG17 container or persistent volume ALREADY exists while .env is missing/Legacy,
+  # FAIL CLOSED instead of generating random new passwords that conflict with existing cluster!
+  EXISTING_DB_CID="$(docker ps -a --filter "name=^/${DB_CONTAINER}$" --format '{{.ID}}' | head -n1 | tr -d '\r')"
+  EXISTING_PG_VOL="$(docker volume ls --filter "name=^casms-backend_casms_pg17_data$" --format '{{.Name}}' | head -n1 | tr -d '\r')"
+  if [ -n "$EXISTING_DB_CID" ] || [ -n "$EXISTING_PG_VOL" ]; then
+    echo "ERROR: Existing PostgreSQL container (${EXISTING_DB_CID:-none}) or persistent volume (${EXISTING_PG_VOL:-none}) detected, but Clean Core .env is ${ENV_KIND}!" >&2
+    echo "Refusing to generate random credentials that could conflict with existing cluster. Supply matching Clean Core .env credentials first." >&2
+    exit 1
+  fi
+  # R09: Verify dump & SHA-256 BEFORE generating .env or starting containers!
+  verify_dump_precheck "$DUMP_FILE" "$MANIFEST_FILE"
+fi
+
+if [ -n "${CASMS_CHECKPOINT_DIR:-}" ]; then
+  CHECKPOINT_DIR="$CASMS_CHECKPOINT_DIR"
+elif mkdir -p /var/backups/casms/cutover-checkpoint >/dev/null 2>&1 && [ -w /var/backups/casms/cutover-checkpoint ]; then
+  CHECKPOINT_DIR="/var/backups/casms/cutover-checkpoint"
+else
+  CHECKPOINT_DIR="${HOME}/.casms-checkpoints"
+fi
 
 mkdir -p "$CHECKPOINT_DIR"
 chmod 700 "$CHECKPOINT_DIR"
@@ -295,23 +375,10 @@ fi
 printf 'provision-%s pid=%s started=%s\n' "$MODE" "$$" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "${OPS_LOCK_DIR}/owner"
 trap 'rm -rf "$OPS_LOCK_DIR"' EXIT
 
-# 1. Provision or validate protected Clean Core .env (never regenerate valid existing credentials!)
-ENV_KIND="$(detect_env_kind "$ENV_FILE")"
+# 1. Preserve existing valid Clean Core .env OR generate protected demo .env for brand-new cluste
 if [ "$ENV_KIND" = "CLEAN_CORE" ]; then
-  echo "[1/5] Existing Clean Core environment detected at '${ENV_FILE}' — preserving existing credentials & keys."
-  validate_clean_core_env "$ENV_FILE"
+  echo "[1/5] Existing Clean Core demo environment validated at '${ENV_FILE}' — preserving existing credentials & keys."
 else
-  if [ "${CASMS_PROVISION_TARGET_ENV:-}" != "demo" ] || [ "${CASMS_PROVISION_CONFIRMATION:-}" != "PROVISION_CLEAN_CORE_DEMO" ]; then
-    echo "ERROR: Creating a new Clean Core demo environment requires CASMS_PROVISION_TARGET_ENV=demo and CASMS_PROVISION_CONFIRMATION=PROVISION_CLEAN_CORE_DEMO." >&2
-    exit 1
-  fi
-  TARGET_DB="${TARGET_DB_ARG:-${COREIAM_DATABASE_NAME:-casms_be01a_demo}}"
-  if ! printf '%s' "$TARGET_DB" | grep -Eq '^casms_be01a_demo[a-z0-9_]*$'; then
-    echo "ERROR: Demo provisioning target DB must match ^casms_be01a_demo[a-z0-9_]*$ (got: ${TARGET_DB})." >&2
-    exit 1
-  fi
-
-  # Backup legacy .env before replacing if present
   if [ "$ENV_KIND" = "LEGACY_OR_INCOMPLETE" ]; then
     mkdir -p "${CHECKPOINT_DIR}/legacy-env-backup"
     chmod 700 "${CHECKPOINT_DIR}/legacy-env-backup"
@@ -359,7 +426,7 @@ EOF
   chmod 600 "$TMP_ENV"
   mv "$TMP_ENV" "$ENV_FILE"
   unset GEN_DDL_PASS GEN_RUN_PASS GEN_PG_PASS GEN_TOK GEN_PRIV GEN_PUB
-  validate_clean_core_env "$ENV_FILE"
+  validate_clean_core_env "$ENV_FILE" "YES"
 fi
 
 # 2. Ensure dedicated PostgreSQL 17 container is running & initialized
@@ -371,11 +438,10 @@ for _ in $(seq 1 40); do
   sleep 1
 done
 
-# Ensure target DB exists (handles case where casms-db volume already existed with a different DB)
 DB_EXISTS="$(docker exec "$DB_CONTAINER" psql -U postgres -d postgres -tAc \
   "SELECT count(*) FROM pg_database WHERE datname = '${COREIAM_DATABASE_NAME}';" | tr -d '\r ')"
 if [ "$DB_EXISTS" != "1" ]; then
-  echo "Target database '${COREIAM_DATABASE_NAME}' not yet present in ${DB_CONTAINER}; running init-clean-core-db.sh..."
+  echo "Target database '${COREIAM_DATABASE_NAME}' not yet present in ${DB_CONTAINER}; running init-clean-core-db.sh (never altering existing roles)..."
   docker exec -i \
     -e POSTGRES_USER=postgres \
     -e COREIAM_DATABASE_NAME="${COREIAM_DATABASE_NAME}" \
@@ -384,8 +450,21 @@ if [ "$DB_EXISTS" != "1" ]; then
     "$DB_CONTAINER" sh < "${SCRIPT_DIR}/init-clean-core-db.sh"
 fi
 
-# 3. Inspect target DB state: EMPTY vs VALID_CLEAN_CORE vs PARTIAL/CONTAMINATED
-echo "[3/5] Inspecting target database '${COREIAM_DATABASE_NAME}' state..."
+# R10: Verify existing role credentials via container bridge network (scram-sha-256, matching JDBC casms-db:5432!)
+echo "[3/5] Verifying casms_be01a_ddl and casms_be01a_runtime credentials via live network authentication..."
+if ! docker exec -e PGPASSWORD="${COREIAM_DDL_PASSWORD}" "$DB_CONTAINER" \
+     psql -q -h "$DB_CONTAINER" -p 5432 -U casms_be01a_ddl -d "${COREIAM_DATABASE_NAME}" -tAc "SELECT 1;" >/dev/null 2>&1; then
+  echo "ERROR: Existing casms_be01a_ddl role credentials in PostgreSQL do NOT match COREIAM_DDL_PASSWORD in '${ENV_FILE}'. Refusing to alter existing role password!" >&2
+  exit 1
+fi
+if ! docker exec -e PGPASSWORD="${COREIAM_RUNTIME_PASSWORD}" "$DB_CONTAINER" \
+     psql -q -h "$DB_CONTAINER" -p 5432 -U casms_be01a_runtime -d "${COREIAM_DATABASE_NAME}" -tAc "SELECT 1;" >/dev/null 2>&1; then
+  echo "ERROR: Existing casms_be01a_runtime role credentials in PostgreSQL do NOT match COREIAM_RUNTIME_PASSWORD in '${ENV_FILE}'. Refusing to alter existing role password!" >&2
+  exit 1
+fi
+echo "OK: Live credential authentication verified for casms_be01a_ddl and casms_be01a_runtime"
+
+# 4. Inspect target DB state: EMPTY vs VALID_CLEAN_CORE vs PARTIAL/CONTAMINATED
 OBJ_COUNT="$(docker exec "$DB_CONTAINER" psql -v ON_ERROR_STOP=1 -U postgres -d "${COREIAM_DATABASE_NAME}" -tAc "
 SELECT
   (SELECT count(*) FROM pg_namespace WHERE nspname = 'casms_core')
@@ -397,10 +476,7 @@ SELECT
 DB_ACTION="PRESERVED_EXISTING"
 if [ "$OBJ_COUNT" = "0" ]; then
   echo "[4/5] Target database '${COREIAM_DATABASE_NAME}' is genuinely empty — executing guarded DATA-02 V43.2.1 restore..."
-  if [ "${CASMS_PROVISION_TARGET_ENV:-}" != "demo" ] || [ "${CASMS_PROVISION_CONFIRMATION:-}" != "PROVISION_CLEAN_CORE_DEMO" ]; then
-    echo "ERROR: Restoring DATA-02 into empty DB requires CASMS_PROVISION_TARGET_ENV=demo and CASMS_PROVISION_CONFIRMATION=PROVISION_CLEAN_CORE_DEMO." >&2
-    exit 1
-  fi
+  verify_dump_precheck "$DUMP_FILE" "$MANIFEST_FILE"
   COREIAM_DATABASE_NAME="${COREIAM_DATABASE_NAME}" \
     CASMS_DB_RESTORE_CONFIRMED=YES \
     CASMS_DB_RESTORE_TARGET_DB="${COREIAM_DATABASE_NAME}" \

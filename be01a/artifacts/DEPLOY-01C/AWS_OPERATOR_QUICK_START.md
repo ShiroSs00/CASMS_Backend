@@ -42,4 +42,7 @@ curl -fsS https://fcraft.io.vn/api/public/cruises | head -c 300 && echo
 curl -s -o /dev/null -w "https_auth_me_http=%{http_code}\n" https://fcraft.io.vn/api/auth/me
 ```
 - **No manual SQL editing, migration reruns, or DB regeneration required.**
+- **Existing PostgreSQL Volume / Credentials Note (`R10`):** If `casms-db` or `casms_pg17_data` already exists on EC2, `provision-clean-core.sh` will NOT generate conflicting random passwords or alter existing PostgreSQL role passwords; ensure `/home/ubuntu/casms/.env` contains the existing matching `COREIAM_DDL_PASSWORD` / `COREIAM_RUNTIME_PASSWORD` before running `--mode=init` or `--mode=resume`.
+- **Demo Access Verification:** Before opening public websites, verify unauthenticated `/api/auth/me` returns `HTTP 401`, `COREIAM_SEPAY_ENABLED=false`, `COREIAM_NOTIFICATIONS_MODE=FAIL_CLOSED`, and never publish default demo credentials publicly.
+- **Repeatable Local Regression:** `bash scripts/test-deploy-01c-regression.sh --fast` (CI-safe) or `--full <dump_file>` (disposable Docker + PG17).
 - **Emergency Rollback:** `bash scripts/rollback-clean-core.sh --mode=app-update` (Clean Core update) or `bash scripts/rollback-clean-core.sh --mode=initial-cutover` (initial cutover to preserved Legacy checkpoint).

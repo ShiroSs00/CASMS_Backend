@@ -204,13 +204,12 @@ jobs:
         run: |
           set -euo pipefail
           sh -n scripts/init-clean-core-db.sh
-          for s in scripts/deploy.sh scripts/preserve-legacy-checkpoint.sh scripts/provision-clean-core.sh scripts/restore-clean-core-db.sh scripts/verify-clean-core-db.sh scripts/rollback-clean-core.sh scripts/reset-demo-data.sh; do
+          for s in scripts/deploy.sh scripts/preserve-legacy-checkpoint.sh scripts/provision-clean-core.sh scripts/restore-clean-core-db.sh scripts/verify-clean-core-db.sh scripts/rollback-clean-core.sh scripts/reset-demo-data.sh scripts/test-deploy-01c-regression.sh; do
             test -x "$s"
             bash -n "$s"
           done
-          docker compose --env-file .env.example config --quiet
-          CASMS_APP_DIR="$PWD" bash scripts/provision-clean-core.sh --mode=preflight --env-file=.env.example
-          echo "Verified all deployment scripts, Compose contract & provisioning preflight"
+          bash scripts/test-deploy-01c-regression.sh --fast
+          echo "Verified all deployment scripts, Compose contract & R09 regression checks"
 
       - name: Upload sanitized Surefire test reports
         if: always()
