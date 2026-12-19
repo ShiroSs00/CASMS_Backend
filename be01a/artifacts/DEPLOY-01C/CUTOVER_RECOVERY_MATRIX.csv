@@ -1,0 +1,9 @@
+recovery_case,initial_state,expected_behavior,verified_test,status
+First deployment (no Clean Core container),Empty authorized demo env,provision-clean-core.sh --mode=init + deploy.sh succeeds,T28,PASS
+Legacy container running + valid BeforeInstall checkpoint,Compose overwritten by bundle,BeforeInstall reuses intact checkpoint; AfterInstall switches cleanly,T11;T14,PASS
+Legacy container running + missing checkpoint,Compose already overwritten,deploy.sh fails closed before stopping Legacy container,T13,PASS
+Legacy container running + tampered checkpoint,SHA-256 mismatch on legacy-docker-compose.yml,BeforeInstall & deploy.sh fail closed,T12,PASS
+Interrupted provisioning (failed bad dump SHA-256),.env already generated & casms-db started,provision-clean-core.sh --mode=resume preserves secrets & completes restore,T05;T10,PASS
+Repeated provisioning after live data exists,Valid Clean Core DB with new rows,provision-clean-core.sh preserves existing DB without re-restoring,T07,PASS
+Clean Core update fails startup/readiness,Healthy previous Clean Core image recorded,deploy.sh auto-recovers previous healthy Clean Core & exits non-zero (DB untouched),T15;T16;T17,PASS
+Concurrent deploy vs demo reset,Shared casms-ops.lock held,Second operation fails closed immediately (dead-PID stale lock recovery gated by CASMS_RECOVER_STALE_LOCK=YES),T24,PASS

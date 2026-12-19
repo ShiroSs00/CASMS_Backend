@@ -34,7 +34,9 @@ services:
       context: .
       dockerfile: Dockerfile
       args:
-        GIT_COMMIT_SHA: ${GIT_COMMIT_SHA:-unknown}
+        GIT_COMMIT_SHA: ${GIT_COMMIT_SHA:-bundle-no-git}
+        SOURCE_DIGEST: ${SOURCE_DIGEST:-unknown}
+        REVISION_TRUSTED: ${REVISION_TRUSTED:-false}
         BUILD_TIMESTAMP: ${BUILD_TIMESTAMP:-unknown}
         APP_VERSION: ${APP_VERSION:-0.0.1-SNAPSHOT}
     image: casms-backend:${APP_VERSION:-latest}

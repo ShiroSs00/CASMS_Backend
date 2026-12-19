@@ -2,10 +2,12 @@
 set -euo pipefail
 
 # ==============================================================================
-# CASMS Clean Core — AWS CodeDeploy BeforeInstall Legacy Checkpoint Preserver
-# Runs BEFORE CodeDeploy copies/overwrites files in /home/ubuntu/casms so that
-# the authentic Legacy docker-compose.yml and Legacy .env are preserved outside
-# the deployment directory prior to first-time cutover.
+# CASMS Clean Core — AWS CodeDeploy BeforeInstall Legacy Checkpoint Preserve
+# Runs BEFORE CodeDeploy copies/overwrites files in /home/ubuntu/casms.
+# - Safely REUSES an intact, untampered pre-existing Legacy checkpoint on retry
+#   of an interrupted initial cutover (even if /home/ubuntu/casms/docker-compose.yml
+#   was already overwritten in an earlier attempt).
+# - Rejects tampered checkpoints (SHA-256 mismatch) or Clean Core contamination.
 # ==============================================================================
 
 export MSYS_NO_PATHCONV=1
@@ -27,6 +29,32 @@ resolve_checkpoint_dir() {
 }
 
 CHECKPOINT_DIR="$(resolve_checkpoint_dir)"
+LEGACY_CP_DIR="${CHECKPOINT_DIR}/legacy-cutover"
+
+verify_existing_checkpoint() {
+  local dir="$1"
+  local expected_img="$2"
+  [ -f "${dir}/metadata.env" ] || return 1
+  [ -f "${dir}/legacy-docker-compose.yml" ] || return 1
+  [ -f "${dir}/legacy.env" ] || return 1
+
+  local cp_img cp_compose_sha cp_env_sha actual_compose_sha actual_env_sha
+  cp_img="$(awk -F= '$1=="LEGACY_IMAGE_ID"{print $2; exit}' "${dir}/metadata.env" | tr -d '\r')"
+  cp_compose_sha="$(awk -F= '$1=="LEGACY_COMPOSE_SHA256"{print $2; exit}' "${dir}/metadata.env" | tr -d '\r')"
+  cp_env_sha="$(awk -F= '$1=="LEGACY_ENV_SHA256"{print $2; exit}' "${dir}/metadata.env" | tr -d '\r')"
+
+  [ -n "$cp_img" ] && [ "$cp_img" = "$expected_img" ] || return 1
+  [ -n "$cp_compose_sha" ] && [ -n "$cp_env_sha" ] || return 1
+
+  actual_compose_sha="$(sha256sum "${dir}/legacy-docker-compose.yml" | awk '{print $1}')"
+  actual_env_sha="$(sha256sum "${dir}/legacy.env" | awk '{print $1}')"
+  [ "$actual_compose_sha" = "$cp_compose_sha" ] || return 2
+  [ "$actual_env_sha" = "$cp_env_sha" ] || return 2
+
+  if grep -Eq 'COREIAM_DATABASE_NAME|casms_be01a_' "${dir}/legacy-docker-compose.yml"; then return 2; fi
+  if grep -Eq '^COREIAM_DATABASE_NAME=casms_be01a_' "${dir}/legacy.env"; then return 2; fi
+  return 0
+}
 
 EXISTING_CID="$(docker ps -a --filter "name=^/${BACKEND_CONTAINER}$" --format '{{.ID}}' | head -n1 | tr -d '\r')"
 if [ -z "$EXISTING_CID" ]; then
@@ -56,6 +84,21 @@ fi
 if [ "$EXISTING_IS_CLEAN_CORE" = "true" ]; then
   echo "BeforeInstall: Existing '${BACKEND_CONTAINER}' is already Clean Core (be01a); skipping Legacy capture."
   exit 0
+fi
+
+# Reuse intact pre-existing Legacy checkpoint on retry of an interrupted cutove
+if [ -d "$LEGACY_CP_DIR" ]; then
+  set +e
+  verify_existing_checkpoint "$LEGACY_CP_DIR" "$EXISTING_IMAGE_ID"
+  VRC=$?
+  set -e
+  if [ "$VRC" -eq 0 ]; then
+    echo "OK: BeforeInstall verified and reused existing intact Legacy checkpoint at ${LEGACY_CP_DIR} (image_id=${EXISTING_IMAGE_ID})"
+    exit 0
+  elif [ "$VRC" -eq 2 ]; then
+    echo "ERROR: Pre-existing Legacy checkpoint at ${LEGACY_CP_DIR} failed SHA-256 / integrity verification (tampered or contaminated). Refusing to overwrite or proceed!" >&2
+    exit 1
+  fi
 fi
 
 echo "BeforeInstall: Detected Legacy '${BACKEND_CONTAINER}' (id=${EXISTING_CID}, image_id=${EXISTING_IMAGE_ID}). Preserving rollback checkpoint..."
@@ -94,7 +137,6 @@ if grep -Eq '^COREIAM_DATABASE_NAME=casms_be01a_' "$LEGACY_SRC_ENV"; then
   exit 1
 fi
 
-LEGACY_CP_DIR="${CHECKPOINT_DIR}/legacy-cutover"
 mkdir -p "$LEGACY_CP_DIR"
 chmod 700 "$CHECKPOINT_DIR" "$LEGACY_CP_DIR"
 

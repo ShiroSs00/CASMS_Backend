@@ -1,0 +1,38 @@
+test_id,scenario,expected,actual,status,evidence
+T01,legacy_environment_detected,DETECTED,DETECTED,PASS,provision-clean-core.sh --mode=preflight detected LEGACY_OR_INCOMPLETE without mutating
+T02,missing_clean_core_env_rejected,FAIL_CLOSED,FAIL_CLOSED,PASS,deploy.sh rejected missing .env before any container mutation
+T03,secure_new_demo_env_provisioning,PASS,PASS,PASS,Generated protected .env (chmod 600) with CSPRNG secrets & Ed25519 keys; 0 secrets in logs
+T04,correct_dump_sha256,PASS,PASS,PASS,Verified official SHA-256 73f78cd1...
+T05,invalid_dump_sha256_rejected,FAIL_CLOSED,FAIL_CLOSED,PASS,Rejected tampered dump on SHA-256 mismatch before DB restore
+T06,empty_pg17_provisioned_successfully,PASS,PASS,PASS,Empty casms_be01a_demo_c01 provisioned with 102 tables & DATA-02 V43.2.1
+T07,existing_database_preserved,PASS,PASS,PASS,Repeated provisioning preserved existing DB & live marker (count=1) without re-restoring
+T08,wrong_database_target_rejected,FAIL_CLOSED,FAIL_CLOSED,PASS,Refused non-demo target casms_be01a_prod
+T09,unsupported_remote_topology_rejected,FAIL_CLOSED,FAIL_CLOSED,PASS,deploy.sh rejected external RDS JDBC URL before any mutation
+T10,interrupted_provisioning_resumed,PASS,PASS,PASS,Resumed cleanly preserving existing JWT/Ed25519/DB secrets
+T11,existing_checkpoint_reused,PASS,PASS,PASS,BeforeInstall safely verified & reused intact Legacy checkpoint on retry after Compose overwrite
+T12,tampered_checkpoint_rejected,FAIL_CLOSED,FAIL_CLOSED,PASS,BeforeInstall detected SHA-256 tamper on legacy-docker-compose.yml and aborted
+T13,missing_checkpoint_blocks_unsafe_cutover,FAIL_CLOSED,FAIL_CLOSED,PASS,deploy.sh refused unsafe cutover when Compose was overwritten without BeforeInstall; Legacy untouched
+T14,successful_clean_core_deployment_no_git,PASS,PASS,PASS,"Deployed Clean Core from .git-less CodeDeploy bundle (module=be01a, revision_trusted=false, source_digest set)"
+T15,backend_startup_failure_diagnosed,FAIL_CLOSED,FAIL_CLOSED,PASS,"Captured crash in last-failed-deploy.log, did NOT mark failed image active, exited non-zero"
+T16,readiness_failure_triggers_rollback,PASS,PASS,PASS,deploy.sh automatically triggered rollback-clean-core.sh --mode=app-update on readiness failure
+T17,previous_healthy_clean_core_restored,PASS,PASS,PASS,Automatically restored healthy sha256:a2f41cbffe27 (HTTP 200) with database untouched
+T18,nginx_reaches_backend,PASS,PASS,PASS,Real nginx:1.27-alpine proxied /api/* to casms-backend:8080 cleanly
+T19,public_catalogue_200_json,PASS,PASS,PASS,GET /api/public/cruises via Nginx returned HTTP 200 JSON (6276 bytes)
+T20,unauthenticated_auth_me_401,PASS,PASS,PASS,GET /api/auth/me via Nginx returned HTTP 401
+T21,database_preserved_through_deploy,PASS,PASS,PASS,Live marker row intact (count=1) after full Clean Core deployment
+T22,acl_and_ownership_parity_186,PASS,PASS,PASS,"186/186 exact ACL, ownership & SECURITY DEFINER parity (0 superuser)"
+T23,existing_db_negative_guards_pass,PASS,PASS,PASS,"Runtime DDL denied, append-only DELETE denied, V43 confirmed route immutability enforced"
+T24,concurrent_deploy_reset_blocked,FAIL_CLOSED,FAIL_CLOSED,PASS,deploy.sh blocked immediately when shared casms-ops.lock held by reset-demo-data
+T25,repeated_deployment_succeeds,PASS,PASS,PASS,Repeated clean_core_update switched sha256:17bfaa920404->sha256:a2f41cbffe27 safely
+T26,no_secret_leakage_in_logs,PASS,PASS,PASS,Zero occurrences of sentinel/DDL/JWT secrets in init-clean-core-db.sh output and docker logs casms-db
+T27,no_legacy_runtime_required,PASS,PASS,PASS,Zero Legacy root src/ or Legacy container required
+T28,full_provisioning_and_deploy_empty_demo,PASS,PASS,PASS,Clean-slate provision-clean-core.sh --mode=init + deploy.sh succeeded end-to-end (HTTP 200)
+R09-01,existing_env_production_target_rejected,FAIL_CLOSED,FAIL_CLOSED,PASS,"Existing .env pointing to casms_be01a_prod rejected before mutation"
+R09-02,explicit_db_name_mismatch_rejected,FAIL_CLOSED,FAIL_CLOSED,PASS,"Explicit --db-name mismatch against existing .env rejected without switching target"
+R09-03,missing_confirmation_existing_env_rejected,FAIL_CLOSED,FAIL_CLOSED,PASS,"Missing confirmation rejected even when Clean Core .env already exists"
+R09-04,revoked_data02_ed25519_key_rejected,FAIL_CLOSED,FAIL_CLOSED,PASS,"Exact historical DATA-02 revoked key ID (DEMO-F4-HISTORICAL-ED25519) rejected"
+R09-05,preflight_strictly_read_only,PASS,PASS,PASS,"Preflight performed zero filesystem/container mutations (non-existent checkpoint dir not created)"
+R10-01,existing_pg_volume_missing_env_blocked,FAIL_CLOSED,FAIL_CLOSED,PASS,"Refused generating random credentials when existing PG17 container/volume is present"
+R10-02,mismatched_role_password_blocked_no_alter,FAIL_CLOSED,FAIL_CLOSED,PASS,"Live scram-sha-256 auth via -h casms-db failed closed without altering existing PostgreSQL role"
+R10-03,valid_existing_demo_env_and_db_preserved,PASS,PASS,PASS,"Repeated provisioning preserved .env (identical SHA-256) and existing DB intact"
+R11-01,docker_compose_up_failure_auto_recovered,PASS,PASS,PASS,"docker compose up failure automatically recovered healthy Clean Core image (HTTP 200), DB untouched, exited non-zero"

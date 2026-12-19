@@ -200,6 +200,17 @@ jobs:
           ! jar tf "$JAR_PATH" | grep -q "^BOOT-INF/classes/db/legacy-migration/"
           echo "Verified single Clean Core executable JAR: $JAR_PATH"
 
+      - name: Verify deployment scripts, Compose contract & provisioning preflight (no production secrets)
+        run: |
+          set -euo pipefail
+          sh -n scripts/init-clean-core-db.sh
+          for s in scripts/deploy.sh scripts/preserve-legacy-checkpoint.sh scripts/provision-clean-core.sh scripts/restore-clean-core-db.sh scripts/verify-clean-core-db.sh scripts/rollback-clean-core.sh scripts/reset-demo-data.sh scripts/test-deploy-01c-regression.sh; do
+            test -x "$s"
+            bash -n "$s"
+          done
+          bash scripts/test-deploy-01c-regression.sh --fast
+          echo "Verified all deployment scripts, Compose contract & R09 regression checks"
+
       - name: Upload sanitized Surefire test reports
         if: always()
         uses: actions/upload-artifact@v4

@@ -24,7 +24,9 @@ RUN --mount=type=cache,target=/root/.m2 \
     && ! jar tf "$JAR_PATH" | grep -q "^BOOT-INF/classes/db/legacy-migration/" \
     && cp "$JAR_PATH" /build/casms-backend.jar
 
-ARG GIT_COMMIT_SHA=unknown
+ARG GIT_COMMIT_SHA=bundle-no-git
+ARG SOURCE_DIGEST=unknown
+ARG REVISION_TRUSTED=false
 ARG BUILD_TIMESTAMP=unknown
 ARG APP_VERSION=0.0.1-SNAPSHOT
 
@@ -32,6 +34,8 @@ RUN { \
         echo "module=be01a"; \
         echo "artifact=com.casms:casms-be01a:${APP_VERSION}"; \
         echo "git_commit_sha=${GIT_COMMIT_SHA}"; \
+        echo "source_digest=${SOURCE_DIGEST}"; \
+        echo "revision_trusted=${REVISION_TRUSTED}"; \
         echo "build_timestamp=${BUILD_TIMESTAMP}"; \
         echo "java_version=21"; \
         echo "migration_location=classpath:db/core-migration"; \
@@ -39,7 +43,9 @@ RUN { \
 
 FROM eclipse-temurin:21-jre-jammy AS runtime
 
-ARG GIT_COMMIT_SHA=unknown
+ARG GIT_COMMIT_SHA=bundle-no-git
+ARG SOURCE_DIGEST=unknown
+ARG REVISION_TRUSTED=false
 ARG BUILD_TIMESTAMP=unknown
 ARG APP_VERSION=0.0.1-SNAPSHOT
 
@@ -49,7 +55,9 @@ LABEL org.opencontainers.image.title="CASMS Clean Core Backend" \
       org.opencontainers.image.revision="${GIT_COMMIT_SHA}" \
       org.opencontainers.image.created="${BUILD_TIMESTAMP}" \
       com.casms.module="be01a" \
-      com.casms.runtime="clean-core"
+      com.casms.runtime="clean-core" \
+      com.casms.source_digest="${SOURCE_DIGEST}" \
+      com.casms.revision_trusted="${REVISION_TRUSTED}"
 
 RUN groupadd --gid 10001 casms \
     && useradd --uid 10001 --gid 10001 --create-home --shell /usr/sbin/nologin casms
@@ -68,6 +76,6 @@ EXPOSE 8080
 USER casms:casms
 
 HEALTHCHECK --interval=15s --timeout=5s --start-period=35s --retries=5 \
-    CMD curl -fsS http://127.0.0.1:${SERVER_PORT}/api/public/cruises >/dev/null || exit 1
+    CMD curl --connect-timeout 3 --max-time 5 -fsS http://127.0.0.1:${SERVER_PORT}/api/public/cruises >/dev/null || exit 1
 
 ENTRYPOINT ["sh", "-c", "exec java $JAVA_OPTS -jar /app/casms-backend.jar"]
