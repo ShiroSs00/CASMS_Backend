@@ -1,3 +1,11 @@
 *.sh text eol=lf
+*.sha256 text eol=lf
+*.tsv text eol=lf
+scripts/* text eol=lf
+Dockerfile text eol=lf
+docker-compose*.yml text eol=lf
+appspec.yml text eol=lf
+.env.example text eol=lf
+infra/aws-ssm/*.json text eol=lf
 database/fixtures/historical/*.sql text eol=lf
 database/scripts/*.sh text eol=lf
