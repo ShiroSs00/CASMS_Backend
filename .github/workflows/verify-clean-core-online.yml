@@ -1,0 +1,245 @@
+name: Verify Clean Core Online
+
+on:
+  workflow_dispatch:
+    inputs:
+      include_ssm_check:
+        description: "Also run read-only EC2/DB/provenance verification via CASMS-VerifyCleanCoreOnline (requires demo OIDC env)"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  verify-public-https:
+    name: Verify Public HTTPS & Clean Core API Contract
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      public_api_go: ${{ steps.https_probe.outputs.public_api_go }}
+    steps:
+      - name: Verify https://fcraft.io.vn Clean Core contract (public catalogue 200, auth/me 401, zero 502/503)
+        id: https_probe
+        run: |
+          python3 - <<'PY'
+          import json, os, sys, urllib.error, urllib.request
+
+          def probe(url, method="GET"):
+              req = urllib.request.Request(url, method=method, headers={"Accept": "application/json"})
+              try:
+                  with urllib.request.urlopen(req, timeout=15) as r:
+                      return r.status, r.headers.get("Content-Type", ""), r.headers.get("Server", ""), r.read().decode("utf-8", "replace")
+              except urllib.error.HTTPError as e:
+                  return e.code, e.headers.get("Content-Type", ""), e.headers.get("Server", ""), e.read().decode("utf-8", "replace")
+              except Exception as e:
+                  return -1, "", "", str(e)
+
+          results = []
+          failed = False
+
+          # 1. Backend public catalogue
+          st, ct, _, body = probe("https://fcraft.io.vn/api/public/cruises")
+          ok_cat = False
+          detail = f"HTTP {st} ({ct})"
+          if st == 200 and "json" in ct.lower():
+              try:
+                  data = json.loads(body)
+                  if isinstance(data, list) and len(data) > 0 and isinstance(data[0], dict):
+                      ok_cat = True
+                      detail = f"HTTP 200 JSON list ({len(data)} cruises)"
+                  else:
+                      detail = "HTTP 200 JSON but unexpected/empty payload"
+              except Exception as ex:
+                  detail = f"HTTP 200 invalid JSON: {ex}"
+          if not ok_cat:
+              failed = True
+          results.append(("BE Public Catalogue", "GET https://fcraft.io.vn/api/public/cruises", "PASS" if ok_cat else "FAIL", detail))
+
+          # 2. Backend unauthenticated /api/auth/me -> 401
+          st2, ct2, _, _ = probe("https://fcraft.io.vn/api/auth/me")
+          ok_auth = (st2 == 401 and "json" in ct2.lower())
+          if not ok_auth:
+              failed = True
+          results.append(("BE Auth Gate", "GET https://fcraft.io.vn/api/auth/me", "PASS" if ok_auth else "FAIL", f"HTTP {st2} ({ct2})"))
+
+          # 3. WebBooking rewrite check (informational)
+          st3, ct3, _, _ = probe("https://ocevie.vercel.app/api/public/cruises")
+          results.append(("WebBooking API Proxy", "GET https://ocevie.vercel.app/api/public/cruises", "PASS" if (st3 == 200 and "json" in ct3.lower()) else "WARN", f"HTTP {st3} ({ct3})"))
+
+          # 4. WebAdmin rewrite check (informational)
+          st4, ct4, _, _ = probe("https://adminocevie.vercel.app/api/auth/me")
+          results.append(("WebAdmin API Proxy", "GET https://adminocevie.vercel.app/api/auth/me", "PASS" if (st4 == 401 and "json" in ct4.lower()) else "WARN", f"HTTP {st4} ({ct4})"))
+
+          public_api_flag = "PASS" if not failed else "FAIL"
+          gh_out = os.environ.get("GITHUB_OUTPUT")
+          if gh_out:
+              with open(gh_out, "a", encoding="utf-8") as f:
+                  f.write(f"public_api_go={public_api_flag}\n")
+
+          summary_lines = ["## Clean Core Public HTTPS Verification", "", "| Check | Endpoint | Status | Details |", "|---|---|---|---|"]
+          for name, ep, st_lbl, det in results:
+              print(f"[{st_lbl}] {name} ({ep}): {det}")
+              summary_lines.append(f"| {name} | `{ep}` | **{st_lbl}** | {det} |")
+          summary_lines.append("")
+          summary_lines.append(f"- **PUBLIC_API_GO:** `{public_api_flag}`")
+
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary_path:
+              with open(summary_path, "a", encoding="utf-8") as f:
+                  f.write("\n".join(summary_lines) + "\n")
+
+          if failed:
+              sys.exit(1)
+          PY
+
+  verify-ec2-ssm:
+    name: Verify EC2 Container, Provenance & DB Gate (SSM Read-Only)
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.include_ssm_check == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: demo
+    outputs:
+      ssm_verify_status: ${{ steps.ssm_exec.outputs.ssm_verify_status }}
+      ssm_command_id: ${{ steps.ssm_exec.outputs.ssm_command_id }}
+    steps:
+      - name: Verify demo environment OIDC/SSM configuration (fail-closed)
+        env:
+          AWS_ROLE_ARN: ${{ secrets.AWS_DEMO_PROVISION_ROLE_ARN }}
+          AWS_REGION: ${{ vars.AWS_REGION }}
+          DEMO_EC2_INSTANCE_ID: ${{ vars.DEMO_EC2_INSTANCE_ID }}
+        run: |
+          set -euo pipefail
+          MISSING=""
+          [ -z "${AWS_ROLE_ARN}" ] && MISSING="${MISSING} secrets.AWS_DEMO_PROVISION_ROLE_ARN"
+          [ -z "${AWS_REGION}" ] && MISSING="${MISSING} vars.AWS_REGION"
+          [ -z "${DEMO_EC2_INSTANCE_ID}" ] && MISSING="${MISSING} vars.DEMO_EC2_INSTANCE_ID"
+          if [ -n "${MISSING}" ]; then
+            echo "::error::AWS_ONLINE_VERIFICATION_PENDING / ACCESS_REQUIRED: Missing GitHub Environment 'demo' configuration:${MISSING}"
+            {
+              echo "## EC2 / DB / Provenance Verification (SSM)"
+              echo "- **Status:** \`AWS_ONLINE_VERIFICATION_PENDING\` (\`ACCESS_REQUIRED\`)"
+              echo "- **Missing Environment \`demo\` config:**\`${MISSING}\`"
+            } >> "${GITHUB_STEP_SUMMARY}"
+            exit 1
+          fi
+          if ! printf '%s' "${DEMO_EC2_INSTANCE_ID}" | grep -Eq '^i-[0-9a-f]{8,17}$'; then
+            echo "::error::Invalid DEMO_EC2_INSTANCE_ID format."
+            exit 1
+          fi
+
+      - name: Configure AWS credentials via GitHub OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEMO_PROVISION_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: casms-demo-verify-${{ github.run_id }}
+
+      - name: Execute read-only custom SSM Document (CASMS-VerifyCleanCoreOnline)
+        id: ssm_exec
+        env:
+          DEMO_EC2_INSTANCE_ID: ${{ vars.DEMO_EC2_INSTANCE_ID }}
+          SSM_DOCUMENT_NAME: CASMS-VerifyCleanCoreOnline
+          SSM_DELIVERY_TIMEOUT_SECONDS: "60"
+          SSM_EXECUTION_TIMEOUT_SECONDS: "300"
+          POLL_INTERVAL_SECONDS: "10"
+          MAX_POLL_ATTEMPTS: "42"
+        run: |
+          set -euo pipefail
+          DOC_NAME="${SSM_DOCUMENT_NAME}"
+          if [ "${DOC_NAME}" != "CASMS-VerifyCleanCoreOnline" ] || [ "${DOC_NAME}" = "AWS-RunShellScript" ]; then
+            echo "::error::Refusing unapproved SSM document '${DOC_NAME}'. Must use CASMS-VerifyCleanCoreOnline."
+            exit 1
+          fi
+
+          # Timeout alignment: delivery (60s) + execution (300s) = 360s < polling window (42 * 10s = 420s) < job timeout (900s)
+          CMD_ID="$(aws ssm send-command \
+            --instance-ids "${DEMO_EC2_INSTANCE_ID}" \
+            --document-name "${DOC_NAME}" \
+            --timeout-seconds "${SSM_DELIVERY_TIMEOUT_SECONDS}" \
+            --comment "CASMS read-only online verify run ${GITHUB_RUN_ID} by ${GITHUB_ACTOR}" \
+            --query 'Command.CommandId' \
+            --output text)"
+
+          echo "ssm_command_id=${CMD_ID}" >> "${GITHUB_OUTPUT}"
+          echo "Submitted SSM CommandId=${CMD_ID} document=${DOC_NAME} deliveryTimeout=${SSM_DELIVERY_TIMEOUT_SECONDS}s executionTimeout=${SSM_EXECUTION_TIMEOUT_SECONDS}s."
+          {
+            echo "## EC2 / DB / Provenance Verification (SSM)"
+            echo "- **SSM Document:** \`${DOC_NAME}\`"
+            echo "- **SSM Command ID:** \`${CMD_ID}\`"
+            echo "- **Timeouts:** delivery \`${SSM_DELIVERY_TIMEOUT_SECONDS}s\`, execution \`${SSM_EXECUTION_TIMEOUT_SECONDS}s\`, poll window \`$((MAX_POLL_ATTEMPTS * POLL_INTERVAL_SECONDS))s\`"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+          for _ in $(seq 1 "${MAX_POLL_ATTEMPTS}"); do
+            STATUS="$(aws ssm get-command-invocation --command-id "${CMD_ID}" --instance-id "${DEMO_EC2_INSTANCE_ID}" --query 'Status' --output text 2>/dev/null || echo Pending)"
+            case "${STATUS}" in
+              Success)
+                echo "ssm_verify_status=PASS" >> "${GITHUB_OUTPUT}"
+                echo "- **SSM Status:** \`Success\`" >> "${GITHUB_STEP_SUMMARY}"
+                echo "=== Sanitized SSM Online Verification Output (CommandId=${CMD_ID}) ==="
+                aws ssm get-command-invocation --command-id "${CMD_ID}" --instance-id "${DEMO_EC2_INSTANCE_ID}" --query 'StandardOutputContent' --output text
+                exit 0
+                ;;
+              Failed|Cancelled|TimedOut|Cancelling|DeliveryTimedOut|ExecutionTimedOut)
+                echo "ssm_verify_status=FAIL" >> "${GITHUB_OUTPUT}"
+                echo "- **SSM Status:** \`${STATUS}\`" >> "${GITHUB_STEP_SUMMARY}"
+                echo "::error::SSM verification failed (CommandId=${CMD_ID}, status=${STATUS})."
+                aws ssm get-command-invocation --command-id "${CMD_ID}" --instance-id "${DEMO_EC2_INSTANCE_ID}" --query 'StandardErrorContent' --output text >&2 || true
+                exit 1
+                ;;
+              *)
+                sleep "${POLL_INTERVAL_SECONDS}"
+                ;;
+            esac
+          done
+          echo "ssm_verify_status=TIMEOUT" >> "${GITHUB_OUTPUT}"
+          echo "::error::Timed out polling SSM CommandId=${CMD_ID} after $((MAX_POLL_ATTEMPTS * POLL_INTERVAL_SECONDS))s."
+          exit 1
+
+  evaluate-online-gate:
+    name: Evaluate Acceptance Gate (PUBLIC_API_GO vs BACKEND_ONLINE_GO)
+    if: always()
+    needs:
+      - verify-public-https
+      - verify-ec2-ssm
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Emit canonical online acceptance flags
+        env:
+          INCLUDE_SSM: ${{ inputs.include_ssm_check }}
+          PUBLIC_RESULT: ${{ needs.verify-public-https.result }}
+          SSM_RESULT: ${{ needs.verify-ec2-ssm.result }}
+          SSM_COMMAND_ID: ${{ needs.verify-ec2-ssm.outputs.ssm_command_id }}
+        run: |
+          set -euo pipefail
+          PUBLIC_API_GO="NO-GO"
+          if [ "${PUBLIC_RESULT}" = "success" ]; then
+            PUBLIC_API_GO="PASS"
+          fi
+
+          if [ "${INCLUDE_SSM}" != "true" ] || [ "${SSM_RESULT}" = "skipped" ]; then
+            AWS_FLAG="AWS_ONLINE_VERIFICATION_PENDING"
+            BACKEND_ONLINE_GO="PENDING"
+          elif [ "${PUBLIC_RESULT}" = "success" ] && [ "${SSM_RESULT}" = "success" ]; then
+            AWS_FLAG="VERIFIED"
+            BACKEND_ONLINE_GO="PASS"
+          else
+            AWS_FLAG="AWS_ONLINE_VERIFICATION_PENDING"
+            BACKEND_ONLINE_GO="NO-GO"
+          fi
+
+          echo "PUBLIC_API_GO=${PUBLIC_API_GO}"
+          echo "AWS_ONLINE_VERIFICATION=${AWS_FLAG}"
+          echo "BACKEND_ONLINE_GO=${BACKEND_ONLINE_GO}"
+          {
+            echo "## Final Online Gate Summary"
+            echo "- **\`PUBLIC_API_GO\`:** \`${PUBLIC_API_GO}\`"
+            echo "- **\`AWS_ONLINE_VERIFICATION\`:** \`${AWS_FLAG}\`"
+            echo "- **\`BACKEND_ONLINE_GO\`:** \`${BACKEND_ONLINE_GO}\`"
+            if [ -n "${SSM_COMMAND_ID}" ]; then
+              echo "- **SSM Command ID:** \`${SSM_COMMAND_ID}\`"
+            fi
+          } >> "${GITHUB_STEP_SUMMARY}"
