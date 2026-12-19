@@ -13,20 +13,23 @@
           "if [ -z \"${BASH_VERSION:-}\" ]; then exec /usr/bin/env bash \"$0\" \"$@\"; fi",
           "set -euo pipefail",
           "APP_DIR='/home/ubuntu/casms'",
+          "CHECKPOINT_DIR='/var/backups/casms/cutover-checkpoint'",
           "DUMP_FILE='/var/lib/casms/baselines/CASMS_DATA02_V43_2_1_FINAL.dump'",
           "test -f \"${APP_DIR}/scripts/provision-clean-core.sh\"",
           "cd \"${APP_DIR}\"",
           "echo '=== Containers ==='",
           "sudo -u ubuntu docker ps --filter name=casms-",
           "echo '=== Backend Build Provenance ==='",
-          "sudo -u ubuntu docker exec casms-backend cat /app/BUILD_PROVENANCE.txt",
+          "PROV=\"$(sudo -u ubuntu docker exec casms-backend cat /app/BUILD_PROVENANCE.txt)\"",
+          "printf '%s\\n' \"${PROV}\"",
+          "printf '%s\\n' \"${PROV}\" | grep -q '^module=be01a$' || { echo 'ERROR: Running container is NOT Clean Core module=be01a!' >&2; exit 1; }",
           "echo '=== Loopback API Checks ==='",
           "curl --connect-timeout 3 --max-time 5 -fsS http://127.0.0.1:8080/api/public/cruises >/dev/null && echo 'LOCAL_PUBLIC_CRUISES=200'",
           "CODE=\"$(curl --connect-timeout 3 --max-time 5 -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/api/auth/me)\"",
           "echo \"LOCAL_AUTH_ME=${CODE}\"",
           "test \"${CODE}\" = '401'",
-          "echo '=== Clean Core Provisioning & DB Gate Verify (Read-Only) ==='",
-          "sudo -u ubuntu bash \"${APP_DIR}/scripts/provision-clean-core.sh\" --mode=verify --dump-file=\"${DUMP_FILE}\""
+          "echo '=== Clean Core Provisioning, Flyway V43, 102 Tables & ACL Parity Verify (Read-Only) ==='",
+          "sudo -u ubuntu env CASMS_CHECKPOINT_DIR=\"${CHECKPOINT_DIR}\" bash \"${APP_DIR}/scripts/provision-clean-core.sh\" --mode=verify --dump-file=\"${DUMP_FILE}\""
         ]
       }
     }
