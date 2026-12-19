@@ -7,7 +7,7 @@
 - **SHA-256:** `73f78cd1f34ce3d1f899f0f5ec9270a9afaad249c316ce090ec1bdbccbeb7a6d`
 - **Canonical Directory:** `/var/lib/casms/baselines` — Owner `root:ubuntu`, Mode **`0750`** (no world read/execute)
 - **Canonical File Path:** `/var/lib/casms/baselines/CASMS_DATA02_V43_2_1_FINAL.dump` — Owner `root:ubuntu`, Mode **`0440`** (read-only for `root` and `ubuntu` group; **zero public/world read**)
-- **Manifest Reference:** `be01a/artifacts/DATA-02-FINAL/CASMS_DATA02_V43_2_1_FINAL.dump.sha256`
+- **Manifest Reference:** `scripts/DATA02_V43_2_1_RELEASE_MANIFEST.sha256`
 
 ---
 

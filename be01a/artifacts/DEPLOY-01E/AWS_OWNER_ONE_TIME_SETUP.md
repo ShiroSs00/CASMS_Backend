@@ -19,7 +19,7 @@
 | **Official Dump Directory on EC2** | `/var/lib/casms/baselines` (`root:ubuntu`, `0750`) |
 | **Official Dump File on EC2** | `/var/lib/casms/baselines/CASMS_DATA02_V43_2_1_FINAL.dump` (`root:ubuntu`, `0440`) |
 | **Official Dump SHA-256** | `73f78cd1f34ce3d1f899f0f5ec9270a9afaad249c316ce090ec1bdbccbeb7a6d` |
-| **Release Manifest in Bundle** | `/home/ubuntu/casms/be01a/artifacts/DATA-02-FINAL/CASMS_DATA02_V43_2_1_FINAL.dump.sha256` |
+| **Release Manifest in Bundle** | `/home/ubuntu/casms/scripts/DATA02_V43_2_1_RELEASE_MANIFEST.sha256` |
 | **IAM OIDC Provider** | `https://token.actions.githubusercontent.com` (Audience: `sts.amazonaws.com`) |
 | **IAM Role — Provision & Verify** | `CASMS-GitHub-DemoOps-Role` → GitHub Secret `AWS_DEMO_PROVISION_ROLE_ARN` |
 | **IAM Role — Demo Reset (Separated)** | `CASMS-GitHub-DemoReset-Role` → GitHub Secret `AWS_DEMO_RESET_ROLE_ARN` |
