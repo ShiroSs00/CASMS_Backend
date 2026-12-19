@@ -6,7 +6,12 @@
       "type": "String",
       "description": "Allowed provisioning mode",
       "default": "preflight",
-      "allowedValues": ["preflight", "init", "resume", "verify"]
+      "allowedValues": [
+        "preflight",
+        "init",
+        "resume",
+        "verify"
+      ]
     }
   },
   "mainSteps": [
@@ -16,19 +21,39 @@
       "inputs": {
         "timeoutSeconds": "1200",
         "runCommand": [
+          "#!/usr/bin/env bash",
+          "if [ -z \"${BASH_VERSION:-}\" ]; then exec /usr/bin/env bash \"$0\" \"$@\"; fi",
           "set -euo pipefail",
           "MODE='{{ Mode }}'",
-          "case \"$MODE\" in",
+          "APP_DIR='/home/ubuntu/casms'",
+          "DUMP_DIR='/var/lib/casms/baselines'",
+          "DUMP_FILE='/var/lib/casms/baselines/CASMS_DATA02_V43_2_1_FINAL.dump'",
+          "if [ ! -f \"${APP_DIR}/scripts/provision-clean-core.sh\" ]; then",
+          "  echo 'ERROR: Clean Core provisioning bundle missing under /home/ubuntu/casms/scripts/. Sync latest bundle first.' >&2",
+          "  exit 1",
+          "fi",
+          "if [ -e \"${DUMP_FILE}\" ]; then",
+          "  DIR_PERM=\"$(stat -c '%a' \"${DUMP_DIR}\")\"",
+          "  FILE_PERM=\"$(stat -c '%a' \"${DUMP_FILE}\")\"",
+          "  if [ \"${DIR_PERM}\" != \"750\" ] || [ \"${FILE_PERM}\" != \"440\" ]; then",
+          "    echo \"ERROR: Unsafe dump permissions (dir=${DIR_PERM}, file=${FILE_PERM}). Expected dir=750, file=440 (root:ubuntu).\" >&2",
+          "    exit 1",
+          "  fi",
+          "fi",
+          "case \"${MODE}\" in",
           "  preflight|verify)",
-          "    sudo -u ubuntu bash /home/ubuntu/casms/scripts/provision-clean-core.sh --mode=\"$MODE\"",
+          "    sudo -u ubuntu bash \"${APP_DIR}/scripts/provision-clean-core.sh\" --mode=\"${MODE}\" --dump-file=\"${DUMP_FILE}\"",
           "    ;;",
           "  init|resume)",
-          "    sudo -u ubuntu bash /home/ubuntu/casms/scripts/preserve-legacy-checkpoint.sh",
-          "    sudo -u ubuntu env CASMS_PROVISION_TARGET_ENV=demo CASMS_PROVISION_CONFIRMATION=PROVISION_CLEAN_CORE_DEMO bash /home/ubuntu/casms/scripts/provision-clean-core.sh --mode=\"$MODE\" --db-name=casms_be01a_demo --dump-file=/var/lib/casms/baselines/CASMS_DATA02_V43_2_1_FINAL.dump",
-          "    sudo -u ubuntu bash /home/ubuntu/casms/scripts/deploy.sh",
+          "    test -f \"${APP_DIR}/scripts/preserve-legacy-checkpoint.sh\" && test -f \"${APP_DIR}/scripts/deploy.sh\"",
+          "    test -r \"${DUMP_FILE}\"",
+          "    sudo -u ubuntu bash \"${APP_DIR}/scripts/preserve-legacy-checkpoint.sh\"",
+          "    sudo -u ubuntu env CASMS_PROVISION_TARGET_ENV=demo CASMS_PROVISION_CONFIRMATION=PROVISION_CLEAN_CORE_DEMO bash \"${APP_DIR}/scripts/provision-clean-core.sh\" --mode=\"${MODE}\" --db-name=casms_be01a_demo --dump-file=\"${DUMP_FILE}\"",
+          "    sudo -u ubuntu bash \"${APP_DIR}/scripts/deploy.sh\"",
           "    ;;",
           "  *)",
-          "    echo 'Unsupported Mode' >&2; exit 1",
+          "    echo 'ERROR: Unsupported Mode parameter.' >&2",
+          "    exit 1",
           "    ;;",
           "esac"
         ]

@@ -9,15 +9,24 @@
       "inputs": {
         "timeoutSeconds": "300",
         "runCommand": [
+          "#!/usr/bin/env bash",
+          "if [ -z \"${BASH_VERSION:-}\" ]; then exec /usr/bin/env bash \"$0\" \"$@\"; fi",
           "set -euo pipefail",
-          "cd /home/ubuntu/casms",
-          "sudo -u ubuntu docker ps --filter name=casms- --format 'table {{.Names}}\\t{{.Status}}'",
+          "APP_DIR='/home/ubuntu/casms'",
+          "DUMP_FILE='/var/lib/casms/baselines/CASMS_DATA02_V43_2_1_FINAL.dump'",
+          "test -f \"${APP_DIR}/scripts/provision-clean-core.sh\"",
+          "cd \"${APP_DIR}\"",
+          "echo '=== Containers ==='",
+          "sudo -u ubuntu docker ps --filter name=casms-",
+          "echo '=== Backend Build Provenance ==='",
           "sudo -u ubuntu docker exec casms-backend cat /app/BUILD_PROVENANCE.txt",
+          "echo '=== Loopback API Checks ==='",
           "curl --connect-timeout 3 --max-time 5 -fsS http://127.0.0.1:8080/api/public/cruises >/dev/null && echo 'LOCAL_PUBLIC_CRUISES=200'",
           "CODE=\"$(curl --connect-timeout 3 --max-time 5 -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/api/auth/me)\"",
           "echo \"LOCAL_AUTH_ME=${CODE}\"",
-          "test \"$CODE\" = '401'",
-          "sudo -u ubuntu bash /home/ubuntu/casms/scripts/provision-clean-core.sh --mode=verify"
+          "test \"${CODE}\" = '401'",
+          "echo '=== Clean Core Provisioning & DB Gate Verify (Read-Only) ==='",
+          "sudo -u ubuntu bash \"${APP_DIR}/scripts/provision-clean-core.sh\" --mode=verify --dump-file=\"${DUMP_FILE}\""
         ]
       }
     }

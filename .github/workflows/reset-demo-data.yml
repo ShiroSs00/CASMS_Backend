@@ -8,7 +8,7 @@ on:
         required: true
         type: string
       reason:
-        description: "Optional audit note (e.g. FE test cycle #3 complete)"
+        description: "Optional audit note (e.g. FE test cycle #3 complete; never interpolated into shell)"
         required: false
         default: "manual-fe-test-cycle-reset"
         type: string
@@ -26,6 +26,7 @@ jobs:
     name: Reset Demo Database (DATA-02 V43.2.1)
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     environment: demo
     steps:
       - name: Validate branch and explicit confirmation
@@ -56,7 +57,12 @@ jobs:
           [ -z "${DEMO_EC2_INSTANCE_ID}" ] && MISSING="${MISSING} vars.DEMO_EC2_INSTANCE_ID"
           if [ -n "${MISSING}" ]; then
             echo "::error::ACCESS_REQUIRED: Missing GitHub Environment 'demo' configuration:${MISSING}"
-            echo "Configure least-privilege AWS OIDC role (ssm:SendCommand + ssm:GetCommandInvocation on demo EC2 only) in GitHub Environment 'demo'."
+            echo "Configure least-privilege AWS OIDC role (CASMS-GitHub-DemoReset-Role) per be01a/artifacts/DEPLOY-01E/AWS_OWNER_ONE_TIME_SETUP.md."
+            {
+              echo "## Reset Demo Data — Blocked"
+              echo "- **Status:** \`AWS_ONLINE_VERIFICATION_PENDING\` / \`ACCESS_REQUIRED\`"
+              echo "- **Missing Environment \`demo\` config:**\`${MISSING}\`"
+            } >> "${GITHUB_STEP_SUMMARY}"
             exit 1
           fi
           if ! printf '%s' "${DEMO_EC2_INSTANCE_ID}" | grep -Eq '^i-[0-9a-f]{8,17}$'; then
@@ -75,25 +81,37 @@ jobs:
       - name: Execute approved custom SSM Document (CASMS-ResetDemoData)
         env:
           DEMO_EC2_INSTANCE_ID: ${{ vars.DEMO_EC2_INSTANCE_ID }}
-          SSM_DOCUMENT_NAME: ${{ vars.CASMS_RESET_SSM_DOCUMENT }}
+          SSM_DOCUMENT_NAME: CASMS-ResetDemoData
+          SSM_DELIVERY_TIMEOUT_SECONDS: "120"
+          SSM_EXECUTION_TIMEOUT_SECONDS: "1200"
+          POLL_INTERVAL_SECONDS: "10"
+          MAX_POLL_ATTEMPTS: "135"
         run: |
           set -euo pipefail
-          DOC_NAME="${SSM_DOCUMENT_NAME:-CASMS-ResetDemoData}"
-          if [ "${DOC_NAME}" = "AWS-RunShellScript" ]; then
-            echo "::error::Refusing generic AWS-RunShellScript. Must use dedicated custom SSM document CASMS-ResetDemoData."
+          DOC_NAME="${SSM_DOCUMENT_NAME}"
+          if [ "${DOC_NAME}" != "CASMS-ResetDemoData" ] || [ "${DOC_NAME}" = "AWS-RunShellScript" ]; then
+            echo "::error::Refusing unapproved SSM document '${DOC_NAME}'. Must use CASMS-ResetDemoData."
             exit 1
           fi
 
-          # Fixed custom SSM document — zero arbitrary shell commands, hostnames, or DB names from workflow inputs
+          # Timeout alignment: delivery (120s) + execution (1200s) = 1320s < polling window (135 * 10s = 1350s) < job timeout (1800s)
           CMD_ID="$(aws ssm send-command \
             --instance-ids "${DEMO_EC2_INSTANCE_ID}" \
             --document-name "${DOC_NAME}" \
+            --timeout-seconds "${SSM_DELIVERY_TIMEOUT_SECONDS}" \
             --comment "CASMS manual demo reset run ${GITHUB_RUN_ID} by ${GITHUB_ACTOR}" \
             --query 'Command.CommandId' \
             --output text)"
 
-          echo "Submitted SSM CommandId=${CMD_ID}. Waiting for completion..."
-          for _ in $(seq 1 60); do
+          echo "Submitted SSM CommandId=${CMD_ID} document=${DOC_NAME} deliveryTimeout=${SSM_DELIVERY_TIMEOUT_SECONDS}s executionTimeout=${SSM_EXECUTION_TIMEOUT_SECONDS}s."
+          {
+            echo "## Reset Demo Data (DATA-02 V43.2.1)"
+            echo "- **SSM Document:** \`${DOC_NAME}\`"
+            echo "- **SSM Command ID:** \`${CMD_ID}\`"
+            echo "- **Timeouts:** delivery \`${SSM_DELIVERY_TIMEOUT_SECONDS}s\`, execution \`${SSM_EXECUTION_TIMEOUT_SECONDS}s\`, poll window \`$((MAX_POLL_ATTEMPTS * POLL_INTERVAL_SECONDS))s\`"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+          for _ in $(seq 1 "${MAX_POLL_ATTEMPTS}"); do
             STATUS="$(aws ssm get-command-invocation \
               --command-id "${CMD_ID}" \
               --instance-id "${DEMO_EC2_INSTANCE_ID}" \
@@ -101,7 +119,8 @@ jobs:
               --output text 2>/dev/null || echo Pending)"
             case "${STATUS}" in
               Success)
-                echo "=== SSM Reset Output ==="
+                echo "- **SSM Status:** \`Success\`" >> "${GITHUB_STEP_SUMMARY}"
+                echo "=== Sanitized SSM Reset Output (CommandId=${CMD_ID}) ==="
                 aws ssm get-command-invocation \
                   --command-id "${CMD_ID}" \
                   --instance-id "${DEMO_EC2_INSTANCE_ID}" \
@@ -109,8 +128,9 @@ jobs:
                   --output text
                 exit 0
                 ;;
-              Failed|Cancelled|TimedOut|Cancelling)
-                echo "::error::Demo reset failed on EC2 (SSM status=${STATUS})."
+              Failed|Cancelled|TimedOut|Cancelling|DeliveryTimedOut|ExecutionTimedOut)
+                echo "- **SSM Status:** \`${STATUS}\`" >> "${GITHUB_STEP_SUMMARY}"
+                echo "::error::Demo reset failed on EC2 (CommandId=${CMD_ID}, SSM status=${STATUS})."
                 aws ssm get-command-invocation \
                   --command-id "${CMD_ID}" \
                   --instance-id "${DEMO_EC2_INSTANCE_ID}" \
@@ -119,9 +139,10 @@ jobs:
                 exit 1
                 ;;
               *)
-                sleep 10
+                sleep "${POLL_INTERVAL_SECONDS}"
                 ;;
             esac
           done
-          echo "::error::Timed out waiting for SSM command ${CMD_ID}."
+          echo "- **SSM Status:** \`PollingTimeout (CommandId=${CMD_ID} may still be finalizing)\`" >> "${GITHUB_STEP_SUMMARY}"
+          echo "::error::Timed out polling SSM CommandId=${CMD_ID} after $((MAX_POLL_ATTEMPTS * POLL_INTERVAL_SECONDS))s."
           exit 1

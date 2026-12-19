@@ -2,60 +2,51 @@
 
 ## 1. Executive Summary
 
-DEPLOY-01E establishes a complete, least-privilege **GitHub Actions + AWS OIDC + Custom SSM Documents** control plane for provisioning, verifying, and resetting the CASMS Clean Core (`be01a/`) demo environment — without requiring SSH `.pem` keys, long-lived AWS credentials, or generic `AWS-RunShellScript`.
+DEPLOY-01E establishes a hardened, least-privilege **GitHub Actions + AWS OIDC + Custom SSM Documents** control plane for provisioning, verifying, and resetting the CASMS Clean Core (`be01a/`) demo environment — with zero `.pem` SSH keys, zero long-lived AWS credentials, and zero `AWS-RunShellScript`.
 
 - **Repository:** `ShiroSs00/CASMS_Backend`
 - **Base `main` SHA:** `2c2a10a77555b9c2f70250640f931bed5edf2421` (PR `#119` merged, post-merge CI `50472702194` PASS)
-- **Branch:** `feat/github-actions-clean-core-provisioning`
-- **Business Logic / Flyway / Scripts Diff:** `0` files modified (`be01a/src/`, `B40..V43`, `scripts/`, `sync-codecommit.yml` untouched)
+- **Branch / PR:** `feat/github-actions-clean-core-provisioning` (PR `#120`)
+- **Scope Lock:** Zero modifications to `be01a/src/`, Flyway `B40..V43`, `scripts/`, `sync-codecommit.yml`, DATA-02, FE, Mobile, or POS.
 
 ---
 
-## 2. Delivered Artifacts & Infrastructure Files
+## 2. Final Hardening Summary (Pre-Handoff Closure)
 
-### GitHub Actions Workflows (`.github/workflows/`)
-- `provision-clean-core-demo.yml` — Manual (`workflow_dispatch`, `main`, `environment: demo`) provisioning workflow supporting `preflight | init | resume | verify`, mandatory `PROVISION_CLEAN_CORE_DEMO` confirmation for mutating modes, shared `casms-demo-ops` concurrency lock, OIDC auth, and custom SSM Document `CASMS-ProvisionCleanCoreDemo`.
-- `verify-clean-core-online.yml` — Manual (`workflow_dispatch`) online verifier with Job 1 (zero-secret public HTTPS contract check on `https://fcraft.io.vn/api/public/cruises` HTTP 200 JSON + `/api/auth/me` HTTP 401 JSON + WebBooking/WebAdmin informational probes) and optional Job 2 (OIDC + read-only `CASMS-VerifyCleanCoreOnline`).
-- `reset-demo-data.yml` — Upgraded from generic `AWS-RunShellScript` to dedicated custom SSM Document `CASMS-ResetDemoData` with separated IAM role (`AWS_DEMO_RESET_OIDC_ROLE_ARN`) and shared `casms-demo-ops` concurrency lock.
-
-### AWS Custom SSM Documents & IAM Templates (`infra/aws-ssm/`)
-- `CASMS-ProvisionCleanCoreDemo.json`
-- `CASMS-VerifyCleanCoreOnline.json`
-- `CASMS-ResetDemoData.json`
-- `iam-oidc-trust-policy.json`
-- `iam-demo-ops-policy.json`
-- `iam-demo-reset-policy.json`
-
-### Documentation & Audit Package (`be01a/artifacts/DEPLOY-01E/`)
-- `EXISTING_ACCESS_AUDIT.md`
-- `GITHUB_ACTIONS_PROVISIONING_PLAN.md`
-- `AWS_REQUIRED_PERMISSIONS.md`
-- `SSM_DOCUMENT_CONFIGURATION.md`
-- `SAFE_DUMP_STAGING.md`
-- `WORKFLOW_ACCEPTANCE_MATRIX.csv`
-- `AWS_OWNER_ONE_TIME_SETUP.md`
-- `FINAL_REPORT.md`
-
----
-
-## 3. Local Verification Results
-
-- **YAML Syntax Validation:** `5/5` workflow files PASS (`yaml.safe_load`).
-- **JSON Syntax Validation:** `6/6` SSM/IAM templates PASS (`json.load`).
-- **No Arbitrary Shell Guard:** `0` occurrences of `--document-name AWS-RunShellScript`.
-- **Deployment Script Syntax (`REG-SYNTAX`):** PASS (`sh -n`, `bash -n`, `docker compose --env-file .env.example config --quiet`).
-- **Credential Leak Scan:** `CREDENTIAL_LEAKS=0`.
-- **Clean Core Scope Lock:** `git diff --name-only -- be01a/src` empty.
+1. **Unified GitHub Environment `demo` Contract:**
+   - Variables: `AWS_REGION`, `DEMO_EC2_INSTANCE_ID`
+   - Secrets: `AWS_DEMO_PROVISION_ROLE_ARN`, `AWS_DEMO_RESET_ROLE_ARN`
+   - 100% consistent across all 3 workflows and all 8 DEPLOY-01E documents.
+2. **Hardened Custom SSM Documents (`infra/aws-ssm/`):**
+   - Explicit Bash guard (`#!/usr/bin/env bash` + `if [ -z "${BASH_VERSION:-}" ]; then exec /usr/bin/env bash "$0" "$@"; fi` + `set -euo pipefail`) in all 3 documents; verified with `bash -n`.
+   - Zero `AWS-RunShellScript`, zero unsafe `{{...}}` template collisions, zero secret printing.
+   - Pre-execution bundle check + strict dump permission guard (`0750` dir, `0440` file).
+3. **Aligned Timeouts & Command ID Traceability:**
+   - `Provision Clean Core Demo` & `Reset Demo Data`: delivery `120s` + SSM execution `1200s` (`1320s`) < poll window `1350s` (`135 x 10s`) < job timeout `30m` (`1800s`).
+   - `Verify Clean Core Online` (SSM job): delivery `60s` + SSM execution `300s` (`360s`) < poll window `420s` (`42 x 10s`) < job timeout `15m` (`900s`).
+   - Every SSM execution logs `CommandId` to stdout and `$GITHUB_STEP_SUMMARY`.
+4. **Bundle Sync & Legacy Checkpoint Order:**
+   - Documented mandatory Legacy checkpoint preservation BEFORE syncing the latest Clean Core bundle to `/home/ubuntu/casms`, with strict prohibition against running deployment before provisioning prerequisites pass.
+5. **Strict Dump Permissions (`0750` / `0440`):**
+   - `/var/lib/casms/baselines` = `0750` (`root:ubuntu`), `CASMS_DATA02_V43_2_1_FINAL.dump` = `0440` (`root:ubuntu`), zero world-read, SHA-256 `73f78cd1f34ce3d1f899f0f5ec9270a9afaad249c316ce090ec1bdbccbeb7a6d`.
+6. **Separated Online Acceptance Flags (`verify-clean-core-online.yml`):**
+   - `PUBLIC_API_GO`: public HTTPS API (`https://fcraft.io.vn/api/public/cruises` 200 JSON + `/api/auth/me` 401 JSON).
+   - `AWS_ONLINE_VERIFICATION_PENDING`: emitted whenever SSM/AWS verification is skipped or AWS access is missing.
+   - `BACKEND_ONLINE_GO`: `PASS` **only** when BOTH `PUBLIC_API_GO == PASS` AND read-only SSM runtime/provenance/DB verification == `PASS`.
+7. **Single AWS Owner Handoff Guide:**
+   - [AWS_OWNER_ONE_TIME_SETUP.md](AWS_OWNER_ONE_TIME_SETUP.md) consolidated as the single self-contained guide for the AWS Owner.
 
 ---
 
-## 4. Acceptance Gate Flags
+## 3. Acceptance Gate Flags
 
-| Gate Flag | Value | Notes |
+| Gate Flag | Value | Meaning |
 |---|---|---|
-| `GITHUB_PROVISIONING_WORKFLOW_READY` | **PASS** | Workflows, Custom SSM Documents, IAM policies, and runbooks verified locally and ready for PR review. |
-| `EXISTING_PIPELINE_REUSABLE` | **PARTIAL_APP_DEPLOY_ONLY** | `sync-codecommit.yml` only pushes Git over HTTPS; cannot orchestrate first-time provisioning or return EC2 logs. |
-| `AWS_OIDC_CONFIGURATION_REQUIRED` | **REQUIRED** | AWS Owner must register OIDC provider, 2 least-privilege IAM roles, and 3 Custom SSM Documents (`AWS_OWNER_ONE_TIME_SETUP.md`). |
-| `DUMP_STAGING_REQUIRED` | **REQUIRED** | `CASMS_DATA02_V43_2_1_FINAL.dump` (SHA-256 `73f78cd1f34ce3d1f899f0f5ec9270a9afaad249c316ce090ec1bdbccbeb7a6d`) must be staged privately at `/var/lib/casms/baselines/CASMS_DATA02_V43_2_1_FINAL.dump`. |
-| `AWS_ACCESS_REQUIRED` | **TRUE** | Zero AWS OIDC/IAM/SSM credentials exist in repository; GitHub Environment `demo` not yet created. |
-| `BACKEND_ONLINE_GO` | **PENDING** | Will only be declared after PR merge, AWS one-time setup, `Provision Clean Core Demo`, and `Verify Clean Core Online` PASS on live `https://fcraft.io.vn`. |
+| `DEPLOY01E_READY_FOR_MERGE` | **PASS** | All workflows, Custom SSM Documents, IAM policies, contract tests, docs, and PR `#120` CI verified. |
+| `GITHUB_PROVISIONING_WORKFLOW_READY` | **PASS** | Ready for merge into `main`. |
+| `EXISTING_PIPELINE_REUSABLE` | **PARTIAL_APP_DEPLOY_ONLY** | `sync-codecommit.yml` only pushes Git HTTPS; retained manual-only for post-cutover app updates. |
+| `AWS_OIDC_CONFIGURATION_REQUIRED` | **REQUIRED** | AWS Owner executes `AWS_OWNER_ONE_TIME_SETUP.md` once. |
+| `DUMP_STAGING_REQUIRED` | **REQUIRED** | Stage `CASMS_DATA02_V43_2_1_FINAL.dump` (`0750`/`0440`, exact SHA-256). |
+| `AWS_ONLINE_VERIFICATION_PENDING` | **TRUE** | Live EC2/SSM verification not yet executed due to missing AWS OIDC setup. |
+| `PUBLIC_API_GO` | **PENDING** | Verified live via `Verify Clean Core Online` after provisioning. |
+| `BACKEND_ONLINE_GO` | **PENDING** | Declared **only** after full public HTTPS + SSM runtime/provenance/DB gate PASS on live AWS. |

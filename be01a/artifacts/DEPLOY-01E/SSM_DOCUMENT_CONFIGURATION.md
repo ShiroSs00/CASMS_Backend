@@ -1,65 +1,28 @@
 # DEPLOY-01E — Custom AWS SSM Document Configuration
 
-To eliminate arbitrary remote command execution (`AWS-RunShellScript`), all EC2 operations triggered by GitHub Actions are bound to three schema-2.2 Custom SSM Command Documents stored under `infra/aws-ssm/`.
+All EC2 operations triggered by GitHub Actions are bound to three schema-2.2 Custom SSM Command Documents under `infra/aws-ssm/`. Generic `AWS-RunShellScript` is strictly forbidden in both workflow validation and IAM policies.
 
 ---
 
-## 1. Document Inventory
+## 1. Document Inventory & Security Controls
 
-| SSM Document Name | Template File | Allowed Script on EC2 | Mutating? | Used By Workflow |
+| SSM Document Name | Template File | Execution Timeout | Allowed Host Script(s) | Mutating? |
 |---|---|---|---|---|
-| `CASMS-ProvisionCleanCoreDemo` | `infra/aws-ssm/CASMS-ProvisionCleanCoreDemo.json` | `/home/ubuntu/casms/scripts/provision-clean-core.sh` | Only when `mode` in `{init, resume}` + exact confirmation | `provision-clean-core-demo.yml` |
-| `CASMS-VerifyCleanCoreOnline` | `infra/aws-ssm/CASMS-VerifyCleanCoreOnline.json` | `/home/ubuntu/casms/scripts/provision-clean-core.sh --mode=verify` + localhost curl checks | **No (Strictly Read-Only)** | `verify-clean-core-online.yml` |
-| `CASMS-ResetDemoData` | `infra/aws-ssm/CASMS-ResetDemoData.json` | `/home/ubuntu/casms/scripts/reset-demo-data.sh` | Yes (requires `RESET_DEMO_DATA`) | `reset-demo-data.yml` |
+| `CASMS-ProvisionCleanCoreDemo` | `infra/aws-ssm/CASMS-ProvisionCleanCoreDemo.json` | `1200s` | `preserve-legacy-checkpoint.sh`, `provision-clean-core.sh`, `deploy.sh` | Only when `Mode` in `{init, resume}` |
+| `CASMS-VerifyCleanCoreOnline` | `infra/aws-ssm/CASMS-VerifyCleanCoreOnline.json` | `300s` | `provision-clean-core.sh --mode=verify`, `docker ps`, `BUILD_PROVENANCE.txt`, loopback curl | **No (Strictly Read-Only)** |
+| `CASMS-ResetDemoData` | `infra/aws-ssm/CASMS-ResetDemoData.json` | `1200s` | `reset-demo-data.sh` | Yes |
 
----
-
-## 2. Parameter Constraints & Input Sanitization
-
-### `CASMS-ProvisionCleanCoreDemo`
-- `mode`: `allowedValues = ["preflight", "init", "resume", "verify"]` (default: `preflight`).
-- `confirmation`: `allowedValues = ["", "PROVISION_CLEAN_CORE_DEMO"]` (default: `""`).
-- `dumpPath`: `allowedPattern = "^/var/lib/casms/baselines/[A-Za-z0-9._-]+\\.dump$"` (default: `/var/lib/casms/baselines/CASMS_DATA02_V43_2_1_FINAL.dump`).
-- `dbName`: `allowedPattern = "^(|casms_core_demo(_[a-z0-9_]+)?)$"` (default: `""`).
-- Hardcoded on-host invariants:
-  - `CASMS_APP_DIR=/home/ubuntu/casms`
-  - `CASMS_PROVISION_TARGET_ENV=demo`
-  - Refuses `init`/`resume` unless `confirmation == PROVISION_CLEAN_CORE_DEMO`.
-
-### `CASMS-VerifyCleanCoreOnline`
-- `dumpPath`: `allowedPattern = "^/var/lib/casms/baselines/[A-Za-z0-9._-]+\\.dump$"`.
-- Executes strictly read-only verification (`provision-clean-core.sh --mode=verify`) plus localhost HTTP status checks against `127.0.0.1:8080/api/public/cruises` (`200`) and `/api/auth/me` (`401`).
-
-### `CASMS-ResetDemoData`
-- `confirmation`: `allowedValues = ["RESET_DEMO_DATA"]`.
-- `dumpPath`: `allowedPattern = "^/var/lib/casms/baselines/[A-Za-z0-9._-]+\\.dump$"`.
-- Hardcoded `CASMS_RESET_TARGET_ENV=demo` and `CASMS_APP_DIR=/home/ubuntu/casms`.
-
----
-
-## 3. AWS CLI Registration Commands (For AWS Owner)
-
-```bash
-aws ssm create-document \
-  --region ap-southeast-1 \
-  --name CASMS-ProvisionCleanCoreDemo \
-  --document-type Command \
-  --document-format JSON \
-  --content file://infra/aws-ssm/CASMS-ProvisionCleanCoreDemo.json
-
-aws ssm create-document \
-  --region ap-southeast-1 \
-  --name CASMS-VerifyCleanCoreOnline \
-  --document-type Command \
-  --document-format JSON \
-  --content file://infra/aws-ssm/CASMS-VerifyCleanCoreOnline.json
-
-aws ssm create-document \
-  --region ap-southeast-1 \
-  --name CASMS-ResetDemoData \
-  --document-type Command \
-  --document-format JSON \
-  --content file://infra/aws-ssm/CASMS-ResetDemoData.json
-```
-
-To update an existing document version later, use `aws ssm update-document --document-version '$LATEST'` followed by `aws ssm update-document-default-version`.
+### Hardened Shell & Sanitization Guarantees (All 3 Documents)
+1. **Explicit Bash Execution:** Every document begins with:
+   ```bash
+   #!/usr/bin/env bash
+   if [ -z "${BASH_VERSION:-}" ]; then exec /usr/bin/env bash "$0" "$@"; fi
+   set -euo pipefail
+   ```
+   This guarantees Bash (`pipefail`, strict error handling) even if SSM Agent invokes the temp script via `/bin/sh` (`dash`) on Ubuntu.
+2. **Zero Parameter Injection:**
+   - `CASMS-ProvisionCleanCoreDemo` accepts ONLY `Mode` (`allowedValues: ["preflight", "init", "resume", "verify"]`).
+   - `CASMS-VerifyCleanCoreOnline` and `CASMS-ResetDemoData` accept **zero** parameters (`parameters: {}`), and contain **zero** `{{...}}` template tokens.
+3. **Dump Permission Enforcement:** Both `CASMS-ProvisionCleanCoreDemo` and `CASMS-ResetDemoData` verify `/var/lib/casms/baselines` is `0750` and `CASMS_DATA02_V43_2_1_FINAL.dump` is `0440` before running.
+4. **Sanitized Output:** None of the documents `cat`, `printenv`, or echo `.env`, DB passwords, JWT secrets, or signing keys.
+5. **Pre-Execution Bundle Check:** Documents verify `/home/ubuntu/casms/scripts/*.sh` exist before execution and fail closed with a clear message if the latest bundle has not been synced.
