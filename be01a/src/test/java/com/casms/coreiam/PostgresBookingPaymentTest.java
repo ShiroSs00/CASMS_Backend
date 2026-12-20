@@ -626,7 +626,6 @@ class PostgresBookingPaymentTest {
         clock.setFixed(Instant.parse("2027-05-01T05:00:00Z"));
         var fx = setupOpenCruise(2000000L, 4000000L, 500000L, 5, 10);
         var booker = identity("PASSENGER");
-        var linkedPax = identity("PASSENGER");
         var outsider = identity("PASSENGER");
         var ddl = new JdbcTemplate(flyway.getConfiguration().getDataSource());
 
@@ -650,32 +649,71 @@ class PostgresBookingPaymentTest {
                 Thread.currentThread().interrupt();
             }
         }));
-        assertThat(lockAcquired.await(10, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+        JsonNode whResp;
+        try {
+            assertThat(lockAcquired.await(10, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
 
-        long whId = Math.abs(UUID.randomUUID().getMostSignificantBits() % 1_000_000_000L);
-        var webhookFuture = CompletableFuture.supplyAsync(() -> {
-            try {
-                return expectWithHeader("POST", "/api/payments/sepay/webhook", null,
-                        Map.of("Authorization", "Apikey " + SEPAY_KEY),
-                        Map.of("id", whId, "accountNumber", TEST_ACCT, "content", lockRef,
-                                "transferType", "in", "transferAmount", lockAmt,
-                                "referenceCode", "FT-LOCK-" + whId, "currency", "VND"), 200);
-            } catch (Exception e) {
-                throw new RuntimeException(e);
+            long whId = Math.abs(UUID.randomUUID().getMostSignificantBits() % 1_000_000_000L);
+            var webhookFuture = CompletableFuture.supplyAsync(() -> {
+                try {
+                    return expectWithHeader("POST", "/api/payments/sepay/webhook", null,
+                            Map.of("Authorization", "Apikey " + SEPAY_KEY),
+                            Map.of("id", whId, "accountNumber", TEST_ACCT, "content", lockRef,
+                                    "transferType", "in", "transferAmount", lockAmt,
+                                    "referenceCode", "FT-LOCK-" + whId, "currency", "VND"), 200);
+                } catch (Exception e) {
+                    throw new RuntimeException(e);
+                }
+            });
+
+            // Deterministically wait until PostgreSQL reports the webhook backend blocked on the booking row lock
+            boolean waitingOnRowLock = false;
+            long waitEndNanos = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
+            while (System.nanoTime() < waitEndNanos) {
+                Long blocked = ddl.queryForObject("""
+                        SELECT count(*)
+                        FROM pg_locks l
+                        JOIN pg_stat_activity a ON a.pid = l.pid
+                        WHERE NOT l.granted
+                          AND a.wait_event_type = 'Lock'
+                          AND a.query LIKE '%FROM casms_core.booking WHERE id = % FOR UPDATE%'
+                        """, Long.class);
+                if (blocked != null && blocked > 0) {
+                    waitingOnRowLock = true;
+                    break;
+                }
+                Thread.sleep(25);
             }
-        });
-        Thread.sleep(350);
-        clock.setFixed(lockDeadline);
-        releaseLock.countDown();
-        holderFuture.join();
-        var whResp = webhookFuture.join();
+            assertThat(waitingOnRowLock)
+                    .as("Webhook transaction must be blocked on booking FOR UPDATE row lock before clock advances")
+                    .isTrue();
+
+            clock.setFixed(lockDeadline);
+            releaseLock.countDown();
+            holderFuture.get(15, java.util.concurrent.TimeUnit.SECONDS);
+            whResp = webhookFuture.get(15, java.util.concurrent.TimeUnit.SECONDS);
+        } finally {
+            releaseLock.countDown();
+            if (!holderFuture.isDone()) {
+                holderFuture.get(15, java.util.concurrent.TimeUnit.SECONDS);
+            }
+        }
         assertThat(whResp.path("processingStatus").asText()).isEqualTo("EXPIRED_OR_CANCELLED");
         var afterLock = expect("GET", "/api/bookings/" + lockBid, booker, null, 200);
         assertThat(afterLock.path("bookingStatus").asText()).isEqualTo("EXPIRED");
         assertThat(afterLock.path("paymentInstruction").isNull()).isTrue();
         bookingService.scheduledExpireHolds();
+        assertThat(jdbc.queryForObject(
+                "SELECT count(*) FROM casms_core.booking_room WHERE booking_id = ? AND allocation_status = 'RELEASED'",
+                Long.class, lockBid)).isEqualTo(1L);
+        assertThat(jdbc.queryForObject(
+                "SELECT count(*) FROM casms_core.passenger_entitlement WHERE booking_id = ?",
+                Long.class, lockBid)).isZero();
+        assertThat(jdbc.queryForObject(
+                "SELECT status FROM casms_core.payment_instruction WHERE booking_id = ?",
+                String.class, lockBid)).isEqualTo("EXPIRED");
 
-        // 2. Cancel BEFORE deadline succeeds (200 CANCELLED), clearing paymentInstruction & allowedActions
+        // 2. Cancel BEFORE deadline succeeds (200 CANCELLED), clearing paymentInstruction, allowedActions & releasing cabin
         clock.setFixed(Instant.parse("2027-05-01T06:00:00Z"));
         var bCancel = expect("POST", "/api/bookings", booker, Map.of(
                 "cruiseId", fx.cruiseId().toString(), "servicePackageId", fx.packageId().toString(),
@@ -688,6 +726,12 @@ class PostgresBookingPaymentTest {
         assertThat(cancelled.path("bookingStatus").asText()).isEqualTo("CANCELLED");
         assertThat(cancelled.path("paymentInstruction").isNull()).isTrue();
         assertThat(cancelled.path("allowedActions").isEmpty()).isTrue();
+        assertThat(jdbc.queryForObject(
+                "SELECT count(*) FROM casms_core.booking_room WHERE booking_id = ? AND allocation_status = 'RELEASED'",
+                Long.class, UUID.fromString(cancelBid))).isEqualTo(1L);
+        assertThat(jdbc.queryForObject(
+                "SELECT count(*) FROM casms_core.passenger_entitlement WHERE booking_id = ?",
+                Long.class, UUID.fromString(cancelBid))).isZero();
 
         // 3. QR access matrix: booker / linked passenger / managed companion / outsider / COMPLETED cruise
         clock.setFixed(Instant.parse("2027-05-01T07:00:00Z"));
@@ -725,7 +769,8 @@ class PostgresBookingPaymentTest {
                 "SELECT link_status FROM casms_core.booking_passenger_account_link WHERE booking_passenger_id = ? AND linked_user_id = ?",
                 String.class, adultPaxId, linkedActor.id())).isEqualTo("PENDING_VERIFICATION");
         expect("POST", "/api/bookings/" + qrBid + "/passengers/" + adultPaxId + "/qr", linkedActor, null, 403);
-        // Activate claim link in test fixture to verify linked passenger QR access
+        // SQL regression fixture ONLY (distinct from real SMS/OTP claim E2E, which requires an active OTP provider):
+        // promote link_status to ACTIVE to verify linked-passenger QR access authorization matrix.
         ddl.update("UPDATE casms_core.booking_passenger_account_link SET link_status = 'ACTIVE' WHERE booking_passenger_id = ? AND linked_user_id = ?",
                 adultPaxId, linkedActor.id());
 
