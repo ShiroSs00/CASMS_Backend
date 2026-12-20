@@ -39,7 +39,7 @@
     - **Unconfirmed Hypothesis (Requires AWS CodeDeploy Logs):** Because GitHub OIDC (`CASMS-GitHub-DemoOps-Role`) does not have `codedeploy:*`, `codepipeline:*`, or `AWS-RunShellScript` read access, the exact failed lifecycle event (e.g., `Install` file-exists conflict vs `AfterInstall` script failure) and whether CodeDeploy performed an automatic rollback to a prior Legacy revision (`77950733`) **cannot be confirmed until AWS Owner provides sanitized CodeDeploy logs** (see `P04_CODEDEPLOY_ROOT_CAUSE.md` and `P04_AWS_REQUIRED_ACTIONS.md`).
 
 ## 4. Required AWS Owner Action to Unblock `P04_R01_ONLINE_RUNTIME_VERIFIED`
-See `P04_AWS_REQUIRED_ACTIONS.md` for the single consolidated read-only log request. Do NOT blindly apply `file_exists_behavior: OVERWRITE` or manually edit `/home/ubuntu/casms/docker-compose.yml` before confirming the exact failed CodeDeploy lifecycle event.
+Attach the single minimal read-only IAM policy `be01a/artifacts/P04-RELEASE/P04_AWS_DIAGNOSTICS_PERMISSION_REQUIRED.json` to `CASMS-GitHub-DemoOps-Role` (see `P04_GITHUB_ACTIONS_DIAGNOSTICS_REPORT.md` — empirically proven via `Diagnose AWS Deployment` run `50620272537`). Once attached, GitHub Actions will autonomously retrieve the CodePipeline/CodeDeploy failure details without manual log collection. Do NOT blindly apply `file_exists_behavior: OVERWRITE` or manually edit `/home/ubuntu/casms/docker-compose.yml` before confirming the exact failed CodeDeploy lifecycle event.
 
 ## 5. Gate Status
 - `P04_R01_MAIN_CI_PASS`: **PASS**

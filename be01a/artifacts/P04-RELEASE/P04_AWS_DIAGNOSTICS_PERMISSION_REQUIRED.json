@@ -1,0 +1,35 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "CasmsDemoCodePipelineReadOnly",
+      "Effect": "Allow",
+      "Action": [
+        "codepipeline:ListPipelines",
+        "codepipeline:GetPipeline",
+        "codepipeline:ListPipelineExecutions",
+        "codepipeline:GetPipelineExecution",
+        "codepipeline:ListActionExecutions"
+      ],
+      "Resource": [
+        "arn:aws:codepipeline:ap-southeast-1:759262713060:*"
+      ]
+    },
+    {
+      "Sid": "CasmsDemoCodeDeployReadOnly",
+      "Effect": "Allow",
+      "Action": [
+        "codedeploy:ListApplications",
+        "codedeploy:ListDeploymentGroups",
+        "codedeploy:GetDeploymentGroup",
+        "codedeploy:ListDeployments",
+        "codedeploy:GetDeployment",
+        "codedeploy:GetDeploymentInstance"
+      ],
+      "Resource": [
+        "arn:aws:codedeploy:ap-southeast-1:759262713060:application:*",
+        "arn:aws:codedeploy:ap-southeast-1:759262713060:deploymentgroup:*/*"
+      ]
+    }
+  ]
+}
