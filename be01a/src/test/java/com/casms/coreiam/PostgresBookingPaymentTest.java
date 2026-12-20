@@ -669,7 +669,7 @@ class PostgresBookingPaymentTest {
         releaseLock.countDown();
         holderFuture.join();
         var whResp = webhookFuture.join();
-        assertThat(whResp.path("processingStatus").asText()).isNotEqualTo("CONFIRMED");
+        assertThat(whResp.path("processingStatus").asText()).isEqualTo("EXPIRED_OR_CANCELLED");
         var afterLock = expect("GET", "/api/bookings/" + lockBid, booker, null, 200);
         assertThat(afterLock.path("bookingStatus").asText()).isEqualTo("EXPIRED");
         assertThat(afterLock.path("paymentInstruction").isNull()).isTrue();
@@ -705,7 +705,7 @@ class PostgresBookingPaymentTest {
                 Map.of("id", payWhId, "accountNumber", TEST_ACCT, "content", qrRef,
                         "transferType", "in", "transferAmount", qrAmt,
                         "referenceCode", "FT-QR-" + payWhId, "currency", "VND"), 200);
-        assertThat(paidWh.path("processingStatus").asText()).isEqualTo("CONFIRMED");
+        assertThat(paidWh.path("processingStatus").asText()).isEqualTo("MATCHED_CONFIRMED");
 
         UUID adultPaxId = jdbc.queryForObject(
                 "SELECT id FROM casms_core.booking_passenger WHERE booking_id = ? AND full_name = 'Linked Adult'", UUID.class, qrBid);
