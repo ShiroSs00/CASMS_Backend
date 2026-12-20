@@ -691,8 +691,15 @@ class PostgresBookingPaymentTest {
 
         // 3. QR access matrix: booker / linked passenger / managed companion / outsider / COMPLETED cruise
         clock.setFixed(Instant.parse("2027-05-01T07:00:00Z"));
-        String linkedPhone = "+84912" + String.format("%06d", Math.abs(linkedPax.id().hashCode() % 1_000_000));
-        ddl.update("UPDATE casms_core.app_user SET phone_e164 = ? WHERE id = ?", linkedPhone, linkedPax.id());
+        String rand4 = String.format("%04d", Math.abs(UUID.randomUUID().hashCode() % 10000));
+        String linkedPhone = "091200" + rand4;
+        var regLinked = expect("POST", "/api/auth/register-phone", null, Map.of(
+                "phone", linkedPhone, "password", PASSWORD, "fullName", "Linked Adult",
+                "dateOfBirth", "1992-03-10", "nationality", "VN"), 201);
+        UUID linkedUserId = UUID.fromString(regLinked.path("userId").asText());
+        String linkedJwt = expect("POST", "/api/auth/login", null, Map.of("username", linkedPhone, "password", PASSWORD), 200)
+                .path("accessToken").asText();
+        Actor linkedActor = new Actor(linkedUserId, linkedJwt);
         var bQr = expect("POST", "/api/bookings", booker, Map.of(
                 "cruiseId", fx.cruiseId().toString(), "servicePackageId", fx.packageId().toString(),
                 "rooms", List.of(Map.of("cruiseCabinId", fx.dlxCabin1().toString(), "passengers", List.of(
@@ -713,10 +720,10 @@ class PostgresBookingPaymentTest {
                 "SELECT id FROM casms_core.booking_passenger WHERE booking_id = ? AND full_name = 'Linked Adult'", UUID.class, qrBid);
         UUID childPaxId = jdbc.queryForObject(
                 "SELECT id FROM casms_core.booking_passenger WHERE booking_id = ? AND full_name = 'Managed Child'", UUID.class, qrBid);
-        // Verify PassengerIdentityService linked adult passenger row to linkedPax automatically via phone_e164
+        // Verify PassengerIdentityService linked adult passenger row to linkedActor automatically via phone
         assertThat(jdbc.queryForObject(
                 "SELECT count(*) FROM casms_core.booking_passenger_account_link WHERE booking_passenger_id = ? AND linked_user_id = ? AND link_status = 'ACTIVE'",
-                Long.class, adultPaxId, linkedPax.id())).isEqualTo(1L);
+                Long.class, adultPaxId, linkedActor.id())).isEqualTo(1L);
 
         // Booker can issue QR for both linked adult and managed companion
         assertThat(expect("POST", "/api/bookings/" + qrBid + "/passengers/" + adultPaxId + "/qr", booker, null, 201)
@@ -725,9 +732,9 @@ class PostgresBookingPaymentTest {
                 .path("qrToken").asText()).isNotBlank();
 
         // Linked passenger can issue QR for OWN row, but NOT for managed child row (403)
-        assertThat(expect("POST", "/api/bookings/" + qrBid + "/passengers/" + adultPaxId + "/qr", linkedPax, null, 201)
+        assertThat(expect("POST", "/api/bookings/" + qrBid + "/passengers/" + adultPaxId + "/qr", linkedActor, null, 201)
                 .path("qrToken").asText()).isNotBlank();
-        expect("POST", "/api/bookings/" + qrBid + "/passengers/" + childPaxId + "/qr", linkedPax, null, 403);
+        expect("POST", "/api/bookings/" + qrBid + "/passengers/" + childPaxId + "/qr", linkedActor, null, 403);
 
         // Outsider is blocked (403) on both rows
         expect("POST", "/api/bookings/" + qrBid + "/passengers/" + adultPaxId + "/qr", outsider, null, 403);
