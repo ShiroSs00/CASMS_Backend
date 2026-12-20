@@ -118,6 +118,7 @@ class PostgresBookingPaymentTest {
         var confirmed = expect("GET", "/api/bookings/" + bookingId, paxA, null, 200);
         assertThat(confirmed.path("bookingStatus").asText()).isEqualTo("CONFIRMED");
         assertThat(confirmed.path("paymentStatus").asText()).isEqualTo("PAID");
+        assertThat(confirmed.path("paymentInstruction").isNull()).isTrue();
 
         // 5 passengers * (1 commercial offering + 1 SHIP_INCLUDED offering) = 10 entitlements exact!
         var entitlements = expect("GET", "/api/bookings/" + bookingId + "/entitlements", paxA, null, 200);
@@ -527,6 +528,276 @@ class PostgresBookingPaymentTest {
         }
         return new CruiseFixture(cruiseId, UUID.fromString(pkg.path("id").asText()), stdType, stdCab, dlxCab,
                 ops1, ops2, supplierA, supplierB);
+    }
+
+    @Test
+    void p04ContactIntentAndHoldDeadline() throws Exception {
+        clock.setFixed(Instant.parse("2027-05-01T05:00:00Z"));
+        var fx = setupOpenCruise(2000000L, 4000000L, 500000L, 5, 10);
+        var booker = identity("PASSENGER");
+        var outsider = identity("PASSENGER");
+        var person = new java.util.LinkedHashMap<String, Object>(pax("P04 Passenger"));
+        person.put("identityDocumentType", "PASSPORT");
+        person.put("identityDocumentNumber", "P04-TEST-001");
+        person.put("contactPhone", "0912345678");
+        var request = new java.util.LinkedHashMap<String, Object>();
+        request.put("cruiseId", fx.cruiseId().toString());
+        request.put("servicePackageId", fx.packageId().toString());
+        request.put("bookerContactEmail", "checkout@example.invalid");
+        request.put("rooms", List.of(Map.of("cruiseCabinId", fx.stdCabin1().toString(),
+                "passengers", List.of(person))));
+        var header = Map.of("Idempotency-Key", "p04-" + UUID.randomUUID());
+        Object originalDob = person.put("dateOfBirth", "2099-01-01");
+        var invalid = expectWithHeader("POST", "/api/bookings", booker, header, request, 400);
+        assertThat(invalid.path("code").asText()).isEqualTo("PASSENGER_INVALID");
+        assertThat(invalid.path("field").asText()).isEqualTo("rooms[0].passengers[0].dateOfBirth");
+        person.put("dateOfBirth", originalDob);
+        var booking = expectWithHeader("POST", "/api/bookings", booker, header, request, 201);
+        String id = booking.path("id").asText();
+        UUID bid = UUID.fromString(id);
+        assertThat(expectWithHeader("POST", "/api/bookings", booker, header, request, 201)
+                .path("id").asText()).isEqualTo(id);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM casms_core.payment_instruction WHERE booking_id = ?", Long.class, bid)).isEqualTo(1L);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM casms_core.booking_room WHERE booking_id = ?", Long.class, bid)).isEqualTo(1L);
+
+        request.put("bookerContactEmail", "different@example.invalid");
+        assertThat(expectWithHeader("POST", "/api/bookings", booker, header, request, 409)
+                .path("code").asText()).isEqualTo("IDEMPOTENCY_CONFLICT");
+        request.put("bookerContactEmail", "checkout@example.invalid");
+
+        for (String key : List.of("contactPhone", "identityDocumentType", "identityDocumentNumber")) {
+            Object previous = person.get(key);
+            person.put(key, "contactPhone".equals(key) ? "0987654321" : "DIFFERENT");
+            assertThat(expectWithHeader("POST", "/api/bookings", booker, header, request, 409)
+                    .path("code").asText()).isEqualTo("IDEMPOTENCY_CONFLICT");
+            person.put(key, previous);
+        }
+        // Same normalized phone/email must remain an exact replay.
+        person.put("contactPhone", "+84912345678");
+        request.put("bookerContactEmail", " CHECKOUT@example.invalid ");
+        assertThat(expectWithHeader("POST", "/api/bookings", booker, header, request, 201)
+                .path("id").asText()).isEqualTo(id);
+
+        // A null legacy fingerprint has to compare the persisted intent, not blindly replay.
+        // Only test data in this integration database is modified.
+        var ddl = new JdbcTemplate(flyway.getConfiguration().getDataSource());
+        ddl.update("UPDATE casms_core.booking SET request_fingerprint = NULL WHERE id = ?", bid);
+        assertThat(expectWithHeader("POST", "/api/bookings", booker, header, request, 201)
+                .path("id").asText()).isEqualTo(id);
+        person.put("identityDocumentNumber", "P04-CHANGED");
+        assertThat(expectWithHeader("POST", "/api/bookings", booker, header, request, 409)
+                .path("code").asText()).isEqualTo("IDEMPOTENCY_CONFLICT");
+        person.put("identityDocumentNumber", "P04-TEST-001");
+
+        // A competing multi-room request must not reserve the other available cabin.
+        var competing = Map.of("cruiseId", fx.cruiseId().toString(),
+                "servicePackageId", fx.packageId().toString(), "rooms", List.of(
+                Map.of("cruiseCabinId", fx.dlxCabin1().toString(), "passengers", List.of(pax("Other A"))),
+                Map.of("cruiseCabinId", fx.stdCabin1().toString(), "passengers", List.of(pax("Other B")))));
+        assertThat(expect("POST", "/api/bookings", outsider, competing, 409)
+                .path("code").asText()).isEqualTo("CABIN_UNAVAILABLE");
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM casms_core.booking_room WHERE cruise_cabin_id = ? AND allocation_status = 'HELD'", Long.class, fx.dlxCabin1())).isZero();
+
+        Instant deadline = Instant.parse(booking.path("holdExpiresAt").asText());
+        clock.setFixed(deadline.minusSeconds(1));
+        var before = expect("GET", "/api/bookings/" + id, booker, null, 200);
+        assertThat(before.path("allowedActions").toString()).contains("PAY");
+        assertThat(before.path("paymentInstruction").isObject()).isTrue();
+
+        clock.setFixed(deadline);
+        var at = expect("GET", "/api/bookings/" + id, booker, null, 200);
+        assertThat(at.path("bookingStatus").asText()).isEqualTo("EXPIRED");
+        assertThat(at.path("allowedActions").isEmpty()).isTrue();
+        assertThat(at.path("paymentInstruction").isNull()).isTrue();
+        assertThat(expect("POST", "/api/bookings/" + id + "/cancel", booker,
+                Map.of("revision", at.path("revision").asLong()), 409).path("code").asText()).isEqualTo("HOLD_EXPIRED");
+        assertThat(expect("GET", "/api/bookings/me?bookingStatus=EXPIRED", booker, null, 200).size()).isEqualTo(1);
+        clock.setFixed(deadline.plusSeconds(1));
+        assertThat(expect("GET", "/api/bookings/" + id, booker, null, 200)
+                .path("paymentInstruction").isNull()).isTrue();
+        assertThat(expectWithHeader("POST", "/api/bookings", booker, header, request, 201)
+                .path("id").asText()).isEqualTo(id);
+        bookingService.scheduledExpireHolds();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM casms_core.booking_room WHERE booking_id = ? AND allocation_status = 'RELEASED'", Long.class, bid)).isEqualTo(1L);
+    }
+
+    @Test
+    void webhookLockAcrossDeadlineCancelVsExpiryAndQrAccessMatrix() throws Exception {
+        clock.setFixed(Instant.parse("2027-05-01T05:00:00Z"));
+        var fx = setupOpenCruise(2000000L, 4000000L, 500000L, 5, 10);
+        var booker = identity("PASSENGER");
+        var outsider = identity("PASSENGER");
+        var ddl = new JdbcTemplate(flyway.getConfiguration().getDataSource());
+
+        // 1. Webhook awaiting booking row lock across holdExpiresAt deadline must sample time AFTER lock
+        var bLock = expect("POST", "/api/bookings", booker, Map.of(
+                "cruiseId", fx.cruiseId().toString(), "servicePackageId", fx.packageId().toString(),
+                "rooms", List.of(Map.of("cruiseCabinId", fx.stdCabin1().toString(), "passengers", List.of(pax("Lock Guest"))))), 201);
+        UUID lockBid = UUID.fromString(bLock.path("id").asText());
+        String lockRef = bLock.path("paymentReference").asText();
+        long lockAmt = bLock.path("totalAmountVnd").asLong();
+        Instant lockDeadline = Instant.parse(bLock.path("holdExpiresAt").asText());
+
+        var lockAcquired = new java.util.concurrent.CountDownLatch(1);
+        var releaseLock = new java.util.concurrent.CountDownLatch(1);
+        var holderPid = new java.util.concurrent.atomic.AtomicInteger();
+        var holderFuture = CompletableFuture.runAsync(() -> new TransactionTemplate(transactions).executeWithoutResult(tx -> {
+            holderPid.set(jdbc.queryForObject("SELECT pg_backend_pid()", Integer.class));
+            jdbc.queryForObject("SELECT id FROM casms_core.booking WHERE id = ? FOR UPDATE", UUID.class, lockBid);
+            lockAcquired.countDown();
+            try {
+                releaseLock.await(15, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }));
+        JsonNode whResp;
+        try {
+            assertThat(lockAcquired.await(10, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+
+            long whId = Math.abs(UUID.randomUUID().getMostSignificantBits() % 1_000_000_000L);
+            var webhookFuture = CompletableFuture.supplyAsync(() -> {
+                try {
+                    return expectWithHeader("POST", "/api/payments/sepay/webhook", null,
+                            Map.of("Authorization", "Apikey " + SEPAY_KEY),
+                            Map.of("id", whId, "accountNumber", TEST_ACCT, "content", lockRef,
+                                    "transferType", "in", "transferAmount", lockAmt,
+                                    "referenceCode", "FT-LOCK-" + whId, "currency", "VND"), 200);
+                } catch (Exception e) {
+                    throw new RuntimeException(e);
+                }
+            });
+
+            // Deterministically wait until PostgreSQL's lock graph reports the webhook session blocked by holderPid
+            boolean waitingOnRowLock = false;
+            long waitEndNanos = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
+            while (System.nanoTime() < waitEndNanos) {
+                Integer blocked = jdbc.queryForObject(
+                        "SELECT count(*) FROM pg_stat_activity WHERE pid <> ? AND ? = ANY(pg_blocking_pids(pid))",
+                        Integer.class, holderPid.get(), holderPid.get());
+                if (blocked != null && blocked > 0) {
+                    waitingOnRowLock = true;
+                    break;
+                }
+                Thread.sleep(25);
+            }
+            assertThat(waitingOnRowLock)
+                    .as("Webhook transaction must be blocked on booking FOR UPDATE row lock before clock advances")
+                    .isTrue();
+
+            clock.setFixed(lockDeadline);
+            releaseLock.countDown();
+            holderFuture.get(15, java.util.concurrent.TimeUnit.SECONDS);
+            whResp = webhookFuture.get(15, java.util.concurrent.TimeUnit.SECONDS);
+        } finally {
+            releaseLock.countDown();
+            if (!holderFuture.isDone()) {
+                holderFuture.get(15, java.util.concurrent.TimeUnit.SECONDS);
+            }
+        }
+        assertThat(whResp.path("processingStatus").asText()).isEqualTo("EXPIRED_OR_CANCELLED");
+        var afterLock = expect("GET", "/api/bookings/" + lockBid, booker, null, 200);
+        assertThat(afterLock.path("bookingStatus").asText()).isEqualTo("EXPIRED");
+        assertThat(afterLock.path("paymentInstruction").isNull()).isTrue();
+        bookingService.scheduledExpireHolds();
+        assertThat(jdbc.queryForObject(
+                "SELECT count(*) FROM casms_core.booking_room WHERE booking_id = ? AND allocation_status = 'RELEASED'",
+                Long.class, lockBid)).isEqualTo(1L);
+        assertThat(jdbc.queryForObject(
+                "SELECT count(*) FROM casms_core.passenger_entitlement WHERE booking_id = ?",
+                Long.class, lockBid)).isZero();
+        assertThat(jdbc.queryForObject(
+                "SELECT status FROM casms_core.payment_instruction WHERE booking_id = ?",
+                String.class, lockBid)).isEqualTo("EXPIRED");
+
+        // 2. Cancel BEFORE deadline succeeds (200 CANCELLED), clearing paymentInstruction, allowedActions & releasing cabin
+        clock.setFixed(Instant.parse("2027-05-01T06:00:00Z"));
+        var bCancel = expect("POST", "/api/bookings", booker, Map.of(
+                "cruiseId", fx.cruiseId().toString(), "servicePackageId", fx.packageId().toString(),
+                "rooms", List.of(Map.of("cruiseCabinId", fx.stdCabin1().toString(), "passengers", List.of(pax("Cancel Guest"))))), 201);
+        String cancelBid = bCancel.path("id").asText();
+        Instant cancelDeadline = Instant.parse(bCancel.path("holdExpiresAt").asText());
+        clock.setFixed(cancelDeadline.minusSeconds(1));
+        var cancelled = expect("POST", "/api/bookings/" + cancelBid + "/cancel", booker,
+                Map.of("revision", bCancel.path("revision").asLong(), "reason", "User changed mind"), 200);
+        assertThat(cancelled.path("bookingStatus").asText()).isEqualTo("CANCELLED");
+        assertThat(cancelled.path("paymentInstruction").isNull()).isTrue();
+        assertThat(cancelled.path("allowedActions").isEmpty()).isTrue();
+        assertThat(jdbc.queryForObject(
+                "SELECT count(*) FROM casms_core.booking_room WHERE booking_id = ? AND allocation_status = 'RELEASED'",
+                Long.class, UUID.fromString(cancelBid))).isEqualTo(1L);
+        assertThat(jdbc.queryForObject(
+                "SELECT count(*) FROM casms_core.passenger_entitlement WHERE booking_id = ?",
+                Long.class, UUID.fromString(cancelBid))).isZero();
+
+        // 3. QR access matrix: booker / linked passenger / managed companion / outsider / COMPLETED cruise
+        clock.setFixed(Instant.parse("2027-05-01T07:00:00Z"));
+        String rand4 = String.format("%04d", Math.abs(UUID.randomUUID().hashCode() % 10000));
+        String linkedPhone = "091200" + rand4;
+        var regLinked = expect("POST", "/api/auth/register-phone", null, Map.of(
+                "phone", linkedPhone, "password", PASSWORD, "fullName", "Linked Adult",
+                "dateOfBirth", "1992-03-10", "nationality", "VN"), 201);
+        UUID linkedUserId = UUID.fromString(regLinked.path("userId").asText());
+        String linkedJwt = expect("POST", "/api/auth/login", null, Map.of("username", linkedPhone, "password", PASSWORD), 200)
+                .path("accessToken").asText();
+        Actor linkedActor = new Actor(linkedUserId, linkedJwt);
+        var bQr = expect("POST", "/api/bookings", booker, Map.of(
+                "cruiseId", fx.cruiseId().toString(), "servicePackageId", fx.packageId().toString(),
+                "rooms", List.of(Map.of("cruiseCabinId", fx.dlxCabin1().toString(), "passengers", List.of(
+                        Map.of("fullName", "Linked Adult", "dateOfBirth", "1992-03-10", "nationality", "VN", "contactPhone", linkedPhone),
+                        Map.of("fullName", "Managed Child", "dateOfBirth", "2020-06-15", "nationality", "VN"))))), 201);
+        UUID qrBid = UUID.fromString(bQr.path("id").asText());
+        String qrRef = bQr.path("paymentReference").asText();
+        long qrAmt = bQr.path("totalAmountVnd").asLong();
+        long payWhId = Math.abs(UUID.randomUUID().getMostSignificantBits() % 1_000_000_000L);
+        var paidWh = expectWithHeader("POST", "/api/payments/sepay/webhook", null,
+                Map.of("Authorization", "Apikey " + SEPAY_KEY),
+                Map.of("id", payWhId, "accountNumber", TEST_ACCT, "content", qrRef,
+                        "transferType", "in", "transferAmount", qrAmt,
+                        "referenceCode", "FT-QR-" + payWhId, "currency", "VND"), 200);
+        assertThat(paidWh.path("processingStatus").asText()).isEqualTo("MATCHED_CONFIRMED");
+
+        UUID adultPaxId = jdbc.queryForObject(
+                "SELECT id FROM casms_core.booking_passenger WHERE booking_id = ? AND full_name = 'Linked Adult'", UUID.class, qrBid);
+        UUID childPaxId = jdbc.queryForObject(
+                "SELECT id FROM casms_core.booking_passenger WHERE booking_id = ? AND full_name = 'Managed Child'", UUID.class, qrBid);
+        // Returning passenger booked by another user starts as PENDING_VERIFICATION (cannot issue QR until claim is ACTIVE)
+        assertThat(jdbc.queryForObject(
+                "SELECT link_status FROM casms_core.booking_passenger_account_link WHERE booking_passenger_id = ? AND linked_user_id = ?",
+                String.class, adultPaxId, linkedActor.id())).isEqualTo("PENDING_VERIFICATION");
+        expect("POST", "/api/bookings/" + qrBid + "/passengers/" + adultPaxId + "/qr", linkedActor, null, 403);
+        // SQL regression fixture ONLY (distinct from real SMS/OTP claim E2E, which requires an active OTP provider):
+        // promote link_status to ACTIVE to verify linked-passenger QR access authorization matrix.
+        ddl.update("UPDATE casms_core.booking_passenger_account_link SET link_status = 'ACTIVE' WHERE booking_passenger_id = ? AND linked_user_id = ?",
+                adultPaxId, linkedActor.id());
+
+        // Booker can issue QR for both linked adult and managed companion
+        assertThat(expect("POST", "/api/bookings/" + qrBid + "/passengers/" + adultPaxId + "/qr", booker, null, 201)
+                .path("qrToken").asText()).isNotBlank();
+        assertThat(expect("POST", "/api/bookings/" + qrBid + "/passengers/" + childPaxId + "/qr", booker, null, 201)
+                .path("qrToken").asText()).isNotBlank();
+
+        // Linked passenger can issue QR for OWN row, but NOT for managed child row (403)
+        assertThat(expect("POST", "/api/bookings/" + qrBid + "/passengers/" + adultPaxId + "/qr", linkedActor, null, 201)
+                .path("qrToken").asText()).isNotBlank();
+        expect("POST", "/api/bookings/" + qrBid + "/passengers/" + childPaxId + "/qr", linkedActor, null, 403);
+
+        // Outsider is blocked (403) on both rows
+        expect("POST", "/api/bookings/" + qrBid + "/passengers/" + adultPaxId + "/qr", outsider, null, 403);
+        expect("POST", "/api/bookings/" + qrBid + "/passengers/" + childPaxId + "/qr", outsider, null, 403);
+
+        // Cancelled booking cannot issue QR (409 QR_UNAVAILABLE)
+        UUID cancelPaxId = jdbc.queryForObject(
+                "SELECT id FROM casms_core.booking_passenger WHERE booking_id = ?", UUID.class, UUID.fromString(cancelBid));
+        assertThat(expect("POST", "/api/bookings/" + cancelBid + "/passengers/" + cancelPaxId + "/qr", booker, null, 409)
+                .path("code").asText()).isEqualTo("QR_UNAVAILABLE");
+
+        // Completed cruise blocks new QR issuance (409 QR_UNAVAILABLE)
+        ddl.update("UPDATE casms_core.cruise SET status = 'COMPLETED' WHERE id = ?", fx.cruiseId());
+        assertThat(expect("POST", "/api/bookings/" + qrBid + "/passengers/" + adultPaxId + "/qr", booker, null, 409)
+                .path("code").asText()).isEqualTo("QR_UNAVAILABLE");
+        var completedDetail = expect("GET", "/api/bookings/" + qrBid, booker, null, 200);
+        assertThat(completedDetail.path("allowedActions").toString()).doesNotContain("ISSUE_QR");
     }
 
     private static Map<String, Object> pax(String name) {
