@@ -1,0 +1,230 @@
+name: Diagnose AWS Deployment
+
+on:
+  workflow_dispatch:
+    inputs:
+      include_ssm_check:
+        description: "Also invoke read-only custom SSM Document CASMS-VerifyCleanCoreOnline (never AWS-RunShellScript)"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  diagnose-aws-deployment:
+    name: Read-Only AWS CodePipeline, CodeDeploy & SSM Diagnostics
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: demo
+    steps:
+      - name: Verify demo environment OIDC configuration (fail-closed)
+        env:
+          AWS_ROLE_ARN: ${{ secrets.AWS_DEMO_PROVISION_ROLE_ARN }}
+          AWS_REGION: ${{ vars.AWS_REGION }}
+          DEMO_EC2_INSTANCE_ID: ${{ vars.DEMO_EC2_INSTANCE_ID }}
+        run: |
+          set -euo pipefail
+          MISSING=""
+          [ -z "${AWS_ROLE_ARN}" ] && MISSING="${MISSING} secrets.AWS_DEMO_PROVISION_ROLE_ARN"
+          [ -z "${AWS_REGION}" ] && MISSING="${MISSING} vars.AWS_REGION"
+          [ -z "${DEMO_EC2_INSTANCE_ID}" ] && MISSING="${MISSING} vars.DEMO_EC2_INSTANCE_ID"
+          if [ -n "${MISSING}" ]; then
+            echo "::error::ACCESS_REQUIRED: Missing GitHub Environment 'demo' configuration:${MISSING}"
+            exit 1
+          fi
+          if ! printf '%s' "${DEMO_EC2_INSTANCE_ID}" | grep -Eq '^i-[0-9a-f]{8,17}$'; then
+            echo "::error::Invalid DEMO_EC2_INSTANCE_ID format."
+            exit 1
+          fi
+
+      - name: Configure AWS credentials via GitHub OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEMO_PROVISION_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: casms-demo-diagnose-${{ github.run_id }}
+
+      - name: Verify STS Identity & Run Read-Only CodePipeline / CodeDeploy Diagnostics
+        env:
+          AWS_REGION: ${{ vars.AWS_REGION }}
+          DEMO_EC2_INSTANCE_ID: ${{ vars.DEMO_EC2_INSTANCE_ID }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, subprocess, sys
+
+          region = os.environ["AWS_REGION"]
+          instance_id = os.environ["DEMO_EC2_INSTANCE_ID"]
+          denied_actions = []
+          granted_actions = []
+          summary = ["## AWS Deployment Read-Only Diagnostics", ""]
+
+          def sanitize(text: str) -> str:
+              if not text:
+                  return ""
+              text = re.sub(r"(?i)(password|secret|token|apikey|api_key|authorization)\s*[:=]\s*\S+", r"\1=***REDACTED***", text)
+              return text.strip()
+
+          def aws_cli(action_label: str, args: list[str]):
+              cmd = ["aws", *args, "--region", region, "--output", "json"]
+              p = subprocess.run(cmd, capture_output=True, text=True)
+              if p.returncode == 0:
+                  granted_actions.append(action_label)
+                  try:
+                      return True, json.loads(p.stdout) if p.stdout.strip() else {}
+                  except json.JSONDecodeError:
+                      return True, {"raw": sanitize(p.stdout)}
+              err = sanitize(p.stderr or p.stdout)
+              if "AccessDenied" in err or "not authorized to perform" in err:
+                  denied_actions.append((action_label, err))
+                  print(f"[ACCESS_DENIED] {action_label}: {err}")
+              else:
+                  print(f"[CLI_ERROR] {action_label}: {err}")
+              return False, {"error": err}
+
+          # 1. STS Identity
+          ok, sts = aws_cli("sts:GetCallerIdentity", ["sts", "get-caller-identity"])
+          if ok:
+              print(f"[OK] STS Identity: Account={sts.get('Account')} Arn={sts.get('Arn')}")
+              summary.append(f"- **STS Arn:** `{sts.get('Arn')}` (Account `{sts.get('Account')}`, Region `{region}`)")
+          else:
+              summary.append(f"- **STS Identity:** FAILED (`{sts.get('error')}`)")
+
+          # 2. CodePipeline Read-Only
+          print("\n=== CodePipeline Read-Only Diagnostics ===")
+          summary.append("\n### CodePipeline")
+          ok_pl, pl_data = aws_cli("codepipeline:ListPipelines", ["codepipeline", "list-pipelines"])
+          if ok_pl:
+              pipelines = [p.get("name") for p in pl_data.get("pipelines", [])]
+              print(f"Pipelines found: {pipelines}")
+              summary.append(f"- **Pipelines:** `{pipelines}`")
+              for pname in pipelines:
+                  ok_g, p_def = aws_cli("codepipeline:GetPipeline", ["codepipeline", "get-pipeline", "--name", pname])
+                  ok_ex, ex_data = aws_cli("codepipeline:ListPipelineExecutions", ["codepipeline", "list-pipeline-executions", "--pipeline-name", pname, "--max-items", "5"])
+                  if ok_ex:
+                      execs = ex_data.get("pipelineExecutionSummaries", [])
+                      for ex in execs[:3]:
+                          eid = ex.get("pipelineExecutionId")
+                          revs = [
+                              f"{r.get('name')}:{r.get('revisionId')}"
+                              for r in ex.get("sourceRevisions", [])
+                          ]
+                          print(f"  Pipeline={pname} ExecutionId={eid} Status={ex.get('status')} Start={ex.get('startTime')} Revisions={revs}")
+                          summary.append(f"  - `{pname}` execution `{eid}`: **{ex.get('status')}** (`{revs}`)")
+                      if execs:
+                          latest_id = execs[0].get("pipelineExecutionId")
+                          aws_cli("codepipeline:GetPipelineExecution", ["codepipeline", "get-pipeline-execution", "--pipeline-name", pname, "--pipeline-execution-id", latest_id])
+                          ok_act, act_data = aws_cli("codepipeline:ListActionExecutions", ["codepipeline", "list-action-executions", "--pipeline-name", pname, "--filter", f"pipelineExecutionId={latest_id}"])
+                          if ok_act:
+                              for a in act_data.get("actionExecutionDetails", []):
+                                  err_det = a.get("output", {}).get("executionResult", {})
+                                  print(f"    Stage={a.get('stageName')} Action={a.get('actionName')} Status={a.get('status')} Summary={sanitize(str(err_det.get('externalExecutionSummary', '')))}")
+                                  summary.append(f"    - Stage `{a.get('stageName')}` / `{a.get('actionName')}`: **{a.get('status')}** — {sanitize(str(err_det.get('externalExecutionSummary', '')))}")
+          else:
+              summary.append(f"- **CodePipeline Access:** `ACCESS_DENIED` (`codepipeline:ListPipelines`)")
+
+          # 3. CodeDeploy Read-Only
+          print("\n=== CodeDeploy Read-Only Diagnostics ===")
+          summary.append("\n### CodeDeploy")
+          ok_cd, apps_data = aws_cli("codedeploy:ListApplications", ["deploy", "list-applications"])
+          if ok_cd:
+              apps = apps_data.get("applications", [])
+              print(f"Applications found: {apps}")
+              summary.append(f"- **Applications:** `{apps}`")
+              for app in apps:
+                  ok_dgs, dgs_data = aws_cli("codedeploy:ListDeploymentGroups", ["deploy", "list-deployment-groups", "--application-name", app])
+                  if not ok_dgs:
+                      continue
+                  for dg in dgs_data.get("deploymentGroups", []):
+                      ok_dg, dg_info = aws_cli("codedeploy:GetDeploymentGroup", ["deploy", "get-deployment-group", "--application-name", app, "--deployment-group-name", dg])
+                      if ok_dg:
+                          info = dg_info.get("deploymentGroupInfo", {})
+                          last_ok = info.get("lastSuccessfulDeployment", {})
+                          auto_rb = info.get("autoRollbackConfiguration", {})
+                          print(f"  App={app} Group={dg} LastSuccessful={last_ok.get('deploymentId')} Status={last_ok.get('status')} AutoRollback={auto_rb}")
+                          summary.append(f"- **{app} / {dg}:** LastSuccessful=`{last_ok.get('deploymentId')}` (`{last_ok.get('status')}`), AutoRollback=`{auto_rb}`")
+                      ok_deps, deps_data = aws_cli("codedeploy:ListDeployments", ["deploy", "list-deployments", "--application-name", app, "--deployment-group-name", dg, "--max-items", "5"])
+                      if not ok_deps:
+                          continue
+                      for dep_id in deps_data.get("deployments", [])[:4]:
+                          ok_dep, dep = aws_cli("codedeploy:GetDeployment", ["deploy", "get-deployment", "--deployment-id", dep_id])
+                          if ok_dep:
+                              di = dep.get("deploymentInfo", {})
+                              err_i = di.get("errorInformation", {})
+                              rb_i = di.get("rollbackInfo", {})
+                              rev = di.get("revision", {})
+                              print(f"    Deployment={dep_id} Status={di.get('status')} FileExists={di.get('fileExistsBehavior')} Creator={di.get('creator')} Error={err_i} Rollback={rb_i} Revision={rev}")
+                              summary.append(f"  - Deployment `{dep_id}`: **{di.get('status')}**, creator=`{di.get('creator')}`, fileExists=`{di.get('fileExistsBehavior')}`, error=`{sanitize(json.dumps(err_i))}`, rollback=`{sanitize(json.dumps(rb_i))}`")
+                          ok_inst, inst = aws_cli("codedeploy:GetDeploymentInstance", ["deploy", "get-deployment-instance", "--deployment-id", dep_id, "--instance-id", instance_id])
+                          if ok_inst:
+                              ii = inst.get("instanceSummary", {})
+                              for ev in ii.get("lifecycleEvents", []):
+                                  diag = ev.get("diagnostics", {})
+                                  if ev.get("status") != "Succeeded" or diag:
+                                      print(f"      Lifecycle={ev.get('lifecycleEventName')} Status={ev.get('status')} Diagnostics={sanitize(json.dumps(diag))}")
+                                      summary.append(f"    - Lifecycle `{ev.get('lifecycleEventName')}`: **{ev.get('status')}** — `{sanitize(json.dumps(diag))}`")
+          else:
+              summary.append(f"- **CodeDeploy Access:** `ACCESS_DENIED` (`codedeploy:ListApplications`)")
+
+          summary.append("\n### Permission Summary")
+          summary.append(f"- **Granted Actions Tested:** `{sorted(set(granted_actions))}`")
+          summary.append(f"- **Denied Actions Tested:** `{sorted(set(a for a, _ in denied_actions))}`")
+
+          print("\n=== Permission Summary ===")
+          print("GRANTED:", sorted(set(granted_actions)))
+          print("DENIED:", sorted(set(a for a, _ in denied_actions)))
+
+          sp = os.environ.get("GITHUB_STEP_SUMMARY")
+          if sp:
+              with open(sp, "a", encoding="utf-8") as f:
+                  f.write("\n".join(summary) + "\n")
+          PY
+
+      - name: Reuse Read-Only Custom SSM Document (CASMS-VerifyCleanCoreOnline)
+        if: inputs.include_ssm_check == true
+        env:
+          DEMO_EC2_INSTANCE_ID: ${{ vars.DEMO_EC2_INSTANCE_ID }}
+          SSM_DOCUMENT_NAME: CASMS-VerifyCleanCoreOnline
+        run: |
+          set -euo pipefail
+          if [ "${SSM_DOCUMENT_NAME}" != "CASMS-VerifyCleanCoreOnline" ] || [ "${SSM_DOCUMENT_NAME}" = "AWS-RunShellScript" ]; then
+            echo "::error::Refusing unapproved SSM document."
+            exit 1
+          fi
+          CMD_ID="$(aws ssm send-command \
+            --instance-ids "${DEMO_EC2_INSTANCE_ID}" \
+            --document-name "${SSM_DOCUMENT_NAME}" \
+            --timeout-seconds 60 \
+            --comment "CASMS read-only deployment diagnostics run ${GITHUB_RUN_ID}" \
+            --query 'Command.CommandId' \
+            --output text)"
+          echo "SSM_COMMAND_ID=${CMD_ID}"
+          for _ in $(seq 1 36); do
+            STATUS="$(aws ssm get-command-invocation --command-id "${CMD_ID}" --instance-id "${DEMO_EC2_INSTANCE_ID}" --query 'Status' --output text 2>/dev/null || echo Pending)"
+            case "${STATUS}" in
+              Success|Failed|Cancelled|TimedOut|DeliveryTimedOut|ExecutionTimedOut)
+                echo "SSM_STATUS=${STATUS}"
+                echo "=== SSM Sanitized STDOUT ==="
+                aws ssm get-command-invocation --command-id "${CMD_ID}" --instance-id "${DEMO_EC2_INSTANCE_ID}" --query 'StandardOutputContent' --output text \
+                  | sed -E 's/([Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Ss][Ee][Cc][Rr][Ee][Tt]|[Tt][Oo][Kk][Ee][Nn]|[Kk][Ee][Yy])=[^[:space:]]+/\1=***REDACTED***/g' || true
+                echo "=== SSM Sanitized STDERR ==="
+                aws ssm get-command-invocation --command-id "${CMD_ID}" --instance-id "${DEMO_EC2_INSTANCE_ID}" --query 'StandardErrorContent' --output text \
+                  | sed -E 's/([Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Ss][Ee][Cc][Rr][Ee][Tt]|[Tt][Oo][Kk][Ee][Nn]|[Kk][Ee][Yy])=[^[:space:]]+/\1=***REDACTED***/g' || true
+                {
+                  echo ""
+                  echo "### SSM Read-Only Verification (\`${SSM_DOCUMENT_NAME}\`)"
+                  echo "- **SSM Command ID:** \`${CMD_ID}\`"
+                  echo "- **SSM Status:** \`${STATUS}\`"
+                } >> "${GITHUB_STEP_SUMMARY}"
+                exit 0
+                ;;
+              *)
+                sleep 10
+                ;;
+            esac
+          done
+          echo "SSM_STATUS=POLL_TIMEOUT"
+          exit 0
