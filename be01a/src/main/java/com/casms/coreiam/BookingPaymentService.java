@@ -93,7 +93,7 @@ class BookingPaymentService {
         Instant now = clock.now();
         boolean sellable = isCruiseSellable(cruise, now);
         if (!sellable) {
-            throw error(CONFLICT);
+            throw new BookingRuleViolation(CONFLICT, "SALE_UNAVAILABLE");
         }
 
         var pkg = loadActivePackageForCruise(cruiseId, req.servicePackageId());
@@ -104,7 +104,8 @@ class BookingPaymentService {
         long roomTotal = 0L;
         int totalPax = 0;
 
-        for (QuoteRoomSelection sel : req.rooms()) {
+        for (int roomIndex = 0; roomIndex < req.rooms().size(); roomIndex++) {
+            QuoteRoomSelection sel = req.rooms().get(roomIndex);
             if (sel == null || sel.cruiseCabinId() == null || sel.passengerCount() == null || sel.passengerCount() <= 0) {
                 throw error(BAD_REQUEST);
             }
@@ -115,10 +116,12 @@ class BookingPaymentService {
             int minOcc = integer(cab, "min_occupancy");
             int maxOcc = integer(cab, "max_occupancy");
             if (sel.passengerCount() < minOcc || sel.passengerCount() > maxOcc) {
-                throw error(UNPROCESSABLE_ENTITY);
+                throw new BookingRuleViolation(UNPROCESSABLE_ENTITY, "ROOM_OCCUPANCY_INVALID",
+                        "rooms[" + roomIndex + "].passengerCount");
             }
             if (!isCabinAvailable(sel.cruiseCabinId())) {
-                throw error(CONFLICT);
+                throw new BookingRuleViolation(CONFLICT, "CABIN_UNAVAILABLE",
+                        "rooms[" + roomIndex + "].cruiseCabinId");
             }
             long price = requiredPositiveLong(cab.get("room_price_vnd"));
             roomTotal = Math.addExact(roomTotal, price);
@@ -150,7 +153,8 @@ class BookingPaymentService {
             throw error(BAD_REQUEST);
         }
         String normIdem = (idempotencyKey == null || idempotencyKey.isBlank()) ? null : idempotencyKey.trim();
-        String reqFingerprint = computeBookingFingerprint(req);
+        if (normIdem != null && normIdem.length() > 120) throw error(BAD_REQUEST);
+        String reqFingerprint = BookingPayload.fingerprint(req);
         if (normIdem != null) {
             // P04-06: Serialize concurrent retries for the same (booker, idempotency_key) BEFORE cruise lock (zero deadlock!)
             store.jdbc.queryForObject(
@@ -162,14 +166,18 @@ class BookingPaymentService {
                     """, actor.id(), normIdem);
             if (!existing.isEmpty()) {
                 String existingFp = string(existing.getFirst(), "request_fingerprint");
-                if (existingFp != null && !existingFp.equals(reqFingerprint)) {
-                    throw error(CONFLICT); // Same Idempotency-Key with different payload!
+                UUID existingId = uuid(existing.getFirst(), "id");
+                // Old hashes omitted contact fields. Never accept a mismatching/absent
+                // legacy fingerprint without proving equality with the persisted intent.
+                boolean legacy = existingFp == null || existingFp.matches("[0-9a-fA-F]{64}");
+                if (!reqFingerprint.equals(existingFp) && (!legacy || !storedIntentMatches(existingId, reqFingerprint))) {
+                    throw new BookingRuleViolation(CONFLICT, "IDEMPOTENCY_CONFLICT");
                 }
-                return loadBookingDetail(uuid(existing.getFirst(), "id"), true);
+                return loadBookingDetail(existingId, true);
             }
         }
         if (!isPaymentInfrastructureReady()) {
-            throw error(SERVICE_UNAVAILABLE);
+            throw new BookingRuleViolation(SERVICE_UNAVAILABLE, "PAYMENT_UNAVAILABLE");
         }
 
         UUID cruiseId = req.cruiseId();
@@ -181,7 +189,7 @@ class BookingPaymentService {
         var cruise = store.one("SELECT * FROM casms_core.cruise WHERE id = ?", cruiseId);
         Instant now = clock.now();
         if (!isCruiseSellable(cruise, now)) {
-            throw error(CONFLICT);
+            throw new BookingRuleViolation(CONFLICT, "SALE_UNAVAILABLE");
         }
 
         var pkg = loadActivePackageForCruise(cruiseId, req.servicePackageId());
@@ -217,19 +225,23 @@ class BookingPaymentService {
 
         long roomTotal = 0L;
         int totalPax = 0;
-        for (BookingRoomRequest r : req.rooms()) {
+        for (int roomIndex = 0; roomIndex < req.rooms().size(); roomIndex++) {
+            BookingRoomRequest r = req.rooms().get(roomIndex);
             var cab = lockedCabins.get(r.cruiseCabinId());
             int minOcc = integer(cab, "min_occupancy");
             int maxOcc = integer(cab, "max_occupancy");
             int paxInRoom = r.passengers().size();
             if (paxInRoom < minOcc || paxInRoom > maxOcc) {
-                throw error(UNPROCESSABLE_ENTITY);
+                throw new BookingRuleViolation(UNPROCESSABLE_ENTITY, "ROOM_OCCUPANCY_INVALID",
+                        "rooms[" + roomIndex + "].passengers");
             }
             if (!isCabinAvailable(r.cruiseCabinId())) {
-                throw error(CONFLICT);
+                throw new BookingRuleViolation(CONFLICT, "CABIN_UNAVAILABLE",
+                        "rooms[" + roomIndex + "].cruiseCabinId");
             }
-            for (PassengerInput p : r.passengers()) {
-                validatePassenger(p);
+            for (int paxIndex = 0; paxIndex < r.passengers().size(); paxIndex++) {
+                BookingPayload.validatePassenger(r.passengers().get(paxIndex),
+                        LocalDate.ofInstant(now, VN_ZONE), "rooms[" + roomIndex + "].passengers[" + paxIndex + "]");
             }
             roomTotal = Math.addExact(roomTotal, requiredPositiveLong(cab.get("room_price_vnd")));
             totalPax += paxInRoom;
@@ -246,7 +258,7 @@ class BookingPaymentService {
         String bookingCode = "BK-" + shortHex;
         String paymentRef = "CASMS" + shortHex;
 
-        String bookerEmail = PhoneNormalizer.normalizeEmailOptional(req.bookerContactEmail());
+        String bookerEmail = BookingPayload.email(req.bookerContactEmail());
         try {
             store.jdbc.update("""
                     INSERT INTO casms_core.booking(
@@ -287,7 +299,7 @@ class BookingPaymentService {
                             p.fullName().trim(), Date.valueOf(p.dateOfBirth()),
                             p.nationality().trim().toUpperCase(Locale.ROOT),
                             trimOrNull(p.identityDocumentType()), trimOrNull(p.identityDocumentNumber()),
-                            trimOrNull(p.contactPhone()));
+                            BookingPayload.phone(p.contactPhone()));
                 }
             }
 
@@ -375,8 +387,12 @@ class BookingPaymentService {
                 """);
         List<Object> params = new ArrayList<>();
         params.add(actor.id());
+        Instant readAt = clock.now();
         if (bookingStatus != null) {
-            sql.append(" AND b.booking_status = ?");
+            // Effective status and list filters use the same deadline, without writing on read.
+            sql.append(" AND (CASE WHEN b.booking_status = 'PENDING_PAYMENT' AND b.hold_expires_at <= ? "
+                    + "THEN 'EXPIRED' ELSE b.booking_status END) = ?");
+            params.add(Timestamp.from(readAt));
             params.add(bookingStatus.name());
         }
         if (paymentStatus != null) {
@@ -404,7 +420,7 @@ class BookingPaymentService {
             params.add(p * s);
         }
         return store.jdbc.queryForList(sql.toString(), params.toArray()).stream()
-                .map(r -> loadBookingDetail(uuid(r, "id"), true)).toList();
+                .map(r -> loadBookingDetail(uuid(r, "id"), true, true, readAt)).toList();
     }
 
     @Transactional(readOnly = true)
@@ -434,13 +450,19 @@ class BookingPaymentService {
                 Object.class, cruiseId.toString());
 
         var b = store.one("SELECT * FROM casms_core.booking WHERE id = ? FOR UPDATE", bookingId);
-        store.revision(b, body.revision());
+        Instant now = clock.now();
         String status = string(b, "booking_status");
+        if ("EXPIRED".equals(status) || ("PENDING_PAYMENT".equals(status) && holdExpired(b, now))) {
+            throw new BookingRuleViolation(CONFLICT, "HOLD_EXPIRED");
+        }
+        if (body.revision() < 0) throw error(BAD_REQUEST);
+        if (((Number)b.get("revision")).longValue() != body.revision()) {
+            throw new BookingRuleViolation(CONFLICT, "STALE_REVISION");
+        }
         if (!"PENDING_PAYMENT".equals(status)) {
             // Paid CONFIRMED bookings cannot be silently cancelled (refund policy pending ADR)
             throw error(CONFLICT);
         }
-        Instant now = clock.now();
         store.changed(store.jdbc.update("""
                 UPDATE casms_core.booking
                 SET booking_status = 'CANCELLED', cancelled_at = ?, updated_at = ?
@@ -564,9 +586,10 @@ class BookingPaymentService {
 
         // Lock booking row FOR UPDATE
         var booking = store.one("SELECT * FROM casms_core.booking WHERE id = ? FOR UPDATE", matchedBookingId);
+        // Sample processing time AFTER the inventory/booking locks, not before waiting.
+        now = clock.now();
         String bookingStatus = string(booking, "booking_status");
         long expectedVnd = ((Number) booking.get("total_amount_vnd")).longValue();
-        Instant holdExpiresAt = instant(booking, "hold_expires_at");
         UUID cruiseId = uuid(booking, "cruise_id");
         String cruiseStatus = string(store.one("SELECT status FROM casms_core.cruise WHERE id = ?", cruiseId), "status");
 
@@ -596,7 +619,7 @@ class BookingPaymentService {
         }
 
         // Case D: Strict half-open hold interval [created_at, hold_expires_at) — now >= hold_expires_at is EXPIRED!
-        if ("EXPIRED".equals(bookingStatus) || !now.isBefore(holdExpiresAt)) {
+        if ("EXPIRED".equals(bookingStatus) || holdExpired(booking, now)) {
             if ("PENDING_PAYMENT".equals(bookingStatus)) {
                 expireSingleBooking(matchedBookingId, now);
             }
@@ -955,7 +978,7 @@ class BookingPaymentService {
                 WHERE cruise_id = ? AND booking_status IN ('PENDING_PAYMENT','CONFIRMED')
                 """, Long.class, cruiseId);
         if (reservedPax + requestedPax > maxPax) {
-            throw error(CONFLICT);
+            throw new BookingRuleViolation(CONFLICT, "CRUISE_CAPACITY_EXCEEDED");
         }
 
         // Check shared commercial offering capacity across ALL active bookings (HELD + CONFIRMED)
@@ -976,7 +999,7 @@ class BookingPaymentService {
             int cap = ((Number) lim.get("offering_capacity_limit")).intValue();
             long used = ((Number) lim.get("used_pax")).longValue();
             if (used + requestedPax > cap) {
-                throw error(CONFLICT);
+                throw new BookingRuleViolation(CONFLICT, "OFFERING_CAPACITY_EXCEEDED");
             }
         }
     }
@@ -1015,6 +1038,10 @@ class BookingPaymentService {
     }
 
     private BookingDetail loadBookingDetail(UUID bookingId, boolean includePayment, boolean includePassengerDob) {
+        return loadBookingDetail(bookingId, includePayment, includePassengerDob, clock.now());
+    }
+
+    private BookingDetail loadBookingDetail(UUID bookingId, boolean includePayment, boolean includePassengerDob, Instant readAt) {
         var b = store.one("""
                 SELECT b.*, bps.package_code_snapshot, bps.package_name_snapshot, bps.unit_price_snapshot_vnd,
                        c.code AS cruise_code, c.title AS cruise_title, c.status AS cruise_status,
@@ -1042,31 +1069,39 @@ class BookingPaymentService {
                         string(r, "nationality"),
                         string(r, "passenger_status"), string(r, "checkin_status")
                 )).toList();
+        BookingStatus bStatus = BookingStatus.valueOf(string(b, "booking_status"));
+        if (bStatus == BookingStatus.PENDING_PAYMENT && holdExpired(b, readAt)) {
+            bStatus = BookingStatus.EXPIRED;
+        }
+        PaymentStatus pStatus = PaymentStatus.valueOf(string(b, "payment_status"));
         PaymentInstructionView pi = null;
-        if (includePayment) {
+        if (includePayment && bStatus == BookingStatus.PENDING_PAYMENT
+                && pStatus == PaymentStatus.UNPAID && isPaymentInfrastructureReady()
+                && !"CANCELLED".equals(string(b, "cruise_status"))) {
             var piRow = store.one("SELECT * FROM casms_core.payment_instruction WHERE booking_id = ?", bookingId);
-            pi = new PaymentInstructionView(
+            if ("PENDING".equals(string(piRow, "status")) && readAt.isBefore(instant(piRow, "expires_at"))) {
+                pi = new PaymentInstructionView(
                     uuid(piRow, "id"), string(piRow, "provider"), string(piRow, "bank_name"),
                     string(piRow, "account_number_masked"), string(piRow, "account_name"),
                     string(piRow, "payment_reference"), ((Number) piRow.get("expected_amount_vnd")).longValue(),
                     string(piRow, "currency"), string(piRow, "qr_url"), instant(piRow, "expires_at"),
                     string(piRow, "status"));
+            }
         }
-
-        BookingStatus bStatus = BookingStatus.valueOf(string(b, "booking_status"));
-        PaymentStatus pStatus = PaymentStatus.valueOf(string(b, "payment_status"));
         long paidAmountVnd = store.jdbc.queryForObject(
                 "SELECT coalesce(sum(amount_vnd), 0) FROM casms_core.verified_bank_transaction WHERE booking_id = ?",
                 Long.class, bookingId);
         int activeEnts = store.jdbc.queryForObject(
                 "SELECT count(*) FROM casms_core.passenger_entitlement WHERE booking_id = ? AND status = 'ACTIVE'",
                 Integer.class, bookingId);
-        boolean qrAvailable = bStatus == BookingStatus.CONFIRMED && pStatus == PaymentStatus.PAID;
+        boolean paidBooking = bStatus == BookingStatus.CONFIRMED && pStatus == PaymentStatus.PAID;
+        boolean qrAvailable = paidBooking && PassengerQrPolicy.activeVoyage(string(b, "cruise_status"))
+                && passengers.stream().anyMatch(p -> "CONFIRMED".equals(p.passengerStatus()));
         List<String> allowedActions;
         if (bStatus == BookingStatus.PENDING_PAYMENT) {
-            allowedActions = List.of("PAY", "CANCEL");
-        } else if (qrAvailable) {
-            allowedActions = List.of("VIEW_ENTITLEMENTS", "ISSUE_QR");
+            allowedActions = pi == null ? List.of("CANCEL") : List.of("PAY", "CANCEL");
+        } else if (paidBooking) {
+            allowedActions = qrAvailable ? List.of("VIEW_ENTITLEMENTS", "ISSUE_QR") : List.of("VIEW_ENTITLEMENTS");
         } else {
             allowedActions = List.of();
         }
@@ -1121,28 +1156,41 @@ class BookingPaymentService {
                 txAt == null ? null : Timestamp.from(txAt), bookingId, status, note, payloadFp, Timestamp.from(now));
     }
 
-    private static String computeBookingFingerprint(BookingCreateRequest req) {
-        StringBuilder sb = new StringBuilder();
-        sb.append(req.cruiseId()).append('|').append(req.servicePackageId());
-        req.rooms().stream()
-                .filter(r -> r != null && r.cruiseCabinId() != null)
-                .sorted(Comparator.comparing(r -> r.cruiseCabinId().toString()))
-                .forEach(r -> {
-                    sb.append('|').append(r.cruiseCabinId()).append(':');
-                    if (r.passengers() != null) {
-                        sb.append(r.passengers().size());
-                        for (PassengerInput p : r.passengers()) {
-                            sb.append('[');
-                            if (p != null) {
-                                sb.append(p.fullName() == null ? "" : p.fullName().trim()).append(',')
-                                        .append(p.dateOfBirth() == null ? "" : p.dateOfBirth()).append(',')
-                                        .append(p.nationality() == null ? "" : p.nationality().trim().toUpperCase(Locale.ROOT));
-                            }
-                            sb.append(']');
-                        }
-                    }
-                });
-        return sha256Hex(sb.toString());
+    private static boolean holdExpired(Map<String, Object> booking, Instant at) {
+        return !at.isBefore(instant(booking, "hold_expires_at"));
+    }
+
+    private boolean storedIntentMatches(UUID bookingId, String fingerprint) {
+        // Read immutable booking intent fields; do not rewrite historical fingerprints.
+        var booking = store.one("SELECT cruise_id, service_package_id, booker_contact_email, passenger_count FROM casms_core.booking WHERE id = ?", bookingId);
+        var rooms = store.jdbc.queryForList("""
+                SELECT br.id, br.cruise_cabin_id FROM casms_core.booking_room br WHERE br.booking_id = ?
+                ORDER BY br.cruise_cabin_id
+                """, bookingId);
+        var persistedRooms = new ArrayList<BookingRoomRequest>();
+        int passengerCount = 0;
+        for (var room : rooms) {
+            var pax = store.jdbc.queryForList("""
+                    SELECT full_name, date_of_birth, nationality, identity_document_type,
+                           identity_document_number, contact_phone
+                    FROM casms_core.booking_passenger WHERE booking_id = ? AND booking_room_id = ?
+                    """, bookingId, uuid(room, "id"));
+            if (pax.isEmpty()) return false;
+            var inputs = pax.stream().map(r -> new PassengerInput(string(r, "full_name"),
+                    r.get("date_of_birth") == null ? null : ((Date) r.get("date_of_birth")).toLocalDate(),
+                    string(r, "nationality"), string(r, "identity_document_type"),
+                    string(r, "identity_document_number"), string(r, "contact_phone"))).toList();
+            passengerCount += inputs.size();
+            persistedRooms.add(new BookingRoomRequest(uuid(room, "cruise_cabin_id"), inputs));
+        }
+        if (persistedRooms.isEmpty() || passengerCount != integer(booking, "passenger_count")) return false;
+        try {
+            return fingerprint.equals(BookingPayload.fingerprint(new BookingCreateRequest(
+                    uuid(booking, "cruise_id"), uuid(booking, "service_package_id"), persistedRooms,
+                    string(booking, "booker_contact_email"))));
+        } catch (BookingRuleViolation ex) {
+            return false; // malformed prior data: fail closed, never create a second booking
+        }
     }
 
     private static String computeWebhookFingerprint(SepayWebhookRequest p) {
@@ -1204,14 +1252,6 @@ class BookingPaymentService {
             return LocalDateTime.parse(raw.trim(), SEPAY_DT).atZone(VN_ZONE).toInstant();
         } catch (Exception ex) {
             return null;
-        }
-    }
-
-    private static void validatePassenger(PassengerInput p) {
-        if (p == null || p.fullName() == null || p.fullName().isBlank()
-                || p.dateOfBirth() == null || p.nationality() == null
-                || !p.nationality().trim().toUpperCase(Locale.ROOT).matches("^[A-Z]{2}$")) {
-            throw error(BAD_REQUEST);
         }
     }
 

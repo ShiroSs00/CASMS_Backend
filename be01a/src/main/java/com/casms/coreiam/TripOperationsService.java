@@ -146,9 +146,25 @@ class TripOperationsService {
         if (!"CONFIRMED".equals(string(booking, "booking_status")) || !"PAID".equals(string(booking, "payment_status"))) {
             throw error(CONFLICT);
         }
-        // Verify passenger belongs to booking
-        store.one("SELECT id FROM casms_core.booking_passenger WHERE id = ? AND booking_id = ?", passengerId, bookingId);
-        var cruise = store.one("SELECT return_at FROM casms_core.cruise WHERE id = ?", cruiseId);
+        // Lock the cruise before rotating a credential (serialize with completion)
+        // and lock the passenger row to serialize concurrent issue/revoke.
+        var cruise = store.one("SELECT status, return_at FROM casms_core.cruise WHERE id = ? FOR UPDATE", cruiseId);
+        var passenger = store.one("SELECT id, passenger_status FROM casms_core.booking_passenger WHERE id = ? AND booking_id = ? FOR UPDATE", passengerId, bookingId);
+        // Recheck actor scope and booking state after acquiring the locks.
+        var currentBooking = store.one("SELECT booker_user_id, booking_status, payment_status FROM casms_core.booking WHERE id = ?", bookingId);
+        if (actor.role() == PASSENGER) {
+            if (!actor.id().equals(uuid(currentBooking, "booker_user_id")) && !isActiveLinkedPassenger(actor.id(), passengerId)) {
+                throw error(FORBIDDEN);
+            }
+        } else {
+            authorizeCheckIn(actor, cruiseId);
+        }
+        if (!"CONFIRMED".equals(string(currentBooking, "booking_status"))
+                || !"PAID".equals(string(currentBooking, "payment_status"))
+                || !"CONFIRMED".equals(string(passenger, "passenger_status"))
+                || !PassengerQrPolicy.activeVoyage(string(cruise, "status"))) {
+            throw new BookingRuleViolation(CONFLICT, "QR_UNAVAILABLE");
+        }
         Instant now = clock.now();
         Instant retAt = instant(cruise, "return_at");
         Instant expiresAt = retAt.isAfter(now) ? retAt.plus(Duration.ofHours(12)) : now.plus(Duration.ofHours(24));
@@ -183,6 +199,7 @@ class TripOperationsService {
         } else {
             authorizeCheckIn(actor, uuid(booking, "cruise_id"));
         }
+        store.one("SELECT id FROM casms_core.booking_passenger WHERE id = ? AND booking_id = ? FOR UPDATE", passengerId, bookingId);
         store.jdbc.update("""
                 UPDATE casms_core.passenger_qr_credential
                 SET status = 'REVOKED', revoked_at = ?

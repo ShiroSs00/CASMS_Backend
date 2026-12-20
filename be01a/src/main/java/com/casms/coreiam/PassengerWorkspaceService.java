@@ -62,8 +62,8 @@ class PassengerWorkspaceService {
             int entCnt = t.myEntitlements().size();
             totalActiveEnts += entCnt;
             managedCompanionTotal += t.managedCompanions().size();
-            boolean qrEligible = (isParticipant || !t.managedCompanions().isEmpty())
-                    && ("APPROVED".equals(t.cruiseStatus()) || "IN_PROGRESS".equals(t.cruiseStatus()));
+            boolean qrEligible = PassengerQrPolicy.activeVoyage(t.cruiseStatus())
+                    && personalQrEligible(t.bookingId(), actor.id());
             if (qrEligible) qrEligibleCount++;
 
             var card = new PassengerHomeTripCard(
@@ -156,7 +156,7 @@ class PassengerWorkspaceService {
                 : List.of();
 
         // QR metadata (never returns raw token; never auto-rotates!)
-        QrWorkspaceMetadata qrMeta = loadQrMetadata(ctx);
+        QrWorkspaceMetadata qrMeta = loadQrMetadata(ctx, actor.id());
 
         // Synced personal usage & activity attendance (reversed = false only; honest syncCompleteness!)
         PersonalUsageHistorySummary usageHistory = ctx.myBookingPassengerId() == null
@@ -560,17 +560,31 @@ class PassengerWorkspaceService {
                 string(c, "checkin_status"), ((Number) c.get("ent_cnt")).intValue())).toList();
     }
 
-    private QrWorkspaceMetadata loadQrMetadata(TripContext ctx) {
-        boolean activeVoyage = "APPROVED".equals(ctx.cruiseStatus()) || "IN_PROGRESS".equals(ctx.cruiseStatus());
-        boolean eligible = activeVoyage && ctx.myBookingPassengerId() != null;
+    private boolean personalQrEligible(UUID bookingId, UUID userId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS (
+                    SELECT 1 FROM casms_core.booking b
+                    JOIN casms_core.booking_passenger bp ON bp.booking_id = b.id
+                    JOIN casms_core.booking_passenger_account_link l ON l.booking_passenger_id = bp.id AND l.booking_id = b.id
+                    WHERE b.id = ? AND b.booking_status = 'CONFIRMED' AND b.payment_status = 'PAID'
+                      AND bp.passenger_status = 'CONFIRMED' AND l.link_status = 'ACTIVE'
+                      AND (l.linked_user_id = ? OR (l.link_kind = 'MANAGED_COMPANION'
+                           AND b.booker_user_id = ? AND l.managed_by_booker_id = ?))
+                )
+                """, Boolean.class, bookingId, userId, userId, userId));
+    }
+
+    private QrWorkspaceMetadata loadQrMetadata(TripContext ctx, UUID userId) {
+        boolean eligible = PassengerQrPolicy.activeVoyage(ctx.cruiseStatus())
+                && personalQrEligible(ctx.bookingId(), userId);
         String activeStatus = null;
         Instant activeExp = null;
         if (ctx.myBookingPassengerId() != null) {
             var qrs = jdbc.queryForList("""
                     SELECT status, expires_at FROM casms_core.passenger_qr_credential
-                    WHERE booking_passenger_id = ? AND status = 'ACTIVE'
+                    WHERE booking_passenger_id = ? AND status = 'ACTIVE' AND expires_at > ?
                     ORDER BY issued_at DESC LIMIT 1
-                    """, ctx.myBookingPassengerId());
+                    """, ctx.myBookingPassengerId(), Timestamp.from(clock.now()));
             if (!qrs.isEmpty()) {
                 activeStatus = string(qrs.getFirst(), "status");
                 activeExp = instant(qrs.getFirst(), "expires_at");

@@ -115,6 +115,17 @@ class CoreApiErrors {
         return ResponseEntity.status(exception.getStatus()).body(body);
     }
 
+    @ExceptionHandler(BookingRuleViolation.class)
+    ResponseEntity<Map<String, Object>> bookingRule(BookingRuleViolation exception) {
+        var status = HttpStatus.valueOf(exception.getStatusCode().value());
+        var body = new java.util.LinkedHashMap<String, Object>();
+        body.put("status", status.value());
+        body.put("error", status.getReasonPhrase());
+        body.put("code", exception.code());
+        if (exception.field() != null) body.put("field", exception.field());
+        return ResponseEntity.status(status).body(body);
+    }
+
     @ExceptionHandler(ResponseStatusException.class)
     ResponseEntity<Map<String, Object>> status(ResponseStatusException exception) {
         return response(HttpStatus.valueOf(exception.getStatusCode().value()));
