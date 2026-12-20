@@ -720,10 +720,14 @@ class PostgresBookingPaymentTest {
                 "SELECT id FROM casms_core.booking_passenger WHERE booking_id = ? AND full_name = 'Linked Adult'", UUID.class, qrBid);
         UUID childPaxId = jdbc.queryForObject(
                 "SELECT id FROM casms_core.booking_passenger WHERE booking_id = ? AND full_name = 'Managed Child'", UUID.class, qrBid);
-        // Verify PassengerIdentityService linked adult passenger row to linkedActor automatically via phone
+        // Returning passenger booked by another user starts as PENDING_CLAIM (cannot issue QR until claim is ACTIVE)
         assertThat(jdbc.queryForObject(
-                "SELECT count(*) FROM casms_core.booking_passenger_account_link WHERE booking_passenger_id = ? AND linked_user_id = ? AND link_status = 'ACTIVE'",
-                Long.class, adultPaxId, linkedActor.id())).isEqualTo(1L);
+                "SELECT link_status FROM casms_core.booking_passenger_account_link WHERE booking_passenger_id = ? AND linked_user_id = ?",
+                String.class, adultPaxId, linkedActor.id())).isEqualTo("PENDING_CLAIM");
+        expect("POST", "/api/bookings/" + qrBid + "/passengers/" + adultPaxId + "/qr", linkedActor, null, 403);
+        // Activate claim link in test fixture to verify linked passenger QR access
+        ddl.update("UPDATE casms_core.booking_passenger_account_link SET link_status = 'ACTIVE' WHERE booking_passenger_id = ? AND linked_user_id = ?",
+                adultPaxId, linkedActor.id());
 
         // Booker can issue QR for both linked adult and managed companion
         assertThat(expect("POST", "/api/bookings/" + qrBid + "/passengers/" + adultPaxId + "/qr", booker, null, 201)
