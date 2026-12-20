@@ -695,6 +695,8 @@ class PostgresBookingPaymentTest {
                 holderFuture.get(15, java.util.concurrent.TimeUnit.SECONDS);
             }
         }
+        assertThat(whResp.path("success").asBoolean()).isTrue();
+        assertThat(whResp.path("accepted").asBoolean()).isTrue();
         assertThat(whResp.path("processingStatus").asText()).isEqualTo("EXPIRED_OR_CANCELLED");
         var afterLock = expect("GET", "/api/bookings/" + lockBid, booker, null, 200);
         assertThat(afterLock.path("bookingStatus").asText()).isEqualTo("EXPIRED");

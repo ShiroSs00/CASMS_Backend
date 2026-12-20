@@ -70,7 +70,12 @@ final class BookingDtos {
                                BigDecimal transferAmount, String referenceCode,
                                String description, String currency) {}
     record SepayWebhookResponse(boolean accepted, String processingStatus, UUID eventId,
-                                UUID bookingId, String message) {}
+                                UUID bookingId, String message) {
+        @com.fasterxml.jackson.annotation.JsonProperty("success")
+        public boolean success() {
+            return accepted;
+        }
+    }
 
     // --- Hold Expiry Job ---
     record HoldExpiryResult(int expiredCount, Instant executedAt) {}
