@@ -103,7 +103,7 @@ if [ "$TABLE_COUNT" != "102" ]; then
 fi
 echo "OK: casms_core base tables = ${TABLE_COUNT}"
 
-echo "[6/8] Verifying Flyway history (B40 + V41..V43) and exact checksums..."
+echo "[6/8] Verifying Flyway history (B40 + V41..V43, plus V44 if migrated) and exact checksums..."
 FLYWAY_EXISTS="$(run_psql "SELECT CASE WHEN to_regclass('public.flyway_schema_history') IS NULL THEN '0' ELSE '1' END;")"
 if [ "$FLYWAY_EXISTS" != "1" ]; then
   echo "FAIL: Missing public.flyway_schema_history" >&2
@@ -131,11 +131,28 @@ if [ "$FLYWAY_CONTRACT_OK" != "4" ]; then
   run_psql "SELECT version, script, checksum, success FROM public.flyway_schema_history ORDER BY installed_rank;" >&2 || true
   exit 1
 fi
-echo "OK: Flyway B40+V41..V43 history & checksums verified (4/4)"
+V44_PRESENT="$(run_psql "SELECT count(*) FROM public.flyway_schema_history WHERE version = '44' AND success = true;")"
+if [ "$V44_PRESENT" = "1" ]; then
+  V44_OK="$(run_psql "SELECT count(*) FROM public.flyway_schema_history WHERE version = '44' AND checksum = 1129286435 AND success = true;")"
+  if [ "$V44_OK" != "1" ]; then
+    echo "FAIL: Flyway V44 checksum contract mismatch (expected 1129286435)" >&2
+    run_psql "SELECT version, script, checksum, success FROM public.flyway_schema_history ORDER BY installed_rank;" >&2 || true
+    exit 1
+  fi
+  echo "OK: Flyway B40+V41..V44 history & checksums verified (5/5)"
+else
+  echo "OK: Flyway B40+V41..V43 history & checksums verified (4/4; pre-V44 baseline)"
+fi
 
-echo "[7/8] Verifying exact object-by-object ownership, SECURITY DEFINER & ACL parity against Flyway B40+V41..V43 baseline..."
+echo "[7/8] Verifying exact object-by-object ownership, SECURITY DEFINER & ACL parity against canonical Flyway baseline..."
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ACL_BASELINE="${CASMS_ACL_BASELINE:-${SCRIPT_DIR}/CLEAN_CORE_V43_ACL_BASELINE.tsv}"
+if [ -n "${CASMS_ACL_BASELINE:-}" ]; then
+  ACL_BASELINE="$CASMS_ACL_BASELINE"
+elif [ "$V44_PRESENT" = "1" ]; then
+  ACL_BASELINE="${SCRIPT_DIR}/CLEAN_CORE_V44_ACL_BASELINE.tsv"
+else
+  ACL_BASELINE="${SCRIPT_DIR}/CLEAN_CORE_V43_ACL_BASELINE.tsv"
+fi
 if [ ! -f "$ACL_BASELINE" ]; then
   echo "FAIL: Missing canonical ACL baseline manifest: ${ACL_BASELINE}" >&2
   exit 1

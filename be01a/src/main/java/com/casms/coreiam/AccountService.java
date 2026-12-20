@@ -197,6 +197,10 @@ public class AccountService {
         if (current == null) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND);
         }
+        if (current.role() == HumanRole.PASSENGER || newRole == HumanRole.PASSENGER) {
+            throw new IamRuleViolationException(HttpStatus.CONFLICT, "PASSENGER_ROLE_IMMUTABLE",
+                    "PASSENGER role is immutable and strictly separated from internal/partner roles", List.of());
+        }
         if ("DISABLED".equals(current.status())) {
             throw new IamRuleViolationException(HttpStatus.CONFLICT, "ACCOUNT_DISABLED",
                     "Cannot change role of a DISABLED account; enable account first", List.of());
