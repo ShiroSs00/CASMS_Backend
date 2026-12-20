@@ -1,0 +1,9 @@
+scenario_id,scenario,verification_scope,status,evidence_or_blocker
+REC-01,Legacy Compose file present on host before Clean Core deploy,Local rehearsal / AWS,PENDING_LOG_CONFIRMATION,Requires confirmed CodeDeploy Install vs AfterInstall root cause before selecting targeted fix
+REC-02,Clean Core .env preserved across deployment bundle extraction,Repo audit (git ls-files),PASS_STATIC,Zero .env files in repo bundle; .env is gitignored
+REC-03,Healthy Clean Core container remains untouched during BeforeInstall,Repo audit (preserve-legacy-checkpoint.sh),PASS_STATIC,Exits 0 immediately when running container has module=be01a
+REC-04,New Clean Core revision deploys cleanly via CodeDeploy,AWS Online (P04-R05C),BLOCKED_AWS_LOGS,Pending AWS CodeDeploy failure log inspection and targeted remediation
+REC-05,Failed Clean Core revision triggers app-only rollback to previous Clean Core image,Local rehearsal (test-deploy-01c-regression.sh),PASS_PREVIOUS_CI,Verified in DEPLOY-01C regression suite on CI (BE01A Clean Core CI step 11)
+REC-06,PostgreSQL 17 volume and DATA-02 baseline unchanged across deploy/rollback,Online + CI,PASS,casms_be01a_demo untouched (4904 users, 241 cruises, 3029 bookings, 186/186 ACL)
+REC-07,Detect Legacy Compose drift after rollback (fail-closed),Online SSM (50613137235),PASS_FAIL_CLOSED,CASMS-VerifyCleanCoreOnline immediately failed closed on Legacy services.backend interpolation error
+REC-08,Verify workflow flags runtime revision mismatch against target main SHA,Design / AWS Online,PENDING_ONLINE_DEPLOY,Expected SOURCE_DIGEST computed deterministically (cfc19c40 -> 8ad56738...) and compared against /app/BUILD_PROVENANCE.txt

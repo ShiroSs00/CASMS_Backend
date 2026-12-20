@@ -1,0 +1,17 @@
+variable_name,spring_property,java_consumer,shared_demo_state,value_presence,connection_verified,notes
+SPRING_PROFILES_ACTIVE,spring.profiles.active,PassengerNotificationTransport,prod (compose default),PRESENT,VERIFIED_BY_COMPOSE,Production profile blocks TEST_MEMORY notifications
+COREIAM_SEPAY_ENABLED,coreiam.sepay.enabled,BookingPaymentService,DISABLED (false),PRESENT,VERIFIED_BY_PROVISION_VERIFY,"Enforced false on shared demo by provision-clean-core.sh and reset-demo-data.sh; live /api/public/cruises returns sellable=true, transactionReady=false"
+COREIAM_SEPAY_API_KEY,coreiam.sepay.api-key,BookingPaymentService,DISABLED_IN_DEMO,MISSING_OR_UNUSED,NOT_VERIFIED,"Webhook Authorization: Apikey <key> secret; distinct from SePay REST API token; must be configured ONLY in isolated staging"
+COREIAM_SEPAY_BANK_NAME,coreiam.sepay.bank-name,BookingPaymentService,DISABLED_IN_DEMO,MISSING_OR_UNUSED,NOT_VERIFIED,Used for paymentInstruction.bankName and qr.sepay.vn URL
+COREIAM_SEPAY_ACCOUNT_NUMBER,coreiam.sepay.account-number,BookingPaymentService,DISABLED_IN_DEMO,MISSING_OR_UNUSED,NOT_VERIFIED,Strictly matched against webhook payload.accountNumber; must be SePay Test Mode account in staging
+COREIAM_SEPAY_ACCOUNT_NAME,coreiam.sepay.account-name,BookingPaymentService,DISABLED_IN_DEMO,MISSING_OR_UNUSED,NOT_VERIFIED,Displayed in paymentInstruction.accountName
+COREIAM_NOTIFICATIONS_MODE,coreiam.notifications.mode,PassengerNotificationTransport,FAIL_CLOSED,PRESENT,VERIFIED_BY_PROVISION_VERIFY,"Enforced FAIL_CLOSED on shared demo; TEST_MEMORY forbidden in prod profile"
+COREIAM_SMTP_HOST,coreiam.smtp.host,PassengerNotificationTransport,UNCONFIGURED,MISSING,NOT_VERIFIED,Real JavaMailSenderImpl SMTP transport implemented (STARTTLS); requires staging SMTP credentials
+COREIAM_SMTP_PORT,coreiam.smtp.port,PassengerNotificationTransport,DEFAULT_587,PRESENT_DEFAULT,NOT_VERIFIED,Default 587
+COREIAM_SMTP_USERNAME,coreiam.smtp.username,PassengerNotificationTransport,UNCONFIGURED,MISSING,NOT_VERIFIED,Required when SMTP auth enabled
+COREIAM_SMTP_PASSWORD,coreiam.smtp.password,PassengerNotificationTransport,UNCONFIGURED,MISSING,NOT_VERIFIED,Never commit; inject via staging secret store
+COREIAM_SMTP_FROM,coreiam.smtp.from,PassengerNotificationTransport,DEFAULT_no-reply@casms.local,PRESENT_DEFAULT,NOT_VERIFIED,Must be verified sender domain for real SMTP provider
+COREIAM_SMTP_STARTTLS,coreiam.smtp.starttls,PassengerNotificationTransport,DEFAULT_true,PRESENT_DEFAULT,NOT_VERIFIED,STARTTLS enabled by default
+COREIAM_SMTP_TIMEOUT_MS,coreiam.smtp.timeout-ms,PassengerNotificationTransport,DEFAULT_10000,PRESENT_DEFAULT,NOT_VERIFIED,Connection/read/write timeout in ms
+SMS_OTP_PROVIDER_ADAPTER,N/A,PassengerNotificationTransport.sendOtp,NOT_IMPLEMENTED,MISSING,NOT_VERIFIED,"PROVIDER_CONFIGURATION_REQUIRED: sendOtp() throws ProviderNotConfiguredException whenever activeMode != TEST_MEMORY; no external SMS/OTP gateway adapter exists in Clean Core"
+CASMS_WEATHER_ALERT_EMAIL_ENABLED,casms.weather.alert-email.enabled,WeatherMonitoringService,DISABLED (false),PRESENT_DEFAULT,NOT_VERIFIED,Separate weather alert email toggle (disabled by default)
