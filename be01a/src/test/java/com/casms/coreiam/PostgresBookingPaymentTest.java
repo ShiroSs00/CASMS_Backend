@@ -691,10 +691,12 @@ class PostgresBookingPaymentTest {
 
         // 3. QR access matrix: booker / linked passenger / managed companion / outsider / COMPLETED cruise
         clock.setFixed(Instant.parse("2027-05-01T07:00:00Z"));
+        String linkedPhone = "+84912" + String.format("%06d", Math.abs(linkedPax.id().hashCode() % 1_000_000));
+        ddl.update("UPDATE casms_core.app_user SET phone_e164 = ? WHERE id = ?", linkedPhone, linkedPax.id());
         var bQr = expect("POST", "/api/bookings", booker, Map.of(
                 "cruiseId", fx.cruiseId().toString(), "servicePackageId", fx.packageId().toString(),
                 "rooms", List.of(Map.of("cruiseCabinId", fx.dlxCabin1().toString(), "passengers", List.of(
-                        Map.of("fullName", "Linked Adult", "dateOfBirth", "1992-03-10", "nationality", "VN"),
+                        Map.of("fullName", "Linked Adult", "dateOfBirth", "1992-03-10", "nationality", "VN", "contactPhone", linkedPhone),
                         Map.of("fullName", "Managed Child", "dateOfBirth", "2020-06-15", "nationality", "VN"))))), 201);
         UUID qrBid = UUID.fromString(bQr.path("id").asText());
         String qrRef = bQr.path("paymentReference").asText();
@@ -711,8 +713,10 @@ class PostgresBookingPaymentTest {
                 "SELECT id FROM casms_core.booking_passenger WHERE booking_id = ? AND full_name = 'Linked Adult'", UUID.class, qrBid);
         UUID childPaxId = jdbc.queryForObject(
                 "SELECT id FROM casms_core.booking_passenger WHERE booking_id = ? AND full_name = 'Managed Child'", UUID.class, qrBid);
-        // Link adult passenger row to linkedPax user (test fixture only)
-        ddl.update("UPDATE casms_core.booking_passenger SET passenger_user_id = ? WHERE id = ?", linkedPax.id(), adultPaxId);
+        // Verify PassengerIdentityService linked adult passenger row to linkedPax automatically via phone_e164
+        assertThat(jdbc.queryForObject(
+                "SELECT count(*) FROM casms_core.booking_passenger_account_link WHERE booking_passenger_id = ? AND linked_user_id = ? AND link_status = 'ACTIVE'",
+                Long.class, adultPaxId, linkedPax.id())).isEqualTo(1L);
 
         // Booker can issue QR for both linked adult and managed companion
         assertThat(expect("POST", "/api/bookings/" + qrBid + "/passengers/" + adultPaxId + "/qr", booker, null, 201)
