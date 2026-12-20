@@ -27,6 +27,7 @@ class PostgresIamR01PassengerRoleImmutabilityTest {
     @Autowired JdbcTemplate jdbc;
     @Autowired ObjectMapper json;
     @Autowired PasswordEncoder passwords;
+    @Autowired org.springframework.transaction.PlatformTransactionManager transactions;
     @LocalServerPort int port;
 
     private final HttpClient http = HttpClient.newHttpClient();
@@ -149,13 +150,15 @@ class PostgresIamR01PassengerRoleImmutabilityTest {
     private Actor seedUser(HumanRole role, String status, UUID supplierId) throws Exception {
         UUID id = UUID.randomUUID();
         String username = "iamr01_" + role.name().toLowerCase() + "_" + suffix();
-        jdbc.update("""
-                INSERT INTO casms_core.app_user(id, username, password_hash, role, status)
-                VALUES (?, ?, ?, ?, ?)
-                """, id, username, passwords.encode(PASSWORD), role.name(), status);
-        if (supplierId != null) {
-            jdbc.update("INSERT INTO casms_core.supplier_account(user_id, supplier_id) VALUES (?, ?)", id, supplierId);
-        }
+        new org.springframework.transaction.support.TransactionTemplate(transactions).executeWithoutResult(tx -> {
+            jdbc.update("""
+                    INSERT INTO casms_core.app_user(id, username, password_hash, role, status)
+                    VALUES (?, ?, ?, ?, ?)
+                    """, id, username, passwords.encode(PASSWORD), role.name(), status);
+            if (supplierId != null) {
+                jdbc.update("INSERT INTO casms_core.supplier_account(user_id, supplier_id) VALUES (?, ?)", id, supplierId);
+            }
+        });
         String jwt = "ACTIVE".equals(status)
                 ? expect("POST", "/api/auth/login", null, Map.of("username", username, "password", PASSWORD), 200)
                         .path("accessToken").asText()
