@@ -640,7 +640,9 @@ class PostgresBookingPaymentTest {
 
         var lockAcquired = new java.util.concurrent.CountDownLatch(1);
         var releaseLock = new java.util.concurrent.CountDownLatch(1);
+        var holderPid = new java.util.concurrent.atomic.AtomicInteger();
         var holderFuture = CompletableFuture.runAsync(() -> new TransactionTemplate(transactions).executeWithoutResult(tx -> {
+            holderPid.set(jdbc.queryForObject("SELECT pg_backend_pid()", Integer.class));
             jdbc.queryForObject("SELECT id FROM casms_core.booking WHERE id = ? FOR UPDATE", UUID.class, lockBid);
             lockAcquired.countDown();
             try {
@@ -666,18 +668,13 @@ class PostgresBookingPaymentTest {
                 }
             });
 
-            // Deterministically wait until PostgreSQL reports the webhook backend blocked on the booking row lock
+            // Deterministically wait until PostgreSQL's lock graph reports the webhook session blocked by holderPid
             boolean waitingOnRowLock = false;
             long waitEndNanos = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
             while (System.nanoTime() < waitEndNanos) {
-                Long blocked = ddl.queryForObject("""
-                        SELECT count(*)
-                        FROM pg_locks l
-                        JOIN pg_stat_activity a ON a.pid = l.pid
-                        WHERE NOT l.granted
-                          AND a.wait_event_type = 'Lock'
-                          AND a.query LIKE '%FROM casms_core.booking WHERE id = % FOR UPDATE%'
-                        """, Long.class);
+                Integer blocked = jdbc.queryForObject(
+                        "SELECT count(*) FROM pg_stat_activity WHERE pid <> ? AND ? = ANY(pg_blocking_pids(pid))",
+                        Integer.class, holderPid.get(), holderPid.get());
                 if (blocked != null && blocked > 0) {
                     waitingOnRowLock = true;
                     break;
