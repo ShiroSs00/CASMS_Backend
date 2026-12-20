@@ -79,4 +79,24 @@ class BookingPayloadTest {
         }
         assertFalse(PassengerQrPolicy.activeVoyage(null));
     }
+
+    @Test
+    void sepayWebhookResponseSerializesSuccessAndPreservesExistingContract() throws Exception {
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        UUID eventId = UUID.randomUUID();
+        UUID bookingId = UUID.randomUUID();
+        var accepted = new SepayWebhookResponse(true, "MATCHED_CONFIRMED", eventId, bookingId, "OK");
+        var node = mapper.readTree(mapper.writeValueAsString(accepted));
+        assertTrue(node.path("success").asBoolean());
+        assertTrue(node.path("accepted").asBoolean());
+        assertEquals("MATCHED_CONFIRMED", node.path("processingStatus").asText());
+        assertEquals(eventId.toString(), node.path("eventId").asText());
+        assertEquals(bookingId.toString(), node.path("bookingId").asText());
+        assertEquals("OK", node.path("message").asText());
+
+        var rejected = new SepayWebhookResponse(false, "REJECTED", eventId, null, "Denied");
+        var rejectedNode = mapper.readTree(mapper.writeValueAsString(rejected));
+        assertFalse(rejectedNode.path("success").asBoolean());
+        assertFalse(rejectedNode.path("accepted").asBoolean());
+    }
 }

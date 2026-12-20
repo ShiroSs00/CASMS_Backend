@@ -17,7 +17,7 @@ Reviewed official SePay documentation:
 | Direction | `transferType` (`"in"` / `"out"`) | Non-`"in"` recorded as `IGNORED_OUTGOING` | **MATCH** |
 | Extra Payload Fields | `subAccount`, `accumulated` | `@JsonIgnoreProperties(ignoreUnknown = true)` on `SepayWebhookRequest` | **MATCH** |
 | Transaction Date | `transactionDate` (`YYYY-MM-DD HH:mm:ss`, VN time) | `SEPAY_DT` parsed in `Asia/Ho_Chi_Minh` (`VN_ZONE`) | **MATCH** |
-| **Webhook HTTP Response Body** | **HTTP `200`/`201` AND JSON containing `"success": true`** (otherwise SePay marks delivery FAILED and retries up to 7 times on Fibonacci schedule 1,1,2,3,5,8,13 min) | `SepayWebhookResponse` previously returned `{"accepted": true, ...}` **without `"success": true`** | **CONTRACT MISMATCH — FIXED** |
+| **Webhook HTTP Response Body** | **HTTP `200`/`201` AND JSON containing `"success": true`** within timeout (<= 30s). Missing `"success": true` causes SePay to mark the webhook delivery as **Failed** (distinct from automatic Fibonacci retry, which applies to connection/network errors and—when enabled—non-2xx HTTP status codes). | `SepayWebhookResponse` previously returned `{"accepted": true, ...}` **without `"success": true`** | **CONTRACT MISMATCH — FIXED** |
 
 ### Evidence-Backed Backend Fix
 - Added `@JsonProperty("success") public boolean success() { return accepted; }` to `BookingDtos.SepayWebhookResponse` (100% backward-compatible with `accepted`, `processingStatus`, `eventId`, `bookingId`, `message`; zero route changes; zero Flyway migrations).

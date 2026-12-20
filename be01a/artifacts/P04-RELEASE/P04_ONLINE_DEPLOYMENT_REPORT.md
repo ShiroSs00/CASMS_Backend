@@ -24,7 +24,7 @@
   - `GET https://fcraft.io.vn/api/public/cruises` -> `HTTP 200 JSON` (9 cruises; sample `F2-CR-0221`: `sellable=true`, `transactionReady=false`)
   - `GET https://fcraft.io.vn/api/public/cruises/8a3534d8-9c4d-5581-9103-b553dc3f7536` -> `HTTP 200 JSON` (5 cabin types, 3 packages)
   - `GET https://fcraft.io.vn/api/auth/me` (unauthenticated) -> `HTTP 401 JSON`
-- **EC2 / Provenance / DB Gate (SSM `5f6f2d44-e880-4a32-b7e5-85510a23bf13`):** **FAIL (CodeDeploy Rollback to Legacy Compose Bundle)**
+- **EC2 / Provenance / DB Gate (SSM `5f6f2d44-e880-4a32-b7e5-85510a23bf13`):** **FAIL (Legacy Compose Drift Detected on EC2)**
   - Exact sanitized stderr from SSM:
     ```text
     error while interpolating services.backend.environment.DB_PASSWORD: required variable DB_PASSWORD is missing a value: DB_PASSWORD is required
@@ -32,17 +32,16 @@
     error while interpolating services.backend.environment.DB_USERNAME: required variable DB_USERNAME is missing a value: DB_USERNAME is required
     error while interpolating services.backend.environment.JWT_SECRET: required variable JWT_SECRET is missing a value: JWT_SECRET is required
     ```
-  - **Root Cause Analysis:**
-    1. Prior to this push, Clean Core had been deployed directly on EC2 via SSM/manual bundle (DEPLOY-03E), so AWS CodeDeploy's last recorded *successful* revision was still Legacy (`77950733`, which uses `services.backend` with `DB_URL`/`DB_USERNAME`/`DB_PASSWORD`/`JWT_SECRET`).
-    2. When `Sync main to AWS CodeCommit` triggered CodePipeline -> CodeDeploy for `cfc19c40`, CodeDeploy's `Install` or `AfterInstall` step failed (most likely pre-existing files in `/home/ubuntu/casms` without `file_exists_behavior: OVERWRITE` or a CodeDeploy hook error) and CodeDeploy **auto-rolled back `/home/ubuntu/casms/docker-compose.yml`** to Legacy `77950733`.
-    3. The running `casms-backend` Clean Core container and `casms-db` (`casms_be01a_demo`) remained UP and unaffected, which is why HTTPS `200`/`401` continued serving cleanly.
+  - **Observed Facts vs. Hypothesis (Pending CodeDeploy Lifecycle Logs):**
+    - **Observed Fact 1:** At `10:20:32Z` (run `50612619400`), `CASMS-VerifyCleanCoreOnline` passed 100% against Clean Core `docker-compose.yml` (`services.casms-backend`).
+    - **Observed Fact 2:** At `10:21:46Z`, `Sync main to AWS CodeCommit` (`50612754062`) pushed `cfc19c40` to CodeCommit.
+    - **Observed Fact 3:** At `10:25:38Z` (run `50613137235`), `docker compose` on EC2 `/home/ubuntu/casms` interpolated a Legacy Compose definition (`services.backend` requiring `DB_PASSWORD`, `DB_URL`, `DB_USERNAME`, `JWT_SECRET`), while the running `casms-backend` container and `casms-db` (`casms_be01a_demo`) remained UP and serving HTTPS `200`/`401`.
+    - **Unconfirmed Hypothesis (Requires AWS CodeDeploy Logs):** Because GitHub OIDC (`CASMS-GitHub-DemoOps-Role`) does not have `codedeploy:*`, `codepipeline:*`, or `AWS-RunShellScript` read access, the exact failed lifecycle event (e.g., `Install` file-exists conflict vs `AfterInstall` script failure) and whether CodeDeploy performed an automatic rollback to a prior Legacy revision (`77950733`) **cannot be confirmed until AWS Owner provides sanitized CodeDeploy logs** (see `P04_CODEDEPLOY_ROOT_CAUSE.md` and `P04_AWS_REQUIRED_ACTIONS.md`).
 
 ## 4. Required AWS Owner Action to Unblock `P04_R01_ONLINE_RUNTIME_VERIFIED`
-1. Inspect `/var/log/aws/codedeploy-agent/codedeploy-agent.log` and the failed CodeDeploy deployment ID in AWS Console (`ap-southeast-1`) to confirm the exact failure reason (`Install` file-exists vs `AfterInstall` hook).
-2. Ensure the CodeDeploy deployment group uses `file_exists_behavior=OVERWRITE` (or clean stale untracked files under `/home/ubuntu/casms` while preserving `.env` and `/var/backups/casms/cutover-checkpoint`), then redeploy `cfc19c40838368605ee4794d008feb4078ab9638` (or the subsequent `main` SHA after SePay response fix).
-3. Re-run GitHub Actions workflow `Verify Clean Core Online` (`include_ssm_check=true`) and confirm `source_digest` matches the deployed `main` SHA and `BACKEND_ONLINE_GO = PASS`.
+See `P04_AWS_REQUIRED_ACTIONS.md` for the single consolidated read-only log request. Do NOT blindly apply `file_exists_behavior: OVERWRITE` or manually edit `/home/ubuntu/casms/docker-compose.yml` before confirming the exact failed CodeDeploy lifecycle event.
 
 ## 5. Gate Status
 - `P04_R01_MAIN_CI_PASS`: **PASS**
 - `P04_R01_SHARED_DATABASE_PRESERVED`: **PASS**
-- `P04_R01_ONLINE_RUNTIME_VERIFIED`: **BLOCKED (AWS CodeDeploy rollback — operator log check & redeploy required)**
+- `P04_R01_ONLINE_RUNTIME_VERIFIED`: **BLOCKED (`ACCESS_REQUIRED` for CodeDeploy logs; Legacy Compose drift detected on EC2)**
