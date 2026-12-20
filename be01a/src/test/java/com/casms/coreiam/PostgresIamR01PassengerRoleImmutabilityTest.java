@@ -76,11 +76,12 @@ class PostgresIamR01PassengerRoleImmutabilityTest {
                 .isEqualTo(1L);
 
         // 4. PENDING PASSENGER & DISABLED PASSENGER -> 409 PASSENGER_ROLE_IMMUTABLE
+        String pendingUsername = "pending_pax_" + suffix();
         var pendingInv = expect("POST", "/api/admin/users", admin,
-                Map.of("username", "pending_pax_" + suffix(), "role", "PASSENGER"), 201);
+                Map.of("username", pendingUsername, "role", "PASSENGER"), 201);
         UUID pendingPaxId = jdbc.queryForObject(
-                "SELECT user_id FROM casms_core.user_invite WHERE token_hash = encode(digest(?, 'sha256'), 'hex')",
-                UUID.class, pendingInv.path("token").asText());
+                "SELECT id FROM casms_core.app_user WHERE username = ?",
+                UUID.class, pendingUsername);
         assertThat(expect("PUT", "/api/admin/users/" + pendingPaxId + "/role", admin,
                 Map.of("role", "STAFF_MANAGER"), 409).path("code").asText())
                 .isEqualTo("PASSENGER_ROLE_IMMUTABLE");
