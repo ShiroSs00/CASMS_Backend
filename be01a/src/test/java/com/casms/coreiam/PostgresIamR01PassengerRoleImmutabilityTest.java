@@ -62,7 +62,7 @@ class PostgresIamR01PassengerRoleImmutabilityTest {
             Map<String, Object> body = target == HumanRole.SUPPLIER
                     ? Map.of("role", target.name(), "supplierId", supplierId.toString())
                     : Map.of("role", target.name());
-            var err = expect("PATCH", "/api/admin/users/" + activePaxId + "/role", admin, body, 409);
+            var err = expect("PUT", "/api/admin/users/" + activePaxId + "/role", admin, body, 409);
             assertThat(err.path("code").asText()).isEqualTo("PASSENGER_ROLE_IMMUTABLE");
         }
 
@@ -80,17 +80,17 @@ class PostgresIamR01PassengerRoleImmutabilityTest {
         UUID pendingPaxId = jdbc.queryForObject(
                 "SELECT user_id FROM casms_core.user_invite WHERE token_hash = encode(digest(?, 'sha256'), 'hex')",
                 UUID.class, pendingInv.path("token").asText());
-        assertThat(expect("PATCH", "/api/admin/users/" + pendingPaxId + "/role", admin,
+        assertThat(expect("PUT", "/api/admin/users/" + pendingPaxId + "/role", admin,
                 Map.of("role", "STAFF_MANAGER"), 409).path("code").asText())
                 .isEqualTo("PASSENGER_ROLE_IMMUTABLE");
 
         var disabledPax = seedUser(HumanRole.PASSENGER, "DISABLED", null);
-        assertThat(expect("PATCH", "/api/admin/users/" + disabledPax.id() + "/role", admin,
+        assertThat(expect("PUT", "/api/admin/users/" + disabledPax.id() + "/role", admin,
                 Map.of("role", "OPERATIONS_MANAGER"), 409).path("code").asText())
                 .isEqualTo("PASSENGER_ROLE_IMMUTABLE");
 
         // 5. PASSENGER trying to change own role -> 403 Forbidden
-        expect("PATCH", "/api/admin/users/" + activePaxId + "/role", activePax,
+        expect("PUT", "/api/admin/users/" + activePaxId + "/role", activePax,
                 Map.of("role", "ADMIN"), 403);
 
         // 6. Identity separation: internal/partner accounts CANNOT be converted to PASSENGER
@@ -99,10 +99,10 @@ class PostgresIamR01PassengerRoleImmutabilityTest {
         long supAuthBefore = jdbc.queryForObject(
                 "SELECT auth_version FROM casms_core.app_user WHERE id = ?", Long.class, supplierUser.id());
 
-        assertThat(expect("PATCH", "/api/admin/users/" + staffUser.id() + "/role", admin,
+        assertThat(expect("PUT", "/api/admin/users/" + staffUser.id() + "/role", admin,
                 Map.of("role", "PASSENGER"), 409).path("code").asText())
                 .isEqualTo("PASSENGER_ROLE_IMMUTABLE");
-        assertThat(expect("PATCH", "/api/admin/users/" + supplierUser.id() + "/role", admin,
+        assertThat(expect("PUT", "/api/admin/users/" + supplierUser.id() + "/role", admin,
                 Map.of("role", "PASSENGER"), 409).path("code").asText())
                 .isEqualTo("PASSENGER_ROLE_IMMUTABLE");
 
@@ -133,13 +133,13 @@ class PostgresIamR01PassengerRoleImmutabilityTest {
                 Map.of("token", pendingInv.path("token").asText(), "password", PASSWORD), 204);
 
         // 9. Valid internal role change still succeeds (STAFF_MANAGER -> SHIP_MANAGER -> SUPPLIER -> STAFF_MANAGER)
-        var changed = expect("PATCH", "/api/admin/users/" + staffUser.id() + "/role", admin,
+        var changed = expect("PUT", "/api/admin/users/" + staffUser.id() + "/role", admin,
                 Map.of("role", "SHIP_MANAGER"), 200);
         assertThat(changed.path("role").asText()).isEqualTo("SHIP_MANAGER");
-        var toSup = expect("PATCH", "/api/admin/users/" + staffUser.id() + "/role", admin,
+        var toSup = expect("PUT", "/api/admin/users/" + staffUser.id() + "/role", admin,
                 Map.of("role", "SUPPLIER", "supplierId", supplierId.toString()), 200);
         assertThat(toSup.path("role").asText()).isEqualTo("SUPPLIER");
-        var backToStaff = expect("PATCH", "/api/admin/users/" + staffUser.id() + "/role", admin,
+        var backToStaff = expect("PUT", "/api/admin/users/" + staffUser.id() + "/role", admin,
                 Map.of("role", "STAFF_MANAGER"), 200);
         assertThat(backToStaff.path("role").asText()).isEqualTo("STAFF_MANAGER");
     }

@@ -1,6 +1,6 @@
 # IAM-R01 — PASSENGER Role Immutability FE Handoff (`WebAdmin`)
 
-## 1. Backend Contract (`PATCH /api/admin/users/{id}/role`)
+## 1. Backend Contract (`PUT /api/admin/users/{id}/role`)
 - **Rule:** `PASSENGER` is strictly separated from internal/partner `HumanRole`s and is immutable at both API (`AccountService.changeRole`) and PostgreSQL (`V44__iam_r01_passenger_role_immutability.sql`) layers.
 - **Rejected transitions:**
   - `PASSENGER` (`ACTIVE`, `PENDING`, or `DISABLED`) → any of the other 8 `HumanRole`s.
