@@ -720,10 +720,10 @@ class PostgresBookingPaymentTest {
                 "SELECT id FROM casms_core.booking_passenger WHERE booking_id = ? AND full_name = 'Linked Adult'", UUID.class, qrBid);
         UUID childPaxId = jdbc.queryForObject(
                 "SELECT id FROM casms_core.booking_passenger WHERE booking_id = ? AND full_name = 'Managed Child'", UUID.class, qrBid);
-        // Returning passenger booked by another user starts as PENDING_CLAIM (cannot issue QR until claim is ACTIVE)
+        // Returning passenger booked by another user starts as PENDING_VERIFICATION (cannot issue QR until claim is ACTIVE)
         assertThat(jdbc.queryForObject(
                 "SELECT link_status FROM casms_core.booking_passenger_account_link WHERE booking_passenger_id = ? AND linked_user_id = ?",
-                String.class, adultPaxId, linkedActor.id())).isEqualTo("PENDING_CLAIM");
+                String.class, adultPaxId, linkedActor.id())).isEqualTo("PENDING_VERIFICATION");
         expect("POST", "/api/bookings/" + qrBid + "/passengers/" + adultPaxId + "/qr", linkedActor, null, 403);
         // Activate claim link in test fixture to verify linked passenger QR access
         ddl.update("UPDATE casms_core.booking_passenger_account_link SET link_status = 'ACTIVE' WHERE booking_passenger_id = ? AND linked_user_id = ?",
