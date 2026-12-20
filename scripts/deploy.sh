@@ -193,6 +193,23 @@ if [ "$DEPLOY_MODE" = "clean_core_update" ] && [ -n "$EXISTING_CID" ]; then
   fi
 fi
 
+# 4b. Pin running healthy Clean Core image BEFORE build moves casms-backend:latest (prevents BuildKit/containerd GC race)
+PINNED_ROLLBACK_IMAGE_ID=""
+if [ "$DEPLOY_MODE" = "clean_core_update" ] && [ -n "$EXISTING_CID" ] && [ "$EXISTING_STATE" = "running" ] && [ "$EXISTING_IS_CLEAN_CORE" = "true" ]; then
+  if curl --connect-timeout 3 --max-time 5 -fsS "http://127.0.0.1:${HOST_PORT}/api/public/cruises" >/dev/null 2>&1; then
+    if [ -n "$EXISTING_IMAGE_ID" ] && docker image inspect "$EXISTING_IMAGE_ID" >/dev/null 2>&1; then
+      docker tag "$EXISTING_IMAGE_ID" casms-backend:rollback
+      PINNED_ROLLBACK_IMAGE_ID="$EXISTING_IMAGE_ID"
+      echo "Pinned current healthy Clean Core image (${PINNED_ROLLBACK_IMAGE_ID}) as casms-backend:rollback prior to build"
+    elif COMMITTED_ID="$(docker commit --pause=false "$EXISTING_CID" casms-backend:rollback 2>/dev/null | tr -d '\r')" && [ -n "$COMMITTED_ID" ]; then
+      PINNED_ROLLBACK_IMAGE_ID="$COMMITTED_ID"
+      echo "Original image (${EXISTING_IMAGE_ID}) was pruned; committed running healthy Clean Core container as casms-backend:rollback (${PINNED_ROLLBACK_IMAGE_ID})"
+    else
+      echo "WARN: Previous Clean Core image (${EXISTING_IMAGE_ID}) layers are missing from local Docker store; retaining existing rollback checkpoint if present."
+    fi
+  fi
+fi
+
 # 5. Build new Clean Core image BEFORE stopping running container (truthful provenance even without .git)
 if [ -z "${GIT_COMMIT_SHA:-}" ]; then
   if [ -d "${APP_DIR}/.git" ] && git rev-parse HEAD >/dev/null 2>&1; then
@@ -367,13 +384,18 @@ elif [ "$DEPLOY_MODE" = "clean_core_update" ] && [ -n "$EXISTING_IMAGE_ID" ]; th
       EXISTING_IS_HEALTHY="true"
     fi
   fi
-  if [ "$EXISTING_IS_HEALTHY" = "true" ] && [ "$EXISTING_IMAGE_ID" != "$NEW_IMAGE_ID" ]; then
-    printf '%s\n' "$EXISTING_IMAGE_ID" > "${CHECKPOINT_DIR}/last-clean-core-image-id.txt"
-    chmod 600 "${CHECKPOINT_DIR}/last-clean-core-image-id.txt"
-    docker tag "$EXISTING_IMAGE_ID" casms-backend:rollback
-    echo "Preserved previous verified-healthy Clean Core immutable image ID (${EXISTING_IMAGE_ID}) as casms-backend:rollback"
+  ROLLBACK_IMG_CANDIDATE="${PINNED_ROLLBACK_IMAGE_ID:-$EXISTING_IMAGE_ID}"
+  if [ "$EXISTING_IS_HEALTHY" = "true" ] && [ "$ROLLBACK_IMG_CANDIDATE" != "$NEW_IMAGE_ID" ]; then
+    if docker image inspect "$ROLLBACK_IMG_CANDIDATE" >/dev/null 2>&1; then
+      docker tag "$ROLLBACK_IMG_CANDIDATE" casms-backend:rollback
+      printf '%s\n' "$ROLLBACK_IMG_CANDIDATE" > "${CHECKPOINT_DIR}/last-clean-core-image-id.txt"
+      chmod 600 "${CHECKPOINT_DIR}/last-clean-core-image-id.txt"
+      echo "Preserved previous verified-healthy Clean Core immutable image ID (${ROLLBACK_IMG_CANDIDATE}) as casms-backend:rollback"
+    else
+      echo "WARN: Previous Clean Core image (${ROLLBACK_IMG_CANDIDATE}) not present in local Docker image store; retaining prior rollback checkpoint if any."
+    fi
   else
-    echo "Retaining existing Clean Core rollback checkpoint (current state=${EXISTING_STATE}, healthy=${EXISTING_IS_HEALTHY}, same_image=$([ "$EXISTING_IMAGE_ID" = "$NEW_IMAGE_ID" ] && echo yes || echo no))"
+    echo "Retaining existing Clean Core rollback checkpoint (current state=${EXISTING_STATE}, healthy=${EXISTING_IS_HEALTHY}, same_image=$([ "$ROLLBACK_IMG_CANDIDATE" = "$NEW_IMAGE_ID" ] && echo yes || echo no))"
   fi
 fi
 
