@@ -144,7 +144,7 @@ class TripOperationsService {
             authorizeCheckIn(actor, cruiseId);
         }
         if (!"CONFIRMED".equals(string(booking, "booking_status")) || !"PAID".equals(string(booking, "payment_status"))) {
-            throw error(CONFLICT);
+            throw new BookingRuleViolation(CONFLICT, "QR_UNAVAILABLE");
         }
         // Lock the cruise before rotating a credential (serialize with completion)
         // and lock the passenger row to serialize concurrent issue/revoke.
