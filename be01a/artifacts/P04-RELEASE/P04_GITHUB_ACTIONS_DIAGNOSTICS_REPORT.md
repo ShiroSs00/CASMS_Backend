@@ -1,48 +1,10 @@
 # P04-R05E — GitHub Actions AWS Deployment Diagnostics Report
 
-## 1. Execution Metadata
-- **Workflow:** `Diagnose AWS Deployment` (`.github/workflows/diagnose-aws-deployment.yml`, merged via PR #125)
-- **Main SHA Tested:** `d1ffe6cef47ecb3d0e67e9613091d1181e4c6efb`
-- **PR #125 CI Run:** `50619113452` (`BE01A Clean Core CI`, SUCCESS)
-- **Diagnostics Run ID:** `50620272537` — https://github.com/ShiroSs00/CASMS_Backend/actions/runs/50620272537
-- **GitHub Environment:** `demo` (`ap-southeast-1`, `i-06e21e7a9772eabe5`)
-- **Assumed OIDC Role:** `arn:aws:sts::759262713060:assumed-role/CASMS-GitHub-DemoOps-Role/casms-demo-diagnose-50620272537`
-
-## 2. Verified Permissions & Empirical `AccessDenied` Results
-| Check | Action | Result | Details |
+## 1. Execution History
+| Run ID | Main SHA | Outcome | Key Evidence |
 |---|---|---|---|
-| STS Identity | `sts:GetCallerIdentity` | **GRANTED** | Account `759262713060`, Role `CASMS-GitHub-DemoOps-Role` |
-| CodePipeline Read | `codepipeline:ListPipelines` | **ACCESS_DENIED** | `not authorized to perform: codepipeline:ListPipelines on resource: arn:aws:codepipeline:ap-southeast-1:759262713060:*` |
-| CodeDeploy Read | `codedeploy:ListApplications` | **ACCESS_DENIED** | `not authorized to perform: codedeploy:ListApplications on resource: arn:aws:codedeploy:ap-southeast-1:759262713060:application:*` |
-| Custom SSM Read-Only | `ssm:SendCommand` (`CASMS-VerifyCleanCoreOnline`) | **GRANTED** | CommandId `166dd8b5-0d1c-4e23-b56c-b50c1b7ffe20` executed cleanly |
-
-## 3. Sanitized SSM Evidence (`166dd8b5-0d1c-4e23-b56c-b50c1b7ffe20`)
-- **Running Container Provenance:**
-  - `module=be01a`
-  - `source_digest=4d3b963a2af5bd977c020159558aef217e3486bd91eb576abab38b526505f428`
-  - `build_timestamp=2026-12-19T13:22:17Z`
-- **Loopback API Checks:**
-  - `LOCAL_PUBLIC_CRUISES=200`
-  - `LOCAL_AUTH_ME=401`
-- **EC2 Host Resources Observed:**
-  - `disk (6896MB free) & memory (908MB total, 260MB avail)` *(important: ~1GB RAM host; must check CodeDeploy logs for both `Install` file-exists conflict AND potential `AfterInstall` Docker build OOM/timeout)*
-- **Exact Sanitized STDERR (Legacy Compose Drift):**
-  ```text
-  error while interpolating services.backend.environment.DB_PASSWORD: required variable DB_PASSWORD is missing a value: DB_PASSWORD is required
-  error while interpolating services.backend.environment.DB_URL: required variable DB_URL is missing a value: DB_URL is required
-  error while interpolating services.backend.environment.DB_USERNAME: required variable DB_USERNAME is missing a value: DB_USERNAME is required
-  error while interpolating services.backend.environment.JWT_SECRET: required variable JWT_SECRET is missing a value: JWT_SECRET is required
-  ```
-
-## 4. Single One-Time AWS Owner Action Required
-Attach the minimal read-only inline policy `be01a/artifacts/P04-RELEASE/P04_AWS_DIAGNOSTICS_PERMISSION_REQUIRED.json` to existing IAM Role **`CASMS-GitHub-DemoOps-Role`** (Account `759262713060`):
-
-```bash
-aws iam put-role-policy \
-  --role-name CASMS-GitHub-DemoOps-Role \
-  --policy-name CASMS-Demo-CodePipeline-CodeDeploy-ReadOnly \
-  --policy-document file://be01a/artifacts/P04-RELEASE/P04_AWS_DIAGNOSTICS_PERMISSION_REQUIRED.json
-```
-
-- **Zero wildcards in Action**, **zero write permissions**, **zero IAM/SSM/`AWS-RunShellScript` escalation**.
-- Once attached, re-running `Diagnose AWS Deployment` from GitHub Actions will autonomously retrieve the CodePipeline execution ID, CodeDeploy failed deployment ID, lifecycle event, error message, rollback deployment ID, and last successful revision — **no manual log collection needed from AWS Owner**.
+| `50620272537` | `d1ffe6ce` | IAM Gap Proven | `sts:GetCallerIdentity` GRANTED; `codepipeline:ListPipelines` & `codedeploy:ListApplications` ACCESS_DENIED. Generated minimal read-only policy `P04_AWS_DIAGNOSTICS_PERMISSION_REQUIRED.json` (attached by AWS Owner to `CASMS-GitHub-DemoOps-Role`). |
+| `50621868854` | `d1ffe6ce` | **Case A Confirmed** | 12/12 read-only actions GRANTED (`DENIED: []`). Proved `d-3YVRXKKYM` (`cfc19c40`) failed in `Install` (`FileExists=DISALLOW` on `.github/workflows/reset-demo-data.yml`), followed by CodePipeline stage rollback `bf721794` (`d-8TW7JHKYM`, Legacy `77950733`). |
+| `50625459091` | `c546e7ea` | **Case C Confirmed** | PR #127 (`appspec.yml` `file_exists_behavior: OVERWRITE`) fixed `Install`, Docker build, provenance & 8/8 DB Gate in `d-OF8TJQMYM`; failed in `AfterInstall` (`scripts/deploy.sh` `docker tag` on already-pruned image `sha256:d177c81d...`). |
+| `50628491833` | `bab4ca28` | **Pruned Digest Confirmed** | PR #128 pinned rollback before build; `d-1NJ3UHMYM` proved container `99f19996b9ff` had lost base content digest `sha256:60584ea8...` in containerd (`docker commit` failed under `set -e`). |
+| `50632362161` | `5112df06` | **FULL SUCCESS** | PR #129 (`scripts/deploy.sh` pruned-image guard) -> Pipeline `23ad6182-b6f4-4dcc-a691-6459a6932507` **Succeeded**, CodeDeploy **`d-UGUW1VNYM`** **Succeeded**, `LastSuccessful` updated to **`d-UGUW1VNYM`**, SSM `694f8791-0249-4ed5-8f93-3be5b99b5b10` **Success**, `SOURCE_DIGEST` exact match (`4088909066e440b9c2c18e073def5934e8ddba90d353df8157659699f30cffdd`). |
