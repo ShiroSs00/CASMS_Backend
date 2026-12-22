@@ -130,7 +130,7 @@ final class FleetDtos {
     record PlacementRetire(Long revision) {}
     record Location(UUID id, UUID offeringId, String offeringName, String offeringCode, String offeringSourceType,
                     UUID shipId, UUID shipAreaId, UUID portId, UUID destinationId,
-                    String operatingConditions, boolean operationallyEligible,
+                    String operatingConditions, String status, boolean operationallyEligible,
                     AvailabilityMode availabilityMode, String availabilityTimezone,
                     List<DailyAvailabilityWindow> availabilityWindows, String availabilityNotes,
                     String availabilitySummary) {}

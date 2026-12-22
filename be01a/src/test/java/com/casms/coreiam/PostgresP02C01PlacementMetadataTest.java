@@ -13,10 +13,11 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.CopyOnWriteArrayList;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.BeansException;
@@ -42,7 +43,7 @@ class PostgresP02C01PlacementMetadataTest {
             "priceVnd", "price", "commissionRate", "commission", "contractId", "contractStatus",
             "contactEmail", "contactPhone", "taxCode");
 
-    static final AtomicInteger SQL_COUNTER = new AtomicInteger(0);
+    static final CopyOnWriteArrayList<String> CAPTURED_SQL = new CopyOnWriteArrayList<>();
     static volatile boolean COUNTING_ENABLED = false;
 
     @TestConfiguration
@@ -65,7 +66,9 @@ class PostgresP02C01PlacementMetadataTest {
                                                 (cProxy, cMethod, cArgs) -> {
                                                     String mn = cMethod.getName();
                                                     if (COUNTING_ENABLED && ("prepareStatement".equals(mn) || "createStatement".equals(mn))) {
-                                                        SQL_COUNTER.incrementAndGet();
+                                                        String sql = (cArgs != null && cArgs.length > 0 && cArgs[0] instanceof String s)
+                                                                ? s : "<statement>";
+                                                        CAPTURED_SQL.add(sql);
                                                     }
                                                     return cMethod.invoke(conn, cArgs);
                                                 });
@@ -89,9 +92,10 @@ class PostgresP02C01PlacementMetadataTest {
 
     private record Actor(UUID id, String username, String token) {}
     private record ShipFixture(UUID shipId, UUID versionId, UUID actAreaId, UUID svcAreaId) {}
+    private record SqlCounts(int totalRequestSql, int placementPagingSql) {}
 
     @Test
-    void p02C01_placementOfferingMetadataAndRegression_C01_01ToC01_10() throws Exception {
+    void p02C01_placementOfferingMetadataAndStatus_C01_01ToC01_11() throws Exception {
         var admin = seedUser(HumanRole.ADMIN, null);
         var asm = seedUser(HumanRole.ACTIVITY_SERVICE_MANAGER, null);
         var shipMgrA = seedUser(HumanRole.SHIP_MANAGER, null);
@@ -129,21 +133,21 @@ class PostgresP02C01PlacementMetadataTest {
                 "offeringId", shipActId, "modelVersionId", shipA.versionId(),
                 "shipAreaId", shipA.actAreaId(), "operatingConditions", "06:00 - 07:30"), 201);
         UUID pShipActId = UUID.fromString(placedShipAct.path("id").asText());
-        assertMetadata(placedShipAct, shipActId, shipActName, shipActCode, "SHIP_INCLUDED");
+        assertMetadata(placedShipAct, shipActId, shipActName, shipActCode, "SHIP_INCLUDED", "ACTIVE");
         assertThat(placedShipAct.path("operationallyEligible").asBoolean()).isTrue();
 
         var placedDraftAct = expect("POST", "/api/ships/" + shipA.shipId() + "/offering-placements", asm, Map.of(
                 "offeringId", supDraftActId, "modelVersionId", shipA.versionId(),
                 "shipAreaId", shipA.actAreaId(), "operatingConditions", "15:00 - 17:00"), 201);
         UUID pDraftActId = UUID.fromString(placedDraftAct.path("id").asText());
-        assertMetadata(placedDraftAct, supDraftActId, supDraftActName, supDraftActCode, "SUPPLIER");
+        assertMetadata(placedDraftAct, supDraftActId, supDraftActName, supDraftActCode, "SUPPLIER", "ACTIVE");
         assertThat(placedDraftAct.path("operationallyEligible").asBoolean()).isFalse();
 
         var placedSvc = expect("POST", "/api/ships/" + shipA.shipId() + "/offering-placements", asm, Map.of(
                 "offeringId", supSvcId, "modelVersionId", shipA.versionId(),
                 "shipAreaId", shipA.svcAreaId(), "operatingConditions", "18:00 - 22:00"), 201);
         UUID pSvcId = UUID.fromString(placedSvc.path("id").asText());
-        assertMetadata(placedSvc, supSvcId, supSvcName, supSvcCode, "SUPPLIER");
+        assertMetadata(placedSvc, supSvcId, supSvcName, supSvcCode, "SUPPLIER", "ACTIVE");
 
         // C01-01 + C01-03 + C01-05 + C01-10: List ACTIVE placements on shipA
         var activeList = expect("GET", "/api/ships/" + shipA.shipId() + "/offering-placements?page=0&size=20", asm, null, 200);
@@ -151,45 +155,58 @@ class PostgresP02C01PlacementMetadataTest {
         var itemShipAct = findById(activeList.path("items"), pShipActId);
         var itemDraftAct = findById(activeList.path("items"), pDraftActId);
         var itemSvc = findById(activeList.path("items"), pSvcId);
-        assertMetadata(itemShipAct, shipActId, shipActName, shipActCode, "SHIP_INCLUDED");
-        assertMetadata(itemDraftAct, supDraftActId, supDraftActName, supDraftActCode, "SUPPLIER");
+        assertMetadata(itemShipAct, shipActId, shipActName, shipActCode, "SHIP_INCLUDED", "ACTIVE");
+        assertMetadata(itemDraftAct, supDraftActId, supDraftActName, supDraftActCode, "SUPPLIER", "ACTIVE");
         assertThat(itemDraftAct.path("operationallyEligible").asBoolean()).isFalse();
-        assertMetadata(itemSvc, supSvcId, supSvcName, supSvcCode, "SUPPLIER");
+        assertMetadata(itemSvc, supSvcId, supSvcName, supSvcCode, "SUPPLIER", "ACTIVE");
         assertThat(itemShipAct.path("shipAreaId").asText()).isEqualTo(itemDraftAct.path("shipAreaId").asText());
         assertThat(itemShipAct.path("offeringName").asText()).isNotEqualTo(itemDraftAct.path("offeringName").asText());
 
         // C01-02 + C01-05 + C01-10: PlacementDetail matches List 100%
         var detailShipAct = expect("GET", "/api/ships/" + shipA.shipId() + "/offering-placements/" + pShipActId, asm, null, 200);
-        assertMetadata(detailShipAct, shipActId, shipActName, shipActCode, "SHIP_INCLUDED");
+        assertMetadata(detailShipAct, shipActId, shipActName, shipActCode, "SHIP_INCLUDED", "ACTIVE");
         var detailDraftAct = expect("GET", "/api/ships/" + shipA.shipId() + "/offering-placements/" + pDraftActId, asm, null, 200);
-        assertMetadata(detailDraftAct, supDraftActId, supDraftActName, supDraftActCode, "SUPPLIER");
+        assertMetadata(detailDraftAct, supDraftActId, supDraftActName, supDraftActCode, "SUPPLIER", "ACTIVE");
         assertThat(detailDraftAct.path("operationallyEligible").asBoolean()).isFalse();
 
-        // C01-09 (PATCH): Update placement preserves metadata consistently
+        // C01-09 (PATCH): Update placement preserves metadata & status consistently
         var patched = expect("PATCH", "/api/ships/" + shipA.shipId() + "/offering-placements/" + pSvcId, asm, Map.of(
                 "operatingConditions", "18:30 - 22:30", "revision", 0), 200);
-        assertMetadata(patched, supSvcId, supSvcName, supSvcCode, "SUPPLIER");
+        assertMetadata(patched, supSvcId, supSvcName, supSvcCode, "SUPPLIER", "ACTIVE");
 
-        // C01-09 (RETIRE) + C01-04: Retire placement & verify status=RETIRED and status=ALL
+        // C01-09 (RETIRE) + C01-04 + C01-11: Retire pSvcId while pShipActId & pDraftActId remain ACTIVE
         var retired = expect("POST", "/api/ships/" + shipA.shipId() + "/offering-placements/" + pSvcId + "/retire", asm,
                 Map.of("revision", patched.path("revision").asLong()), 200);
-        assertMetadata(retired, supSvcId, supSvcName, supSvcCode, "SUPPLIER");
-        assertThat(retired.path("status").asText()).isEqualTo("RETIRED");
+        assertMetadata(retired, supSvcId, supSvcName, supSvcCode, "SUPPLIER", "RETIRED");
 
         var retiredList = expect("GET", "/api/ships/" + shipA.shipId() + "/offering-placements?status=RETIRED&page=0&size=20", asm, null, 200);
         assertThat(retiredList.path("total").asLong()).isEqualTo(1L);
-        assertMetadata(findById(retiredList.path("items"), pSvcId), supSvcId, supSvcName, supSvcCode, "SUPPLIER");
+        assertMetadata(findById(retiredList.path("items"), pSvcId), supSvcId, supSvcName, supSvcCode, "SUPPLIER", "RETIRED");
 
+        // C01-11: GET with status=ALL returns exact status for both ACTIVE and RETIRED,
+        // keeps ACTIVE when operationallyEligible=false, and matches PlacementDetail.status
         var allList = expect("GET", "/api/ships/" + shipA.shipId() + "/offering-placements?status=ALL&page=0&size=20", asm, null, 200);
         assertThat(allList.path("total").asLong()).isEqualTo(3L);
-        assertMetadata(findById(allList.path("items"), pSvcId), supSvcId, supSvcName, supSvcCode, "SUPPLIER");
+        var allShipAct = findById(allList.path("items"), pShipActId);
+        var allDraftAct = findById(allList.path("items"), pDraftActId);
+        var allRetiredSvc = findById(allList.path("items"), pSvcId);
+        assertMetadata(allShipAct, shipActId, shipActName, shipActCode, "SHIP_INCLUDED", "ACTIVE");
+        assertMetadata(allDraftAct, supDraftActId, supDraftActName, supDraftActCode, "SUPPLIER", "ACTIVE");
+        assertThat(allDraftAct.path("operationallyEligible").asBoolean()).isFalse();
+        assertMetadata(allRetiredSvc, supSvcId, supSvcName, supSvcCode, "SUPPLIER", "RETIRED");
+
+        var detailRetiredSvc = expect("GET", "/api/ships/" + shipA.shipId() + "/offering-placements/" + pSvcId, asm, null, 200);
+        assertMetadata(detailRetiredSvc, supSvcId, supSvcName, supSvcCode, "SUPPLIER", "RETIRED");
+        assertThat(allShipAct.path("status").asText()).isEqualTo(detailShipAct.path("status").asText());
+        assertThat(allDraftAct.path("status").asText()).isEqualTo(detailDraftAct.path("status").asText());
+        assertThat(allRetiredSvc.path("status").asText()).isEqualTo(detailRetiredSvc.path("status").asText());
 
         // C01-06: Search (q), status, pagination do not regress
         var searched = expect("GET", "/api/ships/" + shipA.shipId() + "/offering-placements?status=ALL&q="
                 + enc("Đèn Lồng") + "&page=0&size=1", asm, null, 200);
         assertThat(searched.path("total").asLong()).isEqualTo(1L);
         assertThat(searched.path("items").size()).isEqualTo(1);
-        assertMetadata(searched.path("items").get(0), supDraftActId, supDraftActName, supDraftActCode, "SUPPLIER");
+        assertMetadata(searched.path("items").get(0), supDraftActId, supDraftActName, supDraftActCode, "SUPPLIER", "ACTIVE");
 
         // C01-07: Authorization & wrong-ship denial without leaking offeringName or offeringCode
         assertDeniedNoLeak("GET", "/api/ships/" + shipA.shipId() + "/offering-placements", supUser, 403, shipActName, shipActCode);
@@ -203,16 +220,17 @@ class PostgresP02C01PlacementMetadataTest {
                 + shipA.versionId() + "&shipAreaId=" + shipA.actAreaId() + "&q=" + enc(tag), asm, null, 200);
         assertThat(candidates.path("total").asLong()).isGreaterThanOrEqualTo(2L);
 
-        // C01-08: Constant SQL count for 1 placement vs 20 placements on shipB (zero N+1)
+        // C01-08: Constant SQL count (both total request SQL and placement paging SQL) for 1 vs 20 placements on shipB
         UUID firstOffB = createOffering(supUser, "B01-" + tag, "Bench Offering 01 " + tag, "ACTIVITY", "ONBOARD", 10);
         expect("POST", "/api/ships/" + shipB.shipId() + "/offering-placements", asm, Map.of(
                 "offeringId", firstOffB, "modelVersionId", shipB.versionId(),
                 "shipAreaId", shipB.actAreaId(), "operatingConditions", "Bench 1"), 201);
 
-        int sql1Row = countSqlDuring(() -> {
+        SqlCounts sql1Row = countSqlDuring(() -> {
             var r1 = expect("GET", "/api/ships/" + shipB.shipId() + "/offering-placements?page=0&size=20", asm, null, 200);
             assertThat(r1.path("items").size()).isEqualTo(1);
             assertThat(r1.path("items").get(0).path("offeringName").asText()).isEqualTo("Bench Offering 01 " + tag);
+            assertThat(r1.path("items").get(0).path("status").asText()).isEqualTo("ACTIVE");
         });
 
         for (int i = 2; i <= 20; i++) {
@@ -223,24 +241,32 @@ class PostgresP02C01PlacementMetadataTest {
                     "shipAreaId", shipB.actAreaId(), "operatingConditions", "Bench " + i), 201);
         }
 
-        int sql20Rows = countSqlDuring(() -> {
+        SqlCounts sql20Rows = countSqlDuring(() -> {
             var r20 = expect("GET", "/api/ships/" + shipB.shipId() + "/offering-placements?page=0&size=20", asm, null, 200);
             assertThat(r20.path("items").size()).isEqualTo(20);
             for (JsonNode n : r20.path("items")) {
                 assertThat(n.path("offeringName").asText()).isNotBlank();
                 assertThat(n.path("offeringCode").asText()).isNotBlank();
                 assertThat(n.path("offeringSourceType").asText()).isEqualTo("SUPPLIER");
+                assertThat(n.path("status").asText()).isEqualTo("ACTIVE");
             }
         });
-        System.out.printf("P02_C01_BENCHMARK (C01-08): sql_1_placement=%d, sql_20_placements=%d%n", sql1Row, sql20Rows);
-        assertThat(sql20Rows).isEqualTo(sql1Row);
+        System.out.printf(
+                "P02_C01_BENCHMARK (C01-08): 1_row[total_request_sql=%d, placement_paging_sql=%d], 20_rows[total_request_sql=%d, placement_paging_sql=%d]%n",
+                sql1Row.totalRequestSql(), sql1Row.placementPagingSql(),
+                sql20Rows.totalRequestSql(), sql20Rows.placementPagingSql());
+        assertThat(sql1Row.placementPagingSql()).isEqualTo(2);
+        assertThat(sql20Rows.placementPagingSql()).isEqualTo(sql1Row.placementPagingSql());
+        assertThat(sql20Rows.totalRequestSql()).isEqualTo(sql1Row.totalRequestSql());
     }
 
-    private void assertMetadata(JsonNode node, UUID offeringId, String expectedName, String expectedCode, String expectedSourceType) {
+    private void assertMetadata(JsonNode node, UUID offeringId, String expectedName, String expectedCode,
+                                String expectedSourceType, String expectedStatus) {
         assertThat(node.path("offeringId").asText()).isEqualTo(offeringId.toString());
         assertThat(node.path("offeringName").asText()).isEqualTo(expectedName);
         assertThat(node.path("offeringCode").asText()).isEqualTo(expectedCode);
         assertThat(node.path("offeringSourceType").asText()).isEqualTo(expectedSourceType);
+        assertThat(node.path("status").asText()).isEqualTo(expectedStatus);
         for (String forbidden : FORBIDDEN_COMMERCIAL_FIELDS) {
             assertThat(node.has(forbidden))
                     .withFailMessage("Placement response must not expose commercial/contact field %s", forbidden)
@@ -265,12 +291,16 @@ class PostgresP02C01PlacementMetadataTest {
         void run() throws Exception;
     }
 
-    private int countSqlDuring(ThrowingRunnable action) throws Exception {
-        SQL_COUNTER.set(0);
+    private SqlCounts countSqlDuring(ThrowingRunnable action) throws Exception {
+        CAPTURED_SQL.clear();
         COUNTING_ENABLED = true;
         try {
             action.run();
-            return SQL_COUNTER.get();
+            int total = CAPTURED_SQL.size();
+            int paging = (int) CAPTURED_SQL.stream()
+                    .filter(s -> s.toLowerCase(Locale.ROOT).contains("casms_core.offering_placement"))
+                    .count();
+            return new SqlCounts(total, paging);
         } finally {
             COUNTING_ENABLED = false;
         }

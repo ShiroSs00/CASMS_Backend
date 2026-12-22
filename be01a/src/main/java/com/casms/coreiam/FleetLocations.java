@@ -462,7 +462,7 @@ class FleetLocations {
                 string(row, "offering_name"), string(row, "offering_code"), string(row, "offering_source_type"),
                 uuid(row, "ship_id"), uuid(row, "ship_area_id"),
                 uuid(row, "port_id"), uuid(row, "destination_id"), string(row, "operating_conditions"),
-                Boolean.TRUE.equals(row.get("operationally_eligible")),
+                string(row, "status"), Boolean.TRUE.equals(row.get("operationally_eligible")),
                 mode, tz, windows, string(row, "availability_notes"), summary);
     }
 
