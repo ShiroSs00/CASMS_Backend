@@ -459,26 +459,28 @@ class PostgresP02WebAdminHandoffTest {
         int sql1Sup = countSqlDuring(() -> expect("GET", baseActUrl + "&q=" + enc(tag) + "&page=0&size=20", asm, null, 200));
         String benchTag = "B50" + suffix().toUpperCase();
         String encodedBenchPw = passwords.encode(PASSWORD);
-        for (int i = 1; i <= 50; i++) {
-            UUID sid = UUID.randomUUID();
-            UUID suid = UUID.randomUUID();
-            jdbc.update("""
-                    INSERT INTO casms_core.supplier(id, code, name, kind, status, created_by, updated_by)
-                    VALUES (?, ?, ?, 'SERVICE_ACTIVITY', 'DRAFT', ?, ?)
-                    """, sid, benchTag + "-S" + i, "Bench Supplier " + i, asm.id(), asm.id());
-            jdbc.update("INSERT INTO casms_core.supplier_capability(supplier_id, capability) VALUES (?, 'ONBOARD_ACTIVITY')", sid);
-            jdbc.update("UPDATE casms_core.supplier SET status = 'ACTIVE', updated_by = ? WHERE id = ?", asm.id(), sid);
-            jdbc.update("""
-                    INSERT INTO casms_core.app_user(id, username, password_hash, role, status)
-                    VALUES (?, ?, ?, 'SUPPLIER', 'ACTIVE')
-                    """, suid, "bench_" + benchTag.toLowerCase() + "_" + i, encodedBenchPw);
-            jdbc.update("INSERT INTO casms_core.supplier_account(user_id, supplier_id) VALUES (?, ?)", suid, sid);
-            jdbc.update("""
-                    INSERT INTO casms_core.offering(id, supplier_id, source_type, kind, code, name,
-                        location_type, capacity, requires_reservation, status, created_by, updated_by)
-                    VALUES (?, ?, 'SUPPLIER', 'ACTIVITY', ?, ?, 'ONBOARD', 10, false, 'ACTIVE', ?, ?)
-                    """, UUID.randomUUID(), sid, benchTag + "-O" + i, "Bench Act " + benchTag + " " + i, suid, suid);
-        }
+        new TransactionTemplate(txManager).executeWithoutResult(tx -> {
+            for (int i = 1; i <= 50; i++) {
+                UUID sid = UUID.randomUUID();
+                UUID suid = UUID.randomUUID();
+                jdbc.update("""
+                        INSERT INTO casms_core.supplier(id, code, name, kind, status, created_by, updated_by)
+                        VALUES (?, ?, ?, 'SERVICE_ACTIVITY', 'DRAFT', ?, ?)
+                        """, sid, benchTag + "-S" + i, "Bench Supplier " + i, asm.id(), asm.id());
+                jdbc.update("INSERT INTO casms_core.supplier_capability(supplier_id, capability) VALUES (?, 'ONBOARD_ACTIVITY')", sid);
+                jdbc.update("UPDATE casms_core.supplier SET status = 'ACTIVE', updated_by = ? WHERE id = ?", asm.id(), sid);
+                jdbc.update("""
+                        INSERT INTO casms_core.app_user(id, username, password_hash, role, status)
+                        VALUES (?, ?, ?, 'SUPPLIER', 'ACTIVE')
+                        """, suid, "bench_" + benchTag.toLowerCase() + "_" + i, encodedBenchPw);
+                jdbc.update("INSERT INTO casms_core.supplier_account(user_id, supplier_id) VALUES (?, ?)", suid, sid);
+                jdbc.update("""
+                        INSERT INTO casms_core.offering(id, supplier_id, source_type, kind, code, name,
+                            location_type, capacity, requires_reservation, status, created_by, updated_by)
+                        VALUES (?, ?, 'SUPPLIER', 'ACTIVITY', ?, ?, 'ONBOARD', 10, false, 'ACTIVE', ?, ?)
+                        """, UUID.randomUUID(), sid, benchTag + "-O" + i, "Bench Act " + benchTag + " " + i, suid, suid);
+            }
+        });
         int sql50Sups = countSqlDuring(() -> {
             var r50 = expect("GET", baseActUrl + "&q=" + enc(benchTag) + "&page=0&size=20", asm, null, 200);
             assertThat(r50.path("total").asLong()).isEqualTo(50L);
