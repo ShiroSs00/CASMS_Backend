@@ -1,0 +1,9 @@
+gate,status,exit_code,evidence
+R2_FINAL_CONTRACT_PASS,PASS,0,"B1 ship.name search + OpenAPI/sequence/handoff aligned; PR #133 CI 51154814441 PASS (142/142); legacy GET /api/cruises untouched"
+SALE_FILTER_COMPATIBILITY,PASS,0,"B2 canonical internal saleState projection & server-side filter (NOT_YET_OPEN|OPEN|SUSPENDED|CLOSED) verified bit-for-bit against CruiseDetail.saleState; 0 N+1 (sqlSize20 == sqlSize1); SOLD_OUT/BOGUS -> 400"
+IAM_R01_MAIN_GO,PASS,0,"PR #130 merged to main (c89f3900); V44 checksum 1129286435 intact; post-merge main CI 51154956282 PASS (136/136)"
+BE_R2_MAIN_GO,PENDING_FINAL_MERGE,0,"PR #133 CI 51154814441 PASS (142/142); merging into main and verifying final post-merge main CI"
+DB_V44_DEPLOY_READY,ACCESS_REQUIRED,0,"verify-clean-core-db.sh supports 186/187 ACL; old pre-V44 image incompatible with V44 Flyway validation; live pg_dump backup requires AWS Owner one-time command"
+BE_ONLINE_GO,PENDING,0,"Live AWS verified at pre-V44 source_digest 40889090 (run 51153901740); CodeCommit sync withheld until Gate 2 live backup & owner release approval"
+FE_INTEGRATION,PENDING,0,"Independent FE task; zero FE changes in BE release; see FE_CONTRACT_HANDOFF.md"
+PROVIDER_E2E,PENDING,0,"Out of scope (SePay/SMTP/OTP unchanged)"
