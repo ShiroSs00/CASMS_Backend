@@ -399,6 +399,39 @@ elif [ "$DEPLOY_MODE" = "clean_core_update" ] && [ -n "$EXISTING_IMAGE_ID" ]; th
   fi
 fi
 
+# 8b. Fail-Closed Pre-Migration Live DB Backup Gate (D01 — before recreating container / running Flyway)
+if [ "$DEPLOY_MODE" = "clean_core_update" ] && [[ "${COREIAM_JDBC_URL}" == *"//casms-db:"* ]] && [ "${CASMS_SKIP_PRE_DEPLOY_BACKUP:-NO}" != "YES" ]; then
+  PRE_DEPLOY_BACKUP_DIR="${CHECKPOINT_DIR}/pre-deploy-backups"
+  mkdir -p "$PRE_DEPLOY_BACKUP_DIR"
+  chmod 700 "$PRE_DEPLOY_BACKUP_DIR"
+  FREE_MB="$(df -Pm "$PRE_DEPLOY_BACKUP_DIR" 2>/dev/null | awk 'NR==2 {print $4}' | tr -d '\r' || echo 0)"
+  if [ "${FREE_MB:-0}" -lt 512 ]; then
+    echo "ERROR: Insufficient free disk space for pre-migration live DB backup (${FREE_MB}MB < 512MB). Aborting before container switch." >&2
+    exit 1
+  fi
+  ACTUAL_DB="$(docker exec "$DB_CONTAINER" psql -U postgres -d "${COREIAM_DATABASE_NAME}" -Atc 'SELECT current_database()' | tr -d '\r')"
+  if [ "$ACTUAL_DB" != "${COREIAM_DATABASE_NAME}" ]; then
+    echo "ERROR: Active DB mismatch (expected=${COREIAM_DATABASE_NAME}, actual=${ACTUAL_DB}). Aborting before backup/switch." >&2
+    exit 1
+  fi
+  TS_BKP="$(date -u +%Y%m%dT%H%M%SZ)"
+  PRE_BKP_FILE="${PRE_DEPLOY_BACKUP_DIR}/${COREIAM_DATABASE_NAME}_pre_deploy_${TS_BKP}.dump"
+  TMP_PG_BKP="/tmp/casms_pre_deploy_${TS_BKP}.dump"
+  echo "Taking fail-closed pre-migration pg_dump -Fc backup of '${COREIAM_DATABASE_NAME}'..."
+  docker exec "$DB_CONTAINER" pg_dump -U postgres -Fc -f "$TMP_PG_BKP" "${COREIAM_DATABASE_NAME}"
+  docker cp "${DB_CONTAINER}:${TMP_PG_BKP}" "$PRE_BKP_FILE"
+  docker exec "$DB_CONTAINER" rm -f "$TMP_PG_BKP"
+  chmod 600 "$PRE_BKP_FILE"
+  test -s "$PRE_BKP_FILE"
+  PRE_BKP_SHA="$(sha256sum "$PRE_BKP_FILE" | awk '{print $1}')"
+  printf '%s  %s\n' "$PRE_BKP_SHA" "$(basename "$PRE_BKP_FILE")" > "${PRE_BKP_FILE}.sha256"
+  chmod 600 "${PRE_BKP_FILE}.sha256"
+  (cd "$PRE_DEPLOY_BACKUP_DIR" && sha256sum -c "$(basename "${PRE_BKP_FILE}.sha256")" >/dev/null)
+  docker exec -i "$DB_CONTAINER" pg_restore --list < "$PRE_BKP_FILE" >/dev/null
+  PRE_BKP_BYTES="$(stat -c '%s' "$PRE_BKP_FILE" 2>/dev/null || wc -c < "$PRE_BKP_FILE")"
+  echo "OK: Pre-migration live DB backup verified (path=${PRE_BKP_FILE}, bytes=${PRE_BKP_BYTES}, sha256=${PRE_BKP_SHA})"
+fi
+
 # 9. Start updated Clean Core backend container (capture docker compose up failure for unified recovery)
 echo "Starting Clean Core container '${BACKEND_CONTAINER}' (${NEW_IMAGE_ID})..."
 set +e
@@ -454,6 +487,14 @@ else
   fi
   sleep 2
 done
+fi
+
+if [ "$READY_OK" = "true" ] && [ -f "${APP_DIR}/be01a/src/main/resources/db/core-migration/V44__iam_r01_passenger_role_immutability.sql" ] && [ "${CASMS_SKIP_POST_BOOT_DB_GATE:-NO}" != "YES" ]; then
+  echo "Running post-boot Flyway V44 & 187/187 ACL verification gate..."
+  if ! bash "${APP_DIR}/scripts/verify-clean-core-db.sh" --mode=update --require-version=44 "$DB_CONTAINER"; then
+    echo "ERROR: Post-boot Flyway V44 / 187 ACL verification gate failed!" >&2
+    READY_OK="false"
+  fi
 fi
 
 if [ "$READY_OK" != "true" ]; then

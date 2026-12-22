@@ -8,6 +8,16 @@ on:
         required: false
         default: false
         type: boolean
+      expected_source_digest:
+        description: "Optional SHA-256 source_digest to enforce exact release provenance (distinguishes RELEASE_GO from HEALTH_GO)"
+        required: false
+        default: ""
+        type: string
+      expected_flyway_version:
+        description: "Optional Flyway version to require (e.g., 44 for V44 + 187/187 ACL)"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
@@ -179,7 +189,25 @@ jobs:
                 echo "ssm_verify_status=PASS" >> "${GITHUB_OUTPUT}"
                 echo "- **SSM Status:** \`Success\`" >> "${GITHUB_STEP_SUMMARY}"
                 echo "=== Sanitized SSM Online Verification Output (CommandId=${CMD_ID}) ==="
-                aws ssm get-command-invocation --command-id "${CMD_ID}" --instance-id "${DEMO_EC2_INSTANCE_ID}" --query 'StandardOutputContent' --output text
+                SSM_OUT="$(aws ssm get-command-invocation --command-id "${CMD_ID}" --instance-id "${DEMO_EC2_INSTANCE_ID}" --query 'StandardOutputContent' --output text)"
+                printf '%s\n' "${SSM_OUT}"
+                EXP_DIGEST="${{ inputs.expected_source_digest }}"
+                EXP_FW="${{ inputs.expected_flyway_version }}"
+                if [ -n "${EXP_DIGEST}" ]; then
+                  if ! printf '%s\n' "${SSM_OUT}" | grep -q "^source_digest=${EXP_DIGEST}$"; then
+                    echo "::error::RELEASE_GO FAILED: Running source_digest does NOT match expected_source_digest=${EXP_DIGEST}."
+                    exit 1
+                  fi
+                  echo "OK: Verified exact expected_source_digest=${EXP_DIGEST}"
+                fi
+                if [ "${EXP_FW}" = "44" ]; then
+                  if ! printf '%s\n' "${SSM_OUT}" | grep -q "Flyway B40+V41..V44 history & checksums verified (5/5)" || \
+                     ! printf '%s\n' "${SSM_OUT}" | grep -q "(187/187 objects"; then
+                    echo "::error::RELEASE_GO FAILED: Expected Flyway V44 (5/5) & 187/187 ACL not confirmed in live SSM output."
+                    exit 1
+                  fi
+                  echo "OK: Verified exact Flyway V44 (5/5) & 187/187 ACL"
+                fi
                 exit 0
                 ;;
               Failed|Cancelled|TimedOut|Cancelling|DeliveryTimedOut|ExecutionTimedOut)
