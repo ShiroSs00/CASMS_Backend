@@ -108,6 +108,7 @@
 | GET | /api/cruise-templates | OPERATIONS_MANAGER / CRUISE_MANAGER | [be04-07-listtemplates.md](be04-07-listtemplates.md) |
 | POST | /api/cruise-templates | OPERATIONS_MANAGER | [be04-08-createtemplate.md](be04-08-createtemplate.md) |
 | GET | /api/cruises | OPERATIONS_MANAGER / SHIP_MANAGER / CRUISE_MANAGER | [be04-09-listcruises.md](be04-09-listcruises.md) |
+| GET | /api/cruises/summary | OPERATIONS_MANAGER / SHIP_MANAGER / CRUISE_MANAGER / ASM / STAFF_MANAGER / FINANCE_OFFICER | [be03-get-api-cruises-summary.md](be03-get-api-cruises-summary.md) |
 | POST | /api/cruises | OPERATIONS_MANAGER | [be04-10-createcruise.md](be04-10-createcruise.md) |
 | GET | /api/cruises/{id} | OPERATIONS_MANAGER / SHIP_MANAGER / CRUISE_MANAGER | [be04-11-getcruise.md](be04-11-getcruise.md) |
 | PUT | /api/cruises/{id}/ports | OPERATIONS_MANAGER | [be04-12-putports.md](be04-12-putports.md) |

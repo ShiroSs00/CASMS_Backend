@@ -1,0 +1,13 @@
+test_class,test_method,requirement_id,scope,status
+PostgresIamR01PassengerRoleImmutabilityTest,all,BE-S00 / IAM-R01,"PASSENGER role immutability API (409) + DB trigger V44",PASS (CI 51119043546 + Stacked CI pending)
+PostgresP02WebAdminHandoffTest,be01_suppliersSearchByCodeAndName_T01ToT05,P02-BE-01 / BE-S01,"Supplier code+name search, role scope, literal %/_, 247 paging",PASS (CI 51119043546 + Stacked CI pending)
+PostgresP02WebAdminHandoffTest,be02_portsSearchByCodeAndName_T06ToT10,P02-BE-02 / BE-S01,"Port code+name search, destination name-only P02 T10 contract",PASS (CI 51119043546 + Stacked CI pending)
+PostgresP02WebAdminHandoffTest,be03_supplierMenuItemCountAndEnabledCount_T11ToT15,P02-BE-03 / BE-S02,"Menu item_count & enabled_item_count parity",PASS (CI 51119043546 + Stacked CI pending)
+PostgresP02WebAdminHandoffTest,be04_offeringPlacementCandidates_T16ToT21,P02-BE-04,"ASM onboard offering placement candidate selector",PASS (CI 51119043546 + Stacked CI pending)
+PostgresP02C01PlacementMetadataTest,all,P02-C01,"Placement metadata enrichment",PASS (CI 51119043546 + Stacked CI pending)
+PostgresOpsSupplierR2HardeningTest,beS01_accentInsensitiveAndCodeSearch_shipsOfferingsProducts,BE-S01,"Ships/offerings/products code + Vietnamese accentless/D-d search, %/_, q>100, paging",PENDING_STACKED_CI
+PostgresOpsSupplierR2HardeningTest,beS02_supplierMenuIntegrityAndVersioning,BE-S02,"Menu tenant isolation, stale rev 409, atomic rollback, ACTIVE immutability, v2 independence",PENDING_STACKED_CI
+PostgresOpsSupplierR2HardeningTest,beS03_roleObjectScopeAndNegativeApiGuards,BE-S03,"SERVICE_ACTIVITY vs CREW DB guards (409), cross-supplier 404, shore-confirmation-cruises scope",PENDING_STACKED_CI
+PostgresOpsSupplierR2HardeningTest,beS04_supplierAnalyticsActiveMenusBoundary,BE-S04,"activeMenus ICT window boundary (ACTIVE current=1, expired/DRAFT/RETIRED/other=0)",PENDING_STACKED_CI
+PostgresOpsSupplierR2HardeningTest,beO01_cruiseSummaryParityPerformanceAndValidation,BE-O01,"GET /api/cruises/summary parity, accentless q, 400 validation, paging, <=6 SQL statements",PENDING_STACKED_CI
+PostgresFleetTest,be03RecordsCoreRuntimeContractAndRetainsKnownRoutes,OpenAPI/Sequence,"315 runtime HTTP operations match BE03_OPENAPI.json & BE03_API_INVENTORY.md",PENDING_STACKED_CI

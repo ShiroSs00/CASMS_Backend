@@ -1,0 +1,499 @@
+package com.casms.coreiam;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.lang.reflect.Proxy;
+import java.net.URI;
+import java.net.URLEncoder;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.sql.Connection;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.time.temporal.ChronoUnit;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
+import javax.sql.DataSource;
+import org.flywaydb.core.Flyway;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.BeansException;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.config.BeanPostProcessor;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Import;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@Import(PostgresOpsSupplierR2HardeningTest.SqlCountingConfig.class)
+class PostgresOpsSupplierR2HardeningTest {
+    private static final String PASSWORD = "OpsR2#Password2026!";
+    private static final ZoneId VN_ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
+    private static final List<Integer> IDENTITY = List.of(
+            1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1);
+    private static final List<String> FLEET = List.of("FLEET_MODEL_PROVISION", "FLEET_MODEL_VERSION",
+            "SHIP_PROVISION", "SHIP_MANAGER_ASSIGN", "SHIP_MANAGER_REASSIGN", "SHIP_DECOMMISSION");
+
+    static final AtomicInteger SQL_COUNTER = new AtomicInteger(0);
+    static volatile boolean COUNTING_ENABLED = false;
+
+    @TestConfiguration
+    static class SqlCountingConfig {
+        @Bean
+        static BeanPostProcessor opsR2SqlCountingDataSourcePostProcessor() {
+            return new BeanPostProcessor() {
+                @Override
+                public Object postProcessAfterInitialization(Object bean, String beanName) throws BeansException {
+                    if (bean instanceof DataSource ds && !Proxy.isProxyClass(bean.getClass())) {
+                        return Proxy.newProxyInstance(
+                                DataSource.class.getClassLoader(),
+                                new Class<?>[]{DataSource.class},
+                                (proxy, method, args) -> {
+                                    Object res = method.invoke(ds, args);
+                                    if ("getConnection".equals(method.getName()) && res instanceof Connection conn) {
+                                        return Proxy.newProxyInstance(
+                                                Connection.class.getClassLoader(),
+                                                new Class<?>[]{Connection.class},
+                                                (cProxy, cMethod, cArgs) -> {
+                                                    String mn = cMethod.getName();
+                                                    if (COUNTING_ENABLED && ("prepareStatement".equals(mn) || "createStatement".equals(mn))) {
+                                                        SQL_COUNTER.incrementAndGet();
+                                                    }
+                                                    return cMethod.invoke(conn, cArgs);
+                                                });
+                                    }
+                                    return res;
+                                });
+                    }
+                    return bean;
+                }
+            };
+        }
+    }
+
+    @Autowired JdbcTemplate jdbc;
+    @Autowired Flyway flyway;
+    @Autowired ObjectMapper json;
+    @Autowired PasswordEncoder passwords;
+    @Autowired PlatformTransactionManager txManager;
+    @LocalServerPort int port;
+
+    private final HttpClient http = HttpClient.newHttpClient();
+
+    private record Actor(UUID id, String username, String token) {}
+
+    @Test
+    void beS01_accentInsensitiveAndCodeSearch_shipsOfferingsProducts() throws Exception {
+        var ops = seedOps();
+        var asm = seedUser(HumanRole.ACTIVITY_SERVICE_MANAGER, null);
+        var sm = seedUser(HumanRole.SHIP_MANAGER, null);
+        String tag = "R2S1" + suffix().toUpperCase();
+
+        // Provision 3 ships including Vietnamese accents + Đ/đ
+        UUID ship1 = provisionShip(ops, sm, "OCV-02-" + tag, "Tàu Sóng Xanh Đà Nẵng " + tag);
+        UUID ship2 = provisionShip(ops, sm, "OCV-03-" + tag, "Tàu Bình Minh Hạ Long " + tag);
+        UUID ship3 = provisionShip(ops, sm, "OCV-04-" + tag, "Tàu Hoàng Hôn Phú Quốc " + tag);
+
+        // Search ship by code (case-insensitive)
+        var byCode = expect("GET", "/api/ships?q=" + enc("ocv-02-" + tag.toLowerCase()) + "&page=0&size=20", ops, null, 200);
+        assertThat(byCode.path("total").asLong()).isEqualTo(1L);
+        assertThat(byCode.path("items").get(0).path("id").asText()).isEqualTo(ship1.toString());
+
+        // Search ship by accentless Vietnamese + Đ/đ folding
+        var byAccentless = expect("GET", "/api/ships?q=" + enc("Song Xanh Da Nang " + tag) + "&page=0&size=20", ops, null, 200);
+        assertThat(byAccentless.path("total").asLong()).isEqualTo(1L);
+        assertThat(byAccentless.path("items").get(0).path("id").asText()).isEqualTo(ship1.toString());
+
+        // Search ship by accented Vietnamese
+        var byAccented = expect("GET", "/api/ships?q=" + enc("Sóng Xanh Đà Nẵng " + tag) + "&page=0&size=20", ops, null, 200);
+        assertThat(byAccented.path("total").asLong()).isEqualTo(1L);
+        assertThat(byAccented.path("items").get(0).path("id").asText()).isEqualTo(ship1.toString());
+
+        // Literal % and _ must NOT act as SQL wildcards
+        assertThat(expect("GET", "/api/ships?q=" + enc("%") + "&page=0&size=20", ops, null, 200).path("total").asLong()).isZero();
+        assertThat(expect("GET", "/api/ships?q=" + enc("____" + tag) + "&page=0&size=20", ops, null, 200).path("total").asLong()).isZero();
+
+        // q > 100 chars -> 400; unsupported filter -> 400
+        expect("GET", "/api/ships?q=" + "a".repeat(101), ops, null, 400);
+        expect("GET", "/api/ships?unknownFilter=1", ops, null, 400);
+
+        // Paging stability (size=2 over 3 tag-matched ships -> page 0 has 2, page 1 has 1, zero overlap)
+        var p0 = expect("GET", "/api/ships?q=" + enc(tag) + "&page=0&size=2", ops, null, 200);
+        var p1 = expect("GET", "/api/ships?q=" + enc(tag) + "&page=1&size=2", ops, null, 200);
+        assertThat(p0.path("total").asLong()).isEqualTo(3L);
+        assertThat(p1.path("total").asLong()).isEqualTo(3L);
+        Set<String> seen = new HashSet<>();
+        p0.path("items").forEach(n -> assertThat(seen.add(n.path("id").asText())).isTrue());
+        p1.path("items").forEach(n -> assertThat(seen.add(n.path("id").asText())).isTrue());
+        assertThat(seen).containsExactlyInAnyOrder(ship1.toString(), ship2.toString(), ship3.toString());
+
+        // Supplier own offerings & products search by code AND accentless Vietnamese
+        UUID supId = createActiveSupplier(asm, "SERVICE_ACTIVITY", List.of("ONBOARD_SERVICE"));
+        var sup = seedUser(HumanRole.SUPPLIER, supId);
+        UUID offId = createOffering(sup, "FNB-" + tag, "Nhà Hàng Hải Sản Đảo Ngọc " + tag, "SERVICE", "ONBOARD", 30);
+        UUID prodId = createProduct(sup, "PRD-" + tag, "Tôm Hùm Nướng Phô Mai " + tag);
+
+        var offByCode = expect("GET", "/api/supplier/me/offerings?q=" + enc("fnb-" + tag.toLowerCase()), sup, null, 200);
+        assertThat(offByCode.path("total").asLong()).isEqualTo(1L);
+        assertThat(offByCode.path("items").get(0).path("id").asText()).isEqualTo(offId.toString());
+
+        var offByAccentless = expect("GET", "/api/supplier/me/offerings?q=" + enc("Hai San Dao Ngoc " + tag), sup, null, 200);
+        assertThat(offByAccentless.path("total").asLong()).isEqualTo(1L);
+        assertThat(offByAccentless.path("items").get(0).path("id").asText()).isEqualTo(offId.toString());
+
+        var prodByCode = expect("GET", "/api/supplier/me/products?q=" + enc("prd-" + tag.toLowerCase()), sup, null, 200);
+        assertThat(prodByCode.path("total").asLong()).isEqualTo(1L);
+        assertThat(prodByCode.path("items").get(0).path("id").asText()).isEqualTo(prodId.toString());
+
+        var prodByAccentless = expect("GET", "/api/supplier/me/products?q=" + enc("Tom Hum Nuong Pho Mai " + tag), sup, null, 200);
+        assertThat(prodByAccentless.path("total").asLong()).isEqualTo(1L);
+        assertThat(prodByAccentless.path("items").get(0).path("id").asText()).isEqualTo(prodId.toString());
+    }
+
+    @Test
+    void beS02_supplierMenuIntegrityAndVersioning() throws Exception {
+        var asm = seedUser(HumanRole.ACTIVITY_SERVICE_MANAGER, null);
+        UUID sup1Id = createActiveSupplier(asm, "SERVICE_ACTIVITY", List.of("ONBOARD_SERVICE"));
+        UUID sup2Id = createActiveSupplier(asm, "SERVICE_ACTIVITY", List.of("ONBOARD_SERVICE"));
+        var sup1 = seedUser(HumanRole.SUPPLIER, sup1Id);
+        var sup2 = seedUser(HumanRole.SUPPLIER, sup2Id);
+
+        UUID off1 = createOffering(sup1, "OFF-" + suffix().toUpperCase(), "Dining " + suffix(), "SERVICE", "ONBOARD", 20);
+        UUID p1 = createProduct(sup1, "P1-" + suffix().toUpperCase(), "Món 1");
+        UUID p2 = createProduct(sup1, "P2-" + suffix().toUpperCase(), "Món 2");
+        UUID foreignProd = createProduct(sup2, "FP-" + suffix().toUpperCase(), "Foreign");
+
+        LocalDate today = LocalDate.now(VN_ZONE);
+        var menu = expect("POST", "/api/supplier/me/menus", sup1, Map.of(
+                "offeringId", off1, "name", "Thực đơn tối",
+                "effectiveFrom", today.toString(), "effectiveTo", today.plusDays(30).toString()), 201);
+        UUID menuId = UUID.fromString(menu.path("id").asText());
+        long rev0 = menu.path("revision").asLong();
+
+        // Cross-supplier isolation -> 404
+        expect("GET", "/api/supplier/me/menus/" + menuId, sup2, null, 404);
+
+        // Populate 2 items (1 enabled, 1 disabled)
+        var afterPut = expect("PUT", "/api/supplier/me/menus/" + menuId + "/items", sup1, Map.of(
+                "revision", rev0,
+                "items", List.of(
+                        Map.of("productId", p1, "displayName", "Món 1", "sortOrder", 1, "enabled", true),
+                        Map.of("productId", p2, "displayName", "Món 2", "sortOrder", 2, "enabled", false))), 200);
+        long rev1 = afterPut.path("revision").asLong();
+        assertThat(rev1).isGreaterThan(rev0);
+
+        // Stale revision -> 409
+        expect("PUT", "/api/supplier/me/menus/" + menuId + "/items", sup1, Map.of(
+                "revision", rev0,
+                "items", List.of(Map.of("productId", p1, "displayName", "Stale", "sortOrder", 1, "enabled", true))), 409);
+
+        // Foreign productId -> rejected AND existing 2 items preserved (atomic rollback)
+        expect("PUT", "/api/supplier/me/menus/" + menuId + "/items", sup1, Map.of(
+                "revision", rev1,
+                "items", List.of(Map.of("productId", foreignProd, "displayName", "Bad", "sortOrder", 1, "enabled", true))), 404);
+        var afterFailedPut = expect("GET", "/api/supplier/me/menus/" + menuId, sup1, null, 200);
+        assertThat(afterFailedPut.path("items").size()).isEqualTo(2);
+
+        // Publish v1 -> ACTIVE; editing items on ACTIVE menu must return 409
+        var published = expect("POST", "/api/supplier/me/menus/" + menuId + "/publish", sup1, Map.of("revision", rev1), 200);
+        assertThat(published.path("status").asText()).isEqualTo("ACTIVE");
+        long revPub = published.path("revision").asLong();
+        expect("PUT", "/api/supplier/me/menus/" + menuId + "/items", sup1, Map.of(
+                "revision", revPub,
+                "items", List.of(Map.of("productId", p1, "displayName", "MutateActive", "sortOrder", 1, "enabled", true))), 409);
+
+        // Create v2 from published v1 -> independent DRAFT while v1 stays ACTIVE
+        var v2 = expect("POST", "/api/supplier/me/menus/" + menuId + "/versions", sup1, Map.of(
+                "effectiveFrom", today.plusDays(31).toString(),
+                "effectiveTo", today.plusDays(60).toString()), 201);
+        assertThat(v2.path("status").asText()).isEqualTo("DRAFT");
+        assertThat(v2.path("version").asInt()).isEqualTo(2);
+        var v1Check = expect("GET", "/api/supplier/me/menus/" + menuId, sup1, null, 200);
+        assertThat(v1Check.path("status").asText()).isEqualTo("ACTIVE");
+    }
+
+    @Test
+    void beS03_roleObjectScopeAndNegativeApiGuards() throws Exception {
+        var asm = seedUser(HumanRole.ACTIVITY_SERVICE_MANAGER, null);
+        UUID svcSupId = createActiveSupplier(asm, "SERVICE_ACTIVITY", List.of("ONBOARD_SERVICE"));
+        UUID crewSupId = createActiveSupplier(asm, "CREW", List.of("SHIP_CREW"));
+        var svcSup = seedUser(HumanRole.SUPPLIER, svcSupId);
+        var crewSup = seedUser(HumanRole.SUPPLIER, crewSupId);
+
+        // SERVICE_ACTIVITY supplier proposing a CREW team -> blocked by DB guard_team (409)
+        expect("POST", "/api/supplier/me/teams", svcSup, Map.of(
+                "code", "TM-" + suffix().toUpperCase(), "name", "Illegal Crew", "teamType", "SHIP_CREW", "headcount", 5), 409);
+
+        // CREW supplier creating product or offering -> blocked by DB guards (409)
+        expect("POST", "/api/supplier/me/products", crewSup, Map.of(
+                "code", "PR-" + suffix().toUpperCase(), "name", "Illegal Product", "unit", "pcs"), 409);
+        expect("POST", "/api/supplier/me/offerings", crewSup, Map.of(
+                "code", "OF-" + suffix().toUpperCase(), "name", "Illegal Offering",
+                "kind", "SERVICE", "locationType", "ONBOARD", "requiresReservation", false, "capacity", 10), 409);
+
+        // Cross-supplier raw ID denial -> 404
+        UUID svcProd = createProduct(svcSup, "OWN-" + suffix().toUpperCase(), "Own Product");
+        UUID svcOff = createOffering(svcSup, "OWN-" + suffix().toUpperCase(), "Own Offering", "SERVICE", "ONBOARD", 10);
+        expect("GET", "/api/supplier/me/products/" + svcProd, crewSup, null, 404);
+        expect("GET", "/api/supplier/me/offerings/" + svcOff, crewSup, null, 404);
+
+        // /api/supplier/me/shore-confirmation-cruises returns 0 cruises for brand-new isolated suppliers
+        var svcCruises = expect("GET", "/api/supplier/me/shore-confirmation-cruises", svcSup, null, 200);
+        assertThat(svcCruises.isArray()).isTrue();
+        assertThat(svcCruises.size()).isZero();
+    }
+
+    @Test
+    void beS04_supplierAnalyticsActiveMenusBoundary() throws Exception {
+        var asm = seedUser(HumanRole.ACTIVITY_SERVICE_MANAGER, null);
+        UUID sup1Id = createActiveSupplier(asm, "SERVICE_ACTIVITY", List.of("ONBOARD_SERVICE"));
+        UUID sup2Id = createActiveSupplier(asm, "SERVICE_ACTIVITY", List.of("ONBOARD_SERVICE"));
+        var sup1 = seedUser(HumanRole.SUPPLIER, sup1Id);
+        var sup2 = seedUser(HumanRole.SUPPLIER, sup2Id);
+
+        UUID off1 = createOffering(sup1, "AN1-" + suffix().toUpperCase(), "Analytics Dining 1", "SERVICE", "ONBOARD", 20);
+        UUID off2 = createOffering(sup2, "AN2-" + suffix().toUpperCase(), "Analytics Dining 2", "SERVICE", "ONBOARD", 20);
+        UUID p1 = createProduct(sup1, "AP1-" + suffix().toUpperCase(), "Dish 1");
+        UUID p2 = createProduct(sup2, "AP2-" + suffix().toUpperCase(), "Dish 2");
+
+        LocalDate today = LocalDate.now(VN_ZONE);
+
+        // 1) ACTIVE menu within effective window [today-1, today+10] -> MUST BE COUNTED
+        UUID mActiveCurrent = createAndPopulateMenu(sup1, off1, p1, "Active Current", today.minusDays(1), today.plusDays(10));
+        expect("POST", "/api/supplier/me/menus/" + mActiveCurrent + "/publish", sup1, Map.of("revision", 1), 200);
+
+        // 2) ACTIVE menu expired [today-20, today-2] -> MUST NOT BE COUNTED
+        UUID mActiveExpired = createAndPopulateMenu(sup1, off1, p1, "Active Expired", today.minusDays(20), today.minusDays(2));
+        expect("POST", "/api/supplier/me/menus/" + mActiveExpired + "/publish", sup1, Map.of("revision", 1), 200);
+
+        // 3) DRAFT menu within window -> MUST NOT BE COUNTED
+        createAndPopulateMenu(sup1, off1, p1, "Draft Current", today.minusDays(1), today.plusDays(5));
+
+        // 4) RETIRED menu within window -> MUST NOT BE COUNTED
+        UUID mRetired = createAndPopulateMenu(sup1, off1, p1, "Retired Current", today.minusDays(1), today.plusDays(5));
+        expect("POST", "/api/supplier/me/menus/" + mRetired + "/publish", sup1, Map.of("revision", 1), 200);
+        expect("POST", "/api/supplier/me/menus/" + mRetired + "/retire", sup1, Map.of("revision", 2), 200);
+
+        // 5) Second supplier's ACTIVE menu within window -> MUST NOT leak into sup1
+        UUID mOtherSup = createAndPopulateMenu(sup2, off2, p2, "Other Supplier Active", today.minusDays(1), today.plusDays(10));
+        expect("POST", "/api/supplier/me/menus/" + mOtherSup + "/publish", sup2, Map.of("revision", 1), 200);
+
+        // Verify BOTH /api/supplier/me/analytics AND /api/internal/suppliers/{id}/dashboard report activeMenus == 1
+        var ownAnalytics = expect("GET", "/api/supplier/me/analytics", sup1, null, 200);
+        assertThat(ownAnalytics.path("activeMenus").asInt()).isEqualTo(1);
+
+        var asmDash = expect("GET", "/api/internal/suppliers/" + sup1Id + "/dashboard", asm, null, 200);
+        assertThat(asmDash.path("activeMenus").asInt()).isEqualTo(1);
+    }
+
+    @Test
+    void beO01_cruiseSummaryParityPerformanceAndValidation() throws Exception {
+        var ops = seedOps();
+        var sm1 = seedUser(HumanRole.SHIP_MANAGER, null);
+        var sm2 = seedUser(HumanRole.SHIP_MANAGER, null);
+        String tag = "R2O1" + suffix().toUpperCase();
+
+        UUID ship1 = provisionShip(ops, sm1, "SH1-" + tag, "Ship One " + tag);
+        UUID ship2 = provisionShip(ops, sm2, "SH2-" + tag, "Ship Two " + tag);
+
+        Instant base = Instant.now().plus(30, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS);
+        UUID c1 = createDraftCruise(ops, ship1, "CR1-" + tag, "Hành trình Sóng Xanh Đà Nẵng " + tag, base, base.plus(3, ChronoUnit.DAYS));
+        UUID c2 = createDraftCruise(ops, ship1, "CR2-" + tag, "Hành trình Hạ Long " + tag, base.plus(5, ChronoUnit.DAYS), base.plus(8, ChronoUnit.DAYS));
+        UUID c3 = createDraftCruise(ops, ship1, "CR3-" + tag, "Hành trình Nha Trang " + tag, base.plus(10, ChronoUnit.DAYS), base.plus(13, ChronoUnit.DAYS));
+        UUID c4 = createDraftCruise(ops, ship2, "CR4-" + tag, "Hành trình Phú Quốc " + tag, base.plus(15, ChronoUnit.DAYS), base.plus(18, ChronoUnit.DAYS));
+        UUID c5 = createDraftCruise(ops, ship2, "CR5-" + tag, "Hành trình Côn Đảo " + tag, base.plus(20, ChronoUnit.DAYS), base.plus(23, ChronoUnit.DAYS));
+
+        // 1) Parity between GET /api/cruises/summary and GET /api/cruises for SHIP_MANAGER (sm1 sees only ship1's 3 cruises)
+        var legacySm1 = expect("GET", "/api/cruises", sm1, null, 200);
+        var summarySm1 = expect("GET", "/api/cruises/summary?page=0&size=50", sm1, null, 200);
+        assertThat(summarySm1.path("total").asLong()).isEqualTo(legacySm1.size());
+        Set<String> legacySm1Ids = new HashSet<>();
+        legacySm1.forEach(n -> legacySm1Ids.add(n.path("id").asText()));
+        Set<String> summarySm1Ids = new HashSet<>();
+        summarySm1.path("items").forEach(n -> summarySm1Ids.add(n.path("id").asText()));
+        assertThat(summarySm1Ids).isEqualTo(legacySm1Ids);
+        assertThat(summarySm1Ids).contains(c1.toString(), c2.toString(), c3.toString());
+        assertThat(summarySm1Ids).doesNotContain(c4.toString(), c5.toString());
+
+        // 2) Accentless Vietnamese search & code search on /api/cruises/summary
+        var byAccentless = expect("GET", "/api/cruises/summary?q=" + enc("Song Xanh Da Nang " + tag) + "&page=0&size=20", ops, null, 200);
+        assertThat(byAccentless.path("total").asLong()).isEqualTo(1L);
+        assertThat(byAccentless.path("items").get(0).path("id").asText()).isEqualTo(c1.toString());
+
+        var byCode = expect("GET", "/api/cruises/summary?q=" + enc("cr4-" + tag.toLowerCase()) + "&page=0&size=20", ops, null, 200);
+        assertThat(byCode.path("total").asLong()).isEqualTo(1L);
+        assertThat(byCode.path("items").get(0).path("id").asText()).isEqualTo(c4.toString());
+
+        // 3) Status filter & validation errors (400)
+        var draftOnly = expect("GET", "/api/cruises/summary?q=" + enc(tag) + "&status=DRAFT&page=0&size=20", ops, null, 200);
+        assertThat(draftOnly.path("total").asLong()).isEqualTo(5L);
+        expect("GET", "/api/cruises/summary?status=BOGUS", ops, null, 400);
+        expect("GET", "/api/cruises/summary?size=101", ops, null, 400);
+        expect("GET", "/api/cruises/summary?q=" + "x".repeat(101), ops, null, 400);
+
+        // 4) Pagination stability across 3 pages (size=2 over 5 cruises -> 2 + 2 + 1 = 5 unique)
+        Set<String> pagedIds = new HashSet<>();
+        for (int p = 0; p < 3; p++) {
+            var pg = expect("GET", "/api/cruises/summary?q=" + enc(tag) + "&page=" + p + "&size=2&sort=DEPARTURE_ASC", ops, null, 200);
+            assertThat(pg.path("total").asLong()).isEqualTo(5L);
+            pg.path("items").forEach(n -> assertThat(pagedIds.add(n.path("id").asText())).isTrue());
+        }
+        assertThat(pagedIds).containsExactlyInAnyOrder(c1.toString(), c2.toString(), c3.toString(), c4.toString(), c5.toString());
+
+        // 5) Constant SQL query count check (zero N+1: auth + 2 summary queries <= 6 statements total)
+        SQL_COUNTER.set(0);
+        COUNTING_ENABLED = true;
+        try {
+            var res = expect("GET", "/api/cruises/summary?q=" + enc(tag) + "&page=0&size=20", ops, null, 200);
+            assertThat(res.path("items").size()).isEqualTo(5);
+        } finally {
+            COUNTING_ENABLED = false;
+        }
+        assertThat(SQL_COUNTER.get()).isLessThanOrEqualTo(6);
+    }
+
+    // --- Helpers ---
+
+    private UUID createAndPopulateMenu(Actor sup, UUID offId, UUID prodId, String name, LocalDate from, LocalDate to) throws Exception {
+        var m = expect("POST", "/api/supplier/me/menus", sup, Map.of(
+                "offeringId", offId, "name", name,
+                "effectiveFrom", from.toString(), "effectiveTo", to.toString()), 201);
+        UUID id = UUID.fromString(m.path("id").asText());
+        expect("PUT", "/api/supplier/me/menus/" + id + "/items", sup, Map.of(
+                "revision", 0,
+                "items", List.of(Map.of("productId", prodId, "displayName", name + " Dish", "sortOrder", 1, "enabled", true))), 200);
+        return id;
+    }
+
+    private UUID createDraftCruise(Actor ops, UUID shipId, String code, String title, Instant dep, Instant ret) throws Exception {
+        var res = expect("POST", "/api/cruises", ops, Map.of(
+                "code", code,
+                "title", title,
+                "shipId", shipId,
+                "departureAt", dep.toString(),
+                "returnAt", ret.toString(),
+                "maxPassengers", 100), 201);
+        return UUID.fromString(res.path("id").asText());
+    }
+
+    private UUID provisionShip(Actor ops, Actor shipMgr, String code, String name) throws Exception {
+        var model = expect("POST", "/api/ship-models", ops, Map.of(
+                "code", "MDL-" + suffix().toUpperCase(),
+                "name", "Model " + suffix(),
+                "geometry", Map.of(
+                        "modelKey", "models/" + suffix() + ".glb",
+                        "modelFormat", "GLB",
+                        "contentSha256", "a".repeat(64),
+                        "coordinateSystem", "Y_UP_METERS"),
+                "decks", List.of(Map.of("deckNumber", 1, "code", "D1", "name", "Deck 1")),
+                "areas", List.of(Map.of("deckNumber", 1, "code", "A1", "name", "Area 1",
+                        "kind", "SERVICE", "anchorNode", "n1", "localTransform", IDENTITY, "nominalCapacity", 20))), 201);
+        UUID modelId = UUID.fromString(model.path("id").asText());
+        UUID verId = UUID.fromString(model.path("latestVersion").path("id").asText());
+        var ship = expect("POST", "/api/ships", ops, Map.of(
+                "code", code,
+                "name", name,
+                "modelId", modelId,
+                "modelVersionId", verId,
+                "shipManagerUserId", shipMgr.id()), 201);
+        return UUID.fromString(ship.path("id").asText());
+    }
+
+    private UUID createActiveSupplier(Actor asm, String kind, List<String> capabilities) throws Exception {
+        var sup = expect("POST", "/api/suppliers", asm, Map.of(
+                "code", "SP-" + suffix().toUpperCase(), "name", "Supplier " + suffix(), "kind", kind), 201);
+        UUID id = UUID.fromString(sup.path("id").asText());
+        var capRes = expect("PUT", "/api/suppliers/" + id + "/capabilities", asm,
+                Map.of("capabilities", capabilities, "revision", 0), 200);
+        expect("POST", "/api/suppliers/" + id + "/activate", asm,
+                Map.of("revision", capRes.path("revision").asLong()), 200);
+        return id;
+    }
+
+    private UUID createOffering(Actor supUser, String code, String name, String kind, String loc, Integer cap) throws Exception {
+        var body = new java.util.HashMap<String, Object>();
+        body.put("code", code);
+        body.put("name", name);
+        body.put("kind", kind);
+        body.put("locationType", loc);
+        body.put("requiresReservation", false);
+        if (cap != null) body.put("capacity", cap);
+        var res = expect("POST", "/api/supplier/me/offerings", supUser, body, 201);
+        return UUID.fromString(res.path("id").asText());
+    }
+
+    private UUID createProduct(Actor supUser, String code, String name) throws Exception {
+        var res = expect("POST", "/api/supplier/me/products", supUser, Map.of(
+                "code", code, "name", name, "unit", "portion"), 201);
+        return UUID.fromString(res.path("id").asText());
+    }
+
+    private Actor seedUser(HumanRole role, UUID supplierId) throws Exception {
+        UUID id = UUID.randomUUID();
+        String username = "r2_" + role.name().toLowerCase() + "_" + suffix();
+        new TransactionTemplate(txManager).executeWithoutResult(tx -> {
+            jdbc.update("""
+                    INSERT INTO casms_core.app_user(id, username, password_hash, role, status)
+                    VALUES (?, ?, ?, ?, 'ACTIVE')
+                    """, id, username, passwords.encode(PASSWORD), role.name());
+            if (supplierId != null) {
+                jdbc.update("INSERT INTO casms_core.supplier_account(user_id, supplier_id) VALUES (?, ?)", id, supplierId);
+            }
+        });
+        return new Actor(id, username, login(username, PASSWORD));
+    }
+
+    private Actor seedOps() throws Exception {
+        var ops = seedUser(HumanRole.OPERATIONS_MANAGER, null);
+        var ddl = new JdbcTemplate(flyway.getConfiguration().getDataSource());
+        for (String cap : FLEET) {
+            ddl.update("INSERT INTO casms_core.fleet_capability(user_id, capability) VALUES (?, ?) ON CONFLICT DO NOTHING",
+                    ops.id(), cap);
+        }
+        return ops;
+    }
+
+    private String login(String username, String password) throws Exception {
+        var res = expect("POST", "/api/auth/login", null, Map.of("username", username, "password", password), 200);
+        return res.path("accessToken").asText();
+    }
+
+    private JsonNode expect(String method, String path, Actor actor, Object body, int expectedStatus) throws Exception {
+        HttpRequest.Builder req = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
+                .header("Content-Type", "application/json");
+        if (actor != null && actor.token() != null) {
+            req.header("Authorization", "Bearer " + actor.token());
+        }
+        HttpRequest.BodyPublisher pub = body == null
+                ? HttpRequest.BodyPublishers.noBody()
+                : HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body));
+        req.method(method, pub);
+        HttpResponse<String> res = http.send(req.build(), HttpResponse.BodyHandlers.ofString());
+        assertThat(res.statusCode())
+                .withFailMessage("%s %s expected %d but was %d: %s", method, path, expectedStatus, res.statusCode(), res.body())
+                .isEqualTo(expectedStatus);
+        return (res.body() == null || res.body().isBlank()) ? json.createObjectNode() : json.readTree(res.body());
+    }
+
+    private static String enc(String s) {
+        return URLEncoder.encode(s, StandardCharsets.UTF_8);
+    }
+
+    private static String suffix() {
+        return UUID.randomUUID().toString().substring(0, 8);
+    }
+}

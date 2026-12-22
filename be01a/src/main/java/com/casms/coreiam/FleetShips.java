@@ -44,12 +44,12 @@ class FleetShips {
     Page<Ship> list(CorePrincipal actor, Map<String, String> filters) {
         store.authorize(actor, OPERATIONS_MANAGER, CRUISE_MANAGER, ACTIVITY_SERVICE_MANAGER, SHIP_MANAGER, STAFF_MANAGER, FINANCE_OFFICER);
         if (actor.role() == SHIP_MANAGER) {
-            return FleetAccess.page(store.page("*", "casms_core.ship", "casms_core.manages_ship(?, id)", "name", filters, actor.id()), this::ship);
+            return FleetAccess.page(store.page("*", "casms_core.ship", "casms_core.manages_ship(?, id)", List.of("name", "code"), filters, actor.id()), this::ship);
         }
         if (actor.role() == STAFF_MANAGER) {
-            return FleetAccess.page(store.page("*", "casms_core.ship", STAFF_ASSIGNED_SHIP_FILTER, "name", filters, actor.id()), this::ship);
+            return FleetAccess.page(store.page("*", "casms_core.ship", STAFF_ASSIGNED_SHIP_FILTER, List.of("name", "code"), filters, actor.id()), this::ship);
         }
-        return FleetAccess.page(store.page("*", "casms_core.ship", "true", "name", filters), this::ship);
+        return FleetAccess.page(store.page("*", "casms_core.ship", "true", List.of("name", "code"), filters), this::ship);
     }
 
     @Transactional(readOnly = true)

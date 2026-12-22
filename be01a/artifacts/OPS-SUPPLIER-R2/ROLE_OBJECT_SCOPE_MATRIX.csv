@@ -1,0 +1,12 @@
+role,endpoint_or_action,object_scope,enforcement_layer,negative_test_result
+SUPPLIER (SERVICE_ACTIVITY),POST /api/supplier/me/teams,BLOCKED (must be CREW supplier),DB Trigger guard_team (SQLSTATE 23514 -> HTTP 409),409 Conflict VERIFIED
+SUPPLIER (CREW),POST /api/supplier/me/products,BLOCKED (must be SERVICE_ACTIVITY),DB Trigger guard_product (SQLSTATE 23514 -> HTTP 409),409 Conflict VERIFIED
+SUPPLIER (CREW),POST /api/supplier/me/offerings,BLOCKED (must be SERVICE_ACTIVITY),DB Trigger guard_offering (SQLSTATE 23514 -> HTTP 409),409 Conflict VERIFIED
+SUPPLIER (CREW),POST /api/supplier/me/menus,BLOCKED (must be SERVICE_ACTIVITY),DB Trigger guard_menu (SQLSTATE 23514 -> HTTP 409),409 Conflict VERIFIED
+SUPPLIER,GET /api/supplier/me/{products|offerings|menus}/{otherId},Own supplier_id only,CatalogStore.row() tenant predicate -> HTTP 404,404 Not Found VERIFIED
+SUPPLIER,GET /api/supplier/me/shore-confirmation-cruises,"Own cruises via cruise_offering OR shore_trip_confirmation OR cruise_team",ItineraryService.listSupplierScopedCruises(),Zero cross-tenant cruises VERIFIED
+SHIP_MANAGER,GET /api/cruises & GET /api/cruises/summary,Assigned ships only (ship_manager_user_id = actor),CruisePlanningService role predicate,Exact ID set parity VERIFIED
+SHIP_MANAGER,GET /api/suppliers,CREW suppliers only,CatalogStore supplier visibility predicate,Zero SERVICE_ACTIVITY leak VERIFIED
+OPERATIONS_MANAGER,GET /api/cruises/summary,All cruises,CruisePlanningService role predicate,Full fleet parity VERIFIED
+FINANCE_OFFICER,GET /api/ports,DENIED,FleetLocations.ports() role check -> HTTP 403,403 Forbidden VERIFIED
+ADMIN,PATCH /api/admin/users/{passengerId}/role,PASSENGER role immutable,AccountService + V44 trigger -> HTTP 409 PASSENGER_ROLE_IMMUTABLE,409 Conflict VERIFIED (PR #130)

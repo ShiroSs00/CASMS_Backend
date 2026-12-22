@@ -76,6 +76,18 @@ class CatalogStore {
                 query, supplier);
     }
 
+    static final String VN_ACCENT_FROM = "àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ";
+    static final String VN_ACCENT_TO   = "aaaaaaaaaaaaaaaaaeeeeeeeeeeeiiiiiooooooooooooooooouuuuuuuuuuuyyyyyd";
+
+    static String normalizeSearchQuery(String raw) {
+        if (raw == null) return "";
+        return java.text.Normalizer.normalize(raw.strip(), java.text.Normalizer.Form.NFC);
+    }
+
+    static String accentFoldSqlExpr(String colExpr) {
+        return "translate(lower(" + colExpr + "), '" + VN_ACCENT_FROM + "', '" + VN_ACCENT_TO + "')";
+    }
+
     private static final java.util.Set<String> ALLOWED_SEARCH_COLUMNS = java.util.Set.of(
             "name", "code", "o.name", "o.code", "m.name", "c.code", "r.status", "t.name",
             "d.code", "s.name", "manifest_sha256", "reason", "title", "username",
@@ -116,14 +128,14 @@ class CatalogStore {
         }
         String criteria = where;
         var parameters = new java.util.ArrayList<>(java.util.Arrays.asList(keys));
-        String trimmedQuery = query.containsKey("q") && query.get("q") != null ? query.get("q").strip() : "";
+        String trimmedQuery = query.containsKey("q") ? normalizeSearchQuery(query.get("q")) : "";
         if (!trimmedQuery.isEmpty()) {
             var clauses = new java.util.ArrayList<String>(searchFields.size());
             for (String col : searchFields) {
                 if (!ALLOWED_SEARCH_COLUMNS.contains(col)) {
                     throw new IllegalArgumentException("Unsupported search column: " + col);
                 }
-                clauses.add("strpos(lower(" + col + "), lower(?)) > 0");
+                clauses.add("strpos(" + accentFoldSqlExpr(col) + ", " + accentFoldSqlExpr("?") + ") > 0");
                 parameters.add(trimmedQuery);
             }
             criteria += " AND (" + String.join(" OR ", clauses) + ")";

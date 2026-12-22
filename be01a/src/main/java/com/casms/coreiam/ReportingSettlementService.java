@@ -562,11 +562,14 @@ class ReportingSettlementService {
         Timestamp fromTs = toStartTimestamp(from);
         Timestamp toTs = toEndTimestamp(to);
 
+        LocalDate today = clock.now().atZone(VN_ZONE).toLocalDate();
         int activeOfferings = countInt("SELECT count(*) FROM casms_core.offering WHERE supplier_id = ? AND status = 'ACTIVE'", supplierId);
-        int activeMenus = countInt("SELECT count(*) FROM casms_core.supplier_menu WHERE supplier_id = ? AND status = 'PUBLISHED'", supplierId);
+        int activeMenus = countInt(
+                "SELECT count(*) FROM casms_core.supplier_menu WHERE supplier_id = ? AND status = 'ACTIVE' AND effective_from <= ? AND effective_to >= ?",
+                supplierId, Date.valueOf(today), Date.valueOf(today));
         int activeProducts = countInt("SELECT count(*) FROM casms_core.product WHERE supplier_id = ? AND status = 'ACTIVE'", supplierId);
         int activeContracts = countInt("SELECT count(*) FROM casms_core.supplier_contract WHERE supplier_id = ? AND status = 'ACTIVE'", supplierId);
-        LocalDate soon = clock.now().atZone(VN_ZONE).toLocalDate().plusDays(30);
+        LocalDate soon = today.plusDays(30);
         int expiringContracts = countInt(
                 "SELECT count(*) FROM casms_core.supplier_contract WHERE supplier_id = ? AND status = 'ACTIVE' AND valid_to <= ?",
                 supplierId, Date.valueOf(soon));

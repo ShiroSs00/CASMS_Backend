@@ -102,6 +102,20 @@ class CruiseApi {
         return service.listCruises(actor);
     }
 
+    @GetMapping("/cruises/summary")
+    CruiseSummaryPage cruiseSummaries(
+            @AuthenticationPrincipal CorePrincipal actor,
+            @RequestParam(required = false) String q,
+            @RequestParam(required = false) String status,
+            @RequestParam(required = false) UUID shipId,
+            @RequestParam(required = false) LocalDate departureFrom,
+            @RequestParam(required = false) LocalDate departureTo,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size,
+            @RequestParam(defaultValue = "DEPARTURE_DESC") String sort) {
+        return service.listCruiseSummaries(actor, q, status, shipId, departureFrom, departureTo, page, size, sort);
+    }
+
     @PostMapping("/cruises")
     @ResponseStatus(HttpStatus.CREATED)
     CruiseDetail createCruise(@AuthenticationPrincipal CorePrincipal actor, @RequestBody CruiseCreate body) {

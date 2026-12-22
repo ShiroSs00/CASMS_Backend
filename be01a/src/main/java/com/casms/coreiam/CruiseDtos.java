@@ -205,5 +205,12 @@ final class CruiseDtos {
                               List<PublicRegulationView> regulations,
                               boolean publicDisplayEligible) {}
 
+    // --- BE-O01: Additive Bounded Paginated Internal Cruise Summary (Zero N+1) ---
+    record CruiseSummaryItem(UUID id, String code, String title, UUID shipId, String shipName,
+                             Instant departureAt, Instant returnAt,
+                             String status, Instant saleOpenAt, Instant saleCloseAt,
+                             int maxPassengers, long revision, Instant updatedAt) {}
+    record CruiseSummaryPage(List<CruiseSummaryItem> items, long total, int page, int size) {}
+
     private CruiseDtos() {}
 }
