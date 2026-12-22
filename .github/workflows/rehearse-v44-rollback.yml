@@ -90,7 +90,7 @@ jobs:
             COREIAM_DDL_PASSWORD="ddl_pass_rehearsal" \
             COREIAM_RUNTIME_USER="casms_be01a_runtime" \
             COREIAM_RUNTIME_PASSWORD="rt_pass_rehearsal" \
-            COREIAM_TOKEN_SECRET="rehearsal-token-secret-not-for-prod-1234567890" \
+            COREIAM_TOKEN_SECRET="$(openssl rand -base64 32)" \
             SERVER_PORT="${port}" \
             java -Xmx384m -jar "${jar}" > "${log}" 2>&1 &
             local pid=$!
