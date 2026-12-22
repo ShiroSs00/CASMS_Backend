@@ -133,6 +133,9 @@ final class FleetDtos {
                     AvailabilityMode availabilityMode, String availabilityTimezone,
                     List<DailyAvailabilityWindow> availabilityWindows, String availabilityNotes,
                     String availabilitySummary) {}
+    record OfferingPlacementCandidate(UUID id, String code, String name, String kind, String locationType,
+                                      String status, Integer capacity, String sourceType,
+                                      UUID supplierId, String supplierName) {}
     record PlacementDetail(UUID id, UUID offeringId, UUID shipId, UUID shipAreaId, UUID portId, UUID destinationId,
                            String operatingConditions, String status, long revision, boolean operationallyEligible,
                            List<UUID> affectedCruiseIds, long affectedWindowCount, long affectedPosCount,
