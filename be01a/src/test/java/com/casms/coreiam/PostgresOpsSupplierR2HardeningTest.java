@@ -327,16 +327,24 @@ class PostgresOpsSupplierR2HardeningTest {
         UUID ship2 = provisionShip(admin, sm2, "SH2-" + tag, "Ship Two " + tag);
 
         var port1 = expect("POST", "/api/ports", ops, Map.of(
-                "code", "PT1-" + tag, "name", "Cảng R2 " + tag, "countryCode", "VN"), 201);
+                "code", "PT1-" + tag, "name", "Cảng R2 Một " + tag, "countryCode", "VN"), 201);
+        var port2 = expect("POST", "/api/ports", ops, Map.of(
+                "code", "PT2-" + tag, "name", "Cảng R2 Hai " + tag, "countryCode", "VN"), 201);
         UUID port1Id = UUID.fromString(port1.path("id").asText());
+        UUID port2Id = UUID.fromString(port2.path("id").asText());
         UUID tplId = UUID.fromString(expect("POST", "/api/cruise-templates", ops, Map.of(
                 "code", "TPL-" + tag, "name", "Template R2 " + tag, "durationDays", 3), 201).path("id").asText());
         UUID tplVerId = UUID.fromString(expect("POST", "/api/cruise-templates/" + tplId + "/versions", ops, Map.of(
                 "durationDays", 3, "durationNights", 2,
-                "stops", List.of(Map.of("seq", 1, "portId", port1Id.toString(),
-                        "arrivalOffsetMinutes", 0, "departureOffsetMinutes", 2040,
-                        "disembarkPrepMinutes", 30, "allAboardBufferMinutes", 30,
-                        "shipPortFeeVnd", 1_000_000L))), 201).path("id").asText());
+                "stops", List.of(
+                        Map.of("seq", 1, "portId", port1Id.toString(),
+                                "arrivalOffsetMinutes", 0, "departureOffsetMinutes", 2040,
+                                "disembarkPrepMinutes", 30, "allAboardBufferMinutes", 30,
+                                "shipPortFeeVnd", 1_000_000L),
+                        Map.of("seq", 2, "portId", port2Id.toString(),
+                                "arrivalOffsetMinutes", 2220, "departureOffsetMinutes", 3480,
+                                "disembarkPrepMinutes", 30, "allAboardBufferMinutes", 30,
+                                "shipPortFeeVnd", 1_000_000L))), 201).path("id").asText());
 
         Instant base = Instant.now().plus(30, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS);
         UUID c1 = createDraftCruise(cm, ship1, tplId, tplVerId, "CR1-" + tag, "Hành trình Sóng Xanh Đà Nẵng " + tag, base, base.plus(3, ChronoUnit.DAYS));
