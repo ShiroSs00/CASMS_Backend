@@ -133,7 +133,8 @@ jobs:
           "
           sudo -u postgres pg_dump -Fc -f /tmp/reh_v43.dump casms_be01a_reh_src
           sha256sum /tmp/reh_v43.dump
-          sudo -u postgres pg_restore --list /tmp/reh_v43.dump | head -n 10
+          sudo -u postgres pg_restore --list /tmp/reh_v43.dump > /tmp/reh_v43.toc
+          head -n 10 /tmp/reh_v43.toc
           sudo -u postgres pg_restore -d casms_be01a_reh_clone --no-comments /tmp/reh_v43.dump
           CLONE_TABLES="$(sudo -u postgres psql -d casms_be01a_reh_clone -tAc "SELECT count(*) FROM information_schema.tables WHERE table_schema='casms_core' AND table_type='BASE TABLE';")"
           CLONE_PAX="$(sudo -u postgres psql -d casms_be01a_reh_clone -tAc "SELECT count(*) FROM casms_core.app_user WHERE username='reh_pax' AND role='PASSENGER';")"
