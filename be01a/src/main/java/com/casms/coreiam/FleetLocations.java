@@ -27,7 +27,8 @@ class FleetLocations {
             CROSS JOIN (VALUES (CAST(? AS date))) vn(today)
             """;
     private static final String LOCATION_FIELDS = """
-            p.*, p.availability_windows_json::text AS availability_windows_text, d.port_id, (o.status = 'ACTIVE' AND (p.ship_id IS NULL OR s.status = 'ACTIVE' AND a.status = 'ACTIVE'
+            p.*, o.name AS offering_name, o.code AS offering_code, o.source_type AS offering_source_type,
+            p.availability_windows_json::text AS availability_windows_text, d.port_id, (o.status = 'ACTIVE' AND (p.ship_id IS NULL OR s.status = 'ACTIVE' AND a.status = 'ACTIVE'
                 AND (o.capacity IS NULL OR o.capacity <= s.operating_capacity
                     AND (a.operating_capacity IS NULL OR o.capacity <= a.operating_capacity)
                     AND (ma.capacity IS NULL OR o.capacity <= ma.capacity)))
@@ -346,7 +347,9 @@ class FleetLocations {
         List<DailyAvailabilityWindow> windows = PlacementAvailabilityValidator.parseStoredWindows(string(row, "availability_windows_text"));
         String summary = PlacementAvailabilityValidator.summarize(mode, tz, windows);
         List<ImpactedDraftWindow> impacted = findImpactedWindows(placementId, mode, tz, windows, "DRAFT");
-        return new PlacementDetail(placementId, uuid(row, "offering_id"), shipId, areaId,
+        return new PlacementDetail(placementId, uuid(row, "offering_id"),
+                string(row, "offering_name"), string(row, "offering_code"), string(row, "offering_source_type"),
+                shipId, areaId,
                 uuid(row, "port_id"), uuid(row, "destination_id"), string(row, "operating_conditions"),
                 string(row, "status"), count(row, "revision"), Boolean.TRUE.equals(row.get("operationally_eligible")),
                 cruiseIds, winCount, posCount, mode, tz, windows, string(row, "availability_notes"),
@@ -455,9 +458,11 @@ class FleetLocations {
         String tz = string(row, "availability_timezone") != null ? string(row, "availability_timezone") : PlacementAvailabilityValidator.DEFAULT_TIMEZONE;
         List<DailyAvailabilityWindow> windows = PlacementAvailabilityValidator.parseStoredWindows(string(row, "availability_windows_text"));
         String summary = PlacementAvailabilityValidator.summarize(mode, tz, windows);
-        return new Location(uuid(row, "id"), uuid(row, "offering_id"), uuid(row, "ship_id"), uuid(row, "ship_area_id"),
+        return new Location(uuid(row, "id"), uuid(row, "offering_id"),
+                string(row, "offering_name"), string(row, "offering_code"), string(row, "offering_source_type"),
+                uuid(row, "ship_id"), uuid(row, "ship_area_id"),
                 uuid(row, "port_id"), uuid(row, "destination_id"), string(row, "operating_conditions"),
-                Boolean.TRUE.equals(row.get("operationally_eligible")),
+                string(row, "status"), Boolean.TRUE.equals(row.get("operationally_eligible")),
                 mode, tz, windows, string(row, "availability_notes"), summary);
     }
 
