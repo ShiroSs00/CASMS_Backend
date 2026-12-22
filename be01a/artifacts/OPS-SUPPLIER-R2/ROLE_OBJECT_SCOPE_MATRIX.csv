@@ -9,4 +9,4 @@ SHIP_MANAGER,GET /api/cruises & GET /api/cruises/summary,Assigned ships only (sh
 SHIP_MANAGER,GET /api/suppliers,CREW suppliers only,CatalogStore supplier visibility predicate,Zero SERVICE_ACTIVITY leak VERIFIED
 OPERATIONS_MANAGER,GET /api/cruises/summary,All cruises,CruisePlanningService role predicate,Full fleet parity VERIFIED
 FINANCE_OFFICER,GET /api/ports,DENIED,FleetLocations.ports() role check -> HTTP 403,403 Forbidden VERIFIED
-ADMIN,PATCH /api/admin/users/{passengerId}/role,PASSENGER role immutable,AccountService + V44 trigger -> HTTP 409 PASSENGER_ROLE_IMMUTABLE,409 Conflict VERIFIED (PR #130)
+ADMIN,PUT /api/admin/users/{passengerId}/role,PASSENGER role immutable,AccountService + V44 trigger -> HTTP 409 PASSENGER_ROLE_IMMUTABLE,409 Conflict VERIFIED (PR #130)

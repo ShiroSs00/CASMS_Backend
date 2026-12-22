@@ -1,0 +1,11 @@
+role,endpoint,check,clone_ci_status,live_online_status
+PUBLIC,GET /api/public/cruises,HTTP 200 JSON,PASS (CI 51161938261),PASS pre-R2 (Run 51168909185) / PENDING post-R2
+ANONYMOUS,GET /api/auth/me,HTTP 401 JSON,PASS (CI 51161938261),PASS pre-R2 (Run 51168909185) / PENDING post-R2
+ADMIN,PUT /api/admin/users/{id}/role,409 PASSENGER_ROLE_IMMUTABLE + V44 DB guard,PASS (CI 51161938261),PENDING_DEPLOY
+OPS/CM/SM/ASM/STAFF/FINANCE,GET /api/cruises/summary,items/total/page/size + code/title/ship.name + saleState parity + 400/403,PASS (CI 51161938261),PENDING_DEPLOY
+OPS/CM/SM/ASM/STAFF/FINANCE,GET /api/cruises,Legacy Clean Core contract preserved,PASS (CI 51161938261),PASS pre-R2 / PENDING post-R2
+SUPPLIER/ASM,GET /api/supplier/me/analytics & /api/internal/suppliers/{id}/dashboard,activeMenus = ACTIVE within ICT effective dates,PASS (CI 51161938261),PENDING_DEPLOY
+SUPPLIER/OPS/ASM,GET /api/ships & /api/supplier/me/{offerings|products},Vietnamese accentless + code/name search,PASS (CI 51161938261),PENDING_DEPLOY
+SUPPLIER,POST/PUT /api/supplier/me/menus/*,ACTIVE/RETIRED immutable (POST /versions for new DRAFT),PASS (CI 51161938261),PENDING_DEPLOY
+SUPPLIER,POST /api/supplier/me/teams & products/offerings,Kind gate 409 Conflict via B40 DB triggers,PASS (CI 51161938261),PENDING_DEPLOY
+WEBADMIN / WEBBOOKING,adminocevie.vercel.app & ocevie.vercel.app,Proxy JSON & FE R2 integration,OUT_OF_SCOPE_BE,FE_INTEGRATION_PENDING
