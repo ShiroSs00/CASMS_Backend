@@ -326,12 +326,24 @@ class PostgresOpsSupplierR2HardeningTest {
         UUID ship1 = provisionShip(admin, sm1, "SH1-" + tag, "Ship One " + tag);
         UUID ship2 = provisionShip(admin, sm2, "SH2-" + tag, "Ship Two " + tag);
 
+        var port1 = expect("POST", "/api/ports", ops, Map.of(
+                "code", "PT1-" + tag, "name", "Cảng R2 " + tag, "countryCode", "VN"), 201);
+        UUID port1Id = UUID.fromString(port1.path("id").asText());
+        UUID tplId = UUID.fromString(expect("POST", "/api/cruise-templates", ops, Map.of(
+                "code", "TPL-" + tag, "name", "Template R2 " + tag, "durationDays", 3), 201).path("id").asText());
+        UUID tplVerId = UUID.fromString(expect("POST", "/api/cruise-templates/" + tplId + "/versions", ops, Map.of(
+                "durationDays", 3, "durationNights", 2,
+                "stops", List.of(Map.of("seq", 1, "portId", port1Id.toString(),
+                        "arrivalOffsetMinutes", 0, "departureOffsetMinutes", 2040,
+                        "disembarkPrepMinutes", 30, "allAboardBufferMinutes", 30,
+                        "shipPortFeeVnd", 1_000_000L))), 201).path("id").asText());
+
         Instant base = Instant.now().plus(30, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS);
-        UUID c1 = createDraftCruise(cm, ship1, "CR1-" + tag, "Hành trình Sóng Xanh Đà Nẵng " + tag, base, base.plus(3, ChronoUnit.DAYS));
-        UUID c2 = createDraftCruise(cm, ship1, "CR2-" + tag, "Hành trình Hạ Long " + tag, base.plus(5, ChronoUnit.DAYS), base.plus(8, ChronoUnit.DAYS));
-        UUID c3 = createDraftCruise(cm, ship1, "CR3-" + tag, "Hành trình Nha Trang " + tag, base.plus(10, ChronoUnit.DAYS), base.plus(13, ChronoUnit.DAYS));
-        UUID c4 = createDraftCruise(cm, ship2, "CR4-" + tag, "Hành trình Phú Quốc " + tag, base.plus(15, ChronoUnit.DAYS), base.plus(18, ChronoUnit.DAYS));
-        UUID c5 = createDraftCruise(cm, ship2, "CR5-" + tag, "Hành trình Côn Đảo " + tag, base.plus(20, ChronoUnit.DAYS), base.plus(23, ChronoUnit.DAYS));
+        UUID c1 = createDraftCruise(cm, ship1, tplId, tplVerId, "CR1-" + tag, "Hành trình Sóng Xanh Đà Nẵng " + tag, base, base.plus(3, ChronoUnit.DAYS));
+        UUID c2 = createDraftCruise(cm, ship1, tplId, tplVerId, "CR2-" + tag, "Hành trình Hạ Long " + tag, base.plus(5, ChronoUnit.DAYS), base.plus(8, ChronoUnit.DAYS));
+        UUID c3 = createDraftCruise(cm, ship1, tplId, tplVerId, "CR3-" + tag, "Hành trình Nha Trang " + tag, base.plus(10, ChronoUnit.DAYS), base.plus(13, ChronoUnit.DAYS));
+        UUID c4 = createDraftCruise(cm, ship2, tplId, tplVerId, "CR4-" + tag, "Hành trình Phú Quốc " + tag, base.plus(15, ChronoUnit.DAYS), base.plus(18, ChronoUnit.DAYS));
+        UUID c5 = createDraftCruise(cm, ship2, tplId, tplVerId, "CR5-" + tag, "Hành trình Côn Đảo " + tag, base.plus(20, ChronoUnit.DAYS), base.plus(23, ChronoUnit.DAYS));
 
         // 1) Parity between GET /api/cruises/summary and GET /api/cruises for SHIP_MANAGER (sm1 sees only ship1's 3 cruises)
         var legacySm1 = expect("GET", "/api/cruises", sm1, null, 200);
@@ -429,17 +441,19 @@ class PostgresOpsSupplierR2HardeningTest {
         return new MenuRef(id, afterPut.path("revision").asLong());
     }
 
-    private UUID createDraftCruise(Actor cm, UUID shipId, String code, String title, Instant dep, Instant ret) throws Exception {
-        var res = expect("POST", "/api/cruises", cm, Map.of(
-                "code", code,
-                "title", title,
-                "shipId", shipId,
-                "departureAt", dep.toString(),
-                "returnAt", ret.toString(),
-                "saleOpenAt", dep.minus(20, ChronoUnit.DAYS).toString(),
-                "saleCloseAt", dep.minus(1, ChronoUnit.DAYS).toString(),
-                "scopeCountry", "VN",
-                "maxPassengers", 100), 201);
+    private UUID createDraftCruise(Actor cm, UUID shipId, UUID tplId, UUID tplVerId, String code, String title, Instant dep, Instant ret) throws Exception {
+        var res = expect("POST", "/api/cruises", cm, Map.ofEntries(
+                Map.entry("code", code),
+                Map.entry("title", title),
+                Map.entry("shipId", shipId.toString()),
+                Map.entry("templateId", tplId.toString()),
+                Map.entry("templateVersionId", tplVerId.toString()),
+                Map.entry("departureAt", dep.toString()),
+                Map.entry("returnAt", ret.toString()),
+                Map.entry("saleOpenAt", dep.minus(20, ChronoUnit.DAYS).toString()),
+                Map.entry("saleCloseAt", dep.minus(1, ChronoUnit.DAYS).toString()),
+                Map.entry("scopeCountry", "VN"),
+                Map.entry("maxPassengers", 100)), 201);
         return UUID.fromString(res.path("id").asText());
     }
 
