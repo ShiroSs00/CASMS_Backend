@@ -29,7 +29,7 @@
 - **Legacy `GET /api/cruises`:** Preserved 100% unchanged.
 
 ## 2. Other R2 & IAM-R01 Contracts
-- **IAM-R01 (`PATCH /api/admin/users/{id}/role`):** Rejects changing `PASSENGER` to any other role and changing internal/partner roles to `PASSENGER` with HTTP `409 Conflict` (`PASSENGER_ROLE_IMMUTABLE`).
+- **IAM-R01 (`PUT /api/admin/users/{id}/role`):** Rejects changing `PASSENGER` to any other role and changing internal/partner roles to `PASSENGER` with HTTP `409 Conflict` (`PASSENGER_ROLE_IMMUTABLE`). (Verified `RbacAdminApi` `@PutMapping`.)
 - **Supplier Analytics (`GET /api/supplier/me/analytics`, `GET /api/internal/suppliers/{id}/dashboard`):** `activeMenus` now counts `status = 'ACTIVE'` menus within `[effective_from, effective_to]` (ICT today).
 - **Search (`BE-S01`):** Vietnamese accent-insensitive + `code`/`name` search on `/api/ships`, `/api/supplier/me/offerings`, `/api/supplier/me/products`, `/api/suppliers/{id}/offerings`, `/api/suppliers/{id}/products`; `/api/ports/{id}/destinations` stays `name`-only (P02 T10) with accent folding.
 - **Supplier Menus (`BE-S02`):** Lifecycle `DRAFT -> ACTIVE -> RETIRED`; `ACTIVE`/`RETIRED` menus are immutable (use `POST /versions` for new editable `DRAFT`).
