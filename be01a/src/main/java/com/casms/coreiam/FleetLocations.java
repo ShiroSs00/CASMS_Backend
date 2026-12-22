@@ -27,7 +27,8 @@ class FleetLocations {
             CROSS JOIN (VALUES (CAST(? AS date))) vn(today)
             """;
     private static final String LOCATION_FIELDS = """
-            p.*, p.availability_windows_json::text AS availability_windows_text, d.port_id, (o.status = 'ACTIVE' AND (p.ship_id IS NULL OR s.status = 'ACTIVE' AND a.status = 'ACTIVE'
+            p.*, o.name AS offering_name, o.code AS offering_code, o.source_type AS offering_source_type,
+            p.availability_windows_json::text AS availability_windows_text, d.port_id, (o.status = 'ACTIVE' AND (p.ship_id IS NULL OR s.status = 'ACTIVE' AND a.status = 'ACTIVE'
                 AND (o.capacity IS NULL OR o.capacity <= s.operating_capacity
                     AND (a.operating_capacity IS NULL OR o.capacity <= a.operating_capacity)
                     AND (ma.capacity IS NULL OR o.capacity <= ma.capacity)))
@@ -54,7 +55,7 @@ class FleetLocations {
     @Transactional(readOnly = true)
     Page<Port> ports(CorePrincipal actor, Map<String, String> filters) {
         store.authorize(actor, OPERATIONS_MANAGER, CRUISE_MANAGER, ACTIVITY_SERVICE_MANAGER, SHIP_MANAGER, STAFF_MANAGER, SUPPLIER);
-        return FleetAccess.page(store.page("*", "casms_core.port", "true", "name", filters), this::port);
+        return FleetAccess.page(store.page("*", "casms_core.port", "true", List.of("name", "code"), filters), this::port);
     }
 
     @Transactional
@@ -131,6 +132,64 @@ class FleetLocations {
         if (clean instanceof java.util.HashMap<String, String> hm) hm.remove("status");
         return FleetAccess.page(store.page(LOCATION_FIELDS, LOCATION_FROM, where, "o.name", clean,
                 time.today(), ship), this::location);
+    }
+
+    @Transactional(readOnly = true)
+    Page<OfferingPlacementCandidate> onboardCandidates(CorePrincipal actor, UUID ship, UUID modelVersionId,
+                                                       UUID shipAreaId, Map<String, String> filters) {
+        store.authorize(actor, ACTIVITY_SERVICE_MANAGER);
+        UUID requiredShip = required(ship);
+        UUID requiredVersion = required(modelVersionId);
+        UUID requiredArea = required(shipAreaId);
+        var vessel = fleet.ship(requiredShip);
+        store.state(vessel, "ACTIVE");
+        if (!requiredVersion.equals(uuid(vessel, "model_version_id"))) {
+            throw mismatch();
+        }
+        var area = fleet.sameArea(requiredShip, requiredVersion, requiredArea);
+        if (!"ACTIVE".equals(area.get("status"))) {
+            throw mismatch();
+        }
+        String areaType = string(area, "area_type");
+        String targetKind = "ACTIVITY_SPACE".equals(areaType) ? "ACTIVITY"
+                : ("SERVICE".equals(areaType) ? "SERVICE" : null);
+
+        Map<String, String> clean = filters == null ? new java.util.HashMap<>() : new java.util.HashMap<>(filters);
+        clean.remove("modelVersionId");
+        clean.remove("shipAreaId");
+
+        if (targetKind == null) {
+            var empty = store.pageOrdered("o.id", "casms_core.offering o", "false",
+                    List.of("o.name", "o.code"), "o.name ASC, o.id ASC", clean);
+            return new Page<>(List.of(), 0L, empty.page(), empty.size());
+        }
+
+        int shipCap = integer(vessel, "operating_capacity");
+        Integer areaCap = (Integer) area.get("operating_capacity");
+        Integer modelCap = (Integer) area.get("model_capacity");
+
+        String fields = """
+                o.id, o.code, o.name, o.kind, o.location_type, o.status, o.capacity,
+                o.source_type, o.supplier_id, sp.name AS supplier_name
+                """;
+        String from = """
+                casms_core.offering o
+                LEFT JOIN casms_core.supplier sp ON sp.id = o.supplier_id
+                """;
+        String where = """
+                o.location_type = 'ONBOARD'
+                AND o.status <> 'RETIRED'
+                AND o.kind = ?
+                AND (o.source_type = 'SHIP_INCLUDED'
+                     OR (o.source_type = 'SUPPLIER' AND sp.kind = 'SERVICE_ACTIVITY' AND sp.status = 'ACTIVE'))
+                AND (o.capacity IS NULL OR (
+                     o.capacity <= ?
+                     AND (CAST(? AS integer) IS NULL OR o.capacity <= CAST(? AS integer))
+                     AND (CAST(? AS integer) IS NULL OR o.capacity <= CAST(? AS integer))))
+                """;
+        return FleetAccess.page(store.pageOrdered(fields, from, where, List.of("o.name", "o.code"),
+                "o.name ASC, o.id ASC", clean, targetKind, shipCap, areaCap, areaCap, modelCap, modelCap),
+                this::candidate);
     }
 
     @Transactional(readOnly = true)
@@ -288,7 +347,9 @@ class FleetLocations {
         List<DailyAvailabilityWindow> windows = PlacementAvailabilityValidator.parseStoredWindows(string(row, "availability_windows_text"));
         String summary = PlacementAvailabilityValidator.summarize(mode, tz, windows);
         List<ImpactedDraftWindow> impacted = findImpactedWindows(placementId, mode, tz, windows, "DRAFT");
-        return new PlacementDetail(placementId, uuid(row, "offering_id"), shipId, areaId,
+        return new PlacementDetail(placementId, uuid(row, "offering_id"),
+                string(row, "offering_name"), string(row, "offering_code"), string(row, "offering_source_type"),
+                shipId, areaId,
                 uuid(row, "port_id"), uuid(row, "destination_id"), string(row, "operating_conditions"),
                 string(row, "status"), count(row, "revision"), Boolean.TRUE.equals(row.get("operationally_eligible")),
                 cruiseIds, winCount, posCount, mode, tz, windows, string(row, "availability_notes"),
@@ -397,10 +458,26 @@ class FleetLocations {
         String tz = string(row, "availability_timezone") != null ? string(row, "availability_timezone") : PlacementAvailabilityValidator.DEFAULT_TIMEZONE;
         List<DailyAvailabilityWindow> windows = PlacementAvailabilityValidator.parseStoredWindows(string(row, "availability_windows_text"));
         String summary = PlacementAvailabilityValidator.summarize(mode, tz, windows);
-        return new Location(uuid(row, "id"), uuid(row, "offering_id"), uuid(row, "ship_id"), uuid(row, "ship_area_id"),
+        return new Location(uuid(row, "id"), uuid(row, "offering_id"),
+                string(row, "offering_name"), string(row, "offering_code"), string(row, "offering_source_type"),
+                uuid(row, "ship_id"), uuid(row, "ship_area_id"),
                 uuid(row, "port_id"), uuid(row, "destination_id"), string(row, "operating_conditions"),
-                Boolean.TRUE.equals(row.get("operationally_eligible")),
+                string(row, "status"), Boolean.TRUE.equals(row.get("operationally_eligible")),
                 mode, tz, windows, string(row, "availability_notes"), summary);
+    }
+
+    private OfferingPlacementCandidate candidate(Map<String, Object> row) {
+        return new OfferingPlacementCandidate(
+                uuid(row, "id"),
+                string(row, "code"),
+                string(row, "name"),
+                string(row, "kind"),
+                string(row, "location_type"),
+                string(row, "status"),
+                (Integer) row.get("capacity"),
+                string(row, "source_type"),
+                uuid(row, "supplier_id"),
+                string(row, "supplier_name"));
     }
 
     private static AvailabilityMode parseAvailabilityMode(String raw) {

@@ -128,12 +128,17 @@ final class FleetDtos {
         }
     }
     record PlacementRetire(Long revision) {}
-    record Location(UUID id, UUID offeringId, UUID shipId, UUID shipAreaId, UUID portId, UUID destinationId,
-                    String operatingConditions, boolean operationallyEligible,
+    record Location(UUID id, UUID offeringId, String offeringName, String offeringCode, String offeringSourceType,
+                    UUID shipId, UUID shipAreaId, UUID portId, UUID destinationId,
+                    String operatingConditions, String status, boolean operationallyEligible,
                     AvailabilityMode availabilityMode, String availabilityTimezone,
                     List<DailyAvailabilityWindow> availabilityWindows, String availabilityNotes,
                     String availabilitySummary) {}
-    record PlacementDetail(UUID id, UUID offeringId, UUID shipId, UUID shipAreaId, UUID portId, UUID destinationId,
+    record OfferingPlacementCandidate(UUID id, String code, String name, String kind, String locationType,
+                                      String status, Integer capacity, String sourceType,
+                                      UUID supplierId, String supplierName) {}
+    record PlacementDetail(UUID id, UUID offeringId, String offeringName, String offeringCode, String offeringSourceType,
+                           UUID shipId, UUID shipAreaId, UUID portId, UUID destinationId,
                            String operatingConditions, String status, long revision, boolean operationallyEligible,
                            List<UUID> affectedCruiseIds, long affectedWindowCount, long affectedPosCount,
                            AvailabilityMode availabilityMode, String availabilityTimezone,

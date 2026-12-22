@@ -25,7 +25,7 @@ class SupplierCatalog {
     CatalogStore.Page list(CorePrincipal actor, Map<String, String> filters) {
         store.authorize(actor, ACTIVITY_SERVICE_MANAGER, OPERATIONS_MANAGER, CRUISE_MANAGER, SHIP_MANAGER, FINANCE_OFFICER);
         return store.page(actor.role() == ACTIVITY_SERVICE_MANAGER ? PROFILE : BASIC, "casms_core.supplier",
-                actor.role() == SHIP_MANAGER ? "kind = 'CREW'" : "true", "name", filters);
+                actor.role() == SHIP_MANAGER ? "kind = 'CREW'" : "true", java.util.List.of("name", "code"), filters);
     }
 
     @Transactional(readOnly = true)

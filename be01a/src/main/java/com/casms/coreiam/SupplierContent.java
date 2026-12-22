@@ -24,9 +24,22 @@ class SupplierContent {
         this.time = time;
     }
 
+    private static final String OWN_MENU_FIELDS = """
+            m.*,
+            (SELECT count(*) FROM casms_core.supplier_menu_item smi
+             WHERE smi.menu_id = m.id AND smi.supplier_id = m.supplier_id) AS item_count,
+            (SELECT count(*) FROM casms_core.supplier_menu_item smi
+             WHERE smi.menu_id = m.id AND smi.supplier_id = m.supplier_id AND smi.enabled = true) AS enabled_item_count
+            """;
+
     @Transactional(readOnly = true)
     CatalogStore.Page list(CorePrincipal actor, CatalogStore.Table table, UUID supplier, Map<String, String> filters) {
         if (supplier == null) {
+            if (table == MENU) {
+                UUID ownSupplier = store.own(actor);
+                return store.pageOrdered(OWN_MENU_FIELDS, "casms_core.supplier_menu m",
+                        "m.supplier_id = ?", List.of("m.name"), "m.id", filters, ownSupplier);
+            }
             return store.list(table, store.own(actor), filters);
         }
         store.authorize(actor, ACTIVITY_SERVICE_MANAGER, OPERATIONS_MANAGER, CRUISE_MANAGER, SHIP_MANAGER, FINANCE_OFFICER);

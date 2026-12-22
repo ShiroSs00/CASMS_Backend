@@ -14291,7 +14291,14 @@
         "summary": "Get offering placement detail with affected dependencies",
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FleetPlacementDetail"
+                }
+              }
+            }
           }
         }
       },
@@ -14302,7 +14309,14 @@
         "summary": "Update offering placement operating conditions",
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FleetPlacementDetail"
+                }
+              }
+            }
           }
         }
       },
@@ -14326,7 +14340,14 @@
         "summary": "Retire offering placement preserving historical snapshots",
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FleetPlacementDetail"
+                }
+              }
+            }
           }
         }
       }
@@ -15127,6 +15148,44 @@
         "responses": {
           "200": {
             "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/ships/{id}/offering-placement-candidates": {
+      "get": {
+        "operationId": "onboardPlacementCandidates",
+        "summary": "locations.onboardCandidates",
+        "x-roles": [
+          "ACTIVITY_SERVICE_MANAGER"
+        ],
+        "x-object-scope": "ASM onboard placement candidate selector",
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Validation error"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Ship not found"
+          },
+          "409": {
+            "description": "Ship not active"
+          },
+          "422": {
+            "description": "ACTIVITY_AREA_MODEL_MISMATCH"
           }
         }
       }
@@ -17658,6 +17717,19 @@
             "type": "string",
             "format": "uuid"
           },
+          "offeringName": {
+            "type": "string"
+          },
+          "offeringCode": {
+            "type": "string"
+          },
+          "offeringSourceType": {
+            "type": "string",
+            "enum": [
+              "SHIP_INCLUDED",
+              "SUPPLIER"
+            ]
+          },
           "shipId": {
             "type": "string",
             "format": "uuid"
@@ -17677,8 +17749,113 @@
           "operatingConditions": {
             "type": "string"
           },
+          "status": {
+            "type": "string",
+            "enum": [
+              "ACTIVE",
+              "RETIRED"
+            ]
+          },
           "operationallyEligible": {
             "type": "boolean"
+          }
+        }
+      },
+      "FleetPlacementDetail": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "offeringId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "offeringName": {
+            "type": "string"
+          },
+          "offeringCode": {
+            "type": "string"
+          },
+          "offeringSourceType": {
+            "type": "string",
+            "enum": [
+              "SHIP_INCLUDED",
+              "SUPPLIER"
+            ]
+          },
+          "shipId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "shipAreaId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "portId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "destinationId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "operatingConditions": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "ACTIVE",
+              "RETIRED"
+            ]
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "operationallyEligible": {
+            "type": "boolean"
+          },
+          "affectedCruiseIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "affectedWindowCount": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "affectedPosCount": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "availabilityMode": {
+            "type": "string"
+          },
+          "availabilityTimezone": {
+            "type": "string"
+          },
+          "availabilityWindows": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "availabilityNotes": {
+            "type": "string"
+          },
+          "availabilitySummary": {
+            "type": "string"
+          },
+          "impactedDraftWindows": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
           }
         }
       },
