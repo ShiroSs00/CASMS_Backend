@@ -474,11 +474,13 @@ class PostgresP02WebAdminHandoffTest {
                         VALUES (?, ?, ?, 'SUPPLIER', 'ACTIVE')
                         """, suid, "bench_" + benchTag.toLowerCase() + "_" + i, encodedBenchPw);
                 jdbc.update("INSERT INTO casms_core.supplier_account(user_id, supplier_id) VALUES (?, ?)", suid, sid);
+                UUID oid = UUID.randomUUID();
                 jdbc.update("""
                         INSERT INTO casms_core.offering(id, supplier_id, source_type, kind, code, name,
                             location_type, capacity, requires_reservation, status, created_by, updated_by)
-                        VALUES (?, ?, 'SUPPLIER', 'ACTIVITY', ?, ?, 'ONBOARD', 10, false, 'ACTIVE', ?, ?)
-                        """, UUID.randomUUID(), sid, benchTag + "-O" + i, "Bench Act " + benchTag + " " + i, suid, suid);
+                        VALUES (?, ?, 'SUPPLIER', 'ACTIVITY', ?, ?, 'ONBOARD', 10, false, 'DRAFT', ?, ?)
+                        """, oid, sid, benchTag + "-O" + i, "Bench Act " + benchTag + " " + i, suid, suid);
+                jdbc.update("UPDATE casms_core.offering SET status = 'ACTIVE', updated_by = ? WHERE id = ?", suid, oid);
             }
         });
         int sql50Sups = countSqlDuring(() -> {
