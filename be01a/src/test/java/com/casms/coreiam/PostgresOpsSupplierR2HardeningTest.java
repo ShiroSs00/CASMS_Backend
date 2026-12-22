@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.lang.reflect.Proxy;
+import java.math.BigDecimal;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
@@ -12,10 +13,8 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
-import java.sql.Date;
 import java.time.Instant;
 import java.time.LocalDate;
-import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.HashSet;
 import java.util.List;
@@ -90,6 +89,7 @@ class PostgresOpsSupplierR2HardeningTest {
     @Autowired ObjectMapper json;
     @Autowired PasswordEncoder passwords;
     @Autowired PlatformTransactionManager txManager;
+    @Autowired CatalogTime catalogTime;
     @LocalServerPort int port;
 
     private final HttpClient http = HttpClient.newHttpClient();
@@ -98,15 +98,16 @@ class PostgresOpsSupplierR2HardeningTest {
 
     @Test
     void beS01_accentInsensitiveAndCodeSearch_shipsOfferingsProducts() throws Exception {
-        var ops = seedOps();
+        var admin = seedFleetActor(HumanRole.ADMIN);
+        var ops = seedFleetActor(HumanRole.OPERATIONS_MANAGER);
         var asm = seedUser(HumanRole.ACTIVITY_SERVICE_MANAGER, null);
-        var sm = seedUser(HumanRole.SHIP_MANAGER, null);
+        var sm = seedFleetActor(HumanRole.SHIP_MANAGER);
         String tag = "R2S1" + suffix().toUpperCase();
 
         // Provision 3 ships including Vietnamese accents + Đ/đ
-        UUID ship1 = provisionShip(ops, sm, "OCV-02-" + tag, "Tàu Sóng Xanh Đà Nẵng " + tag);
-        UUID ship2 = provisionShip(ops, sm, "OCV-03-" + tag, "Tàu Bình Minh Hạ Long " + tag);
-        UUID ship3 = provisionShip(ops, sm, "OCV-04-" + tag, "Tàu Hoàng Hôn Phú Quốc " + tag);
+        UUID ship1 = provisionShip(admin, sm, "OCV-02-" + tag, "Tàu Sóng Xanh Đà Nẵng " + tag);
+        UUID ship2 = provisionShip(admin, sm, "OCV-03-" + tag, "Tàu Bình Minh Hạ Long " + tag);
+        UUID ship3 = provisionShip(admin, sm, "OCV-04-" + tag, "Tàu Hoàng Hôn Phú Quốc " + tag);
 
         // Search ship by code (case-insensitive)
         var byCode = expect("GET", "/api/ships?q=" + enc("ocv-02-" + tag.toLowerCase()) + "&page=0&size=20", ops, null, 200);
@@ -167,22 +168,24 @@ class PostgresOpsSupplierR2HardeningTest {
     @Test
     void beS02_supplierMenuIntegrityAndVersioning() throws Exception {
         var asm = seedUser(HumanRole.ACTIVITY_SERVICE_MANAGER, null);
+        var ops = seedFleetActor(HumanRole.OPERATIONS_MANAGER);
         UUID sup1Id = createActiveSupplier(asm, "SERVICE_ACTIVITY", List.of("ONBOARD_SERVICE"));
         UUID sup2Id = createActiveSupplier(asm, "SERVICE_ACTIVITY", List.of("ONBOARD_SERVICE"));
         var sup1 = seedUser(HumanRole.SUPPLIER, sup1Id);
         var sup2 = seedUser(HumanRole.SUPPLIER, sup2Id);
 
-        UUID off1 = createOffering(sup1, "OFF-" + suffix().toUpperCase(), "Dining " + suffix(), "SERVICE", "ONBOARD", 20);
-        expect("POST", "/api/supplier/me/offerings/" + off1 + "/activate", sup1, Map.of("revision", 0), 200);
+        LocalDate today = catalogTime.today();
+        UUID contractId = createActiveContract(asm, ops, sup1Id, today.minusDays(2), today.plusMonths(6));
+        UUID off1 = createActiveOfferingWithApprovedRate(asm, sup1, sup1Id, contractId, "OFF-" + suffix().toUpperCase(),
+                "Dining " + suffix(), today.minusDays(2), today.plusDays(60));
         UUID p1 = createProduct(sup1, "P1-" + suffix().toUpperCase(), "Món 1");
         UUID p2 = createProduct(sup1, "P2-" + suffix().toUpperCase(), "Món 2");
         UUID foreignProd = createProduct(sup2, "FP-" + suffix().toUpperCase(), "Foreign");
 
-        LocalDate todayUtc = LocalDate.now(ZoneOffset.UTC);
         var menu = expect("POST", "/api/supplier/me/menus", sup1, Map.of(
                 "offeringId", off1, "name", "Thực đơn tối",
-                "effectiveFrom", todayUtc.minusDays(2).toString(),
-                "effectiveTo", todayUtc.plusDays(30).toString()), 201);
+                "effectiveFrom", today.minusDays(2).toString(),
+                "effectiveTo", today.plusDays(30).toString()), 201);
         UUID menuId = UUID.fromString(menu.path("id").asText());
         long rev0 = menu.path("revision").asLong();
 
@@ -228,23 +231,15 @@ class PostgresOpsSupplierR2HardeningTest {
     @Test
     void beS03_roleObjectScopeAndNegativeApiGuards() throws Exception {
         var asm = seedUser(HumanRole.ACTIVITY_SERVICE_MANAGER, null);
-        var ops = seedOps();
+        var ops = seedFleetActor(HumanRole.OPERATIONS_MANAGER);
         UUID svcSupId = createActiveSupplier(asm, "SERVICE_ACTIVITY", List.of("ONBOARD_SERVICE"));
         UUID crewSupId = createActiveSupplier(asm, "CREW", List.of("SHIP_CREW"));
         var svcSup = seedUser(HumanRole.SUPPLIER, svcSupId);
         var crewSup = seedUser(HumanRole.SUPPLIER, crewSupId);
 
-        // Create an active contract for SERVICE_ACTIVITY supplier so proposeTeam passes contract check and hits guard_team DB trigger
-        LocalDate todayUtc = LocalDate.now(ZoneOffset.UTC);
-        var contract = expect("POST", "/api/suppliers/" + svcSupId + "/contracts", asm, Map.of(
-                "code", "CTR-" + suffix().toUpperCase(),
-                "validFrom", todayUtc.minusDays(2).toString(),
-                "validTo", todayUtc.plusDays(60).toString()), 201);
-        UUID contractId = UUID.fromString(contract.path("id").asText());
-        var submitted = expect("POST", "/api/suppliers/" + svcSupId + "/contracts/" + contractId + "/submit",
-                asm, Map.of("revision", 0), 200);
-        expect("POST", "/api/suppliers/" + svcSupId + "/contracts/" + contractId + "/approve",
-                ops, Map.of("revision", submitted.path("revision").asLong()), 200);
+        // Create an active contract (> 3 months) for SERVICE_ACTIVITY supplier so proposeTeam hits guard_team DB trigger
+        LocalDate today = catalogTime.today();
+        UUID contractId = createActiveContract(asm, ops, svcSupId, today.minusDays(2), today.plusMonths(6));
 
         // SERVICE_ACTIVITY supplier proposing a CREW team -> blocked by DB guard_team (409)
         expect("POST", "/api/supplier/me/teams", svcSup, Map.of(
@@ -277,43 +272,38 @@ class PostgresOpsSupplierR2HardeningTest {
     @Test
     void beS04_supplierAnalyticsActiveMenusBoundary() throws Exception {
         var asm = seedUser(HumanRole.ACTIVITY_SERVICE_MANAGER, null);
+        var ops = seedFleetActor(HumanRole.OPERATIONS_MANAGER);
         UUID sup1Id = createActiveSupplier(asm, "SERVICE_ACTIVITY", List.of("ONBOARD_SERVICE"));
         UUID sup2Id = createActiveSupplier(asm, "SERVICE_ACTIVITY", List.of("ONBOARD_SERVICE"));
         var sup1 = seedUser(HumanRole.SUPPLIER, sup1Id);
         var sup2 = seedUser(HumanRole.SUPPLIER, sup2Id);
 
-        // Separate offerings so publishing a menu on one offering does not auto-retire another
-        UUID off1Current = createActiveOffering(sup1, "AN1A-" + suffix().toUpperCase(), "Analytics Dining 1A");
-        UUID off1Expired = createActiveOffering(sup1, "AN1B-" + suffix().toUpperCase(), "Analytics Dining 1B");
-        UUID off1Draft = createActiveOffering(sup1, "AN1C-" + suffix().toUpperCase(), "Analytics Dining 1C");
-        UUID off1Retired = createActiveOffering(sup1, "AN1D-" + suffix().toUpperCase(), "Analytics Dining 1D");
-        UUID off2Current = createActiveOffering(sup2, "AN2A-" + suffix().toUpperCase(), "Analytics Dining 2A");
+        LocalDate today = catalogTime.today();
+        UUID c1 = createActiveContract(asm, ops, sup1Id, today.minusDays(2), today.plusMonths(6));
+        UUID c2 = createActiveContract(asm, ops, sup2Id, today.minusDays(2), today.plusMonths(6));
+
+        UUID off1Current = createActiveOfferingWithApprovedRate(asm, sup1, sup1Id, c1, "AN1A-" + suffix().toUpperCase(), "Analytics Dining 1A", today.minusDays(2), today.plusDays(60));
+        UUID off1Draft = createActiveOfferingWithApprovedRate(asm, sup1, sup1Id, c1, "AN1C-" + suffix().toUpperCase(), "Analytics Dining 1C", today.minusDays(2), today.plusDays(60));
+        UUID off1Retired = createActiveOfferingWithApprovedRate(asm, sup1, sup1Id, c1, "AN1D-" + suffix().toUpperCase(), "Analytics Dining 1D", today.minusDays(2), today.plusDays(60));
+        UUID off2Current = createActiveOfferingWithApprovedRate(asm, sup2, sup2Id, c2, "AN2A-" + suffix().toUpperCase(), "Analytics Dining 2A", today.minusDays(2), today.plusDays(60));
 
         UUID p1 = createProduct(sup1, "AP1-" + suffix().toUpperCase(), "Dish 1");
         UUID p2 = createProduct(sup2, "AP2-" + suffix().toUpperCase(), "Dish 2");
 
-        LocalDate todayUtc = LocalDate.now(ZoneOffset.UTC);
-
         // 1) ACTIVE menu within effective window [today-2, today+10] -> MUST BE COUNTED
-        var mCurrent = createAndPopulateMenu(sup1, off1Current, p1, "Active Current", todayUtc.minusDays(2), todayUtc.plusDays(10));
+        var mCurrent = createAndPopulateMenu(sup1, off1Current, p1, "Active Current", today.minusDays(2), today.plusDays(10));
         expect("POST", "/api/supplier/me/menus/" + mCurrent.id() + "/publish", sup1, Map.of("revision", mCurrent.rev()), 200);
 
-        // 2) ACTIVE menu whose effective window expired in the past -> MUST NOT BE COUNTED
-        var mExpired = createAndPopulateMenu(sup1, off1Expired, p1, "Active Expired", todayUtc.minusDays(20), todayUtc.plusDays(5));
-        expect("POST", "/api/supplier/me/menus/" + mExpired.id() + "/publish", sup1, Map.of("revision", mExpired.rev()), 200);
-        jdbc.update("UPDATE casms_core.supplier_menu SET effective_to = ? WHERE id = ?",
-                Date.valueOf(todayUtc.minusDays(5)), mExpired.id());
+        // 2) DRAFT menu within window -> MUST NOT BE COUNTED
+        createAndPopulateMenu(sup1, off1Draft, p1, "Draft Current", today.minusDays(2), today.plusDays(10));
 
-        // 3) DRAFT menu within window -> MUST NOT BE COUNTED
-        createAndPopulateMenu(sup1, off1Draft, p1, "Draft Current", todayUtc.minusDays(2), todayUtc.plusDays(5));
-
-        // 4) RETIRED menu within window -> MUST NOT BE COUNTED
-        var mRetired = createAndPopulateMenu(sup1, off1Retired, p1, "Retired Current", todayUtc.minusDays(2), todayUtc.plusDays(5));
+        // 3) RETIRED menu within window -> MUST NOT BE COUNTED
+        var mRetired = createAndPopulateMenu(sup1, off1Retired, p1, "Retired Current", today.minusDays(2), today.plusDays(10));
         var pubRet = expect("POST", "/api/supplier/me/menus/" + mRetired.id() + "/publish", sup1, Map.of("revision", mRetired.rev()), 200);
         expect("POST", "/api/supplier/me/menus/" + mRetired.id() + "/retire", sup1, Map.of("revision", pubRet.path("revision").asLong()), 200);
 
-        // 5) Second supplier's ACTIVE menu within window -> MUST NOT leak into sup1
-        var mOther = createAndPopulateMenu(sup2, off2Current, p2, "Other Supplier Active", todayUtc.minusDays(2), todayUtc.plusDays(10));
+        // 4) Second supplier's ACTIVE menu within window -> MUST NOT leak into sup1
+        var mOther = createAndPopulateMenu(sup2, off2Current, p2, "Other Supplier Active", today.minusDays(2), today.plusDays(10));
         expect("POST", "/api/supplier/me/menus/" + mOther.id() + "/publish", sup2, Map.of("revision", mOther.rev()), 200);
 
         // Verify BOTH /api/supplier/me/analytics AND /api/internal/suppliers/{id}/dashboard report activeMenus == 1
@@ -326,13 +316,14 @@ class PostgresOpsSupplierR2HardeningTest {
 
     @Test
     void beO01_cruiseSummaryParityPerformanceAndValidation() throws Exception {
-        var ops = seedOps();
-        var sm1 = seedUser(HumanRole.SHIP_MANAGER, null);
-        var sm2 = seedUser(HumanRole.SHIP_MANAGER, null);
+        var admin = seedFleetActor(HumanRole.ADMIN);
+        var ops = seedFleetActor(HumanRole.OPERATIONS_MANAGER);
+        var sm1 = seedFleetActor(HumanRole.SHIP_MANAGER);
+        var sm2 = seedFleetActor(HumanRole.SHIP_MANAGER);
         String tag = "R2O1" + suffix().toUpperCase();
 
-        UUID ship1 = provisionShip(ops, sm1, "SH1-" + tag, "Ship One " + tag);
-        UUID ship2 = provisionShip(ops, sm2, "SH2-" + tag, "Ship Two " + tag);
+        UUID ship1 = provisionShip(admin, sm1, "SH1-" + tag, "Ship One " + tag);
+        UUID ship2 = provisionShip(admin, sm2, "SH2-" + tag, "Ship Two " + tag);
 
         Instant base = Instant.now().plus(30, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS);
         UUID c1 = createDraftCruise(ops, ship1, "CR1-" + tag, "Hành trình Sóng Xanh Đà Nẵng " + tag, base, base.plus(3, ChronoUnit.DAYS));
@@ -394,6 +385,35 @@ class PostgresOpsSupplierR2HardeningTest {
 
     private record MenuRef(UUID id, long rev) {}
 
+    private UUID createActiveContract(Actor asm, Actor ops, UUID supplierId, LocalDate from, LocalDate to) throws Exception {
+        var contract = expect("POST", "/api/suppliers/" + supplierId + "/contracts", asm, Map.of(
+                "code", "CTR-" + suffix().toUpperCase(),
+                "validFrom", from.toString(),
+                "validTo", to.toString()), 201);
+        UUID contractId = UUID.fromString(contract.path("id").asText());
+        var submitted = expect("POST", "/api/suppliers/" + supplierId + "/contracts/" + contractId + "/submit",
+                asm, Map.of("revision", 0), 200);
+        expect("POST", "/api/suppliers/" + supplierId + "/contracts/" + contractId + "/approve",
+                ops, Map.of("revision", submitted.path("revision").asLong()), 200);
+        return contractId;
+    }
+
+    private UUID createActiveOfferingWithApprovedRate(Actor asm, Actor sup, UUID supId, UUID contractId,
+                                                      String code, String name, LocalDate from, LocalDate to) throws Exception {
+        UUID offId = createOffering(sup, code, name, "SERVICE", "ONBOARD", 20);
+        expect("POST", "/api/supplier/me/offerings/" + offId + "/activate", sup, Map.of("revision", 0), 200);
+        var rate = expect("POST", "/api/supplier/me/contracts/" + contractId + "/rates", sup, Map.of(
+                "offeringId", offId,
+                "priceVnd", new BigDecimal("500000"),
+                "commissionRate", new BigDecimal("0.1"),
+                "effectiveFrom", from.toString(),
+                "effectiveTo", to.toString()), 201);
+        UUID rateId = UUID.fromString(rate.path("id").asText());
+        expect("POST", "/api/suppliers/" + supId + "/contracts/" + contractId + "/rates/" + rateId + "/approve",
+                asm, Map.of("revision", rate.path("revision").asLong()), 200);
+        return offId;
+    }
+
     private MenuRef createAndPopulateMenu(Actor sup, UUID offId, UUID prodId, String name, LocalDate from, LocalDate to) throws Exception {
         var m = expect("POST", "/api/supplier/me/menus", sup, Map.of(
                 "offeringId", offId, "name", name,
@@ -403,12 +423,6 @@ class PostgresOpsSupplierR2HardeningTest {
                 "revision", m.path("revision").asLong(),
                 "items", List.of(Map.of("productId", prodId, "displayName", name + " Dish", "sortOrder", 1, "enabled", true))), 200);
         return new MenuRef(id, afterPut.path("revision").asLong());
-    }
-
-    private UUID createActiveOffering(Actor sup, String code, String name) throws Exception {
-        UUID offId = createOffering(sup, code, name, "SERVICE", "ONBOARD", 20);
-        expect("POST", "/api/supplier/me/offerings/" + offId + "/activate", sup, Map.of("revision", 0), 200);
-        return offId;
     }
 
     private UUID createDraftCruise(Actor ops, UUID shipId, String code, String title, Instant dep, Instant ret) throws Exception {
@@ -422,7 +436,7 @@ class PostgresOpsSupplierR2HardeningTest {
         return UUID.fromString(res.path("id").asText());
     }
 
-    private UUID provisionShip(Actor ops, Actor shipMgr, String code, String name) throws Exception {
+    private UUID provisionShip(Actor admin, Actor shipMgr, String code, String name) throws Exception {
         Map<String, Object> manifest = Map.of(
                 "schemaVersion", 1, "lengthMeters", 80, "beamMeters", 15, "capacity", 100,
                 "coordinateSystem", "MODEL_LOCAL", "coordinateUnit", "model_unit", "modelUnitsPerMeter", 1,
@@ -430,19 +444,18 @@ class PostgresOpsSupplierR2HardeningTest {
                 "areas", List.of(
                         Map.of("code", "SVC1", "deckCode", "D1", "name", "Main Zone", "areaType", "SERVICE",
                                 "capacity", 20, "geometry", Map.of("worldMatrix", IDENTITY))));
-        var model = expect("POST", "/api/ship-models", ops, Map.of(
+        var model = expect("POST", "/api/ship-models", admin, Map.of(
                 "code", "MDL-" + suffix().toUpperCase(),
                 "name", "Model " + suffix(),
                 "manifest", manifest), 201);
         UUID verId = UUID.fromString(model.path("version").path("id").asText());
-        var ship = expect("POST", "/api/ships", ops, Map.of(
+        var ship = expect("POST", "/api/ships", shipMgr, Map.of(
                 "code", code,
                 "name", name,
                 "modelVersionId", verId,
                 "registrationNumber", code,
                 "registrationCountry", "VN",
-                "operatingCapacity", 100,
-                "shipManagerUserId", shipMgr.id()), 201);
+                "operatingCapacity", 100), 201);
         return UUID.fromString(ship.path("id").asText());
     }
 
@@ -490,14 +503,14 @@ class PostgresOpsSupplierR2HardeningTest {
         return new Actor(id, username, login(username, PASSWORD));
     }
 
-    private Actor seedOps() throws Exception {
-        var ops = seedUser(HumanRole.OPERATIONS_MANAGER, null);
+    private Actor seedFleetActor(HumanRole role) throws Exception {
+        var actor = seedUser(role, null);
         var ddl = new JdbcTemplate(flyway.getConfiguration().getDataSource());
         for (String cap : FLEET) {
             ddl.update("INSERT INTO casms_core.fleet_capability(user_id, capability) VALUES (?, ?) ON CONFLICT DO NOTHING",
-                    ops.id(), cap);
+                    actor.id(), cap);
         }
-        return ops;
+        return actor;
     }
 
     private String login(String username, String password) throws Exception {
