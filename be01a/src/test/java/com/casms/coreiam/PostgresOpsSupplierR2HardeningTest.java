@@ -342,7 +342,7 @@ class PostgresOpsSupplierR2HardeningTest {
                 "latitude", new BigDecimal("20.720000"), "longitude", new BigDecimal("107.050000"),
                 "sourceReference", "VN-MARITIME", "confirmedByExternal", "Port Auth 2"), 200);
         LocalDate d0 = catalogTime.today().plusDays(30);
-        expect("POST", "/api/route-legs", ops, Map.ofEntries(
+        UUID legVerId = UUID.fromString(expect("POST", "/api/route-legs", ops, Map.ofEntries(
                 Map.entry("originPortId", port1Id.toString()),
                 Map.entry("destinationPortId", port2Id.toString()),
                 Map.entry("shipModelVersionId", modelVerId.toString()),
@@ -353,7 +353,7 @@ class PostgresOpsSupplierR2HardeningTest {
                 Map.entry("effectiveTo", d0.plusDays(120).toString()),
                 Map.entry("sourceReference", "VN-CHART-R2"),
                 Map.entry("confirmedByExternal", "Maritime Bureau"),
-                Map.entry("confirmedAt", Instant.now().toString())), 201);
+                Map.entry("confirmedAt", Instant.now().toString())), 201).path("id").asText());
         UUID tplId = UUID.fromString(expect("POST", "/api/cruise-templates", ops, Map.of(
                 "code", "TPL-" + tag, "name", "Template R2 " + tag, "durationDays", 3), 201).path("id").asText());
         UUID tplVerId = UUID.fromString(expect("POST", "/api/cruise-templates/" + tplId + "/versions", ops, Map.of(
@@ -366,7 +366,9 @@ class PostgresOpsSupplierR2HardeningTest {
                         Map.of("seq", 2, "portId", port2Id.toString(),
                                 "arrivalOffsetMinutes", 2220, "departureOffsetMinutes", 3480,
                                 "disembarkPrepMinutes", 30, "allAboardBufferMinutes", 30,
-                                "shipPortFeeVnd", 1_000_000L))), 201).path("id").asText());
+                                "shipPortFeeVnd", 1_000_000L)),
+                "legs", List.of(Map.of("seq", 1, "fromStopSeq", 1, "toStopSeq", 2,
+                        "routeLegVersionId", legVerId.toString()))), 201).path("id").asText());
 
         Instant base = d0.atTime(8, 0).atZone(java.time.ZoneId.of("Asia/Ho_Chi_Minh")).toInstant();
         UUID c1 = createDraftCruise(cm, ship1, tplId, tplVerId, "CR1-" + tag, "Hành trình Sóng Xanh Đà Nẵng " + tag, base, base.plus(3480, ChronoUnit.MINUTES));
