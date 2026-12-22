@@ -511,7 +511,9 @@ class PostgresOpsSupplierR2HardeningTest {
                 "modelVersionId", verId,
                 "registrationNumber", code,
                 "registrationCountry", "VN",
-                "operatingCapacity", 100), 201);
+                "operatingCapacity", 100,
+                "maxSpeedKnots", 20.0,
+                "maxSpeedSource", "MANUFACTURER_SPEC"), 201);
         return UUID.fromString(ship.path("id").asText());
     }
 
