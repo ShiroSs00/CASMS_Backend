@@ -333,7 +333,15 @@ class PostgresOpsSupplierR2HardeningTest {
                 "code", "PT2-" + tag, "name", "Cảng R2 Hai " + tag, "countryCode", "VN"), 201);
         UUID port1Id = UUID.fromString(port1.path("id").asText());
         UUID port2Id = UUID.fromString(port2.path("id").asText());
-        LocalDate d0 = catalogTime.today().plusDays(15);
+        expect("PATCH", "/api/ports/" + port1Id, ops, Map.of(
+                "pointKind", "PORT", "shoreAccessConfirmed", true,
+                "latitude", new BigDecimal("20.950000"), "longitude", new BigDecimal("107.070000"),
+                "sourceReference", "VN-MARITIME", "confirmedByExternal", "Port Auth 1"), 200);
+        expect("PATCH", "/api/ports/" + port2Id, ops, Map.of(
+                "pointKind", "PORT", "shoreAccessConfirmed", true,
+                "latitude", new BigDecimal("20.720000"), "longitude", new BigDecimal("107.050000"),
+                "sourceReference", "VN-MARITIME", "confirmedByExternal", "Port Auth 2"), 200);
+        LocalDate d0 = catalogTime.today().plusDays(30);
         expect("POST", "/api/route-legs", ops, Map.ofEntries(
                 Map.entry("originPortId", port1Id.toString()),
                 Map.entry("destinationPortId", port2Id.toString()),
@@ -360,12 +368,12 @@ class PostgresOpsSupplierR2HardeningTest {
                                 "disembarkPrepMinutes", 30, "allAboardBufferMinutes", 30,
                                 "shipPortFeeVnd", 1_000_000L))), 201).path("id").asText());
 
-        Instant base = Instant.now().plus(30, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS);
-        UUID c1 = createDraftCruise(cm, ship1, tplId, tplVerId, "CR1-" + tag, "Hành trình Sóng Xanh Đà Nẵng " + tag, base, base.plus(3, ChronoUnit.DAYS));
-        UUID c2 = createDraftCruise(cm, ship1, tplId, tplVerId, "CR2-" + tag, "Hành trình Hạ Long " + tag, base.plus(5, ChronoUnit.DAYS), base.plus(8, ChronoUnit.DAYS));
-        UUID c3 = createDraftCruise(cm, ship1, tplId, tplVerId, "CR3-" + tag, "Hành trình Nha Trang " + tag, base.plus(10, ChronoUnit.DAYS), base.plus(13, ChronoUnit.DAYS));
-        UUID c4 = createDraftCruise(cm, ship2, tplId, tplVerId, "CR4-" + tag, "Hành trình Phú Quốc " + tag, base.plus(15, ChronoUnit.DAYS), base.plus(18, ChronoUnit.DAYS));
-        UUID c5 = createDraftCruise(cm, ship2, tplId, tplVerId, "CR5-" + tag, "Hành trình Côn Đảo " + tag, base.plus(20, ChronoUnit.DAYS), base.plus(23, ChronoUnit.DAYS));
+        Instant base = d0.atTime(8, 0).atZone(java.time.ZoneId.of("Asia/Ho_Chi_Minh")).toInstant();
+        UUID c1 = createDraftCruise(cm, ship1, tplId, tplVerId, "CR1-" + tag, "Hành trình Sóng Xanh Đà Nẵng " + tag, base, base.plus(3480, ChronoUnit.MINUTES));
+        UUID c2 = createDraftCruise(cm, ship1, tplId, tplVerId, "CR2-" + tag, "Hành trình Hạ Long " + tag, base.plus(5, ChronoUnit.DAYS), base.plus(5, ChronoUnit.DAYS).plus(3480, ChronoUnit.MINUTES));
+        UUID c3 = createDraftCruise(cm, ship1, tplId, tplVerId, "CR3-" + tag, "Hành trình Nha Trang " + tag, base.plus(10, ChronoUnit.DAYS), base.plus(10, ChronoUnit.DAYS).plus(3480, ChronoUnit.MINUTES));
+        UUID c4 = createDraftCruise(cm, ship2, tplId, tplVerId, "CR4-" + tag, "Hành trình Phú Quốc " + tag, base.plus(15, ChronoUnit.DAYS), base.plus(15, ChronoUnit.DAYS).plus(3480, ChronoUnit.MINUTES));
+        UUID c5 = createDraftCruise(cm, ship2, tplId, tplVerId, "CR5-" + tag, "Hành trình Côn Đảo " + tag, base.plus(20, ChronoUnit.DAYS), base.plus(20, ChronoUnit.DAYS).plus(3480, ChronoUnit.MINUTES));
 
         // 1) Parity between GET /api/cruises/summary and GET /api/cruises for SHIP_MANAGER (sm1 sees only ship1's 3 cruises)
         var legacySm1 = expect("GET", "/api/cruises", sm1, null, 200);
