@@ -265,8 +265,8 @@ class PostgresOpsSupplierR2HardeningTest {
 
         // /api/supplier/me/shore-confirmation-cruises returns 0 cruises for brand-new isolated suppliers
         var svcCruises = expect("GET", "/api/supplier/me/shore-confirmation-cruises", svcSup, null, 200);
-        assertThat(svcCruises.isArray()).isTrue();
-        assertThat(svcCruises.size()).isZero();
+        assertThat(svcCruises.path("total").asLong()).isZero();
+        assertThat(svcCruises.path("items")).isEmpty();
     }
 
     @Test
@@ -429,13 +429,16 @@ class PostgresOpsSupplierR2HardeningTest {
         return new MenuRef(id, afterPut.path("revision").asLong());
     }
 
-    private UUID createDraftCruise(Actor ops, UUID shipId, String code, String title, Instant dep, Instant ret) throws Exception {
-        var res = expect("POST", "/api/cruises", ops, Map.of(
+    private UUID createDraftCruise(Actor cm, UUID shipId, String code, String title, Instant dep, Instant ret) throws Exception {
+        var res = expect("POST", "/api/cruises", cm, Map.of(
                 "code", code,
                 "title", title,
                 "shipId", shipId,
                 "departureAt", dep.toString(),
                 "returnAt", ret.toString(),
+                "saleOpenAt", dep.minus(20, ChronoUnit.DAYS).toString(),
+                "saleCloseAt", dep.minus(1, ChronoUnit.DAYS).toString(),
+                "scopeCountry", "VN",
                 "maxPassengers", 100), 201);
         return UUID.fromString(res.path("id").asText());
     }
