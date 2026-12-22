@@ -77,7 +77,9 @@ class CatalogStore {
     }
 
     private static final java.util.Set<String> ALLOWED_SEARCH_COLUMNS = java.util.Set.of(
-            "name", "code", "o.name", "o.code", "m.name", "title", "username");
+            "name", "code", "o.name", "o.code", "m.name", "c.code", "r.status", "t.name",
+            "d.code", "s.name", "manifest_sha256", "reason", "title", "username",
+            "CAST(ship_area_id AS text)");
 
     Page page(String fields, String table, String where, String searchField,
               Map<String, String> query, Object... keys) {

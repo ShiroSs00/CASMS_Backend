@@ -112,7 +112,7 @@
 | Gọi bằng role ngoài allowlist (`BE02`, `BE04` gồm cả `OPS` & `ADMIN`) | `403 Forbidden` | `store.authorize(...)` |
 | `shipId` không tồn tại (`BE04`) | `404 Not Found` | `fleet.ship(shipId)` |
 | `ship.status != 'ACTIVE'` (`BE04`) | `409 Conflict` | `store.state(vessel, "ACTIVE")` |
-| `modelVersionId` lệch phiên bản tàu, `shipAreaId` thuộc tàu khác/phiên bản khác, hoặc `ship_area.status != 'ACTIVE'` (`BE04`) | `409 Conflict` | `code: "ACTIVITY_AREA_MODEL_MISMATCH"` (trùng khớp với `POST /api/ships/{id}/offering-placements`) |
+| `modelVersionId` lệch phiên bản tàu, `shipAreaId` thuộc tàu khác/phiên bản khác, hoặc `ship_area.status != 'ACTIVE'` (`BE04`) | `422 Unprocessable Entity` | `code: "ACTIVITY_AREA_MODEL_MISMATCH"` (trùng khớp với `POST /api/ships/{id}/offering-placements`) |
 
 ---
 

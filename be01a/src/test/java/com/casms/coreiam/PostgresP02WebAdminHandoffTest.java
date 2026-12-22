@@ -246,9 +246,9 @@ class PostgresP02WebAdminHandoffTest {
         var putRes = expect("PUT", "/api/supplier/me/menus/" + mEmptyId + "/items", sup1, Map.of(
                 "revision", mEmpty.path("revision").asLong(),
                 "items", List.of(
-                        Map.of("productId", prod1, "sortOrder", 1, "enabled", true),
-                        Map.of("productId", prod2, "sortOrder", 2, "enabled", true),
-                        Map.of("productId", prod3, "sortOrder", 3, "enabled", false))), 200);
+                        Map.of("productId", prod1, "displayName", "Món 1", "sortOrder", 1, "enabled", true),
+                        Map.of("productId", prod2, "displayName", "Món 2", "sortOrder", 2, "enabled", true),
+                        Map.of("productId", prod3, "displayName", "Món 3", "sortOrder", 3, "enabled", false))), 200);
         var detail12 = expect("GET", "/api/supplier/me/menus/" + mEmptyId, sup1, null, 200);
         var list12 = expect("GET", "/api/supplier/me/menus?page=0&size=20", sup1, null, 200);
         JsonNode row12 = findById(list12.path("items"), mEmptyId);
@@ -264,7 +264,7 @@ class PostgresP02WebAdminHandoffTest {
         UUID mV2Id = UUID.fromString(mV2.path("id").asText());
         expect("PUT", "/api/supplier/me/menus/" + mV2Id + "/items", sup1, Map.of(
                 "revision", mV2.path("revision").asLong(),
-                "items", List.of(Map.of("productId", prod1, "sortOrder", 1, "enabled", false))), 200);
+                "items", List.of(Map.of("productId", prod1, "displayName", "Món V2", "sortOrder", 1, "enabled", false))), 200);
 
         UUID off2 = createOffering(sup2, "SVC2-" + suffix().toUpperCase(), "Tenant2 Dining", "SERVICE", "ONBOARD", 10);
         UUID p2a = createProduct(sup2, "T2P1-" + suffix().toUpperCase(), "T2 Món 1");
@@ -273,7 +273,7 @@ class PostgresP02WebAdminHandoffTest {
                 "effectiveFrom", d0.toString(), "effectiveTo", d0.plusDays(30).toString()), 201);
         expect("PUT", "/api/supplier/me/menus/" + mT2.path("id").asText() + "/items", sup2, Map.of(
                 "revision", mT2.path("revision").asLong(),
-                "items", List.of(Map.of("productId", p2a, "sortOrder", 1, "enabled", true))), 200);
+                "items", List.of(Map.of("productId", p2a, "displayName", "T2 Món 1", "sortOrder", 1, "enabled", true))), 200);
 
         var list13 = expect("GET", "/api/supplier/me/menus?page=0&size=20", sup1, null, 200);
         assertThat(list13.path("total").asLong()).isEqualTo(2L);
@@ -284,7 +284,7 @@ class PostgresP02WebAdminHandoffTest {
         // T14: Replace items on mEmptyId (1 enabled item) -> reload list matches detail, total unchanged (2)
         expect("PUT", "/api/supplier/me/menus/" + mEmptyId + "/items", sup1, Map.of(
                 "revision", putRes.path("revision").asLong(),
-                "items", List.of(Map.of("productId", prod1, "sortOrder", 1, "enabled", true))), 200);
+                "items", List.of(Map.of("productId", prod1, "displayName", "Món 1 Updated", "sortOrder", 1, "enabled", true))), 200);
         var list14 = expect("GET", "/api/supplier/me/menus?page=0&size=20", sup1, null, 200);
         assertThat(list14.path("total").asLong()).isEqualTo(2L);
         assertThat(findById(list14.path("items"), mEmptyId).path("item_count").asInt()).isEqualTo(1);
@@ -299,7 +299,7 @@ class PostgresP02WebAdminHandoffTest {
                     "effectiveTo", d0.plusDays(i * 40L + 30).toString()), 201);
             expect("PUT", "/api/supplier/me/menus/" + mi.path("id").asText() + "/items", sup1, Map.of(
                     "revision", mi.path("revision").asLong(),
-                    "items", List.of(Map.of("productId", prod1, "sortOrder", 1, "enabled", true))), 200);
+                    "items", List.of(Map.of("productId", prod1, "displayName", "Perf Item " + i, "sortOrder", 1, "enabled", true))), 200);
         }
         int sql20Menus = countSqlDuring(() -> {
             var r20 = expect("GET", "/api/supplier/me/menus?page=0&size=20", sup1, null, 200);
@@ -405,17 +405,17 @@ class PostgresP02WebAdminHandoffTest {
         assertThat(t17.path("items").get(0).path("id").asText()).isEqualTo(supSvcId.toString());
         assertThat(t17.path("items").get(0).path("kind").asText()).isEqualTo("SERVICE");
 
-        // T19: Wrong modelVersionId, area from another ship, inactive area -> ACTIVITY_AREA_MODEL_MISMATCH (409); unknown ship -> 404; size=101 -> 400
+        // T19: Wrong modelVersionId, area from another ship, inactive area -> ACTIVITY_AREA_MODEL_MISMATCH (422); unknown ship -> 404; size=101 -> 400
         var wrongVer = expect("GET", "/api/ships/" + shipA.shipId() + "/offering-placement-candidates?modelVersionId="
-                + UUID.randomUUID() + "&shipAreaId=" + shipA.actAreaId(), asm, null, 409);
+                + UUID.randomUUID() + "&shipAreaId=" + shipA.actAreaId(), asm, null, 422);
         assertThat(wrongVer.path("code").asText()).isEqualTo("ACTIVITY_AREA_MODEL_MISMATCH");
 
         var wrongShipArea = expect("GET", "/api/ships/" + shipA.shipId() + "/offering-placement-candidates?modelVersionId="
-                + shipA.versionId() + "&shipAreaId=" + shipB.actAreaId(), asm, null, 409);
+                + shipA.versionId() + "&shipAreaId=" + shipB.actAreaId(), asm, null, 422);
         assertThat(wrongShipArea.path("code").asText()).isEqualTo("ACTIVITY_AREA_MODEL_MISMATCH");
 
         var inactArea = expect("GET", "/api/ships/" + shipA.shipId() + "/offering-placement-candidates?modelVersionId="
-                + shipA.versionId() + "&shipAreaId=" + shipA.inactAreaId(), asm, null, 409);
+                + shipA.versionId() + "&shipAreaId=" + shipA.inactAreaId(), asm, null, 422);
         assertThat(inactArea.path("code").asText()).isEqualTo("ACTIVITY_AREA_MODEL_MISMATCH");
 
         expect("GET", "/api/ships/" + UUID.randomUUID() + "/offering-placement-candidates?modelVersionId="
