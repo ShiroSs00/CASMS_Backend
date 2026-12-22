@@ -323,8 +323,9 @@ class PostgresOpsSupplierR2HardeningTest {
         var sm2 = seedFleetActor(HumanRole.SHIP_MANAGER);
         String tag = "R2O1" + suffix().toUpperCase();
 
-        UUID ship1 = provisionShip(admin, sm1, "SH1-" + tag, "Ship One " + tag);
-        UUID ship2 = provisionShip(admin, sm2, "SH2-" + tag, "Ship Two " + tag);
+        UUID modelVerId = createShipModelVersion(admin);
+        UUID ship1 = provisionShipOnVersion(sm1, modelVerId, "SH1-" + tag, "Ship One " + tag);
+        UUID ship2 = provisionShipOnVersion(sm2, modelVerId, "SH2-" + tag, "Ship Two " + tag);
 
         var port1 = expect("POST", "/api/ports", ops, Map.of(
                 "code", "PT1-" + tag, "name", "Cảng R2 Một " + tag, "countryCode", "VN"), 201);
@@ -332,6 +333,19 @@ class PostgresOpsSupplierR2HardeningTest {
                 "code", "PT2-" + tag, "name", "Cảng R2 Hai " + tag, "countryCode", "VN"), 201);
         UUID port1Id = UUID.fromString(port1.path("id").asText());
         UUID port2Id = UUID.fromString(port2.path("id").asText());
+        LocalDate d0 = catalogTime.today().plusDays(15);
+        expect("POST", "/api/route-legs", ops, Map.ofEntries(
+                Map.entry("originPortId", port1Id.toString()),
+                Map.entry("destinationPortId", port2Id.toString()),
+                Map.entry("shipModelVersionId", modelVerId.toString()),
+                Map.entry("confirmedTravelMinutes", 120),
+                Map.entry("planningBufferMinutes", 30),
+                Map.entry("distanceNauticalMiles", new BigDecimal("18.5")),
+                Map.entry("effectiveFrom", d0.minusDays(20).toString()),
+                Map.entry("effectiveTo", d0.plusDays(120).toString()),
+                Map.entry("sourceReference", "VN-CHART-R2"),
+                Map.entry("confirmedByExternal", "Maritime Bureau"),
+                Map.entry("confirmedAt", Instant.now().toString())), 201);
         UUID tplId = UUID.fromString(expect("POST", "/api/cruise-templates", ops, Map.of(
                 "code", "TPL-" + tag, "name", "Template R2 " + tag, "durationDays", 3), 201).path("id").asText());
         UUID tplVerId = UUID.fromString(expect("POST", "/api/cruise-templates/" + tplId + "/versions", ops, Map.of(
@@ -465,7 +479,7 @@ class PostgresOpsSupplierR2HardeningTest {
         return UUID.fromString(res.path("id").asText());
     }
 
-    private UUID provisionShip(Actor admin, Actor shipMgr, String code, String name) throws Exception {
+    private UUID createShipModelVersion(Actor admin) throws Exception {
         Map<String, Object> manifest = Map.of(
                 "schemaVersion", 1, "lengthMeters", 80, "beamMeters", 15, "capacity", 100,
                 "coordinateSystem", "MODEL_LOCAL", "coordinateUnit", "model_unit", "modelUnitsPerMeter", 1,
@@ -477,7 +491,10 @@ class PostgresOpsSupplierR2HardeningTest {
                 "code", "MDL-" + suffix().toUpperCase(),
                 "name", "Model " + suffix(),
                 "manifest", manifest), 201);
-        UUID verId = UUID.fromString(model.path("version").path("id").asText());
+        return UUID.fromString(model.path("version").path("id").asText());
+    }
+
+    private UUID provisionShipOnVersion(Actor shipMgr, UUID verId, String code, String name) throws Exception {
         var ship = expect("POST", "/api/ships", shipMgr, Map.of(
                 "code", code,
                 "name", name,
@@ -486,6 +503,10 @@ class PostgresOpsSupplierR2HardeningTest {
                 "registrationCountry", "VN",
                 "operatingCapacity", 100), 201);
         return UUID.fromString(ship.path("id").asText());
+    }
+
+    private UUID provisionShip(Actor admin, Actor shipMgr, String code, String name) throws Exception {
+        return provisionShipOnVersion(shipMgr, createShipModelVersion(admin), code, name);
     }
 
     private UUID createActiveSupplier(Actor asm, String kind, List<String> capabilities) throws Exception {
