@@ -341,6 +341,135 @@ class CruisePlanningService {
         return rows.stream().map(r -> detail(uuid(r, "id"))).toList();
     }
 
+    private static final java.util.Set<String> VALID_CRUISE_STATUSES = java.util.Set.of(
+            "DRAFT", "PENDING_APPROVAL", "APPROVED", "IN_PROGRESS", "COMPLETED", "CANCELLED");
+    private static final java.util.Set<String> VALID_INTERNAL_SALE_STATES = java.util.Set.of(
+            "NOT_YET_OPEN", "OPEN", "SUSPENDED", "CLOSED");
+    private static final String CANONICAL_INTERNAL_SALE_STATE_SQL = """
+            (CASE
+                WHEN c.status <> 'APPROVED' THEN
+                    CASE WHEN c.status = 'CANCELLED' THEN 'CLOSED' ELSE 'NOT_YET_OPEN' END
+                WHEN c.sale_control = 'SUSPENDED' THEN 'SUSPENDED'
+                WHEN c.sale_control = 'CLOSED' OR CAST(? AS timestamptz) > c.sale_close_at THEN 'CLOSED'
+                WHEN c.sale_control = 'NOT_OPEN' OR CAST(? AS timestamptz) < c.sale_open_at THEN 'NOT_YET_OPEN'
+                ELSE 'OPEN'
+            END)""";
+
+    @Transactional(readOnly = true)
+    CruiseSummaryPage listCruiseSummaries(CorePrincipal actor, String q, String status, String saleState, UUID shipId,
+                                          LocalDate departureFrom, LocalDate departureTo,
+                                          int page, int size, String sort) {
+        store.authorize(actor, OPERATIONS_MANAGER, CRUISE_MANAGER, ACTIVITY_SERVICE_MANAGER, SHIP_MANAGER, STAFF_MANAGER, FINANCE_OFFICER);
+        if (page < 0 || size < 1 || size > 100) {
+            throw error(BAD_REQUEST);
+        }
+        String normQ = CatalogStore.normalizeSearchQuery(q);
+        if (normQ.length() > 100) {
+            throw error(BAD_REQUEST);
+        }
+        String normStatus = null;
+        if (status != null && !status.isBlank()) {
+            normStatus = status.trim().toUpperCase(Locale.ROOT);
+            if (!VALID_CRUISE_STATUSES.contains(normStatus)) {
+                throw error(BAD_REQUEST);
+            }
+        }
+        String normSaleState = null;
+        if (saleState != null && !saleState.isBlank()) {
+            normSaleState = saleState.trim().toUpperCase(Locale.ROOT);
+            if (!VALID_INTERNAL_SALE_STATES.contains(normSaleState)) {
+                throw error(BAD_REQUEST);
+            }
+        }
+        if (departureFrom != null && departureTo != null && departureFrom.isAfter(departureTo)) {
+            throw error(BAD_REQUEST);
+        }
+        String normSort = sort == null || sort.isBlank() ? "DEPARTURE_DESC" : sort.trim().toUpperCase(Locale.ROOT);
+        String orderBy = switch (normSort) {
+            case "DEPARTURE_ASC" -> "c.departure_at ASC, c.code ASC, c.id ASC";
+            case "DEPARTURE_DESC" -> "c.departure_at DESC, c.code ASC, c.id ASC";
+            case "ACTIONABLE" -> "CASE c.status WHEN 'PENDING_APPROVAL' THEN 1 WHEN 'IN_PROGRESS' THEN 2 WHEN 'APPROVED' THEN 3 WHEN 'DRAFT' THEN 4 WHEN 'COMPLETED' THEN 5 ELSE 6 END ASC, c.departure_at ASC, c.id ASC";
+            default -> throw error(BAD_REQUEST);
+        };
+
+        Timestamp nowTs = Timestamp.from(clock.now());
+        String fromJoin = "FROM casms_core.cruise c JOIN casms_core.ship s ON s.id = c.ship_id ";
+        StringBuilder where = new StringBuilder("WHERE true");
+        List<Object> params = new ArrayList<>();
+        if (actor.role() == SHIP_MANAGER) {
+            where.append(" AND casms_core.manages_ship(?, c.ship_id)");
+            params.add(actor.id());
+        } else if (actor.role() == CRUISE_MANAGER || actor.role() == ACTIVITY_SERVICE_MANAGER || actor.role() == STAFF_MANAGER) {
+            where.append("""
+                     AND EXISTS (
+                        SELECT 1 FROM casms_core.cruise_manager cm
+                        WHERE cm.cruise_id = c.id AND cm.manager_user_id = ? AND cm.assignment_type = ? AND cm.active = true
+                    )""");
+            params.add(actor.id());
+            params.add(actor.role().name());
+        }
+        if (!normQ.isEmpty()) {
+            where.append(" AND (strpos(").append(CatalogStore.accentFoldSqlExpr("c.title")).append(", ")
+                    .append(CatalogStore.accentFoldSqlExpr("?")).append(") > 0 OR strpos(")
+                    .append(CatalogStore.accentFoldSqlExpr("c.code")).append(", ")
+                    .append(CatalogStore.accentFoldSqlExpr("?")).append(") > 0 OR strpos(")
+                    .append(CatalogStore.accentFoldSqlExpr("s.name")).append(", ")
+                    .append(CatalogStore.accentFoldSqlExpr("?")).append(") > 0)");
+            params.add(normQ);
+            params.add(normQ);
+            params.add(normQ);
+        }
+        if (normStatus != null) {
+            where.append(" AND c.status = ?");
+            params.add(normStatus);
+        }
+        if (normSaleState != null) {
+            where.append(" AND ").append(CANONICAL_INTERNAL_SALE_STATE_SQL).append(" = ?");
+            params.add(nowTs);
+            params.add(nowTs);
+            params.add(normSaleState);
+        }
+        if (shipId != null) {
+            where.append(" AND c.ship_id = ?");
+            params.add(shipId);
+        }
+        if (departureFrom != null) {
+            where.append(" AND c.departure_at >= ?");
+            params.add(Timestamp.from(departureFrom.atStartOfDay(VN_ZONE).toInstant()));
+        }
+        if (departureTo != null) {
+            where.append(" AND c.departure_at < ?");
+            params.add(Timestamp.from(departureTo.plusDays(1).atStartOfDay(VN_ZONE).toInstant()));
+        }
+
+        long total = store.jdbc.queryForObject(
+                "SELECT count(*) " + fromJoin + where, Long.class, params.toArray());
+        List<Object> pageParams = new ArrayList<>();
+        pageParams.add(nowTs);
+        pageParams.add(nowTs);
+        pageParams.addAll(params);
+        pageParams.add(size);
+        pageParams.add((long) page * size);
+        var items = store.jdbc.queryForList("""
+                SELECT c.id, c.code, c.title, c.ship_id, s.name AS ship_name,
+                       c.departure_at, c.return_at, c.status,
+                       """ + CANONICAL_INTERNAL_SALE_STATE_SQL + """
+                       AS sale_state,
+                       c.sale_open_at, c.sale_close_at,
+                       c.max_passengers, c.revision, c.updated_at
+                """ + fromJoin + where + " ORDER BY " + orderBy + " LIMIT ? OFFSET ?", pageParams.toArray()).stream()
+                .map(r -> new CruiseSummaryItem(
+                        uuid(r, "id"), string(r, "code"), string(r, "title"),
+                        uuid(r, "ship_id"), string(r, "ship_name"),
+                        instant(r, "departure_at"), instant(r, "return_at"),
+                        string(r, "status"), SaleState.valueOf(string(r, "sale_state")),
+                        instant(r, "sale_open_at"), instant(r, "sale_close_at"),
+                        integer(r, "max_passengers"), ((Number) r.get("revision")).longValue(),
+                        instant(r, "updated_at")))
+                .toList();
+        return new CruiseSummaryPage(items, total, page, size);
+    }
+
     @Transactional(readOnly = true)
     CruiseDetail getCruise(CorePrincipal actor, UUID cruiseId) {
         authorizeCruiseRead(actor, cruiseId);

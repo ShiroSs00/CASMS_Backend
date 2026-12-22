@@ -1,0 +1,13 @@
+endpoint,method,searchable_columns,accent_insensitive,wildcard_escaped,max_q_len,pagination,status
+/api/suppliers,GET,"name, code",YES,YES,100,"page/size (max 100)",PRESERVED_AND_ENHANCED
+/api/ports,GET,"name, code",YES,YES,100,"page/size (max 100)",PRESERVED_AND_ENHANCED
+/api/ports/{id}/destinations,GET,"name (P02 T10 contract)",YES,YES,100,"page/size (max 100)",PRESERVED_AND_ENHANCED
+/api/ships,GET,"name, code",YES,YES,100,"page/size (max 100)",ENHANCED_IN_R2
+/api/ship-models,GET,"name",YES,YES,100,"page/size (max 100)",ENHANCED_IN_R2
+/api/supplier/me/offerings,GET,"name, code",YES,YES,100,"page/size (max 100)",ENHANCED_IN_R2
+/api/supplier/me/products,GET,"name, code",YES,YES,100,"page/size (max 100)",ENHANCED_IN_R2
+/api/supplier/me/menus,GET,"name",YES,YES,100,"page/size (max 100)",ENHANCED_IN_R2
+/api/suppliers/{id}/offerings,GET,"name, code",YES,YES,100,"page/size (max 100)",ENHANCED_IN_R2
+/api/suppliers/{id}/products,GET,"name, code",YES,YES,100,"page/size (max 100)",ENHANCED_IN_R2
+/api/suppliers/{id}/menus,GET,"name",YES,YES,100,"page/size (max 100)",ENHANCED_IN_R2
+/api/cruises/summary,GET,"code, title, ship.name",YES,YES,100,"page/size (max 100)",ADDED_IN_R2

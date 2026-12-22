@@ -40,6 +40,9 @@ class SupplierContent {
                 return store.pageOrdered(OWN_MENU_FIELDS, "casms_core.supplier_menu m",
                         "m.supplier_id = ?", List.of("m.name"), "m.id", filters, ownSupplier);
             }
+            if (table == OFFERING || table == PRODUCT) {
+                return store.page("*", table.sqlName, "supplier_id = ?", List.of("name", "code"), filters, store.own(actor));
+            }
             return store.list(table, store.own(actor), filters);
         }
         store.authorize(actor, ACTIVITY_SERVICE_MANAGER, OPERATIONS_MANAGER, CRUISE_MANAGER, SHIP_MANAGER, FINANCE_OFFICER);
@@ -50,8 +53,9 @@ class SupplierContent {
             case MENU -> "id, supplier_id, offering_id, name, version, status, effective_from, effective_to";
             default -> throw new IllegalArgumentException();
         };
+        List<String> searchCols = (table == OFFERING || table == PRODUCT) ? List.of("name", "code") : List.of("name");
         return store.page(actor.role() == ACTIVITY_SERVICE_MANAGER ? "*" : fields, table.sqlName,
-                "supplier_id = ?", "name", filters, supplier);
+                "supplier_id = ?", searchCols, filters, supplier);
     }
 
     @Transactional(readOnly = true)

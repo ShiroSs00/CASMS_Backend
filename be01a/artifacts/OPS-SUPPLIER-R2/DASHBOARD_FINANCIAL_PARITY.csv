@@ -1,0 +1,6 @@
+dashboard_endpoint,metric,previous_behavior,r2_behavior,verification
+/api/supplier/me/analytics,activeMenus,"Queried status = 'PUBLISHED' (always 0 because publishMenu sets status = 'ACTIVE')","Queries status = 'ACTIVE' AND effective_from <= today(Asia/Ho_Chi_Minh) AND effective_to >= today(Asia/Ho_Chi_Minh)","PostgresOpsSupplierR2HardeningTest.beS04_supplierAnalyticsActiveMenusBoundary"
+/api/internal/suppliers/{id}/dashboard,activeMenus,"Shared computeSupplierDetailedDashboard() -> always 0","Uses same fixed ACTIVE + ICT effective date window predicate","PostgresOpsSupplierR2HardeningTest.beS04_supplierAnalyticsActiveMenusBoundary"
+/api/supplier/me/analytics,activeOfferings / activeProducts / activeContracts / expiringContracts,"Valid ACTIVE + ICT window queries","Unchanged (verified)","Source audit + existing BE07 regression"
+/api/supplier/me/analytics,"commercialGrossVnd / commercialPayableVnd / crewRentalPayableVnd / totalPayableVnd / settledPaidVnd / outstandingPayableVnd","Derived from verified cost & settlement tables","Unchanged (verified)","Existing BE07 + CLEAN-06 regression"
+/api/dashboards/operations,fleet & cruise KPIs,"Derived from cruise/ship/inspection aggregates","Unchanged (verified)","Existing BE07 + CLEAN-05 regression"
