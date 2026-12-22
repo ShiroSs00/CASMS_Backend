@@ -440,21 +440,21 @@ class PostgresFleetTest {
     @Test
     void be03FlywayValidatesAllPhasesAndKeepsMigrationHistoryProtected() {
         assertThat(jdbc.queryForObject("show server_version_num", Integer.class)).isGreaterThanOrEqualTo(170000);
-        // DB-FINAL.2 + SC01-F-R1 lineage-aware Flyway verification: accepts either full historical V1-V43 OR baseline B40 + V41..V43
+        // DB-FINAL.2 + SC01-F-R1 + IAM-R01 lineage-aware Flyway verification: accepts either full historical V1-V44 OR baseline B40 + V41..V44
         int failedCount = jdbc.queryForObject("select count(*) from public.flyway_schema_history where not success", Integer.class);
         assertThat(failedCount).isEqualTo(0);
         int latestVersion = jdbc.queryForObject(
                 "select max(CAST(version AS integer)) from public.flyway_schema_history where success and version ~ '^[0-9]+$'",
                 Integer.class);
-        assertThat(latestVersion).isEqualTo(43);
+        assertThat(latestVersion).isEqualTo(44);
         int successCount = jdbc.queryForObject("select count(*) from public.flyway_schema_history where success", Integer.class);
         boolean isBaselineLineage = Boolean.TRUE.equals(jdbc.queryForObject(
                 "select exists (select 1 from public.flyway_schema_history where success and type = 'SQL_BASELINE' and version = '40')",
                 Boolean.class));
         if (isBaselineLineage) {
-            assertThat(successCount).isGreaterThanOrEqualTo(4);
+            assertThat(successCount).isGreaterThanOrEqualTo(5);
         } else {
-            assertThat(successCount).isEqualTo(43);
+            assertThat(successCount).isEqualTo(44);
         }
         flyway.validate();
         assertThat(flyway.migrate().migrationsExecuted).isZero();
