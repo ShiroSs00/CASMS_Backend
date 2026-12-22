@@ -14,6 +14,7 @@ set -euo pipefail
 export MSYS_NO_PATHCONV=1
 
 VERIFY_MODE="${CASMS_VERIFY_MODE:-update}"
+REQUIRE_VERSION="${CASMS_REQUIRE_FLYWAY_VERSION:-}"
 CONTAINER_NAME=""
 
 while [ $# -gt 0 ]; do
@@ -21,6 +22,8 @@ while [ $# -gt 0 ]; do
     --mode=initial) VERIFY_MODE="initial"; shift ;;
     --mode=update)  VERIFY_MODE="update"; shift ;;
     --mode)         VERIFY_MODE="${2:?--mode requires initial or update}"; shift 2 ;;
+    --require-version=*) REQUIRE_VERSION="${1#*=}"; shift ;;
+    --require-version)   REQUIRE_VERSION="${2:?--require-version requires version number}"; shift 2 ;;
     *)              CONTAINER_NAME="$1"; shift ;;
   esac
 done
@@ -132,6 +135,10 @@ if [ "$FLYWAY_CONTRACT_OK" != "4" ]; then
   exit 1
 fi
 V44_PRESENT="$(run_psql "SELECT count(*) FROM public.flyway_schema_history WHERE version = '44' AND success = true;")"
+if [ "$REQUIRE_VERSION" = "44" ] && [ "$V44_PRESENT" != "1" ]; then
+  echo "FAIL: Required Flyway version 44 is NOT applied in flyway_schema_history (pre-V44 database detected)." >&2
+  exit 1
+fi
 if [ "$V44_PRESENT" = "1" ]; then
   V44_OK="$(run_psql "SELECT count(*) FROM public.flyway_schema_history WHERE version = '44' AND checksum = 1129286435 AND success = true;")"
   if [ "$V44_OK" != "1" ]; then
