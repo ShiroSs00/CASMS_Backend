@@ -17696,6 +17696,19 @@
             "type": "string",
             "format": "uuid"
           },
+          "offeringName": {
+            "type": "string"
+          },
+          "offeringCode": {
+            "type": "string"
+          },
+          "offeringSourceType": {
+            "type": "string",
+            "enum": [
+              "SHIP_INCLUDED",
+              "SUPPLIER"
+            ]
+          },
           "shipId": {
             "type": "string",
             "format": "uuid"
