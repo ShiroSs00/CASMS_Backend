@@ -168,15 +168,15 @@ class PostgresOpsSupplierR2HardeningTest {
     @Test
     void beS02_supplierMenuIntegrityAndVersioning() throws Exception {
         var asm = seedUser(HumanRole.ACTIVITY_SERVICE_MANAGER, null);
-        var ops = seedFleetActor(HumanRole.OPERATIONS_MANAGER);
+        var finance = seedUser(HumanRole.FINANCE_OFFICER, null);
         UUID sup1Id = createActiveSupplier(asm, "SERVICE_ACTIVITY", List.of("ONBOARD_SERVICE"));
         UUID sup2Id = createActiveSupplier(asm, "SERVICE_ACTIVITY", List.of("ONBOARD_SERVICE"));
         var sup1 = seedUser(HumanRole.SUPPLIER, sup1Id);
         var sup2 = seedUser(HumanRole.SUPPLIER, sup2Id);
 
         LocalDate today = catalogTime.today();
-        UUID contractId = createActiveContract(asm, ops, sup1Id, today.minusDays(2), today.plusMonths(6));
-        UUID off1 = createActiveOfferingWithApprovedRate(asm, sup1, sup1Id, contractId, "OFF-" + suffix().toUpperCase(),
+        UUID contractId = createActiveContract(asm, finance, sup1Id, today.minusDays(2), today.plusMonths(6));
+        UUID off1 = createActiveOfferingWithApprovedRate(finance, sup1, sup1Id, contractId, "OFF-" + suffix().toUpperCase(),
                 "Dining " + suffix(), today.minusDays(2), today.plusDays(60));
         UUID p1 = createProduct(sup1, "P1-" + suffix().toUpperCase(), "Món 1");
         UUID p2 = createProduct(sup1, "P2-" + suffix().toUpperCase(), "Món 2");
@@ -231,7 +231,7 @@ class PostgresOpsSupplierR2HardeningTest {
     @Test
     void beS03_roleObjectScopeAndNegativeApiGuards() throws Exception {
         var asm = seedUser(HumanRole.ACTIVITY_SERVICE_MANAGER, null);
-        var ops = seedFleetActor(HumanRole.OPERATIONS_MANAGER);
+        var finance = seedUser(HumanRole.FINANCE_OFFICER, null);
         UUID svcSupId = createActiveSupplier(asm, "SERVICE_ACTIVITY", List.of("ONBOARD_SERVICE"));
         UUID crewSupId = createActiveSupplier(asm, "CREW", List.of("SHIP_CREW"));
         var svcSup = seedUser(HumanRole.SUPPLIER, svcSupId);
@@ -239,7 +239,7 @@ class PostgresOpsSupplierR2HardeningTest {
 
         // Create an active contract (> 3 months) for SERVICE_ACTIVITY supplier so proposeTeam hits guard_team DB trigger
         LocalDate today = catalogTime.today();
-        UUID contractId = createActiveContract(asm, ops, svcSupId, today.minusDays(2), today.plusMonths(6));
+        UUID contractId = createActiveContract(asm, finance, svcSupId, today.minusDays(2), today.plusMonths(6));
 
         // SERVICE_ACTIVITY supplier proposing a CREW team -> blocked by DB guard_team (409)
         expect("POST", "/api/supplier/me/teams", svcSup, Map.of(
@@ -272,20 +272,20 @@ class PostgresOpsSupplierR2HardeningTest {
     @Test
     void beS04_supplierAnalyticsActiveMenusBoundary() throws Exception {
         var asm = seedUser(HumanRole.ACTIVITY_SERVICE_MANAGER, null);
-        var ops = seedFleetActor(HumanRole.OPERATIONS_MANAGER);
+        var finance = seedUser(HumanRole.FINANCE_OFFICER, null);
         UUID sup1Id = createActiveSupplier(asm, "SERVICE_ACTIVITY", List.of("ONBOARD_SERVICE"));
         UUID sup2Id = createActiveSupplier(asm, "SERVICE_ACTIVITY", List.of("ONBOARD_SERVICE"));
         var sup1 = seedUser(HumanRole.SUPPLIER, sup1Id);
         var sup2 = seedUser(HumanRole.SUPPLIER, sup2Id);
 
         LocalDate today = catalogTime.today();
-        UUID c1 = createActiveContract(asm, ops, sup1Id, today.minusDays(2), today.plusMonths(6));
-        UUID c2 = createActiveContract(asm, ops, sup2Id, today.minusDays(2), today.plusMonths(6));
+        UUID c1 = createActiveContract(asm, finance, sup1Id, today.minusDays(2), today.plusMonths(6));
+        UUID c2 = createActiveContract(asm, finance, sup2Id, today.minusDays(2), today.plusMonths(6));
 
-        UUID off1Current = createActiveOfferingWithApprovedRate(asm, sup1, sup1Id, c1, "AN1A-" + suffix().toUpperCase(), "Analytics Dining 1A", today.minusDays(2), today.plusDays(60));
-        UUID off1Draft = createActiveOfferingWithApprovedRate(asm, sup1, sup1Id, c1, "AN1C-" + suffix().toUpperCase(), "Analytics Dining 1C", today.minusDays(2), today.plusDays(60));
-        UUID off1Retired = createActiveOfferingWithApprovedRate(asm, sup1, sup1Id, c1, "AN1D-" + suffix().toUpperCase(), "Analytics Dining 1D", today.minusDays(2), today.plusDays(60));
-        UUID off2Current = createActiveOfferingWithApprovedRate(asm, sup2, sup2Id, c2, "AN2A-" + suffix().toUpperCase(), "Analytics Dining 2A", today.minusDays(2), today.plusDays(60));
+        UUID off1Current = createActiveOfferingWithApprovedRate(finance, sup1, sup1Id, c1, "AN1A-" + suffix().toUpperCase(), "Analytics Dining 1A", today.minusDays(2), today.plusDays(60));
+        UUID off1Draft = createActiveOfferingWithApprovedRate(finance, sup1, sup1Id, c1, "AN1C-" + suffix().toUpperCase(), "Analytics Dining 1C", today.minusDays(2), today.plusDays(60));
+        UUID off1Retired = createActiveOfferingWithApprovedRate(finance, sup1, sup1Id, c1, "AN1D-" + suffix().toUpperCase(), "Analytics Dining 1D", today.minusDays(2), today.plusDays(60));
+        UUID off2Current = createActiveOfferingWithApprovedRate(finance, sup2, sup2Id, c2, "AN2A-" + suffix().toUpperCase(), "Analytics Dining 2A", today.minusDays(2), today.plusDays(60));
 
         UUID p1 = createProduct(sup1, "AP1-" + suffix().toUpperCase(), "Dish 1");
         UUID p2 = createProduct(sup2, "AP2-" + suffix().toUpperCase(), "Dish 2");
@@ -318,6 +318,7 @@ class PostgresOpsSupplierR2HardeningTest {
     void beO01_cruiseSummaryParityPerformanceAndValidation() throws Exception {
         var admin = seedFleetActor(HumanRole.ADMIN);
         var ops = seedFleetActor(HumanRole.OPERATIONS_MANAGER);
+        var cm = seedUser(HumanRole.CRUISE_MANAGER, null);
         var sm1 = seedFleetActor(HumanRole.SHIP_MANAGER);
         var sm2 = seedFleetActor(HumanRole.SHIP_MANAGER);
         String tag = "R2O1" + suffix().toUpperCase();
@@ -326,11 +327,11 @@ class PostgresOpsSupplierR2HardeningTest {
         UUID ship2 = provisionShip(admin, sm2, "SH2-" + tag, "Ship Two " + tag);
 
         Instant base = Instant.now().plus(30, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS);
-        UUID c1 = createDraftCruise(ops, ship1, "CR1-" + tag, "Hành trình Sóng Xanh Đà Nẵng " + tag, base, base.plus(3, ChronoUnit.DAYS));
-        UUID c2 = createDraftCruise(ops, ship1, "CR2-" + tag, "Hành trình Hạ Long " + tag, base.plus(5, ChronoUnit.DAYS), base.plus(8, ChronoUnit.DAYS));
-        UUID c3 = createDraftCruise(ops, ship1, "CR3-" + tag, "Hành trình Nha Trang " + tag, base.plus(10, ChronoUnit.DAYS), base.plus(13, ChronoUnit.DAYS));
-        UUID c4 = createDraftCruise(ops, ship2, "CR4-" + tag, "Hành trình Phú Quốc " + tag, base.plus(15, ChronoUnit.DAYS), base.plus(18, ChronoUnit.DAYS));
-        UUID c5 = createDraftCruise(ops, ship2, "CR5-" + tag, "Hành trình Côn Đảo " + tag, base.plus(20, ChronoUnit.DAYS), base.plus(23, ChronoUnit.DAYS));
+        UUID c1 = createDraftCruise(cm, ship1, "CR1-" + tag, "Hành trình Sóng Xanh Đà Nẵng " + tag, base, base.plus(3, ChronoUnit.DAYS));
+        UUID c2 = createDraftCruise(cm, ship1, "CR2-" + tag, "Hành trình Hạ Long " + tag, base.plus(5, ChronoUnit.DAYS), base.plus(8, ChronoUnit.DAYS));
+        UUID c3 = createDraftCruise(cm, ship1, "CR3-" + tag, "Hành trình Nha Trang " + tag, base.plus(10, ChronoUnit.DAYS), base.plus(13, ChronoUnit.DAYS));
+        UUID c4 = createDraftCruise(cm, ship2, "CR4-" + tag, "Hành trình Phú Quốc " + tag, base.plus(15, ChronoUnit.DAYS), base.plus(18, ChronoUnit.DAYS));
+        UUID c5 = createDraftCruise(cm, ship2, "CR5-" + tag, "Hành trình Côn Đảo " + tag, base.plus(20, ChronoUnit.DAYS), base.plus(23, ChronoUnit.DAYS));
 
         // 1) Parity between GET /api/cruises/summary and GET /api/cruises for SHIP_MANAGER (sm1 sees only ship1's 3 cruises)
         var legacySm1 = expect("GET", "/api/cruises", sm1, null, 200);
@@ -385,20 +386,23 @@ class PostgresOpsSupplierR2HardeningTest {
 
     private record MenuRef(UUID id, long rev) {}
 
-    private UUID createActiveContract(Actor asm, Actor ops, UUID supplierId, LocalDate from, LocalDate to) throws Exception {
+    private UUID createActiveContract(Actor asm, Actor finance, UUID supplierId, LocalDate from, LocalDate to) throws Exception {
         var contract = expect("POST", "/api/suppliers/" + supplierId + "/contracts", asm, Map.of(
                 "code", "CTR-" + suffix().toUpperCase(),
                 "validFrom", from.toString(),
-                "validTo", to.toString()), 201);
+                "validTo", to.toString(),
+                "signedOn", from.toString(),
+                "documentRef", "DOC-" + suffix().toUpperCase(),
+                "terms", "Standard commercial contract terms"), 201);
         UUID contractId = UUID.fromString(contract.path("id").asText());
         var submitted = expect("POST", "/api/suppliers/" + supplierId + "/contracts/" + contractId + "/submit",
                 asm, Map.of("revision", 0), 200);
         expect("POST", "/api/suppliers/" + supplierId + "/contracts/" + contractId + "/approve",
-                ops, Map.of("revision", submitted.path("revision").asLong()), 200);
+                finance, Map.of("revision", submitted.path("revision").asLong()), 200);
         return contractId;
     }
 
-    private UUID createActiveOfferingWithApprovedRate(Actor asm, Actor sup, UUID supId, UUID contractId,
+    private UUID createActiveOfferingWithApprovedRate(Actor finance, Actor sup, UUID supId, UUID contractId,
                                                       String code, String name, LocalDate from, LocalDate to) throws Exception {
         UUID offId = createOffering(sup, code, name, "SERVICE", "ONBOARD", 20);
         expect("POST", "/api/supplier/me/offerings/" + offId + "/activate", sup, Map.of("revision", 0), 200);
@@ -410,7 +414,7 @@ class PostgresOpsSupplierR2HardeningTest {
                 "effectiveTo", to.toString()), 201);
         UUID rateId = UUID.fromString(rate.path("id").asText());
         expect("POST", "/api/suppliers/" + supId + "/contracts/" + contractId + "/rates/" + rateId + "/approve",
-                asm, Map.of("revision", rate.path("revision").asLong()), 200);
+                finance, Map.of("revision", rate.path("revision").asLong()), 200);
         return offId;
     }
 
