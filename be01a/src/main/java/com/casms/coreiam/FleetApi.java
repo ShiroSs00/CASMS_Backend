@@ -257,6 +257,15 @@ class FleetApi {
         return locations.onboard(actor, id, filters);
     }
 
+    @GetMapping("/ships/{id}/offering-placement-candidates")
+    Page<OfferingPlacementCandidate> onboardPlacementCandidates(@AuthenticationPrincipal CorePrincipal actor,
+                                                                @PathVariable UUID id,
+                                                                @RequestParam UUID modelVersionId,
+                                                                @RequestParam UUID shipAreaId,
+                                                                @RequestParam Map<String, String> filters) {
+        return locations.onboardCandidates(actor, id, modelVersionId, shipAreaId, filters);
+    }
+
     @PostMapping("/ships/{id}/offering-placements")
     @ResponseStatus(HttpStatus.CREATED)
     Location placeOnboard(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id, @RequestBody OnboardPlacement body) {

@@ -76,12 +76,27 @@ class CatalogStore {
                 query, supplier);
     }
 
+    private static final java.util.Set<String> ALLOWED_SEARCH_COLUMNS = java.util.Set.of(
+            "name", "code", "o.name", "o.code", "m.name", "c.code", "r.status", "t.name",
+            "d.code", "s.name", "manifest_sha256", "reason", "title", "username",
+            "CAST(ship_area_id AS text)");
+
     Page page(String fields, String table, String where, String searchField,
               Map<String, String> query, Object... keys) {
-        return pageOrdered(fields, table, where, searchField, "id", query, keys);
+        return pageOrdered(fields, table, where, List.of(searchField), "id", query, keys);
+    }
+
+    Page page(String fields, String table, String where, List<String> searchFields,
+              Map<String, String> query, Object... keys) {
+        return pageOrdered(fields, table, where, searchFields, "id", query, keys);
     }
 
     Page pageOrdered(String fields, String table, String where, String searchField, String orderBy,
+                     Map<String, String> query, Object... keys) {
+        return pageOrdered(fields, table, where, List.of(searchField), orderBy, query, keys);
+    }
+
+    Page pageOrdered(String fields, String table, String where, List<String> searchFields, String orderBy,
                      Map<String, String> query, Object... keys) {
         var extra = new HashSet<>(query.keySet());
         extra.removeAll(List.of("q", "page", "size"));
@@ -101,9 +116,17 @@ class CatalogStore {
         }
         String criteria = where;
         var parameters = new java.util.ArrayList<>(java.util.Arrays.asList(keys));
-        if (query.containsKey("q")) {
-            criteria += " AND strpos(lower(" + searchField + "), lower(?)) > 0";
-            parameters.add(query.get("q").strip());
+        String trimmedQuery = query.containsKey("q") && query.get("q") != null ? query.get("q").strip() : "";
+        if (!trimmedQuery.isEmpty()) {
+            var clauses = new java.util.ArrayList<String>(searchFields.size());
+            for (String col : searchFields) {
+                if (!ALLOWED_SEARCH_COLUMNS.contains(col)) {
+                    throw new IllegalArgumentException("Unsupported search column: " + col);
+                }
+                clauses.add("strpos(lower(" + col + "), lower(?)) > 0");
+                parameters.add(trimmedQuery);
+            }
+            criteria += " AND (" + String.join(" OR ", clauses) + ")";
         }
         long count = jdbc.queryForObject("SELECT count(*) FROM " + table + " WHERE " + criteria,
                 Long.class, parameters.toArray());

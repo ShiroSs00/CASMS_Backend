@@ -88,6 +88,7 @@
 | GET | /api/supplier/me/offerings/{id}/shore-location | FleetApi.shoreLocation | Current supplier binding | [be03-get-api-supplier-me-offerings-id-shore-location.md](be03-get-api-supplier-me-offerings-id-shore-location.md) |
 | PUT | /api/supplier/me/offerings/{id}/shore-location | FleetApi.putShoreLocation | Current supplier binding | [be03-put-api-supplier-me-offerings-id-shore-location.md](be03-put-api-supplier-me-offerings-id-shore-location.md) |
 | GET | /api/ships/{id}/offering-placements | FleetApi.onboardPlacements | Assigned ship for SHIP_MANAGER | [be03-get-api-ships-id-offering-placements.md](be03-get-api-ships-id-offering-placements.md) |
+| GET | /api/ships/{id}/offering-placement-candidates | FleetApi.onboardPlacementCandidates | ASM onboard placement candidate selector | [be03-get-api-ships-id-offering-placement-candidates.md](be03-get-api-ships-id-offering-placement-candidates.md) |
 | POST | /api/ships/{id}/offering-placements | FleetApi.placeOnboard | Exact offering, model, ship and area | [be03-post-api-ships-id-offering-placements.md](be03-post-api-ships-id-offering-placements.md) |
 | GET | /api/ships/{id}/pos-devices | FleetApi.devices | Assigned ship for SHIP_MANAGER | [be03-get-api-ships-id-pos-devices.md](be03-get-api-ships-id-pos-devices.md) |
 | POST | /api/ships/{id}/pos-devices | FleetApi.registerDevice | Current assigned ship | [be03-post-api-ships-id-pos-devices.md](be03-post-api-ships-id-pos-devices.md) |
