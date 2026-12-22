@@ -10,7 +10,7 @@
 ## Release Gates
 | Gate | Status | Evidence |
 |---|---|---|
-| `BE_CODE_GO` | PENDING_STACKED_CI (updated after CI PASS) | Local `mvn test-compile` PASS; PR #130 CI `51119043546` PASS; Stacked PR CI pending |
-| `BE_ONLINE_GO` | `PENDING` | Live `https://fcraft.io.vn` still on `5112df06`; no CodeCommit sync/deploy executed |
+| `BE_CODE_GO` | `PASS` | PR #130 CI `51119043546` (136/136 PASS) + PR #133 CI `51136695833` (141/141 PASS, updated in BE-R2-FINAL-RELEASE) |
+| `BE_ONLINE_GO` | `PENDING` | Live `https://fcraft.io.vn` verified via run `51153901740` (pre-V44/R2); awaits authorized release |
 | `FE_INTEGRATION` | `PENDING` | Zero FE modifications per strict guardrail; see `FE_CONTRACT_HANDOFF.md` |
 | `PROVIDER_E2E` | `PENDING` | SePay/SMTP/OTP untouched per strict guardrail |

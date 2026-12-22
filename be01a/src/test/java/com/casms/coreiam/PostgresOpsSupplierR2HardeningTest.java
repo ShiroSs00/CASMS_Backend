@@ -426,6 +426,156 @@ class PostgresOpsSupplierR2HardeningTest {
         assertThat(SQL_COUNTER.get()).isLessThanOrEqualTo(6);
     }
 
+    @Test
+    void beR2Final_cruiseSummaryShipNameSearchAndCanonicalSaleStateParity() throws Exception {
+        var admin = seedFleetActor(HumanRole.ADMIN);
+        var ops = seedFleetActor(HumanRole.OPERATIONS_MANAGER);
+        var cm = seedUser(HumanRole.CRUISE_MANAGER, null);
+        var sm1 = seedFleetActor(HumanRole.SHIP_MANAGER);
+        var sm2 = seedFleetActor(HumanRole.SHIP_MANAGER);
+        var pax = seedUser(HumanRole.PASSENGER, null);
+        var asm = seedUser(HumanRole.ACTIVITY_SERVICE_MANAGER, null);
+        UUID supId = createActiveSupplier(asm, "SERVICE_ACTIVITY", List.of("ONBOARD_SERVICE"));
+        var sup = seedUser(HumanRole.SUPPLIER, supId);
+        String tag = "R2FN" + suffix().toUpperCase();
+
+        // Negative role checks on GET /api/cruises/summary -> 403
+        expect("GET", "/api/cruises/summary", pax, null, 403);
+        expect("GET", "/api/cruises/summary", sup, null, 403);
+        expect("GET", "/api/cruises/summary", admin, null, 403);
+
+        // B1: Ship names contain Vietnamese accents & Đ/đ; cruise codes/titles do NOT contain ship name
+        UUID modelVerId = createShipModelVersion(admin);
+        UUID ship1 = provisionShipOnVersion(sm1, modelVerId, "FN1-" + tag, "Tàu Đại Dương Phượng Hoàng " + tag);
+        UUID ship2 = provisionShipOnVersion(sm2, modelVerId, "FN2-" + tag, "Tàu Đại Dương Bạch Đằng " + tag);
+
+        var port1 = expect("POST", "/api/ports", ops, Map.of(
+                "code", "FP1-" + tag, "name", "Cảng Final Một " + tag, "countryCode", "VN"), 201);
+        var port2 = expect("POST", "/api/ports", ops, Map.of(
+                "code", "FP2-" + tag, "name", "Cảng Final Hai " + tag, "countryCode", "VN"), 201);
+        UUID port1Id = UUID.fromString(port1.path("id").asText());
+        UUID port2Id = UUID.fromString(port2.path("id").asText());
+        expect("PATCH", "/api/ports/" + port1Id, ops, Map.of(
+                "pointKind", "PORT", "shoreAccessConfirmed", true,
+                "latitude", new BigDecimal("20.950000"), "longitude", new BigDecimal("107.070000"),
+                "sourceReference", "VN-MARITIME", "confirmedByExternal", "Port Auth 1"), 200);
+        expect("PATCH", "/api/ports/" + port2Id, ops, Map.of(
+                "pointKind", "PORT", "shoreAccessConfirmed", true,
+                "latitude", new BigDecimal("20.720000"), "longitude", new BigDecimal("107.050000"),
+                "sourceReference", "VN-MARITIME", "confirmedByExternal", "Port Auth 2"), 200);
+        LocalDate d0 = catalogTime.today().plusDays(30);
+        UUID legVerId = UUID.fromString(expect("POST", "/api/route-legs", ops, Map.ofEntries(
+                Map.entry("originPortId", port1Id.toString()),
+                Map.entry("destinationPortId", port2Id.toString()),
+                Map.entry("shipModelVersionId", modelVerId.toString()),
+                Map.entry("confirmedTravelMinutes", 120),
+                Map.entry("planningBufferMinutes", 30),
+                Map.entry("distanceNauticalMiles", new BigDecimal("18.5")),
+                Map.entry("effectiveFrom", d0.minusDays(20).toString()),
+                Map.entry("effectiveTo", d0.plusDays(120).toString()),
+                Map.entry("sourceReference", "VN-CHART-FN"),
+                Map.entry("confirmedByExternal", "Maritime Bureau"),
+                Map.entry("confirmedAt", Instant.now().toString())), 201).path("id").asText());
+        UUID tplId = UUID.fromString(expect("POST", "/api/cruise-templates", ops, Map.of(
+                "code", "FTPL-" + tag, "name", "Template Final " + tag, "durationDays", 3), 201).path("id").asText());
+        UUID tplVerId = UUID.fromString(expect("POST", "/api/cruise-templates/" + tplId + "/versions", ops, Map.of(
+                "durationDays", 3, "durationNights", 2,
+                "stops", List.of(
+                        Map.of("seq", 1, "portId", port1Id.toString(),
+                                "arrivalOffsetMinutes", 0, "departureOffsetMinutes", 2040,
+                                "disembarkPrepMinutes", 30, "allAboardBufferMinutes", 30,
+                                "shipPortFeeVnd", 1_000_000L),
+                        Map.of("seq", 2, "portId", port2Id.toString(),
+                                "arrivalOffsetMinutes", 2220, "departureOffsetMinutes", 3480,
+                                "disembarkPrepMinutes", 30, "allAboardBufferMinutes", 30,
+                                "shipPortFeeVnd", 1_000_000L)),
+                "legs", List.of(Map.of("seq", 1, "fromStopSeq", 1, "toStopSeq", 2,
+                        "routeLegVersionId", legVerId.toString()))), 201).path("id").asText());
+
+        Instant base = d0.atTime(8, 0).atZone(java.time.ZoneId.of("Asia/Ho_Chi_Minh")).toInstant();
+        UUID cDraft = createDraftCruise(cm, ship1, tplId, tplVerId, "VOY1-" + tag, "Alpha Voyage " + tag, base, base.plus(3480, ChronoUnit.MINUTES));
+        UUID cOpen = createDraftCruise(cm, ship1, tplId, tplVerId, "VOY2-" + tag, "Beta Voyage " + tag, base.plus(5, ChronoUnit.DAYS), base.plus(5, ChronoUnit.DAYS).plus(3480, ChronoUnit.MINUTES));
+        UUID cSusp = createDraftCruise(cm, ship1, tplId, tplVerId, "VOY3-" + tag, "Gamma Voyage " + tag, base.plus(10, ChronoUnit.DAYS), base.plus(10, ChronoUnit.DAYS).plus(3480, ChronoUnit.MINUTES));
+        UUID cClosedTime = createDraftCruise(cm, ship2, tplId, tplVerId, "VOY4-" + tag, "Delta Voyage " + tag, base.plus(15, ChronoUnit.DAYS), base.plus(15, ChronoUnit.DAYS).plus(3480, ChronoUnit.MINUTES));
+        UUID cNotYet = createDraftCruise(cm, ship2, tplId, tplVerId, "VOY5-" + tag, "Epsilon Voyage " + tag, base.plus(20, ChronoUnit.DAYS), base.plus(20, ChronoUnit.DAYS).plus(3480, ChronoUnit.MINUTES));
+        UUID cCancelled = createDraftCruise(cm, ship2, tplId, tplVerId, "VOY6-" + tag, "Zeta Voyage " + tag, base.plus(25, ChronoUnit.DAYS), base.plus(25, ChronoUnit.DAYS).plus(3480, ChronoUnit.MINUTES));
+
+        // B1: Search ONLY matching ship.name (accented + accentless + Đ/đ)
+        var byShipAccented = expect("GET", "/api/cruises/summary?q=" + enc("Phượng Hoàng " + tag), ops, null, 200);
+        assertThat(byShipAccented.path("total").asLong()).isEqualTo(3L);
+        var byShipAccentless = expect("GET", "/api/cruises/summary?q=" + enc("Phuong Hoang " + tag), ops, null, 200);
+        assertThat(byShipAccentless.path("total").asLong()).isEqualTo(3L);
+        var byShipD = expect("GET", "/api/cruises/summary?q=" + enc("Bach Dang " + tag), ops, null, 200);
+        assertThat(byShipD.path("total").asLong()).isEqualTo(3L);
+
+        // B1: Shared ship name prefix across 2 SHIP_MANAGER scopes -> exact role isolation & total parity
+        var sharedOps = expect("GET", "/api/cruises/summary?q=" + enc("Dai Duong"), ops, null, 200);
+        assertThat(sharedOps.path("total").asLong()).isGreaterThanOrEqualTo(6L);
+        var sharedSm1 = expect("GET", "/api/cruises/summary?q=" + enc("Dai Duong"), sm1, null, 200);
+        assertThat(sharedSm1.path("total").asLong()).isEqualTo(3L);
+        var sharedSm2 = expect("GET", "/api/cruises/summary?q=" + enc("Dai Duong"), sm2, null, 200);
+        assertThat(sharedSm2.path("total").asLong()).isEqualTo(3L);
+
+        // B1: Constant JDBC statement count for size=1 vs size=20 (0 growth per row)
+        SQL_COUNTER.set(0);
+        COUNTING_ENABLED = true;
+        try {
+            expect("GET", "/api/cruises/summary?q=" + enc(tag) + "&page=0&size=1", ops, null, 200);
+        } finally {
+            COUNTING_ENABLED = false;
+        }
+        int sqlSize1 = SQL_COUNTER.get();
+        SQL_COUNTER.set(0);
+        COUNTING_ENABLED = true;
+        try {
+            var r20 = expect("GET", "/api/cruises/summary?q=" + enc(tag) + "&page=0&size=20", ops, null, 200);
+            assertThat(r20.path("items").size()).isEqualTo(6);
+        } finally {
+            COUNTING_ENABLED = false;
+        }
+        int sqlSize20 = SQL_COUNTER.get();
+        assertThat(sqlSize20).isEqualTo(sqlSize1);
+
+        // B2: Set canonical DB states (with valid maker-checker audit fields) for pure saleState projection parity test
+        Instant now = Instant.now();
+        var ddl = new JdbcTemplate(flyway.getConfiguration().getDataSource());
+        ddl.update("UPDATE casms_core.cruise SET status = 'APPROVED', sale_control = 'OPEN', sale_open_at = ?, sale_close_at = ?, submitted_by = ?, approved_by = ?, approved_at = now(), updated_by = ? WHERE id = ?",
+                java.sql.Timestamp.from(now.minus(2, ChronoUnit.DAYS)), java.sql.Timestamp.from(now.plus(10, ChronoUnit.DAYS)), cm.id(), ops.id(), ops.id(), cOpen);
+        ddl.update("UPDATE casms_core.cruise SET status = 'APPROVED', sale_control = 'SUSPENDED', sale_open_at = ?, sale_close_at = ?, submitted_by = ?, approved_by = ?, approved_at = now(), updated_by = ? WHERE id = ?",
+                java.sql.Timestamp.from(now.minus(2, ChronoUnit.DAYS)), java.sql.Timestamp.from(now.plus(10, ChronoUnit.DAYS)), cm.id(), ops.id(), ops.id(), cSusp);
+        ddl.update("UPDATE casms_core.cruise SET status = 'APPROVED', sale_control = 'OPEN', sale_open_at = ?, sale_close_at = ?, submitted_by = ?, approved_by = ?, approved_at = now(), updated_by = ? WHERE id = ?",
+                java.sql.Timestamp.from(now.minus(10, ChronoUnit.DAYS)), java.sql.Timestamp.from(now.minus(1, ChronoUnit.DAYS)), cm.id(), ops.id(), ops.id(), cClosedTime);
+        ddl.update("UPDATE casms_core.cruise SET status = 'APPROVED', sale_control = 'OPEN', sale_open_at = ?, sale_close_at = ?, submitted_by = ?, approved_by = ?, approved_at = now(), updated_by = ? WHERE id = ?",
+                java.sql.Timestamp.from(now.plus(2, ChronoUnit.DAYS)), java.sql.Timestamp.from(now.plus(10, ChronoUnit.DAYS)), cm.id(), ops.id(), ops.id(), cNotYet);
+        ddl.update("UPDATE casms_core.cruise SET status = 'CANCELLED', updated_by = ? WHERE id = ?", ops.id(), cCancelled);
+
+        // B2: Verify exact bit-for-bit saleState parity between GET /api/cruises (CruiseDetail) and GET /api/cruises/summary
+        var allSummary = expect("GET", "/api/cruises/summary?q=" + enc(tag) + "&page=0&size=20", ops, null, 200);
+        java.util.Map<String, String> summaryStates = new java.util.HashMap<>();
+        allSummary.path("items").forEach(n -> summaryStates.put(n.path("id").asText(), n.path("saleState").asText()));
+        assertThat(summaryStates.get(cDraft.toString())).isEqualTo("NOT_YET_OPEN");
+        assertThat(summaryStates.get(cOpen.toString())).isEqualTo("OPEN");
+        assertThat(summaryStates.get(cSusp.toString())).isEqualTo("SUSPENDED");
+        assertThat(summaryStates.get(cClosedTime.toString())).isEqualTo("CLOSED");
+        assertThat(summaryStates.get(cNotYet.toString())).isEqualTo("NOT_YET_OPEN");
+        assertThat(summaryStates.get(cCancelled.toString())).isEqualTo("CLOSED");
+
+        for (UUID cid : List.of(cDraft, cOpen, cSusp, cClosedTime, cNotYet, cCancelled)) {
+            var det = expect("GET", "/api/cruises/" + cid, ops, null, 200);
+            assertThat(summaryStates.get(cid.toString())).isEqualTo(det.path("saleState").asText());
+        }
+
+        // B2: Server-side saleState filter & exact total counts
+        assertThat(expect("GET", "/api/cruises/summary?q=" + enc(tag) + "&saleState=OPEN", ops, null, 200).path("total").asLong()).isEqualTo(1L);
+        assertThat(expect("GET", "/api/cruises/summary?q=" + enc(tag) + "&saleState=SUSPENDED", ops, null, 200).path("total").asLong()).isEqualTo(1L);
+        assertThat(expect("GET", "/api/cruises/summary?q=" + enc(tag) + "&saleState=CLOSED", ops, null, 200).path("total").asLong()).isEqualTo(2L);
+        assertThat(expect("GET", "/api/cruises/summary?q=" + enc(tag) + "&saleState=NOT_YET_OPEN", ops, null, 200).path("total").asLong()).isEqualTo(2L);
+
+        // B2: Reject public-only SOLD_OUT and unknown saleState with 400
+        expect("GET", "/api/cruises/summary?saleState=SOLD_OUT", ops, null, 400);
+        expect("GET", "/api/cruises/summary?saleState=BOGUS", ops, null, 400);
+    }
+
     // --- Helpers ---
 
     private record MenuRef(UUID id, long rev) {}
