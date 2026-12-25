@@ -1984,7 +1984,7 @@ class CruisePlanningService {
             throw error(BAD_REQUEST);
         }
 
-        String normQ = (q == null || q.isBlank()) ? null : q.trim().toLowerCase(Locale.ROOT);
+        String normQ = (q == null || q.isBlank()) ? null : CatalogStore.foldVietnamese(q);
         String normOrigin = (originPortCode == null || originPortCode.isBlank()) ? null : originPortCode.trim().toUpperCase(Locale.ROOT);
         String normDest = (destinationPortCode == null || destinationPortCode.isBlank()) ? null : destinationPortCode.trim().toUpperCase(Locale.ROOT);
         String normCountry = (country == null || country.isBlank()) ? null : country.trim().toUpperCase(Locale.ROOT);
@@ -2024,11 +2024,12 @@ class CruisePlanningService {
             String title = string(r, "title");
             String shipName = string(r, "ship_name");
             if (normQ != null) {
-                boolean matchText = code.toLowerCase(Locale.ROOT).contains(normQ)
-                        || title.toLowerCase(Locale.ROOT).contains(normQ)
-                        || (shipName != null && shipName.toLowerCase(Locale.ROOT).contains(normQ))
-                        || ports.stream().anyMatch(p -> p.portCode().toLowerCase(Locale.ROOT).contains(normQ)
-                        || (p.portName() != null && p.portName().toLowerCase(Locale.ROOT).contains(normQ)));
+                boolean matchText = CatalogStore.foldVietnamese(code).contains(normQ)
+                        || CatalogStore.foldVietnamese(title).contains(normQ)
+                        || CatalogStore.foldVietnamese(shipName).contains(normQ)
+                        || ports.stream().anyMatch(p -> CatalogStore.foldVietnamese(p.portCode()).contains(normQ)
+                                || CatalogStore.foldVietnamese(p.portName()).contains(normQ))
+                        || matchesCruiseDestinationOrLocation(cid, normQ);
                 if (!matchText) continue;
             }
 
@@ -2221,9 +2222,13 @@ class CruisePlanningService {
         StringBuilder sql = new StringBuilder("""
                 SELECT cc.id AS cruise_cabin_id, cc.cabin_type_id, ct.code AS cabin_type_code,
                        ct.name AS cabin_type_name, cc.cabin_code, cc.min_occupancy, cc.max_occupancy,
-                       COALESCE(cc.room_price_vnd, cp.room_price_vnd) AS approved_room_price_vnd
+                       COALESCE(cc.room_price_vnd, cp.room_price_vnd) AS approved_room_price_vnd,
+                       sc.deck_code AS deck_code, smd.name AS deck_name
                 FROM casms_core.cruise_cabin cc
                 JOIN casms_core.cabin_type ct ON ct.id = cc.cabin_type_id
+                LEFT JOIN casms_core.ship_cabin sc ON sc.id = cc.ship_cabin_id
+                LEFT JOIN casms_core.ship_model_deck smd
+                  ON smd.model_version_id = sc.model_version_id AND smd.code = sc.deck_code
                 LEFT JOIN casms_core.cruise_cabin_price cp
                   ON cp.cruise_id = cc.cruise_id AND cp.cabin_type_id = cc.cabin_type_id
                 WHERE cc.cruise_id = ?
@@ -2250,7 +2255,8 @@ class CruisePlanningService {
                         uuid(c, "cruise_cabin_id"), uuid(c, "cabin_type_id"),
                         string(c, "cabin_type_code"), string(c, "cabin_type_name"),
                         string(c, "cabin_code"), integer(c, "min_occupancy"), integer(c, "max_occupancy"),
-                        ((Number) c.get("approved_room_price_vnd")).longValue(), true))
+                        ((Number) c.get("approved_room_price_vnd")).longValue(), true,
+                        string(c, "deck_code"), string(c, "deck_name")))
                 .toList();
         int totalAvail = countAvailableCabins(cruiseId);
         SaleState effectiveSaleState = (totalAvail == 0 || remainingPax == 0) && rd.saleState() == SaleState.OPEN
@@ -2261,6 +2267,33 @@ class CruisePlanningService {
                 rd.transactionReady(), remainingPax,
                 "Final eligibility including shared package and offering capacity is validated at quote and booking creation.",
                 cabins);
+    }
+
+    private boolean matchesCruiseDestinationOrLocation(UUID cruiseId, String foldedQ) {
+        var destRows = store.jdbc.queryForList("""
+                SELECT d.code, d.name, d.details
+                FROM casms_core.cruise_port cp
+                JOIN casms_core.destination d ON d.port_id = cp.port_id
+                WHERE cp.cruise_id = ?
+                """, cruiseId);
+        for (var d : destRows) {
+            if (CatalogStore.foldVietnamese(string(d, "code")).contains(foldedQ)
+                    || CatalogStore.foldVietnamese(string(d, "name")).contains(foldedQ)
+                    || CatalogStore.foldVietnamese(string(d, "details")).contains(foldedQ)) {
+                return true;
+            }
+        }
+        var locRows = store.jdbc.queryForList("""
+                SELECT location_summary_snapshot
+                FROM casms_core.cruise_offering
+                WHERE cruise_id = ? AND location_summary_snapshot IS NOT NULL
+                """, cruiseId);
+        for (var l : locRows) {
+            if (CatalogStore.foldVietnamese(string(l, "location_summary_snapshot")).contains(foldedQ)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private List<PublicPortCall> loadPublicPorts(UUID cruiseId) {

@@ -49,22 +49,26 @@ final class ShipModelBundleImporter {
 
     static VerifiedBundle parseAndVerifyBundle(byte[] zipBytes, ObjectMapper json) {
         if (zipBytes == null || zipBytes.length == 0 || zipBytes.length > MAX_UNCOMPRESSED_BYTES) {
-            throw error(BAD_REQUEST);
+            throw error(BAD_REQUEST, "ZIP_EMPTY_OR_TOO_LARGE", "file",
+                    "Bundle ZIP file is empty or exceeds the 64 MiB limit.");
         }
         Map<String, byte[]> entries = extractZip(zipBytes);
         byte[] manifestBytes = entries.get("manifest.json");
         if (manifestBytes == null || manifestBytes.length == 0) {
-            throw error(BAD_REQUEST);
+            throw error(BAD_REQUEST, "MANIFEST_MISSING", "manifest.json",
+                    "Bundle ZIP must include a non-empty manifest.json at archive root.");
         }
 
         JsonNode rawTree;
         try {
             rawTree = json.readTree(manifestBytes);
         } catch (IOException ex) {
-            throw error(BAD_REQUEST);
+            throw error(BAD_REQUEST, "MANIFEST_INVALID_JSON", "manifest.json",
+                    "manifest.json is not valid JSON.");
         }
         if (rawTree == null || !rawTree.isObject()) {
-            throw error(BAD_REQUEST);
+            throw error(BAD_REQUEST, "MANIFEST_INVALID_JSON", "manifest.json",
+                    "manifest.json root must be a JSON object.");
         }
 
         ObjectNode mutable = rawTree.deepCopy();
@@ -78,12 +82,14 @@ final class ShipModelBundleImporter {
             mutable.remove("assets");
         }
         if (assetRef == null || !assetRef.toLowerCase(Locale.ROOT).endsWith(".glb")) {
-            throw error(BAD_REQUEST);
+            throw error(BAD_REQUEST, "GLB_MISSING_OR_INVALID", "assetReference",
+                    "manifest.json must reference a .glb binary asset.");
         }
         String normalizedAssetRef = normalizePath(assetRef);
         byte[] glbBytes = entries.get(normalizedAssetRef);
         if (glbBytes == null || glbBytes.length < 20) {
-            throw error(BAD_REQUEST);
+            throw error(BAD_REQUEST, "GLB_MISSING_OR_INVALID", "assetReference",
+                    "Referenced GLB asset is missing or truncated in ZIP bundle.");
         }
 
         // Compute real binary SHA-256 digest from GLB bytes and verify declared checksum if present
@@ -92,7 +98,8 @@ final class ShipModelBundleImporter {
         if (declaredSha256 != null) {
             if (!declaredSha256.matches("[a-fA-F0-9]{64}")
                     || !computedSha256.equalsIgnoreCase(declaredSha256)) {
-                throw error(BAD_REQUEST);
+                throw error(BAD_REQUEST, "GLB_SHA256_MISMATCH", "assetSha256",
+                        "Declared assetSha256 does not match the GLB binary digest.");
             }
         }
         mutable.put("assetReference", normalizedAssetRef);
@@ -102,7 +109,8 @@ final class ShipModelBundleImporter {
         try {
             parsed = json.treeToValue(mutable, Manifest.class);
         } catch (IOException ex) {
-            throw error(BAD_REQUEST);
+            throw error(BAD_REQUEST, "MANIFEST_INVALID_JSON", "manifest.json",
+                    "manifest.json schema fields could not be parsed.");
         }
         Manifest validated = ShipManifestValidator.validate(parsed);
 
@@ -110,17 +118,20 @@ final class ShipModelBundleImporter {
         Set<String> reachableSceneNodes = extractReachableSceneNodeNames(glbBytes, json);
         for (ModelDeck deck : validated.decks()) {
             if (!reachableSceneNodes.contains(deck.code())) {
-                throw error(BAD_REQUEST);
+                throw error(BAD_REQUEST, "SCENE_NODE_UNREACHABLE", deck.code(),
+                        "Deck node '" + deck.code() + "' is not reachable in the active GLB scene.");
             }
         }
         for (ModelArea area : validated.areas()) {
             if (!reachableSceneNodes.contains(area.code())) {
-                throw error(BAD_REQUEST);
+                throw error(BAD_REQUEST, "SCENE_NODE_UNREACHABLE", area.code(),
+                        "Area node '" + area.code() + "' is not reachable in the active GLB scene.");
             }
         }
         for (ModelCabin cabin : validated.cabins()) {
             if (!reachableSceneNodes.contains(cabin.code())) {
-                throw error(BAD_REQUEST);
+                throw error(BAD_REQUEST, "SCENE_NODE_UNREACHABLE", cabin.code(),
+                        "Cabin node '" + cabin.code() + "' is not reachable in the active GLB scene.");
             }
         }
         return new VerifiedBundle(validated, glbBytes, normalizedAssetRef, computedSha256, reachableSceneNodes.size());
@@ -138,18 +149,21 @@ final class ShipModelBundleImporter {
                     continue;
                 }
                 if (entries.size() >= MAX_ENTRIES) {
-                    throw error(BAD_REQUEST);
+                    throw error(BAD_REQUEST, "ZIP_TOO_MANY_ENTRIES", "file",
+                            "Bundle ZIP exceeds the maximum of 100 entries.");
                 }
                 String path = normalizePath(entry.getName());
                 if (entries.containsKey(path)) {
-                    throw error(BAD_REQUEST);
+                    throw error(BAD_REQUEST, "ZIP_DUPLICATE_ENTRY", path,
+                            "Bundle ZIP contains duplicate entry: " + path);
                 }
                 ByteArrayOutputStream out = new ByteArrayOutputStream();
                 int read;
                 while ((read = zis.read(buffer)) != -1) {
                     totalBytes += read;
                     if (totalBytes > MAX_UNCOMPRESSED_BYTES) {
-                        throw error(BAD_REQUEST);
+                        throw error(BAD_REQUEST, "ZIP_EMPTY_OR_TOO_LARGE", "file",
+                                "Uncompressed bundle ZIP exceeds 64 MiB limit.");
                     }
                     out.write(buffer, 0, read);
                 }
@@ -167,14 +181,16 @@ final class ShipModelBundleImporter {
 
     private static Set<String> extractReachableSceneNodeNames(byte[] glbBytes, ObjectMapper json) {
         if (glbBytes.length < 20 || (glbBytes.length % 4) != 0) {
-            throw error(BAD_REQUEST);
+            throw error(BAD_REQUEST, "GLB_MISSING_OR_INVALID", "assetReference",
+                    "GLB binary header is invalid or not 4-byte aligned.");
         }
         ByteBuffer buf = ByteBuffer.wrap(glbBytes).order(ByteOrder.LITTLE_ENDIAN);
         int magic = buf.getInt();
         int version = buf.getInt();
         int totalLength = buf.getInt();
         if (magic != GLB_MAGIC || version != GLB_VERSION_2 || totalLength != glbBytes.length) {
-            throw error(BAD_REQUEST);
+            throw error(BAD_REQUEST, "GLB_MISSING_OR_INVALID", "assetReference",
+                    "GLB binary must be glTF 2.0 with valid length header.");
         }
 
         // Chunk 0 must be JSON, 4-byte aligned
