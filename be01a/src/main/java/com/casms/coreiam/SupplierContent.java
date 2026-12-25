@@ -1,5 +1,6 @@
 package com.casms.coreiam;
 
+import java.time.LocalDate;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -105,7 +106,9 @@ class SupplierContent {
         UUID tenant = offeringOwner(actor, ship);
         var row = offering(id, tenant);
         store.revision(row, body.revision());
-        store.state(row, "DRAFT");
+        if (!"DRAFT".equals(row.get("status"))) {
+            throw error(CONFLICT, "OFFERING_NOT_DRAFT", "status", "Only DRAFT offerings can be edited.");
+        }
         validOffering(body.kind(), body.locationType(), ship);
         store.changed(store.jdbc.update("""
                 UPDATE casms_core.offering SET kind = ?, name = ?, description = ?, location_type = ?,
@@ -123,10 +126,12 @@ class SupplierContent {
         var row = offering(id, tenant);
         store.revision(row, body.revision());
         if (activate) {
-            store.state(row, "DRAFT");
+            if (!"DRAFT".equals(row.get("status"))) {
+                throw error(CONFLICT, "OFFERING_NOT_DRAFT", "status", "Only DRAFT offerings can be activated.");
+            }
         } else {
             if ("RETIRED".equals(row.get("status"))) {
-                throw error(CONFLICT);
+                throw error(CONFLICT, "OFFERING_RETIRED", "status", "Offering is already retired.");
             }
             var blockers = store.jdbc.query("""
                     SELECT DISTINCT c.id AS entity_id, c.code AS entity_code, c.status AS entity_status
@@ -194,7 +199,9 @@ class SupplierContent {
         UUID tenant = store.lockOwn(actor);
         var row = store.row(MENU, id, tenant);
         store.revision(row, body.revision());
-        store.state(row, "DRAFT");
+        if (!"DRAFT".equals(row.get("status"))) {
+            throw error(CONFLICT, "MENU_NOT_DRAFT", "status", "Only DRAFT menus can be edited.");
+        }
         dateRange(body.effectiveFrom(), body.effectiveTo());
         store.changed(store.jdbc.update("""
                 UPDATE casms_core.supplier_menu SET name = ?, effective_from = ?, effective_to = ?, updated_by = ?
@@ -208,7 +215,9 @@ class SupplierContent {
         UUID tenant = store.lockOwn(actor);
         var row = store.row(MENU, id, tenant);
         store.revision(row, body.revision());
-        store.state(row, "DRAFT");
+        if (!"DRAFT".equals(row.get("status"))) {
+            throw error(CONFLICT, "MENU_NOT_DRAFT", "status", "Only DRAFT menus can be edited.");
+        }
         List<Item> items = required(body.items());
         if (items.size() > 500) {
             throw error(BAD_REQUEST);
@@ -219,7 +228,8 @@ class SupplierContent {
             UUID product = required(item.productId());
             store.state(store.row(PRODUCT, product, tenant), "ACTIVE");
             if (!seen.add(product)) {
-                throw error(CONFLICT);
+                throw error(CONFLICT, "DUPLICATE_MENU_PRODUCT", "productId",
+                        "A product can only appear once per menu.");
             }
             if (required(item.sortOrder()) < 0) {
                 throw error(BAD_REQUEST);
@@ -249,7 +259,15 @@ class SupplierContent {
         UUID offering = (UUID) row.get("offering_id");
         lockOffering(offering, tenant);
         if (publish) {
-            time.requireCurrent(time.date(row, "effective_from"), time.date(row, "effective_to"), time.today());
+            LocalDate from = time.date(row, "effective_from");
+            LocalDate to = time.date(row, "effective_to");
+            LocalDate today = time.today();
+            if (today.isBefore(from) || today.isAfter(to)) {
+                throw error(CONFLICT, "MENU_EFFECTIVE_WINDOW_NOT_CURRENT",
+                        today.isBefore(from) ? "effectiveFrom" : "effectiveTo",
+                        "Menu effective window must include current business date (" + today + ").",
+                        Map.of("serverToday", today.toString()));
+            }
             store.jdbc.update("""
                     UPDATE casms_core.supplier_menu
                     SET status = 'RETIRED', updated_by = ?, retired_by = ?, retired_at = now()

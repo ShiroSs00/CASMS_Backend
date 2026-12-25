@@ -92,8 +92,55 @@ class CoreApiErrors {
     }
 
     @ExceptionHandler({DataIntegrityViolationException.class, CannotAcquireLockException.class})
-    ResponseEntity<Map<String, Object>> conflict() {
+    ResponseEntity<Map<String, Object>> conflict(Exception ex) {
+        if (ex instanceof DataIntegrityViolationException dive) {
+            Throwable root = dive.getMostSpecificCause();
+            String msg = root != null && root.getMessage() != null ? root.getMessage() : "";
+            if (msg.contains("ship_registration_country_registration_number_key")) {
+                return structuredConflict("REGISTRATION_NUMBER_ALREADY_EXISTS", "registrationNumber",
+                        "A ship with this registration number and country already exists.");
+            }
+            if (msg.contains("ship_code_key")) {
+                return structuredConflict("SHIP_CODE_ALREADY_EXISTS", "code",
+                        "Ship code already exists.");
+            }
+            if (msg.contains("ship_model_code_key")) {
+                return structuredConflict("MODEL_CODE_ALREADY_EXISTS", "code",
+                        "Ship model code already exists.");
+            }
+            if (msg.contains("supplier_team_supplier_id_code_version_key")) {
+                return structuredConflict("TEAM_CODE_ALREADY_EXISTS", "code",
+                        "Crew team code already exists for this supplier.");
+            }
+            if (msg.contains("supplier_menu_item_menu_id_product_id_key")) {
+                return structuredConflict("DUPLICATE_MENU_PRODUCT", "productId",
+                        "Duplicate product in menu.");
+            }
+        }
         return response(HttpStatus.CONFLICT);
+    }
+
+    @ExceptionHandler(CatalogRuleViolation.class)
+    ResponseEntity<Map<String, Object>> catalogRule(CatalogRuleViolation exception) {
+        var status = HttpStatus.valueOf(exception.getStatusCode().value());
+        var body = new java.util.LinkedHashMap<String, Object>();
+        body.put("status", status.value());
+        body.put("error", status.getReasonPhrase());
+        body.put("code", exception.code());
+        if (exception.field() != null) body.put("field", exception.field());
+        if (exception.detailMessage() != null) body.put("message", exception.detailMessage());
+        if (!exception.extra().isEmpty()) body.putAll(exception.extra());
+        return ResponseEntity.status(status).body(body);
+    }
+
+    private ResponseEntity<Map<String, Object>> structuredConflict(String code, String field, String message) {
+        var body = new java.util.LinkedHashMap<String, Object>();
+        body.put("status", HttpStatus.CONFLICT.value());
+        body.put("error", HttpStatus.CONFLICT.getReasonPhrase());
+        body.put("code", code);
+        if (field != null) body.put("field", field);
+        if (message != null) body.put("message", message);
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(body);
     }
 
     @ExceptionHandler(FleetRuleViolation.class)

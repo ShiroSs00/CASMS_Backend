@@ -177,7 +177,8 @@ final class CruiseDtos {
                            int availableCabins, long roomPriceVnd) {}
     record PublicAvailableCabin(UUID cruiseCabinId, UUID cabinTypeId, String cabinTypeCode, String cabinTypeName,
                                 String cabinCode, int minOccupancy, int maxOccupancy,
-                                long approvedRoomPriceVnd, boolean available) {}
+                                long approvedRoomPriceVnd, boolean available,
+                                String deckCode, String deckName) {}
     record PublicAvailableCabinsResponse(UUID cruiseId, SaleState saleState, boolean sellable,
                                          boolean transactionReady, int remainingPassengerCapacity,
                                          String eligibilityNote, List<PublicAvailableCabin> cabins) {}

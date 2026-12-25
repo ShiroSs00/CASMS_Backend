@@ -94,7 +94,7 @@ class FleetShips {
                     cruising_speed_verified_at, cruising_speed_updated_by,
                     max_speed_knots, max_speed_source, max_speed_verified_at, created_by, updated_by)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """, ship, code(body.code()), text(body.name(), 200), version, code(body.registrationNumber()),
+                """, ship, code(body.code()), text(body.name(), 200), version, registrationNumber(body.registrationNumber()),
                 country(body.registrationCountry()), capacity, speedKnots, speedSource,
                 cruisingVerifiedAt, cruisingUpdatedBy,
                 maxSpeedKnots, maxSpeedSource, maxSpeedVerifiedAt, actor.id(), actor.id());

@@ -84,6 +84,18 @@ class CatalogStore {
         return java.text.Normalizer.normalize(raw.strip(), java.text.Normalizer.Form.NFC);
     }
 
+    static String foldVietnamese(String raw) {
+        if (raw == null || raw.isBlank()) return "";
+        String lower = normalizeSearchQuery(raw).toLowerCase(java.util.Locale.ROOT);
+        StringBuilder sb = new StringBuilder(lower.length());
+        for (int i = 0; i < lower.length(); i++) {
+            char c = lower.charAt(i);
+            int idx = VN_ACCENT_FROM.indexOf(c);
+            sb.append(idx >= 0 ? VN_ACCENT_TO.charAt(idx) : c);
+        }
+        return sb.toString();
+    }
+
     static String accentFoldSqlExpr(String colExpr) {
         return "translate(lower(" + colExpr + "), '" + VN_ACCENT_FROM + "', '" + VN_ACCENT_TO + "')";
     }
@@ -151,27 +163,48 @@ class CatalogStore {
 
     void changed(int rows) {
         if (rows != 1) {
-            throw error(HttpStatus.CONFLICT);
+            throw error(HttpStatus.CONFLICT, "REVISION_CONFLICT", "revision",
+                    "Record was modified concurrently. Please reload and retry.");
         }
     }
 
     void revision(Map<String, Object> record, Long expected) {
         if (expected == null || expected < 0) {
-            throw error(HttpStatus.BAD_REQUEST);
+            throw error(HttpStatus.BAD_REQUEST, "INVALID_REVISION", "revision",
+                    "Revision must be a non-negative integer.");
         }
         if (((Number) record.get("revision")).longValue() != expected) {
-            throw error(HttpStatus.CONFLICT);
+            throw error(HttpStatus.CONFLICT, "REVISION_CONFLICT", "revision",
+                    "Record revision does not match the latest state. Please reload and retry.");
         }
     }
 
     void state(Map<String, Object> record, String expected) {
         if (!expected.equals(record.get("status"))) {
-            throw error(HttpStatus.CONFLICT);
+            throw error(HttpStatus.CONFLICT, "INVALID_STATE_TRANSITION", "status",
+                    "Operation requires status " + expected + ".");
         }
     }
 
     static ResponseStatusException error(HttpStatus status) {
         return new ResponseStatusException(status);
+    }
+
+    static CatalogRuleViolation error(HttpStatus status, String code) {
+        return new CatalogRuleViolation(status, code, null, null, null);
+    }
+
+    static CatalogRuleViolation error(HttpStatus status, String code, String field) {
+        return new CatalogRuleViolation(status, code, field, null, null);
+    }
+
+    static CatalogRuleViolation error(HttpStatus status, String code, String field, String message) {
+        return new CatalogRuleViolation(status, code, field, message, null);
+    }
+
+    static CatalogRuleViolation error(HttpStatus status, String code, String field, String message,
+                                      Map<String, Object> extra) {
+        return new CatalogRuleViolation(status, code, field, message, extra);
     }
 
     record Page(List<Map<String, Object>> items, long total, int page, int size) {}

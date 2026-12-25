@@ -185,12 +185,13 @@ class CommercialCatalog {
         LocalDate today = time.today();
         requireProposable(parent, today);
         if ("RETIRED".equals(offering.get("status"))) {
-            throw error(CONFLICT);
+            throw error(CONFLICT, "OFFERING_RETIRED", "offeringId", "Cannot propose rate for a retired offering.");
         }
         dateRange(body.effectiveFrom(), body.effectiveTo());
         if (body.effectiveFrom().isBefore(time.date(parent, "valid_from"))
                 || body.effectiveTo().isAfter(time.date(parent, "valid_to"))) {
-            throw error(BAD_REQUEST);
+            throw error(BAD_REQUEST, "RATE_OUTSIDE_CONTRACT_WINDOW", "effectiveFrom",
+                    "Rate effective dates must stay within the contract validity window.");
         }
         time.requireUnexpired(body.effectiveTo(), today);
         UUID id = UUID.randomUUID();
@@ -318,7 +319,8 @@ class CommercialCatalog {
             }
             version = previousVersion + 1;
         } else if (latest != null) {
-            throw error(CONFLICT);
+            throw error(CONFLICT, "TEAM_CODE_ALREADY_EXISTS", "code",
+                    "Crew team code already exists for this supplier.");
         }
         UUID id = UUID.randomUUID();
         store.jdbc.update("""
@@ -371,9 +373,13 @@ class CommercialCatalog {
 
     private void requireProposable(Map<String, Object> contract, LocalDate today) {
         if (!("ACTIVE".equals(contract.get("status")) || "DRAFT".equals(contract.get("status")))) {
-            throw error(CONFLICT);
+            throw error(CONFLICT, "CONTRACT_NOT_PROPOSABLE", "contractId",
+                    "Contract status does not allow new proposals.");
         }
-        time.requireUnexpired(time.date(contract, "valid_to"), today);
+        if (today.isAfter(time.date(contract, "valid_to"))) {
+            throw error(CONFLICT, "CONTRACT_EXPIRED", "contractId",
+                    "Contract validity window has expired.");
+        }
     }
 
     private Map<String, Object> rate(UUID supplier, UUID contract, UUID id) {

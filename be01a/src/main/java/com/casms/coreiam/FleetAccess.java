@@ -90,10 +90,30 @@ class FleetAccess {
         return match.getFirst();
     }
 
+    private static final java.util.Set<String> ISO_COUNTRIES = java.util.Set.of(Locale.getISOCountries());
+
     static String country(String value) {
-        String normalized = CatalogInput.text(value, 2).toUpperCase(Locale.ROOT);
-        if (!normalized.matches("[A-Z]{2}")) {
-            throw error(HttpStatus.BAD_REQUEST);
+        if (value == null || value.isBlank()) {
+            throw error(HttpStatus.BAD_REQUEST, "INVALID_REGISTRATION_COUNTRY", "registrationCountry",
+                    "Country code must be a valid 2-letter ISO-3166-1 alpha-2 code.");
+        }
+        String normalized = value.strip().toUpperCase(Locale.ROOT);
+        if (!normalized.matches("[A-Z]{2}") || !ISO_COUNTRIES.contains(normalized)) {
+            throw error(HttpStatus.BAD_REQUEST, "INVALID_REGISTRATION_COUNTRY", "registrationCountry",
+                    "Country code must be a valid 2-letter ISO-3166-1 alpha-2 code.");
+        }
+        return normalized;
+    }
+
+    static String registrationNumber(String value) {
+        if (value == null || value.isBlank()) {
+            throw error(HttpStatus.BAD_REQUEST, "INVALID_REGISTRATION_NUMBER", "registrationNumber",
+                    "Registration number must be 2-60 uppercase alphanumeric characters (A-Z, 0-9, _, ., -).");
+        }
+        String normalized = value.strip().toUpperCase(Locale.ROOT);
+        if (!normalized.matches("[A-Z0-9][A-Z0-9_.-]{1,59}")) {
+            throw error(HttpStatus.BAD_REQUEST, "INVALID_REGISTRATION_NUMBER", "registrationNumber",
+                    "Registration number must be 2-60 uppercase alphanumeric characters (A-Z, 0-9, _, ., -).");
         }
         return normalized;
     }

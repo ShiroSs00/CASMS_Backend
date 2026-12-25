@@ -88,7 +88,7 @@ class FleetModels {
         fleet.requireCapabilities(actor, FLEET_MODEL_VERSION);
         var row = lockModelRow(model);
         if ("RETIRED".equals(string(row, "status"))) {
-            throw error(CONFLICT);
+            throw error(CONFLICT, "MODEL_RETIRED", "status", "Ship model is already retired.");
         }
         long activeShips = store.jdbc.queryForObject("""
                 SELECT count(*) FROM casms_core.ship s
@@ -96,7 +96,8 @@ class FleetModels {
                 WHERE v.model_id = ? AND s.status <> 'DECOMMISSIONED'
                 """, Long.class, model);
         if (activeShips > 0) {
-            throw error(CONFLICT);
+            throw error(CONFLICT, "MODEL_IN_USE_BY_ACTIVE_SHIPS", "modelId",
+                    "Cannot retire ship model while active ships still reference it.");
         }
         long activeCruises = store.jdbc.queryForObject("""
                 SELECT count(*) FROM casms_core.cruise c
@@ -104,7 +105,8 @@ class FleetModels {
                 WHERE v.model_id = ? AND c.status IN ('DRAFT','PENDING_APPROVAL','APPROVED','IN_PROGRESS')
                 """, Long.class, model);
         if (activeCruises > 0) {
-            throw error(CONFLICT);
+            throw error(CONFLICT, "MODEL_IN_USE_BY_ACTIVE_CRUISES", "modelId",
+                    "Cannot retire ship model while active cruises still reference it.");
         }
         store.changed(store.jdbc.update(
                 "UPDATE casms_core.ship_model SET status = 'RETIRED', updated_by = ? WHERE id = ? AND status = 'ACTIVE'",
