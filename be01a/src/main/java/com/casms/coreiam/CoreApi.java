@@ -64,20 +64,24 @@ class CoreApi {
     ResponseEntity<AccountService.Invitation> invite(@AuthenticationPrincipal CorePrincipal actor,
                                                     @Valid @RequestBody InviteAccount body) {
         return ResponseEntity.status(HttpStatus.CREATED).cacheControl(CacheControl.noStore())
-                .body(accounts.invite(actor, body.username(), body.role(), body.supplierId()));
+                .body(accounts.invite(actor, body.username(), body.role(), body.supplierId(), body.email()));
     }
 
     @PostMapping("/admin/users/{id}/reset")
     ResponseEntity<AccountService.Invitation> reset(@AuthenticationPrincipal CorePrincipal actor,
-                                                   @PathVariable UUID id) {
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(accounts.reset(actor, id));
+                                                   @PathVariable UUID id,
+                                                   @RequestBody(required = false) ResetAccount body) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(accounts.reset(actor, id, body == null ? null : body.email()));
     }
 
     record Registration(@NotBlank @Size(max = 100) String username,
                         @NotBlank @Size(max = 72) String password, @NotNull HumanRole role) {}
     record Credentials(@NotBlank @Size(max = 100) String username, @NotBlank @Size(max = 72) String password) {}
     record Activation(@NotBlank @Size(max = 64) String token, @NotBlank @Size(max = 72) String password) {}
-    record InviteAccount(@NotBlank @Size(max = 100) String username, @NotNull HumanRole role, UUID supplierId) {}
+    record InviteAccount(@NotBlank @Size(max = 100) String username, @NotNull HumanRole role,
+                         UUID supplierId, String email) {}
+    record ResetAccount(String email) {}
     record UserId(UUID id) {}
     record AccessToken(String accessToken) {}
     record Identity(UUID id, String username, HumanRole role, UUID supplierId) {}

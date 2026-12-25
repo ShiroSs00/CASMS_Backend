@@ -39,6 +39,8 @@ coreiam:
   token-secret: ${COREIAM_TOKEN_SECRET}
   cors:
     allowed-origins: ${COREIAM_CORS_ALLOWED_ORIGINS:}
+  webadmin:
+    base-url: ${COREIAM_WEBADMIN_BASE_URL:https://adminocevie.vercel.app}
   database:
     allow-local-docker-network: ${COREIAM_DATABASE_ALLOW_LOCAL_DOCKER_NETWORK:false}
   offline:

@@ -1,5 +1,6 @@
 package com.casms.coreiam;
 
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -14,6 +15,10 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
+import java.util.regex.Pattern;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -23,21 +28,33 @@ import org.springframework.web.server.ResponseStatusException;
 
 @Service
 public class AccountService {
+    private static final Logger log = LoggerFactory.getLogger(AccountService.class);
+    private static final Pattern EMAIL_PATTERN = Pattern.compile(
+            "^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9-]+(?:\\.[a-z0-9-]+)+$");
+
     private final JdbcTemplate jdbc;
     private final AccountDirectory directory;
     private final PasswordEncoder encoder;
     private final CoreTokens tokens;
     private final IamPolicy policy;
+    private final PassengerNotificationTransport notifications;
+    private final String webAdminBaseUrl;
     private final SecureRandom random = new SecureRandom();
     private final String dummyHash;
 
     AccountService(JdbcTemplate jdbc, AccountDirectory directory, PasswordEncoder encoder, CoreTokens tokens,
-                   IamPolicy policy) {
+                   IamPolicy policy, PassengerNotificationTransport notifications,
+                   @Value("${coreiam.webadmin.base-url:https://adminocevie.vercel.app}") String webAdminBaseUrl) {
         this.jdbc = jdbc;
         this.directory = directory;
         this.encoder = encoder;
         this.tokens = tokens;
         this.policy = policy;
+        this.notifications = notifications;
+        String cleanBase = (webAdminBaseUrl == null || webAdminBaseUrl.isBlank())
+                ? "https://adminocevie.vercel.app"
+                : webAdminBaseUrl.trim().replaceAll("/+$", "");
+        this.webAdminBaseUrl = cleanBase;
         dummyHash = encoder.encode(newSecret());
     }
 
@@ -88,27 +105,52 @@ public class AccountService {
 
     @Transactional
     public Invitation invite(CorePrincipal actor, String username, HumanRole role, UUID supplierId) {
+        return invite(actor, username, role, supplierId, null);
+    }
+
+    @Transactional
+    public Invitation invite(CorePrincipal actor, String username, HumanRole role, UUID supplierId, String rawEmail) {
         policy.requireAdministration(actor);
         if (role == null || (role == HumanRole.SUPPLIER) != (supplierId != null)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
         }
-        UUID id = insertUser(username, null, "PENDING", role);
+        String contactEmail = normalizeOptionalEmail(rawEmail);
+        if (contactEmail == null && isValidEmailFormat(username)) {
+            contactEmail = username.trim().toLowerCase(Locale.ROOT);
+        }
+        UUID id = insertUser(username, null, "PENDING", role, contactEmail);
         if (supplierId != null) {
             if (!activeSupplier(supplierId)) {
                 throw new ResponseStatusException(HttpStatus.NOT_FOUND);
             }
             jdbc.update("INSERT INTO casms_core.supplier_account(user_id, supplier_id) VALUES (?, ?)", id, supplierId);
         }
-        return newInvite(id);
+        return issueInvitationWithEmail(id, username.trim(), contactEmail, false);
     }
 
     @Transactional
     public Invitation reset(CorePrincipal actor, UUID id) {
+        return reset(actor, id, null);
+    }
+
+    @Transactional
+    public Invitation reset(CorePrincipal actor, UUID id, String rawEmail) {
         policy.requireAdministration(actor);
-        if (!lockIdentity(id, false)) {
+        String overrideEmail = normalizeOptionalEmail(rawEmail);
+        // IAM-05: Allow resetting activation code for both ACTIVE and PENDING accounts; strictly reject DISABLED
+        if (!lockIdentity(id, true)) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND);
         }
-        return newInvite(id);
+        if (overrideEmail != null) {
+            jdbc.update("UPDATE casms_core.app_user SET contact_email = ? WHERE id = ?", overrideEmail, id);
+        }
+        var row = jdbc.queryForMap("SELECT username, contact_email FROM casms_core.app_user WHERE id = ?", id);
+        String username = (String) row.get("username");
+        String contactEmail = overrideEmail != null ? overrideEmail : (String) row.get("contact_email");
+        if (contactEmail == null && isValidEmailFormat(username)) {
+            contactEmail = username.trim().toLowerCase(Locale.ROOT);
+        }
+        return issueInvitationWithEmail(id, username, contactEmail, true);
     }
 
     private static final Set<String> VALID_STATUSES = Set.of("PENDING", "ACTIVE", "DISABLED");
@@ -157,7 +199,7 @@ public class AccountService {
         pageParams.add((long) page * size);
 
         String selectSql = """
-                SELECT u.id, u.username, u.role, u.status,
+                SELECT u.id, u.username, u.role, u.status, u.contact_email,
                        b.supplier_id, s.status AS supplier_status,
                        (SELECT count(*) FROM casms_core.ship_manager_assignment sma
                         WHERE sma.manager_user_id = u.id AND sma.assignment_status = 'ACTIVE') AS active_ship_count,
@@ -178,7 +220,8 @@ public class AccountService {
                 rs.getObject("supplier_id", UUID.class),
                 rs.getString("supplier_status"),
                 rs.getInt("active_ship_count"),
-                rs.getInt("active_cruise_count")
+                rs.getInt("active_cruise_count"),
+                rs.getString("contact_email")
         ), pageParams.toArray());
 
         return new AdminUserPage(items, total == null ? 0L : total, page, size);
@@ -418,6 +461,10 @@ public class AccountService {
     }
 
     private UUID insertUser(String username, String passwordHash, String status, HumanRole role) {
+        return insertUser(username, passwordHash, status, role, null);
+    }
+
+    private UUID insertUser(String username, String passwordHash, String status, HumanRole role, String contactEmail) {
         boolean validPhoneUsername = role == HumanRole.PASSENGER && PhoneNormalizer.tryNormalize(username).isPresent();
         if (username == null || (!validPhoneUsername && !username.matches("[A-Za-z0-9][A-Za-z0-9_.@-]{2,99}"))) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
@@ -426,9 +473,9 @@ public class AccountService {
         String storedUsername = normalizedPhone != null ? normalizedPhone : username;
         UUID id = UUID.randomUUID();
         jdbc.update("""
-                INSERT INTO casms_core.app_user(id, username, password_hash, status, role, normalized_phone)
-                VALUES (?, ?, ?, ?, ?, ?)
-                """, id, storedUsername, passwordHash, status, role.name(), normalizedPhone);
+                INSERT INTO casms_core.app_user(id, username, password_hash, status, role, normalized_phone, contact_email)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """, id, storedUsername, passwordHash, status, role.name(), normalizedPhone, contactEmail);
         return id;
     }
 
@@ -446,13 +493,73 @@ public class AccountService {
                 """, id, pendingAllowed) == 1;
     }
 
-    private Invitation newInvite(UUID id) {
+    private Invitation issueInvitationWithEmail(UUID id, String username, String contactEmail, boolean isReset) {
         jdbc.update("DELETE FROM casms_core.user_invite WHERE user_id = ?", id);
         String token = newSecret();
         Instant expires = Instant.now().plusSeconds(3600);
         jdbc.update("INSERT INTO casms_core.user_invite(token_hash, user_id, expires_at) VALUES (?, ?, ?)",
                 hashToken(token), id, OffsetDateTime.ofInstant(expires, ZoneOffset.UTC));
-        return new Invitation(id, token, expires);
+
+        String masked = maskEmail(contactEmail);
+        if (contactEmail == null || "FAIL_CLOSED".equals(notifications.activeMode())) {
+            return new Invitation(id, token, expires, "SKIPPED", masked);
+        }
+        String activationLink = webAdminBaseUrl + "/activate#token=" + URLEncoder.encode(token, StandardCharsets.UTF_8);
+        String subject = isReset
+                ? "[OceVie] Cấp lại mã kích hoạt / đặt lại mật khẩu"
+                : "[OceVie] Kích hoạt tài khoản cổng vận hành";
+        String purpose = isReset
+                ? "Quản trị hệ thống vừa cấp lại mã kích hoạt / đặt lại mật khẩu cho tài khoản của bạn."
+                : "Quản trị hệ thống vừa tạo tài khoản cổng vận hành OceVie cho bạn.";
+        String body = """
+                Xin chào,
+
+                %s
+                Tên đăng nhập: %s
+
+                Vui lòng mở liên kết dưới đây để thiết lập mật khẩu (tối thiểu 12 ký tự) và kích hoạt tài khoản:
+                %s
+
+                Liên kết và mã kích hoạt có hiệu lực trong 60 phút và chỉ sử dụng được một lần.
+                Lưu ý bảo mật: Không chia sẻ liên kết hoặc mã kích hoạt này cho bất kỳ ai.
+
+                Trân trọng,
+                Hệ thống quản trị vận hành OceVie
+                """.formatted(purpose, username, activationLink);
+        try {
+            notifications.sendEmail(UUID.randomUUID(), contactEmail,
+                    isReset ? "ADMIN_USER_RESET" : "ADMIN_USER_INVITE", subject, body);
+            return new Invitation(id, token, expires, "SENT", masked);
+        } catch (RuntimeException ex) {
+            log.warn("Admin {} email delivery failed for userId={} ({})",
+                    isReset ? "reset" : "invite", id, ex.getClass().getSimpleName());
+            return new Invitation(id, token, expires, "FAILED", masked);
+        }
+    }
+
+    static String normalizeOptionalEmail(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        String normalized = raw.trim().toLowerCase(Locale.ROOT);
+        if (normalized.length() > 255 || !EMAIL_PATTERN.matcher(normalized).matches()) {
+            throw CatalogStore.error(HttpStatus.BAD_REQUEST, "INVALID_EMAIL", "email",
+                    "Email address format is invalid.");
+        }
+        return normalized;
+    }
+
+    static boolean isValidEmailFormat(String raw) {
+        if (raw == null || raw.isBlank()) return false;
+        String normalized = raw.trim().toLowerCase(Locale.ROOT);
+        return normalized.length() <= 255 && EMAIL_PATTERN.matcher(normalized).matches();
+    }
+
+    static String maskEmail(String email) {
+        if (email == null || email.isBlank()) return null;
+        int at = email.indexOf('@');
+        if (at <= 0 || at >= email.length() - 1) return "***";
+        return email.charAt(0) + "***" + email.substring(at);
     }
 
     private String newSecret() {
@@ -579,7 +686,8 @@ public class AccountService {
 
     public record FleetCapabilityGrantView(UUID userId, List<String> capabilities) {}
 
-    public record Invitation(UUID userId, String token, Instant expiresAt) {}
+    public record Invitation(UUID userId, String token, Instant expiresAt,
+                             String emailDeliveryStatus, String recipientEmailMasked) {}
 
     public record AdminUserSummary(
             UUID id,
@@ -589,7 +697,8 @@ public class AccountService {
             UUID supplierId,
             String supplierStatus,
             int activeShipAssignmentCount,
-            int activeCruiseAssignmentCount) {}
+            int activeCruiseAssignmentCount,
+            String email) {}
 
     public record AdminUserPage(
             List<AdminUserSummary> items,

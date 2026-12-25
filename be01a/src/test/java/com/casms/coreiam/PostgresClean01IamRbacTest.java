@@ -521,6 +521,50 @@ class PostgresClean01IamRbacTest {
         return (res.body() == null || res.body().isBlank()) ? json.createObjectNode() : json.readTree(res.body());
     }
 
+    @Test
+    void iam04AndIam05_pendingResetAndActivationEmailContract() throws Exception {
+        var admin = seedUser(HumanRole.ADMIN, null);
+        String uname = "iam05-" + suffix();
+        String email = uname + "@ocevie.vn";
+
+        // Invalid email format rejected with 400 INVALID_EMAIL
+        var badEmail = expect("POST", "/api/admin/users", admin,
+                Map.of("username", "bad-" + suffix(), "role", "CRUISE_MANAGER", "email", "not-an-email"), 400);
+        assertThat(badEmail.path("code").asText()).isEqualTo("INVALID_EMAIL");
+        assertThat(badEmail.path("field").asText()).isEqualTo("email");
+
+        // Invite with valid email -> PENDING user, stores contact_email, returns delivery metadata
+        var invited = expect("POST", "/api/admin/users", admin,
+                Map.of("username", uname, "role", "CRUISE_MANAGER", "email", "  " + email.toUpperCase() + "  "), 201);
+        UUID userId = UUID.fromString(invited.path("userId").asText());
+        String firstToken = invited.path("token").asText();
+        assertThat(invited.path("emailDeliveryStatus").asText()).isIn("SENT", "SKIPPED", "FAILED");
+        assertThat(invited.path("recipientEmailMasked").asText()).isEqualTo("i***@ocevie.vn");
+
+        // GET /api/admin/users returns email field
+        var listed = expect("GET", "/api/admin/users?q=" + enc(uname), admin, null, 200);
+        assertThat(listed.path("items")).hasSize(1);
+        assertThat(listed.path("items").get(0).path("email").asText()).isEqualTo(email);
+
+        // IAM-05: Reset on PENDING account succeeds (200 OK) and invalidates first token
+        var pendingReset = expect("POST", "/api/admin/users/" + userId + "/reset", admin, null, 200);
+        String secondToken = pendingReset.path("token").asText();
+        assertThat(secondToken).isNotBlank().isNotEqualTo(firstToken);
+        assertThat(pendingReset.path("recipientEmailMasked").asText()).isEqualTo("i***@ocevie.vn");
+        expect("POST", "/api/auth/activate", null, Map.of("token", firstToken, "password", "PendingPass#2026!"), 400);
+        expect("POST", "/api/auth/activate", null, Map.of("token", secondToken, "password", "PendingPass#2026!"), 204);
+
+        // Reset with override email updates contact_email on ACTIVE account
+        String nextEmail = "updated-" + suffix() + "@ocevie.vn";
+        var activeReset = expect("POST", "/api/admin/users/" + userId + "/reset", admin,
+                Map.of("email", nextEmail), 200);
+        assertThat(activeReset.path("recipientEmailMasked").asText()).isEqualTo("u***@ocevie.vn");
+
+        // Reset on DISABLED account strictly rejected (404)
+        expect("POST", "/api/admin/users/" + userId + "/disable", admin, null, 200);
+        expect("POST", "/api/admin/users/" + userId + "/reset", admin, null, 404);
+    }
+
     private static String enc(String v) {
         return URLEncoder.encode(v, StandardCharsets.UTF_8);
     }
