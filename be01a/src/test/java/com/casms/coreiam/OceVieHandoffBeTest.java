@@ -108,6 +108,30 @@ class OceVieHandoffBeTest {
         assertThat(cabin.deckName()).isEqualTo("Boong 2");
     }
 
+    @Test
+    void iam04_emailValidationMaskingAndInvitationContract() {
+        assertThat(AccountService.normalizeOptionalEmail(null)).isNull();
+        assertThat(AccountService.normalizeOptionalEmail("   ")).isNull();
+        assertThat(AccountService.normalizeOptionalEmail("  Minh.Nguyen@OceVie.VN ")).isEqualTo("minh.nguyen@ocevie.vn");
+        assertThat(AccountService.maskEmail("minh.nguyen@ocevie.vn")).isEqualTo("m***@ocevie.vn");
+        assertThat(AccountService.isValidEmailFormat("ops.minh@ocevie.vn")).isTrue();
+        assertThat(AccountService.isValidEmailFormat("ops.minh")).isFalse();
+
+        assertThatThrownBy(() -> AccountService.normalizeOptionalEmail("not-an-email"))
+                .isInstanceOf(CatalogRuleViolation.class)
+                .satisfies(ex -> {
+                    var v = (CatalogRuleViolation) ex;
+                    assertThat(v.getStatusCode().value()).isEqualTo(400);
+                    assertThat(v.code()).isEqualTo("INVALID_EMAIL");
+                    assertThat(v.field()).isEqualTo("email");
+                });
+
+        var inv = new AccountService.Invitation(UUID.randomUUID(), "tok123", java.time.Instant.now(),
+                "SENT", "m***@ocevie.vn");
+        assertThat(inv.emailDeliveryStatus()).isEqualTo("SENT");
+        assertThat(inv.recipientEmailMasked()).isEqualTo("m***@ocevie.vn");
+    }
+
     private static byte[] zipOf(Map<String, byte[]> entries) throws Exception {
         ByteArrayOutputStream baos = new ByteArrayOutputStream();
         try (ZipOutputStream zos = new ZipOutputStream(baos, StandardCharsets.UTF_8)) {
