@@ -33,6 +33,8 @@ import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * FLEET-STANDARD-01 (FS-01, FS-02, FS-03, FS-04):
@@ -54,6 +56,7 @@ class PostgresFleetStandard01Test {
     @Autowired Flyway flyway;
     @Autowired ObjectMapper json;
     @Autowired PasswordEncoder encoder;
+    @Autowired PlatformTransactionManager txManager;
     @LocalServerPort int port;
 
     private final HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(15)).build();
@@ -97,22 +100,39 @@ class PostgresFleetStandard01Test {
                 "code", "LEG_DELUXE_" + tag, "name", "Legacy Deluxe", "minOccupancy", 1, "maxOccupancy", 2), 201)
                 .path("id").asText());
 
-        // 2a. Unapproved cabin profile blocks ship provisioning (409 CABIN_PROFILE_UNAPPROVED)
+        // 2a. FS-R03: STANDARD_DRAFT with 0 profiles is blocked (409 MODEL_NOT_STANDARD_ELIGIBLE),
+        // and cannot be promoted to STANDARD_APPROVED until all profiles are APPROVED
+        expect("POST", "/api/ship-models/" + bhayaModelId + "/versions/" + bhayaMvId + "/standard-eligibility",
+                admin.jwt(), Map.of("standardEligibility", "STANDARD_DRAFT"), 200);
+        var draftBlockErr = expect("POST", "/api/ships", shipMgr.jwt(), Map.of(
+                "code", "BS_DRAFT_" + tag, "name", "Draft Model Test", "modelVersionId", bhayaMvId.toString(),
+                "registrationNumber", "VN-DRF-" + tag, "registrationCountry", "VN", "operatingCapacity", 40), 409);
+        assertThat(draftBlockErr.path("code").asText()).isEqualTo("MODEL_NOT_STANDARD_ELIGIBLE");
+
+        // Unapproved cabin profiles block promoting to STANDARD_APPROVED (409 CABIN_PROFILE_UNAPPROVED)
         List<Map<String, Object>> bhayaPendingProfiles = buildProfileItems(bhayaCabins(), typeIds, "PENDING_APPROVAL");
         expect("PUT", "/api/ship-models/" + bhayaModelId + "/versions/" + bhayaMvId + "/cabin-profiles",
                 admin.jwt(), Map.of("profiles", bhayaPendingProfiles), 200);
-        var unapprovedErr = expect("POST", "/api/ships", shipMgr.jwt(), Map.of(
-                "code", "BS_UNAPP_" + tag, "name", "Unapproved Test", "modelVersionId", bhayaMvId.toString(),
-                "registrationNumber", "VN-UNAPP-" + tag, "registrationCountry", "VN", "operatingCapacity", 40), 409);
-        assertThat(unapprovedErr.path("code").asText()).isEqualTo("CABIN_PROFILE_UNAPPROVED");
+        // FS-R05: PENDING_APPROVAL profiles MUST NOT leak cabin types into GET /api/cabin-types?modelVersionId=
+        var pendingScopedTypes = expect("GET", "/api/cabin-types?modelVersionId=" + bhayaMvId + "&activeOnly=true",
+                shipMgr.jwt(), null, 200);
+        assertThat(pendingScopedTypes.size()).isZero();
+        var unapprovedPromoteErr = expect("POST", "/api/ship-models/" + bhayaModelId + "/versions/" + bhayaMvId + "/standard-eligibility",
+                admin.jwt(), Map.of("standardEligibility", "STANDARD_APPROVED"), 409);
+        assertThat(unapprovedPromoteErr.path("code").asText()).isEqualTo("CABIN_PROFILE_UNAPPROVED");
 
-        // 2b. Approve all 20 Bhaya & 29 Capella profiles (49 total)
+        // 2b. Approve all 20 Bhaya & 29 Capella profiles (49 total) and promote both to STANDARD_APPROVED
         var bhayaApproved = expect("PUT", "/api/ship-models/" + bhayaModelId + "/versions/" + bhayaMvId + "/cabin-profiles",
                 admin.jwt(), Map.of("profiles", buildProfileItems(bhayaCabins(), typeIds, "APPROVED")), 200);
         assertThat(bhayaApproved.size()).isEqualTo(20);
+        expect("POST", "/api/ship-models/" + bhayaModelId + "/versions/" + bhayaMvId + "/standard-eligibility",
+                admin.jwt(), Map.of("standardEligibility", "STANDARD_APPROVED"), 200);
+
         var capellaApproved = expect("PUT", "/api/ship-models/" + capellaModelId + "/versions/" + capellaMvId + "/cabin-profiles",
                 admin.jwt(), Map.of("profiles", buildProfileItems(capellaCabins(), typeIds, "APPROVED")), 200);
         assertThat(capellaApproved.size()).isEqualTo(29);
+        expect("POST", "/api/ship-models/" + capellaModelId + "/versions/" + capellaMvId + "/standard-eligibility",
+                admin.jwt(), Map.of("standardEligibility", "STANDARD_APPROVED"), 200);
 
         // 2c. Scoped GET /api/cabin-types?modelVersionId=...&activeOnly=true returns ONLY 4 Bhaya / 8 Capella types (excludes legacy!)
         var bhayaScopedTypes = expect("GET", "/api/cabin-types?modelVersionId=" + bhayaMvId + "&activeOnly=true", shipMgr.jwt(), null, 200);
@@ -260,6 +280,213 @@ class PostgresFleetStandard01Test {
                 UUID.class, completedCruiseId)).isEqualTo(legacyMvId);
         var retired = expect("POST", "/api/ship-models/" + legacyModelId + "/retire", admin.jwt(), null, 200);
         assertThat(retired.path("status").asText()).isEqualTo("RETIRED");
+    }
+
+    @Test
+    void fsR02_fsR04_fsR05_fsR06_fsR07_businessIntegrityAndDbGuardHardening() throws Exception {
+        String tag = uniqueTag();
+        Actor admin = seedUser(HumanRole.ADMIN, List.of("FLEET_MODEL_PROVISION", "FLEET_MODEL_VERSION", "SHIP_DECOMMISSION"));
+        Actor ops = seedUser(HumanRole.OPERATIONS_MANAGER, List.of("SHIP_MANAGER_REASSIGN"));
+        Actor cm = seedUser(HumanRole.CRUISE_MANAGER, List.of());
+        Actor shipMgr = seedUser(HumanRole.SHIP_MANAGER, List.of("SHIP_PROVISION", "SHIP_MANAGER_ASSIGN"));
+
+        // 1. Setup 2-cabin standard model + 1-cabin legacy model
+        byte[] stdZip = buildStandardBundleZip(10,
+                List.<String[]>of(new String[]{"D01_STD", "Main Deck"}),
+                List.<String[]>of(new String[]{"STD_AREA_01", "D01_STD", "Lounge", "SERVICE"}),
+                List.<String[]>of(
+                        new String[]{"STD_CABIN_01", "D01_STD", "S-101", "T1"},
+                        new String[]{"STD_CABIN_02", "D01_STD", "S-102", "T1"}));
+        byte[] legZip = buildStandardBundleZip(10,
+                List.<String[]>of(new String[]{"D01_LEG", "Legacy Deck"}),
+                List.<String[]>of(new String[]{"LEG_AREA_01", "D01_LEG", "Legacy Lounge", "SERVICE"}),
+                List.<String[]>of(new String[]{"LEG_CABIN_01", "D01_LEG", "L-101", "T1"}));
+
+        JsonNode stdModel = uploadBundle(admin.jwt(), "/api/ship-models/import-bundle", "STD_H_" + tag, "Hardening Standard", stdZip, 201);
+        UUID stdModelId = UUID.fromString(stdModel.path("id").asText());
+        UUID stdMvId = UUID.fromString(stdModel.path("version").path("id").asText());
+
+        JsonNode legModel = uploadBundle(admin.jwt(), "/api/ship-models/import-bundle", "LEG_H_" + tag, "Hardening Legacy", legZip, 201);
+        UUID legModelId = UUID.fromString(legModel.path("id").asText());
+        UUID legMvId = UUID.fromString(legModel.path("version").path("id").asText());
+
+        UUID typeA = UUID.fromString(expect("POST", "/api/cabin-types", admin.jwt(), Map.of(
+                "code", "TA_" + tag, "name", "Type A", "minOccupancy", 1, "maxOccupancy", 2), 201).path("id").asText());
+        UUID typeB = UUID.fromString(expect("POST", "/api/cabin-types", admin.jwt(), Map.of(
+                "code", "TB_" + tag, "name", "Type B", "minOccupancy", 1, "maxOccupancy", 2), 201).path("id").asText());
+
+        // 2. FS-R04: APPROVED profile MUST have non-null occupancy matching cabin_type
+        Map<String, Object> nullOccProfile = new LinkedHashMap<>();
+        nullOccProfile.put("deckCode", "D01_STD");
+        nullOccProfile.put("modelCabinCode", "STD_CABIN_01");
+        nullOccProfile.put("defaultCabinTypeId", typeA.toString());
+        nullOccProfile.put("displayRoomLabel", "S-101");
+        nullOccProfile.put("physicalBays", 1);
+        nullOccProfile.put("approvalStatus", "APPROVED");
+        nullOccProfile.put("provenance", "TEST_NULL_OCC");
+        var nullOccErr = expect("PUT", "/api/ship-models/" + stdModelId + "/versions/" + stdMvId + "/cabin-profiles",
+                admin.jwt(), Map.of("profiles", List.of(nullOccProfile)), 422);
+        assertThat(nullOccErr.path("code").asText()).isEqualTo("OCCUPANCY_REQUIRED_FOR_APPROVAL");
+
+        Map<String, Object> mismatchOccProfile = new LinkedHashMap<>(nullOccProfile);
+        mismatchOccProfile.put("approvedMinOccupancy", 1);
+        mismatchOccProfile.put("approvedMaxOccupancy", 4); // Type A is max 2!
+        var mismatchOccErr = expect("PUT", "/api/ship-models/" + stdModelId + "/versions/" + stdMvId + "/cabin-profiles",
+                admin.jwt(), Map.of("profiles", List.of(mismatchOccProfile)), 422);
+        assertThat(mismatchOccErr.path("code").asText()).isEqualTo("OCCUPANCY_MISMATCH_WITH_CABIN_TYPE");
+
+        // 3. FS-R05: Per-cabin-profile compatibility isolation (STD_CABIN_01 allows [typeB], STD_CABIN_02 allows [])
+        Map<String, Object> p1 = new LinkedHashMap<>();
+        p1.put("deckCode", "D01_STD");
+        p1.put("modelCabinCode", "STD_CABIN_01");
+        p1.put("defaultCabinTypeId", typeA.toString());
+        p1.put("displayRoomLabel", "S-101");
+        p1.put("physicalBays", 1);
+        p1.put("approvedMinOccupancy", 1);
+        p1.put("approvedMaxOccupancy", 2);
+        p1.put("approvalStatus", "APPROVED");
+        p1.put("provenance", "TEST_APPROVED");
+        p1.put("allowedCabinTypeIds", List.of(typeB.toString()));
+
+        Map<String, Object> p2 = new LinkedHashMap<>(p1);
+        p2.put("modelCabinCode", "STD_CABIN_02");
+        p2.put("displayRoomLabel", "S-102");
+        p2.put("allowedCabinTypeIds", List.of());
+
+        expect("PUT", "/api/ship-models/" + stdModelId + "/versions/" + stdMvId + "/cabin-profiles",
+                admin.jwt(), Map.of("profiles", List.of(p1, p2)), 200);
+        expect("POST", "/api/ship-models/" + stdModelId + "/versions/" + stdMvId + "/standard-eligibility",
+                admin.jwt(), Map.of("standardEligibility", "STANDARD_APPROVED"), 200);
+
+        var stdShip = expect("POST", "/api/ships", shipMgr.jwt(), Map.of(
+                "code", "STD_S_" + tag, "name", "Standard Ship", "modelVersionId", stdMvId.toString(),
+                "registrationNumber", "VN-STDH-" + tag, "registrationCountry", "VN", "operatingCapacity", 4), 201);
+        UUID stdShipId = UUID.fromString(stdShip.path("id").asText());
+
+        // Attempting to assign typeB to STD_CABIN_02 MUST fail with 422 CABIN_TYPE_MODEL_MISMATCH even though STD_CABIN_01 allows typeB!
+        var perCabinIsolationErr = expect("POST", "/api/ships/" + stdShipId + "/cabins", shipMgr.jwt(), Map.of(
+                "deckCode", "D01_STD", "cabinTypeId", typeB.toString(), "code", "S-102-ALT",
+                "modelCabinCode", "STD_CABIN_02"), 422);
+        assertThat(perCabinIsolationErr.path("code").asText()).isEqualTo("CABIN_TYPE_MODEL_MISMATCH");
+
+        // 4. FS-R03: LEGACY_RESTRICTED blocks new ship provisioning
+        var legShip = expect("POST", "/api/ships", shipMgr.jwt(), Map.of(
+                "code", "LEG_S_" + tag, "name", "Legacy Ship H", "modelVersionId", legMvId.toString(),
+                "registrationNumber", "VN-LEGH-" + tag, "registrationCountry", "VN", "operatingCapacity", 4), 201);
+        UUID legShipId = UUID.fromString(legShip.path("id").asText());
+        var legCabin = expect("POST", "/api/ships/" + legShipId + "/cabins", shipMgr.jwt(), Map.of(
+                "deckCode", "D01_LEG", "cabinTypeId", typeA.toString(), "code", "L-101",
+                "modelCabinCode", "LEG_CABIN_01"), 201);
+        UUID legCabinId = UUID.fromString(legCabin.path("id").asText());
+
+        expect("POST", "/api/ship-models/" + legModelId + "/versions/" + legMvId + "/standard-eligibility",
+                admin.jwt(), Map.of("standardEligibility", "LEGACY_RESTRICTED"), 200);
+        var restrictedErr = expect("POST", "/api/ships", shipMgr.jwt(), Map.of(
+                "code", "LEG_BLK_" + tag, "name", "Restricted Ship", "modelVersionId", legMvId.toString(),
+                "registrationNumber", "VN-LEGB-" + tag, "registrationCountry", "VN", "operatingCapacity", 4), 409);
+        assertThat(restrictedErr.path("code").asText()).isEqualTo("MODEL_NOT_STANDARD_ELIGIBLE");
+
+        // 5. FS-R02: Runtime DB guards (direct ship_model_binding DML denied, forged GUC denied, unauthorized actor denied)
+        assertThatThrownBy(() -> jdbc.update(
+                "UPDATE casms_core.ship_model_binding SET binding_state = 'HISTORICAL' WHERE ship_id = ?", legShipId))
+                .isInstanceOf(DataAccessException.class);
+        assertThatThrownBy(() -> jdbc.update("""
+                INSERT INTO casms_core.ship_model_binding(ship_id, model_version_id, binding_state, created_by, updated_by)
+                VALUES (?, ?, 'HISTORICAL', ?, ?)
+                """, legShipId, stdMvId, ops.id(), ops.id()))
+                .isInstanceOf(DataAccessException.class);
+
+        TransactionTemplate tx = new TransactionTemplate(txManager);
+        assertThatThrownBy(() -> tx.executeWithoutResult(status -> {
+            jdbc.execute("SELECT set_config('casms.authorized_ship_model_cutover', 'true', true)");
+            jdbc.update("UPDATE casms_core.ship SET model_version_id = ? WHERE id = ?", stdMvId, legShipId);
+        })).isInstanceOf(DataAccessException.class)
+                .hasMessageContaining("Ship identity and model binding are immutable");
+
+        long currentShipRev = jdbc.queryForObject("SELECT revision FROM casms_core.ship WHERE id = ?", Long.class, legShipId);
+        assertThatThrownBy(() -> jdbc.queryForList(
+                "SELECT * FROM casms_core.execute_authorized_ship_model_cutover(?, ?, ?, ?, ?, ?)",
+                legShipId, stdMvId, 4, currentShipRev, shipMgr.id(), "Unauthorized actor attempt"))
+                .isInstanceOf(DataAccessException.class)
+                .hasMessageContaining("CUTOVER_UNAUTHORIZED_ACTOR");
+
+        // 6. FS-R07: POS placement, offline sync state, open settlement blockers & stale planHash
+        UUID legAreaId = jdbc.queryForObject(
+                "SELECT id FROM casms_core.ship_area WHERE ship_id = ? LIMIT 1", UUID.class, legShipId);
+        var posDevice = expect("POST", "/api/ships/" + legShipId + "/pos-devices", shipMgr.jwt(), Map.of(
+                "code", "POS_" + tag, "serialNumber", "SN-" + tag, "deviceType", "BAR_POS",
+                "deviceModel", "Sunmi-T2"), 201);
+        UUID posDeviceId = UUID.fromString(posDevice.path("id").asText());
+        expect("POST", "/api/ships/" + legShipId + "/pos-devices/" + posDeviceId + "/placements", shipMgr.jwt(), Map.of(
+                "shipAreaId", legAreaId.toString(), "revision", posDevice.path("revision").asLong()), 201);
+        var posBlocked = expect("POST", "/api/ships/" + legShipId + "/model-cutover/dry-run", ops.jwt(), Map.of(
+                "targetModelVersionId", stdMvId.toString(), "targetOperatingCapacity", 4), 200);
+        assertThat(posBlocked.path("eligible").asBoolean()).isFalse();
+        assertThat(posBlocked.path("blockers").toString()).contains("ACTIVE_POS_PLACEMENT_BLOCKER");
+
+        // Release POS placement via DDL helper (simulating device retirement/release before cutover)
+        JdbcTemplate ddlJdbc = new JdbcTemplate(flyway.getConfiguration().getDataSource());
+        ddlJdbc.update("UPDATE casms_core.pos_placement SET released_at = now() + interval '1 second', released_by = ? WHERE device_id = ?",
+                shipMgr.id(), posDeviceId);
+
+        // Seed completed cruise with unclosed sync state -> OFFLINE_SYNC_OR_SESSION_BLOCKER
+        UUID histCruiseId = UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO casms_core.cruise(
+                    id, code, title, ship_id, model_version_id, status,
+                    departure_at, return_at, sale_open_at, sale_close_at,
+                    scope_country, max_passengers, created_by, updated_by)
+                VALUES (?, ?, 'Completed With Open Sync', ?, ?, 'COMPLETED',
+                    now() - interval '10 days', now() - interval '8 days',
+                    now() - interval '20 days', now() - interval '11 days',
+                    'VN', 4, ?, ?)
+                """, histCruiseId, "CR-SYNC-" + tag, legShipId, legMvId, cm.id(), cm.id());
+        ddlJdbc.update("""
+                INSERT INTO casms_core.cruise_sync_state(cruise_id, sync_status, source_inventory_status)
+                VALUES (?, 'AWAITING_SYNC', 'FROZEN')
+                """, histCruiseId);
+        var syncBlocked = expect("POST", "/api/ships/" + legShipId + "/model-cutover/dry-run", ops.jwt(), Map.of(
+                "targetModelVersionId", stdMvId.toString(), "targetOperatingCapacity", 4), 200);
+        assertThat(syncBlocked.path("eligible").asBoolean()).isFalse();
+        assertThat(syncBlocked.path("blockers").toString()).contains("OFFLINE_SYNC_OR_SESSION_BLOCKER");
+        ddlJdbc.update("UPDATE casms_core.cruise_sync_state SET sync_status = 'CLOSED', closed_at = now(), closed_by = ? WHERE cruise_id = ?",
+                ops.id(), histCruiseId);
+
+        // Stale planHash detection: capture dry-run, bump profile revision, then apply with old planHash -> 409 CUTOVER_PLAN_HASH_MISMATCH
+        var freshDryRun = expect("POST", "/api/ships/" + legShipId + "/model-cutover/dry-run", ops.jwt(), Map.of(
+                "targetModelVersionId", stdMvId.toString(), "targetOperatingCapacity", 4), 200);
+        assertThat(freshDryRun.path("eligible").asBoolean()).isTrue();
+        String stalePlanHash = freshDryRun.path("planHash").asText();
+
+        expect("PUT", "/api/ship-models/" + stdModelId + "/versions/" + stdMvId + "/cabin-profiles",
+                admin.jwt(), Map.of("profiles", List.of(p1, p2)), 200);
+        var staleErr = expect("POST", "/api/ships/" + legShipId + "/model-cutover/apply", ops.jwt(), Map.of(
+                "targetModelVersionId", stdMvId.toString(), "targetOperatingCapacity", 4,
+                "revision", freshDryRun.path("shipRevision").asLong(),
+                "planHash", stalePlanHash,
+                "confirmation", "APPLY_SHIP_MODEL_CUTOVER", "reason", "Stale hash test"), 409);
+        assertThat(staleErr.path("code").asText()).isEqualTo("CUTOVER_PLAN_HASH_MISMATCH");
+
+        // Re-run dry-run and apply cleanly
+        var cleanDryRun = expect("POST", "/api/ships/" + legShipId + "/model-cutover/dry-run", ops.jwt(), Map.of(
+                "targetModelVersionId", stdMvId.toString(), "targetOperatingCapacity", 4), 200);
+        assertThat(cleanDryRun.path("eligible").asBoolean()).isTrue();
+        expect("POST", "/api/ships/" + legShipId + "/model-cutover/apply", ops.jwt(), Map.of(
+                "targetModelVersionId", stdMvId.toString(), "targetOperatingCapacity", 4,
+                "revision", cleanDryRun.path("shipRevision").asLong(),
+                "planHash", cleanDryRun.path("planHash").asText(),
+                "confirmation", "APPLY_SHIP_MODEL_CUTOVER", "reason", "Hardening cutover"), 200);
+
+        // 7. FS-R06: Historical generation cabin cannot be edited/reactivated via API (409) or direct SQL (23514)
+        long oldCabRev = jdbc.queryForObject("SELECT revision FROM casms_core.ship_cabin WHERE id = ?", Long.class, legCabinId);
+        var histApiErr = expect("PATCH", "/api/ships/" + legShipId + "/cabins/" + legCabinId, shipMgr.jwt(), Map.of(
+                "status", "ACTIVE", "revision", oldCabRev), 409);
+        assertThat(histApiErr.path("code").asText()).isEqualTo("HISTORICAL_CABIN_IMMUTABLE");
+
+        assertThatThrownBy(() -> jdbc.update(
+                "UPDATE casms_core.ship_cabin SET status = 'ACTIVE' WHERE id = ?", legCabinId))
+                .isInstanceOf(DataAccessException.class)
+                .hasMessageContaining("HISTORICAL_GENERATION_IMMUTABLE");
     }
 
     // --- Catalog fixtures matching CABIN_CATALOG.csv & AREA_CATALOG.csv ---

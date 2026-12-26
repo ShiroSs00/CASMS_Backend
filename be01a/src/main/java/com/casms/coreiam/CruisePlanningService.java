@@ -71,14 +71,17 @@ class CruisePlanningService {
         store.authorize(actor, ADMIN, OPERATIONS_MANAGER, CRUISE_MANAGER, ACTIVITY_SERVICE_MANAGER, SHIP_MANAGER, STAFF_MANAGER, FINANCE_OFFICER);
         boolean onlyActive = Boolean.TRUE.equals(activeOnly);
         if (modelVersionId != null) {
+            // FS-R05: Only expose cabin types from APPROVED profiles & explicitly approved per-profile alternatives
             String sql = """
                     SELECT DISTINCT ct.*
                     FROM casms_core.cabin_type ct
                     WHERE (
                         EXISTS (SELECT 1 FROM casms_core.ship_model_cabin_profile p
-                                WHERE p.model_version_id = ? AND p.default_cabin_type_id = ct.id AND p.approval_status <> 'RETIRED')
-                        OR EXISTS (SELECT 1 FROM casms_core.ship_model_cabin_type_allowance a
-                                   WHERE a.model_version_id = ? AND a.cabin_type_id = ct.id AND a.approved = true)
+                                WHERE p.model_version_id = ? AND p.default_cabin_type_id = ct.id AND p.approval_status = 'APPROVED')
+                        OR EXISTS (SELECT 1 FROM casms_core.ship_model_cabin_profile p
+                                   JOIN casms_core.ship_model_cabin_profile_allowed_type a ON a.profile_id = p.id
+                                   WHERE p.model_version_id = ? AND p.approval_status = 'APPROVED'
+                                     AND a.cabin_type_id = ct.id AND a.approved = true)
                     )
                     """ + (onlyActive ? " AND ct.status = 'ACTIVE' " : "") + " ORDER BY ct.code";
             return store.jdbc.queryForList(sql, modelVersionId, modelVersionId)
@@ -209,10 +212,13 @@ class CruisePlanningService {
             store.state(ct, "ACTIVE");
         }
         UUID cabinMvId = uuid(current, "model_version_id");
-        if (cabinMvId.equals(uuid(ship, "model_version_id"))) {
-            validateStandardModelCabinAssignment(shipId, cabinMvId, string(current, "deck_code"),
-                    nextModelCabinCode, nextTypeId, cabinId);
+        // FS-R06: Strictly block ANY modification or reactivation of HISTORICAL generation cabins!
+        if (!cabinMvId.equals(uuid(ship, "model_version_id"))) {
+            throw error(CONFLICT, "HISTORICAL_CABIN_IMMUTABLE", "cabinId",
+                    "Cannot modify or reactivate a physical cabin belonging to a historical model generation.");
         }
+        validateStandardModelCabinAssignment(shipId, cabinMvId, string(current, "deck_code"),
+                nextModelCabinCode, nextTypeId, cabinId);
 
         store.changed(store.jdbc.update("""
                 UPDATE casms_core.ship_cabin
@@ -237,10 +243,13 @@ class CruisePlanningService {
 
     private void validateStandardModelCabinAssignment(UUID shipId, UUID modelVersionId, String deckCode,
                                                       String modelCabinCode, UUID cabinTypeId, UUID excludeCabinId) {
-        boolean isStandardized = Boolean.TRUE.equals(store.jdbc.queryForObject(
+        String eligibility = store.jdbc.queryForObject(
+                "SELECT standard_eligibility FROM casms_core.ship_model_version WHERE id = ?",
+                String.class, modelVersionId);
+        boolean hasProfiles = Boolean.TRUE.equals(store.jdbc.queryForObject(
                 "SELECT EXISTS (SELECT 1 FROM casms_core.ship_model_cabin_profile WHERE model_version_id = ?)",
                 Boolean.class, modelVersionId));
-        if (!isStandardized) {
+        if (!"STANDARD_APPROVED".equals(eligibility) && !"STANDARD_DRAFT".equals(eligibility) && !hasProfiles) {
             return;
         }
         if (modelCabinCode == null || modelCabinCode.isBlank()) {
@@ -248,7 +257,7 @@ class CruisePlanningService {
                     "Standardized ship models require a non-null modelCabinCode binding.");
         }
         var profileRows = store.jdbc.queryForList("""
-                SELECT approval_status, default_cabin_type_id
+                SELECT id, approval_status, default_cabin_type_id
                 FROM casms_core.ship_model_cabin_profile
                 WHERE model_version_id = ? AND deck_code = ? AND model_cabin_code = ?
                 """, modelVersionId, deckCode, modelCabinCode);
@@ -256,18 +265,19 @@ class CruisePlanningService {
             throw error(UNPROCESSABLE_ENTITY, "CABIN_PROFILE_UNAPPROVED", "modelCabinCode",
                     "Model cabin profile is missing or not APPROVED for this deck and model version.");
         }
-        boolean allowedType = Boolean.TRUE.equals(store.jdbc.queryForObject("""
-                SELECT EXISTS (
-                    SELECT 1 FROM casms_core.ship_model_cabin_profile p
-                    WHERE p.model_version_id = ? AND p.default_cabin_type_id = ? AND p.approval_status = 'APPROVED'
-                ) OR EXISTS (
-                    SELECT 1 FROM casms_core.ship_model_cabin_type_allowance a
-                    WHERE a.model_version_id = ? AND a.cabin_type_id = ? AND a.approved = true
-                )
-                """, Boolean.class, modelVersionId, cabinTypeId, modelVersionId, cabinTypeId));
-        if (!allowedType) {
+        UUID profileId = uuid(profileRows.getFirst(), "id");
+        UUID defaultTypeId = uuid(profileRows.getFirst(), "default_cabin_type_id");
+        // FS-R05: Compatibility is strictly per-cabin-profile (default type OR explicitly approved alternative on THIS profile!)
+        boolean allowedForThisCabin = cabinTypeId.equals(defaultTypeId)
+                || Boolean.TRUE.equals(store.jdbc.queryForObject("""
+                        SELECT EXISTS (
+                            SELECT 1 FROM casms_core.ship_model_cabin_profile_allowed_type
+                            WHERE profile_id = ? AND cabin_type_id = ? AND approved = true
+                        )
+                        """, Boolean.class, profileId, cabinTypeId));
+        if (!allowedForThisCabin) {
             throw error(UNPROCESSABLE_ENTITY, "CABIN_TYPE_MODEL_MISMATCH", "cabinTypeId",
-                    "Selected cabin type is not allowed for this standardized ship model version.");
+                    "Selected cabin type is not compatible with model cabin " + modelCabinCode + ".");
         }
         boolean alreadyBound = excludeCabinId == null
                 ? Boolean.TRUE.equals(store.jdbc.queryForObject("""

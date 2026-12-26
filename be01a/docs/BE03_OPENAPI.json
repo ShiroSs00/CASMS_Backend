@@ -15339,6 +15339,16 @@
         }
       }
     },
+    "/api/ship-models/{id}/versions/{versionId}/standard-eligibility": {
+      "post": {
+        "summary": "Update standard eligibility status of a ship model version",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
     "/api/ships/{id}/model-bindings": {
       "get": {
         "summary": "List ship model binding history (CURRENT and HISTORICAL)",

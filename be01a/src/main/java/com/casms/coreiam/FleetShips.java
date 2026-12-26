@@ -63,9 +63,15 @@ class FleetShips {
         fleet.requireCapabilities(actor, SHIP_PROVISION, SHIP_MANAGER_ASSIGN);
         UUID version = required(body.modelVersionId());
         var model = store.one("""
-                SELECT v.capacity FROM casms_core.ship_model_version v JOIN casms_core.ship_model m ON m.id = v.model_id
+                SELECT v.capacity, v.standard_eligibility
+                FROM casms_core.ship_model_version v JOIN casms_core.ship_model m ON m.id = v.model_id
                 WHERE v.id = ? AND v.status = 'ACTIVE' AND m.status = 'ACTIVE'
                 """, version);
+        String eligibility = string(model, "standard_eligibility");
+        if ("LEGACY_RESTRICTED".equals(eligibility) || "STANDARD_DRAFT".equals(eligibility)) {
+            throw error(CONFLICT, "MODEL_NOT_STANDARD_ELIGIBLE", "modelVersionId",
+                    "Ship model version is not approved for new ship provisioning (" + eligibility + ").");
+        }
         int capacity = positive(body.operatingCapacity());
         if (capacity > integer(model, "capacity")) {
             throw error(CONFLICT);
@@ -105,8 +111,8 @@ class FleetShips {
                 SELECT ?, a.model_version_id, a.id, CASE WHEN a.capacity IS NOT NULL THEN least(a.capacity, ?) END, ?
                 FROM casms_core.ship_model_area a WHERE a.model_version_id = ?
                 """, ship, capacity, actor.id(), version);
-        // FLEET-STANDARD-01 (FS-02): Auto-materialize physical cabins when model version has standardized cabin profiles
-        materializeStandardCabinsIfConfigured(ship, version, capacity, actor.id());
+        // FLEET-STANDARD-01.1 (FS-R03 & FS-R04): Strictly enforce full cabin materialization on STANDARD_APPROVED models
+        materializeStandardCabins(ship, version, eligibility, capacity, actor.id());
         return ship(fleet.ship(ship));
     }
 
@@ -413,21 +419,27 @@ class FleetShips {
         }
     }
 
-    // --- FLEET-STANDARD-01 (FS-02 & FS-03): Standard Cabin Auto-Materialization & Versioned Model Cutover ---
+    // --- FLEET-STANDARD-01.1 (FS-R02..FS-R07): Standard Cabin Auto-Materialization & Least-Privilege Cutover ---
 
-    private int materializeStandardCabinsIfConfigured(UUID shipId, UUID modelVersionId, int operatingCapacity, UUID actorId) {
+    private int materializeStandardCabins(UUID shipId, UUID modelVersionId, String eligibility, int operatingCapacity, UUID actorId) {
         long profileCount = store.jdbc.queryForObject(
                 "SELECT count(*) FROM casms_core.ship_model_cabin_profile WHERE model_version_id = ?",
                 Long.class, modelVersionId);
-        if (profileCount == 0L) {
+        boolean mustMaterialize = "STANDARD_APPROVED".equals(eligibility) || profileCount > 0L;
+        if (!mustMaterialize) {
             return 0;
         }
         long modelCabinCount = store.jdbc.queryForObject(
                 "SELECT count(*) FROM casms_core.ship_model_cabin WHERE model_version_id = ?",
                 Long.class, modelVersionId);
+        if (modelCabinCount <= 0L) {
+            throw error(CONFLICT, "MODEL_STRUCTURE_INCOMPLETE", "modelVersionId",
+                    "Standardized ship model must define at least one model cabin.");
+        }
         var profiles = store.jdbc.queryForList("""
                 SELECT p.deck_code, p.model_cabin_code, p.default_cabin_type_id, p.display_room_label,
-                       p.approved_max_occupancy, p.approval_status, ct.status AS cabin_type_status, ct.max_occupancy
+                       p.approved_min_occupancy, p.approved_max_occupancy, p.approval_status,
+                       ct.status AS cabin_type_status, ct.min_occupancy, ct.max_occupancy
                 FROM casms_core.ship_model_cabin_profile p
                 JOIN casms_core.cabin_type ct ON ct.id = p.default_cabin_type_id
                 WHERE p.model_version_id = ?
@@ -441,15 +453,21 @@ class FleetShips {
         for (var p : profiles) {
             if (!"APPROVED".equals(string(p, "approval_status"))) {
                 throw error(CONFLICT, "CABIN_PROFILE_UNAPPROVED", "modelVersionId",
-                        "All model cabin profiles must be APPROVED before provisioning or cutover.");
+                        "All model cabin profiles must be APPROVED before provisioning.");
             }
             if (!"ACTIVE".equals(string(p, "cabin_type_status"))) {
                 throw error(CONFLICT, "CABIN_TYPE_INACTIVE", "defaultCabinTypeId",
                         "Default cabin type for model cabin " + string(p, "model_cabin_code") + " must be ACTIVE.");
             }
+            Integer profMin = (Integer) p.get("approved_min_occupancy");
             Integer profMax = (Integer) p.get("approved_max_occupancy");
-            int effectiveMax = profMax != null ? profMax : integer(p, "max_occupancy");
-            totalApprovedCabinCapacity += effectiveMax;
+            int ctMin = integer(p, "min_occupancy");
+            int ctMax = integer(p, "max_occupancy");
+            if (profMin == null || profMax == null || profMin != ctMin || profMax != ctMax) {
+                throw error(CONFLICT, "OCCUPANCY_MISMATCH_WITH_CABIN_TYPE", "modelVersionId",
+                        "Approved profile occupancy must be non-null and match canonical cabin type occupancy.");
+            }
+            totalApprovedCabinCapacity += profMax;
         }
         if (operatingCapacity > totalApprovedCabinCapacity) {
             throw error(CONFLICT, "CAPACITY_EXCEEDS_STANDARD_MODEL", "operatingCapacity",
@@ -466,6 +484,9 @@ class FleetShips {
                     """, UUID.randomUUID(), shipId, modelVersionId, string(p, "deck_code"),
                     uuid(p, "default_cabin_type_id"), string(p, "display_room_label"),
                     string(p, "model_cabin_code"), actorId, actorId);
+        }
+        if (created != modelCabinCount) {
+            throw new IllegalStateException("Expected exactly " + modelCabinCount + " materialized cabins, got " + created);
         }
         return created;
     }
@@ -508,7 +529,7 @@ class FleetShips {
         String reason = text(req.reason(), 1000);
         UUID targetMvId = required(req.targetModelVersionId());
 
-        // Lock ship schedule advisory lock + ship row in consistent lock order (blocks concurrent booking/approval/cutover)
+        // Lock ship schedule advisory lock + ship row in consistent lock order (blocks concurrent cruise creation/approval/cutover)
         store.jdbc.queryForList("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))",
                 "casms-cruise-ship-schedule:" + shipId);
         var shipRow = store.one("SELECT * FROM casms_core.ship WHERE id = ? FOR UPDATE", shipId);
@@ -517,61 +538,22 @@ class FleetShips {
         var eval = evaluateCutover(shipId, targetMvId, req.targetOperatingCapacity());
         if (req.planHash() == null || !req.planHash().equals(eval.planHash())) {
             throw error(CONFLICT, "CUTOVER_PLAN_HASH_MISMATCH", "planHash",
-                    "Dry-run planHash does not match current ship/target state; re-run dry-run.");
+                    "Dry-run planHash does not match current ship/target/dependency fingerprint; re-run dry-run.");
         }
         if (!eval.eligible()) {
             throw error(CONFLICT, eval.blockers().getFirst().code(), "targetModelVersionId",
                     eval.blockers().getFirst().detail());
         }
 
-        UUID prevMvId = eval.currentModelVersionId();
-        int nextCap = eval.targetOperatingCapacity();
+        // FS-R02: Execute cutover exclusively via least-privilege SECURITY DEFINER DB function (owned by casms_be01a_ddl)
+        var res = store.one("""
+                SELECT * FROM casms_core.execute_authorized_ship_model_cutover(?, ?, ?, ?, ?, ?)
+                """, shipId, targetMvId, eval.targetOperatingCapacity(), req.revision(), actor.id(), reason);
 
-        // Enable guarded cutover session flag inside this transaction only
-        store.jdbc.execute("SET LOCAL casms.authorized_ship_model_cutover = 'true'");
-
-        // 1. Mark previous binding HISTORICAL & insert new CURRENT binding
-        store.jdbc.update("""
-                UPDATE casms_core.ship_model_binding
-                SET binding_state = 'HISTORICAL', effective_to = now(), updated_by = ?, revision = revision + 1
-                WHERE ship_id = ? AND model_version_id = ? AND binding_state = 'CURRENT'
-                """, actor.id(), shipId, prevMvId);
-        store.jdbc.update("""
-                INSERT INTO casms_core.ship_model_binding(
-                    ship_id, model_version_id, binding_state, effective_from, cutover_reason, created_by, updated_by)
-                VALUES (?, ?, 'CURRENT', now(), ?, ?, ?)
-                """, shipId, targetMvId, reason, actor.id(), actor.id());
-
-        // 2. Retire old generation physical cabins & areas from future operational selection (NEVER delete historical rows!)
-        int retiredCabins = store.jdbc.update("""
-                UPDATE casms_core.ship_cabin
-                SET status = 'INACTIVE', updated_by = ?
-                WHERE ship_id = ? AND model_version_id = ? AND status <> 'INACTIVE'
-                """, actor.id(), shipId, prevMvId);
-        int retiredAreas = store.jdbc.update("""
-                UPDATE casms_core.ship_area
-                SET status = 'INACTIVE', updated_by = ?
-                WHERE ship_id = ? AND model_version_id = ? AND status <> 'INACTIVE'
-                """, actor.id(), shipId, prevMvId);
-
-        // 3. Advance ship current pointer & operating capacity (preserves ship.id, code, name, registration, manager!)
-        store.changed(store.jdbc.update("""
-                UPDATE casms_core.ship
-                SET model_version_id = ?, operating_capacity = ?, updated_by = ?
-                WHERE id = ? AND revision = ?
-                """, targetMvId, nextCap, actor.id(), shipId, req.revision()));
-
-        // 4. Materialize new generation areas & standardized physical cabins atomically
-        int materializedAreas = store.jdbc.update("""
-                INSERT INTO casms_core.ship_area(ship_id, model_version_id, model_area_id, operating_capacity, updated_by)
-                SELECT ?, a.model_version_id, a.id, CASE WHEN a.capacity IS NOT NULL THEN least(a.capacity, ?) END, ?
-                FROM casms_core.ship_model_area a WHERE a.model_version_id = ?
-                """, shipId, nextCap, actor.id(), targetMvId);
-        int materializedCabins = materializeStandardCabinsIfConfigured(shipId, targetMvId, nextCap, actor.id());
-
-        long newRevision = count(fleet.ship(shipId), "revision");
-        return new ShipModelCutoverResult(shipId, eval.shipCode(), prevMvId, targetMvId,
-                retiredCabins, retiredAreas, materializedCabins, materializedAreas, newRevision);
+        return new ShipModelCutoverResult(shipId, eval.shipCode(), uuid(res, "previous_model_version_id"),
+                targetMvId, integer(res, "retired_cabins"), integer(res, "retired_areas"),
+                integer(res, "materialized_cabins"), integer(res, "materialized_areas"),
+                count(res, "new_revision"));
     }
 
     private ShipModelCutoverDryRun evaluateCutover(UUID shipId, UUID targetMvId, Integer requestedCapacity) {
@@ -602,22 +584,31 @@ class FleetShips {
         }
 
         var mvRows = store.jdbc.queryForList("""
-                SELECT v.id, v.status AS version_status, v.capacity, m.status AS model_status, m.code AS model_code
+                SELECT v.id, v.status AS version_status, v.capacity, v.standard_eligibility,
+                       m.status AS model_status, m.code AS model_code
                 FROM casms_core.ship_model_version v
                 JOIN casms_core.ship_model m ON m.id = v.model_id
                 WHERE v.id = ?
                 """, targetMvId);
         int targetModelCabins = 0;
         int targetModelAreas = 0;
+        long profileRevSum = 0L;
         if (mvRows.isEmpty() || !"ACTIVE".equals(string(mvRows.getFirst(), "version_status"))
                 || !"ACTIVE".equals(string(mvRows.getFirst(), "model_status"))) {
             blockers.add(new ShipModelCutoverBlocker("TARGET_MODEL_NOT_ACTIVE", "SHIP_MODEL_VERSION", targetMvId, null,
                     "Target ship model version does not exist or is not ACTIVE."));
         } else {
+            String targetElig = string(mvRows.getFirst(), "standard_eligibility");
+            String targetModelCode = string(mvRows.getFirst(), "model_code");
+            if (!"STANDARD_APPROVED".equals(targetElig)) {
+                blockers.add(new ShipModelCutoverBlocker("MODEL_NOT_STANDARD_ELIGIBLE", "SHIP_MODEL_VERSION",
+                        targetMvId, targetModelCode,
+                        "Target model version must have standardEligibility=STANDARD_APPROVED (found " + targetElig + ")."));
+            }
             int modelCap = integer(mvRows.getFirst(), "capacity");
             if (targetCap > modelCap) {
                 blockers.add(new ShipModelCutoverBlocker("CAPACITY_EXCEEDS_STANDARD_MODEL", "SHIP_MODEL_VERSION", targetMvId,
-                        string(mvRows.getFirst(), "model_code"),
+                        targetModelCode,
                         "Target operating capacity (" + targetCap + ") exceeds model design capacity (" + modelCap + ")."));
             }
             targetModelCabins = store.jdbc.queryForObject(
@@ -626,31 +617,37 @@ class FleetShips {
             targetModelAreas = store.jdbc.queryForObject(
                     "SELECT count(*) FROM casms_core.ship_model_area WHERE model_version_id = ?",
                     Integer.class, targetMvId);
-            int approvedProfiles = store.jdbc.queryForObject("""
-                    SELECT count(*) FROM casms_core.ship_model_cabin_profile p
+            var profAgg = store.one("""
+                    SELECT count(*) AS approved_cnt,
+                           COALESCE(SUM(p.approved_max_occupancy), 0) AS sum_max,
+                           COALESCE(SUM(p.revision), 0) AS rev_sum
+                    FROM casms_core.ship_model_cabin_profile p
                     JOIN casms_core.cabin_type ct ON ct.id = p.default_cabin_type_id
-                    WHERE p.model_version_id = ? AND p.approval_status = 'APPROVED' AND ct.status = 'ACTIVE'
-                    """, Integer.class, targetMvId);
-            if (targetModelCabins > 0 && approvedProfiles != targetModelCabins) {
+                    WHERE p.model_version_id = ?
+                      AND p.approval_status = 'APPROVED'
+                      AND ct.status = 'ACTIVE'
+                      AND p.approved_min_occupancy IS NOT NULL
+                      AND p.approved_max_occupancy IS NOT NULL
+                      AND p.approved_min_occupancy = ct.min_occupancy
+                      AND p.approved_max_occupancy = ct.max_occupancy
+                    """, targetMvId);
+            int approvedProfiles = integer(profAgg, "approved_cnt");
+            int sumMax = integer(profAgg, "sum_max");
+            profileRevSum = count(profAgg, "rev_sum");
+            if (targetModelCabins <= 0 || approvedProfiles != targetModelCabins) {
                 blockers.add(new ShipModelCutoverBlocker("CABIN_PROFILE_UNAPPROVED", "SHIP_MODEL_VERSION", targetMvId,
-                        string(mvRows.getFirst(), "model_code"),
-                        "All " + targetModelCabins + " model cabins must have APPROVED profiles (found " + approvedProfiles + ")."));
-            } else if (approvedProfiles > 0) {
-                Integer sumMax = store.jdbc.queryForObject("""
-                        SELECT COALESCE(SUM(COALESCE(p.approved_max_occupancy, ct.max_occupancy)), 0)
-                        FROM casms_core.ship_model_cabin_profile p
-                        JOIN casms_core.cabin_type ct ON ct.id = p.default_cabin_type_id
-                        WHERE p.model_version_id = ? AND p.approval_status = 'APPROVED'
-                        """, Integer.class, targetMvId);
-                if (sumMax != null && targetCap > sumMax) {
-                    blockers.add(new ShipModelCutoverBlocker("CAPACITY_EXCEEDS_STANDARD_MODEL", "SHIP_MODEL_VERSION", targetMvId,
-                            string(mvRows.getFirst(), "model_code"),
-                            "Target operating capacity (" + targetCap + ") exceeds approved cabin capacity (" + sumMax + ")."));
-                }
+                        targetModelCode,
+                        "All " + targetModelCabins + " model cabins must have APPROVED profiles with valid occupancy (found "
+                                + approvedProfiles + ")."));
+            } else if (targetCap > sumMax) {
+                blockers.add(new ShipModelCutoverBlocker("CAPACITY_EXCEEDS_STANDARD_MODEL", "SHIP_MODEL_VERSION", targetMvId,
+                        targetModelCode,
+                        "Target operating capacity (" + targetCap + ") exceeds approved cabin capacity (" + sumMax + ")."));
             }
         }
 
-        // Block if ANY committed voyage exists (IN_PROGRESS, APPROVED, PENDING_APPROVAL) — even if guests fit!
+        // FS-R07: Full dependency validation
+        // 1. Committed voyages (IN_PROGRESS, APPROVED, PENDING_APPROVAL)
         for (var c : store.jdbc.queryForList("""
                 SELECT id, code, status FROM casms_core.cruise
                 WHERE ship_id = ? AND status IN ('IN_PROGRESS', 'APPROVED', 'PENDING_APPROVAL')
@@ -660,7 +657,7 @@ class FleetShips {
                     uuid(c, "id"), string(c, "code"),
                     "Cruise " + string(c, "code") + " is " + string(c, "status") + " and cannot be silently rebound."));
         }
-        // Block if ANY DRAFT cruise exists (must be replanned/detached explicitly first)
+        // 2. Draft cruises
         for (var c : store.jdbc.queryForList("""
                 SELECT id, code FROM casms_core.cruise
                 WHERE ship_id = ? AND status = 'DRAFT'
@@ -670,7 +667,7 @@ class FleetShips {
                     uuid(c, "id"), string(c, "code"),
                     "Draft cruise " + string(c, "code") + " must be replanned or detached before cutover."));
         }
-        // Block if ANY active scheduled maintenance block exists on old generation
+        // 3. Active scheduled maintenance blocks
         for (var m : store.jdbc.queryForList("""
                 SELECT id, scope_type FROM casms_core.fleet_maintenance_block
                 WHERE ship_id = ? AND status = 'SCHEDULED' AND ends_at > now()
@@ -680,8 +677,71 @@ class FleetShips {
                     uuid(m, "id"), string(m, "scope_type"),
                     "Active scheduled maintenance block must be completed or cancelled before cutover."));
         }
+        // 4. Active POS placements on ship (must be explicitly released & re-placed on approved target area)
+        for (var p : store.jdbc.queryForList("""
+                SELECT pp.id, pd.code FROM casms_core.pos_placement pp
+                JOIN casms_core.pos_device pd ON pd.id = pp.device_id
+                WHERE pp.ship_id = ? AND pp.released_at IS NULL
+                ORDER BY pd.code ASC, pp.id ASC
+                """, shipId)) {
+            blockers.add(new ShipModelCutoverBlocker("ACTIVE_POS_PLACEMENT_BLOCKER", "POS_PLACEMENT",
+                    uuid(p, "id"), string(p, "code"),
+                    "Active POS placement for device " + string(p, "code") + " must be released before model cutover."));
+        }
+        // 5. Active onboard offering placements on old ship areas
+        for (var op : store.jdbc.queryForList("""
+                SELECT id FROM casms_core.offering_placement
+                WHERE ship_id = ? AND ship_area_id IS NOT NULL AND status = 'ACTIVE'
+                ORDER BY id ASC
+                """, shipId)) {
+            blockers.add(new ShipModelCutoverBlocker("ACTIVE_OFFERING_PLACEMENT_BLOCKER", "OFFERING_PLACEMENT",
+                    uuid(op, "id"), null,
+                    "Active onboard offering placement must be retired or remapped to an approved target area before cutover."));
+        }
+        // 6. Active offline sessions or unclosed voyage sync states
+        for (var os : store.jdbc.queryForList("""
+                SELECT os.id, c.code FROM casms_core.offline_session os
+                JOIN casms_core.cruise c ON c.id = os.cruise_id
+                WHERE c.ship_id = ? AND os.status = 'ACTIVE'
+                ORDER BY os.id ASC
+                """, shipId)) {
+            blockers.add(new ShipModelCutoverBlocker("OFFLINE_SYNC_OR_SESSION_BLOCKER", "OFFLINE_SESSION",
+                    uuid(os, "id"), string(os, "code"),
+                    "Active offline session on cruise " + string(os, "code") + " must be closed/revoked before cutover."));
+        }
+        for (var cs : store.jdbc.queryForList("""
+                SELECT c.id, c.code, css.sync_status FROM casms_core.cruise_sync_state css
+                JOIN casms_core.cruise c ON c.id = css.cruise_id
+                WHERE c.ship_id = ? AND css.sync_status <> 'CLOSED'
+                ORDER BY c.code ASC
+                """, shipId)) {
+            blockers.add(new ShipModelCutoverBlocker("OFFLINE_SYNC_OR_SESSION_BLOCKER", "CRUISE_SYNC_STATE",
+                    uuid(cs, "id"), string(cs, "code"),
+                    "Cruise " + string(cs, "code") + " has unclosed offline sync status (" + string(cs, "sync_status") + ")."));
+        }
+        // 7. Open (unfinalized/unpaid) supplier settlements
+        for (var ss : store.jdbc.queryForList("""
+                SELECT ss.id, ss.settlement_code, ss.status FROM casms_core.supplier_settlement ss
+                JOIN casms_core.cruise c ON c.id = ss.cruise_id
+                WHERE c.ship_id = ? AND ss.status NOT IN ('FINALIZED', 'PAID')
+                ORDER BY ss.settlement_code ASC
+                """, shipId)) {
+            blockers.add(new ShipModelCutoverBlocker("OPEN_SETTLEMENT_BLOCKER", "SUPPLIER_SETTLEMENT",
+                    uuid(ss, "id"), string(ss, "settlement_code"),
+                    "Supplier settlement " + string(ss, "settlement_code") + " is " + string(ss, "status") + "; finalize/settle first."));
+        }
 
-        String planHash = sha256Hex(shipId + "|" + shipRev + "|" + currentMvId + "|" + targetMvId + "|" + targetCap);
+        // FS-R07: Fingerprint planHash with profile revisions + full dependency counts so any drift invalidates planHash!
+        long activeCabins = store.jdbc.queryForObject(
+                "SELECT count(*) FROM casms_core.ship_cabin WHERE ship_id = ? AND model_version_id = ? AND status = 'ACTIVE'",
+                Long.class, shipId, currentMvId);
+        long activeAreas = store.jdbc.queryForObject(
+                "SELECT count(*) FROM casms_core.ship_area WHERE ship_id = ? AND model_version_id = ? AND status = 'ACTIVE'",
+                Long.class, shipId, currentMvId);
+        String planHash = sha256Hex(shipId + "|" + shipRev + "|" + currentMvId + "|" + targetMvId + "|" + targetCap
+                + "|" + profileRevSum + "|" + targetModelCabins + "|" + targetModelAreas
+                + "|" + activeCabins + "|" + activeAreas + "|" + blockers.size());
+
         return new ShipModelCutoverDryRun(shipId, shipCode, shipRev, currentMvId, targetMvId,
                 currentCap, targetCap, targetModelCabins, targetModelAreas,
                 blockers.isEmpty(), List.copyOf(blockers), planHash);

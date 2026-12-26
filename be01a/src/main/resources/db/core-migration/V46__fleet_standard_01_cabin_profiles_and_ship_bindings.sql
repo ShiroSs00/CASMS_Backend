@@ -1,12 +1,72 @@
 SET search_path = casms_core, public;
 
 -- =============================================================================
--- V46: FLEET-STANDARD-01 — Model Cabin Profiles, Model-Scoped Cabin Type
---      Allowances, and Versioned Ship Model Bindings (Preserving All History)
+-- V46: FLEET-STANDARD-01.1 — Standard Model Eligibility, Per-Cabin Profiles &
+--      Compatibility, Occupancy Consistency, Versioned Ship Model Bindings,
+--      Historical Immutability & Least-Privilege Cutover Execution
 -- =============================================================================
 -- Additive-only migration (preserves B40 & V1..V45 byte-identical).
 
--- 1. Model-version-scoped cabin profiles (1 verified default cabin type & label per model cabin)
+-- 1. Explicit standard model eligibility separated from cabin profile presence (FS-R03)
+ALTER TABLE casms_core.ship_model_version
+    ADD COLUMN IF NOT EXISTS standard_eligibility character varying(32) DEFAULT 'LEGACY_ALLOWED'::character varying NOT NULL;
+
+ALTER TABLE casms_core.ship_model_version
+    DROP CONSTRAINT IF EXISTS ship_model_version_standard_eligibility_check;
+
+ALTER TABLE casms_core.ship_model_version
+    ADD CONSTRAINT ship_model_version_standard_eligibility_check CHECK (
+        (standard_eligibility)::text = ANY (ARRAY[
+            'STANDARD_DRAFT'::character varying,
+            'STANDARD_APPROVED'::character varying,
+            'LEGACY_RESTRICTED'::character varying,
+            'LEGACY_ALLOWED'::character varying
+        ]::text[])
+    );
+
+CREATE OR REPLACE FUNCTION casms_core.guard_model_version() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'casms_core'
+AS $$
+BEGIN
+    IF TG_OP = 'INSERT' THEN
+        IF NEW.status <> 'IMPORTING' OR NOT casms_core.has_fleet_capability(NEW.created_by,
+            CASE WHEN NEW.version = 1 THEN 'FLEET_MODEL_PROVISION' ELSE 'FLEET_MODEL_VERSION' END)
+            OR NOT EXISTS (SELECT 1 FROM casms_core.ship_model WHERE id = NEW.model_id AND status = 'ACTIVE')
+            OR NEW.version <> (SELECT coalesce(max(v.version), 0) + 1 FROM casms_core.ship_model_version v
+                WHERE v.model_id = NEW.model_id) THEN
+            RAISE EXCEPTION 'Invalid model version or capability' USING ERRCODE = '23514';
+        END IF;
+        RETURN NEW;
+    END IF;
+    -- FLEET-STANDARD-01.1 (FS-R03): Allow governed standard_eligibility transitions on ACTIVE versions
+    -- without altering any structural or manifest columns.
+    IF OLD.status = 'ACTIVE' AND NEW.status = 'ACTIVE'
+        AND NEW.standard_eligibility IS DISTINCT FROM OLD.standard_eligibility
+        AND (to_jsonb(NEW) - 'standard_eligibility') IS NOT DISTINCT FROM (to_jsonb(OLD) - 'standard_eligibility') THEN
+        RETURN NEW;
+    END IF;
+    IF OLD.status <> 'IMPORTING' OR NEW.status <> 'ACTIVE'
+        OR (to_jsonb(NEW) - 'status') IS DISTINCT FROM (to_jsonb(OLD) - 'status')
+        OR NOT EXISTS (SELECT 1 FROM casms_core.ship_model_deck WHERE model_version_id = NEW.id)
+        OR NOT EXISTS (SELECT 1 FROM casms_core.ship_model_area WHERE model_version_id = NEW.id)
+        OR EXISTS (
+            WITH RECURSIVE ancestors(id, parent_id, path, cycle) AS (
+                SELECT a.id, a.parent_area_id, ARRAY[a.id], false
+                FROM casms_core.ship_model_area a WHERE a.model_version_id = NEW.id
+                UNION ALL
+                SELECT p.id, p.parent_area_id, path || p.id, p.id = ANY(path)
+                FROM ancestors a JOIN casms_core.ship_model_area p ON p.id = a.parent_id
+                WHERE NOT a.cycle
+            ) SELECT 1 FROM ancestors WHERE cycle
+        ) THEN
+        RAISE EXCEPTION 'Published or invalid model structure cannot change' USING ERRCODE = '23514';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+-- 2. Model-version-scoped cabin profiles (1 verified default cabin type & non-null occupancy when APPROVED)
 CREATE TABLE IF NOT EXISTS casms_core.ship_model_cabin_profile (
     id uuid DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY,
     model_version_id uuid NOT NULL,
@@ -31,6 +91,10 @@ CREATE TABLE IF NOT EXISTS casms_core.ship_model_cabin_profile (
         OR approved_max_occupancy IS NULL
         OR approved_max_occupancy >= approved_min_occupancy
     ),
+    CONSTRAINT ship_model_cabin_profile_approved_occ_check CHECK (
+        approval_status <> 'APPROVED'
+        OR (approved_min_occupancy IS NOT NULL AND approved_max_occupancy IS NOT NULL)
+    ),
     CONSTRAINT ship_model_cabin_profile_model_cabin_fk
         FOREIGN KEY (model_version_id, deck_code, model_cabin_code)
         REFERENCES casms_core.ship_model_cabin(model_version_id, deck_code, code),
@@ -44,17 +108,17 @@ CREATE INDEX IF NOT EXISTS idx_smcp_model_version
 CREATE INDEX IF NOT EXISTS idx_smcp_default_cabin_type
     ON casms_core.ship_model_cabin_profile (default_cabin_type_id);
 
--- 2. Explicit model-version -> allowed cabin types mapping (prevents cross-model & legacy type assignment)
-CREATE TABLE IF NOT EXISTS casms_core.ship_model_cabin_type_allowance (
-    model_version_id uuid NOT NULL REFERENCES casms_core.ship_model_version(id),
+-- 3. Per-cabin-profile alternative cabin type compatibility (FS-R05: scoped per cabin position, NOT global model)
+CREATE TABLE IF NOT EXISTS casms_core.ship_model_cabin_profile_allowed_type (
+    profile_id uuid NOT NULL REFERENCES casms_core.ship_model_cabin_profile(id) ON DELETE CASCADE,
     cabin_type_id uuid NOT NULL REFERENCES casms_core.cabin_type(id),
     approved boolean DEFAULT true NOT NULL,
     created_by uuid NOT NULL REFERENCES casms_core.app_user(id),
     created_at timestamp with time zone DEFAULT now() NOT NULL,
-    PRIMARY KEY (model_version_id, cabin_type_id)
+    PRIMARY KEY (profile_id, cabin_type_id)
 );
 
--- 3. Explicit per-ship versioned model binding history (preserves immutable ship UUID + historical voyages/cabins/areas)
+-- 4. Explicit per-ship versioned model binding history (FS-R02: read-only for runtime role; mutated only via controlled SECURITY DEFINER function)
 CREATE TABLE IF NOT EXISTS casms_core.ship_model_binding (
     id uuid DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY,
     ship_id uuid NOT NULL REFERENCES casms_core.ship(id),
@@ -68,7 +132,14 @@ CREATE TABLE IF NOT EXISTS casms_core.ship_model_binding (
     updated_by uuid NOT NULL REFERENCES casms_core.app_user(id),
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     revision bigint DEFAULT 0 NOT NULL,
-    CONSTRAINT ship_model_binding_ship_mv_key UNIQUE (ship_id, model_version_id)
+    CONSTRAINT ship_model_binding_ship_mv_key UNIQUE (ship_id, model_version_id),
+    CONSTRAINT ship_model_binding_dates_check CHECK (
+        effective_to IS NULL OR effective_to >= effective_from
+    ),
+    CONSTRAINT ship_model_binding_state_dates_check CHECK (
+        (binding_state = 'CURRENT' AND effective_to IS NULL)
+        OR (binding_state = 'HISTORICAL' AND effective_to IS NOT NULL)
+    )
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS uq_ship_model_binding_one_current
@@ -82,9 +153,9 @@ SELECT s.id, s.model_version_id, 'CURRENT', s.created_at, 'Initial baseline mode
 FROM casms_core.ship s
 ON CONFLICT (ship_id, model_version_id) DO NOTHING;
 
--- Auto-seed initial CURRENT ship_model_binding on new ship INSERT so all existing & new provisioning flows stay atomic
+-- Auto-seed initial CURRENT ship_model_binding on new ship INSERT (SECURITY DEFINER owned by casms_be01a_ddl)
 CREATE OR REPLACE FUNCTION casms_core.seed_initial_ship_model_binding() RETURNS trigger
-LANGUAGE plpgsql SET search_path = pg_catalog, casms_core AS $$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, casms_core AS $$
 BEGIN
     INSERT INTO casms_core.ship_model_binding(
         ship_id, model_version_id, binding_state, effective_from, cutover_reason, created_by, updated_by, created_at)
@@ -101,7 +172,7 @@ CREATE TRIGGER trg_ship_seed_initial_binding
     FOR EACH ROW
     EXECUTE FUNCTION casms_core.seed_initial_ship_model_binding();
 
--- 4. Re-point composite (ship_id, model_version_id) FKs to ship_model_binding so historical voyages/areas/cabins stay pinned
+-- 5. Re-point composite (ship_id, model_version_id) FKs to ship_model_binding so historical voyages/areas/cabins stay pinned
 ALTER TABLE casms_core.cruise
     DROP CONSTRAINT IF EXISTS cruise_ship_id_model_version_id_fkey;
 ALTER TABLE casms_core.cruise
@@ -123,18 +194,18 @@ ALTER TABLE casms_core.ship_cabin
         FOREIGN KEY (ship_id, model_version_id)
         REFERENCES casms_core.ship_model_binding(ship_id, model_version_id);
 
--- Generation-scoped unique cabin code (allows rebinding a ship to a new model generation without deleting historical cabins)
+-- Generation-scoped unique cabin code
 ALTER TABLE casms_core.ship_cabin
     DROP CONSTRAINT IF EXISTS ship_cabin_ship_id_code_key;
 ALTER TABLE casms_core.ship_cabin
     ADD CONSTRAINT ship_cabin_ship_mv_code_key UNIQUE (ship_id, model_version_id, code);
 
--- 5. Update guard_ship() preserving V42 planning-speed governance while allowing ONLY explicitly authorized cutover
+-- 6. Hardened triggers (FS-R02 & FS-R06): NEVER trust session GUC alone; require DDL owner execution context for cutover
 CREATE OR REPLACE FUNCTION casms_core.guard_ship() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, casms_core AS $$
 DECLARE
     model_capacity integer;
-    authorized_cutover boolean;
+    in_trusted_cutover boolean;
     has_current_binding boolean;
 BEGIN
     IF TG_OP = 'INSERT' THEN
@@ -151,13 +222,15 @@ BEGIN
             RAISE EXCEPTION 'Ship identity and model binding are immutable' USING ERRCODE = '23514';
         END IF;
 
+        in_trusted_cutover := (current_user = 'casms_be01a_ddl')
+            AND COALESCE(current_setting('casms.authorized_ship_model_cutover', true), '') = 'true';
+
         IF NEW.model_version_id IS DISTINCT FROM OLD.model_version_id THEN
-            authorized_cutover := COALESCE(current_setting('casms.authorized_ship_model_cutover', true), '') = 'true';
             SELECT EXISTS (
                 SELECT 1 FROM casms_core.ship_model_binding b
                 WHERE b.ship_id = NEW.id AND b.model_version_id = NEW.model_version_id AND b.binding_state = 'CURRENT'
             ) INTO has_current_binding;
-            IF NOT authorized_cutover OR NOT has_current_binding THEN
+            IF NOT in_trusted_cutover OR NOT has_current_binding THEN
                 RAISE EXCEPTION 'Ship identity and model binding are immutable' USING ERRCODE = '23514';
             END IF;
         END IF;
@@ -168,7 +241,7 @@ BEGIN
                 OR ROW(NEW.name, NEW.operating_capacity) IS DISTINCT FROM ROW(OLD.name, OLD.operating_capacity) THEN
                 RAISE EXCEPTION 'Ship decommissioning capability and reason required' USING ERRCODE = '23514';
             END IF;
-        ELSIF NEW.model_version_id IS NOT DISTINCT FROM OLD.model_version_id AND NOT casms_core.manages_ship(NEW.updated_by, NEW.id) THEN
+        ELSIF NOT in_trusted_cutover AND NOT casms_core.manages_ship(NEW.updated_by, NEW.id) THEN
             IF casms_core.actor_has_role(NEW.updated_by, 'OPERATIONS_MANAGER')
                 AND ROW(NEW.name, NEW.operating_capacity, NEW.status, NEW.decommission_reason,
                         NEW.max_speed_knots, NEW.max_speed_source)
@@ -196,19 +269,24 @@ BEGIN
 END;
 $$;
 
--- Allow authorized cutover transactions (casms.authorized_ship_model_cutover='true') to materialize new-generation
--- areas/cabins and retire old-generation areas/cabins while preserving all existing immutability & booking guards.
 CREATE OR REPLACE FUNCTION casms_core.guard_ship_area() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, casms_core AS $$
 DECLARE
     configurable boolean;
-    authorized_cutover boolean;
+    in_trusted_cutover boolean;
+    current_mv uuid;
 BEGIN
-    authorized_cutover := COALESCE(current_setting('casms.authorized_ship_model_cutover', true), '') = 'true';
+    in_trusted_cutover := (current_user = 'casms_be01a_ddl')
+        AND COALESCE(current_setting('casms.authorized_ship_model_cutover', true), '') = 'true';
+    SELECT model_version_id INTO current_mv FROM casms_core.ship WHERE id = NEW.ship_id;
+
     IF TG_OP = 'INSERT' THEN
-        configurable := authorized_cutover OR casms_core.has_fleet_capability(NEW.updated_by, 'SHIP_PROVISION');
+        configurable := in_trusted_cutover OR casms_core.has_fleet_capability(NEW.updated_by, 'SHIP_PROVISION');
     ELSE
-        configurable := authorized_cutover OR casms_core.manages_ship(NEW.updated_by, NEW.ship_id);
+        IF NOT in_trusted_cutover AND OLD.model_version_id IS DISTINCT FROM current_mv THEN
+            RAISE EXCEPTION 'HISTORICAL_GENERATION_IMMUTABLE' USING ERRCODE = '23514';
+        END IF;
+        configurable := in_trusted_cutover OR casms_core.manages_ship(NEW.updated_by, NEW.ship_id);
         IF ROW(NEW.id, NEW.ship_id, NEW.model_area_id, NEW.model_version_id)
             IS DISTINCT FROM ROW(OLD.id, OLD.ship_id, OLD.model_area_id, OLD.model_version_id) THEN
             RAISE EXCEPTION 'ACTIVITY_AREA_MODEL_MISMATCH' USING ERRCODE = '23514';
@@ -222,7 +300,7 @@ BEGIN
           AND s.status <> 'DECOMMISSIONED'
           AND (
               (b.binding_state = 'CURRENT' AND s.model_version_id = NEW.model_version_id)
-              OR (authorized_cutover AND TG_OP = 'UPDATE' AND NEW.status = 'INACTIVE')
+              OR (in_trusted_cutover AND TG_OP = 'UPDATE' AND NEW.status = 'INACTIVE')
           )
           AND (NEW.operating_capacity IS NULL OR (NEW.operating_capacity <= s.operating_capacity
               AND (a.capacity IS NULL OR NEW.operating_capacity <= a.capacity)))
@@ -236,16 +314,23 @@ $$;
 CREATE OR REPLACE FUNCTION casms_core.guard_ship_cabin() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, casms_core AS $$
 DECLARE
-    authorized_cutover boolean;
+    in_trusted_cutover boolean;
+    current_mv uuid;
 BEGIN
-    authorized_cutover := COALESCE(current_setting('casms.authorized_ship_model_cutover', true), '') = 'true';
-    IF NOT authorized_cutover AND NOT casms_core.manages_ship(NEW.updated_by, NEW.ship_id) THEN
+    in_trusted_cutover := (current_user = 'casms_be01a_ddl')
+        AND COALESCE(current_setting('casms.authorized_ship_model_cutover', true), '') = 'true';
+    SELECT model_version_id INTO current_mv FROM casms_core.ship WHERE id = NEW.ship_id;
+
+    IF NOT in_trusted_cutover AND NOT casms_core.manages_ship(NEW.updated_by, NEW.ship_id) THEN
         RAISE EXCEPTION 'Ship cabin changes require the assigned SHIP_MANAGER' USING ERRCODE = '23514';
     END IF;
     IF NOT EXISTS (SELECT 1 FROM casms_core.ship WHERE id = NEW.ship_id AND status <> 'DECOMMISSIONED') THEN
         RAISE EXCEPTION 'Cannot modify cabins of a decommissioned ship' USING ERRCODE = '23514';
     END IF;
     IF TG_OP = 'INSERT' THEN
+        IF NOT in_trusted_cutover AND NEW.model_version_id IS DISTINCT FROM current_mv THEN
+            RAISE EXCEPTION 'HISTORICAL_GENERATION_IMMUTABLE' USING ERRCODE = '23514';
+        END IF;
         IF NEW.created_by <> NEW.updated_by THEN
             RAISE EXCEPTION 'Ship cabin creation actor mismatch' USING ERRCODE = '23514';
         END IF;
@@ -253,6 +338,9 @@ BEGIN
             RAISE EXCEPTION 'Cabin type must be ACTIVE' USING ERRCODE = '23514';
         END IF;
         RETURN NEW;
+    END IF;
+    IF NOT in_trusted_cutover AND OLD.model_version_id IS DISTINCT FROM current_mv THEN
+        RAISE EXCEPTION 'HISTORICAL_GENERATION_IMMUTABLE' USING ERRCODE = '23514';
     END IF;
     IF ROW(NEW.id, NEW.ship_id, NEW.model_version_id, NEW.deck_code, NEW.code, NEW.created_by, NEW.created_at)
        IS DISTINCT FROM ROW(OLD.id, OLD.ship_id, OLD.model_version_id, OLD.deck_code, OLD.code, OLD.created_by, OLD.created_at) THEN
@@ -290,7 +378,184 @@ BEGIN
 END;
 $$;
 
--- 6. Least-privilege runtime grants
+-- 7. Controlled least-privilege SECURITY DEFINER cutover executor (owned by casms_be01a_ddl, non-superuser)
+CREATE OR REPLACE FUNCTION casms_core.execute_authorized_ship_model_cutover(
+    p_ship_id uuid,
+    p_target_mv_id uuid,
+    p_target_capacity integer,
+    p_expected_revision bigint,
+    p_actor_id uuid,
+    p_reason text
+) RETURNS TABLE (
+    previous_model_version_id uuid,
+    retired_cabins integer,
+    retired_areas integer,
+    materialized_cabins integer,
+    materialized_areas integer,
+    new_revision bigint
+)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, casms_core AS $$
+DECLARE
+    v_ship record;
+    v_mv record;
+    v_model_cabins integer;
+    v_approved_profiles integer;
+    v_sum_max_occ integer;
+    v_retired_cabins integer := 0;
+    v_retired_areas integer := 0;
+    v_mat_areas integer := 0;
+    v_mat_cabins integer := 0;
+    v_new_rev bigint;
+BEGIN
+    -- Authoritative actor role verification inside DB boundary
+    IF NOT (casms_core.actor_has_role(p_actor_id, 'OPERATIONS_MANAGER')
+            OR casms_core.actor_has_role(p_actor_id, 'ADMIN')) THEN
+        RAISE EXCEPTION 'CUTOVER_UNAUTHORIZED_ACTOR' USING ERRCODE = '42501';
+    END IF;
+
+    IF p_reason IS NULL OR btrim(p_reason) = '' THEN
+        RAISE EXCEPTION 'CUTOVER_REASON_REQUIRED' USING ERRCODE = '23514';
+    END IF;
+
+    SELECT * INTO v_ship FROM casms_core.ship WHERE id = p_ship_id FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'SHIP_NOT_FOUND' USING ERRCODE = '23514';
+    END IF;
+    IF v_ship.status = 'DECOMMISSIONED' THEN
+        RAISE EXCEPTION 'SHIP_DECOMMISSIONED' USING ERRCODE = '23514';
+    END IF;
+    IF v_ship.revision <> p_expected_revision THEN
+        RAISE EXCEPTION 'SHIP_REVISION_CONFLICT' USING ERRCODE = '23514';
+    END IF;
+    IF v_ship.model_version_id = p_target_mv_id THEN
+        RAISE EXCEPTION 'ALREADY_BOUND_TO_TARGET_MODEL' USING ERRCODE = '23514';
+    END IF;
+    IF EXISTS (SELECT 1 FROM casms_core.ship_model_binding WHERE ship_id = p_ship_id AND model_version_id = p_target_mv_id) THEN
+        RAISE EXCEPTION 'TARGET_MODEL_PREVIOUSLY_BOUND' USING ERRCODE = '23514';
+    END IF;
+
+    -- Target model must be ACTIVE and STANDARD_APPROVED
+    SELECT v.id, v.capacity, v.status AS v_status, v.standard_eligibility, m.status AS m_status
+    INTO v_mv
+    FROM casms_core.ship_model_version v
+    JOIN casms_core.ship_model m ON m.id = v.model_id
+    WHERE v.id = p_target_mv_id;
+    IF NOT FOUND OR v_mv.v_status <> 'ACTIVE' OR v_mv.m_status <> 'ACTIVE' THEN
+        RAISE EXCEPTION 'TARGET_MODEL_NOT_ACTIVE' USING ERRCODE = '23514';
+    END IF;
+    IF v_mv.standard_eligibility <> 'STANDARD_APPROVED' THEN
+        RAISE EXCEPTION 'MODEL_NOT_STANDARD_ELIGIBLE' USING ERRCODE = '23514';
+    END IF;
+    IF p_target_capacity IS NULL OR p_target_capacity < 1 OR p_target_capacity > v_mv.capacity THEN
+        RAISE EXCEPTION 'CAPACITY_EXCEEDS_STANDARD_MODEL' USING ERRCODE = '23514';
+    END IF;
+
+    -- Verify complete approved cabin profiles with non-null occupancy matching cabin_type
+    SELECT count(*) INTO v_model_cabins FROM casms_core.ship_model_cabin WHERE model_version_id = p_target_mv_id;
+    SELECT count(*), COALESCE(SUM(p.approved_max_occupancy), 0)
+    INTO v_approved_profiles, v_sum_max_occ
+    FROM casms_core.ship_model_cabin_profile p
+    JOIN casms_core.cabin_type ct ON ct.id = p.default_cabin_type_id
+    WHERE p.model_version_id = p_target_mv_id
+      AND p.approval_status = 'APPROVED'
+      AND ct.status = 'ACTIVE'
+      AND p.approved_min_occupancy IS NOT NULL
+      AND p.approved_max_occupancy IS NOT NULL
+      AND p.approved_min_occupancy = ct.min_occupancy
+      AND p.approved_max_occupancy = ct.max_occupancy;
+
+    IF v_model_cabins = 0 OR v_approved_profiles <> v_model_cabins THEN
+        RAISE EXCEPTION 'CABIN_PROFILE_UNAPPROVED' USING ERRCODE = '23514';
+    END IF;
+    IF p_target_capacity > v_sum_max_occ THEN
+        RAISE EXCEPTION 'CAPACITY_EXCEEDS_STANDARD_MODEL' USING ERRCODE = '23514';
+    END IF;
+
+    -- Dependency guards inside atomic DB transaction
+    IF EXISTS (SELECT 1 FROM casms_core.cruise WHERE ship_id = p_ship_id AND status IN ('DRAFT','PENDING_APPROVAL','APPROVED','IN_PROGRESS')) THEN
+        RAISE EXCEPTION 'COMMITTED_OR_DRAFT_CRUISE_BLOCKER' USING ERRCODE = '23514';
+    END IF;
+    IF EXISTS (SELECT 1 FROM casms_core.fleet_maintenance_block WHERE ship_id = p_ship_id AND status = 'SCHEDULED' AND ends_at > now()) THEN
+        RAISE EXCEPTION 'ACTIVE_MAINTENANCE_BLOCKER' USING ERRCODE = '23514';
+    END IF;
+    IF EXISTS (SELECT 1 FROM casms_core.pos_placement WHERE ship_id = p_ship_id AND released_at IS NULL) THEN
+        RAISE EXCEPTION 'ACTIVE_POS_PLACEMENT_BLOCKER' USING ERRCODE = '23514';
+    END IF;
+    IF EXISTS (SELECT 1 FROM casms_core.offering_placement WHERE ship_id = p_ship_id AND ship_area_id IS NOT NULL AND status = 'ACTIVE') THEN
+        RAISE EXCEPTION 'ACTIVE_OFFERING_PLACEMENT_BLOCKER' USING ERRCODE = '23514';
+    END IF;
+    IF EXISTS (
+        SELECT 1 FROM casms_core.offline_session os
+        JOIN casms_core.cruise c ON c.id = os.cruise_id
+        WHERE c.ship_id = p_ship_id AND os.status = 'ACTIVE'
+    ) OR EXISTS (
+        SELECT 1 FROM casms_core.cruise_sync_state css
+        JOIN casms_core.cruise c ON c.id = css.cruise_id
+        WHERE c.ship_id = p_ship_id AND css.sync_status <> 'CLOSED'
+    ) THEN
+        RAISE EXCEPTION 'OFFLINE_SYNC_OR_SESSION_BLOCKER' USING ERRCODE = '23514';
+    END IF;
+    IF EXISTS (
+        SELECT 1 FROM casms_core.supplier_settlement ss
+        JOIN casms_core.cruise c ON c.id = ss.cruise_id
+        WHERE c.ship_id = p_ship_id AND ss.status NOT IN ('FINALIZED', 'PAID')
+    ) THEN
+        RAISE EXCEPTION 'OPEN_SETTLEMENT_BLOCKER' USING ERRCODE = '23514';
+    END IF;
+
+    PERFORM set_config('casms.authorized_ship_model_cutover', 'true', true);
+
+    -- 1. Transition old binding -> HISTORICAL and insert new CURRENT binding
+    UPDATE casms_core.ship_model_binding
+    SET binding_state = 'HISTORICAL', effective_to = now(), updated_by = p_actor_id, revision = revision + 1
+    WHERE ship_id = p_ship_id AND model_version_id = v_ship.model_version_id AND binding_state = 'CURRENT';
+
+    INSERT INTO casms_core.ship_model_binding(
+        ship_id, model_version_id, binding_state, effective_from, effective_to, cutover_reason, created_by, updated_by)
+    VALUES (p_ship_id, p_target_mv_id, 'CURRENT', now(), NULL, p_reason, p_actor_id, p_actor_id);
+
+    -- 2. Retire old generation cabins & areas (NEVER delete historical rows)
+    UPDATE casms_core.ship_cabin
+    SET status = 'INACTIVE', updated_by = p_actor_id
+    WHERE ship_id = p_ship_id AND model_version_id = v_ship.model_version_id AND status <> 'INACTIVE';
+    GET DIAGNOSTICS v_retired_cabins = ROW_COUNT;
+
+    UPDATE casms_core.ship_area
+    SET status = 'INACTIVE', updated_by = p_actor_id
+    WHERE ship_id = p_ship_id AND model_version_id = v_ship.model_version_id AND status <> 'INACTIVE';
+    GET DIAGNOSTICS v_retired_areas = ROW_COUNT;
+
+    -- 3. Update ship current pointer & operating capacity
+    UPDATE casms_core.ship
+    SET model_version_id = p_target_mv_id, operating_capacity = p_target_capacity, updated_by = p_actor_id
+    WHERE id = p_ship_id AND revision = p_expected_revision
+    RETURNING revision INTO v_new_rev;
+
+    -- 4. Materialize new generation areas & standardized physical cabins atomically
+    INSERT INTO casms_core.ship_area(ship_id, model_version_id, model_area_id, operating_capacity, updated_by)
+    SELECT p_ship_id, a.model_version_id, a.id, CASE WHEN a.capacity IS NOT NULL THEN least(a.capacity, p_target_capacity) END, p_actor_id
+    FROM casms_core.ship_model_area a
+    WHERE a.model_version_id = p_target_mv_id;
+    GET DIAGNOSTICS v_mat_areas = ROW_COUNT;
+
+    INSERT INTO casms_core.ship_cabin(
+        id, ship_id, model_version_id, deck_code, cabin_type_id, code, model_cabin_code, created_by, updated_by)
+    SELECT gen_random_uuid(), p_ship_id, p_target_mv_id, p.deck_code, p.default_cabin_type_id,
+           p.display_room_label, p.model_cabin_code, p_actor_id, p_actor_id
+    FROM casms_core.ship_model_cabin_profile p
+    WHERE p.model_version_id = p_target_mv_id AND p.approval_status = 'APPROVED'
+    ORDER BY p.deck_code ASC, p.display_room_label ASC, p.model_cabin_code ASC;
+    GET DIAGNOSTICS v_mat_cabins = ROW_COUNT;
+
+    PERFORM set_config('casms.authorized_ship_model_cutover', 'false', true);
+
+    RETURN QUERY SELECT v_ship.model_version_id, v_retired_cabins, v_retired_areas, v_mat_cabins, v_mat_areas, v_new_rev;
+END;
+$$;
+
+-- 8. Least-privilege runtime grants (FS-R02: NO direct INSERT/UPDATE/DELETE on ship_model_binding!)
 GRANT SELECT, INSERT, UPDATE ON casms_core.ship_model_cabin_profile TO casms_be01a_runtime;
-GRANT SELECT, INSERT, UPDATE, DELETE ON casms_core.ship_model_cabin_type_allowance TO casms_be01a_runtime;
-GRANT SELECT, INSERT, UPDATE ON casms_core.ship_model_binding TO casms_be01a_runtime;
+GRANT SELECT, INSERT, UPDATE, DELETE ON casms_core.ship_model_cabin_profile_allowed_type TO casms_be01a_runtime;
+GRANT SELECT ON casms_core.ship_model_binding TO casms_be01a_runtime;
+GRANT UPDATE (standard_eligibility) ON casms_core.ship_model_version TO casms_be01a_runtime;
+GRANT EXECUTE ON FUNCTION casms_core.execute_authorized_ship_model_cutover(uuid, uuid, integer, bigint, uuid, text) TO casms_be01a_runtime;

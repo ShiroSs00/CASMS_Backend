@@ -111,6 +111,14 @@ class FleetApi {
         return models.upsertCabinProfiles(actor, id, versionId, body);
     }
 
+    @PostMapping("/ship-models/{id}/versions/{versionId}/standard-eligibility")
+    StandardEligibilityView updateModelVersionStandardEligibility(@AuthenticationPrincipal CorePrincipal actor,
+                                                                  @PathVariable UUID id,
+                                                                  @PathVariable UUID versionId,
+                                                                  @RequestBody StandardEligibilityUpdateRequest body) {
+        return models.updateStandardEligibility(actor, id, versionId, body);
+    }
+
     @GetMapping("/ship-models/{id}/versions/{versionId}/asset")
     ResponseEntity<byte[]> modelVersionAsset(@AuthenticationPrincipal CorePrincipal actor,
                                              @PathVariable UUID id,

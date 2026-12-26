@@ -157,18 +157,22 @@ final class FleetDtos {
                               List<SupplierDashboard> items) {}
     record Page<T>(List<T> items, long total, int page, int size) {}
 
-    // --- FLEET-STANDARD-01: Model Cabin Profiles & Versioned Ship Model Cutover ---
+    // --- FLEET-STANDARD-01 / 01.1: Model Cabin Profiles, Eligibility & Versioned Ship Model Cutover ---
     record ModelCabinProfileView(UUID id, UUID modelVersionId, String deckCode, String modelCabinCode,
                                  UUID defaultCabinTypeId, String defaultCabinTypeCode, String defaultCabinTypeName,
                                  String displayRoomLabel, BigDecimal marketedAreaM2, int physicalBays,
                                  Integer approvedMinOccupancy, Integer approvedMaxOccupancy,
-                                 String approvalStatus, String provenance, long revision) {}
+                                 String approvalStatus, String provenance, long revision,
+                                 List<UUID> allowedCabinTypeIds) {}
     record ModelCabinProfileUpsertItem(String deckCode, String modelCabinCode, UUID defaultCabinTypeId,
                                        String displayRoomLabel, BigDecimal marketedAreaM2, Integer physicalBays,
                                        Integer approvedMinOccupancy, Integer approvedMaxOccupancy,
-                                       String approvalStatus, String provenance) {}
-    record ModelCabinProfileUpsertRequest(List<ModelCabinProfileUpsertItem> profiles,
-                                          List<UUID> allowedCabinTypeIds) {}
+                                       String approvalStatus, String provenance,
+                                       List<UUID> allowedCabinTypeIds) {}
+    record ModelCabinProfileUpsertRequest(List<ModelCabinProfileUpsertItem> profiles) {}
+    record StandardEligibilityUpdateRequest(String standardEligibility) {}
+    record StandardEligibilityView(UUID modelId, UUID modelVersionId, String standardEligibility,
+                                   int deckCount, int areaCount, int cabinCount, int approvedProfileCount) {}
     record ShipModelBindingHistoryEntry(UUID id, UUID shipId, UUID modelVersionId, String modelCode,
                                         int modelVersion, String bindingState, Instant effectiveFrom,
                                         Instant effectiveTo, String cutoverReason, long revision) {}

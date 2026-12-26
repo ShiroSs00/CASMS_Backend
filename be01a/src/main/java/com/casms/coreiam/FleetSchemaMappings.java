@@ -538,6 +538,8 @@ class ShipModelVersionMapping {
     private UUID createdBy;
     @Column(name = "created_at", nullable = false)
     private Instant createdAt;
+    @Column(name = "standard_eligibility", nullable = false, length = 32)
+    private String standardEligibility;
 
     protected ShipModelVersionMapping() {}
 }
@@ -585,12 +587,12 @@ class ShipModelCabinProfileMapping {
 }
 
 @Entity
-@Table(schema = "casms_core", name = "ship_model_cabin_type_allowance")
-@IdClass(ShipModelCabinTypeAllowanceMapping.Key.class)
-class ShipModelCabinTypeAllowanceMapping {
+@Table(schema = "casms_core", name = "ship_model_cabin_profile_allowed_type")
+@IdClass(ShipModelCabinProfileAllowedTypeMapping.Key.class)
+class ShipModelCabinProfileAllowedTypeMapping {
     @Id
-    @Column(name = "model_version_id", nullable = false)
-    private UUID modelVersionId;
+    @Column(name = "profile_id", nullable = false)
+    private UUID profileId;
     @Id
     @Column(name = "cabin_type_id", nullable = false)
     private UUID cabinTypeId;
@@ -601,22 +603,22 @@ class ShipModelCabinTypeAllowanceMapping {
     @Column(name = "created_at", nullable = false)
     private Instant createdAt;
 
-    protected ShipModelCabinTypeAllowanceMapping() {}
+    protected ShipModelCabinProfileAllowedTypeMapping() {}
 
     public static class Key implements Serializable {
-        public UUID modelVersionId;
+        public UUID profileId;
         public UUID cabinTypeId;
 
         @Override
         public boolean equals(Object other) {
             return other instanceof Key k
-                    && Objects.equals(modelVersionId, k.modelVersionId)
+                    && Objects.equals(profileId, k.profileId)
                     && Objects.equals(cabinTypeId, k.cabinTypeId);
         }
 
         @Override
         public int hashCode() {
-            return Objects.hash(modelVersionId, cabinTypeId);
+            return Objects.hash(profileId, cabinTypeId);
         }
     }
 }

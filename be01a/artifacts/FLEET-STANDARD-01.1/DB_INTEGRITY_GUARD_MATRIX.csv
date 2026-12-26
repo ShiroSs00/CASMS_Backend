@@ -1,0 +1,11 @@
+guard_id,object_name,guard_mechanism,attack_or_invalid_action,expected_sqlstate_or_http,expected_error,verified_in_test
+FS-R02-G1,casms_core.ship_model_binding,REVOKE INSERT/UPDATE/DELETE from casms_be01a_runtime,Direct UPDATE ship_model_binding as runtime role,42501,permission denied for table ship_model_binding,PostgresFleetStandard01Test
+FS-R02-G2,casms_core.ship_model_binding,REVOKE INSERT/UPDATE/DELETE from casms_be01a_runtime,Direct INSERT ship_model_binding as runtime role,42501,permission denied for table ship_model_binding,PostgresFleetStandard01Test
+FS-R02-G3,casms_core.guard_ship(),current_user = 'casms_be01a_ddl' AND GUC check,Runtime sets SET LOCAL casms.authorized_ship_model_cutover='true' then UPDATE ship.model_version_id,23514,Ship identity and model binding are immutable,PostgresFleetStandard01Test
+FS-R02-G4,casms_core.execute_authorized_ship_model_cutover(),SECURITY DEFINER (owner casms_be01a_ddl) actor role check,Call function with SHIP_MANAGER actor_id,42501,CUTOVER_UNAUTHORIZED_ACTOR,PostgresFleetStandard01Test
+FS-R03-G1,casms_core.guard_model_version(),Allowlist standard_eligibility only on ACTIVE version,Structural mutation on ACTIVE model version,23514,Published or invalid model structure cannot change,PostgresFleetTest
+FS-R04-G1,casms_core.ship_model_cabin_profile,CHECK ship_model_cabin_profile_approved_occ_check,APPROVED profile with NULL min/max occupancy,422 / 23514,OCCUPANCY_REQUIRED_FOR_APPROVAL,PostgresFleetStandard01Test
+FS-R04-G2,FleetModels.upsertCabinProfiles() + execute_authorized_ship_model_cutover(),Occupancy parity with cabin_type,APPROVED profile max_occ=4 vs cabin_type max_occ=2,422,OCCUPANCY_MISMATCH_WITH_CABIN_TYPE,PostgresFleetStandard01Test
+FS-R06-G1,CruisePlanningService.updateShipCabin(),Generation state check,PATCH /api/ships/{id}/cabins/{oldCabinId} on HISTORICAL cabin,409,HISTORICAL_CABIN_IMMUTABLE,PostgresFleetStandard01Test
+FS-R06-G2,casms_core.guard_ship_cabin(),BEFORE UPDATE trigger,Direct SQL UPDATE on HISTORICAL generation ship_cabin,23514,HISTORICAL_GENERATION_IMMUTABLE,PostgresFleetStandard01Test
+FS-R06-G3,casms_core.guard_ship_area(),BEFORE UPDATE trigger,Direct SQL UPDATE on HISTORICAL generation ship_area,23514,HISTORICAL_GENERATION_IMMUTABLE,V46 trigger + cutover tests
