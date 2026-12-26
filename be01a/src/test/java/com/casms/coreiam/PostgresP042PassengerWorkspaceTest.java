@@ -403,9 +403,14 @@ class PostgresP042PassengerWorkspaceTest {
         assertThat(mapR.path("assetAvailability").asText()).isEqualTo("PASSENGER_SAFE_ASSET_PENDING");
         assertThat(sendRawBytes("GET", "/api/passenger/me/trips/" + bookingId + "/ship-map/asset", actorA).statusCode()).isEqualTo(409);
 
-        // Verify P041-R07 Resend throttling: 1st OTP already sent during provisioning, 2nd & 3rd succeed (200), 4th -> 429!
+        // Verify IAM-R02 / P041-R07 Resend throttling: 3 sends per 15m (respecting 60s cooldown), 4th -> 429!
+        Instant baseClock = clock.now();
         expect("POST", "/api/auth/activate-passenger/resend", null, Map.of("phone", phoneNew), 200);
+        clock.setFixed(baseClock.plusSeconds(61));
         expect("POST", "/api/auth/activate-passenger/resend", null, Map.of("phone", phoneNew), 200);
+        clock.setFixed(baseClock.plusSeconds(122));
+        expect("POST", "/api/auth/activate-passenger/resend", null, Map.of("phone", phoneNew), 200);
+        clock.setFixed(baseClock.plusSeconds(183));
         var throttled = sendRaw("POST", "/api/auth/activate-passenger/resend", null, Map.of(), Map.of("phone", phoneNew));
         assertThat(throttled.statusCode()).isEqualTo(429);
     }

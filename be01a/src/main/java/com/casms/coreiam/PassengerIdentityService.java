@@ -1,6 +1,7 @@
 package com.casms.coreiam;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.annotation.PreDestroy;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
@@ -21,6 +22,11 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import org.slf4j.Logger;
@@ -34,7 +40,6 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
-import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 import static com.casms.coreiam.CatalogStore.error;
@@ -46,6 +51,11 @@ import static org.springframework.http.HttpStatus.*;
 class PassengerIdentityService {
     private static final Logger log = LoggerFactory.getLogger(PassengerIdentityService.class);
     private static final int MAX_EMAIL_RETRIES = 5;
+    private static final int STALE_PENDING_DELIVERY_SECONDS = 120;
+    private static final String ACTIVATION_GENERIC_MESSAGE =
+            "Nếu số điện thoại đủ điều kiện, hệ thống sẽ xử lý yêu cầu gửi mã xác minh.";
+    private static final String RECOVERY_GENERIC_MESSAGE =
+            "Nếu số điện thoại đủ điều kiện, hệ thống sẽ xử lý yêu cầu gửi mã khôi phục mật khẩu.";
 
     private final CatalogStore store;
     private final JdbcTemplate jdbc;
@@ -54,11 +64,21 @@ class PassengerIdentityService {
     private final BookingClock clock;
     private final PassengerNotificationTransport transport;
     private final ObjectMapper json;
+    private final TransactionTemplate tx;
     private final TransactionTemplate requiresNewTx;
     private final SecureRandom random = new SecureRandom();
     private final boolean demoSharedPasswordEnabled;
     private final String mobileAppDownloadUrl;
     private final byte[] otpHmacKey;
+    private final boolean otpAsyncDelivery;
+    private final int otpTtlMinutes;
+    private final int otpMaxAttempts;
+    private final int otpMaxSendsPerWindow;
+    private final int otpWindowMinutes;
+    private final int otpResendCooldownSeconds;
+    private final int otpMaxSourceSendsPerWindow;
+    private final ExecutorService otpDeliveryExecutor;
+    private final AtomicReference<Runnable> testActivationMutationHook = new AtomicReference<>(null);
 
     PassengerIdentityService(
             CatalogStore store,
@@ -71,7 +91,14 @@ class PassengerIdentityService {
             PlatformTransactionManager txManager,
             @Value("${coreiam.token-secret}") String tokenSecret,
             @Value("${coreiam.demo.allow-shared-passenger-password:false}") boolean demoSharedPasswordEnabled,
-            @Value("${coreiam.mobile.download-url:}") String mobileAppDownloadUrl) {
+            @Value("${coreiam.mobile.download-url:}") String mobileAppDownloadUrl,
+            @Value("${coreiam.otp.async-delivery:true}") boolean otpAsyncDelivery,
+            @Value("${coreiam.otp.ttl-minutes:10}") int otpTtlMinutes,
+            @Value("${coreiam.otp.max-attempts:5}") int otpMaxAttempts,
+            @Value("${coreiam.otp.max-sends-per-window:3}") int otpMaxSendsPerWindow,
+            @Value("${coreiam.otp.window-minutes:15}") int otpWindowMinutes,
+            @Value("${coreiam.otp.resend-cooldown-seconds:60}") int otpResendCooldownSeconds,
+            @Value("${coreiam.otp.max-source-sends-per-window:30}") int otpMaxSourceSendsPerWindow) {
         this.store = store;
         this.jdbc = jdbc;
         this.directory = directory;
@@ -79,11 +106,50 @@ class PassengerIdentityService {
         this.clock = clock;
         this.transport = transport;
         this.json = json;
+        this.tx = new TransactionTemplate(txManager);
+        this.tx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRED);
         this.requiresNewTx = new TransactionTemplate(txManager);
         this.requiresNewTx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
-        this.otpHmacKey = (tokenSecret == null ? "fallback-otp-hmac" : tokenSecret).getBytes(StandardCharsets.UTF_8);
+        if (tokenSecret == null || tokenSecret.isBlank()) {
+            throw new IllegalStateException("coreiam.token-secret must be configured for OTP HMAC");
+        }
+        this.otpHmacKey = deriveSubKey(tokenSecret.getBytes(StandardCharsets.UTF_8), "casms-otp-hmac-v1");
         this.demoSharedPasswordEnabled = demoSharedPasswordEnabled;
         this.mobileAppDownloadUrl = mobileAppDownloadUrl == null ? "" : mobileAppDownloadUrl.trim();
+        this.otpAsyncDelivery = otpAsyncDelivery;
+        this.otpTtlMinutes = Math.max(1, Math.min(30, otpTtlMinutes));
+        this.otpMaxAttempts = Math.max(1, Math.min(10, otpMaxAttempts));
+        this.otpMaxSendsPerWindow = Math.max(1, Math.min(10, otpMaxSendsPerWindow));
+        this.otpWindowMinutes = Math.max(1, Math.min(60, otpWindowMinutes));
+        this.otpResendCooldownSeconds = Math.max(0, Math.min(600, otpResendCooldownSeconds));
+        this.otpMaxSourceSendsPerWindow = Math.max(5, Math.min(200, otpMaxSourceSendsPerWindow));
+        this.otpDeliveryExecutor = new ThreadPoolExecutor(
+                2, 4, 30L, TimeUnit.SECONDS,
+                new ArrayBlockingQueue<>(256),
+                r -> {
+                    Thread t = new Thread(r, "casms-otp-delivery");
+                    t.setDaemon(true);
+                    return t;
+                });
+    }
+
+    @PreDestroy
+    void shutdownOtpExecutor() {
+        otpDeliveryExecutor.shutdownNow();
+    }
+
+    void setTestActivationMutationHook(Runnable hook) {
+        testActivationMutationHook.set(hook);
+    }
+
+    private static byte[] deriveSubKey(byte[] master, String label) {
+        try {
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(master, "HmacSHA256"));
+            return mac.doFinal(label.getBytes(StandardCharsets.UTF_8));
+        } catch (Exception ex) {
+            throw new IllegalStateException(ex);
+        }
     }
 
     // --- 1. Passenger Phone Registration ---
@@ -180,92 +246,148 @@ class PassengerIdentityService {
         return getMyProfile(actor);
     }
 
-    // --- 3. Auto-Provisioned Passenger Activation (Independent Phone OTP + Password Setup) ---
+    // --- 3. Auto-Provisioned Passenger Activation (Independent Phone OTP + Password Setup, Atomic Single-TX) ---
 
-    @Transactional
     void activatePassengerAccount(PassengerActivationRequest req) {
         if (req == null) throw error(BAD_REQUEST);
         String phone = PhoneNormalizer.normalizeRequired(req.phone());
         validatePasswordPolicy(req.password());
+        if (req.otpCode() == null || req.otpCode().isBlank()) throw error(BAD_REQUEST);
+        String encodedPassword = encoder.encode(req.password());
 
-        jdbc.queryForObject("SELECT pg_advisory_xact_lock(hashtextextended('casms-phone:' || ?, 0))",
-                Object.class, phone);
+        HttpStatus outcome = tx.execute(status -> {
+            // Consistent lock order: canonical phone advisory lock -> app_user row lock -> challenge row lock
+            jdbc.queryForObject("SELECT pg_advisory_xact_lock(hashtextextended('casms-phone:' || ?, 0))",
+                    Object.class, phone);
 
-        var acct = directory.byNormalizedPhone(phone);
-        if (acct == null || acct.role() != PASSENGER || !"PENDING".equals(acct.status())) {
-            throw error(BAD_REQUEST);
+            var acct = directory.byNormalizedPhone(phone);
+            if (acct == null || acct.role() != PASSENGER || !"PENDING".equals(acct.status())) {
+                return BAD_REQUEST;
+            }
+            if (jdbc.update("UPDATE casms_core.app_user SET auth_version = auth_version WHERE id = ?", acct.id()) != 1) {
+                return BAD_REQUEST;
+            }
+            acct = directory.byId(acct.id());
+            if (acct == null || acct.role() != PASSENGER || !"PENDING".equals(acct.status())
+                    || !phone.equals(acct.normalizedPhone())) {
+                return BAD_REQUEST;
+            }
+
+            UUID userId = acct.id();
+            long authVersion = acct.authVersion();
+            return verifyAndConsumeInCurrentTx(userId, "ACTIVATION_VERIFY", null, phone, authVersion, req.otpCode(), () -> {
+                Runnable hook = testActivationMutationHook.get();
+                if (hook != null) {
+                    hook.run();
+                }
+                Instant now = clock.now();
+                int updated = jdbc.update("""
+                        UPDATE casms_core.app_user
+                        SET password_hash = ?, status = 'ACTIVE', phone_verified = true, phone_verified_at = ?
+                        WHERE id = ? AND role = 'PASSENGER' AND status = 'PENDING'
+                        """, encodedPassword, Timestamp.from(now), userId);
+                if (updated != 1) {
+                    throw new IllegalStateException("Expected exactly 1 PENDING PASSENGER account update");
+                }
+                // Clean up any legacy PASSENGER_AUTO_PROVISION marker rows
+                jdbc.update("DELETE FROM casms_core.user_invite WHERE user_id = ?", userId);
+                // Revoke any other pending activation challenges
+                jdbc.update("""
+                        UPDATE casms_core.identity_verification_challenge
+                        SET status = 'REVOKED'
+                        WHERE user_id = ? AND purpose = 'ACTIVATION_VERIFY' AND status IN ('PENDING_DELIVERY', 'ACTIVE')
+                        """, userId);
+                // Activate ONLY eligible AUTO_PROVISIONED links belonging to CONFIRMED bookings
+                jdbc.update("""
+                        UPDATE casms_core.booking_passenger_account_link l
+                        SET link_status = 'ACTIVE', verified_at = ?, updated_at = ?
+                        FROM casms_core.booking b
+                        WHERE l.booking_id = b.id
+                          AND b.booking_status = 'CONFIRMED'
+                          AND l.linked_user_id = ?
+                          AND l.link_kind = 'AUTO_PROVISIONED'
+                          AND l.link_status = 'PENDING_VERIFICATION'
+                        """, Timestamp.from(now), Timestamp.from(now), userId);
+            });
+        });
+
+        if (outcome != null) {
+            throw error(outcome);
         }
-
-        verifyAndConsumeOtp(acct.id(), "ACTIVATION_VERIFY", null, req.otpCode());
-
-        // Clean up any pending user_invite rows and activate account atomically
-        jdbc.update("DELETE FROM casms_core.user_invite WHERE user_id = ?", acct.id());
-        Instant now = clock.now();
-        jdbc.update("""
-                UPDATE casms_core.app_user
-                SET password_hash = ?, status = 'ACTIVE', phone_verified = true, phone_verified_at = ?
-                WHERE id = ? AND status = 'PENDING'
-                """, encoder.encode(req.password()), Timestamp.from(now), acct.id());
-
-        // Activate AUTO_PROVISIONED booking links for this verified passenger
-        jdbc.update("""
-                UPDATE casms_core.booking_passenger_account_link
-                SET link_status = 'ACTIVE', verified_at = ?, updated_at = ?
-                WHERE linked_user_id = ? AND link_kind = 'AUTO_PROVISIONED' AND link_status = 'PENDING_VERIFICATION'
-                """, Timestamp.from(now), Timestamp.from(now), acct.id());
     }
 
-    // P041-R02: Resend activation OTP for PENDING auto-provisioned passenger accounts (generic response, throttled!)
-    @Transactional
+    // IAM-R02: Unified first-request & resend activation OTP endpoint (generic 200, uniform rate-limit, 3-phase delivery)
     GenericRecoveryResponse resendPassengerActivation(ForgotPasswordRequest req) {
-        if (req == null) throw error(BAD_REQUEST);
-        String phone = PhoneNormalizer.normalizeRequired(req.phone());
-        var acct = directory.byNormalizedPhone(phone);
-        if (acct != null && acct.role() == PASSENGER && "PENDING".equals(acct.status())) {
-            try {
-                issueOtpChallenge(acct.id(), "ACTIVATION_VERIFY", null, "PHONE_OTP", phone);
-            } catch (PassengerNotificationTransport.ProviderNotConfiguredException ex) {
-                log.warn("Activation resend OTP skipped (provider not configured) for userId={}", acct.id());
-            }
-        }
-        return new GenericRecoveryResponse(true,
-                "If a pending passenger account matches this phone number, a fresh activation code has been dispatched.");
+        return resendPassengerActivation(req, null);
     }
 
-    // --- 4. Forgot Password & Reset Password (Generic Response, Zero Enumeration, Auth Version Bump) ---
+    GenericRecoveryResponse resendPassengerActivation(ForgotPasswordRequest req, String sourceKey) {
+        if (req == null) throw error(BAD_REQUEST);
+        String phone = PhoneNormalizer.normalizeRequired(req.phone());
+        requestSelfServiceOtp(phone, sourceKey, "ACTIVATION_VERIFY", "PENDING");
+        return new GenericRecoveryResponse(true, ACTIVATION_GENERIC_MESSAGE);
+    }
 
-    @Transactional
+    // --- 4. Forgot Password & Reset Password (Generic Response, Zero Enumeration, Atomic Single-TX) ---
+
     GenericRecoveryResponse requestPasswordRecovery(ForgotPasswordRequest req) {
-        if (req == null) throw error(BAD_REQUEST);
-        String phone = PhoneNormalizer.normalizeRequired(req.phone());
-        var acct = directory.byNormalizedPhone(phone);
-        if (acct != null && acct.role() == PASSENGER && "ACTIVE".equals(acct.status())) {
-            try {
-                issueOtpChallenge(acct.id(), "PASSWORD_RECOVERY", null, "PHONE_OTP", phone);
-            } catch (PassengerNotificationTransport.ProviderNotConfiguredException ex) {
-                log.warn("Password recovery OTP skipped (provider not configured) for userId={}", acct.id());
-            }
-        }
-        return new GenericRecoveryResponse(true,
-                "If an active passenger account matches this phone number, a verification code has been dispatched.");
+        return requestPasswordRecovery(req, null);
     }
 
-    @Transactional
+    GenericRecoveryResponse requestPasswordRecovery(ForgotPasswordRequest req, String sourceKey) {
+        if (req == null) throw error(BAD_REQUEST);
+        String phone = PhoneNormalizer.normalizeRequired(req.phone());
+        requestSelfServiceOtp(phone, sourceKey, "PASSWORD_RECOVERY", "ACTIVE");
+        return new GenericRecoveryResponse(true, RECOVERY_GENERIC_MESSAGE);
+    }
+
     void resetPassword(ResetPasswordRequest req) {
         if (req == null) throw error(BAD_REQUEST);
         String phone = PhoneNormalizer.normalizeRequired(req.phone());
         validatePasswordPolicy(req.newPassword());
+        if (req.code() == null || req.code().isBlank()) throw error(BAD_REQUEST);
+        String encodedPassword = encoder.encode(req.newPassword());
 
-        var acct = directory.byNormalizedPhone(phone);
-        if (acct == null || acct.role() != PASSENGER || !"ACTIVE".equals(acct.status())) {
-            throw error(BAD_REQUEST);
+        HttpStatus outcome = tx.execute(status -> {
+            jdbc.queryForObject("SELECT pg_advisory_xact_lock(hashtextextended('casms-phone:' || ?, 0))",
+                    Object.class, phone);
+
+            var acct = directory.byNormalizedPhone(phone);
+            if (acct == null || acct.role() != PASSENGER || !"ACTIVE".equals(acct.status())) {
+                return BAD_REQUEST;
+            }
+            if (jdbc.update("UPDATE casms_core.app_user SET auth_version = auth_version WHERE id = ?", acct.id()) != 1) {
+                return BAD_REQUEST;
+            }
+            acct = directory.byId(acct.id());
+            if (acct == null || acct.role() != PASSENGER || !"ACTIVE".equals(acct.status())
+                    || !phone.equals(acct.normalizedPhone())) {
+                return BAD_REQUEST;
+            }
+
+            UUID userId = acct.id();
+            long authVersion = acct.authVersion();
+            return verifyAndConsumeInCurrentTx(userId, "PASSWORD_RECOVERY", null, phone, authVersion, req.code(), () -> {
+                // Updating password_hash fires bump_account_version() trigger -> invalidates all old JWTs!
+                int updated = jdbc.update("""
+                        UPDATE casms_core.app_user
+                        SET password_hash = ?
+                        WHERE id = ? AND role = 'PASSENGER' AND status = 'ACTIVE'
+                        """, encodedPassword, userId);
+                if (updated != 1) {
+                    throw new IllegalStateException("Expected exactly 1 ACTIVE PASSENGER password update");
+                }
+                jdbc.update("""
+                        UPDATE casms_core.identity_verification_challenge
+                        SET status = 'REVOKED'
+                        WHERE user_id = ? AND purpose = 'PASSWORD_RECOVERY' AND status IN ('PENDING_DELIVERY', 'ACTIVE')
+                        """, userId);
+            });
+        });
+
+        if (outcome != null) {
+            throw error(outcome);
         }
-
-        verifyAndConsumeOtp(acct.id(), "PASSWORD_RECOVERY", null, req.code());
-
-        // Updating password_hash fires bump_account_version() trigger -> invalidates all old JWTs!
-        jdbc.update("UPDATE casms_core.app_user SET password_hash = ? WHERE id = ? AND status = 'ACTIVE'",
-                encoder.encode(req.newPassword()), acct.id());
     }
 
     // --- 5. Existing Account Booking Association & Historical Trip Claim ---
@@ -334,88 +456,119 @@ class PassengerIdentityService {
         }
 
         try {
-            var ch = issueOtpChallenge(actor.id(), "BOOKING_CLAIM", targetPassengerId, "PHONE_OTP", acct.normalizedPhone());
+            var ch = issueAndDeliverSynchronously(actor.id(), "BOOKING_CLAIM", targetPassengerId,
+                    "PHONE_OTP", acct.normalizedPhone(), "ACTIVE");
             return new ClaimRequestResponse(ch.challengeId(), PhoneNormalizer.maskPhone(acct.normalizedPhone()), ch.expiresAt());
-        } catch (PassengerNotificationTransport.ProviderNotConfiguredException ex) {
+        } catch (PassengerNotificationTransport.ProviderNotConfiguredException
+                 | PassengerNotificationTransport.DeliveryFailedException ex) {
             throw error(SERVICE_UNAVAILABLE);
         }
     }
 
-    @Transactional
     ClaimVerifyResponse verifyBookingClaim(CorePrincipal actor, ClaimVerifyRequest req) {
         store.authorize(actor, PASSENGER);
-        if (req == null || req.bookingPassengerId() == null) throw error(BAD_REQUEST);
-        var acct = directory.byId(actor.id());
-        if (acct == null || acct.normalizedPhone() == null) throw error(CONFLICT);
-
-        // Serialize concurrent claim verifications for the same booking_passenger
-        jdbc.queryForObject("SELECT pg_advisory_xact_lock(hashtextextended('casms-claim:' || ?, 0))",
-                Object.class, req.bookingPassengerId().toString());
-
-        verifyAndConsumeOtp(actor.id(), "BOOKING_CLAIM", req.bookingPassengerId(), req.otpCode());
-
-        var pax = store.one("""
-                SELECT bp.id, bp.booking_id, b.cruise_id, bp.contact_phone
-                FROM casms_core.booking_passenger bp
-                JOIN casms_core.booking b ON b.id = bp.booking_id
-                WHERE bp.id = ? AND b.booking_status = 'CONFIRMED'
-                """, req.bookingPassengerId());
-        UUID bookingId = uuid(pax, "booking_id");
-        UUID cruiseId = uuid(pax, "cruise_id");
-        Instant now = clock.now();
-
-        // Mark phone verified on account once passenger proves OTP possession
-        jdbc.update("""
-                UPDATE casms_core.app_user
-                SET phone_verified = true, phone_verified_at = COALESCE(phone_verified_at, ?)
-                WHERE id = ?
-                """, Timestamp.from(now), actor.id());
-
-        var links = jdbc.queryForList("""
-                SELECT id, linked_user_id, link_kind, link_status
-                FROM casms_core.booking_passenger_account_link
-                WHERE booking_passenger_id = ? AND link_status IN ('PENDING_VERIFICATION','ACTIVE')
-                FOR UPDATE
-                """, req.bookingPassengerId());
-        String linkKind;
-        if (!links.isEmpty()) {
-            var existing = links.getFirst();
-            UUID linkedUser = uuid(existing, "linked_user_id");
-            if (linkedUser != null && !linkedUser.equals(actor.id())) {
-                throw error(CONFLICT);
-            }
-            linkKind = string(existing, "link_kind");
-            jdbc.update("""
-                    UPDATE casms_core.booking_passenger_account_link
-                    SET link_status = 'ACTIVE', provisioning_status = 'ALREADY_EXISTS',
-                        verified_at = ?, updated_at = ?
-                    WHERE id = ?
-                    """, Timestamp.from(now), Timestamp.from(now), uuid(existing, "id"));
-        } else {
-            linkKind = "CLAIMED_HISTORICAL";
-            jdbc.update("""
-                    INSERT INTO casms_core.booking_passenger_account_link(
-                        id, booking_id, booking_passenger_id, cruise_id, linked_user_id,
-                        normalized_phone_snapshot, link_kind, link_status, provisioning_status,
-                        provenance, verified_at, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, 'CLAIMED_HISTORICAL', 'ACTIVE', 'ALREADY_EXISTS',
-                            'HISTORICAL_CLAIM', ?, ?, ?)
-                    """, UUID.randomUUID(), bookingId, req.bookingPassengerId(), cruiseId, actor.id(),
-                    acct.normalizedPhone(), Timestamp.from(now), Timestamp.from(now), Timestamp.from(now));
+        if (req == null || req.bookingPassengerId() == null || req.otpCode() == null || req.otpCode().isBlank()) {
+            throw error(BAD_REQUEST);
         }
 
-        return new ClaimVerifyResponse(req.bookingPassengerId(), bookingId, linkKind, "ACTIVE", now);
+        var responseHolder = new AtomicReference<ClaimVerifyResponse>();
+        HttpStatus outcome = tx.execute(status -> {
+            var acct = directory.byId(actor.id());
+            if (acct == null || acct.role() != PASSENGER || !"ACTIVE".equals(acct.status()) || acct.normalizedPhone() == null) {
+                return CONFLICT;
+            }
+            String phone = acct.normalizedPhone();
+            // Consistent lock order: canonical phone -> claim target -> app_user row
+            jdbc.queryForObject("SELECT pg_advisory_xact_lock(hashtextextended('casms-phone:' || ?, 0))",
+                    Object.class, phone);
+            jdbc.queryForObject("SELECT pg_advisory_xact_lock(hashtextextended('casms-claim:' || ?, 0))",
+                    Object.class, req.bookingPassengerId().toString());
+            if (jdbc.update("UPDATE casms_core.app_user SET auth_version = auth_version WHERE id = ?", actor.id()) != 1) {
+                return CONFLICT;
+            }
+            acct = directory.byId(actor.id());
+            if (acct == null || !"ACTIVE".equals(acct.status()) || !phone.equals(acct.normalizedPhone())) {
+                return CONFLICT;
+            }
+
+            return verifyAndConsumeInCurrentTx(actor.id(), "BOOKING_CLAIM", req.bookingPassengerId(),
+                    phone, acct.authVersion(), req.otpCode(), () -> {
+                        var pax = store.one("""
+                                SELECT bp.id, bp.booking_id, b.cruise_id, bp.contact_phone
+                                FROM casms_core.booking_passenger bp
+                                JOIN casms_core.booking b ON b.id = bp.booking_id
+                                WHERE bp.id = ? AND b.booking_status = 'CONFIRMED'
+                                """, req.bookingPassengerId());
+                        UUID bookingId = uuid(pax, "booking_id");
+                        UUID cruiseId = uuid(pax, "cruise_id");
+                        Instant now = clock.now();
+
+                        // Mark phone verified on account once passenger proves OTP possession
+                        jdbc.update("""
+                                UPDATE casms_core.app_user
+                                SET phone_verified = true, phone_verified_at = COALESCE(phone_verified_at, ?)
+                                WHERE id = ? AND status = 'ACTIVE'
+                                """, Timestamp.from(now), actor.id());
+
+                        var links = jdbc.queryForList("""
+                                SELECT id, linked_user_id, link_kind, link_status
+                                FROM casms_core.booking_passenger_account_link
+                                WHERE booking_passenger_id = ? AND link_status IN ('PENDING_VERIFICATION','ACTIVE')
+                                FOR UPDATE
+                                """, req.bookingPassengerId());
+                        String linkKind;
+                        if (!links.isEmpty()) {
+                            var existing = links.getFirst();
+                            UUID linkedUser = uuid(existing, "linked_user_id");
+                            if (linkedUser != null && !linkedUser.equals(actor.id())) {
+                                throw error(CONFLICT);
+                            }
+                            linkKind = string(existing, "link_kind");
+                            jdbc.update("""
+                                    UPDATE casms_core.booking_passenger_account_link
+                                    SET link_status = 'ACTIVE', provisioning_status = 'ALREADY_EXISTS',
+                                        verified_at = ?, updated_at = ?
+                                    WHERE id = ?
+                                    """, Timestamp.from(now), Timestamp.from(now), uuid(existing, "id"));
+                        } else {
+                            linkKind = "CLAIMED_HISTORICAL";
+                            jdbc.update("""
+                                    INSERT INTO casms_core.booking_passenger_account_link(
+                                        id, booking_id, booking_passenger_id, cruise_id, linked_user_id,
+                                        normalized_phone_snapshot, link_kind, link_status, provisioning_status,
+                                        provenance, verified_at, created_at, updated_at)
+                                    VALUES (?, ?, ?, ?, ?, ?, 'CLAIMED_HISTORICAL', 'ACTIVE', 'ALREADY_EXISTS',
+                                            'HISTORICAL_CLAIM', ?, ?, ?)
+                                    """, UUID.randomUUID(), bookingId, req.bookingPassengerId(), cruiseId, actor.id(),
+                                    phone, Timestamp.from(now), Timestamp.from(now), Timestamp.from(now));
+                        }
+                        responseHolder.set(new ClaimVerifyResponse(req.bookingPassengerId(), bookingId, linkKind, "ACTIVE", now));
+                    });
+        });
+
+        if (outcome != null) {
+            throw error(outcome);
+        }
+        return responseHolder.get();
     }
 
     // --- 6. Post-Payment Durable Provisioning & Email Outbox Execution (P04.1-05, P04.1-07) ---
 
+    private record PendingClaimDispatch(UUID userId, UUID paxId, String normPhone) {}
+    private record ProvisioningTxResult(BookingProvisioningStatusView status, List<PendingClaimDispatch> claimDispatches) {}
+
     void processProvisioningTaskSafe(UUID bookingId) {
+        ProvisioningTxResult res;
         try {
             // P041-R08: Explicit TransactionTemplate(REQUIRES_NEW) avoids Spring self-invocation proxy bypass!
-            requiresNewTx.execute(st -> processProvisioningForBookingInternal(bookingId));
+            res = requiresNewTx.execute(st -> processProvisioningForBookingInternal(bookingId));
         } catch (Exception ex) {
             log.warn("Post-payment provisioning deferred for retry on bookingId={}: {}", bookingId, ex.getMessage());
             markTaskRetryable(bookingId, ex.getMessage());
+            return;
+        }
+        if (res != null) {
+            dispatchClaimOtpsIsolated(res.claimDispatches());
         }
     }
 
@@ -430,10 +583,27 @@ class PassengerIdentityService {
     }
 
     BookingProvisioningStatusView processProvisioningForBooking(UUID bookingId) {
-        return requiresNewTx.execute(st -> processProvisioningForBookingInternal(bookingId));
+        ProvisioningTxResult res = requiresNewTx.execute(st -> processProvisioningForBookingInternal(bookingId));
+        if (res != null) {
+            dispatchClaimOtpsIsolated(res.claimDispatches());
+            return res.status();
+        }
+        return loadProvisioningStatus(bookingId);
     }
 
-    private BookingProvisioningStatusView processProvisioningForBookingInternal(UUID bookingId) {
+    private void dispatchClaimOtpsIsolated(List<PendingClaimDispatch> dispatches) {
+        if (dispatches == null || dispatches.isEmpty()) return;
+        for (var d : dispatches) {
+            try {
+                issueAndDeliverSynchronously(d.userId(), "BOOKING_CLAIM", d.paxId(), "PHONE_OTP", d.normPhone(), "ACTIVE");
+            } catch (RuntimeException ex) {
+                // IAM-R02-10: Isolate all OTP provider/throttle errors from booking & payment confirmation
+                log.warn("BOOKING_CLAIM OTP deferred ({}) for userId={}", ex.getClass().getSimpleName(), d.userId());
+            }
+        }
+    }
+
+    private ProvisioningTxResult processProvisioningForBookingInternal(UUID bookingId) {
         jdbc.queryForObject("SELECT pg_advisory_xact_lock(hashtextextended('casms-prov:' || ?, 0))",
                 Object.class, bookingId.toString());
 
@@ -469,6 +639,7 @@ class PassengerIdentityService {
                 """, bookingId);
 
         List<Map<String, Object>> emailSummaryPassengers = new ArrayList<>();
+        List<PendingClaimDispatch> claimDispatches = new ArrayList<>();
         Set<UUID> claimedUsersInBooking = new HashSet<>();
         LocalDate departureDate = ((Timestamp) b.get("departure_at")).toInstant()
                 .atZone(ZoneId.of("Asia/Ho_Chi_Minh")).toLocalDate();
@@ -591,7 +762,7 @@ class PassengerIdentityService {
                         continue;
                     }
                 }
-                // Valid existing PASSENGER -> create PENDING_VERIFICATION link & dispatch BOOKING_CLAIM OTP
+                // Valid existing PASSENGER -> create PENDING_VERIFICATION link & defer BOOKING_CLAIM OTP outside payment TX
                 jdbc.update("""
                         INSERT INTO casms_core.booking_passenger_account_link(
                             id, booking_id, booking_passenger_id, cruise_id, linked_user_id,
@@ -601,34 +772,23 @@ class PassengerIdentityService {
                                 'PAYMENT_CONFIRMATION', ?, ?)
                         """, UUID.randomUUID(), bookingId, paxId, cruiseId, existingUser.id(), normPhone,
                         Timestamp.from(now), Timestamp.from(now));
-                try {
-                    issueOtpChallenge(existingUser.id(), "BOOKING_CLAIM", paxId, "PHONE_OTP", normPhone);
-                } catch (PassengerNotificationTransport.ProviderNotConfiguredException ex) {
-                    log.warn("BOOKING_CLAIM OTP deferred (provider not configured) for userId={}", existingUser.id());
+                if ("ACTIVE".equals(existingUser.status())) {
+                    claimDispatches.add(new PendingClaimDispatch(existingUser.id(), paxId, normPhone));
                 }
                 emailSummaryPassengers.add(sanitizedEmailPassenger(fullName, normPhone, "ALREADY_EXISTS"));
             } else {
-                // Case 4: Brand-New Passenger Account (PENDING, reusable user_invite + independent phone OTP)
+                // Case 4: Brand-New Passenger Account (PENDING, password_hash NULL; passenger requests OTP on demand)
                 UUID newUserId = UUID.randomUUID();
-                // Production default: password_hash = NULL, status = 'PENDING' (demo shared password disabled by default!)
-                if (demoSharedPasswordEnabled) {
-                    // Explicit non-production demo opt-in only; never active by default
-                    jdbc.update("""
-                            INSERT INTO casms_core.app_user(id, username, password_hash, role, status, normalized_phone, phone_verified)
-                            VALUES (?, ?, ?, 'PASSENGER', 'PENDING', ?, false)
-                            """, newUserId, normPhone, null, normPhone);
-                } else {
-                    jdbc.update("""
-                            INSERT INTO casms_core.app_user(id, username, password_hash, role, status, normalized_phone, phone_verified)
-                            VALUES (?, ?, NULL, 'PASSENGER', 'PENDING', ?, false)
-                            """, newUserId, normPhone, normPhone);
-                }
+                jdbc.update("""
+                        INSERT INTO casms_core.app_user(id, username, password_hash, role, status, normalized_phone, phone_verified)
+                        VALUES (?, ?, NULL, 'PASSENGER', 'PENDING', ?, false)
+                        """, newUserId, normPhone, normPhone);
                 jdbc.update("""
                         INSERT INTO casms_core.passenger_profile(user_id, full_name, date_of_birth, nationality)
                         VALUES (?, ?, ?, ?)
                         """, newUserId, fullName, Date.valueOf(dob), nat);
 
-                // Reuse existing user_invite table with PASSENGER_AUTO_PROVISION purpose (blocks generic /api/auth/activate bypass!)
+                // Keep non-usable PASSENGER_AUTO_PROVISION marker for legacy compatibility (generic /api/auth/activate always 403 for PASSENGER)
                 String inviteSecret = randomUrlToken();
                 jdbc.update("INSERT INTO casms_core.user_invite(token_hash, user_id, expires_at, invite_purpose) VALUES (?, ?, ?, 'PASSENGER_AUTO_PROVISION')",
                         sha256Hex(inviteSecret), newUserId, Timestamp.from(now.plus(Duration.ofHours(24))));
@@ -644,11 +804,7 @@ class PassengerIdentityService {
                         """, UUID.randomUUID(), bookingId, paxId, cruiseId, newUserId, normPhone,
                         Timestamp.from(now), Timestamp.from(now));
 
-                try {
-                    issueOtpChallenge(newUserId, "ACTIVATION_VERIFY", null, "PHONE_OTP", normPhone);
-                } catch (PassengerNotificationTransport.ProviderNotConfiguredException ex) {
-                    log.warn("ACTIVATION_VERIFY OTP deferred (provider not configured) for userId={}", newUserId);
-                }
+                // IAM-R02: Do NOT call SMS gateway inline during payment confirmation; passenger requests OTP via self-service when ready.
                 emailSummaryPassengers.add(sanitizedEmailPassenger(fullName, normPhone, "PROVISIONED"));
             }
         }
@@ -697,13 +853,23 @@ class PassengerIdentityService {
                 WHERE booking_id = ?
                 """, Timestamp.from(now), Timestamp.from(now), bookingId);
 
-        return loadProvisioningStatus(bookingId);
+        return new ProvisioningTxResult(loadProvisioningStatus(bookingId), List.copyOf(claimDispatches));
     }
 
     @Scheduled(fixedDelayString = "${coreiam.notifications.retry-poll-ms:60000}")
     @Transactional
     void retryPendingOutboxAndProvisioning() {
         Instant now = clock.now();
+        // Prune expired OTP rate-limit events and fail stale PENDING_DELIVERY challenges
+        jdbc.update("DELETE FROM casms_core.otp_rate_limit_event WHERE expires_at <= ?", Timestamp.from(now));
+        jdbc.update("""
+                UPDATE casms_core.identity_verification_challenge
+                SET status = 'DELIVERY_FAILED',
+                    delivery_error = COALESCE(delivery_error, 'Delivery timed out / stale pending')
+                WHERE status = 'PENDING_DELIVERY'
+                  AND created_at <= ?
+                """, Timestamp.from(now.minusSeconds(STALE_PENDING_DELIVERY_SECONDS)));
+
         var tasks = jdbc.queryForList("""
                 SELECT booking_id FROM casms_core.passenger_provisioning_task
                 WHERE status IN ('PENDING','FAILED_RETRYABLE') AND attempt_count < 5
@@ -922,117 +1088,378 @@ class PassengerIdentityService {
     }
 
     private record IssuedChallenge(UUID challengeId, Instant expiresAt) {}
+    private record ReservedChallenge(UUID challengeId, UUID userId, String purpose, UUID targetRefId,
+                                     String channel, String destination, String expectedAccountStatus,
+                                     long accountAuthVersion, String plainOtp, Instant expiresAt) {}
 
-    private IssuedChallenge issueOtpChallenge(UUID userId, String purpose, UUID targetRefId,
-                                              String channel, String destination) {
-        Instant now = clock.now();
-        Instant windowStart = now.minus(Duration.ofMinutes(15));
-        // P041-R07: Enforce resend throttling (max 3 challenges/15m) & never let resend reset a recent LOCKED challenge!
-        Long lockedRecent = jdbc.queryForObject("""
-                SELECT count(*) FROM casms_core.identity_verification_challenge
-                WHERE user_id = ? AND purpose = ? AND status = 'LOCKED' AND created_at >= ?
-                """, Long.class, userId, purpose, Timestamp.from(windowStart));
-        if (lockedRecent != null && lockedRecent > 0) {
-            throw error(TOO_MANY_REQUESTS);
-        }
-        Long issuedRecent = jdbc.queryForObject("""
-                SELECT count(*) FROM casms_core.identity_verification_challenge
-                WHERE user_id = ? AND purpose = ? AND created_at >= ?
-                """, Long.class, userId, purpose, Timestamp.from(windowStart));
-        if (issuedRecent != null && issuedRecent >= 3) {
-            throw error(TOO_MANY_REQUESTS);
+    /**
+     * IAM-R02 uniform self-service OTP request (known & unknown phones share identical rate-limit & generic response).
+     * Phase 1 (TX1): enforce rate limit + reserve PENDING_DELIVERY if eligible.
+     * Phase 2 (outside TX, async in real mode): dispatch via OTP transport.
+     * Phase 3 (TX2): atomically promote to ACTIVE (superseding prior ACTIVE) or mark DELIVERY_FAILED.
+     */
+    private void requestSelfServiceOtp(String phone, String sourceKey, String purpose, String requiredStatus) {
+        ReservedChallenge reserved = requiresNewTx.execute(status -> {
+            Instant now = clock.now();
+            // Consistent lock order: canonical phone advisory lock first
+            jdbc.queryForObject("SELECT pg_advisory_xact_lock(hashtextextended('casms-phone:' || ?, 0))",
+                    Object.class, phone);
+
+            String phoneHash = hmacScope("PHONE", phone);
+            String sourceHash = (sourceKey == null || sourceKey.isBlank()) ? null : hmacScope("SOURCE", sourceKey);
+            enforceUniformRateLimitInTx(phoneHash, sourceHash, purpose, now);
+
+            var acct = directory.byNormalizedPhone(phone);
+            if (acct == null || acct.role() != PASSENGER || !requiredStatus.equals(acct.status())) {
+                return null;
+            }
+            if (jdbc.update("UPDATE casms_core.app_user SET auth_version = auth_version WHERE id = ?", acct.id()) != 1) {
+                return null;
+            }
+            acct = directory.byId(acct.id());
+            if (acct == null || acct.role() != PASSENGER || !requiredStatus.equals(acct.status())
+                    || !phone.equals(acct.normalizedPhone())) {
+                return null;
+            }
+
+            // Ensure resend never bypasses a recently LOCKED challenge for this user & purpose
+            Instant windowStart = now.minus(Duration.ofMinutes(otpWindowMinutes));
+            Long lockedRecent = jdbc.queryForObject("""
+                    SELECT count(*) FROM casms_core.identity_verification_challenge
+                    WHERE user_id = ? AND purpose = ? AND status = 'LOCKED' AND created_at >= ?
+                    """, Long.class, acct.id(), purpose, Timestamp.from(windowStart));
+            if (lockedRecent != null && lockedRecent > 0) {
+                throw error(TOO_MANY_REQUESTS);
+            }
+
+            return reserveChallengeRowInTx(acct.id(), purpose, null, "PHONE_OTP", phone,
+                    requiredStatus, acct.authVersion(), now);
+        });
+
+        if (reserved == null) {
+            return;
         }
 
-        Instant expiresAt = now.plus(Duration.ofMinutes(10));
-        // Expire any previous ACTIVE challenge for same (user, purpose, targetRefId)
-        if (targetRefId == null) {
-            jdbc.update("""
-                    UPDATE casms_core.identity_verification_challenge
-                    SET status = 'EXPIRED'
-                    WHERE user_id = ? AND purpose = ? AND target_ref_id IS NULL AND status = 'ACTIVE'
-                    """, userId, purpose);
+        if (otpAsyncDelivery && !"TEST_MEMORY".equals(transport.activeOtpMode())) {
+            try {
+                otpDeliveryExecutor.execute(() -> deliverAndFinalizeChallengeSafe(reserved));
+            } catch (RuntimeException rejected) {
+                markDeliveryFailedInTx(reserved, "OTP delivery queue saturated");
+            }
         } else {
-            jdbc.update("""
-                    UPDATE casms_core.identity_verification_challenge
-                    SET status = 'EXPIRED'
-                    WHERE user_id = ? AND purpose = ? AND target_ref_id = ? AND status = 'ACTIVE'
-                    """, userId, purpose, targetRefId);
+            deliverAndFinalizeChallengeSafe(reserved);
+        }
+    }
+
+    private IssuedChallenge issueAndDeliverSynchronously(UUID userId, String purpose, UUID targetRefId,
+                                                         String channel, String destination,
+                                                         String requiredStatus) {
+        ReservedChallenge reserved = requiresNewTx.execute(status -> {
+            Instant now = clock.now();
+            jdbc.queryForObject("SELECT pg_advisory_xact_lock(hashtextextended('casms-phone:' || ?, 0))",
+                    Object.class, destination);
+            if (jdbc.update("UPDATE casms_core.app_user SET auth_version = auth_version WHERE id = ?", userId) != 1) {
+                throw error(CONFLICT);
+            }
+            var acct = directory.byId(userId);
+            if (acct == null || acct.role() != PASSENGER || !requiredStatus.equals(acct.status())) {
+                throw error(CONFLICT);
+            }
+
+            Instant windowStart = now.minus(Duration.ofMinutes(otpWindowMinutes));
+            Long lockedRecent = jdbc.queryForObject("""
+                    SELECT count(*) FROM casms_core.identity_verification_challenge
+                    WHERE user_id = ? AND purpose = ? AND status = 'LOCKED' AND created_at >= ?
+                    """, Long.class, userId, purpose, Timestamp.from(windowStart));
+            if (lockedRecent != null && lockedRecent > 0) {
+                throw error(TOO_MANY_REQUESTS);
+            }
+            Long issuedRecent = jdbc.queryForObject("""
+                    SELECT count(*) FROM casms_core.identity_verification_challenge
+                    WHERE user_id = ? AND purpose = ? AND created_at >= ?
+                    """, Long.class, userId, purpose, Timestamp.from(windowStart));
+            if (issuedRecent != null && issuedRecent >= otpMaxSendsPerWindow) {
+                throw error(TOO_MANY_REQUESTS);
+            }
+
+            return reserveChallengeRowInTx(userId, purpose, targetRefId, channel, destination,
+                    requiredStatus, acct.authVersion(), now);
+        });
+
+        deliverAndFinalizeChallengeOrThrow(reserved);
+        return new IssuedChallenge(reserved.challengeId(), reserved.expiresAt());
+    }
+
+    private void enforceUniformRateLimitInTx(String phoneHash, String sourceHash, String purpose, Instant now) {
+        Instant windowStart = now.minus(Duration.ofMinutes(otpWindowMinutes));
+        // Opportunistic cleanup of expired rows for this phone hash
+        jdbc.update("""
+                DELETE FROM casms_core.otp_rate_limit_event
+                WHERE scope_type = 'PHONE' AND scope_hash = ? AND expires_at <= ?
+                """, phoneHash, Timestamp.from(now));
+
+        Long phoneCount = jdbc.queryForObject("""
+                SELECT count(*) FROM casms_core.otp_rate_limit_event
+                WHERE scope_type = 'PHONE' AND scope_hash = ? AND purpose = ? AND created_at >= ?
+                """, Long.class, phoneHash, purpose, Timestamp.from(windowStart));
+        if (phoneCount != null && phoneCount >= otpMaxSendsPerWindow) {
+            throw error(TOO_MANY_REQUESTS);
         }
 
+        if (otpResendCooldownSeconds > 0) {
+            Instant cooldownStart = now.minusSeconds(otpResendCooldownSeconds);
+            Long recentCooldown = jdbc.queryForObject("""
+                    SELECT count(*) FROM casms_core.otp_rate_limit_event
+                    WHERE scope_type = 'PHONE' AND scope_hash = ? AND purpose = ? AND created_at > ?
+                    """, Long.class, phoneHash, purpose, Timestamp.from(cooldownStart));
+            if (recentCooldown != null && recentCooldown > 0) {
+                throw error(TOO_MANY_REQUESTS);
+            }
+        }
+
+        if (sourceHash != null) {
+            Long sourceCount = jdbc.queryForObject("""
+                    SELECT count(*) FROM casms_core.otp_rate_limit_event
+                    WHERE scope_type = 'SOURCE' AND scope_hash = ? AND purpose = ? AND created_at >= ?
+                    """, Long.class, sourceHash, purpose, Timestamp.from(windowStart));
+            if (sourceCount != null && sourceCount >= otpMaxSourceSendsPerWindow) {
+                throw error(TOO_MANY_REQUESTS);
+            }
+        }
+
+        Timestamp tsNow = Timestamp.from(now);
+        Timestamp tsExp = Timestamp.from(now.plus(Duration.ofHours(1)));
+        jdbc.update("""
+                INSERT INTO casms_core.otp_rate_limit_event(id, scope_type, scope_hash, purpose, created_at, expires_at)
+                VALUES (?, 'PHONE', ?, ?, ?, ?)
+                """, UUID.randomUUID(), phoneHash, purpose, tsNow, tsExp);
+        if (sourceHash != null) {
+            jdbc.update("""
+                    INSERT INTO casms_core.otp_rate_limit_event(id, scope_type, scope_hash, purpose, created_at, expires_at)
+                    VALUES (?, 'SOURCE', ?, ?, ?, ?)
+                    """, UUID.randomUUID(), sourceHash, purpose, tsNow, tsExp);
+        }
+    }
+
+    private ReservedChallenge reserveChallengeRowInTx(UUID userId, String purpose, UUID targetRefId,
+                                                      String channel, String destination,
+                                                      String expectedAccountStatus, long authVersion,
+                                                      Instant now) {
+        // Fail stale PENDING_DELIVERY rows (> 120s) for this user/purpose without touching still-valid ACTIVE codes
+        jdbc.update("""
+                UPDATE casms_core.identity_verification_challenge
+                SET status = 'DELIVERY_FAILED',
+                    delivery_error = COALESCE(delivery_error, 'Delivery timed out / stale pending')
+                WHERE user_id = ? AND purpose = ? AND status = 'PENDING_DELIVERY' AND created_at <= ?
+                """, userId, purpose, Timestamp.from(now.minusSeconds(STALE_PENDING_DELIVERY_SECONDS)));
+
+        Instant expiresAt = now.plus(Duration.ofMinutes(otpTtlMinutes));
         String otp = String.format("%06d", random.nextInt(1_000_000));
         UUID chId = UUID.randomUUID();
         String masked = "PHONE_OTP".equals(channel) ? PhoneNormalizer.maskPhone(destination)
                 : PhoneNormalizer.maskEmail(destination);
+        String destHash = hmacDestination(destination);
         jdbc.update("""
                 INSERT INTO casms_core.identity_verification_challenge(
-                    id, user_id, purpose, target_ref_id, channel, destination_masked,
-                    code_hash, attempt_count, max_attempts, status, expires_at, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, 0, 5, 'ACTIVE', ?, ?)
-                """, chId, userId, purpose, targetRefId, channel, masked, hmacOtp(chId, otp),
-                Timestamp.from(expiresAt), Timestamp.from(now));
+                    id, user_id, purpose, target_ref_id, channel, destination_masked, destination_hash,
+                    code_hash, account_auth_version, attempt_count, max_attempts, status, expires_at, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 'PENDING_DELIVERY', ?, ?)
+                """, chId, userId, purpose, targetRefId, channel, masked, destHash,
+                hmacOtp(chId, otp), authVersion, otpMaxAttempts, Timestamp.from(expiresAt), Timestamp.from(now));
 
-        transport.sendOtp(chId, channel, destination, purpose, otp);
-        return new IssuedChallenge(chId, expiresAt);
+        return new ReservedChallenge(chId, userId, purpose, targetRefId, channel, destination,
+                expectedAccountStatus, authVersion, otp, expiresAt);
     }
 
-    private void verifyAndConsumeOtp(UUID userId, String purpose, UUID targetRefId, String plainCode) {
-        if (plainCode == null || plainCode.isBlank()) throw error(BAD_REQUEST);
-        HttpStatus failureStatus = requiresNewTx.execute(status -> {
+    private void deliverAndFinalizeChallengeSafe(ReservedChallenge reserved) {
+        try {
+            deliverAndFinalizeChallengeOrThrow(reserved);
+        } catch (PassengerNotificationTransport.ProviderNotConfiguredException ex) {
+            log.warn("OTP delivery skipped (provider not configured) for challengeId={} purpose={}",
+                    reserved.challengeId(), reserved.purpose());
+        } catch (RuntimeException ex) {
+            log.warn("OTP delivery failed for challengeId={} purpose={} ({})",
+                    reserved.challengeId(), reserved.purpose(), ex.getClass().getSimpleName());
+        }
+    }
+
+    private void deliverAndFinalizeChallengeOrThrow(ReservedChallenge reserved) {
+        PassengerNotificationTransport.OtpDispatchResult dispatchResult;
+        try {
+            dispatchResult = transport.sendOtp(reserved.challengeId(), reserved.channel(),
+                    reserved.destination(), reserved.purpose(), reserved.plainOtp());
+        } catch (RuntimeException ex) {
+            markDeliveryFailedInTx(reserved, sanitizeDeliveryError(ex));
+            throw ex;
+        }
+
+        // Phase 3 (TX2): Atomically promote PENDING_DELIVERY -> ACTIVE and supersede any prior ACTIVE challenge
+        requiresNewTx.executeWithoutResult(status -> {
             Instant now = clock.now();
-            List<Map<String, Object>> rows;
-            if (targetRefId == null) {
-                rows = jdbc.queryForList("""
-                        SELECT id, code_hash, attempt_count, max_attempts, expires_at
-                        FROM casms_core.identity_verification_challenge
-                        WHERE user_id = ? AND purpose = ? AND target_ref_id IS NULL AND status = 'ACTIVE'
-                        ORDER BY created_at DESC LIMIT 1
-                        FOR UPDATE
-                        """, userId, purpose);
-            } else {
-                rows = jdbc.queryForList("""
-                        SELECT id, code_hash, attempt_count, max_attempts, expires_at
-                        FROM casms_core.identity_verification_challenge
-                        WHERE user_id = ? AND purpose = ? AND target_ref_id = ? AND status = 'ACTIVE'
-                        ORDER BY created_at DESC LIMIT 1
-                        FOR UPDATE
-                        """, userId, purpose, targetRefId);
+            jdbc.queryForObject("SELECT pg_advisory_xact_lock(hashtextextended('casms-phone:' || ?, 0))",
+                    Object.class, reserved.destination());
+            if (jdbc.update("UPDATE casms_core.app_user SET auth_version = auth_version WHERE id = ?", reserved.userId()) != 1) {
+                jdbc.update("UPDATE casms_core.identity_verification_challenge SET status = 'REVOKED' WHERE id = ? AND status = 'PENDING_DELIVERY'",
+                        reserved.challengeId());
+                return;
             }
-            if (rows.isEmpty()) return BAD_REQUEST;
-            var ch = rows.getFirst();
-            UUID chId = uuid(ch, "id");
-            Instant exp = ((Timestamp) ch.get("expires_at")).toInstant();
-            if (!now.isBefore(exp)) {
-                jdbc.update("UPDATE casms_core.identity_verification_challenge SET status = 'EXPIRED' WHERE id = ?", chId);
-                return BAD_REQUEST;
-            }
-            int attempts = ((Number) ch.get("attempt_count")).intValue();
-            int maxAttempts = ((Number) ch.get("max_attempts")).intValue();
-            if (attempts >= maxAttempts) {
-                jdbc.update("UPDATE casms_core.identity_verification_challenge SET status = 'LOCKED' WHERE id = ?", chId);
-                return TOO_MANY_REQUESTS;
-            }
-            String providedHash = hmacOtp(chId, plainCode.trim());
-            String expectedHash = string(ch, "code_hash");
-            if (!MessageDigest.isEqual(providedHash.getBytes(StandardCharsets.UTF_8), expectedHash.getBytes(StandardCharsets.UTF_8))) {
-                int nextAttempts = attempts + 1;
-                String nextStatus = nextAttempts >= maxAttempts ? "LOCKED" : "ACTIVE";
+            var acct = directory.byId(reserved.userId());
+            boolean accountStillValid = acct != null
+                    && acct.role() == PASSENGER
+                    && reserved.expectedAccountStatus().equals(acct.status())
+                    && acct.authVersion() == reserved.accountAuthVersion()
+                    && reserved.destination().equals(acct.normalizedPhone())
+                    && now.isBefore(reserved.expiresAt());
+
+            if (!accountStillValid) {
                 jdbc.update("""
                         UPDATE casms_core.identity_verification_challenge
-                        SET attempt_count = ?, status = ?
-                        WHERE id = ?
-                        """, nextAttempts, nextStatus, chId);
-                return nextAttempts >= maxAttempts ? TOO_MANY_REQUESTS : BAD_REQUEST;
+                        SET status = 'REVOKED', provider_message_id = ?, delivered_at = ?
+                        WHERE id = ? AND status = 'PENDING_DELIVERY'
+                        """, dispatchResult.providerMessageId(), Timestamp.from(now), reserved.challengeId());
+                return;
             }
+
+            // Supersede any previously ACTIVE challenge in the exact same (user_id, purpose, target_ref_id) scope
+            if (reserved.targetRefId() == null) {
+                jdbc.update("""
+                        UPDATE casms_core.identity_verification_challenge
+                        SET status = 'SUPERSEDED'
+                        WHERE user_id = ? AND purpose = ? AND target_ref_id IS NULL
+                          AND status = 'ACTIVE' AND id <> ?
+                        """, reserved.userId(), reserved.purpose(), reserved.challengeId());
+            } else {
+                jdbc.update("""
+                        UPDATE casms_core.identity_verification_challenge
+                        SET status = 'SUPERSEDED'
+                        WHERE user_id = ? AND purpose = ? AND target_ref_id = ?
+                          AND status = 'ACTIVE' AND id <> ?
+                        """, reserved.userId(), reserved.purpose(), reserved.targetRefId(), reserved.challengeId());
+            }
+
             jdbc.update("""
                     UPDATE casms_core.identity_verification_challenge
-                    SET status = 'CONSUMED', verified_at = ?, consumed_at = ?
-                    WHERE id = ?
-                    """, Timestamp.from(now), Timestamp.from(now), chId);
-            return null;
+                    SET status = 'ACTIVE', provider_message_id = ?, delivered_at = ?, delivery_error = NULL
+                    WHERE id = ? AND status = 'PENDING_DELIVERY'
+                    """, dispatchResult.providerMessageId(), Timestamp.from(now), reserved.challengeId());
         });
-        if (failureStatus != null) {
-            throw error(failureStatus);
+    }
+
+    private void markDeliveryFailedInTx(ReservedChallenge reserved, String sanitizedError) {
+        requiresNewTx.executeWithoutResult(status -> {
+            jdbc.queryForObject("SELECT pg_advisory_xact_lock(hashtextextended('casms-phone:' || ?, 0))",
+                    Object.class, reserved.destination());
+            jdbc.update("""
+                    UPDATE casms_core.identity_verification_challenge
+                    SET status = 'DELIVERY_FAILED', delivery_error = ?
+                    WHERE id = ? AND status = 'PENDING_DELIVERY'
+                    """, sanitizedError, reserved.challengeId());
+        });
+    }
+
+    private static String sanitizeDeliveryError(RuntimeException ex) {
+        String msg = ex.getMessage();
+        if (msg == null || msg.isBlank()) {
+            return ex.getClass().getSimpleName();
         }
+        return msg.length() > 240 ? msg.substring(0, 240) : msg;
+    }
+
+    /**
+     * IAM-R02-04: Single-transaction verification & atomic business mutation.
+     * - Expected verification failures (wrong OTP, expired, locked, revoked) mutate ONLY the challenge row
+     *   and return a non-null HttpStatus so the transaction commits attempt_count/LOCKED/EXPIRED with ZERO business mutation.
+     * - On valid OTP: consumes the challenge AND executes businessMutation inside the EXACT SAME transaction.
+     *   Any exception thrown by businessMutation rolls back BOTH the business mutation AND the OTP consumption!
+     */
+    private HttpStatus verifyAndConsumeInCurrentTx(UUID userId, String purpose, UUID targetRefId,
+                                                   String expectedDestination, long expectedAuthVersion,
+                                                   String plainCode, Runnable businessMutation) {
+        if (plainCode == null || plainCode.isBlank()) {
+            return BAD_REQUEST;
+        }
+        Instant now = clock.now();
+        List<Map<String, Object>> rows;
+        if (targetRefId == null) {
+            rows = jdbc.queryForList("""
+                    SELECT id, code_hash, destination_hash, account_auth_version, attempt_count, max_attempts, expires_at
+                    FROM casms_core.identity_verification_challenge
+                    WHERE user_id = ? AND purpose = ? AND target_ref_id IS NULL AND status = 'ACTIVE'
+                    ORDER BY created_at DESC LIMIT 1
+                    FOR UPDATE
+                    """, userId, purpose);
+        } else {
+            rows = jdbc.queryForList("""
+                    SELECT id, code_hash, destination_hash, account_auth_version, attempt_count, max_attempts, expires_at
+                    FROM casms_core.identity_verification_challenge
+                    WHERE user_id = ? AND purpose = ? AND target_ref_id = ? AND status = 'ACTIVE'
+                    ORDER BY created_at DESC LIMIT 1
+                    FOR UPDATE
+                    """, userId, purpose, targetRefId);
+        }
+        if (rows.isEmpty()) {
+            // Check if a recently LOCKED challenge exists to return 429 consistently
+            Instant windowStart = now.minus(Duration.ofMinutes(otpWindowMinutes));
+            Long lockedRecent = jdbc.queryForObject("""
+                    SELECT count(*) FROM casms_core.identity_verification_challenge
+                    WHERE user_id = ? AND purpose = ? AND status = 'LOCKED' AND created_at >= ?
+                    """, Long.class, userId, purpose, Timestamp.from(windowStart));
+            return (lockedRecent != null && lockedRecent > 0) ? TOO_MANY_REQUESTS : BAD_REQUEST;
+        }
+
+        var ch = rows.getFirst();
+        UUID chId = uuid(ch, "id");
+        Instant exp = ((Timestamp) ch.get("expires_at")).toInstant();
+        if (!now.isBefore(exp)) {
+            jdbc.update("UPDATE casms_core.identity_verification_challenge SET status = 'EXPIRED' WHERE id = ?", chId);
+            return BAD_REQUEST;
+        }
+
+        Object chAuthVerObj = ch.get("account_auth_version");
+        if (chAuthVerObj != null && ((Number) chAuthVerObj).longValue() != expectedAuthVersion) {
+            jdbc.update("UPDATE casms_core.identity_verification_challenge SET status = 'REVOKED' WHERE id = ?", chId);
+            return BAD_REQUEST;
+        }
+        String chDestHash = string(ch, "destination_hash");
+        if (chDestHash != null && !MessageDigest.isEqual(
+                chDestHash.getBytes(StandardCharsets.UTF_8),
+                hmacDestination(expectedDestination).getBytes(StandardCharsets.UTF_8))) {
+            jdbc.update("UPDATE casms_core.identity_verification_challenge SET status = 'REVOKED' WHERE id = ?", chId);
+            return BAD_REQUEST;
+        }
+
+        int attempts = ((Number) ch.get("attempt_count")).intValue();
+        int maxAttempts = ((Number) ch.get("max_attempts")).intValue();
+        if (attempts >= maxAttempts) {
+            jdbc.update("UPDATE casms_core.identity_verification_challenge SET status = 'LOCKED' WHERE id = ?", chId);
+            return TOO_MANY_REQUESTS;
+        }
+
+        String providedHash = hmacOtp(chId, plainCode.trim());
+        String expectedHash = string(ch, "code_hash");
+        if (!MessageDigest.isEqual(providedHash.getBytes(StandardCharsets.UTF_8), expectedHash.getBytes(StandardCharsets.UTF_8))) {
+            int nextAttempts = attempts + 1;
+            String nextStatus = nextAttempts >= maxAttempts ? "LOCKED" : "ACTIVE";
+            jdbc.update("""
+                    UPDATE casms_core.identity_verification_challenge
+                    SET attempt_count = ?, status = ?
+                    WHERE id = ?
+                    """, nextAttempts, nextStatus, chId);
+            return nextAttempts >= maxAttempts ? TOO_MANY_REQUESTS : BAD_REQUEST;
+        }
+
+        int consumed = jdbc.update("""
+                UPDATE casms_core.identity_verification_challenge
+                SET status = 'CONSUMED', verified_at = ?, consumed_at = ?
+                WHERE id = ? AND status = 'ACTIVE'
+                """, Timestamp.from(now), Timestamp.from(now), chId);
+        if (consumed != 1) {
+            return BAD_REQUEST;
+        }
+
+        // Execute business mutation inside the EXACT SAME transaction! Any failure rolls back both.
+        businessMutation.run();
+        return null;
     }
 
     private void insertConflictLink(UUID bookingId, UUID paxId, UUID cruiseId, String normPhone, String reason, Instant now) {
@@ -1130,10 +1557,22 @@ class PassengerIdentityService {
     }
 
     private String hmacOtp(UUID challengeId, String otp) {
+        return hmacHex("otp:" + challengeId + ":" + otp);
+    }
+
+    private String hmacDestination(String destination) {
+        return hmacHex("dest:" + destination);
+    }
+
+    private String hmacScope(String scopeType, String value) {
+        return hmacHex("rl:" + scopeType + ":" + value);
+    }
+
+    private String hmacHex(String input) {
         try {
             Mac mac = Mac.getInstance("HmacSHA256");
             mac.init(new SecretKeySpec(otpHmacKey, "HmacSHA256"));
-            byte[] out = mac.doFinal((challengeId + ":" + otp).getBytes(StandardCharsets.UTF_8));
+            byte[] out = mac.doFinal(input.getBytes(StandardCharsets.UTF_8));
             return HexFormat.of().formatHex(out);
         } catch (Exception ex) {
             throw new IllegalStateException(ex);

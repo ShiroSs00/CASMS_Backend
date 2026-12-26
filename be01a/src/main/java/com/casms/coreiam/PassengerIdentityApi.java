@@ -1,5 +1,6 @@
 package com.casms.coreiam;
 
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import java.time.LocalDate;
 import java.util.List;
@@ -35,13 +36,15 @@ class PassengerIdentityApi {
     }
 
     @PostMapping("/auth/activate-passenger/resend")
-    GenericRecoveryResponse resendPassengerActivation(@Valid @RequestBody ForgotPasswordRequest body) {
-        return identityService.resendPassengerActivation(body);
+    GenericRecoveryResponse resendPassengerActivation(@Valid @RequestBody ForgotPasswordRequest body,
+                                                      HttpServletRequest request) {
+        return identityService.resendPassengerActivation(body, extractSafeSourceKey(request));
     }
 
     @PostMapping("/auth/forgot-password")
-    GenericRecoveryResponse forgotPassword(@Valid @RequestBody ForgotPasswordRequest body) {
-        return identityService.requestPasswordRecovery(body);
+    GenericRecoveryResponse forgotPassword(@Valid @RequestBody ForgotPasswordRequest body,
+                                           HttpServletRequest request) {
+        return identityService.requestPasswordRecovery(body, extractSafeSourceKey(request));
     }
 
     @PostMapping("/auth/reset-password")
@@ -108,5 +111,14 @@ class PassengerIdentityApi {
     BookingProvisioningStatusView retryProvisioning(@AuthenticationPrincipal CorePrincipal actor,
                                                     @PathVariable UUID id) {
         return identityService.retryProvisioningManual(actor, id);
+    }
+
+    /**
+     * Uses socket remoteAddr only (never trusts unvalidated X-Forwarded-For from public callers).
+     */
+    private static String extractSafeSourceKey(HttpServletRequest request) {
+        if (request == null) return null;
+        String addr = request.getRemoteAddr();
+        return (addr == null || addr.isBlank()) ? null : addr.trim();
     }
 }
