@@ -3,9 +3,9 @@
 - **Repository:** `ShiroSs00/CASMS_Backend`
 - **Module:** `be01a/`
 - **Merged `main` Baseline (Post-PR #138 V46 & PR #139 V47):** `b33480cf0d38db0940c7d13263208e24cee5fb92`
-- **FS02 Rehearsal Branch:** `feat/fleet-standard-02-cutover-rehearsal`
+- **FS02 Rehearsal Branch / PR:** `feat/fleet-standard-02-cutover-rehearsal` (PR #140, verified code HEAD `5fb8a51df029fb4fd5994a619b10cb5697bdd68a`)
 - **Schema:** Flyway `B40 + V41..V47` (`107` tables, `197/197` ACL objects, `0` superuser `SECURITY DEFINER`, `321` HTTP operations)
-- **CI Status:** `PENDING_CI`
+- **PR #140 CI Status:** **PASS** (`BE01A Clean Core CI` Run `51978836692`, `16m33s`, **161/161 PASS**, PG17 `verify-clean-core-db.sh` 197/197 ACL PASS)
 
 ## 1. Executive Summary
 
@@ -18,4 +18,8 @@
 
 ## 2. Gate Verdict
 
-- **`FLEET_DATA_CUTOVER_READY`:** `PENDING_CI_AND_PO_APPROVAL` (technical rehearsal & 272-object mapping complete; awaiting CI GREEN on FS02 branch, PO sign-off on Bhaya=40/Capella=63 & area remapping, and AWS Owner pre-V47 live backup + live SQL audit before any online cutover).
+- **Technical Rehearsal & Mapping Gate:** **PASS** (CI Run `51978836692`, 161/161 PASS, 272-object exact DATA-02 mapping complete).
+- **`FLEET_DATA_CUTOVER_READY`:** `PENDING_PO_AND_LIVE_BACKUP` — intentionally stopped before any online deployment, cutover, demo reset, or DATA-03 transition pending:
+  1. PO sign-off on Bhaya=40 / Capella=63 demo occupancy policy (`CABIN_TYPE_SOURCE_MATRIX.csv`) and 8-ship target capacities (`EIGHT_SHIP_CUTOVER_MATRIX.csv`).
+  2. PO sign-off on `SHOP` / `BAR` / `STUDIO` / `SUN` area remappings (`AREA_POS_OFFERING_MAPPING.csv`).
+  3. AWS Owner one-time live pre-V47 `pg_dump -Fc` backup + `READ_ONLY_FLEET_AUDIT.psql` (`LIVE_BACKUP_EVIDENCE.md`).

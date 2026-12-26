@@ -22,4 +22,5 @@ Executed on real **PostgreSQL 17.12** via `PostgresFleetStandard02CutoverRehears
 
 ## 2. CI Verification Status
 
-- `PENDING_CI` (will be updated with exact `BE01A Clean Core CI` run ID upon push).
+- **Status:** **PASS** (`BE01A Clean Core CI` Run `51978836692`, Job `160710373004`, `16m33s`, verified HEAD `5fb8a51df029fb4fd5994a619b10cb5697bdd68a` on PR #140)
+- **Full Regression Count:** **161/161 PASS** (Fresh V47, V40 Upgrade, V37 Upgrade) + Official PG17 `verify-clean-core-db.sh --require-version={45,46,47} LOCAL` (197/197 ACL parity on V47) + V46/V45/V36/V35/V34 upgrades + Single-Backend JAR + Deployment Scripts all GREEN.
