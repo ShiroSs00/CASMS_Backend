@@ -484,9 +484,9 @@ class PostgresFleetStandard01Test {
         assertThat(histApiErr.path("code").asText()).isEqualTo("HISTORICAL_CABIN_IMMUTABLE");
 
         assertThatThrownBy(() -> jdbc.update(
-                "UPDATE casms_core.ship_cabin SET status = 'ACTIVE' WHERE id = ?", legCabinId))
+                "UPDATE casms_core.ship_cabin SET status = 'ACTIVE', updated_by = ? WHERE id = ?", shipMgr.id(), legCabinId))
                 .isInstanceOf(DataAccessException.class)
-                .hasMessageContaining("HISTORICAL_GENERATION_IMMUTABLE");
+                .hasStackTraceContaining("HISTORICAL_GENERATION_IMMUTABLE");
     }
 
     // --- Catalog fixtures matching CABIN_CATALOG.csv & AREA_CATALOG.csv ---
