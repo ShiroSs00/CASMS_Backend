@@ -1,12 +1,12 @@
 phase,item_id,requirement,status,evidence
-PHASE_01,FS03-P01,Verify PR #140 CI PASS & merge to main (no CodeCommit sync yet),PASS,PR #140 CI Run 51980968305 SUCCESS (16m43s); merged to main 0770375d
+PHASE_01,FS03-P01,Verify PR #140 CI PASS & merge to main (no CodeCommit sync yet),PASS,PR #140 CI Run 51980968305 SUCCESS (16m43s); merged to main 0770375d; post-merge main CI Run 51983042897 SUCCESS
 PHASE_02,FS03-P02A,Reuse existing AWS OIDC/SSM for live read-only check,PASS_WITH_FINDING,Run 51976945603 / SSM eae11190-... (PUBLIC_API_GO=PASS; COREIAM_SEPAY_ENABLED=true fixed in PR #140)
 PHASE_02,FS03-P02B,Create scoped BACKUP_ONLY & FleetReadOnlyAudit Custom SSM Docs + workflow (no AWS-RunShellScript),PASS_READY_FOR_AWS_REGISTER,CASMS-BackupDemoDbOnly.json + CASMS-FleetReadOnlyAudit.json + fleet-demo-backup-and-audit.yml + iam-demo-ops-policy.json
 PHASE_02,FS03-P02C,Execute live BACKUP_ONLY & live SQL audit on EC2,PENDING_SSM_DOC_REGISTRATION,01_LIVE_DATABASE_AUDIT.md + 02_BACKUP_RESTORE_REPORT.md
 PHASE_03,FS03-P03A,V47 migration (107 tables, 8/8 checksums, 197/197 ACL) & real ZIP validation on PG17,PASS,BE01A Clean Core CI + ShipModelCandidateZipImporterTest (2/2 PASS)
 PHASE_03,FS03-P03B,Real live backup clone rehearsal (non-DATA-02),PENDING_LIVE_BACKUP,02_BACKUP_RESTORE_REPORT.md
 PHASE_04,FS03-P04,SQL-valid semantic mapping for all 272 objects (no SHOP->RECEPTION, no blanket STUDIO->POOL_DECK),PASS_WITH_60_HONEST_BLOCKERS,05_AREA_OFFERING_POS_MAPPING.csv + SQL guard proof in FS03 test
-PHASE_05,FS03-P05,Full 8-ship (OCV-01..OCV-08) cutover rehearsal on PG17 + POS release/re-place + parity,PENDING_CI,PostgresFleetStandard03EightShipRehearsalTest + 04_SHIP_CUTOVER_MATRIX.csv
-PHASE_06,FS03-P06,Standard catalog cleanup disposition & end-to-end flow verification,PENDING_CI,06_LEGACY_CATALOG_DISPOSITION.csv + 09_FULL_FLOW_TEST_MATRIX.csv
+PHASE_05,FS03-P05,Full 8-ship (OCV-01..OCV-08) cutover rehearsal on PG17 + POS release/re-place + parity,PASS,PR #141 CI Run 51985766748 SUCCESS (162/162 tests at code HEAD 28505d3e) + PostgresFleetStandard03EightShipRehearsalTest + 04_SHIP_CUTOVER_MATRIX.csv
+PHASE_06,FS03-P06,Standard catalog cleanup disposition & end-to-end flow verification,PASS,PR #141 CI Run 51985766748 SUCCESS (162/162 tests at code HEAD 28505d3e) + 06_LEGACY_CATALOG_DISPOSITION.csv + 09_FULL_FLOW_TEST_MATRIX.csv
 PHASE_07,FS03-P07,Online V47 deployment & live 8-ship cutover,HOLD_PENDING_PREREQUISITES,11_ONLINE_DEPLOYMENT_REPORT.md (awaiting live backup + PO approvals)
 PHASE_08,FS03-P08,Post-cutover DATA-03 V47 Reset Demo Data baseline transition,GATED_POST_LIVE_CUTOVER,12_RESET_BASELINE_TRANSITION.md (DATA-02 V43 preserved)
