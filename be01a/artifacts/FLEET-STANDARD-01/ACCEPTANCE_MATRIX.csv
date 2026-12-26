@@ -1,0 +1,19 @@
+Flag,Status,Evidence
+MODEL_IMPORT_2_PASS,PASS,ShipModelCandidateZipImporterTest (real 35.6 MiB Bhaya 4/7/20 & 5.4 MiB Capella 6/11/29 ZIPs verified in 1.546s) + PostgresFleetStandard01Test (pending CI)
+MODEL_CABIN_49_MAPPING_PASS,PENDING_CI,PostgresFleetStandard01Test (20 Bhaya + 29 Capella = 49 profiles approved)
+TYPED_CABIN_12_PASS,PENDING_CI,PostgresFleetStandard01Test (12 canonical cabin types created & model-scoped)
+NEW_SHIP_AUTOMATERIALIZE_PASS,PENDING_CI,PostgresFleetStandard01Test (Bhaya->20 cabins+7 areas; Capella->29 cabins+11 areas)
+LEGACY_TYPE_NEW_ASSIGNMENT_BLOCK_PASS,PENDING_CI,PostgresFleetStandard01Test (422 CABIN_TYPE_MODEL_MISMATCH + scoped GET /api/cabin-types)
+CURRENT_BINDING_AND_HISTORY_PASS,PENDING_CI,PostgresFleetStandard01Test (ship_model_binding CURRENT+HISTORICAL; zero double-counting)
+BOOKING_FINANCE_PARITY_PASS,PENDING_CI,Full PG17 regression (booking/payment/finance/settlement suites unchanged)
+ACL_RUNTIME_GUARDS_PASS,PENDING_CI,guard_ship/area/cabin SQL immutability + runtime grants verified in PG17 CI
+ASSET_MOBILE_DECODER_PASS,CLIENT_TEST_PENDING,EXT_texture_webp not yet tested on physical Android/iOS viewers
+LIVE_DB_BACKUP_RESTORE_PASS,LIVE_DB_ACCESS_REQUIRED,No live SQL/cutover executed on shared AWS demo DB in this PR
+MODEL_CUTOVER_ELIGIBLE_SHIPS_PASS,LIVE_DB_ACCESS_REQUIRED,Dry-run/apply verified on disposable PG17; live ships pending audit & PO approval
+ALL_EXISTING_SHIPS_STANDARDIZED_PASS,PARTIAL,Live ships have committed/in-progress cruises in seed; requires live audit & PO approval
+OLD_ACTIVE_MODELS_REMOVED_PASS,PENDING_LIVE_CUTOVER,Verified model retirement on disposable PG17 once active ships/cruises clear
+OLD_REFERENCED_DATA_PRESERVED_PASS,PENDING_CI,Old cabins/areas retired to INACTIVE; historical cruises pinned to original model_version_id
+ONLINE_PROVENANCE_PASS,PENDING_RELEASE,PR not merged or deployed per release guardrail
+CAPACITY_SOURCE_REQUIRED,REQUIRED,PO must approve official min/max occupancy per 12 cabin types & area capacities
+AREA_MAPPING_REQUIRED,REQUIRED,PO must confirm semantic mapping of legacy areas/POS/offerings to 18 new zones
+COMMITTED_CRUISE_BLOCKER,EXPECTED_GUARD,Verified COMMITTED_CRUISE_BLOCKER blocks cutover while APPROVED/IN_PROGRESS cruise exists

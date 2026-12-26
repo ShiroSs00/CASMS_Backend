@@ -260,8 +260,8 @@ class FleetCapacityAndMaintenanceService {
                              AND m.starts_at < ? AND m.ends_at > ?
                        ) AS maint_blocked
                 FROM casms_core.ship_area a
-                WHERE a.ship_id = ?
-                """, Timestamp.from(returnAt), Timestamp.from(departureAt), shipId);
+                WHERE a.ship_id = ? AND a.model_version_id = ?
+                """, Timestamp.from(returnAt), Timestamp.from(departureAt), shipId, modelVersionId);
         int totalAreas = areaRows.size();
         int activeAreas = 0;
         int maintBlockedAreas = 0;

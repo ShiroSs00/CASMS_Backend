@@ -1,0 +1,5 @@
+check_area,scope,verification_method,status,notes
+Historical completed cruises pinned to original model_version_id,Disposable PG17,PostgresFleetStandard01Test,PENDING_CI,Verified cruise.model_version_id unchanged after ship cutover
+Historical ship_cabin & ship_area preserved (INACTIVE never deleted),Disposable PG17,PostgresFleetStandard01Test,PENDING_CI,Retired cabins=1 & areas=1 preserved; includeHistorical=true returns 21 cabins
+Operational queries zero double-counting after cutover,Disposable PG17,PostgresFleetStandard01Test,PENDING_CI,/cabins=20 /areas=7 /model-binding=20 /availability=40 cap (24 feasible)
+Live DB booking_room & financial VND parity after cutover,AWS Demo DB,LIVE_DB_BACKUP_RESTORE_PENDING,LIVE_DB_ACCESS_REQUIRED,No live DB mutation performed in this PR

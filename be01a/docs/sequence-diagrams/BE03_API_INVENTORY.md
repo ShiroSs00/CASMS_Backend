@@ -346,3 +346,12 @@
 | PATCH | /api/cruises/{id}/timing-incidents/{incidentId} | SC01-F: Update or resolve voyage timing incident | [SC01](SC01_STRUCTURED_CONDITIONS_AND_DISCOVERY.md) |
 | POST | /api/cruises/{id}/operational-estimates/preview | SC01-F: Read-only ETD/ETA projection & activity impact preview | [SC01](SC01_STRUCTURED_CONDITIONS_AND_DISCOVERY.md) |
 | POST | /api/cruises/{id}/operational-estimates | SC01-F: Staff-confirmed ETD/ETA commit (strict activity immutability) | [SC01](SC01_STRUCTURED_CONDITIONS_AND_DISCOVERY.md) |
+
+### FLEET-STANDARD-01 — Model Cabin Profiles & Versioned Ship Model Cutover (5 operations, total 320)
+| Method | Path | Sequence Diagram |
+|---|---|---|
+| GET | /api/ship-models/{id}/versions/{versionId}/cabin-profiles | [fleet-standard-01](fleet-standard-01.md) |
+| PUT | /api/ship-models/{id}/versions/{versionId}/cabin-profiles | [fleet-standard-01](fleet-standard-01.md) |
+| GET | /api/ships/{id}/model-bindings | [fleet-standard-01](fleet-standard-01.md) |
+| POST | /api/ships/{id}/model-cutover/dry-run | [fleet-standard-01](fleet-standard-01.md) |
+| POST | /api/ships/{id}/model-cutover/apply | [fleet-standard-01](fleet-standard-01.md) |

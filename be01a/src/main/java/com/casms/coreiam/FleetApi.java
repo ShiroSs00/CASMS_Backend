@@ -96,6 +96,21 @@ class FleetApi {
         return models.version(actor, id, versionId);
     }
 
+    @GetMapping("/ship-models/{id}/versions/{versionId}/cabin-profiles")
+    List<ModelCabinProfileView> modelVersionCabinProfiles(@AuthenticationPrincipal CorePrincipal actor,
+                                                          @PathVariable UUID id,
+                                                          @PathVariable UUID versionId) {
+        return models.cabinProfiles(actor, id, versionId);
+    }
+
+    @PutMapping("/ship-models/{id}/versions/{versionId}/cabin-profiles")
+    List<ModelCabinProfileView> upsertModelVersionCabinProfiles(@AuthenticationPrincipal CorePrincipal actor,
+                                                                @PathVariable UUID id,
+                                                                @PathVariable UUID versionId,
+                                                                @RequestBody ModelCabinProfileUpsertRequest body) {
+        return models.upsertCabinProfiles(actor, id, versionId, body);
+    }
+
     @GetMapping("/ship-models/{id}/versions/{versionId}/asset")
     ResponseEntity<byte[]> modelVersionAsset(@AuthenticationPrincipal CorePrincipal actor,
                                              @PathVariable UUID id,
@@ -151,6 +166,26 @@ class FleetApi {
     @GetMapping("/ships/{id}/model-binding")
     ShipModelBinding shipModelBinding(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id) {
         return ships.modelBinding(actor, id);
+    }
+
+    @GetMapping("/ships/{id}/model-bindings")
+    List<ShipModelBindingHistoryEntry> shipModelBindingHistory(@AuthenticationPrincipal CorePrincipal actor,
+                                                               @PathVariable UUID id) {
+        return ships.bindingHistory(actor, id);
+    }
+
+    @PostMapping("/ships/{id}/model-cutover/dry-run")
+    ShipModelCutoverDryRun dryRunShipModelCutover(@AuthenticationPrincipal CorePrincipal actor,
+                                                  @PathVariable UUID id,
+                                                  @RequestBody ShipModelCutoverDryRunRequest body) {
+        return ships.dryRunModelCutover(actor, id, body);
+    }
+
+    @PostMapping("/ships/{id}/model-cutover/apply")
+    ShipModelCutoverResult applyShipModelCutover(@AuthenticationPrincipal CorePrincipal actor,
+                                                 @PathVariable UUID id,
+                                                 @RequestBody ShipModelCutoverApplyRequest body) {
+        return ships.applyModelCutover(actor, id, body);
     }
 
     @GetMapping("/ships/{id}/model-cabin-candidates")

@@ -133,10 +133,11 @@ class FleetModels {
         int totalPhysical = 0;
         if (shipId != null) {
             totalPhysical = store.jdbc.queryForObject(
-                    "SELECT count(*) FROM casms_core.ship_cabin WHERE ship_id = ?", Integer.class, shipId);
+                    "SELECT count(*) FROM casms_core.ship_cabin WHERE ship_id = ? AND model_version_id = ?",
+                    Integer.class, shipId, modelVersionId);
             boundPhysical = store.jdbc.queryForObject(
-                    "SELECT count(*) FROM casms_core.ship_cabin WHERE ship_id = ? AND model_cabin_code IS NOT NULL",
-                    Integer.class, shipId);
+                    "SELECT count(*) FROM casms_core.ship_cabin WHERE ship_id = ? AND model_version_id = ? AND model_cabin_code IS NOT NULL",
+                    Integer.class, shipId, modelVersionId);
         }
         return new MappingCompleteness(deckCount, areaCount, modelCabinCount, boundPhysical, totalPhysical,
                 sceneNodeCount, binaryAvailable);
@@ -190,6 +191,124 @@ class FleetModels {
                 string(row, "mime_type"),
                 count(row, "byte_length"),
                 (byte[]) row.get("content"));
+    }
+
+    // --- FLEET-STANDARD-01 (FS-02): Model-Version Cabin Profiles & Allowed Cabin Types ---
+
+    @Transactional(readOnly = true)
+    java.util.List<ModelCabinProfileView> cabinProfiles(CorePrincipal actor, UUID modelId, UUID versionId) {
+        version(actor, modelId, versionId);
+        return store.jdbc.queryForList("""
+                SELECT p.*, ct.code AS cabin_type_code, ct.name AS cabin_type_name
+                FROM casms_core.ship_model_cabin_profile p
+                JOIN casms_core.cabin_type ct ON ct.id = p.default_cabin_type_id
+                WHERE p.model_version_id = ?
+                ORDER BY p.deck_code ASC, p.display_room_label ASC, p.model_cabin_code ASC
+                """, versionId).stream().map(this::toCabinProfile).toList();
+    }
+
+    @Transactional
+    java.util.List<ModelCabinProfileView> upsertCabinProfiles(CorePrincipal actor, UUID modelId, UUID versionId,
+                                                              ModelCabinProfileUpsertRequest body) {
+        fleet.requireCapabilities(actor, FLEET_MODEL_VERSION);
+        versionRow(modelId, versionId);
+        required(body);
+        if (body.profiles() == null || body.profiles().isEmpty()) {
+            throw error(BAD_REQUEST, "PROFILES_REQUIRED", "profiles", "At least one model cabin profile is required.");
+        }
+        java.util.Set<UUID> mappedTypeIds = new java.util.LinkedHashSet<>();
+        for (var item : body.profiles()) {
+            required(item);
+            String deckCode = code(item.deckCode());
+            String modelCabinCode = code(item.modelCabinCode());
+            UUID defaultTypeId = required(item.defaultCabinTypeId());
+            String label = text(item.displayRoomLabel(), 40);
+            int bays = item.physicalBays() == null ? 1 : positive(item.physicalBays());
+            Integer minOcc = item.approvedMinOccupancy();
+            Integer maxOcc = item.approvedMaxOccupancy();
+            if ((minOcc != null && minOcc < 1) || (maxOcc != null && maxOcc < 1)
+                    || (minOcc != null && maxOcc != null && maxOcc < minOcc)) {
+                throw error(BAD_REQUEST, "INVALID_OCCUPANCY_BOUNDS", "approvedMaxOccupancy",
+                        "Occupancy bounds must be positive and max >= min.");
+            }
+            String approvalStatus = (item.approvalStatus() == null || item.approvalStatus().isBlank())
+                    ? "PENDING_APPROVAL"
+                    : item.approvalStatus().trim().toUpperCase(java.util.Locale.ROOT);
+            if (!java.util.Set.of("PENDING_APPROVAL", "APPROVED", "RETIRED").contains(approvalStatus)) {
+                throw error(BAD_REQUEST, "INVALID_APPROVAL_STATUS", "approvalStatus",
+                        "approvalStatus must be PENDING_APPROVAL, APPROVED, or RETIRED.");
+            }
+            String provenance = (item.provenance() == null || item.provenance().isBlank())
+                    ? "REFERENCE_MODEL_NOT_CERTIFIED" : text(item.provenance(), 200);
+            var ct = store.one("SELECT id, status FROM casms_core.cabin_type WHERE id = ?", defaultTypeId);
+            if (!"ACTIVE".equals(string(ct, "status"))) {
+                throw error(CONFLICT, "CABIN_TYPE_INACTIVE", "defaultCabinTypeId",
+                        "Default cabin type must be ACTIVE.");
+            }
+            boolean exists = Boolean.TRUE.equals(store.jdbc.queryForObject("""
+                    SELECT EXISTS (
+                        SELECT 1 FROM casms_core.ship_model_cabin
+                        WHERE model_version_id = ? AND deck_code = ? AND code = ?
+                    )
+                    """, Boolean.class, versionId, deckCode, modelCabinCode));
+            if (!exists) {
+                throw error(UNPROCESSABLE_ENTITY, "MODEL_CABIN_NOT_FOUND", "modelCabinCode",
+                        "Model cabin " + modelCabinCode + " on deck " + deckCode + " does not exist on this model version.");
+            }
+            mappedTypeIds.add(defaultTypeId);
+            store.jdbc.update("""
+                    INSERT INTO casms_core.ship_model_cabin_profile(
+                        model_version_id, deck_code, model_cabin_code, default_cabin_type_id,
+                        display_room_label, marketed_area_m2, physical_bays,
+                        approved_min_occupancy, approved_max_occupancy, approval_status, provenance,
+                        created_by, updated_by)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT (model_version_id, model_cabin_code) DO UPDATE SET
+                        default_cabin_type_id = EXCLUDED.default_cabin_type_id,
+                        display_room_label = EXCLUDED.display_room_label,
+                        marketed_area_m2 = EXCLUDED.marketed_area_m2,
+                        physical_bays = EXCLUDED.physical_bays,
+                        approved_min_occupancy = EXCLUDED.approved_min_occupancy,
+                        approved_max_occupancy = EXCLUDED.approved_max_occupancy,
+                        approval_status = EXCLUDED.approval_status,
+                        provenance = EXCLUDED.provenance,
+                        updated_by = EXCLUDED.updated_by,
+                        updated_at = now(),
+                        revision = casms_core.ship_model_cabin_profile.revision + 1
+                    """, versionId, deckCode, modelCabinCode, defaultTypeId,
+                    label, item.marketedAreaM2(), bays, minOcc, maxOcc, approvalStatus, provenance,
+                    actor.id(), actor.id());
+        }
+        if (body.allowedCabinTypeIds() != null) {
+            for (UUID extraTypeId : body.allowedCabinTypeIds()) {
+                if (extraTypeId != null) {
+                    var ct = store.one("SELECT id, status FROM casms_core.cabin_type WHERE id = ?", extraTypeId);
+                    if (!"ACTIVE".equals(string(ct, "status"))) {
+                        throw error(CONFLICT, "CABIN_TYPE_INACTIVE", "allowedCabinTypeIds",
+                                "Allowed cabin type must be ACTIVE.");
+                    }
+                    mappedTypeIds.add(extraTypeId);
+                }
+            }
+        }
+        for (UUID typeId : mappedTypeIds) {
+            store.jdbc.update("""
+                    INSERT INTO casms_core.ship_model_cabin_type_allowance(model_version_id, cabin_type_id, approved, created_by)
+                    VALUES (?, ?, true, ?)
+                    ON CONFLICT (model_version_id, cabin_type_id) DO UPDATE SET approved = true
+                    """, versionId, typeId, actor.id());
+        }
+        return cabinProfiles(actor, modelId, versionId);
+    }
+
+    private ModelCabinProfileView toCabinProfile(Map<String, Object> r) {
+        return new ModelCabinProfileView(
+                uuid(r, "id"), uuid(r, "model_version_id"), string(r, "deck_code"), string(r, "model_cabin_code"),
+                uuid(r, "default_cabin_type_id"), string(r, "cabin_type_code"), string(r, "cabin_type_name"),
+                string(r, "display_room_label"), (java.math.BigDecimal) r.get("marketed_area_m2"),
+                integer(r, "physical_bays"), (Integer) r.get("approved_min_occupancy"),
+                (Integer) r.get("approved_max_occupancy"), string(r, "approval_status"),
+                string(r, "provenance"), count(r, "revision"));
     }
 
     @Transactional

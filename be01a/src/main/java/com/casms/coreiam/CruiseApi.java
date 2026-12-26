@@ -19,8 +19,10 @@ class CruiseApi {
 
     // --- Cabin Types & Physical Ship Cabins ---
     @GetMapping("/cabin-types")
-    List<CabinType> cabinTypes(@AuthenticationPrincipal CorePrincipal actor) {
-        return service.listCabinTypes(actor);
+    List<CabinType> cabinTypes(@AuthenticationPrincipal CorePrincipal actor,
+                               @RequestParam(required = false) UUID modelVersionId,
+                               @RequestParam(required = false) Boolean activeOnly) {
+        return service.listCabinTypes(actor, modelVersionId, activeOnly);
     }
 
     @PostMapping("/cabin-types")
@@ -36,8 +38,10 @@ class CruiseApi {
     }
 
     @GetMapping("/ships/{shipId}/cabins")
-    List<ShipCabin> shipCabins(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID shipId) {
-        return service.listShipCabins(actor, shipId);
+    List<ShipCabin> shipCabins(@AuthenticationPrincipal CorePrincipal actor,
+                               @PathVariable UUID shipId,
+                               @RequestParam(required = false, defaultValue = "false") boolean includeHistorical) {
+        return service.listShipCabins(actor, shipId, includeHistorical);
     }
 
     @PostMapping("/ships/{shipId}/cabins")

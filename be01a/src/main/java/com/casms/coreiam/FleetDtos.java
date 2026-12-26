@@ -157,6 +157,35 @@ final class FleetDtos {
                               List<SupplierDashboard> items) {}
     record Page<T>(List<T> items, long total, int page, int size) {}
 
+    // --- FLEET-STANDARD-01: Model Cabin Profiles & Versioned Ship Model Cutover ---
+    record ModelCabinProfileView(UUID id, UUID modelVersionId, String deckCode, String modelCabinCode,
+                                 UUID defaultCabinTypeId, String defaultCabinTypeCode, String defaultCabinTypeName,
+                                 String displayRoomLabel, BigDecimal marketedAreaM2, int physicalBays,
+                                 Integer approvedMinOccupancy, Integer approvedMaxOccupancy,
+                                 String approvalStatus, String provenance, long revision) {}
+    record ModelCabinProfileUpsertItem(String deckCode, String modelCabinCode, UUID defaultCabinTypeId,
+                                       String displayRoomLabel, BigDecimal marketedAreaM2, Integer physicalBays,
+                                       Integer approvedMinOccupancy, Integer approvedMaxOccupancy,
+                                       String approvalStatus, String provenance) {}
+    record ModelCabinProfileUpsertRequest(List<ModelCabinProfileUpsertItem> profiles,
+                                          List<UUID> allowedCabinTypeIds) {}
+    record ShipModelBindingHistoryEntry(UUID id, UUID shipId, UUID modelVersionId, String modelCode,
+                                        int modelVersion, String bindingState, Instant effectiveFrom,
+                                        Instant effectiveTo, String cutoverReason, long revision) {}
+    record ShipModelCutoverDryRunRequest(UUID targetModelVersionId, Integer targetOperatingCapacity) {}
+    record ShipModelCutoverBlocker(String code, String entityType, UUID entityId, String entityCode, String detail) {}
+    record ShipModelCutoverDryRun(UUID shipId, String shipCode, long shipRevision,
+                                  UUID currentModelVersionId, UUID targetModelVersionId,
+                                  int currentOperatingCapacity, int targetOperatingCapacity,
+                                  int targetModelCabins, int targetModelAreas,
+                                  boolean eligible, List<ShipModelCutoverBlocker> blockers,
+                                  String planHash) {}
+    record ShipModelCutoverApplyRequest(UUID targetModelVersionId, Integer targetOperatingCapacity,
+                                        Long revision, String planHash, String confirmation, String reason) {}
+    record ShipModelCutoverResult(UUID shipId, String shipCode, UUID previousModelVersionId,
+                                  UUID currentModelVersionId, int retiredCabins, int retiredAreas,
+                                  int materializedCabins, int materializedAreas, long newRevision) {}
+
     private FleetDtos() {}
 }
 

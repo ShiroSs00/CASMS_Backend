@@ -1,0 +1,9 @@
+ship_code,ship_name,target_model_code,target_cabins,target_areas,proposed_cap_upper_bound,live_execution_state,required_prerequisites
+OCV-01,Vịnh Ngọc,BHAYA_SOUL,20,7,40,PENDING_LIVE_AUDIT_AND_APPROVAL,Live audit + backup + PO occupancy approval + close/replan committed & draft cruises
+OCV-02,Sóng Xanh,BHAYA_SOUL,20,7,40,PENDING_LIVE_AUDIT_AND_APPROVAL,Live audit + backup + PO occupancy approval + complete IN_PROGRESS/APPROVED cruises
+OCV-03,Duyên Hải,BHAYA_SOUL,20,7,24,PENDING_LIVE_AUDIT_AND_APPROVAL,Live audit + backup + preserve cap<=24 + close/replan committed & draft cruises
+OCV-04,Sắc Biển,BHAYA_SOUL,20,7,20,PENDING_LIVE_AUDIT_AND_APPROVAL,Live audit + backup + preserve cap<=20 + close/replan committed & draft cruises
+OCV-05,Hải Âu,CAPELLA_CRUISE,29,11,58_DEMO_OR_62_APPROVED,PENDING_LIVE_AUDIT_AND_APPROVAL,Live audit + backup + PO occupancy approval (29*2=58 if min1/max2) + close/replan cruises
+OCV-06,Biển Ngọc,CAPELLA_CRUISE,29,11,58_DEMO_OR_72_APPROVED,PENDING_LIVE_AUDIT_AND_APPROVAL,Live audit + backup + PO occupancy approval (old cap 78 > 72 design ref) + complete IN_PROGRESS cruise
+OCV-07,Nam Hải,BHAYA_SOUL,20,7,40,PENDING_LIVE_AUDIT_AND_APPROVAL,Live audit + backup + PO occupancy approval + complete IN_PROGRESS/APPROVED cruises
+OCV-08,Thiên Lam,CAPELLA_CRUISE,29,11,58_DEMO_OR_72_APPROVED,PENDING_LIVE_AUDIT_AND_APPROVAL,Live audit + backup + PO occupancy approval (old cap 74 > 72 design ref) + close/replan cruises

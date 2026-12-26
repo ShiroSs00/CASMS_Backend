@@ -1,0 +1,9 @@
+ship_code,ship_name,seed_ship_uuid,seed_model_version_uuid,seed_capacity,seed_cabins,live_audit_status,notes
+OCV-01,Vịnh Ngọc,86b3e7ac-ae8f-5fdc-aa7b-70f85ab75e61,ee91a7aa-f718-5fdb-8f57-6ff23dead4f6,40,20,LIVE_DB_ACCESS_REQUIRED,Static DATA-02 V43.2.1 seed reference only; run READ_ONLY_FLEET_AUDIT.psql against live DB before cutover
+OCV-02,Sóng Xanh,047f34bd-c576-5ec2-a934-d8f32e7ca7c9,aa8f3740-8833-5a22-8446-7929538efb12,40,20,LIVE_DB_ACCESS_REQUIRED,Static DATA-02 V43.2.1 seed reference only
+OCV-03,Duyên Hải,4a2cee1b-4bdf-5e2c-84b4-2fa98aabaeae,fa375788-7c19-5b64-9770-f21570d805fa,24,12,LIVE_DB_ACCESS_REQUIRED,Static DATA-02 V43.2.1 seed reference only
+OCV-04,Sắc Biển,e415a3e7-93a5-5d83-a51d-ceeb7a332d24,fd5a2372-e9ae-5e4b-8d9c-c0d3475e1197,20,10,LIVE_DB_ACCESS_REQUIRED,Static DATA-02 V43.2.1 seed reference only
+OCV-05,Hải Âu,cc210c4d-f36e-53cb-b252-42d1cd51a722,0b1967c3-8203-5df3-a237-d9679b5b0ca5,62,31,LIVE_DB_ACCESS_REQUIRED,Static DATA-02 V43.2.1 seed reference only
+OCV-06,Biển Ngọc,a2c6220b-1c88-53ed-be06-c982b76bae03,210ba903-2e91-5ec2-92d1-dcd31f5cd9c8,78,39,LIVE_DB_ACCESS_REQUIRED,Static DATA-02 V43.2.1 seed reference only
+OCV-07,Nam Hải,b24e0d2f-4da5-5d4d-8179-4676c99255be,e91ad503-bf3d-5508-9d4a-cf1e002cbf5d,40,20,LIVE_DB_ACCESS_REQUIRED,Static DATA-02 V43.2.1 seed reference only
+OCV-08,Thiên Lam,a1c2db4f-1b57-508f-8b83-47cd74d9a88d,cde73be7-f595-5317-9fd5-424678d27ca3,74,37,LIVE_DB_ACCESS_REQUIRED,Static DATA-02 V43.2.1 seed reference only
