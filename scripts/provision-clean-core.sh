@@ -185,12 +185,20 @@ validate_clean_core_env() {
     return 1
   fi
   if [ "${COREIAM_SEPAY_ENABLED:-false}" != "false" ]; then
-    echo "FAIL: Demo/provisioning safety requires COREIAM_SEPAY_ENABLED=false." >&2
-    return 1
+    if [ "$require_demo" = "YES" ]; then
+      echo "FAIL: Demo/provisioning safety requires COREIAM_SEPAY_ENABLED=false." >&2
+      return 1
+    else
+      echo "INFO: COREIAM_SEPAY_ENABLED=${COREIAM_SEPAY_ENABLED} detected in read-only mode (verify/preflight continues)."
+    fi
   fi
   if [ "${COREIAM_NOTIFICATIONS_MODE:-FAIL_CLOSED}" != "FAIL_CLOSED" ]; then
-    echo "FAIL: Demo/provisioning safety requires COREIAM_NOTIFICATIONS_MODE=FAIL_CLOSED." >&2
-    return 1
+    if [ "$require_demo" = "YES" ]; then
+      echo "FAIL: Demo/provisioning safety requires COREIAM_NOTIFICATIONS_MODE=FAIL_CLOSED." >&2
+      return 1
+    else
+      echo "INFO: COREIAM_NOTIFICATIONS_MODE=${COREIAM_NOTIFICATIONS_MODE} detected in read-only mode (verify/preflight continues)."
+    fi
   fi
   docker compose -f "$COMPOSE_FILE" --env-file "$file" config --quiet
   echo "OK: Clean Core environment contract & Docker-local topology validated (db=${COREIAM_DATABASE_NAME})"

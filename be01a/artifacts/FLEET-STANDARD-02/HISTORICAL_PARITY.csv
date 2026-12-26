@@ -1,0 +1,9 @@
+domain,table_or_invariant,before_cutover,after_cutover,parity_result,verification_source
+Ship Identity,ship.id / code / registration_number / manager,Preserved UUID & manager assignment,Identical UUID & manager assignment,PASS,PostgresFleetStandard02CutoverRehearsalTest
+Model Bindings,ship_model_binding,1 CURRENT (legacy),1 HISTORICAL (legacy effective_to NOT NULL) + 1 CURRENT (target effective_to NULL),PASS,PostgresFleetStandard02CutoverRehearsalTest
+Historical Voyages,cruise (COMPLETED),Pinned to legacy model_version_id,Still pinned to legacy model_version_id (zero mutation),PASS,PostgresFleetStandard02CutoverRehearsalTest
+Old Generation Cabins & Areas,ship_cabin & ship_area (legacy),ACTIVE on legacy generation,INACTIVE (HISTORICAL) never deleted; immutable to API/SQL edits,PASS,PostgresFleetStandard01Test & PostgresFleetStandard02CutoverRehearsalTest
+Bookings & Passengers,booking / booking_room / booking_passenger / booking_passenger_account_link,Existing confirmed/historical records,100% preserved (zero FK cascade or mutation),PASS,FK_DEPENDENCY_MATRIX + V47 schema
+Payments & Finance,payment_reconciliation / supplier_settlement / cruise_cost,Existing reconciled/finalized/paid rows,100% preserved (open settlements block cutover),PASS,V47 execute_authorized_ship_model_cutover + tests
+Offline Sync & Actual Events,cruise_sync_state / actual_stop_event / service_usage,CLOSED sync preserved; unclosed blocks cutover,CLOSED sync unchanged; unclosed blocks cutover,PASS,PostgresFleetStandard02CutoverRehearsalTest
+Live AWS Shared DB Parity,casms_be01a_demo live post-cutover check,Not executed on live AWS DB,Not executed on live AWS DB,LIVE_DB_ACCESS_REQUIRED,Honest reporting — live cutover awaits PO approval
