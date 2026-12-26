@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "audit (read-only fleet & Flyway audit) or backup-only (pg_dump -Fc + SHA-256 + disposable restore check)"
+        description: "audit (read-only fleet & Flyway audit) or backup-only (pg_dump -Fc + SHA-256 + exact saved-dump restore check)"
         required: true
         type: choice
         default: audit
@@ -25,7 +25,7 @@ jobs:
     name: Execute Scoped SSM Document (${{ inputs.mode }})
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 40
     environment: demo
     steps:
       - name: Verify approved demo environment configuration
@@ -54,21 +54,27 @@ jobs:
           set -euo pipefail
           if [ "${MODE}" = "audit" ]; then
             DOC_NAME="CASMS-FleetReadOnlyAudit"
+            MAX_POLLS=45
           elif [ "${MODE}" = "backup-only" ]; then
             DOC_NAME="CASMS-BackupDemoDbOnly"
+            MAX_POLLS=200
           else
             echo "::error::Unsupported mode '${MODE}'"
+            exit 1
+          fi
+          if [ "${DOC_NAME}" = "AWS-RunShellScript" ]; then
+            echo "::error::Refusing generic AWS-RunShellScript."
             exit 1
           fi
           CMD_ID="$(aws ssm send-command \
             --instance-ids "${DEMO_EC2_INSTANCE_ID}" \
             --document-name "${DOC_NAME}" \
-            --timeout-seconds 120 \
+            --timeout-seconds 300 \
             --comment "CASMS fleet ${MODE} run ${GITHUB_RUN_ID} by ${GITHUB_ACTOR}" \
             --query 'Command.CommandId' \
             --output text)"
           echo "Submitted SSM CommandId=${CMD_ID} document=${DOC_NAME}"
-          for _ in $(seq 1 95); do
+          for _ in $(seq 1 "${MAX_POLLS}"); do
             STATUS="$(aws ssm get-command-invocation --command-id "${CMD_ID}" --instance-id "${DEMO_EC2_INSTANCE_ID}" --query 'Status' --output text 2>/dev/null || echo Pending)"
             case "${STATUS}" in
               Success)
@@ -76,11 +82,14 @@ jobs:
                 exit 0
                 ;;
               Failed|Cancelled|TimedOut|Cancelling|DeliveryTimedOut|ExecutionTimedOut)
+                echo "=== SSM StandardOutputContent (${STATUS}) ==="
+                aws ssm get-command-invocation --command-id "${CMD_ID}" --instance-id "${DEMO_EC2_INSTANCE_ID}" --query 'StandardOutputContent' --output text || true
+                echo "=== SSM StandardErrorContent (${STATUS}) ===" >&2
                 aws ssm get-command-invocation --command-id "${CMD_ID}" --instance-id "${DEMO_EC2_INSTANCE_ID}" --query 'StandardErrorContent' --output text >&2 || true
                 exit 1
                 ;;
               *) sleep 10 ;;
             esac
           done
-          echo "::error::Timed out waiting for SSM CommandId=${CMD_ID}"
+          echo "::error::Timed out waiting for SSM CommandId=${CMD_ID} after $((MAX_POLLS * 10))s"
           exit 1

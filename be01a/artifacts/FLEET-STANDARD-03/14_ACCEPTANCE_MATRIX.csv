@@ -8,5 +8,5 @@ PHASE_03,FS03-P03B,Real live backup clone rehearsal (non-DATA-02),PENDING_LIVE_B
 PHASE_04,FS03-P04,SQL-valid semantic mapping for all 272 objects (no SHOP->RECEPTION, no blanket STUDIO->POOL_DECK),PASS_WITH_60_HONEST_BLOCKERS,05_AREA_OFFERING_POS_MAPPING.csv + SQL guard proof in FS03 test
 PHASE_05,FS03-P05,Full 8-ship (OCV-01..OCV-08) cutover rehearsal on PG17 + POS release/re-place + parity,PASS,PR #141 CI Run 51985766748 SUCCESS (162/162 tests at code HEAD 28505d3e) + PostgresFleetStandard03EightShipRehearsalTest + 04_SHIP_CUTOVER_MATRIX.csv
 PHASE_06,FS03-P06,Standard catalog cleanup disposition & end-to-end flow verification,PASS,PR #141 CI Run 51985766748 SUCCESS (162/162 tests at code HEAD 28505d3e) + 06_LEGACY_CATALOG_DISPOSITION.csv + 09_FULL_FLOW_TEST_MATRIX.csv
-PHASE_07,FS03-P07,Online V47 deployment & live 8-ship cutover,HOLD_PENDING_PREREQUISITES,11_ONLINE_DEPLOYMENT_REPORT.md (awaiting live backup + PO approvals)
-PHASE_08,FS03-P08,Post-cutover DATA-03 V47 Reset Demo Data baseline transition,GATED_POST_LIVE_CUTOVER,12_RESET_BASELINE_TRANSITION.md (DATA-02 V43 preserved)
+PHASE_07,FS03-P07,Per-ship cutover on DATA-02,DEFERRED_BY_PO_SCOPE_CHANGE,Per updated handoff: NO per-ship cutover on DATA-02; keep V47 stable and await verified DATA-03 package
+PHASE_08,FS03-P08,DATA-03 V47 baseline import & Reset Demo Data transition,HELD_AWAITING_FINAL_DATA03,Per updated handoff: NO self-generated DATA-03 and NO online DB reset/overwrite until final verified DATA-03 is delivered
