@@ -101,7 +101,7 @@ jobs:
         run: |
           set -euo pipefail
           git worktree add --detach /tmp/v46-seed 0bd71d098c5a5b6c7a9d26a06467f108e114ff27
-          (cd /tmp/v46-seed/be01a && mvn -B test -Dtest=PostgresIamR02PassengerSelfServiceTest,PostgresCruiseTest)
+          (cd /tmp/v46-seed/be01a && mvn -B test -Dtest=PostgresCruiseTest)
           git worktree remove --force /tmp/v46-seed
           bash scripts/verify-clean-core-db.sh --mode=update --require-version=46 LOCAL
           (cd be01a && mvn -B test -Dtest=PostgresIamR02PassengerSelfServiceTest,PostgresFleetStandard01Test,PostgresFleetTest)
