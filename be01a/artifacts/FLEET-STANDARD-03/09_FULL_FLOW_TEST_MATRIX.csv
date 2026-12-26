@@ -1,0 +1,11 @@
+flow_step,domain_operation,test_class_coverage,status
+01,Strict catalog enforcement (BHAYA_SOUL & CAPELLA_CRUISE only; legacy blocked 409),PostgresFleetStandard01Test / FS02 / FS03,PASS
+02,Provision new standard ship -> auto-materialize 20/29 cabins & 7/11 areas,PostgresFleetStandard01Test / FS02 / FS03,PASS
+03,Cabin type compatibility (model-scoped GET /api/cabin-types + per-cabin 422 guard),PostgresFleetStandard01Test / FS02,PASS
+04,POS device register -> placement -> release -> re-place on target area,PostgresFleetStandard03EightShipRehearsalTest,PASS
+05,Offering placement SQL area_type guard (SERVICE on RECEPTION OTHER rejected 23514),PostgresFleetStandard03EightShipRehearsalTest,PASS
+06,Ship availability & dynamic capacity upper bound (zero double-counting post-cutover),PostgresFleetStandard01Test / FS03,PASS
+07,Cruise planning -> approval -> sale open -> booking -> SePay webhook -> entitlements,PostgresCruiseTest / PostgresBookingPaymentTest / PostgresP04WebBookingTest,PASS
+08,Passenger workspace & 3D ship map / cabin / area access,PostgresP042PassengerWorkspaceTest,PASS
+09,Onboard operations -> check-in -> POS service usage -> offline sync closure,PostgresTripOperationsTest / PostgresClean071OfflineIntegrityHardeningTest,PASS
+10,Cost verification -> supplier settlement generation -> finalization -> payment,PostgresReportingSettlementTest / PostgresClean06FinanceTest,PASS
