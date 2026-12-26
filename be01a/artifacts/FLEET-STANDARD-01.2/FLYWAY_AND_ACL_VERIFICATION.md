@@ -29,4 +29,8 @@ All 4 new `SECURITY DEFINER` functions introduced in `V47`:
 
 ## 4. Real PostgreSQL 17 Verification Status
 
-- `PENDING_CI` (will be updated with exact `BE01A Clean Core CI` run ID after `verify-clean-core-db.sh --require-version=45/46/47 LOCAL` passes on real PG17).
+- **Status:** **PASS** (`BE01A Clean Core CI` Run `51973642338`, Job `160693980682`, `18m46s`, verified code HEAD `144935c70a4c3418e9f91a06566b85542035f748`).
+- Verified directly on real PostgreSQL 17.12 databases via `bash scripts/verify-clean-core-db.sh --mode=update --require-version={45,46,47} LOCAL`:
+  - **V45:** `102` tables, `6/6` checksums (`B40 + V41..V45`), `187/187` exact ACL parity, `0` superuser `SECURITY DEFINER`.
+  - **V46 (IAM-R02):** `103` tables, `7/7` checksums (`B40 + V41..V46`), `189/189` exact ACL parity, `0` superuser `SECURITY DEFINER`.
+  - **V47 (FLEET-STANDARD-01.2):** `107` tables, `8/8` checksums (`B40 + V41..V47`), `197/197` exact ACL parity, `0` superuser `SECURITY DEFINER`, `0` `PUBLIC` `EXECUTE` on all 4 V47 `SECURITY DEFINER` functions.
