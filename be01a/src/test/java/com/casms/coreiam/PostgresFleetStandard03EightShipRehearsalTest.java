@@ -222,9 +222,12 @@ class PostgresFleetStandard03EightShipRehearsalTest {
                 assertThat(preDry.path("blockers").toString()).contains("ACTIVE_POS_PLACEMENT_BLOCKER");
 
                 if ("ELIGIBLE".equals(state)) {
-                    // Release POS placement properly before cutover
-                    ddlJdbc.update("UPDATE casms_core.pos_placement SET released_at = now() + interval '1 second', released_by = ? WHERE device_id = ?",
-                            shipMgr.id(), posDevIds.get(sc));
+                    // Release POS placement properly in the past before cutover so re-placement at now() never overlaps released_at
+                    ddlJdbc.update("""
+                            UPDATE casms_core.pos_placement
+                            SET placed_at = now() - interval '10 seconds', released_at = now() - interval '5 seconds', released_by = ?
+                            WHERE device_id = ?
+                            """, shipMgr.id(), posDevIds.get(sc));
                     var okDry = expect("POST", "/api/ships/" + sid + "/model-cutover/dry-run", ops.jwt(), Map.of(
                             "targetModelVersionId", targetMv.toString(), "targetOperatingCapacity", targetCap), 200);
                     assertThat(okDry.path("eligible").asBoolean()).isTrue();
