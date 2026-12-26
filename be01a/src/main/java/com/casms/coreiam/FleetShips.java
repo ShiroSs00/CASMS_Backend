@@ -63,14 +63,25 @@ class FleetShips {
         fleet.requireCapabilities(actor, SHIP_PROVISION, SHIP_MANAGER_ASSIGN);
         UUID version = required(body.modelVersionId());
         var model = store.one("""
-                SELECT v.capacity, v.standard_eligibility
+                SELECT v.capacity, v.standard_eligibility, m.code AS model_code
                 FROM casms_core.ship_model_version v JOIN casms_core.ship_model m ON m.id = v.model_id
                 WHERE v.id = ? AND v.status = 'ACTIVE' AND m.status = 'ACTIVE'
                 """, version);
         String eligibility = string(model, "standard_eligibility");
+        String modelCode = string(model, "model_code");
         if ("LEGACY_RESTRICTED".equals(eligibility) || "STANDARD_DRAFT".equals(eligibility)) {
             throw error(CONFLICT, "MODEL_NOT_STANDARD_ELIGIBLE", "modelVersionId",
                     "Ship model version is not approved for new ship provisioning (" + eligibility + ").");
+        }
+        // FS-R12: When strict standard catalog policy is enforced, ONLY approved canonical models are permitted
+        var policy = store.one("SELECT strict_standard_provisioning, allowed_standard_model_codes FROM casms_core.fleet_standard_catalog_policy WHERE id = 1");
+        if (Boolean.TRUE.equals(policy.get("strict_standard_provisioning"))) {
+            var allowedSet = java.util.Arrays.stream(string(policy, "allowed_standard_model_codes").split(","))
+                    .map(String::trim).filter(s -> !s.isEmpty()).collect(java.util.stream.Collectors.toSet());
+            if (!"STANDARD_APPROVED".equals(eligibility) || !allowedSet.contains(modelCode)) {
+                throw error(CONFLICT, "STANDARD_CATALOG_MODEL_REQUIRED", "modelVersionId",
+                        "Standard catalog mode only permits provisioning from approved canonical models: " + allowedSet);
+            }
         }
         int capacity = positive(body.operatingCapacity());
         if (capacity > integer(model, "capacity")) {
@@ -161,13 +172,33 @@ class FleetShips {
         Object nextMaxVerifiedAt = body.maxSpeedKnots() != null
                 ? databaseTime()
                 : row.get("max_speed_verified_at");
+        int nextOperatingCapacity = positive(body.operatingCapacity());
+        // FS-R13: Enforce operatingCapacity <= model design capacity AND <= total active cabin capacity on standardized ships
+        UUID mvId = uuid(row, "model_version_id");
+        var mvCap = store.one("SELECT capacity, standard_eligibility FROM casms_core.ship_model_version WHERE id = ?", mvId);
+        if (nextOperatingCapacity > integer(mvCap, "capacity")) {
+            throw error(CONFLICT, "CAPACITY_EXCEEDS_STANDARD_MODEL", "operatingCapacity",
+                    "Operating capacity exceeds model design capacity (" + integer(mvCap, "capacity") + ").");
+        }
+        if ("STANDARD_APPROVED".equals(string(mvCap, "standard_eligibility"))) {
+            Integer activeCabinCap = store.jdbc.queryForObject("""
+                    SELECT COALESCE(SUM(ct.max_occupancy), 0)
+                    FROM casms_core.ship_cabin sc
+                    JOIN casms_core.cabin_type ct ON ct.id = sc.cabin_type_id
+                    WHERE sc.ship_id = ? AND sc.model_version_id = ? AND sc.status = 'ACTIVE'
+                    """, Integer.class, id, mvId);
+            if (activeCabinCap != null && nextOperatingCapacity > activeCabinCap) {
+                throw error(CONFLICT, "CAPACITY_EXCEEDS_STANDARD_MODEL", "operatingCapacity",
+                        "Operating capacity (" + nextOperatingCapacity + ") exceeds active cabin capacity (" + activeCabinCap + ").");
+            }
+        }
         store.changed(store.jdbc.update("""
                 UPDATE casms_core.ship SET name = ?, operating_capacity = ?, status = ?,
                     cruising_speed_knots = ?, cruising_speed_source = ?,
                     cruising_speed_verified_at = ?, cruising_speed_updated_by = ?,
                     max_speed_knots = ?, max_speed_source = ?, max_speed_verified_at = ?, updated_by = ?
                 WHERE id = ? AND revision = ?
-                """, text(body.name(), 200), positive(body.operatingCapacity()), required(body.status()).name(),
+                """, text(body.name(), 200), nextOperatingCapacity, required(body.status()).name(),
                 nextSpeed, nextSpeedSource, nextCruisingVerifiedAt, nextCruisingUpdatedBy,
                 nextMaxSpeed, nextMaxSpeedSource, nextMaxVerifiedAt,
                 actor.id(), id, body.revision()));
@@ -529,9 +560,10 @@ class FleetShips {
         String reason = text(req.reason(), 1000);
         UUID targetMvId = required(req.targetModelVersionId());
 
-        // Lock ship schedule advisory lock + ship row in consistent lock order (blocks concurrent cruise creation/approval/cutover)
+        // Lock ship schedule advisory lock + target model version (FOR SHARE) + ship row (FOR UPDATE) in deterministic order (FS-R14)
         store.jdbc.queryForList("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))",
                 "casms-cruise-ship-schedule:" + shipId);
+        store.jdbc.queryForList("SELECT id FROM casms_core.ship_model_version WHERE id = ? FOR SHARE", targetMvId);
         var shipRow = store.one("SELECT * FROM casms_core.ship WHERE id = ? FOR UPDATE", shipId);
         store.revision(shipRow, req.revision());
 
@@ -545,7 +577,8 @@ class FleetShips {
                     eval.blockers().getFirst().detail());
         }
 
-        // FS-R02: Execute cutover exclusively via least-privilege SECURITY DEFINER DB function (owned by casms_be01a_ddl)
+        // FS-R02 & FS-R14: Bind authenticated actor context and execute cutover exclusively via SECURITY DEFINER DB function
+        store.jdbc.queryForObject("SELECT set_config('casms.actor_id', ?, true)", String.class, actor.id().toString());
         var res = store.one("""
                 SELECT * FROM casms_core.execute_authorized_ship_model_cutover(?, ?, ?, ?, ?, ?)
                 """, shipId, targetMvId, eval.targetOperatingCapacity(), req.revision(), actor.id(), reason);
@@ -731,16 +764,36 @@ class FleetShips {
                     "Supplier settlement " + string(ss, "settlement_code") + " is " + string(ss, "status") + "; finalize/settle first."));
         }
 
-        // FS-R07: Fingerprint planHash with profile revisions + full dependency counts so any drift invalidates planHash!
-        long activeCabins = store.jdbc.queryForObject(
-                "SELECT count(*) FROM casms_core.ship_cabin WHERE ship_id = ? AND model_version_id = ? AND status = 'ACTIVE'",
-                Long.class, shipId, currentMvId);
-        long activeAreas = store.jdbc.queryForObject(
-                "SELECT count(*) FROM casms_core.ship_area WHERE ship_id = ? AND model_version_id = ? AND status = 'ACTIVE'",
-                Long.class, shipId, currentMvId);
+        // FS-R15: Fingerprint planHash with exact ordered IDs, revisions, and mappings (not only counts!)
+        String profileFingerprint = store.jdbc.queryForList("""
+                SELECT id, model_cabin_code, default_cabin_type_id, approved_min_occupancy, approved_max_occupancy, revision
+                FROM casms_core.ship_model_cabin_profile
+                WHERE model_version_id = ? AND approval_status = 'APPROVED'
+                ORDER BY model_cabin_code ASC, id ASC
+                """, targetMvId).stream()
+                .map(r -> r.get("id") + ":" + r.get("model_cabin_code") + ":" + r.get("default_cabin_type_id")
+                        + ":" + r.get("approved_min_occupancy") + "-" + r.get("approved_max_occupancy") + ":" + r.get("revision"))
+                .collect(java.util.stream.Collectors.joining(","));
+        String cabinFingerprint = store.jdbc.queryForList("""
+                SELECT id, code, status, revision FROM casms_core.ship_cabin
+                WHERE ship_id = ? AND model_version_id = ?
+                ORDER BY id ASC
+                """, shipId, currentMvId).stream()
+                .map(r -> r.get("id") + ":" + r.get("code") + ":" + r.get("status") + ":" + r.get("revision"))
+                .collect(java.util.stream.Collectors.joining(","));
+        String areaFingerprint = store.jdbc.queryForList("""
+                SELECT id, model_area_id, status, revision FROM casms_core.ship_area
+                WHERE ship_id = ? AND model_version_id = ?
+                ORDER BY id ASC
+                """, shipId, currentMvId).stream()
+                .map(r -> r.get("id") + ":" + r.get("model_area_id") + ":" + r.get("status") + ":" + r.get("revision"))
+                .collect(java.util.stream.Collectors.joining(","));
+        String blockerFingerprint = blockers.stream()
+                .map(b -> b.code() + ":" + b.entityType() + ":" + b.entityId())
+                .collect(java.util.stream.Collectors.joining(","));
         String planHash = sha256Hex(shipId + "|" + shipRev + "|" + currentMvId + "|" + targetMvId + "|" + targetCap
                 + "|" + profileRevSum + "|" + targetModelCabins + "|" + targetModelAreas
-                + "|" + activeCabins + "|" + activeAreas + "|" + blockers.size());
+                + "|P=" + profileFingerprint + "|C=" + cabinFingerprint + "|A=" + areaFingerprint + "|B=" + blockerFingerprint);
 
         return new ShipModelCutoverDryRun(shipId, shipCode, shipRev, currentMvId, targetMvId,
                 currentCap, targetCap, targetModelCabins, targetModelAreas,

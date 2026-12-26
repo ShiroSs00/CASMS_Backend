@@ -212,6 +212,8 @@ class FleetModels {
                                                               ModelCabinProfileUpsertRequest body) {
         fleet.requireCapabilities(actor, FLEET_MODEL_VERSION);
         versionRow(modelId, versionId);
+        // FS-R14: Lock model version row to serialize profile updates deterministically against cutover
+        store.jdbc.queryForList("SELECT id FROM casms_core.ship_model_version WHERE id = ? FOR UPDATE", versionId);
         required(body);
         if (body.profiles() == null || body.profiles().isEmpty()) {
             throw error(BAD_REQUEST, "PROFILES_REQUIRED", "profiles", "At least one model cabin profile is required.");
@@ -292,15 +294,25 @@ class FleetModels {
                     label, item.marketedAreaM2(), bays, minOcc, maxOcc, approvalStatus, provenance,
                     actor.id(), actor.id());
 
-            // FS-R05: Sync per-cabin-profile allowed alternative types ONLY when APPROVED (never auto-approve from PENDING!)
+            // FS-R05 & FS-R13: Sync per-cabin-profile allowed alternative types ONLY when APPROVED,
+            // enforcing that every alternative cabin type is ACTIVE and capacity-compatible with the physical cabin profile.
             store.jdbc.update("DELETE FROM casms_core.ship_model_cabin_profile_allowed_type WHERE profile_id = ?", profileId);
             if ("APPROVED".equals(approvalStatus) && item.allowedCabinTypeIds() != null) {
                 for (UUID altTypeId : item.allowedCabinTypeIds()) {
                     if (altTypeId == null || altTypeId.equals(defaultTypeId)) continue;
-                    var altCt = store.one("SELECT id, status FROM casms_core.cabin_type WHERE id = ?", altTypeId);
+                    var altCt = store.one(
+                            "SELECT id, status, min_occupancy, max_occupancy FROM casms_core.cabin_type WHERE id = ?", altTypeId);
                     if (!"ACTIVE".equals(string(altCt, "status"))) {
                         throw error(CONFLICT, "CABIN_TYPE_INACTIVE", "allowedCabinTypeIds",
                                 "Allowed alternative cabin type must be ACTIVE.");
+                    }
+                    int altMin = integer(altCt, "min_occupancy");
+                    int altMax = integer(altCt, "max_occupancy");
+                    if (altMin < minOcc || altMax > maxOcc) {
+                        throw error(UNPROCESSABLE_ENTITY, "ALTERNATIVE_CABIN_TYPE_CAPACITY_MISMATCH", "allowedCabinTypeIds",
+                                "Alternative cabin type occupancy (" + altMin + ".." + altMax
+                                        + ") must stay within approved physical cabin profile bounds ("
+                                        + minOcc + ".." + maxOcc + ").");
                     }
                     store.jdbc.update("""
                             INSERT INTO casms_core.ship_model_cabin_profile_allowed_type(profile_id, cabin_type_id, approved, created_by)
@@ -309,6 +321,21 @@ class FleetModels {
                             """, profileId, altTypeId, actor.id());
                 }
             }
+        }
+        // FS-R13: Ensure profile updates never drop total approved capacity below any active bound ship's operating_capacity
+        Integer sumApprovedMax = store.jdbc.queryForObject("""
+                SELECT COALESCE(SUM(p.approved_max_occupancy), 0)
+                FROM casms_core.ship_model_cabin_profile p
+                WHERE p.model_version_id = ? AND p.approval_status = 'APPROVED' AND p.approved_max_occupancy IS NOT NULL
+                """, Integer.class, versionId);
+        int violatingShips = store.jdbc.queryForObject("""
+                SELECT count(*) FROM casms_core.ship
+                WHERE model_version_id = ? AND status <> 'DECOMMISSIONED' AND operating_capacity > ?
+                """, Integer.class, versionId, sumApprovedMax == null ? 0 : sumApprovedMax);
+        if (violatingShips > 0) {
+            throw error(CONFLICT, "PROFILE_CHANGE_VIOLATES_SHIP_CAPACITY", "profiles",
+                    "Cabin profile capacity reduction violates operating_capacity of " + violatingShips
+                            + " active bound ship(s).");
         }
         return cabinProfiles(actor, modelId, versionId);
     }
@@ -363,7 +390,19 @@ class FleetModels {
                                 + approvedProfiles + ").");
             }
         }
-        store.jdbc.update("UPDATE casms_core.ship_model_version SET standard_eligibility = ? WHERE id = ?", target, versionId);
+        // FS-R12 & FS-R14: Bind authenticated actor context and transition exclusively via SECURITY DEFINER governance function
+        store.jdbc.queryForObject("SELECT set_config('casms.actor_id', ?, true)", String.class, actor.id().toString());
+        try {
+            store.jdbc.queryForObject("SELECT casms_core.set_model_version_standard_eligibility(?, ?, ?)",
+                    Object.class, versionId, target, actor.id());
+        } catch (org.springframework.dao.DataAccessException ex) {
+            String msg = ex.getMostSpecificCause() != null ? ex.getMostSpecificCause().getMessage() : ex.getMessage();
+            if (msg != null && msg.contains("MODEL_NOT_IN_STANDARD_CATALOG")) {
+                throw error(CONFLICT, "MODEL_NOT_IN_STANDARD_CATALOG", "standardEligibility",
+                        "Only canonical models in the governed standard catalog policy may be approved as STANDARD_APPROVED.");
+            }
+            throw ex;
+        }
         return new StandardEligibilityView(modelId, versionId, target, deckCount, areaCount, cabinCount, approvedProfiles);
     }
 

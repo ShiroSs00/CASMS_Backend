@@ -39,9 +39,10 @@ BEGIN
         END IF;
         RETURN NEW;
     END IF;
-    -- FLEET-STANDARD-01.1 (FS-R03): Allow governed standard_eligibility transitions on ACTIVE versions
-    -- without altering any structural or manifest columns.
+    -- FLEET-STANDARD-01.2 (FS-R12 & FS-R14): Allow governed standard_eligibility transitions on ACTIVE versions
+    -- ONLY through the SECURITY DEFINER governance function owned by casms_be01a_ddl (never direct runtime UPDATE).
     IF OLD.status = 'ACTIVE' AND NEW.status = 'ACTIVE'
+        AND current_user = 'casms_be01a_ddl'
         AND NEW.standard_eligibility IS DISTINCT FROM OLD.standard_eligibility
         AND (to_jsonb(NEW) - 'standard_eligibility') IS NOT DISTINCT FROM (to_jsonb(OLD) - 'standard_eligibility') THEN
         RETURN NEW;
@@ -65,6 +66,19 @@ BEGIN
     RETURN NEW;
 END;
 $$;
+
+-- 1b. Governed Standard Catalog Policy (FS-R12: locks new provisioning to approved canonical models when enabled)
+CREATE TABLE IF NOT EXISTS casms_core.fleet_standard_catalog_policy (
+    id integer PRIMARY KEY CHECK (id = 1),
+    strict_standard_provisioning boolean DEFAULT false NOT NULL,
+    allowed_standard_model_codes character varying(500) DEFAULT 'BHAYA_SOUL,CAPELLA_CRUISE'::character varying NOT NULL,
+    updated_by uuid REFERENCES casms_core.app_user(id),
+    updated_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+INSERT INTO casms_core.fleet_standard_catalog_policy(id, strict_standard_provisioning, allowed_standard_model_codes)
+VALUES (1, false, 'BHAYA_SOUL,CAPELLA_CRUISE')
+ON CONFLICT (id) DO NOTHING;
 
 -- 2. Model-version-scoped cabin profiles (1 verified default cabin type & non-null occupancy when APPROVED)
 CREATE TABLE IF NOT EXISTS casms_core.ship_model_cabin_profile (
@@ -205,6 +219,10 @@ CREATE OR REPLACE FUNCTION casms_core.guard_ship() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, casms_core AS $$
 DECLARE
     model_capacity integer;
+    model_elig character varying(32);
+    model_code_val character varying(60);
+    strict_catalog boolean := false;
+    allowed_codes text[];
     in_trusted_cutover boolean;
     has_current_binding boolean;
 BEGIN
@@ -213,6 +231,25 @@ BEGIN
             OR NOT casms_core.has_fleet_capability(NEW.created_by, 'SHIP_MANAGER_ASSIGN')
             OR NEW.updated_by <> NEW.created_by THEN
             RAISE EXCEPTION 'Initial ship provisioning requires two explicit capabilities' USING ERRCODE = '23514';
+        END IF;
+        SELECT v.standard_eligibility, m.code
+        INTO model_elig, model_code_val
+        FROM casms_core.ship_model_version v
+        JOIN casms_core.ship_model m ON m.id = v.model_id
+        WHERE v.id = NEW.model_version_id AND v.status = 'ACTIVE' AND m.status = 'ACTIVE';
+        IF NOT FOUND THEN
+            RAISE EXCEPTION 'Active model version required' USING ERRCODE = '23514';
+        END IF;
+        IF model_elig IN ('LEGACY_RESTRICTED', 'STANDARD_DRAFT') THEN
+            RAISE EXCEPTION 'MODEL_NOT_STANDARD_ELIGIBLE' USING ERRCODE = '23514';
+        END IF;
+        SELECT p.strict_standard_provisioning, string_to_array(p.allowed_standard_model_codes, ',')
+        INTO strict_catalog, allowed_codes
+        FROM casms_core.fleet_standard_catalog_policy p WHERE p.id = 1;
+        IF COALESCE(strict_catalog, false) THEN
+            IF model_elig <> 'STANDARD_APPROVED' OR NOT (model_code_val = ANY(allowed_codes)) THEN
+                RAISE EXCEPTION 'STANDARD_CATALOG_MODEL_REQUIRED' USING ERRCODE = '23514';
+            END IF;
         END IF;
     ELSE
         IF OLD.status = 'DECOMMISSIONED' OR ROW(NEW.id, NEW.code, NEW.registration_number,
@@ -407,16 +444,21 @@ DECLARE
     v_mat_cabins integer := 0;
     v_new_rev bigint;
 BEGIN
-    -- Authoritative actor role verification inside DB boundary
+    -- Authoritative actor role & session-context verification inside DB boundary (FS-R14)
     IF NOT (casms_core.actor_has_role(p_actor_id, 'OPERATIONS_MANAGER')
             OR casms_core.actor_has_role(p_actor_id, 'ADMIN')) THEN
         RAISE EXCEPTION 'CUTOVER_UNAUTHORIZED_ACTOR' USING ERRCODE = '42501';
+    END IF;
+    IF COALESCE(current_setting('casms.actor_id', true), '') <> p_actor_id::text THEN
+        RAISE EXCEPTION 'ACTOR_CONTEXT_MISMATCH' USING ERRCODE = '42501';
     END IF;
 
     IF p_reason IS NULL OR btrim(p_reason) = '' THEN
         RAISE EXCEPTION 'CUTOVER_REASON_REQUIRED' USING ERRCODE = '23514';
     END IF;
 
+    -- Lock target model version (FOR SHARE) before ship (FOR UPDATE) for deterministic ordering with profile edits & cruise creation
+    PERFORM 1 FROM casms_core.ship_model_version WHERE id = p_target_mv_id FOR SHARE;
     SELECT * INTO v_ship FROM casms_core.ship WHERE id = p_ship_id FOR UPDATE;
     IF NOT FOUND THEN
         RAISE EXCEPTION 'SHIP_NOT_FOUND' USING ERRCODE = '23514';
@@ -553,9 +595,88 @@ BEGIN
 END;
 $$;
 
--- 8. Least-privilege runtime grants (FS-R02: NO direct INSERT/UPDATE/DELETE on ship_model_binding!)
+-- 7b. Controlled SECURITY DEFINER governance functions for standard eligibility & catalog policy (FS-R12 & FS-R14)
+CREATE OR REPLACE FUNCTION casms_core.set_model_version_standard_eligibility(
+    p_version_id uuid,
+    p_eligibility text,
+    p_actor_id uuid
+) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, casms_core AS $$
+DECLARE
+    v_model_code text;
+    v_strict boolean := false;
+    v_allowed text[];
+BEGIN
+    IF NOT casms_core.has_fleet_capability(p_actor_id, 'FLEET_MODEL_VERSION') THEN
+        RAISE EXCEPTION 'UNAUTHORIZED_MODEL_ELIGIBILITY_ACTOR' USING ERRCODE = '42501';
+    END IF;
+    IF COALESCE(current_setting('casms.actor_id', true), '') <> p_actor_id::text THEN
+        RAISE EXCEPTION 'ACTOR_CONTEXT_MISMATCH' USING ERRCODE = '42501';
+    END IF;
+    IF p_eligibility NOT IN ('STANDARD_APPROVED', 'STANDARD_DRAFT', 'LEGACY_RESTRICTED') THEN
+        RAISE EXCEPTION 'INVALID_STANDARD_ELIGIBILITY' USING ERRCODE = '23514';
+    END IF;
+
+    SELECT m.code INTO v_model_code
+    FROM casms_core.ship_model_version v
+    JOIN casms_core.ship_model m ON m.id = v.model_id
+    WHERE v.id = p_version_id
+    FOR UPDATE OF v;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'MODEL_VERSION_NOT_FOUND' USING ERRCODE = '23514';
+    END IF;
+
+    SELECT p.strict_standard_provisioning, string_to_array(p.allowed_standard_model_codes, ',')
+    INTO v_strict, v_allowed
+    FROM casms_core.fleet_standard_catalog_policy p WHERE p.id = 1;
+
+    IF p_eligibility = 'STANDARD_APPROVED' AND COALESCE(v_strict, false)
+        AND NOT (v_model_code = ANY(v_allowed)) THEN
+        RAISE EXCEPTION 'MODEL_NOT_IN_STANDARD_CATALOG' USING ERRCODE = '23514';
+    END IF;
+
+    UPDATE casms_core.ship_model_version
+    SET standard_eligibility = p_eligibility
+    WHERE id = p_version_id;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION casms_core.set_fleet_standard_catalog_policy(
+    p_strict boolean,
+    p_allowed_codes text,
+    p_actor_id uuid
+) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, casms_core AS $$
+BEGIN
+    IF NOT casms_core.actor_has_role(p_actor_id, 'ADMIN') THEN
+        RAISE EXCEPTION 'UNAUTHORIZED_CATALOG_POLICY_ACTOR' USING ERRCODE = '42501';
+    END IF;
+    IF COALESCE(current_setting('casms.actor_id', true), '') <> p_actor_id::text THEN
+        RAISE EXCEPTION 'ACTOR_CONTEXT_MISMATCH' USING ERRCODE = '42501';
+    END IF;
+    IF p_allowed_codes IS NULL OR btrim(p_allowed_codes) = '' THEN
+        RAISE EXCEPTION 'ALLOWED_STANDARD_MODELS_REQUIRED' USING ERRCODE = '23514';
+    END IF;
+
+    UPDATE casms_core.fleet_standard_catalog_policy
+    SET strict_standard_provisioning = COALESCE(p_strict, false),
+        allowed_standard_model_codes = btrim(p_allowed_codes),
+        updated_by = p_actor_id,
+        updated_at = now()
+    WHERE id = 1;
+END;
+$$;
+
+-- 8. Least-privilege runtime grants & strict PUBLIC revocation on SECURITY DEFINER functions (FS-R02 & FS-R14)
+REVOKE ALL ON FUNCTION casms_core.seed_initial_ship_model_binding() FROM PUBLIC;
+REVOKE ALL ON FUNCTION casms_core.execute_authorized_ship_model_cutover(uuid, uuid, integer, bigint, uuid, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION casms_core.set_model_version_standard_eligibility(uuid, text, uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION casms_core.set_fleet_standard_catalog_policy(boolean, text, uuid) FROM PUBLIC;
+
+GRANT SELECT ON casms_core.fleet_standard_catalog_policy TO casms_be01a_runtime;
 GRANT SELECT, INSERT, UPDATE ON casms_core.ship_model_cabin_profile TO casms_be01a_runtime;
 GRANT SELECT, INSERT, UPDATE, DELETE ON casms_core.ship_model_cabin_profile_allowed_type TO casms_be01a_runtime;
 GRANT SELECT ON casms_core.ship_model_binding TO casms_be01a_runtime;
-GRANT UPDATE (standard_eligibility) ON casms_core.ship_model_version TO casms_be01a_runtime;
 GRANT EXECUTE ON FUNCTION casms_core.execute_authorized_ship_model_cutover(uuid, uuid, integer, bigint, uuid, text) TO casms_be01a_runtime;
+GRANT EXECUTE ON FUNCTION casms_core.set_model_version_standard_eligibility(uuid, text, uuid) TO casms_be01a_runtime;
+GRANT EXECUTE ON FUNCTION casms_core.set_fleet_standard_catalog_policy(boolean, text, uuid) TO casms_be01a_runtime;

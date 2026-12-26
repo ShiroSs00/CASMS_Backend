@@ -1,0 +1,13 @@
+model_code,cabin_type_code,cabin_type_name,cabin_count,marketed_area_m2,physical_bays,model_reference_capacity_hint,approved_min_occupancy,approved_max_occupancy,provenance,po_decision_status,notes
+BHAYA_SOUL,BS_SIG,Signature Suite,10,30.00,1,40 total across 20 cabins,,,REFERENCE_MODEL_NOT_CERTIFIED,CAPACITY_SOURCE_REQUIRED,10x1-bay cabins on D01_MAIN; do NOT assume max=2 without PO/operator spec sign-off
+BHAYA_SOUL,BS_HOR,Horizon Suite,2,52.00,1,40 total across 20 cabins,,,REFERENCE_MODEL_NOT_CERTIFIED,CAPACITY_SOURCE_REQUIRED,2x1-bay suites on D02_UPPER; confirm extra-bed / child occupancy policy
+BHAYA_SOUL,BS_SYM,Symphony Suite,6,46.00,1,40 total across 20 cabins,,,REFERENCE_MODEL_NOT_CERTIFIED,CAPACITY_SOURCE_REQUIRED,6x1-bay suites on D02_UPPER; confirm max occupancy
+BHAYA_SOUL,BS_LEG,Soul Legacy Suite,2,80.00,1,40 total across 20 cabins,,,REFERENCE_MODEL_NOT_CERTIFIED,CAPACITY_SOURCE_REQUIRED,2x1-bay flagship suites (80m2) on D02_UPPER; confirm whether max is 2 or 3+
+CAPELLA_CRUISE,CP_OAS,Oasis Suite,10,32.00,1,72 total across 29 cabins,,,REFERENCE_MODEL_NOT_CERTIFIED,CAPACITY_SOURCE_REQUIRED,10x1-bay cabins (R.101-R.110) on D01_OASIS; confirm min/max occupancy
+CAPELLA_CRUISE,CP_HAR,Harmony Suite,5,32.00,1,72 total across 29 cabins,,,REFERENCE_MODEL_NOT_CERTIFIED,CAPACITY_SOURCE_REQUIRED,5x1-bay cabins (R.204-R.208) on D02_HARMONY; confirm min/max occupancy
+CAPELLA_CRUISE,CP_LSC,La Suite de Capella,2,57.00,1,72 total across 29 cabins,,,REFERENCE_MODEL_NOT_CERTIFIED,CAPACITY_SOURCE_REQUIRED,2x1-bay suites (R.201-R.202) on D02_HARMONY; confirm min/max occupancy
+CAPELLA_CRUISE,CP_HFM,Harmony Family Suite,1,48.00,2,72 total across 29 cabins,,,REFERENCE_MODEL_NOT_CERTIFIED,CAPACITY_SOURCE_REQUIRED_FAMILY_SUITE,PHYSICAL_BAYS=2 (R.203); MUST NOT default to max=2 — likely 4 guests (connecting/family layout); requires PO sign-off
+CAPELLA_CRUISE,CP_SKY,Sky Suite,7,32.00,1,72 total across 29 cabins,,,REFERENCE_MODEL_NOT_CERTIFIED,CAPACITY_SOURCE_REQUIRED,7x1-bay cabins (R.304-R.310) on D03_SKY; confirm min/max occupancy
+CAPELLA_CRUISE,CP_SKT,Sky Terrace Suite,2,45.00,1,72 total across 29 cabins,,,REFERENCE_MODEL_NOT_CERTIFIED,CAPACITY_SOURCE_REQUIRED,2x1-bay terrace suites (R.301-R.302) on D03_SKY; confirm min/max occupancy
+CAPELLA_CRUISE,CP_SFM,Sky Family Suite,1,48.00,2,72 total across 29 cabins,,,REFERENCE_MODEL_NOT_CERTIFIED,CAPACITY_SOURCE_REQUIRED_FAMILY_SUITE,PHYSICAL_BAYS=2 (R.303); MUST NOT default to max=2 — likely 4 guests (connecting/family layout); requires PO sign-off
+CAPELLA_CRUISE,CP_OWN,The Owner Suite,1,92.00,1,72 total across 29 cabins,,,REFERENCE_MODEL_NOT_CERTIFIED,CAPACITY_SOURCE_REQUIRED,1x1-bay owner suite (92m2, R.311) on D03_SKY; confirm min/max occupancy

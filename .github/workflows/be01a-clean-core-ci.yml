@@ -51,13 +51,15 @@ jobs:
           psql -h 127.0.0.1 -U postgres -c "CREATE ROLE casms_be01a_ddl LOGIN PASSWORD 'ddl_ci_${{ github.run_id }}';"
           psql -h 127.0.0.1 -U postgres -c "CREATE ROLE casms_be01a_runtime LOGIN PASSWORD 'rt_ci_${{ github.run_id }}';"
           psql -h 127.0.0.1 -U postgres -c "CREATE DATABASE casms_be01a_ci_fresh OWNER casms_be01a_ddl;"
+          psql -h 127.0.0.1 -U postgres -c "CREATE DATABASE casms_be01a_ci_upgrade_v46 OWNER casms_be01a_ddl;"
+          psql -h 127.0.0.1 -U postgres -c "CREATE DATABASE casms_be01a_ci_upgrade_v45 OWNER casms_be01a_ddl;"
           psql -h 127.0.0.1 -U postgres -c "CREATE DATABASE casms_be01a_ci_upgrade_v40 OWNER casms_be01a_ddl;"
           psql -h 127.0.0.1 -U postgres -c "CREATE DATABASE casms_be01a_ci_upgrade_v37 OWNER casms_be01a_ddl;"
           psql -h 127.0.0.1 -U postgres -c "CREATE DATABASE casms_be01a_ci_upgrade_v36 OWNER casms_be01a_ddl;"
           psql -h 127.0.0.1 -U postgres -c "CREATE DATABASE casms_be01a_ci_upgrade_v35 OWNER casms_be01a_ddl;"
           psql -h 127.0.0.1 -U postgres -c "CREATE DATABASE casms_be01a_ci_upgrade_v34 OWNER casms_be01a_ddl;"
 
-      - name: Fresh Baseline (B40 + V41..V43) Flyway, Hibernate validate, OpenAPI/Sequence parity & full regression
+      - name: Fresh Baseline (B40 + V41..V47) Flyway, Hibernate validate, OpenAPI/Sequence parity & full regression
         working-directory: be01a
         env:
           COREIAM_DATABASE_NAME: casms_be01a_ci_fresh
@@ -71,6 +73,58 @@ jobs:
           COREIAM_SEPAY_API_KEY: test-sepay-fixture-key
           COREIAM_SEPAY_ACCOUNT_NUMBER: "0000000001"
         run: mvn -B clean test
+
+      - name: Official PG17 Deployment DB Gate (verify-clean-core-db.sh --require-version=47 on real V47 DB)
+        env:
+          PGPASSWORD: postgres_ci_${{ github.run_id }}
+          COREIAM_DATABASE_NAME: casms_be01a_ci_fresh
+        run: |
+          set -euo pipefail
+          bash scripts/verify-clean-core-db.sh --mode=update --require-version=47 LOCAL
+
+      - name: Upgrade V46 IAM-R02 (0bd71d09) -> HEAD (V47) compatibility & IAM+Fleet regression
+        env:
+          PGPASSWORD: postgres_ci_${{ github.run_id }}
+          COREIAM_DATABASE_NAME: casms_be01a_ci_upgrade_v46
+          COREIAM_JDBC_URL: jdbc:postgresql://127.0.0.1:5432/casms_be01a_ci_upgrade_v46
+          COREIAM_DDL_USER: casms_be01a_ddl
+          COREIAM_DDL_PASSWORD: ddl_ci_${{ github.run_id }}
+          COREIAM_RUNTIME_USER: casms_be01a_runtime
+          COREIAM_RUNTIME_PASSWORD: rt_ci_${{ github.run_id }}
+          COREIAM_TOKEN_SECRET: MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=
+          COREIAM_SEPAY_ENABLED: "true"
+          COREIAM_SEPAY_API_KEY: test-sepay-fixture-key
+          COREIAM_SEPAY_ACCOUNT_NUMBER: "0000000001"
+        run: |
+          set -euo pipefail
+          git worktree add --detach /tmp/v46-seed 0bd71d098c5a5b6c7a9d26a06467f108e114ff27
+          (cd /tmp/v46-seed/be01a && mvn -B test -Dtest=PostgresIamR02PassengerSelfServiceTest,PostgresCruiseTest)
+          git worktree remove --force /tmp/v46-seed
+          bash scripts/verify-clean-core-db.sh --mode=update --require-version=46 LOCAL
+          (cd be01a && mvn -B test -Dtest=PostgresIamR02PassengerSelfServiceTest,PostgresFleetStandard01Test,PostgresFleetTest)
+          bash scripts/verify-clean-core-db.sh --mode=update --require-version=47 LOCAL
+
+      - name: Upgrade V45 (590b8e4f) -> HEAD (V47) compatibility & IAM+Fleet regression
+        env:
+          PGPASSWORD: postgres_ci_${{ github.run_id }}
+          COREIAM_DATABASE_NAME: casms_be01a_ci_upgrade_v45
+          COREIAM_JDBC_URL: jdbc:postgresql://127.0.0.1:5432/casms_be01a_ci_upgrade_v45
+          COREIAM_DDL_USER: casms_be01a_ddl
+          COREIAM_DDL_PASSWORD: ddl_ci_${{ github.run_id }}
+          COREIAM_RUNTIME_USER: casms_be01a_runtime
+          COREIAM_RUNTIME_PASSWORD: rt_ci_${{ github.run_id }}
+          COREIAM_TOKEN_SECRET: MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=
+          COREIAM_SEPAY_ENABLED: "true"
+          COREIAM_SEPAY_API_KEY: test-sepay-fixture-key
+          COREIAM_SEPAY_ACCOUNT_NUMBER: "0000000001"
+        run: |
+          set -euo pipefail
+          git worktree add --detach /tmp/v45-seed 590b8e4f07769dce1e07ef8f36422a30fbc92dfe
+          (cd /tmp/v45-seed/be01a && mvn -B test -Dtest=PostgresCruiseTest)
+          git worktree remove --force /tmp/v45-seed
+          bash scripts/verify-clean-core-db.sh --mode=update --require-version=45 LOCAL
+          (cd be01a && mvn -B test -Dtest=PostgresIamR02PassengerSelfServiceTest,PostgresFleetStandard01Test,PostgresFleetTest)
+          bash scripts/verify-clean-core-db.sh --mode=update --require-version=47 LOCAL
 
       - name: Upgrade V40 (ddc5ab4c) -> HEAD (V42) compatibility & full regression
         env:
@@ -197,6 +251,9 @@ jobs:
           jar tf "$JAR_PATH" | grep -q "^BOOT-INF/classes/db/core-migration/B40__casms_core_baseline.sql$"
           jar tf "$JAR_PATH" | grep -q "^BOOT-INF/classes/db/core-migration/V43__sc01f_r1_approved_snapshot_and_integrity.sql$"
           jar tf "$JAR_PATH" | grep -q "^BOOT-INF/classes/db/core-migration/V44__iam_r01_passenger_role_immutability.sql$"
+          jar tf "$JAR_PATH" | grep -q "^BOOT-INF/classes/db/core-migration/V45__iam_admin_user_contact_email.sql$"
+          jar tf "$JAR_PATH" | grep -q "^BOOT-INF/classes/db/core-migration/V46__iam_r02_passenger_self_service_otp.sql$"
+          jar tf "$JAR_PATH" | grep -q "^BOOT-INF/classes/db/core-migration/V47__fleet_standard_01_cabin_profiles_and_ship_bindings.sql$"
           ! jar tf "$JAR_PATH" | grep -q "^BOOT-INF/classes/db/migration/"
           ! jar tf "$JAR_PATH" | grep -q "^BOOT-INF/classes/db/legacy-migration/"
           echo "Verified single Clean Core executable JAR: $JAR_PATH"

@@ -489,10 +489,14 @@ else
 done
 fi
 
-if [ "$READY_OK" = "true" ] && [ -f "${APP_DIR}/be01a/src/main/resources/db/core-migration/V44__iam_r01_passenger_role_immutability.sql" ] && [ "${CASMS_SKIP_POST_BOOT_DB_GATE:-NO}" != "YES" ]; then
-  echo "Running post-boot Flyway V44 & 187/187 ACL verification gate..."
-  if ! bash "${APP_DIR}/scripts/verify-clean-core-db.sh" --mode=update --require-version=44 "$DB_CONTAINER"; then
-    echo "ERROR: Post-boot Flyway V44 / 187 ACL verification gate failed!" >&2
+TARGET_FLYWAY_VERSION="$(
+  ls "${APP_DIR}/be01a/src/main/resources/db/core-migration/"V*__*.sql 2>/dev/null \
+    | sed -E 's#.*/V([0-9]+)__.*#\1#' | sort -n | tail -n 1 || true
+)"
+if [ "$READY_OK" = "true" ] && [ -n "$TARGET_FLYWAY_VERSION" ] && [ "$TARGET_FLYWAY_VERSION" -ge 44 ] && [ "${CASMS_SKIP_POST_BOOT_DB_GATE:-NO}" != "YES" ]; then
+  echo "Running post-boot Flyway V${TARGET_FLYWAY_VERSION} & exact ACL verification gate..."
+  if ! bash "${APP_DIR}/scripts/verify-clean-core-db.sh" --mode=update --require-version="${TARGET_FLYWAY_VERSION}" "$DB_CONTAINER"; then
+    echo "ERROR: Post-boot Flyway V${TARGET_FLYWAY_VERSION} / ACL verification gate failed!" >&2
     READY_OK="false"
   fi
 fi

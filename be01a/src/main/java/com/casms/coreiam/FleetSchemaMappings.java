@@ -652,3 +652,21 @@ class ShipModelBindingMapping {
 
     protected ShipModelBindingMapping() {}
 }
+
+@Entity
+@Table(schema = "casms_core", name = "fleet_standard_catalog_policy")
+class FleetStandardCatalogPolicyMapping {
+    @Id
+    @Column(name = "id", nullable = false)
+    private Integer id;
+    @Column(name = "strict_standard_provisioning", nullable = false)
+    private Boolean strictStandardProvisioning;
+    @Column(name = "allowed_standard_model_codes", nullable = false, length = 500)
+    private String allowedStandardModelCodes;
+    @Column(name = "updated_by")
+    private UUID updatedBy;
+    @Column(name = "updated_at", nullable = false)
+    private Instant updatedAt;
+
+    protected FleetStandardCatalogPolicyMapping() {}
+}

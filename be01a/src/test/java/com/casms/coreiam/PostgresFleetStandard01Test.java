@@ -487,6 +487,97 @@ class PostgresFleetStandard01Test {
                 "UPDATE casms_core.ship_cabin SET status = 'ACTIVE', updated_by = ? WHERE id = ?", shipMgr.id(), legCabinId))
                 .isInstanceOf(DataAccessException.class)
                 .hasStackTraceContaining("HISTORICAL_GENERATION_IMMUTABLE");
+
+        // 8. FS-R12, FS-R13, FS-R14: Strict standard catalog mode, occupancy PATCH guard, alternative capacity guard,
+        //    PUBLIC EXECUTE revocation on SECURITY DEFINER functions, and actor-context mismatch guard!
+        // FS-R14: Direct runtime UPDATE on ship_model_version.standard_eligibility is revoked
+        assertThatThrownBy(() -> jdbc.update(
+                "UPDATE casms_core.ship_model_version SET standard_eligibility = 'STANDARD_APPROVED' WHERE id = ?", legMvId))
+                .isInstanceOf(DataAccessException.class);
+
+        // FS-R14: Calling execute_authorized_ship_model_cutover with valid OPS UUID WITHOUT authenticated casms.actor_id context fails!
+        long legRevNow = jdbc.queryForObject("SELECT revision FROM casms_core.ship WHERE id = ?", Long.class, legShipId);
+        assertThatThrownBy(() -> jdbc.queryForList(
+                "SELECT * FROM casms_core.execute_authorized_ship_model_cutover(?, ?, ?, ?, ?, ?)",
+                legShipId, stdMvId, 4, legRevNow, ops.id(), "Missing actor context"))
+                .isInstanceOf(DataAccessException.class)
+                .hasStackTraceContaining("ACTOR_CONTEXT_MISMATCH");
+
+        // FS-R14: Zero PUBLIC EXECUTE on all 4 V47 SECURITY DEFINER functions
+        Boolean publicCanExec = jdbc.queryForObject("""
+                SELECT has_function_privilege('public', 'casms_core.seed_initial_ship_model_binding()', 'EXECUTE')
+                    OR has_function_privilege('public', 'casms_core.execute_authorized_ship_model_cutover(uuid,uuid,integer,bigint,uuid,text)', 'EXECUTE')
+                    OR has_function_privilege('public', 'casms_core.set_model_version_standard_eligibility(uuid,text,uuid)', 'EXECUTE')
+                    OR has_function_privilege('public', 'casms_core.set_fleet_standard_catalog_policy(boolean,text,uuid)', 'EXECUTE')
+                """, Boolean.class);
+        assertThat(publicCanExec).isFalse();
+
+        // FS-R13: PATCH /api/ships/{id} operatingCapacity > active cabin capacity (4) rejected 409
+        long stdShipRev = jdbc.queryForObject("SELECT revision FROM casms_core.ship WHERE id = ?", Long.class, stdShipId);
+        var patchOverCap = expect("PATCH", "/api/ships/" + stdShipId, shipMgr.jwt(), Map.of(
+                "name", "Standard Ship", "operatingCapacity", 6, "status", "ACTIVE", "revision", stdShipRev), 409);
+        assertThat(patchOverCap.path("code").asText()).isEqualTo("CAPACITY_EXCEEDS_STANDARD_MODEL");
+
+        // FS-R13: Alternative cabin type with maxOccupancy > profile approvedMaxOccupancy rejected 422
+        UUID typeLarge = UUID.fromString(expect("POST", "/api/cabin-types", admin.jwt(), Map.of(
+                "code", "TL_" + tag, "name", "Large Family", "minOccupancy", 1, "maxOccupancy", 4), 201).path("id").asText());
+        Map<String, Object> badAltProfile = new LinkedHashMap<>(p1);
+        badAltProfile.put("allowedCabinTypeIds", List.of(typeLarge.toString()));
+        var badAltErr = expect("PUT", "/api/ship-models/" + stdModelId + "/versions/" + stdMvId + "/cabin-profiles",
+                admin.jwt(), Map.of("profiles", List.of(badAltProfile)), 422);
+        assertThat(badAltErr.path("code").asText()).isEqualTo("ALTERNATIVE_CABIN_TYPE_CAPACITY_MISMATCH");
+
+        // FS-R12: Strict standard catalog mode blocks LEGACY_ALLOWED (API 409 + direct SQL 23514) and arbitrary model approval
+        byte[] rogueZip = buildStandardBundleZip(10,
+                List.<String[]>of(new String[]{"D01_RG", "Rogue Deck"}),
+                List.<String[]>of(new String[]{"RG_AREA_01", "D01_RG", "Rogue Lounge", "SERVICE"}),
+                List.<String[]>of(new String[]{"RG_CABIN_01", "D01_RG", "RG-01", "T1"}));
+        JsonNode rogueModel = uploadBundle(admin.jwt(), "/api/ship-models/import-bundle", "ROGUE_" + tag, "Rogue Model", rogueZip, 201);
+        UUID rogueModelId = UUID.fromString(rogueModel.path("id").asText());
+        UUID rogueMvId = UUID.fromString(rogueModel.path("version").path("id").asText());
+        Map<String, Object> rogueProf = new LinkedHashMap<>(p1);
+        rogueProf.put("deckCode", "D01_RG");
+        rogueProf.put("modelCabinCode", "RG_CABIN_01");
+        rogueProf.put("displayRoomLabel", "RG-01");
+        rogueProf.put("allowedCabinTypeIds", List.of());
+        expect("PUT", "/api/ship-models/" + rogueModelId + "/versions/" + rogueMvId + "/cabin-profiles",
+                admin.jwt(), Map.of("profiles", List.of(rogueProf)), 200);
+
+        try {
+            tx.executeWithoutResult(status -> {
+                jdbc.queryForObject("SELECT set_config('casms.actor_id', ?, true)", String.class, admin.id().toString());
+                jdbc.queryForObject("SELECT casms_core.set_fleet_standard_catalog_policy(true, ?, ?)",
+                        Object.class, "BHAYA_SOUL,CAPELLA_CRUISE,STD_H_" + tag, admin.id());
+            });
+            // LEGACY_ALLOWED rogue model blocked at API (409 STANDARD_CATALOG_MODEL_REQUIRED)
+            var rogueProvErr = expect("POST", "/api/ships", shipMgr.jwt(), Map.of(
+                    "code", "RG_S_" + tag, "name", "Rogue Ship", "modelVersionId", rogueMvId.toString(),
+                    "registrationNumber", "VN-RG-" + tag, "registrationCountry", "VN", "operatingCapacity", 2), 409);
+            assertThat(rogueProvErr.path("code").asText()).isEqualTo("STANDARD_CATALOG_MODEL_REQUIRED");
+
+            // LEGACY_ALLOWED rogue model ALSO blocked at DB trigger guard_ship()
+            assertThatThrownBy(() -> jdbc.update("""
+                    INSERT INTO casms_core.ship(id, code, name, model_version_id, registration_number, registration_country,
+                        operating_capacity, created_by, updated_by)
+                    VALUES (?, ?, 'SQL Rogue', ?, ?, 'VN', 2, ?, ?)
+                    """, UUID.randomUUID(), "RG_SQL_" + tag, rogueMvId, "VN-RGS-" + tag, shipMgr.id(), shipMgr.id()))
+                    .isInstanceOf(DataAccessException.class)
+                    .hasStackTraceContaining("STANDARD_CATALOG_MODEL_REQUIRED");
+
+            // Arbitrary non-allowlisted model CANNOT be approved into STANDARD_APPROVED
+            var rogueApproveErr = expect("POST", "/api/ship-models/" + rogueModelId + "/versions/" + rogueMvId + "/standard-eligibility",
+                    admin.jwt(), Map.of("standardEligibility", "STANDARD_APPROVED"), 409);
+            assertThat(rogueApproveErr.path("code").asText()).isEqualTo("MODEL_NOT_IN_STANDARD_CATALOG");
+
+            // Existing legacy ships & historical cruises remain readable!
+            expect("GET", "/api/ships/" + legShipId, ops.jwt(), null, 200);
+        } finally {
+            tx.executeWithoutResult(status -> {
+                jdbc.queryForObject("SELECT set_config('casms.actor_id', ?, true)", String.class, admin.id().toString());
+                jdbc.queryForObject("SELECT casms_core.set_fleet_standard_catalog_policy(false, 'BHAYA_SOUL,CAPELLA_CRUISE', ?)",
+                        Object.class, admin.id());
+            });
+        }
     }
 
     // --- Catalog fixtures matching CABIN_CATALOG.csv & AREA_CATALOG.csv ---
