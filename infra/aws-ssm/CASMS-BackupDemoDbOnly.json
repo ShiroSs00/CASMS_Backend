@@ -1,0 +1,55 @@
+{
+  "schemaVersion": "2.2",
+  "description": "CASMS Clean Core — Strictly scoped BACKUP_ONLY pg_dump -Fc, SHA-256 & disposable restore verification on casms_be01a_demo (never resets or mutates live DB).",
+  "parameters": {},
+  "mainSteps": [
+    {
+      "action": "aws:runShellScript",
+      "name": "backupDemoDbOnly",
+      "inputs": {
+        "timeoutSeconds": "900",
+        "runCommand": [
+          "#!/usr/bin/env bash",
+          "if [ -z \"${BASH_VERSION:-}\" ]; then exec /usr/bin/env bash \"$0\" \"$@\"; fi",
+          "set -euo pipefail",
+          "DB_CONTAINER='casms-db'",
+          "DB_NAME='casms_be01a_demo'",
+          "BACKUP_DIR='/var/backups/casms/pre-cutover'",
+          "TS=\"$(date -u +%Y%m%dT%H%M%SZ)\"",
+          "DUMP_PATH=\"${BACKUP_DIR}/${DB_NAME}_${TS}.dump\"",
+          "TMP_IN_CONTAINER=\"/tmp/${DB_NAME}_${TS}.dump\"",
+          "VERIFY_DB=\"casms_be01a_bkpver_${TS,,}\"",
+          "mkdir -p \"${BACKUP_DIR}\"",
+          "chmod 0750 \"${BACKUP_DIR}\"",
+          "cleanup() {",
+          "  sudo -u ubuntu docker exec \"${DB_CONTAINER}\" rm -f \"${TMP_IN_CONTAINER}\" 2>/dev/null || true",
+          "  sudo -u ubuntu docker exec \"${DB_CONTAINER}\" psql -U postgres -d postgres -c \"DROP DATABASE IF EXISTS ${VERIFY_DB};\" >/dev/null 2>&1 || true",
+          "}",
+          "trap cleanup EXIT",
+          "echo \"=== CASMS BACKUP_ONLY (db=${DB_NAME}, ts=${TS}) ===\"",
+          "sudo -u ubuntu docker exec \"${DB_CONTAINER}\" pg_dump -U postgres -d \"${DB_NAME}\" -Fc -f \"${TMP_IN_CONTAINER}\"",
+          "sudo -u ubuntu docker cp \"${DB_CONTAINER}:${TMP_IN_CONTAINER}\" \"${DUMP_PATH}\"",
+          "chmod 0440 \"${DUMP_PATH}\"",
+          "SHA=\"$(sha256sum \"${DUMP_PATH}\" | awk '{print $1}')\"",
+          "SIZE=\"$(stat -c '%s' \"${DUMP_PATH}\")\"",
+          "printf '%s  %s\\n' \"${SHA}\" \"$(basename \"${DUMP_PATH}\")\" > \"${DUMP_PATH}.sha256\"",
+          "chmod 0440 \"${DUMP_PATH}.sha256\"",
+          "echo \"BACKUP_FILE=${DUMP_PATH}\"",
+          "echo \"BACKUP_BYTES=${SIZE}\"",
+          "echo \"BACKUP_SHA256=${SHA}\"",
+          "LIST_LINES=\"$(sudo -u ubuntu docker exec \"${DB_CONTAINER}\" pg_restore --list \"${TMP_IN_CONTAINER}\" | wc -l | tr -d ' ')\"",
+          "echo \"PG_RESTORE_LIST_ENTRIES=${LIST_LINES}\"",
+          "test \"${LIST_LINES}\" -gt 100",
+          "sudo -u ubuntu docker exec \"${DB_CONTAINER}\" psql -v ON_ERROR_STOP=1 -U postgres -d postgres -c \"CREATE DATABASE ${VERIFY_DB} OWNER casms_be01a_ddl;\"",
+          "sudo -u ubuntu docker exec \"${DB_CONTAINER}\" psql -v ON_ERROR_STOP=1 -U postgres -d \"${VERIFY_DB}\" -c \"GRANT USAGE, CREATE ON SCHEMA public TO casms_be01a_ddl; GRANT USAGE ON SCHEMA public TO casms_be01a_runtime;\"",
+          "sudo -u ubuntu docker exec \"${DB_CONTAINER}\" pg_restore -U postgres -d \"${VERIFY_DB}\" --no-comments \"${TMP_IN_CONTAINER}\"",
+          "RESTORED_TABLES=\"$(sudo -u ubuntu docker exec \"${DB_CONTAINER}\" psql -U postgres -d \"${VERIFY_DB}\" -tAc \"SELECT count(*) FROM information_schema.tables WHERE table_schema='casms_core' AND table_type='BASE TABLE';\" | tr -d '\\r')\"",
+          "RESTORED_FW=\"$(sudo -u ubuntu docker exec \"${DB_CONTAINER}\" psql -U postgres -d \"${VERIFY_DB}\" -tAc \"SELECT max(CAST(version AS integer)) FROM public.flyway_schema_history WHERE success=true AND version ~ '^[0-9]+$';\" | tr -d '\\r')\"",
+          "echo \"RESTORE_VERIFY_TABLES=${RESTORED_TABLES}\"",
+          "echo \"RESTORE_VERIFY_FLYWAY=${RESTORED_FW}\"",
+          "echo 'BACKUP_AND_RESTORE_VERIFY=PASS'"
+        ]
+      }
+    }
+  ]
+}

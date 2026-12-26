@@ -1,0 +1,39 @@
+{
+  "schemaVersion": "2.2",
+  "description": "CASMS Clean Core — Strictly READ ONLY fleet, model, cabin, area, POS, offering, cruise, sync & settlement audit on casms_be01a_demo (zero PII, zero mutations).",
+  "parameters": {},
+  "mainSteps": [
+    {
+      "action": "aws:runShellScript",
+      "name": "fleetReadOnlyAudit",
+      "inputs": {
+        "timeoutSeconds": "300",
+        "runCommand": [
+          "#!/usr/bin/env bash",
+          "if [ -z \"${BASH_VERSION:-}\" ]; then exec /usr/bin/env bash \"$0\" \"$@\"; fi",
+          "set -euo pipefail",
+          "DB_CONTAINER='casms-db'",
+          "DB_NAME='casms_be01a_demo'",
+          "sudo -u ubuntu docker exec \"${DB_CONTAINER}\" psql -v ON_ERROR_STOP=1 -U postgres -d \"${DB_NAME}\" -c \"",
+          "BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY;",
+          "SET LOCAL statement_timeout = '60s';",
+          "SELECT current_database() AS db, current_setting('server_version') AS pg_ver, transaction_timestamp() AS audited_at;",
+          "SELECT version, script, checksum, success FROM public.flyway_schema_history ORDER BY installed_rank;",
+          "SELECT count(*) AS casms_core_tables FROM information_schema.tables WHERE table_schema='casms_core' AND table_type='BASE TABLE';",
+          "SELECT s.code, s.id, sm.code AS model_code, s.model_version_id, s.operating_capacity, s.status,",
+          "  (SELECT count(*) FROM casms_core.ship_cabin sc WHERE sc.ship_id=s.id AND sc.model_version_id=s.model_version_id AND sc.status='ACTIVE') AS active_cabins,",
+          "  (SELECT count(*) FROM casms_core.ship_area sa WHERE sa.ship_id=s.id AND sa.model_version_id=s.model_version_id AND sa.status='ACTIVE') AS active_areas,",
+          "  (SELECT count(*) FROM casms_core.pos_placement pp WHERE pp.ship_id=s.id AND pp.released_at IS NULL) AS active_pos,",
+          "  (SELECT count(*) FROM casms_core.offering_placement op WHERE op.ship_id=s.id AND op.ship_area_id IS NOT NULL AND op.status='ACTIVE') AS active_offerings,",
+          "  (SELECT count(*) FROM casms_core.cruise c WHERE c.ship_id=s.id AND c.status='IN_PROGRESS') AS in_progress,",
+          "  (SELECT count(*) FROM casms_core.cruise c WHERE c.ship_id=s.id AND c.status IN ('APPROVED','PENDING_APPROVAL')) AS approved_or_pending,",
+          "  (SELECT count(*) FROM casms_core.cruise c WHERE c.ship_id=s.id AND c.status='DRAFT') AS draft,",
+          "  (SELECT count(*) FROM casms_core.cruise_sync_state css JOIN casms_core.cruise c ON c.id=css.cruise_id WHERE c.ship_id=s.id AND css.sync_status<>'CLOSED') AS unclosed_sync,",
+          "  (SELECT count(*) FROM casms_core.supplier_settlement ss JOIN casms_core.cruise c ON c.id=ss.cruise_id WHERE c.ship_id=s.id AND ss.status NOT IN ('FINALIZED','PAID')) AS open_settlements",
+          "FROM casms_core.ship s JOIN casms_core.ship_model_version mv ON mv.id=s.model_version_id JOIN casms_core.ship_model sm ON sm.id=mv.model_id ORDER BY s.code;",
+          "COMMIT;\""
+        ]
+      }
+    }
+  ]
+}

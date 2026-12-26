@@ -1,0 +1,5 @@
+financial_domain,invariant,clone_rehearsal_result,live_db_result,notes
+booking_revenue_and_prices,cruise_cabin_price & booking total_amount_vnd untouched by cutover,PASS (schema & FK isolation),PENDING_LIVE_CUTOVER,No price or booking mutation
+payment_reconciliation,payment_reconciliation & bank_transaction append-only records untouched,PASS,PENDING_LIVE_CUTOVER,Zero mutation
+supplier_settlements,Open (DRAFT/REVIEW) settlements block cutover (OPEN_SETTLEMENT_BLOCKER); FINALIZED/PAID preserved,PASS,PENDING_LIVE_CUTOVER,Enforced in FleetShips.evaluateCutover & V47 execute_authorized_ship_model_cutover
+cruise_costs,cruise_cost estimated & verified actual costs untouched,PASS,PENDING_LIVE_CUTOVER,Zero mutation

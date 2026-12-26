@@ -1,0 +1,8 @@
+entity_group,invariant,clone_rehearsal_result,live_db_result,notes
+ship_identity,Ship UUID/code/registration/manager preserved across cutover,PASS (3/3 cutover ships in 8-ship rehearsal),PENDING_LIVE_CUTOVER,PostgresFleetStandard03EightShipRehearsalTest
+ship_model_binding,Old binding HISTORICAL (effective_to NOT NULL); new binding CURRENT,PASS,PENDING_LIVE_CUTOVER,Verified via GET /api/ships/{id}/model-bindings
+cruise_completed,Historical COMPLETED cruises stay pinned to legacy model_version_id,PASS,PENDING_LIVE_CUTOVER,Zero mutation to cruise rows
+cruise_active_approved,IN_PROGRESS & APPROVED cruises block cutover (409) with zero mutation,PASS (5/5 blocked ships),PENDING_LIVE_CUTOVER,Never cancelled or altered
+ship_cabin_and_area_historical,Retired to INACTIVE; immutable to API 409 & SQL 23514,PASS,PENDING_LIVE_CUTOVER,Verified in PostgresFleetStandard01Test & FS03 test
+booking_and_passenger_snapshots,booking / booking_room / booking_passenger / entitlements untouched,PASS (FK immutability verified),PENDING_LIVE_CUTOVER,Zero cascade or delete
+offline_sync_and_actual_events,CLOSED sync preserved; unclosed sync blocks cutover,PASS,PENDING_LIVE_CUTOVER,Verified in FS02 & FS03 tests

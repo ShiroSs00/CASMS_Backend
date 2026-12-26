@@ -8,7 +8,9 @@
       "Resource": [
         "arn:aws:ec2:ap-southeast-1:<AWS_ACCOUNT_ID>:instance/<DEMO_EC2_INSTANCE_ID>",
         "arn:aws:ssm:ap-southeast-1:<AWS_ACCOUNT_ID>:document/CASMS-ProvisionCleanCoreDemo",
-        "arn:aws:ssm:ap-southeast-1:<AWS_ACCOUNT_ID>:document/CASMS-VerifyCleanCoreOnline"
+        "arn:aws:ssm:ap-southeast-1:<AWS_ACCOUNT_ID>:document/CASMS-VerifyCleanCoreOnline",
+        "arn:aws:ssm:ap-southeast-1:<AWS_ACCOUNT_ID>:document/CASMS-BackupDemoDbOnly",
+        "arn:aws:ssm:ap-southeast-1:<AWS_ACCOUNT_ID>:document/CASMS-FleetReadOnlyAudit"
       ]
     },
     {
