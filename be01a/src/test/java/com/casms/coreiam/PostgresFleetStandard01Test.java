@@ -185,13 +185,18 @@ class PostgresFleetStandard01Test {
         UUID approvedCruiseId = UUID.randomUUID();
         jdbc.update("""
                 INSERT INTO casms_core.cruise(
-                    id, code, title, ship_id, model_version_id, status, departure_at, return_at,
-                    passenger_capacity, created_by, updated_by)
+                    id, code, title, ship_id, model_version_id, status,
+                    departure_at, return_at, sale_open_at, sale_close_at,
+                    scope_country, max_passengers, created_by, updated_by)
                 VALUES
                     (?, ?, 'Historical Completed Voyage', ?, ?, 'COMPLETED',
-                     now() - interval '30 days', now() - interval '28 days', 24, ?, ?),
+                     now() - interval '30 days', now() - interval '28 days',
+                     now() - interval '60 days', now() - interval '31 days',
+                     'VN', 24, ?, ?),
                     (?, ?, 'Committed Approved Voyage', ?, ?, 'APPROVED',
-                     now() + interval '10 days', now() + interval '12 days', 24, ?, ?)
+                     now() + interval '10 days', now() + interval '12 days',
+                     now() - interval '5 days', now() + interval '9 days',
+                     'VN', 24, ?, ?)
                 """, completedCruiseId, "CR-HIST-" + tag, legacyShipId, legacyMvId, ops.id(), ops.id(),
                 approvedCruiseId, "CR-COMM-" + tag, legacyShipId, legacyMvId, ops.id(), ops.id());
 
