@@ -53,6 +53,9 @@ jobs:
           psql -h 127.0.0.1 -U postgres -c "CREATE DATABASE casms_be01a_ci_fresh OWNER casms_be01a_ddl;"
           psql -h 127.0.0.1 -U postgres -c "CREATE DATABASE casms_be01a_ci_upgrade_v46 OWNER casms_be01a_ddl;"
           psql -h 127.0.0.1 -U postgres -c "CREATE DATABASE casms_be01a_ci_upgrade_v45 OWNER casms_be01a_ddl;"
+          for db in casms_be01a_ci_fresh casms_be01a_ci_upgrade_v46 casms_be01a_ci_upgrade_v45; do
+            psql -h 127.0.0.1 -U postgres -d "$db" -c "GRANT USAGE, CREATE ON SCHEMA public TO casms_be01a_ddl; GRANT USAGE ON SCHEMA public TO casms_be01a_runtime;"
+          done
           psql -h 127.0.0.1 -U postgres -c "CREATE DATABASE casms_be01a_ci_upgrade_v40 OWNER casms_be01a_ddl;"
           psql -h 127.0.0.1 -U postgres -c "CREATE DATABASE casms_be01a_ci_upgrade_v37 OWNER casms_be01a_ddl;"
           psql -h 127.0.0.1 -U postgres -c "CREATE DATABASE casms_be01a_ci_upgrade_v36 OWNER casms_be01a_ddl;"
