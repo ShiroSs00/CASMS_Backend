@@ -222,12 +222,10 @@ class PostgresFleetStandard03EightShipRehearsalTest {
                 assertThat(preDry.path("blockers").toString()).contains("ACTIVE_POS_PLACEMENT_BLOCKER");
 
                 if ("ELIGIBLE".equals(state)) {
-                    // Release POS placement properly in the past before cutover so re-placement at now() never overlaps released_at
-                    ddlJdbc.update("""
-                            UPDATE casms_core.pos_placement
-                            SET placed_at = now() - interval '10 seconds', released_at = now() - interval '5 seconds', released_by = ?
-                            WHERE device_id = ?
-                            """, shipMgr.id(), posDevIds.get(sc));
+                    // Release POS placement properly via official API (PATCH status=INACTIVE releases active placement)
+                    long prePosRev = jdbc.queryForObject("SELECT revision FROM casms_core.pos_device WHERE id = ?", Long.class, posDevIds.get(sc));
+                    var deactivatedPos = expect("PATCH", "/api/ships/" + sid + "/pos-devices/" + posDevIds.get(sc), shipMgr.jwt(), Map.of(
+                            "status", "INACTIVE", "revision", prePosRev), 200);
                     var okDry = expect("POST", "/api/ships/" + sid + "/model-cutover/dry-run", ops.jwt(), Map.of(
                             "targetModelVersionId", targetMv.toString(), "targetOperatingCapacity", targetCap), 200);
                     assertThat(okDry.path("eligible").asBoolean()).isTrue();
@@ -239,16 +237,17 @@ class PostgresFleetStandard03EightShipRehearsalTest {
                     assertThat(applied.path("materializedCabins").asInt()).isEqualTo(isBhaya ? 20 : 29);
                     assertThat(applied.path("materializedAreas").asInt()).isEqualTo(isBhaya ? 7 : 11);
 
-                    // Re-place POS on materialized target restaurant area
+                    // Reactivate POS & re-place on materialized target restaurant area via official API
+                    var reactivatedPos = expect("PATCH", "/api/ships/" + sid + "/pos-devices/" + posDevIds.get(sc), shipMgr.jwt(), Map.of(
+                            "status", "ACTIVE", "revision", deactivatedPos.path("revision").asLong()), 200);
                     String targetRestCode = isBhaya ? "BHAYA_SOUL_TERRACE_RESTAURANT" : "CAPELLA_ZONE_D02_HARMONY_RESTAURANT";
                     UUID newRestAreaId = jdbc.queryForObject("""
                             SELECT sa.id FROM casms_core.ship_area sa
                             JOIN casms_core.ship_model_area ma ON ma.id = sa.model_area_id
                             WHERE sa.ship_id = ? AND sa.model_version_id = ? AND ma.code = ?
                             """, UUID.class, sid, targetMv, targetRestCode);
-                    long posRev = jdbc.queryForObject("SELECT revision FROM casms_core.pos_device WHERE id = ?", Long.class, posDevIds.get(sc));
                     expect("POST", "/api/ships/" + sid + "/pos-devices/" + posDevIds.get(sc) + "/placements", shipMgr.jwt(), Map.of(
-                            "shipAreaId", newRestAreaId.toString(), "revision", posRev), 201);
+                            "shipAreaId", newRestAreaId.toString(), "revision", reactivatedPos.path("revision").asLong()), 201);
 
                     // Historical COMPLETED cruise STILL pinned to legacy model_version_id & sync CLOSED
                     assertThat(jdbc.queryForObject("SELECT model_version_id FROM casms_core.cruise WHERE id = ?", UUID.class, histCruiseIds.get(sc)))
