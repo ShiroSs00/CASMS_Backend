@@ -85,13 +85,30 @@ class IdentityVerificationChallengeMapping {
     @Column(name = "target_ref_id") UUID targetRefId;
     String channel;
     @Column(name = "destination_masked") String destinationMasked;
+    @Column(name = "destination_hash") String destinationHash;
     @Column(name = "code_hash") String codeHash;
+    @Column(name = "account_auth_version") Long accountAuthVersion;
     @Column(name = "attempt_count") int attemptCount;
     @Column(name = "max_attempts") int maxAttempts;
     String status;
+    @Column(name = "provider_message_id") String providerMessageId;
+    @Column(name = "delivery_error") String deliveryError;
+    @Column(name = "delivered_at") Instant deliveredAt;
     @Column(name = "expires_at") Instant expiresAt;
     @Column(name = "verified_at") Instant verifiedAt;
     @Column(name = "consumed_at") Instant consumedAt;
     @Column(name = "created_at") Instant createdAt;
     protected IdentityVerificationChallengeMapping() {}
+}
+
+@Entity
+@Table(schema = "casms_core", name = "otp_rate_limit_event")
+class OtpRateLimitEventMapping {
+    @Id UUID id;
+    @Column(name = "scope_type") String scopeType;
+    @Column(name = "scope_hash") String scopeHash;
+    String purpose;
+    @Column(name = "created_at") Instant createdAt;
+    @Column(name = "expires_at") Instant expiresAt;
+    protected OtpRateLimitEventMapping() {}
 }

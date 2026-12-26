@@ -154,7 +154,8 @@ class PostgresP041PassengerIdentityTest {
         assertThat(email.recipientEmail()).isEqualTo("booker-a-" + rand4 + "@example.test");
         assertThat(email.body()).doesNotContain(PASSWORD, userCHashBefore, "QR-");
 
-        // 15-17. B completes independent phone OTP activation -> logs in with local phone -> sees own trip!
+        // 15-17. B requests activation OTP via self-service endpoint -> activates -> logs in with local phone -> sees own trip!
+        expect("POST", "/api/auth/activate-passenger/resend", null, Map.of("phone", phoneB), 200);
         String otpB = transport.capturedOtps().stream()
                 .filter(o -> phoneB_E164.equals(o.destination()) && "ACTIVATION_VERIFY".equals(o.purpose()))
                 .findFirst().orElseThrow().plainCode();
