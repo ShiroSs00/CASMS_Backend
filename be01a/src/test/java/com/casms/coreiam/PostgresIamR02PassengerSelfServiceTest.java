@@ -495,7 +495,8 @@ class PostgresIamR02PassengerSelfServiceTest {
             }
             assertThat(providerMsgId).isEqualTo("gw-msg-001");
             assertThat(capturedAuth.get()).isEqualTo("Bearer secret-test-key-xyz");
-            assertThat(capturedCode.get()).matches("\\d{6}");
+            String otpFromStep1 = capturedCode.get();
+            assertThat(otpFromStep1).matches("\\d{6}");
 
             // 2. Gateway returns 502 -> new challenge DELIVERY_FAILED with sanitized error (no API key leak), prior ACTIVE preserved!
             serverStatus.set(502);
@@ -513,11 +514,11 @@ class PostgresIamR02PassengerSelfServiceTest {
                 }
                 Thread.sleep(50);
             }
-            assertThat(delivErr).contains("HTTP 502").doesNotContain("secret-test-key-xyz", capturedCode.get(), phoneE164);
+            assertThat(delivErr).contains("HTTP 502").doesNotContain("secret-test-key-xyz", otpFromStep1, phoneE164);
 
             // 3. Prior ACTIVE code from step 1 STILL activates passenger!
             expect("POST", "/api/auth/activate-passenger", null, Map.of(
-                    "phone", phone, "otpCode", capturedCode.get(), "password", PASSWORD), 204);
+                    "phone", phone, "otpCode", otpFromStep1, "password", PASSWORD), 204);
 
             // 4. FAIL_CLOSED mode refuses to deliver
             transport.setOtpOverrideMode("FAIL_CLOSED");
