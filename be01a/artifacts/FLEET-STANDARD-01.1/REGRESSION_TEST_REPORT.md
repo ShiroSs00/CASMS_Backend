@@ -1,7 +1,8 @@
 # FLEET-STANDARD-01.1 — Regression Test Report
 
 - **Branch / PR:** `feat/fleet-standard-01` (PR #139)
-- **Status:** `PENDING_CI` (will be updated with exact GitHub Actions `BE01A Clean Core CI` run ID and test counts upon completion)
+- **Verified Code HEAD:** `dbd60dc434af516a96cd10df9835f27599b23651`
+- **Status:** **PASS** (`BE01A Clean Core CI` Run `51965244804`, 12m37s, 100% GREEN)
 
 ## 1. Local Real-ZIP Importer Verification (`ShipModelCandidateZipImporterTest`)
 
@@ -29,4 +30,13 @@
 
 ## 3. GitHub Actions CI Evidence (`BE01A Clean Core CI`)
 
-- Pending push & CI run.
+- **Run ID:** `51965244804` (Job `160667378627`)
+- **Verified HEAD:** `dbd60dc434af516a96cd10df9835f27599b23651`
+- **Duration:** `12m37s`
+- **Result:** **SUCCESS**
+  - Fresh Baseline (`B40 + V41..V46`) Flyway, Hibernate validate, OpenAPI/Sequence parity (321 ops) & full regression: **153/153 PASS**
+  - Upgrade V40 (`ddc5ab4c`) -> HEAD (`V46`) full regression: **153/153 PASS**
+  - Upgrade V37 (`a6f32909`) -> HEAD (`V1..V46`) full regression: **153/153 PASS**
+  - Upgrade V36 / V35 / V34 compatibility & provenance verification: **PASS**
+  - Single-backend root build & legacy absence: **PASS**
+  - Deployment scripts, Compose contract & provisioning preflight: **PASS**

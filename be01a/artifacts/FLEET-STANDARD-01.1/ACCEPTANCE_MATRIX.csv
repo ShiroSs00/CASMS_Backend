@@ -1,12 +1,12 @@
 item_id,requirement,priority,status,evidence
 FS-R01,Flyway V46 conflict audit & deterministic V47 resolution policy,P0,PASS,MIGRATION_CONFLICT_RESOLUTION.md
-FS-R02,Least-privilege DB cutover (SECURITY DEFINER casms_be01a_ddl + REVOKE runtime DML + forged GUC blocked),P0,PENDING_CI,V46 + PostgresFleetStandard01Test
-FS-R03,Explicit standard_eligibility column & API (STANDARD_DRAFT / STANDARD_APPROVED / LEGACY_RESTRICTED),P0,PENDING_CI,V46 + FleetModels + FleetShips + PostgresFleetStandard01Test
-FS-R04,Non-null approved occupancy & cabin_type parity (zero silent fallback to 2),P0,PENDING_CI,V46 + FleetModels + FleetShips + PostgresFleetStandard01Test
-FS-R05,Per-cabin-profile compatibility isolation & non-leaking PENDING_APPROVAL types,P0,PENDING_CI,V46 + FleetModels + CruisePlanningService + PostgresFleetStandard01Test
-FS-R06,Historical generation cabin & area immutability (API 409 + DB trigger 23514),P0,PENDING_CI,V46 + CruisePlanningService + PostgresFleetStandard01Test
-FS-R07,Full cutover dependency blockers (POS/offering/offline sync/settlement) + fingerprinted planHash,P0,PENDING_CI,V46 + FleetShips + PostgresFleetStandard01Test
-FS-R08,321 HTTP operations OpenAPI & sequence inventory parity,P0,PENDING_CI,BE03_OPENAPI.json + BE03_API_INVENTORY.md + PostgresFleetTest
+FS-R02,Least-privilege DB cutover (SECURITY DEFINER casms_be01a_ddl + REVOKE runtime DML + forged GUC blocked),P0,PASS,CI Run 51965244804 (153/153) + PostgresFleetStandard01Test
+FS-R03,Explicit standard_eligibility column & API (STANDARD_DRAFT / STANDARD_APPROVED / LEGACY_RESTRICTED),P0,PASS,CI Run 51965244804 (153/153) + PostgresFleetStandard01Test
+FS-R04,Non-null approved occupancy & cabin_type parity (zero silent fallback to 2),P0,PASS,CI Run 51965244804 (153/153) + PostgresFleetStandard01Test
+FS-R05,Per-cabin-profile compatibility isolation & non-leaking PENDING_APPROVAL types,P0,PASS,CI Run 51965244804 (153/153) + PostgresFleetStandard01Test
+FS-R06,Historical generation cabin & area immutability (API 409 + DB trigger 23514),P0,PASS,CI Run 51965244804 (153/153) + PostgresFleetStandard01Test
+FS-R07,Full cutover dependency blockers (POS/offering/offline sync/settlement) + fingerprinted planHash,P0,PASS,CI Run 51965244804 (153/153) + PostgresFleetStandard01Test
+FS-R08,321 HTTP operations OpenAPI & sequence inventory parity,P0,PASS,CI Run 51965244804 (153/153) + PostgresFleetTest
 FS-PO-01,Official occupancy capacity for 12 cabin types,PO_DECISION,CAPACITY_SOURCE_REQUIRED,CABIN_OCCUPANCY_MATRIX.csv
 FS-PO-02,Legacy ship area/POS/offering remapping for live cutover,PO_DECISION,AREA_MAPPING_REQUIRED,ACCESS_AND_DEPLOYMENT_READINESS.md
 FS-PO-03,Live AWS DB cutover execution,PO_DECISION,LIVE_DB_ACCESS_REQUIRED,HISTORICAL_DATA_PARITY.csv
