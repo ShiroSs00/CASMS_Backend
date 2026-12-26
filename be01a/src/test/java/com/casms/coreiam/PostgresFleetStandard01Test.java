@@ -75,9 +75,9 @@ class PostgresFleetStandard01Test {
         JsonNode capellaModel = uploadBundle(admin.jwt(), "/api/ship-models/import-bundle", capellaCode, "Capella Cruise Standard", capellaZip, 201);
 
         UUID bhayaModelId = UUID.fromString(bhayaModel.path("id").asText());
-        UUID bhayaMvId = UUID.fromString(bhayaModel.path("latestVersion").path("id").asText());
+        UUID bhayaMvId = UUID.fromString(bhayaModel.path("version").path("id").asText());
         UUID capellaModelId = UUID.fromString(capellaModel.path("id").asText());
-        UUID capellaMvId = UUID.fromString(capellaModel.path("latestVersion").path("id").asText());
+        UUID capellaMvId = UUID.fromString(capellaModel.path("version").path("id").asText());
 
         // Verify binary GLB asset download + ETag
         var assetResp = sendRaw("GET", "/api/ship-models/" + bhayaModelId + "/versions/" + bhayaMvId + "/asset", admin.jwt(), null);
@@ -164,7 +164,7 @@ class PostgresFleetStandard01Test {
                 List.<String[]>of(new String[]{"OLD_CABIN_01", "D01_OLD", "OLD-01", "LEG"}));
         JsonNode legacyModel = uploadBundle(admin.jwt(), "/api/ship-models/import-bundle", "LEG_MOD_" + tag, "Legacy Model", legacyZip, 201);
         UUID legacyModelId = UUID.fromString(legacyModel.path("id").asText());
-        UUID legacyMvId = UUID.fromString(legacyModel.path("latestVersion").path("id").asText());
+        UUID legacyMvId = UUID.fromString(legacyModel.path("version").path("id").asText());
 
         var legacyShip = expect("POST", "/api/ships", shipMgr.jwt(), Map.of(
                 "code", "OCV_LEG_" + tag, "name", "Legacy Ship One", "modelVersionId", legacyMvId.toString(),
@@ -393,7 +393,7 @@ class PostgresFleetStandard01Test {
 
         List<Map<String, Object>> deckObjs = new ArrayList<>();
         for (int i = 0; i < decks.size(); i++) {
-            deckObjs.add(Map.of("code", decks.get(i)[0], "name", decks.get(i)[1], "deckOrder", i + 1, "elevationM", i * 3));
+            deckObjs.add(Map.of("code", decks.get(i)[0], "name", decks.get(i)[1], "ordinal", i + 1));
         }
         List<Map<String, Object>> areaObjs = new ArrayList<>();
         for (String[] a : areas) {
@@ -405,8 +405,8 @@ class PostgresFleetStandard01Test {
         }
         Map<String, Object> manifest = new LinkedHashMap<>();
         manifest.put("schemaVersion", 1);
-        manifest.put("lengthM", 65);
-        manifest.put("beamM", 13);
+        manifest.put("lengthMeters", 65);
+        manifest.put("beamMeters", 13);
         manifest.put("capacity", capacity);
         manifest.put("coordinateSystem", "RIGHT_HANDED_Y_UP");
         manifest.put("coordinateUnit", "METER");
@@ -430,7 +430,7 @@ class PostgresFleetStandard01Test {
     }
 
     private static Map<String, Object> geom() {
-        return Map.of("bounds", Map.of("min", List.of(0, 0, 0), "max", List.of(5, 3, 5)), "transform", IDENTITY);
+        return Map.of("worldMatrix", IDENTITY, "boundsMin", List.of(0, 0, 0), "boundsMax", List.of(5, 3, 5));
     }
 
     private byte[] buildMinimalGlb(List<String> nodeNames) throws Exception {
