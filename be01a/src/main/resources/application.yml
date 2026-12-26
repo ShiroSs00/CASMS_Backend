@@ -41,6 +41,23 @@ coreiam:
     allowed-origins: ${COREIAM_CORS_ALLOWED_ORIGINS:}
   webadmin:
     base-url: ${COREIAM_WEBADMIN_BASE_URL:https://adminocevie.vercel.app}
+  otp:
+    mode: ${COREIAM_OTP_MODE:FAIL_CLOSED}
+    async-delivery: ${COREIAM_OTP_ASYNC_DELIVERY:true}
+    ttl-minutes: ${COREIAM_OTP_TTL_MINUTES:10}
+    max-attempts: ${COREIAM_OTP_MAX_ATTEMPTS:5}
+    max-sends-per-window: ${COREIAM_OTP_MAX_SENDS_PER_WINDOW:3}
+    window-minutes: ${COREIAM_OTP_WINDOW_MINUTES:15}
+    resend-cooldown-seconds: ${COREIAM_OTP_RESEND_COOLDOWN_SECONDS:60}
+    max-source-sends-per-window: ${COREIAM_OTP_MAX_SOURCE_SENDS_PER_WINDOW:15}
+    http:
+      endpoint-url: ${COREIAM_OTP_HTTP_ENDPOINT_URL:}
+      api-key: ${COREIAM_OTP_HTTP_API_KEY:}
+      auth-header: ${COREIAM_OTP_HTTP_AUTH_HEADER:Authorization}
+      auth-prefix: "${COREIAM_OTP_HTTP_AUTH_PREFIX:Bearer }"
+      sender-id: ${COREIAM_OTP_HTTP_SENDER_ID:OceVie}
+      allowed-hosts: ${COREIAM_OTP_HTTP_ALLOWED_HOSTS:}
+      timeout-ms: ${COREIAM_OTP_HTTP_TIMEOUT_MS:5000}
   database:
     allow-local-docker-network: ${COREIAM_DATABASE_ALLOW_LOCAL_DOCKER_NETWORK:false}
   offline:

@@ -47,12 +47,17 @@ class PostgresRbacRealignmentTest {
                 VALUES (?, 'SERVICE_ACTIVITY', 'ACTIVE') RETURNING id
                 """, UUID.class, "RBAC Sup " + suffix());
 
-        // 1. Admin creates accounts across all 9 canonical HumanRoles
+        // 1. Admin creates accounts across the 8 internal/partner HumanRoles; PASSENGER is blocked by IAM-R02 (409)
         assertThat(HumanRole.values()).hasSize(9);
         for (HumanRole r : HumanRole.values()) {
             Map<String, Object> body = r == HumanRole.SUPPLIER
                     ? Map.of("username", "rbac_" + r.name().toLowerCase() + "_" + suffix(), "role", r.name(), "supplierId", supplierId)
                     : Map.of("username", "rbac_" + r.name().toLowerCase() + "_" + suffix(), "role", r.name());
+            if (r == HumanRole.PASSENGER) {
+                var err = expect("POST", "/api/admin/users", admin, body, 409);
+                assertThat(err.path("code").asText()).isEqualTo("PASSENGER_SELF_SERVICE_REQUIRED");
+                continue;
+            }
             var inv = expect("POST", "/api/admin/users", admin, body, 201);
             assertThat(inv.path("token").asText()).isNotBlank();
             expect("POST", "/api/auth/activate", null, Map.of("token", inv.path("token").asText(), "password", PASSWORD), 204);

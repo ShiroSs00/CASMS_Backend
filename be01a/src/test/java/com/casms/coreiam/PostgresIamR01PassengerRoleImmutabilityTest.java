@@ -76,12 +76,9 @@ class PostgresIamR01PassengerRoleImmutabilityTest {
                 .isEqualTo(1L);
 
         // 4. PENDING PASSENGER & DISABLED PASSENGER -> 409 PASSENGER_ROLE_IMMUTABLE
-        String pendingUsername = "pending_pax_" + suffix();
-        var pendingInv = expect("POST", "/api/admin/users", admin,
-                Map.of("username", pendingUsername, "role", "PASSENGER"), 201);
-        UUID pendingPaxId = jdbc.queryForObject(
-                "SELECT id FROM casms_core.app_user WHERE username = ?",
-                UUID.class, pendingUsername);
+        // (IAM-R02: Admin cannot invite PASSENGER via /api/admin/users; seed PENDING passenger directly)
+        var pendingPax = seedUser(HumanRole.PASSENGER, "PENDING", null);
+        UUID pendingPaxId = pendingPax.id();
         assertThat(expect("PUT", "/api/admin/users/" + pendingPaxId + "/role", admin,
                 Map.of("role", "STAFF_MANAGER"), 409).path("code").asText())
                 .isEqualTo("PASSENGER_ROLE_IMMUTABLE");
@@ -124,15 +121,16 @@ class PostgresIamR01PassengerRoleImmutabilityTest {
                 .isInstanceOf(DataAccessException.class)
                 .hasMessageContaining("PASSENGER_ROLE_IMMUTABLE");
 
-        // 8. PASSENGER lifecycle still works: view trips, bookings history, change password, activation
+        // 8. PASSENGER lifecycle still works: view trips, bookings history, change password (and Admin invite PASSENGER is blocked by IAM-R02)
         expect("GET", "/api/passenger/me/trips", activePax, null, 200);
         expect("GET", "/api/bookings/me", activePax, null, 200);
         String newPw = "IamR01#NewPass2026!";
         expect("POST", "/api/auth/change-password", activePax,
                 Map.of("currentPassword", PASSWORD, "newPassword", newPw), 204);
         expect("POST", "/api/auth/login", null, Map.of("username", paxPhone, "password", newPw), 200);
-        expect("POST", "/api/auth/activate", null,
-                Map.of("token", pendingInv.path("token").asText(), "password", PASSWORD), 204);
+        assertThat(expect("POST", "/api/admin/users", admin,
+                Map.of("username", "blocked_pax_" + suffix(), "role", "PASSENGER"), 409).path("code").asText())
+                .isEqualTo("PASSENGER_SELF_SERVICE_REQUIRED");
 
         // 9. Valid internal role change still succeeds (STAFF_MANAGER -> SHIP_MANAGER -> SUPPLIER -> STAFF_MANAGER)
         var changed = expect("PUT", "/api/admin/users/" + staffUser.id() + "/role", admin,
