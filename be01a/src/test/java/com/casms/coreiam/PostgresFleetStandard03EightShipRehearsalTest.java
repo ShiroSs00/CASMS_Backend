@@ -265,27 +265,31 @@ class PostgresFleetStandard03EightShipRehearsalTest {
             assertThat(cutoverCount).isEqualTo(3);
             assertThat(blockedCount).isEqualTo(5);
 
-            // 4. Phase 04 SQL proof: SERVICE offering CANNOT be placed on RECEPTION (area_type=OTHER)!
+            // 4. Phase 04 SQL proof: ACTIVITY offering CANNOT be placed on SERVICE (Restaurant) or OTHER (Reception)!
             UUID ocv01Id = shipIds.get("OCV01");
             UUID bhayaReceptionAreaId = jdbc.queryForObject("""
                     SELECT sa.id FROM casms_core.ship_area sa
                     JOIN casms_core.ship_model_area ma ON ma.id = sa.model_area_id
                     WHERE sa.ship_id = ? AND sa.model_version_id = ? AND ma.code = 'BHAYA_SOUL_DECK_01_RECEPTION'
                     """, UUID.class, ocv01Id, bhayaMvId);
-            UUID supId = UUID.randomUUID();
-            ddlJdbc.update("""
-                    INSERT INTO casms_core.supplier(id, code, name, status, created_by, updated_by)
-                    VALUES (?, ?, 'Shop Supplier', 'ACTIVE', ?, ?)
-                    """, supId, "SUP_FS03_" + tag, asm.id(), asm.id());
-            UUID shopOfferingId = UUID.randomUUID();
-            ddlJdbc.update("""
-                    INSERT INTO casms_core.offering(id, supplier_id, source_type, kind, code, name, location_type, status, created_by, updated_by)
-                    VALUES (?, ?, 'SUPPLIER', 'SERVICE', ?, 'Souvenir Shop', 'ONBOARD', 'ACTIVE', ?, ?)
-                    """, shopOfferingId, supId, "SHOP_FS03_" + tag, asm.id(), asm.id());
+            UUID bhayaRestaurantAreaId = jdbc.queryForObject("""
+                    SELECT sa.id FROM casms_core.ship_area sa
+                    JOIN casms_core.ship_model_area ma ON ma.id = sa.model_area_id
+                    WHERE sa.ship_id = ? AND sa.model_version_id = ? AND ma.code = 'BHAYA_SOUL_TERRACE_RESTAURANT'
+                    """, UUID.class, ocv01Id, bhayaMvId);
+            UUID actOfferingId = UUID.fromString(expect("POST", "/api/internal/ship-activities", asm.jwt(), Map.of(
+                    "code", "ACT_FS03_" + tag, "name", "Cooking Demo FS03", "description", "Indoor culinary workshop",
+                    "capacity", 16, "durationMinutes", 60, "requiresReservation", false), 201).path("id").asText());
             assertThatThrownBy(() -> jdbc.update("""
                     INSERT INTO casms_core.offering_placement(offering_id, ship_id, ship_area_id, status, created_by, updated_by)
                     VALUES (?, ?, ?, 'ACTIVE', ?, ?)
-                    """, shopOfferingId, ocv01Id, bhayaReceptionAreaId, asm.id(), asm.id()))
+                    """, actOfferingId, ocv01Id, bhayaReceptionAreaId, asm.id(), asm.id()))
+                    .isInstanceOf(DataAccessException.class)
+                    .hasStackTraceContaining("ACTIVITY_AREA_MODEL_MISMATCH");
+            assertThatThrownBy(() -> jdbc.update("""
+                    INSERT INTO casms_core.offering_placement(offering_id, ship_id, ship_area_id, status, created_by, updated_by)
+                    VALUES (?, ?, ?, 'ACTIVE', ?, ?)
+                    """, actOfferingId, ocv01Id, bhayaRestaurantAreaId, asm.id(), asm.id()))
                     .isInstanceOf(DataAccessException.class)
                     .hasStackTraceContaining("ACTIVITY_AREA_MODEL_MISMATCH");
 
