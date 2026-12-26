@@ -408,7 +408,7 @@ class PostgresFleetStandard01Test {
                 "SELECT * FROM casms_core.execute_authorized_ship_model_cutover(?, ?, ?, ?, ?, ?)",
                 legShipId, stdMvId, 4, currentShipRev, shipMgr.id(), "Unauthorized actor attempt"))
                 .isInstanceOf(DataAccessException.class)
-                .hasMessageContaining("CUTOVER_UNAUTHORIZED_ACTOR");
+                .hasStackTraceContaining("CUTOVER_UNAUTHORIZED_ACTOR");
 
         // 6. FS-R07: POS placement, offline sync state, open settlement blockers & stale planHash
         UUID legAreaId = jdbc.queryForObject(
