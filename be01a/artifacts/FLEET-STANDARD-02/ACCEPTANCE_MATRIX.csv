@@ -1,0 +1,12 @@
+item_id,requirement,priority,status,evidence
+FS02-BASE,Verify PR #139 CI GREEN & merge PR #139 into main,P0,PASS,PR #139 CI Run 51976028327 SUCCESS; merged to main b33480cf
+FS02-A,Unmodified BHAYA_SOUL (4/7/20) & CAPELLA_CRUISE (6/11/29, no fake 30th cabin) verified,P0,PASS,MODEL_IMPORT_VERIFICATION.md + ShipModelCandidateZipImporterTest (2/2 PASS)
+FS02-B,Canonical 12 cabin types (Bhaya=40, Capella=63: CP_HFM=5, CP_SFM=4) with 5 reference URLs & discrepancy notes,P0,PASS_PENDING_PO_SIGN_OFF,CABIN_TYPE_SOURCE_MATRIX.csv
+FS02-C,Live read-only AWS OIDC/SSM audit & backup capability audit,P0,PASS_WITH_LIVE_FINDING,Run 51976945603 / SSM eae11190-... (PUBLIC_API_GO=PASS; live COREIAM_SEPAY_ENABLED=true finding; LIVE_BACKUP_PENDING_AWS_OPERATOR)
+FS02-D,Exact 8-ship cutover matrix & 272-object (64 areas + 32 POS + 176 offerings) mapping,P0,PASS,EIGHT_SHIP_CUTOVER_MATRIX.csv + AREA_POS_OFFERING_MAPPING.csv
+FS02-E,Full 13-step V47 clone cutover rehearsal on real PostgreSQL 17,P0,PENDING_CI,PostgresFleetStandard02CutoverRehearsalTest + CUTOVER_REHEARSAL_REPORT.md
+FS02-F,Online release runbook & DATA-03 V47 baseline transition plan (DATA-02 V43 preserved),P0,PASS,ONLINE_RELEASE_RUNBOOK.md + RESET_BASELINE_TRANSITION.md
+FS02-PO-01,PO sign-off on Bhaya=40 / Capella=63 demo occupancy policy & 8-ship target capacities,PO_DECISION,PENDING_PO_APPROVAL,CABIN_TYPE_SOURCE_MATRIX.csv + EIGHT_SHIP_CUTOVER_MATRIX.csv
+FS02-PO-02,PO sign-off on SHOP / BAR / STUDIO / SUN area remappings,PO_DECISION,PENDING_PO_APPROVAL,AREA_POS_OFFERING_MAPPING.csv
+FS02-OPS-01,AWS Owner pre-V47 pg_dump -Fc backup & READ_ONLY_FLEET_AUDIT.psql on live EC2,OPS_ACTION,LIVE_BACKUP_PENDING_AWS_OPERATOR,LIVE_BACKUP_EVIDENCE.md
+FS02-QA-01,Real-device Mobile WebP texture QA,CLIENT_QA,CLIENT_TEST_PENDING,MODEL_IMPORT_VERIFICATION.md
