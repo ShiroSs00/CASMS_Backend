@@ -63,6 +63,15 @@ public class AccountService {
         if (role != HumanRole.PASSENGER) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
         }
+        var maybePhone = PhoneNormalizer.tryNormalize(username);
+        if (maybePhone.isPresent()) {
+            String phone = maybePhone.get();
+            jdbc.queryForObject("SELECT pg_advisory_xact_lock(hashtextextended('casms-phone:' || ?, 0))",
+                    Object.class, phone);
+            if (directory.byNormalizedPhone(phone) != null || directory.byName(phone) != null) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT);
+            }
+        }
         return insertUser(username, passwordHash(password), "ACTIVE", role);
     }
 
@@ -111,6 +120,11 @@ public class AccountService {
     @Transactional
     public Invitation invite(CorePrincipal actor, String username, HumanRole role, UUID supplierId, String rawEmail) {
         policy.requireAdministration(actor);
+        if (role == HumanRole.PASSENGER) {
+            throw new IamRuleViolationException(HttpStatus.CONFLICT, "PASSENGER_SELF_SERVICE_REQUIRED",
+                    "PASSENGER accounts cannot be created via Admin invite; passengers must register or activate via self-service.",
+                    List.of());
+        }
         if (role == null || (role == HumanRole.SUPPLIER) != (supplierId != null)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
         }
@@ -137,8 +151,20 @@ public class AccountService {
     public Invitation reset(CorePrincipal actor, UUID id, String rawEmail) {
         policy.requireAdministration(actor);
         String overrideEmail = normalizeOptionalEmail(rawEmail);
+        if (!lockAnyIdentity(id)) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        }
+        var current = directory.byId(id);
+        if (current == null) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        }
+        if (current.role() == HumanRole.PASSENGER) {
+            throw new IamRuleViolationException(HttpStatus.CONFLICT, "PASSENGER_SELF_SERVICE_REQUIRED",
+                    "PASSENGER accounts cannot be reset by Admin; passengers must use self-service activation or password recovery.",
+                    List.of());
+        }
         // IAM-05: Allow resetting activation code for both ACTIVE and PENDING accounts; strictly reject DISABLED
-        if (!lockIdentity(id, true)) {
+        if (!"ACTIVE".equals(current.status()) && !"PENDING".equals(current.status())) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND);
         }
         if (overrideEmail != null) {
@@ -281,6 +307,11 @@ public class AccountService {
         }
         if ("DISABLED".equals(current.status())) {
             jdbc.update("DELETE FROM casms_core.user_invite WHERE user_id = ?", id);
+            jdbc.update("""
+                    UPDATE casms_core.identity_verification_challenge
+                    SET status = 'REVOKED'
+                    WHERE user_id = ? AND status IN ('PENDING_DELIVERY', 'ACTIVE')
+                    """, id);
             return new AdminUserStatusView(current.id(), current.username(), current.role(),
                     current.status(), current.supplierId());
         }
@@ -293,6 +324,11 @@ public class AccountService {
                     "Account holds active operational assignments; hand off before disabling", blockers);
         }
         jdbc.update("DELETE FROM casms_core.user_invite WHERE user_id = ?", id);
+        jdbc.update("""
+                UPDATE casms_core.identity_verification_challenge
+                SET status = 'REVOKED'
+                WHERE user_id = ? AND status IN ('PENDING_DELIVERY', 'ACTIVE')
+                """, id);
         jdbc.update("UPDATE casms_core.offline_session SET status = 'REVOKED' WHERE actor_user_id = ? AND status = 'ACTIVE'", id);
         jdbc.update("UPDATE casms_core.app_user SET status = 'DISABLED' WHERE id = ?", id);
         var updated = directory.byId(id);
@@ -315,8 +351,11 @@ public class AccountService {
                     current.status(), current.supplierId());
         }
         if ("PENDING".equals(current.status())) {
+            String pendingMsg = current.role() == HumanRole.PASSENGER
+                    ? "Pending passenger account must complete self-service phone OTP activation."
+                    : "Pending account must complete activation with a valid invitation token";
             throw new IamRuleViolationException(HttpStatus.CONFLICT, "ACCOUNT_PENDING_ACTIVATION",
-                    "Pending account must complete activation with a valid invitation token", List.of());
+                    pendingMsg, List.of());
         }
         if (current.passwordHash() == null || current.passwordHash().isBlank()) {
             throw new IamRuleViolationException(HttpStatus.CONFLICT, "CREDENTIAL_REQUIRED",
@@ -428,17 +467,26 @@ public class AccountService {
         if (inviteRows.isEmpty()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
         }
-        String purpose = inviteRows.getFirst().get("invite_purpose") == null
-                ? "ADMIN_INVITE" : inviteRows.getFirst().get("invite_purpose").toString();
-        if ("PASSENGER_AUTO_PROVISION".equals(purpose)) {
-            // P041-R03: Auto-provisioned passengers MUST complete phone OTP activation, NEVER bypass via generic invite!
-            throw new ResponseStatusException(HttpStatus.FORBIDDEN);
-        }
         UUID id = (UUID) inviteRows.getFirst().get("user_id");
-        if (id == null || !lockIdentity(id, true)) {
+        if (id == null || !lockAnyIdentity(id)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
         }
         var account = directory.byId(id);
+        if (account == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        }
+        // IAM-R02-03: Block ALL PASSENGER accounts from generic /api/auth/activate regardless of invite_purpose or status
+        if (account.role() == HumanRole.PASSENGER) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        }
+        String purpose = inviteRows.getFirst().get("invite_purpose") == null
+                ? "ADMIN_INVITE" : inviteRows.getFirst().get("invite_purpose").toString();
+        if ("PASSENGER_AUTO_PROVISION".equals(purpose)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        }
+        if (!"PENDING".equals(account.status()) && !"ACTIVE".equals(account.status())) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        }
         if (account.role() == HumanRole.SUPPLIER
                 && (account.supplierId() == null || !activeSupplier(account.supplierId()))) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
