@@ -129,7 +129,7 @@ ALTER TABLE casms_core.ship_cabin
 ALTER TABLE casms_core.ship_cabin
     ADD CONSTRAINT ship_cabin_ship_mv_code_key UNIQUE (ship_id, model_version_id, code);
 
--- 5. Update guard_ship() to permit ONLY explicitly authorized cutover transactions while blocking arbitrary model_version_id edits
+-- 5. Update guard_ship() preserving V42 planning-speed governance while allowing ONLY explicitly authorized cutover
 CREATE OR REPLACE FUNCTION casms_core.guard_ship() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, casms_core AS $$
 DECLARE
@@ -169,23 +169,29 @@ BEGIN
                 RAISE EXCEPTION 'Ship decommissioning capability and reason required' USING ERRCODE = '23514';
             END IF;
         ELSIF NEW.model_version_id IS NOT DISTINCT FROM OLD.model_version_id AND NOT casms_core.manages_ship(NEW.updated_by, NEW.id) THEN
-            IF NOT casms_core.has_fleet_capability(NEW.updated_by, 'SHIP_MANAGER_REASSIGN')
+            IF casms_core.actor_has_role(NEW.updated_by, 'OPERATIONS_MANAGER')
+                AND ROW(NEW.name, NEW.operating_capacity, NEW.status, NEW.decommission_reason,
+                        NEW.max_speed_knots, NEW.max_speed_source)
+                    IS NOT DISTINCT FROM ROW(OLD.name, OLD.operating_capacity, OLD.status, OLD.decommission_reason,
+                        OLD.max_speed_knots, OLD.max_speed_source) THEN
+                NULL; -- Narrow OPS reference planning-speed governance update allowed (V42)
+            ELSIF NOT casms_core.has_fleet_capability(NEW.updated_by, 'SHIP_MANAGER_REASSIGN')
                 OR ROW(NEW.name, NEW.operating_capacity, NEW.status)
                     IS DISTINCT FROM ROW(OLD.name, OLD.operating_capacity, OLD.status) THEN
                 RAISE EXCEPTION 'Ship changes require the assigned manager' USING ERRCODE = '23514';
             END IF;
         END IF;
-        NEW.revision := OLD.revision + 1;
     END IF;
 
-    SELECT v.capacity INTO model_capacity
-    FROM casms_core.ship_model_version v JOIN casms_core.ship_model m ON m.id = v.model_id
-    WHERE v.id = NEW.model_version_id
-      AND (TG_OP = 'UPDATE' OR (v.status = 'ACTIVE' AND m.status = 'ACTIVE'));
-    IF model_capacity IS NULL OR NEW.operating_capacity > model_capacity THEN
-        RAISE EXCEPTION 'Ship operating capacity exceeds its active model capacity' USING ERRCODE = '23514';
+    SELECT v.capacity INTO model_capacity FROM casms_core.ship_model_version v
+        JOIN casms_core.ship_model m ON m.id = v.model_id
+        WHERE v.id = NEW.model_version_id AND v.status = 'ACTIVE' AND (TG_OP = 'UPDATE' OR m.status = 'ACTIVE');
+    IF NOT FOUND OR NEW.operating_capacity > model_capacity
+        OR EXISTS (SELECT 1 FROM casms_core.ship_area a
+            WHERE a.ship_id = NEW.id AND a.model_version_id = NEW.model_version_id
+              AND a.operating_capacity > NEW.operating_capacity) THEN
+        RAISE EXCEPTION 'Ship operating capacity or model is invalid' USING ERRCODE = '23514';
     END IF;
-    NEW.updated_at := now();
     RETURN NEW;
 END;
 $$;
@@ -269,11 +275,17 @@ BEGIN
               AND br.allocation_status IN ('HELD','CONFIRMED')
               AND c.status NOT IN ('COMPLETED','CANCELLED')
         ) THEN
-            RAISE EXCEPTION 'Cannot deactivate cabin with active bookings' USING ERRCODE = '23514';
+            RAISE EXCEPTION 'CABIN_HAS_ACTIVE_BOOKING' USING ERRCODE = '23514';
+        END IF;
+        IF EXISTS (
+            SELECT 1 FROM casms_core.cruise_cabin cc
+            JOIN casms_core.cruise c ON c.id = cc.cruise_id
+            WHERE cc.ship_cabin_id = OLD.id
+              AND c.status IN ('APPROVED','IN_PROGRESS')
+        ) THEN
+            RAISE EXCEPTION 'CABIN_COMMITTED_IN_CRUISE' USING ERRCODE = '23514';
         END IF;
     END IF;
-    NEW.revision := OLD.revision + 1;
-    NEW.updated_at := now();
     RETURN NEW;
 END;
 $$;

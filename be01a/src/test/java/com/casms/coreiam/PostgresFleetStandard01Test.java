@@ -25,6 +25,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
+import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -50,6 +51,7 @@ class PostgresFleetStandard01Test {
     private static final List<Integer> IDENTITY = List.of(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1);
 
     @Autowired JdbcTemplate jdbc;
+    @Autowired Flyway flyway;
     @Autowired ObjectMapper json;
     @Autowired PasswordEncoder encoder;
     @LocalServerPort int port;
@@ -468,8 +470,9 @@ class PostgresFleetStandard01Test {
                 INSERT INTO casms_core.app_user(id, username, password_hash, role, status)
                 VALUES (?, ?, ?, ?, 'ACTIVE')
                 """, id, uname, encoder.encode(PASSWORD), role.name());
+        JdbcTemplate ddlJdbc = new JdbcTemplate(flyway.getConfiguration().getDataSource());
         for (String cap : caps) {
-            jdbc.update("""
+            ddlJdbc.update("""
                     INSERT INTO casms_core.fleet_capability(user_id, capability)
                     VALUES (?, ?) ON CONFLICT DO NOTHING
                     """, id, cap);
