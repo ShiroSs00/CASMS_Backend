@@ -1,0 +1,8 @@
+scenario_id,model_scope,profile_status,default_cabin_type,per_cabin_allowed_types,requested_cabin_type,target_cabin_position,expected_http,expected_code,verified_in_test
+FS-R05-01,BHAYA_SOUL,PENDING_APPROVAL,BS_SIG,[],GET /api/cabin-types?modelVersionId=,N/A,200,EMPTY_LIST_NO_LEAK,PostgresFleetStandard01Test
+FS-R05-02,BHAYA_SOUL,APPROVED,BS_SIG,[],GET /api/cabin-types?modelVersionId=,N/A,200,4_BHAYA_TYPES_ONLY,PostgresFleetStandard01Test
+FS-R05-03,CAPELLA_CRUISE,APPROVED,CP_OAS,[],GET /api/cabin-types?modelVersionId=,N/A,200,8_CAPELLA_TYPES_ONLY,PostgresFleetStandard01Test
+FS-R05-04,BHAYA_SOUL,APPROVED,BS_SIG,[],LEG_DELUXE,BHAYA_SOUL_CABIN_D01_SIG_01,422,CABIN_TYPE_MODEL_MISMATCH,PostgresFleetStandard01Test
+FS-R05-05,STD_HARDENING,APPROVED,TypeA,[TypeB] on STD_CABIN_01; [] on STD_CABIN_02,TypeB,STD_CABIN_02,422,CABIN_TYPE_MODEL_MISMATCH,PostgresFleetStandard01Test
+FS-R05-06,BHAYA_SOUL,APPROVED,BS_SIG,[],BS_SIG (null modelCabinCode),NULL,422,MODEL_CABIN_REQUIRED,PostgresFleetStandard01Test
+FS-R05-07,BHAYA_SOUL,APPROVED,BS_SIG,[],BS_SIG (duplicate position),BHAYA_SOUL_CABIN_D01_SIG_01,409,MODEL_CABIN_ALREADY_BOUND,PostgresFleetStandard01Test

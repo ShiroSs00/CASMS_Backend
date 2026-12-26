@@ -1440,20 +1440,37 @@ class ReportingSettlementService {
             UUID sid = uuid(s, "id");
             String shipStatus = string(s, "status");
             boolean binaryAsset = Boolean.TRUE.equals(s.get("binary_asset_available"));
-            int cabs = countInt("SELECT count(*) FROM casms_core.ship_cabin WHERE ship_id = ? AND status = 'ACTIVE'", sid);
-            int inactiveCabs = countInt("SELECT count(*) FROM casms_core.ship_cabin WHERE ship_id = ? AND status <> 'ACTIVE'", sid);
+            int cabs = countInt("""
+                    SELECT count(*) FROM casms_core.ship_cabin sc
+                    JOIN casms_core.ship s ON s.id = sc.ship_id AND s.model_version_id = sc.model_version_id
+                    WHERE sc.ship_id = ? AND sc.status = 'ACTIVE'
+                    """, sid);
+            int inactiveCabs = countInt("""
+                    SELECT count(*) FROM casms_core.ship_cabin sc
+                    JOIN casms_core.ship s ON s.id = sc.ship_id AND s.model_version_id = sc.model_version_id
+                    WHERE sc.ship_id = ? AND sc.status <> 'ACTIVE'
+                    """, sid);
             Map<String, Integer> cabinByType = new LinkedHashMap<>();
             for (var r : store.jdbc.queryForList("""
                     SELECT ct.code, count(*) AS cnt
                     FROM casms_core.ship_cabin sc
+                    JOIN casms_core.ship s ON s.id = sc.ship_id AND s.model_version_id = sc.model_version_id
                     JOIN casms_core.cabin_type ct ON ct.id = sc.cabin_type_id
                     WHERE sc.ship_id = ?
                     GROUP BY ct.code ORDER BY ct.code
                     """, sid)) {
                 cabinByType.put(string(r, "code"), ((Number) r.get("cnt")).intValue());
             }
-            int activeAreas = countInt("SELECT count(*) FROM casms_core.ship_area WHERE ship_id = ? AND status = 'ACTIVE'", sid);
-            int inactiveAreas = countInt("SELECT count(*) FROM casms_core.ship_area WHERE ship_id = ? AND status <> 'ACTIVE'", sid);
+            int activeAreas = countInt("""
+                    SELECT count(*) FROM casms_core.ship_area sa
+                    JOIN casms_core.ship s ON s.id = sa.ship_id AND s.model_version_id = sa.model_version_id
+                    WHERE sa.ship_id = ? AND sa.status = 'ACTIVE'
+                    """, sid);
+            int inactiveAreas = countInt("""
+                    SELECT count(*) FROM casms_core.ship_area sa
+                    JOIN casms_core.ship s ON s.id = sa.ship_id AND s.model_version_id = sa.model_version_id
+                    WHERE sa.ship_id = ? AND sa.status <> 'ACTIVE'
+                    """, sid);
             int pos = countInt("SELECT count(*) FROM casms_core.pos_device WHERE ship_id = ? AND status = 'ACTIVE'", sid);
             int inactivePos = countInt("SELECT count(*) FROM casms_core.pos_device WHERE ship_id = ? AND status = 'INACTIVE'", sid);
             int retiredPos = countInt("SELECT count(*) FROM casms_core.pos_device WHERE ship_id = ? AND status = 'RETIRED'", sid);

@@ -1,0 +1,12 @@
+blocker_code,domain,blocking_condition,dry_run_behavior,apply_db_function_behavior,verified_in_test
+MODEL_NOT_STANDARD_ELIGIBLE,Ship Model,target ship_model_version.standard_eligibility <> 'STANDARD_APPROVED',eligible=false; listed in blockers,RAISE EXCEPTION 23514 MODEL_NOT_STANDARD_ELIGIBLE,PostgresFleetStandard01Test
+CABIN_PROFILE_UNAPPROVED,Cabin Profiles,approved_profiles <> model_cabin_count OR occupancy mismatch,eligible=false; listed in blockers,RAISE EXCEPTION 23514 CABIN_PROFILE_UNAPPROVED,PostgresFleetStandard01Test
+CAPACITY_EXCEEDS_STANDARD_MODEL,Capacity,targetOperatingCapacity > LEAST(mv.capacity, SUM(approved_max_occupancy)),eligible=false; listed in blockers,RAISE EXCEPTION 23514 CAPACITY_EXCEEDS_STANDARD_MODEL,PostgresFleetStandard01Test
+COMMITTED_CRUISE_BLOCKER,Cruises,ship has cruise in (PENDING_APPROVAL, APPROVED, IN_PROGRESS),eligible=false; listed in blockers,RAISE EXCEPTION 23514 COMMITTED_OR_DRAFT_CRUISE_BLOCKER,PostgresFleetStandard01Test
+DRAFT_REPLAN_REQUIRED,Cruises,ship has cruise in DRAFT,eligible=false; listed in blockers,RAISE EXCEPTION 23514 COMMITTED_OR_DRAFT_CRUISE_BLOCKER,FleetShips + V46
+ACTIVE_MAINTENANCE_BLOCKER,Maintenance,fleet_maintenance_block status='SCHEDULED' AND ends_at > now(),eligible=false; listed in blockers,RAISE EXCEPTION 23514 ACTIVE_MAINTENANCE_BLOCKER,FleetShips + V46
+ACTIVE_POS_PLACEMENT_BLOCKER,POS Devices,pos_placement released_at IS NULL on ship,eligible=false; listed in blockers,RAISE EXCEPTION 23514 ACTIVE_POS_PLACEMENT_BLOCKER,PostgresFleetStandard01Test
+ACTIVE_OFFERING_PLACEMENT_BLOCKER,Offerings,offering_placement ship_area_id IS NOT NULL AND status='ACTIVE' on ship,eligible=false; listed in blockers,RAISE EXCEPTION 23514 ACTIVE_OFFERING_PLACEMENT_BLOCKER,FleetShips + V46
+OFFLINE_SYNC_OR_SESSION_BLOCKER,Offline Ops,offline_session status='ACTIVE' OR cruise_sync_state sync_status <> 'CLOSED',eligible=false; listed in blockers,RAISE EXCEPTION 23514 OFFLINE_SYNC_OR_SESSION_BLOCKER,PostgresFleetStandard01Test
+OPEN_SETTLEMENT_BLOCKER,Finance,supplier_settlement status NOT IN ('FINALIZED','PAID'),eligible=false; listed in blockers,RAISE EXCEPTION 23514 OPEN_SETTLEMENT_BLOCKER,FleetShips + V46
+CUTOVER_PLAN_HASH_MISMATCH,Concurrency / Freshness,planHash mismatch after profile revision or dependency change,N/A,HTTP 409 CUTOVER_PLAN_HASH_MISMATCH before DB execution,PostgresFleetStandard01Test

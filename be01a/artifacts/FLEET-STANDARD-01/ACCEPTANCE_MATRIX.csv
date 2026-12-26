@@ -1,0 +1,19 @@
+Flag,Status,Evidence
+MODEL_IMPORT_2_PASS,PASS,ShipModelCandidateZipImporterTest (real 35.6 MiB Bhaya 4/7/20 & 5.4 MiB Capella 6/11/29 ZIPs verified in 1.546s) + CI 51957341324 PostgresFleetStandard01Test
+MODEL_CABIN_49_MAPPING_PASS,PASS,CI 51957341324 PostgresFleetStandard01Test (20 Bhaya + 29 Capella = 49 profiles upserted & approved)
+TYPED_CABIN_12_PASS,PASS,CI 51957341324 PostgresFleetStandard01Test (12 canonical cabin types created & model-scoped via GET /api/cabin-types?modelVersionId=&activeOnly=true)
+NEW_SHIP_AUTOMATERIALIZE_PASS,PASS,CI 51957341324 PostgresFleetStandard01Test (Bhaya->20 cabins+7 areas; Capella->29 cabins+11 areas in 1 TX)
+LEGACY_TYPE_NEW_ASSIGNMENT_BLOCK_PASS,PASS,CI 51957341324 PostgresFleetStandard01Test (422 CABIN_TYPE_MODEL_MISMATCH + 422 MODEL_CABIN_REQUIRED + 409 MODEL_CABIN_ALREADY_BOUND)
+CURRENT_BINDING_AND_HISTORY_PASS,PASS,CI 51957341324 PostgresFleetStandard01Test (ship_model_binding CURRENT+HISTORICAL; zero double-counting in cabins/areas/availability)
+BOOKING_FINANCE_PARITY_PASS,PASS,CI 51957341324 (152/152 PG17 tests PASS across Fresh, V40->V46, V37->V46; booking/payment/finance/settlement suites unchanged)
+ACL_RUNTIME_GUARDS_PASS,PASS,CI 51957341324 (guard_ship/area/cabin SQL immutability + runtime grants verified; direct SQL model_version_id UPDATE blocked 23514)
+ASSET_MOBILE_DECODER_PASS,CLIENT_TEST_PENDING,EXT_texture_webp not yet tested on physical Android/iOS viewers
+LIVE_DB_BACKUP_RESTORE_PASS,LIVE_DB_ACCESS_REQUIRED,No live SQL/cutover executed on shared AWS demo DB in this PR
+MODEL_CUTOVER_ELIGIBLE_SHIPS_PASS,LIVE_DB_ACCESS_REQUIRED,Dry-run/apply verified on disposable PG17 (CI 51957341324); live ships pending READ_ONLY_FLEET_AUDIT.psql & PO approval
+ALL_EXISTING_SHIPS_STANDARDIZED_PASS,PARTIAL,Live ships have committed/in-progress cruises in seed; requires live audit & PO approval
+OLD_ACTIVE_MODELS_REMOVED_PASS,PENDING_LIVE_CUTOVER,Verified legacy model retirement on disposable PG17 (CI 51957341324) once active ships/cruises clear
+OLD_REFERENCED_DATA_PRESERVED_PASS,PASS,CI 51957341324 (old cabins/areas retired to INACTIVE, never deleted; historical cruises pinned to original model_version_id)
+ONLINE_PROVENANCE_PASS,PENDING_RELEASE,PR #139 ready for review (not auto-merged or deployed per release guardrail)
+CAPACITY_SOURCE_REQUIRED,REQUIRED,PO must approve official min/max occupancy per 12 cabin types & area capacities
+AREA_MAPPING_REQUIRED,REQUIRED,PO must confirm semantic mapping of legacy areas/POS/offerings to 18 new zones
+COMMITTED_CRUISE_BLOCKER,PASS,CI 51957341324 (verified COMMITTED_CRUISE_BLOCKER blocks dry-run & apply while APPROVED cruise exists)

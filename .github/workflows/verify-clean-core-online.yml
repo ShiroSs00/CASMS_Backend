@@ -200,13 +200,13 @@ jobs:
                   fi
                   echo "OK: Verified exact expected_source_digest=${EXP_DIGEST}"
                 fi
-                if [ "${EXP_FW}" = "44" ]; then
-                  if ! printf '%s\n' "${SSM_OUT}" | grep -q "Flyway B40+V41..V44 history & checksums verified (5/5)" || \
-                     ! printf '%s\n' "${SSM_OUT}" | grep -q "(187/187 objects"; then
-                    echo "::error::RELEASE_GO FAILED: Expected Flyway V44 (5/5) & 187/187 ACL not confirmed in live SSM output."
+                if [ -n "${EXP_FW}" ]; then
+                  if ! printf '%s\n' "${SSM_OUT}" | grep -Eq "Flyway B40\+V41\.\.V${EXP_FW} history & checksums verified" || \
+                     ! printf '%s\n' "${SSM_OUT}" | grep -q "Exact ACL, ownership, SECURITY DEFINER & default-privileges parity verified"; then
+                    echo "::error::RELEASE_GO FAILED: Expected Flyway V${EXP_FW} & exact ACL parity not confirmed in live SSM output."
                     exit 1
                   fi
-                  echo "OK: Verified exact Flyway V44 (5/5) & 187/187 ACL"
+                  echo "OK: Verified exact Flyway V${EXP_FW} & object-by-object ACL parity"
                 fi
                 exit 0
                 ;;

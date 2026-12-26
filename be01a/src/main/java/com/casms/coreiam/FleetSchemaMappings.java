@@ -538,6 +538,135 @@ class ShipModelVersionMapping {
     private UUID createdBy;
     @Column(name = "created_at", nullable = false)
     private Instant createdAt;
+    @Column(name = "standard_eligibility", nullable = false, length = 32)
+    private String standardEligibility;
 
     protected ShipModelVersionMapping() {}
+}
+
+@Entity
+@Table(schema = "casms_core", name = "ship_model_cabin_profile")
+class ShipModelCabinProfileMapping {
+    @Id
+    @Column(name = "id", nullable = false)
+    private UUID id;
+    @Column(name = "model_version_id", nullable = false)
+    private UUID modelVersionId;
+    @Column(name = "deck_code", nullable = false, length = 60)
+    private String deckCode;
+    @Column(name = "model_cabin_code", nullable = false, length = 60)
+    private String modelCabinCode;
+    @Column(name = "default_cabin_type_id", nullable = false)
+    private UUID defaultCabinTypeId;
+    @Column(name = "display_room_label", nullable = false, length = 40)
+    private String displayRoomLabel;
+    @Column(name = "marketed_area_m2", precision = 6, scale = 2)
+    private BigDecimal marketedAreaM2;
+    @Column(name = "physical_bays", nullable = false)
+    private Integer physicalBays;
+    @Column(name = "approved_min_occupancy")
+    private Integer approvedMinOccupancy;
+    @Column(name = "approved_max_occupancy")
+    private Integer approvedMaxOccupancy;
+    @Column(name = "approval_status", nullable = false, length = 32)
+    private String approvalStatus;
+    @Column(name = "provenance", nullable = false, length = 200)
+    private String provenance;
+    @Column(name = "created_by", nullable = false)
+    private UUID createdBy;
+    @Column(name = "updated_by", nullable = false)
+    private UUID updatedBy;
+    @Column(name = "created_at", nullable = false)
+    private Instant createdAt;
+    @Column(name = "updated_at", nullable = false)
+    private Instant updatedAt;
+    @Column(name = "revision", nullable = false)
+    private Long revision;
+
+    protected ShipModelCabinProfileMapping() {}
+}
+
+@Entity
+@Table(schema = "casms_core", name = "ship_model_cabin_profile_allowed_type")
+@IdClass(ShipModelCabinProfileAllowedTypeMapping.Key.class)
+class ShipModelCabinProfileAllowedTypeMapping {
+    @Id
+    @Column(name = "profile_id", nullable = false)
+    private UUID profileId;
+    @Id
+    @Column(name = "cabin_type_id", nullable = false)
+    private UUID cabinTypeId;
+    @Column(name = "approved", nullable = false)
+    private Boolean approved;
+    @Column(name = "created_by", nullable = false)
+    private UUID createdBy;
+    @Column(name = "created_at", nullable = false)
+    private Instant createdAt;
+
+    protected ShipModelCabinProfileAllowedTypeMapping() {}
+
+    public static class Key implements Serializable {
+        public UUID profileId;
+        public UUID cabinTypeId;
+
+        @Override
+        public boolean equals(Object other) {
+            return other instanceof Key k
+                    && Objects.equals(profileId, k.profileId)
+                    && Objects.equals(cabinTypeId, k.cabinTypeId);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(profileId, cabinTypeId);
+        }
+    }
+}
+
+@Entity
+@Table(schema = "casms_core", name = "ship_model_binding")
+class ShipModelBindingMapping {
+    @Id
+    @Column(name = "id", nullable = false)
+    private UUID id;
+    @Column(name = "ship_id", nullable = false)
+    private UUID shipId;
+    @Column(name = "model_version_id", nullable = false)
+    private UUID modelVersionId;
+    @Column(name = "binding_state", nullable = false, length = 16)
+    private String bindingState;
+    @Column(name = "effective_from", nullable = false)
+    private Instant effectiveFrom;
+    @Column(name = "effective_to")
+    private Instant effectiveTo;
+    @Column(name = "cutover_reason", length = 1000)
+    private String cutoverReason;
+    @Column(name = "created_by", nullable = false)
+    private UUID createdBy;
+    @Column(name = "updated_by", nullable = false)
+    private UUID updatedBy;
+    @Column(name = "created_at", nullable = false)
+    private Instant createdAt;
+    @Column(name = "revision", nullable = false)
+    private Long revision;
+
+    protected ShipModelBindingMapping() {}
+}
+
+@Entity
+@Table(schema = "casms_core", name = "fleet_standard_catalog_policy")
+class FleetStandardCatalogPolicyMapping {
+    @Id
+    @Column(name = "id", nullable = false)
+    private Integer id;
+    @Column(name = "strict_standard_provisioning", nullable = false)
+    private Boolean strictStandardProvisioning;
+    @Column(name = "allowed_standard_model_codes", nullable = false, length = 500)
+    private String allowedStandardModelCodes;
+    @Column(name = "updated_by")
+    private UUID updatedBy;
+    @Column(name = "updated_at", nullable = false)
+    private Instant updatedAt;
+
+    protected FleetStandardCatalogPolicyMapping() {}
 }

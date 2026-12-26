@@ -37,7 +37,19 @@ if [ "$VERIFY_MODE" != "initial" ] && [ "$VERIFY_MODE" != "update" ]; then
 fi
 
 run_psql() {
-  docker exec "$CONTAINER_NAME" psql -v ON_ERROR_STOP=1 -U postgres -d "$DB_NAME" -tAc "$1" | tr -d '\r'
+  if [ "$CONTAINER_NAME" = "LOCAL" ]; then
+    psql -h "${PGHOST:-127.0.0.1}" -p "${PGPORT:-5432}" -v ON_ERROR_STOP=1 -U "${PGUSER:-postgres}" -d "$DB_NAME" -tAc "$1" | tr -d '\r'
+  else
+    docker exec "$CONTAINER_NAME" psql -v ON_ERROR_STOP=1 -U postgres -d "$DB_NAME" -tAc "$1" | tr -d '\r'
+  fi
+}
+
+run_psql_pipe() {
+  if [ "$CONTAINER_NAME" = "LOCAL" ]; then
+    psql -h "${PGHOST:-127.0.0.1}" -p "${PGPORT:-5432}" -v ON_ERROR_STOP=1 -U "${PGUSER:-postgres}" -d "$DB_NAME" -tAF '|' -c "$1"
+  else
+    docker exec "$CONTAINER_NAME" psql -v ON_ERROR_STOP=1 -U postgres -d "$DB_NAME" -tAF '|' -c "$1"
+  fi
 }
 
 echo "=== CASMS Clean Core DB Gate (mode=${VERIFY_MODE}, container=${CONTAINER_NAME}, db=${DB_NAME}) ==="
@@ -95,18 +107,7 @@ if [ "$LEGACY_COUNT" != "0" ]; then
 fi
 echo "OK: Zero legacy objects in public schema"
 
-echo "[5/8] Verifying exact 102 Clean Core base tables in casms_core..."
-TABLE_COUNT="$(run_psql "
-SELECT count(*) FROM information_schema.tables
-WHERE table_schema = 'casms_core' AND table_type = 'BASE TABLE';
-")"
-if [ "$TABLE_COUNT" != "102" ]; then
-  echo "FAIL: Expected 102 base tables in casms_core, found ${TABLE_COUNT}" >&2
-  exit 1
-fi
-echo "OK: casms_core base tables = ${TABLE_COUNT}"
-
-echo "[6/8] Verifying Flyway history (B40 + V41..V43, plus V44 if migrated) and exact checksums..."
+echo "[5/8] Verifying Flyway history (B40 + V41..V47) and exact checksums..."
 FLYWAY_EXISTS="$(run_psql "SELECT CASE WHEN to_regclass('public.flyway_schema_history') IS NULL THEN '0' ELSE '1' END;")"
 if [ "$FLYWAY_EXISTS" != "1" ]; then
   echo "FAIL: Missing public.flyway_schema_history" >&2
@@ -117,6 +118,16 @@ if [ "$FAILED_MIGRATIONS" != "0" ]; then
   echo "FAIL: Found ${FAILED_MIGRATIONS} failed migrations in flyway_schema_history" >&2
   exit 1
 fi
+LATEST_VERSION="$(run_psql "SELECT COALESCE(max(CAST(version AS integer)), 0) FROM public.flyway_schema_history WHERE success = true AND version ~ '^[0-9]+$';")"
+if [ "$LATEST_VERSION" -lt 43 ] || [ "$LATEST_VERSION" -gt 47 ]; then
+  echo "FAIL: Unsupported latest Flyway schema version '${LATEST_VERSION}' (supported: 43..47)" >&2
+  exit 1
+fi
+if [ -n "$REQUIRE_VERSION" ] && [ "$LATEST_VERSION" -lt "$REQUIRE_VERSION" ]; then
+  echo "FAIL: Required Flyway version ${REQUIRE_VERSION} is NOT applied (found latest=${LATEST_VERSION})." >&2
+  exit 1
+fi
+
 FLYWAY_CONTRACT_OK="$(run_psql "
 WITH expected(version, checksum) AS (
   VALUES
@@ -134,31 +145,53 @@ if [ "$FLYWAY_CONTRACT_OK" != "4" ]; then
   run_psql "SELECT version, script, checksum, success FROM public.flyway_schema_history ORDER BY installed_rank;" >&2 || true
   exit 1
 fi
-V44_PRESENT="$(run_psql "SELECT count(*) FROM public.flyway_schema_history WHERE version = '44' AND success = true;")"
-if [ "$REQUIRE_VERSION" = "44" ] && [ "$V44_PRESENT" != "1" ]; then
-  echo "FAIL: Required Flyway version 44 is NOT applied in flyway_schema_history (pre-V44 database detected)." >&2
-  exit 1
-fi
-if [ "$V44_PRESENT" = "1" ]; then
-  V44_OK="$(run_psql "SELECT count(*) FROM public.flyway_schema_history WHERE version = '44' AND checksum = 1129286435 AND success = true;")"
-  if [ "$V44_OK" != "1" ]; then
-    echo "FAIL: Flyway V44 checksum contract mismatch (expected 1129286435)" >&2
+
+check_migration_checksum() {
+  local ver="$1"
+  local expected_chk="$2"
+  local ok
+  ok="$(run_psql "SELECT count(*) FROM public.flyway_schema_history WHERE version = '${ver}' AND checksum = ${expected_chk} AND success = true;")"
+  if [ "$ok" != "1" ]; then
+    echo "FAIL: Flyway V${ver} checksum contract mismatch (expected ${expected_chk})" >&2
     run_psql "SELECT version, script, checksum, success FROM public.flyway_schema_history ORDER BY installed_rank;" >&2 || true
     exit 1
   fi
-  echo "OK: Flyway B40+V41..V44 history & checksums verified (5/5)"
-else
-  echo "OK: Flyway B40+V41..V43 history & checksums verified (4/4; pre-V44 baseline)"
-fi
+}
 
-echo "[7/8] Verifying exact object-by-object ownership, SECURITY DEFINER & ACL parity against canonical Flyway baseline..."
+if [ "$LATEST_VERSION" -ge 44 ]; then check_migration_checksum 44 1129286435; fi
+if [ "$LATEST_VERSION" -ge 45 ]; then check_migration_checksum 45 623199981; fi
+if [ "$LATEST_VERSION" -ge 46 ]; then check_migration_checksum 46 37121133; fi
+if [ "$LATEST_VERSION" -ge 47 ]; then check_migration_checksum 47 -1027431378; fi
+
+MATCHED_COUNT="$((LATEST_VERSION - 39))"
+echo "OK: Flyway B40+V41..V${LATEST_VERSION} history & checksums verified (${MATCHED_COUNT}/${MATCHED_COUNT})"
+
+echo "[6/8] Verifying exact Clean Core base table count for V${LATEST_VERSION}..."
+case "$LATEST_VERSION" in
+  43|44|45) EXPECTED_TABLES="102" ;;
+  46)       EXPECTED_TABLES="103" ;;
+  47)       EXPECTED_TABLES="107" ;;
+  *)
+    echo "FAIL: No table count contract for Flyway version ${LATEST_VERSION}" >&2
+    exit 1
+    ;;
+esac
+TABLE_COUNT="$(run_psql "
+SELECT count(*) FROM information_schema.tables
+WHERE table_schema = 'casms_core' AND table_type = 'BASE TABLE';
+")"
+if [ "$TABLE_COUNT" != "$EXPECTED_TABLES" ]; then
+  echo "FAIL: Expected ${EXPECTED_TABLES} base tables in casms_core for V${LATEST_VERSION}, found ${TABLE_COUNT}" >&2
+  exit 1
+fi
+echo "OK: casms_core base tables = ${TABLE_COUNT} (V${LATEST_VERSION} contract)"
+
+echo "[7/8] Verifying exact object-by-object ownership, SECURITY DEFINER & ACL parity against canonical Flyway V${LATEST_VERSION} baseline..."
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 if [ -n "${CASMS_ACL_BASELINE:-}" ]; then
   ACL_BASELINE="$CASMS_ACL_BASELINE"
-elif [ "$V44_PRESENT" = "1" ]; then
-  ACL_BASELINE="${SCRIPT_DIR}/CLEAN_CORE_V44_ACL_BASELINE.tsv"
 else
-  ACL_BASELINE="${SCRIPT_DIR}/CLEAN_CORE_V43_ACL_BASELINE.tsv"
+  ACL_BASELINE="${SCRIPT_DIR}/CLEAN_CORE_V${LATEST_VERSION}_ACL_BASELINE.tsv"
 fi
 if [ ! -f "$ACL_BASELINE" ]; then
   echo "FAIL: Missing canonical ACL baseline manifest: ${ACL_BASELINE}" >&2
@@ -179,30 +212,30 @@ fi
 TMP_ACTUAL_ACL="$(mktemp)"
 trap 'rm -f "$TMP_ACTUAL_ACL"' EXIT
 {
-  docker exec "$CONTAINER_NAME" psql -v ON_ERROR_STOP=1 -U postgres -d "$DB_NAME" -tAF '|' -c "
+  run_psql_pipe "
     SELECT 'SCHEMA', nspname, pg_get_userbyid(nspowner), coalesce(nspacl::text,'NULL')
     FROM pg_namespace WHERE nspname IN ('public','casms_core') ORDER BY 2;
   "
-  docker exec "$CONTAINER_NAME" psql -v ON_ERROR_STOP=1 -U postgres -d "$DB_NAME" -tAF '|' -c "
+  run_psql_pipe "
     SELECT 'REL', n.nspname||'.'||c.relname, c.relkind, pg_get_userbyid(c.relowner), coalesce(c.relacl::text,'NULL')
     FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
     WHERE (n.nspname='casms_core' OR (n.nspname='public' AND c.relname='flyway_schema_history'))
       AND c.relkind IN ('r','p','v','m','S')
     ORDER BY 2;
   "
-  docker exec "$CONTAINER_NAME" psql -v ON_ERROR_STOP=1 -U postgres -d "$DB_NAME" -tAF '|' -c "
+  run_psql_pipe "
     SELECT 'COL', n.nspname||'.'||c.relname||'.'||a.attname, coalesce(a.attacl::text,'NULL')
     FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid JOIN pg_namespace n ON n.oid=c.relnamespace
     WHERE n.nspname='casms_core' AND a.attacl IS NOT NULL
     ORDER BY 2;
   "
-  docker exec "$CONTAINER_NAME" psql -v ON_ERROR_STOP=1 -U postgres -d "$DB_NAME" -tAF '|' -c "
+  run_psql_pipe "
     SELECT 'FN', p.oid::regprocedure::text, pg_get_userbyid(p.proowner), p.prosecdef::text, coalesce(p.proacl::text,'NULL')
     FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
     WHERE n.nspname='casms_core'
     ORDER BY 2;
   "
-  docker exec "$CONTAINER_NAME" psql -v ON_ERROR_STOP=1 -U postgres -d "$DB_NAME" -tAF '|' -c "
+  run_psql_pipe "
     SELECT 'DEFACL', pg_get_userbyid(d.defaclrole), coalesce(n.nspname,'GLOBAL'), d.defaclobjtype, coalesce(d.defaclacl::text,'NULL')
     FROM pg_default_acl d LEFT JOIN pg_namespace n ON n.oid=d.defaclnamespace
     ORDER BY 2,3,4;
@@ -210,8 +243,8 @@ trap 'rm -f "$TMP_ACTUAL_ACL"' EXIT
 } | tr -d '\r' | sed '/^$/d' > "$TMP_ACTUAL_ACL"
 
 if ! diff -u "$ACL_BASELINE" "$TMP_ACTUAL_ACL" > /tmp/casms_acl_diff.$$ 2>&1; then
-  echo "FAIL: Object-by-object ACL / ownership drift detected against canonical Flyway B40+V41..V43 baseline!" >&2
-  head -n 40 /tmp/casms_acl_diff.$$ >&2
+  echo "FAIL: Object-by-object ACL / ownership drift detected against canonical Flyway V${LATEST_VERSION} baseline!" >&2
+  head -n 60 /tmp/casms_acl_diff.$$ >&2
   rm -f /tmp/casms_acl_diff.$$
   exit 1
 fi

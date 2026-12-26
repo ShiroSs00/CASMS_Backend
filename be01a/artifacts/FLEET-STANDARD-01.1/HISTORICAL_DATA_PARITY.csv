@@ -1,0 +1,8 @@
+check_id,entity_or_metric,expected_behavior_after_cutover,verification_method,status
+HIST-01,ship.id,Same ship UUID preserved across model cutover,PostgresFleetStandard01Test,PASS_IN_TEST
+HIST-02,ship_model_binding,Old binding transitioned to HISTORICAL with effective_to NOT NULL; new binding CURRENT with effective_to NULL,PostgresFleetStandard01Test,PASS_IN_TEST
+HIST-03,cruise.model_version_id (COMPLETED),Historical completed cruises remain pinned to legacy model_version_id,PostgresFleetStandard01Test,PASS_IN_TEST
+HIST-04,ship_cabin (old generation),Retired to INACTIVE; never deleted; hidden from default GET /cabins; visible with includeHistorical=true; immutable to API/SQL edits,PostgresFleetStandard01Test,PASS_IN_TEST
+HIST-05,ship_area (old generation),Retired to INACTIVE; never deleted; hidden from default GET /areas; immutable to SQL edits,PostgresFleetStandard01Test,PASS_IN_TEST
+HIST-06,availability_capacity,GET /api/ships/{id}/availability counts ONLY current-generation cabins and areas (zero double-counting),PostgresFleetStandard01Test,PASS_IN_TEST
+HIST-07,live_aws_demo_db_cutover,NOT executed on live AWS shared DB (read-only audit only; requires PO capacity/area mapping & cutover approval),N/A,LIVE_DB_ACCESS_REQUIRED

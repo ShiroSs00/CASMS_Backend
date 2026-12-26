@@ -1,0 +1,12 @@
+item_id,requirement,priority,status,evidence
+FS-SEQ,Merge PR #138 IAM-R02 as V46, sync PR #139 from main, renumber Fleet migration to V47,P0,PASS,main=0bd71d09 (V46) + PR #139 commit 9fbf28a0 (V47)
+FS-R11,Deployment & ACL compatibility across V43/V44/V45/V46/V47 + live PG17 execution of verify-clean-core-db.sh,P0,PASS,CI Run 51973642338 (V45 102/187, V46 103/189, V47 107/197 exact PG17 parity)
+FS-R12,Strict standard catalog provisioning mode (blocks LEGACY_ALLOWED & rogue model approval at API + DB trigger),P0,PASS,CI Run 51973642338 + PostgresFleetStandard01Test
+FS-R13,Occupancy consistency on PATCH ship, alternative cabin types, and profile updates,P0,PASS,CI Run 51973642338 + PostgresFleetStandard01Test
+FS-R14,SECURITY DEFINER PUBLIC execute revocation, actor context verification, and deterministic lock ordering,P0,PASS,CI Run 51973642338 + PostgresFleetStandard01Test + 197/197 ACL parity
+FS-R15,Object-ID/revision planHash + 49 cabin / 18 area / 12 type / 8 ship real cutover preparation,P0,PASS_PREPARATION_LIVE_AUDIT_PENDING,EIGHT_SHIP_CUTOVER_PLAN.csv + CABIN_CAPACITY_SOURCE_MATRIX.csv + AREA_POS_OFFERING_MAPPING.csv + FleetShips.evaluateCutover
+FS-R16,Post-cutover Reset Demo Data baseline transition plan (V43 archive -> V47 baseline),P0,PASS,RESET_BASELINE_TRANSITION.md
+FS-PO-01,Official occupancy capacity for 12 cabin types (especially Family Suites CP_HFM & CP_SFM),PO_DECISION,CAPACITY_SOURCE_REQUIRED,CABIN_CAPACITY_SOURCE_MATRIX.csv
+FS-PO-02,Legacy-to-standard area/POS/offering remapping approval,PO_DECISION,AREA_MAPPING_REQUIRED,AREA_POS_OFFERING_MAPPING.csv
+FS-PO-03,Live AWS DB read-only fleet audit & cutover execution,PO_DECISION,LIVE_DB_ACCESS_REQUIRED,EIGHT_SHIP_CUTOVER_PLAN.csv
+FS-QA-01,Mobile App WebP texture QA on real iOS/Android devices,CLIENT_QA,CLIENT_TEST_PENDING,be01a/artifacts/FLEET-STANDARD-01.1/API_CONTRACT_HANDOFF.md
