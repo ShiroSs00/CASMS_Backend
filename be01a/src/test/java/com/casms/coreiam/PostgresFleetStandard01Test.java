@@ -252,7 +252,7 @@ class PostgresFleetStandard01Test {
                 ops.jwt(), null, 200);
         assertThat(avail.path("available").asBoolean()).isTrue();
         assertThat(avail.path("availableCabinCapacity").asInt()).isEqualTo(40);
-        assertThat(avail.path("feasiblePassengerUpperBound").asInt()).isEqualTo(24);
+        assertThat(avail.path("feasibleGuestUpperBound").asInt()).isEqualTo(24);
         assertThat(avail.path("areaSummary").path("totalAreas").asInt()).isEqualTo(7);
 
         // Historical completed cruise STILL pinned to legacyMvId & legacy model can now be RETIRED!
