@@ -279,6 +279,7 @@ class PostgresFleetStandard03EightShipRehearsalTest {
                     """, UUID.class, ocv01Id, bhayaMvId);
             UUID actOfferingId = UUID.fromString(expect("POST", "/api/internal/ship-activities", asm.jwt(), Map.of(
                     "code", "ACT_FS03_" + tag, "name", "Cooking Demo FS03", "description", "Indoor culinary workshop",
+                    "kind", "ACTIVITY", "locationType", "ONBOARD",
                     "capacity", 16, "durationMinutes", 60, "requiresReservation", false), 201).path("id").asText());
             assertThatThrownBy(() -> jdbc.update("""
                     INSERT INTO casms_core.offering_placement(offering_id, ship_id, ship_area_id, status, created_by, updated_by)
