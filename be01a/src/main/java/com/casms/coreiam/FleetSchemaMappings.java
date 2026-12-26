@@ -541,3 +541,112 @@ class ShipModelVersionMapping {
 
     protected ShipModelVersionMapping() {}
 }
+
+@Entity
+@Table(schema = "casms_core", name = "ship_model_cabin_profile")
+class ShipModelCabinProfileMapping {
+    @Id
+    @Column(name = "id", nullable = false)
+    private UUID id;
+    @Column(name = "model_version_id", nullable = false)
+    private UUID modelVersionId;
+    @Column(name = "deck_code", nullable = false, length = 60)
+    private String deckCode;
+    @Column(name = "model_cabin_code", nullable = false, length = 60)
+    private String modelCabinCode;
+    @Column(name = "default_cabin_type_id", nullable = false)
+    private UUID defaultCabinTypeId;
+    @Column(name = "display_room_label", nullable = false, length = 40)
+    private String displayRoomLabel;
+    @Column(name = "marketed_area_m2", precision = 6, scale = 2)
+    private BigDecimal marketedAreaM2;
+    @Column(name = "physical_bays", nullable = false)
+    private Integer physicalBays;
+    @Column(name = "approved_min_occupancy")
+    private Integer approvedMinOccupancy;
+    @Column(name = "approved_max_occupancy")
+    private Integer approvedMaxOccupancy;
+    @Column(name = "approval_status", nullable = false, length = 32)
+    private String approvalStatus;
+    @Column(name = "provenance", nullable = false, length = 200)
+    private String provenance;
+    @Column(name = "created_by", nullable = false)
+    private UUID createdBy;
+    @Column(name = "updated_by", nullable = false)
+    private UUID updatedBy;
+    @Column(name = "created_at", nullable = false)
+    private Instant createdAt;
+    @Column(name = "updated_at", nullable = false)
+    private Instant updatedAt;
+    @Column(name = "revision", nullable = false)
+    private Long revision;
+
+    protected ShipModelCabinProfileMapping() {}
+}
+
+@Entity
+@Table(schema = "casms_core", name = "ship_model_cabin_type_allowance")
+@IdClass(ShipModelCabinTypeAllowanceMapping.Key.class)
+class ShipModelCabinTypeAllowanceMapping {
+    @Id
+    @Column(name = "model_version_id", nullable = false)
+    private UUID modelVersionId;
+    @Id
+    @Column(name = "cabin_type_id", nullable = false)
+    private UUID cabinTypeId;
+    @Column(name = "approved", nullable = false)
+    private Boolean approved;
+    @Column(name = "created_by", nullable = false)
+    private UUID createdBy;
+    @Column(name = "created_at", nullable = false)
+    private Instant createdAt;
+
+    protected ShipModelCabinTypeAllowanceMapping() {}
+
+    public static class Key implements Serializable {
+        public UUID modelVersionId;
+        public UUID cabinTypeId;
+
+        @Override
+        public boolean equals(Object other) {
+            return other instanceof Key k
+                    && Objects.equals(modelVersionId, k.modelVersionId)
+                    && Objects.equals(cabinTypeId, k.cabinTypeId);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(modelVersionId, cabinTypeId);
+        }
+    }
+}
+
+@Entity
+@Table(schema = "casms_core", name = "ship_model_binding")
+class ShipModelBindingMapping {
+    @Id
+    @Column(name = "id", nullable = false)
+    private UUID id;
+    @Column(name = "ship_id", nullable = false)
+    private UUID shipId;
+    @Column(name = "model_version_id", nullable = false)
+    private UUID modelVersionId;
+    @Column(name = "binding_state", nullable = false, length = 16)
+    private String bindingState;
+    @Column(name = "effective_from", nullable = false)
+    private Instant effectiveFrom;
+    @Column(name = "effective_to")
+    private Instant effectiveTo;
+    @Column(name = "cutover_reason", length = 1000)
+    private String cutoverReason;
+    @Column(name = "created_by", nullable = false)
+    private UUID createdBy;
+    @Column(name = "updated_by", nullable = false)
+    private UUID updatedBy;
+    @Column(name = "created_at", nullable = false)
+    private Instant createdAt;
+    @Column(name = "revision", nullable = false)
+    private Long revision;
+
+    protected ShipModelBindingMapping() {}
+}
