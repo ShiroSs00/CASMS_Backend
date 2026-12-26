@@ -66,8 +66,9 @@ class PostgresFleetStandard02CutoverRehearsalTest {
         Actor cm = seedUser(HumanRole.CRUISE_MANAGER, List.of());
         Actor shipMgr = seedUser(HumanRole.SHIP_MANAGER, List.of("SHIP_PROVISION", "SHIP_MANAGER_ASSIGN"));
 
-        // 1. Verify V47 schema (107 base tables, 0 superuser SECURITY DEFINER)
-        assertThat(jdbc.queryForObject(
+        // 1. Verify V47 schema (107 base tables owned by casms_be01a_ddl)
+        JdbcTemplate ddlJdbc = new JdbcTemplate(flyway.getConfiguration().getDataSource());
+        assertThat(ddlJdbc.queryForObject(
                 "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'casms_core' AND table_type = 'BASE TABLE'",
                 Integer.class)).isEqualTo(107);
 
@@ -133,8 +134,6 @@ class PostgresFleetStandard02CutoverRehearsalTest {
         UUID eligShipId = provisionLegacyShip(shipMgr, legMvId, "OCV_ELIG_" + tag, "VN-ELIG-" + tag, 24);
         UUID activeShipId = provisionLegacyShip(shipMgr, legMvId, "OCV_ACT_" + tag, "VN-ACT-" + tag, 40);
         UUID approvedShipId = provisionLegacyShip(shipMgr, legMvId, "OCV_APP_" + tag, "VN-APP-" + tag, 40);
-
-        JdbcTemplate ddlJdbc = new JdbcTemplate(flyway.getConfiguration().getDataSource());
 
         // Seed historical completed voyage + CLOSED sync on eligShip
         UUID completedCruiseId = UUID.randomUUID();
