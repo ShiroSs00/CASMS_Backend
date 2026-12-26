@@ -408,7 +408,7 @@ class PostgresFleetStandard01Test {
         manifest.put("lengthMeters", 65);
         manifest.put("beamMeters", 13);
         manifest.put("capacity", capacity);
-        manifest.put("coordinateSystem", "RIGHT_HANDED_Y_UP");
+        manifest.put("coordinateSystem", "MODEL_LOCAL");
         manifest.put("coordinateUnit", "METER");
         manifest.put("modelUnitsPerMeter", 1);
         manifest.put("assetReference", "ship.glb");
