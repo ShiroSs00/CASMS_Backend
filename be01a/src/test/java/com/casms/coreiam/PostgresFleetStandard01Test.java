@@ -63,6 +63,7 @@ class PostgresFleetStandard01Test {
         String tag = uniqueTag();
         Actor admin = seedUser(HumanRole.ADMIN, List.of("FLEET_MODEL_PROVISION", "FLEET_MODEL_VERSION", "SHIP_DECOMMISSION"));
         Actor ops = seedUser(HumanRole.OPERATIONS_MANAGER, List.of("SHIP_MANAGER_REASSIGN"));
+        Actor cm = seedUser(HumanRole.CRUISE_MANAGER, List.of());
         Actor shipMgr = seedUser(HumanRole.SHIP_MANAGER, List.of("SHIP_PROVISION", "SHIP_MANAGER_ASSIGN"));
 
         // 1. FS-01: Import BHAYA_SOUL (4/7/20) and CAPELLA_CRUISE (6/11/29) via multipart /api/ship-models/import-bundle
@@ -197,8 +198,8 @@ class PostgresFleetStandard01Test {
                      now() + interval '10 days', now() + interval '12 days',
                      now() - interval '5 days', now() + interval '9 days',
                      'VN', 24, ?, ?)
-                """, completedCruiseId, "CR-HIST-" + tag, legacyShipId, legacyMvId, ops.id(), ops.id(),
-                approvedCruiseId, "CR-COMM-" + tag, legacyShipId, legacyMvId, ops.id(), ops.id());
+                """, completedCruiseId, "CR-HIST-" + tag, legacyShipId, legacyMvId, cm.id(), cm.id(),
+                approvedCruiseId, "CR-COMM-" + tag, legacyShipId, legacyMvId, cm.id(), cm.id());
 
         // Dry-run while APPROVED cruise exists -> eligible=false, COMMITTED_CRUISE_BLOCKER!
         var blockedDryRun = expect("POST", "/api/ships/" + legacyShipId + "/model-cutover/dry-run", ops.jwt(), Map.of(
