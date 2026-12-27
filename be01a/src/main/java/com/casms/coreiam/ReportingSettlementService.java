@@ -892,7 +892,7 @@ class ReportingSettlementService {
                 LEFT JOIN casms_core.booking b ON b.id = pr.booking_id
                 LEFT JOIN casms_core.cruise c ON c.id = b.cruise_id
                 LEFT JOIN casms_core.ship s ON s.id = c.ship_id
-                WHERE """ + typeFilterSql + """
+                WHERE """ + typeFilterSql + "\n" + """
                   AND (CAST(? AS uuid) IS NULL OR b.cruise_id = CAST(? AS uuid))
                   AND (CAST(? AS timestamptz) IS NULL OR pr.created_at >= CAST(? AS timestamptz))
                   AND (CAST(? AS timestamptz) IS NULL OR pr.created_at < CAST(? AS timestamptz))

@@ -47,7 +47,7 @@ class PostgresDashboardP0HandoffTest {
 
     @Test
     void p01_p02_operationsWindowOverlapBoundariesEnrichmentAndSaleControlAsIs() throws Exception {
-        clock.setFixed(Instant.parse("2026-12-27T03:00:00Z"));
+        clock.setFixed(Instant.parse("2026-12-20T00:00:00Z"));
         var admin = identity("ADMIN");
         var ops = ops();
         var sm = identity("SHIP_MANAGER");
@@ -67,17 +67,19 @@ class PostgresDashboardP0HandoffTest {
         var tplRef = P03TestTemplateHelper.seedSingleStopTemplate(jdbc, ops.id());
 
         // 1) Multi-day cruise OV-261 on shipA: 26/12 09:00 VN (02:00Z) -> 28/12 11:00 VN (04:00Z)
-        UUID cMulti = createCruise(cm, shipA, tplRef.templateId(), tplRef.templateVersionId(), "2026-12-26T02:00:00Z", "2026-12-28T04:00:00Z", "2026-12-01T00:00:00Z", "2026-12-28T00:00:00Z");
-        // 2) Boundary cruise ending exact 27/12 00:00 VN (2026-12-26T17:00:00Z) -> MUST BE EXCLUDED
-        UUID cEndsAtStart = createCruise(cm, shipA, tplRef.templateId(), tplRef.templateVersionId(), "2026-12-25T17:00:00Z", "2026-12-26T17:00:00Z", "2026-12-01T00:00:00Z", "2026-12-26T16:00:00Z");
-        // 3) Boundary cruise starting exact 28/12 00:00 VN (2026-12-27T17:00:00Z) -> MUST BE EXCLUDED
-        UUID cStartsAtEnd = createCruise(cm, shipB, tplRef.templateId(), tplRef.templateVersionId(), "2026-12-27T17:00:00Z", "2026-12-28T17:00:00Z", "2026-12-01T00:00:00Z", "2026-12-28T00:00:00Z");
+        UUID cMulti = createCruise(cm, shipA, tplRef.templateId(), tplRef.templateVersionId(), "2026-12-26T02:00:00Z", "2026-12-28T04:00:00Z", "2026-12-01T00:00:00Z", "2026-12-24T00:00:00Z");
+        // 2) Boundary cruise on shipB ending exact 27/12 00:00 VN (2026-12-26T17:00:00Z) -> MUST BE EXCLUDED
+        UUID cEndsAtStart = createCruise(cm, shipB, tplRef.templateId(), tplRef.templateVersionId(), "2026-12-25T17:00:00Z", "2026-12-26T17:00:00Z", "2026-12-01T00:00:00Z", "2026-12-24T00:00:00Z");
+        // 3) Boundary cruise on shipB starting exact 28/12 00:00 VN (2026-12-27T17:00:00Z) -> MUST BE EXCLUDED
+        UUID cStartsAtEnd = createCruise(cm, shipB, tplRef.templateId(), tplRef.templateVersionId(), "2026-12-27T17:00:00Z", "2026-12-28T17:00:00Z", "2026-12-01T00:00:00Z", "2026-12-24T00:00:00Z");
 
         // Assign ASM (by CM) + Staff (by OPS) on cMulti so we verify enriched display names
         expect("PUT", "/api/cruises/" + cMulti + "/manager", cm,
                 Map.of("managerUserId", asm.id().toString()), 200);
         expect("PUT", "/api/cruises/" + cMulti + "/manager", ops,
                 Map.of("assignmentType", "STAFF_MANAGER", "managerUserId", staff.id().toString()), 200);
+
+        clock.setFixed(Instant.parse("2026-12-27T03:00:00Z"));
 
         // Legacy from/to for 2026-12-27 does NOT include cMulti (departed 26/12)
         var legacy = expect("GET", "/api/dashboards/operations?from=2026-12-27&to=2026-12-27", ops, null, 200);
@@ -232,15 +234,13 @@ class PostgresDashboardP0HandoffTest {
         throw new AssertionError("Cruise not found: " + id);
     }
 
-    private Map<String, Object> manifest() {
-        return Map.of(
-                "schemaVersion", "1.0", "coordinateSystem", "GLTF_RIGHT_HANDED_Y_UP", "unit", "METER",
-                "bounds", Map.of("min", List.of(-10, 0, -5), "max", List.of(10, 8, 5)),
-                "decks", List.of(Map.of("code", "D1", "name", "Deck 1", "deckOrder", 1, "sceneNode", "Deck_1")),
-                "areas", List.of(Map.of("code", "A1", "name", "Main Hall", "deckCode", "D1", "areaType", "LOUNGE",
-                        "sceneNode", "Area_1", "capacity", 100, "transformMatrix", IDENTITY)),
-                "referenceCabins", List.of(Map.of("code", "C101", "deckCode", "D1", "cabinTypeCode", "STD",
-                        "sceneNode", "Cabin_101", "transformMatrix", IDENTITY)));
+    private static Map<String, Object> manifest() {
+        return Map.of("schemaVersion", 1, "lengthMeters", 80, "beamMeters", 15, "capacity", 120,
+                "coordinateSystem", "MODEL_LOCAL", "coordinateUnit", "model_unit", "modelUnitsPerMeter", 1,
+                "decks", List.of(Map.of("code", "D1", "name", "Deck", "ordinal", 1)),
+                "areas", List.of(Map.of("code", "HALL", "deckCode", "D1", "name", "Hall",
+                        "areaType", "ACTIVITY_SPACE", "capacity", 100,
+                        "geometry", Map.of("worldMatrix", IDENTITY))));
     }
 
     private record Identity(UUID id, String username, String token) {}
@@ -273,6 +273,7 @@ class PostgresDashboardP0HandoffTest {
                 .uri(URI.create("http://localhost:" + port + path))
                 .timeout(Duration.ofSeconds(10));
         if (id != null) b.header("Authorization", "Bearer " + id.token());
+        P03TestTemplateHelper.attachCruiseIfMatch(b, jdbc, method, path);
         if (body != null) {
             b.header("Content-Type", "application/json");
             b.method(method, HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body)));
