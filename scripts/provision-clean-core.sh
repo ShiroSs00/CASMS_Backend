@@ -17,16 +17,17 @@ APP_DIR="${CASMS_APP_DIR:-/home/ubuntu/casms}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MODE="preflight"
 ENV_FILE=""
-DUMP_FILE="${CASMS_BASELINE_DUMP_PATH:-/var/lib/casms/baselines/CASMS_DATA02_V43_2_1_FINAL.dump}"
-MANIFEST_FILE="${CASMS_DUMP_MANIFEST:-${SCRIPT_DIR}/DATA02_V43_2_1_RELEASE_MANIFEST.sha256}"
+DUMP_FILE="${CASMS_BASELINE_DUMP_PATH:-/var/lib/casms/baselines/CASMS_DATA03_V47_HF02_FINAL.dump}"
+MANIFEST_FILE="${CASMS_DUMP_MANIFEST:-${SCRIPT_DIR}/DATA03_V47_HF02_RELEASE_MANIFEST.sha256}"
 COMPOSE_FILE=""
 TARGET_DB_ARG=""
 DB_CONTAINER="${CASMS_DB_CONTAINER:-casms-db}"
 BACKEND_CONTAINER="${CASMS_BACKEND_CONTAINER:-casms-backend}"
 MIN_FREE_MB="${CASMS_MIN_FREE_MB:-1024}"
 
-# Exact historical revoked Ed25519 key ID verified from DATA-02 (CASMS_FLOW4_OPERATIONS_SETTLEMENT_V43_2.sql)
-REVOKED_HISTORICAL_KEY_ID="DEMO-F4-HISTORICAL-ED25519"
+# Exact historical revoked Ed25519 key IDs (DATA-03 HF02 & legacy DATA-02)
+REVOKED_HISTORICAL_KEY_ID="DATA03-HISTORICAL-ED25519"
+LEGACY_REVOKED_HISTORICAL_KEY_ID="DEMO-F4-HISTORICAL-ED25519"
 
 usage() {
   cat <<'EOF'
@@ -36,9 +37,9 @@ Options:
   --mode <mode>        preflight | init | resume | verify (default: preflight)
   --env-file <path>    Path to Clean Core .env file (default: <APP_DIR>/.env)
   --compose-file <p>   Path to docker-compose.yml (default: <APP_DIR>/docker-compose.yml)
-  --dump-file <path>   Path to CASMS_DATA02_V43_2_1_FINAL.dump
+  --dump-file <path>   Path to CASMS_DATA03_V47_HF02_FINAL.dump
   --manifest <path>    Path to SHA-256 manifest
-  --db-name <name>     Target Clean Core demo DB name (must match ^casms_be01a_demo[a-z0-9_]*$)
+  --db-name <name>     Target Clean Core demo DB name (must match ^casms_be01a_(demo|data03_demo)[a-z0-9_]*$)
   -h, --help           Show this help
 
 Required env vars for --mode=init and --mode=resume:
@@ -167,8 +168,8 @@ validate_clean_core_env() {
     return 1
   fi
   if [ "$require_demo" = "YES" ]; then
-    if ! printf '%s' "${COREIAM_DATABASE_NAME}" | grep -Eq '^casms_be01a_demo[a-z0-9_]*$'; then
-      echo "FAIL: Target database '${COREIAM_DATABASE_NAME}' is NOT an approved demo database (^casms_be01a_demo[a-z0-9_]*$). Refusing provisioning against non-demo/production target!" >&2
+    if ! printf '%s' "${COREIAM_DATABASE_NAME}" | grep -Eq '^casms_be01a_(demo|data03_demo)[a-z0-9_]*$'; then
+      echo "FAIL: Target database '${COREIAM_DATABASE_NAME}' is NOT an approved demo database (^casms_be01a_(demo|data03_demo)[a-z0-9_]*$). Refusing provisioning against non-demo/production target!" >&2
       return 1
     fi
     if [ "${SPRING_PROFILES_ACTIVE:-}" = "prod" ] || [ "${SPRING_PROFILES_ACTIVE:-}" = "production" ]; then
@@ -180,8 +181,8 @@ validate_clean_core_env() {
     echo "FAIL: Unsupported database topology in COREIAM_JDBC_URL (expected jdbc:postgresql://casms-db:5432/${COREIAM_DATABASE_NAME}). External/remote PostgreSQL is not supported by EC2 operational scripts." >&2
     return 1
   fi
-  if [ "${COREIAM_OFFLINE_SNAPSHOT_SIGNING_KEY_ID}" = "$REVOKED_HISTORICAL_KEY_ID" ]; then
-    echo "FAIL: Refusing revoked historical DATA-02 Ed25519 key id '${REVOKED_HISTORICAL_KEY_ID}' as active signing key." >&2
+  if [ "${COREIAM_OFFLINE_SNAPSHOT_SIGNING_KEY_ID}" = "$REVOKED_HISTORICAL_KEY_ID" ] || [ "${COREIAM_OFFLINE_SNAPSHOT_SIGNING_KEY_ID}" = "$LEGACY_REVOKED_HISTORICAL_KEY_ID" ]; then
+    echo "FAIL: Refusing revoked historical Ed25519 key id '${COREIAM_OFFLINE_SNAPSHOT_SIGNING_KEY_ID}' as active signing key." >&2
     return 1
   fi
   if [ "${COREIAM_SEPAY_ENABLED:-false}" != "false" ]; then
@@ -346,9 +347,9 @@ if [ "$ENV_KIND" = "CLEAN_CORE" ]; then
     exit 1
   fi
 else
-  TARGET_DB="${TARGET_DB_ARG:-${COREIAM_DATABASE_NAME:-casms_be01a_demo}}"
-  if ! printf '%s' "$TARGET_DB" | grep -Eq '^casms_be01a_demo[a-z0-9_]*$'; then
-    echo "ERROR: Demo provisioning target DB must match ^casms_be01a_demo[a-z0-9_]*$ (got: ${TARGET_DB})." >&2
+  TARGET_DB="${TARGET_DB_ARG:-${COREIAM_DATABASE_NAME:-casms_be01a_data03_demo}}"
+  if ! printf '%s' "$TARGET_DB" | grep -Eq '^casms_be01a_(demo|data03_demo)[a-z0-9_]*$'; then
+    echo "ERROR: Demo provisioning target DB must match ^casms_be01a_(demo|data03_demo)[a-z0-9_]*$ (got: ${TARGET_DB})." >&2
     exit 1
   fi
   # R10: If PG17 container or persistent volume ALREADY exists while .env is missing/Legacy,
@@ -490,7 +491,7 @@ if [ "$OBJ_COUNT" = "0" ]; then
     CASMS_DB_RESTORE_TARGET_DB="${COREIAM_DATABASE_NAME}" \
     CASMS_DUMP_MANIFEST="$MANIFEST_FILE" \
     bash "${SCRIPT_DIR}/restore-clean-core-db.sh" "$DUMP_FILE" "$DB_CONTAINER"
-  DB_ACTION="RESTORED_DATA02_V43_2_1"
+  DB_ACTION="RESTORED_DATA03_V47_HF02"
 else
   echo "[4/5] Target database '${COREIAM_DATABASE_NAME}' is non-empty (${OBJ_COUNT} schema/objects) — checking Clean Core integrity (NEVER overwriting)..."
   if bash "${SCRIPT_DIR}/verify-clean-core-db.sh" --mode=update "$DB_CONTAINER"; then

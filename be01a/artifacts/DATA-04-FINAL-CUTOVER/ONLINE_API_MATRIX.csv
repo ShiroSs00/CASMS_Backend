@@ -1,0 +1,10 @@
+check_id,scope,endpoint_or_check,expected,local_isolated_status,online_post_cutover_status,notes
+API-01,Public Catalogue,GET /api/public/cruises,HTTP 200; 16 public / 8 sellable / 0 transactionReady,PASS (16/8/0),PENDING_CUTOVER_APPROVAL,Live currently serves DATA-02 (Run 52059351838 HTTP 200)
+API-02,Auth Fail-Closed,GET /api/auth/me (unauthenticated),HTTP 401,PASS (401),PASS_PRE_CUTOVER (401),Verified live in Run 52059351838
+API-03,Multi-Role Login,POST /api/auth/login (54 accounts / 9 roles),54/54 HTTP 200 + /auth/me role parity,PASS (54/54),PENDING_CUTOVER_APPROVAL,Verified on DATA-03 HF02 clone
+API-04,Voyage Readiness,GET /api/cruises/{id}/readiness (234 voyages),234/234 HTTP 200; 0 blockers,PASS (234/234; 0 blockers),PENDING_CUTOVER_APPROVAL,READINESS_234_BLOCKERS={}
+API-05,Finance Dashboard,GET /api/internal/finance/dashboard,HTTP 200; 3571 confirmed / 41384206000 VND receipts,PASS,PENDING_CUTOVER_APPROVAL,Exact match with DATA-03 HF02 ledger
+API-06,3D Ship Models GLB,GET /api/ship-models/{id}/versions/{vid}/asset (2 models),HTTP 200 byte-identical SHA-256,PASS (BHAYA_SOUL + CAPELLA_CRUISE),PENDING_CUTOVER_APPROVAL,45200260 B & 8359532 B
+API-07,Role Immutability,PUT /api/admin/users/{passengerId}/role,HTTP 409 PASSENGER_ROLE_IMMUTABLE,PASS (409),PENDING_CUTOVER_APPROVAL,IAM-R01 verified
+API-08,Tenant & Object Isolation,GET /api/ships + /api/supplier/me/offerings + RBAC 403,OPS=8 / SM-01=1 / Supplier overlap=0 / 403 enforced,PASS,PENDING_CUTOVER_APPROVAL,Zero leakage
+API-09,Provider Safety,SEPAY=false & NOTIFICATIONS=FAIL_CLOSED,transactionReady=false on all public cruises,PASS,PENDING_CUTOVER_APPROVAL,No external payment/email sent

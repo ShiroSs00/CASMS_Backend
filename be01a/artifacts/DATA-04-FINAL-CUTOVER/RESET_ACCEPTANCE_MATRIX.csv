@@ -1,0 +1,9 @@
+gate_id,phase,requirement,status,evidence
+DATA04-A01,DATA-04A,Verify Clean Core Online & Diagnose AWS Deployment,PASS,Runs 52059351838 (BACKEND_ONLINE_GO=PASS; V47 107 tables 197/197 ACL on casms_be01a_demo) & 52059361679 (DENIED=[])
+DATA04-A02,DATA-04A,Fleet Demo Audit & Backup Only (live pre-cutover backup),ACCESS_REQUIRED,Run 52059370597 AccessDeniedException on CASMS-FleetReadOnlyAudit; existing OIDC/CodeDeploy/Verify roles intact
+DATA04-B01,DATA-04B,Pin DATA03_V47_HF02_RELEASE_MANIFEST.sha256 & remove active DATA-02 defaults,PASS,scripts/DATA03_V47_HF02_RELEASE_MANIFEST.sha256 + scripts/* + infra/aws-ssm/* + reset-demo-data.yml
+DATA04-B02,DATA-04B,Dynamic active demo DB detection + shared casms-ops.lock + 12/12 contract tests,PASS_PENDING_PR_CI,CASMS-BackupDemoDbOnly.json + CASMS-FleetReadOnlyAudit.json + scripts/test-fleet-backup-audit.sh
+DATA04-C01,DATA-04C,Local isolated PG17 restore, 197/197 ACL, 9/9 Ed25519, 2 GLB & BE V47 runtime gate,PASS,DATA03_V47_HF02_FINAL_GO (196107 rows; 16 public / 8 sellable; 0 blockers)
+DATA04-C02,DATA-04C,Stage dump on EC2 & restore candidate DB (pre-cutover stop),PENDING_AWS_OWNER_AND_PO,Awaiting AWS Owner SSM registration, live backup, dump staging & PO cutover approval
+DATA04-D01,DATA-04D,Online cutover to DATA-03 V47 HF02 & live Reset Demo Data verification,HOLD_AWAITING_APPROVAL,Zero online JDBC/traffic changes performed; DATA-02 preserved for rollback
+DATA04-GO,FINAL,DATA04_ONLINE_FINAL_GO,PENDING_ONLINE_CUTOVER,Will only flip to PASS after DATA-04D online runtime + DATA-03 reset are verified live

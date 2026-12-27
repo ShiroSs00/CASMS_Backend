@@ -28,8 +28,10 @@ ENV_FILE="${CASMS_ENV_FILE:-.env}"
 BACKEND_CONTAINER="${CASMS_BACKEND_CONTAINER:-casms-backend}"
 DB_CONTAINER="${CASMS_DB_CONTAINER:-casms-db}"
 EXPECTED_COMPOSE_SERVICE="${CASMS_COMPOSE_SERVICE:-casms-backend}"
-BASELINE_DUMP="${CASMS_BASELINE_DUMP_PATH:-/var/lib/casms/baselines/CASMS_DATA02_V43_2_1_FINAL.dump}"
-MANIFEST_FILE="${CASMS_DUMP_MANIFEST:-${APP_DIR}/scripts/DATA02_V43_2_1_RELEASE_MANIFEST.sha256}"
+BASELINE_DUMP="${CASMS_BASELINE_DUMP_PATH:-/var/lib/casms/baselines/CASMS_DATA03_V47_HF02_FINAL.dump}"
+MANIFEST_FILE="${CASMS_DUMP_MANIFEST:-${APP_DIR}/scripts/DATA03_V47_HF02_RELEASE_MANIFEST.sha256}"
+EXPECTED_PRISTINE_ROWS="${CASMS_EXPECTED_PRISTINE_ROWS:-196107}"
+REQUIRE_FLYWAY_VERSION="${CASMS_REQUIRE_FLYWAY_VERSION:-47}"
 MIN_FREE_MB="${CASMS_MIN_FREE_MB:-512}"
 READY_TIMEOUT_SECONDS="${CASMS_READY_TIMEOUT_SECONDS:-90}"
 
@@ -116,8 +118,8 @@ fi
 load_env_file "$ENV_FILE"
 
 CURRENT_DB="${COREIAM_DATABASE_NAME:-}"
-if ! printf '%s' "$CURRENT_DB" | grep -Eq '^casms_be01a_demo[a-z0-9_]*$'; then
-  echo "ERROR: Refusing reset — active database '${CURRENT_DB}' is NOT an approved demo database (^casms_be01a_demo[a-z0-9_]*$)." >&2
+if ! printf '%s' "$CURRENT_DB" | grep -Eq '^casms_be01a_(demo|data03_demo)[a-z0-9_]*$'; then
+  echo "ERROR: Refusing reset — active database '${CURRENT_DB}' is NOT an approved demo database (^casms_be01a_(demo|data03_demo)[a-z0-9_]*$)." >&2
   exit 1
 fi
 if [ "${SPRING_PROFILES_ACTIVE:-}" = "prod" ] || [ "${SPRING_PROFILES_ACTIVE:-}" = "production" ]; then
@@ -211,9 +213,9 @@ docker exec "$DB_CONTAINER" rm -f "$TMP_PG_DUMP"
 echo "OK: Pre-reset backup verified (${BACKUP_FILE}, sha256=${BACKUP_SHA})"
 
 # 7. Provision a NEW empty target database (never overwrite CURRENT_DB in place)
-NEW_DB="casms_be01a_demo_${TS}"
+NEW_DB="casms_be01a_data03_demo_${TS}"
 if [ "$NEW_DB" = "$CURRENT_DB" ]; then
-  NEW_DB="casms_be01a_demo_${TS}_r"
+  NEW_DB="casms_be01a_data03_demo_${TS}_r"
 fi
 echo "[7/15] Creating new empty target database '${NEW_DB}' (retaining '${CURRENT_DB}' for rollback)..."
 docker exec -i "$DB_CONTAINER" psql -v ON_ERROR_STOP=1 -U postgres -d postgres -v new_db="$NEW_DB" <<'SQL'
@@ -230,16 +232,17 @@ GRANT USAGE ON SCHEMA public TO casms_be01a_runtime;
 SQL
 echo "OK: Empty target database '${NEW_DB}' initialized"
 
-# 8. Restore official DATA-02 V43.2.1 dump via official restore-clean-core-db.sh
-echo "[8/15] Restoring DATA-02 V43.2.1 into '${NEW_DB}' via scripts/restore-clean-core-db.sh..."
+# 8. Restore official DATA-03 V47 HF02 dump via official restore-clean-core-db.sh
+echo "[8/15] Restoring DATA-03 V47 HF02 into '${NEW_DB}' via scripts/restore-clean-core-db.sh..."
 COREIAM_DATABASE_NAME="$NEW_DB" \
   CASMS_DB_RESTORE_CONFIRMED=YES \
   CASMS_DB_RESTORE_TARGET_DB="$NEW_DB" \
   CASMS_DUMP_MANIFEST="$MANIFEST_FILE" \
+  CASMS_REQUIRE_FLYWAY_VERSION="$REQUIRE_FLYWAY_VERSION" \
   bash "${APP_DIR}/scripts/restore-clean-core-db.sh" "$BASELINE_DUMP" "$DB_CONTAINER"
 
-# 9. Verify 102 tables, exact 170,571 pristine rows (pre-boot), Flyway & 186/186 ACL parity
-echo "[9/15] Verifying 102 tables and exact 170,571 pristine rows (pre-scheduler)..."
+# 9. Verify 107 tables, exact 196,107 pristine rows (pre-boot), Flyway B40+V41..V47 & 197/197 ACL parity
+echo "[9/15] Verifying 107 tables and exact ${EXPECTED_PRISTINE_ROWS} pristine rows (pre-scheduler)..."
 PRISTINE_ROWS="$(docker exec "$DB_CONTAINER" psql -v ON_ERROR_STOP=1 -U postgres -d "$NEW_DB" -tAc "
 DO \$\$
 DECLARE
@@ -255,11 +258,11 @@ BEGIN
 END \$\$;
 SELECT current_setting('casms.pristine_total');
 " | tail -n1 | tr -d '\r ')"
-if [ "$PRISTINE_ROWS" != "170571" ]; then
-  echo "ERROR: Pristine row count mismatch in '${NEW_DB}': expected 170571, got ${PRISTINE_ROWS}" >&2
+if [ "$PRISTINE_ROWS" != "$EXPECTED_PRISTINE_ROWS" ]; then
+  echo "ERROR: Pristine row count mismatch in '${NEW_DB}': expected ${EXPECTED_PRISTINE_ROWS}, got ${PRISTINE_ROWS}" >&2
   exit 1
 fi
-echo "OK: Pristine pre-boot baseline verified (102 tables, 170,571 exact rows, 186/186 ACL parity)"
+echo "OK: Pristine pre-boot baseline verified (107 tables, ${EXPECTED_PRISTINE_ROWS} exact rows, 197/197 ACL parity)"
 
 # 10. Verify negative DB guards on restored database
 echo "[10/15] Verifying negative DB guards on '${NEW_DB}'..."
@@ -287,7 +290,9 @@ run_neg_guard "runtime_ddl_prohibited" "permission denied for schema casms_core"
   "CREATE TABLE casms_core.should_fail_reset_ddl(id int);"
 run_neg_guard "runtime_append_only_preserved" "permission denied for table weather_alert_history" \
   "DELETE FROM casms_core.weather_alert_history WHERE false;"
-echo "OK: All 5 runtime negative DB & ACL guards verified on '${NEW_DB}'"
+run_neg_guard "v44_passenger_role_immutable" "PASSENGER_ROLE_IMMUTABLE" \
+  "UPDATE casms_core.app_user SET role='STAFF_MANAGER' WHERE id = (SELECT id FROM casms_core.app_user WHERE role='PASSENGER' LIMIT 1);"
+echo "OK: All 6 runtime negative DB & ACL guards verified on '${NEW_DB}'"
 
 # 11. Safe demo account posture (no weak test passwords injected; optional authorized hook only)
 echo "[11/15] Verifying safe demo account configuration..."
