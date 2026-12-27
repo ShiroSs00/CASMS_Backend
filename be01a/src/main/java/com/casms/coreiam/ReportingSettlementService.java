@@ -24,11 +24,26 @@ class ReportingSettlementService {
 
     private final CatalogStore store;
     private final BookingClock clock;
+    private final BookingPaymentService bookingPaymentService;
 
-    ReportingSettlementService(CatalogStore store, BookingClock clock) {
+    ReportingSettlementService(CatalogStore store, BookingClock clock, BookingPaymentService bookingPaymentService) {
         this.store = store;
         this.clock = clock;
+        this.bookingPaymentService = bookingPaymentService;
     }
+
+    private static final Set<String> FINANCE_RECON_METRICS = Set.of(
+            "unallocatedReceiptsVnd", "overpaymentExcessVnd", "underpaidAmountVnd", "ALL");
+
+    private static final String RECON_UNALLOCATED_CONTRIBUTION_SQL = """
+            CASE
+              WHEN pr.exception_type = 'OVERPAID'
+                THEN greatest(pr.received_amount_vnd - coalesce(pr.expected_amount_vnd, 0), 0)
+              WHEN pr.exception_type IN ('UNMATCHED', 'LATE_AFTER_EXPIRY', 'BOOKING_CANCELLED', 'DUPLICATE_PAYMENT', 'CRUISE_CANCELLED_PAID')
+                THEN pr.received_amount_vnd
+              ELSE 0
+            END
+            """;
 
     private static final Set<String> FINANCE_DATE_BASES = Set.of(
             "PLANNED_DEPARTURE", "BOOKING_CREATED", "PAYMENT_RECEIVED", "ACTUAL_COMPLETION");
@@ -830,6 +845,103 @@ class ReportingSettlementService {
     }
 
     @Transactional(readOnly = true)
+    FinanceReconciliationsPage financeReconciliations(CorePrincipal actor, String metric,
+                                                      LocalDate from, LocalDate to, String dateBasis,
+                                                      UUID cruiseId, UUID shipId, String statusFilter,
+                                                      int page, int size) {
+        store.authorize(actor, FINANCE_OFFICER);
+        validateDateRange(from, to);
+        if (page < 0 || size < 1 || size > 100) {
+            throw error(BAD_REQUEST);
+        }
+        String normalizedMetric = (metric == null || metric.isBlank()) ? "unallocatedReceiptsVnd" : metric.trim();
+        if (!FINANCE_RECON_METRICS.contains(normalizedMetric)) {
+            throw error(BAD_REQUEST);
+        }
+        if (dateBasis != null && !dateBasis.isBlank()) {
+            normalizeDateBasis(dateBasis, "PLANNED_DEPARTURE", FINANCE_DATE_BASES);
+        }
+        if (statusFilter != null && !statusFilter.isBlank()) {
+            String ns = statusFilter.trim().toUpperCase(Locale.ROOT);
+            if (!List.of("APPROVED", "IN_PROGRESS", "COMPLETED").contains(ns)) {
+                throw error(BAD_REQUEST);
+            }
+        }
+
+        Timestamp fromTs = toStartTimestamp(from);
+        Timestamp toTs = toEndTimestamp(to);
+
+        String contributionExpr = switch (normalizedMetric) {
+            case "overpaymentExcessVnd" ->
+                    "greatest(pr.received_amount_vnd - coalesce(pr.expected_amount_vnd, 0), 0)";
+            case "underpaidAmountVnd" ->
+                    "greatest(coalesce(pr.expected_amount_vnd, 0) - pr.received_amount_vnd, 0)";
+            default -> RECON_UNALLOCATED_CONTRIBUTION_SQL;
+        };
+        String typeFilterSql = switch (normalizedMetric) {
+            case "overpaymentExcessVnd" -> "pr.exception_type = 'OVERPAID'";
+            case "underpaidAmountVnd" -> "pr.exception_type = 'UNDERPAID'";
+            case "unallocatedReceiptsVnd" ->
+                    "pr.exception_type IN ('UNMATCHED', 'LATE_AFTER_EXPIRY', 'BOOKING_CANCELLED', 'DUPLICATE_PAYMENT', 'CRUISE_CANCELLED_PAID', 'OVERPAID')";
+            default -> "1=1";
+        };
+
+        String baseWhere = " FROM casms_core.payment_reconciliation pr"
+                + " JOIN casms_core.payment_provider_event pe ON pe.id = pr.provider_event_id"
+                + " LEFT JOIN casms_core.booking b ON b.id = pr.booking_id"
+                + " LEFT JOIN casms_core.cruise c ON c.id = b.cruise_id"
+                + " LEFT JOIN casms_core.ship s ON s.id = c.ship_id"
+                + " WHERE " + typeFilterSql
+                + " AND (CAST(? AS uuid) IS NULL OR b.cruise_id = CAST(? AS uuid))"
+                + " AND (CAST(? AS timestamptz) IS NULL OR pr.created_at >= CAST(? AS timestamptz))"
+                + " AND (CAST(? AS timestamptz) IS NULL OR pr.created_at < CAST(? AS timestamptz))";
+
+        var totals = store.one(
+                "SELECT count(*) AS cnt, coalesce(sum(" + contributionExpr + "), 0) AS total_contrib " + baseWhere,
+                cruiseId, cruiseId, fromTs, fromTs, toTs, toTs);
+        long totalElements = longVal(totals, "cnt");
+        long totalContributionVnd = longVal(totals, "total_contrib");
+
+        var rows = store.jdbc.queryForList(
+                "SELECT pr.id, pr.provider_event_id, pe.provider_event_id AS external_event_id, "
+                + "pr.created_at, pr.exception_type, pr.status, pr.received_amount_vnd, pr.expected_amount_vnd, "
+                + "(" + contributionExpr + ") AS contribution_vnd, pr.refund_required, "
+                + "pr.booking_id, b.booking_code, b.cruise_id, c.code AS cruise_code, "
+                + "c.ship_id, s.name AS ship_name, pr.resolution_note, pr.resolved_at "
+                + baseWhere + " ORDER BY pr.created_at DESC, pr.id DESC LIMIT ? OFFSET ?",
+                cruiseId, cruiseId, fromTs, fromTs, toTs, toTs, size, (long) page * size);
+
+        List<FinanceReconciliationItem> items = rows.stream().map(r -> new FinanceReconciliationItem(
+                uuid(r, "id"), uuid(r, "provider_event_id"), string(r, "external_event_id"),
+                instant(r, "created_at"), string(r, "exception_type"), string(r, "status"),
+                longVal(r, "received_amount_vnd"), longOrNull(r, "expected_amount_vnd"),
+                longVal(r, "contribution_vnd"), Boolean.TRUE.equals(r.get("refund_required")),
+                uuid(r, "booking_id"), string(r, "booking_code"),
+                uuid(r, "cruise_id"), string(r, "cruise_code"),
+                uuid(r, "ship_id"), string(r, "ship_name"),
+                string(r, "resolution_note"), instant(r, "resolved_at")
+        )).toList();
+
+        List<String> appliedFilters = new ArrayList<>();
+        if (from != null) appliedFilters.add("from");
+        if (to != null) appliedFilters.add("to");
+        if (cruiseId != null) appliedFilters.add("cruiseId");
+        List<String> ignoredFilters = new ArrayList<>();
+        if (shipId != null) ignoredFilters.add("shipId");
+        if (statusFilter != null && !statusFilter.isBlank()) ignoredFilters.add("status");
+        if (dateBasis != null && !dateBasis.isBlank()) ignoredFilters.add("dateBasis");
+
+        String appliedScope = cruiseId != null
+                ? "CRUISE_SCOPED_BY_RECONCILIATION_CREATED_AT"
+                : "SYSTEM_WIDE_BY_RECONCILIATION_CREATED_AT";
+        String semantics = "CANONICAL_RECONCILIATION_DRILLDOWN:" + normalizedMetric;
+        return new FinanceReconciliationsPage(
+                meta("RECONCILIATION_CREATED_AT", from, to, "COMPLETE", semantics),
+                normalizedMetric, appliedScope, List.copyOf(appliedFilters), List.copyOf(ignoredFilters),
+                totalElements, totalContributionVnd, page, size, items);
+    }
+
+    @Transactional(readOnly = true)
     ReconciliationDetailView getReconciliationDetail(CorePrincipal actor, UUID id) {
         store.authorize(actor, FINANCE_OFFICER, OPERATIONS_MANAGER);
         var r = store.one("""
@@ -1045,16 +1157,15 @@ class ReportingSettlementService {
                   AND (CAST(? AS timestamptz) IS NULL OR pr.created_at >= CAST(? AS timestamptz))
                   AND (CAST(? AS timestamptz) IS NULL OR pr.created_at < CAST(? AS timestamptz))
                 """, cruiseId, cruiseId, fromTs, fromTs, toTs, toTs);
-        long pureUnallocated = countLong("""
-                SELECT coalesce(sum(pr.received_amount_vnd), 0)
-                FROM casms_core.payment_reconciliation pr
-                LEFT JOIN casms_core.booking b ON b.id = pr.booking_id
-                WHERE pr.exception_type IN ('UNMATCHED', 'LATE_AFTER_EXPIRY', 'BOOKING_CANCELLED', 'DUPLICATE_PAYMENT', 'CRUISE_CANCELLED_PAID')
-                  AND (CAST(? AS uuid) IS NULL OR b.cruise_id = CAST(? AS uuid))
-                  AND (CAST(? AS timestamptz) IS NULL OR pr.created_at >= CAST(? AS timestamptz))
-                  AND (CAST(? AS timestamptz) IS NULL OR pr.created_at < CAST(? AS timestamptz))
-                """, cruiseId, cruiseId, fromTs, fromTs, toTs, toTs);
-        long unallocatedReceipts = pureUnallocated + overpaymentExcess;
+        long unallocatedReceipts = countLong(
+                "SELECT coalesce(sum(" + RECON_UNALLOCATED_CONTRIBUTION_SQL + "), 0)"
+                + " FROM casms_core.payment_reconciliation pr"
+                + " LEFT JOIN casms_core.booking b ON b.id = pr.booking_id"
+                + " WHERE pr.exception_type IN ('UNMATCHED', 'LATE_AFTER_EXPIRY', 'BOOKING_CANCELLED', 'DUPLICATE_PAYMENT', 'CRUISE_CANCELLED_PAID', 'OVERPAID')"
+                + "   AND (CAST(? AS uuid) IS NULL OR b.cruise_id = CAST(? AS uuid))"
+                + "   AND (CAST(? AS timestamptz) IS NULL OR pr.created_at >= CAST(? AS timestamptz))"
+                + "   AND (CAST(? AS timestamptz) IS NULL OR pr.created_at < CAST(? AS timestamptz))",
+                cruiseId, cruiseId, fromTs, fromTs, toTs, toTs);
 
         long companyRevenue = totalRoomRev + totalComm;
         Long verifiedMgmtOut = allCompletedAndVerified ? totalVerMgmt : null;
@@ -1333,27 +1444,50 @@ class ReportingSettlementService {
 
     @Transactional(readOnly = true)
     OperationsDashboardView operationsDashboard(CorePrincipal actor, LocalDate from, LocalDate to,
+                                                Instant windowFrom, Instant windowToExclusive,
                                                 String status, String saleControl, UUID planningOwnerId,
                                                 UUID shipId, String blockerCategory) {
         store.authorize(actor, OPERATIONS_MANAGER);
+        boolean hasLegacyDate = (from != null || to != null);
+        boolean hasWindow = (windowFrom != null || windowToExclusive != null);
+        if (hasLegacyDate && hasWindow) {
+            throw error(BAD_REQUEST);
+        }
+        if ((windowFrom != null) != (windowToExclusive != null)) {
+            throw error(BAD_REQUEST);
+        }
+        if (windowFrom != null && !windowFrom.isBefore(windowToExclusive)) {
+            throw error(BAD_REQUEST);
+        }
+        validateDateRange(from, to);
+
         StringBuilder sql = new StringBuilder("""
                 SELECT c.id, c.code, c.title, c.status, c.sale_control, c.departure_at, c.return_at,
-                       c.ship_id, s.code AS ship_code,
-                       (SELECT cm.manager_user_id FROM casms_core.cruise_manager cm
-                        WHERE cm.cruise_id = c.id AND cm.assignment_type = 'CRUISE_MANAGER' AND cm.active = true
-                        LIMIT 1) AS planning_owner_id
+                       c.sale_open_at, c.sale_close_at, c.max_passengers,
+                       c.ship_id, s.code AS ship_code, s.name AS ship_name,
+                       s.status AS ship_status, s.operating_capacity AS ship_operating_capacity,
+                       EXISTS (
+                           SELECT 1 FROM casms_core.ship_manager_assignment sma
+                           WHERE sma.ship_id = c.ship_id AND sma.assignment_status = 'ACTIVE'
+                       ) AS has_active_ship_mgr
                 FROM casms_core.cruise c
                 JOIN casms_core.ship s ON s.id = c.ship_id
                 WHERE 1=1
                 """);
         List<Object> params = new ArrayList<>();
-        if (from != null) {
-            sql.append(" AND c.departure_at >= ?");
-            params.add(Timestamp.from(from.atStartOfDay(VN_ZONE).toInstant()));
-        }
-        if (to != null) {
-            sql.append(" AND c.departure_at < ?");
-            params.add(Timestamp.from(to.plusDays(1).atStartOfDay(VN_ZONE).toInstant()));
+        if (windowFrom != null) {
+            sql.append(" AND c.departure_at < ? AND c.return_at > ?");
+            params.add(Timestamp.from(windowToExclusive));
+            params.add(Timestamp.from(windowFrom));
+        } else {
+            if (from != null) {
+                sql.append(" AND c.departure_at >= ?");
+                params.add(Timestamp.from(from.atStartOfDay(VN_ZONE).toInstant()));
+            }
+            if (to != null) {
+                sql.append(" AND c.departure_at < ?");
+                params.add(Timestamp.from(to.plusDays(1).atStartOfDay(VN_ZONE).toInstant()));
+            }
         }
         if (status != null && !status.isBlank()) {
             sql.append(" AND c.status = ?");
@@ -1369,58 +1503,288 @@ class ReportingSettlementService {
         }
         sql.append(" ORDER BY c.departure_at DESC");
         var rows = store.jdbc.queryForList(sql.toString(), params.toArray());
+
+        ReportMetadata reportMeta = windowFrom != null
+                ? new ReportMetadata("SCHEDULE_WINDOW_OVERLAP", windowFrom.toString(), windowToExclusive.toString(),
+                        "Asia/Ho_Chi_Minh", "VND", clock.now(), "COMPLETE", "OVERLAPPING_SCHEDULE_WINDOW")
+                : meta("PLANNED_DEPARTURE", from, to, "COMPLETE", "OPERATIONAL_OVERSIGHT");
+
+        if (rows.isEmpty()) {
+            return new OperationsDashboardView(reportMeta, 0, 0, 0, 0, 0, List.of(), 0, 0);
+        }
+
+        // Batch-load all supporting facts in O(1) SQL queries (zero N+1 regardless of 1 vs 20+ cruises)
+        Object[] cidParams = rows.stream().map(r -> uuid(r, "id")).toArray();
+        String inClause = String.join(", ", Collections.nCopies(cidParams.length, "?"));
+        Object[] doubleCidParams = new Object[cidParams.length * 2];
+        System.arraycopy(cidParams, 0, doubleCidParams, 0, cidParams.length);
+        System.arraycopy(cidParams, 0, doubleCidParams, cidParams.length, cidParams.length);
+
+        // 1. Active manager assignments + minimal username (no full account profile)
+        Map<UUID, UUID> ownerIdByCruise = new HashMap<>();
+        Map<UUID, String> ownerNameByCruise = new HashMap<>();
+        Map<UUID, UUID> asmIdByCruise = new HashMap<>();
+        Map<UUID, String> asmNameByCruise = new HashMap<>();
+        Map<UUID, Integer> activeValidAsmCountByCruise = new HashMap<>();
+        Map<UUID, UUID> staffIdByCruise = new HashMap<>();
+        Map<UUID, String> staffNameByCruise = new HashMap<>();
+        for (var r : store.jdbc.queryForList("""
+                SELECT cm.cruise_id, cm.assignment_type, cm.manager_user_id,
+                       u.username, u.status AS user_status, u.role AS user_role
+                FROM casms_core.cruise_manager cm
+                JOIN casms_core.app_user u ON u.id = cm.manager_user_id
+                WHERE cm.cruise_id IN (""" + inClause + ") AND cm.active = true ORDER BY cm.assigned_at DESC, cm.id DESC", cidParams)) {
+            UUID cid = uuid(r, "cruise_id");
+            String atype = string(r, "assignment_type");
+            UUID uid = uuid(r, "manager_user_id");
+            String uname = string(r, "username");
+            if ("CRUISE_MANAGER".equals(atype)) {
+                ownerIdByCruise.putIfAbsent(cid, uid);
+                ownerNameByCruise.putIfAbsent(cid, uname);
+            } else if ("ACTIVITY_SERVICE_MANAGER".equals(atype)) {
+                asmIdByCruise.putIfAbsent(cid, uid);
+                asmNameByCruise.putIfAbsent(cid, uname);
+                if ("ACTIVE".equals(string(r, "user_status"))
+                        && "ACTIVITY_SERVICE_MANAGER".equals(string(r, "user_role"))) {
+                    activeValidAsmCountByCruise.merge(cid, 1, Integer::sum);
+                }
+            } else if ("STAFF_MANAGER".equals(atype)) {
+                staffIdByCruise.putIfAbsent(cid, uid);
+                staffNameByCruise.putIfAbsent(cid, uname);
+            }
+        }
+
+        // 2. Ship inspection status
+        Map<UUID, String> inspByCruise = new HashMap<>();
+        for (var r : store.jdbc.queryForList(
+                "SELECT cruise_id, status FROM casms_core.ship_inspection WHERE cruise_id IN (" + inClause + ")",
+                cidParams)) {
+            inspByCruise.put(uuid(r, "cruise_id"), string(r, "status"));
+        }
+
+        // 3. Open offline reviews
+        Map<UUID, Integer> reviewsByCruise = new HashMap<>();
+        for (var r : store.jdbc.queryForList("""
+                SELECT cruise_id, count(*)::int AS cnt
+                FROM casms_core.offline_event_inbox
+                WHERE cruise_id IN (""" + inClause + ") AND status = 'NEEDS_REVIEW' GROUP BY cruise_id", cidParams)) {
+            reviewsByCruise.put(uuid(r, "cruise_id"), intVal(r, "cnt"));
+        }
+
+        // 4. Cabin types total vs priced + total cabin capacity + min available cabin occupancy
+        Map<UUID, Integer> cabinTypesTotalMap = new HashMap<>();
+        Map<UUID, Integer> cabinTypesPricedMap = new HashMap<>();
+        Map<UUID, Integer> totalCabinCapMap = new HashMap<>();
+        Map<UUID, Integer> minAvailOccMap = new HashMap<>();
+        for (var r : store.jdbc.queryForList("""
+                SELECT cc.cruise_id,
+                       count(DISTINCT cc.cabin_type_id)::int AS total_types,
+                       count(DISTINCT CASE WHEN cp.room_price_vnd > 0 THEN cc.cabin_type_id END)::int AS priced_types,
+                       coalesce(sum(cc.max_occupancy), 0)::int AS total_cabin_cap,
+                       min(CASE WHEN NOT EXISTS (
+                           SELECT 1 FROM casms_core.booking_room br
+                           WHERE br.cruise_cabin_id = cc.id AND br.allocation_status IN ('HELD','CONFIRMED')
+                       ) THEN cc.min_occupancy END) AS min_avail_occ
+                FROM casms_core.cruise_cabin cc
+                LEFT JOIN casms_core.cruise_cabin_price cp
+                       ON cp.cruise_id = cc.cruise_id AND cp.cabin_type_id = cc.cabin_type_id
+                WHERE cc.cruise_id IN (""" + inClause + ") GROUP BY cc.cruise_id", cidParams)) {
+            UUID cid = uuid(r, "cruise_id");
+            cabinTypesTotalMap.put(cid, intVal(r, "total_types"));
+            cabinTypesPricedMap.put(cid, intVal(r, "priced_types"));
+            totalCabinCapMap.put(cid, intVal(r, "total_cabin_cap"));
+            if (r.get("min_avail_occ") != null) {
+                minAvailOccMap.put(cid, intVal(r, "min_avail_occ"));
+            }
+        }
+
+        // 5. Teams count + ports count + active passengers
+        Map<UUID, Integer> teamRolesMap = new HashMap<>();
+        for (var r : store.jdbc.queryForList(
+                "SELECT cruise_id, count(DISTINCT team_role)::int AS cnt FROM casms_core.cruise_team WHERE cruise_id IN ("
+                + inClause + ") GROUP BY cruise_id", cidParams)) {
+            teamRolesMap.put(uuid(r, "cruise_id"), intVal(r, "cnt"));
+        }
+
+        Map<UUID, Integer> portsMap = new HashMap<>();
+        for (var r : store.jdbc.queryForList(
+                "SELECT cruise_id, count(*)::int AS cnt FROM casms_core.cruise_port WHERE cruise_id IN ("
+                + inClause + ") GROUP BY cruise_id", cidParams)) {
+            portsMap.put(uuid(r, "cruise_id"), intVal(r, "cnt"));
+        }
+
+        Map<UUID, Integer> activePaxMap = new HashMap<>();
+        for (var r : store.jdbc.queryForList("""
+                SELECT cruise_id, coalesce(sum(passenger_count), 0)::int AS pax
+                FROM casms_core.booking
+                WHERE cruise_id IN (""" + inClause + ") AND booking_status IN ('PENDING_PAYMENT','CONFIRMED') GROUP BY cruise_id",
+                cidParams)) {
+            activePaxMap.put(uuid(r, "cruise_id"), intVal(r, "pax"));
+        }
+
+        // 6. Latest review decision per cruise
+        Map<UUID, String> latestDecMap = new HashMap<>();
+        Map<UUID, Instant> latestAtMap = new HashMap<>();
+        for (var r : store.jdbc.queryForList("""
+                SELECT DISTINCT ON (cruise_id) cruise_id, decision, created_at
+                FROM casms_core.cruise_review_event
+                WHERE cruise_id IN (""" + inClause + ") ORDER BY cruise_id, created_at DESC, id DESC", cidParams)) {
+            UUID cid = uuid(r, "cruise_id");
+            latestDecMap.put(cid, string(r, "decision"));
+            latestAtMap.put(cid, instant(r, "created_at"));
+        }
+
+        // 7. Active service packages + shared-offering remaining capacity per cruise (for transactionReady parity)
+        Map<UUID, List<UUID>> activePackagesByCruise = new HashMap<>();
+        for (var r : store.jdbc.queryForList(
+                "SELECT id, cruise_id FROM casms_core.service_package WHERE cruise_id IN ("
+                + inClause + ") AND status = 'ACTIVE'", cidParams)) {
+            activePackagesByCruise.computeIfAbsent(uuid(r, "cruise_id"), k -> new ArrayList<>()).add(uuid(r, "id"));
+        }
+        Map<UUID, Integer> pkgMinRemainingCap = new HashMap<>();
+        for (var r : store.jdbc.queryForList("""
+                SELECT sp.id AS pkg_id,
+                       min(co.offering_capacity_limit - coalesce(u.used_pax, 0))::int AS min_rem
+                FROM casms_core.service_package sp
+                JOIN casms_core.service_package_offering spo ON spo.package_id = sp.id
+                JOIN casms_core.cruise_offering co ON co.id = spo.cruise_offering_id
+                LEFT JOIN (
+                    SELECT b.cruise_id, spo2.cruise_offering_id, sum(b.passenger_count) AS used_pax
+                    FROM casms_core.booking b
+                    JOIN casms_core.service_package_offering spo2 ON spo2.package_id = b.service_package_id
+                    WHERE b.cruise_id IN (""" + inClause + """
+                    ) AND b.booking_status IN ('PENDING_PAYMENT','CONFIRMED')
+                    GROUP BY b.cruise_id, spo2.cruise_offering_id
+                ) u ON u.cruise_id = sp.cruise_id AND u.cruise_offering_id = co.id
+                WHERE sp.cruise_id IN (""" + inClause + ") AND sp.status = 'ACTIVE' AND co.offering_capacity_limit IS NOT NULL GROUP BY sp.id",
+                doubleCidParams)) {
+            pkgMinRemainingCap.put(uuid(r, "pkg_id"), intVal(r, "min_rem"));
+        }
+
+        boolean payInfra = bookingPaymentService.isPaymentInfrastructureReady();
+        Instant now = clock.now();
         String wantedBlocker = blockerCategory == null || blockerCategory.isBlank()
                 ? null : blockerCategory.trim().toUpperCase(Locale.ROOT);
         int queue = 0, openSale = 0, inProg = 0, completed = 0, totalReviews = 0;
+        int sellableTxReady = 0, openSaleNotTxReady = 0;
         List<OperationsCruiseItem> items = new ArrayList<>();
+
         for (var r : rows) {
             UUID cid = uuid(r, "id");
-            UUID ownerId = uuid(r, "planning_owner_id");
+            UUID ownerId = ownerIdByCruise.get(cid);
             if (planningOwnerId != null && !planningOwnerId.equals(ownerId)) continue;
 
             String st = string(r, "status");
             String sc = string(r, "sale_control");
-            var insp = store.jdbc.queryForList("SELECT status FROM casms_core.ship_inspection WHERE cruise_id = ?", cid);
-            String inspStatus = insp.isEmpty() ? "NONE" : string(insp.getFirst(), "status");
-            boolean hasAsm = countInt("SELECT count(*) FROM casms_core.cruise_manager WHERE cruise_id = ? AND assignment_type = 'ACTIVITY_SERVICE_MANAGER' AND active = true", cid) == 1;
-            boolean hasStaff = countInt("SELECT count(*) FROM casms_core.cruise_manager WHERE cruise_id = ? AND assignment_type = 'STAFF_MANAGER' AND active = true", cid) == 1;
-            int reviews = countInt("SELECT count(*) FROM casms_core.offline_event_inbox WHERE cruise_id = ? AND status = 'NEEDS_REVIEW'", cid);
+            Instant saleOpenAt = instant(r, "sale_open_at");
+            Instant saleCloseAt = instant(r, "sale_close_at");
+            String inspStatus = inspByCruise.getOrDefault(cid, "NONE");
+            UUID asmId = asmIdByCruise.get(cid);
+            UUID staffId = staffIdByCruise.get(cid);
+            boolean hasAsm = asmId != null;
+            boolean hasStaff = staffId != null;
+            int reviews = reviewsByCruise.getOrDefault(cid, 0);
 
             List<String> bCats = new ArrayList<>();
             if (!hasAsm) bCats.add("ASSIGNMENT");
-            int cabinTypesTotal = countInt("SELECT count(DISTINCT cabin_type_id) FROM casms_core.cruise_cabin WHERE cruise_id = ?", cid);
-            int cabinTypesPriced = countInt("""
-                    SELECT count(DISTINCT cc.cabin_type_id)
-                    FROM casms_core.cruise_cabin cc
-                    JOIN casms_core.cruise_cabin_price cp ON cp.cruise_id = cc.cruise_id AND cp.cabin_type_id = cc.cabin_type_id
-                    WHERE cc.cruise_id = ? AND cp.room_price_vnd > 0
-                    """, cid);
+            int cabinTypesTotal = cabinTypesTotalMap.getOrDefault(cid, 0);
+            int cabinTypesPriced = cabinTypesPricedMap.getOrDefault(cid, 0);
             if (cabinTypesTotal == 0 || cabinTypesPriced < cabinTypesTotal) bCats.add("PRICING");
-            if (countInt("SELECT count(DISTINCT team_role) FROM casms_core.cruise_team WHERE cruise_id = ?", cid) < 2) bCats.add("TEAMS");
-            if (countInt("SELECT count(*) FROM casms_core.cruise_port WHERE cruise_id = ?", cid) == 0) bCats.add("ITINERARY");
+            if (teamRolesMap.getOrDefault(cid, 0) < 2) bCats.add("TEAMS");
+            if (portsMap.getOrDefault(cid, 0) == 0) bCats.add("ITINERARY");
             if (!"READY".equals(inspStatus)) bCats.add("INSPECTION");
             if (wantedBlocker != null && !bCats.contains(wantedBlocker)) continue;
 
-            var revRows = store.jdbc.queryForList("""
-                    SELECT decision, created_at FROM casms_core.cruise_review_event
-                    WHERE cruise_id = ? ORDER BY created_at DESC, id DESC LIMIT 1
-                    """, cid);
-            String latestDec = revRows.isEmpty() ? null : string(revRows.getFirst(), "decision");
-            Instant latestAt = revRows.isEmpty() ? null : instant(revRows.getFirst(), "created_at");
+            // Compute saleState matching CruisePlanningService.evaluateReadiness()
+            String saleState;
+            if (!"APPROVED".equals(st)) {
+                saleState = "CANCELLED".equals(st) ? "CLOSED" : "NOT_YET_OPEN";
+            } else if ("SUSPENDED".equals(sc)) {
+                saleState = "SUSPENDED";
+            } else if ("CLOSED".equals(sc) || (saleCloseAt != null && now.isAfter(saleCloseAt))) {
+                saleState = "CLOSED";
+            } else if ("NOT_OPEN".equals(sc) || (saleOpenAt != null && now.isBefore(saleOpenAt))) {
+                saleState = "NOT_YET_OPEN";
+            } else {
+                saleState = "OPEN";
+            }
+
+            int cruiseMax = intVal(r, "max_passengers");
+            boolean shipActive = "ACTIVE".equals(string(r, "ship_status"));
+            int shipOpCap = r.get("ship_operating_capacity") == null ? cruiseMax : intVal(r, "ship_operating_capacity");
+            boolean hasActiveShipMgr = !Boolean.FALSE.equals(r.get("has_active_ship_mgr"));
+            int validAsmCount = activeValidAsmCountByCruise.getOrDefault(cid, 0);
+            int totalCabinCap = totalCabinCapMap.getOrDefault(cid, 0);
+            List<UUID> activePkgs = activePackagesByCruise.getOrDefault(cid, List.of());
+            boolean hasInspectionScaffold = inspByCruise.containsKey(cid);
+
+            // Parity with CruisePlanningService.evaluateReadiness() for APPROVED cruises
+            boolean planningReady = shipActive
+                    && cruiseMax <= shipOpCap
+                    && hasActiveShipMgr
+                    && validAsmCount == 1
+                    && totalCabinCap > 0 && cruiseMax <= totalCabinCap
+                    && cabinTypesTotal > 0 && cabinTypesPriced >= cabinTypesTotal
+                    && teamRolesMap.getOrDefault(cid, 0) >= 2
+                    && portsMap.getOrDefault(cid, 0) > 0
+                    && !activePkgs.isEmpty()
+                    && hasInspectionScaffold;
+            boolean sellable = "APPROVED".equals(st) && planningReady && "OPEN".equals(saleState);
+
+            boolean txReady = false;
+            String txReason = null;
+            if (!"APPROVED".equals(st)) {
+                txReason = "CRUISE_NOT_APPROVED";
+            } else if (!"OPEN".equals(saleState)) {
+                txReason = "SALE_" + saleState;
+            } else if (!planningReady) {
+                txReason = "APPROVAL_BLOCKERS_PRESENT";
+            } else if (!payInfra) {
+                txReason = "PAYMENT_INFRASTRUCTURE_UNAVAILABLE";
+            } else {
+                int remPax = cruiseMax - activePaxMap.getOrDefault(cid, 0);
+                Integer minOcc = minAvailOccMap.get(cid);
+                if (minOcc == null || remPax < minOcc) {
+                    txReason = "NO_AVAILABLE_CABIN_OR_CAPACITY";
+                } else {
+                    boolean feasiblePkg = false;
+                    for (UUID pid : activePkgs) {
+                        Integer minRem = pkgMinRemainingCap.get(pid);
+                        if (minRem == null || minRem >= minOcc) {
+                            feasiblePkg = true;
+                            break;
+                        }
+                    }
+                    if (!feasiblePkg) {
+                        txReason = "NO_FEASIBLE_SERVICE_PACKAGE";
+                    } else {
+                        txReady = true;
+                    }
+                }
+            }
 
             if ("PENDING_APPROVAL".equals(st)) queue++;
-            if ("OPEN".equals(sc)) openSale++;
+            if ("OPEN".equals(sc)) {
+                openSale++;
+                if (txReady) sellableTxReady++; else openSaleNotTxReady++;
+            }
             if ("IN_PROGRESS".equals(st)) inProg++;
             if ("COMPLETED".equals(st)) completed++;
             totalReviews += reviews;
-            items.add(new OperationsCruiseItem(cid, string(r, "code"), st, sc, instant(r, "departure_at"),
+
+            items.add(new OperationsCruiseItem(
+                    cid, string(r, "code"), st, sc, instant(r, "departure_at"),
                     inspStatus, hasAsm, hasStaff, reviews, string(r, "title"),
                     uuid(r, "ship_id"), string(r, "ship_code"), ownerId, instant(r, "return_at"),
-                    bCats.size(), List.copyOf(bCats), latestDec, latestAt));
+                    bCats.size(), List.copyOf(bCats), latestDecMap.get(cid), latestAtMap.get(cid),
+                    string(r, "ship_name"), ownerNameByCruise.get(cid),
+                    asmId, asmNameByCruise.get(cid),
+                    staffId, staffNameByCruise.get(cid),
+                    saleOpenAt, saleCloseAt, saleState, sellable, txReady, txReason));
         }
         return new OperationsDashboardView(
-                meta("PLANNED_DEPARTURE", from, to, "COMPLETE", "OPERATIONAL_OVERSIGHT"),
-                queue, openSale, inProg, completed, totalReviews, items);
+                reportMeta, queue, openSale, inProg, completed, totalReviews, items,
+                sellableTxReady, openSaleNotTxReady);
     }
 
     @Transactional(readOnly = true)
