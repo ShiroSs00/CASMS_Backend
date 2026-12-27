@@ -193,15 +193,15 @@ class PostgresDashboardP0HandoffTest {
         String extId = "SEPAY-DASH-" + UUID.randomUUID().toString().substring(0, 8);
         jdbc.update("""
                 INSERT INTO casms_core.payment_provider_event(
-                    id, provider, provider_event_id, bank_reference_code, receiving_account,
-                    amount_vnd, currency, transfer_content, transaction_at, raw_payload, received_at)
-                VALUES (?, 'SEPAY', ?, ?, '0000000001', ?, 'VND', 'DASH TEST', ?, '{}'::jsonb, ?)
-                """, evId, extId, extId, received, createdAt, createdAt);
+                    id, provider, provider_event_id, bank_reference_code,
+                    transfer_type, receiving_account, amount_vnd, matched_booking_id, processing_status, transaction_at)
+                VALUES (?, 'SEPAY', ?, ?, 'in', '0000000001', ?, NULL, 'RECONCILIATION_REQUIRED', ?)
+                """, evId, extId, extId, received, createdAt);
         jdbc.update("""
                 INSERT INTO casms_core.payment_reconciliation(
-                    id, provider_event_id, booking_id, exception_type, received_amount_vnd,
-                    expected_amount_vnd, refund_required, status, created_at)
-                VALUES (?, ?, NULL, ?, ?, ?, true, 'OPEN', ?)
+                    id, provider_event_id, exception_type, received_amount_vnd,
+                    expected_amount_vnd, status, created_at)
+                VALUES (?, ?, ?, ?, ?, 'OPEN', ?)
                 """, recId, evId, exType, received, expected, createdAt);
     }
 
