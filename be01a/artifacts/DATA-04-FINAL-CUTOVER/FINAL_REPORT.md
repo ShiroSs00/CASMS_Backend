@@ -3,7 +3,7 @@
 - **Date (ICT):** 2026-12-27
 - **Repository / Module:** `ShiroSs00/CASMS_Backend` (`be01a/`)
 - **Base `main` SHA:** `a0853a2f11a6b82d37d25e0d972638b83435e05a`
-- **DATA-04B Branch:** `feat/data04-v47-cutover-and-reset-baseline`
+- **DATA-04B PR / Branch:** PR #143 (`feat/data04-v47-cutover-and-reset-baseline`), verified code HEAD `05c4ce36d258e1484404939eebd04aa5a2e35845`, `BE01A Clean Core CI` Run `52077078144` (**PASS**, 16m10s)
 - **Official DATA-03 Dump:** `CASMS_DATA03_V47_HF02_FINAL.dump` (`SHA-256: 077450ac84b447bfc278fcb3fabe398b67c7c8507a27ba7e37bf594a03af070e`)
 - **Current Gate:** **`DATA04_PRE_CUTOVER_READY_PENDING_AWS_AND_PO`** (`DATA04_ONLINE_FINAL_GO` held until DATA-04D online cutover & live DATA-03 reset are executed and verified)
 
