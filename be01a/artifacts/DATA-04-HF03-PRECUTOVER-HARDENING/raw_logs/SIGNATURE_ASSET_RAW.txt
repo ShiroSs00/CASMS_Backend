@@ -1,0 +1,8 @@
+﻿COPY 9
+ED25519_HISTORICAL_REVIEW_SNAPSHOT_VERIFY=9/9
+      code      | status |                           asset_sha256                           | byte_length |                          actual_sha256                           | sha_match 
+----------------+--------+------------------------------------------------------------------+-------------+------------------------------------------------------------------+-----------
+ BHAYA_SOUL     | ACTIVE | aa2c006beea821c9a660ef24d4154fc732ea5335f7101776e896917759fc2d3d |    45200260 | aa2c006beea821c9a660ef24d4154fc732ea5335f7101776e896917759fc2d3d | t
+ CAPELLA_CRUISE | ACTIVE | 6a042ceb9139cee441ef0493eb78af8995d90d8d36aeefe63c2334292e8fc852 |     8359532 | 6a042ceb9139cee441ef0493eb78af8995d90d8d36aeefe63c2334292e8fc852 | t
+(2 rows)
+

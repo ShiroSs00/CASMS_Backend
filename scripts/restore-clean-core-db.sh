@@ -15,7 +15,8 @@ set -euo pipefail
 export MSYS_NO_PATHCONV=1
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-MANIFEST_FILE="${CASMS_DUMP_MANIFEST:-${SCRIPT_DIR}/DATA02_V43_2_1_RELEASE_MANIFEST.sha256}"
+MANIFEST_FILE="${CASMS_DUMP_MANIFEST:-${SCRIPT_DIR}/DATA03_V47_HF03_RELEASE_MANIFEST.sha256}"
+REQUIRE_VERSION="${CASMS_REQUIRE_FLYWAY_VERSION:-47}"
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -165,6 +166,6 @@ GRANT USAGE, CREATE ON SCHEMA public TO casms_be01a_ddl;
 GRANT USAGE ON SCHEMA public TO casms_be01a_runtime;
 SQL
 
-# 6. Run full initial DB verification gate
-bash "${SCRIPT_DIR}/verify-clean-core-db.sh" --mode=initial "$CONTAINER_NAME"
+# 6. Run full initial DB verification gate (default V47: 107 tables, 8/8 Flyway checksums, 197/197 ACL, DATA-03 baseline)
+bash "${SCRIPT_DIR}/verify-clean-core-db.sh" --mode=initial --require-version="${REQUIRE_VERSION}" "$CONTAINER_NAME"
 echo "OK: Restored and verified ${DUMP_BASENAME} into ${DB_NAME}"

@@ -1,0 +1,6 @@
+ssm_document_name,repo_file,current_aws_default_version,repo_target_contract,iam_role_status,owner_action_required
+CASMS-VerifyCleanCoreOnline,infra/aws-ssm/CASMS-VerifyCleanCoreOnline.json,Active (v1),Read-only online API/DB/provenance verify,GRANTED on CASMS-GitHub-DemoOps-Role,Optional update to match latest V47 checks
+CASMS-ProvisionCleanCoreDemo,infra/aws-ssm/CASMS-ProvisionCleanCoreDemo.json,Active (v2 - DATA-02),DATA-03 V47 HF03 manifest + stage-candidate mode + no hardcoded --db-name override,GRANTED on CASMS-GitHub-DemoOps-Role,Publish new version & set as DefaultVersion
+CASMS-ResetDemoData,infra/aws-ssm/CASMS-ResetDemoData.json,Active (v1 - DATA-02),DATA-03 V47 HF03 manifest + hardened reset-demo-data.sh,Configured for CASMS-GitHub-DemoReset-Role,Publish new version & set as DefaultVersion
+CASMS-FleetReadOnlyAudit,infra/aws-ssm/CASMS-FleetReadOnlyAudit.json,NOT_YET_AUTHORIZED,Read-only fleet/DB audit,DENIED (Run 52059370597),Create/update SSM doc + add doc ARN to CASMS-DemoOps-SSM-Policy
+CASMS-BackupDemoDbOnly,infra/aws-ssm/CASMS-BackupDemoDbOnly.json,NOT_YET_AUTHORIZED,Quiesced/live backup-only for active demo DB,DENIED (Run 52090612440),Create/update SSM doc + add doc ARN to CASMS-DemoOps-SSM-Policy

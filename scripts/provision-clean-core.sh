@@ -4,44 +4,49 @@ set -euo pipefail
 # ==============================================================================
 # CASMS Clean Core — Dedicated First-Time Provisioning & Recovery Entrypoint
 # Hardened for DEPLOY-01C (R01–R10):
-#   --mode=preflight : Strictly READ-ONLY host, Docker, env, DB & checkpoint check
-#   --mode=init      : Explicit first-time demo env & DATA-02 V43.2.1 provisioning
-#   --mode=resume    : Safely resumes interrupted provisioning without regenerating
-#                      valid secrets or overwriting an already-valid Clean Core DB
-#   --mode=verify    : Strictly READ-ONLY verification of env, topology & DB
+#   --mode=preflight       : Strictly READ-ONLY host, Docker, env, DB & checkpoint check
+#   --mode=init            : Explicit first-time demo env & DATA-03 V47 HF03 provisioning
+#   --mode=resume          : Safely resumes interrupted provisioning without regenerating
+#                            valid secrets or overwriting an already-valid Clean Core DB
+#   --mode=stage-candidate : Restore-only candidate DB provisioning (never modifies .env/traffic)
+#   --mode=verify          : Strictly READ-ONLY verification of env, topology & DB
 # ==============================================================================
 
 export MSYS_NO_PATHCONV=1
 
 APP_DIR="${CASMS_APP_DIR:-/home/ubuntu/casms}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=lib-ops-guard.sh
+source "${SCRIPT_DIR}/lib-ops-guard.sh"
+PYTHON_BIN="$(casms_detect_python)"
 MODE="preflight"
 ENV_FILE=""
-DUMP_FILE="${CASMS_BASELINE_DUMP_PATH:-/var/lib/casms/baselines/CASMS_DATA02_V43_2_1_FINAL.dump}"
-MANIFEST_FILE="${CASMS_DUMP_MANIFEST:-${SCRIPT_DIR}/DATA02_V43_2_1_RELEASE_MANIFEST.sha256}"
+DUMP_FILE="${CASMS_BASELINE_DUMP_PATH:-/var/lib/casms/baselines/CASMS_DATA03_V47_HF03_FINAL.dump}"
+MANIFEST_FILE="${CASMS_DUMP_MANIFEST:-${SCRIPT_DIR}/DATA03_V47_HF03_RELEASE_MANIFEST.sha256}"
 COMPOSE_FILE=""
 TARGET_DB_ARG=""
 DB_CONTAINER="${CASMS_DB_CONTAINER:-casms-db}"
 BACKEND_CONTAINER="${CASMS_BACKEND_CONTAINER:-casms-backend}"
 MIN_FREE_MB="${CASMS_MIN_FREE_MB:-1024}"
 
-# Exact historical revoked Ed25519 key ID verified from DATA-02 (CASMS_FLOW4_OPERATIONS_SETTLEMENT_V43_2.sql)
-REVOKED_HISTORICAL_KEY_ID="DEMO-F4-HISTORICAL-ED25519"
+# Exact historical revoked Ed25519 key IDs (DATA-03 HF03 & legacy DATA-02)
+REVOKED_HISTORICAL_KEY_ID="DATA03-HISTORICAL-ED25519"
+LEGACY_REVOKED_HISTORICAL_KEY_ID="DEMO-F4-HISTORICAL-ED25519"
 
 usage() {
   cat <<'EOF'
-Usage: scripts/provision-clean-core.sh --mode=<preflight|init|resume|verify> [options]
+Usage: scripts/provision-clean-core.sh --mode=<preflight|init|resume|stage-candidate|verify> [options]
 
 Options:
-  --mode <mode>        preflight | init | resume | verify (default: preflight)
+  --mode <mode>        preflight | init | resume | stage-candidate | verify (default: preflight)
   --env-file <path>    Path to Clean Core .env file (default: <APP_DIR>/.env)
   --compose-file <p>   Path to docker-compose.yml (default: <APP_DIR>/docker-compose.yml)
-  --dump-file <path>   Path to CASMS_DATA02_V43_2_1_FINAL.dump
+  --dump-file <path>   Path to CASMS_DATA03_V47_HF03_FINAL.dump
   --manifest <path>    Path to SHA-256 manifest
-  --db-name <name>     Target Clean Core demo DB name (must match ^casms_be01a_demo[a-z0-9_]*$)
+  --db-name <name>     Target Clean Core demo DB name (init/resume: ^casms_be01a_(demo|data03_demo)[a-z0-9_]*$; stage-candidate: ^casms_be01a_data03_cand_[a-z0-9_]+$)
   -h, --help           Show this help
 
-Required env vars for --mode=init and --mode=resume:
+Required env vars for --mode=init, --mode=resume, and --mode=stage-candidate:
   CASMS_PROVISION_TARGET_ENV=demo
   CASMS_PROVISION_CONFIRMATION=PROVISION_CLEAN_CORE_DEMO
 EOF
@@ -67,8 +72,8 @@ while [ $# -gt 0 ]; do
 done
 
 case "$MODE" in
-  preflight|init|resume|verify) ;;
-  *) echo "ERROR: Invalid mode '${MODE}' (expected preflight|init|resume|verify)." >&2; exit 1 ;;
+  preflight|init|resume|stage-candidate|verify) ;;
+  *) echo "ERROR: Invalid mode '${MODE}' (expected preflight|init|resume|stage-candidate|verify)." >&2; exit 1 ;;
 esac
 
 cd "$APP_DIR"
@@ -148,6 +153,7 @@ validate_clean_core_env() {
     echo "FAIL: Environment file '${file}' does not exist." >&2
     return 1
   fi
+  casms_validate_env_datasource_strict "$PYTHON_BIN" "$file" "casms-db" "5432"
   load_env_file "$file"
   local missing=""
   for var in COREIAM_DATABASE_NAME COREIAM_JDBC_URL COREIAM_DDL_USER COREIAM_DDL_PASSWORD \
@@ -167,8 +173,8 @@ validate_clean_core_env() {
     return 1
   fi
   if [ "$require_demo" = "YES" ]; then
-    if ! printf '%s' "${COREIAM_DATABASE_NAME}" | grep -Eq '^casms_be01a_demo[a-z0-9_]*$'; then
-      echo "FAIL: Target database '${COREIAM_DATABASE_NAME}' is NOT an approved demo database (^casms_be01a_demo[a-z0-9_]*$). Refusing provisioning against non-demo/production target!" >&2
+    if ! printf '%s' "${COREIAM_DATABASE_NAME}" | grep -Eq '^casms_be01a_(demo|data03_demo)[a-z0-9_]*$'; then
+      echo "FAIL: Target database '${COREIAM_DATABASE_NAME}' is NOT an approved demo database (^casms_be01a_(demo|data03_demo)[a-z0-9_]*$). Refusing provisioning against non-demo/production target!" >&2
       return 1
     fi
     if [ "${SPRING_PROFILES_ACTIVE:-}" = "prod" ] || [ "${SPRING_PROFILES_ACTIVE:-}" = "production" ]; then
@@ -180,8 +186,8 @@ validate_clean_core_env() {
     echo "FAIL: Unsupported database topology in COREIAM_JDBC_URL (expected jdbc:postgresql://casms-db:5432/${COREIAM_DATABASE_NAME}). External/remote PostgreSQL is not supported by EC2 operational scripts." >&2
     return 1
   fi
-  if [ "${COREIAM_OFFLINE_SNAPSHOT_SIGNING_KEY_ID}" = "$REVOKED_HISTORICAL_KEY_ID" ]; then
-    echo "FAIL: Refusing revoked historical DATA-02 Ed25519 key id '${REVOKED_HISTORICAL_KEY_ID}' as active signing key." >&2
+  if [ "${COREIAM_OFFLINE_SNAPSHOT_SIGNING_KEY_ID}" = "$REVOKED_HISTORICAL_KEY_ID" ] || [ "${COREIAM_OFFLINE_SNAPSHOT_SIGNING_KEY_ID}" = "$LEGACY_REVOKED_HISTORICAL_KEY_ID" ]; then
+    echo "FAIL: Refusing revoked historical Ed25519 key id '${COREIAM_OFFLINE_SNAPSHOT_SIGNING_KEY_ID}' as active signing key." >&2
     return 1
   fi
   if [ "${COREIAM_SEPAY_ENABLED:-false}" != "false" ]; then
@@ -322,6 +328,86 @@ if [ "$MODE" = "verify" ]; then
 fi
 
 # ==============================================================================
+# MODE: stage-candidate (PC-04: restore-only candidate DB, NEVER mutates .env/traffic)
+# ==============================================================================
+if [ "$MODE" = "stage-candidate" ]; then
+  echo "=== CASMS Clean Core Candidate Database Staging (RESTORE-ONLY) ==="
+  if [ "${CASMS_PROVISION_TARGET_ENV:-}" != "demo" ]; then
+    echo "ERROR: Refusing candidate staging — CASMS_PROVISION_TARGET_ENV must be 'demo'." >&2
+    exit 1
+  fi
+  if [ "${CASMS_PROVISION_CONFIRMATION:-}" != "PROVISION_CLEAN_CORE_DEMO" ]; then
+    echo "ERROR: Refusing candidate staging — CASMS_PROVISION_CONFIRMATION must equal 'PROVISION_CLEAN_CORE_DEMO'." >&2
+    exit 1
+  fi
+  check_host_prereqs
+  validate_clean_core_env "$ENV_FILE" "YES"
+  ACTIVE_DB="${COREIAM_DATABASE_NAME}"
+  CANDIDATE_DB="${TARGET_DB_ARG:-casms_be01a_data03_cand_$(date -u +%Y%m%d_%H%M%S)}"
+  if ! printf '%s' "$CANDIDATE_DB" | grep -Eq '^casms_be01a_data03_cand_[a-z0-9_]{1,36}$'; then
+    echo "ERROR: Candidate DB name must match ^casms_be01a_data03_cand_[a-z0-9_]{1,36}$ (got: ${CANDIDATE_DB})." >&2
+    exit 1
+  fi
+  if [ "$CANDIDATE_DB" = "$ACTIVE_DB" ]; then
+    echo "ERROR: Candidate DB '${CANDIDATE_DB}' must not equal active DB '${ACTIVE_DB}'." >&2
+    exit 1
+  fi
+  verify_dump_precheck "$DUMP_FILE" "$MANIFEST_FILE"
+
+  if [ -n "${CASMS_CHECKPOINT_DIR:-}" ]; then
+    CHECKPOINT_DIR="$CASMS_CHECKPOINT_DIR"
+  elif mkdir -p /var/backups/casms/cutover-checkpoint >/dev/null 2>&1 && [ -w /var/backups/casms/cutover-checkpoint ]; then
+    CHECKPOINT_DIR="/var/backups/casms/cutover-checkpoint"
+  else
+    CHECKPOINT_DIR="${HOME}/.casms-checkpoints"
+  fi
+  mkdir -p "$CHECKPOINT_DIR"
+  chmod 700 "$CHECKPOINT_DIR"
+  OPS_LOCK_DIR="${CASMS_OPS_LOCK_DIR:-${CHECKPOINT_DIR}/casms-ops.lock}"
+  if ! mkdir "$OPS_LOCK_DIR" 2>/dev/null; then
+    LOCK_HOLDER="$(cat "${OPS_LOCK_DIR}/owner" 2>/dev/null || echo unknown)"
+    echo "ERROR: Concurrent CASMS operation in progress (lock '${OPS_LOCK_DIR}' held by: ${LOCK_HOLDER}). Aborting candidate staging." >&2
+    exit 1
+  fi
+  printf 'provision-stage-candidate pid=%s started=%s\n' "$$" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "${OPS_LOCK_DIR}/owner"
+  trap 'rm -rf "$OPS_LOCK_DIR"' EXIT
+  casms_assert_no_active_recovery_or_maintenance "$CHECKPOINT_DIR" "provision-stage-candidate"
+
+  if [ "$(docker inspect -f '{{.State.Running}}' "$DB_CONTAINER" 2>/dev/null | tr -d '\r' || true)" != "true" ]; then
+    echo "ERROR: PostgreSQL container '${DB_CONTAINER}' must already be running for stage-candidate." >&2
+    exit 1
+  fi
+  CAND_EXISTS="$(docker exec "$DB_CONTAINER" psql -U postgres -d postgres -tAc \
+    "SELECT count(*) FROM pg_database WHERE datname = '${CANDIDATE_DB}';" | tr -d '\r ')"
+  if [ "$CAND_EXISTS" != "0" ]; then
+    echo "ERROR: Candidate database '${CANDIDATE_DB}' already exists. Refusing to overwrite." >&2
+    exit 1
+  fi
+
+  echo "[1/3] Creating empty candidate database '${CANDIDATE_DB}' (active DB '${ACTIVE_DB}' & .env untouched)..."
+  docker exec -i \
+    -e POSTGRES_USER=postgres \
+    -e COREIAM_DATABASE_NAME="${CANDIDATE_DB}" \
+    -e COREIAM_DDL_PASSWORD="${COREIAM_DDL_PASSWORD}" \
+    -e COREIAM_RUNTIME_PASSWORD="${COREIAM_RUNTIME_PASSWORD}" \
+    "$DB_CONTAINER" sh < "${SCRIPT_DIR}/init-clean-core-db.sh"
+
+  echo "[2/3] Restoring DATA-03 V47 HF03 dump into candidate database '${CANDIDATE_DB}'..."
+  COREIAM_DATABASE_NAME="${CANDIDATE_DB}" \
+    CASMS_DB_RESTORE_CONFIRMED=YES \
+    CASMS_DB_RESTORE_TARGET_DB="${CANDIDATE_DB}" \
+    CASMS_DUMP_MANIFEST="$MANIFEST_FILE" \
+    bash "${SCRIPT_DIR}/restore-clean-core-db.sh" "$DUMP_FILE" "$DB_CONTAINER"
+
+  echo "[3/3] Verifying staged candidate database '${CANDIDATE_DB}' (initial/pristine gate)..."
+  COREIAM_DATABASE_NAME="${CANDIDATE_DB}" \
+    bash "${SCRIPT_DIR}/verify-clean-core-db.sh" --mode=initial --expected-db="${CANDIDATE_DB}" "$DB_CONTAINER"
+
+  echo "=== CANDIDATE STAGING COMPLETE (candidate_db=${CANDIDATE_DB}, active_db=${ACTIVE_DB} unchanged, .env unchanged) ==="
+  exit 0
+fi
+
+# ==============================================================================
 # MODES: init | resume (R09: explicit demo target + confirmation BEFORE any mutation!)
 # ==============================================================================
 echo "=== CASMS Clean Core Provisioning (mode=${MODE}) ==="
@@ -346,9 +432,9 @@ if [ "$ENV_KIND" = "CLEAN_CORE" ]; then
     exit 1
   fi
 else
-  TARGET_DB="${TARGET_DB_ARG:-${COREIAM_DATABASE_NAME:-casms_be01a_demo}}"
-  if ! printf '%s' "$TARGET_DB" | grep -Eq '^casms_be01a_demo[a-z0-9_]*$'; then
-    echo "ERROR: Demo provisioning target DB must match ^casms_be01a_demo[a-z0-9_]*$ (got: ${TARGET_DB})." >&2
+  TARGET_DB="${TARGET_DB_ARG:-${COREIAM_DATABASE_NAME:-casms_be01a_data03_demo}}"
+  if ! printf '%s' "$TARGET_DB" | grep -Eq '^casms_be01a_(demo|data03_demo)[a-z0-9_]*$'; then
+    echo "ERROR: Demo provisioning target DB must match ^casms_be01a_(demo|data03_demo)[a-z0-9_]*$ (got: ${TARGET_DB})." >&2
     exit 1
   fi
   # R10: If PG17 container or persistent volume ALREADY exists while .env is missing/Legacy,
@@ -382,6 +468,7 @@ if ! mkdir "$OPS_LOCK_DIR" 2>/dev/null; then
 fi
 printf 'provision-%s pid=%s started=%s\n' "$MODE" "$$" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "${OPS_LOCK_DIR}/owner"
 trap 'rm -rf "$OPS_LOCK_DIR"' EXIT
+casms_assert_no_active_recovery_or_maintenance "$CHECKPOINT_DIR" "provision-${MODE}"
 
 # 1. Preserve existing valid Clean Core .env OR generate protected demo .env for brand-new cluste
 if [ "$ENV_KIND" = "CLEAN_CORE" ]; then
@@ -483,14 +570,14 @@ SELECT
 
 DB_ACTION="PRESERVED_EXISTING"
 if [ "$OBJ_COUNT" = "0" ]; then
-  echo "[4/5] Target database '${COREIAM_DATABASE_NAME}' is genuinely empty — executing guarded DATA-02 V43.2.1 restore..."
+  echo "[4/5] Target database '${COREIAM_DATABASE_NAME}' is genuinely empty — executing guarded DATA-03 V47 HF03 restore..."
   verify_dump_precheck "$DUMP_FILE" "$MANIFEST_FILE"
   COREIAM_DATABASE_NAME="${COREIAM_DATABASE_NAME}" \
     CASMS_DB_RESTORE_CONFIRMED=YES \
     CASMS_DB_RESTORE_TARGET_DB="${COREIAM_DATABASE_NAME}" \
     CASMS_DUMP_MANIFEST="$MANIFEST_FILE" \
     bash "${SCRIPT_DIR}/restore-clean-core-db.sh" "$DUMP_FILE" "$DB_CONTAINER"
-  DB_ACTION="RESTORED_DATA02_V43_2_1"
+  DB_ACTION="RESTORED_DATA03_V47_HF03"
 else
   echo "[4/5] Target database '${COREIAM_DATABASE_NAME}' is non-empty (${OBJ_COUNT} schema/objects) — checking Clean Core integrity (NEVER overwriting)..."
   if bash "${SCRIPT_DIR}/verify-clean-core-db.sh" --mode=update "$DB_CONTAINER"; then

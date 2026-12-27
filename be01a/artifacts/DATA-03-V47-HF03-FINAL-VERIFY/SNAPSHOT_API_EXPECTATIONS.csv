@@ -1,0 +1,3 @@
+scope,expected_count,actual_pg17_count,availability_mode,status
+frozen_cruise_offerings_with_desc,1130,1130,SCHEDULED_WINDOWS,PASS
+draft_or_unapproved_offerings_null_desc,40,40,STATE_NULL_EXPECTED,PASS

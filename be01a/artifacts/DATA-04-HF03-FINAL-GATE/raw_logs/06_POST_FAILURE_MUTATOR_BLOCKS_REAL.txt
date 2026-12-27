@@ -1,0 +1,29 @@
+# Timestamp UTC: 2026-12-27T11:46:48Z
+# Command: deploy.sh (blocked) + reset-demo-data.sh (blocked) + preflight (allowed)
+# Exit Code: 0
+--- STDOUT ---
+=== deploy.sh (rc=1) ===
+=== CASMS Clean Core Backend Deployment ===
+
+ERROR: Unresolved prior recovery failure report exists under C:/Users/DELL/.gemini/antigravity/brain/5f98b8f6-c9bc-4651-916a-def805e72b3f/scratch/f03_real_drill/ckpt. Refusing mutating operation 'deploy' until operator resolves and clears recovery-failed-*.report (or invokes explicit AUTHORIZED_RECOVERY).
+ERROR: Maintenance mode is currently active (C:/Users/DELL/.gemini/antigravity/brain/5f98b8f6-c9bc-4651-916a-def805e72b3f/scratch/f03_real_drill/ckpt/maintenance.active). Refusing mutating operation 'deploy'.
+
+=== reset-demo-data.sh (rc=1) ===
+=== CASMS Clean Core — Hardened Manual Demo Database Reset (DATA-03 V47 HF03) ===
+
+ERROR: Unresolved prior recovery failure report exists under C:/Users/DELL/.gemini/antigravity/brain/5f98b8f6-c9bc-4651-916a-def805e72b3f/scratch/f03_real_drill/ckpt. Refusing mutating operation 'reset-demo-data' until operator resolves and clears recovery-failed-*.report (or invokes explicit AUTHORIZED_RECOVERY).
+ERROR: Maintenance mode is currently active (C:/Users/DELL/.gemini/antigravity/brain/5f98b8f6-c9bc-4651-916a-def805e72b3f/scratch/f03_real_drill/ckpt/maintenance.active). Refusing mutating operation 'reset-demo-data'.
+
+=== preflight (rc=0) ===
+=== CASMS Clean Core Provisioning Preflight (READ-ONLY) ===
+[Host] Checking Docker, Compose, tools, disk & memory...
+OK: Docker, Compose, CLI tools, disk (5631MB free) & memory (n/a) verified
+[Env] File='C:/Users/DELL/.gemini/antigravity/brain/5f98b8f6-c9bc-4651-916a-def805e72b3f/scratch/f03_real_drill/app/.env' status=CLEAN_CORE
+OK: Clean Core environment contract & Docker-local topology validated (db=casms_be01a_data03_demo_20261227_114101)
+[Containers] casms-backend=36ccca90e87a Up 13 seconds, casms-db=9b6d829d0e31 Up 9 minutes (healthy), pg_volume=none
+[Checkpoint] No legacy cutover checkpoint yet
+[Provisioning] No provisioning state marker yet
+=== PREFLIGHT COMPLETE (NO MUTATIONS PERFORMED) ===
+
+--- STDERR ---
+

@@ -231,7 +231,7 @@ run_case() {
 VALID_INSPECT='[{"State":{"Running":true},"Config":{"Env":["COREIAM_JDBC_URL=jdbc:postgresql://casms-db:5432/casms_be01a_demo?sslmode=disable","COREIAM_DATABASE_NAME=casms_be01a_demo","COREIAM_DDL_PASSWORD=supersecret"]}}]'
 VALID_ENV=$'COREIAM_DATABASE_NAME=casms_be01a_demo\nCOREIAM_JDBC_URL=jdbc:postgresql://casms-db:5432/casms_be01a_demo'
 
-# T01: Valid Compose env (no SPRING_DATASOURCE_URL) -> audit & backup PASS + no secret leaked
+# T01: Valid Compose env (pre-cutover casms_be01a_demo AND post-cutover casms_be01a_data03_demo_20261227) -> audit & backup PASS + no secret leaked
 run_case "T01_valid_audit" "${AUDIT_SCRIPT}" 0 "${VALID_INSPECT}" "${VALID_ENV}"
 run_case "T01_valid_backup" "${BACKUP_SCRIPT}" 0 "${VALID_INSPECT}" "${VALID_ENV}"
 if grep -Eq 'supersecret|jdbc:postgresql://' "${WORK_DIR}/T01_valid_backup/output.log"; then
@@ -240,6 +240,23 @@ if grep -Eq 'supersecret|jdbc:postgresql://' "${WORK_DIR}/T01_valid_backup/outpu
 fi
 grep -q 'BACKUP_AND_RESTORE_VERIFY=PASS' "${WORK_DIR}/T01_valid_backup/output.log"
 grep -q 'DROP_DB_CALLED' "${WORK_DIR}/T01_valid_backup/state/docker.log"
+
+DATA03_INSPECT='[{"State":{"Running":true},"Config":{"Env":["COREIAM_JDBC_URL=jdbc:postgresql://casms-db:5432/casms_be01a_data03_demo_20261227","COREIAM_DATABASE_NAME=casms_be01a_data03_demo_20261227"]}}]'
+DATA03_ENV=$'COREIAM_DATABASE_NAME=casms_be01a_data03_demo_20261227\nCOREIAM_JDBC_URL=jdbc:postgresql://casms-db:5432/casms_be01a_data03_demo_20261227'
+run_case "T01B_data03_dynamic_audit" "${AUDIT_SCRIPT}" 0 "${DATA03_INSPECT}" "${DATA03_ENV}" env MOCK_PSQL_CURRENT_DB=casms_be01a_data03_demo_20261227
+run_case "T01B_data03_dynamic_backup" "${BACKUP_SCRIPT}" 0 "${DATA03_INSPECT}" "${DATA03_ENV}" env MOCK_PSQL_CURRENT_DB=casms_be01a_data03_demo_20261227
+grep -q 'VERIFIED_BACKEND_TARGET=casms-db:5432/casms_be01a_data03_demo_20261227' "${WORK_DIR}/T01B_data03_dynamic_backup/output.log"
+
+# T01C: Verify DATA-03 HF03 release manifest & active baseline transition (no active DATA-02 in reset/provision/verify SSM)
+grep -q 'b5bedaed2d4ae256c7d586523a3a348d302f30883a351596306ca6638ce59bae  CASMS_DATA03_V47_HF03_FINAL.dump' "${REPO_ROOT}/scripts/DATA03_V47_HF03_RELEASE_MANIFEST.sha256"
+for doc in CASMS-ResetDemoData.json CASMS-ProvisionCleanCoreDemo.json CASMS-VerifyCleanCoreOnline.json; do
+  grep -q 'CASMS_DATA03_V47_HF03_FINAL.dump' "${REPO_ROOT}/infra/aws-ssm/${doc}"
+  if grep -q 'CASMS_DATA02_V43_2_1_FINAL.dump' "${REPO_ROOT}/infra/aws-ssm/${doc}"; then
+    echo "FAIL [T01C]: Active SSM doc ${doc} still references DATA-02!" >&2
+    exit 1
+  fi
+done
+echo "PASS [T01C_data03_manifest_and_ssm_transition]"
 
 # T02: Mismatched target DB (prod) -> FAIL CLOSED
 BAD_DB_INSPECT='[{"State":{"Running":true},"Config":{"Env":["COREIAM_JDBC_URL=jdbc:postgresql://casms-db:5432/casms_be01a_prod","COREIAM_DATABASE_NAME=casms_be01a_prod"]}}]'
@@ -294,4 +311,23 @@ echo "PASS [T08_concurrent_flock] (exit=${rc_t08})"
 # T09: Insufficient free disk space -> FAIL CLOSED
 run_case "T09_low_disk_space" "${BACKUP_SCRIPT}" 1 "${VALID_INSPECT}" "${VALID_ENV}" env MOCK_DF_AVAIL_KB=1024
 
-echo "=== ALL FLEET BACKUP & AUDIT CONTRACT TESTS PASSED (10/10) ==="
+# T10: Shared casms-ops.lock contention with deploy/reset -> FAIL CLOSED
+SHARED_LOCK_DIR="${WORK_DIR}/T10_shared_ops_lock"
+mkdir -p "${SHARED_LOCK_DIR}/app" "${SHARED_LOCK_DIR}/backups/cutover-checkpoint/casms-ops.lock" "${SHARED_LOCK_DIR}/state"
+printf 'deploy pid=99999\n' > "${SHARED_LOCK_DIR}/backups/cutover-checkpoint/casms-ops.lock/owner"
+printf '%s' "${VALID_INSPECT}" > "${SHARED_LOCK_DIR}/state/inspect.json"
+printf '%s\n' "${VALID_ENV}" > "${SHARED_LOCK_DIR}/app/.env"
+set +e
+PATH="${MOCK_BIN}:${PATH}" \
+MOCK_DOCKER_STATE="${SHARED_LOCK_DIR}/state" \
+CASMS_TEST_APP_DIR="${SHARED_LOCK_DIR}/app" \
+CASMS_TEST_BACKUP_PARENT="${SHARED_LOCK_DIR}/backups" \
+CASMS_TEST_LOCK_FILE="${SHARED_LOCK_DIR}/backup.lock" \
+bash "${BACKUP_SCRIPT}" >"${SHARED_LOCK_DIR}/output.log" 2>&1
+rc_t10=$?
+set -e
+test "${rc_t10}" -eq 1
+grep -q 'Concurrent CASMS operation in progress' "${SHARED_LOCK_DIR}/output.log"
+echo "PASS [T10_shared_ops_lock_contention] (exit=${rc_t10})"
+
+echo "=== ALL FLEET BACKUP & AUDIT CONTRACT TESTS PASSED (12/12) ==="

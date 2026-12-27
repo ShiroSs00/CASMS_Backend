@@ -1,0 +1,2 @@
+issue_id,category,severity,status,summary
+INFRA-01,INFRA,BLOCKER_FOR_LIVE_BACKUP,OPEN,CASMS-GitHub-DemoOps-Role lacks ssm:SendCommand on CASMS-FleetReadOnlyAudit and CASMS-BackupDemoDbOnly (Run 52059370597)

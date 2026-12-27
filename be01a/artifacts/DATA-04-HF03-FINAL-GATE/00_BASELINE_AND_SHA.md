@@ -1,0 +1,21 @@
+# CASMS — DATA-04 HF03 Final Gate Baseline & SHA Ledger
+
+- **Repository:** `ShiroSs00/CASMS_Backend` (`be01a/`)
+- **PR #143 Branch:** `feat/data04-v47-cutover-and-reset-baseline` (State: `OPEN`, NOT auto-merged)
+- **PR #143 Prior Audited HEAD:** `61e28d82d403e88c489250aa2b40ae82af1ad04d` (CI Run `52093699822`, SUCCESS)
+- **PR #143 Merge-Base on `main`:** `a0853a2f11a6b82d37d25e0d972638b83435e05a`
+- **Current `origin/main` SHA (fetched 2026-12-27):** `6f0f51997116671e587c7aac09c7031b62362c8f`
+  - Delta on `main` since PR #143 branch point: PRs #144 & #145 (`feat/be-dashboard-p0-operations-finance` — modifies only `ReportingSettlement*`, `BE03_OPENAPI.json`, `BE03_API_INVENTORY.md`, and dashboard tests; **zero** Flyway/schema changes, **zero** conflicts with PR #143 operational/deployment files).
+- **Official Immutable Dump (stored outside Git, untouched):**
+  - File: `CASMS_DATA03_V47_HF03_FINAL.dump` (`60,486,333` bytes)
+  - Verified SHA-256: `b5bedaed2d4ae256c7d586523a3a348d302f30883a351596306ca6638ce59bae`
+  - Manifest: `scripts/DATA03_V47_HF03_RELEASE_MANIFEST.sha256`
+- **Static vs Runtime Row-Count Accounting:**
+  - **Static pristine dump (pre-boot):** `107` base tables, `1,346` columns, **`196,105`** exact rows, `197/197` ACL parity, `0` superuser `SECURITY DEFINER`, Flyway `B40 + V41..V47` (8/8).
+  - **Post-boot runtime delta (`+2` rows -> `196,107`):** Caused strictly by Clean Core's scheduled booking-hold expiry job recording 2 expired-hold audit/state transitions upon boot (verified identically in both Cycle 1 and Cycle 2 of the real Docker Compose drill: `PRISTINE_PRE_BOOT_ROWS=196105`, `POST_BOOT_RUNTIME_ROWS=196107`). Static dump integrity is never conflated with post-boot runtime rows.
+- **Dynamic Public/Sellable Accounting:**
+  - At UTC `2026-12-27T11:37:54Z` (live Docker BE container): `16` public approved future cruises, `8` `sellable=true` (`saleState=OPEN`), `8` `NOT_YET_OPEN`, `0` `transactionReady=true` — matching DB `sale_control='OPEN'` & `sale_open_at <= now() < sale_close_at` 1-to-1 by UUID set.
+- **Guardrails Confirmed:**
+  - Zero edits to `be01a/src/`, Flyway migrations, dump, FE, Mobile, or POS.
+  - Zero secrets/credentials/dumps in Git, logs, or PR body.
+  - Zero online DB mutation, zero `sync-codecommit.yml` trigger, zero auto-merge.

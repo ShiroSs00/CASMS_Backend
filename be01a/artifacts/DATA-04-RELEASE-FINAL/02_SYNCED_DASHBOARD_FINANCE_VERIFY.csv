@@ -1,0 +1,7 @@
+check_id,endpoint,role,http_status,evidence,status
+DASH-OPS-01,GET /api/dashboards/operations?windowFrom=...&windowToExclusive=... (PR #144/#145),OPERATIONS_MANAGER,200,"keys=['meta', 'approvalQueueCount', 'openSaleCount', 'inProgressCount', 'completedCount', 'totalOpenOfflineReviews', 'cruises', 'sellableTransactionReadyCount']",PASS
+DASH-FIN-01,GET /api/internal/finance/dashboard,FINANCE_OFFICER,200,"confirmedBookings=3571, verifiedReceiptsVnd=41384206000",PASS
+DASH-FIN-02,GET /api/internal/finance/reconciliations (PR #144/#145 new route),FINANCE_OFFICER,200,"keys=['meta', 'metric', 'appliedScope', 'appliedFilters', 'ignoredFilters', 'totalElements'], total=0",PASS
+DASH-RBAC-01,GET /api/internal/finance/reconciliations,PASSENGER,403,HTTP 403 (expected 403),PASS
+PUB-UUID-01,GET /api/public/cruises UUID parity vs PG17,ANONYMOUS,200,utc=2026-12-27T12:26:18Z; pub=16/16 match=True; sell=8/8 match=True,PASS
+FIN-SET-01,GET /api/internal/finance/settlements,FINANCE_OFFICER,200,settlements=913,PASS

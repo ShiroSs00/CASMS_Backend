@@ -1,0 +1,4 @@
+RESTORE_FINANCE={"completed_bookings": "3459", "gross_vnd": "39822357000", "room_vnd": "33700432000", "package_vnd": "6121925000"}
+RESTORE_SETTLEMENTS={"settlements": "913", "paid": "844", "finalized": "69", "payable_vnd": "9772904500"}
+RESTORE_ED25519_ROWS=9
+RESTORE_GLB=[{"code": "BHAYA_SOUL", "asset_sha256": "aa2c006beea821c9a660ef24d4154fc732ea5335f7101776e896917759fc2d3d", "byte_length": "45200260", "sha_match": "t"}, {"code": "CAPELLA_CRUISE", "asset_sha256": "6a042ceb9139cee441ef0493eb78af8995d90d8d36aeefe63c2334292e8fc852", "byte_length": "8359532", "sha_match": "t"}]

@@ -11,9 +11,9 @@ set -euo pipefail
 #   Compose project).
 # - Preserves previous immutable Image ID, Compose config & env checkpoint BEFORE
 #   stopping any running container.
-# - Enforces Database Deployment Gate (PostgreSQL 17, 102 tables, Flyway B40+V41-43
-#   checksums, ownership/ACL, DDL/runtime role separation, DATA-02 baseline on
-#   initial cutover) BEFORE switching traffic.
+# - Enforces Database Deployment Gate (PostgreSQL 17, 107 tables, Flyway B40+V41-47
+#   checksums, ownership/ACL, DDL/runtime role separation, DATA-03 V47 HF03 baseline
+#   on initial cutover; DATA-02 retained only for legacy rollback) BEFORE switching traffic.
 # - Enforces image provenance & multi-signal readiness (Hibernate validation,
 #   Spring Boot boot, provenance, public catalog, auth fail-closed 401).
 # - NEVER auto-restores or seeds databases during application deployment.
@@ -24,6 +24,10 @@ export MSYS_NO_PATHCONV=1
 echo "=== CASMS Clean Core Backend Deployment ==="
 
 APP_DIR="${CASMS_APP_DIR:-/home/ubuntu/casms}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=lib-ops-guard.sh
+source "${SCRIPT_DIR}/lib-ops-guard.sh"
+PYTHON_BIN="$(casms_detect_python)"
 cd "$APP_DIR"
 
 COMPOSE_FILE="${CASMS_COMPOSE_FILE:-docker-compose.yml}"
@@ -60,10 +64,15 @@ fi
 printf 'deploy pid=%s started=%s\n' "$$" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "${OPS_LOCK_DIR}/owner"
 trap 'rm -rf "$OPS_LOCK_DIR"' EXIT
 
+# F01: Uniform fail-closed guard inside lock (blocks deploy while recovery-failed or maintenance active)
+casms_assert_no_active_recovery_or_maintenance "$CHECKPOINT_DIR" "deploy"
+
 if [ ! -f "$ENV_FILE" ]; then
   echo "ERROR: Missing ${ENV_FILE} in ${APP_DIR}. Provision Clean Core secrets before deployment." >&2
   exit 1
 fi
+
+casms_validate_env_datasource_strict "$PYTHON_BIN" "$ENV_FILE" "casms-db" "5432"
 
 load_env_file() {
   local file="$1"

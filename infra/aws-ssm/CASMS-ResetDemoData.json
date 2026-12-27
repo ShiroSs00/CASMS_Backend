@@ -15,9 +15,11 @@
           "APP_DIR='/home/ubuntu/casms'",
           "CHECKPOINT_DIR='/var/backups/casms/cutover-checkpoint'",
           "DUMP_DIR='/var/lib/casms/baselines'",
-          "DUMP_FILE='/var/lib/casms/baselines/CASMS_DATA02_V43_2_1_FINAL.dump'",
+          "DUMP_FILE='/var/lib/casms/baselines/CASMS_DATA03_V47_HF03_FINAL.dump'",
+          "MANIFEST_FILE=\"${APP_DIR}/scripts/DATA03_V47_HF03_RELEASE_MANIFEST.sha256\"",
           "test -f \"${APP_DIR}/scripts/reset-demo-data.sh\"",
           "test -f \"${DUMP_FILE}\"",
+          "test -f \"${MANIFEST_FILE}\"",
           "DIR_PERM=\"$(stat -c '%a' \"${DUMP_DIR}\")\"",
           "FILE_PERM=\"$(stat -c '%a' \"${DUMP_FILE}\")\"",
           "if [ \"${DIR_PERM}\" != \"750\" ] || [ \"${FILE_PERM}\" != \"440\" ]; then",
@@ -25,7 +27,7 @@
           "  exit 1",
           "fi",
           "sudo -u ubuntu test -r \"${DUMP_FILE}\" || { echo 'ERROR: User ubuntu cannot read dump file.' >&2; exit 1; }",
-          "sudo -u ubuntu env CASMS_CHECKPOINT_DIR=\"${CHECKPOINT_DIR}\" CASMS_RESET_TARGET_ENV=demo CASMS_RESET_CONFIRMATION=RESET_DEMO_DATA CASMS_BASELINE_DUMP_PATH=\"${DUMP_FILE}\" bash \"${APP_DIR}/scripts/reset-demo-data.sh\""
+          "sudo -u ubuntu env CASMS_CHECKPOINT_DIR=\"${CHECKPOINT_DIR}\" CASMS_RESET_TARGET_ENV=demo CASMS_RESET_CONFIRMATION=RESET_DEMO_DATA CASMS_BASELINE_DUMP_PATH=\"${DUMP_FILE}\" CASMS_DUMP_MANIFEST=\"${MANIFEST_FILE}\" bash \"${APP_DIR}/scripts/reset-demo-data.sh\""
         ]
       }
     }
