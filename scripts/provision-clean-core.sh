@@ -17,15 +17,15 @@ APP_DIR="${CASMS_APP_DIR:-/home/ubuntu/casms}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MODE="preflight"
 ENV_FILE=""
-DUMP_FILE="${CASMS_BASELINE_DUMP_PATH:-/var/lib/casms/baselines/CASMS_DATA03_V47_HF02_FINAL.dump}"
-MANIFEST_FILE="${CASMS_DUMP_MANIFEST:-${SCRIPT_DIR}/DATA03_V47_HF02_RELEASE_MANIFEST.sha256}"
+DUMP_FILE="${CASMS_BASELINE_DUMP_PATH:-/var/lib/casms/baselines/CASMS_DATA03_V47_HF03_FINAL.dump}"
+MANIFEST_FILE="${CASMS_DUMP_MANIFEST:-${SCRIPT_DIR}/DATA03_V47_HF03_RELEASE_MANIFEST.sha256}"
 COMPOSE_FILE=""
 TARGET_DB_ARG=""
 DB_CONTAINER="${CASMS_DB_CONTAINER:-casms-db}"
 BACKEND_CONTAINER="${CASMS_BACKEND_CONTAINER:-casms-backend}"
 MIN_FREE_MB="${CASMS_MIN_FREE_MB:-1024}"
 
-# Exact historical revoked Ed25519 key IDs (DATA-03 HF02 & legacy DATA-02)
+# Exact historical revoked Ed25519 key IDs (DATA-03 HF03 & legacy DATA-02)
 REVOKED_HISTORICAL_KEY_ID="DATA03-HISTORICAL-ED25519"
 LEGACY_REVOKED_HISTORICAL_KEY_ID="DEMO-F4-HISTORICAL-ED25519"
 
@@ -37,7 +37,7 @@ Options:
   --mode <mode>        preflight | init | resume | verify (default: preflight)
   --env-file <path>    Path to Clean Core .env file (default: <APP_DIR>/.env)
   --compose-file <p>   Path to docker-compose.yml (default: <APP_DIR>/docker-compose.yml)
-  --dump-file <path>   Path to CASMS_DATA03_V47_HF02_FINAL.dump
+  --dump-file <path>   Path to CASMS_DATA03_V47_HF03_FINAL.dump
   --manifest <path>    Path to SHA-256 manifest
   --db-name <name>     Target Clean Core demo DB name (must match ^casms_be01a_(demo|data03_demo)[a-z0-9_]*$)
   -h, --help           Show this help
@@ -491,7 +491,7 @@ if [ "$OBJ_COUNT" = "0" ]; then
     CASMS_DB_RESTORE_TARGET_DB="${COREIAM_DATABASE_NAME}" \
     CASMS_DUMP_MANIFEST="$MANIFEST_FILE" \
     bash "${SCRIPT_DIR}/restore-clean-core-db.sh" "$DUMP_FILE" "$DB_CONTAINER"
-  DB_ACTION="RESTORED_DATA03_V47_HF02"
+  DB_ACTION="RESTORED_DATA03_V47_HF03"
 else
   echo "[4/5] Target database '${COREIAM_DATABASE_NAME}' is non-empty (${OBJ_COUNT} schema/objects) — checking Clean Core integrity (NEVER overwriting)..."
   if bash "${SCRIPT_DIR}/verify-clean-core-db.sh" --mode=update "$DB_CONTAINER"; then

@@ -261,10 +261,10 @@ INSPECTION_COUNT="$(run_psql "SELECT count(*) FROM casms_core.ship_inspection;")
 if [ "$VERIFY_MODE" = "initial" ]; then
   if [ "$LATEST_VERSION" = "47" ]; then
     if [ "$USER_COUNT" -lt 3180 ] || [ "$CRUISE_COUNT" -lt 234 ] || [ "$BOOKING_COUNT" -lt 3671 ] || [ "$INSPECTION_COUNT" -lt 234 ]; then
-      echo "FAIL: Initial V47 cutover requires restored DATA-03 HF02 baseline (users=${USER_COUNT}, cruises=${CRUISE_COUNT}, bookings=${BOOKING_COUNT}, inspections=${INSPECTION_COUNT})" >&2
+      echo "FAIL: Initial V47 cutover requires restored DATA-03 HF03 baseline (users=${USER_COUNT}, cruises=${CRUISE_COUNT}, bookings=${BOOKING_COUNT}, inspections=${INSPECTION_COUNT})" >&2
       exit 1
     fi
-    echo "OK: Initial DATA-03 V47 HF02 baseline verified (users=${USER_COUNT}, cruises=${CRUISE_COUNT}, bookings=${BOOKING_COUNT}, inspections=${INSPECTION_COUNT})"
+    echo "OK: Initial DATA-03 V47 HF03 baseline verified (users=${USER_COUNT}, cruises=${CRUISE_COUNT}, bookings=${BOOKING_COUNT}, inspections=${INSPECTION_COUNT})"
   else
     if [ "$USER_COUNT" -lt 55 ] || [ "$CRUISE_COUNT" -lt 24 ] || [ "$BOOKING_COUNT" -lt 100 ] || [ "$INSPECTION_COUNT" -lt 240 ]; then
       echo "FAIL: Initial cutover requires restored DATA-02 baseline (users=${USER_COUNT}, cruises=${CRUISE_COUNT}, bookings=${BOOKING_COUNT}, inspections=${INSPECTION_COUNT})" >&2

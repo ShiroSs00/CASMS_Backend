@@ -23,7 +23,7 @@ concurrency:
 
 jobs:
   reset-demo-database:
-    name: Reset Demo Database (DATA-03 V47 HF02)
+    name: Reset Demo Database (DATA-03 V47 HF03)
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 35
@@ -105,7 +105,7 @@ jobs:
 
           echo "Submitted SSM CommandId=${CMD_ID} document=${DOC_NAME} deliveryTimeout=${SSM_DELIVERY_TIMEOUT_SECONDS}s executionTimeout=${SSM_EXECUTION_TIMEOUT_SECONDS}s."
           {
-            echo "## Reset Demo Data (DATA-03 V47 HF02)"
+            echo "## Reset Demo Data (DATA-03 V47 HF03)"
             echo "- **SSM Document:** \`${DOC_NAME}\`"
             echo "- **SSM Command ID:** \`${CMD_ID}\`"
             echo "- **Timeouts:** delivery \`${SSM_DELIVERY_TIMEOUT_SECONDS}s\`, execution \`${SSM_EXECUTION_TIMEOUT_SECONDS}s\`, poll window \`$((MAX_POLL_ATTEMPTS * POLL_INTERVAL_SECONDS))s\`"

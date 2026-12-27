@@ -1,0 +1,19 @@
+dq_id,domain,status,evidence
+DQ01,Geography & Restricted Ports,PASS,"30 ports, 26 destinations (26 distinct), CD-BC/CD-HC RETIRED & 0 refs"
+DQ02,Draft Restricted Offerings,PASS,S20-BAYCANH & S20-HONCAU DRAFT (2/2)
+DQ03,Port/Vessel/Pax Fee Separation,PASS,234 cruises reconciled in PORT_FEE_PARITY.csv; SHIP_PORT_FEE vs OTHER no double count; 25 local tariffs noted as scenario estimates
+DQ04,Suppliers & Contracts,PASS,"26 synthetic suppliers, 26 contracts, 41 rates (unused 9/22 intentional selection coverage)"
+DQ05,Offerings & Catalog Content,PASS,"55 distinct offering descriptions, 51 products, 44 distinct menu portions"
+DQ06,Frozen Offering Snapshots,PASS,"1,130 frozen cruise_offering snapshots with description & SCHEDULED_WINDOWS"
+DQ07,Service Packages & Entitlements,PASS,"702 packages, 3,671 booking snapshots, 6,995 passengers, 25,012 entitlements"
+DQ08,Fleet Geometry & Bindings,PASS,"2 standard models (Bhaya 20 / Capella 29 user geometry), 8 ships, 12 cabin types, 49 profiles, 187 cabins, 68 areas, 32 POS"
+DQ09,Journeys & Inspections,PASS,"234 cruises, 839 stops, 605 legs, 2,048 windows, 1,872 inspection items, 0 LEG_TIME_INSUFFICIENT"
+DQ10,Finance Ledger (204 Completed),PASS,"Gross 39,822,357,000 / Room 33,700,432,000 / Pkg 6,121,925,000 VND (simulated history)"
+DQ11,Settlements & Line Arithmetic,PASS,"913 settlements (844 PAID + 69 FINALIZED) = 9,772,904,500 VND; 8,450 lines mismatch=0"
+DQ12,Intentional Empty Tables,INTENTIONAL,12 security/OTP/weather/reversal tables intentionally empty
+DQ13,Ed25519 Review Signatures,PASS,9/9 verified via verify_snapshot_export.py
+DQ14,3D GLB Binary Integrity,PASS,"BHAYA_SOUL (45,200,260 B) & CAPELLA_CRUISE (8,359,532 B) byte-identical"
+DQ15,UI Copy & Markers,PASS,ui_bad_markers=0 across all UI entities
+DQ16,Schema & ACL Parity,PASS,"107 tables, 1,346 columns, 196,105 pristine rows, 197/197 ACL, 0 superuser SECURITY DEFINER"
+DQ17,Real-World Tariff/Certification Claims,INTENTIONAL,Marked clearly as scenario estimates / simulated history; no real certification asserted
+DQ18,Restore Drill Parity,PASS,"107/107 tables, 196,105 pristine rows (post-boot=196,107, +2 expired holds), 197/197 ACL, exact finance & GLB parity"

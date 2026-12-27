@@ -28,9 +28,9 @@ ENV_FILE="${CASMS_ENV_FILE:-.env}"
 BACKEND_CONTAINER="${CASMS_BACKEND_CONTAINER:-casms-backend}"
 DB_CONTAINER="${CASMS_DB_CONTAINER:-casms-db}"
 EXPECTED_COMPOSE_SERVICE="${CASMS_COMPOSE_SERVICE:-casms-backend}"
-BASELINE_DUMP="${CASMS_BASELINE_DUMP_PATH:-/var/lib/casms/baselines/CASMS_DATA03_V47_HF02_FINAL.dump}"
-MANIFEST_FILE="${CASMS_DUMP_MANIFEST:-${APP_DIR}/scripts/DATA03_V47_HF02_RELEASE_MANIFEST.sha256}"
-EXPECTED_PRISTINE_ROWS="${CASMS_EXPECTED_PRISTINE_ROWS:-196107}"
+BASELINE_DUMP="${CASMS_BASELINE_DUMP_PATH:-/var/lib/casms/baselines/CASMS_DATA03_V47_HF03_FINAL.dump}"
+MANIFEST_FILE="${CASMS_DUMP_MANIFEST:-${APP_DIR}/scripts/DATA03_V47_HF03_RELEASE_MANIFEST.sha256}"
+EXPECTED_PRISTINE_ROWS="${CASMS_EXPECTED_PRISTINE_ROWS:-196105}"
 REQUIRE_FLYWAY_VERSION="${CASMS_REQUIRE_FLYWAY_VERSION:-47}"
 MIN_FREE_MB="${CASMS_MIN_FREE_MB:-512}"
 READY_TIMEOUT_SECONDS="${CASMS_READY_TIMEOUT_SECONDS:-90}"
@@ -232,8 +232,8 @@ GRANT USAGE ON SCHEMA public TO casms_be01a_runtime;
 SQL
 echo "OK: Empty target database '${NEW_DB}' initialized"
 
-# 8. Restore official DATA-03 V47 HF02 dump via official restore-clean-core-db.sh
-echo "[8/15] Restoring DATA-03 V47 HF02 into '${NEW_DB}' via scripts/restore-clean-core-db.sh..."
+# 8. Restore official DATA-03 V47 HF03 dump via official restore-clean-core-db.sh
+echo "[8/15] Restoring DATA-03 V47 HF03 into '${NEW_DB}' via scripts/restore-clean-core-db.sh..."
 COREIAM_DATABASE_NAME="$NEW_DB" \
   CASMS_DB_RESTORE_CONFIRMED=YES \
   CASMS_DB_RESTORE_TARGET_DB="$NEW_DB" \
@@ -241,7 +241,7 @@ COREIAM_DATABASE_NAME="$NEW_DB" \
   CASMS_REQUIRE_FLYWAY_VERSION="$REQUIRE_FLYWAY_VERSION" \
   bash "${APP_DIR}/scripts/restore-clean-core-db.sh" "$BASELINE_DUMP" "$DB_CONTAINER"
 
-# 9. Verify 107 tables, exact 196,107 pristine rows (pre-boot), Flyway B40+V41..V47 & 197/197 ACL parity
+# 9. Verify 107 tables, exact 196,105 pristine rows (pre-boot), Flyway B40+V41..V47 & 197/197 ACL parity
 echo "[9/15] Verifying 107 tables and exact ${EXPECTED_PRISTINE_ROWS} pristine rows (pre-scheduler)..."
 PRISTINE_ROWS="$(docker exec "$DB_CONTAINER" psql -v ON_ERROR_STOP=1 -U postgres -d "$NEW_DB" -tAc "
 DO \$\$

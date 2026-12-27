@@ -1,0 +1,14 @@
+actor,endpoint,expected_http,actual_http,status
+ADMIN,/dashboards/admin,200,200,PASS
+OPERATIONS_MANAGER,/dashboards/operations,200,200,PASS
+CRUISE_MANAGER,/dashboards/cruise-manager,200,200,PASS
+SHIP_MANAGER,/dashboards/ship-manager,200,200,PASS
+ACTIVITY_SERVICE_MANAGER,/internal/ship-activities,200,200,PASS
+STAFF_MANAGER,/dashboards/staff-manager,200,200,PASS
+FINANCE_OFFICER,/internal/finance/dashboard,200,200,PASS
+sup-s01,/supplier/me/analytics,200,200,PASS
+PASSENGER,/passenger/me/workspace,200,200,PASS
+UNAUTH,/auth/me,401,401,PASS
+PASSENGER,/dashboards/admin,403,403,PASS
+PASSENGER,/internal/finance/dashboard,403,403,PASS
+sup-s01,/internal/finance/dashboard,403,403,PASS

@@ -247,10 +247,10 @@ run_case "T01B_data03_dynamic_audit" "${AUDIT_SCRIPT}" 0 "${DATA03_INSPECT}" "${
 run_case "T01B_data03_dynamic_backup" "${BACKUP_SCRIPT}" 0 "${DATA03_INSPECT}" "${DATA03_ENV}" env MOCK_PSQL_CURRENT_DB=casms_be01a_data03_demo_20261227
 grep -q 'VERIFIED_BACKEND_TARGET=casms-db:5432/casms_be01a_data03_demo_20261227' "${WORK_DIR}/T01B_data03_dynamic_backup/output.log"
 
-# T01C: Verify DATA-03 HF02 release manifest & active baseline transition (no active DATA-02 in reset/provision/verify SSM)
-grep -q '077450ac84b447bfc278fcb3fabe398b67c7c8507a27ba7e37bf594a03af070e  CASMS_DATA03_V47_HF02_FINAL.dump' "${REPO_ROOT}/scripts/DATA03_V47_HF02_RELEASE_MANIFEST.sha256"
+# T01C: Verify DATA-03 HF03 release manifest & active baseline transition (no active DATA-02 in reset/provision/verify SSM)
+grep -q 'b5bedaed2d4ae256c7d586523a3a348d302f30883a351596306ca6638ce59bae  CASMS_DATA03_V47_HF03_FINAL.dump' "${REPO_ROOT}/scripts/DATA03_V47_HF03_RELEASE_MANIFEST.sha256"
 for doc in CASMS-ResetDemoData.json CASMS-ProvisionCleanCoreDemo.json CASMS-VerifyCleanCoreOnline.json; do
-  grep -q 'CASMS_DATA03_V47_HF02_FINAL.dump' "${REPO_ROOT}/infra/aws-ssm/${doc}"
+  grep -q 'CASMS_DATA03_V47_HF03_FINAL.dump' "${REPO_ROOT}/infra/aws-ssm/${doc}"
   if grep -q 'CASMS_DATA02_V43_2_1_FINAL.dump' "${REPO_ROOT}/infra/aws-ssm/${doc}"; then
     echo "FAIL [T01C]: Active SSM doc ${doc} still references DATA-02!" >&2
     exit 1

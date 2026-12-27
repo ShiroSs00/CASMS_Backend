@@ -1,0 +1,2 @@
+method,path,category,status
+GET,/v3/api-docs,PROD_PROFILE_DISABLED,HTTP_404_EXPECTED_IN_PROD
