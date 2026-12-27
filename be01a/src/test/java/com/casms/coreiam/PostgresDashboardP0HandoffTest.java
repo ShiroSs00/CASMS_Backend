@@ -399,10 +399,15 @@ class PostgresDashboardP0HandoffTest {
         UUID id = UUID.randomUUID();
         String u = role.toLowerCase(Locale.ROOT) + "." + id.toString().substring(0, 8);
         String hash = passwords.encode(PASSWORD);
-        new TransactionTemplate(transactions).executeWithoutResult(tx -> jdbc.update("""
-                INSERT INTO casms_core.app_user(id, username, password_hash, role, status, supplier_id)
-                VALUES (?, ?, ?, ?, 'ACTIVE', ?)
-                """, id, u, hash, role, supplierId));
+        new TransactionTemplate(transactions).executeWithoutResult(tx -> {
+            jdbc.update("""
+                    INSERT INTO casms_core.app_user(id, username, password_hash, role, status)
+                    VALUES (?, ?, ?, ?, 'ACTIVE')
+                    """, id, u, hash, role);
+            if (supplierId != null) {
+                jdbc.update("INSERT INTO casms_core.supplier_account(user_id, supplier_id) VALUES (?, ?)", id, supplierId);
+            }
+        });
         String token = expect("POST", "/api/auth/login", null, Map.of("username", u, "password", PASSWORD), 200)
                 .path("accessToken").asText();
         return new Identity(id, u, token);
