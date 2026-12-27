@@ -886,17 +886,15 @@ class ReportingSettlementService {
             default -> "1=1";
         };
 
-        String baseWhere = """
-                FROM casms_core.payment_reconciliation pr
-                JOIN casms_core.payment_provider_event pe ON pe.id = pr.provider_event_id
-                LEFT JOIN casms_core.booking b ON b.id = pr.booking_id
-                LEFT JOIN casms_core.cruise c ON c.id = b.cruise_id
-                LEFT JOIN casms_core.ship s ON s.id = c.ship_id
-                WHERE """ + typeFilterSql + "\n" + """
-                  AND (CAST(? AS uuid) IS NULL OR b.cruise_id = CAST(? AS uuid))
-                  AND (CAST(? AS timestamptz) IS NULL OR pr.created_at >= CAST(? AS timestamptz))
-                  AND (CAST(? AS timestamptz) IS NULL OR pr.created_at < CAST(? AS timestamptz))
-                """;
+        String baseWhere = " FROM casms_core.payment_reconciliation pr"
+                + " JOIN casms_core.payment_provider_event pe ON pe.id = pr.provider_event_id"
+                + " LEFT JOIN casms_core.booking b ON b.id = pr.booking_id"
+                + " LEFT JOIN casms_core.cruise c ON c.id = b.cruise_id"
+                + " LEFT JOIN casms_core.ship s ON s.id = c.ship_id"
+                + " WHERE " + typeFilterSql
+                + " AND (CAST(? AS uuid) IS NULL OR b.cruise_id = CAST(? AS uuid))"
+                + " AND (CAST(? AS timestamptz) IS NULL OR pr.created_at >= CAST(? AS timestamptz))"
+                + " AND (CAST(? AS timestamptz) IS NULL OR pr.created_at < CAST(? AS timestamptz))";
 
         var totals = store.one(
                 "SELECT count(*) AS cnt, coalesce(sum(" + contributionExpr + "), 0) AS total_contrib " + baseWhere,
