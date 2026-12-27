@@ -116,7 +116,11 @@ class PostgresDashboardP0HandoffTest {
 
         // AS-IS sale/open checks on an APPROVED cruise: NOT_OPEN -> OPEN, SUSPENDED -> OPEN, CLOSED -> OPEN, and after saleCloseAt
         clock.setFixed(Instant.parse("2026-12-20T00:00:00Z"));
-        jdbc.update("UPDATE casms_core.cruise SET status = 'APPROVED' WHERE id = ?", cMulti);
+        jdbc.update("""
+                UPDATE casms_core.cruise
+                SET status = 'APPROVED', submitted_by = ?, submitted_at = now(), approved_by = ?, approved_at = now()
+                WHERE id = ?
+                """, cm.id(), ops.id(), cMulti);
         long rev = expect("GET", "/api/cruises/" + cMulti, ops, null, 200).path("revision").asLong();
         var opened1 = expect("POST", "/api/cruises/" + cMulti + "/sale/open", ops,
                 Map.of("revision", rev, "reason", "open from NOT_OPEN"), 200);
