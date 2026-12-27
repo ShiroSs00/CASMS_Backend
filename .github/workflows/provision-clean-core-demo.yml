@@ -12,9 +12,10 @@ on:
           - preflight
           - init
           - resume
+          - stage-candidate
           - verify
       confirmation:
-        description: "For init/resume ONLY: type exact string PROVISION_CLEAN_CORE_DEMO (leave blank for preflight/verify)"
+        description: "For init/resume/stage-candidate ONLY: type exact string PROVISION_CLEAN_CORE_DEMO (leave blank for preflight/verify)"
         required: false
         default: ""
         type: string
@@ -54,12 +55,12 @@ jobs:
             preflight|verify)
               echo "OK: Read-only mode '${PROVISION_MODE}' authorized on main by ${GITHUB_ACTOR}."
               ;;
-            init|resume)
+            init|resume|stage-candidate)
               if [ "${CONFIRMATION_INPUT}" != "PROVISION_CLEAN_CORE_DEMO" ]; then
                 echo "::error::Mode '${PROVISION_MODE}' requires exact confirmation PROVISION_CLEAN_CORE_DEMO."
                 exit 1
               fi
-              echo "OK: Confirmed mutating mode '${PROVISION_MODE}' on main by ${GITHUB_ACTOR}."
+              echo "OK: Confirmed mode '${PROVISION_MODE}' on main by ${GITHUB_ACTOR}."
               ;;
             *)
               echo "::error::Unsupported provisioning mode '${PROVISION_MODE}'."

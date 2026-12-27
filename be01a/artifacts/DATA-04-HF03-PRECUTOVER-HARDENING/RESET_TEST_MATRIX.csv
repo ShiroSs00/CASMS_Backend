@@ -1,0 +1,20 @@
+case_id,category,scenario,expected_behavior,actual_result,status
+T01,Authorization,Invalid confirmation string,Fail-closed rc!=0; .env untouched,rc=1; .env unchanged,PASS
+T02,Target Guard,Production/non-demo DB name (casms_prod_main),Fail-closed rc!=0; refuses non-demo DB,rc=1; non-demo rejected,PASS
+T03,Topology Guard,Remote/external JDBC host (rds.external.aws),Fail-closed rc!=0; .env untouched,rc=1; remote JDBC rejected,PASS
+T04,PC-01 Env Strictness,Duplicate COREIAM_DATABASE_NAME key in .env,Fail-closed rc!=0 before mutation,rc=1; duplicate key rejected,PASS
+T05,PC-01 Env Strictness,Conflicting SPRING_DATASOURCE_URL in .env,Fail-closed rc!=0 before mutation,rc=1; JDBC conflict rejected,PASS
+T06,Security Guard,Missing required secret (COREIAM_TOKEN_SECRET),Fail-closed rc!=0 before mutation,rc=1; missing secret rejected,PASS
+T07,Dump Integrity,Corrupted dump SHA-256 mismatch,Fail-closed rc!=0 before any DB mutation,rc=1; SHA mismatch rejected,PASS
+T08,Concurrency Guard,Existing casms-ops.lock held by another op,Fail-closed rc!=0; lock preserved,rc=1; concurrent lock rejected,PASS
+T09,PC-02 Recovery Gate,Unresolved recovery-failed-*.report exists,Fail-closed rc!=0; blocks new reset,rc=1; blocked until operator clears report,PASS
+T10,PC-05 Backup Gate,Pre-reset pg_dump failure,Fail-closed rc!=0; candidate DB not created,rc=1; aborted safely,PASS
+T11,PC-05 Backup Gate,Pre-reset backup pg_restore verification failure,Fail-closed rc!=0; verify DB dropped,rc=1; aborted safely,PASS
+T12,Candidate Provision,Candidate CREATE DATABASE failure,Fail-closed rc!=0; old DB & .env untouched,rc=1; rolled back cleanly,PASS
+T13,PC-02 Rollback,Candidate docker compose up failure,Restores .env & pinned image; verifies old DB; clears maintenance,rc=1; ROLLBACK_RECOVERY=VERIFIED_PASS,PASS
+T14,PC-03 Health Gate,Candidate HTTP 200 with transactionReady=true,Rejects unhealthy catalog; rolls back & verifies old DB,rc=1; ROLLBACK_RECOVERY=VERIFIED_PASS,PASS
+T15,PC-03 Identity Gate,Candidate HTTP 200 connected to WRONG DB,Detects DB_MISMATCH; rolls back & verifies old DB,rc=1; ROLLBACK_RECOVERY=VERIFIED_PASS,PASS
+T16,PC-03 Image Pinning,Candidate HTTP 200 with drifted Image ID,Detects IMAGE_MISMATCH; rolls back & verifies old DB,rc=1; ROLLBACK_RECOVERY=VERIFIED_PASS,PASS
+T17,PC-02 Fail-Closed,Candidate fails AND recovery boot fails,Retains maintenance.active; writes recovery-failed-*.report; rc!=0,rc=1; CRITICAL: RECOVERY_FAILED + maintenance retained,PASS
+T18,PC-08 Reset-Twice,Sequential reset twice (demo -> cand1 -> cand2),Both resets succeed; .env atomic; last-demo-reset.env recorded; maintenance cleared,rc=0; both cycles PASS,PASS
+PG17-R1,Real PG17 Drill,Real PG17 Cycle 1+2 reset-twice + 60MB HF03 dump + Live JAR,107 tables 196105 pristine rows 197/197 ACL HTTP 200/401 + 10 PG runtime sessions,All assertions PASS,PASS

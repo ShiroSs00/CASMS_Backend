@@ -1,0 +1,8 @@
+capability,iam_role,ssm_document_or_service,live_run_id,live_job_id,observed_result,evidence_summary
+Online Verification (SSM),CASMS-GitHub-DemoOps-Role,CASMS-VerifyCleanCoreOnline,52059351838,verified_pass,GRANTED,SSM Command 0c1cb51c-e826-499e-9e75-d8aafb05ae31 SUCCEEDED (HTTP 200/401 + V47 DB)
+CodePipeline/CodeDeploy Diagnostics,CASMS-GitHub-DemoOps-Role,CodePipeline & CodeDeploy ReadOnly,52059361679,verified_pass,GRANTED,DENIED: [] — pipeline & deployment group read succeeded
+Fleet Read-Only Audit (SSM),CASMS-GitHub-DemoOps-Role,CASMS-FleetReadOnlyAudit,52059370597,160968586619,DENIED_DIRECTLY_PROVEN,AccessDeniedException on ssm:SendCommand arn:aws:ssm:ap-southeast-1:759262713060:document/CASMS-FleetReadOnlyAudit
+Backup Demo DB Only (SSM),CASMS-GitHub-DemoOps-Role,CASMS-BackupDemoDbOnly,52090612440,161068288397,DENIED_DIRECTLY_PROVEN,AccessDeniedException on ssm:SendCommand arn:aws:ssm:ap-southeast-1:759262713060:document/CASMS-BackupDemoDbOnly
+Provision Clean Core Demo (SSM),CASMS-GitHub-DemoOps-Role,CASMS-ProvisionCleanCoreDemo,50487889627_prior,prior_verified,GRANTED_V2_NEEDS_V3_FOR_HF03,AWS SSM doc currently DefaultVersion=2 (DATA-02); needs AWS Owner update to v3 for HF03 + stage-candidate
+Reset Demo Data (SSM),CASMS-GitHub-DemoReset-Role,CASMS-ResetDemoData,NOT_EXECUTED_ONLINE,N/A,PENDING_DOC_UPDATE_AND_APPROVAL,Not executed online per guardrails; needs AWS Owner doc update for HF03 manifest before cutover
+CodeCommit Sync,GitHub Secret AWS_CODECOMMIT_*,CodeCommit casms-backend,NOT_EXECUTED_IN_PRE_CUTOVER,N/A,HELD_UNTIL_CUTOVER_APPROVAL,Strictly forbidden before PR #143 merge & explicit cutover approval

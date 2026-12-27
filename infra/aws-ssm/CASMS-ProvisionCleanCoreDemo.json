@@ -10,6 +10,7 @@
         "preflight",
         "init",
         "resume",
+        "stage-candidate",
         "verify"
       ]
     }
@@ -67,10 +68,13 @@
           "  preflight|verify)",
           "    sudo -u ubuntu env CASMS_CHECKPOINT_DIR=\"${CHECKPOINT_DIR}\" bash \"${APP_DIR}/scripts/provision-clean-core.sh\" --mode=\"${MODE}\" --dump-file=\"${DUMP_FILE}\"",
           "    ;;",
+          "  stage-candidate)",
+          "    sudo -u ubuntu env CASMS_CHECKPOINT_DIR=\"${CHECKPOINT_DIR}\" CASMS_PROVISION_TARGET_ENV=demo CASMS_PROVISION_CONFIRMATION=PROVISION_CLEAN_CORE_DEMO bash \"${APP_DIR}/scripts/provision-clean-core.sh\" --mode=stage-candidate --dump-file=\"${DUMP_FILE}\" --manifest=\"${MANIFEST_FILE}\"",
+          "    ;;",
           "  init|resume)",
           "    test -f \"${APP_DIR}/scripts/preserve-legacy-checkpoint.sh\" && test -f \"${APP_DIR}/scripts/deploy.sh\"",
           "    sudo -u ubuntu env CASMS_CHECKPOINT_DIR=\"${CHECKPOINT_DIR}\" bash \"${APP_DIR}/scripts/preserve-legacy-checkpoint.sh\"",
-          "    sudo -u ubuntu env CASMS_CHECKPOINT_DIR=\"${CHECKPOINT_DIR}\" CASMS_PROVISION_TARGET_ENV=demo CASMS_PROVISION_CONFIRMATION=PROVISION_CLEAN_CORE_DEMO bash \"${APP_DIR}/scripts/provision-clean-core.sh\" --mode=\"${MODE}\" --db-name=casms_be01a_data03_demo --dump-file=\"${DUMP_FILE}\" --manifest=\"${MANIFEST_FILE}\"",
+          "    sudo -u ubuntu env CASMS_CHECKPOINT_DIR=\"${CHECKPOINT_DIR}\" CASMS_PROVISION_TARGET_ENV=demo CASMS_PROVISION_CONFIRMATION=PROVISION_CLEAN_CORE_DEMO bash \"${APP_DIR}/scripts/provision-clean-core.sh\" --mode=\"${MODE}\" --dump-file=\"${DUMP_FILE}\" --manifest=\"${MANIFEST_FILE}\"",
           "    sudo -u ubuntu env CASMS_CHECKPOINT_DIR=\"${CHECKPOINT_DIR}\" bash \"${APP_DIR}/scripts/deploy.sh\"",
           "    ;;",
           "  *)",

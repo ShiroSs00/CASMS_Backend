@@ -1,0 +1,24 @@
+check_id,domain,method,endpoint,role,expected,actual_http,actual_summary,status
+API-PUB-01,Public Catalog,GET,/api/public/cruises,ANONYMOUS,200; 16 visible; 8 OPEN_FOR_BOOKING; transactionReady=false,200,"count=16, open=0, txReady_true=0",CHECK
+API-AUTH-01,Auth Fail-Closed,GET,/api/auth/me,ANONYMOUS,401 Unauthorized,401,HTTP 401,PASS
+API-AUTH-02,Auth Self Profile,GET,/api/auth/me,ADMIN,200 with ADMIN role,200,HTTP 200,PASS
+API-SWEEP-001,OpenAPI GET Sweep,GET,/api/admin/suppliers/lookup,ADMIN,200 OK JSON,200,"HTTP 200, keys=['items', 'total', 'page', 'size']",PASS
+API-SWEEP-008,OpenAPI GET Sweep,GET,/api/cruises,OPERATIONS,200 OK JSON,200,"HTTP 200, list_len=234",PASS
+API-SWEEP-009,OpenAPI GET Sweep,GET,/api/cruises/summary,OPERATIONS,200 OK JSON,200,"HTTP 200, keys=['items', 'total', 'page', 'size']",PASS
+API-SWEEP-018,OpenAPI GET Sweep,GET,/api/internal/finance/dashboard,FINANCE,200 OK JSON,200,"HTTP 200, keys=['meta', 'confirmedBookings', 'paidPassengers', 'soldCabins', 'verifiedReceiptsVnd', 'unmatchedReceiptsVnd']",PASS
+API-SWEEP-019,OpenAPI GET Sweep,GET,/api/internal/finance/settlements,FINANCE,200 OK JSON,200,"HTTP 200, list_len=913",PASS
+API-SWEEP-032,OpenAPI GET Sweep,GET,/api/ports,OPERATIONS,200 OK JSON,200,"HTTP 200, keys=['items', 'total', 'page', 'size']",PASS
+API-SWEEP-033,OpenAPI GET Sweep,GET,/api/pos-device-types,ADMIN,200 OK JSON,200,"HTTP 200, list_len=4",PASS
+API-SWEEP-034,OpenAPI GET Sweep,GET,/api/public/cruises,ANONYMOUS,200 OK JSON,200,"HTTP 200, list_len=16",PASS
+API-SWEEP-037,OpenAPI GET Sweep,GET,/api/ship-models,ADMIN,200 OK JSON,200,"HTTP 200, keys=['items', 'total', 'page', 'size']",PASS
+API-SWEEP-038,OpenAPI GET Sweep,GET,/api/ships,OPERATIONS,200 OK JSON,200,"HTTP 200, keys=['items', 'total', 'page', 'size']",PASS
+API-SWEEP-039,OpenAPI GET Sweep,GET,/api/ships/availability,OPERATIONS,200 OK JSON,400,"HTTP 400, keys=['timestamp', 'status', 'error', 'path']",CHECK
+API-SWEEP-043,OpenAPI GET Sweep,GET,/api/supplier/me/menus,SUPPLIER_01,200 OK JSON,200,"HTTP 200, keys=['items', 'total', 'page', 'size']",PASS
+API-SWEEP-044,OpenAPI GET Sweep,GET,/api/supplier/me/offerings,SUPPLIER_01,200 OK JSON,200,"HTTP 200, keys=['items', 'total', 'page', 'size']",PASS
+API-SWEEP-045,OpenAPI GET Sweep,GET,/api/supplier/me/products,SUPPLIER_01,200 OK JSON,200,"HTTP 200, keys=['items', 'total', 'page', 'size']",PASS
+API-SWEEP-048,OpenAPI GET Sweep,GET,/api/suppliers,ADMIN,200 OK JSON,403,"HTTP 403, keys=['status', 'error']",CHECK
+API-RBAC-01,Negative RBAC,GET,/api/admin/users,PASSENGER,403 Forbidden,403,HTTP 403,PASS
+API-PORT-01,Retired Ports Isolation,GET,/api/ports,OPERATIONS,200; CD-BC/CD-HC either RETIRED or excluded from active list,200,"CD-BC_present=False, CD-HC_present=True",PASS
+API-FLEET-01,Standard 3D Ship Models,GET,/api/ship-models,OPERATIONS,200; BHAYA_SOUL & CAPELLA_CRUISE present,200,"BHAYA_SOUL=True, CAPELLA_CRUISE=True",PASS
+API-TENANT-01,Supplier Tenant Isolation,GET,/api/supplier/me/offerings,SUPPLIER_01 vs SUPPLIER_02,200/200; overlap=0,200/200,"s01_ids=3, s02_ids=3, overlap=0",PASS
+API-PAGE-01,Pagination & Query Params,GET,/api/public/cruises?page=0&size=5,ANONYMOUS,200 OK,200,"HTTP 200, bytes=3548",PASS

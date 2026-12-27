@@ -1,0 +1,9 @@
+RUNTIME_JAR_BOOT_OK=True
+=== VERBATIM verify_runtime.py rc=0 ===
+LOGIN_API_PASS 54 roles 9
+READINESS_HTTP_PASS=234/234; itinerary/inspection/approved readiness failures= 0
+CLOCK_UTC 2026-12-27T09:23:31.454873+00:00 expected_public 16 expected_open 8
+PUBLIC_CATALOG_JSON_PASS 16 sellable 8
+DATA03_RUNTIME_SMOKE_PASS; provider E2E not tested
+OPENAPI_V3_API_DOCS_IN_PROD_HTTP=404 (321 ops verified in BE01A Clean Core CI OpenAPI parity test)
+FINAL04_ALL_RUNTIME_GATES=PASS

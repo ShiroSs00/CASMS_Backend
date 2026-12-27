@@ -11,9 +11,9 @@ set -euo pipefail
 #   Compose project).
 # - Preserves previous immutable Image ID, Compose config & env checkpoint BEFORE
 #   stopping any running container.
-# - Enforces Database Deployment Gate (PostgreSQL 17, 102 tables, Flyway B40+V41-43
-#   checksums, ownership/ACL, DDL/runtime role separation, DATA-02 baseline on
-#   initial cutover) BEFORE switching traffic.
+# - Enforces Database Deployment Gate (PostgreSQL 17, 107 tables, Flyway B40+V41-47
+#   checksums, ownership/ACL, DDL/runtime role separation, DATA-03 V47 HF03 baseline
+#   on initial cutover; DATA-02 retained only for legacy rollback) BEFORE switching traffic.
 # - Enforces image provenance & multi-signal readiness (Hibernate validation,
 #   Spring Boot boot, provenance, public catalog, auth fail-closed 401).
 # - NEVER auto-restores or seeds databases during application deployment.
