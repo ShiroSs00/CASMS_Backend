@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.math.BigDecimal;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -11,6 +12,7 @@ import java.net.http.HttpResponse;
 import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.*;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.AfterEach;
@@ -63,6 +65,16 @@ class PostgresDashboardP0HandoffTest {
         String shipA = createShip(sm, verId, "Hai Van");
         String shipB = createShip(sm, verId, "Lam Hai");
 
+        // Provision 40 Standard cabins on shipA (capacity 80) before creating cMulti so cMulti can be approved & opened for sale
+        UUID stdType = UUID.fromString(expect("POST", "/api/cabin-types", admin,
+                Map.of("code", code("STD"), "name", "Standard", "minOccupancy", 1, "maxOccupancy", 2), 201).path("id").asText());
+        for (int i = 1; i <= 40; i++) {
+            expect("POST", "/api/ships/" + shipA + "/cabins", sm,
+                    Map.of("cabinTypeId", stdType.toString(), "deckCode", "D1", "code", String.format("A%02d", i)), 201);
+        }
+        UUID areaA = jdbc.queryForObject("SELECT id FROM casms_core.ship_area WHERE ship_id = ? LIMIT 1",
+                UUID.class, UUID.fromString(shipA));
+
         // Seed published itinerary template via canonical test helper
         var tplRef = P03TestTemplateHelper.seedSingleStopTemplate(jdbc, ops.id());
 
@@ -114,31 +126,99 @@ class PostgresDashboardP0HandoffTest {
         var winEmpty = expect("GET", "/api/dashboards/operations?windowFrom=2025-01-01T00:00:00Z&windowToExclusive=2025-01-02T00:00:00Z", ops, null, 200);
         assertThat(cruiseIds(winEmpty)).isEmpty();
 
-        // AS-IS sale/open checks on an APPROVED cruise: NOT_OPEN -> OPEN, SUSPENDED -> OPEN, CLOSED -> OPEN, and after saleCloseAt
+        // Complete planning & formally approve cMulti so we test real /sale/open AS-IS behavior & readiness parity
         clock.setFixed(Instant.parse("2026-12-20T00:00:00Z"));
-        jdbc.update("""
-                UPDATE casms_core.cruise
-                SET status = 'APPROVED', submitted_by = ?, submitted_at = now(), approved_by = ?, approved_at = now()
-                WHERE id = ?
-                """, cm.id(), ops.id(), cMulti);
-        long rev = expect("GET", "/api/cruises/" + cMulti, ops, null, 200).path("revision").asLong();
-        var opened1 = expect("POST", "/api/cruises/" + cMulti + "/sale/open", ops,
-                Map.of("revision", rev, "reason", "open from NOT_OPEN"), 200);
-        assertThat(opened1.path("saleControl").asText()).isEqualTo("OPEN");
+        UUID portId = UUID.randomUUID();
+        jdbc.update("INSERT INTO casms_core.port(id,code,name,country_code,created_by) VALUES (?,?,?,?,?)",
+                portId, code("PD"), "Ha Long", "VN", ops.id());
+        expect("PUT", "/api/cruises/" + cMulti + "/ports", cm, List.of(
+                Map.of("seq", 1, "portId", portId.toString(), "arrivalAt", "2026-12-26T02:00:00Z",
+                        "departureAt", "2026-12-28T04:00:00Z", "shipPortFeeVnd", 10_000_000L)), 200);
+        expect("PUT", "/api/cruises/" + cMulti + "/cabin-prices", cm,
+                Map.of("cabinTypeId", stdType.toString(), "roomPriceVnd", 2_500_000L), 200);
 
+        LocalDate vf = LocalDate.of(2026, 1, 1);
+        LocalDate vt = LocalDate.of(2027, 12, 31);
+        LocalDate signed = LocalDate.of(2025, 12, 1);
+        UUID crewSup = jdbc.queryForObject("INSERT INTO casms_core.supplier(name,kind,status) VALUES ('DashP0 Crew','CREW','ACTIVE') RETURNING id", UUID.class);
+        jdbc.update("INSERT INTO casms_core.supplier_capability(supplier_id,capability) VALUES (?,'SHIP_CREW'),(?,'HOUSEKEEPING_CREW')", crewSup, crewSup);
+        var cc = expect("POST", "/api/suppliers/" + crewSup + "/contracts", asm, Map.of(
+                "code", code("CCD"), "validFrom", vf.toString(), "validTo", vt.toString(),
+                "signedOn", signed.toString(), "documentRef", "c.pdf", "terms", "t"), 201);
+        String ccPath = "/api/suppliers/" + crewSup + "/contracts/" + cc.path("id").asText();
+        var ccSub = expect("POST", ccPath + "/submit", asm, Map.of("revision", cc.path("revision").asLong()), 200);
+        expect("POST", ccPath + "/approve", finance, Map.of("revision", ccSub.path("revision").asLong()), 200);
+        var t1 = expect("POST", "/api/suppliers/" + crewSup + "/teams", asm, Map.of(
+                "contractId", cc.path("id").asText(), "code", code("TD1"), "name", "Crew",
+                "teamType", "SHIP_CREW", "headcount", 10, "pricePerDayVnd", 5_000_000L), 201);
+        expect("POST", "/api/suppliers/" + crewSup + "/teams/" + t1.path("id").asText() + "/approve", asm, Map.of("revision", t1.path("revision").asLong()), 200);
+        var t2 = expect("POST", "/api/suppliers/" + crewSup + "/teams", asm, Map.of(
+                "contractId", cc.path("id").asText(), "code", code("TD2"), "name", "HK",
+                "teamType", "HOUSEKEEPING_CREW", "headcount", 8, "pricePerDayVnd", 3_000_000L), 201);
+        expect("POST", "/api/suppliers/" + crewSup + "/teams/" + t2.path("id").asText() + "/approve", asm, Map.of("revision", t2.path("revision").asLong()), 200);
+        expect("PUT", "/api/cruises/" + cMulti + "/teams", cm, Map.of(
+                "teamRole", "SHIP_CREW", "supplierTeamId", t1.path("id").asText(), "contractId", cc.path("id").asText()), 200);
+        expect("PUT", "/api/cruises/" + cMulti + "/teams", cm, Map.of(
+                "teamRole", "HOUSEKEEPING_CREW", "supplierTeamId", t2.path("id").asText(), "contractId", cc.path("id").asText()), 200);
+
+        UUID supAId = jdbc.queryForObject("INSERT INTO casms_core.supplier(name,kind,status) VALUES ('DashP0 Dining','SERVICE_ACTIVITY','ACTIVE') RETURNING id", UUID.class);
+        jdbc.update("INSERT INTO casms_core.supplier_capability(supplier_id,capability) VALUES (?,'ONBOARD_ACTIVITY')", supAId);
+        var supA = identity("SUPPLIER", supAId);
+        var scA = expect("POST", "/api/suppliers/" + supAId + "/contracts", asm, Map.of(
+                "code", code("SCD"), "validFrom", vf.toString(), "validTo", vt.toString(),
+                "signedOn", signed.toString(), "documentRef", "a.pdf", "terms", "t"), 201);
+        String scAPath = "/api/suppliers/" + supAId + "/contracts/" + scA.path("id").asText();
+        var scASub = expect("POST", scAPath + "/submit", asm, Map.of("revision", scA.path("revision").asLong()), 200);
+        expect("POST", scAPath + "/approve", finance, Map.of("revision", scASub.path("revision").asLong()), 200);
+        var offA = expect("POST", "/api/supplier/me/offerings", supA, Map.of(
+                "code", code("OFD"), "name", "Dining Buffet", "kind", "ACTIVITY",
+                "locationType", "ONBOARD", "capacity", 80, "durationMinutes", 90, "requiresReservation", true), 201);
+        var offAAct = expect("POST", "/api/supplier/me/offerings/" + offA.path("id").asText() + "/activate", supA, Map.of("revision", offA.path("revision").asLong()), 200);
+        var rateA = expect("POST", "/api/supplier/me/contracts/" + scA.path("id").asText() + "/rates", supA, Map.of(
+                "offeringId", offAAct.path("id").asText(), "priceVnd", 300_000L,
+                "commissionRate", new BigDecimal("0.20"), "effectiveFrom", vf.toString(), "effectiveTo", vt.toString()), 201);
+        expect("POST", scAPath + "/rates/" + rateA.path("id").asText() + "/approve", finance, Map.of("revision", rateA.path("revision").asLong()), 200);
+        var plcA = expect("POST", "/api/ships/" + shipA + "/offering-placements", asm, Map.of(
+                "offeringId", offAAct.path("id").asText(), "modelVersionId", verId, "shipAreaId", areaA.toString()), 201);
+        UUID coAId = UUID.fromString(expect("POST", "/api/cruises/" + cMulti + "/offerings", cm, Map.of(
+                "offeringId", offAAct.path("id").asText(), "placementId", plcA.path("id").asText(),
+                "rateId", rateA.path("id").asText()), 201).path("id").asText());
+        expect("POST", "/api/cruises/" + cMulti + "/offerings/" + coAId + "/windows", cm, Map.of(
+                "seq", 1, "startsAt", "2026-12-26T04:00:00Z", "endsAt", "2026-12-26T06:00:00Z", "capacity", 80), 201);
+        expect("POST", "/api/cruises/" + cMulti + "/packages", cm, Map.of(
+                "code", code("PKD"), "name", "Dash Package", "cruiseOfferingIds", List.of(coAId.toString())), 201);
+
+        long revSub = expect("GET", "/api/cruises/" + cMulti, cm, null, 200).path("revision").asLong();
+        var sub = expect("POST", "/api/cruises/" + cMulti + "/submit", cm, Map.of("revision", revSub, "reason", "ready"), 200);
+        var app = expect("POST", "/api/cruises/" + cMulti + "/approve", ops, Map.of("revision", sub.path("revision").asLong(), "reason", "ok"), 200);
+
+        // 1) Open from NOT_OPEN -> 200; dashboard & /readiness agree on saleState=OPEN, sellable=true, transactionReady=true!
+        var opened1 = expect("POST", "/api/cruises/" + cMulti + "/sale/open", ops,
+                Map.of("revision", app.path("revision").asLong(), "reason", "open from NOT_OPEN"), 200);
+        assertThat(opened1.path("saleControl").asText()).isEqualTo("OPEN");
+        JsonNode dashOpen = findCruise(
+                expect("GET", "/api/dashboards/operations?windowFrom=2026-12-26T17:00:00Z&windowToExclusive=2026-12-27T17:00:00Z", ops, null, 200),
+                cMulti.toString());
+        JsonNode readyOpen = expect("GET", "/api/cruises/" + cMulti + "/readiness", ops, null, 200);
+        assertThat(dashOpen.path("saleState").asText()).isEqualTo("OPEN").isEqualTo(readyOpen.path("saleState").asText());
+        assertThat(dashOpen.path("sellable").asBoolean()).isTrue().isEqualTo(readyOpen.path("sellable").asBoolean());
+        assertThat(dashOpen.path("transactionReady").asBoolean()).isEqualTo(readyOpen.path("transactionReady").asBoolean());
+
+        // 2) Suspend -> Open -> 200
         var suspended = expect("POST", "/api/cruises/" + cMulti + "/sale/suspend", ops,
                 Map.of("revision", opened1.path("revision").asLong(), "reason", "suspend"), 200);
         var reopenedFromSuspended = expect("POST", "/api/cruises/" + cMulti + "/sale/open", ops,
                 Map.of("revision", suspended.path("revision").asLong(), "reason", "reopen from SUSPENDED"), 200);
         assertThat(reopenedFromSuspended.path("saleControl").asText()).isEqualTo("OPEN");
 
+        // 3) Close -> Open -> 200 (AS-IS behavior)
         var closed = expect("POST", "/api/cruises/" + cMulti + "/sale/close", ops,
                 Map.of("revision", reopenedFromSuspended.path("revision").asLong(), "reason", "close"), 200);
         var reopenedFromClosed = expect("POST", "/api/cruises/" + cMulti + "/sale/open", ops,
                 Map.of("revision", closed.path("revision").asLong(), "reason", "AS-IS reopen from CLOSED"), 200);
         assertThat(reopenedFromClosed.path("saleControl").asText()).isEqualTo("OPEN");
 
-        // Advance clock past saleCloseAt (2026-12-24): AS-IS /sale/open still returns 200, while dashboard & readiness agree on saleState=CLOSED
+        // 4) Advance clock past saleCloseAt (2026-12-24): AS-IS /sale/open still returns 200, while dashboard & readiness agree on saleState=CLOSED
         clock.setFixed(Instant.parse("2026-12-27T03:00:00Z"));
         var closed2 = expect("POST", "/api/cruises/" + cMulti + "/sale/close", ops,
                 Map.of("revision", reopenedFromClosed.path("revision").asLong(), "reason", "close before after-close test"), 200);
@@ -312,13 +392,17 @@ class PostgresDashboardP0HandoffTest {
     }
 
     private Identity identity(String role) throws Exception {
+        return identity(role, null);
+    }
+
+    private Identity identity(String role, UUID supplierId) throws Exception {
         UUID id = UUID.randomUUID();
         String u = role.toLowerCase(Locale.ROOT) + "." + id.toString().substring(0, 8);
         String hash = passwords.encode(PASSWORD);
         new TransactionTemplate(transactions).executeWithoutResult(tx -> jdbc.update("""
-                INSERT INTO casms_core.app_user(id, username, password_hash, role, status)
-                VALUES (?, ?, ?, ?, 'ACTIVE')
-                """, id, u, hash, role));
+                INSERT INTO casms_core.app_user(id, username, password_hash, role, status, supplier_id)
+                VALUES (?, ?, ?, ?, 'ACTIVE', ?)
+                """, id, u, hash, role, supplierId));
         String token = expect("POST", "/api/auth/login", null, Map.of("username", u, "password", PASSWORD), 200)
                 .path("accessToken").asText();
         return new Identity(id, u, token);
