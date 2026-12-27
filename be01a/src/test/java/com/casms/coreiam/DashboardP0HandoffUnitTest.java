@@ -100,11 +100,11 @@ class DashboardP0HandoffUnitTest {
 
         when(jdbc.queryForList(contains("FROM casms_core.cruise c"), any(Object[].class))).thenReturn(cruiseRows);
         when(jdbc.queryForList(contains("FROM casms_core.cruise_manager cm"), any(Object[].class))).thenReturn(List.of(
-                Map.of("cruise_id", c1, "assignment_type", "CRUISE_MANAGER", "manager_user_id", ownerId, "username", "cruise.north"),
-                Map.of("cruise_id", c1, "assignment_type", "ACTIVITY_SERVICE_MANAGER", "manager_user_id", asmId, "username", "service.north"),
-                Map.of("cruise_id", c1, "assignment_type", "STAFF_MANAGER", "manager_user_id", staffId, "username", "staff.north"),
-                Map.of("cruise_id", c2, "assignment_type", "CRUISE_MANAGER", "manager_user_id", ownerId, "username", "cruise.north"),
-                Map.of("cruise_id", c2, "assignment_type", "ACTIVITY_SERVICE_MANAGER", "manager_user_id", asmId, "username", "service.north")
+                Map.of("cruise_id", c1, "assignment_type", "CRUISE_MANAGER", "manager_user_id", ownerId, "username", "cruise.north", "user_status", "ACTIVE", "user_role", "CRUISE_MANAGER"),
+                Map.of("cruise_id", c1, "assignment_type", "ACTIVITY_SERVICE_MANAGER", "manager_user_id", asmId, "username", "service.north", "user_status", "ACTIVE", "user_role", "ACTIVITY_SERVICE_MANAGER"),
+                Map.of("cruise_id", c1, "assignment_type", "STAFF_MANAGER", "manager_user_id", staffId, "username", "staff.north", "user_status", "ACTIVE", "user_role", "STAFF_MANAGER"),
+                Map.of("cruise_id", c2, "assignment_type", "CRUISE_MANAGER", "manager_user_id", ownerId, "username", "cruise.north", "user_status", "ACTIVE", "user_role", "CRUISE_MANAGER"),
+                Map.of("cruise_id", c2, "assignment_type", "ACTIVITY_SERVICE_MANAGER", "manager_user_id", asmId, "username", "service.north", "user_status", "ACTIVE", "user_role", "ACTIVITY_SERVICE_MANAGER")
         ));
         when(jdbc.queryForList(contains("FROM casms_core.ship_inspection"), any(Object[].class))).thenReturn(List.of(
                 Map.of("cruise_id", c1, "status", "READY"),
@@ -112,8 +112,8 @@ class DashboardP0HandoffUnitTest {
         ));
         when(jdbc.queryForList(contains("FROM casms_core.offline_event_inbox"), any(Object[].class))).thenReturn(List.of());
         when(jdbc.queryForList(contains("FROM casms_core.cruise_cabin cc"), any(Object[].class))).thenReturn(List.of(
-                Map.of("cruise_id", c1, "total_types", 2, "priced_types", 2, "min_avail_occ", 1),
-                Map.of("cruise_id", c2, "total_types", 2, "priced_types", 2, "min_avail_occ", 1)
+                Map.of("cruise_id", c1, "total_types", 2, "priced_types", 2, "total_cabin_cap", 120, "min_avail_occ", 1),
+                Map.of("cruise_id", c2, "total_types", 2, "priced_types", 2, "total_cabin_cap", 100, "min_avail_occ", 1)
         ));
         when(jdbc.queryForList(contains("FROM casms_core.cruise_team"), any(Object[].class))).thenReturn(List.of(
                 Map.of("cruise_id", c1, "cnt", 2),
@@ -125,11 +125,16 @@ class DashboardP0HandoffUnitTest {
         ));
         when(jdbc.queryForList(contains("sum(passenger_count)"), any(Object[].class))).thenReturn(List.of());
         when(jdbc.queryForList(contains("FROM casms_core.cruise_review_event"), any(Object[].class))).thenReturn(List.of());
-        // Only c1 has an active service package; c2 has none -> transactionReady=false with reason NO_FEASIBLE_SERVICE_PACKAGE
+        UUID pkg1 = UUID.randomUUID();
+        UUID pkg2 = UUID.randomUUID();
+        // Both c1 & c2 have active packages, but c2's shared offering has 0 remaining capacity -> NO_FEASIBLE_SERVICE_PACKAGE
         when(jdbc.queryForList(contains("SELECT id, cruise_id FROM casms_core.service_package"), any(Object[].class))).thenReturn(List.of(
-                Map.of("id", UUID.randomUUID(), "cruise_id", c1)
+                Map.of("id", pkg1, "cruise_id", c1),
+                Map.of("id", pkg2, "cruise_id", c2)
         ));
-        when(jdbc.queryForList(contains("FROM casms_core.service_package sp"), any(Object[].class))).thenReturn(List.of());
+        when(jdbc.queryForList(contains("FROM casms_core.service_package sp"), any(Object[].class))).thenReturn(List.of(
+                Map.of("pkg_id", pkg2, "min_rem", 0)
+        ));
 
         var res = service.operationsDashboard(ops, null, null, wFrom, wToEx, null, null, null, null, null);
 
@@ -163,6 +168,41 @@ class DashboardP0HandoffUnitTest {
                 any(Object[].class));
         assertThat(mockingDetails(jdbc).getInvocations().stream()
                 .filter(inv -> "queryForList".equals(inv.getMethod().getName())).count()).isEqualTo(11L);
+    }
+
+    @Test
+    void p02_operationsDashboardExecutesConstant11SqlQueriesFor1Vs20Cruises() {
+        Instant wFrom = Instant.parse("2026-12-26T17:00:00Z");
+        Instant wToEx = Instant.parse("2026-12-27T17:00:00Z");
+        UUID shipId = UUID.randomUUID();
+
+        // Measure SQL count for 1 cruise
+        when(jdbc.queryForList(contains("FROM casms_core.cruise c"), any(Object[].class)))
+                .thenReturn(List.of(cruiseRow(UUID.randomUUID(), "OV-01", "Cruise 1", "APPROVED", "OPEN",
+                        Instant.parse("2026-12-26T02:00:00Z"), Instant.parse("2026-12-28T04:00:00Z"),
+                        Instant.parse("2026-12-01T00:00:00Z"), Instant.parse("2026-12-28T00:00:00Z"),
+                        80, shipId, "OCV-01", "Hải Vân")));
+        service.operationsDashboard(ops, null, null, wFrom, wToEx, null, null, null, null, null);
+        long sqlCountFor1 = mockingDetails(jdbc).getInvocations().stream()
+                .filter(inv -> "queryForList".equals(inv.getMethod().getName())).count();
+
+        // Reset invocations and measure SQL count for 20 cruises
+        clearInvocations(jdbc);
+        List<Map<String, Object>> twenty = new ArrayList<>();
+        for (int i = 1; i <= 20; i++) {
+            twenty.add(cruiseRow(UUID.randomUUID(), "OV-" + i, "Cruise " + i, "APPROVED", "OPEN",
+                    Instant.parse("2026-12-26T02:00:00Z"), Instant.parse("2026-12-28T04:00:00Z"),
+                    Instant.parse("2026-12-01T00:00:00Z"), Instant.parse("2026-12-28T00:00:00Z"),
+                    80, shipId, "OCV-01", "Hải Vân"));
+        }
+        when(jdbc.queryForList(contains("FROM casms_core.cruise c"), any(Object[].class))).thenReturn(twenty);
+        var res20 = service.operationsDashboard(ops, null, null, wFrom, wToEx, null, null, null, null, null);
+        long sqlCountFor20 = mockingDetails(jdbc).getInvocations().stream()
+                .filter(inv -> "queryForList".equals(inv.getMethod().getName())).count();
+
+        assertThat(res20.cruises()).hasSize(20);
+        assertThat(sqlCountFor1).isEqualTo(11L);
+        assertThat(sqlCountFor20).isEqualTo(11L);
     }
 
     @Test
@@ -220,6 +260,9 @@ class DashboardP0HandoffUnitTest {
         assertThat(page.totalContributionVnd()).isEqualTo(2_500_000L);
         assertThat(page.items()).hasSize(1);
         assertThat(page.items().get(0).contributionVnd()).isEqualTo(500_000L);
+        verify(jdbc, atLeastOnce()).queryForList(
+                argThat((String s) -> s.contains(" WHERE pr.exception_type IN ") && !s.contains("WHEREpr.")),
+                any(Object[].class));
     }
 
     private static Map<String, Object> cruiseRow(UUID id, String code, String title, String status, String saleControl,
@@ -239,6 +282,9 @@ class DashboardP0HandoffUnitTest {
         m.put("ship_id", shipId);
         m.put("ship_code", shipCode);
         m.put("ship_name", shipName);
+        m.put("ship_status", "ACTIVE");
+        m.put("ship_operating_capacity", Math.max(maxPax, 120));
+        m.put("has_active_ship_mgr", true);
         return m;
     }
 }

@@ -1464,7 +1464,12 @@ class ReportingSettlementService {
         StringBuilder sql = new StringBuilder("""
                 SELECT c.id, c.code, c.title, c.status, c.sale_control, c.departure_at, c.return_at,
                        c.sale_open_at, c.sale_close_at, c.max_passengers,
-                       c.ship_id, s.code AS ship_code, s.name AS ship_name
+                       c.ship_id, s.code AS ship_code, s.name AS ship_name,
+                       s.status AS ship_status, s.operating_capacity AS ship_operating_capacity,
+                       EXISTS (
+                           SELECT 1 FROM casms_core.ship_manager_assignment sma
+                           WHERE sma.ship_id = c.ship_id AND sma.assignment_status = 'ACTIVE'
+                       ) AS has_active_ship_mgr
                 FROM casms_core.cruise c
                 JOIN casms_core.ship s ON s.id = c.ship_id
                 WHERE 1=1
@@ -1520,13 +1525,15 @@ class ReportingSettlementService {
         Map<UUID, String> ownerNameByCruise = new HashMap<>();
         Map<UUID, UUID> asmIdByCruise = new HashMap<>();
         Map<UUID, String> asmNameByCruise = new HashMap<>();
+        Map<UUID, Integer> activeValidAsmCountByCruise = new HashMap<>();
         Map<UUID, UUID> staffIdByCruise = new HashMap<>();
         Map<UUID, String> staffNameByCruise = new HashMap<>();
         for (var r : store.jdbc.queryForList("""
-                SELECT cm.cruise_id, cm.assignment_type, cm.manager_user_id, u.username
+                SELECT cm.cruise_id, cm.assignment_type, cm.manager_user_id,
+                       u.username, u.status AS user_status, u.role AS user_role
                 FROM casms_core.cruise_manager cm
                 JOIN casms_core.app_user u ON u.id = cm.manager_user_id
-                WHERE cm.cruise_id IN (""" + inClause + ") AND cm.active = true ORDER BY cm.assigned_at DESC", cidParams)) {
+                WHERE cm.cruise_id IN (""" + inClause + ") AND cm.active = true ORDER BY cm.assigned_at DESC, cm.id DESC", cidParams)) {
             UUID cid = uuid(r, "cruise_id");
             String atype = string(r, "assignment_type");
             UUID uid = uuid(r, "manager_user_id");
@@ -1537,6 +1544,10 @@ class ReportingSettlementService {
             } else if ("ACTIVITY_SERVICE_MANAGER".equals(atype)) {
                 asmIdByCruise.putIfAbsent(cid, uid);
                 asmNameByCruise.putIfAbsent(cid, uname);
+                if ("ACTIVE".equals(string(r, "user_status"))
+                        && "ACTIVITY_SERVICE_MANAGER".equals(string(r, "user_role"))) {
+                    activeValidAsmCountByCruise.merge(cid, 1, Integer::sum);
+                }
             } else if ("STAFF_MANAGER".equals(atype)) {
                 staffIdByCruise.putIfAbsent(cid, uid);
                 staffNameByCruise.putIfAbsent(cid, uname);
@@ -1560,14 +1571,16 @@ class ReportingSettlementService {
             reviewsByCruise.put(uuid(r, "cruise_id"), intVal(r, "cnt"));
         }
 
-        // 4. Cabin types total vs priced + min available cabin occupancy
+        // 4. Cabin types total vs priced + total cabin capacity + min available cabin occupancy
         Map<UUID, Integer> cabinTypesTotalMap = new HashMap<>();
         Map<UUID, Integer> cabinTypesPricedMap = new HashMap<>();
+        Map<UUID, Integer> totalCabinCapMap = new HashMap<>();
         Map<UUID, Integer> minAvailOccMap = new HashMap<>();
         for (var r : store.jdbc.queryForList("""
                 SELECT cc.cruise_id,
                        count(DISTINCT cc.cabin_type_id)::int AS total_types,
                        count(DISTINCT CASE WHEN cp.room_price_vnd > 0 THEN cc.cabin_type_id END)::int AS priced_types,
+                       coalesce(sum(cc.max_occupancy), 0)::int AS total_cabin_cap,
                        min(CASE WHEN NOT EXISTS (
                            SELECT 1 FROM casms_core.booking_room br
                            WHERE br.cruise_cabin_id = cc.id AND br.allocation_status IN ('HELD','CONFIRMED')
@@ -1579,6 +1592,7 @@ class ReportingSettlementService {
             UUID cid = uuid(r, "cruise_id");
             cabinTypesTotalMap.put(cid, intVal(r, "total_types"));
             cabinTypesPricedMap.put(cid, intVal(r, "priced_types"));
+            totalCabinCapMap.put(cid, intVal(r, "total_cabin_cap"));
             if (r.get("min_avail_occ") != null) {
                 minAvailOccMap.put(cid, intVal(r, "min_avail_occ"));
             }
@@ -1695,8 +1709,26 @@ class ReportingSettlementService {
                 saleState = "OPEN";
             }
 
-            boolean planningReady = hasAsm && cabinTypesTotal > 0 && cabinTypesPriced >= cabinTypesTotal
-                    && teamRolesMap.getOrDefault(cid, 0) >= 2 && portsMap.getOrDefault(cid, 0) > 0;
+            int cruiseMax = intVal(r, "max_passengers");
+            boolean shipActive = "ACTIVE".equals(string(r, "ship_status"));
+            int shipOpCap = r.get("ship_operating_capacity") == null ? cruiseMax : intVal(r, "ship_operating_capacity");
+            boolean hasActiveShipMgr = !Boolean.FALSE.equals(r.get("has_active_ship_mgr"));
+            int validAsmCount = activeValidAsmCountByCruise.getOrDefault(cid, 0);
+            int totalCabinCap = totalCabinCapMap.getOrDefault(cid, 0);
+            List<UUID> activePkgs = activePackagesByCruise.getOrDefault(cid, List.of());
+            boolean hasInspectionScaffold = inspByCruise.containsKey(cid);
+
+            // Parity with CruisePlanningService.evaluateReadiness() for APPROVED cruises
+            boolean planningReady = shipActive
+                    && cruiseMax <= shipOpCap
+                    && hasActiveShipMgr
+                    && validAsmCount == 1
+                    && totalCabinCap > 0 && cruiseMax <= totalCabinCap
+                    && cabinTypesTotal > 0 && cabinTypesPriced >= cabinTypesTotal
+                    && teamRolesMap.getOrDefault(cid, 0) >= 2
+                    && portsMap.getOrDefault(cid, 0) > 0
+                    && !activePkgs.isEmpty()
+                    && hasInspectionScaffold;
             boolean sellable = "APPROVED".equals(st) && planningReady && "OPEN".equals(saleState);
 
             boolean txReady = false;
@@ -1710,15 +1742,13 @@ class ReportingSettlementService {
             } else if (!payInfra) {
                 txReason = "PAYMENT_INFRASTRUCTURE_UNAVAILABLE";
             } else {
-                int cruiseMax = intVal(r, "max_passengers");
                 int remPax = cruiseMax - activePaxMap.getOrDefault(cid, 0);
                 Integer minOcc = minAvailOccMap.get(cid);
                 if (minOcc == null || remPax < minOcc) {
                     txReason = "NO_AVAILABLE_CABIN_OR_CAPACITY";
                 } else {
-                    List<UUID> pkgs = activePackagesByCruise.getOrDefault(cid, List.of());
                     boolean feasiblePkg = false;
-                    for (UUID pid : pkgs) {
+                    for (UUID pid : activePkgs) {
                         Integer minRem = pkgMinRemainingCap.get(pid);
                         if (minRem == null || minRem >= minOcc) {
                             feasiblePkg = true;

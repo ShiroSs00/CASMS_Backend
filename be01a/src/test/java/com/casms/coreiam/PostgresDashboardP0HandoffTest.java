@@ -96,15 +96,58 @@ class PostgresDashboardP0HandoffTest {
         assertThat(winIds).doesNotContain(cEndsAtStart.toString());
         assertThat(winIds).doesNotContain(cStartsAtEnd.toString());
 
-        // Verify P0-2 enriched fields on cMulti
+        // Verify P0-2 enriched fields on cMulti & parity with GET /api/cruises/{id}/readiness
         JsonNode cMultiNode = findCruise(win, cMulti.toString());
+        JsonNode readiness = expect("GET", "/api/cruises/" + cMulti + "/readiness", ops, null, 200);
         assertThat(cMultiNode.path("shipName").asText()).contains("Hai Van");
         assertThat(cMultiNode.path("planningOwnerName").asText()).isEqualTo(cm.username());
         assertThat(cMultiNode.path("asmName").asText()).isEqualTo(asm.username());
         assertThat(cMultiNode.path("staffManagerName").asText()).isEqualTo(staff.username());
-        assertThat(cMultiNode.path("saleState").asText()).isEqualTo("NOT_YET_OPEN");
-        assertThat(cMultiNode.path("transactionReady").asBoolean()).isFalse();
+        assertThat(cMultiNode.path("saleState").asText()).isEqualTo(readiness.path("saleState").asText());
+        assertThat(cMultiNode.path("sellable").asBoolean()).isEqualTo(readiness.path("sellable").asBoolean());
+        assertThat(cMultiNode.path("transactionReady").asBoolean()).isEqualTo(readiness.path("transactionReady").asBoolean());
         assertThat(cMultiNode.path("transactionNotReadyReason").asText()).isEqualTo("CRUISE_NOT_APPROVED");
+
+        // Filtering by planningOwnerId + empty window
+        var winOwner = expect("GET", "/api/dashboards/operations?windowFrom=2026-12-26T17:00:00Z&windowToExclusive=2026-12-27T17:00:00Z&planningOwnerId=" + cm.id(), ops, null, 200);
+        assertThat(cruiseIds(winOwner)).contains(cMulti.toString());
+        var winEmpty = expect("GET", "/api/dashboards/operations?windowFrom=2025-01-01T00:00:00Z&windowToExclusive=2025-01-02T00:00:00Z", ops, null, 200);
+        assertThat(cruiseIds(winEmpty)).isEmpty();
+
+        // AS-IS sale/open checks on an APPROVED cruise: NOT_OPEN -> OPEN, SUSPENDED -> OPEN, CLOSED -> OPEN, and after saleCloseAt
+        clock.setFixed(Instant.parse("2026-12-20T00:00:00Z"));
+        jdbc.update("UPDATE casms_core.cruise SET status = 'APPROVED' WHERE id = ?", cMulti);
+        long rev = expect("GET", "/api/cruises/" + cMulti, ops, null, 200).path("revision").asLong();
+        var opened1 = expect("POST", "/api/cruises/" + cMulti + "/sale/open", ops,
+                Map.of("revision", rev, "reason", "open from NOT_OPEN"), 200);
+        assertThat(opened1.path("saleControl").asText()).isEqualTo("OPEN");
+
+        var suspended = expect("POST", "/api/cruises/" + cMulti + "/sale/suspend", ops,
+                Map.of("revision", opened1.path("revision").asLong(), "reason", "suspend"), 200);
+        var reopenedFromSuspended = expect("POST", "/api/cruises/" + cMulti + "/sale/open", ops,
+                Map.of("revision", suspended.path("revision").asLong(), "reason", "reopen from SUSPENDED"), 200);
+        assertThat(reopenedFromSuspended.path("saleControl").asText()).isEqualTo("OPEN");
+
+        var closed = expect("POST", "/api/cruises/" + cMulti + "/sale/close", ops,
+                Map.of("revision", reopenedFromSuspended.path("revision").asLong(), "reason", "close"), 200);
+        var reopenedFromClosed = expect("POST", "/api/cruises/" + cMulti + "/sale/open", ops,
+                Map.of("revision", closed.path("revision").asLong(), "reason", "AS-IS reopen from CLOSED"), 200);
+        assertThat(reopenedFromClosed.path("saleControl").asText()).isEqualTo("OPEN");
+
+        // Advance clock past saleCloseAt (2026-12-24): AS-IS /sale/open still returns 200, while dashboard & readiness agree on saleState=CLOSED
+        clock.setFixed(Instant.parse("2026-12-27T03:00:00Z"));
+        var closed2 = expect("POST", "/api/cruises/" + cMulti + "/sale/close", ops,
+                Map.of("revision", reopenedFromClosed.path("revision").asLong(), "reason", "close before after-close test"), 200);
+        var openAfterClose = expect("POST", "/api/cruises/" + cMulti + "/sale/open", ops,
+                Map.of("revision", closed2.path("revision").asLong(), "reason", "AS-IS open after saleCloseAt"), 200);
+        assertThat(openAfterClose.path("saleControl").asText()).isEqualTo("OPEN");
+        JsonNode dashAfterClose = findCruise(
+                expect("GET", "/api/dashboards/operations?windowFrom=2026-12-26T17:00:00Z&windowToExclusive=2026-12-27T17:00:00Z", ops, null, 200),
+                cMulti.toString());
+        JsonNode readyAfterClose = expect("GET", "/api/cruises/" + cMulti + "/readiness", ops, null, 200);
+        assertThat(dashAfterClose.path("saleState").asText()).isEqualTo("CLOSED").isEqualTo(readyAfterClose.path("saleState").asText());
+        assertThat(dashAfterClose.path("sellable").asBoolean()).isFalse().isEqualTo(readyAfterClose.path("sellable").asBoolean());
+        assertThat(dashAfterClose.path("transactionReady").asBoolean()).isFalse().isEqualTo(readyAfterClose.path("transactionReady").asBoolean());
 
         // Filtering by shipB excludes cMulti from list & counts
         var winShipB = expect("GET", "/api/dashboards/operations?windowFrom=2026-12-26T17:00:00Z&windowToExclusive=2026-12-27T17:00:00Z&shipId=" + shipB, ops, null, 200);
@@ -126,7 +169,7 @@ class PostgresDashboardP0HandoffTest {
     void p03_financeReconciliationsDrillDownMatchesDashboardTotalAcrossPages() throws Exception {
         clock.setFixed(Instant.parse("2026-12-27T03:00:00Z"));
         var finance = identity("FINANCE_OFFICER");
-        var ops = ops();
+        var opsNoCap = identity("OPERATIONS_MANAGER");
 
         // Seed 3 payment_reconciliation rows inside 2026-12-21..2026-12-26 VN:
         // 1) UNMATCHED 2,000,000 -> contributes 2,000,000 to unallocatedReceiptsVnd
@@ -171,14 +214,23 @@ class PostgresDashboardP0HandoffTest {
         }
         assertThat(summedContrib).isEqualTo(dashUnalloc);
 
-        // Verify underpaidAmountVnd & overpaymentExcessVnd match dashboard 1-to-1
+        // Verify underpaidAmountVnd, overpaymentExcessVnd, ALL, empty page, and cruiseId scope
         var overRes = expect("GET", "/api/internal/finance/reconciliations?metric=overpaymentExcessVnd&from=2026-12-21&to=2026-12-26", finance, null, 200);
         assertThat(overRes.path("totalContributionVnd").asLong()).isEqualTo(dashOverpay);
         var underRes = expect("GET", "/api/internal/finance/reconciliations?metric=underpaidAmountVnd&from=2026-12-21&to=2026-12-26", finance, null, 200);
         assertThat(underRes.path("totalContributionVnd").asLong()).isEqualTo(dashUnderpay);
+        var allRes = expect("GET", "/api/internal/finance/reconciliations?metric=ALL&from=2026-12-21&to=2026-12-26", finance, null, 200);
+        assertThat(allRes.path("totalElements").asLong()).isGreaterThanOrEqualTo(3L);
+        var emptyRes = expect("GET", "/api/internal/finance/reconciliations?metric=unallocatedReceiptsVnd&from=2025-01-01&to=2025-01-02", finance, null, 200);
+        assertThat(emptyRes.path("totalElements").asLong()).isZero();
+        assertThat(emptyRes.path("items")).isEmpty();
+        UUID randomCruise = UUID.randomUUID();
+        var cruiseScoped = expect("GET", "/api/internal/finance/reconciliations?metric=unallocatedReceiptsVnd&cruiseId=" + randomCruise, finance, null, 200);
+        assertThat(cruiseScoped.path("appliedScope").asText()).isEqualTo("CRUISE_SCOPED_BY_RECONCILIATION_CREATED_AT");
+        assertThat(cruiseScoped.path("totalElements").asLong()).isZero();
 
         // RBAC: non-FINANCE rejected with 403
-        expect("GET", "/api/internal/finance/reconciliations?metric=unallocatedReceiptsVnd", ops, null, 403);
+        expect("GET", "/api/internal/finance/reconciliations?metric=unallocatedReceiptsVnd", opsNoCap, null, 403);
     }
 
     private void seedReconciliation(String exType, long received, Long expected, Timestamp createdAt) {
