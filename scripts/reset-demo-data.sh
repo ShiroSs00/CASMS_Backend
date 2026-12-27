@@ -189,17 +189,25 @@ PYEOF
           local catalog_body auth_status db_pub_uuids db_sell_uuids
           catalog_body="$(curl -fsS "$catalog_url" 2>/dev/null || true)"
           auth_status="$(curl -s -w '\n%{http_code}' "$auth_me_url" 2>/dev/null | tail -n1 | tr -d '\r' || echo 000)"
-          db_pub_uuids="$(docker exec "$DB_CONTAINER" psql -U postgres -d "$expected_db" -tAc \
-            "SELECT id::text FROM casms_core.cruise WHERE status = 'APPROVED' AND departure_at > now() ORDER BY id;" 2>/dev/null | tr -d '\r' || true)"
-          db_sell_uuids="$(docker exec "$DB_CONTAINER" psql -U postgres -d "$expected_db" -tAc \
-            "SELECT id::text FROM casms_core.cruise WHERE status = 'APPROVED' AND departure_at > now() AND sale_control = 'OPEN' AND sale_open_at <= now() AND (sale_close_at IS NULL OR now() < sale_close_at) ORDER BY id;" 2>/dev/null | tr -d '\r' || true)"
           if [ -n "$catalog_body" ] && [ "$auth_status" = "401" ]; then
+            if ! db_pub_uuids="$(docker exec "$DB_CONTAINER" psql -v ON_ERROR_STOP=1 -U postgres -d "$expected_db" -tAc \
+              "SELECT id::text FROM casms_core.cruise WHERE status = 'APPROVED' AND departure_at > now() ORDER BY id;")"; then
+              echo "ERROR: SQL failure querying expected public cruise UUIDs from '${expected_db}'." >&2
+              return 1
+            fi
+            if ! db_sell_uuids="$(docker exec "$DB_CONTAINER" psql -v ON_ERROR_STOP=1 -U postgres -d "$expected_db" -tAc \
+              "SELECT id::text FROM casms_core.cruise WHERE status = 'APPROVED' AND departure_at > now() AND sale_control = 'OPEN' AND sale_open_at <= now() AND (sale_close_at IS NULL OR now() < sale_close_at) ORDER BY id;")"; then
+              echo "ERROR: SQL failure querying expected sellable cruise UUIDs from '${expected_db}'." >&2
+              return 1
+            fi
+            db_pub_uuids="$(printf '%s' "$db_pub_uuids" | tr -d '\r')"
+            db_sell_uuids="$(printf '%s' "$db_sell_uuids" | tr -d '\r')"
             if "$PYTHON_BIN" - "$catalog_body" "$db_pub_uuids" "$db_sell_uuids" <<'PYEOF'
 import json, sys
 data = json.loads(sys.argv[1])
 if isinstance(data, dict):
     data = data.get("content", data.get("items", []))
-if not isinstance(data, list) or len(data) == 0:
+if not isinstance(data, list):
     sys.exit(1)
 for c in data:
     if not isinstance(c, dict) or not c.get("id") or c.get("transactionReady") is not False:
@@ -210,10 +218,10 @@ db_pub = {x.strip() for x in sys.argv[2].splitlines() if x.strip()}
 db_sell = {x.strip() for x in sys.argv[3].splitlines() if x.strip()}
 api_pub = {str(c["id"]) for c in data}
 api_sell = {str(c["id"]) for c in data if c.get("sellable") is True}
-if db_pub and api_pub != db_pub:
+if api_pub != db_pub:
     sys.stderr.write(f"ERROR: Public cruise UUID set mismatch (api={len(api_pub)}, db={len(db_pub)}).\n")
     sys.exit(1)
-if db_pub and api_sell != db_sell:
+if api_sell != db_sell:
     sys.stderr.write(f"ERROR: Sellable cruise UUID set mismatch (api={len(api_sell)}, db={len(db_sell)}).\n")
     sys.exit(1)
 PYEOF
@@ -383,27 +391,8 @@ for secret_var in COREIAM_TOKEN_SECRET COREIAM_OFFLINE_SNAPSHOT_SIGNING_PRIVATE_
   fi
 done
 
-# Validate .env COREIAM_JDBC_URL (and optional SPRING_DATASOURCE_URL) strictly against casms-db:5432/CURRENT_DB
-"$PYTHON_BIN" - "${COREIAM_JDBC_URL:-}" "$CURRENT_DB" "${SPRING_DATASOURCE_URL:-}" "$EXPECTED_DB_HOST" "$EXPECTED_DB_PORT" <<'PYEOF'
-import sys
-from urllib.parse import urlparse
-jdbc, exp_db, sp_url, exp_host, exp_port = sys.argv[1:6]
-def parse_jdbc(val, label):
-    if not val or not val.startswith("jdbc:postgresql://"):
-        sys.stderr.write(f"ERROR: {label} missing or not a postgresql JDBC URL.\n")
-        sys.exit(1)
-    u = urlparse(val[len("jdbc:"):])
-    return u.hostname or "", str(u.port or 5432), (u.path or "").lstrip("/").split("/")[0]
-h, p, d = parse_jdbc(jdbc, ".env COREIAM_JDBC_URL")
-if (h, p, d) != (exp_host, exp_port, exp_db):
-    sys.stderr.write(f"ERROR: .env COREIAM_JDBC_URL mismatch (actual={h}:{p}/{d}, expected={exp_host}:{exp_port}/{exp_db}).\n")
-    sys.exit(1)
-if sp_url.strip():
-    sh, sp, sd = parse_jdbc(sp_url.strip(), ".env SPRING_DATASOURCE_URL")
-    if (sh, sp, sd) != (exp_host, exp_port, exp_db):
-        sys.stderr.write(f"ERROR: .env SPRING_DATASOURCE_URL conflicts with COREIAM_JDBC_URL ({sh}:{sp}/{sd}).\n")
-        sys.exit(1)
-PYEOF
+# Validate .env datasource contract via shared strict validator (same validator used post-boot)
+casms_validate_env_datasource_strict "$PYTHON_BIN" "$ENV_FILE" "$EXPECTED_DB_HOST" "$EXPECTED_DB_PORT"
 
 # Inspect running container JSON (ALWAYS mandatory — no production bypass) to prove
 # live container matches .env AND pin immutable image ID + image tag + compose snapshot
@@ -797,9 +786,11 @@ if [ "${CASMS_REQUIRE_AUTH_SMOKE:-false}" = "true" ] || [ "$HAS_ANY_SMOKE_CRED" 
   fi
   unset OPS_TOK FIN_TOK PAX_TOK
   AUTH_RBAC_FINANCE_3D_SMOKE="PASS"
+  ONLINE_ACCEPTANCE_STATUS="PASS"
   echo "OK: AUTH_RBAC_FINANCE_3D_SMOKE=PASS (Auth, RBAC 403, Finance dashboard+reconciliations & 3D GLB asset verified)"
 else
-  echo "INFO: AUTH_RBAC_FINANCE_3D_SMOKE=NOT_RUN_MISSING_CREDENTIALS (credentials not provided; NOT marked PASS)"
+  ONLINE_ACCEPTANCE_STATUS="PENDING_AUTH_RBAC_FINANCE_3D_SMOKE"
+  echo "INFO: AUTH_RBAC_FINANCE_3D_SMOKE=NOT_RUN_MISSING_CREDENTIALS; ONLINE_ACCEPTANCE_STATUS=PENDING_AUTH_RBAC_FINANCE_3D_SMOKE (NOT marked PASS)"
 fi
 
 # Record post-boot row count (scheduler may validly expire booking holds -> record delta separately)
@@ -835,6 +826,7 @@ BASELINE_DUMP_SHA256=${ACTUAL_SHA}
 PRISTINE_PRE_BOOT_ROWS=${PRISTINE_ROWS}
 POST_BOOT_RUNTIME_ROWS=${POST_BOOT_ROWS}
 AUTH_RBAC_FINANCE_3D_SMOKE=${AUTH_RBAC_FINANCE_3D_SMOKE}
+ONLINE_ACCEPTANCE_STATUS=${ONLINE_ACCEPTANCE_STATUS}
 EOF
 chmod 600 "$LEDGER_TMP"
 mv "$LEDGER_TMP" "$LEDGER_FILE"
@@ -843,7 +835,7 @@ test -s "$LEDGER_FILE"
 rm -f "$MAINTENANCE_FILE"
 MAINTENANCE_ACTIVE="false"
 
-echo "=== DEMO RESET COMPLETE ==="
+echo "=== DEMO RESET COMPLETE (ONLINE_ACCEPTANCE_STATUS=${ONLINE_ACCEPTANCE_STATUS}) ==="
 echo "Active DB: ${NEW_DB} (pristine pre-boot=${PRISTINE_ROWS}, post-boot=${POST_BOOT_ROWS})"
 echo "Previous DB retained for rollback: ${CURRENT_DB}"
 echo "Pre-reset backup: ${BACKUP_FILE} (sha256=${BACKUP_SHA})"

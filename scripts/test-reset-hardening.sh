@@ -293,6 +293,13 @@ JSON
         exit 0
       fi
       if [[ "$joined" == *"FROM casms_core.cruise WHERE status = 'APPROVED'"* ]]; then
+        if [ "${MOCK_UUID_SQL_FAIL:-0}" = "1" ] && [ "$(cat "${STATE_DIR}/compose_up_count")" -eq 1 ]; then
+          echo "ERROR: simulated SQL error querying cruise UUIDs" >&2
+          exit 1
+        fi
+        if [ "${MOCK_UUID_EMPTY_DB:-0}" = "1" ] && [ "$(cat "${STATE_DIR}/compose_up_count")" -eq 1 ]; then
+          exit 0
+        fi
         if [ "${MOCK_UUID_MISMATCH:-0}" = "1" ] && [ "$(cat "${STATE_DIR}/compose_up_count")" -eq 1 ]; then
           printf 'c1\nc2\n'
         else
@@ -524,9 +531,9 @@ fi
 ) >"$T18_LOG" 2>&1 || T18_OK=0
 
 DB_AFTER_2="$(grep '^COREIAM_DATABASE_NAME=' "${T18_DIR}/app/.env" | cut -d'=' -f2- | tr -d '\r')"
-if [ "$T18_OK" = "1" ] && [ "$DB_AFTER_2" != "casms_be01a_demo" ] && [ ! -f "${T18_DIR}/ckpt/maintenance.active" ] && [ -f "${T18_DIR}/ckpt/last-demo-reset.env" ] && grep -q '^AUTH_RBAC_FINANCE_3D_SMOKE=NOT_RUN_MISSING_CREDENTIALS$' "${T18_DIR}/ckpt/last-demo-reset.env"; then
+if [ "$T18_OK" = "1" ] && [ "$DB_AFTER_2" != "casms_be01a_demo" ] && [ ! -f "${T18_DIR}/ckpt/maintenance.active" ] && [ -f "${T18_DIR}/ckpt/last-demo-reset.env" ] && grep -q '^AUTH_RBAC_FINANCE_3D_SMOKE=NOT_RUN_MISSING_CREDENTIALS$' "${T18_DIR}/ckpt/last-demo-reset.env" && grep -q '^ONLINE_ACCEPTANCE_STATUS=PENDING_AUTH_RBAC_FINANCE_3D_SMOKE$' "${T18_DIR}/ckpt/last-demo-reset.env"; then
   PASS_CNT=$((PASS_CNT + 1))
-  echo "[PASS] T18: Sequential reset-twice succeeded (final_db=${DB_AFTER_2}, ledger records NOT_RUN_MISSING_CREDENTIALS)"
+  echo "[PASS] T18: Sequential reset-twice succeeded (final_db=${DB_AFTER_2}, ONLINE_ACCEPTANCE_STATUS=PENDING_AUTH_RBAC_FINANCE_3D_SMOKE)"
 else
   FAIL_CNT=$((FAIL_CNT + 1))
   echo "[FAIL] T18: Sequential reset-twice failed (db=${DB_AFTER_2})"
@@ -702,7 +709,7 @@ s_t29() {
   export CASMS_SMOKE_PAX_USER=pax-01
   export CASMS_SMOKE_PAX_PASSWORD=mock-pw
 }
-c_t29() { grep -q '^AUTH_RBAC_FINANCE_3D_SMOKE=PASS$' "$1/ckpt/last-demo-reset.env"; }
+c_t29() { grep -q '^AUTH_RBAC_FINANCE_3D_SMOKE=PASS$' "$1/ckpt/last-demo-reset.env" && grep -q '^ONLINE_ACCEPTANCE_STATUS=PASS$' "$1/ckpt/last-demo-reset.env"; }
 run_case T29 "Full Auth+RBAC+Finance+3D GLB smoke PASS with credentials" 0 s_t29 c_t29
 unset CASMS_REQUIRE_AUTH_SMOKE CASMS_SMOKE_OPS_USER CASMS_SMOKE_OPS_PASSWORD CASMS_SMOKE_FIN_USER CASMS_SMOKE_FIN_PASSWORD CASMS_SMOKE_PAX_USER CASMS_SMOKE_PAX_PASSWORD
 
@@ -723,6 +730,28 @@ if [ "$T30_BAD_RC" -ne 0 ] && grep -q 'at least 8 characters' "${LOG_DIR}/T30_ba
 else
   FAIL_CNT=$((FAIL_CNT + 1))
   echo "[FAIL] T30: Recovery authorization did not reject short reason (rc=${T30_BAD_RC})"
+fi
+
+# T31: SQL error when querying public/sellable UUIDs must NOT be swallowed -> rolls back cleanly
+s_t31() { export MOCK_UUID_SQL_FAIL=1; }
+c_t31() { grep -q 'SQL failure querying expected public cruise UUIDs' "$2" && c_rolled_back_clean "$1" "$2"; }
+run_case T31 "SQL error querying public/sellable UUIDs fails closed & rolls back" NZ s_t31 c_t31
+unset MOCK_UUID_SQL_FAIL
+
+# T32: Empty DB public UUID set vs non-empty API must fail parity check & roll back
+s_t32() { export MOCK_UUID_EMPTY_DB=1; }
+c_t32() { grep -q 'Public cruise UUID set mismatch (api=1, db=0)' "$2" && c_rolled_back_clean "$1" "$2"; }
+run_case T32 "Empty DB public UUID set vs non-empty API fails parity & rolls back" NZ s_t32 c_t32
+unset MOCK_UUID_EMPTY_DB
+
+# T33: Audit & Backup SSM documents enforce docker inspect --type container
+if grep -q 'docker inspect --type container' "${REPO_ROOT}/infra/aws-ssm/CASMS-FleetReadOnlyAudit.json" && \
+   grep -q 'docker inspect --type container' "${REPO_ROOT}/infra/aws-ssm/CASMS-BackupDemoDbOnly.json"; then
+  PASS_CNT=$((PASS_CNT + 1))
+  echo "[PASS] T33: Audit & Backup SSM documents enforce docker inspect --type container"
+else
+  FAIL_CNT=$((FAIL_CNT + 1))
+  echo "[FAIL] T33: Missing docker inspect --type container in audit/backup SSM docs"
 fi
 
 echo "=== SUMMARY: PASS=${PASS_CNT}, FAIL=${FAIL_CNT} ==="

@@ -18,7 +18,7 @@
           "EXPECTED_DB_HOST='casms-db'",
           "EXPECTED_DB_PORT='5432'",
           "DEMO_DB_REGEX='^casms_be01a_(demo|data03_demo)[a-z0-9_]*$'",
-          "INSPECT_JSON=\"$(sudo -u ubuntu docker inspect \"${BACKEND_CONTAINER}\" 2>/dev/null || true)\"",
+          "INSPECT_JSON=\"$(sudo -u ubuntu docker inspect --type container \"${BACKEND_CONTAINER}\" 2>/dev/null || true)\"",
           "if [ -z \"${INSPECT_JSON}\" ] || [ \"${INSPECT_JSON}\" = '[]' ]; then",
           "  echo \"ERROR: Container ${BACKEND_CONTAINER} not found; cannot confirm running database identity (refusing live audit PASS).\" >&2",
           "  exit 1",
