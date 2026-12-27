@@ -37,6 +37,16 @@ final class ReportingSettlementDtos {
                                     String exceptionType, long receivedAmountVnd, Long expectedAmountVnd,
                                     long unallocatedAmountVnd, boolean refundRequired, String status,
                                     String resolutionNote, UUID resolvedBy, Instant resolvedAt, Instant createdAt) {}
+    record FinanceReconciliationItem(UUID reconciliationId, UUID providerEventId, String providerEventExternalId,
+                                     Instant createdAt, String exceptionType, String status,
+                                     long receivedAmountVnd, Long expectedAmountVnd, long contributionVnd,
+                                     boolean refundRequired, UUID bookingId, String bookingCode,
+                                     UUID cruiseId, String cruiseCode, UUID shipId, String shipName,
+                                     String resolutionNote, Instant resolvedAt) {}
+    record FinanceReconciliationsPage(ReportMetadata meta, String metric, String appliedScope,
+                                      List<String> appliedFilters, List<String> ignoredFilters,
+                                      long totalElements, long totalContributionVnd,
+                                      int page, int size, List<FinanceReconciliationItem> items) {}
 
     // --- BE07-06: Supplier Settlement ---
     record SettlementFinalizeRequest(Long revision) {}
@@ -131,10 +141,18 @@ final class ReportingSettlementDtos {
                                 boolean hasAsm, boolean hasStaffManager, int openOfflineReviews,
                                 String title, UUID shipId, String shipCode, UUID planningOwnerId,
                                 Instant returnAt, int blockerCount, List<String> blockerCategories,
-                                String latestReviewDecision, Instant latestReviewAt) {}
+                                String latestReviewDecision, Instant latestReviewAt,
+                                String shipName, String planningOwnerName,
+                                UUID asmUserId, String asmName,
+                                UUID staffManagerUserId, String staffManagerName,
+                                Instant saleOpenAt, Instant saleCloseAt,
+                                String saleState, boolean sellable,
+                                boolean transactionReady, String transactionNotReadyReason) {}
     record OperationsDashboardView(ReportMetadata meta, int approvalQueueCount, int openSaleCount,
                                    int inProgressCount, int completedCount, int totalOpenOfflineReviews,
-                                   List<OperationsCruiseItem> cruises) {}
+                                   List<OperationsCruiseItem> cruises,
+                                   int sellableTransactionReadyCount,
+                                   int openSaleNotTransactionReadyCount) {}
 
     record ShipManagerShipItem(UUID shipId, String code, String name, String status,
                                int activeCabins, int posDeviceCount, int pendingInspections,
