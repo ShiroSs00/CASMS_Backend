@@ -129,19 +129,39 @@ if not st.get("Running"):
     print("STARTING"); sys.exit(0)
 if exp_img and arr[0].get("Image") != exp_img:
     print(f"IMAGE_MISMATCH:{arr[0].get('Image')}"); sys.exit(0)
+critical_env = {
+    "COREIAM_DATABASE_NAME", "COREIAM_JDBC_URL", "SPRING_DATASOURCE_URL",
+    "SPRING_DATASOURCE_USERNAME", "SPRING_DATASOURCE_PASSWORD",
+    "COREIAM_RUNTIME_USER", "COREIAM_DDL_USER", "COREIAM_TOKEN_SECRET",
+}
 env_map = {}
 for item in arr[0].get("Config", {}).get("Env") or []:
     if "=" in item:
         k, v = item.split("=", 1)
+        if k in env_map and k in critical_env:
+            print(f"DUP_ENV:{k}"); sys.exit(0)
         env_map[k] = v
+def parse_pg(val):
+    if not val.startswith("jdbc:postgresql://"):
+        return None
+    u = urlparse(val[len("jdbc:"):])
+    return (u.hostname or "", str(u.port or 5432), (u.path or "").lstrip("/").split("/")[0])
 jdbc = env_map.get("COREIAM_JDBC_URL", "")
 dbname = (env_map.get("COREIAM_DATABASE_NAME") or "").strip()
-if not jdbc.startswith("jdbc:postgresql://"):
+parsed = parse_pg(jdbc)
+if not parsed:
     print("BAD_JDBC"); sys.exit(0)
-u = urlparse(jdbc[len("jdbc:"):])
-host, port, db = u.hostname or "", str(u.port or 5432), (u.path or "").lstrip("/").split("/")[0]
-if (host, port, db) != (exp_host, exp_port, exp_db) or dbname != exp_db:
-    print(f"DB_MISMATCH:{host}:{port}/{db}/{dbname}"); sys.exit(0)
+if parsed != (exp_host, exp_port, exp_db) or dbname != exp_db:
+    print(f"DB_MISMATCH:{parsed[0]}:{parsed[1]}/{parsed[2]}/{dbname}"); sys.exit(0)
+sp_url = (env_map.get("SPRING_DATASOURCE_URL") or "").strip()
+if sp_url:
+    sp_parsed = parse_pg(sp_url)
+    if not sp_parsed or sp_parsed != (exp_host, exp_port, exp_db):
+        print(f"SPRING_DS_CONFLICT:{sp_url}"); sys.exit(0)
+sp_user = (env_map.get("SPRING_DATASOURCE_USERNAME") or "").strip()
+rt_user = (env_map.get("COREIAM_RUNTIME_USER") or "casms_be01a_runtime").strip()
+if sp_user and sp_user != rt_user:
+    print(f"SPRING_USER_CONFLICT:{sp_user}"); sys.exit(0)
 print("CONTAINER_OK")
 PYEOF
 )"
@@ -150,11 +170,15 @@ PYEOF
         echo "ERROR: ${BACKEND_CONTAINER} exited during boot for DB '${expected_db}'." >&2
         return 1
         ;;
-      IMAGE_MISMATCH:*|DB_MISMATCH:*|BAD_JDBC)
-        echo "ERROR: ${BACKEND_CONTAINER} runtime identity mismatch (${state_ok})." >&2
+      IMAGE_MISMATCH:*|DB_MISMATCH:*|BAD_JDBC|DUP_ENV:*|SPRING_DS_CONFLICT:*|SPRING_USER_CONFLICT:*)
+        echo "ERROR: ${BACKEND_CONTAINER} runtime identity/datasource mismatch (${state_ok})." >&2
         return 1
         ;;
       CONTAINER_OK)
+        if ! casms_validate_env_datasource_strict "$PYTHON_BIN" "$ENV_FILE" "$EXPECTED_DB_HOST" "$EXPECTED_DB_PORT"; then
+          echo "ERROR: Post-boot .env datasource validation failed." >&2
+          return 1
+        fi
         local logs
         logs="$(docker logs "$BACKEND_CONTAINER" 2>&1 || true)"
         if printf '%s\n' "$logs" | grep -Eq 'Schema-validation:|FlywayValidateException|Application run failed'; then
@@ -162,11 +186,15 @@ PYEOF
           return 1
         fi
         if printf '%s\n' "$logs" | grep -q 'Started CoreIamApplication'; then
-          local catalog_body auth_status
+          local catalog_body auth_status db_pub_uuids db_sell_uuids
           catalog_body="$(curl -fsS "$catalog_url" 2>/dev/null || true)"
           auth_status="$(curl -s -w '\n%{http_code}' "$auth_me_url" 2>/dev/null | tail -n1 | tr -d '\r' || echo 000)"
+          db_pub_uuids="$(docker exec "$DB_CONTAINER" psql -U postgres -d "$expected_db" -tAc \
+            "SELECT id::text FROM casms_core.cruise WHERE status = 'APPROVED' AND departure_at > now() ORDER BY id;" 2>/dev/null | tr -d '\r' || true)"
+          db_sell_uuids="$(docker exec "$DB_CONTAINER" psql -U postgres -d "$expected_db" -tAc \
+            "SELECT id::text FROM casms_core.cruise WHERE status = 'APPROVED' AND departure_at > now() AND sale_control = 'OPEN' AND sale_open_at <= now() AND (sale_close_at IS NULL OR now() < sale_close_at) ORDER BY id;" 2>/dev/null | tr -d '\r' || true)"
           if [ -n "$catalog_body" ] && [ "$auth_status" = "401" ]; then
-            if "$PYTHON_BIN" - "$catalog_body" <<'PYEOF'
+            if "$PYTHON_BIN" - "$catalog_body" "$db_pub_uuids" "$db_sell_uuids" <<'PYEOF'
 import json, sys
 data = json.loads(sys.argv[1])
 if isinstance(data, dict):
@@ -178,6 +206,16 @@ for c in data:
         sys.exit(1)
     if "saleState" in c and c["saleState"] not in ("NOT_YET_OPEN", "OPEN", "CLOSED", "SUSPENDED", "SOLD_OUT"):
         sys.exit(1)
+db_pub = {x.strip() for x in sys.argv[2].splitlines() if x.strip()}
+db_sell = {x.strip() for x in sys.argv[3].splitlines() if x.strip()}
+api_pub = {str(c["id"]) for c in data}
+api_sell = {str(c["id"]) for c in data if c.get("sellable") is True}
+if db_pub and api_pub != db_pub:
+    sys.stderr.write(f"ERROR: Public cruise UUID set mismatch (api={len(api_pub)}, db={len(db_pub)}).\n")
+    sys.exit(1)
+if db_pub and api_sell != db_sell:
+    sys.stderr.write(f"ERROR: Sellable cruise UUID set mismatch (api={len(api_sell)}, db={len(db_sell)}).\n")
+    sys.exit(1)
 PYEOF
             then
               # Verify runtime DB session actually connected to expected_db on casms-db
@@ -694,25 +732,74 @@ if ! verify_backend_health_and_identity "$NEW_DB" "$PREV_IMAGE_ID" "$READY_TIMEO
   exit 1
 fi
 
-# Verify build provenance module=be01a
-if ! docker exec "$BACKEND_CONTAINER" cat /app/BUILD_PROVENANCE.txt 2>/dev/null | grep -q '^module=be01a$'; then
+# Verify build provenance module=be01a (avoid pipefail+SIGPIPE from grep -q)
+PROV_OUT="$(docker exec "$BACKEND_CONTAINER" cat /app/BUILD_PROVENANCE.txt 2>/dev/null | tr -d '\r' || true)"
+if ! printf '%s\n' "$PROV_OUT" | grep -q '^module=be01a$'; then
   echo "ERROR: Running container provenance does not match module=be01a." >&2
   exit 1
 fi
 
-# Optional authenticated login, role check, finance dashboard & 3D GLB asset smoke (when secure credentials supplied via env)
-if [ -n "${CASMS_RESET_SMOKE_USERNAME:-}" ] && [ -n "${CASMS_RESET_SMOKE_PASSWORD:-}" ]; then
-  LOGIN_RESP="$(curl -fsS -X POST "http://127.0.0.1:${HOST_PORT}/api/auth/login" \
-    -H "Content-Type: application/json" \
-    -d "{\"username\":\"${CASMS_RESET_SMOKE_USERNAME}\",\"password\":\"${CASMS_RESET_SMOKE_PASSWORD}\"}")"
-  TOKEN="$(printf '%s' "$LOGIN_RESP" | "$PYTHON_BIN" -c "import sys,json; d=json.load(sys.stdin); print(d.get('accessToken') or d.get('token') or '')" 2>/dev/null || true)"
-  if [ -z "$TOKEN" ]; then
-    echo "ERROR: Post-reset login verification failed." >&2
+# Integrated Auth, RBAC, Finance (dashboard + reconciliations) & 3D Assets smoke
+# NEVER marks PASS when credentials are missing (fail-closed if required or partially supplied).
+AUTH_RBAC_FINANCE_3D_SMOKE="NOT_RUN_MISSING_CREDENTIALS"
+HAS_ANY_SMOKE_CRED="false"
+for _sv in CASMS_SMOKE_OPS_USER CASMS_SMOKE_OPS_PASSWORD CASMS_SMOKE_FIN_USER CASMS_SMOKE_FIN_PASSWORD CASMS_SMOKE_PAX_USER CASMS_SMOKE_PAX_PASSWORD; do
+  if [ -n "${!_sv:-}" ]; then HAS_ANY_SMOKE_CRED="true"; fi
+done
+HAS_ALL_SMOKE_CREDS="true"
+for _sv in CASMS_SMOKE_OPS_USER CASMS_SMOKE_OPS_PASSWORD CASMS_SMOKE_FIN_USER CASMS_SMOKE_FIN_PASSWORD CASMS_SMOKE_PAX_USER CASMS_SMOKE_PAX_PASSWORD; do
+  if [ -z "${!_sv:-}" ]; then HAS_ALL_SMOKE_CREDS="false"; fi
+done
+
+if [ "${CASMS_REQUIRE_AUTH_SMOKE:-false}" = "true" ] || [ "$HAS_ANY_SMOKE_CRED" = "true" ]; then
+  if [ "$HAS_ALL_SMOKE_CREDS" != "true" ]; then
+    echo "ERROR: AUTH_RBAC_FINANCE_3D_SMOKE=FAIL_MISSING_CREDENTIALS (missing OPS/FIN/PAX smoke credentials; refusing to mark PASS)." >&2
     exit 1
   fi
-  curl -fsS -H "Authorization: Bearer ${TOKEN}" "http://127.0.0.1:${HOST_PORT}/api/auth/me" >/dev/null
-  curl -fsS -H "Authorization: Bearer ${TOKEN}" "http://127.0.0.1:${HOST_PORT}/api/internal/finance/dashboard" >/dev/null
-  echo "OK: Authenticated login, /api/auth/me & /api/internal/finance/dashboard verified"
+  smoke_login() {
+    local u="$1" p="$2"
+    local resp
+    resp="$(curl -fsS -X POST "http://127.0.0.1:${HOST_PORT}/api/auth/login" \
+      -H "Content-Type: application/json" \
+      -d "{\"username\":\"${u}\",\"password\":\"${p}\"}")"
+    printf '%s' "$resp" | "$PYTHON_BIN" -c "import sys,json; d=json.load(sys.stdin); t=d.get('accessToken') or d.get('token') or ''; sys.exit(0 if t else 1); print(t)" >/dev/null 2>&1 || return 1
+    printf '%s' "$resp" | "$PYTHON_BIN" -c "import sys,json; d=json.load(sys.stdin); print(d.get('accessToken') or d.get('token') or '')"
+  }
+  OPS_TOK="$(smoke_login "$CASMS_SMOKE_OPS_USER" "$CASMS_SMOKE_OPS_PASSWORD")"
+  FIN_TOK="$(smoke_login "$CASMS_SMOKE_FIN_USER" "$CASMS_SMOKE_FIN_PASSWORD")"
+  PAX_TOK="$(smoke_login "$CASMS_SMOKE_PAX_USER" "$CASMS_SMOKE_PAX_PASSWORD")"
+  if [ -z "$OPS_TOK" ] || [ -z "$FIN_TOK" ] || [ -z "$PAX_TOK" ]; then
+    echo "ERROR: Post-reset authenticated smoke login failed." >&2
+    exit 1
+  fi
+  # Auth self-check
+  curl -fsS -H "Authorization: Bearer ${OPS_TOK}" "http://127.0.0.1:${HOST_PORT}/api/auth/me" >/dev/null
+  curl -fsS -H "Authorization: Bearer ${FIN_TOK}" "http://127.0.0.1:${HOST_PORT}/api/auth/me" >/dev/null
+  # RBAC negative check (PASSENGER -> /api/admin/users must be 403)
+  PAX_ADM_ST="$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${PAX_TOK}" "http://127.0.0.1:${HOST_PORT}/api/admin/users" | tr -d '\r')"
+  if [ "$PAX_ADM_ST" != "403" ]; then
+    echo "ERROR: RBAC smoke failed — PASSENGER /api/admin/users returned HTTP ${PAX_ADM_ST} (expected 403)." >&2
+    exit 1
+  fi
+  # Finance dashboard + reconciliations read-only smoke
+  curl -fsS -H "Authorization: Bearer ${FIN_TOK}" "http://127.0.0.1:${HOST_PORT}/api/internal/finance/dashboard" >/dev/null
+  curl -fsS -H "Authorization: Bearer ${FIN_TOK}" "http://127.0.0.1:${HOST_PORT}/api/internal/finance/reconciliations" >/dev/null
+  # 3D Ship Models & GLB Asset smoke
+  MODELS_JSON="$(curl -fsS -H "Authorization: Bearer ${OPS_TOK}" "http://127.0.0.1:${HOST_PORT}/api/ship-models")"
+  if ! printf '%s' "$MODELS_JSON" | grep -q 'BHAYA_SOUL' || ! printf '%s' "$MODELS_JSON" | grep -q 'CAPELLA_CRUISE'; then
+    echo "ERROR: 3D ship models smoke failed — missing BHAYA_SOUL or CAPELLA_CRUISE." >&2
+    exit 1
+  fi
+  GLB_ST="$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${OPS_TOK}" "http://127.0.0.1:${HOST_PORT}/api/ship-models/812835b7-cb7b-529b-8fe7-fe39b439972e/versions/2252fa23-0429-598d-9b8f-904de35607a0/asset" | tr -d '\r')"
+  if [ "$GLB_ST" != "200" ]; then
+    echo "ERROR: 3D GLB asset smoke failed — HTTP ${GLB_ST} (expected 200)." >&2
+    exit 1
+  fi
+  unset OPS_TOK FIN_TOK PAX_TOK
+  AUTH_RBAC_FINANCE_3D_SMOKE="PASS"
+  echo "OK: AUTH_RBAC_FINANCE_3D_SMOKE=PASS (Auth, RBAC 403, Finance dashboard+reconciliations & 3D GLB asset verified)"
+else
+  echo "INFO: AUTH_RBAC_FINANCE_3D_SMOKE=NOT_RUN_MISSING_CREDENTIALS (credentials not provided; NOT marked PASS)"
 fi
 
 # Record post-boot row count (scheduler may validly expire booking holds -> record delta separately)
@@ -747,6 +834,7 @@ PREV_ENV_BACKUP=${PREV_ENV_BACKUP}
 BASELINE_DUMP_SHA256=${ACTUAL_SHA}
 PRISTINE_PRE_BOOT_ROWS=${PRISTINE_ROWS}
 POST_BOOT_RUNTIME_ROWS=${POST_BOOT_ROWS}
+AUTH_RBAC_FINANCE_3D_SMOKE=${AUTH_RBAC_FINANCE_3D_SMOKE}
 EOF
 chmod 600 "$LEDGER_TMP"
 mv "$LEDGER_TMP" "$LEDGER_FILE"

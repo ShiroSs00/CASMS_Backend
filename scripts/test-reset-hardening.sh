@@ -162,6 +162,13 @@ case "$cmd" in
     if [ "${MOCK_WRONG_CONTAINER_DB:-0}" = "1" ] && [ "$up_cnt" -eq 1 ]; then
       cur_db="casms_be01a_wrong_db"
     fi
+    extra_env=""
+    if [ "${MOCK_POSTBOOT_SPRING_DS_CONFLICT:-0}" = "1" ] && [ "$up_cnt" -eq 1 ]; then
+      extra_env=', "SPRING_DATASOURCE_URL=jdbc:postgresql://casms-db:5432/wrong_override"'
+    fi
+    if [ "${MOCK_POSTBOOT_DUP_ENV:-0}" = "1" ] && [ "$up_cnt" -eq 1 ]; then
+      extra_env=", \"COREIAM_DATABASE_NAME=${cur_db}\""
+    fi
     cat <<JSON
 [{
   "Id": "becid123",
@@ -171,7 +178,7 @@ case "$cmd" in
     "Image": "casms-be01a:test",
     "Env": [
       "COREIAM_DATABASE_NAME=${cur_db}",
-      "COREIAM_JDBC_URL=jdbc:postgresql://casms-db:5432/${cur_db}"
+      "COREIAM_JDBC_URL=jdbc:postgresql://casms-db:5432/${cur_db}"${extra_env}
     ]
   }
 }]
@@ -285,6 +292,14 @@ JSON
         fi
         exit 0
       fi
+      if [[ "$joined" == *"FROM casms_core.cruise WHERE status = 'APPROVED'"* ]]; then
+        if [ "${MOCK_UUID_MISMATCH:-0}" = "1" ] && [ "$(cat "${STATE_DIR}/compose_up_count")" -eq 1 ]; then
+          printf 'c1\nc2\n'
+        else
+          printf 'c1\n'
+        fi
+        exit 0
+      fi
       if [[ "$joined" == *"pg_stat_activity"* ]] && [[ "$joined" == *"casms_be01a_runtime"* ]]; then
         echo "1"
         exit 0
@@ -323,8 +338,36 @@ if [[ "$joined" == *"/api/public/cruises"* ]]; then
   printf '[{"id":"c1","code":"OV-1","saleState":"OPEN","sellable":true,"transactionReady":false}]\n'
   exit 0
 fi
+if [[ "$joined" == *"/api/auth/login"* ]]; then
+  printf '{"accessToken":"mock-jwt-token"}\n'
+  exit 0
+fi
 if [[ "$joined" == *"/api/auth/me"* ]]; then
-  printf '401'
+  if [[ "$joined" == *"Authorization: Bearer"* ]]; then
+    printf '{"role":"OK"}\n'
+  else
+    printf '401'
+  fi
+  exit 0
+fi
+if [[ "$joined" == *"/api/admin/users"* ]]; then
+  printf '403'
+  exit 0
+fi
+if [[ "$joined" == *"/api/internal/finance/dashboard"* ]]; then
+  printf '{"confirmedBookings":3571}\n'
+  exit 0
+fi
+if [[ "$joined" == *"/api/internal/finance/reconciliations"* ]]; then
+  printf '{"items":[]}\n'
+  exit 0
+fi
+if [[ "$joined" == *"/api/ship-models"* ]] && [[ "$joined" == *"/asset"* ]]; then
+  printf '200'
+  exit 0
+fi
+if [[ "$joined" == *"/api/ship-models"* ]]; then
+  printf '{"items":[{"code":"BHAYA_SOUL"},{"code":"CAPELLA_CRUISE"}]}\n'
   exit 0
 fi
 printf '200'
@@ -481,9 +524,9 @@ fi
 ) >"$T18_LOG" 2>&1 || T18_OK=0
 
 DB_AFTER_2="$(grep '^COREIAM_DATABASE_NAME=' "${T18_DIR}/app/.env" | cut -d'=' -f2- | tr -d '\r')"
-if [ "$T18_OK" = "1" ] && [ "$DB_AFTER_2" != "casms_be01a_demo" ] && [ ! -f "${T18_DIR}/ckpt/maintenance.active" ] && [ -f "${T18_DIR}/ckpt/last-demo-reset.env" ]; then
+if [ "$T18_OK" = "1" ] && [ "$DB_AFTER_2" != "casms_be01a_demo" ] && [ ! -f "${T18_DIR}/ckpt/maintenance.active" ] && [ -f "${T18_DIR}/ckpt/last-demo-reset.env" ] && grep -q '^AUTH_RBAC_FINANCE_3D_SMOKE=NOT_RUN_MISSING_CREDENTIALS$' "${T18_DIR}/ckpt/last-demo-reset.env"; then
   PASS_CNT=$((PASS_CNT + 1))
-  echo "[PASS] T18: Sequential reset-twice succeeded (final_db=${DB_AFTER_2}, maintenance cleared)"
+  echo "[PASS] T18: Sequential reset-twice succeeded (final_db=${DB_AFTER_2}, ledger records NOT_RUN_MISSING_CREDENTIALS)"
 else
   FAIL_CNT=$((FAIL_CNT + 1))
   echo "[FAIL] T18: Sequential reset-twice failed (db=${DB_AFTER_2})"
@@ -626,6 +669,60 @@ if [ "$T24_RC" -ne 0 ] && grep -q 'SPRING_DATASOURCE_URL conflicts' "${LOG_DIR}/
 else
   FAIL_CNT=$((FAIL_CNT + 1))
   echo "[FAIL] T24: deploy.sh failed to reject conflicting SPRING_DATASOURCE_URL (rc=${T24_RC})"
+fi
+
+# T25: Post-boot container SPRING_DATASOURCE_URL conflict -> rejected & rolled back
+s_t25() { export MOCK_POSTBOOT_SPRING_DS_CONFLICT=1; }
+run_case T25 "Post-boot container SPRING_DATASOURCE_URL conflict rolls back" NZ s_t25 c_rolled_back_clean
+unset MOCK_POSTBOOT_SPRING_DS_CONFLICT
+
+# T26: Post-boot container duplicate COREIAM_DATABASE_NAME -> rejected & rolled back
+s_t26() { export MOCK_POSTBOOT_DUP_ENV=1; }
+run_case T26 "Post-boot container duplicate env rolls back" NZ s_t26 c_rolled_back_clean
+unset MOCK_POSTBOOT_DUP_ENV
+
+# T27: Public/sellable UUID set mismatch between DB and API -> rejected & rolled back
+s_t27() { export MOCK_UUID_MISMATCH=1; }
+run_case T27 "Public/sellable UUID set mismatch rolls back" NZ s_t27 c_rolled_back_clean
+unset MOCK_UUID_MISMATCH
+
+# T28: CASMS_REQUIRE_AUTH_SMOKE=true with missing credentials -> fails closed (never marks PASS)
+s_t28() { export CASMS_REQUIRE_AUTH_SMOKE=true; }
+c_t28() { grep -q 'FAIL_MISSING_CREDENTIALS' "$2" && grep -q 'ROLLBACK_RECOVERY=VERIFIED_PASS' "$2"; }
+run_case T28 "Required auth smoke with missing credentials fails closed" NZ s_t28 c_t28
+unset CASMS_REQUIRE_AUTH_SMOKE
+
+# T29: Full Auth + RBAC (403) + Finance (dashboard+reconciliations) + 3D GLB assets smoke PASS when credentials provided
+s_t29() {
+  export CASMS_REQUIRE_AUTH_SMOKE=true
+  export CASMS_SMOKE_OPS_USER=ops-01
+  export CASMS_SMOKE_OPS_PASSWORD=mock-pw
+  export CASMS_SMOKE_FIN_USER=fin-01
+  export CASMS_SMOKE_FIN_PASSWORD=mock-pw
+  export CASMS_SMOKE_PAX_USER=pax-01
+  export CASMS_SMOKE_PAX_PASSWORD=mock-pw
+}
+c_t29() { grep -q '^AUTH_RBAC_FINANCE_3D_SMOKE=PASS$' "$1/ckpt/last-demo-reset.env"; }
+run_case T29 "Full Auth+RBAC+Finance+3D GLB smoke PASS with credentials" 0 s_t29 c_t29
+unset CASMS_REQUIRE_AUTH_SMOKE CASMS_SMOKE_OPS_USER CASMS_SMOKE_OPS_PASSWORD CASMS_SMOKE_FIN_USER CASMS_SMOKE_FIN_PASSWORD CASMS_SMOKE_PAX_USER CASMS_SMOKE_PAX_PASSWORD
+
+# T30: Recovery authorization rejects short/empty reason (<8 chars) & requires verified audit entry
+T30_DIR="${TMP_ROOT}/T30"
+setup_sandbox "$T30_DIR"
+printf 'PRIOR_RECOVERY_FAILED\n' > "${T30_DIR}/ckpt/recovery-failed-20261227.report"
+T30_BAD_RC=0
+(
+  source "${T30_DIR}/app/scripts/lib-ops-guard.sh"
+  export CASMS_RECOVERY_AUTH_MODE="AUTHORIZED_RECOVERY"
+  export CASMS_RECOVERY_REASON="short"
+  casms_assert_no_active_recovery_or_maintenance "${T30_DIR}/ckpt" "manual-recovery"
+) >"${LOG_DIR}/T30_bad.log" 2>&1 || T30_BAD_RC=$?
+if [ "$T30_BAD_RC" -ne 0 ] && grep -q 'at least 8 characters' "${LOG_DIR}/T30_bad.log" && [ -f "${T30_DIR}/ckpt/recovery-failed-20261227.report" ]; then
+  PASS_CNT=$((PASS_CNT + 1))
+  echo "[PASS] T30: Recovery authorization rejected invalid short reason (rc=${T30_BAD_RC}, marker preserved)"
+else
+  FAIL_CNT=$((FAIL_CNT + 1))
+  echo "[FAIL] T30: Recovery authorization did not reject short reason (rc=${T30_BAD_RC})"
 fi
 
 echo "=== SUMMARY: PASS=${PASS_CNT}, FAIL=${FAIL_CNT} ==="

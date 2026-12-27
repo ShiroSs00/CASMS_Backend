@@ -48,15 +48,25 @@ casms_assert_no_active_recovery_or_maintenance() {
     return 0
   fi
 
-  # Dedicated authenticated recovery path ONLY: requires explicit mode + non-empty reason,
-  # writes an immutable audit trail entry, and NEVER auto-deletes recovery-failed-*.report.
-  if [ "${CASMS_RECOVERY_AUTH_MODE:-}" = "AUTHORIZED_RECOVERY" ] && [ -n "${CASMS_RECOVERY_REASON:-}" ]; then
+  # Dedicated authenticated recovery path ONLY: requires explicit mode + valid reason (>=8 chars, single-line),
+  # writes and verifies an immutable audit trail entry, and NEVER auto-deletes recovery-failed-*.report.
+  if [ "${CASMS_RECOVERY_AUTH_MODE:-}" = "AUTHORIZED_RECOVERY" ]; then
+    local reason="${CASMS_RECOVERY_REASON:-}"
+    if [ "${#reason}" -lt 8 ] || printf '%s' "$reason" | grep -q $'[\r\n]'; then
+      echo "ERROR: AUTHORIZED_RECOVERY rejected — CASMS_RECOVERY_REASON must be a single-line reason of at least 8 characters." >&2
+      return 1
+    fi
     local audit_log="${checkpoint_dir}/recovery-audit.log"
-    printf '%s op=%s pid=%s user=%s has_recovery_report=%s has_maintenance=%s reason=%s\n' \
-      "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$op_name" "$$" "${USER:-unknown}" \
-      "$has_rec" "$has_maint" "${CASMS_RECOVERY_REASON}" >> "$audit_log"
+    local entry_id="rec-$(date -u +%Y%m%dT%H%M%SZ)-$$"
+    printf '%s entry_id=%s op=%s pid=%s user=%s has_recovery_report=%s has_maintenance=%s reason=%s\n' \
+      "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$entry_id" "$op_name" "$$" "${USER:-unknown}" \
+      "$has_rec" "$has_maint" "$reason" >> "$audit_log"
     chmod 600 "$audit_log" 2>/dev/null || true
-    echo "WARN: Authorized recovery entry logged to ${audit_log} (markers NOT auto-deleted)." >&2
+    if ! grep -q "entry_id=${entry_id}" "$audit_log" 2>/dev/null; then
+      echo "ERROR: Failed to verify recovery audit log entry (${audit_log}). Failing closed." >&2
+      return 1
+    fi
+    echo "WARN: Authorized recovery entry verified in ${audit_log} (entry_id=${entry_id}; markers NOT auto-deleted)." >&2
     return 0
   fi
 
