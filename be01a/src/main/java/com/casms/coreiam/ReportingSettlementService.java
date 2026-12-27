@@ -1511,7 +1511,11 @@ class ReportingSettlementService {
         }
 
         // Batch-load all supporting facts in O(1) SQL queries (zero N+1 regardless of 1 vs 20+ cruises)
-        UUID[] cidArray = rows.stream().map(r -> uuid(r, "id")).toArray(UUID[]::new);
+        Object[] cidParams = rows.stream().map(r -> uuid(r, "id")).toArray();
+        String inClause = String.join(", ", Collections.nCopies(cidParams.length, "?"));
+        Object[] doubleCidParams = new Object[cidParams.length * 2];
+        System.arraycopy(cidParams, 0, doubleCidParams, 0, cidParams.length);
+        System.arraycopy(cidParams, 0, doubleCidParams, cidParams.length, cidParams.length);
 
         // 1. Active manager assignments + minimal username (no full account profile)
         Map<UUID, UUID> ownerIdByCruise = new HashMap<>();
@@ -1524,9 +1528,7 @@ class ReportingSettlementService {
                 SELECT cm.cruise_id, cm.assignment_type, cm.manager_user_id, u.username
                 FROM casms_core.cruise_manager cm
                 JOIN casms_core.app_user u ON u.id = cm.manager_user_id
-                WHERE cm.cruise_id = ANY(?) AND cm.active = true
-                ORDER BY cm.created_at ASC
-                """, (Object) cidArray)) {
+                WHERE cm.cruise_id IN (""" + inClause + ") AND cm.active = true ORDER BY cm.assigned_at DESC", cidParams)) {
             UUID cid = uuid(r, "cruise_id");
             String atype = string(r, "assignment_type");
             UUID uid = uuid(r, "manager_user_id");
@@ -1546,8 +1548,8 @@ class ReportingSettlementService {
         // 2. Ship inspection status
         Map<UUID, String> inspByCruise = new HashMap<>();
         for (var r : store.jdbc.queryForList(
-                "SELECT cruise_id, status FROM casms_core.ship_inspection WHERE cruise_id = ANY(?)",
-                (Object) cidArray)) {
+                "SELECT cruise_id, status FROM casms_core.ship_inspection WHERE cruise_id IN (" + inClause + ")",
+                cidParams)) {
             inspByCruise.put(uuid(r, "cruise_id"), string(r, "status"));
         }
 
@@ -1556,9 +1558,7 @@ class ReportingSettlementService {
         for (var r : store.jdbc.queryForList("""
                 SELECT cruise_id, count(*)::int AS cnt
                 FROM casms_core.offline_event_inbox
-                WHERE cruise_id = ANY(?) AND status = 'NEEDS_REVIEW'
-                GROUP BY cruise_id
-                """, (Object) cidArray)) {
+                WHERE cruise_id IN (""" + inClause + ") AND status = 'NEEDS_REVIEW' GROUP BY cruise_id", cidParams)) {
             reviewsByCruise.put(uuid(r, "cruise_id"), intVal(r, "cnt"));
         }
 
@@ -1577,9 +1577,7 @@ class ReportingSettlementService {
                 FROM casms_core.cruise_cabin cc
                 LEFT JOIN casms_core.cruise_cabin_price cp
                        ON cp.cruise_id = cc.cruise_id AND cp.cabin_type_id = cc.cabin_type_id
-                WHERE cc.cruise_id = ANY(?)
-                GROUP BY cc.cruise_id
-                """, (Object) cidArray)) {
+                WHERE cc.cruise_id IN (""" + inClause + ") GROUP BY cc.cruise_id", cidParams)) {
             UUID cid = uuid(r, "cruise_id");
             cabinTypesTotalMap.put(cid, intVal(r, "total_types"));
             cabinTypesPricedMap.put(cid, intVal(r, "priced_types"));
@@ -1590,18 +1588,16 @@ class ReportingSettlementService {
 
         // 5. Teams count + ports count + active passengers
         Map<UUID, Integer> teamRolesMap = new HashMap<>();
-        for (var r : store.jdbc.queryForList("""
-                SELECT cruise_id, count(DISTINCT team_role)::int AS cnt
-                FROM casms_core.cruise_team WHERE cruise_id = ANY(?) GROUP BY cruise_id
-                """, (Object) cidArray)) {
+        for (var r : store.jdbc.queryForList(
+                "SELECT cruise_id, count(DISTINCT team_role)::int AS cnt FROM casms_core.cruise_team WHERE cruise_id IN ("
+                + inClause + ") GROUP BY cruise_id", cidParams)) {
             teamRolesMap.put(uuid(r, "cruise_id"), intVal(r, "cnt"));
         }
 
         Map<UUID, Integer> portsMap = new HashMap<>();
-        for (var r : store.jdbc.queryForList("""
-                SELECT cruise_id, count(*)::int AS cnt
-                FROM casms_core.cruise_port WHERE cruise_id = ANY(?) GROUP BY cruise_id
-                """, (Object) cidArray)) {
+        for (var r : store.jdbc.queryForList(
+                "SELECT cruise_id, count(*)::int AS cnt FROM casms_core.cruise_port WHERE cruise_id IN ("
+                + inClause + ") GROUP BY cruise_id", cidParams)) {
             portsMap.put(uuid(r, "cruise_id"), intVal(r, "cnt"));
         }
 
@@ -1609,9 +1605,8 @@ class ReportingSettlementService {
         for (var r : store.jdbc.queryForList("""
                 SELECT cruise_id, coalesce(sum(passenger_count), 0)::int AS pax
                 FROM casms_core.booking
-                WHERE cruise_id = ANY(?) AND booking_status IN ('PENDING_PAYMENT','CONFIRMED')
-                GROUP BY cruise_id
-                """, (Object) cidArray)) {
+                WHERE cruise_id IN (""" + inClause + ") AND booking_status IN ('PENDING_PAYMENT','CONFIRMED') GROUP BY cruise_id",
+                cidParams)) {
             activePaxMap.put(uuid(r, "cruise_id"), intVal(r, "pax"));
         }
 
@@ -1621,9 +1616,7 @@ class ReportingSettlementService {
         for (var r : store.jdbc.queryForList("""
                 SELECT DISTINCT ON (cruise_id) cruise_id, decision, created_at
                 FROM casms_core.cruise_review_event
-                WHERE cruise_id = ANY(?)
-                ORDER BY cruise_id, created_at DESC, id DESC
-                """, (Object) cidArray)) {
+                WHERE cruise_id IN (""" + inClause + ") ORDER BY cruise_id, created_at DESC, id DESC", cidParams)) {
             UUID cid = uuid(r, "cruise_id");
             latestDecMap.put(cid, string(r, "decision"));
             latestAtMap.put(cid, instant(r, "created_at"));
@@ -1631,10 +1624,9 @@ class ReportingSettlementService {
 
         // 7. Active service packages + shared-offering remaining capacity per cruise (for transactionReady parity)
         Map<UUID, List<UUID>> activePackagesByCruise = new HashMap<>();
-        for (var r : store.jdbc.queryForList("""
-                SELECT id, cruise_id FROM casms_core.service_package
-                WHERE cruise_id = ANY(?) AND status = 'ACTIVE'
-                """, (Object) cidArray)) {
+        for (var r : store.jdbc.queryForList(
+                "SELECT id, cruise_id FROM casms_core.service_package WHERE cruise_id IN ("
+                + inClause + ") AND status = 'ACTIVE'", cidParams)) {
             activePackagesByCruise.computeIfAbsent(uuid(r, "cruise_id"), k -> new ArrayList<>()).add(uuid(r, "id"));
         }
         Map<UUID, Integer> pkgMinRemainingCap = new HashMap<>();
@@ -1648,12 +1640,12 @@ class ReportingSettlementService {
                     SELECT b.cruise_id, spo2.cruise_offering_id, sum(b.passenger_count) AS used_pax
                     FROM casms_core.booking b
                     JOIN casms_core.service_package_offering spo2 ON spo2.package_id = b.service_package_id
-                    WHERE b.cruise_id = ANY(?) AND b.booking_status IN ('PENDING_PAYMENT','CONFIRMED')
+                    WHERE b.cruise_id IN (""" + inClause + """
+                    ) AND b.booking_status IN ('PENDING_PAYMENT','CONFIRMED')
                     GROUP BY b.cruise_id, spo2.cruise_offering_id
                 ) u ON u.cruise_id = sp.cruise_id AND u.cruise_offering_id = co.id
-                WHERE sp.cruise_id = ANY(?) AND sp.status = 'ACTIVE' AND co.offering_capacity_limit IS NOT NULL
-                GROUP BY sp.id
-                """, (Object) cidArray, (Object) cidArray)) {
+                WHERE sp.cruise_id IN (""" + inClause + ") AND sp.status = 'ACTIVE' AND co.offering_capacity_limit IS NOT NULL GROUP BY sp.id",
+                doubleCidParams)) {
             pkgMinRemainingCap.put(uuid(r, "pkg_id"), intVal(r, "min_rem"));
         }
 

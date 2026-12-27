@@ -99,37 +99,37 @@ class DashboardP0HandoffUnitTest {
         );
 
         when(jdbc.queryForList(contains("FROM casms_core.cruise c"), any(Object[].class))).thenReturn(cruiseRows);
-        when(jdbc.queryForList(contains("FROM casms_core.cruise_manager cm"), any(Object.class))).thenReturn(List.of(
+        when(jdbc.queryForList(contains("FROM casms_core.cruise_manager cm"), any(Object[].class))).thenReturn(List.of(
                 Map.of("cruise_id", c1, "assignment_type", "CRUISE_MANAGER", "manager_user_id", ownerId, "username", "cruise.north"),
                 Map.of("cruise_id", c1, "assignment_type", "ACTIVITY_SERVICE_MANAGER", "manager_user_id", asmId, "username", "service.north"),
                 Map.of("cruise_id", c1, "assignment_type", "STAFF_MANAGER", "manager_user_id", staffId, "username", "staff.north"),
                 Map.of("cruise_id", c2, "assignment_type", "CRUISE_MANAGER", "manager_user_id", ownerId, "username", "cruise.north"),
                 Map.of("cruise_id", c2, "assignment_type", "ACTIVITY_SERVICE_MANAGER", "manager_user_id", asmId, "username", "service.north")
         ));
-        when(jdbc.queryForList(contains("FROM casms_core.ship_inspection"), any(Object.class))).thenReturn(List.of(
+        when(jdbc.queryForList(contains("FROM casms_core.ship_inspection"), any(Object[].class))).thenReturn(List.of(
                 Map.of("cruise_id", c1, "status", "READY"),
                 Map.of("cruise_id", c2, "status", "IN_PROGRESS")
         ));
-        when(jdbc.queryForList(contains("FROM casms_core.offline_event_inbox"), any(Object.class))).thenReturn(List.of());
-        when(jdbc.queryForList(contains("FROM casms_core.cruise_cabin cc"), any(Object.class))).thenReturn(List.of(
+        when(jdbc.queryForList(contains("FROM casms_core.offline_event_inbox"), any(Object[].class))).thenReturn(List.of());
+        when(jdbc.queryForList(contains("FROM casms_core.cruise_cabin cc"), any(Object[].class))).thenReturn(List.of(
                 Map.of("cruise_id", c1, "total_types", 2, "priced_types", 2, "min_avail_occ", 1),
                 Map.of("cruise_id", c2, "total_types", 2, "priced_types", 2, "min_avail_occ", 1)
         ));
-        when(jdbc.queryForList(contains("FROM casms_core.cruise_team"), any(Object.class))).thenReturn(List.of(
+        when(jdbc.queryForList(contains("FROM casms_core.cruise_team"), any(Object[].class))).thenReturn(List.of(
                 Map.of("cruise_id", c1, "cnt", 2),
                 Map.of("cruise_id", c2, "cnt", 2)
         ));
-        when(jdbc.queryForList(contains("FROM casms_core.cruise_port"), any(Object.class))).thenReturn(List.of(
+        when(jdbc.queryForList(contains("FROM casms_core.cruise_port"), any(Object[].class))).thenReturn(List.of(
                 Map.of("cruise_id", c1, "cnt", 3),
                 Map.of("cruise_id", c2, "cnt", 2)
         ));
-        when(jdbc.queryForList(contains("sum(passenger_count)"), any(Object.class))).thenReturn(List.of());
-        when(jdbc.queryForList(contains("FROM casms_core.cruise_review_event"), any(Object.class))).thenReturn(List.of());
+        when(jdbc.queryForList(contains("sum(passenger_count)"), any(Object[].class))).thenReturn(List.of());
+        when(jdbc.queryForList(contains("FROM casms_core.cruise_review_event"), any(Object[].class))).thenReturn(List.of());
         // Only c1 has an active service package; c2 has none -> transactionReady=false with reason NO_FEASIBLE_SERVICE_PACKAGE
-        when(jdbc.queryForList(contains("SELECT id, cruise_id FROM casms_core.service_package"), any(Object.class))).thenReturn(List.of(
+        when(jdbc.queryForList(contains("SELECT id, cruise_id FROM casms_core.service_package"), any(Object[].class))).thenReturn(List.of(
                 Map.of("id", UUID.randomUUID(), "cruise_id", c1)
         ));
-        when(jdbc.queryForList(contains("FROM casms_core.service_package sp"), any(Object.class), any(Object.class))).thenReturn(List.of());
+        when(jdbc.queryForList(contains("FROM casms_core.service_package sp"), any(Object[].class))).thenReturn(List.of());
 
         var res = service.operationsDashboard(ops, null, null, wFrom, wToEx, null, null, null, null, null);
 

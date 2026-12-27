@@ -12,6 +12,7 @@ import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
+import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -33,6 +34,7 @@ class PostgresDashboardP0HandoffTest {
     @Autowired ObjectMapper json;
     @Autowired PasswordEncoder passwords;
     @Autowired PlatformTransactionManager transactions;
+    @Autowired Flyway flyway;
     @Autowired BookingClock clock;
     @LocalServerPort int port;
 
@@ -79,8 +81,8 @@ class PostgresDashboardP0HandoffTest {
         // 3) Boundary cruise starting exact 28/12 00:00 VN (2026-12-27T17:00:00Z) -> MUST BE EXCLUDED
         UUID cStartsAtEnd = createCruise(cm, shipB, tplId, "2026-12-27T17:00:00Z", "2026-12-28T17:00:00Z", "2026-12-01T00:00:00Z", "2026-12-28T00:00:00Z");
 
-        // Assign ASM + Staff on cMulti so we verify enriched display names
-        expect("PUT", "/api/cruises/" + cMulti + "/manager", ops,
+        // Assign ASM (by CM) + Staff (by OPS) on cMulti so we verify enriched display names
+        expect("PUT", "/api/cruises/" + cMulti + "/manager", cm,
                 Map.of("assignmentType", "ACTIVITY_SERVICE_MANAGER", "userId", asm.id().toString()), 200);
         expect("PUT", "/api/cruises/" + cMulti + "/manager", ops,
                 Map.of("assignmentType", "STAFF_MANAGER", "userId", staff.id().toString()), 200);
@@ -248,29 +250,23 @@ class PostgresDashboardP0HandoffTest {
     private record Identity(UUID id, String username, String token) {}
 
     private Identity ops() throws Exception {
-        return identity("OPERATIONS_MANAGER", FLEET);
+        var a = identity("OPERATIONS_MANAGER");
+        var ddl = new JdbcTemplate(flyway.getConfiguration().getDataSource());
+        for (String cap : FLEET) {
+            ddl.update("INSERT INTO casms_core.fleet_capability(user_id, capability) VALUES (?, ?) ON CONFLICT DO NOTHING",
+                    a.id(), cap);
+        }
+        return a;
     }
 
     private Identity identity(String role) throws Exception {
-        return identity(role, List.of());
-    }
-
-    private Identity identity(String role, List<String> caps) throws Exception {
         UUID id = UUID.randomUUID();
         String u = role.toLowerCase(Locale.ROOT) + "." + id.toString().substring(0, 8);
         String hash = passwords.encode(PASSWORD);
-        new TransactionTemplate(transactions).executeWithoutResult(tx -> {
-            jdbc.update("""
-                    INSERT INTO casms_core.app_user(id, username, password_hash, role, status)
-                    VALUES (?, ?, ?, ?, 'ACTIVE')
-                    """, id, u, hash, role);
-            for (String cap : caps) {
-                jdbc.update("""
-                        INSERT INTO casms_core.fleet_capability(user_id, capability, granted_by)
-                        VALUES (?, ?, ?)
-                        """, id, cap, id);
-            }
-        });
+        new TransactionTemplate(transactions).executeWithoutResult(tx -> jdbc.update("""
+                INSERT INTO casms_core.app_user(id, username, password_hash, role, status)
+                VALUES (?, ?, ?, ?, 'ACTIVE')
+                """, id, u, hash, role));
         String token = expect("POST", "/api/auth/login", null, Map.of("username", u, "password", PASSWORD), 200)
                 .path("accessToken").asText();
         return new Identity(id, u, token);
