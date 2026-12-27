@@ -63,29 +63,21 @@ class PostgresDashboardP0HandoffTest {
         String shipA = createShip(sm, verId, "Hai Van");
         String shipB = createShip(sm, verId, "Lam Hai");
 
-        // Create port + template
-        String portCode = code("PT0");
-        String portId = expect("POST", "/api/ports", ops,
-                Map.of("code", portCode, "name", "Port " + portCode, "country", "VN"), 201).path("id").asText();
-        String tplId = expect("POST", "/api/itinerary-templates", cm, Map.of(
-                "code", code("TP0"), "name", "Dash Template", "scopeCountry", "VN",
-                "durationDays", 3,
-                "stops", List.of(Map.of("seq", 1, "portId", portId, "dayNumber", 1,
-                        "arrivalOffsetHours", 2, "departureOffsetHours", 4))), 201).path("id").asText();
-        expect("POST", "/api/itinerary-templates/" + tplId + "/publish", cm, Map.of(), 200);
+        // Seed published itinerary template via canonical test helper
+        var tplRef = P03TestTemplateHelper.seedSingleStopTemplate(jdbc, ops.id());
 
         // 1) Multi-day cruise OV-261 on shipA: 26/12 09:00 VN (02:00Z) -> 28/12 11:00 VN (04:00Z)
-        UUID cMulti = createCruise(cm, shipA, tplId, "2026-12-26T02:00:00Z", "2026-12-28T04:00:00Z", "2026-12-01T00:00:00Z", "2026-12-28T00:00:00Z");
+        UUID cMulti = createCruise(cm, shipA, tplRef.templateId(), tplRef.templateVersionId(), "2026-12-26T02:00:00Z", "2026-12-28T04:00:00Z", "2026-12-01T00:00:00Z", "2026-12-28T00:00:00Z");
         // 2) Boundary cruise ending exact 27/12 00:00 VN (2026-12-26T17:00:00Z) -> MUST BE EXCLUDED
-        UUID cEndsAtStart = createCruise(cm, shipA, tplId, "2026-12-25T17:00:00Z", "2026-12-26T17:00:00Z", "2026-12-01T00:00:00Z", "2026-12-26T16:00:00Z");
+        UUID cEndsAtStart = createCruise(cm, shipA, tplRef.templateId(), tplRef.templateVersionId(), "2026-12-25T17:00:00Z", "2026-12-26T17:00:00Z", "2026-12-01T00:00:00Z", "2026-12-26T16:00:00Z");
         // 3) Boundary cruise starting exact 28/12 00:00 VN (2026-12-27T17:00:00Z) -> MUST BE EXCLUDED
-        UUID cStartsAtEnd = createCruise(cm, shipB, tplId, "2026-12-27T17:00:00Z", "2026-12-28T17:00:00Z", "2026-12-01T00:00:00Z", "2026-12-28T00:00:00Z");
+        UUID cStartsAtEnd = createCruise(cm, shipB, tplRef.templateId(), tplRef.templateVersionId(), "2026-12-27T17:00:00Z", "2026-12-28T17:00:00Z", "2026-12-01T00:00:00Z", "2026-12-28T00:00:00Z");
 
         // Assign ASM (by CM) + Staff (by OPS) on cMulti so we verify enriched display names
         expect("PUT", "/api/cruises/" + cMulti + "/manager", cm,
-                Map.of("assignmentType", "ACTIVITY_SERVICE_MANAGER", "userId", asm.id().toString()), 200);
+                Map.of("managerUserId", asm.id().toString()), 200);
         expect("PUT", "/api/cruises/" + cMulti + "/manager", ops,
-                Map.of("assignmentType", "STAFF_MANAGER", "userId", staff.id().toString()), 200);
+                Map.of("assignmentType", "STAFF_MANAGER", "managerUserId", staff.id().toString()), 200);
 
         // Legacy from/to for 2026-12-27 does NOT include cMulti (departed 26/12)
         var legacy = expect("GET", "/api/dashboards/operations?from=2026-12-27&to=2026-12-27", ops, null, 200);
@@ -191,12 +183,13 @@ class PostgresDashboardP0HandoffTest {
         UUID evId = UUID.randomUUID();
         UUID recId = UUID.randomUUID();
         String extId = "SEPAY-DASH-" + UUID.randomUUID().toString().substring(0, 8);
+        String procStatus = "UNMATCHED".equals(exType) ? "UNMATCHED" : "AMOUNT_MISMATCH";
         jdbc.update("""
                 INSERT INTO casms_core.payment_provider_event(
                     id, provider, provider_event_id, bank_reference_code,
                     transfer_type, receiving_account, amount_vnd, matched_booking_id, processing_status, transaction_at)
-                VALUES (?, 'SEPAY', ?, ?, 'in', '0000000001', ?, NULL, 'RECONCILIATION_REQUIRED', ?)
-                """, evId, extId, extId, received, createdAt);
+                VALUES (?, 'SEPAY', ?, ?, 'in', '0000000001', ?, NULL, ?, ?)
+                """, evId, extId, extId, received, procStatus, createdAt);
         jdbc.update("""
                 INSERT INTO casms_core.payment_reconciliation(
                     id, provider_event_id, exception_type, received_amount_vnd,
@@ -210,16 +203,19 @@ class PostgresDashboardP0HandoffTest {
         return expect("POST", "/api/ships", sm, Map.of(
                 "code", sCode, "name", namePrefix + " " + sCode, "modelVersionId", verId,
                 "registrationNumber", sCode, "registrationCountry", "VN",
-                "operatingCapacity", 100, "serviceSpeedKnots", 16), 201).path("id").asText();
+                "operatingCapacity", 100, "managerUserId", sm.id().toString(), "reason", "DashP0"), 201).path("id").asText();
     }
 
-    private UUID createCruise(Identity cm, String shipId, String tplId,
+    private UUID createCruise(Identity cm, String shipId, UUID templateId, UUID templateVersionId,
                               String dep, String ret, String saleOpen, String saleClose) throws Exception {
         String cCode = code("OV");
-        var res = expect("POST", "/api/cruises", cm, Map.of(
-                "code", cCode, "title", "Cruise " + cCode, "shipId", shipId, "templateId", tplId,
-                "departureAt", dep, "returnAt", ret, "saleOpenAt", saleOpen, "saleCloseAt", saleClose,
-                "maxPassengers", 80), 201);
+        var res = expect("POST", "/api/cruises", cm, Map.ofEntries(
+                Map.entry("code", cCode), Map.entry("title", "Cruise " + cCode), Map.entry("shipId", shipId),
+                Map.entry("templateId", templateId.toString()),
+                Map.entry("templateVersionId", templateVersionId.toString()),
+                Map.entry("departureAt", dep), Map.entry("returnAt", ret),
+                Map.entry("saleOpenAt", saleOpen), Map.entry("saleCloseAt", saleClose),
+                Map.entry("scopeCountry", "VN"), Map.entry("maxPassengers", 80)), 201);
         return UUID.fromString(res.path("id").asText());
     }
 
