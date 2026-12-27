@@ -1,0 +1,31 @@
+test_id,layer,category,scenario,expected,actual,status,evidence_path
+T01,Unit/Mock,F01 Auth,Invalid reset confirmation,rc!=0; .env untouched,rc=1; .env unchanged,PASS,scripts/test-reset-hardening.sh
+T02,Unit/Mock,F01 Target,Production DB name (casms_prod_main),rc!=0; refused,rc=1; refused,PASS,scripts/test-reset-hardening.sh
+T03,Unit/Mock,F01 Topology,Remote JDBC host (rds.external.aws),rc!=0; refused,rc=1; refused,PASS,scripts/test-reset-hardening.sh
+T04,Unit/Mock,F01 Env,Duplicate COREIAM_DATABASE_NAME in .env,rc!=0 before mutation,rc=1; duplicate rejected,PASS,scripts/test-reset-hardening.sh
+T05,Unit/Mock,F01 Env,Conflicting SPRING_DATASOURCE_URL in .env,rc!=0 before mutation,rc=1; conflict rejected,PASS,scripts/test-reset-hardening.sh
+T06,Unit/Mock,F01 Secret,Missing COREIAM_TOKEN_SECRET,rc!=0 before mutation,rc=1; rejected,PASS,scripts/test-reset-hardening.sh
+T07,Unit/Mock,F01 Integrity,Corrupted dump SHA-256 mismatch,rc!=0 before DB mutation,rc=1; rejected,PASS,scripts/test-reset-hardening.sh
+T08,Unit/Mock,F01 Lock,Concurrent casms-ops.lock held,rc!=0; lock preserved,rc=1; rejected,PASS,scripts/test-reset-hardening.sh
+T09,Unit/Mock,F01 Marker,Reset blocked by recovery-failed-*.report,rc!=0; blocked,rc=1; blocked,PASS,scripts/test-reset-hardening.sh
+T10,Unit/Mock,F01 Backup,Pre-reset pg_dump failure,rc!=0; candidate not created,rc=1; aborted safely,PASS,scripts/test-reset-hardening.sh
+T11,Unit/Mock,F01 Backup,Pre-reset backup pg_restore verify failure,rc!=0; verify DB dropped,rc=1; aborted safely,PASS,scripts/test-reset-hardening.sh
+T12,Unit/Mock,F01 Candidate,Candidate CREATE DATABASE failure,rc!=0; old DB untouched,rc=1; rolled back,PASS,scripts/test-reset-hardening.sh
+T13,Unit/Mock,F01 Rollback,Candidate compose up failure,Restores .env & pinned image; verifies old DB,rc=1; ROLLBACK_RECOVERY=VERIFIED_PASS,PASS,scripts/test-reset-hardening.sh
+T14,Unit/Mock,F02 Health,Candidate HTTP 200 with transactionReady=true,Rejects & rolls back to old DB,rc=1; ROLLBACK_RECOVERY=VERIFIED_PASS,PASS,scripts/test-reset-hardening.sh
+T15,Unit/Mock,F02 Identity,Candidate HTTP 200 connected to WRONG DB,Rejects DB_MISMATCH & rolls back,rc=1; ROLLBACK_RECOVERY=VERIFIED_PASS,PASS,scripts/test-reset-hardening.sh
+T16,Unit/Mock,F01 Pinning,Candidate HTTP 200 with drifted Image ID,Rejects IMAGE_MISMATCH & rolls back,rc=1; ROLLBACK_RECOVERY=VERIFIED_PASS,PASS,scripts/test-reset-hardening.sh
+T17,Unit/Mock,F01 Fail-Closed,Candidate fails AND recovery fails,Retains maintenance.active + recovery-failed report,rc=1; CRITICAL: RECOVERY_FAILED,PASS,scripts/test-reset-hardening.sh
+T18,Unit/Mock,F01 Reset-Twice,Sequential reset twice in mock harness,Both cycles succeed; ledger written,rc=0; both cycles PASS,PASS,scripts/test-reset-hardening.sh
+T19,Unit/Mock,F01 Guard,deploy.sh blocked by recovery-failed report,rc!=0; target untouched,rc=1; blocked fail-closed,PASS,scripts/test-reset-hardening.sh
+T20,Unit/Mock,F01 Guard,stage-candidate blocked by marker; preflight allowed,stage rc!=0; preflight rc=0,stage rc=1; preflight rc=0,PASS,scripts/test-reset-hardening.sh
+T21,Unit/Mock,F01 Recovery,AUTHORIZED_RECOVERY logs audit without deleting marker,rc=0; marker kept; audit logged,rc=0; marker preserved,PASS,scripts/test-reset-hardening.sh
+T22,Unit/Mock,F01 Ledger,Ledger write failure fails closed,rc!=0; maintenance.active retained + report,rc=1; maintenance retained,PASS,scripts/test-reset-hardening.sh
+T23,Unit/Mock,F01 Bypass,CASMS_RESET_SKIP_BACKEND_INSPECT absent,0 occurrences in reset-demo-data.sh,0 occurrences,PASS,scripts/test-reset-hardening.sh
+T24,Unit/Mock,F01 Env,deploy.sh rejects conflicting SPRING_DATASOURCE_URL,rc!=0 before mutation,rc=1; conflict rejected,PASS,scripts/test-reset-hardening.sh
+F03-A,Real Docker+PG17,F03 Stage,Real provision-clean-core.sh --mode=stage-candidate,Creates cand DB; 196105 rows; active .env untouched,rc=0; casms_be01a_data03_cand_20261227_113806; .env untouched,PASS,raw_logs/01_STAGE_CANDIDATE_REAL.txt
+F03-B,Real Docker+PG17,F03 Reset #1,Real reset-demo-data.sh Cycle 1 on live casms-db + casms-backend,Quiesce+backup+restore+6 guards+switch+HTTP 200/401,rc=0; active=casms_be01a_data03_demo_20261227_113857; pre=196105 post=196107,PASS,raw_logs/02_RESET_CYCLE1_REAL.txt
+F03-C,Real Docker+PG17,F03 Reset #2,Real reset-demo-data.sh Cycle 2 (sequential reset-twice),Switches to 2nd new DB; all old DBs retained,rc=0; active=casms_be01a_data03_demo_20261227_114101; 4 DBs retained,PASS,raw_logs/03_RESET_CYCLE2_REAL.txt
+F03-D1,Real Docker+PG17,F03 Fault Rollback,Real candidate failure (Step 9) -> live rollback,Restores .env + pinned image; HTTP 200; clears maintenance,rc=1; ROLLBACK_RECOVERY=VERIFIED_PASS; HTTP 200,PASS,raw_logs/04_FAULT_INJECTION_ROLLBACK_SUCCESS_REAL.txt
+F03-D2,Real Docker+PG17,F03 Fail-Closed,Real rollback failure -> maintenance + marker + mutator blocks,Retains maintenance+report; deploy/reset blocked; preflight passes,rc=1; deploy rc=1; reset rc=1; preflight rc=0,PASS,raw_logs/05_FAULT_INJECTION_RECOVERY_FAIL_CLOSED_REAL.txt & 06_POST_FAILURE_MUTATOR_BLOCKS_REAL.txt
+F02-LIVE,Real Docker+PG17,F02 API,9 live HTTP checks reconciled + 1 external provider NOT_RUN,9/9 PASS; SePay NOT_RUN,9/9 PASS; SePay NOT_RUN,PASS,04_API_CHECK_RECONCILIATION.csv

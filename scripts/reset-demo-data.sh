@@ -28,17 +28,10 @@ set -euo pipefail
 export MSYS_NO_PATHCONV=1
 umask 077
 
-PYTHON_BIN=""
-for _py in python3 python; do
-  if command -v "$_py" >/dev/null 2>&1 && "$_py" -c 'import sys; assert sys.version_info[0] >= 3' >/dev/null 2>&1; then
-    PYTHON_BIN="$_py"
-    break
-  fi
-done
-if [ -z "$PYTHON_BIN" ]; then
-  echo "ERROR: Python 3 is required by reset-demo-data.sh" >&2
-  exit 1
-fi
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=lib-ops-guard.sh
+source "${SCRIPT_DIR}/lib-ops-guard.sh"
+PYTHON_BIN="$(casms_detect_python)"
 
 echo "=== CASMS Clean Core — Hardened Manual Demo Database Reset (DATA-03 V47 HF03) ==="
 
@@ -59,7 +52,6 @@ EXPECTED_PRISTINE_ROWS="${CASMS_EXPECTED_PRISTINE_ROWS:-196105}"
 REQUIRE_FLYWAY_VERSION="${CASMS_REQUIRE_FLYWAY_VERSION:-47}"
 MIN_FREE_MB="${CASMS_MIN_FREE_MB:-512}"
 READY_TIMEOUT_SECONDS="${CASMS_READY_TIMEOUT_SECONDS:-90}"
-SKIP_CONTAINER_INSPECT="${CASMS_RESET_SKIP_BACKEND_INSPECT:-false}"
 
 if [ -n "${CASMS_CHECKPOINT_DIR:-}" ]; then
   CHECKPOINT_DIR="$CASMS_CHECKPOINT_DIR"
@@ -77,12 +69,6 @@ RECOVERY_FAILED_GLOB="${CHECKPOINT_DIR}/recovery-failed-*.report"
 mkdir -p "$CHECKPOINT_DIR" "$BACKUP_DIR"
 chmod 700 "$CHECKPOINT_DIR" "$BACKUP_DIR"
 
-# Fail-closed if a prior failed recovery has not been cleared by an operator
-if compgen -G "$RECOVERY_FAILED_GLOB" >/dev/null 2>&1; then
-  echo "ERROR: Unresolved prior recovery failure report exists under ${CHECKPOINT_DIR}. Refusing new reset until operator resolves and clears recovery-failed-*.report." >&2
-  exit 1
-fi
-
 # 0. Acquire shared exclusive operation lock (blocks concurrent reset, deploy or backup)
 if ! mkdir "$LOCK_DIR" 2>/dev/null; then
   HOLDER="$(cat "${LOCK_DIR}/owner" 2>/dev/null || echo unknown)"
@@ -91,12 +77,20 @@ if ! mkdir "$LOCK_DIR" 2>/dev/null; then
 fi
 printf 'reset-demo-data pid=%s started=%s\n' "$$" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "${LOCK_DIR}/owner"
 
+# F01: Uniform fail-closed guard INSIDE the exclusive lock (blocks on recovery-failed or maintenance.active)
+if ! casms_assert_no_active_recovery_or_maintenance "$CHECKPOINT_DIR" "reset-demo-data"; then
+  rm -rf "$LOCK_DIR"
+  exit 1
+fi
+
 TS="$(date -u +%Y%m%d_%H%M%S)"
 MAINTENANCE_ACTIVE="false"
 BACKEND_STOPPED="false"
 ENV_SWITCHED="false"
 PREV_ENV_BACKUP=""
+PREV_COMPOSE_BACKUP=""
 PREV_IMAGE_ID=""
+PREV_IMAGE_TAG=""
 PREV_COMPOSE_SHA=""
 CURRENT_DB=""
 NEW_DB=""
@@ -115,7 +109,7 @@ verify_backend_health_and_identity() {
 
   while [ "$(date +%s)" -lt "$deadline" ]; do
     local inspect_json
-    inspect_json="$(docker inspect "$BACKEND_CONTAINER" 2>/dev/null || true)"
+    inspect_json="$(docker inspect --type container "$BACKEND_CONTAINER" 2>/dev/null || true)"
     if [ -z "$inspect_json" ] || [ "$inspect_json" = "[]" ]; then
       sleep 2
       continue
@@ -179,8 +173,11 @@ if isinstance(data, dict):
     data = data.get("content", data.get("items", []))
 if not isinstance(data, list) or len(data) == 0:
     sys.exit(1)
-if not all(isinstance(c, dict) and c.get("id") and c.get("transactionReady") is False for c in data):
-    sys.exit(1)
+for c in data:
+    if not isinstance(c, dict) or not c.get("id") or c.get("transactionReady") is not False:
+        sys.exit(1)
+    if "saleState" in c and c["saleState"] not in ("NOT_YET_OPEN", "OPEN", "CLOSED", "SUSPENDED", "SOLD_OUT"):
+        sys.exit(1)
 PYEOF
             then
               # Verify runtime DB session actually connected to expected_db on casms-db
@@ -224,14 +221,28 @@ cleanup_and_rollback() {
     fi
 
     if [ "$BACKEND_STOPPED" = "true" ] && [ "$recovery_ok" = "true" ]; then
-      if ! docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" up -d --no-deps --no-build --force-recreate "$EXPECTED_COMPOSE_SERVICE" >&2; then
+      if [ -n "$PREV_IMAGE_ID" ] && [ -n "$PREV_IMAGE_TAG" ]; then
+        if ! docker tag "$PREV_IMAGE_ID" "$PREV_IMAGE_TAG" >/dev/null 2>&1; then
+          echo "ERROR: Rollback failed to re-pin immutable image ${PREV_IMAGE_ID} -> ${PREV_IMAGE_TAG}!" >&2
+          recovery_ok="false"
+        fi
+      fi
+    fi
+
+    if [ "$BACKEND_STOPPED" = "true" ] && [ "$recovery_ok" = "true" ]; then
+      local rb_compose="$COMPOSE_FILE"
+      if [ -n "$PREV_COMPOSE_BACKUP" ] && [ -f "$PREV_COMPOSE_BACKUP" ]; then
+        rb_compose="$PREV_COMPOSE_BACKUP"
+      fi
+      if ! env -u COREIAM_DATABASE_NAME -u COREIAM_JDBC_URL -u SPRING_DATASOURCE_URL \
+          docker compose -f "$rb_compose" --env-file "$ENV_FILE" up -d --no-deps --no-build --force-recreate "$EXPECTED_COMPOSE_SERVICE" >&2; then
         echo "ERROR: Rollback docker compose up failed for ${EXPECTED_COMPOSE_SERVICE}!" >&2
         recovery_ok="false"
       elif ! verify_backend_health_and_identity "$CURRENT_DB" "$PREV_IMAGE_ID" "$READY_TIMEOUT_SECONDS"; then
         echo "ERROR: Rollback health/identity verification FAILED on previous DB '${CURRENT_DB}'!" >&2
         recovery_ok="false"
       else
-        echo "OK: ROLLBACK_RECOVERY=VERIFIED_PASS (restored ${BACKEND_CONTAINER} on ${CURRENT_DB}, image=${PREV_IMAGE_ID:-unpinned})" >&2
+        echo "OK: ROLLBACK_RECOVERY=VERIFIED_PASS (restored ${BACKEND_CONTAINER} on ${CURRENT_DB}, image=${PREV_IMAGE_ID}, compose_sha=${PREV_COMPOSE_SHA})" >&2
       fi
     fi
 
@@ -356,14 +367,14 @@ if sp_url.strip():
         sys.exit(1)
 PYEOF
 
-# Inspect running container JSON to prove live container matches .env AND pin immutable image ID
-if [ "$SKIP_CONTAINER_INSPECT" != "true" ]; then
-  INSPECT_JSON="$(docker inspect "$BACKEND_CONTAINER" 2>/dev/null || true)"
-  if [ -z "$INSPECT_JSON" ] || [ "$INSPECT_JSON" = "[]" ]; then
-    echo "ERROR: Running container '${BACKEND_CONTAINER}' not found; cannot confirm live DB identity or pin immutable image." >&2
-    exit 1
-  fi
-  PREV_IMAGE_ID="$("$PYTHON_BIN" - "$INSPECT_JSON" "$CURRENT_DB" "$EXPECTED_DB_HOST" "$EXPECTED_DB_PORT" <<'PYEOF'
+# Inspect running container JSON (ALWAYS mandatory — no production bypass) to prove
+# live container matches .env AND pin immutable image ID + image tag + compose snapshot
+INSPECT_JSON="$(docker inspect --type container "$BACKEND_CONTAINER" 2>/dev/null || true)"
+if [ -z "$INSPECT_JSON" ] || [ "$INSPECT_JSON" = "[]" ]; then
+  echo "ERROR: Running container '${BACKEND_CONTAINER}' not found; cannot confirm live DB identity or pin immutable image." >&2
+  exit 1
+fi
+IMG_PAIR="$("$PYTHON_BIN" - "$INSPECT_JSON" "$CURRENT_DB" "$EXPECTED_DB_HOST" "$EXPECTED_DB_PORT" <<'PYEOF'
 import json, sys
 from urllib.parse import urlparse
 raw, exp_db, exp_host, exp_port = sys.argv[1:5]
@@ -396,16 +407,21 @@ if sp:
     if (sh, sport, sd) != (exp_host, exp_port, exp_db):
         sys.stderr.write(f"ERROR: Running container SPRING_DATASOURCE_URL conflicts ({sh}:{sport}/{sd}).\n")
         sys.exit(1)
-img = arr[0].get("Image", "")
-if not img:
+img_id = arr[0].get("Image", "")
+img_tag = arr[0].get("Config", {}).get("Image", "")
+if not img_id:
     sys.stderr.write("ERROR: Cannot resolve immutable Image ID of running container.\n")
     sys.exit(1)
-print(img)
+print(f"{img_id}|{img_tag}")
 PYEOF
 )"
-fi
+PREV_IMAGE_ID="${IMG_PAIR%%|*}"
+PREV_IMAGE_TAG="${IMG_PAIR#*|}"
 PREV_COMPOSE_SHA="$(sha256sum "$COMPOSE_FILE" | awk '{print $1}')"
-echo "OK: Authorized demo environment & running container verified (current_db=${CURRENT_DB}, prev_image=${PREV_IMAGE_ID:-SKIPPED}, compose_sha=${PREV_COMPOSE_SHA})"
+PREV_COMPOSE_BACKUP="${BACKUP_DIR}/compose_pre_reset_${TS}.yml"
+cp "$COMPOSE_FILE" "$PREV_COMPOSE_BACKUP"
+chmod 600 "$PREV_COMPOSE_BACKUP"
+echo "OK: Authorized demo environment & running container verified (current_db=${CURRENT_DB}, prev_image=${PREV_IMAGE_ID}, prev_tag=${PREV_IMAGE_TAG}, compose_sha=${PREV_COMPOSE_SHA})"
 
 # 2. Verify baseline dump SHA-256 against official HF03 release manifest
 echo "[2/15] Verifying baseline dump SHA-256 against official manifest..."
@@ -668,7 +684,8 @@ echo "OK: Atomically switched .env to '${NEW_DB}' (JWT secret, Ed25519 keys & fa
 
 # 13. Start Backend container on NEW_DB (immutable image, no build)
 echo "[13/15] Starting ${BACKEND_CONTAINER} on '${NEW_DB}'..."
-docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" up -d --no-deps --no-build --force-recreate "$EXPECTED_COMPOSE_SERVICE"
+env -u COREIAM_DATABASE_NAME -u COREIAM_JDBC_URL -u SPRING_DATASOURCE_URL \
+  docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" up -d --no-deps --no-build --force-recreate "$EXPECTED_COMPOSE_SERVICE"
 
 # 14. Authentic post-boot runtime, DB session, provenance, JSON catalog & optional authenticated verification
 echo "[14/15] Verifying Backend readiness, provenance, exact DB session, JSON catalog & auth gate (timeout=${READY_TIMEOUT_SECONDS}s)..."
@@ -712,16 +729,18 @@ END \$\$;
 SELECT current_setting('casms.post_boot_total');
 " | tail -n1 | tr -d '\r ')"
 
-# 15. End maintenance mode & write reset ledger
-echo "[15/15] Ending maintenance mode and recording reset ledger..."
-rm -f "$MAINTENANCE_FILE"
-MAINTENANCE_ACTIVE="false"
-
-cat > "${CHECKPOINT_DIR}/last-demo-reset.env" <<EOF
+# 15. Atomically record reset ledger FIRST; ONLY clear maintenance mode after ledger succeeds (F01 fail-closed)
+echo "[15/15] Recording reset ledger atomically before clearing maintenance mode..."
+LEDGER_FILE="${CASMS_RESET_LEDGER_FILE:-${CHECKPOINT_DIR}/last-demo-reset.env}"
+LEDGER_TMP="${LEDGER_FILE}.tmp.${TS}.$$"
+cat > "$LEDGER_TMP" <<EOF
 RESET_COMPLETED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 PREVIOUS_DB=${CURRENT_DB}
 ACTIVE_DB=${NEW_DB}
 PINNED_IMAGE_ID=${PREV_IMAGE_ID}
+PINNED_IMAGE_TAG=${PREV_IMAGE_TAG}
+PREV_COMPOSE_SHA=${PREV_COMPOSE_SHA}
+PREV_COMPOSE_BACKUP=${PREV_COMPOSE_BACKUP}
 BACKUP_FILE=${BACKUP_FILE}
 BACKUP_SHA256=${BACKUP_SHA}
 PREV_ENV_BACKUP=${PREV_ENV_BACKUP}
@@ -729,7 +748,12 @@ BASELINE_DUMP_SHA256=${ACTUAL_SHA}
 PRISTINE_PRE_BOOT_ROWS=${PRISTINE_ROWS}
 POST_BOOT_RUNTIME_ROWS=${POST_BOOT_ROWS}
 EOF
-chmod 600 "${CHECKPOINT_DIR}/last-demo-reset.env"
+chmod 600 "$LEDGER_TMP"
+mv "$LEDGER_TMP" "$LEDGER_FILE"
+test -s "$LEDGER_FILE"
+
+rm -f "$MAINTENANCE_FILE"
+MAINTENANCE_ACTIVE="false"
 
 echo "=== DEMO RESET COMPLETE ==="
 echo "Active DB: ${NEW_DB} (pristine pre-boot=${PRISTINE_ROWS}, post-boot=${POST_BOOT_ROWS})"

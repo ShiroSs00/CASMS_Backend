@@ -49,6 +49,9 @@ setup_sandbox() {
   local case_dir="$1"
   mkdir -p "${case_dir}/app/scripts" "${case_dir}/bin" "${case_dir}/ckpt" "${case_dir}/backups" "${case_dir}/baselines"
   cp "$RESET_SCRIPT" "${case_dir}/app/scripts/reset-demo-data.sh"
+  cp "${SCRIPT_DIR}/lib-ops-guard.sh" "${case_dir}/app/scripts/lib-ops-guard.sh"
+  cp "${SCRIPT_DIR}/deploy.sh" "${case_dir}/app/scripts/deploy.sh"
+  cp "${SCRIPT_DIR}/provision-clean-core.sh" "${case_dir}/app/scripts/provision-clean-core.sh"
   # Minimal stub helper scripts called by reset-demo-data.sh
   cat > "${case_dir}/app/scripts/init-clean-core-db.sh" <<'EOF'
 #!/bin/sh
@@ -110,6 +113,16 @@ case "$cmd" in
     echo "becid123"
     exit 0
     ;;
+  tag)
+    if [ "${MOCK_FAIL_DOCKER_TAG:-0}" = "1" ]; then
+      echo "MOCK_ERROR: docker tag failed" >&2
+      exit 1
+    fi
+    exit 0
+    ;;
+  info)
+    exit 0
+    ;;
   stop)
     exit 0
     ;;
@@ -124,6 +137,7 @@ case "$cmd" in
     exit 0
     ;;
   inspect)
+    if [ "${1:-}" = "--type" ]; then shift 2; fi
     if [ "${1:-}" = "-f" ]; then
       fmt="${2:-}"
       case "$fmt" in
@@ -303,10 +317,10 @@ cnt="$(cat "${STATE_DIR}/compose_up_count")"
 if [[ "$joined" == *"/api/public/cruises"* ]]; then
   if [ "$cnt" -eq 1 ] && [ "${MOCK_UNHEALTHY_CATALOG:-0}" = "1" ]; then
     # HTTP 200 but transactionReady=true (must fail health gate!)
-    printf '[{"id":"c1","code":"OV-1","transactionReady":true}]\n'
+    printf '[{"id":"c1","code":"OV-1","saleState":"OPEN","sellable":true,"transactionReady":true}]\n'
     exit 0
   fi
-  printf '[{"id":"c1","code":"OV-1","transactionReady":false}]\n'
+  printf '[{"id":"c1","code":"OV-1","saleState":"OPEN","sellable":true,"transactionReady":false}]\n'
   exit 0
 fi
 if [[ "$joined" == *"/api/auth/me"* ]]; then
@@ -474,6 +488,144 @@ else
   FAIL_CNT=$((FAIL_CNT + 1))
   echo "[FAIL] T18: Sequential reset-twice failed (db=${DB_AFTER_2})"
   tail -n 25 "$T18_LOG" | sed 's/^/       /'
+fi
+
+# T19: deploy.sh BLOCKED when recovery-failed-*.report or maintenance.active exists
+T19_DIR="${TMP_ROOT}/T19"
+setup_sandbox "$T19_DIR"
+printf 'PRIOR_RECOVERY_FAILED\n' > "${T19_DIR}/ckpt/recovery-failed-20261227.report"
+T19_RC=0
+(
+  export CASMS_APP_DIR="${T19_DIR}/app"
+  export CASMS_ENV_FILE="${T19_DIR}/app/.env"
+  export CASMS_COMPOSE_FILE="${T19_DIR}/app/docker-compose.yml"
+  export CASMS_CHECKPOINT_DIR="${T19_DIR}/ckpt"
+  bash "${T19_DIR}/app/scripts/deploy.sh"
+) >"${LOG_DIR}/T19.log" 2>&1 || T19_RC=$?
+if [ "$T19_RC" -ne 0 ] && grep -q 'Unresolved prior recovery failure report' "${LOG_DIR}/T19.log" && grep -q '^COREIAM_DATABASE_NAME=casms_be01a_demo$' "${T19_DIR}/app/.env"; then
+  PASS_CNT=$((PASS_CNT + 1))
+  echo "[PASS] T19: deploy.sh blocked fail-closed when recovery-failed report exists (rc=${T19_RC})"
+else
+  FAIL_CNT=$((FAIL_CNT + 1))
+  echo "[FAIL] T19: deploy.sh was not blocked by recovery-failed report (rc=${T19_RC})"
+fi
+
+# T20: provision-clean-core.sh --mode=stage-candidate BLOCKED by recovery marker, --mode=preflight (read-only) PASSES
+T20_DIR="${TMP_ROOT}/T20"
+setup_sandbox "$T20_DIR"
+T20_BIN="${T20_DIR}/bin"
+if command -v cygpath >/dev/null 2>&1; then T20_BIN="$(cygpath -u "$T20_BIN")"; fi
+printf 'PRIOR_RECOVERY_FAILED\n' > "${T20_DIR}/ckpt/recovery-failed-20261227.report"
+T20_STAGE_RC=0
+(
+  export PATH="${T20_BIN}:${PATH}"
+  export MOCK_STATE_DIR="${T20_DIR}"
+  export MOCK_ENV_FILE="${T20_DIR}/app/.env"
+  export CASMS_APP_DIR="${T20_DIR}/app"
+  export CASMS_CHECKPOINT_DIR="${T20_DIR}/ckpt"
+  export CASMS_PROVISION_TARGET_ENV=demo
+  export CASMS_PROVISION_CONFIRMATION=PROVISION_CLEAN_CORE_DEMO
+  bash "${T20_DIR}/app/scripts/provision-clean-core.sh" --mode=stage-candidate \
+    --env-file="${T20_DIR}/app/.env" --compose-file="${T20_DIR}/app/docker-compose.yml" \
+    --dump-file="${T20_DIR}/baselines/CASMS_DATA03_V47_HF03_FINAL.dump" \
+    --manifest="${T20_DIR}/app/scripts/DATA03_V47_HF03_RELEASE_MANIFEST.sha256"
+) >"${LOG_DIR}/T20_stage.log" 2>&1 || T20_STAGE_RC=$?
+T20_PRE_RC=0
+(
+  export PATH="${T20_BIN}:${PATH}"
+  export MOCK_STATE_DIR="${T20_DIR}"
+  export MOCK_ENV_FILE="${T20_DIR}/app/.env"
+  export CASMS_APP_DIR="${T20_DIR}/app"
+  export CASMS_CHECKPOINT_DIR="${T20_DIR}/ckpt"
+  bash "${T20_DIR}/app/scripts/provision-clean-core.sh" --mode=preflight \
+    --env-file="${T20_DIR}/app/.env" --compose-file="${T20_DIR}/app/docker-compose.yml"
+) >"${LOG_DIR}/T20_preflight.log" 2>&1 || T20_PRE_RC=$?
+if [ "$T20_STAGE_RC" -ne 0 ] && [ "$T20_PRE_RC" -eq 0 ] && grep -q 'Unresolved prior recovery failure report' "${LOG_DIR}/T20_stage.log"; then
+  PASS_CNT=$((PASS_CNT + 1))
+  echo "[PASS] T20: stage-candidate blocked by recovery marker (rc=${T20_STAGE_RC}) while read-only preflight passed (rc=0)"
+else
+  FAIL_CNT=$((FAIL_CNT + 1))
+  echo "[FAIL] T20: stage_rc=${T20_STAGE_RC} preflight_rc=${T20_PRE_RC}"
+fi
+
+# T21: Authorized recovery path logs audit entry and NEVER auto-deletes recovery-failed-*.report
+T21_DIR="${TMP_ROOT}/T21"
+setup_sandbox "$T21_DIR"
+printf 'PRIOR_RECOVERY_FAILED\n' > "${T21_DIR}/ckpt/recovery-failed-20261227.report"
+T21_RC=0
+(
+  source "${T21_DIR}/app/scripts/lib-ops-guard.sh"
+  export CASMS_RECOVERY_AUTH_MODE="AUTHORIZED_RECOVERY"
+  export CASMS_RECOVERY_REASON="operator-verified-incident-ticket-143"
+  casms_assert_no_active_recovery_or_maintenance "${T21_DIR}/ckpt" "manual-recovery"
+) >"${LOG_DIR}/T21.log" 2>&1 || T21_RC=$?
+if [ "$T21_RC" -eq 0 ] && [ -f "${T21_DIR}/ckpt/recovery-failed-20261227.report" ] && grep -q 'operator-verified-incident-ticket-143' "${T21_DIR}/ckpt/recovery-audit.log"; then
+  PASS_CNT=$((PASS_CNT + 1))
+  echo "[PASS] T21: Authorized recovery audited to recovery-audit.log without auto-deleting marker"
+else
+  FAIL_CNT=$((FAIL_CNT + 1))
+  echo "[FAIL] T21: Authorized recovery check failed (rc=${T21_RC})"
+fi
+
+# T22: Ledger write failure fails closed & retains maintenance.active
+T22_DIR="${TMP_ROOT}/T22"
+setup_sandbox "$T22_DIR"
+T22_BIN="${T22_DIR}/bin"
+if command -v cygpath >/dev/null 2>&1; then T22_BIN="$(cygpath -u "$T22_BIN")"; fi
+T22_RC=0
+(
+  export PATH="${T22_BIN}:${PATH}"
+  export MOCK_STATE_DIR="${T22_DIR}"
+  export MOCK_ENV_FILE="${T22_DIR}/app/.env"
+  export CASMS_APP_DIR="${T22_DIR}/app"
+  export CASMS_ENV_FILE="${T22_DIR}/app/.env"
+  export CASMS_COMPOSE_FILE="${T22_DIR}/app/docker-compose.yml"
+  export CASMS_CHECKPOINT_DIR="${T22_DIR}/ckpt"
+  export CASMS_RESET_BACKUP_DIR="${T22_DIR}/backups"
+  export CASMS_BASELINE_DUMP_PATH="${T22_DIR}/baselines/CASMS_DATA03_V47_HF03_FINAL.dump"
+  export CASMS_DUMP_MANIFEST="${T22_DIR}/app/scripts/DATA03_V47_HF03_RELEASE_MANIFEST.sha256"
+  export CASMS_RESET_TARGET_ENV="demo"
+  export CASMS_RESET_CONFIRMATION="RESET_DEMO_DATA"
+  export CASMS_READY_TIMEOUT_SECONDS=6
+  export CASMS_RESET_LEDGER_FILE="${T22_DIR}/nonexistent_dir/last-demo-reset.env"
+  export MOCK_FAIL_RECOVERY_COMPOSE_UP=1
+  bash "${T22_DIR}/app/scripts/reset-demo-data.sh"
+) >"${LOG_DIR}/T22.log" 2>&1 || T22_RC=$?
+if [ "$T22_RC" -ne 0 ] && [ -f "${T22_DIR}/ckpt/maintenance.active" ] && ls "${T22_DIR}/ckpt"/recovery-failed-*.report >/dev/null 2>&1; then
+  PASS_CNT=$((PASS_CNT + 1))
+  echo "[PASS] T22: Ledger write failure fails closed (maintenance.active retained + recovery-failed report written)"
+else
+  FAIL_CNT=$((FAIL_CNT + 1))
+  echo "[FAIL] T22: Ledger failure did not fail closed (rc=${T22_RC})"
+fi
+
+# T23: Production bypass CASMS_RESET_SKIP_BACKEND_INSPECT must NOT exist in reset-demo-data.sh
+if ! grep -q 'CASMS_RESET_SKIP_BACKEND_INSPECT' "$RESET_SCRIPT"; then
+  PASS_CNT=$((PASS_CNT + 1))
+  echo "[PASS] T23: Production bypass CASMS_RESET_SKIP_BACKEND_INSPECT is completely absent from reset-demo-data.sh"
+else
+  FAIL_CNT=$((FAIL_CNT + 1))
+  echo "[FAIL] T23: Production bypass CASMS_RESET_SKIP_BACKEND_INSPECT still present!"
+fi
+
+# T24: deploy.sh rejects duplicate .env keys and conflicting SPRING_DATASOURCE_URL
+T24_DIR="${TMP_ROOT}/T24"
+setup_sandbox "$T24_DIR"
+printf 'SPRING_DATASOURCE_URL=jdbc:postgresql://casms-db:5432/wrong_override_db\n' >> "${T24_DIR}/app/.env"
+T24_RC=0
+(
+  export CASMS_APP_DIR="${T24_DIR}/app"
+  export CASMS_ENV_FILE="${T24_DIR}/app/.env"
+  export CASMS_COMPOSE_FILE="${T24_DIR}/app/docker-compose.yml"
+  export CASMS_CHECKPOINT_DIR="${T24_DIR}/ckpt"
+  bash "${T24_DIR}/app/scripts/deploy.sh"
+) >"${LOG_DIR}/T24.log" 2>&1 || T24_RC=$?
+if [ "$T24_RC" -ne 0 ] && grep -q 'SPRING_DATASOURCE_URL conflicts' "${LOG_DIR}/T24.log"; then
+  PASS_CNT=$((PASS_CNT + 1))
+  echo "[PASS] T24: deploy.sh rejected conflicting SPRING_DATASOURCE_URL (rc=${T24_RC})"
+else
+  FAIL_CNT=$((FAIL_CNT + 1))
+  echo "[FAIL] T24: deploy.sh failed to reject conflicting SPRING_DATASOURCE_URL (rc=${T24_RC})"
 fi
 
 echo "=== SUMMARY: PASS=${PASS_CNT}, FAIL=${FAIL_CNT} ==="

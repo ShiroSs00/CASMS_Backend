@@ -1,0 +1,74 @@
+# Timestamp UTC: 2026-12-27T11:46:37Z
+# Command: reset-demo-data.sh (candidate fail + rollback timeout -> fail-closed)
+# Exit Code: 1
+--- STDOUT ---
+=== CASMS Clean Core — Hardened Manual Demo Database Reset (DATA-03 V47 HF03) ===
+[1/15] Verifying demo target authorization, active container DB identity & immutable image...
+OK: Authorized demo environment & running container verified (current_db=casms_be01a_data03_demo_20261227_114101, prev_image=sha256:c3b4853fbb98e53a78d75e07958b40bbe74a378509fb8b018cca6e2f7297eb7c, prev_tag=casms-backend:latest, compose_sha=431f76b225e5a6d78f18239dc3382410be6cf15b6c4cde59b9b3a56a3d5a25a1)
+[2/15] Verifying baseline dump SHA-256 against official manifest...
+OK: Baseline dump SHA-256 verified (b5bedaed2d4ae256c7d586523a3a348d302f30883a351596306ca6638ce59bae)
+[3/15] Checking disk space and PostgreSQL 17 connectivity...
+OK: Disk space (5688MB free) and PostgreSQL 17 identity (casms_be01a_data03_demo_20261227_114101) verified
+[4/15] Entering maintenance mode, stopping casms-backend & verifying quiesce...
+OK: Maintenance mode active and full quiesce verified (0 active writers on casms_be01a_data03_demo_20261227_114101)
+[5/15] Backing up quiesced demo database 'casms_be01a_data03_demo_20261227_114101' via pg_dump -Fc...
+[6/15] Verifying pre-reset backup checksum and executing disposable pg_restore drill...
+CREATE DATABASE
+CREATE EXTENSION
+GRANT
+GRANT
+OK: Pre-reset backup verified by exact SHA-256 + full disposable pg_restore (C:/Users/DELL/.gemini/antigravity/brain/5f98b8f6-c9bc-4651-916a-def805e72b3f/scratch/f03_real_drill/backups/casms_be01a_data03_demo_20261227_114101_pre_reset_20261227_114503.dump, sha256=36024d28189e655bf5565ead70755b1445d304d67fd8e66f6984a10f947bdd55, tables=107)
+[7/15] Creating new empty target database 'casms_be01a_data03_demo_20261227_114503' (retaining 'casms_be01a_data03_demo_20261227_114101' for rollback)...
+CREATE DATABASE
+CREATE EXTENSION
+ALTER DATABASE
+REVOKE
+GRANT
+REVOKE
+GRANT
+GRANT
+OK: Empty target database 'casms_be01a_data03_demo_20261227_114503' initialized
+[8/15] Restoring DATA-03 V47 HF03 into 'casms_be01a_data03_demo_20261227_114503' via scripts/restore-clean-core-db.sh...
+OK: SHA-256 verified against manifest (b5bedaed2d4ae256c7d586523a3a348d302f30883a351596306ca6638ce59bae)
+Copying verified dump into container casms-db...
+Executing atomic pg_restore into casms_be01a_data03_demo_20261227_114503...
+Reconciling canonical ownership (casms_be01a_ddl) while preserving exact Flyway B40+V41..V43 ACLs...
+ALTER DATABASE
+ALTER SCHEMA
+DO
+REVOKE
+GRANT
+REVOKE
+GRANT
+GRANT
+=== CASMS Clean Core DB Gate (mode=initial, container=casms-db, db=casms_be01a_data03_demo_20261227_114503) ===
+[1/8] Verifying database naming contract (^casms_be01a_[a-z0-9_]{1,48}$)...
+OK: Database identity 'casms_be01a_data03_demo_20261227_114503' owned by 'casms_be01a_ddl'
+[2/8] Verifying PostgreSQL major version == 17...
+OK: PostgreSQL major version 17 (170012)
+[3/8] Verifying canonical DDL vs Runtime role separation...
+OK: casms_be01a_ddl & casms_be01a_runtime least-privilege separation verified
+[4/8] Verifying absence of legacy public.* objects...
+OK: Zero legacy objects in public schema
+[5/8] Verifying Flyway history (B40 + V41..V47) and exact checksums...
+OK: Flyway B40+V41..V47 history & checksums verified (8/8)
+[6/8] Verifying exact Clean Core base table count for V47...
+OK: casms_core base tables = 107 (V47 contract)
+[7/8] Verifying exact object-by-object ownership, SECURITY DEFINER & ACL parity against canonical Flyway V47 baseline...
+OK: Exact ACL, ownership, SECURITY DEFINER & default-privileges parity verified (197/197 objects, 0 superuser SECURITY DEFINER)
+[8/8] Verifying operational data baseline (mode=initial)...
+OK: Initial DATA-03 V47 HF03 baseline verified (users=3180, cruises=234, bookings=3671, inspections=234)
+=== DB GATE PASSED ===
+OK: Restored and verified CASMS_DATA03_V47_HF03_FINAL.dump into casms_be01a_data03_demo_20261227_114503
+[9/15] Verifying 107 tables and exact 999999 pristine rows (pre-scheduler)...
+
+--- STDERR ---
+ERROR: Pristine row count mismatch in 'casms_be01a_data03_demo_20261227_114503': expected 999999, got 196105
+ERROR: Demo reset failed (exit=1). Executing fail-closed rollback to pre-reset state...
+ Container casms-backend Recreate 
+ Container casms-backend Recreated 
+ Container casms-backend Starting 
+ Container casms-backend Started 
+ERROR: Rollback health/identity verification FAILED on previous DB 'casms_be01a_data03_demo_20261227_114101'!
+CRITICAL: RECOVERY_FAILED — maintenance.active RETAINED (C:/Users/DELL/.gemini/antigravity/brain/5f98b8f6-c9bc-4651-916a-def805e72b3f/scratch/f03_real_drill/ckpt/maintenance.active); durable report written to C:/Users/DELL/.gemini/antigravity/brain/5f98b8f6-c9bc-4651-916a-def805e72b3f/scratch/f03_real_drill/ckpt/recovery-failed-20261227_114503.report
+

@@ -265,7 +265,7 @@ jobs:
         run: |
           set -euo pipefail
           sh -n scripts/init-clean-core-db.sh
-          for s in scripts/deploy.sh scripts/preserve-legacy-checkpoint.sh scripts/provision-clean-core.sh scripts/restore-clean-core-db.sh scripts/verify-clean-core-db.sh scripts/rollback-clean-core.sh scripts/reset-demo-data.sh scripts/test-deploy-01c-regression.sh scripts/test-fleet-backup-audit.sh scripts/test-reset-hardening.sh; do
+          for s in scripts/lib-ops-guard.sh scripts/deploy.sh scripts/preserve-legacy-checkpoint.sh scripts/provision-clean-core.sh scripts/restore-clean-core-db.sh scripts/verify-clean-core-db.sh scripts/rollback-clean-core.sh scripts/reset-demo-data.sh scripts/test-deploy-01c-regression.sh scripts/test-fleet-backup-audit.sh scripts/test-reset-hardening.sh; do
             test -x "$s"
             bash -n "$s"
           done

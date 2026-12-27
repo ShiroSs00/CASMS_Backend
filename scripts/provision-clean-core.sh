@@ -16,6 +16,9 @@ export MSYS_NO_PATHCONV=1
 
 APP_DIR="${CASMS_APP_DIR:-/home/ubuntu/casms}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=lib-ops-guard.sh
+source "${SCRIPT_DIR}/lib-ops-guard.sh"
+PYTHON_BIN="$(casms_detect_python)"
 MODE="preflight"
 ENV_FILE=""
 DUMP_FILE="${CASMS_BASELINE_DUMP_PATH:-/var/lib/casms/baselines/CASMS_DATA03_V47_HF03_FINAL.dump}"
@@ -150,6 +153,7 @@ validate_clean_core_env() {
     echo "FAIL: Environment file '${file}' does not exist." >&2
     return 1
   fi
+  casms_validate_env_datasource_strict "$PYTHON_BIN" "$file" "casms-db" "5432"
   load_env_file "$file"
   local missing=""
   for var in COREIAM_DATABASE_NAME COREIAM_JDBC_URL COREIAM_DDL_USER COREIAM_DDL_PASSWORD \
@@ -367,6 +371,7 @@ if [ "$MODE" = "stage-candidate" ]; then
   fi
   printf 'provision-stage-candidate pid=%s started=%s\n' "$$" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "${OPS_LOCK_DIR}/owner"
   trap 'rm -rf "$OPS_LOCK_DIR"' EXIT
+  casms_assert_no_active_recovery_or_maintenance "$CHECKPOINT_DIR" "provision-stage-candidate"
 
   if [ "$(docker inspect -f '{{.State.Running}}' "$DB_CONTAINER" 2>/dev/null | tr -d '\r' || true)" != "true" ]; then
     echo "ERROR: PostgreSQL container '${DB_CONTAINER}' must already be running for stage-candidate." >&2
@@ -463,6 +468,7 @@ if ! mkdir "$OPS_LOCK_DIR" 2>/dev/null; then
 fi
 printf 'provision-%s pid=%s started=%s\n' "$MODE" "$$" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "${OPS_LOCK_DIR}/owner"
 trap 'rm -rf "$OPS_LOCK_DIR"' EXIT
+casms_assert_no_active_recovery_or_maintenance "$CHECKPOINT_DIR" "provision-${MODE}"
 
 # 1. Preserve existing valid Clean Core .env OR generate protected demo .env for brand-new cluste
 if [ "$ENV_KIND" = "CLEAN_CORE" ]; then
