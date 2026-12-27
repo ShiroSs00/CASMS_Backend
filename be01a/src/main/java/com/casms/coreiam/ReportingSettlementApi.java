@@ -1,5 +1,6 @@
 package com.casms.coreiam;
 
+import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.UUID;
@@ -122,6 +123,20 @@ class ReportingSettlementApi {
         return service.getBankTransaction(actor, id);
     }
 
+    @GetMapping("/internal/finance/reconciliations")
+    FinanceReconciliationsPage financeReconciliations(@AuthenticationPrincipal CorePrincipal actor,
+                                                      @RequestParam(required = false) String metric,
+                                                      @RequestParam(required = false) LocalDate from,
+                                                      @RequestParam(required = false) LocalDate to,
+                                                      @RequestParam(required = false) String dateBasis,
+                                                      @RequestParam(required = false) UUID cruiseId,
+                                                      @RequestParam(required = false) UUID shipId,
+                                                      @RequestParam(required = false) String status,
+                                                      @RequestParam(defaultValue = "0") int page,
+                                                      @RequestParam(defaultValue = "20") int size) {
+        return service.financeReconciliations(actor, metric, from, to, dateBasis, cruiseId, shipId, status, page, size);
+    }
+
     @GetMapping("/internal/finance/reconciliations/{id}")
     ReconciliationDetailView reconciliationDetail(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id) {
         return service.getReconciliationDetail(actor, id);
@@ -184,12 +199,15 @@ class ReportingSettlementApi {
     OperationsDashboardView operationsDashboard(@AuthenticationPrincipal CorePrincipal actor,
                                                 @RequestParam(required = false) LocalDate from,
                                                 @RequestParam(required = false) LocalDate to,
+                                                @RequestParam(required = false) Instant windowFrom,
+                                                @RequestParam(required = false) Instant windowToExclusive,
                                                 @RequestParam(required = false) String status,
                                                 @RequestParam(required = false) String saleControl,
                                                 @RequestParam(required = false) UUID planningOwnerId,
                                                 @RequestParam(required = false) UUID shipId,
                                                 @RequestParam(required = false) String blockerCategory) {
-        return service.operationsDashboard(actor, from, to, status, saleControl, planningOwnerId, shipId, blockerCategory);
+        return service.operationsDashboard(actor, from, to, windowFrom, windowToExclusive,
+                status, saleControl, planningOwnerId, shipId, blockerCategory);
     }
 
     @GetMapping("/dashboards/ship-manager")

@@ -18,6 +18,7 @@ sequenceDiagram
     Note over FIN,DB: 2. Bank Transactions, Reconciliations & Finance Dashboard (C06-F01..F03)
     FIN->>API: GET /api/internal/finance/bank-transactions?from=&to=&cruiseId=&q=
     FIN->>API: GET /api/internal/finance/bank-transactions/{id}
+    FIN->>API: GET /api/internal/finance/reconciliations (canonical unallocated/overpayment/underpayment drill-down)
     FIN->>API: GET /api/internal/finance/reconciliations/{id}
     FIN->>API: GET /api/internal/finance/dashboard?from=&to=&dateBasis=&cruiseId=&shipId=&status=
     API->>SVC: financeDashboard() (verified_bank_transaction + inclusive [from, to+1d) + completed subtotal)

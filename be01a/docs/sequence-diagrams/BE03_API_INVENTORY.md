@@ -278,6 +278,7 @@
 | GET | /api/internal/finance/cruises/{cruiseId}/settlement-readiness | [clean06-01](clean06-01-finance-cost-reconciliation-settlement.md) |
 | GET | /api/internal/finance/bank-transactions | [clean06-01](clean06-01-finance-cost-reconciliation-settlement.md) |
 | GET | /api/internal/finance/bank-transactions/{id} | [clean06-01](clean06-01-finance-cost-reconciliation-settlement.md) |
+| GET | /api/internal/finance/reconciliations | [clean06-01](clean06-01-finance-cost-reconciliation-settlement.md) |
 | GET | /api/internal/finance/reconciliations/{id} | [clean06-01](clean06-01-finance-cost-reconciliation-settlement.md) |
 
 ### P04 — WebBooking Public Catalog & Available Cabins (1 operation, total 264)
