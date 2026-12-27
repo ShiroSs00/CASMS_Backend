@@ -120,7 +120,7 @@ if CASMS_APP_DIR="$REPO_DIR" CASMS_CHECKPOINT_DIR="${TMP_DIR}/cp" \
    bash scripts/provision-clean-core.sh --mode=init --env-file="${TMP_DIR}/revoked.env" > "${TMP_DIR}/r09_04.log" 2>&1; then
   fail "R09-04" "Provisioning accepted revoked historical key DEMO-F4-HISTORICAL-ED25519"
 else
-  grep -q "Refusing revoked historical DATA-02 Ed25519 key id" "${TMP_DIR}/r09_04.log"
+  grep -q "Refusing revoked historical Ed25519 key id" "${TMP_DIR}/r09_04.log"
   pass "R09-04" "Revoked historical DATA-02 key ID (DEMO-F4-HISTORICAL-ED25519) rejected"
 fi
 
