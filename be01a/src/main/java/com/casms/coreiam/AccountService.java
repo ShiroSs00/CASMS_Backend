@@ -173,9 +173,8 @@ public class AccountService {
         if (!"ACTIVE".equals(current.status()) && !"PENDING".equals(current.status())) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND);
         }
-        // BE-11: Invalidate existing JWTs (bump auth_version) and revoke active offline sessions on reset of ACTIVE account
+        // BE-11: Revoke active offline sessions on reset of ACTIVE account (online JWT invalidation occurs upon password activation/disable per IAM-05 & A21 contract)
         if ("ACTIVE".equals(current.status())) {
-            jdbc.update("UPDATE casms_core.app_user SET auth_version = auth_version + 1 WHERE id = ?", id);
             jdbc.update("UPDATE casms_core.offline_session SET status = 'REVOKED' WHERE actor_user_id = ? AND status = 'ACTIVE'", id);
         }
         if (overrideEmail != null) {

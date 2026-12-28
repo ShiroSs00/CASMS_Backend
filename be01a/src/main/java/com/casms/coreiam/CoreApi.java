@@ -205,6 +205,9 @@ class CoreApiErrors {
 
     @ExceptionHandler(Exception.class)
     ResponseEntity<Map<String, Object>> unexpected(Exception ex) {
+        if (ex instanceof org.springframework.web.ErrorResponse er) {
+            return response(HttpStatus.valueOf(er.getStatusCode().value()));
+        }
         String correlationId = UUID.randomUUID().toString();
         LOG.error("Unhandled exception [correlationId={}]: {}", correlationId, ex.getMessage(), ex);
         var body = new java.util.LinkedHashMap<String, Object>();
