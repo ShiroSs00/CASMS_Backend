@@ -94,6 +94,8 @@ final class ReportingSettlementDtos {
     record CruiseFinanceRow(UUID cruiseId, String cruiseCode, String status, int confirmedBookings, int paidPassengers,
                             long roomRevenueVnd, long packageGrossVnd, long companyCommissionVnd,
                             long companyRevenueVnd, long estimatedCostVnd, Long verifiedActualCostVnd, Long actualProfitVnd) {}
+    record MetricScopeInfo(String scope, String effectiveDateBasis,
+                           List<String> appliedFilters, List<String> ignoredFilters, String note) {}
     record FinanceDashboardView(ReportMetadata meta, int confirmedBookings, int paidPassengers, int soldCabins,
                                 long verifiedReceiptsVnd, long unmatchedReceiptsVnd,
                                 long roomRevenueVnd, long packageGrossVnd, long companyCommissionVnd,
@@ -108,7 +110,8 @@ final class ReportingSettlementDtos {
                                 long confirmedBookingValueVnd, long matchedReceiptsVnd, long unallocatedReceiptsVnd,
                                 long underpaidAmountVnd, long overpaymentExcessVnd,
                                 int completeCruiseCount, int incompleteCruiseCount,
-                                Long completedRealizedProfitSubtotalVnd) {}
+                                Long completedRealizedProfitSubtotalVnd,
+                                Map<String, MetricScopeInfo> scopes) {}
     record SupplierFinancialStatement(ReportMetadata meta, UUID supplierId, String supplierName,
                                       long commercialGrossVnd, long commercialCommissionVnd,
                                       long commercialPayableVnd, long crewRentalPayableVnd,

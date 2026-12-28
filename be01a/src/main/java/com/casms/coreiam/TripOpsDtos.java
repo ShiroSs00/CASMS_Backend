@@ -86,7 +86,7 @@ final class TripOpsDtos {
                                     int rejected, int needsReview, List<OfflineEventResult> results) {}
 
     // --- BE06-G: Operational Actual Costs, Usage Metrics & BE07 Settlement Handoff ---
-    record ActualCostUpdateRequest(Long actualVnd) {}
+    record ActualCostUpdateRequest(Long actualVnd, Long expectedRevision) {}
     record OfferingUsageMetric(UUID cruiseOfferingId, String offeringName, UUID supplierId,
                                int eligiblePassengers, int distinctServedPassengers,
                                BigDecimal utilizationPercent, int usageEventCount,

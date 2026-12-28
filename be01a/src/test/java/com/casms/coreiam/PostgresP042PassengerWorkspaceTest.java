@@ -63,6 +63,8 @@ class PostgresP042PassengerWorkspaceTest {
     void enableTestTransport() {
         transport.setTestMemoryMode(true);
         transport.clearCaptured();
+        // QA-A: Isolate shared localhost rate-limit bucket from earlier test classes without weakening rate limits
+        jdbc.update("DELETE FROM casms_core.otp_rate_limit_event");
     }
 
     @AfterEach

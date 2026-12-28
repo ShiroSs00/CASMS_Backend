@@ -61,12 +61,19 @@ class ReportingSettlementService {
                 || req.evidenceRef() == null || req.evidenceRef().isBlank()) {
             throw error(BAD_REQUEST);
         }
-        // C06-F11: Actual costs may only be submitted for IN_PROGRESS or COMPLETED cruises (never DRAFT!)
-        var cruise = store.one("SELECT status FROM casms_core.cruise WHERE id = ?", cruiseId);
+        // BE-14 + C06-F11: Consistent lock order (cruise -> cruise_cost), IN_PROGRESS/COMPLETED only, block if settled
+        var cruise = store.one("SELECT status FROM casms_core.cruise WHERE id = ? FOR UPDATE", cruiseId);
         if (!List.of("IN_PROGRESS", "COMPLETED").contains(string(cruise, "status"))) {
             throw error(CONFLICT);
         }
         var cost = store.one("SELECT * FROM casms_core.cruise_cost WHERE id = ? AND cruise_id = ? FOR UPDATE", costId, cruiseId);
+        Long finalizedSettlements = store.jdbc.queryForObject("""
+                SELECT count(*) FROM casms_core.supplier_settlement
+                WHERE cruise_id = ? AND status IN ('FINALIZED', 'PAID')
+                """, Long.class, cruiseId);
+        if (finalizedSettlements != null && finalizedSettlements > 0L) {
+            throw error(CONFLICT);
+        }
         String prevStatus = string(cost, "verification_status");
         if ("VERIFIED".equals(prevStatus)) {
             throw error(CONFLICT);
@@ -591,18 +598,44 @@ class ReportingSettlementService {
                 "SELECT count(*) FROM casms_core.supplier_contract WHERE supplier_id = ? AND status = 'ACTIVE' AND valid_to <= ?",
                 supplierId, Date.valueOf(soon));
 
-        // Cruises supplied by this supplier (commercial offerings OR crew teams) within date range
-        var cruiseRows = store.jdbc.queryForList("""
-                SELECT DISTINCT c.id, c.code, c.status, c.departure_at
-                FROM casms_core.cruise c
-                WHERE (
-                    EXISTS (SELECT 1 FROM casms_core.cruise_offering co WHERE co.cruise_id = c.id AND co.supplier_id = ?)
-                    OR EXISTS (SELECT 1 FROM casms_core.cruise_team ct WHERE ct.cruise_id = c.id AND ct.supplier_id = ?)
-                )
-                  AND (CAST(? AS timestamptz) IS NULL OR c.departure_at >= CAST(? AS timestamptz))
-                  AND (CAST(? AS timestamptz) IS NULL OR c.departure_at < CAST(? AS timestamptz))
-                ORDER BY c.departure_at DESC
-                """, supplierId, supplierId, fromTs, fromTs, toTs, toTs);
+        // BE-16: When dateBasis=USAGE_OCCURRED, select cruises with actual usage/attendance events in [fromTs, toTs)
+        boolean usageBasis = "USAGE_OCCURRED".equals(basis);
+        String usageDateCol = usageBasis ? "sue.occurred_at" : "c.departure_at";
+        String attDateCol = usageBasis ? "aa.occurred_at" : "c.departure_at";
+
+        var cruiseRows = usageBasis
+                ? store.jdbc.queryForList("""
+                        SELECT DISTINCT c.id, c.code, c.status, c.departure_at
+                        FROM casms_core.cruise c
+                        WHERE (
+                            EXISTS (
+                                SELECT 1 FROM casms_core.service_usage_event sue
+                                JOIN casms_core.cruise_offering co ON co.id = sue.cruise_offering_id
+                                WHERE sue.cruise_id = c.id AND co.supplier_id = ? AND sue.reversed = false
+                                  AND (CAST(? AS timestamptz) IS NULL OR sue.occurred_at >= CAST(? AS timestamptz))
+                                  AND (CAST(? AS timestamptz) IS NULL OR sue.occurred_at < CAST(? AS timestamptz))
+                            )
+                            OR EXISTS (
+                                SELECT 1 FROM casms_core.activity_attendance aa
+                                JOIN casms_core.cruise_offering co ON co.id = aa.cruise_offering_id
+                                WHERE aa.cruise_id = c.id AND co.supplier_id = ? AND aa.attendance_status = 'ATTENDED'
+                                  AND (CAST(? AS timestamptz) IS NULL OR aa.occurred_at >= CAST(? AS timestamptz))
+                                  AND (CAST(? AS timestamptz) IS NULL OR aa.occurred_at < CAST(? AS timestamptz))
+                            )
+                        )
+                        ORDER BY c.departure_at DESC
+                        """, supplierId, fromTs, fromTs, toTs, toTs, supplierId, fromTs, fromTs, toTs, toTs)
+                : store.jdbc.queryForList("""
+                        SELECT DISTINCT c.id, c.code, c.status, c.departure_at
+                        FROM casms_core.cruise c
+                        WHERE (
+                            EXISTS (SELECT 1 FROM casms_core.cruise_offering co WHERE co.cruise_id = c.id AND co.supplier_id = ?)
+                            OR EXISTS (SELECT 1 FROM casms_core.cruise_team ct WHERE ct.cruise_id = c.id AND ct.supplier_id = ?)
+                        )
+                          AND (CAST(? AS timestamptz) IS NULL OR c.departure_at >= CAST(? AS timestamptz))
+                          AND (CAST(? AS timestamptz) IS NULL OR c.departure_at < CAST(? AS timestamptz))
+                        ORDER BY c.departure_at DESC
+                        """, supplierId, supplierId, fromTs, fromTs, toTs, toTs);
 
         int upcoming = 0, inProgress = 0, completed = 0;
         List<UUID> cruiseIds = new ArrayList<>();
@@ -615,19 +648,36 @@ class ReportingSettlementService {
         }
 
         // Distinct passenger counts across ALL offerings of this supplier (NEVER sum per-offering distincts!)
-        int distinctEligible = countInt("""
-                SELECT count(DISTINCT pe.booking_passenger_id)
-                FROM casms_core.passenger_entitlement pe
-                JOIN casms_core.cruise_offering co ON co.id = pe.cruise_offering_id
-                JOIN casms_core.booking b ON b.id = pe.booking_id
-                JOIN casms_core.cruise c ON c.id = b.cruise_id
-                WHERE co.supplier_id = ? AND pe.status = 'ACTIVE' AND b.booking_status = 'CONFIRMED'
-                  AND (CAST(? AS timestamptz) IS NULL OR c.departure_at >= CAST(? AS timestamptz))
-                  AND (CAST(? AS timestamptz) IS NULL OR c.departure_at < CAST(? AS timestamptz))
-                """, supplierId, fromTs, fromTs, toTs, toTs);
+        int distinctEligible;
+        if (usageBasis) {
+            if (cruiseIds.isEmpty()) {
+                distinctEligible = 0;
+            } else {
+                String inC = String.join(", ", Collections.nCopies(cruiseIds.size(), "?"));
+                Object[] eligArgs = new Object[1 + cruiseIds.size()];
+                eligArgs[0] = supplierId;
+                for (int i = 0; i < cruiseIds.size(); i++) eligArgs[1 + i] = cruiseIds.get(i);
+                distinctEligible = countInt(
+                        "SELECT count(DISTINCT pe.booking_passenger_id)"
+                        + " FROM casms_core.passenger_entitlement pe"
+                        + " JOIN casms_core.cruise_offering co ON co.id = pe.cruise_offering_id"
+                        + " JOIN casms_core.booking b ON b.id = pe.booking_id"
+                        + " WHERE co.supplier_id = ? AND pe.status = 'ACTIVE' AND b.booking_status = 'CONFIRMED'"
+                        + " AND b.cruise_id IN (" + inC + ")", eligArgs);
+            }
+        } else {
+            distinctEligible = countInt("""
+                    SELECT count(DISTINCT pe.booking_passenger_id)
+                    FROM casms_core.passenger_entitlement pe
+                    JOIN casms_core.cruise_offering co ON co.id = pe.cruise_offering_id
+                    JOIN casms_core.booking b ON b.id = pe.booking_id
+                    JOIN casms_core.cruise c ON c.id = b.cruise_id
+                    WHERE co.supplier_id = ? AND pe.status = 'ACTIVE' AND b.booking_status = 'CONFIRMED'
+                      AND (CAST(? AS timestamptz) IS NULL OR c.departure_at >= CAST(? AS timestamptz))
+                      AND (CAST(? AS timestamptz) IS NULL OR c.departure_at < CAST(? AS timestamptz))
+                    """, supplierId, fromTs, fromTs, toTs, toTs);
+        }
 
-        // BE-16: Support USAGE_OCCURRED dateBasis on service_usage_event.occurred_at
-        String usageDateCol = "USAGE_OCCURRED".equals(basis) ? "sue.occurred_at" : "c.departure_at";
         int distinctServed = countInt(
                 "SELECT count(DISTINCT sue.booking_passenger_id)"
                 + " FROM casms_core.service_usage_event sue"
@@ -638,56 +688,56 @@ class ReportingSettlementService {
                 + " AND (CAST(? AS timestamptz) IS NULL OR " + usageDateCol + " < CAST(? AS timestamptz))",
                 supplierId, fromTs, fromTs, toTs, toTs);
 
-        int validUsageEvents = countInt("""
-                SELECT count(*)
-                FROM casms_core.service_usage_event sue
-                JOIN casms_core.cruise_offering co ON co.id = sue.cruise_offering_id
-                JOIN casms_core.cruise c ON c.id = sue.cruise_id
-                WHERE co.supplier_id = ? AND sue.reversed = false
-                  AND (CAST(? AS timestamptz) IS NULL OR c.departure_at >= CAST(? AS timestamptz))
-                  AND (CAST(? AS timestamptz) IS NULL OR c.departure_at < CAST(? AS timestamptz))
-                """, supplierId, fromTs, fromTs, toTs, toTs);
+        int validUsageEvents = countInt(
+                "SELECT count(*)"
+                + " FROM casms_core.service_usage_event sue"
+                + " JOIN casms_core.cruise_offering co ON co.id = sue.cruise_offering_id"
+                + " JOIN casms_core.cruise c ON c.id = sue.cruise_id"
+                + " WHERE co.supplier_id = ? AND sue.reversed = false"
+                + " AND (CAST(? AS timestamptz) IS NULL OR " + usageDateCol + " >= CAST(? AS timestamptz))"
+                + " AND (CAST(? AS timestamptz) IS NULL OR " + usageDateCol + " < CAST(? AS timestamptz))",
+                supplierId, fromTs, fromTs, toTs, toTs);
 
-        long totalProductQty = countLong("""
-                SELECT coalesce(sum(sui.quantity), 0)
-                FROM casms_core.service_usage_item sui
-                JOIN casms_core.service_usage_event sue ON sue.id = sui.usage_event_id
-                JOIN casms_core.cruise_offering co ON co.id = sue.cruise_offering_id
-                JOIN casms_core.cruise c ON c.id = sue.cruise_id
-                WHERE co.supplier_id = ? AND sue.reversed = false
-                  AND (CAST(? AS timestamptz) IS NULL OR c.departure_at >= CAST(? AS timestamptz))
-                  AND (CAST(? AS timestamptz) IS NULL OR c.departure_at < CAST(? AS timestamptz))
-                """, supplierId, fromTs, fromTs, toTs, toTs);
+        long totalProductQty = countLong(
+                "SELECT coalesce(sum(sui.quantity), 0)"
+                + " FROM casms_core.service_usage_item sui"
+                + " JOIN casms_core.service_usage_event sue ON sue.id = sui.usage_event_id"
+                + " JOIN casms_core.cruise_offering co ON co.id = sue.cruise_offering_id"
+                + " JOIN casms_core.cruise c ON c.id = sue.cruise_id"
+                + " WHERE co.supplier_id = ? AND sue.reversed = false"
+                + " AND (CAST(? AS timestamptz) IS NULL OR " + usageDateCol + " >= CAST(? AS timestamptz))"
+                + " AND (CAST(? AS timestamptz) IS NULL OR " + usageDateCol + " < CAST(? AS timestamptz))",
+                supplierId, fromTs, fromTs, toTs, toTs);
 
-        int distinctAttended = countInt("""
-                SELECT count(DISTINCT aa.booking_passenger_id)
-                FROM casms_core.activity_attendance aa
-                JOIN casms_core.cruise_offering co ON co.id = aa.cruise_offering_id
-                JOIN casms_core.cruise c ON c.id = aa.cruise_id
-                WHERE co.supplier_id = ? AND aa.attendance_status = 'ATTENDED'
-                  AND (CAST(? AS timestamptz) IS NULL OR c.departure_at >= CAST(? AS timestamptz))
-                  AND (CAST(? AS timestamptz) IS NULL OR c.departure_at < CAST(? AS timestamptz))
-                """, supplierId, fromTs, fromTs, toTs, toTs);
+        int distinctAttended = countInt(
+                "SELECT count(DISTINCT aa.booking_passenger_id)"
+                + " FROM casms_core.activity_attendance aa"
+                + " JOIN casms_core.cruise_offering co ON co.id = aa.cruise_offering_id"
+                + " JOIN casms_core.cruise c ON c.id = aa.cruise_id"
+                + " WHERE co.supplier_id = ? AND aa.attendance_status = 'ATTENDED'"
+                + " AND (CAST(? AS timestamptz) IS NULL OR " + attDateCol + " >= CAST(? AS timestamptz))"
+                + " AND (CAST(? AS timestamptz) IS NULL OR " + attDateCol + " < CAST(? AS timestamptz))",
+                supplierId, fromTs, fromTs, toTs, toTs);
 
-        int onboardAtt = countInt("""
-                SELECT count(*)
-                FROM casms_core.activity_attendance aa
-                JOIN casms_core.cruise_offering co ON co.id = aa.cruise_offering_id
-                JOIN casms_core.cruise c ON c.id = aa.cruise_id
-                WHERE co.supplier_id = ? AND aa.attendance_status = 'ATTENDED' AND aa.location_context = 'ONBOARD'
-                  AND (CAST(? AS timestamptz) IS NULL OR c.departure_at >= CAST(? AS timestamptz))
-                  AND (CAST(? AS timestamptz) IS NULL OR c.departure_at < CAST(? AS timestamptz))
-                """, supplierId, fromTs, fromTs, toTs, toTs);
+        int onboardAtt = countInt(
+                "SELECT count(*)"
+                + " FROM casms_core.activity_attendance aa"
+                + " JOIN casms_core.cruise_offering co ON co.id = aa.cruise_offering_id"
+                + " JOIN casms_core.cruise c ON c.id = aa.cruise_id"
+                + " WHERE co.supplier_id = ? AND aa.attendance_status = 'ATTENDED' AND aa.location_context = 'ONBOARD'"
+                + " AND (CAST(? AS timestamptz) IS NULL OR " + attDateCol + " >= CAST(? AS timestamptz))"
+                + " AND (CAST(? AS timestamptz) IS NULL OR " + attDateCol + " < CAST(? AS timestamptz))",
+                supplierId, fromTs, fromTs, toTs, toTs);
 
-        int onshoreAtt = countInt("""
-                SELECT count(*)
-                FROM casms_core.activity_attendance aa
-                JOIN casms_core.cruise_offering co ON co.id = aa.cruise_offering_id
-                JOIN casms_core.cruise c ON c.id = aa.cruise_id
-                WHERE co.supplier_id = ? AND aa.attendance_status = 'ATTENDED' AND aa.location_context = 'ONSHORE'
-                  AND (CAST(? AS timestamptz) IS NULL OR c.departure_at >= CAST(? AS timestamptz))
-                  AND (CAST(? AS timestamptz) IS NULL OR c.departure_at < CAST(? AS timestamptz))
-                """, supplierId, fromTs, fromTs, toTs, toTs);
+        int onshoreAtt = countInt(
+                "SELECT count(*)"
+                + " FROM casms_core.activity_attendance aa"
+                + " JOIN casms_core.cruise_offering co ON co.id = aa.cruise_offering_id"
+                + " JOIN casms_core.cruise c ON c.id = aa.cruise_id"
+                + " WHERE co.supplier_id = ? AND aa.attendance_status = 'ATTENDED' AND aa.location_context = 'ONSHORE'"
+                + " AND (CAST(? AS timestamptz) IS NULL OR " + attDateCol + " >= CAST(? AS timestamptz))"
+                + " AND (CAST(? AS timestamptz) IS NULL OR " + attDateCol + " < CAST(? AS timestamptz))",
+                supplierId, fromTs, fromTs, toTs, toTs);
 
         var commFin = store.one("""
                 SELECT coalesce(sum(bos.gross_total_vnd), 0) AS gross,
@@ -724,19 +774,19 @@ class ReportingSettlementService {
                   AND (CAST(? AS timestamptz) IS NULL OR c.departure_at < CAST(? AS timestamptz))
                 """, supplierId, fromTs, fromTs, toTs, toTs);
 
-        var productBreakdown = store.jdbc.queryForList("""
-                SELECT p.id, p.code, p.name, p.unit, coalesce(sum(sui.quantity), 0) AS qty
-                FROM casms_core.service_usage_item sui
-                JOIN casms_core.service_usage_event sue ON sue.id = sui.usage_event_id
-                JOIN casms_core.cruise_offering co ON co.id = sue.cruise_offering_id
-                JOIN casms_core.product p ON p.id = sui.product_id
-                JOIN casms_core.cruise c ON c.id = sue.cruise_id
-                WHERE co.supplier_id = ? AND sue.reversed = false
-                  AND (CAST(? AS timestamptz) IS NULL OR c.departure_at >= CAST(? AS timestamptz))
-                  AND (CAST(? AS timestamptz) IS NULL OR c.departure_at < CAST(? AS timestamptz))
-                GROUP BY p.id, p.code, p.name, p.unit
-                ORDER BY qty DESC, p.code
-                """, supplierId, fromTs, fromTs, toTs, toTs).stream()
+        var productBreakdown = store.jdbc.queryForList(
+                "SELECT p.id, p.code, p.name, p.unit, coalesce(sum(sui.quantity), 0) AS qty"
+                + " FROM casms_core.service_usage_item sui"
+                + " JOIN casms_core.service_usage_event sue ON sue.id = sui.usage_event_id"
+                + " JOIN casms_core.cruise_offering co ON co.id = sue.cruise_offering_id"
+                + " JOIN casms_core.product p ON p.id = sui.product_id"
+                + " JOIN casms_core.cruise c ON c.id = sue.cruise_id"
+                + " WHERE co.supplier_id = ? AND sue.reversed = false"
+                + " AND (CAST(? AS timestamptz) IS NULL OR " + usageDateCol + " >= CAST(? AS timestamptz))"
+                + " AND (CAST(? AS timestamptz) IS NULL OR " + usageDateCol + " < CAST(? AS timestamptz))"
+                + " GROUP BY p.id, p.code, p.name, p.unit"
+                + " ORDER BY qty DESC, p.code",
+                supplierId, fromTs, fromTs, toTs, toTs).stream()
                 .map(r -> new ProductUsageSummary(uuid(r, "id"), string(r, "code"), string(r, "name"),
                         string(r, "unit"), longVal(r, "qty"))).toList();
 
@@ -750,25 +800,53 @@ class ReportingSettlementService {
                     JOIN casms_core.booking b ON b.id = pe.booking_id
                     WHERE co.cruise_id = ? AND co.supplier_id = ? AND pe.status = 'ACTIVE' AND b.booking_status = 'CONFIRMED'
                     """, cid, supplierId);
-            int cServ = countInt("""
-                    SELECT count(DISTINCT sue.booking_passenger_id)
-                    FROM casms_core.service_usage_event sue
-                    JOIN casms_core.cruise_offering co ON co.id = sue.cruise_offering_id
-                    WHERE sue.cruise_id = ? AND co.supplier_id = ? AND sue.reversed = false
-                    """, cid, supplierId);
-            int cAtt = countInt("""
-                    SELECT count(DISTINCT aa.booking_passenger_id)
-                    FROM casms_core.activity_attendance aa
-                    JOIN casms_core.cruise_offering co ON co.id = aa.cruise_offering_id
-                    WHERE aa.cruise_id = ? AND co.supplier_id = ? AND aa.attendance_status = 'ATTENDED'
-                    """, cid, supplierId);
-            long cQty = countLong("""
-                    SELECT coalesce(sum(sui.quantity), 0)
-                    FROM casms_core.service_usage_item sui
-                    JOIN casms_core.service_usage_event sue ON sue.id = sui.usage_event_id
-                    JOIN casms_core.cruise_offering co ON co.id = sue.cruise_offering_id
-                    WHERE sue.cruise_id = ? AND co.supplier_id = ? AND sue.reversed = false
-                    """, cid, supplierId);
+            int cServ = usageBasis
+                    ? countInt("""
+                            SELECT count(DISTINCT sue.booking_passenger_id)
+                            FROM casms_core.service_usage_event sue
+                            JOIN casms_core.cruise_offering co ON co.id = sue.cruise_offering_id
+                            WHERE sue.cruise_id = ? AND co.supplier_id = ? AND sue.reversed = false
+                              AND (CAST(? AS timestamptz) IS NULL OR sue.occurred_at >= CAST(? AS timestamptz))
+                              AND (CAST(? AS timestamptz) IS NULL OR sue.occurred_at < CAST(? AS timestamptz))
+                            """, cid, supplierId, fromTs, fromTs, toTs, toTs)
+                    : countInt("""
+                            SELECT count(DISTINCT sue.booking_passenger_id)
+                            FROM casms_core.service_usage_event sue
+                            JOIN casms_core.cruise_offering co ON co.id = sue.cruise_offering_id
+                            WHERE sue.cruise_id = ? AND co.supplier_id = ? AND sue.reversed = false
+                            """, cid, supplierId);
+            int cAtt = usageBasis
+                    ? countInt("""
+                            SELECT count(DISTINCT aa.booking_passenger_id)
+                            FROM casms_core.activity_attendance aa
+                            JOIN casms_core.cruise_offering co ON co.id = aa.cruise_offering_id
+                            WHERE aa.cruise_id = ? AND co.supplier_id = ? AND aa.attendance_status = 'ATTENDED'
+                              AND (CAST(? AS timestamptz) IS NULL OR aa.occurred_at >= CAST(? AS timestamptz))
+                              AND (CAST(? AS timestamptz) IS NULL OR aa.occurred_at < CAST(? AS timestamptz))
+                            """, cid, supplierId, fromTs, fromTs, toTs, toTs)
+                    : countInt("""
+                            SELECT count(DISTINCT aa.booking_passenger_id)
+                            FROM casms_core.activity_attendance aa
+                            JOIN casms_core.cruise_offering co ON co.id = aa.cruise_offering_id
+                            WHERE aa.cruise_id = ? AND co.supplier_id = ? AND aa.attendance_status = 'ATTENDED'
+                            """, cid, supplierId);
+            long cQty = usageBasis
+                    ? countLong("""
+                            SELECT coalesce(sum(sui.quantity), 0)
+                            FROM casms_core.service_usage_item sui
+                            JOIN casms_core.service_usage_event sue ON sue.id = sui.usage_event_id
+                            JOIN casms_core.cruise_offering co ON co.id = sue.cruise_offering_id
+                            WHERE sue.cruise_id = ? AND co.supplier_id = ? AND sue.reversed = false
+                              AND (CAST(? AS timestamptz) IS NULL OR sue.occurred_at >= CAST(? AS timestamptz))
+                              AND (CAST(? AS timestamptz) IS NULL OR sue.occurred_at < CAST(? AS timestamptz))
+                            """, cid, supplierId, fromTs, fromTs, toTs, toTs)
+                    : countLong("""
+                            SELECT coalesce(sum(sui.quantity), 0)
+                            FROM casms_core.service_usage_item sui
+                            JOIN casms_core.service_usage_event sue ON sue.id = sui.usage_event_id
+                            JOIN casms_core.cruise_offering co ON co.id = sue.cruise_offering_id
+                            WHERE sue.cruise_id = ? AND co.supplier_id = ? AND sue.reversed = false
+                            """, cid, supplierId);
             var cf = store.one("""
                     SELECT coalesce(sum(bos.gross_total_vnd), 0) AS g,
                            coalesce(sum(bos.commission_total_vnd), 0) AS cm,
@@ -1132,18 +1210,34 @@ class ReportingSettlementService {
                     roomRev, pkgGross, comm, compRev, estMgmt + estOps, verTotal, actProfit));
         }
 
-        // C06-F02: Real bank receipts from verified_bank_transaction & canonical V13 payment_reconciliation enums!
+        // BE-15 + C06-F02: Reuse canonical filteredCruiseIds cohort across cabin/supplier/matchedReceipts
+        List<UUID> filteredCruiseIds = cruises.stream().map(c -> uuid(c, "id")).toList();
+        Object[] cohortArgs = filteredCruiseIds.toArray();
+        String cohortIn = filteredCruiseIds.isEmpty() ? "" : String.join(", ", Collections.nCopies(filteredCruiseIds.size(), "?"));
+
         long confirmedBookingValue = totalRoomRev + totalPkgGross;
-        long matchedReceipts = countLong("""
-                SELECT coalesce(sum(v.amount_vnd), 0)
-                FROM casms_core.verified_bank_transaction v
-                JOIN casms_core.booking b ON b.id = v.booking_id
-                JOIN casms_core.cruise c ON c.id = b.cruise_id
-                WHERE (CAST(? AS uuid) IS NULL OR c.id = CAST(? AS uuid))
-                  AND (CAST(? AS uuid) IS NULL OR c.ship_id = CAST(? AS uuid))
-                  AND (CAST(? AS timestamptz) IS NULL OR (CASE WHEN ? = 'PAYMENT_RECEIVED' THEN v.verified_at ELSE c.departure_at END) >= CAST(? AS timestamptz))
-                  AND (CAST(? AS timestamptz) IS NULL OR (CASE WHEN ? = 'PAYMENT_RECEIVED' THEN v.verified_at ELSE c.departure_at END) < CAST(? AS timestamptz))
-                """, cruiseId, cruiseId, shipId, shipId, fromTs, basis, fromTs, toTs, basis, toTs);
+        long matchedReceipts;
+        if ("PAYMENT_RECEIVED".equals(basis)) {
+            matchedReceipts = countLong("""
+                    SELECT coalesce(sum(v.amount_vnd), 0)
+                    FROM casms_core.verified_bank_transaction v
+                    JOIN casms_core.booking b ON b.id = v.booking_id
+                    JOIN casms_core.cruise c ON c.id = b.cruise_id
+                    WHERE (CAST(? AS uuid) IS NULL OR c.id = CAST(? AS uuid))
+                      AND (CAST(? AS uuid) IS NULL OR c.ship_id = CAST(? AS uuid))
+                      AND (CAST(? AS text) IS NULL OR c.status = CAST(? AS text))
+                      AND (CAST(? AS timestamptz) IS NULL OR v.verified_at >= CAST(? AS timestamptz))
+                      AND (CAST(? AS timestamptz) IS NULL OR v.verified_at < CAST(? AS timestamptz))
+                    """, cruiseId, cruiseId, shipId, shipId, normalizedStatus, normalizedStatus, fromTs, fromTs, toTs, toTs);
+        } else if (filteredCruiseIds.isEmpty()) {
+            matchedReceipts = 0L;
+        } else {
+            matchedReceipts = countLong(
+                    "SELECT coalesce(sum(v.amount_vnd), 0)"
+                    + " FROM casms_core.verified_bank_transaction v"
+                    + " JOIN casms_core.booking b ON b.id = v.booking_id"
+                    + " WHERE b.cruise_id IN (" + cohortIn + ")", cohortArgs);
+        }
         long verifiedReceipts = matchedReceipts;
         long overpaymentExcess = countLong("""
                 SELECT coalesce(sum(greatest(pr.received_amount_vnd - coalesce(pr.expected_amount_vnd, 0), 0)), 0)
@@ -1180,57 +1274,42 @@ class ReportingSettlementService {
         Long completedProfitSubtotal = completeCruiseCount > 0
                 ? (completedCompRevSubtotal - (totalVerMgmt + totalVerOps)) : null;
 
-        var byCabin = store.jdbc.queryForList("""
-                SELECT ct.id, ct.code, count(DISTINCT br.id)::int AS rooms,
-                       count(bp.id)::int AS pax,
-                       coalesce(sum(br.room_price_snapshot_vnd) / greatest(count(bp.id) / greatest(count(DISTINCT br.id), 1), 1), 0) AS rev_unused
-                FROM casms_core.booking_room br
-                JOIN casms_core.booking b ON b.id = br.booking_id
-                JOIN casms_core.cruise c ON c.id = b.cruise_id
-                JOIN casms_core.cruise_cabin cc ON cc.id = br.cruise_cabin_id
-                JOIN casms_core.cabin_type ct ON ct.id = cc.cabin_type_id
-                LEFT JOIN casms_core.booking_passenger bp ON bp.booking_room_id = br.id
-                WHERE b.booking_status = 'CONFIRMED' AND br.allocation_status = 'CONFIRMED'
-                  AND (CAST(? AS uuid) IS NULL OR c.id = CAST(? AS uuid))
-                  AND (CAST(? AS timestamptz) IS NULL OR c.departure_at >= CAST(? AS timestamptz))
-                  AND (CAST(? AS timestamptz) IS NULL OR c.departure_at < CAST(? AS timestamptz))
-                GROUP BY ct.id, ct.code
-                ORDER BY ct.code
-                """, cruiseId, cruiseId, fromTs, fromTs, toTs, toTs).stream().map(r -> {
-            UUID ctId = uuid(r, "id");
-            long exactRoomRev = countLong("""
-                    SELECT coalesce(sum(br.room_price_snapshot_vnd), 0)
-                    FROM casms_core.booking_room br
-                    JOIN casms_core.booking b ON b.id = br.booking_id
-                    JOIN casms_core.cruise c ON c.id = b.cruise_id
-                    JOIN casms_core.cruise_cabin cc ON cc.id = br.cruise_cabin_id
-                    WHERE b.booking_status = 'CONFIRMED' AND br.allocation_status = 'CONFIRMED'
-                      AND cc.cabin_type_id = ?
-                      AND (CAST(? AS uuid) IS NULL OR c.id = CAST(? AS uuid))
-                      AND (CAST(? AS timestamptz) IS NULL OR c.departure_at >= CAST(? AS timestamptz))
-                      AND (CAST(? AS timestamptz) IS NULL OR c.departure_at < CAST(? AS timestamptz))
-                    """, ctId, cruiseId, cruiseId, fromTs, fromTs, toTs, toTs);
-            return new CabinTypeRevenueRow(ctId, string(r, "code"), intVal(r, "rooms"), intVal(r, "pax"), exactRoomRev);
-        }).toList();
+        // BE-15 + BE-28: Single-query cabin revenue scoped to exact filteredCruiseIds (no N+1, no passenger fan-out!)
+        List<CabinTypeRevenueRow> byCabin = filteredCruiseIds.isEmpty() ? List.of() : store.jdbc.queryForList(
+                "SELECT ct.id, ct.code, count(br.id)::int AS rooms,"
+                + " coalesce(sum(p.pax_cnt), 0)::int AS pax,"
+                + " coalesce(sum(br.room_price_snapshot_vnd), 0) AS room_rev"
+                + " FROM casms_core.booking_room br"
+                + " JOIN casms_core.booking b ON b.id = br.booking_id"
+                + " JOIN casms_core.cruise_cabin cc ON cc.id = br.cruise_cabin_id"
+                + " JOIN casms_core.cabin_type ct ON ct.id = cc.cabin_type_id"
+                + " LEFT JOIN ("
+                + "     SELECT booking_room_id, count(*)::int AS pax_cnt"
+                + "     FROM casms_core.booking_passenger GROUP BY booking_room_id"
+                + " ) p ON p.booking_room_id = br.id"
+                + " WHERE b.booking_status = 'CONFIRMED' AND br.allocation_status = 'CONFIRMED'"
+                + " AND b.cruise_id IN (" + cohortIn + ")"
+                + " GROUP BY ct.id, ct.code"
+                + " ORDER BY ct.code", cohortArgs).stream()
+                .map(r -> new CabinTypeRevenueRow(uuid(r, "id"), string(r, "code"),
+                        intVal(r, "rooms"), intVal(r, "pax"), longVal(r, "room_rev")))
+                .toList();
 
-        var bySup = store.jdbc.queryForList("""
-                SELECT s.id, s.name,
-                       coalesce(sum(bos.gross_total_vnd), 0) AS g,
-                       coalesce(sum(bos.commission_total_vnd), 0) AS cm,
-                       coalesce(sum(bos.supplier_payable_total_vnd), 0) AS p
-                FROM casms_core.booking_offering_snapshot bos
-                JOIN casms_core.booking b ON b.id = bos.booking_id
-                JOIN casms_core.cruise c ON c.id = b.cruise_id
-                JOIN casms_core.supplier s ON s.id = bos.supplier_id
-                WHERE b.booking_status = 'CONFIRMED'
-                  AND (CAST(? AS uuid) IS NULL OR c.id = CAST(? AS uuid))
-                  AND (CAST(? AS timestamptz) IS NULL OR c.departure_at >= CAST(? AS timestamptz))
-                  AND (CAST(? AS timestamptz) IS NULL OR c.departure_at < CAST(? AS timestamptz))
-                GROUP BY s.id, s.name
-                ORDER BY cm DESC, s.name
-                """, cruiseId, cruiseId, fromTs, fromTs, toTs, toTs).stream()
+        List<SupplierCommissionRow> bySup = filteredCruiseIds.isEmpty() ? List.of() : store.jdbc.queryForList(
+                "SELECT s.id, s.name,"
+                + " coalesce(sum(bos.gross_total_vnd), 0) AS g,"
+                + " coalesce(sum(bos.commission_total_vnd), 0) AS cm,"
+                + " coalesce(sum(bos.supplier_payable_total_vnd), 0) AS p"
+                + " FROM casms_core.booking_offering_snapshot bos"
+                + " JOIN casms_core.booking b ON b.id = bos.booking_id"
+                + " JOIN casms_core.supplier s ON s.id = bos.supplier_id"
+                + " WHERE b.booking_status = 'CONFIRMED'"
+                + " AND b.cruise_id IN (" + cohortIn + ")"
+                + " GROUP BY s.id, s.name"
+                + " ORDER BY cm DESC, s.name", cohortArgs).stream()
                 .map(r -> new SupplierCommissionRow(uuid(r, "id"), string(r, "name"),
-                        longVal(r, "g"), longVal(r, "cm"), longVal(r, "p"))).toList();
+                        longVal(r, "g"), longVal(r, "cm"), longVal(r, "p")))
+                .toList();
 
         Map<String, Long> reconCounts = new LinkedHashMap<>();
         for (var r : store.jdbc.queryForList("SELECT exception_type, count(*) AS cnt FROM casms_core.payment_reconciliation GROUP BY exception_type")) {
@@ -1240,6 +1319,44 @@ class ReportingSettlementService {
         for (var r : store.jdbc.queryForList("SELECT status, count(*) AS cnt FROM casms_core.supplier_settlement GROUP BY status")) {
             settleCounts.put(string(r, "status"), longVal(r, "cnt"));
         }
+
+        // BE-15: Per-block scope metadata so FE always displays exact applied/ignored filters
+        List<String> reqFilters = new ArrayList<>();
+        if (from != null) reqFilters.add("from");
+        if (to != null) reqFilters.add("to");
+        if (cruiseId != null) reqFilters.add("cruiseId");
+        if (shipId != null) reqFilters.add("shipId");
+        if (normalizedStatus != null) reqFilters.add("status");
+        if (dateBasis != null && !dateBasis.isBlank()) reqFilters.add("dateBasis");
+
+        List<String> reconApplied = new ArrayList<>();
+        List<String> reconIgnored = new ArrayList<>();
+        if (from != null) reconApplied.add("from");
+        if (to != null) reconApplied.add("to");
+        if (cruiseId != null) reconApplied.add("cruiseId");
+        if (shipId != null) reconIgnored.add("shipId");
+        if (normalizedStatus != null) reconIgnored.add("status");
+        if (dateBasis != null && !dateBasis.isBlank()) reconIgnored.add("dateBasis");
+
+        Map<String, MetricScopeInfo> scopes = new LinkedHashMap<>();
+        scopes.put("revenueAndCruises", new MetricScopeInfo("FILTERED_CRUISE_COHORT", basis,
+                List.copyOf(reqFilters), List.of(), "Aggregated across full filtered cruise cohort."));
+        scopes.put("cabinAndCommission", new MetricScopeInfo("FILTERED_CRUISE_COHORT", basis,
+                List.copyOf(reqFilters), List.of(), "Scoped to identical filtered cruise cohort as revenueByCruise."));
+        scopes.put("matchedReceipts", new MetricScopeInfo(
+                "PAYMENT_RECEIVED".equals(basis) ? "BANK_VERIFIED_AT_FILTERED" : "FILTERED_CRUISE_COHORT",
+                "PAYMENT_RECEIVED".equals(basis) ? "PAYMENT_RECEIVED" : basis,
+                List.copyOf(reqFilters), List.of(),
+                "PAYMENT_RECEIVED".equals(basis)
+                        ? "Verified bank transactions by verified_at within filtered ship/cruise/status."
+                        : "Verified bank transactions belonging to the filtered cruise cohort."));
+        scopes.put("reconciliations", new MetricScopeInfo(
+                cruiseId != null ? "CRUISE_SCOPED_BY_RECONCILIATION_CREATED_AT" : "SYSTEM_WIDE_BY_RECONCILIATION_CREATED_AT",
+                "RECONCILIATION_CREATED_AT", List.copyOf(reconApplied), List.copyOf(reconIgnored),
+                "Unallocated/overpaid/underpaid amounts by reconciliation created_at; shipId/status/dateBasis do not filter unlinked bank exceptions."));
+        scopes.put("statusCounters", new MetricScopeInfo("SYSTEM_WIDE_ALL_TIME", "ALL_TIME",
+                List.of(), List.copyOf(reqFilters),
+                "System-wide reconciliationCounts and settlementStatusCounts across all time."));
 
         return new FinanceDashboardView(
                 meta(basis, from, to, allCompletedAndVerified ? "COMPLETE" : "INCOMPLETE",
@@ -1252,7 +1369,8 @@ class ReportingSettlementService {
                 byCabin, bySup, cruiseRows, reconCounts, settleCounts,
                 confirmedBookingValue, matchedReceipts, unallocatedReceipts,
                 underpaidAmount, overpaymentExcess,
-                completeCruiseCount, incompleteCruiseCount, completedProfitSubtotal);
+                completeCruiseCount, incompleteCruiseCount, completedProfitSubtotal,
+                Map.copyOf(scopes));
     }
 
     @Transactional(readOnly = true)
@@ -1298,8 +1416,10 @@ class ReportingSettlementService {
             supParams.add(supplierKind.trim().toUpperCase(Locale.ROOT));
         }
         if (q != null && !q.isBlank()) {
-            supSql.append(" AND (lower(name) LIKE ? OR lower(code) LIKE ?)");
-            String like = "%" + q.trim().toLowerCase(Locale.ROOT) + "%";
+            String escaped = q.trim().toLowerCase(Locale.ROOT)
+                    .replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
+            supSql.append(" AND (lower(name) LIKE ? ESCAPE '\\' OR lower(code) LIKE ? ESCAPE '\\')");
+            String like = "%" + escaped + "%";
             supParams.add(like); supParams.add(like);
         }
         supSql.append(" ORDER BY name, id");

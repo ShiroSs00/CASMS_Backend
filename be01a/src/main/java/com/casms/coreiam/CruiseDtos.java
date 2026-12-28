@@ -93,7 +93,13 @@ final class CruiseDtos {
     record CruiseCostInput(CostGroup costGroup, CostType costType, String description, Long estimatedVnd) {}
     record CruiseCostPatch(String description, Long estimatedVnd) {}
     record CruiseCostView(UUID id, CostGroup costGroup, CostType costType, String description,
-                          long estimatedVnd, Long actualVnd, String derivedSource) {}
+                          long estimatedVnd, Long actualVnd, String derivedSource,
+                          String verificationStatus, Long revision) {
+        CruiseCostView(UUID id, CostGroup costGroup, CostType costType, String description,
+                       long estimatedVnd, Long actualVnd, String derivedSource) {
+            this(id, costGroup, costType, description, estimatedVnd, actualVnd, derivedSource, null, null);
+        }
+    }
     record CruiseReviewEventView(UUID id, UUID cruiseId, String decision, UUID actorUserId,
                                  long reviewedRevision, String reason, Instant createdAt) {}
 

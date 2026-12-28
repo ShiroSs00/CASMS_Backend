@@ -53,7 +53,7 @@ final class PassengerIdentityDtos {
 
     // --- Claim / Verification ---
     record ClaimRequest(@NotBlank String bookingCode, UUID bookingPassengerId) {}
-    record ClaimRequestResponse(UUID challengeId, String destinationMasked, Instant expiresAt) {}
+    record ClaimRequestResponse(UUID challengeId, UUID bookingPassengerId, String destinationMasked, Instant expiresAt) {}
     record ClaimVerifyRequest(UUID bookingPassengerId, @NotBlank @Size(max = 16) String otpCode) {}
     record ClaimVerifyResponse(UUID bookingPassengerId, UUID bookingId, String linkKind, String linkStatus, Instant verifiedAt) {}
 

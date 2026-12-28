@@ -59,14 +59,18 @@ class WeatherProviderAdapter {
         ForecastResult fetch(BigDecimal latitude, BigDecimal longitude, Instant validAt, Instant now);
     }
 
-    private record CachedRawLocation(String marineBody, String forecastBody, List<String> warnings, Instant cachedAt) {}
-    private static final long RAW_CACHE_TTL_SECONDS = 600L;
+    private record CachedSourcePayload(String body, String warning, Instant expiresAt) {}
+    private static final long SUCCESS_CACHE_TTL_SECONDS = 600L;
+    private static final long FAILURE_BACKOFF_SECONDS = 30L;
+    private static final long MAX_RETRY_AFTER_SECONDS = 120L;
 
     private final boolean liveEnabled;
     private final int timeoutMs;
     private final ObjectMapper json;
     private final HttpClient http;
-    private final java.util.concurrent.ConcurrentHashMap<String, CachedRawLocation> rawLocationCache =
+    private final java.util.concurrent.ConcurrentHashMap<String, CachedSourcePayload> marineCache =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private final java.util.concurrent.ConcurrentHashMap<String, CachedSourcePayload> forecastCache =
             new java.util.concurrent.ConcurrentHashMap<>();
     private volatile WeatherFetcher overrideFetcher;
 
@@ -112,51 +116,58 @@ class WeatherProviderAdapter {
             return new ForecastResult(PROVIDER_NAME, "UNAVAILABLE", validAt, null, now,
                     Map.of(), Map.of(), "Kết nối live Open-Meteo đang tắt (fail-closed mặc định).");
         }
-        // BE-26: Cache 7-day Open-Meteo raw JSON per (lat, lon) for 10 min so multi-hour port stays
-        // issue only 1 Marine + 1 Forecast HTTP call per location instead of 48-168x duplicate requests.
+        // BE-26: Cache Marine and Forecast independently per (lat, lon).
+        // Only valid HTTP 200 payloads are cached for 600s; errors/429 use short bounded backoff (respecting Retry-After).
         String locKey = latitude.stripTrailingZeros().toPlainString() + "," + longitude.stripTrailingZeros().toPlainString();
-        CachedRawLocation cached = rawLocationCache.get(locKey);
-        if (cached == null || cached.cachedAt().plusSeconds(RAW_CACHE_TTL_SECONDS).isBefore(now)) {
-            String marineBody = null;
-            String forecastBody = null;
-            List<String> fetchWarnings = new ArrayList<>();
-            try {
-                String marineUrl = "https://marine-api.open-meteo.com/v1/marine?latitude=" + latitude
-                        + "&longitude=" + longitude
-                        + "&hourly=wave_height,wave_direction,wave_period&timezone=Asia%2FHo_Chi_Minh&forecast_days=7";
-                HttpResponse<String> mResp = http.send(
-                        HttpRequest.newBuilder(URI.create(marineUrl))
-                                .timeout(Duration.ofMillis(Math.max(500, timeoutMs))).GET().build(),
-                        HttpResponse.BodyHandlers.ofString());
-                if (mResp.statusCode() == 200) {
-                    marineBody = mResp.body();
-                } else {
-                    fetchWarnings.add("Open-Meteo Marine HTTP " + mResp.statusCode());
-                }
-            } catch (Exception ex) {
-                fetchWarnings.add("Open-Meteo Marine lỗi: " + ex.getClass().getSimpleName());
-            }
-            try {
-                String forecastUrl = "https://api.open-meteo.com/v1/forecast?latitude=" + latitude
-                        + "&longitude=" + longitude
-                        + "&hourly=precipitation,rain,showers,weather_code,wind_speed_10m,wind_gusts_10m,visibility"
-                        + "&timezone=Asia%2FHo_Chi_Minh&forecast_days=7";
-                HttpResponse<String> fResp = http.send(
-                        HttpRequest.newBuilder(URI.create(forecastUrl))
-                                .timeout(Duration.ofMillis(Math.max(500, timeoutMs))).GET().build(),
-                        HttpResponse.BodyHandlers.ofString());
-                if (fResp.statusCode() == 200) {
-                    forecastBody = fResp.body();
-                } else {
-                    fetchWarnings.add("Open-Meteo Forecast HTTP " + fResp.statusCode());
-                }
-            } catch (Exception ex) {
-                fetchWarnings.add("Open-Meteo Forecast lỗi: " + ex.getClass().getSimpleName());
-            }
-            cached = new CachedRawLocation(marineBody, forecastBody, List.copyOf(fetchWarnings), now);
-            rawLocationCache.put(locKey, cached);
+        String marineUrl = "https://marine-api.open-meteo.com/v1/marine?latitude=" + latitude
+                + "&longitude=" + longitude
+                + "&hourly=wave_height,wave_direction,wave_period&timezone=Asia%2FHo_Chi_Minh&forecast_days=7";
+        String forecastUrl = "https://api.open-meteo.com/v1/forecast?latitude=" + latitude
+                + "&longitude=" + longitude
+                + "&hourly=precipitation,rain,showers,weather_code,wind_speed_10m,wind_gusts_10m,visibility"
+                + "&timezone=Asia%2FHo_Chi_Minh&forecast_days=7";
+
+        CachedSourcePayload marine = fetchOrUseCache(marineCache, locKey, marineUrl, "Open-Meteo Marine", now);
+        CachedSourcePayload forecast = fetchOrUseCache(forecastCache, locKey, forecastUrl, "Open-Meteo Forecast", now);
+        List<String> fetchWarnings = new ArrayList<>();
+        if (marine.warning() != null) fetchWarnings.add(marine.warning());
+        if (forecast.warning() != null) fetchWarnings.add(forecast.warning());
+        return parseOpenMeteoPayloads(marine.body(), forecast.body(), validAt, now, fetchWarnings);
+    }
+
+    private CachedSourcePayload fetchOrUseCache(
+            java.util.concurrent.ConcurrentHashMap<String, CachedSourcePayload> cache,
+            String locKey, String url, String sourceLabel, Instant now) {
+        CachedSourcePayload existing = cache.get(locKey);
+        if (existing != null && existing.expiresAt().isAfter(now)) {
+            return existing;
         }
-        return parseOpenMeteoPayloads(cached.marineBody(), cached.forecastBody(), validAt, now, cached.warnings());
+        return cache.compute(locKey, (k, cur) -> {
+            if (cur != null && cur.expiresAt().isAfter(now)) {
+                return cur;
+            }
+            try {
+                HttpResponse<String> resp = http.send(
+                        HttpRequest.newBuilder(URI.create(url))
+                                .timeout(Duration.ofMillis(Math.max(500, timeoutMs))).GET().build(),
+                        HttpResponse.BodyHandlers.ofString());
+                if (resp.statusCode() == 200 && resp.body() != null && !resp.body().isBlank()) {
+                    return new CachedSourcePayload(resp.body(), null, now.plusSeconds(SUCCESS_CACHE_TTL_SECONDS));
+                }
+                long backoff = FAILURE_BACKOFF_SECONDS;
+                var retryAfter = resp.headers().firstValue("Retry-After");
+                if (retryAfter.isPresent()) {
+                    try {
+                        long ra = Long.parseLong(retryAfter.get().trim());
+                        backoff = Math.max(5L, Math.min(MAX_RETRY_AFTER_SECONDS, ra));
+                    } catch (NumberFormatException ignored) {}
+                }
+                return new CachedSourcePayload(null, sourceLabel + " HTTP " + resp.statusCode(), now.plusSeconds(backoff));
+            } catch (Exception ex) {
+                return new CachedSourcePayload(null, sourceLabel + " lỗi: " + ex.getClass().getSimpleName(),
+                        now.plusSeconds(FAILURE_BACKOFF_SECONDS));
+            }
+        });
     }
 
     /**

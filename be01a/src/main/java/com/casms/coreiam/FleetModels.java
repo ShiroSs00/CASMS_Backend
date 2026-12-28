@@ -7,6 +7,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HashMap;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import org.springframework.stereotype.Service;
@@ -56,7 +57,7 @@ class FleetModels {
     }
 
     private static final String VERSION_FIELDS = """
-            id, model_id, version, manifest_sha256, manifest::text AS manifest,
+            id, model_id, version, manifest_sha256, manifest::text AS manifest, standard_eligibility,
             EXISTS (SELECT 1 FROM casms_core.ship_model_version_asset a
                 WHERE a.model_version_id = ship_model_version.id) AS binary_asset_available
             """;
@@ -198,13 +199,27 @@ class FleetModels {
     @Transactional(readOnly = true)
     java.util.List<ModelCabinProfileView> cabinProfiles(CorePrincipal actor, UUID modelId, UUID versionId) {
         version(actor, modelId, versionId);
-        return store.jdbc.queryForList("""
+        var rows = store.jdbc.queryForList("""
                 SELECT p.*, ct.code AS cabin_type_code, ct.name AS cabin_type_name
                 FROM casms_core.ship_model_cabin_profile p
                 JOIN casms_core.cabin_type ct ON ct.id = p.default_cabin_type_id
                 WHERE p.model_version_id = ?
                 ORDER BY p.deck_code ASC, p.display_room_label ASC, p.model_cabin_code ASC
-                """, versionId).stream().map(this::toCabinProfile).toList();
+                """, versionId);
+        if (rows.isEmpty()) return List.of();
+        // BE-28: Batch-load all approved alternative cabin types in 1 single SQL query (zero N+1)
+        Map<UUID, java.util.List<UUID>> altTypesByProfile = new java.util.HashMap<>();
+        for (var alt : store.jdbc.queryForList("""
+                SELECT a.profile_id, a.cabin_type_id
+                FROM casms_core.ship_model_cabin_profile_allowed_type a
+                JOIN casms_core.ship_model_cabin_profile p ON p.id = a.profile_id
+                WHERE p.model_version_id = ? AND a.approved = true
+                ORDER BY a.profile_id, a.cabin_type_id
+                """, versionId)) {
+            altTypesByProfile.computeIfAbsent(uuid(alt, "profile_id"), k -> new java.util.ArrayList<>())
+                    .add(uuid(alt, "cabin_type_id"));
+        }
+        return rows.stream().map(r -> toCabinProfile(r, altTypesByProfile.getOrDefault(uuid(r, "id"), List.of()))).toList();
     }
 
     @Transactional
@@ -418,19 +433,15 @@ class FleetModels {
         return new StandardEligibilityView(modelId, versionId, target, deckCount, areaCount, cabinCount, approvedProfiles);
     }
 
-    private ModelCabinProfileView toCabinProfile(Map<String, Object> r) {
+    private ModelCabinProfileView toCabinProfile(Map<String, Object> r, java.util.List<UUID> altTypes) {
         UUID profileId = uuid(r, "id");
-        java.util.List<UUID> altTypes = store.jdbc.queryForList("""
-                SELECT cabin_type_id FROM casms_core.ship_model_cabin_profile_allowed_type
-                WHERE profile_id = ? AND approved = true ORDER BY cabin_type_id
-                """, UUID.class, profileId);
         return new ModelCabinProfileView(
                 profileId, uuid(r, "model_version_id"), string(r, "deck_code"), string(r, "model_cabin_code"),
                 uuid(r, "default_cabin_type_id"), string(r, "cabin_type_code"), string(r, "cabin_type_name"),
                 string(r, "display_room_label"), (java.math.BigDecimal) r.get("marketed_area_m2"),
                 integer(r, "physical_bays"), (Integer) r.get("approved_min_occupancy"),
                 (Integer) r.get("approved_max_occupancy"), string(r, "approval_status"),
-                string(r, "provenance"), count(r, "revision"), altTypes);
+                string(r, "provenance"), count(r, "revision"), List.copyOf(altTypes));
     }
 
     @Transactional
@@ -568,7 +579,8 @@ class FleetModels {
         try {
             return new ModelVersion(uuid(row, "id"), uuid(row, "model_id"), integer(row, "version"),
                     string(row, "manifest_sha256"), json.readTree(string(row, "manifest")),
-                    Boolean.TRUE.equals(row.get("binary_asset_available")));
+                    Boolean.TRUE.equals(row.get("binary_asset_available")),
+                    string(row, "standard_eligibility"));
         } catch (JsonProcessingException ex) {
             throw new IllegalStateException("Stored manifest is invalid", ex);
         }

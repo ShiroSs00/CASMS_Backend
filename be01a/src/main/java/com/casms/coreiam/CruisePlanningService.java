@@ -728,6 +728,22 @@ class CruisePlanningService {
 
         String nextTitle = body.title() != null ? text(body.title(), 200) : string(cruise, "title");
         String nextCountry = body.scopeCountry() != null ? country(body.scopeCountry()) : string(cruise, "scope_country");
+        // BE-20: Verify existing itinerary stops remain compatible with nextCountry when scopeCountry changes
+        if (!nextCountry.equals(string(cruise, "scope_country"))) {
+            var badStops = store.jdbc.queryForList("""
+                    SELECT cp.id, p.code, p.country_code
+                    FROM casms_core.cruise_port cp
+                    JOIN casms_core.port p ON p.id = cp.port_id
+                    WHERE cp.cruise_id = ? AND p.country_code <> ?
+                    ORDER BY cp.seq ASC
+                    """, cruiseId, nextCountry);
+            if (!badStops.isEmpty()) {
+                List<String> stopIds = badStops.stream().map(r -> uuid(r, "id").toString()).toList();
+                throw new CatalogRuleViolation(CONFLICT, "PORT_SCOPE_MISMATCH", "scopeCountry",
+                        "Cannot change scopeCountry while incompatible port stops exist.",
+                        Map.of("incompatibleStopIds", stopIds));
+            }
+        }
         Instant dep = instant(cruise, "departure_at");
         Instant nextSaleOpen = body.saleOpenAt() != null ? body.saleOpenAt() : instant(cruise, "sale_open_at");
         Instant nextSaleClose = body.saleCloseAt() != null ? body.saleCloseAt() : instant(cruise, "sale_close_at");
@@ -1161,9 +1177,21 @@ class CruisePlanningService {
         LocalDate retDate = instant(cruise, "return_at").minusNanos(1000).atZone(VN_ZONE).toLocalDate();
 
         Integer capLimit = off.get("capacity") == null ? null : ((Number) off.get("capacity")).intValue();
+        String locType = string(off, "location_type");
+        // BE-20: Unified placement validation shared across POST addOffering and PATCH updateOffering
+        if (body.placementId() != null) {
+            var pl = store.one("SELECT offering_id, ship_id, destination_id, status FROM casms_core.offering_placement WHERE id = ?", body.placementId());
+            if (!offeringId.equals(uuid(pl, "offering_id")) || !"ACTIVE".equals(string(pl, "status"))) throw error(CONFLICT);
+            if ("ONBOARD".equals(locType)) {
+                UUID plShip = uuid(pl, "ship_id");
+                if (plShip == null || !plShip.equals(shipId)) throw error(UNPROCESSABLE_ENTITY);
+            } else if ("ONSHORE".equals(locType) && pl.get("destination_id") == null) {
+                throw error(UNPROCESSABLE_ENTITY);
+            }
+        }
         UUID id = UUID.randomUUID();
         if ("SHIP_INCLUDED".equals(sourceType)) {
-            if (body.rateId() != null) throw error(BAD_REQUEST);
+            if (body.rateId() != null || body.menuId() != null) throw error(BAD_REQUEST);
             store.jdbc.update("""
                     INSERT INTO casms_core.cruise_offering(id, cruise_id, offering_id, placement_id, source_kind,
                         offering_name, price_per_passenger_vnd, commission_rate, offering_capacity_limit,
@@ -1174,11 +1202,13 @@ class CruisePlanningService {
         } else {
             UUID rateId = required(body.rateId());
             var rate = validateCommercialRateForCruise(offeringId, rateId, depDate, retDate, coverageMode);
-            if (body.placementId() != null) {
-                var pl = store.one("SELECT offering_id, ship_id FROM casms_core.offering_placement WHERE id = ?", body.placementId());
-                if (!offeringId.equals(uuid(pl, "offering_id"))) throw error(CONFLICT);
-                UUID plShip = uuid(pl, "ship_id");
-                if (plShip != null && !plShip.equals(shipId)) throw error(UNPROCESSABLE_ENTITY);
+            UUID supplierId = uuid(rate, "supplier_id");
+            if (body.menuId() != null) {
+                var menu = store.one("SELECT supplier_id, offering_id, status FROM casms_core.supplier_menu WHERE id = ?", body.menuId());
+                if (!supplierId.equals(uuid(menu, "supplier_id")) || !offeringId.equals(uuid(menu, "offering_id"))
+                        || !"ACTIVE".equals(string(menu, "status"))) {
+                    throw error(CONFLICT);
+                }
             }
             long price = ((Number) rate.get("price_vnd")).longValue();
             BigDecimal comm = (BigDecimal) rate.get("commission_rate");
@@ -1188,7 +1218,7 @@ class CruisePlanningService {
                         commission_rate, offering_capacity_limit, coverage_mode, created_by)
                     VALUES (?, ?, ?, ?, 'COMMERCIAL', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """, id, cruiseId, offeringId, body.placementId(),
-                    uuid(rate, "supplier_id"), uuid(rate, "contract_id"), rateId, body.menuId(),
+                    supplierId, uuid(rate, "contract_id"), rateId, body.menuId(),
                     string(off, "name"), price, comm, capLimit, coverageMode.name(), actor.id());
         }
         recordCruiseRevision(cruiseId);
@@ -3292,7 +3322,9 @@ class CruisePlanningService {
                         CostType.valueOf(string(r, "cost_type")), string(r, "description"),
                         ((Number) r.get("estimated_vnd")).longValue(),
                         r.get("actual_vnd") == null ? null : ((Number) r.get("actual_vnd")).longValue(),
-                        string(r, "derived_source"))).toList();
+                        string(r, "derived_source"),
+                        string(r, "verification_status"),
+                        r.get("revision") == null ? null : ((Number) r.get("revision")).longValue())).toList();
     }
 
     private ShipInspectionView requireInspection(UUID cruiseId) {
