@@ -183,11 +183,17 @@ class PostgresP041PassengerIdentityTest {
                 UUID.class, bookingId);
         // Before claim verification, C does NOT see the trip
         assertThat(expect("GET", "/api/passenger/me/trips", actorC, null, 200).size()).isZero();
+        // BE-29 regression: C requests claim with ONLY bookingCode (zero DB lookup) -> API returns bookingPassengerId!
+        String bookingCode = jdbc.queryForObject("SELECT booking_code FROM casms_core.booking WHERE id = ?", String.class, bookingId);
+        var claimReqRes = expect("POST", "/api/passenger/me/claims/request", actorC,
+                Map.of("bookingCode", bookingCode), 200);
+        String apiReturnedPaxCId = claimReqRes.path("bookingPassengerId").asText();
+        assertThat(apiReturnedPaxCId).isEqualTo(paxCId.toString());
         String otpC = transport.capturedOtps().stream()
                 .filter(o -> phoneC_E164.equals(o.destination()) && "BOOKING_CLAIM".equals(o.purpose()))
-                .findFirst().orElseThrow().plainCode();
+                .reduce((first, second) -> second).orElseThrow().plainCode();
         var claimRes = expect("POST", "/api/passenger/me/claims/verify", actorC, Map.of(
-                "bookingPassengerId", paxCId.toString(), "otpCode", otpC), 200);
+                "bookingPassengerId", apiReturnedPaxCId, "otpCode", otpC), 200);
         assertThat(claimRes.path("linkStatus").asText()).isEqualTo("ACTIVE");
         assertThat(expect("GET", "/api/passenger/me/trips", actorC, null, 200).size()).isEqualTo(1);
 

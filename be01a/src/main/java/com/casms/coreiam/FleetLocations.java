@@ -324,7 +324,7 @@ class FleetLocations {
                 SELECT DISTINCT c.id AS entity_id, c.code AS entity_code, c.status AS entity_status
                 FROM casms_core.cruise_offering co
                 JOIN casms_core.cruise c ON c.id = co.cruise_id
-                WHERE co.placement_id = ? AND c.status IN ('APPROVED', 'IN_PROGRESS')
+                WHERE co.placement_id = ? AND c.status IN ('PENDING_APPROVAL', 'APPROVED', 'IN_PROGRESS')
                 ORDER BY c.code ASC, c.id ASC
                 """, (rs, n) -> new IamRuleViolationException.OperationalBlocker(
                 "CRUISE", rs.getObject("entity_id", UUID.class), rs.getString("entity_code"),

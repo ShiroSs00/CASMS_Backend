@@ -292,6 +292,15 @@ class PostgresReportingSettlementTest {
         assertThat(supBDash.path("totalProductQuantity").asLong()).isZero();
 
         // 6. Complete cruise & run Actual Cost Verification Workflow (OPS submits -> Finance returns -> OPS resubmits -> Finance verifies)
+        // BE-15 regression: while cruise is IN_PROGRESS, status=COMPLETED filter must return 0 across cabin/supplier/matchedReceipts!
+        var finMismatch = expect("GET", "/api/internal/finance/dashboard?cruiseId=" + cruiseId + "&status=COMPLETED", finance, null, 200);
+        assertThat(finMismatch.path("confirmedBookings").asInt()).isZero();
+        assertThat(finMismatch.path("revenueByCruise").size()).isZero();
+        assertThat(finMismatch.path("revenueByCabinType").size()).isZero();
+        assertThat(finMismatch.path("commissionBySupplier").size()).isZero();
+        assertThat(finMismatch.path("matchedReceiptsVnd").asLong()).isZero();
+        assertThat(finMismatch.path("scopes").path("cabinAndCommission").path("scope").asText()).isEqualTo("FILTERED_CRUISE_COHORT");
+
         clock.setFixed(Instant.parse("2027-07-11T04:10:00Z"));
         expect("POST", "/api/cruises/" + cruiseId + "/complete", ops1,
                 Map.of("revision", started.path("revision").asLong(), "note", "Completed"), 200);
@@ -319,10 +328,16 @@ class PostgresReportingSettlementTest {
                 assertThat(retCost.path("verificationStatus").asText()).isEqualTo("RETURNED");
                 submitted = expect("POST", "/api/cruises/" + cruiseId + "/costs/" + cid + "/submit-actual", ops1,
                         Map.of("actualVnd", est, "evidenceRef", "INV-UPDATED"), 200);
+                // BE-14 regression: PUT .../actual MUST be blocked (409) once cost is SUBMITTED (cannot alter amount behind old evidence!)
+                expect("PUT", "/api/cruises/" + cruiseId + "/costs/" + cid + "/actual", ops1,
+                        Map.of("actualVnd", est + 1), 409);
             }
             var verified = expect("POST", "/api/cruises/" + cruiseId + "/costs/" + cid + "/verify", finance,
                     Map.of("revision", submitted.path("revision").asLong(), "note", "Verified"), 200);
             assertThat(verified.path("verificationStatus").asText()).isEqualTo("VERIFIED");
+            // BE-14 regression: PUT .../actual MUST also be blocked (409) once VERIFIED
+            expect("PUT", "/api/cruises/" + cruiseId + "/costs/" + cid + "/actual", ops1,
+                    Map.of("actualVnd", est + 2), 409);
         }
 
         // 7. Verify Finance Golden Case XX.A (EXACT numbers!)

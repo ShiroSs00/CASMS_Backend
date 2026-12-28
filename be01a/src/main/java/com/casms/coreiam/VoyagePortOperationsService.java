@@ -297,7 +297,11 @@ class VoyagePortOperationsService {
                 if (!cruiseId.equals(uuid(row, "cruise_id")) || !stopId.equals(uuid(row, "cruise_port_id"))) {
                     throw error(FORBIDDEN);
                 }
-                if (!eventType.equals(string(row, "event_type")) || !actualAt.equals(instant(row, "actual_at"))) {
+                if (!eventType.equals(string(row, "event_type"))
+                        || !actualAt.equals(instant(row, "actual_at"))
+                        || !Objects.equals(body.supersedesEventId(), uuid(row, "supersedes_event_id"))
+                        || !Objects.equals(optional(body.operationalNote(), 500), string(row, "operational_note"))
+                        || !Objects.equals(optional(body.correctionReason(), 500), string(row, "correction_reason"))) {
                     throw error(CONFLICT);
                 }
                 return toActualStopEventView(row);
