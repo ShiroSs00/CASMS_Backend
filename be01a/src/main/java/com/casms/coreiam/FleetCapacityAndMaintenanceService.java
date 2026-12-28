@@ -71,14 +71,19 @@ class FleetCapacityAndMaintenanceService {
         UUID cabinId = body.shipCabinId();
         UUID areaId = body.shipAreaId();
 
+        UUID currentModelVersionId = uuid(ship, "model_version_id");
         if (scope == MaintenanceScope.SHIP) {
             if (cabinId != null || areaId != null) throw error(BAD_REQUEST);
         } else if (scope == MaintenanceScope.CABIN) {
             if (cabinId == null || areaId != null) throw error(BAD_REQUEST);
-            store.one("SELECT id FROM casms_core.ship_cabin WHERE id = ? AND ship_id = ?", cabinId, shipId);
+            // BE-19: Verify cabin belongs to ship's CURRENT model_version_id (reject historical post-cutover cabins)
+            store.one("SELECT id FROM casms_core.ship_cabin WHERE id = ? AND ship_id = ? AND model_version_id = ?",
+                    cabinId, shipId, currentModelVersionId);
         } else {
             if (areaId == null || cabinId != null) throw error(BAD_REQUEST);
-            store.one("SELECT id FROM casms_core.ship_area WHERE id = ? AND ship_id = ?", areaId, shipId);
+            // BE-19: Verify area belongs to ship's CURRENT model_version_id
+            store.one("SELECT id FROM casms_core.ship_area WHERE id = ? AND ship_id = ? AND model_version_id = ?",
+                    areaId, shipId, currentModelVersionId);
         }
 
         // Acquire same ship-schedule advisory lock before checking committed cruise overlap
@@ -301,7 +306,7 @@ class FleetCapacityAndMaintenanceService {
                     SELECT DISTINCT c.id, c.code, c.status
                     FROM casms_core.cruise_cabin cc
                     JOIN casms_core.cruise c ON c.id = cc.cruise_id
-                    WHERE cc.ship_cabin_id = ? AND c.status IN ('APPROVED','IN_PROGRESS')
+                    WHERE cc.ship_cabin_id = ? AND c.status IN ('PENDING_APPROVAL','APPROVED','IN_PROGRESS')
                       AND c.departure_at < ? AND c.return_at > ?
                     ORDER BY c.code ASC
                     """, cabinId, Timestamp.from(endsAt), Timestamp.from(startsAt));
@@ -312,7 +317,7 @@ class FleetCapacityAndMaintenanceService {
                 JOIN casms_core.cruise_offering co ON co.id = ow.cruise_offering_id
                 JOIN casms_core.offering_placement op ON op.id = co.placement_id
                 JOIN casms_core.cruise c ON c.id = ow.cruise_id
-                WHERE op.ship_area_id = ? AND c.status IN ('APPROVED','IN_PROGRESS')
+                WHERE op.ship_area_id = ? AND c.status IN ('PENDING_APPROVAL','APPROVED','IN_PROGRESS')
                   AND ow.starts_at < ? AND ow.ends_at > ?
                 ORDER BY c.code ASC
                 """, areaId, Timestamp.from(endsAt), Timestamp.from(startsAt));

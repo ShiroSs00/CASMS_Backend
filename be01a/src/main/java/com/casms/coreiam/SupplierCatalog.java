@@ -75,7 +75,7 @@ class SupplierCatalog {
                 WHERE id = ? AND revision = ?
                 """, text(body.name(), 200), required(body.kind()).name(), optional(body.contactName(), 200),
                 email(body.contactEmail()), optional(body.contactPhone(), 50), actor.id(), supplier, body.revision()));
-        return profile(supplier);
+        return read(actor, supplier);
     }
 
     @Transactional
@@ -144,7 +144,7 @@ class SupplierCatalog {
         store.changed(store.jdbc.update("""
                 UPDATE casms_core.supplier SET status = ?, updated_by = ? WHERE id = ? AND revision = ?
                 """, activate ? "ACTIVE" : "INACTIVE", actor.id(), supplier, body.revision()));
-        return profile(supplier);
+        return read(actor, supplier);
     }
 
     Map<String, Object> profile(UUID supplier) {

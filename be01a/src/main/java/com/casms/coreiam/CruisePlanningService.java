@@ -312,6 +312,8 @@ class CruisePlanningService {
         store.authorize(actor, OPERATIONS_MANAGER);
         required(body);
         String regCode = code(body.code());
+        // BE-10: Serialize version numbering per regulation code
+        store.jdbc.queryForList("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", "casms-regulation:" + regCode);
         int nextVer = store.jdbc.queryForObject(
                 "SELECT coalesce(max(version), 0) + 1 FROM casms_core.regulation WHERE code = ?",
                 Integer.class, regCode);
@@ -338,8 +340,10 @@ class CruisePlanningService {
             params.add(status.trim().toUpperCase(Locale.ROOT));
         }
         if (q != null && !q.isBlank()) {
-            sql.append(" AND (lower(code) LIKE ? OR lower(name) LIKE ?)");
-            String like = "%" + q.trim().toLowerCase(Locale.ROOT) + "%";
+            String escaped = q.trim().toLowerCase(Locale.ROOT)
+                    .replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
+            sql.append(" AND (lower(code) LIKE ? ESCAPE '\\' OR lower(name) LIKE ? ESCAPE '\\')");
+            String like = "%" + escaped + "%";
             params.add(like);
             params.add(like);
         }
@@ -620,6 +624,9 @@ class CruisePlanningService {
         store.state(tpl, "ACTIVE");
         String templateSnap = encode(tpl);
 
+        // BE-07: Serialize cruise creation against concurrent maintenance blocks / capacity / cutover on the same ship
+        store.jdbc.queryForList("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", "casms-cruise-ship-schedule:" + shipId);
+
         UUID cruiseId = UUID.randomUUID();
         store.jdbc.update("""
                 INSERT INTO casms_core.cruise(id, code, title, ship_id, model_version_id, template_id, template_snapshot,
@@ -777,8 +784,8 @@ class CruisePlanningService {
             throw error(CONFLICT);
         }
 
-        // Lock candidate ship to serialize against concurrent ship scheduling
-        store.jdbc.queryForList("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", "cruise-ship:" + candidateShipId);
+        // BE-07: Unified ship schedule advisory lock key matching FleetCapacityAndMaintenanceService & DB triggers
+        store.jdbc.queryForList("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", "casms-cruise-ship-schedule:" + candidateShipId);
         Instant dep = instant(cruise, "departure_at");
         Instant ret = instant(cruise, "return_at");
 
@@ -859,6 +866,16 @@ class CruisePlanningService {
                         )
                   )
                 """, cruiseId, shipId, modelVersionId, Timestamp.from(ret), Timestamp.from(dep));
+
+        // BE-20: Clean up orphaned cabin prices for cabin types removed during reconciliation
+        store.jdbc.update("""
+                DELETE FROM casms_core.cruise_cabin_price cp
+                WHERE cp.cruise_id = ?
+                  AND NOT EXISTS (
+                      SELECT 1 FROM casms_core.cruise_cabin cc
+                      WHERE cc.cruise_id = cp.cruise_id AND cc.cabin_type_id = cp.cabin_type_id
+                  )
+                """, cruiseId);
 
         int added = store.jdbc.update("""
                 INSERT INTO casms_core.cruise_cabin(cruise_id, ship_id, ship_cabin_id, cabin_type_id, cabin_code,
@@ -1213,9 +1230,9 @@ class CruisePlanningService {
             LocalDate retDate = instant(cruise, "return_at").minusNanos(1000).atZone(VN_ZONE).toLocalDate();
             var rate = validateCommercialRateForCruise(offeringId, nextRateId, depDate, retDate, nextMode);
             UUID supplierId = uuid(rate, "supplier_id");
-            // R03: Validate menu ownership & status if provided
+            // BE-01 + R03: Validate menu ownership & status against casms_core.supplier_menu
             if (nextMenu != null) {
-                var menu = store.one("SELECT supplier_id, offering_id, status FROM casms_core.menu WHERE id = ?", nextMenu);
+                var menu = store.one("SELECT supplier_id, offering_id, status FROM casms_core.supplier_menu WHERE id = ?", nextMenu);
                 if (!supplierId.equals(uuid(menu, "supplier_id")) || !offeringId.equals(uuid(menu, "offering_id"))
                         || !"ACTIVE".equals(string(menu, "status"))) {
                     throw error(CONFLICT);
@@ -1662,7 +1679,11 @@ class CruisePlanningService {
         var cruise = store.one("SELECT ship_id, status FROM casms_core.cruise WHERE id = ?", cruiseId);
         UUID shipId = uuid(cruise, "ship_id");
         fleet.authorizeShip(actor, shipId);
-        if ("CANCELLED".equals(string(cruise, "status"))) throw error(CONFLICT);
+        // BE-20: Disallow mutating T-3 inspection items after voyage has started, completed, or been cancelled
+        String cStatus = string(cruise, "status");
+        if ("IN_PROGRESS".equals(cStatus) || "COMPLETED".equals(cStatus) || "CANCELLED".equals(cStatus)) {
+            throw error(CONFLICT);
+        }
 
         var inspRows = store.jdbc.queryForList("SELECT id, checklist_template_id FROM casms_core.ship_inspection WHERE cruise_id = ?", cruiseId);
         if (inspRows.isEmpty()) throw error(CONFLICT);
@@ -2041,6 +2062,7 @@ class CruisePlanningService {
         BigDecimal op = costs.stream().filter(c -> c.costGroup() == CostGroup.OPERATION)
                 .map(c -> BigDecimal.valueOf(c.estimatedVnd())).reduce(BigDecimal.ZERO, BigDecimal::add);
         boolean hasMgmt = costs.stream().anyMatch(c -> c.costGroup() == CostGroup.MANAGEMENT);
+        boolean hasOp = costs.stream().anyMatch(c -> c.costGroup() == CostGroup.OPERATION);
 
         Map<UUID, Integer> offeringCapById = new LinkedHashMap<>();
         for (var row : store.jdbc.queryForList(
@@ -2049,9 +2071,10 @@ class CruisePlanningService {
             offeringCapById.put(uuid(row, "id"), ((Number) row.get("offering_capacity_limit")).intValue());
         }
 
+        // BE-17: Pass null for operation cost when 0 OPERATION rows exist so OPERATION_COST_MISSING warning fires accurately
         return CruiseEconomicsEngine.evaluate(new CruiseEconomicsEngine.EconomicsInput(
                 cruiseId, cruiseMax, shipCap, cabinInputs, pkgInputs,
-                hasMgmt ? mgmt : null, op,
+                hasMgmt ? mgmt : null, hasOp ? op : null,
                 request == null ? BigDecimal.ZERO : request.targetProfitVnd(),
                 request == null ? null : request.scenarioRoomsByCabinType(),
                 request == null ? null : request.scenarioPassengersByPackage(),
@@ -3138,8 +3161,8 @@ class CruisePlanningService {
     private Map<String, Object> lockCruiseAndShip(UUID cruiseId) {
         var row = store.one("SELECT ship_id FROM casms_core.cruise WHERE id = ?", cruiseId);
         UUID shipId = uuid(row, "ship_id");
-        // Consistent lock ordering: ship advisory lock -> cruise row lock
-        store.jdbc.queryForList("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", "cruise-ship:" + shipId);
+        // BE-07: Unified lock ordering: ship schedule advisory lock -> cruise row lock
+        store.jdbc.queryForList("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", "casms-cruise-ship-schedule:" + shipId);
         return store.one("SELECT * FROM casms_core.cruise WHERE id = ? FOR UPDATE", cruiseId);
     }
 

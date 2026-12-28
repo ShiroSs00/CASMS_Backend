@@ -297,19 +297,78 @@ final class CruiseEconomicsEngine {
             }
         }
 
+        if (maxAllowed <= 0) {
+            return new BreakEvenResult(basis, targetProfit, "UNREACHABLE", null,
+                    Map.of(), Map.of(), null, null, totalCost, null,
+                    "TARGET_PROFIT_UNREACHABLE_WITHIN_CAPACITY");
+        }
+
+        // BE-25: Compute DP table ONCE for 0..maxAllowed in O(maxAllowed * types * rooms) instead of O(maxAllowed^2 * ...)
+        int nTypes = validTypes.size();
+        BigDecimal[] dp = new BigDecimal[maxAllowed + 1];
+        int[][] choice = new int[nTypes][maxAllowed + 1];
+        int[][] prevP = new int[nTypes][maxAllowed + 1];
+        dp[0] = BigDecimal.ZERO;
+
+        for (int t = 0; t < nTypes; t++) {
+            CabinTypeInput ct = validTypes.get(t);
+            BigDecimal[] next = new BigDecimal[maxAllowed + 1];
+            for (int p = 0; p <= maxAllowed; p++) {
+                choice[t][p] = 0;
+                prevP[t][p] = -1;
+            }
+            for (int p = 0; p <= maxAllowed; p++) {
+                if (dp[p] == null) continue;
+                if (isBetter(dp[p], next[p], optimistic)) {
+                    next[p] = dp[p];
+                    choice[t][p] = 0;
+                    prevP[t][p] = p;
+                }
+                for (int k = 1; k <= ct.availableRooms(); k++) {
+                    int gMin = k * ct.minOccupancy();
+                    int gMax = Math.min(k * ct.maxOccupancy(), maxAllowed - p);
+                    if (gMin > gMax) break;
+                    BigDecimal rev = dp[p].add(ct.roomPriceVnd().multiply(BigDecimal.valueOf(k)));
+                    for (int g = gMin; g <= gMax; g++) {
+                        int np = p + g;
+                        if (isBetter(rev, next[np], optimistic)) {
+                            next[np] = rev;
+                            choice[t][np] = k;
+                            prevP[t][np] = p;
+                        }
+                    }
+                }
+            }
+            dp = next;
+        }
+
         for (int n = 1; n <= maxAllowed; n++) {
-            OccupancyScenario candidate = evaluateOccupancyPoint(
-                    basis, 0, n, validTypes, pkg, totalCost, optimistic, offeringCap);
-            if (candidate.feasible() && candidate.projectedProfitVnd() != null
-                    && candidate.projectedProfitVnd().compareTo(targetProfit) >= 0) {
+            if (dp[n] == null) continue;
+            BigDecimal roomRev = dp[n];
+            BigDecimal comm = pkg == null ? BigDecimal.ZERO : pkg.commissionUnitVnd().multiply(BigDecimal.valueOf(n));
+            BigDecimal profit = roomRev.add(comm).subtract(totalCost);
+            if (profit.compareTo(targetProfit) >= 0) {
+                Map<String, Integer> roomAlloc = new LinkedHashMap<>();
+                int[] counts = new int[nTypes];
+                int cur = n;
+                for (int t = nTypes - 1; t >= 0; t--) {
+                    counts[t] = choice[t][cur];
+                    cur = prevP[t][cur];
+                }
+                for (int t = 0; t < nTypes; t++) {
+                    if (counts[t] > 0) {
+                        roomAlloc.put(validTypes.get(t).code(), counts[t]);
+                    }
+                }
+                Map<String, Integer> pkgAlloc = pkg == null ? Map.of() : Map.of(pkg.code(), n);
                 return new BreakEvenResult(
                         basis, targetProfit, "FEASIBLE", n,
-                        candidate.roomAllocationByType(),
-                        candidate.packageAllocation(),
-                        candidate.projectedRoomRevenueVnd(),
-                        candidate.projectedCommissionVnd(),
+                        roomAlloc,
+                        pkgAlloc,
+                        roomRev,
+                        comm,
                         totalCost,
-                        candidate.projectedProfitVnd(),
+                        profit,
                         null);
             }
         }

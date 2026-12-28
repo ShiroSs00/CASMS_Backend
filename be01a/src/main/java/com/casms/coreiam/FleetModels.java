@@ -213,7 +213,8 @@ class FleetModels {
         fleet.requireCapabilities(actor, FLEET_MODEL_VERSION);
         versionRow(modelId, versionId);
         // FS-R14: Lock model version row to serialize profile updates deterministically against cutover
-        store.jdbc.queryForList("SELECT id FROM casms_core.ship_model_version WHERE id = ? FOR UPDATE", versionId);
+        var lockedVer = store.one("SELECT id, standard_eligibility FROM casms_core.ship_model_version WHERE id = ? FOR UPDATE", versionId);
+        boolean isStandardApproved = "STANDARD_APPROVED".equals(string(lockedVer, "standard_eligibility"));
         required(body);
         if (body.profiles() == null || body.profiles().isEmpty()) {
             throw error(BAD_REQUEST, "PROFILES_REQUIRED", "profiles", "At least one model cabin profile is required.");
@@ -238,6 +239,17 @@ class FleetModels {
             if (!java.util.Set.of("PENDING_APPROVAL", "APPROVED", "RETIRED").contains(approvalStatus)) {
                 throw error(BAD_REQUEST, "INVALID_APPROVAL_STATUS", "approvalStatus",
                         "approvalStatus must be PENDING_APPROVAL, APPROVED, or RETIRED.");
+            }
+            // BE-18: Protect STANDARD_APPROVED invariant — do not allow downgrading an APPROVED profile while version is STANDARD_APPROVED
+            if (isStandardApproved && !"APPROVED".equals(approvalStatus)) {
+                var prevProf = store.jdbc.queryForList("""
+                        SELECT approval_status FROM casms_core.ship_model_cabin_profile
+                        WHERE model_version_id = ? AND model_cabin_code = ?
+                        """, versionId, modelCabinCode);
+                if (!prevProf.isEmpty() && "APPROVED".equals(string(prevProf.getFirst(), "approval_status"))) {
+                    throw error(CONFLICT, "STANDARD_APPROVED_PROFILE_IMMUTABLE", "approvalStatus",
+                            "Cannot downgrade an APPROVED cabin profile while model version is STANDARD_APPROVED.");
+                }
             }
             String provenance = (item.provenance() == null || item.provenance().isBlank())
                     ? "REFERENCE_MODEL_NOT_CERTIFIED" : text(item.provenance(), 200);

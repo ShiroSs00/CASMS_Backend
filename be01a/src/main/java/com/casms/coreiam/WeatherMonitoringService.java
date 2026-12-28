@@ -261,9 +261,32 @@ class WeatherMonitoringService {
      * - Coalesces adjacent hazardous hours into episodes with deterministic material_hash.
      */
     WeatherMonitoringRunResult runMonitoringSweepInternal(String origin, UUID triggeredByActorId) {
-        Boolean locked = store.jdbc.queryForObject(
-                "SELECT pg_try_advisory_lock(hashtext('casms_weather_monitor_sweep'))", Boolean.class);
-        if (!Boolean.TRUE.equals(locked)) {
+        // BE-06: Pin a single JDBC Connection for session-level pg_try_advisory_lock / pg_advisory_unlock
+        // so HikariCP never unlocks on a different pooled connection and leaks the lock.
+        javax.sql.DataSource ds = store.jdbc.getDataSource();
+        java.sql.Connection lockConn = null;
+        boolean locked = false;
+        try {
+            if (ds != null) {
+                lockConn = ds.getConnection();
+                try (var ps = lockConn.prepareStatement("SELECT pg_try_advisory_lock(hashtext('casms_weather_monitor_sweep'))");
+                     var rs = ps.executeQuery()) {
+                    locked = rs.next() && rs.getBoolean(1);
+                }
+            } else {
+                locked = Boolean.TRUE.equals(store.jdbc.queryForObject(
+                        "SELECT pg_try_advisory_lock(hashtext('casms_weather_monitor_sweep'))", Boolean.class));
+            }
+        } catch (java.sql.SQLException ex) {
+            if (lockConn != null) {
+                try { lockConn.close(); } catch (java.sql.SQLException ignored) {}
+            }
+            throw new IllegalStateException("Failed to acquire weather monitoring advisory lock", ex);
+        }
+        if (!locked) {
+            if (lockConn != null) {
+                try { lockConn.close(); } catch (java.sql.SQLException ignored) {}
+            }
             return new WeatherMonitoringRunResult(clock.now(), origin, triggeredByActorId, 0, 0, 0, 0, 0, 0,
                     "Bỏ qua lượt quét vì instance/worker khác đang giữ DB advisory lock giám sát thời tiết.");
         }
@@ -431,8 +454,19 @@ class WeatherMonitoringService {
                     alertsCreated, alertsUpdated, alertsResolved, alertsDeduped,
                     "Phạm vi kiểm tra: PORT_ONLY toàn khoảng lưu cảng [arrival, departure) trong chân trời 7 ngày.");
         } finally {
-            store.jdbc.queryForObject(
-                    "SELECT pg_advisory_unlock(hashtext('casms_weather_monitor_sweep'))", Boolean.class);
+            if (lockConn != null) {
+                try (var ps = lockConn.prepareStatement("SELECT pg_advisory_unlock(hashtext('casms_weather_monitor_sweep'))")) {
+                    ps.executeQuery().close();
+                } catch (java.sql.SQLException ex) {
+                    org.slf4j.LoggerFactory.getLogger(WeatherMonitoringService.class)
+                            .warn("Failed to release weather monitoring advisory lock: {}", ex.getMessage());
+                } finally {
+                    try { lockConn.close(); } catch (java.sql.SQLException ignored) {}
+                }
+            } else {
+                store.jdbc.queryForObject(
+                        "SELECT pg_advisory_unlock(hashtext('casms_weather_monitor_sweep'))", Boolean.class);
+            }
         }
     }
 
@@ -546,7 +580,17 @@ class WeatherMonitoringService {
         var rows = (status != null && !status.isBlank())
                 ? store.jdbc.queryForList(sql, status.trim().toUpperCase())
                 : store.jdbc.queryForList(sql);
-        return rows.stream().map(r -> toBulletinView(r, 0)).toList();
+        // BE-24: Populate real impactedCruiseAlertCount per bulletin in 1 batch query (zero N+1)
+        Map<UUID, Integer> alertCounts = new HashMap<>();
+        for (var cRow : store.jdbc.queryForList("""
+                SELECT bulletin_id, count(*)::int AS cnt
+                FROM casms_core.weather_alert
+                WHERE bulletin_id IS NOT NULL
+                GROUP BY bulletin_id
+                """)) {
+            alertCounts.put(uuid(cRow, "bulletin_id"), ((Number) cRow.get("cnt")).intValue());
+        }
+        return rows.stream().map(r -> toBulletinView(r, alertCounts.getOrDefault(uuid(r, "id"), 0))).toList();
     }
 
     @Transactional

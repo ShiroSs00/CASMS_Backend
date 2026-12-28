@@ -437,14 +437,15 @@ class ReportingSettlementService {
     SupplierSettlementView finalizeSettlement(CorePrincipal actor, UUID settlementId, SettlementFinalizeRequest req) {
         store.authorize(actor, FINANCE_OFFICER);
         if (req == null || req.revision() == null) throw error(BAD_REQUEST);
+        // BE-08: Consistent lock ordering (cruise FOR UPDATE -> supplier_settlement FOR UPDATE) to prevent AB-BA deadlocks
+        var sRef = store.one("SELECT cruise_id FROM casms_core.supplier_settlement WHERE id = ?", settlementId);
+        UUID cruiseId = uuid(sRef, "cruise_id");
+        store.one("SELECT id FROM casms_core.cruise WHERE id = ? FOR UPDATE", cruiseId);
         var s = store.one("SELECT * FROM casms_core.supplier_settlement WHERE id = ? FOR UPDATE", settlementId);
-        // Lock parent cruise row to serialize against concurrent offline sync / close / reopen
-        store.one("SELECT id FROM casms_core.cruise WHERE id = ? FOR UPDATE", uuid(s, "cruise_id"));
         store.revision(s, req.revision());
         String status = string(s, "status");
         if (!List.of("DRAFT", "READY_FOR_REVIEW").contains(status)) throw error(CONFLICT);
         // C06-F05: Re-evaluate financial readiness at finalization time (never blindly trust stale generation!)
-        UUID cruiseId = uuid(s, "cruise_id");
         if (!evaluateSettlementReadinessInternal(cruiseId).ready()) {
             throw error(CONFLICT);
         }
@@ -527,9 +528,10 @@ class ReportingSettlementService {
                 || req.reason() == null || req.reason().isBlank()) {
             throw error(BAD_REQUEST);
         }
+        // BE-08: Consistent lock ordering (cruise FOR UPDATE -> supplier_settlement FOR UPDATE) to prevent AB-BA deadlocks
+        var sRef = store.one("SELECT cruise_id FROM casms_core.supplier_settlement WHERE id = ?", settlementId);
+        store.one("SELECT id FROM casms_core.cruise WHERE id = ? FOR UPDATE", uuid(sRef, "cruise_id"));
         var s = store.one("SELECT * FROM casms_core.supplier_settlement WHERE id = ? FOR UPDATE", settlementId);
-        // Lock parent cruise row to serialize against concurrent offline sync / close / reopen
-        store.one("SELECT id FROM casms_core.cruise WHERE id = ? FOR UPDATE", uuid(s, "cruise_id"));
         store.revision(s, req.revision());
         // C06-F07: Direct adjustments permitted ONLY before FINALIZED (immutable once FINALIZED or PAID!)
         if (!List.of("DRAFT", "READY_FOR_REVIEW").contains(string(s, "status"))) {
@@ -624,15 +626,17 @@ class ReportingSettlementService {
                   AND (CAST(? AS timestamptz) IS NULL OR c.departure_at < CAST(? AS timestamptz))
                 """, supplierId, fromTs, fromTs, toTs, toTs);
 
-        int distinctServed = countInt("""
-                SELECT count(DISTINCT sue.booking_passenger_id)
-                FROM casms_core.service_usage_event sue
-                JOIN casms_core.cruise_offering co ON co.id = sue.cruise_offering_id
-                JOIN casms_core.cruise c ON c.id = sue.cruise_id
-                WHERE co.supplier_id = ? AND sue.reversed = false
-                  AND (CAST(? AS timestamptz) IS NULL OR c.departure_at >= CAST(? AS timestamptz))
-                  AND (CAST(? AS timestamptz) IS NULL OR c.departure_at < CAST(? AS timestamptz))
-                """, supplierId, fromTs, fromTs, toTs, toTs);
+        // BE-16: Support USAGE_OCCURRED dateBasis on service_usage_event.occurred_at
+        String usageDateCol = "USAGE_OCCURRED".equals(basis) ? "sue.occurred_at" : "c.departure_at";
+        int distinctServed = countInt(
+                "SELECT count(DISTINCT sue.booking_passenger_id)"
+                + " FROM casms_core.service_usage_event sue"
+                + " JOIN casms_core.cruise_offering co ON co.id = sue.cruise_offering_id"
+                + " JOIN casms_core.cruise c ON c.id = sue.cruise_id"
+                + " WHERE co.supplier_id = ? AND sue.reversed = false"
+                + " AND (CAST(? AS timestamptz) IS NULL OR " + usageDateCol + " >= CAST(? AS timestamptz))"
+                + " AND (CAST(? AS timestamptz) IS NULL OR " + usageDateCol + " < CAST(? AS timestamptz))",
+                supplierId, fromTs, fromTs, toTs, toTs);
 
         int validUsageEvents = countInt("""
                 SELECT count(*)
@@ -820,8 +824,10 @@ class ReportingSettlementService {
         params.add(fromTs); params.add(fromTs);
         params.add(toTs); params.add(toTs);
         if (q != null && !q.isBlank()) {
-            sql.append(" AND (lower(coalesce(v.bank_reference_code, '')) LIKE ? OR lower(b.booking_code) LIKE ?)");
-            String like = "%" + q.trim().toLowerCase(Locale.ROOT) + "%";
+            String escaped = q.trim().toLowerCase(Locale.ROOT)
+                    .replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
+            sql.append(" AND (lower(coalesce(v.bank_reference_code, '')) LIKE ? ESCAPE '\\' OR lower(b.booking_code) LIKE ? ESCAPE '\\')");
+            String like = "%" + escaped + "%";
             params.add(like); params.add(like);
         }
         sql.append(" ORDER BY v.verified_at DESC, v.id DESC");
@@ -995,12 +1001,12 @@ class ReportingSettlementService {
             throw error(BAD_REQUEST);
         }
 
-        // C06-F01/F03: Apply exact date basis to cruise cohort (never lie about dateBasis in metadata!)
+        // BE-15 + C06-F01/F03: Apply exact date basis to cruise cohort (ACTUAL_COMPLETION uses actual_return_at with safe fallback)
         String cruiseDateClause = switch (basis) {
             case "ACTUAL_COMPLETION" ->
                     " AND c.status = 'COMPLETED'"
-                    + " AND (CAST(? AS timestamptz) IS NULL OR c.updated_at >= CAST(? AS timestamptz))"
-                    + " AND (CAST(? AS timestamptz) IS NULL OR c.updated_at < CAST(? AS timestamptz))";
+                    + " AND (CAST(? AS timestamptz) IS NULL OR COALESCE(c.actual_return_at, c.updated_at) >= CAST(? AS timestamptz))"
+                    + " AND (CAST(? AS timestamptz) IS NULL OR COALESCE(c.actual_return_at, c.updated_at) < CAST(? AS timestamptz))";
             case "BOOKING_CREATED" ->
                     " AND (CAST(? AS timestamptz) IS NULL AND CAST(? AS timestamptz) IS NULL"
                     + "      OR EXISTS (SELECT 1 FROM casms_core.booking b2 WHERE b2.cruise_id = c.id AND b2.booking_status = 'CONFIRMED'"

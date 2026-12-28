@@ -380,9 +380,35 @@ class TripOperationsService {
     CruiseDtos.CruiseCostView updateActualCost(CorePrincipal actor, UUID cruiseId, UUID costId, ActualCostUpdateRequest req) {
         store.authorize(actor, OPERATIONS_MANAGER);
         if (req == null || req.actualVnd() == null || req.actualVnd() < 0) throw error(BAD_REQUEST);
-        var cost = store.one("SELECT * FROM casms_core.cruise_cost WHERE id = ? AND cruise_id = ?", costId, cruiseId);
-        // Updates ONLY actual_vnd — approved estimated_vnd remains 100% immutable!
-        store.jdbc.update("UPDATE casms_core.cruise_cost SET actual_vnd = ? WHERE id = ?", req.actualVnd(), costId);
+        // BE-14: Lock cruise + cruise_cost, enforce lifecycle & finance verification guards, and write audit history
+        var cruise = store.one("SELECT id, status FROM casms_core.cruise WHERE id = ? FOR UPDATE", cruiseId);
+        String cruiseStatus = string(cruise, "status");
+        if (!"IN_PROGRESS".equals(cruiseStatus) && !"COMPLETED".equals(cruiseStatus)) {
+            throw error(CONFLICT);
+        }
+        var cost = store.one("SELECT * FROM casms_core.cruise_cost WHERE id = ? AND cruise_id = ? FOR UPDATE", costId, cruiseId);
+        String prevStatus = string(cost, "verification_status");
+        if ("VERIFIED".equals(prevStatus)) {
+            throw error(CONFLICT);
+        }
+        Long finalizedSettlements = store.jdbc.queryForObject("""
+                SELECT count(*) FROM casms_core.supplier_settlement
+                WHERE cruise_id = ? AND status IN ('FINALIZED', 'PAID')
+                """, Long.class, cruiseId);
+        if (finalizedSettlements != null && finalizedSettlements > 0L) {
+            throw error(CONFLICT);
+        }
+        Long prevActual = cost.get("actual_vnd") == null ? null : ((Number) cost.get("actual_vnd")).longValue();
+        // Updates ONLY actual_vnd & revision — approved estimated_vnd remains 100% immutable!
+        store.jdbc.update("UPDATE casms_core.cruise_cost SET actual_vnd = ?, revision = revision + 1 WHERE id = ?",
+                req.actualVnd(), costId);
+        store.jdbc.update("""
+                INSERT INTO casms_core.cruise_cost_history(
+                    id, cruise_cost_id, cruise_id, action, previous_actual_vnd, new_actual_vnd,
+                    previous_status, new_status, actor_user_id, occurred_at)
+                VALUES (?, ?, ?, 'ACTUAL_SUBMITTED', ?, ?, ?, ?, ?, ?)
+                """, UUID.randomUUID(), costId, cruiseId, prevActual, req.actualVnd(),
+                prevStatus, prevStatus != null ? prevStatus : "UNVERIFIED", actor.id(), Timestamp.from(clock.now()));
         var updated = store.one("SELECT * FROM casms_core.cruise_cost WHERE id = ?", costId);
         return new CruiseDtos.CruiseCostView(
                 uuid(updated, "id"),

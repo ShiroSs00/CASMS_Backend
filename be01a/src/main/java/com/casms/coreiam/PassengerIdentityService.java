@@ -966,8 +966,10 @@ class PassengerIdentityService {
             params.add(Timestamp.from(to.plusDays(1).atStartOfDay(ZoneId.of("Asia/Ho_Chi_Minh")).toInstant()));
         }
         if (q != null && !q.isBlank()) {
-            String pat = "%" + q.trim().toLowerCase(Locale.ROOT) + "%";
-            sql.append(" AND (lower(c.title) LIKE ? OR lower(c.code) LIKE ? OR lower(b.booking_code) LIKE ?)");
+            String escaped = q.trim().toLowerCase(Locale.ROOT)
+                    .replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
+            String pat = "%" + escaped + "%";
+            sql.append(" AND (lower(c.title) LIKE ? ESCAPE '\\' OR lower(c.code) LIKE ? ESCAPE '\\' OR lower(b.booking_code) LIKE ? ESCAPE '\\')");
             params.add(pat);
             params.add(pat);
             params.add(pat);

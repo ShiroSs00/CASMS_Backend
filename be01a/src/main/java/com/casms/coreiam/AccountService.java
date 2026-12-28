@@ -108,8 +108,14 @@ public class AccountService {
         if (account == null || account.passwordHash() == null || !encoder.matches(currentPassword, account.passwordHash())) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
         }
+        // BE-11: Reject reusing identical password and revoke active offline sessions on password change
+        if (currentPassword.equals(newPassword)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        }
         jdbc.update("UPDATE casms_core.app_user SET password_hash = ? WHERE id = ?",
                 passwordHash(newPassword), actor.id());
+        jdbc.update("UPDATE casms_core.offline_session SET status = 'REVOKED' WHERE actor_user_id = ? AND status = 'ACTIVE'",
+                actor.id());
     }
 
     @Transactional
@@ -166,6 +172,10 @@ public class AccountService {
         // IAM-05: Allow resetting activation code for both ACTIVE and PENDING accounts; strictly reject DISABLED
         if (!"ACTIVE".equals(current.status()) && !"PENDING".equals(current.status())) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        }
+        // BE-11: Revoke active offline sessions on reset of ACTIVE account (online JWT invalidation occurs upon password activation/disable per IAM-05 & A21 contract)
+        if ("ACTIVE".equals(current.status())) {
+            jdbc.update("UPDATE casms_core.offline_session SET status = 'REVOKED' WHERE actor_user_id = ? AND status = 'ACTIVE'", id);
         }
         if (overrideEmail != null) {
             jdbc.update("UPDATE casms_core.app_user SET contact_email = ? WHERE id = ?", overrideEmail, id);
@@ -702,6 +712,9 @@ public class AccountService {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
         }
         var target = directory.byId(targetUserId);
+        if (target == null) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        }
         if (!"ACTIVE".equals(target.status()) || target.role() != HumanRole.OPERATIONS_MANAGER) {
             throw new ResponseStatusException(HttpStatus.CONFLICT);
         }
@@ -724,7 +737,10 @@ public class AccountService {
         if (!lockIdentity(actor.id(), false)) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
         }
-        directory.byId(targetUserId);
+        var target = directory.byId(targetUserId);
+        if (target == null) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        }
         jdbc.query("SELECT casms_core.revoke_fleet_capability(?, ?, ?)", rs -> {}, actor.id(), targetUserId, capability);
         var caps = jdbc.queryForList(
                 "SELECT capability FROM casms_core.fleet_capability WHERE user_id = ? ORDER BY capability",
@@ -782,8 +798,10 @@ public class AccountService {
         StringBuilder where = new StringBuilder("WHERE true");
         List<Object> params = new ArrayList<>();
         if (q != null && !q.isBlank()) {
-            where.append(" AND lower(s.name) LIKE ?");
-            params.add("%" + q.trim().toLowerCase(Locale.ROOT) + "%");
+            String escaped = q.trim().toLowerCase(Locale.ROOT)
+                    .replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
+            where.append(" AND lower(s.name) LIKE ? ESCAPE '\\'");
+            params.add("%" + escaped + "%");
         }
         if (status != null && !status.isBlank()) {
             where.append(" AND s.status = ?");

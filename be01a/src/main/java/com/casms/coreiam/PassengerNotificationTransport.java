@@ -62,6 +62,8 @@ class PassengerNotificationTransport {
     private final String otpSenderId;
     private final Set<String> otpAllowedHosts;
     private final int otpTimeoutMs;
+    private final int otpTtlSeconds;
+    private final HttpClient sharedHttpClient;
 
     private final CopyOnWriteArrayList<SentEmail> capturedEmails = new CopyOnWriteArrayList<>();
     private final CopyOnWriteArrayList<SentOtp> capturedOtps = new CopyOnWriteArrayList<>();
@@ -91,7 +93,8 @@ class PassengerNotificationTransport {
             @Value("${coreiam.otp.http.auth-prefix:Bearer }") String otpAuthPrefix,
             @Value("${coreiam.otp.http.sender-id:OceVie}") String otpSenderId,
             @Value("${coreiam.otp.http.allowed-hosts:}") String otpAllowedHostsRaw,
-            @Value("${coreiam.otp.http.timeout-ms:5000}") int otpTimeoutMs) {
+            @Value("${coreiam.otp.http.timeout-ms:5000}") int otpTimeoutMs,
+            @Value("${coreiam.otp.ttl-minutes:10}") int otpTtlMinutes) {
         this.json = json;
         this.configuredMode = configuredMode == null ? "FAIL_CLOSED" : configuredMode.trim().toUpperCase(Locale.ROOT);
         this.configuredOtpMode = configuredOtpMode == null ? "FAIL_CLOSED" : configuredOtpMode.trim().toUpperCase(Locale.ROOT);
@@ -117,6 +120,11 @@ class PassengerNotificationTransport {
         this.otpSenderId = otpSenderId == null || otpSenderId.isBlank() ? "OceVie" : otpSenderId.trim();
         this.otpAllowedHosts = parseAllowedHosts(otpAllowedHostsRaw);
         this.otpTimeoutMs = Math.max(1000, Math.min(15000, otpTimeoutMs));
+        this.otpTtlSeconds = Math.max(60, otpTtlMinutes * 60);
+        // BE-27: Reuse a single shared HttpClient instance to prevent thread/selector leaks
+        this.sharedHttpClient = HttpClient.newBuilder()
+                .connectTimeout(Duration.ofMillis(this.otpTimeoutMs))
+                .build();
     }
 
     private static Set<String> parseAllowedHosts(String raw) {
@@ -280,12 +288,10 @@ class PassengerNotificationTransport {
             payload.put("purpose", purpose);
             payload.put("sender", otpSenderId);
             payload.put("code", plainCode);
-            payload.put("ttlSeconds", 600);
+            payload.put("ttlSeconds", otpTtlSeconds);
             String body = json.writeValueAsString(payload);
 
-            HttpClient client = HttpClient.newBuilder()
-                    .connectTimeout(Duration.ofMillis(otpTimeoutMs))
-                    .build();
+            HttpClient client = sharedHttpClient;
             HttpRequest.Builder reqBuilder = HttpRequest.newBuilder(uri)
                     .timeout(Duration.ofMillis(otpTimeoutMs))
                     .header("Content-Type", "application/json")

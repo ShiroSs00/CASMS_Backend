@@ -42,8 +42,10 @@ class CoreSecurity {
             "https://ocevie.vercel.app",
             "http://localhost:3000",
             "http://localhost:5173",
+            "http://localhost:5174",
             "http://127.0.0.1:3000",
-            "http://127.0.0.1:5173");
+            "http://127.0.0.1:5173",
+            "http://127.0.0.1:5174");
 
     @Bean
     CorsConfigurationSource corsConfigurationSource(
@@ -59,7 +61,7 @@ class CoreSecurity {
         cfg.setAllowedHeaders(List.of(
                 "Authorization", "Content-Type", "If-Match", "Idempotency-Key",
                 "Accept", "X-Requested-With", "X-Pos-Device-Token", "X-Offline-Session-Token"));
-        cfg.setExposedHeaders(List.of("X-Cruise-Revision", "ETag", "Content-Disposition"));
+        cfg.setExposedHeaders(List.of("X-Cruise-Revision", "ETag", "Content-Disposition", "X-Asset-Sha256"));
         UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
         source.registerCorsConfiguration("/api/**", cfg);
         return source;
@@ -139,8 +141,13 @@ class CoreSecurity {
         @Override
         protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
                 throws ServletException, IOException {
-            if ("/api/payments/sepay/webhook".equals(request.getServletPath())
-                    || "/api/pos/service-usage".equals(request.getServletPath())) {
+            String path = request.getServletPath();
+            if ("/api/payments/sepay/webhook".equals(path)
+                    || "/api/pos/service-usage".equals(path)
+                    || (path.startsWith("/api/pos/service-usage/") && path.endsWith("/reverse")
+                        && request.getHeader("X-Pos-Device-Token") != null)
+                    || (path.startsWith("/api/offline/") && request.getHeader("X-Pos-Device-Token") != null
+                        && request.getHeader(HttpHeaders.AUTHORIZATION) == null)) {
                 chain.doFilter(request, response);
                 return;
             }

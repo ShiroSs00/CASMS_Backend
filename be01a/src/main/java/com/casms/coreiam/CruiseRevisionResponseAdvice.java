@@ -41,7 +41,9 @@ class CruiseRevisionResponseAdvice implements ResponseBodyAdvice<Object>, WebMvc
             "/itinerary/preview",
             "/itinerary/insert-stop-preview",
             "/offering-window-preview",
-            "/ship-replacement/preview"
+            "/ship-replacement/preview",
+            "/operational-estimates/preview",
+            "/weather-reschedule-preview"
     );
 
     private final JdbcTemplate jdbc;
