@@ -74,4 +74,30 @@ class BeAudit20261228UnitTest {
         assertThat(err400.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
         assertThat(err400.getBody()).containsEntry("message", "INVALID_DATE_RANGE");
     }
+
+    @Test
+    void qaB_vietnameseAccentFoldingHandlesUppercaseUnderLocaleC() {
+        assertThat(CatalogStore.VN_ACCENT_FROM.length()).isEqualTo(CatalogStore.VN_ACCENT_TO.length());
+        assertThat(CatalogStore.foldVietnamese("Đà Nẵng — Sông Xanh Bạch Đằng")).isEqualTo("da nang — song xanh bach dang");
+        String sql = CatalogStore.accentFoldSqlExpr("p.name");
+        assertThat(sql).contains("Đ").contains("Ạ").contains("đ");
+    }
+
+    @Test
+    void be14_be18_be29_contractDtosExposeRequiredFields() {
+        UUID id = UUID.randomUUID();
+        var claimResp = new PassengerIdentityDtos.ClaimRequestResponse(id, id, "090***67", java.time.Instant.now());
+        assertThat(claimResp.bookingPassengerId()).isEqualTo(id);
+
+        var costReq = new TripOpsDtos.ActualCostUpdateRequest(100_000L, 2L);
+        assertThat(costReq.expectedRevision()).isEqualTo(2L);
+
+        var costView = new CruiseDtos.CruiseCostView(id, CruiseDtos.CostGroup.OPERATION, CruiseDtos.CostType.FUEL,
+                "Fuel", 100_000L, 95_000L, "MANUAL", "UNVERIFIED", 1L);
+        assertThat(costView.verificationStatus()).isEqualTo("UNVERIFIED");
+        assertThat(costView.revision()).isEqualTo(1L);
+
+        var mv = new FleetDtos.ModelVersion(id, id, 1, "sha", null, true, "STANDARD_APPROVED");
+        assertThat(mv.standardEligibility()).isEqualTo("STANDARD_APPROVED");
+    }
 }

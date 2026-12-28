@@ -24,8 +24,16 @@ final class ItineraryDtos {
             String status,
             String sourceReference,
             String confirmedByExternal,
-            Instant confirmedAt
-    ) {}
+            Instant confirmedAt,
+            Long revision
+    ) {
+        PortPatch(String name, String pointKind, Boolean shoreAccessConfirmed, BigDecimal latitude,
+                  BigDecimal longitude, String status, String sourceReference, String confirmedByExternal,
+                  Instant confirmedAt) {
+            this(name, pointKind, shoreAccessConfirmed, latitude, longitude, status, sourceReference,
+                    confirmedByExternal, confirmedAt, null);
+        }
+    }
 
     record PortDetail(
             UUID id,

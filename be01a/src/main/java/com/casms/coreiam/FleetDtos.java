@@ -37,7 +37,12 @@ final class FleetDtos {
     record ModelDetail(UUID id, String code, String name, String status, ModelVersion latestVersion,
                        long versionCount, MappingCompleteness mappingCompleteness) {}
     record ModelVersion(UUID id, UUID modelId, int version, String manifestSha256, JsonNode manifest,
-                        boolean binaryAssetAvailable) {}
+                        boolean binaryAssetAvailable, String standardEligibility) {
+        ModelVersion(UUID id, UUID modelId, int version, String manifestSha256, JsonNode manifest,
+                     boolean binaryAssetAvailable) {
+            this(id, modelId, version, manifestSha256, manifest, binaryAssetAvailable, null);
+        }
+    }
     record BinaryAsset(String assetReference, String sha256, String mimeType, long byteLength, byte[] content) {}
 
     record ShipCreate(String code, String name, UUID modelVersionId, String registrationNumber,

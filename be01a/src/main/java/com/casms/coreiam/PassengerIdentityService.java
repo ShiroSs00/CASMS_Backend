@@ -411,18 +411,60 @@ class PassengerIdentityService {
             throw error(CONFLICT);
         }
 
+        var profRows = jdbc.queryForList("SELECT date_of_birth FROM casms_core.passenger_profile WHERE user_id = ?", actor.id());
+        LocalDate profDob = (!profRows.isEmpty() && profRows.getFirst().get("date_of_birth") != null)
+                ? ((Date) profRows.getFirst().get("date_of_birth")).toLocalDate() : null;
+
         if (targetPassengerId == null) {
-            // Find matching booking_passenger by normalized contact_phone within that booking
+            // BE-29: Collect ALL phone-matching passengers; never blindly pick first row if ambiguous!
             var paxRows = jdbc.queryForList(
-                    "SELECT id, contact_phone FROM casms_core.booking_passenger WHERE booking_id = ?", bookingId);
+                    "SELECT id, contact_phone, date_of_birth FROM casms_core.booking_passenger WHERE booking_id = ?", bookingId);
+            List<UUID> phoneMatches = new ArrayList<>();
+            List<UUID> eligible = new ArrayList<>();
+            List<UUID> actorPending = new ArrayList<>();
             for (var pr : paxRows) {
                 var norm = PhoneNormalizer.tryNormalize(string(pr, "contact_phone"));
-                if (norm.isPresent() && norm.get().equals(acct.normalizedPhone())) {
-                    targetPassengerId = uuid(pr, "id");
-                    break;
+                if (norm.isEmpty() || !norm.get().equals(acct.normalizedPhone())) continue;
+                UUID pid = uuid(pr, "id");
+                phoneMatches.add(pid);
+                if (profDob != null && pr.get("date_of_birth") != null) {
+                    LocalDate paxDob = ((Date) pr.get("date_of_birth")).toLocalDate();
+                    if (!profDob.equals(paxDob)) continue;
                 }
+                var links = jdbc.queryForList("""
+                        SELECT linked_user_id, link_status FROM casms_core.booking_passenger_account_link
+                        WHERE booking_passenger_id = ?
+                        """, pid);
+                boolean blocked = false;
+                boolean isActorPending = false;
+                for (var lk : links) {
+                    String st = string(lk, "link_status");
+                    UUID lu = uuid(lk, "linked_user_id");
+                    if ("IDENTITY_CONFLICT".equals(st)) {
+                        blocked = true;
+                        break;
+                    }
+                    if (("ACTIVE".equals(st) || "PENDING_VERIFICATION".equals(st)) && lu != null && !lu.equals(actor.id())) {
+                        blocked = true;
+                        break;
+                    }
+                    if ("PENDING_VERIFICATION".equals(st) && actor.id().equals(lu)) {
+                        isActorPending = true;
+                    }
+                }
+                if (blocked) continue;
+                eligible.add(pid);
+                if (isActorPending) actorPending.add(pid);
             }
-            if (targetPassengerId == null) throw error(NOT_FOUND);
+            if (phoneMatches.isEmpty()) throw error(NOT_FOUND);
+            if (actorPending.size() == 1) {
+                targetPassengerId = actorPending.getFirst();
+            } else if (eligible.size() == 1) {
+                targetPassengerId = eligible.getFirst();
+            } else {
+                // Either 0 eligible (identity conflict / linked to another user) or >1 ambiguous matches -> manual support
+                throw error(CONFLICT);
+            }
         } else {
             var pax = store.one("SELECT id, contact_phone, date_of_birth FROM casms_core.booking_passenger WHERE id = ? AND booking_id = ?",
                     targetPassengerId, bookingId);
@@ -434,23 +476,22 @@ class PassengerIdentityService {
 
         // P041-R04: Verify identity consistency (DOB match against profile when present) before permitting historical claim!
         var targetPaxRow = store.one("SELECT date_of_birth FROM casms_core.booking_passenger WHERE id = ?", targetPassengerId);
-        var profRows = jdbc.queryForList("SELECT date_of_birth FROM casms_core.passenger_profile WHERE user_id = ?", actor.id());
-        if (!profRows.isEmpty() && profRows.getFirst().get("date_of_birth") != null && targetPaxRow.get("date_of_birth") != null) {
-            LocalDate profDob = ((Date) profRows.getFirst().get("date_of_birth")).toLocalDate();
+        if (profDob != null && targetPaxRow.get("date_of_birth") != null) {
             LocalDate paxDob = ((Date) targetPaxRow.get("date_of_birth")).toLocalDate();
             if (!profDob.equals(paxDob)) {
                 throw error(CONFLICT); // Historical identity mismatch -> requires manual review
             }
         }
 
-        // Reject if already actively linked to ANOTHER user
+        // Reject if IDENTITY_CONFLICT or already actively linked to ANOTHER user
         var existingLinks = jdbc.queryForList("""
                 SELECT linked_user_id, link_status FROM casms_core.booking_passenger_account_link
-                WHERE booking_passenger_id = ? AND link_status IN ('ACTIVE','PENDING_VERIFICATION')
+                WHERE booking_passenger_id = ? AND link_status IN ('ACTIVE','PENDING_VERIFICATION','IDENTITY_CONFLICT')
                 """, targetPassengerId);
-        if (!existingLinks.isEmpty()) {
-            UUID linked = uuid(existingLinks.getFirst(), "linked_user_id");
-            if (linked != null && !linked.equals(actor.id())) {
+        for (var lk : existingLinks) {
+            String st = string(lk, "link_status");
+            UUID linked = uuid(lk, "linked_user_id");
+            if ("IDENTITY_CONFLICT".equals(st) || (linked != null && !linked.equals(actor.id()))) {
                 throw error(CONFLICT);
             }
         }
@@ -458,7 +499,7 @@ class PassengerIdentityService {
         try {
             var ch = issueAndDeliverSynchronously(actor.id(), "BOOKING_CLAIM", targetPassengerId,
                     "PHONE_OTP", acct.normalizedPhone(), "ACTIVE");
-            return new ClaimRequestResponse(ch.challengeId(), PhoneNormalizer.maskPhone(acct.normalizedPhone()), ch.expiresAt());
+            return new ClaimRequestResponse(ch.challengeId(), targetPassengerId, PhoneNormalizer.maskPhone(acct.normalizedPhone()), ch.expiresAt());
         } catch (PassengerNotificationTransport.ProviderNotConfiguredException
                  | PassengerNotificationTransport.DeliveryFailedException ex) {
             throw error(SERVICE_UNAVAILABLE);

@@ -380,7 +380,7 @@ class TripOperationsService {
     CruiseDtos.CruiseCostView updateActualCost(CorePrincipal actor, UUID cruiseId, UUID costId, ActualCostUpdateRequest req) {
         store.authorize(actor, OPERATIONS_MANAGER);
         if (req == null || req.actualVnd() == null || req.actualVnd() < 0) throw error(BAD_REQUEST);
-        // BE-14: Lock cruise + cruise_cost, enforce lifecycle & finance verification guards, and write audit history
+        // BE-14: Consistent lock ordering (cruise -> cruise_cost), forbid mutating SUBMITTED/VERIFIED costs via PUT
         var cruise = store.one("SELECT id, status FROM casms_core.cruise WHERE id = ? FOR UPDATE", cruiseId);
         String cruiseStatus = string(cruise, "status");
         if (!"IN_PROGRESS".equals(cruiseStatus) && !"COMPLETED".equals(cruiseStatus)) {
@@ -388,8 +388,11 @@ class TripOperationsService {
         }
         var cost = store.one("SELECT * FROM casms_core.cruise_cost WHERE id = ? AND cruise_id = ? FOR UPDATE", costId, cruiseId);
         String prevStatus = string(cost, "verification_status");
-        if ("VERIFIED".equals(prevStatus)) {
+        if ("SUBMITTED".equals(prevStatus) || "VERIFIED".equals(prevStatus)) {
             throw error(CONFLICT);
+        }
+        if (req.expectedRevision() != null) {
+            store.revision(cost, req.expectedRevision());
         }
         Long finalizedSettlements = store.jdbc.queryForObject("""
                 SELECT count(*) FROM casms_core.supplier_settlement
@@ -399,14 +402,16 @@ class TripOperationsService {
             throw error(CONFLICT);
         }
         Long prevActual = cost.get("actual_vnd") == null ? null : ((Number) cost.get("actual_vnd")).longValue();
+        long curRev = ((Number) cost.get("revision")).longValue();
         // Updates ONLY actual_vnd & revision — approved estimated_vnd remains 100% immutable!
-        store.jdbc.update("UPDATE casms_core.cruise_cost SET actual_vnd = ?, revision = revision + 1 WHERE id = ?",
-                req.actualVnd(), costId);
+        store.changed(store.jdbc.update(
+                "UPDATE casms_core.cruise_cost SET actual_vnd = ?, revision = revision + 1 WHERE id = ? AND revision = ?",
+                req.actualVnd(), costId, curRev));
         store.jdbc.update("""
                 INSERT INTO casms_core.cruise_cost_history(
                     id, cruise_cost_id, cruise_id, action, previous_actual_vnd, new_actual_vnd,
                     previous_status, new_status, actor_user_id, occurred_at)
-                VALUES (?, ?, ?, 'ACTUAL_SUBMITTED', ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, 'ADJUSTED', ?, ?, ?, ?, ?, ?)
                 """, UUID.randomUUID(), costId, cruiseId, prevActual, req.actualVnd(),
                 prevStatus, prevStatus != null ? prevStatus : "UNVERIFIED", actor.id(), Timestamp.from(clock.now()));
         var updated = store.one("SELECT * FROM casms_core.cruise_cost WHERE id = ?", costId);
@@ -417,7 +422,9 @@ class TripOperationsService {
                 string(updated, "description"),
                 ((Number) updated.get("estimated_vnd")).longValue(),
                 ((Number) updated.get("actual_vnd")).longValue(),
-                string(updated, "derived_source"));
+                string(updated, "derived_source"),
+                string(updated, "verification_status"),
+                ((Number) updated.get("revision")).longValue());
     }
 
     @Transactional(readOnly = true)
@@ -622,17 +629,26 @@ class TripOperationsService {
                 """, deviceId, shipId);
         UUID currentAreaId = activePlacement.isEmpty() ? null : uuid(activePlacement.getFirst(), "ship_area_id");
         List<UUID> ids = body.offeringIds() == null ? List.of() : body.offeringIds().stream().distinct().toList();
+        // BE-21: Validate ALL offerings (ONBOARD + ACTIVE + ACTIVE placement on ship/area) BEFORE mutating scope
         for (UUID offId : ids) {
-            var off = store.one("SELECT id, location_type FROM casms_core.offering WHERE id = ?", offId);
-            if (!"ONBOARD".equals(string(off, "location_type"))) {
+            var off = store.one("SELECT id, location_type, status FROM casms_core.offering WHERE id = ?", offId);
+            if (!"ONBOARD".equals(string(off, "location_type")) || !"ACTIVE".equals(string(off, "status"))) {
                 throw error(UNPROCESSABLE_ENTITY);
             }
             if (currentAreaId != null) {
                 long placedInArea = store.jdbc.queryForObject("""
                         SELECT count(*) FROM casms_core.offering_placement
-                        WHERE offering_id = ? AND ship_id = ? AND ship_area_id = ?
+                        WHERE offering_id = ? AND ship_id = ? AND ship_area_id = ? AND status = 'ACTIVE'
                         """, Long.class, offId, shipId, currentAreaId);
                 if (placedInArea == 0) {
+                    throw error(UNPROCESSABLE_ENTITY);
+                }
+            } else {
+                long placedOnShip = store.jdbc.queryForObject("""
+                        SELECT count(*) FROM casms_core.offering_placement
+                        WHERE offering_id = ? AND ship_id = ? AND status = 'ACTIVE'
+                        """, Long.class, offId, shipId);
+                if (placedOnShip == 0) {
                     throw error(UNPROCESSABLE_ENTITY);
                 }
             }

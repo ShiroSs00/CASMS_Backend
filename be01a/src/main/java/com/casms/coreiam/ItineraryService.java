@@ -61,6 +61,10 @@ class ItineraryService {
         store.authorize(actor, OPERATIONS_MANAGER);
         required(body);
         var existing = store.one("SELECT * FROM casms_core.port WHERE id = ? FOR UPDATE", portId);
+        // BE-22 A: Optimistic locking on port revision when provided
+        if (body.revision() != null) {
+            store.revision(existing, body.revision());
+        }
         String name = body.name() != null ? text(body.name(), 200) : string(existing, "name");
         String pointKind = body.pointKind() != null ? body.pointKind().trim().toUpperCase() : string(existing, "point_kind");
         if (!List.of("PORT", "ANCHORAGE", "WAYPOINT").contains(pointKind)) throw error(BAD_REQUEST);
@@ -75,6 +79,18 @@ class ItineraryService {
 
         String status = body.status() != null ? body.status().trim().toUpperCase() : string(existing, "status");
         if (!List.of("ACTIVE", "RETIRED").contains(status)) throw error(BAD_REQUEST);
+        // BE-22 A: Block retiring a port referenced by PENDING_APPROVAL/APPROVED/IN_PROGRESS cruises
+        if ("RETIRED".equals(status) && !"RETIRED".equals(string(existing, "status"))) {
+            Long activeRefs = store.jdbc.queryForObject("""
+                    SELECT count(DISTINCT c.id)
+                    FROM casms_core.cruise_port cp
+                    JOIN casms_core.cruise c ON c.id = cp.cruise_id
+                    WHERE cp.port_id = ? AND c.status IN ('PENDING_APPROVAL', 'APPROVED', 'IN_PROGRESS')
+                    """, Long.class, portId);
+            if (activeRefs != null && activeRefs > 0L) {
+                throw error(CONFLICT);
+            }
+        }
 
         String sourceRef = body.sourceReference() != null ? optional(body.sourceReference(), 500) : string(existing, "source_reference");
         String confirmedByExt = body.confirmedByExternal() != null ? optional(body.confirmedByExternal(), 200) : string(existing, "confirmed_by_external");
@@ -473,8 +489,10 @@ class ItineraryService {
             params.add(statusFilter.trim().toUpperCase(Locale.ROOT));
         }
         if (q != null && !q.isBlank()) {
-            where.append(" AND (lower(c.code) LIKE ? OR lower(c.title) LIKE ?)");
-            String like = "%" + q.trim().toLowerCase(Locale.ROOT) + "%";
+            String escaped = q.trim().toLowerCase(Locale.ROOT)
+                    .replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
+            where.append(" AND (lower(c.code) LIKE ? ESCAPE '\\' OR lower(c.title) LIKE ? ESCAPE '\\')");
+            String like = "%" + escaped + "%";
             params.add(like);
             params.add(like);
         }
@@ -1133,7 +1151,8 @@ class ItineraryService {
                 i.severity() == IssueSeverity.BLOCKER
                         && List.of("TOUR_RETURN_DEADLINE_EXCEEDED", "ORPHANED_OFFERING_WINDOW",
                                 "STOP_NOT_ELIGIBLE", "PORT_SCOPE_MISMATCH", "LEG_TIME_INSUFFICIENT",
-                                "SHORE_WINDOW_INVALID", "RESOURCE_TIME_CONFLICT").contains(i.code()));
+                                "SHORE_WINDOW_INVALID", "RESOURCE_TIME_CONFLICT",
+                                "SALE_CLOSE_AFTER_DEPARTURE").contains(i.code()));
         if (hasStructuralBlocker) {
             throw error(UNPROCESSABLE_ENTITY);
         }
@@ -1471,7 +1490,7 @@ class ItineraryService {
                 FROM casms_core.offering o
                 JOIN casms_core.supplier s ON s.id = o.supplier_id AND s.status = 'ACTIVE'
                 JOIN casms_core.supplier_capability sc ON sc.supplier_id = s.id AND sc.capability = 'SHORE_ACTIVITY'
-                JOIN casms_core.offering_placement op ON op.offering_id = o.id AND op.destination_id IS NOT NULL
+                JOIN casms_core.offering_placement op ON op.offering_id = o.id AND op.destination_id IS NOT NULL AND op.status = 'ACTIVE'
                 JOIN casms_core.destination d ON d.id = op.destination_id
                 LEFT JOIN casms_core.shore_offering_terms st ON st.offering_id = o.id
                 WHERE o.status = 'ACTIVE' AND o.location_type = 'ONSHORE' AND o.kind = 'ACTIVITY'

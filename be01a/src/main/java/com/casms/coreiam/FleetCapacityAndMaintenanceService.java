@@ -117,17 +117,26 @@ class FleetCapacityAndMaintenanceService {
     }
 
     @Transactional
-    MaintenanceBlock cancelMaintenanceBlock(CorePrincipal actor, UUID shipId, UUID blockId) {
+    MaintenanceBlock cancelMaintenanceBlock(CorePrincipal actor, UUID shipId, UUID blockId, Long expectedRevision) {
         fleet.lockShip(actor, shipId);
-        var row = store.one("SELECT * FROM casms_core.fleet_maintenance_block WHERE id = ? AND ship_id = ?", blockId, shipId);
+        // BE-19: Lock block row, enforce optional optimistic revision and forbid cancelling already-ended blocks
+        var row = store.one("SELECT * FROM casms_core.fleet_maintenance_block WHERE id = ? AND ship_id = ? FOR UPDATE", blockId, shipId);
         if (!"SCHEDULED".equals(string(row, "status"))) {
             throw error(CONFLICT);
         }
+        if (expectedRevision != null) {
+            store.revision(row, expectedRevision);
+        }
+        Instant endsAt = instant(row, "ends_at");
+        if (endsAt != null && !endsAt.isAfter(Instant.now())) {
+            throw error(CONFLICT);
+        }
+        long curRev = ((Number) row.get("revision")).longValue();
         store.changed(store.jdbc.update("""
                 UPDATE casms_core.fleet_maintenance_block
                 SET status = 'CANCELLED', cancelled_by = ?, cancelled_at = now(), updated_by = ?
-                WHERE id = ? AND ship_id = ? AND status = 'SCHEDULED'
-                """, actor.id(), actor.id(), blockId, shipId));
+                WHERE id = ? AND ship_id = ? AND status = 'SCHEDULED' AND revision = ?
+                """, actor.id(), actor.id(), blockId, shipId, curRev));
         return toBlock(store.one("SELECT * FROM casms_core.fleet_maintenance_block WHERE id = ?", blockId));
     }
 

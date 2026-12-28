@@ -14,6 +14,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import org.springframework.stereotype.Service;
@@ -99,6 +100,15 @@ class VoyagePortOperationsService {
             if (!existing.isEmpty()) {
                 var row = existing.getFirst();
                 if (!cruiseId.equals(uuid(row, "cruise_id"))) throw error(FORBIDDEN);
+                // BE-22 C: Verify payload parity on idempotent retry (reject mismatched reuse with 409)
+                boolean samePayload = Objects.equals(body.cruisePortId(), uuid(row, "cruise_port_id"))
+                        && Objects.equals(body.cruiseLegId(), uuid(row, "cruise_leg_id"))
+                        && category.equals(string(row, "category"))
+                        && delayKnown == Boolean.TRUE.equals(row.get("delay_known"))
+                        && Objects.equals(delayMin, row.get("reported_delay_minutes") == null ? null : ((Number) row.get("reported_delay_minutes")).intValue())
+                        && Objects.equals(optional(body.publicSafeSummary(), 500), string(row, "public_safe_summary"))
+                        && Objects.equals(optional(body.internalNote(), 1000), string(row, "internal_note"));
+                if (!samePayload) throw error(CONFLICT);
                 return toIncidentView(row);
             }
         }
@@ -182,11 +192,24 @@ class VoyagePortOperationsService {
         }
         if (body.clientRequestId() != null) {
             acquireAdvisoryLock("op-est:" + body.clientRequestId());
-            var existing = store.jdbc.queryForList(
-                    "SELECT cruise_id FROM casms_core.operational_stop_estimate WHERE client_request_id = ?",
-                    body.clientRequestId());
+            var existing = store.jdbc.queryForList("""
+                    SELECT cruise_id, cruise_port_id, delay_delta_minutes, estimated_arrival_at,
+                           estimated_departure_at, public_safe_reason
+                    FROM casms_core.operational_stop_estimate
+                    WHERE client_request_id = ?
+                    ORDER BY created_at ASC
+                    """, body.clientRequestId());
             if (!existing.isEmpty()) {
-                if (!cruiseId.equals(uuid(existing.getFirst(), "cruise_id"))) throw error(FORBIDDEN);
+                var first = existing.getFirst();
+                if (!cruiseId.equals(uuid(first, "cruise_id"))) throw error(FORBIDDEN);
+                // BE-22 C: Verify target stop & core estimate inputs match on idempotent retry
+                boolean matchTarget = existing.stream().anyMatch(r -> body.targetStopId().equals(uuid(r, "cruise_port_id")));
+                var targetRow = existing.stream().filter(r -> body.targetStopId().equals(uuid(r, "cruise_port_id"))).findFirst().orElse(first);
+                boolean sameDelta = body.delayDeltaMinutes() == null
+                        || Objects.equals(body.delayDeltaMinutes(), targetRow.get("delay_delta_minutes") == null ? null : ((Number) targetRow.get("delay_delta_minutes")).intValue());
+                boolean sameArr = body.estimatedArrivalAt() == null || body.estimatedArrivalAt().equals(instant(targetRow, "estimated_arrival_at"));
+                boolean sameDep = body.estimatedDepartureAt() == null || body.estimatedDepartureAt().equals(instant(targetRow, "estimated_departure_at"));
+                if (!matchTarget || !sameDelta || !sameArr || !sameDep) throw error(CONFLICT);
                 return getOperationalTimeline(actor, cruiseId);
             }
         }
@@ -303,28 +326,42 @@ class VoyagePortOperationsService {
             throw error(CONFLICT);
         }
 
-        // Enforce genuine chronological ordering across stops & within stop
+        // BE-22 D: Enforce full chronological ordering across stops & within stop:
+        // prevStop.ACTUAL_DEPARTURE <= ACTUAL_ARRIVAL <= ACTUAL_DISEMBARK < ACTUAL_RETURN_TO_SHIP <= ACTUAL_DEPARTURE <= nextStop.ACTUAL_ARRIVAL
         int stopSeq = integer(stop, "seq");
-        if ("ACTUAL_DEPARTURE".equals(eventType)) {
-            var arrRow = findCanonicalActual(stopId, "ACTUAL_ARRIVAL");
-            if (arrRow != null && actualAt.isBefore(instant(arrRow, "actual_at"))) {
-                throw error(UNPROCESSABLE_ENTITY);
+        var arrRow = "ACTUAL_ARRIVAL".equals(eventType) ? null : findCanonicalActual(stopId, "ACTUAL_ARRIVAL");
+        var disRow = "ACTUAL_DISEMBARK".equals(eventType) ? null : findCanonicalActual(stopId, "ACTUAL_DISEMBARK");
+        var retRow = "ACTUAL_RETURN_TO_SHIP".equals(eventType) ? null : findCanonicalActual(stopId, "ACTUAL_RETURN_TO_SHIP");
+        var depRow = "ACTUAL_DEPARTURE".equals(eventType) ? null : findCanonicalActual(stopId, "ACTUAL_DEPARTURE");
+        Instant effArr = "ACTUAL_ARRIVAL".equals(eventType) ? actualAt : (arrRow == null ? null : instant(arrRow, "actual_at"));
+        Instant effDis = "ACTUAL_DISEMBARK".equals(eventType) ? actualAt : (disRow == null ? null : instant(disRow, "actual_at"));
+        Instant effRet = "ACTUAL_RETURN_TO_SHIP".equals(eventType) ? actualAt : (retRow == null ? null : instant(retRow, "actual_at"));
+        Instant effDep = "ACTUAL_DEPARTURE".equals(eventType) ? actualAt : (depRow == null ? null : instant(depRow, "actual_at"));
+
+        if (effArr != null && effDis != null && effDis.isBefore(effArr)) throw error(UNPROCESSABLE_ENTITY);
+        if (effDis != null && effRet != null && !effRet.isAfter(effDis)) throw error(UNPROCESSABLE_ENTITY);
+        if (effRet != null && effDep != null && effDep.isBefore(effRet)) throw error(UNPROCESSABLE_ENTITY);
+        if (effArr != null && effDep != null && effDep.isBefore(effArr)) throw error(UNPROCESSABLE_ENTITY);
+        if (effArr != null && effRet != null && effRet.isBefore(effArr)) throw error(UNPROCESSABLE_ENTITY);
+        if (effDis != null && effDep != null && effDep.isBefore(effDis)) throw error(UNPROCESSABLE_ENTITY);
+
+        if ("ACTUAL_ARRIVAL".equals(eventType) && stopSeq > 1) {
+            var prevStop = store.jdbc.queryForList(
+                    "SELECT id FROM casms_core.cruise_port WHERE cruise_id = ? AND seq = ?", cruiseId, stopSeq - 1);
+            if (!prevStop.isEmpty()) {
+                var prevDep = findCanonicalActual(uuid(prevStop.getFirst(), "id"), "ACTUAL_DEPARTURE");
+                if (prevDep != null && actualAt.isBefore(instant(prevDep, "actual_at"))) {
+                    throw error(UNPROCESSABLE_ENTITY);
+                }
             }
         }
-        if ("ACTUAL_ARRIVAL".equals(eventType)) {
-            var depRow = findCanonicalActual(stopId, "ACTUAL_DEPARTURE");
-            if (depRow != null && actualAt.isAfter(instant(depRow, "actual_at"))) {
-                throw error(UNPROCESSABLE_ENTITY);
-            }
-            if (stopSeq > 1) {
-                var prevStop = store.jdbc.queryForList("""
-                        SELECT id FROM casms_core.cruise_port WHERE cruise_id = ? AND seq = ?
-                        """, cruiseId, stopSeq - 1);
-                if (!prevStop.isEmpty()) {
-                    var prevDep = findCanonicalActual(uuid(prevStop.getFirst(), "id"), "ACTUAL_DEPARTURE");
-                    if (prevDep != null && actualAt.isBefore(instant(prevDep, "actual_at"))) {
-                        throw error(UNPROCESSABLE_ENTITY);
-                    }
+        if ("ACTUAL_DEPARTURE".equals(eventType)) {
+            var nextStop = store.jdbc.queryForList(
+                    "SELECT id FROM casms_core.cruise_port WHERE cruise_id = ? AND seq = ?", cruiseId, stopSeq + 1);
+            if (!nextStop.isEmpty()) {
+                var nextArr = findCanonicalActual(uuid(nextStop.getFirst(), "id"), "ACTUAL_ARRIVAL");
+                if (nextArr != null && actualAt.isAfter(instant(nextArr, "actual_at"))) {
+                    throw error(UNPROCESSABLE_ENTITY);
                 }
             }
         }

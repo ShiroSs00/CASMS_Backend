@@ -766,9 +766,14 @@ class WeatherMonitoringService {
         if (body.expectedAlertRevision() != null && body.expectedAlertRevision() != curRev) {
             throw error(CONFLICT);
         }
+        // BE-24: Reject reviewing alerts that are already RETRACTED, SUPERSEDED, or EXPIRED
+        String curStatus = string(existing, "alert_status");
+        if (List.of("RETRACTED", "SUPERSEDED", "EXPIRED").contains(curStatus)) {
+            throw error(CONFLICT);
+        }
         Instant now = clock.now();
-        String nextStatus = "OPEN".equals(string(existing, "alert_status")) || "REVIEW_REQUIRED".equals(string(existing, "alert_status"))
-                ? "ACKNOWLEDGED" : string(existing, "alert_status");
+        String nextStatus = "OPEN".equals(curStatus) || "REVIEW_REQUIRED".equals(curStatus)
+                ? "ACKNOWLEDGED" : curStatus;
         store.jdbc.update("""
                 UPDATE casms_core.weather_alert
                 SET alert_status = ?,

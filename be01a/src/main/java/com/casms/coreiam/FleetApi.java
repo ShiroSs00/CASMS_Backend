@@ -219,8 +219,14 @@ class FleetApi {
     @PostMapping("/ships/{id}/maintenance-blocks/{blockId}/cancel")
     MaintenanceBlock cancelMaintenanceBlock(@AuthenticationPrincipal CorePrincipal actor,
                                             @PathVariable UUID id,
-                                            @PathVariable UUID blockId) {
-        return capacity.cancelMaintenanceBlock(actor, id, blockId);
+                                            @PathVariable UUID blockId,
+                                            @RequestParam(required = false) Long revision,
+                                            @RequestBody(required = false) Map<String, Object> body) {
+        Long expectedRev = revision;
+        if (expectedRev == null && body != null && body.get("revision") instanceof Number n) {
+            expectedRev = n.longValue();
+        }
+        return capacity.cancelMaintenanceBlock(actor, id, blockId, expectedRev);
     }
 
     @PatchMapping("/ships/{id}")

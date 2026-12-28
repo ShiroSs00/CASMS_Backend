@@ -416,6 +416,14 @@ class FleetLocations {
         if (!"ONBOARD".equals(offer.get("location_type")) || "RETIRED".equals(offer.get("status"))) {
             throw error(CONFLICT);
         }
+        // BE-21: For supplier-owned offerings, require the owning supplier to be ACTIVE
+        UUID offerSupplierId = uuid(offer, "supplier_id");
+        if (offerSupplierId != null) {
+            var sup = store.one("SELECT status FROM casms_core.supplier WHERE id = ?", offerSupplierId);
+            if (!"ACTIVE".equals(string(sup, "status"))) {
+                throw error(CONFLICT);
+            }
+        }
         Integer offerCapacity = (Integer) offer.get("capacity");
         if (offerCapacity != null && (offerCapacity > integer(vessel, "operating_capacity")
                 || exceeds(offerCapacity, (Integer) area.get("operating_capacity"))
