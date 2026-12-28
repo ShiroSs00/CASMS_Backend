@@ -405,8 +405,10 @@ class BookingPaymentService {
             sql.append(" AND c.status = 'COMPLETED'");
         }
         if (q != null && !q.isBlank()) {
-            String pat = "%" + q.trim().toLowerCase(Locale.ROOT) + "%";
-            sql.append(" AND (lower(b.booking_code) LIKE ? OR lower(c.code) LIKE ? OR lower(c.title) LIKE ?)");
+            String escaped = q.trim().toLowerCase(Locale.ROOT)
+                    .replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
+            String pat = "%" + escaped + "%";
+            sql.append(" AND (lower(b.booking_code) LIKE ? ESCAPE '\\' OR lower(c.code) LIKE ? ESCAPE '\\' OR lower(c.title) LIKE ? ESCAPE '\\')");
             params.add(pat);
             params.add(pat);
             params.add(pat);
@@ -463,6 +465,10 @@ class BookingPaymentService {
             // Paid CONFIRMED bookings cannot be silently cancelled (refund policy pending ADR)
             throw error(CONFLICT);
         }
+        // BE-23: Reject direct cancellation of bookings with payment_status = 'EXCEPTION' (requires finance reconciliation)
+        if ("EXCEPTION".equals(string(b, "payment_status"))) {
+            throw new BookingRuleViolation(CONFLICT, "PAYMENT_EXCEPTION_REQUIRES_RECONCILIATION");
+        }
         store.changed(store.jdbc.update("""
                 UPDATE casms_core.booking
                 SET booking_status = 'CANCELLED', cancelled_at = ?, updated_at = ?
@@ -506,10 +512,15 @@ class BookingPaymentService {
         String bankRef = trimOrNull(payload.referenceCode());
         String payloadFp = computeWebhookFingerprint(payload);
 
-        // Atomic serialization on provider_event_id prevents concurrent duplicate webhook races (H05-04)
+        // BE-10 + H05-04: Atomic serialization on both provider_event_id and bank_reference_code prevents duplicate webhook races
         store.jdbc.queryForObject(
                 "SELECT pg_advisory_xact_lock(hashtextextended('casms-sepay-event:' || ?, 0))",
                 Object.class, providerEventId);
+        if (bankRef != null) {
+            store.jdbc.queryForObject(
+                    "SELECT pg_advisory_xact_lock(hashtextextended('casms-sepay-bankref:' || ?, 0))",
+                    Object.class, bankRef);
+        }
 
         // 1. Duplicate webhook detection (provider_event_id OR bank_reference_code) + payload mismatch check!
         var dup = store.jdbc.queryForList("""

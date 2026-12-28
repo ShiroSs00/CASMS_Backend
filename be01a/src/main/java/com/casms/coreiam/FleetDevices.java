@@ -166,6 +166,7 @@ class FleetDevices {
                 WHERE s.device_id = ? AND NOT EXISTS (
                     SELECT 1 FROM casms_core.offering_placement op
                     WHERE op.offering_id = s.offering_id AND op.ship_id = ? AND op.ship_area_id = ?
+                      AND op.status = 'ACTIVE'
                 )
                 """, id, ship, area);
         store.changed(store.jdbc.update("""

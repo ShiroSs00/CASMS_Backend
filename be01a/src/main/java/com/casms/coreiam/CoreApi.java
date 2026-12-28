@@ -89,10 +89,21 @@ class CoreApi {
 
 @RestControllerAdvice
 class CoreApiErrors {
+    private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(CoreApiErrors.class);
+
     @ExceptionHandler({MethodArgumentNotValidException.class, MethodArgumentTypeMismatchException.class,
             HttpMessageNotReadableException.class})
-    ResponseEntity<Map<String, Object>> invalidRequest() {
-        return response(HttpStatus.BAD_REQUEST);
+    ResponseEntity<Map<String, Object>> invalidRequest(Exception ex) {
+        var body = new java.util.LinkedHashMap<String, Object>();
+        body.put("status", HttpStatus.BAD_REQUEST.value());
+        body.put("error", HttpStatus.BAD_REQUEST.getReasonPhrase());
+        if (ex instanceof MethodArgumentNotValidException manve && !manve.getBindingResult().getFieldErrors().isEmpty()) {
+            var fe = manve.getBindingResult().getFieldErrors().getFirst();
+            body.put("field", fe.getField());
+        } else if (ex instanceof MethodArgumentTypeMismatchException matme) {
+            body.put("field", matme.getName());
+        }
+        return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(body);
     }
 
     @ExceptionHandler({DataIntegrityViolationException.class, CannotAcquireLockException.class})
@@ -120,6 +131,9 @@ class CoreApiErrors {
                 return structuredConflict("DUPLICATE_MENU_PRODUCT", "productId",
                         "Duplicate product in menu.");
             }
+            LOG.warn("Unmapped DataIntegrityViolationException -> 409: {}", msg);
+        } else {
+            LOG.warn("Lock acquisition conflict -> 409: {}", ex.getMessage());
         }
         return response(HttpStatus.CONFLICT);
     }
@@ -179,7 +193,25 @@ class CoreApiErrors {
 
     @ExceptionHandler(ResponseStatusException.class)
     ResponseEntity<Map<String, Object>> status(ResponseStatusException exception) {
-        return response(HttpStatus.valueOf(exception.getStatusCode().value()));
+        HttpStatus st = HttpStatus.valueOf(exception.getStatusCode().value());
+        var body = new java.util.LinkedHashMap<String, Object>();
+        body.put("status", st.value());
+        body.put("error", st.getReasonPhrase());
+        if (exception.getReason() != null && !exception.getReason().isBlank()) {
+            body.put("message", exception.getReason());
+        }
+        return ResponseEntity.status(st).body(body);
+    }
+
+    @ExceptionHandler(Exception.class)
+    ResponseEntity<Map<String, Object>> unexpected(Exception ex) {
+        String correlationId = UUID.randomUUID().toString();
+        LOG.error("Unhandled exception [correlationId={}]: {}", correlationId, ex.getMessage(), ex);
+        var body = new java.util.LinkedHashMap<String, Object>();
+        body.put("status", HttpStatus.INTERNAL_SERVER_ERROR.value());
+        body.put("error", HttpStatus.INTERNAL_SERVER_ERROR.getReasonPhrase());
+        body.put("correlationId", correlationId);
+        return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(body);
     }
 
     private ResponseEntity<Map<String, Object>> response(HttpStatus status) {

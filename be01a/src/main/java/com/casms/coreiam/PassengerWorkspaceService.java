@@ -109,8 +109,8 @@ class PassengerWorkspaceService {
         LocalDate retLocal = ctx.returnAt().minusNanos(1000).atZone(VN_ZONE).toLocalDate();
         int durationDays = (int) Math.max(1L, ChronoUnit.DAYS.between(depLocal, retLocal) + 1L);
 
-        // Actual lifecycle timestamps (if recorded)
-        Instant actualStart = queryLifecycleTimestamp(ctx.cruiseId(), "STARTED");
+        // BE-03: startCruise records to_status = 'IN_PROGRESS' in cruise_audit_log
+        Instant actualStart = queryLifecycleTimestamp(ctx.cruiseId(), "IN_PROGRESS");
         Instant actualComplete = queryLifecycleTimestamp(ctx.cruiseId(), "COMPLETED");
 
         // Planned itinerary + recorded actual stop events (never fabricated!)

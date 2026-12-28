@@ -61,10 +61,16 @@ class FleetLocations {
     @Transactional
     Port createPort(CorePrincipal actor, PortCreate body) {
         store.lock(actor, OPERATIONS_MANAGER);
+        // BE-05: Validate port country code with contextual error code/field instead of ship registration error
+        String rawCountry = body.countryCode() == null ? "" : body.countryCode().trim().toUpperCase(java.util.Locale.ROOT);
+        if (!rawCountry.matches("^[A-Z]{2}$")) {
+            throw new CatalogRuleViolation(BAD_REQUEST, "INVALID_PORT_COUNTRY", "countryCode",
+                    "Port country code must be a 2-letter ISO code (e.g. VN).", Map.of());
+        }
         UUID port = UUID.randomUUID();
         store.jdbc.update("""
                 INSERT INTO casms_core.port(id, code, name, country_code, created_by) VALUES (?, ?, ?, ?, ?)
-                """, port, code(body.code()), text(body.name(), 200), country(body.countryCode()), actor.id());
+                """, port, code(body.code()), text(body.name(), 200), rawCountry, actor.id());
         return port(store.one("SELECT * FROM casms_core.port WHERE id = ?", port));
     }
 

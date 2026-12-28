@@ -1117,8 +1117,8 @@ class ItineraryService {
         required(body);
         var cruiseRow = store.one("SELECT ship_id FROM casms_core.cruise WHERE id = ?", cruiseId);
         UUID shipId = uuid(cruiseRow, "ship_id");
-        // Consistent lock ordering: ship advisory lock -> cruise row lock
-        store.jdbc.queryForList("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", "cruise-ship:" + shipId);
+        // BE-07: Unified lock ordering: ship schedule advisory lock -> cruise row lock
+        store.jdbc.queryForList("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", "casms-cruise-ship-schedule:" + shipId);
         var cruise = store.one("SELECT * FROM casms_core.cruise WHERE id = ? FOR UPDATE", cruiseId);
         if (!"DRAFT".equals(string(cruise, "status"))) throw error(CONFLICT);
         long currentRev = count(cruise, "revision");
@@ -1383,6 +1383,12 @@ class ItineraryService {
         required(body);
         var off = store.row(CatalogStore.Table.OFFERING, offeringId, supplierId);
         if (!"ONSHORE".equals(string(off, "location_type"))) throw error(BAD_REQUEST);
+        // BE-22: Reject shore terms mutation on RETIRED offering, inverted dates, or non-positive confirmedCapacity
+        if ("RETIRED".equals(string(off, "status"))) throw error(CONFLICT);
+        if (body.confirmedCapacity() != null && body.confirmedCapacity() <= 0) throw error(BAD_REQUEST);
+        if (body.effectiveFrom() != null && body.effectiveTo() != null && body.effectiveFrom().isAfter(body.effectiveTo())) {
+            throw error(BAD_REQUEST);
+        }
 
         DurationBasis basis = required(body.durationBasis());
         int buf = body.tourBufferMinutes() == null ? 0 : body.tourBufferMinutes();
