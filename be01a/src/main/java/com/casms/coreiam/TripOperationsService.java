@@ -629,10 +629,10 @@ class TripOperationsService {
                 """, deviceId, shipId);
         UUID currentAreaId = activePlacement.isEmpty() ? null : uuid(activePlacement.getFirst(), "ship_area_id");
         List<UUID> ids = body.offeringIds() == null ? List.of() : body.offeringIds().stream().distinct().toList();
-        // BE-21: Validate ALL offerings (ONBOARD + ACTIVE + ACTIVE placement on ship/area) BEFORE mutating scope
+        // BE-21: Validate ALL offerings (ONBOARD + non-RETIRED + ACTIVE placement on ship/area) BEFORE mutating scope
         for (UUID offId : ids) {
             var off = store.one("SELECT id, location_type, status FROM casms_core.offering WHERE id = ?", offId);
-            if (!"ONBOARD".equals(string(off, "location_type")) || !"ACTIVE".equals(string(off, "status"))) {
+            if (!"ONBOARD".equals(string(off, "location_type")) || "RETIRED".equals(string(off, "status"))) {
                 throw error(UNPROCESSABLE_ENTITY);
             }
             if (currentAreaId != null) {

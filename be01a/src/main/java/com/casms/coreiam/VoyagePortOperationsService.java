@@ -193,11 +193,11 @@ class VoyagePortOperationsService {
         if (body.clientRequestId() != null) {
             acquireAdvisoryLock("op-est:" + body.clientRequestId());
             var existing = store.jdbc.queryForList("""
-                    SELECT cruise_id, cruise_port_id, delay_delta_minutes, estimated_arrival_at,
+                    SELECT cruise_id, cruise_port_id, applied_delta_minutes, estimated_arrival_at,
                            estimated_departure_at, public_safe_reason
                     FROM casms_core.operational_stop_estimate
                     WHERE client_request_id = ?
-                    ORDER BY created_at ASC
+                    ORDER BY recorded_at ASC
                     """, body.clientRequestId());
             if (!existing.isEmpty()) {
                 var first = existing.getFirst();
@@ -206,7 +206,7 @@ class VoyagePortOperationsService {
                 boolean matchTarget = existing.stream().anyMatch(r -> body.targetStopId().equals(uuid(r, "cruise_port_id")));
                 var targetRow = existing.stream().filter(r -> body.targetStopId().equals(uuid(r, "cruise_port_id"))).findFirst().orElse(first);
                 boolean sameDelta = body.delayDeltaMinutes() == null
-                        || Objects.equals(body.delayDeltaMinutes(), targetRow.get("delay_delta_minutes") == null ? null : ((Number) targetRow.get("delay_delta_minutes")).intValue());
+                        || Objects.equals(body.delayDeltaMinutes(), targetRow.get("applied_delta_minutes") == null ? null : ((Number) targetRow.get("applied_delta_minutes")).intValue());
                 boolean sameArr = body.estimatedArrivalAt() == null || body.estimatedArrivalAt().equals(instant(targetRow, "estimated_arrival_at"));
                 boolean sameDep = body.estimatedDepartureAt() == null || body.estimatedDepartureAt().equals(instant(targetRow, "estimated_departure_at"));
                 if (!matchTarget || !sameDelta || !sameArr || !sameDep) throw error(CONFLICT);

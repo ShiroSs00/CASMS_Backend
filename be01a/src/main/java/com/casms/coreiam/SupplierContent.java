@@ -137,7 +137,7 @@ class SupplierContent {
                     SELECT DISTINCT c.id AS entity_id, c.code AS entity_code, c.status AS entity_status
                     FROM casms_core.cruise_offering co
                     JOIN casms_core.cruise c ON c.id = co.cruise_id
-                    WHERE co.offering_id = ? AND c.status IN ('PENDING_APPROVAL', 'APPROVED', 'IN_PROGRESS')
+                    WHERE co.offering_id = ? AND c.status IN ('APPROVED', 'IN_PROGRESS')
                     ORDER BY c.code ASC, c.id ASC
                     """, (rs, rowNum) -> {
                 String code = rs.getString("entity_code");

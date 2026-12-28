@@ -429,7 +429,7 @@ class CommercialCatalog {
         return store.jdbc.query("""
                 SELECT DISTINCT c.id AS entity_id, c.code AS entity_code, c.status AS entity_status
                 FROM casms_core.cruise c
-                WHERE c.status IN ('PENDING_APPROVAL', 'APPROVED', 'IN_PROGRESS')
+                WHERE c.status IN ('APPROVED', 'IN_PROGRESS')
                   AND (EXISTS (SELECT 1 FROM casms_core.cruise_team ct WHERE ct.cruise_id = c.id AND ct.contract_id = ?)
                     OR EXISTS (SELECT 1 FROM casms_core.cruise_offering co WHERE co.cruise_id = c.id AND co.contract_id = ?))
                 ORDER BY c.code ASC, c.id ASC
@@ -447,7 +447,7 @@ class CommercialCatalog {
                 SELECT DISTINCT c.id AS entity_id, c.code AS entity_code, c.status AS entity_status
                 FROM casms_core.cruise_offering co
                 JOIN casms_core.cruise c ON c.id = co.cruise_id
-                WHERE co.rate_id = ? AND c.status IN ('PENDING_APPROVAL', 'APPROVED', 'IN_PROGRESS')
+                WHERE co.rate_id = ? AND c.status IN ('APPROVED', 'IN_PROGRESS')
                 ORDER BY c.code ASC, c.id ASC
                 """, (rs, rowNum) -> {
             String code = rs.getString("entity_code");
@@ -463,7 +463,7 @@ class CommercialCatalog {
                 SELECT DISTINCT c.id AS entity_id, c.code AS entity_code, c.status AS entity_status
                 FROM casms_core.cruise_team ct
                 JOIN casms_core.cruise c ON c.id = ct.cruise_id
-                WHERE ct.supplier_team_id = ? AND c.status IN ('PENDING_APPROVAL', 'APPROVED', 'IN_PROGRESS')
+                WHERE ct.supplier_team_id = ? AND c.status IN ('APPROVED', 'IN_PROGRESS')
                 ORDER BY c.code ASC, c.id ASC
                 """, (rs, rowNum) -> {
             String code = rs.getString("entity_code");
