@@ -43,13 +43,23 @@ Audited `F3_NATIVE.sql` in the official HF03 package (`CASMS_DATA03_V47_HF03_FIN
 
 ---
 
-## 4. Regression Coverage (`scripts/test-reset-hardening.sh`)
+## 4. Regression Coverage (`scripts/test-reset-hardening.sh`) & DATA-08.1 Hardening
 
-Added 7 dedicated tests (`T44`–`T50`, total **50/50 PASS**):
+Synced with latest `origin/main` (`afc3958f656ab92f96c125562bc2b39d6a60a7ab`, preserving all `BookingPaymentService`, `PassengerIdentityService`, and BE Handoff R3 changes untouched).
+
+DATA-08.1 final hardening applied to `scripts/provision-clean-core.sh`:
+- **Lock-before-prechecks:** Exclusive `casms-ops.lock` and recovery-marker check run BEFORE reading `.env` or querying DB/container gates.
+- **Zero shell env override on Docker Compose:** `run_clean_compose_up_backend()` unsets exported `COREIAM_*`, `SPRING_*`, `CASMS_WEATHER_*`, and `POSTGRES_*` variables in a subshell on both forward and rollback restarts so `--env-file` is always authoritative.
+- **Strict rollback verification (zero `|| true`):** `rollback_enable_sepay()` emits `ROLLBACK_COMPLETE` ONLY after rollback `docker compose up` succeeds AND live container verifies `State.Running=true`, `COREIAM_SEPAY_ENABLED=false`, active DB/JDBC == `casms_be01a_data03_demo_20261229_072503`, and HTTP `200`; otherwise it persists `recovery-failed-enable-demo-sepay-*.report` to block subsequent operations.
+- **Zero DB gate bypass in runtime:** Removed `CASMS_SKIP_DB_GATE_FOR_TEST` from `scripts/provision-clean-core.sh`.
+
+Added 9 dedicated tests (`T44`–`T52`, total **52/52 PASS**):
 - `T44`: Happy path `enable-demo-sepay` (flips ONLY `COREIAM_SEPAY_ENABLED=true`, preserves DB/JDBC/credentials/`FAIL_CLOSED`, zero secret leaks, restarts only backend, verifies `transactionReady=true`, writes `last-enable-demo-sepay.env`).
 - `T45`: Rejects invalid confirmation (`ENABLE_DEMO_SEPAY` required).
 - `T46`: Rejects mismatched active DB (must equal `casms_be01a_data03_demo_20261229_072503`).
 - `T47`: Rejects open transactable historical hold (`open_holds > 0`).
 - `T48`: Rejects missing SePay configuration keys.
-- `T49`: Auto-rolls back ONLY SePay + restarts backend on `transactionReady=false`, preserving `casms_be01a_data03_demo_20261229_072503`.
-- `T50`: Static workflow & SSM document contract for `enable-demo-sepay`.
+- `T49`: Auto-rolls back ONLY SePay + restarts backend + verifies live container state (`sepay=false`, `db=casms_be01a_data03_demo_20261229_072503`, `running=true`, HTTP `200`, 0 recovery markers).
+- `T50`: Static workflow & SSM document contract for `enable-demo-sepay` + zero `CASMS_SKIP_DB_GATE_FOR_TEST` in `provision-clean-core.sh`.
+- `T51`: Stale exported shell `COREIAM_SEPAY_ENABLED=false` does NOT override `--env-file` during `docker compose up`.
+- `T52`: Rollback restart failure omits `ROLLBACK_COMPLETE`, persists `recovery-failed-enable-demo-sepay-*.report`, and blocks subsequent operations.

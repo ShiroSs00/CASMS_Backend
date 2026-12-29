@@ -94,6 +94,7 @@ EOF
   # State tracking file for mock docker
   printf '0\n' > "${case_dir}/compose_up_count"
   printf 'casms_be01a_demo\n' > "${case_dir}/active_container_db"
+  printf 'false\n' > "${case_dir}/active_container_sepay"
 
   # Mock docker CLI
   cat > "${case_dir}/bin/docker" <<'EOF'
@@ -146,7 +147,7 @@ case "$cmd" in
         *Config.Image*) echo "casms-be01a:test" ;;
         *Config.Env*)
           cur_db="$(cat "${STATE_DIR}/active_container_db")"
-          sepay_v="$(grep -E '^COREIAM_SEPAY_ENABLED=' "$ENV_FILE" | head -n1 | cut -d= -f2 || echo false)"
+          sepay_v="$(cat "${STATE_DIR}/active_container_sepay" 2>/dev/null || echo false)"
           notif_v="$(grep -E '^COREIAM_NOTIFICATIONS_MODE=' "$ENV_FILE" | head -n1 | cut -d= -f2 || echo FAIL_CLOSED)"
           printf 'COREIAM_DATABASE_NAME=%s\nCOREIAM_JDBC_URL=jdbc:postgresql://casms-db:5432/%s\nCOREIAM_SEPAY_ENABLED=%s\nCOREIAM_NOTIFICATIONS_MODE=%s\n' "$cur_db" "$cur_db" "$sepay_v" "$notif_v"
           ;;
@@ -216,6 +217,12 @@ JSON
         exit 1
       fi
       read_env_db > "${STATE_DIR}/active_container_db"
+      # Simulate real Docker Compose precedence: exported shell env overrides --env-file!
+      if [ "${COREIAM_SEPAY_ENABLED+set}" = "set" ]; then
+        printf '%s\n' "${COREIAM_SEPAY_ENABLED}" > "${STATE_DIR}/active_container_sepay"
+      else
+        grep -E '^COREIAM_SEPAY_ENABLED=' "$ENV_FILE" | tail -n1 | cut -d'=' -f2- | tr -d '\r' > "${STATE_DIR}/active_container_sepay"
+      fi
       exit 0
     fi
     exit 0
@@ -1018,7 +1025,6 @@ run_enable_sepay() {
     export CASMS_CHECKPOINT_DIR="${d}/ckpt"
     export CASMS_PRE_CUTOVER_BACKUP_DIR="${d}/pre-cutover"
     export CASMS_EXPECTED_ACTIVE_DB="${ACTIVE_V48_DB}"
-    export CASMS_SKIP_DB_GATE_FOR_TEST=1
     export CASMS_SEPAY_READY_POLLS=2
     export CASMS_SEPAY_READY_SLEEP=0
     bash "${d}/app/scripts/provision-clean-core.sh" --mode=enable-demo-sepay \
@@ -1114,7 +1120,7 @@ else
   echo "[FAIL] T48: enable-demo-sepay did not reject missing SePay credentials (rc=${T48_RC})"
 fi
 
-# T49: enable-demo-sepay auto-rolls back ONLY SePay + restarts backend on post-restart failure (stays on active DB!)
+# T49: enable-demo-sepay auto-rolls back ONLY SePay + restarts backend + verifies live container state on txReady=false (stays on active DB!)
 T49_DIR="${TMP_ROOT}/T49"; setup_sandbox "$T49_DIR"
 seed_sepay_env "${T49_DIR}/app/.env" "${ACTIVE_V48_DB}"
 printf '%s\n' "${ACTIVE_V48_DB}" > "${T49_DIR}/active_container_db"
@@ -1128,27 +1134,74 @@ if [ "$T49_RC" -ne 0 ] && \
    [ "$T49_BEFORE_SHA" = "$T49_AFTER_SHA" ] && \
    grep -q '^COREIAM_SEPAY_ENABLED=false$' "${T49_DIR}/app/.env" && \
    grep -q "^COREIAM_DATABASE_NAME=${ACTIVE_V48_DB}$" "${T49_DIR}/app/.env" && \
+   [ "$(cat "${T49_DIR}/active_container_sepay")" = "false" ] && \
+   [ "$(cat "${T49_DIR}/active_container_db")" = "${ACTIVE_V48_DB}" ] && \
    [ "$(cat "${T49_DIR}/compose_up_count")" = "2" ] && \
-   grep -q 'ROLLBACK_COMPLETE: SePay reverted on active DB' "${LOG_DIR}/T49.log"; then
+   grep -q 'ROLLBACK_COMPLETE: SePay reverted on active DB' "${LOG_DIR}/T49.log" && \
+   ! ls "${T49_DIR}/ckpt/"recovery-failed-*.report >/dev/null 2>&1; then
   PASS_CNT=$((PASS_CNT + 1))
-  echo "[PASS] T49: enable-demo-sepay auto-rolled back SePay + restarted backend on txReady=false (stayed on ${ACTIVE_V48_DB})"
+  echo "[PASS] T49: enable-demo-sepay auto-rolled back SePay & verified live container state (sepay=false, db=${ACTIVE_V48_DB}, 0 recovery markers)"
 else
   FAIL_CNT=$((FAIL_CNT + 1))
-  echo "[FAIL] T49: enable-demo-sepay rollback failed (rc=${T49_RC}, up_cnt=$(cat "${T49_DIR}/compose_up_count"))"
+  echo "[FAIL] T49: enable-demo-sepay rollback failed (rc=${T49_RC}, up_cnt=$(cat "${T49_DIR}/compose_up_count"), sepay=$(cat "${T49_DIR}/active_container_sepay"))"
   tail -n 20 "${LOG_DIR}/T49.log" | sed 's/^/       /'
 fi
 
-# T50: Workflow & SSM document static contract for enable-demo-sepay
+# T50: Workflow & SSM document static contract for enable-demo-sepay + zero DB gate test bypass in runtime
 if grep -q 'enable-demo-sepay' "${REPO_ROOT}/.github/workflows/provision-clean-core-demo.yml" && \
    grep -q 'ENABLE_DEMO_SEPAY' "${REPO_ROOT}/.github/workflows/provision-clean-core-demo.yml" && \
    grep -q '"enable-demo-sepay"' "${REPO_ROOT}/infra/aws-ssm/CASMS-ProvisionCleanCoreDemo.json" && \
    grep -q 'casms_be01a_data03_demo_20261229_072503' "${REPO_ROOT}/infra/aws-ssm/CASMS-ProvisionCleanCoreDemo.json" && \
-   ! grep -q '"AWS-RunShellScript"' "${REPO_ROOT}/infra/aws-ssm/CASMS-ProvisionCleanCoreDemo.json"; then
+   ! grep -q '"AWS-RunShellScript"' "${REPO_ROOT}/infra/aws-ssm/CASMS-ProvisionCleanCoreDemo.json" && \
+   ! grep -q 'CASMS_SKIP_DB_GATE_FOR_TEST' "${REPO_ROOT}/scripts/provision-clean-core.sh"; then
   PASS_CNT=$((PASS_CNT + 1))
-  echo "[PASS] T50: Workflow & SSM document static contract verified for enable-demo-sepay"
+  echo "[PASS] T50: Workflow & SSM static contract verified + zero CASMS_SKIP_DB_GATE_FOR_TEST in provision-clean-core.sh"
 else
   FAIL_CNT=$((FAIL_CNT + 1))
-  echo "[FAIL] T50: Workflow or SSM document missing enable-demo-sepay contract"
+  echo "[FAIL] T50: Static contract or DB gate bypass check failed"
+fi
+
+# T51: Stale exported shell COREIAM_SEPAY_ENABLED must NOT override --env-file on forward OR rollback compose up
+T51_DIR="${TMP_ROOT}/T51"; setup_sandbox "$T51_DIR"
+seed_sepay_env "${T51_DIR}/app/.env" "${ACTIVE_V48_DB}"
+printf '%s\n' "${ACTIVE_V48_DB}" > "${T51_DIR}/active_container_db"
+seed_backup_proof "${T51_DIR}/pre-cutover" "${ACTIVE_V48_DB}"
+T51_RC=0
+COREIAM_SEPAY_ENABLED=false MOCK_SEPAY_PUBLIC_TX_READY=1 CASMS_PROVISION_TARGET_ENV=demo CASMS_PROVISION_CONFIRMATION=ENABLE_DEMO_SEPAY CASMS_MAINTENANCE_ACKNOWLEDGED=YES \
+  run_enable_sepay "$T51_DIR" "${LOG_DIR}/T51.log" || T51_RC=$?
+if [ "$T51_RC" -eq 0 ] && [ "$(cat "${T51_DIR}/active_container_sepay")" = "true" ]; then
+  PASS_CNT=$((PASS_CNT + 1))
+  echo "[PASS] T51: Stale exported shell COREIAM_SEPAY_ENABLED=false did NOT override .env during docker compose up"
+else
+  FAIL_CNT=$((FAIL_CNT + 1))
+  echo "[FAIL] T51: Shell env override leaked into docker compose up (rc=${T51_RC}, active_sepay=$(cat "${T51_DIR}/active_container_sepay"))"
+  tail -n 20 "${LOG_DIR}/T51.log" | sed 's/^/       /'
+fi
+
+# T52: Rollback restart failure MUST NOT print ROLLBACK_COMPLETE, MUST write recovery-failed-*.report & block subsequent ops
+T52_DIR="${TMP_ROOT}/T52"; setup_sandbox "$T52_DIR"
+seed_sepay_env "${T52_DIR}/app/.env" "${ACTIVE_V48_DB}"
+printf '%s\n' "${ACTIVE_V48_DB}" > "${T52_DIR}/active_container_db"
+seed_backup_proof "${T52_DIR}/pre-cutover" "${ACTIVE_V48_DB}"
+T52_RC=0
+MOCK_SEPAY_PUBLIC_TX_READY=0 MOCK_FAIL_RECOVERY_COMPOSE_UP=1 CASMS_PROVISION_TARGET_ENV=demo CASMS_PROVISION_CONFIRMATION=ENABLE_DEMO_SEPAY CASMS_MAINTENANCE_ACKNOWLEDGED=YES \
+  run_enable_sepay "$T52_DIR" "${LOG_DIR}/T52.log" || T52_RC=$?
+T52_NEXT_RC=0
+MOCK_SEPAY_PUBLIC_TX_READY=1 CASMS_PROVISION_TARGET_ENV=demo CASMS_PROVISION_CONFIRMATION=ENABLE_DEMO_SEPAY CASMS_MAINTENANCE_ACKNOWLEDGED=YES \
+  run_enable_sepay "$T52_DIR" "${LOG_DIR}/T52_next.log" || T52_NEXT_RC=$?
+if [ "$T52_RC" -ne 0 ] && \
+   ! grep -q 'ROLLBACK_COMPLETE' "${LOG_DIR}/T52.log" && \
+   grep -q 'ROLLBACK_FAILED' "${LOG_DIR}/T52.log" && \
+   ls "${T52_DIR}/ckpt/"recovery-failed-enable-demo-sepay-*.report >/dev/null 2>&1 && \
+   [ "$T52_NEXT_RC" -ne 0 ] && \
+   grep -q 'Unresolved prior recovery failure report' "${LOG_DIR}/T52_next.log"; then
+  PASS_CNT=$((PASS_CNT + 1))
+  echo "[PASS] T52: Rollback restart failure omitted ROLLBACK_COMPLETE, persisted recovery-failed marker & blocked subsequent op"
+else
+  FAIL_CNT=$((FAIL_CNT + 1))
+  echo "[FAIL] T52: Rollback failure handling did not persist marker or block next op (rc=${T52_RC}, next_rc=${T52_NEXT_RC})"
+  tail -n 15 "${LOG_DIR}/T52.log" | sed 's/^/       /'
+  tail -n 10 "${LOG_DIR}/T52_next.log" | sed 's/^/       /'
 fi
 
 echo "=== SUMMARY: PASS=${PASS_CNT}, FAIL=${FAIL_CNT} ==="
