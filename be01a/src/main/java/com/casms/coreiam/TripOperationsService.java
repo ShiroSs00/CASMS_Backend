@@ -137,7 +137,7 @@ class TripOperationsService {
         if (actor == null) throw error(UNAUTHORIZED);
         if (actor.role() == PASSENGER) {
             store.authorize(actor, PASSENGER);
-            if (!actor.id().equals(uuid(booking, "booker_user_id")) && !isActiveLinkedPassenger(actor.id(), passengerId)) {
+            if (!canPassengerManageQr(actor.id(), passengerId, bookingId)) {
                 throw error(FORBIDDEN);
             }
         } else {
@@ -153,7 +153,7 @@ class TripOperationsService {
         // Recheck actor scope and booking state after acquiring the locks.
         var currentBooking = store.one("SELECT booker_user_id, booking_status, payment_status FROM casms_core.booking WHERE id = ?", bookingId);
         if (actor.role() == PASSENGER) {
-            if (!actor.id().equals(uuid(currentBooking, "booker_user_id")) && !isActiveLinkedPassenger(actor.id(), passengerId)) {
+            if (!canPassengerManageQr(actor.id(), passengerId, bookingId)) {
                 throw error(FORBIDDEN);
             }
         } else {
@@ -193,7 +193,7 @@ class TripOperationsService {
         if (actor == null) throw error(UNAUTHORIZED);
         if (actor.role() == PASSENGER) {
             store.authorize(actor, PASSENGER);
-            if (!actor.id().equals(uuid(booking, "booker_user_id")) && !isActiveLinkedPassenger(actor.id(), passengerId)) {
+            if (!canPassengerManageQr(actor.id(), passengerId, bookingId)) {
                 throw error(FORBIDDEN);
             }
         } else {
@@ -205,6 +205,37 @@ class TripOperationsService {
                 SET status = 'REVOKED', revoked_at = ?
                 WHERE booking_id = ? AND booking_passenger_id = ? AND status = 'ACTIVE'
                 """, Timestamp.from(clock.now()), bookingId, passengerId);
+    }
+
+    // BE-R3-15: A PASSENGER actor may manage QR only for themselves (ACTIVE link), their ACTIVE MANAGED_COMPANION,
+    // or an UNLINKED_ADULT on their own booking (no personal account). NEVER for an independent adult passenger
+    // linked to another user account (AUTO_PROVISIONED / EXISTING_ACCOUNT).
+    private boolean canPassengerManageQr(UUID actorUserId, UUID bookingPassengerId, UUID bookingId) {
+        if (isActiveLinkedPassenger(actorUserId, bookingPassengerId)) {
+            return true;
+        }
+        Long managedCnt = store.jdbc.queryForObject("""
+                SELECT count(*) FROM casms_core.booking_passenger_account_link
+                WHERE booking_id = ? AND booking_passenger_id = ?
+                  AND link_kind = 'MANAGED_COMPANION'
+                  AND managed_by_booker_id = ?
+                  AND link_status = 'ACTIVE'
+                """, Long.class, bookingId, bookingPassengerId, actorUserId);
+        if (managedCnt != null && managedCnt > 0) {
+            return true;
+        }
+        Long otherAccountLinkCnt = store.jdbc.queryForObject("""
+                SELECT count(*) FROM casms_core.booking_passenger_account_link
+                WHERE booking_passenger_id = ?
+                  AND (linked_user_id IS NOT NULL OR link_kind IN ('AUTO_PROVISIONED', 'EXISTING_ACCOUNT'))
+                """, Long.class, bookingPassengerId);
+        if (otherAccountLinkCnt != null && otherAccountLinkCnt == 0) {
+            Long isBooker = store.jdbc.queryForObject(
+                    "SELECT count(*) FROM casms_core.booking WHERE id = ? AND booker_user_id = ?",
+                    Long.class, bookingId, actorUserId);
+            return isBooker != null && isBooker > 0;
+        }
+        return false;
     }
 
     private boolean isActiveLinkedPassenger(UUID userId, UUID bookingPassengerId) {
@@ -615,6 +646,21 @@ class TripOperationsService {
                 .stream().map(this::toActualStopEventView).toList();
     }
 
+    @Transactional(readOnly = true)
+    PosDeviceOfferingScopeView getDeviceOfferingScope(CorePrincipal actor, UUID shipId, UUID deviceId) {
+        store.authorize(actor, OPERATIONS_MANAGER, ACTIVITY_SERVICE_MANAGER, SHIP_MANAGER);
+        if (actor.role() == SHIP_MANAGER) {
+            fleet.authorizeShip(actor, shipId);
+        }
+        store.one("SELECT id FROM casms_core.pos_device WHERE id = ? AND ship_id = ?", deviceId, shipId);
+        List<UUID> ids = store.jdbc.queryForList("""
+                SELECT offering_id FROM casms_core.pos_device_offering_scope
+                WHERE device_id = ? AND ship_id = ?
+                ORDER BY offering_id
+                """, UUID.class, deviceId, shipId);
+        return new PosDeviceOfferingScopeView(deviceId, shipId, ids);
+    }
+
     @Transactional
     PosDeviceOfferingScopeView setDeviceOfferingScope(CorePrincipal actor, UUID shipId, UUID deviceId, PosDeviceOfferingScopeInput body) {
         store.authorize(actor, OPERATIONS_MANAGER, ACTIVITY_SERVICE_MANAGER, SHIP_MANAGER);
@@ -622,7 +668,11 @@ class TripOperationsService {
             fleet.authorizeShip(actor, shipId);
         }
         if (body == null) throw error(BAD_REQUEST);
-        store.one("SELECT id FROM casms_core.pos_device WHERE id = ? AND ship_id = ?", deviceId, shipId);
+        var device = store.one("SELECT id, status FROM casms_core.pos_device WHERE id = ? AND ship_id = ?", deviceId, shipId);
+        if (!"ACTIVE".equals(string(device, "status"))) {
+            throw error(CONFLICT, "POS_DEVICE_NOT_ACTIVE", "status",
+                    "Cannot update offering scope on an INACTIVE or RETIRED POS device.");
+        }
         var activePlacement = store.jdbc.queryForList("""
                 SELECT ship_area_id FROM casms_core.pos_placement
                 WHERE device_id = ? AND ship_id = ? AND released_at IS NULL

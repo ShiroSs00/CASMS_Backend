@@ -122,7 +122,12 @@ final class PassengerWorkspaceDtos {
 
     record ShipMapCabinMarker(
             UUID bookingPassengerId, String label, String cabinCode, String cabinTypeName,
-            String deckCode, boolean managedCompanion) {}
+            String deckCode, boolean managedCompanion, String modelCabinCode) {
+        ShipMapCabinMarker(UUID bookingPassengerId, String label, String cabinCode, String cabinTypeName,
+                           String deckCode, boolean managedCompanion) {
+            this(bookingPassengerId, label, cabinCode, cabinTypeName, deckCode, managedCompanion, null);
+        }
+    }
 
     record ShipMapOnboardServiceMarker(
             UUID cruiseOfferingId, String benefitCategory, String offeringName,

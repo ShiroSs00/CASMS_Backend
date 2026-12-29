@@ -183,6 +183,12 @@ class TripOperationsApi {
         return portOps.commitOperationalEstimate(actor, id, body);
     }
 
+    @GetMapping("/ships/{shipId}/pos-devices/{deviceId}/offering-scope")
+    PosDeviceOfferingScopeView getDeviceOfferingScope(@AuthenticationPrincipal CorePrincipal actor,
+                                                      @PathVariable UUID shipId, @PathVariable UUID deviceId) {
+        return service.getDeviceOfferingScope(actor, shipId, deviceId);
+    }
+
     @PutMapping("/ships/{shipId}/pos-devices/{deviceId}/offering-scope")
     PosDeviceOfferingScopeView setDeviceOfferingScope(@AuthenticationPrincipal CorePrincipal actor,
                                                       @PathVariable UUID shipId, @PathVariable UUID deviceId,

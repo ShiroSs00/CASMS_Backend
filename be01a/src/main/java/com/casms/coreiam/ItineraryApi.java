@@ -179,9 +179,10 @@ class ItineraryApi {
             @AuthenticationPrincipal CorePrincipal actor,
             @RequestParam(required = false) String status,
             @RequestParam(required = false) String q,
+            @RequestParam(defaultValue = "false") boolean includePortMatchedDrafts,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size) {
-        return service.listSupplierScopedCruises(actor, status, q, page, size);
+        return service.listSupplierScopedCruises(actor, status, q, includePortMatchedDrafts, page, size);
     }
 
     @GetMapping("/cruises/{id}/stops/{stopId}/shore-confirmation-candidates")

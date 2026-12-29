@@ -13674,6 +13674,17 @@
       }
     },
     "/api/ships/{shipId}/pos-devices/{deviceId}/offering-scope": {
+      "get": {
+        "summary": "Get authorized offering scope assigned to POS device",
+        "tags": [
+          "BE06 Trip Operations"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
       "put": {
         "summary": "Assign authorized offering scope to POS device",
         "tags": [

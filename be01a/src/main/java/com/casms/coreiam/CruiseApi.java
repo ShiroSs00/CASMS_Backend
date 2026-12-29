@@ -192,8 +192,9 @@ class CruiseApi {
 
     @PutMapping("/cruises/{id}/manager")
     CruiseManagerView assignManager(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id,
+                                    @RequestHeader(value = "If-Match", required = false) String ifMatch,
                                     @RequestBody CruiseManagerInput body) {
-        return service.assignManager(actor, id, body);
+        return service.assignManager(actor, id, body, parseOptionalRevision(ifMatch));
     }
 
     @PutMapping("/cruises/{id}/teams")
@@ -432,5 +433,24 @@ class CruiseApi {
             @RequestParam(required = false) UUID cabinTypeId,
             @RequestParam(required = false) Integer requestedOccupancy) {
         return service.publicAvailableCabins(id, cabinTypeId, requestedOccupancy);
+    }
+
+    private static Long parseOptionalRevision(String ifMatch) {
+        if (ifMatch == null || ifMatch.isBlank()) {
+            return null;
+        }
+        String cleaned = ifMatch.trim();
+        if (cleaned.startsWith("W/")) {
+            cleaned = cleaned.substring(2).trim();
+        }
+        if (cleaned.startsWith("\"") && cleaned.endsWith("\"") && cleaned.length() >= 2) {
+            cleaned = cleaned.substring(1, cleaned.length() - 1).trim();
+        }
+        try {
+            return Long.parseLong(cleaned);
+        } catch (NumberFormatException ex) {
+            throw CatalogStore.error(HttpStatus.BAD_REQUEST, "INVALID_IF_MATCH", "If-Match",
+                    "Invalid If-Match revision header.");
+        }
     }
 }

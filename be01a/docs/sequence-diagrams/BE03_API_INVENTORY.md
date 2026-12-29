@@ -185,6 +185,7 @@
 | GET | /api/cruises/{id}/settlement-handoff | Get BE07 settlement handoff summary | [be06-16-settlementhandoff.md](be06-16-settlementhandoff.md) |
 | POST | /api/cruises/{id}/stops/{stopId}/actual-events | Record actual stop arrival/disembark/return/departure event | [be06-17-recordactualstopevent.md](be06-17-recordactualstopevent.md) |
 | GET | /api/cruises/{id}/actual-itinerary | List actual stop events for cruise | [be06-18-actualitinerary.md](be06-18-actualitinerary.md) |
+| GET | /api/ships/{shipId}/pos-devices/{deviceId}/offering-scope | Get authorized offering scope assigned to POS device | [be06-19-setdeviceofferingscope.md](be06-19-setdeviceofferingscope.md) |
 | PUT | /api/ships/{shipId}/pos-devices/{deviceId}/offering-scope | Assign authorized offering scope to POS device | [be06-19-setdeviceofferingscope.md](be06-19-setdeviceofferingscope.md) |
 | POST | /api/cruises/{cruiseId}/costs/{costId}/submit-actual | ReportingSettlementApi.submitActualCost | OPERATIONS_MANAGER | [be07-01-submit-actual-cost.md](be07-01-submit-actual-cost.md) |
 | POST | /api/cruises/{cruiseId}/costs/{costId}/verify | ReportingSettlementApi.verifyActualCost | FINANCE_OFFICER | [be07-02-verify-actual-cost.md](be07-02-verify-actual-cost.md) |

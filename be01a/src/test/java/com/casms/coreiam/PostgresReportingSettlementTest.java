@@ -255,7 +255,7 @@ class PostgresReportingSettlementTest {
         for (int i = 0; i < 54; i++) {
             String pid = paxList.get(i).path("id").asText();
             expect("POST", "/api/cruises/" + cruiseId + "/passengers/" + pid + "/check-in", staff, Map.of(), 201);
-            String qr = expect("POST", "/api/bookings/" + bookingId + "/passengers/" + pid + "/qr", passenger, null, 201).path("qrToken").asText();
+            String qr = expect("POST", "/api/bookings/" + bookingId + "/passengers/" + pid + "/qr", staff, null, 201).path("qrToken").asText();
             String usageEvId = UUID.randomUUID().toString();
             usageEventIds.add(usageEvId);
             expectWithHeader("POST", "/api/pos/service-usage", null, Map.of("X-Pos-Device-Token", devTok),

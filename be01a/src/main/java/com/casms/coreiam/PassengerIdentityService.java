@@ -297,7 +297,7 @@ class PassengerIdentityService {
                         SET status = 'REVOKED'
                         WHERE user_id = ? AND purpose = 'ACTIVATION_VERIFY' AND status IN ('PENDING_DELIVERY', 'ACTIVE')
                         """, userId);
-                // Activate ONLY eligible AUTO_PROVISIONED links belonging to CONFIRMED bookings
+                // BE-R3-18 (S5-08): Activate all pending links belonging to CONFIRMED bookings for this user
                 jdbc.update("""
                         UPDATE casms_core.booking_passenger_account_link l
                         SET link_status = 'ACTIVE', verified_at = ?, updated_at = ?
@@ -305,7 +305,7 @@ class PassengerIdentityService {
                         WHERE l.booking_id = b.id
                           AND b.booking_status = 'CONFIRMED'
                           AND l.linked_user_id = ?
-                          AND l.link_kind = 'AUTO_PROVISIONED'
+                          AND l.link_kind IN ('AUTO_PROVISIONED', 'EXISTING_ACCOUNT')
                           AND l.link_status = 'PENDING_VERIFICATION'
                         """, Timestamp.from(now), Timestamp.from(now), userId);
             });
@@ -483,7 +483,7 @@ class PassengerIdentityService {
             }
         }
 
-        // Reject if IDENTITY_CONFLICT or already actively linked to ANOTHER user
+        // Reject if IDENTITY_CONFLICT, already actively linked to ANOTHER user, or already ACTIVE for this actor (BE-R3-16)
         var existingLinks = jdbc.queryForList("""
                 SELECT linked_user_id, link_status FROM casms_core.booking_passenger_account_link
                 WHERE booking_passenger_id = ? AND link_status IN ('ACTIVE','PENDING_VERIFICATION','IDENTITY_CONFLICT')
@@ -494,11 +494,15 @@ class PassengerIdentityService {
             if ("IDENTITY_CONFLICT".equals(st) || (linked != null && !linked.equals(actor.id()))) {
                 throw error(CONFLICT);
             }
+            if ("ACTIVE".equals(st) && actor.id().equals(linked)) {
+                throw error(CONFLICT, "ALREADY_LINKED", "bookingPassengerId",
+                        "Passenger is already actively linked to your account.");
+            }
         }
 
         try {
             var ch = issueAndDeliverSynchronously(actor.id(), "BOOKING_CLAIM", targetPassengerId,
-                    "PHONE_OTP", acct.normalizedPhone(), "ACTIVE");
+                    "PHONE_OTP", acct.normalizedPhone(), "ACTIVE", true);
             return new ClaimRequestResponse(ch.challengeId(), targetPassengerId, PhoneNormalizer.maskPhone(acct.normalizedPhone()), ch.expiresAt());
         } catch (PassengerNotificationTransport.ProviderNotConfiguredException
                  | PassengerNotificationTransport.DeliveryFailedException ex) {
@@ -535,7 +539,7 @@ class PassengerIdentityService {
             return verifyAndConsumeInCurrentTx(actor.id(), "BOOKING_CLAIM", req.bookingPassengerId(),
                     phone, acct.authVersion(), req.otpCode(), () -> {
                         var pax = store.one("""
-                                SELECT bp.id, bp.booking_id, b.cruise_id, bp.contact_phone
+                                SELECT bp.id, bp.booking_id, b.cruise_id, bp.contact_phone, bp.date_of_birth
                                 FROM casms_core.booking_passenger bp
                                 JOIN casms_core.booking b ON b.id = bp.booking_id
                                 WHERE bp.id = ? AND b.booking_status = 'CONFIRMED'
@@ -543,6 +547,18 @@ class PassengerIdentityService {
                         UUID bookingId = uuid(pax, "booking_id");
                         UUID cruiseId = uuid(pax, "cruise_id");
                         Instant now = clock.now();
+
+                        // BE-R3-16: Re-verify DOB consistency against profile under lock
+                        var profRows = jdbc.queryForList(
+                                "SELECT date_of_birth FROM casms_core.passenger_profile WHERE user_id = ?", actor.id());
+                        if (!profRows.isEmpty() && profRows.getFirst().get("date_of_birth") != null
+                                && pax.get("date_of_birth") != null) {
+                            LocalDate profDob = ((Date) profRows.getFirst().get("date_of_birth")).toLocalDate();
+                            LocalDate paxDob = ((Date) pax.get("date_of_birth")).toLocalDate();
+                            if (!profDob.equals(paxDob)) {
+                                throw error(CONFLICT);
+                            }
+                        }
 
                         // Mark phone verified on account once passenger proves OTP possession
                         jdbc.update("""
@@ -554,12 +570,15 @@ class PassengerIdentityService {
                         var links = jdbc.queryForList("""
                                 SELECT id, linked_user_id, link_kind, link_status
                                 FROM casms_core.booking_passenger_account_link
-                                WHERE booking_passenger_id = ? AND link_status IN ('PENDING_VERIFICATION','ACTIVE')
+                                WHERE booking_passenger_id = ? AND link_status IN ('PENDING_VERIFICATION','ACTIVE','IDENTITY_CONFLICT')
                                 FOR UPDATE
                                 """, req.bookingPassengerId());
                         String linkKind;
                         if (!links.isEmpty()) {
                             var existing = links.getFirst();
+                            if ("IDENTITY_CONFLICT".equals(string(existing, "link_status"))) {
+                                throw error(CONFLICT);
+                            }
                             UUID linkedUser = uuid(existing, "linked_user_id");
                             if (linkedUser != null && !linkedUser.equals(actor.id())) {
                                 throw error(CONFLICT);
@@ -1059,7 +1078,7 @@ class PassengerIdentityService {
                                pe.entitlement_source, pe.status, pe.valid_from, pe.valid_to
                         FROM casms_core.passenger_entitlement pe
                         JOIN casms_core.cruise_offering co ON co.id = pe.cruise_offering_id
-                        WHERE pe.booking_passenger_id = ?
+                        WHERE pe.booking_passenger_id = ? AND pe.status = 'ACTIVE'
                         ORDER BY pe.entitlement_source, co.offering_name
                         """, myPaxId).stream().map(e -> new PersonalEntitlementItem(
                         uuid(e, "id"), uuid(e, "cruise_offering_id"), string(e, "offering_name"),
@@ -1197,6 +1216,12 @@ class PassengerIdentityService {
     private IssuedChallenge issueAndDeliverSynchronously(UUID userId, String purpose, UUID targetRefId,
                                                          String channel, String destination,
                                                          String requiredStatus) {
+        return issueAndDeliverSynchronously(userId, purpose, targetRefId, channel, destination, requiredStatus, false);
+    }
+
+    private IssuedChallenge issueAndDeliverSynchronously(UUID userId, String purpose, UUID targetRefId,
+                                                         String channel, String destination,
+                                                         String requiredStatus, boolean enforceResendCooldown) {
         ReservedChallenge reserved = requiresNewTx.execute(status -> {
             Instant now = clock.now();
             jdbc.queryForObject("SELECT pg_advisory_xact_lock(hashtextextended('casms-phone:' || ?, 0))",
@@ -1223,6 +1248,23 @@ class PassengerIdentityService {
                     """, Long.class, userId, purpose, Timestamp.from(windowStart));
             if (issuedRecent != null && issuedRecent >= otpMaxSendsPerWindow) {
                 throw error(TOO_MANY_REQUESTS);
+            }
+            // BE-R3-16: Enforce resend cooldown on user-initiated BOOKING_CLAIM OTP requests
+            if (enforceResendCooldown && otpResendCooldownSeconds > 0) {
+                String phoneHash = hmacScope("PHONE", destination);
+                Instant cooldownStart = now.minusSeconds(otpResendCooldownSeconds);
+                Long recentCooldown = jdbc.queryForObject("""
+                        SELECT count(*) FROM casms_core.otp_rate_limit_event
+                        WHERE scope_type = 'PHONE' AND scope_hash = ? AND purpose = ? AND created_at > ?
+                        """, Long.class, phoneHash, purpose, Timestamp.from(cooldownStart));
+                if (recentCooldown != null && recentCooldown > 0) {
+                    throw error(TOO_MANY_REQUESTS, "OTP_RESEND_COOLDOWN", "bookingCode",
+                            "Please wait before requesting another verification code.");
+                }
+                jdbc.update("""
+                        INSERT INTO casms_core.otp_rate_limit_event(id, scope_type, scope_hash, purpose, created_at, expires_at)
+                        VALUES (?, 'PHONE', ?, ?, ?, ?)
+                        """, UUID.randomUUID(), phoneHash, purpose, Timestamp.from(now), Timestamp.from(now.plus(Duration.ofHours(1))));
             }
 
             return reserveChallengeRowInTx(userId, purpose, targetRefId, channel, destination,

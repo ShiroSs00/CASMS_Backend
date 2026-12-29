@@ -120,6 +120,26 @@ class CruisePlanningService {
         if (!"ACTIVE".equals(nextStatus) && !"INACTIVE".equals(nextStatus)) {
             throw error(BAD_REQUEST);
         }
+        // BE-R3-10: Block deactivating cabin_type while actively referenced by model cabin profiles, active ship cabins, or non-terminal cruises
+        if ("ACTIVE".equals(string(current, "status")) && "INACTIVE".equals(nextStatus)) {
+            long profileRefs = store.jdbc.queryForObject("""
+                    SELECT count(*) FROM casms_core.ship_model_cabin_profile p
+                    JOIN casms_core.ship_model_version v ON v.id = p.model_version_id
+                    WHERE p.default_cabin_type_id = ? AND p.approval_status <> 'RETIRED' AND v.status = 'ACTIVE'
+                    """, Long.class, id);
+            long shipCabinRefs = store.jdbc.queryForObject(
+                    "SELECT count(*) FROM casms_core.ship_cabin WHERE cabin_type_id = ? AND status = 'ACTIVE'",
+                    Long.class, id);
+            long cruiseCabinRefs = store.jdbc.queryForObject("""
+                    SELECT count(*) FROM casms_core.cruise_cabin cc
+                    JOIN casms_core.cruise c ON c.id = cc.cruise_id
+                    WHERE cc.cabin_type_id = ? AND c.status NOT IN ('COMPLETED', 'CANCELLED')
+                    """, Long.class, id);
+            if (profileRefs > 0 || shipCabinRefs > 0 || cruiseCabinRefs > 0) {
+                throw error(CONFLICT, "CABIN_TYPE_IN_USE", "status",
+                        "Cannot deactivate cabin type while referenced by active model profiles, ship cabins, or active cruises.");
+            }
+        }
         store.changed(store.jdbc.update("""
                 UPDATE casms_core.cabin_type SET name = ?, status = ?, updated_by = ?
                 WHERE id = ? AND revision = ?
@@ -1021,6 +1041,11 @@ class CruisePlanningService {
 
     @Transactional
     CruiseManagerView assignManager(CorePrincipal actor, UUID cruiseId, CruiseManagerInput body) {
+        return assignManager(actor, cruiseId, body, null);
+    }
+
+    @Transactional
+    CruiseManagerView assignManager(CorePrincipal actor, UUID cruiseId, CruiseManagerInput body, Long expectedRevision) {
         required(body);
         String type = (body.assignmentType() == null || body.assignmentType().isBlank())
                 ? "ACTIVITY_SERVICE_MANAGER"
@@ -1028,15 +1053,17 @@ class CruisePlanningService {
         if (!List.of("CRUISE_MANAGER", "ACTIVITY_SERVICE_MANAGER", "STAFF_MANAGER").contains(type)) {
             throw error(BAD_REQUEST);
         }
-        // R2-F05: Assigned CRUISE_MANAGER assigns ASM; OPS hands off CRUISE_MANAGER & assigns STAFF_MANAGER.
+        // R2-F05 + BE-R3-04: Assigned CRUISE_MANAGER hands off ASM; OPS hands off CRUISE_MANAGER & assigns STAFF_MANAGER.
+        // Allow handoff across all active cruise phases (DRAFT, PENDING_APPROVAL, APPROVED, IN_PROGRESS) to avoid account disable/role-change deadlocks.
         if ("ACTIVITY_SERVICE_MANAGER".equals(type)) {
             authorizeCruisePlanningWrite(actor, cruiseId);
         } else {
             store.authorize(actor, OPERATIONS_MANAGER);
         }
-        var cruise = "STAFF_MANAGER".equals(type)
-                ? lockCruiseAndShip(cruiseId)
-                : lockEditableCruise(cruiseId);
+        var cruise = lockCruiseAndShip(cruiseId);
+        if (expectedRevision != null) {
+            store.revision(cruise, expectedRevision);
+        }
         if ("CANCELLED".equals(string(cruise, "status")) || "COMPLETED".equals(string(cruise, "status"))) {
             throw error(CONFLICT);
         }
@@ -2237,9 +2264,15 @@ class CruisePlanningService {
                             .map(ct -> Math.addExact(ct.roomPriceVnd(), Math.multiplyExact((long) ct.minOccupancy(), minPackagePrice)))
                             .min(Long::compareTo).orElse(null);
 
-            SaleState effectiveSaleState = (availCabins == 0 || remainingPax == 0) && rd.saleState() == SaleState.OPEN
+            Integer minAvailCabinOcc = cabinTypes.stream()
+                    .filter(ct -> ct.availableCabins() > 0)
+                    .map(PublicCabinType::minOccupancy)
+                    .min(Integer::compareTo).orElse(null);
+            boolean capacityExhausted = availCabins == 0 || remainingPax == 0
+                    || minAvailCabinOcc == null || remainingPax < minAvailCabinOcc;
+            SaleState effectiveSaleState = capacityExhausted && rd.saleState() == SaleState.OPEN
                     ? SaleState.SOLD_OUT : rd.saleState();
-            boolean sellable = rd.sellable() && availCabins > 0 && remainingPax > 0;
+            boolean sellable = rd.sellable() && !capacityExhausted;
             boolean txReady = rd.transactionReady();
 
             if (saleStateFilter != null && effectiveSaleState != saleStateFilter) continue;
@@ -2369,7 +2402,13 @@ class CruisePlanningService {
                         string(reg, "scope_kind"), string(reg, "title"), string(reg, "body")))
                 .toList();
 
-        SaleState effectiveSaleState = (totalAvail == 0 || remainingPax == 0) && rd.saleState() == SaleState.OPEN
+        Integer minAvailCabinOcc = cabinTypes.stream()
+                .filter(ct -> ct.availableCabins() > 0)
+                .map(PublicCabinType::minOccupancy)
+                .min(Integer::compareTo).orElse(null);
+        boolean capacityExhausted = totalAvail == 0 || remainingPax == 0
+                || minAvailCabinOcc == null || remainingPax < minAvailCabinOcc;
+        SaleState effectiveSaleState = capacityExhausted && rd.saleState() == SaleState.OPEN
                 ? SaleState.SOLD_OUT : rd.saleState();
         return new PublicCruiseDetail(
                 cruiseId, string(r, "code"), string(r, "title"),
@@ -2377,7 +2416,7 @@ class CruisePlanningService {
                 instant(r, "sale_open_at"), instant(r, "sale_close_at"),
                 string(r, "scope_country"), integer(r, "max_passengers"),
                 effectiveSaleState,
-                rd.sellable() && totalAvail > 0 && remainingPax > 0, txReady,
+                rd.sellable() && !capacityExhausted, txReady,
                 itinerary, cabinTypes, packages,
                 durationDays, shipSummary, remainingPax,
                 List.copyOf(shipIncludedBenefits), regulations, true);
@@ -2411,10 +2450,13 @@ class CruisePlanningService {
                   AND COALESCE(cc.room_price_vnd, cp.room_price_vnd) IS NOT NULL
                   AND NOT EXISTS (
                       SELECT 1 FROM casms_core.booking_room br
+                      JOIN casms_core.booking b ON b.id = br.booking_id
                       WHERE br.cruise_cabin_id = cc.id AND br.allocation_status IN ('HELD','CONFIRMED')
+                        AND NOT (b.booking_status = 'PENDING_PAYMENT' AND b.hold_expires_at <= ?)
                   )
                 """);
         params.add(cruiseId);
+        params.add(Timestamp.from(clock.now()));
         if (cabinTypeId != null) {
             sql.append(" AND cc.cabin_type_id = ?");
             params.add(cabinTypeId);
@@ -2539,33 +2581,41 @@ class CruisePlanningService {
     }
 
     private int remainingPassengerCapacity(UUID cruiseId, int maxPassengers) {
+        Timestamp nowTs = Timestamp.from(clock.now());
         long reservedPax = store.jdbc.queryForObject("""
                 SELECT coalesce(sum(passenger_count), 0)
                 FROM casms_core.booking
                 WHERE cruise_id = ? AND booking_status IN ('PENDING_PAYMENT','CONFIRMED')
-                """, Long.class, cruiseId);
+                  AND NOT (booking_status = 'PENDING_PAYMENT' AND hold_expires_at <= ?)
+                """, Long.class, cruiseId, nowTs);
         return (int) Math.max(0L, maxPassengers - reservedPax);
     }
 
     private int countAvailableCabins(UUID cruiseId) {
+        Timestamp nowTs = Timestamp.from(clock.now());
         return store.jdbc.queryForObject("""
                 SELECT count(*) FROM casms_core.cruise_cabin cc
                 WHERE cc.cruise_id = ?
                   AND NOT EXISTS (
                       SELECT 1 FROM casms_core.booking_room br
+                      JOIN casms_core.booking b ON b.id = br.booking_id
                       WHERE br.cruise_cabin_id = cc.id AND br.allocation_status IN ('HELD','CONFIRMED')
+                        AND NOT (b.booking_status = 'PENDING_PAYMENT' AND b.hold_expires_at <= ?)
                   )
-                """, Integer.class, cruiseId);
+                """, Integer.class, cruiseId, nowTs);
     }
 
     private Map<UUID, Integer> loadReservedCabinsByType(UUID cruiseId) {
+        Timestamp nowTs = Timestamp.from(clock.now());
         Map<UUID, Integer> map = new LinkedHashMap<>();
         for (var row : store.jdbc.queryForList("""
-                SELECT cabin_type_id, count(*) AS cnt
-                FROM casms_core.booking_room
-                WHERE cruise_id = ? AND allocation_status IN ('HELD','CONFIRMED')
-                GROUP BY cabin_type_id
-                """, cruiseId)) {
+                SELECT br.cabin_type_id, count(*) AS cnt
+                FROM casms_core.booking_room br
+                JOIN casms_core.booking b ON b.id = br.booking_id
+                WHERE br.cruise_id = ? AND br.allocation_status IN ('HELD','CONFIRMED')
+                  AND NOT (b.booking_status = 'PENDING_PAYMENT' AND b.hold_expires_at <= ?)
+                GROUP BY br.cabin_type_id
+                """, cruiseId, nowTs)) {
             map.put(uuid(row, "cabin_type_id"), ((Number) row.get("cnt")).intValue());
         }
         return map;
@@ -3477,7 +3527,9 @@ class CruisePlanningService {
                         r.get("actual_vnd") == null ? null : ((Number) r.get("actual_vnd")).longValue(),
                         string(r, "derived_source"),
                         string(r, "verification_status"),
-                        r.get("revision") == null ? null : ((Number) r.get("revision")).longValue())).toList();
+                        r.get("revision") == null ? null : ((Number) r.get("revision")).longValue(),
+                        string(r, "return_reason"),
+                        instant(r, "returned_at"))).toList();
     }
 
     private ShipInspectionView requireInspection(UUID cruiseId) {

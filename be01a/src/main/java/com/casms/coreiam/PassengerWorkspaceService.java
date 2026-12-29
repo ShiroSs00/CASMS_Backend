@@ -7,6 +7,7 @@ import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -71,8 +72,8 @@ class PassengerWorkspaceService {
                     t.cruiseStatus(), t.departureAt(), t.returnAt(), t.shipName(), t.modelVersionId(),
                     isParticipant, t.isBooker(), t.myCabinCode(), entCnt, qrEligible, t.managedCompanions().size());
 
-            // P04.2-02: Only cruises actually IN_PROGRESS are currentTrip (never guessed from clock!)
-            if ("IN_PROGRESS".equals(t.cruiseStatus()) && isParticipant) {
+            // P04.2-02 + BE-R3-08: Include IN_PROGRESS trips for both direct participants and guardian bookers of managed companions
+            if ("IN_PROGRESS".equals(t.cruiseStatus()) && (isParticipant || !t.managedCompanions().isEmpty())) {
                 inProgressTrips.add(card);
             } else if ("APPROVED".equals(t.cruiseStatus())) {
                 upcomingTrips.add(card);
@@ -87,8 +88,11 @@ class PassengerWorkspaceService {
         PassengerHomeTripCard nearestUpcoming = upcomingTrips.isEmpty() ? null : upcomingTrips.getFirst();
 
         Integer pendingClaims = jdbc.queryForObject("""
-                SELECT count(*) FROM casms_core.booking_passenger_account_link
-                WHERE linked_user_id = ? AND link_status = 'PENDING_VERIFICATION'
+                SELECT count(*) FROM casms_core.booking_passenger_account_link l
+                JOIN casms_core.booking b ON b.id = l.booking_id
+                JOIN casms_core.cruise c ON c.id = b.cruise_id
+                WHERE l.linked_user_id = ? AND l.link_status = 'PENDING_VERIFICATION'
+                  AND b.booking_status = 'CONFIRMED' AND c.status <> 'CANCELLED'
                 """, Integer.class, actor.id());
 
         return new PassengerHomeView(
@@ -209,7 +213,7 @@ class PassengerWorkspaceService {
                   ON sa.model_area_id = sma.id AND sa.ship_id = ?
                 WHERE sma.model_version_id = ?
                   AND UPPER(COALESCE(sma.area_type, '')) NOT IN ('TECH', 'TECHNICAL', 'CREW', 'CREW_ONLY', 'STAFF_ONLY', 'RESTRICTED')
-                  AND UPPER(COALESCE(sma.code, '')) <> 'TECH'
+                  AND UPPER(COALESCE(sma.code, '')) NOT LIKE 'TECH%'
                   AND UPPER(COALESCE(sma.code, '')) NOT LIKE '%BRIDGE%'
                   AND LOWER(COALESCE(sma.name, '')) NOT LIKE '%không cho khách%'
                   AND LOWER(COALESCE(sma.name, '')) NOT LIKE '%wheelhouse%'
@@ -235,11 +239,12 @@ class PassengerWorkspaceService {
         if (ctx.myBookingPassengerId() != null) {
             cabinMarkers.add(new ShipMapCabinMarker(
                     ctx.myBookingPassengerId(), ctx.myFullName(), ctx.myCabinCode(),
-                    ctx.myCabinTypeName(), ctx.myDeckCode(), false));
+                    ctx.myCabinTypeName(), ctx.myDeckCode(), false, ctx.myModelCabinCode()));
         }
         if (ctx.isBooker()) {
             var childCabins = jdbc.queryForList("""
-                    SELECT bp.id, bp.full_name, br.cabin_code_snapshot, br.cabin_type_name_snapshot, sc.deck_code
+                    SELECT bp.id, bp.full_name, br.cabin_code_snapshot, br.cabin_type_name_snapshot,
+                           sc.deck_code, sc.model_cabin_code
                     FROM casms_core.booking_passenger_account_link l
                     JOIN casms_core.booking_passenger bp ON bp.id = l.booking_passenger_id
                     JOIN casms_core.booking_room br ON br.id = bp.booking_room_id
@@ -252,7 +257,8 @@ class PassengerWorkspaceService {
             for (var cc : childCabins) {
                 cabinMarkers.add(new ShipMapCabinMarker(
                         uuid(cc, "id"), string(cc, "full_name"), string(cc, "cabin_code_snapshot"),
-                        string(cc, "cabin_type_name_snapshot"), string(cc, "deck_code"), true));
+                        string(cc, "cabin_type_name_snapshot"), string(cc, "deck_code"), true,
+                        string(cc, "model_cabin_code")));
             }
         }
 
@@ -348,7 +354,7 @@ class PassengerWorkspaceService {
             UUID shipId, String shipCode, String shipName, int shipCapacity, UUID modelVersionId,
             String packageName,
             UUID myBookingPassengerId, String myFullName, String myPassengerStatus, String myCheckinStatus,
-            String myCabinCode, String myCabinTypeName, String myDeckCode) {}
+            String myCabinCode, String myCabinTypeName, String myDeckCode, String myModelCabinCode) {}
 
     private TripContext authorizeAndLoadTripContext(CorePrincipal actor, UUID bookingId) {
         var bRows = jdbc.queryForList("""
@@ -370,7 +376,7 @@ class PassengerWorkspaceService {
         boolean isBooker = actor.id().equals(uuid(b, "booker_user_id"));
         var linkRows = jdbc.queryForList("""
                 SELECT l.booking_passenger_id, bp.full_name, bp.passenger_status, bp.checkin_status,
-                       br.cabin_code_snapshot, br.cabin_type_name_snapshot, sc.deck_code
+                       br.cabin_code_snapshot, br.cabin_type_name_snapshot, sc.deck_code, sc.model_cabin_code
                 FROM casms_core.booking_passenger_account_link l
                 JOIN casms_core.booking_passenger bp ON bp.id = l.booking_passenger_id
                 JOIN casms_core.booking_room br ON br.id = bp.booking_room_id
@@ -396,7 +402,8 @@ class PassengerWorkspaceService {
                 myPaxId == null ? null : string(linkRows.getFirst(), "checkin_status"),
                 myPaxId == null ? null : string(linkRows.getFirst(), "cabin_code_snapshot"),
                 myPaxId == null ? null : string(linkRows.getFirst(), "cabin_type_name_snapshot"),
-                myPaxId == null ? null : string(linkRows.getFirst(), "deck_code"));
+                myPaxId == null ? null : string(linkRows.getFirst(), "deck_code"),
+                myPaxId == null ? null : string(linkRows.getFirst(), "model_cabin_code"));
     }
 
     private Instant queryLifecycleTimestamp(UUID cruiseId, String toStatus) {
@@ -450,7 +457,9 @@ class PassengerWorkspaceService {
             }
             Instant effArr = actArr != null ? actArr : (estArr != null ? estArr : plannedArr);
             Instant effDep = actDep != null ? actDep : (estDep != null ? estDep : plannedDep);
-            int delayMin = (int) java.time.Duration.between(plannedArr, effArr).toMinutes();
+            int arrDelay = (int) java.time.Duration.between(plannedArr, effArr).toMinutes();
+            int depDelay = (int) java.time.Duration.between(plannedDep, effDep).toMinutes();
+            int delayMin = Math.max(arrDelay, depDelay);
             String actualStatus = (actArr != null || actDep != null) ? "RECORDED" : "NOT_RECORDED";
             String timingStatus;
             if (actArr != null || actDep != null) {
@@ -490,6 +499,14 @@ class PassengerWorkspaceService {
     private List<TripEntitlementDetail> loadPersonalEntitlements(UUID paxId,
                                                                  Map<UUID, List<TripOfferingWindowView>> windows,
                                                                  Instant now) {
+        Set<UUID> usedOfferingIds = new HashSet<>();
+        for (var u : jdbc.queryForList("""
+                SELECT DISTINCT cruise_offering_id
+                FROM casms_core.service_usage_event
+                WHERE booking_passenger_id = ? AND reversed = false
+                """, paxId)) {
+            usedOfferingIds.add(uuid(u, "cruise_offering_id"));
+        }
         return jdbc.queryForList("""
                 SELECT pe.id, pe.cruise_offering_id, pe.entitlement_source, pe.status, pe.valid_from, pe.valid_to,
                        co.offering_name, co.source_kind, co.benefit_category_snapshot, co.description_snapshot,
@@ -506,13 +523,25 @@ class PassengerWorkspaceService {
             var wins = windows.getOrDefault(coId, List.of());
             boolean currentlyScheduled = wins.stream()
                     .anyMatch(w -> !now.isBefore(w.startsAt()) && now.isBefore(w.endsAt()));
+            String entStatus = string(r, "status");
+            Instant validTo = instant(r, "valid_to");
+            String usageState;
+            if (!"ACTIVE".equals(entStatus)) {
+                usageState = "REVOKED";
+            } else if (usedOfferingIds.contains(coId)) {
+                usageState = "USED";
+            } else if (validTo != null && !now.isBefore(validTo)) {
+                usageState = "EXPIRED";
+            } else {
+                usageState = "HAS_ENTITLEMENT";
+            }
             return new TripEntitlementDetail(
                     uuid(r, "id"), coId, cat, string(r, "offering_name"),
                     string(r, "description_snapshot"), string(r, "entitlement_source"),
-                    string(r, "status"), instant(r, "valid_from"), instant(r, "valid_to"),
+                    entStatus, instant(r, "valid_from"), validTo,
                     string(r, "location_summary_snapshot"), string(r, "deck_code_snapshot"),
                     uuid(r, "model_area_id_snapshot"), string(r, "usage_conditions_snapshot"),
-                    "HAS_ENTITLEMENT", currentlyScheduled, wins);
+                    usageState, currentlyScheduled, wins);
         }).toList();
     }
 

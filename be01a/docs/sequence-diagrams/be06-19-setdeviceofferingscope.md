@@ -8,6 +8,7 @@ sequenceDiagram
     participant TripOperationsApi
     participant TripOperationsService
     participant DB as PostgreSQL
+    Client->>TripOperationsApi: GET /api/ships/{shipId}/pos-devices/{deviceId}/offering-scope
     Client->>TripOperationsApi: PUT /api/ships/{shipId}/pos-devices/{deviceId}/offering-scope
     TripOperationsApi->>TripOperationsService: authorize + validate
     TripOperationsService->>DB: atomic query/write
