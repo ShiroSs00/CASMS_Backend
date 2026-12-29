@@ -7,6 +7,7 @@ import java.nio.charset.StandardCharsets;
 import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
@@ -267,7 +268,7 @@ class OfflineSyncService {
             throw error(UNAUTHORIZED);
         }
 
-        Instant now = clock.now();
+        Instant now = clock.now().truncatedTo(ChronoUnit.MICROS);
         Instant depAt = instant(cruise, "departure_at");
         Instant retAt = instant(cruise, "return_at");
         int maxHours = maxCaptureDays * 24;
@@ -284,6 +285,7 @@ class OfflineSyncService {
             captureValidUntil = voyageEndBuffer.isAfter(minValid) ? voyageEndBuffer : minValid;
             if (captureValidUntil.isAfter(maxValid)) captureValidUntil = maxValid;
         }
+        captureValidUntil = captureValidUntil.truncatedTo(ChronoUnit.MICROS);
         Instant uploadValidUntil = captureValidUntil.plus(Duration.ofDays(uploadGraceDays));
 
         long nextVer = computeNextSnapshotVersion(cruiseId, actorType, deviceId, actorUserId);
