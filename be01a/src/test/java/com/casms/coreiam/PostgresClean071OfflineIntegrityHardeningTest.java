@@ -419,6 +419,106 @@ class PostgresClean071OfflineIntegrityHardeningTest {
         assertThat(reprocessed.path("domainEntityId").asText()).isNotBlank();
     }
 
+    @Test
+    void qaR2Fix01_offlineSnapshotNanosecondClockRoundtripsCleanlyOnPg17() throws Exception {
+        // Deterministic non-microsecond nanosecond clock reproducing BUG-BE-001 (PG17 TIMESTAMPTZ 6-digit microsecond truncation)
+        VoyageFixture fx = seedVoyage(true, false);
+        var pax = createPaidCheckedInPassenger(fx, "Tran Van Binh", "0908222333");
+
+        clock.setFixed(Instant.parse("2027-08-10T02:00:00Z"));
+        String pos1Tok = expect("POST", "/api/ships/" + fx.shipId() + "/pos-devices/" + fx.pos1Id() + "/credentials",
+                fx.sm(), Map.of("ttlHours", 720), 201).path("deviceToken").asText();
+        long rev = expect("GET", "/api/cruises/" + fx.cruiseId(), fx.ops(), null, 200).path("revision").asLong();
+        expect("POST", "/api/cruises/" + fx.cruiseId() + "/start", fx.ops(),
+                Map.of("revision", rev, "note", "depart nano test"), 200);
+
+        // 1. Human session (OPERATIONS_MANAGER) with 9-digit nanos (.184771855Z -> canonical .184771Z)
+        clock.setFixed(Instant.parse("2027-08-10T02:16:55.184771855Z"));
+        var humanSess = expect("POST", "/api/offline/sessions", fx.ops(),
+                Map.of("cruiseId", fx.cruiseId().toString()), 201);
+        String humanSessTok = humanSess.path("sessionToken").asText();
+        assertThat(humanSess.path("captureValidFrom").asText()).isEqualTo("2027-08-10T02:16:55.184771Z");
+
+        var humanSnap1 = expectWithHeader("GET", "/api/offline/snapshots/current", fx.ops(),
+                Map.of("X-Offline-Session-Token", humanSessTok), null, 200);
+        var humanSnap2 = expectWithHeader("GET", "/api/offline/snapshots/current", fx.ops(),
+                Map.of("X-Offline-Session-Token", humanSessTok), null, 200);
+        assertThat(humanSnap1.path("issuedAt").asText()).isEqualTo("2027-08-10T02:16:55.184771Z");
+        assertThat(humanSnap1.path("captureValidFrom").asText()).isEqualTo("2027-08-10T02:16:55.184771Z");
+        assertThat(humanSnap1.path("serverSignature").asText()).isEqualTo(humanSnap2.path("serverSignature").asText());
+        assertThat(humanSnap1.path("payloadChecksum").asText()).isEqualTo(humanSnap2.path("payloadChecksum").asText());
+        assertThat(humanSnap1.path("signatureAlgorithm").asText()).isEqualTo("Ed25519");
+
+        // Verify canonical envelope against stored PG17 row
+        UUID humanSnapId = UUID.fromString(humanSnap1.path("snapshotId").asText());
+        Map<String, Object> dbSnap = jdbc.queryForMap(
+                "SELECT issued_at, capture_valid_from, capture_valid_until, payload_checksum FROM casms_core.offline_operational_snapshot WHERE id = ?",
+                humanSnapId);
+        assertThat(((Timestamp) dbSnap.get("issued_at")).toInstant()).isEqualTo(Instant.parse("2027-08-10T02:16:55.184771Z"));
+        assertThat(((Timestamp) dbSnap.get("capture_valid_from")).toInstant()).isEqualTo(Instant.parse("2027-08-10T02:16:55.184771Z"));
+        assertThat(dbSnap.get("payload_checksum")).isEqualTo(humanSnap1.path("payloadChecksum").asText());
+
+        // 2. POS device session with non-microsecond nanos (.987654321Z -> .987654Z) + real sync-batch + idempotent replay
+        clock.setFixed(Instant.parse("2027-08-10T02:20:45.987654321Z"));
+        var posSess = expectWithHeader("POST", "/api/offline/sessions", null, Map.of("X-Pos-Device-Token", pos1Tok),
+                Map.of("cruiseId", fx.cruiseId().toString()), 201);
+        String posSessTok = posSess.path("sessionToken").asText();
+        assertThat(posSess.path("captureValidFrom").asText()).isEqualTo("2027-08-10T02:20:45.987654Z");
+
+        var posSnap = expectWithHeader("GET", "/api/offline/snapshots/current", null,
+                Map.of("X-Pos-Device-Token", pos1Tok, "X-Offline-Session-Token", posSessTok), null, 200);
+        assertThat(posSnap.path("issuedAt").asText()).isEqualTo("2027-08-10T02:20:45.987654Z");
+        assertThat(posSnap.path("actorType").asText()).isEqualTo("DEVICE");
+
+        // Wrong-scope check: human actor cannot read device session snapshot
+        assertThat(sendRaw("GET", "/api/offline/snapshots/current", fx.ops(),
+                Map.of("X-Offline-Session-Token", posSessTok), null).statusCode()).isIn(401, 403);
+
+        // Sync a valid POS usage event from the real snapshot, then replay it -> idempotent (no duplicate DB rows)
+        clock.setFixed(Instant.parse("2027-08-10T03:00:00Z"));
+        UUID clientEventId = UUID.randomUUID();
+        Map<String, Object> batchBody = Map.of(
+                "sessionToken", posSessTok,
+                "events", List.of(usageEnv(clientEventId, "2027-08-10T02:30:00Z",
+                        fx.barOfferingId(), pax.qrToken(), fx.drinkProductId(), 1, "nano-roundtrip-usage")));
+        var sync1 = expectWithHeader("POST", "/api/offline/sync-batch", null,
+                Map.of("X-Pos-Device-Token", pos1Tok), batchBody, 200);
+        assertThat(sync1.path("accepted").asInt()).isEqualTo(1);
+        long usageRowsAfter1 = jdbc.queryForObject(
+                "SELECT count(*) FROM casms_core.service_usage_event WHERE cruise_id = ?", Long.class, fx.cruiseId());
+        assertThat(usageRowsAfter1).isEqualTo(1L);
+
+        var sync2 = expectWithHeader("POST", "/api/offline/sync-batch", null,
+                Map.of("X-Pos-Device-Token", pos1Tok), batchBody, 200);
+        assertThat(sync2.path("duplicate").asInt()).isEqualTo(1);
+        long usageRowsAfter2 = jdbc.queryForObject(
+                "SELECT count(*) FROM casms_core.service_usage_event WHERE cruise_id = ?", Long.class, fx.cruiseId());
+        assertThat(usageRowsAfter2).isEqualTo(1L);
+
+        // Cryptographic Ed25519 verification of canonical microsecond envelope + tampered envelope rejection + invalid token 401
+        var pubKeyJson = expect("GET", "/api/offline/snapshots/public-key", fx.ops(), null, 200);
+        String humanEnvelope = OfflineSyncService.snapshotSigningEnvelope(
+                humanSnapId, fx.cruiseId(), fx.shipId(), "HUMAN", null, fx.ops().id(), null,
+                humanSnap1.path("snapshotVersion").asLong(),
+                Instant.parse(humanSnap1.path("issuedAt").asText()),
+                Instant.parse(humanSnap1.path("captureValidFrom").asText()),
+                Instant.parse(humanSnap1.path("captureValidUntil").asText()),
+                humanSnap1.path("payloadChecksum").asText(),
+                humanSnap1.path("signingKeyId").asText());
+        PublicKey pubKey = KeyFactory.getInstance("Ed25519").generatePublic(
+                new X509EncodedKeySpec(Base64.getDecoder().decode(pubKeyJson.path("publicKeyBase64").asText())));
+        Signature okSig = Signature.getInstance("Ed25519");
+        okSig.initVerify(pubKey);
+        okSig.update(humanEnvelope.getBytes(StandardCharsets.UTF_8));
+        assertThat(okSig.verify(Base64.getDecoder().decode(humanSnap1.path("serverSignature").asText()))).isTrue();
+        Signature badSig = Signature.getInstance("Ed25519");
+        badSig.initVerify(pubKey);
+        badSig.update((humanEnvelope + "TAMPERED").getBytes(StandardCharsets.UTF_8));
+        assertThat(badSig.verify(Base64.getDecoder().decode(humanSnap1.path("serverSignature").asText()))).isFalse();
+        assertThat(sendRaw("GET", "/api/offline/snapshots/current", fx.ops(),
+                Map.of("X-Offline-Session-Token", "OFF-invalid-token"), null).statusCode()).isEqualTo(401);
+    }
+
     // =========================================================================
     // Fixture & HTTP Helpers
     // =========================================================================
