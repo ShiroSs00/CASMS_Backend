@@ -91,7 +91,7 @@ EOF
   sha="$(sha256sum "${case_dir}/baselines/CASMS_DATA03_V47_HF03_FINAL.dump" | awk '{print $1}')"
   printf '%s  CASMS_DATA03_V47_HF03_FINAL.dump\n' "$sha" > "${case_dir}/app/scripts/DATA03_V47_HF03_RELEASE_MANIFEST.sha256"
 
-  # State tracking file for mock docke
+  # State tracking file for mock docker
   printf '0\n' > "${case_dir}/compose_up_count"
   printf 'casms_be01a_demo\n' > "${case_dir}/active_container_db"
 
@@ -750,7 +750,7 @@ c_t32() { grep -q 'Public cruise UUID set mismatch (api=1, db=0)' "$2" && c_roll
 run_case T32 "Empty DB public UUID set vs non-empty API fails parity & rolls back" NZ s_t32 c_t32
 unset MOCK_UUID_EMPTY_DB
 
-# T33: Audit & Backup SSM documents enforce docker inspect --type containe
+# T33: Audit & Backup SSM documents enforce docker inspect --type container
 if grep -q 'docker inspect --type container' "${REPO_ROOT}/infra/aws-ssm/CASMS-FleetReadOnlyAudit.json" && \
    grep -q 'docker inspect --type container' "${REPO_ROOT}/infra/aws-ssm/CASMS-BackupDemoDbOnly.json"; then
   PASS_CNT=$((PASS_CNT + 1))
@@ -900,7 +900,7 @@ else
   echo "[FAIL] T39: prepare-demo-cutover rollback failed (rc=${T39_RC}, before=${T39_BEFORE_SHA}, after=${T39_AFTER_SHA})"
 fi
 
-# T40: Workflow & SSM document static contract for prepare-demo-cutove
+# T40: Workflow & SSM document static contract for prepare-demo-cutover
 if grep -q 'prepare-demo-cutover' "${REPO_ROOT}/.github/workflows/provision-clean-core-demo.yml" && \
    grep -q 'PREPARE_DEMO_CUTOVER' "${REPO_ROOT}/.github/workflows/provision-clean-core-demo.yml" && \
    grep -q 'maintenance_ack' "${REPO_ROOT}/.github/workflows/provision-clean-core-demo.yml" && \

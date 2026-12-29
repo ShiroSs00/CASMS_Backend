@@ -202,7 +202,7 @@ fi
 SUPER_SECDEF="$(run_psql "
 SELECT count(*) FROM pg_proc p
 JOIN pg_namespace n ON n.oid = p.pronamespace
-JOIN pg_roles r ON r.oid = p.proowne
+JOIN pg_roles r ON r.oid = p.proowner
 WHERE n.nspname = 'casms_core' AND p.prosecdef = true AND r.rolsuper = true;
 ")"
 if [ "$SUPER_SECDEF" != "0" ]; then
