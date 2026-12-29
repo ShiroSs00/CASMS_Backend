@@ -2192,6 +2192,7 @@ class CruisePlanningService {
                         || CatalogStore.foldVietnamese(shipName).contains(normQ)
                         || ports.stream().anyMatch(p -> CatalogStore.foldVietnamese(p.portCode()).contains(normQ)
                                 || CatalogStore.foldVietnamese(p.portName()).contains(normQ))
+                        || matchesRegionalPortAlias(ports, normQ)
                         || matchesCruiseDestinationOrLocation(cid, normQ);
                 if (!matchText) continue;
             }
@@ -2454,6 +2455,40 @@ class CruisePlanningService {
         for (var l : locRows) {
             if (CatalogStore.foldVietnamese(string(l, "location_summary_snapshot")).contains(foldedQ)) {
                 return true;
+            }
+        }
+        return false;
+    }
+
+    private static final List<Map.Entry<List<String>, List<String>>> REGIONAL_PORT_ALIASES = List.of(
+            Map.entry(List.of("ha long", "vinh ha long", "quang ninh"),
+                    List.of("vnhlg", "vntch", "f1-hl-", "tuan chau", "ti top", "bai chay", "hon gai", "lan ha", "trinh nu", "sang toi", "viet hai")),
+            Map.entry(List.of("con dao", "ba ria"),
+                    List.of("vncdo", "f1-cd-", "ben dam", "hon cau", "con dao")),
+            Map.entry(List.of("nha trang", "khanh hoa"),
+                    List.of("vnnha", "f1-nt-", "cau da", "hon tam", "nha trang")),
+            Map.entry(List.of("da nang"),
+                    List.of("vndad", "f1-dn-", "tien sa", "da nang")),
+            Map.entry(List.of("cat ba", "hai phong"),
+                    List.of("vncba", "f1-cb-", "cat ba", "hai phong")),
+            Map.entry(List.of("phu quoc", "kien giang"),
+                    List.of("vnpqc", "f1-pq-", "an thoi", "phu quoc"))
+    );
+
+    static boolean matchesRegionalPortAlias(List<PublicPortCall> ports, String foldedQ) {
+        if (foldedQ == null || foldedQ.length() < 4 || ports == null || ports.isEmpty()) {
+            return false;
+        }
+        for (var entry : REGIONAL_PORT_ALIASES) {
+            boolean queryMatchesRegion = entry.getKey().stream()
+                    .anyMatch(alias -> foldedQ.contains(alias) || alias.contains(foldedQ));
+            if (!queryMatchesRegion) continue;
+            for (var p : ports) {
+                String pCode = CatalogStore.foldVietnamese(p.portCode());
+                String pName = CatalogStore.foldVietnamese(p.portName());
+                if (entry.getValue().stream().anyMatch(tok -> pCode.contains(tok) || pName.contains(tok))) {
+                    return true;
+                }
             }
         }
         return false;
@@ -2930,7 +2965,8 @@ class CruisePlanningService {
             checks.add(new ReadinessGroupCheck("DEPARTURE_INSPECTION", departureReady ? "PASS" : "WARNING", 0, departureReady ? 0 : 1, 0));
         }
 
-        boolean planningReady = blockers.isEmpty();
+        boolean isTerminalClosed = status == CruiseStatus.CANCELLED || status == CruiseStatus.COMPLETED;
+        boolean planningReady = !isTerminalClosed && blockers.isEmpty();
         boolean approvalReady = planningReady;
 
         SaleState saleState;

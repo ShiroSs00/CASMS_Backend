@@ -208,6 +208,9 @@ class PassengerWorkspaceService {
                 LEFT JOIN casms_core.ship_area sa
                   ON sa.model_area_id = sma.id AND sa.ship_id = ?
                 WHERE sma.model_version_id = ?
+                  AND UPPER(COALESCE(sma.area_type, '')) NOT IN ('TECH', 'TECHNICAL', 'CREW', 'CREW_ONLY', 'STAFF_ONLY', 'RESTRICTED')
+                  AND UPPER(COALESCE(sma.code, '')) <> 'TECH'
+                  AND LOWER(COALESCE(sma.name, '')) NOT LIKE '%không cho khách%'
                 ORDER BY sma.deck_code, sma.code
                 """, ctx.shipId(), ctx.modelVersionId());
 
