@@ -20,6 +20,7 @@ sequenceDiagram
     FIN->>API: GET /api/internal/finance/bank-transactions/{id}
     FIN->>API: GET /api/internal/finance/reconciliations (canonical unallocated/overpayment/underpayment drill-down)
     FIN->>API: GET /api/internal/finance/reconciliations/{id}
+    FIN->>API: POST /api/internal/finance/reconciliations/{id}/resolve (FINANCE_OFFICER closes OPEN -> RESOLVED with refund confirmation)
     FIN->>API: GET /api/internal/finance/dashboard?from=&to=&dateBasis=&cruiseId=&shipId=&status=
     API->>SVC: financeDashboard() (verified_bank_transaction + inclusive [from, to+1d) + completed subtotal)
     API-->>FIN: 200 OK (FinanceDashboardView)

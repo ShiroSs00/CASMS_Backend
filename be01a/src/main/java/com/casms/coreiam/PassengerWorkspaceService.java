@@ -210,7 +210,9 @@ class PassengerWorkspaceService {
                 WHERE sma.model_version_id = ?
                   AND UPPER(COALESCE(sma.area_type, '')) NOT IN ('TECH', 'TECHNICAL', 'CREW', 'CREW_ONLY', 'STAFF_ONLY', 'RESTRICTED')
                   AND UPPER(COALESCE(sma.code, '')) <> 'TECH'
+                  AND UPPER(COALESCE(sma.code, '')) NOT LIKE '%BRIDGE%'
                   AND LOWER(COALESCE(sma.name, '')) NOT LIKE '%không cho khách%'
+                  AND LOWER(COALESCE(sma.name, '')) NOT LIKE '%wheelhouse%'
                 ORDER BY sma.deck_code, sma.code
                 """, ctx.shipId(), ctx.modelVersionId());
 

@@ -385,7 +385,8 @@ class PostgresClean06FinanceSettlementTest {
         JsonNode txDetail = expect("GET", "/api/internal/finance/bank-transactions/" + g.bankTxId(), g.fin1(), null, 200);
         assertThat(txDetail.path("id").asText()).isEqualTo(g.bankTxId().toString());
         JsonNode ovpDetail = expect("GET", "/api/internal/finance/reconciliations/" + g.overpaidReconId(), g.fin1(), null, 200);
-        assertThat(ovpDetail.path("unallocatedAmountVnd").asLong()).isEqualTo(2_000_000L);
+        // BE-W2-01: Without a verified_bank_transaction for the booking, full received cash (20,000,000 VND) is unallocated
+        assertThat(ovpDetail.path("unallocatedAmountVnd").asLong()).isEqualTo(20_000_000L);
 
         // 5. Settlement Generation -> Pre-finalize Adjustment -> Finalize -> Reject Post-finalize Adjustment!
         JsonNode readyAfter = expect("GET", "/api/internal/finance/cruises/" + g.cruiseId() + "/settlement-readiness", g.fin1(), null, 200);
