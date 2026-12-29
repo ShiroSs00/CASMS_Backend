@@ -8,6 +8,7 @@
       "default": "preflight",
       "allowedValues": [
         "preflight",
+        "prepare-demo-cutover",
         "init",
         "resume",
         "stage-candidate",
@@ -67,6 +68,9 @@
           "case \"${MODE}\" in",
           "  preflight|verify)",
           "    sudo -u ubuntu env CASMS_CHECKPOINT_DIR=\"${CHECKPOINT_DIR}\" bash \"${APP_DIR}/scripts/provision-clean-core.sh\" --mode=\"${MODE}\" --dump-file=\"${DUMP_FILE}\"",
+          "    ;;",
+          "  prepare-demo-cutover)",
+          "    sudo -u ubuntu env CASMS_CHECKPOINT_DIR=\"${CHECKPOINT_DIR}\" CASMS_PRE_CUTOVER_BACKUP_DIR='/var/backups/casms/pre-cutover' CASMS_PROVISION_TARGET_ENV=demo CASMS_PROVISION_CONFIRMATION=PREPARE_DEMO_CUTOVER CASMS_MAINTENANCE_ACKNOWLEDGED=YES bash \"${APP_DIR}/scripts/provision-clean-core.sh\" --mode=prepare-demo-cutover --dump-file=\"${DUMP_FILE}\" --manifest=\"${MANIFEST_FILE}\"",
           "    ;;",
           "  stage-candidate)",
           "    sudo -u ubuntu env CASMS_CHECKPOINT_DIR=\"${CHECKPOINT_DIR}\" CASMS_PROVISION_TARGET_ENV=demo CASMS_PROVISION_CONFIRMATION=PROVISION_CLEAN_CORE_DEMO bash \"${APP_DIR}/scripts/provision-clean-core.sh\" --mode=stage-candidate --dump-file=\"${DUMP_FILE}\" --manifest=\"${MANIFEST_FILE}\"",
