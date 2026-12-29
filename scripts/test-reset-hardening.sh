@@ -144,6 +144,12 @@ case "$cmd" in
         *State.Running*) echo "true" ;;
         *State.Health*) echo "healthy" ;;
         *Config.Image*) echo "casms-be01a:test" ;;
+        *Config.Env*)
+          cur_db="$(cat "${STATE_DIR}/active_container_db")"
+          sepay_v="$(grep -E '^COREIAM_SEPAY_ENABLED=' "$ENV_FILE" | head -n1 | cut -d= -f2 || echo false)"
+          notif_v="$(grep -E '^COREIAM_NOTIFICATIONS_MODE=' "$ENV_FILE" | head -n1 | cut -d= -f2 || echo FAIL_CLOSED)"
+          printf 'COREIAM_DATABASE_NAME=%s\nCOREIAM_JDBC_URL=jdbc:postgresql://casms-db:5432/%s\nCOREIAM_SEPAY_ENABLED=%s\nCOREIAM_NOTIFICATIONS_MODE=%s\n' "$cur_db" "$cur_db" "$sepay_v" "$notif_v"
+          ;;
         *) echo "ok" ;;
       esac
       exit 0
@@ -279,6 +285,14 @@ JSON
         read_env_db
         exit 0
       fi
+      if [[ "$joined" == *"hold_expires_at > now()"* ]]; then
+        echo "${MOCK_OPEN_HOLDS:-0}"
+        exit 0
+      fi
+      if [[ "$joined" == *"casms_core.payment_instruction"* ]]; then
+        echo "${MOCK_OPEN_PENDING_PI:-0}"
+        exit 0
+      fi
       if [[ "$joined" == *"flyway_schema_history"* ]]; then
         echo "0"
         exit 0
@@ -343,12 +357,29 @@ STATE_DIR="${MOCK_STATE_DIR}"
 joined="$*"
 cnt="$(cat "${STATE_DIR}/compose_up_count")"
 if [[ "$joined" == *"/api/public/cruises"* ]]; then
+  out_f=""
+  write_code=0
+  args=("$@")
+  for ((i=0; i<${#args[@]}; i++)); do
+    if [ "${args[$i]}" = "-o" ] && [ $((i+1)) -lt ${#args[@]} ]; then
+      out_f="${args[$((i+1))]}"
+    elif [ "${args[$i]}" = "-w" ]; then
+      write_code=1
+    fi
+  done
+  body='[{"id":"c1","code":"OV-1","saleState":"OPEN","sellable":true,"transactionReady":false}]'
   if [ "$cnt" -eq 1 ] && [ "${MOCK_UNHEALTHY_CATALOG:-0}" = "1" ]; then
     # HTTP 200 but transactionReady=true (must fail health gate!)
-    printf '[{"id":"c1","code":"OV-1","saleState":"OPEN","sellable":true,"transactionReady":true}]\n'
-    exit 0
+    body='[{"id":"c1","code":"OV-1","saleState":"OPEN","sellable":true,"transactionReady":true}]'
+  elif [ "${MOCK_SEPAY_PUBLIC_TX_READY:-0}" = "1" ]; then
+    body='[{"id":"c1","code":"OV-1","saleState":"OPEN","sellable":true,"transactionReady":true}]'
   fi
-  printf '[{"id":"c1","code":"OV-1","saleState":"OPEN","sellable":true,"transactionReady":false}]\n'
+  if [ -n "$out_f" ]; then
+    printf '%s\n' "$body" > "$out_f"
+    if [ "$write_code" -eq 1 ]; then printf '%s' "${MOCK_PUBLIC_HTTP_CODE:-200}"; fi
+  else
+    printf '%s\n' "$body"
+  fi
   exit 0
 fi
 if [[ "$joined" == *"/api/auth/login"* ]]; then
@@ -957,6 +988,168 @@ c_t43() {
   grep -q 'Verifying post-boot runtime Flyway V48' "$2"
 }
 run_case T43 "reset-demo-data.sh verifies pre-boot V47 baseline & dynamic post-boot V48 schema" 0 s_t43 c_t43
+
+# ==============================================================================
+# DATA-08: enable-demo-sepay regression tests (T44..T50)
+# ==============================================================================
+ACTIVE_V48_DB="casms_be01a_data03_demo_20261229_072503"
+
+seed_sepay_env() {
+  local f="$1"
+  local db="${2:-${ACTIVE_V48_DB}}"
+  write_valid_env "$f" "$db"
+  cat >> "$f" <<'EOF'
+COREIAM_SEPAY_API_KEY=sepay_test_api_key_redacted_32bytes
+COREIAM_SEPAY_BANK_NAME=MBBank
+COREIAM_SEPAY_ACCOUNT_NUMBER=0123456789
+COREIAM_SEPAY_ACCOUNT_NAME=CONG TY OCEVIE DEMO
+EOF
+}
+
+run_enable_sepay() {
+  local d="$1"; local log="$2"
+  local bp="${d}/bin"
+  if command -v cygpath >/dev/null 2>&1; then bp="$(cygpath -u "$bp")"; fi
+  (
+    export PATH="${bp}:${PATH}"
+    export MOCK_STATE_DIR="${d}"
+    export MOCK_ENV_FILE="${d}/app/.env"
+    export CASMS_APP_DIR="${d}/app"
+    export CASMS_CHECKPOINT_DIR="${d}/ckpt"
+    export CASMS_PRE_CUTOVER_BACKUP_DIR="${d}/pre-cutover"
+    export CASMS_EXPECTED_ACTIVE_DB="${ACTIVE_V48_DB}"
+    export CASMS_SKIP_DB_GATE_FOR_TEST=1
+    export CASMS_SEPAY_READY_POLLS=2
+    export CASMS_SEPAY_READY_SLEEP=0
+    bash "${d}/app/scripts/provision-clean-core.sh" --mode=enable-demo-sepay \
+      --env-file="${d}/app/.env" --compose-file="${d}/app/docker-compose.yml"
+  ) >"$log" 2>&1
+}
+
+# T44: enable-demo-sepay happy path — flips ONLY COREIAM_SEPAY_ENABLED=true, keeps JDBC/credentials/FAIL_CLOSED, restarts ONLY backend, verifies transactionReady=true
+T44_DIR="${TMP_ROOT}/T44"; setup_sandbox "$T44_DIR"
+seed_sepay_env "${T44_DIR}/app/.env" "${ACTIVE_V48_DB}"
+printf '%s\n' "${ACTIVE_V48_DB}" > "${T44_DIR}/active_container_db"
+seed_backup_proof "${T44_DIR}/pre-cutover" "${ACTIVE_V48_DB}"
+T44_RC=0
+MOCK_SEPAY_PUBLIC_TX_READY=1 CASMS_PROVISION_TARGET_ENV=demo CASMS_PROVISION_CONFIRMATION=ENABLE_DEMO_SEPAY CASMS_MAINTENANCE_ACKNOWLEDGED=YES \
+  run_enable_sepay "$T44_DIR" "${LOG_DIR}/T44.log" || T44_RC=$?
+if [ "$T44_RC" -eq 0 ] && \
+   grep -q '^COREIAM_SEPAY_ENABLED=true$' "${T44_DIR}/app/.env" && \
+   grep -q '^COREIAM_NOTIFICATIONS_MODE=FAIL_CLOSED$' "${T44_DIR}/app/.env" && \
+   grep -q "^COREIAM_DATABASE_NAME=${ACTIVE_V48_DB}$" "${T44_DIR}/app/.env" && \
+   ! grep -q 'sepay_test_api_key_redacted_32bytes\|test_token_secret_32bytes_minimum_value' "${LOG_DIR}/T44.log" && \
+   [ "$(cat "${T44_DIR}/compose_up_count")" = "1" ] && \
+   grep -q '^COREIAM_SEPAY_ENABLED=true$' "${T44_DIR}/ckpt/last-enable-demo-sepay.env" && \
+   grep -q '^DATABASE_MODIFIED=false$' "${T44_DIR}/ckpt/last-enable-demo-sepay.env"; then
+  PASS_CNT=$((PASS_CNT + 1))
+  echo "[PASS] T44: enable-demo-sepay updated ONLY COREIAM_SEPAY_ENABLED=true, kept DB/credentials/FAIL_CLOSED, zero secret leaks, verified transactionReady=true"
+else
+  FAIL_CNT=$((FAIL_CNT + 1))
+  echo "[FAIL] T44: enable-demo-sepay happy path failed (rc=${T44_RC})"
+  tail -n 20 "${LOG_DIR}/T44.log" | sed 's/^/       /'
+fi
+
+# T45: enable-demo-sepay rejects missing confirmation / maintenance_ack
+T45_DIR="${TMP_ROOT}/T45"; setup_sandbox "$T45_DIR"
+seed_sepay_env "${T45_DIR}/app/.env" "${ACTIVE_V48_DB}"
+printf '%s\n' "${ACTIVE_V48_DB}" > "${T45_DIR}/active_container_db"
+seed_backup_proof "${T45_DIR}/pre-cutover" "${ACTIVE_V48_DB}"
+T45_RC=0
+CASMS_PROVISION_TARGET_ENV=demo CASMS_PROVISION_CONFIRMATION=WRONG CASMS_MAINTENANCE_ACKNOWLEDGED=YES \
+  run_enable_sepay "$T45_DIR" "${LOG_DIR}/T45.log" || T45_RC=$?
+if [ "$T45_RC" -ne 0 ] && grep -q '^COREIAM_SEPAY_ENABLED=false$' "${T45_DIR}/app/.env"; then
+  PASS_CNT=$((PASS_CNT + 1))
+  echo "[PASS] T45: enable-demo-sepay rejected invalid confirmation (rc=${T45_RC}, .env untouched)"
+else
+  FAIL_CNT=$((FAIL_CNT + 1))
+  echo "[FAIL] T45: enable-demo-sepay did not reject invalid confirmation (rc=${T45_RC})"
+fi
+
+# T46: enable-demo-sepay rejects wrong active database (must match casms_be01a_data03_demo_20261229_072503)
+T46_DIR="${TMP_ROOT}/T46"; setup_sandbox "$T46_DIR"
+seed_sepay_env "${T46_DIR}/app/.env" "casms_be01a_demo"
+printf 'casms_be01a_demo\n' > "${T46_DIR}/active_container_db"
+seed_backup_proof "${T46_DIR}/pre-cutover" "casms_be01a_demo"
+T46_RC=0
+CASMS_PROVISION_TARGET_ENV=demo CASMS_PROVISION_CONFIRMATION=ENABLE_DEMO_SEPAY CASMS_MAINTENANCE_ACKNOWLEDGED=YES \
+  run_enable_sepay "$T46_DIR" "${LOG_DIR}/T46.log" || T46_RC=$?
+if [ "$T46_RC" -ne 0 ] && grep -q 'does not match expected active V48 demo database' "${LOG_DIR}/T46.log" && grep -q '^COREIAM_SEPAY_ENABLED=false$' "${T46_DIR}/app/.env"; then
+  PASS_CNT=$((PASS_CNT + 1))
+  echo "[PASS] T46: enable-demo-sepay rejected wrong active database (rc=${T46_RC}, .env untouched)"
+else
+  FAIL_CNT=$((FAIL_CNT + 1))
+  echo "[FAIL] T46: enable-demo-sepay did not reject wrong active DB (rc=${T46_RC})"
+fi
+
+# T47: enable-demo-sepay rejects open transactable historical hold (open_holds > 0)
+T47_DIR="${TMP_ROOT}/T47"; setup_sandbox "$T47_DIR"
+seed_sepay_env "${T47_DIR}/app/.env" "${ACTIVE_V48_DB}"
+printf '%s\n' "${ACTIVE_V48_DB}" > "${T47_DIR}/active_container_db"
+seed_backup_proof "${T47_DIR}/pre-cutover" "${ACTIVE_V48_DB}"
+T47_RC=0
+MOCK_OPEN_HOLDS=2 CASMS_PROVISION_TARGET_ENV=demo CASMS_PROVISION_CONFIRMATION=ENABLE_DEMO_SEPAY CASMS_MAINTENANCE_ACKNOWLEDGED=YES \
+  run_enable_sepay "$T47_DIR" "${LOG_DIR}/T47.log" || T47_RC=$?
+if [ "$T47_RC" -ne 0 ] && grep -q 'detected transactable historical holds' "${LOG_DIR}/T47.log" && grep -q '^COREIAM_SEPAY_ENABLED=false$' "${T47_DIR}/app/.env"; then
+  PASS_CNT=$((PASS_CNT + 1))
+  echo "[PASS] T47: enable-demo-sepay blocked when open historical hold detected (rc=${T47_RC})"
+else
+  FAIL_CNT=$((FAIL_CNT + 1))
+  echo "[FAIL] T47: enable-demo-sepay did not block on open historical hold (rc=${T47_RC})"
+fi
+
+# T48: enable-demo-sepay rejects missing SePay credentials (blank COREIAM_SEPAY_API_KEY)
+T48_DIR="${TMP_ROOT}/T48"; setup_sandbox "$T48_DIR"
+write_valid_env "${T48_DIR}/app/.env" "${ACTIVE_V48_DB}"
+printf '%s\n' "${ACTIVE_V48_DB}" > "${T48_DIR}/active_container_db"
+seed_backup_proof "${T48_DIR}/pre-cutover" "${ACTIVE_V48_DB}"
+T48_RC=0
+CASMS_PROVISION_TARGET_ENV=demo CASMS_PROVISION_CONFIRMATION=ENABLE_DEMO_SEPAY CASMS_MAINTENANCE_ACKNOWLEDGED=YES \
+  run_enable_sepay "$T48_DIR" "${LOG_DIR}/T48.log" || T48_RC=$?
+if [ "$T48_RC" -ne 0 ] && grep -q 'Missing required SePay configuration' "${LOG_DIR}/T48.log" && grep -q '^COREIAM_SEPAY_ENABLED=false$' "${T48_DIR}/app/.env"; then
+  PASS_CNT=$((PASS_CNT + 1))
+  echo "[PASS] T48: enable-demo-sepay rejected missing SePay credentials (rc=${T48_RC})"
+else
+  FAIL_CNT=$((FAIL_CNT + 1))
+  echo "[FAIL] T48: enable-demo-sepay did not reject missing SePay credentials (rc=${T48_RC})"
+fi
+
+# T49: enable-demo-sepay auto-rolls back ONLY SePay + restarts backend on post-restart failure (stays on active DB!)
+T49_DIR="${TMP_ROOT}/T49"; setup_sandbox "$T49_DIR"
+seed_sepay_env "${T49_DIR}/app/.env" "${ACTIVE_V48_DB}"
+printf '%s\n' "${ACTIVE_V48_DB}" > "${T49_DIR}/active_container_db"
+seed_backup_proof "${T49_DIR}/pre-cutover" "${ACTIVE_V48_DB}"
+T49_BEFORE_SHA="$(sha256sum "${T49_DIR}/app/.env" | awk '{print $1}')"
+T49_RC=0
+MOCK_SEPAY_PUBLIC_TX_READY=0 CASMS_PROVISION_TARGET_ENV=demo CASMS_PROVISION_CONFIRMATION=ENABLE_DEMO_SEPAY CASMS_MAINTENANCE_ACKNOWLEDGED=YES \
+  run_enable_sepay "$T49_DIR" "${LOG_DIR}/T49.log" || T49_RC=$?
+T49_AFTER_SHA="$(sha256sum "${T49_DIR}/app/.env" | awk '{print $1}')"
+if [ "$T49_RC" -ne 0 ] && \
+   [ "$T49_BEFORE_SHA" = "$T49_AFTER_SHA" ] && \
+   grep -q '^COREIAM_SEPAY_ENABLED=false$' "${T49_DIR}/app/.env" && \
+   grep -q "^COREIAM_DATABASE_NAME=${ACTIVE_V48_DB}$" "${T49_DIR}/app/.env" && \
+   [ "$(cat "${T49_DIR}/compose_up_count")" = "2" ] && \
+   grep -q 'ROLLBACK_COMPLETE: SePay reverted on active DB' "${LOG_DIR}/T49.log"; then
+  PASS_CNT=$((PASS_CNT + 1))
+  echo "[PASS] T49: enable-demo-sepay auto-rolled back SePay + restarted backend on txReady=false (stayed on ${ACTIVE_V48_DB})"
+else
+  FAIL_CNT=$((FAIL_CNT + 1))
+  echo "[FAIL] T49: enable-demo-sepay rollback failed (rc=${T49_RC}, up_cnt=$(cat "${T49_DIR}/compose_up_count"))"
+  tail -n 20 "${LOG_DIR}/T49.log" | sed 's/^/       /'
+fi
+
+# T50: Workflow & SSM document static contract for enable-demo-sepay
+if grep -q 'enable-demo-sepay' "${REPO_ROOT}/.github/workflows/provision-clean-core-demo.yml" && \
+   grep -q 'ENABLE_DEMO_SEPAY' "${REPO_ROOT}/.github/workflows/provision-clean-core-demo.yml" && \
+   grep -q '"enable-demo-sepay"' "${REPO_ROOT}/infra/aws-ssm/CASMS-ProvisionCleanCoreDemo.json" && \
+   grep -q 'casms_be01a_data03_demo_20261229_072503' "${REPO_ROOT}/infra/aws-ssm/CASMS-ProvisionCleanCoreDemo.json" && \
+   ! grep -q '"AWS-RunShellScript"' "${REPO_ROOT}/infra/aws-ssm/CASMS-ProvisionCleanCoreDemo.json"; then
+  PASS_CNT=$((PASS_CNT + 1))
+  echo "[PASS] T50: Workflow & SSM document static contract verified for enable-demo-sepay"
+else
+  FAIL_CNT=$((FAIL_CNT + 1))
+  echo "[FAIL] T50: Workflow or SSM document missing enable-demo-sepay contract"
+fi
 
 echo "=== SUMMARY: PASS=${PASS_CNT}, FAIL=${FAIL_CNT} ==="
 [ "$FAIL_CNT" -eq 0 ]

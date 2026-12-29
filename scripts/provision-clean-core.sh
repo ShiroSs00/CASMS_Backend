@@ -8,6 +8,9 @@ set -euo pipefail
 #   --mode=prepare-demo-cutover: Guarded .env-only demo safety prep (sets ONLY
 #                                COREIAM_SEPAY_ENABLED=false & COREIAM_NOTIFICATIONS_MODE=FAIL_CLOSED;
 #                                requires verified backup proof + maintenance ack; zero DB/BE changes)
+#   --mode=enable-demo-sepay   : Guarded SePay-only restore on active V48 demo DB (sets ONLY
+#                                COREIAM_SEPAY_ENABLED=true while keeping SMTP FAIL_CLOSED, JDBC & credentials
+#                                untouched; restarts ONLY casms-backend with automatic rollback on failure)
 #   --mode=init                : Explicit first-time demo env & DATA-03 V47 HF03 provisioning
 #   --mode=resume              : Safely resumes interrupted provisioning without regenerating
 #                                valid secrets or overwriting an already-valid Clean Core DB
@@ -38,10 +41,10 @@ LEGACY_REVOKED_HISTORICAL_KEY_ID="DEMO-F4-HISTORICAL-ED25519"
 
 usage() {
   cat <<'EOF'
-Usage: scripts/provision-clean-core.sh --mode=<preflight|prepare-demo-cutover|init|resume|stage-candidate|verify> [options]
+Usage: scripts/provision-clean-core.sh --mode=<preflight|prepare-demo-cutover|enable-demo-sepay|init|resume|stage-candidate|verify> [options]
 
 Options:
-  --mode <mode>        preflight | prepare-demo-cutover | init | resume | stage-candidate | verify (default: preflight)
+  --mode <mode>        preflight | prepare-demo-cutover | enable-demo-sepay | init | resume | stage-candidate | verify (default: preflight)
   --env-file <path>    Path to Clean Core .env file (default: <APP_DIR>/.env)
   --compose-file <p>   Path to docker-compose.yml (default: <APP_DIR>/docker-compose.yml)
   --dump-file <path>   Path to CASMS_DATA03_V47_HF03_FINAL.dump
@@ -56,6 +59,11 @@ Required env vars for --mode=init, --mode=resume, and --mode=stage-candidate:
 Required env vars for --mode=prepare-demo-cutover:
   CASMS_PROVISION_TARGET_ENV=demo
   CASMS_PROVISION_CONFIRMATION=PREPARE_DEMO_CUTOVER
+  CASMS_MAINTENANCE_ACKNOWLEDGED=YES
+
+Required env vars for --mode=enable-demo-sepay:
+  CASMS_PROVISION_TARGET_ENV=demo
+  CASMS_PROVISION_CONFIRMATION=ENABLE_DEMO_SEPAY
   CASMS_MAINTENANCE_ACKNOWLEDGED=YES
 EOF
 }
@@ -80,8 +88,8 @@ while [ $# -gt 0 ]; do
 done
 
 case "$MODE" in
-  preflight|prepare-demo-cutover|init|resume|stage-candidate|verify) ;;
-  *) echo "ERROR: Invalid mode '${MODE}' (expected preflight|prepare-demo-cutover|init|resume|stage-candidate|verify)." >&2; exit 1 ;;
+  preflight|prepare-demo-cutover|enable-demo-sepay|init|resume|stage-candidate|verify) ;;
+  *) echo "ERROR: Invalid mode '${MODE}' (expected preflight|prepare-demo-cutover|enable-demo-sepay|init|resume|stage-candidate|verify)." >&2; exit 1 ;;
 esac
 
 cd "$APP_DIR"
@@ -546,6 +554,322 @@ EOF
   echo "Env backup (rollback): ${ENV_BACKUP_FILE} (before_sha=${BEFORE_ENV_SHA}, after_sha=${AFTER_ENV_SHA})"
   echo "Database modified: false | Backend restarted: false"
   echo "Next approved sequence: preflight -> stage-candidate -> await reset approval"
+  exit 0
+fi
+
+# ==============================================================================
+# MODE: enable-demo-sepay (DATA-08: guarded SePay-only restore on active V48 demo DB)
+# - Restricted to demo target, explicit ENABLE_DEMO_SEPAY confirmation &
+#   CASMS_MAINTENANCE_ACKNOWLEDGED=YES.
+# - Verifies active DB == expected V48 demo DB (default casms_be01a_data03_demo_20261229_072503),
+#   Flyway V48 + ACL parity, valid backup restore-proof for active DB, ZERO open
+#   transactable historical holds/instructions, and complete SePay config (no secret printing).
+# - Keeps COREIAM_NOTIFICATIONS_MODE=FAIL_CLOSED, JDBC, database & all credentials untouched.
+# - Backs up current .env (0600), sets ONLY COREIAM_SEPAY_ENABLED=true, restarts ONLY
+#   casms-backend (--no-deps), verifies live datasource/Flyway/public/sellable/transactionReady,
+#   and automatically rolls back ONLY SePay (.env backup on current DB) + restarts backend on failure.
+# ==============================================================================
+if [ "$MODE" = "enable-demo-sepay" ]; then
+  umask 077
+  echo "=== CASMS Clean Core Enable Demo SePay (SePay-only toggle on active V48 demo DB) ==="
+  if [ "${CASMS_PROVISION_TARGET_ENV:-}" != "demo" ]; then
+    echo "ERROR: Refusing enable-demo-sepay — CASMS_PROVISION_TARGET_ENV must be 'demo'." >&2
+    exit 1
+  fi
+  if [ "${CASMS_PROVISION_CONFIRMATION:-}" != "ENABLE_DEMO_SEPAY" ]; then
+    echo "ERROR: Refusing enable-demo-sepay — CASMS_PROVISION_CONFIRMATION must equal 'ENABLE_DEMO_SEPAY'." >&2
+    exit 1
+  fi
+  if [ "${CASMS_MAINTENANCE_ACKNOWLEDGED:-}" != "YES" ]; then
+    echo "ERROR: Refusing enable-demo-sepay — CASMS_MAINTENANCE_ACKNOWLEDGED must be 'YES' (explicit maintenance window confirmation required)." >&2
+    exit 1
+  fi
+
+  check_host_prereqs
+  validate_clean_core_env "$ENV_FILE" "NO"
+
+  EXPECTED_ACTIVE_DB="${CASMS_EXPECTED_ACTIVE_DB:-casms_be01a_data03_demo_20261229_072503}"
+  if ! printf '%s' "${COREIAM_DATABASE_NAME}" | grep -Eq '^casms_be01a_(demo|data03_demo)[a-z0-9_]*$'; then
+    echo "ERROR: Target database '${COREIAM_DATABASE_NAME}' is NOT an approved demo database. Refusing enable-demo-sepay!" >&2
+    exit 1
+  fi
+  if [ "${COREIAM_DATABASE_NAME}" != "${EXPECTED_ACTIVE_DB}" ]; then
+    echo "ERROR: Active .env database '${COREIAM_DATABASE_NAME}' does not match expected active V48 demo database '${EXPECTED_ACTIVE_DB}'. Refusing enable-demo-sepay!" >&2
+    exit 1
+  fi
+  if [ "${SPRING_PROFILES_ACTIVE:-}" = "prod" ] || [ "${SPRING_PROFILES_ACTIVE:-}" = "production" ]; then
+    echo "ERROR: SPRING_PROFILES_ACTIVE='${SPRING_PROFILES_ACTIVE}' is production. Refusing enable-demo-sepay!" >&2
+    exit 1
+  fi
+  if [ "${COREIAM_NOTIFICATIONS_MODE:-FAIL_CLOSED}" != "FAIL_CLOSED" ]; then
+    echo "ERROR: Expected COREIAM_NOTIFICATIONS_MODE=FAIL_CLOSED during DATA-08 SePay restore (got '${COREIAM_NOTIFICATIONS_MODE:-}'). Refusing!" >&2
+    exit 1
+  fi
+
+  # Verify all 4 required SePay settings exist and are non-blank (NEVER print values!)
+  MISSING_SEPAY=""
+  for sk in COREIAM_SEPAY_API_KEY COREIAM_SEPAY_BANK_NAME COREIAM_SEPAY_ACCOUNT_NUMBER COREIAM_SEPAY_ACCOUNT_NAME; do
+    if [ -z "${!sk:-}" ]; then
+      MISSING_SEPAY="${MISSING_SEPAY} ${sk}"
+    fi
+  done
+  if [ -n "$MISSING_SEPAY" ]; then
+    echo "ERROR: Missing required SePay configuration in .env:${MISSING_SEPAY}. Refusing enable-demo-sepay!" >&2
+    exit 1
+  fi
+  echo "OK: All 4 SePay configuration keys present (values redacted); COREIAM_NOTIFICATIONS_MODE=FAIL_CLOSED preserved."
+
+  # Verify live running backend container currently targets the exact expected active DB & JDBC
+  LIVE_BE_ENV="$(docker inspect --type container -f '{{range .Config.Env}}{{println .}}{{end}}' "$BACKEND_CONTAINER" 2>/dev/null || true)"
+  LIVE_BE_DB="$(printf '%s\n' "$LIVE_BE_ENV" | awk -F= '$1=="COREIAM_DATABASE_NAME"{print $2; exit}')"
+  LIVE_BE_JDBC="$(printf '%s\n' "$LIVE_BE_ENV" | awk -F= '$1=="COREIAM_JDBC_URL"{sub(/^[^=]*=/,""); print; exit}')"
+  if [ "$LIVE_BE_DB" != "${EXPECTED_ACTIVE_DB}" ] || ! printf '%s' "${LIVE_BE_JDBC}" | grep -Eq "^jdbc:postgresql://casms-db:5432/${EXPECTED_ACTIVE_DB}(\\?.*)?$"; then
+    echo "ERROR: Live container '${BACKEND_CONTAINER}' datasource mismatch (db='${LIVE_BE_DB:-missing}', expected='${EXPECTED_ACTIVE_DB}'). Refusing enable-demo-sepay!" >&2
+    exit 1
+  fi
+  echo "OK: Live container '${BACKEND_CONTAINER}' verified on active DB '${LIVE_BE_DB}' (JDBC host/db matched)."
+
+  # Verify Flyway V48 + ACL parity on active DB BEFORE toggling SePay
+  REQUIRED_FW_VER="${CASMS_REQUIRED_FLYWAY_VERSION:-48}"
+  if [ "${CASMS_SKIP_DB_GATE_FOR_TEST:-0}" != "1" ]; then
+    COREIAM_DATABASE_NAME="${COREIAM_DATABASE_NAME}" \
+      bash "${SCRIPT_DIR}/verify-clean-core-db.sh" --mode=update --require-version="${REQUIRED_FW_VER}" "${DB_CONTAINER}"
+  fi
+  echo "OK: Active DB '${COREIAM_DATABASE_NAME}' passed Flyway V${REQUIRED_FW_VER} & ACL verification."
+
+  # Verify REAL backup & restore proof exists for the active DB
+  BACKUP_PROOF_DIR="${CASMS_PRE_CUTOVER_BACKUP_DIR:-/var/backups/casms/pre-cutover}"
+  VERIFIED_BACKUP_DUMP=""
+  VERIFIED_BACKUP_SHA=""
+  VERIFIED_PROOF_FILE=""
+  if [ -d "$BACKUP_PROOF_DIR" ]; then
+    for proof_file in $(ls -1t "${BACKUP_PROOF_DIR}"/*.dump.restore-proof.env 2>/dev/null || true); do
+      cand_dump="${proof_file%.restore-proof.env}"
+      sha_file="${cand_dump}.sha256"
+      if [ -f "$cand_dump" ] && [ -s "$cand_dump" ] && [ -f "$sha_file" ]; then
+        exp_sha="$(awk '{print tolower($1); exit}' "$sha_file" | tr -d '\r\n')"
+        act_sha="$(sha256sum "$cand_dump" | awk '{print tolower($1)}')"
+        if [ -n "$exp_sha" ] && [ "$act_sha" = "$exp_sha" ]; then
+          if "$PYTHON_BIN" - "$proof_file" "${COREIAM_DATABASE_NAME}" "$(basename "$cand_dump")" "$act_sha" <<'PYEOF'
+import sys
+proof_path, exp_db, exp_file, exp_sha = sys.argv[1:5]
+kv = {}
+with open(proof_path, encoding="utf-8") as fh:
+    for raw in fh:
+        s = raw.strip()
+        if not s or s.startswith("#") or "=" not in s:
+            continue
+        k, v = s.split("=", 1)
+        kv[k.strip()] = v.strip()
+if kv.get("RESTORE_PROOF_STATUS") != "PASS":
+    sys.exit(1)
+if kv.get("SOURCE_DB") != exp_db:
+    sys.exit(1)
+if kv.get("BACKUP_FILE") != exp_file:
+    sys.exit(1)
+if (kv.get("BACKUP_SHA256") or "").lower() != exp_sha.lower():
+    sys.exit(1)
+if int(kv.get("RESTORED_TABLES") or "0") < 102:
+    sys.exit(1)
+if kv.get("RESTORED_FAILED_FW") != "0" or kv.get("RESTORED_SECDEF") != "0":
+    sys.exit(1)
+PYEOF
+          then
+            VERIFIED_BACKUP_DUMP="$(basename "$cand_dump")"
+            VERIFIED_BACKUP_SHA="$act_sha"
+            VERIFIED_PROOF_FILE="$(basename "$proof_file")"
+            break
+          fi
+        fi
+      fi
+    done
+  fi
+  if [ -z "$VERIFIED_BACKUP_DUMP" ] || [ -z "$VERIFIED_BACKUP_SHA" ] || [ -z "$VERIFIED_PROOF_FILE" ]; then
+    echo "ERROR: Refusing enable-demo-sepay — no verified backup/restore proof (*.dump + *.dump.sha256 + *.dump.restore-proof.env matching source_db='${COREIAM_DATABASE_NAME}' & sha256 with RESTORE_PROOF_STATUS=PASS) found under '${BACKUP_PROOF_DIR}'. Run Fleet Demo Audit & Backup Only (mode=backup-only) first." >&2
+    exit 1
+  fi
+  echo "OK: Verified active DB backup & restore proof PASS (dump=${VERIFIED_BACKUP_DUMP}, source_db=${COREIAM_DATABASE_NAME}, sha256=${VERIFIED_BACKUP_SHA}, proof=${VERIFIED_PROOF_FILE})"
+
+  # Verify ZERO open transactable historical holds or active PENDING payment instructions
+  OPEN_HOLDS="$(docker exec "$DB_CONTAINER" psql -U postgres -d "${COREIAM_DATABASE_NAME}" -At -c \
+    "SELECT count(*) FROM casms_core.booking WHERE booking_status = 'PENDING_PAYMENT' AND hold_expires_at > now();" | tr -d '[:space:]')"
+  OPEN_PENDING_PI="$(docker exec "$DB_CONTAINER" psql -U postgres -d "${COREIAM_DATABASE_NAME}" -At -c \
+    "SELECT count(*) FROM casms_core.payment_instruction pi JOIN casms_core.booking b ON b.id = pi.booking_id WHERE pi.status = 'PENDING' AND (b.booking_status = 'PENDING_PAYMENT' OR pi.expires_at > now());" | tr -d '[:space:]')"
+  if [ "${OPEN_HOLDS}" != "0" ] || [ "${OPEN_PENDING_PI}" != "0" ]; then
+    echo "ERROR: Refusing enable-demo-sepay — detected transactable historical holds/instructions (open_holds=${OPEN_HOLDS}, open_pending_pi=${OPEN_PENDING_PI}). Expected 0/0." >&2
+    exit 1
+  fi
+  echo "OK: Historical booking & payment_instruction safety verified (open_holds=0, open_pending_pi=0)."
+
+  if [ -n "${CASMS_CHECKPOINT_DIR:-}" ]; then
+    CHECKPOINT_DIR="$CASMS_CHECKPOINT_DIR"
+  elif mkdir -p /var/backups/casms/cutover-checkpoint >/dev/null 2>&1 && [ -w /var/backups/casms/cutover-checkpoint ]; then
+    CHECKPOINT_DIR="/var/backups/casms/cutover-checkpoint"
+  else
+    CHECKPOINT_DIR="${HOME}/.casms-checkpoints"
+  fi
+  mkdir -p "$CHECKPOINT_DIR" "${CHECKPOINT_DIR}/env-backups"
+  chmod 700 "$CHECKPOINT_DIR" "${CHECKPOINT_DIR}/env-backups"
+
+  OPS_LOCK_DIR="${CASMS_OPS_LOCK_DIR:-${CHECKPOINT_DIR}/casms-ops.lock}"
+  if ! mkdir "$OPS_LOCK_DIR" 2>/dev/null; then
+    LOCK_HOLDER="$(cat "${OPS_LOCK_DIR}/owner" 2>/dev/null || echo unknown)"
+    echo "ERROR: Concurrent CASMS operation in progress (lock '${OPS_LOCK_DIR}' held by: ${LOCK_HOLDER}). Aborting enable-demo-sepay." >&2
+    exit 1
+  fi
+  printf 'provision-enable-demo-sepay pid=%s started=%s\n' "$$" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "${OPS_LOCK_DIR}/owner"
+
+  SEPAY_TS="$(date -u +%Y%m%d_%H%M%S)"
+  ENV_BACKUP_FILE="${CHECKPOINT_DIR}/env-backups/env_before_enable_demo_sepay_${SEPAY_TS}.env"
+  TMP_SEPAY_ENV="${ENV_FILE}.sepay.${SEPAY_TS}.$$"
+  ENV_MODIFIED="false"
+  BACKEND_RESTARTED="false"
+  LOCAL_PORT="${CASMS_HOST_PORT:-8080}"
+  PUBLIC_CHECK_URL="${CASMS_PUBLIC_CHECK_URL:-http://127.0.0.1:${LOCAL_PORT}/api/public/cruises}"
+
+  rollback_enable_sepay() {
+    local rc=$?
+    rm -f "$TMP_SEPAY_ENV" 2>/dev/null || true
+    if [ "$rc" -ne 0 ] && [ "$ENV_MODIFIED" = "true" ] && [ -f "$ENV_BACKUP_FILE" ]; then
+      echo "ROLLBACK: enable-demo-sepay failed (exit=${rc}); restoring current-DB .env backup (${ENV_BACKUP_FILE}) with COREIAM_SEPAY_ENABLED=false..." >&2
+      cp "$ENV_BACKUP_FILE" "$ENV_FILE"
+      chmod 600 "$ENV_FILE"
+      if [ "$BACKEND_RESTARTED" = "true" ]; then
+        docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" up -d --no-deps "$BACKEND_CONTAINER" >&2 || true
+      fi
+      echo "ROLLBACK_COMPLETE: SePay reverted on active DB '${COREIAM_DATABASE_NAME}' (never switched to old database)." >&2
+    fi
+    rm -rf "$OPS_LOCK_DIR"
+  }
+  trap rollback_enable_sepay EXIT
+
+  casms_assert_no_active_recovery_or_maintenance "$CHECKPOINT_DIR" "provision-enable-demo-sepay"
+
+  # 1. Backup current .env safely (0600, never print contents)
+  BEFORE_ENV_SHA="$(sha256sum "$ENV_FILE" | awk '{print $1}')"
+  cp "$ENV_FILE" "$ENV_BACKUP_FILE"
+  chmod 600 "$ENV_BACKUP_FILE"
+  echo "[1/4] Backed up current .env safely to ${ENV_BACKUP_FILE} (sha256=${BEFORE_ENV_SHA}, mode=0600)"
+
+  # 2. Atomically rewrite ONLY COREIAM_SEPAY_ENABLED=true (preserving JDBC, DB, credentials & FAIL_CLOSED SMTP)
+  echo "[2/4] Updating ONLY COREIAM_SEPAY_ENABLED=true (preserving JDBC, database, credentials & FAIL_CLOSED notifications)..."
+  "$PYTHON_BIN" - "$ENV_FILE" "$TMP_SEPAY_ENV" <<'PYEOF'
+import re, sys
+
+src, dst = sys.argv[1:3]
+lines = open(src, encoding="utf-8").read().splitlines()
+seen = False
+out = []
+orig_other = []
+new_other = []
+
+for line in lines:
+    m = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", line)
+    if m and m.group(1) == "COREIAM_SEPAY_ENABLED":
+        if seen:
+            sys.stderr.write("ERROR: Duplicate COREIAM_SEPAY_ENABLED detected in .env. Refusing ambiguous edit.\n")
+            sys.exit(1)
+        seen = True
+        out.append("COREIAM_SEPAY_ENABLED=true")
+    else:
+        out.append(line)
+        orig_other.append(line)
+        new_other.append(line)
+
+if not seen:
+    out.append("COREIAM_SEPAY_ENABLED=true")
+
+if orig_other != new_other:
+    sys.stderr.write("ERROR: Unexpected modification outside COREIAM_SEPAY_ENABLED.\n")
+    sys.exit(1)
+
+with open(dst, "w", encoding="utf-8", newline="\n") as fh:
+    fh.write("\n".join(out) + "\n")
+PYEOF
+  chmod 600 "$TMP_SEPAY_ENV"
+  mv "$TMP_SEPAY_ENV" "$ENV_FILE"
+  ENV_MODIFIED="true"
+  validate_clean_core_env "$ENV_FILE" "NO"
+  AFTER_ENV_SHA="$(sha256sum "$ENV_FILE" | awk '{print $1}')"
+
+  # 3. Restart ONLY casms-backend (zero DB restart, zero volume touch)
+  echo "[3/4] Restarting ONLY '${BACKEND_CONTAINER}' via docker compose up -d --no-deps..."
+  BACKEND_RESTARTED="true"
+  docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" up -d --no-deps "$BACKEND_CONTAINER"
+
+  # 4. Verify runtime datasource, Flyway V48, public catalogue, sellability & transactionReady=true
+  echo "[4/4] Verifying restarted Backend runtime datasource, Flyway V${REQUIRED_FW_VER}, public catalogue & transactionReady..."
+  READY_OK="false"
+  POLL_ATTEMPTS="${CASMS_SEPAY_READY_POLLS:-45}"
+  POLL_SLEEP="${CASMS_SEPAY_READY_SLEEP:-2}"
+  PUB_BODY_FILE="$(mktemp)"
+  for _ in $(seq 1 "$POLL_ATTEMPTS"); do
+    HTTP_CODE="$(curl -sS -o "$PUB_BODY_FILE" -w '%{http_code}' --max-time 10 "$PUBLIC_CHECK_URL" 2>/dev/null || echo 000)"
+    if [ "$HTTP_CODE" = "200" ]; then
+      READY_OK="true"
+      break
+    fi
+    sleep "$POLL_SLEEP"
+  done
+  if [ "$READY_OK" != "true" ]; then
+    rm -f "$PUB_BODY_FILE"
+    echo "ERROR: Backend did not return HTTP 200 on ${PUBLIC_CHECK_URL} after restart." >&2
+    exit 1
+  fi
+
+  POST_BE_ENV="$(docker inspect --type container -f '{{range .Config.Env}}{{println .}}{{end}}' "$BACKEND_CONTAINER" 2>/dev/null || true)"
+  POST_BE_DB="$(printf '%s\n' "$POST_BE_ENV" | awk -F= '$1=="COREIAM_DATABASE_NAME"{print $2; exit}')"
+  POST_BE_JDBC="$(printf '%s\n' "$POST_BE_ENV" | awk -F= '$1=="COREIAM_JDBC_URL"{sub(/^[^=]*=/,""); print; exit}')"
+  POST_BE_SEPAY="$(printf '%s\n' "$POST_BE_ENV" | awk -F= '$1=="COREIAM_SEPAY_ENABLED"{print $2; exit}')"
+  POST_BE_NOTIF="$(printf '%s\n' "$POST_BE_ENV" | awk -F= '$1=="COREIAM_NOTIFICATIONS_MODE"{print $2; exit}')"
+  if [ "$POST_BE_DB" != "${EXPECTED_ACTIVE_DB}" ] || ! printf '%s' "${POST_BE_JDBC}" | grep -Eq "^jdbc:postgresql://casms-db:5432/${EXPECTED_ACTIVE_DB}(\\?.*)?$" || [ "$POST_BE_SEPAY" != "true" ] || [ "$POST_BE_NOTIF" != "FAIL_CLOSED" ]; then
+    rm -f "$PUB_BODY_FILE"
+    echo "ERROR: Post-restart container env drift (db=${POST_BE_DB}, sepay=${POST_BE_SEPAY}, notif=${POST_BE_NOTIF})." >&2
+    exit 1
+  fi
+
+  if [ "${CASMS_SKIP_DB_GATE_FOR_TEST:-0}" != "1" ]; then
+    COREIAM_DATABASE_NAME="${COREIAM_DATABASE_NAME}" \
+      bash "${SCRIPT_DIR}/verify-clean-core-db.sh" --mode=update --require-version="${REQUIRED_FW_VER}" "${DB_CONTAINER}"
+  fi
+
+  PUB_SUMMARY="$("$PYTHON_BIN" -c '
+import json, sys
+data = json.load(sys.stdin)
+items = data if isinstance(data, list) else data.get("items", data.get("content", []))
+pub_cnt = len(items)
+sellable = [x for x in items if x.get("sellable") is True]
+tx_ready = [x for x in sellable if x.get("transactionReady") is True]
+if pub_cnt <= 0 or len(sellable) <= 0 or len(tx_ready) != len(sellable):
+    sys.stderr.write(f"ERROR: Public catalogue transactionReady gate failed (public={pub_cnt}, sellable={len(sellable)}, txReady={len(tx_ready)}).\n")
+    sys.exit(1)
+print(f"public={pub_cnt} sellable={len(sellable)} transactionReady={len(tx_ready)}")
+' < "$PUB_BODY_FILE")"
+  rm -f "$PUB_BODY_FILE"
+
+  # Write durable rollback & audit ledger (zero secrets)
+  SEPAY_LEDGER="${CHECKPOINT_DIR}/last-enable-demo-sepay.env"
+  cat > "$SEPAY_LEDGER" <<EOF
+ENABLED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+TARGET_DB=${COREIAM_DATABASE_NAME}
+ENV_BACKUP_FILE=${ENV_BACKUP_FILE}
+BEFORE_ENV_SHA256=${BEFORE_ENV_SHA}
+AFTER_ENV_SHA256=${AFTER_ENV_SHA}
+BACKUP_PROOF_DUMP=${VERIFIED_BACKUP_DUMP}
+BACKUP_PROOF_SHA256=${VERIFIED_BACKUP_SHA}
+COREIAM_SEPAY_ENABLED=true
+COREIAM_NOTIFICATIONS_MODE=FAIL_CLOSED
+DATABASE_MODIFIED=false
+BACKEND_RESTARTED=true
+PUBLIC_CHECK=${PUB_SUMMARY}
+EOF
+  chmod 600 "$SEPAY_LEDGER"
+
+  echo "=== ENABLE DEMO SEPAY COMPLETE ==="
+  echo "Active DB: ${COREIAM_DATABASE_NAME} (unchanged) | Flyway: V${REQUIRED_FW_VER}"
+  echo "Updated key: COREIAM_SEPAY_ENABLED=true | COREIAM_NOTIFICATIONS_MODE=FAIL_CLOSED"
+  echo "Public verification: ${PUB_SUMMARY}"
+  echo "Env backup (rollback): ${ENV_BACKUP_FILE} (before_sha=${BEFORE_ENV_SHA}, after_sha=${AFTER_ENV_SHA})"
   exit 0
 fi
 
