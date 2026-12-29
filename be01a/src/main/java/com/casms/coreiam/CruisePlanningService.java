@@ -1360,7 +1360,11 @@ class CruisePlanningService {
         Instant startsAt = required(body.startsAt());
         Instant endsAt = required(body.endsAt());
         int cap = positive(body.capacity());
-        int seq = positive(body.seq());
+        int seq = body.seq() != null
+                ? positive(body.seq())
+                : store.jdbc.queryForObject(
+                        "SELECT coalesce(max(seq), 0) + 1 FROM casms_core.offering_window WHERE cruise_offering_id = ?",
+                        Integer.class, cruiseOfferingId);
         if (!endsAt.isAfter(startsAt) || startsAt.isBefore(dep) || endsAt.isAfter(ret)) {
             throw error(BAD_REQUEST);
         }
@@ -2040,6 +2044,14 @@ class CruisePlanningService {
         store.revision(cruise, body.revision());
         store.state(cruise, "APPROVED");
         if (control == SaleControl.OPEN) {
+            Instant now = clock.now();
+            Instant saleCloseAt = instant(cruise, "sale_close_at");
+            Instant departureAt = instant(cruise, "departure_at");
+            if ((saleCloseAt != null && now.isAfter(saleCloseAt))
+                    || (departureAt != null && !now.isBefore(departureAt))) {
+                throw error(CONFLICT, "SALE_WINDOW_CLOSED", "saleCloseAt",
+                        "Cannot open sale after sale_close_at or departure_at has passed.");
+            }
             var r = evaluateReadiness(cruise);
             if (!r.approvalReady()) throw error(UNPROCESSABLE_ENTITY);
         }
@@ -2717,10 +2729,45 @@ class CruisePlanningService {
                 portWinBlockers > 0 ? "BLOCKER" : (portWinUnknowns > 0 ? "UNKNOWN" : "PASS"),
                 portWinBlockers, 0, portWinUnknowns));
 
-        // 5. ACTIVITY_AND_SERVICE (real check: validate all persisted offering_windows for DRAFT cruises)
+        // 5. ACTIVITY_AND_SERVICE (real check: validate all persisted offering_windows & ONBOARD placements for DRAFT cruises)
         int actBlockers = 0;
         var offerings = loadOfferings(cruiseId);
         if (!approvedSnap) {
+            // BE-PLAN-01: Every ONBOARD offering with a placement (or configured with fleet placements, e.g. cleared by replaceShip)
+            // must have an ACTIVE placement on this cruise's ship & an ACTIVE ship area before submission/approval
+            var onboardPlacementRows = store.jdbc.queryForList("""
+                    SELECT co.id AS cruise_offering_id, co.offering_name, co.placement_id,
+                           op.status AS placement_status, op.ship_id AS placement_ship_id,
+                           sa.status AS area_status,
+                           EXISTS (
+                               SELECT 1 FROM casms_core.offering_placement op2
+                               WHERE op2.offering_id = co.offering_id
+                           ) AS has_any_fleet_placement
+                    FROM casms_core.cruise_offering co
+                    JOIN casms_core.offering o ON o.id = co.offering_id
+                    LEFT JOIN casms_core.offering_placement op ON op.id = co.placement_id
+                    LEFT JOIN casms_core.ship_area sa ON sa.id = op.ship_area_id
+                    WHERE co.cruise_id = ? AND o.location_type = 'ONBOARD'
+                    ORDER BY co.id
+                    """, cruiseId);
+            for (var ob : onboardPlacementRows) {
+                UUID coId = uuid(ob, "cruise_offering_id");
+                String name = string(ob, "offering_name");
+                UUID plcId = uuid(ob, "placement_id");
+                if (plcId == null) {
+                    if (Boolean.TRUE.equals(ob.get("has_any_fleet_placement"))) {
+                        actBlockers++;
+                        blockers.add(new ReadinessBlocker(coId, "ONBOARD_PLACEMENT_REQUIRED",
+                                "Onboard offering '" + name + "' requires an active ship placement before submission"));
+                    }
+                } else if (!"ACTIVE".equals(string(ob, "placement_status"))
+                        || !shipId.equals(uuid(ob, "placement_ship_id"))
+                        || !"ACTIVE".equals(string(ob, "area_status"))) {
+                    actBlockers++;
+                    blockers.add(new ReadinessBlocker(coId, "ONBOARD_PLACEMENT_INVALID",
+                            "Onboard offering '" + name + "' placement or ship area is inactive or belongs to another ship"));
+                }
+            }
             var winRows = store.jdbc.queryForList("""
                     SELECT id, cruise_offering_id, cruise_port_id, starts_at, ends_at, capacity
                     FROM casms_core.offering_window WHERE cruise_id = ?
@@ -2823,17 +2870,30 @@ class CruisePlanningService {
                     }
                 }
             }
-            var retiredShipOffs = store.jdbc.queryForList("""
-                    SELECT co.id AS cruise_offering_id, co.offering_name, o.status AS offering_status
+            var shipIncludedRows = store.jdbc.queryForList("""
+                    SELECT co.id AS cruise_offering_id, co.offering_name, co.coverage_mode,
+                           o.status AS offering_status,
+                           (SELECT count(*) FROM casms_core.offering_window ow WHERE ow.cruise_offering_id = co.id) AS win_cnt
                     FROM casms_core.cruise_offering co
                     JOIN casms_core.offering o ON o.id = co.offering_id
-                    WHERE co.cruise_id = ? AND co.source_kind = 'SHIP_INCLUDED' AND o.status <> 'ACTIVE'
+                    WHERE co.cruise_id = ? AND co.source_kind = 'SHIP_INCLUDED'
                     ORDER BY co.id
                     """, cruiseId);
-            for (var row : retiredShipOffs) {
-                supBlockers++;
-                blockers.add(new ReadinessBlocker(uuid(row, "cruise_offering_id"), "OFFERING_RETIRED",
-                        "Ship-included activity '" + string(row, "offering_name") + "' is not ACTIVE (" + string(row, "offering_status") + ")"));
+            for (var row : shipIncludedRows) {
+                UUID coId = uuid(row, "cruise_offering_id");
+                String name = string(row, "offering_name");
+                if (!"ACTIVE".equals(string(row, "offering_status"))) {
+                    supBlockers++;
+                    blockers.add(new ReadinessBlocker(coId, "OFFERING_RETIRED",
+                            "Ship-included activity '" + name + "' is not ACTIVE (" + string(row, "offering_status") + ")"));
+                }
+                // BE-PLAN-05: SCHEDULED_WINDOWS SHIP_INCLUDED offerings also require at least one offering window
+                if ("SCHEDULED_WINDOWS".equals(string(row, "coverage_mode"))
+                        && ((Number) row.get("win_cnt")).longValue() == 0L) {
+                    supBlockers++;
+                    blockers.add(new ReadinessBlocker(coId, "OFFERING_WINDOWS_REQUIRED",
+                            "Scheduled-windows ship-included offering '" + name + "' requires at least one offering window before submission"));
+                }
             }
         }
         checks.add(new ReadinessGroupCheck("SUPPLIER_CONTRACT_AND_RATE", supBlockers == 0 ? "PASS" : "BLOCKER", supBlockers, 0, 0));
@@ -2888,11 +2948,53 @@ class CruisePlanningService {
         }
         checks.add(new ReadinessGroupCheck("RENTAL_TEAMS", teamBlockers == 0 ? "PASS" : "BLOCKER", teamBlockers, 0, 0));
 
-        // 8. PACKAGE_CAPACITY (real check: active package exists + offering capacity > 0)
+        // 8. PACKAGE_CAPACITY (real check: active package exists + feasible against lowest cabin min_occupancy)
         var pkgs = loadPackages(cruiseId).stream().filter(p -> "ACTIVE".equals(p.status())).toList();
         int pkgBlockers = pkgs.isEmpty() ? 1 : 0;
         if (pkgs.isEmpty()) {
             blockers.add(new ReadinessBlocker(cruiseId, "SERVICE_PACKAGE_REQUIRED", "At least one commercial service package is required"));
+        } else {
+            Integer minCabinOcc = store.jdbc.queryForObject("""
+                    SELECT min(min_occupancy) FROM casms_core.cruise_cabin
+                    WHERE cruise_id = ? AND status = 'ACTIVE'
+                    """, Integer.class, cruiseId);
+            if (minCabinOcc != null && minCabinOcc > 0) {
+                Map<UUID, Integer> offEffectiveCap = new LinkedHashMap<>();
+                for (var coRow : store.jdbc.queryForList("""
+                        SELECT co.id, co.coverage_mode, co.offering_capacity_limit,
+                               (SELECT coalesce(sum(ow.capacity), 0) FROM casms_core.offering_window ow
+                                WHERE ow.cruise_offering_id = co.id) AS win_cap_sum
+                        FROM casms_core.cruise_offering co
+                        WHERE co.cruise_id = ?
+                        """, cruiseId)) {
+                    UUID coId = uuid(coRow, "id");
+                    if ("SCHEDULED_WINDOWS".equals(string(coRow, "coverage_mode"))) {
+                        offEffectiveCap.put(coId, ((Number) coRow.get("win_cap_sum")).intValue());
+                    } else if (coRow.get("offering_capacity_limit") != null) {
+                        offEffectiveCap.put(coId, ((Number) coRow.get("offering_capacity_limit")).intValue());
+                    }
+                }
+                boolean anyFeasiblePkg = false;
+                for (var p : pkgs) {
+                    boolean pkgOk = true;
+                    for (UUID coId : p.cruiseOfferingIds()) {
+                        Integer effCap = offEffectiveCap.get(coId);
+                        if (effCap != null && effCap < minCabinOcc) {
+                            pkgOk = false;
+                            break;
+                        }
+                    }
+                    if (pkgOk) {
+                        anyFeasiblePkg = true;
+                        break;
+                    }
+                }
+                if (!anyFeasiblePkg) {
+                    pkgBlockers++;
+                    blockers.add(new ReadinessBlocker(cruiseId, "PACKAGE_CAPACITY_INSUFFICIENT",
+                            "No active service package can accommodate minimum cabin occupancy (" + minCabinOcc + ")"));
+                }
+            }
         }
         checks.add(new ReadinessGroupCheck("PACKAGE_CAPACITY", pkgBlockers == 0 ? "PASS" : "BLOCKER", pkgBlockers, 0, 0));
 
@@ -3130,7 +3232,7 @@ class CruisePlanningService {
         }
         if (integer(cruise, "max_passengers") > capUpper) {
             blockers.add("MAX_PASSENGERS_EXCEEDS_CANDIDATE_CAPACITY");
-            actions.add("Reduce cruise maxPassengers to <= " + capUpper + " via PATCH /api/cruises/" + cruiseId);
+            actions.add("REDUCE_MAX_PASSENGERS: Reduce cruise maxPassengers to <= " + capUpper);
         }
 
         // Affected cabin prices whose cabin_type_id is not on candidate ship
@@ -3159,8 +3261,8 @@ class CruisePlanningService {
             actions.add("Confirm resource invalidation (confirmInvalidateResources=true) and reassign onboard placements on candidate ship");
         }
 
-        // Route leg applicability against candidate ship & model version
-        List<UUID> incompatibleLegs = new ArrayList<>();
+        // Route leg applicability & max-speed feasibility against candidate ship & model version (BE-PLAN-06)
+        Set<UUID> incompatibleLegSet = new LinkedHashSet<>();
         for (var lg : store.jdbc.queryForList("""
                 SELECT cl.id, r.ship_id, r.ship_model_version_id
                 FROM casms_core.cruise_leg cl
@@ -3171,12 +3273,27 @@ class CruisePlanningService {
             UUID rMv = uuid(lg, "ship_model_version_id");
             if ((rShip != null && !rShip.equals(candidateShipId))
                     || (rMv != null && !rMv.equals(candMvId))) {
-                incompatibleLegs.add(uuid(lg, "id"));
+                incompatibleLegSet.add(uuid(lg, "id"));
             }
         }
+        for (var legIssue : itineraryService.evaluateExistingLegsForShip(cruiseId, candidateShipId, candMvId)) {
+            if (legIssue.severity() == ItineraryFeasibilityEngine.IssueSeverity.BLOCKER
+                    && List.of("LEG_MAX_SPEED_EXCEEDED", "SHIP_MAX_SPEED_UNVERIFIED", "ROUTE_NOT_APPLICABLE")
+                            .contains(legIssue.code())) {
+                if (legIssue.entityId() != null) {
+                    incompatibleLegSet.add(legIssue.entityId());
+                }
+                if (!blockers.contains(legIssue.code())) {
+                    blockers.add(legIssue.code());
+                }
+            }
+        }
+        List<UUID> incompatibleLegs = List.copyOf(incompatibleLegSet);
         if (!incompatibleLegs.isEmpty()) {
-            blockers.add("ROUTE_LEG_INCOMPATIBLE_WITH_CANDIDATE_SHIP");
-            actions.add("Update route legs via PUT /api/cruises/" + cruiseId + "/itinerary");
+            if (!blockers.contains("ROUTE_LEG_INCOMPATIBLE_WITH_CANDIDATE_SHIP")) {
+                blockers.add("ROUTE_LEG_INCOMPATIBLE_WITH_CANDIDATE_SHIP");
+            }
+            actions.add("UPDATE_ITINERARY_LEGS: Re-verify route legs and schedule for the candidate ship");
         }
 
         return new ShipReplacementPreview(

@@ -15,6 +15,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -31,6 +32,14 @@ public class AccountService {
     private static final Logger log = LoggerFactory.getLogger(AccountService.class);
     private static final Pattern EMAIL_PATTERN = Pattern.compile(
             "^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9-]+(?:\\.[a-z0-9-]+)+$");
+    private static final int LOGIN_MAX_FAILURES_BEFORE_LOCK = 5;
+    private static final long LOGIN_WINDOW_SECONDS = 900L; // 15 minutes
+    private static final long LOGIN_BASE_LOCKOUT_SECONDS = 60L;
+    private static final long LOGIN_MAX_LOCKOUT_SECONDS = 900L;
+
+    private record LoginThrottleState(int failures, Instant windowStart, Instant lockedUntil) {}
+
+    private final ConcurrentHashMap<String, LoginThrottleState> loginThrottles = new ConcurrentHashMap<>();
 
     private final JdbcTemplate jdbc;
     private final AccountDirectory directory;
@@ -76,7 +85,15 @@ public class AccountService {
     }
 
     public String login(String username, String password) {
+        return login(username, password, "unknown");
+    }
+
+    public String login(String username, String password, String clientKey) {
+        String throttleKey = normalizeLoginThrottleKey(username, clientKey);
+        Instant now = Instant.now();
+        checkLoginThrottle(throttleKey, now);
         if (!validPasswordLength(password)) {
+            recordLoginFailure(throttleKey, now);
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
         }
         var account = directory.byName(username);
@@ -88,9 +105,52 @@ public class AccountService {
         }
         String hash = account == null || account.passwordHash() == null ? dummyHash : account.passwordHash();
         if (!encoder.matches(password, hash) || account == null || !account.permitsLogin()) {
+            recordLoginFailure(throttleKey, now);
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
         }
+        loginThrottles.remove(throttleKey);
         return tokens.issue(account.principal());
+    }
+
+    private String normalizeLoginThrottleKey(String username, String clientKey) {
+        String userPart = username == null ? "" : username.trim().toLowerCase(Locale.ROOT);
+        String ipPart = (clientKey == null || clientKey.isBlank()) ? "unknown" : clientKey.trim();
+        return userPart + "|" + ipPart;
+    }
+
+    private void checkLoginThrottle(String key, Instant now) {
+        LoginThrottleState state = loginThrottles.get(key);
+        if (state == null) {
+            return;
+        }
+        if (state.lockedUntil() != null && now.isBefore(state.lockedUntil())) {
+            throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS,
+                    "Too many failed login attempts. Please retry later.");
+        }
+        if (state.windowStart().plusSeconds(LOGIN_WINDOW_SECONDS).isBefore(now)) {
+            loginThrottles.remove(key, state);
+        }
+    }
+
+    private void recordLoginFailure(String key, Instant now) {
+        if (loginThrottles.size() > 10_000) {
+            loginThrottles.entrySet().removeIf(e ->
+                    e.getValue().windowStart().plusSeconds(LOGIN_WINDOW_SECONDS).isBefore(now)
+                            && (e.getValue().lockedUntil() == null || !now.isBefore(e.getValue().lockedUntil())));
+        }
+        loginThrottles.compute(key, (k, prev) -> {
+            if (prev == null || prev.windowStart().plusSeconds(LOGIN_WINDOW_SECONDS).isBefore(now)) {
+                return new LoginThrottleState(1, now, null);
+            }
+            int nextFailures = prev.failures() + 1;
+            Instant lockedUntil = null;
+            if (nextFailures >= LOGIN_MAX_FAILURES_BEFORE_LOCK) {
+                int step = Math.min(nextFailures - LOGIN_MAX_FAILURES_BEFORE_LOCK, 4);
+                long lockSeconds = Math.min(LOGIN_BASE_LOCKOUT_SECONDS * (1L << step), LOGIN_MAX_LOCKOUT_SECONDS);
+                lockedUntil = now.plusSeconds(lockSeconds);
+            }
+            return new LoginThrottleState(nextFailures, prev.windowStart(), lockedUntil);
+        });
     }
 
     @Transactional

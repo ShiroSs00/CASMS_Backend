@@ -218,13 +218,12 @@ class PostgresDashboardP0HandoffTest {
                 Map.of("revision", closed.path("revision").asLong(), "reason", "AS-IS reopen from CLOSED"), 200);
         assertThat(reopenedFromClosed.path("saleControl").asText()).isEqualTo("OPEN");
 
-        // 4) Advance clock past saleCloseAt (2026-12-24): AS-IS /sale/open still returns 200, while dashboard & readiness agree on saleState=CLOSED
+        // 4) Advance clock past saleCloseAt (2026-12-24): BE-W2-09 rejects /sale/open with 409 SALE_WINDOW_CLOSED, and dashboard & readiness agree on saleState=CLOSED
         clock.setFixed(Instant.parse("2026-12-27T03:00:00Z"));
         var closed2 = expect("POST", "/api/cruises/" + cMulti + "/sale/close", ops,
                 Map.of("revision", reopenedFromClosed.path("revision").asLong(), "reason", "close before after-close test"), 200);
-        var openAfterClose = expect("POST", "/api/cruises/" + cMulti + "/sale/open", ops,
-                Map.of("revision", closed2.path("revision").asLong(), "reason", "AS-IS open after saleCloseAt"), 200);
-        assertThat(openAfterClose.path("saleControl").asText()).isEqualTo("OPEN");
+        expect("POST", "/api/cruises/" + cMulti + "/sale/open", ops,
+                Map.of("revision", closed2.path("revision").asLong(), "reason", "reject open after saleCloseAt"), 409);
         JsonNode dashAfterClose = findCruise(
                 expect("GET", "/api/dashboards/operations?windowFrom=2026-12-26T17:00:00Z&windowToExclusive=2026-12-27T17:00:00Z", ops, null, 200),
                 cMulti.toString());
@@ -255,10 +254,10 @@ class PostgresDashboardP0HandoffTest {
         var finance = identity("FINANCE_OFFICER");
         var opsNoCap = identity("OPERATIONS_MANAGER");
 
-        // Seed 3 payment_reconciliation rows inside 2026-12-21..2026-12-26 VN:
+        // Seed 3 payment_reconciliation rows inside 2026-12-21..2026-12-26 VN (BE-W2-01):
         // 1) UNMATCHED 2,000,000 -> contributes 2,000,000 to unallocatedReceiptsVnd
-        // 2) OVERPAID received 1,500,000 vs expected 1,000,000 -> contributes 500,000 to unallocatedReceiptsVnd & overpaymentExcessVnd
-        // 3) UNDERPAID received 600,000 vs expected 1,000,000 -> contributes 0 to unallocatedReceiptsVnd, 400,000 to underpaidAmountVnd
+        // 2) OVERPAID received 1,500,000 vs expected 1,000,000 (unverified booking) -> contributes 1,500,000 to unallocatedReceiptsVnd & 500,000 to overpaymentExcessVnd
+        // 3) UNDERPAID received 600,000 vs expected 1,000,000 -> contributes 600,000 to unallocatedReceiptsVnd & 400,000 to underpaidAmountVnd
         Timestamp ts1 = Timestamp.from(Instant.parse("2026-12-22T05:00:00Z"));
         Timestamp ts2 = Timestamp.from(Instant.parse("2026-12-23T05:00:00Z"));
         Timestamp ts3 = Timestamp.from(Instant.parse("2026-12-24T05:00:00Z"));
@@ -270,7 +269,7 @@ class PostgresDashboardP0HandoffTest {
         long dashUnalloc = dash.path("unallocatedReceiptsVnd").asLong();
         long dashOverpay = dash.path("overpaymentExcessVnd").asLong();
         long dashUnderpay = dash.path("underpaidAmountVnd").asLong();
-        assertThat(dashUnalloc).isGreaterThanOrEqualTo(2_500_000L);
+        assertThat(dashUnalloc).isGreaterThanOrEqualTo(4_100_000L);
         assertThat(dashOverpay).isGreaterThanOrEqualTo(500_000L);
         assertThat(dashUnderpay).isGreaterThanOrEqualTo(400_000L);
 
@@ -290,7 +289,6 @@ class PostgresDashboardP0HandoffTest {
             JsonNode items = res.path("items");
             if (items.isEmpty()) break;
             for (JsonNode it : items) {
-                assertThat(it.path("exceptionType").asText()).isNotEqualTo("UNDERPAID");
                 summedContrib += it.path("contributionVnd").asLong();
             }
             page++;
