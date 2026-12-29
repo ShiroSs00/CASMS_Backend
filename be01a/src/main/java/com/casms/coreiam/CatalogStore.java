@@ -104,7 +104,7 @@ class CatalogStore {
     }
 
     private static final java.util.Set<String> ALLOWED_SEARCH_COLUMNS = java.util.Set.of(
-            "name", "code", "o.name", "o.code", "m.name", "c.code", "r.status", "t.name",
+            "name", "code", "o.name", "o.code", "m.name", "m.code", "c.code", "r.status", "t.name",
             "d.code", "s.name", "manifest_sha256", "reason", "title", "username",
             "CAST(ship_area_id AS text)");
 

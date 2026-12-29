@@ -378,13 +378,29 @@ class CruisePlanningService {
         int days = positive(body.durationDays());
         if (days > 30) throw error(BAD_REQUEST);
         List<UUID> regIds = body.standardRegulationIds() == null ? List.of() : body.standardRegulationIds();
-        String itinJson = body.itinerarySnapshot() == null ? "[]" : encode(body.itinerarySnapshot());
+        // BUG-BE-01: Normalize itinerarySnapshot so NullNode / empty object never violates jsonb_typeof = 'array' (409)
+        com.fasterxml.jackson.databind.JsonNode snap = body.itinerarySnapshot();
+        String itinJson;
+        if (snap == null || snap.isNull() || (snap.isObject() && snap.isEmpty())) {
+            itinJson = "[]";
+        } else if (snap.isArray()) {
+            itinJson = encode(snap);
+        } else {
+            itinJson = "[" + encode(snap) + "]";
+        }
+        String tplCode = code(body.code());
+        Boolean codeExists = store.jdbc.queryForObject(
+                "SELECT EXISTS (SELECT 1 FROM casms_core.cruise_template WHERE code = ?)",
+                Boolean.class, tplCode);
+        if (Boolean.TRUE.equals(codeExists)) {
+            throw error(CONFLICT, "TEMPLATE_CODE_EXISTS", "code", "Cruise template code already exists.");
+        }
         UUID id = UUID.randomUUID();
         store.jdbc.update("""
                 INSERT INTO casms_core.cruise_template(id, code, name, duration_days, itinerary_snapshot,
                     standard_regulation_ids, created_by, updated_by)
                 VALUES (?, ?, ?, ?, CAST(? AS jsonb), CAST(? AS jsonb), ?, ?)
-                """, id, code(body.code()), text(body.name(), 200), days, itinJson, encode(regIds),
+                """, id, tplCode, text(body.name(), 200), days, itinJson, encode(regIds),
                 actor.id(), actor.id());
         return template(store.one("""
                 SELECT id, code, name, duration_days, itinerary_snapshot::text AS itinerary_snapshot,

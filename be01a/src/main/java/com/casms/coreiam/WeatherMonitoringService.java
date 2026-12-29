@@ -478,15 +478,27 @@ class WeatherMonitoringService {
         required(body);
         String extId = text(body.externalEventId(), 120);
         String issuer = text(body.issuer(), 200);
-        String srcRef = text(body.sourceReference(), 500);
+        // BUG-BE-02: Gracefully default optional metadata fields (sourceReference, regionCode, summary)
+        // when omitted by manual ingestion UI so valid bulletins do not fail with generic 400.
+        String srcUrl = optional(body.sourceUrl(), 500);
+        String srcRef = (body.sourceReference() == null || body.sourceReference().isBlank())
+                ? (srcUrl != null ? srcUrl : "MANUAL_INGESTION:" + extId)
+                : text(body.sourceReference(), 500);
         String hazard = text(body.hazardType(), 48).toUpperCase();
         String severity = text(body.officialSeverity(), 32).toUpperCase();
-        String region = text(body.regionCode(), 64).toUpperCase();
+        String region = (body.regionCode() == null || body.regionCode().isBlank())
+                ? "VN_COASTAL"
+                : text(body.regionCode(), 64).toUpperCase();
         String title = text(body.title(), 300);
-        String summary = text(body.summary(), 2000);
+        String summary = (body.summary() == null || body.summary().isBlank())
+                ? title
+                : text(body.summary(), 2000);
         Instant effFrom = required(body.effectiveFrom());
         Instant expAt = required(body.expiresAt());
-        if (!expAt.isAfter(effFrom)) throw error(BAD_REQUEST);
+        if (!expAt.isAfter(effFrom)) {
+            throw error(BAD_REQUEST, "INVALID_BULLETIN_WINDOW", "expiresAt",
+                    "expiresAt must be strictly after effectiveFrom.");
+        }
         List<UUID> affectedPorts = body.affectedPortIds() == null ? List.of() : body.affectedPortIds();
 
         // SC01-B: Unmapped region (empty affectedPortIds) MUST NOT broadcast to all voyages!

@@ -310,9 +310,11 @@ class FleetShips {
     Page<Area> areas(CorePrincipal actor, UUID ship, Map<String, String> filters) {
         fleet.authorizeShip(actor, ship);
         UUID currentVersion = uuid(fleet.ship(ship), "model_version_id");
+        // BUG-BE-03: Search both area name and area code (case/accent insensitive)
         return FleetAccess.page(store.page("a.*, m.code, m.name, m.deck_code, m.area_type",
                 "casms_core.ship_area a JOIN casms_core.ship_model_area m ON m.id = a.model_area_id",
-                "a.ship_id = ? AND a.model_version_id = ?", "m.name", filters, ship, currentVersion), this::area);
+                "a.ship_id = ? AND a.model_version_id = ?", java.util.List.of("m.name", "m.code"),
+                filters, ship, currentVersion), this::area);
     }
 
     @Transactional(readOnly = true)
