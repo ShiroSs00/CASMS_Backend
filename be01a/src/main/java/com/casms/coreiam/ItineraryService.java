@@ -366,6 +366,7 @@ class ItineraryService {
         sortedStops.sort(Comparator.comparingInt(TemplateStopSpec::seq));
         int expectedSeq = 1;
         int prevDepOffset = -1;
+        Map<Integer, UUID> portByStopSeq = new LinkedHashMap<>();
         for (TemplateStopSpec s : sortedStops) {
             if (s.seq() != expectedSeq++) throw error(BAD_REQUEST);
             if (s.arrivalOffsetMinutes() < 0 || s.departureOffsetMinutes() < s.arrivalOffsetMinutes()) throw error(BAD_REQUEST);
@@ -374,14 +375,52 @@ class ItineraryService {
             if (!"ACTIVE".equals(string(portRow, "status")) || "WAYPOINT".equals(string(portRow, "point_kind"))) {
                 throw error(UNPROCESSABLE_ENTITY);
             }
+            portByStopSeq.put(s.seq(), s.portId());
             prevDepOffset = s.departureOffsetMinutes();
         }
 
+        // BE-PLAN-03: Validate legs[] (adjacent stops, CONFIRMED route leg matching port pair) & standardRegulationIds[] (ACTIVE)
         List<TemplateLegSpec> legs = body.legs() == null ? List.of() : body.legs();
+        Set<String> seenLegPairs = new LinkedHashSet<>();
+        for (TemplateLegSpec lg : legs) {
+            if (lg == null || lg.toStopSeq() != lg.fromStopSeq() + 1) {
+                throw error(BAD_REQUEST);
+            }
+            UUID fromPort = portByStopSeq.get(lg.fromStopSeq());
+            UUID toPort = portByStopSeq.get(lg.toStopSeq());
+            if (fromPort == null || toPort == null || !seenLegPairs.add(lg.fromStopSeq() + "->" + lg.toStopSeq())) {
+                throw error(BAD_REQUEST);
+            }
+            if (lg.routeLegVersionId() != null) {
+                var rlRows = store.jdbc.queryForList("""
+                        SELECT origin_port_id, destination_port_id, status
+                        FROM casms_core.route_leg_version WHERE id = ?
+                        """, lg.routeLegVersionId());
+                if (rlRows.isEmpty()) {
+                    throw error(UNPROCESSABLE_ENTITY);
+                }
+                var rl = rlRows.getFirst();
+                if (!"CONFIRMED".equals(string(rl, "status"))
+                        || !fromPort.equals(uuid(rl, "origin_port_id"))
+                        || !toPort.equals(uuid(rl, "destination_port_id"))) {
+                    throw error(UNPROCESSABLE_ENTITY);
+                }
+            }
+        }
         int nextVer = store.jdbc.queryForObject(
                 "SELECT coalesce(max(version), 0) + 1 FROM casms_core.cruise_template_version WHERE template_id = ?",
                 Integer.class, templateId);
         List<UUID> regIds = body.standardRegulationIds() == null ? List.of() : body.standardRegulationIds();
+        for (UUID regId : regIds) {
+            if (regId == null) {
+                throw error(BAD_REQUEST);
+            }
+            var regRows = store.jdbc.queryForList(
+                    "SELECT status FROM casms_core.regulation WHERE id = ?", regId);
+            if (regRows.isEmpty() || !"ACTIVE".equals(string(regRows.getFirst(), "status"))) {
+                throw error(UNPROCESSABLE_ENTITY);
+            }
+        }
 
         UUID id = UUID.randomUUID();
         store.jdbc.update("""
@@ -928,6 +967,20 @@ class ItineraryService {
                     VALUES (?, 'OPERATION', 'SHIP_PORT_FEE', 'Derived ship port-call fees', ?, NULL, 'PORTS', ?)
                     """, cruiseId, totalPortFee, actorId);
         }
+
+        // BE-PLAN-03: Copy ACTIVE standard_regulation_ids attached to the template version into cruise_regulation
+        if (tv.standardRegulationIds() != null && !tv.standardRegulationIds().isEmpty()) {
+            for (UUID regId : tv.standardRegulationIds()) {
+                if (regId == null) continue;
+                store.jdbc.update("""
+                        INSERT INTO casms_core.cruise_regulation(cruise_id, regulation_id, attached_by)
+                        SELECT ?, r.id, ?
+                        FROM casms_core.regulation r
+                        WHERE r.id = ? AND r.status = 'ACTIVE'
+                        ON CONFLICT (cruise_id, regulation_id) DO NOTHING
+                        """, cruiseId, actorId, regId);
+            }
+        }
     }
 
     // --- 4. Itinerary Read, Insert-Stop Preview, Impact Preview & Atomic Commit (ITX-04 / ITX-07) ---
@@ -1152,7 +1205,10 @@ class ItineraryService {
                         && List.of("TOUR_RETURN_DEADLINE_EXCEEDED", "ORPHANED_OFFERING_WINDOW",
                                 "STOP_NOT_ELIGIBLE", "PORT_SCOPE_MISMATCH", "LEG_TIME_INSUFFICIENT",
                                 "SHORE_WINDOW_INVALID", "RESOURCE_TIME_CONFLICT",
-                                "SALE_CLOSE_AFTER_DEPARTURE").contains(i.code()));
+                                "SALE_CLOSE_AFTER_DEPARTURE",
+                                "SHIP_MAINTENANCE_CONFLICT", "LEG_MAX_SPEED_EXCEEDED",
+                                "ROUTE_NOT_APPLICABLE", "TOUR_LOCATION_MISMATCH",
+                                "ROUTE_DISTANCE_UNVERIFIED", "SHIP_MAX_SPEED_UNVERIFIED").contains(i.code()));
         if (hasStructuralBlocker) {
             throw error(UNPROCESSABLE_ENTITY);
         }
@@ -2343,6 +2399,36 @@ class ItineraryService {
         return out;
     }
 
+    // BE-PLAN-06: Re-evaluate existing cruise legs against a candidate replacement ship's max/cruising speed & applicability
+    List<FeasibilityIssue> evaluateExistingLegsForShip(UUID cruiseId, UUID candidateShipId, UUID candidateModelVersionId) {
+        var shipRow = store.one("""
+                SELECT cruising_speed_knots, cruising_speed_source, max_speed_knots, max_speed_source
+                FROM casms_core.ship WHERE id = ?
+                """, candidateShipId);
+        BigDecimal maxSpeed = (BigDecimal) shipRow.get("max_speed_knots");
+        String maxSource = string(shipRow, "max_speed_source");
+        BigDecimal cruisingSpeed = (BigDecimal) shipRow.get("cruising_speed_knots");
+        String cruisingSource = string(shipRow, "cruising_speed_source");
+        List<FeasibilityIssue> out = new ArrayList<>();
+        for (var r : store.jdbc.queryForList("""
+                SELECT id, seq, from_stop_id, to_stop_id, from_port_id, to_port_id,
+                       route_leg_version_id, planned_departure_at, planned_arrival_at
+                FROM casms_core.cruise_leg
+                WHERE cruise_id = ? ORDER BY seq
+                """, cruiseId)) {
+            UUID routeId = uuid(r, "route_leg_version_id");
+            RouteSpec spec = routeId != null ? loadRouteSpecOrNull(routeId) : null;
+            var ev = ItineraryFeasibilityEngine.evaluateLeg(
+                    uuid(r, "id"), integer(r, "seq"), uuid(r, "from_stop_id"), uuid(r, "to_stop_id"),
+                    uuid(r, "from_port_id"), uuid(r, "to_port_id"),
+                    instant(r, "planned_departure_at"), instant(r, "planned_arrival_at"),
+                    spec, candidateShipId, candidateModelVersionId,
+                    maxSpeed, maxSource, cruisingSpeed, cruisingSource, true);
+            out.addAll(ev.issues());
+        }
+        return out;
+    }
+
     private ItineraryPreviewResponse evaluateItineraryCandidate(Map<String, Object> cruise, ItineraryMutationRequest body) {
         UUID cruiseId = uuid(cruise, "id");
         UUID shipId = uuid(cruise, "ship_id");
@@ -2372,6 +2458,20 @@ class ItineraryService {
                     "SHIP", shipId, "departureAt/returnAt", dep + ".." + ret, "NO_MAINTENANCE_OVERLAP",
                     "TIMESTAMP", null, shipMaint.stream().map(r -> uuid(r, "id")).toList(),
                     "Tàu có lịch bảo trì trùng với khung thời gian dự kiến của chuyến đi."));
+        }
+
+        // BE-PLAN-02: Check overlapping committed cruises on the same ship (RESOURCE_TIME_CONFLICT)
+        var overlappingCruises = store.jdbc.queryForList("""
+                SELECT id FROM casms_core.cruise
+                WHERE ship_id = ? AND id <> ?
+                  AND status IN ('PENDING_APPROVAL', 'APPROVED', 'IN_PROGRESS')
+                  AND departure_at < ? AND return_at > ?
+                """, shipId, cruiseId, Timestamp.from(ret), Timestamp.from(dep));
+        if (!overlappingCruises.isEmpty()) {
+            issues.add(new FeasibilityIssue("RESOURCE_TIME_CONFLICT", IssueSeverity.BLOCKER, "COMMIT",
+                    "SHIP", shipId, "departureAt/returnAt", dep + ".." + ret, "NO_CRUISE_OVERLAP",
+                    "TIMESTAMP", null, overlappingCruises.stream().map(r -> uuid(r, "id")).toList(),
+                    "Tàu đã có chuyến khác trùng lịch trong khung thời gian dự kiến."));
         }
 
         Map<UUID, CruiseStopDetail> candidateById = new LinkedHashMap<>();
