@@ -207,8 +207,9 @@ class TripOperationsService {
                 """, Timestamp.from(clock.now()), bookingId, passengerId);
     }
 
-    // BE-R3-15: A PASSENGER actor may manage QR only for themselves (ACTIVE link) or their ACTIVE MANAGED_COMPANION,
-    // NEVER for an independent adult passenger on the same booking.
+    // BE-R3-15: A PASSENGER actor may manage QR only for themselves (ACTIVE link), their ACTIVE MANAGED_COMPANION,
+    // or an UNLINKED_ADULT on their own booking (no personal account). NEVER for an independent adult passenger
+    // linked to another user account (AUTO_PROVISIONED / EXISTING_ACCOUNT).
     private boolean canPassengerManageQr(UUID actorUserId, UUID bookingPassengerId, UUID bookingId) {
         if (isActiveLinkedPassenger(actorUserId, bookingPassengerId)) {
             return true;
@@ -223,13 +224,12 @@ class TripOperationsService {
         if (managedCnt != null && managedCnt > 0) {
             return true;
         }
-        // Fallback for legacy test fixtures where booking_passenger_account_link has not been provisioned at all for this passenger:
-        // allow the booker ONLY if no account link exists yet for this passenger
-        Long anyLinkCnt = store.jdbc.queryForObject("""
+        Long otherAccountLinkCnt = store.jdbc.queryForObject("""
                 SELECT count(*) FROM casms_core.booking_passenger_account_link
                 WHERE booking_passenger_id = ?
+                  AND (linked_user_id IS NOT NULL OR link_kind IN ('AUTO_PROVISIONED', 'EXISTING_ACCOUNT'))
                 """, Long.class, bookingPassengerId);
-        if (anyLinkCnt != null && anyLinkCnt == 0) {
+        if (otherAccountLinkCnt != null && otherAccountLinkCnt == 0) {
             Long isBooker = store.jdbc.queryForObject(
                     "SELECT count(*) FROM casms_core.booking WHERE id = ? AND booker_user_id = ?",
                     Long.class, bookingId, actorUserId);

@@ -349,11 +349,13 @@ class ItineraryService {
         if ("RETIRED".equals(string(leg, "status"))) {
             throw error(CONFLICT);
         }
+        // BE-R3-13: Block retiring a route leg referenced by PENDING_APPROVAL cruises
+        // (APPROVED/IN_PROGRESS cruises read from their frozen V43 approved itinerary snapshot).
         long inUse = store.jdbc.queryForObject("""
                 SELECT count(*) FROM casms_core.cruise_leg cl
                 JOIN casms_core.cruise c ON c.id = cl.cruise_id
                 WHERE cl.route_leg_version_id = ?
-                  AND c.status IN ('PENDING_APPROVAL', 'APPROVED', 'IN_PROGRESS')
+                  AND c.status = 'PENDING_APPROVAL'
                 """, Long.class, routeLegId);
         if (inUse > 0) {
             throw error(CONFLICT);
