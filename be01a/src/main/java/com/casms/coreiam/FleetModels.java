@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
@@ -53,7 +54,30 @@ class FleetModels {
         var page = actor.role() == SHIP_MANAGER
                 ? store.page("*", "casms_core.ship_model", PROVISIONABLE_MODEL_SCOPE, "name", filters, actor.id())
                 : store.page("*", "casms_core.ship_model", "true", "name", filters);
-        return FleetAccess.page(page, row -> model(row, null));
+        Map<UUID, ModelVersion> latestByModel = latestActiveVersions(
+                page.items().stream().map(row -> uuid(row, "id")).toList());
+        return FleetAccess.page(page, row -> model(row, latestByModel.get(uuid(row, "id"))));
+    }
+
+    private Map<UUID, ModelVersion> latestActiveVersions(List<UUID> modelIds) {
+        if (modelIds.isEmpty()) {
+            return Map.of();
+        }
+        String placeholders = String.join(", ", Collections.nCopies(modelIds.size(), "?"));
+        var rows = store.jdbc.queryForList("""
+                SELECT DISTINCT ON (model_id)
+                """ + VERSION_FIELDS + """
+                FROM casms_core.ship_model_version
+                WHERE status = 'ACTIVE' AND model_id IN (""" + placeholders + """
+                )
+                ORDER BY model_id, version DESC
+                """, modelIds.toArray());
+        Map<UUID, ModelVersion> result = new HashMap<>(rows.size());
+        for (var row : rows) {
+            ModelVersion mv = version(row);
+            result.put(mv.modelId(), mv);
+        }
+        return result;
     }
 
     private static final String VERSION_FIELDS = """
