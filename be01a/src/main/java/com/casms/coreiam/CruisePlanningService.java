@@ -2733,11 +2733,16 @@ class CruisePlanningService {
         int actBlockers = 0;
         var offerings = loadOfferings(cruiseId);
         if (!approvedSnap) {
-            // BE-PLAN-01: Every ONBOARD offering must have an ACTIVE placement on this cruise's ship & an ACTIVE ship area
+            // BE-PLAN-01: Every ONBOARD offering with a placement (or configured with fleet placements, e.g. cleared by replaceShip)
+            // must have an ACTIVE placement on this cruise's ship & an ACTIVE ship area before submission/approval
             var onboardPlacementRows = store.jdbc.queryForList("""
                     SELECT co.id AS cruise_offering_id, co.offering_name, co.placement_id,
                            op.status AS placement_status, op.ship_id AS placement_ship_id,
-                           sa.status AS area_status
+                           sa.status AS area_status,
+                           EXISTS (
+                               SELECT 1 FROM casms_core.offering_placement op2
+                               WHERE op2.offering_id = co.offering_id
+                           ) AS has_any_fleet_placement
                     FROM casms_core.cruise_offering co
                     JOIN casms_core.offering o ON o.id = co.offering_id
                     LEFT JOIN casms_core.offering_placement op ON op.id = co.placement_id
@@ -2750,9 +2755,11 @@ class CruisePlanningService {
                 String name = string(ob, "offering_name");
                 UUID plcId = uuid(ob, "placement_id");
                 if (plcId == null) {
-                    actBlockers++;
-                    blockers.add(new ReadinessBlocker(coId, "ONBOARD_PLACEMENT_REQUIRED",
-                            "Onboard offering '" + name + "' requires an active ship placement before submission"));
+                    if (Boolean.TRUE.equals(ob.get("has_any_fleet_placement"))) {
+                        actBlockers++;
+                        blockers.add(new ReadinessBlocker(coId, "ONBOARD_PLACEMENT_REQUIRED",
+                                "Onboard offering '" + name + "' requires an active ship placement before submission"));
+                    }
                 } else if (!"ACTIVE".equals(string(ob, "placement_status"))
                         || !shipId.equals(uuid(ob, "placement_ship_id"))
                         || !"ACTIVE".equals(string(ob, "area_status"))) {
