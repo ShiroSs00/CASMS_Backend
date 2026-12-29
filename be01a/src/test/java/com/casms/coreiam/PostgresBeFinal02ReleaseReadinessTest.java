@@ -294,6 +294,7 @@ class PostgresBeFinal02ReleaseReadinessTest {
                 .isIn(409, 422);
 
         // --- BEF01-P2-04: Zero-source idempotent retry & CLOSED immutability guard ---
+        clock.setFixed(Instant.parse("2027-07-01T00:00:00Z"));
         VoyageFixture zeroFx = seedVoyage(false);
         clock.setFixed(Instant.parse("2027-09-10T02:00:00Z"));
         long zRev = expect("GET", "/api/cruises/" + zeroFx.cruiseId(), zeroFx.ops(), null, 200).path("revision").asLong();

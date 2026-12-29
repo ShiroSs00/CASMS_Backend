@@ -218,13 +218,12 @@ class PostgresDashboardP0HandoffTest {
                 Map.of("revision", closed.path("revision").asLong(), "reason", "AS-IS reopen from CLOSED"), 200);
         assertThat(reopenedFromClosed.path("saleControl").asText()).isEqualTo("OPEN");
 
-        // 4) Advance clock past saleCloseAt (2026-12-24): AS-IS /sale/open still returns 200, while dashboard & readiness agree on saleState=CLOSED
+        // 4) Advance clock past saleCloseAt (2026-12-24): BE-W2-09 rejects /sale/open with 409 SALE_WINDOW_CLOSED, and dashboard & readiness agree on saleState=CLOSED
         clock.setFixed(Instant.parse("2026-12-27T03:00:00Z"));
         var closed2 = expect("POST", "/api/cruises/" + cMulti + "/sale/close", ops,
                 Map.of("revision", reopenedFromClosed.path("revision").asLong(), "reason", "close before after-close test"), 200);
-        var openAfterClose = expect("POST", "/api/cruises/" + cMulti + "/sale/open", ops,
-                Map.of("revision", closed2.path("revision").asLong(), "reason", "AS-IS open after saleCloseAt"), 200);
-        assertThat(openAfterClose.path("saleControl").asText()).isEqualTo("OPEN");
+        expect("POST", "/api/cruises/" + cMulti + "/sale/open", ops,
+                Map.of("revision", closed2.path("revision").asLong(), "reason", "reject open after saleCloseAt"), 409);
         JsonNode dashAfterClose = findCruise(
                 expect("GET", "/api/dashboards/operations?windowFrom=2026-12-26T17:00:00Z&windowToExclusive=2026-12-27T17:00:00Z", ops, null, 200),
                 cMulti.toString());
