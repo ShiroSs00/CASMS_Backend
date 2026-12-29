@@ -287,9 +287,8 @@ class FleetLocations {
         // BE-R3-12: Lock referenced cruises first in deterministic order, block on PENDING_APPROVAL/APPROVED/IN_PROGRESS,
         // and clean orphaned pos_device_offering_scope entries on retire
         store.jdbc.queryForList("""
-                SELECT DISTINCT c.id FROM casms_core.cruise c
-                JOIN casms_core.cruise_offering co ON co.cruise_id = c.id
-                WHERE co.placement_id = ?
+                SELECT c.id FROM casms_core.cruise c
+                WHERE c.id IN (SELECT co.cruise_id FROM casms_core.cruise_offering co WHERE co.placement_id = ?)
                 ORDER BY c.id FOR UPDATE
                 """, UUID.class, placementId);
         var row = store.one("SELECT * FROM casms_core.offering_placement WHERE id = ? AND ship_id = ? FOR UPDATE",
