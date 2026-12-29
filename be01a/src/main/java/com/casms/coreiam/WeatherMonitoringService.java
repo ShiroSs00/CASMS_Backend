@@ -583,12 +583,12 @@ class WeatherMonitoringService {
         // BE-24: Populate real impactedCruiseAlertCount per bulletin in 1 batch query (zero N+1)
         Map<UUID, Integer> alertCounts = new HashMap<>();
         for (var cRow : store.jdbc.queryForList("""
-                SELECT bulletin_id, count(*)::int AS cnt
+                SELECT weather_bulletin_id, count(*)::int AS cnt
                 FROM casms_core.weather_alert
-                WHERE bulletin_id IS NOT NULL
-                GROUP BY bulletin_id
+                WHERE weather_bulletin_id IS NOT NULL
+                GROUP BY weather_bulletin_id
                 """)) {
-            alertCounts.put(uuid(cRow, "bulletin_id"), ((Number) cRow.get("cnt")).intValue());
+            alertCounts.put(uuid(cRow, "weather_bulletin_id"), ((Number) cRow.get("cnt")).intValue());
         }
         return rows.stream().map(r -> toBulletinView(r, alertCounts.getOrDefault(uuid(r, "id"), 0))).toList();
     }

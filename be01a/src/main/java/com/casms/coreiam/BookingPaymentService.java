@@ -973,26 +973,31 @@ class BookingPaymentService {
     }
 
     private boolean isCabinAvailable(UUID cruiseCabinId) {
+        Timestamp nowTs = Timestamp.from(clock.now());
         long active = store.jdbc.queryForObject("""
-                SELECT count(*) FROM casms_core.booking_room
-                WHERE cruise_cabin_id = ? AND allocation_status IN ('HELD','CONFIRMED')
-                """, Long.class, cruiseCabinId);
+                SELECT count(*) FROM casms_core.booking_room br
+                JOIN casms_core.booking b ON b.id = br.booking_id
+                WHERE br.cruise_cabin_id = ? AND br.allocation_status IN ('HELD','CONFIRMED')
+                  AND NOT (b.booking_status = 'PENDING_PAYMENT' AND b.hold_expires_at <= ?)
+                """, Long.class, cruiseCabinId, nowTs);
         return active == 0;
     }
 
     private void verifyRemainingPassengerAndOfferingCapacity(Map<String, Object> cruise, UUID packageId, int requestedPax) {
         UUID cruiseId = uuid(cruise, "id");
         int maxPax = integer(cruise, "max_passengers");
+        Timestamp nowTs = Timestamp.from(clock.now());
         long reservedPax = store.jdbc.queryForObject("""
                 SELECT coalesce(sum(passenger_count), 0)
                 FROM casms_core.booking
                 WHERE cruise_id = ? AND booking_status IN ('PENDING_PAYMENT','CONFIRMED')
-                """, Long.class, cruiseId);
+                  AND NOT (booking_status = 'PENDING_PAYMENT' AND hold_expires_at <= ?)
+                """, Long.class, cruiseId, nowTs);
         if (reservedPax + requestedPax > maxPax) {
             throw new BookingRuleViolation(CONFLICT, "CRUISE_CAPACITY_EXCEEDED");
         }
 
-        // Check shared commercial offering capacity across ALL active bookings (HELD + CONFIRMED)
+        // Check shared commercial offering capacity across ALL active non-expired bookings (HELD + CONFIRMED)
         var limits = store.jdbc.queryForList("""
                 SELECT co.id, co.offering_capacity_limit,
                        coalesce((
@@ -1001,11 +1006,12 @@ class BookingPaymentService {
                            JOIN casms_core.booking b ON b.id = bos.booking_id
                            WHERE bos.cruise_offering_id = co.id
                              AND b.booking_status IN ('PENDING_PAYMENT','CONFIRMED')
+                             AND NOT (b.booking_status = 'PENDING_PAYMENT' AND b.hold_expires_at <= ?)
                        ), 0) AS used_pax
                 FROM casms_core.service_package_offering spo
                 JOIN casms_core.cruise_offering co ON co.id = spo.cruise_offering_id
                 WHERE spo.package_id = ? AND co.offering_capacity_limit IS NOT NULL
-                """, packageId);
+                """, nowTs, packageId);
         for (var lim : limits) {
             int cap = ((Number) lim.get("offering_capacity_limit")).intValue();
             long used = ((Number) lim.get("used_pax")).longValue();

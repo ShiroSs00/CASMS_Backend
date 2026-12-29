@@ -13,6 +13,7 @@ import java.util.Base64;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -229,8 +230,19 @@ public class AccountService {
                     "PASSENGER accounts cannot be reset by Admin; passengers must use self-service activation or password recovery.",
                     List.of());
         }
-        // IAM-05: Allow resetting activation code for both ACTIVE and PENDING accounts; strictly reject DISABLED
-        if (!"ACTIVE".equals(current.status()) && !"PENDING".equals(current.status())) {
+        // IAM-05 + BE-R3-03: Allow resetting activation code for ACTIVE, PENDING, or never-activated DISABLED accounts (password_hash IS NULL)
+        if ("DISABLED".equals(current.status())) {
+            if (current.passwordHash() != null && !current.passwordHash().isBlank()) {
+                throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+            }
+            if (current.role() == HumanRole.SUPPLIER
+                    && (current.supplierId() == null || !activeSupplier(current.supplierId()))) {
+                throw new IamRuleViolationException(HttpStatus.CONFLICT, "SUPPLIER_INACTIVE",
+                        "Cannot reset never-activated DISABLED SUPPLIER account without an ACTIVE supplier binding",
+                        List.of());
+            }
+            jdbc.update("UPDATE casms_core.app_user SET status = 'PENDING', auth_version = auth_version + 1 WHERE id = ?", id);
+        } else if (!"ACTIVE".equals(current.status()) && !"PENDING".equals(current.status())) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND);
         }
         // BE-11: Revoke active offline sessions on reset of ACTIVE account (online JWT invalidation occurs upon password activation/disable per IAM-05 & A21 contract)
@@ -308,7 +320,7 @@ public class AccountService {
                 LEFT JOIN casms_core.supplier s ON s.id = b.supplier_id
                 """ + where + " ORDER BY " + orderBy + " LIMIT ? OFFSET ?";
 
-        List<AdminUserSummary> items = jdbc.query(selectSql, (rs, rowNum) -> new AdminUserSummary(
+        List<AdminUserSummary> rawItems = jdbc.query(selectSql, (rs, rowNum) -> new AdminUserSummary(
                 rs.getObject("id", UUID.class),
                 rs.getString("username"),
                 HumanRole.valueOf(rs.getString("role")),
@@ -317,8 +329,18 @@ public class AccountService {
                 rs.getString("supplier_status"),
                 rs.getInt("active_ship_count"),
                 rs.getInt("active_cruise_count"),
-                rs.getString("contact_email")
+                rs.getString("contact_email"),
+                List.of()
         ), pageParams.toArray());
+
+        Map<UUID, List<String>> capsByUser = loadFleetCapabilitiesForUsers(
+                rawItems.stream().map(AdminUserSummary::id).toList());
+        List<AdminUserSummary> items = rawItems.stream()
+                .map(u -> new AdminUserSummary(
+                        u.id(), u.username(), u.role(), u.status(), u.supplierId(), u.supplierStatus(),
+                        u.activeShipAssignmentCount(), u.activeCruiseAssignmentCount(), u.email(),
+                        capsByUser.getOrDefault(u.id(), List.of())))
+                .toList();
 
         return new AdminUserPage(items, total == null ? 0L : total, page, size);
     }
@@ -357,6 +379,7 @@ public class AccountService {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND);
         }
         jdbc.update("DELETE FROM casms_core.supplier_account WHERE user_id = ?", id);
+        jdbc.update("UPDATE casms_core.offline_session SET status = 'REVOKED' WHERE actor_user_id = ? AND status = 'ACTIVE'", id);
         jdbc.update("UPDATE casms_core.app_user SET role = ?, auth_version = auth_version + 1 WHERE id = ?",
                 newRole.name(), id);
         if (supplierId != null) {
@@ -808,6 +831,32 @@ public class AccountService {
         return new FleetCapabilityGrantView(targetUserId, caps);
     }
 
+    @Transactional(readOnly = true)
+    public List<String> listFleetCapabilities(UUID userId) {
+        if (userId == null) {
+            return List.of();
+        }
+        return jdbc.queryForList(
+                "SELECT capability FROM casms_core.fleet_capability WHERE user_id = ? ORDER BY capability",
+                String.class, userId);
+    }
+
+    private Map<UUID, List<String>> loadFleetCapabilitiesForUsers(List<UUID> userIds) {
+        if (userIds == null || userIds.isEmpty()) {
+            return Map.of();
+        }
+        String placeholders = String.join(", ", java.util.Collections.nCopies(userIds.size(), "?"));
+        Map<UUID, List<String>> byUser = new java.util.HashMap<>();
+        jdbc.query(
+                "SELECT user_id, capability FROM casms_core.fleet_capability WHERE user_id IN (" + placeholders + ") ORDER BY user_id, capability",
+                rs -> {
+                    UUID uid = rs.getObject("user_id", UUID.class);
+                    byUser.computeIfAbsent(uid, k -> new ArrayList<>()).add(rs.getString("capability"));
+                },
+                userIds.toArray());
+        return byUser;
+    }
+
     public record FleetCapabilityGrantView(UUID userId, List<String> capabilities) {}
 
     public record Invitation(UUID userId, String token, Instant expiresAt,
@@ -822,7 +871,8 @@ public class AccountService {
             String supplierStatus,
             int activeShipAssignmentCount,
             int activeCruiseAssignmentCount,
-            String email) {}
+            String email,
+            List<String> fleetCapabilities) {}
 
     public record AdminUserPage(
             List<AdminUserSummary> items,

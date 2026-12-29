@@ -75,7 +75,8 @@ class CoreApi {
 
     @GetMapping("/auth/me")
     Identity me(@AuthenticationPrincipal CorePrincipal actor) {
-        return new Identity(actor.id(), actor.username(), actor.role(), actor.supplierId());
+        return new Identity(actor.id(), actor.username(), actor.role(), actor.supplierId(),
+                accounts.listFleetCapabilities(actor.id()));
     }
 
     @PostMapping("/admin/users")
@@ -102,7 +103,11 @@ class CoreApi {
     record ResetAccount(String email) {}
     record UserId(UUID id) {}
     record AccessToken(String accessToken) {}
-    record Identity(UUID id, String username, HumanRole role, UUID supplierId) {}
+    record Identity(UUID id, String username, HumanRole role, UUID supplierId, java.util.List<String> fleetCapabilities) {
+        Identity(UUID id, String username, HumanRole role, UUID supplierId) {
+            this(id, username, role, supplierId, java.util.List.of());
+        }
+    }
 }
 
 @RestControllerAdvice

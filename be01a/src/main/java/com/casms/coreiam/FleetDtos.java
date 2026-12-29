@@ -102,7 +102,14 @@ final class FleetDtos {
                                 int feasibleGuestUpperBound, List<CabinTypeAvailability> cabinBreakdown,
                                 AreaAvailabilitySummary areaSummary) {}
     record Assignment(UUID id, UUID shipId, UUID managerUserId, UUID assignedBy, Instant assignedAt, Instant effectiveFrom,
-                      Instant effectiveTo, String assignmentStatus, String reason, UUID endedBy) {}
+                      Instant effectiveTo, String assignmentStatus, String reason, UUID endedBy,
+                      String managerUsername) {
+        Assignment(UUID id, UUID shipId, UUID managerUserId, UUID assignedBy, Instant assignedAt, Instant effectiveFrom,
+                   Instant effectiveTo, String assignmentStatus, String reason, UUID endedBy) {
+            this(id, shipId, managerUserId, assignedBy, assignedAt, effectiveFrom, effectiveTo,
+                    assignmentStatus, reason, endedBy, null);
+        }
+    }
 
     record DailyAvailabilityWindow(String startTime, String endTime, Boolean overnight, List<String> daysOfWeek) {}
     record ImpactedDraftWindow(UUID cruiseId, String cruiseCode, String cruiseTitle, String cruiseStatus,

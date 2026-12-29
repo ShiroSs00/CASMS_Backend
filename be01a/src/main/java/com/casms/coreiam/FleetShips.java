@@ -287,11 +287,14 @@ class FleetShips {
             fleet.assigned(actor, ship);
         }
         fleet.ship(ship);
-        return FleetAccess.page(store.pageOrdered("*", "casms_core.ship_manager_assignment", "ship_id = ?", "reason",
-                "effective_from, id", filters, ship), row -> new Assignment(uuid(row, "id"), uuid(row, "ship_id"), uuid(row, "manager_user_id"),
-                uuid(row, "assigned_by"), instant(row, "assigned_at"), instant(row, "effective_from"),
-                instant(row, "effective_to"), string(row, "assignment_status"), string(row, "reason"),
-                uuid(row, "ended_by")));
+        return FleetAccess.page(store.pageOrdered(
+                "a.*, u.username AS manager_username",
+                "casms_core.ship_manager_assignment a LEFT JOIN casms_core.app_user u ON u.id = a.manager_user_id",
+                "a.ship_id = ?", "reason", "a.effective_from, a.id", filters, ship),
+                row -> new Assignment(uuid(row, "id"), uuid(row, "ship_id"), uuid(row, "manager_user_id"),
+                        uuid(row, "assigned_by"), instant(row, "assigned_at"), instant(row, "effective_from"),
+                        instant(row, "effective_to"), string(row, "assignment_status"), string(row, "reason"),
+                        uuid(row, "ended_by"), string(row, "manager_username")));
     }
 
     @Transactional(readOnly = true)
@@ -543,7 +546,7 @@ class FleetShips {
 
     @Transactional(readOnly = true)
     ShipModelCutoverDryRun dryRunModelCutover(CorePrincipal actor, UUID shipId, ShipModelCutoverDryRunRequest req) {
-        store.authorize(actor, OPERATIONS_MANAGER, ADMIN);
+        store.authorize(actor, OPERATIONS_MANAGER);
         required(req);
         UUID targetMvId = required(req.targetModelVersionId());
         return evaluateCutover(shipId, targetMvId, req.targetOperatingCapacity());
@@ -551,7 +554,7 @@ class FleetShips {
 
     @Transactional
     ShipModelCutoverResult applyModelCutover(CorePrincipal actor, UUID shipId, ShipModelCutoverApplyRequest req) {
-        store.authorize(actor, OPERATIONS_MANAGER, ADMIN);
+        store.authorize(actor, OPERATIONS_MANAGER);
         required(req);
         if (!"APPLY_SHIP_MODEL_CUTOVER".equals(req.confirmation())) {
             throw error(BAD_REQUEST, "CUTOVER_CONFIRMATION_REQUIRED", "confirmation",

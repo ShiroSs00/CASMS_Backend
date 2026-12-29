@@ -345,7 +345,19 @@ class ItineraryService {
     @Transactional
     RouteLegView retireRouteLeg(CorePrincipal actor, UUID routeLegId) {
         store.authorize(actor, OPERATIONS_MANAGER);
-        store.one("SELECT id FROM casms_core.route_leg_version WHERE id = ? FOR UPDATE", routeLegId);
+        var leg = store.one("SELECT id, status FROM casms_core.route_leg_version WHERE id = ? FOR UPDATE", routeLegId);
+        if ("RETIRED".equals(string(leg, "status"))) {
+            throw error(CONFLICT);
+        }
+        long inUse = store.jdbc.queryForObject("""
+                SELECT count(*) FROM casms_core.cruise_leg cl
+                JOIN casms_core.cruise c ON c.id = cl.cruise_id
+                WHERE cl.route_leg_version_id = ?
+                  AND c.status IN ('PENDING_APPROVAL', 'APPROVED', 'IN_PROGRESS')
+                """, Long.class, routeLegId);
+        if (inUse > 0) {
+            throw error(CONFLICT);
+        }
         store.jdbc.update("UPDATE casms_core.route_leg_version SET status = 'RETIRED' WHERE id = ?", routeLegId);
         return loadRouteLegView(routeLegId);
     }
@@ -2091,7 +2103,10 @@ class ItineraryService {
         store.authorize(actor, OPERATIONS_MANAGER, CRUISE_MANAGER, ACTIVITY_SERVICE_MANAGER, SHIP_MANAGER, STAFF_MANAGER);
         authorizeCruiseRead(actor, cruiseId);
         Instant now = clock.now();
-        var cruise = store.one("SELECT revision FROM casms_core.cruise WHERE id = ?", cruiseId);
+        var cruise = store.one("SELECT status, revision FROM casms_core.cruise WHERE id = ?", cruiseId);
+        if (List.of("COMPLETED", "CANCELLED").contains(string(cruise, "status"))) {
+            throw error(CONFLICT);
+        }
         long scheduleRev = count(cruise, "revision");
         var stops = store.jdbc.queryForList("""
                 SELECT cp.id AS stop_id, cp.arrival_at, p.code, p.name, p.latitude, p.longitude
@@ -2146,6 +2161,10 @@ class ItineraryService {
     WeatherReviewView createWeatherReview(CorePrincipal actor, UUID cruiseId, WeatherReviewCreate body) {
         store.authorize(actor, OPERATIONS_MANAGER, CRUISE_MANAGER, ACTIVITY_SERVICE_MANAGER, SHIP_MANAGER);
         authorizeCruiseRead(actor, cruiseId);
+        var cruise = store.one("SELECT status FROM casms_core.cruise WHERE id = ?", cruiseId);
+        if (List.of("COMPLETED", "CANCELLED").contains(string(cruise, "status"))) {
+            throw error(CONFLICT);
+        }
         required(body);
         UUID id = UUID.randomUUID();
         store.jdbc.update("""

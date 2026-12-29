@@ -284,20 +284,49 @@ class FleetLocations {
         store.lock(actor, ACTIVITY_SERVICE_MANAGER);
         fleet.ship(ship);
         required(body);
+        // BE-R3-12: Lock referenced cruises first in deterministic order, block on PENDING_APPROVAL/APPROVED/IN_PROGRESS,
+        // and clean orphaned pos_device_offering_scope entries on retire
+        store.jdbc.queryForList("""
+                SELECT DISTINCT c.id FROM casms_core.cruise c
+                JOIN casms_core.cruise_offering co ON co.cruise_id = c.id
+                WHERE co.placement_id = ?
+                ORDER BY c.id FOR UPDATE
+                """, UUID.class, placementId);
         var row = store.one("SELECT * FROM casms_core.offering_placement WHERE id = ? AND ship_id = ? FOR UPDATE",
                 placementId, ship);
         store.revision(row, body.revision());
         if (!"ACTIVE".equals(string(row, "status"))) throw error(CONFLICT);
-        var committed = committedCruiseBlockersForPlacement(placementId);
+        var committed = store.jdbc.queryForList("""
+                SELECT DISTINCT c.id, c.code, c.status
+                FROM casms_core.cruise_offering co
+                JOIN casms_core.cruise c ON c.id = co.cruise_id
+                WHERE co.placement_id = ? AND c.status IN ('PENDING_APPROVAL', 'APPROVED', 'IN_PROGRESS')
+                ORDER BY c.code
+                """, placementId).stream()
+                .map(c -> new IamRuleViolationException.OperationalBlocker(
+                        "CRUISE", uuid(c, "id"), string(c, "code"), "PLACEMENT", string(c, "status"),
+                        "Placement is referenced by active cruise " + string(c, "code")))
+                .toList();
         if (!committed.isEmpty()) {
             throw new IamRuleViolationException(CONFLICT, "OPERATIONAL_BLOCKER",
-                    "Cannot retire placement committed on APPROVED or IN_PROGRESS cruises", committed);
+                    "Cannot retire placement committed on PENDING_APPROVAL, APPROVED or IN_PROGRESS cruises", committed);
         }
         store.changed(store.jdbc.update("""
                 UPDATE casms_core.offering_placement
                 SET status = 'RETIRED', updated_by = ?, updated_at = now()
                 WHERE id = ? AND ship_id = ? AND revision = ?
                 """, actor.id(), placementId, ship, body.revision()));
+        UUID offeringId = uuid(row, "offering_id");
+        long remainingActiveOnShip = store.jdbc.queryForObject("""
+                SELECT count(*) FROM casms_core.offering_placement
+                WHERE offering_id = ? AND ship_id = ? AND status = 'ACTIVE'
+                """, Long.class, offeringId, ship);
+        if (remainingActiveOnShip == 0L) {
+            store.jdbc.update("""
+                    DELETE FROM casms_core.pos_device_offering_scope
+                    WHERE ship_id = ? AND offering_id = ?
+                    """, ship, offeringId);
+        }
         return toPlacementDetail(findLocationRow("p.id = ? AND p.ship_id = ?", placementId, ship));
     }
 

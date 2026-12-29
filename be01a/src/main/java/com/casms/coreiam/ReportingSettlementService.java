@@ -597,8 +597,8 @@ class ReportingSettlementService {
         int activeContracts = countInt("SELECT count(*) FROM casms_core.supplier_contract WHERE supplier_id = ? AND status = 'ACTIVE'", supplierId);
         LocalDate soon = today.plusDays(30);
         int expiringContracts = countInt(
-                "SELECT count(*) FROM casms_core.supplier_contract WHERE supplier_id = ? AND status = 'ACTIVE' AND valid_to <= ?",
-                supplierId, Date.valueOf(soon));
+                "SELECT count(*) FROM casms_core.supplier_contract WHERE supplier_id = ? AND status = 'ACTIVE' AND valid_to >= ? AND valid_to <= ?",
+                supplierId, Date.valueOf(today), Date.valueOf(soon));
 
         // BE-16: When dateBasis=USAGE_OCCURRED, select cruises with actual usage/attendance events in [fromTs, toTs)
         boolean usageBasis = "USAGE_OCCURRED".equals(basis);
@@ -1324,7 +1324,8 @@ class ReportingSettlementService {
                     FROM casms_core.verified_bank_transaction v
                     JOIN casms_core.booking b ON b.id = v.booking_id
                     JOIN casms_core.cruise c ON c.id = b.cruise_id
-                    WHERE (CAST(? AS uuid) IS NULL OR c.id = CAST(? AS uuid))
+                    WHERE c.status IN ('APPROVED','IN_PROGRESS','COMPLETED')
+                      AND (CAST(? AS uuid) IS NULL OR c.id = CAST(? AS uuid))
                       AND (CAST(? AS uuid) IS NULL OR c.ship_id = CAST(? AS uuid))
                       AND (CAST(? AS text) IS NULL OR c.status = CAST(? AS text))
                       AND (CAST(? AS timestamptz) IS NULL OR v.verified_at >= CAST(? AS timestamptz))
@@ -1461,8 +1462,9 @@ class ReportingSettlementService {
                 List.of(), List.copyOf(reqFilters),
                 "System-wide reconciliationCounts and settlementStatusCounts across all time."));
 
+        String completeness = (cruises.isEmpty() || allCompletedAndVerified) ? "COMPLETE" : "INCOMPLETE";
         return new FinanceDashboardView(
-                meta(basis, from, to, allCompletedAndVerified ? "COMPLETE" : "INCOMPLETE",
+                meta(basis, from, to, completeness,
                         "COMPANY_REVENUE=ROOM+COMMISSION;VERIFIED_RECEIPTS_FROM_BANK_TX;ACTUAL_PROFIT_REQUIRES_COMPLETED_AND_VERIFIED_COSTS"),
                 totalBookings, totalPax, totalCabins,
                 verifiedReceipts, unallocatedReceipts,
@@ -1637,7 +1639,12 @@ class ReportingSettlementService {
                 case "COMPLETED" -> completed++;
                 default -> {}
             }
-            if ("OPEN".equals(sc) && "APPROVED".equals(st)) openSale++;
+            Instant saleOpenAt = instant(r, "sale_open_at");
+            Instant saleCloseAt = instant(r, "sale_close_at");
+            boolean effectivelyOpenSale = "OPEN".equals(sc) && "APPROVED".equals(st)
+                    && (saleOpenAt == null || !now.isBefore(saleOpenAt))
+                    && (saleCloseAt == null || now.isBefore(saleCloseAt));
+            if (effectivelyOpenSale) openSale++;
             if (dep.isAfter(now) && List.of("DRAFT", "PENDING_APPROVAL", "APPROVED").contains(st)) upcoming++;
 
             var revRows = store.jdbc.queryForList("""
@@ -2086,7 +2093,12 @@ class ReportingSettlementService {
             int pos = countInt("SELECT count(*) FROM casms_core.pos_device WHERE ship_id = ? AND status = 'ACTIVE'", sid);
             int inactivePos = countInt("SELECT count(*) FROM casms_core.pos_device WHERE ship_id = ? AND status = 'INACTIVE'", sid);
             int retiredPos = countInt("SELECT count(*) FROM casms_core.pos_device WHERE ship_id = ? AND status = 'RETIRED'", sid);
-            int pInsp = countInt("SELECT count(*) FROM casms_core.ship_inspection WHERE ship_id = ? AND status <> 'READY'", sid);
+            int pInsp = countInt("""
+                    SELECT count(*) FROM casms_core.ship_inspection si
+                    JOIN casms_core.cruise c ON c.id = si.cruise_id
+                    WHERE si.ship_id = ? AND si.status <> 'READY'
+                      AND c.status NOT IN ('CANCELLED', 'COMPLETED')
+                    """, sid);
             int upcomingCruises = countInt("""
                     SELECT count(*) FROM casms_core.cruise
                     WHERE ship_id = ? AND status IN ('DRAFT','PENDING_APPROVAL','APPROVED','IN_PROGRESS')
@@ -2162,7 +2174,11 @@ class ReportingSettlementService {
         for (var row : store.jdbc.queryForList("SELECT status, count(*) AS cnt FROM casms_core.app_user GROUP BY status")) {
             byStatus.put(string(row, "status"), longVal(row, "cnt"));
         }
-        long activeCruiseAssign = countLong("SELECT count(*) FROM casms_core.cruise_manager WHERE active = true");
+        long activeCruiseAssign = countLong("""
+                SELECT count(*) FROM casms_core.cruise_manager cm
+                JOIN casms_core.cruise c ON c.id = cm.cruise_id
+                WHERE cm.active = true AND c.status NOT IN ('COMPLETED', 'CANCELLED')
+                """);
         long activeShipAssign = countLong("SELECT count(*) FROM casms_core.ship_manager_assignment WHERE assignment_status = 'ACTIVE'");
         return new AdminDashboardView(
                 meta("AS_OF", null, null, "COMPLETE", "IAM_AND_SYSTEM_ADMIN_ONLY_NO_SECRETS"),
