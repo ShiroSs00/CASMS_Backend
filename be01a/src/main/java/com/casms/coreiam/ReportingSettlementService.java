@@ -1110,9 +1110,9 @@ class ReportingSettlementService {
                     "resolutionNote is required.");
         }
         String note = req.resolutionNote().trim();
-        if (note.length() > 500) {
+        if (note.length() > 2000) {
             throw error(BAD_REQUEST, "RESOLUTION_NOTE_TOO_LONG", "resolutionNote",
-                    "resolutionNote must not exceed 500 characters.");
+                    "resolutionNote must not exceed 2000 characters.");
         }
         var pr = store.one("SELECT * FROM casms_core.payment_reconciliation WHERE id = ? FOR UPDATE", id);
         String currentStatus = string(pr, "status");
@@ -1130,9 +1130,9 @@ class ReportingSettlementService {
         String finalNote = note;
         if (ref != null) {
             String suffix = " [RefundRef: " + ref + "]";
-            finalNote = (note.length() + suffix.length() <= 500)
+            finalNote = (note.length() + suffix.length() <= 2000)
                     ? note + suffix
-                    : note.substring(0, Math.max(0, 500 - suffix.length())) + suffix;
+                    : note.substring(0, Math.max(0, 2000 - suffix.length())) + suffix;
         }
         Instant now = clock.now();
         store.jdbc.update("""
@@ -1142,10 +1142,11 @@ class ReportingSettlementService {
                 """, finalNote, actor.id(), Timestamp.from(now), id);
         UUID bookingId = uuid(pr, "booking_id");
         if (bookingId != null) {
+            String auditDetail = finalNote.length() <= 500 ? finalNote : finalNote.substring(0, 500);
             store.jdbc.update("""
                     INSERT INTO casms_core.booking_audit_log(booking_id, event_type, actor_user_id, detail, created_at)
                     VALUES (?, 'RECONCILIATION_RESOLVED', ?, ?, ?)
-                    """, bookingId, actor.id(), finalNote, Timestamp.from(now));
+                    """, bookingId, actor.id(), auditDetail, Timestamp.from(now));
         }
         return getReconciliationDetail(actor, id);
     }
