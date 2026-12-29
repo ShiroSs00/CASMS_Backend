@@ -32,6 +32,7 @@ class BeHandoffLiveSync20261229UnitTest {
 
         assertThat(CruisePlanningService.matchesRegionalPortAlias(haLongPorts, CatalogStore.foldVietnamese("phu quoc"))).isFalse();
         assertThat(CruisePlanningService.matchesRegionalPortAlias(conDaoPorts, CatalogStore.foldVietnamese("ha long"))).isFalse();
+        assertThat(CruisePlanningService.matchesRegionalPortAlias(haLongPorts, "a")).isFalse();
         assertThat(CruisePlanningService.matchesRegionalPortAlias(List.of(), "ha long")).isFalse();
     }
 

@@ -2476,11 +2476,12 @@ class CruisePlanningService {
     );
 
     static boolean matchesRegionalPortAlias(List<PublicPortCall> ports, String foldedQ) {
-        if (foldedQ == null || foldedQ.isBlank() || ports == null || ports.isEmpty()) {
+        if (foldedQ == null || foldedQ.length() < 4 || ports == null || ports.isEmpty()) {
             return false;
         }
         for (var entry : REGIONAL_PORT_ALIASES) {
-            boolean queryMatchesRegion = entry.getKey().stream().anyMatch(alias -> alias.contains(foldedQ) || foldedQ.contains(alias));
+            boolean queryMatchesRegion = entry.getKey().stream()
+                    .anyMatch(alias -> foldedQ.contains(alias) || alias.contains(foldedQ));
             if (!queryMatchesRegion) continue;
             for (var p : ports) {
                 String pCode = CatalogStore.foldVietnamese(p.portCode());
