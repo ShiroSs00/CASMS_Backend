@@ -375,29 +375,61 @@ if [ "$MODE" = "prepare-demo-cutover" ]; then
     exit 1
   fi
 
-  # Verify pre-cutover backup & checksum proof exists and passes BEFORE any mutation
+  # Verify REAL pre-cutover backup AND restore proof PASS (NOT merely .dump + .sha256 existence!):
+  # Requires matching *.dump, *.dump.sha256, AND *.dump.restore-proof.env proving:
+  #   RESTORE_PROOF_STATUS=PASS, SOURCE_DB==COREIAM_DATABASE_NAME, BACKUP_SHA256==actual sha256,
+  #   RESTORED_TABLES>=102, RESTORED_FAILED_FW=0, RESTORED_SECDEF=0.
   BACKUP_PROOF_DIR="${CASMS_PRE_CUTOVER_BACKUP_DIR:-/var/backups/casms/pre-cutover}"
   VERIFIED_BACKUP_DUMP=""
   VERIFIED_BACKUP_SHA=""
+  VERIFIED_PROOF_FILE=""
   if [ -d "$BACKUP_PROOF_DIR" ]; then
-    for sha_file in $(ls -1t "${BACKUP_PROOF_DIR}"/*.dump.sha256 2>/dev/null || true); do
-      cand_dump="${sha_file%.sha256}"
-      if [ -f "$cand_dump" ] && [ -s "$cand_dump" ]; then
+    for proof_file in $(ls -1t "${BACKUP_PROOF_DIR}"/*.dump.restore-proof.env 2>/dev/null || true); do
+      cand_dump="${proof_file%.restore-proof.env}"
+      sha_file="${cand_dump}.sha256"
+      if [ -f "$cand_dump" ] && [ -s "$cand_dump" ] && [ -f "$sha_file" ]; then
         exp_sha="$(awk '{print tolower($1); exit}' "$sha_file" | tr -d '\r\n')"
         act_sha="$(sha256sum "$cand_dump" | awk '{print tolower($1)}')"
         if [ -n "$exp_sha" ] && [ "$act_sha" = "$exp_sha" ]; then
-          VERIFIED_BACKUP_DUMP="$(basename "$cand_dump")"
-          VERIFIED_BACKUP_SHA="$act_sha"
-          break
+          if "$PYTHON_BIN" - "$proof_file" "${COREIAM_DATABASE_NAME}" "$(basename "$cand_dump")" "$act_sha" <<'PYEOF'
+import sys
+proof_path, exp_db, exp_file, exp_sha = sys.argv[1:5]
+kv = {}
+with open(proof_path, encoding="utf-8") as fh:
+    for raw in fh:
+        s = raw.strip()
+        if not s or s.startswith("#") or "=" not in s:
+            continue
+        k, v = s.split("=", 1)
+        kv[k.strip()] = v.strip()
+if kv.get("RESTORE_PROOF_STATUS") != "PASS":
+    sys.exit(1)
+if kv.get("SOURCE_DB") != exp_db:
+    sys.exit(1)
+if kv.get("BACKUP_FILE") != exp_file:
+    sys.exit(1)
+if (kv.get("BACKUP_SHA256") or "").lower() != exp_sha.lower():
+    sys.exit(1)
+if int(kv.get("RESTORED_TABLES") or "0") < 102:
+    sys.exit(1)
+if kv.get("RESTORED_FAILED_FW") != "0" or kv.get("RESTORED_SECDEF") != "0":
+    sys.exit(1)
+PYEOF
+          then
+            VERIFIED_BACKUP_DUMP="$(basename "$cand_dump")"
+            VERIFIED_BACKUP_SHA="$act_sha"
+            VERIFIED_PROOF_FILE="$(basename "$proof_file")"
+            break
+          fi
         fi
       fi
     done
   fi
-  if [ -z "$VERIFIED_BACKUP_DUMP" ] || [ -z "$VERIFIED_BACKUP_SHA" ]; then
-    echo "ERROR: Refusing prepare-demo-cutover — no verified pre-cutover backup/restore proof (*.dump + matching *.dump.sha256) found under '${BACKUP_PROOF_DIR}'. Run Fleet Demo Audit & Backup Only (mode=backup-only) first." >&2
+  if [ -z "$VERIFIED_BACKUP_DUMP" ] || [ -z "$VERIFIED_BACKUP_SHA" ] || [ -z "$VERIFIED_PROOF_FILE" ]; then
+    echo "ERROR: Refusing prepare-demo-cutover — no verified pre-cutover backup/restore proof (*.dump + *.dump.sha256 + *.dump.restore-proof.env matching source_db='${COREIAM_DATABASE_NAME}' & sha256 with RESTORE_PROOF_STATUS=PASS) found under '${BACKUP_PROOF_DIR}'. Run Fleet Demo Audit & Backup Only (mode=backup-only) first." >&2
     exit 1
   fi
-  echo "OK: Verified pre-cutover backup proof present (${VERIFIED_BACKUP_DUMP}, sha256=${VERIFIED_BACKUP_SHA})"
+  echo "OK: Verified pre-cutover backup & restore proof PASS (dump=${VERIFIED_BACKUP_DUMP}, source_db=${COREIAM_DATABASE_NAME}, sha256=${VERIFIED_BACKUP_SHA}, proof=${VERIFIED_PROOF_FILE})"
 
   if [ -n "${CASMS_CHECKPOINT_DIR:-}" ]; then
     CHECKPOINT_DIR="$CASMS_CHECKPOINT_DIR"

@@ -240,6 +240,12 @@ if grep -Eq 'supersecret|jdbc:postgresql://' "${WORK_DIR}/T01_valid_backup/outpu
 fi
 grep -q 'BACKUP_AND_RESTORE_VERIFY=PASS' "${WORK_DIR}/T01_valid_backup/output.log"
 grep -q 'DROP_DB_CALLED' "${WORK_DIR}/T01_valid_backup/state/docker.log"
+PROOF_FILE="$(find "${WORK_DIR}/T01_valid_backup/backups" -name '*.dump.restore-proof.env' | head -n 1)"
+test -n "${PROOF_FILE}"
+grep -q '^RESTORE_PROOF_STATUS=PASS$' "${PROOF_FILE}"
+grep -q '^SOURCE_DB=casms_be01a_demo$' "${PROOF_FILE}"
+grep -q '^RESTORED_FAILED_FW=0$' "${PROOF_FILE}"
+grep -q '^RESTORED_SECDEF=0$' "${PROOF_FILE}"
 
 DATA03_INSPECT='[{"State":{"Running":true},"Config":{"Env":["COREIAM_JDBC_URL=jdbc:postgresql://casms-db:5432/casms_be01a_data03_demo_20261227","COREIAM_DATABASE_NAME=casms_be01a_data03_demo_20261227"]}}]'
 DATA03_ENV=$'COREIAM_DATABASE_NAME=casms_be01a_data03_demo_20261227\nCOREIAM_JDBC_URL=jdbc:postgresql://casms-db:5432/casms_be01a_data03_demo_20261227'

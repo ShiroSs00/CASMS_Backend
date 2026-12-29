@@ -91,7 +91,7 @@ EOF
   sha="$(sha256sum "${case_dir}/baselines/CASMS_DATA03_V47_HF03_FINAL.dump" | awk '{print $1}')"
   printf '%s  CASMS_DATA03_V47_HF03_FINAL.dump\n' "$sha" > "${case_dir}/app/scripts/DATA03_V47_HF03_RELEASE_MANIFEST.sha256"
 
-  # State tracking file for mock docker
+  # State tracking file for mock docke
   printf '0\n' > "${case_dir}/compose_up_count"
   printf 'casms_be01a_demo\n' > "${case_dir}/active_container_db"
 
@@ -750,7 +750,7 @@ c_t32() { grep -q 'Public cruise UUID set mismatch (api=1, db=0)' "$2" && c_roll
 run_case T32 "Empty DB public UUID set vs non-empty API fails parity & rolls back" NZ s_t32 c_t32
 unset MOCK_UUID_EMPTY_DB
 
-# T33: Audit & Backup SSM documents enforce docker inspect --type container
+# T33: Audit & Backup SSM documents enforce docker inspect --type containe
 if grep -q 'docker inspect --type container' "${REPO_ROOT}/infra/aws-ssm/CASMS-FleetReadOnlyAudit.json" && \
    grep -q 'docker inspect --type container' "${REPO_ROOT}/infra/aws-ssm/CASMS-BackupDemoDbOnly.json"; then
   PASS_CNT=$((PASS_CNT + 1))
@@ -760,14 +760,25 @@ else
   echo "[FAIL] T33: Missing docker inspect --type container in audit/backup SSM docs"
 fi
 
-# Helper to seed a verified pre-cutover backup proof pair
+# Helper to seed a verified pre-cutover backup AND restore proof bundle (.dump + .sha256 + .restore-proof.env)
 seed_backup_proof() {
   local bdir="$1"
+  local src_db="${2:-casms_be01a_demo}"
   mkdir -p "$bdir"
   printf 'PGDMP_VERIFIED_PRE_CUTOVER_BACKUP\n' > "${bdir}/casms_be01a_demo_20261229.dump"
   local bsha
   bsha="$(sha256sum "${bdir}/casms_be01a_demo_20261229.dump" | awk '{print $1}')"
   printf '%s  casms_be01a_demo_20261229.dump\n' "$bsha" > "${bdir}/casms_be01a_demo_20261229.dump.sha256"
+  cat > "${bdir}/casms_be01a_demo_20261229.dump.restore-proof.env" <<EOF
+RESTORE_PROOF_STATUS=PASS
+SOURCE_DB=${src_db}
+BACKUP_FILE=casms_be01a_demo_20261229.dump
+BACKUP_SHA256=${bsha}
+RESTORED_TABLES=107
+RESTORED_FAILED_FW=0
+RESTORED_SECDEF=0
+VERIFIED_AT_UTC=2026-12-29T05:00:00Z
+EOF
 }
 
 run_prepare_cutover() {
@@ -835,7 +846,7 @@ fi
 T37_DIR="${TMP_ROOT}/T37"; setup_sandbox "$T37_DIR"
 write_valid_env "${T37_DIR}/app/.env" "casms_be01a_prod"
 sed -i 's/^COREIAM_SEPAY_ENABLED=false/COREIAM_SEPAY_ENABLED=true/' "${T37_DIR}/app/.env"
-seed_backup_proof "${T37_DIR}/pre-cutover"
+seed_backup_proof "${T37_DIR}/pre-cutover" "casms_be01a_prod"
 T37_RC=0
 CASMS_PROVISION_TARGET_ENV=demo CASMS_PROVISION_CONFIRMATION=PREPARE_DEMO_CUTOVER CASMS_MAINTENANCE_ACKNOWLEDGED=YES \
   run_prepare_cutover "$T37_DIR" "${LOG_DIR}/T37.log" || T37_RC=$?
@@ -889,7 +900,7 @@ else
   echo "[FAIL] T39: prepare-demo-cutover rollback failed (rc=${T39_RC}, before=${T39_BEFORE_SHA}, after=${T39_AFTER_SHA})"
 fi
 
-# T40: Workflow & SSM document static contract for prepare-demo-cutover
+# T40: Workflow & SSM document static contract for prepare-demo-cutove
 if grep -q 'prepare-demo-cutover' "${REPO_ROOT}/.github/workflows/provision-clean-core-demo.yml" && \
    grep -q 'PREPARE_DEMO_CUTOVER' "${REPO_ROOT}/.github/workflows/provision-clean-core-demo.yml" && \
    grep -q 'maintenance_ack' "${REPO_ROOT}/.github/workflows/provision-clean-core-demo.yml" && \
@@ -902,6 +913,50 @@ else
   FAIL_CNT=$((FAIL_CNT + 1))
   echo "[FAIL] T40: Workflow or SSM document missing prepare-demo-cutover contract"
 fi
+
+# T41: .dump + .sha256 WITHOUT .restore-proof.env MUST be rejected (checksum alone != restore proof)
+T41_DIR="${TMP_ROOT}/T41"; setup_sandbox "$T41_DIR"
+sed -i 's/^COREIAM_SEPAY_ENABLED=false/COREIAM_SEPAY_ENABLED=true/' "${T41_DIR}/app/.env"
+seed_backup_proof "${T41_DIR}/pre-cutover"
+rm -f "${T41_DIR}/pre-cutover/"*.restore-proof.env
+T41_RC=0
+CASMS_PROVISION_TARGET_ENV=demo CASMS_PROVISION_CONFIRMATION=PREPARE_DEMO_CUTOVER CASMS_MAINTENANCE_ACKNOWLEDGED=YES \
+  run_prepare_cutover "$T41_DIR" "${LOG_DIR}/T41.log" || T41_RC=$?
+if [ "$T41_RC" -ne 0 ] && grep -q 'restore-proof.env' "${LOG_DIR}/T41.log" && grep -q '^COREIAM_SEPAY_ENABLED=true$' "${T41_DIR}/app/.env"; then
+  PASS_CNT=$((PASS_CNT + 1))
+  echo "[PASS] T41: prepare-demo-cutover rejected .dump+.sha256 without .restore-proof.env (rc=${T41_RC})"
+else
+  FAIL_CNT=$((FAIL_CNT + 1))
+  echo "[FAIL] T41: prepare-demo-cutover wrongly accepted .dump+.sha256 without restore proof (rc=${T41_RC})"
+fi
+
+# T42: .restore-proof.env with wrong SOURCE_DB MUST be rejected
+T42_DIR="${TMP_ROOT}/T42"; setup_sandbox "$T42_DIR"
+sed -i 's/^COREIAM_SEPAY_ENABLED=false/COREIAM_SEPAY_ENABLED=true/' "${T42_DIR}/app/.env"
+seed_backup_proof "${T42_DIR}/pre-cutover" "casms_be01a_demo_different_source"
+T42_RC=0
+CASMS_PROVISION_TARGET_ENV=demo CASMS_PROVISION_CONFIRMATION=PREPARE_DEMO_CUTOVER CASMS_MAINTENANCE_ACKNOWLEDGED=YES \
+  run_prepare_cutover "$T42_DIR" "${LOG_DIR}/T42.log" || T42_RC=$?
+if [ "$T42_RC" -ne 0 ] && grep -q '^COREIAM_SEPAY_ENABLED=true$' "${T42_DIR}/app/.env"; then
+  PASS_CNT=$((PASS_CNT + 1))
+  echo "[PASS] T42: prepare-demo-cutover rejected restore proof from wrong SOURCE_DB (rc=${T42_RC})"
+else
+  FAIL_CNT=$((FAIL_CNT + 1))
+  echo "[FAIL] T42: prepare-demo-cutover did not reject wrong SOURCE_DB proof (rc=${T42_RC})"
+fi
+
+# T43: reset-demo-data.sh distinguishes PRE_BOOT_FLYWAY_VERSION=47 from POST_BOOT_FLYWAY_VERSION=48
+s_t43() {
+  mkdir -p "$1/app/be01a/src/main/resources/db/core-migration"
+  touch "$1/app/be01a/src/main/resources/db/core-migration/V47__base.sql"
+  touch "$1/app/be01a/src/main/resources/db/core-migration/V48__upgrade.sql"
+}
+c_t43() {
+  grep -q '^PRE_BOOT_FLYWAY_VERSION=47$' "$1/ckpt/last-demo-reset.env" &&
+  grep -q '^POST_BOOT_FLYWAY_VERSION=48$' "$1/ckpt/last-demo-reset.env" &&
+  grep -q 'Verifying post-boot runtime Flyway V48' "$2"
+}
+run_case T43 "reset-demo-data.sh verifies pre-boot V47 baseline & dynamic post-boot V48 schema" 0 s_t43 c_t43
 
 echo "=== SUMMARY: PASS=${PASS_CNT}, FAIL=${FAIL_CNT} ==="
 [ "$FAIL_CNT" -eq 0 ]

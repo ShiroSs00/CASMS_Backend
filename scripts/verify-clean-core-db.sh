@@ -202,7 +202,7 @@ fi
 SUPER_SECDEF="$(run_psql "
 SELECT count(*) FROM pg_proc p
 JOIN pg_namespace n ON n.oid = p.pronamespace
-JOIN pg_roles r ON r.oid = p.proowner
+JOIN pg_roles r ON r.oid = p.proowne
 WHERE n.nspname = 'casms_core' AND p.prosecdef = true AND r.rolsuper = true;
 ")"
 if [ "$SUPER_SECDEF" != "0" ]; then
@@ -211,7 +211,8 @@ if [ "$SUPER_SECDEF" != "0" ]; then
 fi
 
 TMP_ACTUAL_ACL="$(mktemp)"
-trap 'rm -f "$TMP_ACTUAL_ACL"' EXIT
+TMP_BASE_ACL="$(mktemp)"
+trap 'rm -f "$TMP_ACTUAL_ACL" "$TMP_BASE_ACL"' EXIT
 {
   run_psql_pipe "
     SELECT 'SCHEMA', nspname, pg_get_userbyid(nspowner), coalesce(nspacl::text,'NULL')
@@ -241,9 +242,10 @@ trap 'rm -f "$TMP_ACTUAL_ACL"' EXIT
     FROM pg_default_acl d LEFT JOIN pg_namespace n ON n.oid=d.defaclnamespace
     ORDER BY 2,3,4;
   "
-} | tr -d '\r' | sed '/^$/d' > "$TMP_ACTUAL_ACL"
+} | tr -d '\r' | sed '/^$/d' | LC_ALL=C sort > "$TMP_ACTUAL_ACL"
+tr -d '\r' < "$ACL_BASELINE" | sed '/^$/d' | LC_ALL=C sort > "$TMP_BASE_ACL"
 
-if ! diff -u "$ACL_BASELINE" "$TMP_ACTUAL_ACL" > /tmp/casms_acl_diff.$$ 2>&1; then
+if ! diff -u "$TMP_BASE_ACL" "$TMP_ACTUAL_ACL" > /tmp/casms_acl_diff.$$ 2>&1; then
   echo "FAIL: Object-by-object ACL / ownership drift detected against canonical Flyway V${LATEST_VERSION} baseline!" >&2
   head -n 60 /tmp/casms_acl_diff.$$ >&2
   rm -f /tmp/casms_acl_diff.$$
