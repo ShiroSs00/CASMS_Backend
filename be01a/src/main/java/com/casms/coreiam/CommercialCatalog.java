@@ -147,8 +147,8 @@ class CommercialCatalog {
                                 AND vn.today BETWEEN c.valid_from AND c.valid_to)) AS eligible
                     """;
             String fromSql = RATE.sqlName + " r LEFT JOIN casms_core.offering o ON o.id = r.offering_id AND o.supplier_id = r.supplier_id" + BUSINESS_DATE;
-            return store.page(fields, fromSql, "r.supplier_id = ? AND r.contract_id = ?",
-                    "r.status", filters, time.today(), tenant, contract);
+            return store.pageOrdered(fields, fromSql, "r.supplier_id = ? AND r.contract_id = ?",
+                    "r.status", "r.id", filters, time.today(), tenant, contract);
         }
         String planCond = """
                 (r.status = 'APPROVED' AND c.status = 'ACTIVE' AND s.status = 'ACTIVE' AND o.status = 'ACTIVE'

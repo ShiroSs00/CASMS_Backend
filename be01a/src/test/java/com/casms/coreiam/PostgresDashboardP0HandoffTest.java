@@ -255,10 +255,10 @@ class PostgresDashboardP0HandoffTest {
         var finance = identity("FINANCE_OFFICER");
         var opsNoCap = identity("OPERATIONS_MANAGER");
 
-        // Seed 3 payment_reconciliation rows inside 2026-12-21..2026-12-26 VN:
+        // Seed 3 payment_reconciliation rows inside 2026-12-21..2026-12-26 VN (BE-W2-01):
         // 1) UNMATCHED 2,000,000 -> contributes 2,000,000 to unallocatedReceiptsVnd
-        // 2) OVERPAID received 1,500,000 vs expected 1,000,000 -> contributes 500,000 to unallocatedReceiptsVnd & overpaymentExcessVnd
-        // 3) UNDERPAID received 600,000 vs expected 1,000,000 -> contributes 0 to unallocatedReceiptsVnd, 400,000 to underpaidAmountVnd
+        // 2) OVERPAID received 1,500,000 vs expected 1,000,000 (unverified booking) -> contributes 1,500,000 to unallocatedReceiptsVnd & 500,000 to overpaymentExcessVnd
+        // 3) UNDERPAID received 600,000 vs expected 1,000,000 -> contributes 600,000 to unallocatedReceiptsVnd & 400,000 to underpaidAmountVnd
         Timestamp ts1 = Timestamp.from(Instant.parse("2026-12-22T05:00:00Z"));
         Timestamp ts2 = Timestamp.from(Instant.parse("2026-12-23T05:00:00Z"));
         Timestamp ts3 = Timestamp.from(Instant.parse("2026-12-24T05:00:00Z"));
@@ -270,7 +270,7 @@ class PostgresDashboardP0HandoffTest {
         long dashUnalloc = dash.path("unallocatedReceiptsVnd").asLong();
         long dashOverpay = dash.path("overpaymentExcessVnd").asLong();
         long dashUnderpay = dash.path("underpaidAmountVnd").asLong();
-        assertThat(dashUnalloc).isGreaterThanOrEqualTo(2_500_000L);
+        assertThat(dashUnalloc).isGreaterThanOrEqualTo(4_100_000L);
         assertThat(dashOverpay).isGreaterThanOrEqualTo(500_000L);
         assertThat(dashUnderpay).isGreaterThanOrEqualTo(400_000L);
 
@@ -290,7 +290,6 @@ class PostgresDashboardP0HandoffTest {
             JsonNode items = res.path("items");
             if (items.isEmpty()) break;
             for (JsonNode it : items) {
-                assertThat(it.path("exceptionType").asText()).isNotEqualTo("UNDERPAID");
                 summedContrib += it.path("contributionVnd").asLong();
             }
             page++;

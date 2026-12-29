@@ -2040,6 +2040,14 @@ class CruisePlanningService {
         store.revision(cruise, body.revision());
         store.state(cruise, "APPROVED");
         if (control == SaleControl.OPEN) {
+            Instant now = clock.now();
+            Instant saleCloseAt = instant(cruise, "sale_close_at");
+            Instant departureAt = instant(cruise, "departure_at");
+            if ((saleCloseAt != null && now.isAfter(saleCloseAt))
+                    || (departureAt != null && !now.isBefore(departureAt))) {
+                throw error(CONFLICT, "SALE_WINDOW_CLOSED", "saleCloseAt",
+                        "Cannot open sale after sale_close_at or departure_at has passed.");
+            }
             var r = evaluateReadiness(cruise);
             if (!r.approvalReady()) throw error(UNPROCESSABLE_ENTITY);
         }

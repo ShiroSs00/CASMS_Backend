@@ -1,5 +1,6 @@
 package com.casms.coreiam;
 
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
@@ -44,9 +45,26 @@ class CoreApi {
     }
 
     @PostMapping("/auth/login")
-    ResponseEntity<AccessToken> login(@Valid @RequestBody Credentials body) {
+    ResponseEntity<AccessToken> login(@Valid @RequestBody Credentials body, HttpServletRequest request) {
+        String clientIp = extractClientIp(request);
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
-                .body(new AccessToken(accounts.login(body.username(), body.password())));
+                .body(new AccessToken(accounts.login(body.username(), body.password(), clientIp)));
+    }
+
+    private static String extractClientIp(HttpServletRequest request) {
+        if (request == null) {
+            return "unknown";
+        }
+        String xff = request.getHeader("X-Forwarded-For");
+        if (xff != null && !xff.isBlank()) {
+            int comma = xff.indexOf(',');
+            String first = comma > 0 ? xff.substring(0, comma).trim() : xff.trim();
+            if (!first.isEmpty()) {
+                return first;
+            }
+        }
+        String remote = request.getRemoteAddr();
+        return (remote == null || remote.isBlank()) ? "unknown" : remote;
     }
 
     @PostMapping("/auth/activate")

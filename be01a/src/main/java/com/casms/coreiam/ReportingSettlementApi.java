@@ -142,6 +142,13 @@ class ReportingSettlementApi {
         return service.getReconciliationDetail(actor, id);
     }
 
+    @PostMapping("/internal/finance/reconciliations/{id}/resolve")
+    ReconciliationDetailView resolveReconciliation(@AuthenticationPrincipal CorePrincipal actor,
+                                                   @PathVariable UUID id,
+                                                   @RequestBody ReconciliationResolveRequest body) {
+        return service.resolveReconciliation(actor, id, body);
+    }
+
     @GetMapping("/internal/finance/dashboard")
     FinanceDashboardView financeDashboard(@AuthenticationPrincipal CorePrincipal actor,
                                           @RequestParam(required = false) LocalDate from,

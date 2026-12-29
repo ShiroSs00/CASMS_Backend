@@ -546,7 +546,7 @@ class BookingPaymentService {
         } catch (ArithmeticException ex) {
             throw error(BAD_REQUEST);
         }
-        if (amountVnd < 0) throw error(BAD_REQUEST);
+        if (amountVnd <= 0) throw error(BAD_REQUEST);
 
         String currency = payload.currency() == null || payload.currency().isBlank()
                 ? "VND" : payload.currency().trim().toUpperCase(Locale.ROOT);
@@ -1110,7 +1110,11 @@ class BookingPaymentService {
                 && passengers.stream().anyMatch(p -> "CONFIRMED".equals(p.passengerStatus()));
         List<String> allowedActions;
         if (bStatus == BookingStatus.PENDING_PAYMENT) {
-            allowedActions = pi == null ? List.of("CANCEL") : List.of("PAY", "CANCEL");
+            if (pStatus != PaymentStatus.UNPAID) {
+                allowedActions = List.of();
+            } else {
+                allowedActions = pi == null ? List.of("CANCEL") : List.of("PAY", "CANCEL");
+            }
         } else if (paidBooking) {
             allowedActions = qrAvailable ? List.of("VIEW_ENTITLEMENTS", "ISSUE_QR") : List.of("VIEW_ENTITLEMENTS");
         } else {

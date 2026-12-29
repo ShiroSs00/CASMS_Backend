@@ -191,5 +191,7 @@ final class ReportingSettlementDtos {
     record PassengerWorkspaceView(ReportMetadata meta, int upcomingTripsCount, int completedTripsCount,
                                   List<PassengerBookingSummary> bookings) {}
 
+    record ReconciliationResolveRequest(String resolutionNote, Boolean refundExecuted, String refundReference) {}
+
     private ReportingSettlementDtos() {}
 }
