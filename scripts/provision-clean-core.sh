@@ -4,12 +4,15 @@ set -euo pipefail
 # ==============================================================================
 # CASMS Clean Core — Dedicated First-Time Provisioning & Recovery Entrypoint
 # Hardened for DEPLOY-01C (R01–R10):
-#   --mode=preflight       : Strictly READ-ONLY host, Docker, env, DB & checkpoint check
-#   --mode=init            : Explicit first-time demo env & DATA-03 V47 HF03 provisioning
-#   --mode=resume          : Safely resumes interrupted provisioning without regenerating
-#                            valid secrets or overwriting an already-valid Clean Core DB
-#   --mode=stage-candidate : Restore-only candidate DB provisioning (never modifies .env/traffic)
-#   --mode=verify          : Strictly READ-ONLY verification of env, topology & DB
+#   --mode=preflight           : Strictly READ-ONLY host, Docker, env, DB & checkpoint check
+#   --mode=prepare-demo-cutover: Guarded .env-only demo safety prep (sets ONLY
+#                                COREIAM_SEPAY_ENABLED=false & COREIAM_NOTIFICATIONS_MODE=FAIL_CLOSED;
+#                                requires verified backup proof + maintenance ack; zero DB/BE changes)
+#   --mode=init                : Explicit first-time demo env & DATA-03 V47 HF03 provisioning
+#   --mode=resume              : Safely resumes interrupted provisioning without regenerating
+#                                valid secrets or overwriting an already-valid Clean Core DB
+#   --mode=stage-candidate     : Restore-only candidate DB provisioning (never modifies .env/traffic)
+#   --mode=verify              : Strictly READ-ONLY verification of env, topology & DB
 # ==============================================================================
 
 export MSYS_NO_PATHCONV=1
@@ -35,10 +38,10 @@ LEGACY_REVOKED_HISTORICAL_KEY_ID="DEMO-F4-HISTORICAL-ED25519"
 
 usage() {
   cat <<'EOF'
-Usage: scripts/provision-clean-core.sh --mode=<preflight|init|resume|stage-candidate|verify> [options]
+Usage: scripts/provision-clean-core.sh --mode=<preflight|prepare-demo-cutover|init|resume|stage-candidate|verify> [options]
 
 Options:
-  --mode <mode>        preflight | init | resume | stage-candidate | verify (default: preflight)
+  --mode <mode>        preflight | prepare-demo-cutover | init | resume | stage-candidate | verify (default: preflight)
   --env-file <path>    Path to Clean Core .env file (default: <APP_DIR>/.env)
   --compose-file <p>   Path to docker-compose.yml (default: <APP_DIR>/docker-compose.yml)
   --dump-file <path>   Path to CASMS_DATA03_V47_HF03_FINAL.dump
@@ -49,6 +52,11 @@ Options:
 Required env vars for --mode=init, --mode=resume, and --mode=stage-candidate:
   CASMS_PROVISION_TARGET_ENV=demo
   CASMS_PROVISION_CONFIRMATION=PROVISION_CLEAN_CORE_DEMO
+
+Required env vars for --mode=prepare-demo-cutover:
+  CASMS_PROVISION_TARGET_ENV=demo
+  CASMS_PROVISION_CONFIRMATION=PREPARE_DEMO_CUTOVER
+  CASMS_MAINTENANCE_ACKNOWLEDGED=YES
 EOF
 }
 
@@ -72,8 +80,8 @@ while [ $# -gt 0 ]; do
 done
 
 case "$MODE" in
-  preflight|init|resume|stage-candidate|verify) ;;
-  *) echo "ERROR: Invalid mode '${MODE}' (expected preflight|init|resume|stage-candidate|verify)." >&2; exit 1 ;;
+  preflight|prepare-demo-cutover|init|resume|stage-candidate|verify) ;;
+  *) echo "ERROR: Invalid mode '${MODE}' (expected preflight|prepare-demo-cutover|init|resume|stage-candidate|verify)." >&2; exit 1 ;;
 esac
 
 cd "$APP_DIR"
@@ -324,6 +332,220 @@ if [ "$MODE" = "verify" ]; then
   validate_clean_core_env "$ENV_FILE" "NO"
   bash "${SCRIPT_DIR}/verify-clean-core-db.sh" --mode=update "$DB_CONTAINER"
   echo "=== PROVISIONING VERIFICATION PASSED ==="
+  exit 0
+fi
+
+# ==============================================================================
+# MODE: prepare-demo-cutover (DATA-06: guarded .env-only demo safety prep)
+# - Restricted to demo target, explicit PREPARE_DEMO_CUTOVER confirmation &
+#   explicit maintenance acknowledgment (CASMS_MAINTENANCE_ACKNOWLEDGED=YES).
+# - Requires verified pre-cutover backup/restore proof BEFORE mutating .env.
+# - Acquires casms-ops.lock + enforces fail-closed recovery/maintenance guard.
+# - Backs up .env (0600) and modifies ONLY:
+#     COREIAM_SEPAY_ENABLED=false
+#     COREIAM_NOTIFICATIONS_MODE=FAIL_CLOSED
+# - Preserves all credentials byte-for-byte, never logs secrets, NEVER touches
+#   PostgreSQL, NEVER restarts casms-backend, and rolls back .env on any error.
+# ==============================================================================
+if [ "$MODE" = "prepare-demo-cutover" ]; then
+  umask 077
+  echo "=== CASMS Clean Core Prepare Demo Cutover (.env safety flags ONLY) ==="
+  if [ "${CASMS_PROVISION_TARGET_ENV:-}" != "demo" ]; then
+    echo "ERROR: Refusing prepare-demo-cutover — CASMS_PROVISION_TARGET_ENV must be 'demo'." >&2
+    exit 1
+  fi
+  if [ "${CASMS_PROVISION_CONFIRMATION:-}" != "PREPARE_DEMO_CUTOVER" ]; then
+    echo "ERROR: Refusing prepare-demo-cutover — CASMS_PROVISION_CONFIRMATION must equal 'PREPARE_DEMO_CUTOVER'." >&2
+    exit 1
+  fi
+  if [ "${CASMS_MAINTENANCE_ACKNOWLEDGED:-}" != "YES" ]; then
+    echo "ERROR: Refusing prepare-demo-cutover — CASMS_MAINTENANCE_ACKNOWLEDGED must be 'YES' (explicit maintenance window confirmation required)." >&2
+    exit 1
+  fi
+
+  check_host_prereqs
+  validate_clean_core_env "$ENV_FILE" "NO"
+
+  if ! printf '%s' "${COREIAM_DATABASE_NAME}" | grep -Eq '^casms_be01a_(demo|data03_demo)[a-z0-9_]*$'; then
+    echo "ERROR: Target database '${COREIAM_DATABASE_NAME}' is NOT an approved demo database. Refusing prepare-demo-cutover!" >&2
+    exit 1
+  fi
+  if [ "${SPRING_PROFILES_ACTIVE:-}" = "prod" ] || [ "${SPRING_PROFILES_ACTIVE:-}" = "production" ]; then
+    echo "ERROR: SPRING_PROFILES_ACTIVE='${SPRING_PROFILES_ACTIVE}' is production. Refusing prepare-demo-cutover!" >&2
+    exit 1
+  fi
+
+  # Verify REAL pre-cutover backup AND restore proof PASS (NOT merely .dump + .sha256 existence!):
+  # Requires matching *.dump, *.dump.sha256, AND *.dump.restore-proof.env proving:
+  #   RESTORE_PROOF_STATUS=PASS, SOURCE_DB==COREIAM_DATABASE_NAME, BACKUP_SHA256==actual sha256,
+  #   RESTORED_TABLES>=102, RESTORED_FAILED_FW=0, RESTORED_SECDEF=0.
+  BACKUP_PROOF_DIR="${CASMS_PRE_CUTOVER_BACKUP_DIR:-/var/backups/casms/pre-cutover}"
+  VERIFIED_BACKUP_DUMP=""
+  VERIFIED_BACKUP_SHA=""
+  VERIFIED_PROOF_FILE=""
+  if [ -d "$BACKUP_PROOF_DIR" ]; then
+    for proof_file in $(ls -1t "${BACKUP_PROOF_DIR}"/*.dump.restore-proof.env 2>/dev/null || true); do
+      cand_dump="${proof_file%.restore-proof.env}"
+      sha_file="${cand_dump}.sha256"
+      if [ -f "$cand_dump" ] && [ -s "$cand_dump" ] && [ -f "$sha_file" ]; then
+        exp_sha="$(awk '{print tolower($1); exit}' "$sha_file" | tr -d '\r\n')"
+        act_sha="$(sha256sum "$cand_dump" | awk '{print tolower($1)}')"
+        if [ -n "$exp_sha" ] && [ "$act_sha" = "$exp_sha" ]; then
+          if "$PYTHON_BIN" - "$proof_file" "${COREIAM_DATABASE_NAME}" "$(basename "$cand_dump")" "$act_sha" <<'PYEOF'
+import sys
+proof_path, exp_db, exp_file, exp_sha = sys.argv[1:5]
+kv = {}
+with open(proof_path, encoding="utf-8") as fh:
+    for raw in fh:
+        s = raw.strip()
+        if not s or s.startswith("#") or "=" not in s:
+            continue
+        k, v = s.split("=", 1)
+        kv[k.strip()] = v.strip()
+if kv.get("RESTORE_PROOF_STATUS") != "PASS":
+    sys.exit(1)
+if kv.get("SOURCE_DB") != exp_db:
+    sys.exit(1)
+if kv.get("BACKUP_FILE") != exp_file:
+    sys.exit(1)
+if (kv.get("BACKUP_SHA256") or "").lower() != exp_sha.lower():
+    sys.exit(1)
+if int(kv.get("RESTORED_TABLES") or "0") < 102:
+    sys.exit(1)
+if kv.get("RESTORED_FAILED_FW") != "0" or kv.get("RESTORED_SECDEF") != "0":
+    sys.exit(1)
+PYEOF
+          then
+            VERIFIED_BACKUP_DUMP="$(basename "$cand_dump")"
+            VERIFIED_BACKUP_SHA="$act_sha"
+            VERIFIED_PROOF_FILE="$(basename "$proof_file")"
+            break
+          fi
+        fi
+      fi
+    done
+  fi
+  if [ -z "$VERIFIED_BACKUP_DUMP" ] || [ -z "$VERIFIED_BACKUP_SHA" ] || [ -z "$VERIFIED_PROOF_FILE" ]; then
+    echo "ERROR: Refusing prepare-demo-cutover — no verified pre-cutover backup/restore proof (*.dump + *.dump.sha256 + *.dump.restore-proof.env matching source_db='${COREIAM_DATABASE_NAME}' & sha256 with RESTORE_PROOF_STATUS=PASS) found under '${BACKUP_PROOF_DIR}'. Run Fleet Demo Audit & Backup Only (mode=backup-only) first." >&2
+    exit 1
+  fi
+  echo "OK: Verified pre-cutover backup & restore proof PASS (dump=${VERIFIED_BACKUP_DUMP}, source_db=${COREIAM_DATABASE_NAME}, sha256=${VERIFIED_BACKUP_SHA}, proof=${VERIFIED_PROOF_FILE})"
+
+  if [ -n "${CASMS_CHECKPOINT_DIR:-}" ]; then
+    CHECKPOINT_DIR="$CASMS_CHECKPOINT_DIR"
+  elif mkdir -p /var/backups/casms/cutover-checkpoint >/dev/null 2>&1 && [ -w /var/backups/casms/cutover-checkpoint ]; then
+    CHECKPOINT_DIR="/var/backups/casms/cutover-checkpoint"
+  else
+    CHECKPOINT_DIR="${HOME}/.casms-checkpoints"
+  fi
+  mkdir -p "$CHECKPOINT_DIR" "${CHECKPOINT_DIR}/env-backups"
+  chmod 700 "$CHECKPOINT_DIR" "${CHECKPOINT_DIR}/env-backups"
+
+  OPS_LOCK_DIR="${CASMS_OPS_LOCK_DIR:-${CHECKPOINT_DIR}/casms-ops.lock}"
+  if ! mkdir "$OPS_LOCK_DIR" 2>/dev/null; then
+    LOCK_HOLDER="$(cat "${OPS_LOCK_DIR}/owner" 2>/dev/null || echo unknown)"
+    echo "ERROR: Concurrent CASMS operation in progress (lock '${OPS_LOCK_DIR}' held by: ${LOCK_HOLDER}). Aborting prepare-demo-cutover." >&2
+    exit 1
+  fi
+  printf 'provision-prepare-demo-cutover pid=%s started=%s\n' "$$" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "${OPS_LOCK_DIR}/owner"
+
+  PREP_TS="$(date -u +%Y%m%d_%H%M%S)"
+  ENV_BACKUP_FILE="${CHECKPOINT_DIR}/env-backups/env_before_prepare_demo_cutover_${PREP_TS}.env"
+  TMP_PREP_ENV="${ENV_FILE}.prep.${PREP_TS}.$$"
+  ENV_MODIFIED="false"
+
+  cleanup_prepare_cutover() {
+    local rc=$?
+    rm -f "$TMP_PREP_ENV" 2>/dev/null || true
+    if [ "$rc" -ne 0 ] && [ "$ENV_MODIFIED" = "true" ] && [ -f "$ENV_BACKUP_FILE" ]; then
+      cp "$ENV_BACKUP_FILE" "$ENV_FILE"
+      chmod 600 "$ENV_FILE"
+      echo "ROLLBACK: Restored previous .env from ${ENV_BACKUP_FILE} after prepare-demo-cutover failure (exit=${rc})." >&2
+    fi
+    rm -rf "$OPS_LOCK_DIR"
+  }
+  trap cleanup_prepare_cutover EXIT
+
+  casms_assert_no_active_recovery_or_maintenance "$CHECKPOINT_DIR" "provision-prepare-demo-cutover"
+
+  # 1. Backup .env safely (0600, never print contents)
+  BEFORE_ENV_SHA="$(sha256sum "$ENV_FILE" | awk '{print $1}')"
+  cp "$ENV_FILE" "$ENV_BACKUP_FILE"
+  chmod 600 "$ENV_BACKUP_FILE"
+  echo "[1/3] Backed up .env safely to ${ENV_BACKUP_FILE} (sha256=${BEFORE_ENV_SHA}, mode=0600)"
+
+  # 2. Atomically rewrite ONLY COREIAM_SEPAY_ENABLED=false and COREIAM_NOTIFICATIONS_MODE=FAIL_CLOSED
+  echo "[2/3] Updating ONLY COREIAM_SEPAY_ENABLED=false and COREIAM_NOTIFICATIONS_MODE=FAIL_CLOSED (preserving all credentials)..."
+  "$PYTHON_BIN" - "$ENV_FILE" "$TMP_PREP_ENV" <<'PYEOF'
+import re, sys
+
+src, dst = sys.argv[1:3]
+targets = {
+    "COREIAM_SEPAY_ENABLED": "false",
+    "COREIAM_NOTIFICATIONS_MODE": "FAIL_CLOSED",
+}
+lines = open(src, encoding="utf-8").read().splitlines()
+seen = set()
+out = []
+orig_other = []
+new_other = []
+
+for line in lines:
+    m = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", line)
+    if m and m.group(1) in targets:
+        k = m.group(1)
+        if k in seen:
+            sys.stderr.write(f"ERROR: Duplicate key '{k}' detected in .env. Refusing ambiguous edit.\n")
+            sys.exit(1)
+        seen.add(k)
+        out.append(f"{k}={targets[k]}")
+    else:
+        out.append(line)
+        orig_other.append(line)
+        new_other.append(line)
+
+for k, v in targets.items():
+    if k not in seen:
+        out.append(f"{k}={v}")
+
+if orig_other != new_other:
+    sys.stderr.write("ERROR: Unexpected modification outside allowed keys.\n")
+    sys.exit(1)
+
+with open(dst, "w", encoding="utf-8", newline="\n") as fh:
+    fh.write("\n".join(out) + "\n")
+PYEOF
+  chmod 600 "$TMP_PREP_ENV"
+  mv "$TMP_PREP_ENV" "$ENV_FILE"
+  ENV_MODIFIED="true"
+
+  # 3. Validate updated .env against full demo safety gate (will auto-rollback on ANY failure)
+  echo "[3/3] Validating updated .env against Clean Core demo safety contract & Compose config..."
+  validate_clean_core_env "$ENV_FILE" "YES"
+  AFTER_ENV_SHA="$(sha256sum "$ENV_FILE" | awk '{print $1}')"
+
+  # Write durable rollback & audit ledger (zero secrets)
+  PREP_LEDGER="${CHECKPOINT_DIR}/last-prepare-demo-cutover.env"
+  cat > "$PREP_LEDGER" <<EOF
+PREPARED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+TARGET_DB=${COREIAM_DATABASE_NAME}
+ENV_BACKUP_FILE=${ENV_BACKUP_FILE}
+BEFORE_ENV_SHA256=${BEFORE_ENV_SHA}
+AFTER_ENV_SHA256=${AFTER_ENV_SHA}
+BACKUP_PROOF_DUMP=${VERIFIED_BACKUP_DUMP}
+BACKUP_PROOF_SHA256=${VERIFIED_BACKUP_SHA}
+COREIAM_SEPAY_ENABLED=false
+COREIAM_NOTIFICATIONS_MODE=FAIL_CLOSED
+DATABASE_MODIFIED=false
+BACKEND_RESTARTED=false
+EOF
+  chmod 600 "$PREP_LEDGER"
+
+  echo "=== PREPARE DEMO CUTOVER COMPLETE ==="
+  echo "Updated keys: COREIAM_SEPAY_ENABLED=false, COREIAM_NOTIFICATIONS_MODE=FAIL_CLOSED"
+  echo "Env backup (rollback): ${ENV_BACKUP_FILE} (before_sha=${BEFORE_ENV_SHA}, after_sha=${AFTER_ENV_SHA})"
+  echo "Database modified: false | Backend restarted: false"
+  echo "Next approved sequence: preflight -> stage-candidate -> await reset approval"
   exit 0
 fi
 

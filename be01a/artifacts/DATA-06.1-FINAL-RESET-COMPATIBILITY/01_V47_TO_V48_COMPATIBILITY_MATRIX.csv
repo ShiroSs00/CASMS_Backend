@@ -1,0 +1,8 @@
+check_id,area,evidence,status
+PRE-BOOT-V47,Pre-boot HF03 V47 Baseline & ACL,"tables=107, rows=196105, flyway=V47, verify-clean-core-db.sh --require-version=47 PASS, dump_sha=b5bedaed2d4ae256...",PASS
+POST-BOOT-V48-DB,"Flyway V47->V48 Upgrade, Hibernate & V48 ACL",flyway=48|467536327|t; verify-clean-core-db.sh --mode=update --require-version=48 PASS (197/197 ACL),PASS
+POST-BOOT-V48-SHORE,"V48 Catalog Policy, Col Width & Shore Activity Trigger","policy_and_len=BHAYA_SOUL,CAPELLA_CRUISE,BHAYA-SOUL-V1.1,CAPELLA-V1.1|2000; negative shore insert rejected with ERRCODE 23514",PASS
+API-PUBLIC-V48,Public Cruises & Sellability UUID Parity,utc=2026-12-29T05:39:28Z; HTTP 200; public=16/16 exact; sellable=8/8 exact; txReadyTrue=0,PASS
+API-AUTH-RBAC-V48,Auth Fail-Closed & Negative RBAC,"unauth /auth/me=401, PAX /admin/users=403, PAX /finance/reconciliations=403",PASS
+API-FIN-DASH-V48,Finance & Operations Dashboards,"fin_dash=200 (bookings=3571), reconciliations=200, ops_dash=200",PASS
+API-3D-MODELS-V48,3D Ship Models & GLB Asset Integrity,"GET /ship-models=200 (BHAYA_SOUL & CAPELLA_CRUISE); Capella GLB=200 (8359532B, sha256=6a042ceb9139cee4...)",PASS

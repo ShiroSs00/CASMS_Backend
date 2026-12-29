@@ -49,7 +49,9 @@ DEMO_DB_REGEX='^casms_be01a_(demo|data03_demo)[a-z0-9_]*$'
 BASELINE_DUMP="${CASMS_BASELINE_DUMP_PATH:-/var/lib/casms/baselines/CASMS_DATA03_V47_HF03_FINAL.dump}"
 MANIFEST_FILE="${CASMS_DUMP_MANIFEST:-${APP_DIR}/scripts/DATA03_V47_HF03_RELEASE_MANIFEST.sha256}"
 EXPECTED_PRISTINE_ROWS="${CASMS_EXPECTED_PRISTINE_ROWS:-196105}"
-REQUIRE_FLYWAY_VERSION="${CASMS_REQUIRE_FLYWAY_VERSION:-47}"
+# Pre-boot HF03 dump baseline version (V47); post-boot runtime schema version is detected dynamically from V*__*.sql (e.g. V48)
+PRE_BOOT_FLYWAY_VERSION="${CASMS_PRE_BOOT_FLYWAY_VERSION:-${CASMS_REQUIRE_FLYWAY_VERSION:-47}}"
+POST_BOOT_FLYWAY_VERSION="${CASMS_POST_BOOT_FLYWAY_VERSION:-$(ls "${APP_DIR}/be01a/src/main/resources/db/core-migration/"V*__*.sql 2>/dev/null | sed -E 's#.*/V([0-9]+)__.*#\1#' | sort -n | tail -n 1 || true)}"
 MIN_FREE_MB="${CASMS_MIN_FREE_MB:-512}"
 READY_TIMEOUT_SECONDS="${CASMS_READY_TIMEOUT_SECONDS:-90}"
 
@@ -587,7 +589,7 @@ COREIAM_DATABASE_NAME="$NEW_DB" \
   CASMS_DB_RESTORE_CONFIRMED=YES \
   CASMS_DB_RESTORE_TARGET_DB="$NEW_DB" \
   CASMS_DUMP_MANIFEST="$MANIFEST_FILE" \
-  CASMS_REQUIRE_FLYWAY_VERSION="$REQUIRE_FLYWAY_VERSION" \
+  CASMS_REQUIRE_FLYWAY_VERSION="$PRE_BOOT_FLYWAY_VERSION" \
   bash "${APP_DIR}/scripts/restore-clean-core-db.sh" "$BASELINE_DUMP" "$DB_CONTAINER"
 
 # 9. Verify 107 tables, exact 196,105 pristine rows (pre-boot), Flyway B40+V41..V47 & 197/197 ACL parity
@@ -728,6 +730,15 @@ if ! printf '%s\n' "$PROV_OUT" | grep -q '^module=be01a$'; then
   exit 1
 fi
 
+# Verify post-boot migrated Flyway schema & ACL parity dynamically (never hardcode V47 for V48+ runtime!)
+if [ -n "$POST_BOOT_FLYWAY_VERSION" ]; then
+  echo "Verifying post-boot runtime Flyway V${POST_BOOT_FLYWAY_VERSION} & ACL parity on '${NEW_DB}'..."
+  if ! COREIAM_DATABASE_NAME="$NEW_DB" bash "${APP_DIR}/scripts/verify-clean-core-db.sh" --mode=update --require-version="${POST_BOOT_FLYWAY_VERSION}" "$DB_CONTAINER"; then
+    echo "ERROR: Post-boot Flyway V${POST_BOOT_FLYWAY_VERSION} / ACL verification failed on '${NEW_DB}'." >&2
+    exit 1
+  fi
+fi
+
 # Integrated Auth, RBAC, Finance (dashboard + reconciliations) & 3D Assets smoke
 # NEVER marks PASS when credentials are missing (fail-closed if required or partially supplied).
 AUTH_RBAC_FINANCE_3D_SMOKE="NOT_RUN_MISSING_CREDENTIALS"
@@ -823,6 +834,8 @@ BACKUP_FILE=${BACKUP_FILE}
 BACKUP_SHA256=${BACKUP_SHA}
 PREV_ENV_BACKUP=${PREV_ENV_BACKUP}
 BASELINE_DUMP_SHA256=${ACTUAL_SHA}
+PRE_BOOT_FLYWAY_VERSION=${PRE_BOOT_FLYWAY_VERSION}
+POST_BOOT_FLYWAY_VERSION=${POST_BOOT_FLYWAY_VERSION:-unpinned}
 PRISTINE_PRE_BOOT_ROWS=${PRISTINE_ROWS}
 POST_BOOT_RUNTIME_ROWS=${POST_BOOT_ROWS}
 AUTH_RBAC_FINANCE_3D_SMOKE=${AUTH_RBAC_FINANCE_3D_SMOKE}

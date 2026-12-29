@@ -4,21 +4,27 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "Provisioning mode (preflight & verify are read-only; init & resume require exact confirmation)"
+        description: "Provisioning mode (preflight & verify are read-only; prepare-demo-cutover, init, resume & stage-candidate require confirmation)"
         required: true
         type: choice
         default: preflight
         options:
           - preflight
+          - prepare-demo-cutover
           - init
           - resume
           - stage-candidate
           - verify
       confirmation:
-        description: "For init/resume/stage-candidate ONLY: type exact string PROVISION_CLEAN_CORE_DEMO (leave blank for preflight/verify)"
+        description: "init/resume/stage-candidate: PROVISION_CLEAN_CORE_DEMO | prepare-demo-cutover: PREPARE_DEMO_CUTOVER | preflight/verify: leave blank"
         required: false
         default: ""
         type: string
+      maintenance_ack:
+        description: "For prepare-demo-cutover ONLY: explicitly acknowledge maintenance window (must be true)"
+        required: false
+        default: false
+        type: boolean
       reason:
         description: "Optional audit note (never interpolated into shell commands)"
         required: false
@@ -45,6 +51,7 @@ jobs:
         env:
           PROVISION_MODE: ${{ inputs.mode }}
           CONFIRMATION_INPUT: ${{ inputs.confirmation }}
+          MAINTENANCE_ACK: ${{ inputs.maintenance_ack }}
         run: |
           set -euo pipefail
           if [ "${GITHUB_REF}" != "refs/heads/main" ]; then
@@ -54,6 +61,17 @@ jobs:
           case "${PROVISION_MODE}" in
             preflight|verify)
               echo "OK: Read-only mode '${PROVISION_MODE}' authorized on main by ${GITHUB_ACTOR}."
+              ;;
+            prepare-demo-cutover)
+              if [ "${CONFIRMATION_INPUT}" != "PREPARE_DEMO_CUTOVER" ]; then
+                echo "::error::Mode 'prepare-demo-cutover' requires exact confirmation PREPARE_DEMO_CUTOVER."
+                exit 1
+              fi
+              if [ "${MAINTENANCE_ACK}" != "true" ]; then
+                echo "::error::Mode 'prepare-demo-cutover' requires maintenance_ack=true."
+                exit 1
+              fi
+              echo "OK: Confirmed maintenance-acknowledged prepare-demo-cutover on main by ${GITHUB_ACTOR}."
               ;;
             init|resume|stage-candidate)
               if [ "${CONFIRMATION_INPUT}" != "PROVISION_CLEAN_CORE_DEMO" ]; then
